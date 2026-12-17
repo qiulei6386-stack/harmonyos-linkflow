@@ -1,0 +1,51 @@
+# DevEco Studio、Hvigor 和本地环境
+.idea/
+.hvigor/
+.preview/
+.cxx/
+.externalNativeBuild/
+local.properties
+.DS_Store
+*.log
+
+# 依赖、构建目录与安装包
+oh_modules/
+node_modules/
+build/
+*.hap
+*.hsp
+*.app
+
+# 本地配置、凭据和订阅数据
+.env
+.env.*
+*.local.*
+.ohpmrc
+.npmrc
+secrets/
+credentials.*
+secrets.*
+subscriptions/
+subscription.txt
+subscriptions.txt
+subscription.json
+subscriptions.json
+subscription.yaml
+subscriptions.yaml
+subscription.yml
+subscriptions.yml
+
+# 签名配置、证书和密钥
+sign/
+signing/
+sign-config.json5
+*.p12
+*.p7b
+*.pfx
+*.cer
+*.crt
+*.csr
+*.pem
+*.key
+*.jks
+*.keystore
