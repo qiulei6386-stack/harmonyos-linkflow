@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "LinkFlow Stage 1 feasibility verification module"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "LinkFlow Stage 1 verification console"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "LinkFlow Probe"
+    },
+    {
+      "name": "vpn_ext_desc",
+      "value": "LinkFlow Stage 1 VPN extension ability probe"
+    }
+  ]
+}

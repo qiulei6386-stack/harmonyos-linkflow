@@ -1,0 +1,11 @@
+{
+  "modelVersion": "6.0.0",
+  "name": "linkflow",
+  "version": "0.1.0-stage1",
+  "description": "LinkFlow HarmonyOS 7.0 Stage 1 feasibility verification probe",
+  "dependencies": {},
+  "devDependencies": {
+    "@ohos/hypium": "1.0.25",
+    "@ohos/hamock": "1.0.0"
+  }
+}

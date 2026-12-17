@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "0.1.0-stage1",
+  "description": "LinkFlow Stage 1 feasibility verification entry module",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {}
+}
