@@ -156,9 +156,15 @@ describe('ProfileConfigManager.ets (sing-box Config & Anti-Loopback)', () => {
     assert.equal(dryRun.valid, true);
     assert.equal(dryRun.isDryRunOnly, true);
     const dryJson = JSON.parse(dryRun.configJson);
+    assert.equal(dryJson.log.disabled, true);
     assert.equal(dryJson.inbounds[0].auto_route, false);
+    assert.equal(dryJson.inbounds[0].sniff, undefined);
     assert.equal(dryJson.certificate.store, 'mozilla');
-    assert.equal(dryJson.route.rules[0].action, 'hijack-dns');
+    assert.equal(dryJson.dns.independent_cache, undefined);
+    assert.equal(dryJson.dns.servers[0].detour, undefined);
+    assert.equal(dryJson.route.auto_detect_interface, true);
+    assert.equal(dryJson.route.rules[0].action, 'sniff');
+    assert.equal(dryJson.route.rules[1].action, 'hijack-dns');
 
     const authProfile = {
       profileId: 'p_test',
@@ -183,18 +189,85 @@ describe('ProfileConfigManager.ets (sing-box Config & Anti-Loopback)', () => {
     assert.ok(!built.sanitizedSummary.includes('placeholder-test-credential-value'));
 
     const obj = JSON.parse(built.configJson);
+    assert.equal(obj.log.disabled, true);
     assert.equal(obj.inbounds[0].type, 'tun');
     assert.equal(obj.inbounds[0].auto_route, false);
-    assert.equal(obj.route.auto_detect_interface, false);
+    assert.equal(obj.inbounds[0].sniff, undefined);
+    // sing-box v1.14.9 requires route.auto_detect_interface=true so common/dialer/default.go
+    // invokes PlatformInterface.AutoDetectInterfaceControl(fd) -> OH_NetConn_BindSocket + offline abort gate.
+    assert.equal(obj.route.auto_detect_interface, true);
     assert.equal(obj.route.default_domain_resolver, 'dns-bootstrap');
+    assert.equal(obj.route.rules[0].action, 'sniff');
+    assert.equal(obj.route.rules[1].action, 'hijack-dns');
     assert.equal(obj.certificate.store, 'mozilla');
-    assert.equal(obj.dns.servers[0].detour, 'direct');
+    // sing-box 1.14+ deprecates setting detour='direct' on bootstrap DNS when direct has no options,
+    // while dns-remote MUST still explicitly detour through 'proxy'.
+    assert.equal(obj.dns.independent_cache, undefined);
+    assert.equal(obj.dns.servers[0].detour, undefined);
+    assert.equal(obj.dns.servers[1].detour, 'proxy');
+  });
+
+  it('parses VLESS REALITY (TCP/RAW, uTLS, Vision) URIs and rejects all malformed inputs', () => {
+    const { ProfileConfigManager } = ProfileConfigManagerMod;
+    const validUuid = '11111111-2222-3333-4444-555555555555';
+    const validPbk = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk012345';
+    const validTcpVision = `vless://${validUuid}@edge.example.invalid:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.example.com&fp=chrome&pbk=${validPbk}&sid=a1b2c3d4&type=tcp#IgnoredFragment`;
+
+    const parsed = ProfileConfigManager.parseRealityUri(validTcpVision);
+    assert.ok(parsed !== null);
+    assert.equal(parsed.protocol, 'vless');
+    assert.equal(parsed.server, 'edge.example.invalid');
+    assert.equal(parsed.serverPort, 443);
+    assert.equal(parsed.serverName, 'www.example.com');
+    assert.equal(parsed.reality.publicKey, validPbk);
+    assert.equal(parsed.reality.shortId, 'a1b2c3d4');
+    assert.equal(parsed.reality.fingerprint, 'chrome');
+    assert.equal(parsed.reality.flow, 'xtls-rprx-vision');
+
+    const built = ProfileConfigManager.buildSingBoxConfig(
+      parsed,
+      ProfileConfigManager.createDefaultDnsPolicy(),
+      ProfileConfigManager.createDefaultTunRuntimeConfig()
+    );
+    assert.equal(built.valid, true);
+    const out = JSON.parse(built.configJson).outbounds[0];
+    assert.equal(out.type, 'vless');
+    assert.equal(out.flow, 'xtls-rprx-vision');
+    assert.equal(out.tls.utls.enabled, true);
+    assert.equal(out.tls.utls.fingerprint, 'chrome');
+    assert.equal(out.tls.reality.enabled, true);
+    assert.equal(out.tls.reality.public_key, validPbk);
+    assert.equal(out.tls.reality.short_id, 'a1b2c3d4');
+
+    // RAW transport + empty Short ID + empty Flow + trailing '=' padding on pbk
+    const validRawEmptySid = `vless://${validUuid}@edge.example.invalid:8443?security=reality&sni=cdn.example.com&fp=safari&pbk=${validPbk}=&type=raw`;
+    const parsedRaw = ProfileConfigManager.parseRealityUri(validRawEmptySid);
+    assert.ok(parsedRaw !== null);
+    assert.equal(parsedRaw.reality.publicKey, validPbk);
+    assert.equal(parsedRaw.reality.shortId, '');
+    assert.equal(parsedRaw.reality.flow, '');
+
+    // Reject all malformed REALITY URI edge cases
+    const invalidCases = [
+      `vless://${validUuid}@edge.example.invalid:443?security=reality&sni=www.example.com&pbk=${validPbk}&type=ws`,
+      `vless://not-a-uuid@edge.example.invalid:443?security=reality&sni=www.example.com&pbk=${validPbk}&type=tcp`,
+      `vless://${validUuid}@edge.example.invalid:443?security=reality&sni=1.2.3.4&pbk=${validPbk}&type=tcp`,
+      `vless://${validUuid}@edge.example.invalid:443?security=reality&sni=www.example.com&pbk=shortkey&type=tcp`,
+      `vless://${validUuid}@edge.example.invalid:443?security=reality&sni=www.example.com&pbk=${validPbk}&sid=abc&type=tcp`,
+      `vless://${validUuid}@edge.example.invalid:443?security=reality&sni=www.example.com&pbk=${validPbk}&flow=xtls-rprx-direct&type=tcp`,
+      `vless://${validUuid}@edge.example.invalid:443?security=reality&sni=www.example.com&pbk=${validPbk}&fp=unknownfp&type=tcp`,
+      `vless://${validUuid}@edge.example.invalid:443?security=reality&sni=a.example.com&sni=b.example.com&pbk=${validPbk}&type=tcp`,
+      `${validTcpVision}\nvless://${validUuid}@edge.example.invalid:443?security=reality&sni=www.example.com&pbk=${validPbk}&type=tcp`
+    ];
+    for (const bad of invalidCases) {
+      assert.equal(ProfileConfigManager.parseRealityUri(bad), null, `Expected invalid URI to be rejected: ${bad}`);
+    }
   });
 
   it('rejects unsafe auto_route=true and missing hijack-dns rules', () => {
     const { ProfileConfigManager } = ProfileConfigManagerMod;
     const unsafeJson = JSON.stringify({
-      dns: { servers: [{ tag: 'd', type: 'udp', server: '8.8.8.8', detour: 'direct' }] },
+      dns: { servers: [{ tag: 'd', type: 'udp', server: '8.8.8.8' }] },
       inbounds: [{ type: 'tun', tag: 'tun-in', address: ['10.88.0.2/24'], mtu: 1400, auto_route: true, stack: 'gvisor' }],
       outbounds: [{ type: 'direct', tag: 'direct' }],
       route: { auto_detect_interface: false, default_domain_resolver: 'd', final: 'direct', rules: [] }
@@ -203,6 +276,7 @@ describe('ProfileConfigManager.ets (sing-box Config & Anti-Loopback)', () => {
     assert.equal(res.valid, false);
     assert.ok(res.errors.some((e) => e.includes('auto_route')));
     assert.ok(res.errors.some((e) => e.includes('hijack-dns')));
+    assert.ok(res.warnings.some((w) => w.includes('auto_detect_interface=false')));
   });
 
   it('enforces VpnConfig <-> sing-box TUN MTU alignment (ClashBox #158 regression)', () => {
@@ -1141,6 +1215,162 @@ describe('SystemDiagnosticsParser.ets (APP_KILLED Dual Timestamps, BATTERY_USAGE
     assert.equal(snap.appKilledRecords.length, 1);
     assert.equal(snap.batteryUsageSummaries.length, 1);
     assert.ok(snap.lastExitSummary.includes('RESOURCE_CONTROL'));
+  });
+});
+
+describe('Post-First-Device-Test Regressions (Dry-Run Watchdog, Fresh-Delta E2E, Secondary-Net Coalescing & Screen-Off Idle Cooldown)', () => {
+  it('completes Dry-Run startup via confirmDryRunCoreReady without faking CONNECTED or leaving CONNECTING armed for watchdog', () => {
+    const { ConnectionState } = ProbeModels;
+    const { ConnectionStateMachine } = ConnectionStateMachineMod;
+
+    const sm = new ConnectionStateMachine();
+    const g1 = sm.beginConnecting('dry_sess_1', 'dry-run start', 1000);
+    assert.equal(sm.getState(), ConnectionState.CONNECTING);
+
+    // Rejects invalid fd or non-running core
+    assert.equal(sm.confirmDryRunCoreReady(g1, -1, true, 'bad fd', 1010), false);
+    assert.equal(sm.confirmDryRunCoreReady(g1, 41, false, 'core not running', 1015), false);
+    assert.equal(sm.getState(), ConnectionState.CONNECTING);
+
+    // Valid Dry-Run readiness exits CONNECTING -> DISCONNECTED while keeping tunFd & coreRunning=true (never faking CONNECTED!)
+    assert.equal(sm.confirmDryRunCoreReady(g1, 41, true, 'dry-run active', 1050), true);
+    const snap = sm.getSnapshot();
+    assert.equal(snap.state, ConnectionState.DISCONNECTED);
+    assert.equal(snap.tunFd, 41);
+    assert.equal(snap.coreRunning, true);
+    assert.equal(snap.dataPlaneVerified, false);
+
+    // Idempotent repeat call & stale generation guard
+    assert.equal(sm.confirmDryRunCoreReady(g1, 41, true, 'dry-run active', 1100), true);
+    assert.equal(sm.confirmDryRunCoreReady(g1 - 1, 41, true, 'stale', 1150), false);
+  });
+
+  it('blocks historical cumulative traffic false-positives in external app verification and requires fresh same-session bidirectional delta', () => {
+    const { ConnectionDiagnostics } = ConnectionDiagnosticsMod;
+
+    // 1. No pre-request baseline -> rejected even if cumulative session traffic is huge
+    const noBase = ConnectionDiagnostics.evaluateExternalAppVerification(
+      null, 5, 1, true, true, true, 1800000, 193000, true, 250, 'browser', 5000
+    );
+    assert.equal(noBase.status, 'CHANNEL_BYPASSED');
+    assert.equal(noBase.corroboratedByTunDelta, false);
+
+    const base = { generation: 5, coreSessionId: 1, beforeRxBytes: 1800000, beforeTxBytes: 193000, capturedAtMs: 4000 };
+
+    // 2. Historical cumulative traffic with zero fresh delta on new request -> rejected!
+    const zeroDelta = ConnectionDiagnostics.evaluateExternalAppVerification(
+      base, 5, 1, true, true, true, 1800000, 193000, true, 180, 'cached page', 5100
+    );
+    assert.equal(zeroDelta.status, 'CHANNEL_BYPASSED');
+    assert.equal(zeroDelta.corroboratedByTunDelta, false);
+
+    // 3. Stale baseline from older session -> rejected!
+    const staleSess = ConnectionDiagnostics.evaluateExternalAppVerification(
+      base, 6, 2, true, true, true, 1900000, 210000, true, 180, 'after reconnect', 5200
+    );
+    assert.equal(staleSess.status, 'CHANNEL_BYPASSED');
+
+    // 4. Dead TUN channel -> TUNNEL_FAILURE!
+    const deadTun = ConnectionDiagnostics.evaluateExternalAppVerification(
+      base, 5, 1, true, false, true, 1850000, 200000, true, 180, 'tun exited', 5300
+    );
+    assert.equal(deadTun.status, 'TUNNEL_FAILURE');
+
+    // 5. Unmatched expected exit (direct bypass fallback) -> CHANNEL_BYPASSED with usedDirectFallback=true!
+    const directBypass = ConnectionDiagnostics.evaluateExternalAppVerification(
+      base, 5, 1, true, true, true, 1850000, 200000, false, 180, 'direct exit', 5400
+    );
+    assert.equal(directBypass.status, 'CHANNEL_BYPASSED');
+    assert.equal(directBypass.usedDirectFallback, true);
+
+    // 6. Same session + live core/TUN + positive fresh bidirectional delta + expected exit -> VERIFIED_EXPECTED_CHANNEL!
+    const ok = ConnectionDiagnostics.evaluateExternalAppVerification(
+      base, 5, 1, true, true, true, 1850000, 200000, true, 240, 'Google uncached', 5500
+    );
+    assert.equal(ok.status, 'VERIFIED_EXPECTED_CHANNEL');
+    assert.equal(ok.corroboratedByTunDelta, true);
+    assert.ok(ok.detail.includes('+tx=7000B/+rx=50000B'));
+  });
+
+  it('filters secondary non-default physical networks and absorbs initial DNS/route enrichment across 3 switch rounds', () => {
+    const { NetworkEventCoalescer } = NetworkEventCoalescerMod;
+    const c = new NetworkEventCoalescer();
+
+    // Initial Wi-Fi attaches without DNS/route properties yet, then initial properties arrive -> NO duplicate soft reset!
+    const init = c.evaluate('netAvailable', 101, ['WIFI'], '', 'wlan0', '', true);
+    assert.equal(init.shouldNotifyCore, true);
+    assert.equal(init.changeKind, 'HARD_SWITCH');
+    const enrich = c.evaluate('netConnectionPropertiesChange', 101, ['WIFI'], 'd1:aaa', 'wlan0', 'r1:bbb', true);
+    assert.equal(enrich.shouldNotifyCore, false);
+
+    // Secondary cellular netId=102 announces properties & non-default capability while Wi-Fi 101 is still default -> IGNORED!
+    const secProps = c.evaluate('netConnectionPropertiesChange', 102, ['CELLULAR'], 'd2:ccc', 'rmnet0', 'r2:ddd', false);
+    const secCap = c.evaluate('netCapabilitiesChange', 102, ['CELLULAR'], 'd2:ccc', 'rmnet0', 'r2:ddd', false);
+    assert.equal(secProps.shouldNotifyCore, false);
+    assert.equal(secCap.shouldNotifyCore, false);
+
+    // 3 continuous full handover cycles (Cellular -> Offline -> Wi-Fi)
+    let id = 200;
+    for (let round = 0; round < 3; round++) {
+      const cellId = id++;
+      const wifiId = id++;
+      assert.equal(c.evaluate('netAvailable', cellId, ['CELLULAR'], `dc${round}`, 'rmnet0', `rc${round}`, true).changeKind, 'HARD_SWITCH');
+      assert.equal(c.evaluate('netLost', cellId, [], '', '', '', true).changeKind, 'OFFLINE');
+      assert.equal(c.evaluate('netAvailable', wifiId, ['WIFI'], `dw${round}`, 'wlan0', `rw${round}`, true).changeKind, 'RESTORED');
+    }
+
+    const st = c.getStats();
+    assert.equal(st.ignoredSecondaryNetCount, 2);
+    assert.equal(st.softDnsRouteResetCount, 0);
+    // 1 initial + 3 * (CELL + OFFLINE + WIFI) = 10 exact physical transitions
+    assert.equal(st.effectiveSwitchCount, 10);
+    assert.equal(st.hardInterfaceResetCount, 10);
+  });
+
+  it('distinguishes idle long-lived sockets from active byte transfer and schedules one-shot screen-off idle cooldown', () => {
+    const { PowerPolicyEngine } = PowerPolicyEngineMod;
+
+    // 1. User browses until t=100000 (bytes moved), then locks screen at t=105000 (5s later, no new bytes yet)
+    const atLock = PowerPolicyEngine.evaluateTrafficActivity(
+      2000000, 200000, 2000000, 200000, 100000, 105000, false, true
+    );
+    assert.equal(atLock.hasActiveTraffic, true);
+    assert.equal(atLock.bytesMoved, false);
+    assert.equal(atLock.shouldScheduleIdleCooldown, true);
+    assert.equal(atLock.idleCooldownDelayMs, 15500);
+
+    const lockDecision = PowerPolicyEngine.evaluate({
+      isUiVisible: false, isScreenActive: false, systemPowerMode: 600, thermalLevel: 0,
+      hasActiveTraffic: atLock.hasActiveTraffic, isPhysicalNetworkAvailable: true,
+      userBaseMemLimitMb: 40, allowFreeOsMemoryOnDrop: true
+    });
+    assert.equal(lockDecision.scenario, 'SCREEN_OFF_ACTIVE_TRAFFIC');
+    assert.equal(lockDecision.effectiveMemLimitMb, 32);
+
+    // 2. One-shot cooldown fires at t=120500 (>20s after last real byte movement), even if idle TCP sockets remain open!
+    const afterCooldown = PowerPolicyEngine.evaluateTrafficActivity(
+      2000000, 200000, 2000000, 200000, atLock.nextLastTrafficActiveAtMs, 120500, false, true
+    );
+    assert.equal(afterCooldown.hasActiveTraffic, false);
+    assert.equal(afterCooldown.shouldScheduleIdleCooldown, false);
+    assert.equal(afterCooldown.idleCooldownDelayMs, 0);
+
+    const idleDecision = PowerPolicyEngine.evaluate({
+      isUiVisible: false, isScreenActive: false, systemPowerMode: 600, thermalLevel: 0,
+      hasActiveTraffic: afterCooldown.hasActiveTraffic, isPhysicalNetworkAvailable: true,
+      userBaseMemLimitMb: 40, allowFreeOsMemoryOnDrop: true
+    });
+    assert.equal(idleDecision.scenario, 'SCREEN_OFF_IDLE');
+    assert.equal(idleDecision.corePowerMode, 'screen_off');
+    assert.equal(idleDecision.effectiveMemLimitMb, 28);
+    assert.equal(idleDecision.effectiveGoGc, 25);
+
+    // 3. Screen wakes back ON -> never schedules cooldown, restores baseline 40 MiB
+    const onWake = PowerPolicyEngine.evaluateTrafficActivity(
+      2005000, 201000, 2000000, 200000, afterCooldown.nextLastTrafficActiveAtMs, 180000, true, true
+    );
+    assert.equal(onWake.hasActiveTraffic, true);
+    assert.equal(onWake.shouldScheduleIdleCooldown, false);
   });
 });
 

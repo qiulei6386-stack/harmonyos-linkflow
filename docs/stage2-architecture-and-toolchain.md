@@ -79,14 +79,33 @@ ArkTS 核心管理层 (ets/core/，严格禁止 @kit.ArkUI 与 Record<>)
 
 ---
 
-## 4. 验证状态边界（严守实事求是原则）
+## 4. 首轮真机实测后的 P0/P1 架构演进（`e5fb8ab` 之后）
+
+1. **HarmonyOS 7.0 TUN 兼容与安全生命周期（`ManagedTunFd` + `harmonyVPNFile`）**：
+   - 真机实测确认 HarmonyOS 沙箱对 VPN fd 调用 `TUNGETIFF` ioctl 与 `Fstat` 返回 `EACCES`。现已正式吸收并加固 `harmonyVPNFile`：通过 `ManagedTunFd` 执行 `syscall.Dup` + `CloseOnExec` + `SetNonblock` 并绑定 gVisor `channel.Endpoint`，以 `sync.Once` 保证重复 `Stop()` 幂等且绝不误关系统持有的原始 `tunFd`；
+   - `readPackets()` / `writePackets()` 意外退出时不再静默保留 `running: true`，而是立即回调 `Controller.ReportTunFatal()` 标记 `ERR_TUN_IO_EXITED` 与 `tunChannelAlive: false`，触发扩展进程 L2 热重启恢复；
+   - 同步吸收 `verify_tlsdesc_elf.py` 对 `SHT_NOBITS`（`.bss`/`.tbss`）节区的正确边界判断，以及 `sing-box v1.14.9` 配置规范（`action: 'sniff'` 路由规则置于 `hijack-dns` 之前、移除 bootstrap DNS 冗余 `detour: 'direct'` 与弃用字段、支持 VLESS REALITY + uTLS + Vision）。
+2. **修复每套接字保护与网络过量重置**：
+   - 核对 `sing-box v1.14.9` `common/dialer/default.go` 与 `route/network.go` 确认：`route.auto_detect_interface: true` 是触发 `PlatformInterface.AutoDetectInterfaceControl(fd)` -> `OH_NetConn_BindSocket` 与离线拦拨（`ErrNetworkOffline`）的必要条件，同时在 `ohosInterfaceMonitor.Start()` 启动阶段即初始化物理默认网卡，避免 `NetworkManager` 启动时误入 `NetworkPause`；
+   - `ApplyNetworkUpdate()` 消除原先“DNS Reset + Router Reset + InterfaceMonitor Reset”三重重复重置，并在 `OFFLINE` 时立即调用 `ConnectionManager.CloseAll()` 清理死亡套接字；`ohosInterfaceMonitor` 直接复用 `InterfaceFinder().Interfaces()` 消除重复 netlink dump；
+   - `LinkFlowVpnExtensionAbility` 仅对默认路由（`isDefaultRoute === true`）与去重 DNS 生成摘要，并通过 `isDefaultPhysicalNet()` 与 `NetworkEventCoalescer` 过滤次级非默认物理网卡扰动与初始属性补齐事件；
+   - 新增全脱敏数字分类统计 `FdBreakdown`（按 `tcp`/`udp`/`unix`/`netlink`/`pipe`/`eventpoll`/`anon`/`dev`/`file` 分类），用于在真机复测中精确定位切网后每一类 FD 的归属。
+3. **消除 Dry-Run 误停、停服快照残留、假连接与熄屏未降档**：
+   - `ConnectionStateMachine.confirmDryRunCoreReady()` 使 Dry-Run 就绪后退出 `CONNECTING`（仍严格保持 `DISCONNECTED` 不伪造 `CONNECTED`）并取消 45s watchdog；watchdog 回调在停服前二次复核核心存活状态；
+   - `SystemProbeService.stopVpnProbe()` 在 `stopVpnExtensionAbility()` 完成且系统确认 `NO_VPN` 后同步将遗留 `TEARDOWN_STARTED` 快照收敛落盘为 `DESTROYED / IDLE / DISCONNECTED`（保留任何真实 `destroy()` 失败错误），并自动删除沙箱 `singbox_runtime_config.json`；
+   - 第三方应用核验升级为两步同会话双向增量校验（`beginExternalAppVerificationBaseline()` -> `evaluateExternalAppVerification()`），拒绝以历史累计流量或未确认预期出口的响应认定可用；
+   - `PowerPolicyEngine.evaluateTrafficActivity()` 严格依据真实字节增量区分空闲长连接与活跃传输，并在熄屏尾随活跃期挂载唯一有界一次性冷却定时器（20.5s），冷却后自动从 `32 MiB` 降档至 `SCREEN_OFF_IDLE (28 MiB)` 且空闲期零定时器常驻。
+
+---
+
+## 5. 验证状态边界（严守实事求是原则）
 
 | 验证项 | 验证等级 | 具体说明 |
 | --- | --- | --- |
 | 阶段一修复与回归（`Sanitizer`、`VpnConfigRules`、`VpnStateReconciler`、`AppVisibilityClassifier`） | **自动化验证通过（Linux VM）** | `verify_stage1.py` + `tests/stage1/stage1_logic.test.mjs` 13/13 通过 |
-| 阶段二全部核心逻辑（7 状态机、MTU、149ms 切网去重、4 级真实调用计数回放、`CommonEvent` epoch、5 层/7 阶段防旁路、6 场景电源策略、批量/去重 IO、双时间戳 `APP_KILLED`） | **自动化验证通过（Linux VM）** | `verify_stage2.py` + `tests/stage2/stage2_core.test.mjs` 18/18（15 suites）通过 |
-| Go 核心（软/硬切网分离、离线快拒、`normal↔screen_off↔power_save` 基准恢复、`:nofree` A/B、`/proc/self/status` VmRSS、`/proc/net/dev`、`cgo` 导出 10 个 `LF_*`） | **自动化验证通过（Linux VM）** | `go vet ./...`、`go test -count=1 -v -race ./...` 7/7 通过 + `c-shared` 符号导出通过 |
-| ELF64 AArch64 `TLSDESC` 拦截器与 C++ NAPI/物理网卡缓存语法检查（Mock OHOS 头文件） | **自动化验证通过（Linux VM）** | `verify_tlsdesc_elf.py --self-test` + `g++ -std=c++17 -fsyntax-only -Wall -Wextra -Werror` 零告警通过 |
+| 阶段二全部核心逻辑（7 状态机 + Dry-Run 守卫、VLESS REALITY 与 sing-box 1.14 Schema、MTU、3 轮切网与次级网卡过滤、4 级分级恢复、两步同会话增量 E2E、字节增量熄屏冷却、批量/去重 IO、双时间戳 `APP_KILLED`） | **自动化验证通过（Linux VM）** | `verify_stage2.py` + `tests/stage2/stage2_core.test.mjs` 23/23（16 suites）通过 |
+| Go 核心（`ManagedTunFd` 5 轮 Socketpair 双向与幂等关闭、`FdBreakdown` 分类、无切网对照与 3 轮连续切网、TUN 致命退出上报、离线快拒、`normal↔screen_off↔power_save`、`:nofree` A/B、`cgo` 导出 10 个 `LF_*`） | **自动化验证通过（Linux VM）** | `go vet ./...`、`go test -count=1 -v -race ./...` 10/10 通过 + `c-shared` 符号导出通过 |
+| ELF64 AArch64 `TLSDESC`（含 `SHT_NOBITS` `.bss`）拦截器与 C++ NAPI/物理网卡缓存语法检查（Mock OHOS 头文件） | **自动化验证通过（Linux VM）** | `verify_tlsdesc_elf.py --self-test` + `g++ -std=c++17 -fsyntax-only -Wall -Wextra -Werror` 零告警通过 |
 | `ohos-go v1.26.5-beta1` 交叉编译完整 `sing-box v1.14.9` `-tags singbox` 生成 `libsingbox.so` | **待本地工作站验证** | 当前云端 VM 无 OpenHarmony NDK 与自举版 `ohos-go` 工具链 |
 | DevEco Studio 26.0.0 Release 编译 ArkTS + `liblinkflow_napi.so` + 签名 HAP | **待本地工作站验证** | 需本地 HarmonyOS 7.0 (API 26) SDK 与本机调试签名 |
-| HarmonyOS 7.0.0.115 真机 `T1–T8`、6 项生命周期实验、DevEco Profiler A/B 及 `2h–72h` 四组长测 | **待真机验证** | 严格按 [stage2-device-test-runbook.md](stage2-device-test-runbook.md) 执行 |
+| HarmonyOS 7.0 真机复测（不切网对照 + 连续 3 轮切网 FD 分类、`protectSuccess > 0`、`offlineDialAborts > 0`、`R1–R6` 修复验收、拔线 4 组 `2h–72h` 长测） | **待真机验证** | 严格按 [stage2-device-test-runbook.md](stage2-device-test-runbook.md) 执行 |

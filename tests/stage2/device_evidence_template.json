@@ -1,6 +1,6 @@
 {
-  "templateVersion": "2.4.0-stability-acceptance",
-  "disclaimer": "Sanitized Stage 2/3/6 stability & power evidence template aligned with docs/stability-acceptance.md, docs/stage2-background-stability-and-power.md, and docs/stage2-device-test-runbook.md. Never include real endpoints, credentials, SSID, serial numbers, or raw hilogs. Unobserved intervals must NEVER be claimed as zero disconnects.",
+  "templateVersion": "2.5.0-stability-acceptance",
+  "disclaimer": "Sanitized Stage 2/3/6 stability, FD-release, & power evidence template aligned with docs/stability-acceptance.md, docs/stage2-background-stability-and-power.md, and docs/stage2-device-test-runbook.md. Never include real endpoints, credentials, SSID, serial numbers, or raw hilogs. Unobserved intervals must NEVER be claimed as zero disconnects.",
   "comparisonGroups": [
     "no_vpn_idle_baseline",
     "clashbox_baseline",
@@ -26,7 +26,11 @@
     "peakTempC",
     "gcCount",
     "forcedFreeOsCount",
-    "openFdDelta"
+    "openFdDelta",
+    "fdBreakdown",
+    "protectSuccess",
+    "protectFailure",
+    "offlineDialAborts"
   ],
   "environment": {
     "deviceModel": "<sanitized-model>",
@@ -40,7 +44,91 @@
     "usbDisconnectedForPowerRun": true,
     "debuggerDetached": true,
     "splitTunnelScopeAligned": true,
+    "browserOnlyWhitelistVerified": true,
     "unalignedConditions": ""
+  },
+  "resourceReleaseAndSwitchRegression": {
+    "noSwitchControl": {
+      "description": "Same browser workload WITHOUT network switching to establish steady-state FD/goroutine/RSS/GC baseline.",
+      "preWorkload": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+      "peakWorkload": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+      "cooldown30s": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+      "cooldown3m": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+      "postStop": { "openFdCount": null, "residualTunOrRoutes": null, "extSnapshotState": "" }
+    },
+    "threeRoundContinuousSwitch": {
+      "description": "Three consecutive Wi-Fi -> Cellular -> Airplane Mode -> Wi-Fi rounds with same browser workload; cooled-down FD baseline MUST NOT climb monotonically across rounds.",
+      "rounds": [
+        {
+          "round": 1,
+          "preSwitch": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+          "peakDuringSwitch": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+          "afterRestore30s": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+          "afterRestore3m": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+          "rawNetworkEvents": null,
+          "networkSwitches": null,
+          "routerResetCount": null,
+          "interfaceResetCount": null,
+          "protectSuccess": null,
+          "protectFailure": null,
+          "offlineDialAborts": null,
+          "tunChannelAlive": null,
+          "uncachedBrowserRequestSuccess": null,
+          "uncachedBrowserRequestLatencyMs": null
+        },
+        {
+          "round": 2,
+          "preSwitch": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+          "peakDuringSwitch": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+          "afterRestore30s": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+          "afterRestore3m": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+          "rawNetworkEvents": null,
+          "networkSwitches": null,
+          "routerResetCount": null,
+          "interfaceResetCount": null,
+          "protectSuccess": null,
+          "protectFailure": null,
+          "offlineDialAborts": null,
+          "tunChannelAlive": null,
+          "uncachedBrowserRequestSuccess": null,
+          "uncachedBrowserRequestLatencyMs": null
+        },
+        {
+          "round": 3,
+          "preSwitch": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+          "peakDuringSwitch": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+          "afterRestore30s": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+          "afterRestore3m": { "openFdCount": null, "fdBreakdown": null, "numGoroutine": null, "activeConnections": null, "rssBytes": null, "numGc": null },
+          "rawNetworkEvents": null,
+          "networkSwitches": null,
+          "routerResetCount": null,
+          "interfaceResetCount": null,
+          "protectSuccess": null,
+          "protectFailure": null,
+          "offlineDialAborts": null,
+          "tunChannelAlive": null,
+          "uncachedBrowserRequestSuccess": null,
+          "uncachedBrowserRequestLatencyMs": null
+        }
+      ],
+      "postStop": {
+        "openFdCount": null,
+        "residualTunOrRoutes": null,
+        "extSnapshotLifecycleState": "",
+        "runtimeConfigFileDeleted": null
+      },
+      "retainedFdExplanation": ""
+    },
+    "postDeviceFixRegressionChecklist": {
+      "dryRunForegroundReturnOver45sNoWatchdogKill": null,
+      "postStopExtSnapshotDestroyedIdle": null,
+      "firstImportRouteToggleImmediatelyEnabled": null,
+      "twoStepFreshDeltaExternalVerificationPassed": null,
+      "screenOff20sIdleTransition32To28MiB": null,
+      "perSocketProtectSuccessGtZero": null,
+      "airplaneModeOfflineDialAbortsGtZero": null,
+      "plaintextRuntimeConfigRemovedOnStopAndClear": null
+    }
   },
   "lifecycleScenarios": [
     {
@@ -164,6 +252,8 @@
       "softDnsRouteResets": null,
       "hardInterfaceResets": null,
       "offlineDialAborts": null,
+      "protectSuccess": null,
+      "protectFailure": null,
       "unintendedConnectionDrops": null
     },
     "ioOverheadCheck": {

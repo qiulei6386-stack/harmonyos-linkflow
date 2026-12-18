@@ -88,6 +88,7 @@ def main() -> int:
         GO_CORE_DIR / "include" / "linkflow_singbox.h",
         GO_CORE_DIR / "cmd" / "libsingbox" / "main.go",
         GO_CORE_DIR / "pkg" / "engine" / "controller.go",
+        GO_CORE_DIR / "pkg" / "engine" / "tun_fd_lifecycle.go",
         GO_CORE_DIR / "pkg" / "engine" / "backend_stub.go",
         GO_CORE_DIR / "pkg" / "engine" / "backend_singbox.go",
         GO_CORE_DIR / "pkg" / "engine" / "config_validator.go",
@@ -180,28 +181,34 @@ def main() -> int:
                     errors.append(f"device_evidence_template.json missing completely_idle round for {req_h}h")
                 if req_h not in active_hours:
                     errors.append(f"device_evidence_template.json missing continuous_active round for {req_h}h")
+            res_reg = tpl.get("resourceReleaseAndSwitchRegression", {})
+            if "noSwitchControl" not in res_reg or "threeRoundContinuousSwitch" not in res_reg:
+                errors.append("device_evidence_template.json missing resourceReleaseAndSwitchRegression (noSwitchControl / threeRoundContinuousSwitch)")
         except Exception as exc:
             errors.append(f"Invalid JSON in device_evidence_template.json: {exc}")
 
-    # 6. Verify historical Stage 1 evidence & baseline/stability docs were NOT overwritten since 36c2931
+    # 6. Verify historical Stage 1/2 evidence & baseline/stability docs were NOT overwritten
     diff_ev = subprocess.run(
         [
             "git",
             "diff",
-            "36c2931",
+            "e5fb8ab",
             "--",
             "docs/stage1-device-test-report.md",
             "tests/stage1/device_evidence.json",
             "docs/requirements-baseline.md",
             "docs/stability-acceptance.md",
             "docs/stage2-background-stability-and-power.md",
+            "tests/stage2/2026-12-18/README.md",
+            "tests/stage2/2026-12-18/device_evidence.json",
+            "tests/stage2/2026-12-18/compatibility-60f65c6.patch",
         ],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
     )
     if diff_ev.returncode != 0 or diff_ev.stdout.strip():
-        errors.append("Historical Stage 1 evidence or 36c2931 baseline/stability docs were unexpectedly modified!")
+        errors.append("Historical Stage 1/2 evidence or locked baseline/stability docs were unexpectedly modified!")
 
     # 7. Verify build script syntax and ELF verifier self-test
     sh_chk = subprocess.run(["bash", "-n", str(REPO_ROOT / "scripts" / "build_libsingbox_ohos.sh")], capture_output=True, text=True)

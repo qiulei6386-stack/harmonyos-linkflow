@@ -116,7 +116,55 @@ bash scripts/build_libsingbox_ohos.sh
     4. 记录 **首次请求是否成功与实际耗时**，同时排除直连回退与本地缓存造成的误判；
     5. 最后再打开 LinkFlow 核对 `TUN 双向计数`、`APP_KILLED(occurredAtMs vs receivedAtMs)`、`LastExit`、`openFdDelta`、`GC 次数` 与导出脱敏 JSON。
 
-### 3. 脱敏归档核查
+---
 
-- 复制 [tests/stage2/device_evidence_template.json](../tests/stage2/device_evidence_template.json) 填入实测数据并另存为新报告（例如 `docs/stage2-device-test-report.md`）；
-- 提交前确认 `git status` 绝不含 `signingConfigs`、`.p12`/`.cer`/`.p7b`、`libsingbox.so`、真实节点地址/凭据或原始 `hilog`。
+## 七、首轮真机复测专项清单（Codex 本机编译 + 真机回归 `R1–R8`）
+
+> 本节针对 `tests/stage2/2026-12-18/` 首轮实测暴露的 FD 飙升、过量重置、Dry-Run 45s 误停、停服快照残留、首次导入路由开关变灰与熄屏 20s 未降档问题，给出下一轮 Codex 本机编译与真机复测硬性步骤。**无需再手工打 `compatibility-60f65c6.patch`**（兼容改动已审核并正式合入 `develop` 主线）。
+
+### 1. 本机零补丁直出编译（Codex / DevEco Studio 26.0.0）
+
+1. 在本地工作副本拉取最新 `develop`，核对未引入任何脏文件：
+   ```bash
+   git fetch origin && git checkout develop && git pull --ff-only
+   ```
+2. 使用 `ohos-go v1.26.5-beta1` 重新编译 `libsingbox.so`（已包含 `ManagedTunFd`、`harmonyVPNFile` 致命退出上报、`FdBreakdown`、`ConnectionManager.CloseAll` 与单次重置修复）：
+   ```bash
+   export OHOS_NDK_HOME="<本地 DevEco SDK native 路径>"
+   export OHOS_GO_BIN="<本地 ohos-go/bin/go 路径>"
+   bash scripts/build_libsingbox_ohos.sh
+   python3 scripts/verify_tlsdesc_elf.py app/entry/libs/arm64-v8a/libsingbox.so
+   ```
+3. 在 DevEco Studio 26.0.0 Release 配置仅存本地的调试签名 -> `Clean Project -> Build Hap(s)` -> `hdc install`。
+
+### 2. 资源释放专项：不切网对照 + 连续三轮切网回归（P0）
+
+保持本机测试仅允许系统浏览器（`com.huawei.hmos.browser`）白名单保护，严禁扩大接管范围：
+
+- **对照 A（相同负载、不切网）**：连接真实节点 -> 浏览器访问非缓存页面 2 分钟 -> 分别记录 **切前 / 峰值 / 冷却 30 秒 / 冷却 3 分钟 / 停止后** 的 `openFdCount`、`fdBreakdown`（`socketTotal/tcp/udp/unix/netlink/pipe/epoll/anon/dev/file`）、`numGoroutine`、`activeConnections`、`processRssBytes`、`numGc`。
+- **实验 B（连续三轮切网回归）**：同负载下连续执行 **3 轮** `Wi-Fi -> 蜂窝 -> 飞行模式(停留 15s 并在浏览器发起 1 次请求) -> 恢复 Wi-Fi`：
+  - 每轮记录 **切网前 / 切换峰值 / 恢复后 30 秒 / 恢复后 3 分钟** 的 `openFdCount` 与完整 `fdBreakdown`；
+  - 核对硬验收指标：
+    1. `protectSuccess > 0`（证明 `auto_detect_interface: true` 已真正激活每套接字 `OH_NetConn_BindSocket`）；
+    2. 飞行模式期间 `offlineDialAborts > 0`（证明离线快速中止无效拨号已生效）；
+    3. `routerResetCount` 与 `interfaceResetCount` 接近 `networkSwitches`（消除单次切网 9 次路由重置）；
+    4. 三轮冷却后 3 分钟的 FD 基线不随切网次数持续爬升；对仍保留的 FD 类别依据 `fdBreakdown` 说明其具体用途；
+    5. 点击停止后，无残留 TUN 与系统路由，且沙箱内 `singbox_runtime_config.json` 已被自动删除。
+
+### 3. 首轮 6 项具体 Bug 逐条真机核验（`R1–R6`）
+
+| 复测项 | 操作步骤 | 验收通过标准 |
+| --- | --- | --- |
+| **R1. Dry-Run 45s 误停修复** | 开启 Dry-Run 启动核心 -> 退后台或锁屏超过 **60 秒** -> 返回 LinkFlow 前台 | 绝不触发 `ERR_CONNECT_WATCHDOG_TIMEOUT`，核心持续保持运行，不闪现旧 `tunFd` |
+| **R2. 停止后快照一致性** | 真实节点运行后点击“停止并关闭路由” -> 立即检查 `ext_runtime_snapshot.json` 与 UI | UI 恢复 `IDLE / DISCONNECTED / tunFd=-1`，且 `ext_runtime_snapshot.json` 同步落盘为 `DESTROYED / IDLE / DISCONNECTED`（不再残留 `STOPPING/DISCONNECTING`） |
+| **R3. 首次导入路由开关可用** | 清空凭据后，首次通过离线粘贴或单次 HTTPS 读取导入 REALITY 节点（**不切换第二个节点**） | 校验通过后 `仅浏览器路由 0.0.0.0/0` 开关**立即亮起可切换** |
+| **R4. 两步同会话双向增量 E2E** | ① 未点“采样基线”直接点“核验” -> 应拒绝；② 点“1. 采样请求前基线” -> 不发新请求直接点“2. 核验” -> 应拒绝（防历史累计误判）；③ 浏览器发起真实非缓存请求 -> 点“2. 核验” | 仅当同会话新请求 `+tx > 0 && +rx > 0` 且确认命中预期出口时升格 `VERIFIED_EXPECTED_CHANNEL` |
+| **R5. 熄屏 20s 空闲自动降档** | 真实节点浏览网页后**立即锁屏**，保持完全空闲 60 秒后观察日志/唤醒采样 | 锁屏瞬间进入 `SCREEN_OFF_ACTIVE_TRAFFIC (32 MiB)`，约 20.5 秒后即使保留空闲长连接也自动降档至 `SCREEN_OFF_IDLE (28 MiB / GOGC 25)`，解锁恢复 `40 MiB` |
+| **R6. 凭据与运行配置清理** | 点击停止核心或“清空本地凭据”后检查应用沙箱 `stage1_probe/` | `singbox_runtime_config.json` 在停止与清空后均不存在；`local_profile_draft.json` 在清空后不存在 |
+
+### 4. 拔线脱调试器四组长测归档（2h / 8h / 24h / 48h / 72h）
+
+- 严格按第六节执行 **A. 无 VPN 基线 / B. ClashBox / C. LinkFlow 普通模式 / D. LinkFlow 低功耗模式** 四组同机同负载轮换对照，**全程拔掉 USB、脱离调试器**（严禁以连接 USB 80% 恒定电量推断省电效果）。
+- 整夜 8h/24h 锁屏空闲后，**先用纳入白名单的系统浏览器直接发起非缓存请求并记录首次结果与耗时**，再打开 LinkFlow 导出脱敏报告。
+- 复制新版 [tests/stage2/device_evidence_template.json](../tests/stage2/device_evidence_template.json)（`2.5.0-stability-acceptance`）填入实测数据，按日期独立归档为新目录（例如 `tests/stage2/<YYYY-MM-DD>/`），严禁覆盖 `tests/stage2/2026-12-18/` 与阶段一历史归档。
+- 提交前确认 `git status` 绝不含 `signingConfigs`、`.p12`/`.cer`/`.p7b`、`libsingbox.so`、真实节点地址/凭据、出口 IP 或原始 `hilog`。
