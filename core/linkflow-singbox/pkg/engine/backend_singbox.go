@@ -95,7 +95,7 @@ func (b *singBoxBackend) Start(params StartParams) (Instance, error) {
 	connManager := service.FromContext[adapter.ConnectionManager](ctx)
 	plat.dnsRouter = dnsRouter
 
-	tracker := &linkflowTrafficTracker{}
+	tracker := newLinkflowTrafficTracker()
 	if router := boxInstance.Router(); router != nil {
 		router.AppendTracker(tracker)
 	}
@@ -104,6 +104,7 @@ func (b *singBoxBackend) Start(params StartParams) (Instance, error) {
 		if connManager != nil {
 			connManager.CloseAll()
 		}
+		tracker.CloseAll(CloseReasonCoreStop)
 		if plat.vpnFile != nil {
 			_ = plat.vpnFile.Close()
 		}
@@ -137,14 +138,19 @@ func (s *singBoxInstance) Stop() error {
 		b := s.box
 		cm := s.connManager
 		p := s.platform
+		tr := s.tracker
 		s.box = nil
 		s.dnsRouter = nil
 		s.connManager = nil
 		s.mu.Unlock()
 
-		// 1. Close active routed connections so upstream sockets tear down immediately.
+		// 1. Close active outbound sockets AND inbound tracked streams/packets/flows
+		//    so half-closed gVisor TCP upload goroutines exit immediately without leaking.
 		if cm != nil {
 			cm.CloseAll()
+		}
+		if tr != nil {
+			tr.CloseAll(CloseReasonCoreStop)
 		}
 		// 2. Close duplicated TUN descriptor & gVisor channel endpoint idempotently
 		//    (NEVER closes the HarmonyOS-owned original tunFd).
@@ -165,9 +171,17 @@ func (s *singBoxInstance) ApplyNetworkUpdate(update NetworkUpdate) (bool, bool, 
 	d := s.dnsRouter
 	cm := s.connManager
 	p := s.platform
+	tr := s.tracker
 	s.mu.Unlock()
 	if b == nil || p == nil {
 		return false, false, nil
+	}
+
+	// Capture sequence cutoff BEFORE applying network transitions so only pre-switch
+	// connections are torn down on offline/hard-switch while post-switch connections survive.
+	var cutoffSeq uint64
+	if tr != nil {
+		cutoffSeq = tr.CurrentSeq()
 	}
 
 	// Always clear stale DNS entries and idle outbound pool sockets first.
@@ -189,11 +203,14 @@ func (s *singBoxInstance) ApplyNetworkUpdate(update NetworkUpdate) (bool, bool, 
 	}
 
 	// Case 2: Physical network went OFFLINE (e.g. airplane mode / all bearers lost).
-	// Close all active connections immediately so dead sockets do not accumulate while offline,
-	// reset router/DNS transports once, and notify interface monitor (which pauses without re-resetting).
+	// Close all active outbound sockets AND pre-offline inbound TUN streams/packets/flows
+	// so dead sockets and half-closed gVisor upload goroutines do not accumulate while offline.
 	if !update.Available {
 		if cm != nil {
 			cm.CloseAll()
+		}
+		if tr != nil {
+			tr.CloseAllBefore(cutoffSeq, CloseReasonOffline)
 		}
 		routerReset := false
 		if router := b.Router(); router != nil {
@@ -210,17 +227,22 @@ func (s *singBoxInstance) ApplyNetworkUpdate(update NetworkUpdate) (bool, bool, 
 	// Case 3: Hard physical switch or RESTORED from offline.
 	// When ohosInterfaceMonitor reports a changed interface, sing-box NetworkManager.updateInterface
 	// runs NetworkManager.ResetNetwork(ctx) ONCE (calling ConnectionManager.CloseAll, gVisor.ResetNetwork,
-	// and Router.ResetNetwork). Avoid invoking Router.ResetNetwork or DNS.ResetNetwork a second time.
+	// and Router.ResetNetwork). Also tear down pre-switch inbound tracked handles (seq <= cutoffSeq)
+	// because ConnectionManager.CloseAll only closes outbound OS sockets and does not wake half-closed
+	// inbound gVisor TCP endpoints.
 	ifaceReset := false
 	if p.monitor != nil {
 		ifaceReset = p.monitor.HandleSystemNetworkChange(update.Bearer, update.IfaceName, update.NetID, true)
+	}
+	if tr != nil {
+		tr.CloseAllBefore(cutoffSeq, CloseReasonNetworkReset)
 	}
 	if ifaceReset {
 		return true, true, nil
 	}
 
 	// Fallback when netId/bearer changed without changing Linux interface name/index:
-	// still flush stale connections and router transports once.
+	// still flush stale outbound connections and router transports once.
 	if cm != nil {
 		cm.CloseAll()
 	}
@@ -261,7 +283,9 @@ func (s *singBoxInstance) Stats() RuntimeTrafficStats {
 			LastInterfaceCount:      qStats.LastIfaceCount,
 		}
 		if tr != nil {
-			_, _, stats.ActiveConnections = tr.Snapshot()
+			_, _, lc := tr.Snapshot()
+			stats.ActiveConnections = lc.ActiveTotal
+			stats.ConnectionLifecycle = lc
 		}
 		return stats
 	}
@@ -279,8 +303,9 @@ func (s *singBoxInstance) Stats() RuntimeTrafficStats {
 	stats.InterfaceRefreshSkipped = qStats.RefreshSkipped
 	stats.LastInterfaceCount = qStats.LastIfaceCount
 	if tr != nil {
-		txBytes, rxBytes, activeConns := tr.Snapshot()
-		stats.ActiveConnections = activeConns
+		txBytes, rxBytes, lc := tr.Snapshot()
+		stats.ActiveConnections = lc.ActiveTotal
+		stats.ConnectionLifecycle = lc
 		if !ok || (stats.RxBytes == 0 && stats.TxBytes == 0 && (rxBytes > 0 || txBytes > 0)) {
 			stats.RxBytes = rxBytes
 			stats.TxBytes = txBytes
@@ -290,17 +315,45 @@ func (s *singBoxInstance) Stats() RuntimeTrafficStats {
 }
 
 type linkflowTrafficTracker struct {
-	txBytes           atomic.Int64
-	rxBytes           atomic.Int64
-	activeConnections atomic.Int64
+	txBytes  atomic.Int64
+	rxBytes  atomic.Int64
+	registry *ConnectionRegistry
+}
+
+func newLinkflowTrafficTracker() *linkflowTrafficTracker {
+	return &linkflowTrafficTracker{
+		registry: NewConnectionRegistry(DefaultHalfCloseLinger),
+	}
 }
 
 var (
 	_ adapter.ConnectionTracker = (*linkflowTrafficTracker)(nil)
 	_ tun.FlowTracker           = (*atomicFlowTracker)(nil)
+	_ N.WriteCloser             = (*trackedExtendedConn)(nil)
 )
 
-func (t *linkflowTrafficTracker) Snapshot() (uint64, uint64, int64) {
+func (t *linkflowTrafficTracker) CurrentSeq() uint64 {
+	if t == nil || t.registry == nil {
+		return 0
+	}
+	return t.registry.CurrentSeq()
+}
+
+func (t *linkflowTrafficTracker) CloseAllBefore(maxSeq uint64, reason ConnCloseReason) int {
+	if t == nil || t.registry == nil {
+		return 0
+	}
+	return t.registry.CloseAllBefore(maxSeq, reason)
+}
+
+func (t *linkflowTrafficTracker) CloseAll(reason ConnCloseReason) int {
+	if t == nil || t.registry == nil {
+		return 0
+	}
+	return t.registry.CloseAll(reason)
+}
+
+func (t *linkflowTrafficTracker) Snapshot() (uint64, uint64, ConnectionLifecycleSnapshot) {
 	tx := t.txBytes.Load()
 	rx := t.rxBytes.Load()
 	if tx < 0 {
@@ -309,45 +362,82 @@ func (t *linkflowTrafficTracker) Snapshot() (uint64, uint64, int64) {
 	if rx < 0 {
 		rx = 0
 	}
-	return uint64(tx), uint64(rx), t.activeConnections.Load()
+	var lc ConnectionLifecycleSnapshot
+	if t.registry != nil {
+		lc = t.registry.Snapshot()
+	}
+	return uint64(tx), uint64(rx), lc
 }
 
 func (t *linkflowTrafficTracker) RoutedConnection(_ context.Context, conn net.Conn, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
-	t.activeConnections.Add(1)
-	wrapped := bufio.NewInt64CounterConn(conn, []*atomic.Int64{&t.txBytes}, []*atomic.Int64{&t.rxBytes})
-	return &trackedExtendedConn{
-		ExtendedConn: wrapped,
-		tracker:      t,
+	txCounter := &atomic.Int64{}
+	tracked := &trackedExtendedConn{
+		ExtendedConn: bufio.NewExtendedConn(conn),
 	}
+	entry := t.registry.Register(ConnKindStream, txCounter, nil)
+	tracked.entry = entry
+	entry.AttachCloseFn(func() {
+		_ = tracked.Close()
+	})
+	// Wrap CounterConn outside trackedExtendedConn so:
+	// - UnwrapCountReader unwraps both CounterConn & trackedExtendedConn (ReaderReplaceable=true) to gTCPConn ReadWaiter.
+	// - UnwrapCountWriter + UnwrapWriter stops at trackedExtendedConn (WriterReplaceable=false) so CloseWrite() tracks half-close.
+	return bufio.NewInt64CounterConn(tracked, []*atomic.Int64{&t.txBytes, txCounter}, []*atomic.Int64{&t.rxBytes})
 }
 
 func (t *linkflowTrafficTracker) RoutedPacketConnection(_ context.Context, conn N.PacketConn, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
-	t.activeConnections.Add(1)
 	wrapped := bufio.NewInt64CounterPacketConn(conn, []*atomic.Int64{&t.txBytes}, nil, []*atomic.Int64{&t.rxBytes}, nil)
-	return &trackedPacketConn{
+	tracked := &trackedPacketConn{
 		PacketConn: wrapped,
-		tracker:    t,
 	}
+	entry := t.registry.Register(ConnKindPacket, nil, nil)
+	tracked.entry = entry
+	entry.AttachCloseFn(func() {
+		_ = tracked.Close()
+	})
+	return tracked
 }
 
 func (t *linkflowTrafficTracker) RoutedFlow(_ context.Context, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) tun.FlowTracker {
-	t.activeConnections.Add(1)
+	entry := t.registry.Register(ConnKindFlow, nil, nil)
 	return &atomicFlowTracker{
 		tracker: t,
+		entry:   entry,
 	}
 }
 
 type trackedExtendedConn struct {
 	N.ExtendedConn
-	tracker *linkflowTrafficTracker
-	closed  atomic.Bool
+	entry     *TrackedEntry
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func (c *trackedExtendedConn) Close() error {
-	if !c.closed.Swap(true) {
-		c.tracker.activeConnections.Add(-1)
+	c.closeOnce.Do(func() {
+		if c.entry != nil {
+			c.entry.RecordClosed(CloseReasonNormal)
+		}
+		// Only set an immediate deadline if the underlying lazy connection already completed handshake,
+		// so we never trigger HandshakeContext on a pre-handshake gLazyConn while still unblocking
+		// any goroutine parked in gTCPConn.WaitReadBuffer / readTo.
+		if !N.NeedHandshakeForRead(c.ExtendedConn) && !N.NeedHandshakeForWrite(c.ExtendedConn) {
+			_ = c.ExtendedConn.SetDeadline(time.Now())
+		}
+		c.closeErr = c.ExtendedConn.Close()
+	})
+	return c.closeErr
+}
+
+func (c *trackedExtendedConn) CloseWrite() error {
+	unwrapped, _ := N.UnwrapCountWriter(c.ExtendedConn, nil)
+	if wc, ok := N.UnwrapWriter(unwrapped).(N.WriteCloser); ok {
+		if c.entry != nil {
+			c.entry.MarkHalfClosed()
+		}
+		return wc.CloseWrite()
 	}
-	return c.ExtendedConn.Close()
+	return c.Close()
 }
 
 func (c *trackedExtendedConn) Upstream() any {
@@ -359,20 +449,25 @@ func (c *trackedExtendedConn) ReaderReplaceable() bool {
 }
 
 func (c *trackedExtendedConn) WriterReplaceable() bool {
-	return true
+	return false
 }
 
 type trackedPacketConn struct {
 	N.PacketConn
-	tracker *linkflowTrafficTracker
-	closed  atomic.Bool
+	entry     *TrackedEntry
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func (c *trackedPacketConn) Close() error {
-	if !c.closed.Swap(true) {
-		c.tracker.activeConnections.Add(-1)
-	}
-	return c.PacketConn.Close()
+	c.closeOnce.Do(func() {
+		if c.entry != nil {
+			c.entry.RecordClosed(CloseReasonNormal)
+		}
+		_ = c.PacketConn.SetReadDeadline(time.Now())
+		c.closeErr = c.PacketConn.Close()
+	})
+	return c.closeErr
 }
 
 func (c *trackedPacketConn) Upstream() any {
@@ -389,10 +484,17 @@ func (c *trackedPacketConn) WriterReplaceable() bool {
 
 type atomicFlowTracker struct {
 	tracker *linkflowTrafficTracker
-	closed  atomic.Bool
+	entry   *TrackedEntry
 }
 
-func (f *atomicFlowTracker) AttachFlow(_ tun.FlowHandle) {}
+func (f *atomicFlowTracker) AttachFlow(handle tun.FlowHandle) {
+	if f.entry == nil || handle == nil {
+		return
+	}
+	f.entry.AttachCloseFn(func() {
+		handle.CloseFlow()
+	})
+}
 
 func (f *atomicFlowTracker) CountForward(n int) {
 	f.tracker.txBytes.Add(int64(n))
@@ -404,10 +506,20 @@ func (f *atomicFlowTracker) CountReverse(n int) {
 
 func (f *atomicFlowTracker) FlowEstablished() {}
 
-func (f *atomicFlowTracker) CloseFlow(_ tun.FlowCloseReason) {
-	if !f.closed.Swap(true) {
-		f.tracker.activeConnections.Add(-1)
+func (f *atomicFlowTracker) CloseFlow(reason tun.FlowCloseReason) {
+	if f.entry == nil {
+		return
 	}
+	mapped := CloseReasonReset
+	switch reason {
+	case tun.FlowCloseFinished:
+		mapped = CloseReasonNormal
+	case tun.FlowCloseTimeout:
+		mapped = CloseReasonTimeout
+	default:
+		mapped = CloseReasonReset
+	}
+	f.entry.RecordClosed(mapped)
 }
 
 var (

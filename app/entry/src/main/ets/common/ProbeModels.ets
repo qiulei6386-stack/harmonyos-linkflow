@@ -134,6 +134,28 @@ export interface FdBreakdownSnapshot {
   other: number;
 }
 
+export interface ConnectionKindStatsSnapshot {
+  created: number;
+  closed: number;
+  active: number;
+  maxLiveAgeMs: number;
+  closedNormal: number;
+  closedNetworkReset: number;
+  closedOffline: number;
+  closedTimeout: number;
+  closedReset: number;
+  closedCoreStop: number;
+}
+
+export interface ConnectionLifecycleSnapshot {
+  activeTotal: number;
+  stream: ConnectionKindStatsSnapshot;
+  packet: ConnectionKindStatsSnapshot;
+  flow: ConnectionKindStatsSnapshot;
+  halfClosedActive: number;
+  staleReclaimed: number;
+}
+
 export interface ExtensionCoreMetrics {
   sessionId: number;
   toolchainPatchId?: string;
@@ -150,6 +172,10 @@ export interface ExtensionCoreMetrics {
   tunRxDrops: number;
   tunTxDrops: number;
   activeConnections: number;
+  connectionLifecycle?: ConnectionLifecycleSnapshot;
+  startCount?: number;
+  startFailureCount?: number;
+  stopCount?: number;
   protectSuccess: number;
   protectFailure: number;
   heapAllocBytes: number;

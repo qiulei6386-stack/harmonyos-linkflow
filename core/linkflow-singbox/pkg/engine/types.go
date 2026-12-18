@@ -92,6 +92,7 @@ type RuntimeTrafficStats struct {
 	RxDrops                 uint64
 	TxDrops                 uint64
 	ActiveConnections       int64
+	ConnectionLifecycle     ConnectionLifecycleSnapshot
 	TunChannelAlive         bool
 	InterfaceRefreshCount   uint64
 	InterfaceEnumCount      uint64
@@ -101,23 +102,24 @@ type RuntimeTrafficStats struct {
 }
 
 type MetricsSnapshot struct {
-	SessionID               uint64      `json:"sessionId"`
-	ToolchainPatchID        string      `json:"toolchainPatchId"`
-	Running                 bool        `json:"running"`
-	TunChannelAlive         bool        `json:"tunChannelAlive"`
-	UptimeMs                int64       `json:"uptimeMs"`
-	TunInterface            string      `json:"tunInterface"`
-	TunRxBytes              uint64      `json:"tunRxBytes"`
-	TunTxBytes              uint64      `json:"tunTxBytes"`
-	TunRxPackets            uint64      `json:"tunRxPackets"`
-	TunTxPackets            uint64      `json:"tunTxPackets"`
-	TunRxErrors             uint64      `json:"tunRxErrors"`
-	TunTxErrors             uint64      `json:"tunTxErrors"`
-	TunRxDrops              uint64      `json:"tunRxDrops"`
-	TunTxDrops              uint64      `json:"tunTxDrops"`
-	ActiveConnections       int64       `json:"activeConnections"`
-	OpenFdCount             int         `json:"openFdCount"`
-	FdBreakdown             FdBreakdown `json:"fdBreakdown"`
+	SessionID               uint64                      `json:"sessionId"`
+	ToolchainPatchID        string                      `json:"toolchainPatchId"`
+	Running                 bool                        `json:"running"`
+	TunChannelAlive         bool                        `json:"tunChannelAlive"`
+	UptimeMs                int64                       `json:"uptimeMs"`
+	TunInterface            string                      `json:"tunInterface"`
+	TunRxBytes              uint64                      `json:"tunRxBytes"`
+	TunTxBytes              uint64                      `json:"tunTxBytes"`
+	TunRxPackets            uint64                      `json:"tunRxPackets"`
+	TunTxPackets            uint64                      `json:"tunTxPackets"`
+	TunRxErrors             uint64                      `json:"tunRxErrors"`
+	TunTxErrors             uint64                      `json:"tunTxErrors"`
+	TunRxDrops              uint64                      `json:"tunRxDrops"`
+	TunTxDrops              uint64                      `json:"tunTxDrops"`
+	ActiveConnections       int64                       `json:"activeConnections"`
+	ConnectionLifecycle     ConnectionLifecycleSnapshot `json:"connectionLifecycle"`
+	OpenFdCount             int                         `json:"openFdCount"`
+	FdBreakdown             FdBreakdown                 `json:"fdBreakdown"`
 	StartCount              uint64      `json:"startCount"`
 	StartFailureCount       uint64      `json:"startFailureCount"`
 	StopCount               uint64      `json:"stopCount"`

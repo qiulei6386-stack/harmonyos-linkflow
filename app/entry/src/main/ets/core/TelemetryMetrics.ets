@@ -1,5 +1,5 @@
 import type { BridgeIoStats } from '../common/EventLogBuffer';
-import type { FdBreakdownSnapshot, PowerSnapshot } from '../common/ProbeModels';
+import type { ConnectionLifecycleSnapshot, FdBreakdownSnapshot, PowerSnapshot } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 import type { AppKilledDiagnosticRecord } from '../common/SystemDiagnosticsParser';
 
@@ -19,6 +19,7 @@ export interface CoreRuntimeMetricsSnapshot {
   tunRxDrops?: number;
   tunTxDrops?: number;
   activeConnections?: number;
+  connectionLifecycle?: ConnectionLifecycleSnapshot;
   openFdCount?: number;
   fdBreakdown?: FdBreakdownSnapshot;
   startCount: number;

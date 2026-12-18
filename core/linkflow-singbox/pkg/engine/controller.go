@@ -657,6 +657,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 		TunRxDrops:              traffic.RxDrops,
 		TunTxDrops:              traffic.TxDrops,
 		ActiveConnections:       traffic.ActiveConnections,
+		ConnectionLifecycle:     traffic.ConnectionLifecycle,
 		OpenFdCount:             fdBreakdown.Total,
 		FdBreakdown:             fdBreakdown,
 		StartCount:              startCount,

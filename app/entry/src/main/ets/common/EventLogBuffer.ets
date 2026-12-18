@@ -174,6 +174,9 @@ export class EventLogBuffer {
           em.lastErrorCode ?? '',
           em.fdBreakdown !== undefined
             ? `${em.fdBreakdown.socketTotal}:${em.fdBreakdown.tcpSockets}:${em.fdBreakdown.udpSockets}:${em.fdBreakdown.anonInodeEventpoll}:${em.fdBreakdown.anonInodeOther}:${em.fdBreakdown.regularFile}`
+            : '',
+          em.connectionLifecycle !== undefined
+            ? `${em.connectionLifecycle.stream.active}:${em.connectionLifecycle.packet.active}:${em.connectionLifecycle.flow.active}:${em.connectionLifecycle.halfClosedActive}:${em.connectionLifecycle.staleReclaimed}`
             : ''
         ].join(',');
     return [
