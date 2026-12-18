@@ -100,6 +100,11 @@ ArkTS 核心管理层 (ets/core/，严格禁止 @kit.ArkUI 与 Record<>)
    - **`ohos-go 19667c7` 网卡/地址查询 FD 与原生内存泄漏修复**：审核并加固 `third_party/patches/0001-ohos-go-19667c7-fix-net-ifaddrs-fd-leak.patch`（覆盖 `interfaceTable` / `interfaceAddrTable` 全部成功、异常残留 `errno`、`res == nil` 与 `Socket` 失败提前返回路径，配合空指针安全 `_C_freeifaddrs`），通过 `third_party/sing-box-lock.json` 锁定补丁与基线/目标文件 SHA-256；由 `scripts/prepare_ohos_go_overlay.py` 与 `scripts/build_libsingbox_ohos.sh` 自动在隔离工作目录生成 Go `-overlay`（绝不改动全局 SDK / 系统 Go，自动识别已打补丁的独立副本防止重复应用）；在 `scripts/verify_tlsdesc_elf.py` 强制校验动态符号表 `getifaddrs` ↔ `freeifaddrs` 成对导入（`--require-ifaddrs-fix`）并在二进制中注入 `ToolchainPatchID`；在 Go 引擎新增 `InterfaceQueryTracker` 脱敏统计 `interfaceRefreshCount` / `interfaceEnumCount` / `interfaceAddrQueryCount` / `interfaceRefreshSkipped` / `lastInterfaceCount` 并抑制离线与短窗重复刷新；
    - **修复多次独立切网触发 L1 → L2 → L3 错误逐级升级与跨重启流量相减**：重构 `GradedRecoveryExecutor`，将普通物理切网/离线复网与真实故障事件彻底分离（正常切网不再消耗 L1/L2/L3 故障额度）；将命令执行成功标记为 `AWAITING_VERIFICATION` 而非已解决，仅在收到同会话新鲜双向业务证据或端到端核验（拒绝零流量空闲、拒绝直连回退、拒绝 L3 `initializeProbeTunnel` 提前清空）后通过 `confirmBusinessRecovery()` 清零当次故障计数，同时保留跨事件滑动窗全局限频保护；`TrafficRateTracker`、`ConnectionDiagnostics`、`ConnectionController` 与 `LinkFlowVpnExtensionAbility` 全面按 `coreSessionId` 隔离计数纪元，禁止跨核心重启或 TUN 重建直接相减累计流量。
 
+5. **第三轮真机复测后的 P0/P1 修复（`0c74c49` 之后）**：
+   - **P0 连接资源与半关闭协程回收（`ConnectionRegistry`）**：第三轮真机测试证明 `ohos-go 19667c7` 补丁已使 FD 冷却基线收敛至 `41 → 46 → 44 → 46`、套接字收敛至 `3 → 7 → 7 → 7`，但暴露出切网后 `activeConnections`（`4 → 7 → 10`）与 `numGoroutine`（`19 → 22 → 25`）每轮各净增 3 的新问题。根因定位于 `sing-box v1.14.9` `ConnectionManager.CloseAll()` 仅关闭出站 OS 套接字，而当远端先发 FIN 触发 `finishConnectionCopy` -> `gTCPConn.CloseWrite()` 半关闭后，下载协程已退出，上传协程仍无超时阻塞于 `gTCPConn.WaitReadBuffer()`，因此离线/硬切网关闭出站套接字不会唤醒入站上传协程。现新增平台无关的 `ConnectionRegistry`（`core/linkflow-singbox/pkg/engine/connection_tracker.go`），在 `backend_singbox.go` 统一按 `stream`/`packet`/`flow` 三类追踪创建、关闭、存活时长、关闭原因与半关闭状态：离线/硬切网时按切换前序号 `CloseAllBefore(cutoffSeq, reason)` 与 `Stop()` 同步真实关闭旧入站句柄并安全唤醒读阻塞（`SoftResetOnly` 绝不断开健康长连接）；对无切网场景下的废弃半关闭 TCP 流设置 60s 仅在上传零字节时生效的 linger 回收（活跃半关闭上传自动续期）；并对外透传 `connectionLifecycle` 与 `startCount`/`stopCount`；
+   - **P0 恢复机制三类时序修复**：重构 `GradedRecoveryExecutor` 将 `OFFLINE_PAUSED`、`RECOVERY_IN_FLIGHT`（含带 `operationId` 与 45s 有界超时的异步 L3 重建）与 `AWAITING_VERIFICATION` 严格分离——异步 L3 重建期间重叠断网/复网不再误升 L4，迟到/重复/错代/停服后 L3 回调自动忽略；`confirmBusinessRecovery()` 强制校验执行器实时在线状态（`this.networkAvailable`）、原始采样时间 `verifiedAtMs`（拒绝早于本次故障/恢复完成及上一故障复放证据）与 `episodeId`/`actionId`/`coreSessionId` 绑定，并修复扩展侧 `CONFIRM_BUSINESS_RECOVERY` 误用接收时刻 `Date.now()` 的问题；待验证期间反复物理切网不再消耗 L1→L4 预算；
+   - **P1 保活与低功耗深化**：`PowerPolicyEngine.evaluateTrafficActivity()` 在熄屏态过滤 `<2 KiB` 微弱协议保活报文（解决第三轮 52B/156B TCP ACK 阻挡进入 `SCREEN_OFF_IDLE` 的问题），并将熄屏冷却收敛为有界指数退避（`20.5s → 60s → 180s` 后停止定时器，保护长连接传输同时消除周期性唤醒）；`SCREEN_OFF_IDLE` 日志刷盘延长至 60s 且入态一次性刷盘，`SCREEN_ON` 主动刷新快照；Go 核心引入 60s `FreeOSMemory` 冷却防抖（`freeOsDebouncedCount`）抑制快速开关屏 GC 抖动；`ConnectionNotificationService` 缓存 `WantAgent` 减少 IPC，且 UI `dispose()` 在独立 VPN 扩展仍存活时保留通知卡片并通知扩展进入后台态。
+
 ---
 
 ## 5. 验证状态边界（严守实事求是原则）
@@ -107,10 +112,12 @@ ArkTS 核心管理层 (ets/core/，严格禁止 @kit.ArkUI 与 Record<>)
 | 验证项 | 验证等级 | 具体说明 |
 | --- | --- | --- |
 | 阶段一修复与回归（`Sanitizer`、`VpnConfigRules`、`VpnStateReconciler`、`AppVisibilityClassifier`） | **自动化验证通过（Linux VM）** | `verify_stage1.py` + `tests/stage1/stage1_logic.test.mjs` 13/13（6 suites）通过 |
-| 阶段二全部核心逻辑（含第二轮 P0 恢复升级 A/B/C 三组回归：12 次独立切网零升级、12 次独立故障新鲜业务恢复重置、全局限频防风暴、单次持续故障 L1→L2→L3→L4 无循环、跨核心重启计数防相减） | **自动化验证通过（Linux VM）** | `verify_stage2.py` + `tests/stage2/stage2_core.test.mjs` 27/27（17 suites）通过 |
-| Go 核心（含 `InterfaceQueryTracker`、`ToolchainPatchID`、`ManagedTunFd`、`FdBreakdown`、无切网对照与 3 轮切网、TUN 致命退出、离线快拒、内存/GC A/B 与 10 个 `LF_*` 导出） | **自动化验证通过（Linux VM）** | `go vet ./...`、`go test -count=1 -v -race ./...` 11/11 通过 + 带 `ToolchainPatchID` 的 `c-shared` 构建通过 |
+| 阶段二全部核心逻辑（含第三轮 P0 恢复时序回归与 P1 保活/低功耗回归） | **自动化验证通过（Linux VM）** | `verify_stage2.py` + `tests/stage2/stage2_core.test.mjs` 32/32（19 suites）通过 |
+| 第三轮原始恢复时序复现脚本（未改动原文件） | **离线模拟回归通过（Linux VM）** | `node tests/stage2/2026-12-18-round3/recovery-timing-repro.mjs --check` 3/3 `PASS`（退出码 0），且 `unverified_fault_then_handoffs` 保持 `tiers: [1]`、`delayed_confirmation_while_offline.accepted === false` |
+| Go 核心（含 `ConnectionRegistry` 固定负载对照、3 轮半关闭切网回归、12 轮切网压测、半关闭 linger、`SoftResetOnly` 保活、`FreeOSMemory` 防抖、`InterfaceQueryTracker`、`ManagedTunFd`、`FdBreakdown` 与 10 个 `LF_*` 导出） | **自动化验证通过（Linux VM）** | `go vet ./...`、`go test -count=1 -v -race ./...` 16/16 通过 + 带 `ToolchainPatchID` 的 `c-shared` 构建通过 |
 | `ohos-go 19667c7` 补丁锁校验/隔离 Overlay（含真实 `19667c7` 上游文件端到端测试）+ ELF64 AArch64 `TLSDESC` / `freeifaddrs` 导入校验 + C++ NAPI 语法检查 | **自动化验证通过（Linux VM）** | `prepare_ohos_go_overlay.py --self-test` + `verify_tlsdesc_elf.py --self-test` + `g++ -std=c++17 -fsyntax-only -Wall -Wextra -Werror` 零告警通过 |
 | `ohos-go v1.26.5-beta1`（19667c7 + 隔离 overlay）交叉编译完整 `sing-box v1.14.9` `-tags singbox` 生成 `libsingbox.so` | **待本地工作站验证** | 当前云端 VM 无 OpenHarmony NDK 与自举版 `ohos-go` 工具链 |
 | DevEco Studio 26.0.0 Release 编译 ArkTS + `liblinkflow_napi.so` + 签名 HAP | **待本地工作站验证** | 需本地 HarmonyOS 7.0 (API 26) SDK 与本机调试签名 |
-| HarmonyOS 7.0 第三轮真机复测（`fd-repro` 对照、完整 VPN 不切网 + ≥3 轮切网 FD/套接字收敛、`l2Calls==0 && l3Calls==0` 恢复验收、通过后再推进拔线 4 组 `2h–72h` 长测） | **待真机验证** | 严格按 [stage2-device-test-runbook.md](stage2-device-test-runbook.md) 第八章执行 |
+| HarmonyOS 7.0 第四轮真机复测（固定负载对照 + 3 轮/≥10 轮切网活动连接/协程/FD 收敛、恢复时序与正常切网零重启、熄屏降档与唤醒首请求、Dry-Run >65s、停服清理；通过后推进拔线 4 组 `2h–72h` 长测） | **待真机验证** | 严格按 [stage2-device-test-runbook.md](stage2-device-test-runbook.md) 第九章执行 |
+
 

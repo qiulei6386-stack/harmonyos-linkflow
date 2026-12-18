@@ -242,3 +242,85 @@ git revert --no-edit 74d532f
 git revert --no-edit 7e9ae0a
 ```
 
+---
+
+## 九、第四轮真机复测与拔线长测衔接操作手册（连接/协程回收、恢复时序与保活省电验收）
+
+> 本节针对第三轮真机测试（`tests/stage2/2026-12-18-round3/`，归档提交 `0c74c49`，被测版本 `6b131e2`）确认的两项 P0 问题及 P1 低功耗优化——**① 切网后半关闭入站 TCP 流与上传协程残留导致 `activeConnections`（`4→7→10`）与 `numGoroutine`（`19→22→25`）阶梯增长**、**② 恢复执行器三类时序缺陷（异步 L3 重建期间误升 L4、旧/复放/离线确认清错新故障、待验证期反复切网消耗 L1→L4 预算）**、**③ 熄屏微弱保活报文阻挡 `SCREEN_OFF_IDLE` 与高频切屏 `FreeOSMemory` 抖动**——给出第四轮可直接执行的本机编译、短期门禁复测与拔线长测衔接手册。
+
+### 1. 构建前主机端门禁与干净 ARM64 编译
+
+1. 拉取最新 `develop` 分支，确认所有自动化门禁与原始第三轮复现脚本全绿（**严禁修改 `tests/stage2/2026-12-18-round3/` 内任何原始文件**）：
+   ```bash
+   git fetch origin && git checkout develop && git pull --ff-only
+   python3 scripts/verify_stage2.py
+   node tests/stage2/2026-12-18-round3/recovery-timing-repro.mjs --check
+   node --test tests/stage1/stage1_logic.test.mjs
+   node --test tests/stage2/stage2_core.test.mjs
+   (cd core/linkflow-singbox && go vet ./... && go test -count=1 -v -race ./...)
+   ```
+   确认：
+   - `recovery-timing-repro.mjs --check` 三条回归断言全部输出 `PASS` 且退出码为 `0`，同时 `unverified_fault_then_handoffs.tiers == [1]`、`delayed_confirmation_while_offline.accepted == false`；
+   - Go 竞态检测包含固定负载对照、3 轮半关闭切网回归、12 轮连续切网压力测试与半关闭 linger 超时回收测试全部通过。
+2. 沿用锁定的 `ohos-go 19667c7` 隔离 overlay 流程干净构建 `libsingbox.so` 并执行二进制校验：
+   ```bash
+   export OHOS_NDK_HOME="<本地 DevEco SDK native 路径>"
+   export OHOS_GO_BIN="<本地 ohos-go 19667c7 bin/go 路径>"
+   rm -rf core/linkflow-singbox/build app/entry/libs/arm64-v8a/libsingbox.so
+   bash scripts/build_libsingbox_ohos.sh
+   ```
+   确认脚本自动通过 `prepare_ohos_go_overlay.py` 哈希锁校验、`ToolchainPatchID=ohos-go-19667c7-ifaddrs-fix-v1` 注入与 `verify_tlsdesc_elf.py --require-ifaddrs-fix` 校验。
+3. 使用 DevEco Studio 26.0.0 Release（HarmonyOS 7.0 / API 26）本地签名编译 HAP 并安装至真机。
+
+### 2. 短期门禁真机复测（全部通过后方可进入拔线长测）
+
+全程保留仅接管系统浏览器（`com.huawei.hmos.browser`）白名单保护与默认路由默认关闭设置：
+
+1. **固定负载不切网对照（Group A）**：
+   - 在稳定 Wi-Fi 下以系统浏览器执行固定次数非缓存随机请求，记录 **基线 / 峰值 / 冷却 30s / 90s / 180s / 超过超时上限（≥310s）** 的 `observedAtIso`、`snapshotUpdatedAtMs`、`snapshotAgeSec`、`openFdCount`、`fdBreakdown`、`activeConnections`、`connectionLifecycle`（`stream`/`packet`/`flow` 的 `created`/`closed`/`active`/`maxLiveAgeMs`/关闭原因、`halfClosedActive`、`staleReclaimed`）、`numGoroutine`、`processRssBytes`、`numGc`。
+2. **连续 3 轮切网回归 + ≥10 轮连续切网压力测试（Group B / C）**：
+   - 在同一外层会话内（不手动重连），先完成 3 轮、再扩展至 **≥10 轮** `Wi-Fi -> 蜂窝 -> 飞行模式(≥15s) -> 恢复 Wi-Fi`，每轮发起非缓存随机请求；
+   - 记录每轮飞行模式期间及复网后 **30s / 90s / 180s / 超过半关闭 linger（>65s）与 UDP NAT 超时上限（>310s）** 的 `openFdCount`、`socketTotal`、`activeConnections`、`connectionLifecycle`、`numGoroutine`、`processRssBytes`、`numGc` 与 `snapshotAgeSec`；
+   - **硬验收标准**：
+     - 飞行模式期间 `activeConnections` 回落至 `0`（消除第三轮 `0 → 3 → 6` 残留），`connectionLifecycle.stream.closedOffline` 与 `closedNetworkReset` 真实递增；
+     - 3 轮及 10 轮切网冷却后 `openFdCount`、`socketTotal`、`activeConnections` 与 `numGoroutine` 不再呈阶梯式增长；对少量仍保留的活跃长连接，通过 `connectionLifecycle` 明确归属（stream/packet/flow）、上限及释放条件；
+     - 全程 `coreMetrics.startCount == 1`、`coreSessionId` 不跳变、`uptimeMs` 连续、`recoverySummary.l2Calls == 0`、`recoverySummary.l3Calls == 0`，无需人工重连。
+3. **锁屏省电降档、唤醒首请求与 UI 解耦核验**：
+   - 正常浏览后锁屏保持空闲 60 秒以上：验证即使存在少量 TCP keepalive 报文（`<2 KiB`），扩展仍能自动进入 `SCREEN_OFF_IDLE (28 MiB / GOGC 25)` 且无周期性唤醒，快速开关屏时 `freeOsDebouncedCount` 生效抑制重复 `FreeOSMemory`；
+   - 解锁后 **先不要打开 LinkFlow、不要点击重连**，直接通过纳入白名单的系统浏览器发起非缓存随机请求，记录首次请求是否成功、实际耗时、预期出口与同窗口双向流量增量，随后再核对 LinkFlow 快照；
+   - 验证 LinkFlow 退后台或主界面销毁时，只要独立 VPN 扩展仍在运行，通知栏连接状态卡片继续保留且不中断数据面转发。
+4. **保留项与干净停服回归**：
+   - **Dry-Run 退后台 >65 秒**：确认不触发 45s watchdog 误停，返回前台仍正常运行；
+   - **停止后清理**：确认系统路由消失、扩展退出、`ext_runtime_snapshot.json` 为 `DESTROYED / IDLE / DISCONNECTED`、`tunFd == -1`、`singbox_runtime_config.json` 与临时草稿均已清理。
+
+### 3. 拔线长测与四组同条件功耗对照（短期门禁通过后执行）
+
+短期门禁全部达标后，按 `docs/stability-acceptance.md` 逐步推进 **2 小时 -> 8 小时整夜锁屏 -> 24 小时日常 -> 48 小时 -> 72 小时**：
+
+- **必须拔掉 USB 供电线、脱离调试器**（USB 供电期间电量恒定数据严禁用于证明续航改善）。
+- **必须分开测试两类负载**：
+  - **完全空闲场景**：锁屏期间严禁制造任何定时请求、应用层心跳或持续调试采集；次日解锁后先由白名单浏览器发起非缓存请求并如实记录首次成败与耗时（未观测时段严禁宣称零断流）。
+  - **持续真实业务场景**：保持四组一致的浏览/视频/消息业务节奏。
+- **四组同设备、同网络、同节点、同负载、同时长轮换对照**：
+  1. `no_vpn_idle_baseline`（无 VPN 空闲基线）
+  2. `clashbox_baseline`（ClashBox 对照组，记录是否关闭非合规保活选项）
+  3. `linkflow_normal`（LinkFlow 正常模式）
+  4. `linkflow_low_power`（LinkFlow 低功耗模式）
+- 统一复制新版 [tests/stage2/device_evidence_template.json](../tests/stage2/device_evidence_template.json)（`2.7.0-round4-lifecycle-timing-gate`），归档至独立新目录 `tests/stage2/<YYYY-MM-DD>-round4/`（严禁覆盖 Round 1/2/3 与阶段一历史证据）。
+
+### 4. 第四轮修复独立回退命令（按提交职责可逐项回退）
+
+如需针对任一改动进行 A/B 对照定位，可在本地临时分支独立回退（严禁强推 `develop` 或修改 `main`）：
+
+```bash
+# 1. 仅回退 P1 保活与低功耗优化
+git revert --no-edit ca06741
+
+# 2. 仅回退 P0 #2 恢复机制时序修复
+git revert --no-edit 4d1234a
+
+# 3. 仅回退 P0 #1 连接资源及协程回收修复
+git revert --no-edit 62c9725
+```
+
+

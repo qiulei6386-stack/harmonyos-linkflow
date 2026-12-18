@@ -91,6 +91,7 @@ def main() -> int:
         GO_CORE_DIR / "include" / "linkflow_singbox.h",
         GO_CORE_DIR / "cmd" / "libsingbox" / "main.go",
         GO_CORE_DIR / "pkg" / "engine" / "controller.go",
+        GO_CORE_DIR / "pkg" / "engine" / "connection_tracker.go",
         GO_CORE_DIR / "pkg" / "engine" / "tun_fd_lifecycle.go",
         GO_CORE_DIR / "pkg" / "engine" / "interface_query_tracker.go",
         GO_CORE_DIR / "pkg" / "engine" / "backend_stub.go",
@@ -192,10 +193,14 @@ def main() -> int:
             for req_r3 in ("toolchainPatchVerification", "recoveryEscalationAudit", "retainedRegressionGuards"):
                 if req_r3 not in r3_gate:
                     errors.append(f"device_evidence_template.json missing round3P0VerificationGate.{req_r3}")
+            r4_gate = tpl.get("round4VerificationGate", {})
+            for req_r4 in ("connectionAndGoroutineReclamation", "recoveryTimingAndNormalSwitchAudit", "keepaliveAndPowerGate"):
+                if req_r4 not in r4_gate:
+                    errors.append(f"device_evidence_template.json missing round4VerificationGate.{req_r4}")
         except Exception as exc:
             errors.append(f"Invalid JSON in device_evidence_template.json: {exc}")
 
-    # 6. Verify historical Stage 1/2 evidence (including Round 1 & Round 2) & baseline docs were NOT overwritten
+    # 6. Verify historical Stage 1/2 evidence (Round 1, Round 2, Round 3) & baseline docs were NOT overwritten
     diff_ev = subprocess.run(
         [
             "git",
@@ -227,7 +232,16 @@ def main() -> int:
     if diff_r2.returncode != 0 or diff_r2.stdout.strip():
         errors.append("Historical Stage 2 Round 2 archive (tests/stage2/2026-12-18-round2) was unexpectedly modified!")
 
-    # 7. Verify build script syntax, ohos-go overlay patch verifier self-test, and ELF verifier self-test
+    diff_r3 = subprocess.run(
+        ["git", "diff", "0c74c49", "--", "tests/stage2/2026-12-18-round3"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if diff_r3.returncode != 0 or diff_r3.stdout.strip():
+        errors.append("Historical Stage 2 Round 3 archive (tests/stage2/2026-12-18-round3) was unexpectedly modified!")
+
+    # 7. Verify build script syntax, ohos-go overlay patch verifier, ELF verifier, and Round 3 recovery timing repro
     sh_chk = subprocess.run(["bash", "-n", str(REPO_ROOT / "scripts" / "build_libsingbox_ohos.sh")], capture_output=True, text=True)
     if sh_chk.returncode != 0:
         errors.append(f"build_libsingbox_ohos.sh syntax check failed: {sh_chk.stderr}")
@@ -244,13 +258,21 @@ def main() -> int:
     if elf_chk.returncode != 0:
         errors.append(f"verify_tlsdesc_elf.py --self-test failed: {elf_chk.stdout} {elf_chk.stderr}")
 
+    repro_path = REPO_ROOT / "tests" / "stage2" / "2026-12-18-round3" / "recovery-timing-repro.mjs"
+    if not repro_path.is_file():
+        errors.append(f"Missing Round 3 recovery timing repro script: {repro_path}")
+    else:
+        repro_chk = subprocess.run(["node", str(repro_path), "--check"], cwd=REPO_ROOT, capture_output=True, text=True)
+        if repro_chk.returncode != 0:
+            errors.append(f"Round 3 recovery-timing-repro.mjs --check failed:\n{repro_chk.stderr}\n{repro_chk.stdout}")
+
     if errors:
         print("STAGE 2 VERIFICATION FAILED:")
         for e in errors:
             print(f"  - {e}")
         return 1
 
-    print("STAGE 2 VERIFICATION PASSED: licenses, lockfile, ohos-go overlay patch, C++ NAPI, Go core, strict ArkTS decoupling, build scripts, and Round 1/2 evidence integrity verified.")
+    print("STAGE 2 VERIFICATION PASSED: licenses, lockfile, ohos-go overlay patch, C++ NAPI, Go core, strict ArkTS decoupling, build scripts, Round 1/2/3 evidence integrity, and Round 3 recovery-timing-repro verified.")
     return 0
 
 

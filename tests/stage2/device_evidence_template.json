@@ -1,6 +1,6 @@
 {
-  "templateVersion": "2.6.0-round3-p0-gate",
-  "disclaimer": "Sanitized Stage 2/3/6 stability, FD-release, recovery-audit, & power evidence template aligned with docs/stability-acceptance.md, docs/stage2-background-stability-and-power.md, and docs/stage2-device-test-runbook.md. Never include real endpoints, credentials, SSID, serial numbers, or raw hilogs. Always record snapshotUpdatedAtMs alongside observedAtIso so stale snapshots are never misread. Unobserved intervals must NEVER be claimed as zero disconnects.",
+  "templateVersion": "2.7.0-round4-lifecycle-timing-gate",
+  "disclaimer": "Sanitized Stage 2/3/4/6 stability, FD/connection/goroutine-reclamation, recovery-timing, & power evidence template aligned with docs/stability-acceptance.md, docs/stage2-background-stability-and-power.md, and docs/stage2-device-test-runbook.md. Never include real endpoints, credentials, SSID, serial numbers, or raw hilogs. Always record snapshotUpdatedAtMs alongside observedAtIso and snapshotAgeSec so stale snapshots are never misread. Unobserved intervals must NEVER be claimed as zero disconnects. USB-powered readings MUST NEVER be used to prove battery-life improvements.",
   "comparisonGroups": [
     "no_vpn_idle_baseline",
     "clashbox_baseline",
@@ -26,8 +26,13 @@
     "peakTempC",
     "gcCount",
     "forcedFreeOsCount",
+    "freeOsDebouncedCount",
     "openFdDelta",
     "fdBreakdown",
+    "activeConnections",
+    "connectionLifecycle",
+    "numGoroutine",
+    "startCount",
     "interfaceRefreshCount",
     "interfaceEnumCount",
     "interfaceAddrQueryCount",
@@ -50,7 +55,85 @@
     "debuggerDetached": true,
     "splitTunnelScopeAligned": true,
     "browserOnlyWhitelistVerified": true,
+    "defaultRouteOffByDefaultVerified": true,
     "unalignedConditions": ""
+  },
+  "round4VerificationGate": {
+    "connectionAndGoroutineReclamation": {
+      "notes": "Verify fixed-load control, 3-round continuous switch, and >=10-round switch stress. Record 30s/90s/180s AND post-timeout ceiling (>65s half-close linger & >310s UDP NAT ceiling) plus post-stop. ActiveConnections, connectionLifecycle (stream/packet/flow), and numGoroutine MUST NOT stair-step across switch rounds.",
+      "fixedLoadControl": {
+        "baseline": { "observedAtIso": "", "snapshotUpdatedAtMs": null, "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null, "numGc": null },
+        "peak": { "observedAtIso": "", "snapshotUpdatedAtMs": null, "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null, "numGc": null },
+        "cooldown30s": { "observedAtIso": "", "snapshotUpdatedAtMs": null, "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null, "numGc": null },
+        "cooldown90s": { "observedAtIso": "", "snapshotUpdatedAtMs": null, "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null, "numGc": null },
+        "cooldown180s": { "observedAtIso": "", "snapshotUpdatedAtMs": null, "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null, "numGc": null },
+        "postTimeoutCeiling": { "observedAtIso": "", "snapshotUpdatedAtMs": null, "snapshotAgeSec": null, "elapsedSinceLastRequestSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null, "numGc": null }
+      },
+      "threeRoundSwitchCheckpoints": [
+        {
+          "round": 1,
+          "offline": { "observedAtIso": "", "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null },
+          "cooldown30s": { "observedAtIso": "", "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null },
+          "cooldown90s": { "observedAtIso": "", "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null },
+          "cooldown180s": { "observedAtIso": "", "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null }
+        },
+        {
+          "round": 2,
+          "offline": { "observedAtIso": "", "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null },
+          "cooldown30s": { "observedAtIso": "", "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null },
+          "cooldown90s": { "observedAtIso": "", "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null },
+          "cooldown180s": { "observedAtIso": "", "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null }
+        },
+        {
+          "round": 3,
+          "offline": { "observedAtIso": "", "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null },
+          "cooldown30s": { "observedAtIso": "", "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null },
+          "cooldown90s": { "observedAtIso": "", "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null },
+          "cooldown180s": { "observedAtIso": "", "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null },
+          "postTimeoutCeiling": { "observedAtIso": "", "snapshotAgeSec": null, "elapsedSinceRestoreSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null }
+        }
+      ],
+      "tenRoundSwitchStress": {
+        "targetRounds": 10,
+        "completedRounds": null,
+        "roundStartSnapshot": { "observedAtIso": "", "openFdCount": null, "socketTotal": null, "activeConnections": null, "numGoroutine": null, "processRssBytes": null },
+        "perRoundOfflineActiveAndGo": [],
+        "afterRound10Cooldown30s": { "observedAtIso": "", "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null },
+        "afterRound10Cooldown90s": { "observedAtIso": "", "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null },
+        "afterRound10Cooldown180s": { "observedAtIso": "", "snapshotAgeSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null },
+        "afterRound10PostTimeoutCeiling": { "observedAtIso": "", "snapshotAgeSec": null, "elapsedSec": null, "openFdCount": null, "socketTotal": null, "activeConnections": null, "connectionLifecycle": null, "numGoroutine": null, "processRssBytes": null },
+        "residualOwnershipAndBoundsExplanation": ""
+      }
+    },
+    "recoveryTimingAndNormalSwitchAudit": {
+      "hostReproScriptPassCount": null,
+      "outerVpnGenerationStable": null,
+      "coreSessionIdSequence": [],
+      "startCountPublishedAndEqualsOne": null,
+      "coreRestartCount": null,
+      "tunRebuildCount": null,
+      "l1Calls": null,
+      "l2Calls": null,
+      "l3Calls": null,
+      "l4Calls": null,
+      "rejectedConfirmCount": null,
+      "manualReconnectCount": 0
+    },
+    "keepaliveAndPowerGate": {
+      "screenOffReachedIdleUnderKeepaliveTrickle": null,
+      "screenOffIdleMemLimitMb": null,
+      "screenOffIdleGoGc": null,
+      "freeOsDebouncedCount": null,
+      "wakeFirstUncachedRequestBeforeOpeningApp": {
+        "success": null,
+        "latencyMs": null,
+        "expectedChannelMatched": null,
+        "sameWindowBidirectionalDeltaPositive": null
+      },
+      "dryRunBackgroundOver65sNoMisStop": null,
+      "uiExitPreservedNotificationCardWhileVpnActive": null,
+      "postStopCleanNoResidualRoutesExtensionOrConfig": null
+    }
   },
   "round3P0VerificationGate": {
     "toolchainPatchVerification": {
