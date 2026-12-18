@@ -64,6 +64,7 @@ before(async () => {
 
   const storagePath = transpileRelFile('core/FileStorageBackend.ets', tmpDir);
   const vaultPath = transpileRelFile('core/SecureCredentialVault.ets', tmpDir);
+  transpileRelFile('core/AirportSubscriptionParser.ets', tmpDir);
   const parserPath = transpileRelFile('core/ProfileImportParser.ets', tmpDir);
   const profileStorePath = transpileRelFile('core/ProfileStore.ets', tmpDir);
   transpileRelFile('core/AppSearchCatalogData.ets', tmpDir);

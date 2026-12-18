@@ -308,6 +308,7 @@ def main() -> int:
         "ImportPreviewGuard.ets",
         "FileStorageBackend.ets",
         "SecureCredentialVault.ets",
+        "AirportSubscriptionParser.ets",
         "ProfileImportParser.ets",
         "ProfileStore.ets",
         "SplitTunnelStore.ets",
@@ -346,6 +347,7 @@ def main() -> int:
         "HarmonyAssetVaultBackend.ets",
         "SandboxFileStorageBackend.ets",
         "SubscriptionFetchService.ets",
+        "QrScanService.ets",
         "RawfileRulePackLoader.ets",
         "HarmonyAppVisibilityService.ets",
         "ProfileLatencyService.ets",
@@ -419,6 +421,7 @@ def main() -> int:
         "ic_arrow_down.svg",
         "ic_arrow_up.svg",
         "ic_chevron_right.svg",
+        "ic_qr_scan.svg",
     ):
         if not (media_dir / icon_svg).is_file():
             errors.append(f"Missing bundled local monochrome SVG icon: {media_dir / icon_svg}")
@@ -484,6 +487,7 @@ def main() -> int:
         "ux_theme_import_timer.test.mjs",
         "review_fixes_regression.test.mjs",
         "plain_split_ux.test.mjs",
+        "airport_and_qr.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():

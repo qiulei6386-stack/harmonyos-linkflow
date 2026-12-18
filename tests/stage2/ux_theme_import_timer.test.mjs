@@ -81,6 +81,7 @@ before(async () => {
   const vaultPath = transpileRelFile('core/SecureCredentialVault.ets', tmpDir);
   const settingsPath = transpileRelFile('core/AppSettingsStore.ets', tmpDir);
   const themePath = transpileRelFile('ui/ThemeTokens.ets', tmpDir);
+  transpileRelFile('core/AirportSubscriptionParser.ets', tmpDir);
   const parserPath = transpileRelFile('core/ProfileImportParser.ets', tmpDir);
   const storePath = transpileRelFile('core/ProfileStore.ets', tmpDir);
   const telPath = transpileRelFile('core/TelemetryMetrics.ets', tmpDir);

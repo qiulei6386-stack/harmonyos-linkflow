@@ -50,6 +50,7 @@ before(async () => {
   const powerPath = transpileRelFile('core/PowerPolicyEngine.ets', tmpDir);
   const telPath = transpileRelFile('core/TelemetryMetrics.ets', tmpDir);
   const settingsPath = transpileRelFile('core/AppSettingsStore.ets', tmpDir);
+  transpileRelFile('core/AirportSubscriptionParser.ets', tmpDir);
   const parserPath = transpileRelFile('core/ProfileImportParser.ets', tmpDir);
   const themePath = transpileRelFile('ui/ThemeTokens.ets', tmpDir);
 

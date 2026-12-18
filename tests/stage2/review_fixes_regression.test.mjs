@@ -119,6 +119,7 @@ before(async () => {
   const vaultPath = transpileRelFile('core/SecureCredentialVault.ets', tmpDir);
   const splitPath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
   const receiptPath = transpileRelFile('core/ActiveScopeReceiptTracker.ets', tmpDir);
+  transpileRelFile('core/AirportSubscriptionParser.ets', tmpDir);
   const parserPath = transpileRelFile('core/ProfileImportParser.ets', tmpDir);
   const profileStorePath = transpileRelFile('core/ProfileStore.ets', tmpDir);
   const switchPath = transpileRelFile('core/ProfileSwitchCoordinator.ets', tmpDir);
