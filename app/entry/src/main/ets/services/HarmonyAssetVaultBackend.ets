@@ -15,15 +15,13 @@ const ASSET_ERR_NOT_FOUND: number = 24000002;
  *   and NEVER falls back to plaintext files.
  */
 export class HarmonyAssetVaultBackend implements CredentialVaultBackend {
-  private readonly encoder: util.TextEncoder = new util.TextEncoder();
+  private readonly encoder: util.TextEncoder = util.TextEncoder.create('utf-8');
   private readonly decoder: util.TextDecoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
 
   public isAvailable(): boolean {
     try {
-      // Verify AssetStoreKit API presence without leaking or writing probe secrets
-      return typeof asset.addSync === 'function' &&
-        typeof asset.querySync === 'function' &&
-        typeof asset.removeSync === 'function';
+      return asset.Accessibility.DEVICE_FIRST_UNLOCKED !== undefined &&
+        asset.ConflictResolution.OVERWRITE !== undefined;
     } catch (_err) {
       return false;
     }

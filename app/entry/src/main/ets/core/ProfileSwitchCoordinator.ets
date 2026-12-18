@@ -1,12 +1,23 @@
 import { ConnectionState } from '../common/ProbeModels';
 
+export interface ProfileValidationCheck {
+  ok: boolean;
+  errorMessage: string;
+}
+
+export interface ProfileConnectAttemptResult {
+  state: ConnectionState;
+  errorCode: string;
+  errorMessage: string;
+}
+
 export interface ProfileSwitchOps {
   getCurrentState: () => ConnectionState;
   getSelectedProfileId: () => string;
-  validateCandidateProfile: (profileId: string) => { ok: boolean; errorMessage: string };
+  validateCandidateProfile: (profileId: string) => ProfileValidationCheck;
   selectProfile: (profileId: string) => boolean;
   disconnectCurrent: () => Promise<ConnectionState>;
-  connectProfile: (profileId: string) => Promise<{ state: ConnectionState; errorCode: string; errorMessage: string }>;
+  connectProfile: (profileId: string) => Promise<ProfileConnectAttemptResult>;
 }
 
 export interface ProfileSwitchOutcome {

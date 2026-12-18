@@ -37,6 +37,7 @@ export class SubscriptionFetchService {
     try {
       const resp: http.HttpResponse = await client.request(check.normalizedUrl, {
         method: http.RequestMethod.GET,
+        maxRedirects: 0,
         expectDataType: http.HttpDataType.STRING,
         usingCache: false,
         connectTimeout: timeoutMs,

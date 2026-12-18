@@ -2,19 +2,19 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "LinkFlow Stage 1 feasibility verification module"
+      "value": "LinkFlow 原生安全网络连接管理客户端"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "LinkFlow Stage 1 verification console"
+      "value": "LinkFlow 安全网络连接管理主界面"
     },
     {
       "name": "EntryAbility_label",
-      "value": "LinkFlow Probe"
+      "value": "LinkFlow"
     },
     {
       "name": "vpn_ext_desc",
-      "value": "LinkFlow Stage 1 VPN extension ability probe"
+      "value": "LinkFlow 独立 VPN 扩展与核心连接服务"
     }
   ]
 }

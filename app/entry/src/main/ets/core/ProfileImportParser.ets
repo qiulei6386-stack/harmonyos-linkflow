@@ -37,6 +37,11 @@ export interface SubscriptionUrlValidation {
   errors: Array<string>;
 }
 
+interface ParsedHostPort {
+  host: string;
+  port: number;
+}
+
 const BASE64_ALPHABET: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
 export class ProfileImportParser {
@@ -446,7 +451,7 @@ export class ProfileImportParser {
     return map;
   }
 
-  private static splitHostPort(hostPortRaw: string): { host: string; port: number } | null {
+  private static splitHostPort(hostPortRaw: string): ParsedHostPort | null {
     const trimmed: string = hostPortRaw.replace(/\/$/, '').trim();
     if (trimmed.length === 0) {
       return null;
