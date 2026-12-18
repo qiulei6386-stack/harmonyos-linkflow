@@ -105,9 +105,9 @@ export class NotificationCardFormatter {
     }
 
     // Lock-screen safe: strictly no server domain/IP, node labels, credentials, or user data.
-    let additionalText: string = '点击管理连接';
+    let additionalText: string = '点击返回 LinkFlow 管理连接';
     if (input.state === ConnectionState.CONNECTED) {
-      additionalText = hasTraffic ? `累计 ↑${totalTx} ↓${totalRx}` : '累计流量 暂无数据';
+      additionalText = hasTraffic ? `累计 ↑${totalTx} ↓${totalRx}` : '累计流量 暂无数据 · 点击返回应用';
     }
 
     return {

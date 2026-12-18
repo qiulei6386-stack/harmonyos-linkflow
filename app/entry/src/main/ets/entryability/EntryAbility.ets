@@ -3,36 +3,27 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { window } from '@kit.ArkUI';
 import { hiAppEvent, hilog } from '@kit.PerformanceAnalysisKit';
 import { ProbeBridge } from '../common/ProbeBridge';
-import { ProbeEvent } from '../common/ProbeModels';
-import { Sanitizer } from '../common/Sanitizer';
+import type { ProbeEvent } from '../common/ProbeModels';
+import { SystemDiagnosticsParser } from '../common/SystemDiagnosticsParser';
+import type {
+  LastExitDetailSubset,
+  ParsedLastExitSummary,
+  ParsedSystemDiagnosticEvent
+} from '../common/SystemDiagnosticsParser';
 
 const LOG_DOMAIN: number = 0xD001;
 const LOG_TAG: string = 'LinkFlowEntry';
 
-interface SafeAppEventParamView {
-  time?: number | string;
-  reason?: string;
-  foreground?: boolean;
-  bundle_version?: string;
-  resource_type?: string;
-  pss_memory?: number;
-  rss_memory?: number;
-  cpu_usage?: number;
-  foreground_usage?: number;
-  background_usage?: number;
-  background_energy?: number | Array<number>;
-  foreground_energy?: number | Array<number>;
-  total_power?: number;
-  cpu_power?: number | Array<number>;
-  network_power?: number | Array<number>;
-}
-
 export default class EntryAbility extends UIAbility {
   private watcherRegistered: boolean = false;
+  private sysBridge: ProbeBridge | null = null;
+  private sysEventSeq: number = 0;
 
-  onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+  onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     AppStorage.setOrCreate<boolean>('isUiForeground', false);
+    this.sysBridge = new ProbeBridge(this.context.filesDir, 'sys');
     this.forwardNotificationAction(want);
+    this.recordLastExitDiagnostic(launchParam);
     this.registerSystemDiagnosticWatcher();
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onCreate');
   }
@@ -55,6 +46,56 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  private recordLastExitDiagnostic(launchParam: AbilityConstant.LaunchParam): void {
+    try {
+      const receivedAtMs: number = Date.now();
+      const reasonCode: number = Number(launchParam.lastExitReason ?? 0);
+      const reasonMsg: string = typeof launchParam.lastExitMessage === 'string' ? launchParam.lastExitMessage : '';
+      let detailSubset: LastExitDetailSubset | undefined = undefined;
+      if (launchParam.lastExitDetailInfo !== undefined && launchParam.lastExitDetailInfo !== null) {
+        const d = launchParam.lastExitDetailInfo;
+        detailSubset = {
+          exitSubReason: typeof d.exitSubReason === 'number' ? d.exitSubReason : undefined,
+          exitMsg: typeof d.exitMsg === 'string' ? d.exitMsg : undefined,
+          rss: typeof d.rss === 'number' ? d.rss : undefined,
+          pss: typeof d.pss === 'number' ? d.pss : undefined,
+          timestamp: typeof d.timestamp === 'number' ? d.timestamp : undefined,
+          processState: d.processState !== undefined ? Number(d.processState) : undefined,
+          killReason: typeof d.killReason === 'string' ? d.killReason : undefined
+        };
+      }
+      const parsed: ParsedLastExitSummary = SystemDiagnosticsParser.formatLastExitSummary(
+        reasonCode,
+        reasonMsg,
+        detailSubset,
+        receivedAtMs
+      );
+      AppStorage.setOrCreate<string>('linkflowLastExitSummary', parsed.sanitizedSummary);
+
+      if (this.sysBridge !== null) {
+        this.sysEventSeq += 1;
+        const level: 'info' | 'warn' = reasonCode === 0 || reasonCode === 1 || reasonCode === 7
+          ? 'info'
+          : 'warn';
+        const event: ProbeEvent = {
+          id: `sys_exit_${receivedAtMs}_${this.sysEventSeq}`,
+          timestampMs: receivedAtMs,
+          occurredAtMs: parsed.occurredAtMs,
+          receivedAtMs: receivedAtMs,
+          category: 'system',
+          source: 'system',
+          level: level,
+          code: reasonCode,
+          message: parsed.sanitizedSummary
+        };
+        this.sysBridge.appendEvent(event);
+        this.sysBridge.flushPendingEvents();
+      }
+    } catch (_err) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'recordLastExitDiagnostic failed');
+    }
+  }
+
   onDestroy(): void {
     if (this.watcherRegistered) {
       try {
@@ -63,6 +104,9 @@ export default class EntryAbility extends UIAbility {
         // ignore cleanup errors
       }
       this.watcherRegistered = false;
+    }
+    if (this.sysBridge !== null) {
+      this.sysBridge.flushPendingEvents();
     }
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onDestroy');
   }
@@ -101,7 +145,9 @@ export default class EntryAbility extends UIAbility {
 
   private registerSystemDiagnosticWatcher(): void {
     try {
-      const bridge: ProbeBridge = new ProbeBridge(this.context.filesDir, 'sys');
+      const bridge: ProbeBridge = this.sysBridge !== null
+        ? this.sysBridge
+        : new ProbeBridge(this.context.filesDir, 'sys');
       hiAppEvent.addWatcher({
         name: 'LinkFlowStage1Watcher',
         appEventFilters: [
@@ -116,104 +162,41 @@ export default class EntryAbility extends UIAbility {
           }
         ],
         onReceive: (_domain: string, appEventGroups: Array<hiAppEvent.AppEventGroup>) => {
+          const receivedAtMs: number = Date.now();
           for (let i = 0; i < appEventGroups.length; i++) {
             const group: hiAppEvent.AppEventGroup = appEventGroups[i];
             for (let j = 0; j < group.appEventInfos.length; j++) {
               const info: hiAppEvent.AppEventInfo = group.appEventInfos[j];
-              const summary: string = this.formatSafeAppEventSummary(info);
+              const rawJson: string = info.params !== undefined && info.params !== null
+                ? JSON.stringify(info.params)
+                : '{}';
+              const parsed: ParsedSystemDiagnosticEvent = SystemDiagnosticsParser.parseAppEvent(
+                info.name,
+                rawJson,
+                receivedAtMs
+              );
+              this.sysEventSeq += 1;
               const event: ProbeEvent = {
-                id: `sys_${Date.now()}_${i}_${j}`,
-                timestampMs: Date.now(),
+                id: `sys_${receivedAtMs}_${this.sysEventSeq}_${i}_${j}`,
+                timestampMs: receivedAtMs,
+                occurredAtMs: parsed.occurredAtMs,
+                receivedAtMs: parsed.receivedAtMs,
                 category: 'system',
                 source: 'system',
                 level: 'warn',
                 code: 0,
-                message: summary
+                message: parsed.sanitizedSummary
               };
               bridge.appendEvent(event);
             }
           }
+          bridge.flushPendingEvents();
         }
       });
       this.watcherRegistered = true;
     } catch (err) {
       const error: BusinessError = err as BusinessError;
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'HiAppEvent watcher registration failed code=%{public}d', error.code ?? -1);
-    }
-  }
-
-  private formatSafeAppEventSummary(info: hiAppEvent.AppEventInfo): string {
-    try {
-      const rawJson: string = info.params !== undefined && info.params !== null ? JSON.stringify(info.params) : '{}';
-      const parsed: SafeAppEventParamView = JSON.parse(rawJson) as SafeAppEventParamView;
-      const parts: Array<string> = [];
-      this.appendSafeField(parts, 'time', parsed.time);
-      this.appendSafeField(parts, 'reason', parsed.reason);
-      this.appendSafeField(parts, 'foreground', parsed.foreground);
-      this.appendSafeField(parts, 'bundle_version', parsed.bundle_version);
-      this.appendSafeField(parts, 'resource_type', parsed.resource_type);
-      this.appendSafeField(parts, 'pss_memory', parsed.pss_memory);
-      this.appendSafeField(parts, 'rss_memory', parsed.rss_memory);
-      this.appendSafeField(parts, 'cpu_usage', parsed.cpu_usage);
-      this.appendSafeField(parts, 'foreground_usage', parsed.foreground_usage);
-      this.appendSafeField(parts, 'background_usage', parsed.background_usage);
-      this.appendSafeField(parts, 'background_energy', parsed.background_energy);
-      this.appendSafeField(parts, 'foreground_energy', parsed.foreground_energy);
-      this.appendSafeField(parts, 'total_power', parsed.total_power);
-      this.appendSafeField(parts, 'cpu_power', parsed.cpu_power);
-      this.appendSafeField(parts, 'network_power', parsed.network_power);
-
-      const joined: string = parts.length > 0 ? parts.join(', ') : 'no_whitelisted_fields';
-      const redacted: string = Sanitizer.redactText(`HiAppEvent ${info.name}: ${joined}`);
-      if (redacted.length > 240) {
-        return redacted.slice(0, 237) + '...';
-      }
-      return redacted;
-    } catch (_err) {
-      const fallback: string = Sanitizer.redactText(`HiAppEvent ${info.name}: params_unavailable`);
-      return fallback.length > 240 ? fallback.slice(0, 240) : fallback;
-    }
-  }
-
-  private appendSafeField(
-    parts: Array<string>,
-    key: string,
-    val: string | number | boolean | Array<number> | undefined
-  ): void {
-    if (val === undefined || val === null) {
-      return;
-    }
-    if (typeof val === 'boolean') {
-      parts.push(`${key}=${val ? 'true' : 'false'}`);
-      return;
-    }
-    if (typeof val === 'number') {
-      if (Number.isFinite(val)) {
-        parts.push(`${key}=${Math.round(val * 100) / 100}`);
-      }
-      return;
-    }
-    if (typeof val === 'string') {
-      const clean: string = val.trim();
-      if (clean.length > 0) {
-        const bounded: string = clean.length > 48 ? `${clean.slice(0, 45)}...` : clean;
-        parts.push(`${key}=${bounded}`);
-      }
-      return;
-    }
-    if (Array.isArray(val)) {
-      const nums: Array<string> = [];
-      const limit: number = val.length > 4 ? 4 : val.length;
-      for (let i = 0; i < limit; i++) {
-        const item: number = val[i];
-        if (typeof item === 'number' && Number.isFinite(item)) {
-          nums.push(`${Math.round(item * 100) / 100}`);
-        }
-      }
-      if (nums.length > 0) {
-        const suffix: string = val.length > 4 ? ',...' : '';
-        parts.push(`${key}=[${nums.join(',')}${suffix}]`);
-      }
     }
   }
 }

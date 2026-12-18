@@ -1,6 +1,6 @@
 import { vpnExtension, connection } from '@kit.NetworkKit';
 import { Want, bundleManager, common } from '@kit.AbilityKit';
-import { BusinessError, batteryInfo, commonEventManager, deviceInfo, power } from '@kit.BasicServicesKit';
+import { BusinessError, batteryInfo, commonEventManager, deviceInfo, power, thermal } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AppVisibilityOutcome,
@@ -24,6 +24,7 @@ import type {
 import { ProbeBridge } from '../common/ProbeBridge';
 import { VpnConfigRules } from '../common/VpnConfigRules';
 import { AppVisibilityClassifier } from '../common/AppVisibilityClassifier';
+import { SystemDiagnosticsParser } from '../common/SystemDiagnosticsParser';
 import { VPN_STATE_COMMON_EVENT, VpnEventProtocol } from '../common/VpnEventProtocol';
 import type { CrossProcessStatePayload } from '../common/VpnEventProtocol';
 
@@ -38,6 +39,8 @@ export class SystemProbeService {
   private authCallbackRegistered: boolean = false;
   private netConn: connection.NetConnection | null = null;
   private extEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
+  private powerEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
+  private thermalCallbackRegistered: boolean = false;
   private selfBundleName: string = 'com.linkflow.harmonyos.probe';
   private networkEvents: Array<NetworkEventRecord> = [];
   private appVisibilityChecks: Array<AppVisibilityItem> = [];
@@ -553,12 +556,79 @@ export class SystemProbeService {
     this.netConn = null;
   }
 
+  public startPowerAndThermalMonitor(onPowerChange: (snap: PowerSnapshot) => void): void {
+    this.stopPowerAndThermalMonitor();
+    try {
+      const subInfo: commonEventManager.CommonEventSubscribeInfo = {
+        events: [
+          commonEventManager.Support.COMMON_EVENT_POWER_SAVE_MODE_CHANGED,
+          commonEventManager.Support.COMMON_EVENT_THERMAL_LEVEL_CHANGED,
+          commonEventManager.Support.COMMON_EVENT_SCREEN_OFF,
+          commonEventManager.Support.COMMON_EVENT_SCREEN_ON
+        ]
+      };
+      commonEventManager.createSubscriber(subInfo).then((subscriber: commonEventManager.CommonEventSubscriber) => {
+        this.powerEventSubscriber = subscriber;
+        commonEventManager.subscribe(subscriber, (err: BusinessError, data: commonEventManager.CommonEventData) => {
+          if (err && err.code !== 0) {
+            return;
+          }
+          const evName: string = data?.event ?? 'unknown';
+          const snap: PowerSnapshot = this.samplePowerAndDevice();
+          this.appendUiEvent('power', 'info', 0, `[ui] system power/thermal event=${evName} mode=${snap.powerModeLabel} thermal=${SystemDiagnosticsParser.labelThermalLevel(snap.thermalLevel ?? -1)}`);
+          onPowerChange(snap);
+        });
+      }).catch((err: BusinessError) => {
+        this.appendUiEvent('power', 'warn', err.code ?? -1, '[ui] power/thermal CommonEvent createSubscriber failed');
+      });
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      this.appendUiEvent('power', 'warn', error.code ?? -1, '[ui] startPowerAndThermalMonitor exception');
+    }
+
+    try {
+      thermal.registerThermalLevelCallback((level: thermal.ThermalLevel) => {
+        const snap: PowerSnapshot = this.samplePowerAndDevice();
+        snap.thermalLevel = Number(level);
+        this.lastPowerSnapshot = snap;
+        this.appendUiEvent('power', 'info', 0, `[ui] thermal callback level=${SystemDiagnosticsParser.labelThermalLevel(Number(level))}`);
+        onPowerChange(snap);
+      });
+      this.thermalCallbackRegistered = true;
+    } catch (_thermalErr) {
+      // ignore if thermal callback unsupported on runtime
+    }
+  }
+
+  public stopPowerAndThermalMonitor(): void {
+    const sub: commonEventManager.CommonEventSubscriber | null = this.powerEventSubscriber;
+    this.powerEventSubscriber = null;
+    if (sub !== null) {
+      try {
+        commonEventManager.unsubscribe(sub, (_err: BusinessError) => {
+          // best-effort cleanup
+        });
+      } catch (_err) {
+        // ignore cleanup error
+      }
+    }
+    if (this.thermalCallbackRegistered) {
+      this.thermalCallbackRegistered = false;
+      try {
+        thermal.unregisterThermalLevelCallback();
+      } catch (_err) {
+        // ignore cleanup error
+      }
+    }
+  }
+
   public samplePowerAndDevice(): PowerSnapshot {
     let soc: number = -1;
     let tempC: number = -1;
     let charging: number = -1;
     let pMode: number = -1;
     let active: boolean = true;
+    let thermalLvl: number = -1;
 
     try {
       soc = batteryInfo.batterySOC;
@@ -577,6 +647,12 @@ export class SystemProbeService {
       this.appendUiEvent('power', 'warn', error.code ?? -1, 'power.getPowerMode/isActive failed');
     }
 
+    try {
+      thermalLvl = Number(thermal.getLevel());
+    } catch (_thermalErr) {
+      thermalLvl = -1;
+    }
+
     const snap: PowerSnapshot = {
       sampledAtMs: Date.now(),
       batterySOC: soc,
@@ -584,6 +660,7 @@ export class SystemProbeService {
       chargingStatus: charging,
       powerMode: pMode,
       powerModeLabel: this.labelPowerMode(pMode),
+      thermalLevel: thermalLvl,
       isScreenActive: active,
       osFullName: deviceInfo.osFullName,
       sdkApiVersion: deviceInfo.sdkApiVersion
@@ -593,7 +670,7 @@ export class SystemProbeService {
       'power',
       'info',
       0,
-      `Power sample SOC=${soc}% temp=${tempC}C mode=${snap.powerModeLabel} api=${snap.sdkApiVersion}`
+      `Power sample SOC=${soc}% temp=${tempC}C mode=${snap.powerModeLabel} thermal=${SystemDiagnosticsParser.labelThermalLevel(thermalLvl)} api=${snap.sdkApiVersion}`
     );
     return snap;
   }
@@ -622,7 +699,9 @@ export class SystemProbeService {
 
   public dispose(): void {
     this.stopNetworkMonitor();
+    this.stopPowerAndThermalMonitor();
     this.unsubscribeExtensionState();
+    this.bridge.flushPendingEvents();
     if (this.vpnObserver !== null && this.authCallbackRegistered) {
       try {
         this.vpnObserver.offAuthorizationResult();

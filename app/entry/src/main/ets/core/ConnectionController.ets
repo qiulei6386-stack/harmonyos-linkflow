@@ -113,6 +113,7 @@ export class ConnectionController {
   private prevTunRxBytes: number = 0;
   private prevTunTxBytes: number = 0;
   private outageStartedMs: number = 0;
+  private sessionStartedAtMs: number = 0;
   private recoveryInProgress: boolean = false;
 
   private lastProfile: AuthorizedOutboundProfile | null = null;
@@ -150,6 +151,10 @@ export class ConnectionController {
 
   public setOnStatePushHook(hook: (() => void) | null): void {
     this.onStatePushHook = hook;
+  }
+
+  public setLastExitSummary(summary: string): void {
+    this.telemetry.setLastExitSummary(summary);
   }
 
   public saveAuthorizedProfileDraft(profile: AuthorizedOutboundProfile): boolean {
@@ -419,6 +424,7 @@ export class ConnectionController {
       usedDirectFallback: false,
       detail: '正在通过预期隧道执行非缓存端到端核验...'
     };
+    this.telemetry.recordAppActiveProbe();
     await this.pushNotificationUpdate();
 
     const rawRes: EndToEndEvidence = await EndToEndProbeService.verifyAuthorizedEndpoint(probeUrl, networkOnline, 5000);
@@ -513,6 +519,7 @@ export class ConnectionController {
   public syncStateFromRuntime(): ConnectionStateSnapshot {
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
     this.ingestExtensionMetrics(extSnap);
+    this.telemetry.updateIoStats(this.probeService.getBridge().getIoStats());
 
     if (!this.activeStage2Mode) {
       this.absorbSystemMarkers();
@@ -566,9 +573,10 @@ export class ConnectionController {
 
   public exportSanitizedStage2Report(): string | null {
     this.probeService.getBridge().flushPendingEvents();
+    this.telemetry.updateIoStats(this.probeService.getBridge().getIoStats());
     const telSnap: StabilityTelemetrySnapshot = this.telemetry.getSnapshot(Date.now());
     const payload: Stage2DiagnosticReport = {
-      reportVersion: '2.3.0-stage2',
+      reportVersion: '2.4.0-stage2',
       generatedAtMs: Date.now(),
       stateSnapshot: this.stateMachine.getSnapshot(),
       layeredEvidence: this.getLayeredEvidence(),
@@ -634,6 +642,7 @@ export class ConnectionController {
     this.connectWatchdog.cancel();
     this.rearmExtensionCommonEvent();
     const now: number = Date.now();
+    this.sessionStartedAtMs = now;
     this.lastProfile = profile;
     this.lastDnsPolicy = dnsPolicy;
     this.lastTunConfig = tunConfig;
@@ -1261,7 +1270,29 @@ export class ConnectionController {
       if (ev.source === 'system' && !this.seenSysEventIds.has(ev.id)) {
         this.seenSysEventIds.add(ev.id);
         if (ev.message.indexOf('APP_KILLED') >= 0) {
-          this.hostAppState = 'CRASH_DETECTED';
+          const occurredAtMs: number = ev.occurredAtMs ?? 0;
+          const receivedAtMs: number = ev.receivedAtMs ?? ev.timestampMs;
+          const delayMs: number = occurredAtMs > 0 && receivedAtMs >= occurredAtMs
+            ? receivedAtMs - occurredAtMs
+            : -1;
+          this.telemetry.recordAppKilled({
+            occurredAtMs: occurredAtMs,
+            receivedAtMs: receivedAtMs,
+            deliveryDelayMs: delayMs,
+            isDelayedDelivery: delayMs > 5000,
+            reason: ev.message,
+            foreground: null
+          });
+          // Delayed next-launch APP_KILLED from an older run must NOT falsely mark the new live session as crashed.
+          if (occurredAtMs === 0 || (this.sessionStartedAtMs > 0 && occurredAtMs >= this.sessionStartedAtMs)) {
+            this.hostAppState = 'CRASH_DETECTED';
+          } else {
+            this.telemetry.recordMarker(`historical_app_killed:occurred=${occurredAtMs}:received=${receivedAtMs}`);
+          }
+        } else if (ev.message.indexOf('BATTERY_USAGE') >= 0) {
+          this.telemetry.recordBatteryUsage(ev.message);
+        } else if (ev.message.indexOf('LastExit:') >= 0) {
+          this.telemetry.setLastExitSummary(ev.message);
         }
         this.telemetry.recordMarker(`[${ev.source}] ${ev.message}`);
       }

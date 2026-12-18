@@ -1,5 +1,7 @@
+import type { BridgeIoStats } from '../common/EventLogBuffer';
 import type { PowerSnapshot } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
+import type { AppKilledDiagnosticRecord } from '../common/SystemDiagnosticsParser';
 
 export interface CoreRuntimeMetricsSnapshot {
   sessionId: number;
@@ -44,6 +46,16 @@ export interface CoreRuntimeMetricsSnapshot {
   thermalLevel?: number;
 }
 
+export interface OverheadAttributionSnapshot {
+  appLayerHeartbeatCount: number;
+  coreAutoProbeCount: number;
+  appActiveProbeCount: number;
+  userBusinessRxBytes: number;
+  userBusinessTxBytes: number;
+  protocolKeepaliveNote: string;
+  ioStats: BridgeIoStats | null;
+}
+
 export interface StabilityTelemetrySnapshot {
   collectedAtMs: number;
   sessionStartCount: number;
@@ -67,11 +79,16 @@ export interface StabilityTelemetrySnapshot {
   disconnectReasonCounts: Array<string>;
   latestPowerSnapshot: PowerSnapshot | null;
   latestCoreMetrics: CoreRuntimeMetricsSnapshot | null;
+  overheadAttribution: OverheadAttributionSnapshot;
+  lastExitSummary: string;
+  appKilledRecords: Array<AppKilledDiagnosticRecord>;
+  batteryUsageSummaries: Array<string>;
   appEventMarkers: Array<string>;
 }
 
 const MAX_EVENT_MARKERS: number = 60;
 const MAX_RECOVERY_SAMPLES: number = 40;
+const MAX_DIAGNOSTIC_RECORDS: number = 20;
 
 export class TelemetryMetrics {
   private sessionStartCount: number = 0;
@@ -86,6 +103,8 @@ export class TelemetryMetrics {
   private networkSwitchCount: number = 0;
   private serviceReclaimCount: number = 0;
   private authDeniedCount: number = 0;
+  private appActiveProbeCount: number = 0;
+  private coreAutoProbeCount: number = 0;
 
   private activeConnectedSinceMs: number = 0;
   private cumulativeConnectedDurationMs: number = 0;
@@ -96,6 +115,10 @@ export class TelemetryMetrics {
   private reasonHistogram: Map<string, number> = new Map<string, number>();
   private latestPowerSnapshot: PowerSnapshot | null = null;
   private latestCoreMetrics: CoreRuntimeMetricsSnapshot | null = null;
+  private latestIoStats: BridgeIoStats | null = null;
+  private lastExitSummary: string = '';
+  private appKilledRecords: Array<AppKilledDiagnosticRecord> = [];
+  private batteryUsageSummaries: Array<string> = [];
   private appEventMarkers: Array<string> = [];
 
   public recordSessionAttempt(): void {
@@ -156,6 +179,10 @@ export class TelemetryMetrics {
     }
   }
 
+  public recordAppActiveProbe(): void {
+    this.appActiveProbeCount += 1;
+  }
+
   public recordNetworkSwitch(): void {
     this.networkSwitchCount += 1;
   }
@@ -177,6 +204,42 @@ export class TelemetryMetrics {
 
   public updateCoreMetrics(metrics: CoreRuntimeMetricsSnapshot): void {
     this.latestCoreMetrics = metrics;
+  }
+
+  public updateIoStats(stats: BridgeIoStats): void {
+    this.latestIoStats = stats;
+  }
+
+  public setLastExitSummary(summary: string): void {
+    const clean: string = Sanitizer.redactText(summary.trim());
+    if (clean.length > 0) {
+      this.lastExitSummary = clean;
+    }
+  }
+
+  public recordAppKilled(record: AppKilledDiagnosticRecord): void {
+    this.appKilledRecords.push({
+      occurredAtMs: record.occurredAtMs,
+      receivedAtMs: record.receivedAtMs,
+      deliveryDelayMs: record.deliveryDelayMs,
+      isDelayedDelivery: record.isDelayedDelivery,
+      reason: Sanitizer.redactText(record.reason),
+      foreground: record.foreground
+    });
+    if (this.appKilledRecords.length > MAX_DIAGNOSTIC_RECORDS) {
+      this.appKilledRecords.shift();
+    }
+  }
+
+  public recordBatteryUsage(summary: string): void {
+    const clean: string = Sanitizer.redactText(summary.trim());
+    if (clean.length === 0) {
+      return;
+    }
+    this.batteryUsageSummaries.push(clean);
+    if (this.batteryUsageSummaries.length > MAX_DIAGNOSTIC_RECORDS) {
+      this.batteryUsageSummaries.shift();
+    }
   }
 
   public recordMarker(rawMarker: string): void {
@@ -203,6 +266,21 @@ export class TelemetryMetrics {
     for (let i = 0; i < this.recoveryDurationsMs.length; i++) {
       recoveriesCopy.push(this.recoveryDurationsMs[i]);
     }
+    const killedCopy: Array<AppKilledDiagnosticRecord> = [];
+    for (let i = 0; i < this.appKilledRecords.length; i++) {
+      killedCopy.push(this.appKilledRecords[i]);
+    }
+    const batteryCopy: Array<string> = [];
+    for (let i = 0; i < this.batteryUsageSummaries.length; i++) {
+      batteryCopy.push(this.batteryUsageSummaries[i]);
+    }
+    const rxBytes: number = this.latestCoreMetrics !== null && this.latestCoreMetrics.tunRxBytes !== undefined
+      ? this.latestCoreMetrics.tunRxBytes
+      : 0;
+    const txBytes: number = this.latestCoreMetrics !== null && this.latestCoreMetrics.tunTxBytes !== undefined
+      ? this.latestCoreMetrics.tunTxBytes
+      : 0;
+
     return {
       collectedAtMs: nowMs,
       sessionStartCount: this.sessionStartCount,
@@ -226,6 +304,18 @@ export class TelemetryMetrics {
       disconnectReasonCounts: reasonSummary,
       latestPowerSnapshot: this.latestPowerSnapshot,
       latestCoreMetrics: this.latestCoreMetrics,
+      overheadAttribution: {
+        appLayerHeartbeatCount: 0,
+        coreAutoProbeCount: this.coreAutoProbeCount,
+        appActiveProbeCount: this.appActiveProbeCount,
+        userBusinessRxBytes: rxBytes,
+        userBusinessTxBytes: txBytes,
+        protocolKeepaliveNote: '无应用层定时心跳；默认关闭核心 URLTest 自动测速，仅保留传输协议必需保活',
+        ioStats: this.latestIoStats
+      },
+      lastExitSummary: this.lastExitSummary,
+      appKilledRecords: killedCopy,
+      batteryUsageSummaries: batteryCopy,
       appEventMarkers: markersCopy
     };
   }

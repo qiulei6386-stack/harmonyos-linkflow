@@ -14,6 +14,7 @@ import type {
   VpnProbeSnapshot
 } from '../common/ProbeModels';
 import { PresetAppEntry, PresetCatalogDocument, createInitialPresetCatalog } from '../common/PresetCatalog';
+import { SystemDiagnosticsParser } from '../common/SystemDiagnosticsParser';
 import { VpnConfigRules } from '../common/VpnConfigRules';
 import { SystemProbeService } from '../services/SystemProbeService';
 import { ConnectionController } from '../core/ConnectionController';
@@ -100,6 +101,10 @@ struct Index {
         this.syncFromBridge();
       }
     });
+    const lastExit: string | undefined = AppStorage.get<string>('linkflowLastExitSummary');
+    if (lastExit !== undefined && lastExit.length > 0) {
+      this.connectionController.setLastExitSummary(lastExit);
+    }
     const savedProfile: AuthorizedOutboundProfile = this.connectionController.loadAuthorizedProfileDraft();
     this.profileProtocol = savedProfile.protocol;
     this.profileServerInput = savedProfile.server;
@@ -111,6 +116,12 @@ struct Index {
       this.profileDraftNotice = `已加载本地授权配置草稿 (${savedProfile.protocol}, 已隐去凭据与地址)`;
     }
     this.probeService.startNetworkMonitor();
+    this.probeService.startPowerAndThermalMonitor((snap: PowerSnapshot) => {
+      this.powerSnapshot = snap;
+      if (this.connectionController !== null) {
+        this.connectionController.onPowerSampled(snap, this.uiVisible);
+      }
+    });
     this.powerSnapshot = this.probeService.samplePowerAndDevice();
     this.connectionController.onPowerSampled(this.powerSnapshot, true);
     this.nativeProbe = this.connectionController.probeNativeEnvironment();
@@ -700,7 +711,7 @@ struct Index {
                 Text(`电量: ${this.powerSnapshot.batterySOC}% | 温度: ${this.powerSnapshot.batteryTemperatureC}°C`)
                   .fontSize(12)
                   .fontColor('#94A3B8')
-                Text(`电源模式: ${this.powerSnapshot.powerModeLabel} | 屏幕活跃: ${this.powerSnapshot.isScreenActive}`)
+                Text(`电源模式: ${this.powerSnapshot.powerModeLabel} | 热等级: ${SystemDiagnosticsParser.labelThermalLevel(this.powerSnapshot.thermalLevel ?? -1)} | 屏幕活跃: ${this.powerSnapshot.isScreenActive}`)
                   .fontSize(12)
                   .fontColor('#94A3B8')
               }
@@ -888,10 +899,26 @@ struct Index {
               if (this.stage2Telemetry !== null) {
                 Text(
                   `遥测 · 会话=${this.stage2Telemetry.sessionStartCount} 非计划断线=${this.stage2Telemetry.unplannedDisconnectCount} ` +
-                  `假连接=${this.stage2Telemetry.fakeConnectionDetectedCount} 切网=${this.stage2Telemetry.networkSwitchCount} 回收=${this.stage2Telemetry.serviceReclaimCount}`
+                  `假连接=${this.stage2Telemetry.fakeConnectionDetectedCount} 切网=${this.stage2Telemetry.networkSwitchCount} ` +
+                  `回收=${this.stage2Telemetry.serviceReclaimCount} APP_KILLED=${this.stage2Telemetry.appKilledRecords.length}`
                 )
                   .fontSize(11)
                   .fontColor('#64748B')
+                Text(
+                  `开销归因 · 心跳=${this.stage2Telemetry.overheadAttribution.appLayerHeartbeatCount} ` +
+                  `自动测速=${this.stage2Telemetry.overheadAttribution.coreAutoProbeCount} ` +
+                  `主动探测=${this.stage2Telemetry.overheadAttribution.appActiveProbeCount} ` +
+                  `IO(写/跳过/增量读)=${this.stage2Telemetry.overheadAttribution.ioStats?.snapshotWritesExecuted ?? 0}/` +
+                  `${this.stage2Telemetry.overheadAttribution.ioStats?.snapshotWritesSkipped ?? 0}/` +
+                  `${this.stage2Telemetry.overheadAttribution.ioStats?.incrementalReads ?? 0}`
+                )
+                  .fontSize(11)
+                  .fontColor('#64748B')
+                if (this.stage2Telemetry.lastExitSummary.length > 0) {
+                  Text(`上次退出: ${this.stage2Telemetry.lastExitSummary}`)
+                    .fontSize(11)
+                    .fontColor('#94A3B8')
+                }
                 if (this.stage2Telemetry.latestCoreMetrics !== null) {
                   Text(
                     `核心资源 · 接口=${this.stage2Telemetry.latestCoreMetrics.tunInterface ?? 'vpn-tun'} ` +
