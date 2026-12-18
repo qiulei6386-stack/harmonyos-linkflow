@@ -304,6 +304,8 @@ def main() -> int:
     required_v1_core = (
         "TunnelRebuildGuard.ets",
         "StopVerificationCoordinator.ets",
+        "ActiveScopeReceiptTracker.ets",
+        "ImportPreviewGuard.ets",
         "FileStorageBackend.ets",
         "SecureCredentialVault.ets",
         "ProfileImportParser.ets",
@@ -345,9 +347,13 @@ def main() -> int:
         "SubscriptionFetchService.ets",
         "RawfileRulePackLoader.ets",
         "HarmonyAppVisibilityService.ets",
+        "ProfileLatencyService.ets",
     ):
         if not (services_dir / sf).is_file():
             errors.append(f"Missing LinkFlow service adapter: {services_dir / sf}")
+
+    if not (REPO_ROOT / "docs" / "package-name-migration-plan.md").is_file():
+        errors.append("Missing docs/package-name-migration-plan.md")
 
     # Verify offline rule-pack integrity, 120-app catalog parity, MIT licenses, and all 20 bundled app/service icons
     rp_chk = subprocess.run(
@@ -420,7 +426,7 @@ def main() -> int:
     if not dark_color_json.is_file():
         errors.append(f"Missing dark splash color resource: {dark_color_json}")
 
-    # Verify normal user SplitTunnelTabView has ZERO manual package-name / bundleName inputs
+    # Verify normal user SplitTunnelTabView has ZERO manual package-name / bundleName inputs AND ZERO 6-category cards
     split_ui_txt = (ui_dir / "SplitTunnelTabView.ets").read_text(encoding="utf-8")
     for forbidden_ui in (
         "填标识",
@@ -429,9 +435,11 @@ def main() -> int:
         "onAddManualApp",
         "onSetPresetBundle",
         "搜索应用分类或鸿蒙 bundleName",
+        "ForEach(this.categories",
+        "onToggleCategory",
     ):
         if forbidden_ui in split_ui_txt:
-            errors.append(f"SplitTunnelTabView.ets must NOT expose manual bundleName UI token: {forbidden_ui}")
+            errors.append(f"SplitTunnelTabView.ets must NOT expose forbidden UI token: {forbidden_ui}")
 
     # Verify module.json5 NEVER requests privileged system app-enumeration permissions
     module_json_txt = (ENTRY_DIR / "src" / "main" / "module.json5").read_text(encoding="utf-8")
@@ -472,6 +480,7 @@ def main() -> int:
         "p1_scope_and_catalog.test.mjs",
         "p2_power_and_ux.test.mjs",
         "ux_theme_import_timer.test.mjs",
+        "review_fixes_regression.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():

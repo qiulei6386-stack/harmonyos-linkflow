@@ -367,6 +367,9 @@ struct Index {
 
   onPageShow(): void {
     this.uiVisible = true;
+    if (!this.showImportModal) {
+      EntryAbility.setWindowPrivacyMode(false);
+    }
     if (this.probeService !== null) {
       this.lastPowerSnap = this.probeService.samplePowerAndDevice();
       this.powerModeStatusText = ClientFormatters.powerModeLabel(this.lastPowerSnap.powerMode);
@@ -384,9 +387,13 @@ struct Index {
     this.uiVisible = false;
     this.stopForegroundDisplayTimer();
     if (this.showImportModal) {
+      // Keep window privacy mode ON during backgrounding so task-switcher snapshot stays protected
+      // while closing the modal immediately wipes sensitive draft inputs via @Watch.
+      EntryAbility.setWindowPrivacyMode(true);
       this.showImportModal = false;
+    } else {
+      EntryAbility.setWindowPrivacyMode(false);
     }
-    EntryAbility.setWindowPrivacyMode(false);
     if (this.trafficStore !== null) {
       this.trafficStore.flush(Date.now());
     }
@@ -1414,7 +1421,11 @@ struct Index {
               this.showImportModal = open;
             },
             onPrivacyModeChanged: (enabled: boolean) => {
-              EntryAbility.setWindowPrivacyMode(enabled);
+              if (enabled) {
+                EntryAbility.setWindowPrivacyMode(true);
+              } else if (this.uiVisible) {
+                EntryAbility.setWindowPrivacyMode(false);
+              }
             },
             onCommitParsedCandidates: (candidates: Array<ParsedProfileCandidate>, sourceKind: ImportSourceKind): boolean => {
               return this.handleCommitCandidates(candidates, sourceKind);

@@ -2308,7 +2308,7 @@ export class SplitTunnelStore {
    * on the streamlined primary SplitTunnel screen without dumping 120 entries or 12 categories.
    */
   public getPriorityVerificationApps(): Array<AppSearchResultItem> {
-    const priorityIds: Array<string> = ['qq', 'wechat', 'whatsapp'];
+    const priorityIds: Array<string> = ['cand_001_qq', 'cand_002_weixin', 'cand_007_whatsapp'];
     const allBatch: Array<AppSearchResultItem> = this.getBatchOneQuickApps();
     const out: Array<AppSearchResultItem> = [];
     for (let p = 0; p < priorityIds.length; p++) {
