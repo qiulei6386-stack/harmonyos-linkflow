@@ -23,6 +23,10 @@ let NotificationCardFormatterMod;
 let NetworkEventCoalescerMod;
 let RetrySchedulerMod;
 let GradedRecoveryExecutorMod;
+let VpnEventProtocolMod;
+let PowerPolicyEngineMod;
+let EventLogBufferMod;
+let SystemDiagnosticsParserMod;
 
 function transpileRelFile(relPath, targetRoot) {
   const srcPath = path.join(ETS_ROOT, relPath);
@@ -44,10 +48,14 @@ before(async () => {
   const modelsPath = transpileRelFile('common/ProbeModels.ets', tmpDir);
   transpileRelFile('common/Sanitizer.ets', tmpDir);
   transpileRelFile('common/VpnConfigRules.ets', tmpDir);
+  const vpnProtoPath = transpileRelFile('common/VpnEventProtocol.ets', tmpDir);
+  const logBufPath = transpileRelFile('common/EventLogBuffer.ets', tmpDir);
+  const sysDiagPath = transpileRelFile('common/SystemDiagnosticsParser.ets', tmpDir);
 
   const smPath = transpileRelFile('core/ConnectionStateMachine.ets', tmpDir);
   const cfgPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
   const recPath = transpileRelFile('core/ReconnectPolicy.ets', tmpDir);
+  const powerPath = transpileRelFile('core/PowerPolicyEngine.ets', tmpDir);
   const telPath = transpileRelFile('core/TelemetryMetrics.ets', tmpDir);
   const ratePath = transpileRelFile('core/TrafficRateTracker.ets', tmpDir);
   const diagPath = transpileRelFile('core/ConnectionDiagnostics.ets', tmpDir);
@@ -57,9 +65,13 @@ before(async () => {
   const gradedPath = transpileRelFile('core/GradedRecoveryExecutor.ets', tmpDir);
 
   ProbeModels = await import(pathToFileURL(modelsPath).href);
+  VpnEventProtocolMod = await import(pathToFileURL(vpnProtoPath).href);
+  EventLogBufferMod = await import(pathToFileURL(logBufPath).href);
+  SystemDiagnosticsParserMod = await import(pathToFileURL(sysDiagPath).href);
   ConnectionStateMachineMod = await import(pathToFileURL(smPath).href);
   ProfileConfigManagerMod = await import(pathToFileURL(cfgPath).href);
   ReconnectPolicyMod = await import(pathToFileURL(recPath).href);
+  PowerPolicyEngineMod = await import(pathToFileURL(powerPath).href);
   TelemetryMetricsMod = await import(pathToFileURL(telPath).href);
   TrafficRateTrackerMod = await import(pathToFileURL(ratePath).href);
   ConnectionDiagnosticsMod = await import(pathToFileURL(diagPath).href);
@@ -777,5 +789,360 @@ describe('GradedRecoveryExecutor.ets (4-Tier Real Recovery Invocation Replay)', 
     assert.equal(l1Calls, beforeStopL1);
   });
 });
+
+describe('VpnEventProtocol.ets (Cross-Process Epoch Isolation & Redaction)', () => {
+  it('drops stale epoch events and redacts secrets in serialized CommonEvent payloads', () => {
+    const { VpnEventProtocol, VPN_EVENT_CODE_RUNNING } = VpnEventProtocolMod;
+    assert.equal(VpnEventProtocol.shouldAcceptEvent(5, 5), true);
+    assert.equal(VpnEventProtocol.shouldAcceptEvent(6, 5), true);
+    assert.equal(VpnEventProtocol.shouldAcceptEvent(4, 5), false);
+    assert.equal(VpnEventProtocol.shouldAcceptEvent(-1, 5), false);
+
+    const raw = VpnEventProtocol.serializePayload({
+      epoch: 7,
+      requestId: 'req_7',
+      code: VPN_EVENT_CODE_RUNNING,
+      tunFd: 42,
+      coreRunning: true,
+      note: 'connected with Bearer secretTok123 and password=myPass999',
+      sentAtMs: 1700000000000
+    });
+    assert.ok(!raw.includes('secretTok123'));
+    assert.ok(!raw.includes('myPass999'));
+    const parsed = VpnEventProtocol.parsePayload(raw);
+    assert.equal(parsed.epoch, 7);
+    assert.equal(parsed.tunFd, 42);
+    assert.equal(parsed.coreRunning, true);
+  });
+});
+
+describe('ConnectionDiagnostics.ets (7-Stage Verification & protectProcessNet Bypass Guard)', () => {
+  it('blocks false-positive E2E probes on extension protectProcessNet, non-default-route, or zero TUN delta', () => {
+    const { ConnectionDiagnostics } = ConnectionDiagnosticsMod;
+    const { SplitTunnelMode, ConnectionState, createIdleVpnSnapshot, Stage1ProbePhase } = ProbeModels;
+
+    // 1. Extension process uses protectProcessNet() -> MUST reject self-probe!
+    const extElig = ConnectionDiagnostics.assessUiProbeChannelEligibility(
+      true, SplitTunnelMode.ALL_APPS, [], 'com.linkflow.harmonyos.probe', true
+    );
+    assert.equal(extElig.eligible, false);
+    assert.equal(extElig.reasonCode, 'PROTECTED_EXTENSION_BYPASS');
+
+    // 2. Non-default-route probe mode -> UI traffic does not traverse tunnel
+    const nonDefElig = ConnectionDiagnostics.assessUiProbeChannelEligibility(
+      false, SplitTunnelMode.ALL_APPS, [], 'com.linkflow.harmonyos.probe', false
+    );
+    assert.equal(nonDefElig.eligible, false);
+    assert.equal(nonDefElig.reasonCode, 'NO_DEFAULT_ROUTE');
+
+    // 3. ALLOW_LIST missing self or BYPASS_LIST containing self -> rejected
+    const allowMiss = ConnectionDiagnostics.assessUiProbeChannelEligibility(
+      true, SplitTunnelMode.ALLOW_LIST, ['com.other.browser'], 'com.linkflow.harmonyos.probe', false
+    );
+    assert.equal(allowMiss.eligible, false);
+    assert.equal(allowMiss.reasonCode, 'EXTERNAL_APP_REQUIRED');
+
+    const bypassHit = ConnectionDiagnostics.assessUiProbeChannelEligibility(
+      true, SplitTunnelMode.BYPASS_LIST, ['com.linkflow.harmonyos.probe'], 'com.linkflow.harmonyos.probe', false
+    );
+    assert.equal(bypassHit.eligible, false);
+    assert.equal(bypassHit.reasonCode, 'SELF_IN_BYPASS_LIST');
+
+    // 4. Eligible default-route ALL_APPS UI probe
+    const okElig = ConnectionDiagnostics.assessUiProbeChannelEligibility(
+      true, SplitTunnelMode.ALL_APPS, [], 'com.linkflow.harmonyos.probe', false
+    );
+    assert.equal(okElig.eligible, true);
+    assert.equal(okElig.reasonCode, 'TUNNELED_UI_ALLOWED');
+
+    // 5. Corroboration: HTTP 200 with ZERO TUN rx/tx growth MUST downgrade to CHANNEL_BYPASSED!
+    const rawOk = {
+      status: 'VERIFIED_EXPECTED_CHANNEL',
+      latencyMs: 120,
+      checkedAtMs: 5000,
+      usedDirectFallback: false,
+      detail: 'HTTP 200'
+    };
+    const bypassed = ConnectionDiagnostics.corroborateEndToEndWithTunDelta(rawOk, true, 1000, 1000, 1000, 1000);
+    assert.equal(bypassed.status, 'CHANNEL_BYPASSED');
+    assert.equal(bypassed.corroboratedByTunDelta, false);
+
+    const corroborated = ConnectionDiagnostics.corroborateEndToEndWithTunDelta(rawOk, true, 1000, 1000, 2600, 1400);
+    assert.equal(corroborated.status, 'VERIFIED_EXPECTED_CHANNEL');
+    assert.equal(corroborated.corroboratedByTunDelta, true);
+
+    // 6. Verify all 7 fine-grained verification stages
+    const vpnSnap = createIdleVpnSnapshot();
+    const hostApp = { lifecycleState: 'FOREGROUND', lastTransitionMs: 1000, uiVisible: true };
+
+    const stageDisconnected = ConnectionDiagnostics.buildSnapshot(
+      ConnectionState.DISCONNECTED, hostApp, vpnSnap, true, false, 0, '', '',
+      ConnectionDiagnostics.assessTunForwarding(0, 0, 0, 0, 0, false),
+      { status: 'UNTESTED', latencyMs: 0, checkedAtMs: 0, usedDirectFallback: false, detail: '' },
+      null, 6000, true
+    );
+    assert.equal(stageDisconnected.healthAssessment.verificationStage, 'DISCONNECTED');
+
+    vpnSnap.phase = Stage1ProbePhase.TUN_PROBE_ACTIVE;
+    vpnSnap.extensionAlive = true;
+    vpnSnap.tunFd = 45;
+    vpnSnap.authorizationGranted = true;
+
+    const stageEstablishing = ConnectionDiagnostics.buildSnapshot(
+      ConnectionState.CONNECTING, hostApp, vpnSnap, true, false, 1, '', '',
+      ConnectionDiagnostics.assessTunForwarding(0, 0, 0, 0, 0, false),
+      { status: 'UNTESTED', latencyMs: 0, checkedAtMs: 0, usedDirectFallback: false, detail: '' },
+      null, 6000, true
+    );
+    assert.equal(stageEstablishing.healthAssessment.verificationStage, 'ESTABLISHING');
+
+    const stageCoreReady = ConnectionDiagnostics.buildSnapshot(
+      ConnectionState.CONNECTED, hostApp, vpnSnap, true, true, 1, '', '',
+      ConnectionDiagnostics.assessTunForwarding(0, 0, 0, 0, 0, false),
+      { status: 'UNTESTED', latencyMs: 0, checkedAtMs: 0, usedDirectFallback: false, detail: '' },
+      null, 6000, true
+    );
+    assert.equal(stageCoreReady.healthAssessment.verificationStage, 'CORE_READY');
+
+    const stageVerifying = ConnectionDiagnostics.buildSnapshot(
+      ConnectionState.CONNECTED, hostApp, vpnSnap, true, true, 1, '', '',
+      ConnectionDiagnostics.assessTunForwarding(0, 0, 0, 0, 0, false),
+      { status: 'VERIFYING', latencyMs: 0, checkedAtMs: 6000, usedDirectFallback: false, detail: '' },
+      null, 6000, true
+    );
+    assert.equal(stageVerifying.healthAssessment.verificationStage, 'VERIFYING');
+
+    const stageUsable = ConnectionDiagnostics.buildSnapshot(
+      ConnectionState.CONNECTED, hostApp, vpnSnap, true, true, 1, '', '',
+      ConnectionDiagnostics.assessTunForwarding(5000, 4000, 1000, 1000, 0, false),
+      { status: 'VERIFIED_EXPECTED_CHANNEL', latencyMs: 95, checkedAtMs: 6000, usedDirectFallback: false, detail: 'HTTP 200' },
+      null, 6500, true
+    );
+    assert.equal(stageUsable.healthAssessment.verificationStage, 'VERIFIED_USABLE');
+
+    const stageIdle = ConnectionDiagnostics.buildSnapshot(
+      ConnectionState.CONNECTED, hostApp, vpnSnap, true, true, 1, '', '',
+      ConnectionDiagnostics.assessTunForwarding(5000, 4000, 5000, 4000, 0, false),
+      { status: 'VERIFIED_EXPECTED_CHANNEL', latencyMs: 95, checkedAtMs: 6000, usedDirectFallback: false, detail: 'HTTP 200' },
+      null, 120000, true
+    );
+    assert.equal(stageIdle.healthAssessment.verificationStage, 'IDLE_NO_TRAFFIC');
+    assert.equal(stageIdle.healthAssessment.isFakeConnectionSuspected, false);
+
+    const stageStalled = ConnectionDiagnostics.buildSnapshot(
+      ConnectionState.CONNECTED, hostApp, vpnSnap, true, true, 1, '', '',
+      ConnectionDiagnostics.assessTunForwarding(5000, 6000, 5000, 4000, 0, true),
+      { status: 'TUNNEL_FAILURE', latencyMs: 5000, checkedAtMs: 120000, usedDirectFallback: false, detail: 'timeout' },
+      null, 121000, true
+    );
+    assert.equal(stageStalled.healthAssessment.verificationStage, 'CONFIRMED_STALLED');
+    assert.equal(stageStalled.healthAssessment.isFakeConnectionSuspected, true);
+  });
+});
+
+describe('PowerPolicyEngine.ets (6 Independent Scenarios & Base Memory Preservation)', () => {
+  it('distinguishes UI hidden (screen on) from screen off idle/active, offline, and power-save/thermal', () => {
+    const { PowerPolicyEngine } = PowerPolicyEngineMod;
+
+    // Scenario 1: Foreground visible -> normal, full user base limit (48 MiB), GOGC 50
+    const s1 = PowerPolicyEngine.evaluate({
+      isUiVisible: true, isScreenActive: true, systemPowerMode: 600, thermalLevel: 1,
+      hasActiveTraffic: false, isPhysicalNetworkAvailable: true, userBaseMemLimitMb: 48, allowFreeOsMemoryOnDrop: true
+    });
+    assert.equal(s1.scenario, 'FOREGROUND_VISIBLE');
+    assert.equal(s1.corePowerMode, 'normal');
+    assert.equal(s1.effectiveMemLimitMb, 48);
+    assert.equal(s1.effectiveGoGc, 50);
+    assert.equal(s1.uiRefreshIntervalMs, 3000);
+
+    // Scenario 2: UI hidden, screen STILL ON (other apps browsing) -> stops UI refresh, keeps full 48 MiB normal throughput!
+    const s2 = PowerPolicyEngine.evaluate({
+      isUiVisible: false, isScreenActive: true, systemPowerMode: 600, thermalLevel: 1,
+      hasActiveTraffic: true, isPhysicalNetworkAvailable: true, userBaseMemLimitMb: 48, allowFreeOsMemoryOnDrop: true
+    });
+    assert.equal(s2.scenario, 'BACKGROUND_ACTIVE');
+    assert.equal(s2.corePowerMode, 'normal');
+    assert.equal(s2.effectiveMemLimitMb, 48);
+    assert.equal(s2.uiRefreshIntervalMs, 0);
+    assert.equal(s2.metricsSyncIntervalMs, 0);
+
+    // Scenario 3: Screen OFF + active real transfer -> protects throughput with power_save (32 MiB/GOGC 30), no UI/decorative churn
+    const s3 = PowerPolicyEngine.evaluate({
+      isUiVisible: false, isScreenActive: false, systemPowerMode: 600, thermalLevel: 1,
+      hasActiveTraffic: true, isPhysicalNetworkAvailable: true, userBaseMemLimitMb: 48, allowFreeOsMemoryOnDrop: true
+    });
+    assert.equal(s3.scenario, 'SCREEN_OFF_ACTIVE_TRAFFIC');
+    assert.equal(s3.corePowerMode, 'power_save');
+    assert.equal(s3.effectiveMemLimitMb, 32);
+    assert.equal(s3.effectiveGoGc, 30);
+    assert.equal(s3.allowOptionalProbes, false);
+
+    // Scenario 4: Screen OFF + completely idle -> screen_off (28 MiB/GOGC 25), 30s batched log flush, A/B :nofree suffix respected
+    const s4 = PowerPolicyEngine.evaluate({
+      isUiVisible: false, isScreenActive: false, systemPowerMode: 600, thermalLevel: 0,
+      hasActiveTraffic: false, isPhysicalNetworkAvailable: true, userBaseMemLimitMb: 48, allowFreeOsMemoryOnDrop: false
+    });
+    assert.equal(s4.scenario, 'SCREEN_OFF_IDLE');
+    assert.equal(s4.corePowerMode, 'screen_off');
+    assert.equal(s4.coreCommandMode, 'screen_off:nofree');
+    assert.equal(s4.userBaseMemLimitMb, 48);
+    assert.equal(s4.effectiveMemLimitMb, 28);
+    assert.equal(s4.effectiveGoGc, 25);
+    assert.equal(s4.logFlushIntervalMs, 30000);
+    assert.equal(s4.allowDecorativeNotificationUpdates, false);
+
+    // Scenario 5: Physical network offline -> pauses retries
+    const s5 = PowerPolicyEngine.evaluate({
+      isUiVisible: false, isScreenActive: true, systemPowerMode: 600, thermalLevel: 1,
+      hasActiveTraffic: false, isPhysicalNetworkAvailable: false, userBaseMemLimitMb: 48, allowFreeOsMemoryOnDrop: true
+    });
+    assert.equal(s5.scenario, 'NETWORK_OFFLINE');
+    assert.equal(s5.pauseRetriesOffline, true);
+    assert.equal(s5.allowOptionalProbes, false);
+
+    // Scenario 6: Elevated thermal level (HOT=3) or power-save mode (601) -> throttles optional work
+    const s6 = PowerPolicyEngine.evaluate({
+      isUiVisible: true, isScreenActive: true, systemPowerMode: 600, thermalLevel: 3,
+      hasActiveTraffic: true, isPhysicalNetworkAvailable: true, userBaseMemLimitMb: 48, allowFreeOsMemoryOnDrop: true
+    });
+    assert.equal(s6.scenario, 'POWER_SAVE_OR_THERMAL');
+    assert.equal(s6.corePowerMode, 'power_save');
+    assert.equal(s6.effectiveMemLimitMb, 32);
+    assert.equal(s6.allowOptionalProbes, false);
+
+    // Restore back to normal -> user baseline 48 MiB fully restored
+    const restored = PowerPolicyEngine.evaluate({
+      isUiVisible: true, isScreenActive: true, systemPowerMode: 600, thermalLevel: 1,
+      hasActiveTraffic: false, isPhysicalNetworkAvailable: true, userBaseMemLimitMb: 48, allowFreeOsMemoryOnDrop: true
+    });
+    assert.equal(restored.effectiveMemLimitMb, 48);
+    assert.equal(restored.effectiveGoGc, 50);
+  });
+});
+
+describe('EventLogBuffer.ets (Batched O(1) Logging & Snapshot Write Deduplication)', () => {
+  it('batches routine info logs, flushes immediately on warn/error, and skips unchanged snapshot writes', () => {
+    const { EventLogBuffer } = EventLogBufferMod;
+    const { createDefaultExtensionSnapshot } = ProbeModels;
+
+    const buf = new EventLogBuffer(4, 5000);
+    // First event triggers initial flush (prevFlush === 0)
+    const r0 = buf.enqueue({
+      id: 'e0', timestampMs: 1000, category: 'vpn', source: 'extension', level: 'info', code: 0, message: 'init'
+    }, 1000);
+    assert.equal(r0.shouldFlushNow, true);
+    assert.equal(buf.drainStream('extension', 1000).length, 1);
+
+    // Subsequent info logs within 5s and < batch size 4 stay buffered (zero disk rewrite churn!)
+    for (let i = 1; i <= 3; i++) {
+      const r = buf.enqueue({
+        id: `e${i}`, timestampMs: 1000 + i * 200, category: 'network', source: 'extension', level: 'info', code: 0, message: `info ${i}`
+      }, 1000 + i * 200);
+      assert.equal(r.shouldFlushNow, false);
+    }
+    assert.equal(buf.pendingCount('extension'), 3);
+
+    // 4th info event reaches batch threshold -> flushes all 4 together!
+    const r4 = buf.enqueue({
+      id: 'e4', timestampMs: 2000, category: 'network', source: 'extension', level: 'info', code: 0, message: 'info 4'
+    }, 2000);
+    assert.equal(r4.shouldFlushNow, true);
+    assert.equal(buf.drainStream('extension', 2000).length, 4);
+
+    // Error/warn event flushes IMMEDIATELY regardless of interval or batch size
+    const rErr = buf.enqueue({
+      id: 'eErr', timestampMs: 2100, category: 'vpn', source: 'extension', level: 'error', code: -1,
+      message: 'Bearer secret123 failure'
+    }, 2100);
+    assert.equal(rErr.shouldFlushNow, true);
+    assert.ok(!rErr.sanitizedEvent.message.includes('secret123'));
+
+    // Snapshot semantic deduplication: volatile updatedAtMs change alone skips disk write!
+    const snapA = createDefaultExtensionSnapshot();
+    snapA.generation = 2;
+    snapA.tunFd = 31;
+    snapA.updatedAtMs = 1000;
+    const snapB = { ...snapA, updatedAtMs: 5000 };
+    const snapC = { ...snapA, updatedAtMs: 6000, tunFd: -1 };
+
+    assert.equal(buf.shouldWriteSnapshot('ext_snapshot', EventLogBuffer.buildExtensionSnapshotSignature(snapA)), true);
+    assert.equal(buf.shouldWriteSnapshot('ext_snapshot', EventLogBuffer.buildExtensionSnapshotSignature(snapB)), false);
+    assert.equal(buf.shouldWriteSnapshot('ext_snapshot', EventLogBuffer.buildExtensionSnapshotSignature(snapC)), true);
+
+    const stats = buf.getIoStats();
+    assert.equal(stats.snapshotWritesExecuted, 2);
+    assert.equal(stats.snapshotWritesSkipped, 1);
+    assert.equal(stats.logBatchFlushes, 2);
+  });
+});
+
+describe('SystemDiagnosticsParser.ets (APP_KILLED Dual Timestamps, BATTERY_USAGE & LastExit)', () => {
+  it('separates occurredAtMs from receivedAtMs on delayed next-launch APP_KILLED, enforces whitelist, and parses LastExit', () => {
+    const { SystemDiagnosticsParser } = SystemDiagnosticsParserMod;
+    const { TelemetryMetrics } = TelemetryMetricsMod;
+
+    // Delayed APP_KILLED: occurred 8 hours earlier (Unix seconds), received next morning (ms), plus secret field outside whitelist
+    const occurredSec = 1765900000;
+    const receivedMs = occurredSec * 1000 + 8 * 3600 * 1000;
+    const rawParams = JSON.stringify({
+      time: occurredSec,
+      reason: 'LOW_MEMORY_KILL',
+      foreground: false,
+      rss_memory: 29400,
+      secret_token: 'SHOULD_NEVER_APPEAR_999',
+      private_endpoint: 'https://secret.example.org/token=xyz'
+    });
+    const parsed = SystemDiagnosticsParser.parseAppEvent('APP_KILLED', rawParams, receivedMs);
+    assert.equal(parsed.occurredAtMs, occurredSec * 1000);
+    assert.equal(parsed.receivedAtMs, receivedMs);
+    assert.equal(parsed.isDelayedDelivery, true);
+    assert.equal(parsed.deliveryDelayMs, 8 * 3600 * 1000);
+    assert.ok(parsed.appKilledRecord !== null);
+    assert.equal(parsed.appKilledRecord.reason, 'LOW_MEMORY_KILL');
+    assert.ok(!parsed.sanitizedSummary.includes('SHOULD_NEVER_APPEAR_999'));
+    assert.ok(!parsed.sanitizedSummary.includes('secret.example.org'));
+
+    // Missing time field must stay 0 (unknown) rather than faking receivedAtMs
+    const missingTime = SystemDiagnosticsParser.parseAppEvent('APP_KILLED', '{"reason":"RSS_LIMIT"}', receivedMs);
+    assert.equal(missingTime.occurredAtMs, 0);
+    assert.equal(missingTime.receivedAtMs, receivedMs);
+
+    // BATTERY_USAGE whitelisted breakdown
+    const batt = SystemDiagnosticsParser.parseAppEvent(
+      'BATTERY_USAGE',
+      JSON.stringify({ time: receivedMs, background_energy: [12.34, 5.6], cpu_power: 1.5, network_power: 0.8, wifi_power: 0.4 }),
+      receivedMs
+    );
+    assert.ok(batt.batteryUsageSummary.includes('background_energy=[12.34,5.6]'));
+    assert.ok(batt.batteryUsageSummary.includes('network_power=0.8'));
+
+    // LaunchParam LastExitReason + LastExitDetailInfo
+    const exitSummary = SystemDiagnosticsParser.formatLastExitSummary(
+      6,
+      'killed with Bearer topSecretABC',
+      { exitSubReason: 12, killReason: 'RESOURCE_OVERLIMIT', rss: 34000, pss: 28000, timestamp: occurredSec },
+      receivedMs
+    );
+    assert.equal(exitSummary.exitReasonLabel, 'RESOURCE_CONTROL');
+    assert.equal(exitSummary.occurredAtMs, occurredSec * 1000);
+    assert.ok(!exitSummary.sanitizedSummary.includes('topSecretABC'));
+    assert.ok(exitSummary.sanitizedSummary.includes('killReason=RESOURCE_OVERLIMIT'));
+
+    // TelemetryMetrics attribution & diagnostics recording
+    const tm = new TelemetryMetrics();
+    tm.recordAppActiveProbe();
+    tm.setLastExitSummary(exitSummary.sanitizedSummary);
+    tm.recordAppKilled(parsed.appKilledRecord);
+    tm.recordBatteryUsage(batt.batteryUsageSummary);
+    const snap = tm.getSnapshot(receivedMs);
+    assert.equal(snap.overheadAttribution.appLayerHeartbeatCount, 0);
+    assert.equal(snap.overheadAttribution.coreAutoProbeCount, 0);
+    assert.equal(snap.overheadAttribution.appActiveProbeCount, 1);
+    assert.equal(snap.appKilledRecords.length, 1);
+    assert.equal(snap.batteryUsageSummaries.length, 1);
+    assert.ok(snap.lastExitSummary.includes('RESOURCE_CONTROL'));
+  });
+});
+
 
 

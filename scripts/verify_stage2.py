@@ -109,6 +109,8 @@ def main() -> int:
             "ConnectionStateMachine.ets",
             "ProfileConfigManager.ets",
             "ReconnectPolicy.ets",
+            "PowerPolicyEngine.ets",
+            "GradedRecoveryExecutor.ets",
             "TelemetryMetrics.ets",
             "TrafficRateTracker.ets",
             "NativeCoreAdapter.ets",
@@ -129,6 +131,22 @@ def main() -> int:
             if "@kit.ArkUI" in src:
                 errors.append(f"{ef}: ets/core must stay decoupled from @kit.ArkUI")
 
+    common_ets_dir = ENTRY_DIR / "src" / "main" / "ets" / "common"
+    for required_common in (
+        "VpnEventProtocol.ets",
+        "EventLogBuffer.ets",
+        "SystemDiagnosticsParser.ets",
+    ):
+        cf = common_ets_dir / required_common
+        if not cf.is_file():
+            errors.append(f"Missing required Stage 2 common file: {cf}")
+        else:
+            src = cf.read_text(encoding="utf-8")
+            if re.search(r"\bRecord\s*<", src):
+                errors.append(f"{cf}: avoid Record<...> in strict ArkTS")
+            if "@kit.ArkUI" in src:
+                errors.append(f"{cf}: ets/common helper must stay decoupled from @kit.ArkUI")
+
     research_doc = REPO_ROOT / "docs" / "clashbox-funbox-stability-research.md"
     if not research_doc.is_file():
         errors.append("Missing docs/clashbox-funbox-stability-research.md")
@@ -140,8 +158,20 @@ def main() -> int:
         try:
             tpl = json.loads(tpl_path.read_text(encoding="utf-8"))
             groups = set(tpl.get("comparisonGroups", []))
-            if "clashbox_baseline" not in groups or "no_vpn_idle_baseline" not in groups:
-                errors.append("device_evidence_template.json missing required comparisonGroups")
+            for req_group in ("no_vpn_idle_baseline", "clashbox_baseline", "linkflow_normal", "linkflow_low_power"):
+                if req_group not in groups:
+                    errors.append(f"device_evidence_template.json missing required comparisonGroup: {req_group}")
+            lifecycles = {s.get("scenarioId") for s in tpl.get("lifecycleScenarios", [])}
+            for req_lc in (
+                "ui_hidden",
+                "ui_background",
+                "ui_frozen",
+                "launcher_process_exited",
+                "vpn_extension_reclaimed",
+                "user_force_stopped",
+            ):
+                if req_lc not in lifecycles:
+                    errors.append(f"device_evidence_template.json missing lifecycleScenario: {req_lc}")
             rounds = tpl.get("rounds", [])
             idle_hours = {r.get("targetDurationHours") for r in rounds if r.get("scenario") == "completely_idle"}
             active_hours = {r.get("targetDurationHours") for r in rounds if r.get("scenario") == "continuous_active"}

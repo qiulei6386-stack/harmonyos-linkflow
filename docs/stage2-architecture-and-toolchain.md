@@ -1,6 +1,6 @@
 # 阶段二架构说明、Toolchain 锁定与验证边界（Route A：`sing-box` + 内置 TUN）
 
-> **选型确认**：项目负责人已确认阶段二最终采用 **路线 A（`sing-box` + 内置 `sing-tun`）**，全工程遵循 **GPL-3.0-or-later** 开源许可证。不再进行路线 A/B 选型反复。关于 ClashBox（[#158](https://github.com/xiaobaigroup/ClashBox/issues/158)）、FUNBOX 与 HarmonyOS 官方后台约束的完整对比分析，见 [clashbox-funbox-stability-research.md](clashbox-funbox-stability-research.md)。
+> **选型确认**：项目负责人已确认阶段二最终采用 **路线 A（`sing-box` + 内置 `sing-tun`）**，全工程遵循 **GPL-3.0-or-later** 开源许可证。不再进行路线 A/B 选型反复。关于 ClashBox（[#158](https://github.com/xiaobaigroup/ClashBox/issues/158)）、`singbox_harmony`、`TunBox`、FUNBOX 与华为官方企业 VPN 保活架构的完整对比分析，见 [clashbox-funbox-stability-research.md](clashbox-funbox-stability-research.md)；针对阶段二源码的后台稳定性与省电专项复核归档见 [stage2-background-stability-and-power.md](stage2-background-stability-and-power.md)。
 
 ---
 
@@ -22,60 +22,71 @@
 
 ---
 
-## 2. 分层工程架构（ArkUI 解耦、零轮询跨进程事件与防回环）
+## 2. 独立双进程架构（UI 主进程与 VPN 扩展进程权责分离）
 
 ```text
-ArkUI Page (pages/Index.ets)              ← 仅订阅快照与触发交互；离屏 onPageHide 停表
+UI 主进程 (EntryAbility + pages/Index.ets)   ← 授权、本地配置输入、用户交互、3s 前台节流刷新
+   │  ├── LaunchParam.lastExitReason / lastExitDetailInfo + HiAppEvent(APP_KILLED/BATTERY_USAGE/...)
+   │  └── onPageHide() 立即停表；前台恢复自动重订阅应用内 CommonEvent 并核对原子快照
+   ▼
+ArkTS 核心管理层 (ets/core/，严格禁止 @kit.ArkUI 与 Record<>)
+   ├── ConnectionController.ets              ← 统一串行队列 enqueueOp + 45s 连接 Watchdog + 五层联动
+   ├── ConnectionStateMachine.ets            ← 完整 7 状态机 + generation 围栏 + 拒绝伪造 CONNECTED
+   ├── ProfileConfigManager.ets              ← 零默认凭据模板 + 本地沙箱草稿 + MTU/TUN/DNS 防回环校验
+   ├── PowerPolicyEngine.ets                 ← 6 场景独立电源模型（UI可见/亮屏/省电/热等级/活跃流量/断网）
+   ├── GradedRecoveryExecutor.ets            ← 4 级分级恢复（L1 软重置 -> L2 热重启核心 -> L3 重建 TUN -> L4 人工）
+   ├── NetworkEventCoalescer.ets             ← 排除 VPN 网卡、合并 149ms 突发重复、区分软 DNS/路由与硬切网
+   ├── ReconnectPolicy.ets & RetryScheduler  ← 单待执行任务、指数退避、断网挂起、errorStamp 幂等
+   ├── ConnectionDiagnostics.ets             ← 五层独立证据 + 7 阶段核验 + protectProcessNet 旁路守卫
+   ├── EndToEndProbeService.ets              ← usingCache=false 授权端点核验（结合 TUN 双向增量复核）
+   ├── NotificationCardFormatter/Service.ets ← 锁屏脱敏通知卡片（状态/阶段/时长/速率/累计/断开/重连）
+   ├── TelemetryMetrics.ets & TrafficRateTracker ← 真实流量速率、开销归因、GC/RSS/FD、双时间戳 APP_KILLED
+   └── NativeCoreAdapter.ets                 ← 类型安全封装 liblinkflow_napi.so
+   │
+   ├── 跨进程同步与低开销 IO 层 (ets/common/)
+   │    ├── VpnEventProtocol.ets             ← 应用内私密 CommonEvent (bundleName + publisherBundleName + epoch 隔离)
+   │    ├── EventLogBuffer.ets               ← 有上限内存缓冲 + 批量追加(O(1) APPEND) + 语义快照写去重
+   │    ├── SystemDiagnosticsParser.ets      ← 严格白名单脱敏 + occurredAtMs/receivedAtMs 双时间戳解析
+   │    └── ProbeBridge.ets                  ← fileIo.createWatcher 事件触发 + 字节偏移增量读取
    │
    ▼
-ArkTS 核心管理层 (ets/core/)
-   ├── ConnectionController.ets          ← 统一串行队列 enqueueOp + 五层联动恢复
-   ├── ConnectionStateMachine.ets        ← 完整 7 状态机 + generation 围栏 + 拒绝伪造 CONNECTED
-   ├── ProfileConfigManager.ets          ← 零默认凭据模板 + MTU 对齐 + TUN/DNS 防回环校验
-   ├── ReconnectPolicy.ets               ← 事件驱动退避重连 + 断网挂起(零唤醒) + 回收重启
-   ├── TrafficRateTracker.ets            ← 真实 TUN 增量计算实时 ↑↓ 速率与累计流量
-   ├── ConnectionDiagnostics.ets         ← 五层诊断证据(宿主/VPN/sing-box/TUN/端到端)与假连接判定
-   ├── EndToEndProbeService.ets          ← usingCache=false 授权目标真实 HTTP 验证（无直连回退）
-   ├── NotificationCardFormatter.ets     ← 锁屏脱敏通知文案（状态/时长/速率/累计/动作）与离屏限流
-   ├── ConnectionNotificationService.ets ← @kit.NotificationKit 状态卡片与断开/重连快捷动作
-   ├── TelemetryMetrics.ets              ← 非计划断线/假连接/恢复耗时/FD/Heap/GC 长测指标
-   └── NativeCoreAdapter.ets             ← 类型安全封装 liblinkflow_napi.so
-   │
-   ├── 跨进程控制面 (ets/common/ProbeBridge.ets)
-   │    └── ui_runtime_command.json ──(Extension fileIo.createWatcher inotify 零轮询触发)──▶ Extension
-   └── VPN 数据面扩展进程 (ets/vpn/LinkFlowVpnExtensionAbility.ets + cpp/ + linkflow-singbox/)
-        ├── OH_NetConn_BindSocket (物理网卡 netId 缓存快速路径 + 切网立即失效)
-        └── sing-box v1.14.9 (DNSRouter.ClearCache + ResetNetwork + /proc/net/dev + openFdCount)
+独立 VPN 扩展进程 (ets/vpn/LinkFlowVpnExtensionAbility.ets + cpp/ + linkflow-singbox/)
+   ├── 权威持有：sing-box 核心、真实 tunFd、物理 NetConnection、4 级恢复执行器、6 场景电源/热等级监听
+   ├── 切网直通：Extension -> NAPI NotifyNetworkChange (刷新 C++ 物理 netId 缓存) -> Go Controller (区分软/硬重置)
+   ├── 保护防回环：protectProcessNet() + 同步 OH_NetConn_BindSocket（断网快速中止无效拨号，保护失败硬中止）
+   └── Go 内存/GC 调优：独立保存 userBaseMemLimitMb 与运行时生效值，仅降档触发 FreeOSMemory（支持 :nofree A/B）
 ```
 
 ---
 
-## 3. 防回环、假连接防御、合规通知卡片与长测体系
+## 3. 关键 P0/P1 工程修复与低功耗设计依据
 
-1. **解决 ClashBox [#158](https://github.com/xiaobaigroup/ClashBox/issues/158) 故障链路（对比 [clashbox-funbox-stability-research.md](clashbox-funbox-stability-research.md)）**：
-   - `protectProcessNet()` + C 回调同步 `OH_NetConn_BindSocket`（无 JS IPC 排队超时风险）；物理 `netId` 缓存在 `NotifyNetworkChange` 前立即失效并切回确认，保护失败硬终止拨号，禁止回环放行；
-   - Go 核心新增 `Controller.opMu` 生命周期互斥锁，与 ArkTS `ConnectionController.enqueueOp` 形成双端串行；
-   - `VpnConfig.mtu` 与 `sing-box` TUN `mtu` 在配置期与扩展启动期双重强制一致性校验（默认 `1400`，阻止 `ERR_MTU_MISMATCH`）。
-2. **五层防假连接与低功耗机制**：
-   - 严格区分 **宿主存活 / VPN 存活 / 核心存活 / TUN 数据增量 / 端到端真实可用**：仅凭 VPN 图标、进程存在或 `tunFd >= 0` 时至多判定为 `TUN_ACTIVE_E2E_UNVERIFIED`，不冒充已验证可用；
-   - 空闲无业务请求保持 `IDLE_UNKNOWN`，不发送定期心跳/探测维持假象；仅响应系统 `NetConnection` 变化、有活跃请求时的 `DEGRADED` 无回包特征或用户/亮屏有界探测结果；发现假连接先触发 `RESET_NETWORK` + `DNSRouter.ClearCache()`，必要时按有界退避恢复，绝不回退直连。
-3. **合规通知栏状态卡片（对照 [stability-acceptance.md](stability-acceptance.md)）**：
-   - 经 `@kit.NotificationKit` `SlotType.SERVICE_INFORMATION` 展示：**当前状态与健康标识、连接时长、实时上下行速率、累计流量、快捷 `断开` 与 `重连` 按钮**；
-   - 严禁虚假 `DATA_TRANSFER` 进度、后台定位、静音播放或 PiP 保活；锁屏期间禁止周期刷屏；权限受限时降级保留应用内控制。
-4. **长测与 ClashBox 同机对照标准（`2h / 8h / 24h / 48h / 72h`）**：
-   - 15 分钟锁屏测试明确降级为“基础功能烟测”，不代表长稳通过；正式验收按 [device_evidence_template.json](../tests/stage2/device_evidence_template.json) 覆盖 **2、8、24、48、72 小时** 且分别测量 **完全空闲**（严禁定时请求人为维持）与 **持续实际使用**，同条件对比 ClashBox 断流次数、恢复耗时、电量消耗、内存、CPU 与温升。
+1. **P0 消除网络变化重复重置核心**：
+   - `ConnectionController` 不再重复向扩展回写 `RESET_NETWORK`，由 `LinkFlowVpnExtensionAbility` 单一权威监听物理 `NetConnection`（过滤 `BEARER_VPN` 与 `vpn`/`tun` 接口）；
+   - `NetworkEventCoalescer` 与 Go `Controller.NotifyNetworkChange` 统一处理 `BEARER|IFACE|ROUTE_DNS_SIG`：相同状态去重，迟到旧网 `netLost` 丢弃，同网 DNS/路由变化仅执行 `SoftResetOnly`（`RouterResetCount` 递增、`InterfaceResetCount` 不递增，保留健康连接），断网时 C++/Go 侧立即进入 `networkAvailable=false` 快速中止无效拨号。
+2. **P0 真实执行的 4 级分级恢复**：
+   - `GradedRecoveryExecutor` 串行管理唯一待执行定时任务：`L1` 出站/DNS 软重置 -> `L2` 复用既有 `tunFd` 热重启 `sing-box` 核心 -> `L3` 有界重建 TUN（每会话最多 1 次）-> `L4` 终止重试并提示用户操作；支持 `errorStamp` 幂等、断网零拨号挂起、复网单次自动恢复及用户手动断开/撤销授权/强制停止后彻底停止恢复。
+3. **P0 独立 VPN 扩展架构与 5 层真实连接核验**：
+   - 落地华为企业 VPN 保活指南中的私密 `CommonEvent` 推送、前台自动重订阅、45 秒连接超时 watchdog 与无参 `Want` 重启 STOP 意图守卫；
+   - 接通本地沙箱授权配置入口（默认空模板，严禁入库/进日志），保留独立 Dry-Run 诊断模式；
+   - 7 阶段连接核验（未连接 / 正在建立连接 / 核心已就绪 / 正在验证 / 真实连接可用 / 空闲无流量 / 已确认断流）与 `protectProcessNet()` 旁路防误判（非默认路由、分流绕过本应用或 TUN 双向增量为 0 的 HTTP 200 一律降级为 `CHANNEL_BYPASSED`）。
+4. **P1 独立 6 场景低功耗策略与 Go 内存/GC 调优**：
+   - 严格区分 **UI 隐藏但屏幕亮屏**（`BACKGROUND_ACTIVE`：停 UI 刷新，保持 `normal` 完整基准内存与全速转发）与 **屏幕熄屏有业务**（`SCREEN_OFF_ACTIVE_TRAFFIC`：保护吞吐，不激进缩内存）及 **熄屏完全空闲**（`SCREEN_OFF_IDLE`：降档 `28 MiB / GOGC 25`、日志刷盘延长至 30s、停止装饰通知与可选探测）；
+   - Go 侧分离 `baseMemLimitMB` 与运行时 `memLimitMB`，支持 `normal -> screen_off -> normal` 与 `normal -> power_save -> normal` 完整恢复原始基准；移除冗余的 `runtime.GC()` 连续调用，仅在降档跃迁时按需执行 `debug.FreeOSMemory()`，并暴露 `:nofree` A/B 开关与 `ProcessRssBytes` / `NumForcedGC` / `GcPauseTotalNs` / `GcCpuFraction` / `ForcedFreeOsCount` 供真机 DevEco Profiler Energy 实测定参。
+5. **P1 后台唤醒、磁盘 I/O 与系统功耗诊断**：
+   - `ProbeBridge` 将日志写盘由全量读写重写升级为有上限缓冲 + `O(1)` `OpenMode.APPEND` 批量追加与字节偏移增量读取，快照写盘按语义签名去重跳过无变化写入；
+   - `EntryAbility` 捕获 `LaunchParam.lastExitReason/lastExitDetailInfo` 与 `HiAppEvent`（`APP_KILLED`/`RESOURCE_OVERLIMIT`/`CPU_USAGE_HIGH`/`BATTERY_USAGE`），严格白名单脱敏并分别记录 `occurredAtMs` 与 `receivedAtMs`，避免下次启动才送达的历史 `APP_KILLED` 被误判为新会话断流。
 
 ---
 
-## 4. 已验证 vs 待真机验证清单（严守实事求是边界）
+## 4. 验证状态边界（严守实事求是原则）
 
-| 项目 | 当前环境验证状态 | 具体说明 |
+| 验证项 | 验证等级 | 具体说明 |
 | --- | --- | --- |
-| 阶段一修复与架构逻辑 (`Sanitizer`、`VpnConfigRules`、`VpnStateReconciler`、`AppVisibilityClassifier`) | **已在 Linux VM 通过** | `verify_stage1.py` 通过；`tests/stage1/stage1_logic.test.mjs` 全部通过 |
-| 阶段二状态机、MTU 一致性、五层防假连接、实时速率、通知文案与重连策略 | **已在 Linux VM 通过** | `tests/stage2/stage2_core.test.mjs` 与 `verify_stage2.py` 全部通过 |
-| Go 核心控制器、`/proc/net/dev` 解析、`openFdCount`、保护器硬中止与 `cgo` 导出 | **已在 Linux VM 通过** | `go vet ./...`、`go test -v -race ./...` 及 `cgo -buildmode=c-shared` 导出 10 个 `LF_*` 符号通过 |
-| ELF64 AArch64 `TLSDESC` / `R_AARCH64_TLS_TPREL64` 拦截逻辑 | **已在 Linux VM 自测通过** | `python3 scripts/verify_tlsdesc_elf.py --self-test` 通过 |
-| C++ NAPI 与物理网卡缓存保护语法检查（Mock OHOS 头文件） | **已在 Linux VM 通过** | `g++ -std=c++17 -fsyntax-only -Wall -Wextra -Werror` 零告警通过 |
-| 使用 `ohos-go` 交叉编译完整 `sing-box v1.14.9` `-tags singbox` 生成 `libsingbox.so` | **待本地工作站验证** | 当前云端 VM 无 OpenHarmony NDK 与自举版 `ohos-go` 工具链 |
-| DevEco Studio 26.0.0 Release 编译 `linkflow_napi` CMake 与完整 signed HAP | **待本地工作站验证** | 需本地 HarmonyOS 7.0 (API 26) SDK 与本机调试签名 |
-| HarmonyOS 7.0.0.115 真机 `T1–T8` 及 `2h / 8h / 24h / 48h / 72h` + ClashBox 对照 | **待真机验证** | 严格按 [stage2-device-test-runbook.md](stage2-device-test-runbook.md) 执行 |
+| 阶段一修复与回归（`Sanitizer`、`VpnConfigRules`、`VpnStateReconciler`、`AppVisibilityClassifier`） | **自动化验证通过（Linux VM）** | `verify_stage1.py` + `tests/stage1/stage1_logic.test.mjs` 13/13 通过 |
+| 阶段二全部核心逻辑（7 状态机、MTU、149ms 切网去重、4 级真实调用计数回放、`CommonEvent` epoch、5 层/7 阶段防旁路、6 场景电源策略、批量/去重 IO、双时间戳 `APP_KILLED`） | **自动化验证通过（Linux VM）** | `verify_stage2.py` + `tests/stage2/stage2_core.test.mjs` 18/18（15 suites）通过 |
+| Go 核心（软/硬切网分离、离线快拒、`normal↔screen_off↔power_save` 基准恢复、`:nofree` A/B、`/proc/self/status` VmRSS、`/proc/net/dev`、`cgo` 导出 10 个 `LF_*`） | **自动化验证通过（Linux VM）** | `go vet ./...`、`go test -count=1 -v -race ./...` 7/7 通过 + `c-shared` 符号导出通过 |
+| ELF64 AArch64 `TLSDESC` 拦截器与 C++ NAPI/物理网卡缓存语法检查（Mock OHOS 头文件） | **自动化验证通过（Linux VM）** | `verify_tlsdesc_elf.py --self-test` + `g++ -std=c++17 -fsyntax-only -Wall -Wextra -Werror` 零告警通过 |
+| `ohos-go v1.26.5-beta1` 交叉编译完整 `sing-box v1.14.9` `-tags singbox` 生成 `libsingbox.so` | **待本地工作站验证** | 当前云端 VM 无 OpenHarmony NDK 与自举版 `ohos-go` 工具链 |
+| DevEco Studio 26.0.0 Release 编译 ArkTS + `liblinkflow_napi.so` + 签名 HAP | **待本地工作站验证** | 需本地 HarmonyOS 7.0 (API 26) SDK 与本机调试签名 |
+| HarmonyOS 7.0.0.115 真机 `T1–T8`、6 项生命周期实验、DevEco Profiler A/B 及 `2h–72h` 四组长测 | **待真机验证** | 严格按 [stage2-device-test-runbook.md](stage2-device-test-runbook.md) 执行 |

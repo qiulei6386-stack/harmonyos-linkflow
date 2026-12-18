@@ -70,6 +70,19 @@
 | **5. 端到端验证层** | [`EndToEndProbeService`](file:///home/antigravity/qiulei6386-stack/harmonyos-linkflow/app/entry/src/main/ets/core/EndToEndProbeService.ets) (`usingCache: false`，无直连回退) | 用户授权目标真实 HTTP 响应与耗时、区分 `DNS_ERROR` / `TUNNEL_FAILURE` / `TARGET_ERROR` / `OFFLINE_PHYSICAL` | — |
 
 **防假连接与低功耗触发准则**：
-1. 隧道刚建立但未经过端到端核验时，健康结论严格为 `TUN_ACTIVE_E2E_UNVERIFIED`，而非直接判定端到端畅通。
+1. 隧道刚建立但未经过端到端核验时，健康结论严格为 `CORE_READY`（`TUN_ACTIVE_E2E_UNVERIFIED`），而非直接判定端到端畅通；若探测进程受 `protectProcessNet()` 或分流旁路影响导致 TUN 字节增量为 0，强制降级为 `CHANNEL_BYPASSED`。
 2. 长时间完全空闲测试期间，**严禁定时发送主动探测或心跳包“人为维持连接”**（`RateLimitedProbeGate` 在熄屏及断网态默认禁止主动探测）；仅监听 OS `NetConnection` 事件、核心返回错误或用户在亮屏期间主动验证请求。
-3. 出现**有活跃请求但收包零增长（`DEGRADED`）**或**底层在线但端到端表现为 `TUNNEL_FAILURE` / `DNS_ERROR`**，即判定 `SUSPECTED_FAKE_CONNECTION` 并触发单次串行受限恢复（优先通知 `sing-box` 清 DNS 缓存 + `ResetNetwork()`，必要时按退避配额重启隧道），**严禁自动回退直连掩盖故障**。
+3. 出现**有活跃请求但收包零增长（`DEGRADED`）**或**底层在线但端到端表现为 `TUNNEL_FAILURE` / `DNS_ERROR`**，即判定 `CONFIRMED_STALLED`（`SUSPECTED_FAKE_CONNECTION`）并按四级分级恢复顺序执行（`L1` 软重置出站/DNS -> `L2` 复用现有 `tunFd` 热重启核心 -> `L3` 有界重建 TUN（最多 1 次）-> `L4` 提示用户干预），**严禁自动回退直连掩盖故障**。
+
+---
+
+## 四、补充对标：`singbox_harmony`、`TunBox` 与华为官方企业 VPN 保活架构
+
+结合 [stage2-background-stability-and-power.md](stage2-background-stability-and-power.md) 的专项复核，本轮进一步对比了以下三份公开一手资料，并将合规可落地的工程实践吸收至阶段二源码：
+
+| 参考来源 | 关键设计要点 | LinkFlow 吸收落地与差异化边界 |
+| --- | --- | --- |
+| **[bigbearcool/singbox_harmony](https://github.com/bigbearcool/singbox_harmony)** | `SingboxVpnAbility.ets` 在扩展进程内持有 `HandoverDebouncer` 合并切网抖动、通过 `physicalNetwork()` 排除 `BEARER_VPN`、用 `ui-demand.json` 按需门控前台指标刷新、对状态推送做去重节流 | LinkFlow 已在 [`LinkFlowVpnExtensionAbility.ets`](../app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets) 内落地物理网卡优先选择（排除 `BEARER_VPN`）、[`NetworkEventCoalescer.ets`](../app/entry/src/main/ets/core/NetworkEventCoalescer.ets) 去重合并（区分 `SOFT_DNS_ROUTE` 与 `HARD_SWITCH`）以及前台按需 `SYNC_METRICS` 门控；但避免直接照搬固定防抖延时掩盖竞态，坚持双端事件语义合并与串行执行 |
+| **[xiaoli8571/TunBox](https://github.com/xiaoli8571/TunBox)** | `VpnRecoveryPolicy.ets` 将恢复划分为 `CORE_RECOVERY` -> `TUN_REBUILD` -> `LEAK_BLOCKED`，区分不可重试启动错误（如配置错误、`2203002` 冲突）并支持健康后重置计数 | LinkFlow 实现独立可测试的 [`GradedRecoveryExecutor.ets`](../app/entry/src/main/ets/core/GradedRecoveryExecutor.ets)，进一步拆细为 4 级（`L1` 出站软重置 -> `L2` 复用 `tunFd` 重启核心 -> `L3` 有界重建 TUN -> `L4` 人工操作），支持断网暂停零拨号、复网单次自动恢复及 `errorStamp` 幂等防消耗 |
+| **[华为官方架构指南：企业办公类应用 VPN 保活](https://developer.huawei.com/consumer/cn/doc/architecture-guides/officenetwork-0000002795541942/)** | ① 独立 `VpnExtensionAbility` 进程承载隧道；② 应用内私密 `CommonEvent`（设置 `bundleName` 与 `publisherBundleName`）推送状态变化；③ 宿主从后台/冻结恢复时重新订阅并核对快照；④ 45 秒连接超时 watchdog 避免永久卡在连接中；⑤ 处理无参 `Want` 拉起恢复 | LinkFlow 通过 [`VpnEventProtocol.ets`](../app/entry/src/main/ets/common/VpnEventProtocol.ets) 落地带 `epoch` 隔离的应用内 `CommonEvent` 推送、前台自动重订阅与 45s 连接 watchdog；同时在 `onCreate()` 中加入 **STOP 意图守卫**（防止用户手动停止后被无参 `Want` 误复活）。鉴于华为不同官方页面对宿主退出后 `VpnExtensionAbility` 存活期的描述存在差异，所有 6 项生命周期场景均以 HarmonyOS 7.0 真机实测为准，**不承诺未经实测的“永久保活”** |
+
