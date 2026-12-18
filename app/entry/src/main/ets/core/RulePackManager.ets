@@ -119,6 +119,39 @@ export class RulePackManager {
     this.initialize();
   }
 
+  /**
+   * Compares version strings such as "2026.12.18-r3" vs "2026.12.18-r2" deterministically.
+   * Returns > 0 if a is newer than b, < 0 if older, 0 if equal.
+   */
+  public static comparePackVersions(verA: string, verB: string): number {
+    const segsA: Array<number> = RulePackManager.extractVersionNumbers(verA);
+    const segsB: Array<number> = RulePackManager.extractVersionNumbers(verB);
+    const maxLen: number = segsA.length > segsB.length ? segsA.length : segsB.length;
+    for (let i = 0; i < maxLen; i++) {
+      const a: number = i < segsA.length ? segsA[i] : 0;
+      const b: number = i < segsB.length ? segsB[i] : 0;
+      if (a !== b) {
+        return a > b ? 1 : -1;
+      }
+    }
+    const ta: string = verA.trim();
+    const tb: string = verB.trim();
+    return ta === tb ? 0 : (ta > tb ? 1 : -1);
+  }
+
+  private static extractVersionNumbers(ver: string): Array<number> {
+    const out: Array<number> = [];
+    const matches: RegExpMatchArray | null = ver.match(/\d+/g);
+    if (matches === null) {
+      return out;
+    }
+    for (let i = 0; i < matches.length; i++) {
+      const parsed: number = parseInt(matches[i], 10);
+      out.push(isNaN(parsed) ? 0 : parsed);
+    }
+    return out;
+  }
+
   public initialize(): void {
     const activeLoaded: boolean = this.tryLoadFromKeys(
       ACTIVE_MANIFEST_KEY,
@@ -128,6 +161,59 @@ export class RulePackManager {
       'active_sandbox'
     );
     if (activeLoaded) {
+      // Auto-upgrade stale sandbox rule pack when the installed HAP ships a strictly newer verified baseline
+      // (preserves previous pack in backup for rollback, never downgrades user-imported newer packs,
+      // and never alters user split-tunnel scope or enabled services).
+      if (this.bundledBaseline !== null && this.cachedManifest !== null) {
+        let bundledVersion: string = '';
+        try {
+          const bm: RulePackManifest = JSON.parse(this.bundledBaseline.manifestJson) as RulePackManifest;
+          bundledVersion = typeof bm.packVersion === 'string' ? bm.packVersion.trim() : '';
+        } catch (_parseErr) {
+          bundledVersion = '';
+        }
+        const activeVersion: string = this.cachedManifest.packVersion.trim();
+        if (
+          bundledVersion.length > 0 &&
+          activeVersion.length > 0 &&
+          RulePackManager.comparePackVersions(bundledVersion, activeVersion) > 0 &&
+          this.validateBundle(this.bundledBaseline).ok
+        ) {
+          const prevBundle: RulePackBundleInput | null = this.readBundleFromKeys(
+            ACTIVE_MANIFEST_KEY,
+            ACTIVE_CN_DOMAINS_KEY,
+            ACTIVE_CN_IP_KEY,
+            ACTIVE_SERVICES_KEY
+          );
+          if (prevBundle !== null && this.validateBundle(prevBundle).ok) {
+            this.writeBundleToKeys(
+              prevBundle,
+              BACKUP_MANIFEST_KEY,
+              BACKUP_CN_DOMAINS_KEY,
+              BACKUP_CN_IP_KEY,
+              BACKUP_SERVICES_KEY
+            );
+          }
+          this.writeBundleToKeys(
+            this.bundledBaseline,
+            ACTIVE_MANIFEST_KEY,
+            ACTIVE_CN_DOMAINS_KEY,
+            ACTIVE_CN_IP_KEY,
+            ACTIVE_SERVICES_KEY
+          );
+          if (
+            this.tryLoadFromKeys(
+              ACTIVE_MANIFEST_KEY,
+              ACTIVE_CN_DOMAINS_KEY,
+              ACTIVE_CN_IP_KEY,
+              ACTIVE_SERVICES_KEY,
+              'bundled_offline'
+            )
+          ) {
+            this.lastNote = `检测到内置新版规则包 v${bundledVersion}（原 v${activeVersion} 已备份），已自动升级并完成 SHA-256 校验。`;
+          }
+        }
+      }
       return;
     }
 

@@ -178,20 +178,42 @@ func ValidateSingBoxConfig(configJSON string) ConfigValidationReport {
 		}
 	}
 
-	// Validate sing-box v1.14.9 split DNS rules (no legacy geosite/geoip, no IP-only rule_set without match_response)
+	// Validate sing-box v1.14.9 split DNS rules (no legacy geosite/geoip, evaluate before match_response/respond,
+	// no IP-only rule_set without match_response=true)
 	if doc.DNS != nil {
+		seenEvaluate := false
 		for _, dr := range doc.DNS.Rules {
 			if _, hasGeo := dr["geosite"]; hasGeo {
 				report.Errors = append(report.Errors, "deprecated 'geosite' in dns.rules is removed in sing-box 1.14+")
 			}
-			if srv, _ := dr["server"].(string); srv != "" && !dnsServerTags[srv] {
+			action, _ := dr["action"].(string)
+			srv, _ := dr["server"].(string)
+			if srv != "" && !dnsServerTags[srv] {
 				report.Errors = append(report.Errors, fmt.Sprintf("dns.rules references undeclared server '%s'", srv))
+			}
+			matchRespEnabled := false
+			if mrBool, ok := dr["match_response"].(bool); ok && mrBool {
+				matchRespEnabled = true
+			} else if mrStr, ok := dr["match_response"].(string); ok && strings.TrimSpace(mrStr) != "" {
+				matchRespEnabled = true
+			}
+			if matchRespEnabled && !seenEvaluate {
+				report.Errors = append(report.Errors, "dns.rules match_response requires a preceding action='evaluate' rule in sing-box 1.14+")
+			}
+			if action == "respond" && !seenEvaluate {
+				report.Errors = append(report.Errors, "dns.rules action='respond' requires a preceding action='evaluate' rule in sing-box 1.14+")
+			}
+			if action == "evaluate" {
+				if srv == "" {
+					report.Errors = append(report.Errors, "dns.rules action='evaluate' requires a target server")
+				}
+				seenEvaluate = true
 			}
 			for _, ref := range extractRuleSetTags(dr["rule_set"]) {
 				if !ruleSetTags[ref] {
 					report.Errors = append(report.Errors, fmt.Sprintf("dns.rules references undeclared rule_set '%s'", ref))
 				}
-				if ipOnlyRuleSets[ref] && dr["match_response"] == nil {
+				if ipOnlyRuleSets[ref] && !matchRespEnabled {
 					report.Errors = append(report.Errors, fmt.Sprintf("dns.rules must not reference IP-only rule_set '%s' without match_response in sing-box 1.14+", ref))
 				}
 			}

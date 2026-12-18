@@ -881,3 +881,55 @@ func TestConfigValidationMultiOutboundPerAppRouting(t *testing.T) {
 	}
 }
 
+func TestConfigValidationDnsEvaluateMatchResponse(t *testing.T) {
+	validRespMatchCfg := `{
+		"dns": {
+			"servers": [
+				{ "tag": "dns-bootstrap", "type": "udp", "server": "223.5.5.5" },
+				{ "tag": "dns-direct", "type": "udp", "server": "223.5.5.5" },
+				{ "tag": "dns-remote", "type": "tls", "server": "8.8.8.8", "detour": "proxy", "domain_resolver": "dns-bootstrap" }
+			],
+			"rules": [
+				{ "rule_set": ["lf-cn-domains"], "action": "route", "server": "dns-direct" },
+				{ "action": "evaluate", "server": "dns-remote" },
+				{ "match_response": true, "rule_set": ["lf-cn-ip"], "action": "route", "server": "dns-direct" },
+				{ "action": "respond" }
+			],
+			"final": "dns-remote"
+		},
+		"inbounds": [
+			{ "type": "tun", "tag": "tun-in", "address": ["10.88.0.2/24"], "mtu": 1400, "auto_route": false, "stack": "gvisor" }
+		],
+		"outbounds": [
+			{ "type": "trojan", "tag": "proxy", "server": "jp.example.invalid", "server_port": 443, "password": "synthetic" },
+			{ "type": "direct", "tag": "direct" }
+		],
+		"route": {
+			"auto_detect_interface": true,
+			"default_domain_resolver": "dns-bootstrap",
+			"final": "proxy",
+			"rule_set": [
+				{ "type": "local", "tag": "lf-cn-domains", "format": "source", "path": "/sandbox/rules_active_cn_domains.json" },
+				{ "type": "local", "tag": "lf-cn-ip", "format": "source", "path": "/sandbox/rules_active_cn_ip.json" }
+			],
+			"rules": [
+				{ "action": "sniff" },
+				{ "protocol": "dns", "action": "hijack-dns" },
+				{ "rule_set": ["lf-cn-domains"], "outbound": "direct" },
+				{ "rule_set": ["lf-cn-ip"], "outbound": "direct" }
+			]
+		}
+	}`
+
+	if rep := ValidateSingBoxConfig(validRespMatchCfg); !rep.Valid {
+		t.Fatalf("expected sing-box v1.14.9 evaluate+match_response+respond config to pass, got errors: %v", rep.Errors)
+	}
+
+	// Reject match_response without preceding evaluate
+	noEvalCfg := strings.Replace(validRespMatchCfg, `{ "action": "evaluate", "server": "dns-remote" },`, "", 1)
+	if rep := ValidateSingBoxConfig(noEvalCfg); rep.Valid {
+		t.Fatalf("expected match_response/respond without preceding evaluate to be rejected")
+	}
+}
+
+

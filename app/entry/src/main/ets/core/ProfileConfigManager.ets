@@ -148,6 +148,7 @@ export interface SingBoxDnsRuleConfig {
   domain?: Array<string>;
   domain_suffix?: Array<string>;
   rule_set?: Array<string>;
+  match_response?: boolean;
   action: string;
   server?: string;
 }
@@ -941,6 +942,28 @@ export class ProfileConfigManager {
           action: 'route',
           server: 'dns-direct'
         });
+
+        // For unlisted long-tail domestic websites in `overseas_proxy` mode:
+        // Use sing-box v1.14.9 official response-matching (`evaluate` -> `match_response` -> `respond`):
+        //   1. Evaluate via `dns-remote` (zero DNS pollution, zero leak to domestic DNS for overseas sites).
+        //   2. If the returned IP falls inside `lf-cn-ip` (China mainland BGP CIDRs), re-route DNS via
+        //      `dns-direct` for optimal domestic ISP/CDN edge IP so `route.rules` (`lf-cn-ip`) sends it direct.
+        //   3. Otherwise `respond` returns the already-evaluated `dns-remote` answer with zero duplicate query.
+        if (smartRouting.routingPolicy === 'overseas_proxy') {
+          dnsRules.push({
+            action: 'evaluate',
+            server: 'dns-remote'
+          });
+          dnsRules.push({
+            match_response: true,
+            rule_set: ['lf-cn-ip'],
+            action: 'route',
+            server: 'dns-direct'
+          });
+          dnsRules.push({
+            action: 'respond'
+          });
+        }
       }
 
       // Priority 6: Unmatched fallback policy (explicitly distinguished)
@@ -1195,12 +1218,27 @@ export class ProfileConfigManager {
       }
     }
 
-    // Verify sing-box v1.14.9 DNS rules only reference declared servers & domain-only rule_sets
+    // Verify sing-box v1.14.9 DNS rules: declared servers, evaluate before match_response/respond,
+    // and IP-only rule_sets allowed ONLY when match_response === true.
     if (dnsCfg !== undefined && Array.isArray(dnsCfg.rules)) {
+      let seenEvaluate: boolean = false;
       for (let i = 0; i < dnsCfg.rules.length; i++) {
         const dr: SingBoxDnsRuleConfig = dnsCfg.rules[i];
         if (dr.server !== undefined && dr.server.length > 0 && !dnsServerTags.has(dr.server)) {
           errors.push(`dns.rules references undeclared server '${dr.server}'`);
+        }
+        const matchRespEnabled: boolean = dr.match_response === true;
+        if (matchRespEnabled && !seenEvaluate) {
+          errors.push('dns.rules match_response requires a preceding action="evaluate" rule in sing-box 1.14+');
+        }
+        if (dr.action === 'respond' && !seenEvaluate) {
+          errors.push('dns.rules action="respond" requires a preceding action="evaluate" rule in sing-box 1.14+');
+        }
+        if (dr.action === 'evaluate') {
+          if (dr.server === undefined || dr.server.trim().length === 0) {
+            errors.push('dns.rules action="evaluate" requires a target server');
+          }
+          seenEvaluate = true;
         }
         if (Array.isArray(dr.rule_set)) {
           for (let k = 0; k < dr.rule_set.length; k++) {
@@ -1208,7 +1246,7 @@ export class ProfileConfigManager {
             if (!ruleSetTags.has(rsTag)) {
               errors.push(`dns.rules references undeclared rule_set '${rsTag}'`);
             }
-            if (ipOnlyRuleSetTags.has(rsTag)) {
+            if (ipOnlyRuleSetTags.has(rsTag) && !matchRespEnabled) {
               errors.push(`dns.rules must not reference IP-only rule_set '${rsTag}' without match_response in sing-box 1.14+`);
             }
           }

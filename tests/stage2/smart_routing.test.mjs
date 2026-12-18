@@ -738,12 +738,39 @@ describe('Smart Routing Engine, Split DNS, IPv4/IPv6 & sing-box v1.14.9 Config C
       assert.equal(dnsByTag.get('dns-remote').detour, 'proxy');
       assert.equal(dnsByTag.get('dns-remote').domain_resolver, 'dns-bootstrap');
 
-      // Verify NO IP-only rule_set is referenced in dns.rules (sing-box v1.14.9 strict requirement!)
-      const dnsRuleSetTags = (parsed.dns.rules || []).flatMap((r) => r.rule_set || []);
-      assert.equal(dnsRuleSetTags.includes('lf-cn-ip'), false);
+      // Verify sing-box v1.14.9 strict DNS rule invariants:
+      // - NEVER reference an IP-only rule_set without match_response===true
+      // - In overseas_proxy mode, emit official `evaluate (dns-remote)` -> `match_response:true (lf-cn-ip -> dns-direct)` -> `respond`
+      // - In designated_only mode, unmatched domains already go to dns-direct without evaluate/lf-cn-ip
+      const dnsRules = parsed.dns.rules || [];
+      const dnsRuleSetTags = dnsRules.flatMap((r) => r.rule_set || []);
       assert.equal(dnsRuleSetTags.includes('lf-services-proxy-ip'), false);
       assert.ok(dnsRuleSetTags.includes('lf-services-proxy'));
       assert.ok(dnsRuleSetTags.includes('lf-cn-domains'));
+
+      const unguardedIpDnsRule = dnsRules.find(
+        (r) => Array.isArray(r.rule_set) && r.rule_set.some((t) => t.includes('-ip')) && r.match_response !== true
+      );
+      assert.equal(unguardedIpDnsRule, undefined, 'No IP-only rule_set may appear in dns.rules without match_response=true');
+
+      if (policy === 'overseas_proxy') {
+        const evalIdx = dnsRules.findIndex((r) => r.action === 'evaluate' && r.server === 'dns-remote');
+        const cnIpRespIdx = dnsRules.findIndex(
+          (r) => r.match_response === true && Array.isArray(r.rule_set) && r.rule_set.includes('lf-cn-ip') && r.action === 'route' && r.server === 'dns-direct'
+        );
+        const respondIdx = dnsRules.findIndex((r) => r.action === 'respond');
+        assert.ok(evalIdx >= 0, 'overseas_proxy must emit dns evaluate(dns-remote)');
+        assert.ok(cnIpRespIdx > evalIdx, 'match_response lf-cn-ip must follow evaluate');
+        assert.ok(respondIdx > cnIpRespIdx, 'action=respond must follow match_response lf-cn-ip');
+
+        // Negative validation checks: reject match_response or respond without preceding evaluate
+        const noEvalCfg = JSON.parse(built.configJson);
+        noEvalCfg.dns.rules = noEvalCfg.dns.rules.filter((r) => r.action !== 'evaluate');
+        assert.equal(ProfileConfigManager.validateConfigJson(JSON.stringify(noEvalCfg)).valid, false);
+      } else {
+        assert.equal(dnsRuleSetTags.includes('lf-cn-ip'), false);
+        assert.equal(dnsRules.some((r) => r.action === 'evaluate' || r.action === 'respond'), false);
+      }
 
       // Verify local rule_sets point to active verified sandbox paths
       const rsByTag = new Map((parsed.route.rule_set || []).map((rs) => [rs.tag, rs]));
@@ -753,10 +780,67 @@ describe('Smart Routing Engine, Split DNS, IPv4/IPv6 & sing-box v1.14.9 Config C
       assert.equal(rsByTag.get('lf-cn-ip').path, rpm.getActiveCnIpPath());
     }
   });
+
+  it('recognizes comprehensive domestic CN websites directly (fixing v2fly include gaps) without overseas spillover', () => {
+    const { SmartRoutingRules } = SmartRoutingRulesMod;
+    const { RulePackManager } = RulePackManagerMod;
+    const { InMemoryStorageBackend } = FileStorageBackendMod;
+
+    const rpm = new RulePackManager(
+      new InMemoryStorageBackend(),
+      nodeSha256Hasher,
+      '/sandbox/rules',
+      loadRealRawfileBundle()
+    );
+    const sel = {
+      routingPolicy: 'overseas_proxy',
+      enabledServiceIds: [],
+      userDirectDomains: [],
+      userProxyDomains: [],
+      enableIpv6Rules: true
+    };
+    const sg = rpm.getServiceGroups();
+    const cnFull = rpm.getCnFullDomains();
+    const cnSuf = rpm.getCnDomainSuffixes();
+    const cnIp = rpm.getCnIpCidrs();
+
+    const domesticMustDirect = [
+      'www.xiaohongshu.com', 'sns-webpic-qc.xhscdn.com', 'www.kuaishou.com', 'www.iqiyi.com',
+      'www.youku.com', 'www.mgtv.com', 'www.sohu.com', 'www.ifeng.com', 'blog.csdn.net',
+      'www.cnblogs.com', 'www.oschina.net', 'gitee.com', 'www.amap.com', 'www.ctrip.com',
+      'www.qunar.com', 'www.ele.me', 'www.didi.com', 'www.xiaojukeji.com', 'www.sf-express.com',
+      'www.cainiao.com', 'chat.deepseek.com', 'www.doubao.com', 'kimi.com', 'www.dingtalk.com',
+      'www.yuque.com', 'www.mihoyo.com', 'www.miyoushe.com', 'www.taptap.com', 'www.eastmoney.com',
+      'xueqiu.com', 'www.futunn.com', 'www.pingan.com', 'www.oppo.com', 'www.vivo.com',
+      'www.honor.com', 'www.byd.com', 'www.nio.com', 'www.ximalaya.com', 'www.qidian.com',
+      'www.58.com', 'www.lianjia.com', 'www.ke.com', 'www.suning.com', 'www.dewu.com',
+      'www.xianyu.com', 'www.goofish.com', 'www.alipan.com', 'www.aliyundrive.com',
+      'www.123pan.com', 'cn-hangzhou.aliyuncs.com', 'cos.ap-shanghai.myqcloud.com',
+      'www.volcengine.com', 'www.qiniu.com', 'cn.bing.com', 'dl.steam.clngaa.com',
+      'appleid.cdn-apple.com', 'www.gov.cn', 'www.12306.cn'
+    ];
+    for (const host of domesticMustDirect) {
+      const ev = SmartRoutingRules.evaluateTarget(host, sel, sg, cnFull, cnSuf, cnIp);
+      assert.equal(ev.outbound, 'direct', `Domestic site ${host} must route direct, got ${ev.outbound} (${ev.priorityLayer})`);
+      assert.equal(ev.dnsServer, 'dns-direct', `Domestic site ${host} must use dns-direct`);
+    }
+
+    const overseasMustProxy = [
+      'www.google.com', 'www.gstatic.com', 'www.youtube.com', 'chatgpt.com', 'api.openai.com',
+      'www.facebook.com', 'x.com', 'www.instagram.com', 'www.threads.net', 'www.reddit.com',
+      'github.com', 'www.linkedin.com', 'www.netflix.com', 'open.spotify.com', 'music.apple.com',
+      'en.wikipedia.org', 'www.v2ex.com'
+    ];
+    for (const host of overseasMustProxy) {
+      const ev = SmartRoutingRules.evaluateTarget(host, sel, sg, cnFull, cnSuf, cnIp);
+      assert.equal(ev.outbound, 'proxy', `Overseas site ${host} must stay proxy, got ${ev.outbound} (${ev.priorityLayer})`);
+      assert.equal(ev.dnsServer, 'dns-remote', `Overseas site ${host} must use dns-remote`);
+    }
+  });
 });
 
-describe('RulePackManager.ets (Offline SHA-256 Verification, Atomic Update, Rollback & Self-Heal)', () => {
-  it('verifies bundled offline rule pack, applies valid updates, rejects tampered updates, rolls back, and heals corrupted files', () => {
+describe('RulePackManager.ets (Offline SHA-256 Verification, Atomic Update, Auto-Upgrade, Rollback & Self-Heal)', () => {
+  it('verifies bundled offline rule pack, auto-upgrades stale sandbox packs on HAP update, rejects tampered updates, rolls back, and heals corrupted files', () => {
     const { RulePackManager } = RulePackManagerMod;
     const { InMemoryStorageBackend } = FileStorageBackendMod;
 
@@ -767,14 +851,14 @@ describe('RulePackManager.ets (Offline SHA-256 Verification, Atomic Update, Roll
     const st1 = mgr.getStatus();
     assert.equal(st1.ready, true);
     assert.equal(st1.verifiedSha256, true);
-    assert.equal(st1.activeVersion, '2026.12.18-r2');
-    assert.equal(st1.stats.cnIpv4CidrCount, 4131);
-    assert.equal(st1.stats.cnIpv6CidrCount, 1292);
-    assert.ok(st1.stats.cnDomainSuffixCount >= 2800);
+    assert.equal(st1.activeVersion, '2026.12.18-r3');
+    assert.ok(st1.stats.cnIpv4CidrCount >= 4000);
+    assert.ok(st1.stats.cnIpv6CidrCount >= 1300);
+    assert.ok(st1.stats.cnDomainSuffixCount >= 6000);
 
-    // Build a valid v3 update with recomputed SHA-256 manifest
+    // Build a valid newer custom v4 update with recomputed SHA-256 manifest
     const m2 = JSON.parse(baseline.manifestJson);
-    m2.packVersion = '2026.12.19-r3';
+    m2.packVersion = '2026.12.19-r4';
     const v2Bundle = {
       manifestJson: JSON.stringify(m2, null, 2),
       cnDomainsJson: baseline.cnDomainsJson,
@@ -783,35 +867,60 @@ describe('RulePackManager.ets (Offline SHA-256 Verification, Atomic Update, Roll
     };
     const upRes = mgr.applyVerifiedUpdate(v2Bundle);
     assert.equal(upRes.ok, true);
-    assert.equal(mgr.getStatus().activeVersion, '2026.12.19-r3');
+    assert.equal(mgr.getStatus().activeVersion, '2026.12.19-r4');
     assert.equal(mgr.getStatus().hasRollbackBackup, true);
-    assert.equal(mgr.getStatus().backupVersion, '2026.12.18-r2');
+    assert.equal(mgr.getStatus().backupVersion, '2026.12.18-r3');
 
-    // Tampered SHA-256 update MUST be rejected atomically without touching active v3
+    // Reloading with older bundled baseline MUST NOT downgrade newer user-imported v2026.12.19-r4!
+    const noDowngrade = new RulePackManager(storage, nodeSha256Hasher, '/sandbox/rules', baseline);
+    assert.equal(noDowngrade.getStatus().activeVersion, '2026.12.19-r4');
+
+    // Tampered SHA-256 update MUST be rejected atomically without touching active v4
     const tampered = {
       manifestJson: v2Bundle.manifestJson,
       cnDomainsJson: v2Bundle.cnDomainsJson + ' ',
       cnIpJson: v2Bundle.cnIpJson,
       serviceGroupsJson: v2Bundle.serviceGroupsJson
     };
-    const badRes = mgr.applyVerifiedUpdate(tampered);
+    const badRes = noDowngrade.applyVerifiedUpdate(tampered);
     assert.equal(badRes.ok, false);
     assert.equal(badRes.errorCode, 'ERR_RULE_SHA256_MISMATCH');
-    assert.equal(mgr.getStatus().activeVersion, '2026.12.19-r3');
+    assert.equal(noDowngrade.getStatus().activeVersion, '2026.12.19-r4');
 
     // Corrupt active file directly on disk -> new RulePackManager auto-recovers from verified backup!
     storage.writeTextAtomic('rules_active_cn_domains.json', '{corrupt json');
     const recovered = new RulePackManager(storage, nodeSha256Hasher, '/sandbox/rules', baseline);
     assert.equal(recovered.getStatus().verifiedSha256, true);
-    assert.equal(recovered.getStatus().activeVersion, '2026.12.18-r2');
+    assert.equal(recovered.getStatus().activeVersion, '2026.12.18-r3');
     assert.match(recovered.getStatus().lastOperationNote, /自动回滚/);
 
-    // Apply v3 again and test manual rollback
+    // Apply v4 again and test manual rollback
     assert.equal(recovered.applyVerifiedUpdate(v2Bundle).ok, true);
     const rb = recovered.rollbackToPrevious();
     assert.equal(rb.ok, true);
     assert.equal(rb.rolledBack, true);
-    assert.equal(recovered.getStatus().activeVersion, '2026.12.18-r2');
+    assert.equal(recovered.getStatus().activeVersion, '2026.12.18-r3');
+
+    // Simulate HAP upgrade over an older sandbox pack (e.g. old v2026.12.18-r2 on disk, new v2026.12.18-r3 bundled in HAP):
+    // RulePackManager MUST auto-upgrade active sandbox pack to r3 AND back up r2 for rollback!
+    const upgradeStorage = new InMemoryStorageBackend();
+    const oldManifest = JSON.parse(baseline.manifestJson);
+    oldManifest.packVersion = '2026.12.18-r2';
+    const oldBundle = {
+      manifestJson: JSON.stringify(oldManifest, null, 2),
+      cnDomainsJson: baseline.cnDomainsJson,
+      cnIpJson: baseline.cnIpJson,
+      serviceGroupsJson: baseline.serviceGroupsJson
+    };
+    const oldMgr = new RulePackManager(upgradeStorage, nodeSha256Hasher, '/sandbox/rules', oldBundle);
+    assert.equal(oldMgr.getStatus().activeVersion, '2026.12.18-r2');
+
+    const upgradedMgr = new RulePackManager(upgradeStorage, nodeSha256Hasher, '/sandbox/rules', baseline);
+    assert.equal(upgradedMgr.getStatus().activeVersion, '2026.12.18-r3');
+    assert.equal(upgradedMgr.getStatus().verifiedSha256, true);
+    assert.equal(upgradedMgr.getStatus().hasRollbackBackup, true);
+    assert.equal(upgradedMgr.getStatus().backupVersion, '2026.12.18-r2');
+    assert.match(upgradedMgr.getStatus().lastOperationNote, /自动升级/);
   });
 });
 

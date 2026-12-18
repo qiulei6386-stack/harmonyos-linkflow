@@ -1,6 +1,6 @@
 # LinkFlow 海外常用应用与网站分流覆盖矩阵
 
-> **规则包版本**：`v2026.12.18-r2`（构建时间 `2026-12-18T11:50:00Z`）  
+> **规则包版本**：`v2026.12.18-r3`（构建时间 `2026-12-18T12:50:00Z`）  
 > **搜索目录版本**：`v2026.12.18-r2`（`131` 条候选 = `120` 锁定基础候选 + `11` 海外高频补充候选；`292` 条中英/简称/旧称/繁简别名；`60` 条可关联本地网站服务规则；`1` 条已真机核验鸿蒙身份）  
 > **适用平台**：HarmonyOS 7.0（API 26）普通第三方应用权限（**零特权权限、零猜测 Android 包名、零上传清单/搜索词、零手动输入包名**）
 
@@ -11,7 +11,7 @@
 | 能力维度 | 当前状态 | 界面诚实提示 |
 |---|---|---|
 | **本地离线搜索与别名识别** | 已在离线目录支持中英文、简称、旧称、繁简体（`臉書`/`推特網`/`領英`/`維基百科` 等）、全半角（`Ｘ`/`ＦＢ`）、大小写与单字精确置顶（`X`/`x`/`Ｘ` 仅命中 `X`）。 | 无需填写包名；未收录时仅可本地备忘或生成不含设备信息的匿名建议草稿。 |
-| **浏览器内网站分流（域名 + 分流 DNS）** | 已在本地离线规则包 `service_groups.json` 中内置 **8 个服务组、55 项独立网站服务规则**，由 `ProfileConfigManager` 编译为真实 sing-box `lf-services-proxy` 规则集与远端加密 DNS 规则。 | 当系统仅包含华为浏览器时，明确显示「**只影响浏览器里的 `<应用名>` 网站，不影响 `<应用名>` 应用**」，绝不宣称整款 App 已生效。 |
+| **浏览器内网站分流（域名 + 分流 DNS）** | 已在本地离线规则包 `service_groups.json` 中内置 **8 个服务组、55 项独立网站服务规则**，由 `ProfileConfigManager` 编译为真实 sing-box `lf-services-proxy` 规则集与远端加密 DNS 规则；同时内置完整递归解析的 **6397 后缀 + 296 精确国内域名** 与 **4106 IPv4 + 1346 IPv6 中国大陆 BGP 段**，并启用 sing-box v1.14.9 `evaluate` + `match_response (lf-cn-ip)` + `respond` 兜底识别未收录长尾国内网站。 | 当系统仅包含华为浏览器时，明确显示「**只影响浏览器里的 `<应用名>` 网站，不影响 `<应用名>` 应用**」，绝不宣称整款 App 已生效。 |
 | **原生 HarmonyOS App 身份分流** | **仅 `华为浏览器`（`com.huawei.hmos.browser`）为真机实测 `device_verified`**。其余所有国内外应用（含 Facebook、X、Messenger、Instagram、Threads、Reddit、QQ、微信、WhatsApp 等）在未获授权真机实测核验前**均保持 `unverified_candidate`（`verifiedBundleName: ""`）**。 | 原生 App 尚未核验时，绝不伪造已安装或已整包分流；对有网站规则的海外应用提供清晰的「仅网站用 VPN」能力，对无网站规则且未核验的国内应用明确显示「暂时无法识别这个应用，设置还没生效」。 |
 | **真实代理流量验证** | 本仓库本轮自动化测试均在离线环境通过真实 ArkTS 配置生成与规则路由模拟完成。**搜索命中或网页能打开不等于真机真实走代理**。 | 真实代理出口与端到端流量验证全部标注为**待 HarmonyOS 7.0 真机验证**。 |
 
@@ -23,9 +23,9 @@
 
 | 文件 | 大小（字节） | SHA-256 | 来源与许可证 |
 |---|---:|---|---|
-| `cn_domains.json` | `40839` | `7e6e3b2c0c6ae9f14b16483e221b585789329c3a3ba3475ae5d9f08062dec682` | `v2fly/domain-list-community`（MIT，`direct` 列表，2803 后缀 + 2 精确域名） |
-| `cn_ip.json` | `98018` | `0eeaf6395d484d3b3b8c0933933622a6c151b3b89544d732fc7b7a592ba9d685` | `gaoyifan/china-operator-ip`（MIT，4131 IPv4 + 1292 IPv6 段） |
-| `service_groups.json` | `56191` | `bc45176984036c61df400045f8ef837387354ee7a174b837bef71c44d2618205` | LinkFlow GPL-3.0-or-later 精选独立服务规则（8 组 55 项，结合 `v2fly/domain-list-community` MIT 社区清单整理，所有规则均零公共 CDN 泛化、零国内域名重叠） |
+| `cn_domains.json` | `103502` | `820174485b0e98ea4823775674a35b77e7f4d88bd1bcc49e7b758df6dfb75407` | `v2fly/domain-list-community`（MIT，`cn` 完整递归展开 `tld-cn` + `geolocation-cn` 全部 159+ 传递 `include:` + 精选 `@cn` 国内 CDN 节点 + 现代高频国内站点补充，共 **6397 后缀 + 296 精确域名**，严格排除海外服务与公共 CDN 根域） |
+| `cn_ip.json` | `98470` | `aa3dd643b36c4e9d8f3147f2eb3bd62a8eb7091c1e35cf047073db63996d3ddd` | `gaoyifan/china-operator-ip`（MIT，提交 `cb603198`，**4106 IPv4 + 1346 IPv6** 中国大陆 BGP 路由段） |
+| `service_groups.json` | `56271` | `ad98afba2544055bad61018b33e96c08a082c9aaa6918f314164a6eee48a31c3` | LinkFlow GPL-3.0-or-later 精选独立服务规则（8 组 55 项，结合 `v2fly/domain-list-community` MIT 社区清单整理，所有规则均零公共 CDN 泛化、零国内域名重叠） |
 
 ### 2.2 离线应用搜索目录
 

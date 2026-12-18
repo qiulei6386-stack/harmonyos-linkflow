@@ -890,7 +890,7 @@ describe('4. Auto Mode Add/Cancel/Revert, Manual Direct Conflict, BYPASS_LIST Ex
 
     // Load v2026.12.18-r2 rule pack
     const rpm = new RulePackManager(storage, nodeSha256Hasher, '/sandbox/rules', loadRealRawfileBundle());
-    assert.equal(rpm.getStatus().activeVersion, '2026.12.18-r2');
+    assert.equal(rpm.getStatus().activeVersion, '2026.12.18-r3');
     assert.equal(rpm.getStatus().stats.serviceItemCount, 55);
 
     const store = new SplitTunnelStore(storage);
@@ -915,7 +915,7 @@ describe('5. UI Simplicity, Quick Shortcuts / More Apps Entry & Zero Forbidden J
 
     // Every single one of the 55 built-in service titles resolved by presenter MUST be jargon-free
     const builtinDoc = SmartRoutingRules.createBuiltinServiceGroups();
-    assert.equal(builtinDoc.packVersion, '2026.12.18-r2');
+    assert.equal(builtinDoc.packVersion, '2026.12.18-r3');
     let totalServices = 0;
     for (const grp of builtinDoc.groups) {
       for (const svc of grp.services) {
