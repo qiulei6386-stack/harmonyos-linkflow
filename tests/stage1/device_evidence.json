@@ -1,0 +1,1444 @@
+{
+  "project": "harmonyos-linkflow",
+  "revision": "822fe74",
+  "localChange": "FontWeight.SemiBold -> 600",
+  "device": {
+    "os": "HarmonyOS 7.0.0.115",
+    "api": 26,
+    "connection": "USB"
+  },
+  "version": "0.1.0-stage1",
+  "clock": "local HH:mm:ss.SSS",
+  "defaultRouteRequested": false,
+  "dataPlaneAttached": false,
+  "firstInstall": {
+    "label": "before-reinstall",
+    "reportTime": "08:38:13.123",
+    "reportSnapshot": {
+      "tunFd": 49,
+      "appliedSplitCount": 2,
+      "lastErrorCode": 0,
+      "authorizationGranted": true,
+      "dataPlaneAttached": false,
+      "phase": "TUN_PROBE_ACTIVE",
+      "activeSplitMode": "BYPASS_LIST",
+      "connectionStateMirror": "DISCONNECTED",
+      "protectProcessNetOK": true
+    },
+    "power": {
+      "time": "08:38:04.725",
+      "batterySOC": 80,
+      "batteryTemperatureC": 24,
+      "chargingStatus": 2,
+      "powerMode": 600,
+      "isScreenActive": true,
+      "sdkApiVersion": 26
+    },
+    "appChecks": [
+      {
+        "check": "self",
+        "success": true
+      },
+      {
+        "check": "https",
+        "success": true,
+        "result": true,
+        "code": 0
+      },
+      {
+        "check": "mailto",
+        "success": false,
+        "result": null,
+        "code": 17700055
+      }
+    ],
+    "uiNetworkEvents": [
+      {
+        "time": "08:08:51.927",
+        "type": "initial_default_net",
+        "bearers": [
+          "WIFI"
+        ]
+      },
+      {
+        "time": "08:08:51.927",
+        "type": "netAvailable",
+        "bearers": []
+      },
+      {
+        "time": "08:08:51.928",
+        "type": "netCapabilitiesChange",
+        "bearers": [
+          "WIFI"
+        ]
+      },
+      {
+        "time": "08:36:59.972",
+        "type": "netLost",
+        "bearers": []
+      },
+      {
+        "time": "08:37:00.232",
+        "type": "netAvailable",
+        "bearers": []
+      },
+      {
+        "time": "08:37:00.236",
+        "type": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:00.412",
+        "type": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:00.452",
+        "type": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:10.622",
+        "type": "netAvailable",
+        "bearers": []
+      },
+      {
+        "time": "08:37:10.625",
+        "type": "netCapabilitiesChange",
+        "bearers": [
+          "WIFI"
+        ]
+      },
+      {
+        "time": "08:37:26.670",
+        "type": "netLost",
+        "bearers": []
+      },
+      {
+        "time": "08:37:34.626",
+        "type": "netAvailable",
+        "bearers": []
+      },
+      {
+        "time": "08:37:34.632",
+        "type": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:34.794",
+        "type": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:34.853",
+        "type": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:34.936",
+        "type": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:36.788",
+        "type": "netAvailable",
+        "bearers": []
+      },
+      {
+        "time": "08:37:36.790",
+        "type": "netCapabilitiesChange",
+        "bearers": [
+          "WIFI"
+        ]
+      }
+    ],
+    "latestSnapshot": {
+      "tunFd": 49,
+      "appliedSplitCount": 2,
+      "lastErrorCode": 0,
+      "authorizationGranted": true,
+      "dataPlaneAttached": false,
+      "phase": "STOPPING",
+      "activeSplitMode": "BYPASS_LIST",
+      "connectionStateMirror": "DISCONNECTING",
+      "protectProcessNetOK": true
+    },
+    "events": [
+      {
+        "time": "08:08:51.917",
+        "source": "ui",
+        "code": 0,
+        "event": "Power sample",
+        "SOC": 77,
+        "tempC": 23.0,
+        "powerMode": "MODE_NORMAL"
+      },
+      {
+        "time": "08:08:51.927",
+        "source": "ui",
+        "code": 0,
+        "event": "initial_default_net",
+        "bearers": [
+          "WIFI"
+        ]
+      },
+      {
+        "time": "08:08:51.927",
+        "source": "ui",
+        "code": 0,
+        "event": "netAvailable"
+      },
+      {
+        "time": "08:08:51.928",
+        "source": "ui",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "WIFI"
+        ]
+      },
+      {
+        "time": "08:10:57.180",
+        "source": "ui",
+        "code": 0,
+        "event": "getBundleInfoForSelf ok"
+      },
+      {
+        "time": "08:10:57.185",
+        "source": "ui",
+        "code": 0,
+        "event": "canOpenLink",
+        "linkScheme": "https",
+        "canOpen": true
+      },
+      {
+        "time": "08:10:57.187",
+        "source": "ui",
+        "code": 17700055,
+        "event": "canOpenLink",
+        "linkScheme": "mailto",
+        "canOpen": null
+      },
+      {
+        "time": "08:11:00.643",
+        "source": "ui",
+        "code": 0,
+        "event": "startVpnExtensionAbility requested",
+        "splitMode": "ALL_APPS"
+      },
+      {
+        "time": "08:11:02.461",
+        "source": "ui",
+        "code": 0,
+        "event": "startVpnExtensionAbility Promise resolved"
+      },
+      {
+        "time": "08:11:02.464",
+        "source": "ui",
+        "code": 0,
+        "event": "VPN authorization granted by user"
+      },
+      {
+        "time": "08:11:02.545",
+        "source": "extension",
+        "code": 0,
+        "event": "VpnExtensionAbility.onCreate"
+      },
+      {
+        "time": "08:11:02.552",
+        "source": "extension",
+        "code": 0,
+        "event": "protectProcessNet() succeeded"
+      },
+      {
+        "time": "08:11:02.555",
+        "source": "extension",
+        "code": 0,
+        "event": "netAvailable"
+      },
+      {
+        "time": "08:11:02.556",
+        "source": "extension",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "WIFI"
+        ]
+      },
+      {
+        "time": "08:11:02.557",
+        "source": "extension",
+        "code": 2203002,
+        "event": "VpnConnection.create() failed"
+      },
+      {
+        "time": "08:13:18.118",
+        "source": "ui",
+        "code": 0,
+        "event": "stopVpnExtensionAbility succeeded"
+      },
+      {
+        "time": "08:13:18.131",
+        "source": "extension",
+        "code": 0,
+        "event": "VpnConnection.destroy() succeeded",
+        "tunFd": -1
+      },
+      {
+        "time": "08:13:18.133",
+        "source": "extension",
+        "code": 0,
+        "event": "VpnExtensionAbility.onDestroy"
+      },
+      {
+        "time": "08:14:07.519",
+        "source": "ui",
+        "code": 0,
+        "event": "startVpnExtensionAbility requested",
+        "splitMode": "ALL_APPS"
+      },
+      {
+        "time": "08:14:07.530",
+        "source": "ui",
+        "code": 0,
+        "event": "startVpnExtensionAbility Promise resolved"
+      },
+      {
+        "time": "08:14:07.619",
+        "source": "extension",
+        "code": 0,
+        "event": "VpnExtensionAbility.onCreate"
+      },
+      {
+        "time": "08:14:07.629",
+        "source": "extension",
+        "code": 0,
+        "event": "netAvailable"
+      },
+      {
+        "time": "08:14:07.630",
+        "source": "extension",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "WIFI"
+        ]
+      },
+      {
+        "time": "08:14:07.631",
+        "source": "extension",
+        "code": 0,
+        "event": "protectProcessNet() succeeded"
+      },
+      {
+        "time": "08:14:07.700",
+        "source": "extension",
+        "code": 0,
+        "event": "VpnConnection.create() succeeded",
+        "tunFd": 32
+      },
+      {
+        "time": "08:14:19.624",
+        "source": "ui",
+        "code": 0,
+        "event": "stopVpnExtensionAbility succeeded"
+      },
+      {
+        "time": "08:15:00.133",
+        "source": "ui",
+        "code": 0,
+        "event": "startVpnExtensionAbility requested",
+        "splitMode": "ALLOW_LIST"
+      },
+      {
+        "time": "08:15:00.148",
+        "source": "ui",
+        "code": 0,
+        "event": "startVpnExtensionAbility Promise resolved"
+      },
+      {
+        "time": "08:15:00.251",
+        "source": "extension",
+        "code": 0,
+        "event": "VpnExtensionAbility.onCreate"
+      },
+      {
+        "time": "08:15:00.259",
+        "source": "extension",
+        "code": 0,
+        "event": "protectProcessNet() succeeded"
+      },
+      {
+        "time": "08:15:00.262",
+        "source": "extension",
+        "code": 0,
+        "event": "netAvailable"
+      },
+      {
+        "time": "08:15:00.263",
+        "source": "extension",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "WIFI"
+        ]
+      },
+      {
+        "time": "08:15:00.314",
+        "source": "extension",
+        "code": 0,
+        "event": "VpnConnection.create() succeeded",
+        "tunFd": 32
+      },
+      {
+        "time": "08:15:11.292",
+        "source": "ui",
+        "code": 0,
+        "event": "stopVpnExtensionAbility succeeded"
+      },
+      {
+        "time": "08:15:16.784",
+        "source": "ui",
+        "code": 0,
+        "event": "startVpnExtensionAbility requested",
+        "splitMode": "BYPASS_LIST"
+      },
+      {
+        "time": "08:15:16.792",
+        "source": "ui",
+        "code": 0,
+        "event": "startVpnExtensionAbility Promise resolved"
+      },
+      {
+        "time": "08:15:16.885",
+        "source": "extension",
+        "code": 0,
+        "event": "VpnExtensionAbility.onCreate"
+      },
+      {
+        "time": "08:15:16.892",
+        "source": "extension",
+        "code": 0,
+        "event": "protectProcessNet() succeeded"
+      },
+      {
+        "time": "08:15:16.899",
+        "source": "extension",
+        "code": 0,
+        "event": "netAvailable"
+      },
+      {
+        "time": "08:15:16.900",
+        "source": "extension",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "WIFI"
+        ]
+      },
+      {
+        "time": "08:15:16.937",
+        "source": "extension",
+        "code": 0,
+        "event": "VpnConnection.create() succeeded",
+        "tunFd": 49
+      },
+      {
+        "time": "08:16:02.806",
+        "source": "ui",
+        "code": 0,
+        "event": "Power sample",
+        "SOC": 80,
+        "tempC": 24.0,
+        "powerMode": "MODE_NORMAL"
+      },
+      {
+        "time": "08:17:11.970",
+        "source": "ui",
+        "code": 0,
+        "event": "Power sample",
+        "SOC": 80,
+        "tempC": 24.0,
+        "powerMode": "MODE_NORMAL"
+      },
+      {
+        "time": "08:17:15.066",
+        "source": "ui",
+        "code": 0,
+        "event": "Sanitized Stage 1 report exported"
+      },
+      {
+        "time": "08:35:13.211",
+        "source": "ui",
+        "code": 0,
+        "event": "Power sample",
+        "SOC": 80,
+        "tempC": 23.0,
+        "powerMode": "MODE_NORMAL"
+      },
+      {
+        "time": "08:35:15.619",
+        "source": "ui",
+        "code": 0,
+        "event": "Sanitized Stage 1 report exported"
+      },
+      {
+        "time": "08:36:59.972",
+        "source": "ui",
+        "code": 0,
+        "event": "netLost"
+      },
+      {
+        "time": "08:36:59.981",
+        "source": "extension",
+        "code": 0,
+        "event": "netLost"
+      },
+      {
+        "time": "08:37:00.225",
+        "source": "extension",
+        "code": 0,
+        "event": "netAvailable"
+      },
+      {
+        "time": "08:37:00.227",
+        "source": "extension",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:00.233",
+        "source": "ui",
+        "code": 0,
+        "event": "netAvailable"
+      },
+      {
+        "time": "08:37:00.236",
+        "source": "ui",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:00.405",
+        "source": "extension",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:00.412",
+        "source": "ui",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:00.452",
+        "source": "ui",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:10.620",
+        "source": "extension",
+        "code": 0,
+        "event": "netAvailable"
+      },
+      {
+        "time": "08:37:10.632",
+        "source": "extension",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "WIFI"
+        ]
+      },
+      {
+        "time": "08:37:26.670",
+        "source": "ui",
+        "code": 0,
+        "event": "netLost"
+      },
+      {
+        "time": "08:37:26.675",
+        "source": "extension",
+        "code": 0,
+        "event": "netLost"
+      },
+      {
+        "time": "08:37:34.626",
+        "source": "ui",
+        "code": 0,
+        "event": "netAvailable"
+      },
+      {
+        "time": "08:37:34.632",
+        "source": "ui",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:34.792",
+        "source": "extension",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:34.794",
+        "source": "ui",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:34.853",
+        "source": "ui",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:34.861",
+        "source": "extension",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:34.936",
+        "source": "ui",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:34.941",
+        "source": "extension",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "CELLULAR"
+        ]
+      },
+      {
+        "time": "08:37:36.788",
+        "source": "ui",
+        "code": 0,
+        "event": "netAvailable"
+      },
+      {
+        "time": "08:37:36.792",
+        "source": "extension",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "WIFI"
+        ]
+      },
+      {
+        "time": "08:38:04.725",
+        "source": "ui",
+        "code": 0,
+        "event": "Power sample",
+        "SOC": 80,
+        "tempC": 24.0,
+        "powerMode": "MODE_NORMAL"
+      },
+      {
+        "time": "08:38:13.127",
+        "source": "ui",
+        "code": 0,
+        "event": "Sanitized Stage 1 report exported"
+      },
+      {
+        "time": "08:38:33.734",
+        "source": "ui",
+        "code": 0,
+        "event": "stopVpnExtensionAbility succeeded"
+      }
+    ]
+  },
+  "networkSwitchHilogs": [
+    {
+      "time": "08:36:59.972",
+      "source": "ui",
+      "event": "netLost",
+      "bearers": []
+    },
+    {
+      "time": "08:36:59.981",
+      "source": "extension",
+      "event": "netLost",
+      "bearers": []
+    },
+    {
+      "time": "08:37:00.225",
+      "source": "extension",
+      "event": "netAvailable",
+      "bearers": []
+    },
+    {
+      "time": "08:37:00.227",
+      "source": "extension",
+      "event": "netCapabilitiesChange",
+      "bearers": [
+        "CELLULAR"
+      ]
+    },
+    {
+      "time": "08:37:00.232",
+      "source": "ui",
+      "event": "netAvailable",
+      "bearers": []
+    },
+    {
+      "time": "08:37:00.236",
+      "source": "ui",
+      "event": "netCapabilitiesChange",
+      "bearers": [
+        "CELLULAR"
+      ]
+    },
+    {
+      "time": "08:37:00.405",
+      "source": "extension",
+      "event": "netCapabilitiesChange",
+      "bearers": [
+        "CELLULAR"
+      ]
+    },
+    {
+      "time": "08:37:00.412",
+      "source": "ui",
+      "event": "netCapabilitiesChange",
+      "bearers": [
+        "CELLULAR"
+      ]
+    },
+    {
+      "time": "08:37:00.452",
+      "source": "ui",
+      "event": "netCapabilitiesChange",
+      "bearers": [
+        "CELLULAR"
+      ]
+    },
+    {
+      "time": "08:37:00.452",
+      "source": "extension",
+      "event": "netCapabilitiesChange",
+      "bearers": [
+        "CELLULAR"
+      ]
+    },
+    {
+      "time": "08:37:10.620",
+      "source": "extension",
+      "event": "netAvailable",
+      "bearers": []
+    },
+    {
+      "time": "08:37:10.622",
+      "source": "ui",
+      "event": "netAvailable",
+      "bearers": []
+    },
+    {
+      "time": "08:37:10.625",
+      "source": "ui",
+      "event": "netCapabilitiesChange",
+      "bearers": [
+        "WIFI"
+      ]
+    },
+    {
+      "time": "08:37:10.632",
+      "source": "extension",
+      "event": "netCapabilitiesChange",
+      "bearers": [
+        "WIFI"
+      ]
+    }
+  ],
+  "networkRouteObservations": [
+    {
+      "time": "08:36:57",
+      "wifiRows": 2,
+      "cellularRows": 0,
+      "vpnRows": 1
+    },
+    {
+      "time": "08:37:06",
+      "wifiRows": 0,
+      "cellularRows": 1,
+      "vpnRows": 1
+    },
+    {
+      "time": "08:37:15",
+      "wifiRows": 2,
+      "cellularRows": 0,
+      "vpnRows": 1
+    },
+    {
+      "time": "08:37:31",
+      "wifiRows": 0,
+      "cellularRows": 0,
+      "vpnRows": 1
+    },
+    {
+      "time": "08:37:42",
+      "wifiRows": 2,
+      "cellularRows": 0,
+      "vpnRows": 1
+    }
+  ],
+  "splitChecks": {
+    "invalidNameRejected": true,
+    "activeRuns": [
+      {
+        "mode": "ALL_APPS",
+        "count": 0,
+        "tunFd": 32,
+        "protectProcessNetOK": true,
+        "testRoutePresent": true,
+        "vpnIpv4Default": false
+      },
+      {
+        "mode": "ALLOW_LIST",
+        "count": 1,
+        "tunFd": 32,
+        "protectProcessNetOK": true,
+        "testRoutePresent": true,
+        "vpnIpv4Default": false
+      },
+      {
+        "mode": "BYPASS_LIST",
+        "count": 2,
+        "tunFd": 49,
+        "protectProcessNetOK": true,
+        "testRoutePresent": true,
+        "vpnIpv4Default": false
+      }
+    ],
+    "trafficVerified": false
+  },
+  "stoppedBeforeReinstall": {
+    "extensionOnDestroy": "08:38:33.736",
+    "vpnRouteCount": 0,
+    "lastPhase": "STOPPING",
+    "destroySuccessForValidFdConfirmed": false
+  },
+  "background": {
+    "start": "08:17:29",
+    "end": "08:32:29",
+    "seconds": 900,
+    "before": {
+      "time": "08:17:11.970",
+      "batterySOC": 80,
+      "batteryTemperatureC": 24,
+      "chargingStatus": 2,
+      "powerMode": 600,
+      "isScreenActive": true,
+      "sdkApiVersion": 26
+    },
+    "after": {
+      "time": "08:35:13.210",
+      "batterySOC": 80,
+      "batteryTemperatureC": 23,
+      "chargingStatus": 2,
+      "powerMode": 600,
+      "isScreenActive": true,
+      "sdkApiVersion": 26
+    },
+    "afterSnapshot": {
+      "tunFd": 49,
+      "appliedSplitCount": 2,
+      "lastErrorCode": 0,
+      "authorizationGranted": true,
+      "dataPlaneAttached": false,
+      "phase": "TUN_PROBE_ACTIVE",
+      "activeSplitMode": "BYPASS_LIST",
+      "connectionStateMirror": "DISCONNECTED",
+      "protectProcessNetOK": true
+    },
+    "samples": [
+      {
+        "time": "08:17:51",
+        "seconds": 23,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 24.0
+      },
+      {
+        "time": "08:18:29",
+        "seconds": 61,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 24.0
+      },
+      {
+        "time": "08:19:29",
+        "seconds": 121,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 24.0
+      },
+      {
+        "time": "08:20:29",
+        "seconds": 181,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 24.0
+      },
+      {
+        "time": "08:21:29",
+        "seconds": 241,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 24.0
+      },
+      {
+        "time": "08:22:29",
+        "seconds": 301,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 24.0
+      },
+      {
+        "time": "08:23:29",
+        "seconds": 361,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 23.0
+      },
+      {
+        "time": "08:24:29",
+        "seconds": 421,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 23.0
+      },
+      {
+        "time": "08:25:29",
+        "seconds": 481,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 23.0
+      },
+      {
+        "time": "08:26:29",
+        "seconds": 541,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 23.0
+      },
+      {
+        "time": "08:27:29",
+        "seconds": 601,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 23.0
+      },
+      {
+        "time": "08:28:29",
+        "seconds": 661,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 22.0
+      },
+      {
+        "time": "08:29:29",
+        "seconds": 721,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 23.0
+      },
+      {
+        "time": "08:30:29",
+        "seconds": 781,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 23.0
+      },
+      {
+        "time": "08:31:29",
+        "seconds": 841,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 23.0
+      },
+      {
+        "time": "08:32:29",
+        "seconds": 901,
+        "screen": "SLEEP",
+        "same_sleep_since_start": true,
+        "same_ui": true,
+        "same_vpn": true,
+        "test_route": true,
+        "vpn_default": false,
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperatureC": 23.0
+      }
+    ],
+    "entryBackgroundTime": "08:17:17.175",
+    "uiPollingIndependentlyVerified": false,
+    "samplesDescription": "Elapsed seconds were rounded after each read. Window boundaries use the sampling clock."
+  },
+  "reinstall": {
+    "count": 1,
+    "rejected": {
+      "tunFd": -1,
+      "appliedSplitCount": 0,
+      "lastErrorCode": 0,
+      "authorizationGranted": false,
+      "dataPlaneAttached": false,
+      "phase": "AUTH_DENIED",
+      "activeSplitMode": "ALL_APPS",
+      "connectionStateMirror": "ACTION_REQUIRED",
+      "protectProcessNetOK": false
+    },
+    "activeAfterConsent": {
+      "tunFd": 31,
+      "appliedSplitCount": 0,
+      "lastErrorCode": 0,
+      "authorizationGranted": true,
+      "dataPlaneAttached": false,
+      "phase": "TUN_PROBE_ACTIVE",
+      "activeSplitMode": "ALL_APPS",
+      "connectionStateMirror": "DISCONNECTED",
+      "protectProcessNetOK": true
+    },
+    "power": {
+      "time": "08:40:22.726",
+      "batterySOC": 80,
+      "batteryTemperatureC": 24,
+      "chargingStatus": 2,
+      "powerMode": 600,
+      "isScreenActive": true,
+      "sdkApiVersion": 26
+    },
+    "appChecks": [
+      {
+        "check": "self",
+        "success": true
+      },
+      {
+        "check": "https",
+        "success": true,
+        "result": true,
+        "code": 0
+      },
+      {
+        "check": "mailto",
+        "success": false,
+        "result": null,
+        "code": 17700055
+      }
+    ],
+    "stoppedAfterConsent": {
+      "tunFd": 31,
+      "appliedSplitCount": 0,
+      "lastErrorCode": 0,
+      "authorizationGranted": true,
+      "dataPlaneAttached": false,
+      "phase": "STOPPING",
+      "activeSplitMode": "ALL_APPS",
+      "connectionStateMirror": "DISCONNECTING",
+      "protectProcessNetOK": true
+    },
+    "activeOnRestart": {
+      "tunFd": 32,
+      "appliedSplitCount": 0,
+      "lastErrorCode": 0,
+      "authorizationGranted": true,
+      "dataPlaneAttached": false,
+      "phase": "TUN_PROBE_ACTIVE",
+      "activeSplitMode": "ALL_APPS",
+      "connectionStateMirror": "DISCONNECTED",
+      "protectProcessNetOK": true
+    },
+    "events": [
+      {
+        "time": "08:39:22.360",
+        "source": "ui",
+        "code": 0,
+        "event": "Power sample",
+        "SOC": 80,
+        "tempC": 24.0,
+        "powerMode": "MODE_NORMAL"
+      },
+      {
+        "time": "08:39:22.369",
+        "source": "ui",
+        "code": 0,
+        "event": "initial_default_net",
+        "bearers": [
+          "WIFI"
+        ]
+      },
+      {
+        "time": "08:39:22.370",
+        "source": "ui",
+        "code": 0,
+        "event": "netAvailable"
+      },
+      {
+        "time": "08:39:22.370",
+        "source": "ui",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "WIFI"
+        ]
+      },
+      {
+        "time": "08:39:25.339",
+        "source": "ui",
+        "code": 0,
+        "event": "startVpnExtensionAbility requested",
+        "splitMode": "ALL_APPS"
+      },
+      {
+        "time": "08:39:40.924",
+        "source": "ui",
+        "code": 0,
+        "event": "VPN authorization declined by user"
+      },
+      {
+        "time": "08:39:57.432",
+        "source": "ui",
+        "code": 0,
+        "event": "startVpnExtensionAbility requested",
+        "splitMode": "ALL_APPS"
+      },
+      {
+        "time": "08:40:01.475",
+        "source": "ui",
+        "code": 0,
+        "event": "startVpnExtensionAbility Promise resolved"
+      },
+      {
+        "time": "08:40:01.479",
+        "source": "ui",
+        "code": 0,
+        "event": "VPN authorization granted by user"
+      },
+      {
+        "time": "08:40:01.569",
+        "source": "extension",
+        "code": 0,
+        "event": "VpnExtensionAbility.onCreate"
+      },
+      {
+        "time": "08:40:01.576",
+        "source": "extension",
+        "code": 0,
+        "event": "protectProcessNet() succeeded"
+      },
+      {
+        "time": "08:40:01.577",
+        "source": "extension",
+        "code": 0,
+        "event": "netAvailable"
+      },
+      {
+        "time": "08:40:01.577",
+        "source": "extension",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "WIFI"
+        ]
+      },
+      {
+        "time": "08:40:01.625",
+        "source": "extension",
+        "code": 0,
+        "event": "VpnConnection.create() succeeded",
+        "tunFd": 31
+      },
+      {
+        "time": "08:40:16.476",
+        "source": "ui",
+        "code": 0,
+        "event": "getBundleInfoForSelf ok"
+      },
+      {
+        "time": "08:40:16.481",
+        "source": "ui",
+        "code": 0,
+        "event": "canOpenLink",
+        "linkScheme": "https",
+        "canOpen": true
+      },
+      {
+        "time": "08:40:16.482",
+        "source": "ui",
+        "code": 17700055,
+        "event": "canOpenLink",
+        "linkScheme": "mailto",
+        "canOpen": null
+      },
+      {
+        "time": "08:40:22.726",
+        "source": "ui",
+        "code": 0,
+        "event": "Power sample",
+        "SOC": 80,
+        "tempC": 24.0,
+        "powerMode": "MODE_NORMAL"
+      },
+      {
+        "time": "08:40:27.267",
+        "source": "ui",
+        "code": 0,
+        "event": "Sanitized Stage 1 report exported"
+      },
+      {
+        "time": "08:40:55.110",
+        "source": "ui",
+        "code": 0,
+        "event": "stopVpnExtensionAbility succeeded"
+      },
+      {
+        "time": "08:42:09.457",
+        "source": "ui",
+        "code": 0,
+        "event": "startVpnExtensionAbility requested",
+        "splitMode": "ALL_APPS"
+      },
+      {
+        "time": "08:42:09.467",
+        "source": "ui",
+        "code": 0,
+        "event": "startVpnExtensionAbility Promise resolved"
+      },
+      {
+        "time": "08:42:09.555",
+        "source": "extension",
+        "code": 0,
+        "event": "VpnExtensionAbility.onCreate"
+      },
+      {
+        "time": "08:42:09.564",
+        "source": "extension",
+        "code": 0,
+        "event": "protectProcessNet() succeeded"
+      },
+      {
+        "time": "08:42:09.566",
+        "source": "extension",
+        "code": 0,
+        "event": "netAvailable"
+      },
+      {
+        "time": "08:42:09.567",
+        "source": "extension",
+        "code": 0,
+        "event": "netCapabilitiesChange",
+        "bearers": [
+          "WIFI"
+        ]
+      },
+      {
+        "time": "08:42:09.622",
+        "source": "extension",
+        "code": 0,
+        "event": "VpnConnection.create() succeeded",
+        "tunFd": 32
+      },
+      {
+        "time": "08:42:16.810",
+        "source": "ui",
+        "code": 0,
+        "event": "stopVpnExtensionAbility succeeded"
+      }
+    ],
+    "finalAppSnapshot": {
+      "tunFd": 32,
+      "appliedSplitCount": 0,
+      "lastErrorCode": 0,
+      "authorizationGranted": true,
+      "dataPlaneAttached": false,
+      "phase": "STOPPING",
+      "activeSplitMode": "ALL_APPS",
+      "connectionStateMirror": "DISCONNECTING",
+      "protectProcessNetOK": true
+    }
+  },
+  "finalSystemCheck": {
+    "stopRequestCompleted": "08:42:16.810",
+    "extensionOnDestroy": "08:42:16.810",
+    "vpnProcessPresent": false,
+    "vpnRouteCount": 0,
+    "wifiRestored": true,
+    "airplaneModeRestoredOff": true,
+    "mobileDataSettingChangedManually": false,
+    "previousVpnRestartedByTest": false,
+    "vpnKeyIconObservedWhileActive": false,
+    "appStillStoppingAt": "08:42:37",
+    "destroySuccessForValidFdConfirmed": false
+  },
+  "outcomes": {
+    "authorization": "pass",
+    "tunnelAndTeardown": "partial",
+    "appSplitConfiguration": "pass",
+    "appVisibility": "partial",
+    "networkChanges": "pass",
+    "screenOff15Minutes": "pass"
+  },
+  "coreDecision": {
+    "route": "A",
+    "core": "sing-box",
+    "integrated": false,
+    "license": "GPL-3.0-or-later"
+  }
+}
