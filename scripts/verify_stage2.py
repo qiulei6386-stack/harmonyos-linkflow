@@ -266,15 +266,78 @@ def main() -> int:
         if repro_chk.returncode != 0:
             errors.append(f"Round 3 recovery-timing-repro.mjs --check failed:\n{repro_chk.stderr}\n{repro_chk.stdout}")
 
+    # 8. Verify LinkFlow v1 daily client modules, 6 UI screens, isolated ProbeDebugPage, branding, & strict ArkTS
+    required_v1_core = (
+        "TunnelRebuildGuard.ets",
+        "FileStorageBackend.ets",
+        "SecureCredentialVault.ets",
+        "ProfileImportParser.ets",
+        "ProfileStore.ets",
+        "SplitTunnelStore.ets",
+        "TrafficHistoryStore.ets",
+        "AppSettingsStore.ets",
+        "ProfileSwitchCoordinator.ets",
+    )
+    for cf in required_v1_core:
+        if not (CORE_ETS_DIR / cf).is_file():
+            errors.append(f"Missing LinkFlow v1 core file: {CORE_ETS_DIR / cf}")
+
+    ui_dir = ENTRY_DIR / "src" / "main" / "ets" / "ui"
+    for uf in (
+        "ThemeTokens.ets",
+        "HomeTabView.ets",
+        "ProfilesTabView.ets",
+        "SplitTunnelTabView.ets",
+        "TrafficStatsView.ets",
+        "SettingsTabView.ets",
+        "DiagnosticsLogView.ets",
+    ):
+        if not (ui_dir / uf).is_file():
+            errors.append(f"Missing LinkFlow v1 UI screen file: {ui_dir / uf}")
+
+    services_dir = ENTRY_DIR / "src" / "main" / "ets" / "services"
+    for sf in ("HarmonyAssetVaultBackend.ets", "SandboxFileStorageBackend.ets", "SubscriptionFetchService.ets"):
+        if not (services_dir / sf).is_file():
+            errors.append(f"Missing LinkFlow v1 service adapter: {services_dir / sf}")
+
+    probe_debug_page = ENTRY_DIR / "src" / "main" / "ets" / "pages" / "ProbeDebugPage.ets"
+    if not probe_debug_page.is_file():
+        errors.append("Missing isolated debug-only ProbeDebugPage.ets")
+
+    app_strings = json.loads((APP_DIR / "AppScope" / "resources" / "base" / "element" / "string.json").read_text(encoding="utf-8"))
+    app_name_entries = [s.get("value") for s in app_strings.get("string", []) if s.get("name") == "app_name"]
+    if app_name_entries != ["LinkFlow"]:
+        errors.append(f"AppScope app_name must be 'LinkFlow', got {app_name_entries}")
+
+    # Strict ArkTS syntax trap check across all .ets files (no inline object types, destructuring, spread, FontWeight.SemiBold)
+    for ef in sorted((ENTRY_DIR / "src" / "main" / "ets").rglob("*.ets")):
+        for idx, line in enumerate(ef.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.strip()
+            if stripped.startswith("//") or stripped.startswith("*"):
+                continue
+            if re.search(r"Promise\s*<\s*\{", line) or re.search(r"=>\s*\{\s*[a-zA-Z_]+\s*:", line) or re.search(r"\)\s*:\s*\{\s*[a-zA-Z_]+\s*:", line):
+                errors.append(f"{ef}:{idx}: inline object type violates strict ArkTS (use a named interface)")
+            if re.search(r"\b(const|let|var)\s*\{[^}]+\}\s*=", line) or re.search(r"\{\s*\.\.\.", line):
+                errors.append(f"{ef}:{idx}: object destructuring/spread violates strict ArkTS")
+
+    client_test_path = REPO_ROOT / "tests" / "stage2" / "client_v1.test.mjs"
+    if not client_test_path.is_file():
+        errors.append(f"Missing LinkFlow v1 client test suite: {client_test_path}")
+    else:
+        c_chk = subprocess.run(["node", "--test", str(client_test_path)], cwd=REPO_ROOT, capture_output=True, text=True)
+        if c_chk.returncode != 0:
+            errors.append(f"client_v1.test.mjs failed:\n{c_chk.stderr}\n{c_chk.stdout}")
+
     if errors:
         print("STAGE 2 VERIFICATION FAILED:")
         for e in errors:
             print(f"  - {e}")
         return 1
 
-    print("STAGE 2 VERIFICATION PASSED: licenses, lockfile, ohos-go overlay patch, C++ NAPI, Go core, strict ArkTS decoupling, build scripts, Round 1/2/3 evidence integrity, and Round 3 recovery-timing-repro verified.")
+    print("STAGE 2 VERIFICATION PASSED: licenses, lockfile, ohos-go overlay patch, C++ NAPI, Go core, strict ArkTS decoupling, LinkFlow v1 client/UI/vault checks, Round 1/2/3 evidence integrity, Round 3 repro, and client_v1 tests verified.")
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
+
