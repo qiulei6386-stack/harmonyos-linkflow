@@ -10,14 +10,43 @@ import type {
   ParsedLastExitSummary,
   ParsedSystemDiagnosticEvent
 } from '../common/SystemDiagnosticsParser';
+import { AppSettingsStore } from '../core/AppSettingsStore';
+import type { AppThemeMode } from '../core/AppSettingsStore';
+import { SandboxFileStorageBackend } from '../services/SandboxFileStorageBackend';
+import { ThemeColors } from '../ui/ThemeTokens';
+import type { ThemePalette } from '../ui/ThemeTokens';
 
 const LOG_DOMAIN: number = 0xD001;
 const LOG_TAG: string = 'LinkFlowEntry';
 
 export default class EntryAbility extends UIAbility {
+  private static activeMainWindow: window.Window | null = null;
   private watcherRegistered: boolean = false;
   private sysBridge: ProbeBridge | null = null;
   private sysEventSeq: number = 0;
+
+  public static applyWindowTheme(mode: AppThemeMode): void {
+    const win: window.Window | null = EntryAbility.activeMainWindow;
+    if (win === null) {
+      return;
+    }
+    const palette: ThemePalette = ThemeColors.getPalette(mode);
+    try {
+      // Fix dark-mode bottom gesture-bar white strip by setting the native window background color
+      // to match the active canvas AND matching system status/navigation bar colors.
+      win.setWindowBackgroundColor(palette.bgCanvas);
+      win.setWindowSystemBarProperties({
+        statusBarColor: palette.bgCanvas,
+        statusBarContentColor: palette.statusBarContent,
+        navigationBarColor: palette.bgCard,
+        navigationBarContentColor: palette.navBarContent
+      }).catch((_barErr: BusinessError) => {
+        // ignore if device does not allow system bar tinting
+      });
+    } catch (_winErr) {
+      // ignore window theme update errors
+    }
+  }
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     AppStorage.setOrCreate<boolean>('isUiForeground', false);
@@ -97,6 +126,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    EntryAbility.activeMainWindow = null;
     if (this.watcherRegistered) {
       try {
         hiAppEvent.removeWatcher({ name: 'LinkFlowStage1Watcher' });
@@ -119,14 +149,16 @@ export default class EntryAbility extends UIAbility {
       }
       try {
         const mainWin: window.Window = windowStage.getMainWindowSync();
-        mainWin.setWindowSystemBarProperties({
-          statusBarColor: '#0B1018',
-          statusBarContentColor: '#F8FAFC',
-          navigationBarColor: '#0B1018',
-          navigationBarContentColor: '#94A3B8'
-        }).catch((_barErr: BusinessError) => {
-          // ignore if device does not allow system bar tinting
-        });
+        EntryAbility.activeMainWindow = mainWin;
+        let savedMode: AppThemeMode = 'dark';
+        try {
+          const storage: SandboxFileStorageBackend = new SandboxFileStorageBackend(this.context.filesDir);
+          const settingsStore: AppSettingsStore = new AppSettingsStore(storage);
+          savedMode = settingsStore.getSnapshot().themeMode;
+        } catch (_stErr) {
+          savedMode = 'dark';
+        }
+        EntryAbility.applyWindowTheme(savedMode);
       } catch (_winErr) {
         // ignore main window query errors
       }

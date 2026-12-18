@@ -42,9 +42,36 @@ interface ParsedHostPort {
   port: number;
 }
 
+export type AutoImportDetectedKind = 'empty' | 'https_subscription' | 'single_uri' | 'offline_body';
+
 const BASE64_ALPHABET: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
 export class ProfileImportParser {
+  /**
+   * Automatically classifies user-entered text into HTTPS subscription URL, single proxy URI,
+   * or offline subscription body (multi-line or Base64) WITHOUT touching clipboard or network.
+   */
+  public static detectAutoImportKind(rawInput: string): AutoImportDetectedKind {
+    const cleaned: string = rawInput.trim().replace(/[\u200B\uFEFF]/g, '');
+    if (cleaned.length === 0) {
+      return 'empty';
+    }
+    const lines: Array<string> = cleaned
+      .split(/\r?\n/)
+      .map((l: string) => l.trim())
+      .filter((l: string) => l.length > 0);
+    if (lines.length === 1) {
+      const single: string = lines[0];
+      if (/^https?:\/\//i.test(single)) {
+        return 'https_subscription';
+      }
+      if (/^(vless|trojan|ss|hysteria2|hy2):\/\//i.test(single)) {
+        return 'single_uri';
+      }
+    }
+    return 'offline_body';
+  }
+
   /**
    * Validates a user-entered HTTPS subscription URL strictly.
    * Rejects HTTP, non-HTTPS schemes, embedded userinfo (user:pass@), control characters,

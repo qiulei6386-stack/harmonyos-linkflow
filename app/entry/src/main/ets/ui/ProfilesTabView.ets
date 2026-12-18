@@ -41,7 +41,8 @@ export struct ProfilesTabView {
     candidates: Array<ParsedProfileCandidate>
   ) => boolean = () => false;
 
-  @State private importMode: ImportSourceKind = 'single_uri';
+  @State private importMode: ImportSourceKind | 'auto' = 'auto';
+  @State private resolvedAutoKind: ImportSourceKind = 'single_uri';
   @State private uriOrBodyInput: string = '';
   @State private subUrlInput: string = '';
   @State private subNameInput: string = '';
@@ -90,6 +91,7 @@ export struct ProfilesTabView {
     this.uriOrBodyInput = '';
     this.subUrlInput = '';
     this.subNameInput = '';
+    this.resolvedAutoKind = 'single_uri';
     this.previewResult = null;
     this.importFeedback = '';
     this.importFeedbackError = false;
@@ -102,7 +104,52 @@ export struct ProfilesTabView {
     this.manualShortId = '';
   }
 
+  private detectedAutoHintLabel(): string {
+    const det = ProfileImportParser.detectAutoImportKind(this.uriOrBodyInput);
+    if (det === 'https_subscription') {
+      return '已识别：HTTPS 订阅链接（点击下方按钮才会手动拉取）';
+    }
+    if (det === 'single_uri') {
+      return '已识别：单条节点链接（VLESS / Trojan / SS / Hysteria2）';
+    }
+    if (det === 'offline_body') {
+      return '已识别：多行节点或 Base64 订阅正文（纯本地解码）';
+    }
+    return '统一导入框：支持单条节点、离线/Base64 正文或 HTTPS 订阅地址';
+  }
+
   private runLocalPreview(): void {
+    if (this.importMode === 'auto') {
+      const detected = ProfileImportParser.detectAutoImportKind(this.uriOrBodyInput);
+      if (detected === 'empty') {
+        this.previewResult = null;
+        this.importFeedback = '请先粘贴单条节点链接、离线订阅正文或 HTTPS 订阅地址。';
+        this.importFeedbackError = true;
+        return;
+      }
+      if (detected === 'https_subscription') {
+        this.resolvedAutoKind = 'https_subscription';
+        this.subUrlInput = this.uriOrBodyInput.trim();
+        this.triggerHttpsSubscriptionPreview();
+        return;
+      }
+      this.resolvedAutoKind = detected;
+      const autoPreview: ProfileImportPreview = ProfileImportParser.parseImportContent(
+        this.uriOrBodyInput,
+        detected,
+        this.buildExistingHashSet()
+      );
+      this.previewResult = autoPreview;
+      if (autoPreview.valid) {
+        this.importFeedback = `自动识别并解析成功：${autoPreview.candidates.length} 个有效节点${autoPreview.decodedFromBase64 ? '（已自动 Base64 解码）' : ''}`;
+        this.importFeedbackError = false;
+      } else {
+        this.importFeedback = autoPreview.errors.join('；');
+        this.importFeedbackError = true;
+      }
+      return;
+    }
+
     if (this.importMode === 'manual_form') {
       const prof: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
       prof.protocol = this.manualProtocol;
@@ -215,7 +262,8 @@ export struct ProfilesTabView {
       return;
     }
     let ok: boolean = false;
-    if (this.importMode === 'https_subscription') {
+    const effectiveKind: ImportSourceKind = this.importMode === 'auto' ? this.resolvedAutoKind : this.importMode;
+    if (effectiveKind === 'https_subscription') {
       ok = this.onCommitSubscriptionCandidates(
         this.subNameInput.trim(),
         this.subUrlInput.trim(),
@@ -223,7 +271,7 @@ export struct ProfilesTabView {
         this.previewResult.candidates
       );
     } else {
-      ok = this.onCommitParsedCandidates(this.previewResult.candidates, this.importMode);
+      ok = this.onCommitParsedCandidates(this.previewResult.candidates, effectiveKind);
     }
     if (ok) {
       this.clearImportForm();
@@ -258,23 +306,25 @@ export struct ProfilesTabView {
         .fontColor(ThemeColors.TEXT_MUTED)
         .width('100%')
 
-      // 4 Import Mode Tabs
+      // Unified Auto-Import Mode + Manual Form (with direct HTTPS tab kept accessible)
       Row({ space: 6 }) {
-        this.buildModePill('单条链接', 'single_uri')
-        this.buildModePill('离线正文', 'offline_body')
+        this.buildModePill('智能自动导入', 'auto')
         this.buildModePill('HTTPS 订阅', 'https_subscription')
         this.buildModePill('手动填写', 'manual_form')
       }
       .width('100%')
 
-      if (this.importMode === 'single_uri' || this.importMode === 'offline_body') {
+      if (this.importMode === 'auto' || this.importMode === 'single_uri' || this.importMode === 'offline_body') {
+        Text(this.detectedAutoHintLabel())
+          .fontSize(11)
+          .fontColor(ThemeColors.GLOW_BLUE)
+          .width('100%')
+
         TextArea({
-          placeholder: this.importMode === 'single_uri'
-            ? '粘贴单条 vless:// (REALITY/TLS)、trojan://、ss:// 或 hysteria2:// 链接'
-            : '粘贴已下载的订阅正文（支持多行链接或 Base64 编码正文）',
+          placeholder: '粘贴任意单条节点（vless:// / trojan:// / ss:// / hysteria2://）、离线/Base64 订阅正文，或 https:// 订阅地址',
           text: this.uriOrBodyInput
         })
-          .height(this.importMode === 'single_uri' ? 76 : 116)
+          .height(104)
           .fontSize(12)
           .fontColor(ThemeColors.TEXT_PRIMARY)
           .placeholderColor(ThemeColors.TEXT_HINT)
@@ -287,7 +337,27 @@ export struct ProfilesTabView {
             this.previewResult = null;
           })
 
-        Button('校验并预览')
+        if (ProfileImportParser.detectAutoImportKind(this.uriOrBodyInput) === 'https_subscription') {
+          TextInput({ placeholder: '订阅名称（可选，例如：主力订阅）', text: this.subNameInput })
+            .height(38)
+            .fontSize(12)
+            .fontColor(ThemeColors.TEXT_PRIMARY)
+            .placeholderColor(ThemeColors.TEXT_HINT)
+            .backgroundColor(ThemeColors.BG_CANVAS)
+            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .borderRadius(8)
+            .onChange((v: string) => {
+              this.subNameInput = v;
+            })
+        }
+
+        Button(
+          this.isFetchingSubscription
+            ? '正在拉取订阅…'
+            : (ProfileImportParser.detectAutoImportKind(this.uriOrBodyInput) === 'https_subscription'
+              ? '手动拉取并预览'
+              : '自动识别并预览')
+        )
           .width('100%')
           .height(40)
           .fontSize(13)
@@ -295,6 +365,7 @@ export struct ProfilesTabView {
           .fontColor(ThemeColors.TEXT_PRIMARY)
           .backgroundColor(ThemeColors.BUTTON_BLUE)
           .borderRadius(10)
+          .enabled(!this.isFetchingSubscription)
           .onClick(() => {
             this.runLocalPreview();
           })
@@ -498,7 +569,7 @@ export struct ProfilesTabView {
   }
 
   @Builder
-  private buildModePill(label: string, mode: ImportSourceKind) {
+  private buildModePill(label: string, mode: ImportSourceKind | 'auto') {
     Text(label)
       .fontSize(11)
       .fontWeight(this.importMode === mode ? 600 : FontWeight.Normal)

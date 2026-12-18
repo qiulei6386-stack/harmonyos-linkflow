@@ -250,6 +250,23 @@ def main() -> int:
     if diff_r4.returncode != 0 or diff_r4.stdout.strip():
         errors.append("Historical Stage 2 Round 4 archive (tests/stage2/2026-12-18-round4) was unexpectedly modified!")
 
+    diff_r5 = subprocess.run(
+        [
+            "git",
+            "diff",
+            "a4cf5f5",
+            "--",
+            "tests/stage2/2026-12-18-round5",
+            "docs/stage2-smart-routing.md",
+            "docs/stage2-app-search-candidates.json",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if diff_r5.returncode != 0 or diff_r5.stdout.strip():
+        errors.append("Historical Stage 2 Round 5 archive or locked smart-routing/candidate docs were unexpectedly modified!")
+
     # 7. Verify build script syntax, ohos-go overlay patch verifier, ELF verifier, and Round 3 & Round 4 repros
     sh_chk = subprocess.run(["bash", "-n", str(REPO_ROOT / "scripts" / "build_libsingbox_ohos.sh")], capture_output=True, text=True)
     if sh_chk.returncode != 0:
@@ -283,21 +300,30 @@ def main() -> int:
         if r4_chk.returncode != 0:
             errors.append(f"Round 4 recovery-integration.mjs --check failed:\n{r4_chk.stderr}\n{r4_chk.stdout}")
 
-    # 8. Verify LinkFlow v1 daily client modules, 6 UI screens, isolated ProbeDebugPage, branding, & strict ArkTS
+    # 8. Verify LinkFlow v1 daily client + Round 5 P0/P1/P2 modules, icons, licenses, zero-ID UI, & strict ArkTS
     required_v1_core = (
         "TunnelRebuildGuard.ets",
+        "StopVerificationCoordinator.ets",
         "FileStorageBackend.ets",
         "SecureCredentialVault.ets",
         "ProfileImportParser.ets",
         "ProfileStore.ets",
         "SplitTunnelStore.ets",
+        "SmartRoutingRules.ets",
+        "RulePackManager.ets",
+        "AppSearchCatalogData.ets",
+        "AppSearchEngine.ets",
+        "HomeConnectionUiPolicy.ets",
         "TrafficHistoryStore.ets",
         "AppSettingsStore.ets",
         "ProfileSwitchCoordinator.ets",
     )
     for cf in required_v1_core:
         if not (CORE_ETS_DIR / cf).is_file():
-            errors.append(f"Missing LinkFlow v1 core file: {CORE_ETS_DIR / cf}")
+            errors.append(f"Missing LinkFlow core file: {CORE_ETS_DIR / cf}")
+
+    if not (common_ets_dir / "SplitScopeFingerprint.ets").is_file():
+        errors.append("Missing common/SplitScopeFingerprint.ets")
 
     ui_dir = ENTRY_DIR / "src" / "main" / "ets" / "ui"
     for uf in (
@@ -310,12 +336,88 @@ def main() -> int:
         "DiagnosticsLogView.ets",
     ):
         if not (ui_dir / uf).is_file():
-            errors.append(f"Missing LinkFlow v1 UI screen file: {ui_dir / uf}")
+            errors.append(f"Missing LinkFlow UI screen file: {ui_dir / uf}")
 
     services_dir = ENTRY_DIR / "src" / "main" / "ets" / "services"
-    for sf in ("HarmonyAssetVaultBackend.ets", "SandboxFileStorageBackend.ets", "SubscriptionFetchService.ets"):
+    for sf in (
+        "HarmonyAssetVaultBackend.ets",
+        "SandboxFileStorageBackend.ets",
+        "SubscriptionFetchService.ets",
+        "RawfileRulePackLoader.ets",
+        "HarmonyAppVisibilityService.ets",
+    ):
         if not (services_dir / sf).is_file():
-            errors.append(f"Missing LinkFlow v1 service adapter: {services_dir / sf}")
+            errors.append(f"Missing LinkFlow service adapter: {services_dir / sf}")
+
+    # Verify offline rule-pack integrity, 120-app catalog parity, MIT licenses, and all 20 bundled app/service icons
+    rp_chk = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "build_routing_rule_pack.py"), "--verify"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if rp_chk.returncode != 0:
+        errors.append(f"build_routing_rule_pack.py --verify failed:\n{rp_chk.stdout}\n{rp_chk.stderr}")
+
+    cat_chk = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "build_app_search_catalog.py"), "--verify"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if cat_chk.returncode != 0:
+        errors.append(f"build_app_search_catalog.py --verify failed:\n{cat_chk.stdout}\n{cat_chk.stderr}")
+
+    for lic_file in (
+        REPO_ROOT / "third_party" / "licenses" / "v2fly-domain-list-community-MIT.txt",
+        REPO_ROOT / "third_party" / "licenses" / "gaoyifan-china-operator-ip-MIT.txt",
+    ):
+        if not lic_file.is_file():
+            errors.append(f"Missing upstream MIT license file: {lic_file}")
+
+    media_dir = ENTRY_DIR / "src" / "main" / "resources" / "base" / "media"
+    for icon_png in (
+        "ic_app_hmos_browser.png",
+        "ic_app_generic.png",
+        "ic_app_qq.png",
+        "ic_app_wechat.png",
+        "ic_app_whatsapp.png",
+        "ic_app_wecom.png",
+        "ic_svc_smart.png",
+        "ic_svc_openai.png",
+        "ic_svc_google.png",
+        "ic_svc_gemini.png",
+        "ic_svc_google_search.png",
+        "ic_svc_gmail.png",
+        "ic_svc_youtube.png",
+        "ic_svc_google_maps.png",
+        "ic_svc_google_photos.png",
+        "ic_svc_google_drive.png",
+        "ic_svc_google_docs.png",
+        "ic_svc_google_calendar.png",
+        "ic_svc_google_translate.png",
+        "ic_svc_google_meet.png",
+    ):
+        if not (media_dir / icon_png).is_file():
+            errors.append(f"Missing bundled app/service icon asset: {media_dir / icon_png}")
+
+    # Verify normal user SplitTunnelTabView has ZERO manual package-name / bundleName inputs
+    split_ui_txt = (ui_dir / "SplitTunnelTabView.ets").read_text(encoding="utf-8")
+    for forbidden_ui in (
+        "填标识",
+        "手动添加",
+        "输入真实鸿蒙",
+        "onAddManualApp",
+        "onSetPresetBundle",
+        "搜索应用分类或鸿蒙 bundleName",
+    ):
+        if forbidden_ui in split_ui_txt:
+            errors.append(f"SplitTunnelTabView.ets must NOT expose manual bundleName UI token: {forbidden_ui}")
+
+    # Verify module.json5 NEVER requests privileged system app-enumeration permissions
+    module_json_txt = (ENTRY_DIR / "src" / "main" / "module.json5").read_text(encoding="utf-8")
+    if "GET_BUNDLE_INFO_PRIVILEGED" in module_json_txt or "GET_INSTALLED_BUNDLE_LIST" in module_json_txt:
+        errors.append("module.json5 must NOT declare privileged/restricted bundle-list permissions")
 
     probe_debug_page = ENTRY_DIR / "src" / "main" / "ets" / "pages" / "ProbeDebugPage.ets"
     if not probe_debug_page.is_file():
@@ -326,24 +428,38 @@ def main() -> int:
     if app_name_entries != ["LinkFlow"]:
         errors.append(f"AppScope app_name must be 'LinkFlow', got {app_name_entries}")
 
-    # Strict ArkTS syntax trap check across all .ets files (no inline object types, destructuring, spread, FontWeight.SemiBold)
+    # Strict DevEco API 26 ArkTS syntax trap check across all .ets files
     for ef in sorted((ENTRY_DIR / "src" / "main" / "ets").rglob("*.ets")):
         for idx, line in enumerate(ef.read_text(encoding="utf-8").splitlines(), 1):
             stripped = line.strip()
             if stripped.startswith("//") or stripped.startswith("*"):
                 continue
+            if "FontWeight.SemiBold" in line:
+                errors.append(f"{ef}:{idx}: FontWeight.SemiBold is unavailable in API 26 SDK; use numeric 600")
+            if re.search(r"\b(?:as|:\s*)any\b", line):
+                errors.append(f"{ef}:{idx}: explicit 'any' violates strict DevEco API 26 ArkTS")
+            if re.search(r"\$r\s*\(\s*[^'\"]", line):
+                errors.append(f"{ef}:{idx}: dynamic $r(...) argument violates ArkUI resource compilation; use static string literals")
             if re.search(r"Promise\s*<\s*\{", line) or re.search(r"=>\s*\{\s*[a-zA-Z_]+\s*:", line) or re.search(r"\)\s*:\s*\{\s*[a-zA-Z_]+\s*:", line):
                 errors.append(f"{ef}:{idx}: inline object type violates strict ArkTS (use a named interface)")
             if re.search(r"\b(const|let|var)\s*\{[^}]+\}\s*=", line) or re.search(r"\{\s*\.\.\.", line):
                 errors.append(f"{ef}:{idx}: object destructuring/spread violates strict ArkTS")
 
-    client_test_path = REPO_ROOT / "tests" / "stage2" / "client_v1.test.mjs"
-    if not client_test_path.is_file():
-        errors.append(f"Missing LinkFlow v1 client test suite: {client_test_path}")
-    else:
-        c_chk = subprocess.run(["node", "--test", str(client_test_path)], cwd=REPO_ROOT, capture_output=True, text=True)
-        if c_chk.returncode != 0:
-            errors.append(f"client_v1.test.mjs failed:\n{c_chk.stderr}\n{c_chk.stdout}")
+    for test_suite in (
+        "stage2_core.test.mjs",
+        "client_v1.test.mjs",
+        "smart_routing.test.mjs",
+        "p0_stop_reverify.test.mjs",
+        "p1_scope_and_catalog.test.mjs",
+        "p2_power_and_ux.test.mjs",
+    ):
+        t_path = REPO_ROOT / "tests" / "stage2" / test_suite
+        if not t_path.is_file():
+            errors.append(f"Missing Stage 2 test suite: {t_path}")
+        else:
+            t_chk = subprocess.run(["node", "--test", str(t_path)], cwd=REPO_ROOT, capture_output=True, text=True)
+            if t_chk.returncode != 0:
+                errors.append(f"{test_suite} failed:\n{t_chk.stderr}\n{t_chk.stdout}")
 
     if errors:
         print("STAGE 2 VERIFICATION FAILED:")
@@ -351,10 +467,11 @@ def main() -> int:
             print(f"  - {e}")
         return 1
 
-    print("STAGE 2 VERIFICATION PASSED: licenses, lockfile, ohos-go overlay patch, C++ NAPI, Go core, strict ArkTS decoupling, LinkFlow v1 client/UI/vault checks, Round 1-4 evidence integrity, Round 3 & Round 4 repros, and client_v1 tests verified.")
+    print("STAGE 2 VERIFICATION PASSED: licenses, MIT offline rule pack, 120-app catalog, lockfile, ohos-go overlay patch, C++ NAPI, Go core, strict API 26 ArkTS decoupling, zero-ID Smart Split UI/vault checks, Round 1-5 evidence integrity, Round 3 & Round 4 repros, and all P0/P1/P2/v1/smart_routing test suites verified.")
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
+
 

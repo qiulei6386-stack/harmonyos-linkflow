@@ -2,6 +2,8 @@ import type { JsonStorageBackend } from './FileStorageBackend';
 
 export const SETTINGS_STORAGE_KEY: string = 'linkflow_settings_v1.json';
 
+export type AppThemeMode = 'dark' | 'light';
+
 export interface AppSettingsDocument {
   schemaVersion: number;
   allowBackgroundRun: boolean;
@@ -9,6 +11,7 @@ export interface AppSettingsDocument {
   autoReconnectOnNetworkSwitch: boolean;
   allowFreeOsMemoryOnDrop: boolean;
   mtu: number;
+  themeMode: AppThemeMode;
   updatedAtMs: number;
 }
 
@@ -30,6 +33,7 @@ export class AppSettingsStore {
       autoReconnectOnNetworkSwitch: true,
       allowFreeOsMemoryOnDrop: true,
       mtu: 1400,
+      themeMode: 'dark',
       updatedAtMs: 0
     };
   }
@@ -47,6 +51,7 @@ export class AppSettingsStore {
         parsed.mtu >= 576 && parsed.mtu <= 1500
         ? parsed.mtu
         : defaults.mtu;
+      const themeVal: AppThemeMode = parsed.themeMode === 'light' ? 'light' : 'dark';
       this.state = {
         schemaVersion: 1,
         allowBackgroundRun: typeof parsed.allowBackgroundRun === 'boolean' ? parsed.allowBackgroundRun : defaults.allowBackgroundRun,
@@ -58,6 +63,7 @@ export class AppSettingsStore {
           ? parsed.allowFreeOsMemoryOnDrop
           : defaults.allowFreeOsMemoryOnDrop,
         mtu: mtuVal,
+        themeMode: themeVal,
         updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : 0
       };
     } catch (_err) {
@@ -74,6 +80,7 @@ export class AppSettingsStore {
       autoReconnectOnNetworkSwitch: this.state.autoReconnectOnNetworkSwitch,
       allowFreeOsMemoryOnDrop: this.state.allowFreeOsMemoryOnDrop,
       mtu: this.state.mtu,
+      themeMode: this.state.themeMode,
       updatedAtMs: this.state.updatedAtMs
     };
   }
@@ -98,6 +105,12 @@ export class AppSettingsStore {
 
   public setAllowFreeOsMemoryOnDrop(enabled: boolean): AppSettingsDocument {
     this.state.allowFreeOsMemoryOnDrop = enabled;
+    this.persist();
+    return this.getSnapshot();
+  }
+
+  public setThemeMode(mode: AppThemeMode): AppSettingsDocument {
+    this.state.themeMode = mode === 'light' ? 'light' : 'dark';
     this.persist();
     return this.getSnapshot();
   }

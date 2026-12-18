@@ -1,5 +1,29 @@
 import { ConnectionState, SplitTunnelMode } from '../common/ProbeModels';
+import type { AppThemeMode } from '../core/AppSettingsStore';
 import type { ConnectionVerificationStage } from '../core/ConnectionDiagnostics';
+
+export interface ThemePalette {
+  bgCanvas: string;
+  bgCard: string;
+  bgElevated: string;
+  borderSubtle: string;
+  primaryBlue: string;
+  buttonBlue: string;
+  glowBlue: string;
+  activeBlueBg: string;
+  successGreen: string;
+  successBg: string;
+  warnAmber: string;
+  warnBg: string;
+  errorRed: string;
+  errorBg: string;
+  textPrimary: string;
+  textSecondary: string;
+  textMuted: string;
+  textHint: string;
+  statusBarContent: string;
+  navBarContent: string;
+}
 
 export class ThemeColors {
   public static readonly BG_CANVAS: string = '#0B1018';
@@ -23,6 +47,56 @@ export class ThemeColors {
   public static readonly TEXT_SECONDARY: string = '#E2E8F0';
   public static readonly TEXT_MUTED: string = '#94A3B8';
   public static readonly TEXT_HINT: string = '#64748B';
+
+  public static readonly DARK_PALETTE: ThemePalette = {
+    bgCanvas: '#0B1018',
+    bgCard: '#131B26',
+    bgElevated: '#1A2433',
+    borderSubtle: '#233044',
+    primaryBlue: '#2F80FF',
+    buttonBlue: '#1E6FFF',
+    glowBlue: '#4DA3FF',
+    activeBlueBg: '#132A4A',
+    successGreen: '#22C55E',
+    successBg: '#0F291E',
+    warnAmber: '#F59E0B',
+    warnBg: '#2B200E',
+    errorRed: '#EF4444',
+    errorBg: '#2D1418',
+    textPrimary: '#F8FAFC',
+    textSecondary: '#E2E8F0',
+    textMuted: '#94A3B8',
+    textHint: '#64748B',
+    statusBarContent: '#F8FAFC',
+    navBarContent: '#94A3B8'
+  };
+
+  public static readonly LIGHT_PALETTE: ThemePalette = {
+    bgCanvas: '#F4F7FB',
+    bgCard: '#FFFFFF',
+    bgElevated: '#EEF3F9',
+    borderSubtle: '#D7E0EC',
+    primaryBlue: '#1D63EB',
+    buttonBlue: '#1E6FFF',
+    glowBlue: '#1D63EB',
+    activeBlueBg: '#E6F0FF',
+    successGreen: '#16A34A',
+    successBg: '#DCFCE7',
+    warnAmber: '#D97706',
+    warnBg: '#FEF3C7',
+    errorRed: '#DC2626',
+    errorBg: '#FEE2E2',
+    textPrimary: '#0F172A',
+    textSecondary: '#334155',
+    textMuted: '#64748B',
+    textHint: '#94A3B8',
+    statusBarContent: '#0F172A',
+    navBarContent: '#475569'
+  };
+
+  public static getPalette(mode: AppThemeMode): ThemePalette {
+    return mode === 'light' ? ThemeColors.LIGHT_PALETTE : ThemeColors.DARK_PALETTE;
+  }
 }
 
 export class ClientFormatters {

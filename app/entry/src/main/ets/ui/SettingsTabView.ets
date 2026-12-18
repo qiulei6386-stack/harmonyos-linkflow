@@ -1,10 +1,13 @@
+import type { AppThemeMode } from '../core/AppSettingsStore';
 import { ThemeColors } from './ThemeTokens';
+import type { ThemePalette } from './ThemeTokens';
 
 @Component
 export struct SettingsTabView {
   @Prop allowBackgroundRun: boolean = true;
   @Prop lowPowerModeEnabled: boolean = true;
   @Prop autoReconnectOnNetworkSwitch: boolean = true;
+  @Prop themeMode: AppThemeMode = 'dark';
   @Prop serviceStatusText: string = '空闲待命';
   @Prop serviceStatusHealthy: boolean = true;
   @Prop authStatusText: string = '待首次授权';
@@ -16,9 +19,14 @@ export struct SettingsTabView {
   onToggleAllowBackground: (enabled: boolean) => void = () => {};
   onToggleLowPower: (enabled: boolean) => void = () => {};
   onToggleAutoReconnect: (enabled: boolean) => void = () => {};
+  onSelectThemeMode: (mode: AppThemeMode) => void = () => {};
   onOpenDiagnosticsLog: () => void = () => {};
   onOpenTrafficStats: () => void = () => {};
   onOpenDebugProbe: () => void = () => {};
+
+  private palette(): ThemePalette {
+    return ThemeColors.getPalette(this.themeMode);
+  }
 
   build() {
     Column() {
@@ -27,7 +35,7 @@ export struct SettingsTabView {
         Text('后台与省电')
           .fontSize(20)
           .fontWeight(FontWeight.Bold)
-          .fontColor(ThemeColors.TEXT_PRIMARY)
+          .fontColor(this.palette().textPrimary)
           .layoutWeight(1)
       }
       .width('100%')
@@ -35,6 +43,50 @@ export struct SettingsTabView {
 
       Scroll() {
         Column({ space: 12 }) {
+          // Appearance Theme Switch (深色石墨 / 浅色主题) synced with native window & gesture bar
+          Row({ space: 12 }) {
+            Column({ space: 2 }) {
+              Text('界面主题')
+                .fontSize(14).fontWeight(600).fontColor(this.palette().textPrimary)
+              Text('同步系统状态栏与底部手势区背景色，消除暗色模式底边白带')
+                .fontSize(11).fontColor(this.palette().textMuted)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+
+            Row({ space: 6 }) {
+              Text('深色')
+                .fontSize(12)
+                .fontWeight(this.themeMode === 'dark' ? 600 : FontWeight.Normal)
+                .fontColor(this.themeMode === 'dark' ? '#FFFFFF' : this.palette().textMuted)
+                .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                .backgroundColor(this.themeMode === 'dark' ? this.palette().buttonBlue : this.palette().bgElevated)
+                .borderRadius(8)
+                .onClick(() => {
+                  if (this.themeMode !== 'dark') {
+                    this.onSelectThemeMode('dark');
+                  }
+                })
+              Text('浅色')
+                .fontSize(12)
+                .fontWeight(this.themeMode === 'light' ? 600 : FontWeight.Normal)
+                .fontColor(this.themeMode === 'light' ? '#FFFFFF' : this.palette().textMuted)
+                .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                .backgroundColor(this.themeMode === 'light' ? this.palette().buttonBlue : this.palette().bgElevated)
+                .borderRadius(8)
+                .onClick(() => {
+                  if (this.themeMode !== 'light') {
+                    this.onSelectThemeMode('light');
+                  }
+                })
+            }
+          }
+          .width('100%')
+          .padding(14)
+          .backgroundColor(this.palette().bgCard)
+          .border({ width: 1, color: this.palette().borderSubtle })
+          .borderRadius(14)
+
           // 3 Real User-Controlled Switches matching design
           Column({ space: 0 }) {
             Row({ space: 12 }) {
@@ -285,6 +337,6 @@ export struct SettingsTabView {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(ThemeColors.BG_CANVAS)
+    .backgroundColor(this.palette().bgCanvas)
   }
 }

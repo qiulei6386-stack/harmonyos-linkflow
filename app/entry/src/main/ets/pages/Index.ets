@@ -6,8 +6,11 @@ import {
 } from '../common/ProbeModels';
 import type { PowerSnapshot, ProbeEvent, VpnProbeSnapshot } from '../common/ProbeModels';
 import type { PresetCategoryId, PresetCategoryMeta } from '../common/PresetCatalog';
+import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import { AppSettingsStore } from '../core/AppSettingsStore';
-import type { AppSettingsDocument } from '../core/AppSettingsStore';
+import type { AppSettingsDocument, AppThemeMode } from '../core/AppSettingsStore';
+import EntryAbility from '../entryability/EntryAbility';
+import type { AnonymousAppSuggestionDraft, AppSearchResultItem } from '../core/AppSearchEngine';
 import { ConnectionController } from '../core/ConnectionController';
 import type { AnonymousDiagnosticsExport } from '../core/ConnectionController';
 import type { ConnectionVerificationStage, LayeredConnectionEvidence } from '../core/ConnectionDiagnostics';
@@ -19,13 +22,27 @@ import { ProfileStore } from '../core/ProfileStore';
 import type { ProfileMutationResult, ProfileSortMode, ResolvedProfileResult, StoredProfileMeta, StoredSubscriptionMeta } from '../core/ProfileStore';
 import { ProfileSwitchCoordinator } from '../core/ProfileSwitchCoordinator';
 import type { ProfileConnectAttemptResult, ProfileValidationCheck } from '../core/ProfileSwitchCoordinator';
+import { RulePackManager } from '../core/RulePackManager';
+import type { RulePackBundleInput, RulePackOpResult, RulePackStatus } from '../core/RulePackManager';
 import { SecureCredentialVault } from '../core/SecureCredentialVault';
+import { SmartRoutingRules } from '../core/SmartRoutingRules';
+import type { ServiceGroupsDocument } from '../core/SmartRoutingRules';
 import { DEFAULT_CONSERVATIVE_BUNDLE, SplitTunnelStore } from '../core/SplitTunnelStore';
-import type { EffectiveSplitResolution, SplitAppItem, SplitMutationResult } from '../core/SplitTunnelStore';
+import type {
+  AppExceptionPolicy,
+  AppExceptionRecord,
+  EffectiveSplitResolution,
+  PendingAppNoteRecord,
+  SplitAppItem,
+  SplitMutationResult
+} from '../core/SplitTunnelStore';
 import { TrafficHistoryStore } from '../core/TrafficHistoryStore';
 import type { TrafficPeriodView } from '../core/TrafficHistoryStore';
 import type { TrafficRateSample } from '../core/TrafficRateTracker';
+import { HarmonyAppVisibilityService } from '../services/HarmonyAppVisibilityService';
+import type { AppDiscoveryReport } from '../services/HarmonyAppVisibilityService';
 import { HarmonyAssetVaultBackend } from '../services/HarmonyAssetVaultBackend';
+import { HarmonySha256Hasher, RawfileRulePackLoader } from '../services/RawfileRulePackLoader';
 import { SandboxFileStorageBackend } from '../services/SandboxFileStorageBackend';
 import { SubscriptionFetchService } from '../services/SubscriptionFetchService';
 import { SystemProbeService } from '../services/SystemProbeService';
@@ -67,8 +84,9 @@ struct Index {
   @State private homeFeedbackActionLabel: string = '';
   private homeFeedbackActionKind: string = '';
 
-  // Profiles State
+  // Profiles State (totalProfileCount is ALWAYS unfiltered so search never breaks Home hasProfiles!)
   @State private profiles: Array<StoredProfileMeta> = [];
+  @State private totalProfileCount: number = 0;
   @State private subscriptions: Array<StoredSubscriptionMeta> = [];
   @State private selectedProfileId: string = '';
   @State private activeProfileName: string = '';
@@ -80,19 +98,84 @@ struct Index {
   @State private profileBannerIsError: boolean = false;
   @State private existingDedupHashes: Array<string> = [];
 
-  // Split-Tunnel State
+  // Split-Tunnel & Smart Routing State
   @State private splitMode: SplitTunnelMode = SplitTunnelMode.ALLOW_LIST;
+  @State private splitRoutingPolicy: RoutingFallbackPolicy = 'overseas_proxy';
   @State private splitCategories: Array<PresetCategoryMeta> = [];
   @State private splitAllApps: Array<SplitAppItem> = [];
+  @State private splitBatchOneApps: Array<AppSearchResultItem> = [];
+  @State private splitCatalogCategories: Array<string> = [];
+  @State private splitCatalogSearchResults: Array<AppSearchResultItem> = [];
+  @State private splitAppExceptions: Array<AppExceptionRecord> = [];
+  @State private splitPendingAppNotes: Array<PendingAppNoteRecord> = [];
+  @State private splitSuggestionDraftPreview: string = '';
+  private currentCatalogQuery: string = '';
+  private currentCatalogCategory: string = 'all';
+  @State private serviceGroupsDoc: ServiceGroupsDocument = SmartRoutingRules.createBuiltinServiceGroups();
+  @State private rulePackStatus: RulePackStatus = {
+    ready: true,
+    source: 'builtin_fallback',
+    activeVersion: 'builtin-fallback',
+    backupVersion: '',
+    hasRollbackBackup: false,
+    verifiedSha256: false,
+    activeDirPath: '',
+    stats: {
+      cnDomainSuffixCount: 0,
+      cnDomainFullCount: 0,
+      cnIpv4CidrCount: 0,
+      cnIpv6CidrCount: 0,
+      serviceGroupCount: 3,
+      serviceItemCount: 18
+    },
+    upstreams: [],
+    lastOperationNote: ''
+  };
+  @State private api26DisclosureText: string = HarmonyAppVisibilityService.API26_BOUNDARY_DISCLOSURE_ZH;
   @State private splitResolution: EffectiveSplitResolution = {
     valid: true,
     mode: SplitTunnelMode.ALLOW_LIST,
     trustedApplications: [DEFAULT_CONSERVATIVE_BUNDLE],
     blockedApplications: [],
+    routingPolicy: 'overseas_proxy',
+    enabledServiceIds: [],
+    effectiveServiceIds: [],
+    userDirectDomains: [],
+    userProxyDomains: [],
     isExpandedBeyondConservativeDefault: false,
-    scopeExpansionConfirmed: false,
+    scopeExpansionConfirmed: true,
+    confirmedScopeFingerprint: '',
+    candidateScopeFingerprint: '',
     requiresScopeConfirmation: false,
-    summaryText: '仅所选应用 · 华为系统浏览器',
+    expansionDiff: {
+      fingerprint: '',
+      isConservativeDefault: true,
+      isExpandedBeyondBaseline: false,
+      isStrictlyNarrowerOrEqual: true,
+      modeExpanded: false,
+      routingExpanded: false,
+      addedTrustedApps: [],
+      removedBlockedApps: [],
+      addedServiceIds: [],
+      addedProxyDomains: [],
+      removedDirectDomains: [],
+      impactLines: []
+    },
+    sharedContainerWarnings: [],
+    twoLayerAudit: {
+      items: [],
+      effectiveCount: 0,
+      conflictCount: 0,
+      unverifiedCount: 0,
+      hasCnOverlapConflict: false,
+      hasAllAppsDirectConflict: false,
+      canOfferFeasibleAllowListMode: false,
+      feasibleAllowListBundles: [],
+      canOfferFeasibleBypassListMode: false,
+      feasibleBypassListBundles: [],
+      summaryZh: '当前未配置应用级例外，按智能分流规则自动路由。'
+    },
+    summaryText: '仅华为浏览器 · 国内直连',
     errorCode: '',
     errorMessage: ''
   };
@@ -131,6 +214,7 @@ struct Index {
   private controller: ConnectionController | null = null;
   private profileStore: ProfileStore | null = null;
   private splitStore: SplitTunnelStore | null = null;
+  private rulePackManager: RulePackManager | null = null;
   private trafficStore: TrafficHistoryStore | null = null;
   private settingsStore: AppSettingsStore | null = null;
   private uiVisible: boolean = true;
@@ -147,8 +231,23 @@ struct Index {
     const vaultBackend: HarmonyAssetVaultBackend = new HarmonyAssetVaultBackend();
     const vault: SecureCredentialVault = new SecureCredentialVault(vaultBackend);
 
+    const bundledRules: RulePackBundleInput | null = RawfileRulePackLoader.loadBundledBaseline(ctx);
+    const shaHasher: HarmonySha256Hasher = new HarmonySha256Hasher();
+    this.rulePackManager = new RulePackManager(
+      fileBackend,
+      shaHasher,
+      fileBackend.getBaseDir(),
+      bundledRules
+    );
+    this.rulePackStatus = this.rulePackManager.getStatus();
+    this.serviceGroupsDoc = this.rulePackManager.getServiceGroups();
+
     this.profileStore = new ProfileStore(fileBackend, vault);
-    this.splitStore = new SplitTunnelStore(fileBackend);
+    this.splitStore = new SplitTunnelStore(fileBackend, this.serviceGroupsDoc);
+    const discovery: AppDiscoveryReport = HarmonyAppVisibilityService.discoverLocalCapability();
+    this.api26DisclosureText = discovery.api26BoundaryDisclosureZh;
+    this.splitStore.setDiscoveredNativeApps(discovery.discoveredApps);
+
     this.trafficStore = new TrafficHistoryStore(fileBackend);
     this.settingsStore = new AppSettingsStore(fileBackend);
     this.settingsSnap = this.settingsStore.getSnapshot();
@@ -156,6 +255,7 @@ struct Index {
     const ctrl: ConnectionController = new ConnectionController(svc);
     this.controller = ctrl;
     ctrl.attachTrafficHistoryStore(this.trafficStore);
+    ctrl.attachRulePackManager(this.rulePackManager);
     ctrl.setAllowBackgroundRun(this.settingsSnap.allowBackgroundRun);
     ctrl.setLowPowerMode(this.settingsSnap.lowPowerModeEnabled);
     ctrl.setAutoReconnectEnabled(this.settingsSnap.autoReconnectOnNetworkSwitch);
@@ -274,6 +374,9 @@ struct Index {
     if (this.probeService !== null) {
       await this.probeService.refreshSnapshotWithSystemCheck();
     }
+    if (this.controller !== null) {
+      await this.controller.reverifyPendingStopNow();
+    }
     this.syncRuntimeAndRefreshUi();
   }
 
@@ -292,7 +395,9 @@ struct Index {
     this.verificationStage = evidence.healthAssessment.verificationStage;
     this.verificationDetail = evidence.healthAssessment.summary;
     this.isPhysicalOnline = this.controller.isPhysicalNetworkAvailable();
-    this.connectedDurationMs = smSnap.state === ConnectionState.CONNECTED ? tel.activeSessionUptimeMs : 0;
+    this.connectedDurationMs = smSnap.state === ConnectionState.CONNECTED
+      ? tel.continuousTunnelUptimeMs
+      : 0;
 
     const hasCoreMetrics: boolean = tel.latestCoreMetrics !== null;
     this.hasTrafficData = hasCoreMetrics && (smSnap.state === ConnectionState.CONNECTED || rates.rxBytes > 0 || rates.txBytes > 0);
@@ -369,6 +474,7 @@ struct Index {
     if (this.profileStore === null) {
       return;
     }
+    this.totalProfileCount = this.profileStore.getProfileCount();
     this.profiles = this.profileStore.listProfiles(this.profileSearchQuery, this.profileSortMode);
     this.subscriptions = this.profileStore.listSubscriptions();
     this.selectedProfileId = this.profileStore.getSelectedProfileId();
@@ -393,9 +499,23 @@ struct Index {
     if (this.splitStore === null || this.probeService === null) {
       return;
     }
+    if (this.rulePackManager !== null) {
+      this.rulePackStatus = this.rulePackManager.getStatus();
+      this.serviceGroupsDoc = this.rulePackManager.getServiceGroups();
+      this.splitStore.setServiceGroupsDocument(this.serviceGroupsDoc);
+    }
     this.splitMode = this.splitStore.getMode();
+    this.splitRoutingPolicy = this.splitStore.getRoutingPolicy();
     this.splitCategories = this.splitStore.getCategories();
     this.splitAllApps = this.splitStore.getAllApps();
+    this.splitBatchOneApps = this.splitStore.getBatchOneQuickApps();
+    this.splitCatalogCategories = this.splitStore.getCatalogCategories();
+    this.splitCatalogSearchResults = this.splitStore.searchCatalogApps(
+      this.currentCatalogQuery,
+      this.currentCatalogCategory
+    );
+    this.splitAppExceptions = this.splitStore.getAppExceptions();
+    this.splitPendingAppNotes = this.splitStore.getPendingAppNotes();
     this.splitResolution = this.splitStore.resolveEffectiveSplitConfig(this.probeService.getSelfBundleName());
   }
 
@@ -426,7 +546,8 @@ struct Index {
       if (
         this.connState === ConnectionState.CONNECTED ||
         this.connState === ConnectionState.CONNECTING ||
-        this.connState === ConnectionState.RETRYING
+        this.connState === ConnectionState.RETRYING ||
+        this.connState === ConnectionState.DISCONNECTING
       ) {
         this.clearHomeFeedback();
         await this.controller.stopSession();
@@ -657,9 +778,12 @@ struct Index {
     if (!res.ok) {
       this.splitFeedbackText = res.errorMessage;
       this.splitFeedbackError = true;
+    } else if (res.requiresConfirmation) {
+      this.splitFeedbackText = `${successHint}；分流范围已扩大，请在上方确认授权后生效。`;
+      this.splitFeedbackError = false;
     } else {
       this.splitFeedbackText = res.skippedUnverifiedCount > 0
-        ? `${successHint}（已跳过 ${res.skippedUnverifiedCount} 个未填标识的未验证条目）`
+        ? `${successHint}（已跳过 ${res.skippedUnverifiedCount} 个受 API 26 权限边界不可枚举的条目）`
         : successHint;
       this.splitFeedbackError = false;
     }
@@ -745,7 +869,8 @@ struct Index {
             feedbackMessage: this.homeFeedbackMessage,
             feedbackIsError: this.homeFeedbackIsError,
             feedbackActionLabel: this.homeFeedbackActionLabel,
-            hasProfiles: this.profiles.length > 0,
+            hasProfiles: this.totalProfileCount > 0,
+            totalProfileCount: this.totalProfileCount,
             activeProfileName: this.activeProfileName,
             activeProfileMetaLine: this.activeProfileMetaLine,
             splitScopeSummary: this.splitResolution.summaryText,
@@ -894,24 +1019,68 @@ struct Index {
         } else if (this.activeTab === 2) {
           SplitTunnelTabView({
             splitMode: this.splitMode,
+            routingPolicy: this.splitRoutingPolicy,
             categories: this.splitCategories,
             allApps: this.splitAllApps,
+            batchOneApps: this.splitBatchOneApps,
+            catalogCategories: this.splitCatalogCategories,
+            catalogSearchResults: this.splitCatalogSearchResults,
+            appExceptions: this.splitAppExceptions,
+            pendingAppNotes: this.splitPendingAppNotes,
+            suggestionDraftPreview: this.splitSuggestionDraftPreview,
+            serviceGroups: this.serviceGroupsDoc,
             resolution: this.splitResolution,
+            rulePackStatus: this.rulePackStatus,
+            api26DisclosureText: this.api26DisclosureText,
             feedbackMessage: this.splitFeedbackText,
             feedbackIsError: this.splitFeedbackError,
+            onApplyOneTapSmartCnDirect: () => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.applyOneTapSmartCnDirect(this.probeService.getSelfBundleName());
+                this.handleApplySplitMutation(res, '已启用智能分流（国内直连）并开启 ChatGPT 与 Google 全家桶服务规则');
+              }
+            },
+            onSelectRoutingPolicy: (policy: RoutingFallbackPolicy) => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.setRoutingPolicy(policy, this.probeService.getSelfBundleName());
+                this.handleApplySplitMutation(res, '已更新路由与分流 DNS 兜底策略，重新连接后生效');
+              }
+            },
+            onToggleServiceGroup: (groupId: string, enable: boolean) => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.toggleServiceGroup(groupId, enable, this.probeService.getSelfBundleName());
+                this.handleApplySplitMutation(res, enable ? '已启用该服务规则组' : '已关闭该服务规则组');
+              }
+            },
+            onToggleServiceItem: (serviceId: string, enable: boolean) => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.toggleServiceItem(serviceId, enable, this.probeService.getSelfBundleName());
+                this.handleApplySplitMutation(res, enable ? '已启用子服务规则' : '已关闭子服务规则');
+              }
+            },
             onSelectMode: (mode: SplitTunnelMode) => {
-              if (this.splitStore !== null) {
-                this.splitStore.setMode(mode, false);
+              if (this.splitStore !== null && this.probeService !== null) {
+                this.splitStore.setMode(mode, false, this.probeService.getSelfBundleName());
                 this.refreshSplitView();
-                this.splitFeedbackText = `已切换至${ClientFormatters.splitModeLabel(mode)}，重新连接后生效。`;
+                this.splitFeedbackText = this.splitResolution.requiresScopeConfirmation
+                  ? `已切换至${ClientFormatters.splitModeLabel(mode)}，请在上方确认新增范围后重新连接。`
+                  : `已切换至${ClientFormatters.splitModeLabel(mode)}，重新连接后生效。`;
                 this.splitFeedbackError = false;
               }
             },
             onConfirmScopeExpansion: () => {
-              if (this.splitStore !== null) {
-                this.splitStore.setScopeExpansionConfirmed(true);
+              if (this.splitStore !== null && this.probeService !== null) {
+                this.splitStore.setScopeExpansionConfirmed(true, this.probeService.getSelfBundleName());
                 this.refreshSplitView();
-                this.splitFeedbackText = '已确认授权当前分流范围，重新连接后立即生效。';
+                this.splitFeedbackText = '已将本次授权严格绑定至当前作用范围与规则，重新连接后生效。';
+                this.splitFeedbackError = false;
+              }
+            },
+            onCancelScopeExpansion: () => {
+              if (this.splitStore !== null) {
+                this.splitStore.cancelPendingScopeExpansion();
+                this.refreshSplitView();
+                this.splitFeedbackText = '已取消扩大操作并保留原已确认配置。';
                 this.splitFeedbackError = false;
               }
             },
@@ -919,20 +1088,32 @@ struct Index {
               if (this.splitStore !== null) {
                 this.splitStore.resetToConservativeDefault(true);
                 this.refreshSplitView();
-                this.splitFeedbackText = '已恢复保守默认范围（仅华为系统浏览器）。';
+                this.splitFeedbackText = '已恢复保守默认范围（仅华为浏览器 · 国内直连）。';
                 this.splitFeedbackError = false;
               }
             },
-            onToggleCategory: (catId: PresetCategoryId, enable: boolean) => {
-              if (this.splitStore !== null) {
-                const res = this.splitStore.toggleCategory(catId, enable);
-                this.handleApplySplitMutation(res, enable ? '已更新分类分流选择' : '已取消该分类应用选择');
+            onSelectAllApps: (selectAll: boolean) => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.selectAllAvailableApps(selectAll, this.probeService.getSelfBundleName());
+                this.handleApplySplitMutation(res, selectAll ? '已全选当前可用原生应用' : '已清空已选原生应用');
               }
             },
-            onToggleApp: (bundleName: string) => {
+            onToggleCategory: (catId: PresetCategoryId, enable: boolean) => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.toggleCategory(catId, enable, this.probeService.getSelfBundleName());
+                this.handleApplySplitMutation(res, enable ? '已启用该分类分流规则' : '已取消该分类分流规则');
+              }
+            },
+            onTogglePresetOrApp: (itemId: string) => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.togglePresetOrAppById(itemId, this.probeService.getSelfBundleName());
+                this.handleApplySplitMutation(res, '已更新分流选择');
+              }
+            },
+            onRevokeSelectedApp: (bundleName: string) => {
               if (this.splitStore !== null && this.probeService !== null) {
                 const res = this.splitStore.toggleAppSelection(bundleName, this.probeService.getSelfBundleName());
-                this.handleApplySplitMutation(res, '已更新应用分流列表');
+                this.handleApplySplitMutation(res, '已撤销该应用选择');
               }
             },
             onToggleFavorite: (itemId: string) => {
@@ -941,23 +1122,85 @@ struct Index {
                 this.refreshSplitView();
               }
             },
-            onSetPresetBundle: (entryId: string, bundleName: string) => {
-              if (this.splitStore !== null) {
-                const res = this.splitStore.setPresetBundleOverride(entryId, bundleName);
-                this.handleApplySplitMutation(res, '已保存用户填写的鸿蒙 bundleName（标记为未验证）');
-              }
-            },
-            onAddManualApp: (bundleName: string, displayName: string) => {
+            onAddDomainException: (domain: string, target: 'direct' | 'proxy') => {
               if (this.splitStore !== null && this.probeService !== null) {
-                const res = this.splitStore.addManualApp(bundleName, displayName, true, this.probeService.getSelfBundleName());
-                this.handleApplySplitMutation(res, '已添加手动应用标识并加入列表');
+                const res = this.splitStore.addUserDomainException(domain, target, this.probeService.getSelfBundleName());
+                this.handleApplySplitMutation(res, target === 'direct' ? '已添加直连例外域名' : '已添加代理例外域名');
               }
             },
-            onRemoveManualApp: (itemId: string) => {
-              if (this.splitStore !== null && this.splitStore.removeManualApp(itemId)) {
+            onRemoveDomainException: (domain: string, target: 'direct' | 'proxy') => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.removeUserDomainException(domain, target, this.probeService.getSelfBundleName());
+                this.handleApplySplitMutation(res, '已撤销自定义域名例外');
+              }
+            },
+            onRollbackRulePack: () => {
+              if (this.rulePackManager !== null) {
+                const op: RulePackOpResult = this.rulePackManager.rollbackToPrevious();
                 this.refreshSplitView();
-                this.splitFeedbackText = '已移除手动应用标识。';
-                this.splitFeedbackError = false;
+                this.splitFeedbackText = op.message;
+                this.splitFeedbackError = !op.ok;
+              }
+            },
+            onResetRulePackBaseline: () => {
+              if (this.rulePackManager !== null) {
+                const op: RulePackOpResult = this.rulePackManager.resetToBundledBaseline();
+                this.refreshSplitView();
+                this.splitFeedbackText = op.message;
+                this.splitFeedbackError = !op.ok;
+              }
+            },
+            onCatalogQueryChanged: (query: string, category: string) => {
+              this.currentCatalogQuery = query;
+              this.currentCatalogCategory = category;
+              this.splitSuggestionDraftPreview = '';
+              if (this.splitStore !== null) {
+                this.splitCatalogSearchResults = this.splitStore.searchCatalogApps(query, category);
+              }
+            },
+            onSetAppException: (stableId: string, policy: AppExceptionPolicy) => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.setAppException(stableId, policy, this.probeService.getSelfBundleName());
+                const label: string = policy === 'auto'
+                  ? '已移除该应用例外并恢复智能分流'
+                  : (policy === 'force_vpn' ? '已更新应用例外：指定走 VPN（已同步两层校验）' : '已更新应用例外：指定直连（已同步两层校验）');
+                this.handleApplySplitMutation(res, label);
+              }
+            },
+            onApplyFeasibleAllowListMode: () => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.applyFeasibleAllowListForForceVpnApps(this.probeService.getSelfBundleName());
+                this.handleApplySplitMutation(res, '已切换至“仅所选 + 核心全部代理”模式，请确认范围后生效');
+              }
+            },
+            onApplyFeasibleBypassListMode: () => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.applyFeasibleBypassListForForceDirectApps(this.probeService.getSelfBundleName());
+                this.handleApplySplitMutation(res, '已切换至“绕过所选”模式以确保直连应用在系统层绕过，请确认后生效');
+              }
+            },
+            onSavePendingAppNote: (publicAppName: string) => {
+              if (this.splitStore !== null) {
+                const rec = this.splitStore.saveLocalPendingAppNote(publicAppName);
+                this.refreshSplitView();
+                this.splitFeedbackText = rec !== null
+                  ? `已仅在本机保存待核验备注“${rec.publicAppName}”（不生成流量规则，不上传）。`
+                  : '请输入有效应用名称。';
+                this.splitFeedbackError = rec === null;
+              }
+            },
+            onRemovePendingAppNote: (noteId: string) => {
+              if (this.splitStore !== null) {
+                this.splitStore.removeLocalPendingAppNote(noteId);
+                this.refreshSplitView();
+              }
+            },
+            onBuildAnonymousSuggestion: (publicAppName: string) => {
+              if (this.splitStore !== null) {
+                const draft: AnonymousAppSuggestionDraft | null = this.splitStore.buildAnonymousSuggestionDraft(publicAppName);
+                if (draft !== null) {
+                  this.splitSuggestionDraftPreview = `草稿已生成（仅本机预览，不会自动发送）：应用名="${draft.publicAppName}" · 目录=${draft.catalogVersion} · ${draft.privacyNoticeZh}`;
+                }
               }
             }
           })
@@ -966,6 +1209,7 @@ struct Index {
             allowBackgroundRun: this.settingsSnap.allowBackgroundRun,
             lowPowerModeEnabled: this.settingsSnap.lowPowerModeEnabled,
             autoReconnectOnNetworkSwitch: this.settingsSnap.autoReconnectOnNetworkSwitch,
+            themeMode: this.settingsSnap.themeMode,
             serviceStatusText: this.serviceStatusText,
             serviceStatusHealthy: this.serviceStatusHealthy,
             authStatusText: this.authStatusText,
@@ -996,6 +1240,12 @@ struct Index {
               if (this.controller !== null) {
                 this.controller.setAutoReconnectEnabled(enabled);
               }
+            },
+            onSelectThemeMode: (mode: AppThemeMode) => {
+              if (this.settingsStore !== null) {
+                this.settingsSnap = this.settingsStore.setThemeMode(mode);
+              }
+              EntryAbility.applyWindowTheme(mode);
             },
             onOpenDiagnosticsLog: () => {
               if (this.probeService !== null) {
@@ -1030,11 +1280,12 @@ struct Index {
       }
       .width('100%')
       .height(60)
-      .backgroundColor(ThemeColors.BG_CARD)
-      .border({ width: { top: 1 }, color: ThemeColors.BORDER_SUBTLE })
+      .backgroundColor(ThemeColors.getPalette(this.settingsSnap.themeMode).bgCard)
+      .border({ width: { top: 1 }, color: ThemeColors.getPalette(this.settingsSnap.themeMode).borderSubtle })
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(ThemeColors.BG_CANVAS)
+    .backgroundColor(ThemeColors.getPalette(this.settingsSnap.themeMode).bgCanvas)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
   }
 }

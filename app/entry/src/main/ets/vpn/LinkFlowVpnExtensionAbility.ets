@@ -22,7 +22,9 @@ import type {
   VpnProbeRequest
 } from '../common/ProbeModels';
 import { ProbeBridge } from '../common/ProbeBridge';
-import { VpnConfigRules } from '../common/VpnConfigRules';
+import { SplitScopeFingerprint } from '../common/SplitScopeFingerprint';
+import type { CanonicalSplitScope, RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
+import { API26_MAX_SPLIT_APPS, VpnConfigRules } from '../common/VpnConfigRules';
 import type { ValidatedVpnDescriptor } from '../common/VpnConfigRules';
 import {
   VPN_EVENT_CODE_CONNECTING,
@@ -96,6 +98,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private lastTrafficActiveAtMs: number = 0;
   private screenOffIdleTimerId: number = -1;
   private screenOffCooldownStep: number = 0;
+  private screenOffCooldownScheduledAtMs: number = 0;
+  private screenOffCooldownPlannedDelayMs: number = 0;
+  private lastScreenOffTimerDeferralMs: number = 0;
+  private userLowPowerHint: boolean = false;
   private recoveryBaselineCaptured: boolean = false;
   private recoveryBaselineSessionId: number = 0;
   private recoveryBaselineNetworkEpoch: number = 0;
@@ -122,6 +128,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.prevObservedTxBytes = 0;
     this.lastTrafficActiveAtMs = 0;
     this.screenOffCooldownStep = 0;
+    this.screenOffCooldownScheduledAtMs = 0;
+    this.screenOffCooldownPlannedDelayMs = 0;
+    this.lastScreenOffTimerDeferralMs = 0;
+    this.userLowPowerHint = false;
     this.recoveryBaselineCaptured = false;
     this.recoveryBaselineNetworkEpoch = 0;
     this.recoveryBaselineCapturedAtMs = 0;
@@ -318,10 +328,23 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         descriptor.valid = false;
       }
     } else {
-      // Formal daily client boundary:
+      // Formal daily client boundary (3rd independent enforcement layer inside VPN Extension):
       // 1. Invalid/empty ALLOW_LIST MUST be rejected (never silently falling back to global).
       // 2. Self bundleName MUST NOT appear in ALLOW_LIST.
-      // 3. Expanding scope beyond the conservative browser-only default requires explicit user confirmation.
+      // 3. API 26 256-entry cap & mutually exclusive trustedApplications/blockedApplications MUST hold.
+      // 4. Expanding scope beyond the conservative browser-only default requires explicit confirmation
+      //    strictly bound to the EXACT canonical scope fingerprint (prevents confirmation reuse!).
+      if (descriptor.trustedApplications.length > 0 && descriptor.blockedApplications.length > 0) {
+        descriptor.errors.push('trustedApplications 与 blockedApplications 不允许同时下发。');
+        descriptor.valid = false;
+      }
+      if (
+        descriptor.trustedApplications.length > API26_MAX_SPLIT_APPS ||
+        descriptor.blockedApplications.length > API26_MAX_SPLIT_APPS
+      ) {
+        descriptor.errors.push(`单列表应用数量超过 HarmonyOS API 26 的 ${API26_MAX_SPLIT_APPS} 上限。`);
+        descriptor.valid = false;
+      }
       if (
         request.splitMode === SplitTunnelMode.ALLOW_LIST &&
         (descriptor.trustedApplications.length === 0 || descriptor.trustedApplications.indexOf(selfBundle) >= 0)
@@ -329,9 +352,39 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         descriptor.errors.push('仅所选应用白名单无效或包含应用自身，已拒绝连接（严禁静默转为全量模式）。');
         descriptor.valid = false;
       }
-      if (!scopedToBrowser && request.scopeExpansionConfirmed !== true) {
-        descriptor.errors.push('扩大分流范围超出默认系统浏览器保护范围，必须先经用户明确确认与授权。');
-        descriptor.valid = false;
+      const reqPolicy: RoutingFallbackPolicy = request.routingPolicy === 'designated_only' ||
+        request.routingPolicy === 'overseas_proxy' ||
+        request.routingPolicy === 'global_proxy'
+        ? request.routingPolicy
+        : 'overseas_proxy';
+      const reqServices: Array<string> = Array.isArray(request.enabledServiceIds) ? request.enabledServiceIds : [];
+      const reqProxyDom: Array<string> = Array.isArray(request.userProxyDomains) ? request.userProxyDomains : [];
+      const reqDirectDom: Array<string> = Array.isArray(request.userDirectDomains) ? request.userDirectDomains : [];
+      const canonicalScope: CanonicalSplitScope = SplitScopeFingerprint.canonicalize(
+        request.splitMode,
+        descriptor.trustedApplications,
+        descriptor.blockedApplications,
+        selfBundle,
+        reqPolicy,
+        reqServices,
+        reqProxyDom,
+        reqDirectDom
+      );
+      const expectedFp: string = SplitScopeFingerprint.computeFingerprint(canonicalScope);
+      const isConservativeScope: boolean = SplitScopeFingerprint.isConservativeBrowserDefault(canonicalScope);
+      const providedFp: string = typeof request.confirmedScopeFingerprint === 'string'
+        ? request.confirmedScopeFingerprint.trim()
+        : '';
+      if (!isConservativeScope) {
+        if (request.scopeExpansionConfirmed !== true) {
+          descriptor.errors.push('扩大分流范围超出默认系统浏览器保护范围，必须先经用户明确确认与授权。');
+          descriptor.valid = false;
+        } else if (providedFp.length === 0 || providedFp !== expectedFp) {
+          descriptor.errors.push(
+            `分流确认指纹不匹配（expected=${expectedFp}, got=${providedFp || 'empty'}），已拒绝复用历史确认，请重新确认当前作用范围。`
+          );
+          descriptor.valid = false;
+        }
       }
     }
 
@@ -458,17 +511,29 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       vpnRoutes.push(routeEntry);
     }
 
+    const tunAddressList: Array<connection.LinkAddress> = [
+      {
+        address: {
+          address: descriptor.tunAddress,
+          family: 1,
+          port: 0
+        },
+        prefixLength: descriptor.prefixLength
+      }
+    ];
+    if (descriptor.acceptIpv6 === true) {
+      tunAddressList.push({
+        address: {
+          address: 'fd88:1088::2',
+          family: 2,
+          port: 0
+        },
+        prefixLength: 126
+      });
+    }
+
     const vpnConfig: vpnExtension.VpnConfig = {
-      addresses: [
-        {
-          address: {
-            address: descriptor.tunAddress,
-            family: 1,
-            port: 0
-          },
-          prefixLength: descriptor.prefixLength
-        }
-      ],
+      addresses: tunAddressList,
       routes: vpnRoutes,
       dnsAddresses: descriptor.dnsAddresses,
       mtu: descriptor.mtu,
@@ -1419,13 +1484,25 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
 
     if (cmd.action === 'UPDATE_POWER_MODE') {
+      const prevUiVisible: boolean = this.uiVisibleHint;
       if (cmd.uiVisible !== undefined) {
         this.uiVisibleHint = cmd.uiVisible;
       }
       if (cmd.allowFreeOsMemory !== undefined) {
         this.allowFreeOsMemoryOnDrop = cmd.allowFreeOsMemory;
       }
-      this.reevaluateExtensionPowerPolicy('ui_power_hint');
+      if (typeof cmd.powerMode === 'string' && cmd.powerMode.trim().length > 0) {
+        const cleanPm: string = cmd.powerMode.trim().toLowerCase().split(':')[0];
+        if (cleanPm === 'power_save') {
+          this.userLowPowerHint = true;
+          this.activeMemLimitMb = 32;
+        } else if (cleanPm === 'normal') {
+          this.userLowPowerHint = false;
+          this.activeMemLimitMb = 40;
+        }
+      }
+      const resumedForeground: boolean = !prevUiVisible && this.uiVisibleHint;
+      this.reevaluateExtensionPowerPolicy(resumedForeground ? 'ui_foreground_resume' : 'ui_power_hint');
       return;
     }
 
@@ -1544,8 +1621,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
     const expectedGen: number = this.activeGeneration;
+    const scheduledAt: number = Date.now();
+    this.screenOffCooldownScheduledAtMs = scheduledAt;
+    this.screenOffCooldownPlannedDelayMs = delayMs;
     this.screenOffIdleTimerId = setTimeout(() => {
       this.screenOffIdleTimerId = -1;
+      const actualElapsed: number = Date.now() - scheduledAt;
+      this.lastScreenOffTimerDeferralMs = actualElapsed > delayMs ? actualElapsed - delayMs : 0;
       if (this.destroying || expectedGen !== this.activeGeneration || !this.coreRunning) {
         return;
       }
@@ -1558,6 +1640,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       clearTimeout(this.screenOffIdleTimerId);
       this.screenOffIdleTimerId = -1;
     }
+    this.screenOffCooldownScheduledAtMs = 0;
+    this.screenOffCooldownPlannedDelayMs = 0;
   }
 
   private reevaluateExtensionPowerPolicy(triggerReason: string): void {
@@ -1586,6 +1670,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
 
     const now: number = Date.now();
+    const isScreenOffEdge: boolean = triggerReason === `sys_event:${commonEventManager.Support.COMMON_EVENT_SCREEN_OFF}`;
+    const isWakeEvent: boolean = triggerReason === `sys_event:${commonEventManager.Support.COMMON_EVENT_SCREEN_ON}` ||
+      triggerReason === 'ui_foreground_resume';
+    if (isScreenOffEdge) {
+      isScreenActive = false;
+    }
+
     let curRx: number = this.prevObservedRxBytes;
     let curTx: number = this.prevObservedTxBytes;
     let epochChanged: boolean = false;
@@ -1614,7 +1705,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       now,
       isScreenActive,
       this.coreRunning,
-      this.screenOffCooldownStep
+      this.screenOffCooldownStep,
+      undefined,
+      isScreenOffEdge
     );
     this.lastTrafficActiveAtMs = trafficEval.nextLastTrafficActiveAtMs;
     this.screenOffCooldownStep = trafficEval.nextCooldownStep;
@@ -1628,10 +1721,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       this.cancelScreenOffIdleCooldown();
     }
 
+    const effectiveSysPowerMode: number = sysPowerMode === 600 && this.userLowPowerHint ? 601 : sysPowerMode;
     const decision: PowerPolicyDecision = PowerPolicyEngine.evaluate({
       isUiVisible: this.uiVisibleHint && isScreenActive,
       isScreenActive: isScreenActive,
-      systemPowerMode: sysPowerMode,
+      systemPowerMode: effectiveSysPowerMode,
       thermalLevel: thermalLevel,
       hasActiveTraffic: hasActiveTraffic,
       isPhysicalNetworkAvailable: this.isPhysicalNetAvailable,
@@ -1645,7 +1739,6 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
     const modeChanged: boolean = decision.coreCommandMode !== this.lastEffectivePowerCommand ||
       decision.scenario !== this.lastPowerScenario;
-    const isWakeEvent: boolean = triggerReason === `sys_event:${commonEventManager.Support.COMMON_EVENT_SCREEN_ON}`;
     this.lastPowerScenario = decision.scenario;
 
     if (!this.coreRunning) {
@@ -1663,6 +1756,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       if (applyRes.ok) {
         this.lastEffectivePowerCommand = decision.coreCommandMode;
       }
+      const deferralNote: string = triggerReason === 'screen_off_idle_cooldown'
+        ? ` osDeferralMs=${this.lastScreenOffTimerDeferralMs}`
+        : '';
       this.recordEvent(
         'power',
         applyOk ? 'info' : 'warn',
@@ -1670,11 +1766,14 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         `[ext] PowerPolicy trigger=${triggerReason} scenario=${decision.scenario} cmd=${decision.coreCommandMode} ` +
         `base=${decision.userBaseMemLimitMb}MiB eff=${decision.effectiveMemLimitMb}MiB gogc=${decision.effectiveGoGc} ` +
         `screen=${isScreenActive} ui=${this.uiVisibleHint} thermal=${thermalLevel} traffic=${hasActiveTraffic} ` +
-        `deltaB=${trafficEval.deltaBytes} trickleIgnored=${trafficEval.trickleIgnored} step=${this.screenOffCooldownStep} ` +
-        `cooldownMs=${trafficEval.idleCooldownDelayMs} ok=${applyOk}`
+        `deltaB=${trafficEval.deltaBytes} edgeReset=${trafficEval.edgeBaselineReset === true} ` +
+        `trickleIgnored=${trafficEval.trickleIgnored} step=${this.screenOffCooldownStep} ` +
+        `cooldownMs=${trafficEval.idleCooldownDelayMs}${deferralNote} ok=${applyOk}`
       );
     }
-    this.captureAndPersistCoreMetrics(`power:${decision.scenario}:${decision.coreCommandMode}`);
+    // Refresh metrics snapshot immediately on state transitions, SCREEN_ON wake, and foreground resume
+    // (eliminates 240s post-sleep snapshot staleness while keeping ZERO background polling during sleep!).
+    this.captureAndPersistCoreMetrics(`power:${decision.scenario}:${decision.coreCommandMode}:${triggerReason}`);
     if (modeChanged || triggerReason === 'session_started') {
       this.publishStateEvent(VPN_EVENT_CODE_POWER_APPLIED, `${decision.scenario} (${decision.coreCommandMode})`);
     }

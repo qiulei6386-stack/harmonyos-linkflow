@@ -40,6 +40,7 @@ export interface TrafficActivityAssessment {
   bytesMoved: boolean;
   deltaBytes: number;
   trickleIgnored: boolean;
+  edgeBaselineReset?: boolean;
   nextLastTrafficActiveAtMs: number;
   shouldScheduleIdleCooldown: boolean;
   idleCooldownDelayMs: number;
@@ -52,6 +53,9 @@ const POWER_SAVE_CAP_MB: number = 32;
 const SCREEN_OFF_CAP_MB: number = 28;
 const TRAFFIC_ACTIVE_WINDOW_MS: number = 20000;
 const IDLE_COOLDOWN_GUARD_MS: number = 500;
+// Short pre-Doze edge quiescence check armed ONLY when traffic was active right before locking,
+// so idle locks settle into SCREEN_OFF_IDLE before HarmonyOS background timer coalescing (~60s deferral).
+const SCREEN_OFF_EDGE_PROBE_MS: number = 8000;
 // While screen is off, small protocol keepalives (e.g. 52B TCP ACKs, HTTP/2 PINGs)
 // under 2 KiB per sample window must NOT trap the core permanently in SCREEN_OFF_ACTIVE_TRAFFIC.
 const SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES: number = 2048;
@@ -81,12 +85,17 @@ export class PowerPolicyEngine {
    * Distinguishes real active byte transfer from idle long-lived TCP/UDP sockets and
    * tiny protocol keepalive trickles (e.g. 52B TCP ACKs / HTTP/2 PINGs observed in Round 3).
    *
-   * - When screen is OFF, only genuine transfer >= screenOffMinBytes (default 2048 B)
-   *   extends the 20s active-traffic window.
-   * - Screen-off cooldown uses exponential backoff (20.5s -> 60s -> 180s -> 300s ceiling)
-   *   so sustained background transfers avoid high-frequency wakeups while still detecting
-   *   when traffic actually stops (together with Go core's event-driven quiescence downshift).
-   *   Once traffic ceases, it drops to SCREEN_OFF_IDLE with zero armed timers.
+   * P2 Round 5 fix (20.5s planned -> 80s actual idle delay):
+   * - On the exact COMMON_EVENT_SCREEN_OFF transition edge (isScreenOffTransitionEdge === true),
+   *   bytes accumulated BEFORE locking while the screen was ON MUST NOT be counted as fresh
+   *   screen-off active traffic!
+   *   * If no active transfer occurred inside the prior 20s window -> drop directly into
+   *     SCREEN_OFF_IDLE at t=0ms with ZERO armed timers (zero OS timer deferral risk!).
+   *   * If traffic was recently active before locking -> reset the post-lock byte baseline and
+   *     arm ONE short pre-Doze edge check (8000ms) that fires before HarmonyOS background timer
+   *     coalescing; if < 2 KiB transfers post-lock, drop cleanly to SCREEN_OFF_IDLE at ~8s!
+   * - During sustained post-lock transfers (>= 2048 B), cooldown backs off exponentially
+   *   (20.5s -> 60s -> 180s -> 300s ceiling) with ZERO high-frequency polling.
    */
   public static evaluateTrafficActivity(
     curRxBytes: number,
@@ -98,13 +107,49 @@ export class PowerPolicyEngine {
     isScreenActive: boolean,
     coreRunning: boolean,
     cooldownStep: number = 0,
-    screenOffMinBytes: number = SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES
+    screenOffMinBytes: number = SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES,
+    isScreenOffTransitionEdge: boolean = false
   ): TrafficActivityAssessment {
     const rxDelta: number = curRxBytes > prevRxBytes ? curRxBytes - prevRxBytes : 0;
     const txDelta: number = curTxBytes > prevTxBytes ? curTxBytes - prevTxBytes : 0;
     const deltaBytes: number = rxDelta + txDelta;
     const rawMoved: boolean = deltaBytes > 0;
     const threshold: number = isScreenActive ? 1 : (screenOffMinBytes > 0 ? screenOffMinBytes : SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES);
+
+    // On exact ON->OFF transition edge, historical pre-lock delta MUST NOT refresh post-lock active window!
+    if (isScreenOffTransitionEdge && !isScreenActive && coreRunning) {
+      const priorElapsedMs: number = lastTrafficActiveAtMs > 0 && nowMs >= lastTrafficActiveAtMs
+        ? nowMs - lastTrafficActiveAtMs
+        : TRAFFIC_ACTIVE_WINDOW_MS;
+      const recentlyActiveBeforeLock: boolean = lastTrafficActiveAtMs > 0 && priorElapsedMs < TRAFFIC_ACTIVE_WINDOW_MS;
+      if (!recentlyActiveBeforeLock) {
+        return {
+          hasActiveTraffic: false,
+          bytesMoved: false,
+          deltaBytes: 0,
+          trickleIgnored: false,
+          edgeBaselineReset: true,
+          nextLastTrafficActiveAtMs: 0,
+          shouldScheduleIdleCooldown: false,
+          idleCooldownDelayMs: 0,
+          nextCooldownStep: 0
+        };
+      }
+      // Traffic was active right before locking: reset post-lock byte baseline and run ONE short
+      // 8s pre-Doze probe to verify whether transfer actually continues after screen-off.
+      return {
+        hasActiveTraffic: true,
+        bytesMoved: false,
+        deltaBytes: 0,
+        trickleIgnored: false,
+        edgeBaselineReset: true,
+        nextLastTrafficActiveAtMs: lastTrafficActiveAtMs,
+        shouldScheduleIdleCooldown: true,
+        idleCooldownDelayMs: SCREEN_OFF_EDGE_PROBE_MS,
+        nextCooldownStep: 0
+      };
+    }
+
     const significantTransfer: boolean = deltaBytes >= threshold;
     const trickleIgnored: boolean = !isScreenActive && rawMoved && !significantTransfer;
 
@@ -120,6 +165,7 @@ export class PowerPolicyEngine {
         bytesMoved: significantTransfer,
         deltaBytes: deltaBytes,
         trickleIgnored: false,
+        edgeBaselineReset: false,
         nextLastTrafficActiveAtMs: nextActiveMs,
         shouldScheduleIdleCooldown: false,
         idleCooldownDelayMs: 0,
@@ -133,6 +179,7 @@ export class PowerPolicyEngine {
         bytesMoved: significantTransfer,
         deltaBytes: deltaBytes,
         trickleIgnored: trickleIgnored,
+        edgeBaselineReset: false,
         nextLastTrafficActiveAtMs: nextActiveMs,
         shouldScheduleIdleCooldown: false,
         idleCooldownDelayMs: 0,
@@ -149,6 +196,7 @@ export class PowerPolicyEngine {
         bytesMoved: significantTransfer,
         deltaBytes: deltaBytes,
         trickleIgnored: trickleIgnored,
+        edgeBaselineReset: false,
         nextLastTrafficActiveAtMs: nextActiveMs,
         shouldScheduleIdleCooldown: true,
         idleCooldownDelayMs: SCREEN_OFF_QUIESCENCE_CEILING_MS,
@@ -173,6 +221,7 @@ export class PowerPolicyEngine {
       bytesMoved: significantTransfer,
       deltaBytes: deltaBytes,
       trickleIgnored: trickleIgnored,
+      edgeBaselineReset: false,
       nextLastTrafficActiveAtMs: nextActiveMs,
       shouldScheduleIdleCooldown: true,
       idleCooldownDelayMs: delayMs,
