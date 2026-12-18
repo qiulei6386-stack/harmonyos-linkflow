@@ -2463,9 +2463,10 @@ describe('Round 4 Boundary & Offline-Simulation Regressions', () => {
       coreSessionId: 5
     }), false);
 
-    // Stale physical networkEpoch rejected after physical network switched to epoch 11
+    // Stale physical networkEpoch rejected after physical network switched to epoch 11 -> 12
     exec.setNetworkAvailable(false, 11);
     exec.setNetworkAvailable(true, 12);
+    const restoredAtMs = nowMs;
     nowMs += 200;
     assert.equal(exec.confirmBusinessRecovery({
       generation: 32,
@@ -2481,7 +2482,7 @@ describe('Round 4 Boundary & Offline-Simulation Regressions', () => {
       coreSessionId: 5
     }), false);
 
-    // Fresh post-recovery baseline on current networkEpoch=12 succeeds!
+    // Pre-handoff baseline (captured before network restored to epoch 12) is ALSO rejected!
     assert.equal(exec.confirmBusinessRecovery({
       generation: 32,
       coreRunning: true,
@@ -2491,7 +2492,22 @@ describe('Round 4 Boundary & Offline-Simulation Regressions', () => {
       verifiedEndToEnd: true,
       usedDirectFallback: false,
       verifiedAtMs: nowMs,
-      baselineCapturedAtMs: recCompletedMs + 10,
+      baselineCapturedAtMs: recCompletedMs + 10, // before restoredAtMs!
+      networkEpoch: 12,
+      coreSessionId: 5
+    }), false);
+
+    // Fresh post-restoration baseline on current networkEpoch=12 succeeds!
+    assert.equal(exec.confirmBusinessRecovery({
+      generation: 32,
+      coreRunning: true,
+      tunChannelAlive: true,
+      networkAvailable: true,
+      freshBidirectionalTraffic: true,
+      verifiedEndToEnd: true,
+      usedDirectFallback: false,
+      verifiedAtMs: nowMs,
+      baselineCapturedAtMs: restoredAtMs + 50,
       networkEpoch: 12,
       coreSessionId: 5
     }), true);

@@ -241,7 +241,16 @@ def main() -> int:
     if diff_r3.returncode != 0 or diff_r3.stdout.strip():
         errors.append("Historical Stage 2 Round 3 archive (tests/stage2/2026-12-18-round3) was unexpectedly modified!")
 
-    # 7. Verify build script syntax, ohos-go overlay patch verifier, ELF verifier, and Round 3 recovery timing repro
+    diff_r4 = subprocess.run(
+        ["git", "diff", "b8c7a98", "--", "tests/stage2/2026-12-18-round4"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if diff_r4.returncode != 0 or diff_r4.stdout.strip():
+        errors.append("Historical Stage 2 Round 4 archive (tests/stage2/2026-12-18-round4) was unexpectedly modified!")
+
+    # 7. Verify build script syntax, ohos-go overlay patch verifier, ELF verifier, and Round 3 & Round 4 repros
     sh_chk = subprocess.run(["bash", "-n", str(REPO_ROOT / "scripts" / "build_libsingbox_ohos.sh")], capture_output=True, text=True)
     if sh_chk.returncode != 0:
         errors.append(f"build_libsingbox_ohos.sh syntax check failed: {sh_chk.stderr}")
@@ -265,6 +274,14 @@ def main() -> int:
         repro_chk = subprocess.run(["node", str(repro_path), "--check"], cwd=REPO_ROOT, capture_output=True, text=True)
         if repro_chk.returncode != 0:
             errors.append(f"Round 3 recovery-timing-repro.mjs --check failed:\n{repro_chk.stderr}\n{repro_chk.stdout}")
+
+    r4_repro_path = REPO_ROOT / "tests" / "stage2" / "2026-12-18-round4" / "round4-repro" / "recovery-integration.mjs"
+    if not r4_repro_path.is_file():
+        errors.append(f"Missing Round 4 recovery integration repro script: {r4_repro_path}")
+    else:
+        r4_chk = subprocess.run(["node", str(r4_repro_path), "--check"], cwd=REPO_ROOT, capture_output=True, text=True)
+        if r4_chk.returncode != 0:
+            errors.append(f"Round 4 recovery-integration.mjs --check failed:\n{r4_chk.stderr}\n{r4_chk.stdout}")
 
     # 8. Verify LinkFlow v1 daily client modules, 6 UI screens, isolated ProbeDebugPage, branding, & strict ArkTS
     required_v1_core = (
@@ -334,7 +351,7 @@ def main() -> int:
             print(f"  - {e}")
         return 1
 
-    print("STAGE 2 VERIFICATION PASSED: licenses, lockfile, ohos-go overlay patch, C++ NAPI, Go core, strict ArkTS decoupling, LinkFlow v1 client/UI/vault checks, Round 1/2/3 evidence integrity, Round 3 repro, and client_v1 tests verified.")
+    print("STAGE 2 VERIFICATION PASSED: licenses, lockfile, ohos-go overlay patch, C++ NAPI, Go core, strict ArkTS decoupling, LinkFlow v1 client/UI/vault checks, Round 1-4 evidence integrity, Round 3 & Round 4 repros, and client_v1 tests verified.")
     return 0
 
 

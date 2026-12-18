@@ -46,6 +46,7 @@ export interface GradedRecoveryHandlers {
   restartCore: (reason: string, generation: number) => boolean;
   rebuildTunnel: (reason: string, generation: number, operationId?: number) => boolean;
   onTerminalFailure: (errorCode: string, reason: string, generation: number) => void;
+  onRecoveryActionCompleted?: (tier: RecoveryTier, actionId: number, generation: number) => void;
 }
 
 export interface GradedRecoveryConfig {
@@ -173,6 +174,7 @@ export class GradedRecoveryExecutor {
   private lastFaultReportedAtMs: number = 0;
   private lastRecoveryCompletedAtMs: number = 0;
   private lastConsumedConfirmAtMs: number = 0;
+  private lastNetworkRestoredAtMs: number = 0;
 
   private rebuildOpSeq: number = 0;
   private pendingRebuildOpId: number = 0;
@@ -254,6 +256,7 @@ export class GradedRecoveryExecutor {
     this.lastFaultReportedAtMs = 0;
     this.lastRecoveryCompletedAtMs = 0;
     this.lastConsumedConfirmAtMs = 0;
+    this.lastNetworkRestoredAtMs = 0;
     this.resetAttempts();
     this.scheduler.resetForGeneration(generation);
   }
@@ -391,12 +394,13 @@ export class GradedRecoveryExecutor {
     }
 
     // Reject evidence whose pre-request baseline was captured BEFORE the fault / recovery action completed
-    // (prevents traffic generated before L1 from clearing a subsequent fault!).
+    // or BEFORE the current physical network restored.
     if (evidence.baselineCapturedAtMs !== undefined && evidence.baselineCapturedAtMs > 0) {
       if (
         evidence.baselineCapturedAtMs < this.episodeOpenedAtMs ||
         evidence.baselineCapturedAtMs < this.lastFaultReportedAtMs ||
-        evidence.baselineCapturedAtMs < this.lastRecoveryCompletedAtMs
+        evidence.baselineCapturedAtMs < this.lastRecoveryCompletedAtMs ||
+        (this.lastNetworkRestoredAtMs > 0 && evidence.baselineCapturedAtMs < this.lastNetworkRestoredAtMs)
       ) {
         this.rejectedConfirmCount += 1;
         return false;
@@ -404,7 +408,7 @@ export class GradedRecoveryExecutor {
     }
 
     // Mandatory original sample timestamp check: refuse missing, pre-fault, pre-recovery-completion,
-    // or previously consumed confirmation timestamps from an earlier episode.
+    // pre-network-restoration, or previously consumed confirmation timestamps from an earlier episode.
     const sampleTs: number = evidence.verifiedAtMs !== undefined ? evidence.verifiedAtMs : -1;
     if (!Number.isFinite(sampleTs) || sampleTs <= 0) {
       this.rejectedConfirmCount += 1;
@@ -413,7 +417,8 @@ export class GradedRecoveryExecutor {
     if (
       sampleTs < this.episodeOpenedAtMs ||
       sampleTs < this.lastFaultReportedAtMs ||
-      sampleTs < this.lastRecoveryCompletedAtMs
+      sampleTs < this.lastRecoveryCompletedAtMs ||
+      (this.lastNetworkRestoredAtMs > 0 && sampleTs < this.lastNetworkRestoredAtMs)
     ) {
       this.rejectedConfirmCount += 1;
       return false;
@@ -478,6 +483,9 @@ export class GradedRecoveryExecutor {
       this.lastRecoveryNetworkEpoch = this.activeNetworkEpoch;
       this.pausedWaitingNetwork = false;
       this.episodeStage = 'AWAITING_VERIFICATION';
+      if (this.handlers.onRecoveryActionCompleted !== undefined) {
+        this.handlers.onRecoveryActionCompleted('LEVEL_3_TUN_REBUILD', completedActionId, generation);
+      }
       return true;
     }
 
@@ -524,9 +532,15 @@ export class GradedRecoveryExecutor {
   }
 
   public setNetworkAvailable(available: boolean, networkEpoch?: number): GradedRecoveryOutcome {
+    const wasAvailable: boolean = this.networkAvailable;
     this.networkAvailable = available;
     if (networkEpoch !== undefined && networkEpoch > 0) {
       this.onNetworkEpochChanged(networkEpoch);
+    } else if (available && !wasAvailable) {
+      this.activeNetworkEpoch += 1;
+    }
+    if (available && !wasAvailable) {
+      this.lastNetworkRestoredAtMs = this.nowFn();
     }
     if (!available) {
       // Never cancel an already in-flight async L3 rebuild or convert AWAITING_VERIFICATION
@@ -1030,6 +1044,9 @@ export class GradedRecoveryExecutor {
       this.lastRecoveryCompletedAtMs = this.nowFn();
       this.lastRecoveryNetworkEpoch = this.activeNetworkEpoch;
       this.episodeStage = 'AWAITING_VERIFICATION';
+      if (this.handlers.onRecoveryActionCompleted !== undefined) {
+        this.handlers.onRecoveryActionCompleted(tier, thisActionId, generation);
+      }
       return;
     }
 

@@ -167,7 +167,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
     this.ensureRecoveryExecutor();
     if (this.recoveryExecutor !== null) {
-      this.recoveryExecutor.startSession(myGen, true, 0, this.netCoalescer.getNetworkEpoch());
+      const startEpoch: number = this.netCoalescer.getStats().networkEpoch;
+      this.recoveryExecutor.startSession(myGen, true, 0, startEpoch > 0 ? startEpoch : 1);
     }
 
     const createdSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
@@ -275,28 +276,28 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
   }
 
-  private isTunnelSetupStillValid(myGen: number, rebuildOpId: number): boolean {
-    if (this.destroying || this.activeGeneration !== myGen) {
-      return false;
-    }
-    if (rebuildOpId > 0) {
-      if (this.activeRebuildOpId !== rebuildOpId) {
-        return false;
-      }
-      if (this.recoveryExecutor === null || !this.recoveryExecutor.isTunnelRebuildOperationActive(myGen, rebuildOpId)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
   private async initializeProbeTunnel(
     want: Want,
     request: VpnProbeRequest,
     myGen: number,
     rebuildOpId: number = 0
   ): Promise<void> {
-    if (!this.isTunnelSetupStillValid(myGen, rebuildOpId)) {
+    const stillValid = (): boolean => {
+      if (this.destroying || this.activeGeneration !== myGen) {
+        return false;
+      }
+      if (rebuildOpId > 0) {
+        if (this.activeRebuildOpId !== rebuildOpId) {
+          return false;
+        }
+        if (this.recoveryExecutor === null || !this.recoveryExecutor.isTunnelRebuildOperationActive(myGen, rebuildOpId)) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    if (!stillValid()) {
       return;
     }
 
@@ -351,7 +352,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
     let singBoxConfigJson: string = '';
     if (request.enableSingBoxCore === true) {
-      const loadedConfig: string | null = this.activeSingBoxConfigJson.length > 0
+      const loadedConfig: string | null = (this.activeSingBoxConfigJson !== undefined && this.activeSingBoxConfigJson.length > 0)
         ? this.activeSingBoxConfigJson
         : (this.bridge !== null ? this.bridge.loadSingBoxConfig(request.singBoxConfigPath) : null);
       if (loadedConfig === null || loadedConfig.trim().length === 0) {
@@ -371,9 +372,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
       singBoxConfigJson = loadedConfig;
       this.activeSingBoxConfigJson = loadedConfig;
-      // Erase transient handoff config file once loaded into Extension RAM to minimize plaintext dwell time.
+      // Best-effort erase transient handoff config file once loaded into Extension RAM.
       if (this.bridge !== null) {
-        this.bridge.clearRuntimeSingBoxConfig();
+        try {
+          this.bridge.clearRuntimeSingBoxConfig();
+        } catch (_clearErr) {
+          // ignore if bridge stub omits transient cleanup
+        }
       }
     }
 
@@ -381,7 +386,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     try {
       localConn = vpnExtension.createVpnConnection(this.context);
     } catch (err) {
-      if (!this.isTunnelSetupStillValid(myGen, rebuildOpId)) {
+      if (!stillValid()) {
         return;
       }
       const error: BusinessError = err as BusinessError;
@@ -399,8 +404,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
 
-    if (!this.isTunnelSetupStillValid(myGen, rebuildOpId)) {
-      await this.destroyExpiredTemporaryHandle(localConn, -1, myGen, rebuildOpId, 'after createVpnConnection');
+    if (!stillValid()) {
+      await this.destroyAbandonedConnection(localConn, -1, myGen, 'after createVpnConnection', rebuildOpId);
       return;
     }
     if (rebuildOpId === 0) {
@@ -410,21 +415,21 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     // Step 1: Process-level physical network protection (API 22+)
     try {
       await localConn.protectProcessNet();
-      if (this.isTunnelSetupStillValid(myGen, rebuildOpId)) {
+      if (stillValid()) {
         this.protectStatus = 'ok (API 22+ protectProcessNet succeeded)';
         this.recordEvent('vpn', 'info', 0, 'VpnConnection.protectProcessNet() succeeded');
       }
     } catch (err) {
       const error: BusinessError = err as BusinessError;
       const code: number = error.code ?? -1;
-      if (this.isTunnelSetupStillValid(myGen, rebuildOpId)) {
+      if (stillValid()) {
         this.protectStatus = `error code=${code}: ${error.message ?? 'unknown'}`;
         this.recordEvent('vpn', 'warn', code, `protectProcessNet() failed: ${this.protectStatus}`);
       }
     }
 
-    if (!this.isTunnelSetupStillValid(myGen, rebuildOpId)) {
-      await this.destroyExpiredTemporaryHandle(localConn, -1, myGen, rebuildOpId, 'after protectProcessNet');
+    if (!stillValid()) {
+      await this.destroyAbandonedConnection(localConn, -1, myGen, 'after protectProcessNet', rebuildOpId);
       return;
     }
 
@@ -490,8 +495,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
       // Critical race guard: if onDestroy(), generation rollover, OR L3 45s timeout -> L4 occurred
       // while create() was awaiting OS IPC, NEVER start core or write ACTIVE; destroy ONLY localConn!
-      if (!this.isTunnelSetupStillValid(myGen, rebuildOpId)) {
-        await this.destroyExpiredTemporaryHandle(localConn, tunFd, myGen, rebuildOpId, 'after VpnConnection.create');
+      if (!stillValid()) {
+        await this.destroyAbandonedConnection(localConn, tunFd, myGen, 'after VpnConnection.create', rebuildOpId);
         return;
       }
 
@@ -548,8 +553,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
 
       // Re-verify right before invoking NativeCoreAdapter.startCore() so an expired L3 op NEVER starts core!
-      if (!this.isTunnelSetupStillValid(myGen, rebuildOpId)) {
-        await this.destroyExpiredTemporaryHandle(localConn, tunFd, myGen, rebuildOpId, 'before startCore');
+      if (!stillValid()) {
+        await this.destroyAbandonedConnection(localConn, tunFd, myGen, 'before startCore', rebuildOpId);
         return;
       }
 
@@ -585,7 +590,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         this.currentTunFd = -1;
         this.coreRunning = false;
 
-        if (!this.isTunnelSetupStillValid(myGen, rebuildOpId)) {
+        if (!stillValid()) {
           return;
         }
         const coreFailSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
@@ -609,9 +614,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
 
       // Final check before publishing ACTIVE: if invalidated synchronously, tear down cleanly.
-      if (!this.isTunnelSetupStillValid(myGen, rebuildOpId)) {
+      if (!stillValid()) {
         NativeCoreAdapter.stopCore();
-        await this.destroyExpiredTemporaryHandle(localConn, tunFd, myGen, rebuildOpId, 'after startCore');
+        await this.destroyAbandonedConnection(localConn, tunFd, myGen, 'after startCore', rebuildOpId);
         return;
       }
 
@@ -646,8 +651,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       );
       this.recordEvent('vpn', 'info', 0, `sing-box core started (sessionId=${startRes.sessionId}, tunFd=${tunFd}, mtu=${vpnConfig.mtu}, dryRun=${isDryRun})`);
     } catch (err) {
-      if (!this.isTunnelSetupStillValid(myGen, rebuildOpId)) {
-        await this.destroyExpiredTemporaryHandle(localConn, -1, myGen, rebuildOpId, 'catch VpnConnection.create');
+      if (!stillValid()) {
+        await this.destroyAbandonedConnection(localConn, -1, myGen, 'catch VpnConnection.create', rebuildOpId);
         return;
       }
       const error: BusinessError = err as BusinessError;
@@ -670,53 +675,45 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   /**
-   * Cleans up ONLY the expired operation's own temporary VpnConnection handle.
-   * For expired L3 rebuilds (after L4 timeout), MUST NOT overwrite the L4 ERROR snapshot
-   * or interfere with any newer session handle!
+   * Cleans up an abandoned VpnConnection handle.
+   * When rebuildOpId > 0 (an expired L3 rebuild after L4 timeout / manual stop / gen rollover),
+   * destroys ONLY its own temporary handle WITHOUT stopping a newer core or overwriting L4 ERROR state!
    */
-  private async destroyExpiredTemporaryHandle(
-    conn: vpnExtension.VpnConnection,
-    tunFd: number,
-    myGen: number,
-    rebuildOpId: number,
-    stage: string
-  ): Promise<void> {
-    if (rebuildOpId === 0) {
-      await this.destroyAbandonedConnection(conn, tunFd, myGen, stage);
-      return;
-    }
-    try {
-      await conn.destroy();
-      this.recordEvent(
-        'vpn',
-        'warn',
-        0,
-        `Expired L3 rebuild opId=${rebuildOpId} (${stage}, gen=${myGen}, fd=${tunFd}) cleaned temporary handle only without starting core or overwriting L4 state`
-      );
-    } catch (err) {
-      const error: BusinessError = err as BusinessError;
-      this.recordEvent(
-        'vpn',
-        'warn',
-        error.code ?? -1,
-        `destroyExpiredTemporaryHandle opId=${rebuildOpId} (${stage}) failed: ${error.message ?? ''}`
-      );
-    }
-    if (this.vpnConnection === conn) {
-      this.vpnConnection = null;
-      this.currentTunFd = -1;
-    }
-    if (this.bridge !== null) {
-      this.bridge.flushPendingEvents();
-    }
-  }
-
   private async destroyAbandonedConnection(
     conn: vpnExtension.VpnConnection,
     tunFd: number,
     myGen: number,
-    stage: string
+    stage: string,
+    rebuildOpId: number = 0
   ): Promise<void> {
+    if (rebuildOpId > 0) {
+      try {
+        await conn.destroy();
+        this.recordEvent(
+          'vpn',
+          'warn',
+          0,
+          `Expired L3 rebuild opId=${rebuildOpId} (${stage}, gen=${myGen}, fd=${tunFd}) cleaned temporary handle only without starting core or overwriting L4 state`
+        );
+      } catch (err) {
+        const error: BusinessError = err as BusinessError;
+        this.recordEvent(
+          'vpn',
+          'warn',
+          error.code ?? -1,
+          `destroyAbandonedConnection expired L3 opId=${rebuildOpId} (${stage}) failed: ${error.message ?? ''}`
+        );
+      }
+      if (this.vpnConnection === conn) {
+        this.vpnConnection = null;
+        this.currentTunFd = -1;
+      }
+      if (this.bridge !== null) {
+        this.bridge.flushPendingEvents();
+      }
+      return;
+    }
+
     if (this.coreRunning) {
       NativeCoreAdapter.stopCore();
       this.coreRunning = false;
@@ -826,6 +823,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     stateMirror: ConnectionState,
     alive: boolean
   ): ExtensionRuntimeSnapshot {
+    const coalescerEpoch: number = this.netCoalescer.getStats().networkEpoch;
+    const effectiveNetEpoch: number = coalescerEpoch > 0
+      ? coalescerEpoch
+      : (this.recoveryExecutor !== null ? this.recoveryExecutor.getStats().activeNetworkEpoch : 1);
     return {
       generation: this.activeGeneration,
       requestId: this.activeRequestId,
@@ -844,7 +845,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       destroyResult: VpnDestroyResult.NONE,
       lastErrorCode: 0,
       lastErrorMessage: '',
-      networkEpoch: this.netCoalescer.getNetworkEpoch(),
+      networkEpoch: effectiveNetEpoch,
       coreMetrics: this.lastCoreMetrics ?? undefined,
       recoverySummary: this.buildRecoverySummary(),
       updatedAtMs: Date.now(),
@@ -858,6 +859,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     prevFd: number,
     note: string
   ): ExtensionRuntimeSnapshot {
+    const coalescerEpoch: number = this.netCoalescer.getStats().networkEpoch;
+    const effectiveNetEpoch: number = coalescerEpoch > 0
+      ? coalescerEpoch
+      : (this.recoveryExecutor !== null ? this.recoveryExecutor.getStats().activeNetworkEpoch : 1);
     return {
       generation: myGen,
       requestId: reqId,
@@ -876,7 +881,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       destroyResult: VpnDestroyResult.SUCCEEDED,
       lastErrorCode: 0,
       lastErrorMessage: '',
-      networkEpoch: this.netCoalescer.getNetworkEpoch(),
+      networkEpoch: effectiveNetEpoch,
       recoverySummary: this.buildRecoverySummary(),
       updatedAtMs: Date.now(),
       note: note
@@ -892,8 +897,12 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     if (this.recoveryExecutor !== null && raw.sessionId > 0) {
       this.recoveryExecutor.setCoreSessionId(raw.sessionId);
     }
+    const coalescerEpoch: number = this.netCoalescer.getStats().networkEpoch;
+    const effectiveNetEpoch: number = coalescerEpoch > 0
+      ? coalescerEpoch
+      : (this.recoveryExecutor !== null ? this.recoveryExecutor.getStats().activeNetworkEpoch : 1);
     this.recoveryBaselineSessionId = raw.sessionId;
-    this.recoveryBaselineNetworkEpoch = this.netCoalescer.getNetworkEpoch();
+    this.recoveryBaselineNetworkEpoch = effectiveNetEpoch;
     this.recoveryBaselineCapturedAtMs = Date.now();
     this.recoveryBaselineRxBytes = raw.tunRxBytes ?? 0;
     this.recoveryBaselineTxBytes = raw.tunTxBytes ?? 0;
@@ -915,7 +924,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const now: number = Date.now();
     const curRx: number = raw.tunRxBytes ?? 0;
     const curTx: number = raw.tunTxBytes ?? 0;
-    const curNetEpoch: number = this.netCoalescer.getNetworkEpoch();
+    const coalescerEpoch: number = this.netCoalescer.getStats().networkEpoch;
+    const curNetEpoch: number = coalescerEpoch > 0
+      ? coalescerEpoch
+      : (this.recoveryExecutor !== null ? this.recoveryExecutor.getStats().activeNetworkEpoch : 1);
     // Never subtract cumulative counters across core restarts or TUN rebuilds (sessionId epoch change).
     if (this.prevObservedCoreSessionId > 0 && raw.sessionId > 0 && raw.sessionId !== this.prevObservedCoreSessionId) {
       this.prevObservedCoreSessionId = raw.sessionId;
@@ -1106,7 +1118,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       this.saveExtensionSnapshot(deadSnap);
       this.recordEvent('vpn', 'error', -2006, `[ext] ${errNote}`);
       this.publishStateEvent(VPN_EVENT_CODE_ERROR, errNote);
-      if (this.recoveryExecutor !== null && this.autoReconnectEnabled) {
+      if (this.recoveryExecutor !== null && this.autoReconnectEnabled !== false) {
         this.recoveryExecutor.reportFault(
           this.activeGeneration,
           `tun_exit:${raw.sessionId}:${errCode}`,
@@ -1150,8 +1162,6 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           `[ext] GradedRecovery L1 outbound reset ok=${res.ok} reason=${reason}`
         );
         if (res.ok) {
-          this.capturePostRecoveryBaseline();
-          this.captureAndPersistCoreMetrics(`recovery_L1:${reason}`);
           this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, `L1 outbound reset ok (${reason})`);
         }
         return res.ok;
@@ -1184,8 +1194,6 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           `[ext] GradedRecovery L2 core hot-restart (reuse tunFd=${this.currentTunFd}) ok=${this.coreRunning} err=${startRes.errorCode} reason=${reason}`
         );
         if (this.coreRunning) {
-          this.capturePostRecoveryBaseline();
-          this.captureAndPersistCoreMetrics(`recovery_L2:${reason}`);
           this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, `L2 core hot-restart ok (${reason})`);
         }
         return this.coreRunning;
@@ -1205,6 +1213,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, `L3 bounded TUN rebuild (${reason})`);
         void this.rebuildTunnelForRecovery(reason, gen, opId);
         return true;
+      },
+      onRecoveryActionCompleted: (tier: string, actionId: number, gen: number): void => {
+        if (this.destroying || gen !== this.activeGeneration || !this.coreRunning) {
+          return;
+        }
+        this.capturePostRecoveryBaseline();
+        this.captureAndPersistCoreMetrics(`recovery_completed:${tier}:act=${actionId}`);
       },
       onTerminalFailure: (errorCode: string, reason: string, gen: number): void => {
         if (this.destroying || gen !== this.activeGeneration) {
@@ -1266,12 +1281,22 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
       // If L3 45s timeout -> L4 or generation rollover happened while oldConn.destroy() was pending,
       // abort immediately WITHOUT creating a new handle, starting core, or writing ACTIVE!
-      if (!this.isTunnelSetupStillValid(gen, operationId)) {
+      const stillActiveAfterDestroy: boolean = !this.destroying &&
+        gen === this.activeGeneration &&
+        this.activeRebuildOpId === operationId &&
+        this.recoveryExecutor !== null &&
+        this.recoveryExecutor.isTunnelRebuildOperationActive(gen, operationId);
+      if (!stillActiveAfterDestroy) {
         this.recordEvent('vpn', 'warn', 0, `[ext] Expired L3 rebuild opId=${operationId} aborted after oldConn.destroy (gen=${gen})`);
         return;
       }
       await this.initializeProbeTunnel(this.activeWant, this.activeRequest, gen, operationId);
-      rebuiltOk = this.isTunnelSetupStillValid(gen, operationId) && this.coreRunning && this.currentTunFd >= 0;
+      const stillActiveAfterCreate: boolean = !this.destroying &&
+        gen === this.activeGeneration &&
+        this.activeRebuildOpId === operationId &&
+        this.recoveryExecutor !== null &&
+        this.recoveryExecutor.isTunnelRebuildOperationActive(gen, operationId);
+      rebuiltOk = stillActiveAfterCreate && this.coreRunning && this.currentTunFd >= 0;
       if (rebuiltOk) {
         this.capturePostRecoveryBaseline();
       }
@@ -1817,7 +1842,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       if (
         decision.effectiveAvailable &&
         this.coreEnabledForSession &&
-        this.autoReconnectEnabled &&
+        this.autoReconnectEnabled !== false &&
         !this.destroying &&
         this.currentTunFd >= 0 &&
         this.recoveryExecutor !== null
@@ -1840,7 +1865,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       decision.effectiveNetId,
       decision.effectiveAvailable
     );
-    if (!res.ok && this.recoveryExecutor !== null && this.autoReconnectEnabled && decision.effectiveAvailable) {
+    if (!res.ok && this.recoveryExecutor !== null && this.autoReconnectEnabled !== false && decision.effectiveAvailable) {
       this.recoveryExecutor.reportFault(
         this.activeGeneration,
         `net_notify_fail:${Date.now()}:${res.errorCode}`,
