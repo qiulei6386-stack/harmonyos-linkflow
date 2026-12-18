@@ -715,6 +715,117 @@ export class SplitTunnelStore {
   }
 
   /**
+   * Safe conflict resolution for a verified domestic app (e.g. QQ under CN-direct mode):
+   * Records the app as force_vpn, switches strictly to ALLOW_LIST containing ONLY verified force_vpn
+   * apps + global_proxy (NEVER silently expanding to all apps), and requires explicit confirmation.
+   */
+  public applySafeForceVpnPlanForCandidate(stableId: string, selfBundleName: string = ''): SplitMutationResult {
+    const verifiedBundle: string = this.resolveVerifiedBundleForCandidate(stableId);
+    const trimmedSelf: string = selfBundleName.trim();
+    if (verifiedBundle.length === 0) {
+      return {
+        ok: false,
+        errorMessage: '暂时无法识别这个应用，设置还没生效。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 1,
+        requiresConfirmation: false
+      };
+    }
+    if (trimmedSelf.length > 0 && verifiedBundle === trimmedSelf) {
+      return {
+        ok: false,
+        errorMessage: '不能把 LinkFlow 自身加入 VPN 列表。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
+    const setRes: SplitMutationResult = this.setAppException(stableId, 'force_vpn', trimmedSelf);
+    if (!setRes.ok) {
+      return setRes;
+    }
+    return this.applyFeasibleAllowListForForceVpnApps(trimmedSelf);
+  }
+
+  /**
+   * Safe conflict resolution when user wants a verified app (e.g. 微信) to bypass VPN while in ALL_APPS:
+   * Records force_direct and switches cleanly from ALL_APPS to BYPASS_LIST excluding verified direct apps.
+   */
+  public applySafeForceDirectPlanForCandidate(stableId: string, selfBundleName: string = ''): SplitMutationResult {
+    const verifiedBundle: string = this.resolveVerifiedBundleForCandidate(stableId);
+    if (verifiedBundle.length === 0) {
+      return {
+        ok: false,
+        errorMessage: '暂时无法识别这个应用，设置还没生效。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 1,
+        requiresConfirmation: false
+      };
+    }
+    const setRes: SplitMutationResult = this.setAppException(stableId, 'force_direct', selfBundleName);
+    if (!setRes.ok) {
+      return setRes;
+    }
+    if (this.mode === SplitTunnelMode.ALL_APPS) {
+      return this.applyFeasibleBypassListForForceDirectApps(selfBundleName);
+    }
+    return setRes;
+  }
+
+  /**
+   * Includes Huawei Browser in the active managed scope and enables an isolated website rule (e.g. WhatsApp web)
+   * when the user previously excluded Huawei Browser. Never expands beyond browser + explicit service rule.
+   */
+  public includeBrowserAndEnableWebRule(stableId: string, selfBundleName: string = ''): SplitMutationResult {
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
+    if (cand === null || cand.linkedServiceIds.length === 0) {
+      return {
+        ok: false,
+        errorMessage: '该项目没有可用的浏览器网站规则。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
+    if (this.mode === SplitTunnelMode.BYPASS_LIST) {
+      const idx: number = this.selectedBundles.indexOf(DEFAULT_CONSERVATIVE_BUNDLE);
+      if (idx >= 0) {
+        this.selectedBundles.splice(idx, 1);
+      }
+    } else if (this.mode === SplitTunnelMode.ALLOW_LIST) {
+      if (this.selectedBundles.indexOf(DEFAULT_CONSERVATIVE_BUNDLE) < 0) {
+        this.selectedBundles.push(DEFAULT_CONSERVATIVE_BUNDLE);
+      }
+    }
+    return this.setAppException(stableId, 'force_vpn', selfBundleName);
+  }
+
+  /**
+   * Returns a bundleName -> human Chinese app name map from verified catalog identities, overrides, and presets,
+   * so user-facing summaries NEVER expose raw package names.
+   */
+  public getKnownBundleNameMap(): Map<string, string> {
+    const map: Map<string, string> = new Map<string, string>();
+    map.set(DEFAULT_CONSERVATIVE_BUNDLE, '华为浏览器');
+    for (let i = 0; i < this.verifiedIdentityOverrides.length; i++) {
+      const ov: VerifiedAppIdentityRecord = this.verifiedIdentityOverrides[i];
+      const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ov.stableId);
+      if (cand !== null && ov.bundleName.trim().length > 0) {
+        map.set(ov.bundleName.trim(), cand.name);
+      }
+    }
+    const allApps: Array<SplitAppItem> = this.getAllApps();
+    for (let i = 0; i < allApps.length; i++) {
+      if (allApps[i].bundleName.trim().length > 0 && allApps[i].displayName.trim().length > 0) {
+        if (!map.has(allApps[i].bundleName.trim())) {
+          map.set(allApps[i].bundleName.trim(), allApps[i].displayName.trim());
+        }
+      }
+    }
+    return map;
+  }
+
+  /**
    * Local-only pending note for unlisted apps: stores ONLY the public app name locally and
    * generates ZERO VPN / routing / DNS rules (NEVER guesses package names, NEVER uploads).
    */
@@ -2091,30 +2202,30 @@ export class SplitTunnelStore {
     resolvedServices: ServiceSelectionResolution
   ): string {
     const policyShort: string = this.routingPolicy === 'designated_only'
-      ? '仅指定服务'
-      : (this.routingPolicy === 'overseas_proxy' ? '国内直连' : '全部代理');
+      ? '只管指定网站'
+      : (this.routingPolicy === 'overseas_proxy' ? '自动选择' : '全部用 VPN');
     const svcPart: string = resolvedServices.explicitIds.length > 0
-      ? ` · ${resolvedServices.explicitIds.length} 项服务`
+      ? ` · ${resolvedServices.explicitIds.length} 项网站`
       : '';
-    const exPart: string = this.appExceptions.length > 0
-      ? ` · ${this.appExceptions.length} 例外`
+    const customPart: string = this.appExceptions.length > 0
+      ? ` · ${this.appExceptions.length} 项单独设置`
       : '';
     if (this.mode === SplitTunnelMode.ALL_APPS) {
-      return `全量 · ${policyShort}${svcPart}${exPart}`;
+      return `手机上全部应用 · ${policyShort}${svcPart}${customPart}`;
     }
     if (this.mode === SplitTunnelMode.BYPASS_LIST) {
       const userCount: number = this.selectedBundles.length;
       return userCount > 0
-        ? `绕过 ${userCount} 项 · ${policyShort}${svcPart}${exPart}`
-        : `绕过所选 · ${policyShort}${svcPart}${exPart}`;
+        ? `排除 ${userCount} 个应用 · ${policyShort}${svcPart}${customPart}`
+        : `排除所选应用 · ${policyShort}${svcPart}${customPart}`;
     }
     if (
       validation.trustedApplications.length === 1 &&
       validation.trustedApplications[0] === DEFAULT_CONSERVATIVE_BUNDLE
     ) {
-      return `仅华为浏览器 · ${policyShort}${svcPart}${exPart}`;
+      return `只管华为浏览器 · ${policyShort}${svcPart}${customPart}`;
     }
-    return `仅所选 ${validation.trustedApplications.length} 项 · ${policyShort}${svcPart}${exPart}`;
+    return `只管 ${validation.trustedApplications.length} 个应用 · ${policyShort}${svcPart}${customPart}`;
   }
 
   private resolveVerifiedBundleForCandidate(stableId: string): string {

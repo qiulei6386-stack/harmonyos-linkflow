@@ -1,4 +1,4 @@
-import { SplitTunnelMode } from '../common/ProbeModels';
+import { ConnectionState, SplitTunnelMode } from '../common/ProbeModels';
 import { CONSERVATIVE_BROWSER_BUNDLE } from '../common/SplitScopeFingerprint';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import type { ScopeSyncStatus } from '../core/ActiveScopeReceiptTracker';
@@ -6,15 +6,25 @@ import type { AppSearchResultItem } from '../core/AppSearchEngine';
 import type { AppThemeMode } from '../core/AppSettingsStore';
 import type { RulePackStatus } from '../core/RulePackManager';
 import type { ServiceGroupDefinition, ServiceGroupsDocument, ServiceRuleItem } from '../core/SmartRoutingRules';
+import { SplitPlainLanguagePresenter } from '../core/SplitPlainLanguagePresenter';
 import type {
-  AppExceptionAuditItem,
+  AppPlainOptionPlan,
+  PendingChangePreview,
+  PlainAppOptionChoice,
+  PlainConflictSafePlan,
+  PlainCustomRuleRow,
+  PlainScopeModeOption,
+  PlainSplitSummary,
+  SafePlanActionKind
+} from '../core/SplitPlainLanguagePresenter';
+import type {
   AppExceptionPolicy,
   AppExceptionRecord,
   EffectiveSplitResolution,
   PendingAppNoteRecord,
   SplitAppItem
 } from '../core/SplitTunnelStore';
-import { ClientFormatters, ThemeColors } from './ThemeTokens';
+import { ThemeColors } from './ThemeTokens';
 import type { ThemePalette } from './ThemeTokens';
 
 interface EnabledServicePreviewItem {
@@ -28,6 +38,7 @@ interface EnabledServicePreviewItem {
 export struct SplitTunnelTabView {
   @Prop themeMode: AppThemeMode = 'dark';
   @Prop showAdvancedPage: boolean = false;
+  @Prop connectionState: ConnectionState = ConnectionState.DISCONNECTED;
   @Prop splitMode: SplitTunnelMode = SplitTunnelMode.ALLOW_LIST;
   @Prop routingPolicy: RoutingFallbackPolicy = 'overseas_proxy';
   @Prop allApps: Array<SplitAppItem> = [];
@@ -45,14 +56,43 @@ export struct SplitTunnelTabView {
     isSessionActive: false,
     hasReceipt: false,
     hasPendingChanges: false,
-    activeSummaryText: '未连接（连接后按下方配置生效）',
-    draftSummaryText: '仅华为浏览器 · 国内直连',
+    activeSummaryText: '未连接（下次连接生效）',
+    draftSummaryText: '只管华为浏览器 · 自动选择',
     activeFingerprint: '',
     draftFingerprint: '',
     canReconnectApply: false,
     canRevertDraft: false,
-    pendingStatusBadgeZh: '未连接'
+    pendingStatusBadgeZh: '下次连接生效'
   };
+  @Prop activePlainSummary: PlainSplitSummary = {
+    headline: '自动选择（推荐）',
+    compactTag: '只管华为浏览器 · 自动选择',
+    managedAppsLine: '连接后只管华为浏览器，其他 App 照常上网。',
+    routingBehaviorLine: '国内网站直接打开，其他网站用 VPN。',
+    explanation: '连接后只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。',
+    lifecycleBadge: '下次连接生效',
+    isPureConservativeDefault: true,
+    isUnverifiable: false
+  };
+  @Prop draftPlainSummary: PlainSplitSummary = {
+    headline: '自动选择（推荐）',
+    compactTag: '只管华为浏览器 · 自动选择',
+    managedAppsLine: '连接后只管华为浏览器，其他 App 照常上网。',
+    routingBehaviorLine: '国内网站直接打开，其他网站用 VPN。',
+    explanation: '连接后只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。',
+    lifecycleBadge: '下次连接生效',
+    isPureConservativeDefault: true,
+    isUnverifiable: false
+  };
+  @Prop pendingChangePreview: PendingChangePreview = {
+    hasPendingChanges: false,
+    previousStateLine: '',
+    nextImpactLine: '',
+    diffBullets: [],
+    canReconnectApply: false,
+    canRevertDraft: false
+  };
+  @Prop expansionImpactLines: Array<string> = [];
   @Prop resolution: EffectiveSplitResolution = {
     valid: true,
     mode: SplitTunnelMode.ALLOW_LIST,
@@ -94,9 +134,9 @@ export struct SplitTunnelTabView {
       feasibleAllowListBundles: [],
       canOfferFeasibleBypassListMode: false,
       feasibleBypassListBundles: [],
-      summaryZh: '当前未配置应用级例外，按智能分流规则自动路由。'
+      summaryZh: ''
     },
-    summaryText: '仅华为浏览器 · 国内直连',
+    summaryText: '只管华为浏览器 · 自动选择',
     errorCode: '',
     errorMessage: ''
   };
@@ -142,13 +182,13 @@ export struct SplitTunnelTabView {
   onResetRulePackBaseline: () => void = () => {};
   onCatalogQueryChanged: (query: string, category: string) => void = () => {};
   onSetAppException: (stableId: string, policy: AppExceptionPolicy) => void = () => {};
-  onApplyFeasibleAllowListMode: () => void = () => {};
-  onApplyFeasibleBypassListMode: () => void = () => {};
+  onApplySafePlanForApp: (stableId: string, actionKind: SafePlanActionKind) => void = () => {};
   onSavePendingAppNote: (publicAppName: string) => void = () => {};
   onRemovePendingAppNote: (noteId: string) => void = () => {};
   onBuildAnonymousSuggestion: (publicAppName: string) => void = () => {};
 
-  // Background-indexed single-row search query (never dumps 120 items or 12 categories on primary screen!)
+  // Local UI state for collapsible "选择哪些应用使用 VPN", single-row search, and 3-way app picker
+  @State private showScopePicker: boolean = false;
   @State private catalogSearchQuery: string = '';
   @State private expandedAppPickerId: string = '';
   @State private expandedGroupId: string = '';
@@ -214,57 +254,48 @@ export struct SplitTunnelTabView {
     return 'auto';
   }
 
-  private exceptionPolicyLabel(policy: AppExceptionPolicy): string {
+  private displayedPrimarySummary(): PlainSplitSummary {
+    if (this.connectionState === ConnectionState.CONNECTED) {
+      return this.activePlainSummary;
+    }
+    return this.draftPlainSummary;
+  }
+
+  private currentScopeShortBadge(): string {
+    if (SplitPlainLanguagePresenter.isBrowserOnlyScope(this.resolution)) {
+      return '只管华为浏览器';
+    }
+    if (this.splitMode === SplitTunnelMode.ALLOW_LIST) {
+      return `只管 ${this.resolution.trustedApplications.length} 个应用`;
+    }
+    if (this.splitMode === SplitTunnelMode.BYPASS_LIST) {
+      const excludedCount: number = SplitPlainLanguagePresenter.filterUserBlockedApps(
+        this.resolution.blockedApplications
+      ).length;
+      return excludedCount > 0
+        ? `排除 ${excludedCount} 个应用`
+        : '排除所选应用';
+    }
+    return '手机上全部应用';
+  }
+
+  private quickChipStatusLabel(entry: AppSearchResultItem): string {
+    const policy: AppExceptionPolicy = this.getExceptionPolicy(entry.candidate.stableId);
     if (policy === 'force_vpn') {
-      return '走 VPN';
+      return entry.candidate.linkedServiceIds.length > 0 && entry.effectiveIdentityStatus !== 'device_verified'
+        ? '仅网站用 VPN'
+        : '总是用 VPN';
     }
     if (policy === 'force_direct') {
-      return '直连';
+      return '不用 VPN';
     }
-    return '跟随智能';
-  }
-
-  private identityBadgeText(item: AppSearchResultItem): string {
-    return item.effectiveIdentityStatus === 'device_verified' ? '已核验' : '待核验';
-  }
-
-  private auditStatusLabel(item: AppExceptionAuditItem): string {
-    if (item.effectiveStatus === 'effective_native_and_core') {
-      return '两层已生效';
+    if (entry.effectiveIdentityStatus === 'device_verified') {
+      return '已核实';
     }
-    if (item.effectiveStatus === 'effective_service_rule_shared_container') {
-      return '服务规则已生效';
+    if (entry.candidate.linkedServiceIds.length > 0) {
+      return '仅支持网站';
     }
-    if (item.effectiveStatus === 'blocked_cn_overlap_conflict') {
-      return '国内规则冲突 · 未生效';
-    }
-    if (item.effectiveStatus === 'blocked_layer1_all_apps_direct_conflict') {
-      return '全量接管冲突 · 未生效';
-    }
-    if (item.effectiveStatus === 'blocked_layer1_not_captured') {
-      return '应用层未接管 · 未生效';
-    }
-    return '待核验 · 未生效';
-  }
-
-  private policyDisplayTitle(policy: RoutingFallbackPolicy): string {
-    if (policy === 'designated_only') {
-      return '仅指定服务';
-    }
-    if (policy === 'overseas_proxy') {
-      return '国内直连';
-    }
-    return '全部代理';
-  }
-
-  private policyExplanation(): string {
-    if (this.routingPolicy === 'designated_only') {
-      return '仅指定服务：仅您勾选的境外服务与自定义代理例外经代理转发，其余流量一律直连。';
-    }
-    if (this.routingPolicy === 'overseas_proxy') {
-      return '智能分流（国内直连）：局域网、国内域名、国内 IPv4/IPv6 与直连例外直连，指定境外服务及未命中直连规则的境外流量经代理与远端加密 DNS 转发。';
-    }
-    return '全部代理：除局域网与您设置的直连例外外，其余全部流量经代理转发（扩大范围需重新确认）。';
+    return '暂无法识别';
   }
 
   private isServiceExplicitlyEnabled(serviceId: string): boolean {
@@ -328,37 +359,44 @@ export struct SplitTunnelTabView {
     return out;
   }
 
+  private policyExplanationAdvanced(): string {
+    if (this.routingPolicy === 'designated_only') {
+      return '仅指定服务：仅您勾选的境外服务与自定义代理规则经代理转发，其余流量一律直连。';
+    }
+    if (this.routingPolicy === 'overseas_proxy') {
+      return '自动选择（国内直连）：局域网、国内域名、国内 IPv4/IPv6 与直连规则直接打开，指定境外服务及未命中直连规则的海外流量经 VPN 与远端加密 DNS 转发。';
+    }
+    return '所管应用全部用 VPN：除本地局域网与手动直连网站外，所管应用的其余联网全部走 VPN（扩大范围需重新确认）。';
+  }
+
+  /**
+   * Plain-language Scope Expansion Confirmation or Blocked Config Banner.
+   * Zero jargon; explicitly states WHICH apps are added and WHAT changes.
+   */
   @Builder
-  private buildScopeConfirmationOrErrorBanner() {
-    // Prominent Bound Scope Expansion Confirmation Card (always visible at top when expanded!)
+  private buildPlainScopeConfirmationOrErrorBanner() {
     if (this.resolution.requiresScopeConfirmation) {
       Column({ space: 8 }) {
-        Text('需重新确认扩大后的分流范围')
-          .fontSize(13)
+        Text('范围已扩大，请确认后再使用')
+          .fontSize(14)
           .fontWeight(600)
           .fontColor(this.palette().warnAmber)
           .width('100%')
-        Text(`编辑后的范围（${this.resolution.summaryText}）已超出上次授权基线，确认将严格绑定本次模式、应用与规则，后续继续扩大时仍需再次确认：`)
+
+        Text('以下修改会扩大使用 VPN 的范围，确认后才会保存：')
           .fontSize(12)
           .fontColor(this.palette().textSecondary)
           .width('100%')
 
-        ForEach(this.resolution.expansionDiff.impactLines, (line: string) => {
+        ForEach(this.expansionImpactLines, (line: string) => {
           Text(`• ${line}`)
-            .fontSize(11)
+            .fontSize(12)
             .fontColor(this.palette().textPrimary)
             .width('100%')
-        }, (line: string, idx: number) => `${idx}_${line}`)
-
-        ForEach(this.resolution.sharedContainerWarnings, (warn: string) => {
-          Text(`ⓘ ${warn}`)
-            .fontSize(11)
-            .fontColor(this.palette().glowBlue)
-            .width('100%')
-        }, (warn: string, idx: number) => `${idx}_${warn}`)
+        }, (line: string, idx: number) => `exp_${idx}_${line}`)
 
         Row({ space: 8 }) {
-          Button('确认授权此范围')
+          Button('确认扩大范围')
             .constraintSize({ minHeight: 44 })
             .fontSize(12)
             .fontWeight(600)
@@ -366,11 +404,11 @@ export struct SplitTunnelTabView {
             .backgroundColor(this.palette().buttonBlue)
             .borderRadius(10)
             .layoutWeight(1)
-            .accessibilityText('确认授权扩大后的分流范围')
+            .accessibilityText('确认扩大使用 VPN 的范围')
             .onClick(() => {
               this.onConfirmScopeExpansion();
             })
-          Button('取消并保留原配置')
+          Button('取消，保持原设置')
             .constraintSize({ minHeight: 44 })
             .fontSize(12)
             .fontColor(this.palette().textSecondary)
@@ -378,7 +416,7 @@ export struct SplitTunnelTabView {
             .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(10)
             .layoutWeight(1)
-            .accessibilityText('取消扩大并保留原配置')
+            .accessibilityText('取消扩大范围并保持原设置')
             .onClick(() => {
               this.onCancelScopeExpansion();
             })
@@ -392,18 +430,20 @@ export struct SplitTunnelTabView {
       .borderRadius(14)
     } else if (!this.resolution.valid && this.resolution.errorMessage.length > 0) {
       Column({ space: 8 }) {
-        Text('分流配置校验未通过（已阻止连接）')
-          .fontSize(13)
+        Text('还没选好要管理的应用')
+          .fontSize(14)
           .fontWeight(600)
           .fontColor(this.palette().errorRed)
           .width('100%')
-        Text(this.resolution.errorMessage)
+        Text(this.draftPlainSummary.explanation)
           .fontSize(12)
           .fontColor(this.palette().textSecondary)
           .width('100%')
-        Button('恢复保守默认（仅华为浏览器）')
+        Button('恢复默认（只管华为浏览器）')
+          .width('100%')
           .constraintSize({ minHeight: 44 })
           .fontSize(12)
+          .fontWeight(600)
           .fontColor(this.palette().textOnAccent)
           .backgroundColor(this.palette().buttonBlue)
           .borderRadius(10)
@@ -419,9 +459,114 @@ export struct SplitTunnelTabView {
     }
   }
 
+  /**
+   * Plain-language "原状态 vs 改后影响" card shown when user edits split settings while connected.
+   * Buttons strictly read 「重新连接并生效」 and 「撤销修改」.
+   */
   @Builder
-  private buildAppPolicyRow(item: AppSearchResultItem) {
-    Column({ space: 6 }) {
+  private buildConnectedPendingChangesCard() {
+    if (this.pendingChangePreview.hasPendingChanges) {
+      Column({ space: 8 }) {
+        Text('设置已修改，重新连接后才会生效')
+          .fontSize(13)
+          .fontWeight(600)
+          .fontColor(this.palette().warnAmber)
+          .width('100%')
+
+        Column({ space: 4 }) {
+          Text('原状态（当前正在生效）')
+            .fontSize(11)
+            .fontWeight(600)
+            .fontColor(this.palette().textMuted)
+            .width('100%')
+          Text(this.pendingChangePreview.previousStateLine)
+            .fontSize(12)
+            .fontColor(this.palette().textSecondary)
+            .width('100%')
+        }
+        .width('100%')
+        .padding(8)
+        .backgroundColor(this.palette().bgCard)
+        .borderRadius(8)
+
+        Column({ space: 4 }) {
+          Text('改后影响（重连后按此运行）')
+            .fontSize(11)
+            .fontWeight(600)
+            .fontColor(this.palette().glowBlue)
+            .width('100%')
+          Text(this.pendingChangePreview.nextImpactLine)
+            .fontSize(12)
+            .fontColor(this.palette().textPrimary)
+            .width('100%')
+        }
+        .width('100%')
+        .padding(8)
+        .backgroundColor(this.palette().bgCard)
+        .borderRadius(8)
+
+        Row({ space: 8 }) {
+          Button(this.isReconnectingApply ? '正在重新连接…' : '重新连接并生效')
+            .constraintSize({ minHeight: 44 })
+            .fontSize(12)
+            .fontWeight(600)
+            .fontColor(this.palette().textOnAccent)
+            .backgroundColor(this.palette().buttonBlue)
+            .borderRadius(10)
+            .layoutWeight(1)
+            .enabled(this.pendingChangePreview.canReconnectApply && !this.isReconnectingApply)
+            .accessibilityText('重新连接并让新的分流设置生效')
+            .onClick(() => {
+              this.onReconnectApplyChanges();
+            })
+
+          if (this.pendingChangePreview.canRevertDraft) {
+            Button('撤销修改')
+              .constraintSize({ minHeight: 44 })
+              .fontSize(12)
+              .fontColor(this.palette().textSecondary)
+              .backgroundColor(this.palette().bgElevated)
+              .border({ width: 1, color: this.palette().borderSubtle })
+              .borderRadius(10)
+              .layoutWeight(1)
+              .enabled(!this.isReconnectingApply)
+              .accessibilityText('撤销刚才的修改并保持当前生效设置')
+              .onClick(() => {
+                this.onRevertPendingDraft();
+              })
+          }
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding(12)
+      .backgroundColor(this.palette().warnBg)
+      .border({ width: 1, color: this.palette().warnBorder })
+      .borderRadius(12)
+    }
+  }
+
+  /**
+   * Renders the capability-gated 3-option picker for a single app:
+   * ONLY 「自动选择（推荐）」「总是用 VPN」「不用 VPN」 + 1 concrete effect line each.
+   * Un-realizable options are disabled and clearly explained; website rules are explicitly separated from whole App.
+   */
+  @Builder
+  private buildPlainAppOptionCard(item: AppSearchResultItem) {
+    this.buildEvaluatedPlanCard(
+      item,
+      SplitPlainLanguagePresenter.evaluateAppOptionPlan(
+        item,
+        this.getExceptionPolicy(item.candidate.stableId),
+        this.resolution,
+        this.allApps
+      )
+    )
+  }
+
+  @Builder
+  private buildEvaluatedPlanCard(item: AppSearchResultItem, plan: AppPlainOptionPlan) {
+    Column({ space: 8 }) {
       Row({ space: 10 }) {
         Image(this.resolveIconResource(item.candidate.iconKey))
           .width(34)
@@ -432,109 +577,145 @@ export struct SplitTunnelTabView {
 
         Column({ space: 2 }) {
           Row({ space: 6 }) {
-            Text(item.candidate.name)
-              .fontSize(13)
+            Text(plan.appName)
+              .fontSize(14)
               .fontWeight(600)
               .fontColor(this.palette().textPrimary)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(this.identityBadgeText(item))
+            Text(plan.scopeKindBadge)
               .fontSize(10)
-              .fontColor(item.effectiveIdentityStatus === 'device_verified' ? this.palette().successGreen : this.palette().warnAmber)
+              .fontColor(plan.isIdentityVerified
+                ? this.palette().successGreen
+                : (plan.isWebsiteRuleOnly ? this.palette().glowBlue : this.palette().warnAmber))
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-              .backgroundColor(item.effectiveIdentityStatus === 'device_verified' ? this.palette().successBg : this.palette().warnBg)
+              .backgroundColor(plan.isIdentityVerified
+                ? this.palette().successBg
+                : (plan.isWebsiteRuleOnly ? this.palette().activeBlueBg : this.palette().warnBg))
               .borderRadius(6)
           }
-          Text(
-            item.effectiveIdentityStatus === 'device_verified'
-              ? `${item.candidate.category} · ${item.installStateZh}`
-              : '待核验：未获得真实鸿蒙身份，不会伪装已安装或已分流'
-          )
-            .fontSize(10)
-            .fontColor(this.palette().textMuted)
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (plan.statusNotice.length > 0) {
+            Text(plan.statusNotice)
+              .fontSize(11)
+              .fontColor(plan.hasConflict || !plan.isIdentityVerified ? this.palette().warnAmber : this.palette().textMuted)
+              .width('100%')
+          }
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
       }
       .width('100%')
 
-      Row({ space: 6 }) {
-        Text('跟随智能')
-          .fontSize(11)
-          .textAlign(TextAlign.Center)
-          .fontColor(this.getExceptionPolicy(item.candidate.stableId) === 'auto' ? this.palette().textPrimary : this.palette().textMuted)
-          .constraintSize({ minHeight: 40 })
-          .padding({ top: 8, bottom: 8, left: 4, right: 4 })
-          .backgroundColor(this.getExceptionPolicy(item.candidate.stableId) === 'auto' ? this.palette().bgElevated : this.palette().bgCard)
-          .border({ width: 1, color: this.getExceptionPolicy(item.candidate.stableId) === 'auto' ? this.palette().primaryBlue : this.palette().borderSubtle })
-          .borderRadius(8)
+      // Strictly 3 plain choices with 1-line concrete effect; only realizable options are clickable!
+      ForEach(plan.options, (opt: PlainAppOptionChoice) => {
+        Row({ space: 10 }) {
+          Column({ space: 3 }) {
+            Row({ space: 6 }) {
+              Text(opt.label)
+                .fontSize(13)
+                .fontWeight(opt.selected ? 600 : FontWeight.Medium)
+                .fontColor(opt.enabled ? this.palette().textPrimary : this.palette().textHint)
+              if (opt.selected) {
+                Text('当前已选')
+                  .fontSize(10)
+                  .fontColor(this.palette().glowBlue)
+                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                  .backgroundColor(this.palette().activeBlueBg)
+                  .borderRadius(4)
+              } else if (!opt.enabled) {
+                Text('暂不可用')
+                  .fontSize(10)
+                  .fontColor(this.palette().textHint)
+                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                  .backgroundColor(this.palette().bgCard)
+                  .borderRadius(4)
+              }
+            }
+            Text(opt.effectLine)
+              .fontSize(11)
+              .fontColor(opt.enabled ? this.palette().textSecondary : this.palette().textHint)
+              .width('100%')
+          }
+          .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
-          .accessibilityText(`${item.candidate.name} 跟随智能分流`)
-          .onClick(() => {
-            this.onSetAppException(item.candidate.stableId, 'auto');
-          })
-        Text('走 VPN')
+
+          Text(opt.selected ? '✓' : (opt.enabled ? '选择' : '—'))
+            .fontSize(12)
+            .fontWeight(600)
+            .fontColor(opt.selected
+              ? this.palette().primaryBlue
+              : (opt.enabled ? this.palette().glowBlue : this.palette().textHint))
+        }
+        .width('100%')
+        .constraintSize({ minHeight: 52 })
+        .padding(10)
+        .backgroundColor(opt.selected
+          ? this.palette().activeBlueBg
+          : (opt.enabled ? this.palette().bgCard : this.palette().bgCanvas))
+        .border({
+          width: 1,
+          color: opt.selected ? this.palette().primaryBlue : this.palette().borderSubtle
+        })
+        .borderRadius(10)
+        .opacity(opt.enabled ? 1.0 : 0.72)
+        .enabled(opt.enabled)
+        .accessibilityText(`${plan.appName}，${opt.label}，${opt.effectLine}`)
+        .onClick(() => {
+          if (opt.enabled) {
+            this.onSetAppException(plan.stableId, opt.policy);
+          }
+        })
+      }, (opt: PlainAppOptionChoice) => `${plan.stableId}_${opt.policy}_${opt.enabled}_${opt.selected}`)
+
+      // Feasible next step for unverified apps
+      if (plan.feasibleNextStep.length > 0 && plan.safePlans.length === 0) {
+        Text(`下一步建议：${plan.feasibleNextStep}`)
           .fontSize(11)
-          .textAlign(TextAlign.Center)
-          .fontColor(this.getExceptionPolicy(item.candidate.stableId) === 'force_vpn' ? this.palette().textOnAccent : this.palette().textMuted)
-          .constraintSize({ minHeight: 40 })
-          .padding({ top: 8, bottom: 8, left: 4, right: 4 })
-          .backgroundColor(this.getExceptionPolicy(item.candidate.stableId) === 'force_vpn' ? this.palette().buttonBlue : this.palette().bgCard)
-          .border({ width: 1, color: this.getExceptionPolicy(item.candidate.stableId) === 'force_vpn' ? this.palette().primaryBlue : this.palette().borderSubtle })
-          .borderRadius(8)
-          .layoutWeight(1)
-          .accessibilityText(`${item.candidate.name} 指定走 VPN`)
-          .onClick(() => {
-            this.onSetAppException(item.candidate.stableId, 'force_vpn');
-          })
-        Text('直连')
-          .fontSize(11)
-          .textAlign(TextAlign.Center)
-          .fontColor(this.getExceptionPolicy(item.candidate.stableId) === 'force_direct' ? this.palette().textPrimary : this.palette().textMuted)
-          .constraintSize({ minHeight: 40 })
-          .padding({ top: 8, bottom: 8, left: 4, right: 4 })
-          .backgroundColor(this.getExceptionPolicy(item.candidate.stableId) === 'force_direct' ? this.palette().successBg : this.palette().bgCard)
-          .border({ width: 1, color: this.getExceptionPolicy(item.candidate.stableId) === 'force_direct' ? this.palette().successGreen : this.palette().borderSubtle })
-          .borderRadius(8)
-          .layoutWeight(1)
-          .accessibilityText(`${item.candidate.name} 指定直连`)
-          .onClick(() => {
-            this.onSetAppException(item.candidate.stableId, 'force_direct');
-          })
+          .fontColor(this.palette().textMuted)
+          .width('100%')
+          .padding({ left: 2, right: 2 })
       }
-      .width('100%')
+
+      // Safe conflict resolution plan(s) with explicit impact preview (e.g. QQ vs CN-direct, WeChat in ALL_APPS)
+      ForEach(plan.safePlans, (sp: PlainConflictSafePlan) => {
+        Column({ space: 6 }) {
+          Text(sp.title)
+            .fontSize(12)
+            .fontWeight(600)
+            .fontColor(this.palette().glowBlue)
+            .width('100%')
+          Text(sp.impactPreview)
+            .fontSize(11)
+            .fontColor(this.palette().textSecondary)
+            .width('100%')
+          Button(sp.buttonLabel)
+            .width('100%')
+            .constraintSize({ minHeight: 44 })
+            .fontSize(12)
+            .fontWeight(600)
+            .fontColor(this.palette().textOnAccent)
+            .backgroundColor(this.palette().buttonBlue)
+            .borderRadius(8)
+            .onClick(() => {
+              this.onApplySafePlanForApp(plan.stableId, sp.actionKind);
+            })
+        }
+        .width('100%')
+        .padding(10)
+        .backgroundColor(this.palette().activeBlueBg)
+        .border({ width: 1, color: this.palette().primaryBlue })
+        .borderRadius(10)
+      }, (sp: PlainConflictSafePlan) => `${plan.stableId}_${sp.actionKind}`)
     }
     .width('100%')
-    .padding(10)
+    .padding(12)
     .backgroundColor(this.palette().bgElevated)
     .border({ width: 1, color: this.palette().borderSubtle })
-    .borderRadius(10)
+    .borderRadius(12)
   }
 
   @Builder
-  private buildModeSelectorPill(label: string, target: SplitTunnelMode) {
-    Text(label)
-      .fontSize(12)
-      .fontWeight(this.splitMode === target ? 600 : FontWeight.Normal)
-      .fontColor(this.splitMode === target ? this.palette().textOnAccent : this.palette().textMuted)
-      .textAlign(TextAlign.Center)
-      .constraintSize({ minHeight: 44 })
-      .padding({ top: 10, bottom: 10, left: 6, right: 6 })
-      .backgroundColor(this.splitMode === target ? this.palette().buttonBlue : this.palette().bgCard)
-      .border({ width: 1, color: this.splitMode === target ? this.palette().primaryBlue : this.palette().borderSubtle })
-      .borderRadius(10)
-      .layoutWeight(1)
-      .onClick(() => {
-        if (this.splitMode !== target) {
-          this.onSelectMode(target);
-        }
-      })
-  }
-
-  @Builder
-  private buildPolicyPill(label: string, target: RoutingFallbackPolicy) {
+  private buildPolicyPillAdvanced(label: string, target: RoutingFallbackPolicy) {
     Text(label)
       .fontSize(12)
       .fontWeight(this.routingPolicy === target ? 600 : FontWeight.Normal)
@@ -553,10 +734,14 @@ export struct SplitTunnelTabView {
       })
   }
 
+  /**
+   * Secondary Subpage ("高级设置"):
+   * Houses all advanced website service groups, custom domains, routing policy details,
+   * offline rule pack SHA-256/rollback, and HarmonyOS API 26 technical disclosures.
+   */
   @Builder
   private buildAdvancedSubpage() {
     Column() {
-      // Secondary Subpage Header
       Row({ space: 10 }) {
         Row() {
           Image($r('app.media.ic_arrow_back'))
@@ -571,17 +756,17 @@ export struct SplitTunnelTabView {
         .alignItems(VerticalAlign.Center)
         .backgroundColor(this.palette().bgElevated)
         .borderRadius(22)
-        .accessibilityText('返回智能分流首页')
+        .accessibilityText('返回分流页')
         .onClick(() => {
           this.onToggleAdvancedPage(false);
         })
 
         Column({ space: 2 }) {
-          Text('高级分流与规则诊断')
+          Text('高级分流设置')
             .fontSize(18)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette().textPrimary)
-          Text('服务规则、域名例外、应用接管模式与离线规则包')
+          Text('指定网站服务组、自定义域名、离线规则包与系统说明')
             .fontSize(11)
             .fontColor(this.palette().textMuted)
             .maxLines(1)
@@ -595,7 +780,8 @@ export struct SplitTunnelTabView {
 
       Scroll() {
         Column({ space: 12 }) {
-          this.buildScopeConfirmationOrErrorBanner()
+          this.buildPlainScopeConfirmationOrErrorBanner()
+          this.buildConnectedPendingChangesCard()
 
           if (this.feedbackMessage.length > 0) {
             Text(this.feedbackMessage)
@@ -607,15 +793,15 @@ export struct SplitTunnelTabView {
               .borderRadius(10)
           }
 
-          // 1. Routing Fallback Policy
+          // 1. Routing Policy Selector (Advanced)
           Column({ space: 10 }) {
             Row() {
-              Text('未命中与其余流量策略')
+              Text('默认网站分流方式')
                 .fontSize(14)
                 .fontWeight(600)
                 .fontColor(this.palette().textPrimary)
                 .layoutWeight(1)
-              Text(this.showPriorityGuide ? '收起说明 ▴' : '优先级与边界 ▾')
+              Text(this.showPriorityGuide ? '收起说明 ▴' : '技术说明 ▾')
                 .fontSize(11)
                 .fontColor(this.palette().glowBlue)
                 .padding({ top: 6, bottom: 6, left: 6 })
@@ -626,16 +812,29 @@ export struct SplitTunnelTabView {
             .width('100%')
 
             Row({ space: 8 }) {
-              this.buildPolicyPill('仅指定服务', 'designated_only')
-              this.buildPolicyPill('国内直连', 'overseas_proxy')
-              this.buildPolicyPill('全部代理', 'global_proxy')
+              this.buildPolicyPillAdvanced('仅指定网站', 'designated_only')
+              this.buildPolicyPillAdvanced('自动选择', 'overseas_proxy')
+              this.buildPolicyPillAdvanced('全部用 VPN', 'global_proxy')
             }
             .width('100%')
 
-            Text(this.policyExplanation())
+            Text(this.policyExplanationAdvanced())
               .fontSize(11)
               .fontColor(this.palette().textMuted)
               .width('100%')
+
+            Button('一键启用常用海外服务（ChatGPT + Google 全家桶）')
+              .width('100%')
+              .constraintSize({ minHeight: 44 })
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(this.palette().glowBlue)
+              .backgroundColor(this.palette().activeBlueBg)
+              .border({ width: 1, color: this.palette().primaryBlue })
+              .borderRadius(10)
+              .onClick(() => {
+                this.onApplyOneTapSmartCnDirect();
+              })
 
             if (this.showPriorityGuide) {
               Column({ space: 6 }) {
@@ -644,7 +843,7 @@ export struct SplitTunnelTabView {
                   .fontWeight(600)
                   .fontColor(this.palette().textPrimary)
                   .width('100%')
-                Text('1. 用户直连例外（直连 + 本地 DNS）\n2. 用户代理例外（代理 + 远端加密 DNS）\n3. 局域网与私网地址 / 本地域名（直连 + 本地 DNS）\n4. 已勾选境外服务规则组（代理 + 远端加密 DNS）\n5. 国内域名与国内 BGP IPv4/IPv6 地址段（直连 + 本地 DNS）\n6. 其余与未识别流量：按兜底策略转发')
+                Text('1. 用户手动直连网站（直连 + 本地 DNS）\n2. 用户手动代理网站（代理 + 远端加密 DNS）\n3. 局域网与私网地址 / 本地域名（直连 + 本地 DNS）\n4. 已勾选海外服务规则组（代理 + 远端加密 DNS）\n5. 国内域名与国内 BGP IPv4/IPv6 地址段（直连 + 本地 DNS）\n6. 其余与未识别流量：按上方默认策略转发')
                   .fontSize(11)
                   .fontColor(this.palette().textSecondary)
                   .width('100%')
@@ -665,80 +864,7 @@ export struct SplitTunnelTabView {
           .border({ width: 1, color: this.palette().borderSubtle })
           .borderRadius(14)
 
-          // 2. App Capture Mode & Existing Selected Verified Apps Preview (ZERO old 6-category cards!)
-          Column({ space: 10 }) {
-            Row() {
-              Text('系统层应用接管范围')
-                .fontSize(14)
-                .fontWeight(600)
-                .fontColor(this.palette().textPrimary)
-                .layoutWeight(1)
-              Text(`${ClientFormatters.splitModeLabel(this.splitMode)} · 上限 256`)
-                .fontSize(11)
-                .fontColor(this.palette().glowBlue)
-            }
-            .width('100%')
-
-            Row({ space: 8 }) {
-              this.buildModeSelectorPill('仅所选', SplitTunnelMode.ALLOW_LIST)
-              this.buildModeSelectorPill('绕过所选', SplitTunnelMode.BYPASS_LIST)
-              this.buildModeSelectorPill('全量模式', SplitTunnelMode.ALL_APPS)
-            }
-            .width('100%')
-
-            if (this.splitMode === SplitTunnelMode.ALL_APPS) {
-              Text('全量模式：第三方应用流量进入隧道由智能规则分流（LinkFlow 自身出站由系统逐套接字保护防回环）。')
-                .fontSize(11)
-                .fontColor(this.palette().textSecondary)
-                .width('100%')
-            } else if (this.selectedNativeApps().length === 0) {
-              Text(this.splitMode === SplitTunnelMode.ALLOW_LIST
-                ? '当前未选择任何已核验应用（仅所选模式下空列表将拒绝连接，绝不静默转全量）。'
-                : '当前未设置绕过应用：除 LinkFlow 自身外其余应用进入隧道分流。')
-                .fontSize(11)
-                .fontColor(this.splitMode === SplitTunnelMode.ALLOW_LIST ? this.palette().errorRed : this.palette().textMuted)
-                .width('100%')
-            } else {
-              ForEach(this.selectedNativeApps(), (sel: SplitAppItem) => {
-                Row({ space: 8 }) {
-                  Image(this.resolveIconResource(sel.iconKey))
-                    .width(28)
-                    .height(28)
-                    .borderRadius(6)
-                    .objectFit(ImageFit.Contain)
-                    .alt($r('app.media.ic_app_generic'))
-                  Text(sel.displayName)
-                    .fontSize(12)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette().textPrimary)
-                    .layoutWeight(1)
-                  Text(this.splitMode === SplitTunnelMode.ALLOW_LIST ? '纳入隧道' : '绕过直连')
-                    .fontSize(10)
-                    .fontColor(this.palette().glowBlue)
-                  Button('撤销')
-                    .constraintSize({ minWidth: 52, minHeight: 36 })
-                    .fontSize(11)
-                    .fontColor(this.palette().textSecondary)
-                    .backgroundColor(this.palette().bgElevated)
-                    .borderRadius(8)
-                    .onClick(() => {
-                      this.onRevokeSelectedApp(sel.bundleName);
-                    })
-                }
-                .width('100%')
-                .padding(8)
-                .backgroundColor(this.palette().bgElevated)
-                .borderRadius(8)
-              }, (sel: SplitAppItem) => `adv_sel_${sel.id}_${this.splitMode}`)
-            }
-          }
-          .width('100%')
-          .padding(14)
-          .backgroundColor(this.palette().bgCard)
-          .border({ width: 1, color: this.palette().borderSubtle })
-          .borderRadius(14)
-
-          // 3. Expandable Overseas Service Groups (ChatGPT/OpenAI, Google 全家桶, etc.)
+          // 2. Expandable Overseas Website Service Groups (ChatGPT/OpenAI, Google Suite, etc.)
           ForEach(this.serviceGroups.groups, (group: ServiceGroupDefinition) => {
             Column({ space: 10 }) {
               Row({ space: 10 }) {
@@ -785,7 +911,7 @@ export struct SplitTunnelTabView {
               .width('100%')
 
               Row() {
-                Text(group.requiresSharedContainerNotice ? '共享容器/网页服务规则 · 点击展开子项' : '点击展开子服务')
+                Text(group.requiresSharedContainerNotice ? '仅影响浏览器里的对应网站 · 点击展开子项' : '点击展开子服务')
                   .fontSize(11)
                   .fontColor(this.palette().textHint)
                   .layoutWeight(1)
@@ -794,7 +920,7 @@ export struct SplitTunnelTabView {
                   .fontColor(this.palette().glowBlue)
               }
               .width('100%')
-              .constraintSize({ minHeight: 32 })
+              .constraintSize({ minHeight: 36 })
               .alignItems(VerticalAlign.Center)
               .onClick(() => {
                 this.expandedGroupId = this.expandedGroupId === group.id ? '' : group.id;
@@ -802,7 +928,7 @@ export struct SplitTunnelTabView {
 
               if (this.expandedGroupId === group.id) {
                 if (group.sharedContainerNoticeZh.length > 0) {
-                  Text(`共享容器影响预告：${group.sharedContainerNoticeZh}`)
+                  Text(`浏览器网站影响说明：${group.sharedContainerNoticeZh}`)
                     .fontSize(11)
                     .fontColor(this.palette().glowBlue)
                     .width('100%')
@@ -879,22 +1005,22 @@ export struct SplitTunnelTabView {
             .borderRadius(14)
           }, (group: ServiceGroupDefinition) => `${group.id}_${this.expandedGroupId === group.id}_${this.countGroupSelected(group)}`)
 
-          // 4. Custom Website Domain Exceptions
+          // 3. Custom Website Domain Rules
           Column({ space: 8 }) {
-            Text(`自定义网站域名例外（直连 ${this.resolution.userDirectDomains.length} / 代理 ${this.resolution.userProxyDomains.length}）`)
+            Text(`手动网站域名规则（直接打开 ${this.resolution.userDirectDomains.length} / 用 VPN ${this.resolution.userProxyDomains.length}）`)
               .fontSize(13)
               .fontWeight(600)
               .fontColor(this.palette().textPrimary)
               .width('100%')
 
             Row({ space: 8 }) {
-              Button('直连例外')
+              Button('直接打开')
                 .constraintSize({ minHeight: 40 }).fontSize(12)
                 .fontColor(this.domainExceptionTarget === 'direct' ? this.palette().textOnAccent : this.palette().textMuted)
                 .backgroundColor(this.domainExceptionTarget === 'direct' ? this.palette().buttonBlue : this.palette().bgElevated)
                 .borderRadius(8).layoutWeight(1)
                 .onClick(() => { this.domainExceptionTarget = 'direct'; })
-              Button('代理例外')
+              Button('总是用 VPN')
                 .constraintSize({ minHeight: 40 }).fontSize(12)
                 .fontColor(this.domainExceptionTarget === 'proxy' ? this.palette().textOnAccent : this.palette().textMuted)
                 .backgroundColor(this.domainExceptionTarget === 'proxy' ? this.palette().buttonBlue : this.palette().bgElevated)
@@ -921,8 +1047,8 @@ export struct SplitTunnelTabView {
 
             ForEach(this.resolution.userDirectDomains, (dom: string) => {
               Row() {
-                Text(`直连 · ${dom}`).fontSize(12).fontColor(this.palette().successGreen).layoutWeight(1)
-                Button('撤销')
+                Text(`直接打开 · ${dom}`).fontSize(12).fontColor(this.palette().successGreen).layoutWeight(1)
+                Button('移除')
                   .constraintSize({ minWidth: 52, minHeight: 36 }).fontSize(11).fontColor(this.palette().textSecondary)
                   .backgroundColor(this.palette().bgElevated).borderRadius(6)
                   .onClick(() => { this.onRemoveDomainException(dom, 'direct'); })
@@ -932,8 +1058,8 @@ export struct SplitTunnelTabView {
 
             ForEach(this.resolution.userProxyDomains, (dom: string) => {
               Row() {
-                Text(`代理 · ${dom}`).fontSize(12).fontColor(this.palette().glowBlue).layoutWeight(1)
-                Button('撤销')
+                Text(`用 VPN · ${dom}`).fontSize(12).fontColor(this.palette().glowBlue).layoutWeight(1)
+                Button('移除')
                   .constraintSize({ minWidth: 52, minHeight: 36 }).fontSize(11).fontColor(this.palette().textSecondary)
                   .backgroundColor(this.palette().bgElevated).borderRadius(6)
                   .onClick(() => { this.onRemoveDomainException(dom, 'proxy'); })
@@ -943,14 +1069,14 @@ export struct SplitTunnelTabView {
 
             if (this.enabledServicePreviewList().length > 0) {
               Divider().color(this.palette().borderSubtle).strokeWidth(1)
-              Text(`已启用境外服务规则（${this.enabledServicePreviewList().length} 项）`)
+              Text(`已启用网站服务规则（${this.enabledServicePreviewList().length} 项）`)
                 .fontSize(11).fontColor(this.palette().textMuted).width('100%')
               ForEach(this.enabledServicePreviewList(), (sp: EnabledServicePreviewItem) => {
                 Row({ space: 8 }) {
                   Text(sp.autoDependency ? `${sp.titleZh}（自动联动）` : sp.titleZh)
                     .fontSize(11).fontColor(this.palette().textSecondary).layoutWeight(1)
                   if (!sp.autoDependency) {
-                    Button('撤销')
+                    Button('关闭')
                       .constraintSize({ minWidth: 52, minHeight: 32 }).fontSize(10)
                       .fontColor(this.palette().textSecondary).backgroundColor(this.palette().bgElevated).borderRadius(6)
                       .onClick(() => { this.onToggleServiceItem(sp.id, false); })
@@ -966,6 +1092,38 @@ export struct SplitTunnelTabView {
           .border({ width: 1, color: this.palette().borderSubtle })
           .borderRadius(14)
 
+          // 4. Local pending app notes (待核验备注 — purely local, zero routing effect)
+          if (this.pendingAppNotes.length > 0) {
+            Column({ space: 8 }) {
+              Text(`本地待核验备注（${this.pendingAppNotes.length} 项，不生成流量规则）`)
+                .fontSize(12)
+                .fontWeight(600)
+                .fontColor(this.palette().textPrimary)
+                .width('100%')
+              ForEach(this.pendingAppNotes, (note: PendingAppNoteRecord) => {
+                Row() {
+                  Text(`• ${note.publicAppName}（待核验）`)
+                    .fontSize(11)
+                    .fontColor(this.palette().textSecondary)
+                    .layoutWeight(1)
+                  Text('移除')
+                    .fontSize(11)
+                    .fontColor(this.palette().errorRed)
+                    .padding({ left: 8, top: 4, bottom: 4 })
+                    .onClick(() => {
+                      this.onRemovePendingAppNote(note.id);
+                    })
+                }
+                .width('100%')
+              }, (note: PendingAppNoteRecord) => note.id)
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
+            .borderRadius(14)
+          }
+
           // 5. Offline Rule Pack Version, SHA-256 & Rollback
           Column({ space: 8 }) {
             Row() {
@@ -974,7 +1132,7 @@ export struct SplitTunnelTabView {
                 .fontWeight(600)
                 .fontColor(this.palette().textPrimary)
                 .layoutWeight(1)
-              Text(this.rulePackStatus.verifiedSha256 ? 'SHA-256 已校验' : '兜底基线')
+              Text(this.rulePackStatus.verifiedSha256 ? 'SHA-256 已校验' : '内置基线')
                 .fontSize(10)
                 .fontColor(this.rulePackStatus.verifiedSha256 ? this.palette().successGreen : this.palette().warnAmber)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
@@ -1020,9 +1178,9 @@ export struct SplitTunnelTabView {
           .border({ width: 1, color: this.palette().borderSubtle })
           .borderRadius(14)
 
-          // 6. Honest HarmonyOS API 26 Permission Boundary Disclosure
+          // 6. Technical HarmonyOS API 26 Visibility Boundary Disclosure (kept cleanly in Advanced!)
           Column({ space: 6 }) {
-            Text('HarmonyOS 7.0（API 26）应用可见性边界')
+            Text('系统能力与应用识别说明（HarmonyOS 7.0 API 26）')
               .fontSize(12)
               .fontWeight(600)
               .fontColor(this.palette().textPrimary)
@@ -1051,33 +1209,36 @@ export struct SplitTunnelTabView {
     .backgroundColor(this.palette().bgCanvas)
   }
 
+  /**
+   * Primary First-Time-Understandable Split Tunnel Screen:
+   * Strictly answers ONLY 3 questions in plain Chinese without technical jargon:
+   * 1) 现在管哪些应用  2) 它们怎样联网  3) 如何单独改一个应用
+   */
   build() {
     if (this.showAdvancedPage) {
       this.buildAdvancedSubpage()
     } else {
       Column() {
-        // Streamlined Primary Header
+        // Compact, Jargon-Free Primary Header
         Row({ space: 8 }) {
-          Column({ space: 2 }) {
-            Text('智能分流')
-              .fontSize(20)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette().textPrimary)
-            Text('默认自动国内直连、境外按规则代理，无需手动配置分类')
-              .fontSize(11)
-              .fontColor(this.palette().textMuted)
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
+          Text('分流')
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette().textPrimary)
+            .layoutWeight(1)
 
-          Text(this.policyDisplayTitle(this.routingPolicy))
+          Text(this.pendingChangePreview.hasPendingChanges
+            ? '已修改 · 重连后生效'
+            : this.displayedPrimarySummary().lifecycleBadge)
             .fontSize(11)
             .fontWeight(600)
-            .fontColor(this.palette().glowBlue)
+            .fontColor(this.pendingChangePreview.hasPendingChanges || this.resolution.requiresScopeConfirmation
+              ? this.palette().warnAmber
+              : (this.scopeSyncStatus.isSessionActive ? this.palette().successGreen : this.palette().glowBlue))
             .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-            .backgroundColor(this.palette().activeBlueBg)
+            .backgroundColor(this.pendingChangePreview.hasPendingChanges || this.resolution.requiresScopeConfirmation
+              ? this.palette().warnBg
+              : (this.scopeSyncStatus.isSessionActive ? this.palette().successBg : this.palette().activeBlueBg))
             .borderRadius(10)
         }
         .width('100%')
@@ -1085,8 +1246,11 @@ export struct SplitTunnelTabView {
 
         Scroll() {
           Column({ space: 12 }) {
-            // Prominent Scope Confirmation or Validation Error Banner (always visible at top!)
-            this.buildScopeConfirmationOrErrorBanner()
+            // Top Priority: Scope Expansion Confirmation or Blocked Config Banner
+            this.buildPlainScopeConfirmationOrErrorBanner()
+
+            // Pending Changes Diff Card (原状态 vs 改后影响 + 重新连接并生效 / 撤销修改)
+            this.buildConnectedPendingChangesCard()
 
             if (this.feedbackMessage.length > 0) {
               Text(this.feedbackMessage)
@@ -1098,107 +1262,97 @@ export struct SplitTunnelTabView {
                 .borderRadius(10)
             }
 
-            // 1. Smart Routing & Running Active Scope vs Pending Draft Scope Card
+            // CARD 1: Answers Q1 (现在管哪些应用) & Q2 (它们怎样联网) cleanly in 2 seconds
             Column({ space: 10 }) {
               Row({ space: 10 }) {
                 Image(this.resolveIconResource('svc_smart'))
-                  .width(38)
-                  .height(38)
+                  .width(36)
+                  .height(36)
                   .borderRadius(10)
                   .objectFit(ImageFit.Contain)
                   .alt($r('app.media.ic_app_generic'))
 
-                Column({ space: 3 }) {
-                  Row({ space: 6 }) {
-                    Text('智能分流（国内直连）')
-                      .fontSize(15)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.palette().textPrimary)
-                    Text(this.scopeSyncStatus.pendingStatusBadgeZh)
-                      .fontSize(10)
-                      .fontColor(this.scopeSyncStatus.hasPendingChanges
-                        ? this.palette().warnAmber
-                        : (this.scopeSyncStatus.isSessionActive ? this.palette().successGreen : this.palette().textMuted))
-                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                      .backgroundColor(this.scopeSyncStatus.hasPendingChanges
-                        ? this.palette().warnBg
-                        : (this.scopeSyncStatus.isSessionActive ? this.palette().successBg : this.palette().bgElevated))
-                      .borderRadius(6)
-                  }
-                  Text(
-                    this.scopeSyncStatus.isSessionActive
-                      ? `正在生效：${this.scopeSyncStatus.activeSummaryText}`
-                      : `当前作用范围：${this.resolution.summaryText}`
-                  )
-                    .fontSize(12)
-                    .fontColor(this.palette().textSecondary)
-                    .maxLines(2)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Column({ space: 2 }) {
+                  Text(this.displayedPrimarySummary().headline)
+                    .fontSize(16)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.palette().textPrimary)
+                    .width('100%')
+                  Text(this.scopeSyncStatus.isSessionActive
+                    ? (this.pendingChangePreview.hasPendingChanges ? '以下为当前正在生效的设置' : '当前连接正按以下规则运行')
+                    : '已保存，下次连接生效')
+                    .fontSize(11)
+                    .fontColor(this.palette().textMuted)
+                    .width('100%')
                 }
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
               }
               .width('100%')
 
-              // Active-vs-Draft pending changes banner (ONLY shown when live session differs from edited draft!)
-              if (this.scopeSyncStatus.hasPendingChanges) {
-                Column({ space: 8 }) {
-                  Text(`待重连应用的新设置：${this.scopeSyncStatus.draftSummaryText}`)
+              // Exact plain-language status explanation (NEVER misleads browser-only users!)
+              Text(this.displayedPrimarySummary().explanation)
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette().textPrimary)
+                .lineHeight(20)
+                .width('100%')
+
+              // Crisp 2-line Q1 / Q2 breakdown
+              Column({ space: 6 }) {
+                Row({ space: 8 }) {
+                  Text('管哪些应用')
                     .fontSize(11)
                     .fontWeight(600)
-                    .fontColor(this.palette().warnAmber)
-                    .width('100%')
-                  Row({ space: 8 }) {
-                    Button(this.isReconnectingApply ? '正在重连应用…' : '重连应用更改')
-                      .constraintSize({ minHeight: 44 })
-                      .fontSize(12)
-                      .fontWeight(600)
-                      .fontColor(this.palette().textOnAccent)
-                      .backgroundColor(this.palette().buttonBlue)
-                      .borderRadius(10)
-                      .layoutWeight(1)
-                      .enabled(this.scopeSyncStatus.canReconnectApply && !this.isReconnectingApply)
-                      .accessibilityText('重新连接以应用修改后的分流设置')
-                      .onClick(() => {
-                        this.onReconnectApplyChanges();
-                      })
-                    if (this.scopeSyncStatus.canRevertDraft) {
-                      Button('撤销更改')
-                        .constraintSize({ minHeight: 44 })
-                        .fontSize(12)
-                        .fontColor(this.palette().textSecondary)
-                        .backgroundColor(this.palette().bgElevated)
-                        .border({ width: 1, color: this.palette().borderSubtle })
-                        .borderRadius(10)
-                        .layoutWeight(1)
-                        .enabled(!this.isReconnectingApply)
-                        .accessibilityText('撤销待应用的分流更改并恢复与当前会话一致')
-                        .onClick(() => {
-                          this.onRevertPendingDraft();
-                        })
-                    }
-                  }
-                  .width('100%')
+                    .fontColor(this.palette().textMuted)
+                    .constraintSize({ minWidth: 62 })
+                  Text(this.displayedPrimarySummary().managedAppsLine)
+                    .fontSize(12)
+                    .fontColor(this.palette().textSecondary)
+                    .layoutWeight(1)
                 }
                 .width('100%')
-                .padding(10)
-                .backgroundColor(this.palette().warnBg)
-                .border({ width: 1, color: this.palette().warnBorder })
-                .borderRadius(10)
-              }
+                .alignItems(VerticalAlign.Top)
 
-              Button('一键启用智能分流（默认自动）')
+                Row({ space: 8 }) {
+                  Text('怎样联网')
+                    .fontSize(11)
+                    .fontWeight(600)
+                    .fontColor(this.palette().textMuted)
+                    .constraintSize({ minWidth: 62 })
+                  Text(this.displayedPrimarySummary().routingBehaviorLine)
+                    .fontSize(12)
+                    .fontColor(this.palette().textSecondary)
+                    .layoutWeight(1)
+                }
                 .width('100%')
-                .constraintSize({ minHeight: 44 })
-                .fontSize(13)
-                .fontWeight(600)
-                .fontColor(this.palette().textOnAccent)
-                .backgroundColor(this.palette().buttonBlue)
-                .borderRadius(10)
-                .accessibilityText('一键启用智能分流国内直连')
-                .onClick(() => {
-                  this.onApplyOneTapSmartCnDirect();
-                })
+                .alignItems(VerticalAlign.Top)
+              }
+              .width('100%')
+              .padding(10)
+              .backgroundColor(this.palette().bgElevated)
+              .borderRadius(10)
+
+              if (this.draftPlainSummary.isPureConservativeDefault) {
+                Text('默认设置已经可以直接使用，不需要先看说明。')
+                  .fontSize(11)
+                  .fontColor(this.palette().successGreen)
+                  .width('100%')
+              } else {
+                Button('恢复默认（只管华为浏览器 · 自动选择）')
+                  .width('100%')
+                  .constraintSize({ minHeight: 44 })
+                  .fontSize(12)
+                  .fontWeight(600)
+                  .fontColor(this.palette().glowBlue)
+                  .backgroundColor(this.palette().activeBlueBg)
+                  .border({ width: 1, color: this.palette().primaryBlue })
+                  .borderRadius(10)
+                  .accessibilityText('恢复默认分流设置：只管华为浏览器并自动选择')
+                  .onClick(() => {
+                    this.onResetConservativeDefault();
+                  })
+              }
             }
             .width('100%')
             .padding(14)
@@ -1206,17 +1360,139 @@ export struct SplitTunnelTabView {
             .border({ width: 1, color: this.palette().primaryBlue })
             .borderRadius(14)
 
-            // 2. Single-Row Search / Add App Bar (120-app catalog runs purely as background index; zero 120-item wall!)
+            // CARD 2: Prominent Entry #1 — 「选择哪些应用使用 VPN」
             Column({ space: 10 }) {
-              Text('搜索或添加应用例外')
-                .fontSize(14)
+              Row({ space: 8 }) {
+                Column({ space: 2 }) {
+                  Text('选择哪些应用使用 VPN')
+                    .fontSize(15)
+                    .fontWeight(600)
+                    .fontColor(this.palette().textPrimary)
+                  Text(`当前：${this.currentScopeShortBadge()}`)
+                    .fontSize(12)
+                    .fontColor(this.palette().glowBlue)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                Text(this.showScopePicker ? '收起 ▴' : '更改 ▾')
+                  .fontSize(12)
+                  .fontWeight(600)
+                  .fontColor(this.palette().glowBlue)
+                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                  .backgroundColor(this.palette().activeBlueBg)
+                  .borderRadius(8)
+              }
+              .width('100%')
+              .constraintSize({ minHeight: 44 })
+              .accessibilityText(`选择哪些应用使用 VPN，当前为 ${this.currentScopeShortBadge()}`)
+              .onClick(() => {
+                this.showScopePicker = !this.showScopePicker;
+              })
+
+              if (this.showScopePicker) {
+                ForEach(
+                  SplitPlainLanguagePresenter.buildScopeModeOptions(this.resolution),
+                  (opt: PlainScopeModeOption) => {
+                    Row({ space: 10 }) {
+                      Column({ space: 3 }) {
+                        Text(opt.title)
+                          .fontSize(13)
+                          .fontWeight(opt.selected ? 600 : FontWeight.Medium)
+                          .fontColor(this.palette().textPrimary)
+                        Text(opt.subtitle)
+                          .fontSize(11)
+                          .fontColor(this.palette().textMuted)
+                          .width('100%')
+                      }
+                      .alignItems(HorizontalAlign.Start)
+                      .layoutWeight(1)
+
+                      Text(opt.selected ? '已选' : '选择')
+                        .fontSize(12)
+                        .fontWeight(600)
+                        .fontColor(opt.selected ? this.palette().primaryBlue : this.palette().textSecondary)
+                    }
+                    .width('100%')
+                    .constraintSize({ minHeight: 52 })
+                    .padding(10)
+                    .backgroundColor(opt.selected ? this.palette().activeBlueBg : this.palette().bgElevated)
+                    .border({
+                      width: 1,
+                      color: opt.selected ? this.palette().primaryBlue : this.palette().borderSubtle
+                    })
+                    .borderRadius(10)
+                    .accessibilityText(`${opt.title}，${opt.subtitle}`)
+                    .onClick(() => {
+                      if (opt.presetKey === 'browser_default') {
+                        this.onResetConservativeDefault();
+                      } else {
+                        this.onSelectMode(opt.mode);
+                      }
+                    })
+                  },
+                  (opt: PlainScopeModeOption) => `${opt.presetKey}_${opt.selected}`
+                )
+
+                // Show currently selected/excluded verified apps when in ALLOW_LIST or BYPASS_LIST
+                if (this.splitMode !== SplitTunnelMode.ALL_APPS && this.selectedNativeApps().length > 0) {
+                  Column({ space: 6 }) {
+                    Text(this.splitMode === SplitTunnelMode.ALLOW_LIST ? '当前已选中的管理应用：' : '当前已排除（不用 VPN）的应用：')
+                      .fontSize(11)
+                      .fontColor(this.palette().textMuted)
+                      .width('100%')
+
+                    ForEach(this.selectedNativeApps(), (sel: SplitAppItem) => {
+                      Row({ space: 8 }) {
+                        Image(this.resolveIconResource(sel.iconKey))
+                          .width(26)
+                          .height(26)
+                          .borderRadius(6)
+                          .objectFit(ImageFit.Contain)
+                          .alt($r('app.media.ic_app_generic'))
+                        Text(sel.displayName)
+                          .fontSize(12)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette().textPrimary)
+                          .layoutWeight(1)
+                        Button(this.splitMode === SplitTunnelMode.ALLOW_LIST ? '移出' : '取消排除')
+                          .constraintSize({ minWidth: 56, minHeight: 36 })
+                          .fontSize(11)
+                          .fontColor(this.palette().textSecondary)
+                          .backgroundColor(this.palette().bgCard)
+                          .border({ width: 1, color: this.palette().borderSubtle })
+                          .borderRadius(8)
+                          .onClick(() => {
+                            this.onRevokeSelectedApp(sel.bundleName);
+                          })
+                      }
+                      .width('100%')
+                      .padding(8)
+                      .backgroundColor(this.palette().bgElevated)
+                      .borderRadius(8)
+                    }, (sel: SplitAppItem) => `scope_sel_${sel.id}_${this.splitMode}`)
+                  }
+                  .width('100%')
+                }
+              }
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
+            .borderRadius(14)
+
+            // CARD 3: Prominent Entry #2 — 「单独设置一个应用」 (Answers Q3: 如何单独改一个应用)
+            Column({ space: 10 }) {
+              Text('单独设置一个应用')
+                .fontSize(15)
                 .fontWeight(600)
                 .fontColor(this.palette().textPrimary)
                 .width('100%')
 
               Row({ space: 8 }) {
                 TextInput({
-                  placeholder: '搜索应用名 / 拼音 / 简称（QQ、微信、WhatsApp / WA）',
+                  placeholder: '搜应用名或简称：QQ、微信、WhatsApp / WA、ChatGPT、Google',
                   text: this.catalogSearchQuery
                 })
                   .height(44)
@@ -1227,7 +1503,7 @@ export struct SplitTunnelTabView {
                   .border({ width: 1, color: this.palette().borderSubtle })
                   .borderRadius(10)
                   .layoutWeight(1)
-                  .accessibilityText('本地搜索应用添加分流例外')
+                  .accessibilityText('本地搜索常用应用名称或简称以单独设置分流')
                   .onChange((val: string) => {
                     this.catalogSearchQuery = val;
                     this.onCatalogQueryChanged(val, 'all');
@@ -1248,7 +1524,7 @@ export struct SplitTunnelTabView {
               }
               .width('100%')
 
-              // When search is empty: ONLY show compact 3 priority verification apps (QQ / 微信 / WhatsApp)
+              // Empty search: show compact QQ / 微信 / WhatsApp quick picks (zero 6-category wall, zero 120-item dump)
               if (this.catalogSearchQuery.trim().length === 0) {
                 Row({ space: 8 }) {
                   ForEach(this.priorityApps, (entry: AppSearchResultItem) => {
@@ -1265,30 +1541,24 @@ export struct SplitTunnelTabView {
                         .fontColor(this.palette().textPrimary)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      Text(
-                        this.getExceptionPolicy(entry.candidate.stableId) !== 'auto'
-                          ? this.exceptionPolicyLabel(this.getExceptionPolicy(entry.candidate.stableId))
-                          : this.identityBadgeText(entry)
-                      )
+                      Text(this.quickChipStatusLabel(entry))
                         .fontSize(10)
-                        .fontColor(
-                          this.getExceptionPolicy(entry.candidate.stableId) === 'force_vpn'
-                            ? this.palette().glowBlue
-                            : (this.getExceptionPolicy(entry.candidate.stableId) === 'force_direct'
-                              ? this.palette().successGreen
-                              : this.palette().textMuted)
-                        )
+                        .fontColor(this.getExceptionPolicy(entry.candidate.stableId) === 'force_vpn'
+                          ? this.palette().glowBlue
+                          : (this.getExceptionPolicy(entry.candidate.stableId) === 'force_direct'
+                            ? this.palette().successGreen
+                            : this.palette().textMuted))
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
                     }
                     .layoutWeight(1)
                     .constraintSize({ minHeight: 74 })
                     .padding({ top: 8, bottom: 8, left: 4, right: 4 })
                     .justifyContent(FlexAlign.Center)
                     .alignItems(HorizontalAlign.Center)
-                    .backgroundColor(
-                      this.expandedAppPickerId === entry.candidate.stableId
-                        ? this.palette().activeBlueBg
-                        : this.palette().bgElevated
-                    )
+                    .backgroundColor(this.expandedAppPickerId === entry.candidate.stableId
+                      ? this.palette().activeBlueBg
+                      : this.palette().bgElevated)
                     .border({
                       width: 1,
                       color: this.expandedAppPickerId === entry.candidate.stableId
@@ -1296,36 +1566,34 @@ export struct SplitTunnelTabView {
                         : this.palette().borderSubtle
                     })
                     .borderRadius(10)
-                    .accessibilityText(`${entry.candidate.name}，当前${this.exceptionPolicyLabel(this.getExceptionPolicy(entry.candidate.stableId))}，点击选择分流策略`)
+                    .accessibilityText(`${entry.candidate.name}，点开查看联网选项`)
                     .onClick(() => {
                       this.expandedAppPickerId = this.expandedAppPickerId === entry.candidate.stableId
                         ? ''
                         : entry.candidate.stableId;
                     })
-                  }, (entry: AppSearchResultItem) => `${entry.candidate.stableId}_${this.getExceptionPolicy(entry.candidate.stableId)}_${this.expandedAppPickerId === entry.candidate.stableId}`)
+                  }, (entry: AppSearchResultItem) => `${entry.candidate.stableId}_${this.getExceptionPolicy(entry.candidate.stableId)}_${this.expandedAppPickerId === entry.candidate.stableId}_${entry.effectiveIdentityStatus}`)
                 }
                 .width('100%')
 
-                // Explicit 3-way selector when user taps one of the priority chips
                 ForEach(this.priorityApps, (entry: AppSearchResultItem) => {
                   if (this.expandedAppPickerId === entry.candidate.stableId) {
-                    this.buildAppPolicyRow(entry)
+                    this.buildPlainAppOptionCard(entry)
                   }
-                }, (entry: AppSearchResultItem) => `pick_${entry.candidate.stableId}_${this.expandedAppPickerId === entry.candidate.stableId}_${this.getExceptionPolicy(entry.candidate.stableId)}`)
+                }, (entry: AppSearchResultItem) => `pick_${entry.candidate.stableId}_${this.expandedAppPickerId === entry.candidate.stableId}_${this.getExceptionPolicy(entry.candidate.stableId)}_${this.resolution.candidateScopeFingerprint}`)
               } else if (this.catalogSearchResults.length === 0) {
-                // Zero-hit privacy-safe local handling (no manual bundleName, no upload)
                 Column({ space: 8 }) {
-                  Text(`本地索引暂未收录“${this.catalogSearchQuery.trim()}”`)
+                  Text(`本地列表里暂未找到“${this.catalogSearchQuery.trim()}”`)
                     .fontSize(12)
                     .fontWeight(600)
                     .fontColor(this.palette().warnAmber)
                     .width('100%')
-                  Text('不要求手填包名，不猜测 Android 包名，也不上传搜索词或本机清单。')
+                  Text('不用手动填写包名，也不会上传你的搜索内容或手机应用列表。')
                     .fontSize(11)
                     .fontColor(this.palette().textMuted)
                     .width('100%')
                   Row({ space: 8 }) {
-                    Button('保存本地待核验备注')
+                    Button('记在本地备忘')
                       .constraintSize({ minHeight: 40 })
                       .fontSize(11)
                       .fontColor(this.palette().textOnAccent)
@@ -1361,10 +1629,9 @@ export struct SplitTunnelTabView {
                 .border({ width: 1, color: this.palette().warnBorder })
                 .borderRadius(10)
               } else {
-                // Compact top search matches from background 120-app index (max 8 visible at once)
                 ForEach(this.catalogSearchResults.slice(0, 8), (item: AppSearchResultItem) => {
-                  this.buildAppPolicyRow(item)
-                }, (item: AppSearchResultItem) => `sr_${item.candidate.stableId}_${this.getExceptionPolicy(item.candidate.stableId)}_${item.effectiveIdentityStatus}`)
+                  this.buildPlainAppOptionCard(item)
+                }, (item: AppSearchResultItem) => `sr_${item.candidate.stableId}_${this.getExceptionPolicy(item.candidate.stableId)}_${item.effectiveIdentityStatus}_${this.resolution.candidateScopeFingerprint}`)
               }
             }
             .width('100%')
@@ -1373,124 +1640,120 @@ export struct SplitTunnelTabView {
             .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
 
-            // 3. Configured Exceptions List (已设例外列表)
+            // CARD 4: Customized Apps List with 1-tap 「改回自动」
             Column({ space: 8 }) {
               Row() {
-                Text(`已设应用例外（${this.resolution.twoLayerAudit.items.length}）`)
+                Text(`已单独设置的应用（${this.resolution.twoLayerAudit.items.length}）`)
                   .fontSize(14)
                   .fontWeight(600)
                   .fontColor(this.palette().textPrimary)
                   .layoutWeight(1)
-                Text('显式选择优先 · 恢复智能即撤销')
-                  .fontSize(10)
+                Text('可一键改回自动')
+                  .fontSize(11)
                   .fontColor(this.palette().textHint)
               }
               .width('100%')
 
               if (this.resolution.twoLayerAudit.items.length === 0) {
-                Text('当前未设置单独应用例外，全部流量由智能分流自动处理。')
+                Text('还没有单独设置过应用，当前按上方的默认分流规则运行。')
                   .fontSize(12)
                   .fontColor(this.palette().textMuted)
                   .width('100%')
-                  .padding({ top: 6, bottom: 6 })
+                  .padding({ top: 4, bottom: 4 })
               } else {
-                ForEach(this.resolution.twoLayerAudit.items, (auditItem: AppExceptionAuditItem) => {
-                  Column({ space: 6 }) {
-                    Row({ space: 6 }) {
-                      Text(auditItem.name)
-                        .fontSize(13)
-                        .fontWeight(600)
-                        .fontColor(this.palette().textPrimary)
-                      Text(this.exceptionPolicyLabel(auditItem.policy))
-                        .fontSize(10)
-                        .fontColor(auditItem.policy === 'force_vpn' ? this.palette().glowBlue : this.palette().successGreen)
-                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                        .backgroundColor(auditItem.policy === 'force_vpn' ? this.palette().activeBlueBg : this.palette().successBg)
-                        .borderRadius(6)
-                      Text(this.auditStatusLabel(auditItem))
-                        .fontSize(10)
-                        .fontColor(auditItem.effective ? this.palette().successGreen : this.palette().warnAmber)
-                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                        .backgroundColor(auditItem.effective ? this.palette().successBg : this.palette().warnBg)
-                        .borderRadius(6)
-                      Blank()
-                      Text('恢复智能')
+                ForEach(
+                  SplitPlainLanguagePresenter.buildPlainCustomRuleRows(this.resolution, this.scopeSyncStatus),
+                  (row: PlainCustomRuleRow) => {
+                    Column({ space: 6 }) {
+                      Row({ space: 8 }) {
+                        Text(row.name)
+                          .fontSize(14)
+                          .fontWeight(600)
+                          .fontColor(this.palette().textPrimary)
+                          .layoutWeight(1)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        Button('改回自动')
+                          .constraintSize({ minHeight: 44 })
+                          .fontSize(12)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette().errorRed)
+                          .backgroundColor(this.palette().bgCard)
+                          .border({ width: 1, color: this.palette().borderSubtle })
+                          .borderRadius(8)
+                          .accessibilityText(`将 ${row.name} 改回自动选择`)
+                          .onClick(() => {
+                            this.onSetAppException(row.stableId, 'auto');
+                          })
+                      }
+                      .width('100%')
+
+                      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+                        Text(row.policyLabel)
+                          .fontSize(10)
+                          .fontColor(row.policy === 'force_vpn' ? this.palette().glowBlue : this.palette().successGreen)
+                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                          .backgroundColor(row.policy === 'force_vpn' ? this.palette().activeBlueBg : this.palette().successBg)
+                          .borderRadius(6)
+                          .margin({ right: 6, bottom: 4 })
+                        Text(row.statusBadge)
+                          .fontSize(10)
+                          .fontColor(row.isEffective ? this.palette().successGreen : this.palette().warnAmber)
+                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                          .backgroundColor(row.isEffective ? this.palette().successBg : this.palette().warnBg)
+                          .borderRadius(6)
+                          .margin({ bottom: 4 })
+                      }
+                      .width('100%')
+
+                      Text(row.detailLine)
                         .fontSize(12)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette().errorRed)
-                        .padding({ left: 8, right: 4, top: 6, bottom: 6 })
-                        .accessibilityText(`撤销${auditItem.name}例外并恢复智能分流`)
-                        .onClick(() => {
-                          this.onSetAppException(auditItem.stableId, 'auto');
-                        })
+                        .fontColor(this.palette().textSecondary)
+                        .width('100%')
+
+                      if (row.feasibleNextStep.length > 0 && row.safePlanActionKind === 'none') {
+                        Text(row.feasibleNextStep)
+                          .fontSize(11)
+                          .fontColor(this.palette().textMuted)
+                          .width('100%')
+                      }
+
+                      if (row.safePlanActionKind !== 'none') {
+                        Column({ space: 6 }) {
+                          Text(row.safePlanImpactPreview)
+                            .fontSize(11)
+                            .fontColor(this.palette().textSecondary)
+                            .width('100%')
+                          Button(row.safePlanButtonLabel)
+                            .width('100%')
+                            .constraintSize({ minHeight: 44 })
+                            .fontSize(12)
+                            .fontWeight(600)
+                            .fontColor(this.palette().textOnAccent)
+                            .backgroundColor(this.palette().buttonBlue)
+                            .borderRadius(8)
+                            .onClick(() => {
+                              this.onApplySafePlanForApp(row.stableId, row.safePlanActionKind);
+                            })
+                        }
+                        .width('100%')
+                        .padding(8)
+                        .backgroundColor(this.palette().activeBlueBg)
+                        .border({ width: 1, color: this.palette().primaryBlue })
+                        .borderRadius(8)
+                      }
                     }
                     .width('100%')
-
-                    Text(auditItem.reasonZh)
-                      .fontSize(11)
-                      .fontColor(this.palette().textMuted)
-                      .width('100%')
-                  }
-                  .width('100%')
-                  .padding(10)
-                  .backgroundColor(this.palette().bgElevated)
-                  .border({
-                    width: 1,
-                    color: auditItem.effective ? this.palette().borderSubtle : this.palette().warnBorder
-                  })
-                  .borderRadius(10)
-                }, (auditItem: AppExceptionAuditItem) => `${auditItem.stableId}_${auditItem.policy}_${auditItem.effectiveStatus}`)
-
-                if (this.resolution.twoLayerAudit.canOfferFeasibleAllowListMode) {
-                  Button('改用经确认的“仅所选 + 核心全部代理”可行模式')
-                    .width('100%')
-                    .constraintSize({ minHeight: 44 })
-                    .fontSize(12)
-                    .fontWeight(600)
-                    .fontColor(this.palette().textOnAccent)
-                    .backgroundColor(this.palette().buttonBlue)
-                    .borderRadius(10)
-                    .onClick(() => {
-                      this.onApplyFeasibleAllowListMode();
+                    .padding(10)
+                    .backgroundColor(this.palette().bgElevated)
+                    .border({
+                      width: 1,
+                      color: row.isEffective ? this.palette().borderSubtle : this.palette().warnBorder
                     })
-                }
-                if (this.resolution.twoLayerAudit.canOfferFeasibleBypassListMode) {
-                  Button('改用经确认的“绕过所选”模式以确保直连生效')
-                    .width('100%')
-                    .constraintSize({ minHeight: 44 })
-                    .fontSize(12)
-                    .fontWeight(600)
-                    .fontColor(this.palette().textOnAccent)
-                    .backgroundColor(this.palette().buttonBlue)
                     .borderRadius(10)
-                    .onClick(() => {
-                      this.onApplyFeasibleBypassListMode();
-                    })
-                }
-              }
-
-              if (this.pendingAppNotes.length > 0) {
-                Divider().color(this.palette().borderSubtle).strokeWidth(1)
-                Text(`本地待核验备注（${this.pendingAppNotes.length} 项，不生成流量规则）：`)
-                  .fontSize(10)
-                  .fontColor(this.palette().textHint)
-                  .width('100%')
-                ForEach(this.pendingAppNotes, (note: PendingAppNoteRecord) => {
-                  Row() {
-                    Text(`• ${note.publicAppName}`)
-                      .fontSize(11)
-                      .fontColor(this.palette().textSecondary)
-                      .layoutWeight(1)
-                    Text('移除')
-                      .fontSize(11)
-                      .fontColor(this.palette().errorRed)
-                      .padding({ left: 8, top: 4, bottom: 4 })
-                      .onClick(() => {
-                        this.onRemovePendingAppNote(note.id);
-                      })
-                  }
-                  .width('100%')
-                }, (note: PendingAppNoteRecord) => note.id)
+                  },
+                  (row: PlainCustomRuleRow) => `${row.stableId}_${row.policy}_${row.statusBadge}`
+                )
               }
             }
             .width('100%')
@@ -1499,14 +1762,14 @@ export struct SplitTunnelTabView {
             .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
 
-            // 4. Secondary Page Entry (Advanced Services, Domains, Rule Pack & Diagnostics)
+            // CARD 5: Clean Secondary Entry to Advanced Settings (technical details live here!)
             Row({ space: 10 }) {
               Column({ space: 2 }) {
-                Text('高级服务规则、域名与规则版本')
+                Text('高级设置')
                   .fontSize(14)
                   .fontWeight(600)
                   .fontColor(this.palette().textPrimary)
-                Text(`ChatGPT / Google 服务组 · 域名例外 · 规则 v${this.rulePackStatus.activeVersion}`)
+                Text(`网站服务组、自定义域名与离线规则 v${this.rulePackStatus.activeVersion}`)
                   .fontSize(11)
                   .fontColor(this.palette().textMuted)
                   .maxLines(1)
@@ -1527,7 +1790,7 @@ export struct SplitTunnelTabView {
             .backgroundColor(this.palette().bgCard)
             .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
-            .accessibilityText('打开高级服务规则、域名例外与规则诊断二级页')
+            .accessibilityText('打开高级分流设置、指定网站服务组与离线规则版本')
             .onClick(() => {
               this.onToggleAdvancedPage(true);
             })

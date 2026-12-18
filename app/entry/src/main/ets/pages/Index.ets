@@ -34,6 +34,12 @@ import type { RulePackBundleInput, RulePackOpResult, RulePackStatus } from '../c
 import { SecureCredentialVault } from '../core/SecureCredentialVault';
 import { SmartRoutingRules } from '../core/SmartRoutingRules';
 import type { ServiceGroupsDocument } from '../core/SmartRoutingRules';
+import { SplitPlainLanguagePresenter } from '../core/SplitPlainLanguagePresenter';
+import type {
+  PendingChangePreview,
+  PlainSplitSummary,
+  SafePlanActionKind
+} from '../core/SplitPlainLanguagePresenter';
 import { DEFAULT_CONSERVATIVE_BUNDLE, SplitTunnelStore } from '../core/SplitTunnelStore';
 import type {
   AppExceptionPolicy,
@@ -139,16 +145,46 @@ struct Index {
     isSessionActive: false,
     hasReceipt: false,
     hasPendingChanges: false,
-    activeSummaryText: '未连接（连接后按下方配置生效）',
-    draftSummaryText: '仅华为浏览器 · 国内直连',
+    activeSummaryText: '未连接（下次连接生效）',
+    draftSummaryText: '只管华为浏览器 · 自动选择',
     activeFingerprint: '',
     draftFingerprint: '',
     canReconnectApply: false,
     canRevertDraft: false,
-    pendingStatusBadgeZh: '未连接'
+    pendingStatusBadgeZh: '下次连接生效'
   };
+  @State private activePlainSummary: PlainSplitSummary = {
+    headline: '自动选择（推荐）',
+    compactTag: '只管华为浏览器 · 自动选择',
+    managedAppsLine: '连接后只管华为浏览器，其他 App 照常上网。',
+    routingBehaviorLine: '国内网站直接打开，其他网站用 VPN。',
+    explanation: '连接后只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。',
+    lifecycleBadge: '下次连接生效',
+    isPureConservativeDefault: true,
+    isUnverifiable: false
+  };
+  @State private draftPlainSummary: PlainSplitSummary = {
+    headline: '自动选择（推荐）',
+    compactTag: '只管华为浏览器 · 自动选择',
+    managedAppsLine: '连接后只管华为浏览器，其他 App 照常上网。',
+    routingBehaviorLine: '国内网站直接打开，其他网站用 VPN。',
+    explanation: '连接后只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。',
+    lifecycleBadge: '下次连接生效',
+    isPureConservativeDefault: true,
+    isUnverifiable: false
+  };
+  @State private pendingChangePreview: PendingChangePreview = {
+    hasPendingChanges: false,
+    previousStateLine: '',
+    nextImpactLine: '',
+    diffBullets: [],
+    canReconnectApply: false,
+    canRevertDraft: false
+  };
+  @State private expansionImpactLines: Array<string> = [];
   private currentCatalogQuery: string = '';
   private appliedSplitSnapshot: SplitEditableSnapshot | null = null;
+  private appliedSplitResolution: EffectiveSplitResolution | null = null;
   @State private serviceGroupsDoc: ServiceGroupsDocument = SmartRoutingRules.createBuiltinServiceGroups();
   @State private rulePackStatus: RulePackStatus = {
     ready: true,
@@ -211,9 +247,9 @@ struct Index {
       feasibleAllowListBundles: [],
       canOfferFeasibleBypassListMode: false,
       feasibleBypassListBundles: [],
-      summaryZh: '当前未配置应用级例外，按智能分流规则自动路由。'
+      summaryZh: ''
     },
-    summaryText: '仅华为浏览器 · 国内直连',
+    summaryText: '只管华为浏览器 · 自动选择',
     errorCode: '',
     errorMessage: ''
   };
@@ -543,6 +579,7 @@ struct Index {
           receipt.appliedScopeFingerprint === this.splitResolution.candidateScopeFingerprint)
       ) {
         this.appliedSplitSnapshot = this.splitStore.captureEditableSnapshot();
+        this.appliedSplitResolution = this.splitResolution;
       }
     } else if (
       smSnap.state === ConnectionState.DISCONNECTED ||
@@ -550,17 +587,92 @@ struct Index {
       smSnap.state === ConnectionState.ACTION_REQUIRED
     ) {
       this.appliedSplitSnapshot = null;
+      this.appliedSplitResolution = null;
     }
     this.scopeSyncStatus = this.controller.getScopeSyncStatus(
       this.splitResolution,
       this.appliedSplitSnapshot !== null
     );
+    this.refreshPlainSplitPresentations();
 
     if (this.subPage === 'traffic_stats') {
       this.refreshTrafficStatsView();
     } else if (this.subPage === 'diagnostics_log') {
       this.logEvents = this.probeService.readEvents();
     }
+  }
+
+  private refreshPlainSplitPresentations(): void {
+    const knownMap: Map<string, string> = this.splitStore !== null
+      ? this.splitStore.getKnownBundleNameMap()
+      : new Map<string, string>();
+
+    this.draftPlainSummary = SplitPlainLanguagePresenter.buildPlainSummary(
+      this.splitResolution,
+      false,
+      false,
+      this.splitAllApps,
+      knownMap
+    );
+
+    if (this.connState === ConnectionState.CONNECTED) {
+      if (this.scopeSyncStatus.hasReceipt && this.appliedSplitResolution !== null) {
+        this.activePlainSummary = SplitPlainLanguagePresenter.buildPlainSummary(
+          this.appliedSplitResolution,
+          true,
+          true,
+          this.splitAllApps,
+          knownMap
+        );
+      } else if (this.scopeSyncStatus.hasReceipt && !this.scopeSyncStatus.hasPendingChanges) {
+        this.activePlainSummary = SplitPlainLanguagePresenter.buildPlainSummary(
+          this.splitResolution,
+          true,
+          true,
+          this.splitAllApps,
+          knownMap
+        );
+      } else if (this.scopeSyncStatus.hasReceipt) {
+        const sanitizedActive: string = SplitPlainLanguagePresenter.sanitizeLegacySummary(
+          this.scopeSyncStatus.activeSummaryText
+        );
+        this.activePlainSummary = {
+          headline: '正在按原设置运行',
+          compactTag: sanitizedActive,
+          managedAppsLine: sanitizedActive,
+          routingBehaviorLine: '你已修改分流设置，重新连接后会按新设置运行。',
+          explanation: `当前连接正按原设置运行：${sanitizedActive}。`,
+          lifecycleBadge: '正在生效',
+          isPureConservativeDefault: false,
+          isUnverifiable: false
+        };
+      } else {
+        this.activePlainSummary = SplitPlainLanguagePresenter.buildPlainSummary(
+          this.splitResolution,
+          true,
+          false,
+          this.splitAllApps,
+          knownMap
+        );
+      }
+    } else {
+      this.activePlainSummary = this.draftPlainSummary;
+    }
+
+    this.pendingChangePreview = SplitPlainLanguagePresenter.buildPendingChangePreview(
+      this.scopeSyncStatus,
+      this.splitResolution,
+      this.appliedSplitResolution,
+      this.splitAllApps,
+      this.serviceGroupsDoc,
+      knownMap
+    );
+    this.expansionImpactLines = SplitPlainLanguagePresenter.buildPlainExpansionImpactLines(
+      this.splitResolution,
+      this.splitAllApps,
+      this.serviceGroupsDoc,
+      knownMap
+    );
   }
 
   private setHomeFeedback(message: string, isError: boolean, actionLabel: string = '', actionKind: string = ''): void {
@@ -632,6 +744,7 @@ struct Index {
         this.appliedSplitSnapshot !== null
       );
     }
+    this.refreshPlainSplitPresentations();
   }
 
   private async handleReconnectApplySplitChanges(): Promise<void> {
@@ -656,8 +769,11 @@ struct Index {
     );
     this.splitResolution = splitRes;
     if (!splitRes.valid) {
-      this.splitFeedbackText = splitRes.errorMessage;
+      this.splitFeedbackText = splitRes.requiresScopeConfirmation
+        ? '请先在上方确认扩大后的范围，再重新连接生效。'
+        : '当前分流设置不可用，请调整后再重新连接。';
       this.splitFeedbackError = true;
+      this.refreshPlainSplitPresentations();
       return;
     }
 
@@ -667,7 +783,7 @@ struct Index {
       await this.controller.stopSession();
       const stoppedSnap: ConnectionStateSnapshot = await this.controller.awaitSessionSettlement(8000);
       if (stoppedSnap.state !== ConnectionState.DISCONNECTED) {
-        this.splitFeedbackText = '旧会话尚未确认断开，已取消重连应用，请先等待断开完成或重试。';
+        this.splitFeedbackText = '原连接尚未确认断开，已取消重连，新设置尚未生效。';
         this.splitFeedbackError = true;
         this.syncRuntimeAndRefreshUi();
         return;
@@ -683,14 +799,18 @@ struct Index {
         this.settingsSnap.allowBackgroundRun
       );
       const settledSnap: ConnectionStateSnapshot = await this.controller.awaitSessionSettlement(15000);
-      if (settledSnap.state === ConnectionState.CONNECTED) {
+      const activeReceipt = this.controller.getActiveScopeReceipt();
+      if (settledSnap.state === ConnectionState.CONNECTED && activeReceipt.active) {
         this.appliedSplitSnapshot = nextSnapSnapshot;
-        this.splitFeedbackText = '已重新连接并经 VPN 扩展回执确认新分流范围生效。';
+        this.appliedSplitResolution = splitRes;
+        this.splitFeedbackText = '已重新连接，新分流设置已生效（尚未核实网页是否能正常打开）。';
         this.splitFeedbackError = false;
       } else {
+        this.appliedSplitSnapshot = null;
+        this.appliedSplitResolution = null;
         this.splitFeedbackText = settledSnap.errorMessage.length > 0
-          ? `重连应用未完成：${settledSnap.errorMessage}`
-          : '新分流范围尚未完成连接建立，请检查连接状态。';
+          ? `重新连接未完成，新设置尚未生效：${settledSnap.errorMessage}`
+          : '重新连接尚未完成，新分流设置尚未生效，请查看首页连接状态。';
         this.splitFeedbackError = true;
       }
       this.syncRuntimeAndRefreshUi();
@@ -707,7 +827,7 @@ struct Index {
     }
     this.splitStore.restoreEditableSnapshot(this.appliedSplitSnapshot);
     this.refreshSplitView();
-    this.splitFeedbackText = '已撤销待生效更改，恢复为当前运行会话的分流范围。';
+    this.splitFeedbackText = '已撤销修改，继续保持当前正在生效的设置。';
     this.splitFeedbackError = false;
   }
 
@@ -764,11 +884,14 @@ struct Index {
         this.probeService.getSelfBundleName()
       );
       this.splitResolution = splitRes;
+      this.refreshPlainSplitPresentations();
       if (!splitRes.valid) {
         this.setHomeFeedback(
-          splitRes.errorMessage,
+          splitRes.requiresScopeConfirmation
+            ? '分流范围已扩大，请先前往分流页确认后再连接。'
+            : '当前分流设置尚未完成，请前往分流页调整后再连接。',
           true,
-          splitRes.requiresScopeConfirmation ? '前往应用分流确认范围' : '前往应用分流修复',
+          splitRes.requiresScopeConfirmation ? '前往分流页确认范围' : '前往分流页调整',
           'open_split'
         );
         return;
@@ -788,8 +911,9 @@ struct Index {
         this.settingsSnap.autoReconnectOnNetworkSwitch,
         this.settingsSnap.allowBackgroundRun
       );
-      if (startSnap.state === ConnectionState.CONNECTED) {
+      if (startSnap.state === ConnectionState.CONNECTED && this.controller.getActiveScopeReceipt().active) {
         this.appliedSplitSnapshot = pendingAppliedSnapshot;
+        this.appliedSplitResolution = splitRes;
       }
       this.syncRuntimeAndRefreshUi();
     } finally {
@@ -1149,16 +1273,18 @@ struct Index {
 
   private handleApplySplitMutation(res: SplitMutationResult, successHint: string): void {
     this.refreshSplitView();
+    const timingSuffix: string = this.scopeSyncStatus.isSessionActive ? '重新连接后生效' : '下次连接生效';
     if (!res.ok) {
       this.splitFeedbackText = res.errorMessage;
       this.splitFeedbackError = true;
     } else if (res.requiresConfirmation) {
-      this.splitFeedbackText = `${successHint}；分流范围已扩大，请在上方确认授权后生效。`;
+      this.splitFeedbackText = `${successHint}；范围已扩大，请在上方确认后再使用。`;
       this.splitFeedbackError = false;
+    } else if (res.skippedUnverifiedCount > 0) {
+      this.splitFeedbackText = '暂时无法识别这个应用，设置还没生效。';
+      this.splitFeedbackError = true;
     } else {
-      this.splitFeedbackText = res.skippedUnverifiedCount > 0
-        ? `${successHint}（已跳过 ${res.skippedUnverifiedCount} 个受 API 26 权限边界不可枚举的条目）`
-        : successHint;
+      this.splitFeedbackText = `${successHint}（${timingSuffix}）。`;
       this.splitFeedbackError = false;
     }
   }
@@ -1283,6 +1409,9 @@ struct Index {
             isSwitchingProfile: this.isSwitchingProfile,
             splitScopeSummary: this.splitResolution.summaryText,
             scopeSyncStatus: this.scopeSyncStatus,
+            activePlainSummary: this.activePlainSummary,
+            draftPlainSummary: this.draftPlainSummary,
+            pendingChangePreview: this.pendingChangePreview,
             scopeNeedsConfirmation: this.splitResolution.requiresScopeConfirmation || !this.splitResolution.valid,
             isReconnectingApply: this.isReconnectingApply,
             connectedDurationMs: this.connectedDurationMs,
@@ -1455,6 +1584,7 @@ struct Index {
           SplitTunnelTabView({
             themeMode: this.resolvedThemeMode(),
             showAdvancedPage: this.splitShowAdvancedPage,
+            connectionState: this.connState,
             splitMode: this.splitMode,
             routingPolicy: this.splitRoutingPolicy,
             allApps: this.splitAllApps,
@@ -1465,6 +1595,10 @@ struct Index {
             suggestionDraftPreview: this.splitSuggestionDraftPreview,
             serviceGroups: this.serviceGroupsDoc,
             scopeSyncStatus: this.scopeSyncStatus,
+            activePlainSummary: this.activePlainSummary,
+            draftPlainSummary: this.draftPlainSummary,
+            pendingChangePreview: this.pendingChangePreview,
+            expansionImpactLines: this.expansionImpactLines,
             resolution: this.splitResolution,
             rulePackStatus: this.rulePackStatus,
             api26DisclosureText: this.api26DisclosureText,
@@ -1483,34 +1617,35 @@ struct Index {
             onApplyOneTapSmartCnDirect: () => {
               if (this.splitStore !== null && this.probeService !== null) {
                 const res = this.splitStore.applyOneTapSmartCnDirect(this.probeService.getSelfBundleName());
-                this.handleApplySplitMutation(res, '已启用智能分流（国内直连）并开启 ChatGPT 与 Google 全家桶服务规则');
+                this.handleApplySplitMutation(res, '已勾选 ChatGPT 与 Google 常用网站规则');
               }
             },
             onSelectRoutingPolicy: (policy: RoutingFallbackPolicy) => {
               if (this.splitStore !== null && this.probeService !== null) {
                 const res = this.splitStore.setRoutingPolicy(policy, this.probeService.getSelfBundleName());
-                this.handleApplySplitMutation(res, '已更新路由与分流 DNS 兜底策略，重新连接后生效');
+                this.handleApplySplitMutation(res, '已更新网站分流方式');
               }
             },
             onToggleServiceGroup: (groupId: string, enable: boolean) => {
               if (this.splitStore !== null && this.probeService !== null) {
                 const res = this.splitStore.toggleServiceGroup(groupId, enable, this.probeService.getSelfBundleName());
-                this.handleApplySplitMutation(res, enable ? '已启用该服务规则组' : '已关闭该服务规则组');
+                this.handleApplySplitMutation(res, enable ? '已启用该网站服务组' : '已关闭该网站服务组');
               }
             },
             onToggleServiceItem: (serviceId: string, enable: boolean) => {
               if (this.splitStore !== null && this.probeService !== null) {
                 const res = this.splitStore.toggleServiceItem(serviceId, enable, this.probeService.getSelfBundleName());
-                this.handleApplySplitMutation(res, enable ? '已启用子服务规则' : '已关闭子服务规则');
+                this.handleApplySplitMutation(res, enable ? '已启用该网站规则' : '已关闭该网站规则');
               }
             },
             onSelectMode: (mode: SplitTunnelMode) => {
               if (this.splitStore !== null && this.probeService !== null) {
                 this.splitStore.setMode(mode, false, this.probeService.getSelfBundleName());
                 this.refreshSplitView();
+                const timing: string = this.scopeSyncStatus.isSessionActive ? '重新连接后生效' : '下次连接生效';
                 this.splitFeedbackText = this.splitResolution.requiresScopeConfirmation
-                  ? `已切换至${ClientFormatters.splitModeLabel(mode)}，请在上方确认新增范围后重新连接。`
-                  : `已切换至${ClientFormatters.splitModeLabel(mode)}，重新连接后生效。`;
+                  ? '范围已扩大，请在上方查看影响并确认。'
+                  : `已保存应用范围设置（${timing}）。`;
                 this.splitFeedbackError = false;
               }
             },
@@ -1518,7 +1653,9 @@ struct Index {
               if (this.splitStore !== null && this.probeService !== null) {
                 this.splitStore.setScopeExpansionConfirmed(true, this.probeService.getSelfBundleName());
                 this.refreshSplitView();
-                this.splitFeedbackText = '已将本次授权严格绑定至当前作用范围与规则，重新连接后生效。';
+                this.splitFeedbackText = this.scopeSyncStatus.isSessionActive
+                  ? '已确认新的分流范围，请点击「重新连接并生效」。'
+                  : '已确认新的分流范围，下次连接生效。';
                 this.splitFeedbackError = false;
               }
             },
@@ -1526,7 +1663,7 @@ struct Index {
               if (this.splitStore !== null) {
                 this.splitStore.cancelPendingScopeExpansion();
                 this.refreshSplitView();
-                this.splitFeedbackText = '已取消扩大操作并保留原已确认配置。';
+                this.splitFeedbackText = '已取消扩大范围，继续保持原设置。';
                 this.splitFeedbackError = false;
               }
             },
@@ -1534,26 +1671,28 @@ struct Index {
               if (this.splitStore !== null) {
                 this.splitStore.resetToConservativeDefault(true);
                 this.refreshSplitView();
-                this.splitFeedbackText = '已恢复保守默认范围（仅华为浏览器 · 国内直连）。';
+                this.splitFeedbackText = this.scopeSyncStatus.isSessionActive
+                  ? '已恢复默认设置（只管华为浏览器 · 自动选择），请点击「重新连接并生效」。'
+                  : '已恢复默认设置（只管华为浏览器 · 自动选择），下次连接生效。';
                 this.splitFeedbackError = false;
               }
             },
             onRevokeSelectedApp: (bundleName: string) => {
               if (this.splitStore !== null && this.probeService !== null) {
                 const res = this.splitStore.toggleAppSelection(bundleName, this.probeService.getSelfBundleName());
-                this.handleApplySplitMutation(res, '已撤销该应用选择');
+                this.handleApplySplitMutation(res, '已更新应用列表');
               }
             },
             onAddDomainException: (domain: string, target: 'direct' | 'proxy') => {
               if (this.splitStore !== null && this.probeService !== null) {
                 const res = this.splitStore.addUserDomainException(domain, target, this.probeService.getSelfBundleName());
-                this.handleApplySplitMutation(res, target === 'direct' ? '已添加直连例外域名' : '已添加代理例外域名');
+                this.handleApplySplitMutation(res, target === 'direct' ? '已添加直接打开的网站规则' : '已添加用 VPN 的网站规则');
               }
             },
             onRemoveDomainException: (domain: string, target: 'direct' | 'proxy') => {
               if (this.splitStore !== null && this.probeService !== null) {
                 const res = this.splitStore.removeUserDomainException(domain, target, this.probeService.getSelfBundleName());
-                this.handleApplySplitMutation(res, '已撤销自定义域名例外');
+                this.handleApplySplitMutation(res, '已移除手动网站规则');
               }
             },
             onRollbackRulePack: () => {
@@ -1585,21 +1724,24 @@ struct Index {
               if (this.splitStore !== null && this.probeService !== null) {
                 const res = this.splitStore.setAppException(stableId, policy, this.probeService.getSelfBundleName());
                 const label: string = policy === 'auto'
-                  ? '已移除该应用例外并恢复智能分流'
-                  : (policy === 'force_vpn' ? '已更新应用例外：指定走 VPN（已同步两层校验）' : '已更新应用例外：指定直连（已同步两层校验）');
+                  ? '已改回自动选择'
+                  : (policy === 'force_vpn' ? '已保存为总是用 VPN' : '已保存为不用 VPN');
                 this.handleApplySplitMutation(res, label);
               }
             },
-            onApplyFeasibleAllowListMode: () => {
+            onApplySafePlanForApp: (stableId: string, actionKind: SafePlanActionKind) => {
               if (this.splitStore !== null && this.probeService !== null) {
-                const res = this.splitStore.applyFeasibleAllowListForForceVpnApps(this.probeService.getSelfBundleName());
-                this.handleApplySplitMutation(res, '已切换至“仅所选 + 核心全部代理”模式，请确认范围后生效');
-              }
-            },
-            onApplyFeasibleBypassListMode: () => {
-              if (this.splitStore !== null && this.probeService !== null) {
-                const res = this.splitStore.applyFeasibleBypassListForForceDirectApps(this.probeService.getSelfBundleName());
-                this.handleApplySplitMutation(res, '已切换至“绕过所选”模式以确保直连应用在系统层绕过，请确认后生效');
+                const selfBundle: string = this.probeService.getSelfBundleName();
+                if (actionKind === 'allow_list_all_vpn') {
+                  const res = this.splitStore.applySafeForceVpnPlanForCandidate(stableId, selfBundle);
+                  this.handleApplySplitMutation(res, '已准备安全方案：只让指定应用全部用 VPN');
+                } else if (actionKind === 'bypass_list_direct') {
+                  const res = this.splitStore.applySafeForceDirectPlanForCandidate(stableId, selfBundle);
+                  this.handleApplySplitMutation(res, '已切换为「排除所选应用」以让该应用不用 VPN');
+                } else if (actionKind === 'include_browser_for_web') {
+                  const res = this.splitStore.includeBrowserAndEnableWebRule(stableId, selfBundle);
+                  this.handleApplySplitMutation(res, '已将华为浏览器加入范围并启用该网站规则');
+                }
               }
             },
             onSavePendingAppNote: (publicAppName: string) => {
@@ -1607,7 +1749,7 @@ struct Index {
                 const rec = this.splitStore.saveLocalPendingAppNote(publicAppName);
                 this.refreshSplitView();
                 this.splitFeedbackText = rec !== null
-                  ? `已仅在本机保存待核验备注“${rec.publicAppName}”（不生成流量规则，不上传）。`
+                  ? `已仅在本机记下“${rec.publicAppName}”（不会上传，也不会改联网方式）。`
                   : '请输入有效应用名称。';
                 this.splitFeedbackError = rec === null;
               }

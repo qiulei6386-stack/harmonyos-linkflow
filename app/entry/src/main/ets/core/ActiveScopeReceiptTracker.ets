@@ -189,13 +189,13 @@ export class ActiveScopeReceiptTracker {
         isSessionActive: false,
         hasReceipt: false,
         hasPendingChanges: false,
-        activeSummaryText: '未连接（连接后按下方配置生效）',
+        activeSummaryText: '未连接（下次连接生效）',
         draftSummaryText: draftResolution.summaryText,
         activeFingerprint: '',
         draftFingerprint: draftFp,
         canReconnectApply: false,
         canRevertDraft: false,
-        pendingStatusBadgeZh: '未连接'
+        pendingStatusBadgeZh: '下次连接生效'
       };
     }
 
@@ -218,7 +218,7 @@ export class ActiveScopeReceiptTracker {
       draftFingerprint: draftFp,
       canReconnectApply: canReconnectApply,
       canRevertDraft: fingerprintDiffers && hasRevertSnapshot,
-      pendingStatusBadgeZh: fingerprintDiffers ? '已修改 · 待重连生效' : '运行中 · 与当前设置一致'
+      pendingStatusBadgeZh: fingerprintDiffers ? '已修改 · 重连后生效' : '正在生效'
     };
   }
 
@@ -228,11 +228,11 @@ export class ActiveScopeReceiptTracker {
     policy: RoutingFallbackPolicy
   ): string {
     const modeZh: string = mode === SplitTunnelMode.ALL_APPS
-      ? '全量接管'
-      : (mode === SplitTunnelMode.BYPASS_LIST ? `绕过 ${splitCount} 个应用` : `仅所选 ${splitCount} 个应用`);
+      ? '手机上全部应用'
+      : (mode === SplitTunnelMode.BYPASS_LIST ? `排除 ${splitCount} 个应用` : (splitCount === 1 ? '只管 1 个应用' : `只管 ${splitCount} 个应用`));
     const policyZh: string = policy === 'designated_only'
-      ? '仅指定服务'
-      : (policy === 'global_proxy' ? '全部代理' : '国内直连');
+      ? '只管指定网站'
+      : (policy === 'global_proxy' ? '全部用 VPN' : '自动选择');
     return `${modeZh} · ${policyZh}`;
   }
 }

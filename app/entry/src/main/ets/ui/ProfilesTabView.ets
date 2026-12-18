@@ -841,7 +841,7 @@ export struct ProfilesTabView {
                   .enableAutoFill(false).copyOption(CopyOptions.None)
                   .layoutWeight(1)
                   .onChange((v: string) => { this.manualShortId = v; })
-                TextInput({ placeholder: 'uTLS 指纹', text: this.manualFingerprint })
+                TextInput({ placeholder: 'uTLS 模拟特征', text: this.manualFingerprint })
                   .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
                   .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
                   .layoutWeight(1)

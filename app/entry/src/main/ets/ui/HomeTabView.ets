@@ -5,6 +5,7 @@ import type { ConnectionVerificationStage } from '../core/ConnectionDiagnostics'
 import { HomeConnectionUiPolicy } from '../core/HomeConnectionUiPolicy';
 import type { HomePrimaryButtonState } from '../core/HomeConnectionUiPolicy';
 import type { StoredProfileMeta } from '../core/ProfileStore';
+import type { PendingChangePreview, PlainSplitSummary } from '../core/SplitPlainLanguagePresenter';
 import { ClientFormatters, ThemeColors } from './ThemeTokens';
 import type { ThemePalette } from './ThemeTokens';
 
@@ -23,18 +24,46 @@ export struct HomeTabView {
   @Prop activeProfileMetaLine: string = '';
   @Prop quickSwitchProfiles: Array<StoredProfileMeta> = [];
   @Prop isSwitchingProfile: boolean = false;
-  @Prop splitScopeSummary: string = '仅华为浏览器 · 国内直连';
+  @Prop splitScopeSummary: string = '只管华为浏览器 · 自动选择';
   @Prop scopeSyncStatus: ScopeSyncStatus = {
     isSessionActive: false,
     hasReceipt: false,
     hasPendingChanges: false,
-    activeSummaryText: '未连接（连接后按下方配置生效）',
-    draftSummaryText: '仅华为浏览器 · 国内直连',
+    activeSummaryText: '未连接（下次连接生效）',
+    draftSummaryText: '只管华为浏览器 · 自动选择',
     activeFingerprint: '',
     draftFingerprint: '',
     canReconnectApply: false,
     canRevertDraft: false,
-    pendingStatusBadgeZh: '未连接'
+    pendingStatusBadgeZh: '下次连接生效'
+  };
+  @Prop activePlainSummary: PlainSplitSummary = {
+    headline: '自动选择（推荐）',
+    compactTag: '只管华为浏览器 · 自动选择',
+    managedAppsLine: '连接后只管华为浏览器，其他 App 照常上网。',
+    routingBehaviorLine: '国内网站直接打开，其他网站用 VPN。',
+    explanation: '连接后只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。',
+    lifecycleBadge: '下次连接生效',
+    isPureConservativeDefault: true,
+    isUnverifiable: false
+  };
+  @Prop draftPlainSummary: PlainSplitSummary = {
+    headline: '自动选择（推荐）',
+    compactTag: '只管华为浏览器 · 自动选择',
+    managedAppsLine: '连接后只管华为浏览器，其他 App 照常上网。',
+    routingBehaviorLine: '国内网站直接打开，其他网站用 VPN。',
+    explanation: '连接后只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。',
+    lifecycleBadge: '下次连接生效',
+    isPureConservativeDefault: true,
+    isUnverifiable: false
+  };
+  @Prop pendingChangePreview: PendingChangePreview = {
+    hasPendingChanges: false,
+    previousStateLine: '',
+    nextImpactLine: '',
+    diffBullets: [],
+    canReconnectApply: false,
+    canRevertDraft: false
   };
   @Prop scopeNeedsConfirmation: boolean = false;
   @Prop isReconnectingApply: boolean = false;
@@ -141,36 +170,38 @@ export struct HomeTabView {
       return this.effectiveTotalProfileCount() > 0 ? '已就绪 · 点击上方按钮一键建立安全连接' : '请先添加您的已授权节点配置';
     }
     if (this.connectionState === ConnectionState.DISCONNECTING) {
-      return '正在断开连接并释放系统隧道，请稍候';
+      return '正在断开连接并清理隧道，请稍候';
     }
     if (this.connectionState === ConnectionState.CONNECTING) {
-      return '正在建立 VPN 隧道与网络核心，可随时点击取消';
+      return '正在建立 VPN 连接，可随时点击取消';
     }
     if (this.connectionState === ConnectionState.RETRYING) {
       return this.isPhysicalOnline
-        ? '物理网络已恢复，正在受限退避恢复连接'
-        : '当前无物理网络，已暂停无效拨号等待网络恢复';
+        ? '网络已恢复，正在自动重新连接'
+        : '当前无网络连接，已暂停重试等待恢复';
     }
     if (this.connectionState === ConnectionState.ACTION_REQUIRED) {
-      return '需要您完成系统 VPN 授权或分流范围确认（并非断流）';
+      return '需要完成系统 VPN 授权或确认分流范围（并非断流）';
     }
     if (this.connectionState === ConnectionState.FAILED) {
-      return '连接未建立或已停止自动重试，请检查网络或配置后重试';
+      return '连接未建立或已停止重试，请检查网络或配置后重试';
     }
-    // CONNECTED: strictly distinguish core ready vs verified usable vs idle vs stalled
+    // CONNECTED: strictly distinguish saved vs active rule vs verified internet reachability
     if (this.verificationStage === 'VERIFIED_USABLE') {
-      return '端到端核验通过 · 业务连接真实可用';
+      return '已连接，且已确认可以正常联网';
     }
     if (this.verificationStage === 'VERIFYING') {
-      return '正在通过预期通道执行非缓存连通性核验…';
+      return '已连接，正在确认网页是否能正常打开…';
     }
     if (this.verificationStage === 'IDLE_NO_TRAFFIC') {
-      return '隧道已保持连接 · 当前空闲暂无业务流量';
+      return '已连接，当前空闲暂无业务流量';
     }
     if (this.verificationStage === 'CONFIRMED_STALLED') {
-      return '检测到通道异常 · 正在分级恢复，详情可在诊断日志查看';
+      return '检测到网络异常，正在自动尝试恢复';
     }
-    return '核心已就绪 · 尚未完成业务连通核验（可在纳入分流的应用中访问或按需核验）';
+    return this.scopeSyncStatus.hasReceipt
+      ? '已连接（分流设置已生效，暂未确认网页是否能正常打开）'
+      : '已连接，正在同步分流状态（暂未确认网页是否能正常打开）';
   }
 
   private resolveAuthoritativeStatusColor(): string {
@@ -206,7 +237,7 @@ export struct HomeTabView {
                 .fontSize(18)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette().textPrimary)
-              Text('安全网络连接管理')
+              Text('安全网络连接')
                 .fontSize(10)
                 .fontColor(this.palette().textMuted)
             }
@@ -499,43 +530,59 @@ export struct HomeTabView {
 
                 Divider().color(this.palette().borderSubtle).strokeWidth(1)
 
-                // Active-vs-Draft Split Scope Display (always grounded in live Extension receipt when connected)
+                // Active-vs-Draft Split Scope Display (100% consistent plain language with SplitTunnelTabView)
                 Column({ space: 6 }) {
-                  Row({ space: 6 }) {
-                    Text(this.scopeSyncStatus.isSessionActive ? '正在生效范围' : '计划作用范围')
-                      .fontSize(12)
-                      .fontColor(this.palette().textMuted)
-                    Text(this.scopeSyncStatus.isSessionActive
-                      ? this.scopeSyncStatus.activeSummaryText
-                      : this.splitScopeSummary)
-                      .fontSize(12)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.scopeNeedsConfirmation ? this.palette().warnAmber : this.palette().glowBlue)
-                      .layoutWeight(1)
-                      .textAlign(TextAlign.End)
-                      .maxLines(2)
+                  Column({ space: 4 }) {
+                    Row({ space: 6 }) {
+                      Text(this.isConnectedOrActive()
+                        ? (this.scopeSyncStatus.hasReceipt ? '当前分流（正在生效）' : '当前分流（暂无法核实）')
+                        : '分流设置（下次连接生效）')
+                        .fontSize(12)
+                        .fontColor(this.palette().textMuted)
+                        .layoutWeight(1)
+                      Text(this.isConnectedOrActive()
+                        ? this.activePlainSummary.headline
+                        : this.draftPlainSummary.headline)
+                        .fontSize(12)
+                        .fontWeight(600)
+                        .fontColor(this.scopeNeedsConfirmation ? this.palette().warnAmber : this.palette().glowBlue)
+                      Image($r('app.media.ic_chevron_right'))
+                        .width(16)
+                        .height(16)
+                        .objectFit(ImageFit.Contain)
+                        .fillColor(this.palette().textMuted)
+                    }
+                    .width('100%')
+
+                    Text(this.isConnectedOrActive()
+                      ? this.activePlainSummary.explanation
+                      : this.draftPlainSummary.explanation)
+                      .fontSize(11)
+                      .fontColor(this.palette().textSecondary)
+                      .width('100%')
+                      .maxLines(3)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    Image($r('app.media.ic_chevron_right'))
-                      .width(16)
-                      .height(16)
-                      .objectFit(ImageFit.Contain)
-                      .fillColor(this.palette().textMuted)
                   }
                   .width('100%')
                   .constraintSize({ minHeight: 44 })
-                  .accessibilityText('查看或编辑智能分流作用范围')
+                  .accessibilityText('查看或更改分流设置')
                   .onClick(() => {
                     this.onOpenSplitTab();
                   })
 
-                  if (this.scopeSyncStatus.isSessionActive && this.scopeSyncStatus.hasPendingChanges) {
+                  if (this.pendingChangePreview.hasPendingChanges) {
                     Column({ space: 6 }) {
-                      Text(`待重连设置：${this.scopeSyncStatus.draftSummaryText}`)
+                      Text(`原状态：${this.pendingChangePreview.previousStateLine}`)
                         .fontSize(11)
+                        .fontColor(this.palette().textSecondary)
+                        .width('100%')
+                      Text(`改后影响：${this.pendingChangePreview.nextImpactLine}`)
+                        .fontSize(11)
+                        .fontWeight(600)
                         .fontColor(this.palette().warnAmber)
                         .width('100%')
                       Row({ space: 8 }) {
-                        Button(this.isReconnectingApply ? '正在重连应用…' : '重连应用更改')
+                        Button(this.isReconnectingApply ? '正在重新连接…' : '重新连接并生效')
                           .constraintSize({ minHeight: 44 })
                           .fontSize(11)
                           .fontWeight(600)
@@ -543,12 +590,12 @@ export struct HomeTabView {
                           .backgroundColor(this.palette().buttonBlue)
                           .borderRadius(8)
                           .layoutWeight(1)
-                          .enabled(this.scopeSyncStatus.canReconnectApply && !this.isReconnectingApply)
+                          .enabled(this.pendingChangePreview.canReconnectApply && !this.isReconnectingApply)
                           .onClick(() => {
                             this.onReconnectApplyChanges();
                           })
-                        if (this.scopeSyncStatus.canRevertDraft) {
-                          Button('撤销')
+                        if (this.pendingChangePreview.canRevertDraft) {
+                          Button('撤销修改')
                             .constraintSize({ minHeight: 44 })
                             .fontSize(11)
                             .fontColor(this.palette().textSecondary)

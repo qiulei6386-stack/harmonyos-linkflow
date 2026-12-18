@@ -210,12 +210,12 @@ export class SplitScopeFingerprint {
         }
       }
       if (candidate.mode === SplitTunnelMode.ALL_APPS) {
-        impactLines.push('接管模式扩大为“全量模式”：设备所有第三方应用流量将进入隧道分流。');
+        impactLines.push('管理范围扩大为「手机上全部应用」：原本直接上网的其他 App 也会交给分流规则处理。');
       } else if (candidate.mode === SplitTunnelMode.BYPASS_LIST && baseline.mode === SplitTunnelMode.ALLOW_LIST) {
         impactLines.push(
           candidate.blockedApplications.length > 0
-            ? `接管模式扩大为“绕过所选”：除已排除的 ${candidate.blockedApplications.length} 个应用外，其余全部应用将进入隧道分流。`
-            : '接管模式扩大为“绕过所选”（当前未排除其他应用）：其余全部应用将进入隧道分流。'
+            ? `管理范围扩大为「排除所选应用」：除已排除的 ${candidate.blockedApplications.length} 个应用外，手机上其他 App 都会交给分流规则处理。`
+            : '管理范围扩大为「排除所选应用」（当前未排除其他应用）：手机上其他 App 都会交给分流规则处理。'
         );
       }
     } else if (candidate.mode === SplitTunnelMode.ALLOW_LIST) {
@@ -226,7 +226,7 @@ export class SplitScopeFingerprint {
         }
       }
       if (addedTrusted.length > 0) {
-        impactLines.push(`“仅所选”列表新增 ${addedTrusted.length} 个应用进入隧道接管范围。`);
+        impactLines.push(`「只管选中的应用」新增 ${addedTrusted.length} 个应用进入 VPN 管理范围。`);
       }
     } else if (candidate.mode === SplitTunnelMode.BYPASS_LIST) {
       // Removing an app from blockedApplications EXPANDS VPN capture scope because that app is now proxied!
@@ -237,7 +237,7 @@ export class SplitScopeFingerprint {
         }
       }
       if (removedBlocked.length > 0) {
-        impactLines.push(`“绕过所选”移除了 ${removedBlocked.length} 个排除项，对应应用流量将开始进入隧道。`);
+        impactLines.push(`「排除所选应用」移除了 ${removedBlocked.length} 个排除项，这些应用将重新交给分流规则处理。`);
       }
     }
 
@@ -245,9 +245,9 @@ export class SplitScopeFingerprint {
       SplitScopeFingerprint.policyBroadnessRank(baseline.routingPolicy);
     if (routingExpanded) {
       if (candidate.routingPolicy === 'global_proxy') {
-        impactLines.push('分流规则扩大为“全部代理（仅局域网直连）”：未识别与国内流量也将经代理转发。');
+        impactLines.push('联网方式扩大为「所管应用全部用 VPN」：原本直接打开的国内网站也会改走 VPN。');
       } else if (candidate.routingPolicy === 'overseas_proxy') {
-        impactLines.push('分流规则扩大为“智能分流（国内直连，境外默认代理）”：未命中直连规则的境外/未识别流量将经代理转发。');
+        impactLines.push('联网方式扩大为「自动选择（国内网站直接打开，其他网站用 VPN）」：未命中直连规则的海外网站会改走 VPN。');
       }
     }
 
@@ -258,7 +258,7 @@ export class SplitScopeFingerprint {
       }
     }
     if (addedServices.length > 0) {
-      impactLines.push(`新增 ${addedServices.length} 项境外服务规则组走代理通道。`);
+      impactLines.push(`新增 ${addedServices.length} 项指定网站用 VPN（仅影响浏览器里访问对应网站）。`);
     }
 
     for (let i = 0; i < candidate.userProxyDomains.length; i++) {
@@ -268,7 +268,7 @@ export class SplitScopeFingerprint {
       }
     }
     if (addedProxy.length > 0) {
-      impactLines.push(`新增 ${addedProxy.length} 条自定义强制代理域名例外。`);
+      impactLines.push(`新增 ${addedProxy.length} 个手动指定走 VPN 的网站。`);
     }
 
     for (let i = 0; i < baseline.userDirectDomains.length; i++) {
@@ -278,7 +278,7 @@ export class SplitScopeFingerprint {
       }
     }
     if (removedDirect.length > 0) {
-      impactLines.push(`移除了 ${removedDirect.length} 条自定义直连例外域名。`);
+      impactLines.push(`移除了 ${removedDirect.length} 个手动直连网站，它们将按默认规则联网。`);
     }
 
     const expanded: boolean = modeExpanded ||
