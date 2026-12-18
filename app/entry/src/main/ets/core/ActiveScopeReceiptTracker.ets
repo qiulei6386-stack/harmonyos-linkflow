@@ -178,9 +178,12 @@ export class ActiveScopeReceiptTracker {
   public compareWithDraft(
     connState: ConnectionState,
     draftResolution: EffectiveSplitResolution,
-    hasRevertSnapshot: boolean
+    hasRevertSnapshot: boolean,
+    isVerifyingConnection: boolean = false
   ): ScopeSyncStatus {
-    const isSessionActive: boolean = connState === ConnectionState.CONNECTED && this.receipt.active;
+    const isSessionActive: boolean = !isVerifyingConnection &&
+      connState === ConnectionState.CONNECTED &&
+      this.receipt.active;
     const draftFp: string = draftResolution.candidateScopeFingerprint;
     const activeFp: string = this.receipt.appliedScopeFingerprint;
 
@@ -189,13 +192,13 @@ export class ActiveScopeReceiptTracker {
         isSessionActive: false,
         hasReceipt: false,
         hasPendingChanges: false,
-        activeSummaryText: '未连接（下次连接生效）',
+        activeSummaryText: isVerifyingConnection ? '正在核对连接状态…' : '未连接（下次连接生效）',
         draftSummaryText: draftResolution.summaryText,
         activeFingerprint: '',
         draftFingerprint: draftFp,
         canReconnectApply: false,
         canRevertDraft: false,
-        pendingStatusBadgeZh: '下次连接生效'
+        pendingStatusBadgeZh: isVerifyingConnection ? '正在核对连接' : '下次连接生效'
       };
     }
 

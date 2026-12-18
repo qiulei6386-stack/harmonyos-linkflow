@@ -33,10 +33,22 @@ export class HomeConnectionUiPolicy {
     totalProfileCount: number,
     isPhysicalOnline: boolean,
     isBusy: boolean,
-    isStoppingBusy: boolean = false
+    isStoppingBusy: boolean = false,
+    isVerifyingReattach: boolean = false
   ): HomePrimaryButtonState {
     const hasProfiles: boolean = totalProfileCount > 0;
     const active: boolean = HomeConnectionUiPolicy.isActiveOrTransitioning(connectionState);
+
+    if (isVerifyingReattach) {
+      const allowCancelVerify: boolean = !isStoppingBusy;
+      return {
+        hasProfiles: hasProfiles,
+        isActiveSession: true,
+        canTap: allowCancelVerify,
+        action: allowCancelVerify ? 'disconnect' : 'noop_busy',
+        subtitleText: allowCancelVerify ? '正在核对系统连接 · 点击可重置' : '正在重置连接状态…'
+      };
+    }
 
     if (active) {
       if (connectionState === ConnectionState.CONNECTING) {

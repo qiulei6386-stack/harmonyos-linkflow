@@ -3,7 +3,8 @@ import {
   DesiredVpnAction,
   ExtensionLifecycleState,
   SplitTunnelMode,
-  Stage1ProbePhase
+  Stage1ProbePhase,
+  SystemVpnActiveCheck
 } from '../common/ProbeModels';
 import type {
   ExtensionCoreMetrics,
@@ -143,6 +144,10 @@ export class ConnectionController {
   private isScreenActive: boolean = true;
   private seenSysEventIds: Set<string> = new Set<string>();
   private cmdSeq: number = 0;
+  private uiInstanceId: string = '';
+  private reattachVerificationPending: boolean = false;
+  private reattachBaselineExtUpdatedAtMs: number = 0;
+  private reattachVerificationNote: string = '';
   private lastSyncCmdMs: number = 0;
   private lastConsumedMetricsMs: number = 0;
   private lastConsumedCoreSessionId: number = 0;
@@ -258,6 +263,51 @@ export class ConnectionController {
     return this.reconnectPolicy.isNetworkAvailable();
   }
 
+  public isReattachVerificationPending(): boolean {
+    return this.reattachVerificationPending;
+  }
+
+  public getReattachVerificationNote(): string {
+    return this.reattachVerificationNote;
+  }
+
+  /**
+   * When UI returns from background or screen-off while holding a previously connected session,
+   * if the extension snapshot is stale (>15s), enter non-destructive verification ("正在核对连接")
+   * and immediately send a SYNC_METRICS probe so live extension ownership is re-corroborated with OS VPN state.
+   */
+  public beginForegroundReverificationIfStale(maxFreshAgeMs: number = 15000): boolean {
+    if (!this.activeStage2Mode || this.reattachVerificationPending) {
+      return this.reattachVerificationPending;
+    }
+    const curState: ConnectionState = this.stateMachine.getSnapshot().state;
+    if (curState !== ConnectionState.CONNECTED) {
+      return false;
+    }
+    const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    const now: number = Date.now();
+    const isFresh: boolean = extSnap.extensionAlive &&
+      extSnap.coreRunning === true &&
+      extSnap.tunFd >= 0 &&
+      ((extSnap.updatedAtMs > 0 && now >= extSnap.updatedAtMs && (now - extSnap.updatedAtMs) <= maxFreshAgeMs) ||
+        (extSnap.coreMetrics !== undefined &&
+          extSnap.coreMetrics.sampledAtMs > 0 &&
+          now >= extSnap.coreMetrics.sampledAtMs &&
+          (now - extSnap.coreMetrics.sampledAtMs) <= maxFreshAgeMs));
+    if (isFresh) {
+      return false;
+    }
+    this.reattachVerificationPending = true;
+    this.reattachBaselineExtUpdatedAtMs = extSnap.updatedAtMs;
+    this.reattachVerificationNote = '正在核对后台连接状态…';
+    if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+      this.activeScopeTracker.clear();
+    }
+    this.lastSyncCmdMs = 0;
+    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
+    return true;
+  }
+
   public getActiveScopeReceipt(): ActiveRuntimeScopeReceipt {
     return this.activeScopeTracker.getReceipt();
   }
@@ -269,7 +319,8 @@ export class ConnectionController {
     return this.activeScopeTracker.compareWithDraft(
       this.stateMachine.getState(),
       draftResolution,
-      hasRevertSnapshot
+      hasRevertSnapshot,
+      this.reattachVerificationPending
     );
   }
 
@@ -578,7 +629,8 @@ export class ConnectionController {
     const extRunningLive: boolean = extSnap.extensionAlive &&
       extSnap.coreRunning === true &&
       vpnSnap.tunFd >= 0 &&
-      vpnSnap.dataPlaneAttached;
+      vpnSnap.dataPlaneAttached &&
+      vpnSnap.osVpnCheck !== SystemVpnActiveCheck.NO_VPN;
 
     if (extRunningLive && !this.activeStage2Mode) {
       const now: number = Date.now();
@@ -586,15 +638,27 @@ export class ConnectionController {
       this.activeRequestId = extSnap.requestId;
       this.lastFormalMode = extSnap.requestId.startsWith('client_');
       this.lastDryRun = vpnSnap.connectionStateMirror === ConnectionState.DISCONNECTED;
+      this.reattachVerificationPending = true;
+      this.reattachBaselineExtUpdatedAtMs = extSnap.updatedAtMs;
+      this.reattachVerificationNote = '正在核对系统连接状态…';
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
       const gen: number = this.stateMachine.beginConnecting(
         extSnap.requestId.length > 0 ? extSnap.requestId : `reattach_${now}`,
-        'ui_cold_reattach',
+        'ui_cold_reattach_verifying',
         now
       );
       this.activeCtrlGeneration = gen;
       this.reconnectPolicy.onUserStartRequested();
+      // Only promote to CONNECTED if OS VPN active check ALREADY succeeded AND snapshot is fresh;
+      // otherwise stay in CONNECTING ("正在核对连接") and request a live SYNC_METRICS heartbeat.
       this.reconcileIntoStateMachine(vpnSnap, extSnap);
-      void this.pushNotificationUpdate();
+      if (this.reattachVerificationPending) {
+        this.maybeRequestMetricsSync();
+      } else {
+        void this.pushNotificationUpdate();
+      }
       return this.stateMachine.getSnapshot();
     }
 
@@ -1238,6 +1302,9 @@ export class ConnectionController {
 
     if (!isAutoRecovery) {
       this.activeRequestId = '';
+      this.reattachVerificationPending = false;
+      this.reattachBaselineExtUpdatedAtMs = 0;
+      this.reattachVerificationNote = '';
       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
         this.activeScopeTracker.clear();
       }
@@ -1460,6 +1527,9 @@ export class ConnectionController {
       this.reconnectPolicy.onUserManualStop();
       this.activeStage2Mode = false;
       this.activeRequestId = '';
+      this.reattachVerificationPending = false;
+      this.reattachBaselineExtUpdatedAtMs = 0;
+      this.reattachVerificationNote = '';
       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
         this.activeScopeTracker.clear();
       }
@@ -1787,7 +1857,8 @@ export class ConnectionController {
     if (!this.uiVisible || !this.isScreenActive || !this.activeStage2Mode) {
       return;
     }
-    if (now - this.lastSyncCmdMs < 3000) {
+    const minIntervalMs: number = this.reattachVerificationPending ? 1500 : 3000;
+    if (now - this.lastSyncCmdMs < minIntervalMs) {
       return;
     }
     this.lastSyncCmdMs = now;
@@ -1812,12 +1883,21 @@ export class ConnectionController {
     networkEpoch?: number,
     autoReconnectEnabled?: boolean
   ): void {
+    if (this.uiInstanceId === undefined || this.uiInstanceId.length === 0) {
+      const randSuffix: number = Math.floor(Math.random() * 1000000000);
+      this.uiInstanceId = `ui_${Date.now()}_${randSuffix}`;
+    }
+    const prevCmd: UiRuntimeCommand | null = this.probeService.getBridge().loadUiRuntimeCommand();
+    if (prevCmd !== null && prevCmd !== undefined && prevCmd.seq > this.cmdSeq) {
+      this.cmdSeq = prevCmd.seq;
+    }
     this.cmdSeq += 1;
     const targetGen: number = (this.activeExtensionGeneration !== undefined && this.activeExtensionGeneration > 0)
       ? this.activeExtensionGeneration
       : this.activeCtrlGeneration;
     const cmd: UiRuntimeCommand = {
       seq: this.cmdSeq,
+      uiInstanceId: this.uiInstanceId,
       generation: targetGen,
       action: action,
       powerMode: powerMode.length > 0 ? powerMode : undefined,
@@ -1841,6 +1921,9 @@ export class ConnectionController {
   }
 
   private async pushNotificationUpdate(): Promise<void> {
+    if (this.reattachVerificationPending) {
+      return;
+    }
     const smSnap: ConnectionStateSnapshot = this.stateMachine.getSnapshot();
     const telSnap: StabilityTelemetrySnapshot = this.telemetry.getSnapshot(Date.now());
     const rates: TrafficRateSample = this.rateTracker.getLatest();
@@ -2026,7 +2109,42 @@ export class ConnectionController {
       return;
     }
 
-    if (vpnSnap.tunFd >= 0) {
+    const verifyingReattach: boolean = this.reattachVerificationPending === true;
+
+    // P0 Stale-Reattach Clearance: when OS confirms NO_VPN (or persisted extension is already ended)
+    // during cold-start/upgrade/foreground verification, clear stale connection, receipt, timer,
+    // and notification immediately WITHOUT auto-relaunching a dead past session.
+    if (
+      verifyingReattach &&
+      (vpnSnap.osVpnCheck === SystemVpnActiveCheck.NO_VPN ||
+        (vpnSnap.phase === Stage1ProbePhase.IDLE && !vpnSnap.extensionAlive))
+    ) {
+      this.reattachVerificationPending = false;
+      this.reattachBaselineExtUpdatedAtMs = 0;
+      this.reattachVerificationNote = '';
+      this.activeStage2Mode = false;
+      this.activeRequestId = '';
+      this.connectWatchdog.cancel();
+      this.retryScheduler.cancel();
+      this.reconnectPolicy.onUserManualStop();
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
+      if (this.rateTracker !== undefined && this.rateTracker !== null) {
+        this.rateTracker.reset();
+      }
+      this.stateMachine.completeDisconnected(
+        gen,
+        vpnSnap.note.length > 0 ? vpnSnap.note : '系统确认当前无本应用 VPN 隧道，已清理旧连接状态。',
+        now
+      );
+      if (this.notificationService !== undefined && this.notificationService !== null) {
+        void this.notificationService.cancelCard();
+      }
+      return;
+    }
+
+    if (vpnSnap.tunFd >= 0 && !verifyingReattach) {
       this.stateMachine.attachTunDescriptor(gen, vpnSnap.tunFd, now);
     }
 
@@ -2039,6 +2157,9 @@ export class ConnectionController {
       vpnSnap.tunFd >= 0 &&
       vpnSnap.connectionStateMirror === ConnectionState.DISCONNECTED
     ) {
+      this.reattachVerificationPending = false;
+      this.reattachBaselineExtUpdatedAtMs = 0;
+      this.reattachVerificationNote = '';
       this.connectWatchdog.cancel();
       this.retryScheduler.clearProcessedErrors();
       this.retryScheduler.cancel();
@@ -2058,6 +2179,33 @@ export class ConnectionController {
       vpnSnap.tunFd >= 0 &&
       vpnSnap.connectionStateMirror === ConnectionState.CONNECTED
     ) {
+      if (verifyingReattach) {
+        const osConfirmedActive: boolean = vpnSnap.osVpnCheck === SystemVpnActiveCheck.VPN_STILL_ACTIVE;
+        const baseTs: number = this.reattachBaselineExtUpdatedAtMs !== undefined ? this.reattachBaselineExtUpdatedAtMs : 0;
+        const extFreshOrResponded: boolean =
+          (baseTs > 0 && extSnap.updatedAtMs > baseTs) ||
+          (extSnap.updatedAtMs > 0 && now >= extSnap.updatedAtMs && (now - extSnap.updatedAtMs) <= 15000) ||
+          (extSnap.coreMetrics !== undefined &&
+            extSnap.coreMetrics.sampledAtMs > 0 &&
+            now >= extSnap.coreMetrics.sampledAtMs &&
+            (now - extSnap.coreMetrics.sampledAtMs) <= 15000);
+        if (!osConfirmedActive || !extFreshOrResponded) {
+          // Unknown OS state or uncorroborated VPN (could belong to another VPN app):
+          // NEVER report CONNECTED and NEVER emit an active split-tunnel receipt.
+          this.reattachVerificationNote = osConfirmedActive
+            ? '检测到系统 VPN，但未收到 LinkFlow 核心最新回应（可能为其他 VPN），暂不标记为已连接'
+            : '正在核对系统连接状态（暂未获得系统确认），暂不标记为已连接';
+          if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+            this.activeScopeTracker.clear();
+          }
+          return;
+        }
+        this.reattachVerificationPending = false;
+        this.reattachBaselineExtUpdatedAtMs = 0;
+        this.reattachVerificationNote = '';
+        this.stateMachine.attachTunDescriptor(gen, vpnSnap.tunFd, now);
+      }
+
       this.connectWatchdog.cancel();
       if (this.stateMachine.getState() !== ConnectionState.CONNECTED) {
         const wasRetry: boolean = this.recoveryInProgress || this.reconnectPolicy.getAttemptCount() > 0;
@@ -2084,6 +2232,35 @@ export class ConnectionController {
           extSnap,
           vpnSnap
         );
+      }
+      return;
+    }
+
+    // Silent OS VPN disappearance (revocation or external termination while extension did not write DESTROYED)
+    if (
+      vpnSnap.osVpnCheck === SystemVpnActiveCheck.NO_VPN &&
+      vpnSnap.phase === Stage1ProbePhase.IDLE &&
+      !vpnSnap.extensionAlive &&
+      extSnap.lifecycleState !== ExtensionLifecycleState.DESTROYED
+    ) {
+      this.activeStage2Mode = false;
+      this.activeRequestId = '';
+      this.connectWatchdog.cancel();
+      this.retryScheduler.cancel();
+      this.reconnectPolicy.onUserManualStop();
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
+      if (this.rateTracker !== undefined && this.rateTracker !== null) {
+        this.rateTracker.reset();
+      }
+      this.stateMachine.completeDisconnected(
+        gen,
+        vpnSnap.note.length > 0 ? vpnSnap.note : '系统确认当前无本应用 VPN 隧道，已收敛为未连接。',
+        now
+      );
+      if (this.notificationService !== undefined && this.notificationService !== null) {
+        void this.notificationService.cancelCard();
       }
       return;
     }

@@ -291,7 +291,10 @@ export class ClientFormatters {
     return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   }
 
-  public static stateDisplayTitle(state: ConnectionState): string {
+  public static stateDisplayTitle(state: ConnectionState, isVerifyingReattach: boolean = false): string {
+    if (isVerifyingReattach) {
+      return '正在核对连接';
+    }
     switch (state) {
       case ConnectionState.CONNECTING:
         return '连接中…';

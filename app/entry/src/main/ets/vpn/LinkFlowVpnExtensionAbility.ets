@@ -83,6 +83,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private coreEnabledForSession: boolean = false;
   private extEventSeq: number = 0;
   private lastHandledCmdSeq: number = 0;
+  private lastHandledUiInstanceId: string = '';
+  private lastHandledCmdUpdatedAtMs: number = 0;
   private lastCoreMetrics: ExtensionCoreMetrics | null = null;
   private activeWant: Want | null = null;
   private activeRequest: VpnProbeRequest | null = null;
@@ -124,6 +126,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.rebuildingTunnel = false;
     this.activeRebuildOpId = 0;
     this.coreRunning = false;
+    this.lastHandledCmdSeq = 0;
+    this.lastHandledUiInstanceId = '';
+    this.lastHandledCmdUpdatedAtMs = 0;
     this.lastCoreMetrics = null;
     this.activeSingBoxConfigJson = '';
     this.prevObservedCoreSessionId = 0;
@@ -1443,10 +1448,32 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
     const cmd: UiRuntimeCommand | null = this.bridge.loadUiRuntimeCommand();
-    if (cmd === null || cmd.seq <= this.lastHandledCmdSeq) {
+    if (cmd === null || cmd === undefined) {
+      return;
+    }
+    // Always validate current session generation BEFORE advancing sequence state so wrong/stale-gen
+    // commands never execute and never pollute lastHandledCmdSeq.
+    if (cmd.generation > 0 && this.activeGeneration > 0 && cmd.generation !== this.activeGeneration) {
+      return;
+    }
+    const incomingUiId: string = cmd.uiInstanceId !== undefined ? cmd.uiInstanceId : '';
+    const lastUiId: string = this.lastHandledUiInstanceId !== undefined ? this.lastHandledUiInstanceId : '';
+    const lastCmdTs: number = this.lastHandledCmdUpdatedAtMs !== undefined ? this.lastHandledCmdUpdatedAtMs : 0;
+    if (incomingUiId.length > 0 && lastUiId.length > 0 && incomingUiId !== lastUiId) {
+      // A newer UI instance restarted while this Extension stayed alive; reject only strictly older timestamps.
+      if (cmd.updatedAtMs < lastCmdTs) {
+        return;
+      }
+    } else if (cmd.seq <= this.lastHandledCmdSeq) {
       return;
     }
     this.lastHandledCmdSeq = cmd.seq;
+    if (incomingUiId.length > 0) {
+      this.lastHandledUiInstanceId = incomingUiId;
+    }
+    if (cmd.updatedAtMs >= lastCmdTs) {
+      this.lastHandledCmdUpdatedAtMs = cmd.updatedAtMs;
+    }
 
     if (cmd.action === 'UPDATE_AUTO_RECONNECT') {
       if (cmd.autoReconnectEnabled !== undefined) {

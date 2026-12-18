@@ -16,6 +16,39 @@ import type {
 } from './ProbeModels';
 
 export class VpnStateReconciler {
+  public static readonly REATTACH_FRESHNESS_WINDOW_MS: number = 15000;
+
+  /**
+   * Returns true ONLY when the extension runtime snapshot is provably fresh (within maxFreshAgeMs)
+   * or has demonstrably advanced past the pre-check baseline (proving the live LinkFlow extension
+   * responded to our SYNC_METRICS probe rather than belonging to a stale crash/upgrade or another VPN app).
+   */
+  public static isSnapshotFreshForReattach(
+    extSnap: ExtensionRuntimeSnapshot,
+    nowMs: number,
+    baselineExtUpdatedAtMs: number = 0,
+    maxFreshAgeMs: number = VpnStateReconciler.REATTACH_FRESHNESS_WINDOW_MS
+  ): boolean {
+    if (!extSnap.extensionAlive || extSnap.coreRunning !== true || extSnap.tunFd < 0) {
+      return false;
+    }
+    if (baselineExtUpdatedAtMs > 0 && extSnap.updatedAtMs > baselineExtUpdatedAtMs) {
+      return true;
+    }
+    if (extSnap.updatedAtMs > 0 && nowMs >= extSnap.updatedAtMs && (nowMs - extSnap.updatedAtMs) <= maxFreshAgeMs) {
+      return true;
+    }
+    if (
+      extSnap.coreMetrics !== undefined &&
+      extSnap.coreMetrics.sampledAtMs > 0 &&
+      nowMs >= extSnap.coreMetrics.sampledAtMs &&
+      (nowMs - extSnap.coreMetrics.sampledAtMs) <= maxFreshAgeMs
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   public static reconcile(
     uiControl: UiVpnControlState,
     extSnap: ExtensionRuntimeSnapshot,
@@ -48,6 +81,7 @@ export class VpnStateReconciler {
           : 'VpnConnection.destroy() failed';
         failSnap.activeSplitMode = uiControl.activeSplitMode;
         failSnap.extensionAlive = extSnap.extensionAlive;
+        failSnap.osVpnCheck = osVpnCheck;
         failSnap.note = 'VPN teardown failed in extension destroy(); check error details.';
         return failSnap;
       }
@@ -68,6 +102,7 @@ export class VpnStateReconciler {
         uiFailSnap.lastErrorMessage = uiControl.lastErrorMessage;
         uiFailSnap.activeSplitMode = uiControl.activeSplitMode;
         uiFailSnap.extensionAlive = extBelongsToStop ? extSnap.extensionAlive : false;
+        uiFailSnap.osVpnCheck = osVpnCheck;
         uiFailSnap.note = 'stopVpnExtensionAbility() failed; real system error preserved.';
         return uiFailSnap;
       }
@@ -92,6 +127,7 @@ export class VpnStateReconciler {
         idleSnap.authorizationGranted = uiControl.authorizationGranted;
         idleSnap.activeSplitMode = uiControl.activeSplitMode;
         idleSnap.extensionAlive = false;
+        idleSnap.osVpnCheck = osVpnCheck;
         idleSnap.note = 'VpnExtensionAbility stopped and VpnConnection.destroy() confirmed (tunFd=-1).';
         return idleSnap;
       }
@@ -116,6 +152,7 @@ export class VpnStateReconciler {
         recoveredSnap.authorizationGranted = uiControl.authorizationGranted;
         recoveredSnap.activeSplitMode = uiControl.activeSplitMode;
         recoveredSnap.extensionAlive = false;
+        recoveredSnap.osVpnCheck = osVpnCheck;
         recoveredSnap.note = osVpnCheck === SystemVpnActiveCheck.NO_VPN
           ? 'stopVpnExtensionAbility confirmed and system reports zero active BEARER_VPN networks (tunFd=-1).'
           : 'stopVpnExtensionAbility confirmed and extension teardown recorded before exit (tunFd=-1).';
@@ -137,6 +174,7 @@ export class VpnStateReconciler {
       stoppingSnap.extensionAlive = extBelongsToStop ? extSnap.extensionAlive : false;
       stoppingSnap.lastErrorCode = uiControl.lastErrorCode;
       stoppingSnap.lastErrorMessage = uiControl.lastErrorMessage;
+      stoppingSnap.osVpnCheck = osVpnCheck;
       stoppingSnap.note = osVpnCheck === SystemVpnActiveCheck.VPN_STILL_ACTIVE
         ? 'Stop requested, waiting for system BEARER_VPN interface teardown.'
         : uiControl.note;
@@ -158,6 +196,7 @@ export class VpnStateReconciler {
         uiBlocked.lastErrorMessage = uiControl.lastErrorMessage;
         uiBlocked.activeSplitMode = uiControl.activeSplitMode;
         uiBlocked.extensionAlive = false;
+        uiBlocked.osVpnCheck = osVpnCheck;
         uiBlocked.note = uiControl.note;
         return uiBlocked;
       }
@@ -174,6 +213,7 @@ export class VpnStateReconciler {
         pendingSnap.authorizationGranted = uiControl.authorizationGranted;
         pendingSnap.activeSplitMode = uiControl.activeSplitMode;
         pendingSnap.extensionAlive = false;
+        pendingSnap.osVpnCheck = osVpnCheck;
         pendingSnap.note = uiControl.note;
         return pendingSnap;
       }
@@ -200,6 +240,7 @@ export class VpnStateReconciler {
         extEnded.lastErrorMessage = extSnap.lastErrorMessage;
         extEnded.activeSplitMode = extSnap.activeSplitMode;
         extEnded.extensionAlive = false;
+        extEnded.osVpnCheck = osVpnCheck;
         extEnded.note = 'VPN extension exited externally (system settings disconnect or OS service reclamation).';
         return extEnded;
       }
@@ -222,11 +263,42 @@ export class VpnStateReconciler {
         extErr.activeSplitMode = extSnap.activeSplitMode;
         extErr.appliedSplitCount = extSnap.appliedSplitCount;
         extErr.extensionAlive = extSnap.extensionAlive;
+        extErr.osVpnCheck = osVpnCheck;
         extErr.note = extSnap.note;
         return extErr;
       }
 
       if (extMatchesUi || extSnap.generation > uiControl.generation) {
+        const inActiveL3Rebuild: boolean = extSnap.recoverySummary !== undefined &&
+          extSnap.recoverySummary.episodeStage === 'RECOVERY_IN_FLIGHT' &&
+          extSnap.recoverySummary.pendingRebuildOpId !== undefined &&
+          extSnap.recoverySummary.pendingRebuildOpId > 0;
+        const claimsAlreadyActiveTunnel: boolean = extSnap.lifecycleState === ExtensionLifecycleState.ACTIVE &&
+          (extSnap.extensionAlive || extSnap.tunFd >= 0 || extSnap.dataPlaneAttached);
+
+        // P0 Stale-Reattach Guard: if persisted snapshot claims an already-active TUN while the OS
+        // authoritatively reports ZERO BEARER_VPN interfaces (and no L3 rebuild is in flight),
+        // the prior extension/tunnel is gone — never surface fake CONNECTED or stale tunFd!
+        if (osVpnCheck === SystemVpnActiveCheck.NO_VPN && claimsAlreadyActiveTunnel && !inActiveL3Rebuild) {
+          const staleCleared: VpnProbeSnapshot = createIdleVpnSnapshot();
+          staleCleared.phase = Stage1ProbePhase.IDLE;
+          staleCleared.connectionStateMirror = ConnectionState.DISCONNECTED;
+          staleCleared.dataPlaneAttached = false;
+          staleCleared.requestId = extSnap.requestId.length > 0 ? extSnap.requestId : uiControl.requestId;
+          staleCleared.generation = Math.max(uiControl.generation, extSnap.generation);
+          staleCleared.updatedAtMs = Math.max(uiControl.updatedAtMs, extSnap.updatedAtMs);
+          staleCleared.tunFd = -1;
+          staleCleared.previousTunFd = extSnap.previousTunFd >= 0 ? extSnap.previousTunFd : extSnap.tunFd;
+          staleCleared.protectProcessNetStatus = extSnap.protectProcessNetStatus;
+          staleCleared.authorizationGranted = uiControl.authorizationGranted;
+          staleCleared.activeSplitMode = extSnap.activeSplitMode;
+          staleCleared.appliedSplitCount = 0;
+          staleCleared.extensionAlive = false;
+          staleCleared.osVpnCheck = osVpnCheck;
+          staleCleared.note = 'OS verified zero active BEARER_VPN networks; cleared stale active snapshot (tunFd=-1).';
+          return staleCleared;
+        }
+
         const activeSnap: VpnProbeSnapshot = {
           phase: extSnap.phase === Stage1ProbePhase.IDLE ? Stage1ProbePhase.REQUESTING_AUTH : extSnap.phase,
           connectionStateMirror: extSnap.phase === Stage1ProbePhase.IDLE
@@ -248,14 +320,20 @@ export class VpnStateReconciler {
           activeSplitMode: extSnap.activeSplitMode,
           appliedSplitCount: extSnap.appliedSplitCount,
           extensionAlive: extSnap.extensionAlive,
+          osVpnCheck: osVpnCheck,
           note: extSnap.note
         };
         return activeSnap;
       }
     }
 
-    // 3. Initial NONE state: only surface extension if genuinely alive with active TUN fd
-    if (extSnap.extensionAlive && extSnap.tunFd >= 0 && extSnap.lifecycleState === ExtensionLifecycleState.ACTIVE) {
+    // 3. Initial NONE state: only surface extension if genuinely alive with active TUN fd AND OS has not confirmed NO_VPN
+    if (
+      osVpnCheck !== SystemVpnActiveCheck.NO_VPN &&
+      extSnap.extensionAlive &&
+      extSnap.tunFd >= 0 &&
+      extSnap.lifecycleState === ExtensionLifecycleState.ACTIVE
+    ) {
       return {
         phase: extSnap.phase,
         connectionStateMirror: extSnap.connectionStateMirror,
@@ -272,6 +350,7 @@ export class VpnStateReconciler {
         activeSplitMode: extSnap.activeSplitMode,
         appliedSplitCount: extSnap.appliedSplitCount,
         extensionAlive: true,
+        osVpnCheck: osVpnCheck,
         note: extSnap.note
       };
     }
@@ -281,6 +360,7 @@ export class VpnStateReconciler {
     baseline.previousTunFd = extSnap.previousTunFd;
     baseline.authorizationGranted = uiControl.authorizationGranted;
     baseline.activeSplitMode = SplitTunnelMode.ALL_APPS;
+    baseline.osVpnCheck = osVpnCheck;
     return baseline;
   }
 

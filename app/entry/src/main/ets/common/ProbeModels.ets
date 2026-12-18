@@ -120,6 +120,7 @@ export interface VpnProbeSnapshot {
   activeSplitMode: SplitTunnelMode;
   appliedSplitCount: number;
   extensionAlive: boolean;
+  osVpnCheck?: SystemVpnActiveCheck;
   note: string;
 }
 
@@ -233,6 +234,7 @@ export interface ExtensionCoreMetrics {
 
 export interface UiRuntimeCommand {
   seq: number;
+  uiInstanceId?: string;
   generation: number;
   action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK' | 'TRIGGER_GRADED_RECOVERY' | 'CONFIRM_BUSINESS_RECOVERY' | 'UPDATE_AUTO_RECONNECT';
   powerMode?: string;

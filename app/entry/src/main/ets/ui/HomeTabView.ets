@@ -13,6 +13,8 @@ import type { ThemePalette } from './ThemeTokens';
 export struct HomeTabView {
   @Prop themeMode: AppThemeMode = 'dark';
   @Prop connectionState: ConnectionState = ConnectionState.DISCONNECTED;
+  @Prop isVerifyingConnection: boolean = false;
+  @Prop verifyingConnectionDetail: string = '';
   @Prop verificationStage: ConnectionVerificationStage = 'DISCONNECTED';
   @Prop feedbackMessage: string = '';
   @Prop feedbackIsError: boolean = false;
@@ -99,11 +101,12 @@ export struct HomeTabView {
   }
 
   private isConnectedOrActive(): boolean {
-    return this.connectionState === ConnectionState.CONNECTED;
+    return !this.isVerifyingConnection && this.connectionState === ConnectionState.CONNECTED;
   }
 
   private isConnectingLike(): boolean {
-    return this.connectionState === ConnectionState.CONNECTING ||
+    return this.isVerifyingConnection ||
+      this.connectionState === ConnectionState.CONNECTING ||
       this.connectionState === ConnectionState.RETRYING ||
       this.connectionState === ConnectionState.DISCONNECTING;
   }
@@ -121,12 +124,16 @@ export struct HomeTabView {
       this.effectiveTotalProfileCount(),
       this.isPhysicalOnline,
       this.isBusy,
-      this.isStoppingBusy
+      this.isStoppingBusy,
+      this.isVerifyingConnection
     );
   }
 
   private buttonRingColor(): string {
     const p: ThemePalette = this.palette();
+    if (this.isVerifyingConnection) {
+      return p.glowBlue;
+    }
     if (this.connectionState === ConnectionState.CONNECTED) {
       return p.glowBlue;
     }
@@ -138,6 +145,9 @@ export struct HomeTabView {
 
   private orbStartColor(): string {
     const p: ThemePalette = this.palette();
+    if (this.isVerifyingConnection) {
+      return p.connectingBg;
+    }
     if (this.connectionState === ConnectionState.CONNECTED) {
       return p.heroGradStart;
     }
@@ -155,6 +165,9 @@ export struct HomeTabView {
 
   private orbEndColor(): string {
     const p: ThemePalette = this.palette();
+    if (this.isVerifyingConnection) {
+      return p.activeBlueBg;
+    }
     if (this.connectionState === ConnectionState.CONNECTED) {
       return p.heroGradEnd;
     }
@@ -172,6 +185,9 @@ export struct HomeTabView {
 
   private powerIconTint(): string {
     const p: ThemePalette = this.palette();
+    if (this.isVerifyingConnection) {
+      return p.glowBlue;
+    }
     if (this.connectionState === ConnectionState.CONNECTED) {
       return p.textOnAccent;
     }
@@ -186,12 +202,12 @@ export struct HomeTabView {
 
   private orbTitleColor(): string {
     const p: ThemePalette = this.palette();
-    return this.connectionState === ConnectionState.CONNECTED ? p.textOnAccent : p.textPrimary;
+    return this.isConnectedOrActive() ? p.textOnAccent : p.textPrimary;
   }
 
   private orbSubtitleColor(): string {
     const p: ThemePalette = this.palette();
-    return this.connectionState === ConnectionState.CONNECTED ? p.textOnAccent : p.textMuted;
+    return this.isConnectedOrActive() ? p.textOnAccent : p.textMuted;
   }
 
   /**
@@ -200,6 +216,11 @@ export struct HomeTabView {
    * never reports "断流" when ACTION_REQUIRED (auth denied / scope unconfirmed), and never leaks raw technical tags.
    */
   private resolveAuthoritativeStatusSummary(): string {
+    if (this.isVerifyingConnection) {
+      return this.verifyingConnectionDetail.length > 0
+        ? this.verifyingConnectionDetail
+        : '正在核对系统连接状态，请稍候…';
+    }
     if (this.connectionState === ConnectionState.DISCONNECTED) {
       return this.effectiveTotalProfileCount() > 0 ? '已就绪 · 点击上方按钮一键建立安全连接' : '请先添加您的已授权节点配置';
     }
@@ -240,6 +261,9 @@ export struct HomeTabView {
 
   private resolveAuthoritativeStatusColor(): string {
     const p: ThemePalette = this.palette();
+    if (this.isVerifyingConnection) {
+      return p.glowBlue;
+    }
     if (this.connectionState === ConnectionState.DISCONNECTED) {
       return p.textMuted;
     }
@@ -343,7 +367,7 @@ export struct HomeTabView {
                     .objectFit(ImageFit.Contain)
                     .fillColor(this.powerIconTint())
                     .opacity(this.isConnectingLike() ? 0.72 : 1.0)
-                  Text(ClientFormatters.stateDisplayTitle(this.connectionState))
+                  Text(ClientFormatters.stateDisplayTitle(this.connectionState, this.isVerifyingConnection))
                     .fontSize(20)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.orbTitleColor())
@@ -377,7 +401,7 @@ export struct HomeTabView {
                   offsetY: this.isConnectedOrActive() ? 6 : 4
                 })
                 .enabled(this.resolvePrimaryButtonState().canTap)
-                .accessibilityText(`${ClientFormatters.stateDisplayTitle(this.connectionState)}，${this.resolvePrimaryButtonState().subtitleText}`)
+                .accessibilityText(`${ClientFormatters.stateDisplayTitle(this.connectionState, this.isVerifyingConnection)}，${this.resolvePrimaryButtonState().subtitleText}`)
                 .accessibilityDescription(this.resolveAuthoritativeStatusSummary())
                 .onClick(() => {
                   const primary: HomePrimaryButtonState = this.resolvePrimaryButtonState();

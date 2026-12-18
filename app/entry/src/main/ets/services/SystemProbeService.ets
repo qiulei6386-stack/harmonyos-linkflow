@@ -49,6 +49,7 @@ export class SystemProbeService {
   private lastPowerSnapshot: PowerSnapshot | null = null;
   private sessionGeneration: number = 0;
   private lastOsVpnCheck: SystemVpnActiveCheck = SystemVpnActiveCheck.UNAVAILABLE;
+  private lastOsVpnCheckGen: number = 0;
   private uiEventSeq: number = 0;
   private onNetworkEventHook: ((eventType: string, netId: number, bearers: Array<string>) => void) | null = null;
 
@@ -64,6 +65,10 @@ export class SystemProbeService {
 
   public getBridge(): ProbeBridge {
     return this.bridge;
+  }
+
+  public getLastOsVpnCheck(): SystemVpnActiveCheck {
+    return this.lastOsVpnCheck;
   }
 
   public setNetworkEventHook(
@@ -169,31 +174,69 @@ export class SystemProbeService {
   }
 
   public readSnapshot(): VpnProbeSnapshot {
-    return this.bridge.loadReconciledSnapshot(this.lastOsVpnCheck);
+    const uiCtrl: UiVpnControlState = this.bridge.loadUiControlState();
+    const extSnap: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+    const latestGen: number = Math.max(uiCtrl.generation, extSnap.generation);
+    const effectiveOsCheck: SystemVpnActiveCheck =
+      (this.lastOsVpnCheckGen !== undefined && this.lastOsVpnCheckGen > 0 && latestGen > this.lastOsVpnCheckGen)
+        ? SystemVpnActiveCheck.UNAVAILABLE
+        : this.lastOsVpnCheck;
+    return this.bridge.loadReconciledSnapshot(effectiveOsCheck);
   }
 
   public async refreshSnapshotWithSystemCheck(): Promise<VpnProbeSnapshot> {
     const current: VpnProbeSnapshot = this.readSnapshot();
     const uiControl: UiVpnControlState = this.bridge.loadUiControlState();
-    if (
+    const extBefore: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+    const hasPersistedActiveExt: boolean = extBefore.extensionAlive ||
+      extBefore.tunFd >= 0 ||
+      extBefore.lifecycleState === ExtensionLifecycleState.ACTIVE ||
+      extBefore.coreRunning === true;
+    const needsOsCheck: boolean =
       current.phase === Stage1ProbePhase.STOPPING ||
       current.phase === Stage1ProbePhase.TUN_PROBE_ACTIVE ||
-      (uiControl.desiredAction === DesiredVpnAction.STOP && uiControl.phase === Stage1ProbePhase.STOPPING)
-    ) {
+      (uiControl.desiredAction === DesiredVpnAction.STOP && uiControl.phase === Stage1ProbePhase.STOPPING) ||
+      (uiControl.desiredAction !== DesiredVpnAction.STOP && hasPersistedActiveExt);
+
+    if (needsOsCheck) {
       const checkGen: number = uiControl.generation;
       const checkReqId: string = uiControl.requestId;
-      this.lastOsVpnCheck = await this.checkSystemVpnActive();
+      const checkAction: DesiredVpnAction = uiControl.desiredAction;
+      const checkExtGen: number = extBefore.generation;
+      const checkExtUpdatedAtMs: number = extBefore.updatedAtMs;
+      const osCheck: SystemVpnActiveCheck = await this.checkSystemVpnActive();
+
       const latestUi: UiVpnControlState = this.bridge.loadUiControlState();
+      const latestExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+      const uiSuperseded: boolean =
+        latestUi.generation !== checkGen ||
+        latestUi.desiredAction !== checkAction ||
+        (checkReqId.length > 0 && latestUi.requestId !== checkReqId);
+      const extSuperseded: boolean =
+        latestExt.generation > checkExtGen ||
+        (latestExt.generation === checkExtGen &&
+          latestExt.extensionAlive &&
+          latestExt.lifecycleState === ExtensionLifecycleState.ACTIVE &&
+          latestExt.updatedAtMs > checkExtUpdatedAtMs);
+      if (uiSuperseded || extSuperseded) {
+        // Stale async OS result: a newer session started or the live extension just updated;
+        // never clobber the newer session or overwrite lastOsVpnCheck with outdated results.
+        return this.readSnapshot();
+      }
+
+      this.lastOsVpnCheck = osCheck;
+      this.lastOsVpnCheckGen = Math.max(latestUi.generation, latestExt.generation);
+
       if (
         latestUi.desiredAction === DesiredVpnAction.STOP &&
         latestUi.generation === checkGen &&
         (checkReqId.length === 0 || latestUi.requestId === checkReqId) &&
         latestUi.stopConfirmedBySystem &&
-        this.lastOsVpnCheck === SystemVpnActiveCheck.NO_VPN
+        osCheck === SystemVpnActiveCheck.NO_VPN
       ) {
         this.finalizeExtensionSnapshotAfterOsStop(latestUi.generation, latestUi.requestId);
-        const latestExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
-        if (latestExt.destroyResult !== VpnDestroyResult.FAILED) {
+        const postStopExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+        if (postStopExt.destroyResult !== VpnDestroyResult.FAILED) {
           const settledUi: UiVpnControlState = {
             generation: latestUi.generation,
             requestId: latestUi.requestId,
@@ -211,9 +254,72 @@ export class SystemProbeService {
           this.bridge.saveUiControlState(settledUi);
           this.appendUiEvent('vpn', 'info', 0, `Delayed stop verification converged to IDLE/DISCONNECTED (gen=${latestUi.generation})`);
         }
+      } else if (
+        latestUi.desiredAction !== DesiredVpnAction.STOP &&
+        osCheck === SystemVpnActiveCheck.NO_VPN
+      ) {
+        const inActiveL3Rebuild: boolean = latestExt.recoverySummary !== undefined &&
+          latestExt.recoverySummary.episodeStage === 'RECOVERY_IN_FLIGHT' &&
+          latestExt.recoverySummary.pendingRebuildOpId !== undefined &&
+          latestExt.recoverySummary.pendingRebuildOpId > 0;
+        const claimsAlreadyActiveTunnel: boolean = latestExt.lifecycleState === ExtensionLifecycleState.ACTIVE &&
+          (latestExt.extensionAlive || latestExt.tunFd >= 0 || latestExt.dataPlaneAttached);
+        if (claimsAlreadyActiveTunnel && !inActiveL3Rebuild) {
+          const settledGen: number = Math.max(latestUi.generation, latestExt.generation);
+          const prevFd: number = latestExt.previousTunFd >= 0
+            ? latestExt.previousTunFd
+            : (latestExt.tunFd >= 0 ? latestExt.tunFd : -1);
+          const now: number = Date.now();
+          const clearedExt: ExtensionRuntimeSnapshot = {
+            generation: settledGen,
+            requestId: latestExt.requestId.length > 0 ? latestExt.requestId : latestUi.requestId,
+            lifecycleState: ExtensionLifecycleState.DESTROYED,
+            phase: Stage1ProbePhase.IDLE,
+            connectionStateMirror: ConnectionState.DISCONNECTED,
+            dataPlaneAttached: false,
+            coreRunning: false,
+            tunFd: -1,
+            previousTunFd: prevFd,
+            tunMtu: latestExt.tunMtu,
+            protectProcessNetStatus: latestExt.protectProcessNetStatus,
+            activeSplitMode: latestExt.activeSplitMode,
+            appliedSplitCount: 0,
+            appliedScopeFingerprint: '',
+            appliedScopeSummary: '',
+            extensionAlive: false,
+            // Do NOT fabricate VpnDestroyResult.SUCCEEDED when the prior tunnel vanished externally.
+            destroyResult: VpnDestroyResult.NONE,
+            lastErrorCode: 0,
+            lastErrorMessage: '',
+            updatedAtMs: now,
+            note: `OS verified zero active BEARER_VPN networks; cleared stale persisted active snapshot (gen=${settledGen}, previousTunFd=${prevFd}).`
+          };
+          const clearedUi: UiVpnControlState = {
+            generation: settledGen,
+            requestId: latestUi.requestId,
+            desiredAction: DesiredVpnAction.NONE,
+            phase: Stage1ProbePhase.IDLE,
+            connectionStateMirror: ConnectionState.DISCONNECTED,
+            authorizationGranted: latestUi.authorizationGranted,
+            activeSplitMode: latestUi.activeSplitMode,
+            stopConfirmedBySystem: false,
+            lastErrorCode: 0,
+            lastErrorMessage: '',
+            updatedAtMs: now,
+            note: `OS verified NO_VPN during startup/foreground check; cleared stale active session (gen=${settledGen}).`
+          };
+          try {
+            this.bridge.saveExtensionSnapshot(clearedExt);
+            this.bridge.saveUiControlState(clearedUi);
+            this.bridge.clearRuntimeSingBoxConfig();
+            this.appendUiEvent('vpn', 'info', 0, `Cleared stale active VPN snapshot after OS verified NO_VPN (gen=${settledGen})`);
+          } catch (_persistErr) {
+            // Read-only test doubles still reconcile authoritatively through VpnStateReconciler.
+          }
+        }
       }
     }
-    return this.bridge.loadReconciledSnapshot(this.lastOsVpnCheck);
+    return this.readSnapshot();
   }
 
   public async reconcilePendingStopWithSystemCheck(
@@ -239,6 +345,7 @@ export class SystemProbeService {
       return this.readSnapshot();
     }
     this.lastOsVpnCheck = osCheck;
+    this.lastOsVpnCheckGen = Math.max(afterUi.generation, this.bridge.loadExtensionSnapshot().generation);
     if (afterUi.stopConfirmedBySystem && osCheck === SystemVpnActiveCheck.NO_VPN) {
       this.finalizeExtensionSnapshotAfterOsStop(afterUi.generation, afterUi.requestId);
       const latestExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
@@ -501,6 +608,8 @@ export class SystemProbeService {
     serviceNodeBindings: Array<string> = []
   ): Promise<VpnProbeSnapshot> {
     const myGen: number = ++this.sessionGeneration;
+    this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
+    this.lastOsVpnCheckGen = 0;
     const now: number = Date.now();
     const request: VpnProbeRequest = {
       requestId: `${isProbeSession ? 'probe' : 'client'}_${now}_${myGen}`,

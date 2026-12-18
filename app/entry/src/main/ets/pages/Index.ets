@@ -97,6 +97,8 @@ struct Index {
 
   // Connection & Runtime State (strictly bound to ConnectionController + VPN Extension)
   @State private connState: ConnectionState = ConnectionState.DISCONNECTED;
+  @State private isVerifyingConnection: boolean = false;
+  @State private verifyingConnectionDetail: string = '';
   @State private verificationStage: ConnectionVerificationStage = 'DISCONNECTED';
   @State private verificationDetail: string = '';
   @State private connectedDurationMs: number = 0;
@@ -384,12 +386,13 @@ struct Index {
     this.powerModeStatusText = ClientFormatters.powerModeLabel(this.lastPowerSnap.powerMode);
     ctrl.onPowerSampled(this.lastPowerSnap, true);
 
-    // Re-attach cleanly if VPN Extension is already active across UI restart (never restarts live tunnel)
+    // Re-attach cleanly if VPN Extension is already active across UI restart (verifies with OS before claiming CONNECTED)
     ctrl.reattachFromRuntimeIfActive();
     this.refreshProfilesView();
     this.refreshSplitView();
     this.refreshTrafficStatsView();
     this.syncRuntimeAndRefreshUi();
+    void this.refreshWithOsCheck();
     this.consumePendingNotificationAction();
   }
 
@@ -434,8 +437,10 @@ struct Index {
     }
     if (this.controller !== null) {
       this.controller.onVisibilityChanged(true, this.lastPowerSnap);
+      this.controller.beginForegroundReverificationIfStale();
       this.controller.reattachFromRuntimeIfActive();
     }
+    this.syncRuntimeAndRefreshUi();
     void this.refreshWithOsCheck();
     this.consumePendingNotificationAction();
     this.startForegroundDisplayTimer();
@@ -533,23 +538,32 @@ struct Index {
     const tel = this.controller.getTelemetrySnapshot();
     const notif = this.controller.getNotificationStatus();
 
+    const verifyingReattach: boolean = this.controller.isReattachVerificationPending();
     this.connState = smSnap.state;
-    this.verificationStage = evidence.healthAssessment.verificationStage;
-    this.verificationDetail = evidence.healthAssessment.summary;
+    this.isVerifyingConnection = verifyingReattach;
+    this.verifyingConnectionDetail = this.controller.getReattachVerificationNote();
+    this.verificationStage = verifyingReattach ? 'VERIFYING' : evidence.healthAssessment.verificationStage;
+    this.verificationDetail = verifyingReattach
+      ? (this.verifyingConnectionDetail.length > 0 ? this.verifyingConnectionDetail : '正在核对系统连接状态…')
+      : evidence.healthAssessment.summary;
     this.isPhysicalOnline = this.controller.isPhysicalNetworkAvailable();
-    this.connectedDurationMs = smSnap.state === ConnectionState.CONNECTED
+    const isVerifiedConnected: boolean = !verifyingReattach && smSnap.state === ConnectionState.CONNECTED;
+    this.connectedDurationMs = isVerifiedConnected
       ? tel.continuousTunnelUptimeMs
       : 0;
 
     const hasCoreMetrics: boolean = tel.latestCoreMetrics !== null;
-    this.hasTrafficData = hasCoreMetrics && (smSnap.state === ConnectionState.CONNECTED || rates.rxBytes > 0 || rates.txBytes > 0);
-    this.rxBytes = rates.rxBytes;
-    this.txBytes = rates.txBytes;
-    this.rxRateBps = smSnap.state === ConnectionState.CONNECTED ? rates.rxRateBps : 0;
-    this.txRateBps = smSnap.state === ConnectionState.CONNECTED ? rates.txRateBps : 0;
+    this.hasTrafficData = !verifyingReattach && hasCoreMetrics && (isVerifiedConnected || rates.rxBytes > 0 || rates.txBytes > 0);
+    this.rxBytes = verifyingReattach ? 0 : rates.rxBytes;
+    this.txBytes = verifyingReattach ? 0 : rates.txBytes;
+    this.rxRateBps = isVerifiedConnected ? rates.rxRateBps : 0;
+    this.txRateBps = isVerifiedConnected ? rates.txRateBps : 0;
 
     // Update truthful diagnostic summary for Screen 5
-    if (smSnap.state === ConnectionState.CONNECTED) {
+    if (verifyingReattach) {
+      this.serviceStatusText = '正在核对连接';
+      this.serviceStatusHealthy = true;
+    } else if (smSnap.state === ConnectionState.CONNECTED) {
       this.serviceStatusText = evidence.singBoxCore.running ? '运行中' : '状态同步中';
       this.serviceStatusHealthy = evidence.singBoxCore.running;
     } else if (smSnap.state === ConnectionState.CONNECTING || smSnap.state === ConnectionState.RETRYING) {
@@ -638,7 +652,20 @@ struct Index {
       this.connState === ConnectionState.CONNECTED ? ConnectionState.DISCONNECTED : this.connState
     );
 
-    if (this.connState === ConnectionState.CONNECTED) {
+    if (this.isVerifyingConnection) {
+      this.activePlainSummary = {
+        headline: '正在核对连接',
+        compactTag: '正在核对系统连接状态…',
+        managedAppsLine: this.draftPlainSummary.managedAppsLine,
+        routingBehaviorLine: this.verifyingConnectionDetail.length > 0
+          ? this.verifyingConnectionDetail
+          : '正在确认系统 VPN 是否运行，核对完成前不显示分流已生效。',
+        explanation: '正在核对系统 VPN 连接状态，核对完成前暂不按上次连接显示已生效。',
+        lifecycleBadge: '正在核对连接',
+        isPureConservativeDefault: false,
+        isUnverifiable: true
+      };
+    } else if (this.connState === ConnectionState.CONNECTED) {
       if (this.scopeSyncStatus.hasReceipt && this.appliedSplitResolution !== null) {
         this.activePlainSummary = SplitPlainLanguagePresenter.buildPlainSummary(
           this.appliedSplitResolution,
@@ -1584,6 +1611,8 @@ struct Index {
           HomeTabView({
             themeMode: this.resolvedThemeMode(),
             connectionState: this.connState,
+            isVerifyingConnection: this.isVerifyingConnection,
+            verifyingConnectionDetail: this.verifyingConnectionDetail,
             verificationStage: this.verificationStage,
             feedbackMessage: this.homeFeedbackMessage,
             feedbackIsError: this.homeFeedbackIsError,
@@ -1785,7 +1814,7 @@ struct Index {
           SplitTunnelTabView({
             themeMode: this.resolvedThemeMode(),
             showAdvancedPage: this.splitShowAdvancedPage,
-            connectionState: this.connState,
+            connectionState: this.isVerifyingConnection ? ConnectionState.CONNECTING : this.connState,
             splitMode: this.splitMode,
             routingPolicy: this.splitRoutingPolicy,
             allApps: this.splitAllApps,
