@@ -106,6 +106,14 @@ export interface EndToEndEvidence {
   detail: string;
 }
 
+export interface ExternalVerificationBaseline {
+  generation: number;
+  coreSessionId: number;
+  beforeRxBytes: number;
+  beforeTxBytes: number;
+  capturedAtMs: number;
+}
+
 export interface FakeConnectionAssessment {
   verdict: ConnectionHealthVerdict;
   verificationStage: ConnectionVerificationStage;
@@ -349,6 +357,105 @@ export class ConnectionDiagnostics {
       usedDirectFallback: false,
       corroboratedByTunDelta: true,
       detail: `${probeResult.detail} · TUN双向核验(+tx=${txDelta}B/+rx=${rxDelta}B)`
+    };
+  }
+
+  /**
+   * Verifies an external third-party app uncached request strictly by requiring:
+   * 1) A fresh pre-request baseline captured in the SAME active session/generation;
+   * 2) Live core + live TUN channel telemetry;
+   * 3) Positive bidirectional TUN byte delta (rxDelta > 0 && txDelta > 0) since baseline
+   *    (NEVER accepting historical cumulative counters from older requests);
+   * 4) Expected exit/channel match confirmation (no direct bypass fallback).
+   */
+  public static evaluateExternalAppVerification(
+    baseline: ExternalVerificationBaseline | null,
+    currentGeneration: number,
+    currentCoreSessionId: number,
+    coreRunning: boolean,
+    tunChannelAlive: boolean,
+    hasCoreTelemetry: boolean,
+    afterRxBytes: number,
+    afterTxBytes: number,
+    expectedExitMatched: boolean,
+    latencyMs: number,
+    note: string,
+    checkedAtMs: number
+  ): EndToEndEvidence {
+    const safeLatency: number = latencyMs > 0 ? latencyMs : 0;
+    if (baseline === null) {
+      return {
+        status: 'CHANNEL_BYPASSED',
+        latencyMs: safeLatency,
+        checkedAtMs: checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        detail: '拒绝认定通过：尚未采样请求前同会话 TUN 基线，禁止使用历史累计流量替代新请求增量核验'
+      };
+    }
+    if (
+      baseline.generation !== currentGeneration ||
+      (baseline.coreSessionId > 0 && currentCoreSessionId > 0 && baseline.coreSessionId !== currentCoreSessionId)
+    ) {
+      return {
+        status: 'CHANNEL_BYPASSED',
+        latencyMs: safeLatency,
+        checkedAtMs: checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        detail: `拒绝认定通过：请求前基线属于旧会话 (baseGen=${baseline.generation}/sess=${baseline.coreSessionId} != curGen=${currentGeneration}/sess=${currentCoreSessionId})，请重新采样基线`
+      };
+    }
+    if (!hasCoreTelemetry || !coreRunning || !tunChannelAlive) {
+      return {
+        status: 'TUNNEL_FAILURE',
+        latencyMs: safeLatency,
+        checkedAtMs: checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        detail: `拒绝认定通过：核心或 TUN 数据通道未存活 (telemetry=${hasCoreTelemetry}, coreRunning=${coreRunning}, tunAlive=${tunChannelAlive})`
+      };
+    }
+    if (!expectedExitMatched) {
+      return {
+        status: 'CHANNEL_BYPASSED',
+        latencyMs: safeLatency,
+        checkedAtMs: checkedAtMs,
+        usedDirectFallback: true,
+        corroboratedByTunDelta: false,
+        detail: '拒绝认定通过：未确认请求命中预期代理出口（疑似直连回退或命中缓存）'
+      };
+    }
+    if (afterRxBytes < baseline.beforeRxBytes || afterTxBytes < baseline.beforeTxBytes) {
+      return {
+        status: 'CHANNEL_BYPASSED',
+        latencyMs: safeLatency,
+        checkedAtMs: checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        detail: '拒绝认定通过：采样期间核心会话发生重启导致 TUN 计数归零，请重新采样并核验'
+      };
+    }
+    const rxDelta: number = afterRxBytes - baseline.beforeRxBytes;
+    const txDelta: number = afterTxBytes - baseline.beforeTxBytes;
+    if (rxDelta <= 0 || txDelta <= 0) {
+      return {
+        status: 'CHANNEL_BYPASSED',
+        latencyMs: safeLatency,
+        checkedAtMs: checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        detail: `拒绝认定通过：本次新请求前后同会话 TUN 双向增量为 0 (+tx=${txDelta}B, +rx=${rxDelta}B)，禁止以历史累计流量判定可用`
+      };
+    }
+    const label: string = note.trim().length > 0 ? note.trim() : '第三方应用非缓存请求核验通过';
+    return {
+      status: 'VERIFIED_EXPECTED_CHANNEL',
+      latencyMs: safeLatency,
+      checkedAtMs: checkedAtMs,
+      usedDirectFallback: false,
+      corroboratedByTunDelta: true,
+      detail: Sanitizer.redactText(`${label} · 同会话新请求双向增量(+tx=${txDelta}B/+rx=${rxDelta}B) · 预期出口已确认`)
     };
   }
 

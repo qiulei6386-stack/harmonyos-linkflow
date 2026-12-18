@@ -198,6 +198,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.currentTunFd = -1;
     this.vpnConnection = null;
     this.lastCoreMetrics = null;
+    this.activeSingBoxConfigJson = '';
+    if (this.bridge !== null) {
+      this.bridge.clearRuntimeSingBoxConfig();
+    }
 
     // Synchronously persist teardown marker BEFORE any await or process termination.
     const teardownSnap: ExtensionRuntimeSnapshot = {

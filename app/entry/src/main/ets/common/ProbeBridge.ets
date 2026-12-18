@@ -111,13 +111,21 @@ export class ProbeBridge {
   }
 
   public clearLocalProfileDraft(): void {
-    const target: string = this.getLocalProfileDraftPath();
+    this.removeSensitiveFile(this.getLocalProfileDraftPath());
+    this.removeSensitiveFile(this.getSingBoxConfigPath());
+  }
+
+  public clearRuntimeSingBoxConfig(): void {
+    this.removeSensitiveFile(this.getSingBoxConfigPath());
+  }
+
+  private removeSensitiveFile(target: string): void {
     try {
       if (fileIo.accessSync(target)) {
         fileIo.unlinkSync(target);
       }
     } catch (_err) {
-      // ignore missing draft file
+      // ignore missing file
     }
   }
 

@@ -114,6 +114,37 @@ export class ConnectionStateMachine {
     return true;
   }
 
+  /**
+   * Completes startup for local Dry-Run diagnostic mode without ever claiming CONNECTED.
+   * Transitions CONNECTING -> DISCONNECTED while retaining active tunFd & coreRunning=true
+   * so the startup watchdog stops cleanly without killing a healthy Dry-Run core.
+   */
+  public confirmDryRunCoreReady(
+    generation: number,
+    tunFd: number,
+    coreRunning: boolean,
+    reason: string,
+    nowMs: number
+  ): boolean {
+    if (generation !== this.activeGeneration || tunFd < 0 || !coreRunning) {
+      return false;
+    }
+    if (this.state === ConnectionState.DISCONNECTED && this.coreRunning && this.tunFd === tunFd) {
+      return true;
+    }
+    if (!StateTransitionGuard.canTransition(this.state, ConnectionState.DISCONNECTED)) {
+      return false;
+    }
+    this.tunFd = tunFd;
+    this.coreRunning = true;
+    this.dataPlaneVerified = false;
+    this.connectedSinceMs = 0;
+    this.errorCode = '';
+    this.errorMessage = '';
+    this.applyTransition(generation, this.state, ConnectionState.DISCONNECTED, reason, '', nowMs, false);
+    return true;
+  }
+
   public beginDisconnecting(generation: number, reason: string, nowMs: number): boolean {
     if (generation !== this.activeGeneration) {
       return false;

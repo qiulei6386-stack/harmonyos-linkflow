@@ -6,9 +6,11 @@ import {
   AppVisibilityOutcome,
   ConnectionState,
   DesiredVpnAction,
+  ExtensionLifecycleState,
   SplitTunnelMode,
   Stage1ProbePhase,
-  SystemVpnActiveCheck
+  SystemVpnActiveCheck,
+  VpnDestroyResult
 } from '../common/ProbeModels';
 import type {
   AppVisibilityItem,
@@ -133,8 +135,58 @@ export class SystemProbeService {
       current.phase === Stage1ProbePhase.TUN_PROBE_ACTIVE
     ) {
       this.lastOsVpnCheck = await this.checkSystemVpnActive();
+      const uiControl: UiVpnControlState = this.bridge.loadUiControlState();
+      if (
+        uiControl.desiredAction === DesiredVpnAction.STOP &&
+        uiControl.stopConfirmedBySystem &&
+        this.lastOsVpnCheck === SystemVpnActiveCheck.NO_VPN
+      ) {
+        this.finalizeExtensionSnapshotAfterOsStop(uiControl.generation, uiControl.requestId);
+      }
     }
     return this.bridge.loadReconciledSnapshot(this.lastOsVpnCheck);
+  }
+
+  private finalizeExtensionSnapshotAfterOsStop(stopGen: number, reqId: string): void {
+    const latestExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+    // Never overwrite an explicit VpnConnection.destroy() failure reported by the extension.
+    if (latestExt.destroyResult === VpnDestroyResult.FAILED) {
+      return;
+    }
+    const needsTerminalSync: boolean = latestExt.extensionAlive ||
+      latestExt.tunFd >= 0 ||
+      latestExt.coreRunning === true ||
+      latestExt.lifecycleState === ExtensionLifecycleState.TEARDOWN_STARTED ||
+      latestExt.phase === Stage1ProbePhase.STOPPING ||
+      latestExt.connectionStateMirror === ConnectionState.DISCONNECTING;
+    if (!needsTerminalSync) {
+      return;
+    }
+    const prevFd: number = latestExt.previousTunFd >= 0
+      ? latestExt.previousTunFd
+      : (latestExt.tunFd >= 0 ? latestExt.tunFd : -1);
+    const finalized: ExtensionRuntimeSnapshot = {
+      generation: Math.max(stopGen, latestExt.generation),
+      requestId: reqId.length > 0 ? reqId : latestExt.requestId,
+      lifecycleState: ExtensionLifecycleState.DESTROYED,
+      phase: Stage1ProbePhase.IDLE,
+      connectionStateMirror: ConnectionState.DISCONNECTED,
+      dataPlaneAttached: false,
+      coreRunning: false,
+      tunFd: -1,
+      previousTunFd: prevFd,
+      tunMtu: latestExt.tunMtu,
+      protectProcessNetStatus: latestExt.protectProcessNetStatus,
+      activeSplitMode: latestExt.activeSplitMode,
+      appliedSplitCount: 0,
+      extensionAlive: false,
+      destroyResult: VpnDestroyResult.SUCCEEDED,
+      lastErrorCode: 0,
+      lastErrorMessage: '',
+      updatedAtMs: Date.now(),
+      note: `Extension stopped and OS confirmed zero active BEARER_VPN networks (previousTunFd=${prevFd}).`
+    };
+    this.bridge.saveExtensionSnapshot(finalized);
   }
 
   public readEvents(): Array<ProbeEvent> {
@@ -377,6 +429,7 @@ export class SystemProbeService {
 
     try {
       await vpnExtension.stopVpnExtensionAbility(want);
+      this.bridge.clearRuntimeSingBoxConfig();
       if (stopGen !== this.sessionGeneration) {
         this.appendUiEvent('vpn', 'warn', 0, `Superseded stop gen=${stopGen} by newer action gen=${this.sessionGeneration}`);
         return this.readSnapshot();
@@ -386,6 +439,10 @@ export class SystemProbeService {
         return this.readSnapshot();
       }
       this.lastOsVpnCheck = osCheck;
+
+      if (osCheck === SystemVpnActiveCheck.NO_VPN) {
+        this.finalizeExtensionSnapshotAfterOsStop(stopGen, reqId);
+      }
 
       const confirmedUi: UiVpnControlState = {
         generation: stopGen,

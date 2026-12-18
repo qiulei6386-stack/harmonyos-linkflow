@@ -1,3 +1,5 @@
+import { http } from '@kit.NetworkKit';
+import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
 import {
   AppVisibilityOutcome,
@@ -8,6 +10,7 @@ import {
 } from '../common/ProbeModels';
 import type {
   AppVisibilityItem,
+  FdBreakdownSnapshot,
   NetworkEventRecord,
   PowerSnapshot,
   ProbeEvent,
@@ -21,6 +24,7 @@ import { ConnectionController } from '../core/ConnectionController';
 import type { Stage2NativeProbeSummary } from '../core/ConnectionController';
 import type {
   ConnectionVerificationStage,
+  ExternalVerificationBaseline,
   LayeredConnectionEvidence
 } from '../core/ConnectionDiagnostics';
 import { NotificationCardFormatter } from '../core/NotificationCardFormatter';
@@ -31,6 +35,7 @@ import type {
   AuthorizedProxyProtocol,
   ConfigValidationResult,
   DnsPolicyConfig,
+  RealityProfile,
   TunRuntimeConfig
 } from '../core/ProfileConfigManager';
 import type { StabilityTelemetrySnapshot } from '../core/TelemetryMetrics';
@@ -40,9 +45,9 @@ import type { TrafficRateSample } from '../core/TrafficRateTracker';
 @Component
 struct Index {
   @State private vpnSnapshot: VpnProbeSnapshot = createIdleVpnSnapshot();
-  @State private splitMode: SplitTunnelMode = SplitTunnelMode.ALL_APPS;
+  @State private splitMode: SplitTunnelMode = SplitTunnelMode.ALLOW_LIST;
   @State private bundleInput: string = '';
-  @State private manualBundles: Array<string> = [];
+  @State private manualBundles: Array<string> = ['com.huawei.hmos.browser'];
   @State private inputError: string = '';
   @State private isDefaultRouteProbe: boolean = false;
   @State private appChecks: Array<AppVisibilityItem> = [];
@@ -78,6 +83,8 @@ struct Index {
   @State private stage2ExportPath: string = '';
   @State private stage2DryRunMode: boolean = true;
   @State private allowFreeOsMemoryOnDrop: boolean = true;
+  @State private extVerifyBaselineNote: string = '尚未采样请求前基线';
+  @State private extVerifyExitMatched: boolean = true;
 
   // Local authorized outbound profile draft (empty by default; never logged or exported)
   @State private profileProtocol: AuthorizedProxyProtocol = 'trojan';
@@ -86,8 +93,22 @@ struct Index {
   @State private profileCredentialInput: string = '';
   @State private profileSniInput: string = '';
   @State private profileTlsEnabled: boolean = true;
+  @State private realityEnabled: boolean = false;
+  @State private realityPublicKey: string = '';
+  @State private realityShortId: string = '';
+  @State private realityFingerprint: string = 'chrome';
+  @State private realityVision: boolean = false;
+  @State private realityUri: string = '';
+  @State private loadingSubscription: boolean = false;
+  @State private matchingProfiles: Array<AuthorizedOutboundProfile> = [];
+  @State private choice: number = 0;
+  @State private localFeedback: string = '';
+  @State private localPassed: boolean = false;
+  @State private profileRevision: number = 0;
+  @State private validatedProfileRevision: number = -1;
   @State private profileDraftNotice: string = '未填写本地授权配置（默认空模板，不预置凭据）';
 
+  private suppressUriOnChange: boolean = false;
   private probeService: SystemProbeService | null = null;
   private connectionController: ConnectionController | null = null;
   private refreshTimerId: number = -1;
@@ -106,12 +127,7 @@ struct Index {
       this.connectionController.setLastExitSummary(lastExit);
     }
     const savedProfile: AuthorizedOutboundProfile = this.connectionController.loadAuthorizedProfileDraft();
-    this.profileProtocol = savedProfile.protocol;
-    this.profileServerInput = savedProfile.server;
-    this.profilePortInput = savedProfile.serverPort > 0 ? `${savedProfile.serverPort}` : '443';
-    this.profileCredentialInput = savedProfile.credential;
-    this.profileSniInput = savedProfile.serverName;
-    this.profileTlsEnabled = savedProfile.tlsEnabled;
+    this.fillProfile(savedProfile);
     if (ProfileConfigManager.isProfileConfigured(savedProfile)) {
       this.profileDraftNotice = `已加载本地授权配置草稿 (${savedProfile.protocol}, 已隐去凭据与地址)`;
     }
@@ -129,21 +145,286 @@ struct Index {
     this.consumePendingNotificationAction();
   }
 
+  private markProfileDirty(): void {
+    this.profileRevision += 1;
+    this.validatedProfileRevision = -1;
+    this.localPassed = false;
+  }
+
+  private handleRealityUriInputChange(v: string, hintText: string): void {
+    // Ignore programmatic clears triggered by fillProfile() so first-import validation is never wiped!
+    if (v === this.realityUri) {
+      return;
+    }
+    if (this.suppressUriOnChange && v.length === 0) {
+      this.suppressUriOnChange = false;
+      return;
+    }
+    this.suppressUriOnChange = false;
+    this.realityUri = v;
+    this.markProfileDirty();
+    this.localFeedback = v.length > 0 ? hintText : '';
+  }
+
+  private isLocalProfileReadyForRouteToggle(): boolean {
+    return this.localPassed &&
+      this.validatedProfileRevision === this.profileRevision &&
+      !this.stage2DryRunMode &&
+      this.splitMode === SplitTunnelMode.ALLOW_LIST &&
+      this.manualBundles.length === 1 &&
+      this.manualBundles[0] === 'com.huawei.hmos.browser' &&
+      !this.vpnSnapshot.extensionAlive;
+  }
+
+  private fillProfile(profile: AuthorizedOutboundProfile): void {
+    if (this.realityUri.length > 0) {
+      this.suppressUriOnChange = true;
+    }
+    this.realityUri = '';
+    this.profileProtocol = profile.protocol;
+    this.profileServerInput = profile.server;
+    this.profilePortInput = profile.serverPort > 0 ? profile.serverPort.toString() : '443';
+    this.profileCredentialInput = profile.credential;
+    this.profileSniInput = profile.serverName;
+    this.realityEnabled = profile.protocol === 'vless' && profile.reality !== undefined;
+    this.profileTlsEnabled = this.realityEnabled || profile.tlsEnabled;
+    this.realityPublicKey = profile.reality?.publicKey ?? '';
+    this.realityShortId = profile.reality?.shortId ?? '';
+    this.realityFingerprint = profile.reality?.fingerprint ?? 'chrome';
+    this.realityVision = profile.reality?.flow === 'xtls-rprx-vision';
+    this.markProfileDirty();
+    this.stage2ConfigSummary = '尚未校验 Stage 2 配置';
+  }
+
+  private showCheck(text: string, passed: boolean): void {
+    this.localFeedback = text;
+    this.localPassed = passed;
+    this.profileDraftNotice = text;
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: text, duration: 2800 });
+    } catch (_err) {
+      // Inline status remains available.
+    }
+  }
+
+  private checkLocal(): void {
+    if (this.connectionController === null) {
+      this.showCheck('应用尚未就绪，请重试', false);
+      return;
+    }
+    const targetRev: number = this.profileRevision;
+    const profile: AuthorizedOutboundProfile = this.buildCurrentAuthorizedProfile();
+    const dns: DnsPolicyConfig = ProfileConfigManager.createDefaultDnsPolicy();
+    const tun: TunRuntimeConfig = ProfileConfigManager.createDefaultTunRuntimeConfig();
+    tun.splitMode = this.splitMode;
+    tun.splitBundleNames = this.manualBundles;
+    const result: ConfigValidationResult = this.connectionController.validateConfiguration(
+      profile,
+      dns,
+      tun,
+      this.stage2DryRunMode
+    );
+    if (!result.valid) {
+      this.validatedProfileRevision = -1;
+      const fields: ConfigValidationResult = ProfileConfigManager.validateProfile(profile);
+      const detail: string = !this.stage2DryRunMode && !fields.valid
+        ? fields.errors[0]
+        : '核心配置未通过，请检查上方配置检查结果';
+      this.showCheck('未通过 · ' + detail, false);
+    } else if (this.stage2DryRunMode) {
+      this.validatedProfileRevision = targetRev;
+      this.showCheck('基础校验通过 · Dry-Run 尚未使用节点', true);
+    } else {
+      this.validatedProfileRevision = targetRev;
+      this.showCheck('节点配置校验通过 · 尚未验证联网', true);
+    }
+    this.syncStage2FromController();
+  }
+
+  private chooseLocal(i: number): void {
+    if (i < 0 || i >= this.matchingProfiles.length) {
+      return;
+    }
+    this.choice = i;
+    this.fillProfile(this.matchingProfiles[i]);
+    this.stage2DryRunMode = false;
+    this.checkLocal();
+  }
+
+  // Only the visible, explicit HTTPS button can request a subscription.
+  // No timer, retries, redirect, local file, or logging of URL/response.
+  private async requestOnceFromPhone(): Promise<void> {
+    const target: string = this.realityUri.trim();
+    if (this.loadingSubscription || this.vpnSnapshot.extensionAlive) {
+      return;
+    }
+    if (
+      !/^https:\/\/[^\s\/@?#]+(?:[/?][^\s#]*)?$/i.test(target) ||
+      target.length > 4096 ||
+      target.indexOf('\\') >= 0 ||
+      /[\x00-\x1F]/.test(target)
+    ) {
+      this.showCheck('仅接受手动填入的单条 HTTPS 地址，不支持 HTTP 或内嵌账号密码。', false);
+      return;
+    }
+    this.loadingSubscription = true;
+    this.matchingProfiles = [];
+    this.suppressUriOnChange = true;
+    this.realityUri = '';
+    this.markProfileDirty();
+    this.localFeedback = '正从你指定的 HTTPS 地址读取一次…';
+    const client: http.HttpRequest = http.createHttp();
+    try {
+      const resp: http.HttpResponse = await client.request(target, {
+        method: http.RequestMethod.GET,
+        maxRedirects: 0,
+        usingCache: false,
+        connectTimeout: 6000,
+        readTimeout: 9000,
+        maxLimit: 262144,
+        expectDataType: http.HttpDataType.STRING,
+        header: {
+          'Cache-Control': 'no-cache, no-store',
+          'Pragma': 'no-cache',
+          'Accept': 'text/plain, */*'
+        }
+      });
+      if (resp.responseCode !== 200 || typeof resp.result !== 'string') {
+        this.showCheck('读取失败 · HTTP ' + String(resp.responseCode) + '。请检查有效期，不跟随跳转。', false);
+        return;
+      }
+      this.readLocalContent(resp.result as string);
+    } catch (_failure) {
+      this.showCheck('读取失败 · 请检查网络、地址有效期及 HTTPS 证书。可使用离线正文。', false);
+    } finally {
+      this.loadingSubscription = false;
+      client.destroy();
+    }
+  }
+
+  private importReality(): void {
+    if (!this.loadingSubscription) {
+      this.readLocalContent(this.realityUri);
+    }
+  }
+
+  private readLocalContent(text: string): void {
+    this.markProfileDirty();
+    this.matchingProfiles = [];
+    this.choice = 0;
+    let input: string = text.trim();
+    if (input.length === 0 || input.length > 262144) {
+      this.showCheck('请粘贴单个节点或订阅正文，最大 256 KiB', false);
+      return;
+    }
+    if (/^https?:/i.test(input)) {
+      this.showCheck('网址请用首页的 HTTPS 单次读取按钮。也可提供离线正文。', false);
+      return;
+    }
+    if (!/vless:\/\//i.test(input)) {
+      try {
+        let raw: string = input.replace(/\s/g, '').replace(/-/g, '+').replace(/_/g, '/');
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) {
+          this.showCheck('需要单条 VLESS 分享链接或 Base64 订阅正文', false);
+          return;
+        }
+        raw += '='.repeat((4 - raw.length % 4) % 4);
+        const decoder: util.Base64Helper = new util.Base64Helper();
+        input = util.TextDecoder.create('utf-8').decodeToString(decoder.decodeSync(raw));
+      } catch (_err) {
+        this.showCheck('未识别 Base64 正文，请检查是否复制完整', false);
+        return;
+      }
+    }
+    const items: Array<string> = input.split(/(?=vless:\/\/)/i);
+    const found: Array<AuthorizedOutboundProfile> = [];
+    for (let i: number = 0; i < items.length && found.length < 16; i++) {
+      const line: string = items[i].trim().split(/[\r\n]/)[0];
+      if (!/^vless:\/\//i.test(line)) {
+        continue;
+      }
+      const profile: AuthorizedOutboundProfile | null = ProfileConfigManager.parseRealityUri(line);
+      if (profile !== null) {
+        found.push(profile);
+      }
+    }
+    if (found.length === 0) {
+      let detail: string = '请检查 UUID、pbk、SNI、端口与 Short ID';
+      if (!/vless:\/\//i.test(input)) {
+        detail = '正文内未找到 VLESS 节点';
+      } else if (!/[?&]security=reality(?:&|#|$)/i.test(input)) {
+        detail = '未找到 REALITY 节点';
+      } else if (/[?&]type=/i.test(input) && !/[?&]type=(tcp|raw)(?:&|#|$)/i.test(input)) {
+        detail = '只支持 TCP 或 RAW 传输';
+      }
+      this.showCheck('未导入 · ' + detail, false);
+      return;
+    }
+    this.matchingProfiles = found;
+    this.chooseLocal(0);
+  }
+
+  private startBrowserCheck(): void {
+    if (
+      this.connectionController === null ||
+      !this.isLocalProfileReadyForRouteToggle() ||
+      this.realityUri.length !== 0 ||
+      !this.isDefaultRouteProbe
+    ) {
+      this.showCheck('请先校验节点，确认只选系统浏览器，并打开本次浏览器路由开关。', false);
+      return;
+    }
+    const profile: AuthorizedOutboundProfile = this.buildCurrentAuthorizedProfile();
+    const tun: TunRuntimeConfig = ProfileConfigManager.createDefaultTunRuntimeConfig();
+    tun.splitMode = SplitTunnelMode.ALLOW_LIST;
+    tun.splitBundleNames = ['com.huawei.hmos.browser'];
+    if (!ProfileConfigManager.validateProfile(profile).valid || profile.reality === undefined) {
+      this.showCheck('需要有效的 REALITY 配置。', false);
+      return;
+    }
+    void this.connectionController.startStage2Session(
+      profile,
+      ProfileConfigManager.createDefaultDnsPolicy(),
+      tun,
+      this.isDefaultRouteProbe,
+      false
+    ).then(() => {
+      this.syncFromBridge();
+    });
+  }
+
+  private formatFdBreakdownLine(fd: FdBreakdownSnapshot | undefined): string {
+    if (fd === undefined || fd.total < 0) {
+      return 'FD 分类: 暂无数据';
+    }
+    return `FD 分类 · total=${fd.total} sock=${fd.socketTotal}(tcp=${fd.tcpSockets}/udp=${fd.udpSockets}/unix=${fd.unixSockets}/nl=${fd.netlinkSockets}/oth=${fd.otherSockets}) ` +
+      `pipe=${fd.pipe} epoll=${fd.anonInodeEventpoll} anon=${fd.anonInodeOther} dev=${fd.devNode} file=${fd.regularFile}`;
+  }
+
   private buildCurrentAuthorizedProfile(): AuthorizedOutboundProfile {
-    const parsedPort: number = Number(this.profilePortInput.trim());
-    const safePort: number = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 443;
-    return {
+    const port: string = this.profilePortInput.trim();
+    const profile: AuthorizedOutboundProfile = {
       profileId: 'local_authorized_profile',
       label: 'Local Authorized Profile',
       protocol: this.profileProtocol,
       server: this.profileServerInput.trim(),
-      serverPort: safePort,
+      serverPort: /^[0-9]{1,5}$/.test(port) ? Number(port) : 0,
       credential: this.profileCredentialInput,
       tlsEnabled: this.profileTlsEnabled,
-      serverName: this.profileSniInput.trim().length > 0 ? this.profileSniInput.trim() : this.profileServerInput.trim(),
+      serverName: this.profileSniInput.trim(),
       cipherMethod: 'aes-128-gcm',
       alterId: 0
     };
+    if (this.profileProtocol === 'vless' && this.realityEnabled) {
+      const reality: RealityProfile = {
+        publicKey: this.realityPublicKey.trim(),
+        shortId: this.realityShortId.trim(),
+        fingerprint: this.realityFingerprint.trim().toLowerCase(),
+        flow: this.realityVision ? 'xtls-rprx-vision' : ''
+      };
+      profile.reality = reality;
+    }
+    return profile;
   }
 
   private verificationStageLabel(stage: ConnectionVerificationStage): string {
@@ -197,6 +478,10 @@ struct Index {
   }
 
   onPageHide(): void {
+    if (this.realityUri.length > 0) {
+      this.suppressUriOnChange = true;
+      this.realityUri = '';
+    }
     this.uiVisible = false;
     this.stopRefreshTimer();
     if (this.probeService !== null) {
@@ -430,6 +715,115 @@ struct Index {
 
       Scroll() {
         Column({ space: 12 }) {
+          Column({ space: 10 }) {
+            Text('真机测试 · VLESS REALITY')
+              .fontSize(16)
+              .fontWeight(600)
+              .fontColor('#F8FAFC')
+              .width('100%')
+            Text('仅系统浏览器 · 不自动保存草稿 · 不跟随跳转')
+              .fontSize(12)
+              .fontColor('#9FB3CD')
+              .width('100%')
+            Row({ space: 8 }) {
+              TextInput({ placeholder: 'HTTPS 地址、节点或正文', text: this.realityUri })
+                .type(InputType.Password)
+                .enabled(!this.loadingSubscription)
+                .showPasswordIcon(false)
+                .enableAutoFill(false)
+                .copyOption(CopyOptions.None)
+                .fontSize(14)
+                .backgroundColor('#0B1018')
+                .placeholderColor('#90A3BB')
+                .fontColor('#F0F4FA')
+                .height(44)
+                .layoutWeight(1)
+                .onChange((v: string) => {
+                  this.handleRealityUriInputChange(v, '订阅网址请点下方单次读取。节点和正文请点离线校验。');
+                })
+              Button('离线校验')
+                .enabled(!this.loadingSubscription)
+                .fontSize(13)
+                .height(44)
+                .backgroundColor('#206DE6')
+                .onClick(() => {
+                  this.importReality();
+                })
+            }
+            .width('100%')
+            Button(this.loadingSubscription ? '读取中…' : '从所填 HTTPS 地址读取一次并校验')
+              .fontSize(14)
+              .height(42)
+              .backgroundColor('#205582')
+              .width('100%')
+              .enabled(!this.loadingSubscription && !this.vpnSnapshot.extensionAlive)
+              .onClick(() => {
+                void this.requestOnceFromPhone();
+              })
+            if (this.matchingProfiles.length > 1) {
+              Button('REALITY 节点 ' + String(this.choice + 1) + ' / ' + String(this.matchingProfiles.length) + ' · 切换下一个')
+                .enabled(!this.vpnSnapshot.extensionAlive)
+                .height(34)
+                .fontSize(13)
+                .backgroundColor('#264565')
+                .onClick(() => {
+                  this.chooseLocal((this.choice + 1) % this.matchingProfiles.length);
+                })
+            }
+            Text(this.localFeedback || '默认不联网。仅点上方单次读取时访问所填网址。')
+              .fontSize(14)
+              .fontColor(this.localPassed ? '#6FEAC6' : '#FFCC80')
+              .width('100%')
+            Row() {
+              Text('仅浏览器路由  0.0.0.0/0')
+                .fontSize(13)
+                .fontColor('#E0EBFA')
+                .layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.isDefaultRouteProbe })
+                .selectedColor('#2F80FF')
+                .enabled(this.isLocalProfileReadyForRouteToggle())
+                .onChange((isOn: boolean) => {
+                  this.isDefaultRouteProbe = isOn;
+                })
+            }
+            .width('100%')
+            Row({ space: 8 }) {
+              Button('仅浏览器启动')
+                .fontSize(14)
+                .height(42)
+                .layoutWeight(1)
+                .enabled(this.isLocalProfileReadyForRouteToggle() && this.isDefaultRouteProbe)
+                .backgroundColor('#206DE6')
+                .onClick(() => {
+                  this.startBrowserCheck();
+                })
+              Button('停止并关闭路由')
+                .fontSize(14)
+                .height(42)
+                .layoutWeight(1)
+                .backgroundColor('#293A53')
+                .onClick(() => {
+                  this.isDefaultRouteProbe = false;
+                  if (this.connectionController !== null) {
+                    void this.connectionController.stopSession().then(() => {
+                      this.syncFromBridge();
+                    });
+                  }
+                })
+            }
+            .width('100%')
+            Text(this.vpnSnapshot.dataPlaneAttached && this.vpnSnapshot.extensionAlive
+              ? '核心已启动 · 请用浏览器检查能否联网'
+              : (this.stage2State.errorCode ? '状态码  ' + this.stage2State.errorCode : '核心尚未启动'))
+              .fontSize(12)
+              .fontColor('#A9C0DD')
+              .width('100%')
+          }
+          .width('100%')
+          .padding(14)
+          .backgroundColor('#131B26')
+          .borderRadius(14)
+
           // 1. VPN Extension & Auth Probe Card
           Column({ space: 10 }) {
             this.buildSectionHeader(
@@ -921,16 +1315,22 @@ struct Index {
                 }
                 if (this.stage2Telemetry.latestCoreMetrics !== null) {
                   Text(
-                    `核心资源 · 接口=${this.stage2Telemetry.latestCoreMetrics.tunInterface ?? 'vpn-tun'} ` +
+                    `核心资源 · 接口=${this.stage2Telemetry.latestCoreMetrics.tunInterface ?? 'linkflow-fd'} ` +
+                    `TUN通道=${this.stage2Telemetry.latestCoreMetrics.tunChannelAlive === false ? '异常退出' : '存活'} ` +
                     `丢包(rx/tx)=${this.stage2Telemetry.latestCoreMetrics.tunRxDrops ?? 0}/${this.stage2Telemetry.latestCoreMetrics.tunTxDrops ?? 0} ` +
                     `连接=${this.stage2Telemetry.latestCoreMetrics.activeConnections ?? 0} FD=${this.stage2Telemetry.latestCoreMetrics.openFdCount ?? -1}`
                   )
                     .fontSize(11)
                     .fontColor('#64748B')
+                  Text(this.formatFdBreakdownLine(this.stage2Telemetry.latestCoreMetrics.fdBreakdown))
+                    .fontSize(10)
+                    .fontColor('#64748B')
                   Text(
                     `网络重置 · 原始=${this.stage2Telemetry.latestCoreMetrics.rawNetworkEvents ?? 0} ` +
-                    `路由软重置=${this.stage2Telemetry.latestCoreMetrics.routerResetCount ?? 0} ` +
-                    `接口硬切换=${this.stage2Telemetry.latestCoreMetrics.interfaceResetCount ?? 0} ` +
+                    `切网=${this.stage2Telemetry.latestCoreMetrics.networkSwitches ?? 0} ` +
+                    `路由重置=${this.stage2Telemetry.latestCoreMetrics.routerResetCount ?? 0} ` +
+                    `接口切换=${this.stage2Telemetry.latestCoreMetrics.interfaceResetCount ?? 0} ` +
+                    `护网(ok/fail)=${this.stage2Telemetry.latestCoreMetrics.protectSuccess}/${this.stage2Telemetry.latestCoreMetrics.protectFailure} ` +
                     `离线拦拨=${this.stage2Telemetry.latestCoreMetrics.offlineDialAborts ?? 0}`
                   )
                     .fontSize(11)
@@ -977,16 +1377,44 @@ struct Index {
                 .selectedColor('#2F80FF')
                 .onChange((isOn: boolean) => {
                   this.stage2DryRunMode = isOn;
+                  if (this.realityUri.length > 0) {
+                    this.suppressUriOnChange = true;
+                    this.realityUri = '';
+                  }
                 })
             }
             .width('100%')
 
             if (!this.stage2DryRunMode) {
               Column({ space: 6 }) {
-                Text(`本地授权节点配置（仅存本机沙箱，严禁入库/进日志）· ${this.profileDraftNotice}`)
+                Text(`本地授权节点配置 · ${this.profileDraftNotice}`)
                   .fontSize(11)
                   .fontColor('#94A3B8')
                   .width('100%')
+
+                Row({ space: 6 }) {
+                  TextInput({ placeholder: '手动粘贴单条 vless:// REALITY 链接', text: this.realityUri })
+                    .type(InputType.Password)
+                    .showPasswordIcon(false)
+                    .enableAutoFill(false)
+                    .copyOption(CopyOptions.None)
+                    .fontSize(12)
+                    .fontColor('#F8FAFC')
+                    .placeholderColor('#94A3B8')
+                    .backgroundColor('#1A2433')
+                    .borderRadius(8)
+                    .layoutWeight(1)
+                    .onChange((v: string) => {
+                      this.handleRealityUriInputChange(v, '已收到输入，请点导入并校验');
+                    })
+                  Button('导入并校验')
+                    .fontSize(12)
+                    .height(34)
+                    .onClick(() => {
+                      this.importReality();
+                    })
+                }
+                .width('100%')
 
                 Row({ space: 6 }) {
                   ForEach(['trojan', 'vless', 'shadowsocks', 'vmess'], (proto: string) => {
@@ -998,6 +1426,7 @@ struct Index {
                       .fontColor('#F8FAFC')
                       .onClick(() => {
                         this.profileProtocol = proto as AuthorizedProxyProtocol;
+                        this.markProfileDirty();
                       })
                   }, (proto: string) => proto)
                 }
@@ -1005,6 +1434,10 @@ struct Index {
 
                 Row({ space: 6 }) {
                   TextInput({ placeholder: '已授权服务器域名/IP', text: this.profileServerInput })
+                    .type(InputType.Password)
+                    .showPasswordIcon(false)
+                    .enableAutoFill(false)
+                    .copyOption(CopyOptions.None)
                     .fontSize(11)
                     .fontColor('#F8FAFC')
                     .placeholderColor('#64748B')
@@ -1012,9 +1445,13 @@ struct Index {
                     .borderRadius(8)
                     .layoutWeight(3)
                     .onChange((v: string) => {
-                      this.profileServerInput = v;
+                      if (v !== this.profileServerInput) {
+                        this.profileServerInput = v;
+                        this.markProfileDirty();
+                      }
                     })
                   TextInput({ placeholder: '端口', text: this.profilePortInput })
+                    .type(InputType.Number)
                     .fontSize(11)
                     .fontColor('#F8FAFC')
                     .placeholderColor('#64748B')
@@ -1022,13 +1459,19 @@ struct Index {
                     .borderRadius(8)
                     .layoutWeight(1)
                     .onChange((v: string) => {
-                      this.profilePortInput = v;
+                      if (v !== this.profilePortInput) {
+                        this.profilePortInput = v;
+                        this.markProfileDirty();
+                      }
                     })
                 }
                 .width('100%')
 
                 TextInput({ placeholder: '已授权凭据 (Password / UUID)', text: this.profileCredentialInput })
                   .type(InputType.Password)
+                  .showPasswordIcon(false)
+                  .enableAutoFill(false)
+                  .copyOption(CopyOptions.None)
                   .fontSize(11)
                   .fontColor('#F8FAFC')
                   .placeholderColor('#64748B')
@@ -1036,11 +1479,21 @@ struct Index {
                   .borderRadius(8)
                   .width('100%')
                   .onChange((v: string) => {
-                    this.profileCredentialInput = v;
+                    if (v !== this.profileCredentialInput) {
+                      this.profileCredentialInput = v;
+                      this.markProfileDirty();
+                    }
                   })
 
                 Row({ space: 6 }) {
-                  TextInput({ placeholder: 'TLS SNI (留空同服务器)', text: this.profileSniInput })
+                  TextInput({
+                    placeholder: this.profileProtocol === 'vless' && this.realityEnabled ? 'SNI 域名（必填）' : 'TLS SNI (留空同服务器)',
+                    text: this.profileSniInput
+                  })
+                    .type(InputType.Password)
+                    .showPasswordIcon(false)
+                    .enableAutoFill(false)
+                    .copyOption(CopyOptions.None)
                     .fontSize(11)
                     .fontColor('#F8FAFC')
                     .placeholderColor('#64748B')
@@ -1048,21 +1501,118 @@ struct Index {
                     .borderRadius(8)
                     .layoutWeight(1)
                     .onChange((v: string) => {
-                      this.profileSniInput = v;
+                      if (v !== this.profileSniInput) {
+                        this.profileSniInput = v;
+                        this.markProfileDirty();
+                      }
                     })
                   Text('TLS')
                     .fontSize(11)
                     .fontColor('#CBD5E1')
                   Toggle({ type: ToggleType.Switch, isOn: this.profileTlsEnabled })
+                    .enabled(this.profileProtocol !== 'vless' || !this.realityEnabled)
                     .selectedColor('#2F80FF')
                     .onChange((isOn: boolean) => {
-                      this.profileTlsEnabled = isOn;
+                      if (isOn !== this.profileTlsEnabled) {
+                        this.profileTlsEnabled = isOn;
+                        this.markProfileDirty();
+                      }
                     })
                 }
                 .width('100%')
 
+                if (this.profileProtocol === 'vless') {
+                  Row({ space: 6 }) {
+                    Text('REALITY')
+                      .fontSize(13)
+                      .fontColor('#E2E8F0')
+                    Toggle({ type: ToggleType.Switch, isOn: this.realityEnabled })
+                      .selectedColor('#2F80FF')
+                      .onChange((isOn: boolean) => {
+                        if (isOn !== this.realityEnabled) {
+                          this.realityEnabled = isOn;
+                          if (isOn) {
+                            this.profileTlsEnabled = true;
+                          }
+                          this.markProfileDirty();
+                        }
+                      })
+                    if (this.realityEnabled) {
+                      Blank()
+                      Text(this.realityVision ? 'Flow · Vision' : 'Flow · 空')
+                        .fontSize(12)
+                        .fontColor('#E2E8F0')
+                      Toggle({ type: ToggleType.Switch, isOn: this.realityVision })
+                        .selectedColor('#2F80FF')
+                        .onChange((isOn: boolean) => {
+                          if (isOn !== this.realityVision) {
+                            this.realityVision = isOn;
+                            this.markProfileDirty();
+                          }
+                        })
+                    }
+                  }
+                  .width('100%')
+                  if (this.realityEnabled) {
+                    TextInput({ placeholder: 'REALITY 公钥（pbk，43 位）', text: this.realityPublicKey })
+                      .type(InputType.Password)
+                      .showPasswordIcon(false)
+                      .enableAutoFill(false)
+                      .copyOption(CopyOptions.None)
+                      .fontSize(12)
+                      .fontColor('#F8FAFC')
+                      .placeholderColor('#94A3B8')
+                      .backgroundColor('#1A2433')
+                      .borderRadius(8)
+                      .width('100%')
+                      .onChange((v: string) => {
+                        if (v !== this.realityPublicKey) {
+                          this.realityPublicKey = v;
+                          this.markProfileDirty();
+                        }
+                      })
+                    TextInput({ placeholder: 'Short ID（sid，服务端允许时可留空）', text: this.realityShortId })
+                      .type(InputType.Password)
+                      .showPasswordIcon(false)
+                      .enableAutoFill(false)
+                      .copyOption(CopyOptions.None)
+                      .fontSize(12)
+                      .fontColor('#F8FAFC')
+                      .placeholderColor('#94A3B8')
+                      .backgroundColor('#1A2433')
+                      .borderRadius(8)
+                      .width('100%')
+                      .onChange((v: string) => {
+                        if (v !== this.realityShortId) {
+                          this.realityShortId = v;
+                          this.markProfileDirty();
+                        }
+                      })
+                    Row({ space: 6 }) {
+                      Text('uTLS 指纹')
+                        .fontSize(12)
+                        .fontColor('#E2E8F0')
+                      TextInput({ placeholder: 'chrome / firefox / safari', text: this.realityFingerprint })
+                        .fontSize(12)
+                        .fontColor('#F8FAFC')
+                        .placeholderColor('#94A3B8')
+                        .backgroundColor('#1A2433')
+                        .borderRadius(8)
+                        .layoutWeight(1)
+                        .onChange((v: string) => {
+                          if (v !== this.realityFingerprint) {
+                            this.realityFingerprint = v;
+                            this.markProfileDirty();
+                          }
+                        })
+                    }
+                    .width('100%')
+                  }
+                }
+
                 Row({ space: 8 }) {
                   Button('保存本机草稿')
+                    .enabled(this.realityUri.length === 0)
                     .fontSize(11)
                     .height(30)
                     .layoutWeight(1)
@@ -1071,9 +1621,13 @@ struct Index {
                     .border({ width: 1, color: '#233044' })
                     .onClick(() => {
                       if (this.connectionController !== null) {
-                        const ok: boolean = this.connectionController.saveAuthorizedProfileDraft(
-                          this.buildCurrentAuthorizedProfile()
-                        );
+                        const profile: AuthorizedOutboundProfile = this.buildCurrentAuthorizedProfile();
+                        const result: ConfigValidationResult = ProfileConfigManager.validateProfile(profile);
+                        if (!result.valid) {
+                          this.profileDraftNotice = result.errors.join(' ');
+                          return;
+                        }
+                        const ok: boolean = this.connectionController.saveAuthorizedProfileDraft(profile);
                         this.profileDraftNotice = ok ? '已保存至本机沙箱（脱敏导出不会包含）' : '保存失败';
                       }
                     })
@@ -1085,14 +1639,13 @@ struct Index {
                     .fontColor('#F59E0B')
                     .border({ width: 1, color: '#233044' })
                     .onClick(() => {
-                      this.profileServerInput = '';
-                      this.profilePortInput = '443';
-                      this.profileCredentialInput = '';
-                      this.profileSniInput = '';
+                      this.fillProfile(ProfileConfigManager.createEmptyTemplateProfile());
+                      this.matchingProfiles = [];
                       if (this.connectionController !== null) {
                         this.connectionController.clearAuthorizedProfileDraft();
                       }
-                      this.profileDraftNotice = '已清空本地授权凭据';
+                      this.localFeedback = '';
+                      this.profileDraftNotice = '已清空本地草稿与运行时配置';
                     })
                 }
                 .width('100%')
@@ -1136,23 +1689,69 @@ struct Index {
             }
             .width('100%')
 
-            Button('记录第三方 App 核验通过 (需核心 TUN 双向计数 > 0)')
-              .fontSize(11)
-              .height(32)
+            Column({ space: 6 }) {
+              Text(`第三方 App 真实增量核验 · ${this.extVerifyBaselineNote}`)
+                .fontSize(11)
+                .fontColor('#94A3B8')
+                .width('100%')
+              Row({ space: 6 }) {
+                Text('已确认新请求命中预期代理出口（非直连/非缓存）')
+                  .fontSize(11)
+                  .fontColor('#CBD5E1')
+                  .layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.extVerifyExitMatched })
+                  .selectedColor('#22C55E')
+                  .onChange((isOn: boolean) => {
+                    this.extVerifyExitMatched = isOn;
+                  })
+              }
               .width('100%')
-              .backgroundColor('#1A2433')
-              .fontColor('#38BDF8')
-              .border({ width: 1, color: '#233044' })
-              .onClick(() => {
-                if (this.connectionController !== null) {
-                  void this.connectionController.recordExternalAppVerification(
-                    0,
-                    '第三方应用非缓存请求核验'
-                  ).then(() => {
-                    this.syncFromBridge();
-                  });
-                }
-              })
+              Row({ space: 8 }) {
+                Button('1. 采样请求前基线')
+                  .fontSize(11)
+                  .height(32)
+                  .layoutWeight(1)
+                  .backgroundColor('#1A2433')
+                  .fontColor('#38BDF8')
+                  .border({ width: 1, color: '#233044' })
+                  .onClick(() => {
+                    if (this.connectionController !== null) {
+                      const base: ExternalVerificationBaseline | null =
+                        this.connectionController.beginExternalAppVerificationBaseline();
+                      this.extVerifyBaselineNote = base !== null
+                        ? `基线已采样 (gen=${base.generation}, rx=${base.beforeRxBytes}B, tx=${base.beforeTxBytes}B) -> 请用浏览器发起非缓存请求`
+                        : '基线采样失败：核心或 TUN 通道未就绪';
+                      this.syncFromBridge();
+                    }
+                  })
+                Button('2. 核验新请求双向增量')
+                  .fontSize(11)
+                  .height(32)
+                  .layoutWeight(1)
+                  .backgroundColor('#1A2433')
+                  .fontColor('#22C55E')
+                  .border({ width: 1, color: '#233044' })
+                  .onClick(() => {
+                    if (this.connectionController !== null) {
+                      void this.connectionController.recordExternalAppVerification(
+                        0,
+                        this.extVerifyExitMatched,
+                        '第三方应用非缓存请求核验'
+                      ).then((ev) => {
+                        this.extVerifyBaselineNote = ev.status === 'VERIFIED_EXPECTED_CHANNEL'
+                          ? '已通过同会话双向增量核验（基线已消费）'
+                          : `核验未通过: ${ev.status}`;
+                        this.syncFromBridge();
+                      });
+                    }
+                  })
+              }
+              .width('100%')
+            }
+            .padding(8)
+            .backgroundColor('#0F1724')
+            .borderRadius(8)
+            .width('100%')
 
             Row({ space: 8 }) {
               Button('探测 Native / 网卡')
@@ -1169,36 +1768,38 @@ struct Index {
                   }
                 })
               Button('校验 Stage 2 配置')
-                .fontSize(12)
-                .height(36)
-                .backgroundColor('#1A2433')
-                .fontColor('#4DA3FF')
-                .border({ width: 1, color: '#233044' })
+                .fontSize(13)
+                .height(40)
+                .backgroundColor('#1E6FFF')
+                .fontColor('#FFFFFF')
                 .layoutWeight(1)
                 .onClick(() => {
-                  if (this.connectionController !== null) {
-                    const profile: AuthorizedOutboundProfile = this.buildCurrentAuthorizedProfile();
-                    const dnsCfg: DnsPolicyConfig = ProfileConfigManager.createDefaultDnsPolicy();
-                    const tunCfg: TunRuntimeConfig = ProfileConfigManager.createDefaultTunRuntimeConfig();
-                    tunCfg.splitMode = this.splitMode;
-                    tunCfg.splitBundleNames = this.manualBundles;
-                    const res: ConfigValidationResult = this.connectionController.validateConfiguration(
-                      profile,
-                      dnsCfg,
-                      tunCfg,
-                      this.stage2DryRunMode
-                    );
-                    this.stage2ConfigSummary = res.valid
-                      ? this.connectionController.getLastConfigSummary()
-                      : `配置无效: ${res.errors.join('; ')}`;
-                    this.syncStage2FromController();
+                  if (!this.stage2DryRunMode && this.realityUri.trim().length > 0) {
+                    this.importReality();
+                  } else {
+                    this.checkLocal();
                   }
                 })
             }
             .width('100%')
 
+            if (this.localFeedback.length > 0) {
+              Text(this.localFeedback)
+                .fontSize(14)
+                .fontColor(this.localPassed ? '#5BDFBA' : '#FFCC80')
+                .width('100%')
+                .padding(8)
+                .backgroundColor('#1A2433')
+                .borderRadius(6)
+            }
+            Text(this.isDefaultRouteProbe ? '仅浏览器 · 已选择默认路由' : '仅测试子网 · 默认路由关闭')
+              .fontSize(12)
+              .width('100%')
+              .fontColor('#9AB8DC')
+
             Row({ space: 8 }) {
               Button('启动 Stage 2 核心')
+                .enabled(this.realityUri.length === 0)
                 .fontSize(13)
                 .fontWeight(FontWeight.Medium)
                 .height(40)
