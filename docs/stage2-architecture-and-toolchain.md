@@ -96,16 +96,21 @@ ArkTS 核心管理层 (ets/core/，严格禁止 @kit.ArkUI 与 Record<>)
    - 第三方应用核验升级为两步同会话双向增量校验（`beginExternalAppVerificationBaseline()` -> `evaluateExternalAppVerification()`），拒绝以历史累计流量或未确认预期出口的响应认定可用；
    - `PowerPolicyEngine.evaluateTrafficActivity()` 严格依据真实字节增量区分空闲长连接与活跃传输，并在熄屏尾随活跃期挂载唯一有界一次性冷却定时器（20.5s），冷却后自动从 `32 MiB` 降档至 `SCREEN_OFF_IDLE (28 MiB)` 且空闲期零定时器常驻。
 
+4. **第二轮真机复测后的两大 P0 修复（`8df66b7` 之后）**：
+   - **`ohos-go 19667c7` 网卡/地址查询 FD 与原生内存泄漏修复**：审核并加固 `third_party/patches/0001-ohos-go-19667c7-fix-net-ifaddrs-fd-leak.patch`（覆盖 `interfaceTable` / `interfaceAddrTable` 全部成功、异常残留 `errno`、`res == nil` 与 `Socket` 失败提前返回路径，配合空指针安全 `_C_freeifaddrs`），通过 `third_party/sing-box-lock.json` 锁定补丁与基线/目标文件 SHA-256；由 `scripts/prepare_ohos_go_overlay.py` 与 `scripts/build_libsingbox_ohos.sh` 自动在隔离工作目录生成 Go `-overlay`（绝不改动全局 SDK / 系统 Go，自动识别已打补丁的独立副本防止重复应用）；在 `scripts/verify_tlsdesc_elf.py` 强制校验动态符号表 `getifaddrs` ↔ `freeifaddrs` 成对导入（`--require-ifaddrs-fix`）并在二进制中注入 `ToolchainPatchID`；在 Go 引擎新增 `InterfaceQueryTracker` 脱敏统计 `interfaceRefreshCount` / `interfaceEnumCount` / `interfaceAddrQueryCount` / `interfaceRefreshSkipped` / `lastInterfaceCount` 并抑制离线与短窗重复刷新；
+   - **修复多次独立切网触发 L1 → L2 → L3 错误逐级升级与跨重启流量相减**：重构 `GradedRecoveryExecutor`，将普通物理切网/离线复网与真实故障事件彻底分离（正常切网不再消耗 L1/L2/L3 故障额度）；将命令执行成功标记为 `AWAITING_VERIFICATION` 而非已解决，仅在收到同会话新鲜双向业务证据或端到端核验（拒绝零流量空闲、拒绝直连回退、拒绝 L3 `initializeProbeTunnel` 提前清空）后通过 `confirmBusinessRecovery()` 清零当次故障计数，同时保留跨事件滑动窗全局限频保护；`TrafficRateTracker`、`ConnectionDiagnostics`、`ConnectionController` 与 `LinkFlowVpnExtensionAbility` 全面按 `coreSessionId` 隔离计数纪元，禁止跨核心重启或 TUN 重建直接相减累计流量。
+
 ---
 
 ## 5. 验证状态边界（严守实事求是原则）
 
 | 验证项 | 验证等级 | 具体说明 |
 | --- | --- | --- |
-| 阶段一修复与回归（`Sanitizer`、`VpnConfigRules`、`VpnStateReconciler`、`AppVisibilityClassifier`） | **自动化验证通过（Linux VM）** | `verify_stage1.py` + `tests/stage1/stage1_logic.test.mjs` 13/13 通过 |
-| 阶段二全部核心逻辑（7 状态机 + Dry-Run 守卫、VLESS REALITY 与 sing-box 1.14 Schema、MTU、3 轮切网与次级网卡过滤、4 级分级恢复、两步同会话增量 E2E、字节增量熄屏冷却、批量/去重 IO、双时间戳 `APP_KILLED`） | **自动化验证通过（Linux VM）** | `verify_stage2.py` + `tests/stage2/stage2_core.test.mjs` 23/23（16 suites）通过 |
-| Go 核心（`ManagedTunFd` 5 轮 Socketpair 双向与幂等关闭、`FdBreakdown` 分类、无切网对照与 3 轮连续切网、TUN 致命退出上报、离线快拒、`normal↔screen_off↔power_save`、`:nofree` A/B、`cgo` 导出 10 个 `LF_*`） | **自动化验证通过（Linux VM）** | `go vet ./...`、`go test -count=1 -v -race ./...` 10/10 通过 + `c-shared` 符号导出通过 |
-| ELF64 AArch64 `TLSDESC`（含 `SHT_NOBITS` `.bss`）拦截器与 C++ NAPI/物理网卡缓存语法检查（Mock OHOS 头文件） | **自动化验证通过（Linux VM）** | `verify_tlsdesc_elf.py --self-test` + `g++ -std=c++17 -fsyntax-only -Wall -Wextra -Werror` 零告警通过 |
-| `ohos-go v1.26.5-beta1` 交叉编译完整 `sing-box v1.14.9` `-tags singbox` 生成 `libsingbox.so` | **待本地工作站验证** | 当前云端 VM 无 OpenHarmony NDK 与自举版 `ohos-go` 工具链 |
+| 阶段一修复与回归（`Sanitizer`、`VpnConfigRules`、`VpnStateReconciler`、`AppVisibilityClassifier`） | **自动化验证通过（Linux VM）** | `verify_stage1.py` + `tests/stage1/stage1_logic.test.mjs` 13/13（6 suites）通过 |
+| 阶段二全部核心逻辑（含第二轮 P0 恢复升级 A/B/C 三组回归：12 次独立切网零升级、12 次独立故障新鲜业务恢复重置、全局限频防风暴、单次持续故障 L1→L2→L3→L4 无循环、跨核心重启计数防相减） | **自动化验证通过（Linux VM）** | `verify_stage2.py` + `tests/stage2/stage2_core.test.mjs` 27/27（17 suites）通过 |
+| Go 核心（含 `InterfaceQueryTracker`、`ToolchainPatchID`、`ManagedTunFd`、`FdBreakdown`、无切网对照与 3 轮切网、TUN 致命退出、离线快拒、内存/GC A/B 与 10 个 `LF_*` 导出） | **自动化验证通过（Linux VM）** | `go vet ./...`、`go test -count=1 -v -race ./...` 11/11 通过 + 带 `ToolchainPatchID` 的 `c-shared` 构建通过 |
+| `ohos-go 19667c7` 补丁锁校验/隔离 Overlay（含真实 `19667c7` 上游文件端到端测试）+ ELF64 AArch64 `TLSDESC` / `freeifaddrs` 导入校验 + C++ NAPI 语法检查 | **自动化验证通过（Linux VM）** | `prepare_ohos_go_overlay.py --self-test` + `verify_tlsdesc_elf.py --self-test` + `g++ -std=c++17 -fsyntax-only -Wall -Wextra -Werror` 零告警通过 |
+| `ohos-go v1.26.5-beta1`（19667c7 + 隔离 overlay）交叉编译完整 `sing-box v1.14.9` `-tags singbox` 生成 `libsingbox.so` | **待本地工作站验证** | 当前云端 VM 无 OpenHarmony NDK 与自举版 `ohos-go` 工具链 |
 | DevEco Studio 26.0.0 Release 编译 ArkTS + `liblinkflow_napi.so` + 签名 HAP | **待本地工作站验证** | 需本地 HarmonyOS 7.0 (API 26) SDK 与本机调试签名 |
-| HarmonyOS 7.0 真机复测（不切网对照 + 连续 3 轮切网 FD 分类、`protectSuccess > 0`、`offlineDialAborts > 0`、`R1–R6` 修复验收、拔线 4 组 `2h–72h` 长测） | **待真机验证** | 严格按 [stage2-device-test-runbook.md](stage2-device-test-runbook.md) 执行 |
+| HarmonyOS 7.0 第三轮真机复测（`fd-repro` 对照、完整 VPN 不切网 + ≥3 轮切网 FD/套接字收敛、`l2Calls==0 && l3Calls==0` 恢复验收、通过后再推进拔线 4 组 `2h–72h` 长测） | **待真机验证** | 严格按 [stage2-device-test-runbook.md](stage2-device-test-runbook.md) 第八章执行 |
+

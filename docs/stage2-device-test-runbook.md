@@ -166,5 +166,79 @@ bash scripts/build_libsingbox_ohos.sh
 
 - 严格按第六节执行 **A. 无 VPN 基线 / B. ClashBox / C. LinkFlow 普通模式 / D. LinkFlow 低功耗模式** 四组同机同负载轮换对照，**全程拔掉 USB、脱离调试器**（严禁以连接 USB 80% 恒定电量推断省电效果）。
 - 整夜 8h/24h 锁屏空闲后，**先用纳入白名单的系统浏览器直接发起非缓存请求并记录首次结果与耗时**，再打开 LinkFlow 导出脱敏报告。
-- 复制新版 [tests/stage2/device_evidence_template.json](../tests/stage2/device_evidence_template.json)（`2.5.0-stability-acceptance`）填入实测数据，按日期独立归档为新目录（例如 `tests/stage2/<YYYY-MM-DD>/`），严禁覆盖 `tests/stage2/2026-12-18/` 与阶段一历史归档。
+- 复制新版 [tests/stage2/device_evidence_template.json](../tests/stage2/device_evidence_template.json)（`2.6.0-round3-p0-gate`）填入实测数据，按日期独立归档为新目录（例如 `tests/stage2/<YYYY-MM-DD>/`），严禁覆盖 `tests/stage2/2026-12-18/`、`tests/stage2/2026-12-18-round2/` 与阶段一历史归档。
 - 提交前确认 `git status` 绝不含 `signingConfigs`、`.p12`/`.cer`/`.p7b`、`libsingbox.so`、真实节点地址/凭据、出口 IP 或原始 `hilog`。
+
+---
+
+## 八、第三轮 Codex 本机编译及真机复测操作手册（两大 P0 专项验收门禁）
+
+> 本节针对第二轮真机复测（`tests/stage2/2026-12-18-round2/`，提交 `8df66b7`）确认的两项 P0 根因——**① `ohos-go 19667c7` 网卡/地址查询 FD 与原生内存泄漏**、**② `GradedRecoveryExecutor` 在多次独立正常切网后错误逐级升级至 L2/L3**——给出 Codex 可直接执行的第三轮构建、验证、验收与回退操作手册。**必须先通过本节两项 P0 门禁，再进入 2 小时 / 8 小时整夜 / 24–72 小时拔线保活与四组耗电对照。**
+
+### 1. 干净构建流程（零全局修改、自动锁校验与隔离 Go Overlay）
+
+1. 拉取最新 `develop` 分支并确认工作区干净（**严禁在 LinkFlow 根目录直接对 `ohos-go` 补丁执行 `git apply`**）：
+   ```bash
+   git fetch origin && git checkout develop && git pull --ff-only
+   python3 scripts/verify_stage2.py
+   node --test tests/stage1/stage1_logic.test.mjs
+   node --test tests/stage2/stage2_core.test.mjs
+   ```
+2. 使用未改动的 `star4277/ohos-go` (`19667c7abfc332f848b5bd1f293e4aeb0e9991a9`, `v1.26.5-beta1`) 执行项目正式构建脚本：
+   ```bash
+   export OHOS_NDK_HOME="<本地 DevEco SDK native 路径>"
+   export OHOS_GO_BIN="<本地 ohos-go 19667c7 bin/go 路径>"
+   rm -rf core/linkflow-singbox/build app/entry/libs/arm64-v8a/libsingbox.so
+   bash scripts/build_libsingbox_ohos.sh
+   ```
+   脚本会自动完成以下强校验（任一项失败即中止构建）：
+   - 调用 `scripts/prepare_ohos_go_overlay.py` 核对 `third_party/sing-box-lock.json` 中补丁 SHA-256、上游提交 SHA、`go1.26.5` 版本以及 `src/net/interface_table_openharmony.go` 与 `src/net/cgo_unix_cgo.go` 的基准/补丁哈希；
+   - 仅在 `core/linkflow-singbox/build/ohos_overlay/` 内生成隔离 Go `-overlay`（绝不修改用户全局 `GOROOT`、全局 SDK 或系统 Go），若检测到隔离副本已施加同版本补丁则自动跳过避免重复打补丁；
+   - 通过 `-ldflags="-s -w -X linkflow.local/core/pkg/engine.ToolchainPatchID=ohos-go-19667c7-ifaddrs-fix-v1"` 注入补丁标识；
+   - 通过 `python3 scripts/verify_tlsdesc_elf.py --require-ifaddrs-fix app/entry/libs/arm64-v8a/libsingbox.so` 核验 AArch64 `TLSDESC`（无 `TPREL64` / `DF_STATIC_TLS`）、10 个 `LF_*` 导出符号，**并强制核验动态符号表同时导入 `freeifaddrs`**，从二进制层面证明产物确由修复后的工具链编译。
+3. 在 DevEco Studio 26.0.0 Release 中仅配置本地调试签名，执行 `Clean Project -> Build Hap(s)` 并安装至 HarmonyOS 7.0（API 26）真机。
+
+### 2. 独立工具链 FD 对照复核（可选快速确认）
+
+在正式 VPN 停止状态下，复用 `tests/stage2/2026-12-18-round2/fd-repro/` 对 **原始 `ohos-go 19667c7`** 与 **本仓锁定的 `0001-ohos-go-19667c7-fix-net-ifaddrs-fd-leak.patch` 隔离 overlay 版** 各运行一次独立离线诊断包，确认：
+- 原始工具链 `control / interfaces / addrs / afterGC` 增量仍为 `0 / +6 / +6 / +12`；
+- 修正版四项增量全部为 `0 / 0 / 0 / 0`。
+
+### 3. 完整 VPN 客户端不切网基线 + 连续三轮以上切网回归（10 项必检记录）
+
+保持仅接管系统浏览器（`com.huawei.hmos.browser`）白名单边界：
+
+1. **核验运行时补丁印记**：启动真实节点后读取 `ext_runtime_snapshot.json`，确认 `coreMetrics.toolchainPatchId == "ohos-go-19667c7-ifaddrs-fix-v1"`。
+2. **不切网基线（对照 A）**：在稳定 Wi-Fi 下以系统浏览器分 4 次请求非缓存随机页面（间隔总计约 2 分钟），分别记录 **开始 / 峰值 / 冷却 30s / 冷却 180s** 的：
+   - 采集墙钟时间 `observedAtIso` **及** 快照实际生成时间 `snapshotUpdatedAtMs`（如快照老旧，记录滞后秒数并先发 `SYNC_METRICS` 或前台复核，严禁把旧快照当最新读数）；
+   - `openFdCount`、`fdBreakdown`（`socketTotal/tcp/udp/unix/netlink/otherSockets/pipe/anonInodeEventpoll/anonInodeOther/devNode/regularFile`）、`activeConnections`、`numGoroutine`、`processRssBytes`、`numGc`、`interfaceRefreshCount`、`interfaceEnumCount`、`interfaceAddrQueryCount`、`interfaceRefreshSkipped`、`lastInterfaceCount`。
+3. **连续三轮以上切网（实验 B）**：在同一外层 VPN 会话下（**不手动重连**）连续执行 **≥ 3 轮** `Wi-Fi -> 蜂窝 -> 飞行模式离线 (≥15s) -> 恢复 Wi-Fi`：
+   - 每轮每阶段由白名单浏览器发起独立非缓存随机请求；
+   - 每轮记录 **切换前 / 峰值 / 冷却 30 秒 / 冷却 180 秒** 的完整 FD、分类套接字、活动连接、协程、RSS、GC 与 `observedAtIso` / `snapshotUpdatedAtMs`；
+   - 每轮读取 `ext_runtime_snapshot.json` 中的 `recoverySummary` 与事件日志，完整记录：
+     - `l1Calls`、`l2Calls`、`l3Calls`、`l4Calls` 及对应 `lastTriggerReason`；
+     - 核心重启次数（`coreMetrics.sessionId` 变化序列、`startCount`、`uptimeMs` 是否连续）；
+     - TUN 重建次数（`tunFd` 是否保持不变）；
+     - 每次复网后首次非缓存请求结果、是否命中预期通道、同窗口双向字节增量（**严禁跨核心重启或 TUN 重建相减累计字节**）及中断时长。
+4. **收尾与保留项回归核验**：
+   - 确认 VLESS REALITY 导入、首次导入即开浏览器路由、HarmonyOS TUN、逐套接字保护（`protectSuccess > 0, protectFailure == 0`）、离线拦拨（`offlineDialAborts > 0`）、Dry-Run 退后台 60s+ 不误停、熄屏事件驱动低功耗均无回归；
+   - 点击停止后确认系统路由消失、扩展退出、`ext_runtime_snapshot.json` 为 `DESTROYED / IDLE / DISCONNECTED`、`tunFd == -1`、沙箱 `singbox_runtime_config.json` 与节点草稿均已清理。
+
+### 4. 第三轮 P0 门禁通过标准（满足后方可进入 2h–72h 拔线长测）
+
+1. **资源回收达标**：同负载下连续 3 轮以上切网后，冷却 180 秒的 `openFdCount` 与 `socketTotal` 不再呈现第二轮 `102 → 280 → 579 → 815` 的阶梯式净增；若仍有少量残留差值，依据 `fdBreakdown` 与 `interfaceRefreshCount` 明确归因。
+2. **恢复升级达标**：连续 3 轮以上正常物理切网全程外层 `generation` 不变、核心 `sessionId` 不跳变、`uptimeMs` 连续递增，`recoverySummary.l2Calls == 0`、`recoverySummary.l3Calls == 0`，无需任何人工重连，每次复网后白名单浏览器首次非缓存请求均成功。
+3. **停止回收达标**：停止后无残留隧道/路由/明文运行配置。
+
+### 5. 独立回退命令（按两个 P0 提交分别可回退）
+
+如需单独回退任一 P0 修复进行对照定位，可在本地临时分支执行（严禁强推 `develop` 或修改 `main`）：
+
+```bash
+# 仅回退 P0 #2（分级恢复与跨重启计数修复），保留 P0 #1 工具链 FD 修复
+git revert --no-edit 74d532f
+
+# 仅回退 P0 #1（ohos-go 工具链补丁集成与网卡查询计数），保留 P0 #2 恢复修复
+git revert --no-edit 7e9ae0a
+```
+

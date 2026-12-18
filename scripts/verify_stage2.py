@@ -56,6 +56,9 @@ def main() -> int:
             errors.append("sing-box-lock.json missing pinned v1.14.9 commitSha")
         if lock.get("toolchain", {}).get("commitSha") != "19667c7abfc332f848b5bd1f293e4aeb0e9991a9":
             errors.append("sing-box-lock.json missing pinned ohos-go v1.26.5-beta1 commitSha")
+        ohos_patches = [p for p in lock.get("patches", []) if p.get("targetComponent") == "ohos-go"]
+        if not ohos_patches:
+            errors.append("sing-box-lock.json missing locked ohos-go 19667c7 FD-leak patch entry")
 
     # 3. Verify C++ NAPI files & entry/build-profile.json5 native CMake wiring
     required_cpp = (
@@ -89,6 +92,7 @@ def main() -> int:
         GO_CORE_DIR / "cmd" / "libsingbox" / "main.go",
         GO_CORE_DIR / "pkg" / "engine" / "controller.go",
         GO_CORE_DIR / "pkg" / "engine" / "tun_fd_lifecycle.go",
+        GO_CORE_DIR / "pkg" / "engine" / "interface_query_tracker.go",
         GO_CORE_DIR / "pkg" / "engine" / "backend_stub.go",
         GO_CORE_DIR / "pkg" / "engine" / "backend_singbox.go",
         GO_CORE_DIR / "pkg" / "engine" / "config_validator.go",
@@ -184,10 +188,14 @@ def main() -> int:
             res_reg = tpl.get("resourceReleaseAndSwitchRegression", {})
             if "noSwitchControl" not in res_reg or "threeRoundContinuousSwitch" not in res_reg:
                 errors.append("device_evidence_template.json missing resourceReleaseAndSwitchRegression (noSwitchControl / threeRoundContinuousSwitch)")
+            r3_gate = tpl.get("round3P0VerificationGate", {})
+            for req_r3 in ("toolchainPatchVerification", "recoveryEscalationAudit", "retainedRegressionGuards"):
+                if req_r3 not in r3_gate:
+                    errors.append(f"device_evidence_template.json missing round3P0VerificationGate.{req_r3}")
         except Exception as exc:
             errors.append(f"Invalid JSON in device_evidence_template.json: {exc}")
 
-    # 6. Verify historical Stage 1/2 evidence & baseline/stability docs were NOT overwritten
+    # 6. Verify historical Stage 1/2 evidence (including Round 1 & Round 2) & baseline docs were NOT overwritten
     diff_ev = subprocess.run(
         [
             "git",
@@ -208,12 +216,29 @@ def main() -> int:
         text=True,
     )
     if diff_ev.returncode != 0 or diff_ev.stdout.strip():
-        errors.append("Historical Stage 1/2 evidence or locked baseline/stability docs were unexpectedly modified!")
+        errors.append("Historical Stage 1/2 Round 1 evidence or locked baseline/stability docs were unexpectedly modified!")
 
-    # 7. Verify build script syntax and ELF verifier self-test
+    diff_r2 = subprocess.run(
+        ["git", "diff", "8df66b7", "--", "tests/stage2/2026-12-18-round2"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if diff_r2.returncode != 0 or diff_r2.stdout.strip():
+        errors.append("Historical Stage 2 Round 2 archive (tests/stage2/2026-12-18-round2) was unexpectedly modified!")
+
+    # 7. Verify build script syntax, ohos-go overlay patch verifier self-test, and ELF verifier self-test
     sh_chk = subprocess.run(["bash", "-n", str(REPO_ROOT / "scripts" / "build_libsingbox_ohos.sh")], capture_output=True, text=True)
     if sh_chk.returncode != 0:
         errors.append(f"build_libsingbox_ohos.sh syntax check failed: {sh_chk.stderr}")
+
+    overlay_chk = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "prepare_ohos_go_overlay.py"), "--self-test"],
+        capture_output=True,
+        text=True,
+    )
+    if overlay_chk.returncode != 0:
+        errors.append(f"prepare_ohos_go_overlay.py --self-test failed: {overlay_chk.stdout} {overlay_chk.stderr}")
 
     elf_chk = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "verify_tlsdesc_elf.py"), "--self-test"], capture_output=True, text=True)
     if elf_chk.returncode != 0:
@@ -225,7 +250,7 @@ def main() -> int:
             print(f"  - {e}")
         return 1
 
-    print("STAGE 2 VERIFICATION PASSED: licenses, lockfile, C++ NAPI, Go core, strict ArkTS decoupling, build scripts, and historical evidence integrity verified.")
+    print("STAGE 2 VERIFICATION PASSED: licenses, lockfile, ohos-go overlay patch, C++ NAPI, Go core, strict ArkTS decoupling, build scripts, and Round 1/2 evidence integrity verified.")
     return 0
 
 
