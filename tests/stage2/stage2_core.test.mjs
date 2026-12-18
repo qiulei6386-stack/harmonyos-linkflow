@@ -27,6 +27,7 @@ let VpnEventProtocolMod;
 let PowerPolicyEngineMod;
 let EventLogBufferMod;
 let SystemDiagnosticsParserMod;
+let TunnelRebuildGuardMod;
 
 function transpileRelFile(relPath, targetRoot) {
   const srcPath = path.join(ETS_ROOT, relPath);
@@ -63,6 +64,7 @@ before(async () => {
   const coalescerPath = transpileRelFile('core/NetworkEventCoalescer.ets', tmpDir);
   const retryPath = transpileRelFile('core/RetryScheduler.ets', tmpDir);
   const gradedPath = transpileRelFile('core/GradedRecoveryExecutor.ets', tmpDir);
+  const guardPath = transpileRelFile('core/TunnelRebuildGuard.ets', tmpDir);
 
   ProbeModels = await import(pathToFileURL(modelsPath).href);
   VpnEventProtocolMod = await import(pathToFileURL(vpnProtoPath).href);
@@ -79,6 +81,7 @@ before(async () => {
   NetworkEventCoalescerMod = await import(pathToFileURL(coalescerPath).href);
   RetrySchedulerMod = await import(pathToFileURL(retryPath).href);
   GradedRecoveryExecutorMod = await import(pathToFileURL(gradedPath).href);
+  TunnelRebuildGuardMod = await import(pathToFileURL(guardPath).href);
 });
 
 after(() => {
@@ -2081,20 +2084,421 @@ describe('P1 Background Keepalive & Low-Power Optimization Regressions', () => {
     assert.equal(s2.idleCooldownDelayMs, 180000);
     assert.equal(s2.nextCooldownStep, 3);
 
-    // Step 3 -> stops scheduling cooldown timers completely while protecting active long-lived transfer!
+    // Step 3 -> settles at sparse 5-minute quiescence ceiling (300000ms) while active transfer runs,
+    // avoiding high-frequency wakeups while still catching eventual traffic stop!
     rx += 32768; tx += 4096; lastActive = s2.nextLastTrafficActiveAtMs; now += s2.idleCooldownDelayMs; step = s2.nextCooldownStep;
     const s3 = PowerPolicyEngine.evaluateTrafficActivity(rx + 32768, tx + 4096, rx, tx, lastActive, now, false, true, step);
     assert.equal(s3.hasActiveTraffic, true);
-    assert.equal(s3.shouldScheduleIdleCooldown, false);
-    assert.equal(s3.idleCooldownDelayMs, 0);
+    assert.equal(s3.shouldScheduleIdleCooldown, true);
+    assert.equal(s3.idleCooldownDelayMs, 300000);
     assert.equal(s3.nextCooldownStep, 3);
 
+    // Scenario 3 emits screen_off_active command so Go core also runs event-driven quiescence downshift
+    const activeDecision = PowerPolicyEngine.evaluate({
+      isUiVisible: false, isScreenActive: false, systemPowerMode: 600, thermalLevel: 0,
+      hasActiveTraffic: true, isPhysicalNetworkAvailable: true,
+      userBaseMemLimitMb: 40, allowFreeOsMemoryOnDrop: true
+    });
+    assert.equal(activeDecision.scenario, 'SCREEN_OFF_ACTIVE_TRAFFIC');
+    assert.equal(activeDecision.corePowerMode, 'power_save');
+    assert.equal(activeDecision.coreCommandMode, 'screen_off_active');
+
+    // Sustained transfer finishes -> sparse ceiling fires with 0 significant bytes -> drops to SCREEN_OFF_IDLE with 0 timers!
+    rx += 32768; tx += 4096; lastActive = s3.nextLastTrafficActiveAtMs; now += s3.idleCooldownDelayMs; step = s3.nextCooldownStep;
+    const sStop = PowerPolicyEngine.evaluateTrafficActivity(rx + 156, tx + 52, rx, tx, lastActive, now, false, true, step);
+    assert.equal(sStop.hasActiveTraffic, false);
+    assert.equal(sStop.trickleIgnored, true);
+    assert.equal(sStop.shouldScheduleIdleCooldown, false);
+    assert.equal(sStop.idleCooldownDelayMs, 0);
+    assert.equal(sStop.nextCooldownStep, 0);
+
     // Screen turns back ON -> cooldown step resets to 0 immediately
-    const wake = PowerPolicyEngine.evaluateTrafficActivity(rx + 32768, tx + 4096, rx + 32768, tx + 4096, s3.nextLastTrafficActiveAtMs, now + 5000, true, true, s3.nextCooldownStep);
+    const wake = PowerPolicyEngine.evaluateTrafficActivity(rx + 156, tx + 52, rx + 156, tx + 52, s3.nextLastTrafficActiveAtMs, now + 5000, true, true, s3.nextCooldownStep);
     assert.equal(wake.nextCooldownStep, 0);
     assert.equal(wake.shouldScheduleIdleCooldown, false);
   });
 });
+
+describe('Round 4 Boundary & Offline-Simulation Regressions', () => {
+  it('L3 rebuild destroy() or create() delayed past 45,001ms after L4 timeout NEVER starts core or writes ACTIVE, and cleans ONLY its own temp handle', async () => {
+    const { GradedRecoveryExecutor } = GradedRecoveryExecutorMod;
+    const { TunnelRebuildGuard } = TunnelRebuildGuardMod;
+
+    // Case A: destroyOldConnection() hangs past 45,001ms L4 timeout
+    {
+      let nowMs = 3_000_000;
+      let nextId = 1;
+      const timers = new Map();
+      const l4Calls = [];
+      let capturedOpId = 0;
+
+      const exec = new GradedRecoveryExecutor(
+        {
+          resetOutbound: () => true,
+          restartCore: () => true,
+          rebuildTunnel: (_reason, _gen, opId) => {
+            capturedOpId = opId;
+            return true;
+          },
+          onTerminalFailure: (code, reason) => l4Calls.push({ code, reason })
+        },
+        {
+          maxOutboundResets: 2,
+          maxCoreRestarts: 2,
+          maxTunRebuilds: 1,
+          baseDelayMs: 1000,
+          maxDelayMs: 60000,
+          rateLimitWindowMs: 300000,
+          maxExecutionsPerWindow: 20,
+          minInterEpisodeCooldownMs: 1000,
+          tunnelRebuildTimeoutMs: 45000
+        },
+        (cb, delayMs) => {
+          const id = nextId++;
+          timers.set(id, { cb, delayMs });
+          return id;
+        },
+        (id) => timers.delete(id),
+        () => nowMs
+      );
+      const flushNext = () => {
+        const entry = timers.entries().next().value;
+        if (!entry) return -1;
+        const [id, item] = entry;
+        timers.delete(id);
+        nowMs += item.delayMs;
+        item.cb();
+        return item.delayMs;
+      };
+
+      exec.startSession(77, true, 1, 1);
+      exec.reportFault(77, 'l3_hang_destroy', 'ERR_TUN_LOST', 'tun_lost', 'LEVEL_3_TUN_REBUILD');
+      assert.ok(flushNext() >= 0);
+      assert.equal(exec.getStats().episodeStage, 'RECOVERY_IN_FLIGHT');
+      assert.equal(exec.isTunnelRebuildOperationActive(77, capturedOpId), true);
+
+      let resolveDestroy;
+      let tempCreated = 0;
+      let startedCore = 0;
+      let wroteActive = 0;
+      const destroyedTemp = [];
+
+      const rebuildPromise = TunnelRebuildGuard.runGuardedRebuild(77, capturedOpId, {
+        isOperationActive: (g, op) => exec.isTunnelRebuildOperationActive(g, op),
+        stopCore: () => {},
+        destroyOldConnection: () => new Promise((resolve) => { resolveDestroy = resolve; }),
+        createTemporaryHandle: () => {
+          tempCreated += 1;
+          return { id: 'temp-handle-a' };
+        },
+        protectHandle: async () => {},
+        createTunnelFd: async () => 99,
+        destroyTemporaryHandle: async (h) => { destroyedTemp.push(h.id); },
+        startCoreAndActivate: () => {
+          startedCore += 1;
+          wroteActive += 1;
+          return true;
+        }
+      });
+
+      // Fire 45,000ms timeout + 1ms -> L4 TERMINAL_FAILURE fires BEFORE destroyOldConnection resolves!
+      assert.equal(flushNext(), 45000);
+      nowMs += 1;
+      assert.equal(exec.getStats().episodeStage, 'TERMINAL_FAILURE');
+      assert.equal(l4Calls.length, 1);
+      assert.equal(exec.isTunnelRebuildOperationActive(77, capturedOpId), false);
+
+      // Late destroyOldConnection resolves at 45,001ms
+      resolveDestroy();
+      const resultA = await rebuildPromise;
+      assert.equal(resultA.expired, true);
+      assert.equal(resultA.expiredStage, 'after_destroy_old');
+      assert.equal(resultA.startedCore, false);
+      assert.equal(tempCreated, 0);
+      assert.equal(startedCore, 0);
+      assert.equal(wroteActive, 0);
+      assert.deepEqual(destroyedTemp, []);
+      assert.equal(exec.getStats().episodeStage, 'TERMINAL_FAILURE');
+    }
+
+    // Case B: createTunnelFd() hangs past 45,001ms L4 timeout -> cleans ONLY its own temp handle, NEVER starts core/writes ACTIVE
+    {
+      let nowMs = 4_000_000;
+      let nextId = 1;
+      const timers = new Map();
+      let capturedOpId = 0;
+
+      const exec = new GradedRecoveryExecutor(
+        {
+          resetOutbound: () => true,
+          restartCore: () => true,
+          rebuildTunnel: (_reason, _gen, opId) => {
+            capturedOpId = opId;
+            return true;
+          },
+          onTerminalFailure: () => {}
+        },
+        {
+          maxOutboundResets: 2,
+          maxCoreRestarts: 2,
+          maxTunRebuilds: 1,
+          baseDelayMs: 1000,
+          maxDelayMs: 60000,
+          rateLimitWindowMs: 300000,
+          maxExecutionsPerWindow: 20,
+          minInterEpisodeCooldownMs: 1000,
+          tunnelRebuildTimeoutMs: 45000
+        },
+        (cb, delayMs) => {
+          const id = nextId++;
+          timers.set(id, { cb, delayMs });
+          return id;
+        },
+        (id) => timers.delete(id),
+        () => nowMs
+      );
+      const flushNext = () => {
+        const entry = timers.entries().next().value;
+        if (!entry) return -1;
+        const [id, item] = entry;
+        timers.delete(id);
+        nowMs += item.delayMs;
+        item.cb();
+        return item.delayMs;
+      };
+
+      exec.startSession(88, true, 2, 1);
+      exec.reportFault(88, 'l3_hang_create', 'ERR_TUN_LOST', 'tun_lost', 'LEVEL_3_TUN_REBUILD');
+      assert.ok(flushNext() >= 0);
+
+      let resolveCreate;
+      let startedCore = 0;
+      const destroyedTemp = [];
+      let liveSessionHandleTouched = false;
+
+      const rebuildPromise = TunnelRebuildGuard.runGuardedRebuild(88, capturedOpId, {
+        isOperationActive: (g, op) => exec.isTunnelRebuildOperationActive(g, op),
+        stopCore: () => {},
+        destroyOldConnection: async () => {},
+        createTemporaryHandle: () => ({ id: 'temp-handle-b' }),
+        protectHandle: async () => {},
+        createTunnelFd: () => new Promise((resolve) => { resolveCreate = resolve; }),
+        destroyTemporaryHandle: async (h, fd, stage) => {
+          destroyedTemp.push({ id: h.id, fd, stage });
+        },
+        startCoreAndActivate: () => {
+          startedCore += 1;
+          liveSessionHandleTouched = true;
+          return true;
+        }
+      });
+
+      // Wait a microtask so createTunnelFd is awaiting
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Timeout fires at 45,000ms -> L4 TERMINAL_FAILURE
+      assert.equal(flushNext(), 45000);
+      nowMs += 1;
+      assert.equal(exec.getStats().episodeStage, 'TERMINAL_FAILURE');
+
+      // Late createTunnelFd resolves at 45,001ms with fd=123
+      resolveCreate(123);
+      const resultB = await rebuildPromise;
+      assert.equal(resultB.expired, true);
+      assert.equal(resultB.expiredStage, 'after_create_tun');
+      assert.equal(resultB.cleanedTempHandle, true);
+      assert.equal(resultB.startedCore, false);
+      assert.equal(startedCore, 0);
+      assert.equal(liveSessionHandleTouched, false);
+      assert.deepEqual(destroyedTemp, [{ id: 'temp-handle-b', fd: 123, stage: 'after_create_tun' }]);
+      assert.equal(exec.getStats().episodeStage, 'TERMINAL_FAILURE');
+    }
+  });
+
+  it('L4 terminal error (-2005 / TERMINAL_FAILURE) is classified non-recoverable so online UI NEVER launches a whole-session retry', () => {
+    const { ConnectionDiagnostics } = ConnectionDiagnosticsMod;
+    const { ReconnectPolicy } = ReconnectPolicyMod;
+
+    assert.equal(ConnectionDiagnostics.isNonRecoverableTerminalError(-2005, 'VPN_-2005', -2005, 'TERMINAL_FAILURE'), true);
+    assert.equal(ConnectionDiagnostics.isNonRecoverableTerminalError(0, 'ERR_RECOVERY_TERMINAL_L4', -2005, 'TERMINAL_FAILURE'), true);
+    assert.equal(ConnectionDiagnostics.isNonRecoverableTerminalError(-2005, 'ERR_TUN_REBUILD_TIMEOUT', -2005, 'TERMINAL_FAILURE'), true);
+    assert.equal(ConnectionDiagnostics.isNonRecoverableTerminalError(0, 'ERR_RECOVERY_RATE_LIMITED', 0, 'TERMINAL_FAILURE'), true);
+    assert.equal(ConnectionDiagnostics.isNonRecoverableTerminalError(0, 'SOCKET_RESET', 0, 'AWAITING_VERIFICATION'), false);
+
+    // Online UI ReconnectPolicy receives L4 -2005 as non-recoverable -> halts retries and clears userDesiresConnected
+    const policy = new ReconnectPolicy(5, 1500, 60000);
+    policy.onUserStartRequested();
+    policy.onNetworkAvailable('WIFI', 100);
+    const nonRec = ConnectionDiagnostics.isNonRecoverableTerminalError(-2005, 'ERR_TUN_REBUILD_TIMEOUT', -2005, 'TERMINAL_FAILURE');
+    const dir = policy.onCoreError('ERR_TUN_REBUILD_TIMEOUT', !nonRec);
+    assert.equal(dir.action, 'FAIL_EXHAUSTED');
+    assert.equal(policy.isUserDesiringConnected(), false);
+
+    // Subsequent network availability while online MUST NOT relaunch whole-session retry!
+    const afterNet = policy.onNetworkAvailable('CELLULAR', 101);
+    assert.equal(afterNet.action, 'NONE');
+  });
+
+  it('external verification binds post-recovery baseline timestamp, physical networkEpoch, and extensionGeneration to block pre-L1 traffic and generation drift', () => {
+    const { ConnectionDiagnostics } = ConnectionDiagnosticsMod;
+    const { GradedRecoveryExecutor } = GradedRecoveryExecutorMod;
+    const { NetworkEventCoalescer } = NetworkEventCoalescerMod;
+
+    // 1. NetworkEventCoalescer increments physical networkEpoch on real switches and keeps it stable on duplicates
+    const coal = new NetworkEventCoalescer();
+    const d1 = coal.evaluate('netAvailable', 100, ['WIFI'], 'dns1', 'wlan0', 'r1', true);
+    const d1Dup = coal.evaluate('netCapabilitiesChange', 100, ['WIFI'], 'dns1', 'wlan0', 'r1', true);
+    assert.equal(d1Dup.networkEpoch, d1.networkEpoch);
+    const d2 = coal.evaluate('netAvailable', 200, ['CELLULAR'], 'dns2', 'rmnet0', 'r2', true);
+    assert.ok(d2.networkEpoch > d1.networkEpoch);
+
+    // 2. Baseline captured BEFORE L1 recovery completed MUST be rejected by evaluateExternalAppVerification!
+    const preL1Baseline = {
+      generation: 1,
+      extensionGeneration: 32,
+      coreSessionId: 5,
+      networkEpoch: d1.networkEpoch,
+      recoveryActionId: 0,
+      recoveryCompletedAtMs: 0,
+      beforeRxBytes: 10000,
+      beforeTxBytes: 5000,
+      capturedAtMs: 100000
+    };
+    const rejectedPreL1 = ConnectionDiagnostics.evaluateExternalAppVerification(
+      preL1Baseline, 1, 5, true, true, true, 50000, 20000, true, 120, 'pre-L1 traffic', 105000,
+      32, d1.networkEpoch, 1, 102000 // recovery completed AFTER baseline capturedAtMs=100000!
+    );
+    assert.equal(rejectedPreL1.status, 'CHANNEL_BYPASSED');
+    assert.equal(rejectedPreL1.corroboratedByTunDelta, false);
+
+    // 3. Baseline from an older physical networkEpoch MUST be rejected!
+    const postL1OldEpoch = {
+      generation: 1,
+      extensionGeneration: 32,
+      coreSessionId: 5,
+      networkEpoch: d1.networkEpoch,
+      recoveryActionId: 1,
+      recoveryCompletedAtMs: 102000,
+      beforeRxBytes: 50000,
+      beforeTxBytes: 20000,
+      capturedAtMs: 103000
+    };
+    const rejectedStaleEpoch = ConnectionDiagnostics.evaluateExternalAppVerification(
+      postL1OldEpoch, 1, 5, true, true, true, 70000, 30000, true, 90, 'stale net epoch', 108000,
+      32, d2.networkEpoch, 1, 102000
+    );
+    assert.equal(rejectedStaleEpoch.status, 'CHANNEL_BYPASSED');
+
+    // 4. UI-vs-Extension generation mismatch (baseExtGen=32 != curExtGen=33) MUST be rejected!
+    const rejectedExtGenDrift = ConnectionDiagnostics.evaluateExternalAppVerification(
+      postL1OldEpoch, 1, 5, true, true, true, 70000, 30000, true, 90, 'ext gen drift', 108000,
+      33, d1.networkEpoch, 1, 102000
+    );
+    assert.equal(rejectedExtGenDrift.status, 'CHANNEL_BYPASSED');
+
+    // 5. Fresh post-recovery baseline with matching extGen + networkEpoch + positive bidirectional TUN delta succeeds!
+    const freshPostL1 = {
+      generation: 1,
+      extensionGeneration: 32,
+      coreSessionId: 5,
+      networkEpoch: d2.networkEpoch,
+      recoveryActionId: 1,
+      recoveryCompletedAtMs: 102000,
+      beforeRxBytes: 50000,
+      beforeTxBytes: 20000,
+      capturedAtMs: 103000
+    };
+    const accepted = ConnectionDiagnostics.evaluateExternalAppVerification(
+      freshPostL1, 1, 5, true, true, true, 64000, 24000, true, 85, 'fresh post-L1 browser request', 104500,
+      32, d2.networkEpoch, 1, 102000
+    );
+    assert.equal(accepted.status, 'VERIFIED_EXPECTED_CHANNEL');
+    assert.equal(accepted.corroboratedByTunDelta, true);
+
+    // 6. GradedRecoveryExecutor.confirmBusinessRecovery ALSO enforces baselineCapturedAtMs & networkEpoch!
+    let nowMs = 5_000_000;
+    let nextId = 1;
+    const timers = new Map();
+    const exec = new GradedRecoveryExecutor(
+      {
+        resetOutbound: () => true,
+        restartCore: () => true,
+        rebuildTunnel: () => true,
+        onTerminalFailure: () => {}
+      },
+      undefined,
+      (cb, delayMs) => {
+        const id = nextId++;
+        timers.set(id, { cb, delayMs });
+        return id;
+      },
+      (id) => timers.delete(id),
+      () => nowMs
+    );
+    exec.startSession(32, true, 5, 10);
+    const preFaultBaselineTs = nowMs;
+    nowMs += 1000;
+    exec.reportFault(32, 'r4_ep1', 'SOCKET_RESET', 'transient');
+    const [tid, item] = timers.entries().next().value;
+    timers.delete(tid);
+    nowMs += item.delayMs;
+    item.cb(); // L1 completes at nowMs
+    const recCompletedMs = exec.getStats().lastRecoveryCompletedAtMs;
+    nowMs += 500;
+
+    // Pre-L1 baselineCapturedAtMs rejected
+    assert.equal(exec.confirmBusinessRecovery({
+      generation: 32,
+      coreRunning: true,
+      tunChannelAlive: true,
+      networkAvailable: true,
+      freshBidirectionalTraffic: true,
+      verifiedEndToEnd: true,
+      usedDirectFallback: false,
+      verifiedAtMs: nowMs,
+      baselineCapturedAtMs: preFaultBaselineTs,
+      networkEpoch: 10,
+      coreSessionId: 5
+    }), false);
+
+    // Stale physical networkEpoch rejected after physical network switched to epoch 11
+    exec.setNetworkAvailable(false, 11);
+    exec.setNetworkAvailable(true, 12);
+    nowMs += 200;
+    assert.equal(exec.confirmBusinessRecovery({
+      generation: 32,
+      coreRunning: true,
+      tunChannelAlive: true,
+      networkAvailable: true,
+      freshBidirectionalTraffic: true,
+      verifiedEndToEnd: true,
+      usedDirectFallback: false,
+      verifiedAtMs: nowMs,
+      baselineCapturedAtMs: recCompletedMs + 10,
+      networkEpoch: 10, // old epoch before switch!
+      coreSessionId: 5
+    }), false);
+
+    // Fresh post-recovery baseline on current networkEpoch=12 succeeds!
+    assert.equal(exec.confirmBusinessRecovery({
+      generation: 32,
+      coreRunning: true,
+      tunChannelAlive: true,
+      networkAvailable: true,
+      freshBidirectionalTraffic: true,
+      verifiedEndToEnd: true,
+      usedDirectFallback: false,
+      verifiedAtMs: nowMs,
+      baselineCapturedAtMs: recCompletedMs + 10,
+      networkEpoch: 12,
+      coreSessionId: 5
+    }), true);
+    assert.equal(exec.getStats().episodeStage, 'IDLE');
+  });
+});
+
 
 
 

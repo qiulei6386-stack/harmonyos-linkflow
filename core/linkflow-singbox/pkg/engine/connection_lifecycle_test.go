@@ -554,17 +554,28 @@ func TestSoftResetPreservesHealthyConnectionsAndControllerPublishesLifecycleMetr
 }
 
 type mockLifecycleBackend struct {
-	reg *ConnectionRegistry
+	reg     *ConnectionRegistry
+	rxBytes *atomic.Uint64
+	txBytes *atomic.Uint64
 }
 
 func (b *mockLifecycleBackend) IsLinked() bool { return true }
 
-func (b *mockLifecycleBackend) Start(_ StartParams) (Instance, error) {
-	return &mockLifecycleInstance{reg: b.reg}, nil
+func (b *mockLifecycleBackend) Start(params StartParams) (Instance, error) {
+	if params.OnConnectionClosed != nil && b.reg != nil {
+		b.reg.SetOnEntryClosed(params.OnConnectionClosed)
+	}
+	return &mockLifecycleInstance{
+		reg:     b.reg,
+		rxBytes: b.rxBytes,
+		txBytes: b.txBytes,
+	}, nil
 }
 
 type mockLifecycleInstance struct {
-	reg *ConnectionRegistry
+	reg     *ConnectionRegistry
+	rxBytes *atomic.Uint64
+	txBytes *atomic.Uint64
 }
 
 func (m *mockLifecycleInstance) Stop() error {
@@ -577,21 +588,232 @@ func (m *mockLifecycleInstance) ApplyNetworkUpdate(update NetworkUpdate) (bool, 
 		// Mirror backend_singbox.go Case 1: soft reset MUST NOT close live connections.
 		return true, false, nil
 	}
-	cutoff := m.reg.CurrentSeq()
 	if !update.Available {
+		cutoff := m.reg.BeginSweep(CloseReasonOffline)
 		m.reg.CloseAllBefore(cutoff, CloseReasonOffline)
 		return true, true, nil
 	}
+	cutoff := m.reg.BeginSweep(CloseReasonNetworkReset)
 	m.reg.CloseAllBefore(cutoff, CloseReasonNetworkReset)
 	return true, true, nil
 }
 
 func (m *mockLifecycleInstance) Stats() RuntimeTrafficStats {
 	lc := m.reg.Snapshot()
+	var rx, tx uint64
+	if m.rxBytes != nil {
+		rx = m.rxBytes.Load()
+	}
+	if m.txBytes != nil {
+		tx = m.txBytes.Load()
+	}
 	return RuntimeTrafficStats{
 		TunInterface:        "linkflow-fd",
+		RxBytes:             rx,
+		TxBytes:             tx,
 		ActiveConnections:   lc.ActiveTotal,
 		ConnectionLifecycle: lc,
 		TunChannelAlive:     true,
 	}
 }
+
+func TestCloseAttributionOfflineNetworkResetCoreStopNotNormal(t *testing.T) {
+	reg := NewConnectionRegistry(DefaultHalfCloseLinger)
+
+	// 1. Offline transition: outbound sockets closed by ConnectionManager.CloseAll() AFTER BeginSweep
+	//    MUST attribute to closedOffline (NOT closedNormal!).
+	sOff := startSimDuplexStream(reg)
+	cutoffOff := reg.BeginSweep(CloseReasonOffline)
+	// Simulate sing-box cm.CloseAll() closing outbound socket first -> download goroutine sees closed error -> calls closeInbound()
+	sOff.closeOutboundOnly()
+	sOff.waitAllExited(t)
+	reg.CloseAllBefore(cutoffOff, CloseReasonOffline)
+
+	snap1 := reg.Snapshot()
+	if snap1.ActiveTotal != 0 || snap1.Stream.ClosedOffline != 1 || snap1.Stream.ClosedNormal != 0 {
+		t.Fatalf("offline outbound-driven unwind misattributed: got %+v", snap1.Stream)
+	}
+
+	// 2. Hard network switch: outbound sockets closed by NetworkManager.ResetNetwork -> cm.CloseAll() AFTER BeginSweep
+	//    MUST attribute to closedNetworkReset (NOT closedNormal!).
+	sSwitch := startSimDuplexStream(reg)
+	cutoffSwitch := reg.BeginSweep(CloseReasonNetworkReset)
+	sSwitch.closeOutboundOnly()
+	sSwitch.waitAllExited(t)
+	reg.CloseAllBefore(cutoffSwitch, CloseReasonNetworkReset)
+
+	snap2 := reg.Snapshot()
+	if snap2.ActiveTotal != 0 || snap2.Stream.ClosedNetworkReset != 1 || snap2.Stream.ClosedNormal != 0 {
+		t.Fatalf("network_reset outbound-driven unwind misattributed: got %+v", snap2.Stream)
+	}
+
+	// 3. Core stop: outbound sockets closed by cm.CloseAll() AFTER BeginSweep(CloseReasonCoreStop)
+	//    MUST attribute to closedCoreStop (NOT closedNormal!).
+	sStop := startSimDuplexStream(reg)
+	cutoffStop := reg.BeginSweep(CloseReasonCoreStop)
+	sStop.closeOutboundOnly()
+	sStop.waitAllExited(t)
+	reg.CloseAllBefore(cutoffStop, CloseReasonCoreStop)
+
+	snap3 := reg.Snapshot()
+	if snap3.ActiveTotal != 0 || snap3.Stream.ClosedCoreStop != 1 || snap3.Stream.ClosedNormal != 0 {
+		t.Fatalf("core_stop outbound-driven unwind misattributed: got %+v", snap3.Stream)
+	}
+
+	// 4. Genuine normal close without sweep MUST still attribute to closedNormal.
+	sNorm := startSimDuplexStream(reg)
+	sNorm.closeInbound()
+	sNorm.closeOutboundOnly()
+	sNorm.waitAllExited(t)
+	snap4 := reg.Snapshot()
+	if snap4.ActiveTotal != 0 || snap4.Stream.ClosedNormal != 1 {
+		t.Fatalf("expected genuine normal close to increment closedNormal, got %+v", snap4.Stream)
+	}
+}
+
+func TestConcurrentRegisterAndBeginSweepNeverMissesPreCutoffEntries(t *testing.T) {
+	reg := NewConnectionRegistry(DefaultHalfCloseLinger)
+
+	const workers = 8
+	const perWorker = 200
+	var entriesMu sync.Mutex
+	registered := make([]*TrackedEntry, 0, workers*perWorker)
+
+	var wg sync.WaitGroup
+	workersDone := make(chan struct{})
+	for worker := 0; worker < workers; worker++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < perWorker; j++ {
+				var closedOnce sync.Once
+				e := reg.Register(ConnKindStream, nil, nil)
+				e.AttachCloseFn(func() {
+					closedOnce.Do(func() {
+						e.RecordClosed(CloseReasonNormal)
+					})
+				})
+				entriesMu.Lock()
+				registered = append(registered, e)
+				entriesMu.Unlock()
+				if j%4 == 0 {
+					runtime.Gosched()
+				}
+			}
+		}()
+	}
+	go func() {
+		wg.Wait()
+		close(workersDone)
+	}()
+
+	var maxSweptCutoff uint64
+	sweeps := 0
+sweepLoop:
+	for {
+		cutoff := reg.BeginSweep(CloseReasonOffline)
+		reg.CloseAllBefore(cutoff, CloseReasonOffline)
+		if cutoff > maxSweptCutoff {
+			maxSweptCutoff = cutoff
+		}
+		sweeps++
+		select {
+		case <-workersDone:
+			break sweepLoop
+		default:
+			runtime.Gosched()
+		}
+	}
+	if sweeps == 0 {
+		t.Fatalf("expected at least one concurrent sweep")
+	}
+
+	// Every single entry whose seq <= maxSweptCutoff MUST have been closed by the sweep (zero missed entries!).
+	entriesMu.Lock()
+	for _, e := range registered {
+		if e.seq <= maxSweptCutoff && !e.closed.Load() {
+			entriesMu.Unlock()
+			t.Fatalf("entry seq=%d <= cutoff=%d was missed between Register and sweep", e.seq, maxSweptCutoff)
+		}
+	}
+	entriesMu.Unlock()
+
+	// Final sweep closes any entries created after maxSweptCutoff.
+	reg.CloseAll(CloseReasonCoreStop)
+	snap := reg.Snapshot()
+	if snap.ActiveTotal != 0 || snap.Stream.Created != snap.Stream.Closed {
+		t.Fatalf("expected 0 active after final sweep, got %+v", snap)
+	}
+	if snap.Stream.ClosedOffline == 0 {
+		t.Fatalf("expected non-zero ClosedOffline count, got %+v", snap.Stream)
+	}
+}
+
+func TestScreenOffActiveEventDrivenQuiescenceDownshift(t *testing.T) {
+	reg := NewConnectionRegistry(DefaultHalfCloseLinger)
+	rx := &atomic.Uint64{}
+	tx := &atomic.Uint64{}
+	ctrl := NewController(&mockLifecycleBackend{reg: reg, rxBytes: rx, txBytes: tx})
+	ctrl.screenOffQuietWindow = 25 * time.Millisecond
+	ctrl.screenOffMaxDelay = 100 * time.Millisecond
+	ctrl.freeOsCooldown = 0
+
+	res := ctrl.Start(StartParams{
+		TunFd:      42,
+		ConfigJSON: validTestConfig,
+		MemLimitMB: 40,
+	})
+	if !res.OK {
+		t.Fatalf("start failed: %+v", res)
+	}
+	defer ctrl.Stop()
+
+	// Open an active transfer connection while screen goes off (screen_off_active -> 32 MiB / GOGC 30).
+	s := startSimDuplexStream(reg)
+	rx.Store(100000)
+	tx.Store(10000)
+	upd := ctrl.UpdatePowerMode(PowerModeScreenOffActive + ":nofree")
+	if !upd.OK {
+		t.Fatalf("UpdatePowerMode(screen_off_active) failed: %+v", upd)
+	}
+	if st := ctrl.Status(); st.PowerMode != PowerModeScreenOffActive || st.MemLimitMB != 32 || st.EffectiveGoGC != 30 {
+		t.Fatalf("expected screen_off_active (32MiB/GOGC 30), got %+v", st)
+	}
+
+	// Keep streaming (> 2KiB per check) for 2 windows -> MUST stay in screen_off_active (protect active transfer)
+	// and back off step > 0 (no high-frequency polling).
+	for i := 0; i < 3; i++ {
+		rx.Add(16384)
+		time.Sleep(15 * time.Millisecond)
+	}
+	if st := ctrl.Status(); st.PowerMode != PowerModeScreenOffActive {
+		t.Fatalf("expected active sustained transfer to remain in screen_off_active, got %+v", st)
+	}
+
+	// Transfer finishes and connection closes -> event-driven OnConnectionClosed(0) triggers single quiet check;
+	// tiny sub-2KiB keepalive trickle (+156B) MUST NOT block downshift to screen_off (28MiB / GOGC 25)!
+	s.closeInbound()
+	s.closeOutboundOnly()
+	s.waitAllExited(t)
+	tx.Add(156)
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		st := ctrl.Status()
+		if st.PowerMode == PowerModeScreenOff && st.MemLimitMB == 28 && st.EffectiveGoGC == 25 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	st := ctrl.Status()
+	if st.PowerMode != PowerModeScreenOff || st.MemLimitMB != 28 || st.EffectiveGoGC != 25 {
+		t.Fatalf("expected automatic event-driven downshift to screen_off (28MiB/GOGC 25) after transfer ceased, got %+v", st)
+	}
+	ctrl.mu.Lock()
+	timerStillArmed := ctrl.screenOffQuietTimer != nil
+	ctrl.mu.Unlock()
+	if timerStillArmed {
+		t.Fatalf("expected zero quiet timers after reaching screen_off idle")
+	}
+}
+

@@ -35,6 +35,10 @@ export interface RecoveryVerificationEvidence {
   actionId?: number;
   /** Optional binding to the active core sessionId (rejected on mismatch when both > 0). */
   coreSessionId?: number;
+  /** Optional binding to the active physical networkEpoch (rejected when stale/mismatched). */
+  networkEpoch?: number;
+  /** Optional pre-request baseline capture timestamp (ms); rejected if captured BEFORE recovery completed. */
+  baselineCapturedAtMs?: number;
 }
 
 export interface GradedRecoveryHandlers {
@@ -72,6 +76,8 @@ export interface GradedRecoveryStats {
   userDesiresConnected: boolean;
   authorizationValid: boolean;
   networkAvailable: boolean;
+  activeNetworkEpoch: number;
+  lastRecoveryNetworkEpoch: number;
   hasPendingTask: boolean;
   recoveryInFlight: boolean;
   pendingRebuildOpId: number;
@@ -120,7 +126,7 @@ const DEFAULT_CONFIG: GradedRecoveryConfig = {
  * Graded 4-tier fault recovery executor that runs inside the VPN Extension process
  * (or can be driven deterministically in Node unit tests via fake timers, fake clock, & spy handlers).
  *
- * Key invariants (Round 2 + Round 3 P0 timing fixes):
+ * Key invariants (Round 2 + Round 3 + Round 4 P0 timing fixes):
  * 1. Normal healthy Wi-Fi <-> Cellular switches or offline/restored transitions DO NOT create a fault
  *    episode or burn L1/L2/L3 retry budget.
  * 2. Offline pause (`OFFLINE_PAUSED`), async recovery execution (`RECOVERY_IN_FLIGHT`), pending verification
@@ -128,10 +134,13 @@ const DEFAULT_CONFIG: GradedRecoveryConfig = {
  *    - Network handoffs during `AWAITING_VERIFICATION` do NOT consume the next recovery tier.
  *    - Async L3 TUN rebuild stays genuinely in `RECOVERY_IN_FLIGHT` until `onTunnelRebuildOutcome`
  *      or bounded rebuild timeout; overlapping offline/online transitions coalesce without premature L4.
+ *    - `isTunnelRebuildOperationActive(gen, opId)` lets async rebuild steps abort safely after L4 timeout
+ *      (cleaning ONLY their own temporary handle without starting core or writing ACTIVE).
  *    - Stale, duplicate, wrong-generation, or post-stop/revocation L3 callbacks are safely ignored.
  * 3. `confirmBusinessRecovery()` binds strictly to live online state (`this.networkAvailable`),
- *    `generation`, optional `episodeId`/`actionId`/`coreSessionId`, non-fallback flag, and original
- *    sample timestamp `verifiedAtMs` (rejecting pre-fault, pre-recovery-completion, and replayed evidence).
+ *    `generation`, optional `episodeId`/`actionId`/`coreSessionId`/`networkEpoch`/`baselineCapturedAtMs`,
+ *    non-fallback flag, and original sample timestamp `verifiedAtMs` (rejecting pre-fault, pre-recovery,
+ *    stale physical networkEpoch, and replayed evidence).
  * 4. Within a single persistent unresolved fault episode, bounded escalation `L1 -> L1 -> L2 -> L2 -> L3 -> L4`
  *    and cross-episode sliding-window global rate limiting remain strictly enforced.
  */
@@ -145,6 +154,8 @@ export class GradedRecoveryExecutor {
 
   private activeGeneration: number = 0;
   private activeCoreSessionId: number = 0;
+  private activeNetworkEpoch: number = 1;
+  private lastRecoveryNetworkEpoch: number = 0;
   private userDesiresConnected: boolean = false;
   private authorizationValid: boolean = true;
   private networkAvailable: boolean = true;
@@ -210,10 +221,17 @@ export class GradedRecoveryExecutor {
     this.nowFn = nowFn !== undefined ? nowFn : () => Date.now();
   }
 
-  public startSession(generation: number, networkAvailable: boolean = true, coreSessionId: number = 0): void {
+  public startSession(
+    generation: number,
+    networkAvailable: boolean = true,
+    coreSessionId: number = 0,
+    networkEpoch: number = 1
+  ): void {
     this.cancelRebuildTimeout();
     this.activeGeneration = generation;
     this.activeCoreSessionId = coreSessionId > 0 ? coreSessionId : 0;
+    this.activeNetworkEpoch = networkEpoch > 0 ? networkEpoch : 1;
+    this.lastRecoveryNetworkEpoch = 0;
     this.userDesiresConnected = true;
     this.authorizationValid = true;
     this.networkAvailable = networkAvailable;
@@ -246,6 +264,26 @@ export class GradedRecoveryExecutor {
     }
   }
 
+  public onNetworkEpochChanged(networkEpoch: number): void {
+    if (networkEpoch > 0 && networkEpoch > this.activeNetworkEpoch) {
+      this.activeNetworkEpoch = networkEpoch;
+    }
+  }
+
+  /**
+   * Authoritative guard for async L3 TUN rebuild steps across every await boundary.
+   * Returns false once L3 timed out into L4, generation rolled over, or user stopped/revoked.
+   */
+  public isTunnelRebuildOperationActive(generation: number, operationId: number): boolean {
+    return operationId > 0 &&
+      generation === this.activeGeneration &&
+      this.userDesiresConnected &&
+      this.authorizationValid &&
+      this.hasActiveFault &&
+      this.episodeStage === 'RECOVERY_IN_FLIGHT' &&
+      this.pendingRebuildOpId === operationId;
+  }
+
   /**
    * Safe initial-readiness housekeeping. Intentionally DOES NOT clear an active unresolved
    * fault episode (such as during an L3 TUN rebuild's initializeProbeTunnel()), preventing
@@ -270,7 +308,8 @@ export class GradedRecoveryExecutor {
   /**
    * Closes an active fault episode and resets per-episode attempt counters ONLY when
    * reliable, fresh, online, non-fallback business recovery evidence matches the active
-   * generation, episode, recovery action, core session, and completion timestamp.
+   * generation, episode, recovery action, core session, physical networkEpoch, baseline
+   * capture time, and completion timestamp.
    */
   public confirmBusinessRecovery(evidence: RecoveryVerificationEvidence): boolean {
     if (evidence.generation !== this.activeGeneration) {
@@ -318,7 +357,7 @@ export class GradedRecoveryExecutor {
       return false;
     }
 
-    // Bind episodeId, actionId, and coreSessionId when provided.
+    // Bind episodeId, actionId, coreSessionId, and physical networkEpoch when provided.
     if (evidence.episodeId !== undefined && evidence.episodeId > 0 && evidence.episodeId !== this.episodeId) {
       this.rejectedConfirmCount += 1;
       return false;
@@ -339,6 +378,29 @@ export class GradedRecoveryExecutor {
     ) {
       this.rejectedConfirmCount += 1;
       return false;
+    }
+    if (evidence.networkEpoch !== undefined && evidence.networkEpoch > 0) {
+      if (this.activeNetworkEpoch > 0 && evidence.networkEpoch !== this.activeNetworkEpoch) {
+        this.rejectedConfirmCount += 1;
+        return false;
+      }
+      if (this.lastRecoveryNetworkEpoch > 0 && evidence.networkEpoch < this.lastRecoveryNetworkEpoch) {
+        this.rejectedConfirmCount += 1;
+        return false;
+      }
+    }
+
+    // Reject evidence whose pre-request baseline was captured BEFORE the fault / recovery action completed
+    // (prevents traffic generated before L1 from clearing a subsequent fault!).
+    if (evidence.baselineCapturedAtMs !== undefined && evidence.baselineCapturedAtMs > 0) {
+      if (
+        evidence.baselineCapturedAtMs < this.episodeOpenedAtMs ||
+        evidence.baselineCapturedAtMs < this.lastFaultReportedAtMs ||
+        evidence.baselineCapturedAtMs < this.lastRecoveryCompletedAtMs
+      ) {
+        this.rejectedConfirmCount += 1;
+        return false;
+      }
     }
 
     // Mandatory original sample timestamp check: refuse missing, pre-fault, pre-recovery-completion,
@@ -413,6 +475,7 @@ export class GradedRecoveryExecutor {
     if (succeeded) {
       this.lastCompletedActionId = completedActionId;
       this.lastRecoveryCompletedAtMs = this.nowFn();
+      this.lastRecoveryNetworkEpoch = this.activeNetworkEpoch;
       this.pausedWaitingNetwork = false;
       this.episodeStage = 'AWAITING_VERIFICATION';
       return true;
@@ -460,8 +523,11 @@ export class GradedRecoveryExecutor {
     this.scheduler.dispose();
   }
 
-  public setNetworkAvailable(available: boolean): GradedRecoveryOutcome {
+  public setNetworkAvailable(available: boolean, networkEpoch?: number): GradedRecoveryOutcome {
     this.networkAvailable = available;
+    if (networkEpoch !== undefined && networkEpoch > 0) {
+      this.onNetworkEpochChanged(networkEpoch);
+    }
     if (!available) {
       // Never cancel an already in-flight async L3 rebuild or convert AWAITING_VERIFICATION
       // into an unexecuted retry pause (physical handoffs during verification must NOT burn tiers).
@@ -680,6 +746,8 @@ export class GradedRecoveryExecutor {
       userDesiresConnected: this.userDesiresConnected,
       authorizationValid: this.authorizationValid,
       networkAvailable: this.networkAvailable,
+      activeNetworkEpoch: this.activeNetworkEpoch,
+      lastRecoveryNetworkEpoch: this.lastRecoveryNetworkEpoch,
       hasPendingTask: this.scheduler.hasPending(),
       recoveryInFlight: this.recoveryInFlight,
       pendingRebuildOpId: this.pendingRebuildOpId,
@@ -960,6 +1028,7 @@ export class GradedRecoveryExecutor {
       this.pausedWaitingNetwork = false;
       this.lastCompletedActionId = thisActionId;
       this.lastRecoveryCompletedAtMs = this.nowFn();
+      this.lastRecoveryNetworkEpoch = this.activeNetworkEpoch;
       this.episodeStage = 'AWAITING_VERIFICATION';
       return;
     }

@@ -43,6 +43,13 @@ type Controller struct {
 	freeOsCooldown       time.Duration
 	lastFreeOsTime       time.Time
 	nowFn                func() time.Time
+	screenOffQuietWindow time.Duration
+	screenOffMaxDelay    time.Duration
+	screenOffAllowFree   bool
+	screenOffQuietStep   int
+	screenOffBaseBytes   uint64
+	screenOffTimerGen    uint64
+	screenOffQuietTimer  *time.Timer
 	startedAtUnixMs      int64
 	startCount           uint64
 	startFailureCount    uint64
@@ -56,6 +63,12 @@ type Controller struct {
 	lastErrorMessage     string
 }
 
+const (
+	DefaultScreenOffQuietWindow   = 20 * time.Second
+	DefaultScreenOffMaxQuietDelay = 300 * time.Second
+	ScreenOffSignificantBytes     = 2048
+)
+
 var defaultController = NewController(newPlatformBackend())
 
 func DefaultController() *Controller {
@@ -65,16 +78,19 @@ func DefaultController() *Controller {
 func NewController(backend Backend) *Controller {
 	SetNetworkAvailable(true)
 	return &Controller{
-		backend:          backend,
-		tunFd:            -1,
-		activeNetwork:    "UNKNOWN",
-		networkAvailable: true,
-		powerMode:        PowerModeNormal,
-		baseMemLimitMB:   DefaultMemLimitMB,
-		memLimitMB:       DefaultMemLimitMB,
-		effectiveGoGC:    50,
-		freeOsCooldown:   DefaultFreeOSMemoryCooldown,
-		nowFn:            time.Now,
+		backend:              backend,
+		tunFd:                -1,
+		activeNetwork:        "UNKNOWN",
+		networkAvailable:     true,
+		powerMode:            PowerModeNormal,
+		baseMemLimitMB:       DefaultMemLimitMB,
+		memLimitMB:           DefaultMemLimitMB,
+		effectiveGoGC:        50,
+		freeOsCooldown:       DefaultFreeOSMemoryCooldown,
+		screenOffQuietWindow: DefaultScreenOffQuietWindow,
+		screenOffMaxDelay:    DefaultScreenOffMaxQuietDelay,
+		screenOffAllowFree:   true,
+		nowFn:                time.Now,
 	}
 }
 
@@ -194,6 +210,9 @@ func (c *Controller) Start(params StartParams) ActionResult {
 	params.OnTunFatal = func(fatalErr error) {
 		c.ReportTunFatal(nextSessionID, fatalErr)
 	}
+	params.OnConnectionClosed = func(activeTotal int64) {
+		c.onConnectionClosed(nextSessionID, activeTotal)
+	}
 	SetNetworkAvailable(c.networkAvailable)
 
 	inst, err := c.backend.Start(params)
@@ -252,6 +271,7 @@ func (c *Controller) ReportTunFatal(sessionID uint64, err error) {
 	if !c.running || c.sessionID != sessionID {
 		return
 	}
+	c.cancelScreenOffQuietTimerLocked()
 	c.tunChannelAlive = false
 	c.running = false
 	c.lastErrorCode = ErrTunIoExited
@@ -267,6 +287,7 @@ func (c *Controller) Stop() ActionResult {
 	defer c.opMu.Unlock()
 
 	c.mu.Lock()
+	c.cancelScreenOffQuietTimerLocked()
 	inst := c.instance
 	prevSession := c.sessionID
 	c.instance = nil
@@ -538,8 +559,6 @@ func (c *Controller) NotifyNetworkChange(netType string, netID int, available bo
 
 func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	now := time.Now()
 	if c.nowFn != nil {
 		now = c.nowFn()
@@ -554,26 +573,36 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 		c.freeOsCooldown,
 	)
 	if !ok {
-		return ActionResult{
+		res := ActionResult{
 			OK:           false,
 			Running:      c.running,
 			SessionID:    c.sessionID,
 			TunFd:        c.tunFd,
 			ErrorCode:    ErrPowerModeInvalid,
-			ErrorMessage: fmt.Sprintf("Unsupported power mode %q (expected normal, power_save, screen_off; optional :nofree/:free suffix)", mode),
+			ErrorMessage: fmt.Sprintf("Unsupported power mode %q (expected normal, power_save, screen_off_active, screen_off; optional :nofree/:free suffix)", mode),
 		}
+		c.mu.Unlock()
+		return res
 	}
 	c.powerMode = prof.Mode
 	c.baseMemLimitMB = prof.BaseMemLimitMB
 	c.memLimitMB = prof.EffectiveLimitMB
 	c.effectiveGoGC = prof.EffectiveGoGC
+	c.screenOffAllowFree = prof.AllowFreeOSMemory
 	if prof.FreeOSMemoryRan {
 		c.forcedFreeOsCount++
 		c.lastFreeOsTime = now
 	} else if prof.FreeOSMemoryDebounced {
 		c.freeOsDebouncedCount++
 	}
-	return ActionResult{
+
+	needArmQuiet := prof.Mode == PowerModeScreenOffActive && c.running && c.instance != nil
+	inst := c.instance
+	sessID := c.sessionID
+	if !needArmQuiet {
+		c.cancelScreenOffQuietTimerLocked()
+	}
+	res := ActionResult{
 		OK:        true,
 		Running:   c.running,
 		SessionID: c.sessionID,
@@ -583,6 +612,163 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 			prof.Mode, prof.BaseMemLimitMB, prof.EffectiveLimitMB, prof.EffectiveGoGC, prof.FreeOSMemoryRan, prof.FreeOSMemoryDebounced,
 		),
 	}
+	c.mu.Unlock()
+
+	if needArmQuiet {
+		c.armScreenOffQuietCheck(sessID, inst, true)
+	}
+	return res
+}
+
+func (c *Controller) cancelScreenOffQuietTimerLocked() {
+	c.screenOffTimerGen++
+	c.screenOffQuietStep = 0
+	if c.screenOffQuietTimer != nil {
+		c.screenOffQuietTimer.Stop()
+		c.screenOffQuietTimer = nil
+	}
+}
+
+func (c *Controller) computeScreenOffQuietDelayLocked(step int) time.Duration {
+	base := c.screenOffQuietWindow
+	if base <= 0 {
+		base = DefaultScreenOffQuietWindow
+	}
+	maxDelay := c.screenOffMaxDelay
+	if maxDelay < base {
+		maxDelay = base
+	}
+	mult := time.Duration(1)
+	switch {
+	case step <= 0:
+		mult = 1
+	case step == 1:
+		mult = 3
+	case step == 2:
+		mult = 9
+	default:
+		return maxDelay
+	}
+	d := base * mult
+	if d > maxDelay {
+		d = maxDelay
+	}
+	return d
+}
+
+func (c *Controller) armScreenOffQuietCheck(sessionID uint64, inst Instance, resetBackoff bool) {
+	if inst == nil {
+		return
+	}
+	st := inst.Stats()
+	baseBytes := st.RxBytes + st.TxBytes
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.running || c.sessionID != sessionID || c.powerMode != PowerModeScreenOffActive || c.instance != inst {
+		return
+	}
+	if resetBackoff {
+		c.screenOffQuietStep = 0
+	}
+	delay := c.computeScreenOffQuietDelayLocked(c.screenOffQuietStep)
+	c.screenOffBaseBytes = baseBytes
+	c.screenOffTimerGen++
+	gen := c.screenOffTimerGen
+	if c.screenOffQuietTimer != nil {
+		c.screenOffQuietTimer.Stop()
+	}
+	c.screenOffQuietTimer = time.AfterFunc(delay, func() {
+		c.onScreenOffQuietTimerFired(sessionID, gen)
+	})
+}
+
+func (c *Controller) onConnectionClosed(sessionID uint64, activeTotal int64) {
+	if activeTotal > 0 {
+		return
+	}
+	c.mu.Lock()
+	shouldReArm := c.running && c.sessionID == sessionID && c.powerMode == PowerModeScreenOffActive && c.instance != nil
+	inst := c.instance
+	c.mu.Unlock()
+	if shouldReArm {
+		// All tracked connections finished while screen is off: schedule a single prompt quiet check
+		// so sustained transfers drop cleanly to screen_off without waiting for the 5-minute ceiling.
+		c.armScreenOffQuietCheck(sessionID, inst, true)
+	}
+}
+
+func (c *Controller) onScreenOffQuietTimerFired(sessionID uint64, timerGen uint64) {
+	c.mu.Lock()
+	if !c.running || c.sessionID != sessionID || c.screenOffTimerGen != timerGen || c.powerMode != PowerModeScreenOffActive || c.instance == nil {
+		c.mu.Unlock()
+		return
+	}
+	inst := c.instance
+	prevBytes := c.screenOffBaseBytes
+	c.mu.Unlock()
+
+	st := inst.Stats()
+	curBytes := st.RxBytes + st.TxBytes
+	var delta uint64
+	if curBytes >= prevBytes {
+		delta = curBytes - prevBytes
+	}
+
+	c.mu.Lock()
+	if !c.running || c.sessionID != sessionID || c.screenOffTimerGen != timerGen || c.powerMode != PowerModeScreenOffActive || c.instance != inst {
+		c.mu.Unlock()
+		return
+	}
+
+	if delta < ScreenOffSignificantBytes {
+		// Sustained transfer has stopped (only zero or sub-2KiB protocol keepalives):
+		// drop cleanly to screen_off (28 MiB / GOGC 25) and stop all timers permanently!
+		now := time.Now()
+		if c.nowFn != nil {
+			now = c.nowFn()
+		}
+		targetMode := PowerModeScreenOff
+		if !c.screenOffAllowFree {
+			targetMode = PowerModeScreenOff + ":nofree"
+		}
+		prof, ok := ApplyPowerProfileTransitionWithBudget(
+			targetMode,
+			c.baseMemLimitMB,
+			c.powerMode,
+			c.screenOffAllowFree,
+			c.lastFreeOsTime,
+			now,
+			c.freeOsCooldown,
+		)
+		c.cancelScreenOffQuietTimerLocked()
+		if ok {
+			c.powerMode = prof.Mode
+			c.baseMemLimitMB = prof.BaseMemLimitMB
+			c.memLimitMB = prof.EffectiveLimitMB
+			c.effectiveGoGC = prof.EffectiveGoGC
+			if prof.FreeOSMemoryRan {
+				c.forcedFreeOsCount++
+				c.lastFreeOsTime = now
+			} else if prof.FreeOSMemoryDebounced {
+				c.freeOsDebouncedCount++
+			}
+		}
+		c.mu.Unlock()
+		return
+	}
+
+	// Genuine transfer is still ongoing: back off exponentially up to screenOffMaxDelay (5 min)
+	// so we never wake at high frequency, while still catching eventual traffic stop.
+	c.screenOffQuietStep++
+	delay := c.computeScreenOffQuietDelayLocked(c.screenOffQuietStep)
+	c.screenOffBaseBytes = curBytes
+	c.screenOffTimerGen++
+	nextGen := c.screenOffTimerGen
+	c.screenOffQuietTimer = time.AfterFunc(delay, func() {
+		c.onScreenOffQuietTimerFired(sessionID, nextGen)
+	})
+	c.mu.Unlock()
 }
 
 func (c *Controller) Status() StatusSnapshot {

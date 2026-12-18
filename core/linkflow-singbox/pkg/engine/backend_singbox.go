@@ -96,14 +96,19 @@ func (b *singBoxBackend) Start(params StartParams) (Instance, error) {
 	plat.dnsRouter = dnsRouter
 
 	tracker := newLinkflowTrafficTracker()
+	if params.OnConnectionClosed != nil && tracker.registry != nil {
+		tracker.registry.SetOnEntryClosed(params.OnConnectionClosed)
+	}
 	if router := boxInstance.Router(); router != nil {
 		router.AppendTracker(tracker)
 	}
 
 	if err := boxInstance.Start(); err != nil {
+		cutoff := tracker.BeginSweep(CloseReasonCoreStop)
 		if connManager != nil {
 			connManager.CloseAll()
 		}
+		tracker.CloseAllBefore(cutoff, CloseReasonCoreStop)
 		tracker.CloseAll(CloseReasonCoreStop)
 		if plat.vpnFile != nil {
 			_ = plat.vpnFile.Close()
@@ -144,12 +149,18 @@ func (s *singBoxInstance) Stop() error {
 		s.connManager = nil
 		s.mu.Unlock()
 
-		// 1. Close active outbound sockets AND inbound tracked streams/packets/flows
-		//    so half-closed gVisor TCP upload goroutines exit immediately without leaking.
+		// 1. Pre-mark live inbound connections as CloseReasonCoreStop BEFORE cm.CloseAll()
+		//    so outbound-triggered unwinds attribute to core_stop rather than normal,
+		//    then close outbound sockets and any remaining half-closed gVisor inbound handles.
+		var cutoff uint64
+		if tr != nil {
+			cutoff = tr.BeginSweep(CloseReasonCoreStop)
+		}
 		if cm != nil {
 			cm.CloseAll()
 		}
 		if tr != nil {
+			tr.CloseAllBefore(cutoff, CloseReasonCoreStop)
 			tr.CloseAll(CloseReasonCoreStop)
 		}
 		// 2. Close duplicated TUN descriptor & gVisor channel endpoint idempotently
@@ -177,13 +188,6 @@ func (s *singBoxInstance) ApplyNetworkUpdate(update NetworkUpdate) (bool, bool, 
 		return false, false, nil
 	}
 
-	// Capture sequence cutoff BEFORE applying network transitions so only pre-switch
-	// connections are torn down on offline/hard-switch while post-switch connections survive.
-	var cutoffSeq uint64
-	if tr != nil {
-		cutoffSeq = tr.CurrentSeq()
-	}
-
 	// Always clear stale DNS entries and idle outbound pool sockets first.
 	if d != nil {
 		d.ClearCache()
@@ -203,9 +207,14 @@ func (s *singBoxInstance) ApplyNetworkUpdate(update NetworkUpdate) (bool, bool, 
 	}
 
 	// Case 2: Physical network went OFFLINE (e.g. airplane mode / all bearers lost).
-	// Close all active outbound sockets AND pre-offline inbound TUN streams/packets/flows
-	// so dead sockets and half-closed gVisor upload goroutines do not accumulate while offline.
+	// Atomically capture cutoffSeq & pre-mark CloseReasonOffline BEFORE cm.CloseAll()
+	// so every pre-offline connection attributes its close to offline (never normal) and
+	// no connection registered before cutoff can slip through unclosed.
 	if !update.Available {
+		var cutoffSeq uint64
+		if tr != nil {
+			cutoffSeq = tr.BeginSweep(CloseReasonOffline)
+		}
 		if cm != nil {
 			cm.CloseAll()
 		}
@@ -225,11 +234,13 @@ func (s *singBoxInstance) ApplyNetworkUpdate(update NetworkUpdate) (bool, bool, 
 	}
 
 	// Case 3: Hard physical switch or RESTORED from offline.
-	// When ohosInterfaceMonitor reports a changed interface, sing-box NetworkManager.updateInterface
-	// runs NetworkManager.ResetNetwork(ctx) ONCE (calling ConnectionManager.CloseAll, gVisor.ResetNetwork,
-	// and Router.ResetNetwork). Also tear down pre-switch inbound tracked handles (seq <= cutoffSeq)
-	// because ConnectionManager.CloseAll only closes outbound OS sockets and does not wake half-closed
-	// inbound gVisor TCP endpoints.
+	// Pre-mark CloseReasonNetworkReset BEFORE HandleSystemNetworkChange (which triggers
+	// NetworkManager.ResetNetwork -> ConnectionManager.CloseAll) so outbound-driven unwinds
+	// record network_reset instead of normal, then sweep any remaining half-closed handles <= cutoffSeq.
+	var cutoffSeq uint64
+	if tr != nil {
+		cutoffSeq = tr.BeginSweep(CloseReasonNetworkReset)
+	}
 	ifaceReset := false
 	if p.monitor != nil {
 		ifaceReset = p.monitor.HandleSystemNetworkChange(update.Bearer, update.IfaceName, update.NetID, true)
@@ -245,6 +256,9 @@ func (s *singBoxInstance) ApplyNetworkUpdate(update NetworkUpdate) (bool, bool, 
 	// still flush stale outbound connections and router transports once.
 	if cm != nil {
 		cm.CloseAll()
+	}
+	if tr != nil {
+		tr.CloseAllBefore(cutoffSeq, CloseReasonNetworkReset)
 	}
 	routerReset := false
 	if router := b.Router(); router != nil {
@@ -337,6 +351,13 @@ func (t *linkflowTrafficTracker) CurrentSeq() uint64 {
 		return 0
 	}
 	return t.registry.CurrentSeq()
+}
+
+func (t *linkflowTrafficTracker) BeginSweep(reason ConnCloseReason) uint64 {
+	if t == nil || t.registry == nil {
+		return 0
+	}
+	return t.registry.BeginSweep(reason)
 }
 
 func (t *linkflowTrafficTracker) CloseAllBefore(maxSeq uint64, reason ConnCloseReason) int {

@@ -7,9 +7,10 @@ import (
 )
 
 const (
-	PowerModeNormal    = "normal"
-	PowerModePowerSave = "power_save"
-	PowerModeScreenOff = "screen_off"
+	PowerModeNormal          = "normal"
+	PowerModePowerSave       = "power_save"
+	PowerModeScreenOffActive = "screen_off_active"
+	PowerModeScreenOff       = "screen_off"
 
 	MinSafeMemLimitMB = 24
 	DefaultMemLimitMB = 40
@@ -33,7 +34,7 @@ func modeTierRank(mode string) int {
 	switch mode {
 	case PowerModeNormal:
 		return 3
-	case PowerModePowerSave:
+	case PowerModePowerSave, PowerModeScreenOffActive:
 		return 2
 	case PowerModeScreenOff:
 		return 1
@@ -106,7 +107,7 @@ func ApplyPowerProfileTransitionWithBudget(
 	switch clean {
 	case PowerModeNormal:
 		gcPercent = 50
-	case PowerModePowerSave:
+	case PowerModePowerSave, PowerModeScreenOffActive:
 		gcPercent = 30
 		if effectiveMB > 32 {
 			effectiveMB = 32

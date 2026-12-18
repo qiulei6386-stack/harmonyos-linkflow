@@ -185,6 +185,8 @@ export class EventLogBuffer {
       : [
           rs.episodeId,
           rs.actionId ?? 0,
+          rs.lastRecoveryCompletedAtMs ?? 0,
+          rs.lastRecoveryNetworkEpoch ?? 0,
           rs.pendingRebuildOpId ?? 0,
           rs.episodeStage,
           rs.hasActiveFault ? 1 : 0,
@@ -208,6 +210,7 @@ export class EventLogBuffer {
       snap.destroyResult,
       snap.lastErrorCode,
       snap.coreErrorCode ?? '',
+      snap.networkEpoch ?? 0,
       snap.lastErrorMessage,
       snap.note,
       metricsSig,

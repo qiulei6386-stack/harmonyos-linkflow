@@ -93,15 +93,15 @@ type ConnectionRegistry struct {
 	halfCloseLinger time.Duration
 	nowFn           func() time.Time
 
-	seq atomic.Uint64
-
 	mu               sync.Mutex
+	seq              uint64
 	live             map[uint64]*TrackedEntry
 	streamStats      ConnectionKindStats
 	packetStats      ConnectionKindStats
 	flowStats        ConnectionKindStats
 	halfClosedActive int64
 	staleReclaimed   uint64
+	onEntryClosed    func(activeTotal int64)
 }
 
 func NewConnectionRegistry(halfCloseLinger time.Duration) *ConnectionRegistry {
@@ -115,25 +115,37 @@ func NewConnectionRegistry(halfCloseLinger time.Duration) *ConnectionRegistry {
 	}
 }
 
-// CurrentSeq returns the highest sequence number issued so far. Callers can
-// capture this before a network switch to close only pre-switch connections
-// while leaving concurrently accepted post-switch connections untouched.
+// SetOnEntryClosed registers an event-driven callback invoked outside registry locks
+// whenever a tracked connection finishes closing, reporting the remaining active count.
+func (r *ConnectionRegistry) SetOnEntryClosed(fn func(activeTotal int64)) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.onEntryClosed = fn
+	r.mu.Unlock()
+}
+
+// CurrentSeq returns the highest sequence number issued so far. Because seq allocation
+// and live-map insertion happen atomically under r.mu, every entry with seq <= CurrentSeq()
+// is guaranteed to be present in r.live (unless already closed) and cannot be missed by a sweep.
 func (r *ConnectionRegistry) CurrentSeq() uint64 {
 	if r == nil {
 		return 0
 	}
-	return r.seq.Load()
+	r.mu.Lock()
+	seq := r.seq
+	r.mu.Unlock()
+	return seq
 }
 
 func (r *ConnectionRegistry) Register(kind ConnKind, txCounter *atomic.Int64, closeFn func()) *TrackedEntry {
 	if r == nil {
 		return nil
 	}
-	seq := r.seq.Add(1)
 	nowMs := r.nowFn().UnixMilli()
 	entry := &TrackedEntry{
 		registry:    r,
-		seq:         seq,
 		kind:        kind,
 		createdAtMs: nowMs,
 		txCounter:   txCounter,
@@ -141,13 +153,34 @@ func (r *ConnectionRegistry) Register(kind ConnKind, txCounter *atomic.Int64, cl
 	}
 
 	r.mu.Lock()
-	r.live[seq] = entry
+	r.seq++
+	entry.seq = r.seq
+	r.live[entry.seq] = entry
 	stats := r.statsForLocked(kind)
 	stats.Created++
 	stats.Active++
 	r.mu.Unlock()
 
 	return entry
+}
+
+// MarkPendingReason pre-attributes an entry's upcoming close (e.g. offline,
+// network_reset, core_stop) BEFORE sing-box ConnectionManager.CloseAll() tears
+// down outbound sockets, preventing those closes from being misattributed to normal.
+func (e *TrackedEntry) MarkPendingReason(reason ConnCloseReason) bool {
+	if e == nil || reason == "" {
+		return false
+	}
+	e.mu.Lock()
+	if e.closed.Load() {
+		e.mu.Unlock()
+		return false
+	}
+	if e.pendingReason == "" {
+		e.pendingReason = reason
+	}
+	e.mu.Unlock()
+	return true
 }
 
 // AttachCloseFn binds a late-arriving close handle (such as tun.FlowHandle in
@@ -326,8 +359,66 @@ func (e *TrackedEntry) RecordClosed(defaultReason ConnCloseReason) bool {
 	default:
 		stats.ClosedNormal++
 	}
+	remainingActive := r.streamStats.Active + r.packetStats.Active + r.flowStats.Active
+	onClosed := r.onEntryClosed
 	r.mu.Unlock()
+
+	if onClosed != nil {
+		onClosed(remainingActive)
+	}
 	return true
+}
+
+// BeginSweep atomically captures the current sequence high-water mark under r.mu
+// and pre-marks pendingReason on every currently live entry (seq <= cutoff) so that
+// subsequent ConnectionManager.CloseAll() / NetworkManager.ResetNetwork() teardowns
+// attribute closes accurately to offline / network_reset / core_stop instead of normal.
+// Because Register allocates seq and inserts into r.live in the same r.mu critical
+// section, no entry with seq <= cutoff can be missed between seq allocation and map insert.
+func (r *ConnectionRegistry) BeginSweep(reason ConnCloseReason) uint64 {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	cutoff := r.seq
+	targets := make([]*TrackedEntry, 0, len(r.live))
+	for seq, entry := range r.live {
+		if seq <= cutoff {
+			targets = append(targets, entry)
+		}
+	}
+	r.mu.Unlock()
+
+	if reason != "" {
+		for _, entry := range targets {
+			entry.MarkPendingReason(reason)
+		}
+	}
+	return cutoff
+}
+
+// MarkPendingReasonBefore pre-marks pendingReason on all currently live entries
+// with seq <= maxSeq outside r.mu to preserve strict lock ordering (r.mu never held across e.mu).
+func (r *ConnectionRegistry) MarkPendingReasonBefore(maxSeq uint64, reason ConnCloseReason) int {
+	if r == nil || maxSeq == 0 || reason == "" {
+		return 0
+	}
+	r.mu.Lock()
+	targets := make([]*TrackedEntry, 0, len(r.live))
+	for seq, entry := range r.live {
+		if seq <= maxSeq {
+			targets = append(targets, entry)
+		}
+	}
+	r.mu.Unlock()
+
+	marked := 0
+	for _, entry := range targets {
+		if entry.MarkPendingReason(reason) {
+			marked++
+		}
+	}
+	return marked
 }
 
 // CloseAllBefore closes every live entry registered at or before maxSeq by
@@ -359,7 +450,8 @@ func (r *ConnectionRegistry) CloseAll(reason ConnCloseReason) int {
 	if r == nil {
 		return 0
 	}
-	return r.CloseAllBefore(r.CurrentSeq(), reason)
+	cutoff := r.BeginSweep(reason)
+	return r.CloseAllBefore(cutoff, reason)
 }
 
 func (r *ConnectionRegistry) Snapshot() ConnectionLifecycleSnapshot {

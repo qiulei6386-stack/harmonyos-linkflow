@@ -20,6 +20,7 @@ export interface CoalescedNetworkDecision {
   effectiveNetId: number;
   effectiveInterface: string;
   coreNetPayload: string;
+  networkEpoch: number;
   reason: string;
 }
 
@@ -36,6 +37,7 @@ export interface NetworkCoalescerStats {
   activeBearer: string;
   activeInterface: string;
   networkAvailable: boolean;
+  networkEpoch: number;
 }
 
 export class NetworkEventCoalescer {
@@ -43,6 +45,7 @@ export class NetworkEventCoalescer {
   private activeBearer: string = '';
   private activeInterface: string = '';
   private networkAvailable: boolean = true;
+  private networkEpoch: number = 1;
   private lastDnsSignature: string = '';
   private lastRouteSignature: string = '';
 
@@ -60,6 +63,7 @@ export class NetworkEventCoalescer {
     this.activeBearer = '';
     this.activeInterface = '';
     this.networkAvailable = true;
+    this.networkEpoch = 1;
     this.lastDnsSignature = '';
     this.lastRouteSignature = '';
     this.rawCallbackCount = 0;
@@ -70,6 +74,10 @@ export class NetworkEventCoalescer {
     this.ignoredStaleLostCount = 0;
     this.ignoredVpnCount = 0;
     this.ignoredSecondaryNetCount = 0;
+  }
+
+  public getNetworkEpoch(): number {
+    return this.networkEpoch;
   }
 
   public evaluate(
@@ -98,6 +106,7 @@ export class NetworkEventCoalescer {
         effectiveNetId: this.activePhysicalNetId,
         effectiveInterface: this.activeInterface,
         coreNetPayload: '',
+        networkEpoch: this.networkEpoch,
         reason: 'ignored_vpn_bearer'
       };
     }
@@ -113,6 +122,7 @@ export class NetworkEventCoalescer {
           effectiveNetId: this.activePhysicalNetId,
           effectiveInterface: this.activeInterface,
           coreNetPayload: '',
+          networkEpoch: this.networkEpoch,
           reason: `ignored_stale_netLost(lost=${netId}, active=${this.activePhysicalNetId})`
         };
       }
@@ -126,10 +136,12 @@ export class NetworkEventCoalescer {
           effectiveNetId: 0,
           effectiveInterface: '',
           coreNetPayload: '',
+          networkEpoch: this.networkEpoch,
           reason: 'ignored_duplicate_netLost_while_offline'
         };
       }
       this.networkAvailable = false;
+      this.networkEpoch += 1;
       this.activePhysicalNetId = 0;
       this.activeInterface = '';
       this.lastDnsSignature = '';
@@ -144,6 +156,7 @@ export class NetworkEventCoalescer {
         effectiveNetId: netId,
         effectiveInterface: '',
         coreNetPayload: 'LOST',
+        networkEpoch: this.networkEpoch,
         reason: `effective_netLost(netId=${netId})`
       };
     }
@@ -159,10 +172,12 @@ export class NetworkEventCoalescer {
           effectiveNetId: 0,
           effectiveInterface: '',
           coreNetPayload: '',
+          networkEpoch: this.networkEpoch,
           reason: 'ignored_duplicate_netUnavailable'
         };
       }
       this.networkAvailable = false;
+      this.networkEpoch += 1;
       this.activePhysicalNetId = 0;
       this.activeInterface = '';
       this.lastDnsSignature = '';
@@ -177,6 +192,7 @@ export class NetworkEventCoalescer {
         effectiveNetId: 0,
         effectiveInterface: '',
         coreNetPayload: 'NONE',
+        networkEpoch: this.networkEpoch,
         reason: 'effective_netUnavailable'
       };
     }
@@ -198,6 +214,7 @@ export class NetworkEventCoalescer {
         effectiveNetId: this.activePhysicalNetId,
         effectiveInterface: this.activeInterface,
         coreNetPayload: '',
+        networkEpoch: this.networkEpoch,
         reason: `ignored_secondary_net_props(netId=${netId}, active=${this.activePhysicalNetId})`
       };
     }
@@ -219,6 +236,7 @@ export class NetworkEventCoalescer {
         effectiveNetId: this.activePhysicalNetId,
         effectiveInterface: this.activeInterface,
         coreNetPayload: '',
+        networkEpoch: this.networkEpoch,
         reason: `ignored_non_default_physical_net(netId=${netId}, active=${this.activePhysicalNetId})`
       };
     }
@@ -268,11 +286,13 @@ export class NetworkEventCoalescer {
         effectiveNetId: netId,
         effectiveInterface: this.activeInterface,
         coreNetPayload: '',
+        networkEpoch: this.networkEpoch,
         reason: `ignored_duplicate_${eventType}(netId=${netId}, bearer=${primaryBearer})`
       };
     }
 
     this.networkAvailable = true;
+    this.networkEpoch += 1;
     this.activePhysicalNetId = netId;
     this.activeBearer = primaryBearer;
     this.activeInterface = resolvedIface;
@@ -300,6 +320,7 @@ export class NetworkEventCoalescer {
         effectiveNetId: netId,
         effectiveInterface: this.activeInterface,
         coreNetPayload: payload,
+        networkEpoch: this.networkEpoch,
         reason: `${changeTag}_${eventType}(netId=${netId}, bearer=${primaryBearer})`
       };
     }
@@ -316,6 +337,7 @@ export class NetworkEventCoalescer {
       effectiveNetId: netId,
       effectiveInterface: this.activeInterface,
       coreNetPayload: payload,
+      networkEpoch: this.networkEpoch,
       reason: `${prefix}_${eventType}(netId=${netId}, bearer=${primaryBearer}, iface=${this.activeInterface})`
     };
   }
@@ -333,7 +355,8 @@ export class NetworkEventCoalescer {
       activePhysicalNetId: this.activePhysicalNetId,
       activeBearer: this.activeBearer,
       activeInterface: this.activeInterface,
-      networkAvailable: this.networkAvailable
+      networkAvailable: this.networkAvailable,
+      networkEpoch: this.networkEpoch
     };
   }
 }

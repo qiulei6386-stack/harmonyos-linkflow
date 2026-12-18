@@ -93,6 +93,7 @@ export class ConnectionController {
   private opChain: Promise<void> = Promise.resolve();
   private disposed: boolean = false;
   private activeCtrlGeneration: number = 0;
+  private activeExtensionGeneration: number = 0;
   private activeStage2Mode: boolean = false;
   private lastNativeProbe: Stage2NativeProbeSummary | null = null;
   private lastConfigSummary: string = '尚未校验 Stage 2 配置';
@@ -146,6 +147,10 @@ export class ConnectionController {
     this.retryScheduler = new RetryScheduler();
     this.connectWatchdog = new RetryScheduler();
     this.uiNetCoalescer = new NetworkEventCoalescer();
+
+    const initExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    const initVpn: VpnProbeSnapshot = this.probeService.readSnapshot();
+    this.syncObservedExtensionGeneration(initVpn.generation, initExt.generation);
 
     this.probeService.setNetworkEventHook((eventType: string, netId: number, bearers: Array<string>) => {
       this.handleNetworkEvent(eventType, netId, bearers);
@@ -415,10 +420,15 @@ export class ConnectionController {
       }
     }
 
-    // Mark explicit VERIFYING stage and sample pre-request real TUN counters + coreSessionId
+    // Mark explicit VERIFYING stage and sample pre-request real TUN counters + coreSessionId + networkEpoch
     this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
     const beforeExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    this.syncObservedExtensionGeneration(0, beforeExt.generation);
     this.ingestExtensionMetrics(beforeExt);
+    const beforeCapturedAtMs: number = now;
+    const beforeNetEpoch: number = beforeExt.networkEpoch !== undefined && beforeExt.networkEpoch > 0
+      ? beforeExt.networkEpoch
+      : 1;
     const beforeSessionId: number = beforeExt.coreMetrics !== undefined ? beforeExt.coreMetrics.sessionId : 0;
     const beforeRx: number = beforeExt.coreMetrics !== undefined ? beforeExt.coreMetrics.tunRxBytes : 0;
     const beforeTx: number = beforeExt.coreMetrics !== undefined ? beforeExt.coreMetrics.tunTxBytes : 0;
@@ -442,11 +452,15 @@ export class ConnectionController {
     // Request post-probe TUN counter snapshot from Extension and corroborate bidirectional traffic growth
     this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
     const afterExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    this.syncObservedExtensionGeneration(0, afterExt.generation);
     this.ingestExtensionMetrics(afterExt);
     const afterHasMetrics: boolean = afterExt.coreMetrics !== undefined;
     const afterSessionId: number = afterHasMetrics ? (afterExt.coreMetrics?.sessionId ?? 0) : 0;
     const afterRx: number = afterHasMetrics ? (afterExt.coreMetrics?.tunRxBytes ?? 0) : 0;
     const afterTx: number = afterHasMetrics ? (afterExt.coreMetrics?.tunTxBytes ?? 0) : 0;
+    const afterNetEpoch: number = afterExt.networkEpoch !== undefined && afterExt.networkEpoch > 0
+      ? afterExt.networkEpoch
+      : beforeNetEpoch;
 
     const res: EndToEndEvidence = ConnectionDiagnostics.corroborateEndToEndWithTunDelta(
       rawRes,
@@ -463,7 +477,12 @@ export class ConnectionController {
     this.probeGate.recordProbeOutcome(Date.now(), okProbe);
     this.lastEndToEnd = res;
     this.telemetry.recordEndToEndLatency(res.latencyMs);
-    if (res.status === 'VERIFIED_EXPECTED_CHANNEL' && !res.usedDirectFallback && res.corroboratedByTunDelta === true) {
+    if (
+      res.status === 'VERIFIED_EXPECTED_CHANNEL' &&
+      !res.usedDirectFallback &&
+      res.corroboratedByTunDelta === true &&
+      afterNetEpoch === beforeNetEpoch
+    ) {
       const recSummary = afterExt.recoverySummary;
       this.sendRuntimeCommand(
         'CONFIRM_BUSINESS_RECOVERY',
@@ -478,7 +497,9 @@ export class ConnectionController {
         res.checkedAtMs,
         afterSessionId,
         recSummary?.episodeId,
-        recSummary?.actionId
+        recSummary?.actionId,
+        beforeCapturedAtMs,
+        afterNetEpoch
       );
     }
 
@@ -496,29 +517,40 @@ export class ConnectionController {
   }
 
   /**
-   * Captures a fresh pre-request TUN byte baseline tied to the active session/generation
+   * Captures a fresh pre-request TUN byte baseline tied to the active UI generation,
+   * Extension generation, core session, physical networkEpoch, and latest recovery action
    * before initiating a new uncached request from an included third-party app (e.g., browser).
    */
   public beginExternalAppVerificationBaseline(): ExternalVerificationBaseline | null {
     const now: number = Date.now();
     this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    this.syncObservedExtensionGeneration(0, extSnap.generation);
     this.ingestExtensionMetrics(extSnap);
     const em: ExtensionCoreMetrics | undefined = extSnap.coreMetrics;
     if (em === undefined || !em.running || em.tunChannelAlive === false) {
       this.externalVerifyBaseline = null;
       return null;
     }
+    const extGen: number = extSnap.generation > 0 ? extSnap.generation : this.getTargetExtensionGeneration();
+    const netEpoch: number = extSnap.networkEpoch !== undefined && extSnap.networkEpoch > 0
+      ? extSnap.networkEpoch
+      : 1;
+    const recSummary = extSnap.recoverySummary;
     const baseline: ExternalVerificationBaseline = {
       generation: this.activeCtrlGeneration,
+      extensionGeneration: extGen,
       coreSessionId: em.sessionId,
+      networkEpoch: netEpoch,
+      recoveryActionId: recSummary !== undefined ? recSummary.actionId : 0,
+      recoveryCompletedAtMs: recSummary !== undefined ? recSummary.lastRecoveryCompletedAtMs : 0,
       beforeRxBytes: em.tunRxBytes,
       beforeTxBytes: em.tunTxBytes,
       capturedAtMs: now
     };
     this.externalVerifyBaseline = baseline;
     this.telemetry.recordMarker(
-      `ext_verify_baseline:gen=${baseline.generation}:sess=${baseline.coreSessionId}:rx=${baseline.beforeRxBytes}:tx=${baseline.beforeTxBytes}`
+      `ext_verify_baseline:gen=${baseline.generation}:extGen=${extGen}:sess=${baseline.coreSessionId}:netEpoch=${netEpoch}:rx=${baseline.beforeRxBytes}:tx=${baseline.beforeTxBytes}`
     );
     return baseline;
   }
@@ -530,7 +562,8 @@ export class ConnectionController {
   /**
    * Records a user-observed uncached request made from an included third-party app
    * (e.g., system browser after overnight lock screen), strictly verifying fresh
-   * same-session pre/post bidirectional TUN byte delta and expected exit match.
+   * same-session, same-extension-generation, same-networkEpoch post-recovery
+   * bidirectional TUN byte delta and expected exit match.
    */
   public async recordExternalAppVerification(
     latencyMs: number,
@@ -540,6 +573,7 @@ export class ConnectionController {
     const now: number = Date.now();
     this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    this.syncObservedExtensionGeneration(0, extSnap.generation);
     this.ingestExtensionMetrics(extSnap);
     const em: ExtensionCoreMetrics | undefined = extSnap.coreMetrics;
     const hasTelemetry: boolean = em !== undefined;
@@ -548,9 +582,17 @@ export class ConnectionController {
     const afterRx: number = hasTelemetry ? em!.tunRxBytes : 0;
     const afterTx: number = hasTelemetry ? em!.tunTxBytes : 0;
     const curSessId: number = hasTelemetry ? em!.sessionId : 0;
+    const curExtGen: number = extSnap.generation > 0 ? extSnap.generation : this.getTargetExtensionGeneration();
+    const curNetEpoch: number = extSnap.networkEpoch !== undefined && extSnap.networkEpoch > 0
+      ? extSnap.networkEpoch
+      : 1;
+    const recSummary = extSnap.recoverySummary;
+    const curActionId: number = recSummary !== undefined ? recSummary.actionId : 0;
+    const curRecoveryCompletedAtMs: number = recSummary !== undefined ? recSummary.lastRecoveryCompletedAtMs : 0;
+    const capturedBaseline: ExternalVerificationBaseline | null = this.externalVerifyBaseline;
 
     const res: EndToEndEvidence = ConnectionDiagnostics.evaluateExternalAppVerification(
-      this.externalVerifyBaseline,
+      capturedBaseline,
       this.activeCtrlGeneration,
       curSessId,
       coreRunning,
@@ -561,15 +603,18 @@ export class ConnectionController {
       expectedExitMatched,
       latencyMs,
       note,
-      now
+      now,
+      curExtGen,
+      curNetEpoch,
+      curActionId,
+      curRecoveryCompletedAtMs
     );
     this.lastEndToEnd = res;
     if (res.status === 'VERIFIED_EXPECTED_CHANNEL') {
       this.telemetry.recordEndToEndLatency(res.latencyMs);
       // Consume baseline so a subsequent request must capture a fresh baseline again.
       this.externalVerifyBaseline = null;
-      if (!res.usedDirectFallback && res.corroboratedByTunDelta === true) {
-        const recSummary = extSnap.recoverySummary;
+      if (!res.usedDirectFallback && res.corroboratedByTunDelta === true && capturedBaseline !== null) {
         this.sendRuntimeCommand(
           'CONFIRM_BUSINESS_RECOVERY',
           '',
@@ -583,7 +628,9 @@ export class ConnectionController {
           res.checkedAtMs,
           curSessId,
           recSummary?.episodeId,
-          recSummary?.actionId
+          recSummary?.actionId,
+          capturedBaseline.capturedAtMs,
+          curNetEpoch
         );
       }
     }
@@ -701,13 +748,31 @@ export class ConnectionController {
     this.probeService.getBridge().flushPendingEvents();
   }
 
+  private syncObservedExtensionGeneration(vpnGen: number, extGen: number): void {
+    const candidate: number = extGen > vpnGen ? extGen : vpnGen;
+    if (candidate > 0 && candidate >= this.activeExtensionGeneration) {
+      this.activeExtensionGeneration = candidate;
+    }
+  }
+
+  private getTargetExtensionGeneration(): number {
+    if (this.activeExtensionGeneration > 0) {
+      return this.activeExtensionGeneration;
+    }
+    return this.activeCtrlGeneration;
+  }
+
   private rearmExtensionCommonEvent(): void {
     this.probeService.rearmExtensionStateSubscription((payload: CrossProcessStatePayload) => {
       if (this.disposed) {
         return;
       }
-      if (!VpnEventProtocol.shouldAcceptEvent(payload.epoch, this.activeCtrlGeneration)) {
+      const expectedExtGen: number = this.activeExtensionGeneration;
+      if (expectedExtGen > 0 && !VpnEventProtocol.shouldAcceptEvent(payload.epoch, expectedExtGen)) {
         return;
+      }
+      if (payload.epoch > this.activeExtensionGeneration) {
+        this.activeExtensionGeneration = payload.epoch;
       }
       this.syncStateFromRuntime();
       if (this.onStatePushHook !== null) {
@@ -1114,7 +1179,7 @@ export class ConnectionController {
   }
 
   private sendRuntimeCommand(
-    action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK' | 'TRIGGER_GRADED_RECOVERY' | 'CONFIRM_BUSINESS_RECOVERY',
+    action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK' | 'TRIGGER_GRADED_RECOVERY' | 'CONFIRM_BUSINESS_RECOVERY' | 'UPDATE_AUTO_RECONNECT',
     powerMode: string,
     netType: string,
     netId: number,
@@ -1126,22 +1191,28 @@ export class ConnectionController {
     verifiedAtMs?: number,
     coreSessionId?: number,
     recoveryEpisodeId?: number,
-    recoveryActionId?: number
+    recoveryActionId?: number,
+    baselineCapturedAtMs?: number,
+    networkEpoch?: number,
+    autoReconnectEnabled?: boolean
   ): void {
     this.cmdSeq += 1;
     const cmd: UiRuntimeCommand = {
       seq: this.cmdSeq,
-      generation: this.activeCtrlGeneration,
+      generation: this.getTargetExtensionGeneration(),
       action: action,
       powerMode: powerMode.length > 0 ? powerMode : undefined,
       uiVisible: uiVisible,
       allowFreeOsMemory: allowFreeOsMemory,
+      autoReconnectEnabled: autoReconnectEnabled,
       netType: netType.length > 0 ? netType : undefined,
       netId: netId,
       netAvailable: netAvailable,
       recoveryErrorCode: recoveryErrorCode,
       recoveryReason: recoveryReason,
       verifiedAtMs: verifiedAtMs,
+      baselineCapturedAtMs: baselineCapturedAtMs,
+      networkEpoch: networkEpoch,
       coreSessionId: coreSessionId,
       recoveryEpisodeId: recoveryEpisodeId,
       recoveryActionId: recoveryActionId,
@@ -1253,6 +1324,7 @@ export class ConnectionController {
   private reconcileIntoStateMachine(vpnSnap: VpnProbeSnapshot, extSnap: ExtensionRuntimeSnapshot): void {
     const now: number = Date.now();
     const gen: number = this.activeCtrlGeneration;
+    this.syncObservedExtensionGeneration(vpnSnap.generation, extSnap.generation);
 
     if (vpnSnap.phase === Stage1ProbePhase.AUTH_DENIED || vpnSnap.lastErrorCode === 2203001) {
       const authStamp: string = `auth:${gen}:${vpnSnap.updatedAtMs}`;
@@ -1260,6 +1332,7 @@ export class ConnectionController {
         return;
       }
       this.connectWatchdog.cancel();
+      this.retryScheduler.cancel();
       this.reconnectPolicy.onAuthDenied();
       this.telemetry.recordAuthDenied();
       this.stateMachine.enterActionRequired(
@@ -1271,21 +1344,31 @@ export class ConnectionController {
       return;
     }
 
-    if (vpnSnap.phase === Stage1ProbePhase.ERROR) {
+    const extEpisodeStage: string = extSnap.recoverySummary !== undefined ? extSnap.recoverySummary.episodeStage : '';
+    const isExtTerminalL4: boolean = extSnap.lastErrorCode === -2005 || extEpisodeStage === 'TERMINAL_FAILURE';
+    if (vpnSnap.phase === Stage1ProbePhase.ERROR || isExtTerminalL4) {
       const errCode: string = vpnSnap.coreErrorCode !== undefined && vpnSnap.coreErrorCode.length > 0
         ? vpnSnap.coreErrorCode
-        : `VPN_${vpnSnap.lastErrorCode}`;
-      const errorStamp: string = `err:${gen}:${vpnSnap.updatedAtMs}:${errCode}`;
+        : (extSnap.coreErrorCode !== undefined && extSnap.coreErrorCode.length > 0
+          ? extSnap.coreErrorCode
+          : (isExtTerminalL4 ? 'ERR_RECOVERY_TERMINAL_L4' : `VPN_${vpnSnap.lastErrorCode}`));
+      const stampTs: number = vpnSnap.updatedAtMs >= extSnap.updatedAtMs ? vpnSnap.updatedAtMs : extSnap.updatedAtMs;
+      const errorStamp: string = `err:${gen}:${stampTs}:${errCode}`;
       if (!this.retryScheduler.markErrorProcessed(errorStamp)) {
         return;
       }
       this.connectWatchdog.cancel();
-      const recoverable: boolean = errCode !== 'CORE_LIBRARY_UNAVAILABLE' &&
-        errCode !== 'ERR_CORE_NOT_LINKED' &&
-        errCode !== 'ERR_CONFIG_INVALID' &&
-        errCode !== 'ERR_CONFIG_MISSING' &&
-        errCode !== 'ERR_MTU_MISMATCH' &&
-        vpnSnap.lastErrorCode !== 2200001;
+      const nonRecoverable: boolean = ConnectionDiagnostics.isNonRecoverableTerminalError(
+        vpnSnap.lastErrorCode,
+        errCode,
+        extSnap.lastErrorCode,
+        extEpisodeStage
+      );
+      const recoverable: boolean = !nonRecoverable;
+
+      const errMsg: string = vpnSnap.lastErrorMessage.length > 0
+        ? vpnSnap.lastErrorMessage
+        : (extSnap.lastErrorMessage.length > 0 ? extSnap.lastErrorMessage : '连接恢复已终止，需要人工检查后重新连接');
 
       const directive: RecoveryDirective = this.reconnectPolicy.onCoreError(errCode, recoverable);
       if (directive.action === 'SCHEDULE_RETRY') {
@@ -1293,11 +1376,12 @@ export class ConnectionController {
           this.outageStartedMs = now;
         }
         this.telemetry.recordReconnectAttempt();
-        this.stateMachine.enterRetrying(gen, directive.reason, errCode, vpnSnap.lastErrorMessage, now);
+        this.stateMachine.enterRetrying(gen, directive.reason, errCode, errMsg, now);
         this.scheduleBoundedRetry(directive.delayMs, `core_error:${errCode}`);
       } else {
+        this.retryScheduler.cancel();
         this.telemetry.recordDisconnect(`error:${errCode}`, now, recoverable);
-        this.stateMachine.enterFailed(gen, errCode, vpnSnap.lastErrorMessage, now);
+        this.stateMachine.enterFailed(gen, errCode, errMsg, now);
       }
       return;
     }

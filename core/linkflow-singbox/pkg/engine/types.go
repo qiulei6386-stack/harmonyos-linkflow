@@ -39,14 +39,15 @@ type NetworkUpdate struct {
 }
 
 type StartParams struct {
-	TunFd         int
-	ConfigJSON    string
-	WorkDir       string
-	CacheDir      string
-	MemLimitMB    int
-	InitialBearer string
-	InitialIface  string
-	OnTunFatal    func(err error)
+	TunFd              int
+	ConfigJSON         string
+	WorkDir            string
+	CacheDir           string
+	MemLimitMB         int
+	InitialBearer      string
+	InitialIface       string
+	OnTunFatal         func(err error)
+	OnConnectionClosed func(activeTotal int64)
 }
 
 type ActionResult struct {

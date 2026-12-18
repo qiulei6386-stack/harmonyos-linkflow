@@ -55,10 +55,12 @@ const IDLE_COOLDOWN_GUARD_MS: number = 500;
 // While screen is off, small protocol keepalives (e.g. 52B TCP ACKs, HTTP/2 PINGs)
 // under 2 KiB per sample window must NOT trap the core permanently in SCREEN_OFF_ACTIVE_TRAFFIC.
 const SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES: number = 2048;
-// Bounded exponential backoff delays for screen-off cooldown checks: 20.5s -> 60s -> 180s, then stop.
-// Prevents a 20s polling loop during long screen-off audio/download transfers.
+// Bounded exponential backoff delays for screen-off cooldown checks: 20.5s -> 60s -> 180s -> 300s ceiling.
+// Avoids 20s polling during sustained screen-off transfers while still catching eventual traffic stop
+// (and cancelling all timers immediately once deltaBytes < threshold enters SCREEN_OFF_IDLE).
 const MAX_SCREEN_OFF_COOLDOWN_STEPS: number = 3;
 const SCREEN_OFF_BACKOFF_DELAYS_MS: Array<number> = [20500, 60000, 180000];
+const SCREEN_OFF_QUIESCENCE_CEILING_MS: number = 300000;
 
 // HarmonyOS power.DevicePowerMode constants
 const OHOS_MODE_POWER_SAVE: number = 601;
@@ -81,9 +83,10 @@ export class PowerPolicyEngine {
    *
    * - When screen is OFF, only genuine transfer >= screenOffMinBytes (default 2048 B)
    *   extends the 20s active-traffic window.
-   * - Screen-off cooldown uses bounded exponential steps (20.5s -> 60s -> 180s, max 3 checks)
-   *   and then stops scheduling timers, preventing periodic polling during long background
-   *   transfers while letting truly idle sleep drop to SCREEN_OFF_IDLE in a single wakeup.
+   * - Screen-off cooldown uses exponential backoff (20.5s -> 60s -> 180s -> 300s ceiling)
+   *   so sustained background transfers avoid high-frequency wakeups while still detecting
+   *   when traffic actually stops (together with Go core's event-driven quiescence downshift).
+   *   Once traffic ceases, it drops to SCREEN_OFF_IDLE with zero armed timers.
    */
   public static evaluateTrafficActivity(
     curRxBytes: number,
@@ -139,16 +142,17 @@ export class PowerPolicyEngine {
 
     const safeStep: number = cooldownStep < 0 ? 0 : cooldownStep;
     if (safeStep >= MAX_SCREEN_OFF_COOLDOWN_STEPS) {
-      // Sustained genuine screen-off transfer: protect connection without waking CPU periodically.
+      // Sustained genuine screen-off transfer: stay at a sparse 5-min quiescence ceiling
+      // (zero high-frequency wakeups) so stopping the transfer still drops to SCREEN_OFF_IDLE.
       return {
         hasActiveTraffic: true,
         bytesMoved: significantTransfer,
         deltaBytes: deltaBytes,
         trickleIgnored: trickleIgnored,
         nextLastTrafficActiveAtMs: nextActiveMs,
-        shouldScheduleIdleCooldown: false,
-        idleCooldownDelayMs: 0,
-        nextCooldownStep: safeStep
+        shouldScheduleIdleCooldown: true,
+        idleCooldownDelayMs: SCREEN_OFF_QUIESCENCE_CEILING_MS,
+        nextCooldownStep: MAX_SCREEN_OFF_COOLDOWN_STEPS
       };
     }
 
@@ -252,12 +256,13 @@ export class PowerPolicyEngine {
     }
 
     // Scenario 3: Screen off + active real traffic (e.g., audio stream / download) -> protect transfer throughput
+    // Uses coreCommandMode 'screen_off_active' so Go core also arms event-driven quiescence downshift when transfer stops.
     if (!input.isScreenActive && input.hasActiveTraffic) {
       const effMb: number = Math.max(MIN_SAFE_MEM_LIMIT_MB, Math.min(baseMb, POWER_SAVE_CAP_MB));
       return {
         scenario: 'SCREEN_OFF_ACTIVE_TRAFFIC',
         corePowerMode: 'power_save',
-        coreCommandMode: PowerPolicyEngine.formatCommandMode('power_save', input.allowFreeOsMemoryOnDrop),
+        coreCommandMode: PowerPolicyEngine.formatCommandModeString('screen_off_active', input.allowFreeOsMemoryOnDrop),
         userBaseMemLimitMb: baseMb,
         effectiveMemLimitMb: effMb,
         effectiveGoGc: 30,
@@ -267,7 +272,7 @@ export class PowerPolicyEngine {
         allowDecorativeNotificationUpdates: false,
         pauseRetriesOffline: false,
         logFlushIntervalMs: 20000,
-        reason: '熄屏但存在真实业务流量：保障传输吞吐不激进压低内存，停止 UI 与非必要任务开销'
+        reason: '熄屏但存在真实业务流量：保障传输吞吐不激进压低内存，停止 UI 与非必要任务开销，流量停止后事件驱动降档'
       };
     }
 
@@ -309,6 +314,10 @@ export class PowerPolicyEngine {
   }
 
   private static formatCommandMode(mode: PowerProfileMode, allowFreeOsMemory: boolean): string {
+    return PowerPolicyEngine.formatCommandModeString(mode, allowFreeOsMemory);
+  }
+
+  private static formatCommandModeString(mode: string, allowFreeOsMemory: boolean): string {
     if (mode === 'normal' || allowFreeOsMemory) {
       return mode;
     }

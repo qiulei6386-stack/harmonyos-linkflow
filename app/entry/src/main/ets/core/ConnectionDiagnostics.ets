@@ -108,7 +108,11 @@ export interface EndToEndEvidence {
 
 export interface ExternalVerificationBaseline {
   generation: number;
+  extensionGeneration?: number;
   coreSessionId: number;
+  networkEpoch?: number;
+  recoveryActionId?: number;
+  recoveryCompletedAtMs?: number;
   beforeRxBytes: number;
   beforeTxBytes: number;
   capturedAtMs: number;
@@ -397,11 +401,13 @@ export class ConnectionDiagnostics {
 
   /**
    * Verifies an external third-party app uncached request strictly by requiring:
-   * 1) A fresh pre-request baseline captured in the SAME active session/generation;
-   * 2) Live core + live TUN channel telemetry;
-   * 3) Positive bidirectional TUN byte delta (rxDelta > 0 && txDelta > 0) since baseline
-   *    (NEVER accepting historical cumulative counters from older requests);
-   * 4) Expected exit/channel match confirmation (no direct bypass fallback).
+   * 1) A fresh pre-request baseline captured in the SAME active UI generation, extension generation,
+   *    core session, AND physical networkEpoch;
+   * 2) Baseline captured AFTER the latest recovery action completed (preventing pre-L1 traffic from
+   *    clearing a subsequent fault!);
+   * 3) Live core + live TUN channel telemetry;
+   * 4) Positive bidirectional TUN byte delta (rxDelta > 0 && txDelta > 0) since baseline;
+   * 5) Expected exit/channel match confirmation (no direct bypass fallback).
    */
   public static evaluateExternalAppVerification(
     baseline: ExternalVerificationBaseline | null,
@@ -415,7 +421,11 @@ export class ConnectionDiagnostics {
     expectedExitMatched: boolean,
     latencyMs: number,
     note: string,
-    checkedAtMs: number
+    checkedAtMs: number,
+    currentExtensionGeneration: number = 0,
+    currentNetworkEpoch: number = 0,
+    currentRecoveryActionId: number = 0,
+    currentRecoveryCompletedAtMs: number = 0
   ): EndToEndEvidence {
     const safeLatency: number = latencyMs > 0 ? latencyMs : 0;
     if (baseline === null) {
@@ -439,6 +449,63 @@ export class ConnectionDiagnostics {
         usedDirectFallback: false,
         corroboratedByTunDelta: false,
         detail: `拒绝认定通过：请求前基线属于旧会话 (baseGen=${baseline.generation}/sess=${baseline.coreSessionId} != curGen=${currentGeneration}/sess=${currentCoreSessionId})，请重新采样基线`
+      };
+    }
+    if (
+      baseline.extensionGeneration !== undefined &&
+      baseline.extensionGeneration > 0 &&
+      currentExtensionGeneration > 0 &&
+      baseline.extensionGeneration !== currentExtensionGeneration
+    ) {
+      return {
+        status: 'CHANNEL_BYPASSED',
+        latencyMs: safeLatency,
+        checkedAtMs: checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        detail: `拒绝认定通过：扩展会话代次已变更 (baseExtGen=${baseline.extensionGeneration} != curExtGen=${currentExtensionGeneration})，请重新采样基线`
+      };
+    }
+    if (
+      baseline.networkEpoch !== undefined &&
+      baseline.networkEpoch > 0 &&
+      currentNetworkEpoch > 0 &&
+      baseline.networkEpoch !== currentNetworkEpoch
+    ) {
+      return {
+        status: 'CHANNEL_BYPASSED',
+        latencyMs: safeLatency,
+        checkedAtMs: checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        detail: `拒绝认定通过：物理网络代次已切换 (baseNetEpoch=${baseline.networkEpoch} != curNetEpoch=${currentNetworkEpoch})，禁止跨物理网络复用旧基线`
+      };
+    }
+    if (
+      currentRecoveryCompletedAtMs > 0 &&
+      baseline.capturedAtMs < currentRecoveryCompletedAtMs
+    ) {
+      return {
+        status: 'CHANNEL_BYPASSED',
+        latencyMs: safeLatency,
+        checkedAtMs: checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        detail: '拒绝认定通过：请求前基线采样早于最近一次恢复完成时间，禁止使用恢复前流量误清后续故障，请重新采样'
+      };
+    }
+    if (
+      currentRecoveryActionId > 0 &&
+      baseline.recoveryActionId !== undefined &&
+      baseline.recoveryActionId !== currentRecoveryActionId
+    ) {
+      return {
+        status: 'CHANNEL_BYPASSED',
+        latencyMs: safeLatency,
+        checkedAtMs: checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        detail: `拒绝认定通过：基线绑定恢复动作编号不一致 (baseAction=${baseline.recoveryActionId} != curAction=${currentRecoveryActionId})，请重新采样`
       };
     }
     if (!hasCoreTelemetry || !coreRunning || !tunChannelAlive) {
@@ -492,6 +559,38 @@ export class ConnectionDiagnostics {
       corroboratedByTunDelta: true,
       detail: Sanitizer.redactText(`${label} · 同会话新请求双向增量(+tx=${txDelta}B/+rx=${rxDelta}B) · 预期出口已确认`)
     };
+  }
+
+  /**
+   * Authoritative check determining whether a VPN/Extension error snapshot represents
+   * a terminal L4 failure (e.g. code -2005, TERMINAL_FAILURE, rate-limited, config/library error)
+   * that MUST NOT be auto-retried by the online UI process.
+   */
+  public static isNonRecoverableTerminalError(
+    vpnLastErrorCode: number,
+    coreErrorCode: string,
+    extLastErrorCode: number,
+    episodeStage: string
+  ): boolean {
+    if (vpnLastErrorCode === -2005 || extLastErrorCode === -2005) {
+      return true;
+    }
+    if (episodeStage === 'TERMINAL_FAILURE') {
+      return true;
+    }
+    if (vpnLastErrorCode === 2200001 || vpnLastErrorCode === 2203001 || vpnLastErrorCode === 2203002) {
+      return true;
+    }
+    return coreErrorCode === 'CORE_LIBRARY_UNAVAILABLE' ||
+      coreErrorCode === 'ERR_CORE_NOT_LINKED' ||
+      coreErrorCode === 'ERR_CONFIG_INVALID' ||
+      coreErrorCode === 'ERR_CONFIG_MISSING' ||
+      coreErrorCode === 'ERR_MTU_MISMATCH' ||
+      coreErrorCode === 'ERR_PROFILE_UNCONFIGURED' ||
+      coreErrorCode === 'ERR_RECOVERY_RATE_LIMITED' ||
+      coreErrorCode === 'ERR_TUN_REBUILD_TIMEOUT' ||
+      coreErrorCode === 'ERR_RECOVERY_EXHAUSTED' ||
+      coreErrorCode === 'AUTH_DENIED';
   }
 
   /**
