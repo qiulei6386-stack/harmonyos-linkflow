@@ -1,0 +1,82 @@
+{
+  "cases": [
+    {
+      "scenario": "persisted-start-no-vpn",
+      "ageMs": 900000,
+      "osCalls": 1,
+      "osResult": "NO_VPN",
+      "initial": "CONNECTED",
+      "reconciled": "CONNECTED",
+      "state": "CONNECTED",
+      "title": "已连接",
+      "action": "点击断开连接",
+      "activeReceipt": true,
+      "badge": "正在生效"
+    },
+    {
+      "scenario": "persisted-start-unknown",
+      "ageMs": 900000,
+      "osCalls": 1,
+      "osResult": "UNAVAILABLE",
+      "initial": "CONNECTED",
+      "reconciled": "CONNECTED",
+      "state": "CONNECTED",
+      "title": "已连接",
+      "action": "点击断开连接",
+      "activeReceipt": true,
+      "badge": "正在生效"
+    },
+    {
+      "scenario": "persisted-start-vpn-visible",
+      "ageMs": 900000,
+      "osCalls": 1,
+      "osResult": "VPN_STILL_ACTIVE",
+      "initial": "CONNECTED",
+      "reconciled": "CONNECTED",
+      "state": "CONNECTED",
+      "title": "已连接",
+      "action": "点击断开连接",
+      "activeReceipt": true,
+      "badge": "正在生效"
+    },
+    {
+      "scenario": "recent-start-vpn-visible",
+      "ageMs": 100,
+      "osCalls": 1,
+      "osResult": "VPN_STILL_ACTIVE",
+      "initial": "CONNECTED",
+      "reconciled": "CONNECTED",
+      "state": "CONNECTED",
+      "title": "已连接",
+      "action": "点击断开连接",
+      "activeReceipt": true,
+      "badge": "正在生效"
+    },
+    {
+      "scenario": "destroyed",
+      "ageMs": 900000,
+      "osCalls": 0,
+      "osResult": null,
+      "initial": "DISCONNECTED",
+      "reconciled": "DISCONNECTED",
+      "state": "DISCONNECTED",
+      "title": "未连接",
+      "action": "点击一键连接",
+      "activeReceipt": false,
+      "badge": "下次连接生效"
+    }
+  ],
+  "sequence": {
+    "original": [
+      true,
+      true,
+      true
+    ],
+    "afterUiRestart": [
+      false,
+      false,
+      false,
+      true
+    ]
+  }
+}

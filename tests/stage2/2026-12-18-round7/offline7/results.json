@@ -1,0 +1,1293 @@
+{
+  "baseline": "00e08c3c2d5f3228ad393b79952d9b58115d6aab",
+  "inputDigest": "140995c9e3a3d0aa011051d707196a1f73d0bb0cccf22900af4c13e4c15222e9",
+  "pack": "2026.12.18-r3",
+  "sha256Checked": 3,
+  "limits": "Offline ArkTS and first-match replay of generated JSON. No native sing-box, device or traffic. Hosts and IPs evaluated separately, assuming host is known. Default fallback cases use one synthetic non-CN answer. Additional DNS vectors use one synthetic A or AAAA answer. No live DNS answers or packet sniffing.",
+  "legend": "D = direct, A = primary, B = pinned. Host groups show observed route and DNS path (route/DNS if different). IP-only checks exclude DNS. AD means remote evaluation via A followed by a DNS query via D. The actual direct resolver reply is unknown.",
+  "summary": {
+    "cases": 22,
+    "targets": 417,
+    "domainDnsChecks": 401,
+    "scopeVerified": 22,
+    "validationPasses": 22,
+    "uniqueTargets": 55,
+    "expectedPathMismatches": 0,
+    "arkPredictionMismatches": 1,
+    "syntheticDnsChecks": 128
+  },
+  "search": {
+    "total": 131,
+    "verified": [
+      "华为浏览器"
+    ],
+    "firstMatches": {
+      "Facebook": [
+        "Facebook",
+        "facebook_core"
+      ],
+      "臉書": [
+        "Facebook",
+        "facebook_core"
+      ],
+      "ＦＢ": [
+        "Facebook",
+        "facebook_core"
+      ],
+      "X": [
+        "X",
+        "x_twitter_core"
+      ],
+      "Ｘ": [
+        "X",
+        "x_twitter_core"
+      ],
+      "推特": [
+        "X",
+        "x_twitter_core"
+      ],
+      "Twitter": [
+        "X",
+        "x_twitter_core"
+      ],
+      "WhatsApp": [
+        "WhatsApp",
+        "whatsapp_core"
+      ],
+      "WA": [
+        "WhatsApp",
+        "whatsapp_core"
+      ],
+      "WhatsApp Web": [
+        "WhatsApp",
+        "whatsapp_core"
+      ],
+      "WhatsApp Business": null,
+      "Messenger": [
+        "Messenger",
+        "messenger_core"
+      ],
+      "Signal Messenger": [
+        "Signal",
+        "signal_core"
+      ],
+      "微信": [
+        "微信"
+      ],
+      "QQ": [
+        "QQ"
+      ]
+    },
+    "rejectedPins": [
+      "微信",
+      "QQ",
+      "华为浏览器"
+    ]
+  },
+  "cases": [
+    {
+      "title": "auto-baseline",
+      "policy": "overseas_proxy",
+      "outbounds": [
+        "A",
+        "D"
+      ],
+      "groups": {
+        "D": [
+          "www.baidu.com",
+          "weixin.qq.com",
+          "im.qq.com",
+          "www.taobao.com",
+          "4.ipw.cn",
+          "consumer.huawei.com",
+          "1.1.8.1",
+          "printer.local",
+          "192.168.1.1",
+          "fd00::1"
+        ],
+        "A": [
+          "facebook.com",
+          "www.facebook.com",
+          "m.facebook.com",
+          "connect.facebook.net",
+          "fb.com",
+          "fb.me",
+          "scontent.xx.fbcdn.net",
+          "www.fbsbx.com",
+          "x.com",
+          "api.x.com",
+          "twitter.com",
+          "mobile.twitter.com",
+          "t.co",
+          "pbs.twimg.com",
+          "video.twimg.com",
+          "tweetdeck.com",
+          "twttr.com",
+          "web.whatsapp.com",
+          "www.whatsapp.com",
+          "wa.me",
+          "g.whatsapp.net",
+          "media.whatsapp.net",
+          "www.google.com",
+          "chatgpt.com",
+          "www.reddit.com",
+          "www.instagram.com",
+          "www.messenger.com",
+          "meta.com",
+          "signal.org",
+          "grok.com",
+          "x.ai",
+          "fb.watch",
+          "wa.link",
+          "twitpic.com",
+          "notfacebook.com",
+          "nottwitter.com",
+          "notx.com",
+          "notwhatsapp.net",
+          "x.com.example.invalid",
+          "facebook.com.example.invalid",
+          "example.invalid"
+        ]
+      }
+    },
+    {
+      "title": "auto-all-pinned-B",
+      "policy": "overseas_proxy",
+      "outbounds": [
+        "A",
+        "B",
+        "D"
+      ],
+      "groups": {
+        "D": [
+          "www.baidu.com",
+          "weixin.qq.com",
+          "im.qq.com",
+          "www.taobao.com",
+          "4.ipw.cn",
+          "consumer.huawei.com",
+          "1.1.8.1",
+          "printer.local",
+          "192.168.1.1",
+          "fd00::1"
+        ],
+        "B": [
+          "facebook.com",
+          "www.facebook.com",
+          "m.facebook.com",
+          "connect.facebook.net",
+          "fb.com",
+          "fb.me",
+          "scontent.xx.fbcdn.net",
+          "www.fbsbx.com",
+          "x.com",
+          "api.x.com",
+          "twitter.com",
+          "mobile.twitter.com",
+          "t.co",
+          "pbs.twimg.com",
+          "video.twimg.com",
+          "tweetdeck.com",
+          "twttr.com",
+          "web.whatsapp.com",
+          "www.whatsapp.com",
+          "wa.me",
+          "g.whatsapp.net",
+          "media.whatsapp.net"
+        ],
+        "A": [
+          "www.google.com",
+          "chatgpt.com",
+          "www.reddit.com",
+          "www.instagram.com",
+          "www.messenger.com",
+          "meta.com",
+          "signal.org",
+          "grok.com",
+          "x.ai",
+          "fb.watch",
+          "wa.link",
+          "twitpic.com",
+          "notfacebook.com",
+          "nottwitter.com",
+          "notx.com",
+          "notwhatsapp.net",
+          "x.com.example.invalid",
+          "facebook.com.example.invalid",
+          "example.invalid"
+        ]
+      },
+      "pins": {
+        "facebook_core": "B",
+        "whatsapp_core": "B",
+        "x_twitter_core": "B"
+      },
+      "routeOrder": [
+        "sniff",
+        "hijack-dns",
+        "private→D",
+        "local|lan|home.arpa|localhost|internal|localdomain→D",
+        "lf-svc-node-0→B",
+        "lf-services-proxy→A",
+        "lf-services-proxy-ip→A",
+        "lf-cn-domains→D",
+        "lf-cn-ip→D",
+        "final→A"
+      ],
+      "dnsOrder": [
+        "local|lan|home.arpa|localhost|internal|localdomain→D",
+        "lf-svc-node-0→B",
+        "lf-services-proxy→A",
+        "lf-cn-domains→D",
+        "evaluate→A",
+        "match_response(lf-cn-ip)→D",
+        "respond",
+        "final→A"
+      ]
+    },
+    {
+      "title": "auto-reloaded",
+      "policy": "overseas_proxy",
+      "outbounds": [
+        "A",
+        "B",
+        "D"
+      ],
+      "groups": {
+        "B": [
+          "facebook.com",
+          "x.com",
+          "web.whatsapp.com"
+        ],
+        "D": [
+          "weixin.qq.com"
+        ]
+      },
+      "pins": {
+        "facebook_core": "B",
+        "whatsapp_core": "B",
+        "x_twitter_core": "B"
+      }
+    },
+    {
+      "title": "auto-clear-pin-keep-service",
+      "policy": "overseas_proxy",
+      "outbounds": [
+        "A",
+        "D"
+      ],
+      "groups": {
+        "A": [
+          "facebook.com",
+          "x.com",
+          "web.whatsapp.com"
+        ],
+        "D": [
+          "weixin.qq.com"
+        ]
+      }
+    },
+    {
+      "title": "auto-remove-exceptions-reloaded",
+      "policy": "overseas_proxy",
+      "outbounds": [
+        "A",
+        "D"
+      ],
+      "groups": {
+        "A": [
+          "facebook.com",
+          "x.com",
+          "web.whatsapp.com"
+        ]
+      },
+      "leftBindings": 0,
+      "leftServices": []
+    },
+    {
+      "title": "selected-baseline",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "D"
+      ],
+      "groups": {
+        "D": [
+          "www.baidu.com",
+          "weixin.qq.com",
+          "im.qq.com",
+          "www.taobao.com",
+          "4.ipw.cn",
+          "consumer.huawei.com",
+          "1.1.8.1",
+          "printer.local",
+          "192.168.1.1",
+          "fd00::1",
+          "facebook.com",
+          "www.facebook.com",
+          "m.facebook.com",
+          "connect.facebook.net",
+          "fb.com",
+          "fb.me",
+          "scontent.xx.fbcdn.net",
+          "www.fbsbx.com",
+          "x.com",
+          "api.x.com",
+          "twitter.com",
+          "mobile.twitter.com",
+          "t.co",
+          "pbs.twimg.com",
+          "video.twimg.com",
+          "tweetdeck.com",
+          "twttr.com",
+          "web.whatsapp.com",
+          "www.whatsapp.com",
+          "wa.me",
+          "g.whatsapp.net",
+          "media.whatsapp.net",
+          "www.google.com",
+          "chatgpt.com",
+          "www.reddit.com",
+          "www.instagram.com",
+          "www.messenger.com",
+          "meta.com",
+          "signal.org",
+          "grok.com",
+          "x.ai",
+          "fb.watch",
+          "wa.link",
+          "twitpic.com",
+          "notfacebook.com",
+          "nottwitter.com",
+          "notx.com",
+          "notwhatsapp.net",
+          "x.com.example.invalid",
+          "facebook.com.example.invalid",
+          "example.invalid"
+        ]
+      }
+    },
+    {
+      "title": "selected-all-pinned-B",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "B",
+        "D"
+      ],
+      "groups": {
+        "D": [
+          "www.baidu.com",
+          "weixin.qq.com",
+          "im.qq.com",
+          "www.taobao.com",
+          "4.ipw.cn",
+          "consumer.huawei.com",
+          "1.1.8.1",
+          "printer.local",
+          "192.168.1.1",
+          "fd00::1",
+          "www.google.com",
+          "chatgpt.com",
+          "www.reddit.com",
+          "www.instagram.com",
+          "www.messenger.com",
+          "meta.com",
+          "signal.org",
+          "grok.com",
+          "x.ai",
+          "fb.watch",
+          "wa.link",
+          "twitpic.com",
+          "notfacebook.com",
+          "nottwitter.com",
+          "notx.com",
+          "notwhatsapp.net",
+          "x.com.example.invalid",
+          "facebook.com.example.invalid",
+          "example.invalid"
+        ],
+        "B": [
+          "facebook.com",
+          "www.facebook.com",
+          "m.facebook.com",
+          "connect.facebook.net",
+          "fb.com",
+          "fb.me",
+          "scontent.xx.fbcdn.net",
+          "www.fbsbx.com",
+          "x.com",
+          "api.x.com",
+          "twitter.com",
+          "mobile.twitter.com",
+          "t.co",
+          "pbs.twimg.com",
+          "video.twimg.com",
+          "tweetdeck.com",
+          "twttr.com",
+          "web.whatsapp.com",
+          "www.whatsapp.com",
+          "wa.me",
+          "g.whatsapp.net",
+          "media.whatsapp.net"
+        ]
+      },
+      "pins": {
+        "facebook_core": "B",
+        "whatsapp_core": "B",
+        "x_twitter_core": "B"
+      },
+      "routeOrder": [
+        "sniff",
+        "hijack-dns",
+        "private→D",
+        "local|lan|home.arpa|localhost|internal|localdomain→D",
+        "lf-svc-node-0→B",
+        "lf-cn-domains→D",
+        "lf-cn-ip→D",
+        "final→D"
+      ],
+      "dnsOrder": [
+        "local|lan|home.arpa|localhost|internal|localdomain→D",
+        "lf-svc-node-0→B",
+        "lf-cn-domains→D",
+        "final→D"
+      ]
+    },
+    {
+      "title": "selected-reloaded",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "B",
+        "D"
+      ],
+      "groups": {
+        "B": [
+          "facebook.com",
+          "x.com",
+          "web.whatsapp.com"
+        ],
+        "D": [
+          "weixin.qq.com"
+        ]
+      },
+      "pins": {
+        "facebook_core": "B",
+        "whatsapp_core": "B",
+        "x_twitter_core": "B"
+      }
+    },
+    {
+      "title": "selected-clear-pin-keep-service",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "D"
+      ],
+      "groups": {
+        "A": [
+          "facebook.com",
+          "x.com",
+          "web.whatsapp.com"
+        ],
+        "D": [
+          "weixin.qq.com"
+        ]
+      }
+    },
+    {
+      "title": "selected-remove-exceptions-reloaded",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "D"
+      ],
+      "groups": {
+        "D": [
+          "facebook.com",
+          "x.com",
+          "web.whatsapp.com"
+        ]
+      },
+      "leftBindings": 0,
+      "leftServices": []
+    },
+    {
+      "title": "Facebook-only",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "B",
+        "D"
+      ],
+      "groups": {
+        "B": [
+          "facebook.com",
+          "www.facebook.com",
+          "m.facebook.com",
+          "connect.facebook.net",
+          "fb.com",
+          "fb.me",
+          "scontent.xx.fbcdn.net",
+          "www.fbsbx.com"
+        ],
+        "D": [
+          "x.com",
+          "api.x.com",
+          "twitter.com",
+          "mobile.twitter.com",
+          "t.co",
+          "pbs.twimg.com",
+          "video.twimg.com",
+          "tweetdeck.com",
+          "twttr.com",
+          "web.whatsapp.com",
+          "www.whatsapp.com",
+          "wa.me",
+          "g.whatsapp.net",
+          "media.whatsapp.net",
+          "www.google.com",
+          "chatgpt.com",
+          "www.reddit.com",
+          "www.instagram.com",
+          "www.messenger.com",
+          "meta.com",
+          "signal.org",
+          "grok.com",
+          "x.ai",
+          "www.baidu.com",
+          "weixin.qq.com",
+          "im.qq.com",
+          "www.taobao.com",
+          "4.ipw.cn",
+          "consumer.huawei.com",
+          "1.1.8.1"
+        ]
+      },
+      "pins": {
+        "facebook_core": "B"
+      }
+    },
+    {
+      "title": "X-only",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "B",
+        "D"
+      ],
+      "groups": {
+        "B": [
+          "x.com",
+          "api.x.com",
+          "twitter.com",
+          "mobile.twitter.com",
+          "t.co",
+          "pbs.twimg.com",
+          "video.twimg.com",
+          "tweetdeck.com",
+          "twttr.com"
+        ],
+        "D": [
+          "facebook.com",
+          "www.facebook.com",
+          "m.facebook.com",
+          "connect.facebook.net",
+          "fb.com",
+          "fb.me",
+          "scontent.xx.fbcdn.net",
+          "www.fbsbx.com",
+          "web.whatsapp.com",
+          "www.whatsapp.com",
+          "wa.me",
+          "g.whatsapp.net",
+          "media.whatsapp.net",
+          "www.google.com",
+          "chatgpt.com",
+          "www.reddit.com",
+          "www.instagram.com",
+          "www.messenger.com",
+          "meta.com",
+          "signal.org",
+          "grok.com",
+          "x.ai",
+          "www.baidu.com",
+          "weixin.qq.com",
+          "im.qq.com",
+          "www.taobao.com",
+          "4.ipw.cn",
+          "consumer.huawei.com",
+          "1.1.8.1"
+        ]
+      },
+      "pins": {
+        "x_twitter_core": "B"
+      }
+    },
+    {
+      "title": "WhatsApp-only",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "B",
+        "D"
+      ],
+      "groups": {
+        "B": [
+          "web.whatsapp.com",
+          "www.whatsapp.com",
+          "wa.me",
+          "g.whatsapp.net",
+          "media.whatsapp.net"
+        ],
+        "D": [
+          "facebook.com",
+          "www.facebook.com",
+          "m.facebook.com",
+          "connect.facebook.net",
+          "fb.com",
+          "fb.me",
+          "scontent.xx.fbcdn.net",
+          "www.fbsbx.com",
+          "x.com",
+          "api.x.com",
+          "twitter.com",
+          "mobile.twitter.com",
+          "t.co",
+          "pbs.twimg.com",
+          "video.twimg.com",
+          "tweetdeck.com",
+          "twttr.com",
+          "www.google.com",
+          "chatgpt.com",
+          "www.reddit.com",
+          "www.instagram.com",
+          "www.messenger.com",
+          "meta.com",
+          "signal.org",
+          "grok.com",
+          "x.ai",
+          "www.baidu.com",
+          "weixin.qq.com",
+          "im.qq.com",
+          "www.taobao.com",
+          "4.ipw.cn",
+          "consumer.huawei.com",
+          "1.1.8.1"
+        ]
+      },
+      "pins": {
+        "whatsapp_core": "B"
+      }
+    },
+    {
+      "title": "manual-overrides-B",
+      "policy": "overseas_proxy",
+      "outbounds": [
+        "A",
+        "B",
+        "D"
+      ],
+      "groups": {
+        "D": [
+          "m.facebook.com",
+          "web.whatsapp.com",
+          "www.baidu.com"
+        ],
+        "A": [
+          "x.com",
+          "api.x.com",
+          "www.google.com"
+        ],
+        "B": [
+          "twitter.com",
+          "wa.me",
+          "www.whatsapp.com",
+          "scontent.xx.fbcdn.net"
+        ]
+      },
+      "pins": {
+        "facebook_core": "B",
+        "whatsapp_core": "B",
+        "x_twitter_core": "B"
+      },
+      "routeOrder": [
+        "sniff",
+        "hijack-dns",
+        "facebook.com|web.whatsapp.com→D",
+        "x.com→A",
+        "private→D",
+        "local|lan|home.arpa|localhost|internal|localdomain→D",
+        "lf-svc-node-0→B",
+        "lf-services-proxy→A",
+        "lf-services-proxy-ip→A",
+        "lf-cn-domains→D",
+        "lf-cn-ip→D",
+        "final→A"
+      ],
+      "dnsOrder": [
+        "facebook.com|web.whatsapp.com→D",
+        "x.com→A",
+        "local|lan|home.arpa|localhost|internal|localdomain→D",
+        "lf-svc-node-0→B",
+        "lf-services-proxy→A",
+        "lf-cn-domains→D",
+        "evaluate→A",
+        "match_response(lf-cn-ip)→D",
+        "respond",
+        "final→A"
+      ]
+    },
+    {
+      "title": "cancel-new-pins-preserve-confirmed",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "B",
+        "D"
+      ],
+      "groups": {
+        "B": [
+          "web.whatsapp.com"
+        ],
+        "D": [
+          "facebook.com",
+          "x.com"
+        ]
+      },
+      "pins": {
+        "whatsapp_core": "B"
+      }
+    },
+    {
+      "title": "cancel-expanded-policy-then-auto",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "D"
+      ],
+      "groups": {
+        "D": [
+          "web.whatsapp.com",
+          "wa.me",
+          "facebook.com",
+          "x.com"
+        ]
+      },
+      "leftBindings": 0,
+      "leftServices": []
+    },
+    {
+      "title": "mixed-A-B",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "B",
+        "D"
+      ],
+      "groups": {
+        "A": [
+          "facebook.com",
+          "www.facebook.com",
+          "m.facebook.com",
+          "connect.facebook.net",
+          "fb.com",
+          "fb.me",
+          "scontent.xx.fbcdn.net",
+          "www.fbsbx.com",
+          "web.whatsapp.com",
+          "www.whatsapp.com",
+          "wa.me",
+          "g.whatsapp.net",
+          "media.whatsapp.net"
+        ],
+        "B": [
+          "x.com",
+          "api.x.com",
+          "twitter.com",
+          "mobile.twitter.com",
+          "t.co",
+          "pbs.twimg.com",
+          "video.twimg.com",
+          "tweetdeck.com",
+          "twttr.com"
+        ],
+        "D": [
+          "www.baidu.com",
+          "weixin.qq.com",
+          "im.qq.com",
+          "www.taobao.com",
+          "4.ipw.cn",
+          "consumer.huawei.com",
+          "1.1.8.1"
+        ]
+      },
+      "pins": {
+        "facebook_core": "A",
+        "x_twitter_core": "B"
+      }
+    },
+    {
+      "title": "delete-B-services-stay-enabled",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "D"
+      ],
+      "groups": {
+        "A": [
+          "www.facebook.com",
+          "x.com",
+          "wa.me"
+        ],
+        "D": [
+          "weixin.qq.com",
+          "twitter.com.example.invalid"
+        ]
+      },
+      "cleared": [
+        "Facebook",
+        "WhatsApp",
+        "X"
+      ]
+    },
+    {
+      "title": "keep-only-original-manual-service",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "D"
+      ],
+      "groups": {
+        "A": [
+          "www.facebook.com"
+        ],
+        "D": [
+          "x.com",
+          "wa.me",
+          "weixin.qq.com"
+        ]
+      }
+    },
+    {
+      "title": "messenger-only-shared-asset",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "B",
+        "D"
+      ],
+      "groups": {
+        "B": [
+          "messenger.com",
+          "m.me",
+          "static.xx.fbcdn.net"
+        ],
+        "D": [
+          "www.facebook.com",
+          "scontent.xx.fbcdn.net",
+          "www.instagram.com",
+          "web.whatsapp.com",
+          "signal.org"
+        ]
+      },
+      "pins": {
+        "messenger_core": "B"
+      }
+    },
+    {
+      "title": "shared-CDN-Messenger-B",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "B",
+        "D"
+      ],
+      "groups": {
+        "A": [
+          "www.facebook.com",
+          "scontent.xx.fbcdn.net"
+        ],
+        "B": [
+          "www.messenger.com",
+          "m.me",
+          "static.xx.fbcdn.net"
+        ],
+        "D": [
+          "www.instagram.com",
+          "web.whatsapp.com"
+        ]
+      },
+      "pins": {
+        "facebook_core": "A",
+        "messenger_core": "B"
+      }
+    },
+    {
+      "title": "shared-CDN-Facebook-B",
+      "policy": "designated_only",
+      "outbounds": [
+        "A",
+        "B",
+        "D"
+      ],
+      "groups": {
+        "A": [
+          "www.messenger.com",
+          "m.me"
+        ],
+        "B": [
+          "www.facebook.com",
+          "scontent.xx.fbcdn.net",
+          "static.xx.fbcdn.net"
+        ],
+        "D": [
+          "www.instagram.com",
+          "web.whatsapp.com"
+        ]
+      },
+      "pins": {
+        "facebook_core": "B",
+        "messenger_core": "A"
+      }
+    }
+  ],
+  "differences": [
+    {
+      "title": "shared-CDN-Messenger-B",
+      "x": "static.xx.fbcdn.net",
+      "expect": "B",
+      "route": "B",
+      "resolver": "B",
+      "ark": "A",
+      "arkDns": "A",
+      "layer": "designated_service"
+    }
+  ],
+  "dnsResponseVectors": [
+    {
+      "title": "auto-baseline",
+      "x": "www.baidu.com",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "auto-baseline",
+      "x": "weixin.qq.com",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "auto-baseline",
+      "x": "im.qq.com",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "auto-baseline",
+      "x": "www.facebook.com",
+      "paths": {
+        "CN4": "AD",
+        "CN6": "AD",
+        "other4": "A",
+        "other6": "A"
+      }
+    },
+    {
+      "title": "auto-baseline",
+      "x": "x.com",
+      "paths": {
+        "CN4": "AD",
+        "CN6": "AD",
+        "other4": "A",
+        "other6": "A"
+      }
+    },
+    {
+      "title": "auto-baseline",
+      "x": "www.whatsapp.com",
+      "paths": {
+        "CN4": "AD",
+        "CN6": "AD",
+        "other4": "A",
+        "other6": "A"
+      }
+    },
+    {
+      "title": "auto-baseline",
+      "x": "httpbin.org",
+      "paths": {
+        "CN4": "AD",
+        "CN6": "AD",
+        "other4": "A",
+        "other6": "A"
+      }
+    },
+    {
+      "title": "auto-baseline",
+      "x": "fallback.example.invalid",
+      "paths": {
+        "CN4": "AD",
+        "CN6": "AD",
+        "other4": "A",
+        "other6": "A"
+      }
+    },
+    {
+      "title": "auto-all-pinned-B",
+      "x": "www.baidu.com",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "auto-all-pinned-B",
+      "x": "weixin.qq.com",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "auto-all-pinned-B",
+      "x": "im.qq.com",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "auto-all-pinned-B",
+      "x": "www.facebook.com",
+      "paths": {
+        "CN4": "B",
+        "CN6": "B",
+        "other4": "B",
+        "other6": "B"
+      }
+    },
+    {
+      "title": "auto-all-pinned-B",
+      "x": "x.com",
+      "paths": {
+        "CN4": "B",
+        "CN6": "B",
+        "other4": "B",
+        "other6": "B"
+      }
+    },
+    {
+      "title": "auto-all-pinned-B",
+      "x": "www.whatsapp.com",
+      "paths": {
+        "CN4": "B",
+        "CN6": "B",
+        "other4": "B",
+        "other6": "B"
+      }
+    },
+    {
+      "title": "auto-all-pinned-B",
+      "x": "httpbin.org",
+      "paths": {
+        "CN4": "AD",
+        "CN6": "AD",
+        "other4": "A",
+        "other6": "A"
+      }
+    },
+    {
+      "title": "auto-all-pinned-B",
+      "x": "fallback.example.invalid",
+      "paths": {
+        "CN4": "AD",
+        "CN6": "AD",
+        "other4": "A",
+        "other6": "A"
+      }
+    },
+    {
+      "title": "selected-baseline",
+      "x": "www.baidu.com",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "selected-baseline",
+      "x": "weixin.qq.com",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "selected-baseline",
+      "x": "im.qq.com",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "selected-baseline",
+      "x": "www.facebook.com",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "selected-baseline",
+      "x": "x.com",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "selected-baseline",
+      "x": "www.whatsapp.com",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "selected-baseline",
+      "x": "httpbin.org",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "selected-baseline",
+      "x": "fallback.example.invalid",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "selected-all-pinned-B",
+      "x": "www.baidu.com",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "selected-all-pinned-B",
+      "x": "weixin.qq.com",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "selected-all-pinned-B",
+      "x": "im.qq.com",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "selected-all-pinned-B",
+      "x": "www.facebook.com",
+      "paths": {
+        "CN4": "B",
+        "CN6": "B",
+        "other4": "B",
+        "other6": "B"
+      }
+    },
+    {
+      "title": "selected-all-pinned-B",
+      "x": "x.com",
+      "paths": {
+        "CN4": "B",
+        "CN6": "B",
+        "other4": "B",
+        "other6": "B"
+      }
+    },
+    {
+      "title": "selected-all-pinned-B",
+      "x": "www.whatsapp.com",
+      "paths": {
+        "CN4": "B",
+        "CN6": "B",
+        "other4": "B",
+        "other6": "B"
+      }
+    },
+    {
+      "title": "selected-all-pinned-B",
+      "x": "httpbin.org",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    },
+    {
+      "title": "selected-all-pinned-B",
+      "x": "fallback.example.invalid",
+      "paths": {
+        "CN4": "D",
+        "CN6": "D",
+        "other4": "D",
+        "other6": "D"
+      }
+    }
+  ],
+  "sameInputsAsBaseline": true,
+  "pathGroupsDigest": "08fbc6ba37a78af0e8b55bda2ea695f11da9fab3bb6f579045b3f0344152bdfc",
+  "samePathGroupsAsR2": true
+}
