@@ -3,24 +3,42 @@ import type { AppThemeMode } from '../core/AppSettingsStore';
 import type { ConnectionVerificationStage } from '../core/ConnectionDiagnostics';
 
 export interface ThemePalette {
+  isDark: boolean;
   bgCanvas: string;
   bgCard: string;
   bgElevated: string;
+  bgInput: string;
   borderSubtle: string;
   primaryBlue: string;
   buttonBlue: string;
   glowBlue: string;
   activeBlueBg: string;
+  connectingBg: string;
+  txAccent: string;
   successGreen: string;
   successBg: string;
   warnAmber: string;
   warnBg: string;
+  warnBorder: string;
   errorRed: string;
   errorBg: string;
+  errorBorder: string;
   textPrimary: string;
   textSecondary: string;
   textMuted: string;
   textHint: string;
+  textOnAccent: string;
+  haloActive: string;
+  haloIdle: string;
+  shadowActive: string;
+  shadowIdle: string;
+  chartGrid: string;
+  chartAxis: string;
+  chartRxStroke: string;
+  chartRxFill: string;
+  chartTxStroke: string;
+  chartTxFill: string;
+  chartEmptyScrim: string;
   statusBarContent: string;
   navBarContent: string;
 }
@@ -49,47 +67,83 @@ export class ThemeColors {
   public static readonly TEXT_HINT: string = '#64748B';
 
   public static readonly DARK_PALETTE: ThemePalette = {
+    isDark: true,
     bgCanvas: '#0B1018',
     bgCard: '#131B26',
     bgElevated: '#1A2433',
+    bgInput: '#0E1520',
     borderSubtle: '#233044',
     primaryBlue: '#2F80FF',
-    buttonBlue: '#1E6FFF',
+    buttonBlue: '#1D63EB',
     glowBlue: '#4DA3FF',
     activeBlueBg: '#132A4A',
+    connectingBg: '#11223B',
+    txAccent: '#7C8CFF',
     successGreen: '#22C55E',
     successBg: '#0F291E',
     warnAmber: '#F59E0B',
     warnBg: '#2B200E',
+    warnBorder: '#614212',
     errorRed: '#EF4444',
     errorBg: '#2D1418',
+    errorBorder: '#6E222A',
     textPrimary: '#F8FAFC',
     textSecondary: '#E2E8F0',
     textMuted: '#94A3B8',
     textHint: '#64748B',
+    textOnAccent: '#FFFFFF',
+    haloActive: '#384DA3FF',
+    haloIdle: '#26233044',
+    shadowActive: '#772F80FF',
+    shadowIdle: '#331E6FFF',
+    chartGrid: '#233044',
+    chartAxis: '#94A3B8',
+    chartRxStroke: '#2F80FF',
+    chartRxFill: 'rgba(47, 128, 255, 0.22)',
+    chartTxStroke: '#7C8CFF',
+    chartTxFill: 'rgba(124, 140, 255, 0.14)',
+    chartEmptyScrim: '#CC0B1018',
     statusBarContent: '#F8FAFC',
     navBarContent: '#94A3B8'
   };
 
   public static readonly LIGHT_PALETTE: ThemePalette = {
+    isDark: false,
     bgCanvas: '#F4F7FB',
     bgCard: '#FFFFFF',
-    bgElevated: '#EEF3F9',
-    borderSubtle: '#D7E0EC',
+    bgElevated: '#EEF2F7',
+    bgInput: '#F8FAFC',
+    borderSubtle: '#D6DFEB',
     primaryBlue: '#1D63EB',
-    buttonBlue: '#1E6FFF',
-    glowBlue: '#1D63EB',
-    activeBlueBg: '#E6F0FF',
-    successGreen: '#16A34A',
+    buttonBlue: '#1A5FE0',
+    glowBlue: '#1D4ED8',
+    activeBlueBg: '#E8F1FF',
+    connectingBg: '#EDF4FF',
+    txAccent: '#4F46E5',
+    successGreen: '#15803D',
     successBg: '#DCFCE7',
-    warnAmber: '#D97706',
+    warnAmber: '#B45309',
     warnBg: '#FEF3C7',
+    warnBorder: '#F59E0B',
     errorRed: '#DC2626',
     errorBg: '#FEE2E2',
+    errorBorder: '#F87171',
     textPrimary: '#0F172A',
     textSecondary: '#334155',
-    textMuted: '#64748B',
-    textHint: '#94A3B8',
+    textMuted: '#475569',
+    textHint: '#64748B',
+    textOnAccent: '#FFFFFF',
+    haloActive: '#331E6FFF',
+    haloIdle: '#1F94A3B8',
+    shadowActive: '#3D1E6FFF',
+    shadowIdle: '#1F0F172A',
+    chartGrid: '#E2E8F0',
+    chartAxis: '#475569',
+    chartRxStroke: '#1D63EB',
+    chartRxFill: 'rgba(29, 99, 235, 0.16)',
+    chartTxStroke: '#4F46E5',
+    chartTxFill: 'rgba(79, 70, 229, 0.12)',
+    chartEmptyScrim: '#EBF4F7FB',
     statusBarContent: '#0F172A',
     navBarContent: '#475569'
   };
@@ -169,20 +223,21 @@ export class ClientFormatters {
     }
   }
 
-  public static stateAccentColor(state: ConnectionState): string {
+  public static stateAccentColor(state: ConnectionState, mode: AppThemeMode = 'dark'): string {
+    const p: ThemePalette = ThemeColors.getPalette(mode);
     switch (state) {
       case ConnectionState.CONNECTED:
-        return ThemeColors.PRIMARY_BLUE;
+        return p.primaryBlue;
       case ConnectionState.CONNECTING:
-        return ThemeColors.GLOW_BLUE;
+        return p.glowBlue;
       case ConnectionState.RETRYING:
       case ConnectionState.DISCONNECTING:
-        return ThemeColors.WARN_AMBER;
+        return p.warnAmber;
       case ConnectionState.FAILED:
       case ConnectionState.ACTION_REQUIRED:
-        return ThemeColors.ERROR_RED;
+        return p.errorRed;
       default:
-        return ThemeColors.BORDER_SUBTLE;
+        return p.borderSubtle;
     }
   }
 
@@ -205,20 +260,21 @@ export class ClientFormatters {
     }
   }
 
-  public static verificationStageColor(stage: ConnectionVerificationStage): string {
+  public static verificationStageColor(stage: ConnectionVerificationStage, mode: AppThemeMode = 'dark'): string {
+    const p: ThemePalette = ThemeColors.getPalette(mode);
     switch (stage) {
       case 'VERIFIED_USABLE':
-        return ThemeColors.SUCCESS_GREEN;
+        return p.successGreen;
       case 'CONFIRMED_STALLED':
-        return ThemeColors.ERROR_RED;
+        return p.errorRed;
       case 'CORE_READY':
       case 'VERIFYING':
       case 'ESTABLISHING':
-        return ThemeColors.GLOW_BLUE;
+        return p.glowBlue;
       case 'IDLE_NO_TRAFFIC':
-        return ThemeColors.TEXT_MUTED;
+        return p.textMuted;
       default:
-        return ThemeColors.TEXT_HINT;
+        return p.textHint;
     }
   }
 

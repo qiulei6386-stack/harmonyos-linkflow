@@ -3,6 +3,7 @@ import type { JsonStorageBackend } from './FileStorageBackend';
 export const SETTINGS_STORAGE_KEY: string = 'linkflow_settings_v1.json';
 
 export type AppThemeMode = 'dark' | 'light';
+export type AppThemePreference = 'system' | 'light' | 'dark';
 
 export interface AppSettingsDocument {
   schemaVersion: number;
@@ -11,6 +12,7 @@ export interface AppSettingsDocument {
   autoReconnectOnNetworkSwitch: boolean;
   allowFreeOsMemoryOnDrop: boolean;
   mtu: number;
+  themePreference: AppThemePreference;
   themeMode: AppThemeMode;
   updatedAtMs: number;
 }
@@ -27,15 +29,42 @@ export class AppSettingsStore {
 
   public static createDefaults(): AppSettingsDocument {
     return {
-      schemaVersion: 1,
+      schemaVersion: 2,
       allowBackgroundRun: true,
       lowPowerModeEnabled: true,
       autoReconnectOnNetworkSwitch: true,
       allowFreeOsMemoryOnDrop: true,
       mtu: 1400,
+      themePreference: 'system',
       themeMode: 'dark',
       updatedAtMs: 0
     };
+  }
+
+  public static resolveEffectiveTheme(
+    preference: AppThemePreference,
+    systemIsDark: boolean
+  ): AppThemeMode {
+    if (preference === 'light') {
+      return 'light';
+    }
+    if (preference === 'dark') {
+      return 'dark';
+    }
+    return systemIsDark ? 'dark' : 'light';
+  }
+
+  public static normalizeThemePreference(raw: string | undefined, legacyMode?: string): AppThemePreference {
+    if (raw === 'system' || raw === 'light' || raw === 'dark') {
+      return raw;
+    }
+    if (legacyMode === 'light') {
+      return 'light';
+    }
+    if (legacyMode === 'dark') {
+      return 'dark';
+    }
+    return 'system';
   }
 
   public reload(): AppSettingsDocument {
@@ -51,9 +80,15 @@ export class AppSettingsStore {
         parsed.mtu >= 576 && parsed.mtu <= 1500
         ? parsed.mtu
         : defaults.mtu;
-      const themeVal: AppThemeMode = parsed.themeMode === 'light' ? 'light' : 'dark';
+      const pref: AppThemePreference = AppSettingsStore.normalizeThemePreference(
+        parsed.themePreference,
+        parsed.themeMode
+      );
+      const themeVal: AppThemeMode = pref === 'light'
+        ? 'light'
+        : (pref === 'dark' ? 'dark' : (parsed.themeMode === 'light' ? 'light' : 'dark'));
       this.state = {
-        schemaVersion: 1,
+        schemaVersion: 2,
         allowBackgroundRun: typeof parsed.allowBackgroundRun === 'boolean' ? parsed.allowBackgroundRun : defaults.allowBackgroundRun,
         lowPowerModeEnabled: typeof parsed.lowPowerModeEnabled === 'boolean' ? parsed.lowPowerModeEnabled : defaults.lowPowerModeEnabled,
         autoReconnectOnNetworkSwitch: typeof parsed.autoReconnectOnNetworkSwitch === 'boolean'
@@ -63,6 +98,7 @@ export class AppSettingsStore {
           ? parsed.allowFreeOsMemoryOnDrop
           : defaults.allowFreeOsMemoryOnDrop,
         mtu: mtuVal,
+        themePreference: pref,
         themeMode: themeVal,
         updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : 0
       };
@@ -80,6 +116,7 @@ export class AppSettingsStore {
       autoReconnectOnNetworkSwitch: this.state.autoReconnectOnNetworkSwitch,
       allowFreeOsMemoryOnDrop: this.state.allowFreeOsMemoryOnDrop,
       mtu: this.state.mtu,
+      themePreference: this.state.themePreference,
       themeMode: this.state.themeMode,
       updatedAtMs: this.state.updatedAtMs
     };
@@ -109,8 +146,22 @@ export class AppSettingsStore {
     return this.getSnapshot();
   }
 
+  public setThemePreference(preference: AppThemePreference): AppSettingsDocument {
+    const normalized: AppThemePreference = AppSettingsStore.normalizeThemePreference(preference);
+    this.state.themePreference = normalized;
+    if (normalized === 'light') {
+      this.state.themeMode = 'light';
+    } else if (normalized === 'dark') {
+      this.state.themeMode = 'dark';
+    }
+    this.persist();
+    return this.getSnapshot();
+  }
+
   public setThemeMode(mode: AppThemeMode): AppSettingsDocument {
-    this.state.themeMode = mode === 'light' ? 'light' : 'dark';
+    const resolved: AppThemeMode = mode === 'light' ? 'light' : 'dark';
+    this.state.themePreference = resolved;
+    this.state.themeMode = resolved;
     this.persist();
     return this.getSnapshot();
   }

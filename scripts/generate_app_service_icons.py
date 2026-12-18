@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Generates crisp 128x128 original vector-style PNG icons for LinkFlow apps and service groups.
+"""Generates crisp 128x128 neutral LinkFlow local category placeholder PNG icons.
 
-All artwork is procedurally generated geometric iconography (MIT/GPL-compatible, zero third-party
-copyrighted trademark assets) styled for LinkFlow's dark-graphite and tech-blue HarmonyOS UI.
+Design policy (strictly non-impersonating):
+- HarmonyOS API 26 regular third-party apps cannot read other apps' real system icons.
+- Whenever a real system app icon is unavailable, LinkFlow displays an explicit, neutral
+  local category placeholder badge (uniform LinkFlow slate/steel palette + subtle inner frame
+  + generic functional glyph) and NEVER imitates third-party official trademarks or brand marks.
 """
 
 from __future__ import annotations
@@ -19,7 +22,11 @@ SCALE = 4
 CANVAS = SIZE * SCALE
 
 
-def new_badge(bg_top: tuple[int, int, int], bg_bottom: tuple[int, int, int]) -> tuple[Image.Image, ImageDraw.ImageDraw]:
+def new_badge(
+    bg_top: tuple[int, int, int],
+    bg_bottom: tuple[int, int, int],
+    placeholder_frame: bool = True,
+) -> tuple[Image.Image, ImageDraw.ImageDraw]:
     img = Image.new("RGBA", (CANVAS, CANVAS), (0, 0, 0, 0))
     grad = Image.new("RGBA", (CANVAS, CANVAS), (0, 0, 0, 0))
     gdraw = ImageDraw.Draw(grad)
@@ -37,13 +44,16 @@ def new_badge(bg_top: tuple[int, int, int], bg_bottom: tuple[int, int, int]) -> 
     img.paste(grad, (0, 0), mask)
 
     draw = ImageDraw.Draw(img)
-    # Subtle inner rim highlight
+    # Crisp neutral rim (clearly signals a LinkFlow local category placeholder)
     draw.rounded_rectangle(
         [pad + 4, pad + 4, CANVAS - pad - 4, CANVAS - pad - 4],
         radius=108,
-        outline=(255, 255, 255, 42),
-        width=6,
+        outline=(226, 232, 240, 88 if placeholder_frame else 56),
+        width=8 if placeholder_frame else 6,
     )
+    if placeholder_frame:
+        # Subtle top-right placeholder indicator dot
+        draw.ellipse([CANVAS - 108, 60, CANVAS - 68, 100], fill=(148, 163, 184, 150))
     return img, draw
 
 
@@ -53,227 +63,201 @@ def save_icon(img: Image.Image, filename: str) -> None:
     out.save(MEDIA_DIR / filename, format="PNG", optimize=True)
 
 
-def draw_star4(draw: ImageDraw.ImageDraw, cx: float, cy: float, r_outer: float, r_inner: float, fill: tuple[int, int, int, int]) -> None:
-    pts = []
-    for i in range(8):
-        angle = i * math.pi / 4.0 - math.pi / 2.0
-        r = r_outer if i % 2 == 0 else r_inner
-        pts.append((cx + r * math.cos(angle), cy + r * math.sin(angle)))
-    draw.polygon(pts, fill=fill)
+def draw_generic_chat(draw: ImageDraw.ImageDraw, accent: tuple[int, int, int, int]) -> None:
+    """Neutral single-style speech bubble placeholder (no third-party mascot/brand imitation)."""
+    draw.rounded_rectangle([118, 134, 394, 332], radius=56, outline=(241, 245, 249, 240), width=24)
+    draw.polygon([(176, 326), (146, 392), (234, 332)], fill=(241, 245, 249, 240))
+    for px in (198, 256, 314):
+        draw.ellipse([px - 16, 217, px + 16, 249], fill=accent)
+
+
+def draw_globe(draw: ImageDraw.ImageDraw, stroke: tuple[int, int, int, int]) -> None:
+    cx, cy = CANVAS / 2, CANVAS / 2
+    r = 136
+    draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=stroke, width=20)
+    draw.ellipse([cx - r * 0.48, cy - r, cx + r * 0.48, cy + r], outline=stroke, width=16)
+    draw.line([(cx - r, cy), (cx + r, cy)], fill=stroke, width=16)
+    draw.arc([cx - r * 0.9, cy - r * 0.88, cx + r * 0.9, cy - r * 0.14], start=20, end=160, fill=stroke, width=14)
+    draw.arc([cx - r * 0.9, cy + r * 0.14, cx + r * 0.9, cy + r * 0.88], start=200, end=340, fill=stroke, width=14)
 
 
 def make_browser_icon() -> None:
-    img, draw = new_badge((37, 99, 235), (29, 78, 216))
-    cx, cy = CANVAS / 2, CANVAS / 2
-    r = 148
-    draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(255, 255, 255, 240), width=20)
-    draw.ellipse([cx - r * 0.48, cy - r, cx + r * 0.48, cy + r], outline=(255, 255, 255, 210), width=16)
-    draw.line([(cx - r, cy), (cx + r, cy)], fill=(255, 255, 255, 210), width=16)
-    draw.arc([cx - r * 0.92, cy - r * 0.9, cx + r * 0.92, cy - r * 0.15], start=20, end=160, fill=(255, 255, 255, 190), width=14)
-    draw.arc([cx - r * 0.92, cy + r * 0.15, cx + r * 0.92, cy + r * 0.9], start=200, end=340, fill=(255, 255, 255, 190), width=14)
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    draw_globe(draw, (147, 197, 253, 245))
     save_icon(img, "ic_app_hmos_browser.png")
 
 
 def make_generic_app_icon() -> None:
-    img, draw = new_badge((51, 65, 85), (30, 41, 59))
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
     cells = [
-        (132, 132, 236, 236),
-        (276, 132, 380, 236),
-        (132, 276, 236, 380),
-        (276, 276, 380, 380),
+        (136, 136, 236, 236),
+        (276, 136, 376, 236),
+        (136, 276, 236, 376),
+        (276, 276, 376, 376),
     ]
     for i, box in enumerate(cells):
-        color = (56, 189, 248, 240) if i == 1 else (226, 232, 240, 225)
-        draw.rounded_rectangle(box, radius=28, fill=color)
+        color = (96, 165, 250, 240) if i == 1 else (226, 232, 240, 225)
+        draw.rounded_rectangle(box, radius=26, fill=color)
     save_icon(img, "ic_app_generic.png")
 
 
 def make_smart_route_icon() -> None:
-    img, draw = new_badge((14, 165, 233), (37, 99, 235))
-    # Split routing forks: single stem splitting into two clean paths
+    # LinkFlow's own first-party feature icon (NOT a third-party app placeholder)
+    img, draw = new_badge((30, 111, 255), (29, 78, 216), placeholder_frame=False)
     draw.line([(130, 256), (238, 256)], fill=(255, 255, 255, 245), width=26)
     draw.line([(238, 256), (344, 164)], fill=(255, 255, 255, 245), width=26)
-    draw.line([(238, 256), (344, 348)], fill=(186, 230, 253, 245), width=26)
-    for px, py, col in [(130, 256, (255, 255, 255, 255)), (356, 156, (255, 255, 255, 255)), (356, 356, (186, 230, 253, 255))]:
+    draw.line([(238, 256), (344, 348)], fill=(191, 219, 254, 245), width=26)
+    for px, py, col in [(130, 256, (255, 255, 255, 255)), (356, 156, (255, 255, 255, 255)), (356, 356, (191, 219, 254, 255))]:
         draw.ellipse([px - 32, py - 32, px + 32, py + 32], fill=col)
     save_icon(img, "ic_svc_smart.png")
 
 
+def make_ai_chip_placeholder(filename: str, accent: tuple[int, int, int, int]) -> None:
+    """Neutral AI / compute chip placeholder (no third-party AI trademark imitation)."""
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    # Central processor square
+    draw.rounded_rectangle([160, 160, 352, 352], radius=36, outline=(241, 245, 249, 240), width=22)
+    draw.rounded_rectangle([206, 206, 306, 306], radius=20, fill=accent)
+    # Symmetrical pins on 4 sides
+    for offset in (208, 256, 304):
+        draw.line([(offset, 112), (offset, 156)], fill=(203, 213, 225, 230), width=18)
+        draw.line([(offset, 356), (offset, 400)], fill=(203, 213, 225, 230), width=18)
+        draw.line([(112, offset), (156, offset)], fill=(203, 213, 225, 230), width=18)
+        draw.line([(356, offset), (400, offset)], fill=(203, 213, 225, 230), width=18)
+    save_icon(img, filename)
+
+
 def make_openai_icon() -> None:
-    img, draw = new_badge((16, 163, 127), (15, 118, 110))
-    cx, cy = CANVAS / 2, CANVAS / 2
-    # Clean 6-petal neural knot emblem
-    for i in range(6):
-        ang = i * math.pi / 3.0
-        px = cx + 66 * math.cos(ang)
-        py = cy + 66 * math.sin(ang)
-        draw.ellipse([px - 68, py - 68, px + 68, py + 68], outline=(255, 255, 255, 235), width=18)
-    draw.ellipse([cx - 34, cy - 34, cx + 34, cy + 34], fill=(16, 150, 120, 255), outline=(255, 255, 255, 235), width=16)
-    save_icon(img, "ic_svc_openai.png")
-
-
-def make_google_suite_icon() -> None:
-    img, draw = new_badge((30, 41, 59), (15, 23, 42))
-    cx, cy = CANVAS / 2, CANVAS / 2
-    r = 136
-    # Four-segment ring emblem in distinctive colors
-    draw.arc([cx - r, cy - r, cx + r, cy + r], start=210, end=330, fill=(239, 68, 68, 255), width=36)
-    draw.arc([cx - r, cy - r, cx + r, cy + r], start=130, end=215, fill=(250, 204, 21, 255), width=36)
-    draw.arc([cx - r, cy - r, cx + r, cy + r], start=45, end=135, fill=(34, 197, 94, 255), width=36)
-    draw.arc([cx - r, cy - r, cx + r, cy + r], start=-15, end=50, fill=(59, 130, 246, 255), width=36)
-    draw.line([(cx + 6, cy + 2), (cx + r - 4, cy + 2)], fill=(59, 130, 246, 255), width=34)
-    save_icon(img, "ic_svc_google.png")
+    make_ai_chip_placeholder("ic_svc_openai.png", (94, 234, 212, 235))
 
 
 def make_gemini_icon() -> None:
-    img, draw = new_badge((99, 102, 241), (37, 99, 235))
-    draw_star4(draw, CANVAS / 2 - 18, CANVAS / 2 + 12, 148, 42, (255, 255, 255, 245))
-    draw_star4(draw, CANVAS / 2 + 114, CANVAS / 2 - 104, 52, 16, (191, 219, 254, 240))
-    save_icon(img, "ic_svc_gemini.png")
+    make_ai_chip_placeholder("ic_svc_gemini.png", (147, 197, 253, 240))
+
+
+def make_google_suite_icon() -> None:
+    """Neutral overseas web suite placeholder (layers + globe, zero Google G trademark)."""
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    draw.rounded_rectangle([124, 134, 388, 220], radius=26, outline=(241, 245, 249, 235), width=20)
+    draw.rounded_rectangle([124, 246, 388, 332], radius=26, outline=(147, 197, 253, 235), width=20)
+    draw.line([(164, 376), (348, 376)], fill=(203, 213, 225, 220), width=20)
+    save_icon(img, "ic_svc_google.png")
 
 
 def make_search_icon() -> None:
-    img, draw = new_badge((59, 130, 246), (29, 78, 216))
-    draw.ellipse([132, 128, 324, 320], outline=(255, 255, 255, 245), width=28)
-    draw.line([(296, 294), (384, 382)], fill=(255, 255, 255, 245), width=34)
-    draw.ellipse([367, 365, 401, 399], fill=(255, 255, 255, 245))
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    draw.ellipse([136, 134, 318, 316], outline=(241, 245, 249, 240), width=26)
+    draw.line([(294, 292), (380, 378)], fill=(147, 197, 253, 245), width=32)
+    draw.ellipse([364, 362, 396, 394], fill=(147, 197, 253, 245))
     save_icon(img, "ic_svc_google_search.png")
 
 
 def make_gmail_icon() -> None:
-    img, draw = new_badge((220, 38, 38), (185, 28, 28))
-    draw.rounded_rectangle([108, 152, 404, 360], radius=28, outline=(255, 255, 255, 245), width=22)
-    draw.line([(122, 170), (256, 274), (390, 170)], fill=(255, 255, 255, 245), width=22, joint="curve")
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    draw.rounded_rectangle([114, 158, 398, 356], radius=28, outline=(241, 245, 249, 240), width=22)
+    draw.line([(128, 176), (256, 274), (384, 176)], fill=(147, 197, 253, 245), width=22, joint="curve")
     save_icon(img, "ic_svc_gmail.png")
 
 
 def make_youtube_icon() -> None:
-    img, draw = new_badge((239, 68, 68), (185, 28, 28))
-    draw.rounded_rectangle([96, 144, 416, 368], radius=64, fill=(255, 255, 255, 245))
-    draw.polygon([(220, 198), (220, 314), (326, 256)], fill=(220, 38, 38, 255))
+    """Neutral media playback frame placeholder (zero YouTube red rectangle trademark)."""
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    draw.rounded_rectangle([110, 152, 402, 360], radius=36, outline=(241, 245, 249, 240), width=22)
+    draw.polygon([(224, 204), (224, 308), (318, 256)], fill=(147, 197, 253, 245))
     save_icon(img, "ic_svc_youtube.png")
 
 
 def make_maps_icon() -> None:
-    img, draw = new_badge((22, 163, 74), (21, 128, 61))
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
     cx = CANVAS / 2
-    # Map pin shape
-    draw.ellipse([cx - 102, 108, cx + 102, 312], fill=(255, 255, 255, 245))
-    draw.polygon([(cx - 88, 254), (cx + 88, 254), (cx, 408)], fill=(255, 255, 255, 245))
-    draw.ellipse([cx - 44, 166, cx + 44, 254], fill=(22, 163, 74, 255))
+    draw.ellipse([cx - 94, 114, cx + 94, 302], outline=(241, 245, 249, 240), width=22)
+    draw.line([(cx - 72, 266), (cx, 398), (cx + 72, 266)], fill=(241, 245, 249, 240), width=22, joint="curve")
+    draw.ellipse([cx - 34, 174, cx + 34, 242], fill=(147, 197, 253, 245))
     save_icon(img, "ic_svc_google_maps.png")
 
 
 def make_photos_icon() -> None:
-    img, draw = new_badge((245, 158, 11), (217, 119, 6))
-    cx, cy = CANVAS / 2, CANVAS / 2
-    # 4-petal pinwheel
-    draw.pieslice([cx - 132, cy - 132, cx, cy], start=180, end=360, fill=(255, 255, 255, 245))
-    draw.pieslice([cx, cy - 132, cx + 132, cy], start=270, end=90, fill=(254, 243, 199, 240))
-    draw.pieslice([cx, cy, cx + 132, cy + 132], start=0, end=180, fill=(255, 255, 255, 245))
-    draw.pieslice([cx - 132, cy, cx, cy + 132], start=90, end=270, fill=(254, 243, 199, 240))
-    draw.ellipse([cx - 20, cy - 20, cx + 20, cy + 20], fill=(217, 119, 6, 255))
+    """Neutral gallery landscape frame placeholder (zero Google Photos pinwheel)."""
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    draw.rounded_rectangle([114, 140, 398, 372], radius=30, outline=(241, 245, 249, 240), width=22)
+    draw.ellipse([162, 184, 212, 234], fill=(147, 197, 253, 240))
+    draw.polygon([(142, 344), (228, 244), (296, 312), (336, 266), (376, 344)], fill=(203, 213, 225, 230))
     save_icon(img, "ic_svc_google_photos.png")
 
 
 def make_drive_icon() -> None:
-    img, draw = new_badge((20, 184, 166), (13, 148, 136))
-    # Geometric cloud/drive triangle prism
-    draw.polygon([(256, 116), (388, 344), (324, 344), (224, 172)], fill=(255, 255, 255, 245))
-    draw.polygon([(256, 116), (124, 344), (188, 344), (288, 172)], fill=(204, 251, 241, 240))
-    draw.polygon([(148, 304), (364, 304), (388, 360), (124, 360)], fill=(255, 255, 255, 245))
+    """Neutral cloud folder placeholder (zero Google Drive triangle prism)."""
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    draw.rounded_rectangle([114, 178, 398, 368], radius=30, outline=(241, 245, 249, 240), width=22)
+    draw.rounded_rectangle([114, 144, 246, 212], radius=22, outline=(241, 245, 249, 240), width=20)
+    draw.line([(170, 274), (342, 274)], fill=(147, 197, 253, 240), width=20)
     save_icon(img, "ic_svc_google_drive.png")
 
 
 def make_docs_icon() -> None:
-    img, draw = new_badge((37, 99, 235), (30, 64, 175))
-    draw.rounded_rectangle([136, 108, 376, 404], radius=28, fill=(255, 255, 255, 245))
-    for y, right in [(184, 336), (240, 336), (296, 336), (352, 276)]:
-        draw.rounded_rectangle([176, y - 10, right, y + 12], radius=8, fill=(37, 99, 235, 255))
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    draw.rounded_rectangle([138, 114, 374, 398], radius=28, outline=(241, 245, 249, 240), width=22)
+    for y, right in [(192, 330), (248, 330), (304, 330), (354, 274)]:
+        draw.rounded_rectangle([182, y - 9, right, y + 9], radius=8, fill=(147, 197, 253, 235))
     save_icon(img, "ic_svc_google_docs.png")
 
 
 def make_calendar_icon() -> None:
-    img, draw = new_badge((14, 116, 144), (21, 94, 117))
-    draw.rounded_rectangle([118, 136, 394, 394], radius=32, outline=(255, 255, 255, 245), width=22)
-    draw.line([(122, 212), (390, 212)], fill=(255, 255, 255, 245), width=20)
-    draw.line([(194, 104), (194, 168)], fill=(255, 255, 255, 245), width=24)
-    draw.line([(318, 104), (318, 168)], fill=(255, 255, 255, 245), width=24)
-    for rx in [176, 242, 308]:
-        for ry in [256, 320]:
-            draw.rounded_rectangle([rx, ry, rx + 34, ry + 34], radius=8, fill=(255, 255, 255, 235))
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    draw.rounded_rectangle([120, 140, 392, 390], radius=30, outline=(241, 245, 249, 240), width=22)
+    draw.line([(124, 214), (388, 214)], fill=(241, 245, 249, 240), width=20)
+    draw.line([(194, 108), (194, 168)], fill=(147, 197, 253, 245), width=22)
+    draw.line([(318, 108), (318, 168)], fill=(147, 197, 253, 245), width=22)
+    for rx in (176, 240, 304):
+        for ry in (254, 318):
+            draw.rounded_rectangle([rx, ry, rx + 32, ry + 32], radius=8, fill=(203, 213, 225, 230))
     save_icon(img, "ic_svc_google_calendar.png")
 
 
 def make_translate_icon() -> None:
-    img, draw = new_badge((79, 70, 229), (67, 56, 202))
-    # Two overlapping language tiles + bidirectional flow arrows
-    draw.rounded_rectangle([112, 128, 286, 296], radius=28, fill=(255, 255, 255, 245))
-    draw.rounded_rectangle([226, 216, 400, 384], radius=28, fill=(165, 180, 252, 245))
-    # Glyph lines inside top tile
-    draw.line([(152, 182), (246, 182)], fill=(67, 56, 202, 255), width=18)
-    draw.line([(199, 152), (199, 256)], fill=(67, 56, 202, 255), width=18)
-    draw.line([(162, 254), (236, 212)], fill=(67, 56, 202, 255), width=16)
-    # "A"-like chevron inside bottom tile
-    draw.line([(278, 344), (313, 256), (348, 344)], fill=(30, 27, 75, 255), width=18)
-    draw.line([(290, 316), (336, 316)], fill=(30, 27, 75, 255), width=16)
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    draw.rounded_rectangle([118, 132, 286, 294], radius=26, outline=(241, 245, 249, 240), width=20)
+    draw.rounded_rectangle([226, 218, 394, 380], radius=26, outline=(147, 197, 253, 240), width=20)
+    draw.line([(156, 186), (248, 186)], fill=(241, 245, 249, 235), width=16)
+    draw.line([(202, 158), (202, 254)], fill=(241, 245, 249, 235), width=16)
+    draw.line([(278, 344), (310, 260), (342, 344)], fill=(147, 197, 253, 240), width=16)
     save_icon(img, "ic_svc_google_translate.png")
 
 
 def make_meet_icon() -> None:
-    img, draw = new_badge((5, 150, 105), (4, 120, 87))
-    draw.rounded_rectangle([104, 168, 316, 344], radius=34, fill=(255, 255, 255, 245))
-    draw.polygon([(312, 232), (406, 176), (406, 336), (312, 280)], fill=(209, 250, 229, 245))
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    draw.rounded_rectangle([110, 172, 314, 340], radius=30, outline=(241, 245, 249, 240), width=22)
+    draw.polygon([(316, 230), (398, 182), (398, 330), (316, 282)], fill=(147, 197, 253, 240))
     save_icon(img, "ic_svc_google_meet.png")
 
 
 def make_qq_icon() -> None:
-    img, draw = new_badge((14, 165, 233), (2, 132, 199))
-    cx, cy = CANVAS / 2, CANVAS / 2
-    # Clean stylized speech/penguin silhouette emblem (original geometric artwork)
-    draw.ellipse([cx - 118, cy - 134, cx + 118, cy + 122], fill=(255, 255, 255, 245))
-    draw.ellipse([cx - 72, cy - 12, cx + 72, cy + 108], fill=(224, 242, 254, 255))
-    draw.ellipse([cx - 56, cy - 72, cx - 22, cy - 30], fill=(15, 23, 42, 255))
-    draw.ellipse([cx + 22, cy - 72, cx + 56, cy - 30], fill=(15, 23, 42, 255))
-    draw.polygon([(cx - 34, cy - 18), (cx + 34, cy - 18), (cx, cy + 16)], fill=(245, 158, 11, 255))
-    draw.rounded_rectangle([cx - 88, cy + 14, cx + 88, cy + 44], radius=14, fill=(239, 68, 68, 255))
+    """Neutral messaging placeholder (zero third-party penguin/scarf trademark imitation)."""
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    draw_generic_chat(draw, (147, 197, 253, 245))
     save_icon(img, "ic_app_qq.png")
 
 
 def make_wechat_icon() -> None:
-    img, draw = new_badge((34, 197, 94), (22, 163, 74))
-    # Dual chat bubbles geometric emblem
-    draw.ellipse([104, 124, 316, 296], fill=(255, 255, 255, 245))
-    draw.polygon([(148, 276), (124, 326), (194, 292)], fill=(255, 255, 255, 245))
-    draw.ellipse([236, 212, 412, 356], fill=(220, 252, 231, 250))
-    draw.polygon([(354, 344), (394, 384), (324, 354)], fill=(220, 252, 231, 250))
-    for px, py in [(176, 198), (242, 198)]:
-        draw.ellipse([px - 14, py - 14, px + 14, py + 14], fill=(22, 163, 74, 255))
-    for px, py in [(298, 274), (350, 274)]:
-        draw.ellipse([px - 12, py - 12, px + 12, py + 12], fill=(21, 128, 61, 255))
+    """Neutral messaging placeholder (zero third-party dual-eye green bubble trademark)."""
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    draw_generic_chat(draw, (134, 239, 172, 240))
     save_icon(img, "ic_app_wechat.png")
 
 
 def make_whatsapp_icon() -> None:
-    img, draw = new_badge((16, 185, 129), (5, 150, 105))
-    cx, cy = CANVAS / 2, CANVAS / 2
-    r = 144
-    draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(255, 255, 255, 245), width=26)
-    draw.polygon([(126, 352), (104, 412), (186, 382)], fill=(255, 255, 255, 245))
-    # Phone receiver arc inside bubble
-    draw.arc([cx - 82, cy - 82, cx + 82, cy + 82], start=35, end=145, fill=(255, 255, 255, 245), width=28)
-    draw.ellipse([cx - 76, cy - 68, cx - 26, cy - 18], fill=(255, 255, 255, 245))
-    draw.ellipse([cx + 26, cy + 18, cx + 76, cy + 68], fill=(255, 255, 255, 245))
+    """Neutral international messaging placeholder (zero third-party phone-bubble trademark)."""
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    draw_generic_chat(draw, (94, 234, 212, 240))
     save_icon(img, "ic_app_whatsapp.png")
 
 
 def make_wecom_icon() -> None:
-    img, draw = new_badge((37, 99, 235), (29, 78, 216))
-    # Structured enterprise chat badge
-    draw.rounded_rectangle([108, 128, 404, 344], radius=52, fill=(255, 255, 255, 245))
-    draw.polygon([(176, 336), (144, 396), (232, 344)], fill=(255, 255, 255, 245))
-    draw.rounded_rectangle([160, 186, 352, 214], radius=12, fill=(37, 99, 235, 255))
-    draw.rounded_rectangle([160, 240, 304, 268], radius=12, fill=(96, 165, 250, 255))
+    """Neutral enterprise workplace placeholder (briefcase outline)."""
+    img, draw = new_badge((51, 65, 85), (30, 41, 59), placeholder_frame=True)
+    draw.rounded_rectangle([118, 174, 394, 370], radius=30, outline=(241, 245, 249, 240), width=22)
+    draw.rounded_rectangle([196, 126, 316, 176], radius=16, outline=(147, 197, 253, 240), width=20)
+    draw.line([(122, 256), (390, 256)], fill=(147, 197, 253, 235), width=18)
     save_icon(img, "ic_app_wecom.png")
 
 
@@ -298,7 +282,7 @@ def main() -> None:
     make_wechat_icon()
     make_whatsapp_icon()
     make_wecom_icon()
-    print(f"Generated 20 app/service icons in {MEDIA_DIR}")
+    print(f"Generated 20 neutral local placeholder/service icons in {MEDIA_DIR}")
 
 
 if __name__ == "__main__":

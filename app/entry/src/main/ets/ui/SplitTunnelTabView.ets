@@ -1,4 +1,5 @@
 import { SplitTunnelMode } from '../common/ProbeModels';
+import type { AppThemeMode } from '../core/AppSettingsStore';
 import type { PresetCategoryId, PresetCategoryMeta } from '../common/PresetCatalog';
 import { CONSERVATIVE_BROWSER_BUNDLE } from '../common/SplitScopeFingerprint';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
@@ -14,6 +15,7 @@ import type {
   SplitAppItem
 } from '../core/SplitTunnelStore';
 import { ClientFormatters, ThemeColors } from './ThemeTokens';
+import type { ThemePalette } from './ThemeTokens';
 
 interface EnabledServicePreviewItem {
   id: string;
@@ -24,6 +26,7 @@ interface EnabledServicePreviewItem {
 
 @Component
 export struct SplitTunnelTabView {
+  @Prop themeMode: AppThemeMode = 'dark';
   @Prop splitMode: SplitTunnelMode = SplitTunnelMode.ALLOW_LIST;
   @Prop routingPolicy: RoutingFallbackPolicy = 'overseas_proxy';
   @Prop categories: Array<PresetCategoryMeta> = [];
@@ -146,6 +149,10 @@ export struct SplitTunnelTabView {
   @State private showDomainExceptions: boolean = false;
   @State private domainInputDraft: string = '';
   @State private domainExceptionTarget: 'direct' | 'proxy' = 'direct';
+
+  private palette(): ThemePalette {
+    return ThemeColors.getPalette(this.themeMode);
+  }
 
   private resolveIconResource(iconKey: string): Resource {
     switch (iconKey) {
@@ -377,22 +384,22 @@ export struct SplitTunnelTabView {
 
   private availabilityBadgeColor(item: SplitAppItem): string {
     if (item.availability === 'verified_selectable') {
-      return ThemeColors.SUCCESS_GREEN;
+      return this.palette().successGreen;
     }
     if (item.linkedServiceIds.length > 0) {
-      return ThemeColors.GLOW_BLUE;
+      return this.palette().glowBlue;
     }
-    return ThemeColors.WARN_AMBER;
+    return this.palette().warnAmber;
   }
 
   private availabilityBadgeBg(item: SplitAppItem): string {
     if (item.availability === 'verified_selectable') {
-      return ThemeColors.SUCCESS_BG;
+      return this.palette().successBg;
     }
     if (item.linkedServiceIds.length > 0) {
-      return ThemeColors.ACTIVE_BLUE_BG;
+      return this.palette().activeBlueBg;
     }
-    return ThemeColors.WARN_BG;
+    return this.palette().warnBg;
   }
 
   @Builder
@@ -400,11 +407,11 @@ export struct SplitTunnelTabView {
     Text(label)
       .fontSize(12)
       .fontWeight(this.splitMode === target ? 600 : FontWeight.Normal)
-      .fontColor(this.splitMode === target ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_MUTED)
+      .fontColor(this.splitMode === target ? this.palette().textOnAccent : this.palette().textMuted)
       .textAlign(TextAlign.Center)
       .padding({ top: 8, bottom: 8 })
-      .backgroundColor(this.splitMode === target ? ThemeColors.BUTTON_BLUE : ThemeColors.BG_CARD)
-      .border({ width: 1, color: this.splitMode === target ? ThemeColors.PRIMARY_BLUE : ThemeColors.BORDER_SUBTLE })
+      .backgroundColor(this.splitMode === target ? this.palette().buttonBlue : this.palette().bgCard)
+      .border({ width: 1, color: this.splitMode === target ? this.palette().primaryBlue : this.palette().borderSubtle })
       .borderRadius(10)
       .layoutWeight(1)
       .onClick(() => {
@@ -419,11 +426,11 @@ export struct SplitTunnelTabView {
     Text(label)
       .fontSize(12)
       .fontWeight(this.routingPolicy === target ? 600 : FontWeight.Normal)
-      .fontColor(this.routingPolicy === target ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_MUTED)
+      .fontColor(this.routingPolicy === target ? this.palette().textPrimary : this.palette().textMuted)
       .textAlign(TextAlign.Center)
       .padding({ top: 8, bottom: 8 })
-      .backgroundColor(this.routingPolicy === target ? ThemeColors.ACTIVE_BLUE_BG : ThemeColors.BG_CANVAS)
-      .border({ width: 1, color: this.routingPolicy === target ? ThemeColors.PRIMARY_BLUE : ThemeColors.BORDER_SUBTLE })
+      .backgroundColor(this.routingPolicy === target ? this.palette().activeBlueBg : this.palette().bgCanvas)
+      .border({ width: 1, color: this.routingPolicy === target ? this.palette().primaryBlue : this.palette().borderSubtle })
       .borderRadius(10)
       .layoutWeight(1)
       .onClick(() => {
@@ -441,10 +448,10 @@ export struct SplitTunnelTabView {
           Text('智能分流')
             .fontSize(20)
             .fontWeight(FontWeight.Bold)
-            .fontColor(ThemeColors.TEXT_PRIMARY)
+            .fontColor(this.palette().textPrimary)
           Text(this.resolution.summaryText)
             .fontSize(11)
-            .fontColor(ThemeColors.TEXT_MUTED)
+            .fontColor(this.palette().textMuted)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
@@ -454,9 +461,9 @@ export struct SplitTunnelTabView {
         Text(this.policyDisplayTitle(this.routingPolicy))
           .fontSize(11)
           .fontWeight(600)
-          .fontColor(ThemeColors.GLOW_BLUE)
+          .fontColor(this.palette().glowBlue)
           .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-          .backgroundColor(ThemeColors.ACTIVE_BLUE_BG)
+          .backgroundColor(this.palette().activeBlueBg)
           .borderRadius(10)
       }
       .width('100%')
@@ -468,11 +475,11 @@ export struct SplitTunnelTabView {
           Text('智能分流与服务')
             .fontSize(14)
             .fontWeight(this.activeSubTab === 'smart' ? 600 : FontWeight.Normal)
-            .fontColor(this.activeSubTab === 'smart' ? ThemeColors.GLOW_BLUE : ThemeColors.TEXT_MUTED)
+            .fontColor(this.activeSubTab === 'smart' ? this.palette().glowBlue : this.palette().textMuted)
           Column()
             .width('72%')
             .height(2)
-            .backgroundColor(this.activeSubTab === 'smart' ? ThemeColors.PRIMARY_BLUE : Color.Transparent)
+            .backgroundColor(this.activeSubTab === 'smart' ? this.palette().primaryBlue : Color.Transparent)
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Center)
@@ -484,11 +491,11 @@ export struct SplitTunnelTabView {
           Text('应用范围与预览')
             .fontSize(14)
             .fontWeight(this.activeSubTab === 'apps' ? 600 : FontWeight.Normal)
-            .fontColor(this.activeSubTab === 'apps' ? ThemeColors.GLOW_BLUE : ThemeColors.TEXT_MUTED)
+            .fontColor(this.activeSubTab === 'apps' ? this.palette().glowBlue : this.palette().textMuted)
           Column()
             .width('72%')
             .height(2)
-            .backgroundColor(this.activeSubTab === 'apps' ? ThemeColors.PRIMARY_BLUE : Color.Transparent)
+            .backgroundColor(this.activeSubTab === 'apps' ? this.palette().primaryBlue : Color.Transparent)
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Center)
@@ -507,24 +514,24 @@ export struct SplitTunnelTabView {
               Text('需重新确认扩大后的分流范围')
                 .fontSize(13)
                 .fontWeight(600)
-                .fontColor(ThemeColors.WARN_AMBER)
+                .fontColor(this.palette().warnAmber)
                 .width('100%')
               Text(`当前范围（${this.resolution.summaryText}）已超出上次授权基线，确认将严格绑定本次模式、应用与服务规则，后续继续扩大时仍需再次确认：`)
                 .fontSize(12)
-                .fontColor(ThemeColors.TEXT_SECONDARY)
+                .fontColor(this.palette().textSecondary)
                 .width('100%')
 
               ForEach(this.resolution.expansionDiff.impactLines, (line: string) => {
                 Text(`• ${line}`)
                   .fontSize(11)
-                  .fontColor(ThemeColors.TEXT_PRIMARY)
+                  .fontColor(this.palette().textPrimary)
                   .width('100%')
               }, (line: string, idx: number) => `${idx}_${line}`)
 
               ForEach(this.resolution.sharedContainerWarnings, (warn: string) => {
                 Text(`ⓘ ${warn}`)
                   .fontSize(11)
-                  .fontColor(ThemeColors.GLOW_BLUE)
+                  .fontColor(this.palette().glowBlue)
                   .width('100%')
               }, (warn: string, idx: number) => `${idx}_${warn}`)
 
@@ -533,8 +540,8 @@ export struct SplitTunnelTabView {
                   .height(36)
                   .fontSize(12)
                   .fontWeight(600)
-                  .fontColor(ThemeColors.TEXT_PRIMARY)
-                  .backgroundColor(ThemeColors.BUTTON_BLUE)
+                  .fontColor(this.palette().textOnAccent)
+                  .backgroundColor(this.palette().buttonBlue)
                   .borderRadius(8)
                   .layoutWeight(1)
                   .onClick(() => {
@@ -543,9 +550,9 @@ export struct SplitTunnelTabView {
                 Button('取消并保留原配置')
                   .height(36)
                   .fontSize(12)
-                  .fontColor(ThemeColors.TEXT_SECONDARY)
-                  .backgroundColor(ThemeColors.BG_ELEVATED)
-                  .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+                  .fontColor(this.palette().textSecondary)
+                  .backgroundColor(this.palette().bgElevated)
+                  .border({ width: 1, color: this.palette().borderSubtle })
                   .borderRadius(8)
                   .layoutWeight(1)
                   .onClick(() => {
@@ -556,25 +563,25 @@ export struct SplitTunnelTabView {
             }
             .width('100%')
             .padding(14)
-            .backgroundColor(ThemeColors.WARN_BG)
-            .border({ width: 1, color: ThemeColors.WARN_AMBER })
+            .backgroundColor(this.palette().warnBg)
+            .border({ width: 1, color: this.palette().warnAmber })
             .borderRadius(14)
           } else if (!this.resolution.valid && this.resolution.errorMessage.length > 0) {
             Column({ space: 8 }) {
               Text('分流配置校验未通过（已阻止连接）')
                 .fontSize(13)
                 .fontWeight(600)
-                .fontColor(ThemeColors.ERROR_RED)
+                .fontColor(this.palette().errorRed)
                 .width('100%')
               Text(this.resolution.errorMessage)
                 .fontSize(12)
-                .fontColor(ThemeColors.TEXT_SECONDARY)
+                .fontColor(this.palette().textSecondary)
                 .width('100%')
               Button('恢复保守默认（仅华为浏览器）')
                 .height(34)
                 .fontSize(12)
-                .fontColor(ThemeColors.TEXT_PRIMARY)
-                .backgroundColor(ThemeColors.BUTTON_BLUE)
+                .fontColor(this.palette().textOnAccent)
+                .backgroundColor(this.palette().buttonBlue)
                 .borderRadius(8)
                 .onClick(() => {
                   this.onResetConservativeDefault();
@@ -582,18 +589,18 @@ export struct SplitTunnelTabView {
             }
             .width('100%')
             .padding(14)
-            .backgroundColor(ThemeColors.ERROR_BG)
-            .border({ width: 1, color: ThemeColors.ERROR_RED })
+            .backgroundColor(this.palette().errorBg)
+            .border({ width: 1, color: this.palette().errorRed })
             .borderRadius(14)
           }
 
           if (this.feedbackMessage.length > 0) {
             Text(this.feedbackMessage)
               .fontSize(12)
-              .fontColor(this.feedbackIsError ? ThemeColors.WARN_AMBER : ThemeColors.SUCCESS_GREEN)
+              .fontColor(this.feedbackIsError ? this.palette().warnAmber : this.palette().successGreen)
               .width('100%')
               .padding(10)
-              .backgroundColor(this.feedbackIsError ? ThemeColors.WARN_BG : ThemeColors.SUCCESS_BG)
+              .backgroundColor(this.feedbackIsError ? this.palette().warnBg : this.palette().successBg)
               .borderRadius(10)
           }
 
@@ -605,14 +612,16 @@ export struct SplitTunnelTabView {
                   .width(42)
                   .height(42)
                   .borderRadius(10)
+                  .objectFit(ImageFit.Contain)
+                  .alt($r('app.media.ic_app_generic'))
                 Column({ space: 3 }) {
                   Text('智能分流（国内直连）')
                     .fontSize(15)
                     .fontWeight(FontWeight.Bold)
-                    .fontColor(ThemeColors.TEXT_PRIMARY)
+                    .fontColor(this.palette().textPrimary)
                   Text('国内网站/IPv4/IPv6 与局域网直连，一键启用 ChatGPT 与 Google 全家桶分流及分流 DNS')
                     .fontSize(11)
-                    .fontColor(ThemeColors.TEXT_MUTED)
+                    .fontColor(this.palette().textMuted)
                 }
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
@@ -624,8 +633,8 @@ export struct SplitTunnelTabView {
                 .height(40)
                 .fontSize(13)
                 .fontWeight(600)
-                .fontColor(ThemeColors.TEXT_PRIMARY)
-                .backgroundColor(ThemeColors.BUTTON_BLUE)
+                .fontColor(this.palette().textOnAccent)
+                .backgroundColor(this.palette().buttonBlue)
                 .borderRadius(10)
                 .onClick(() => {
                   this.onApplyOneTapSmartCnDirect();
@@ -633,13 +642,13 @@ export struct SplitTunnelTabView {
 
               Text('不会静默扩大应用接管范围：仍保持您当前所选的应用范围，扩大前必经您明确确认。')
                 .fontSize(10)
-                .fontColor(ThemeColors.TEXT_HINT)
+                .fontColor(this.palette().textHint)
                 .width('100%')
             }
             .width('100%')
             .padding(14)
-            .backgroundColor(ThemeColors.BG_CARD)
-            .border({ width: 1, color: ThemeColors.PRIMARY_BLUE })
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().primaryBlue })
             .borderRadius(14)
 
             // 1.5 Smart-Mode Direct App Exceptions + Batch-1 Icon Strip + Optional Local 120-App Search
@@ -649,10 +658,10 @@ export struct SplitTunnelTabView {
                   Text('智能模式下的应用例外')
                     .fontSize(14)
                     .fontWeight(600)
-                    .fontColor(ThemeColors.TEXT_PRIMARY)
+                    .fontColor(this.palette().textPrimary)
                   Text('点选常用图标或本地搜索（支持拼音/别名，绝不要求填包名，不上传搜索词）')
                     .fontSize(11)
-                    .fontColor(ThemeColors.TEXT_MUTED)
+                    .fontColor(this.palette().textMuted)
                 }
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
@@ -660,9 +669,9 @@ export struct SplitTunnelTabView {
                 Text(this.showCatalogSearchPanel ? '收起搜索 ▴' : '搜索 120 应用 ▾')
                   .fontSize(11)
                   .fontWeight(600)
-                  .fontColor(ThemeColors.GLOW_BLUE)
+                  .fontColor(this.palette().glowBlue)
                   .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                  .backgroundColor(ThemeColors.ACTIVE_BLUE_BG)
+                  .backgroundColor(this.palette().activeBlueBg)
                   .borderRadius(8)
                   .onClick(() => {
                     this.showCatalogSearchPanel = !this.showCatalogSearchPanel;
@@ -682,20 +691,22 @@ export struct SplitTunnelTabView {
                         .width(34)
                         .height(34)
                         .borderRadius(9)
+                  .objectFit(ImageFit.Contain)
+                  .alt($r('app.media.ic_app_generic'))
                       Text(entry.candidate.name)
                         .fontSize(11)
                         .fontWeight(600)
-                        .fontColor(ThemeColors.TEXT_PRIMARY)
+                        .fontColor(this.palette().textPrimary)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                       Text(this.exceptionPolicyLabel(this.getExceptionPolicy(entry.candidate.stableId)))
                         .fontSize(9)
                         .fontColor(
                           this.getExceptionPolicy(entry.candidate.stableId) === 'force_vpn'
-                            ? ThemeColors.GLOW_BLUE
+                            ? this.palette().glowBlue
                             : (this.getExceptionPolicy(entry.candidate.stableId) === 'force_direct'
-                              ? ThemeColors.SUCCESS_GREEN
-                              : ThemeColors.TEXT_MUTED)
+                              ? this.palette().successGreen
+                              : this.palette().textMuted)
                         )
                     }
                     .width(74)
@@ -703,16 +714,16 @@ export struct SplitTunnelTabView {
                     .alignItems(HorizontalAlign.Center)
                     .backgroundColor(
                       this.getExceptionPolicy(entry.candidate.stableId) !== 'auto'
-                        ? ThemeColors.ACTIVE_BLUE_BG
-                        : ThemeColors.BG_CANVAS
+                        ? this.palette().activeBlueBg
+                        : this.palette().bgCanvas
                     )
                     .border({
                       width: 1,
                       color: this.getExceptionPolicy(entry.candidate.stableId) === 'force_vpn'
-                        ? ThemeColors.PRIMARY_BLUE
+                        ? this.palette().primaryBlue
                         : (this.getExceptionPolicy(entry.candidate.stableId) === 'force_direct'
-                          ? ThemeColors.SUCCESS_GREEN
-                          : ThemeColors.BORDER_SUBTLE)
+                          ? this.palette().successGreen
+                          : this.palette().borderSubtle)
                     })
                     .borderRadius(10)
                     .onClick(() => {
@@ -735,7 +746,7 @@ export struct SplitTunnelTabView {
                   Text(this.resolution.twoLayerAudit.summaryZh)
                     .fontSize(11)
                     .fontWeight(600)
-                    .fontColor(ThemeColors.TEXT_SECONDARY)
+                    .fontColor(this.palette().textSecondary)
                     .width('100%')
 
                   ForEach(this.resolution.twoLayerAudit.items, (auditItem: AppExceptionAuditItem) => {
@@ -744,23 +755,23 @@ export struct SplitTunnelTabView {
                         Text(auditItem.name)
                           .fontSize(13)
                           .fontWeight(600)
-                          .fontColor(ThemeColors.TEXT_PRIMARY)
+                          .fontColor(this.palette().textPrimary)
                         Text(this.exceptionPolicyLabel(auditItem.policy))
                           .fontSize(10)
-                          .fontColor(auditItem.policy === 'force_vpn' ? ThemeColors.GLOW_BLUE : ThemeColors.SUCCESS_GREEN)
+                          .fontColor(auditItem.policy === 'force_vpn' ? this.palette().glowBlue : this.palette().successGreen)
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                          .backgroundColor(auditItem.policy === 'force_vpn' ? ThemeColors.ACTIVE_BLUE_BG : ThemeColors.SUCCESS_BG)
+                          .backgroundColor(auditItem.policy === 'force_vpn' ? this.palette().activeBlueBg : this.palette().successBg)
                           .borderRadius(6)
                         Text(this.auditStatusLabel(auditItem))
                           .fontSize(10)
-                          .fontColor(auditItem.effective ? ThemeColors.SUCCESS_GREEN : ThemeColors.WARN_AMBER)
+                          .fontColor(auditItem.effective ? this.palette().successGreen : this.palette().warnAmber)
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                          .backgroundColor(auditItem.effective ? ThemeColors.SUCCESS_BG : ThemeColors.WARN_BG)
+                          .backgroundColor(auditItem.effective ? this.palette().successBg : this.palette().warnBg)
                           .borderRadius(6)
                         Blank()
                         Text('恢复智能')
                           .fontSize(11)
-                          .fontColor(ThemeColors.ERROR_RED)
+                          .fontColor(this.palette().errorRed)
                           .onClick(() => {
                             this.onSetAppException(auditItem.stableId, 'auto');
                           })
@@ -769,19 +780,19 @@ export struct SplitTunnelTabView {
 
                       Text(auditItem.reasonZh)
                         .fontSize(11)
-                        .fontColor(ThemeColors.TEXT_MUTED)
+                        .fontColor(this.palette().textMuted)
                         .width('100%')
                       Text(`身份：${auditItem.identityStatus === 'device_verified' ? '已核验鸿蒙身份' : '候选项（未核验）'} · ${auditItem.installStateZh}`)
                         .fontSize(10)
-                        .fontColor(ThemeColors.TEXT_HINT)
+                        .fontColor(this.palette().textHint)
                         .width('100%')
                     }
                     .width('100%')
                     .padding(10)
-                    .backgroundColor(ThemeColors.BG_CANVAS)
+                    .backgroundColor(this.palette().bgCanvas)
                     .border({
                       width: 1,
-                      color: auditItem.effective ? ThemeColors.BORDER_SUBTLE : ThemeColors.WARN_AMBER
+                      color: auditItem.effective ? this.palette().borderSubtle : this.palette().warnAmber
                     })
                     .borderRadius(10)
                   }, (auditItem: AppExceptionAuditItem) => `${auditItem.stableId}_${auditItem.policy}_${auditItem.effectiveStatus}`)
@@ -792,8 +803,8 @@ export struct SplitTunnelTabView {
                       .height(36)
                       .fontSize(12)
                       .fontWeight(600)
-                      .fontColor(ThemeColors.TEXT_PRIMARY)
-                      .backgroundColor(ThemeColors.BUTTON_BLUE)
+                      .fontColor(this.palette().textOnAccent)
+                      .backgroundColor(this.palette().buttonBlue)
                       .borderRadius(8)
                       .onClick(() => {
                         this.onApplyFeasibleAllowListMode();
@@ -805,8 +816,8 @@ export struct SplitTunnelTabView {
                       .height(36)
                       .fontSize(12)
                       .fontWeight(600)
-                      .fontColor(ThemeColors.TEXT_PRIMARY)
-                      .backgroundColor(ThemeColors.BUTTON_BLUE)
+                      .fontColor(this.palette().textOnAccent)
+                      .backgroundColor(this.palette().buttonBlue)
                       .borderRadius(8)
                       .onClick(() => {
                         this.onApplyFeasibleBypassListMode();
@@ -826,10 +837,10 @@ export struct SplitTunnelTabView {
                     .width('100%')
                     .height(38)
                     .fontSize(12)
-                    .fontColor(ThemeColors.TEXT_PRIMARY)
-                    .placeholderColor(ThemeColors.TEXT_HINT)
-                    .backgroundColor(ThemeColors.BG_CANVAS)
-                    .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+                    .fontColor(this.palette().textPrimary)
+                    .placeholderColor(this.palette().textHint)
+                    .backgroundColor(this.palette().bgCanvas)
+                    .border({ width: 1, color: this.palette().borderSubtle })
                     .borderRadius(8)
                     .onChange((val: string) => {
                       this.catalogSearchQuery = val;
@@ -840,9 +851,9 @@ export struct SplitTunnelTabView {
                     Row({ space: 6 }) {
                       Text('全部 120')
                         .fontSize(11)
-                        .fontColor(this.selectedCatalogCategory === 'all' ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_MUTED)
+                        .fontColor(this.selectedCatalogCategory === 'all' ? this.palette().textOnAccent : this.palette().textMuted)
                         .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                        .backgroundColor(this.selectedCatalogCategory === 'all' ? ThemeColors.BUTTON_BLUE : ThemeColors.BG_CANVAS)
+                        .backgroundColor(this.selectedCatalogCategory === 'all' ? this.palette().buttonBlue : this.palette().bgCanvas)
                         .borderRadius(12)
                         .onClick(() => {
                           this.selectedCatalogCategory = 'all';
@@ -851,9 +862,9 @@ export struct SplitTunnelTabView {
                       ForEach(this.catalogCategories, (cat: string) => {
                         Text(cat)
                           .fontSize(11)
-                          .fontColor(this.selectedCatalogCategory === cat ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_MUTED)
+                          .fontColor(this.selectedCatalogCategory === cat ? this.palette().textOnAccent : this.palette().textMuted)
                           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                          .backgroundColor(this.selectedCatalogCategory === cat ? ThemeColors.BUTTON_BLUE : ThemeColors.BG_CANVAS)
+                          .backgroundColor(this.selectedCatalogCategory === cat ? this.palette().buttonBlue : this.palette().bgCanvas)
                           .borderRadius(12)
                           .onClick(() => {
                             this.selectedCatalogCategory = cat;
@@ -871,18 +882,18 @@ export struct SplitTunnelTabView {
                       Text(`本地 120 应用目录暂未收录“${this.catalogSearchQuery.trim()}”`)
                         .fontSize(12)
                         .fontWeight(600)
-                        .fontColor(ThemeColors.WARN_AMBER)
+                        .fontColor(this.palette().warnAmber)
                         .width('100%')
                       Text('LinkFlow 不要求手填包名，也不猜测 Android 包名或上传您的设备清单。您可选择以下本机处理方式：')
                         .fontSize(11)
-                        .fontColor(ThemeColors.TEXT_MUTED)
+                        .fontColor(this.palette().textMuted)
                         .width('100%')
                       Row({ space: 8 }) {
                         Button('保存本地待核验备注')
                           .height(34)
                           .fontSize(11)
-                          .fontColor(ThemeColors.TEXT_PRIMARY)
-                          .backgroundColor(ThemeColors.BUTTON_BLUE)
+                          .fontColor(this.palette().textOnAccent)
+                          .backgroundColor(this.palette().buttonBlue)
                           .borderRadius(8)
                           .layoutWeight(1)
                           .onClick(() => {
@@ -891,9 +902,9 @@ export struct SplitTunnelTabView {
                         Button('生成仅含应用名建议草稿')
                           .height(34)
                           .fontSize(11)
-                          .fontColor(ThemeColors.TEXT_SECONDARY)
-                          .backgroundColor(ThemeColors.BG_ELEVATED)
-                          .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+                          .fontColor(this.palette().textSecondary)
+                          .backgroundColor(this.palette().bgElevated)
+                          .border({ width: 1, color: this.palette().borderSubtle })
                           .borderRadius(8)
                           .layoutWeight(1)
                           .onClick(() => {
@@ -904,14 +915,14 @@ export struct SplitTunnelTabView {
                       if (this.suggestionDraftPreview.length > 0) {
                         Text(this.suggestionDraftPreview)
                           .fontSize(10)
-                          .fontColor(ThemeColors.GLOW_BLUE)
+                          .fontColor(this.palette().glowBlue)
                           .width('100%')
                       }
                     }
                     .width('100%')
                     .padding(10)
-                    .backgroundColor(ThemeColors.BG_CANVAS)
-                    .border({ width: 1, color: ThemeColors.WARN_AMBER })
+                    .backgroundColor(this.palette().bgCanvas)
+                    .border({ width: 1, color: this.palette().warnAmber })
                     .borderRadius(10)
                   } else {
                     ForEach(this.catalogSearchResults.slice(0, 18), (item: AppSearchResultItem) => {
@@ -921,19 +932,21 @@ export struct SplitTunnelTabView {
                             .width(34)
                             .height(34)
                             .borderRadius(8)
+                  .objectFit(ImageFit.Contain)
+                  .alt($r('app.media.ic_app_generic'))
                           Column({ space: 2 }) {
                             Row({ space: 6 }) {
                               Text(item.candidate.name)
                                 .fontSize(13)
                                 .fontWeight(600)
-                                .fontColor(ThemeColors.TEXT_PRIMARY)
+                                .fontColor(this.palette().textPrimary)
                               Text(item.candidate.category)
                                 .fontSize(10)
-                                .fontColor(ThemeColors.TEXT_MUTED)
+                                .fontColor(this.palette().textMuted)
                             }
                             Text(`${item.effectiveIdentityStatus === 'device_verified' ? '身份已核验' : '未核验身份'} · ${item.installStateZh}`)
                               .fontSize(10)
-                              .fontColor(item.effectiveIdentityStatus === 'device_verified' ? ThemeColors.SUCCESS_GREEN : ThemeColors.TEXT_HINT)
+                              .fontColor(item.effectiveIdentityStatus === 'device_verified' ? this.palette().successGreen : this.palette().textHint)
                           }
                           .alignItems(HorizontalAlign.Start)
                           .layoutWeight(1)
@@ -942,17 +955,17 @@ export struct SplitTunnelTabView {
 
                         Text(item.candidate.disambiguationNoteZh)
                           .fontSize(10)
-                          .fontColor(ThemeColors.TEXT_MUTED)
+                          .fontColor(this.palette().textMuted)
                           .width('100%')
 
                         Row({ space: 6 }) {
                           Text('跟随智能')
                             .fontSize(11)
                             .textAlign(TextAlign.Center)
-                            .fontColor(this.getExceptionPolicy(item.candidate.stableId) === 'auto' ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_MUTED)
+                            .fontColor(this.getExceptionPolicy(item.candidate.stableId) === 'auto' ? this.palette().textPrimary : this.palette().textMuted)
                             .padding({ top: 5, bottom: 5 })
-                            .backgroundColor(this.getExceptionPolicy(item.candidate.stableId) === 'auto' ? ThemeColors.BG_ELEVATED : ThemeColors.BG_CARD)
-                            .border({ width: 1, color: this.getExceptionPolicy(item.candidate.stableId) === 'auto' ? ThemeColors.PRIMARY_BLUE : ThemeColors.BORDER_SUBTLE })
+                            .backgroundColor(this.getExceptionPolicy(item.candidate.stableId) === 'auto' ? this.palette().bgElevated : this.palette().bgCard)
+                            .border({ width: 1, color: this.getExceptionPolicy(item.candidate.stableId) === 'auto' ? this.palette().primaryBlue : this.palette().borderSubtle })
                             .borderRadius(7)
                             .layoutWeight(1)
                             .onClick(() => {
@@ -961,10 +974,10 @@ export struct SplitTunnelTabView {
                           Text('指定走 VPN')
                             .fontSize(11)
                             .textAlign(TextAlign.Center)
-                            .fontColor(this.getExceptionPolicy(item.candidate.stableId) === 'force_vpn' ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_MUTED)
+                            .fontColor(this.getExceptionPolicy(item.candidate.stableId) === 'force_vpn' ? this.palette().textOnAccent : this.palette().textMuted)
                             .padding({ top: 5, bottom: 5 })
-                            .backgroundColor(this.getExceptionPolicy(item.candidate.stableId) === 'force_vpn' ? ThemeColors.BUTTON_BLUE : ThemeColors.BG_CARD)
-                            .border({ width: 1, color: this.getExceptionPolicy(item.candidate.stableId) === 'force_vpn' ? ThemeColors.PRIMARY_BLUE : ThemeColors.BORDER_SUBTLE })
+                            .backgroundColor(this.getExceptionPolicy(item.candidate.stableId) === 'force_vpn' ? this.palette().buttonBlue : this.palette().bgCard)
+                            .border({ width: 1, color: this.getExceptionPolicy(item.candidate.stableId) === 'force_vpn' ? this.palette().primaryBlue : this.palette().borderSubtle })
                             .borderRadius(7)
                             .layoutWeight(1)
                             .onClick(() => {
@@ -973,10 +986,10 @@ export struct SplitTunnelTabView {
                           Text('指定直连')
                             .fontSize(11)
                             .textAlign(TextAlign.Center)
-                            .fontColor(this.getExceptionPolicy(item.candidate.stableId) === 'force_direct' ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_MUTED)
+                            .fontColor(this.getExceptionPolicy(item.candidate.stableId) === 'force_direct' ? this.palette().textPrimary : this.palette().textMuted)
                             .padding({ top: 5, bottom: 5 })
-                            .backgroundColor(this.getExceptionPolicy(item.candidate.stableId) === 'force_direct' ? ThemeColors.SUCCESS_BG : ThemeColors.BG_CARD)
-                            .border({ width: 1, color: this.getExceptionPolicy(item.candidate.stableId) === 'force_direct' ? ThemeColors.SUCCESS_GREEN : ThemeColors.BORDER_SUBTLE })
+                            .backgroundColor(this.getExceptionPolicy(item.candidate.stableId) === 'force_direct' ? this.palette().successBg : this.palette().bgCard)
+                            .border({ width: 1, color: this.getExceptionPolicy(item.candidate.stableId) === 'force_direct' ? this.palette().successGreen : this.palette().borderSubtle })
                             .borderRadius(7)
                             .layoutWeight(1)
                             .onClick(() => {
@@ -987,8 +1000,8 @@ export struct SplitTunnelTabView {
                       }
                       .width('100%')
                       .padding(10)
-                      .backgroundColor(ThemeColors.BG_CANVAS)
-                      .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+                      .backgroundColor(this.palette().bgCanvas)
+                      .border({ width: 1, color: this.palette().borderSubtle })
                       .borderRadius(10)
                     }, (item: AppSearchResultItem) => `${item.candidate.stableId}_${this.getExceptionPolicy(item.candidate.stableId)}_${item.effectiveIdentityStatus}`)
                   }
@@ -997,17 +1010,17 @@ export struct SplitTunnelTabView {
                     Column({ space: 4 }) {
                       Text(`本地待核验备注（${this.pendingAppNotes.length} 项，不生成流量规则）：`)
                         .fontSize(10)
-                        .fontColor(ThemeColors.TEXT_HINT)
+                        .fontColor(this.palette().textHint)
                         .width('100%')
                       ForEach(this.pendingAppNotes, (note: PendingAppNoteRecord) => {
                         Row() {
                           Text(`• ${note.publicAppName}`)
                             .fontSize(11)
-                            .fontColor(ThemeColors.TEXT_SECONDARY)
+                            .fontColor(this.palette().textSecondary)
                             .layoutWeight(1)
                           Text('移除')
                             .fontSize(10)
-                            .fontColor(ThemeColors.ERROR_RED)
+                            .fontColor(this.palette().errorRed)
                             .onClick(() => {
                               this.onRemovePendingAppNote(note.id);
                             })
@@ -1017,7 +1030,7 @@ export struct SplitTunnelTabView {
                     }
                     .width('100%')
                     .padding(8)
-                    .backgroundColor(ThemeColors.BG_CANVAS)
+                    .backgroundColor(this.palette().bgCanvas)
                     .borderRadius(8)
                   }
                 }
@@ -1026,8 +1039,8 @@ export struct SplitTunnelTabView {
             }
             .width('100%')
             .padding(14)
-            .backgroundColor(ThemeColors.BG_CARD)
-            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
 
             // 2. Fallback Policy Selector (仅指定服务 vs 境外默认代理 vs 全部代理)
@@ -1036,11 +1049,11 @@ export struct SplitTunnelTabView {
                 Text('未命中与其余流量策略')
                   .fontSize(14)
                   .fontWeight(600)
-                  .fontColor(ThemeColors.TEXT_PRIMARY)
+                  .fontColor(this.palette().textPrimary)
                   .layoutWeight(1)
                 Text(this.showPriorityGuide ? '收起说明 ▴' : '优先级与边界 ▾')
                   .fontSize(11)
-                  .fontColor(ThemeColors.GLOW_BLUE)
+                  .fontColor(this.palette().glowBlue)
                   .onClick(() => {
                     this.showPriorityGuide = !this.showPriorityGuide;
                   })
@@ -1056,7 +1069,7 @@ export struct SplitTunnelTabView {
 
               Text(this.policyExplanation())
                 .fontSize(11)
-                .fontColor(ThemeColors.TEXT_MUTED)
+                .fontColor(this.palette().textMuted)
                 .width('100%')
 
               if (this.showPriorityGuide) {
@@ -1064,27 +1077,27 @@ export struct SplitTunnelTabView {
                   Text('路由与分流 DNS 匹配优先级：')
                     .fontSize(11)
                     .fontWeight(600)
-                    .fontColor(ThemeColors.TEXT_PRIMARY)
+                    .fontColor(this.palette().textPrimary)
                     .width('100%')
                   Text('1. 用户直连例外（直连 + 本地 DNS）\n2. 用户代理例外（代理 + 远端加密 DNS）\n3. 局域网与私网地址 / 本地域名（直连 + 本地 DNS）\n4. 已勾选境外服务规则组（代理 + 远端加密 DNS）\n5. 国内域名与国内 BGP IPv4/IPv6 地址段（直连 + 本地 DNS）\n6. 其余与未识别流量：按“仅指定服务（直连）”或“境外默认代理（代理）”兜底')
                     .fontSize(11)
-                    .fontColor(ThemeColors.TEXT_SECONDARY)
+                    .fontColor(this.palette().textSecondary)
                     .width('100%')
                   Text('诚实边界说明：规则基于开源域名与 BGP IPv4/IPv6 数据，无法用域名精确证明应用国别；若浏览器或应用启用独立加密 DNS（DoH）且开启 ECH 隐藏 SNI，或与境外业务共用第三方 CDN 域名，分流可能退化为按目标 IP 判断。规则解析异常时将拒绝回退为不安全的全量放行。')
                     .fontSize(10)
-                    .fontColor(ThemeColors.TEXT_HINT)
+                    .fontColor(this.palette().textHint)
                     .width('100%')
                 }
                 .width('100%')
                 .padding(10)
-                .backgroundColor(ThemeColors.BG_CANVAS)
+                .backgroundColor(this.palette().bgCanvas)
                 .borderRadius(10)
               }
             }
             .width('100%')
             .padding(14)
-            .backgroundColor(ThemeColors.BG_CARD)
-            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
 
             // 3. Expandable Overseas Service Groups (ChatGPT/OpenAI + Google 全家桶 12 sub-services)
@@ -1095,23 +1108,25 @@ export struct SplitTunnelTabView {
                     .width(38)
                     .height(38)
                     .borderRadius(10)
+                  .objectFit(ImageFit.Contain)
+                  .alt($r('app.media.ic_app_generic'))
 
                   Column({ space: 2 }) {
                     Row({ space: 6 }) {
                       Text(group.titleZh)
                         .fontSize(14)
                         .fontWeight(600)
-                        .fontColor(ThemeColors.TEXT_PRIMARY)
+                        .fontColor(this.palette().textPrimary)
                       Text(`${this.countGroupSelected(group)}/${group.services.length}`)
                         .fontSize(10)
-                        .fontColor(ThemeColors.GLOW_BLUE)
+                        .fontColor(this.palette().glowBlue)
                         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                        .backgroundColor(ThemeColors.ACTIVE_BLUE_BG)
+                        .backgroundColor(this.palette().activeBlueBg)
                         .borderRadius(6)
                     }
                     Text(group.subtitleZh)
                       .fontSize(11)
-                      .fontColor(ThemeColors.TEXT_MUTED)
+                      .fontColor(this.palette().textMuted)
                       .maxLines(2)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                   }
@@ -1122,7 +1137,7 @@ export struct SplitTunnelTabView {
                   })
 
                   Toggle({ type: ToggleType.Switch, isOn: this.isGroupAnyEnabled(group) })
-                    .selectedColor(ThemeColors.PRIMARY_BLUE)
+                    .selectedColor(this.palette().primaryBlue)
                     .onChange((isOn: boolean) => {
                       if (isOn !== this.isGroupAnyEnabled(group)) {
                         this.onToggleServiceGroup(group.id, isOn);
@@ -1135,11 +1150,11 @@ export struct SplitTunnelTabView {
                 Row() {
                   Text(group.requiresSharedContainerNotice ? '共享容器/网页规则 · 点击展开子服务' : '点击展开子服务')
                     .fontSize(11)
-                    .fontColor(ThemeColors.TEXT_HINT)
+                    .fontColor(this.palette().textHint)
                     .layoutWeight(1)
                   Text(this.expandedGroupId === group.id ? '收起 ▴' : '展开全部 ▾')
                     .fontSize(11)
-                    .fontColor(ThemeColors.GLOW_BLUE)
+                    .fontColor(this.palette().glowBlue)
                 }
                 .width('100%')
                 .onClick(() => {
@@ -1150,10 +1165,10 @@ export struct SplitTunnelTabView {
                   if (group.sharedContainerNoticeZh.length > 0) {
                     Text(`共享容器影响预告：${group.sharedContainerNoticeZh}`)
                       .fontSize(11)
-                      .fontColor(ThemeColors.GLOW_BLUE)
+                      .fontColor(this.palette().glowBlue)
                       .width('100%')
                       .padding(8)
-                      .backgroundColor(ThemeColors.ACTIVE_BLUE_BG)
+                      .backgroundColor(this.palette().activeBlueBg)
                       .borderRadius(8)
                   }
 
@@ -1164,25 +1179,27 @@ export struct SplitTunnelTabView {
                           .width(30)
                           .height(30)
                           .borderRadius(8)
+                  .objectFit(ImageFit.Contain)
+                  .alt($r('app.media.ic_app_generic'))
 
                         Column({ space: 2 }) {
                           Row({ space: 6 }) {
                             Text(svc.titleZh)
                               .fontSize(13)
                               .fontWeight(FontWeight.Medium)
-                              .fontColor(ThemeColors.TEXT_PRIMARY)
+                              .fontColor(this.palette().textPrimary)
                             if (this.isServiceAutoIncluded(svc.id)) {
                               Text('自动联动')
                                 .fontSize(9)
-                                .fontColor(ThemeColors.SUCCESS_GREEN)
+                                .fontColor(this.palette().successGreen)
                                 .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                                .backgroundColor(ThemeColors.SUCCESS_BG)
+                                .backgroundColor(this.palette().successBg)
                                 .borderRadius(4)
                             }
                           }
                           Text(svc.subtitleZh)
                             .fontSize(10)
-                            .fontColor(ThemeColors.TEXT_MUTED)
+                            .fontColor(this.palette().textMuted)
                         }
                         .alignItems(HorizontalAlign.Start)
                         .layoutWeight(1)
@@ -1191,7 +1208,7 @@ export struct SplitTunnelTabView {
                           type: ToggleType.Switch,
                           isOn: this.isServiceExplicitlyEnabled(svc.id) || this.isServiceAutoIncluded(svc.id)
                         })
-                          .selectedColor(ThemeColors.PRIMARY_BLUE)
+                          .selectedColor(this.palette().primaryBlue)
                           .onChange((isOn: boolean) => {
                             const currentExplicit: boolean = this.isServiceExplicitlyEnabled(svc.id);
                             if (isOn !== currentExplicit) {
@@ -1204,22 +1221,22 @@ export struct SplitTunnelTabView {
                       if (svc.sharedCdnNoteZh.length > 0) {
                         Text(svc.sharedCdnNoteZh)
                           .fontSize(10)
-                          .fontColor(ThemeColors.TEXT_HINT)
+                          .fontColor(this.palette().textHint)
                           .width('100%')
                           .padding({ left: 40 })
                       }
                     }
                     .width('100%')
                     .padding(10)
-                    .backgroundColor(ThemeColors.BG_CANVAS)
+                    .backgroundColor(this.palette().bgCanvas)
                     .borderRadius(10)
                   }, (svc: ServiceRuleItem) => `${svc.id}_${this.isServiceExplicitlyEnabled(svc.id)}_${this.isServiceAutoIncluded(svc.id)}`)
                 }
               }
               .width('100%')
               .padding(14)
-              .backgroundColor(ThemeColors.BG_CARD)
-              .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+              .backgroundColor(this.palette().bgCard)
+              .border({ width: 1, color: this.palette().borderSubtle })
               .borderRadius(14)
             }, (group: ServiceGroupDefinition) => `${group.id}_${this.expandedGroupId === group.id}_${this.countGroupSelected(group)}`)
 
@@ -1229,11 +1246,11 @@ export struct SplitTunnelTabView {
                 Text(`自定义域名例外（直连 ${this.resolution.userDirectDomains.length} / 代理 ${this.resolution.userProxyDomains.length}）`)
                   .fontSize(13)
                   .fontWeight(600)
-                  .fontColor(ThemeColors.TEXT_PRIMARY)
+                  .fontColor(this.palette().textPrimary)
                   .layoutWeight(1)
                 Text(this.showDomainExceptions ? '收起 ▴' : '管理 ▾')
                   .fontSize(11)
-                  .fontColor(ThemeColors.GLOW_BLUE)
+                  .fontColor(this.palette().glowBlue)
               }
               .width('100%')
               .onClick(() => {
@@ -1244,14 +1261,14 @@ export struct SplitTunnelTabView {
                 Row({ space: 8 }) {
                   Button('加入直连例外')
                     .height(30).fontSize(11)
-                    .fontColor(this.domainExceptionTarget === 'direct' ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_MUTED)
-                    .backgroundColor(this.domainExceptionTarget === 'direct' ? ThemeColors.BUTTON_BLUE : ThemeColors.BG_ELEVATED)
+                    .fontColor(this.domainExceptionTarget === 'direct' ? this.palette().textOnAccent : this.palette().textMuted)
+                    .backgroundColor(this.domainExceptionTarget === 'direct' ? this.palette().buttonBlue : this.palette().bgElevated)
                     .borderRadius(8).layoutWeight(1)
                     .onClick(() => { this.domainExceptionTarget = 'direct'; })
                   Button('加入代理例外')
                     .height(30).fontSize(11)
-                    .fontColor(this.domainExceptionTarget === 'proxy' ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_MUTED)
-                    .backgroundColor(this.domainExceptionTarget === 'proxy' ? ThemeColors.BUTTON_BLUE : ThemeColors.BG_ELEVATED)
+                    .fontColor(this.domainExceptionTarget === 'proxy' ? this.palette().textOnAccent : this.palette().textMuted)
+                    .backgroundColor(this.domainExceptionTarget === 'proxy' ? this.palette().buttonBlue : this.palette().bgElevated)
                     .borderRadius(8).layoutWeight(1)
                     .onClick(() => { this.domainExceptionTarget = 'proxy'; })
                 }
@@ -1259,13 +1276,13 @@ export struct SplitTunnelTabView {
 
                 Row({ space: 8 }) {
                   TextInput({ placeholder: '输入网站域名，例如 example.com', text: this.domainInputDraft })
-                    .height(36).fontSize(12).fontColor(ThemeColors.TEXT_PRIMARY)
-                    .placeholderColor(ThemeColors.TEXT_HINT).backgroundColor(ThemeColors.BG_CANVAS)
-                    .border({ width: 1, color: ThemeColors.BORDER_SUBTLE }).borderRadius(8).layoutWeight(1)
+                    .height(36).fontSize(12).fontColor(this.palette().textPrimary)
+                    .placeholderColor(this.palette().textHint).backgroundColor(this.palette().bgCanvas)
+                    .border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8).layoutWeight(1)
                     .onChange((v: string) => { this.domainInputDraft = v; })
                   Button('添加')
-                    .height(36).fontSize(12).fontColor(ThemeColors.TEXT_PRIMARY)
-                    .backgroundColor(ThemeColors.BUTTON_BLUE).borderRadius(8)
+                    .height(36).fontSize(12).fontColor(this.palette().textOnAccent)
+                    .backgroundColor(this.palette().buttonBlue).borderRadius(8)
                     .onClick(() => {
                       this.onAddDomainException(this.domainInputDraft, this.domainExceptionTarget);
                       this.domainInputDraft = '';
@@ -1275,31 +1292,31 @@ export struct SplitTunnelTabView {
 
                 ForEach(this.resolution.userDirectDomains, (dom: string) => {
                   Row() {
-                    Text(`直连 · ${dom}`).fontSize(12).fontColor(ThemeColors.SUCCESS_GREEN).layoutWeight(1)
+                    Text(`直连 · ${dom}`).fontSize(12).fontColor(this.palette().successGreen).layoutWeight(1)
                     Button('撤销')
-                      .height(26).fontSize(10).fontColor(ThemeColors.TEXT_SECONDARY)
-                      .backgroundColor(ThemeColors.BG_ELEVATED).borderRadius(6)
+                      .height(26).fontSize(10).fontColor(this.palette().textSecondary)
+                      .backgroundColor(this.palette().bgElevated).borderRadius(6)
                       .onClick(() => { this.onRemoveDomainException(dom, 'direct'); })
                   }
-                  .width('100%').padding(8).backgroundColor(ThemeColors.BG_CANVAS).borderRadius(8)
+                  .width('100%').padding(8).backgroundColor(this.palette().bgCanvas).borderRadius(8)
                 }, (dom: string) => `dx_${dom}`)
 
                 ForEach(this.resolution.userProxyDomains, (dom: string) => {
                   Row() {
-                    Text(`代理 · ${dom}`).fontSize(12).fontColor(ThemeColors.GLOW_BLUE).layoutWeight(1)
+                    Text(`代理 · ${dom}`).fontSize(12).fontColor(this.palette().glowBlue).layoutWeight(1)
                     Button('撤销')
-                      .height(26).fontSize(10).fontColor(ThemeColors.TEXT_SECONDARY)
-                      .backgroundColor(ThemeColors.BG_ELEVATED).borderRadius(6)
+                      .height(26).fontSize(10).fontColor(this.palette().textSecondary)
+                      .backgroundColor(this.palette().bgElevated).borderRadius(6)
                       .onClick(() => { this.onRemoveDomainException(dom, 'proxy'); })
                   }
-                  .width('100%').padding(8).backgroundColor(ThemeColors.BG_CANVAS).borderRadius(8)
+                  .width('100%').padding(8).backgroundColor(this.palette().bgCanvas).borderRadius(8)
                 }, (dom: string) => `px_${dom}`)
               }
             }
             .width('100%')
             .padding(14)
-            .backgroundColor(ThemeColors.BG_CARD)
-            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
 
             // 5. Offline Rule Pack Status & Rollback Card (Zero background polling)
@@ -1308,52 +1325,52 @@ export struct SplitTunnelTabView {
                 Text('本地离线规则包')
                   .fontSize(13)
                   .fontWeight(600)
-                  .fontColor(ThemeColors.TEXT_PRIMARY)
+                  .fontColor(this.palette().textPrimary)
                   .layoutWeight(1)
                 Text(this.rulePackStatus.verifiedSha256 ? 'SHA-256 已校验' : '兜底基线')
                   .fontSize(10)
-                  .fontColor(this.rulePackStatus.verifiedSha256 ? ThemeColors.SUCCESS_GREEN : ThemeColors.WARN_AMBER)
+                  .fontColor(this.rulePackStatus.verifiedSha256 ? this.palette().successGreen : this.palette().warnAmber)
                   .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                  .backgroundColor(this.rulePackStatus.verifiedSha256 ? ThemeColors.SUCCESS_BG : ThemeColors.WARN_BG)
+                  .backgroundColor(this.rulePackStatus.verifiedSha256 ? this.palette().successBg : this.palette().warnBg)
                   .borderRadius(6)
               }
               .width('100%')
 
               Text(`版本：v${this.rulePackStatus.activeVersion} · 国内域名 ${this.rulePackStatus.stats.cnDomainSuffixCount} 条 · 国内 IPv4 ${this.rulePackStatus.stats.cnIpv4CidrCount} 段 / IPv6 ${this.rulePackStatus.stats.cnIpv6CidrCount} 段`)
                 .fontSize(11)
-                .fontColor(ThemeColors.TEXT_SECONDARY)
+                .fontColor(this.palette().textSecondary)
                 .width('100%')
 
               Text('来源：MIT 许可开源规则（v2fly/domain-list-community 与 china-operator-ip），离线内置可用、无后台高频探测；更新需通过完整 SHA-256 校验，失败自动保留原版本。')
                 .fontSize(10)
-                .fontColor(ThemeColors.TEXT_HINT)
+                .fontColor(this.palette().textHint)
                 .width('100%')
 
               if (this.rulePackStatus.lastOperationNote.length > 0) {
                 Text(this.rulePackStatus.lastOperationNote)
                   .fontSize(10)
-                  .fontColor(ThemeColors.TEXT_MUTED)
+                  .fontColor(this.palette().textMuted)
                   .width('100%')
               }
 
               Row({ space: 8 }) {
                 if (this.rulePackStatus.hasRollbackBackup) {
                   Button(`回退 v${this.rulePackStatus.backupVersion}`)
-                    .height(32).fontSize(11).fontColor(ThemeColors.WARN_AMBER)
-                    .backgroundColor(ThemeColors.WARN_BG).borderRadius(8).layoutWeight(1)
+                    .height(32).fontSize(11).fontColor(this.palette().warnAmber)
+                    .backgroundColor(this.palette().warnBg).borderRadius(8).layoutWeight(1)
                     .onClick(() => { this.onRollbackRulePack(); })
                 }
                 Button('校验并恢复内置离线基线')
-                  .height(32).fontSize(11).fontColor(ThemeColors.TEXT_SECONDARY)
-                  .backgroundColor(ThemeColors.BG_ELEVATED).borderRadius(8).layoutWeight(1)
+                  .height(32).fontSize(11).fontColor(this.palette().textSecondary)
+                  .backgroundColor(this.palette().bgElevated).borderRadius(8).layoutWeight(1)
                   .onClick(() => { this.onResetRulePackBaseline(); })
               }
               .width('100%')
             }
             .width('100%')
             .padding(14)
-            .backgroundColor(ThemeColors.BG_CARD)
-            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
           } else {
             // ================= SUB-TAB 2: Native App Selection & Preview (ZERO manual ID input!) =================
@@ -1371,18 +1388,18 @@ export struct SplitTunnelTabView {
                 Text('当前生效范围预览')
                   .fontSize(13)
                   .fontWeight(600)
-                  .fontColor(ThemeColors.TEXT_PRIMARY)
+                  .fontColor(this.palette().textPrimary)
                   .layoutWeight(1)
                 Text(`${ClientFormatters.splitModeLabel(this.splitMode)} · 上限 256`)
                   .fontSize(10)
-                  .fontColor(ThemeColors.GLOW_BLUE)
+                  .fontColor(this.palette().glowBlue)
               }
               .width('100%')
 
               if (this.splitMode === SplitTunnelMode.ALL_APPS) {
                 Text('全量模式：设备所有第三方应用流量进入隧道，由“智能分流”规则决定直连或代理（LinkFlow 自身出站由系统逐套接字保护防回环）。')
                   .fontSize(11)
-                  .fontColor(ThemeColors.TEXT_SECONDARY)
+                  .fontColor(this.palette().textSecondary)
                   .width('100%')
               } else {
                 if (this.selectedNativeApps().length === 0) {
@@ -1390,7 +1407,7 @@ export struct SplitTunnelTabView {
                     ? '当前未选择任何可用原生应用（仅所选模式下空列表将拒绝连接，不会静默转全量）。'
                     : '当前未设置绕过应用：除 LinkFlow 自身外其余全部应用进入隧道分流。')
                     .fontSize(11)
-                    .fontColor(this.splitMode === SplitTunnelMode.ALLOW_LIST ? ThemeColors.ERROR_RED : ThemeColors.TEXT_MUTED)
+                    .fontColor(this.splitMode === SplitTunnelMode.ALLOW_LIST ? this.palette().errorRed : this.palette().textMuted)
                     .width('100%')
                 } else {
                   ForEach(this.selectedNativeApps(), (sel: SplitAppItem) => {
@@ -1399,19 +1416,21 @@ export struct SplitTunnelTabView {
                         .width(26)
                         .height(26)
                         .borderRadius(6)
+                  .objectFit(ImageFit.Contain)
+                  .alt($r('app.media.ic_app_generic'))
                       Text(sel.displayName)
                         .fontSize(12)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(ThemeColors.TEXT_PRIMARY)
+                        .fontColor(this.palette().textPrimary)
                         .layoutWeight(1)
                       Text(this.splitMode === SplitTunnelMode.ALLOW_LIST ? '纳入隧道' : '绕过直连')
                         .fontSize(10)
-                        .fontColor(ThemeColors.GLOW_BLUE)
+                        .fontColor(this.palette().glowBlue)
                       Button('撤销')
                         .height(26)
                         .fontSize(10)
-                        .fontColor(ThemeColors.TEXT_SECONDARY)
-                        .backgroundColor(ThemeColors.BG_ELEVATED)
+                        .fontColor(this.palette().textSecondary)
+                        .backgroundColor(this.palette().bgElevated)
                         .borderRadius(6)
                         .onClick(() => {
                           this.onRevokeSelectedApp(sel.bundleName);
@@ -1419,17 +1438,17 @@ export struct SplitTunnelTabView {
                     }
                     .width('100%')
                     .padding(8)
-                    .backgroundColor(ThemeColors.BG_CANVAS)
+                    .backgroundColor(this.palette().bgCanvas)
                     .borderRadius(8)
                   }, (sel: SplitAppItem) => `sel_${sel.id}_${this.splitMode}`)
                 }
               }
 
               if (this.enabledServicePreviewList().length > 0) {
-                Divider().color(ThemeColors.BORDER_SUBTLE).strokeWidth(1)
+                Divider().color(this.palette().borderSubtle).strokeWidth(1)
                 Text(`已启用的境外服务规则（${this.enabledServicePreviewList().length} 项）：`)
                   .fontSize(11)
-                  .fontColor(ThemeColors.TEXT_MUTED)
+                  .fontColor(this.palette().textMuted)
                   .width('100%')
                 ForEach(this.enabledServicePreviewList(), (sp: EnabledServicePreviewItem) => {
                   Row({ space: 8 }) {
@@ -1437,16 +1456,18 @@ export struct SplitTunnelTabView {
                       .width(22)
                       .height(22)
                       .borderRadius(5)
+                  .objectFit(ImageFit.Contain)
+                  .alt($r('app.media.ic_app_generic'))
                     Text(sp.autoDependency ? `${sp.titleZh}（自动联动）` : sp.titleZh)
                       .fontSize(11)
-                      .fontColor(ThemeColors.TEXT_SECONDARY)
+                      .fontColor(this.palette().textSecondary)
                       .layoutWeight(1)
                     if (!sp.autoDependency) {
                       Button('撤销')
                         .height(24)
                         .fontSize(10)
-                        .fontColor(ThemeColors.TEXT_SECONDARY)
-                        .backgroundColor(ThemeColors.BG_ELEVATED)
+                        .fontColor(this.palette().textSecondary)
+                        .backgroundColor(this.palette().bgElevated)
                         .borderRadius(6)
                         .onClick(() => {
                           this.onToggleServiceItem(sp.id, false);
@@ -1459,8 +1480,8 @@ export struct SplitTunnelTabView {
             }
             .width('100%')
             .padding(14)
-            .backgroundColor(ThemeColors.BG_CARD)
-            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
 
             if (this.splitMode !== SplitTunnelMode.ALL_APPS) {
@@ -1469,10 +1490,10 @@ export struct SplitTunnelTabView {
                 TextInput({ placeholder: '搜索应用或服务名称', text: this.searchQuery })
                   .height(38)
                   .fontSize(12)
-                  .fontColor(ThemeColors.TEXT_PRIMARY)
-                  .placeholderColor(ThemeColors.TEXT_HINT)
-                  .backgroundColor(ThemeColors.BG_ELEVATED)
-                  .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+                  .fontColor(this.palette().textPrimary)
+                  .placeholderColor(this.palette().textHint)
+                  .backgroundColor(this.palette().bgElevated)
+                  .border({ width: 1, color: this.palette().borderSubtle })
                   .borderRadius(10)
                   .layoutWeight(1)
                   .onChange((v: string) => {
@@ -1481,9 +1502,9 @@ export struct SplitTunnelTabView {
                 Button(this.favoritesOnly ? '★ 已收藏' : '☆ 收藏')
                   .height(38)
                   .fontSize(12)
-                  .fontColor(this.favoritesOnly ? ThemeColors.WARN_AMBER : ThemeColors.TEXT_SECONDARY)
-                  .backgroundColor(this.favoritesOnly ? ThemeColors.WARN_BG : ThemeColors.BG_ELEVATED)
-                  .border({ width: 1, color: this.favoritesOnly ? ThemeColors.WARN_AMBER : ThemeColors.BORDER_SUBTLE })
+                  .fontColor(this.favoritesOnly ? this.palette().warnAmber : this.palette().textSecondary)
+                  .backgroundColor(this.favoritesOnly ? this.palette().warnBg : this.palette().bgElevated)
+                  .border({ width: 1, color: this.favoritesOnly ? this.palette().warnAmber : this.palette().borderSubtle })
                   .borderRadius(10)
                   .onClick(() => {
                     this.favoritesOnly = !this.favoritesOnly;
@@ -1493,15 +1514,15 @@ export struct SplitTunnelTabView {
 
               Row({ space: 8 }) {
                 Button('全选可用应用')
-                  .height(32).fontSize(11).fontColor(ThemeColors.GLOW_BLUE)
-                  .backgroundColor(ThemeColors.ACTIVE_BLUE_BG)
-                  .border({ width: 1, color: ThemeColors.PRIMARY_BLUE })
+                  .height(32).fontSize(11).fontColor(this.palette().glowBlue)
+                  .backgroundColor(this.palette().activeBlueBg)
+                  .border({ width: 1, color: this.palette().primaryBlue })
                   .borderRadius(8).layoutWeight(1)
                   .onClick(() => { this.onSelectAllApps(true); })
                 Button('取消全选')
-                  .height(32).fontSize(11).fontColor(ThemeColors.TEXT_SECONDARY)
-                  .backgroundColor(ThemeColors.BG_ELEVATED)
-                  .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+                  .height(32).fontSize(11).fontColor(this.palette().textSecondary)
+                  .backgroundColor(this.palette().bgElevated)
+                  .border({ width: 1, color: this.palette().borderSubtle })
                   .borderRadius(8).layoutWeight(1)
                   .onClick(() => { this.onSelectAllApps(false); })
               }
@@ -1520,10 +1541,10 @@ export struct SplitTunnelTabView {
                       Text(cat.titleZh)
                         .fontSize(14)
                         .fontWeight(600)
-                        .fontColor(ThemeColors.TEXT_PRIMARY)
+                        .fontColor(this.palette().textPrimary)
                       Text(cat.subtitleZh)
                         .fontSize(11)
-                        .fontColor(ThemeColors.TEXT_MUTED)
+                        .fontColor(this.palette().textMuted)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                     }
@@ -1534,7 +1555,7 @@ export struct SplitTunnelTabView {
                     })
 
                     Toggle({ type: ToggleType.Switch, isOn: this.isCategorySelected(cat.id) })
-                      .selectedColor(ThemeColors.PRIMARY_BLUE)
+                      .selectedColor(this.palette().primaryBlue)
                       .onChange((isOn: boolean) => {
                         if (isOn !== this.isCategorySelected(cat.id)) {
                           this.onToggleCategory(cat.id, isOn);
@@ -1551,13 +1572,15 @@ export struct SplitTunnelTabView {
                             .width(32)
                             .height(32)
                             .borderRadius(8)
+                  .objectFit(ImageFit.Contain)
+                  .alt($r('app.media.ic_app_generic'))
 
                           Column({ space: 2 }) {
                             Row({ space: 6 }) {
                               Text(app.displayName)
                                 .fontSize(13)
                                 .fontWeight(FontWeight.Medium)
-                                .fontColor(ThemeColors.TEXT_PRIMARY)
+                                .fontColor(this.palette().textPrimary)
                               Text(this.availabilityBadgeText(app))
                                 .fontSize(9)
                                 .fontColor(this.availabilityBadgeColor(app))
@@ -1567,14 +1590,14 @@ export struct SplitTunnelTabView {
                             }
                             Text(app.subtitleZh)
                               .fontSize(10)
-                              .fontColor(ThemeColors.TEXT_MUTED)
+                              .fontColor(this.palette().textMuted)
                           }
                           .alignItems(HorizontalAlign.Start)
                           .layoutWeight(1)
 
                           Text(app.isFavorite ? '★' : '☆')
                             .fontSize(15)
-                            .fontColor(app.isFavorite ? ThemeColors.WARN_AMBER : ThemeColors.TEXT_HINT)
+                            .fontColor(app.isFavorite ? this.palette().warnAmber : this.palette().textHint)
                             .onClick(() => {
                               this.onToggleFavorite(app.id);
                             })
@@ -1582,7 +1605,7 @@ export struct SplitTunnelTabView {
                           if (this.isItemSelectable(app)) {
                             Checkbox()
                               .select(app.selected)
-                              .selectedColor(ThemeColors.PRIMARY_BLUE)
+                              .selectedColor(this.palette().primaryBlue)
                               .onChange((checked: boolean) => {
                                 if (checked !== app.selected) {
                                   this.onTogglePresetOrApp(app.id);
@@ -1591,7 +1614,7 @@ export struct SplitTunnelTabView {
                           } else {
                             Text('不可枚举')
                               .fontSize(10)
-                              .fontColor(ThemeColors.TEXT_HINT)
+                              .fontColor(this.palette().textHint)
                           }
                         }
                         .width('100%')
@@ -1599,22 +1622,22 @@ export struct SplitTunnelTabView {
                         if (app.unavailableReasonZh.length > 0) {
                           Text(app.unavailableReasonZh)
                             .fontSize(10)
-                            .fontColor(ThemeColors.TEXT_HINT)
+                            .fontColor(this.palette().textHint)
                             .width('100%')
                             .padding({ left: 40 })
                         }
                       }
                       .width('100%')
                       .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                      .backgroundColor(ThemeColors.BG_CANVAS)
+                      .backgroundColor(this.palette().bgCanvas)
                       .borderRadius(10)
                     }, (app: SplitAppItem) => `${app.id}_${app.selected}_${app.isFavorite}`)
                   }
                 }
                 .width('100%')
                 .padding(14)
-                .backgroundColor(ThemeColors.BG_CARD)
-                .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+                .backgroundColor(this.palette().bgCard)
+                .border({ width: 1, color: this.palette().borderSubtle })
                 .borderRadius(14)
               }, (cat: PresetCategoryMeta) => `${cat.id}_${this.expandedCategory === cat.id}_${this.isCategorySelected(cat.id)}`)
             }
@@ -1624,19 +1647,19 @@ export struct SplitTunnelTabView {
               Text('关于 HarmonyOS 7.0（API 26）应用可见性说明')
                 .fontSize(12)
                 .fontWeight(600)
-                .fontColor(ThemeColors.TEXT_PRIMARY)
+                .fontColor(this.palette().textPrimary)
                 .width('100%')
               Text(this.api26DisclosureText.length > 0
                 ? this.api26DisclosureText
-                : 'HarmonyOS 7.0 普通第三方应用不具备枚举本机全部已安装应用的系统特权。LinkFlow 严格使用公开能力，不要求您手填任何包名或技术标识；通过“智能分流（国内直连）”与服务规则组即可直接生效，单次应用列表上限 256 个且绝不同时下发黑白名单。')
+                : 'HarmonyOS 7.0 普通第三方应用不具备枚举本机全部已安装应用的系统特权。LinkFlow 严格使用公开能力，不要求您手填任何包名或技术标识；通过“智能分流（国内直连）”与服务规则组即可直接生效，单次应用列表上限 256 个且绝不同时下发黑白名单。无法读取系统应用图标时均显示明确的本地中性分类占位图，绝不假冒第三方官方商标。')
                 .fontSize(11)
-                .fontColor(ThemeColors.TEXT_HINT)
+                .fontColor(this.palette().textHint)
                 .width('100%')
             }
             .width('100%')
             .padding(12)
-            .backgroundColor(ThemeColors.BG_CARD)
-            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(12)
           }
         }
@@ -1648,6 +1671,6 @@ export struct SplitTunnelTabView {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(ThemeColors.BG_CANVAS)
+    .backgroundColor(this.palette().bgCanvas)
   }
 }

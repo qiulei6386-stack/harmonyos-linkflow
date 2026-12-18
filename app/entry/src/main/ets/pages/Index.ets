@@ -8,7 +8,7 @@ import type { PowerSnapshot, ProbeEvent, VpnProbeSnapshot } from '../common/Prob
 import type { PresetCategoryId, PresetCategoryMeta } from '../common/PresetCatalog';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import { AppSettingsStore } from '../core/AppSettingsStore';
-import type { AppSettingsDocument, AppThemeMode } from '../core/AppSettingsStore';
+import type { AppSettingsDocument, AppThemeMode, AppThemePreference } from '../core/AppSettingsStore';
 import EntryAbility from '../entryability/EntryAbility';
 import type { AnonymousAppSuggestionDraft, AppSearchResultItem } from '../core/AppSearchEngine';
 import { ConnectionController } from '../core/ConnectionController';
@@ -52,6 +52,7 @@ import { ProfilesTabView } from '../ui/ProfilesTabView';
 import { SettingsTabView } from '../ui/SettingsTabView';
 import { SplitTunnelTabView } from '../ui/SplitTunnelTabView';
 import { ClientFormatters, ThemeColors } from '../ui/ThemeTokens';
+import type { ThemePalette } from '../ui/ThemeTokens';
 import { TrafficStatsView } from '../ui/TrafficStatsView';
 
 type ActiveSubPage = 'none' | 'traffic_stats' | 'diagnostics_log';
@@ -62,6 +63,7 @@ struct Index {
   // Navigation state: 0=首页, 1=配置, 2=分流, 3=设置
   @State private activeTab: number = 0;
   @State private subPage: ActiveSubPage = 'none';
+  @StorageProp('systemIsDarkMode') @Watch('onSystemThemeChanged') private systemIsDarkMode: boolean = true;
 
   // Connection & Runtime State (strictly bound to ConnectionController + VPN Extension)
   @State private connState: ConnectionState = ConnectionState.DISCONNECTED;
@@ -251,6 +253,7 @@ struct Index {
     this.trafficStore = new TrafficHistoryStore(fileBackend);
     this.settingsStore = new AppSettingsStore(fileBackend);
     this.settingsSnap = this.settingsStore.getSnapshot();
+    EntryAbility.applyThemePreference(this.settingsSnap.themePreference, this.systemIsDarkMode);
 
     const ctrl: ConnectionController = new ConnectionController(svc);
     this.controller = ctrl;
@@ -789,19 +792,46 @@ struct Index {
     }
   }
 
+  private resolvedThemeMode(): AppThemeMode {
+    return AppSettingsStore.resolveEffectiveTheme(this.settingsSnap.themePreference, this.systemIsDarkMode);
+  }
+
+  private palette(): ThemePalette {
+    return ThemeColors.getPalette(this.resolvedThemeMode());
+  }
+
+  onSystemThemeChanged(): void {
+    EntryAbility.applyThemePreference(this.settingsSnap.themePreference, this.systemIsDarkMode);
+  }
+
   @Builder
-  private buildBottomTabItem(tabIdx: number, iconText: string, label: string) {
+  private buildBottomTabItem(tabIdx: number, iconRes: Resource, label: string) {
     Column({ space: 3 }) {
-      Text(iconText)
-        .fontSize(18)
-        .fontColor(this.activeTab === tabIdx && this.subPage === 'none' ? ThemeColors.PRIMARY_BLUE : ThemeColors.TEXT_MUTED)
+      Column()
+        .width(24)
+        .height(3)
+        .borderRadius(2)
+        .backgroundColor(this.activeTab === tabIdx && this.subPage === 'none'
+          ? this.palette().primaryBlue
+          : Color.Transparent)
+      Image(iconRes)
+        .width(22)
+        .height(22)
+        .objectFit(ImageFit.Contain)
+        .fillColor(this.activeTab === tabIdx && this.subPage === 'none'
+          ? this.palette().primaryBlue
+          : this.palette().textMuted)
+        .alt($r('app.media.ic_app_generic'))
       Text(label)
         .fontSize(11)
+        .lineHeight(14)
         .fontWeight(this.activeTab === tabIdx && this.subPage === 'none' ? 600 : FontWeight.Normal)
-        .fontColor(this.activeTab === tabIdx && this.subPage === 'none' ? ThemeColors.PRIMARY_BLUE : ThemeColors.TEXT_MUTED)
+        .fontColor(this.activeTab === tabIdx && this.subPage === 'none'
+          ? this.palette().primaryBlue
+          : this.palette().textMuted)
     }
     .layoutWeight(1)
-    .height(56)
+    .height(58)
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
     .onClick(() => {
@@ -823,6 +853,7 @@ struct Index {
       Column() {
         if (this.subPage === 'traffic_stats') {
           TrafficStatsView({
+            themeMode: this.resolvedThemeMode(),
             periodView: this.statsPeriodView,
             activeSessionDurationMs: this.connectedDurationMs,
             canStepForward: this.canStepStatsForward(),
@@ -842,6 +873,7 @@ struct Index {
           })
         } else if (this.subPage === 'diagnostics_log') {
           DiagnosticsLogView({
+            themeMode: this.resolvedThemeMode(),
             events: this.logEvents,
             exportedPath: this.exportedReportPath,
             exportedPreviewJson: this.exportedPreviewJson,
@@ -863,6 +895,7 @@ struct Index {
           })
         } else if (this.activeTab === 0) {
           HomeTabView({
+            themeMode: this.resolvedThemeMode(),
             connectionState: this.connState,
             verificationStage: this.verificationStage,
             verificationDetail: this.verificationDetail,
@@ -930,6 +963,7 @@ struct Index {
           })
         } else if (this.activeTab === 1) {
           ProfilesTabView({
+            themeMode: this.resolvedThemeMode(),
             profiles: this.profiles,
             subscriptions: this.subscriptions,
             selectedProfileId: this.selectedProfileId,
@@ -1018,6 +1052,7 @@ struct Index {
           })
         } else if (this.activeTab === 2) {
           SplitTunnelTabView({
+            themeMode: this.resolvedThemeMode(),
             splitMode: this.splitMode,
             routingPolicy: this.splitRoutingPolicy,
             categories: this.splitCategories,
@@ -1209,7 +1244,8 @@ struct Index {
             allowBackgroundRun: this.settingsSnap.allowBackgroundRun,
             lowPowerModeEnabled: this.settingsSnap.lowPowerModeEnabled,
             autoReconnectOnNetworkSwitch: this.settingsSnap.autoReconnectOnNetworkSwitch,
-            themeMode: this.settingsSnap.themeMode,
+            themePreference: this.settingsSnap.themePreference,
+            themeMode: this.resolvedThemeMode(),
             serviceStatusText: this.serviceStatusText,
             serviceStatusHealthy: this.serviceStatusHealthy,
             authStatusText: this.authStatusText,
@@ -1241,11 +1277,11 @@ struct Index {
                 this.controller.setAutoReconnectEnabled(enabled);
               }
             },
-            onSelectThemeMode: (mode: AppThemeMode) => {
+            onSelectThemePreference: (pref: AppThemePreference) => {
               if (this.settingsStore !== null) {
-                this.settingsSnap = this.settingsStore.setThemeMode(mode);
+                this.settingsSnap = this.settingsStore.setThemePreference(pref);
               }
-              EntryAbility.applyWindowTheme(mode);
+              EntryAbility.applyThemePreference(pref, this.systemIsDarkMode);
             },
             onOpenDiagnosticsLog: () => {
               if (this.probeService !== null) {
@@ -1271,21 +1307,26 @@ struct Index {
       .width('100%')
       .layoutWeight(1)
 
-      // Persistent 4-Tab Bottom Navigation Bar matching design (首页 / 配置 / 分流 / 设置)
-      Row() {
-        this.buildBottomTabItem(0, '⌂', '首页')
-        this.buildBottomTabItem(1, '☰', '配置')
-        this.buildBottomTabItem(2, '⇄', '分流')
-        this.buildBottomTabItem(3, '⚙', '设置')
+      // Persistent 4-Tab Bottom Navigation Bar: interactive Row avoids gesture bar while wrapper
+      // expands bgCard into SafeAreaEdge.BOTTOM so zero white strip appears under the gesture pill.
+      Column() {
+        Row() {
+          this.buildBottomTabItem(0, $r('app.media.ic_tab_home'), '首页')
+          this.buildBottomTabItem(1, $r('app.media.ic_tab_profiles'), '配置')
+          this.buildBottomTabItem(2, $r('app.media.ic_tab_split'), '分流')
+          this.buildBottomTabItem(3, $r('app.media.ic_tab_settings'), '设置')
+        }
+        .width('100%')
+        .height(58)
       }
       .width('100%')
-      .height(60)
-      .backgroundColor(ThemeColors.getPalette(this.settingsSnap.themeMode).bgCard)
-      .border({ width: { top: 1 }, color: ThemeColors.getPalette(this.settingsSnap.themeMode).borderSubtle })
+      .backgroundColor(this.palette().bgCard)
+      .border({ width: { top: 1 }, color: this.palette().borderSubtle })
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(ThemeColors.getPalette(this.settingsSnap.themeMode).bgCanvas)
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+    .backgroundColor(this.palette().bgCanvas)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }

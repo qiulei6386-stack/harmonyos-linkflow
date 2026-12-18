@@ -1,6 +1,6 @@
-import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { window } from '@kit.ArkUI';
+import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { hiAppEvent, hilog } from '@kit.PerformanceAnalysisKit';
 import { ProbeBridge } from '../common/ProbeBridge';
 import type { ProbeEvent } from '../common/ProbeModels';
@@ -11,7 +11,7 @@ import type {
   ParsedSystemDiagnosticEvent
 } from '../common/SystemDiagnosticsParser';
 import { AppSettingsStore } from '../core/AppSettingsStore';
-import type { AppThemeMode } from '../core/AppSettingsStore';
+import type { AppThemeMode, AppThemePreference } from '../core/AppSettingsStore';
 import { SandboxFileStorageBackend } from '../services/SandboxFileStorageBackend';
 import { ThemeColors } from '../ui/ThemeTokens';
 import type { ThemePalette } from '../ui/ThemeTokens';
@@ -21,9 +21,28 @@ const LOG_TAG: string = 'LinkFlowEntry';
 
 export default class EntryAbility extends UIAbility {
   private static activeMainWindow: window.Window | null = null;
+  private static activePreference: AppThemePreference = 'system';
+  private static systemIsDark: boolean = true;
   private watcherRegistered: boolean = false;
   private sysBridge: ProbeBridge | null = null;
   private sysEventSeq: number = 0;
+
+  public static isSystemDarkMode(colorMode: ConfigurationConstant.ColorMode | undefined): boolean {
+    return colorMode !== ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
+  }
+
+  public static applyThemePreference(preference: AppThemePreference, systemIsDark?: boolean): AppThemeMode {
+    EntryAbility.activePreference = preference;
+    if (systemIsDark !== undefined) {
+      EntryAbility.systemIsDark = systemIsDark;
+    }
+    const resolved: AppThemeMode = AppSettingsStore.resolveEffectiveTheme(
+      EntryAbility.activePreference,
+      EntryAbility.systemIsDark
+    );
+    EntryAbility.applyWindowTheme(resolved);
+    return resolved;
+  }
 
   public static applyWindowTheme(mode: AppThemeMode): void {
     const win: window.Window | null = EntryAbility.activeMainWindow;
@@ -32,14 +51,17 @@ export default class EntryAbility extends UIAbility {
     }
     const palette: ThemePalette = ThemeColors.getPalette(mode);
     try {
-      // Fix dark-mode bottom gesture-bar white strip by setting the native window background color
-      // to match the active canvas AND matching system status/navigation bar colors.
+      // Eliminate dark-mode bottom gesture-bar white strip while keeping system gesture bar visible:
+      // paint the native window background with active canvas and sync system status/navigation bar
+      // colors and icon luminance to match the active dark or white light theme.
       win.setWindowBackgroundColor(palette.bgCanvas);
       win.setWindowSystemBarProperties({
         statusBarColor: palette.bgCanvas,
         statusBarContentColor: palette.statusBarContent,
+        isStatusBarLightIcon: mode === 'dark',
         navigationBarColor: palette.bgCard,
-        navigationBarContentColor: palette.navBarContent
+        navigationBarContentColor: palette.navBarContent,
+        isNavigationBarLightIcon: mode === 'dark'
       }).catch((_barErr: BusinessError) => {
         // ignore if device does not allow system bar tinting
       });
@@ -50,11 +72,22 @@ export default class EntryAbility extends UIAbility {
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     AppStorage.setOrCreate<boolean>('isUiForeground', false);
+    const sysDark: boolean = EntryAbility.isSystemDarkMode(this.context.config.colorMode);
+    EntryAbility.systemIsDark = sysDark;
+    AppStorage.setOrCreate<boolean>('systemIsDarkMode', sysDark);
     this.sysBridge = new ProbeBridge(this.context.filesDir, 'sys');
     this.forwardNotificationAction(want);
     this.recordLastExitDiagnostic(launchParam);
     this.registerSystemDiagnosticWatcher();
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onCreate');
+  }
+
+  onConfigurationUpdate(newConfig: Configuration): void {
+    const sysDark: boolean = EntryAbility.isSystemDarkMode(newConfig.colorMode);
+    EntryAbility.systemIsDark = sysDark;
+    AppStorage.setOrCreate<boolean>('systemIsDarkMode', sysDark);
+    EntryAbility.applyThemePreference(EntryAbility.activePreference, sysDark);
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onConfigurationUpdate systemIsDark=%{public}s', String(sysDark));
   }
 
   onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
@@ -141,7 +174,31 @@ export default class EntryAbility extends UIAbility {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onDestroy');
   }
 
+  private loadSavedThemePreference(): AppThemePreference {
+    try {
+      const storage: SandboxFileStorageBackend = new SandboxFileStorageBackend(this.context.filesDir);
+      const settingsStore: AppSettingsStore = new AppSettingsStore(storage);
+      return settingsStore.getSnapshot().themePreference;
+    } catch (_stErr) {
+      return 'system';
+    }
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    const savedPref: AppThemePreference = this.loadSavedThemePreference();
+    const sysDark: boolean = EntryAbility.isSystemDarkMode(this.context.config.colorMode);
+    EntryAbility.systemIsDark = sysDark;
+    AppStorage.setOrCreate<boolean>('systemIsDarkMode', sysDark);
+
+    // Apply window background & system bars BEFORE loadContent to prevent initial white-strip flash
+    try {
+      const preWin: window.Window = windowStage.getMainWindowSync();
+      EntryAbility.activeMainWindow = preWin;
+      EntryAbility.applyThemePreference(savedPref, sysDark);
+    } catch (_preErr) {
+      // will retry after loadContent
+    }
+
     windowStage.loadContent('pages/Index', (err: BusinessError) => {
       if (err && err.code !== 0) {
         hilog.error(LOG_DOMAIN, LOG_TAG, 'Failed to load Index page code=%{public}d', err.code);
@@ -150,15 +207,9 @@ export default class EntryAbility extends UIAbility {
       try {
         const mainWin: window.Window = windowStage.getMainWindowSync();
         EntryAbility.activeMainWindow = mainWin;
-        let savedMode: AppThemeMode = 'dark';
-        try {
-          const storage: SandboxFileStorageBackend = new SandboxFileStorageBackend(this.context.filesDir);
-          const settingsStore: AppSettingsStore = new AppSettingsStore(storage);
-          savedMode = settingsStore.getSnapshot().themeMode;
-        } catch (_stErr) {
-          savedMode = 'dark';
-        }
-        EntryAbility.applyWindowTheme(savedMode);
+        EntryAbility.applyThemePreference(savedPref, sysDark);
+        // Resize viewport cleanly when soft keyboard pops up (preserving theme background & bottom spacing)
+        mainWin.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
       } catch (_winErr) {
         // ignore main window query errors
       }
@@ -167,6 +218,10 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     AppStorage.setOrCreate<boolean>('isUiForeground', true);
+    const sysDark: boolean = EntryAbility.isSystemDarkMode(this.context.config.colorMode);
+    EntryAbility.systemIsDark = sysDark;
+    AppStorage.setOrCreate<boolean>('systemIsDarkMode', sysDark);
+    EntryAbility.applyThemePreference(EntryAbility.activePreference, sysDark);
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onForeground');
   }
 

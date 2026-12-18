@@ -1,11 +1,14 @@
 import { ConnectionState } from '../common/ProbeModels';
+import type { AppThemeMode } from '../core/AppSettingsStore';
 import type { ConnectionVerificationStage } from '../core/ConnectionDiagnostics';
 import { HomeConnectionUiPolicy } from '../core/HomeConnectionUiPolicy';
 import type { HomePrimaryButtonState } from '../core/HomeConnectionUiPolicy';
 import { ClientFormatters, ThemeColors } from './ThemeTokens';
+import type { ThemePalette } from './ThemeTokens';
 
 @Component
 export struct HomeTabView {
+  @Prop themeMode: AppThemeMode = 'dark';
   @Prop connectionState: ConnectionState = ConnectionState.DISCONNECTED;
   @Prop verificationStage: ConnectionVerificationStage = 'DISCONNECTED';
   @Prop verificationDetail: string = '';
@@ -41,6 +44,10 @@ export struct HomeTabView {
 
   @State private showQuickMenu: boolean = false;
 
+  private palette(): ThemePalette {
+    return ThemeColors.getPalette(this.themeMode);
+  }
+
   private isConnectedOrActive(): boolean {
     return this.connectionState === ConnectionState.CONNECTED;
   }
@@ -68,23 +75,38 @@ export struct HomeTabView {
   }
 
   private buttonRingColor(): string {
-    return ClientFormatters.stateAccentColor(this.connectionState);
+    return ClientFormatters.stateAccentColor(this.connectionState, this.themeMode);
   }
 
   private buttonFillColor(): string {
+    const p: ThemePalette = this.palette();
     if (this.connectionState === ConnectionState.CONNECTED) {
-      return ThemeColors.ACTIVE_BLUE_BG;
+      return p.activeBlueBg;
     }
     if (this.connectionState === ConnectionState.CONNECTING) {
-      return '#11223B';
+      return p.connectingBg;
     }
     if (this.connectionState === ConnectionState.FAILED || this.connectionState === ConnectionState.ACTION_REQUIRED) {
-      return ThemeColors.ERROR_BG;
+      return p.errorBg;
     }
     if (this.connectionState === ConnectionState.RETRYING || this.connectionState === ConnectionState.DISCONNECTING) {
-      return ThemeColors.WARN_BG;
+      return p.warnBg;
     }
-    return ThemeColors.BG_CARD;
+    return p.bgCard;
+  }
+
+  private powerIconTint(): string {
+    const p: ThemePalette = this.palette();
+    if (this.connectionState === ConnectionState.CONNECTED) {
+      return p.primaryBlue;
+    }
+    if (this.connectionState === ConnectionState.FAILED || this.connectionState === ConnectionState.ACTION_REQUIRED) {
+      return p.errorRed;
+    }
+    if (this.connectionState === ConnectionState.RETRYING || this.connectionState === ConnectionState.DISCONNECTING) {
+      return p.warnAmber;
+    }
+    return p.glowBlue;
   }
 
   private buttonSubtitle(): string {
@@ -100,29 +122,36 @@ export struct HomeTabView {
             .width(34)
             .height(34)
             .objectFit(ImageFit.Contain)
+            .alt($r('app.media.ic_app_generic'))
           Column({ space: 2 }) {
             Text('LinkFlow')
               .fontSize(20)
               .fontWeight(FontWeight.Bold)
-              .fontColor(ThemeColors.TEXT_PRIMARY)
+              .fontColor(this.palette().textPrimary)
             Text('安全网络连接管理')
               .fontSize(11)
-              .fontColor(ThemeColors.TEXT_MUTED)
+              .fontColor(this.palette().textMuted)
           }
           .alignItems(HorizontalAlign.Start)
         }
         .layoutWeight(1)
 
-        Button('⋮')
-          .width(38)
-          .height(38)
-          .fontSize(20)
-          .fontColor(ThemeColors.TEXT_SECONDARY)
-          .backgroundColor(this.showQuickMenu ? ThemeColors.BG_ELEVATED : Color.Transparent)
-          .borderRadius(19)
-          .onClick(() => {
-            this.showQuickMenu = !this.showQuickMenu;
-          })
+        Row() {
+          Image($r('app.media.ic_more_vert'))
+            .width(20)
+            .height(20)
+            .objectFit(ImageFit.Contain)
+            .fillColor(this.palette().textSecondary)
+        }
+        .width(38)
+        .height(38)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor(this.showQuickMenu ? this.palette().bgElevated : Color.Transparent)
+        .borderRadius(19)
+        .onClick(() => {
+          this.showQuickMenu = !this.showQuickMenu;
+        })
       }
       .width('100%')
       .padding({ left: 18, right: 14, top: 14, bottom: 10 })
@@ -132,9 +161,9 @@ export struct HomeTabView {
           Button('流量统计')
             .height(32)
             .fontSize(12)
-            .fontColor(ThemeColors.TEXT_PRIMARY)
-            .backgroundColor(ThemeColors.BG_ELEVATED)
-            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .fontColor(this.palette().textPrimary)
+            .backgroundColor(this.palette().bgElevated)
+            .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(8)
             .layoutWeight(1)
             .onClick(() => {
@@ -144,9 +173,9 @@ export struct HomeTabView {
           Button('诊断日志')
             .height(32)
             .fontSize(12)
-            .fontColor(ThemeColors.TEXT_PRIMARY)
-            .backgroundColor(ThemeColors.BG_ELEVATED)
-            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .fontColor(this.palette().textPrimary)
+            .backgroundColor(this.palette().bgElevated)
+            .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(8)
             .layoutWeight(1)
             .onClick(() => {
@@ -156,9 +185,9 @@ export struct HomeTabView {
           Button('添加配置')
             .height(32)
             .fontSize(12)
-            .fontColor(ThemeColors.GLOW_BLUE)
-            .backgroundColor(ThemeColors.ACTIVE_BLUE_BG)
-            .border({ width: 1, color: ThemeColors.PRIMARY_BLUE })
+            .fontColor(this.palette().glowBlue)
+            .backgroundColor(this.palette().activeBlueBg)
+            .border({ width: 1, color: this.palette().primaryBlue })
             .borderRadius(8)
             .layoutWeight(1)
             .onClick(() => {
@@ -177,16 +206,16 @@ export struct HomeTabView {
             Row({ space: 8 }) {
               Text('●')
                 .fontSize(12)
-                .fontColor(ThemeColors.WARN_AMBER)
+                .fontColor(this.palette().warnAmber)
               Text('当前设备无物理网络连接，已暂停无效重试，待联网后自动恢复。')
                 .fontSize(12)
-                .fontColor(ThemeColors.TEXT_SECONDARY)
+                .fontColor(this.palette().textSecondary)
                 .layoutWeight(1)
             }
             .width('100%')
             .padding(12)
-            .backgroundColor(ThemeColors.WARN_BG)
-            .border({ width: 1, color: '#614212' })
+            .backgroundColor(this.palette().warnBg)
+            .border({ width: 1, color: this.palette().warnBorder })
             .borderRadius(12)
           }
 
@@ -197,11 +226,11 @@ export struct HomeTabView {
                 Text(this.feedbackIsError ? '连接提示' : '状态反馈')
                   .fontSize(12)
                   .fontWeight(600)
-                  .fontColor(this.feedbackIsError ? ThemeColors.ERROR_RED : ThemeColors.GLOW_BLUE)
+                  .fontColor(this.feedbackIsError ? this.palette().errorRed : this.palette().glowBlue)
                   .layoutWeight(1)
                 Text('关闭')
                   .fontSize(11)
-                  .fontColor(ThemeColors.TEXT_MUTED)
+                  .fontColor(this.palette().textMuted)
                   .onClick(() => {
                     this.onDismissFeedback();
                   })
@@ -210,15 +239,15 @@ export struct HomeTabView {
 
               Text(this.feedbackMessage)
                 .fontSize(12)
-                .fontColor(ThemeColors.TEXT_SECONDARY)
+                .fontColor(this.palette().textSecondary)
                 .width('100%')
 
               if (this.feedbackActionLabel.length > 0) {
                 Button(this.feedbackActionLabel)
                   .height(34)
                   .fontSize(12)
-                  .fontColor(ThemeColors.TEXT_PRIMARY)
-                  .backgroundColor(ThemeColors.BUTTON_BLUE)
+                  .fontColor(this.palette().textOnAccent)
+                  .backgroundColor(this.palette().buttonBlue)
                   .borderRadius(8)
                   .onClick(() => {
                     this.onFeedbackAction();
@@ -227,8 +256,8 @@ export struct HomeTabView {
             }
             .width('100%')
             .padding(12)
-            .backgroundColor(this.feedbackIsError ? ThemeColors.ERROR_BG : ThemeColors.ACTIVE_BLUE_BG)
-            .border({ width: 1, color: this.feedbackIsError ? '#6E222A' : ThemeColors.PRIMARY_BLUE })
+            .backgroundColor(this.feedbackIsError ? this.palette().errorBg : this.palette().activeBlueBg)
+            .border({ width: 1, color: this.feedbackIsError ? this.palette().errorBorder : this.palette().primaryBlue })
             .borderRadius(12)
           }
 
@@ -243,22 +272,24 @@ export struct HomeTabView {
                 .backgroundColor(Color.Transparent)
                 .border({
                   width: this.isConnectedOrActive() ? 2 : 1,
-                  color: this.isConnectedOrActive() ? '#294DA3FF' : '#1A233044'
+                  color: this.isConnectedOrActive() ? this.palette().haloActive : this.palette().haloIdle
                 })
 
               // Core interactive circle button
               Column({ space: 8 }) {
-                Text(this.isConnectedOrActive() ? '⏻' : (this.isConnectingLike() ? '◌' : '⏻'))
-                  .fontSize(42)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.isConnectedOrActive() ? ThemeColors.TEXT_PRIMARY : ThemeColors.GLOW_BLUE)
+                Image($r('app.media.ic_power_core'))
+                  .width(38)
+                  .height(38)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor(this.powerIconTint())
+                  .opacity(this.isConnectingLike() ? 0.72 : 1.0)
                 Text(ClientFormatters.stateDisplayTitle(this.connectionState))
                   .fontSize(20)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(ThemeColors.TEXT_PRIMARY)
+                  .fontColor(this.palette().textPrimary)
                 Text(this.buttonSubtitle())
                   .fontSize(11)
-                  .fontColor(ThemeColors.TEXT_MUTED)
+                  .fontColor(this.palette().textMuted)
               }
               .width(172)
               .height(172)
@@ -271,8 +302,8 @@ export struct HomeTabView {
                 color: this.buttonRingColor()
               })
               .shadow({
-                radius: this.isConnectedOrActive() ? 28 : 14,
-                color: this.isConnectedOrActive() ? '#772F80FF' : '#331E6FFF',
+                radius: this.isConnectedOrActive() ? 24 : 12,
+                color: this.isConnectedOrActive() ? this.palette().shadowActive : this.palette().shadowIdle,
                 offsetX: 0,
                 offsetY: 0
               })
@@ -295,34 +326,34 @@ export struct HomeTabView {
               Row({ space: 6 }) {
                 Text('●')
                   .fontSize(10)
-                  .fontColor(ClientFormatters.verificationStageColor(this.verificationStage))
+                  .fontColor(ClientFormatters.verificationStageColor(this.verificationStage, this.themeMode))
                 Text(ClientFormatters.verificationStageLabel(this.verificationStage))
                   .fontSize(12)
-                  .fontColor(ClientFormatters.verificationStageColor(this.verificationStage))
+                  .fontColor(ClientFormatters.verificationStageColor(this.verificationStage, this.themeMode))
               }
               .padding({ left: 12, right: 12, top: 5, bottom: 5 })
-              .backgroundColor(ThemeColors.BG_CARD)
-              .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+              .backgroundColor(this.palette().bgCard)
+              .border({ width: 1, color: this.palette().borderSubtle })
               .borderRadius(14)
             }
 
-            // Real Connection Duration (never fabricated when disconnected)
+            // Real Continuous Tunnel Duration (anchored to running Go core session, never UI visible time)
             Row({ space: 8 }) {
-              Text('连接时长')
+              Text('隧道连续时长')
                 .fontSize(13)
-                .fontColor(ThemeColors.TEXT_MUTED)
+                .fontColor(this.palette().textMuted)
               Text(this.isConnectedOrActive() && this.connectedDurationMs > 0
                 ? ClientFormatters.formatDurationHms(this.connectedDurationMs)
                 : '--:--:--')
                 .fontSize(15)
                 .fontWeight(600)
-                .fontColor(this.isConnectedOrActive() ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_HINT)
+                .fontColor(this.isConnectedOrActive() ? this.palette().textPrimary : this.palette().textHint)
             }
 
             if (this.isConnectedOrActive() && this.verificationDetail.length > 0) {
               Text(this.verificationDetail)
                 .fontSize(11)
-                .fontColor(ThemeColors.TEXT_HINT)
+                .fontColor(this.palette().textHint)
                 .textAlign(TextAlign.Center)
                 .padding({ left: 12, right: 12 })
             }
@@ -337,19 +368,19 @@ export struct HomeTabView {
               Text('尚未添加连接配置')
                 .fontSize(15)
                 .fontWeight(600)
-                .fontColor(ThemeColors.TEXT_PRIMARY)
+                .fontColor(this.palette().textPrimary)
                 .width('100%')
               Text('LinkFlow 不内置任何节点，也不自动读取剪贴板。请导入您自有授权的 VLESS REALITY 链接、离线订阅正文或 HTTPS 订阅地址。')
                 .fontSize(12)
-                .fontColor(ThemeColors.TEXT_MUTED)
+                .fontColor(this.palette().textMuted)
                 .width('100%')
               Button('+ 添加连接配置')
                 .width('100%')
                 .height(42)
                 .fontSize(14)
                 .fontWeight(600)
-                .fontColor(ThemeColors.TEXT_PRIMARY)
-                .backgroundColor(ThemeColors.BUTTON_BLUE)
+                .fontColor(this.palette().textOnAccent)
+                .backgroundColor(this.palette().buttonBlue)
                 .borderRadius(10)
                 .onClick(() => {
                   this.onOpenAddProfile();
@@ -357,58 +388,62 @@ export struct HomeTabView {
             }
             .width('100%')
             .padding(16)
-            .backgroundColor(ThemeColors.BG_CARD)
-            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
           } else {
             // Active Profile Selector Card
             Column({ space: 10 }) {
-              Row() {
+              Row({ space: 8 }) {
                 Column({ space: 4 }) {
                   Text('当前连接配置')
                     .fontSize(11)
-                    .fontColor(ThemeColors.TEXT_MUTED)
+                    .fontColor(this.palette().textMuted)
                   Text(this.activeProfileName.length > 0 ? this.activeProfileName : '请选择连接配置')
                     .fontSize(15)
                     .fontWeight(600)
-                    .fontColor(ThemeColors.TEXT_PRIMARY)
+                    .fontColor(this.palette().textPrimary)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                   if (this.activeProfileMetaLine.length > 0) {
                     Text(this.activeProfileMetaLine)
                       .fontSize(11)
-                      .fontColor(ThemeColors.TEXT_HINT)
+                      .fontColor(this.palette().textHint)
                   }
                 }
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
 
-                Text('›')
-                  .fontSize(22)
-                  .fontColor(ThemeColors.TEXT_MUTED)
+                Image($r('app.media.ic_chevron_right'))
+                  .width(18)
+                  .height(18)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor(this.palette().textMuted)
               }
               .width('100%')
               .onClick(() => {
                 this.onOpenProfilesTab();
               })
 
-              Divider().color(ThemeColors.BORDER_SUBTLE).strokeWidth(1)
+              Divider().color(this.palette().borderSubtle).strokeWidth(1)
 
-              Row() {
+              Row({ space: 6 }) {
                 Text('作用范围')
                   .fontSize(12)
-                  .fontColor(ThemeColors.TEXT_MUTED)
+                  .fontColor(this.palette().textMuted)
                 Text(this.splitScopeSummary)
                   .fontSize(12)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.scopeNeedsConfirmation ? ThemeColors.WARN_AMBER : ThemeColors.GLOW_BLUE)
+                  .fontColor(this.scopeNeedsConfirmation ? this.palette().warnAmber : this.palette().glowBlue)
                   .layoutWeight(1)
                   .textAlign(TextAlign.End)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text(' ›')
-                  .fontSize(14)
-                  .fontColor(ThemeColors.TEXT_MUTED)
+                Image($r('app.media.ic_chevron_right'))
+                  .width(16)
+                  .height(16)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor(this.palette().textMuted)
               }
               .width('100%')
               .onClick(() => {
@@ -417,8 +452,8 @@ export struct HomeTabView {
             }
             .width('100%')
             .padding(14)
-            .backgroundColor(ThemeColors.BG_CARD)
-            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
           }
 
@@ -426,26 +461,27 @@ export struct HomeTabView {
           Row({ space: 12 }) {
             Column({ space: 6 }) {
               Row({ space: 6 }) {
-                Text('↓')
-                  .fontSize(16)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(ThemeColors.PRIMARY_BLUE)
+                Image($r('app.media.ic_arrow_down'))
+                  .width(15)
+                  .height(15)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor(this.palette().primaryBlue)
                 Text('接收流量')
                   .fontSize(12)
-                  .fontColor(ThemeColors.TEXT_MUTED)
+                  .fontColor(this.palette().textMuted)
               }
               Text(this.hasTrafficData ? ClientFormatters.formatBytes(this.rxBytes) : '暂无数据')
                 .fontSize(18)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(this.hasTrafficData ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_HINT)
+                .fontColor(this.hasTrafficData ? this.palette().textPrimary : this.palette().textHint)
               Text(this.hasTrafficData ? ClientFormatters.formatRate(this.rxRateBps) : '待真实转发')
                 .fontSize(11)
-                .fontColor(ThemeColors.TEXT_HINT)
+                .fontColor(this.palette().textHint)
             }
             .alignItems(HorizontalAlign.Start)
             .padding(14)
-            .backgroundColor(ThemeColors.BG_CARD)
-            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
             .layoutWeight(1)
             .onClick(() => {
@@ -454,26 +490,27 @@ export struct HomeTabView {
 
             Column({ space: 6 }) {
               Row({ space: 6 }) {
-                Text('↑')
-                  .fontSize(16)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor('#7C8CFF')
+                Image($r('app.media.ic_arrow_up'))
+                  .width(15)
+                  .height(15)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor(this.palette().txAccent)
                 Text('发送流量')
                   .fontSize(12)
-                  .fontColor(ThemeColors.TEXT_MUTED)
+                  .fontColor(this.palette().textMuted)
               }
               Text(this.hasTrafficData ? ClientFormatters.formatBytes(this.txBytes) : '暂无数据')
                 .fontSize(18)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(this.hasTrafficData ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_HINT)
+                .fontColor(this.hasTrafficData ? this.palette().textPrimary : this.palette().textHint)
               Text(this.hasTrafficData ? ClientFormatters.formatRate(this.txRateBps) : '待真实转发')
                 .fontSize(11)
-                .fontColor(ThemeColors.TEXT_HINT)
+                .fontColor(this.palette().textHint)
             }
             .alignItems(HorizontalAlign.Start)
             .padding(14)
-            .backgroundColor(ThemeColors.BG_CARD)
-            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
             .layoutWeight(1)
             .onClick(() => {
@@ -488,16 +525,16 @@ export struct HomeTabView {
               Text('低功耗模式')
                 .fontSize(14)
                 .fontWeight(600)
-                .fontColor(ThemeColors.TEXT_PRIMARY)
+                .fontColor(this.palette().textPrimary)
               Text('降低后台活跃度，延长续航')
                 .fontSize(11)
-                .fontColor(ThemeColors.TEXT_MUTED)
+                .fontColor(this.palette().textMuted)
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
 
             Toggle({ type: ToggleType.Switch, isOn: this.lowPowerModeEnabled })
-              .selectedColor(ThemeColors.PRIMARY_BLUE)
+              .selectedColor(this.palette().primaryBlue)
               .onChange((isOn: boolean) => {
                 if (isOn !== this.lowPowerModeEnabled) {
                   this.onToggleLowPower(isOn);
@@ -506,8 +543,8 @@ export struct HomeTabView {
           }
           .width('100%')
           .padding(14)
-          .backgroundColor(ThemeColors.BG_CARD)
-          .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+          .backgroundColor(this.palette().bgCard)
+          .border({ width: 1, color: this.palette().borderSubtle })
           .borderRadius(14)
 
           // Optional manual reachability verification entry when connected (never auto-polls in idle)
@@ -516,9 +553,9 @@ export struct HomeTabView {
               Button('按需校验通道连通性')
                 .height(36)
                 .fontSize(12)
-                .fontColor(ThemeColors.GLOW_BLUE)
-                .backgroundColor(ThemeColors.ACTIVE_BLUE_BG)
-                .border({ width: 1, color: ThemeColors.PRIMARY_BLUE })
+                .fontColor(this.palette().glowBlue)
+                .backgroundColor(this.palette().activeBlueBg)
+                .border({ width: 1, color: this.palette().primaryBlue })
                 .borderRadius(10)
                 .layoutWeight(1)
                 .onClick(() => {
@@ -527,9 +564,9 @@ export struct HomeTabView {
               Button('查看流量趋势')
                 .height(36)
                 .fontSize(12)
-                .fontColor(ThemeColors.TEXT_SECONDARY)
-                .backgroundColor(ThemeColors.BG_CARD)
-                .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+                .fontColor(this.palette().textSecondary)
+                .backgroundColor(this.palette().bgCard)
+                .border({ width: 1, color: this.palette().borderSubtle })
                 .borderRadius(10)
                 .layoutWeight(1)
                 .onClick(() => {
@@ -547,6 +584,6 @@ export struct HomeTabView {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(ThemeColors.BG_CANVAS)
+    .backgroundColor(this.palette().bgCanvas)
   }
 }

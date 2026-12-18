@@ -1,8 +1,11 @@
+import type { AppThemeMode } from '../core/AppSettingsStore';
 import type { TrafficChartPoint, TrafficPeriodView, TrafficSessionRecord } from '../core/TrafficHistoryStore';
 import { ClientFormatters, ThemeColors } from './ThemeTokens';
+import type { ThemePalette } from './ThemeTokens';
 
 @Component
 export struct TrafficStatsView {
+  @Prop @Watch('onThemeModeChanged') themeMode: AppThemeMode = 'dark';
   @Prop @Watch('onPeriodViewChanged') periodView: TrafficPeriodView = {
     periodKind: 'daily',
     titleLabel: '',
@@ -24,6 +27,16 @@ export struct TrafficStatsView {
   private readonly chartCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.chartSettings);
   private canvasReady: boolean = false;
 
+  private palette(): ThemePalette {
+    return ThemeColors.getPalette(this.themeMode);
+  }
+
+  onThemeModeChanged(): void {
+    if (this.canvasReady) {
+      this.redrawChart();
+    }
+  }
+
   onPeriodViewChanged(): void {
     if (this.canvasReady) {
       this.redrawChart();
@@ -36,6 +49,7 @@ export struct TrafficStatsView {
     if (w <= 0 || h <= 0) {
       return;
     }
+    const p: ThemePalette = this.palette();
     const ctx: CanvasRenderingContext2D = this.chartCtx;
     ctx.clearRect(0, 0, w, h);
 
@@ -58,10 +72,10 @@ export struct TrafficStatsView {
     }
     const scaleMax: number = maxVal > 0 ? maxVal * 1.15 : 1024;
 
-    // Horizontal grid lines + Y-axis labels
-    ctx.strokeStyle = '#233044';
+    // Horizontal grid lines + Y-axis labels (theme-adaptive contrast)
+    ctx.strokeStyle = p.chartGrid;
     ctx.lineWidth = 1;
-    ctx.fillStyle = '#64748B';
+    ctx.fillStyle = p.chartAxis;
     ctx.font = '10px sans-serif';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
@@ -97,10 +111,10 @@ export struct TrafficStatsView {
       return;
     }
 
-    // Draw RX (Download) filled area + glowing Tech Blue curve
-    this.drawSmoothSeries(ctx, pts, true, scaleMax, padLeft, padTop, plotW, plotH, '#2F80FF', 'rgba(47, 128, 255, 0.22)');
-    // Draw TX (Upload) subtle filled area + bright cyan-violet curve
-    this.drawSmoothSeries(ctx, pts, false, scaleMax, padLeft, padTop, plotW, plotH, '#7C8CFF', 'rgba(124, 140, 255, 0.14)');
+    // Draw RX (Download) filled area + Tech Blue curve
+    this.drawSmoothSeries(ctx, pts, true, scaleMax, padLeft, padTop, plotW, plotH, p.chartRxStroke, p.chartRxFill);
+    // Draw TX (Upload) subtle filled area + indigo-violet curve
+    this.drawSmoothSeries(ctx, pts, false, scaleMax, padLeft, padTop, plotW, plotH, p.chartTxStroke, p.chartTxFill);
   }
 
   private drawSmoothSeries(
@@ -168,21 +182,27 @@ export struct TrafficStatsView {
     Column() {
       // Top Navigation Bar
       Row({ space: 10 }) {
-        Button('←')
-          .width(36)
-          .height(36)
-          .fontSize(18)
-          .fontColor(ThemeColors.TEXT_PRIMARY)
-          .backgroundColor(ThemeColors.BG_ELEVATED)
-          .borderRadius(18)
-          .onClick(() => {
-            this.onBack();
-          })
+        Row() {
+          Image($r('app.media.ic_arrow_back'))
+            .width(18)
+            .height(18)
+            .objectFit(ImageFit.Contain)
+            .fillColor(this.palette().textPrimary)
+        }
+        .width(36)
+        .height(36)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor(this.palette().bgElevated)
+        .borderRadius(18)
+        .onClick(() => {
+          this.onBack();
+        })
 
         Text('流量统计')
           .fontSize(20)
           .fontWeight(FontWeight.Bold)
-          .fontColor(ThemeColors.TEXT_PRIMARY)
+          .fontColor(this.palette().textPrimary)
           .layoutWeight(1)
       }
       .width('100%')
@@ -193,10 +213,10 @@ export struct TrafficStatsView {
         Text('按日')
           .fontSize(13)
           .fontWeight(this.periodView.periodKind === 'daily' ? 600 : FontWeight.Normal)
-          .fontColor(this.periodView.periodKind === 'daily' ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_MUTED)
+          .fontColor(this.periodView.periodKind === 'daily' ? this.palette().textOnAccent : this.palette().textMuted)
           .textAlign(TextAlign.Center)
           .padding({ top: 9, bottom: 9 })
-          .backgroundColor(this.periodView.periodKind === 'daily' ? ThemeColors.BUTTON_BLUE : Color.Transparent)
+          .backgroundColor(this.periodView.periodKind === 'daily' ? this.palette().buttonBlue : Color.Transparent)
           .borderRadius(10)
           .layoutWeight(1)
           .onClick(() => {
@@ -206,10 +226,10 @@ export struct TrafficStatsView {
         Text('按周')
           .fontSize(13)
           .fontWeight(this.periodView.periodKind === 'weekly' ? 600 : FontWeight.Normal)
-          .fontColor(this.periodView.periodKind === 'weekly' ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_MUTED)
+          .fontColor(this.periodView.periodKind === 'weekly' ? this.palette().textOnAccent : this.palette().textMuted)
           .textAlign(TextAlign.Center)
           .padding({ top: 9, bottom: 9 })
-          .backgroundColor(this.periodView.periodKind === 'weekly' ? ThemeColors.BUTTON_BLUE : Color.Transparent)
+          .backgroundColor(this.periodView.periodKind === 'weekly' ? this.palette().buttonBlue : Color.Transparent)
           .borderRadius(10)
           .layoutWeight(1)
           .onClick(() => {
@@ -218,15 +238,15 @@ export struct TrafficStatsView {
       }
       .width('90%')
       .padding(3)
-      .backgroundColor(ThemeColors.BG_CARD)
-      .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+      .backgroundColor(this.palette().bgCard)
+      .border({ width: 1, color: this.palette().borderSubtle })
       .borderRadius(12)
       .margin({ bottom: 10 })
 
       // Date / Week Pager
       Row() {
         Button('‹')
-          .width(36).height(32).fontSize(20).fontColor(ThemeColors.TEXT_SECONDARY)
+          .width(36).height(32).fontSize(20).fontColor(this.palette().textSecondary)
           .backgroundColor(Color.Transparent)
           .onClick(() => {
             this.onStepDate(this.periodView.periodKind === 'daily' ? -1 : -7);
@@ -235,13 +255,13 @@ export struct TrafficStatsView {
         Text(this.periodView.titleLabel.length > 0 ? this.periodView.titleLabel : '今日')
           .fontSize(14)
           .fontWeight(600)
-          .fontColor(ThemeColors.TEXT_PRIMARY)
+          .fontColor(this.palette().textPrimary)
           .layoutWeight(1)
           .textAlign(TextAlign.Center)
 
         Button('›')
           .width(36).height(32).fontSize(20)
-          .fontColor(this.canStepForward ? ThemeColors.TEXT_SECONDARY : ThemeColors.TEXT_HINT)
+          .fontColor(this.canStepForward ? this.palette().textSecondary : this.palette().textHint)
           .backgroundColor(Color.Transparent)
           .enabled(this.canStepForward)
           .onClick(() => {
@@ -257,35 +277,43 @@ export struct TrafficStatsView {
           Row({ space: 12 }) {
             Column({ space: 6 }) {
               Row({ space: 6 }) {
-                Text('↓').fontSize(16).fontWeight(FontWeight.Bold).fontColor(ThemeColors.PRIMARY_BLUE)
-                Text('接收流量').fontSize(12).fontColor(ThemeColors.TEXT_MUTED)
+                Image($r('app.media.ic_arrow_down'))
+                  .width(15)
+                  .height(15)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor(this.palette().primaryBlue)
+                Text('接收流量').fontSize(12).fontColor(this.palette().textMuted)
               }
               Text(this.periodView.hasData ? ClientFormatters.formatBytes(this.periodView.totalRxBytes) : '暂无数据')
                 .fontSize(19)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(this.periodView.hasData ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_HINT)
+                .fontColor(this.periodView.hasData ? this.palette().textPrimary : this.palette().textHint)
             }
             .alignItems(HorizontalAlign.Start)
             .padding(14)
-            .backgroundColor(ThemeColors.BG_CARD)
-            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
             .layoutWeight(1)
 
             Column({ space: 6 }) {
               Row({ space: 6 }) {
-                Text('↑').fontSize(16).fontWeight(FontWeight.Bold).fontColor('#7C8CFF')
-                Text('发送流量').fontSize(12).fontColor(ThemeColors.TEXT_MUTED)
+                Image($r('app.media.ic_arrow_up'))
+                  .width(15)
+                  .height(15)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor(this.palette().txAccent)
+                Text('发送流量').fontSize(12).fontColor(this.palette().textMuted)
               }
               Text(this.periodView.hasData ? ClientFormatters.formatBytes(this.periodView.totalTxBytes) : '暂无数据')
                 .fontSize(19)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(this.periodView.hasData ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_HINT)
+                .fontColor(this.periodView.hasData ? this.palette().textPrimary : this.palette().textHint)
             }
             .alignItems(HorizontalAlign.Start)
             .padding(14)
-            .backgroundColor(ThemeColors.BG_CARD)
-            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
             .layoutWeight(1)
           }
@@ -307,13 +335,14 @@ export struct TrafficStatsView {
                   Text('该时段暂无真实流量记录')
                     .fontSize(13)
                     .fontWeight(600)
-                    .fontColor(ThemeColors.TEXT_MUTED)
+                    .fontColor(this.palette().textSecondary)
                   Text('仅记录同会话真实 TUN 转发增量，不生成模拟曲线')
                     .fontSize(11)
-                    .fontColor(ThemeColors.TEXT_HINT)
+                    .fontColor(this.palette().textMuted)
                 }
                 .padding(12)
-                .backgroundColor('#CC0B1018')
+                .backgroundColor(this.palette().chartEmptyScrim)
+                .border({ width: 1, color: this.palette().borderSubtle })
                 .borderRadius(10)
               }
             }
@@ -324,12 +353,12 @@ export struct TrafficStatsView {
             // Legend
             Row({ space: 18 }) {
               Row({ space: 6 }) {
-                Text('●').fontSize(10).fontColor(ThemeColors.PRIMARY_BLUE)
-                Text('接收').fontSize(12).fontColor(ThemeColors.TEXT_MUTED)
+                Text('●').fontSize(10).fontColor(this.palette().chartRxStroke)
+                Text('接收').fontSize(12).fontColor(this.palette().textMuted)
               }
               Row({ space: 6 }) {
-                Text('●').fontSize(10).fontColor('#7C8CFF')
-                Text('发送').fontSize(12).fontColor(ThemeColors.TEXT_MUTED)
+                Text('●').fontSize(10).fontColor(this.palette().chartTxStroke)
+                Text('发送').fontSize(12).fontColor(this.palette().textMuted)
               }
             }
             .width('100%')
@@ -337,27 +366,27 @@ export struct TrafficStatsView {
           }
           .width('100%')
           .padding(12)
-          .backgroundColor(ThemeColors.BG_CARD)
-          .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+          .backgroundColor(this.palette().bgCard)
+          .border({ width: 1, color: this.palette().borderSubtle })
           .borderRadius(14)
 
-          // Current Session Duration Card
+          // Current Continuous Tunnel Duration Card
           Row() {
-            Text('本次会话时长')
+            Text('本次隧道连续时长')
               .fontSize(13)
-              .fontColor(ThemeColors.TEXT_MUTED)
+              .fontColor(this.palette().textMuted)
               .layoutWeight(1)
             Text(this.activeSessionDurationMs > 0
               ? ClientFormatters.formatDurationHms(this.activeSessionDurationMs)
               : '未连接')
               .fontSize(15)
               .fontWeight(600)
-              .fontColor(this.activeSessionDurationMs > 0 ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_HINT)
+              .fontColor(this.activeSessionDurationMs > 0 ? this.palette().textPrimary : this.palette().textHint)
           }
           .width('100%')
           .padding(14)
-          .backgroundColor(ThemeColors.BG_CARD)
-          .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+          .backgroundColor(this.palette().bgCard)
+          .border({ width: 1, color: this.palette().borderSubtle })
           .borderRadius(14)
 
           // Session History List
@@ -365,13 +394,13 @@ export struct TrafficStatsView {
             Text(`会话历史（${this.periodView.sessions.length} 条）`)
               .fontSize(13)
               .fontWeight(600)
-              .fontColor(ThemeColors.TEXT_SECONDARY)
+              .fontColor(this.palette().textSecondary)
               .width('100%')
 
             if (this.periodView.sessions.length === 0) {
               Text('暂无历史连接会话记录')
                 .fontSize(12)
-                .fontColor(ThemeColors.TEXT_HINT)
+                .fontColor(this.palette().textHint)
                 .padding(12)
                 .width('100%')
                 .textAlign(TextAlign.Center)
@@ -381,39 +410,39 @@ export struct TrafficStatsView {
                   Column({ space: 3 }) {
                     Row({ space: 6 }) {
                       Text(sess.profileName)
-                        .fontSize(13).fontWeight(600).fontColor(ThemeColors.TEXT_PRIMARY)
+                        .fontSize(13).fontWeight(600).fontColor(this.palette().textPrimary)
                       if (sess.active) {
                         Text('进行中')
-                          .fontSize(9).fontColor(ThemeColors.SUCCESS_GREEN)
+                          .fontSize(9).fontColor(this.palette().successGreen)
                           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                          .backgroundColor(ThemeColors.SUCCESS_BG).borderRadius(4)
+                          .backgroundColor(this.palette().successBg).borderRadius(4)
                       }
                     }
                     Text(`${ClientFormatters.formatDateTimeShort(sess.startedAtMs)} · 时长 ${ClientFormatters.formatDurationHms(sess.durationMs)}`)
-                      .fontSize(11).fontColor(ThemeColors.TEXT_HINT)
+                      .fontSize(11).fontColor(this.palette().textHint)
                   }
                   .alignItems(HorizontalAlign.Start)
                   .layoutWeight(1)
 
                   Column({ space: 2 }) {
                     Text(`↓ ${ClientFormatters.formatBytes(sess.rxBytes)}`)
-                      .fontSize(11).fontColor(ThemeColors.GLOW_BLUE)
+                      .fontSize(11).fontColor(this.palette().chartRxStroke)
                     Text(`↑ ${ClientFormatters.formatBytes(sess.txBytes)}`)
-                      .fontSize(11).fontColor('#A5B4FC')
+                      .fontSize(11).fontColor(this.palette().chartTxStroke)
                   }
                   .alignItems(HorizontalAlign.End)
                 }
                 .width('100%')
                 .padding(10)
-                .backgroundColor(ThemeColors.BG_CANVAS)
+                .backgroundColor(this.palette().bgElevated)
                 .borderRadius(10)
               }, (sess: TrafficSessionRecord) => `${sess.sessionId}_${sess.rxBytes}_${sess.txBytes}_${sess.active}`)
             }
           }
           .width('100%')
           .padding(14)
-          .backgroundColor(ThemeColors.BG_CARD)
-          .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+          .backgroundColor(this.palette().bgCard)
+          .border({ width: 1, color: this.palette().borderSubtle })
           .borderRadius(14)
         }
         .width('100%')
@@ -424,6 +453,6 @@ export struct TrafficStatsView {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(ThemeColors.BG_CANVAS)
+    .backgroundColor(this.palette().bgCanvas)
   }
 }

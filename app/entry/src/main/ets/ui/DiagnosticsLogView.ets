@@ -1,11 +1,14 @@
 import type { ProbeEvent } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
+import type { AppThemeMode } from '../core/AppSettingsStore';
 import { ClientFormatters, ThemeColors } from './ThemeTokens';
+import type { ThemePalette } from './ThemeTokens';
 
 export type DiagnosticsFilterKind = 'all' | 'connection' | 'network' | 'power';
 
 @Component
 export struct DiagnosticsLogView {
+  @Prop themeMode: AppThemeMode = 'dark';
   @Prop events: Array<ProbeEvent> = [];
   @Prop exportedPath: string = '';
   @Prop exportedPreviewJson: string = '';
@@ -16,6 +19,10 @@ export struct DiagnosticsLogView {
 
   @State private activeFilter: DiagnosticsFilterKind = 'all';
   @State private showExportPreview: boolean = false;
+
+  private palette(): ThemePalette {
+    return ThemeColors.getPalette(this.themeMode);
+  }
 
   private filteredEvents(): Array<ProbeEvent> {
     const out: Array<ProbeEvent> = [];
@@ -54,13 +61,14 @@ export struct DiagnosticsLogView {
   }
 
   private levelColor(level: string): string {
+    const p: ThemePalette = this.palette();
     if (level === 'error') {
-      return ThemeColors.ERROR_RED;
+      return p.errorRed;
     }
     if (level === 'warn') {
-      return ThemeColors.WARN_AMBER;
+      return p.warnAmber;
     }
-    return ThemeColors.SUCCESS_GREEN;
+    return p.successGreen;
   }
 
   private levelSymbol(level: string): string {
@@ -78,11 +86,11 @@ export struct DiagnosticsLogView {
     Text(label)
       .fontSize(12)
       .fontWeight(this.activeFilter === kind ? 600 : FontWeight.Normal)
-      .fontColor(this.activeFilter === kind ? ThemeColors.TEXT_PRIMARY : ThemeColors.TEXT_MUTED)
+      .fontColor(this.activeFilter === kind ? this.palette().textOnAccent : this.palette().textMuted)
       .textAlign(TextAlign.Center)
       .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-      .backgroundColor(this.activeFilter === kind ? ThemeColors.BUTTON_BLUE : ThemeColors.BG_CARD)
-      .border({ width: 1, color: this.activeFilter === kind ? ThemeColors.PRIMARY_BLUE : ThemeColors.BORDER_SUBTLE })
+      .backgroundColor(this.activeFilter === kind ? this.palette().buttonBlue : this.palette().bgCard)
+      .border({ width: 1, color: this.activeFilter === kind ? this.palette().primaryBlue : this.palette().borderSubtle })
       .borderRadius(10)
       .layoutWeight(1)
       .onClick(() => {
@@ -94,28 +102,34 @@ export struct DiagnosticsLogView {
     Column() {
       // Top Navigation Bar
       Row({ space: 10 }) {
-        Button('←')
-          .width(36)
-          .height(36)
-          .fontSize(18)
-          .fontColor(ThemeColors.TEXT_PRIMARY)
-          .backgroundColor(ThemeColors.BG_ELEVATED)
-          .borderRadius(18)
-          .onClick(() => {
-            this.onBack();
-          })
+        Row() {
+          Image($r('app.media.ic_arrow_back'))
+            .width(18)
+            .height(18)
+            .objectFit(ImageFit.Contain)
+            .fillColor(this.palette().textPrimary)
+        }
+        .width(36)
+        .height(36)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor(this.palette().bgElevated)
+        .borderRadius(18)
+        .onClick(() => {
+          this.onBack();
+        })
 
         Text('诊断日志')
           .fontSize(20)
           .fontWeight(FontWeight.Bold)
-          .fontColor(ThemeColors.TEXT_PRIMARY)
+          .fontColor(this.palette().textPrimary)
           .layoutWeight(1)
 
         Button('刷新')
           .height(32)
           .fontSize(12)
-          .fontColor(ThemeColors.GLOW_BLUE)
-          .backgroundColor(ThemeColors.ACTIVE_BLUE_BG)
+          .fontColor(this.palette().glowBlue)
+          .backgroundColor(this.palette().activeBlueBg)
           .borderRadius(8)
           .onClick(() => {
             this.onRefreshLogs();
@@ -140,14 +154,14 @@ export struct DiagnosticsLogView {
           if (this.filteredEvents().length === 0) {
             Column({ space: 6 }) {
               Text('暂无此类诊断日志')
-                .fontSize(14).fontWeight(600).fontColor(ThemeColors.TEXT_MUTED)
+                .fontSize(14).fontWeight(600).fontColor(this.palette().textMuted)
               Text('所有运行日志均在本地自动脱敏，不包含密码、UUID、密钥或订阅链接。')
-                .fontSize(11).fontColor(ThemeColors.TEXT_HINT).textAlign(TextAlign.Center)
+                .fontSize(11).fontColor(this.palette().textHint).textAlign(TextAlign.Center)
             }
             .width('100%')
             .padding(24)
-            .backgroundColor(ThemeColors.BG_CARD)
-            .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
             .alignItems(HorizontalAlign.Center)
           } else {
@@ -155,7 +169,7 @@ export struct DiagnosticsLogView {
               Row({ space: 10 }) {
                 Text(ClientFormatters.formatClockTime(ev.timestampMs))
                   .fontSize(11)
-                  .fontColor(ThemeColors.TEXT_HINT)
+                  .fontColor(this.palette().textHint)
                   .width(56)
 
                 Text(this.levelSymbol(ev.level))
@@ -163,7 +177,7 @@ export struct DiagnosticsLogView {
                   .height(20)
                   .fontSize(11)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(ThemeColors.BG_CANVAS)
+                  .fontColor(this.palette().textOnAccent)
                   .textAlign(TextAlign.Center)
                   .backgroundColor(this.levelColor(ev.level))
                   .borderRadius(10)
@@ -173,16 +187,16 @@ export struct DiagnosticsLogView {
                     Text(this.categoryTitle(ev.category))
                       .fontSize(12)
                       .fontWeight(600)
-                      .fontColor(ThemeColors.TEXT_PRIMARY)
+                      .fontColor(this.palette().textPrimary)
                     if (ev.code !== 0) {
                       Text(`code=${ev.code}`)
                         .fontSize(10)
-                        .fontColor(ThemeColors.WARN_AMBER)
+                        .fontColor(this.palette().warnAmber)
                     }
                   }
                   Text(Sanitizer.redactText(ev.message))
                     .fontSize(11)
-                    .fontColor(ThemeColors.TEXT_MUTED)
+                    .fontColor(this.palette().textMuted)
                     .width('100%')
                 }
                 .alignItems(HorizontalAlign.Start)
@@ -190,8 +204,8 @@ export struct DiagnosticsLogView {
               }
               .width('100%')
               .padding(12)
-              .backgroundColor(ThemeColors.BG_CARD)
-              .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
+              .backgroundColor(this.palette().bgCard)
+              .border({ width: 1, color: this.palette().borderSubtle })
               .borderRadius(12)
               .alignItems(VerticalAlign.Top)
             }, (ev: ProbeEvent) => `${ev.id}_${ev.timestampMs}`)
@@ -202,9 +216,9 @@ export struct DiagnosticsLogView {
             Column({ space: 6 }) {
               Row() {
                 Text('已生成匿名脱敏诊断文件')
-                  .fontSize(12).fontWeight(600).fontColor(ThemeColors.SUCCESS_GREEN).layoutWeight(1)
+                  .fontSize(12).fontWeight(600).fontColor(this.palette().successGreen).layoutWeight(1)
                 Text(this.showExportPreview ? '收起预览' : '查看脱敏预览')
-                  .fontSize(11).fontColor(ThemeColors.GLOW_BLUE)
+                  .fontSize(11).fontColor(this.palette().glowBlue)
                   .onClick(() => {
                     this.showExportPreview = !this.showExportPreview;
                   })
@@ -213,23 +227,23 @@ export struct DiagnosticsLogView {
 
               Text(this.exportedPath)
                 .fontSize(10)
-                .fontColor(ThemeColors.TEXT_MUTED)
+                .fontColor(this.palette().textMuted)
                 .width('100%')
 
               if (this.showExportPreview && this.exportedPreviewJson.length > 0) {
                 Text(this.exportedPreviewJson.substring(0, 1400))
                   .fontSize(10)
-                  .fontColor(ThemeColors.TEXT_SECONDARY)
+                  .fontColor(this.palette().textSecondary)
                   .padding(8)
-                  .backgroundColor(ThemeColors.BG_CANVAS)
+                  .backgroundColor(this.palette().bgElevated)
                   .borderRadius(8)
                   .width('100%')
               }
             }
             .width('100%')
             .padding(12)
-            .backgroundColor(ThemeColors.SUCCESS_BG)
-            .border({ width: 1, color: ThemeColors.SUCCESS_GREEN })
+            .backgroundColor(this.palette().successBg)
+            .border({ width: 1, color: this.palette().successGreen })
             .borderRadius(12)
           }
         }
@@ -241,30 +255,40 @@ export struct DiagnosticsLogView {
 
       // Bottom Export Button Card matching design
       Column({ space: 4 }) {
-        Button('↓ 导出匿名诊断信息')
-          .width('100%')
-          .height(44)
-          .fontSize(14)
-          .fontWeight(600)
-          .fontColor(ThemeColors.TEXT_PRIMARY)
-          .backgroundColor(ThemeColors.BG_ELEVATED)
-          .border({ width: 1, color: ThemeColors.BORDER_SUBTLE })
-          .borderRadius(12)
-          .onClick(() => {
-            this.onExportAnonymous();
-          })
+        Row({ space: 8 }) {
+          Image($r('app.media.ic_arrow_down'))
+            .width(16)
+            .height(16)
+            .objectFit(ImageFit.Contain)
+            .fillColor(this.palette().textPrimary)
+          Text('导出匿名诊断信息')
+            .fontSize(14)
+            .fontWeight(600)
+            .fontColor(this.palette().textPrimary)
+        }
+        .width('100%')
+        .height(44)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor(this.palette().bgElevated)
+        .border({ width: 1, color: this.palette().borderSubtle })
+        .borderRadius(12)
+        .onClick(() => {
+          this.onExportAnonymous();
+        })
+
         Text('导出时将自动脱敏，不包含个人身份信息、节点地址、UUID 或敏感内容')
           .fontSize(10)
-          .fontColor(ThemeColors.TEXT_HINT)
+          .fontColor(this.palette().textHint)
           .textAlign(TextAlign.Center)
           .width('100%')
       }
       .width('100%')
       .padding({ left: 18, right: 18, top: 8, bottom: 14 })
-      .backgroundColor(ThemeColors.BG_CANVAS)
+      .backgroundColor(this.palette().bgCanvas)
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(ThemeColors.BG_CANVAS)
+    .backgroundColor(this.palette().bgCanvas)
   }
 }
