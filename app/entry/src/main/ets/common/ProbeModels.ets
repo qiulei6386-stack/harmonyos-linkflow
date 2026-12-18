@@ -76,6 +76,11 @@ export interface VpnProbeRequest {
   isDefaultRoute: boolean;
   acceptIpv4: boolean;
   acceptIpv6: boolean;
+  enableSingBoxCore?: boolean;
+  singBoxConfigPath?: string;
+  memLimitMb?: number;
+  isDryRunOnly?: boolean;
+  desiredPowerMode?: string;
 }
 
 export interface VpnProbeSnapshot {
@@ -91,6 +96,7 @@ export interface VpnProbeSnapshot {
   authorizationGranted: boolean | null;
   lastErrorCode: number;
   lastErrorMessage: string;
+  coreErrorCode?: string;
   activeSplitMode: SplitTunnelMode;
   appliedSplitCount: number;
   extensionAlive: boolean;
@@ -119,6 +125,7 @@ export interface ExtensionRuntimeSnapshot {
   phase: Stage1ProbePhase;
   connectionStateMirror: ConnectionState;
   dataPlaneAttached: boolean;
+  coreRunning?: boolean;
   tunFd: number;
   previousTunFd: number;
   protectProcessNetStatus: string;
@@ -128,6 +135,7 @@ export interface ExtensionRuntimeSnapshot {
   destroyResult: VpnDestroyResult;
   lastErrorCode: number;
   lastErrorMessage: string;
+  coreErrorCode?: string;
   updatedAtMs: number;
   note: string;
 }

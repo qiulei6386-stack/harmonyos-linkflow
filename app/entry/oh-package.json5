@@ -4,6 +4,8 @@
   "description": "LinkFlow HarmonyOS entry module",
   "main": "",
   "author": "",
-  "license": "",
-  "dependencies": {}
+  "license": "GPL-3.0-or-later",
+  "dependencies": {
+    "liblinkflow_napi.so": "file:./src/main/cpp/types/liblinkflow_napi"
+  }
 }

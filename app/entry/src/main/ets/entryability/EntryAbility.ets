@@ -11,10 +11,29 @@ const LOG_TAG: string = 'LinkFlowEntry';
 export default class EntryAbility extends UIAbility {
   private watcherRegistered: boolean = false;
 
-  onCreate(_want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+  onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     AppStorage.setOrCreate<boolean>('isUiForeground', false);
+    this.forwardNotificationAction(want);
     this.registerSystemDiagnosticWatcher();
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onCreate');
+  }
+
+  onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    this.forwardNotificationAction(want);
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onNewWant');
+  }
+
+  private forwardNotificationAction(want: Want): void {
+    try {
+      if (want.parameters !== undefined && want.parameters !== null) {
+        const raw: Object | undefined = want.parameters['linkflowNotificationAction'];
+        if (typeof raw === 'string' && raw.length > 0) {
+          AppStorage.setOrCreate<string>('linkflowPendingNotificationAction', raw);
+        }
+      }
+    } catch (_err) {
+      // ignore missing want parameters
+    }
   }
 
   onDestroy(): void {

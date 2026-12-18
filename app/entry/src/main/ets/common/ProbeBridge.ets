@@ -64,6 +64,34 @@ export class ProbeBridge {
     return `${this.baseDir}/stage1_report_sanitized.json`;
   }
 
+  public getSingBoxConfigPath(): string {
+    return `${this.baseDir}/singbox_runtime_config.json`;
+  }
+
+  public getStage2TelemetryPath(): string {
+    return `${this.baseDir}/stage2_telemetry_sanitized.json`;
+  }
+
+  public saveSingBoxConfig(configJson: string): string | null {
+    const target: string = this.getSingBoxConfigPath();
+    const ok: boolean = this.writeAtomicText(target, configJson);
+    return ok ? target : null;
+  }
+
+  public loadSingBoxConfig(customPath?: string): string | null {
+    const pathToRead: string = customPath !== undefined && customPath.length > 0
+      ? customPath
+      : this.getSingBoxConfigPath();
+    return this.readTextSafe(pathToRead);
+  }
+
+  public writeSanitizedStage2Report(payloadJson: string): string | null {
+    const target: string = this.getStage2TelemetryPath();
+    const cleanJson: string = Sanitizer.redactText(payloadJson);
+    const ok: boolean = this.writeAtomicText(target, cleanJson);
+    return ok ? target : null;
+  }
+
   public ensureDir(): void {
     try {
       if (!fileIo.accessSync(this.baseDir)) {

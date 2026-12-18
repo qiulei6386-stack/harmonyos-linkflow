@@ -1,0 +1,69 @@
+{
+  "templateVersion": "2.0.0-acceptance-template",
+  "disclaimer": "Sanitized Stage 2/3/6 stability & power evidence template aligned with docs/stability-acceptance.md. Never include real endpoints, credentials, SSID, serial numbers, or raw hilogs.",
+  "environment": {
+    "deviceModel": "<sanitized-model>",
+    "osFullName": "HarmonyOS 7.0.x",
+    "sdkApiVersion": 26,
+    "linkflowBuild": "<tag-or-commit>",
+    "singBoxVersion": "v1.14.9",
+    "ohosGoVersion": "v1.26.5-beta1",
+    "clashBoxBaselineVersion": "<recorded-if-compared>",
+    "networkCondition": "WIFI / 5G",
+    "usbDisconnectedForPowerRun": true
+  },
+  "rounds": [
+    {
+      "roundId": "round_15m_smoke",
+      "targetDurationHours": 0.25,
+      "mode": "dry_run_or_authorized_normal",
+      "trafficMode": "controlled_switch",
+      "actualDurationHours": null,
+      "startBatterySOC": null,
+      "endBatterySOC": null,
+      "batteryDrainPercent": null,
+      "batteryDrainPerHour": null,
+      "startTempC": null,
+      "endTempC": null,
+      "peakTempC": null,
+      "firstRequestSuccess": null,
+      "firstRequestLatencyMs": null,
+      "unplannedDisconnectCount": 0,
+      "longestOutageMs": 0,
+      "recoveryDurationsMs": [],
+      "manualInterventionCount": 0,
+      "maxHeapBytes": null,
+      "maxTunFdCount": null,
+      "notificationCardVerified": null,
+      "layersObserved": {
+        "hostApp": "UNKNOWN",
+        "vpnService": "UNKNOWN",
+        "singBoxCore": "UNKNOWN",
+        "tunForwarding": "IDLE_UNKNOWN",
+        "endToEnd": "UNTESTED"
+      },
+      "notes": "Pending local real-device test"
+    },
+    {
+      "roundId": "round_8h_overnight_idle",
+      "targetDurationHours": 8,
+      "mode": "low_power_or_normal",
+      "trafficMode": "completely_idle_overnight",
+      "actualDurationHours": null,
+      "firstUnlockRequestSuccess": null,
+      "firstUnlockRequestLatencyMs": null,
+      "unplannedDisconnectCount": 0,
+      "manualInterventionCount": 0,
+      "batteryDrainPercent": null,
+      "notes": "Stage 3 acceptance target; verify unlock first request without touching LinkFlow"
+    },
+    {
+      "roundId": "round_24h_full_day",
+      "targetDurationHours": 24,
+      "mode": "linkflow_normal_vs_low_power_vs_clashbox",
+      "trafficMode": "day_active_plus_overnight_idle",
+      "actualDurationHours": null,
+      "notes": "Stage 3/6 target; run ClashBox on same device and network condition for comparison"
+    }
+  ]
+}

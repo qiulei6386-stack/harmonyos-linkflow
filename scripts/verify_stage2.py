@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Static compliance, license, toolchain lockfile, NAPI C++, and Stage 2 core verification checks."""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+APP_DIR = REPO_ROOT / "app"
+ENTRY_DIR = APP_DIR / "entry"
+CPP_DIR = ENTRY_DIR / "src" / "main" / "cpp"
+CORE_ETS_DIR = ENTRY_DIR / "src" / "main" / "ets" / "core"
+GO_CORE_DIR = REPO_ROOT / "core" / "linkflow-singbox"
+
+
+def strip_json5(text: str) -> str:
+    cleaned = re.sub(r"//.*", "", text)
+    cleaned = re.sub(r"/\*.*?\*/", "", cleaned, flags=re.DOTALL)
+    return re.sub(r",(\s*[}\]])", r"\1", cleaned)
+
+
+def main() -> int:
+    errors: list[str] = []
+
+    # 1. Verify Stage 1 baseline checker still passes cleanly
+    s1 = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "verify_stage1.py")], capture_output=True, text=True)
+    if s1.returncode != 0:
+        errors.append(f"verify_stage1.py failed:\n{s1.stdout}\n{s1.stderr}")
+
+    # 2. Verify GPL-3.0-or-later LICENSE & THIRD_PARTY_NOTICES.md & sing-box-lock.json
+    lic_path = REPO_ROOT / "LICENSE"
+    if not lic_path.is_file() or "GNU GENERAL PUBLIC LICENSE" not in lic_path.read_text(encoding="utf-8", errors="ignore"):
+        errors.append("Root LICENSE file must contain GNU GENERAL PUBLIC LICENSE Version 3 (GPL-3.0-or-later)")
+
+    notices_path = REPO_ROOT / "THIRD_PARTY_NOTICES.md"
+    if not notices_path.is_file():
+        errors.append("Missing THIRD_PARTY_NOTICES.md")
+    else:
+        notices_txt = notices_path.read_text(encoding="utf-8")
+        for token in ("SagerNet/sing-box", "v1.14.9", "star4277/ohos-go", "v1.26.5-beta1", "GPL-3.0-or-later"):
+            if token not in notices_txt:
+                errors.append(f"THIRD_PARTY_NOTICES.md missing required attribution token: {token}")
+
+    lock_path = REPO_ROOT / "third_party" / "sing-box-lock.json"
+    if not lock_path.is_file():
+        errors.append("Missing third_party/sing-box-lock.json")
+    else:
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        if lock.get("projectLicense") != "GPL-3.0-or-later":
+            errors.append("sing-box-lock.json projectLicense must be GPL-3.0-or-later")
+        if lock.get("upstreamCore", {}).get("commitSha") != "45705f2fd5aaece9b64ee55802b5ec04e658c6a0":
+            errors.append("sing-box-lock.json missing pinned v1.14.9 commitSha")
+        if lock.get("toolchain", {}).get("commitSha") != "19667c7abfc332f848b5bd1f293e4aeb0e9991a9":
+            errors.append("sing-box-lock.json missing pinned ohos-go v1.26.5-beta1 commitSha")
+
+    # 3. Verify C++ NAPI files & entry/build-profile.json5 native CMake wiring
+    required_cpp = (
+        CPP_DIR / "CMakeLists.txt",
+        CPP_DIR / "napi_init.cpp",
+        CPP_DIR / "singbox_loader.cpp",
+        CPP_DIR / "singbox_loader.h",
+        CPP_DIR / "net_protector.cpp",
+        CPP_DIR / "net_protector.h",
+        CPP_DIR / "include" / "linkflow_singbox.h",
+        CPP_DIR / "types" / "liblinkflow_napi" / "index.d.ts",
+        CPP_DIR / "types" / "liblinkflow_napi" / "oh-package.json5",
+    )
+    for fp in required_cpp:
+        if not fp.is_file():
+            errors.append(f"Missing native C++ NAPI file: {fp}")
+
+    entry_bp_path = ENTRY_DIR / "build-profile.json5"
+    entry_bp = json.loads(strip_json5(entry_bp_path.read_text(encoding="utf-8")))
+    ext_opts = entry_bp.get("buildOption", {}).get("externalNativeOptions", {})
+    if ext_opts.get("path") != "./src/main/cpp/CMakeLists.txt":
+        errors.append("entry/build-profile.json5 missing externalNativeOptions.path")
+    if ext_opts.get("abiFilters") != ["arm64-v8a"]:
+        errors.append("entry/build-profile.json5 abiFilters must target ['arm64-v8a']")
+
+    # 4. Verify Go core files & shared header parity
+    required_go = (
+        GO_CORE_DIR / "go.mod",
+        GO_CORE_DIR / "go.singbox.mod",
+        GO_CORE_DIR / "include" / "linkflow_singbox.h",
+        GO_CORE_DIR / "cmd" / "libsingbox" / "main.go",
+        GO_CORE_DIR / "pkg" / "engine" / "controller.go",
+        GO_CORE_DIR / "pkg" / "engine" / "backend_stub.go",
+        GO_CORE_DIR / "pkg" / "engine" / "backend_singbox.go",
+        GO_CORE_DIR / "pkg" / "engine" / "config_validator.go",
+    )
+    for fp in required_go:
+        if not fp.is_file():
+            errors.append(f"Missing Go core file: {fp}")
+
+    h_go = (GO_CORE_DIR / "include" / "linkflow_singbox.h").read_text(encoding="utf-8")
+    h_cpp = (CPP_DIR / "include" / "linkflow_singbox.h").read_text(encoding="utf-8")
+    if h_go != h_cpp:
+        errors.append("C-ABI header linkflow_singbox.h diverged between core/linkflow-singbox and cpp/include")
+
+    # 5. Verify Stage 2 ArkTS strictness (no Record<> untyped object literals or ArkUI leaks in ets/core)
+    if not CORE_ETS_DIR.is_dir():
+        errors.append("Missing app/entry/src/main/ets/core directory")
+    else:
+        for required_ets in (
+            "ConnectionStateMachine.ets",
+            "ProfileConfigManager.ets",
+            "ReconnectPolicy.ets",
+            "TelemetryMetrics.ets",
+            "NativeCoreAdapter.ets",
+            "ConnectionController.ets",
+            "ConnectionDiagnostics.ets",
+            "NotificationCardFormatter.ets",
+            "ConnectionNotificationService.ets",
+        ):
+            if not (CORE_ETS_DIR / required_ets).is_file():
+                errors.append(f"Missing required Stage 2 core file: {CORE_ETS_DIR / required_ets}")
+        for ef in sorted(CORE_ETS_DIR.glob("*.ets")):
+            src = ef.read_text(encoding="utf-8")
+            if re.search(r"\bRecord\s*<", src):
+                errors.append(f"{ef}: avoid Record<...> in strict ArkTS; use explicit interfaces")
+            if "@kit.ArkUI" in src:
+                errors.append(f"{ef}: ets/core must stay decoupled from @kit.ArkUI")
+
+    tpl_path = REPO_ROOT / "tests" / "stage2" / "device_evidence_template.json"
+    if not tpl_path.is_file():
+        errors.append("Missing tests/stage2/device_evidence_template.json")
+    else:
+        try:
+            json.loads(tpl_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"Invalid JSON in device_evidence_template.json: {exc}")
+
+    # 6. Verify historical Stage 1 evidence & b6db4cd acceptance docs were NOT overwritten
+    diff_ev = subprocess.run(
+        [
+            "git",
+            "diff",
+            "b6db4cd",
+            "--",
+            "docs/stage1-device-test-report.md",
+            "tests/stage1/device_evidence.json",
+            "docs/requirements-baseline.md",
+            "docs/stability-acceptance.md",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if diff_ev.returncode != 0 or diff_ev.stdout.strip():
+        errors.append("Historical Stage 1 evidence or b6db4cd acceptance docs were unexpectedly modified!")
+
+    # 7. Verify build script syntax and ELF verifier self-test
+    sh_chk = subprocess.run(["bash", "-n", str(REPO_ROOT / "scripts" / "build_libsingbox_ohos.sh")], capture_output=True, text=True)
+    if sh_chk.returncode != 0:
+        errors.append(f"build_libsingbox_ohos.sh syntax check failed: {sh_chk.stderr}")
+
+    elf_chk = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "verify_tlsdesc_elf.py"), "--self-test"], capture_output=True, text=True)
+    if elf_chk.returncode != 0:
+        errors.append(f"verify_tlsdesc_elf.py --self-test failed: {elf_chk.stdout} {elf_chk.stderr}")
+
+    if errors:
+        print("STAGE 2 VERIFICATION FAILED:")
+        for e in errors:
+            print(f"  - {e}")
+        return 1
+
+    print("STAGE 2 VERIFICATION PASSED: licenses, lockfile, C++ NAPI, Go core, strict ArkTS decoupling, build scripts, and historical evidence integrity verified.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

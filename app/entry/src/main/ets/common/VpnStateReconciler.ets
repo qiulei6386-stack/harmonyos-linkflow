@@ -26,8 +26,12 @@ export class VpnStateReconciler {
 
     // 1. Handle STOP intent (authoritative reconciliation without fixed-delay guessing)
     if (uiControl.desiredAction === DesiredVpnAction.STOP) {
-      // Explicit destroy() failure reported by extension for the same generation (or newer ext snapshot)
-      if (!extStale && extSnap.destroyResult === VpnDestroyResult.FAILED) {
+      // stopVpnProbe bumps uiControl.generation (startGen + 1) while sharing the same requestId.
+      const extBelongsToStop: boolean = !extStale ||
+        (uiControl.requestId.length > 0 && extSnap.requestId === uiControl.requestId);
+
+      // Explicit destroy() failure reported by extension for this stopped session
+      if (extBelongsToStop && extSnap.destroyResult === VpnDestroyResult.FAILED) {
         const failSnap: VpnProbeSnapshot = createIdleVpnSnapshot();
         failSnap.phase = Stage1ProbePhase.ERROR;
         failSnap.connectionStateMirror = ConnectionState.FAILED;
@@ -56,25 +60,25 @@ export class VpnStateReconciler {
         uiFailSnap.requestId = uiControl.requestId;
         uiFailSnap.generation = uiControl.generation;
         uiFailSnap.updatedAtMs = uiControl.updatedAtMs;
-        uiFailSnap.tunFd = !extStale && extSnap.extensionAlive ? extSnap.tunFd : -1;
-        uiFailSnap.previousTunFd = !extStale ? extSnap.previousTunFd : -1;
+        uiFailSnap.tunFd = extBelongsToStop && extSnap.extensionAlive ? extSnap.tunFd : -1;
+        uiFailSnap.previousTunFd = extBelongsToStop ? extSnap.previousTunFd : -1;
         uiFailSnap.protectProcessNetStatus = extSnap.protectProcessNetStatus;
         uiFailSnap.authorizationGranted = uiControl.authorizationGranted;
         uiFailSnap.lastErrorCode = uiControl.lastErrorCode;
         uiFailSnap.lastErrorMessage = uiControl.lastErrorMessage;
         uiFailSnap.activeSplitMode = uiControl.activeSplitMode;
-        uiFailSnap.extensionAlive = !extStale ? extSnap.extensionAlive : false;
+        uiFailSnap.extensionAlive = extBelongsToStop ? extSnap.extensionAlive : false;
         uiFailSnap.note = 'stopVpnExtensionAbility() failed; real system error preserved.';
         return uiFailSnap;
       }
 
-      const extExitedOrDestroyed: boolean = !extStale && (
+      const extExitedOrDestroyed: boolean = extBelongsToStop && (
         !extSnap.extensionAlive ||
         extSnap.lifecycleState === ExtensionLifecycleState.DESTROYED ||
         extSnap.lifecycleState === ExtensionLifecycleState.TEARDOWN_STARTED ||
         extSnap.lifecycleState === ExtensionLifecycleState.IDLE
       );
-      const extDestroySucceeded: boolean = !extStale && extSnap.destroyResult === VpnDestroyResult.SUCCEEDED;
+      const extDestroySucceeded: boolean = extBelongsToStop && extSnap.destroyResult === VpnDestroyResult.SUCCEEDED;
 
       // Case A: Extension confirmed destroy() succeeded and OS no longer reports an active VPN net
       if (extDestroySucceeded && osVpnCheck !== SystemVpnActiveCheck.VPN_STILL_ACTIVE) {
@@ -83,7 +87,7 @@ export class VpnStateReconciler {
         idleSnap.generation = uiControl.generation;
         idleSnap.updatedAtMs = Math.max(uiControl.updatedAtMs, extSnap.updatedAtMs);
         idleSnap.tunFd = -1;
-        idleSnap.previousTunFd = extSnap.previousTunFd;
+        idleSnap.previousTunFd = extSnap.previousTunFd >= 0 ? extSnap.previousTunFd : extSnap.tunFd;
         idleSnap.protectProcessNetStatus = extSnap.protectProcessNetStatus;
         idleSnap.authorizationGranted = uiControl.authorizationGranted;
         idleSnap.activeSplitMode = uiControl.activeSplitMode;
@@ -99,9 +103,9 @@ export class VpnStateReconciler {
         (osVpnCheck === SystemVpnActiveCheck.UNAVAILABLE && (extExitedOrDestroyed || extStale))
       );
       if (confirmedBySystemAndNoActiveVpn) {
-        const prevFd: number = !extStale && extSnap.previousTunFd >= 0
+        const prevFd: number = extBelongsToStop && extSnap.previousTunFd >= 0
           ? extSnap.previousTunFd
-          : (!extStale && extSnap.tunFd >= 0 ? extSnap.tunFd : -1);
+          : (extBelongsToStop && extSnap.tunFd >= 0 ? extSnap.tunFd : -1);
         const recoveredSnap: VpnProbeSnapshot = createIdleVpnSnapshot();
         recoveredSnap.requestId = uiControl.requestId;
         recoveredSnap.generation = uiControl.generation;
@@ -125,12 +129,12 @@ export class VpnStateReconciler {
       stoppingSnap.requestId = uiControl.requestId;
       stoppingSnap.generation = uiControl.generation;
       stoppingSnap.updatedAtMs = Math.max(uiControl.updatedAtMs, extSnap.updatedAtMs);
-      stoppingSnap.tunFd = !extStale && extSnap.extensionAlive ? extSnap.tunFd : -1;
-      stoppingSnap.previousTunFd = !extStale ? extSnap.previousTunFd : -1;
+      stoppingSnap.tunFd = extBelongsToStop && extSnap.extensionAlive ? extSnap.tunFd : -1;
+      stoppingSnap.previousTunFd = extBelongsToStop ? extSnap.previousTunFd : -1;
       stoppingSnap.protectProcessNetStatus = extSnap.protectProcessNetStatus;
       stoppingSnap.authorizationGranted = uiControl.authorizationGranted;
       stoppingSnap.activeSplitMode = uiControl.activeSplitMode;
-      stoppingSnap.extensionAlive = !extStale ? extSnap.extensionAlive : false;
+      stoppingSnap.extensionAlive = extBelongsToStop ? extSnap.extensionAlive : false;
       stoppingSnap.lastErrorCode = uiControl.lastErrorCode;
       stoppingSnap.lastErrorMessage = uiControl.lastErrorMessage;
       stoppingSnap.note = osVpnCheck === SystemVpnActiveCheck.VPN_STILL_ACTIVE
@@ -214,6 +218,7 @@ export class VpnStateReconciler {
         extErr.authorizationGranted = uiControl.authorizationGranted;
         extErr.lastErrorCode = extSnap.lastErrorCode;
         extErr.lastErrorMessage = extSnap.lastErrorMessage;
+        extErr.coreErrorCode = extSnap.coreErrorCode;
         extErr.activeSplitMode = extSnap.activeSplitMode;
         extErr.appliedSplitCount = extSnap.appliedSplitCount;
         extErr.extensionAlive = extSnap.extensionAlive;
@@ -239,6 +244,7 @@ export class VpnStateReconciler {
             : (extSnap.tunFd >= 0 ? true : null),
           lastErrorCode: extSnap.lastErrorCode,
           lastErrorMessage: extSnap.lastErrorMessage,
+          coreErrorCode: extSnap.coreErrorCode,
           activeSplitMode: extSnap.activeSplitMode,
           appliedSplitCount: extSnap.appliedSplitCount,
           extensionAlive: extSnap.extensionAlive,

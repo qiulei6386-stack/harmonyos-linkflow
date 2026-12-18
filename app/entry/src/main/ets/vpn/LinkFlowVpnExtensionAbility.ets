@@ -17,6 +17,8 @@ import type {
 import { ProbeBridge } from '../common/ProbeBridge';
 import { VpnConfigRules } from '../common/VpnConfigRules';
 import type { ValidatedVpnDescriptor } from '../common/VpnConfigRules';
+import { NativeCoreAdapter } from '../core/NativeCoreAdapter';
+import type { NativeCoreActionResult } from '../core/NativeCoreAdapter';
 
 const LOG_DOMAIN: number = 0xD001;
 const LOG_TAG: string = 'LinkFlowVpnExt';
@@ -31,11 +33,14 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private activeSplitMode: SplitTunnelMode = SplitTunnelMode.ALL_APPS;
   private protectStatus: string = 'not_tested';
   private destroying: boolean = false;
+  private coreRunning: boolean = false;
+  private coreEnabledForSession: boolean = false;
   private extEventSeq: number = 0;
 
   onCreate(want: Want): void {
     const now: number = Date.now();
     this.destroying = false;
+    this.coreRunning = false;
     this.bridge = new ProbeBridge(this.context.filesDir, 'ext');
 
     const loaded: VpnProbeRequest | null = this.bridge.loadRequest();
@@ -46,6 +51,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.activeGeneration = myGen;
     this.activeRequestId = request.requestId;
     this.activeSplitMode = request.splitMode;
+    this.coreEnabledForSession = request.enableSingBoxCore === true;
     this.protectStatus = 'pending';
 
     const createdSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
@@ -54,14 +60,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       ConnectionState.CONNECTING,
       true
     );
-    createdSnap.note = 'VpnExtensionAbility.onCreate started; preparing VpnConnection.';
+    createdSnap.note = this.coreEnabledForSession
+      ? 'VpnExtensionAbility.onCreate started (Stage 2 sing-box mode).'
+      : 'VpnExtensionAbility.onCreate started (Stage 1 TUN probe mode).';
     this.saveExtensionSnapshot(createdSnap);
 
     this.recordEvent(
       'vpn',
       'info',
       0,
-      `VpnExtensionAbility.onCreate invoked (bundle=${want.bundleName ?? 'self'}, gen=${myGen})`
+      `VpnExtensionAbility.onCreate invoked (bundle=${want.bundleName ?? 'self'}, gen=${myGen}, core=${this.coreEnabledForSession})`
     );
     this.registerNetworkObserver();
     void this.initializeProbeTunnel(want, request, myGen);
@@ -70,10 +78,22 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   onDestroy(): void {
     const now: number = Date.now();
     this.destroying = true;
-    hilog.info(LOG_DOMAIN, LOG_TAG, 'LinkFlowVpnExtensionAbility onDestroy (gen=%{public}d, fd=%{public}d)',
-      this.activeGeneration, this.currentTunFd);
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'LinkFlowVpnExtensionAbility onDestroy (gen=%{public}d, fd=%{public}d, core=%{public}s)',
+      this.activeGeneration, this.currentTunFd, String(this.coreRunning));
 
     this.unregisterNetworkObserver();
+
+    // Stop sing-box engine BEFORE closing or destroying TUN fd so goroutines unwind cleanly.
+    if (this.coreRunning || this.coreEnabledForSession) {
+      const coreStop: NativeCoreActionResult = NativeCoreAdapter.stopCore();
+      this.coreRunning = false;
+      this.recordEvent(
+        'vpn',
+        coreStop.ok ? 'info' : 'warn',
+        0,
+        `NativeCoreAdapter.stopCore onDestroy ok=${coreStop.ok} detail=${coreStop.detail} err=${coreStop.errorCode}`
+      );
+    }
 
     const prevFd: number = this.currentTunFd;
     const conn: vpnExtension.VpnConnection | null = this.vpnConnection;
@@ -90,6 +110,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       phase: Stage1ProbePhase.STOPPING,
       connectionStateMirror: ConnectionState.DISCONNECTING,
       dataPlaneAttached: false,
+      coreRunning: false,
       tunFd: -1,
       previousTunFd: prevFd,
       protectProcessNetStatus: this.protectStatus,
@@ -108,7 +129,12 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     if (conn !== null) {
       void this.finalizeDestroy(conn, prevFd, myGen, reqId);
     } else {
-      const doneSnap: ExtensionRuntimeSnapshot = this.buildDestroyedSnapshot(myGen, reqId, prevFd, 'VpnExtensionAbility destroyed (no active VpnConnection).');
+      const doneSnap: ExtensionRuntimeSnapshot = this.buildDestroyedSnapshot(
+        myGen,
+        reqId,
+        prevFd,
+        'VpnExtensionAbility destroyed (no active VpnConnection).'
+      );
       this.saveExtensionSnapshot(doneSnap);
       this.recordEvent('vpn', 'info', 0, 'VpnExtensionAbility.onDestroy completed (no handle)');
     }
@@ -135,10 +161,33 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       );
       failSnap.lastErrorCode = 401;
       failSnap.lastErrorMessage = descriptor.errors.join('; ');
-      failSnap.note = 'Stage 1 config validation failed before calling VpnConnection.create().';
+      failSnap.note = 'Pre-flight config validation failed before calling VpnConnection.create().';
       this.saveExtensionSnapshot(failSnap);
       this.recordEvent('vpn', 'error', 401, failSnap.lastErrorMessage);
       return;
+    }
+
+    let singBoxConfigJson: string = '';
+    if (request.enableSingBoxCore === true) {
+      const loadedConfig: string | null = this.bridge !== null
+        ? this.bridge.loadSingBoxConfig(request.singBoxConfigPath)
+        : null;
+      if (loadedConfig === null || loadedConfig.trim().length === 0) {
+        const cfgErrSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
+          ExtensionLifecycleState.ERROR,
+          Stage1ProbePhase.ERROR,
+          ConnectionState.FAILED,
+          false
+        );
+        cfgErrSnap.lastErrorCode = -2002;
+        cfgErrSnap.coreErrorCode = 'ERR_CONFIG_MISSING';
+        cfgErrSnap.lastErrorMessage = 'Missing sing-box config JSON in sandbox for Stage 2 session.';
+        cfgErrSnap.note = cfgErrSnap.lastErrorMessage;
+        this.saveExtensionSnapshot(cfgErrSnap);
+        this.recordEvent('vpn', 'error', -2002, cfgErrSnap.lastErrorMessage);
+        return;
+      }
+      singBoxConfigJson = loadedConfig;
     }
 
     let localConn: vpnExtension.VpnConnection | null = null;
@@ -166,7 +215,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
 
-    // Step 1: Attempt process-level physical network protection (API 22+)
+    // Step 1: Process-level physical network protection (API 22+)
     try {
       await localConn.protectProcessNet();
       this.protectStatus = 'ok (API 22+ protectProcessNet succeeded)';
@@ -248,17 +297,93 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
 
       this.currentTunFd = tunFd;
-      const activeSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
+      this.recordEvent('vpn', 'info', 0, `VpnConnection.create() succeeded, tunFd=${tunFd}`);
+
+      // Step 4A: Stage 1 TUN-only probe mode (explicitly not CONNECTED)
+      if (request.enableSingBoxCore !== true) {
+        const activeSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
+          ExtensionLifecycleState.ACTIVE,
+          Stage1ProbePhase.TUN_PROBE_ACTIVE,
+          ConnectionState.DISCONNECTED,
+          true
+        );
+        activeSnap.tunFd = tunFd;
+        activeSnap.appliedSplitCount = splitCount;
+        activeSnap.note = `TUN interface created (fd=${tunFd}). Stage 1 probe mode: no proxy core attached.`;
+        this.saveExtensionSnapshot(activeSnap);
+        return;
+      }
+
+      // Step 4B: Stage 2 Mode -> Attach real sing-box core via NAPI + dlopen("libsingbox.so")
+      const workDir: string = `${this.context.filesDir}/singbox_work`;
+      const cacheDir: string = `${this.context.cacheDir}/singbox_cache`;
+      const memLimit: number = request.memLimitMb !== undefined && request.memLimitMb > 0
+        ? request.memLimitMb
+        : 40;
+      const startRes: NativeCoreActionResult = NativeCoreAdapter.startCore(
+        tunFd,
+        singBoxConfigJson,
+        workDir,
+        cacheDir,
+        memLimit
+      );
+
+      if (!startRes.ok || !startRes.running) {
+        // Fail-closed: tear down the TUN fd cleanly so no orphan VPN route remains without core data plane!
+        const errCodeStr: string = startRes.errorCode.length > 0 ? startRes.errorCode : 'ERR_CORE_START_FAILED';
+        const errMsgStr: string = startRes.errorMessage.length > 0
+          ? startRes.errorMessage
+          : 'libsingbox.so failed to start with real TUN fd';
+        this.recordEvent('vpn', 'error', -2001, `sing-box startCore failed [${errCodeStr}]: ${errMsgStr}; releasing TUN fd=${tunFd}`);
+        try {
+          await localConn.destroy();
+        } catch (_destroyErr) {
+          // ignore destroy cleanup error after core failure
+        }
+        this.vpnConnection = null;
+        this.currentTunFd = -1;
+        this.coreRunning = false;
+
+        const coreFailSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
+          ExtensionLifecycleState.ERROR,
+          Stage1ProbePhase.ERROR,
+          ConnectionState.FAILED,
+          false
+        );
+        coreFailSnap.tunFd = -1;
+        coreFailSnap.previousTunFd = tunFd;
+        coreFailSnap.appliedSplitCount = splitCount;
+        coreFailSnap.coreRunning = false;
+        coreFailSnap.dataPlaneAttached = false;
+        coreFailSnap.lastErrorCode = -2001;
+        coreFailSnap.coreErrorCode = errCodeStr;
+        coreFailSnap.lastErrorMessage = `${errCodeStr}: ${errMsgStr}`;
+        coreFailSnap.note = `Real TUN fd=${tunFd} was acquired and released cleanly after sing-box core reported ${errCodeStr}.`;
+        this.saveExtensionSnapshot(coreFailSnap);
+        return;
+      }
+
+      if (request.desiredPowerMode !== undefined && request.desiredPowerMode.length > 0) {
+        NativeCoreAdapter.updatePowerMode(request.desiredPowerMode);
+      }
+
+      this.coreRunning = true;
+      const isDryRun: boolean = request.isDryRunOnly === true;
+      const stage2Snap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
         ExtensionLifecycleState.ACTIVE,
         Stage1ProbePhase.TUN_PROBE_ACTIVE,
-        ConnectionState.DISCONNECTED,
+        isDryRun ? ConnectionState.DISCONNECTED : ConnectionState.CONNECTED,
         true
       );
-      activeSnap.tunFd = tunFd;
-      activeSnap.appliedSplitCount = splitCount;
-      activeSnap.note = `TUN interface created (fd=${tunFd}). Stage 1 probe mode: no proxy core attached.`;
-      this.saveExtensionSnapshot(activeSnap);
-      this.recordEvent('vpn', 'info', 0, `VpnConnection.create() succeeded, tunFd=${tunFd}`);
+      stage2Snap.tunFd = tunFd;
+      stage2Snap.appliedSplitCount = splitCount;
+      stage2Snap.dataPlaneAttached = true;
+      stage2Snap.coreRunning = true;
+      stage2Snap.note = isDryRun
+        ? `Dry-run local TUN + sing-box core active (fd=${tunFd}, no remote proxy configured).`
+        : `sing-box core attached and running on real TUN fd=${tunFd}.`;
+      this.saveExtensionSnapshot(stage2Snap);
+      this.recordEvent('vpn', 'info', 0, `sing-box core started (sessionId=${startRes.sessionId}, tunFd=${tunFd}, dryRun=${isDryRun})`);
     } catch (err) {
       if (this.destroying || this.activeGeneration !== myGen) {
         return;
@@ -287,6 +412,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     myGen: number,
     stage: string
   ): Promise<void> {
+    if (this.coreRunning) {
+      NativeCoreAdapter.stopCore();
+      this.coreRunning = false;
+    }
     try {
       await conn.destroy();
       this.recordEvent('vpn', 'warn', 0, `Aborted stale setup (${stage}, gen=${myGen}, fd=${tunFd}) and destroyed handle`);
@@ -334,6 +463,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         phase: Stage1ProbePhase.ERROR,
         connectionStateMirror: ConnectionState.FAILED,
         dataPlaneAttached: false,
+        coreRunning: false,
         tunFd: -1,
         previousTunFd: prevFd,
         protectProcessNetStatus: this.protectStatus,
@@ -363,6 +493,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       phase: phase,
       connectionStateMirror: stateMirror,
       dataPlaneAttached: false,
+      coreRunning: this.coreRunning,
       tunFd: -1,
       previousTunFd: -1,
       protectProcessNetStatus: this.protectStatus,
@@ -390,6 +521,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       phase: Stage1ProbePhase.IDLE,
       connectionStateMirror: ConnectionState.DISCONNECTED,
       dataPlaneAttached: false,
+      coreRunning: false,
       tunFd: -1,
       previousTunFd: prevFd,
       protectProcessNetStatus: this.protectStatus,
@@ -423,6 +555,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       const conn: connection.NetConnection = connection.createNetConnection();
       conn.on('netAvailable', (netHandle: connection.NetHandle) => {
         this.recordEvent('network', 'info', 0, `[ext] netAvailable netId=${netHandle.netId}`);
+        if (this.coreRunning) {
+          NativeCoreAdapter.notifyNetworkChange('AVAILABLE', netHandle.netId, true);
+        }
       });
       conn.on('netCapabilitiesChange', (data: connection.NetCapabilityInfo) => {
         const bearers: Array<string> = this.mapBearers(data.netCap.bearerTypes);
@@ -432,12 +567,22 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           0,
           `[ext] netCapabilitiesChange netId=${data.netHandle.netId} bearers=${bearers.join(',')}`
         );
+        if (this.coreRunning && bearers.indexOf('VPN') < 0) {
+          const primary: string = bearers.length > 0 ? bearers[0] : 'UNKNOWN';
+          NativeCoreAdapter.notifyNetworkChange(primary, data.netHandle.netId, true);
+        }
       });
       conn.on('netLost', (netHandle: connection.NetHandle) => {
         this.recordEvent('network', 'warn', 0, `[ext] netLost netId=${netHandle.netId}`);
+        if (this.coreRunning) {
+          NativeCoreAdapter.notifyNetworkChange('LOST', netHandle.netId, false);
+        }
       });
       conn.on('netUnavailable', () => {
         this.recordEvent('network', 'warn', 0, '[ext] netUnavailable');
+        if (this.coreRunning) {
+          NativeCoreAdapter.notifyNetworkChange('NONE', 0, false);
+        }
       });
       conn.register((err: BusinessError) => {
         if (err) {

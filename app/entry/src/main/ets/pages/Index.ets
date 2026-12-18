@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import {
   AppVisibilityOutcome,
+  ConnectionState,
   SplitTunnelMode,
   Stage1ProbePhase,
   createIdleVpnSnapshot
@@ -15,6 +16,17 @@ import type {
 import { PresetAppEntry, PresetCatalogDocument, createInitialPresetCatalog } from '../common/PresetCatalog';
 import { VpnConfigRules } from '../common/VpnConfigRules';
 import { SystemProbeService } from '../services/SystemProbeService';
+import { ConnectionController } from '../core/ConnectionController';
+import type { Stage2NativeProbeSummary } from '../core/ConnectionController';
+import type { ConnectionStateSnapshot } from '../core/ConnectionStateMachine';
+import { ProfileConfigManager } from '../core/ProfileConfigManager';
+import type {
+  AuthorizedOutboundProfile,
+  ConfigValidationResult,
+  DnsPolicyConfig,
+  TunRuntimeConfig
+} from '../core/ProfileConfigManager';
+import type { StabilityTelemetrySnapshot } from '../core/TelemetryMetrics';
 
 @Entry
 @Component
@@ -33,19 +45,49 @@ struct Index {
   @State private presetCatalog: PresetCatalogDocument = createInitialPresetCatalog();
   @State private uiVisible: boolean = true;
 
+  // Stage 2 state mirrors driven strictly by ArkUI-decoupled ConnectionController
+  @State private stage2State: ConnectionStateSnapshot = {
+    state: ConnectionState.DISCONNECTED,
+    generation: 0,
+    sessionId: '',
+    tunFd: -1,
+    coreRunning: false,
+    dataPlaneVerified: false,
+    reason: '未启动阶段二核心',
+    errorCode: '',
+    errorMessage: '',
+    updatedAtMs: 0,
+    connectedSinceMs: 0,
+    history: []
+  };
+  @State private stage2Telemetry: StabilityTelemetrySnapshot | null = null;
+  @State private nativeProbe: Stage2NativeProbeSummary | null = null;
+  @State private stage2ConfigSummary: string = '尚未校验 Stage 2 配置';
+  @State private stage2NotifyStatus: string = '通知状态待检查';
+  @State private stage2ExportPath: string = '';
+  @State private stage2DryRunMode: boolean = true;
+
   private probeService: SystemProbeService | null = null;
+  private connectionController: ConnectionController | null = null;
   private refreshTimerId: number = -1;
 
   aboutToAppear(): void {
     const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.probeService = new SystemProbeService(ctx);
+    this.connectionController = new ConnectionController(this.probeService);
     this.probeService.startNetworkMonitor();
     this.powerSnapshot = this.probeService.samplePowerAndDevice();
+    this.connectionController.onPowerSampled(this.powerSnapshot, true);
+    this.nativeProbe = this.connectionController.probeNativeEnvironment();
     this.syncFromBridge();
+    this.consumePendingNotificationAction();
   }
 
   aboutToDisappear(): void {
     this.stopRefreshTimer();
+    if (this.connectionController !== null) {
+      this.connectionController.dispose();
+    }
     if (this.probeService !== null) {
       this.probeService.dispose();
     }
@@ -53,10 +95,15 @@ struct Index {
 
   onPageShow(): void {
     this.uiVisible = true;
+    if (this.connectionController !== null) {
+      this.connectionController.onVisibilityChanged(true, this.powerSnapshot);
+    }
+    this.consumePendingNotificationAction();
     this.syncFromBridge();
     if (this.probeService !== null) {
       void this.probeService.refreshSnapshotWithSystemCheck().then((snap: VpnProbeSnapshot) => {
         this.vpnSnapshot = snap;
+        this.syncStage2FromController();
       });
     }
     this.startRefreshTimer();
@@ -65,6 +112,22 @@ struct Index {
   onPageHide(): void {
     this.uiVisible = false;
     this.stopRefreshTimer();
+    if (this.connectionController !== null) {
+      this.connectionController.onVisibilityChanged(false, this.powerSnapshot);
+    }
+  }
+
+  private consumePendingNotificationAction(): void {
+    if (this.connectionController === null) {
+      return;
+    }
+    const action: string | undefined = AppStorage.get<string>('linkflowPendingNotificationAction');
+    if (action !== undefined && action.length > 0) {
+      AppStorage.setOrCreate<string>('linkflowPendingNotificationAction', '');
+      void this.connectionController.handleNotificationAction(action).then(() => {
+        this.syncFromBridge();
+      });
+    }
   }
 
   private startRefreshTimer(): void {
@@ -77,6 +140,7 @@ struct Index {
         if (this.probeService !== null && this.vpnSnapshot.phase === Stage1ProbePhase.STOPPING) {
           void this.probeService.refreshSnapshotWithSystemCheck().then((snap: VpnProbeSnapshot) => {
             this.vpnSnapshot = snap;
+            this.syncStage2FromController();
           });
         }
       }
@@ -88,6 +152,16 @@ struct Index {
       clearInterval(this.refreshTimerId);
       this.refreshTimerId = -1;
     }
+  }
+
+  private syncStage2FromController(): void {
+    if (this.connectionController === null) {
+      return;
+    }
+    this.stage2State = this.connectionController.syncStateFromRuntime();
+    this.stage2Telemetry = this.connectionController.getTelemetrySnapshot();
+    this.stage2ConfigSummary = this.connectionController.getLastConfigSummary();
+    this.stage2NotifyStatus = this.connectionController.getNotificationStatus().statusNote;
   }
 
   private syncFromBridge(): void {
@@ -104,6 +178,7 @@ struct Index {
       recent.push(allEvents[i]);
     }
     this.probeEvents = recent;
+    this.syncStage2FromController();
   }
 
   private phaseBadgeColor(phase: Stage1ProbePhase): string {
@@ -199,6 +274,23 @@ struct Index {
     }
   }
 
+  private connectionStateColor(state: ConnectionState): string {
+    switch (state) {
+      case ConnectionState.CONNECTED:
+        return '#22C55E';
+      case ConnectionState.CONNECTING:
+      case ConnectionState.DISCONNECTING:
+      case ConnectionState.RETRYING:
+        return '#F59E0B';
+      case ConnectionState.ACTION_REQUIRED:
+        return '#FB923C';
+      case ConnectionState.FAILED:
+        return '#EF4444';
+      default:
+        return '#64748B';
+    }
+  }
+
   @Builder
   private buildSectionHeader(title: string, subtitle: string) {
     Column({ space: 2 }) {
@@ -219,11 +311,11 @@ struct Index {
       // Top header
       Row() {
         Column({ space: 2 }) {
-          Text('LinkFlow · 阶段一验证探针')
+          Text('LinkFlow · 阶段一回归 & 阶段二内核')
             .fontSize(18)
             .fontWeight(FontWeight.Bold)
             .fontColor('#F8FAFC')
-          Text('HarmonyOS 7.0 (API 26) 官方能力与真机实测台')
+          Text('HarmonyOS 7.0 (API 26) · 路线 A (sing-box + 内置 TUN)')
             .fontSize(11)
             .fontColor('#94A3B8')
         }
@@ -544,6 +636,9 @@ struct Index {
               .onClick(() => {
                 if (this.probeService !== null) {
                   this.powerSnapshot = this.probeService.samplePowerAndDevice();
+                  if (this.connectionController !== null) {
+                    this.connectionController.onPowerSampled(this.powerSnapshot, this.uiVisible);
+                  }
                   this.syncFromBridge();
                 }
               })
@@ -621,6 +716,192 @@ struct Index {
               .backgroundColor('#0B1018')
               .borderRadius(6)
             }, (ev: ProbeEvent) => ev.id)
+          }
+          .padding(14)
+          .backgroundColor('#131B26')
+          .borderRadius(14)
+          .border({ width: 1, color: '#233044' })
+
+          // 6. Stage 2 Core Integration, 7-State Machine & Telemetry Card
+          Column({ space: 10 }) {
+            this.buildSectionHeader(
+              '6. 阶段二：sing-box 核心集成与七态状态机',
+              'Route A (GPL-3.0-or-later) · Native NAPI / OH_NetConn / TUN fd 绑定'
+            )
+
+            Row({ space: 8 }) {
+              Circle({ width: 10, height: 10 })
+                .fill(this.connectionStateColor(this.stage2State.state))
+              Text(`七态状态: ${this.stage2State.state} (gen=${this.stage2State.generation})`)
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#F8FAFC')
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .padding(10)
+            .backgroundColor('#1A2433')
+            .borderRadius(10)
+
+            Column({ space: 3 }) {
+              Text(`TUN fd: ${this.stage2State.tunFd} | coreRunning: ${this.stage2State.coreRunning} | verified: ${this.stage2State.dataPlaneVerified}`)
+                .fontSize(11)
+                .fontColor('#E2E8F0')
+              Text(`说明: ${this.stage2State.reason}`)
+                .fontSize(11)
+                .fontColor('#94A3B8')
+              if (this.stage2State.errorCode.length > 0) {
+                Text(`错误: ${this.stage2State.errorCode} · ${this.stage2State.errorMessage}`)
+                  .fontSize(11)
+                  .fontColor('#EF4444')
+              }
+              if (this.nativeProbe !== null) {
+                Text(
+                  `Native SO: ${this.nativeProbe.coreProbe.loaded ? '已加载' : '未加载'} (${this.nativeProbe.coreProbe.errorCode || this.nativeProbe.coreProbe.version}) | ` +
+                  `物理出站: ${this.nativeProbe.physicalNet.ok ? `${this.nativeProbe.physicalNet.bearer}(net=${this.nativeProbe.physicalNet.netId})` : '不可用'}`
+                )
+                  .fontSize(11)
+                  .fontColor('#4DA3FF')
+              }
+              Text(`配置检查: ${this.stage2ConfigSummary}`)
+                .fontSize(11)
+                .fontColor('#94A3B8')
+              Text(`通知卡片: ${this.stage2NotifyStatus}`)
+                .fontSize(11)
+                .fontColor('#94A3B8')
+              if (this.stage2Telemetry !== null) {
+                Text(
+                  `遥测指标 · 会话=${this.stage2Telemetry.sessionStartCount} 重连=${this.stage2Telemetry.reconnectAttemptCount} ` +
+                  `切网=${this.stage2Telemetry.networkSwitchCount} 回收=${this.stage2Telemetry.serviceReclaimCount}`
+                )
+                  .fontSize(11)
+                  .fontColor('#64748B')
+              }
+            }
+            .alignItems(HorizontalAlign.Start)
+            .width('100%')
+
+            Row() {
+              Text('Dry-Run 链路验证模式 (无真实凭据)')
+                .fontSize(12)
+                .fontColor('#E2E8F0')
+                .layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.stage2DryRunMode })
+                .selectedColor('#2F80FF')
+                .onChange((isOn: boolean) => {
+                  this.stage2DryRunMode = isOn;
+                })
+            }
+            .width('100%')
+
+            Row({ space: 8 }) {
+              Button('探测 Native / 网卡')
+                .fontSize(12)
+                .height(36)
+                .backgroundColor('#1A2433')
+                .fontColor('#4DA3FF')
+                .border({ width: 1, color: '#233044' })
+                .layoutWeight(1)
+                .onClick(() => {
+                  if (this.connectionController !== null) {
+                    this.nativeProbe = this.connectionController.probeNativeEnvironment();
+                    this.syncStage2FromController();
+                  }
+                })
+              Button('校验 Stage 2 配置')
+                .fontSize(12)
+                .height(36)
+                .backgroundColor('#1A2433')
+                .fontColor('#4DA3FF')
+                .border({ width: 1, color: '#233044' })
+                .layoutWeight(1)
+                .onClick(() => {
+                  if (this.connectionController !== null) {
+                    const tpl: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
+                    const dnsCfg: DnsPolicyConfig = ProfileConfigManager.createDefaultDnsPolicy();
+                    const tunCfg: TunRuntimeConfig = ProfileConfigManager.createDefaultTunRuntimeConfig();
+                    tunCfg.splitMode = this.splitMode;
+                    tunCfg.splitBundleNames = this.manualBundles;
+                    const res: ConfigValidationResult = this.connectionController.validateConfiguration(
+                      tpl,
+                      dnsCfg,
+                      tunCfg,
+                      this.stage2DryRunMode
+                    );
+                    this.stage2ConfigSummary = res.valid
+                      ? this.connectionController.getLastConfigSummary()
+                      : `配置无效: ${res.errors.join('; ')}`;
+                    this.syncStage2FromController();
+                  }
+                })
+            }
+            .width('100%')
+
+            Row({ space: 8 }) {
+              Button('启动 Stage 2 核心')
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .height(40)
+                .backgroundColor('#1E6FFF')
+                .fontColor('#F8FAFC')
+                .layoutWeight(1)
+                .onClick(() => {
+                  if (this.connectionController !== null) {
+                    const tpl: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
+                    const dnsCfg: DnsPolicyConfig = ProfileConfigManager.createDefaultDnsPolicy();
+                    const tunCfg: TunRuntimeConfig = ProfileConfigManager.createDefaultTunRuntimeConfig();
+                    tunCfg.splitMode = this.splitMode;
+                    tunCfg.splitBundleNames = this.manualBundles;
+                    void this.connectionController.startStage2Session(
+                      tpl,
+                      dnsCfg,
+                      tunCfg,
+                      this.isDefaultRouteProbe,
+                      this.stage2DryRunMode
+                    ).then(() => {
+                      this.syncFromBridge();
+                    });
+                  }
+                })
+              Button('停止核心')
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .height(40)
+                .backgroundColor('#1A2433')
+                .fontColor('#E2E8F0')
+                .border({ width: 1, color: '#233044' })
+                .layoutWeight(1)
+                .onClick(() => {
+                  if (this.connectionController !== null) {
+                    void this.connectionController.stopSession().then(() => {
+                      this.syncFromBridge();
+                    });
+                  }
+                })
+            }
+            .width('100%')
+
+            Button('导出 Stage 2 脱敏遥测报告 (JSON)')
+              .fontSize(12)
+              .height(36)
+              .width('100%')
+              .backgroundColor('#1A2433')
+              .fontColor('#22C55E')
+              .border({ width: 1, color: '#233044' })
+              .onClick(() => {
+                if (this.connectionController !== null) {
+                  const p: string | null = this.connectionController.exportSanitizedStage2Report();
+                  this.stage2ExportPath = p !== null ? p : '导出失败';
+                  this.syncStage2FromController();
+                }
+              })
+
+            if (this.stage2ExportPath.length > 0) {
+              Text(`阶段二报告: ${this.stage2ExportPath}`)
+                .fontSize(11)
+                .fontColor('#22C55E')
+                .width('100%')
+            }
           }
           .padding(14)
           .backgroundColor('#131B26')

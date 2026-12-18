@@ -1,0 +1,6 @@
+{
+  "name": "liblinkflow_napi.so",
+  "types": "./index.d.ts",
+  "version": "0.1.0",
+  "description": "LinkFlow Stage 2 native C++ NAPI bridge for libsingbox.so and OH_NetConn socket binding."
+}

@@ -1,0 +1,53 @@
+{
+  "lockVersion": 1,
+  "selectedRoute": "route_a_sing_box_builtin_tun",
+  "projectLicense": "GPL-3.0-or-later",
+  "upstreamCore": {
+    "name": "sing-box",
+    "repository": "https://github.com/SagerNet/sing-box",
+    "module": "github.com/sagernet/sing-box",
+    "versionTag": "v1.14.9",
+    "commitSha": "45705f2fd5aaece9b64ee55802b5ec04e658c6a0",
+    "license": "GPL-3.0-or-later",
+    "goVersionRequired": "1.26.0",
+    "dependenciesPinned": {
+      "github.com/sagernet/sing": "v0.9.7-0.20261206004712-46da6330808e",
+      "github.com/sagernet/sing-tun": "v0.9.7-0.20261210153310-9920e8469dfc"
+    },
+    "recommendedBuildTags": [
+      "singbox",
+      "with_gvisor",
+      "with_quic",
+      "with_utls",
+      "with_wireguard",
+      "with_embedded_certificate"
+    ],
+    "excludedBloatFeatures": [
+      "with_clash_api",
+      "with_v2ray_api",
+      "with_acme",
+      "with_tailscale"
+    ]
+  },
+  "toolchain": {
+    "name": "ohos-go",
+    "repository": "https://github.com/star4277/ohos-go",
+    "versionTag": "v1.26.5-beta1",
+    "commitSha": "19667c7abfc332f848b5bd1f293e4aeb0e9991a9",
+    "license": "BSD-3-Clause",
+    "targetGoos": "openharmony",
+    "targetGoarch": "arm64",
+    "requiredTlsModel": "TLSDESC",
+    "forbiddenRelocations": [
+      "R_AARCH64_TLS_TPREL64",
+      "DF_STATIC_TLS"
+    ]
+  },
+  "patches": [],
+  "outputArtifact": {
+    "libraryName": "libsingbox.so",
+    "targetAbi": "arm64-v8a",
+    "packagedPath": "app/entry/libs/arm64-v8a/libsingbox.so",
+    "committedToGit": false
+  }
+}

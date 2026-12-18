@@ -1,0 +1,15 @@
+export const probeCoreLibrary: () => string;
+export const probePhysicalNet: () => string;
+export const checkConfig: (configJson: string) => string;
+export const startCore: (
+  tunFd: number,
+  configJson: string,
+  workDir: string,
+  cacheDir: string,
+  memLimitMb: number
+) => string;
+export const stopCore: () => string;
+export const notifyNetworkChange: (netType: string, netId: number, available: boolean) => string;
+export const updatePowerMode: (powerMode: string) => string;
+export const getCoreStatus: () => string;
+export const getCoreMetrics: () => string;

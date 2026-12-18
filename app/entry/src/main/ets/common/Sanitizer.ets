@@ -118,6 +118,7 @@ export class Sanitizer {
         authorizationGranted: report.vpnSnapshot.authorizationGranted,
         lastErrorCode: report.vpnSnapshot.lastErrorCode,
         lastErrorMessage: Sanitizer.redactText(report.vpnSnapshot.lastErrorMessage),
+        coreErrorCode: report.vpnSnapshot.coreErrorCode,
         activeSplitMode: report.vpnSnapshot.activeSplitMode,
         appliedSplitCount: report.vpnSnapshot.appliedSplitCount,
         extensionAlive: report.vpnSnapshot.extensionAlive,

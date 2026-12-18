@@ -293,8 +293,8 @@ describe('VpnStateReconciler.ets (Stage 1 Issue 1 Regression)', () => {
     uiControl.updatedAtMs = 2000;
 
     const extSnap = createDefaultExtensionSnapshot();
-    extSnap.generation = 1; // from start generation 1 < stop generation 2
-    extSnap.requestId = 'probe_100_1';
+    extSnap.generation = 1;
+    extSnap.requestId = 'probe_stop_req_1';
     extSnap.lifecycleState = ExtensionLifecycleState.TEARDOWN_STARTED;
     extSnap.phase = Stage1ProbePhase.STOPPING;
     extSnap.connectionStateMirror = ConnectionState.DISCONNECTING;
@@ -303,10 +303,12 @@ describe('VpnStateReconciler.ets (Stage 1 Issue 1 Regression)', () => {
     extSnap.extensionAlive = false;
     extSnap.destroyResult = VpnDestroyResult.PENDING;
 
+    uiControl.requestId = 'probe_stop_req_1';
     const reconciled = VpnStateReconciler.reconcile(uiControl, extSnap, SystemVpnActiveCheck.NO_VPN);
     assert.equal(reconciled.phase, Stage1ProbePhase.IDLE);
     assert.equal(reconciled.connectionStateMirror, ConnectionState.DISCONNECTED);
     assert.equal(reconciled.tunFd, -1);
+    assert.equal(reconciled.previousTunFd, 32);
     assert.equal(reconciled.extensionAlive, false);
     assert.equal(reconciled.dataPlaneAttached, false);
   });
@@ -325,11 +327,13 @@ describe('VpnStateReconciler.ets (Stage 1 Issue 1 Regression)', () => {
 
     const uiControl = createDefaultUiControlState();
     uiControl.generation = 2;
+    uiControl.requestId = 'probe_still_active';
     uiControl.desiredAction = DesiredVpnAction.STOP;
     uiControl.stopConfirmedBySystem = true;
 
     const extSnap = createDefaultExtensionSnapshot();
     extSnap.generation = 2;
+    extSnap.requestId = 'probe_still_active';
     extSnap.lifecycleState = ExtensionLifecycleState.ACTIVE;
     extSnap.extensionAlive = true;
     extSnap.tunFd = 49;
@@ -377,7 +381,7 @@ describe('VpnStateReconciler.ets (Stage 1 Issue 1 Regression)', () => {
     assert.equal(reconciled.connectionStateMirror, ConnectionState.CONNECTING);
   });
 
-  it('preserves real destroy() failure error code instead of claiming IDLE', () => {
+  it('preserves real destroy() failure error code across stop generation bump when requestId matches', () => {
     const {
       ConnectionState,
       DesiredVpnAction,
@@ -391,22 +395,26 @@ describe('VpnStateReconciler.ets (Stage 1 Issue 1 Regression)', () => {
     const { VpnStateReconciler } = VpnStateReconcilerMod;
 
     const uiControl = createDefaultUiControlState();
-    uiControl.generation = 4;
+    uiControl.generation = 5; // stop bumped generation from 4 -> 5
+    uiControl.requestId = 'probe_err_4';
     uiControl.desiredAction = DesiredVpnAction.STOP;
     uiControl.stopConfirmedBySystem = true;
 
     const extSnap = createDefaultExtensionSnapshot();
     extSnap.generation = 4;
+    extSnap.requestId = 'probe_err_4';
     extSnap.lifecycleState = ExtensionLifecycleState.ERROR;
     extSnap.destroyResult = VpnDestroyResult.FAILED;
     extSnap.lastErrorCode = 2200003;
     extSnap.lastErrorMessage = 'System internal error on destroy';
     extSnap.tunFd = -1;
+    extSnap.previousTunFd = 32;
 
     const reconciled = VpnStateReconciler.reconcile(uiControl, extSnap, SystemVpnActiveCheck.NO_VPN);
     assert.equal(reconciled.phase, Stage1ProbePhase.ERROR);
     assert.equal(reconciled.connectionStateMirror, ConnectionState.FAILED);
     assert.equal(reconciled.lastErrorCode, 2200003);
+    assert.equal(reconciled.previousTunFd, 32);
     assert.ok(reconciled.lastErrorMessage.includes('destroy'));
   });
 

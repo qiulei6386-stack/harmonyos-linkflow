@@ -42,6 +42,7 @@ export class SystemProbeService {
   private sessionGeneration: number = 0;
   private lastOsVpnCheck: SystemVpnActiveCheck = SystemVpnActiveCheck.UNAVAILABLE;
   private uiEventSeq: number = 0;
+  private onNetworkEventHook: ((eventType: string, netId: number, bearers: Array<string>) => void) | null = null;
 
   public constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -51,6 +52,16 @@ export class SystemProbeService {
     const prevUi: UiVpnControlState = this.bridge.loadUiControlState();
     const prevExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
     this.sessionGeneration = Math.max(prevUi.generation, prevExt.generation);
+  }
+
+  public getBridge(): ProbeBridge {
+    return this.bridge;
+  }
+
+  public setNetworkEventHook(
+    hook: ((eventType: string, netId: number, bearers: Array<string>) => void) | null
+  ): void {
+    this.onNetworkEventHook = hook;
   }
 
   public getSelfBundleName(): string {
@@ -115,22 +126,70 @@ export class SystemProbeService {
     rawBundles: Array<string>,
     isDefaultRoute: boolean
   ): Promise<VpnProbeSnapshot> {
+    return this.startVpnInternal(splitMode, rawBundles, isDefaultRoute, false, '', 40, false, 'normal', 1400, '10.88.0.2', 24);
+  }
+
+  public async startStage2VpnSession(
+    splitMode: SplitTunnelMode,
+    rawBundles: Array<string>,
+    isDefaultRoute: boolean,
+    singBoxConfigPath: string,
+    memLimitMb: number,
+    isDryRunOnly: boolean,
+    desiredPowerMode: string,
+    mtu: number,
+    tunAddress: string,
+    prefixLength: number
+  ): Promise<VpnProbeSnapshot> {
+    return this.startVpnInternal(
+      splitMode,
+      rawBundles,
+      isDefaultRoute,
+      true,
+      singBoxConfigPath,
+      memLimitMb,
+      isDryRunOnly,
+      desiredPowerMode,
+      mtu,
+      tunAddress,
+      prefixLength
+    );
+  }
+
+  private async startVpnInternal(
+    splitMode: SplitTunnelMode,
+    rawBundles: Array<string>,
+    isDefaultRoute: boolean,
+    enableSingBoxCore: boolean,
+    singBoxConfigPath: string,
+    memLimitMb: number,
+    isDryRunOnly: boolean,
+    desiredPowerMode: string,
+    mtu: number,
+    tunAddress: string,
+    prefixLength: number
+  ): Promise<VpnProbeSnapshot> {
     const myGen: number = ++this.sessionGeneration;
     const now: number = Date.now();
     const request: VpnProbeRequest = {
       requestId: `probe_${now}_${myGen}`,
       generation: myGen,
       createdAtMs: now,
-      tunAddress: '10.88.0.2',
-      prefixLength: 24,
-      mtu: 1400,
+      tunAddress: tunAddress,
+      prefixLength: prefixLength,
+      mtu: mtu,
       dnsAddresses: ['223.5.5.5'],
       splitMode: splitMode,
       splitBundleNames: rawBundles,
       includeSelfInSplit: false,
       isDefaultRoute: isDefaultRoute,
       acceptIpv4: true,
-      acceptIpv6: false
+      acceptIpv6: false,
+      enableSingBoxCore: enableSingBoxCore,
+      singBoxConfigPath: singBoxConfigPath,
+      memLimitMb: memLimitMb,
+      isDryRunOnly: isDryRunOnly,
+      desiredPowerMode: desiredPowerMode
     };
 
     const validation = VpnConfigRules.buildProbeDescriptor(request, this.selfBundleName);
@@ -584,6 +643,9 @@ export class SystemProbeService {
       this.networkEvents.shift();
     }
     this.appendUiEvent('network', 'info', 0, `[ui] ${eventType} netId=${netId} ${detail}`);
+    if (this.onNetworkEventHook !== null) {
+      this.onNetworkEventHook(eventType, netId, bearers);
+    }
   }
 
   private mapBearers(types: Array<connection.NetBearType>): Array<string> {
