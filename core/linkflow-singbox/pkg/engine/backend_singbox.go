@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -126,27 +127,33 @@ func (s *singBoxInstance) Stop() error {
 	return b.Close()
 }
 
-func (s *singBoxInstance) NotifyNetworkChange(netType string, netID int, available bool) error {
+func (s *singBoxInstance) ApplyNetworkUpdate(update NetworkUpdate) (bool, bool, error) {
 	s.mu.Lock()
 	b := s.box
 	d := s.dnsRouter
 	p := s.platform
 	s.mu.Unlock()
 	if b == nil || p == nil {
-		return nil
+		return false, false, nil
 	}
 	if d != nil {
 		d.ClearCache()
 		d.ResetNetwork()
 	}
 	b.CloseIdleConnections()
+	routerReset := false
 	if router := b.Router(); router != nil {
 		router.ResetNetwork()
+		routerReset = true
 	}
+	if update.SoftResetOnly {
+		return routerReset, false, nil
+	}
+	ifaceReset := false
 	if p.monitor != nil {
-		p.monitor.HandleSystemNetworkChange(netType, netID, available)
+		ifaceReset = p.monitor.HandleSystemNetworkChange(update.Bearer, update.IfaceName, update.NetID, update.Available)
 	}
-	return nil
+	return routerReset, ifaceReset, nil
 }
 
 func (s *singBoxInstance) Stats() RuntimeTrafficStats {
@@ -533,26 +540,73 @@ func (m *ohosInterfaceMonitor) MyInterfaces() []string {
 	return out
 }
 
-func (m *ohosInterfaceMonitor) HandleSystemNetworkChange(_ string, _ int, available bool) {
+func (m *ohosInterfaceMonitor) HandleSystemNetworkChange(bearer string, preferredIface string, _ int, available bool) bool {
 	if m.platform.networkManager != nil {
 		_ = m.platform.networkManager.UpdateInterfaces()
 	}
 	m.mu.Lock()
+	prevName := ""
+	prevIndex := -1
+	if m.defaultIface != nil {
+		prevName = m.defaultIface.Name
+		prevIndex = m.defaultIface.Index
+	}
 	if !available {
 		m.defaultIface = nil
 	} else {
-		m.defaultIface = m.pickNonTunInterfaceLocked()
+		m.defaultIface = m.pickPhysicalInterfaceLocked(bearer, preferredIface)
 	}
 	iface := m.defaultIface
-	cbs := m.callbacks.Array()
+	nextName := ""
+	nextIndex := -1
+	if iface != nil {
+		nextName = iface.Name
+		nextIndex = iface.Index
+	}
+	changed := (prevName != nextName) || (prevIndex != nextIndex) || (!available && prevIndex != -1)
+	var cbs []tun.DefaultInterfaceUpdateCallback
+	if changed {
+		cbs = m.callbacks.Array()
+	}
 	m.mu.Unlock()
 
+	if !changed {
+		return false
+	}
 	for _, cb := range cbs {
 		cb(iface, 0)
 	}
+	return len(cbs) > 0 || changed
 }
 
-func (m *ohosInterfaceMonitor) pickNonTunInterfaceLocked() *control.Interface {
+func (m *ohosInterfaceMonitor) isIgnoredInterfaceName(name string) bool {
+	lower := strings.ToLower(name)
+	if strings.Contains(lower, "tun") || strings.Contains(lower, "vpn") {
+		return true
+	}
+	for _, mine := range m.myInterfaces {
+		if mine == name {
+			return true
+		}
+	}
+	return false
+}
+
+func interfaceMatchesBearer(name string, bearer string) bool {
+	lower := strings.ToLower(name)
+	switch strings.ToUpper(bearer) {
+	case "WIFI":
+		return strings.HasPrefix(lower, "wlan") || strings.HasPrefix(lower, "wifi")
+	case "CELLULAR":
+		return strings.HasPrefix(lower, "rmnet") || strings.HasPrefix(lower, "ccmni") || strings.HasPrefix(lower, "wwan") || strings.HasPrefix(lower, "pdp")
+	case "ETHERNET":
+		return strings.HasPrefix(lower, "eth") || strings.HasPrefix(lower, "en")
+	default:
+		return false
+	}
+}
+
+func (m *ohosInterfaceMonitor) pickPhysicalInterfaceLocked(bearer string, preferredIface string) *control.Interface {
 	if m.platform.networkManager == nil {
 		return nil
 	}
@@ -560,26 +614,37 @@ func (m *ohosInterfaceMonitor) pickNonTunInterfaceLocked() *control.Interface {
 	if err != nil {
 		return nil
 	}
+
+	var bearerCandidate *control.Interface
+	var fallbackCandidate *control.Interface
 	for _, ifi := range ifaces {
 		if (ifi.Flags&net.FlagUp) == 0 || (ifi.Flags&net.FlagLoopback) != 0 {
 			continue
 		}
-		isMine := false
-		for _, mine := range m.myInterfaces {
-			if mine == ifi.Name {
-				isMine = true
-				break
-			}
-		}
-		if isMine {
+		if m.isIgnoredInterfaceName(ifi.Name) {
 			continue
 		}
 		found, err := m.platform.networkManager.InterfaceFinder().ByIndex(ifi.Index)
-		if err == nil && found != nil {
+		if err != nil || found == nil {
+			continue
+		}
+		// 1. Exact match to HarmonyOS ConnectionProperties.interfaceName (highest priority)
+		if preferredIface != "" && ifi.Name == preferredIface {
 			return found
 		}
+		// 2. Bearer-family prefix match (WIFI -> wlan*, CELLULAR -> rmnet*/ccmni*, ETHERNET -> eth*)
+		if bearerCandidate == nil && interfaceMatchesBearer(ifi.Name, bearer) {
+			bearerCandidate = found
+		}
+		// 3. First non-TUN physical UP interface fallback
+		if fallbackCandidate == nil {
+			fallbackCandidate = found
+		}
 	}
-	return nil
+	if bearerCandidate != nil {
+		return bearerCandidate
+	}
+	return fallbackCandidate
 }
 
 func queryTunnelInterfaceName(fd int) (string, error) {

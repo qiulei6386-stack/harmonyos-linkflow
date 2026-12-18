@@ -22,6 +22,7 @@ let ConnectionDiagnosticsMod;
 let NotificationCardFormatterMod;
 let NetworkEventCoalescerMod;
 let RetrySchedulerMod;
+let GradedRecoveryExecutorMod;
 
 function transpileRelFile(relPath, targetRoot) {
   const srcPath = path.join(ETS_ROOT, relPath);
@@ -53,6 +54,7 @@ before(async () => {
   const notifPath = transpileRelFile('core/NotificationCardFormatter.ets', tmpDir);
   const coalescerPath = transpileRelFile('core/NetworkEventCoalescer.ets', tmpDir);
   const retryPath = transpileRelFile('core/RetryScheduler.ets', tmpDir);
+  const gradedPath = transpileRelFile('core/GradedRecoveryExecutor.ets', tmpDir);
 
   ProbeModels = await import(pathToFileURL(modelsPath).href);
   ConnectionStateMachineMod = await import(pathToFileURL(smPath).href);
@@ -64,6 +66,7 @@ before(async () => {
   NotificationCardFormatterMod = await import(pathToFileURL(notifPath).href);
   NetworkEventCoalescerMod = await import(pathToFileURL(coalescerPath).href);
   RetrySchedulerMod = await import(pathToFileURL(retryPath).href);
+  GradedRecoveryExecutorMod = await import(pathToFileURL(gradedPath).href);
 });
 
 after(() => {
@@ -546,9 +549,42 @@ describe('NetworkEventCoalescer.ets (ClashBox #158 Anti-Storm & DNS Switch Coale
     assert.equal(dupUnavail.shouldNotifyCore, false);
 
     const stats = c.getStats();
-    assert.equal(stats.effectiveSwitchCount, 4);
+    assert.equal(stats.effectiveSwitchCount, 3);
+    assert.equal(stats.softDnsRouteResetCount, 1);
+    assert.equal(stats.hardInterfaceResetCount, 3);
     assert.equal(stats.ignoredDuplicateCount, 4);
     assert.equal(stats.ignoredStaleLostCount, 1);
+    assert.equal(stats.ignoredVpnCount, 1);
+  });
+
+  it('replays Stage 1 149ms triple cellular capability callbacks after airplane mode with only 1 restore notification', () => {
+    const { NetworkEventCoalescer } = NetworkEventCoalescerMod;
+    const c = new NetworkEventCoalescer();
+
+    // Online Wi-Fi -> Airplane mode ON (netLost)
+    assert.equal(c.evaluate('netAvailable', 100, ['WIFI'], 'd1', 'wlan0', 'r1').changeKind, 'HARD_SWITCH');
+    assert.equal(c.evaluate('netLost', 100, [], '', '', '').changeKind, 'OFFLINE');
+
+    // Airplane mode OFF: 08:37:34.792 / .861 / .941 (149ms span) triple CELLULAR capability callbacks
+    const r1 = c.evaluate('netCapabilitiesChange', 108, ['CELLULAR'], 'd2', 'rmnet0', 'r2');
+    const r2 = c.evaluate('netCapabilitiesChange', 108, ['CELLULAR'], 'd2', 'rmnet0', 'r2');
+    const r3 = c.evaluate('netCapabilitiesChange', 108, ['CELLULAR'], 'd2', 'rmnet0', 'r2');
+    assert.equal(r1.shouldNotifyCore, true);
+    assert.equal(r1.changeKind, 'RESTORED');
+    assert.equal(r1.coreNetPayload, 'CELLULAR|rmnet0|r2#d2');
+    assert.equal(r2.shouldNotifyCore, false);
+    assert.equal(r3.shouldNotifyCore, false);
+
+    // Same netId route change -> SOFT_DNS_ROUTE (no hard interface reset)
+    const routeShift = c.evaluate('netConnectionPropertiesChange', 108, ['CELLULAR'], 'd2', 'rmnet0', 'r3');
+    assert.equal(routeShift.shouldNotifyCore, true);
+    assert.equal(routeShift.changeKind, 'SOFT_DNS_ROUTE');
+
+    const stats = c.getStats();
+    assert.equal(stats.rawCallbackCount, 6);
+    assert.equal(stats.effectiveSwitchCount, 3);
+    assert.equal(stats.softDnsRouteResetCount, 1);
+    assert.equal(stats.ignoredDuplicateCount, 2);
   });
 });
 
@@ -615,4 +651,131 @@ describe('RetryScheduler.ets (Deterministic Fake-Clock Idempotency & Single-Time
     assert.equal(fires, 10);
   });
 });
+
+describe('GradedRecoveryExecutor.ets (4-Tier Real Recovery Invocation Replay)', () => {
+  it('executes L1 outbound reset -> L2 core restart -> L3 TUN rebuild -> L4 user action with real handler call counts, offline pause, and stop/revoke isolation', () => {
+    const { GradedRecoveryExecutor } = GradedRecoveryExecutorMod;
+    let nextId = 1;
+    const queue = [];
+    const cancelled = new Set();
+
+    let l1Calls = 0;
+    let l2Calls = 0;
+    let l3Calls = 0;
+    let l4Calls = 0;
+    let l1ShouldSucceed = false;
+    let l2ShouldSucceed = false;
+    let l3ShouldSucceed = false;
+
+    const exec = new GradedRecoveryExecutor(
+      {
+        resetOutbound: () => {
+          l1Calls += 1;
+          return l1ShouldSucceed;
+        },
+        restartCore: () => {
+          l2Calls += 1;
+          return l2ShouldSucceed;
+        },
+        rebuildTunnel: () => {
+          l3Calls += 1;
+          return l3ShouldSucceed;
+        },
+        onTerminalFailure: () => {
+          l4Calls += 1;
+        }
+      },
+      {
+        maxOutboundResets: 2,
+        maxCoreRestarts: 2,
+        maxTunRebuilds: 1,
+        baseDelayMs: 1500,
+        maxDelayMs: 60000
+      },
+      (cb, delayMs) => {
+        const id = nextId++;
+        queue.push({ id, delayMs, cb });
+        return id;
+      },
+      (id) => {
+        cancelled.add(id);
+      }
+    );
+
+    const flushNext = () => {
+      while (queue.length > 0) {
+        const item = queue.shift();
+        if (!cancelled.has(item.id)) {
+          item.cb();
+          return item.delayMs;
+        }
+      }
+      return -1;
+    };
+
+    // Scenario A: Escalate all 4 tiers with exponential backoff, verifying duplicate error snapshot does NOT drain quota
+    exec.startSession(10, true);
+    const out1 = exec.reportFault(10, 'err:10:100:TUNNEL_STALL', 'TUNNEL_FAILURE', 'no rx bytes');
+    assert.equal(out1.scheduled, true);
+    assert.equal(out1.tier, 'LEVEL_1_OUTBOUND_RESET');
+    assert.equal(out1.delayMs, 1500);
+
+    // Repeated polling of identical error snapshot MUST NOT schedule extra task or burn quota
+    const dupPoll = exec.reportFault(10, 'err:10:100:TUNNEL_STALL', 'TUNNEL_FAILURE', 'no rx bytes');
+    assert.equal(dupPoll.scheduled, false);
+
+    assert.equal(flushNext(), 1500); // L1 attempt 1 fails -> schedules L1 attempt 2 at 3000ms
+    assert.equal(l1Calls, 1);
+    assert.equal(l2Calls, 0);
+    assert.equal(l3Calls, 0);
+
+    assert.equal(flushNext(), 3000); // L1 attempt 2 fails -> escalates to L2 attempt 1 at 6000ms
+    assert.equal(l1Calls, 2);
+    assert.equal(l2Calls, 0);
+
+    assert.equal(flushNext(), 6000); // L2 attempt 1 (reuses existing tunFd!) fails -> L2 attempt 2 at 12000ms
+    assert.equal(l2Calls, 1);
+    assert.equal(l3Calls, 0);
+
+    assert.equal(flushNext(), 12000); // L2 attempt 2 fails -> escalates to L3 TUN rebuild at 24000ms
+    assert.equal(l2Calls, 2);
+    assert.equal(l3Calls, 0);
+
+    assert.equal(flushNext(), 24000); // L3 TUN rebuild fails -> escalates immediately to L4 terminal failure
+    assert.equal(l3Calls, 1);
+    assert.equal(l4Calls, 1);
+    assert.equal(exec.getStats().currentTier, 'LEVEL_4_USER_ACTION_REQUIRED');
+    assert.equal(exec.getStats().duplicateErrorSkippedCount, 1);
+
+    // Scenario B: Offline pauses dials (0 calls), online auto-resumes serially and succeeds on L1
+    exec.startSession(11, false);
+    l1ShouldSucceed = true;
+    const beforeL1 = l1Calls;
+    const offlineFault = exec.reportFault(11, 'err:11:200:NET', 'SOCKET_RESET', 'offline drop');
+    assert.equal(offlineFault.scheduled, false);
+    assert.equal(flushNext(), -1);
+    assert.equal(l1Calls, beforeL1); // ZERO dials while offline!
+
+    const resumed = exec.setNetworkAvailable(true);
+    assert.equal(resumed.scheduled, true);
+    assert.equal(resumed.delayMs, 0);
+    assert.equal(flushNext(), 0);
+    assert.equal(l1Calls, beforeL1 + 1); // L1 actually executed once and succeeded!
+
+    // Scenario C: User manual stop / auth revoke cancels pending task -> 0 stale invocations
+    exec.startSession(12, true);
+    const beforeStopL1 = l1Calls;
+    exec.reportFault(12, 'err:12:300:STALL', 'TUNNEL_FAILURE', 'before stop');
+    exec.onUserManualStop();
+    assert.equal(flushNext(), -1);
+    assert.equal(l1Calls, beforeStopL1);
+
+    exec.startSession(13, true);
+    exec.reportFault(13, 'err:13:400:STALL', 'TUNNEL_FAILURE', 'before revoke');
+    exec.onAuthorizationRevoked();
+    assert.equal(flushNext(), -1);
+    assert.equal(l1Calls, beforeStopL1);
+  });
+});
+
 

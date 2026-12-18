@@ -16,32 +16,37 @@ type Backend interface {
 
 type Instance interface {
 	Stop() error
-	NotifyNetworkChange(netType string, netID int, available bool) error
+	ApplyNetworkUpdate(update NetworkUpdate) (routerReset bool, ifaceReset bool, err error)
 	Stats() RuntimeTrafficStats
 }
 
 type Controller struct {
-	opMu              sync.Mutex
-	mu                sync.Mutex
-	backend           Backend
-	instance          Instance
-	running           bool
-	sessionID         uint64
-	tunFd             int
-	activeNetwork     string
-	activeNetID       int
-	networkAvailable  bool
-	powerMode         string
-	baseMemLimitMB    int
-	memLimitMB        int
-	startedAtUnixMs   int64
-	startCount        uint64
-	startFailureCount uint64
-	stopCount         uint64
-	networkSwitches   uint64
-	coreResetCount    uint64
-	lastErrorCode     string
-	lastErrorMessage  string
+	opMu                sync.Mutex
+	mu                  sync.Mutex
+	backend             Backend
+	instance            Instance
+	running             bool
+	sessionID           uint64
+	tunFd               int
+	activeNetwork       string
+	activeNetID         int
+	activeInterface     string
+	activeRouteDnsSig   string
+	networkAvailable    bool
+	powerMode           string
+	baseMemLimitMB      int
+	memLimitMB          int
+	startedAtUnixMs     int64
+	startCount          uint64
+	startFailureCount   uint64
+	stopCount           uint64
+	rawNetworkEvents    uint64
+	networkSwitches     uint64
+	coreResetCount      uint64
+	routerResetCount    uint64
+	interfaceResetCount uint64
+	lastErrorCode       string
+	lastErrorMessage    string
 }
 
 var defaultController = NewController(newPlatformBackend())
@@ -51,15 +56,33 @@ func DefaultController() *Controller {
 }
 
 func NewController(backend Backend) *Controller {
+	SetNetworkAvailable(true)
 	return &Controller{
 		backend:          backend,
 		tunFd:            -1,
-		activeNetwork:    "unknown",
+		activeNetwork:    "UNKNOWN",
 		networkAvailable: true,
 		powerMode:        PowerModeNormal,
 		baseMemLimitMB:   40,
 		memLimitMB:       40,
 	}
+}
+
+func parseNetworkPayload(rawNetType string) (bearer string, ifaceName string, routeDnsSig string) {
+	parts := strings.Split(strings.TrimSpace(rawNetType), "|")
+	if len(parts) > 0 {
+		bearer = strings.ToUpper(strings.TrimSpace(parts[0]))
+	}
+	if bearer == "" {
+		bearer = "UNKNOWN"
+	}
+	if len(parts) > 1 {
+		ifaceName = strings.TrimSpace(parts[1])
+	}
+	if len(parts) > 2 {
+		routeDnsSig = strings.TrimSpace(parts[2])
+	}
+	return bearer, ifaceName, routeDnsSig
 }
 
 func (c *Controller) CheckConfig(configJSON string) ConfigValidationReport {
@@ -134,6 +157,7 @@ func (c *Controller) Start(params StartParams) ActionResult {
 	}
 	_, appliedMB, _ := ApplyPowerProfile(c.powerMode, c.baseMemLimitMB)
 	params.MemLimitMB = appliedMB
+	SetNetworkAvailable(c.networkAvailable)
 
 	inst, err := c.backend.Start(params)
 	if err != nil {
@@ -239,44 +263,208 @@ func (c *Controller) Stop() ActionResult {
 }
 
 func (c *Controller) NotifyNetworkChange(netType string, netID int, available bool) ActionResult {
-	cleanType := strings.ToUpper(strings.TrimSpace(netType))
-	if cleanType == "" {
-		cleanType = "UNKNOWN"
-	}
+	bearer, ifaceName, routeDnsSig := parseNetworkPayload(netType)
 
 	c.opMu.Lock()
 	defer c.opMu.Unlock()
 
 	c.mu.Lock()
-	changed := (c.activeNetwork != cleanType) || (c.activeNetID != netID) || (c.networkAvailable != available)
-	shouldReset := changed || cleanType == "RESET"
-	c.activeNetwork = cleanType
-	c.activeNetID = netID
-	c.networkAvailable = available
-	if changed {
-		c.networkSwitches++
-	}
+	c.rawNetworkEvents++
 	inst := c.instance
 	running := c.running
 	sessionID := c.sessionID
 	tunFd := c.tunFd
-	if shouldReset && inst != nil && running {
-		c.coreResetCount++
+
+	// Explicit soft outbound/DNS recovery (Level 1) preserves active healthy connections where possible.
+	if bearer == "RESET" {
+		c.mu.Unlock()
+		var routerReset, ifaceReset bool
+		if inst != nil && running {
+			var err error
+			routerReset, ifaceReset, err = inst.ApplyNetworkUpdate(NetworkUpdate{
+				Bearer:        bearer,
+				IfaceName:     c.activeInterface,
+				RouteDnsSig:   c.activeRouteDnsSig,
+				NetID:         netID,
+				Available:     true,
+				SoftResetOnly: true,
+				ForceReset:    true,
+			})
+			if err != nil {
+				return ActionResult{
+					OK:           false,
+					Running:      running,
+					SessionID:    sessionID,
+					TunFd:        tunFd,
+					ErrorCode:    ErrStartFailed,
+					ErrorMessage: RedactText(err.Error()),
+				}
+			}
+			c.mu.Lock()
+			if routerReset {
+				c.routerResetCount++
+			}
+			if ifaceReset {
+				c.interfaceResetCount++
+			}
+			if routerReset || ifaceReset {
+				c.coreResetCount++
+			}
+			c.mu.Unlock()
+		}
+		return ActionResult{
+			OK:        true,
+			Running:   running,
+			SessionID: sessionID,
+			TunFd:     tunFd,
+			Detail:    fmt.Sprintf("Soft network reset executed: netId=%d routerReset=%v ifaceReset=%v", netID, routerReset, ifaceReset),
+		}
 	}
+
+	// Ignore stale netLost for a previous physical netId after already switching to a newer netId.
+	if !available && bearer == "LOST" && c.networkAvailable && c.activeNetID > 0 && netID > 0 && netID != c.activeNetID {
+		activeID := c.activeNetID
+		c.mu.Unlock()
+		return ActionResult{
+			OK:        true,
+			Running:   running,
+			SessionID: sessionID,
+			TunFd:     tunFd,
+			Detail:    fmt.Sprintf("Ignored stale netLost(lost=%d, active=%d)", netID, activeID),
+		}
+	}
+
+	// Offline transition: pause invalid dials immediately and deduplicate repeated offline callbacks.
+	if !available {
+		if !c.networkAvailable {
+			c.mu.Unlock()
+			return ActionResult{
+				OK:        true,
+				Running:   running,
+				SessionID: sessionID,
+				TunFd:     tunFd,
+				Detail:    "Ignored duplicate offline network event",
+			}
+		}
+		c.networkAvailable = false
+		c.activeNetwork = bearer
+		c.activeNetID = 0
+		c.activeInterface = ""
+		c.activeRouteDnsSig = ""
+		c.networkSwitches++
+		SetNetworkAvailable(false)
+		c.mu.Unlock()
+
+		var routerReset, ifaceReset bool
+		if inst != nil && running {
+			var err error
+			routerReset, ifaceReset, err = inst.ApplyNetworkUpdate(NetworkUpdate{
+				Bearer:        bearer,
+				NetID:         netID,
+				Available:     false,
+				SoftResetOnly: false,
+			})
+			if err != nil {
+				return ActionResult{
+					OK:           false,
+					Running:      running,
+					SessionID:    sessionID,
+					TunFd:        tunFd,
+					ErrorCode:    ErrStartFailed,
+					ErrorMessage: RedactText(err.Error()),
+				}
+			}
+			c.mu.Lock()
+			if routerReset {
+				c.routerResetCount++
+			}
+			if ifaceReset {
+				c.interfaceResetCount++
+			}
+			if routerReset || ifaceReset {
+				c.coreResetCount++
+			}
+			c.mu.Unlock()
+		}
+		return ActionResult{
+			OK:        true,
+			Running:   running,
+			SessionID: sessionID,
+			TunFd:     tunFd,
+			Detail:    fmt.Sprintf("Offline transition applied: bearer=%s netId=%d routerReset=%v ifaceReset=%v", bearer, netID, routerReset, ifaceReset),
+		}
+	}
+
+	// Online transition or update: distinguish identical duplicate, soft DNS/route change, and hard physical switch.
+	effectiveIface := ifaceName
+	if effectiveIface == "" {
+		effectiveIface = c.activeInterface
+	}
+	physChanged := (!c.networkAvailable) ||
+		(c.activeNetwork != bearer) ||
+		(c.activeNetID != netID) ||
+		(ifaceName != "" && c.activeInterface != "" && c.activeInterface != ifaceName)
+
+	dnsRouteChanged := !physChanged && routeDnsSig != "" && c.activeRouteDnsSig != routeDnsSig
+
+	if !physChanged && !dnsRouteChanged {
+		c.mu.Unlock()
+		return ActionResult{
+			OK:        true,
+			Running:   running,
+			SessionID: sessionID,
+			TunFd:     tunFd,
+			Detail:    fmt.Sprintf("Coalesced unchanged network event: bearer=%s netId=%d", bearer, netID),
+		}
+	}
+
+	c.networkAvailable = true
+	c.activeNetwork = bearer
+	c.activeNetID = netID
+	c.activeInterface = effectiveIface
+	if routeDnsSig != "" || physChanged {
+		c.activeRouteDnsSig = routeDnsSig
+	}
+	if physChanged {
+		c.networkSwitches++
+	}
+	SetNetworkAvailable(true)
 	c.mu.Unlock()
 
-	if shouldReset && inst != nil && running {
-		if err := inst.NotifyNetworkChange(cleanType, netID, available); err != nil {
-			msg := RedactText(err.Error())
+	update := NetworkUpdate{
+		Bearer:        bearer,
+		IfaceName:     effectiveIface,
+		RouteDnsSig:   routeDnsSig,
+		NetID:         netID,
+		Available:     true,
+		SoftResetOnly: dnsRouteChanged && !physChanged,
+	}
+
+	var routerReset, ifaceReset bool
+	if inst != nil && running {
+		var err error
+		routerReset, ifaceReset, err = inst.ApplyNetworkUpdate(update)
+		if err != nil {
 			return ActionResult{
 				OK:           false,
 				Running:      running,
 				SessionID:    sessionID,
 				TunFd:        tunFd,
 				ErrorCode:    ErrStartFailed,
-				ErrorMessage: msg,
+				ErrorMessage: RedactText(err.Error()),
 			}
 		}
+		c.mu.Lock()
+		if routerReset {
+			c.routerResetCount++
+		}
+		if ifaceReset {
+			c.interfaceResetCount++
+		}
+		if routerReset || ifaceReset {
+			c.coreResetCount++
+		}
+		c.mu.Unlock()
 	}
 
 	return ActionResult{
@@ -284,7 +472,10 @@ func (c *Controller) NotifyNetworkChange(netType string, netID int, available bo
 		Running:   running,
 		SessionID: sessionID,
 		TunFd:     tunFd,
-		Detail:    fmt.Sprintf("Network event recorded: type=%s netId=%d available=%v reset=%v", cleanType, netID, available, shouldReset),
+		Detail: fmt.Sprintf(
+			"Network event applied: bearer=%s iface=%s netId=%d softOnly=%v routerReset=%v ifaceReset=%v",
+			bearer, effectiveIface, netID, update.SoftResetOnly, routerReset, ifaceReset,
+		),
 	}
 }
 
@@ -328,6 +519,7 @@ func (c *Controller) Status() StatusSnapshot {
 		TunFd:            c.tunFd,
 		ActiveNetwork:    c.activeNetwork,
 		ActiveNetID:      c.activeNetID,
+		ActiveInterface:  c.activeInterface,
 		NetworkAvailable: c.networkAvailable,
 		PowerMode:        c.powerMode,
 		MemLimitMB:       c.memLimitMB,
@@ -341,6 +533,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 	var memStats runtime.MemStats
 	runtime.ReadMemStats(&memStats)
 	protOk, protFail := ProtectorStats()
+	offlineAborts := ProtectorOfflineAborts()
 
 	c.mu.Lock()
 	inst := c.instance
@@ -350,8 +543,11 @@ func (c *Controller) Metrics() MetricsSnapshot {
 	startCount := c.startCount
 	startFailureCount := c.startFailureCount
 	stopCount := c.stopCount
+	rawNetworkEvents := c.rawNetworkEvents
 	networkSwitches := c.networkSwitches
 	coreResetCount := c.coreResetCount
+	routerResetCount := c.routerResetCount
+	interfaceResetCount := c.interfaceResetCount
 	memLimitMB := c.memLimitMB
 	c.mu.Unlock()
 
@@ -369,31 +565,35 @@ func (c *Controller) Metrics() MetricsSnapshot {
 	}
 
 	return MetricsSnapshot{
-		SessionID:         sessionID,
-		Running:           running,
-		UptimeMs:          uptimeMs,
-		TunInterface:      traffic.TunInterface,
-		TunRxBytes:        traffic.RxBytes,
-		TunTxBytes:        traffic.TxBytes,
-		TunRxPackets:      traffic.RxPackets,
-		TunTxPackets:      traffic.TxPackets,
-		TunRxErrors:       traffic.RxErrors,
-		TunTxErrors:       traffic.TxErrors,
-		TunRxDrops:        traffic.RxDrops,
-		TunTxDrops:        traffic.TxDrops,
-		ActiveConnections: traffic.ActiveConnections,
-		OpenFdCount:       CountOpenFds(),
-		StartCount:        startCount,
-		StartFailureCount: startFailureCount,
-		StopCount:         stopCount,
-		NetworkSwitches:   networkSwitches,
-		CoreResetCount:    coreResetCount,
-		ProtectSuccess:    protOk,
-		ProtectFailure:    protFail,
-		HeapAllocBytes:    memStats.HeapAlloc,
-		HeapSysBytes:      memStats.HeapSys,
-		NumGoroutine:      runtime.NumGoroutine(),
-		NumGC:             memStats.NumGC,
-		MemLimitMB:        memLimitMB,
+		SessionID:           sessionID,
+		Running:             running,
+		UptimeMs:            uptimeMs,
+		TunInterface:        traffic.TunInterface,
+		TunRxBytes:          traffic.RxBytes,
+		TunTxBytes:          traffic.TxBytes,
+		TunRxPackets:        traffic.RxPackets,
+		TunTxPackets:        traffic.TxPackets,
+		TunRxErrors:         traffic.RxErrors,
+		TunTxErrors:         traffic.TxErrors,
+		TunRxDrops:          traffic.RxDrops,
+		TunTxDrops:          traffic.TxDrops,
+		ActiveConnections:   traffic.ActiveConnections,
+		OpenFdCount:         CountOpenFds(),
+		StartCount:          startCount,
+		StartFailureCount:   startFailureCount,
+		StopCount:           stopCount,
+		RawNetworkEvents:    rawNetworkEvents,
+		NetworkSwitches:     networkSwitches,
+		CoreResetCount:      coreResetCount,
+		RouterResetCount:    routerResetCount,
+		InterfaceResetCount: interfaceResetCount,
+		ProtectSuccess:      protOk,
+		ProtectFailure:      protFail,
+		OfflineDialAborts:   offlineAborts,
+		HeapAllocBytes:      memStats.HeapAlloc,
+		HeapSysBytes:        memStats.HeapSys,
+		NumGoroutine:        runtime.NumGoroutine(),
+		NumGC:               memStats.NumGC,
+		MemLimitMB:          memLimitMB,
 	}
 }

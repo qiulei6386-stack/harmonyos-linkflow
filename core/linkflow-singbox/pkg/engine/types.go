@@ -16,7 +16,18 @@ const (
 	ErrStopFailed         = "ERR_STOP_FAILED"
 	ErrProtectorMissing   = "ERR_PROTECTOR_MISSING"
 	ErrPowerModeInvalid   = "ERR_POWER_MODE_INVALID"
+	ErrNetworkOffline     = "ERR_NETWORK_OFFLINE"
 )
+
+type NetworkUpdate struct {
+	Bearer        string
+	IfaceName     string
+	RouteDnsSig   string
+	NetID         int
+	Available     bool
+	SoftResetOnly bool
+	ForceReset    bool
+}
 
 type StartParams struct {
 	TunFd      int
@@ -45,6 +56,7 @@ type StatusSnapshot struct {
 	TunFd            int    `json:"tunFd"`
 	ActiveNetwork    string `json:"activeNetwork"`
 	ActiveNetID      int    `json:"activeNetId"`
+	ActiveInterface  string `json:"activeInterface"`
 	NetworkAvailable bool   `json:"networkAvailable"`
 	PowerMode        string `json:"powerMode"`
 	MemLimitMB       int    `json:"memLimitMb"`
@@ -67,30 +79,34 @@ type RuntimeTrafficStats struct {
 }
 
 type MetricsSnapshot struct {
-	SessionID         uint64 `json:"sessionId"`
-	Running           bool   `json:"running"`
-	UptimeMs          int64  `json:"uptimeMs"`
-	TunInterface      string `json:"tunInterface"`
-	TunRxBytes        uint64 `json:"tunRxBytes"`
-	TunTxBytes        uint64 `json:"tunTxBytes"`
-	TunRxPackets      uint64 `json:"tunRxPackets"`
-	TunTxPackets      uint64 `json:"tunTxPackets"`
-	TunRxErrors       uint64 `json:"tunRxErrors"`
-	TunTxErrors       uint64 `json:"tunTxErrors"`
-	TunRxDrops        uint64 `json:"tunRxDrops"`
-	TunTxDrops        uint64 `json:"tunTxDrops"`
-	ActiveConnections int64  `json:"activeConnections"`
-	OpenFdCount       int    `json:"openFdCount"`
-	StartCount        uint64 `json:"startCount"`
-	StartFailureCount uint64 `json:"startFailureCount"`
-	StopCount         uint64 `json:"stopCount"`
-	NetworkSwitches   uint64 `json:"networkSwitches"`
-	CoreResetCount    uint64 `json:"coreResetCount"`
-	ProtectSuccess    uint64 `json:"protectSuccess"`
-	ProtectFailure    uint64 `json:"protectFailure"`
-	HeapAllocBytes    uint64 `json:"heapAllocBytes"`
-	HeapSysBytes      uint64 `json:"heapSysBytes"`
-	NumGoroutine      int    `json:"numGoroutine"`
-	NumGC             uint32 `json:"numGc"`
-	MemLimitMB        int    `json:"memLimitMb"`
+	SessionID           uint64 `json:"sessionId"`
+	Running             bool   `json:"running"`
+	UptimeMs            int64  `json:"uptimeMs"`
+	TunInterface        string `json:"tunInterface"`
+	TunRxBytes          uint64 `json:"tunRxBytes"`
+	TunTxBytes          uint64 `json:"tunTxBytes"`
+	TunRxPackets        uint64 `json:"tunRxPackets"`
+	TunTxPackets        uint64 `json:"tunTxPackets"`
+	TunRxErrors         uint64 `json:"tunRxErrors"`
+	TunTxErrors         uint64 `json:"tunTxErrors"`
+	TunRxDrops          uint64 `json:"tunRxDrops"`
+	TunTxDrops          uint64 `json:"tunTxDrops"`
+	ActiveConnections   int64  `json:"activeConnections"`
+	OpenFdCount         int    `json:"openFdCount"`
+	StartCount          uint64 `json:"startCount"`
+	StartFailureCount   uint64 `json:"startFailureCount"`
+	StopCount           uint64 `json:"stopCount"`
+	RawNetworkEvents    uint64 `json:"rawNetworkEvents"`
+	NetworkSwitches     uint64 `json:"networkSwitches"`
+	CoreResetCount      uint64 `json:"coreResetCount"`
+	RouterResetCount    uint64 `json:"routerResetCount"`
+	InterfaceResetCount uint64 `json:"interfaceResetCount"`
+	ProtectSuccess      uint64 `json:"protectSuccess"`
+	ProtectFailure      uint64 `json:"protectFailure"`
+	OfflineDialAborts   uint64 `json:"offlineDialAborts"`
+	HeapAllocBytes      uint64 `json:"heapAllocBytes"`
+	HeapSysBytes        uint64 `json:"heapSysBytes"`
+	NumGoroutine        int    `json:"numGoroutine"`
+	NumGC               uint32 `json:"numGc"`
+	MemLimitMB          int    `json:"memLimitMb"`
 }

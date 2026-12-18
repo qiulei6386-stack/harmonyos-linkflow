@@ -19,9 +19,14 @@ export interface CoreRuntimeMetricsSnapshot {
   startCount: number;
   startFailureCount: number;
   stopCount: number;
+  rawNetworkEvents?: number;
   networkSwitches: number;
+  coreResetCount?: number;
+  routerResetCount?: number;
+  interfaceResetCount?: number;
   protectSuccess: number;
   protectFailure: number;
+  offlineDialAborts?: number;
   heapAllocBytes: number;
   heapSysBytes: number;
   numGoroutine: number;

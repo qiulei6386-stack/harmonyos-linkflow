@@ -140,17 +140,25 @@ export interface ExtensionCoreMetrics {
   numGc: number;
   memLimitMb: number;
   openFdCount: number;
+  rawNetworkEvents?: number;
+  networkSwitches?: number;
+  coreResetCount?: number;
+  routerResetCount?: number;
+  interfaceResetCount?: number;
+  offlineDialAborts?: number;
   sampledAtMs: number;
 }
 
 export interface UiRuntimeCommand {
   seq: number;
   generation: number;
-  action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK';
+  action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK' | 'TRIGGER_GRADED_RECOVERY';
   powerMode?: string;
   netType?: string;
   netId?: number;
   netAvailable?: boolean;
+  recoveryReason?: string;
+  recoveryErrorCode?: string;
   updatedAtMs: number;
 }
 

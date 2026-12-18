@@ -645,11 +645,31 @@ export class ConnectionController {
       this.outageStartedMs = now;
     }
 
-    // Step 1: Soft-reset DNS cache & sockets inside Extension process without tearing down TUN immediately
-    this.sendRuntimeCommand('RESET_NETWORK', '', 'RESET', 0, true);
+    const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
     this.lastRestartReason = `fake_conn:${errStatus}`;
 
-    // Step 2: Schedule bounded recovery according to ReconnectPolicy backoff budget
+    // When VPN Extension is alive, delegate L1(outbound reset) -> L2(core restart) -> L3(TUN rebuild) to Extension!
+    if (extSnap.extensionAlive) {
+      this.sendRuntimeCommand(
+        'TRIGGER_GRADED_RECOVERY',
+        '',
+        'RESET',
+        0,
+        true,
+        `FAKE_${errStatus}`,
+        summary
+      );
+      this.stateMachine.enterRetrying(
+        this.activeCtrlGeneration,
+        `Extension graded recovery triggered (${errStatus})`,
+        `FAKE_${errStatus}`,
+        summary,
+        now
+      );
+      return;
+    }
+
+    // Fallback when Extension is no longer alive: bounded UI-level relaunch under ReconnectPolicy budget
     const directive: RecoveryDirective = this.reconnectPolicy.onCoreError(`FAKE_${errStatus}`, true);
     const gen: number = this.activeCtrlGeneration;
     if (directive.action === 'SCHEDULE_RETRY') {
@@ -702,9 +722,14 @@ export class ConnectionController {
       startCount: 0,
       startFailureCount: 0,
       stopCount: 0,
-      networkSwitches: 0,
+      rawNetworkEvents: em.rawNetworkEvents ?? 0,
+      networkSwitches: em.networkSwitches ?? 0,
+      coreResetCount: em.coreResetCount ?? 0,
+      routerResetCount: em.routerResetCount ?? 0,
+      interfaceResetCount: em.interfaceResetCount ?? 0,
       protectSuccess: em.protectSuccess,
       protectFailure: em.protectFailure,
+      offlineDialAborts: em.offlineDialAborts ?? 0,
       heapAllocBytes: em.heapAllocBytes,
       heapSysBytes: em.heapSysBytes,
       numGoroutine: em.numGoroutine,
@@ -736,11 +761,13 @@ export class ConnectionController {
   }
 
   private sendRuntimeCommand(
-    action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK',
+    action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK' | 'TRIGGER_GRADED_RECOVERY',
     powerMode: string,
     netType: string,
     netId: number,
-    netAvailable: boolean
+    netAvailable: boolean,
+    recoveryErrorCode?: string,
+    recoveryReason?: string
   ): void {
     this.cmdSeq += 1;
     const cmd: UiRuntimeCommand = {
@@ -751,6 +778,8 @@ export class ConnectionController {
       netType: netType.length > 0 ? netType : undefined,
       netId: netId,
       netAvailable: netAvailable,
+      recoveryErrorCode: recoveryErrorCode,
+      recoveryReason: recoveryReason,
       updatedAtMs: Date.now()
     };
     this.probeService.getBridge().saveUiRuntimeCommand(cmd);
@@ -836,22 +865,23 @@ export class ConnectionController {
       return;
     }
 
+    // Extension owns physical NetConnection callbacks directly; UI only records switch telemetry
+    // and avoids echoing duplicate RESET_NETWORK commands that would reset the core twice.
     if (cbType === 'netCapabilitiesChange') {
       this.telemetry.recordNetworkSwitch();
-      const directive: RecoveryDirective = this.reconnectPolicy.onNetworkSwitched(primaryBearer, decision.effectiveNetId);
-      if (directive.action === 'NOTIFY_CORE_NET_CHANGE' && this.activeStage2Mode) {
-        this.sendRuntimeCommand('RESET_NETWORK', '', primaryBearer, decision.effectiveNetId, true);
-      }
+      this.reconnectPolicy.onNetworkSwitched(primaryBearer, decision.effectiveNetId);
       return;
     }
 
     const directive: RecoveryDirective = this.reconnectPolicy.onNetworkAvailable(primaryBearer, decision.effectiveNetId);
-    if (directive.action === 'NOTIFY_CORE_NET_CHANGE' && this.activeStage2Mode) {
-      this.sendRuntimeCommand('RESET_NETWORK', '', primaryBearer, decision.effectiveNetId, true);
-    } else if (directive.action === 'START_CONNECT' && this.activeStage2Mode) {
-      this.lastRestartReason = `network_restored:${primaryBearer}`;
-      this.telemetry.recordMarker(`network_restored:${primaryBearer}:${decision.effectiveNetId}`);
-      void this.executeAutoRecovery(this.lastRestartReason);
+    if (directive.action === 'START_CONNECT' && this.activeStage2Mode) {
+      const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+      // Only relaunch Extension from UI if Extension is no longer alive; otherwise Extension recovers autonomously.
+      if (!extSnap.extensionAlive) {
+        this.lastRestartReason = `network_restored:${primaryBearer}`;
+        this.telemetry.recordMarker(`network_restored:${primaryBearer}:${decision.effectiveNetId}`);
+        void this.executeAutoRecovery(this.lastRestartReason);
+      }
     }
   }
 

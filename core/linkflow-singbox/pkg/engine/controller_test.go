@@ -43,7 +43,7 @@ type fakeBackend struct {
 	failStop    bool
 	lastParams  StartParams
 	failProtect bool
-	netEvents   []string
+	netUpdates  []NetworkUpdate
 	protectFds  []int
 	stats       RuntimeTrafficStats
 }
@@ -81,11 +81,14 @@ func (i *fakeInstance) Stop() error {
 	return nil
 }
 
-func (i *fakeInstance) NotifyNetworkChange(netType string, netID int, available bool) error {
+func (i *fakeInstance) ApplyNetworkUpdate(update NetworkUpdate) (bool, bool, error) {
 	i.owner.mu.Lock()
 	defer i.owner.mu.Unlock()
-	i.owner.netEvents = append(i.owner.netEvents, netType)
-	return nil
+	i.owner.netUpdates = append(i.owner.netUpdates, update)
+	if update.SoftResetOnly {
+		return true, false, nil
+	}
+	return true, true, nil
 }
 
 func (i *fakeInstance) Stats() RuntimeTrafficStats {
@@ -182,24 +185,25 @@ func TestControllerLifecycleProtectorNetworkSwitchAndPower(t *testing.T) {
 	}
 
 	// Network switch propagation: duplicate unchanged callbacks MUST NOT trigger extra instance resets
-	netRes := ctrl.NotifyNetworkChange("CELLULAR", 104, true)
+	netRes := ctrl.NotifyNetworkChange("CELLULAR|rmnet0|dns1", 104, true)
 	if !netRes.OK || !netRes.Running {
 		t.Fatalf("expected network change ok, got %+v", netRes)
 	}
-	dupNetRes := ctrl.NotifyNetworkChange("CELLULAR", 104, true)
+	dupNetRes := ctrl.NotifyNetworkChange("CELLULAR|rmnet0|dns1", 104, true)
 	if !dupNetRes.OK || !dupNetRes.Running {
 		t.Fatalf("expected duplicate network change ok, got %+v", dupNetRes)
 	}
-	if len(fb.netEvents) != 1 || fb.netEvents[0] != "CELLULAR" {
-		t.Fatalf("expected only 1 reset call for duplicate CELLULAR callback, got %v", fb.netEvents)
+	if len(fb.netUpdates) != 1 || fb.netUpdates[0].Bearer != "CELLULAR" || fb.netUpdates[0].SoftResetOnly {
+		t.Fatalf("expected only 1 hard switch call for duplicate CELLULAR callback, got %+v", fb.netUpdates)
 	}
-	// Explicit RESET forces core reset even when network tuple unchanged
+
+	// Explicit RESET forces soft router reset ONLY (must NOT trigger hard interface reset)
 	resetRes := ctrl.NotifyNetworkChange("RESET", 104, true)
 	if !resetRes.OK {
 		t.Fatalf("expected explicit RESET ok, got %+v", resetRes)
 	}
-	if len(fb.netEvents) != 2 || fb.netEvents[1] != "RESET" {
-		t.Fatalf("expected explicit RESET to reach backend, got %v", fb.netEvents)
+	if len(fb.netUpdates) != 2 || fb.netUpdates[1].Bearer != "RESET" || !fb.netUpdates[1].SoftResetOnly {
+		t.Fatalf("expected explicit RESET to perform soft reset only, got %+v", fb.netUpdates)
 	}
 
 	// Power tuning clamps on screen_off/power_save and restores baseMemLimitMB=40 on normal!
@@ -220,9 +224,10 @@ func TestControllerLifecycleProtectorNetworkSwitchAndPower(t *testing.T) {
 		t.Fatalf("expected MemLimitMB=40 restored on normal after screen_off/power_save, got %+v", ctrl.Status())
 	}
 
-	// Metrics must include TUN traffic, drops, active connections, CoreResetCount, and open FD count while running
+	// Metrics must include split network reset counts, TUN traffic, drops, active connections, and open FD count
 	m := ctrl.Metrics()
-	if m.StartCount != 1 || m.NetworkSwitches != 2 || m.CoreResetCount != 2 || m.ProtectSuccess < 1 {
+	if m.StartCount != 1 || m.RawNetworkEvents != 3 || m.NetworkSwitches != 1 ||
+		m.RouterResetCount != 2 || m.InterfaceResetCount != 1 || m.CoreResetCount != 2 || m.ProtectSuccess < 1 {
 		t.Fatalf("unexpected base metrics: %+v", m)
 	}
 	if m.TunInterface != "vpn-tun" || m.TunRxBytes != 123456 || m.TunTxBytes != 65432 ||
@@ -244,6 +249,67 @@ func TestControllerLifecycleProtectorNetworkSwitchAndPower(t *testing.T) {
 	failRes := ctrl.Start(StartParams{TunFd: 32, ConfigJSON: validTestConfig})
 	if failRes.OK || strings.Contains(failRes.ErrorMessage, "superSecretToken999") {
 		t.Fatalf("expected secret redacted from Start error, got %q", failRes.ErrorMessage)
+	}
+}
+
+func TestNetworkDeduplicationSoftDnsResetAndOfflineAbort(t *testing.T) {
+	protectCalls := 0
+	SetSocketProtector(func(fd int) int32 {
+		protectCalls++
+		return 0
+	})
+	defer func() {
+		SetNetworkAvailable(true)
+		SetSocketProtector(nil)
+	}()
+
+	fb := &fakeBackend{linked: true}
+	ctrl := NewController(fb)
+	if res := ctrl.Start(StartParams{TunFd: 32, ConfigJSON: validTestConfig, MemLimitMB: 40}); !res.OK {
+		t.Fatalf("start failed: %+v", res)
+	}
+
+	// 1. Replay Stage 1 149ms triple CELLULAR burst after airplane mode off (same netId/iface/sig)
+	ctrl.NotifyNetworkChange("LOST", 0, false)
+	ctrl.NotifyNetworkChange("LOST", 0, false) // duplicate offline ignored
+	beforeAborts := ProtectorOfflineAborts()
+	if err := ProtectSocket(99); err == nil || !strings.Contains(err.Error(), ErrNetworkOffline) {
+		t.Fatalf("expected ProtectSocket to abort fast when offline, got err=%v", err)
+	}
+	if ProtectorOfflineAborts() != beforeAborts+1 {
+		t.Fatalf("expected OfflineDialAborts to increment on offline dial attempt")
+	}
+
+	// Triple rapid cellular capability callbacks within 149ms
+	ctrl.NotifyNetworkChange("CELLULAR|rmnet0|r1:d1", 105, true)
+	ctrl.NotifyNetworkChange("CELLULAR|rmnet0|r1:d1", 105, true)
+	ctrl.NotifyNetworkChange("CELLULAR|rmnet0|r1:d1", 105, true)
+
+	// 2. Same netId & bearer, DNS changed -> MUST perform SoftResetOnly (preserve connections; no interface reset)
+	ctrl.NotifyNetworkChange("CELLULAR|rmnet0|r1:d2", 105, true)
+
+	// 3. Handover to Wi-Fi netId=106, then delayed netLost for old Cellular netId=105 (MUST be ignored!)
+	ctrl.NotifyNetworkChange("WIFI|wlan0|r2:d3", 106, true)
+	ctrl.NotifyNetworkChange("LOST", 105, false)
+
+	st := ctrl.Status()
+	if !st.NetworkAvailable || st.ActiveNetwork != "WIFI" || st.ActiveNetID != 106 || st.ActiveInterface != "wlan0" {
+		t.Fatalf("stale netLost corrupted active Wi-Fi state: %+v", st)
+	}
+	if err := ProtectSocket(100); err != nil {
+		t.Fatalf("expected ProtectSocket to succeed once online again, got %v", err)
+	}
+
+	m := ctrl.Metrics()
+	// Raw calls: 2 LOST + 3 CELLULAR + 1 DNS + 1 WIFI + 1 stale LOST = 8
+	// Effective physical switches: 1 offline + 1 cellular restored + 1 wifi switch = 3
+	// Router resets: offline(1) + cellular(1) + dns-soft(1) + wifi(1) = 4
+	// Interface resets: offline(1) + cellular(1) + wifi(1) = 3 (DNS-only did NOT trigger interface reset!)
+	if m.RawNetworkEvents != 8 || m.NetworkSwitches != 3 || m.RouterResetCount != 4 || m.InterfaceResetCount != 3 {
+		t.Fatalf("unexpected split reset metrics: %+v", m)
+	}
+	if len(fb.netUpdates) != 4 || !fb.netUpdates[2].SoftResetOnly || fb.netUpdates[3].IfaceName != "wlan0" {
+		t.Fatalf("unexpected backend updates sequence: %+v", fb.netUpdates)
 	}
 }
 
@@ -270,6 +336,7 @@ vpn-tun: 9876543   4321    2    5    0     0          0         0  1234567    12
 }
 
 func TestProtectorFailureHardAbortsAndTracksFailureCount(t *testing.T) {
+	SetNetworkAvailable(true)
 	SetSocketProtector(func(fd int) int32 {
 		return -1101
 	})

@@ -23,6 +23,7 @@ import { VpnConfigRules } from '../common/VpnConfigRules';
 import type { ValidatedVpnDescriptor } from '../common/VpnConfigRules';
 import { NativeCoreAdapter } from '../core/NativeCoreAdapter';
 import type { NativeCoreActionResult } from '../core/NativeCoreAdapter';
+import { GradedRecoveryExecutor } from '../core/GradedRecoveryExecutor';
 import { NetworkEventCoalescer } from '../core/NetworkEventCoalescer';
 import type { CoalescedNetworkDecision } from '../core/NetworkEventCoalescer';
 import { ProfileConfigManager } from '../core/ProfileConfigManager';
@@ -30,6 +31,12 @@ import type { CoreRuntimeMetricsSnapshot } from '../core/TelemetryMetrics';
 
 const LOG_DOMAIN: number = 0xD001;
 const LOG_TAG: string = 'LinkFlowVpnExt';
+
+interface SafePropsDigest {
+  interfaceName: string;
+  dnsSignature: string;
+  routeSignature: string;
+}
 
 export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private vpnConnection: vpnExtension.VpnConnection | null = null;
@@ -45,18 +52,26 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private activeSplitMode: SplitTunnelMode = SplitTunnelMode.ALL_APPS;
   private protectStatus: string = 'not_tested';
   private destroying: boolean = false;
+  private rebuildingTunnel: boolean = false;
   private coreRunning: boolean = false;
   private coreEnabledForSession: boolean = false;
   private extEventSeq: number = 0;
   private lastHandledCmdSeq: number = 0;
   private lastCoreMetrics: ExtensionCoreMetrics | null = null;
+  private activeWant: Want | null = null;
+  private activeRequest: VpnProbeRequest | null = null;
+  private activeSingBoxConfigJson: string = '';
+  private activeMemLimitMb: number = 40;
   private readonly netCoalescer: NetworkEventCoalescer = new NetworkEventCoalescer();
+  private recoveryExecutor: GradedRecoveryExecutor | null = null;
 
   onCreate(want: Want): void {
     const now: number = Date.now();
     this.destroying = false;
+    this.rebuildingTunnel = false;
     this.coreRunning = false;
     this.lastCoreMetrics = null;
+    this.activeSingBoxConfigJson = '';
     this.netCoalescer.reset();
     this.bridge = new ProbeBridge(this.context.filesDir, 'ext');
     this.bridge.ensureDir();
@@ -66,14 +81,22 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const paramGen: number = this.readGenerationFromWant(want);
     const myGen: number = paramGen > request.generation ? paramGen : request.generation;
 
+    this.activeWant = want;
+    this.activeRequest = request;
     this.activeGeneration = myGen;
     this.activeRequestId = request.requestId;
     this.activeSplitMode = request.splitMode;
     this.coreEnabledForSession = request.enableSingBoxCore === true;
     this.currentDryRun = request.isDryRunOnly === true;
     this.currentTunMtu = request.mtu;
+    this.activeMemLimitMb = request.memLimitMb !== undefined && request.memLimitMb > 0 ? request.memLimitMb : 40;
     this.appliedSplitCount = 0;
     this.protectStatus = 'pending';
+
+    this.ensureRecoveryExecutor();
+    if (this.recoveryExecutor !== null) {
+      this.recoveryExecutor.startSession(myGen, true);
+    }
 
     const createdSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
       ExtensionLifecycleState.CREATED,
@@ -100,6 +123,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   onDestroy(): void {
     const now: number = Date.now();
     this.destroying = true;
+    if (this.recoveryExecutor !== null) {
+      this.recoveryExecutor.onUserManualStop();
+    }
     hilog.info(LOG_DOMAIN, LOG_TAG, 'LinkFlowVpnExtensionAbility onDestroy (gen=%{public}d, fd=%{public}d, core=%{public}s)',
       this.activeGeneration, this.currentTunFd, String(this.coreRunning));
 
@@ -213,6 +239,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         return;
       }
       singBoxConfigJson = loadedConfig;
+      this.activeSingBoxConfigJson = loadedConfig;
     }
 
     let localConn: vpnExtension.VpnConnection | null = null;
@@ -426,6 +453,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
 
       this.coreRunning = true;
+      if (this.recoveryExecutor !== null) {
+        this.recoveryExecutor.markHealthy();
+      }
       const isDryRun: boolean = request.isDryRunOnly === true;
       this.currentDryRun = isDryRun;
       const readyNote: string = isDryRun
@@ -631,6 +661,12 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       numGc: raw.numGc,
       memLimitMb: raw.memLimitMb,
       openFdCount: raw.openFdCount ?? -1,
+      rawNetworkEvents: raw.rawNetworkEvents ?? 0,
+      networkSwitches: raw.networkSwitches ?? 0,
+      coreResetCount: raw.coreResetCount ?? 0,
+      routerResetCount: raw.routerResetCount ?? 0,
+      interfaceResetCount: raw.interfaceResetCount ?? 0,
+      offlineDialAborts: raw.offlineDialAborts ?? 0,
       sampledAtMs: Date.now()
     };
     this.lastCoreMetrics = metrics;
@@ -647,6 +683,133 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     snap.coreMetrics = metrics;
     snap.note = triggerReason;
     this.saveExtensionSnapshot(snap);
+  }
+
+  private ensureRecoveryExecutor(): void {
+    if (this.recoveryExecutor !== null) {
+      return;
+    }
+    this.recoveryExecutor = new GradedRecoveryExecutor({
+      resetOutbound: (reason: string, gen: number): boolean => {
+        if (this.destroying || gen !== this.activeGeneration || !this.coreRunning) {
+          return false;
+        }
+        const activeNetId: number = this.netCoalescer.getStats().activePhysicalNetId;
+        const res: NativeCoreActionResult = NativeCoreAdapter.notifyNetworkChange('RESET', activeNetId, true);
+        this.recordEvent(
+          'vpn',
+          res.ok ? 'info' : 'warn',
+          0,
+          `[ext] GradedRecovery L1 outbound reset ok=${res.ok} reason=${reason}`
+        );
+        if (res.ok) {
+          this.captureAndPersistCoreMetrics(`recovery_L1:${reason}`);
+        }
+        return res.ok;
+      },
+      restartCore: (reason: string, gen: number): boolean => {
+        if (
+          this.destroying ||
+          gen !== this.activeGeneration ||
+          this.currentTunFd < 0 ||
+          this.activeSingBoxConfigJson.length === 0
+        ) {
+          return false;
+        }
+        NativeCoreAdapter.stopCore();
+        this.coreRunning = false;
+        const workDir: string = `${this.context.filesDir}/singbox_work`;
+        const cacheDir: string = `${this.context.cacheDir}/singbox_cache`;
+        const startRes: NativeCoreActionResult = NativeCoreAdapter.startCore(
+          this.currentTunFd,
+          this.activeSingBoxConfigJson,
+          workDir,
+          cacheDir,
+          this.activeMemLimitMb
+        );
+        this.coreRunning = startRes.ok && startRes.running;
+        this.recordEvent(
+          'vpn',
+          this.coreRunning ? 'info' : 'warn',
+          0,
+          `[ext] GradedRecovery L2 core hot-restart (reuse tunFd=${this.currentTunFd}) ok=${this.coreRunning} err=${startRes.errorCode} reason=${reason}`
+        );
+        if (this.coreRunning) {
+          this.captureAndPersistCoreMetrics(`recovery_L2:${reason}`);
+        }
+        return this.coreRunning;
+      },
+      rebuildTunnel: (reason: string, gen: number): boolean => {
+        if (
+          this.destroying ||
+          this.rebuildingTunnel ||
+          gen !== this.activeGeneration ||
+          this.activeWant === null ||
+          this.activeRequest === null
+        ) {
+          return false;
+        }
+        this.recordEvent('vpn', 'warn', 0, `[ext] GradedRecovery L3 bounded TUN rebuild started reason=${reason}`);
+        void this.rebuildTunnelForRecovery(reason, gen);
+        return true;
+      },
+      onTerminalFailure: (errorCode: string, reason: string, gen: number): void => {
+        if (this.destroying || gen !== this.activeGeneration) {
+          return;
+        }
+        this.recordEvent('vpn', 'error', -2005, `[ext] GradedRecovery L4 terminal failure [${errorCode}]: ${reason}`);
+        const failSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
+          ExtensionLifecycleState.ERROR,
+          Stage1ProbePhase.ERROR,
+          ConnectionState.FAILED,
+          true
+        );
+        failSnap.tunFd = this.currentTunFd;
+        failSnap.coreRunning = this.coreRunning;
+        failSnap.dataPlaneAttached = this.coreRunning && this.currentTunFd >= 0;
+        failSnap.lastErrorCode = -2005;
+        failSnap.coreErrorCode = errorCode;
+        failSnap.lastErrorMessage = reason;
+        failSnap.note = reason;
+        this.saveExtensionSnapshot(failSnap);
+      }
+    });
+  }
+
+  private async rebuildTunnelForRecovery(reason: string, gen: number): Promise<void> {
+    if (
+      this.destroying ||
+      this.rebuildingTunnel ||
+      gen !== this.activeGeneration ||
+      this.activeWant === null ||
+      this.activeRequest === null
+    ) {
+      return;
+    }
+    this.rebuildingTunnel = true;
+    try {
+      if (this.coreRunning) {
+        NativeCoreAdapter.stopCore();
+        this.coreRunning = false;
+      }
+      const oldConn: vpnExtension.VpnConnection | null = this.vpnConnection;
+      this.vpnConnection = null;
+      this.currentTunFd = -1;
+      if (oldConn !== null) {
+        try {
+          await oldConn.destroy();
+        } catch (_destroyErr) {
+          // continue rebuild after best-effort cleanup
+        }
+      }
+      if (this.destroying || gen !== this.activeGeneration) {
+        return;
+      }
+      await this.initializeProbeTunnel(this.activeWant, this.activeRequest, gen);
+      this.recordEvent('vpn', 'info', 0, `[ext] GradedRecovery L3 TUN rebuild finished reason=${reason}`);
+    } finally {
+      this.rebuildingTunnel = false;
+    }
   }
 
   private registerCommandWatcher(): void {
@@ -692,6 +855,24 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
     this.lastHandledCmdSeq = cmd.seq;
+
+    if (cmd.action === 'TRIGGER_GRADED_RECOVERY' && this.recoveryExecutor !== null) {
+      const stamp: string = `cmd:${cmd.seq}:${cmd.recoveryErrorCode ?? 'FAULT'}`;
+      const outcome = this.recoveryExecutor.reportFault(
+        this.activeGeneration,
+        stamp,
+        cmd.recoveryErrorCode ?? 'FAKE_CONNECTION',
+        cmd.recoveryReason ?? 'ui_triggered_recovery',
+        this.coreRunning ? 'LEVEL_1_OUTBOUND_RESET' : 'LEVEL_2_CORE_RESTART'
+      );
+      this.recordEvent(
+        'vpn',
+        'warn',
+        0,
+        `[ext] TRIGGER_GRADED_RECOVERY tier=${outcome.tier} delayMs=${outcome.delayMs} scheduled=${outcome.scheduled}`
+      );
+      return;
+    }
 
     if (!this.coreRunning) {
       return;
@@ -740,43 +921,33 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       const conn: connection.NetConnection = connection.createNetConnection();
       conn.on('netAvailable', (netHandle: connection.NetHandle) => {
         const bearers: Array<string> = this.readSafeNetBearers(netHandle);
-        const sig: string = bearers.indexOf('VPN') >= 0 ? '' : this.readSafeNetSignature(netHandle);
+        const digest: SafePropsDigest = bearers.indexOf('VPN') >= 0
+          ? { interfaceName: '', dnsSignature: '', routeSignature: '' }
+          : this.readSafeNetDigest(netHandle);
         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate(
           'netAvailable',
           netHandle.netId,
           bearers,
-          sig
+          digest.dnsSignature,
+          digest.interfaceName,
+          digest.routeSignature
         );
-        this.recordEvent(
-          'network',
-          'info',
-          0,
-          `[ext] netAvailable netId=${netHandle.netId} decision=${decision.reason} notify=${decision.shouldNotifyCore}`
-        );
-        if (this.coreRunning && decision.shouldNotifyCore) {
-          NativeCoreAdapter.notifyNetworkChange(decision.effectiveBearer, decision.effectiveNetId, true);
-          this.captureAndPersistCoreMetrics(`netAvailable:${decision.effectiveNetId}`);
-        }
+        this.applyCoalescedNetworkDecision('netAvailable', netHandle.netId, decision);
       });
       conn.on('netCapabilitiesChange', (data: connection.NetCapabilityInfo) => {
         const bearers: Array<string> = this.mapBearers(data.netCap.bearerTypes);
-        const sig: string = bearers.indexOf('VPN') >= 0 ? '' : this.readSafeNetSignature(data.netHandle);
+        const digest: SafePropsDigest = bearers.indexOf('VPN') >= 0
+          ? { interfaceName: '', dnsSignature: '', routeSignature: '' }
+          : this.readSafeNetDigest(data.netHandle);
         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate(
           'netCapabilitiesChange',
           data.netHandle.netId,
           bearers,
-          sig
+          digest.dnsSignature,
+          digest.interfaceName,
+          digest.routeSignature
         );
-        this.recordEvent(
-          'network',
-          'info',
-          0,
-          `[ext] netCapabilitiesChange netId=${data.netHandle.netId} bearers=${bearers.join(',')} decision=${decision.reason} notify=${decision.shouldNotifyCore}`
-        );
-        if (this.coreRunning && decision.shouldNotifyCore) {
-          NativeCoreAdapter.notifyNetworkChange(decision.effectiveBearer, decision.effectiveNetId, true);
-          this.captureAndPersistCoreMetrics(`netSwitch:${decision.effectiveBearer}:${decision.effectiveNetId}`);
-        }
+        this.applyCoalescedNetworkDecision('netCapabilitiesChange', data.netHandle.netId, decision);
       });
       try {
         conn.on('netConnectionPropertiesChange', (data: connection.NetConnectionPropertyInfo) => {
@@ -788,52 +959,27 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           if (bearers.indexOf('VPN') >= 0) {
             return;
           }
-          const sig: string = this.computeNonSensitivePropsSignature(data.connectionProperties);
+          const digest: SafePropsDigest = this.extractSafePropsDigest(data.connectionProperties);
           const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate(
-            'netCapabilitiesChange',
+            'netConnectionPropertiesChange',
             data.netHandle.netId,
             bearers,
-            sig
+            digest.dnsSignature,
+            digest.interfaceName,
+            digest.routeSignature
           );
-          this.recordEvent(
-            'network',
-            'info',
-            0,
-            `[ext] netConnectionPropertiesChange netId=${data.netHandle.netId} decision=${decision.reason} notify=${decision.shouldNotifyCore}`
-          );
-          if (this.coreRunning && decision.shouldNotifyCore) {
-            NativeCoreAdapter.notifyNetworkChange(decision.effectiveBearer, decision.effectiveNetId, true);
-            this.captureAndPersistCoreMetrics(`netProps:${decision.effectiveBearer}:${decision.effectiveNetId}`);
-          }
+          this.applyCoalescedNetworkDecision('netConnectionPropertiesChange', data.netHandle.netId, decision);
         });
       } catch (_err) {
         this.recordEvent('network', 'info', 0, '[ext] netConnectionPropertiesChange subscription skipped');
       }
       conn.on('netLost', (netHandle: connection.NetHandle) => {
-        const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate('netLost', netHandle.netId, [], '');
-        this.recordEvent(
-          'network',
-          decision.shouldNotifyCore ? 'warn' : 'info',
-          0,
-          `[ext] netLost netId=${netHandle.netId} decision=${decision.reason} notify=${decision.shouldNotifyCore}`
-        );
-        if (this.coreRunning && decision.shouldNotifyCore) {
-          NativeCoreAdapter.notifyNetworkChange('LOST', netHandle.netId, false);
-          this.captureAndPersistCoreMetrics(`netLost:${netHandle.netId}`);
-        }
+        const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate('netLost', netHandle.netId, [], '', '', '');
+        this.applyCoalescedNetworkDecision('netLost', netHandle.netId, decision);
       });
       conn.on('netUnavailable', () => {
-        const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate('netUnavailable', 0, [], '');
-        this.recordEvent(
-          'network',
-          decision.shouldNotifyCore ? 'warn' : 'info',
-          0,
-          `[ext] netUnavailable decision=${decision.reason} notify=${decision.shouldNotifyCore}`
-        );
-        if (this.coreRunning && decision.shouldNotifyCore) {
-          NativeCoreAdapter.notifyNetworkChange('NONE', 0, false);
-          this.captureAndPersistCoreMetrics('netUnavailable');
-        }
+        const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate('netUnavailable', 0, [], '', '', '');
+        this.applyCoalescedNetworkDecision('netUnavailable', 0, decision);
       });
       conn.register((err: BusinessError) => {
         if (err) {
@@ -847,6 +993,48 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
   }
 
+  private applyCoalescedNetworkDecision(
+    eventLabel: string,
+    rawNetId: number,
+    decision: CoalescedNetworkDecision
+  ): void {
+    const level: 'info' | 'warn' = decision.changeKind === 'OFFLINE' ? 'warn' : 'info';
+    this.recordEvent(
+      'network',
+      level,
+      0,
+      `[ext] ${eventLabel} netId=${rawNetId} kind=${decision.changeKind} decision=${decision.reason} notify=${decision.shouldNotifyCore}`
+    );
+    if (this.recoveryExecutor !== null) {
+      if (decision.changeKind === 'OFFLINE') {
+        this.recoveryExecutor.setNetworkAvailable(false);
+      } else if (decision.changeKind === 'RESTORED') {
+        this.recoveryExecutor.setNetworkAvailable(true);
+      }
+    }
+    if (!decision.shouldNotifyCore || !this.coreRunning) {
+      return;
+    }
+    const payload: string = decision.coreNetPayload.length > 0
+      ? decision.coreNetPayload
+      : decision.effectiveBearer;
+    const res: NativeCoreActionResult = NativeCoreAdapter.notifyNetworkChange(
+      payload,
+      decision.effectiveNetId,
+      decision.effectiveAvailable
+    );
+    if (!res.ok && this.recoveryExecutor !== null && decision.effectiveAvailable) {
+      this.recoveryExecutor.reportFault(
+        this.activeGeneration,
+        `net_notify_fail:${Date.now()}:${res.errorCode}`,
+        res.errorCode.length > 0 ? res.errorCode : 'ERR_NET_NOTIFY',
+        res.errorMessage,
+        'LEVEL_1_OUTBOUND_RESET'
+      );
+    }
+    this.captureAndPersistCoreMetrics(`${eventLabel}:${decision.changeKind}:${decision.effectiveNetId}`);
+  }
+
   private readSafeNetBearers(netHandle: connection.NetHandle): Array<string> {
     try {
       const caps: connection.NetCapabilities = connection.getNetCapabilitiesSync(netHandle);
@@ -856,18 +1044,18 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
   }
 
-  private readSafeNetSignature(netHandle: connection.NetHandle): string {
+  private readSafeNetDigest(netHandle: connection.NetHandle): SafePropsDigest {
     try {
       const props: connection.ConnectionProperties = connection.getConnectionPropertiesSync(netHandle);
-      return this.computeNonSensitivePropsSignature(props);
+      return this.extractSafePropsDigest(props);
     } catch (_err) {
-      return '';
+      return { interfaceName: '', dnsSignature: '', routeSignature: '' };
     }
   }
 
-  private computeNonSensitivePropsSignature(props: connection.ConnectionProperties | undefined | null): string {
+  private extractSafePropsDigest(props: connection.ConnectionProperties | undefined | null): SafePropsDigest {
     if (props === undefined || props === null) {
-      return '';
+      return { interfaceName: '', dnsSignature: '', routeSignature: '' };
     }
     const ifName: string = props.interfaceName ?? '';
     const dnsList: Array<string> = [];
@@ -880,13 +1068,36 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
     }
     dnsList.sort();
-    // Hash DNS addresses so ISP/resolver IPs never leave the device in logs or snapshots.
-    const raw: string = `${ifName}|${dnsList.join(',')}`;
+
+    const routeList: Array<string> = [];
+    if (props.routes !== undefined && props.routes !== null) {
+      for (let i = 0; i < props.routes.length; i++) {
+        const r = props.routes[i];
+        const dst: string = r.destination?.address?.address ?? '';
+        const plen: number = r.destination?.prefixLength ?? 0;
+        const gw: string = r.gateway?.address ?? '';
+        const isDef: string = r.isDefaultRoute ? 'D' : 'N';
+        routeList.push(`${dst}/${plen}>${gw}:${isDef}`);
+      }
+    }
+    routeList.sort();
+
+    // Hash DNS and route tuples so ISP IPs/gateways never leave the device in logs or snapshots.
+    const dnsSig: string = dnsList.length > 0 ? `d${dnsList.length}:${this.hashString(dnsList.join(','))}` : '';
+    const routeSig: string = routeList.length > 0 ? `r${routeList.length}:${this.hashString(routeList.join(','))}` : '';
+    return {
+      interfaceName: ifName,
+      dnsSignature: dnsSig,
+      routeSignature: routeSig
+    };
+  }
+
+  private hashString(raw: string): string {
     let hash: number = 5381;
     for (let i = 0; i < raw.length; i++) {
       hash = (((hash << 5) - hash) + raw.charCodeAt(i)) >>> 0;
     }
-    return `${ifName}:${dnsList.length}:${hash.toString(16)}`;
+    return hash.toString(16);
   }
 
   private unregisterNetworkObserver(): void {
