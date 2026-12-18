@@ -37,7 +37,7 @@ func LF_Version() *C.char {
 	return versionCStr
 }
 
-var versionCStr = C.CString(engine.VersionString)
+var versionCStr = C.CString(engine.VersionBanner())
 
 //export LF_RegisterProtector
 func LF_RegisterProtector(fn C.LF_ProtectSocketFn) {

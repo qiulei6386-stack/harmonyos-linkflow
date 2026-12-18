@@ -5,6 +5,7 @@ import type { AppKilledDiagnosticRecord } from '../common/SystemDiagnosticsParse
 
 export interface CoreRuntimeMetricsSnapshot {
   sessionId: number;
+  toolchainPatchId?: string;
   running: boolean;
   tunChannelAlive?: boolean;
   uptimeMs: number;
@@ -28,6 +29,11 @@ export interface CoreRuntimeMetricsSnapshot {
   coreResetCount?: number;
   routerResetCount?: number;
   interfaceResetCount?: number;
+  interfaceRefreshCount?: number;
+  interfaceEnumCount?: number;
+  interfaceAddrQueryCount?: number;
+  interfaceRefreshSkipped?: number;
+  lastInterfaceCount?: number;
   protectSuccess: number;
   protectFailure: number;
   offlineDialAborts?: number;

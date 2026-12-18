@@ -136,6 +136,7 @@ export interface FdBreakdownSnapshot {
 
 export interface ExtensionCoreMetrics {
   sessionId: number;
+  toolchainPatchId?: string;
   running: boolean;
   tunChannelAlive?: boolean;
   uptimeMs: number;
@@ -173,6 +174,11 @@ export interface ExtensionCoreMetrics {
   coreResetCount?: number;
   routerResetCount?: number;
   interfaceResetCount?: number;
+  interfaceRefreshCount?: number;
+  interfaceEnumCount?: number;
+  interfaceAddrQueryCount?: number;
+  interfaceRefreshSkipped?: number;
+  lastInterfaceCount?: number;
   offlineDialAborts?: number;
   lastErrorCode?: string;
   sampledAtMs: number;

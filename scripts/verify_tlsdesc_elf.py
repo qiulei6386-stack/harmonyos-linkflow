@@ -48,7 +48,7 @@ def read_cstr(blob: bytes, offset: int) -> str:
     return blob[offset:end].decode("utf-8", errors="replace")
 
 
-def verify_elf_bytes(data: bytes) -> dict[str, object]:
+def verify_elf_bytes(data: bytes, require_ifaddrs_fix: bool = False) -> dict[str, object]:
     if len(data) < 64:
         raise ValueError("File smaller than 64-byte ELF64 header")
     if data[0:4] != ELF_MAGIC:
@@ -92,6 +92,7 @@ def verify_elf_bytes(data: bytes) -> dict[str, object]:
     tprel64_count = 0
     tlsdesc_count = 0
     exported_symbols: set[str] = set()
+    imported_symbols: set[str] = set()
 
     for sec in sections:
         sh_type = sec["type"]
@@ -125,8 +126,12 @@ def verify_elf_bytes(data: bytes) -> dict[str, object]:
                 str_blob = data[strsec["offset"] : strsec["offset"] + strsec["size"]]
                 for pos in range(sh_offset, sh_offset + sh_size, sh_entsize):
                     st_name, _st_info, _st_other, st_shndx, _st_value, _st_size = struct.unpack_from("<IBBHQQ", data, pos)
-                    if st_shndx != 0 and st_name != 0:
-                        exported_symbols.add(read_cstr(str_blob, st_name))
+                    if st_name != 0:
+                        sym_name = read_cstr(str_blob, st_name)
+                        if st_shndx != 0:
+                            exported_symbols.add(sym_name)
+                        else:
+                            imported_symbols.add(sym_name)
 
     missing_exports = [sym for sym in REQUIRED_EXPORTS if sym not in exported_symbols]
     if static_tls_flagged:
@@ -136,17 +141,31 @@ def verify_elf_bytes(data: bytes) -> dict[str, object]:
     if missing_exports:
         raise ValueError(f"Missing required C-ABI symbols: {missing_exports}")
 
+    imports_getifaddrs = "getifaddrs" in imported_symbols
+    imports_freeifaddrs = "freeifaddrs" in imported_symbols
+    if imports_getifaddrs and not imports_freeifaddrs:
+        raise ValueError(
+            "ELF imports getifaddrs without freeifaddrs: likely compiled with unpatched ohos-go 19667c7 (FD & native memory leak)"
+        )
+    if require_ifaddrs_fix and not imports_freeifaddrs:
+        raise ValueError(
+            "ELF is missing dynamic import freeifaddrs (--require-ifaddrs-fix): verify ohos-go overlay patch was applied"
+        )
+
     return {
         "e_machine": "EM_AARCH64",
         "static_tls_flagged": static_tls_flagged,
         "tprel64_count": tprel64_count,
         "tlsdesc_count": tlsdesc_count,
         "exported_required_count": len(REQUIRED_EXPORTS),
+        "imports_getifaddrs": imports_getifaddrs,
+        "imports_freeifaddrs": imports_freeifaddrs,
     }
 
 
 def build_synthetic_elf(
     symbols: tuple[str, ...] = REQUIRED_EXPORTS,
+    imported_symbols: tuple[str, ...] = (),
     dynamic_flags: int = 0,
     rela_types: tuple[int, ...] = (R_AARCH64_TLSDESC,),
     include_nobits_bss: bool = True,
@@ -165,6 +184,10 @@ def build_synthetic_elf(
         name_off = len(dynstr)
         dynstr.extend(sym.encode("utf-8") + b"\x00")
         dynsym.extend(struct.pack("<IBBHQQ", name_off, 0x12, 0, 1, 0x1000, 16))
+    for sym in imported_symbols:
+        name_off = len(dynstr)
+        dynstr.extend(sym.encode("utf-8") + b"\x00")
+        dynsym.extend(struct.pack("<IBBHQQ", name_off, 0x12, 0, 0, 0, 0))
 
     dynamic = bytearray()
     if dynamic_flags != 0:
@@ -203,12 +226,29 @@ def build_synthetic_elf(
 
 
 def run_self_test() -> int:
-    # 1. Valid TLSDESC AArch64 .so with SHT_NOBITS .bss should pass
-    ok_elf = build_synthetic_elf(include_nobits_bss=True)
-    res = verify_elf_bytes(ok_elf)
+    # 1. Valid TLSDESC AArch64 .so with SHT_NOBITS .bss + patched getifaddrs/freeifaddrs should pass
+    ok_elf = build_synthetic_elf(imported_symbols=("getifaddrs", "freeifaddrs"), include_nobits_bss=True)
+    res = verify_elf_bytes(ok_elf, require_ifaddrs_fix=True)
     assert res["tlsdesc_count"] == 1 and res["tprel64_count"] == 0
+    assert res["imports_getifaddrs"] is True and res["imports_freeifaddrs"] is True
 
-    # 2. Static-TLS R_AARCH64_TLS_TPREL64 must be rejected
+    # 2. Unpatched ohos-go binary (imports getifaddrs WITHOUT freeifaddrs) must be rejected!
+    leaking_elf = build_synthetic_elf(imported_symbols=("getifaddrs",))
+    try:
+        verify_elf_bytes(leaking_elf)
+        raise AssertionError("Expected unpatched getifaddrs-without-freeifaddrs ELF to fail")
+    except ValueError as exc:
+        assert "freeifaddrs" in str(exc)
+
+    # 3. Missing freeifaddrs under --require-ifaddrs-fix must be rejected!
+    no_ifaddrs_elf = build_synthetic_elf(imported_symbols=())
+    try:
+        verify_elf_bytes(no_ifaddrs_elf, require_ifaddrs_fix=True)
+        raise AssertionError("Expected --require-ifaddrs-fix without freeifaddrs to fail")
+    except ValueError as exc:
+        assert "freeifaddrs" in str(exc)
+
+    # 4. Static-TLS R_AARCH64_TLS_TPREL64 must be rejected
     bad_tprel = build_synthetic_elf(rela_types=(R_AARCH64_TLS_TPREL64,))
     try:
         verify_elf_bytes(bad_tprel)
@@ -216,7 +256,7 @@ def run_self_test() -> int:
     except ValueError as exc:
         assert "TPREL64" in str(exc)
 
-    # 3. DF_STATIC_TLS in DT_FLAGS must be rejected
+    # 5. DF_STATIC_TLS in DT_FLAGS must be rejected
     bad_df = build_synthetic_elf(dynamic_flags=DF_STATIC_TLS)
     try:
         verify_elf_bytes(bad_df)
@@ -224,7 +264,7 @@ def run_self_test() -> int:
     except ValueError as exc:
         assert "DF_STATIC_TLS" in str(exc)
 
-    # 4. Missing LF_Start symbol must be rejected
+    # 6. Missing LF_Version symbol must be rejected
     bad_sym = build_synthetic_elf(symbols=REQUIRED_EXPORTS[1:])
     try:
         verify_elf_bytes(bad_sym)
@@ -232,7 +272,7 @@ def run_self_test() -> int:
     except ValueError as exc:
         assert "LF_Version" in str(exc)
 
-    print("TLSDESC ELF VERIFIER SELF-TEST PASSED (valid TLSDESC + SHT_NOBITS .bss, TPREL64 rejection, DF_STATIC_TLS rejection, ABI check).")
+    print("TLSDESC ELF VERIFIER SELF-TEST PASSED (TLSDESC + SHT_NOBITS .bss, getifaddrs/freeifaddrs check, TPREL64/DF_STATIC_TLS rejection, ABI check).")
     return 0
 
 
@@ -240,6 +280,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf_path", nargs="?", help="Path to arm64-v8a libsingbox.so")
     parser.add_argument("--self-test", action="store_true", help="Run built-in ELF TLSDESC verifier self-tests")
+    parser.add_argument(
+        "--require-ifaddrs-fix",
+        action="store_true",
+        help="Require dynamic symbol import 'freeifaddrs' proving patched ohos-go 19667c7 was linked",
+    )
     args = parser.parse_args()
 
     if args.self_test:
@@ -254,7 +299,7 @@ def main() -> int:
         return 1
 
     try:
-        summary = verify_elf_bytes(path.read_bytes())
+        summary = verify_elf_bytes(path.read_bytes(), require_ifaddrs_fix=args.require_ifaddrs_fix)
         print(f"ELF TLSDESC VERIFICATION PASSED ({path}): {summary}")
         return 0
     except Exception as exc:

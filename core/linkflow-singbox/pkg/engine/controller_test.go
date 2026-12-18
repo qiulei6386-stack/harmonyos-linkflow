@@ -650,3 +650,56 @@ func TestMultiRoundNetworkSwitchNoSwitchControlAndFatalTunExit(t *testing.T) {
 	}
 }
 
+func TestInterfaceQueryTrackerAndToolchainPatchStamp(t *testing.T) {
+	tr := NewInterfaceQueryTracker(1500)
+
+	// 1. Initial startup refresh with 28 interfaces -> 1 net.Interfaces() + 28 Addrs() queries
+	if !tr.ShouldRefresh(true, false, false, 1000) {
+		t.Fatalf("expected initial refresh when cache is empty")
+	}
+	tr.RecordRefresh(28, 1000)
+
+	// 2. Rapid burst duplicate on same physical network within 1500ms -> skipped (0 extra queries!)
+	if tr.ShouldRefresh(true, true, true, 1600) {
+		t.Fatalf("expected same-physical-network burst within 1500ms to be skipped")
+	}
+
+	// 3. Offline transition -> NEVER queries net.Interfaces()/Addrs()!
+	if tr.ShouldRefresh(false, true, false, 2000) {
+		t.Fatalf("expected offline transition to skip interface refresh")
+	}
+
+	// 4. Genuine switch to new physical network -> refreshes once (30 interfaces)
+	if !tr.ShouldRefresh(true, true, false, 2200) {
+		t.Fatalf("expected genuine switch to refresh interface table")
+	}
+	tr.RecordRefresh(30, 2200)
+
+	// 5. Same physical network AFTER burst window expires (>1500ms) -> allowed to refresh
+	if !tr.ShouldRefresh(true, true, true, 4000) {
+		t.Fatalf("expected refresh after burst window expires")
+	}
+	tr.RecordRefresh(30, 4000)
+
+	snap := tr.Snapshot()
+	if snap.RefreshCount != 3 || snap.EnumCount != 3 || snap.AddrQueryCount != 88 || snap.RefreshSkipped != 2 || snap.LastIfaceCount != 30 {
+		t.Fatalf("unexpected InterfaceQuerySnapshot: %+v", snap)
+	}
+
+	// Verify ToolchainPatchID & VersionBanner surface in StatusSnapshot and MetricsSnapshot
+	prevPatch := ToolchainPatchID
+	ToolchainPatchID = "ohos-go-19667c7-ifaddrs-fix-v1"
+	defer func() { ToolchainPatchID = prevPatch }()
+
+	ctrl := NewController(&fakeBackend{linked: true})
+	st := ctrl.Status()
+	m := ctrl.Metrics()
+	if st.ToolchainPatchID != "ohos-go-19667c7-ifaddrs-fix-v1" || !strings.Contains(st.Version, "ohos-go-19667c7-ifaddrs-fix-v1") {
+		t.Fatalf("expected ToolchainPatchID in StatusSnapshot, got %+v", st)
+	}
+	if m.ToolchainPatchID != "ohos-go-19667c7-ifaddrs-fix-v1" {
+		t.Fatalf("expected ToolchainPatchID in MetricsSnapshot, got %+v", m)
+	}
+}
+
+

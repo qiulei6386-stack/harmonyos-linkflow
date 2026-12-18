@@ -33,6 +33,7 @@
     "name": "ohos-go",
     "repository": "https://github.com/star4277/ohos-go",
     "versionTag": "v1.26.5-beta1",
+    "goVersionSubstring": "go1.26.5",
     "commitSha": "19667c7abfc332f848b5bd1f293e4aeb0e9991a9",
     "license": "BSD-3-Clause",
     "targetGoos": "openharmony",
@@ -41,9 +42,43 @@
     "forbiddenRelocations": [
       "R_AARCH64_TLS_TPREL64",
       "DF_STATIC_TLS"
+    ],
+    "requiredDynamicImports": [
+      "freeifaddrs"
     ]
   },
-  "patches": [],
+  "patches": [
+    {
+      "id": "ohos-go-19667c7-ifaddrs-fix-v1",
+      "file": "third_party/patches/0001-ohos-go-19667c7-fix-net-ifaddrs-fd-leak.patch",
+      "targetComponent": "ohos-go",
+      "targetRepository": "https://github.com/star4277/ohos-go",
+      "targetCommitSha": "19667c7abfc332f848b5bd1f293e4aeb0e9991a9",
+      "applicationMode": "go_overlay_or_isolated_copy",
+      "patchSha256": "b641d6bcc762ec2186bd15c87439f8b96604e33a5fd7cbcfa04893b113fdbf11",
+      "description": "Close ioctl AF_INET SOCK_DGRAM socket and release getifaddrs() native list across all success/error/early-return paths in src/net/interface_table_openharmony.go and nil-safe _C_freeifaddrs wrapper in src/net/cgo_unix_cgo.go.",
+      "files": [
+        {
+          "path": "src/net/interface_table_openharmony.go",
+          "baseSha256": "91e7b5049f6f5228bc5e7e13843735cbd96544d002f8e1a41eb79be79079d215",
+          "patchedSha256": "5f29dd35dcbce19b00690227e4211aef1527f8ce9cc052643abfb375883c7d8d",
+          "requiredMarkers": [
+            "defer _C_freeifaddrs(res)",
+            "defer syscall.Close(s)"
+          ]
+        },
+        {
+          "path": "src/net/cgo_unix_cgo.go",
+          "baseSha256": "72e6f3ecea82eb51a914660e2e5b882c4fc05a0712fe458c9dc4340914818350",
+          "patchedSha256": "36128151dd0bb35915c4927594cf418038ba435fe39fa45a4a655826f492e99c",
+          "requiredMarkers": [
+            "func _C_freeifaddrs(res *_C_struct_ifaddrs)",
+            "C.freeifaddrs(res)"
+          ]
+        }
+      ]
+    }
+  ],
   "outputArtifact": {
     "libraryName": "libsingbox.so",
     "targetAbi": "arm64-v8a",

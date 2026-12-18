@@ -969,6 +969,7 @@ export class ConnectionController {
     }
     const snap: CoreRuntimeMetricsSnapshot = {
       sessionId: em.sessionId,
+      toolchainPatchId: em.toolchainPatchId,
       running: em.running,
       tunChannelAlive: em.tunChannelAlive,
       uptimeMs: em.uptimeMs,
@@ -992,6 +993,11 @@ export class ConnectionController {
       coreResetCount: em.coreResetCount ?? 0,
       routerResetCount: em.routerResetCount ?? 0,
       interfaceResetCount: em.interfaceResetCount ?? 0,
+      interfaceRefreshCount: em.interfaceRefreshCount ?? 0,
+      interfaceEnumCount: em.interfaceEnumCount ?? 0,
+      interfaceAddrQueryCount: em.interfaceAddrQueryCount ?? 0,
+      interfaceRefreshSkipped: em.interfaceRefreshSkipped ?? 0,
+      lastInterfaceCount: em.lastInterfaceCount ?? 0,
       protectSuccess: em.protectSuccess,
       protectFailure: em.protectFailure,
       offlineDialAborts: em.offlineDialAborts ?? 0,

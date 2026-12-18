@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sagernet/gvisor/pkg/buffer"
 	"github.com/sagernet/gvisor/pkg/tcpip/header"
@@ -237,17 +238,27 @@ func (s *singBoxInstance) Stats() RuntimeTrafficStats {
 	tr := s.tracker
 	s.mu.Unlock()
 
+	var qStats InterfaceQuerySnapshot
+	if p != nil && p.monitor != nil {
+		qStats = p.monitor.QueryStats()
+	}
+
 	if p != nil && p.vpnFile != nil {
 		t := p.vpnFile
 		stats := RuntimeTrafficStats{
-			TunInterface:    "linkflow-fd",
-			TxBytes:         t.txBytes.Load(),
-			RxBytes:         t.rxBytes.Load(),
-			TxPackets:       t.txPackets.Load(),
-			RxPackets:       t.rxPackets.Load(),
-			RxErrors:        t.writeErrors.Load(),
-			TxErrors:        t.readErrors.Load(),
-			TunChannelAlive: t.IsAlive(),
+			TunInterface:            "linkflow-fd",
+			TxBytes:                 t.txBytes.Load(),
+			RxBytes:                 t.rxBytes.Load(),
+			TxPackets:               t.txPackets.Load(),
+			RxPackets:               t.rxPackets.Load(),
+			RxErrors:                t.writeErrors.Load(),
+			TxErrors:                t.readErrors.Load(),
+			TunChannelAlive:         t.IsAlive(),
+			InterfaceRefreshCount:   qStats.RefreshCount,
+			InterfaceEnumCount:      qStats.EnumCount,
+			InterfaceAddrQueryCount: qStats.AddrQueryCount,
+			InterfaceRefreshSkipped: qStats.RefreshSkipped,
+			LastInterfaceCount:      qStats.LastIfaceCount,
 		}
 		if tr != nil {
 			_, _, stats.ActiveConnections = tr.Snapshot()
@@ -262,6 +273,11 @@ func (s *singBoxInstance) Stats() RuntimeTrafficStats {
 	stats, ok := ReadProcNetDevStats(ifaceName)
 	stats.TunInterface = ifaceName
 	stats.TunChannelAlive = true
+	stats.InterfaceRefreshCount = qStats.RefreshCount
+	stats.InterfaceEnumCount = qStats.EnumCount
+	stats.InterfaceAddrQueryCount = qStats.AddrQueryCount
+	stats.InterfaceRefreshSkipped = qStats.RefreshSkipped
+	stats.LastInterfaceCount = qStats.LastIfaceCount
 	if tr != nil {
 		txBytes, rxBytes, activeConns := tr.Snapshot()
 		stats.ActiveConnections = activeConns
@@ -633,6 +649,7 @@ func (p *ohosPlatformAdapter) CreateDefaultInterfaceMonitor(_ logger.Logger) tun
 		platform:      p,
 		initialBearer: p.initialBearer,
 		initialIface:  p.initialIface,
+		queryTracker:  NewInterfaceQueryTracker(1500),
 	}
 	return p.monitor
 }
@@ -748,23 +765,54 @@ func (p *ohosPlatformAdapter) CreateBridge(_ adapter.BridgeOptions) (adapter.Bri
 }
 
 type ohosInterfaceMonitor struct {
-	mu            sync.Mutex
-	platform      *ohosPlatformAdapter
-	initialBearer string
-	initialIface  string
-	myInterfaces  []string
-	defaultIface  *control.Interface
-	callbacks     list.List[tun.DefaultInterfaceUpdateCallback]
+	mu               sync.Mutex
+	platform         *ohosPlatformAdapter
+	initialBearer    string
+	initialIface     string
+	myInterfaces     []string
+	defaultIface     *control.Interface
+	lastActiveBearer string
+	lastActiveNetID  int
+	queryTracker     *InterfaceQueryTracker
+	callbacks        list.List[tun.DefaultInterfaceUpdateCallback]
+}
+
+func (m *ohosInterfaceMonitor) QueryStats() InterfaceQuerySnapshot {
+	if m == nil || m.queryTracker == nil {
+		return InterfaceQuerySnapshot{}
+	}
+	return m.queryTracker.Snapshot()
+}
+
+func (m *ohosInterfaceMonitor) refreshInterfaces(available bool, samePhysicalBurst bool) {
+	if m.platform == nil || m.platform.networkManager == nil {
+		return
+	}
+	nowMs := time.Now().UnixMilli()
+	cachedLen := len(m.platform.networkManager.InterfaceFinder().Interfaces())
+	if m.queryTracker != nil && !m.queryTracker.ShouldRefresh(available, cachedLen > 0, samePhysicalBurst, nowMs) {
+		return
+	}
+	if !available {
+		return
+	}
+	_ = m.platform.networkManager.UpdateInterfaces()
+	if m.queryTracker != nil {
+		n := len(m.platform.networkManager.InterfaceFinder().Interfaces())
+		m.queryTracker.RecordRefresh(n, nowMs)
+	}
 }
 
 func (m *ohosInterfaceMonitor) Start() error {
-	// Populate initial physical default interface so sing-box NetworkManager
+	// Populate initial physical default interface ONCE so sing-box NetworkManager
 	// does not start in NetworkPause() before the first OS network callback.
 	if m.platform != nil && m.platform.networkManager != nil {
-		_ = m.platform.networkManager.UpdateInterfaces()
+		online := IsNetworkAvailable()
+		m.refreshInterfaces(online, false)
 		m.mu.Lock()
-		if m.defaultIface == nil && IsNetworkAvailable() {
+		if m.defaultIface == nil && online {
 			m.defaultIface = m.pickPhysicalInterfaceLocked(m.initialBearer, m.initialIface)
+			m.lastActiveBearer = m.initialBearer
 		}
 		m.mu.Unlock()
 	}
@@ -774,6 +822,8 @@ func (m *ohosInterfaceMonitor) Start() error {
 func (m *ohosInterfaceMonitor) Close() error {
 	m.mu.Lock()
 	m.defaultIface = nil
+	m.lastActiveBearer = ""
+	m.lastActiveNetID = 0
 	m.mu.Unlock()
 	return nil
 }
@@ -818,10 +868,19 @@ func (m *ohosInterfaceMonitor) MyInterfaces() []string {
 	return out
 }
 
-func (m *ohosInterfaceMonitor) HandleSystemNetworkChange(bearer string, preferredIface string, _ int, available bool) bool {
-	if available && m.platform != nil && m.platform.networkManager != nil {
-		_ = m.platform.networkManager.UpdateInterfaces()
-	}
+func (m *ohosInterfaceMonitor) HandleSystemNetworkChange(bearer string, preferredIface string, netID int, available bool) bool {
+	m.mu.Lock()
+	samePhysicalBurst := available &&
+		m.defaultIface != nil &&
+		netID > 0 &&
+		m.lastActiveNetID == netID &&
+		m.lastActiveBearer == bearer &&
+		(preferredIface == "" || m.defaultIface.Name == preferredIface)
+	m.mu.Unlock()
+
+	// Refresh DefaultInterfaceFinder ONLY when online and not a duplicate burst on the same netId/iface.
+	m.refreshInterfaces(available, samePhysicalBurst)
+
 	m.mu.Lock()
 	prevName := ""
 	prevIndex := -1
@@ -831,8 +890,12 @@ func (m *ohosInterfaceMonitor) HandleSystemNetworkChange(bearer string, preferre
 	}
 	if !available {
 		m.defaultIface = nil
+		m.lastActiveBearer = ""
+		m.lastActiveNetID = 0
 	} else {
 		m.defaultIface = m.pickPhysicalInterfaceLocked(bearer, preferredIface)
+		m.lastActiveBearer = bearer
+		m.lastActiveNetID = netID
 	}
 	iface := m.defaultIface
 	nextName := ""

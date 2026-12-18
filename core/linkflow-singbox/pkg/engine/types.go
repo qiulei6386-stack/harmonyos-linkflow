@@ -5,19 +5,27 @@ const (
 	UpstreamTag   = "v1.14.9"
 )
 
+// ToolchainPatchID is stamped at build time via -ldflags="-X linkflow.local/core/pkg/engine.ToolchainPatchID=..."
+// by scripts/build_libsingbox_ohos.sh after verifying the locked ohos-go 19667c7 FD-leak fix overlay.
+var ToolchainPatchID = "unverified"
+
+func VersionBanner() string {
+	return VersionString + " [toolchain-patch=" + ToolchainPatchID + "]"
+}
+
 const (
-	ErrNone               = ""
-	ErrInvalidArg         = "ERR_INVALID_ARG"
-	ErrInvalidTunFd       = "ERR_INVALID_TUN_FD"
-	ErrConfigInvalid      = "ERR_CONFIG_INVALID"
-	ErrCoreNotLinked      = "ERR_CORE_NOT_LINKED"
-	ErrAlreadyRunning     = "ERR_ALREADY_RUNNING"
-	ErrStartFailed        = "ERR_START_FAILED"
-	ErrStopFailed         = "ERR_STOP_FAILED"
-	ErrProtectorMissing   = "ERR_PROTECTOR_MISSING"
-	ErrPowerModeInvalid   = "ERR_POWER_MODE_INVALID"
-	ErrNetworkOffline     = "ERR_NETWORK_OFFLINE"
-	ErrTunIoExited        = "ERR_TUN_IO_EXITED"
+	ErrNone             = ""
+	ErrInvalidArg       = "ERR_INVALID_ARG"
+	ErrInvalidTunFd     = "ERR_INVALID_TUN_FD"
+	ErrConfigInvalid    = "ERR_CONFIG_INVALID"
+	ErrCoreNotLinked    = "ERR_CORE_NOT_LINKED"
+	ErrAlreadyRunning   = "ERR_ALREADY_RUNNING"
+	ErrStartFailed      = "ERR_START_FAILED"
+	ErrStopFailed       = "ERR_STOP_FAILED"
+	ErrProtectorMissing = "ERR_PROTECTOR_MISSING"
+	ErrPowerModeInvalid = "ERR_POWER_MODE_INVALID"
+	ErrNetworkOffline   = "ERR_NETWORK_OFFLINE"
+	ErrTunIoExited      = "ERR_TUN_IO_EXITED"
 )
 
 type NetworkUpdate struct {
@@ -53,6 +61,7 @@ type ActionResult struct {
 
 type StatusSnapshot struct {
 	Version          string `json:"version"`
+	ToolchainPatchID string `json:"toolchainPatchId"`
 	UpstreamSingBox  string `json:"upstreamSingBox"`
 	CoreLinked       bool   `json:"coreLinked"`
 	Running          bool   `json:"running"`
@@ -73,59 +82,70 @@ type StatusSnapshot struct {
 }
 
 type RuntimeTrafficStats struct {
-	TunInterface      string
-	RxBytes           uint64
-	TxBytes           uint64
-	RxPackets         uint64
-	TxPackets         uint64
-	RxErrors          uint64
-	TxErrors          uint64
-	RxDrops           uint64
-	TxDrops           uint64
-	ActiveConnections int64
-	TunChannelAlive   bool
+	TunInterface            string
+	RxBytes                 uint64
+	TxBytes                 uint64
+	RxPackets               uint64
+	TxPackets               uint64
+	RxErrors                uint64
+	TxErrors                uint64
+	RxDrops                 uint64
+	TxDrops                 uint64
+	ActiveConnections       int64
+	TunChannelAlive         bool
+	InterfaceRefreshCount   uint64
+	InterfaceEnumCount      uint64
+	InterfaceAddrQueryCount uint64
+	InterfaceRefreshSkipped uint64
+	LastInterfaceCount      int
 }
 
 type MetricsSnapshot struct {
-	SessionID           uint64  `json:"sessionId"`
-	Running             bool    `json:"running"`
-	TunChannelAlive     bool    `json:"tunChannelAlive"`
-	UptimeMs            int64   `json:"uptimeMs"`
-	TunInterface        string  `json:"tunInterface"`
-	TunRxBytes          uint64  `json:"tunRxBytes"`
-	TunTxBytes          uint64  `json:"tunTxBytes"`
-	TunRxPackets        uint64  `json:"tunRxPackets"`
-	TunTxPackets        uint64  `json:"tunTxPackets"`
-	TunRxErrors         uint64  `json:"tunRxErrors"`
-	TunTxErrors         uint64  `json:"tunTxErrors"`
-	TunRxDrops          uint64  `json:"tunRxDrops"`
-	TunTxDrops          uint64  `json:"tunTxDrops"`
-	ActiveConnections   int64       `json:"activeConnections"`
-	OpenFdCount         int         `json:"openFdCount"`
-	FdBreakdown         FdBreakdown `json:"fdBreakdown"`
-	StartCount          uint64      `json:"startCount"`
-	StartFailureCount   uint64  `json:"startFailureCount"`
-	StopCount           uint64  `json:"stopCount"`
-	RawNetworkEvents    uint64  `json:"rawNetworkEvents"`
-	NetworkSwitches     uint64  `json:"networkSwitches"`
-	CoreResetCount      uint64  `json:"coreResetCount"`
-	RouterResetCount    uint64  `json:"routerResetCount"`
-	InterfaceResetCount uint64  `json:"interfaceResetCount"`
-	ProtectSuccess      uint64  `json:"protectSuccess"`
-	ProtectFailure      uint64  `json:"protectFailure"`
-	OfflineDialAborts   uint64  `json:"offlineDialAborts"`
-	HeapAllocBytes      uint64  `json:"heapAllocBytes"`
-	HeapSysBytes        uint64  `json:"heapSysBytes"`
-	ProcessRssBytes     uint64  `json:"processRssBytes"`
-	NumGoroutine        int     `json:"numGoroutine"`
-	NumGC               uint32  `json:"numGc"`
-	NumForcedGC         uint32  `json:"numForcedGc"`
-	GcPauseTotalNs      uint64  `json:"gcPauseTotalNs"`
-	GcCpuFraction       float64 `json:"gcCpuFraction"`
-	ForcedFreeOsCount   uint64  `json:"forcedFreeOsCount"`
-	EffectivePowerMode  string  `json:"effectivePowerMode"`
-	BaseMemLimitMB      int     `json:"baseMemLimitMb"`
-	MemLimitMB          int     `json:"memLimitMb"`
-	EffectiveGoGC       int     `json:"effectiveGoGc"`
-	LastErrorCode       string  `json:"lastErrorCode"`
+	SessionID               uint64      `json:"sessionId"`
+	ToolchainPatchID        string      `json:"toolchainPatchId"`
+	Running                 bool        `json:"running"`
+	TunChannelAlive         bool        `json:"tunChannelAlive"`
+	UptimeMs                int64       `json:"uptimeMs"`
+	TunInterface            string      `json:"tunInterface"`
+	TunRxBytes              uint64      `json:"tunRxBytes"`
+	TunTxBytes              uint64      `json:"tunTxBytes"`
+	TunRxPackets            uint64      `json:"tunRxPackets"`
+	TunTxPackets            uint64      `json:"tunTxPackets"`
+	TunRxErrors             uint64      `json:"tunRxErrors"`
+	TunTxErrors             uint64      `json:"tunTxErrors"`
+	TunRxDrops              uint64      `json:"tunRxDrops"`
+	TunTxDrops              uint64      `json:"tunTxDrops"`
+	ActiveConnections       int64       `json:"activeConnections"`
+	OpenFdCount             int         `json:"openFdCount"`
+	FdBreakdown             FdBreakdown `json:"fdBreakdown"`
+	StartCount              uint64      `json:"startCount"`
+	StartFailureCount       uint64      `json:"startFailureCount"`
+	StopCount               uint64      `json:"stopCount"`
+	RawNetworkEvents        uint64      `json:"rawNetworkEvents"`
+	NetworkSwitches         uint64      `json:"networkSwitches"`
+	CoreResetCount          uint64      `json:"coreResetCount"`
+	RouterResetCount        uint64      `json:"routerResetCount"`
+	InterfaceResetCount     uint64      `json:"interfaceResetCount"`
+	InterfaceRefreshCount   uint64      `json:"interfaceRefreshCount"`
+	InterfaceEnumCount      uint64      `json:"interfaceEnumCount"`
+	InterfaceAddrQueryCount uint64      `json:"interfaceAddrQueryCount"`
+	InterfaceRefreshSkipped uint64      `json:"interfaceRefreshSkipped"`
+	LastInterfaceCount      int         `json:"lastInterfaceCount"`
+	ProtectSuccess          uint64      `json:"protectSuccess"`
+	ProtectFailure          uint64      `json:"protectFailure"`
+	OfflineDialAborts       uint64      `json:"offlineDialAborts"`
+	HeapAllocBytes          uint64      `json:"heapAllocBytes"`
+	HeapSysBytes            uint64      `json:"heapSysBytes"`
+	ProcessRssBytes         uint64      `json:"processRssBytes"`
+	NumGoroutine            int         `json:"numGoroutine"`
+	NumGC                   uint32      `json:"numGc"`
+	NumForcedGC             uint32      `json:"numForcedGc"`
+	GcPauseTotalNs          uint64      `json:"gcPauseTotalNs"`
+	GcCpuFraction           float64     `json:"gcCpuFraction"`
+	ForcedFreeOsCount       uint64      `json:"forcedFreeOsCount"`
+	EffectivePowerMode      string      `json:"effectivePowerMode"`
+	BaseMemLimitMB          int         `json:"baseMemLimitMb"`
+	MemLimitMB              int         `json:"memLimitMb"`
+	EffectiveGoGC           int         `json:"effectiveGoGc"`
+	LastErrorCode           string      `json:"lastErrorCode"`
 }

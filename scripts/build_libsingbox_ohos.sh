@@ -85,15 +85,30 @@ if [[ "${LINKFLOW_SKIP_OHOS_GO_CHECK:-0}" != "1" ]]; then
   fi
 fi
 
-# 3. Verify optional upstream patches against lockfile SHA-256 checksums
-shopt -s nullglob
-PATCHES=("${PATCH_DIR}"/*.patch)
-shopt -u nullglob
-if [[ ${#PATCHES[@]} -gt 0 ]]; then
-  log "Checking ${#PATCHES[@]} registered patch(es) in ${PATCH_DIR}..."
-  for p in "${PATCHES[@]}"; do
-    log "  - $(basename "${p}") sha256=$(shasum -a 256 "${p}" 2>/dev/null | awk '{print $1}' || sha256sum "${p}" | awk '{print $1}')"
-  done
+# 3. Verify ohos-go version/commit/patch integrity and build isolated Go -overlay
+#    (NEVER mutates the user's global ohos-go GOROOT, global SDK, or system Go environment).
+OHOS_GO_GOROOT="$("${OHOS_GO_BIN}" env GOROOT)"
+OHOS_GO_VERSION="$("${OHOS_GO_BIN}" version)"
+OVERLAY_WORK_DIR="${REPO_ROOT}/core/linkflow-singbox/build/ohos_overlay"
+log "Verifying locked ohos-go (${PINNED_OHOS_GO_TAG} @ ${PINNED_OHOS_GO_SHA}) patch & preparing isolated overlay..."
+OVERLAY_MANIFEST_JSON="$(
+  python3 "${SCRIPT_DIR}/prepare_ohos_go_overlay.py" \
+    --repo-root "${REPO_ROOT}" \
+    --lockfile "${LOCK_FILE}" \
+    --goroot "${OHOS_GO_GOROOT}" \
+    --go-version "${OHOS_GO_VERSION}" \
+    --work-dir "${OVERLAY_WORK_DIR}"
+)" || die "ohos-go patch/version verification failed; refusing to build libsingbox.so with an unpatched or mismatched toolchain."
+
+OVERLAY_JSON="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["overlayPath"])' "${OVERLAY_MANIFEST_JSON}")"
+OVERLAY_REPLACE_COUNT="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["replaceCount"])' "${OVERLAY_MANIFEST_JSON}")"
+TOOLCHAIN_PATCH_ID="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["patchIdCombined"])' "${OVERLAY_MANIFEST_JSON}")"
+OVERLAY_MODES="$(python3 -c 'import json,sys; print(",".join(json.loads(sys.argv[1])["modes"]))' "${OVERLAY_MANIFEST_JSON}")"
+log "ohos-go patch verified: id=${TOOLCHAIN_PATCH_ID} modes=${OVERLAY_MODES} replaceCount=${OVERLAY_REPLACE_COUNT}"
+
+OVERLAY_BUILD_ARGS=()
+if [[ "${OVERLAY_REPLACE_COUNT}" -gt 0 ]]; then
+  OVERLAY_BUILD_ARGS=(-overlay "${OVERLAY_JSON}")
 fi
 
 # 4. Prepare isolated build workspace with full sing-box go.mod
@@ -120,9 +135,10 @@ log "Resolving sing-box ${PINNED_SINGBOX_TAG} dependencies via ${OHOS_GO_BIN}...
   GOTOOLCHAIN=local "${OHOS_GO_BIN}" mod tidy
 )
 
-# 5. Cross-compile c-shared library targeting HarmonyOS ARM64 with TLSDESC
+# 5. Cross-compile c-shared library targeting HarmonyOS ARM64 with TLSDESC and verified ohos-go patch
 CGO_FLAGS_BASE="--target=aarch64-linux-ohos --sysroot=${OHOS_SYSROOT} -D__MUSL__ -fPIC -O2"
-log "Building ${OUT_SO} (GOOS=openharmony GOARCH=arm64 tags=${BUILD_TAGS})..."
+GO_LDFLAGS="-s -w -X linkflow.local/core/pkg/engine.ToolchainPatchID=${TOOLCHAIN_PATCH_ID}"
+log "Building ${OUT_SO} (GOOS=openharmony GOARCH=arm64 tags=${BUILD_TAGS} patch=${TOOLCHAIN_PATCH_ID})..."
 (
   cd "${BUILD_MOD_DIR}"
   GOOS=openharmony \
@@ -134,10 +150,12 @@ log "Building ${OUT_SO} (GOOS=openharmony GOARCH=arm64 tags=${BUILD_TAGS})..."
   CGO_LDFLAGS="--target=aarch64-linux-ohos --sysroot=${OHOS_SYSROOT} -Wl,-soname,libsingbox.so" \
   "${OHOS_GO_BIN}" build \
     -v \
+    -buildvcs=false \
     -trimpath \
     -buildmode=c-shared \
+    ${OVERLAY_BUILD_ARGS[@]+"${OVERLAY_BUILD_ARGS[@]}"} \
     -tags "${BUILD_TAGS}" \
-    -ldflags="-s -w" \
+    -ldflags="${GO_LDFLAGS}" \
     -o "${OUT_SO}" \
     ./cmd/libsingbox
 )
@@ -145,6 +163,7 @@ log "Building ${OUT_SO} (GOOS=openharmony GOARCH=arm64 tags=${BUILD_TAGS})..."
 # Remove generated Go header sidecar if unwanted in libs/arm64-v8a
 rm -f "${OUT_DIR}/libsingbox.h"
 
-# 6. Verify ELF AArch64, absence of static-TLS / initial-exec relocations, and required LF_* ABI symbols
-python3 "${SCRIPT_DIR}/verify_tlsdesc_elf.py" "${OUT_SO}"
-log "SUCCESS: ${OUT_SO} built and passed TLSDESC + C-ABI verification."
+# 6. Verify ELF AArch64, TLSDESC (no static TLS), LF_* ABI symbols, AND freeifaddrs import
+#    proving libsingbox.so was compiled with the patched ohos-go toolchain.
+python3 "${SCRIPT_DIR}/verify_tlsdesc_elf.py" --require-ifaddrs-fix "${OUT_SO}"
+log "SUCCESS: ${OUT_SO} built with verified ${TOOLCHAIN_PATCH_ID} and passed TLSDESC + freeifaddrs + C-ABI checks."

@@ -736,6 +736,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
     const metrics: ExtensionCoreMetrics = {
       sessionId: raw.sessionId,
+      toolchainPatchId: raw.toolchainPatchId,
       running: coreActuallyRunning,
       tunChannelAlive: tunAlive,
       uptimeMs: raw.uptimeMs,
@@ -773,6 +774,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       coreResetCount: raw.coreResetCount ?? 0,
       routerResetCount: raw.routerResetCount ?? 0,
       interfaceResetCount: raw.interfaceResetCount ?? 0,
+      interfaceRefreshCount: raw.interfaceRefreshCount ?? 0,
+      interfaceEnumCount: raw.interfaceEnumCount ?? 0,
+      interfaceAddrQueryCount: raw.interfaceAddrQueryCount ?? 0,
+      interfaceRefreshSkipped: raw.interfaceRefreshSkipped ?? 0,
+      lastInterfaceCount: raw.lastInterfaceCount ?? 0,
       offlineDialAborts: raw.offlineDialAborts ?? 0,
       lastErrorCode: raw.lastErrorCode,
       sampledAtMs: now
