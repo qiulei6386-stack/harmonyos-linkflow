@@ -1488,21 +1488,25 @@ struct Index {
   @Builder
   private buildBottomTabItem(tabIdx: number, iconRes: Resource, label: string) {
     Column({ space: 3 }) {
-      Column()
-        .width(24)
-        .height(3)
-        .borderRadius(2)
-        .backgroundColor(this.activeTab === tabIdx && this.subPage === 'none'
-          ? this.palette().primaryBlue
-          : Color.Transparent)
-      Image(iconRes)
-        .width(22)
-        .height(22)
-        .objectFit(ImageFit.Contain)
-        .fillColor(this.activeTab === tabIdx && this.subPage === 'none'
-          ? this.palette().primaryBlue
-          : this.palette().textMuted)
-        .alt($r('app.media.ic_app_generic'))
+      Row() {
+        Image(iconRes)
+          .width(21)
+          .height(21)
+          .objectFit(ImageFit.Contain)
+          .fillColor(this.activeTab === tabIdx && this.subPage === 'none'
+            ? this.palette().primaryBlue
+            : this.palette().textMuted)
+          .alt($r('app.media.ic_app_generic'))
+      }
+      .width(52)
+      .height(30)
+      .borderRadius(15)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .backgroundColor(this.activeTab === tabIdx && this.subPage === 'none'
+        ? this.palette().tabPillBg
+        : Color.Transparent)
+
       Text(label)
         .fontSize(11)
         .lineHeight(14)
@@ -1512,7 +1516,7 @@ struct Index {
           : this.palette().textMuted)
     }
     .layoutWeight(1)
-    .height(58)
+    .height(62)
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
     .accessibilityText(`${label}标签页${this.activeTab === tabIdx && this.subPage === 'none' ? '，当前已选中' : ''}`)
@@ -2105,7 +2109,7 @@ struct Index {
       .layoutWeight(1)
 
       // Persistent 4-Tab Bottom Navigation Bar: interactive Row avoids gesture bar while wrapper
-      // expands bgCard into SafeAreaEdge.BOTTOM so zero white strip appears under the gesture pill.
+      // expands tabBarBg into SafeAreaEdge.BOTTOM so zero white strip appears under the gesture pill.
       Column() {
         Row() {
           this.buildBottomTabItem(0, $r('app.media.ic_tab_home'), '首页')
@@ -2114,11 +2118,11 @@ struct Index {
           this.buildBottomTabItem(3, $r('app.media.ic_tab_settings'), '设置')
         }
         .width('100%')
-        .height(58)
+        .height(62)
       }
       .width('100%')
-      .backgroundColor(this.palette().bgCard)
-      .border({ width: { top: 1 }, color: this.palette().borderSubtle })
+      .backgroundColor(this.palette().tabBarBg)
+      .border({ width: { top: 0.5 }, color: this.palette().borderHairline })
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     }
     .width('100%')

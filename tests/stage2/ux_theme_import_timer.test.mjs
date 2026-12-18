@@ -269,6 +269,91 @@ describe('Feedback ②: Complete White Light Theme (Follow System / Light / Dark
     const statsSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'TrafficStatsView.ets'), 'utf8');
     assert.ok(statsSrc.includes("@Watch('onThemeModeChanged')"), 'TrafficStatsView must redraw Canvas when themeMode changes');
   });
+
+  test('4b. Flagship UI polish enforces unified ThemeMetrics grid across all 6 screens, 10 new 24x24 monochrome SVGs, enriched surface/gradient tokens, and replaces crude Unicode glyphs', () => {
+    const { ThemeColors, ThemeMetrics } = ThemeTokensMod;
+    assert.equal(ThemeMetrics.PAGE_H, 16);
+    assert.equal(ThemeMetrics.CARD_RADIUS, 18);
+    assert.ok(ThemeMetrics.TOUCH_MIN >= 44);
+
+    // Verify all enriched surface, hairline, segmented, hero-gradient, icon-well & chart-gradient tokens exist in BOTH themes
+    const requiredExtraTokens = [
+      'bgCardSubtle',
+      'borderHairline',
+      'dividerColor',
+      'cardShadow',
+      'tabBarBg',
+      'tabPillBg',
+      'segmentedTrackBg',
+      'segmentedActiveBg',
+      'heroGradStart',
+      'heroGradEnd',
+      'heroIdleStart',
+      'heroIdleEnd',
+      'heroOuterGlow',
+      'heroMidGlow',
+      'iconWellBlueBg',
+      'iconWellGreenBg',
+      'iconWellPurpleBg',
+      'iconWellAmberBg',
+      'chartRxFillTop',
+      'chartRxFillBottom',
+      'chartTxFillTop',
+      'chartTxFillBottom'
+    ];
+    for (const mode of ['dark', 'light']) {
+      const p = ThemeColors.getPalette(mode);
+      for (const key of requiredExtraTokens) {
+        assert.equal(typeof p[key], 'string', `${mode} palette missing token ${key}`);
+        assert.ok(p[key].length > 0, `${mode} palette token ${key} must be non-empty`);
+      }
+    }
+
+    // Verify all 10 newly added monochrome 24x24 UI SVGs match strict single-color tintable vector spec
+    const flagshipSvgs = [
+      'ic_eco_leaf.svg',
+      'ic_search.svg',
+      'ic_clock.svg',
+      'ic_layers_node.svg',
+      'ic_shield_bg.svg',
+      'ic_refresh_sync.svg',
+      'ic_activity_pulse.svg',
+      'ic_info_circle.svg',
+      'ic_check.svg',
+      'ic_lock_privacy.svg'
+    ];
+    for (const svgFile of flagshipSvgs) {
+      const fp = path.join(MEDIA_DIR, svgFile);
+      assert.ok(fs.existsSync(fp), `Missing flagship UI monochrome SVG: ${svgFile}`);
+      const content = fs.readFileSync(fp, 'utf8');
+      assert.ok(content.includes('<svg') && content.includes('viewBox="0 0 24 24"'), `${svgFile} must use 24x24 viewBox`);
+      assert.ok(content.includes('fill="#000000"'), `${svgFile} must use monochrome #000000 fill for ArkUI tinting`);
+      assert.ok(!content.includes('xlink:href') && !content.includes('<image'), `${svgFile} must be pure vector geometry`);
+    }
+
+    // All 6 UI screens must use unified ThemeMetrics grid and avoid mismatched margins or crude Unicode dots/info glyphs
+    const sixScreens = [
+      'HomeTabView.ets',
+      'ProfilesTabView.ets',
+      'SplitTunnelTabView.ets',
+      'TrafficStatsView.ets',
+      'SettingsTabView.ets',
+      'DiagnosticsLogView.ets'
+    ];
+    for (const name of sixScreens) {
+      const src = fs.readFileSync(path.join(ETS_ROOT, 'ui', name), 'utf8');
+      assert.ok(src.includes('ThemeMetrics'), `${name} must use unified ThemeMetrics layout tokens`);
+      assert.equal(src.includes("'ⓘ'"), false, `${name} must use ic_info_circle SVG instead of raw 'ⓘ'`);
+      assert.equal(src.includes("'●'"), false, `${name} must use geometric dot/radio primitives instead of raw '●'`);
+      assert.equal(src.includes("'○'"), false, `${name} must use geometric radio ring instead of raw '○'`);
+    }
+
+    // TrafficStatsView must align segmented toggle to unified 16vp page grid (no 92% width drift) & use gradient area fills
+    const statsSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'TrafficStatsView.ets'), 'utf8');
+    assert.equal(statsSrc.includes("width('92%')"), false, 'TrafficStatsView segmented bar must align flush to ThemeMetrics.PAGE_H');
+    assert.ok(statsSrc.includes('createLinearGradient'), 'TrafficStatsView must render smooth vertical gradient area fills');
+    assert.ok(statsSrc.includes('setLineDash'), 'TrafficStatsView must render subtle dashed horizontal gridlines');
+  });
 });
 
 describe('Feedback ③: Single-Input Universal Auto-Import Parser Boundaries & Existing Config Safety', () => {

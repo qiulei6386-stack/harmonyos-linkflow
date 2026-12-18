@@ -17,7 +17,7 @@ import type {
   SubscriptionQuotaInfo,
   SubscriptionRefreshDiff
 } from '../core/ProfileStore';
-import { ClientFormatters, ThemeColors } from './ThemeTokens';
+import { ClientFormatters, ThemeColors, ThemeMetrics } from './ThemeTokens';
 import type { ThemePalette } from './ThemeTokens';
 
 @Component
@@ -217,7 +217,7 @@ export struct ProfilesTabView {
     const d: Date = new Date(tsMs);
     const hh: string = d.getHours() < 10 ? `0${d.getHours()}` : `${d.getHours()}`;
     const mm: string = d.getMinutes() < 10 ? `0${d.getMinutes()}` : `${d.getMinutes()}`;
-    return `检测于 ${hh}:${mm}`;
+    return `${hh}:${mm}`;
   }
 
   private formatQuotaSummaryLine(
@@ -241,6 +241,19 @@ export struct ProfilesTabView {
       parts.push(`到期 ${yyyy}-${mo}-${dd}`);
     }
     return parts.join(' · ');
+  }
+
+  private computeQuotaRatioPercent(
+    uploadBytes: number | undefined,
+    downloadBytes: number | undefined,
+    totalBytes: number | undefined
+  ): number {
+    if (totalBytes === undefined || totalBytes <= 0) {
+      return -1;
+    }
+    const usedBytes: number = Math.max(0, uploadBytes ?? 0) + Math.max(0, downloadBytes ?? 0);
+    const pct: number = Math.round((usedBytes / totalBytes) * 100);
+    return Math.min(100, Math.max(2, pct));
   }
 
   private protocolBadgeLetter(item: StoredProfileMeta): string {
@@ -269,6 +282,33 @@ export struct ProfilesTabView {
       proto = `${proto} · OBFS`;
     }
     return `已授权 ${item.maskedServer}:${item.serverPort} · ${proto}`;
+  }
+
+  private signalBarCount(item: StoredProfileMeta): number {
+    if (item.lastVerifiedLatencyMs > 0) {
+      if (item.lastVerifiedLatencyMs <= 160) {
+        return 3;
+      }
+      if (item.lastVerifiedLatencyMs <= 360) {
+        return 2;
+      }
+      return 1;
+    }
+    return 0;
+  }
+
+  private signalActiveColor(item: StoredProfileMeta): string {
+    const p: ThemePalette = this.palette();
+    if (item.lastVerifiedLatencyMs > 0) {
+      if (item.lastVerifiedLatencyMs <= 220) {
+        return p.successGreen;
+      }
+      return p.warnAmber;
+    }
+    if (item.lastLatencyReachable === false) {
+      return p.errorRed;
+    }
+    return p.borderSubtle;
   }
 
   private triggerQrScanFromPanel(): void {
@@ -519,10 +559,68 @@ export struct ProfilesTabView {
   }
 
   @Builder
+  private buildRadioIndicator(selected: boolean) {
+    Row() {
+      if (selected) {
+        Image($r('app.media.ic_check'))
+          .width(12)
+          .height(12)
+          .objectFit(ImageFit.Contain)
+          .fillColor(this.palette().textOnAccent)
+      }
+    }
+    .width(22)
+    .height(22)
+    .borderRadius(11)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(selected ? this.palette().primaryBlue : Color.Transparent)
+    .border({
+      width: selected ? 0 : 1.5,
+      color: this.palette().borderSubtle
+    })
+  }
+
+  @Builder
+  private buildSignalBars(item: StoredProfileMeta) {
+    Row({ space: 2 }) {
+      Column()
+        .width(3)
+        .height(6)
+        .borderRadius(1.5)
+        .backgroundColor(
+          this.signalBarCount(item) >= 1 || item.lastLatencyReachable === false
+            ? this.signalActiveColor(item)
+            : this.palette().borderSubtle
+        )
+      Column()
+        .width(3)
+        .height(10)
+        .borderRadius(1.5)
+        .backgroundColor(
+          this.signalBarCount(item) >= 2
+            ? this.signalActiveColor(item)
+            : this.palette().borderSubtle
+        )
+      Column()
+        .width(3)
+        .height(14)
+        .borderRadius(1.5)
+        .backgroundColor(
+          this.signalBarCount(item) >= 3
+            ? this.signalActiveColor(item)
+            : this.palette().borderSubtle
+        )
+    }
+    .alignItems(VerticalAlign.Bottom)
+    .height(14)
+  }
+
+  @Builder
   private buildRefreshDiffPreviewCard(diff: SubscriptionRefreshDiff) {
-    Column({ space: 8 }) {
+    Column({ space: 10 }) {
       Text(`订阅更新差异预览 · ${diff.sourceName}`)
-        .fontSize(14)
+        .fontSize(15)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette().textPrimary)
         .width('100%')
@@ -531,22 +629,25 @@ export struct ProfilesTabView {
         .fontSize(12)
         .fontWeight(600)
         .fontColor(this.palette().glowBlue)
+        .lineHeight(18)
         .width('100%')
 
       if (diff.selectedProfileWillBeRemoved) {
         Text('注意：当前选中的节点将被此次更新移除；若当前正在连接，确认前请先断开或切换节点。提交失败时将自动恢复原凭据与可用配置。')
           .fontSize(11)
+          .lineHeight(17)
           .fontColor(this.palette().warnAmber)
           .width('100%')
-          .padding(8)
+          .padding(10)
           .backgroundColor(this.palette().warnBg)
           .border({ width: 1, color: this.palette().warnBorder })
-          .borderRadius(8)
+          .borderRadius(ThemeMetrics.PILL_RADIUS)
       }
 
       if (diff.addedNames.length > 0) {
         Text(`+ 新增：${diff.addedNames.slice(0, 4).join('、')}${diff.addedNames.length > 4 ? ` 等 ${diff.addedNames.length} 个` : ''}`)
           .fontSize(11)
+          .lineHeight(16)
           .fontColor(this.palette().successGreen)
           .width('100%')
       }
@@ -554,6 +655,7 @@ export struct ProfilesTabView {
       if (diff.updatedNames.length > 0) {
         Text(`~ 更新：${diff.updatedNames.slice(0, 4).join('、')}${diff.updatedNames.length > 4 ? ` 等 ${diff.updatedNames.length} 个` : ''}`)
           .fontSize(11)
+          .lineHeight(16)
           .fontColor(this.palette().glowBlue)
           .width('100%')
       }
@@ -561,18 +663,19 @@ export struct ProfilesTabView {
       if (diff.removedNames.length > 0) {
         Text(`- 移除：${diff.removedNames.slice(0, 4).join('、')}${diff.removedNames.length > 4 ? ` 等 ${diff.removedNames.length} 个` : ''}`)
           .fontSize(11)
+          .lineHeight(16)
           .fontColor(this.palette().errorRed)
           .width('100%')
       }
 
       Row({ space: 8 }) {
         Button('确认提交更新')
-          .constraintSize({ minHeight: 44 })
+          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
           .fontSize(12)
           .fontWeight(600)
           .fontColor(this.palette().textOnAccent)
           .backgroundColor(this.palette().buttonBlue)
-          .borderRadius(10)
+          .borderRadius(ThemeMetrics.PILL_RADIUS)
           .layoutWeight(1)
           .accessibilityText('确认提交订阅更新')
           .onClick(() => {
@@ -580,12 +683,12 @@ export struct ProfilesTabView {
           })
 
         Button('取消保留原配置')
-          .constraintSize({ minHeight: 44 })
+          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
           .fontSize(12)
           .fontColor(this.palette().textSecondary)
-          .backgroundColor(this.palette().bgElevated)
-          .border({ width: 1, color: this.palette().borderSubtle })
-          .borderRadius(10)
+          .backgroundColor(this.palette().bgCardSubtle)
+          .border({ width: 1, color: this.palette().borderHairline })
+          .borderRadius(ThemeMetrics.PILL_RADIUS)
           .layoutWeight(1)
           .accessibilityText('取消订阅更新并保留原配置')
           .onClick(() => {
@@ -595,10 +698,11 @@ export struct ProfilesTabView {
       .width('100%')
     }
     .width('100%')
-    .padding(14)
+    .padding(ThemeMetrics.CARD_PAD)
     .backgroundColor(this.palette().bgCard)
-    .border({ width: 1, color: this.palette().primaryBlue })
-    .borderRadius(14)
+    .border({ width: 1.5, color: this.palette().primaryBlue })
+    .borderRadius(ThemeMetrics.CARD_RADIUS)
+    .shadow({ radius: 12, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
   }
 
   @Builder
@@ -611,11 +715,11 @@ export struct ProfilesTabView {
           .fontColor(this.palette().textPrimary)
           .layoutWeight(1)
         Button('取消')
-          .constraintSize({ minHeight: 44, minWidth: 64 })
+          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN, minWidth: 64 })
           .fontSize(12)
           .fontColor(this.palette().textMuted)
-          .backgroundColor(this.palette().bgElevated)
-          .borderRadius(8)
+          .backgroundColor(this.palette().bgCardSubtle)
+          .borderRadius(ThemeMetrics.PILL_RADIUS)
           .accessibilityText('取消导入并清空敏感草稿')
           .onClick(() => {
             this.clearImportForm();
@@ -624,10 +728,25 @@ export struct ProfilesTabView {
       }
       .width('100%')
 
-      Text('窗口已启用防截屏/任务切换隐私保护；绝不静默读剪贴板、不自动访问链接、不跟随跳转、退出自动清空输入草稿。')
-        .fontSize(11)
-        .fontColor(this.palette().textMuted)
-        .width('100%')
+      // Privacy Shield Callout
+      Row({ space: 8 }) {
+        Image($r('app.media.ic_lock_privacy'))
+          .width(15)
+          .height(15)
+          .objectFit(ImageFit.Contain)
+          .fillColor(this.palette().glowBlue)
+          .margin({ top: 2 })
+        Text('窗口已启用防截屏/任务切换隐私保护；绝不静默读剪贴板、不自动访问链接、不跟随跳转、退出自动清空输入草稿。')
+          .fontSize(11)
+          .lineHeight(16)
+          .fontColor(this.palette().textMuted)
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Top)
+      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+      .backgroundColor(this.palette().bgCardSubtle)
+      .borderRadius(ThemeMetrics.PILL_RADIUS)
 
       // Native ScanKit QR Import Button (supports live camera + photo gallery QR image, zero extra CAMERA permission)
       Button() {
@@ -646,10 +765,10 @@ export struct ProfilesTabView {
         .alignItems(VerticalAlign.Center)
       }
       .width('100%')
-      .constraintSize({ minHeight: 44 })
+      .constraintSize({ minHeight: 46 })
       .backgroundColor(this.palette().activeBlueBg)
       .border({ width: 1, color: this.palette().primaryBlue })
-      .borderRadius(10)
+      .borderRadius(ThemeMetrics.INNER_RADIUS)
       .enabled(!this.isScanningQr && !this.localFetchInFlight)
       .accessibilityText('扫码识别机场订阅或节点二维码，支持相机和相册图片')
       .onClick(() => {
@@ -659,12 +778,13 @@ export struct ProfilesTabView {
       // Live format detection chip (ZERO upfront type/category/protocol selector!)
       Text(this.detectedKindHintLabel())
         .fontSize(11)
+        .lineHeight(17)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.currentDetectedKind() === 'http_rejected' ? this.palette().errorRed : this.palette().glowBlue)
         .width('100%')
-        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .padding({ left: 12, right: 12, top: 9, bottom: 9 })
         .backgroundColor(this.currentDetectedKind() === 'http_rejected' ? this.palette().errorBg : this.palette().activeBlueBg)
-        .borderRadius(8)
+        .borderRadius(ThemeMetrics.PILL_RADIUS)
 
       // Masked vs Visible Sensitive Input Control (protects pasted tokens/UUIDs/subscription URLs)
       if (this.universalInput.length > 0 && this.maskSensitiveInput) {
@@ -680,21 +800,21 @@ export struct ProfilesTabView {
             .width('100%')
           Row({ space: 8 }) {
             Button('显示并编辑原文')
-              .constraintSize({ minHeight: 44 })
-              .fontSize(11)
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+              .fontSize(12)
               .fontColor(this.palette().glowBlue)
               .backgroundColor(this.palette().activeBlueBg)
-              .borderRadius(8)
+              .borderRadius(ThemeMetrics.PILL_RADIUS)
               .layoutWeight(1)
               .onClick(() => {
                 this.maskSensitiveInput = false;
               })
             Button('清空重新粘贴')
-              .constraintSize({ minHeight: 44 })
-              .fontSize(11)
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+              .fontSize(12)
               .fontColor(this.palette().errorRed)
               .backgroundColor(this.palette().errorBg)
-              .borderRadius(8)
+              .borderRadius(ThemeMetrics.PILL_RADIUS)
               .layoutWeight(1)
               .onClick(() => {
                 this.previewGuard.onInputEdited();
@@ -709,23 +829,23 @@ export struct ProfilesTabView {
           .width('100%')
         }
         .width('100%')
-        .padding(10)
+        .padding(12)
         .backgroundColor(this.palette().bgInput)
-        .border({ width: 1, color: this.palette().borderSubtle })
-        .borderRadius(10)
+        .border({ width: 1, color: this.palette().borderHairline })
+        .borderRadius(ThemeMetrics.INNER_RADIUS)
       } else {
         Column({ space: 6 }) {
           TextArea({
             placeholder: '直接粘贴机场订阅地址（https:// / sub:// / clash://）、Clash YAML、sing-box JSON、Base64 正文，或节点链接（vless / vmess / trojan / ss / hy2 / tuic / anytls）',
             text: this.universalInput
           })
-            .height(112)
+            .height(116)
             .fontSize(12)
             .fontColor(this.palette().textPrimary)
             .placeholderColor(this.palette().textHint)
             .backgroundColor(this.palette().bgInput)
             .border({ width: 1, color: this.palette().borderSubtle })
-            .borderRadius(10)
+            .borderRadius(ThemeMetrics.INNER_RADIUS)
             .copyOption(CopyOptions.None)
             .enableAutoFill(false)
             .width('100%')
@@ -742,20 +862,20 @@ export struct ProfilesTabView {
           if (this.universalInput.length > 0) {
             Row({ space: 8 }) {
               Button('遮挡敏感内容')
-                .constraintSize({ minHeight: 44 })
+                .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                 .fontSize(11)
                 .fontColor(this.palette().textSecondary)
-                .backgroundColor(this.palette().bgElevated)
-                .borderRadius(8)
+                .backgroundColor(this.palette().bgCardSubtle)
+                .borderRadius(ThemeMetrics.PILL_RADIUS)
                 .onClick(() => {
                   this.maskSensitiveInput = true;
                 })
               Button('清空')
-                .constraintSize({ minHeight: 44 })
+                .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                 .fontSize(11)
                 .fontColor(this.palette().textMuted)
-                .backgroundColor(this.palette().bgElevated)
-                .borderRadius(8)
+                .backgroundColor(this.palette().bgCardSubtle)
+                .borderRadius(ThemeMetrics.PILL_RADIUS)
                 .onClick(() => {
                   this.previewGuard.onInputEdited();
                   this.universalInput = '';
@@ -777,18 +897,18 @@ export struct ProfilesTabView {
       if (this.currentDetectedKind() === 'https_subscription') {
         Column({ space: 8 }) {
           TextInput({ placeholder: '订阅名称（可选，例如：主力订阅）', text: this.subNameInput })
-            .height(44)
-            .fontSize(12)
+            .height(ThemeMetrics.TOUCH_MIN)
+            .fontSize(13)
             .fontColor(this.palette().textPrimary)
             .placeholderColor(this.palette().textHint)
             .backgroundColor(this.palette().bgInput)
             .border({ width: 1, color: this.palette().borderSubtle })
-            .borderRadius(8)
+            .borderRadius(ThemeMetrics.PILL_RADIUS)
             .onChange((v: string) => {
               this.subNameInput = v;
             })
 
-          Row({ space: 8 }) {
+          Row({ space: 10 }) {
             Column({ space: 2 }) {
               Text('加密保存地址供更新（默认关闭）')
                 .fontSize(12)
@@ -797,7 +917,8 @@ export struct ProfilesTabView {
               Text(this.saveSubUrlInVault
                 ? '已开启：订阅地址仅加密存入系统密钥库，便于日后手动检查更新。'
                 : '默认关闭：仅本次单次拉取节点，不留存订阅 URL，最大程度保护隐私。')
-                .fontSize(10)
+                .fontSize(11)
+                .lineHeight(16)
                 .fontColor(this.palette().textMuted)
             }
             .alignItems(HorizontalAlign.Start)
@@ -811,10 +932,10 @@ export struct ProfilesTabView {
               })
           }
           .width('100%')
-          .padding(10)
-          .backgroundColor(this.palette().bgElevated)
-          .border({ width: 1, color: this.palette().borderSubtle })
-          .borderRadius(8)
+          .padding(12)
+          .backgroundColor(this.palette().bgCardSubtle)
+          .border({ width: 1, color: this.palette().borderHairline })
+          .borderRadius(ThemeMetrics.INNER_RADIUS)
         }
         .width('100%')
       }
@@ -828,12 +949,12 @@ export struct ProfilesTabView {
             : '自动识别并预览')
       )
         .width('100%')
-        .constraintSize({ minHeight: 44 })
-        .fontSize(13)
+        .constraintSize({ minHeight: 46 })
+        .fontSize(14)
         .fontWeight(600)
         .fontColor(this.palette().textOnAccent)
         .backgroundColor(this.palette().buttonBlue)
-        .borderRadius(10)
+        .borderRadius(ThemeMetrics.INNER_RADIUS)
         .enabled(!this.localFetchInFlight)
         .accessibilityText(this.currentDetectedKind() === 'https_subscription' ? '读取订阅并预览' : '自动识别并预览')
         .onClick(() => {
@@ -846,6 +967,7 @@ export struct ProfilesTabView {
       if (this.importFeedback.length > 0) {
         Text(this.importFeedback)
           .fontSize(12)
+          .lineHeight(18)
           .fontColor(this.importFeedbackError ? this.palette().errorRed : this.palette().successGreen)
           .width('100%')
       }
@@ -855,6 +977,7 @@ export struct ProfilesTabView {
         Column({ space: 8 }) {
           Text(`识别统计：有效 ${this.previewResult.candidates.length} 条 · 去重 ${this.previewResult.duplicateCount} 条 · 失败/跳过 ${this.previewResult.invalidCount} 条${this.previewResult.detectedFormatLabel !== undefined && this.previewResult.detectedFormatLabel.length > 0 ? ` · ${this.previewResult.detectedFormatLabel}` : (this.previewResult.decodedFromBase64 ? ' · Base64 已解码' : '')}`)
             .fontSize(11)
+            .lineHeight(16)
             .fontWeight(600)
             .fontColor(this.previewResult.valid ? this.palette().glowBlue : this.palette().errorRed)
             .width('100%')
@@ -881,6 +1004,7 @@ export struct ProfilesTabView {
             ForEach(this.previewResult.warnings.slice(0, 3), (warnText: string, wIdx: number) => {
               Text(`提示：${warnText}`)
                 .fontSize(11)
+                .lineHeight(16)
                 .fontColor(this.palette().warnAmber)
                 .width('100%')
             }, (warnText: string, wIdx: number) => `warn_${wIdx}_${warnText}`)
@@ -896,6 +1020,7 @@ export struct ProfilesTabView {
               ForEach(this.previewResult.failureReasons.slice(0, 6), (reason: string, idx: number) => {
                 Text(`• ${reason}`)
                   .fontSize(11)
+                  .lineHeight(16)
                   .fontColor(this.palette().textSecondary)
                   .width('100%')
               }, (reason: string, idx: number) => `fail_${idx}_${reason}`)
@@ -907,29 +1032,32 @@ export struct ProfilesTabView {
               }
             }
             .width('100%')
-            .padding(8)
+            .padding(10)
             .backgroundColor(this.palette().warnBg)
             .border({ width: 1, color: this.palette().warnBorder })
-            .borderRadius(8)
+            .borderRadius(ThemeMetrics.PILL_RADIUS)
           }
 
           if (this.previewResult.valid && this.previewResult.candidates.length > 0) {
-            ForEach(this.previewResult.candidates.slice(0, 6), (cand: ParsedProfileCandidate) => {
-              Row({ space: 6 }) {
-                Text(cand.displayName)
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette().textPrimary)
-                  .layoutWeight(1)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text(`${cand.profile.protocol.toUpperCase()}${cand.profile.transport !== undefined && cand.profile.transport.type !== 'tcp' ? `/${cand.profile.transport.type.toUpperCase()}` : ''} · ${cand.maskedServer}:${cand.profile.serverPort}`)
-                  .fontSize(11)
-                  .fontColor(this.palette().textMuted)
-              }
-              .width('100%')
-              .padding({ top: 4, bottom: 4 })
-            }, (cand: ParsedProfileCandidate) => cand.dedupHash)
+            Column({ space: 4 }) {
+              ForEach(this.previewResult.candidates.slice(0, 6), (cand: ParsedProfileCandidate) => {
+                Row({ space: 8 }) {
+                  Text(cand.displayName)
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette().textPrimary)
+                    .layoutWeight(1)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text(`${cand.profile.protocol.toUpperCase()}${cand.profile.transport !== undefined && cand.profile.transport.type !== 'tcp' ? `/${cand.profile.transport.type.toUpperCase()}` : ''} · ${cand.maskedServer}:${cand.profile.serverPort}`)
+                    .fontSize(11)
+                    .fontColor(this.palette().textMuted)
+                }
+                .width('100%')
+                .padding({ top: 5, bottom: 5 })
+              }, (cand: ParsedProfileCandidate) => cand.dedupHash)
+            }
+            .width('100%')
 
             if (this.previewResult.candidates.length > 6) {
               Text(`… 以及其余 ${this.previewResult.candidates.length - 6} 条已通过校验的节点`)
@@ -940,12 +1068,12 @@ export struct ProfilesTabView {
 
             Button(`确认安全保存（${this.previewResult.candidates.length} 条）`)
               .width('100%')
-              .constraintSize({ minHeight: 44 })
+              .constraintSize({ minHeight: 46 })
               .fontSize(14)
               .fontWeight(600)
               .fontColor(this.palette().textOnAccent)
               .backgroundColor(this.palette().successGreen)
-              .borderRadius(10)
+              .borderRadius(ThemeMetrics.INNER_RADIUS)
               .margin({ top: 4 })
               .accessibilityText(`确认安全保存 ${this.previewResult.candidates.length} 条节点`)
               .onClick(() => {
@@ -955,16 +1083,16 @@ export struct ProfilesTabView {
         }
         .width('100%')
         .padding(12)
-        .backgroundColor(this.palette().bgElevated)
+        .backgroundColor(this.palette().bgCardSubtle)
         .border({
           width: 1,
           color: this.previewResult.valid ? this.palette().primaryBlue : this.palette().errorBorder
         })
-        .borderRadius(10)
+        .borderRadius(ThemeMetrics.INNER_RADIUS)
       }
 
       // Collapsed Advanced Fallback: Manual single-node entry (hidden by default)
-      Divider().color(this.palette().borderSubtle).strokeWidth(1)
+      Divider().color(this.palette().dividerColor).strokeWidth(0.5)
 
       Row() {
         Text('高级回退：手动填写单个节点')
@@ -973,11 +1101,12 @@ export struct ProfilesTabView {
           .fontColor(this.palette().textMuted)
           .layoutWeight(1)
         Text(this.showAdvancedManualFallback ? '收起 ▴' : '展开 ▾')
-          .fontSize(11)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
           .fontColor(this.palette().glowBlue)
       }
       .width('100%')
-      .constraintSize({ minHeight: 44 })
+      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
       .alignItems(VerticalAlign.Center)
       .onClick(() => {
         this.previewGuard.onModeSwitched();
@@ -988,7 +1117,7 @@ export struct ProfilesTabView {
 
       if (this.showAdvancedManualFallback) {
         Column({ space: 8 }) {
-          Row({ space: 6 }) {
+          Row({ space: 4 }) {
             this.buildProtoPill('VLESS', 'vless')
             this.buildProtoPill('VMess', 'vmess')
             this.buildProtoPill('Trojan', 'trojan')
@@ -996,22 +1125,25 @@ export struct ProfilesTabView {
             this.buildProtoPill('SS', 'shadowsocks')
           }
           .width('100%')
+          .padding(3)
+          .backgroundColor(this.palette().segmentedTrackBg)
+          .borderRadius(ThemeMetrics.INNER_RADIUS)
 
           TextInput({ placeholder: '显示名称（例如：新加坡 01）', text: this.manualName })
-            .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-            .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
+            .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+            .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
             .onChange((v: string) => { this.manualName = v; })
 
           Row({ space: 8 }) {
             TextInput({ placeholder: '服务器域名或 IP', text: this.manualServer })
-              .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-              .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
+              .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+              .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
               .enableAutoFill(false).copyOption(CopyOptions.None)
               .layoutWeight(3)
               .onChange((v: string) => { this.manualServer = v; })
             TextInput({ placeholder: '端口', text: this.manualPort })
-              .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-              .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
+              .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+              .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
               .layoutWeight(1)
               .onChange((v: string) => { this.manualPort = v; })
           }
@@ -1019,43 +1151,44 @@ export struct ProfilesTabView {
 
           TextInput({ placeholder: (this.manualProtocol === 'vless' || this.manualProtocol === 'vmess') ? 'UUID（已遮挡）' : '密码 / 凭据（已遮挡）', text: this.manualCredential })
             .type(InputType.Password).showPasswordIcon(false).enableAutoFill(false).copyOption(CopyOptions.None)
-            .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-            .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
+            .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+            .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
             .onChange((v: string) => { this.manualCredential = v; })
 
           if (this.manualProtocol !== 'shadowsocks') {
             TextInput({ placeholder: 'SNI 域名', text: this.manualSni })
-              .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-              .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
+              .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+              .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
               .onChange((v: string) => { this.manualSni = v; })
           }
 
           if (this.manualProtocol === 'vless') {
             Row() {
               Text('启用 REALITY')
-                .fontSize(12).fontColor(this.palette().textSecondary).layoutWeight(1)
+                .fontSize(13).fontColor(this.palette().textSecondary).layoutWeight(1)
               Toggle({ type: ToggleType.Switch, isOn: this.manualRealityEnabled })
                 .selectedColor(this.palette().primaryBlue)
                 .onChange((on: boolean) => { this.manualRealityEnabled = on; })
             }
             .width('100%')
+            .padding({ left: 2, right: 2 })
 
             if (this.manualRealityEnabled) {
               TextInput({ placeholder: 'REALITY 公钥 (43 位 Base64URL，已遮挡)', text: this.manualPublicKey })
                 .type(InputType.Password).showPasswordIcon(false).enableAutoFill(false).copyOption(CopyOptions.None)
-                .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-                .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
+                .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+                .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
                 .onChange((v: string) => { this.manualPublicKey = v; })
               Row({ space: 8 }) {
                 TextInput({ placeholder: 'Short ID (十六进制)', text: this.manualShortId })
-                  .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-                  .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
+                  .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+                  .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
                   .enableAutoFill(false).copyOption(CopyOptions.None)
                   .layoutWeight(1)
                   .onChange((v: string) => { this.manualShortId = v; })
                 TextInput({ placeholder: 'uTLS 模拟特征', text: this.manualFingerprint })
-                  .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-                  .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
+                  .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+                  .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
                   .layoutWeight(1)
                   .onChange((v: string) => { this.manualFingerprint = v; })
               }
@@ -1064,31 +1197,32 @@ export struct ProfilesTabView {
           }
 
           Button('校验手动节点并预览')
-            .width('100%').constraintSize({ minHeight: 44 }).fontSize(12).fontWeight(600)
+            .width('100%').constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN }).fontSize(13).fontWeight(600)
             .fontColor(this.palette().glowBlue).backgroundColor(this.palette().activeBlueBg)
-            .border({ width: 1, color: this.palette().primaryBlue }).borderRadius(8)
+            .border({ width: 1, color: this.palette().primaryBlue }).borderRadius(ThemeMetrics.PILL_RADIUS)
             .onClick(() => { this.runManualFallbackPreview(); })
         }
         .width('100%')
       }
     }
     .width('100%')
-    .padding(14)
+    .padding(ThemeMetrics.CARD_PAD)
     .backgroundColor(this.palette().bgCard)
-    .border({ width: 1, color: this.palette().primaryBlue })
-    .borderRadius(14)
+    .border({ width: 1.5, color: this.palette().primaryBlue })
+    .borderRadius(ThemeMetrics.CARD_RADIUS)
+    .shadow({ radius: 14, color: this.palette().cardShadow, offsetX: 0, offsetY: 3 })
   }
 
   @Builder
   private buildProtoPill(label: string, proto: AuthorizedProxyProtocol) {
     Text(label)
       .fontSize(11)
-      .fontColor(this.manualProtocol === proto ? this.palette().glowBlue : this.palette().textMuted)
+      .fontWeight(this.manualProtocol === proto ? 600 : FontWeight.Normal)
+      .fontColor(this.manualProtocol === proto ? this.palette().textOnAccent : this.palette().textMuted)
       .textAlign(TextAlign.Center)
-      .constraintSize({ minHeight: 44 })
-      .backgroundColor(this.manualProtocol === proto ? this.palette().activeBlueBg : this.palette().bgElevated)
-      .border({ width: 1, color: this.manualProtocol === proto ? this.palette().primaryBlue : this.palette().borderSubtle })
-      .borderRadius(8)
+      .constraintSize({ minHeight: 38 })
+      .backgroundColor(this.manualProtocol === proto ? this.palette().segmentedActiveBg : Color.Transparent)
+      .borderRadius(9)
       .layoutWeight(1)
       .onClick(() => {
         this.manualProtocol = proto;
@@ -1097,25 +1231,39 @@ export struct ProfilesTabView {
 
   build() {
     Column() {
-      // Top Header (QR scan + Add button, 44x44 touch targets)
+      // Flagship Header with count pill, QR scan button, and '+' action button (all >=44x44)
       Row({ space: 8 }) {
-        Text('连接配置')
-          .fontSize(20)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette().textPrimary)
-          .layoutWeight(1)
+        Row({ space: 8 }) {
+          Text('连接配置')
+            .fontSize(22)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette().textPrimary)
+          if (this.profiles.length > 0) {
+            Text(`${this.profiles.length}`)
+              .fontSize(11)
+              .fontWeight(600)
+              .fontColor(this.palette().glowBlue)
+              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+              .backgroundColor(this.palette().activeBlueBg)
+              .borderRadius(999)
+          }
+        }
+        .alignItems(VerticalAlign.Center)
+        .layoutWeight(1)
 
         Button() {
           Image($r('app.media.ic_qr_scan'))
-            .width(20)
-            .height(20)
+            .width(19)
+            .height(19)
             .fillColor(this.palette().textPrimary)
             .objectFit(ImageFit.Contain)
         }
-        .width(44)
-        .height(44)
-        .backgroundColor(this.palette().bgElevated)
+        .width(ThemeMetrics.TOUCH_MIN)
+        .height(ThemeMetrics.TOUCH_MIN)
+        .backgroundColor(this.palette().bgCard)
+        .border({ width: 1, color: this.palette().borderHairline })
         .borderRadius(22)
+        .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
         .enabled(!this.isScanningQr)
         .accessibilityText('扫码导入机场订阅或节点')
         .onClick(() => {
@@ -1126,44 +1274,62 @@ export struct ProfilesTabView {
         })
 
         Button('+')
-          .width(44)
-          .height(44)
+          .width(ThemeMetrics.TOUCH_MIN)
+          .height(ThemeMetrics.TOUCH_MIN)
           .fontSize(22)
           .fontColor(this.showImportModal ? this.palette().textOnAccent : this.palette().textPrimary)
-          .backgroundColor(this.showImportModal ? this.palette().buttonBlue : this.palette().bgElevated)
+          .backgroundColor(this.showImportModal ? this.palette().buttonBlue : this.palette().bgCard)
+          .border({
+            width: this.showImportModal ? 0 : 1,
+            color: this.palette().borderHairline
+          })
           .borderRadius(22)
+          .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
           .accessibilityText(this.showImportModal ? '关闭导入面板' : '添加连接配置')
           .onClick(() => {
             this.onToggleImportModal(!this.showImportModal);
           })
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 10, bottom: 8 })
+      .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, top: ThemeMetrics.HEADER_TOP, bottom: 8 })
 
-      // Search + Sort + Available-Only Filter Bar (320vp & 1.5x font safe)
+      // Refined Search Bar (with leading vector search icon) + Sort & Filter Chips
       Column({ space: 8 }) {
-        TextInput({ placeholder: '搜索已授权的连接配置', text: this.searchQuery })
-          .height(44)
-          .fontSize(13)
-          .fontColor(this.palette().textPrimary)
-          .placeholderColor(this.palette().textHint)
-          .backgroundColor(this.palette().bgCard)
-          .border({ width: 1, color: this.palette().borderSubtle })
-          .borderRadius(12)
-          .width('100%')
-          .accessibilityText('搜索已授权的连接配置')
-          .onChange((val: string) => {
-            this.onSearchChange(val);
-          })
+        Row({ space: 8 }) {
+          Image($r('app.media.ic_search'))
+            .width(17)
+            .height(17)
+            .objectFit(ImageFit.Contain)
+            .fillColor(this.palette().textHint)
+            .margin({ left: 12 })
+
+          TextInput({ placeholder: '搜索已授权的连接配置', text: this.searchQuery })
+            .height(ThemeMetrics.TOUCH_MIN)
+            .fontSize(13)
+            .fontColor(this.palette().textPrimary)
+            .placeholderColor(this.palette().textHint)
+            .backgroundColor(Color.Transparent)
+            .layoutWeight(1)
+            .accessibilityText('搜索已授权的连接配置')
+            .onChange((val: string) => {
+              this.onSearchChange(val);
+            })
+        }
+        .width('100%')
+        .backgroundColor(this.palette().bgCard)
+        .border({ width: 1, color: this.palette().borderHairline })
+        .borderRadius(14)
+        .alignItems(VerticalAlign.Center)
 
         Row({ space: 8 }) {
           Button(`排序：${this.sortModeLabel()}`)
-            .constraintSize({ minHeight: 44 })
+            .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
             .fontSize(12)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.palette().textSecondary)
             .backgroundColor(this.palette().bgCard)
-            .border({ width: 1, color: this.palette().borderSubtle })
-            .borderRadius(10)
+            .border({ width: 1, color: this.palette().borderHairline })
+            .borderRadius(ThemeMetrics.INNER_RADIUS)
             .layoutWeight(1)
             .accessibilityText(`切换排序方式，当前${this.sortModeLabel()}`)
             .onClick(() => {
@@ -1171,16 +1337,16 @@ export struct ProfilesTabView {
             })
 
           Button(this.availableOnly ? '✓ 仅看可用' : '筛选：仅看可用')
-            .constraintSize({ minHeight: 44 })
+            .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
             .fontSize(12)
-            .fontWeight(this.availableOnly ? 600 : FontWeight.Normal)
+            .fontWeight(this.availableOnly ? 600 : FontWeight.Medium)
             .fontColor(this.availableOnly ? this.palette().successGreen : this.palette().textSecondary)
             .backgroundColor(this.availableOnly ? this.palette().successBg : this.palette().bgCard)
             .border({
               width: 1,
-              color: this.availableOnly ? this.palette().successGreen : this.palette().borderSubtle
+              color: this.availableOnly ? this.palette().successGreen : this.palette().borderHairline
             })
-            .borderRadius(10)
+            .borderRadius(ThemeMetrics.INNER_RADIUS)
             .layoutWeight(1)
             .accessibilityText(this.availableOnly ? '取消仅看可用节点筛选' : '只显示最近测得可用的节点')
             .onClick(() => {
@@ -1190,19 +1356,20 @@ export struct ProfilesTabView {
         .width('100%')
       }
       .width('100%')
-      .padding({ left: 16, right: 16, bottom: 10 })
+      .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, bottom: 10 })
 
       Scroll() {
-        Column({ space: 12 }) {
+        Column({ space: ThemeMetrics.CARD_GAP }) {
           if (this.statusBannerText.length > 0) {
             Text(this.statusBannerText)
               .fontSize(12)
+              .lineHeight(18)
               .fontColor(this.statusBannerIsError ? this.palette().errorRed : this.palette().successGreen)
               .width('100%')
-              .padding(10)
+              .padding(12)
               .backgroundColor(this.statusBannerIsError ? this.palette().errorBg : this.palette().successBg)
               .border({ width: 1, color: this.statusBannerIsError ? this.palette().errorBorder : this.palette().successGreen })
-              .borderRadius(10)
+              .borderRadius(ThemeMetrics.INNER_RADIUS)
           }
 
           // Subscription Refresh Diff Confirmation Card (shown BEFORE committing refresh)
@@ -1214,21 +1381,22 @@ export struct ProfilesTabView {
             this.buildImportPanel()
           }
 
-          // Saved HTTPS Subscriptions Section (with airport quota/expiry & 2-step delete confirmation)
+          // Saved HTTPS Subscriptions Section (with airport quota bar & 2-step delete confirmation)
           if (this.subscriptions.length > 0) {
             Column({ space: 8 }) {
-              Text('已保存订阅来源')
+              Text(`已保存订阅来源（${this.subscriptions.length}）`)
                 .fontSize(12)
                 .fontWeight(600)
                 .fontColor(this.palette().textMuted)
+                .padding({ left: 4, top: 2 })
                 .width('100%')
 
               ForEach(this.subscriptions, (sub: StoredSubscriptionMeta) => {
-                Column({ space: 8 }) {
-                  Row({ space: 8 }) {
-                    Column({ space: 2 }) {
+                Column({ space: 10 }) {
+                  Row({ space: 10 }) {
+                    Column({ space: 3 }) {
                       Text(sub.name)
-                        .fontSize(13)
+                        .fontSize(14)
                         .fontWeight(600)
                         .fontColor(this.palette().textPrimary)
                         .maxLines(2)
@@ -1236,12 +1404,6 @@ export struct ProfilesTabView {
                       Text(`${sub.maskedHost} · ${sub.nodeCount} 节点 · ${ClientFormatters.formatDateTimeShort(sub.lastUpdatedAtMs)}`)
                         .fontSize(11)
                         .fontColor(this.palette().textHint)
-                      if (this.formatQuotaSummaryLine(sub.uploadBytes, sub.downloadBytes, sub.totalBytes, sub.expireAtSec).length > 0) {
-                        Text(this.formatQuotaSummaryLine(sub.uploadBytes, sub.downloadBytes, sub.totalBytes, sub.expireAtSec))
-                          .fontSize(10)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(this.palette().glowBlue)
-                      }
                       Text(sub.hasSavedUrlInVault ? '已加密保存更新地址' : '未保留地址（单次导入）')
                         .fontSize(10)
                         .fontColor(this.palette().textMuted)
@@ -1251,11 +1413,12 @@ export struct ProfilesTabView {
 
                     if (sub.hasSavedUrlInVault) {
                       Button('检查更新')
-                        .constraintSize({ minHeight: 44 })
+                        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                         .fontSize(11)
+                        .fontWeight(600)
                         .fontColor(this.palette().glowBlue)
                         .backgroundColor(this.palette().activeBlueBg)
-                        .borderRadius(8)
+                        .borderRadius(ThemeMetrics.PILL_RADIUS)
                         .enabled(!this.isFetchingSubscription && !this.isDeletingBusy)
                         .accessibilityText(`检查订阅 ${sub.name} 的更新差异`)
                         .onClick(() => {
@@ -1265,11 +1428,11 @@ export struct ProfilesTabView {
                     }
 
                     Button('删除')
-                      .constraintSize({ minHeight: 44 })
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                       .fontSize(11)
                       .fontColor(this.palette().errorRed)
                       .backgroundColor(this.palette().errorBg)
-                      .borderRadius(8)
+                      .borderRadius(ThemeMetrics.PILL_RADIUS)
                       .enabled(!this.isDeletingBusy)
                       .accessibilityText(`删除订阅 ${sub.name}`)
                       .onClick(() => {
@@ -1279,21 +1442,50 @@ export struct ProfilesTabView {
                   }
                   .width('100%')
 
+                  if (this.formatQuotaSummaryLine(sub.uploadBytes, sub.downloadBytes, sub.totalBytes, sub.expireAtSec).length > 0) {
+                    Column({ space: 5 }) {
+                      if (this.computeQuotaRatioPercent(sub.uploadBytes, sub.downloadBytes, sub.totalBytes) >= 0) {
+                        Row() {
+                          Column()
+                            .width(`${this.computeQuotaRatioPercent(sub.uploadBytes, sub.downloadBytes, sub.totalBytes)}%`)
+                            .height(5)
+                            .borderRadius(3)
+                            .backgroundColor(
+                              this.computeQuotaRatioPercent(sub.uploadBytes, sub.downloadBytes, sub.totalBytes) >= 85
+                                ? this.palette().warnAmber
+                                : this.palette().primaryBlue
+                            )
+                        }
+                        .width('100%')
+                        .height(5)
+                        .borderRadius(3)
+                        .backgroundColor(this.palette().bgElevated)
+                      }
+                      Text(this.formatQuotaSummaryLine(sub.uploadBytes, sub.downloadBytes, sub.totalBytes, sub.expireAtSec))
+                        .fontSize(11)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette().glowBlue)
+                        .width('100%')
+                    }
+                    .width('100%')
+                  }
+
                   if (this.confirmDeleteSubId === sub.sourceId) {
                     Column({ space: 8 }) {
                       Text(`确认删除订阅“${sub.name}”？将影响旗下 ${sub.nodeCount} 个节点及受保护凭据。若包含当前连接、连接中或重试中的节点，将先安全停止并核实断开；停止失败时保留全部原数据。`)
                         .fontSize(11)
+                        .lineHeight(17)
                         .fontColor(this.palette().errorRed)
                         .width('100%')
 
                       Row({ space: 8 }) {
                         Button(`确认删除（${sub.nodeCount} 节点）`)
-                          .constraintSize({ minHeight: 44 })
+                          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                           .fontSize(11)
                           .fontWeight(600)
                           .fontColor(this.palette().textOnAccent)
                           .backgroundColor(this.palette().errorRed)
-                          .borderRadius(8)
+                          .borderRadius(ThemeMetrics.PILL_RADIUS)
                           .layoutWeight(1)
                           .enabled(!this.isDeletingBusy)
                           .onClick(() => {
@@ -1301,11 +1493,11 @@ export struct ProfilesTabView {
                             this.onDeleteSubscription(sub.sourceId);
                           })
                         Button('取消')
-                          .constraintSize({ minHeight: 44 })
+                          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                           .fontSize(11)
                           .fontColor(this.palette().textMuted)
-                          .backgroundColor(this.palette().bgElevated)
-                          .borderRadius(8)
+                          .backgroundColor(this.palette().bgCard)
+                          .borderRadius(ThemeMetrics.PILL_RADIUS)
                           .onClick(() => {
                             this.confirmDeleteSubId = '';
                           })
@@ -1316,22 +1508,37 @@ export struct ProfilesTabView {
                     .padding(10)
                     .backgroundColor(this.palette().errorBg)
                     .border({ width: 1, color: this.palette().errorBorder })
-                    .borderRadius(8)
+                    .borderRadius(ThemeMetrics.PILL_RADIUS)
                   }
                 }
                 .width('100%')
-                .padding(12)
+                .padding(ThemeMetrics.CARD_PAD)
                 .backgroundColor(this.palette().bgCard)
-                .border({ width: 1, color: this.palette().borderSubtle })
-                .borderRadius(12)
+                .border({ width: 1, color: this.palette().borderHairline })
+                .borderRadius(ThemeMetrics.CARD_RADIUS)
+                .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
               }, (sub: StoredSubscriptionMeta) => `${sub.sourceId}_${sub.nodeCount}_${sub.lastUpdatedAtMs}`)
             }
             .width('100%')
           }
 
-          // Empty State vs Profile Radio Cards
+          // Empty State vs Flagship Node Radio Cards
           if (this.profiles.length === 0) {
-            Column({ space: 8 }) {
+            Column({ space: 10 }) {
+              Row() {
+                Image($r('app.media.ic_layers_node'))
+                  .width(24)
+                  .height(24)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor(this.palette().glowBlue)
+              }
+              .width(48)
+              .height(48)
+              .borderRadius(14)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .backgroundColor(this.palette().iconWellBlueBg)
+
               Text(this.availableOnly
                 ? '暂无已测得可用的节点'
                 : (this.searchQuery.trim().length > 0 ? '未找到匹配的连接配置' : '暂无已保存的连接配置'))
@@ -1344,29 +1551,36 @@ export struct ProfilesTabView {
                   ? '请尝试更换搜索关键词。'
                   : '点击右上角扫码图标或下方“+ 添加连接配置”，支持机场订阅链接、Clash YAML、sing-box JSON、Base64 与二维码导入。'))
                 .fontSize(12)
+                .lineHeight(18)
                 .fontColor(this.palette().textMuted)
                 .textAlign(TextAlign.Center)
             }
             .width('100%')
-            .padding(24)
+            .padding(28)
             .backgroundColor(this.palette().bgCard)
-            .border({ width: 1, color: this.palette().borderSubtle })
-            .borderRadius(14)
+            .border({ width: 1, color: this.palette().borderHairline })
+            .borderRadius(ThemeMetrics.CARD_RADIUS)
+            .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
             .alignItems(HorizontalAlign.Center)
           } else {
             ForEach(this.profiles, (item: StoredProfileMeta) => {
-              Column({ space: 8 }) {
-                Row({ space: 10 }) {
-                  // Left protocol badge
-                  Text(this.protocolBadgeLetter(item))
-                    .width(36)
-                    .height(36)
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(item.profileId === this.selectedProfileId ? this.palette().textOnAccent : this.palette().glowBlue)
-                    .textAlign(TextAlign.Center)
-                    .backgroundColor(item.profileId === this.selectedProfileId ? this.palette().buttonBlue : this.palette().bgElevated)
-                    .borderRadius(10)
+              Column({ space: 10 }) {
+                Row({ space: 12 }) {
+                  // Left Rounded Protocol Badge Tile
+                  Row() {
+                    Text(this.protocolBadgeLetter(item))
+                      .fontSize(15)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(item.profileId === this.selectedProfileId ? this.palette().textOnAccent : this.palette().primaryBlue)
+                  }
+                  .width(40)
+                  .height(40)
+                  .borderRadius(12)
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(VerticalAlign.Center)
+                  .backgroundColor(item.profileId === this.selectedProfileId
+                    ? this.palette().buttonBlue
+                    : this.palette().iconWellBlueBg)
 
                   Column({ space: 4 }) {
                     Row({ space: 6 }) {
@@ -1376,7 +1590,7 @@ export struct ProfilesTabView {
                           .fontColor(this.palette().warnAmber)
                       }
                       Text(item.name)
-                        .fontSize(14)
+                        .fontSize(15)
                         .fontWeight(600)
                         .fontColor(this.palette().textPrimary)
                         .maxLines(1)
@@ -1384,12 +1598,14 @@ export struct ProfilesTabView {
                         .layoutWeight(1)
                       Text(item.regionTag)
                         .fontSize(10)
+                        .fontWeight(600)
                         .fontColor(this.palette().glowBlue)
-                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                        .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                         .backgroundColor(this.palette().activeBlueBg)
-                        .borderRadius(6)
+                        .borderRadius(999)
                     }
                     .width('100%')
+                    .alignItems(VerticalAlign.Center)
 
                     Text(this.formatNodeProtocolLine(item))
                       .fontSize(11)
@@ -1406,60 +1622,71 @@ export struct ProfilesTabView {
                   .alignItems(HorizontalAlign.Start)
                   .layoutWeight(1)
 
-                  Column({ space: 3 }) {
-                    Text(
-                      this.checkingLatencyProfileId === item.profileId
-                        ? '检测中…'
-                        : (item.lastVerifiedLatencyMs > 0 ? `${item.lastVerifiedLatencyMs} ms` : '未知')
-                    )
-                      .fontSize(12)
-                      .fontWeight(600)
-                      .fontColor(item.lastVerifiedLatencyMs > 0
-                        ? this.palette().successGreen
-                        : (item.lastLatencyReachable === false ? this.palette().warnAmber : this.palette().textHint))
-                    Text(this.formatLatencyCheckedTime(item.lastLatencyCheckedAtMs))
-                      .fontSize(9)
-                      .fontColor(this.palette().textHint)
-                    Text(item.profileId === this.selectedProfileId ? '●' : '○')
-                      .fontSize(16)
-                      .fontColor(item.profileId === this.selectedProfileId ? this.palette().primaryBlue : this.palette().textHint)
+                  // Right Signal Bars + Latency + Precision Radio Indicator
+                  Row({ space: 10 }) {
+                    Column({ space: 3 }) {
+                      Row({ space: 5 }) {
+                        this.buildSignalBars(item)
+                        Text(
+                          this.checkingLatencyProfileId === item.profileId
+                            ? '检测中'
+                            : (item.lastVerifiedLatencyMs > 0 ? `${item.lastVerifiedLatencyMs}ms` : '未知')
+                        )
+                          .fontSize(11)
+                          .fontWeight(600)
+                          .fontColor(item.lastVerifiedLatencyMs > 0
+                            ? this.signalActiveColor(item)
+                            : (item.lastLatencyReachable === false ? this.palette().errorRed : this.palette().textHint))
+                      }
+                      .alignItems(VerticalAlign.Bottom)
+
+                      Text(this.formatLatencyCheckedTime(item.lastLatencyCheckedAtMs))
+                        .fontSize(10)
+                        .fontColor(this.palette().textHint)
+                    }
+                    .alignItems(HorizontalAlign.End)
+
+                    this.buildRadioIndicator(item.profileId === this.selectedProfileId)
                   }
-                  .alignItems(HorizontalAlign.End)
+                  .alignItems(VerticalAlign.Center)
                 }
                 .width('100%')
-                .constraintSize({ minHeight: 52 })
+                .constraintSize({ minHeight: 54 })
+                .alignItems(VerticalAlign.Center)
                 .enabled(!this.isSwitchingProfile && !this.isDeletingBusy)
                 .accessibilityText(`${item.name}，${item.profileId === this.selectedProfileId ? '当前选中' : '点击切换'}，延迟${item.lastVerifiedLatencyMs > 0 ? `${item.lastVerifiedLatencyMs}毫秒` : '未知'}`)
                 .onClick(() => {
                   this.onSelectProfile(item.profileId);
                 })
 
-                // Inline rename editor OR 2-step delete confirm OR accessible action row
+                Divider().color(this.palette().dividerColor).strokeWidth(0.5)
+
+                // Inline rename editor OR 2-step delete confirm OR airy inline utility bar
                 if (this.renamingId === item.profileId) {
                   Row({ space: 8 }) {
                     TextInput({ placeholder: '输入新配置名称', text: this.renameDraft })
-                      .height(44)
+                      .height(ThemeMetrics.TOUCH_MIN)
                       .fontSize(12)
                       .fontColor(this.palette().textPrimary)
                       .backgroundColor(this.palette().bgInput)
                       .border({ width: 1, color: this.palette().primaryBlue })
-                      .borderRadius(8)
+                      .borderRadius(ThemeMetrics.PILL_RADIUS)
                       .layoutWeight(1)
                       .onChange((v: string) => {
                         this.renameDraft = v;
                       })
                     Button('保存')
-                      .constraintSize({ minHeight: 44 })
-                      .fontSize(11).fontColor(this.palette().textOnAccent)
-                      .backgroundColor(this.palette().buttonBlue).borderRadius(8)
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                      .fontSize(12).fontWeight(600).fontColor(this.palette().textOnAccent)
+                      .backgroundColor(this.palette().buttonBlue).borderRadius(ThemeMetrics.PILL_RADIUS)
                       .onClick(() => {
                         this.onRenameProfile(item.profileId, this.renameDraft);
                         this.renamingId = '';
                       })
                     Button('取消')
-                      .constraintSize({ minHeight: 44 })
-                      .fontSize(11).fontColor(this.palette().textMuted)
-                      .backgroundColor(this.palette().bgElevated).borderRadius(8)
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                      .fontSize(12).fontColor(this.palette().textMuted)
+                      .backgroundColor(this.palette().bgCardSubtle).borderRadius(ThemeMetrics.PILL_RADIUS)
                       .onClick(() => {
                         this.renamingId = '';
                       })
@@ -1468,11 +1695,11 @@ export struct ProfilesTabView {
                 } else if (this.confirmDeleteId === item.profileId) {
                   Column({ space: 8 }) {
                     Text('确认删除此节点及密钥库凭据？若当前处于连接、连接中或重试状态，将先安全停止并核实断开，停止失败则保留原数据。')
-                      .fontSize(11).fontColor(this.palette().errorRed).width('100%')
+                      .fontSize(11).lineHeight(17).fontColor(this.palette().errorRed).width('100%')
                     Row({ space: 8 }) {
                       Button('确认删除')
-                        .constraintSize({ minHeight: 44 }).fontSize(11).fontColor(this.palette().textOnAccent)
-                        .backgroundColor(this.palette().errorRed).borderRadius(8)
+                        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN }).fontSize(12).fontWeight(600).fontColor(this.palette().textOnAccent)
+                        .backgroundColor(this.palette().errorRed).borderRadius(ThemeMetrics.PILL_RADIUS)
                         .layoutWeight(1)
                         .enabled(!this.isDeletingBusy)
                         .onClick(() => {
@@ -1480,8 +1707,8 @@ export struct ProfilesTabView {
                           this.onDeleteProfile(item.profileId);
                         })
                       Button('取消')
-                        .constraintSize({ minHeight: 44 }).fontSize(11).fontColor(this.palette().textMuted)
-                        .backgroundColor(this.palette().bgElevated).borderRadius(8)
+                        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN }).fontSize(12).fontColor(this.palette().textMuted)
+                        .backgroundColor(this.palette().bgCardSubtle).borderRadius(ThemeMetrics.PILL_RADIUS)
                         .onClick(() => {
                           this.confirmDeleteId = '';
                         })
@@ -1490,24 +1717,24 @@ export struct ProfilesTabView {
                   }
                   .width('100%')
                 } else {
-                  Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End, alignItems: ItemAlign.Center }) {
+                  Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
                     Button(item.isFavorite === true ? '★ 已收藏' : '☆ 收藏')
-                      .constraintSize({ minHeight: 44 })
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                       .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
                       .fontColor(item.isFavorite === true ? this.palette().warnAmber : this.palette().textMuted)
                       .backgroundColor(Color.Transparent)
-                      .margin({ right: 4 })
                       .accessibilityText(item.isFavorite === true ? `取消收藏 ${item.name}` : `收藏并置顶 ${item.name}`)
                       .onClick(() => {
                         this.onToggleFavoriteProfile(item.profileId);
                       })
 
                     Button(this.checkingLatencyProfileId === item.profileId ? '测速中…' : '测延迟')
-                      .constraintSize({ minHeight: 44 })
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                       .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette().glowBlue)
                       .backgroundColor(Color.Transparent)
-                      .margin({ right: 4 })
                       .enabled(this.checkingLatencyProfileId.length === 0)
                       .accessibilityText(`按需检测 ${item.name} 的连接延迟`)
                       .onClick(() => {
@@ -1515,11 +1742,11 @@ export struct ProfilesTabView {
                       })
 
                     Button('重命名')
-                      .constraintSize({ minHeight: 44 })
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                       .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette().textMuted)
                       .backgroundColor(Color.Transparent)
-                      .margin({ right: 4 })
                       .onClick(() => {
                         this.confirmDeleteId = '';
                         this.renamingId = item.profileId;
@@ -1527,8 +1754,9 @@ export struct ProfilesTabView {
                       })
 
                     Button('删除')
-                      .constraintSize({ minHeight: 44 })
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                       .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette().errorRed)
                       .backgroundColor(Color.Transparent)
                       .enabled(!this.isDeletingBusy)
@@ -1542,33 +1770,35 @@ export struct ProfilesTabView {
                 }
               }
               .width('100%')
-              .padding(14)
+              .padding({ left: ThemeMetrics.CARD_PAD, right: ThemeMetrics.CARD_PAD, top: 14, bottom: 6 })
               .backgroundColor(item.profileId === this.selectedProfileId ? this.palette().activeBlueBg : this.palette().bgCard)
               .border({
-                width: 1,
-                color: item.profileId === this.selectedProfileId ? this.palette().primaryBlue : this.palette().borderSubtle
+                width: item.profileId === this.selectedProfileId ? 1.5 : 1,
+                color: item.profileId === this.selectedProfileId ? this.palette().primaryBlue : this.palette().borderHairline
               })
-              .borderRadius(14)
+              .borderRadius(ThemeMetrics.CARD_RADIUS)
+              .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
             }, (item: StoredProfileMeta) => `${item.profileId}_${item.updatedAtMs}_${item.isFavorite === true}_${item.lastVerifiedLatencyMs}_${item.profileId === this.selectedProfileId}`)
           }
 
           // Bottom Primary Add Button matching design
           Button('+ 添加连接配置')
             .width('100%')
-            .constraintSize({ minHeight: 46 })
+            .constraintSize({ minHeight: 50 })
             .fontSize(14)
             .fontWeight(600)
             .fontColor(this.palette().glowBlue)
             .backgroundColor(this.palette().bgCard)
-            .border({ width: 1, color: this.palette().borderSubtle })
-            .borderRadius(14)
+            .border({ width: 1, color: this.palette().borderHairline })
+            .borderRadius(ThemeMetrics.CARD_RADIUS)
+            .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
             .accessibilityText('添加连接配置')
             .onClick(() => {
               this.onToggleImportModal(true);
             })
         }
         .width('100%')
-        .padding({ left: 16, right: 16, bottom: 20 })
+        .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, bottom: ThemeMetrics.SCROLL_BOTTOM })
       }
       .layoutWeight(1)
       .scrollBar(BarState.Off)

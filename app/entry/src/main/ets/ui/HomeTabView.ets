@@ -6,7 +6,7 @@ import { HomeConnectionUiPolicy } from '../core/HomeConnectionUiPolicy';
 import type { HomePrimaryButtonState } from '../core/HomeConnectionUiPolicy';
 import type { StoredProfileMeta } from '../core/ProfileStore';
 import type { PendingChangePreview, PlainSplitSummary } from '../core/SplitPlainLanguagePresenter';
-import { ClientFormatters, ThemeColors } from './ThemeTokens';
+import { ClientFormatters, ThemeColors, ThemeMetrics } from './ThemeTokens';
 import type { ThemePalette } from './ThemeTokens';
 
 @Component
@@ -126,13 +126,20 @@ export struct HomeTabView {
   }
 
   private buttonRingColor(): string {
+    const p: ThemePalette = this.palette();
+    if (this.connectionState === ConnectionState.CONNECTED) {
+      return p.glowBlue;
+    }
+    if (this.connectionState === ConnectionState.DISCONNECTED) {
+      return p.borderSubtle;
+    }
     return ClientFormatters.stateAccentColor(this.connectionState, this.themeMode);
   }
 
-  private buttonFillColor(): string {
+  private orbStartColor(): string {
     const p: ThemePalette = this.palette();
     if (this.connectionState === ConnectionState.CONNECTED) {
-      return p.activeBlueBg;
+      return p.heroGradStart;
     }
     if (this.connectionState === ConnectionState.CONNECTING) {
       return p.connectingBg;
@@ -143,13 +150,30 @@ export struct HomeTabView {
     if (this.connectionState === ConnectionState.RETRYING || this.connectionState === ConnectionState.DISCONNECTING) {
       return p.warnBg;
     }
-    return p.bgCard;
+    return p.heroIdleStart;
+  }
+
+  private orbEndColor(): string {
+    const p: ThemePalette = this.palette();
+    if (this.connectionState === ConnectionState.CONNECTED) {
+      return p.heroGradEnd;
+    }
+    if (this.connectionState === ConnectionState.CONNECTING) {
+      return p.activeBlueBg;
+    }
+    if (this.connectionState === ConnectionState.FAILED || this.connectionState === ConnectionState.ACTION_REQUIRED) {
+      return p.errorBg;
+    }
+    if (this.connectionState === ConnectionState.RETRYING || this.connectionState === ConnectionState.DISCONNECTING) {
+      return p.warnBg;
+    }
+    return p.heroIdleEnd;
   }
 
   private powerIconTint(): string {
     const p: ThemePalette = this.palette();
     if (this.connectionState === ConnectionState.CONNECTED) {
-      return p.primaryBlue;
+      return p.textOnAccent;
     }
     if (this.connectionState === ConnectionState.FAILED || this.connectionState === ConnectionState.ACTION_REQUIRED) {
       return p.errorRed;
@@ -157,7 +181,17 @@ export struct HomeTabView {
     if (this.connectionState === ConnectionState.RETRYING || this.connectionState === ConnectionState.DISCONNECTING) {
       return p.warnAmber;
     }
-    return p.glowBlue;
+    return p.primaryBlue;
+  }
+
+  private orbTitleColor(): string {
+    const p: ThemePalette = this.palette();
+    return this.connectionState === ConnectionState.CONNECTED ? p.textOnAccent : p.textPrimary;
+  }
+
+  private orbSubtitleColor(): string {
+    const p: ThemePalette = this.palette();
+    return this.connectionState === ConnectionState.CONNECTED ? p.textOnAccent : p.textMuted;
   }
 
   /**
@@ -224,22 +258,26 @@ export struct HomeTabView {
   build() {
     Stack({ alignContent: Alignment.TopEnd }) {
       Column() {
-        // Compact Top Brand Header (reduced whitespace so primary button sits cleanly above the fold)
-        Row() {
-          Row({ space: 8 }) {
+        // Refined Top Brand Header (airy balance while keeping primary orb above the fold)
+        Row({ space: 10 }) {
+          Row({ space: 10 }) {
             Image($r('app.media.startIcon'))
-              .width(30)
-              .height(30)
+              .width(34)
+              .height(34)
+              .borderRadius(9)
               .objectFit(ImageFit.Contain)
               .alt($r('app.media.ic_app_generic'))
+
             Column({ space: 1 }) {
               Text('LinkFlow')
-                .fontSize(18)
+                .fontSize(19)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette().textPrimary)
+                .lineHeight(23)
               Text('安全网络连接')
-                .fontSize(10)
+                .fontSize(11)
                 .fontColor(this.palette().textMuted)
+                .lineHeight(14)
             }
             .alignItems(HorizontalAlign.Start)
           }
@@ -252,11 +290,15 @@ export struct HomeTabView {
               .objectFit(ImageFit.Contain)
               .fillColor(this.palette().textSecondary)
           }
-          .width(44)
-          .height(44)
+          .width(ThemeMetrics.TOUCH_MIN)
+          .height(ThemeMetrics.TOUCH_MIN)
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
-          .backgroundColor(this.showQuickMenu ? this.palette().bgElevated : Color.Transparent)
+          .backgroundColor(this.showQuickMenu ? this.palette().bgCard : Color.Transparent)
+          .border({
+            width: this.showQuickMenu ? 1 : 0,
+            color: this.palette().borderHairline
+          })
           .borderRadius(22)
           .accessibilityText(this.showQuickMenu ? '关闭快捷菜单' : '打开快捷菜单')
           .onClick(() => {
@@ -264,58 +306,75 @@ export struct HomeTabView {
           })
         }
         .width('100%')
-        .padding({ left: 16, right: 10, top: 6, bottom: 4 })
+        .padding({ left: ThemeMetrics.PAGE_H, right: 12, top: 8, bottom: 4 })
 
         Scroll() {
-          Column({ space: 12 }) {
-            // 1. Anchored Central Blue Circular Connect Button (alerts & menus NEVER shift this button down!)
-            Column({ space: 10 }) {
+          Column({ space: ThemeMetrics.SECTION_GAP }) {
+            // 1. Signature Multi-Ring Tech-Blue Power Orb (alerts & menus NEVER shift this centerpiece!)
+            Column({ space: 12 }) {
               Stack() {
-                // Outer ambient halo ring
+                // Outermost atmospheric glow ring
                 Column()
-                  .width(184)
-                  .height(184)
-                  .borderRadius(92)
-                  .backgroundColor(Color.Transparent)
+                  .width(208)
+                  .height(208)
+                  .borderRadius(104)
+                  .backgroundColor(this.isConnectedOrActive() ? this.palette().heroOuterGlow : Color.Transparent)
                   .border({
-                    width: this.isConnectedOrActive() ? 2 : 1,
+                    width: this.isConnectedOrActive() ? 1 : 0.5,
                     color: this.isConnectedOrActive() ? this.palette().haloActive : this.palette().haloIdle
                   })
 
-                // Core interactive circle button
-                Column({ space: 6 }) {
+                // Middle precision halo ring
+                Column()
+                  .width(186)
+                  .height(186)
+                  .borderRadius(93)
+                  .backgroundColor(Color.Transparent)
+                  .border({
+                    width: this.isConnectedOrActive() ? 1.5 : 1,
+                    color: this.isConnectedOrActive() ? this.palette().heroMidGlow : this.palette().borderHairline
+                  })
+
+                // Core interactive orb with smooth directional gradient
+                Column({ space: 5 }) {
                   Image($r('app.media.ic_power_core'))
-                    .width(34)
-                    .height(34)
+                    .width(38)
+                    .height(38)
                     .objectFit(ImageFit.Contain)
                     .fillColor(this.powerIconTint())
                     .opacity(this.isConnectingLike() ? 0.72 : 1.0)
                   Text(ClientFormatters.stateDisplayTitle(this.connectionState))
-                    .fontSize(19)
+                    .fontSize(20)
                     .fontWeight(FontWeight.Bold)
-                    .fontColor(this.palette().textPrimary)
+                    .fontColor(this.orbTitleColor())
+                    .lineHeight(26)
                   Text(this.resolvePrimaryButtonState().subtitleText)
                     .fontSize(11)
-                    .fontColor(this.palette().textMuted)
+                    .fontColor(this.orbSubtitleColor())
+                    .opacity(this.isConnectedOrActive() ? 0.88 : 1.0)
                     .textAlign(TextAlign.Center)
+                    .lineHeight(15)
                     .maxLines(2)
-                    .padding({ left: 10, right: 10 })
+                    .padding({ left: 12, right: 12 })
                 }
-                .width(162)
-                .height(162)
-                .borderRadius(81)
+                .width(164)
+                .height(164)
+                .borderRadius(82)
                 .justifyContent(FlexAlign.Center)
                 .alignItems(HorizontalAlign.Center)
-                .backgroundColor(this.buttonFillColor())
+                .linearGradient({
+                  angle: 145,
+                  colors: [[this.orbStartColor(), 0.0], [this.orbEndColor(), 1.0]]
+                })
                 .border({
-                  width: 3,
+                  width: this.isConnectedOrActive() ? 2.5 : 2,
                   color: this.buttonRingColor()
                 })
                 .shadow({
-                  radius: this.isConnectedOrActive() ? 22 : 10,
+                  radius: this.isConnectedOrActive() ? 28 : 14,
                   color: this.isConnectedOrActive() ? this.palette().shadowActive : this.palette().shadowIdle,
                   offsetX: 0,
-                  offsetY: 0
+                  offsetY: this.isConnectedOrActive() ? 6 : 4
                 })
                 .enabled(this.resolvePrimaryButtonState().canTap)
                 .accessibilityText(`${ClientFormatters.stateDisplayTitle(this.connectionState)}，${this.resolvePrimaryButtonState().subtitleText}`)
@@ -329,59 +388,82 @@ export struct HomeTabView {
                   }
                 })
               }
-              .width(184)
-              .height(184)
+              .width(208)
+              .height(208)
               .alignContent(Alignment.Center)
 
-              // Single Authoritative Status Summary (no contradictory second badge, no raw technical IDs)
-              Text(this.resolveAuthoritativeStatusSummary())
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.resolveAuthoritativeStatusColor())
-                .textAlign(TextAlign.Center)
-                .width('100%')
-                .padding({ left: 8, right: 8 })
+              // Single Authoritative Status Capsule (clean status dot + honest status text)
+              Row({ space: 7 }) {
+                Column()
+                  .width(7)
+                  .height(7)
+                  .borderRadius(4)
+                  .backgroundColor(this.resolveAuthoritativeStatusColor())
+                Text(this.resolveAuthoritativeStatusSummary())
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.resolveAuthoritativeStatusColor())
+                  .lineHeight(17)
+                  .textAlign(TextAlign.Center)
+              }
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .backgroundColor(this.palette().bgCard)
+              .border({ width: 1, color: this.palette().borderHairline })
+              .borderRadius(999)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
 
               // Real Continuous Tunnel Duration (anchored to running Go core session, never UI visible time)
-              Row({ space: 8 }) {
+              Row({ space: 6 }) {
+                Image($r('app.media.ic_clock'))
+                  .width(14)
+                  .height(14)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor(this.isConnectedOrActive() ? this.palette().glowBlue : this.palette().textHint)
                 Text('隧道连续时长')
                   .fontSize(12)
                   .fontColor(this.palette().textMuted)
                 Text(this.isConnectedOrActive() && this.connectedDurationMs > 0
                   ? ClientFormatters.formatDurationHms(this.connectedDurationMs)
                   : '--:--:--')
-                  .fontSize(14)
-                  .fontWeight(600)
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Bold)
                   .fontColor(this.isConnectedOrActive() ? this.palette().textPrimary : this.palette().textHint)
               }
+              .alignItems(VerticalAlign.Center)
             }
             .width('100%')
             .alignItems(HorizontalAlign.Center)
-            .padding({ top: 2, bottom: 2 })
+            .padding({ top: 4, bottom: 2 })
 
-            // 2. Non-Shifting Contextual Alerts (placed cleanly BELOW the circle button!)
+            // 2. Non-Shifting Contextual Alerts (placed cleanly BELOW the orb!)
             if (!this.isPhysicalOnline) {
-              Row({ space: 8 }) {
-                Text('●')
-                  .fontSize(12)
-                  .fontColor(this.palette().warnAmber)
+              Row({ space: 10 }) {
+                Column()
+                  .width(8)
+                  .height(8)
+                  .borderRadius(4)
+                  .backgroundColor(this.palette().warnAmber)
+                  .margin({ top: 5 })
                 Text('当前设备无物理网络连接，已暂停无效重试，待联网后自动恢复。')
                   .fontSize(12)
+                  .lineHeight(18)
                   .fontColor(this.palette().textSecondary)
                   .layoutWeight(1)
               }
               .width('100%')
-              .padding(12)
+              .alignItems(VerticalAlign.Top)
+              .padding(ThemeMetrics.CARD_PAD_COMPACT)
               .backgroundColor(this.palette().warnBg)
               .border({ width: 1, color: this.palette().warnBorder })
-              .borderRadius(12)
+              .borderRadius(ThemeMetrics.INNER_RADIUS)
             }
 
             if (this.feedbackMessage.length > 0) {
               Column({ space: 8 }) {
                 Row() {
                   Text(this.feedbackIsError ? '需要处理' : '状态说明')
-                    .fontSize(12)
+                    .fontSize(13)
                     .fontWeight(600)
                     .fontColor(this.feedbackIsError ? this.palette().errorRed : this.palette().glowBlue)
                     .layoutWeight(1)
@@ -399,62 +481,105 @@ export struct HomeTabView {
 
                 Text(this.feedbackMessage)
                   .fontSize(12)
+                  .lineHeight(18)
                   .fontColor(this.palette().textSecondary)
                   .width('100%')
 
                 if (this.feedbackActionLabel.length > 0) {
                   Button(this.feedbackActionLabel)
-                    .constraintSize({ minHeight: 44 })
+                    .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                     .fontSize(12)
                     .fontWeight(600)
                     .fontColor(this.palette().textOnAccent)
                     .backgroundColor(this.palette().buttonBlue)
-                    .borderRadius(8)
+                    .borderRadius(ThemeMetrics.PILL_RADIUS)
                     .onClick(() => {
                       this.onFeedbackAction();
                     })
                 }
               }
               .width('100%')
-              .padding(12)
+              .padding(ThemeMetrics.CARD_PAD_COMPACT)
               .backgroundColor(this.feedbackIsError ? this.palette().errorBg : this.palette().activeBlueBg)
               .border({ width: 1, color: this.feedbackIsError ? this.palette().errorBorder : this.palette().primaryBlue })
-              .borderRadius(12)
+              .borderRadius(ThemeMetrics.CARD_RADIUS)
             }
 
-            // 3. First-Launch Empty State OR Config + Quick Switch + Active-vs-Draft Scope Card
+            // 3. First-Launch Empty State OR Elevated Config + Quick Switch + Active-vs-Draft Scope Card
             if (!this.hasProfiles && !this.resolvePrimaryButtonState().isActiveSession) {
-              Column({ space: 10 }) {
-                Text('尚未添加连接配置')
-                  .fontSize(15)
-                  .fontWeight(600)
-                  .fontColor(this.palette().textPrimary)
-                  .width('100%')
-                Text('LinkFlow 不内置任何节点，也不自动读取剪贴板。请导入您自有授权的 VLESS REALITY 链接、离线订阅正文或 HTTPS 订阅地址。')
+              Column({ space: 12 }) {
+                Row({ space: 12 }) {
+                  Row() {
+                    Image($r('app.media.ic_layers_node'))
+                      .width(20)
+                      .height(20)
+                      .objectFit(ImageFit.Contain)
+                      .fillColor(this.palette().primaryBlue)
+                  }
+                  .width(ThemeMetrics.ICON_WELL)
+                  .height(ThemeMetrics.ICON_WELL)
+                  .borderRadius(ThemeMetrics.ICON_WELL_RADIUS)
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(VerticalAlign.Center)
+                  .backgroundColor(this.palette().iconWellBlueBg)
+
+                  Column({ space: 2 }) {
+                    Text('尚未添加连接配置')
+                      .fontSize(15)
+                      .fontWeight(600)
+                      .fontColor(this.palette().textPrimary)
+                    Text('支持粘贴、订阅链接或二维码快速导入')
+                      .fontSize(12)
+                      .fontColor(this.palette().textMuted)
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                }
+                .width('100%')
+
+                Text('LinkFlow 不内置任何节点，也不自动读取剪贴板。请导入您自有授权的节点链接、离线订阅正文或 HTTPS 订阅地址。')
                   .fontSize(12)
+                  .lineHeight(18)
                   .fontColor(this.palette().textMuted)
                   .width('100%')
+
                 Button('+ 添加连接配置')
                   .width('100%')
-                  .constraintSize({ minHeight: 44 })
+                  .constraintSize({ minHeight: 46 })
                   .fontSize(14)
                   .fontWeight(600)
                   .fontColor(this.palette().textOnAccent)
                   .backgroundColor(this.palette().buttonBlue)
-                  .borderRadius(10)
+                  .borderRadius(ThemeMetrics.INNER_RADIUS)
                   .onClick(() => {
                     this.onOpenAddProfile();
                   })
               }
               .width('100%')
-              .padding(14)
+              .padding(ThemeMetrics.CARD_PAD)
               .backgroundColor(this.palette().bgCard)
-              .border({ width: 1, color: this.palette().borderSubtle })
-              .borderRadius(14)
+              .border({ width: 1, color: this.palette().borderHairline })
+              .borderRadius(ThemeMetrics.CARD_RADIUS)
+              .shadow({ radius: 12, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
             } else {
-              Column({ space: 10 }) {
-                Row({ space: 8 }) {
-                  Column({ space: 3 }) {
+              Column({ space: 12 }) {
+                // Active Profile Row with left tinted icon well
+                Row({ space: 12 }) {
+                  Row() {
+                    Image($r('app.media.ic_layers_node'))
+                      .width(20)
+                      .height(20)
+                      .objectFit(ImageFit.Contain)
+                      .fillColor(this.palette().primaryBlue)
+                  }
+                  .width(ThemeMetrics.ICON_WELL)
+                  .height(ThemeMetrics.ICON_WELL)
+                  .borderRadius(ThemeMetrics.ICON_WELL_RADIUS)
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(VerticalAlign.Center)
+                  .backgroundColor(this.palette().iconWellBlueBg)
+
+                  Column({ space: 2 }) {
                     Text('当前连接配置')
                       .fontSize(11)
                       .fontColor(this.palette().textMuted)
@@ -462,6 +587,7 @@ export struct HomeTabView {
                       .fontSize(15)
                       .fontWeight(600)
                       .fontColor(this.palette().textPrimary)
+                      .lineHeight(20)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                     if (this.activeProfileMetaLine.length > 0) {
@@ -479,10 +605,11 @@ export struct HomeTabView {
                     .width(18)
                     .height(18)
                     .objectFit(ImageFit.Contain)
-                    .fillColor(this.palette().textMuted)
+                    .fillColor(this.palette().textHint)
                 }
                 .width('100%')
                 .constraintSize({ minHeight: 48 })
+                .alignItems(VerticalAlign.Center)
                 .accessibilityText(`当前配置 ${this.activeProfileName}，点击管理全部配置`)
                 .onClick(() => {
                   this.onOpenProfilesTab();
@@ -492,7 +619,7 @@ export struct HomeTabView {
                 if (this.quickSwitchProfiles.length > 1) {
                   Column({ space: 6 }) {
                     Text(this.isSwitchingProfile ? '正在安全切换节点…' : '快捷切换（收藏 / 最近）')
-                      .fontSize(10)
+                      .fontSize(11)
                       .fontColor(this.palette().textHint)
                       .width('100%')
 
@@ -507,14 +634,12 @@ export struct HomeTabView {
                             : this.palette().textSecondary)
                           .backgroundColor(node.profileId === this.selectedProfileId
                             ? this.palette().buttonBlue
-                            : this.palette().bgElevated)
+                            : this.palette().bgCardSubtle)
                           .border({
-                            width: 1,
-                            color: node.profileId === this.selectedProfileId
-                              ? this.palette().primaryBlue
-                              : this.palette().borderSubtle
+                            width: node.profileId === this.selectedProfileId ? 0 : 1,
+                            color: this.palette().borderHairline
                           })
-                          .borderRadius(8)
+                          .borderRadius(18)
                           .margin({ right: 6, bottom: 6 })
                           .enabled(!this.isSwitchingProfile && node.profileId !== this.selectedProfileId)
                           .accessibilityText(`快捷切换至节点 ${node.name}`)
@@ -528,73 +653,106 @@ export struct HomeTabView {
                   .width('100%')
                 }
 
-                Divider().color(this.palette().borderSubtle).strokeWidth(1)
+                Divider().color(this.palette().dividerColor).strokeWidth(0.5)
 
                 // Active-vs-Draft Split Scope Display (100% consistent plain language with SplitTunnelTabView)
-                Column({ space: 6 }) {
-                  Column({ space: 4 }) {
-                    Row({ space: 6 }) {
-                      Text(this.isConnectedOrActive()
-                        ? (this.scopeSyncStatus.hasReceipt ? '当前分流（正在生效）' : '当前分流（暂无法核实）')
-                        : (this.scopeNeedsConfirmation
-                          ? '分流设置（待确认范围 · 还没生效）'
-                          : (this.connectionState === ConnectionState.FAILED || this.connectionState === ConnectionState.ACTION_REQUIRED
-                            ? '分流设置（连接未成功 · 还没生效）'
-                            : (this.isConnectingLike()
-                              ? '分流设置（连接未完成 · 暂未生效）'
-                              : '分流设置（下次连接生效）'))))
-                        .fontSize(12)
-                        .fontColor(this.palette().textMuted)
-                        .layoutWeight(1)
-                      Text(this.isConnectedOrActive()
-                        ? this.activePlainSummary.headline
-                        : this.draftPlainSummary.headline)
-                        .fontSize(12)
-                        .fontWeight(600)
-                        .fontColor(this.scopeNeedsConfirmation ? this.palette().warnAmber : this.palette().glowBlue)
-                      Image($r('app.media.ic_chevron_right'))
-                        .width(16)
-                        .height(16)
+                Column({ space: 8 }) {
+                  Row({ space: 12 }) {
+                    Row() {
+                      Image($r('app.media.ic_tab_split'))
+                        .width(19)
+                        .height(19)
                         .objectFit(ImageFit.Contain)
-                        .fillColor(this.palette().textMuted)
+                        .fillColor(this.scopeNeedsConfirmation ? this.palette().warnAmber : this.palette().txAccent)
                     }
-                    .width('100%')
+                    .width(ThemeMetrics.ICON_WELL)
+                    .height(ThemeMetrics.ICON_WELL)
+                    .borderRadius(ThemeMetrics.ICON_WELL_RADIUS)
+                    .justifyContent(FlexAlign.Center)
+                    .alignItems(VerticalAlign.Center)
+                    .backgroundColor(this.scopeNeedsConfirmation
+                      ? this.palette().iconWellAmberBg
+                      : this.palette().iconWellPurpleBg)
 
-                    Text(this.isConnectedOrActive()
-                      ? this.activePlainSummary.explanation
-                      : this.draftPlainSummary.explanation)
-                      .fontSize(11)
-                      .fontColor(this.palette().textSecondary)
+                    Column({ space: 4 }) {
+                      Row({ space: 6 }) {
+                        Text(this.isConnectedOrActive()
+                          ? (this.scopeSyncStatus.hasReceipt ? '当前分流（正在生效）' : '当前分流（暂无法核实）')
+                          : (this.scopeNeedsConfirmation
+                            ? '分流设置（待确认范围）'
+                            : (this.connectionState === ConnectionState.FAILED || this.connectionState === ConnectionState.ACTION_REQUIRED
+                              ? '分流设置（连接未成功）'
+                              : (this.isConnectingLike()
+                                ? '分流设置（连接未完成）'
+                                : '分流设置（下次连接生效）'))))
+                          .fontSize(11)
+                          .fontColor(this.palette().textMuted)
+                          .layoutWeight(1)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        Text(this.isConnectedOrActive()
+                          ? this.activePlainSummary.headline
+                          : this.draftPlainSummary.headline)
+                          .fontSize(11)
+                          .fontWeight(600)
+                          .fontColor(this.scopeNeedsConfirmation ? this.palette().warnAmber : this.palette().glowBlue)
+                          .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+                          .backgroundColor(this.scopeNeedsConfirmation
+                            ? this.palette().warnBg
+                            : this.palette().activeBlueBg)
+                          .borderRadius(999)
+                      }
                       .width('100%')
-                      .maxLines(3)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .alignItems(VerticalAlign.Center)
+
+                      Text(this.isConnectedOrActive()
+                        ? this.activePlainSummary.explanation
+                        : this.draftPlainSummary.explanation)
+                        .fontSize(12)
+                        .lineHeight(18)
+                        .fontColor(this.palette().textSecondary)
+                        .width('100%')
+                        .maxLines(3)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                    .alignItems(HorizontalAlign.Start)
+                    .layoutWeight(1)
+
+                    Image($r('app.media.ic_chevron_right'))
+                      .width(18)
+                      .height(18)
+                      .objectFit(ImageFit.Contain)
+                      .fillColor(this.palette().textHint)
                   }
                   .width('100%')
-                  .constraintSize({ minHeight: 44 })
+                  .constraintSize({ minHeight: 48 })
+                  .alignItems(VerticalAlign.Center)
                   .accessibilityText('查看或更改分流设置')
                   .onClick(() => {
                     this.onOpenSplitTab();
                   })
 
                   if (this.pendingChangePreview.hasPendingChanges) {
-                    Column({ space: 6 }) {
+                    Column({ space: 8 }) {
                       Text(`原状态：${this.pendingChangePreview.previousStateLine}`)
                         .fontSize(11)
+                        .lineHeight(17)
                         .fontColor(this.palette().textSecondary)
                         .width('100%')
                       Text(`改后影响：${this.pendingChangePreview.nextImpactLine}`)
                         .fontSize(11)
+                        .lineHeight(17)
                         .fontWeight(600)
                         .fontColor(this.palette().warnAmber)
                         .width('100%')
                       Row({ space: 8 }) {
                         Button(this.isReconnectingApply ? '正在重新连接…' : '重新连接并生效')
-                          .constraintSize({ minHeight: 44 })
-                          .fontSize(11)
+                          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                          .fontSize(12)
                           .fontWeight(600)
                           .fontColor(this.palette().textOnAccent)
                           .backgroundColor(this.palette().buttonBlue)
-                          .borderRadius(8)
+                          .borderRadius(ThemeMetrics.PILL_RADIUS)
                           .layoutWeight(1)
                           .enabled(this.pendingChangePreview.canReconnectApply && !this.isReconnectingApply)
                           .onClick(() => {
@@ -602,12 +760,12 @@ export struct HomeTabView {
                           })
                         if (this.pendingChangePreview.canRevertDraft) {
                           Button('撤销修改')
-                            .constraintSize({ minHeight: 44 })
-                            .fontSize(11)
+                            .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                            .fontSize(12)
                             .fontColor(this.palette().textSecondary)
-                            .backgroundColor(this.palette().bgElevated)
+                            .backgroundColor(this.palette().bgCard)
                             .border({ width: 1, color: this.palette().borderSubtle })
-                            .borderRadius(8)
+                            .borderRadius(ThemeMetrics.PILL_RADIUS)
                             .onClick(() => {
                               this.onRevertPendingDraft();
                             })
@@ -616,101 +774,160 @@ export struct HomeTabView {
                       .width('100%')
                     }
                     .width('100%')
-                    .padding(10)
+                    .padding(12)
                     .backgroundColor(this.palette().warnBg)
                     .border({ width: 1, color: this.palette().warnBorder })
-                    .borderRadius(10)
+                    .borderRadius(ThemeMetrics.INNER_RADIUS)
                   }
                 }
                 .width('100%')
               }
               .width('100%')
-              .padding(14)
+              .padding(ThemeMetrics.CARD_PAD)
               .backgroundColor(this.palette().bgCard)
-              .border({ width: 1, color: this.palette().borderSubtle })
-              .borderRadius(14)
+              .border({ width: 1, color: this.palette().borderHairline })
+              .borderRadius(ThemeMetrics.CARD_RADIUS)
+              .shadow({ radius: 12, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
             }
 
             // 4. Real Rx / Tx Traffic Card — SOLE Traffic Stats Entry on Home!
-            Column({ space: 8 }) {
+            Column({ space: 12 }) {
               Row() {
                 Text('实时收发与流量统计')
-                  .fontSize(12)
+                  .fontSize(13)
                   .fontWeight(600)
                   .fontColor(this.palette().textSecondary)
                   .layoutWeight(1)
-                Text('查看日周统计 ›')
-                  .fontSize(11)
-                  .fontColor(this.palette().glowBlue)
+                Row({ space: 3 }) {
+                  Text('查看日周统计')
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette().glowBlue)
+                  Image($r('app.media.ic_chevron_right'))
+                    .width(14)
+                    .height(14)
+                    .objectFit(ImageFit.Contain)
+                    .fillColor(this.palette().glowBlue)
+                }
               }
               .width('100%')
+              .alignItems(VerticalAlign.Center)
 
-              Row({ space: 12 }) {
-                Column({ space: 4 }) {
-                  Row({ space: 5 }) {
+              Row({ space: 10 }) {
+                // RX Sub-tile
+                Row({ space: 10 }) {
+                  Row() {
                     Image($r('app.media.ic_arrow_down'))
-                      .width(14)
-                      .height(14)
+                      .width(16)
+                      .height(16)
                       .objectFit(ImageFit.Contain)
                       .fillColor(this.palette().primaryBlue)
-                    Text('接收流量')
-                      .fontSize(12)
-                      .fontColor(this.palette().textMuted)
                   }
-                  Text(this.hasTrafficData ? ClientFormatters.formatBytes(this.rxBytes) : '暂无数据')
-                    .fontSize(17)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(this.hasTrafficData ? this.palette().textPrimary : this.palette().textHint)
-                  Text(this.hasTrafficData ? ClientFormatters.formatRate(this.rxRateBps) : '待真实转发')
-                    .fontSize(11)
-                    .fontColor(this.palette().textHint)
+                  .width(34)
+                  .height(34)
+                  .borderRadius(17)
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(VerticalAlign.Center)
+                  .backgroundColor(this.palette().iconWellBlueBg)
+
+                  Column({ space: 2 }) {
+                    Text('接收流量')
+                      .fontSize(11)
+                      .fontColor(this.palette().textMuted)
+                    Text(this.hasTrafficData ? ClientFormatters.formatBytes(this.rxBytes) : '暂无数据')
+                      .fontSize(17)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.hasTrafficData ? this.palette().textPrimary : this.palette().textHint)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(this.hasTrafficData ? ClientFormatters.formatRate(this.rxRateBps) : '待真实转发')
+                      .fontSize(10)
+                      .fontColor(this.palette().textHint)
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
                 }
-                .alignItems(HorizontalAlign.Start)
+                .padding(12)
+                .backgroundColor(this.palette().bgCardSubtle)
+                .borderRadius(ThemeMetrics.INNER_RADIUS)
+                .alignItems(VerticalAlign.Center)
                 .layoutWeight(1)
 
-                Column({ space: 4 }) {
-                  Row({ space: 5 }) {
+                // TX Sub-tile
+                Row({ space: 10 }) {
+                  Row() {
                     Image($r('app.media.ic_arrow_up'))
-                      .width(14)
-                      .height(14)
+                      .width(16)
+                      .height(16)
                       .objectFit(ImageFit.Contain)
                       .fillColor(this.palette().txAccent)
-                    Text('发送流量')
-                      .fontSize(12)
-                      .fontColor(this.palette().textMuted)
                   }
-                  Text(this.hasTrafficData ? ClientFormatters.formatBytes(this.txBytes) : '暂无数据')
-                    .fontSize(17)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(this.hasTrafficData ? this.palette().textPrimary : this.palette().textHint)
-                  Text(this.hasTrafficData ? ClientFormatters.formatRate(this.txRateBps) : '待真实转发')
-                    .fontSize(11)
-                    .fontColor(this.palette().textHint)
+                  .width(34)
+                  .height(34)
+                  .borderRadius(17)
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(VerticalAlign.Center)
+                  .backgroundColor(this.palette().iconWellPurpleBg)
+
+                  Column({ space: 2 }) {
+                    Text('发送流量')
+                      .fontSize(11)
+                      .fontColor(this.palette().textMuted)
+                    Text(this.hasTrafficData ? ClientFormatters.formatBytes(this.txBytes) : '暂无数据')
+                      .fontSize(17)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.hasTrafficData ? this.palette().textPrimary : this.palette().textHint)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(this.hasTrafficData ? ClientFormatters.formatRate(this.txRateBps) : '待真实转发')
+                      .fontSize(10)
+                      .fontColor(this.palette().textHint)
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
                 }
-                .alignItems(HorizontalAlign.Start)
+                .padding(12)
+                .backgroundColor(this.palette().bgCardSubtle)
+                .borderRadius(ThemeMetrics.INNER_RADIUS)
+                .alignItems(VerticalAlign.Center)
                 .layoutWeight(1)
               }
               .width('100%')
             }
             .width('100%')
-            .padding(14)
+            .padding(ThemeMetrics.CARD_PAD)
             .backgroundColor(this.palette().bgCard)
-            .border({ width: 1, color: this.palette().borderSubtle })
-            .borderRadius(14)
+            .border({ width: 1, color: this.palette().borderHairline })
+            .borderRadius(ThemeMetrics.CARD_RADIUS)
+            .shadow({ radius: 12, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
             .accessibilityText('实时流量统计卡片，点击进入按日按周流量统计详情')
             .onClick(() => {
               this.onOpenTrafficStats();
             })
 
-            // 5. Quick Low-Power Mode Switch Card
-            Row() {
-              Column({ space: 3 }) {
+            // 5. Quick Low-Power Mode Switch Card (with green eco-leaf icon well matching design)
+            Row({ space: 12 }) {
+              Row() {
+                Image($r('app.media.ic_eco_leaf'))
+                  .width(20)
+                  .height(20)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor(this.palette().successGreen)
+              }
+              .width(ThemeMetrics.ICON_WELL)
+              .height(ThemeMetrics.ICON_WELL)
+              .borderRadius(ThemeMetrics.ICON_WELL_RADIUS)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .backgroundColor(this.palette().iconWellGreenBg)
+
+              Column({ space: 2 }) {
                 Text('低功耗模式')
-                  .fontSize(14)
+                  .fontSize(15)
                   .fontWeight(600)
                   .fontColor(this.palette().textPrimary)
                 Text('降低后台活跃度，延长续航')
-                  .fontSize(11)
+                  .fontSize(12)
                   .fontColor(this.palette().textMuted)
               }
               .alignItems(HorizontalAlign.Start)
@@ -726,23 +943,24 @@ export struct HomeTabView {
                 })
             }
             .width('100%')
-            .constraintSize({ minHeight: 56 })
-            .padding(14)
+            .constraintSize({ minHeight: 64 })
+            .padding(ThemeMetrics.CARD_PAD)
             .backgroundColor(this.palette().bgCard)
-            .border({ width: 1, color: this.palette().borderSubtle })
-            .borderRadius(14)
+            .border({ width: 1, color: this.palette().borderHairline })
+            .borderRadius(ThemeMetrics.CARD_RADIUS)
+            .shadow({ radius: 12, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
 
             // 6. Optional on-demand reachability verification when connected (never auto-polls in idle)
             if (this.isConnectedOrActive()) {
               Button('按需校验通道连通性')
                 .width('100%')
-                .constraintSize({ minHeight: 44 })
-                .fontSize(12)
+                .constraintSize({ minHeight: 46 })
+                .fontSize(13)
                 .fontWeight(600)
                 .fontColor(this.palette().glowBlue)
                 .backgroundColor(this.palette().activeBlueBg)
                 .border({ width: 1, color: this.palette().primaryBlue })
-                .borderRadius(10)
+                .borderRadius(ThemeMetrics.INNER_RADIUS)
                 .accessibilityText('按需执行一次非缓存通道连通性校验')
                 .onClick(() => {
                   this.onVerifyReachability();
@@ -750,7 +968,7 @@ export struct HomeTabView {
             }
           }
           .width('100%')
-          .padding({ left: 16, right: 16, bottom: 20 })
+          .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, bottom: ThemeMetrics.SCROLL_BOTTOM })
         }
         .layoutWeight(1)
         .scrollBar(BarState.Off)
@@ -758,40 +976,61 @@ export struct HomeTabView {
       .width('100%')
       .height('100%')
 
-      // Floating Quick Menu Overlay (positioned in Stack so it NEVER shifts the circular connect button!)
+      // Floating Quick Menu Overlay (positioned in Stack so it NEVER shifts the circular connect orb!)
       if (this.showQuickMenu) {
         Column({ space: 6 }) {
-          Button('诊断日志')
-            .width(136)
-            .constraintSize({ minHeight: 44 })
-            .fontSize(12)
-            .fontColor(this.palette().textPrimary)
-            .backgroundColor(this.palette().bgElevated)
-            .border({ width: 1, color: this.palette().borderSubtle })
-            .borderRadius(8)
-            .onClick(() => {
-              this.showQuickMenu = false;
-              this.onOpenDiagnostics();
-            })
-          Button('添加配置')
-            .width(136)
-            .constraintSize({ minHeight: 44 })
-            .fontSize(12)
-            .fontColor(this.palette().glowBlue)
-            .backgroundColor(this.palette().activeBlueBg)
-            .border({ width: 1, color: this.palette().primaryBlue })
-            .borderRadius(8)
-            .onClick(() => {
-              this.showQuickMenu = false;
-              this.onOpenAddProfile();
-            })
+          Row({ space: 10 }) {
+            Image($r('app.media.ic_activity_pulse'))
+              .width(17)
+              .height(17)
+              .objectFit(ImageFit.Contain)
+              .fillColor(this.palette().textSecondary)
+            Text('诊断日志')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette().textPrimary)
+          }
+          .width(148)
+          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+          .padding({ left: 12, right: 12 })
+          .backgroundColor(this.palette().bgCardSubtle)
+          .borderRadius(ThemeMetrics.PILL_RADIUS)
+          .alignItems(VerticalAlign.Center)
+          .accessibilityText('打开诊断日志')
+          .onClick(() => {
+            this.showQuickMenu = false;
+            this.onOpenDiagnostics();
+          })
+
+          Row({ space: 10 }) {
+            Image($r('app.media.ic_layers_node'))
+              .width(17)
+              .height(17)
+              .objectFit(ImageFit.Contain)
+              .fillColor(this.palette().glowBlue)
+            Text('添加配置')
+              .fontSize(13)
+              .fontWeight(600)
+              .fontColor(this.palette().glowBlue)
+          }
+          .width(148)
+          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+          .padding({ left: 12, right: 12 })
+          .backgroundColor(this.palette().activeBlueBg)
+          .borderRadius(ThemeMetrics.PILL_RADIUS)
+          .alignItems(VerticalAlign.Center)
+          .accessibilityText('添加连接配置')
+          .onClick(() => {
+            this.showQuickMenu = false;
+            this.onOpenAddProfile();
+          })
         }
         .padding(8)
-        .margin({ top: 52, right: 14 })
+        .margin({ top: 56, right: 14 })
         .backgroundColor(this.palette().bgCard)
-        .border({ width: 1, color: this.palette().borderSubtle })
-        .borderRadius(12)
-        .shadow({ radius: 14, color: this.palette().shadowIdle, offsetX: 0, offsetY: 4 })
+        .border({ width: 1, color: this.palette().borderHairline })
+        .borderRadius(16)
+        .shadow({ radius: 20, color: this.palette().shadowIdle, offsetX: 0, offsetY: 6 })
       }
     }
     .width('100%')

@@ -1,7 +1,7 @@
 import type { ProbeEvent } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 import type { AppThemeMode } from '../core/AppSettingsStore';
-import { ClientFormatters, ThemeColors } from './ThemeTokens';
+import { ClientFormatters, ThemeColors, ThemeMetrics } from './ThemeTokens';
 import type { ThemePalette } from './ThemeTokens';
 
 export type DiagnosticsFilterKind = 'all' | 'connection' | 'network' | 'power';
@@ -83,14 +83,45 @@ export struct DiagnosticsLogView {
     return p.successGreen;
   }
 
-  private levelSymbol(level: string): string {
+  private levelSoftBg(level: string): string {
+    const p: ThemePalette = this.palette();
     if (level === 'error') {
-      return '✕';
+      return p.errorBg;
     }
     if (level === 'warn') {
-      return '!';
+      return p.warnBg;
     }
-    return '✓';
+    return p.successBg;
+  }
+
+  @Builder
+  private buildLevelBadge(level: string) {
+    Row() {
+      if (level === 'error') {
+        Text('×')
+          .fontSize(13)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().errorRed)
+      } else if (level === 'warn') {
+        Text('!')
+          .fontSize(12)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().warnAmber)
+      } else {
+        Image($r('app.media.ic_check'))
+          .width(12)
+          .height(12)
+          .objectFit(ImageFit.Contain)
+          .fillColor(this.palette().successGreen)
+      }
+    }
+    .width(24)
+    .height(24)
+    .borderRadius(12)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(this.levelSoftBg(level))
+    .border({ width: 1, color: this.levelColor(level) })
   }
 
   @Builder
@@ -100,10 +131,9 @@ export struct DiagnosticsLogView {
       .fontWeight(this.activeFilter === kind ? 600 : FontWeight.Normal)
       .fontColor(this.activeFilter === kind ? this.palette().textOnAccent : this.palette().textMuted)
       .textAlign(TextAlign.Center)
-      .constraintSize({ minHeight: 44 })
-      .backgroundColor(this.activeFilter === kind ? this.palette().buttonBlue : this.palette().bgCard)
-      .border({ width: 1, color: this.activeFilter === kind ? this.palette().primaryBlue : this.palette().borderSubtle })
-      .borderRadius(10)
+      .constraintSize({ minHeight: 40 })
+      .backgroundColor(this.activeFilter === kind ? this.palette().segmentedActiveBg : Color.Transparent)
+      .borderRadius(ThemeMetrics.PILL_RADIUS)
       .layoutWeight(1)
       .accessibilityText(`筛选${label}日志`)
       .onClick(() => {
@@ -113,8 +143,8 @@ export struct DiagnosticsLogView {
 
   build() {
     Column() {
-      // Top Navigation Bar
-      Row({ space: 10 }) {
+      // Flagship Top Navigation Bar
+      Row({ space: 12 }) {
         Row() {
           Image($r('app.media.ic_arrow_back'))
             .width(18)
@@ -122,62 +152,86 @@ export struct DiagnosticsLogView {
             .objectFit(ImageFit.Contain)
             .fillColor(this.palette().textPrimary)
         }
-        .width(44)
-        .height(44)
+        .width(ThemeMetrics.TOUCH_MIN)
+        .height(ThemeMetrics.TOUCH_MIN)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
-        .backgroundColor(this.palette().bgElevated)
+        .backgroundColor(this.palette().bgCard)
+        .border({ width: 1, color: this.palette().borderHairline })
         .borderRadius(22)
+        .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
         .accessibilityText('返回上一页')
         .onClick(() => {
           this.onBack();
         })
 
         Text('诊断日志')
-          .fontSize(20)
+          .fontSize(22)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette().textPrimary)
           .layoutWeight(1)
 
         Button('刷新')
-          .constraintSize({ minHeight: 44, minWidth: 64 })
+          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN, minWidth: 64 })
           .fontSize(12)
+          .fontWeight(600)
           .fontColor(this.palette().glowBlue)
           .backgroundColor(this.palette().activeBlueBg)
-          .borderRadius(8)
+          .borderRadius(999)
           .accessibilityText('刷新脱敏诊断日志')
           .onClick(() => {
             this.onRefreshLogs();
           })
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 10, bottom: 8 })
+      .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, top: ThemeMetrics.HEADER_TOP, bottom: 10 })
 
-      // 4 Category Filter Pills matching design
-      Row({ space: 6 }) {
-        this.buildFilterPill('全部', 'all')
-        this.buildFilterPill('连接状态', 'connection')
-        this.buildFilterPill('网络切换', 'network')
-        this.buildFilterPill('电池与系统', 'power')
+      // Unified Segmented 4-Category Filter Bar
+      Column() {
+        Row({ space: 4 }) {
+          this.buildFilterPill('全部', 'all')
+          this.buildFilterPill('连接状态', 'connection')
+          this.buildFilterPill('网络切换', 'network')
+          this.buildFilterPill('电池与系统', 'power')
+        }
+        .width('100%')
+        .padding(4)
+        .backgroundColor(this.palette().segmentedTrackBg)
+        .borderRadius(14)
       }
       .width('100%')
-      .padding({ left: 16, right: 16, bottom: 8 })
+      .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, bottom: 10 })
 
-      // Timeline List
+      // Timeline List (flush 16vp grid)
       Scroll() {
-        Column({ space: 8 }) {
+        Column({ space: 10 }) {
           if (this.filteredEvents().length === 0) {
-            Column({ space: 6 }) {
+            Column({ space: 8 }) {
+              Row() {
+                Image($r('app.media.ic_activity_pulse'))
+                  .width(22)
+                  .height(22)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor(this.palette().glowBlue)
+              }
+              .width(44)
+              .height(44)
+              .borderRadius(14)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .backgroundColor(this.palette().iconWellBlueBg)
+
               Text('暂无此类诊断日志')
-                .fontSize(14).fontWeight(600).fontColor(this.palette().textMuted)
+                .fontSize(15).fontWeight(600).fontColor(this.palette().textPrimary)
               Text('所有运行日志均在本地自动脱敏，不包含密码、UUID、密钥或订阅链接。')
-                .fontSize(11).fontColor(this.palette().textHint).textAlign(TextAlign.Center)
+                .fontSize(12).lineHeight(18).fontColor(this.palette().textMuted).textAlign(TextAlign.Center)
             }
             .width('100%')
-            .padding(24)
+            .padding(28)
             .backgroundColor(this.palette().bgCard)
-            .border({ width: 1, color: this.palette().borderSubtle })
-            .borderRadius(14)
+            .border({ width: 1, color: this.palette().borderHairline })
+            .borderRadius(ThemeMetrics.CARD_RADIUS)
+            .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
             .alignItems(HorizontalAlign.Center)
           } else {
             ForEach(this.filteredEvents(), (ev: ProbeEvent) => {
@@ -186,54 +240,55 @@ export struct DiagnosticsLogView {
                   .fontSize(11)
                   .fontColor(this.palette().textHint)
                   .width(56)
+                  .margin({ top: 3 })
 
-                Text(this.levelSymbol(ev.level))
-                  .width(20)
-                  .height(20)
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.palette().textOnAccent)
-                  .textAlign(TextAlign.Center)
-                  .backgroundColor(this.levelColor(ev.level))
-                  .borderRadius(10)
+                this.buildLevelBadge(ev.level)
 
-                Column({ space: 3 }) {
+                Column({ space: 4 }) {
                   Row({ space: 6 }) {
                     Text(this.categoryTitle(ev.category))
-                      .fontSize(12)
+                      .fontSize(13)
                       .fontWeight(600)
                       .fontColor(this.palette().textPrimary)
                     if (ev.code !== 0) {
                       Text(`code=${ev.code}`)
                         .fontSize(10)
+                        .fontWeight(600)
                         .fontColor(this.palette().warnAmber)
+                        .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                        .backgroundColor(this.palette().warnBg)
+                        .borderRadius(999)
                     }
                   }
+                  .alignItems(VerticalAlign.Center)
+
                   Text(Sanitizer.redactText(ev.message))
-                    .fontSize(11)
-                    .fontColor(this.palette().textMuted)
+                    .fontSize(12)
+                    .lineHeight(18)
+                    .fontColor(this.palette().textSecondary)
                     .width('100%')
                 }
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
               }
               .width('100%')
-              .padding(12)
+              .padding(ThemeMetrics.CARD_PAD_COMPACT)
               .backgroundColor(this.palette().bgCard)
-              .border({ width: 1, color: this.palette().borderSubtle })
-              .borderRadius(12)
+              .border({ width: 1, color: this.palette().borderHairline })
+              .borderRadius(16)
+              .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
               .alignItems(VerticalAlign.Top)
             }, (ev: ProbeEvent) => `${ev.id}_${ev.timestampMs}`)
           }
 
           // Export Result Banner & Optional Sanitized Preview
           if (this.exportedPath.length > 0) {
-            Column({ space: 6 }) {
+            Column({ space: 8 }) {
               Row() {
                 Text('已生成匿名脱敏诊断文件')
-                  .fontSize(12).fontWeight(600).fontColor(this.palette().successGreen).layoutWeight(1)
-                Text(this.showExportPreview ? '收起预览' : '查看脱敏预览')
-                  .fontSize(11).fontColor(this.palette().glowBlue)
+                  .fontSize(13).fontWeight(600).fontColor(this.palette().successGreen).layoutWeight(1)
+                Text(this.showExportPreview ? '收起预览 ▴' : '查看脱敏预览 ▾')
+                  .fontSize(12).fontWeight(600).fontColor(this.palette().glowBlue)
                   .onClick(() => {
                     this.showExportPreview = !this.showExportPreview;
                   })
@@ -241,39 +296,41 @@ export struct DiagnosticsLogView {
               .width('100%')
 
               Text(this.exportedPath)
-                .fontSize(10)
+                .fontSize(11)
+                .lineHeight(16)
                 .fontColor(this.palette().textMuted)
                 .width('100%')
 
               if (this.showExportPreview && this.exportedPreviewJson.length > 0) {
                 Text(this.exportedPreviewJson.substring(0, 1400))
                   .fontSize(10)
+                  .lineHeight(16)
                   .fontColor(this.palette().textSecondary)
-                  .padding(8)
-                  .backgroundColor(this.palette().bgElevated)
-                  .borderRadius(8)
+                  .padding(10)
+                  .backgroundColor(this.palette().bgCard)
+                  .borderRadius(ThemeMetrics.PILL_RADIUS)
                   .width('100%')
               }
             }
             .width('100%')
-            .padding(12)
+            .padding(ThemeMetrics.CARD_PAD_COMPACT)
             .backgroundColor(this.palette().successBg)
             .border({ width: 1, color: this.palette().successGreen })
-            .borderRadius(12)
+            .borderRadius(16)
           }
         }
         .width('100%')
-        .padding({ left: 18, right: 18, bottom: 14 })
+        .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, bottom: 16 })
       }
       .layoutWeight(1)
       .scrollBar(BarState.Off)
 
-      // Bottom Export Button Card matching design
-      Column({ space: 4 }) {
+      // Sticky Bottom Export Dock with top hairline & tactile button
+      Column({ space: 6 }) {
         Row({ space: 8 }) {
           Image($r('app.media.ic_arrow_down'))
-            .width(16)
-            .height(16)
+            .width(17)
+            .height(17)
             .objectFit(ImageFit.Contain)
             .fillColor(this.palette().textPrimary)
           Text('导出匿名诊断信息')
@@ -282,25 +339,29 @@ export struct DiagnosticsLogView {
             .fontColor(this.palette().textPrimary)
         }
         .width('100%')
-        .height(44)
+        .height(48)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
-        .backgroundColor(this.palette().bgElevated)
+        .backgroundColor(this.palette().bgCard)
         .border({ width: 1, color: this.palette().borderSubtle })
-        .borderRadius(12)
+        .borderRadius(14)
+        .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
+        .accessibilityText('导出匿名脱敏诊断信息')
         .onClick(() => {
           this.onExportAnonymous();
         })
 
         Text('导出时将自动脱敏，不包含个人身份信息、节点地址、UUID 或敏感内容')
-          .fontSize(10)
+          .fontSize(11)
+          .lineHeight(16)
           .fontColor(this.palette().textHint)
           .textAlign(TextAlign.Center)
           .width('100%')
       }
       .width('100%')
-      .padding({ left: 18, right: 18, top: 8, bottom: 14 })
-      .backgroundColor(this.palette().bgCanvas)
+      .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, top: 10, bottom: 14 })
+      .backgroundColor(this.palette().tabBarBg)
+      .border({ width: { top: 0.5 }, color: this.palette().borderHairline })
     }
     .width('100%')
     .height('100%')

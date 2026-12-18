@@ -6,14 +6,32 @@ export interface ThemePalette {
   isDark: boolean;
   bgCanvas: string;
   bgCard: string;
+  bgCardSubtle: string;
   bgElevated: string;
   bgInput: string;
+  borderHairline: string;
   borderSubtle: string;
+  dividerColor: string;
+  cardShadow: string;
+  tabBarBg: string;
+  tabPillBg: string;
+  segmentedTrackBg: string;
+  segmentedActiveBg: string;
   primaryBlue: string;
   buttonBlue: string;
   glowBlue: string;
   activeBlueBg: string;
   connectingBg: string;
+  heroGradStart: string;
+  heroGradEnd: string;
+  heroIdleStart: string;
+  heroIdleEnd: string;
+  heroOuterGlow: string;
+  heroMidGlow: string;
+  iconWellBlueBg: string;
+  iconWellGreenBg: string;
+  iconWellPurpleBg: string;
+  iconWellAmberBg: string;
   txAccent: string;
   successGreen: string;
   successBg: string;
@@ -36,18 +54,43 @@ export interface ThemePalette {
   chartAxis: string;
   chartRxStroke: string;
   chartRxFill: string;
+  chartRxFillTop: string;
+  chartRxFillBottom: string;
   chartTxStroke: string;
   chartTxFill: string;
+  chartTxFillTop: string;
+  chartTxFillBottom: string;
   chartEmptyScrim: string;
   statusBarContent: string;
   navBarContent: string;
 }
 
+/**
+ * Unified flagship layout rhythm & radius grid shared across all 6 HarmonyOS ArkUI screens.
+ * Keeps horizontal margins, card elevation, inner wells, pills, and >=44vp touch targets consistent.
+ */
+export class ThemeMetrics {
+  public static readonly PAGE_H: number = 16;
+  public static readonly HEADER_TOP: number = 10;
+  public static readonly HEADER_BOTTOM: number = 10;
+  public static readonly SECTION_GAP: number = 14;
+  public static readonly CARD_GAP: number = 12;
+  public static readonly CARD_PAD: number = 16;
+  public static readonly CARD_PAD_COMPACT: number = 14;
+  public static readonly CARD_RADIUS: number = 18;
+  public static readonly INNER_RADIUS: number = 12;
+  public static readonly PILL_RADIUS: number = 10;
+  public static readonly TOUCH_MIN: number = 44;
+  public static readonly ICON_WELL: number = 36;
+  public static readonly ICON_WELL_RADIUS: number = 11;
+  public static readonly SCROLL_BOTTOM: number = 24;
+}
+
 export class ThemeColors {
   public static readonly BG_CANVAS: string = '#0B1018';
-  public static readonly BG_CARD: string = '#131B26';
-  public static readonly BG_ELEVATED: string = '#1A2433';
-  public static readonly BORDER_SUBTLE: string = '#233044';
+  public static readonly BG_CARD: string = '#121A26';
+  public static readonly BG_ELEVATED: string = '#1A2536';
+  public static readonly BORDER_SUBTLE: string = '#25344A';
 
   public static readonly PRIMARY_BLUE: string = '#2F80FF';
   public static readonly BUTTON_BLUE: string = '#1E6FFF';
@@ -69,16 +112,34 @@ export class ThemeColors {
   public static readonly DARK_PALETTE: ThemePalette = {
     isDark: true,
     bgCanvas: '#0B1018',
-    bgCard: '#131B26',
-    bgElevated: '#1A2433',
+    bgCard: '#121A26',
+    bgCardSubtle: '#162030',
+    bgElevated: '#1A2536',
     bgInput: '#0E1520',
-    borderSubtle: '#233044',
+    borderHairline: '#1E2B3E',
+    borderSubtle: '#25344A',
+    dividerColor: '#1C283B',
+    cardShadow: '#00000000',
+    tabBarBg: '#0F1622',
+    tabPillBg: '#182C4C',
+    segmentedTrackBg: '#0E1521',
+    segmentedActiveBg: '#1D63EB',
     primaryBlue: '#2F80FF',
     buttonBlue: '#1D63EB',
-    glowBlue: '#4DA3FF',
+    glowBlue: '#5AA8FF',
     activeBlueBg: '#132A4A',
     connectingBg: '#11223B',
-    txAccent: '#7C8CFF',
+    heroGradStart: '#2D7EFF',
+    heroGradEnd: '#1554CC',
+    heroIdleStart: '#172233',
+    heroIdleEnd: '#101826',
+    heroOuterGlow: '#1C2F80FF',
+    heroMidGlow: '#364DA3FF',
+    iconWellBlueBg: '#152A4A',
+    iconWellGreenBg: '#102B20',
+    iconWellPurpleBg: '#1E2042',
+    iconWellAmberBg: '#2E2210',
+    txAccent: '#818CF8',
     successGreen: '#22C55E',
     successBg: '#0F291E',
     warnAmber: '#F59E0B',
@@ -92,16 +153,20 @@ export class ThemeColors {
     textMuted: '#94A3B8',
     textHint: '#64748B',
     textOnAccent: '#FFFFFF',
-    haloActive: '#384DA3FF',
-    haloIdle: '#26233044',
-    shadowActive: '#772F80FF',
-    shadowIdle: '#331E6FFF',
-    chartGrid: '#233044',
+    haloActive: '#424DA3FF',
+    haloIdle: '#2625344A',
+    shadowActive: '#802F80FF',
+    shadowIdle: '#2E1E6FFF',
+    chartGrid: '#1F2C40',
     chartAxis: '#94A3B8',
-    chartRxStroke: '#2F80FF',
-    chartRxFill: 'rgba(47, 128, 255, 0.22)',
-    chartTxStroke: '#7C8CFF',
-    chartTxFill: 'rgba(124, 140, 255, 0.14)',
+    chartRxStroke: '#388BFF',
+    chartRxFill: 'rgba(56, 139, 255, 0.22)',
+    chartRxFillTop: 'rgba(56, 139, 255, 0.34)',
+    chartRxFillBottom: 'rgba(56, 139, 255, 0.00)',
+    chartTxStroke: '#818CF8',
+    chartTxFill: 'rgba(129, 140, 248, 0.14)',
+    chartTxFillTop: 'rgba(129, 140, 248, 0.24)',
+    chartTxFillBottom: 'rgba(129, 140, 248, 0.00)',
     chartEmptyScrim: '#CC0B1018',
     statusBarContent: '#F8FAFC',
     navBarContent: '#94A3B8'
@@ -111,14 +176,32 @@ export class ThemeColors {
     isDark: false,
     bgCanvas: '#F4F7FB',
     bgCard: '#FFFFFF',
-    bgElevated: '#EEF2F7',
-    bgInput: '#F8FAFC',
-    borderSubtle: '#D6DFEB',
+    bgCardSubtle: '#F6F9FC',
+    bgElevated: '#EDF2F8',
+    bgInput: '#F5F8FC',
+    borderHairline: '#E6ECF5',
+    borderSubtle: '#D4DFED',
+    dividerColor: '#EDF1F7',
+    cardShadow: '#120F172A',
+    tabBarBg: '#FFFFFF',
+    tabPillBg: '#E6F0FF',
+    segmentedTrackBg: '#E7EEF7',
+    segmentedActiveBg: '#1A5FE0',
     primaryBlue: '#1D63EB',
     buttonBlue: '#1A5FE0',
     glowBlue: '#1D4ED8',
     activeBlueBg: '#E8F1FF',
     connectingBg: '#EDF4FF',
+    heroGradStart: '#3B8CFF',
+    heroGradEnd: '#195CE0',
+    heroIdleStart: '#FFFFFF',
+    heroIdleEnd: '#F3F7FD',
+    heroOuterGlow: '#181D63EB',
+    heroMidGlow: '#2E2F80FF',
+    iconWellBlueBg: '#E7F0FF',
+    iconWellGreenBg: '#E3F8EC',
+    iconWellPurpleBg: '#ECEBFF',
+    iconWellAmberBg: '#FEF3D7',
     txAccent: '#4F46E5',
     successGreen: '#15803D',
     successBg: '#DCFCE7',
@@ -133,16 +216,20 @@ export class ThemeColors {
     textMuted: '#475569',
     textHint: '#64748B',
     textOnAccent: '#FFFFFF',
-    haloActive: '#331E6FFF',
+    haloActive: '#381D63EB',
     haloIdle: '#1F94A3B8',
-    shadowActive: '#3D1E6FFF',
-    shadowIdle: '#1F0F172A',
-    chartGrid: '#E2E8F0',
+    shadowActive: '#421D63EB',
+    shadowIdle: '#180F172A',
+    chartGrid: '#E4EAF3',
     chartAxis: '#475569',
     chartRxStroke: '#1D63EB',
     chartRxFill: 'rgba(29, 99, 235, 0.16)',
+    chartRxFillTop: 'rgba(29, 99, 235, 0.26)',
+    chartRxFillBottom: 'rgba(29, 99, 235, 0.00)',
     chartTxStroke: '#4F46E5',
     chartTxFill: 'rgba(79, 70, 229, 0.12)',
+    chartTxFillTop: 'rgba(79, 70, 229, 0.18)',
+    chartTxFillBottom: 'rgba(79, 70, 229, 0.00)',
     chartEmptyScrim: '#EBF4F7FB',
     statusBarContent: '#0F172A',
     navBarContent: '#475569'
