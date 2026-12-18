@@ -140,7 +140,9 @@
    1. 用户手动直连网站（`direct` + `dns-direct`）
    2. 用户手动代理网站（`proxy` + `dns-remote`）
    3. 局域网与私网地址（`direct` + `dns-direct`）
-   4. 已启用海外网站服务规则（`lf-services-proxy`：`proxy` + `dns-remote`）
+   4. 已启用海外网站服务规则：
+      - **4A（按应用指定专用节点）**：用户为特定服务指定独立节点时（例如 `LinkedIn / 领英 → 美国节点`、`Google Photos / Google 相册 → 新加坡节点`），仅将该服务自身域名/IP 编译进独立内联规则集 `lf-svc-node-<n>`（及 `-ip`），同时指向专用出站 `proxy_node_<safeId>` 与对应专用远程 DNS `dns-remote-<safeId>`（`detour: proxy_node_<safeId>`、`domain_resolver: dns-bootstrap`），实现按出口地区就近解析且避免共享依赖（如 `google_account_assets`）串节点。
+      - **4B（其余已启用网站服务）**：未单独指定节点的服务及共享登录/静态资源依赖继续走主节点 `lf-services-proxy`（`proxy` + `dns-remote`）。
    5. 国内域名与国内 BGP IPv4/IPv6（`direct` + `dns-direct`）
    6. 其余与未识别流量（按 `designated_only` / `overseas_proxy` / `global_proxy` 策略执行）
 2. **规则升级零静默扩权**：
@@ -149,8 +151,24 @@
 
 ---
 
-## 6. 尚未验证事项（待 HarmonyOS 7.0 真机验证）
+## 6. 按应用指定专用节点（Multi-Outbound Per-App Routing）
 
-1. **DevEco Studio 26.0.0 Release 编译与真机 UI 巡检**：验证分流页 6 个常用快捷入口（2×3 网格）与「更多应用」展开列表在 320 vp 窄屏、1.5 倍大字及深/浅色主题下无裁切、无重叠。
+- **适用范围**：支持全部 **60 个具备独立网站分流规则的目录条目**（含 `LinkedIn / 领英`、`Google Photos / Google 相册`、`YouTube`、`ChatGPT`、`Gemini`、`Facebook`、`X`、`Instagram`、`Netflix`、`GitHub` 等）。
+- **诚实边界（HarmonyOS 7.0 API 26）**：
+  - 未核验原生应用身份的纯国产/无网站规则应用（如 `QQ`、`微信`）及共享浏览器容器本身（`华为浏览器`）不可直接指定整款应用专用节点，页面明确提示原因，绝不伪造生效。
+  - 在「仅包含华为浏览器」的保守默认范围下，指定节点仅作用于浏览器中对应服务的网站访问（例如浏览器里的领英网站走美国节点、Google 相册走新加坡节点），其余海外流量仍走首页主节点，国内网站仍直连。
+- **配置与安全机制**：
+  - `SplitTunnelStore` 仅持久化不透明的 `targetProfileId` 与脱敏名称提示，绝不写入服务器地址、端口或凭据；实际连接时由 `ProfileStore.resolveExtraProfilesForRouting()` 实时从平台安全存储（`SecureCredentialVault`）读取并按需生成额外 outbound。
+  - 当所选专用节点与当前首页主节点相同时自动去重复用 `proxy`，不产生冗余 outbound 或 DNS；若专用节点在密钥库中缺失或已损坏，连接明确报 `ERR_ASSIGNED_NODE_MISSING`，绝不静默改走其他地区节点。
+  - 删除单个节点、整条订阅或订阅更新移除被引用节点时，若会话正在运行会先安全停会话，随后自动将受影响应用改回「跟随当前主节点」并提示用户。
+  - 已确认服务仅切换不同地区节点时不触发误报范围扩大确认，同时触发跨进程范围摘要变更，在已连接状态下提供「重新连接并生效 / 撤销修改」。
+
+---
+
+## 7. 尚未验证事项（待 HarmonyOS 7.0 真机验证）
+
+1. **DevEco Studio 26.0.0 Release 编译与真机 UI 巡检**：验证分流页 6 个常用快捷入口（2×3 网格）、「更多应用」展开列表、以及卡片内「指定节点（可选）」与「更换节点」选择器在 320 vp 窄屏、1.5 倍大字及深/浅色主题下无裁切、无重叠。
 2. **真实端到端代理流量验证**：在授权真机开启「仅指定网站」模式，逐项打开 `Facebook`、`X`、`Messenger`、`Instagram`、`Threads`、`Reddit` 并由华为浏览器发起非缓存请求，核实出口 IP 与 TUN 双向字节增量，同时核实 `baidu.com` / `weixin.qq.com` 保持国内直连（非仅凭页面能打开判断）。
-3. **HarmonyOS 原生应用身份核验**：对 `QQ`、`微信`、`WhatsApp`、`Facebook`、`X`、`Messenger`、`Instagram`、`Threads`、`Reddit` 等应用的鸿蒙原生版本，待真机实测取得官方权威身份证据后再逐项登记 `device_verified`，此前始终保持诚实的 `unverified_candidate` 与网站规则分层提示。
+3. **多节点同时分流真机实测**：在单次 VPN 会话中配置主节点（如日本）+ 领英指定美国节点 + Google 相册指定新加坡节点，实测 sing-box v1.14.9 在 HarmonyOS 7.0 ARM64 上多 outbound 并发运行、各自 GeoDNS 解析出口地区与资源回收（FD / 协程 / 内存）表现。
+4. **HarmonyOS 原生应用身份核验**：对 `QQ`、`微信`、`WhatsApp`、`Facebook`、`X`、`Messenger`、`Instagram`、`Threads`、`Reddit` 等应用的鸿蒙原生版本，待真机实测取得官方权威身份证据后再逐项登记 `device_verified`，此前始终保持诚实的 `unverified_candidate` 与网站规则分层提示。
+

@@ -494,6 +494,7 @@ def main() -> int:
         "plain_split_ux.test.mjs",
         "airport_and_qr.test.mjs",
         "overseas_routing_coverage.test.mjs",
+        "per_app_node_routing.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():
@@ -509,7 +510,7 @@ def main() -> int:
             print(f"  - {e}")
         return 1
 
-    print("STAGE 2 VERIFICATION PASSED: licenses, MIT offline rule pack (55 services), 131-app catalog (120 base + 11 overseas), lockfile, ohos-go overlay patch, C++ NAPI, Go core, strict API 26 ArkTS decoupling, zero-ID Smart Split UI/vault checks, Round 1-5 evidence integrity, Round 3 & Round 4 repros, and all P0/P1/P2/v1/smart_routing/overseas test suites verified.")
+    print("STAGE 2 VERIFICATION PASSED: licenses, MIT offline rule pack (55 services), 131-app catalog (120 base + 11 overseas), lockfile, ohos-go overlay patch, C++ NAPI, Go core, strict API 26 ArkTS decoupling, zero-ID Smart Split & per-app node UI/vault checks, Round 1-5 evidence integrity, Round 3 & Round 4 repros, and all Stage 2 test suites verified.")
     return 0
 
 

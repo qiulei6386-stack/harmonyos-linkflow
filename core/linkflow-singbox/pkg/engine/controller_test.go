@@ -803,3 +803,81 @@ func TestValidateSingBoxConfigSmartRoutingAndRuleSets(t *testing.T) {
 		t.Fatalf("expected undeclared route.final outbound to be rejected")
 	}
 }
+
+func TestConfigValidationMultiOutboundPerAppRouting(t *testing.T) {
+	multiOutboundCfg := `{
+		"dns": {
+			"servers": [
+				{ "tag": "dns-bootstrap", "type": "udp", "server": "223.5.5.5" },
+				{ "tag": "dns-direct", "type": "https", "server": "223.5.5.5", "path": "/dns-query" },
+				{ "tag": "dns-remote", "type": "https", "server": "1.1.1.1", "path": "/dns-query", "detour": "proxy", "domain_resolver": "dns-bootstrap" },
+				{ "tag": "dns-remote-node_us", "type": "https", "server": "1.1.1.1", "path": "/dns-query", "detour": "proxy_node_node_us", "domain_resolver": "dns-bootstrap" },
+				{ "tag": "dns-remote-node_sg", "type": "https", "server": "1.1.1.1", "path": "/dns-query", "detour": "proxy_node_node_sg", "domain_resolver": "dns-bootstrap" }
+			],
+			"rules": [
+				{ "rule_set": ["lf-svc-node-0"], "action": "route", "server": "dns-remote-node_us" },
+				{ "rule_set": ["lf-svc-node-1"], "action": "route", "server": "dns-remote-node_sg" },
+				{ "rule_set": ["lf-services-proxy"], "action": "route", "server": "dns-remote" },
+				{ "rule_set": ["lf-cn-domains"], "action": "route", "server": "dns-direct" }
+			],
+			"final": "dns-remote"
+		},
+		"inbounds": [
+			{ "type": "tun", "tag": "tun-in", "address": ["10.88.0.2/24", "fd88:1088::2/126"], "mtu": 1400, "auto_route": false, "stack": "gvisor" }
+		],
+		"outbounds": [
+			{ "type": "trojan", "tag": "proxy", "server": "jp.example.invalid", "server_port": 443, "password": "synthetic-jp" },
+			{ "type": "trojan", "tag": "proxy_node_node_us", "server": "us.example.invalid", "server_port": 443, "password": "synthetic-us" },
+			{ "type": "trojan", "tag": "proxy_node_node_sg", "server": "sg.example.invalid", "server_port": 443, "password": "synthetic-sg" },
+			{ "type": "direct", "tag": "direct" }
+		],
+		"route": {
+			"auto_detect_interface": true,
+			"default_domain_resolver": "dns-bootstrap",
+			"final": "proxy",
+			"rule_set": [
+				{ "type": "inline", "tag": "lf-svc-node-0", "rules": [{ "domain_suffix": ["linkedin.com", "licdn.com"] }] },
+				{ "type": "inline", "tag": "lf-svc-node-1", "rules": [{ "domain_suffix": ["photos.google.com", "photoslibrary.googleapis.com"] }] },
+				{ "type": "inline", "tag": "lf-services-proxy", "rules": [{ "domain_suffix": ["accounts.google.com", "gstatic.com"] }] },
+				{ "type": "local", "tag": "lf-cn-domains", "format": "source", "path": "/sandbox/rules_active_cn_domains.json" },
+				{ "type": "local", "tag": "lf-cn-ip", "format": "source", "path": "/sandbox/rules_active_cn_ip.json" }
+			],
+			"rules": [
+				{ "action": "sniff" },
+				{ "protocol": "dns", "action": "hijack-dns" },
+				{ "ip_is_private": true, "outbound": "direct" },
+				{ "rule_set": ["lf-svc-node-0"], "outbound": "proxy_node_node_us" },
+				{ "rule_set": ["lf-svc-node-1"], "outbound": "proxy_node_node_sg" },
+				{ "rule_set": ["lf-services-proxy"], "outbound": "proxy" },
+				{ "rule_set": ["lf-cn-domains", "lf-cn-ip"], "outbound": "direct" }
+			]
+		}
+	}`
+
+	if rep := ValidateSingBoxConfig(multiOutboundCfg); !rep.Valid {
+		t.Fatalf("expected multi-outbound per-app routing sing-box v1.14.9 config to pass, got errors: %v", rep.Errors)
+	}
+
+	// Reject route rule pointing to undeclared secondary outbound
+	missingRouteOb := strings.Replace(
+		multiOutboundCfg,
+		`"outbound": "proxy_node_node_sg"`,
+		`"outbound": "proxy_node_deleted"`,
+		1,
+	)
+	if rep := ValidateSingBoxConfig(missingRouteOb); rep.Valid {
+		t.Fatalf("expected undeclared per-app outbound in route.rules to be rejected")
+	}
+
+	// Reject DNS server detour pointing to undeclared secondary outbound
+	missingDnsDetour := strings.Replace(
+		multiOutboundCfg,
+		`"detour": "proxy_node_node_us"`,
+		`"detour": "proxy_node_missing"`,
+		1,
+	)
+	if rep := ValidateSingBoxConfig(missingDnsDetour); rep.Valid {
+		t.Fatalf("expected undeclared per-app outbound in dns.servers[].detour to be rejected")
+	}
+}
+
