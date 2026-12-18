@@ -902,6 +902,7 @@ export class SplitPlainLanguagePresenter {
       buttonLabel: ''
     };
 
+    const hasReference: boolean = item.candidate.referenceBundleName !== undefined;
     // CASE 1: Unverified native app WITHOUT linked website rules (e.g. QQ, 微信 on unverified device)
     if (!isVerified && !hasWebRules) {
       const outsideCurrentScope: boolean = resolution.mode === SplitTunnelMode.ALLOW_LIST;
@@ -925,9 +926,13 @@ export class SplitPlainLanguagePresenter {
         stableId: item.candidate.stableId,
         appName: appName,
         currentPolicy: currentPolicy,
-        scopeKindBadge: '暂无法识别',
-        statusNotice: '暂时无法识别这个应用，设置还没生效',
-        feasibleNextStep: nextStep,
+        scopeKindBadge: hasReference ? '标识已核对' : '暂无法识别',
+        statusNotice: hasReference
+          ? '已在测试机核对应用标识，本机安装状态未知。使用标识不会更改分流。'
+          : '暂时无法识别这个应用，设置还没生效',
+        feasibleNextStep: hasReference
+          ? (currentPolicy === 'auto' ? '先使用已核对的标识，再选择联网方式。' : '请先改回自动，避免激活旧规则。')
+          : nextStep,
         isWebsiteRuleOnly: false,
         isIdentityVerified: false,
         hasConflict: false,
@@ -937,21 +942,21 @@ export class SplitPlainLanguagePresenter {
           {
             policy: 'auto',
             label: '自动选择（推荐）',
-            effectLine: autoEffect,
+            effectLine: hasReference ? '不设置单独规则，保留原有范围。' : autoEffect,
             enabled: true,
             selected: currentPolicy === 'auto'
           },
           {
             policy: 'force_vpn',
             label: '总是用 VPN',
-            effectLine: `暂时无法识别这个应用，设置还没生效，不会假装 ${appName} 已走 VPN。`,
+            effectLine: hasReference ? '请先使用已核对的标识。' : `暂时无法识别这个应用，设置还没生效，不会假装 ${appName} 已走 VPN。`,
             enabled: false,
             selected: currentPolicy === 'force_vpn'
           },
           {
             policy: 'force_direct',
             label: '不用 VPN',
-            effectLine: directEffect,
+            effectLine: hasReference ? '请先使用已核对的标识。' : directEffect,
             enabled: false,
             selected: currentPolicy === 'force_direct'
           }
@@ -1102,15 +1107,17 @@ export class SplitPlainLanguagePresenter {
     const statusParts: Array<string> = [];
     const nextStepParts: Array<string> = [];
 
+    if (hasReference) {
+      statusParts.push('已选标识。本机是否已安装、实际流量是否经过 VPN 仍未核实。');
+    }
     if (cnOverlapConflict) {
-      const otherManagedLabel: string = isBrowserOnly ? '微信等其他国内 App 照常直接上网' : '其他未选中的国内 App 照常直接上网';
-      statusParts.push(`${appName}使用国内服务器，当前「国内网站直接打开」规则仍会让它直接上网，直接勾选「总是用 VPN」无法生效。`);
+      statusParts.push(`${appName}可能访问国内服务器，当前「国内网站直接打开」规则无法保证全部流量走 VPN。`);
       nextStepParts.push(`若想让${appName}走 VPN，可用下方安全方案（只让指定应用全部用 VPN，不会偷偷扩大到全部应用）。`);
       safePlans.push({
         available: true,
         actionKind: 'allow_list_all_vpn',
         title: `安全方案：只让 ${appName} 等指定应用全部用 VPN`,
-        impactPreview: `改为「只管选中的应用 + 全部用 VPN」（仅包含已核实的指定走 VPN 应用），${appName}将真正走 VPN，${otherManagedLabel}。不会偷偷扩大到全部应用，且需你确认后生效。`,
+        impactPreview: `改为「只管选中的应用 + 全部用 VPN」（仅包含已核实的指定走 VPN 应用），${appName}将纳入规则。此方案会替换原有范围，未选应用将直接联网。不会偷偷扩大到全部应用，且需你确认后生效。`,
         buttonLabel: `采用安全方案让 ${appName} 用 VPN`
       });
     }
@@ -1196,7 +1203,7 @@ export class SplitPlainLanguagePresenter {
       stableId: item.candidate.stableId,
       appName: appName,
       currentPolicy: currentPolicy,
-      scopeKindBadge: isHuaweiBrowserEntry ? '已核实浏览器' : '已核实应用',
+      scopeKindBadge: isHuaweiBrowserEntry ? '已核实浏览器' : (hasReference ? '已选标识' : '已核实应用'),
       statusNotice: statusNotice,
       feasibleNextStep: feasibleNextStep,
       isWebsiteRuleOnly: false,
@@ -1307,23 +1314,21 @@ export class SplitPlainLanguagePresenter {
       if (a.effectiveStatus === 'effective_native_and_core') {
         const isBrowserEntry: boolean = a.verifiedBundleName === CONSERVATIVE_BROWSER_BUNDLE;
         let nativeDetail: string = '';
-        if (a.policy === 'force_vpn') {
-          if (resolution.routingPolicy === 'global_proxy') {
-            nativeDetail = `整款 ${a.name} 应用的联网都会走 VPN。`;
-          } else if (isBrowserEntry) {
-            nativeDetail = `${a.name} 已纳入管理：国内网站直接打开，其他网站用 VPN。`;
-          } else {
-            nativeDetail = `${a.name} 已纳入管理，按当前分流规则经 VPN 联网。`;
-          }
-        } else {
+        if (!isBrowserEntry) {
+          nativeDetail = '规则目标为「' + policyLabel + '」。本机安装及实际流量尚未核实。';
+        } else if (a.policy !== 'force_vpn') {
           nativeDetail = `整款 ${a.name} 应用都会直接上网，不走 VPN。`;
+        } else if (resolution.routingPolicy === 'global_proxy') {
+          nativeDetail = `整款 ${a.name} 应用的联网都会走 VPN。`;
+        } else {
+          nativeDetail = `${a.name} 已纳入管理：国内网站直接打开，其他网站用 VPN。`;
         }
         out.push({
           stableId: a.stableId,
           name: a.name,
           policy: a.policy,
           policyLabel: policyLabel,
-          statusBadge: timingTag,
+          statusBadge: !isBrowserEntry && liveActiveNow ? '规则已下发' : timingTag,
           isEffective: liveActiveNow,
           isReadyForNextConnect: readyNextConnect,
           isPartialEffective: false,

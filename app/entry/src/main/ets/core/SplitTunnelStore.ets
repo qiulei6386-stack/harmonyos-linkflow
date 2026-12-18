@@ -514,6 +514,38 @@ export class SplitTunnelStore {
     return this.cloneAppExceptions(this.appExceptions);
   }
 
+  // Explicit opt-in only. Do not reconcile existing exceptions or edit any network scope.
+  public enableReferenceIdentity(stableId: string, selfBundleName: string): string {
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
+    if (cand === null || cand.variantType !== 'native_app' || cand.linkedServiceIds.length !== 0 ||
+      cand.referenceBundleName === undefined || !VpnConfigRules.isValidBundleName(cand.referenceBundleName) ||
+      cand.referenceBundleName === selfBundleName.trim() || cand.referenceBundleName === DEFAULT_CONSERVATIVE_BUNDLE) {
+      return '此应用暂无可用的原生标识。';
+    }
+    const bundle: string = cand.referenceBundleName;
+    if (this.resolveVerifiedBundleForCandidate(stableId).length > 0 ||
+      this.verifiedIdentityOverrides.some((ov: VerifiedAppIdentityRecord): boolean => ov.bundleName === bundle)) {
+      return '已有关联标识，未覆盖原设置。';
+    }
+    if (this.getAppExceptionPolicy(stableId) !== 'auto' ||
+      this.confirmedAppExceptionsSnapshot.some((ex: AppExceptionRecord): boolean => ex.stableId === stableId)) {
+      return '请先将这项旧规则改回自动，并处理待确认的范围变化。';
+    }
+    const entry: VerifiedAppIdentityRecord = {
+      stableId: stableId,
+      bundleName: bundle,
+      sourceZh: cand.identitySourceZh,
+      verifiedDate: '2026-12-18',
+      platformVersion: 'HarmonyOS 7.0'
+    };
+    this.verifiedIdentityOverrides.push(entry);
+    if (!this.persist()) {
+      this.verifiedIdentityOverrides.pop();
+      return '标识保存失败，原设置未变。';
+    }
+    return '';
+  }
+
   public getAppExceptionPolicy(stableId: string): AppExceptionPolicy {
     for (let i = 0; i < this.appExceptions.length; i++) {
       if (this.appExceptions[i].stableId === stableId) {

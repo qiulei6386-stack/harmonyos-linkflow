@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "catalogVersion": "2026.12.18-r2",
-  "sourceDoc": "docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json",
-  "sourceSha256": "baec9e7587d4d63e08a3a67ec969cbc59841e016c64b750eb7eee52a179dc0e3",
+  "catalogVersion": "2026.12.18-r3",
+  "sourceDoc": "docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json + NATIVE_REFERENCE_BUNDLES",
+  "sourceSha256": "12545af08c8001eaa8c9783b90dfef9f661ac5f1eca084a93ee7da5a9f6450fc",
   "baseCandidateCount": 120,
   "baseAliasCount": 176,
   "candidateCount": 131,
@@ -41,10 +41,11 @@
       "variantType": "native_app",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
-      "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+      "identitySourceZh": "HarmonyOS 7.0 测试机已核对正式版标识，本机安装及流量状态未知",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对 QQ 主客户端；不联动 QQ音乐、QQ浏览器、QQ邮箱、TIM、微信或整个腾讯域。"
+      "disambiguationNoteZh": "仅针对 QQ 主客户端；不联动 QQ音乐、QQ浏览器、QQ邮箱、TIM、微信或整个腾讯域。",
+      "referenceBundleName": "com.tencent.mqq"
     },
     {
       "stableId": "cand_002_weixin",
@@ -63,10 +64,11 @@
       "variantType": "native_app",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
-      "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+      "identitySourceZh": "HarmonyOS 7.0 测试机已核对正式版标识，本机安装及流量状态未知",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对微信主客户端；不联动企业微信、微信读书或腾讯其他应用。"
+      "disambiguationNoteZh": "仅针对微信主客户端；不联动企业微信、微信读书或腾讯其他应用。",
+      "referenceBundleName": "com.tencent.wechat"
     },
     {
       "stableId": "cand_003_qiyeweixin",

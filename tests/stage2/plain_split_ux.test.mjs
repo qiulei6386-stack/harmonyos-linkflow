@@ -173,8 +173,113 @@ describe('1. First-Time Browser Default Copy: Online, Offline, Unverifiable & No
   });
 });
 
+describe('Native app reference identities are opt-in and separate from scope', () => {
+  for (const [name, alias, bundle] of [['QQ', '腾讯QQ', 'com.tencent.mqq'], ['微信', 'wx', 'com.tencent.wechat']]) {
+    test(name + ' can use a reference without changing scope, and requires confirmation for VPN', () => {
+      const storage = new MemoryStorage();
+      const { SplitTunnelStore } = SplitTunnelStoreMod;
+      const store = new SplitTunnelStore(storage);
+      const before = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+      const item = store.searchCatalogApps(alias, 'all').find(r => r.candidate.name === name);
+      const id = item.candidate.stableId;
+      assert.equal(item.candidate.referenceBundleName, bundle);
+      assert.equal(item.effectiveBundleName, '');
+      assert.equal(store.enableReferenceIdentity(id, SELF_BUNDLE), '');
+      const reopened = new SplitTunnelStore(storage);
+      const selected = reopened.getPrimaryQuickShortcuts().find(r => r.candidate.stableId === id);
+      assert.equal(selected.effectiveBundleName, bundle);
+      assert.match(selected.installStateZh, /安装状态未知/);
+      const unchanged = reopened.resolveEffectiveSplitConfig(SELF_BUNDLE);
+      assert.deepEqual(unchanged.trustedApplications, ['com.huawei.hmos.browser']);
+      assert.equal(unchanged.candidateScopeFingerprint, before.candidateScopeFingerprint);
+      assert.deepEqual(reopened.getAppExceptions(), []);
+      const plan = SplitPlainLanguagePresenterMod.SplitPlainLanguagePresenter.evaluateAppOptionPlan(
+        selected, 'auto', unchanged, reopened.getAllApps());
+      assert.match(plan.statusNotice, /实际流量是否经过 VPN 仍未核实/);
+      assert.match(plan.safePlan.impactPreview, /替换原有范围/);
+      const change = reopened.applySafeForceVpnPlanForCandidate(id, SELF_BUNDLE);
+      assert.equal(change.requiresConfirmation, true);
+      const pending = reopened.resolveEffectiveSplitConfig(SELF_BUNDLE);
+      assert.deepEqual(pending.trustedApplications, [bundle]);
+      assert.equal(pending.routingPolicy, 'global_proxy');
+      assert.equal(pending.valid, false);
+      assert.equal(reopened.cancelPendingScopeExpansion(), true);
+      const restored = new SplitTunnelStore(storage).resolveEffectiveSplitConfig(SELF_BUNDLE);
+      assert.equal(restored.candidateScopeFingerprint, before.candidateScopeFingerprint);
+      assert.deepEqual(restored.trustedApplications, before.trustedApplications);
+
+      reopened.applySafeForceVpnPlanForCandidate(id, SELF_BUNDLE);
+      reopened.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+      const confirmed = reopened.resolveEffectiveSplitConfig(SELF_BUNDLE);
+      assert.deepEqual(confirmed.trustedApplications, [bundle]);
+      const rows = SplitPlainLanguagePresenterMod.SplitPlainLanguagePresenter.buildPlainCustomRuleRows(
+        confirmed, { isSessionActive: true, hasReceipt: true, hasPendingChanges: false },
+        ProbeModelsMod.ConnectionState.CONNECTED);
+      assert.equal(rows[0].statusBadge, '规则已下发');
+      assert.match(rows[0].detailLine, /实际流量尚未核实/);
+    });
+  }
+
+  test('No family, browser, web-service or self substitution, no mutation on write failure', () => {
+    const storage = new MemoryStorage();
+    const store = new SplitTunnelStoreMod.SplitTunnelStore(storage);
+    const candidates = store.getAppSearchEngine().getAllCandidates();
+    assert.deepEqual(candidates.filter(c => c.referenceBundleName).map(c => c.name), ['QQ', '微信']);
+    for (const name of ['QQ音乐', '企业微信', '华为浏览器', 'WhatsApp', 'Facebook', 'X']) {
+      const id = candidates.find(c => c.name === name).stableId;
+      assert.notEqual(store.enableReferenceIdentity(id, SELF_BUNDLE), '');
+    }
+    const unknown = store.searchCatalogApps('企业微信', 'all').find(r => r.candidate.name === '企业微信');
+    const plan = SplitPlainLanguagePresenterMod.SplitPlainLanguagePresenter.evaluateAppOptionPlan(
+      unknown, 'auto', store.resolveEffectiveSplitConfig(SELF_BUNDLE), store.getAllApps());
+    assert.equal(plan.statusNotice, '暂时无法识别这个应用，设置还没生效');
+    assert.notEqual(store.enableReferenceIdentity('cand_001_qq', 'com.tencent.mqq'), '');
+    storage.writeTextAtomic = () => false;
+    assert.match(store.enableReferenceIdentity('cand_001_qq', SELF_BUNDLE), /保存失败/);
+    assert.equal(store.searchCatalogApps('QQ', 'all')[0].effectiveBundleName, '');
+    assert.equal(storage.map.size, 0);
+  });
+
+  test('Opt-in preserves an existing confirmed scope, other overrides and manually configured rules', () => {
+    const storage = new MemoryStorage();
+    const { SplitTunnelStore } = SplitTunnelStoreMod;
+    const store = new SplitTunnelStore(storage);
+    store.setVerifiedIdentityOverrides(
+      [{ stableId: 'cand_001_qq', bundleName: 'com.example.hmos.qq', sourceZh: 'fixture' }], SELF_BUNDLE);
+    store.addUserDomainException('docs.example.test', 'proxy', SELF_BUNDLE);
+    store.applySafeForceVpnPlanForCandidate('cand_001_qq', SELF_BUNDLE);
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    const before = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(before.valid, true);
+    assert.match(store.enableReferenceIdentity('cand_001_qq', SELF_BUNDLE), /未覆盖/);
+    assert.equal(store.enableReferenceIdentity('cand_002_weixin', SELF_BUNDLE), '');
+    const after = new SplitTunnelStore(storage).resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(after.valid, true);
+    assert.equal(after.candidateScopeFingerprint, before.candidateScopeFingerprint);
+    assert.deepEqual(after.trustedApplications, ['com.example.hmos.qq']);
+    assert.deepEqual(after.userProxyDomains, ['docs.example.test']);
+  });
+
+  test('Dormant intent stays inactive on reload and cannot be activated by opting into either identity', () => {
+    const storage = new MemoryStorage();
+    const { SplitTunnelStore } = SplitTunnelStoreMod;
+    const old = new SplitTunnelStore(storage);
+    old.setAppException('cand_001_qq', 'force_vpn', SELF_BUNDLE);
+    const before = old.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    const store = new SplitTunnelStore(storage);
+    assert.match(store.enableReferenceIdentity('cand_001_qq', SELF_BUNDLE), /旧规则/);
+    assert.equal(store.enableReferenceIdentity('cand_002_weixin', SELF_BUNDLE), '');
+    const reload = new SplitTunnelStore(storage);
+    assert.deepEqual(reload.getAppExceptions(), old.getAppExceptions());
+    assert.equal(reload.searchCatalogApps('QQ', 'all')[0].effectiveBundleName, '');
+    const after = reload.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(after.candidateScopeFingerprint, before.candidateScopeFingerprint);
+    assert.deepEqual(after.trustedApplications, ['com.huawei.hmos.browser']);
+  });
+});
+
 describe('2. Single-App Capability Gating: QQ (Unverified & CN-Conflict Safe Plan), WeChat, WhatsApp/ChatGPT/Google Web Rules', () => {
-  test('Searching QQ unverified disables un-realizable options and shows exact "暂时无法识别这个应用，设置还没生效"', () => {
+  test('QQ shows reference status and disables options before opt-in', () => {
     const { SplitTunnelStore } = SplitTunnelStoreMod;
     const { SplitPlainLanguagePresenter } = SplitPlainLanguagePresenterMod;
 
@@ -194,8 +299,8 @@ describe('2. Single-App Capability Gating: QQ (Unverified & CN-Conflict Safe Pla
     assert.equal(plan.options[0].enabled, true, '自动选择（推荐） must stay clickable');
     assert.equal(plan.options[1].enabled, false, 'Unverified QQ 总是用 VPN must NOT be clickable');
     assert.equal(plan.options[2].enabled, false, 'Unverified QQ 不用 VPN must NOT be clickable');
-    assert.equal(plan.statusNotice, '暂时无法识别这个应用，设置还没生效');
-    assert.ok(plan.feasibleNextStep.length > 0);
+    assert.match(plan.statusNotice, /本机安装状态未知/);
+    assert.match(plan.feasibleNextStep, /先使用已核对的标识/);
     assertNoForbiddenJargon(plan.statusNotice, 'QQ unverified statusNotice');
     assertNoForbiddenJargon(plan.feasibleNextStep, 'QQ unverified nextStep');
     for (const opt of plan.options) {
@@ -279,8 +384,8 @@ describe('2. Single-App Capability Gating: QQ (Unverified & CN-Conflict Safe Pla
     assert.ok(wx1, 'Search "wx" must find 微信');
     const p1 = SplitPlainLanguagePresenter.evaluateAppOptionPlan(wx1, 'auto', s1.resolveEffectiveSplitConfig(SELF_BUNDLE), s1.getAllApps());
     assert.equal(p1.options[2].enabled, false);
-    assert.equal(p1.statusNotice, '暂时无法识别这个应用，设置还没生效');
-    assert.ok(p1.feasibleNextStep.includes('微信本来就照常直接上网'));
+    assert.match(p1.statusNotice, /本机安装状态未知/);
+    assert.match(p1.feasibleNextStep, /先使用已核对的标识/);
     assertNoForbiddenJargon(p1.feasibleNextStep, 'WeChat unverified nextStep');
 
     // B. Verified WeChat under ALL_APPS -> safe plan switches to BYPASS_LIST excluding WeChat

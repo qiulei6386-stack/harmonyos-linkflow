@@ -4,6 +4,7 @@
      (12 categories, 120 base candidates, 176 base aliases, 18 exactMatchExamples)
   2. Versioned overseas supplement: third_party/catalog/overseas-app-catalog-supplement.json
      (11 additional mainstream overseas apps + traditional/simplified/domain aliases)
+  3. Native reference map below (requires explicit opt-in, no automatic scope change)
 
 Strictly enforces:
 - 100% preservation of all 120 base candidates & their stableIds (cand_001_..cand_120_).
@@ -28,7 +29,7 @@ SRC_SERVICE_GROUPS = REPO_ROOT / "app" / "entry" / "src" / "main" / "resources" 
 OUT_RAWFILE = REPO_ROOT / "app" / "entry" / "src" / "main" / "resources" / "rawfile" / "rules" / "app_search_catalog.json"
 OUT_ETS = REPO_ROOT / "app" / "entry" / "src" / "main" / "ets" / "core" / "AppSearchCatalogData.ets"
 
-CATALOG_VERSION = "2026.12.18-r2"
+CATALOG_VERSION = "2026.12.18-r3"
 
 # Explicit pinyin full + initials for Chinese/mixed names so offline search works cleanly without external libraries.
 PINYIN_MAP: dict[str, tuple[str, str]] = {
@@ -192,6 +193,13 @@ BATCH1_NAMES = {
 # STRICTLY ONLY HarmonyOS 7.0 device-verified bundleName(s). ZERO guessed Android package names!
 DEVICE_VERIFIED_BUNDLES: dict[str, tuple[str, str]] = {
     "华为浏览器": ("com.huawei.hmos.browser", "HarmonyOS 7.0 API 26 第 1-5 轮真机实测核验"),
+}
+
+# Observed via HDC on a single authorised HarmonyOS 7.0 device (enabled release).
+# Never auto-resolve a dormant exception or assume installation on another phone.
+NATIVE_REFERENCE_BUNDLES: dict[str, str] = {
+    "QQ": "com.tencent.mqq",
+    "微信": "com.tencent.wechat",
 }
 
 # Non-spillover isolated service rule IDs (never links QQ -> all Tencent or WhatsApp -> all Meta!).
@@ -440,6 +448,10 @@ def build_catalog() -> dict:
                 f"仅针对“{name}”单项；不自动联动同厂商其他应用或共享容器。"
             ),
         })
+        if name in NATIVE_REFERENCE_BUNDLES:
+            assert variant == "native_app" and not verified_bundle and not linked
+            out_entries[-1]["referenceBundleName"] = NATIVE_REFERENCE_BUNDLES[name]
+            out_entries[-1]["identitySourceZh"] = "HarmonyOS 7.0 测试机已核对正式版标识，本机安装及流量状态未知"
 
     # Append deduplicated supplementary overseas entries starting cleanly at cand_121_...
     next_idx = len(out_entries)
@@ -480,6 +492,7 @@ def build_catalog() -> dict:
     assert len(categories_ordered) == 12, f"Expected 12 categories, got {len(categories_ordered)}"
     combined_sha256 = hashlib.sha256(
         SRC_CANDIDATES.read_bytes() + b"\n" + SRC_SUPPLEMENT.read_bytes()
+        + b"\n" + json.dumps(NATIVE_REFERENCE_BUNDLES, sort_keys=True).encode("utf-8")
     ).hexdigest()
     total_aliases = sum(len(item["aliases"]) for item in out_entries)
     linked_count = sum(1 for item in out_entries if len(item["linkedServiceIds"]) > 0)
@@ -487,7 +500,7 @@ def build_catalog() -> dict:
     return {
         "schemaVersion": 1,
         "catalogVersion": CATALOG_VERSION,
-        "sourceDoc": "docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json",
+        "sourceDoc": "docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json + NATIVE_REFERENCE_BUNDLES",
         "sourceSha256": combined_sha256,
         "baseCandidateCount": 120,
         "baseAliasCount": base_alias_count,
@@ -503,7 +516,7 @@ def build_catalog() -> dict:
 
 def render_ets(doc: dict) -> str:
     lines: list[str] = [
-        "// AUTO-GENERATED from docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json",
+        "// AUTO-GENERATED from docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json + NATIVE_REFERENCE_BUNDLES",
         "// by scripts/build_app_search_catalog.py. DO NOT EDIT BY HAND.",
         "",
         "export type CatalogVariantType = 'native_app' | 'web_service' | 'shared_container';",
@@ -522,6 +535,7 @@ def render_ets(doc: dict) -> str:
         "  variantType: CatalogVariantType;",
         "  identityStatus: CatalogIdentityStatus;",
         "  verifiedBundleName: string;",
+        "  referenceBundleName?: string;",
         "  identitySourceZh: string;",
         "  linkedServiceIds: Array<string>;",
         "  hasCnOverlapRisk: boolean;",
@@ -549,6 +563,8 @@ def render_ets(doc: dict) -> str:
         lines.append(f"      variantType: {json.dumps(item['variantType'], ensure_ascii=False)},")
         lines.append(f"      identityStatus: {json.dumps(item['identityStatus'], ensure_ascii=False)},")
         lines.append(f"      verifiedBundleName: {json.dumps(item['verifiedBundleName'], ensure_ascii=False)},")
+        if "referenceBundleName" in item:
+            lines.append(f"      referenceBundleName: {json.dumps(item['referenceBundleName'])},")
         lines.append(f"      identitySourceZh: {json.dumps(item['identitySourceZh'], ensure_ascii=False)},")
         lines.append(f"      linkedServiceIds: {json.dumps(item['linkedServiceIds'], ensure_ascii=False)},")
         lines.append(f"      hasCnOverlapRisk: {'true' if item['hasCnOverlapRisk'] else 'false'},")
@@ -576,6 +592,9 @@ def main() -> int:
             errors.append(f"{OUT_RAWFILE} is missing or out of sync with catalog sources")
         if not OUT_ETS.is_file() or OUT_ETS.read_text(encoding="utf-8") != expected_ets:
             errors.append(f"{OUT_ETS} is missing or out of sync with catalog sources")
+        references = {i["name"]: i["referenceBundleName"] for i in doc["entries"] if "referenceBundleName" in i}
+        if references != NATIVE_REFERENCE_BUNDLES or len(set(references.values())) != len(references):
+            errors.append("Missing or ambiguous native reference mapping")
         # Guarantee ZERO guessed Android package names!
         for item in doc["entries"]:
             b = item["verifiedBundleName"]
@@ -593,7 +612,7 @@ def main() -> int:
             f"APP SEARCH CATALOG VERIFIED: {doc['categoryCount']} categories, "
             f"{doc['candidateCount']} candidates (120 base + {doc['candidateCount'] - 120} overseas), "
             f"{doc['aliasCount']} aliases, {doc['linkedWebsiteServiceCount']} website-linked, "
-            f"{len(doc['exactMatchExamples'])} examples, 1 device_verified bundle, 0 guessed Android packages."
+            f"{len(doc['exactMatchExamples'])} examples, 1 device_verified bundle, {len(references)} opt-in native references, 0 guessed Android packages."
         )
         return 0
 

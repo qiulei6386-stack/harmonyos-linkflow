@@ -199,6 +199,7 @@ export struct SplitTunnelTabView {
   onRollbackRulePack: () => void = () => {};
   onResetRulePackBaseline: () => void = () => {};
   onCatalogQueryChanged: (query: string, category: string) => void = () => {};
+  onEnableReferenceIdentity: (stableId: string) => void = () => {};
   onSetAppException: (stableId: string, policy: AppExceptionPolicy) => void = () => {};
   onSetAppTargetNode: (stableId: string, profileId: string, profileName: string) => void = () => {};
   onApplySafePlanForApp: (stableId: string, actionKind: SafePlanActionKind) => void = () => {};
@@ -353,6 +354,12 @@ export struct SplitTunnelTabView {
 
   private quickChipStatusLabel(entry: AppSearchResultItem): string {
     const policy: AppExceptionPolicy = this.getExceptionPolicy(entry.candidate.stableId);
+    if (entry.candidate.referenceBundleName !== undefined) {
+      if (entry.effectiveIdentityStatus !== 'device_verified') {
+        return policy === 'auto' ? '标识已核对' : '旧规则待处理';
+      }
+      return policy === 'auto' ? '已选标识' : '已设置规则';
+    }
     if (policy === 'force_vpn') {
       return entry.candidate.linkedServiceIds.length > 0 && entry.effectiveIdentityStatus !== 'device_verified'
         ? '仅网站用 VPN'
@@ -837,6 +844,22 @@ export struct SplitTunnelTabView {
         .layoutWeight(1)
       }
       .width('100%')
+
+      if (item.candidate.referenceBundleName !== undefined && !plan.isIdentityVerified && plan.currentPolicy === 'auto') {
+        Button('使用已核对的标识')
+          .width('100%')
+          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+          .fontSize(12)
+          .fontWeight(600)
+          .fontColor(this.palette().glowBlue)
+          .backgroundColor(this.palette().bgCard)
+          .border({ width: 1, color: this.palette().primaryBlue })
+          .borderRadius(ThemeMetrics.PILL_RADIUS)
+          .accessibilityText(`使用 ${plan.appName} 已核对的标识，分流范围不变`)
+          .onClick(() => {
+            this.onEnableReferenceIdentity(plan.stableId);
+          })
+      }
 
       // Bug 2: Explicit conflict details block when higher-priority manual direct rules override this app's websites
       if (plan.conflictingDomainsText.length > 0) {
@@ -2172,7 +2195,7 @@ export struct SplitTunnelTabView {
                         : this.palette().borderHairline
                     })
                     .borderRadius(14)
-                    .accessibilityText(`${entry.candidate.name}，点开查看联网选项`)
+                    .accessibilityText(`${entry.candidate.name}，${this.quickChipStatusLabel(entry)}，点开查看联网选项`)
                     .onClick(() => {
                       this.expandedAppPickerId = this.expandedAppPickerId === entry.candidate.stableId
                         ? ''
@@ -2237,7 +2260,7 @@ export struct SplitTunnelTabView {
                           : this.palette().borderHairline
                       })
                       .borderRadius(14)
-                      .accessibilityText(`${entry.candidate.name}，点开查看联网选项`)
+                      .accessibilityText(`${entry.candidate.name}，${this.quickChipStatusLabel(entry)}，点开查看联网选项`)
                       .onClick(() => {
                         this.expandedAppPickerId = this.expandedAppPickerId === entry.candidate.stableId
                           ? ''
@@ -2252,7 +2275,7 @@ export struct SplitTunnelTabView {
                   if (this.expandedAppPickerId === entry.candidate.stableId) {
                     this.buildPlainAppOptionCard(entry)
                   }
-                }, (entry: AppSearchResultItem) => `pick_${entry.candidate.stableId}_${this.expandedAppPickerId === entry.candidate.stableId}_${this.getExceptionPolicy(entry.candidate.stableId)}_${this.resolution.candidateScopeFingerprint}`)
+                }, (entry: AppSearchResultItem) => `pick_${entry.candidate.stableId}_${entry.effectiveIdentityStatus}_${this.expandedAppPickerId === entry.candidate.stableId}_${this.getExceptionPolicy(entry.candidate.stableId)}_${this.resolution.candidateScopeFingerprint}`)
 
                 if (this.moreCommonApps.length > 0) {
                   Button(this.showMoreCommonApps

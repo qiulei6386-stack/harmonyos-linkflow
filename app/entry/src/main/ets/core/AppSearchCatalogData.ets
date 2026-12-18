@@ -1,4 +1,4 @@
-// AUTO-GENERATED from docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json
+// AUTO-GENERATED from docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json + NATIVE_REFERENCE_BUNDLES
 // by scripts/build_app_search_catalog.py. DO NOT EDIT BY HAND.
 
 export type CatalogVariantType = 'native_app' | 'web_service' | 'shared_container';
@@ -17,14 +17,15 @@ export interface AppCatalogCandidate {
   variantType: CatalogVariantType;
   identityStatus: CatalogIdentityStatus;
   verifiedBundleName: string;
+  referenceBundleName?: string;
   identitySourceZh: string;
   linkedServiceIds: Array<string>;
   hasCnOverlapRisk: boolean;
   disambiguationNoteZh: string;
 }
 
-export const APP_CATALOG_VERSION: string = "2026.12.18-r2";
-export const APP_CATALOG_SOURCE_SHA256: string = "baec9e7587d4d63e08a3a67ec969cbc59841e016c64b750eb7eee52a179dc0e3";
+export const APP_CATALOG_VERSION: string = "2026.12.18-r3";
+export const APP_CATALOG_SOURCE_SHA256: string = "12545af08c8001eaa8c9783b90dfef9f661ac5f1eca084a93ee7da5a9f6450fc";
 export const APP_CATALOG_CATEGORIES: Array<string> = ["即时通讯", "社交与社区", "影音与直播", "音乐与阅读", "AI 与搜索", "浏览器与邮箱", "协作与会议", "文件与云服务", "地图与出行", "购物与生活", "开发与工具", "游戏与资讯"];
 
 export function createBuiltinAppCatalogCandidates(): Array<AppCatalogCandidate> {
@@ -42,7 +43,8 @@ export function createBuiltinAppCatalogCandidates(): Array<AppCatalogCandidate> 
       variantType: "native_app",
       identityStatus: "unverified_candidate",
       verifiedBundleName: "",
-      identitySourceZh: "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+      referenceBundleName: "com.tencent.mqq",
+      identitySourceZh: "HarmonyOS 7.0 测试机已核对正式版标识，本机安装及流量状态未知",
       linkedServiceIds: [],
       hasCnOverlapRisk: true,
       disambiguationNoteZh: "仅针对 QQ 主客户端；不联动 QQ音乐、QQ浏览器、QQ邮箱、TIM、微信或整个腾讯域。"
@@ -60,7 +62,8 @@ export function createBuiltinAppCatalogCandidates(): Array<AppCatalogCandidate> 
       variantType: "native_app",
       identityStatus: "unverified_candidate",
       verifiedBundleName: "",
-      identitySourceZh: "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+      referenceBundleName: "com.tencent.wechat",
+      identitySourceZh: "HarmonyOS 7.0 测试机已核对正式版标识，本机安装及流量状态未知",
       linkedServiceIds: [],
       hasCnOverlapRisk: true,
       disambiguationNoteZh: "仅针对微信主客户端；不联动企业微信、微信读书或腾讯其他应用。"

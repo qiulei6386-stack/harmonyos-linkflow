@@ -1927,6 +1927,14 @@ struct Index {
                   : [];
               }
             },
+            onEnableReferenceIdentity: (stableId: string) => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const error: string = this.splitStore.enableReferenceIdentity(stableId, this.probeService.getSelfBundleName());
+                this.refreshSplitView();
+                this.splitFeedbackError = error.length > 0;
+                this.splitFeedbackText = error.length > 0 ? error : '已使用核对过的标识，分流范围未变。请另选联网方式。';
+              }
+            },
             onSetAppException: (stableId: string, policy: AppExceptionPolicy) => {
               if (this.splitStore !== null && this.probeService !== null) {
                 const res = this.splitStore.setAppException(stableId, policy, this.probeService.getSelfBundleName());
