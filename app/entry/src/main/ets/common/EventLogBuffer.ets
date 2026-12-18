@@ -179,6 +179,21 @@ export class EventLogBuffer {
             ? `${em.connectionLifecycle.stream.active}:${em.connectionLifecycle.packet.active}:${em.connectionLifecycle.flow.active}:${em.connectionLifecycle.halfClosedActive}:${em.connectionLifecycle.staleReclaimed}`
             : ''
         ].join(',');
+    const rs = snap.recoverySummary;
+    const recoverySig: string = rs === undefined
+      ? 'none'
+      : [
+          rs.episodeId,
+          rs.actionId ?? 0,
+          rs.pendingRebuildOpId ?? 0,
+          rs.episodeStage,
+          rs.hasActiveFault ? 1 : 0,
+          rs.l1Calls,
+          rs.l2Calls,
+          rs.l3Calls,
+          rs.l4Calls,
+          rs.episodesRecovered
+        ].join(',');
     return [
       snap.generation,
       snap.requestId,
@@ -195,7 +210,8 @@ export class EventLogBuffer {
       snap.coreErrorCode ?? '',
       snap.lastErrorMessage,
       snap.note,
-      metricsSig
+      metricsSig,
+      recoverySig
     ].join('|');
   }
 

@@ -222,11 +222,19 @@ export interface UiRuntimeCommand {
   netAvailable?: boolean;
   recoveryReason?: string;
   recoveryErrorCode?: string;
+  verifiedAtMs?: number;
+  coreSessionId?: number;
+  recoveryEpisodeId?: number;
+  recoveryActionId?: number;
   updatedAtMs: number;
 }
 
 export interface ExtensionRecoverySummary {
   episodeId: number;
+  actionId?: number;
+  lastRecoveryCompletedAtMs?: number;
+  pendingRebuildOpId?: number;
+  rejectedConfirmCount?: number;
   episodeStage: string;
   hasActiveFault: boolean;
   l1Calls: number;

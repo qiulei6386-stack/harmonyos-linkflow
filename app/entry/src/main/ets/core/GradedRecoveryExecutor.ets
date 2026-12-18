@@ -10,6 +10,7 @@ export type RecoveryTier =
 
 export type RecoveryEpisodeStage =
   | 'IDLE'
+  | 'OFFLINE_PAUSED'
   | 'RECOVERY_SCHEDULED'
   | 'RECOVERY_IN_FLIGHT'
   | 'AWAITING_VERIFICATION'
@@ -26,13 +27,20 @@ export interface RecoveryVerificationEvidence {
   verifiedEndToEnd: boolean;
   /** Direct fallback MUST NEVER count as tunnel recovery. */
   usedDirectFallback: boolean;
+  /** Original observation timestamp (ms) when business recovery was actually sampled. */
   verifiedAtMs?: number;
+  /** Optional binding to the active fault episodeId (rejected on mismatch when > 0). */
+  episodeId?: number;
+  /** Optional binding to the completed recovery actionId (rejected on mismatch when > 0). */
+  actionId?: number;
+  /** Optional binding to the active core sessionId (rejected on mismatch when both > 0). */
+  coreSessionId?: number;
 }
 
 export interface GradedRecoveryHandlers {
   resetOutbound: (reason: string, generation: number) => boolean;
   restartCore: (reason: string, generation: number) => boolean;
-  rebuildTunnel: (reason: string, generation: number) => boolean;
+  rebuildTunnel: (reason: string, generation: number, operationId?: number) => boolean;
   onTerminalFailure: (errorCode: string, reason: string, generation: number) => void;
 }
 
@@ -48,6 +56,8 @@ export interface GradedRecoveryConfig {
   maxExecutionsPerWindow?: number;
   /** Minimum cooldown (ms) between consecutive recovery executions across independent episodes (default 3000ms). */
   minInterEpisodeCooldownMs?: number;
+  /** Bounded timeout (ms) for an accepted async L3 TUN rebuild callback (default 45000ms). */
+  tunnelRebuildTimeoutMs?: number;
 }
 
 export interface GradedRecoveryOutcome {
@@ -64,7 +74,11 @@ export interface GradedRecoveryStats {
   networkAvailable: boolean;
   hasPendingTask: boolean;
   recoveryInFlight: boolean;
+  pendingRebuildOpId: number;
   episodeId: number;
+  lastCompletedActionId: number;
+  activeCoreSessionId: number;
+  lastRecoveryCompletedAtMs: number;
   episodeStage: RecoveryEpisodeStage;
   hasActiveFault: boolean;
   level1AttemptsInEpisode: number;
@@ -78,6 +92,8 @@ export interface GradedRecoveryStats {
   rateLimitedCount: number;
   offlinePausedCount: number;
   duplicateErrorSkippedCount: number;
+  rejectedConfirmCount: number;
+  staleCallbackIgnoredCount: number;
   currentTier: RecoveryTier;
   lastTriggerReason: string;
   lastFailureReason: string;
@@ -86,6 +102,7 @@ export interface GradedRecoveryStats {
 const DEFAULT_RATE_LIMIT_WINDOW_MS: number = 300000;
 const DEFAULT_MAX_EXECUTIONS_PER_WINDOW: number = 6;
 const DEFAULT_INTER_EPISODE_COOLDOWN_MS: number = 3000;
+const DEFAULT_TUNNEL_REBUILD_TIMEOUT_MS: number = 45000;
 
 const DEFAULT_CONFIG: GradedRecoveryConfig = {
   maxOutboundResets: 2,
@@ -95,33 +112,39 @@ const DEFAULT_CONFIG: GradedRecoveryConfig = {
   maxDelayMs: 60000,
   rateLimitWindowMs: DEFAULT_RATE_LIMIT_WINDOW_MS,
   maxExecutionsPerWindow: DEFAULT_MAX_EXECUTIONS_PER_WINDOW,
-  minInterEpisodeCooldownMs: DEFAULT_INTER_EPISODE_COOLDOWN_MS
+  minInterEpisodeCooldownMs: DEFAULT_INTER_EPISODE_COOLDOWN_MS,
+  tunnelRebuildTimeoutMs: DEFAULT_TUNNEL_REBUILD_TIMEOUT_MS
 };
 
 /**
  * Graded 4-tier fault recovery executor that runs inside the VPN Extension process
  * (or can be driven deterministically in Node unit tests via fake timers, fake clock, & spy handlers).
  *
- * Key invariants (Round 2 P0 fix):
+ * Key invariants (Round 2 + Round 3 P0 timing fixes):
  * 1. Normal healthy Wi-Fi <-> Cellular switches or offline/restored transitions DO NOT create a fault
- *    episode or burn L1/L2/L3 retry budget (handled directly by NativeCoreAdapter.notifyNetworkChange).
- * 2. Within a SINGLE unresolved fault episode, recovery escalates boundedly:
- *    Tier 1 (soft outbound/DNS reset) -> Tier 2 (core hot-restart reusing tunFd) ->
- *    Tier 3 (bounded TUN rebuild) -> Tier 4 (terminal failure, user intervention required).
- * 3. Recovery command execution returning `true` transitions the episode to `AWAITING_VERIFICATION`,
- *    NOT back to `IDLE`. Attempt counters are ONLY cleared by `confirmBusinessRecovery()` upon genuine
- *    fresh same-session bidirectional business evidence (never idle zero traffic, never direct fallback,
- *    never L3 TUN rebuild's own initializeProbeTunnel call).
- * 4. Cross-episode global sliding-window rate limiting prevents recovery storms even across
- *    independent transient episodes.
+ *    episode or burn L1/L2/L3 retry budget.
+ * 2. Offline pause (`OFFLINE_PAUSED`), async recovery execution (`RECOVERY_IN_FLIGHT`), pending verification
+ *    (`AWAITING_VERIFICATION`), and real failure (`TERMINAL_FAILURE`) are strictly separated:
+ *    - Network handoffs during `AWAITING_VERIFICATION` do NOT consume the next recovery tier.
+ *    - Async L3 TUN rebuild stays genuinely in `RECOVERY_IN_FLIGHT` until `onTunnelRebuildOutcome`
+ *      or bounded rebuild timeout; overlapping offline/online transitions coalesce without premature L4.
+ *    - Stale, duplicate, wrong-generation, or post-stop/revocation L3 callbacks are safely ignored.
+ * 3. `confirmBusinessRecovery()` binds strictly to live online state (`this.networkAvailable`),
+ *    `generation`, optional `episodeId`/`actionId`/`coreSessionId`, non-fallback flag, and original
+ *    sample timestamp `verifiedAtMs` (rejecting pre-fault, pre-recovery-completion, and replayed evidence).
+ * 4. Within a single persistent unresolved fault episode, bounded escalation `L1 -> L1 -> L2 -> L2 -> L3 -> L4`
+ *    and cross-episode sliding-window global rate limiting remain strictly enforced.
  */
 export class GradedRecoveryExecutor {
   private readonly handlers: GradedRecoveryHandlers;
   private readonly config: GradedRecoveryConfig;
   private readonly scheduler: RetryScheduler;
+  private readonly scheduleTimerFn: ScheduleTimerFn;
+  private readonly cancelTimerFn: CancelTimerFn;
   private readonly nowFn: () => number;
 
   private activeGeneration: number = 0;
+  private activeCoreSessionId: number = 0;
   private userDesiresConnected: boolean = false;
   private authorizationValid: boolean = true;
   private networkAvailable: boolean = true;
@@ -129,9 +152,21 @@ export class GradedRecoveryExecutor {
   private pausedWaitingNetwork: boolean = false;
   private hasActiveFault: boolean = false;
   private episodeId: number = 0;
+  private actionSeq: number = 0;
+  private lastCompletedActionId: number = 0;
   private episodeStage: RecoveryEpisodeStage = 'IDLE';
   private pendingReason: string = '';
   private pendingErrorCode: string = '';
+
+  private episodeOpenedAtMs: number = 0;
+  private lastFaultReportedAtMs: number = 0;
+  private lastRecoveryCompletedAtMs: number = 0;
+  private lastConsumedConfirmAtMs: number = 0;
+
+  private rebuildOpSeq: number = 0;
+  private pendingRebuildOpId: number = 0;
+  private pendingRebuildActionId: number = 0;
+  private rebuildTimeoutTimerId: number = -1;
 
   private level1Attempts: number = 0;
   private level2Attempts: number = 0;
@@ -139,7 +174,6 @@ export class GradedRecoveryExecutor {
   private totalBackoffStep: number = 0;
 
   private executionTimestampsMs: Array<number> = [];
-  private lastRecoveryCompletedAtMs: number = 0;
 
   private outboundResetCalls: number = 0;
   private coreRestartCalls: number = 0;
@@ -149,6 +183,8 @@ export class GradedRecoveryExecutor {
   private rateLimitedCount: number = 0;
   private offlinePausedCount: number = 0;
   private duplicateErrorSkippedCount: number = 0;
+  private rejectedConfirmCount: number = 0;
+  private staleCallbackIgnoredCount: number = 0;
   private currentTier: RecoveryTier = 'NONE';
   private lastTriggerReason: string = '';
   private lastFailureReason: string = '';
@@ -162,12 +198,22 @@ export class GradedRecoveryExecutor {
   ) {
     this.handlers = handlers;
     this.config = config !== undefined ? config : DEFAULT_CONFIG;
-    this.scheduler = new RetryScheduler(scheduleFn, cancelFn);
+    this.scheduleTimerFn = scheduleFn !== undefined
+      ? scheduleFn
+      : (cb: () => void, ms: number): number => setTimeout(cb, ms);
+    this.cancelTimerFn = cancelFn !== undefined
+      ? cancelFn
+      : (id: number): void => {
+        clearTimeout(id);
+      };
+    this.scheduler = new RetryScheduler(this.scheduleTimerFn, this.cancelTimerFn);
     this.nowFn = nowFn !== undefined ? nowFn : () => Date.now();
   }
 
-  public startSession(generation: number, networkAvailable: boolean = true): void {
+  public startSession(generation: number, networkAvailable: boolean = true, coreSessionId: number = 0): void {
+    this.cancelRebuildTimeout();
     this.activeGeneration = generation;
+    this.activeCoreSessionId = coreSessionId > 0 ? coreSessionId : 0;
     this.userDesiresConnected = true;
     this.authorizationValid = true;
     this.networkAvailable = networkAvailable;
@@ -175,16 +221,29 @@ export class GradedRecoveryExecutor {
     this.pausedWaitingNetwork = false;
     this.hasActiveFault = false;
     this.episodeId = 0;
+    this.actionSeq = 0;
+    this.lastCompletedActionId = 0;
     this.episodeStage = 'IDLE';
     this.pendingReason = '';
     this.pendingErrorCode = '';
+    this.pendingRebuildOpId = 0;
+    this.pendingRebuildActionId = 0;
     this.currentTier = 'NONE';
     this.lastTriggerReason = '';
     this.lastFailureReason = '';
     this.executionTimestampsMs = [];
+    this.episodeOpenedAtMs = 0;
+    this.lastFaultReportedAtMs = 0;
     this.lastRecoveryCompletedAtMs = 0;
+    this.lastConsumedConfirmAtMs = 0;
     this.resetAttempts();
     this.scheduler.resetForGeneration(generation);
+  }
+
+  public setCoreSessionId(coreSessionId: number): void {
+    if (coreSessionId > 0) {
+      this.activeCoreSessionId = coreSessionId;
+    }
   }
 
   /**
@@ -194,7 +253,7 @@ export class GradedRecoveryExecutor {
    * with fresh same-session evidence to close a fault episode.
    */
   public markHealthy(): void {
-    if (this.hasActiveFault) {
+    if (this.hasActiveFault || this.pendingRebuildOpId > 0) {
       return;
     }
     this.scheduler.cancel();
@@ -210,29 +269,44 @@ export class GradedRecoveryExecutor {
 
   /**
    * Closes an active fault episode and resets per-episode attempt counters ONLY when
-   * reliable, fresh, non-fallback business recovery evidence is confirmed for the active generation.
+   * reliable, fresh, online, non-fallback business recovery evidence matches the active
+   * generation, episode, recovery action, core session, and completion timestamp.
    */
   public confirmBusinessRecovery(evidence: RecoveryVerificationEvidence): boolean {
     if (evidence.generation !== this.activeGeneration) {
+      this.rejectedConfirmCount += 1;
       return false;
     }
     if (!this.userDesiresConnected || !this.authorizationValid) {
+      this.rejectedConfirmCount += 1;
       return false;
     }
-    if (!evidence.coreRunning || !evidence.tunChannelAlive || !evidence.networkAvailable) {
+    // Reject offline confirmation even if caller passed a stale networkAvailable=true snapshot.
+    if (!this.networkAvailable || !evidence.networkAvailable) {
+      this.rejectedConfirmCount += 1;
+      return false;
+    }
+    if (!evidence.coreRunning || !evidence.tunChannelAlive) {
+      this.rejectedConfirmCount += 1;
       return false;
     }
     if (evidence.usedDirectFallback) {
+      this.rejectedConfirmCount += 1;
       return false;
     }
     if (!evidence.freshBidirectionalTraffic && !evidence.verifiedEndToEnd) {
+      this.rejectedConfirmCount += 1;
       return false;
     }
     if (
       this.recoveryInFlight ||
+      this.pendingRebuildOpId > 0 ||
       this.episodeStage === 'RECOVERY_SCHEDULED' ||
+      this.episodeStage === 'RECOVERY_IN_FLIGHT' ||
+      this.episodeStage === 'OFFLINE_PAUSED' ||
       this.episodeStage === 'TERMINAL_FAILURE'
     ) {
+      this.rejectedConfirmCount += 1;
       return false;
     }
 
@@ -240,6 +314,50 @@ export class GradedRecoveryExecutor {
       return true;
     }
     if (this.episodeStage !== 'AWAITING_VERIFICATION') {
+      this.rejectedConfirmCount += 1;
+      return false;
+    }
+
+    // Bind episodeId, actionId, and coreSessionId when provided.
+    if (evidence.episodeId !== undefined && evidence.episodeId > 0 && evidence.episodeId !== this.episodeId) {
+      this.rejectedConfirmCount += 1;
+      return false;
+    }
+    if (
+      evidence.actionId !== undefined &&
+      evidence.actionId > 0 &&
+      evidence.actionId !== this.lastCompletedActionId
+    ) {
+      this.rejectedConfirmCount += 1;
+      return false;
+    }
+    if (
+      evidence.coreSessionId !== undefined &&
+      evidence.coreSessionId > 0 &&
+      this.activeCoreSessionId > 0 &&
+      evidence.coreSessionId !== this.activeCoreSessionId
+    ) {
+      this.rejectedConfirmCount += 1;
+      return false;
+    }
+
+    // Mandatory original sample timestamp check: refuse missing, pre-fault, pre-recovery-completion,
+    // or previously consumed confirmation timestamps from an earlier episode.
+    const sampleTs: number = evidence.verifiedAtMs !== undefined ? evidence.verifiedAtMs : -1;
+    if (!Number.isFinite(sampleTs) || sampleTs <= 0) {
+      this.rejectedConfirmCount += 1;
+      return false;
+    }
+    if (
+      sampleTs < this.episodeOpenedAtMs ||
+      sampleTs < this.lastFaultReportedAtMs ||
+      sampleTs < this.lastRecoveryCompletedAtMs
+    ) {
+      this.rejectedConfirmCount += 1;
+      return false;
+    }
+    if (this.lastConsumedConfirmAtMs > 0 && sampleTs <= this.lastConsumedConfirmAtMs) {
+      this.rejectedConfirmCount += 1;
       return false;
     }
 
@@ -251,6 +369,7 @@ export class GradedRecoveryExecutor {
     this.pendingErrorCode = '';
     this.currentTier = 'NONE';
     this.episodeStage = 'IDLE';
+    this.lastConsumedConfirmAtMs = sampleTs;
     this.resetAttempts();
     this.episodesRecoveredCount += 1;
     // Note: executionTimestampsMs is deliberately retained across episodes to enforce global rate limiting.
@@ -259,49 +378,83 @@ export class GradedRecoveryExecutor {
 
   /**
    * Called by Extension when an async L3 TUN rebuild finishes.
-   * On success, keeps the episode in AWAITING_VERIFICATION (requiring real business traffic to close).
-   * On failure, escalates cleanly to L4 terminal failure (never looping back to L1).
+   * Rejects stale generations, mismatched operationIds, duplicate callbacks, or post-stop calls.
+   * On success, moves `RECOVERY_IN_FLIGHT` -> `AWAITING_VERIFICATION` and stamps completion time.
+   * On failure, escalates cleanly according to remaining budget (to L4 terminal failure when exhausted).
    */
-  public onTunnelRebuildOutcome(generation: number, succeeded: boolean, reason: string): void {
-    if (generation !== this.activeGeneration || !this.userDesiresConnected || !this.authorizationValid) {
-      return;
+  public onTunnelRebuildOutcome(
+    generation: number,
+    succeeded: boolean,
+    reason: string,
+    operationId?: number
+  ): boolean {
+    if (
+      generation !== this.activeGeneration ||
+      !this.userDesiresConnected ||
+      !this.authorizationValid ||
+      !this.hasActiveFault ||
+      this.episodeStage === 'TERMINAL_FAILURE' ||
+      this.pendingRebuildOpId <= 0
+    ) {
+      this.staleCallbackIgnoredCount += 1;
+      return false;
     }
-    if (!this.hasActiveFault || this.episodeStage === 'TERMINAL_FAILURE') {
-      return;
+    if (operationId !== undefined && operationId > 0 && operationId !== this.pendingRebuildOpId) {
+      this.staleCallbackIgnoredCount += 1;
+      return false;
     }
+
+    this.cancelRebuildTimeout();
+    const completedActionId: number = this.pendingRebuildActionId;
+    this.pendingRebuildOpId = 0;
+    this.pendingRebuildActionId = 0;
+    this.recoveryInFlight = false;
+
     if (succeeded) {
-      this.episodeStage = 'AWAITING_VERIFICATION';
+      this.lastCompletedActionId = completedActionId;
       this.lastRecoveryCompletedAtMs = this.nowFn();
       this.pausedWaitingNetwork = false;
-      return;
+      this.episodeStage = 'AWAITING_VERIFICATION';
+      return true;
     }
+
     const code: string = this.pendingErrorCode.length > 0 ? this.pendingErrorCode : 'ERR_TUN_REBUILD_FAILED';
-    this.scheduleNextTier(code, `${reason}->L3_rebuild_failed`, -1);
+    this.handleRecoveryActionFailure(code, `${reason}->L3_rebuild_failed`);
+    return true;
   }
 
   public onUserManualStop(): void {
+    this.cancelRebuildTimeout();
     this.userDesiresConnected = false;
     this.pausedWaitingNetwork = false;
     this.recoveryInFlight = false;
+    this.pendingRebuildOpId = 0;
+    this.pendingRebuildActionId = 0;
     this.hasActiveFault = false;
     this.episodeStage = 'IDLE';
     this.scheduler.cancel();
   }
 
   public onAuthorizationRevoked(): void {
+    this.cancelRebuildTimeout();
     this.userDesiresConnected = false;
     this.authorizationValid = false;
     this.pausedWaitingNetwork = false;
     this.recoveryInFlight = false;
+    this.pendingRebuildOpId = 0;
+    this.pendingRebuildActionId = 0;
     this.hasActiveFault = false;
     this.episodeStage = 'IDLE';
     this.scheduler.cancel();
   }
 
   public onUserForceStop(): void {
+    this.cancelRebuildTimeout();
     this.userDesiresConnected = false;
     this.pausedWaitingNetwork = false;
     this.recoveryInFlight = false;
+    this.pendingRebuildOpId = 0;
+    this.pendingRebuildActionId = 0;
     this.hasActiveFault = false;
     this.episodeStage = 'IDLE';
     this.scheduler.dispose();
@@ -310,39 +463,68 @@ export class GradedRecoveryExecutor {
   public setNetworkAvailable(available: boolean): GradedRecoveryOutcome {
     this.networkAvailable = available;
     if (!available) {
+      // Never cancel an already in-flight async L3 rebuild or convert AWAITING_VERIFICATION
+      // into an unexecuted retry pause (physical handoffs during verification must NOT burn tiers).
+      if (this.recoveryInFlight || this.pendingRebuildOpId > 0 || this.episodeStage === 'RECOVERY_IN_FLIGHT') {
+        return {
+          scheduled: false,
+          tier: this.currentTier,
+          delayMs: -1,
+          reason: 'Physical network offline during in-flight recovery; coalesced without premature escalation.'
+        };
+      }
+      if (this.episodeStage === 'AWAITING_VERIFICATION') {
+        this.scheduler.cancel();
+        this.pausedWaitingNetwork = false;
+        return {
+          scheduled: false,
+          tier: 'NONE',
+          delayMs: -1,
+          reason: 'Physical network offline while awaiting verification; preserved budget without burning next tier.'
+        };
+      }
       this.scheduler.cancel();
-      // Only pause a real active fault episode; normal healthy Wi-Fi <-> Cellular or airplane-mode
-      // handovers MUST NOT manufacture a pending recovery task or consume fault retry budget.
       if (
         this.hasActiveFault &&
-        this.episodeStage !== 'TERMINAL_FAILURE' &&
+        this.episodeStage === 'RECOVERY_SCHEDULED' &&
         this.userDesiresConnected &&
         this.authorizationValid
       ) {
         this.pausedWaitingNetwork = true;
+        this.episodeStage = 'OFFLINE_PAUSED';
         this.offlinePausedCount += 1;
         return {
           scheduled: false,
           tier: 'NONE',
           delayMs: -1,
-          reason: 'Physical network offline; paused active fault recovery with zero futile dials.'
+          reason: 'Physical network offline; paused scheduled recovery task with zero futile dials.'
         };
       }
       return {
         scheduled: false,
         tier: 'NONE',
         delayMs: -1,
-        reason: 'Physical network offline; no active fault pending (zero futile dials).'
+        reason: 'Physical network offline; no pending retry task (zero futile dials).'
       };
     }
 
+    // Online restored: never interfere with an active in-flight async L3 rebuild.
+    if (this.recoveryInFlight || this.pendingRebuildOpId > 0 || this.episodeStage === 'RECOVERY_IN_FLIGHT') {
+      return {
+        scheduled: false,
+        tier: this.currentTier,
+        delayMs: -1,
+        reason: 'Network available while L3 rebuild is still in flight; waiting for rebuild callback.'
+      };
+    }
+
+    // Resume ONLY a genuinely paused unexecuted fault (`OFFLINE_PAUSED`), NEVER `AWAITING_VERIFICATION`.
     if (
+      this.episodeStage === 'OFFLINE_PAUSED' &&
       this.pausedWaitingNetwork &&
       this.hasActiveFault &&
-      this.episodeStage !== 'TERMINAL_FAILURE' &&
       this.userDesiresConnected &&
       this.authorizationValid &&
-      !this.recoveryInFlight &&
       !this.scheduler.hasPending()
     ) {
       this.pausedWaitingNetwork = false;
@@ -356,7 +538,7 @@ export class GradedRecoveryExecutor {
       scheduled: false,
       tier: 'NONE',
       delayMs: -1,
-      reason: 'Network available; no unresolved fault episode requires graded recovery.'
+      reason: 'Network available; no paused retry requires graded recovery.'
     };
   }
 
@@ -421,8 +603,12 @@ export class GradedRecoveryExecutor {
     }
 
     if (this.isNonRetryableError(errorCode)) {
+      this.cancelRebuildTimeout();
       this.scheduler.cancel();
       this.hasActiveFault = true;
+      this.recoveryInFlight = false;
+      this.pendingRebuildOpId = 0;
+      this.pendingRebuildActionId = 0;
       this.episodeStage = 'TERMINAL_FAILURE';
       this.currentTier = 'LEVEL_4_USER_ACTION_REQUIRED';
       this.lastTriggerReason = `${errorCode}:${reason}`;
@@ -437,12 +623,15 @@ export class GradedRecoveryExecutor {
       };
     }
 
+    const nowMs: number = this.nowFn();
     // Start a fresh fault episode ONLY if no prior fault episode is still unresolved.
     if (!this.hasActiveFault) {
       this.hasActiveFault = true;
       this.episodeId += 1;
+      this.episodeOpenedAtMs = nowMs;
       this.resetAttempts();
     }
+    this.lastFaultReportedAtMs = nowMs;
 
     this.pendingErrorCode = errorCode;
     this.pendingReason = reason;
@@ -460,8 +649,18 @@ export class GradedRecoveryExecutor {
       }
     }
 
+    if (this.recoveryInFlight || this.pendingRebuildOpId > 0 || this.scheduler.hasPending()) {
+      return {
+        scheduled: false,
+        tier: this.currentTier,
+        delayMs: -1,
+        reason: 'Recovery already in flight or scheduled; coalesced concurrent trigger.'
+      };
+    }
+
     if (!this.networkAvailable) {
       this.pausedWaitingNetwork = true;
+      this.episodeStage = 'OFFLINE_PAUSED';
       this.offlinePausedCount += 1;
       this.scheduler.cancel();
       return {
@@ -469,15 +668,6 @@ export class GradedRecoveryExecutor {
         tier: 'NONE',
         delayMs: -1,
         reason: 'Deferred recovery because physical network is offline.'
-      };
-    }
-
-    if (this.recoveryInFlight || this.scheduler.hasPending()) {
-      return {
-        scheduled: false,
-        tier: this.currentTier,
-        delayMs: -1,
-        reason: 'Recovery already in flight or scheduled; coalesced concurrent trigger.'
       };
     }
 
@@ -492,7 +682,11 @@ export class GradedRecoveryExecutor {
       networkAvailable: this.networkAvailable,
       hasPendingTask: this.scheduler.hasPending(),
       recoveryInFlight: this.recoveryInFlight,
+      pendingRebuildOpId: this.pendingRebuildOpId,
       episodeId: this.episodeId,
+      lastCompletedActionId: this.lastCompletedActionId,
+      activeCoreSessionId: this.activeCoreSessionId,
+      lastRecoveryCompletedAtMs: this.lastRecoveryCompletedAtMs,
       episodeStage: this.episodeStage,
       hasActiveFault: this.hasActiveFault,
       level1AttemptsInEpisode: this.level1Attempts,
@@ -506,6 +700,8 @@ export class GradedRecoveryExecutor {
       rateLimitedCount: this.rateLimitedCount,
       offlinePausedCount: this.offlinePausedCount,
       duplicateErrorSkippedCount: this.duplicateErrorSkippedCount,
+      rejectedConfirmCount: this.rejectedConfirmCount,
+      staleCallbackIgnoredCount: this.staleCallbackIgnoredCount,
       currentTier: this.currentTier,
       lastTriggerReason: this.lastTriggerReason,
       lastFailureReason: this.lastFailureReason
@@ -530,6 +726,56 @@ export class GradedRecoveryExecutor {
       : DEFAULT_INTER_EPISODE_COOLDOWN_MS;
   }
 
+  private getTunnelRebuildTimeoutMs(): number {
+    return this.config.tunnelRebuildTimeoutMs !== undefined && this.config.tunnelRebuildTimeoutMs > 0
+      ? this.config.tunnelRebuildTimeoutMs
+      : DEFAULT_TUNNEL_REBUILD_TIMEOUT_MS;
+  }
+
+  private cancelRebuildTimeout(): void {
+    if (this.rebuildTimeoutTimerId !== -1) {
+      this.cancelTimerFn(this.rebuildTimeoutTimerId);
+      this.rebuildTimeoutTimerId = -1;
+    }
+  }
+
+  private armRebuildTimeout(expectedGen: number, opId: number, errorCode: string, reason: string): void {
+    this.cancelRebuildTimeout();
+    const timeoutMs: number = this.getTunnelRebuildTimeoutMs();
+    this.rebuildTimeoutTimerId = this.scheduleTimerFn(() => {
+      this.rebuildTimeoutTimerId = -1;
+      this.onTunnelRebuildTimeout(expectedGen, opId, errorCode, reason);
+    }, timeoutMs);
+  }
+
+  private onTunnelRebuildTimeout(generation: number, opId: number, errorCode: string, reason: string): void {
+    if (
+      generation !== this.activeGeneration ||
+      !this.userDesiresConnected ||
+      !this.authorizationValid ||
+      !this.hasActiveFault ||
+      this.episodeStage === 'TERMINAL_FAILURE' ||
+      this.pendingRebuildOpId !== opId
+    ) {
+      return;
+    }
+    this.pendingRebuildOpId = 0;
+    this.pendingRebuildActionId = 0;
+    this.recoveryInFlight = false;
+    const code: string = errorCode.length > 0 ? errorCode : 'ERR_TUN_REBUILD_TIMEOUT';
+    this.handleRecoveryActionFailure(code, `${reason}->L3_rebuild_timeout`);
+  }
+
+  private handleRecoveryActionFailure(errorCode: string, detailReason: string): void {
+    if (!this.networkAvailable && this.selectNextTier() !== 'LEVEL_4_USER_ACTION_REQUIRED') {
+      this.pausedWaitingNetwork = true;
+      this.episodeStage = 'OFFLINE_PAUSED';
+      this.offlinePausedCount += 1;
+      return;
+    }
+    this.scheduleNextTier(errorCode, detailReason, -1);
+  }
+
   private pruneRateLimitWindow(nowMs: number): void {
     const windowMs: number = this.getRateLimitWindowMs();
     const cutoff: number = nowMs - windowMs;
@@ -548,7 +794,12 @@ export class GradedRecoveryExecutor {
   }
 
   private enterTerminalFailure(errorCode: string, detail: string): GradedRecoveryOutcome {
+    this.cancelRebuildTimeout();
     this.scheduler.cancel();
+    this.recoveryInFlight = false;
+    this.pendingRebuildOpId = 0;
+    this.pendingRebuildActionId = 0;
+    this.pausedWaitingNetwork = false;
     this.episodeStage = 'TERMINAL_FAILURE';
     this.currentTier = 'LEVEL_4_USER_ACTION_REQUIRED';
     this.lastFailureReason = detail;
@@ -615,10 +866,11 @@ export class GradedRecoveryExecutor {
     }
     if (!this.networkAvailable) {
       this.pausedWaitingNetwork = true;
+      this.episodeStage = 'OFFLINE_PAUSED';
       this.offlinePausedCount += 1;
       return;
     }
-    if (this.recoveryInFlight) {
+    if (this.recoveryInFlight || this.pendingRebuildOpId > 0) {
       return;
     }
 
@@ -631,8 +883,56 @@ export class GradedRecoveryExecutor {
     }
 
     this.executionTimestampsMs.push(nowMs);
+    this.actionSeq += 1;
+    const thisActionId: number = this.actionSeq;
     this.recoveryInFlight = true;
     this.episodeStage = 'RECOVERY_IN_FLIGHT';
+
+    if (tier === 'LEVEL_3_TUN_REBUILD') {
+      this.level3Attempts += 1;
+      this.tunRebuildCalls += 1;
+      this.rebuildOpSeq += 1;
+      const opId: number = this.rebuildOpSeq;
+      this.pendingRebuildOpId = opId;
+      this.pendingRebuildActionId = thisActionId;
+
+      let accepted: boolean = false;
+      try {
+        accepted = this.handlers.rebuildTunnel(reason, generation, opId);
+      } catch (_err) {
+        accepted = false;
+      }
+
+      if (generation !== this.activeGeneration || !this.userDesiresConnected || !this.authorizationValid) {
+        this.cancelRebuildTimeout();
+        this.pendingRebuildOpId = 0;
+        this.pendingRebuildActionId = 0;
+        this.recoveryInFlight = false;
+        return;
+      }
+
+      // If onTunnelRebuildOutcome was already invoked synchronously inside rebuildTunnel(), respect its result.
+      if (this.pendingRebuildOpId !== opId) {
+        return;
+      }
+
+      if (accepted) {
+        // Keep genuine async in-flight state until onTunnelRebuildOutcome() or bounded rebuild timeout!
+        this.pausedWaitingNetwork = false;
+        this.recoveryInFlight = true;
+        this.episodeStage = 'RECOVERY_IN_FLIGHT';
+        this.armRebuildTimeout(generation, opId, errorCode, reason);
+        return;
+      }
+
+      this.cancelRebuildTimeout();
+      this.pendingRebuildOpId = 0;
+      this.pendingRebuildActionId = 0;
+      this.recoveryInFlight = false;
+      this.handleRecoveryActionFailure(errorCode, `${reason}->${tier}_failed`);
+      return;
+    }
+
     let succeeded: boolean = false;
     try {
       if (tier === 'LEVEL_1_OUTBOUND_RESET') {
@@ -643,10 +943,6 @@ export class GradedRecoveryExecutor {
         this.level2Attempts += 1;
         this.coreRestartCalls += 1;
         succeeded = this.handlers.restartCore(reason, generation);
-      } else if (tier === 'LEVEL_3_TUN_REBUILD') {
-        this.level3Attempts += 1;
-        this.tunRebuildCalls += 1;
-        succeeded = this.handlers.rebuildTunnel(reason, generation);
       }
     } catch (_err) {
       succeeded = false;
@@ -660,15 +956,16 @@ export class GradedRecoveryExecutor {
 
     if (succeeded) {
       // Recovery action executed, but fault episode stays open in AWAITING_VERIFICATION
-      // until fresh business evidence confirms the tunnel genuinely recovered!
+      // until fresh online business evidence (with verifiedAtMs >= lastRecoveryCompletedAtMs) confirms recovery!
       this.pausedWaitingNetwork = false;
-      this.episodeStage = 'AWAITING_VERIFICATION';
+      this.lastCompletedActionId = thisActionId;
       this.lastRecoveryCompletedAtMs = this.nowFn();
+      this.episodeStage = 'AWAITING_VERIFICATION';
       return;
     }
 
     // Current tier did not resolve the fault: escalate sequentially within the same episode
-    this.scheduleNextTier(errorCode, `${reason}->${tier}_failed`, -1);
+    this.handleRecoveryActionFailure(errorCode, `${reason}->${tier}_failed`);
   }
 
   private selectNextTier(): RecoveryTier {

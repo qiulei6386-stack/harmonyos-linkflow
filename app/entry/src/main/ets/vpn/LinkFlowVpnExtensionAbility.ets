@@ -676,6 +676,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const st: GradedRecoveryStats = this.recoveryExecutor.getStats();
     return {
       episodeId: st.episodeId,
+      actionId: st.lastCompletedActionId,
+      lastRecoveryCompletedAtMs: st.lastRecoveryCompletedAtMs,
+      pendingRebuildOpId: st.pendingRebuildOpId,
+      rejectedConfirmCount: st.rejectedConfirmCount,
       episodeStage: st.episodeStage,
       hasActiveFault: st.hasActiveFault,
       l1Calls: st.outboundResetCalls,
@@ -756,6 +760,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       this.recoveryBaselineCaptured = false;
       return;
     }
+    if (this.recoveryExecutor !== null && raw.sessionId > 0) {
+      this.recoveryExecutor.setCoreSessionId(raw.sessionId);
+    }
     this.recoveryBaselineSessionId = raw.sessionId;
     this.recoveryBaselineRxBytes = raw.tunRxBytes ?? 0;
     this.recoveryBaselineTxBytes = raw.tunTxBytes ?? 0;
@@ -793,6 +800,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         this.prevObservedCoreSessionId = raw.sessionId;
       }
     }
+    if (this.recoveryExecutor !== null && raw.sessionId > 0) {
+      this.recoveryExecutor.setCoreSessionId(raw.sessionId);
+    }
 
     const tunAlive: boolean = raw.tunChannelAlive !== false;
     const coreActuallyRunning: boolean = raw.running === true && tunAlive;
@@ -803,50 +813,63 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       coreActuallyRunning &&
       this.isPhysicalNetAvailable &&
       this.recoveryExecutor !== null &&
-      this.recoveryBaselineCaptured &&
-      raw.sessionId > 0 &&
-      raw.sessionId === this.recoveryBaselineSessionId
+      raw.sessionId > 0
     ) {
       const recStats: GradedRecoveryStats = this.recoveryExecutor.getStats();
       if (recStats.episodeStage === 'AWAITING_VERIFICATION') {
-        const curRxPkt: number = raw.tunRxPackets ?? 0;
-        const curTxPkt: number = raw.tunTxPackets ?? 0;
-        const rxDelta: number = curRx >= this.recoveryBaselineRxBytes ? curRx - this.recoveryBaselineRxBytes : 0;
-        const txDelta: number = curTx >= this.recoveryBaselineTxBytes ? curTx - this.recoveryBaselineTxBytes : 0;
-        const rxPktDelta: number = curRxPkt >= this.recoveryBaselineRxPackets ? curRxPkt - this.recoveryBaselineRxPackets : 0;
-        const txPktDelta: number = curTxPkt >= this.recoveryBaselineTxPackets ? curTxPkt - this.recoveryBaselineTxPackets : 0;
-        const protOkDelta: number = raw.protectSuccess >= this.recoveryBaselineProtectSuccess
-          ? raw.protectSuccess - this.recoveryBaselineProtectSuccess
-          : 0;
-        const protFailDelta: number = raw.protectFailure >= this.recoveryBaselineProtectFailure
-          ? raw.protectFailure - this.recoveryBaselineProtectFailure
-          : 0;
-        if (
-          rxDelta >= 256 &&
-          txDelta >= 128 &&
-          rxPktDelta >= 2 &&
-          txPktDelta >= 2 &&
-          protOkDelta > 0 &&
-          protFailDelta === 0
-        ) {
-          const confirmed: boolean = this.recoveryExecutor.confirmBusinessRecovery({
-            generation: this.activeGeneration,
-            coreRunning: true,
-            tunChannelAlive: true,
-            networkAvailable: true,
-            freshBidirectionalTraffic: true,
-            verifiedEndToEnd: false,
-            usedDirectFallback: false,
-            verifiedAtMs: now
-          });
-          if (confirmed) {
-            this.recoveryBaselineCaptured = false;
-            this.recordEvent(
-              'vpn',
-              'info',
-              0,
-              `[ext] GradedRecovery business_recovery_confirmed (sess=${raw.sessionId}, +rx=${rxDelta}B, +tx=${txDelta}B, +prot=${protOkDelta})`
-            );
+        // Re-baseline cleanly on core sessionId change; never subtract bytes across restarts.
+        if (!this.recoveryBaselineCaptured || raw.sessionId !== this.recoveryBaselineSessionId) {
+          this.recoveryBaselineSessionId = raw.sessionId;
+          this.recoveryBaselineRxBytes = curRx;
+          this.recoveryBaselineTxBytes = curTx;
+          this.recoveryBaselineRxPackets = raw.tunRxPackets ?? 0;
+          this.recoveryBaselineTxPackets = raw.tunTxPackets ?? 0;
+          this.recoveryBaselineProtectSuccess = raw.protectSuccess;
+          this.recoveryBaselineProtectFailure = raw.protectFailure;
+          this.recoveryBaselineCaptured = true;
+        } else {
+          const curRxPkt: number = raw.tunRxPackets ?? 0;
+          const curTxPkt: number = raw.tunTxPackets ?? 0;
+          const rxDelta: number = curRx >= this.recoveryBaselineRxBytes ? curRx - this.recoveryBaselineRxBytes : 0;
+          const txDelta: number = curTx >= this.recoveryBaselineTxBytes ? curTx - this.recoveryBaselineTxBytes : 0;
+          const rxPktDelta: number = curRxPkt >= this.recoveryBaselineRxPackets ? curRxPkt - this.recoveryBaselineRxPackets : 0;
+          const txPktDelta: number = curTxPkt >= this.recoveryBaselineTxPackets ? curTxPkt - this.recoveryBaselineTxPackets : 0;
+          const protOkDelta: number = raw.protectSuccess >= this.recoveryBaselineProtectSuccess
+            ? raw.protectSuccess - this.recoveryBaselineProtectSuccess
+            : 0;
+          const protFailDelta: number = raw.protectFailure >= this.recoveryBaselineProtectFailure
+            ? raw.protectFailure - this.recoveryBaselineProtectFailure
+            : 0;
+          if (
+            rxDelta >= 256 &&
+            txDelta >= 128 &&
+            rxPktDelta >= 2 &&
+            txPktDelta >= 2 &&
+            protOkDelta > 0 &&
+            protFailDelta === 0
+          ) {
+            const confirmed: boolean = this.recoveryExecutor.confirmBusinessRecovery({
+              generation: this.activeGeneration,
+              coreRunning: true,
+              tunChannelAlive: true,
+              networkAvailable: true,
+              freshBidirectionalTraffic: true,
+              verifiedEndToEnd: false,
+              usedDirectFallback: false,
+              verifiedAtMs: now,
+              episodeId: recStats.episodeId,
+              actionId: recStats.lastCompletedActionId,
+              coreSessionId: raw.sessionId
+            });
+            if (confirmed) {
+              this.recoveryBaselineCaptured = false;
+              this.recordEvent(
+                'vpn',
+                'info',
+                0,
+                `[ext] GradedRecovery business_recovery_confirmed (ep=${recStats.episodeId}, act=${recStats.lastCompletedActionId}, sess=${raw.sessionId}, +rx=${rxDelta}B, +tx=${txDelta}B, +prot=${protOkDelta})`
+              );
+            }
           }
         }
       }
@@ -1014,7 +1037,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         }
         return this.coreRunning;
       },
-      rebuildTunnel: (reason: string, gen: number): boolean => {
+      rebuildTunnel: (reason: string, gen: number, operationId?: number): boolean => {
         if (
           this.destroying ||
           this.rebuildingTunnel ||
@@ -1024,9 +1047,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         ) {
           return false;
         }
-        this.recordEvent('vpn', 'warn', 0, `[ext] GradedRecovery L3 bounded TUN rebuild started reason=${reason}`);
+        const opId: number = operationId ?? 0;
+        this.recordEvent('vpn', 'warn', 0, `[ext] GradedRecovery L3 bounded TUN rebuild started opId=${opId} reason=${reason}`);
         this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, `L3 bounded TUN rebuild (${reason})`);
-        void this.rebuildTunnelForRecovery(reason, gen);
+        void this.rebuildTunnelForRecovery(reason, gen, opId);
         return true;
       },
       onTerminalFailure: (errorCode: string, reason: string, gen: number): void => {
@@ -1053,7 +1077,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     });
   }
 
-  private async rebuildTunnelForRecovery(reason: string, gen: number): Promise<void> {
+  private async rebuildTunnelForRecovery(reason: string, gen: number, operationId: number): Promise<void> {
     if (
       this.destroying ||
       this.rebuildingTunnel ||
@@ -1061,6 +1085,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       this.activeWant === null ||
       this.activeRequest === null
     ) {
+      if (this.recoveryExecutor !== null) {
+        this.recoveryExecutor.onTunnelRebuildOutcome(gen, false, `${reason}:aborted_pre_start`, operationId);
+      }
       return;
     }
     this.rebuildingTunnel = true;
@@ -1088,11 +1115,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       if (rebuiltOk) {
         this.capturePostRecoveryBaseline();
       }
-      this.recordEvent('vpn', rebuiltOk ? 'info' : 'warn', 0, `[ext] GradedRecovery L3 TUN rebuild finished ok=${rebuiltOk} reason=${reason}`);
+      this.recordEvent('vpn', rebuiltOk ? 'info' : 'warn', 0, `[ext] GradedRecovery L3 TUN rebuild finished opId=${operationId} ok=${rebuiltOk} reason=${reason}`);
     } finally {
       this.rebuildingTunnel = false;
       if (this.recoveryExecutor !== null) {
-        this.recoveryExecutor.onTunnelRebuildOutcome(gen, rebuiltOk, reason);
+        this.recoveryExecutor.onTunnelRebuildOutcome(gen, rebuiltOk, reason, operationId);
       }
     }
   }
@@ -1146,6 +1173,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       const tunAlive: boolean = this.lastCoreMetrics !== null
         ? this.lastCoreMetrics.tunChannelAlive !== false
         : (this.coreRunning && this.currentTunFd >= 0);
+      // Always use the original observation timestamp from UI (never stamp Date.now() at receive time!).
+      const sampleVerifiedAtMs: number = cmd.verifiedAtMs !== undefined && cmd.verifiedAtMs > 0
+        ? cmd.verifiedAtMs
+        : cmd.updatedAtMs;
       const confirmed: boolean = this.recoveryExecutor.confirmBusinessRecovery({
         generation: cmd.generation > 0 ? cmd.generation : this.activeGeneration,
         coreRunning: this.coreRunning,
@@ -1154,12 +1185,17 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         freshBidirectionalTraffic: true,
         verifiedEndToEnd: true,
         usedDirectFallback: false,
-        verifiedAtMs: Date.now()
+        verifiedAtMs: sampleVerifiedAtMs,
+        episodeId: cmd.recoveryEpisodeId,
+        actionId: cmd.recoveryActionId,
+        coreSessionId: cmd.coreSessionId
       });
       if (confirmed) {
         this.recoveryBaselineCaptured = false;
-        this.recordEvent('vpn', 'info', 0, `[ext] GradedRecovery business_recovery_confirmed (ui_e2e seq=${cmd.seq})`);
+        this.recordEvent('vpn', 'info', 0, `[ext] GradedRecovery business_recovery_confirmed (ui_e2e seq=${cmd.seq}, verifiedAt=${sampleVerifiedAtMs})`);
         this.captureAndPersistCoreMetrics('business_recovery_confirmed');
+      } else {
+        this.recordEvent('vpn', 'warn', 0, `[ext] GradedRecovery rejected stale/mismatched ui_e2e confirmation (seq=${cmd.seq}, verifiedAt=${sampleVerifiedAtMs})`);
       }
       return;
     }

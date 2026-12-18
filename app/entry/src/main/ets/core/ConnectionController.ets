@@ -464,7 +464,22 @@ export class ConnectionController {
     this.lastEndToEnd = res;
     this.telemetry.recordEndToEndLatency(res.latencyMs);
     if (res.status === 'VERIFIED_EXPECTED_CHANNEL' && !res.usedDirectFallback && res.corroboratedByTunDelta === true) {
-      this.sendRuntimeCommand('CONFIRM_BUSINESS_RECOVERY', '', '', 0, true);
+      const recSummary = afterExt.recoverySummary;
+      this.sendRuntimeCommand(
+        'CONFIRM_BUSINESS_RECOVERY',
+        '',
+        '',
+        0,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        res.checkedAtMs,
+        afterSessionId,
+        recSummary?.episodeId,
+        recSummary?.actionId
+      );
     }
 
     const evidence: LayeredConnectionEvidence = this.getLayeredEvidence();
@@ -554,7 +569,22 @@ export class ConnectionController {
       // Consume baseline so a subsequent request must capture a fresh baseline again.
       this.externalVerifyBaseline = null;
       if (!res.usedDirectFallback && res.corroboratedByTunDelta === true) {
-        this.sendRuntimeCommand('CONFIRM_BUSINESS_RECOVERY', '', '', 0, true);
+        const recSummary = extSnap.recoverySummary;
+        this.sendRuntimeCommand(
+          'CONFIRM_BUSINESS_RECOVERY',
+          '',
+          '',
+          0,
+          true,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          res.checkedAtMs,
+          curSessId,
+          recSummary?.episodeId,
+          recSummary?.actionId
+        );
       }
     }
     await this.pushNotificationUpdate();
@@ -1081,7 +1111,11 @@ export class ConnectionController {
     recoveryErrorCode?: string,
     recoveryReason?: string,
     uiVisible?: boolean,
-    allowFreeOsMemory?: boolean
+    allowFreeOsMemory?: boolean,
+    verifiedAtMs?: number,
+    coreSessionId?: number,
+    recoveryEpisodeId?: number,
+    recoveryActionId?: number
   ): void {
     this.cmdSeq += 1;
     const cmd: UiRuntimeCommand = {
@@ -1096,6 +1130,10 @@ export class ConnectionController {
       netAvailable: netAvailable,
       recoveryErrorCode: recoveryErrorCode,
       recoveryReason: recoveryReason,
+      verifiedAtMs: verifiedAtMs,
+      coreSessionId: coreSessionId,
+      recoveryEpisodeId: recoveryEpisodeId,
+      recoveryActionId: recoveryActionId,
       updatedAtMs: Date.now()
     };
     this.probeService.getBridge().saveUiRuntimeCommand(cmd);

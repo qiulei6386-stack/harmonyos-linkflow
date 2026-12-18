@@ -1572,9 +1572,21 @@ describe('Round 2 P0 Recovery Escalation Reproduction & Regression (Groups A, B,
       assert.equal(out.scheduled, true);
       assert.equal(out.tier, expectedTiers[i]);
       assert.ok(h.flushNext() >= 0);
+
+      if (expectedTiers[i] === 'LEVEL_3_TUN_REBUILD') {
+        // Async L3 rebuild remains genuinely in RECOVERY_IN_FLIGHT until onTunnelRebuildOutcome arrives.
+        assert.equal(h.exec.getStats().episodeStage, 'RECOVERY_IN_FLIGHT');
+        assert.equal(h.exec.getStats().recoveryInFlight, true);
+        // Calling markHealthy() (e.g. during L3 initializeProbeTunnel) MUST NOT clear an unresolved fault!
+        h.exec.markHealthy();
+        assert.equal(h.exec.getStats().hasActiveFault, true);
+        assert.equal(h.exec.getStats().episodeStage, 'RECOVERY_IN_FLIGHT');
+        h.advanceMs(500);
+        assert.equal(h.exec.onTunnelRebuildOutcome(50, true, 'completed'), true);
+      }
       assert.equal(h.exec.getStats().episodeStage, 'AWAITING_VERIFICATION');
 
-      // Calling markHealthy() (e.g. during L3 initializeProbeTunnel) MUST NOT clear an unresolved fault!
+      // Calling markHealthy() MUST NOT clear an unresolved fault!
       h.exec.markHealthy();
       assert.equal(h.exec.getStats().hasActiveFault, true);
     }
@@ -1610,13 +1622,15 @@ describe('Round 2 P0 Recovery Escalation Reproduction & Regression (Groups A, B,
       networkAvailable: true,
       freshBidirectionalTraffic: true,
       verifiedEndToEnd: true,
-      usedDirectFallback: false
+      usedDirectFallback: false,
+      verifiedAtMs: h.getNow()
     }), false);
 
     // 2. Real fault deferred when network goes offline mid-episode, auto-resumes ONCE when back online
     const f1 = h.exec.reportFault(60, 'active:1', 'SOCKET_RESET', 'real_fault');
     assert.equal(f1.scheduled, true);
     h.exec.setNetworkAvailable(false);
+    assert.equal(h.exec.getStats().episodeStage, 'OFFLINE_PAUSED');
     assert.equal(h.flushNext(), -1); // Cancelled while offline -> zero dials!
     assert.equal(h.calls.l1, 0);
 
@@ -1721,16 +1735,282 @@ describe('Round 2 P0 Recovery Escalation Reproduction & Regression (Groups A, B,
     assert.equal(fL3.scheduled, true);
     assert.equal(fL3.tier, 'LEVEL_3_TUN_REBUILD');
     assert.ok(h.flushNext() >= 0);
-    assert.equal(h.exec.getStats().episodeStage, 'AWAITING_VERIFICATION');
+    assert.equal(h.exec.getStats().episodeStage, 'RECOVERY_IN_FLIGHT');
+    assert.equal(h.exec.getStats().recoveryInFlight, true);
     // Stale generation outcome ignored
-    h.exec.onTunnelRebuildOutcome(61, false, 'stale_gen_rebuild');
+    assert.equal(h.exec.onTunnelRebuildOutcome(61, false, 'stale_gen_rebuild'), false);
     assert.equal(h.calls.l4, l4BeforeL3Fail);
     // Active generation L3 rebuild failure escalates to L4 terminal failure immediately
-    h.exec.onTunnelRebuildOutcome(62, false, 'tun_create_failed');
+    assert.equal(h.exec.onTunnelRebuildOutcome(62, false, 'tun_create_failed'), true);
     assert.equal(h.calls.l4, l4BeforeL3Fail + 1);
     assert.equal(h.exec.getStats().episodeStage, 'TERMINAL_FAILURE');
   });
 });
+
+describe('Round 3 P0 Recovery Timing Edge Cases (Async L3, Evidence Binding, Awaiting-Verification Handoffs)', () => {
+  function createTimingHarness(configOverrides = {}) {
+    const { GradedRecoveryExecutor } = GradedRecoveryExecutorMod;
+    let nowMs = 2_000_000;
+    let nextId = 1;
+    const timers = new Map();
+    const order = [];
+    const rebuildOpIds = [];
+
+    const exec = new GradedRecoveryExecutor(
+      {
+        resetOutbound: () => {
+          order.push(1);
+          return true;
+        },
+        restartCore: () => {
+          order.push(2);
+          return true;
+        },
+        rebuildTunnel: (_reason, _gen, opId) => {
+          order.push(3);
+          rebuildOpIds.push(opId);
+          return true;
+        },
+        onTerminalFailure: () => {
+          order.push(4);
+        }
+      },
+      {
+        maxOutboundResets: 2,
+        maxCoreRestarts: 2,
+        maxTunRebuilds: 1,
+        baseDelayMs: 1500,
+        maxDelayMs: 60000,
+        rateLimitWindowMs: 300000,
+        maxExecutionsPerWindow: 20,
+        minInterEpisodeCooldownMs: 3000,
+        tunnelRebuildTimeoutMs: 45000,
+        ...configOverrides
+      },
+      (cb, delayMs) => {
+        const id = nextId++;
+        timers.set(id, { cb, delayMs });
+        return id;
+      },
+      (id) => {
+        timers.delete(id);
+      },
+      () => nowMs
+    );
+
+    return {
+      exec,
+      order,
+      rebuildOpIds,
+      now: () => nowMs,
+      advance: (ms) => {
+        nowMs += ms;
+      },
+      pendingTimerCount: () => timers.size,
+      flushNext: () => {
+        const entry = timers.entries().next().value;
+        if (!entry) return -1;
+        const [id, item] = entry;
+        timers.delete(id);
+        nowMs += item.delayMs;
+        item.cb();
+        return item.delayMs;
+      }
+    };
+  }
+
+  it('Issue 1: keeps async L3 rebuild in RECOVERY_IN_FLIGHT across offline/online handoffs, ignores duplicate/wrong-opId/late callbacks, and enforces bounded timeout', () => {
+    const h = createTimingHarness();
+    h.exec.startSession(101, true, 1);
+
+    for (let i = 0; i < 5; i++) {
+      h.advance(5000);
+      h.exec.reportFault(101, `r3:${i}`, 'TEST', 'still_down');
+      assert.ok(h.flushNext() >= 0);
+    }
+    assert.deepEqual(h.order, [1, 1, 2, 2, 3]);
+    assert.equal(h.exec.getStats().episodeStage, 'RECOVERY_IN_FLIGHT');
+    const opId = h.rebuildOpIds[0];
+    assert.ok(opId > 0);
+
+    // Offline/online handoffs and concurrent fault during L3 rebuild MUST coalesce (NO premature L4!)
+    h.exec.setNetworkAvailable(false);
+    h.advance(1000);
+    h.exec.setNetworkAvailable(true);
+    h.exec.reportFault(101, 'r3:overlap', 'TEST', 'concurrent_during_l3');
+    assert.equal(h.exec.getStats().episodeStage, 'RECOVERY_IN_FLIGHT');
+    assert.deepEqual(h.order, [1, 1, 2, 2, 3]);
+
+    // Wrong operationId / wrong generation callbacks MUST be ignored
+    assert.equal(h.exec.onTunnelRebuildOutcome(101, true, 'wrong_op', opId + 99), false);
+    assert.equal(h.exec.onTunnelRebuildOutcome(100, true, 'wrong_gen', opId), false);
+    assert.equal(h.exec.getStats().episodeStage, 'RECOVERY_IN_FLIGHT');
+
+    // Valid L3 completion transitions cleanly to AWAITING_VERIFICATION and cancels rebuild timeout
+    h.advance(1000);
+    assert.equal(h.exec.onTunnelRebuildOutcome(101, true, 'completed', opId), true);
+    assert.equal(h.exec.getStats().episodeStage, 'AWAITING_VERIFICATION');
+    assert.equal(h.pendingTimerCount(), 0);
+
+    // Duplicate late L3 failure callback AFTER completion MUST be ignored
+    assert.equal(h.exec.onTunnelRebuildOutcome(101, false, 'duplicate_late', opId), false);
+    assert.equal(h.exec.getStats().episodeStage, 'AWAITING_VERIFICATION');
+
+    // Fresh post-completion business confirmation closes episode cleanly to IDLE
+    h.advance(100);
+    assert.equal(h.exec.confirmBusinessRecovery({
+      generation: 101,
+      coreRunning: true,
+      tunChannelAlive: true,
+      networkAvailable: true,
+      freshBidirectionalTraffic: true,
+      verifiedEndToEnd: true,
+      usedDirectFallback: false,
+      verifiedAtMs: h.now(),
+      episodeId: h.exec.getStats().episodeId,
+      actionId: h.exec.getStats().lastCompletedActionId,
+      coreSessionId: 1
+    }), true);
+    assert.equal(h.exec.getStats().episodeStage, 'IDLE');
+
+    // Separate session verifying bounded L3 timeout -> L4 + late callback ignored
+    const h2 = createTimingHarness({ tunnelRebuildTimeoutMs: 30000 });
+    h2.exec.startSession(102, true, 2);
+    h2.exec.reportFault(102, 'l3to:1', 'ERR_TUN_LOST', 'tun_lost', 'LEVEL_3_TUN_REBUILD');
+    assert.ok(h2.flushNext() >= 0); // executes L3 -> arms 30000ms timeout
+    assert.equal(h2.exec.getStats().episodeStage, 'RECOVERY_IN_FLIGHT');
+    assert.equal(h2.flushNext(), 30000); // L3 timeout fires -> L4!
+    assert.equal(h2.exec.getStats().episodeStage, 'TERMINAL_FAILURE');
+    assert.deepEqual(h2.order, [3, 4]);
+    assert.equal(h2.exec.onTunnelRebuildOutcome(102, true, 'too_late', h2.rebuildOpIds[0]), false);
+    assert.equal(h2.exec.getStats().episodeStage, 'TERMINAL_FAILURE');
+
+    // Manual stop & auth revocation during in-flight L3 ignore subsequent callback
+    const h3 = createTimingHarness();
+    h3.exec.startSession(103, true, 3);
+    h3.exec.reportFault(103, 'l3stop:1', 'ERR_TUN_LOST', 'tun_lost', 'LEVEL_3_TUN_REBUILD');
+    assert.ok(h3.flushNext() >= 0);
+    h3.exec.onUserManualStop();
+    assert.equal(h3.pendingTimerCount(), 0);
+    assert.equal(h3.exec.onTunnelRebuildOutcome(103, true, 'after_stop', h3.rebuildOpIds[0]), false);
+    assert.equal(h3.exec.getStats().episodeStage, 'IDLE');
+  });
+
+  it('Issue 2: rejects pre-fault, pre-recovery, replayed, offline, missing-timestamp, and mismatched episode/action/coreSession confirmations', () => {
+    const h = createTimingHarness();
+    h.exec.startSession(201, true, 10);
+
+    const preFaultTs = h.now() - 5000;
+    h.exec.reportFault(201, 'ep1', 'TEST', 'fault1');
+    assert.ok(h.flushNext() >= 0); // L1 completes
+    const ep1Stats = h.exec.getStats();
+    h.advance(100);
+
+    // 1. Pre-fault timestamp rejected
+    assert.equal(h.exec.confirmBusinessRecovery({
+      generation: 201, coreRunning: true, tunChannelAlive: true, networkAvailable: true,
+      freshBidirectionalTraffic: true, verifiedEndToEnd: true, usedDirectFallback: false,
+      verifiedAtMs: preFaultTs
+    }), false);
+
+    // 2. Missing timestamp rejected
+    assert.equal(h.exec.confirmBusinessRecovery({
+      generation: 201, coreRunning: true, tunChannelAlive: true, networkAvailable: true,
+      freshBidirectionalTraffic: true, verifiedEndToEnd: true, usedDirectFallback: false
+    }), false);
+
+    // 3. Mismatched episodeId / actionId / coreSessionId rejected
+    assert.equal(h.exec.confirmBusinessRecovery({
+      generation: 201, coreRunning: true, tunChannelAlive: true, networkAvailable: true,
+      freshBidirectionalTraffic: true, verifiedEndToEnd: true, usedDirectFallback: false,
+      verifiedAtMs: h.now(), episodeId: ep1Stats.episodeId + 1
+    }), false);
+    assert.equal(h.exec.confirmBusinessRecovery({
+      generation: 201, coreRunning: true, tunChannelAlive: true, networkAvailable: true,
+      freshBidirectionalTraffic: true, verifiedEndToEnd: true, usedDirectFallback: false,
+      verifiedAtMs: h.now(), actionId: ep1Stats.lastCompletedActionId + 1
+    }), false);
+    assert.equal(h.exec.confirmBusinessRecovery({
+      generation: 201, coreRunning: true, tunChannelAlive: true, networkAvailable: true,
+      freshBidirectionalTraffic: true, verifiedEndToEnd: true, usedDirectFallback: false,
+      verifiedAtMs: h.now(), coreSessionId: 9
+    }), false);
+
+    // 4. Delayed confirmation arriving while executor is offline rejected even if caller sets networkAvailable=true
+    const onlineStamp = h.now();
+    h.exec.setNetworkAvailable(false);
+    h.advance(250);
+    assert.equal(h.exec.confirmBusinessRecovery({
+      generation: 201, coreRunning: true, tunChannelAlive: true, networkAvailable: true,
+      freshBidirectionalTraffic: true, verifiedEndToEnd: true, usedDirectFallback: false,
+      verifiedAtMs: onlineStamp
+    }), false);
+    assert.equal(h.exec.getStats().episodeStage, 'AWAITING_VERIFICATION');
+
+    // Back online -> fresh confirmation accepted
+    h.exec.setNetworkAvailable(true);
+    h.advance(100);
+    const ep1ConfirmTs = h.now();
+    assert.equal(h.exec.confirmBusinessRecovery({
+      generation: 201, coreRunning: true, tunChannelAlive: true, networkAvailable: true,
+      freshBidirectionalTraffic: true, verifiedEndToEnd: true, usedDirectFallback: false,
+      verifiedAtMs: ep1ConfirmTs, episodeId: ep1Stats.episodeId, actionId: ep1Stats.lastCompletedActionId, coreSessionId: 10
+    }), true);
+    assert.equal(h.exec.getStats().episodeStage, 'IDLE');
+
+    // 5. New episode 2: re-submitting ep1ConfirmTs MUST be rejected
+    h.advance(65000);
+    h.exec.reportFault(201, 'ep2', 'TEST', 'fault2');
+    assert.ok(h.flushNext() >= 0);
+    h.advance(100);
+    assert.equal(h.exec.confirmBusinessRecovery({
+      generation: 201, coreRunning: true, tunChannelAlive: true, networkAvailable: true,
+      freshBidirectionalTraffic: true, verifiedEndToEnd: true, usedDirectFallback: false,
+      verifiedAtMs: ep1ConfirmTs
+    }), false);
+    assert.equal(h.exec.getStats().episodeStage, 'AWAITING_VERIFICATION');
+    assert.ok(h.exec.getStats().rejectedConfirmCount >= 7);
+  });
+
+  it('Issue 3: repeated offline/online handoffs during AWAITING_VERIFICATION never drain L1->L2->L3->L4 budget without new fault evidence', () => {
+    const h = createTimingHarness();
+    h.exec.startSession(301, true, 1);
+
+    h.exec.reportFault(301, 'only_fault', 'TEST', 'transient');
+    assert.ok(h.flushNext() >= 0);
+    assert.deepEqual(h.order, [1]);
+    assert.equal(h.exec.getStats().episodeStage, 'AWAITING_VERIFICATION');
+
+    // 10 consecutive offline/online handoffs with NO new fault evidence MUST NOT schedule L1/L2/L3/L4!
+    for (let i = 0; i < 10; i++) {
+      h.advance(10000);
+      h.exec.setNetworkAvailable(false);
+      assert.equal(h.exec.getStats().episodeStage, 'AWAITING_VERIFICATION');
+      h.advance(10000);
+      const out = h.exec.setNetworkAvailable(true);
+      assert.equal(out.scheduled, false);
+      assert.equal(h.flushNext(), -1);
+      assert.equal(h.exec.getStats().episodeStage, 'AWAITING_VERIFICATION');
+    }
+    assert.deepEqual(h.order, [1]);
+
+    // If a REAL second fault is subsequently reported, bounded escalation still progresses cleanly:
+    // L1 (2nd) -> L2 -> L2 -> L3 -> L4!
+    const remaining = [1, 2, 2, 3, 4];
+    for (let i = 0; i < remaining.length; i++) {
+      h.advance(5000);
+      h.exec.reportFault(301, `real_still_down:${i}`, 'TEST', 'persistent');
+      h.flushNext();
+      if (h.order.at(-1) === 3) {
+        h.advance(500);
+        assert.equal(h.exec.onTunnelRebuildOutcome(301, true, 'completed'), true);
+      }
+    }
+    assert.deepEqual(h.order, [1, 1, 2, 2, 3, 4]);
+    assert.equal(h.exec.getStats().episodeStage, 'TERMINAL_FAILURE');
+  });
+});
+
 
 
 
