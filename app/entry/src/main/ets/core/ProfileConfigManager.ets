@@ -731,38 +731,57 @@ export class ProfileConfigManager {
         server: 'dns-direct'
       });
 
-      // Priority 4A: Per-service dedicated node assignments (each service's OWN domains/IPs routed to its dedicated outbound & GeoDNS)
+      // Priority 4A: Per-service dedicated node assignments emitted in exact canonical order
+      // (identical to SmartRoutingRules.evaluateTarget!) so shared CDN hosts like static.xx.fbcdn.net
+      // resolve to the EXACT same node in preview, sing-box routing, and sing-box DNS — including when
+      // one service explicitly pins the primary node ('proxy'/'dns-remote') and another pins an extra node.
       const rawAssignments: Array<ServiceOutboundAssignment> = smartRouting.serviceOutboundAssignments !== undefined
         ? smartRouting.serviceOutboundAssignments
         : [];
+      const orderedAssignments: Array<ServiceOutboundAssignment> = SmartRoutingRules.orderServiceOutboundAssignments(rawAssignments);
       const customAssignedServiceIds: Set<string> = new Set<string>();
-      const groupedCustomProfileIds: Array<string> = [];
-      const groupedServiceIdsByProfile: Map<string, Array<string>> = new Map<string, Array<string>>();
+      const orderedBucketOutboundTags: Array<string> = [];
+      const orderedBucketDnsTags: Array<string> = [];
+      const orderedBucketServiceIds: Array<Array<string>> = [];
 
-      for (let i = 0; i < rawAssignments.length; i++) {
-        const asg: ServiceOutboundAssignment = rawAssignments[i];
-        // If assigned node equals primary profile, cleanly fall through to primary 'proxy' outbound without duplicate rule_sets
-        if (asg.profileId === profile.profileId || !extraByProfileId.has(asg.profileId)) {
-          continue;
-        }
-        if (customAssignedServiceIds.has(asg.serviceId)) {
-          continue;
+      for (let i = 0; i < orderedAssignments.length; i++) {
+        const asg: ServiceOutboundAssignment = orderedAssignments[i];
+        let effOutboundTag: string = '';
+        let effDnsTag: string = '';
+        if (asg.profileId === profile.profileId) {
+          // Reuse primary 'proxy' outbound & 'dns-remote' server (zero duplicate outbound/DNS creation)
+          // while preserving this explicit assignment's exact Priority 4A slot!
+          effOutboundTag = 'proxy';
+          effDnsTag = 'dns-remote';
+        } else {
+          const extraEntry: ExtraOutboundProfileEntry | undefined = extraByProfileId.get(asg.profileId);
+          if (extraEntry === undefined) {
+            continue;
+          }
+          effOutboundTag = extraEntry.outboundTag;
+          effDnsTag = extraEntry.dnsServerTag;
         }
         customAssignedServiceIds.add(asg.serviceId);
-        let list: Array<string> | undefined = groupedServiceIdsByProfile.get(asg.profileId);
-        if (list === undefined) {
-          list = [];
-          groupedServiceIdsByProfile.set(asg.profileId, list);
-          groupedCustomProfileIds.push(asg.profileId);
+        // Group ONLY contiguous entries targeting the same (outboundTag, dnsServerTag) so relative order never shifts!
+        const lastIdx: number = orderedBucketOutboundTags.length - 1;
+        if (
+          lastIdx >= 0 &&
+          orderedBucketOutboundTags[lastIdx] === effOutboundTag &&
+          orderedBucketDnsTags[lastIdx] === effDnsTag
+        ) {
+          orderedBucketServiceIds[lastIdx].push(asg.serviceId);
+        } else {
+          orderedBucketOutboundTags.push(effOutboundTag);
+          orderedBucketDnsTags.push(effDnsTag);
+          orderedBucketServiceIds.push([asg.serviceId]);
         }
-        list.push(asg.serviceId);
       }
 
-      for (let g = 0; g < groupedCustomProfileIds.length; g++) {
-        const targetPid: string = groupedCustomProfileIds[g];
-        const extraEntry: ExtraOutboundProfileEntry | undefined = extraByProfileId.get(targetPid);
-        const sids: Array<string> | undefined = groupedServiceIdsByProfile.get(targetPid);
-        if (extraEntry === undefined || sids === undefined || sids.length === 0) {
+      for (let g = 0; g < orderedBucketServiceIds.length; g++) {
+        const outTag: string = orderedBucketOutboundTags[g];
+        const dnsTag: string = orderedBucketDnsTags[g];
+        const sids: Array<string> = orderedBucketServiceIds[g];
+        if (sids.length === 0) {
           continue;
         }
         const nodeDomains: Array<string> = [];
@@ -803,12 +822,12 @@ export class ProfileConfigManager {
           });
           routeRules.push({
             rule_set: [rsTag],
-            outbound: extraEntry.outboundTag
+            outbound: outTag
           });
           dnsRules.push({
             rule_set: [rsTag],
             action: 'route',
-            server: extraEntry.dnsServerTag
+            server: dnsTag
           });
         }
         if (normNodeCidrs.length > 0) {
@@ -820,7 +839,7 @@ export class ProfileConfigManager {
           });
           routeRules.push({
             rule_set: [rsIpTag],
-            outbound: extraEntry.outboundTag
+            outbound: outTag
           });
         }
       }

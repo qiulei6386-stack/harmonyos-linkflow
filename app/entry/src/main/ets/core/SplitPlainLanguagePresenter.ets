@@ -38,8 +38,10 @@ export const NORMAL_PAGE_FORBIDDEN_JARGON: ReadonlyArray<string> = [
 export type SafePlanActionKind =
   | 'none'
   | 'allow_list_all_vpn'
+  | 'add_app_follow_smart'
   | 'bypass_list_direct'
   | 'include_browser_for_web'
+  | 'expand_to_all_apps_smart'
   | 'remove_conflicting_direct_domains'
   | 'switch_to_auto_select';
 
@@ -121,6 +123,7 @@ export interface PlainCustomRuleRow {
   isReadyForNextConnect: boolean;
   isPartialEffective: boolean;
   isWebsiteRuleOnly: boolean;
+  canSelectTargetNode?: boolean;
   detailLine: string;
   feasibleNextStep: string;
   conflictingDomainsText: string;
@@ -903,35 +906,44 @@ export class SplitPlainLanguagePresenter {
     };
 
     const hasReference: boolean = item.candidate.referenceBundleName !== undefined;
-    // CASE 1: Unverified native app WITHOUT linked website rules (e.g. QQ, 微信 on unverified device)
+    const isSharedContainerEntry: boolean = item.candidate.variantType === 'shared_container';
+    // CASE 1: Unverified native app or shared container WITHOUT linked website rules
     if (!isVerified && !hasWebRules) {
       const outsideCurrentScope: boolean = resolution.mode === SplitTunnelMode.ALLOW_LIST;
-      const autoEffect: string = outsideCurrentScope
-        ? (isBrowserOnly
-          ? `不单独限制。目前只管华为浏览器，${appName} 已经照常直接上网。`
-          : `不单独限制。目前未将 ${appName} 加入管理列表，它会照常直接上网。`)
-        : '跟随当前默认分流规则自动联网。';
+      const autoEffect: string = isSharedContainerEntry
+        ? '保留原范围，不会默认把整个兼容容器纳入 VPN。'
+        : (outsideCurrentScope
+          ? (isBrowserOnly
+            ? `不单独限制。目前只管华为浏览器，${appName} 已经照常直接上网。`
+            : `不单独限制。目前未将 ${appName} 加入管理列表，它会照常直接上网。`)
+          : '跟随当前默认分流规则自动联网。');
 
       const directEffect: string = outsideCurrentScope
         ? `暂时无法识别这个应用，设置还没生效；不过目前本来就没管 ${appName}，它已经照常直接上网。`
         : `暂时无法识别这个应用，设置还没生效，暂时无法单独让 ${appName} 不用 VPN。`;
 
-      const nextStep: string = outsideCurrentScope
-        ? (isBrowserOnly
-          ? `目前默认只管华为浏览器，${appName}本来就照常直接上网，无需额外操作；若想让${appName}单独走 VPN，需等应用身份核实后再设置。`
-          : `目前${appName}不在所选列表内，已经直接上网；若想单独控制它，需等应用身份核实后再设置。`)
-        : `如果希望${appName}一定不用 VPN，可以在上方「选择哪些应用使用 VPN」中改为「只管华为浏览器」或「只管选中的应用」。`;
+      const nextStep: string = isSharedContainerEntry
+        ? '兼容或共享容器内包含多个应用，默认未纳入整个容器；如需访问特定海外网站，可优先使用对应网站规则。'
+        : (outsideCurrentScope
+          ? (isBrowserOnly
+            ? `目前默认只管华为浏览器，${appName}本来就照常直接上网，无需额外操作；若想让${appName}单独走 VPN，需等应用身份核实后再设置。`
+            : `目前${appName}不在所选列表内，已经直接上网；若想单独控制它，需等应用身份核实后再设置。`)
+          : `如果希望${appName}一定不用 VPN，可以在上方「选择哪些应用使用 VPN」中改为「只管华为浏览器」或「只管选中的应用」。`);
 
       return {
         stableId: item.candidate.stableId,
         appName: appName,
         currentPolicy: currentPolicy,
-        scopeKindBadge: hasReference ? '标识已核对' : '暂无法识别',
-        statusNotice: hasReference
-          ? '已在测试机核对应用标识，本机安装状态未知。使用标识不会更改分流。'
-          : '暂时无法识别这个应用，设置还没生效',
+        scopeKindBadge: isSharedContainerEntry
+          ? '共享容器（影响多个应用）'
+          : (hasReference ? '标识已核对' : '暂无法识别'),
+        statusNotice: isSharedContainerEntry
+          ? '这是共享或兼容容器，纳入或排除会同时影响容器内多个应用；暂时无法识别这个应用，设置还没生效'
+          : (hasReference
+            ? '已在测试机核对应用标识，本机安装状态未知。使用标识不会更改分流。'
+            : '暂时无法识别这个应用，设置还没生效'),
         feasibleNextStep: hasReference
-          ? (currentPolicy === 'auto' ? '先使用已核对的标识，再选择联网方式。' : '请先改回自动，避免激活旧规则。')
+          ? (currentPolicy === 'auto' ? '可先检测本机是否安装，或先使用已核对的标识，再选择联网方式。' : '请先改回自动，避免激活旧规则。')
           : nextStep,
         isWebsiteRuleOnly: false,
         isIdentityVerified: false,
@@ -982,6 +994,8 @@ export class SplitPlainLanguagePresenter {
       const hasDirectOverride: boolean = isBrowserManaged && overrideAnalysis.overrideSeverity !== 'none';
       const isFullOverride: boolean = isBrowserManaged && overrideAnalysis.overrideSeverity === 'full';
       const isPartialOverride: boolean = isBrowserManaged && overrideAnalysis.overrideSeverity === 'partial';
+      const isBroadScopeMode: boolean = resolution.mode === SplitTunnelMode.ALL_APPS ||
+        (resolution.mode === SplitTunnelMode.BYPASS_LIST && isBrowserManaged);
       const nodePhrase: string = cleanAssignedName.length > 0
         ? `，将通过「${cleanAssignedName}」联网`
         : '';
@@ -1000,7 +1014,7 @@ export class SplitPlainLanguagePresenter {
       } else if (resolution.mode === SplitTunnelMode.ALLOW_LIST) {
         webScopeEffect = `只影响已选浏览器里的 ${appName} 网站${nodePhrase}，不影响独立的 ${appName} 应用。`;
       } else {
-        webScopeEffect = `会影响浏览器里的 ${appName} 网站${nodePhrase}，暂无法单独识别独立的 ${appName} 应用。`;
+        webScopeEffect = `按域名规则对已纳入范围的流量生效${nodePhrase}；未单独核实 ${appName} 原生应用身份，不能据此认定整款原生 App 所有连接均已走 VPN。`;
       }
 
       const webSafePlans: Array<PlainConflictSafePlan> = [];
@@ -1022,6 +1036,15 @@ export class SplitPlainLanguagePresenter {
           buttonLabel: `确认移除冲突直连（${conflictText}）`
         });
       }
+      if (resolution.mode === SplitTunnelMode.ALLOW_LIST && isBrowserManaged && !isFullOverride) {
+        webSafePlans.push({
+          available: true,
+          actionKind: 'expand_to_all_apps_smart',
+          title: '让更多应用跟随智能分流（含兼容容器，需确认）',
+          impactPreview: `切换为「手机上全部应用 + 智能分流（国内直连、其他境外走 VPN）」并保留 ${appName} 域名规则。会扩大到手机全部应用（含兼容容器内多个应用），未命中规则的境外连接走 VPN、局域网与手动直连保持直连、断线后停止代理；不能保证每个原生 App 全部连接均走 VPN，取消可还原原范围。`,
+          buttonLabel: '改为管理全部应用（需确认）'
+        });
+      }
 
       let statusNotice: string = '';
       let feasibleNextStep: string = '';
@@ -1036,6 +1059,9 @@ export class SplitPlainLanguagePresenter {
       } else if (isPartialOverride) {
         statusNotice = `只有部分网站使用 VPN：你手动设为直接打开的 ${conflictText} 优先级更高，对应网站仍会直接打开，其余（如 ${remainingText}）才走 VPN。`;
         feasibleNextStep = '可保留现有手动直连规则，或点下方确认移除冲突的手动直连网站让全部对应网站走 VPN。';
+      } else if (isBroadScopeMode) {
+        statusNotice = `未单独核实 ${appName} 原生应用身份；当前为大范围模式，${appName} 网站及域名规则会对已纳入范围的流量生效，但不能用网站命中证明整款原生 App 已走 VPN。`;
+        feasibleNextStep = `可直接勾选「总是用 VPN」或为 ${appName} 域名指定独立节点；如需缩回仅浏览器，可在上方范围调整。`;
       } else {
         statusNotice = `暂无法识别独立的 ${appName} 应用；目前仅可设置浏览器里的 ${appName} 网站规则。`;
         feasibleNextStep = `如需在手机浏览器中访问 ${appName} 网站，可选下方「总是用 VPN」（只影响浏览器里的 ${appName} 网站，不影响 ${appName} 应用）。`;
@@ -1047,7 +1073,9 @@ export class SplitPlainLanguagePresenter {
         currentPolicy: currentPolicy,
         scopeKindBadge: isFullOverride
           ? '被已有规则覆盖'
-          : (isPartialOverride ? '仅部分网站走 VPN' : '仅浏览器网站'),
+          : (isPartialOverride
+            ? '仅部分网站走 VPN'
+            : (isBroadScopeMode ? '网站规则（全应用范围）' : '仅浏览器网站')),
         statusNotice: statusNotice,
         feasibleNextStep: feasibleNextStep,
         isWebsiteRuleOnly: true,
@@ -1073,7 +1101,7 @@ export class SplitPlainLanguagePresenter {
           {
             policy: 'force_direct',
             label: '不用 VPN',
-            effectLine: `暂时无法识别这个应用，设置还没生效（仅支持设置浏览器里的 ${appName} 网站，不能单独让整款应用不用 VPN）。`,
+            effectLine: `暂时无法识别这个应用，设置还没生效（仅支持设置 ${appName} 网站规则，不能单独让整款应用不用 VPN）。`,
             enabled: false,
             selected: currentPolicy === 'force_direct'
           }
@@ -1084,12 +1112,15 @@ export class SplitPlainLanguagePresenter {
         targetProfileId: cleanAssignedPid,
         targetProfileName: cleanAssignedName,
         nodeAssignmentNote: isBrowserManaged && !isFullOverride
-          ? `可为浏览器里的 ${appName} 网站单独指定节点（例如领英选美国节点、Google 相册选新加坡节点）；未指定时默认跟随当前主节点。`
+          ? `可为 ${appName} 对应网站与域名单独指定节点（例如领英选美国节点、Google 相册选新加坡节点）；未指定时默认跟随当前主节点。`
           : ''
       };
     }
 
-    // CASE 3: Verified native app (e.g. 华为浏览器, or device-verified QQ / 微信 / etc.)
+    // CASE 3: Verified native app (e.g. 华为浏览器, canOpenLink-detected native apps, or opted-in reference QQ / 微信)
+    const isDeviceDetected: boolean = item.effectiveIdentitySourceZh.indexOf('检测到') >= 0;
+    const isAlreadyInAllowList: boolean = resolution.mode === SplitTunnelMode.ALLOW_LIST &&
+      resolution.trustedApplications.indexOf(verifiedBundle) >= 0;
     const cnOverlapConflict: boolean = item.candidate.hasCnOverlapRisk && resolution.routingPolicy !== 'global_proxy';
     const allAppsDirectConflict: boolean = resolution.mode === SplitTunnelMode.ALL_APPS;
     const isSoleAllowedApp: boolean = resolution.mode === SplitTunnelMode.ALLOW_LIST &&
@@ -1107,18 +1138,33 @@ export class SplitPlainLanguagePresenter {
     const statusParts: Array<string> = [];
     const nextStepParts: Array<string> = [];
 
-    if (hasReference) {
+    if (isDeviceDetected) {
+      statusParts.push('已在本机检测到该应用，但实际流量是否经过 VPN 仍未核实。');
+    } else if (hasReference) {
       statusParts.push('已选标识。本机是否已安装、实际流量是否经过 VPN 仍未核实。');
     }
     if (cnOverlapConflict) {
-      statusParts.push(`${appName}可能访问国内服务器，当前「国内网站直接打开」规则无法保证全部流量走 VPN。`);
-      nextStepParts.push(`若想让${appName}走 VPN，可用下方安全方案（只让指定应用全部用 VPN，不会偷偷扩大到全部应用）。`);
+      statusParts.push(`${appName}可能访问国内服务器，当前「国内网站直接打开」规则无法保证全部流量走 VPN；单隧道内同一名单共用同一套智能规则，无法同时让一款应用全走 VPN 而另一款智能分流。`);
+      nextStepParts.push(`若想保留华为浏览器并让 ${appName} 共同跟随智能分流，可选下方保留浏览器的方案；若需让 ${appName} 全部走 VPN，可选下方单独代理方案。`);
       safePlans.push({
         available: true,
         actionKind: 'allow_list_all_vpn',
         title: `安全方案：只让 ${appName} 等指定应用全部用 VPN`,
-        impactPreview: `改为「只管选中的应用 + 全部用 VPN」（仅包含已核实的指定走 VPN 应用），${appName}将纳入规则。此方案会替换原有范围，未选应用将直接联网。不会偷偷扩大到全部应用，且需你确认后生效。`,
+        impactPreview: `改为「只管选中的应用 + 全部用 VPN」（仅包含已核实的指定走 VPN 应用），${appName}将纳入规则。此方案会替换原有范围，未选应用（含浏览器）将直接联网。不会偷偷扩大到全部应用，且需你确认后生效。`,
         buttonLabel: `采用安全方案让 ${appName} 用 VPN`
+      });
+    }
+    if (
+      resolution.mode === SplitTunnelMode.ALLOW_LIST &&
+      !isAlreadyInAllowList &&
+      !isHuaweiBrowserEntry
+    ) {
+      safePlans.push({
+        available: true,
+        actionKind: 'add_app_follow_smart',
+        title: `让 ${appName} 跟随智能分流（保留已有浏览器）`,
+        impactPreview: `保留当前已选名单（如华为浏览器），新增 ${appName} 共同跟随智能分流（国内网站直接打开，其他境外网站用 VPN）。单隧道内同一名单共用同一套规则，无法保障其中一款全走 VPN 而另一款智能分流；需你确认后生效，取消可还原原范围。`,
+        buttonLabel: `让 ${appName} 跟随智能分流（保留浏览器，需确认）`
       });
     }
     if (designatedZeroConflict) {
@@ -1203,7 +1249,9 @@ export class SplitPlainLanguagePresenter {
       stableId: item.candidate.stableId,
       appName: appName,
       currentPolicy: currentPolicy,
-      scopeKindBadge: isHuaweiBrowserEntry ? '已核实浏览器' : (hasReference ? '已选标识' : '已核实应用'),
+      scopeKindBadge: isHuaweiBrowserEntry
+        ? '已核实浏览器'
+        : (isDeviceDetected ? '本机已识别' : (hasReference ? '已选标识' : '已核实应用')),
       statusNotice: statusNotice,
       feasibleNextStep: feasibleNextStep,
       isWebsiteRuleOnly: false,
@@ -1333,6 +1381,7 @@ export class SplitPlainLanguagePresenter {
           isReadyForNextConnect: readyNextConnect,
           isPartialEffective: false,
           isWebsiteRuleOnly: false,
+          canSelectTargetNode: false,
           detailLine: nativeDetail,
           feasibleNextStep: resolution.requiresScopeConfirmation
             ? '请先确认上方范围变化，设置才会生效。'
@@ -1347,26 +1396,29 @@ export class SplitPlainLanguagePresenter {
           targetProfileName: ''
         });
       } else if (a.effectiveStatus === 'effective_service_rule_shared_container') {
+        const isBroadScopeMode: boolean = resolution.mode === SplitTunnelMode.ALL_APPS ||
+          resolution.mode === SplitTunnelMode.BYPASS_LIST;
         const nodeDetailPart: string = rowNodeName.length > 0 ? `（使用节点：${rowNodeName}）` : '';
         const webLine: string = isBrowserOnly
           ? `只影响浏览器里的 ${a.name} 网站${nodeDetailPart}，不影响 ${a.name} 应用。`
           : (resolution.mode === SplitTunnelMode.ALLOW_LIST
             ? `只影响已选浏览器里的 ${a.name} 网站${nodeDetailPart}，不影响独立的 ${a.name} 应用。`
-            : `会影响浏览器里的 ${a.name} 网站${nodeDetailPart}，暂无法单独识别独立的 ${a.name} 应用。`);
+            : `按域名规则对已纳入范围的流量生效${nodeDetailPart}；未单独核实 ${a.name} 原生应用身份，不能据此认定整款原生 App 所有连接均已走 VPN。`);
         out.push({
           stableId: a.stableId,
           name: a.name,
           policy: a.policy,
           policyLabel: policyLabel,
-          statusBadge: `仅浏览器网站 · ${timingTag}`,
+          statusBadge: isBroadScopeMode ? `网站规则（全应用范围） · ${timingTag}` : `仅浏览器网站 · ${timingTag}`,
           isEffective: liveActiveNow,
           isReadyForNextConnect: readyNextConnect,
           isPartialEffective: false,
           isWebsiteRuleOnly: true,
+          canSelectTargetNode: true,
           detailLine: webLine,
           feasibleNextStep: resolution.requiresScopeConfirmation
-            ? '请先确认上方范围变化，浏览器网站规则才会生效。'
-            : (isFailedSession ? '当前连接未成功，浏览器网站规则暂未生效。' : ''),
+            ? '请先确认上方范围变化，网站规则才会生效。'
+            : (isFailedSession ? '当前连接未成功，网站规则暂未生效。' : ''),
           conflictingDomainsText: '',
           overriddenDomainsText: '',
           remainingProxyDomainsText: '',

@@ -58,6 +58,7 @@ import type {
 import { TrafficHistoryStore } from '../core/TrafficHistoryStore';
 import type { TrafficPeriodView } from '../core/TrafficHistoryStore';
 import type { TrafficRateSample } from '../core/TrafficRateTracker';
+import type { SingleAppProbeResult } from '../core/HarmonyNativeAppProbeCatalog';
 import { HarmonyAppVisibilityService } from '../services/HarmonyAppVisibilityService';
 import type { AppDiscoveryReport } from '../services/HarmonyAppVisibilityService';
 import { HarmonyAssetVaultBackend } from '../services/HarmonyAssetVaultBackend';
@@ -230,6 +231,7 @@ struct Index {
     lastOperationNote: ''
   };
   @State private api26DisclosureText: string = HarmonyAppVisibilityService.API26_BOUNDARY_DISCLOSURE_ZH;
+  @State private splitDetectedNativeAppNames: Array<string> = [];
   @State private splitResolution: EffectiveSplitResolution = {
     valid: true,
     mode: SplitTunnelMode.ALLOW_LIST,
@@ -345,9 +347,7 @@ struct Index {
 
     this.profileStore = new ProfileStore(fileBackend, vault);
     this.splitStore = new SplitTunnelStore(fileBackend, this.serviceGroupsDoc);
-    const discovery: AppDiscoveryReport = HarmonyAppVisibilityService.discoverLocalCapability();
-    this.api26DisclosureText = discovery.api26BoundaryDisclosureZh;
-    this.splitStore.setDiscoveredNativeApps(discovery.discoveredApps);
+    this.refreshDeviceAppDiscovery();
 
     this.trafficStore = new TrafficHistoryStore(fileBackend);
     this.settingsStore = new AppSettingsStore(fileBackend);
@@ -397,6 +397,22 @@ struct Index {
   }
 
   /**
+   * Lawfully detects installed official HarmonyOS NEXT native apps via declared module.json5 querySchemes
+   * and merges them WITHOUT clobbering user opt-ins or mutating active VPN scope.
+   */
+  private refreshDeviceAppDiscovery(): void {
+    if (this.splitStore === null) {
+      return;
+    }
+    const discovery: AppDiscoveryReport = HarmonyAppVisibilityService.discoverLocalCapability();
+    this.api26DisclosureText = discovery.api26BoundaryDisclosureZh;
+    this.splitDetectedNativeAppNames = discovery.detectedAppNames.slice();
+    this.splitStore.setDiscoveredNativeApps(discovery.discoveredApps);
+    const selfBundle: string = this.probeService !== null ? this.probeService.getSelfBundleName() : '';
+    this.splitStore.mergeDetectedNativeIdentities(discovery.verifiedIdentities, selfBundle);
+  }
+
+  /**
    * Hardware/gesture back handling: prioritizes closing open modals & secondary subpages
    * before returning to the Home tab or letting the system exit the page.
    */
@@ -434,6 +450,10 @@ struct Index {
     if (this.probeService !== null) {
       this.lastPowerSnap = this.probeService.samplePowerAndDevice();
       this.powerModeStatusText = ClientFormatters.powerModeLabel(this.lastPowerSnap.powerMode);
+    }
+    this.refreshDeviceAppDiscovery();
+    if (this.activeTab === 2) {
+      this.refreshSplitView();
     }
     if (this.controller !== null) {
       this.controller.onVisibilityChanged(true, this.lastPowerSnap);
@@ -1559,6 +1579,7 @@ struct Index {
       if (tabIdx === 1) {
         this.refreshProfilesView();
       } else if (tabIdx === 2) {
+        this.refreshDeviceAppDiscovery();
         this.refreshSplitView();
       } else if (tabIdx === 3) {
         this.settingsFeedbackText = '';
@@ -1664,6 +1685,7 @@ struct Index {
             },
             onOpenSplitTab: () => {
               this.activeTab = 2;
+              this.refreshDeviceAppDiscovery();
               this.refreshSplitView();
             },
             onReconnectApplyChanges: () => {
@@ -1825,6 +1847,7 @@ struct Index {
             splitMode: this.splitMode,
             routingPolicy: this.splitRoutingPolicy,
             allApps: this.splitAllApps,
+            detectedNativeAppNames: this.splitDetectedNativeAppNames,
             priorityApps: this.splitPriorityApps,
             quickShortcutApps: this.splitQuickShortcuts,
             moreCommonApps: this.splitMoreCommonApps,
@@ -1926,6 +1949,12 @@ struct Index {
                 this.handleApplySplitMutation(res, '已更新应用列表');
               }
             },
+            onToggleNativeAppInScope: (bundleName: string) => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.toggleAppSelection(bundleName, this.probeService.getSelfBundleName());
+                this.handleApplySplitMutation(res, '已更新应用范围（请在上方查看影响并确认）');
+              }
+            },
             onAddDomainException: (domain: string, target: 'direct' | 'proxy') => {
               if (this.splitStore !== null && this.probeService !== null) {
                 const res = this.splitStore.addUserDomainException(domain, target, this.probeService.getSelfBundleName());
@@ -1961,6 +1990,21 @@ struct Index {
                 this.splitCatalogSearchResults = query.trim().length > 0
                   ? this.splitStore.searchCatalogApps(query, category)
                   : [];
+              }
+            },
+            onProbeSingleNativeApp: (stableId: string) => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const probeRes: SingleAppProbeResult = HarmonyAppVisibilityService.probeSingleCandidate(stableId);
+                if (probeRes.status === 'detected' && probeRes.identityRecord !== null) {
+                  this.splitStore.mergeDetectedNativeIdentities(
+                    [probeRes.identityRecord],
+                    this.probeService.getSelfBundleName()
+                  );
+                  this.refreshDeviceAppDiscovery();
+                  this.refreshSplitView();
+                }
+                this.splitFeedbackError = probeRes.status === 'permission_or_error_unknown';
+                this.splitFeedbackText = probeRes.messageZh;
               }
             },
             onEnableReferenceIdentity: (stableId: string) => {
@@ -2004,6 +2048,12 @@ struct Index {
                 if (actionKind === 'allow_list_all_vpn') {
                   const res = this.splitStore.applySafeForceVpnPlanForCandidate(stableId, selfBundle);
                   this.handleApplySplitMutation(res, '已准备安全方案：只让指定应用全部用 VPN');
+                } else if (actionKind === 'add_app_follow_smart') {
+                  const res = this.splitStore.addNativeAppToSmartScope(stableId, selfBundle);
+                  this.handleApplySplitMutation(res, '已准备加入分流范围并保留原有应用，请在上方查看影响并确认');
+                } else if (actionKind === 'expand_to_all_apps_smart') {
+                  const res = this.splitStore.applyExpandToAllAppsForServiceCandidate(stableId, selfBundle);
+                  this.handleApplySplitMutation(res, '已准备开启手机上全部应用的智能分流，请在上方查看影响并确认');
                 } else if (actionKind === 'bypass_list_direct') {
                   const res = this.splitStore.applySafeForceDirectPlanForCandidate(stableId, selfBundle);
                   this.handleApplySplitMutation(res, '已切换为「排除所选应用」以让该应用不用 VPN');

@@ -1343,6 +1343,48 @@ export class SmartRoutingRules {
    *     - overseas_proxy:  proxy  (dns-remote)
    *     - global_proxy:    proxy  (dns-remote)
    */
+  /**
+   * Canonical deterministic ordering for per-service outbound assignments.
+   * Shared by SmartRoutingRules.evaluateTarget (preview) and ProfileConfigManager.buildSingBoxConfig
+   * (route + DNS rules) so shared CDN hosts like static.xx.fbcdn.net resolve to the EXACT same
+   * node in preview, sing-box routing, and sing-box DNS regardless of which node is currently
+   * selected as primary.
+   */
+  public static orderServiceOutboundAssignments(
+    assignments: Array<ServiceOutboundAssignment>
+  ): Array<ServiceOutboundAssignment> {
+    const dedupByService: Map<string, ServiceOutboundAssignment> = new Map<string, ServiceOutboundAssignment>();
+    for (let i = 0; i < assignments.length; i++) {
+      const asg: ServiceOutboundAssignment = assignments[i];
+      const sid: string = asg.serviceId.trim();
+      const pid: string = asg.profileId.trim();
+      if (sid.length === 0 || pid.length === 0 || dedupByService.has(sid)) {
+        continue;
+      }
+      dedupByService.set(sid, {
+        serviceId: sid,
+        profileId: pid,
+        profileName: asg.profileName,
+        outboundTag: asg.outboundTag,
+        dnsServerTag: asg.dnsServerTag
+      });
+    }
+    const ordered: Array<ServiceOutboundAssignment> = [];
+    dedupByService.forEach((v: ServiceOutboundAssignment) => {
+      ordered.push(v);
+    });
+    ordered.sort((a: ServiceOutboundAssignment, b: ServiceOutboundAssignment): number => {
+      if (a.serviceId < b.serviceId) {
+        return -1;
+      }
+      if (a.serviceId > b.serviceId) {
+        return 1;
+      }
+      return 0;
+    });
+    return ordered;
+  }
+
   public static evaluateTarget(
     target: string,
     selection: SmartRoutingSelection,
@@ -1400,10 +1442,14 @@ export class SmartRoutingRules {
       };
     }
 
-    // 4A. Per-service dedicated node assignments (evaluated strictly on each service's OWN rules before default proxy)
-    const assignments: Array<ServiceOutboundAssignment> = selection.serviceOutboundAssignments !== undefined
+    // 4A. Per-service dedicated node assignments (canonical sorted serviceId order — identical to buildSingBoxConfig!)
+    const rawAssignments: Array<ServiceOutboundAssignment> = selection.serviceOutboundAssignments !== undefined
       ? selection.serviceOutboundAssignments
       : [];
+    const assignments: Array<ServiceOutboundAssignment> = SmartRoutingRules.orderServiceOutboundAssignments(rawAssignments);
+    let winningAssignment: ServiceOutboundAssignment | null = null;
+    let winningService: ServiceRuleItem | null = null;
+    const conflictingServiceTitles: Array<string> = [];
     for (let i = 0; i < assignments.length; i++) {
       const asg: ServiceOutboundAssignment = assignments[i];
       const svcItem: ServiceRuleItem | null = SmartRoutingRules.findServiceItemById(serviceDoc, asg.serviceId);
@@ -1413,19 +1459,30 @@ export class SmartRoutingRules {
       const matchedOwn: boolean = (!isIp && SmartRoutingRules.matchesDomainOrSuffix(normTarget, svcItem.domains, svcItem.domainSuffixes)) ||
         (isIp && SmartRoutingRules.matchesAnyCidr(normTarget, svcItem.ipCidrs));
       if (matchedOwn) {
-        return {
-          target: normTarget,
-          outbound: 'proxy',
-          outboundTag: asg.outboundTag,
-          dnsServer: 'dns-remote',
-          dnsServerTag: asg.dnsServerTag,
-          assignedProfileId: asg.profileId,
-          assignedProfileName: asg.profileName,
-          priorityLayer: 'designated_service',
-          matchedDetail: `命中指定节点服务规则（${svcItem.titleZh} -> ${asg.profileName}）`,
-          caveatZh: svcItem.sharedCdnNoteZh
-        };
+        if (winningAssignment === null) {
+          winningAssignment = asg;
+          winningService = svcItem;
+        } else if (asg.profileId !== winningAssignment.profileId) {
+          conflictingServiceTitles.push(`${svcItem.titleZh}(${asg.profileName})`);
+        }
       }
+    }
+    if (winningAssignment !== null && winningService !== null) {
+      const sharedConflictNote: string = conflictingServiceTitles.length > 0
+        ? `共享资源域名（同时匹配 ${winningService.titleZh} 与 ${conflictingServiceTitles.join('、')}），按统一顺序优先走 ${winningService.titleZh} 对应节点，预览、路由与 DNS 保持一致。`
+        : winningService.sharedCdnNoteZh;
+      return {
+        target: normTarget,
+        outbound: 'proxy',
+        outboundTag: winningAssignment.outboundTag,
+        dnsServer: 'dns-remote',
+        dnsServerTag: winningAssignment.dnsServerTag,
+        assignedProfileId: winningAssignment.profileId,
+        assignedProfileName: winningAssignment.profileName,
+        priorityLayer: 'designated_service',
+        matchedDetail: `命中指定节点服务规则（${winningService.titleZh} -> ${winningAssignment.profileName}）`,
+        caveatZh: sharedConflictNote
+      };
     }
 
     // 4B. Designated enabled overseas services (takes precedence over generic CN/CDN rules!)

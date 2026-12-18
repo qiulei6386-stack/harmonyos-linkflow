@@ -565,6 +565,27 @@ export class SplitTunnelStore {
     selfBundleName: string = ''
   ): SplitMutationResult {
     const clean: Array<VerifiedAppIdentityRecord> = this.sanitizeVerifiedOverrides(records);
+    let overridesUnchanged: boolean = clean.length === this.verifiedIdentityOverrides.length;
+    if (overridesUnchanged) {
+      for (let i = 0; i < clean.length; i++) {
+        const a: VerifiedAppIdentityRecord = clean[i];
+        const b: VerifiedAppIdentityRecord = this.verifiedIdentityOverrides[i];
+        if (a.stableId !== b.stableId || a.bundleName !== b.bundleName || a.sourceZh !== b.sourceZh) {
+          overridesUnchanged = false;
+          break;
+        }
+      }
+    }
+    if (overridesUnchanged) {
+      const noChangeCheck: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
+      return {
+        ok: true,
+        errorMessage: '',
+        affectedCount: clean.length,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: noChangeCheck.requiresScopeConfirmation
+      };
+    }
     this.verifiedIdentityOverrides = clean;
 
     // Synchronize existing app exceptions with newly verified HarmonyOS identities
@@ -609,6 +630,69 @@ export class SplitTunnelStore {
       skippedUnverifiedCount: 0,
       requiresConfirmation: check.requiresScopeConfirmation
     };
+  }
+
+  /**
+   * Merges real on-device `canOpenLink`-detected HarmonyOS native app identities WITHOUT:
+   * - removing previously opted-in reference identities (`enableReferenceIdentity`),
+   * - mutating active VPN scope / selectedBundles / routingPolicy,
+   * - activating any dormant exception from an earlier unverified state.
+   * Writes to disk ONLY if the merged identity list actually changed.
+   */
+  public mergeDetectedNativeIdentities(
+    detectedRecords: Array<VerifiedAppIdentityRecord>,
+    selfBundleName: string = ''
+  ): number {
+    const cleanDetected: Array<VerifiedAppIdentityRecord> = this.sanitizeVerifiedOverrides(detectedRecords);
+    const trimmedSelf: string = selfBundleName.trim();
+    let changed: boolean = false;
+
+    for (let i = 0; i < cleanDetected.length; i++) {
+      const rec: VerifiedAppIdentityRecord = cleanDetected[i];
+      if (rec.bundleName === trimmedSelf || rec.bundleName === DEFAULT_CONSERVATIVE_BUNDLE) {
+        continue;
+      }
+      // Never auto-activate a dormant non-auto exception that existed before identity detection
+      if (
+        this.getAppExceptionPolicy(rec.stableId) !== 'auto' ||
+        this.confirmedAppExceptionsSnapshot.some((ex: AppExceptionRecord): boolean => ex.stableId === rec.stableId)
+      ) {
+        continue;
+      }
+      let existingIdx: number = -1;
+      for (let j = 0; j < this.verifiedIdentityOverrides.length; j++) {
+        if (this.verifiedIdentityOverrides[j].stableId === rec.stableId) {
+          existingIdx = j;
+          break;
+        }
+      }
+      if (existingIdx >= 0) {
+        const cur: VerifiedAppIdentityRecord = this.verifiedIdentityOverrides[existingIdx];
+        if (cur.bundleName === rec.bundleName && cur.sourceZh !== rec.sourceZh) {
+          this.verifiedIdentityOverrides[existingIdx] = {
+            stableId: cur.stableId,
+            bundleName: cur.bundleName,
+            sourceZh: rec.sourceZh,
+            verifiedDate: cur.verifiedDate,
+            platformVersion: cur.platformVersion
+          };
+          changed = true;
+        }
+      } else {
+        const bundleAlreadyUsed: boolean = this.verifiedIdentityOverrides.some(
+          (ov: VerifiedAppIdentityRecord): boolean => ov.bundleName === rec.bundleName
+        );
+        if (!bundleAlreadyUsed) {
+          this.verifiedIdentityOverrides.push(rec);
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      this.persist();
+    }
+    return this.verifiedIdentityOverrides.length;
   }
 
   /**
@@ -1294,6 +1378,107 @@ export class SplitTunnelStore {
         this.selectedBundles.push(DEFAULT_CONSERVATIVE_BUNDLE);
       }
     }
+    return this.setAppException(stableId, 'force_vpn', selfBundleName);
+  }
+
+  /**
+   * Adds a verified native HarmonyOS app (e.g. QQ, 微信, 哔哩哔哩, 淘宝) into the existing ALLOW_LIST
+   * so it follows smart routing (CN direct + overseas VPN) WHILE PRESERVING existing selections
+   * such as Huawei Browser!
+   * - Captures preSafePlanScopeSnapshot BEFORE mutating so canceling restores the exact prior scope.
+   * - Never silently confirms: expanding ALLOW_LIST always requires bound user confirmation.
+   * - Respects API 26 256-app cap and excludes LinkFlow self bundle.
+   */
+  public addNativeAppToSmartScope(stableId: string, selfBundleName: string = ''): SplitMutationResult {
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
+    const verifiedBundle: string = this.resolveVerifiedBundleForCandidate(stableId);
+    const trimmedSelf: string = selfBundleName.trim();
+    if (cand === null || verifiedBundle.length === 0) {
+      return {
+        ok: false,
+        errorMessage: '暂时无法识别这个应用，设置还没生效。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 1,
+        requiresConfirmation: false
+      };
+    }
+    if (trimmedSelf.length > 0 && verifiedBundle === trimmedSelf) {
+      return {
+        ok: false,
+        errorMessage: '不能把 LinkFlow 自身加入 VPN 列表。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
+    if (this.mode === SplitTunnelMode.ALLOW_LIST && this.selectedBundles.indexOf(verifiedBundle) >= 0) {
+      const alreadyCheck: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(trimmedSelf);
+      return {
+        ok: true,
+        errorMessage: '',
+        affectedCount: this.selectedBundles.length,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: alreadyCheck.requiresScopeConfirmation
+      };
+    }
+    if (this.mode === SplitTunnelMode.ALLOW_LIST && this.selectedBundles.length >= API26_MAX_SPLIT_APPS) {
+      return {
+        ok: false,
+        errorMessage: `当前系统单次最多选择 ${API26_MAX_SPLIT_APPS} 个应用，请先移除其他项后再添加。`,
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
+
+    this.capturePreSafePlanIfUnset(stableId, cand.name);
+    if (this.mode === SplitTunnelMode.BYPASS_LIST) {
+      const exIdx: number = this.selectedBundles.indexOf(verifiedBundle);
+      if (exIdx >= 0) {
+        this.selectedBundles.splice(exIdx, 1);
+      }
+    } else if (this.mode === SplitTunnelMode.ALLOW_LIST) {
+      if (this.selectedBundles.indexOf(verifiedBundle) < 0) {
+        this.selectedBundles.push(verifiedBundle);
+      }
+    }
+    if (this.routingPolicy !== 'overseas_proxy') {
+      this.routingPolicy = 'overseas_proxy';
+    }
+    this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
+    this.persist();
+    const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(trimmedSelf);
+    return {
+      ok: true,
+      errorMessage: '',
+      affectedCount: this.selectedBundles.length,
+      skippedUnverifiedCount: 0,
+      requiresConfirmation: check.requiresScopeConfirmation
+    };
+  }
+
+  /**
+   * User-confirmed optional upgrade from conservative browser-only ALLOW_LIST to ALL_APPS + smart CN-direct
+   * so service domain rules apply across all traffic inside the managed scope.
+   * Always records preSafePlanScopeSnapshot and requires explicit confirmation (NEVER silent!).
+   */
+  public applyExpandToAllAppsForServiceCandidate(
+    stableId: string,
+    selfBundleName: string = ''
+  ): SplitMutationResult {
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
+    if (cand === null || cand.linkedServiceIds.length === 0) {
+      return {
+        ok: false,
+        errorMessage: '未找到对应的服务规则。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
+    this.capturePreSafePlanIfUnset(stableId, cand.name);
+    this.mode = SplitTunnelMode.ALL_APPS;
+    this.routingPolicy = 'overseas_proxy';
     return this.setAppException(stableId, 'force_vpn', selfBundleName);
   }
 

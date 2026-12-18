@@ -267,6 +267,15 @@ def main() -> int:
     if diff_r5.returncode != 0 or diff_r5.stdout.strip():
         errors.append("Historical Stage 2 Round 5 archive or locked smart-routing/candidate docs were unexpectedly modified!")
 
+    diff_r7 = subprocess.run(
+        ["git", "diff", "f9fa772", "--", "tests/stage2/2026-12-18-round7"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if diff_r7.returncode != 0 or diff_r7.stdout.strip():
+        errors.append("Historical Stage 2 Round 7 archive (tests/stage2/2026-12-18-round7) was unexpectedly modified!")
+
     # 7. Verify build script syntax, ohos-go overlay patch verifier, ELF verifier, and Round 3 & Round 4 repros
     sh_chk = subprocess.run(["bash", "-n", str(REPO_ROOT / "scripts" / "build_libsingbox_ohos.sh")], capture_output=True, text=True)
     if sh_chk.returncode != 0:
@@ -300,7 +309,7 @@ def main() -> int:
         if r4_chk.returncode != 0:
             errors.append(f"Round 4 recovery-integration.mjs --check failed:\n{r4_chk.stderr}\n{r4_chk.stdout}")
 
-    # 8. Verify LinkFlow v1 daily client + Round 5 P0/P1/P2 modules, icons, licenses, zero-ID UI, & strict ArkTS
+    # 8. Verify LinkFlow v1 daily client + Round 5/7 P0/P1/P2 modules, icons, licenses, zero-ID UI, & strict ArkTS
     required_v1_core = (
         "TunnelRebuildGuard.ets",
         "StopVerificationCoordinator.ets",
@@ -316,6 +325,7 @@ def main() -> int:
         "RulePackManager.ets",
         "AppSearchCatalogData.ets",
         "AppSearchEngine.ets",
+        "HarmonyNativeAppProbeCatalog.ets",
         "HomeConnectionUiPolicy.ets",
         "TrafficHistoryStore.ets",
         "AppSettingsStore.ets",
@@ -496,6 +506,7 @@ def main() -> int:
         "overseas_routing_coverage.test.mjs",
         "per_app_node_routing.test.mjs",
         "p0_stale_reattach_and_seq.test.mjs",
+        "native_detection_allapps_orb.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():
