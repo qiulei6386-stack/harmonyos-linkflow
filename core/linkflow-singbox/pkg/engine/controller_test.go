@@ -549,14 +549,25 @@ func TestFdBreakdownSanitizedClassification(t *testing.T) {
 		"anon_inode:[eventfd]",
 		"/dev/null",
 		"/data/app/sandbox/secret_config.json",
+		"/data/storage/el2/base/haps/entry/files/linkflow_probe/singbox_metrics.json",
+		"/system/lib64/libarkruntime.so",
+		"/proc/self/fd",
+		"/memfd:ipc_parcel (deleted)",
+		"/data/storage/el2/base/cache/foo.tmp (deleted)",
+		"/custom/other_file",
 		"",
 	}
 	b := ClassifyProcFdTargets(targets, inodes)
 	if b.Total != len(targets) || b.SocketTotal != 5 || b.TcpSockets != 1 || b.UdpSockets != 1 ||
 		b.UnixSockets != 1 || b.NetlinkSockets != 1 || b.OtherSockets != 1 ||
 		b.Pipe != 1 || b.AnonInodeEventpoll != 1 || b.AnonInodeOther != 1 ||
-		b.DevNode != 1 || b.RegularFile != 1 || b.Other != 1 {
+		b.DevNode != 1 || b.RegularFile != 7 ||
+		b.RegularAppSandbox != 2 || b.RegularSystem != 1 || b.RegularProcSys != 1 ||
+		b.RegularTmpMem != 2 || b.RegularOther != 1 || b.Other != 1 {
 		t.Fatalf("unexpected FdBreakdown classification: %+v", b)
+	}
+	if b.RegularAppSandbox+b.RegularSystem+b.RegularProcSys+b.RegularTmpMem+b.RegularOther != b.RegularFile {
+		t.Fatalf("expected regular-file sub-categories to equal RegularFile: %+v", b)
 	}
 
 	live := CollectFdBreakdown()
@@ -566,6 +577,10 @@ func TestFdBreakdownSanitizedClassification(t *testing.T) {
 	sum := live.SocketTotal + live.Pipe + live.AnonInodeEventpoll + live.AnonInodeOther + live.DevNode + live.RegularFile + live.Other
 	if sum != live.Total {
 		t.Fatalf("expected breakdown categories sum (%d) == Total (%d): %+v", sum, live.Total, live)
+	}
+	regSum := live.RegularAppSandbox + live.RegularSystem + live.RegularProcSys + live.RegularTmpMem + live.RegularOther
+	if regSum != live.RegularFile {
+		t.Fatalf("expected live regular-file sub-categories sum (%d) == RegularFile (%d): %+v", regSum, live.RegularFile, live)
 	}
 }
 

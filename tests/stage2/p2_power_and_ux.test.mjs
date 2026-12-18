@@ -307,4 +307,25 @@ describe('P2: Preserved UX Items (White Strip Guard, Light Theme, Unified Auto-I
     const b64Body = Buffer.from('vless://11111111-1111-4111-8111-111111111111@edge.example.invalid:443#N1\n').toString('base64');
     assert.equal(ProfileImportParser.detectAutoImportKind(b64Body), 'offline_body');
   });
+
+  test('6. P2 Round 7 power/FD refinements: demand-driven foreground timer, single-scan wake metrics, sanitized regular-file FD sub-categories, and Round 8 unplugged runbook', () => {
+    const indexSrc = fs.readFileSync(path.join(ETS_ROOT, 'pages', 'Index.ets'), 'utf8');
+    assert.ok(indexSrc.includes('shouldRunForegroundDisplayTimer()'), 'Index.ets must gate foreground timer by active session + visible telemetry screen');
+    assert.ok(indexSrc.includes('ensureForegroundDisplayTimerState()'), 'Index.ets must reconcile foreground timer state on tab/state transitions');
+
+    const extSrc = fs.readFileSync(path.join(ETS_ROOT, 'vpn', 'LinkFlowVpnExtensionAbility.ets'), 'utf8');
+    assert.ok(extSrc.includes('preSampledRaw?: CoreRuntimeMetricsSnapshot | null'), 'Extension must support reusing sampled metrics on wake');
+    assert.ok(extSrc.includes('appliedPowerUpdate ? null : sampledRaw'), 'Extension must avoid redundant /proc scans when power mode did not change');
+
+    const modelsSrc = fs.readFileSync(path.join(ETS_ROOT, 'common', 'ProbeModels.ets'), 'utf8');
+    for (const field of ['regularAppSandbox?', 'regularSystem?', 'regularProcSys?', 'regularTmpMem?', 'regularOther?', 'maxIdleAgeMs?', 'idleOver5mActive?']) {
+      assert.ok(modelsSrc.includes(field), `ProbeModels.ets missing sanitized field ${field}`);
+    }
+
+    const runbookSrc = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'stage2-device-test-runbook.md'), 'utf8');
+    assert.ok(runbookSrc.includes('第八轮真机验收方案'), 'Runbook must contain Round 8 acceptance plan');
+    assert.ok(runbookSrc.includes('USB 供电数据严禁用来证明实际续航或省电改善'), 'Runbook must explicitly disqualify USB 80% battery readings');
+    assert.ok(runbookSrc.includes('regularAppSandbox'), 'Runbook must specify regular-file FD sub-category tracking');
+  });
 });
+

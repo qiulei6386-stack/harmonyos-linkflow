@@ -406,8 +406,11 @@ struct ProbeDebugPage {
     if (fd === undefined || fd.total < 0) {
       return 'FD 分类: 暂无数据';
     }
+    const regDetail: string = (fd.regularAppSandbox !== undefined || fd.regularSystem !== undefined)
+      ? `(app=${fd.regularAppSandbox ?? 0}/sys=${fd.regularSystem ?? 0}/proc=${fd.regularProcSys ?? 0}/tmp=${fd.regularTmpMem ?? 0}/oth=${fd.regularOther ?? 0})`
+      : '';
     return `FD 分类 · total=${fd.total} sock=${fd.socketTotal}(tcp=${fd.tcpSockets}/udp=${fd.udpSockets}/unix=${fd.unixSockets}/nl=${fd.netlinkSockets}/oth=${fd.otherSockets}) ` +
-      `pipe=${fd.pipe} epoll=${fd.anonInodeEventpoll} anon=${fd.anonInodeOther} dev=${fd.devNode} file=${fd.regularFile}`;
+      `pipe=${fd.pipe} epoll=${fd.anonInodeEventpoll} anon=${fd.anonInodeOther} dev=${fd.devNode} file=${fd.regularFile}${regDetail}`;
   }
 
   private buildCurrentAuthorizedProfile(): AuthorizedOutboundProfile {

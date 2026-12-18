@@ -173,7 +173,7 @@ export class EventLogBuffer {
           em.tunChannelAlive === false ? 0 : 1,
           em.lastErrorCode ?? '',
           em.fdBreakdown !== undefined
-            ? `${em.fdBreakdown.socketTotal}:${em.fdBreakdown.tcpSockets}:${em.fdBreakdown.udpSockets}:${em.fdBreakdown.anonInodeEventpoll}:${em.fdBreakdown.anonInodeOther}:${em.fdBreakdown.regularFile}`
+            ? `${em.fdBreakdown.socketTotal}:${em.fdBreakdown.tcpSockets}:${em.fdBreakdown.udpSockets}:${em.fdBreakdown.anonInodeEventpoll}:${em.fdBreakdown.anonInodeOther}:${em.fdBreakdown.regularFile}:${em.fdBreakdown.regularAppSandbox ?? 0}:${em.fdBreakdown.regularSystem ?? 0}:${em.fdBreakdown.regularProcSys ?? 0}:${em.fdBreakdown.regularTmpMem ?? 0}`
             : '',
           em.connectionLifecycle !== undefined
             ? `${em.connectionLifecycle.stream.active}:${em.connectionLifecycle.packet.active}:${em.connectionLifecycle.flow.active}:${em.connectionLifecycle.halfClosedActive}:${em.connectionLifecycle.staleReclaimed}`

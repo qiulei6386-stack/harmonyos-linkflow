@@ -502,10 +502,43 @@ struct Index {
     }
   }
 
+  private shouldRunForegroundDisplayTimer(): boolean {
+    if (!this.uiVisible) {
+      return false;
+    }
+    if (this.isVerifyingConnection || this.isBusy || this.isStoppingBusy) {
+      return true;
+    }
+    const sessionActive: boolean =
+      this.connState === ConnectionState.CONNECTED ||
+      this.connState === ConnectionState.CONNECTING ||
+      this.connState === ConnectionState.RETRYING ||
+      this.connState === ConnectionState.DISCONNECTING;
+    if (!sessionActive) {
+      return false;
+    }
+    // Only poll foreground telemetry on screens displaying live duration/speed/stats;
+    // static tabs (Profiles / Split / Settings) stay purely event-driven to save battery & file I/O.
+    return this.activeTab === 0 || this.subPage === 'traffic_stats';
+  }
+
+  private ensureForegroundDisplayTimerState(): void {
+    if (this.shouldRunForegroundDisplayTimer()) {
+      if (this.fgTimerId < 0) {
+        this.startForegroundDisplayTimer();
+      }
+    } else {
+      this.stopForegroundDisplayTimer();
+    }
+  }
+
   private startForegroundDisplayTimer(): void {
     this.stopForegroundDisplayTimer();
+    if (!this.shouldRunForegroundDisplayTimer()) {
+      return;
+    }
     this.fgTimerId = setInterval(() => {
-      if (!this.uiVisible) {
+      if (!this.shouldRunForegroundDisplayTimer()) {
         this.stopForegroundDisplayTimer();
         return;
       }
@@ -656,6 +689,7 @@ struct Index {
     } else if (this.subPage === 'diagnostics_log') {
       this.logEvents = this.probeService.readEvents();
     }
+    this.ensureForegroundDisplayTimerState();
   }
 
   private refreshPlainSplitPresentations(): void {
@@ -1576,7 +1610,9 @@ struct Index {
     .onClick(() => {
       this.subPage = 'none';
       this.activeTab = tabIdx;
-      if (tabIdx === 1) {
+      if (tabIdx === 0) {
+        this.syncRuntimeAndRefreshUi();
+      } else if (tabIdx === 1) {
         this.refreshProfilesView();
       } else if (tabIdx === 2) {
         this.refreshDeviceAppDiscovery();
@@ -1585,6 +1621,7 @@ struct Index {
         this.settingsFeedbackText = '';
         this.syncRuntimeAndRefreshUi();
       }
+      this.ensureForegroundDisplayTimerState();
     })
   }
 
@@ -1600,6 +1637,7 @@ struct Index {
             canStepForward: this.canStepStatsForward(),
             onBack: () => {
               this.subPage = 'none';
+              this.ensureForegroundDisplayTimerState();
             },
             onSwitchPeriod: (kind: 'daily' | 'weekly') => {
               this.statsPeriodKind = kind;

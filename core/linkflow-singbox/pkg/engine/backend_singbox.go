@@ -392,10 +392,11 @@ func (t *linkflowTrafficTracker) Snapshot() (uint64, uint64, ConnectionLifecycle
 
 func (t *linkflowTrafficTracker) RoutedConnection(_ context.Context, conn net.Conn, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
 	txCounter := &atomic.Int64{}
+	rxCounter := &atomic.Int64{}
 	tracked := &trackedExtendedConn{
 		ExtendedConn: bufio.NewExtendedConn(conn),
 	}
-	entry := t.registry.Register(ConnKindStream, txCounter, nil)
+	entry := t.registry.RegisterWithCounters(ConnKindStream, txCounter, rxCounter, nil)
 	tracked.entry = entry
 	entry.AttachCloseFn(func() {
 		_ = tracked.Close()
@@ -403,15 +404,17 @@ func (t *linkflowTrafficTracker) RoutedConnection(_ context.Context, conn net.Co
 	// Wrap CounterConn outside trackedExtendedConn so:
 	// - UnwrapCountReader unwraps both CounterConn & trackedExtendedConn (ReaderReplaceable=true) to gTCPConn ReadWaiter.
 	// - UnwrapCountWriter + UnwrapWriter stops at trackedExtendedConn (WriterReplaceable=false) so CloseWrite() tracks half-close.
-	return bufio.NewInt64CounterConn(tracked, []*atomic.Int64{&t.txBytes, txCounter}, []*atomic.Int64{&t.rxBytes})
+	return bufio.NewInt64CounterConn(tracked, []*atomic.Int64{&t.txBytes, txCounter}, []*atomic.Int64{&t.rxBytes, rxCounter})
 }
 
 func (t *linkflowTrafficTracker) RoutedPacketConnection(_ context.Context, conn N.PacketConn, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
-	wrapped := bufio.NewInt64CounterPacketConn(conn, []*atomic.Int64{&t.txBytes}, nil, []*atomic.Int64{&t.rxBytes}, nil)
+	txCounter := &atomic.Int64{}
+	rxCounter := &atomic.Int64{}
+	wrapped := bufio.NewInt64CounterPacketConn(conn, []*atomic.Int64{&t.txBytes, txCounter}, nil, []*atomic.Int64{&t.rxBytes, rxCounter}, nil)
 	tracked := &trackedPacketConn{
 		PacketConn: wrapped,
 	}
-	entry := t.registry.Register(ConnKindPacket, nil, nil)
+	entry := t.registry.RegisterWithCounters(ConnKindPacket, txCounter, rxCounter, nil)
 	tracked.entry = entry
 	entry.AttachCloseFn(func() {
 		_ = tracked.Close()
@@ -420,10 +423,14 @@ func (t *linkflowTrafficTracker) RoutedPacketConnection(_ context.Context, conn 
 }
 
 func (t *linkflowTrafficTracker) RoutedFlow(_ context.Context, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) tun.FlowTracker {
-	entry := t.registry.Register(ConnKindFlow, nil, nil)
+	txCounter := &atomic.Int64{}
+	rxCounter := &atomic.Int64{}
+	entry := t.registry.RegisterWithCounters(ConnKindFlow, txCounter, rxCounter, nil)
 	return &atomicFlowTracker{
-		tracker: t,
-		entry:   entry,
+		tracker:   t,
+		entry:     entry,
+		txCounter: txCounter,
+		rxCounter: rxCounter,
 	}
 }
 
@@ -504,8 +511,10 @@ func (c *trackedPacketConn) WriterReplaceable() bool {
 }
 
 type atomicFlowTracker struct {
-	tracker *linkflowTrafficTracker
-	entry   *TrackedEntry
+	tracker   *linkflowTrafficTracker
+	entry     *TrackedEntry
+	txCounter *atomic.Int64
+	rxCounter *atomic.Int64
 }
 
 func (f *atomicFlowTracker) AttachFlow(handle tun.FlowHandle) {
@@ -519,10 +528,16 @@ func (f *atomicFlowTracker) AttachFlow(handle tun.FlowHandle) {
 
 func (f *atomicFlowTracker) CountForward(n int) {
 	f.tracker.txBytes.Add(int64(n))
+	if f.txCounter != nil {
+		f.txCounter.Add(int64(n))
+	}
 }
 
 func (f *atomicFlowTracker) CountReverse(n int) {
 	f.tracker.rxBytes.Add(int64(n))
+	if f.rxCounter != nil {
+		f.rxCounter.Add(int64(n))
+	}
 }
 
 func (f *atomicFlowTracker) FlowEstablished() {}

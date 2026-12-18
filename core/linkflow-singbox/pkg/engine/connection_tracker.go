@@ -38,6 +38,8 @@ type ConnectionKindStats struct {
 	Closed             uint64 `json:"closed"`
 	Active             int64  `json:"active"`
 	MaxLiveAgeMs       int64  `json:"maxLiveAgeMs"`
+	MaxIdleAgeMs       int64  `json:"maxIdleAgeMs"`
+	IdleOver5mActive   int64  `json:"idleOver5mActive"`
 	ClosedNormal       uint64 `json:"closedNormal"`
 	ClosedNetworkReset uint64 `json:"closedNetworkReset"`
 	ClosedOffline      uint64 `json:"closedOffline"`
@@ -65,6 +67,7 @@ type TrackedEntry struct {
 	kind        ConnKind
 	createdAtMs int64
 	txCounter   *atomic.Int64
+	rxCounter   *atomic.Int64
 
 	closed atomic.Bool
 
@@ -76,8 +79,10 @@ type TrackedEntry struct {
 	lingerTimer        *time.Timer
 	aborted            bool
 
-	// halfClosedCounted is guarded strictly by registry.mu.
+	// Guarded strictly by registry.mu for zero-polling lazy idle observation on Snapshot().
 	halfClosedCounted bool
+	lastObservedBytes int64
+	lastActivityAtMs  int64
 }
 
 // ConnectionRegistry tracks every live inbound stream, packet connection, and
@@ -87,7 +92,7 @@ type TrackedEntry struct {
 //     half-closed gVisor TCP upload goroutines from leaking across switches.
 //  2. Abandoned half-closed TCP connections (remote sent FIN, local stopped
 //     sending) are bounded without interrupting healthy full-duplex sessions.
-//  3. Per-kind creation, close, live age, and close-reason telemetry stays
+//  3. Per-kind creation, close, live age, idle age, and close-reason telemetry stays
 //     truthful and idempotent without zeroing counters or forcing GC.
 type ConnectionRegistry struct {
 	halfCloseLinger time.Duration
@@ -140,16 +145,30 @@ func (r *ConnectionRegistry) CurrentSeq() uint64 {
 }
 
 func (r *ConnectionRegistry) Register(kind ConnKind, txCounter *atomic.Int64, closeFn func()) *TrackedEntry {
+	return r.RegisterWithCounters(kind, txCounter, nil, closeFn)
+}
+
+func (r *ConnectionRegistry) RegisterWithCounters(kind ConnKind, txCounter *atomic.Int64, rxCounter *atomic.Int64, closeFn func()) *TrackedEntry {
 	if r == nil {
 		return nil
 	}
 	nowMs := r.nowFn().UnixMilli()
+	var initBytes int64
+	if txCounter != nil {
+		initBytes += txCounter.Load()
+	}
+	if rxCounter != nil {
+		initBytes += rxCounter.Load()
+	}
 	entry := &TrackedEntry{
-		registry:    r,
-		kind:        kind,
-		createdAtMs: nowMs,
-		txCounter:   txCounter,
-		closeFn:     closeFn,
+		registry:          r,
+		kind:              kind,
+		createdAtMs:       nowMs,
+		txCounter:         txCounter,
+		rxCounter:         rxCounter,
+		closeFn:           closeFn,
+		lastObservedBytes: initBytes,
+		lastActivityAtMs:  nowMs,
 	}
 
 	r.mu.Lock()
@@ -454,6 +473,8 @@ func (r *ConnectionRegistry) CloseAll(reason ConnCloseReason) int {
 	return r.CloseAllBefore(cutoff, reason)
 }
 
+const idleLongConnectionThresholdMs int64 = 5 * 60 * 1000
+
 func (r *ConnectionRegistry) Snapshot() ConnectionLifecycleSnapshot {
 	if r == nil {
 		return ConnectionLifecycleSnapshot{}
@@ -472,18 +493,42 @@ func (r *ConnectionRegistry) Snapshot() ConnectionLifecycleSnapshot {
 		if ageMs < 0 {
 			ageMs = 0
 		}
+		var curBytes int64
+		if entry.txCounter != nil {
+			curBytes += entry.txCounter.Load()
+		}
+		if entry.rxCounter != nil {
+			curBytes += entry.rxCounter.Load()
+		}
+		if curBytes > entry.lastObservedBytes {
+			entry.lastObservedBytes = curBytes
+			entry.lastActivityAtMs = nowMs
+		}
+		if entry.lastActivityAtMs <= 0 {
+			entry.lastActivityAtMs = entry.createdAtMs
+		}
+		idleMs := nowMs - entry.lastActivityAtMs
+		if idleMs < 0 {
+			idleMs = 0
+		}
+		var target *ConnectionKindStats
 		switch entry.kind {
 		case ConnKindStream:
-			if ageMs > stream.MaxLiveAgeMs {
-				stream.MaxLiveAgeMs = ageMs
-			}
+			target = &stream
 		case ConnKindPacket:
-			if ageMs > packet.MaxLiveAgeMs {
-				packet.MaxLiveAgeMs = ageMs
-			}
+			target = &packet
 		case ConnKindFlow:
-			if ageMs > flow.MaxLiveAgeMs {
-				flow.MaxLiveAgeMs = ageMs
+			target = &flow
+		}
+		if target != nil {
+			if ageMs > target.MaxLiveAgeMs {
+				target.MaxLiveAgeMs = ageMs
+			}
+			if idleMs > target.MaxIdleAgeMs {
+				target.MaxIdleAgeMs = idleMs
+			}
+			if idleMs >= idleLongConnectionThresholdMs {
+				target.IdleOver5mActive++
 			}
 		}
 	}

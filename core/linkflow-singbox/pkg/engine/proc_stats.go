@@ -78,6 +78,8 @@ func CountOpenFds() int {
 
 // FdBreakdown reports strictly numeric, sanitized file-descriptor category counts
 // without exposing filesystem paths, IP addresses, or raw kernel socket inodes.
+// RegularFile equals RegularAppSandbox + RegularSystem + RegularProcSys + RegularTmpMem + RegularOther
+// so Round 8 diagnostics can attribute ordinary-file FD fluctuations safely without logging paths.
 type FdBreakdown struct {
 	Total              int `json:"total"`
 	SocketTotal        int `json:"socketTotal"`
@@ -91,7 +93,49 @@ type FdBreakdown struct {
 	AnonInodeOther     int `json:"anonInodeOther"`
 	DevNode            int `json:"devNode"`
 	RegularFile        int `json:"regularFile"`
+	RegularAppSandbox  int `json:"regularAppSandbox"`
+	RegularSystem      int `json:"regularSystem"`
+	RegularProcSys     int `json:"regularProcSys"`
+	RegularTmpMem      int `json:"regularTmpMem"`
+	RegularOther       int `json:"regularOther"`
 	Other              int `json:"other"`
+}
+
+func classifyRegularFileTarget(target string, b *FdBreakdown) {
+	b.RegularFile++
+	if strings.HasSuffix(target, " (deleted)") ||
+		strings.HasPrefix(target, "/memfd:") ||
+		strings.HasPrefix(target, "/tmp/") ||
+		strings.HasPrefix(target, "/dev/shm/") ||
+		strings.HasPrefix(target, "/ashmem") {
+		b.RegularTmpMem++
+		return
+	}
+	if strings.HasPrefix(target, "/proc/") || strings.HasPrefix(target, "/sys/") {
+		b.RegularProcSys++
+		return
+	}
+	if strings.HasPrefix(target, "/data/storage/") ||
+		strings.HasPrefix(target, "/data/app/") ||
+		strings.HasPrefix(target, "/data/user/") ||
+		strings.HasPrefix(target, "/data/service/el") {
+		b.RegularAppSandbox++
+		return
+	}
+	if strings.HasPrefix(target, "/system/") ||
+		strings.HasPrefix(target, "/vendor/") ||
+		strings.HasPrefix(target, "/apex/") ||
+		strings.HasPrefix(target, "/usr/") ||
+		strings.HasPrefix(target, "/etc/") ||
+		strings.HasPrefix(target, "/lib/") ||
+		strings.HasPrefix(target, "/lib64/") ||
+		strings.HasPrefix(target, "/product/") ||
+		strings.HasPrefix(target, "/sys_prod/") ||
+		strings.HasPrefix(target, "/chip_prod/") {
+		b.RegularSystem++
+		return
+	}
+	b.RegularOther++
 }
 
 func parseProcNetTableInodes(content string, inodeCol int, kind string, out map[string]string) {
@@ -153,10 +197,12 @@ func ClassifyProcFdTargets(targets []string, socketKinds map[string]string) FdBr
 			} else {
 				b.AnonInodeOther++
 			}
+		case strings.HasPrefix(target, "/dev/shm/"):
+			classifyRegularFileTarget(target, &b)
 		case strings.HasPrefix(target, "/dev/"):
 			b.DevNode++
 		case strings.HasPrefix(target, "/"):
-			b.RegularFile++
+			classifyRegularFileTarget(target, &b)
 		default:
 			b.Other++
 		}

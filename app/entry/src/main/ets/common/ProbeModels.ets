@@ -152,6 +152,11 @@ export interface FdBreakdownSnapshot {
   anonInodeOther: number;
   devNode: number;
   regularFile: number;
+  regularAppSandbox?: number;
+  regularSystem?: number;
+  regularProcSys?: number;
+  regularTmpMem?: number;
+  regularOther?: number;
   other: number;
 }
 
@@ -160,6 +165,8 @@ export interface ConnectionKindStatsSnapshot {
   closed: number;
   active: number;
   maxLiveAgeMs: number;
+  maxIdleAgeMs?: number;
+  idleOver5mActive?: number;
   closedNormal: number;
   closedNetworkReset: number;
   closedOffline: number;

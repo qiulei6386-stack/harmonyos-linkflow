@@ -817,3 +817,46 @@ func TestScreenOffActiveEventDrivenQuiescenceDownshift(t *testing.T) {
 	}
 }
 
+func TestLongLivedConnectionIdleAttributionWithoutForceKill(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	reg := NewConnectionRegistry(DefaultHalfCloseLinger)
+	reg.nowFn = func() time.Time { return now }
+
+	activeTx := &atomic.Int64{}
+	activeRx := &atomic.Int64{}
+	silentTx := &atomic.Int64{}
+	silentRx := &atomic.Int64{}
+
+	eActive := reg.RegisterWithCounters(ConnKindStream, activeTx, activeRx, nil)
+	eSilent := reg.RegisterWithCounters(ConnKindStream, silentTx, silentRx, nil)
+
+	// Advance 3 minutes: active stream exchanges traffic, silent stream stays quiet.
+	now = now.Add(3 * time.Minute)
+	activeRx.Add(4096)
+	snap1 := reg.Snapshot()
+	if snap1.ActiveTotal != 2 || snap1.Stream.IdleOver5mActive != 0 {
+		t.Fatalf("expected 2 active and 0 idleOver5m at 3m, got %+v", snap1)
+	}
+
+	// Advance another 3 minutes (6m total): active stream has fresh traffic (idle=0),
+	// silent stream has been quiet for 6m (>5m), yet NEITHER healthy full-duplex stream is force-killed!
+	now = now.Add(3 * time.Minute)
+	activeTx.Add(1024)
+	snap2 := reg.Snapshot()
+	if snap2.ActiveTotal != 2 || snap2.Stream.Active != 2 {
+		t.Fatalf("healthy full-duplex streams must NOT be blindly force-killed: %+v", snap2)
+	}
+	if snap2.Stream.IdleOver5mActive != 1 {
+		t.Fatalf("expected exactly 1 idleOver5mActive stream (the silent one), got %+v", snap2.Stream)
+	}
+	if snap2.Stream.MaxIdleAgeMs != int64((6*time.Minute)/time.Millisecond) {
+		t.Fatalf("expected MaxIdleAgeMs=360000, got %d", snap2.Stream.MaxIdleAgeMs)
+	}
+
+	eActive.RecordClosed(CloseReasonNormal)
+	eSilent.RecordClosed(CloseReasonNormal)
+	snap3 := reg.Snapshot()
+	if snap3.ActiveTotal != 0 || snap3.Stream.IdleOver5mActive != 0 {
+		t.Fatalf("expected clean zero state after normal close, got %+v", snap3)
+	}
+}

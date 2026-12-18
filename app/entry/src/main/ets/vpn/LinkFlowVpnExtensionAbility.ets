@@ -1009,11 +1009,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.recoveryBaselineCaptured = true;
   }
 
-  private captureAndPersistCoreMetrics(triggerReason: string): void {
+  private captureAndPersistCoreMetrics(
+    triggerReason: string,
+    preSampledRaw?: CoreRuntimeMetricsSnapshot | null
+  ): void {
     if (!this.coreRunning || this.destroying || this.currentTunFd < 0) {
       return;
     }
-    const raw: CoreRuntimeMetricsSnapshot | null = NativeCoreAdapter.getCoreMetrics();
+    const raw: CoreRuntimeMetricsSnapshot | null = preSampledRaw !== undefined && preSampledRaw !== null
+      ? preSampledRaw
+      : NativeCoreAdapter.getCoreMetrics();
     if (raw === null) {
       return;
     }
@@ -1733,16 +1738,17 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     let curRx: number = this.prevObservedRxBytes;
     let curTx: number = this.prevObservedTxBytes;
     let epochChanged: boolean = false;
+    let sampledRaw: CoreRuntimeMetricsSnapshot | null = null;
     if (this.coreRunning) {
-      const raw: CoreRuntimeMetricsSnapshot | null = NativeCoreAdapter.getCoreMetrics();
-      if (raw !== null) {
-        curRx = raw.tunRxBytes ?? 0;
-        curTx = raw.tunTxBytes ?? 0;
-        if (this.prevObservedCoreSessionId > 0 && raw.sessionId > 0 && raw.sessionId !== this.prevObservedCoreSessionId) {
+      sampledRaw = NativeCoreAdapter.getCoreMetrics();
+      if (sampledRaw !== null) {
+        curRx = sampledRaw.tunRxBytes ?? 0;
+        curTx = sampledRaw.tunTxBytes ?? 0;
+        if (this.prevObservedCoreSessionId > 0 && sampledRaw.sessionId > 0 && sampledRaw.sessionId !== this.prevObservedCoreSessionId) {
           epochChanged = true;
-          this.prevObservedCoreSessionId = raw.sessionId;
-        } else if (raw.sessionId > 0) {
-          this.prevObservedCoreSessionId = raw.sessionId;
+          this.prevObservedCoreSessionId = sampledRaw.sessionId;
+        } else if (sampledRaw.sessionId > 0) {
+          this.prevObservedCoreSessionId = sampledRaw.sessionId;
         }
       }
     }
@@ -1803,7 +1809,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
 
     let applyOk: boolean = true;
-    if (modeChanged || triggerReason === 'session_started') {
+    const appliedPowerUpdate: boolean = modeChanged || triggerReason === 'session_started';
+    if (appliedPowerUpdate) {
       const applyRes: NativeCoreActionResult = NativeCoreAdapter.updatePowerMode(decision.coreCommandMode);
       applyOk = applyRes.ok;
       if (applyRes.ok) {
@@ -1826,8 +1833,12 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
     // Refresh metrics snapshot immediately on state transitions, SCREEN_ON wake, and foreground resume
     // (eliminates 240s post-sleep snapshot staleness while keeping ZERO background polling during sleep!).
-    this.captureAndPersistCoreMetrics(`power:${decision.scenario}:${decision.coreCommandMode}:${triggerReason}`);
-    if (modeChanged || triggerReason === 'session_started') {
+    // Reuse sampledRaw when power mode did not change to avoid redundant /proc/self/fd + /proc/net/* scans.
+    this.captureAndPersistCoreMetrics(
+      `power:${decision.scenario}:${decision.coreCommandMode}:${triggerReason}`,
+      appliedPowerUpdate ? null : sampledRaw
+    );
+    if (appliedPowerUpdate) {
       this.publishStateEvent(VPN_EVENT_CODE_POWER_APPLIED, `${decision.scenario} (${decision.coreCommandMode})`);
     }
     // Flush buffered routine logs once upon entering SCREEN_OFF_IDLE so overnight idle performs minimal disk I/O.
