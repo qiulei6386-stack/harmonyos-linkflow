@@ -35,10 +35,20 @@ export interface PowerPolicyDecision {
   reason: string;
 }
 
+export interface TrafficActivityAssessment {
+  hasActiveTraffic: boolean;
+  bytesMoved: boolean;
+  nextLastTrafficActiveAtMs: number;
+  shouldScheduleIdleCooldown: boolean;
+  idleCooldownDelayMs: number;
+}
+
 const MIN_SAFE_MEM_LIMIT_MB: number = 24;
 const DEFAULT_BASE_MEM_LIMIT_MB: number = 40;
 const POWER_SAVE_CAP_MB: number = 32;
 const SCREEN_OFF_CAP_MB: number = 28;
+const TRAFFIC_ACTIVE_WINDOW_MS: number = 20000;
+const IDLE_COOLDOWN_GUARD_MS: number = 500;
 
 // HarmonyOS power.DevicePowerMode constants
 const OHOS_MODE_POWER_SAVE: number = 601;
@@ -53,6 +63,54 @@ export class PowerPolicyEngine {
       return DEFAULT_BASE_MEM_LIMIT_MB;
     }
     return requestedMb < MIN_SAFE_MEM_LIMIT_MB ? MIN_SAFE_MEM_LIMIT_MB : Math.round(requestedMb);
+  }
+
+  /**
+   * Distinguishes real active byte transfer from idle long-lived TCP/UDP sockets.
+   * Idle connections with zero new bytes do NOT extend the 20s traffic window, and
+   * while screen is off with trailing active traffic, returns a single bounded one-shot
+   * cooldown delay so the core drops to SCREEN_OFF_IDLE once bytes stop flowing.
+   */
+  public static evaluateTrafficActivity(
+    curRxBytes: number,
+    curTxBytes: number,
+    prevRxBytes: number,
+    prevTxBytes: number,
+    lastTrafficActiveAtMs: number,
+    nowMs: number,
+    isScreenActive: boolean,
+    coreRunning: boolean
+  ): TrafficActivityAssessment {
+    const bytesMoved: boolean = curRxBytes > prevRxBytes || curTxBytes > prevTxBytes;
+    const nextActiveMs: number = bytesMoved ? nowMs : lastTrafficActiveAtMs;
+    const elapsedMs: number = nextActiveMs > 0 && nowMs >= nextActiveMs
+      ? nowMs - nextActiveMs
+      : TRAFFIC_ACTIVE_WINDOW_MS;
+    const hasActiveTraffic: boolean = nextActiveMs > 0 && elapsedMs < TRAFFIC_ACTIVE_WINDOW_MS;
+
+    if (!isScreenActive && coreRunning && hasActiveTraffic) {
+      const rawDelay: number = (TRAFFIC_ACTIVE_WINDOW_MS - elapsedMs) + IDLE_COOLDOWN_GUARD_MS;
+      const clampedDelay: number = rawDelay < 1000
+        ? 1000
+        : (rawDelay > TRAFFIC_ACTIVE_WINDOW_MS + IDLE_COOLDOWN_GUARD_MS
+          ? TRAFFIC_ACTIVE_WINDOW_MS + IDLE_COOLDOWN_GUARD_MS
+          : rawDelay);
+      return {
+        hasActiveTraffic: true,
+        bytesMoved: bytesMoved,
+        nextLastTrafficActiveAtMs: nextActiveMs,
+        shouldScheduleIdleCooldown: true,
+        idleCooldownDelayMs: clampedDelay
+      };
+    }
+
+    return {
+      hasActiveTraffic: hasActiveTraffic,
+      bytesMoved: bytesMoved,
+      nextLastTrafficActiveAtMs: nextActiveMs,
+      shouldScheduleIdleCooldown: false,
+      idleCooldownDelayMs: 0
+    };
   }
 
   public static evaluate(input: PowerPolicyInput): PowerPolicyDecision {

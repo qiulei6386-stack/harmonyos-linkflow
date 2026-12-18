@@ -1300,10 +1300,8 @@ export class ConnectionController {
 
   private evaluateAndNotifyPowerPolicy(systemPowerMode: number): PowerTuningRecommendation {
     const rates: TrafficRateSample = this.rateTracker.getLatest();
-    const coreMetrics: CoreRuntimeMetricsSnapshot | null = this.telemetry.getSnapshot(Date.now()).latestCoreMetrics;
-    const hasActiveTraffic: boolean = rates.rxRateBps > 0 ||
-      rates.txRateBps > 0 ||
-      (coreMetrics !== null && (coreMetrics.activeConnections ?? 0) > 0);
+    // Distinguish idle long-lived sockets from active byte transfer: only real byte rates mark active traffic.
+    const hasActiveTraffic: boolean = rates.rxRateBps > 0 || rates.txRateBps > 0;
     const decision: PowerPolicyDecision = PowerPolicyEngine.evaluate({
       isUiVisible: this.uiVisible,
       isScreenActive: this.isScreenActive,

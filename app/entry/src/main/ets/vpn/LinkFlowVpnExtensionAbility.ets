@@ -40,7 +40,7 @@ import { GradedRecoveryExecutor } from '../core/GradedRecoveryExecutor';
 import { NetworkEventCoalescer } from '../core/NetworkEventCoalescer';
 import type { CoalescedNetworkDecision } from '../core/NetworkEventCoalescer';
 import { PowerPolicyEngine } from '../core/PowerPolicyEngine';
-import type { PowerPolicyDecision, PowerScenario } from '../core/PowerPolicyEngine';
+import type { PowerPolicyDecision, PowerScenario, TrafficActivityAssessment } from '../core/PowerPolicyEngine';
 import { ProfileConfigManager } from '../core/ProfileConfigManager';
 import type { CoreRuntimeMetricsSnapshot } from '../core/TelemetryMetrics';
 
@@ -89,6 +89,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private prevObservedRxBytes: number = 0;
   private prevObservedTxBytes: number = 0;
   private lastTrafficActiveAtMs: number = 0;
+  private screenOffIdleTimerId: number = -1;
   private readonly netCoalescer: NetworkEventCoalescer = new NetworkEventCoalescer();
   private recoveryExecutor: GradedRecoveryExecutor | null = null;
 
@@ -99,6 +100,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.coreRunning = false;
     this.lastCoreMetrics = null;
     this.activeSingBoxConfigJson = '';
+    this.prevObservedRxBytes = 0;
+    this.prevObservedTxBytes = 0;
+    this.lastTrafficActiveAtMs = 0;
+    this.cancelScreenOffIdleCooldown();
     this.netCoalescer.reset();
     this.bridge = new ProbeBridge(this.context.filesDir, 'ext');
     this.bridge.ensureDir();
@@ -169,6 +174,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   onDestroy(): void {
     const now: number = Date.now();
     this.destroying = true;
+    this.cancelScreenOffIdleCooldown();
     if (this.recoveryExecutor !== null) {
       this.recoveryExecutor.onUserManualStop();
     }
@@ -718,7 +724,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const now: number = Date.now();
     const curRx: number = raw.tunRxBytes ?? 0;
     const curTx: number = raw.tunTxBytes ?? 0;
-    if (curRx > this.prevObservedRxBytes || curTx > this.prevObservedTxBytes || (raw.activeConnections ?? 0) > 0) {
+    // Only genuine byte movement marks active traffic; idle keepalive sockets do not block low-power idle.
+    if (curRx > this.prevObservedRxBytes || curTx > this.prevObservedTxBytes) {
       this.lastTrafficActiveAtMs = now;
     }
     this.prevObservedRxBytes = curRx;
@@ -1131,8 +1138,31 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
   }
 
+  private scheduleScreenOffIdleCooldown(delayMs: number): void {
+    this.cancelScreenOffIdleCooldown();
+    if (this.destroying || !this.coreRunning) {
+      return;
+    }
+    const expectedGen: number = this.activeGeneration;
+    this.screenOffIdleTimerId = setTimeout(() => {
+      this.screenOffIdleTimerId = -1;
+      if (this.destroying || expectedGen !== this.activeGeneration || !this.coreRunning) {
+        return;
+      }
+      this.reevaluateExtensionPowerPolicy('screen_off_idle_cooldown');
+    }, delayMs);
+  }
+
+  private cancelScreenOffIdleCooldown(): void {
+    if (this.screenOffIdleTimerId !== -1) {
+      clearTimeout(this.screenOffIdleTimerId);
+      this.screenOffIdleTimerId = -1;
+    }
+  }
+
   private reevaluateExtensionPowerPolicy(triggerReason: string): void {
     if (this.destroying) {
+      this.cancelScreenOffIdleCooldown();
       return;
     }
     let isScreenActive: boolean = true;
@@ -1156,23 +1186,35 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
 
     const now: number = Date.now();
-    let hasActiveTraffic: boolean = (now - this.lastTrafficActiveAtMs) < 20000;
+    let curRx: number = this.prevObservedRxBytes;
+    let curTx: number = this.prevObservedTxBytes;
     if (this.coreRunning) {
       const raw: CoreRuntimeMetricsSnapshot | null = NativeCoreAdapter.getCoreMetrics();
       if (raw !== null) {
-        const curRx: number = raw.tunRxBytes ?? 0;
-        const curTx: number = raw.tunTxBytes ?? 0;
-        if (
-          (raw.activeConnections ?? 0) > 0 ||
-          curRx > this.prevObservedRxBytes ||
-          curTx > this.prevObservedTxBytes
-        ) {
-          this.lastTrafficActiveAtMs = now;
-          hasActiveTraffic = true;
-        }
-        this.prevObservedRxBytes = curRx;
-        this.prevObservedTxBytes = curTx;
+        curRx = raw.tunRxBytes ?? 0;
+        curTx = raw.tunTxBytes ?? 0;
       }
+    }
+
+    const trafficEval: TrafficActivityAssessment = PowerPolicyEngine.evaluateTrafficActivity(
+      curRx,
+      curTx,
+      this.prevObservedRxBytes,
+      this.prevObservedTxBytes,
+      this.lastTrafficActiveAtMs,
+      now,
+      isScreenActive,
+      this.coreRunning
+    );
+    this.lastTrafficActiveAtMs = trafficEval.nextLastTrafficActiveAtMs;
+    this.prevObservedRxBytes = curRx;
+    this.prevObservedTxBytes = curTx;
+    const hasActiveTraffic: boolean = trafficEval.hasActiveTraffic;
+
+    if (trafficEval.shouldScheduleIdleCooldown) {
+      this.scheduleScreenOffIdleCooldown(trafficEval.idleCooldownDelayMs);
+    } else {
+      this.cancelScreenOffIdleCooldown();
     }
 
     const decision: PowerPolicyDecision = PowerPolicyEngine.evaluate({
@@ -1212,7 +1254,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       0,
       `[ext] PowerPolicy trigger=${triggerReason} scenario=${decision.scenario} cmd=${decision.coreCommandMode} ` +
       `base=${decision.userBaseMemLimitMb}MiB eff=${decision.effectiveMemLimitMb}MiB gogc=${decision.effectiveGoGc} ` +
-      `screen=${isScreenActive} ui=${this.uiVisibleHint} thermal=${thermalLevel} traffic=${hasActiveTraffic} ok=${applyRes.ok}`
+      `screen=${isScreenActive} ui=${this.uiVisibleHint} thermal=${thermalLevel} traffic=${hasActiveTraffic} ` +
+      `cooldownMs=${trafficEval.idleCooldownDelayMs} ok=${applyRes.ok}`
     );
     this.captureAndPersistCoreMetrics(`power:${decision.scenario}:${decision.coreCommandMode}`);
     this.publishStateEvent(VPN_EVENT_CODE_POWER_APPLIED, `${decision.scenario} (${decision.coreCommandMode})`);
