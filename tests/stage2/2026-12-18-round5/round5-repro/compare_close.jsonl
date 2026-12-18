@@ -1,0 +1,2 @@
+{"case": "preMarkBeforeOutbound", "total": 2000, "exitCode": 0, "passes": 2000, "failures": 0, "normalInsteadOfStop": 0, "detectedRace": false}
+{"case": "waitForOutboundFirst", "total": 20, "exitCode": 1, "passes": 0, "failures": 20, "normalInsteadOfStop": 20, "detectedRace": false}

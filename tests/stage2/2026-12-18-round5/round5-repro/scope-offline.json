@@ -1,0 +1,72 @@
+{
+  "initial": {
+    "mode": "ALLOW_LIST",
+    "allowed": 1,
+    "excluded": 0,
+    "valid": true,
+    "requiresConfirmation": false
+  },
+  "emptyTargets": [
+    "ChatGPT",
+    "Gemini",
+    "Google 地图",
+    "Google 相册",
+    "YouTube"
+  ],
+  "afterAI": {
+    "mode": "ALLOW_LIST",
+    "allowed": 1,
+    "excluded": 0,
+    "valid": true,
+    "requiresConfirmation": false
+  },
+  "firstExpansion": {
+    "mode": "ALLOW_LIST",
+    "allowed": 2,
+    "excluded": 0,
+    "valid": false,
+    "requiresConfirmation": true
+  },
+  "afterConfirmation": {
+    "mode": "ALLOW_LIST",
+    "allowed": 2,
+    "excluded": 0,
+    "valid": true,
+    "requiresConfirmation": false
+  },
+  "secondExpansion": {
+    "mode": "ALLOW_LIST",
+    "allowed": 3,
+    "excluded": 0,
+    "valid": true,
+    "requiresConfirmation": false
+  },
+  "secondAfterReload": {
+    "mode": "ALLOW_LIST",
+    "allowed": 3,
+    "excluded": 0,
+    "valid": true,
+    "requiresConfirmation": false
+  },
+  "bypass": {
+    "mode": "BYPASS_LIST",
+    "allowed": 0,
+    "excluded": 4,
+    "valid": false,
+    "requiresConfirmation": true
+  },
+  "bypassConfirmed": {
+    "mode": "BYPASS_LIST",
+    "allowed": 0,
+    "excluded": 4,
+    "valid": true,
+    "requiresConfirmation": false
+  },
+  "afterRemovingExclusion": {
+    "mode": "BYPASS_LIST",
+    "allowed": 0,
+    "excluded": 3,
+    "valid": true,
+    "requiresConfirmation": false
+  }
+}

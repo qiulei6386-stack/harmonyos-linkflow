@@ -1,0 +1,977 @@
+{
+  "version": 1,
+  "purpose": "仅供搜索设计和测试。条目是候选名称与服务，未核验鸿蒙身份或安装状态，禁止直接下发为 VPN 规则。",
+  "candidateCount": 120,
+  "categories": 12,
+  "entries": [
+    {
+      "name": "QQ",
+      "category": "即时通讯",
+      "aliases": [
+        "腾讯QQ",
+        "tencent qq",
+        "企鹅"
+      ]
+    },
+    {
+      "name": "微信",
+      "category": "即时通讯",
+      "aliases": [
+        "weixin",
+        "wechat",
+        "wx"
+      ]
+    },
+    {
+      "name": "企业微信",
+      "category": "即时通讯",
+      "aliases": [
+        "wecom",
+        "qiyeweixin",
+        "企微"
+      ]
+    },
+    {
+      "name": "TIM",
+      "category": "即时通讯",
+      "aliases": [
+        "腾讯TIM"
+      ]
+    },
+    {
+      "name": "QQ轻聊版",
+      "category": "即时通讯",
+      "aliases": [
+        "QQ Lite"
+      ]
+    },
+    {
+      "name": "Telegram",
+      "category": "即时通讯",
+      "aliases": [
+        "电报",
+        "纸飞机",
+        "tg"
+      ]
+    },
+    {
+      "name": "WhatsApp",
+      "category": "即时通讯",
+      "aliases": [
+        "wa"
+      ]
+    },
+    {
+      "name": "Signal",
+      "category": "即时通讯",
+      "aliases": [
+        "Signal Messenger"
+      ]
+    },
+    {
+      "name": "LINE",
+      "category": "即时通讯",
+      "aliases": [
+        "连我"
+      ]
+    },
+    {
+      "name": "Discord",
+      "category": "即时通讯",
+      "aliases": [
+        "迪斯科"
+      ]
+    },
+    {
+      "name": "微博",
+      "category": "社交与社区",
+      "aliases": [
+        "新浪微博",
+        "weibo"
+      ]
+    },
+    {
+      "name": "小红书",
+      "category": "社交与社区",
+      "aliases": [
+        "xiaohongshu",
+        "xhs",
+        "rednote"
+      ]
+    },
+    {
+      "name": "知乎",
+      "category": "社交与社区",
+      "aliases": [
+        "zhihu"
+      ]
+    },
+    {
+      "name": "百度贴吧",
+      "category": "社交与社区",
+      "aliases": [
+        "贴吧",
+        "tieba"
+      ]
+    },
+    {
+      "name": "豆瓣",
+      "category": "社交与社区",
+      "aliases": [
+        "douban"
+      ]
+    },
+    {
+      "name": "X",
+      "category": "社交与社区",
+      "aliases": [
+        "Twitter",
+        "推特"
+      ]
+    },
+    {
+      "name": "Facebook",
+      "category": "社交与社区",
+      "aliases": [
+        "脸书",
+        "fb"
+      ]
+    },
+    {
+      "name": "Instagram",
+      "category": "社交与社区",
+      "aliases": [
+        "ins",
+        "ig"
+      ]
+    },
+    {
+      "name": "Threads",
+      "category": "社交与社区",
+      "aliases": [
+        "Meta Threads"
+      ]
+    },
+    {
+      "name": "Reddit",
+      "category": "社交与社区",
+      "aliases": [
+        "红迪"
+      ]
+    },
+    {
+      "name": "哔哩哔哩",
+      "category": "影音与直播",
+      "aliases": [
+        "b站",
+        "bilibili",
+        "哔站"
+      ]
+    },
+    {
+      "name": "抖音",
+      "category": "影音与直播",
+      "aliases": [
+        "douyin",
+        "dy"
+      ]
+    },
+    {
+      "name": "快手",
+      "category": "影音与直播",
+      "aliases": [
+        "kuaishou"
+      ]
+    },
+    {
+      "name": "腾讯视频",
+      "category": "影音与直播",
+      "aliases": [
+        "Tencent Video"
+      ]
+    },
+    {
+      "name": "爱奇艺",
+      "category": "影音与直播",
+      "aliases": [
+        "iqiyi"
+      ]
+    },
+    {
+      "name": "优酷",
+      "category": "影音与直播",
+      "aliases": [
+        "youku"
+      ]
+    },
+    {
+      "name": "YouTube",
+      "category": "影音与直播",
+      "aliases": [
+        "油管",
+        "yt"
+      ]
+    },
+    {
+      "name": "YouTube Music",
+      "category": "影音与直播",
+      "aliases": [
+        "YT Music"
+      ]
+    },
+    {
+      "name": "Netflix",
+      "category": "影音与直播",
+      "aliases": [
+        "奈飞",
+        "网飞"
+      ]
+    },
+    {
+      "name": "TikTok",
+      "category": "影音与直播",
+      "aliases": [
+        "国际版抖音"
+      ]
+    },
+    {
+      "name": "QQ音乐",
+      "category": "音乐与阅读",
+      "aliases": [
+        "QQ Music",
+        "qqyinyue"
+      ]
+    },
+    {
+      "name": "网易云音乐",
+      "category": "音乐与阅读",
+      "aliases": [
+        "网易云",
+        "云音乐"
+      ]
+    },
+    {
+      "name": "酷狗音乐",
+      "category": "音乐与阅读",
+      "aliases": [
+        "酷狗",
+        "kugou"
+      ]
+    },
+    {
+      "name": "酷我音乐",
+      "category": "音乐与阅读",
+      "aliases": [
+        "酷我",
+        "kuwo"
+      ]
+    },
+    {
+      "name": "Spotify",
+      "category": "音乐与阅读",
+      "aliases": [
+        "声田"
+      ]
+    },
+    {
+      "name": "Apple Music",
+      "category": "音乐与阅读",
+      "aliases": [
+        "苹果音乐"
+      ]
+    },
+    {
+      "name": "喜马拉雅",
+      "category": "音乐与阅读",
+      "aliases": [
+        "ximalaya"
+      ]
+    },
+    {
+      "name": "微信读书",
+      "category": "音乐与阅读",
+      "aliases": [
+        "微信阅读",
+        "weread"
+      ]
+    },
+    {
+      "name": "番茄小说",
+      "category": "音乐与阅读",
+      "aliases": [
+        "番茄免费小说"
+      ]
+    },
+    {
+      "name": "起点读书",
+      "category": "音乐与阅读",
+      "aliases": [
+        "起点中文网"
+      ]
+    },
+    {
+      "name": "ChatGPT",
+      "category": "AI 与搜索",
+      "aliases": [
+        "gpt",
+        "OpenAI ChatGPT"
+      ]
+    },
+    {
+      "name": "Gemini",
+      "category": "AI 与搜索",
+      "aliases": [
+        "谷歌双子座",
+        "Google Gemini"
+      ]
+    },
+    {
+      "name": "Claude",
+      "category": "AI 与搜索",
+      "aliases": [
+        "Anthropic Claude"
+      ]
+    },
+    {
+      "name": "Microsoft Copilot",
+      "category": "AI 与搜索",
+      "aliases": [
+        "Copilot",
+        "微软副驾驶"
+      ]
+    },
+    {
+      "name": "Perplexity",
+      "category": "AI 与搜索",
+      "aliases": [
+        "Perplexity AI"
+      ]
+    },
+    {
+      "name": "DeepSeek",
+      "category": "AI 与搜索",
+      "aliases": [
+        "深度求索"
+      ]
+    },
+    {
+      "name": "豆包",
+      "category": "AI 与搜索",
+      "aliases": [
+        "doubao"
+      ]
+    },
+    {
+      "name": "Kimi",
+      "category": "AI 与搜索",
+      "aliases": [
+        "Kimi智能助手"
+      ]
+    },
+    {
+      "name": "千问",
+      "category": "AI 与搜索",
+      "aliases": [
+        "通义千问",
+        "Qwen"
+      ]
+    },
+    {
+      "name": "Google 搜索",
+      "category": "AI 与搜索",
+      "aliases": [
+        "Google Search",
+        "谷歌搜索"
+      ]
+    },
+    {
+      "name": "华为浏览器",
+      "category": "浏览器与邮箱",
+      "aliases": [
+        "华为系统浏览器",
+        "Huawei Browser"
+      ]
+    },
+    {
+      "name": "Chrome",
+      "category": "浏览器与邮箱",
+      "aliases": [
+        "谷歌浏览器",
+        "Google Chrome"
+      ]
+    },
+    {
+      "name": "Microsoft Edge",
+      "category": "浏览器与邮箱",
+      "aliases": [
+        "Edge",
+        "微软浏览器"
+      ]
+    },
+    {
+      "name": "Firefox",
+      "category": "浏览器与邮箱",
+      "aliases": [
+        "火狐",
+        "火狐浏览器"
+      ]
+    },
+    {
+      "name": "QQ浏览器",
+      "category": "浏览器与邮箱",
+      "aliases": [
+        "QQ Browser",
+        "qqliulanqi"
+      ]
+    },
+    {
+      "name": "UC浏览器",
+      "category": "浏览器与邮箱",
+      "aliases": [
+        "UC Browser"
+      ]
+    },
+    {
+      "name": "QQ邮箱",
+      "category": "浏览器与邮箱",
+      "aliases": [
+        "QQ Mail",
+        "qqyouxiang"
+      ]
+    },
+    {
+      "name": "Gmail",
+      "category": "浏览器与邮箱",
+      "aliases": [
+        "谷歌邮箱",
+        "Google Mail"
+      ]
+    },
+    {
+      "name": "Outlook",
+      "category": "浏览器与邮箱",
+      "aliases": [
+        "微软邮箱"
+      ]
+    },
+    {
+      "name": "网易邮箱大师",
+      "category": "浏览器与邮箱",
+      "aliases": [
+        "邮箱大师"
+      ]
+    },
+    {
+      "name": "钉钉",
+      "category": "协作与会议",
+      "aliases": [
+        "dingding",
+        "DingTalk"
+      ]
+    },
+    {
+      "name": "飞书",
+      "category": "协作与会议",
+      "aliases": [
+        "feishu"
+      ]
+    },
+    {
+      "name": "腾讯会议",
+      "category": "协作与会议",
+      "aliases": [
+        "Tencent Meeting"
+      ]
+    },
+    {
+      "name": "腾讯文档",
+      "category": "协作与会议",
+      "aliases": [
+        "Tencent Docs"
+      ]
+    },
+    {
+      "name": "WPS Office",
+      "category": "协作与会议",
+      "aliases": [
+        "WPS",
+        "金山文档办公套件"
+      ]
+    },
+    {
+      "name": "Microsoft Teams",
+      "category": "协作与会议",
+      "aliases": [
+        "Teams"
+      ]
+    },
+    {
+      "name": "Zoom Workplace",
+      "category": "协作与会议",
+      "aliases": [
+        "Zoom"
+      ]
+    },
+    {
+      "name": "Slack",
+      "category": "协作与会议",
+      "aliases": [
+        "slack聊天"
+      ]
+    },
+    {
+      "name": "Notion",
+      "category": "协作与会议",
+      "aliases": [
+        "Notion笔记"
+      ]
+    },
+    {
+      "name": "Google Meet",
+      "category": "协作与会议",
+      "aliases": [
+        "谷歌会议"
+      ]
+    },
+    {
+      "name": "百度网盘",
+      "category": "文件与云服务",
+      "aliases": [
+        "百度云盘"
+      ]
+    },
+    {
+      "name": "阿里云盘",
+      "category": "文件与云服务",
+      "aliases": [
+        "阿里盘"
+      ]
+    },
+    {
+      "name": "夸克",
+      "category": "文件与云服务",
+      "aliases": [
+        "Quark"
+      ]
+    },
+    {
+      "name": "OneDrive",
+      "category": "文件与云服务",
+      "aliases": [
+        "微软云盘"
+      ]
+    },
+    {
+      "name": "Google Drive",
+      "category": "文件与云服务",
+      "aliases": [
+        "谷歌云端硬盘",
+        "谷歌网盘"
+      ]
+    },
+    {
+      "name": "Google Docs",
+      "category": "文件与云服务",
+      "aliases": [
+        "谷歌文档"
+      ]
+    },
+    {
+      "name": "Google Sheets",
+      "category": "文件与云服务",
+      "aliases": [
+        "谷歌表格"
+      ]
+    },
+    {
+      "name": "Google Slides",
+      "category": "文件与云服务",
+      "aliases": [
+        "谷歌幻灯片"
+      ]
+    },
+    {
+      "name": "Google Photos",
+      "category": "文件与云服务",
+      "aliases": [
+        "谷歌相册",
+        "Google相册"
+      ]
+    },
+    {
+      "name": "Dropbox",
+      "category": "文件与云服务",
+      "aliases": [
+        "Dropbox云盘"
+      ]
+    },
+    {
+      "name": "高德地图",
+      "category": "地图与出行",
+      "aliases": [
+        "高德",
+        "amap"
+      ]
+    },
+    {
+      "name": "百度地图",
+      "category": "地图与出行",
+      "aliases": [
+        "Baidu Maps"
+      ]
+    },
+    {
+      "name": "腾讯地图",
+      "category": "地图与出行",
+      "aliases": [
+        "Tencent Maps"
+      ]
+    },
+    {
+      "name": "花瓣地图",
+      "category": "地图与出行",
+      "aliases": [
+        "Petal Maps"
+      ]
+    },
+    {
+      "name": "Google Maps",
+      "category": "地图与出行",
+      "aliases": [
+        "谷歌地图",
+        "Google地图"
+      ]
+    },
+    {
+      "name": "滴滴出行",
+      "category": "地图与出行",
+      "aliases": [
+        "滴滴",
+        "didi"
+      ]
+    },
+    {
+      "name": "铁路12306",
+      "category": "地图与出行",
+      "aliases": [
+        "12306",
+        "中国铁路"
+      ]
+    },
+    {
+      "name": "携程旅行",
+      "category": "地图与出行",
+      "aliases": [
+        "携程",
+        "ctrip"
+      ]
+    },
+    {
+      "name": "飞猪旅行",
+      "category": "地图与出行",
+      "aliases": [
+        "飞猪",
+        "fliggy"
+      ]
+    },
+    {
+      "name": "航旅纵横",
+      "category": "地图与出行",
+      "aliases": [
+        "Umetrip"
+      ]
+    },
+    {
+      "name": "淘宝",
+      "category": "购物与生活",
+      "aliases": [
+        "taobao",
+        "tb"
+      ]
+    },
+    {
+      "name": "京东",
+      "category": "购物与生活",
+      "aliases": [
+        "jingdong",
+        "jd"
+      ]
+    },
+    {
+      "name": "拼多多",
+      "category": "购物与生活",
+      "aliases": [
+        "pinduoduo",
+        "pdd"
+      ]
+    },
+    {
+      "name": "天猫",
+      "category": "购物与生活",
+      "aliases": [
+        "tmall"
+      ]
+    },
+    {
+      "name": "闲鱼",
+      "category": "购物与生活",
+      "aliases": [
+        "xianyu"
+      ]
+    },
+    {
+      "name": "美团",
+      "category": "购物与生活",
+      "aliases": [
+        "meituan"
+      ]
+    },
+    {
+      "name": "大众点评",
+      "category": "购物与生活",
+      "aliases": [
+        "点评",
+        "dianping"
+      ]
+    },
+    {
+      "name": "饿了么",
+      "category": "购物与生活",
+      "aliases": [
+        "eleme"
+      ]
+    },
+    {
+      "name": "支付宝",
+      "category": "购物与生活",
+      "aliases": [
+        "alipay",
+        "zhifubao"
+      ]
+    },
+    {
+      "name": "云闪付",
+      "category": "购物与生活",
+      "aliases": [
+        "UnionPay"
+      ]
+    },
+    {
+      "name": "GitHub",
+      "category": "开发与工具",
+      "aliases": [
+        "GitHub Mobile"
+      ]
+    },
+    {
+      "name": "GitLab",
+      "category": "开发与工具",
+      "aliases": [
+        "GitLab Mobile"
+      ]
+    },
+    {
+      "name": "Google 翻译",
+      "category": "开发与工具",
+      "aliases": [
+        "Google Translate",
+        "谷歌翻译"
+      ]
+    },
+    {
+      "name": "Google 日历",
+      "category": "开发与工具",
+      "aliases": [
+        "Google Calendar",
+        "谷歌日历"
+      ]
+    },
+    {
+      "name": "Google Play 商店",
+      "category": "开发与工具",
+      "aliases": [
+        "Play Store",
+        "谷歌商店"
+      ]
+    },
+    {
+      "name": "Google Keep",
+      "category": "开发与工具",
+      "aliases": [
+        "谷歌记事"
+      ]
+    },
+    {
+      "name": "Google Earth",
+      "category": "开发与工具",
+      "aliases": [
+        "谷歌地球"
+      ]
+    },
+    {
+      "name": "Google News",
+      "category": "开发与工具",
+      "aliases": [
+        "谷歌新闻"
+      ]
+    },
+    {
+      "name": "Google TV",
+      "category": "开发与工具",
+      "aliases": [
+        "谷歌电视"
+      ]
+    },
+    {
+      "name": "Google Classroom",
+      "category": "开发与工具",
+      "aliases": [
+        "谷歌课堂"
+      ]
+    },
+    {
+      "name": "Steam",
+      "category": "游戏与资讯",
+      "aliases": [
+        "Steam Mobile"
+      ]
+    },
+    {
+      "name": "Twitch",
+      "category": "游戏与资讯",
+      "aliases": [
+        "Twitch直播"
+      ]
+    },
+    {
+      "name": "QQ游戏",
+      "category": "游戏与资讯",
+      "aliases": [
+        "QQ游戏大厅"
+      ]
+    },
+    {
+      "name": "王者荣耀",
+      "category": "游戏与资讯",
+      "aliases": [
+        "王者",
+        "wzry"
+      ]
+    },
+    {
+      "name": "和平精英",
+      "category": "游戏与资讯",
+      "aliases": [
+        "吃鸡手游"
+      ]
+    },
+    {
+      "name": "原神",
+      "category": "游戏与资讯",
+      "aliases": [
+        "Genshin Impact"
+      ]
+    },
+    {
+      "name": "TapTap",
+      "category": "游戏与资讯",
+      "aliases": []
+    },
+    {
+      "name": "今日头条",
+      "category": "游戏与资讯",
+      "aliases": [
+        "头条"
+      ]
+    },
+    {
+      "name": "腾讯新闻",
+      "category": "游戏与资讯",
+      "aliases": [
+        "Tencent News"
+      ]
+    },
+    {
+      "name": "百度",
+      "category": "游戏与资讯",
+      "aliases": [
+        "百度搜索",
+        "Baidu"
+      ]
+    }
+  ],
+  "exactMatchExamples": [
+    {
+      "input": "QQ",
+      "expectedFirstName": "QQ"
+    },
+    {
+      "input": "ｑＱ",
+      "expectedFirstName": "QQ"
+    },
+    {
+      "input": "WHATSAPP",
+      "expectedFirstName": "WhatsApp"
+    },
+    {
+      "input": "WA",
+      "expectedFirstName": "WhatsApp"
+    },
+    {
+      "input": " qq ",
+      "expectedFirstName": "QQ"
+    },
+    {
+      "input": "腾讯QQ",
+      "expectedFirstName": "QQ"
+    },
+    {
+      "input": "微信",
+      "expectedFirstName": "微信"
+    },
+    {
+      "input": "WeChat",
+      "expectedFirstName": "微信"
+    },
+    {
+      "input": "weixin",
+      "expectedFirstName": "微信"
+    },
+    {
+      "input": "企微",
+      "expectedFirstName": "企业微信"
+    },
+    {
+      "input": "qq mail",
+      "expectedFirstName": "QQ邮箱"
+    },
+    {
+      "input": "QQ 音乐",
+      "expectedFirstName": "QQ音乐"
+    },
+    {
+      "input": "QQ浏览器",
+      "expectedFirstName": "QQ浏览器"
+    },
+    {
+      "input": "B站",
+      "expectedFirstName": "哔哩哔哩"
+    },
+    {
+      "input": "谷歌地图",
+      "expectedFirstName": "Google Maps"
+    },
+    {
+      "input": "GPT",
+      "expectedFirstName": "ChatGPT"
+    },
+    {
+      "input": "TIM",
+      "expectedFirstName": "TIM"
+    },
+    {
+      "input": "未收录示例应用",
+      "expectedFirstName": null
+    }
+  ]
+}

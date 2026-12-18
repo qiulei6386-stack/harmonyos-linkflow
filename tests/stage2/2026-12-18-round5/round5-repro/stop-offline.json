@@ -1,0 +1,86 @@
+{
+  "immediate": {
+    "firstCheck": "NO_VPN",
+    "destroyResult": "PENDING",
+    "atStop": {
+      "checks": 1,
+      "state": "DISCONNECTED",
+      "computedPhase": "IDLE",
+      "uiPhase": "IDLE",
+      "extensionState": "DESTROYED",
+      "cardCancellations": 1
+    },
+    "after10Refreshes": {
+      "checks": 1,
+      "state": "DISCONNECTED",
+      "computedPhase": "IDLE",
+      "uiPhase": "IDLE",
+      "extensionState": "DESTROYED",
+      "cardCancellations": 1
+    },
+    "afterExplicitOsCheck": {
+      "checks": 1,
+      "state": "DISCONNECTED",
+      "computedPhase": "IDLE",
+      "uiPhase": "IDLE",
+      "extensionState": "DESTROYED",
+      "cardCancellations": 1
+    }
+  },
+  "late": {
+    "firstCheck": "VPN_STILL_ACTIVE",
+    "destroyResult": "PENDING",
+    "atStop": {
+      "checks": 1,
+      "state": "DISCONNECTING",
+      "computedPhase": "STOPPING",
+      "uiPhase": "STOPPING",
+      "extensionState": "TEARDOWN_STARTED",
+      "cardCancellations": 0
+    },
+    "after10Refreshes": {
+      "checks": 1,
+      "state": "DISCONNECTING",
+      "computedPhase": "STOPPING",
+      "uiPhase": "STOPPING",
+      "extensionState": "TEARDOWN_STARTED",
+      "cardCancellations": 0
+    },
+    "afterExplicitOsCheck": {
+      "checks": 2,
+      "state": "DISCONNECTING",
+      "computedPhase": "IDLE",
+      "uiPhase": "STOPPING",
+      "extensionState": "DESTROYED",
+      "cardCancellations": 0
+    }
+  },
+  "explicitError": {
+    "firstCheck": "VPN_STILL_ACTIVE",
+    "destroyResult": "FAILED",
+    "atStop": {
+      "checks": 1,
+      "state": "FAILED",
+      "computedPhase": "ERROR",
+      "uiPhase": "STOPPING",
+      "extensionState": "TEARDOWN_STARTED",
+      "cardCancellations": 0
+    },
+    "after10Refreshes": {
+      "checks": 1,
+      "state": "FAILED",
+      "computedPhase": "ERROR",
+      "uiPhase": "STOPPING",
+      "extensionState": "TEARDOWN_STARTED",
+      "cardCancellations": 0
+    },
+    "afterExplicitOsCheck": {
+      "checks": 1,
+      "state": "FAILED",
+      "computedPhase": "ERROR",
+      "uiPhase": "STOPPING",
+      "extensionState": "TEARDOWN_STARTED",
+      "cardCancellations": 0
+    }
+  }
+}
