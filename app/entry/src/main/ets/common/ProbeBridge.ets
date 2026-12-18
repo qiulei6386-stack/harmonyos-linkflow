@@ -77,6 +77,29 @@ export class ProbeBridge {
     return `${this.baseDir}/stage2_telemetry_sanitized.json`;
   }
 
+  public getLocalProfileDraftPath(): string {
+    return `${this.baseDir}/local_profile_draft.json`;
+  }
+
+  public saveLocalProfileDraft(profileJson: string): boolean {
+    return this.writeAtomicText(this.getLocalProfileDraftPath(), profileJson);
+  }
+
+  public loadLocalProfileDraft(): string | null {
+    return this.readTextSafe(this.getLocalProfileDraftPath());
+  }
+
+  public clearLocalProfileDraft(): void {
+    const target: string = this.getLocalProfileDraftPath();
+    try {
+      if (fileIo.accessSync(target)) {
+        fileIo.unlinkSync(target);
+      }
+    } catch (_err) {
+      // ignore missing draft file
+    }
+  }
+
   public saveUiRuntimeCommand(cmd: UiRuntimeCommand): boolean {
     return this.writeAtomicText(this.getUiCommandPath(), JSON.stringify(cmd));
   }

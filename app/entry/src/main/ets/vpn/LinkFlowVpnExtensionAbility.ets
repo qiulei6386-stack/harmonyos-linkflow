@@ -1,11 +1,12 @@
 import { vpnExtension, VpnExtensionAbility, connection } from '@kit.NetworkKit';
 import { Want } from '@kit.AbilityKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import type { WatchEvent } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   ConnectionState,
+  DesiredVpnAction,
   ExtensionLifecycleState,
   SplitTunnelMode,
   Stage1ProbePhase,
@@ -16,11 +17,22 @@ import type {
   ExtensionRuntimeSnapshot,
   ProbeEvent,
   UiRuntimeCommand,
+  UiVpnControlState,
   VpnProbeRequest
 } from '../common/ProbeModels';
 import { ProbeBridge } from '../common/ProbeBridge';
 import { VpnConfigRules } from '../common/VpnConfigRules';
 import type { ValidatedVpnDescriptor } from '../common/VpnConfigRules';
+import {
+  VPN_EVENT_CODE_CONNECTING,
+  VPN_EVENT_CODE_CORE_READY,
+  VPN_EVENT_CODE_DISCONNECTED,
+  VPN_EVENT_CODE_ERROR,
+  VPN_EVENT_CODE_RECOVERY,
+  VPN_EVENT_CODE_RUNNING,
+  VPN_STATE_COMMON_EVENT,
+  VpnEventProtocol
+} from '../common/VpnEventProtocol';
 import { NativeCoreAdapter } from '../core/NativeCoreAdapter';
 import type { NativeCoreActionResult } from '../core/NativeCoreAdapter';
 import { GradedRecoveryExecutor } from '../core/GradedRecoveryExecutor';
@@ -81,6 +93,23 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const paramGen: number = this.readGenerationFromWant(want);
     const myGen: number = paramGen > request.generation ? paramGen : request.generation;
 
+    // Huawei parameter-less Want restart guard: never resurrect a tunnel if UI already recorded STOP!
+    const uiState: UiVpnControlState = this.bridge.loadUiControlState();
+    if (paramGen === 0 && uiState.desiredAction === DesiredVpnAction.STOP && uiState.generation >= myGen) {
+      this.activeGeneration = uiState.generation;
+      this.activeRequestId = request.requestId;
+      const stoppedSnap: ExtensionRuntimeSnapshot = this.buildDestroyedSnapshot(
+        uiState.generation,
+        request.requestId,
+        -1,
+        'Skipped parameter-less Want restart because user STOP intent is active.'
+      );
+      this.saveExtensionSnapshot(stoppedSnap);
+      this.publishStateEvent(VPN_EVENT_CODE_DISCONNECTED, stoppedSnap.note);
+      this.recordEvent('vpn', 'info', 0, stoppedSnap.note);
+      return;
+    }
+
     this.activeWant = want;
     this.activeRequest = request;
     this.activeGeneration = myGen;
@@ -108,12 +137,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       ? 'VpnExtensionAbility.onCreate started (Stage 2 sing-box mode).'
       : 'VpnExtensionAbility.onCreate started (Stage 1 TUN probe mode).';
     this.saveExtensionSnapshot(createdSnap);
+    this.publishStateEvent(VPN_EVENT_CODE_CONNECTING, createdSnap.note);
 
     this.recordEvent(
       'vpn',
       'info',
       0,
-      `VpnExtensionAbility.onCreate invoked (bundle=${want.bundleName ?? 'self'}, gen=${myGen}, core=${this.coreEnabledForSession})`
+      `VpnExtensionAbility.onCreate invoked (bundle=${want.bundleName ?? 'self'}, gen=${myGen}, paramGen=${paramGen}, core=${this.coreEnabledForSession})`
     );
     this.registerNetworkObserver();
     this.registerCommandWatcher();
@@ -175,6 +205,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       note: `onDestroy entered synchronously (previousTunFd=${prevFd}).`
     };
     this.saveExtensionSnapshot(teardownSnap);
+    this.publishStateEvent(VPN_EVENT_CODE_DISCONNECTED, teardownSnap.note);
     this.recordEvent('vpn', 'info', 0, `VpnExtensionAbility.onDestroy entered (previousTunFd=${prevFd})`);
 
     if (conn !== null) {
@@ -445,6 +476,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         coreFailSnap.lastErrorMessage = `${errCodeStr}: ${errMsgStr}`;
         coreFailSnap.note = `Real TUN fd=${tunFd} was acquired and released cleanly after sing-box core reported ${errCodeStr}.`;
         this.saveExtensionSnapshot(coreFailSnap);
+        this.publishStateEvent(VPN_EVENT_CODE_ERROR, `${errCodeStr}: ${errMsgStr}`);
         return;
       }
 
@@ -460,7 +492,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       this.currentDryRun = isDryRun;
       const readyNote: string = isDryRun
         ? `Dry-run local TUN + sing-box core active (fd=${tunFd}, mtu=${vpnConfig.mtu}, no remote proxy configured).`
-        : `sing-box core attached and running on real TUN fd=${tunFd} (mtu=${vpnConfig.mtu}).`;
+        : `sing-box core ready on real TUN fd=${tunFd} (mtu=${vpnConfig.mtu}); awaiting E2E channel verification.`;
       const stage2Snap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
         ExtensionLifecycleState.ACTIVE,
         Stage1ProbePhase.TUN_PROBE_ACTIVE,
@@ -474,6 +506,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       stage2Snap.note = readyNote;
       this.saveExtensionSnapshot(stage2Snap);
       this.captureAndPersistCoreMetrics(readyNote);
+      this.publishStateEvent(
+        isDryRun ? VPN_EVENT_CODE_CORE_READY : VPN_EVENT_CODE_RUNNING,
+        readyNote
+      );
       this.recordEvent('vpn', 'info', 0, `sing-box core started (sessionId=${startRes.sessionId}, tunFd=${tunFd}, mtu=${vpnConfig.mtu}, dryRun=${isDryRun})`);
     } catch (err) {
       if (this.destroying || this.activeGeneration !== myGen) {
@@ -493,6 +529,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       failSnap.lastErrorMessage = error.message ?? 'VpnConnection.create failed';
       failSnap.note = this.explainVpnError(errCode);
       this.saveExtensionSnapshot(failSnap);
+      this.publishStateEvent(VPN_EVENT_CODE_ERROR, failSnap.note);
       this.recordEvent('vpn', 'error', errCode, `VpnConnection.create() failed code=${errCode}: ${failSnap.lastErrorMessage}`);
     }
   }
@@ -704,6 +741,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         );
         if (res.ok) {
           this.captureAndPersistCoreMetrics(`recovery_L1:${reason}`);
+          this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, `L1 outbound reset ok (${reason})`);
         }
         return res.ok;
       },
@@ -736,6 +774,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         );
         if (this.coreRunning) {
           this.captureAndPersistCoreMetrics(`recovery_L2:${reason}`);
+          this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, `L2 core hot-restart ok (${reason})`);
         }
         return this.coreRunning;
       },
@@ -750,6 +789,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           return false;
         }
         this.recordEvent('vpn', 'warn', 0, `[ext] GradedRecovery L3 bounded TUN rebuild started reason=${reason}`);
+        this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, `L3 bounded TUN rebuild (${reason})`);
         void this.rebuildTunnelForRecovery(reason, gen);
         return true;
       },
@@ -772,6 +812,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         failSnap.lastErrorMessage = reason;
         failSnap.note = reason;
         this.saveExtensionSnapshot(failSnap);
+        this.publishStateEvent(VPN_EVENT_CODE_ERROR, reason);
       }
     });
   }
@@ -1172,6 +1213,34 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private saveExtensionSnapshot(snapshot: ExtensionRuntimeSnapshot): void {
     if (this.bridge !== null) {
       this.bridge.saveExtensionSnapshot(snapshot);
+    }
+  }
+
+  private publishStateEvent(code: number, note: string): void {
+    try {
+      const selfBundle: string = this.context.extensionAbilityInfo?.bundleName ?? 'com.linkflow.harmonyos.probe';
+      const data: string = VpnEventProtocol.serializePayload({
+        epoch: this.activeGeneration,
+        requestId: this.activeRequestId,
+        code: code,
+        tunFd: this.currentTunFd,
+        coreRunning: this.coreRunning,
+        note: note,
+        sentAtMs: Date.now()
+      });
+      commonEventManager.publish(
+        VPN_STATE_COMMON_EVENT,
+        {
+          bundleName: selfBundle,
+          code: code,
+          data: data
+        },
+        (_err: BusinessError) => {
+          // best-effort state push; atomic snapshot remains source of truth on reconcile
+        }
+      );
+    } catch (_err) {
+      // never interrupt VPN lifecycle on CommonEvent publish failure
     }
   }
 

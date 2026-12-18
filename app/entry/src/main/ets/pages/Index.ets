@@ -18,12 +18,16 @@ import { VpnConfigRules } from '../common/VpnConfigRules';
 import { SystemProbeService } from '../services/SystemProbeService';
 import { ConnectionController } from '../core/ConnectionController';
 import type { Stage2NativeProbeSummary } from '../core/ConnectionController';
-import type { LayeredConnectionEvidence } from '../core/ConnectionDiagnostics';
+import type {
+  ConnectionVerificationStage,
+  LayeredConnectionEvidence
+} from '../core/ConnectionDiagnostics';
 import { NotificationCardFormatter } from '../core/NotificationCardFormatter';
 import type { ConnectionStateSnapshot } from '../core/ConnectionStateMachine';
 import { ProfileConfigManager } from '../core/ProfileConfigManager';
 import type {
   AuthorizedOutboundProfile,
+  AuthorizedProxyProtocol,
   ConfigValidationResult,
   DnsPolicyConfig,
   TunRuntimeConfig
@@ -73,6 +77,15 @@ struct Index {
   @State private stage2ExportPath: string = '';
   @State private stage2DryRunMode: boolean = true;
 
+  // Local authorized outbound profile draft (empty by default; never logged or exported)
+  @State private profileProtocol: AuthorizedProxyProtocol = 'trojan';
+  @State private profileServerInput: string = '';
+  @State private profilePortInput: string = '443';
+  @State private profileCredentialInput: string = '';
+  @State private profileSniInput: string = '';
+  @State private profileTlsEnabled: boolean = true;
+  @State private profileDraftNotice: string = '未填写本地授权配置（默认空模板，不预置凭据）';
+
   private probeService: SystemProbeService | null = null;
   private connectionController: ConnectionController | null = null;
   private refreshTimerId: number = -1;
@@ -81,12 +94,65 @@ struct Index {
     const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.probeService = new SystemProbeService(ctx);
     this.connectionController = new ConnectionController(this.probeService);
+    this.connectionController.setOnStatePushHook(() => {
+      if (this.uiVisible) {
+        this.syncFromBridge();
+      }
+    });
+    const savedProfile: AuthorizedOutboundProfile = this.connectionController.loadAuthorizedProfileDraft();
+    this.profileProtocol = savedProfile.protocol;
+    this.profileServerInput = savedProfile.server;
+    this.profilePortInput = savedProfile.serverPort > 0 ? `${savedProfile.serverPort}` : '443';
+    this.profileCredentialInput = savedProfile.credential;
+    this.profileSniInput = savedProfile.serverName;
+    this.profileTlsEnabled = savedProfile.tlsEnabled;
+    if (ProfileConfigManager.isProfileConfigured(savedProfile)) {
+      this.profileDraftNotice = `已加载本地授权配置草稿 (${savedProfile.protocol}, 已隐去凭据与地址)`;
+    }
     this.probeService.startNetworkMonitor();
     this.powerSnapshot = this.probeService.samplePowerAndDevice();
     this.connectionController.onPowerSampled(this.powerSnapshot, true);
     this.nativeProbe = this.connectionController.probeNativeEnvironment();
     this.syncFromBridge();
     this.consumePendingNotificationAction();
+  }
+
+  private buildCurrentAuthorizedProfile(): AuthorizedOutboundProfile {
+    const parsedPort: number = Number(this.profilePortInput.trim());
+    const safePort: number = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 443;
+    return {
+      profileId: 'local_authorized_profile',
+      label: 'Local Authorized Profile',
+      protocol: this.profileProtocol,
+      server: this.profileServerInput.trim(),
+      serverPort: safePort,
+      credential: this.profileCredentialInput,
+      tlsEnabled: this.profileTlsEnabled,
+      serverName: this.profileSniInput.trim().length > 0 ? this.profileSniInput.trim() : this.profileServerInput.trim(),
+      cipherMethod: 'aes-128-gcm',
+      alterId: 0
+    };
+  }
+
+  private verificationStageLabel(stage: ConnectionVerificationStage): string {
+    switch (stage) {
+      case 'DISCONNECTED':
+        return '未连接';
+      case 'ESTABLISHING':
+        return '正在建立连接';
+      case 'CORE_READY':
+        return '核心已就绪 (待验证)';
+      case 'VERIFYING':
+        return '正在验证';
+      case 'VERIFIED_USABLE':
+        return '真实连接可用';
+      case 'IDLE_NO_TRAFFIC':
+        return '空闲暂时没有流量';
+      case 'CONFIRMED_STALLED':
+        return '已确认断流';
+      default:
+        return stage;
+    }
   }
 
   aboutToDisappear(): void {
@@ -762,7 +828,10 @@ struct Index {
                 .fontSize(11)
                 .fontColor('#E2E8F0')
               if (this.stage2Evidence !== null) {
-                Text(`健康判定 [${this.stage2Evidence.healthAssessment.verdict}]: ${this.stage2Evidence.healthAssessment.summary}`)
+                Text(
+                  `连接核验阶段 [${this.verificationStageLabel(this.stage2Evidence.healthAssessment.verificationStage)}]: ` +
+                  `${this.stage2Evidence.healthAssessment.summary}`
+                )
                   .fontSize(11)
                   .fontColor(this.stage2Evidence.healthAssessment.isFakeConnectionSuspected ? '#F59E0B' : '#4DA3FF')
                 Text(
@@ -827,6 +896,14 @@ struct Index {
                   )
                     .fontSize(11)
                     .fontColor('#64748B')
+                  Text(
+                    `网络重置 · 原始=${this.stage2Telemetry.latestCoreMetrics.rawNetworkEvents ?? 0} ` +
+                    `路由软重置=${this.stage2Telemetry.latestCoreMetrics.routerResetCount ?? 0} ` +
+                    `接口硬切换=${this.stage2Telemetry.latestCoreMetrics.interfaceResetCount ?? 0} ` +
+                    `离线拦拨=${this.stage2Telemetry.latestCoreMetrics.offlineDialAborts ?? 0}`
+                  )
+                    .fontSize(11)
+                    .fontColor('#64748B')
                 }
               }
             }
@@ -834,7 +911,7 @@ struct Index {
             .width('100%')
 
             Row() {
-              Text('Dry-Run 链路验证模式 (无真实凭据)')
+              Text('Dry-Run 链路验证模式 (关闭后启用本地授权节点配置)')
                 .fontSize(12)
                 .fontColor('#E2E8F0')
                 .layoutWeight(1)
@@ -845,6 +922,128 @@ struct Index {
                 })
             }
             .width('100%')
+
+            if (!this.stage2DryRunMode) {
+              Column({ space: 6 }) {
+                Text(`本地授权节点配置（仅存本机沙箱，严禁入库/进日志）· ${this.profileDraftNotice}`)
+                  .fontSize(11)
+                  .fontColor('#94A3B8')
+                  .width('100%')
+
+                Row({ space: 6 }) {
+                  ForEach(['trojan', 'vless', 'shadowsocks', 'vmess'], (proto: string) => {
+                    Button(proto)
+                      .fontSize(10)
+                      .height(28)
+                      .layoutWeight(1)
+                      .backgroundColor(this.profileProtocol === proto ? '#1E6FFF' : '#1A2433')
+                      .fontColor('#F8FAFC')
+                      .onClick(() => {
+                        this.profileProtocol = proto as AuthorizedProxyProtocol;
+                      })
+                  }, (proto: string) => proto)
+                }
+                .width('100%')
+
+                Row({ space: 6 }) {
+                  TextInput({ placeholder: '已授权服务器域名/IP', text: this.profileServerInput })
+                    .fontSize(11)
+                    .fontColor('#F8FAFC')
+                    .placeholderColor('#64748B')
+                    .backgroundColor('#1A2433')
+                    .borderRadius(8)
+                    .layoutWeight(3)
+                    .onChange((v: string) => {
+                      this.profileServerInput = v;
+                    })
+                  TextInput({ placeholder: '端口', text: this.profilePortInput })
+                    .fontSize(11)
+                    .fontColor('#F8FAFC')
+                    .placeholderColor('#64748B')
+                    .backgroundColor('#1A2433')
+                    .borderRadius(8)
+                    .layoutWeight(1)
+                    .onChange((v: string) => {
+                      this.profilePortInput = v;
+                    })
+                }
+                .width('100%')
+
+                TextInput({ placeholder: '已授权凭据 (Password / UUID)', text: this.profileCredentialInput })
+                  .type(InputType.Password)
+                  .fontSize(11)
+                  .fontColor('#F8FAFC')
+                  .placeholderColor('#64748B')
+                  .backgroundColor('#1A2433')
+                  .borderRadius(8)
+                  .width('100%')
+                  .onChange((v: string) => {
+                    this.profileCredentialInput = v;
+                  })
+
+                Row({ space: 6 }) {
+                  TextInput({ placeholder: 'TLS SNI (留空同服务器)', text: this.profileSniInput })
+                    .fontSize(11)
+                    .fontColor('#F8FAFC')
+                    .placeholderColor('#64748B')
+                    .backgroundColor('#1A2433')
+                    .borderRadius(8)
+                    .layoutWeight(1)
+                    .onChange((v: string) => {
+                      this.profileSniInput = v;
+                    })
+                  Text('TLS')
+                    .fontSize(11)
+                    .fontColor('#CBD5E1')
+                  Toggle({ type: ToggleType.Switch, isOn: this.profileTlsEnabled })
+                    .selectedColor('#2F80FF')
+                    .onChange((isOn: boolean) => {
+                      this.profileTlsEnabled = isOn;
+                    })
+                }
+                .width('100%')
+
+                Row({ space: 8 }) {
+                  Button('保存本机草稿')
+                    .fontSize(11)
+                    .height(30)
+                    .layoutWeight(1)
+                    .backgroundColor('#1A2433')
+                    .fontColor('#4DA3FF')
+                    .border({ width: 1, color: '#233044' })
+                    .onClick(() => {
+                      if (this.connectionController !== null) {
+                        const ok: boolean = this.connectionController.saveAuthorizedProfileDraft(
+                          this.buildCurrentAuthorizedProfile()
+                        );
+                        this.profileDraftNotice = ok ? '已保存至本机沙箱（脱敏导出不会包含）' : '保存失败';
+                      }
+                    })
+                  Button('清空本地凭据')
+                    .fontSize(11)
+                    .height(30)
+                    .layoutWeight(1)
+                    .backgroundColor('#1A2433')
+                    .fontColor('#F59E0B')
+                    .border({ width: 1, color: '#233044' })
+                    .onClick(() => {
+                      this.profileServerInput = '';
+                      this.profilePortInput = '443';
+                      this.profileCredentialInput = '';
+                      this.profileSniInput = '';
+                      if (this.connectionController !== null) {
+                        this.connectionController.clearAuthorizedProfileDraft();
+                      }
+                      this.profileDraftNotice = '已清空本地授权凭据';
+                    })
+                }
+                .width('100%')
+              }
+              .padding(10)
+              .backgroundColor('#0F1724')
+              .borderRadius(10)
+              .width('100%')
+            }
 
             Row({ space: 8 }) {
               TextInput({
@@ -860,7 +1059,7 @@ struct Index {
                 .onChange((val: string) => {
                   this.stage2ProbeUrlInput = val;
                 })
-              Button('验证端到端(防假连接)')
+              Button('验证端到端')
                 .fontSize(11)
                 .height(36)
                 .backgroundColor('#1A2433')
@@ -878,6 +1077,24 @@ struct Index {
                 })
             }
             .width('100%')
+
+            Button('记录第三方 App 核验通过 (需核心 TUN 双向计数 > 0)')
+              .fontSize(11)
+              .height(32)
+              .width('100%')
+              .backgroundColor('#1A2433')
+              .fontColor('#38BDF8')
+              .border({ width: 1, color: '#233044' })
+              .onClick(() => {
+                if (this.connectionController !== null) {
+                  void this.connectionController.recordExternalAppVerification(
+                    0,
+                    '第三方应用非缓存请求核验'
+                  ).then(() => {
+                    this.syncFromBridge();
+                  });
+                }
+              })
 
             Row({ space: 8 }) {
               Button('探测 Native / 网卡')
@@ -902,13 +1119,13 @@ struct Index {
                 .layoutWeight(1)
                 .onClick(() => {
                   if (this.connectionController !== null) {
-                    const tpl: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
+                    const profile: AuthorizedOutboundProfile = this.buildCurrentAuthorizedProfile();
                     const dnsCfg: DnsPolicyConfig = ProfileConfigManager.createDefaultDnsPolicy();
                     const tunCfg: TunRuntimeConfig = ProfileConfigManager.createDefaultTunRuntimeConfig();
                     tunCfg.splitMode = this.splitMode;
                     tunCfg.splitBundleNames = this.manualBundles;
                     const res: ConfigValidationResult = this.connectionController.validateConfiguration(
-                      tpl,
+                      profile,
                       dnsCfg,
                       tunCfg,
                       this.stage2DryRunMode
@@ -932,13 +1149,13 @@ struct Index {
                 .layoutWeight(1)
                 .onClick(() => {
                   if (this.connectionController !== null) {
-                    const tpl: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
+                    const profile: AuthorizedOutboundProfile = this.buildCurrentAuthorizedProfile();
                     const dnsCfg: DnsPolicyConfig = ProfileConfigManager.createDefaultDnsPolicy();
                     const tunCfg: TunRuntimeConfig = ProfileConfigManager.createDefaultTunRuntimeConfig();
                     tunCfg.splitMode = this.splitMode;
                     tunCfg.splitBundleNames = this.manualBundles;
                     void this.connectionController.startStage2Session(
-                      tpl,
+                      profile,
                       dnsCfg,
                       tunCfg,
                       this.isDefaultRouteProbe,

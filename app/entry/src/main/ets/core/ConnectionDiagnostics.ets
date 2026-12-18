@@ -1,11 +1,16 @@
-import { ConnectionState, Stage1ProbePhase } from '../common/ProbeModels';
+import { ConnectionState, SplitTunnelMode, Stage1ProbePhase } from '../common/ProbeModels';
 import type { VpnProbeSnapshot } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 import type { CoreRuntimeMetricsSnapshot } from './TelemetryMetrics';
 
 export type HostAppLifecycleState =
   | 'FOREGROUND'
+  | 'UI_HIDDEN'
   | 'BACKGROUND'
+  | 'UI_FROZEN'
+  | 'LAUNCHER_PROCESS_EXITED'
+  | 'VPN_EXT_RECLAIMED'
+  | 'USER_FORCE_STOPPED'
   | 'RELAUNCHED'
   | 'CRASH_DETECTED';
 
@@ -16,7 +21,9 @@ export type TunObservationState =
 
 export type EndToEndStatus =
   | 'UNTESTED'
+  | 'VERIFYING'
   | 'VERIFIED_EXPECTED_CHANNEL'
+  | 'CHANNEL_BYPASSED'
   | 'TARGET_ERROR'
   | 'OFFLINE_PHYSICAL'
   | 'DNS_ERROR'
@@ -26,12 +33,36 @@ export type ConnectionHealthVerdict =
   | 'DISCONNECTED'
   | 'CONNECTING'
   | 'TUN_ACTIVE_E2E_UNVERIFIED'
+  | 'VERIFYING_E2E'
   | 'HEALTHY_VERIFIED'
   | 'IDLE_UNKNOWN'
   | 'SUSPECTED_FAKE_CONNECTION'
   | 'PHYSICAL_OFFLINE'
   | 'TARGET_OR_UPSTREAM_ISSUE'
   | 'FAILED';
+
+/**
+ * 7-stage fine-grained verification view layered on top of the 7-state ConnectionState model.
+ */
+export type ConnectionVerificationStage =
+  | 'DISCONNECTED'
+  | 'ESTABLISHING'
+  | 'CORE_READY'
+  | 'VERIFYING'
+  | 'VERIFIED_USABLE'
+  | 'IDLE_NO_TRAFFIC'
+  | 'CONFIRMED_STALLED';
+
+export interface E2EChannelEligibility {
+  eligible: boolean;
+  reasonCode:
+    | 'TUNNELED_UI_ALLOWED'
+    | 'PROTECTED_EXTENSION_BYPASS'
+    | 'NO_DEFAULT_ROUTE'
+    | 'EXTERNAL_APP_REQUIRED'
+    | 'SELF_IN_BYPASS_LIST';
+  detail: string;
+}
 
 export interface HostAppEvidence {
   lifecycleState: HostAppLifecycleState;
@@ -71,11 +102,13 @@ export interface EndToEndEvidence {
   latencyMs: number;
   checkedAtMs: number;
   usedDirectFallback: boolean;
+  corroboratedByTunDelta?: boolean;
   detail: string;
 }
 
 export interface FakeConnectionAssessment {
   verdict: ConnectionHealthVerdict;
+  verificationStage: ConnectionVerificationStage;
   isFakeConnectionSuspected: boolean;
   shouldTriggerBoundedRecovery: boolean;
   summary: string;
@@ -225,6 +258,101 @@ export class ConnectionDiagnostics {
   }
 
   /**
+   * Prevents false-positive E2E verification caused by protectProcessNet() or split-tunnel bypass:
+   * - Extension process sockets bypass TUN via protectProcessNet().
+   * - Without default route (0.0.0.0/0), UI HTTP requests go direct.
+   * - When UI bundle is excluded in BYPASS_LIST or absent from ALLOW_LIST, an included 3rd-party app must verify.
+   */
+  public static assessUiProbeChannelEligibility(
+    isDefaultRoute: boolean,
+    splitMode: SplitTunnelMode,
+    splitBundleNames: Array<string>,
+    selfBundleName: string,
+    isExtensionProcess: boolean
+  ): E2EChannelEligibility {
+    if (isExtensionProcess) {
+      return {
+        eligible: false,
+        reasonCode: 'PROTECTED_EXTENSION_BYPASS',
+        detail: 'VPN 扩展进程已调用 protectProcessNet()，自身请求绕过 TUN 走物理网，禁止作为端到端验证依据'
+      };
+    }
+    if (!isDefaultRoute) {
+      return {
+        eligible: false,
+        reasonCode: 'NO_DEFAULT_ROUTE',
+        detail: '未启用默认路由 (0.0.0.0/0)，UI 请求不经过隧道；请启用默认路由或通过纳入隧道的第三方应用验证'
+      };
+    }
+    if (splitMode === SplitTunnelMode.ALLOW_LIST && splitBundleNames.indexOf(selfBundleName) < 0) {
+      return {
+        eligible: false,
+        reasonCode: 'EXTERNAL_APP_REQUIRED',
+        detail: '白名单分流未包含本应用，请使用白名单内第三方应用发起非缓存请求并结合 TUN 双向增量验证'
+      };
+    }
+    if (splitMode === SplitTunnelMode.BYPASS_LIST && splitBundleNames.indexOf(selfBundleName) >= 0) {
+      return {
+        eligible: false,
+        reasonCode: 'SELF_IN_BYPASS_LIST',
+        detail: '绕过列表包含本应用自身，UI 请求会走直连旁路；请使用未绕过的第三方应用实测验证'
+      };
+    }
+    return {
+      eligible: true,
+      reasonCode: 'TUNNELED_UI_ALLOWED',
+      detail: 'UI 进程处于隧道路由内，将结合请求前后 TUN 双向增量核验是否真实经过预期通道'
+    };
+  }
+
+  /**
+   * Corroborates an HTTP E2E probe result against real sing-box/TUN byte counters.
+   * Rejects a 2xx HTTP result as CHANNEL_BYPASSED if zero bytes traversed TUN (e.g., direct bypass).
+   */
+  public static corroborateEndToEndWithTunDelta(
+    probeResult: EndToEndEvidence,
+    hasCoreTelemetry: boolean,
+    beforeRxBytes: number,
+    beforeTxBytes: number,
+    afterRxBytes: number,
+    afterTxBytes: number
+  ): EndToEndEvidence {
+    if (probeResult.status !== 'VERIFIED_EXPECTED_CHANNEL') {
+      return probeResult;
+    }
+    if (!hasCoreTelemetry) {
+      return {
+        status: 'CHANNEL_BYPASSED',
+        latencyMs: probeResult.latencyMs,
+        checkedAtMs: probeResult.checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        detail: '收到 HTTP 响应但核心尚未上报 TUN 转发计数，无法确认流量经过预期隧道（拒绝误报可用）'
+      };
+    }
+    const rxDelta: number = afterRxBytes >= beforeRxBytes ? afterRxBytes - beforeRxBytes : afterRxBytes;
+    const txDelta: number = afterTxBytes >= beforeTxBytes ? afterTxBytes - beforeTxBytes : afterTxBytes;
+    if (rxDelta <= 0 || txDelta <= 0) {
+      return {
+        status: 'CHANNEL_BYPASSED',
+        latencyMs: probeResult.latencyMs,
+        checkedAtMs: probeResult.checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        detail: `HTTP 响应成功但请求前后 TUN 双向增量不足 (txDelta=${txDelta}, rxDelta=${rxDelta})，疑似绕过隧道直连，不认定为预期通道可用`
+      };
+    }
+    return {
+      status: 'VERIFIED_EXPECTED_CHANNEL',
+      latencyMs: probeResult.latencyMs,
+      checkedAtMs: probeResult.checkedAtMs,
+      usedDirectFallback: false,
+      corroboratedByTunDelta: true,
+      detail: `${probeResult.detail} · TUN双向核验(+tx=${txDelta}B/+rx=${rxDelta}B)`
+    };
+  }
+
+  /**
    * Anti-fake-connection judge: never promotes VPN icon / process alive / tunFd alone to HEALTHY_VERIFIED.
    */
   public static evaluateHealth(
@@ -240,9 +368,10 @@ export class ConnectionDiagnostics {
     if (overallState === ConnectionState.DISCONNECTED) {
       return {
         verdict: 'DISCONNECTED',
+        verificationStage: 'DISCONNECTED',
         isFakeConnectionSuspected: false,
         shouldTriggerBoundedRecovery: false,
-        summary: '连接已断开'
+        summary: '未连接：安全隧道已关闭'
       };
     }
     if (
@@ -252,54 +381,79 @@ export class ConnectionDiagnostics {
     ) {
       return {
         verdict: 'CONNECTING',
+        verificationStage: 'ESTABLISHING',
         isFakeConnectionSuspected: false,
         shouldTriggerBoundedRecovery: false,
-        summary: `状态迁移中 (${overallState})`
+        summary: `正在建立/切换连接 (${overallState})`
       };
     }
     if (overallState === ConnectionState.FAILED || overallState === ConnectionState.ACTION_REQUIRED) {
       return {
         verdict: 'FAILED',
+        verificationStage: 'CONFIRMED_STALLED',
         isFakeConnectionSuspected: false,
         shouldTriggerBoundedRecovery: false,
-        summary: `连接停留在终止态 (${overallState})`
+        summary: `连接异常或需用户操作 (${overallState})`
       };
     }
     if (!physicalNetAvailable) {
       return {
         verdict: 'PHYSICAL_OFFLINE',
+        verificationStage: 'IDLE_NO_TRAFFIC',
         isFakeConnectionSuspected: false,
         shouldTriggerBoundedRecovery: false,
-        summary: '底层物理网络离线，挂起探测等待系统恢复事件'
+        summary: '底层物理网络离线，挂起无效拨号与探测等待系统恢复事件'
       };
     }
     if (!vpnAlive || tunFd < 0 || !coreRunning) {
       return {
         verdict: 'SUSPECTED_FAKE_CONNECTION',
+        verificationStage: 'CONFIRMED_STALLED',
         isFakeConnectionSuspected: true,
         shouldTriggerBoundedRecovery: true,
-        summary: '界面态未同步底层：VPN/TUN/sing-box 任一层未存活，禁止假连接伪装'
+        summary: '已确认断流：VPN/TUN/sing-box 任一层未存活，禁止假连接伪装'
+      };
+    }
+    if (endToEnd.status === 'VERIFYING') {
+      return {
+        verdict: 'VERIFYING_E2E',
+        verificationStage: 'VERIFYING',
+        isFakeConnectionSuspected: false,
+        shouldTriggerBoundedRecovery: false,
+        summary: '正在验证：核心已就绪，正在执行非缓存预期通道核验'
       };
     }
     if (endToEnd.status === 'TUNNEL_FAILURE' || endToEnd.status === 'DNS_ERROR') {
       return {
         verdict: 'SUSPECTED_FAKE_CONNECTION',
+        verificationStage: 'CONFIRMED_STALLED',
         isFakeConnectionSuspected: true,
         shouldTriggerBoundedRecovery: true,
-        summary: `VPN/TUN/核心看似存活，但真实请求失败 (${endToEnd.status})，触发有界恢复`
+        summary: `已确认断流：VPN/TUN/核心看似存活，但端到端请求失败 (${endToEnd.status})，触发分级恢复`
       };
     }
     if (tunEvidence.observationState === 'DEGRADED') {
       return {
         verdict: 'SUSPECTED_FAKE_CONNECTION',
+        verificationStage: 'CONFIRMED_STALLED',
         isFakeConnectionSuspected: true,
         shouldTriggerBoundedRecovery: true,
-        summary: '检测到有出站请求但无回包增量或存在错误，疑似假连接断流'
+        summary: '已确认断流：检测到有出站请求但无回包增量或存在错误，疑似假连接'
+      };
+    }
+    if (endToEnd.status === 'CHANNEL_BYPASSED') {
+      return {
+        verdict: 'TUN_ACTIVE_E2E_UNVERIFIED',
+        verificationStage: 'CORE_READY',
+        isFakeConnectionSuspected: false,
+        shouldTriggerBoundedRecovery: false,
+        summary: `核心已就绪但未通过预期通道核验：${endToEnd.detail}`
       };
     }
     if (endToEnd.status === 'TARGET_ERROR') {
       return {
         verdict: 'TARGET_OR_UPSTREAM_ISSUE',
+        verificationStage: 'VERIFIED_USABLE',
         isFakeConnectionSuspected: false,
         shouldTriggerBoundedRecovery: false,
         summary: '隧道已将流量送达目标端点，目标站点返回非 2xx 状态（非本地断流）'
@@ -309,23 +463,26 @@ export class ConnectionDiagnostics {
       if (tunEvidence.observationState === 'IDLE_UNKNOWN' && endToEnd.checkedAtMs > 0 && nowMs - endToEnd.checkedAtMs > 60000) {
         return {
           verdict: 'IDLE_UNKNOWN',
+          verificationStage: 'IDLE_NO_TRAFFIC',
           isFakeConnectionSuspected: false,
           shouldTriggerBoundedRecovery: false,
-          summary: '空闲期间无业务流量 (IDLE_UNKNOWN)，禁止误判为断流'
+          summary: '空闲暂时没有流量 (IDLE_UNKNOWN)，保留最近验证记录，不误判断流'
         };
       }
       return {
         verdict: 'HEALTHY_VERIFIED',
+        verificationStage: 'VERIFIED_USABLE',
         isFakeConnectionSuspected: false,
         shouldTriggerBoundedRecovery: false,
-        summary: `端到端请求已验证通过 (${endToEnd.latencyMs}ms)`
+        summary: `真实连接可用：端到端核验通过 (${endToEnd.latencyMs}ms)`
       };
     }
     return {
       verdict: 'TUN_ACTIVE_E2E_UNVERIFIED',
+      verificationStage: 'CORE_READY',
       isFakeConnectionSuspected: false,
       shouldTriggerBoundedRecovery: false,
-      summary: 'TUN 与内核已启动，但尚未完成端到端请求验证（禁止仅凭 VPN 图标认定正常）'
+      summary: '核心已就绪（待验证）：TUN 与 sing-box 已运行，尚未完成预期通道端到端验证'
     };
   }
 

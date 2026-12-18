@@ -1,6 +1,6 @@
 import { vpnExtension, connection } from '@kit.NetworkKit';
 import { Want, bundleManager, common } from '@kit.AbilityKit';
-import { BusinessError, batteryInfo, deviceInfo, power } from '@kit.BasicServicesKit';
+import { BusinessError, batteryInfo, commonEventManager, deviceInfo, power } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AppVisibilityOutcome,
@@ -24,6 +24,8 @@ import type {
 import { ProbeBridge } from '../common/ProbeBridge';
 import { VpnConfigRules } from '../common/VpnConfigRules';
 import { AppVisibilityClassifier } from '../common/AppVisibilityClassifier';
+import { VPN_STATE_COMMON_EVENT, VpnEventProtocol } from '../common/VpnEventProtocol';
+import type { CrossProcessStatePayload } from '../common/VpnEventProtocol';
 
 const LOG_DOMAIN: number = 0xD001;
 const LOG_TAG: string = 'LinkFlowProbeSvc';
@@ -35,6 +37,7 @@ export class SystemProbeService {
   private vpnObserver: vpnExtension.VpnObserver | null = null;
   private authCallbackRegistered: boolean = false;
   private netConn: connection.NetConnection | null = null;
+  private extEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
   private selfBundleName: string = 'com.linkflow.harmonyos.probe';
   private networkEvents: Array<NetworkEventRecord> = [];
   private appVisibilityChecks: Array<AppVisibilityItem> = [];
@@ -62,6 +65,54 @@ export class SystemProbeService {
     hook: ((eventType: string, netId: number, bearers: Array<string>) => void) | null
   ): void {
     this.onNetworkEventHook = hook;
+  }
+
+  /**
+   * Re-arms app-private CommonEvent subscription on connect & foreground resume so
+   * subscriptions dropped while UI was backgrounded/frozen are cleanly restored.
+   */
+  public rearmExtensionStateSubscription(
+    onPush: (payload: CrossProcessStatePayload) => void
+  ): void {
+    this.unsubscribeExtensionState();
+    try {
+      const subInfo: commonEventManager.CommonEventSubscribeInfo = {
+        events: [VPN_STATE_COMMON_EVENT],
+        publisherBundleName: this.selfBundleName
+      };
+      commonEventManager.createSubscriber(subInfo).then((subscriber: commonEventManager.CommonEventSubscriber) => {
+        this.extEventSubscriber = subscriber;
+        commonEventManager.subscribe(subscriber, (err: BusinessError, data: commonEventManager.CommonEventData) => {
+          if (err && err.code !== 0) {
+            return;
+          }
+          const parsed: CrossProcessStatePayload | null = VpnEventProtocol.parsePayload(data.data);
+          if (parsed !== null) {
+            onPush(parsed);
+          }
+        });
+      }).catch((err: BusinessError) => {
+        this.appendUiEvent('vpn', 'warn', err.code ?? -1, '[ui] CommonEvent createSubscriber failed');
+      });
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      this.appendUiEvent('vpn', 'warn', error.code ?? -1, '[ui] rearmExtensionStateSubscription exception');
+    }
+  }
+
+  public unsubscribeExtensionState(): void {
+    const sub: commonEventManager.CommonEventSubscriber | null = this.extEventSubscriber;
+    this.extEventSubscriber = null;
+    if (sub === null) {
+      return;
+    }
+    try {
+      commonEventManager.unsubscribe(sub, (_err: BusinessError) => {
+        // best-effort cleanup
+      });
+    } catch (_err) {
+      // ignore cleanup error
+    }
   }
 
   public getSelfBundleName(): string {
@@ -571,6 +622,7 @@ export class SystemProbeService {
 
   public dispose(): void {
     this.stopNetworkMonitor();
+    this.unsubscribeExtensionState();
     if (this.vpnObserver !== null && this.authCallbackRegistered) {
       try {
         this.vpnObserver.offAuthorizationResult();

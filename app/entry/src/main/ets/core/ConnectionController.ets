@@ -1,6 +1,7 @@
 import {
   ConnectionState,
   ExtensionLifecycleState,
+  SplitTunnelMode,
   Stage1ProbePhase
 } from '../common/ProbeModels';
 import type {
@@ -12,11 +13,14 @@ import type {
   VpnProbeSnapshot
 } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
+import { VpnEventProtocol } from '../common/VpnEventProtocol';
+import type { CrossProcessStatePayload } from '../common/VpnEventProtocol';
 import { SystemProbeService } from '../services/SystemProbeService';
 import { ConnectionStateMachine } from './ConnectionStateMachine';
 import type { ConnectionStateSnapshot } from './ConnectionStateMachine';
 import { ConnectionDiagnostics, RateLimitedProbeGate } from './ConnectionDiagnostics';
 import type {
+  E2EChannelEligibility,
   EndToEndEvidence,
   HostAppEvidence,
   HostAppLifecycleState,
@@ -50,6 +54,8 @@ import type { CoreRuntimeMetricsSnapshot, StabilityTelemetrySnapshot } from './T
 import { TrafficRateTracker } from './TrafficRateTracker';
 import type { TrafficRateSample } from './TrafficRateTracker';
 
+const CONNECT_WATCHDOG_TIMEOUT_MS: number = 45000;
+
 export interface Stage2NativeProbeSummary {
   probedAtMs: number;
   coreProbe: NativeLibraryProbeResult;
@@ -77,7 +83,9 @@ export class ConnectionController {
   private readonly probeGate: RateLimitedProbeGate;
   private readonly rateTracker: TrafficRateTracker;
   private readonly retryScheduler: RetryScheduler;
+  private readonly connectWatchdog: RetryScheduler;
   private readonly uiNetCoalescer: NetworkEventCoalescer;
+  private onStatePushHook: (() => void) | null = null;
 
   private opChain: Promise<void> = Promise.resolve();
   private disposed: boolean = false;
@@ -125,11 +133,41 @@ export class ConnectionController {
     this.probeGate = new RateLimitedProbeGate(30000, 300000);
     this.rateTracker = new TrafficRateTracker();
     this.retryScheduler = new RetryScheduler();
+    this.connectWatchdog = new RetryScheduler();
     this.uiNetCoalescer = new NetworkEventCoalescer();
 
     this.probeService.setNetworkEventHook((eventType: string, netId: number, bearers: Array<string>) => {
       this.handleNetworkEvent(eventType, netId, bearers);
     });
+    this.rearmExtensionCommonEvent();
+  }
+
+  public setOnStatePushHook(hook: (() => void) | null): void {
+    this.onStatePushHook = hook;
+  }
+
+  public saveAuthorizedProfileDraft(profile: AuthorizedOutboundProfile): boolean {
+    return this.probeService.getBridge().saveLocalProfileDraft(JSON.stringify(profile));
+  }
+
+  public loadAuthorizedProfileDraft(): AuthorizedOutboundProfile {
+    const raw: string | null = this.probeService.getBridge().loadLocalProfileDraft();
+    if (raw === null || raw.length === 0) {
+      return ProfileConfigManager.createEmptyTemplateProfile();
+    }
+    try {
+      const parsed: AuthorizedOutboundProfile = JSON.parse(raw) as AuthorizedOutboundProfile;
+      if (typeof parsed.server === 'string' && typeof parsed.serverPort === 'number') {
+        return parsed;
+      }
+    } catch (_err) {
+      // fall back to empty template
+    }
+    return ProfileConfigManager.createEmptyTemplateProfile();
+  }
+
+  public clearAuthorizedProfileDraft(): void {
+    this.probeService.getBridge().clearLocalProfileDraft();
   }
 
   public getStateSnapshot(): ConnectionStateSnapshot {
@@ -326,6 +364,33 @@ export class ConnectionController {
       return this.lastEndToEnd;
     }
 
+    const splitMode: SplitTunnelMode = this.lastTunConfig !== null
+      ? this.lastTunConfig.splitMode
+      : SplitTunnelMode.ALL_APPS;
+    const splitBundles: Array<string> = this.lastTunConfig !== null
+      ? this.lastTunConfig.splitBundleNames
+      : [];
+    const eligibility: E2EChannelEligibility = ConnectionDiagnostics.assessUiProbeChannelEligibility(
+      this.lastDefaultRoute,
+      splitMode,
+      splitBundles,
+      this.probeService.getSelfBundleName(),
+      false
+    );
+    if (!eligibility.eligible) {
+      this.lastEndToEnd = {
+        status: 'CHANNEL_BYPASSED',
+        latencyMs: 0,
+        checkedAtMs: now,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        detail: `${eligibility.reasonCode}: ${eligibility.detail}`
+      };
+      this.telemetry.recordMarker(`e2e_channel_ineligible:${eligibility.reasonCode}`);
+      await this.pushNotificationUpdate();
+      return this.lastEndToEnd;
+    }
+
     if (!forceManual) {
       const allowance = this.probeGate.canRunProbe(now, this.isScreenActive, networkOnline, false);
       if (!allowance.allowed) {
@@ -334,21 +399,51 @@ export class ConnectionController {
       }
     }
 
-    const res: EndToEndEvidence = await EndToEndProbeService.verifyAuthorizedEndpoint(probeUrl, networkOnline, 5000);
-    if (res.status === 'UNTESTED') {
-      this.lastEndToEnd = res;
-      return res;
+    // Mark explicit VERIFYING stage and sample pre-request real TUN counters
+    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
+    const beforeExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    this.ingestExtensionMetrics(beforeExt);
+    const beforeRx: number = beforeExt.coreMetrics !== undefined ? beforeExt.coreMetrics.tunRxBytes : 0;
+    const beforeTx: number = beforeExt.coreMetrics !== undefined ? beforeExt.coreMetrics.tunTxBytes : 0;
+
+    this.lastEndToEnd = {
+      status: 'VERIFYING',
+      latencyMs: 0,
+      checkedAtMs: now,
+      usedDirectFallback: false,
+      detail: '正在通过预期隧道执行非缓存端到端核验...'
+    };
+    await this.pushNotificationUpdate();
+
+    const rawRes: EndToEndEvidence = await EndToEndProbeService.verifyAuthorizedEndpoint(probeUrl, networkOnline, 5000);
+    if (rawRes.status === 'UNTESTED') {
+      this.lastEndToEnd = rawRes;
+      return rawRes;
     }
+
+    // Request post-probe TUN counter snapshot from Extension and corroborate bidirectional traffic growth
+    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
+    const afterExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    this.ingestExtensionMetrics(afterExt);
+    const afterHasMetrics: boolean = afterExt.coreMetrics !== undefined;
+    const afterRx: number = afterHasMetrics ? (afterExt.coreMetrics?.tunRxBytes ?? 0) : 0;
+    const afterTx: number = afterHasMetrics ? (afterExt.coreMetrics?.tunTxBytes ?? 0) : 0;
+
+    const res: EndToEndEvidence = ConnectionDiagnostics.corroborateEndToEndWithTunDelta(
+      rawRes,
+      afterHasMetrics,
+      beforeRx,
+      beforeTx,
+      afterRx,
+      afterTx
+    );
 
     const okProbe: boolean = res.status === 'VERIFIED_EXPECTED_CHANNEL' || res.status === 'TARGET_ERROR';
     this.probeGate.recordProbeOutcome(Date.now(), okProbe);
     this.lastEndToEnd = res;
     this.telemetry.recordEndToEndLatency(res.latencyMs);
 
-    const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
-    this.ingestExtensionMetrics(extSnap);
     const evidence: LayeredConnectionEvidence = this.getLayeredEvidence();
-
     if (
       this.activeStage2Mode &&
       evidence.healthAssessment.isFakeConnectionSuspected &&
@@ -359,6 +454,44 @@ export class ConnectionController {
 
     await this.pushNotificationUpdate();
     return res;
+  }
+
+  /**
+   * Records a user-observed uncached request made from an included third-party app
+   * (e.g., system browser after overnight lock screen), refusing to accept it unless real
+   * core TUN bidirectional counters actually moved.
+   */
+  public async recordExternalAppVerification(latencyMs: number, note: string): Promise<EndToEndEvidence> {
+    const now: number = Date.now();
+    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
+    const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    this.ingestExtensionMetrics(extSnap);
+    const em: ExtensionCoreMetrics | undefined = extSnap.coreMetrics;
+    const hasBidirectionalTun: boolean = em !== undefined && em.running && em.tunRxBytes > 0 && em.tunTxBytes > 0;
+    if (!hasBidirectionalTun) {
+      this.lastEndToEnd = {
+        status: 'CHANNEL_BYPASSED',
+        latencyMs: latencyMs,
+        checkedAtMs: now,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        detail: '拒绝认定通过：sing-box TUN 双向真实计数仍为 0，尚未观测到第三方应用流量经过隧道'
+      };
+    } else {
+      this.lastEndToEnd = {
+        status: 'VERIFIED_EXPECTED_CHANNEL',
+        latencyMs: latencyMs > 0 ? latencyMs : 0,
+        checkedAtMs: now,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: true,
+        detail: Sanitizer.redactText(
+          `${note.length > 0 ? note : '第三方应用非缓存请求核验通过'} (TUN rx=${em?.tunRxBytes ?? 0}B tx=${em?.tunTxBytes ?? 0}B)`
+        )
+      };
+      this.telemetry.recordEndToEndLatency(latencyMs);
+    }
+    await this.pushNotificationUpdate();
+    return this.lastEndToEnd;
   }
 
   public canRunBoundedProbe(): boolean {
@@ -390,8 +523,11 @@ export class ConnectionController {
 
   public onVisibilityChanged(isUiVisible: boolean, latestPower: PowerSnapshot | null): PowerTuningRecommendation {
     this.uiVisible = isUiVisible;
-    this.hostAppState = isUiVisible ? 'FOREGROUND' : 'BACKGROUND';
+    this.hostAppState = isUiVisible ? 'FOREGROUND' : 'UI_HIDDEN';
     this.hostTransitionMs = Date.now();
+    if (isUiVisible) {
+      this.rearmExtensionCommonEvent();
+    }
     if (latestPower !== null) {
       this.isScreenActive = latestPower.isScreenActive;
       this.telemetry.updatePowerSnapshot(latestPower);
@@ -422,7 +558,7 @@ export class ConnectionController {
   public exportSanitizedStage2Report(): string | null {
     const telSnap: StabilityTelemetrySnapshot = this.telemetry.getSnapshot(Date.now());
     const payload: Stage2DiagnosticReport = {
-      reportVersion: '2.2.0-stage2',
+      reportVersion: '2.3.0-stage2',
       generatedAtMs: Date.now(),
       stateSnapshot: this.stateMachine.getSnapshot(),
       layeredEvidence: this.getLayeredEvidence(),
@@ -444,8 +580,26 @@ export class ConnectionController {
   public dispose(): void {
     this.disposed = true;
     this.retryScheduler.dispose();
+    this.connectWatchdog.dispose();
+    this.onStatePushHook = null;
     this.probeService.setNetworkEventHook(null);
+    this.probeService.unsubscribeExtensionState();
     void this.notificationService.cancelCard();
+  }
+
+  private rearmExtensionCommonEvent(): void {
+    this.probeService.rearmExtensionStateSubscription((payload: CrossProcessStatePayload) => {
+      if (this.disposed) {
+        return;
+      }
+      if (!VpnEventProtocol.shouldAcceptEvent(payload.epoch, this.activeCtrlGeneration)) {
+        return;
+      }
+      this.syncStateFromRuntime();
+      if (this.onStatePushHook !== null) {
+        this.onStatePushHook();
+      }
+    });
   }
 
   private enqueueOp<T>(task: () => Promise<T>): Promise<T> {
@@ -466,6 +620,8 @@ export class ConnectionController {
     isAutoRecovery: boolean
   ): Promise<ConnectionStateSnapshot> {
     this.retryScheduler.cancel();
+    this.connectWatchdog.cancel();
+    this.rearmExtensionCommonEvent();
     const now: number = Date.now();
     this.lastProfile = profile;
     this.lastDnsPolicy = dnsPolicy;
@@ -502,9 +658,31 @@ export class ConnectionController {
     const gen: number = this.stateMachine.beginConnecting(`stage2_${now}`, directive.reason, now);
     this.activeCtrlGeneration = gen;
     this.retryScheduler.resetForGeneration(gen);
+    this.connectWatchdog.resetForGeneration(gen);
+    this.connectWatchdog.schedule(gen, CONNECT_WATCHDOG_TIMEOUT_MS, () => {
+      if (
+        !this.disposed &&
+        gen === this.activeCtrlGeneration &&
+        this.stateMachine.getState() === ConnectionState.CONNECTING
+      ) {
+        this.telemetry.recordMarker(`connect_watchdog_timeout:gen=${gen}`);
+        this.stateMachine.enterFailed(
+          gen,
+          'ERR_CONNECT_WATCHDOG_TIMEOUT',
+          '连接阶段超过 45 秒未完成就绪，已中止遗留启动等待以便重试',
+          Date.now()
+        );
+        void this.probeService.stopVpnProbe();
+        void this.pushNotificationUpdate();
+        if (this.onStatePushHook !== null) {
+          this.onStatePushHook();
+        }
+      }
+    });
     await this.pushNotificationUpdate();
 
     if (!this.reconnectPolicy.isNetworkAvailable() || directive.action === 'PAUSE_OFFLINE') {
+      this.connectWatchdog.cancel();
       if (this.outageStartedMs === 0) {
         this.outageStartedMs = now;
       }
@@ -514,6 +692,7 @@ export class ConnectionController {
     }
 
     if (!useDryRun && !ProfileConfigManager.isProfileConfigured(profile)) {
+      this.connectWatchdog.cancel();
       this.reconnectPolicy.onUserManualStop();
       this.stateMachine.enterActionRequired(
         gen,
@@ -529,6 +708,7 @@ export class ConnectionController {
       ? ProfileConfigManager.buildDryRunTunDiagnosticConfig(dnsPolicy, tunConfig)
       : ProfileConfigManager.buildSingBoxConfig(profile, dnsPolicy, tunConfig);
     if (!built.valid) {
+      this.connectWatchdog.cancel();
       this.reconnectPolicy.onCoreError('ERR_CONFIG_INVALID', false);
       this.stateMachine.enterFailed(gen, 'ERR_CONFIG_INVALID', built.validation.errors.join('; '), Date.now());
       await this.pushNotificationUpdate();
@@ -537,6 +717,7 @@ export class ConnectionController {
 
     const mtuParity: ConfigValidationResult = ProfileConfigManager.validateMtuAlignment(tunConfig.mtu, built.configJson);
     if (!mtuParity.valid) {
+      this.connectWatchdog.cancel();
       this.reconnectPolicy.onCoreError('ERR_CONFIG_INVALID', false);
       this.stateMachine.enterFailed(gen, 'ERR_MTU_MISMATCH', mtuParity.errors.join('; '), Date.now());
       await this.pushNotificationUpdate();
@@ -545,6 +726,7 @@ export class ConnectionController {
 
     const savedConfigPath: string | null = this.probeService.getBridge().saveSingBoxConfig(built.configJson);
     if (savedConfigPath === null) {
+      this.connectWatchdog.cancel();
       this.reconnectPolicy.onCoreError('ERR_CONFIG_PERSIST', false);
       this.stateMachine.enterFailed(gen, 'ERR_CONFIG_PERSIST', '无法写入沙箱 sing-box 运行配置文件', Date.now());
       await this.pushNotificationUpdate();
@@ -580,6 +762,7 @@ export class ConnectionController {
 
   private async stopSessionInternal(reason: string, clearDesire: boolean): Promise<ConnectionStateSnapshot> {
     this.retryScheduler.cancel();
+    this.connectWatchdog.cancel();
     const now: number = Date.now();
     const gen: number = this.stateMachine.getActiveGeneration();
     if (clearDesire) {
@@ -793,17 +976,17 @@ export class ConnectionController {
     let hint: string = '';
     if (smSnap.state === ConnectionState.CONNECTED) {
       const evidence: LayeredConnectionEvidence = this.getLayeredEvidence();
-      const verdict = evidence.healthAssessment.verdict;
-      if (verdict === 'HEALTHY_VERIFIED') {
-        hint = '已验证';
-      } else if (verdict === 'SUSPECTED_FAKE_CONNECTION') {
-        hint = '疑似假连接';
-      } else if (verdict === 'IDLE_UNKNOWN') {
-        hint = '空闲待机';
-      } else if (verdict === 'TARGET_OR_UPSTREAM_ISSUE') {
-        hint = '目标异常';
+      const stage = evidence.healthAssessment.verificationStage;
+      if (stage === 'VERIFIED_USABLE') {
+        hint = '真实连接可用';
+      } else if (stage === 'VERIFYING') {
+        hint = '正在验证';
+      } else if (stage === 'CONFIRMED_STALLED') {
+        hint = '疑似断流';
+      } else if (stage === 'IDLE_NO_TRAFFIC') {
+        hint = '空闲无流量';
       } else {
-        hint = '待验证';
+        hint = '核心已就绪·待验证';
       }
     }
 
@@ -894,6 +1077,7 @@ export class ConnectionController {
       if (!this.retryScheduler.markErrorProcessed(authStamp)) {
         return;
       }
+      this.connectWatchdog.cancel();
       this.reconnectPolicy.onAuthDenied();
       this.telemetry.recordAuthDenied();
       this.stateMachine.enterActionRequired(
@@ -913,6 +1097,7 @@ export class ConnectionController {
       if (!this.retryScheduler.markErrorProcessed(errorStamp)) {
         return;
       }
+      this.connectWatchdog.cancel();
       const recoverable: boolean = errCode !== 'CORE_LIBRARY_UNAVAILABLE' &&
         errCode !== 'ERR_CORE_NOT_LINKED' &&
         errCode !== 'ERR_CONFIG_INVALID' &&
@@ -945,9 +1130,13 @@ export class ConnectionController {
       vpnSnap.tunFd >= 0 &&
       vpnSnap.connectionStateMirror === ConnectionState.CONNECTED
     ) {
+      this.connectWatchdog.cancel();
       if (this.stateMachine.getState() !== ConnectionState.CONNECTED) {
         const wasRetry: boolean = this.recoveryInProgress || this.reconnectPolicy.getAttemptCount() > 0;
-        if (this.stateMachine.confirmConnected(gen, vpnSnap.tunFd, true, true, vpnSnap.note, now)) {
+        const coreReadyNote: string = vpnSnap.note.length > 0
+          ? vpnSnap.note
+          : '核心已就绪 (TUN + sing-box 运行中，等待端到端核验)';
+        if (this.stateMachine.confirmConnected(gen, vpnSnap.tunFd, true, true, coreReadyNote, now)) {
           this.retryScheduler.clearProcessedErrors();
           this.retryScheduler.cancel();
           this.reconnectPolicy.onConnectedSucceeded();
@@ -972,6 +1161,9 @@ export class ConnectionController {
       if (!this.retryScheduler.markErrorProcessed(reclaimStamp)) {
         return;
       }
+      this.connectWatchdog.cancel();
+      this.hostAppState = 'VPN_EXT_RECLAIMED';
+      this.hostTransitionMs = now;
       this.lastRestartReason = 'service_reclaimed';
       if (this.outageStartedMs === 0) {
         this.outageStartedMs = now;
