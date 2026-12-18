@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "packVersion": "2026.12.18-r2",
-  "builtAtUtc": "2026-12-18T11:50:00Z",
+  "packVersion": "2026.12.18-r3",
+  "builtAtUtc": "2026-12-18T12:50:00Z",
   "singBoxRuleSetVersion": 3,
   "upstreams": [
     {
@@ -9,46 +9,46 @@
       "repository": "https://github.com/v2fly/domain-list-community",
       "commitSha": "a66d7331c93a0268eb9517b57ca288d1e05f9722",
       "license": "MIT",
-      "usage": "CN direct domains (tld-cn, geolocation-cn, major domestic services) and OpenAI/Google/YouTube service domain rules"
+      "usage": "Full recursive CN direct domains (tld-cn, geolocation-cn with all transitive includes, safe localized @cn endpoints) and OpenAI/Google/YouTube/overseas website service rules"
     },
     {
       "name": "gaoyifan/china-operator-ip",
       "repository": "https://github.com/gaoyifan/china-operator-ip",
-      "commitSha": "7d63891590b4c2547c00cdaacc9870c8f2f42599",
+      "commitSha": "cb6031980f38fc022c47711a9a02b4020e1e52e7",
       "license": "MIT",
       "usage": "BGP-verified China mainland IPv4 (china.txt) and IPv6 (china6.txt) CIDR blocks"
     },
     {
       "name": "LinkFlow Curated Isolated Overseas Website Rules",
       "repository": "https://github.com/qiulei6386-stack/harmonyos-linkflow",
-      "commitSha": "curated-2026.12.18-r2",
+      "commitSha": "curated-2026.12.18-r3",
       "license": "GPL-3.0-or-later",
       "usage": "Strictly isolated per-service website rules (Facebook, Messenger, X/Twitter, Instagram, Threads, Reddit, Snapchat, LinkedIn, Pinterest, Bluesky, Signal, Discord, LINE, TikTok, Netflix, Twitch, Spotify, Disney+, Prime Video, Apple Music, Claude, Grok, Copilot, Perplexity, Outlook, Teams, Slack, Zoom, Notion, Dropbox, OneDrive, GitLab, Steam, Amazon, eBay, Wikipedia) with zero cross-product or public CDN spillover"
     }
   ],
   "stats": {
-    "cnDomainSuffixCount": 2803,
-    "cnDomainFullCount": 2,
-    "cnIpv4CidrCount": 4131,
-    "cnIpv6CidrCount": 1292,
+    "cnDomainSuffixCount": 6397,
+    "cnDomainFullCount": 296,
+    "cnIpv4CidrCount": 4106,
+    "cnIpv6CidrCount": 1346,
     "serviceGroupCount": 8,
     "serviceItemCount": 55
   },
   "files": [
     {
       "name": "cn_domains.json",
-      "sizeBytes": 40839,
-      "sha256": "7e6e3b2c0c6ae9f14b16483e221b585789329c3a3ba3475ae5d9f08062dec682"
+      "sizeBytes": 103502,
+      "sha256": "820174485b0e98ea4823775674a35b77e7f4d88bd1bcc49e7b758df6dfb75407"
     },
     {
       "name": "cn_ip.json",
-      "sizeBytes": 98018,
-      "sha256": "0eeaf6395d484d3b3b8c0933933622a6c151b3b89544d732fc7b7a592ba9d685"
+      "sizeBytes": 98470,
+      "sha256": "aa3dd643b36c4e9d8f3147f2eb3bd62a8eb7091c1e35cf047073db63996d3ddd"
     },
     {
       "name": "service_groups.json",
-      "sizeBytes": 56191,
-      "sha256": "bc45176984036c61df400045f8ef837387354ee7a174b837bef71c44d2618205"
+      "sizeBytes": 56271,
+      "sha256": "ad98afba2544055bad61018b33e96c08a082c9aaa6918f314164a6eee48a31c3"
     }
   ]
 }

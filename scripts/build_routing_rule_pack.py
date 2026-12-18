@@ -37,11 +37,11 @@ SMART_ROUTING_RULES_ETS = REPO_ROOT / "app" / "entry" / "src" / "main" / "ets" /
 BEGIN_MARKER = "  // BEGIN_GENERATED_BUILTIN_SERVICE_GROUPS"
 END_MARKER = "  // END_GENERATED_BUILTIN_SERVICE_GROUPS"
 
-PACK_VERSION = "2026.12.18-r2"
-BUILT_AT_UTC = "2026-12-18T11:50:00Z"
+PACK_VERSION = "2026.12.18-r3"
+BUILT_AT_UTC = "2026-12-18T12:50:00Z"
 
 V2FLY_COMMIT = "a66d7331c93a0268eb9517b57ca288d1e05f9722"
-CHINA_IP_COMMIT = "7d63891590b4c2547c00cdaacc9870c8f2f42599"
+CHINA_IP_COMMIT = "cb6031980f38fc022c47711a9a02b4020e1e52e7"
 
 DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
 
@@ -63,12 +63,137 @@ FORBIDDEN_SHARED_PUBLIC_CDNS: Set[str] = {
     "edgesuite.net",
 }
 
+# Blanket multinational / public-CDN root domains that MUST NOT be added verbatim to cn_domains.json
+# (China-localized @cn subdomains such as cn.bing.com or appleid.cdn-apple.com remain allowed).
+FORBIDDEN_BLANKET_CN_ROOTS: Set[str] = FORBIDDEN_SHARED_PUBLIC_CDNS | {
+    "akamai.com",
+    "globalsign.com",
+    "recaptcha.net",
+    "apple.com",
+    "microsoft.com",
+    "live.com",
+    "bing.com",
+    "icloud.com",
+    "google.com",
+    "gstatic.com",
+    "googleapis.com",
+    "v2ex.com",
+}
+
+# Curated v2fly lists whose explicit @cn-tagged entries represent China mainland CDN / localized endpoints.
+SAFE_V2FLY_AT_CN_LISTS: Tuple[str, ...] = (
+    "apple",
+    "itunes",
+    "apple-dev",
+    "apple-pki",
+    "microsoft",
+    "azure",
+    "bing",
+    "steam",
+    "aws-cn",
+    "cloudflare-cn",
+    "alibabacloud",
+    "category-game-platforms-download",
+    "category-ntp-cn",
+    "category-ip-geo-detect",
+    "connectivity-check",
+)
+
 
 def is_valid_domain_or_tld(value: str) -> bool:
     v = value.strip().lower().rstrip(".")
     if not v or len(v) > 253:
         return False
     return bool(DOMAIN_LABEL_RE.match(v))
+
+
+def is_overseas_protected(dom: str, overseas_reserved: Set[str]) -> bool:
+    """Returns True if `dom` equals or is a subdomain of any reserved overseas service domain,
+    or equals a forbidden blanket multinational/public-CDN root."""
+    norm = dom.strip().lower().rstrip(".")
+    if not norm:
+        return True
+    if norm in FORBIDDEN_BLANKET_CN_ROOTS:
+        return True
+    parts = norm.split(".")
+    for i in range(len(parts)):
+        candidate = ".".join(parts[i:])
+        if candidate in overseas_reserved:
+            return True
+    return False
+
+
+def parse_v2fly_list_raw(
+    path: pathlib.Path,
+) -> Tuple[List[Tuple[str, Set[str], Set[str]]], List[Tuple[str, str, Set[str]]]]:
+    """Parses a single v2fly/domain-list-community list file into (inclusions, entries)."""
+    inclusions: List[Tuple[str, Set[str], Set[str]]] = []
+    entries: List[Tuple[str, str, Set[str]]] = []
+    if not path.is_file():
+        return inclusions, entries
+
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("include:"):
+            parts = line[8:].strip().split()
+            if not parts:
+                continue
+            src = parts[0].strip().lower()
+            must_attrs: Set[str] = set()
+            ban_attrs: Set[str] = set()
+            for tok in parts[1:]:
+                if tok.startswith("@-"):
+                    ban_attrs.add(tok[2:].lower())
+                elif tok.startswith("@"):
+                    must_attrs.add(tok[1:].lower())
+            inclusions.append((src, must_attrs, ban_attrs))
+            continue
+
+        parts = line.split()
+        token = parts[0]
+        attrs = {p[1:].lower() for p in parts[1:] if p.startswith("@")}
+
+        if token.startswith("regexp:") or token.startswith("keyword:"):
+            continue
+        if token.startswith("full:"):
+            dom = token[5:].strip().lower().rstrip(".")
+            if is_valid_domain_or_tld(dom):
+                entries.append(("full", dom, attrs))
+        elif token.startswith("domain:"):
+            dom = token[7:].strip().lower().rstrip(".")
+            if is_valid_domain_or_tld(dom):
+                entries.append(("domain", dom, attrs))
+        else:
+            dom = token.strip().lower().rstrip(".")
+            if is_valid_domain_or_tld(dom):
+                entries.append(("domain", dom, attrs))
+    return inclusions, entries
+
+
+def resolve_v2fly_tree(
+    data_dir: pathlib.Path,
+    list_name: str,
+    memo: Dict[str, List[Tuple[str, str, Set[str]]]],
+) -> List[Tuple[str, str, Set[str]]]:
+    """Recursively resolves a v2fly/domain-list-community list following all `include:`
+    directives and `@attr` / `@-attr` attribute filters (matching upstream dlc semantics)."""
+    key = list_name.strip().lower()
+    if key in memo:
+        return memo[key]
+    memo[key] = []  # cycle guard
+    inclusions, entries = parse_v2fly_list_raw(data_dir / key)
+    out: List[Tuple[str, str, Set[str]]] = list(entries)
+    for src, must_attrs, ban_attrs in inclusions:
+        for kind, dom, attrs in resolve_v2fly_tree(data_dir, src, memo):
+            if must_attrs and not must_attrs.issubset(attrs):
+                continue
+            if ban_attrs and (ban_attrs & attrs):
+                continue
+            out.append((kind, dom, attrs))
+    memo[key] = out
+    return out
 
 
 def parse_v2fly_file(
@@ -81,33 +206,16 @@ def parse_v2fly_file(
     if not path.is_file():
         return full_domains, suffix_domains
 
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.split("#", 1)[0].strip()
-        if not line or line.startswith("include:"):
-            continue
-        parts = line.split()
-        token = parts[0]
-        attrs = {p[1:].lower() for p in parts[1:] if p.startswith("@")}
-
+    _, entries = parse_v2fly_list_raw(path)
+    for kind, dom, attrs in entries:
         if any(a in exclude_attrs for a in attrs):
             continue
         if require_no_not_cn and ("!cn" in attrs):
             continue
-
-        if token.startswith("regexp:") or token.startswith("keyword:"):
-            continue
-        if token.startswith("full:"):
-            dom = token[5:].strip().lower().rstrip(".")
-            if is_valid_domain_or_tld(dom):
-                full_domains.add(dom)
-        elif token.startswith("domain:"):
-            dom = token[7:].strip().lower().rstrip(".")
-            if is_valid_domain_or_tld(dom):
-                suffix_domains.add(dom)
+        if kind == "full":
+            full_domains.add(dom)
         else:
-            dom = token.strip().lower().rstrip(".")
-            if is_valid_domain_or_tld(dom):
-                suffix_domains.add(dom)
+            suffix_domains.add(dom)
     return full_domains, suffix_domains
 
 
@@ -1024,11 +1132,33 @@ def build_google_play_service() -> dict:
     }
 
 
+def load_v2fly_entries_from_upstream(
+    upstream_dir: pathlib.Path,
+    list_name: str,
+    exclude_attrs: Set[str],
+    memo: Dict[str, List[Tuple[str, str, Set[str]]]],
+) -> Tuple[Set[str], Set[str]]:
+    v2fly_data = upstream_dir / "v2fly" / "data"
+    if v2fly_data.is_dir():
+        full_set: Set[str] = set()
+        suf_set: Set[str] = set()
+        for kind, dom, attrs in resolve_v2fly_tree(v2fly_data, list_name, memo):
+            if any(a in exclude_attrs for a in attrs):
+                continue
+            if kind == "full":
+                full_set.add(dom)
+            else:
+                suf_set.add(dom)
+        return full_set, suf_set
+    return parse_v2fly_file(upstream_dir / f"{list_name}.txt", exclude_attrs=exclude_attrs)
+
+
 def build_service_groups(upstream_dir: pathlib.Path) -> dict:
-    oa_full, oa_suf = parse_v2fly_file(upstream_dir / "openai.txt", exclude_attrs={"ads", "telemetry", "cn"})
-    gm_full, gm_suf = parse_v2fly_file(upstream_dir / "google-deepmind.txt", exclude_attrs={"ads", "telemetry", "cn"})
-    yt_full, yt_suf = parse_v2fly_file(upstream_dir / "youtube.txt", exclude_attrs={"ads", "telemetry", "cn"})
-    gg_full, gg_suf = parse_v2fly_file(upstream_dir / "google.txt", exclude_attrs={"ads", "telemetry", "cn"})
+    memo: Dict[str, List[Tuple[str, str, Set[str]]]] = {}
+    oa_full, oa_suf = load_v2fly_entries_from_upstream(upstream_dir, "openai", {"ads", "telemetry", "cn"}, memo)
+    gm_full, gm_suf = load_v2fly_entries_from_upstream(upstream_dir, "google-deepmind", {"ads", "telemetry", "cn"}, memo)
+    yt_full, yt_suf = load_v2fly_entries_from_upstream(upstream_dir, "youtube", {"ads", "telemetry", "cn"}, memo)
+    gg_full, gg_suf = load_v2fly_entries_from_upstream(upstream_dir, "google", {"ads", "telemetry", "cn"}, memo)
 
     oa_web_suf = sorted({"chatgpt.com", "chat.com", "chatgpt.site", "searchgpt.com", "sora.com"} & (oa_suf | {"chatgpt.com", "chat.com", "chatgpt.site", "searchgpt.com", "sora.com"}))
     oa_core_suf = sorted({"openai.com", "openai.org", "openaifoundation.org", "openaimerge.com", "crixet.com"} | {
@@ -1406,13 +1536,14 @@ def build_pack(upstream_dir: pathlib.Path) -> None:
     RULES_DIR.mkdir(parents=True, exist_ok=True)
     LICENSES_DIR.mkdir(parents=True, exist_ok=True)
 
-    for src_name, dst_name in (
-        ("v2fly-LICENSE", "v2fly-domain-list-community-MIT.txt"),
-        ("china-operator-ip-LICENSE", "gaoyifan-china-operator-ip-MIT.txt"),
+    for src_candidates, dst_name in (
+        ((upstream_dir / "v2fly" / "LICENSE", upstream_dir / "v2fly-LICENSE"), "v2fly-domain-list-community-MIT.txt"),
+        ((upstream_dir / "china-ip" / "LICENSE", upstream_dir / "china-operator-ip-LICENSE"), "gaoyifan-china-operator-ip-MIT.txt"),
     ):
-        src = upstream_dir / src_name
-        if src.is_file():
-            (LICENSES_DIR / dst_name).write_bytes(src.read_bytes())
+        for src in src_candidates:
+            if src.is_file():
+                (LICENSES_DIR / dst_name).write_bytes(src.read_bytes())
+                break
 
     service_groups_doc = build_service_groups(upstream_dir)
     overseas_reserved = collect_overseas_exclusion_domains(service_groups_doc)
@@ -1420,34 +1551,68 @@ def build_pack(upstream_dir: pathlib.Path) -> None:
     cn_full: Set[str] = set()
     cn_suf: Set[str] = set()
 
-    cn_files = [
-        upstream_dir / "tld-cn.txt",
-        upstream_dir / "geolocation-cn.txt",
-    ] + sorted(upstream_dir.glob("cn_*.txt"))
-
-    for f in cn_files:
-        ff, sf = parse_v2fly_file(f, exclude_attrs={"ads", "!cn"}, require_no_not_cn=True)
-        cn_full |= ff
-        cn_suf |= sf
+    v2fly_data_dir = upstream_dir / "v2fly" / "data"
+    if v2fly_data_dir.is_dir():
+        memo: Dict[str, List[Tuple[str, str, Set[str]]]] = {}
+        # 1. Full recursive v2fly `cn` (`tld-cn` + `geolocation-cn` and all ~159+ transitive includes)
+        for kind, dom, attrs in resolve_v2fly_tree(v2fly_data_dir, "cn", memo):
+            if "ads" in attrs or "!cn" in attrs:
+                continue
+            if kind == "full":
+                cn_full.add(dom)
+            else:
+                cn_suf.add(dom)
+        # 2. Safe China-localized @cn entries (Apple CN, Microsoft CN, Steam CN, Bing CN, AWS/Azure/CF CN, etc.)
+        for list_name in SAFE_V2FLY_AT_CN_LISTS:
+            for kind, dom, attrs in resolve_v2fly_tree(v2fly_data_dir, list_name, memo):
+                if "cn" not in attrs or "ads" in attrs or "!cn" in attrs:
+                    continue
+                if kind == "full":
+                    cn_full.add(dom)
+                else:
+                    cn_suf.add(dom)
+    else:
+        # Legacy flat upstream layout fallback
+        cn_files = [
+            upstream_dir / "tld-cn.txt",
+            upstream_dir / "geolocation-cn.txt",
+        ] + sorted(upstream_dir.glob("cn_*.txt"))
+        for f in cn_files:
+            ff, sf = parse_v2fly_file(f, exclude_attrs={"ads", "!cn"}, require_no_not_cn=True)
+            cn_full |= ff
+            cn_suf |= sf
 
     essential_cn_suffixes = {
         "cn", "xn--fiqs8s", "xn--fiqz9s",
         "dns.alidns.com", "alidns.com", "doh.pub", "dot.pub", "doh.360.cn", "dns.233py.com",
-        "huawei.com", "hicloud.com", "harmonyos.com", "dbankcdn.com", "vmall.com",
-        "qq.com", "weixin.qq.com", "wechat.com", "tencent.com", "gtimg.com",
-        "taobao.com", "tmall.com", "alipay.com", "alicdn.com", "aliyun.com", "alibaba.com",
-        "baidu.com", "bdstatic.com", "bcebos.com",
+        "huawei.com", "hicloud.com", "harmonyos.com", "dbankcdn.com", "vmall.com", "honor.com",
+        "qq.com", "weixin.qq.com", "wechat.com", "tencent.com", "gtimg.com", "qcloud.com", "myqcloud.com", "wecom.work",
+        "taobao.com", "tmall.com", "alipay.com", "alipayobjects.com", "antgroup.com", "alicdn.com", "aliyun.com", "alibaba.com",
+        "goofish.com", "xianyu.com", "idlefish.com", "alipan.com", "aliyundrive.com", "dingtalk.com", "yuque.com",
+        "baidu.com", "bdstatic.com", "bcebos.com", "baidupan.com",
         "bilibili.com", "hdslb.com", "bilivideo.com",
-        "jd.com", "360buyimg.com", "meituan.com", "dianping.com", "pinduoduo.com",
-        "douyin.com", "bytedance.com", "byteimg.com", "toutiao.com",
-        "163.com", "126.com", "netease.com", "weibo.com", "sina.com.cn", "zhihu.com", "douban.com",
-        "xiaomi.com", "mi.com", "miui.com",
-        "12306.cn", "cmbchina.com", "icbc.com.cn", "ccb.com", "abchina.com", "boc.cn", "unionpay.com",
+        "jd.com", "360buyimg.com", "meituan.com", "dianping.com", "ele.me", "pinduoduo.com", "yangkeduo.com",
+        "douyin.com", "iesdouyin.com", "bytedance.com", "byteimg.com", "toutiao.com", "volcengine.com", "doubao.com", "larkoffice.com",
+        "xiaohongshu.com", "xhscdn.com", "kuaishou.com", "kwimgs.com", "yximgs.com",
+        "iqiyi.com", "youku.com", "mgtv.com", "huya.com", "douyu.com", "yy.com",
+        "163.com", "126.com", "netease.com", "weibo.com", "sina.com.cn", "sohu.com", "ifeng.com", "zhihu.com", "douban.com",
+        "csdn.net", "cnblogs.com", "oschina.net", "gitee.com", "segmentfault.com", "nowcoder.com",
+        "deepseek.com", "kimi.com", "minimax.chat", "hailuoai.com", "stepfun.com",
+        "amap.com", "autonavi.com", "ctrip.com", "qunar.com", "didi.com", "xiaojukeji.com", "udache.com",
+        "sf-express.com", "cainiao.com", "zto.com", "kuaidi100.com",
+        "xiaomi.com", "mi.com", "miui.com", "oppo.com", "vivo.com", "oneplus.com", "meizu.com", "lenovo.com", "dji.com",
+        "byd.com", "nio.com", "lixiang.com", "xiaopeng.com",
+        "mihoyo.com", "miyoushe.com", "hypergryph.com", "taptap.com", "4399.com",
+        "eastmoney.com", "xueqiu.com", "futunn.com", "pingan.com", "citicbank.com",
+        "12306.cn", "12306.com", "cmbchina.com", "icbc.com.cn", "ccb.com", "abchina.com", "boc.cn", "unionpay.com",
+        "123pan.com", "123684.com", "123865.com", "lanzn.com", "lanzoui.com", "lanzouy.com", "lanzoux.com",
+        "ximalaya.com", "qidian.com", "kugou.com", "58.com", "ke.com", "lianjia.com", "zhipin.com", "51job.com",
+        "dangdang.com", "suning.com", "dewu.com", "poizon.com", "qiniu.com", "upyun.com",
     }
     cn_suf |= essential_cn_suffixes
 
-    cn_suf = {d for d in cn_suf if d not in overseas_reserved and not d.endswith(".google.com") and not d.endswith(".openai.com")}
-    cn_full = {d for d in cn_full if d not in overseas_reserved and not d.endswith(".google.com") and not d.endswith(".openai.com")}
+    cn_suf = {d for d in cn_suf if not is_overseas_protected(d, overseas_reserved)}
+    cn_full = {d for d in cn_full if not is_overseas_protected(d, overseas_reserved)}
 
     kept_cn_full, kept_cn_suf = fold_redundant_suffixes(cn_suf, cn_full)
 
@@ -1459,8 +1624,15 @@ def build_pack(upstream_dir: pathlib.Path) -> None:
         "rules": [cn_domains_rule],
     }
 
-    cn_v4 = parse_cidr_file(upstream_dir / "china_v4.txt", expected_version=4)
-    cn_v6 = parse_cidr_file(upstream_dir / "china_v6.txt", expected_version=6)
+    china_v4_path = upstream_dir / "china-ip" / "china.txt"
+    if not china_v4_path.is_file():
+        china_v4_path = upstream_dir / "china_v4.txt"
+    china_v6_path = upstream_dir / "china-ip" / "china6.txt"
+    if not china_v6_path.is_file():
+        china_v6_path = upstream_dir / "china_v6.txt"
+
+    cn_v4 = parse_cidr_file(china_v4_path, expected_version=4)
+    cn_v6 = parse_cidr_file(china_v6_path, expected_version=6)
     if len(cn_v4) < 1000 or len(cn_v6) < 300:
         raise RuntimeError(f"Unexpectedly small CN CIDR dataset: ipv4={len(cn_v4)}, ipv6={len(cn_v6)}")
 
@@ -1501,7 +1673,7 @@ def build_pack(upstream_dir: pathlib.Path) -> None:
                 "repository": "https://github.com/v2fly/domain-list-community",
                 "commitSha": V2FLY_COMMIT,
                 "license": "MIT",
-                "usage": "CN direct domains (tld-cn, geolocation-cn, major domestic services) and OpenAI/Google/YouTube/overseas website service rules"
+                "usage": "Full recursive CN direct domains (tld-cn, geolocation-cn with all transitive includes, safe localized @cn endpoints) and OpenAI/Google/YouTube/overseas website service rules"
             },
             {
                 "name": "gaoyifan/china-operator-ip",
@@ -1513,7 +1685,7 @@ def build_pack(upstream_dir: pathlib.Path) -> None:
             {
                 "name": "LinkFlow Curated Isolated Overseas Website Rules",
                 "repository": "https://github.com/qiulei6386-stack/harmonyos-linkflow",
-                "commitSha": "curated-2026.12.18-r2",
+                "commitSha": f"curated-{PACK_VERSION}",
                 "license": "GPL-3.0-or-later",
                 "usage": "Strictly isolated per-service website rules (Facebook, Messenger, X/Twitter, Instagram, Threads, Reddit, Snapchat, LinkedIn, Pinterest, Bluesky, Signal, Discord, LINE, TikTok, Netflix, Twitch, Spotify, Disney+, Prime Video, Apple Music, Claude, Grok, Copilot, Perplexity, Outlook, Teams, Slack, Zoom, Notion, Dropbox, OneDrive, GitLab, Steam, Amazon, eBay, Wikipedia) with zero cross-product or public CDN spillover"
             }
@@ -1574,24 +1746,41 @@ def verify_pack() -> int:
         errors.append("cn_domains.json must be sing-box PlainRuleSet version 3 with rules")
     else:
         sufs = set(cn_domains["rules"][0].get("domain_suffix", []))
+        fulls = set(cn_domains["rules"][0].get("domain", []))
+        if len(sufs) < 6000:
+            errors.append(f"cn_domains.json suffix count too low ({len(sufs)} < 6000); ensure recursive v2fly include resolution was used")
 
-        def covered_by_suffixes(host: str) -> bool:
+        def covered_by_cn(host: str) -> bool:
+            if host in fulls:
+                return True
             parts = host.split(".")
             for i in range(len(parts)):
                 if ".".join(parts[i:]) in sufs:
                     return True
             return False
 
-        for must_cn in ("cn", "qq.com", "taobao.com", "baidu.com", "huawei.com", "weixin.qq.com", "dns.alidns.com", "doh.pub"):
-            if not covered_by_suffixes(must_cn):
+        for must_cn in (
+            "cn", "qq.com", "taobao.com", "baidu.com", "huawei.com", "weixin.qq.com", "dns.alidns.com", "doh.pub",
+            "xiaohongshu.com", "xhscdn.com", "kuaishou.com", "iqiyi.com", "youku.com", "mgtv.com",
+            "sohu.com", "ifeng.com", "csdn.net", "cnblogs.com", "gitee.com", "amap.com", "ctrip.com",
+            "ele.me", "didi.com", "xiaojukeji.com", "sf-express.com", "cainiao.com",
+            "deepseek.com", "doubao.com", "kimi.com", "dingtalk.com", "yuque.com",
+            "mihoyo.com", "miyoushe.com", "taptap.com", "eastmoney.com", "xueqiu.com", "futunn.com", "pingan.com",
+            "oppo.com", "vivo.com", "honor.com", "byd.com", "nio.com", "ximalaya.com", "qidian.com",
+            "58.com", "lianjia.com", "ke.com", "suning.com", "dewu.com", "xianyu.com",
+            "alipan.com", "aliyundrive.com", "123pan.com", "cn-hangzhou.aliyuncs.com", "myqcloud.com",
+            "volcengine.com", "qiniu.com", "cn.bing.com", "dl.steam.clngaa.com", "appleid.cdn-apple.com",
+        ):
+            if not covered_by_cn(must_cn):
                 errors.append(f"cn_domains.json missing essential CN domain coverage: {must_cn}")
         for forbid in (
-            "chatgpt.com", "openai.com", "google.com", "youtube.com", "gemini.google.com",
+            "chatgpt.com", "openai.com", "google.com", "www.gstatic.com", "youtube.com", "gemini.google.com",
             "facebook.com", "x.com", "twitter.com", "instagram.com", "threads.net",
             "reddit.com", "messenger.com", "whatsapp.com", "telegram.org", "discord.com",
             "netflix.com", "spotify.com", "claude.ai", "grok.com", "wikipedia.org",
+            "music.apple.com", "github.com", "linkedin.com", "v2ex.com",
         ):
-            if covered_by_suffixes(forbid):
+            if covered_by_cn(forbid):
                 errors.append(f"cn_domains.json must NOT match overseas service domain: {forbid}")
 
     cn_ip = json.loads((RULES_DIR / "cn_ip.json").read_text(encoding="utf-8"))
@@ -1752,7 +1941,7 @@ def refresh_services_only() -> None:
     upstreams.append({
         "name": "LinkFlow Curated Isolated Overseas Website Rules",
         "repository": "https://github.com/qiulei6386-stack/harmonyos-linkflow",
-        "commitSha": "curated-2026.12.18-r2",
+        "commitSha": f"curated-{PACK_VERSION}",
         "license": "GPL-3.0-or-later",
         "usage": "Strictly isolated per-service website rules (Facebook, Messenger, X/Twitter, Instagram, Threads, Reddit, Snapchat, LinkedIn, Pinterest, Bluesky, Signal, Discord, LINE, TikTok, Netflix, Twitch, Spotify, Disney+, Prime Video, Apple Music, Claude, Grok, Copilot, Perplexity, Outlook, Teams, Slack, Zoom, Notion, Dropbox, OneDrive, GitLab, Steam, Amazon, eBay, Wikipedia) with zero cross-product or public CDN spillover"
     })

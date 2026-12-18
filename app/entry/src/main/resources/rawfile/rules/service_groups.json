@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "packVersion": "2026.12.18-r2",
+  "packVersion": "2026.12.18-r3",
   "groups": [
     {
       "id": "group_openai",
@@ -625,8 +625,10 @@
           "domainSuffixes": [
             "1e100.net",
             "accounts.google.com",
+            "android.com",
             "apis.google.com",
             "appspot.com",
+            "blogspot.com",
             "chrome.com",
             "chromium.org",
             "dns.google",
@@ -634,6 +636,7 @@
             "firebaseapp.com",
             "firebaseio.com",
             "g.page",
+            "ggpht.com",
             "goog",
             "google",
             "googleapis.com",

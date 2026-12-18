@@ -133,22 +133,30 @@ export const BUILTIN_OVERSEAS_DOH_DOMAINS: Array<string> = [
 
 /**
  * Fallback minimal CN suffixes used ONLY when cn_domains.json is not yet loaded from disk/rawfile.
- * In production, RulePackManager loads the full MIT v2fly cn_domains.json (2800+ suffixes)
- * and MIT gaoyifan/china-operator-ip cn_ip.json (4131 IPv4 + 1292 IPv6 CIDRs).
+ * In production, RulePackManager loads the full MIT v2fly cn_domains.json (6397+ suffixes + 296 exact)
+ * and MIT gaoyifan/china-operator-ip cn_ip.json (4106 IPv4 + 1346 IPv6 CIDRs).
  */
 export const FALLBACK_CORE_CN_SUFFIXES: Array<string> = [
   'cn', 'xn--fiqs8s', 'xn--fiqz9s',
   'alidns.com', 'doh.pub', 'dot.pub', 'doh.360.cn',
-  'huawei.com', 'hicloud.com', 'harmonyos.com', 'dbankcdn.com', 'vmall.com',
-  'qq.com', 'weixin.qq.com', 'wechat.com', 'tencent.com', 'gtimg.com',
-  'taobao.com', 'tmall.com', 'alipay.com', 'alicdn.com', 'aliyun.com', 'alibaba.com',
+  'huawei.com', 'hicloud.com', 'harmonyos.com', 'dbankcdn.com', 'vmall.com', 'honor.com',
+  'qq.com', 'weixin.qq.com', 'wechat.com', 'tencent.com', 'gtimg.com', 'qcloud.com', 'myqcloud.com',
+  'taobao.com', 'tmall.com', 'alipay.com', 'alipayobjects.com', 'alicdn.com', 'aliyun.com', 'alibaba.com',
+  'goofish.com', 'xianyu.com', 'alipan.com', 'aliyundrive.com', 'dingtalk.com', 'yuque.com',
   'baidu.com', 'bdstatic.com', 'bcebos.com',
   'bilibili.com', 'hdslb.com', 'bilivideo.com',
-  'jd.com', '360buyimg.com', 'meituan.com', 'dianping.com', 'pinduoduo.com',
-  'douyin.com', 'bytedance.com', 'byteimg.com', 'toutiao.com',
-  '163.com', '126.com', 'netease.com', 'weibo.com', 'zhihu.com', 'douban.com',
-  'xiaomi.com', 'mi.com', 'miui.com',
-  'cmbchina.com', 'ccb.com', 'abchina.com', 'unionpay.com'
+  'jd.com', '360buyimg.com', 'meituan.com', 'dianping.com', 'ele.me', 'pinduoduo.com', 'yangkeduo.com',
+  'douyin.com', 'bytedance.com', 'byteimg.com', 'toutiao.com', 'volcengine.com', 'doubao.com', 'larkoffice.com',
+  'xiaohongshu.com', 'xhscdn.com', 'kuaishou.com', 'kwimgs.com', 'yximgs.com',
+  'iqiyi.com', 'youku.com', 'mgtv.com', 'huya.com', 'douyu.com',
+  '163.com', '126.com', 'netease.com', 'weibo.com', 'sohu.com', 'ifeng.com', 'zhihu.com', 'douban.com',
+  'csdn.net', 'cnblogs.com', 'oschina.net', 'gitee.com',
+  'deepseek.com', 'kimi.com', 'amap.com', 'autonavi.com', 'ctrip.com', 'qunar.com', 'didi.com', 'xiaojukeji.com',
+  'sf-express.com', 'cainiao.com', 'zto.com',
+  'xiaomi.com', 'mi.com', 'miui.com', 'oppo.com', 'vivo.com', 'dji.com', 'byd.com', 'nio.com',
+  'mihoyo.com', 'miyoushe.com', 'taptap.com', 'eastmoney.com', 'xueqiu.com', 'pingan.com',
+  'cmbchina.com', 'ccb.com', 'abchina.com', 'unionpay.com', 'ximalaya.com', 'qidian.com',
+  '58.com', 'lianjia.com', 'ke.com', 'suning.com', 'dewu.com', '123pan.com', 'qiniu.com', 'upyun.com'
 ];
 
 export const FALLBACK_CORE_CN_CIDRS: Array<string> = [
@@ -170,7 +178,7 @@ export class SmartRoutingRules {
   public static createBuiltinServiceGroups(): ServiceGroupsDocument {
     return {
       schemaVersion: 1,
-      packVersion: "2026.12.18-r2",
+      packVersion: "2026.12.18-r3",
       groups: [
         {
           id: "group_openai",
@@ -395,7 +403,7 @@ export class SmartRoutingRules {
               iconKey: "svc_google",
               accessForm: "web_or_shared_container",
               domains: [],
-              domainSuffixes: ["1e100.net", "accounts.google.com", "apis.google.com", "appspot.com", "chrome.com", "chromium.org", "dns.google", "dns.google.com", "firebaseapp.com", "firebaseio.com", "g.page", "goog", "google", "googleapis.com", "googleblog.com", "googleusercontent.com", "googlezip.net", "gstatic.com", "gvt0.com", "gvt1.com", "gvt2.com", "gvt3.com", "myaccount.google.com", "oauth2.googleapis.com", "pki.goog", "recaptcha.net", "web.app", "withgoogle.com"],
+              domainSuffixes: ["1e100.net", "accounts.google.com", "android.com", "apis.google.com", "appspot.com", "blogspot.com", "chrome.com", "chromium.org", "dns.google", "dns.google.com", "firebaseapp.com", "firebaseio.com", "g.page", "ggpht.com", "goog", "google", "googleapis.com", "googleblog.com", "googleusercontent.com", "googlezip.net", "gstatic.com", "gvt0.com", "gvt1.com", "gvt2.com", "gvt3.com", "myaccount.google.com", "oauth2.googleapis.com", "pki.goog", "recaptcha.net", "web.app", "withgoogle.com"],
               ipCidrs: ["8.8.8.8/32", "8.8.4.4/32", "2001:4860:4860::8888/128", "2001:4860:4860::8844/128"],
               dependencyServiceIds: [],
               sharedCdnNoteZh: "作为任意 Google 子服务的必要依赖项自动联动；其中 googleapis.com/gstatic.com 为多站点共享前端资源域名。"

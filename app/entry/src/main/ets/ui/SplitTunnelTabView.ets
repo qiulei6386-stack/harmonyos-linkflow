@@ -56,7 +56,7 @@ export struct SplitTunnelTabView {
   @Prop suggestionDraftPreview: string = '';
   @Prop serviceGroups: ServiceGroupsDocument = {
     schemaVersion: 1,
-    packVersion: '2026.12.18-r2',
+    packVersion: '2026.12.18-r3',
     groups: []
   };
   @Prop scopeSyncStatus: ScopeSyncStatus = {
@@ -161,7 +161,7 @@ export struct SplitTunnelTabView {
   @Prop rulePackStatus: RulePackStatus = {
     ready: true,
     source: 'bundled_offline',
-    activeVersion: '2026.12.18-r2',
+    activeVersion: '2026.12.18-r3',
     backupVersion: '',
     hasRollbackBackup: false,
     verifiedSha256: true,
