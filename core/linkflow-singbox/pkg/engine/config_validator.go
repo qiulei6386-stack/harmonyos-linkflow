@@ -90,8 +90,8 @@ func ValidateSingBoxConfig(configJSON string) ConfigValidationReport {
 		if !hasHijackDNS {
 			report.Errors = append(report.Errors, "route.rules must contain a 'hijack-dns' rule to avoid DNS loopbacks")
 		}
-		if doc.Route.AutoDetectInterface != nil && *doc.Route.AutoDetectInterface {
-			report.Warnings = append(report.Warnings, "auto_detect_interface=true is unnecessary when HarmonyOS OH_NetConn socket protector binds sockets")
+		if doc.Route.AutoDetectInterface != nil && !*doc.Route.AutoDetectInterface {
+			report.Warnings = append(report.Warnings, "auto_detect_interface=false disables sing-box per-socket AutoDetectInterfaceControl; outbound dials will skip OH_NetConn_BindSocket and offline dial abort protection")
 		}
 	}
 

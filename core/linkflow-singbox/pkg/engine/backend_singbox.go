@@ -12,9 +12,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
-	"unsafe"
 
+	"github.com/sagernet/gvisor/pkg/buffer"
+	"github.com/sagernet/gvisor/pkg/tcpip/header"
+	"github.com/sagernet/gvisor/pkg/tcpip/link/channel"
+	"github.com/sagernet/gvisor/pkg/tcpip/stack"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/include"
@@ -29,7 +31,6 @@ import (
 	"github.com/sagernet/sing/common/x/list"
 	"github.com/sagernet/sing/service"
 	"github.com/sagernet/sing/service/filemanager"
-	"golang.org/x/sys/unix"
 )
 
 type singBoxBackend struct{}
@@ -58,7 +59,7 @@ func (b *singBoxBackend) Start(params StartParams) (Instance, error) {
 	_ = os.MkdirAll(workDir, 0o700)
 	_ = os.MkdirAll(cacheDir, 0o700)
 
-	plat := newOhosPlatformAdapter(params.TunFd)
+	plat := newOhosPlatformAdapter(params.TunFd, params.InitialBearer, params.InitialIface, params.OnTunFatal)
 
 	ctx := context.Background()
 	ctx = filemanager.WithDefault(ctx, workDir, cacheDir, os.Getuid(), os.Getgid())
@@ -83,10 +84,14 @@ func (b *singBoxBackend) Start(params StartParams) (Instance, error) {
 		Context: ctx,
 	})
 	if err != nil {
+		if plat.vpnFile != nil {
+			_ = plat.vpnFile.Close()
+		}
 		return nil, E.Cause(err, "create sing-box instance")
 	}
 
 	dnsRouter := service.FromContext[adapter.DNSRouter](ctx)
+	connManager := service.FromContext[adapter.ConnectionManager](ctx)
 	plat.dnsRouter = dnsRouter
 
 	tracker := &linkflowTrafficTracker{}
@@ -95,65 +100,135 @@ func (b *singBoxBackend) Start(params StartParams) (Instance, error) {
 	}
 
 	if err := boxInstance.Start(); err != nil {
+		if connManager != nil {
+			connManager.CloseAll()
+		}
+		if plat.vpnFile != nil {
+			_ = plat.vpnFile.Close()
+		}
 		_ = boxInstance.Close()
 		return nil, E.Cause(err, "start sing-box instance")
 	}
 
 	return &singBoxInstance{
-		box:       boxInstance,
-		dnsRouter: dnsRouter,
-		platform:  plat,
-		tracker:   tracker,
+		box:         boxInstance,
+		dnsRouter:   dnsRouter,
+		connManager: connManager,
+		platform:    plat,
+		tracker:     tracker,
 	}, nil
 }
 
 type singBoxInstance struct {
-	mu        sync.Mutex
-	box       *box.Box
-	dnsRouter adapter.DNSRouter
-	platform  *ohosPlatformAdapter
-	tracker   *linkflowTrafficTracker
+	mu          sync.Mutex
+	box         *box.Box
+	dnsRouter   adapter.DNSRouter
+	connManager adapter.ConnectionManager
+	platform    *ohosPlatformAdapter
+	tracker     *linkflowTrafficTracker
+	stopOnce    sync.Once
+	stopErr     error
 }
 
 func (s *singBoxInstance) Stop() error {
-	s.mu.Lock()
-	b := s.box
-	s.box = nil
-	s.dnsRouter = nil
-	s.mu.Unlock()
-	if b == nil {
-		return nil
-	}
-	return b.Close()
+	s.stopOnce.Do(func() {
+		s.mu.Lock()
+		b := s.box
+		cm := s.connManager
+		p := s.platform
+		s.box = nil
+		s.dnsRouter = nil
+		s.connManager = nil
+		s.mu.Unlock()
+
+		// 1. Close active routed connections so upstream sockets tear down immediately.
+		if cm != nil {
+			cm.CloseAll()
+		}
+		// 2. Close duplicated TUN descriptor & gVisor channel endpoint idempotently
+		//    (NEVER closes the HarmonyOS-owned original tunFd).
+		if p != nil && p.vpnFile != nil {
+			_ = p.vpnFile.Close()
+		}
+		// 3. Close sing-box lifecycle services.
+		if b != nil {
+			s.stopErr = b.Close()
+		}
+	})
+	return s.stopErr
 }
 
 func (s *singBoxInstance) ApplyNetworkUpdate(update NetworkUpdate) (bool, bool, error) {
 	s.mu.Lock()
 	b := s.box
 	d := s.dnsRouter
+	cm := s.connManager
 	p := s.platform
 	s.mu.Unlock()
 	if b == nil || p == nil {
 		return false, false, nil
 	}
+
+	// Always clear stale DNS entries and idle outbound pool sockets first.
 	if d != nil {
 		d.ClearCache()
-		d.ResetNetwork()
 	}
 	b.CloseIdleConnections()
+
+	// Case 1: Soft DNS/route refresh on the same physical interface (or explicit L1 RESET).
+	// Router.ResetNetwork() already resets HTTP clients and DNS transports once without closing
+	// healthy established connections or triggering a duplicate interface reset.
+	if update.SoftResetOnly {
+		routerReset := false
+		if router := b.Router(); router != nil {
+			router.ResetNetwork()
+			routerReset = true
+		}
+		return routerReset, false, nil
+	}
+
+	// Case 2: Physical network went OFFLINE (e.g. airplane mode / all bearers lost).
+	// Close all active connections immediately so dead sockets do not accumulate while offline,
+	// reset router/DNS transports once, and notify interface monitor (which pauses without re-resetting).
+	if !update.Available {
+		if cm != nil {
+			cm.CloseAll()
+		}
+		routerReset := false
+		if router := b.Router(); router != nil {
+			router.ResetNetwork()
+			routerReset = true
+		}
+		ifaceReset := false
+		if p.monitor != nil {
+			ifaceReset = p.monitor.HandleSystemNetworkChange(update.Bearer, update.IfaceName, update.NetID, false)
+		}
+		return routerReset, ifaceReset, nil
+	}
+
+	// Case 3: Hard physical switch or RESTORED from offline.
+	// When ohosInterfaceMonitor reports a changed interface, sing-box NetworkManager.updateInterface
+	// runs NetworkManager.ResetNetwork(ctx) ONCE (calling ConnectionManager.CloseAll, gVisor.ResetNetwork,
+	// and Router.ResetNetwork). Avoid invoking Router.ResetNetwork or DNS.ResetNetwork a second time.
+	ifaceReset := false
+	if p.monitor != nil {
+		ifaceReset = p.monitor.HandleSystemNetworkChange(update.Bearer, update.IfaceName, update.NetID, true)
+	}
+	if ifaceReset {
+		return true, true, nil
+	}
+
+	// Fallback when netId/bearer changed without changing Linux interface name/index:
+	// still flush stale connections and router transports once.
+	if cm != nil {
+		cm.CloseAll()
+	}
 	routerReset := false
 	if router := b.Router(); router != nil {
 		router.ResetNetwork()
 		routerReset = true
 	}
-	if update.SoftResetOnly {
-		return routerReset, false, nil
-	}
-	ifaceReset := false
-	if p.monitor != nil {
-		ifaceReset = p.monitor.HandleSystemNetworkChange(update.Bearer, update.IfaceName, update.NetID, update.Available)
-	}
-	return routerReset, ifaceReset, nil
+	return routerReset, false, nil
 }
 
 func (s *singBoxInstance) Stats() RuntimeTrafficStats {
@@ -162,13 +237,31 @@ func (s *singBoxInstance) Stats() RuntimeTrafficStats {
 	tr := s.tracker
 	s.mu.Unlock()
 
+	if p != nil && p.vpnFile != nil {
+		t := p.vpnFile
+		stats := RuntimeTrafficStats{
+			TunInterface:    "linkflow-fd",
+			TxBytes:         t.txBytes.Load(),
+			RxBytes:         t.rxBytes.Load(),
+			TxPackets:       t.txPackets.Load(),
+			RxPackets:       t.rxPackets.Load(),
+			RxErrors:        t.writeErrors.Load(),
+			TxErrors:        t.readErrors.Load(),
+			TunChannelAlive: t.IsAlive(),
+		}
+		if tr != nil {
+			_, _, stats.ActiveConnections = tr.Snapshot()
+		}
+		return stats
+	}
+
 	var ifaceName string
 	if p != nil {
 		ifaceName = p.myTunName
 	}
-
 	stats, ok := ReadProcNetDevStats(ifaceName)
 	stats.TunInterface = ifaceName
+	stats.TunChannelAlive = true
 	if tr != nil {
 		txBytes, rxBytes, activeConns := tr.Snapshot()
 		stats.ActiveConnections = activeConns
@@ -308,15 +401,24 @@ var (
 
 type ohosPlatformAdapter struct {
 	tunFd          int
+	initialBearer  string
+	initialIface   string
+	onTunFatal     func(err error)
 	networkManager adapter.NetworkManager
 	dnsRouter      adapter.DNSRouter
 	monitor        *ohosInterfaceMonitor
 	myTunName      string
+	vpnFile        *harmonyVPNFile
 	myTunAddress   []netip.Addr
 }
 
-func newOhosPlatformAdapter(tunFd int) *ohosPlatformAdapter {
-	return &ohosPlatformAdapter{tunFd: tunFd}
+func newOhosPlatformAdapter(tunFd int, initialBearer string, initialIface string, onTunFatal func(err error)) *ohosPlatformAdapter {
+	return &ohosPlatformAdapter{
+		tunFd:         tunFd,
+		initialBearer: initialBearer,
+		initialIface:  initialIface,
+		onTunFatal:    onTunFatal,
+	}
 }
 
 func (p *ohosPlatformAdapter) Initialize(networkManager adapter.NetworkManager) error {
@@ -340,23 +442,182 @@ func (p *ohosPlatformAdapter) OpenInterface(options *tun.Options, _ option.TunPl
 	if p.tunFd < 0 {
 		return nil, E.New("invalid HarmonyOS tunFd")
 	}
-	dupFd, err := syscall.Dup(p.tunFd)
+	// HarmonyOS owns tunnel setup and teardown. Use only a duplicated, CLOEXEC,
+	// nonblocking copy of the descriptor returned by VpnConnection.create().
+	// Avoid /dev/net/tun, TUNGETIFF ioctl, and Fstat (which return EACCES in sandbox).
+	managed, err := OpenManagedTunFd(p.tunFd, "harmony-vpn")
 	if err != nil {
-		return nil, E.Cause(err, "dup tun fd")
+		return nil, E.Cause(err, "open managed HarmonyOS VPN fd")
 	}
-	tunName, err := queryTunnelInterfaceName(dupFd)
-	if err != nil {
-		_ = syscall.Close(dupFd)
-		return nil, err
-	}
-	options.Name = tunName
-	options.FileDescriptor = dupFd
-	p.myTunName = tunName
+	options.Name = "linkflow-fd" // local label only, not claiming OS interface name
+	options.FileDescriptor = managed.DupFd()
+	p.myTunName = ""
 	p.myTunAddress = collectTunAddresses(options)
-	if options.InterfaceMonitor != nil {
-		options.InterfaceMonitor.RegisterMyInterface(tunName)
+	vpnFile := &harmonyVPNFile{
+		managed: managed,
+		mtu:     options.MTU,
+		onFatal: p.onTunFatal,
 	}
-	return tun.New(*options)
+	vpnFile.alive.Store(true)
+	p.vpnFile = vpnFile
+	return vpnFile, nil
+}
+
+// harmonyVPNFile wraps the HarmonyOS L3 TUN packet descriptor with gVisor's channel.Endpoint.
+// Both reader and writer block on OS netpoll/channel instead of periodic polling, and any
+// unexpected fatal I/O exit propagates immediately to Controller via onFatal.
+type harmonyVPNFile struct {
+	managed                                                         *ManagedTunFd
+	mtu                                                             uint32
+	ep                                                              *channel.Endpoint
+	onFatal                                                         func(err error)
+	alive                                                           atomic.Bool
+	closeOnce                                                       sync.Once
+	fatalOnce                                                       sync.Once
+	txBytes, rxBytes, txPackets, rxPackets, readErrors, writeErrors atomic.Uint64
+}
+
+var _ tun.GVisorTun = (*harmonyVPNFile)(nil)
+
+func (t *harmonyVPNFile) IsAlive() bool {
+	return t != nil && t.alive.Load() && t.managed != nil && !t.managed.IsClosed()
+}
+
+func (t *harmonyVPNFile) Read(b []byte) (int, error)  { return t.managed.Read(b) }
+func (t *harmonyVPNFile) Write(b []byte) (int, error) { return t.managed.Write(b) }
+func (t *harmonyVPNFile) Name() (string, error)       { return "linkflow-fd", nil }
+
+func (t *harmonyVPNFile) Start() error {
+	if t.ep == nil {
+		return E.New("missing gVisor channel endpoint")
+	}
+	t.alive.Store(true)
+	go t.readPackets()
+	go t.writePackets()
+	return nil
+}
+
+func (t *harmonyVPNFile) Close() error {
+	var err error
+	t.closeOnce.Do(func() {
+		t.alive.Store(false)
+		if t.ep != nil {
+			t.ep.Close()
+		}
+		if t.managed != nil {
+			err = t.managed.Close()
+		}
+	})
+	return err
+}
+
+func (t *harmonyVPNFile) reportUnexpectedExit(err error) {
+	t.alive.Store(false)
+	if t.managed != nil && t.managed.IsClosed() {
+		return
+	}
+	t.fatalOnce.Do(func() {
+		if t.ep != nil {
+			t.ep.Close()
+		}
+		if t.managed != nil {
+			_ = t.managed.Close()
+		}
+		if t.onFatal != nil {
+			t.onFatal(err)
+		}
+	})
+}
+
+func (t *harmonyVPNFile) UpdateRouteOptions(o tun.Options) error {
+	if o.AutoRoute {
+		return E.New("routes are managed by HarmonyOS")
+	}
+	return nil
+}
+
+func (t *harmonyVPNFile) WritePacket(pkt *stack.PacketBuffer) (int, error) {
+	v := pkt.ToView()
+	defer v.Release()
+	n, err := t.Write(v.AsSlice())
+	if err == nil && n > 0 {
+		t.rxBytes.Add(uint64(n))
+		t.rxPackets.Add(1)
+	} else {
+		t.writeErrors.Add(1)
+	}
+	return n, err
+}
+
+func (t *harmonyVPNFile) NewEndpoint() (stack.LinkEndpoint, stack.NICOptions, error) {
+	t.ep = channel.New(256, t.mtu, "")
+	return t.ep, stack.NICOptions{}, nil
+}
+
+func (t *harmonyVPNFile) readPackets() {
+	buf := make([]byte, 65535)
+	for {
+		n, err := t.Read(buf)
+		if err != nil {
+			if t.managed.IsClosed() {
+				return
+			}
+			if IsTransientTunError(err) {
+				continue
+			}
+			t.readErrors.Add(1)
+			t.reportUnexpectedExit(err)
+			return
+		}
+		if n == 0 {
+			if t.managed.IsClosed() {
+				return
+			}
+			t.readErrors.Add(1)
+			t.reportUnexpectedExit(E.New("TUN read returned EOF"))
+			return
+		}
+		proto := header.IPv4ProtocolNumber
+		if buf[0]>>4 == 6 {
+			proto = header.IPv6ProtocolNumber
+		} else if buf[0]>>4 != 4 {
+			t.readErrors.Add(1)
+			continue
+		}
+		t.txBytes.Add(uint64(n))
+		t.txPackets.Add(1)
+		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(buf[:n])})
+		t.ep.InjectInbound(proto, pkt)
+		pkt.DecRef()
+	}
+}
+
+func (t *harmonyVPNFile) writePackets() {
+	consecutiveErrs := 0
+	for {
+		pkt := t.ep.ReadContext(context.Background())
+		if pkt == nil {
+			return
+		}
+		_, err := t.WritePacket(pkt)
+		pkt.DecRef()
+		if err == nil {
+			consecutiveErrs = 0
+			continue
+		}
+		if t.managed.IsClosed() {
+			return
+		}
+		if IsFatalTunError(err) || E.IsClosed(err) {
+			t.reportUnexpectedExit(err)
+			return
+		}
+		consecutiveErrs++
+		if consecutiveErrs >= 16 {
+			t.reportUnexpectedExit(E.Cause(err, "consecutive TUN write failures"))
+			return
+		}
+	}
 }
 
 func (p *ohosPlatformAdapter) ProcessPlatformOptions(_ option.TunPlatformOptions) error {
@@ -369,7 +630,9 @@ func (p *ohosPlatformAdapter) UsePlatformDefaultInterfaceMonitor() bool {
 
 func (p *ohosPlatformAdapter) CreateDefaultInterfaceMonitor(_ logger.Logger) tun.DefaultInterfaceMonitor {
 	p.monitor = &ohosInterfaceMonitor{
-		platform: p,
+		platform:      p,
+		initialBearer: p.initialBearer,
+		initialIface:  p.initialIface,
 	}
 	return p.monitor
 }
@@ -485,18 +748,33 @@ func (p *ohosPlatformAdapter) CreateBridge(_ adapter.BridgeOptions) (adapter.Bri
 }
 
 type ohosInterfaceMonitor struct {
-	mu           sync.Mutex
-	platform     *ohosPlatformAdapter
-	myInterfaces []string
-	defaultIface *control.Interface
-	callbacks    list.List[tun.DefaultInterfaceUpdateCallback]
+	mu            sync.Mutex
+	platform      *ohosPlatformAdapter
+	initialBearer string
+	initialIface  string
+	myInterfaces  []string
+	defaultIface  *control.Interface
+	callbacks     list.List[tun.DefaultInterfaceUpdateCallback]
 }
 
 func (m *ohosInterfaceMonitor) Start() error {
+	// Populate initial physical default interface so sing-box NetworkManager
+	// does not start in NetworkPause() before the first OS network callback.
+	if m.platform != nil && m.platform.networkManager != nil {
+		_ = m.platform.networkManager.UpdateInterfaces()
+		m.mu.Lock()
+		if m.defaultIface == nil && IsNetworkAvailable() {
+			m.defaultIface = m.pickPhysicalInterfaceLocked(m.initialBearer, m.initialIface)
+		}
+		m.mu.Unlock()
+	}
 	return nil
 }
 
 func (m *ohosInterfaceMonitor) Close() error {
+	m.mu.Lock()
+	m.defaultIface = nil
+	m.mu.Unlock()
 	return nil
 }
 
@@ -541,7 +819,7 @@ func (m *ohosInterfaceMonitor) MyInterfaces() []string {
 }
 
 func (m *ohosInterfaceMonitor) HandleSystemNetworkChange(bearer string, preferredIface string, _ int, available bool) bool {
-	if m.platform.networkManager != nil {
+	if available && m.platform != nil && m.platform.networkManager != nil {
 		_ = m.platform.networkManager.UpdateInterfaces()
 	}
 	m.mu.Lock()
@@ -607,58 +885,44 @@ func interfaceMatchesBearer(name string, bearer string) bool {
 }
 
 func (m *ohosInterfaceMonitor) pickPhysicalInterfaceLocked(bearer string, preferredIface string) *control.Interface {
-	if m.platform.networkManager == nil {
+	if m.platform == nil || m.platform.networkManager == nil {
 		return nil
 	}
-	ifaces, err := net.Interfaces()
-	if err != nil {
+	// Reuse the already-refreshed InterfaceFinder cache instead of issuing a second
+	// netlink net.Interfaces() dump on every network change.
+	ifaces := m.platform.networkManager.InterfaceFinder().Interfaces()
+	if len(ifaces) == 0 {
 		return nil
 	}
 
 	var bearerCandidate *control.Interface
 	var fallbackCandidate *control.Interface
-	for _, ifi := range ifaces {
+	for i := range ifaces {
+		ifi := ifaces[i]
 		if (ifi.Flags&net.FlagUp) == 0 || (ifi.Flags&net.FlagLoopback) != 0 {
 			continue
 		}
 		if m.isIgnoredInterfaceName(ifi.Name) {
 			continue
 		}
-		found, err := m.platform.networkManager.InterfaceFinder().ByIndex(ifi.Index)
-		if err != nil || found == nil {
-			continue
-		}
+		copyIface := ifi
 		// 1. Exact match to HarmonyOS ConnectionProperties.interfaceName (highest priority)
 		if preferredIface != "" && ifi.Name == preferredIface {
-			return found
+			return &copyIface
 		}
 		// 2. Bearer-family prefix match (WIFI -> wlan*, CELLULAR -> rmnet*/ccmni*, ETHERNET -> eth*)
 		if bearerCandidate == nil && interfaceMatchesBearer(ifi.Name, bearer) {
-			bearerCandidate = found
+			bearerCandidate = &copyIface
 		}
 		// 3. First non-TUN physical UP interface fallback
 		if fallbackCandidate == nil {
-			fallbackCandidate = found
+			fallbackCandidate = &copyIface
 		}
 	}
 	if bearerCandidate != nil {
 		return bearerCandidate
 	}
 	return fallbackCandidate
-}
-
-func queryTunnelInterfaceName(fd int) (string, error) {
-	var ifr [unix.IFNAMSIZ + 64]byte
-	_, _, errno := unix.Syscall(
-		unix.SYS_IOCTL,
-		uintptr(fd),
-		uintptr(unix.TUNGETIFF),
-		uintptr(unsafe.Pointer(&ifr[0])),
-	)
-	if errno != 0 {
-		return "", fmt.Errorf("TUNGETIFF failed for fd=%d: %w", fd, errno)
-	}
-	return unix.ByteSliceToString(ifr[:]), nil
 }
 
 func collectTunAddresses(options *tun.Options) []netip.Addr {

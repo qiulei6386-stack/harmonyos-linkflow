@@ -26,6 +26,7 @@ type Controller struct {
 	backend             Backend
 	instance            Instance
 	running             bool
+	tunChannelAlive     bool
 	sessionID           uint64
 	tunFd               int
 	activeNetwork       string
@@ -99,7 +100,7 @@ func (c *Controller) Start(params StartParams) ActionResult {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.running || c.instance != nil {
+	if c.running {
 		return ActionResult{
 			OK:           false,
 			Running:      true,
@@ -108,6 +109,17 @@ func (c *Controller) Start(params StartParams) ActionResult {
 			ErrorCode:    ErrAlreadyRunning,
 			ErrorMessage: "Core session already running; stop existing session first.",
 		}
+	}
+	// If a previous session suffered a fatal TUN exit (running=false, instance!=nil),
+	// release the defunct instance cleanly before starting a fresh session.
+	if c.instance != nil {
+		staleInst := c.instance
+		c.instance = nil
+		c.tunChannelAlive = false
+		c.tunFd = -1
+		c.mu.Unlock()
+		_ = staleInst.Stop()
+		c.mu.Lock()
 	}
 
 	if params.TunFd < 0 {
@@ -166,6 +178,16 @@ func (c *Controller) Start(params StartParams) ActionResult {
 		c.forcedFreeOsCount++
 	}
 	params.MemLimitMB = prof.EffectiveLimitMB
+	nextSessionID := c.sessionID + 1
+	if params.InitialBearer == "" {
+		params.InitialBearer = c.activeNetwork
+	}
+	if params.InitialIface == "" {
+		params.InitialIface = c.activeInterface
+	}
+	params.OnTunFatal = func(fatalErr error) {
+		c.ReportTunFatal(nextSessionID, fatalErr)
+	}
 	SetNetworkAvailable(c.networkAvailable)
 
 	inst, err := c.backend.Start(params)
@@ -196,9 +218,10 @@ func (c *Controller) Start(params StartParams) ActionResult {
 		}
 	}
 
-	c.sessionID++
+	c.sessionID = nextSessionID
 	c.instance = inst
 	c.running = true
+	c.tunChannelAlive = true
 	c.tunFd = params.TunFd
 	c.memLimitMB = prof.EffectiveLimitMB
 	c.startedAtUnixMs = time.Now().UnixMilli()
@@ -215,6 +238,24 @@ func (c *Controller) Start(params StartParams) ActionResult {
 	}
 }
 
+// ReportTunFatal transitions the matching active session out of running state if
+// the TUN packet reader/writer goroutine terminates unexpectedly while not stopping.
+func (c *Controller) ReportTunFatal(sessionID uint64, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.running || c.sessionID != sessionID {
+		return
+	}
+	c.tunChannelAlive = false
+	c.running = false
+	c.lastErrorCode = ErrTunIoExited
+	if err != nil {
+		c.lastErrorMessage = RedactText(fmt.Sprintf("TUN packet channel exited unexpectedly: %v", err))
+	} else {
+		c.lastErrorMessage = "TUN packet channel exited unexpectedly (EOF)"
+	}
+}
+
 func (c *Controller) Stop() ActionResult {
 	c.opMu.Lock()
 	defer c.opMu.Unlock()
@@ -224,6 +265,7 @@ func (c *Controller) Stop() ActionResult {
 	prevSession := c.sessionID
 	c.instance = nil
 	c.running = false
+	c.tunChannelAlive = false
 	c.tunFd = -1
 	c.startedAtUnixMs = 0
 	c.stopCount++
@@ -532,6 +574,7 @@ func (c *Controller) Status() StatusSnapshot {
 		UpstreamSingBox:  UpstreamTag,
 		CoreLinked:       linked,
 		Running:          c.running,
+		TunChannelAlive:  c.tunChannelAlive,
 		SessionID:        c.sessionID,
 		TunFd:            c.tunFd,
 		ActiveNetwork:    c.activeNetwork,
@@ -558,6 +601,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 	inst := c.instance
 	sessionID := c.sessionID
 	running := c.running
+	tunAlive := c.tunChannelAlive
 	startedAt := c.startedAtUnixMs
 	startCount := c.startCount
 	startFailureCount := c.startFailureCount
@@ -572,11 +616,18 @@ func (c *Controller) Metrics() MetricsSnapshot {
 	memLimitMB := c.memLimitMB
 	effectiveGoGC := c.effectiveGoGC
 	forcedFreeOsCount := c.forcedFreeOsCount
+	lastErrCode := c.lastErrorCode
 	c.mu.Unlock()
 
 	var traffic RuntimeTrafficStats
 	if inst != nil {
 		traffic = inst.Stats()
+		if !traffic.TunChannelAlive && running {
+			// If backend explicitly tracks liveness and reports dead, keep Metrics truthful.
+			if traffic.TunInterface == "linkflow-fd" {
+				tunAlive = false
+			}
+		}
 	}
 
 	var uptimeMs int64
@@ -590,6 +641,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 	return MetricsSnapshot{
 		SessionID:           sessionID,
 		Running:             running,
+		TunChannelAlive:     tunAlive,
 		UptimeMs:            uptimeMs,
 		TunInterface:        traffic.TunInterface,
 		TunRxBytes:          traffic.RxBytes,
@@ -626,5 +678,6 @@ func (c *Controller) Metrics() MetricsSnapshot {
 		BaseMemLimitMB:      baseMemLimitMB,
 		MemLimitMB:          memLimitMB,
 		EffectiveGoGC:       effectiveGoGC,
+		LastErrorCode:       lastErrCode,
 	}
 }

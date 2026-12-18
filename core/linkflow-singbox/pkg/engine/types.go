@@ -17,6 +17,7 @@ const (
 	ErrProtectorMissing   = "ERR_PROTECTOR_MISSING"
 	ErrPowerModeInvalid   = "ERR_POWER_MODE_INVALID"
 	ErrNetworkOffline     = "ERR_NETWORK_OFFLINE"
+	ErrTunIoExited        = "ERR_TUN_IO_EXITED"
 )
 
 type NetworkUpdate struct {
@@ -30,11 +31,14 @@ type NetworkUpdate struct {
 }
 
 type StartParams struct {
-	TunFd      int
-	ConfigJSON string
-	WorkDir    string
-	CacheDir   string
-	MemLimitMB int
+	TunFd         int
+	ConfigJSON    string
+	WorkDir       string
+	CacheDir      string
+	MemLimitMB    int
+	InitialBearer string
+	InitialIface  string
+	OnTunFatal    func(err error)
 }
 
 type ActionResult struct {
@@ -52,6 +56,7 @@ type StatusSnapshot struct {
 	UpstreamSingBox  string `json:"upstreamSingBox"`
 	CoreLinked       bool   `json:"coreLinked"`
 	Running          bool   `json:"running"`
+	TunChannelAlive  bool   `json:"tunChannelAlive"`
 	SessionID        uint64 `json:"sessionId"`
 	TunFd            int    `json:"tunFd"`
 	ActiveNetwork    string `json:"activeNetwork"`
@@ -78,11 +83,13 @@ type RuntimeTrafficStats struct {
 	RxDrops           uint64
 	TxDrops           uint64
 	ActiveConnections int64
+	TunChannelAlive   bool
 }
 
 type MetricsSnapshot struct {
 	SessionID           uint64  `json:"sessionId"`
 	Running             bool    `json:"running"`
+	TunChannelAlive     bool    `json:"tunChannelAlive"`
 	UptimeMs            int64   `json:"uptimeMs"`
 	TunInterface        string  `json:"tunInterface"`
 	TunRxBytes          uint64  `json:"tunRxBytes"`
@@ -119,4 +126,5 @@ type MetricsSnapshot struct {
 	BaseMemLimitMB      int     `json:"baseMemLimitMb"`
 	MemLimitMB          int     `json:"memLimitMb"`
 	EffectiveGoGC       int     `json:"effectiveGoGc"`
+	LastErrorCode       string  `json:"lastErrorCode"`
 }

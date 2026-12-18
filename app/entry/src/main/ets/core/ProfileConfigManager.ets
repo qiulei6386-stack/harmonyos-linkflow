@@ -12,6 +12,13 @@ export type AuthorizedProxyProtocol =
 
 export type PowerProfileMode = 'normal' | 'power_save' | 'screen_off';
 
+export interface RealityProfile {
+  publicKey: string;
+  shortId: string;
+  fingerprint: string;
+  flow: string;
+}
+
 export interface AuthorizedOutboundProfile {
   profileId: string;
   label: string;
@@ -23,6 +30,7 @@ export interface AuthorizedOutboundProfile {
   serverName: string;
   cipherMethod: string;
   alterId: number;
+  reality?: RealityProfile;
 }
 
 export interface DnsPolicyConfig {
@@ -55,6 +63,7 @@ export interface BuiltSingBoxConfig {
 }
 
 export interface SingBoxLogConfig {
+  disabled?: boolean;
   level: string;
   timestamp: boolean;
 }
@@ -67,14 +76,13 @@ export interface SingBoxDnsServerConfig {
   tag: string;
   type: string;
   server: string;
-  detour: string;
+  detour?: string;
   domain_resolver?: string;
 }
 
 export interface SingBoxDnsConfig {
   servers: Array<SingBoxDnsServerConfig>;
   final: string;
-  independent_cache: boolean;
 }
 
 export interface SingBoxTunInboundConfig {
@@ -85,13 +93,24 @@ export interface SingBoxTunInboundConfig {
   auto_route: boolean;
   strict_route?: boolean;
   stack: string;
-  sniff?: boolean;
-  sniff_override_destination?: boolean;
+}
+
+export interface SingBoxUTLSConfig {
+  enabled: boolean;
+  fingerprint: string;
+}
+
+export interface SingBoxRealityConfig {
+  enabled: boolean;
+  public_key: string;
+  short_id: string;
 }
 
 export interface SingBoxTlsConfig {
   enabled: boolean;
   server_name: string;
+  utls?: SingBoxUTLSConfig;
+  reality?: SingBoxRealityConfig;
 }
 
 export interface SingBoxOutboundConfig {
@@ -101,6 +120,7 @@ export interface SingBoxOutboundConfig {
   server_port?: number;
   password?: string;
   uuid?: string;
+  flow?: string;
   security?: string;
   alter_id?: number;
   method?: string;
@@ -200,6 +220,41 @@ export class ProfileConfigManager {
 
     if (profile.credential.trim().length === 0) {
       errors.push('节点凭据（密码 / UUID）不能为空。');
+    } else if (/vless:\/\//i.test(profile.credential)) {
+      errors.push('节点链接请粘贴到专用导入框。');
+    }
+
+    const reality: RealityProfile | undefined = profile.reality;
+    if (reality !== undefined) {
+      if (profile.protocol !== 'vless' || !profile.tlsEnabled) {
+        errors.push('REALITY 需要 VLESS 和 TLS。');
+      }
+      if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(profile.credential.trim())) {
+        errors.push('VLESS 需要完整的 UUID。');
+      }
+      if (!ProfileConfigManager.isDomain(profile.serverName.trim()) || /^[0-9.]+$/.test(profile.serverName.trim())) {
+        errors.push('请填写节点要求的 SNI 域名。');
+      }
+      if (!ProfileConfigManager.isDomain(server) && !/^[0-9a-f]*:[0-9a-f:]+$/i.test(server)) {
+        errors.push('请检查 REALITY 服务器地址。');
+      }
+      if (!/^[A-Za-z0-9_-]{43}$/.test(reality.publicKey)) {
+        errors.push('REALITY 公钥应为 43 位无填充 Base64URL。');
+      }
+      if (!/^([0-9a-f]{2}){0,8}$/i.test(reality.shortId)) {
+        errors.push('Short ID 应为 0 至 16 位十六进制字符，长度须为偶数。');
+      }
+      if (reality.flow !== '' && reality.flow !== 'xtls-rprx-vision') {
+        errors.push('仅支持 Vision 或空 Flow。');
+      }
+      const fingerprints: Array<string> = [
+        'chrome', 'firefox', 'edge', 'safari', '360', 'qq', 'ios', 'android',
+        'random', 'randomized', 'chrome_psk', 'chrome_psk_shuffle',
+        'chrome_padding_psk_shuffle', 'chrome_pq', 'chrome_pq_psk'
+      ];
+      if (fingerprints.indexOf(reality.fingerprint) < 0) {
+        errors.push('不支持此 uTLS 指纹，请检查节点设置。');
+      }
     }
 
     if (profile.protocol === 'shadowsocks' && profile.cipherMethod.trim().length === 0) {
@@ -215,6 +270,81 @@ export class ProfileConfigManager {
       errors: errors,
       warnings: warnings
     };
+  }
+
+  private static isDomain(name: string): boolean {
+    return name.length <= 253 &&
+      /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(name);
+  }
+
+  // Parse a single user-entered VLESS REALITY URI in memory. Never retain URI, fragment, or unknown fields.
+  public static parseRealityUri(input: string): AuthorizedOutboundProfile | null {
+    const uri: string = input.trim().replace(/[\u200B\uFEFF]/g, '');
+    if (
+      !/^vless:\/\//i.test(uri) ||
+      uri.length > 4096 ||
+      /[\r\n]/.test(uri) ||
+      /vless:\/\//i.test(uri.substring(8))
+    ) {
+      return null;
+    }
+    try {
+      const body: string = uri.substring(8).split('#')[0];
+      const sep: number = body.indexOf('?');
+      if (sep < 0) {
+        return null;
+      }
+      const authority: string = body.substring(0, sep).replace(/\/$/, '');
+      const at: number = authority.indexOf('@');
+      const colon: number = authority.lastIndexOf(':');
+      const port: string = authority.substring(colon + 1);
+      if (at <= 0 || colon <= at + 1 || !/^[0-9]{1,5}$/.test(port)) {
+        return null;
+      }
+      const query: Map<string, string> = new Map<string, string>();
+      const pairs: Array<string> = body.substring(sep + 1).split('&');
+      for (let i: number = 0; i < pairs.length; i++) {
+        const eq: number = pairs[i].indexOf('=');
+        if (eq < 1) {
+          continue;
+        }
+        const key: string = decodeURIComponent(pairs[i].substring(0, eq)).toLowerCase();
+        if (query.has(key)) {
+          return null;
+        }
+        query.set(key, decodeURIComponent(pairs[i].substring(eq + 1)));
+      }
+      const transport: string = (query.get('type') ?? 'tcp').toLowerCase();
+      if (
+        (query.get('security') ?? '').toLowerCase() !== 'reality' ||
+        (transport !== 'tcp' && transport !== 'raw') ||
+        (query.get('encryption') ?? 'none') !== 'none' ||
+        (query.get('headertype') ?? 'none') !== 'none' ||
+        (query.get('pqv') ?? '') !== ''
+      ) {
+        return null;
+      }
+      const profile: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
+      profile.protocol = 'vless';
+      profile.credential = decodeURIComponent(authority.substring(0, at));
+      let server: string = authority.substring(at + 1, colon);
+      if (server.startsWith('[') && server.endsWith(']')) {
+        server = server.substring(1, server.length - 1);
+      }
+      profile.server = server;
+      profile.serverPort = Number(port);
+      profile.serverName = query.get('sni') ?? '';
+      const reality: RealityProfile = {
+        publicKey: (query.get('pbk') ?? '').replace(/=$/, ''),
+        shortId: query.get('sid') ?? '',
+        fingerprint: (query.get('fp') ?? 'chrome').toLowerCase(),
+        flow: query.get('flow') ?? ''
+      };
+      profile.reality = reality;
+      return ProfileConfigManager.validateProfile(profile).valid ? profile : null;
+    } catch (_err) {
+      return null;
+    }
   }
 
   public static validateDnsAndTun(
@@ -272,18 +402,22 @@ export class ProfileConfigManager {
       type: 'direct',
       tag: 'direct'
     };
+    // sing-box 1.14+: protocol sniffing moved from inbound fields to explicit route rule action='sniff'
+    // placed before protocol='dns' hijack-dns.
     const routeRules: Array<SingBoxRouteRuleConfig> = [
+      { action: 'sniff' },
       { protocol: 'dns', action: 'hijack-dns' }
     ];
     if (dnsPolicy.bypassPrivateCidrs) {
       routeRules.push({ ip_is_private: true, outbound: 'direct' });
     }
 
+    // sing-box 1.14+ deprecates setting detour='direct' on DNS servers when direct has no options.
+    // Leaving detour unset routes bootstrap DNS directly through the protected physical interface.
     const bootstrapServer: SingBoxDnsServerConfig = {
       tag: 'dns-bootstrap',
       type: 'udp',
-      server: dnsPolicy.bootstrapServerIp.trim(),
-      detour: 'direct'
+      server: dnsPolicy.bootstrapServerIp.trim()
     };
     const remoteServer: SingBoxDnsServerConfig = {
       tag: 'dns-remote',
@@ -299,13 +433,12 @@ export class ProfileConfigManager {
       mtu: tunConfig.mtu,
       auto_route: false,
       strict_route: false,
-      stack: tunConfig.stack,
-      sniff: true,
-      sniff_override_destination: true
+      stack: tunConfig.stack
     };
 
     const configObj: SingBoxDocumentConfig = {
       log: {
+        disabled: true,
         level: 'info',
         timestamp: true
       },
@@ -314,13 +447,14 @@ export class ProfileConfigManager {
       },
       dns: {
         servers: [bootstrapServer, remoteServer],
-        final: 'dns-remote',
-        independent_cache: true
+        final: 'dns-remote'
       },
       inbounds: [tunInbound],
       outbounds: [proxyOutbound, directOutbound],
       route: {
-        auto_detect_interface: false,
+        // Required in sing-box v1.14.9 so common/dialer/default.go invokes PlatformInterface.AutoDetectInterfaceControl(fd)
+        // -> OH_NetConn_BindSocket + offline dial abort gate on every outbound socket.
+        auto_detect_interface: true,
         default_domain_resolver: 'dns-bootstrap',
         final: 'proxy',
         rules: routeRules
@@ -360,8 +494,7 @@ export class ProfileConfigManager {
     const bootstrapServer: SingBoxDnsServerConfig = {
       tag: 'dns-bootstrap',
       type: 'udp',
-      server: dnsPolicy.bootstrapServerIp.trim(),
-      detour: 'direct'
+      server: dnsPolicy.bootstrapServerIp.trim()
     };
     const tunInbound: SingBoxTunInboundConfig = {
       type: 'tun',
@@ -376,20 +509,20 @@ export class ProfileConfigManager {
       tag: 'direct'
     };
     const configObj: SingBoxDocumentConfig = {
-      log: { level: 'info', timestamp: true },
+      log: { disabled: true, level: 'info', timestamp: true },
       certificate: { store: 'mozilla' },
       dns: {
         servers: [bootstrapServer],
-        final: 'dns-bootstrap',
-        independent_cache: true
+        final: 'dns-bootstrap'
       },
       inbounds: [tunInbound],
       outbounds: [directOutbound],
       route: {
-        auto_detect_interface: false,
+        auto_detect_interface: true,
         default_domain_resolver: 'dns-bootstrap',
         final: 'direct',
         rules: [
+          { action: 'sniff' },
           { protocol: 'dns', action: 'hijack-dns' }
         ]
       }
@@ -471,8 +604,8 @@ export class ProfileConfigManager {
       if (!hasHijackDns) {
         errors.push('route.rules must contain hijack-dns rule to prevent DNS loop');
       }
-      if (routeCfg.auto_detect_interface === true) {
-        warnings.push('auto_detect_interface=true is unnecessary with OH_NetConn_BindSocket protection');
+      if (routeCfg.auto_detect_interface === false) {
+        warnings.push('auto_detect_interface=false disables per-socket AutoDetectInterfaceControl / OH_NetConn_BindSocket protection');
       }
     }
 
@@ -529,7 +662,8 @@ export class ProfileConfigManager {
 
   public static sanitizeProfileSummary(profile: AuthorizedOutboundProfile): string {
     const maskedServer: string = Sanitizer.maskIdentifier(profile.server);
-    return `${profile.protocol.toUpperCase()} server=${maskedServer.length > 0 ? maskedServer : '<unset>'}:${profile.serverPort} tls=${profile.tlsEnabled}`;
+    const realityTag: string = profile.reality !== undefined ? ' reality=true' : '';
+    return `${profile.protocol.toUpperCase()} server=${maskedServer.length > 0 ? maskedServer : '<unset>'}:${profile.serverPort} tls=${profile.tlsEnabled}${realityTag}`;
   }
 
   private static buildProxyOutbound(profile: AuthorizedOutboundProfile): SingBoxOutboundConfig {
@@ -553,7 +687,7 @@ export class ProfileConfigManager {
       };
     }
     if (profile.protocol === 'vless') {
-      return {
+      const vless: SingBoxOutboundConfig = {
         type: 'vless',
         tag: 'proxy',
         server: server,
@@ -561,6 +695,24 @@ export class ProfileConfigManager {
         uuid: cred,
         tls: tlsBlock
       };
+      const reality: RealityProfile | undefined = profile.reality;
+      if (reality !== undefined) {
+        const utls: SingBoxUTLSConfig = {
+          enabled: true,
+          fingerprint: reality.fingerprint
+        };
+        const tlsReality: SingBoxRealityConfig = {
+          enabled: true,
+          public_key: reality.publicKey,
+          short_id: reality.shortId
+        };
+        tlsBlock.utls = utls;
+        tlsBlock.reality = tlsReality;
+        if (reality.flow !== '') {
+          vless.flow = reality.flow;
+        }
+      }
+      return vless;
     }
     if (profile.protocol === 'vmess') {
       const vm: SingBoxOutboundConfig = {

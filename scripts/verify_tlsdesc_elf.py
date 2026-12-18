@@ -17,6 +17,7 @@ EM_AARCH64 = 183
 SHT_DYNSYM = 11
 SHT_RELA = 4
 SHT_DYNAMIC = 6
+SHT_NOBITS = 8  # .bss and .tbss have no file payload; sh_offset + sh_size may exceed EOF
 
 DT_FLAGS = 30
 DF_STATIC_TLS = 0x10
@@ -97,7 +98,7 @@ def verify_elf_bytes(data: bytes) -> dict[str, object]:
         sh_offset = sec["offset"]
         sh_size = sec["size"]
         sh_entsize = sec["entsize"]
-        if sh_offset + sh_size > len(data):
+        if sh_type != SHT_NOBITS and sh_offset + sh_size > len(data):
             raise ValueError("Corrupt ELF section extends past EOF")
 
         if sh_type == SHT_DYNAMIC and sh_entsize >= 16:
@@ -148,6 +149,7 @@ def build_synthetic_elf(
     symbols: tuple[str, ...] = REQUIRED_EXPORTS,
     dynamic_flags: int = 0,
     rela_types: tuple[int, ...] = (R_AARCH64_TLSDESC,),
+    include_nobits_bss: bool = True,
 ) -> bytes:
     """Build a minimal synthetic ELF64 AArch64 shared object for unit-testing ELF checks."""
     # Section 0: NULL
@@ -155,6 +157,7 @@ def build_synthetic_elf(
     # Section 2: .dynsym (links to 1)
     # Section 3: .dynamic
     # Section 4: .rela.dyn
+    # Section 5 (optional): .bss (SHT_NOBITS with virtual size > EOF)
     header_size = 64
     dynstr = bytearray(b"\x00")
     dynsym = bytearray(24)  # null symbol
@@ -177,13 +180,14 @@ def build_synthetic_elf(
     off3 = off2 + len(dynsym)
     off4 = off3 + len(dynamic)
     shoff = off4 + len(rela)
+    shnum = 6 if include_nobits_bss else 5
 
     ehdr = bytearray(64)
     ehdr[0:4] = ELF_MAGIC
     ehdr[4] = ELFCLASS64
     ehdr[5] = ELFDATA2LSB
     ehdr[6] = 1
-    struct.pack_into("<HHIQQQIHHHHHH", ehdr, 16, ET_DYN, EM_AARCH64, 1, 0, 0, shoff, 0, 64, 0, 0, 64, 5, 0)
+    struct.pack_into("<HHIQQQIHHHHHH", ehdr, 16, ET_DYN, EM_AARCH64, 1, 0, 0, shoff, 0, 64, 0, 0, 64, shnum, 0)
 
     shdrs = bytearray()
     shdrs.extend(struct.pack("<IIQQQQIIQQ", 0, 0, 0, 0, 0, 0, 0, 0, 1, 0))
@@ -191,13 +195,16 @@ def build_synthetic_elf(
     shdrs.extend(struct.pack("<IIQQQQIIQQ", 0, SHT_DYNSYM, 2, off2, off2, len(dynsym), 1, 1, 8, 24))
     shdrs.extend(struct.pack("<IIQQQQIIQQ", 0, SHT_DYNAMIC, 3, off3, off3, len(dynamic), 1, 0, 8, 16))
     shdrs.extend(struct.pack("<IIQQQQIIQQ", 0, SHT_RELA, 2, off4, off4, len(rela), 2, 0, 8, 24))
+    if include_nobits_bss:
+        # SHT_NOBITS .bss section has virtual size 64 KiB exceeding file length
+        shdrs.extend(struct.pack("<IIQQQQIIQQ", 0, SHT_NOBITS, 3, 0x10000, shoff, 65536, 0, 0, 16, 0))
 
     return bytes(ehdr + dynstr + dynsym + dynamic + rela + shdrs)
 
 
 def run_self_test() -> int:
-    # 1. Valid TLSDESC AArch64 .so should pass
-    ok_elf = build_synthetic_elf()
+    # 1. Valid TLSDESC AArch64 .so with SHT_NOBITS .bss should pass
+    ok_elf = build_synthetic_elf(include_nobits_bss=True)
     res = verify_elf_bytes(ok_elf)
     assert res["tlsdesc_count"] == 1 and res["tprel64_count"] == 0
 
@@ -225,7 +232,7 @@ def run_self_test() -> int:
     except ValueError as exc:
         assert "LF_Version" in str(exc)
 
-    print("TLSDESC ELF VERIFIER SELF-TEST PASSED (valid TLSDESC, TPREL64 rejection, DF_STATIC_TLS rejection, ABI check).")
+    print("TLSDESC ELF VERIFIER SELF-TEST PASSED (valid TLSDESC + SHT_NOBITS .bss, TPREL64 rejection, DF_STATIC_TLS rejection, ABI check).")
     return 0
 
 
