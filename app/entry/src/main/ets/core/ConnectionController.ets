@@ -52,8 +52,10 @@ import type {
 import { ReconnectPolicy } from './ReconnectPolicy';
 import type { PowerTuningRecommendation, RecoveryDirective } from './ReconnectPolicy';
 import { RetryScheduler } from './RetryScheduler';
+import type { EffectiveSplitResolution } from './SplitTunnelStore';
 import { TelemetryMetrics } from './TelemetryMetrics';
 import type { CoreRuntimeMetricsSnapshot, StabilityTelemetrySnapshot } from './TelemetryMetrics';
+import { TrafficHistoryStore } from './TrafficHistoryStore';
 import { TrafficRateTracker } from './TrafficRateTracker';
 import type { TrafficRateSample } from './TrafficRateTracker';
 
@@ -77,6 +79,11 @@ export interface Stage2DiagnosticReport {
   lastConfigSummary: string;
 }
 
+export interface AnonymousDiagnosticsExport {
+  path: string | null;
+  previewJson: string;
+}
+
 export class ConnectionController {
   private readonly probeService: SystemProbeService;
   private readonly stateMachine: ConnectionStateMachine;
@@ -88,6 +95,7 @@ export class ConnectionController {
   private readonly retryScheduler: RetryScheduler;
   private readonly connectWatchdog: RetryScheduler;
   private readonly uiNetCoalescer: NetworkEventCoalescer;
+  private trafficHistoryStore: TrafficHistoryStore | null = null;
   private onStatePushHook: (() => void) | null = null;
 
   private opChain: Promise<void> = Promise.resolve();
@@ -95,6 +103,12 @@ export class ConnectionController {
   private activeCtrlGeneration: number = 0;
   private activeExtensionGeneration: number = 0;
   private activeStage2Mode: boolean = false;
+  private lastFormalMode: boolean = false;
+  private lastScopeExpansionConfirmed: boolean = false;
+  private lowPowerModeEnabled: boolean = true;
+  private autoReconnectEnabled: boolean = true;
+  private allowBackgroundRun: boolean = true;
+  private activeProfileLabel: string = '';
   private lastNativeProbe: Stage2NativeProbeSummary | null = null;
   private lastConfigSummary: string = '尚未校验 Stage 2 配置';
   private lastPowerMode: PowerProfileMode = 'normal';
@@ -322,6 +336,47 @@ export class ConnectionController {
     return built.validation;
   }
 
+  public attachTrafficHistoryStore(store: TrafficHistoryStore | null): void {
+    this.trafficHistoryStore = store;
+  }
+
+  public setLowPowerMode(enabled: boolean): PowerTuningRecommendation {
+    this.lowPowerModeEnabled = enabled;
+    this.userBaseMemLimitMb = enabled ? 32 : 40;
+    return this.evaluateAndNotifyPowerPolicy(enabled ? 601 : 600);
+  }
+
+  public setAutoReconnectEnabled(enabled: boolean): void {
+    this.autoReconnectEnabled = enabled;
+    if (!enabled) {
+      this.retryScheduler.cancel();
+    }
+    if (this.activeStage2Mode) {
+      this.sendRuntimeCommand(
+        'UPDATE_AUTO_RECONNECT',
+        '',
+        '',
+        0,
+        this.reconnectPolicy.isNetworkAvailable(),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        enabled
+      );
+    }
+  }
+
+  public setAllowBackgroundRun(enabled: boolean): void {
+    this.allowBackgroundRun = enabled;
+  }
+
   public startStage2Session(
     profile: AuthorizedOutboundProfile,
     dnsPolicy: DnsPolicyConfig,
@@ -330,8 +385,127 @@ export class ConnectionController {
     useDryRun: boolean
   ): Promise<ConnectionStateSnapshot> {
     return this.enqueueOp(() =>
-      this.startStage2SessionInternal(profile, dnsPolicy, tunConfig, isDefaultRoute, useDryRun, false)
+      this.startStage2SessionInternal(profile, dnsPolicy, tunConfig, isDefaultRoute, useDryRun, false, false, false)
     );
+  }
+
+  /**
+   * Formal daily client connection entry:
+   * - Always runs real sing-box proxy mode (never Dry-Run).
+   * - Requires a validated EffectiveSplitResolution (rejects empty/invalid allow-list or unconfirmed scope expansion).
+   * - Honors lowPowerMode, autoReconnectEnabled, and allowBackgroundRun settings.
+   */
+  public startFormalClientSession(
+    profile: AuthorizedOutboundProfile,
+    splitResolution: EffectiveSplitResolution,
+    dnsPolicy: DnsPolicyConfig,
+    tunMtu: number,
+    lowPowerMode: boolean,
+    autoReconnectEnabled: boolean,
+    allowBackgroundRun: boolean
+  ): Promise<ConnectionStateSnapshot> {
+    this.lowPowerModeEnabled = lowPowerMode;
+    this.userBaseMemLimitMb = lowPowerMode ? 32 : 40;
+    this.autoReconnectEnabled = autoReconnectEnabled;
+    this.allowBackgroundRun = allowBackgroundRun;
+
+    return this.enqueueOp(async (): Promise<ConnectionStateSnapshot> => {
+      if (!splitResolution.valid) {
+        const now: number = Date.now();
+        const gen: number = this.stateMachine.beginConnecting(`formal_reject_${now}`, splitResolution.errorCode, now);
+        this.activeCtrlGeneration = gen;
+        this.reconnectPolicy.onUserManualStop();
+        if (splitResolution.requiresScopeConfirmation) {
+          this.stateMachine.enterActionRequired(
+            gen,
+            splitResolution.errorCode,
+            splitResolution.errorMessage,
+            Date.now()
+          );
+        } else {
+          this.stateMachine.enterFailed(
+            gen,
+            splitResolution.errorCode,
+            splitResolution.errorMessage,
+            Date.now()
+          );
+        }
+        await this.pushNotificationUpdate();
+        return this.stateMachine.getSnapshot();
+      }
+
+      const splitBundles: Array<string> = splitResolution.mode === SplitTunnelMode.ALLOW_LIST
+        ? splitResolution.trustedApplications
+        : (splitResolution.mode === SplitTunnelMode.BYPASS_LIST ? splitResolution.blockedApplications : []);
+      const tunConfig: TunRuntimeConfig = {
+        tunAddressCidr: '10.88.0.2/24',
+        mtu: tunMtu,
+        stack: 'gvisor',
+        splitMode: splitResolution.mode,
+        splitBundleNames: splitBundles
+      };
+      return await this.startStage2SessionInternal(
+        profile,
+        dnsPolicy,
+        tunConfig,
+        true,
+        false,
+        false,
+        true,
+        splitResolution.scopeExpansionConfirmed
+      );
+    });
+  }
+
+  /**
+   * Re-attaches UI controller state to a live VPN Extension after UI process cold start or recreate.
+   * Never restarts an already running tunnel and NEVER auto-relaunches a stopped, revoked, or L4-failed session.
+   */
+  public reattachFromRuntimeIfActive(): ConnectionStateSnapshot {
+    const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    const vpnSnap: VpnProbeSnapshot = this.probeService.readSnapshot();
+    this.syncObservedExtensionGeneration(vpnSnap.generation, extSnap.generation);
+    this.ingestExtensionMetrics(extSnap);
+
+    const extRunningLive: boolean = extSnap.extensionAlive &&
+      extSnap.coreRunning === true &&
+      vpnSnap.tunFd >= 0 &&
+      vpnSnap.dataPlaneAttached;
+
+    if (extRunningLive && !this.activeStage2Mode) {
+      const now: number = Date.now();
+      this.activeStage2Mode = true;
+      this.lastFormalMode = extSnap.requestId.startsWith('client_');
+      this.lastDryRun = vpnSnap.connectionStateMirror === ConnectionState.DISCONNECTED;
+      const gen: number = this.stateMachine.beginConnecting(
+        extSnap.requestId.length > 0 ? extSnap.requestId : `reattach_${now}`,
+        'ui_cold_reattach',
+        now
+      );
+      this.activeCtrlGeneration = gen;
+      this.reconnectPolicy.onUserStartRequested();
+      this.reconcileIntoStateMachine(vpnSnap, extSnap);
+      void this.pushNotificationUpdate();
+      return this.stateMachine.getSnapshot();
+    }
+
+    // If Extension is in terminal L4 error or auth denied on cold start, reflect honestly WITHOUT starting retries
+    const extStage: string = extSnap.recoverySummary !== undefined ? extSnap.recoverySummary.episodeStage : '';
+    if (!extRunningLive && (extSnap.lastErrorCode === -2005 || extStage === 'TERMINAL_FAILURE')) {
+      this.activeStage2Mode = false;
+      this.reconnectPolicy.onUserManualStop();
+      const now: number = Date.now();
+      const gen: number = this.stateMachine.beginConnecting(`reattach_l4_${now}`, 'terminal_l4_observed', now);
+      this.activeCtrlGeneration = gen;
+      this.stateMachine.enterFailed(
+        gen,
+        extSnap.coreErrorCode ?? 'ERR_RECOVERY_TERMINAL_L4',
+        extSnap.lastErrorMessage.length > 0 ? extSnap.lastErrorMessage : '上次后台恢复已达到上限，请检查网络与配置后手动重连。',
+        now
+      );
+    }
+
+    return this.stateMachine.getSnapshot();
   }
 
   public stopSession(): Promise<ConnectionStateSnapshot> {
@@ -361,7 +535,9 @@ export class ConnectionController {
           this.lastTunConfig,
           this.lastDefaultRoute,
           this.lastDryRun,
-          false
+          false,
+          this.lastFormalMode,
+          this.lastScopeExpansionConfirmed
         );
       });
     }
@@ -681,6 +857,16 @@ export class ConnectionController {
     this.hostTransitionMs = Date.now();
     if (isUiVisible) {
       this.rearmExtensionCommonEvent();
+    } else if (
+      !this.allowBackgroundRun &&
+      this.activeStage2Mode &&
+      this.lastFormalMode &&
+      (this.stateMachine.getState() === ConnectionState.CONNECTED ||
+        this.stateMachine.getState() === ConnectionState.CONNECTING ||
+        this.stateMachine.getState() === ConnectionState.RETRYING)
+    ) {
+      this.telemetry.recordMarker('background_disallowed_graceful_stop');
+      void this.stopSession();
     }
     if (latestPower !== null) {
       this.isScreenActive = latestPower.isScreenActive;
@@ -689,7 +875,9 @@ export class ConnectionController {
       }
       this.telemetry.updatePowerSnapshot(latestPower);
     }
-    const sysMode: number = latestPower !== null ? latestPower.powerMode : 600;
+    const sysMode: number = latestPower !== null
+      ? latestPower.powerMode
+      : (this.lowPowerModeEnabled ? 601 : 600);
     return this.evaluateAndNotifyPowerPolicy(sysMode);
   }
 
@@ -700,15 +888,25 @@ export class ConnectionController {
       this.lastThermalLevel = powerSnap.thermalLevel;
     }
     this.telemetry.updatePowerSnapshot(powerSnap);
-    return this.evaluateAndNotifyPowerPolicy(powerSnap.powerMode);
+    const effectiveSysMode: number = this.lowPowerModeEnabled && powerSnap.powerMode === 600
+      ? 601
+      : powerSnap.powerMode;
+    return this.evaluateAndNotifyPowerPolicy(effectiveSysMode);
   }
 
   public exportSanitizedStage2Report(): string | null {
+    return this.exportAnonymousDiagnosticsReport().path;
+  }
+
+  public exportAnonymousDiagnosticsReport(): AnonymousDiagnosticsExport {
     this.probeService.getBridge().flushPendingEvents();
+    if (this.trafficHistoryStore !== null) {
+      this.trafficHistoryStore.flush(Date.now());
+    }
     this.telemetry.updateIoStats(this.probeService.getBridge().getIoStats());
     const telSnap: StabilityTelemetrySnapshot = this.telemetry.getSnapshot(Date.now());
     const payload: Stage2DiagnosticReport = {
-      reportVersion: '2.4.0-stage2',
+      reportVersion: '1.0.0-client-sanitized',
       generatedAtMs: Date.now(),
       stateSnapshot: this.stateMachine.getSnapshot(),
       layeredEvidence: this.getLayeredEvidence(),
@@ -718,13 +916,15 @@ export class ConnectionController {
       nativeProbe: this.lastNativeProbe,
       lastConfigSummary: Sanitizer.redactText(this.lastConfigSummary)
     };
-    const path: string | null = this.probeService.getBridge().writeSanitizedStage2Report(
-      JSON.stringify(payload, null, 2)
-    );
+    const sanitizedJson: string = Sanitizer.redactText(JSON.stringify(payload, null, 2));
+    const path: string | null = this.probeService.getBridge().writeSanitizedStage2Report(sanitizedJson);
     if (path !== null) {
-      this.telemetry.recordMarker(`exported_stage2_report:${path}`);
+      this.telemetry.recordMarker(`exported_anonymous_diagnostics:${path}`);
     }
-    return path;
+    return {
+      path: path,
+      previewJson: sanitizedJson
+    };
   }
 
   public dispose(): void {
@@ -796,7 +996,9 @@ export class ConnectionController {
     tunConfig: TunRuntimeConfig,
     isDefaultRoute: boolean,
     useDryRun: boolean,
-    isAutoRecovery: boolean
+    isAutoRecovery: boolean,
+    isFormalClient: boolean = false,
+    scopeExpansionConfirmed: boolean = false
   ): Promise<ConnectionStateSnapshot> {
     this.retryScheduler.cancel();
     this.connectWatchdog.cancel();
@@ -808,6 +1010,9 @@ export class ConnectionController {
     this.lastTunConfig = tunConfig;
     this.lastDefaultRoute = isDefaultRoute;
     this.lastDryRun = useDryRun;
+    this.lastFormalMode = isFormalClient;
+    this.lastScopeExpansionConfirmed = scopeExpansionConfirmed;
+    this.activeProfileLabel = profile.label.length > 0 ? profile.label : '未命名节点';
 
     if (!isAutoRecovery) {
       this.rateTracker.reset();
@@ -839,7 +1044,7 @@ export class ConnectionController {
       ? { action: 'START_CONNECT', delayMs: 0, attempt: this.reconnectPolicy.getAttemptCount(), reason: this.lastRestartReason || 'auto_recovery' }
       : this.reconnectPolicy.onUserStartRequested();
 
-    const gen: number = this.stateMachine.beginConnecting(`stage2_${now}`, directive.reason, now);
+    const gen: number = this.stateMachine.beginConnecting(`${isFormalClient ? 'client' : 'stage2'}_${now}`, directive.reason, now);
     this.activeCtrlGeneration = gen;
     this.retryScheduler.resetForGeneration(gen);
     this.connectWatchdog.resetForGeneration(gen);
@@ -895,7 +1100,7 @@ export class ConnectionController {
       this.stateMachine.enterActionRequired(
         gen,
         'ERR_PROFILE_UNCONFIGURED',
-        '尚未配置已授权节点服务器与凭据；拒绝启动或伪造已连接（可切换至 Dry-Run 本地链路校验模式）。',
+        '尚未配置已授权节点服务器与凭据，请先添加并选择有效节点。',
         Date.now()
       );
       await this.pushNotificationUpdate();
@@ -934,26 +1139,51 @@ export class ConnectionController {
     const tunParts: Array<string> = tunConfig.tunAddressCidr.split('/');
     const tunAddr: string = tunParts[0];
     const prefixLen: number = tunParts.length > 1 ? Number(tunParts[1]) : 24;
+    const effectivePower: string = this.lowPowerModeEnabled ? 'power_save' : this.lastPowerMode;
 
-    const vpnSnap: VpnProbeSnapshot = await this.probeService.startStage2VpnSession(
-      tunConfig.splitMode,
-      tunConfig.splitBundleNames,
-      isDefaultRoute,
-      savedConfigPath,
-      this.userBaseMemLimitMb,
-      useDryRun,
-      this.lastPowerMode,
-      tunConfig.mtu,
-      tunAddr,
-      Number.isInteger(prefixLen) ? prefixLen : 24
-    );
+    const vpnSnap: VpnProbeSnapshot = isFormalClient
+      ? await this.probeService.startFormalVpnSession(
+        tunConfig.splitMode,
+        tunConfig.splitBundleNames,
+        isDefaultRoute,
+        savedConfigPath,
+        this.userBaseMemLimitMb,
+        effectivePower,
+        tunConfig.mtu,
+        tunAddr,
+        Number.isInteger(prefixLen) ? prefixLen : 24,
+        scopeExpansionConfirmed,
+        this.autoReconnectEnabled
+      )
+      : await this.probeService.startStage2VpnSession(
+        tunConfig.splitMode,
+        tunConfig.splitBundleNames,
+        isDefaultRoute,
+        savedConfigPath,
+        this.userBaseMemLimitMb,
+        useDryRun,
+        this.lastPowerMode,
+        tunConfig.mtu,
+        tunAddr,
+        Number.isInteger(prefixLen) ? prefixLen : 24
+      );
 
     if (gen !== this.activeCtrlGeneration) {
       return this.stateMachine.getSnapshot();
     }
+    this.syncObservedExtensionGeneration(vpnSnap.generation, 0);
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
     this.ingestExtensionMetrics(extSnap);
     this.reconcileIntoStateMachine(vpnSnap, extSnap);
+    if (
+      !isAutoRecovery &&
+      !useDryRun &&
+      this.trafficHistoryStore !== null &&
+      (this.stateMachine.getState() === ConnectionState.CONNECTED ||
+        this.stateMachine.getState() === ConnectionState.CONNECTING)
+    ) {
+      this.trafficHistoryStore.startSession(this.activeProfileLabel, now);
+    }
     await this.pushNotificationUpdate();
     return this.stateMachine.getSnapshot();
   }
@@ -980,6 +1210,9 @@ export class ConnectionController {
 
     const vpnSnap: VpnProbeSnapshot = await this.probeService.stopVpnProbe();
     const doneNow: number = Date.now();
+    if (clearDesire && this.trafficHistoryStore !== null) {
+      this.trafficHistoryStore.endActiveSession(doneNow, reason);
+    }
     if (vpnSnap.phase === Stage1ProbePhase.ERROR) {
       const codeStr: string = vpnSnap.coreErrorCode ?? `VPN_${vpnSnap.lastErrorCode}`;
       this.stateMachine.enterFailed(gen, codeStr, vpnSnap.lastErrorMessage, doneNow);
@@ -1001,6 +1234,7 @@ export class ConnectionController {
       if (
         this.disposed ||
         !this.activeStage2Mode ||
+        !this.autoReconnectEnabled ||
         !this.reconnectPolicy.isUserDesiringConnected() ||
         !this.reconnectPolicy.isNetworkAvailable() ||
         this.lastProfile === null ||
@@ -1018,7 +1252,9 @@ export class ConnectionController {
         this.lastTunConfig,
         this.lastDefaultRoute,
         this.lastDryRun,
-        true
+        true,
+        this.lastFormalMode,
+        this.lastScopeExpansionConfirmed
       );
     });
   }
@@ -1162,6 +1398,18 @@ export class ConnectionController {
       } else {
         this.prevTunRxBytes = prevRate.rxBytes;
         this.prevTunTxBytes = prevRate.txBytes;
+        if (
+          this.trafficHistoryStore !== null &&
+          !this.lastDryRun &&
+          (updatedRate.rxDeltaBytes > 0 || updatedRate.txDeltaBytes > 0)
+        ) {
+          this.trafficHistoryStore.recordRealTrafficDelta(
+            em.sampledAtMs,
+            updatedRate.rxDeltaBytes,
+            updatedRate.txDeltaBytes,
+            this.activeProfileLabel
+          );
+        }
       }
     }
   }
@@ -1310,7 +1558,7 @@ export class ConnectionController {
     }
 
     const directive: RecoveryDirective = this.reconnectPolicy.onNetworkAvailable(primaryBearer, decision.effectiveNetId);
-    if (directive.action === 'START_CONNECT' && this.activeStage2Mode) {
+    if (directive.action === 'START_CONNECT' && this.activeStage2Mode && this.autoReconnectEnabled) {
       const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
       // Only relaunch Extension from UI if Extension is no longer alive; otherwise Extension recovers autonomously.
       if (!extSnap.extensionAlive) {

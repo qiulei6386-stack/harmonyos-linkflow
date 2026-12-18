@@ -161,6 +161,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.currentDryRun = request.isDryRunOnly === true;
     this.currentTunMtu = request.mtu;
     this.activeMemLimitMb = request.memLimitMb !== undefined && request.memLimitMb > 0 ? request.memLimitMb : 40;
+    this.autoReconnectEnabled = request.autoReconnectEnabled !== false;
     this.appliedSplitCount = 0;
     this.protectStatus = 'pending';
 
@@ -302,15 +303,35 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const selfBundle: string = want.bundleName ?? 'com.linkflow.harmonyos.probe';
     const descriptor: ValidatedVpnDescriptor = VpnConfigRules.buildProbeDescriptor(request, selfBundle);
 
-    // Local device-test boundary: keep Stage 2 test traffic strictly scoped to the system browser,
-    // and require Stage 1 probe / Dry-Run modes to keep default route disabled.
     const scopedToBrowser: boolean = descriptor.trustedApplications.length === 1 &&
       descriptor.trustedApplications[0] === 'com.huawei.hmos.browser' &&
       descriptor.blockedApplications.length === 0;
     const realProxyMode: boolean = request.enableSingBoxCore === true && request.isDryRunOnly === false;
-    if (!scopedToBrowser || (request.isDefaultRoute && !realProxyMode)) {
-      descriptor.errors.push('本机测试仅允许系统浏览器。基础探针和 Dry-Run 必须关闭默认路由。');
-      descriptor.valid = false;
+    const isFormalClientSession: boolean = realProxyMode && request.isProbeSession === false;
+
+    if (!isFormalClientSession) {
+      // Independent engineering probe & Dry-Run boundary (preserved strictly):
+      // only system browser allowed, and non-proxy modes MUST keep default route disabled.
+      if (!scopedToBrowser || (request.isDefaultRoute && !realProxyMode)) {
+        descriptor.errors.push('本机探针/调试模式仅允许系统浏览器。基础探针和 Dry-Run 必须关闭默认路由。');
+        descriptor.valid = false;
+      }
+    } else {
+      // Formal daily client boundary:
+      // 1. Invalid/empty ALLOW_LIST MUST be rejected (never silently falling back to global).
+      // 2. Self bundleName MUST NOT appear in ALLOW_LIST.
+      // 3. Expanding scope beyond the conservative browser-only default requires explicit user confirmation.
+      if (
+        request.splitMode === SplitTunnelMode.ALLOW_LIST &&
+        (descriptor.trustedApplications.length === 0 || descriptor.trustedApplications.indexOf(selfBundle) >= 0)
+      ) {
+        descriptor.errors.push('仅所选应用白名单无效或包含应用自身，已拒绝连接（严禁静默转为全量模式）。');
+        descriptor.valid = false;
+      }
+      if (!scopedToBrowser && request.scopeExpansionConfirmed !== true) {
+        descriptor.errors.push('扩大分流范围超出默认系统浏览器保护范围，必须先经用户明确确认与授权。');
+        descriptor.valid = false;
+      }
     }
 
     if (!descriptor.valid) {

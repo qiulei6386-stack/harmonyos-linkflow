@@ -124,6 +124,25 @@ export class SystemProbeService {
     return this.selfBundleName;
   }
 
+  public getFilesDir(): string {
+    return this.context.filesDir;
+  }
+
+  /**
+   * Checks whether this HAP was built in debug mode via official HarmonyOS bundleManager API.
+   * Fails closed to false so engineering probe tools NEVER appear in release builds.
+   */
+  public isDebugBuild(): boolean {
+    try {
+      const info: bundleManager.BundleInfo = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION
+      );
+      return info.appInfo !== undefined && info.appInfo.debug === true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
   public readSnapshot(): VpnProbeSnapshot {
     return this.bridge.loadReconciledSnapshot(this.lastOsVpnCheck);
   }
@@ -232,7 +251,22 @@ export class SystemProbeService {
     rawBundles: Array<string>,
     isDefaultRoute: boolean
   ): Promise<VpnProbeSnapshot> {
-    return this.startVpnInternal(splitMode, rawBundles, isDefaultRoute, false, '', 40, false, 'normal', 1400, '10.88.0.2', 24);
+    return this.startVpnInternal(
+      splitMode,
+      rawBundles,
+      isDefaultRoute,
+      false,
+      '',
+      40,
+      false,
+      'normal',
+      1400,
+      '10.88.0.2',
+      24,
+      true,
+      false,
+      true
+    );
   }
 
   public async startStage2VpnSession(
@@ -258,7 +292,41 @@ export class SystemProbeService {
       desiredPowerMode,
       mtu,
       tunAddress,
-      prefixLength
+      prefixLength,
+      true,
+      false,
+      true
+    );
+  }
+
+  public async startFormalVpnSession(
+    splitMode: SplitTunnelMode,
+    rawBundles: Array<string>,
+    isDefaultRoute: boolean,
+    singBoxConfigPath: string,
+    memLimitMb: number,
+    desiredPowerMode: string,
+    mtu: number,
+    tunAddress: string,
+    prefixLength: number,
+    scopeExpansionConfirmed: boolean,
+    autoReconnectEnabled: boolean
+  ): Promise<VpnProbeSnapshot> {
+    return this.startVpnInternal(
+      splitMode,
+      rawBundles,
+      isDefaultRoute,
+      true,
+      singBoxConfigPath,
+      memLimitMb,
+      false,
+      desiredPowerMode,
+      mtu,
+      tunAddress,
+      prefixLength,
+      false,
+      scopeExpansionConfirmed,
+      autoReconnectEnabled
     );
   }
 
@@ -273,12 +341,15 @@ export class SystemProbeService {
     desiredPowerMode: string,
     mtu: number,
     tunAddress: string,
-    prefixLength: number
+    prefixLength: number,
+    isProbeSession: boolean,
+    scopeExpansionConfirmed: boolean,
+    autoReconnectEnabled: boolean
   ): Promise<VpnProbeSnapshot> {
     const myGen: number = ++this.sessionGeneration;
     const now: number = Date.now();
     const request: VpnProbeRequest = {
-      requestId: `probe_${now}_${myGen}`,
+      requestId: `${isProbeSession ? 'probe' : 'client'}_${now}_${myGen}`,
       generation: myGen,
       createdAtMs: now,
       tunAddress: tunAddress,
@@ -295,7 +366,10 @@ export class SystemProbeService {
       singBoxConfigPath: singBoxConfigPath,
       memLimitMb: memLimitMb,
       isDryRunOnly: isDryRunOnly,
-      desiredPowerMode: desiredPowerMode
+      desiredPowerMode: desiredPowerMode,
+      isProbeSession: isProbeSession,
+      scopeExpansionConfirmed: scopeExpansionConfirmed,
+      autoReconnectEnabled: autoReconnectEnabled
     };
 
     const validation = VpnConfigRules.buildProbeDescriptor(request, this.selfBundleName);

@@ -1,0 +1,118 @@
+import type { JsonStorageBackend } from './FileStorageBackend';
+
+export const SETTINGS_STORAGE_KEY: string = 'linkflow_settings_v1.json';
+
+export interface AppSettingsDocument {
+  schemaVersion: number;
+  allowBackgroundRun: boolean;
+  lowPowerModeEnabled: boolean;
+  autoReconnectOnNetworkSwitch: boolean;
+  allowFreeOsMemoryOnDrop: boolean;
+  mtu: number;
+  updatedAtMs: number;
+}
+
+export class AppSettingsStore {
+  private readonly storage: JsonStorageBackend;
+  private state: AppSettingsDocument;
+
+  public constructor(storage: JsonStorageBackend) {
+    this.storage = storage;
+    this.state = AppSettingsStore.createDefaults();
+    this.reload();
+  }
+
+  public static createDefaults(): AppSettingsDocument {
+    return {
+      schemaVersion: 1,
+      allowBackgroundRun: true,
+      lowPowerModeEnabled: true,
+      autoReconnectOnNetworkSwitch: true,
+      allowFreeOsMemoryOnDrop: true,
+      mtu: 1400,
+      updatedAtMs: 0
+    };
+  }
+
+  public reload(): AppSettingsDocument {
+    const raw: string | null = this.storage.readText(SETTINGS_STORAGE_KEY);
+    if (raw === null || raw.trim().length === 0) {
+      this.state = AppSettingsStore.createDefaults();
+      return this.getSnapshot();
+    }
+    try {
+      const parsed: AppSettingsDocument = JSON.parse(raw) as AppSettingsDocument;
+      const defaults: AppSettingsDocument = AppSettingsStore.createDefaults();
+      const mtuVal: number = typeof parsed.mtu === 'number' && Number.isInteger(parsed.mtu) &&
+        parsed.mtu >= 576 && parsed.mtu <= 1500
+        ? parsed.mtu
+        : defaults.mtu;
+      this.state = {
+        schemaVersion: 1,
+        allowBackgroundRun: typeof parsed.allowBackgroundRun === 'boolean' ? parsed.allowBackgroundRun : defaults.allowBackgroundRun,
+        lowPowerModeEnabled: typeof parsed.lowPowerModeEnabled === 'boolean' ? parsed.lowPowerModeEnabled : defaults.lowPowerModeEnabled,
+        autoReconnectOnNetworkSwitch: typeof parsed.autoReconnectOnNetworkSwitch === 'boolean'
+          ? parsed.autoReconnectOnNetworkSwitch
+          : defaults.autoReconnectOnNetworkSwitch,
+        allowFreeOsMemoryOnDrop: typeof parsed.allowFreeOsMemoryOnDrop === 'boolean'
+          ? parsed.allowFreeOsMemoryOnDrop
+          : defaults.allowFreeOsMemoryOnDrop,
+        mtu: mtuVal,
+        updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : 0
+      };
+    } catch (_err) {
+      this.state = AppSettingsStore.createDefaults();
+    }
+    return this.getSnapshot();
+  }
+
+  public getSnapshot(): AppSettingsDocument {
+    return {
+      schemaVersion: this.state.schemaVersion,
+      allowBackgroundRun: this.state.allowBackgroundRun,
+      lowPowerModeEnabled: this.state.lowPowerModeEnabled,
+      autoReconnectOnNetworkSwitch: this.state.autoReconnectOnNetworkSwitch,
+      allowFreeOsMemoryOnDrop: this.state.allowFreeOsMemoryOnDrop,
+      mtu: this.state.mtu,
+      updatedAtMs: this.state.updatedAtMs
+    };
+  }
+
+  public setAllowBackgroundRun(enabled: boolean): AppSettingsDocument {
+    this.state.allowBackgroundRun = enabled;
+    this.persist();
+    return this.getSnapshot();
+  }
+
+  public setLowPowerModeEnabled(enabled: boolean): AppSettingsDocument {
+    this.state.lowPowerModeEnabled = enabled;
+    this.persist();
+    return this.getSnapshot();
+  }
+
+  public setAutoReconnectOnNetworkSwitch(enabled: boolean): AppSettingsDocument {
+    this.state.autoReconnectOnNetworkSwitch = enabled;
+    this.persist();
+    return this.getSnapshot();
+  }
+
+  public setAllowFreeOsMemoryOnDrop(enabled: boolean): AppSettingsDocument {
+    this.state.allowFreeOsMemoryOnDrop = enabled;
+    this.persist();
+    return this.getSnapshot();
+  }
+
+  public setMtu(mtu: number): boolean {
+    if (!Number.isInteger(mtu) || mtu < 576 || mtu > 1500) {
+      return false;
+    }
+    this.state.mtu = mtu;
+    this.persist();
+    return true;
+  }
+
+  private persist(): void {
+    this.state.updatedAtMs = Date.now();
+    this.storage.writeTextAtomic(SETTINGS_STORAGE_KEY, JSON.stringify(this.state, null, 2));
+  }
+}

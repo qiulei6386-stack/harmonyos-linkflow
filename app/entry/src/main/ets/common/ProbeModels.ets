@@ -81,6 +81,12 @@ export interface VpnProbeRequest {
   memLimitMb?: number;
   isDryRunOnly?: boolean;
   desiredPowerMode?: string;
+  /** True (or omitted) for engineering probe / debug sessions (enforces browser-only guard); false for formal client sessions. */
+  isProbeSession?: boolean;
+  /** Explicit user confirmation when formal client expands split scope beyond conservative browser-only default. */
+  scopeExpansionConfirmed?: boolean;
+  /** Controls whether VPN Extension auto-reconnects on transient faults / network switches. */
+  autoReconnectEnabled?: boolean;
 }
 
 export interface VpnProbeSnapshot {
