@@ -10,7 +10,7 @@ export type DiagnosticsFilterKind = 'all' | 'connection' | 'network' | 'power';
 export struct DiagnosticsLogView {
   @Prop themeMode: AppThemeMode = 'dark';
   @Prop events: Array<ProbeEvent> = [];
-  @Prop exportedPath: string = '';
+  @Prop @Watch('onExportedPathChanged') exportedPath: string = '';
   @Prop exportedPreviewJson: string = '';
 
   onBack: () => void = () => {};
@@ -19,6 +19,18 @@ export struct DiagnosticsLogView {
 
   @State private activeFilter: DiagnosticsFilterKind = 'all';
   @State private showExportPreview: boolean = false;
+
+  aboutToAppear(): void {
+    if (this.exportedPath.length > 0 && this.exportedPreviewJson.length > 0) {
+      this.showExportPreview = true;
+    }
+  }
+
+  onExportedPathChanged(): void {
+    if (this.exportedPath.length > 0 && this.exportedPreviewJson.length > 0) {
+      this.showExportPreview = true;
+    }
+  }
 
   private palette(): ThemePalette {
     return ThemeColors.getPalette(this.themeMode);
@@ -88,11 +100,12 @@ export struct DiagnosticsLogView {
       .fontWeight(this.activeFilter === kind ? 600 : FontWeight.Normal)
       .fontColor(this.activeFilter === kind ? this.palette().textOnAccent : this.palette().textMuted)
       .textAlign(TextAlign.Center)
-      .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+      .constraintSize({ minHeight: 44 })
       .backgroundColor(this.activeFilter === kind ? this.palette().buttonBlue : this.palette().bgCard)
       .border({ width: 1, color: this.activeFilter === kind ? this.palette().primaryBlue : this.palette().borderSubtle })
       .borderRadius(10)
       .layoutWeight(1)
+      .accessibilityText(`筛选${label}日志`)
       .onClick(() => {
         this.activeFilter = kind;
       })
@@ -109,12 +122,13 @@ export struct DiagnosticsLogView {
             .objectFit(ImageFit.Contain)
             .fillColor(this.palette().textPrimary)
         }
-        .width(36)
-        .height(36)
+        .width(44)
+        .height(44)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
         .backgroundColor(this.palette().bgElevated)
-        .borderRadius(18)
+        .borderRadius(22)
+        .accessibilityText('返回上一页')
         .onClick(() => {
           this.onBack();
         })
@@ -126,27 +140,28 @@ export struct DiagnosticsLogView {
           .layoutWeight(1)
 
         Button('刷新')
-          .height(32)
+          .constraintSize({ minHeight: 44, minWidth: 64 })
           .fontSize(12)
           .fontColor(this.palette().glowBlue)
           .backgroundColor(this.palette().activeBlueBg)
           .borderRadius(8)
+          .accessibilityText('刷新脱敏诊断日志')
           .onClick(() => {
             this.onRefreshLogs();
           })
       }
       .width('100%')
-      .padding({ left: 18, right: 18, top: 14, bottom: 10 })
+      .padding({ left: 16, right: 16, top: 10, bottom: 8 })
 
       // 4 Category Filter Pills matching design
-      Row({ space: 8 }) {
+      Row({ space: 6 }) {
         this.buildFilterPill('全部', 'all')
         this.buildFilterPill('连接状态', 'connection')
         this.buildFilterPill('网络切换', 'network')
-        this.buildFilterPill('电池测试', 'power')
+        this.buildFilterPill('电池与系统', 'power')
       }
       .width('100%')
-      .padding({ left: 18, right: 18, bottom: 10 })
+      .padding({ left: 16, right: 16, bottom: 8 })
 
       // Timeline List
       Scroll() {

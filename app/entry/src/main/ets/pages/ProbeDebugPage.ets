@@ -108,6 +108,7 @@ struct ProbeDebugPage {
   @State private validatedProfileRevision: number = -1;
   @State private profileDraftNotice: string = '未填写本地授权配置（默认空模板，不预置凭据）';
 
+  @State private debugAccessAllowed: boolean = false;
   private suppressUriOnChange: boolean = false;
   private probeService: SystemProbeService | null = null;
   private connectionController: ConnectionController | null = null;
@@ -115,7 +116,15 @@ struct ProbeDebugPage {
 
   aboutToAppear(): void {
     const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    this.probeService = new SystemProbeService(ctx);
+    const svc: SystemProbeService = new SystemProbeService(ctx);
+    // Strict fail-closed Release guard: never initialize or render engineering probe page in Release builds.
+    if (!svc.isDebugBuild()) {
+      this.debugAccessAllowed = false;
+      this.getUIContext().getRouter().back();
+      return;
+    }
+    this.debugAccessAllowed = true;
+    this.probeService = svc;
     this.connectionController = new ConnectionController(this.probeService);
     this.connectionController.setOnStatePushHook(() => {
       if (this.uiVisible) {
@@ -688,6 +697,17 @@ struct ProbeDebugPage {
 
   build() {
     Column() {
+      if (!this.debugAccessAllowed) {
+        Column({ space: 8 }) {
+          Text('仅 Debug 构建可用')
+            .fontSize(15)
+            .fontColor('#F8FAFC')
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+      } else {
       // Top header
       Row() {
         Button('返回')
@@ -1885,6 +1905,7 @@ struct ProbeDebugPage {
       }
       .layoutWeight(1)
       .backgroundColor('#0B1018')
+      }
     }
     .width('100%')
     .height('100%')

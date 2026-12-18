@@ -243,6 +243,8 @@ struct Index {
   @State private powerModeStatusText: string = '正常模式';
   @State private notificationStatusText: string = '等待连接发布状态卡片';
   @State private isDebugBuild: boolean = false;
+  @State private appVersionDisplay: string = '1.0.0';
+  @State private settingsFeedbackText: string = '';
   @State private logEvents: Array<ProbeEvent> = [];
   @State private exportedReportPath: string = '';
   @State private exportedPreviewJson: string = '';
@@ -264,6 +266,7 @@ struct Index {
     const svc: SystemProbeService = new SystemProbeService(ctx);
     this.probeService = svc;
     this.isDebugBuild = svc.isDebugBuild();
+    this.appVersionDisplay = svc.getInstalledVersionDisplay();
 
     const fileBackend: SandboxFileStorageBackend = new SandboxFileStorageBackend(svc.getFilesDir());
     const vaultBackend: HarmonyAssetVaultBackend = new HarmonyAssetVaultBackend();
@@ -330,6 +333,36 @@ struct Index {
     this.refreshTrafficStatsView();
     this.syncRuntimeAndRefreshUi();
     this.consumePendingNotificationAction();
+  }
+
+  /**
+   * Hardware/gesture back handling: prioritizes closing open modals & secondary subpages
+   * before returning to the Home tab or letting the system exit the page.
+   */
+  onBackPress(): boolean {
+    if (this.showImportModal) {
+      this.showImportModal = false;
+      EntryAbility.setWindowPrivacyMode(false);
+      return true;
+    }
+    if (this.pendingRefreshDiff !== null) {
+      this.handleCancelSubscriptionRefresh();
+      return true;
+    }
+    if (this.subPage !== 'none') {
+      this.subPage = 'none';
+      return true;
+    }
+    if (this.activeTab === 2 && this.splitShowAdvancedPage) {
+      this.splitShowAdvancedPage = false;
+      return true;
+    }
+    if (this.activeTab !== 0) {
+      this.activeTab = 0;
+      this.syncRuntimeAndRefreshUi();
+      return true;
+    }
+    return false;
   }
 
   onPageShow(): void {
@@ -1165,6 +1198,7 @@ struct Index {
     .height(58)
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
+    .accessibilityText(`${label}标签页${this.activeTab === tabIdx && this.subPage === 'none' ? '，当前已选中' : ''}`)
     .onClick(() => {
       this.subPage = 'none';
       this.activeTab = tabIdx;
@@ -1173,6 +1207,7 @@ struct Index {
       } else if (tabIdx === 2) {
         this.refreshSplitView();
       } else if (tabIdx === 3) {
+        this.settingsFeedbackText = '';
         this.syncRuntimeAndRefreshUi();
       }
     })
@@ -1594,6 +1629,8 @@ struct Index {
             authStatusGranted: this.authStatusGranted,
             powerModeStatusText: this.powerModeStatusText,
             notificationStatusText: this.notificationStatusText,
+            appVersionDisplay: this.appVersionDisplay,
+            settingsFeedbackText: this.settingsFeedbackText,
             isDebugBuild: this.isDebugBuild,
             onToggleAllowBackground: (enabled: boolean) => {
               if (this.settingsStore !== null) {
@@ -1631,10 +1668,39 @@ struct Index {
               }
               this.subPage = 'diagnostics_log';
             },
-            onOpenTrafficStats: () => {
-              this.statsAnchorMs = Date.now();
-              this.refreshTrafficStatsView();
-              this.subPage = 'traffic_stats';
+            onExportAndPreviewDiagnostics: () => {
+              if (this.probeService !== null) {
+                this.logEvents = this.probeService.readEvents();
+              }
+              if (this.controller !== null) {
+                const exp: AnonymousDiagnosticsExport = this.controller.exportAnonymousDiagnosticsReport();
+                this.exportedReportPath = exp.path ?? '导出失败：沙箱文件写入不可用';
+                this.exportedPreviewJson = exp.previewJson;
+              }
+              this.subPage = 'diagnostics_log';
+            },
+            onClearTrafficHistory: () => {
+              if (this.trafficStore !== null) {
+                this.trafficStore.clearHistory();
+                this.refreshTrafficStatsView();
+                this.settingsFeedbackText = '已清除本地流量统计与历史会话记录（节点与分流规则未受影响）。';
+              }
+            },
+            onClearDiagnosticsLogs: () => {
+              if (this.probeService !== null) {
+                this.probeService.clearEvents();
+                this.logEvents = [];
+                this.exportedReportPath = '';
+                this.exportedPreviewJson = '';
+                this.settingsFeedbackText = '已清除本地脱敏诊断日志。';
+              }
+            },
+            onClearLatencyHistory: () => {
+              if (this.profileStore !== null) {
+                this.profileStore.clearAllLatencyHistory();
+                this.refreshProfilesView();
+                this.settingsFeedbackText = '已清除全部节点的延迟检测记录（节点与密钥库凭据未受影响）。';
+              }
             },
             onOpenDebugProbe: () => {
               if (this.isDebugBuild) {
