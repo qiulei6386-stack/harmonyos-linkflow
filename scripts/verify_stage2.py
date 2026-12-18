@@ -319,6 +319,7 @@ def main() -> int:
         "TrafficHistoryStore.ets",
         "AppSettingsStore.ets",
         "ProfileSwitchCoordinator.ets",
+        "SplitPlainLanguagePresenter.ets",
     )
     for cf in required_v1_core:
         if not (CORE_ETS_DIR / cf).is_file():
@@ -437,6 +438,7 @@ def main() -> int:
         "搜索应用分类或鸿蒙 bundleName",
         "ForEach(this.categories",
         "onToggleCategory",
+        "全部流量由智能分流自动处理",
     ):
         if forbidden_ui in split_ui_txt:
             errors.append(f"SplitTunnelTabView.ets must NOT expose forbidden UI token: {forbidden_ui}")
@@ -481,6 +483,7 @@ def main() -> int:
         "p2_power_and_ux.test.mjs",
         "ux_theme_import_timer.test.mjs",
         "review_fixes_regression.test.mjs",
+        "plain_split_ux.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():
