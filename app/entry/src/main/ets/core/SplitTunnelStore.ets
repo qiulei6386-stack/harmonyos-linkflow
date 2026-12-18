@@ -2959,6 +2959,22 @@ export class SplitTunnelStore {
     return out;
   }
 
+  /**
+   * Returns the compact 6-app shortcut grid (QQ, 微信, WhatsApp, Facebook, X, Instagram)
+   * for the streamlined primary SplitTunnel screen.
+   */
+  public getPrimaryQuickShortcuts(): Array<AppSearchResultItem> {
+    return this.searchEngine.getPrimaryQuickShortcuts(this.verifiedIdentityOverrides);
+  }
+
+  /**
+   * Returns the curated mainstream overseas & common app list for the collapsible「更多应用」panel,
+   * using the exact same single-app search & 3-option editor flow.
+   */
+  public getMoreCommonApps(): Array<AppSearchResultItem> {
+    return this.searchEngine.getMoreCommonApps(this.verifiedIdentityOverrides);
+  }
+
   private persist(): boolean {
     const doc: StoredSplitTunnelDocument = {
       schemaVersion: 2,

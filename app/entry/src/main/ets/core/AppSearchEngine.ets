@@ -98,10 +98,14 @@ export class AppSearchEngine {
     return null;
   }
 
+  private static readonly TRAD_CHARS: string = '臉書網紅領維電報紙飛機郵雲盤圖樂頻譯曆蘋覽軟亞馬遜聲訊騰書記議會團寶東穀雙際國連藍牆貝視體遊戲線廣課資動畫貓魚開發車鐵攜豬縱橫餓麼買賣銀閃點評讀輕頭條愛藝優極';
+  private static readonly SIMP_CHARS: string = '脸书网红领维电报纸飞机邮云盘图乐频译历苹览软亚马逊声讯腾书记议会团宝东谷双际国连蓝墙贝视体游戏线广课资动画猫鱼开发车铁携猪纵横饿么买卖银闪点评读轻头条爱艺优极';
+
   /**
    * Normalizes user search input:
-   * - Full-width ASCII (FF01..FF5E) -> half-width ASCII
+   * - Full-width ASCII (FF01..FF5E) -> half-width ASCII (e.g. Ｘ -> x, ＦＢ -> fb, ＋ -> +)
    * - Full-width space (3000) -> ASCII space
+   * - Common Traditional Chinese -> Simplified Chinese (e.g. 臉書 -> 脸书, 推特網 -> 推特网, 維基百科 -> 维基百科)
    * - Trim & collapse consecutive whitespace
    * - Lowercase
    */
@@ -114,7 +118,13 @@ export class AppSearchEngine {
       } else if (code >= 0xff01 && code <= 0xff5e) {
         out += String.fromCharCode(code - 0xfee0);
       } else {
-        out += raw.charAt(i);
+        const ch: string = raw.charAt(i);
+        const tIdx: number = AppSearchEngine.TRAD_CHARS.indexOf(ch);
+        if (tIdx >= 0 && tIdx < AppSearchEngine.SIMP_CHARS.length) {
+          out += AppSearchEngine.SIMP_CHARS.charAt(tIdx);
+        } else {
+          out += ch;
+        }
       }
     }
     return out.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -199,6 +209,12 @@ export class AppSearchEngine {
       'QQ',
       '微信',
       'WhatsApp',
+      'Facebook',
+      'X',
+      'Instagram',
+      'Messenger',
+      'Threads',
+      'Reddit',
       'ChatGPT',
       'Google 搜索',
       '华为浏览器',
@@ -207,9 +223,92 @@ export class AppSearchEngine {
       'Gemini',
       'QQ音乐'
     ];
+    return this.buildResultListByNames(priorityNames, verifiedOverrides);
+  }
+
+  /**
+   * Compact 6-app shortcut grid for the primary SplitTunnel card (keeps first screen clean
+   * while making QQ, WeChat, WhatsApp, Facebook, X, and Instagram reachable in 1 tap).
+   */
+  public getPrimaryQuickShortcuts(
+    verifiedOverrides: Array<VerifiedAppIdentityRecord> = []
+  ): Array<AppSearchResultItem> {
+    const names: Array<string> = [
+      'QQ',
+      '微信',
+      'WhatsApp',
+      'Facebook',
+      'X',
+      'Instagram'
+    ];
+    return this.buildResultListByNames(names, verifiedOverrides);
+  }
+
+  /**
+   * Curated mainstream overseas & common apps opened via「更多应用」on the SplitTunnel screen,
+   * using the exact same single-app option card as search results (never a 6-category toggle wall).
+   */
+  public getMoreCommonApps(
+    verifiedOverrides: Array<VerifiedAppIdentityRecord> = []
+  ): Array<AppSearchResultItem> {
+    const names: Array<string> = [
+      'Messenger',
+      'Threads',
+      'Reddit',
+      'YouTube',
+      'ChatGPT',
+      'Gemini',
+      'Claude',
+      'Grok',
+      'Telegram',
+      'Discord',
+      'Signal',
+      'LINE',
+      'Snapchat',
+      'LinkedIn',
+      'Pinterest',
+      'Bluesky',
+      'TikTok',
+      'Netflix',
+      'Twitch',
+      'Spotify',
+      'Disney+',
+      'Prime Video',
+      'Apple Music',
+      'Microsoft Copilot',
+      'Perplexity',
+      'Google 搜索',
+      'Gmail',
+      'Outlook',
+      'Microsoft Teams',
+      'Slack',
+      'Zoom Workplace',
+      'Notion',
+      'Dropbox',
+      'OneDrive',
+      'GitHub',
+      'GitLab',
+      'Steam',
+      'Amazon',
+      'eBay',
+      'Wikipedia',
+      'Google Maps',
+      'Google Drive',
+      'Google Photos',
+      'Google 翻译',
+      '华为浏览器',
+      '企业微信'
+    ];
+    return this.buildResultListByNames(names, verifiedOverrides);
+  }
+
+  private buildResultListByNames(
+    names: Array<string>,
+    verifiedOverrides: Array<VerifiedAppIdentityRecord>
+  ): Array<AppSearchResultItem> {
     const out: Array<AppSearchResultItem> = [];
-    for (let i = 0; i < priorityNames.length; i++) {
-      const cand: AppCatalogCandidate | null = this.getCandidateByName(priorityNames[i]);
+    for (let i = 0; i < names.length; i++) {
+      const cand: AppCatalogCandidate | null = this.getCandidateByName(names[i]);
       if (cand === null) {
         continue;
       }
@@ -321,6 +420,13 @@ export class AppSearchEngine {
       if (aCompact === compactQuery) {
         return { score: 910 + batchBonus, kind: 'exact_compact', term: cand.aliases[i] };
       }
+    }
+
+    // Strict single-character ASCII guard (e.g. "X" / "x" / "Ｘ"):
+    // Exact name or exact alias matches above win cleanly; NEVER falsely prefix/substring-match
+    // unrelated names like Firefox, Netflix, Dropbox, or Xbox.
+    if (compactQuery.length === 1 && /^[a-z0-9]$/.test(compactQuery)) {
+      return { score: 0, kind: 'browse', term: '' };
     }
 
     // 4. Exact pinyin full or initials match (e.g. "weixin", "wx", "qywx", "qqyy", "gpt")

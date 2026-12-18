@@ -45,13 +45,15 @@ export struct SplitTunnelTabView {
   @Prop routingPolicy: RoutingFallbackPolicy = 'overseas_proxy';
   @Prop allApps: Array<SplitAppItem> = [];
   @Prop priorityApps: Array<AppSearchResultItem> = [];
+  @Prop quickShortcutApps: Array<AppSearchResultItem> = [];
+  @Prop moreCommonApps: Array<AppSearchResultItem> = [];
   @Prop catalogSearchResults: Array<AppSearchResultItem> = [];
   @Prop appExceptions: Array<AppExceptionRecord> = [];
   @Prop pendingAppNotes: Array<PendingAppNoteRecord> = [];
   @Prop suggestionDraftPreview: string = '';
   @Prop serviceGroups: ServiceGroupsDocument = {
     schemaVersion: 1,
-    packVersion: '2026.12.18-r1',
+    packVersion: '2026.12.18-r2',
     groups: []
   };
   @Prop scopeSyncStatus: ScopeSyncStatus = {
@@ -156,7 +158,7 @@ export struct SplitTunnelTabView {
   @Prop rulePackStatus: RulePackStatus = {
     ready: true,
     source: 'bundled_offline',
-    activeVersion: '2026.12.18-r1',
+    activeVersion: '2026.12.18-r2',
     backupVersion: '',
     hasRollbackBackup: false,
     verifiedSha256: true,
@@ -202,8 +204,10 @@ export struct SplitTunnelTabView {
   onBuildAnonymousSuggestion: (publicAppName: string) => void = () => {};
 
   // Local UI state for collapsible "选择哪些应用使用 VPN", single-row search, 3-way app picker,
-  // conflict inspection / user-confirmed direct-rule removal (Bug 2), and pre-safe-plan restore preview (Bug 3).
+  // collapsible「更多应用」list, conflict inspection / user-confirmed direct-rule removal (Bug 2),
+  // and pre-safe-plan restore preview (Bug 3).
   @State private showScopePicker: boolean = false;
+  @State private showMoreCommonApps: boolean = false;
   @State private catalogSearchQuery: string = '';
   @State private expandedAppPickerId: string = '';
   @State private expandedConflictRowId: string = '';
@@ -315,6 +319,23 @@ export struct SplitTunnelTabView {
       return '仅支持网站';
     }
     return '暂无法识别';
+  }
+
+  private displayedQuickShortcuts(): Array<AppSearchResultItem> {
+    if (this.quickShortcutApps.length > 0) {
+      return this.quickShortcutApps;
+    }
+    return this.priorityApps;
+  }
+
+  private shortcutRowItems(startIdx: number, endIdx: number): Array<AppSearchResultItem> {
+    const src: Array<AppSearchResultItem> = this.displayedQuickShortcuts();
+    const out: Array<AppSearchResultItem> = [];
+    const safeEnd: number = endIdx < src.length ? endIdx : src.length;
+    for (let i = startIdx; i < safeEnd; i++) {
+      out.push(src[i]);
+    }
+    return out;
   }
 
   private isServiceExplicitlyEnabled(serviceId: string): boolean {
@@ -1712,7 +1733,7 @@ export struct SplitTunnelTabView {
 
               Row({ space: 8 }) {
                 TextInput({
-                  placeholder: '搜应用名或简称：QQ、微信、WhatsApp / WA、ChatGPT、Google',
+                  placeholder: '搜应用或简称：Facebook / FB、X / 推特、Messenger、IG、QQ、微信、WhatsApp',
                   text: this.catalogSearchQuery
                 })
                   .height(44)
@@ -1744,10 +1765,10 @@ export struct SplitTunnelTabView {
               }
               .width('100%')
 
-              // Empty search: show compact QQ / 微信 / WhatsApp quick picks (zero 6-category wall, zero 120-item dump)
+              // Empty search: show compact 6-app quick shortcuts +「更多应用」all via the same option editor
               if (this.catalogSearchQuery.trim().length === 0) {
                 Row({ space: 8 }) {
-                  ForEach(this.priorityApps, (entry: AppSearchResultItem) => {
+                  ForEach(this.shortcutRowItems(0, 3), (entry: AppSearchResultItem) => {
                     Column({ space: 4 }) {
                       Image(this.resolveIconResource(entry.candidate.iconKey))
                         .width(30)
@@ -1792,15 +1813,156 @@ export struct SplitTunnelTabView {
                         ? ''
                         : entry.candidate.stableId;
                     })
-                  }, (entry: AppSearchResultItem) => `${entry.candidate.stableId}_${this.getExceptionPolicy(entry.candidate.stableId)}_${this.expandedAppPickerId === entry.candidate.stableId}_${entry.effectiveIdentityStatus}`)
+                  }, (entry: AppSearchResultItem) => `qs1_${entry.candidate.stableId}_${this.getExceptionPolicy(entry.candidate.stableId)}_${this.expandedAppPickerId === entry.candidate.stableId}_${entry.effectiveIdentityStatus}`)
                 }
                 .width('100%')
 
-                ForEach(this.priorityApps, (entry: AppSearchResultItem) => {
+                if (this.shortcutRowItems(3, 6).length > 0) {
+                  Row({ space: 8 }) {
+                    ForEach(this.shortcutRowItems(3, 6), (entry: AppSearchResultItem) => {
+                      Column({ space: 4 }) {
+                        Image(this.resolveIconResource(entry.candidate.iconKey))
+                          .width(30)
+                          .height(30)
+                          .borderRadius(8)
+                          .objectFit(ImageFit.Contain)
+                          .alt($r('app.media.ic_app_generic'))
+                        Text(entry.candidate.name)
+                          .fontSize(12)
+                          .fontWeight(600)
+                          .fontColor(this.palette().textPrimary)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        Text(this.quickChipStatusLabel(entry))
+                          .fontSize(10)
+                          .fontColor(this.getExceptionPolicy(entry.candidate.stableId) === 'force_vpn'
+                            ? this.palette().glowBlue
+                            : (this.getExceptionPolicy(entry.candidate.stableId) === 'force_direct'
+                              ? this.palette().successGreen
+                              : this.palette().textMuted))
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      }
+                      .layoutWeight(1)
+                      .constraintSize({ minHeight: 74 })
+                      .padding({ top: 8, bottom: 8, left: 4, right: 4 })
+                      .justifyContent(FlexAlign.Center)
+                      .alignItems(HorizontalAlign.Center)
+                      .backgroundColor(this.expandedAppPickerId === entry.candidate.stableId
+                        ? this.palette().activeBlueBg
+                        : this.palette().bgElevated)
+                      .border({
+                        width: 1,
+                        color: this.expandedAppPickerId === entry.candidate.stableId
+                          ? this.palette().primaryBlue
+                          : this.palette().borderSubtle
+                      })
+                      .borderRadius(10)
+                      .accessibilityText(`${entry.candidate.name}，点开查看联网选项`)
+                      .onClick(() => {
+                        this.expandedAppPickerId = this.expandedAppPickerId === entry.candidate.stableId
+                          ? ''
+                          : entry.candidate.stableId;
+                      })
+                    }, (entry: AppSearchResultItem) => `qs2_${entry.candidate.stableId}_${this.getExceptionPolicy(entry.candidate.stableId)}_${this.expandedAppPickerId === entry.candidate.stableId}_${entry.effectiveIdentityStatus}`)
+                  }
+                  .width('100%')
+                }
+
+                ForEach(this.displayedQuickShortcuts(), (entry: AppSearchResultItem) => {
                   if (this.expandedAppPickerId === entry.candidate.stableId) {
                     this.buildPlainAppOptionCard(entry)
                   }
                 }, (entry: AppSearchResultItem) => `pick_${entry.candidate.stableId}_${this.expandedAppPickerId === entry.candidate.stableId}_${this.getExceptionPolicy(entry.candidate.stableId)}_${this.resolution.candidateScopeFingerprint}`)
+
+                if (this.moreCommonApps.length > 0) {
+                  Button(this.showMoreCommonApps
+                    ? '收起更多应用 ▴'
+                    : `更多应用（Messenger、Threads、Reddit 等 ${this.moreCommonApps.length} 个） ▾`)
+                    .width('100%')
+                    .constraintSize({ minHeight: 44 })
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette().glowBlue)
+                    .backgroundColor(this.palette().bgElevated)
+                    .border({ width: 1, color: this.palette().borderSubtle })
+                    .borderRadius(10)
+                    .accessibilityText(this.showMoreCommonApps ? '收起更多常用应用列表' : '展开更多常用应用并选择单独设置')
+                    .onClick(() => {
+                      this.showMoreCommonApps = !this.showMoreCommonApps;
+                    })
+
+                  if (this.showMoreCommonApps) {
+                    Column({ space: 6 }) {
+                      Text('点任意一项即可按同样方式单独设置；也可以直接在上方搜索名称或简称。')
+                        .fontSize(11)
+                        .fontColor(this.palette().textMuted)
+                        .width('100%')
+
+                      ForEach(this.moreCommonApps, (entry: AppSearchResultItem) => {
+                        Column({ space: 6 }) {
+                          Row({ space: 10 }) {
+                            Image(this.resolveIconResource(entry.candidate.iconKey))
+                              .width(26)
+                              .height(26)
+                              .borderRadius(6)
+                              .objectFit(ImageFit.Contain)
+                              .alt($r('app.media.ic_app_generic'))
+
+                            Text(entry.candidate.name)
+                              .fontSize(13)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(this.palette().textPrimary)
+                              .maxLines(1)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              .layoutWeight(1)
+
+                            Text(this.quickChipStatusLabel(entry))
+                              .fontSize(10)
+                              .fontColor(this.getExceptionPolicy(entry.candidate.stableId) === 'force_vpn'
+                                ? this.palette().glowBlue
+                                : (this.getExceptionPolicy(entry.candidate.stableId) === 'force_direct'
+                                  ? this.palette().successGreen
+                                  : this.palette().textMuted))
+                              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                              .backgroundColor(this.palette().bgCard)
+                              .borderRadius(6)
+
+                            Text(this.expandedAppPickerId === entry.candidate.stableId ? '收起 ▴' : '设置 ▾')
+                              .fontSize(11)
+                              .fontWeight(600)
+                              .fontColor(this.palette().glowBlue)
+                          }
+                          .width('100%')
+                          .constraintSize({ minHeight: 44 })
+                          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                          .backgroundColor(this.expandedAppPickerId === entry.candidate.stableId
+                            ? this.palette().activeBlueBg
+                            : this.palette().bgElevated)
+                          .border({
+                            width: 1,
+                            color: this.expandedAppPickerId === entry.candidate.stableId
+                              ? this.palette().primaryBlue
+                              : this.palette().borderSubtle
+                          })
+                          .borderRadius(10)
+                          .accessibilityText(`${entry.candidate.name}，${this.quickChipStatusLabel(entry)}，点开设置`)
+                          .onClick(() => {
+                            this.expandedAppPickerId = this.expandedAppPickerId === entry.candidate.stableId
+                              ? ''
+                              : entry.candidate.stableId;
+                          })
+
+                          if (this.expandedAppPickerId === entry.candidate.stableId) {
+                            this.buildPlainAppOptionCard(entry)
+                          }
+                        }
+                        .width('100%')
+                      }, (entry: AppSearchResultItem) => `more_${entry.candidate.stableId}_${this.expandedAppPickerId === entry.candidate.stableId}_${this.getExceptionPolicy(entry.candidate.stableId)}_${entry.effectiveIdentityStatus}_${this.resolution.candidateScopeFingerprint}`)
+                    }
+                    .width('100%')
+                  }
+                }
               } else if (this.catalogSearchResults.length === 0) {
                 Column({ space: 8 }) {
                   Text(`本地列表里暂未找到“${this.catalogSearchQuery.trim()}”`)

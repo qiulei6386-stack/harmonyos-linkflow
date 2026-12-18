@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Builds and verifies LinkFlow's offline 120-candidate App Search Catalog from
-docs/stage2-app-search-candidates.json into ArkTS & rawfile assets.
+"""Builds and verifies LinkFlow's offline App Search Catalog by merging:
+  1. Locked 120-base Round 5 archive: docs/stage2-app-search-candidates.json
+     (12 categories, 120 base candidates, 176 base aliases, 18 exactMatchExamples)
+  2. Versioned overseas supplement: third_party/catalog/overseas-app-catalog-supplement.json
+     (11 additional mainstream overseas apps + traditional/simplified/domain aliases)
 
 Strictly enforces:
-- 100% parity with docs/stage2-app-search-candidates.json (12 categories, 120 candidates, 176 aliases, 18 examples).
+- 100% preservation of all 120 base candidates & their stableIds (cand_001_..cand_120_).
 - ZERO guessed Android package names; ONLY device-verified HarmonyOS bundleName(s) are marked 'device_verified'.
 - Honest disambiguation metadata for QQ vs QQ Music/Browser/Mail/TIM, WeChat vs WeCom/WeRead,
-  WhatsApp vs WhatsApp Business/Web/Shared Container.
+  WhatsApp vs WhatsApp Business/Facebook/Instagram/Threads, Messenger vs Signal/Facebook,
+  X vs Grok, TikTok vs Douyin, Amazon vs Prime Video/Twitch/AWS.
 """
 
 from __future__ import annotations
@@ -19,8 +23,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_CANDIDATES = REPO_ROOT / "docs" / "stage2-app-search-candidates.json"
+SRC_SUPPLEMENT = REPO_ROOT / "third_party" / "catalog" / "overseas-app-catalog-supplement.json"
+SRC_SERVICE_GROUPS = REPO_ROOT / "app" / "entry" / "src" / "main" / "resources" / "rawfile" / "rules" / "service_groups.json"
 OUT_RAWFILE = REPO_ROOT / "app" / "entry" / "src" / "main" / "resources" / "rawfile" / "rules" / "app_search_catalog.json"
 OUT_ETS = REPO_ROOT / "app" / "entry" / "src" / "main" / "ets" / "core" / "AppSearchCatalogData.ets"
+
+CATALOG_VERSION = "2026.12.18-r2"
 
 # Explicit pinyin full + initials for Chinese/mixed names so offline search works cleanly without external libraries.
 PINYIN_MAP: dict[str, tuple[str, str]] = {
@@ -156,8 +164,17 @@ BATCH1_NAMES = {
     "QQ音乐",
     "QQ浏览器",
     "华为浏览器",
+    "Facebook",
+    "X",
+    "Messenger",
+    "Instagram",
+    "Threads",
+    "Reddit",
+    "Telegram",
     "ChatGPT",
     "Gemini",
+    "Claude",
+    "Grok",
     "Google 搜索",
     "Gmail",
     "YouTube",
@@ -179,15 +196,35 @@ DEVICE_VERIFIED_BUNDLES: dict[str, tuple[str, str]] = {
 
 # Non-spillover isolated service rule IDs (never links QQ -> all Tencent or WhatsApp -> all Meta!).
 LINKED_SERVICES: dict[str, list[str]] = {
+    # Social & Community
+    "Facebook": ["facebook_core"],
+    "X": ["x_twitter_core"],
+    "Instagram": ["instagram_core"],
+    "Threads": ["threads_core"],
+    "Reddit": ["reddit_core"],
+    # Messaging
     "WhatsApp": ["whatsapp_core"],
     "Telegram": ["telegram_core"],
-    "GitHub": ["github_core"],
-    "ChatGPT": ["openai_chatgpt_web", "openai_api_core", "openai_assets_voice"],
-    "Gemini": ["google_gemini"],
-    "Google 搜索": ["google_search"],
-    "Gmail": ["google_gmail"],
+    "Signal": ["signal_core"],
+    "Discord": ["discord_core"],
+    "LINE": ["line_core"],
+    # Media & Music
+    "TikTok": ["tiktok_core"],
     "YouTube": ["google_youtube"],
     "YouTube Music": ["google_youtube"],
+    "Netflix": ["netflix_core"],
+    "Twitch": ["twitch_core"],
+    "Spotify": ["spotify_core"],
+    "Apple Music": ["apple_music_core"],
+    # AI & Search
+    "ChatGPT": ["openai_chatgpt_web", "openai_api_core", "openai_assets_voice"],
+    "Gemini": ["google_gemini"],
+    "Claude": ["claude_core"],
+    "Microsoft Copilot": ["copilot_core"],
+    "Perplexity": ["perplexity_core"],
+    "Google 搜索": ["google_search"],
+    # Google Suite
+    "Gmail": ["google_gmail"],
     "Google Maps": ["google_maps"],
     "Google Photos": ["google_photos"],
     "Google Drive": ["google_drive"],
@@ -195,11 +232,26 @@ LINKED_SERVICES: dict[str, list[str]] = {
     "Google Sheets": ["google_workspace_docs"],
     "Google Slides": ["google_workspace_docs"],
     "Google Keep": ["google_workspace_docs"],
+    "Google Classroom": ["google_workspace_docs"],
     "Google Earth": ["google_maps"],
     "Google News": ["google_search"],
     "Google 日历": ["google_calendar"],
     "Google 翻译": ["google_translate"],
     "Google Meet": ["google_meet"],
+    "Google Play 商店": ["google_play"],
+    "Google TV": ["google_play", "google_youtube"],
+    # Mail, Work, Cloud & Dev
+    "Outlook": ["outlook_core"],
+    "Microsoft Teams": ["teams_core"],
+    "Slack": ["slack_core"],
+    "Zoom Workplace": ["zoom_core"],
+    "Notion": ["notion_core"],
+    "Dropbox": ["dropbox_core"],
+    "OneDrive": ["onedrive_core"],
+    "GitHub": ["github_core"],
+    "GitLab": ["gitlab_core"],
+    # Games
+    "Steam": ["steam_core"],
 }
 
 # Domestic services that use CN IPs/domains and thus conflict if forced to VPN inside shared CN-direct TUN.
@@ -257,7 +309,19 @@ DISAMBIGUATION_NOTES: dict[str, str] = {
     "QQ": "仅针对 QQ 主客户端；不联动 QQ音乐、QQ浏览器、QQ邮箱、TIM、微信或整个腾讯域。",
     "微信": "仅针对微信主客户端；不联动企业微信、微信读书或腾讯其他应用。",
     "企业微信": "独立于个人版微信；搜索“微信”不会自动勾选企业微信。",
-    "WhatsApp": "WhatsApp 普通版（区别于 WhatsApp Business 商业版、WhatsApp 网页版及共享宿主）；不联动 Facebook / Instagram / Threads。",
+    "WhatsApp": "WhatsApp 普通版（区别于 WhatsApp Business 商业版、WhatsApp 网页版及共享容器）；不联动 Facebook / Instagram / Threads / Messenger。",
+    "Facebook": "仅针对 Facebook 网站规则；独立于 Instagram、Threads、WhatsApp 与 Messenger，不自动联动 Meta 其他产品。",
+    "X": "覆盖 X 主站（x.com）与旧推特域名（twitter.com / t.co / twimg.com）；独立于 Grok（grok.com / x.ai）。",
+    "Instagram": "仅针对 Instagram 网站规则；独立于 Facebook、Threads 与 WhatsApp。",
+    "Threads": "仅针对 Threads 网站规则；独立于 Instagram 与 Facebook。",
+    "Reddit": "仅针对 Reddit 网站及图片视频资源域，不波及第三方外链站点。",
+    "Signal": "独立加密通讯应用 Signal（区别于 Facebook Messenger）。",
+    "TikTok": "仅针对海外版 TikTok 网站域名；严格隔离国内抖音（douyin.com）与今日头条。",
+    "Apple Music": "仅针对 Apple Music 专属网页与流媒体域名，不扩大到整个 apple.com 或 iCloud。",
+    "Microsoft Copilot": "仅针对 Copilot 专属子域，不扩大到整个 microsoft.com 或普通必应。",
+    "Outlook": "仅针对 Outlook / Hotmail 邮箱网站域名，不扩大到整家微软或 OneDrive。",
+    "Microsoft Teams": "仅针对 Teams 会议与协作网站域名，不扩大到整家微软。",
+    "OneDrive": "仅针对 OneDrive / SharePoint 云盘域名，不扩大到 Outlook 或整家微软。",
     "QQ音乐": "独立于 QQ 主客户端，勾选 QQ 不会联动 QQ音乐。",
     "QQ浏览器": "独立浏览器宿主，勾选 QQ 不会联动 QQ浏览器。",
     "QQ邮箱": "独立邮箱客户端，勾选 QQ 不会联动 QQ邮箱。",
@@ -280,9 +344,16 @@ DEVELOPER_NOTES: dict[str, str] = {
     "QQ游戏": "腾讯 · 游戏大厅",
     "微信读书": "腾讯 · 独立阅读应用",
     "WhatsApp": "WhatsApp 普通版（非商业版）",
+    "Facebook": "Meta · 海外社交（独立网站规则）",
+    "X": "X (原 Twitter) · 海外社交",
+    "Instagram": "Meta · 海外社交（独立网站规则）",
+    "Threads": "Meta · 海外社交（独立网站规则）",
+    "Reddit": "Reddit · 海外社区",
+    "Signal": "Signal · 加密通讯（区别于 Facebook Messenger）",
     "华为浏览器": "华为 · 系统原生浏览器",
     "ChatGPT": "OpenAI · AI 服务",
     "Gemini": "Google · AI 服务",
+    "Claude": "Anthropic · AI 服务",
 }
 
 
@@ -293,37 +364,66 @@ def make_stable_id(idx: int, name: str, pinyin_full: str) -> str:
     return f"cand_{idx + 1:03d}_{slug}"
 
 
+def merge_unique_aliases(base_aliases: list[str], extra_aliases: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for a in list(base_aliases) + list(extra_aliases):
+        cleaned = a.strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(cleaned)
+    return out
+
+
 def build_catalog() -> dict:
     raw = json.loads(SRC_CANDIDATES.read_text(encoding="utf-8"))
     entries = raw["entries"]
     examples = raw["exactMatchExamples"]
 
-    assert len(entries) == 120, f"Expected 120 candidates, got {len(entries)}"
-    total_aliases = sum(len(e.get("aliases", [])) for e in entries)
-    assert total_aliases == 176, f"Expected 176 aliases, got {total_aliases}"
+    assert len(entries) == 120, f"Expected 120 locked base candidates, got {len(entries)}"
+    base_alias_count = sum(len(e.get("aliases", [])) for e in entries)
+    assert base_alias_count == 176, f"Expected 176 locked base aliases, got {base_alias_count}"
     assert len(examples) == 18, f"Expected 18 exactMatchExamples, got {len(examples)}"
 
+    supp = json.loads(SRC_SUPPLEMENT.read_text(encoding="utf-8"))
+    extra_alias_map: dict[str, list[str]] = supp.get("additionalAliasesByName", {})
+    extra_entries: list[dict] = supp.get("additionalEntries", [])
+
+    # Validate every linkedServiceId exists in service_groups.json!
+    sg_doc = json.loads(SRC_SERVICE_GROUPS.read_text(encoding="utf-8"))
+    valid_service_ids = {s["id"] for g in sg_doc.get("groups", []) for s in g.get("services", [])}
+
     categories_ordered: list[str] = []
+    seen_names: set[str] = set()
     out_entries: list[dict] = []
+
     for idx, e in enumerate(entries):
         name = e["name"]
         cat = e["category"]
         if cat not in categories_ordered:
             categories_ordered.append(cat)
+        seen_names.add(name.lower())
+
         py_full, py_init = PINYIN_MAP[name]
         verified_info = DEVICE_VERIFIED_BUNDLES.get(name)
         verified_bundle = verified_info[0] if verified_info else ""
         identity_status = "device_verified" if verified_info else "unverified_candidate"
         identity_source = verified_info[1] if verified_info else "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName"
         linked = LINKED_SERVICES.get(name, [])
+        for sid in linked:
+            assert sid in valid_service_ids, f"Candidate '{name}' links unknown serviceId '{sid}'"
         variant = "shared_container" if name in ("华为浏览器", "Chrome", "Microsoft Edge", "Firefox", "QQ浏览器", "UC浏览器") else (
             "web_service" if (linked and not verified_bundle) else "native_app"
         )
+        merged_aliases = merge_unique_aliases(e.get("aliases", []), extra_alias_map.get(name, []))
         out_entries.append({
             "stableId": make_stable_id(idx, name, py_full),
             "name": name,
             "category": cat,
-            "aliases": e.get("aliases", []),
+            "aliases": merged_aliases,
             "pinyinFull": py_full,
             "pinyinInitials": py_init,
             "priorityBatch": 1 if name in BATCH1_NAMES else 2,
@@ -341,16 +441,60 @@ def build_catalog() -> dict:
             ),
         })
 
+    # Append deduplicated supplementary overseas entries starting cleanly at cand_121_...
+    next_idx = len(out_entries)
+    for se in extra_entries:
+        name = se["name"].strip()
+        assert name.lower() not in seen_names, f"Duplicate supplementary candidate name: {name}"
+        seen_names.add(name.lower())
+        cat = se["category"].strip()
+        assert cat in categories_ordered, f"Supplementary candidate '{name}' uses unknown category '{cat}'"
+        py_full = se["pinyinFull"].strip()
+        py_init = se["pinyinInitials"].strip()
+        linked = list(se.get("linkedServiceIds", []))
+        for sid in linked:
+            assert sid in valid_service_ids, f"Supplementary candidate '{name}' links unknown serviceId '{sid}'"
+        out_entries.append({
+            "stableId": make_stable_id(next_idx, name, py_full),
+            "name": name,
+            "category": cat,
+            "aliases": merge_unique_aliases(se.get("aliases", []), []),
+            "pinyinFull": py_full,
+            "pinyinInitials": py_init,
+            "priorityBatch": int(se.get("priorityBatch", 2)),
+            "iconKey": se.get("iconKey", "app_generic"),
+            "developerZh": se.get("developerZh", cat),
+            "variantType": "web_service" if linked else "native_app",
+            "identityStatus": "unverified_candidate",
+            "verifiedBundleName": "",
+            "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+            "linkedServiceIds": linked,
+            "hasCnOverlapRisk": False,
+            "disambiguationNoteZh": se.get(
+                "disambiguationNoteZh",
+                f"仅针对“{name}”单项；不自动联动同厂商其他应用或共享容器。"
+            ),
+        })
+        next_idx += 1
+
     assert len(categories_ordered) == 12, f"Expected 12 categories, got {len(categories_ordered)}"
-    source_sha256 = hashlib.sha256(SRC_CANDIDATES.read_bytes()).hexdigest()
+    combined_sha256 = hashlib.sha256(
+        SRC_CANDIDATES.read_bytes() + b"\n" + SRC_SUPPLEMENT.read_bytes()
+    ).hexdigest()
+    total_aliases = sum(len(item["aliases"]) for item in out_entries)
+    linked_count = sum(1 for item in out_entries if len(item["linkedServiceIds"]) > 0)
+
     return {
         "schemaVersion": 1,
-        "catalogVersion": "2026.12.18-r1",
-        "sourceDoc": "docs/stage2-app-search-candidates.json",
-        "sourceSha256": source_sha256,
+        "catalogVersion": CATALOG_VERSION,
+        "sourceDoc": "docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json",
+        "sourceSha256": combined_sha256,
+        "baseCandidateCount": 120,
+        "baseAliasCount": base_alias_count,
         "candidateCount": len(out_entries),
         "categoryCount": len(categories_ordered),
         "aliasCount": total_aliases,
+        "linkedWebsiteServiceCount": linked_count,
         "categories": categories_ordered,
         "entries": out_entries,
         "exactMatchExamples": examples,
@@ -358,10 +502,9 @@ def build_catalog() -> dict:
 
 
 def render_ets(doc: dict) -> str:
-    # Compact, strictly typed ArkTS module (zero any, zero untyped object literals, zero Record<>)
     lines: list[str] = [
-        "// AUTO-GENERATED from docs/stage2-app-search-candidates.json by scripts/build_app_search_catalog.py",
-        "// DO NOT EDIT BY HAND. Re-run `python3 scripts/build_app_search_catalog.py` after updating source candidates.",
+        "// AUTO-GENERATED from docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json",
+        "// by scripts/build_app_search_catalog.py. DO NOT EDIT BY HAND.",
         "",
         "export type CatalogVariantType = 'native_app' | 'web_service' | 'shared_container';",
         "export type CatalogIdentityStatus = 'device_verified' | 'unverified_candidate';",
@@ -419,37 +562,48 @@ def render_ets(doc: dict) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--verify", action="store_true", help="Verify generated catalog files match source candidates")
+    parser = argparse.ArgumentParser(description="Build or verify LinkFlow offline App Search Catalog")
+    parser.add_argument("--verify", action="store_true", help="Verify generated catalog & ArkTS parity without overwriting")
     args = parser.parse_args()
 
     doc = build_catalog()
-    raw_json = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
-    ets_src = render_ets(doc)
+    expected_json = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
+    expected_ets = render_ets(doc)
 
     if args.verify:
-        if not OUT_RAWFILE.is_file() or not OUT_ETS.is_file():
-            print("ERROR: Generated app search catalog files missing.", file=sys.stderr)
-            return 1
-        if OUT_RAWFILE.read_text(encoding="utf-8") != raw_json:
-            print(f"ERROR: {OUT_RAWFILE} out of sync with {SRC_CANDIDATES}", file=sys.stderr)
-            return 1
-        if OUT_ETS.read_text(encoding="utf-8") != ets_src:
-            print(f"ERROR: {OUT_ETS} out of sync with {SRC_CANDIDATES}", file=sys.stderr)
+        errors: list[str] = []
+        if not OUT_RAWFILE.is_file() or OUT_RAWFILE.read_text(encoding="utf-8") != expected_json:
+            errors.append(f"{OUT_RAWFILE} is missing or out of sync with catalog sources")
+        if not OUT_ETS.is_file() or OUT_ETS.read_text(encoding="utf-8") != expected_ets:
+            errors.append(f"{OUT_ETS} is missing or out of sync with catalog sources")
+        # Guarantee ZERO guessed Android package names!
+        for item in doc["entries"]:
+            b = item["verifiedBundleName"]
+            if item["identityStatus"] == "device_verified":
+                if b != "com.huawei.hmos.browser":
+                    errors.append(f"Unexpected unverified bundle marked device_verified: {item['name']} -> {b}")
+            elif b != "":
+                errors.append(f"Unverified candidate must have empty verifiedBundleName: {item['name']} -> {b}")
+        if errors:
+            print("APP SEARCH CATALOG VERIFICATION FAILED:")
+            for e in errors:
+                print(f"  - {e}")
             return 1
         print(
-            f"APP CATALOG VERIFY PASS: categories={doc['categoryCount']} "
-            f"candidates={doc['candidateCount']} aliases={doc['aliasCount']} "
-            f"examples={len(doc['exactMatchExamples'])} verifiedBundles={len(DEVICE_VERIFIED_BUNDLES)}"
+            f"APP SEARCH CATALOG VERIFIED: {doc['categoryCount']} categories, "
+            f"{doc['candidateCount']} candidates (120 base + {doc['candidateCount'] - 120} overseas), "
+            f"{doc['aliasCount']} aliases, {doc['linkedWebsiteServiceCount']} website-linked, "
+            f"{len(doc['exactMatchExamples'])} examples, 1 device_verified bundle, 0 guessed Android packages."
         )
         return 0
 
     OUT_RAWFILE.parent.mkdir(parents=True, exist_ok=True)
-    OUT_RAWFILE.write_text(raw_json, encoding="utf-8")
-    OUT_ETS.write_text(ets_src, encoding="utf-8")
+    OUT_RAWFILE.write_text(expected_json, encoding="utf-8")
+    OUT_ETS.write_text(expected_ets, encoding="utf-8")
     print(
-        f"Built app search catalog: {OUT_RAWFILE.relative_to(REPO_ROOT)} & {OUT_ETS.relative_to(REPO_ROOT)} "
-        f"(categories={doc['categoryCount']}, candidates={doc['candidateCount']}, aliases={doc['aliasCount']})"
+        f"GENERATED APP SEARCH CATALOG ({doc['catalogVersion']}): "
+        f"{doc['categoryCount']} categories, {doc['candidateCount']} candidates, "
+        f"{doc['aliasCount']} aliases, {doc['linkedWebsiteServiceCount']} website-linked."
     )
     return 0
 

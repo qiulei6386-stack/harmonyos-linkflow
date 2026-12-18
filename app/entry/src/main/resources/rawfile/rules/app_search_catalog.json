@@ -1,11 +1,14 @@
 {
   "schemaVersion": 1,
-  "catalogVersion": "2026.12.18-r1",
-  "sourceDoc": "docs/stage2-app-search-candidates.json",
-  "sourceSha256": "6b38a9bd5492519e9bdb219999f772255de64c3a77115d1da2dd46f7f751176d",
-  "candidateCount": 120,
+  "catalogVersion": "2026.12.18-r2",
+  "sourceDoc": "docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json",
+  "sourceSha256": "baec9e7587d4d63e08a3a67ec969cbc59841e016c64b750eb7eee52a179dc0e3",
+  "baseCandidateCount": 120,
+  "baseAliasCount": 176,
+  "candidateCount": 131,
   "categoryCount": 12,
-  "aliasCount": 176,
+  "aliasCount": 292,
+  "linkedWebsiteServiceCount": 60,
   "categories": [
     "即时通讯",
     "社交与社区",
@@ -134,11 +137,15 @@
       "aliases": [
         "电报",
         "纸飞机",
-        "tg"
+        "tg",
+        "电报网",
+        "電報",
+        "紙飛機",
+        "telegram.org"
       ],
       "pinyinFull": "telegram",
       "pinyinInitials": "tg",
-      "priorityBatch": 2,
+      "priorityBatch": 1,
       "iconKey": "app_generic",
       "developerZh": "即时通讯",
       "variantType": "web_service",
@@ -156,7 +163,9 @@
       "name": "WhatsApp",
       "category": "即时通讯",
       "aliases": [
-        "wa"
+        "wa",
+        "WhatsApp Web",
+        "whatsapp.com"
       ],
       "pinyinFull": "whatsapp",
       "pinyinInitials": "wa",
@@ -171,45 +180,52 @@
         "whatsapp_core"
       ],
       "hasCnOverlapRisk": false,
-      "disambiguationNoteZh": "WhatsApp 普通版（区别于 WhatsApp Business 商业版、WhatsApp 网页版及共享宿主）；不联动 Facebook / Instagram / Threads。"
+      "disambiguationNoteZh": "WhatsApp 普通版（区别于 WhatsApp Business 商业版、WhatsApp 网页版及共享容器）；不联动 Facebook / Instagram / Threads / Messenger。"
     },
     {
       "stableId": "cand_008_signal",
       "name": "Signal",
       "category": "即时通讯",
       "aliases": [
-        "Signal Messenger"
+        "Signal Messenger",
+        "signal.org"
       ],
       "pinyinFull": "signal",
       "pinyinInitials": "sg",
       "priorityBatch": 2,
       "iconKey": "app_generic",
-      "developerZh": "即时通讯",
-      "variantType": "native_app",
+      "developerZh": "Signal · 加密通讯（区别于 Facebook Messenger）",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "signal_core"
+      ],
       "hasCnOverlapRisk": false,
-      "disambiguationNoteZh": "仅针对“Signal”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "独立加密通讯应用 Signal（区别于 Facebook Messenger）。"
     },
     {
       "stableId": "cand_009_line",
       "name": "LINE",
       "category": "即时通讯",
       "aliases": [
-        "连我"
+        "连我",
+        "連我",
+        "line.me"
       ],
       "pinyinFull": "line",
       "pinyinInitials": "ln",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "即时通讯",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "line_core"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“LINE”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -218,18 +234,22 @@
       "name": "Discord",
       "category": "即时通讯",
       "aliases": [
-        "迪斯科"
+        "迪斯科",
+        "dc",
+        "discord.com"
       ],
       "pinyinFull": "discord",
       "pinyinInitials": "dc",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "即时通讯",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "discord_core"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“Discord”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -343,20 +363,27 @@
       "category": "社交与社区",
       "aliases": [
         "Twitter",
-        "推特"
+        "推特",
+        "推特网",
+        "推特網",
+        "小蓝鸟",
+        "x.com",
+        "twitter.com"
       ],
       "pinyinFull": "x",
       "pinyinInitials": "x",
-      "priorityBatch": 2,
+      "priorityBatch": 1,
       "iconKey": "app_generic",
-      "developerZh": "社交与社区",
-      "variantType": "native_app",
+      "developerZh": "X (原 Twitter) · 海外社交",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "x_twitter_core"
+      ],
       "hasCnOverlapRisk": false,
-      "disambiguationNoteZh": "仅针对“X”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "覆盖 X 主站（x.com）与旧推特域名（twitter.com / t.co / twimg.com）；独立于 Grok（grok.com / x.ai）。"
     },
     {
       "stableId": "cand_017_facebook",
@@ -364,20 +391,26 @@
       "category": "社交与社区",
       "aliases": [
         "脸书",
-        "fb"
+        "fb",
+        "臉書",
+        "脸书网",
+        "Meta Facebook",
+        "facebook.com"
       ],
       "pinyinFull": "facebook",
       "pinyinInitials": "fb",
-      "priorityBatch": 2,
+      "priorityBatch": 1,
       "iconKey": "app_generic",
-      "developerZh": "社交与社区",
-      "variantType": "native_app",
+      "developerZh": "Meta · 海外社交（独立网站规则）",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "facebook_core"
+      ],
       "hasCnOverlapRisk": false,
-      "disambiguationNoteZh": "仅针对“Facebook”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对 Facebook 网站规则；独立于 Instagram、Threads、WhatsApp 与 Messenger，不自动联动 Meta 其他产品。"
     },
     {
       "stableId": "cand_018_instagram",
@@ -385,60 +418,75 @@
       "category": "社交与社区",
       "aliases": [
         "ins",
-        "ig"
+        "ig",
+        "照片墙",
+        "照片牆",
+        "instagram.com"
       ],
       "pinyinFull": "instagram",
       "pinyinInitials": "ig",
-      "priorityBatch": 2,
+      "priorityBatch": 1,
       "iconKey": "app_generic",
-      "developerZh": "社交与社区",
-      "variantType": "native_app",
+      "developerZh": "Meta · 海外社交（独立网站规则）",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "instagram_core"
+      ],
       "hasCnOverlapRisk": false,
-      "disambiguationNoteZh": "仅针对“Instagram”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对 Instagram 网站规则；独立于 Facebook、Threads 与 WhatsApp。"
     },
     {
       "stableId": "cand_019_threads",
       "name": "Threads",
       "category": "社交与社区",
       "aliases": [
-        "Meta Threads"
+        "Meta Threads",
+        "串文",
+        "threads.net",
+        "threads.com"
       ],
       "pinyinFull": "threads",
       "pinyinInitials": "th",
-      "priorityBatch": 2,
+      "priorityBatch": 1,
       "iconKey": "app_generic",
-      "developerZh": "社交与社区",
-      "variantType": "native_app",
+      "developerZh": "Meta · 海外社交（独立网站规则）",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "threads_core"
+      ],
       "hasCnOverlapRisk": false,
-      "disambiguationNoteZh": "仅针对“Threads”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对 Threads 网站规则；独立于 Instagram 与 Facebook。"
     },
     {
       "stableId": "cand_020_reddit",
       "name": "Reddit",
       "category": "社交与社区",
       "aliases": [
-        "红迪"
+        "红迪",
+        "红迪网",
+        "紅迪",
+        "reddit.com"
       ],
       "pinyinFull": "reddit",
       "pinyinInitials": "rd",
-      "priorityBatch": 2,
+      "priorityBatch": 1,
       "iconKey": "app_generic",
-      "developerZh": "社交与社区",
-      "variantType": "native_app",
+      "developerZh": "Reddit · 海外社区",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "reddit_core"
+      ],
       "hasCnOverlapRisk": false,
-      "disambiguationNoteZh": "仅针对“Reddit”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对 Reddit 网站及图片视频资源域，不波及第三方外链站点。"
     },
     {
       "stableId": "cand_021_bilibili",
@@ -569,7 +617,10 @@
       "category": "影音与直播",
       "aliases": [
         "油管",
-        "yt"
+        "yt",
+        "ytb",
+        "油管网",
+        "youtube.com"
       ],
       "pinyinFull": "youtube",
       "pinyinInitials": "yt",
@@ -614,18 +665,23 @@
       "category": "影音与直播",
       "aliases": [
         "奈飞",
-        "网飞"
+        "网飞",
+        "網飛",
+        "奈飛",
+        "netflix.com"
       ],
       "pinyinFull": "netflix",
       "pinyinInitials": "nf",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "影音与直播",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "netflix_core"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“Netflix”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -634,20 +690,25 @@
       "name": "TikTok",
       "category": "影音与直播",
       "aliases": [
-        "国际版抖音"
+        "国际版抖音",
+        "海外抖音",
+        "國際版抖音",
+        "tiktok.com"
       ],
       "pinyinFull": "tiktok",
       "pinyinInitials": "tt",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "影音与直播",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "tiktok_core"
+      ],
       "hasCnOverlapRisk": false,
-      "disambiguationNoteZh": "仅针对“TikTok”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对海外版 TikTok 网站域名；严格隔离国内抖音（douyin.com）与今日头条。"
     },
     {
       "stableId": "cand_031_qqyinyue",
@@ -738,18 +799,22 @@
       "name": "Spotify",
       "category": "音乐与阅读",
       "aliases": [
-        "声田"
+        "声田",
+        "聲田",
+        "spotify.com"
       ],
       "pinyinFull": "spotify",
       "pinyinInitials": "sp",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "音乐与阅读",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "spotify_core"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“Spotify”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -758,20 +823,24 @@
       "name": "Apple Music",
       "category": "音乐与阅读",
       "aliases": [
-        "苹果音乐"
+        "苹果音乐",
+        "蘋果音樂",
+        "music.apple.com"
       ],
       "pinyinFull": "applemusic",
       "pinyinInitials": "am",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "音乐与阅读",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "apple_music_core"
+      ],
       "hasCnOverlapRisk": false,
-      "disambiguationNoteZh": "仅针对“Apple Music”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对 Apple Music 专属网页与流媒体域名，不扩大到整个 apple.com 或 iCloud。"
     },
     {
       "stableId": "cand_037_ximalaya",
@@ -860,7 +929,9 @@
       "category": "AI 与搜索",
       "aliases": [
         "gpt",
-        "OpenAI ChatGPT"
+        "OpenAI ChatGPT",
+        "OpenAI",
+        "chatgpt.com"
       ],
       "pinyinFull": "chatgpt",
       "pinyinInitials": "gpt",
@@ -885,7 +956,8 @@
       "category": "AI 与搜索",
       "aliases": [
         "谷歌双子座",
-        "Google Gemini"
+        "Google Gemini",
+        "gemini.google.com"
       ],
       "pinyinFull": "gemini",
       "pinyinInitials": "gm",
@@ -907,18 +979,22 @@
       "name": "Claude",
       "category": "AI 与搜索",
       "aliases": [
-        "Anthropic Claude"
+        "Anthropic Claude",
+        "Anthropic",
+        "claude.ai"
       ],
       "pinyinFull": "claude",
       "pinyinInitials": "cl",
-      "priorityBatch": 2,
+      "priorityBatch": 1,
       "iconKey": "app_generic",
-      "developerZh": "AI 与搜索",
-      "variantType": "native_app",
+      "developerZh": "Anthropic · AI 服务",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "claude_core"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“Claude”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -928,38 +1004,47 @@
       "category": "AI 与搜索",
       "aliases": [
         "Copilot",
-        "微软副驾驶"
+        "微软副驾驶",
+        "Bing Chat",
+        "必应AI",
+        "copilot.microsoft.com"
       ],
       "pinyinFull": "microsoftcopilot",
       "pinyinInitials": "cp",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "AI 与搜索",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "copilot_core"
+      ],
       "hasCnOverlapRisk": false,
-      "disambiguationNoteZh": "仅针对“Microsoft Copilot”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对 Copilot 专属子域，不扩大到整个 microsoft.com 或普通必应。"
     },
     {
       "stableId": "cand_045_perplexity",
       "name": "Perplexity",
       "category": "AI 与搜索",
       "aliases": [
-        "Perplexity AI"
+        "Perplexity AI",
+        "pplx",
+        "perplexity.ai"
       ],
       "pinyinFull": "perplexity",
       "pinyinInitials": "pplx",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "AI 与搜索",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "perplexity_core"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“Perplexity”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -1219,7 +1304,8 @@
       "category": "浏览器与邮箱",
       "aliases": [
         "谷歌邮箱",
-        "Google Mail"
+        "Google Mail",
+        "gmail.com"
       ],
       "pinyinFull": "gmail",
       "pinyinInitials": "gm",
@@ -1241,20 +1327,25 @@
       "name": "Outlook",
       "category": "浏览器与邮箱",
       "aliases": [
-        "微软邮箱"
+        "微软邮箱",
+        "Hotmail",
+        "微軟郵箱",
+        "outlook.com"
       ],
       "pinyinFull": "outlook",
       "pinyinInitials": "ol",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "浏览器与邮箱",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "outlook_core"
+      ],
       "hasCnOverlapRisk": false,
-      "disambiguationNoteZh": "仅针对“Outlook”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对 Outlook / Hotmail 邮箱网站域名，不扩大到整家微软或 OneDrive。"
     },
     {
       "stableId": "cand_060_wangyiyouxiangdashi",
@@ -1383,38 +1474,46 @@
       "name": "Microsoft Teams",
       "category": "协作与会议",
       "aliases": [
-        "Teams"
+        "Teams",
+        "微软Teams",
+        "teams.microsoft.com"
       ],
       "pinyinFull": "microsoftteams",
       "pinyinInitials": "ms",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "协作与会议",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "teams_core"
+      ],
       "hasCnOverlapRisk": false,
-      "disambiguationNoteZh": "仅针对“Microsoft Teams”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对 Teams 会议与协作网站域名，不扩大到整家微软。"
     },
     {
       "stableId": "cand_067_zoomworkplace",
       "name": "Zoom Workplace",
       "category": "协作与会议",
       "aliases": [
-        "Zoom"
+        "Zoom",
+        "zoom会议",
+        "zoom.us"
       ],
       "pinyinFull": "zoomworkplace",
       "pinyinInitials": "zm",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "协作与会议",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "zoom_core"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“Zoom Workplace”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -1423,18 +1522,21 @@
       "name": "Slack",
       "category": "协作与会议",
       "aliases": [
-        "slack聊天"
+        "slack聊天",
+        "slack.com"
       ],
       "pinyinFull": "slack",
       "pinyinInitials": "sl",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "协作与会议",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "slack_core"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“Slack”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -1443,18 +1545,21 @@
       "name": "Notion",
       "category": "协作与会议",
       "aliases": [
-        "Notion笔记"
+        "Notion笔记",
+        "notion.so"
       ],
       "pinyinFull": "notion",
       "pinyinInitials": "nt",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "协作与会议",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "notion_core"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“Notion”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -1545,20 +1650,24 @@
       "name": "OneDrive",
       "category": "文件与云服务",
       "aliases": [
-        "微软云盘"
+        "微软云盘",
+        "微軟雲盤",
+        "onedrive.com"
       ],
       "pinyinFull": "onedrive",
       "pinyinInitials": "od",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "文件与云服务",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "onedrive_core"
+      ],
       "hasCnOverlapRisk": false,
-      "disambiguationNoteZh": "仅针对“OneDrive”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对 OneDrive / SharePoint 云盘域名，不扩大到 Outlook 或整家微软。"
     },
     {
       "stableId": "cand_075_googledrive",
@@ -1677,18 +1786,21 @@
       "name": "Dropbox",
       "category": "文件与云服务",
       "aliases": [
-        "Dropbox云盘"
+        "Dropbox云盘",
+        "dropbox.com"
       ],
       "pinyinFull": "dropbox",
       "pinyinInitials": "dbx",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "文件与云服务",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "dropbox_core"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“Dropbox”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -2110,7 +2222,8 @@
       "name": "GitHub",
       "category": "开发与工具",
       "aliases": [
-        "GitHub Mobile"
+        "GitHub Mobile",
+        "github.com"
       ],
       "pinyinFull": "github",
       "pinyinInitials": "gh",
@@ -2132,18 +2245,21 @@
       "name": "GitLab",
       "category": "开发与工具",
       "aliases": [
-        "GitLab Mobile"
+        "GitLab Mobile",
+        "gitlab.com"
       ],
       "pinyinFull": "gitlab",
       "pinyinInitials": "gl",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "开发与工具",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "gitlab_core"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“GitLab”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -2206,11 +2322,13 @@
       "priorityBatch": 2,
       "iconKey": "svc_google",
       "developerZh": "开发与工具",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "google_play"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“Google Play 商店”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -2292,11 +2410,14 @@
       "priorityBatch": 2,
       "iconKey": "svc_google",
       "developerZh": "开发与工具",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "google_play",
+        "google_youtube"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“Google TV”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -2312,11 +2433,13 @@
       "priorityBatch": 2,
       "iconKey": "svc_google",
       "developerZh": "开发与工具",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "google_workspace_docs"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“Google Classroom”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -2325,18 +2448,22 @@
       "name": "Steam",
       "category": "游戏与资讯",
       "aliases": [
-        "Steam Mobile"
+        "Steam Mobile",
+        "蒸汽平台国际版",
+        "steampowered.com"
       ],
       "pinyinFull": "steam",
       "pinyinInitials": "st",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "游戏与资讯",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "steam_core"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“Steam”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -2345,18 +2472,22 @@
       "name": "Twitch",
       "category": "游戏与资讯",
       "aliases": [
-        "Twitch直播"
+        "Twitch直播",
+        "图奇",
+        "twitch.tv"
       ],
       "pinyinFull": "twitch",
       "pinyinInitials": "tw",
       "priorityBatch": 2,
       "iconKey": "app_generic",
       "developerZh": "游戏与资讯",
-      "variantType": "native_app",
+      "variantType": "web_service",
       "identityStatus": "unverified_candidate",
       "verifiedBundleName": "",
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
-      "linkedServiceIds": [],
+      "linkedServiceIds": [
+        "twitch_core"
+      ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对“Twitch”单项；不自动联动同厂商其他应用或共享容器。"
     },
@@ -2519,6 +2650,282 @@
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
       "disambiguationNoteZh": "仅针对“百度”单项；不自动联动同厂商其他应用或共享容器。"
+    },
+    {
+      "stableId": "cand_121_messenger",
+      "name": "Messenger",
+      "category": "即时通讯",
+      "aliases": [
+        "Facebook Messenger",
+        "FB Messenger",
+        "脸书聊天",
+        "臉書聊天",
+        "messenger.com"
+      ],
+      "pinyinFull": "messenger",
+      "pinyinInitials": "msg",
+      "priorityBatch": 1,
+      "iconKey": "app_generic",
+      "developerZh": "Meta · 独立网页聊天（区别于 Signal）",
+      "variantType": "web_service",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+      "linkedServiceIds": [
+        "messenger_core"
+      ],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "Facebook Messenger 独立网页通讯（区别于 Signal Messenger 与 Facebook 主站）；仅影响浏览器里的 Messenger 网站，不影响 Facebook / Instagram / WhatsApp。"
+    },
+    {
+      "stableId": "cand_122_snapchat",
+      "name": "Snapchat",
+      "category": "社交与社区",
+      "aliases": [
+        "色拉布",
+        "阅后即焚",
+        "snap",
+        "snapchat.com"
+      ],
+      "pinyinFull": "snapchat",
+      "pinyinInitials": "sc",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "Snap · 海外社交",
+      "variantType": "web_service",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+      "linkedServiceIds": [
+        "snapchat_core"
+      ],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "仅针对 Snapchat 网站规则，不自动联动其他社交应用。"
+    },
+    {
+      "stableId": "cand_123_linkedin",
+      "name": "LinkedIn",
+      "category": "社交与社区",
+      "aliases": [
+        "领英",
+        "領英",
+        "linkedin.com"
+      ],
+      "pinyinFull": "linkedin",
+      "pinyinInitials": "li",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "LinkedIn · 职场社交",
+      "variantType": "web_service",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+      "linkedServiceIds": [
+        "linkedin_core"
+      ],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "仅针对 LinkedIn 网站规则，不联动微软其他服务。"
+    },
+    {
+      "stableId": "cand_124_pinterest",
+      "name": "Pinterest",
+      "category": "社交与社区",
+      "aliases": [
+        "拼趣",
+        "pinterest.com"
+      ],
+      "pinyinFull": "pinterest",
+      "pinyinInitials": "pin",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "Pinterest · 图片灵感社区",
+      "variantType": "web_service",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+      "linkedServiceIds": [
+        "pinterest_core"
+      ],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "仅针对 Pinterest 网站与图片域，不联动其他应用。"
+    },
+    {
+      "stableId": "cand_125_bluesky",
+      "name": "Bluesky",
+      "category": "社交与社区",
+      "aliases": [
+        "蓝天",
+        "藍天",
+        "bsky",
+        "bsky.app"
+      ],
+      "pinyinFull": "bluesky",
+      "pinyinInitials": "bsky",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "Bluesky · 去中心化社交",
+      "variantType": "web_service",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+      "linkedServiceIds": [
+        "bluesky_core"
+      ],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "仅针对 Bluesky 官方域名，不影响 X 或其他社交平台。"
+    },
+    {
+      "stableId": "cand_126_disneyplus",
+      "name": "Disney+",
+      "category": "影音与直播",
+      "aliases": [
+        "Disney Plus",
+        "disneyplus",
+        "迪士尼+",
+        "迪士尼加",
+        "disneyplus.com"
+      ],
+      "pinyinFull": "disneyplus",
+      "pinyinInitials": "dp",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "Disney · 海外流媒体",
+      "variantType": "web_service",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+      "linkedServiceIds": [
+        "disney_plus_core"
+      ],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "仅针对 Disney+ 流媒体网站规则，不影响其他影音平台。"
+    },
+    {
+      "stableId": "cand_127_primevideo",
+      "name": "Prime Video",
+      "category": "影音与直播",
+      "aliases": [
+        "Amazon Prime Video",
+        "亚马逊视频",
+        "亞馬遜視頻",
+        "primevideo",
+        "primevideo.com"
+      ],
+      "pinyinFull": "primevideo",
+      "pinyinInitials": "pv",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "Amazon · 海外流媒体",
+      "variantType": "web_service",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+      "linkedServiceIds": [
+        "prime_video_core"
+      ],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "仅针对 Prime Video 流媒体域名，与 Amazon 电商购物与 Twitch 独立隔离。"
+    },
+    {
+      "stableId": "cand_128_grok",
+      "name": "Grok",
+      "category": "AI 与搜索",
+      "aliases": [
+        "xAI",
+        "xAI Grok",
+        "grok.com",
+        "x.ai"
+      ],
+      "pinyinFull": "grok",
+      "pinyinInitials": "gk",
+      "priorityBatch": 1,
+      "iconKey": "app_generic",
+      "developerZh": "xAI · AI 对话服务",
+      "variantType": "web_service",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+      "linkedServiceIds": [
+        "grok_core"
+      ],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "仅针对 Grok / xAI 独立域名，不自动联动 X (Twitter) 主站。"
+    },
+    {
+      "stableId": "cand_129_amazon",
+      "name": "Amazon",
+      "category": "购物与生活",
+      "aliases": [
+        "亚马逊",
+        "亞馬遜",
+        "海淘亚马逊",
+        "amazon.com"
+      ],
+      "pinyinFull": "amazon",
+      "pinyinInitials": "amz",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "Amazon · 海外电商",
+      "variantType": "web_service",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+      "linkedServiceIds": [
+        "amazon_core"
+      ],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "仅针对 Amazon 海外电商网站，不包含 AWS 通用云域名（amazonaws.com），且与 Prime Video / Twitch 独立隔离。"
+    },
+    {
+      "stableId": "cand_130_ebay",
+      "name": "eBay",
+      "category": "购物与生活",
+      "aliases": [
+        "易贝",
+        "易貝",
+        "ebay.com"
+      ],
+      "pinyinFull": "ebay",
+      "pinyinInitials": "eb",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "eBay · 海外电商",
+      "variantType": "web_service",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+      "linkedServiceIds": [
+        "ebay_core"
+      ],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "仅针对 eBay 海外商城与图片静态域。"
+    },
+    {
+      "stableId": "cand_131_wikipedia",
+      "name": "Wikipedia",
+      "category": "游戏与资讯",
+      "aliases": [
+        "维基百科",
+        "維基百科",
+        "维基",
+        "維基",
+        "Wiki",
+        "wikipedia.org"
+      ],
+      "pinyinFull": "wikipedia",
+      "pinyinInitials": "wiki",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "Wikimedia · 自由百科全书",
+      "variantType": "web_service",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+      "linkedServiceIds": [
+        "wikipedia_core"
+      ],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "仅针对 Wikipedia 与 Wikimedia 姊妹百科及图库域名。"
     }
   ],
   "exactMatchExamples": [

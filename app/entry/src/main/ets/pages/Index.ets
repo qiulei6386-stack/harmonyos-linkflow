@@ -142,6 +142,8 @@ struct Index {
   @State private splitRoutingPolicy: RoutingFallbackPolicy = 'overseas_proxy';
   @State private splitAllApps: Array<SplitAppItem> = [];
   @State private splitPriorityApps: Array<AppSearchResultItem> = [];
+  @State private splitQuickShortcuts: Array<AppSearchResultItem> = [];
+  @State private splitMoreCommonApps: Array<AppSearchResultItem> = [];
   @State private splitCatalogSearchResults: Array<AppSearchResultItem> = [];
   @State private splitAppExceptions: Array<AppExceptionRecord> = [];
   @State private splitPendingAppNotes: Array<PendingAppNoteRecord> = [];
@@ -216,8 +218,8 @@ struct Index {
       cnDomainFullCount: 0,
       cnIpv4CidrCount: 0,
       cnIpv6CidrCount: 0,
-      serviceGroupCount: 3,
-      serviceItemCount: 18
+      serviceGroupCount: 8,
+      serviceItemCount: 55
     },
     upstreams: [],
     lastOperationNote: ''
@@ -762,6 +764,8 @@ struct Index {
     this.splitRoutingPolicy = this.splitStore.getRoutingPolicy();
     this.splitAllApps = this.splitStore.getAllApps();
     this.splitPriorityApps = this.splitStore.getPriorityVerificationApps();
+    this.splitQuickShortcuts = this.splitStore.getPrimaryQuickShortcuts();
+    this.splitMoreCommonApps = this.splitStore.getMoreCommonApps();
     this.splitCatalogSearchResults = this.currentCatalogQuery.trim().length > 0
       ? this.splitStore.searchCatalogApps(this.currentCatalogQuery, 'all')
       : [];
@@ -1663,6 +1667,8 @@ struct Index {
             routingPolicy: this.splitRoutingPolicy,
             allApps: this.splitAllApps,
             priorityApps: this.splitPriorityApps,
+            quickShortcutApps: this.splitQuickShortcuts,
+            moreCommonApps: this.splitMoreCommonApps,
             catalogSearchResults: this.splitCatalogSearchResults,
             appExceptions: this.splitAppExceptions,
             pendingAppNotes: this.splitPendingAppNotes,

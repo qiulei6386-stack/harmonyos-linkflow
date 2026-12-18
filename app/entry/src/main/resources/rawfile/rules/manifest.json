@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "packVersion": "2026.12.18-r1",
-  "builtAtUtc": "2026-12-18T00:20:00Z",
+  "packVersion": "2026.12.18-r2",
+  "builtAtUtc": "2026-12-18T11:50:00Z",
   "singBoxRuleSetVersion": 3,
   "upstreams": [
     {
@@ -17,6 +17,13 @@
       "commitSha": "7d63891590b4c2547c00cdaacc9870c8f2f42599",
       "license": "MIT",
       "usage": "BGP-verified China mainland IPv4 (china.txt) and IPv6 (china6.txt) CIDR blocks"
+    },
+    {
+      "name": "LinkFlow Curated Isolated Overseas Website Rules",
+      "repository": "https://github.com/qiulei6386-stack/harmonyos-linkflow",
+      "commitSha": "curated-2026.12.18-r2",
+      "license": "GPL-3.0-or-later",
+      "usage": "Strictly isolated per-service website rules (Facebook, Messenger, X/Twitter, Instagram, Threads, Reddit, Snapchat, LinkedIn, Pinterest, Bluesky, Signal, Discord, LINE, TikTok, Netflix, Twitch, Spotify, Disney+, Prime Video, Apple Music, Claude, Grok, Copilot, Perplexity, Outlook, Teams, Slack, Zoom, Notion, Dropbox, OneDrive, GitLab, Steam, Amazon, eBay, Wikipedia) with zero cross-product or public CDN spillover"
     }
   ],
   "stats": {
@@ -24,8 +31,8 @@
     "cnDomainFullCount": 2,
     "cnIpv4CidrCount": 4131,
     "cnIpv6CidrCount": 1292,
-    "serviceGroupCount": 3,
-    "serviceItemCount": 18
+    "serviceGroupCount": 8,
+    "serviceItemCount": 55
   },
   "files": [
     {
@@ -40,8 +47,8 @@
     },
     {
       "name": "service_groups.json",
-      "sizeBytes": 24517,
-      "sha256": "732de227c30b2370150c9d91f56a10bb5281a8121ebae2e55202a211862fb30c"
+      "sizeBytes": 56191,
+      "sha256": "bc45176984036c61df400045f8ef837387354ee7a174b837bef71c44d2618205"
     }
   ]
 }

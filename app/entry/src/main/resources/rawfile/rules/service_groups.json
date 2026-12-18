@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "packVersion": "2026.12.18-r1",
+  "packVersion": "2026.12.18-r2",
   "groups": [
     {
       "id": "group_openai",
@@ -87,7 +87,7 @@
     {
       "id": "group_google",
       "titleZh": "Google 全家桶",
-      "subtitleZh": "涵盖 Gemini、搜索、Gmail、YouTube、地图、相册、Drive、文档/表格/演示、日历、翻译、Meet 与账号资源",
+      "subtitleZh": "涵盖 Gemini、搜索、Gmail、YouTube、地图、相册、Drive、文档/表格/演示、日历、翻译、Meet、Play 与账号资源",
       "iconKey": "svc_google",
       "category": "google_suite",
       "requiresSharedContainerNotice": true,
@@ -502,11 +502,12 @@
           "id": "google_workspace_docs",
           "groupId": "group_google",
           "titleZh": "Google 文档 / 表格 / 演示",
-          "subtitleZh": "Docs、Sheets、Slides、Forms 与 Workspace 协作",
+          "subtitleZh": "Docs、Sheets、Slides、Forms、Classroom 与 Workspace 协作",
           "iconKey": "svc_google_docs",
           "accessForm": "web_or_shared_container",
           "domains": [],
           "domainSuffixes": [
+            "classroom.google.com",
             "contacts.google.com",
             "docs.google.com",
             "docs.new",
@@ -592,6 +593,28 @@
           "sharedCdnNoteZh": "音视频实时媒体流依赖节点 UDP 转发支持。"
         },
         {
+          "id": "google_play",
+          "groupId": "group_google",
+          "titleZh": "Google Play 与 Google TV",
+          "subtitleZh": "Google Play 网页商店、应用图标资源与 Google TV 网页入口",
+          "iconKey": "svc_google",
+          "accessForm": "web_or_shared_container",
+          "domains": [
+            "android.clients.google.com",
+            "play-lh.googleusercontent.com"
+          ],
+          "domainSuffixes": [
+            "play.google.com",
+            "play.googleapis.com",
+            "tv.google.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [
+            "google_account_assets"
+          ],
+          "sharedCdnNoteZh": "仅覆盖 Google Play / Google TV 网页与接口域名，自动联动 Google 账号基础资源。"
+        },
+        {
           "id": "google_account_assets",
           "groupId": "group_google",
           "titleZh": "Google 账号与必要基础资源",
@@ -641,13 +664,220 @@
       ]
     },
     {
+      "id": "group_social_community",
+      "titleZh": "海外社交与社区",
+      "subtitleZh": "Facebook、X (Twitter)、Messenger、Instagram、Threads、Reddit、Snapchat、LinkedIn、Pinterest、Bluesky",
+      "iconKey": "svc_smart",
+      "category": "social_community",
+      "requiresSharedContainerNotice": true,
+      "sharedContainerNoticeZh": "仅影响浏览器里的对应社交网站，不影响独立 App；各产品按独立域名隔离，避免误波及同厂商其他产品。",
+      "services": [
+        {
+          "id": "facebook_core",
+          "groupId": "group_social_community",
+          "titleZh": "Facebook 网站",
+          "subtitleZh": "主站、登录、短链与图片视频资源（facebook.com / fb.com / fb.me / fbcdn.net / fbsbx.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "facebook.com",
+            "facebook.net",
+            "fb.com",
+            "fb.me",
+            "fbcdn.net",
+            "fbsbx.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "仅覆盖 Facebook 网站及核心图片视频资源（fbcdn.net），不自动勾选 Instagram、Threads、WhatsApp 或 Messenger 主站；注：Meta 部分网页媒体共用了 fbcdn.net。"
+        },
+        {
+          "id": "messenger_core",
+          "groupId": "group_social_community",
+          "titleZh": "Messenger 网站",
+          "subtitleZh": "Facebook Messenger 独立网页聊天气泡与短链（messenger.com / m.me / msngr.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [
+            "static.xx.fbcdn.net"
+          ],
+          "domainSuffixes": [
+            "m.me",
+            "messenger.com",
+            "msngr.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "独立于 Facebook 主站与 Signal；Messenger 网页版首次登录可能跳转 facebook.com 验证，如需网页登录可一并启用 Facebook 网站。"
+        },
+        {
+          "id": "x_twitter_core",
+          "groupId": "group_social_community",
+          "titleZh": "X (Twitter) 网站",
+          "subtitleZh": "主站、旧推特域名、短链 t.co 与图片视频流（x.com / twitter.com / twimg.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "periscope.tv",
+            "pscp.tv",
+            "t.co",
+            "tweetdeck.com",
+            "twimg.com",
+            "twitter.com",
+            "twttr.com",
+            "x.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "同时覆盖 x.com 与旧域名 twitter.com、短链 t.co 及图片视频 CDN（pbs/video.twimg.com）；不包含独立服务 Grok（grok.com / x.ai）。"
+        },
+        {
+          "id": "instagram_core",
+          "groupId": "group_social_community",
+          "titleZh": "Instagram 网站",
+          "subtitleZh": "主站、Reels 视频、图片资源与短链（instagram.com / cdninstagram.com / ig.me）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "cdninstagram.com",
+            "ig.me",
+            "instagr.am",
+            "instagram.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "独立于 Facebook、Threads 与 WhatsApp；不会波及 Meta 其他产品主站。"
+        },
+        {
+          "id": "threads_core",
+          "groupId": "group_social_community",
+          "titleZh": "Threads 网站",
+          "subtitleZh": "Threads 网页主站与串文浏览（threads.net / threads.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "threads.com",
+            "threads.net"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "独立于 Instagram 与 Facebook；若网页登录跳转 Instagram 账号或加载图片，可按需同时启用 Instagram 网站。"
+        },
+        {
+          "id": "reddit_core",
+          "groupId": "group_social_community",
+          "titleZh": "Reddit 网站",
+          "subtitleZh": "主站、登录、图片与视频托管（reddit.com / redd.it / redditmedia.com / redditstatic.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "redd.it",
+            "reddit.com",
+            "redditinc.com",
+            "redditmedia.com",
+            "redditstatic.com",
+            "redditstatus.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "涵盖主站、旧版 old.reddit.com、图床 i.redd.it 与视频流 v.redd.it，不波及第三方外链站点。"
+        },
+        {
+          "id": "snapchat_core",
+          "groupId": "group_social_community",
+          "titleZh": "Snapchat 网站",
+          "subtitleZh": "网页版、登录与媒体资源（snapchat.com / snap.com / sc-cdn.net / sc-static.net）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "bitmoji.com",
+            "sc-cdn.net",
+            "sc-gw.com",
+            "sc-jpl.com",
+            "sc-prod.net",
+            "sc-static.net",
+            "snap.com",
+            "snapchat.com",
+            "snapkit.co"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "仅覆盖 Snapchat 及 Bitmoji 网页资源域名。"
+        },
+        {
+          "id": "linkedin_core",
+          "groupId": "group_social_community",
+          "titleZh": "LinkedIn 领英网站",
+          "subtitleZh": "主站、个人主页、静态资源与短链（linkedin.com / licdn.com / lnkd.in）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "licdn.com",
+            "linkedin.com",
+            "lnkd.in",
+            "slideshare.net"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "仅覆盖 LinkedIn 相关域名，不波及微软其他服务。"
+        },
+        {
+          "id": "pinterest_core",
+          "groupId": "group_social_community",
+          "titleZh": "Pinterest 网站",
+          "subtitleZh": "主站、灵感图库与短链（pinterest.com / pinimg.com / pin.it）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "pin.it",
+            "pinimg.com",
+            "pinterest.ca",
+            "pinterest.co.uk",
+            "pinterest.com",
+            "pinterest.de",
+            "pinterest.fr",
+            "pinterest.jp"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "覆盖主站与 pinimg.com 图片资源。"
+        },
+        {
+          "id": "bluesky_core",
+          "groupId": "group_social_community",
+          "titleZh": "Bluesky 网站",
+          "subtitleZh": "主站、社交网络与静态资源（bsky.app / bsky.social / bsky.network）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "blueskyweb.xyz",
+            "bsky.app",
+            "bsky.network",
+            "bsky.social"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "覆盖 Bluesky 官方主站与 bsky.social / bsky.network 节点。"
+        }
+      ]
+    },
+    {
       "id": "group_overseas_apps",
-      "titleZh": "常用境外通讯与开发服务",
-      "subtitleZh": "独立域名隔离规则：WhatsApp（不联动 Meta/Facebook/Instagram）、Telegram、GitHub",
+      "titleZh": "海外即时通讯",
+      "subtitleZh": "独立域名隔离规则：WhatsApp、Telegram、Signal、Discord、LINE",
       "iconKey": "app_whatsapp",
       "category": "overseas_apps",
       "requiresSharedContainerNotice": true,
-      "sharedContainerNoticeZh": "经华为浏览器/共享容器访问网页版或原生客户端已纳入隧道时，仅命中以下独立服务域名走代理，不波及同厂商其他无关站点。",
+      "sharedContainerNoticeZh": "经浏览器访问网页版或原生客户端已纳入范围时，仅命中以下独立通讯域名走 VPN，不波及同厂商其他站点。",
       "services": [
         {
           "id": "whatsapp_core",
@@ -666,13 +896,13 @@
           ],
           "ipCidrs": [],
           "dependencyServiceIds": [],
-          "sharedCdnNoteZh": "明确区分 WhatsApp 普通版、WhatsApp Business 商业版、网页版（web.whatsapp.com）与共享容器；商业版独立客户端需单独核验真实 bundleName 后才可按应用级隔离。"
+          "sharedCdnNoteZh": "明确区分 WhatsApp 普通版、WhatsApp Business 商业版、网页版（web.whatsapp.com）与共享容器；不波及 Facebook / Instagram / Threads。"
         },
         {
           "id": "telegram_core",
           "groupId": "group_overseas_apps",
-          "titleZh": "Telegram（消息与媒体）",
-          "subtitleZh": "Telegram 官方域名与核心数据中心地址段",
+          "titleZh": "Telegram 网站与消息",
+          "subtitleZh": "Telegram 网页版、短链与核心数据中心地址段（telegram.org / t.me / telegra.ph）",
           "iconKey": "svc_smart",
           "accessForm": "web_or_shared_container",
           "domains": [],
@@ -680,6 +910,7 @@
             "t.me",
             "tdesktop.com",
             "telegra.ph",
+            "telegram.me",
             "telegram.org",
             "telesco.pe",
             "tg.dev",
@@ -701,15 +932,492 @@
           "sharedCdnNoteZh": "包含 Telegram 官方直连 IP 段以适配 MTProto 直连流量。"
         },
         {
-          "id": "github_core",
+          "id": "signal_core",
           "groupId": "group_overseas_apps",
+          "titleZh": "Signal 网站与服务",
+          "subtitleZh": "Signal 官方主站与通讯域名（signal.org / whispersystems.org / signal.me）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "signal.art",
+            "signal.group",
+            "signal.link",
+            "signal.me",
+            "signal.org",
+            "signal.tube",
+            "whispersystems.org"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "独立于 Facebook Messenger；仅覆盖 Signal 官方域名。"
+        },
+        {
+          "id": "discord_core",
+          "groupId": "group_overseas_apps",
+          "titleZh": "Discord 网站",
+          "subtitleZh": "主站、邀请链接、语音信令与媒体附件（discord.com / discord.gg / discordapp.net）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "dis.gd",
+            "discord.co",
+            "discord.com",
+            "discord.gg",
+            "discord.media",
+            "discord.new",
+            "discordapp.com",
+            "discordapp.net",
+            "discordcdn.com",
+            "discordstatus.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "覆盖 Discord 网页版、图片附件与语音信令域名；实时语音依赖节点 UDP 支持。"
+        },
+        {
+          "id": "line_core",
+          "groupId": "group_overseas_apps",
+          "titleZh": "LINE 网站与服务",
+          "subtitleZh": "主站、贴图媒体与短链（line.me / line-apps.com / line-scdn.net / linecorp.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "lin.ee",
+            "line-apps.com",
+            "line-cdn.net",
+            "line-scdn.net",
+            "line.me",
+            "linecorp.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "仅覆盖 LINE 相关域名，不影响其他通讯应用。"
+        }
+      ]
+    },
+    {
+      "id": "group_media_streaming",
+      "titleZh": "海外影音与音乐",
+      "subtitleZh": "TikTok、Netflix、Twitch、Spotify、Disney+、Prime Video、Apple Music",
+      "iconKey": "svc_youtube",
+      "category": "media_streaming",
+      "requiresSharedContainerNotice": true,
+      "sharedContainerNoticeZh": "仅覆盖以下海外流媒体网站的独立域名与音视频流，不波及国内抖音或无关站点。",
+      "services": [
+        {
+          "id": "tiktok_core",
+          "groupId": "group_media_streaming",
+          "titleZh": "TikTok 国际版网站",
+          "subtitleZh": "国际版主站与视频流（tiktok.com / tiktokv.com / tiktokcdn.com / musical.ly）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "ibytedtos.com",
+            "ibyteimg.com",
+            "ipstatp.com",
+            "muscdn.com",
+            "musical.ly",
+            "tik-tokapi.com",
+            "tiktok.com",
+            "tiktokcdn-eu.com",
+            "tiktokcdn-us.com",
+            "tiktokcdn.com",
+            "tiktokv.com",
+            "ttwstatic.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "严格隔离国际版 TikTok 域名，绝不包含国内抖音（douyin.com）或今日头条域名。"
+        },
+        {
+          "id": "netflix_core",
+          "groupId": "group_media_streaming",
+          "titleZh": "Netflix 网站",
+          "subtitleZh": "主站、视频分片与测速（netflix.com / nflxvideo.net / nflximg.net / fast.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "fast.com",
+            "netflix.com",
+            "netflix.net",
+            "nflxext.com",
+            "nflximg.com",
+            "nflximg.net",
+            "nflxso.net",
+            "nflxvideo.net"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "能否解锁地区片库取决于所选 VPN 节点出口地区。"
+        },
+        {
+          "id": "twitch_core",
+          "groupId": "group_media_streaming",
+          "titleZh": "Twitch 直播网站",
+          "subtitleZh": "直播主站、视频流与封面资源（twitch.tv / ttvnw.net / jtvnw.net / twitchcdn.net）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "ext-twitch.tv",
+            "jtvnw.net",
+            "ttvnw.net",
+            "twitch.tv",
+            "twitchcdn.net",
+            "twitchsvc.net"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "独立于 Amazon 购物与 AWS 云服务。"
+        },
+        {
+          "id": "spotify_core",
+          "groupId": "group_media_streaming",
+          "titleZh": "Spotify 网站",
+          "subtitleZh": "网页播放器、音频流与封面（spotify.com / scdn.co / spotifycdn.com / spoti.fi）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [
+            "audio-ak-spotify-com.akamaized.net"
+          ],
+          "domainSuffixes": [
+            "byspotify.com",
+            "pscdn.co",
+            "scdn.co",
+            "spoti.fi",
+            "spotify.com",
+            "spotifycdn.com",
+            "spotifycdn.net"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "仅精确匹配 Spotify 音频主域与专用加速主机，不扩大到通用 Akamai CDN。"
+        },
+        {
+          "id": "disney_plus_core",
+          "groupId": "group_media_streaming",
+          "titleZh": "Disney+ 网站",
+          "subtitleZh": "主站、登录鉴权与流媒体分发（disneyplus.com / bamgrid.com / dssott.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "bamgrid.com",
+            "disney-plus.net",
+            "disneyplus.com",
+            "disneystreaming.com",
+            "dssott.com",
+            "hotstar.com",
+            "starott.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "可用地区片库取决于所选 VPN 节点出口地区。"
+        },
+        {
+          "id": "prime_video_core",
+          "groupId": "group_media_streaming",
+          "titleZh": "Prime Video 网站",
+          "subtitleZh": "亚马逊流媒体主站与视频分发（primevideo.com / aiv-cdn.net / pv-cdn.net）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "aiv-cdn.net",
+            "aiv-delivery.net",
+            "amazonvideo.com",
+            "primevideo.com",
+            "pv-cdn.net"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "独立于 Amazon 电商主站与 AWS；若网页登录跳转 amazon.com，可按需同时启用 Amazon 网站。"
+        },
+        {
+          "id": "apple_music_core",
+          "groupId": "group_media_streaming",
+          "titleZh": "Apple Music 网站",
+          "subtitleZh": "网页播放器、音频流与曲库接口（music.apple.com / streamingaudio.itunes.apple.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [
+            "aod.itunes.apple.com",
+            "audio-ssl.itunes.apple.com",
+            "audio.itunes.apple.com",
+            "is1-ssl.mzstatic.com",
+            "is2-ssl.mzstatic.com",
+            "is3-ssl.mzstatic.com",
+            "is4-ssl.mzstatic.com",
+            "is5-ssl.mzstatic.com",
+            "mvod.itunes.apple.com",
+            "streamingaudio.itunes.apple.com"
+          ],
+          "domainSuffixes": [
+            "music.apple.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "严格限定在 Apple Music 专属主机名，不扩大到整个 apple.com 或 iCloud 域名。"
+        }
+      ]
+    },
+    {
+      "id": "group_ai_services",
+      "titleZh": "海外 AI 工具（Claude / Grok / Copilot / Perplexity）",
+      "subtitleZh": "独立 AI 网页与对话接口规则（ChatGPT 与 Gemini 见各自专属服务组）",
+      "iconKey": "svc_openai",
+      "category": "ai_services",
+      "requiresSharedContainerNotice": true,
+      "sharedContainerNoticeZh": "仅影响浏览器里的对应 AI 网站；各 AI 厂商严格隔离，互不串扰。",
+      "services": [
+        {
+          "id": "claude_core",
+          "groupId": "group_ai_services",
+          "titleZh": "Claude 网站",
+          "subtitleZh": "Anthropic Claude 对话主站、附件与开发者接口（claude.ai / anthropic.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "anthropic.com",
+            "clau.de",
+            "claude.ai",
+            "claude.com",
+            "claudeusercontent.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "仅覆盖 Claude / Anthropic 官方域名。"
+        },
+        {
+          "id": "grok_core",
+          "groupId": "group_ai_services",
+          "titleZh": "Grok (xAI) 网站",
+          "subtitleZh": "Grok 独立网页与 xAI 接口（grok.com / x.ai）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "grok.com",
+            "x.ai"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "独立于 X (x.com)；若通过 X 账号登录或站内使用 Grok，可一并启用 X (Twitter) 网站。"
+        },
+        {
+          "id": "copilot_core",
+          "groupId": "group_ai_services",
+          "titleZh": "Microsoft Copilot 网站",
+          "subtitleZh": "Copilot 网页对话与 GitHub Copilot 接口（copilot.microsoft.com / githubcopilot.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [
+            "edgeservices.bing.com",
+            "sydney.bing.com"
+          ],
+          "domainSuffixes": [
+            "copilot.cloud.microsoft",
+            "copilot.github.com",
+            "copilot.microsoft.com",
+            "githubcopilot.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "仅限定 Copilot 专属子域，不扩大到整个 microsoft.com 或普通必应搜索。"
+        },
+        {
+          "id": "perplexity_core",
+          "groupId": "group_ai_services",
+          "titleZh": "Perplexity 网站",
+          "subtitleZh": "Perplexity AI 网页搜索与短链（perplexity.ai / pplx.ai）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [
+            "pplx-res.cloudinary.com"
+          ],
+          "domainSuffixes": [
+            "perplexity.ai",
+            "pplx.ai"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "仅精确覆盖 Perplexity 官方域名与专用图片主机，不扩大到通用 Cloudinary CDN。"
+        }
+      ]
+    },
+    {
+      "id": "group_work_dev",
+      "titleZh": "海外办公、云盘与开发",
+      "subtitleZh": "Outlook、Teams、Slack、Zoom、Notion、Dropbox、OneDrive、GitHub、GitLab",
+      "iconKey": "svc_smart",
+      "category": "work_dev",
+      "requiresSharedContainerNotice": true,
+      "sharedContainerNoticeZh": "仅覆盖对应办公、云盘与代码托管网站域名，不扩大到整家微软或通用云平台。",
+      "services": [
+        {
+          "id": "outlook_core",
+          "groupId": "group_work_dev",
+          "titleZh": "Outlook 邮箱网站",
+          "subtitleZh": "Outlook / Hotmail 网页邮箱与附件（outlook.com / outlook.live.com / hotmail.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [
+            "attachments.office.net",
+            "res.cdn.office.net",
+            "smtp.office365.com"
+          ],
+          "domainSuffixes": [
+            "hotmail.com",
+            "outlook.com",
+            "outlook.live.com",
+            "outlook.office.com",
+            "outlook.office365.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "严格限定在 Outlook / Hotmail 邮箱域名，不扩大到整个 microsoft.com 或 OneDrive。"
+        },
+        {
+          "id": "teams_core",
+          "groupId": "group_work_dev",
+          "titleZh": "Microsoft Teams 网站",
+          "subtitleZh": "Teams 网页协作与会议域名（teams.microsoft.com / teams.live.com / teams.cloud.microsoft）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [
+            "statics.teams.cdn.office.net"
+          ],
+          "domainSuffixes": [
+            "lync.com",
+            "skype.com",
+            "teams.cdn.office.net",
+            "teams.cloud.microsoft",
+            "teams.live.com",
+            "teams.microsoft.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "仅限定 Teams / Skype 会议相关域名，不扩大到整家微软。"
+        },
+        {
+          "id": "slack_core",
+          "groupId": "group_work_dev",
+          "titleZh": "Slack 网站",
+          "subtitleZh": "工作区主站、实时消息与文件资源（slack.com / slack-edge.com / slack-files.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "slack-core.com",
+            "slack-edge.com",
+            "slack-files.com",
+            "slack-imgs.com",
+            "slack-msgs.com",
+            "slack-redir.net",
+            "slack.com",
+            "slackb.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "仅覆盖 Slack 官方工作区与附件域名。"
+        },
+        {
+          "id": "zoom_core",
+          "groupId": "group_work_dev",
+          "titleZh": "Zoom 会议网站",
+          "subtitleZh": "Zoom 网页会议与静态资源（zoom.us / zoom.com / zoomcdn.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "zoom.com",
+            "zoom.us",
+            "zoomcdn.com",
+            "zoomgov.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "音视频会议流畅度依赖所选节点的 UDP 与低延迟支持。"
+        },
+        {
+          "id": "notion_core",
+          "groupId": "group_work_dev",
+          "titleZh": "Notion 网站",
+          "subtitleZh": "Notion 网页笔记、站点与静态资源（notion.so / notion.site / notion.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "notion-static.com",
+            "notion.com",
+            "notion.new",
+            "notion.site",
+            "notion.so"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "仅覆盖 Notion 官方域名。"
+        },
+        {
+          "id": "dropbox_core",
+          "groupId": "group_work_dev",
+          "titleZh": "Dropbox 云盘网站",
+          "subtitleZh": "网页云盘、下载内容与短链（dropbox.com / dropboxusercontent.com / db.tt）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "db.tt",
+            "dropbox.com",
+            "dropboxapi.com",
+            "dropboxbusiness.com",
+            "dropboxstatic.com",
+            "dropboxusercontent.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "仅覆盖 Dropbox 相关域名。"
+        },
+        {
+          "id": "onedrive_core",
+          "groupId": "group_work_dev",
+          "titleZh": "OneDrive 云盘网站",
+          "subtitleZh": "OneDrive / SharePoint 网页与短链（onedrive.com / onedrive.live.com / 1drv.ms）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [
+            "my.microsoftpersonalcontent.com",
+            "storage.live.com"
+          ],
+          "domainSuffixes": [
+            "1drv.com",
+            "1drv.ms",
+            "onedrive.com",
+            "onedrive.live.com",
+            "sharepoint.com",
+            "sharepointonline.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "独立于 Outlook 与 Teams，不扩大到整个 microsoft.com。"
+        },
+        {
+          "id": "github_core",
+          "groupId": "group_work_dev",
           "titleZh": "GitHub 开发与代码托管",
-          "subtitleZh": "主站、Raw 内容、静态资源与容器镜像",
+          "subtitleZh": "主站、Raw 内容、静态资源与容器镜像（github.com / githubusercontent.com / ghcr.io）",
           "iconKey": "svc_smart",
           "accessForm": "web_or_shared_container",
           "domains": [],
           "domainSuffixes": [
             "ghcr.io",
+            "github.blog",
             "github.com",
             "github.dev",
             "github.io",
@@ -719,6 +1427,135 @@
           "ipCidrs": [],
           "dependencyServiceIds": [],
           "sharedCdnNoteZh": "仅覆盖 GitHub 相关域名，不影响国内代码托管平台。"
+        },
+        {
+          "id": "gitlab_core",
+          "groupId": "group_work_dev",
+          "titleZh": "GitLab 开发网站",
+          "subtitleZh": "GitLab 官方托管、Pages 与静态资源（gitlab.com / gitlab.io / gitlab-static.net）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "gitlab-static.net",
+            "gitlab.com",
+            "gitlab.io",
+            "gitlab.net"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "仅覆盖官方 gitlab.com 托管服务，不影响自建私网实例。"
+        }
+      ]
+    },
+    {
+      "id": "group_commerce_knowledge",
+      "titleZh": "海外游戏、购物与百科",
+      "subtitleZh": "Steam、Amazon、eBay、Wikipedia 维基百科",
+      "iconKey": "svc_smart",
+      "category": "commerce_knowledge",
+      "requiresSharedContainerNotice": true,
+      "sharedContainerNoticeZh": "仅覆盖对应网站主域与图片资源，不波及通用 AWS / CDN 或国内电商站点。",
+      "services": [
+        {
+          "id": "steam_core",
+          "groupId": "group_commerce_knowledge",
+          "titleZh": "Steam 商店与社区网站",
+          "subtitleZh": "商店、社区、登录与图片资源（steampowered.com / steamcommunity.com / steamstatic.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "s.team",
+            "steam-chat.com",
+            "steamcommunity.com",
+            "steamdb.info",
+            "steamgames.com",
+            "steampowered.com",
+            "steamstatic.com",
+            "steamusercontent.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "聚焦 Steam 商店、社区与登录；不包含游戏大文件下载域（steamcontent.com），避免意外消耗节点流量。"
+        },
+        {
+          "id": "amazon_core",
+          "groupId": "group_commerce_knowledge",
+          "titleZh": "Amazon 亚马逊网站",
+          "subtitleZh": "欧美日新亚马逊商城、短链与商品图片（amazon.com / amazon.co.jp / amzn.to）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "amazon.ca",
+            "amazon.co.jp",
+            "amazon.co.uk",
+            "amazon.com",
+            "amazon.com.au",
+            "amazon.de",
+            "amazon.fr",
+            "amazon.sg",
+            "amzn.eu",
+            "amzn.to",
+            "images-amazon.com",
+            "media-amazon.com",
+            "ssl-images-amazon.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "仅覆盖亚马逊海外商城及商品图床；绝不包含通用 AWS（amazonaws.com），且与 Prime Video / Twitch 独立隔离。"
+        },
+        {
+          "id": "ebay_core",
+          "groupId": "group_commerce_knowledge",
+          "titleZh": "eBay 网站",
+          "subtitleZh": "海外 eBay 商城与商品图片（ebay.com / ebayimg.com / ebaystatic.com）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "ebay.ca",
+            "ebay.co.uk",
+            "ebay.com",
+            "ebay.com.au",
+            "ebay.de",
+            "ebay.jp",
+            "ebaydesc.com",
+            "ebayimg.com",
+            "ebayrtm.com",
+            "ebaystatic.com"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "仅覆盖 eBay 官方商城与图片静态域。"
+        },
+        {
+          "id": "wikipedia_core",
+          "groupId": "group_commerce_knowledge",
+          "titleZh": "Wikipedia 维基百科",
+          "subtitleZh": "维基百科、Wikimedia 图库与姊妹百科（wikipedia.org / wikimedia.org / wikidata.org）",
+          "iconKey": "app_generic",
+          "accessForm": "web_or_shared_container",
+          "domains": [],
+          "domainSuffixes": [
+            "mediawiki.org",
+            "w.wiki",
+            "wikibooks.org",
+            "wikidata.org",
+            "wikimedia.org",
+            "wikinews.org",
+            "wikipedia.org",
+            "wikiquote.org",
+            "wikisource.org",
+            "wikiversity.org",
+            "wikivoyage.org",
+            "wiktionary.org",
+            "wmflabs.org"
+          ],
+          "ipCidrs": [],
+          "dependencyServiceIds": [],
+          "sharedCdnNoteZh": "同时覆盖多语言维基百科正文与 upload.wikimedia.org 图片资源。"
         }
       ]
     }

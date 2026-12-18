@@ -240,15 +240,20 @@ export class SplitPlainLanguagePresenter {
     return out;
   }
 
+  private static sanitizePlainServiceTitle(rawTitle: string): string {
+    return rawTitle.trim().replace(/API/g, '接口');
+  }
+
   public static resolveServiceTitle(serviceId: string, doc?: ServiceGroupsDocument): string {
-    if (doc !== undefined) {
-      for (let g = 0; g < doc.groups.length; g++) {
-        const grp: ServiceGroupDefinition = doc.groups[g];
-        for (let s = 0; s < grp.services.length; s++) {
-          const item: ServiceRuleItem = grp.services[s];
-          if (item.id === serviceId && item.titleZh.trim().length > 0) {
-            return item.titleZh.trim();
-          }
+    const activeDoc: ServiceGroupsDocument = doc !== undefined
+      ? doc
+      : SmartRoutingRules.createBuiltinServiceGroups();
+    for (let g = 0; g < activeDoc.groups.length; g++) {
+      const grp: ServiceGroupDefinition = activeDoc.groups[g];
+      for (let s = 0; s < grp.services.length; s++) {
+        const item: ServiceRuleItem = grp.services[s];
+        if (item.id === serviceId && item.titleZh.trim().length > 0) {
+          return SplitPlainLanguagePresenter.sanitizePlainServiceTitle(item.titleZh);
         }
       }
     }
