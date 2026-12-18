@@ -62,7 +62,12 @@ export struct TrafficStatsView {
 
     const pts: Array<TrafficChartPoint> = this.periodView.points;
     let maxVal: number = 0;
+    let observedCount: number = 0;
     for (let i = 0; i < pts.length; i++) {
+      if (pts[i].isFuture === true) {
+        continue;
+      }
+      observedCount += 1;
       if (pts[i].rxBytes > maxVal) {
         maxVal = pts[i].rxBytes;
       }
@@ -94,7 +99,7 @@ export struct TrafficStatsView {
       }
     }
 
-    // X-axis labels
+    // X-axis labels (future slots subtly dimmed to indicate unelapsed intervals)
     if (pts.length > 0) {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
@@ -102,12 +107,13 @@ export struct TrafficStatsView {
         const x: number = pts.length === 1
           ? padLeft + plotW / 2
           : padLeft + (plotW * i) / (pts.length - 1);
+        ctx.fillStyle = pts[i].isFuture === true ? p.textHint : p.chartAxis;
         ctx.fillText(pts[i].label, x, padTop + plotH + 8);
       }
     }
 
-    // Only draw real traffic curves when real data exists (never plot synthetic placeholder curves!)
-    if (!this.periodView.hasData || maxVal <= 0 || pts.length < 2) {
+    // Only draw real traffic curves for observed non-future intervals (future slots remain blank!)
+    if (!this.periodView.hasData || maxVal <= 0 || observedCount === 0 || pts.length === 0) {
       return;
     }
 
@@ -131,16 +137,32 @@ export struct TrafficStatsView {
   ): void {
     const xs: Array<number> = [];
     const ys: Array<number> = [];
+    const denom: number = pts.length > 1 ? pts.length - 1 : 1;
     for (let i = 0; i < pts.length; i++) {
+      // Strictly stop at / skip future intervals so future hours remain blank on the chart!
+      if (pts[i].isFuture === true) {
+        continue;
+      }
       const val: number = isRx ? pts[i].rxBytes : pts[i].txBytes;
-      const x: number = padLeft + (plotW * i) / (pts.length - 1);
+      const x: number = pts.length === 1 ? padLeft + plotW / 2 : padLeft + (plotW * i) / denom;
       const ratio: number = Math.min(1, Math.max(0, val / scaleMax));
       const y: number = padTop + plotH * (1 - ratio);
       xs.push(x);
       ys.push(y);
     }
 
-    // Area fill under curve
+    if (xs.length === 0) {
+      return;
+    }
+    if (xs.length === 1) {
+      ctx.beginPath();
+      ctx.arc(xs[0], ys[0], 4, 0, Math.PI * 2);
+      ctx.fillStyle = strokeColor;
+      ctx.fill();
+      return;
+    }
+
+    // Area fill under observed curve only
     ctx.beginPath();
     ctx.moveTo(xs[0], padTop + plotH);
     ctx.lineTo(xs[0], ys[0]);
@@ -153,7 +175,7 @@ export struct TrafficStatsView {
     ctx.fillStyle = fillColor;
     ctx.fill();
 
-    // Curve stroke
+    // Curve stroke across observed points only
     ctx.beginPath();
     ctx.moveTo(xs[0], ys[0]);
     for (let i = 0; i < xs.length - 1; i++) {
@@ -189,12 +211,13 @@ export struct TrafficStatsView {
             .objectFit(ImageFit.Contain)
             .fillColor(this.palette().textPrimary)
         }
-        .width(36)
-        .height(36)
+        .width(44)
+        .height(44)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
         .backgroundColor(this.palette().bgElevated)
-        .borderRadius(18)
+        .borderRadius(22)
+        .accessibilityText('返回上一页')
         .onClick(() => {
           this.onBack();
         })
@@ -206,7 +229,7 @@ export struct TrafficStatsView {
           .layoutWeight(1)
       }
       .width('100%')
-      .padding({ left: 18, right: 18, top: 14, bottom: 10 })
+      .padding({ left: 16, right: 16, top: 10, bottom: 8 })
 
       // Segmented Daily / Weekly Toggle matching design
       Row() {
@@ -215,10 +238,11 @@ export struct TrafficStatsView {
           .fontWeight(this.periodView.periodKind === 'daily' ? 600 : FontWeight.Normal)
           .fontColor(this.periodView.periodKind === 'daily' ? this.palette().textOnAccent : this.palette().textMuted)
           .textAlign(TextAlign.Center)
-          .padding({ top: 9, bottom: 9 })
+          .constraintSize({ minHeight: 44 })
           .backgroundColor(this.periodView.periodKind === 'daily' ? this.palette().buttonBlue : Color.Transparent)
           .borderRadius(10)
           .layoutWeight(1)
+          .accessibilityText('按日查看流量统计')
           .onClick(() => {
             this.onSwitchPeriod('daily');
           })
@@ -228,26 +252,28 @@ export struct TrafficStatsView {
           .fontWeight(this.periodView.periodKind === 'weekly' ? 600 : FontWeight.Normal)
           .fontColor(this.periodView.periodKind === 'weekly' ? this.palette().textOnAccent : this.palette().textMuted)
           .textAlign(TextAlign.Center)
-          .padding({ top: 9, bottom: 9 })
+          .constraintSize({ minHeight: 44 })
           .backgroundColor(this.periodView.periodKind === 'weekly' ? this.palette().buttonBlue : Color.Transparent)
           .borderRadius(10)
           .layoutWeight(1)
+          .accessibilityText('按周查看流量统计')
           .onClick(() => {
             this.onSwitchPeriod('weekly');
           })
       }
-      .width('90%')
+      .width('92%')
       .padding(3)
       .backgroundColor(this.palette().bgCard)
       .border({ width: 1, color: this.palette().borderSubtle })
       .borderRadius(12)
-      .margin({ bottom: 10 })
+      .margin({ bottom: 8 })
 
       // Date / Week Pager
       Row() {
         Button('‹')
-          .width(36).height(32).fontSize(20).fontColor(this.palette().textSecondary)
+          .width(44).height(44).fontSize(20).fontColor(this.palette().textSecondary)
           .backgroundColor(Color.Transparent)
+          .accessibilityText(this.periodView.periodKind === 'daily' ? '查看前一天' : '查看前一周')
           .onClick(() => {
             this.onStepDate(this.periodView.periodKind === 'daily' ? -1 : -7);
           })
@@ -260,16 +286,17 @@ export struct TrafficStatsView {
           .textAlign(TextAlign.Center)
 
         Button('›')
-          .width(36).height(32).fontSize(20)
+          .width(44).height(44).fontSize(20)
           .fontColor(this.canStepForward ? this.palette().textSecondary : this.palette().textHint)
           .backgroundColor(Color.Transparent)
           .enabled(this.canStepForward)
+          .accessibilityText(this.periodView.periodKind === 'daily' ? '查看后一天' : '查看后一周')
           .onClick(() => {
             this.onStepDate(this.periodView.periodKind === 'daily' ? 1 : 7);
           })
       }
       .width('100%')
-      .padding({ left: 18, right: 18, bottom: 10 })
+      .padding({ left: 16, right: 16, bottom: 8 })
 
       Scroll() {
         Column({ space: 12 }) {
@@ -370,18 +397,37 @@ export struct TrafficStatsView {
           .border({ width: 1, color: this.palette().borderSubtle })
           .borderRadius(14)
 
-          // Current Continuous Tunnel Duration Card
-          Row() {
-            Text('本次隧道连续时长')
-              .fontSize(13)
-              .fontColor(this.palette().textMuted)
-              .layoutWeight(1)
-            Text(this.activeSessionDurationMs > 0
-              ? ClientFormatters.formatDurationHms(this.activeSessionDurationMs)
-              : '未连接')
-              .fontSize(15)
-              .fontWeight(600)
-              .fontColor(this.activeSessionDurationMs > 0 ? this.palette().textPrimary : this.palette().textHint)
+          // Period Total Duration + Current Continuous Tunnel Duration Card
+          Column({ space: 8 }) {
+            Row() {
+              Text(this.periodView.periodKind === 'daily' ? '当日累计连接时长' : '当周累计连接时长')
+                .fontSize(13)
+                .fontColor(this.palette().textMuted)
+                .layoutWeight(1)
+              Text(this.periodView.totalDurationMs > 0
+                ? ClientFormatters.formatDurationHms(this.periodView.totalDurationMs)
+                : '暂无记录')
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(this.periodView.totalDurationMs > 0 ? this.palette().textPrimary : this.palette().textHint)
+            }
+            .width('100%')
+
+            Divider().color(this.palette().borderSubtle).strokeWidth(1)
+
+            Row() {
+              Text('本次隧道连续时长')
+                .fontSize(13)
+                .fontColor(this.palette().textMuted)
+                .layoutWeight(1)
+              Text(this.activeSessionDurationMs > 0
+                ? ClientFormatters.formatDurationHms(this.activeSessionDurationMs)
+                : '未连接')
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(this.activeSessionDurationMs > 0 ? this.palette().textPrimary : this.palette().textHint)
+            }
+            .width('100%')
           }
           .width('100%')
           .padding(14)

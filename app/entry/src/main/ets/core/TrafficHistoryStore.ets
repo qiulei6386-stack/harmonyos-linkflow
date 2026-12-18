@@ -38,6 +38,7 @@ export interface TrafficChartPoint {
   label: string;
   rxBytes: number;
   txBytes: number;
+  isFuture?: boolean;
 }
 
 export interface TrafficPeriodView {
@@ -205,19 +206,24 @@ export class TrafficHistoryStore {
     }
   }
 
-  public getDailyView(anchorTimestampMs: number): TrafficPeriodView {
+  public getDailyView(anchorTimestampMs: number, nowMs: number = Date.now()): TrafficPeriodView {
     const dayKey: string = TrafficHistoryStore.formatDayKey(anchorTimestampMs);
     const d: Date = new Date(anchorTimestampMs);
+    const dayStartMs: number = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime();
+    const dayEndMs: number = dayStartMs + 86400000;
     const titleLabel: string = `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
     const rec: DailyTrafficRecord | null = this.findDayRecord(dayKey);
 
     // 6 clean 4-hour intervals matching design (00:00, 04:00, 08:00, 12:00, 16:00, 20:00)
+    // Future intervals (slotStartMs > nowMs) are explicitly marked isFuture=true so the chart leaves them blank!
     const slotLabels: Array<string> = ['00:00', '04:00', '08:00', '12:00', '16:00', '20:00'];
     const points: Array<TrafficChartPoint> = [];
     for (let slot = 0; slot < 6; slot++) {
+      const slotStartMs: number = dayStartMs + slot * 4 * 3600000;
+      const isFuture: boolean = slotStartMs > nowMs;
       let rxSum: number = 0;
       let txSum: number = 0;
-      if (rec !== null) {
+      if (!isFuture && rec !== null) {
         for (let h = slot * 4; h < slot * 4 + 4; h++) {
           rxSum += rec.hourlyRx[h] ?? 0;
           txSum += rec.hourlyTx[h] ?? 0;
@@ -226,17 +232,28 @@ export class TrafficHistoryStore {
       points.push({
         label: slotLabels[slot],
         rxBytes: rxSum,
-        txBytes: txSum
+        txBytes: txSum,
+        isFuture: isFuture
       });
     }
 
+    // Clip every session against [dayStartMs, dayEndMs] so sessions crossing midnight are accurately summed on BOTH days!
     const daySessions: Array<TrafficSessionRecord> = [];
     let totalDurationMs: number = 0;
     for (let i = 0; i < this.sessions.length; i++) {
       const s: TrafficSessionRecord = this.sessions[i];
-      if (TrafficHistoryStore.formatDayKey(s.startedAtMs) === dayKey) {
-        daySessions.push(this.cloneSession(s));
-        totalDurationMs += s.durationMs;
+      const sessEnd: number = this.resolveSessionEffectiveEndMs(s, nowMs);
+      const overlapStart: number = s.startedAtMs > dayStartMs ? s.startedAtMs : dayStartMs;
+      const overlapEnd: number = sessEnd < dayEndMs ? sessEnd : dayEndMs;
+      const clippedDuration: number = overlapEnd > overlapStart ? overlapEnd - overlapStart : 0;
+      const startedInDay: boolean = s.startedAtMs >= dayStartMs && s.startedAtMs < dayEndMs;
+      if (clippedDuration > 0 || startedInDay) {
+        const cloned: TrafficSessionRecord = this.cloneSession(s);
+        if (clippedDuration > 0) {
+          cloned.durationMs = clippedDuration;
+        }
+        daySessions.push(cloned);
+        totalDurationMs += clippedDuration;
       }
     }
 
@@ -254,23 +271,24 @@ export class TrafficHistoryStore {
     };
   }
 
-  public getWeeklyView(anchorTimestampMs: number): TrafficPeriodView {
+  public getWeeklyView(anchorTimestampMs: number, nowMs: number = Date.now()): TrafficPeriodView {
     const endDate: Date = new Date(anchorTimestampMs);
-    const startMs: number = anchorTimestampMs - 6 * 86400000;
-    const startDate: Date = new Date(startMs);
+    const endDayStartMs: number = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate(), 0, 0, 0, 0).getTime();
+    const weekStartMs: number = endDayStartMs - 6 * 86400000;
+    const weekEndMs: number = endDayStartMs + 86400000;
+    const startDate: Date = new Date(weekStartMs);
     const titleLabel: string = `${startDate.getMonth() + 1}月${startDate.getDate()}日 - ${endDate.getMonth() + 1}月${endDate.getDate()}日`;
 
     const points: Array<TrafficChartPoint> = [];
-    const dayKeysSet: Set<string> = new Set<string>();
     let totalRx: number = 0;
     let totalTx: number = 0;
 
     for (let offset = 6; offset >= 0; offset--) {
-      const ts: number = anchorTimestampMs - offset * 86400000;
-      const key: string = TrafficHistoryStore.formatDayKey(ts);
-      dayKeysSet.add(key);
-      const dt: Date = new Date(ts);
-      const rec: DailyTrafficRecord | null = this.findDayRecord(key);
+      const slotDayStartMs: number = endDayStartMs - offset * 86400000;
+      const isFuture: boolean = slotDayStartMs > nowMs;
+      const key: string = TrafficHistoryStore.formatDayKey(slotDayStartMs);
+      const dt: Date = new Date(slotDayStartMs);
+      const rec: DailyTrafficRecord | null = isFuture ? null : this.findDayRecord(key);
       const rx: number = rec !== null ? rec.totalRxBytes : 0;
       const tx: number = rec !== null ? rec.totalTxBytes : 0;
       totalRx += rx;
@@ -278,17 +296,28 @@ export class TrafficHistoryStore {
       points.push({
         label: `${dt.getMonth() + 1}/${dt.getDate()}`,
         rxBytes: rx,
-        txBytes: tx
+        txBytes: tx,
+        isFuture: isFuture
       });
     }
 
+    // Clip sessions against [weekStartMs, weekEndMs] so sessions crossing midnight into the period are summed accurately
     const weekSessions: Array<TrafficSessionRecord> = [];
     let totalDurationMs: number = 0;
     for (let i = 0; i < this.sessions.length; i++) {
       const s: TrafficSessionRecord = this.sessions[i];
-      if (dayKeysSet.has(TrafficHistoryStore.formatDayKey(s.startedAtMs))) {
-        weekSessions.push(this.cloneSession(s));
-        totalDurationMs += s.durationMs;
+      const sessEnd: number = this.resolveSessionEffectiveEndMs(s, nowMs);
+      const overlapStart: number = s.startedAtMs > weekStartMs ? s.startedAtMs : weekStartMs;
+      const overlapEnd: number = sessEnd < weekEndMs ? sessEnd : weekEndMs;
+      const clippedDuration: number = overlapEnd > overlapStart ? overlapEnd - overlapStart : 0;
+      const startedInWeek: boolean = s.startedAtMs >= weekStartMs && s.startedAtMs < weekEndMs;
+      if (clippedDuration > 0 || startedInWeek) {
+        const cloned: TrafficSessionRecord = this.cloneSession(s);
+        if (clippedDuration > 0) {
+          cloned.durationMs = clippedDuration;
+        }
+        weekSessions.push(cloned);
+        totalDurationMs += clippedDuration;
       }
     }
 
@@ -302,6 +331,17 @@ export class TrafficHistoryStore {
       points: points,
       sessions: weekSessions
     };
+  }
+
+  private resolveSessionEffectiveEndMs(s: TrafficSessionRecord, nowMs: number): number {
+    if (s.active) {
+      const byDur: number = s.startedAtMs + (s.durationMs > 0 ? s.durationMs : 0);
+      return nowMs > byDur ? nowMs : byDur;
+    }
+    if (s.endedAtMs > s.startedAtMs) {
+      return s.endedAtMs;
+    }
+    return s.startedAtMs + (s.durationMs > 0 ? s.durationMs : 0);
   }
 
   public clearHistory(): void {

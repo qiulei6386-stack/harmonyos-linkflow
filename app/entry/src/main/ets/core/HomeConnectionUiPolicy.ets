@@ -5,17 +5,20 @@ export type HomePrimaryAction = 'disconnect' | 'connect' | 'open_add_profile' | 
 export interface HomePrimaryButtonState {
   hasProfiles: boolean;
   isActiveSession: boolean;
+  canTap: boolean;
   action: HomePrimaryAction;
   subtitleText: string;
 }
 
 /**
  * Pure UI policy governing the Home tab's primary circular connect/disconnect button.
- * Guarantees two strict invariants:
+ * Guarantees three strict invariants:
  * 1. `hasProfiles` is ALWAYS derived from the unfiltered total profile count (`totalProfileCount > 0`),
  *    NEVER from a search-filtered list length in the Profiles tab.
  * 2. When a session is active (CONNECTED, CONNECTING, RETRYING, DISCONNECTING), disconnect/stop
  *    is NEVER blocked even if `totalProfileCount === 0`.
+ * 3. Cancelable states (`CONNECTING`, `RETRYING`) ALWAYS remain clickable to cancel unless an explicit
+ *    stop request (`isStoppingBusy`) is already running, so UI NEVER displays "点击可取消" while disabled.
  */
 export class HomeConnectionUiPolicy {
   public static isActiveOrTransitioning(state: ConnectionState): boolean {
@@ -29,25 +32,52 @@ export class HomeConnectionUiPolicy {
     connectionState: ConnectionState,
     totalProfileCount: number,
     isPhysicalOnline: boolean,
-    isBusy: boolean
+    isBusy: boolean,
+    isStoppingBusy: boolean = false
   ): HomePrimaryButtonState {
     const hasProfiles: boolean = totalProfileCount > 0;
     const active: boolean = HomeConnectionUiPolicy.isActiveOrTransitioning(connectionState);
 
     if (active) {
-      let activeSub: string = '点击断开连接';
       if (connectionState === ConnectionState.CONNECTING) {
-        activeSub = '正在建立 VPN 与核心（点击可取消）';
-      } else if (connectionState === ConnectionState.DISCONNECTING) {
-        activeSub = '正在释放隧道资源';
-      } else if (connectionState === ConnectionState.RETRYING) {
-        activeSub = isPhysicalOnline ? '正在受限退避重连（点击可停止）' : '等待物理网络恢复（点击可停止）';
+        const allowCancel: boolean = !isStoppingBusy;
+        return {
+          hasProfiles: hasProfiles,
+          isActiveSession: true,
+          canTap: allowCancel,
+          action: allowCancel ? 'disconnect' : 'noop_busy',
+          subtitleText: allowCancel ? '点击可取消连接' : '正在取消连接…'
+        };
       }
+      if (connectionState === ConnectionState.RETRYING) {
+        const allowStopRetry: boolean = !isStoppingBusy;
+        return {
+          hasProfiles: hasProfiles,
+          isActiveSession: true,
+          canTap: allowStopRetry,
+          action: allowStopRetry ? 'disconnect' : 'noop_busy',
+          subtitleText: allowStopRetry
+            ? (isPhysicalOnline ? '点击可停止重试' : '无网络暂停 · 点击可停止')
+            : '正在停止重试…'
+        };
+      }
+      if (connectionState === ConnectionState.DISCONNECTING) {
+        const allowRetryStop: boolean = !isBusy && !isStoppingBusy;
+        return {
+          hasProfiles: hasProfiles,
+          isActiveSession: true,
+          canTap: allowRetryStop,
+          action: allowRetryStop ? 'disconnect' : 'noop_busy',
+          subtitleText: '正在释放隧道与系统路由'
+        };
+      }
+      const allowDisconnect: boolean = !isBusy && !isStoppingBusy;
       return {
         hasProfiles: hasProfiles,
         isActiveSession: true,
-        action: isBusy ? 'noop_busy' : 'disconnect',
-        subtitleText: activeSub
+        canTap: allowDisconnect,
+        action: allowDisconnect ? 'disconnect' : 'noop_busy',
+        subtitleText: '点击断开连接'
       };
     }
 
@@ -55,6 +85,7 @@ export class HomeConnectionUiPolicy {
       return {
         hasProfiles: false,
         isActiveSession: false,
+        canTap: !isBusy,
         action: isBusy ? 'noop_busy' : 'open_add_profile',
         subtitleText: '请先添加配置'
       };
@@ -64,12 +95,13 @@ export class HomeConnectionUiPolicy {
     if (connectionState === ConnectionState.FAILED) {
       idleSub = '点击重新连接';
     } else if (connectionState === ConnectionState.ACTION_REQUIRED) {
-      idleSub = '点击查看所需操作';
+      idleSub = '授权或确认后重新连接';
     }
 
     return {
       hasProfiles: true,
       isActiveSession: false,
+      canTap: !isBusy,
       action: isBusy ? 'noop_busy' : 'connect',
       subtitleText: idleSub
     };

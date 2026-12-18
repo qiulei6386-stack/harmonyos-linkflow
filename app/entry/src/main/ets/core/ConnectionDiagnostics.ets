@@ -32,6 +32,8 @@ export type EndToEndStatus =
 export type ConnectionHealthVerdict =
   | 'DISCONNECTED'
   | 'CONNECTING'
+  | 'DISCONNECTING'
+  | 'ACTION_REQUIRED'
   | 'TUN_ACTIVE_E2E_UNVERIFIED'
   | 'VERIFYING_E2E'
   | 'HEALTHY_VERIFIED'
@@ -42,16 +44,20 @@ export type ConnectionHealthVerdict =
   | 'FAILED';
 
 /**
- * 7-stage fine-grained verification view layered on top of the 7-state ConnectionState model.
+ * Fine-grained verification & lifecycle stage layered on top of the 7-state ConnectionState model.
+ * Strictly separates DISCONNECTING from ESTABLISHING, and ACTION_REQUIRED / FAILED from CONFIRMED_STALLED.
  */
 export type ConnectionVerificationStage =
   | 'DISCONNECTED'
   | 'ESTABLISHING'
+  | 'DISCONNECTING'
   | 'CORE_READY'
   | 'VERIFYING'
   | 'VERIFIED_USABLE'
   | 'IDLE_NO_TRAFFIC'
-  | 'CONFIRMED_STALLED';
+  | 'CONFIRMED_STALLED'
+  | 'ACTION_REQUIRED'
+  | 'FAILED';
 
 export interface E2EChannelEligibility {
   eligible: boolean;
@@ -615,26 +621,45 @@ export class ConnectionDiagnostics {
         summary: '未连接：安全隧道已关闭'
       };
     }
+    if (overallState === ConnectionState.DISCONNECTING) {
+      return {
+        verdict: 'DISCONNECTING',
+        verificationStage: 'DISCONNECTING',
+        isFakeConnectionSuspected: false,
+        shouldTriggerBoundedRecovery: false,
+        summary: '正在断开连接并释放隧道与系统路由'
+      };
+    }
     if (
       overallState === ConnectionState.CONNECTING ||
-      overallState === ConnectionState.RETRYING ||
-      overallState === ConnectionState.DISCONNECTING
+      overallState === ConnectionState.RETRYING
     ) {
       return {
         verdict: 'CONNECTING',
         verificationStage: 'ESTABLISHING',
         isFakeConnectionSuspected: false,
         shouldTriggerBoundedRecovery: false,
-        summary: `正在建立/切换连接 (${overallState})`
+        summary: overallState === ConnectionState.RETRYING
+          ? '正在执行受限退避恢复连接'
+          : '正在建立 VPN 隧道与网络核心'
       };
     }
-    if (overallState === ConnectionState.FAILED || overallState === ConnectionState.ACTION_REQUIRED) {
+    if (overallState === ConnectionState.ACTION_REQUIRED) {
       return {
-        verdict: 'FAILED',
-        verificationStage: 'CONFIRMED_STALLED',
+        verdict: 'ACTION_REQUIRED',
+        verificationStage: 'ACTION_REQUIRED',
         isFakeConnectionSuspected: false,
         shouldTriggerBoundedRecovery: false,
-        summary: `连接异常或需用户操作 (${overallState})`
+        summary: '需要系统授权、范围确认或完善节点配置（非断流）'
+      };
+    }
+    if (overallState === ConnectionState.FAILED) {
+      return {
+        verdict: 'FAILED',
+        verificationStage: 'FAILED',
+        isFakeConnectionSuspected: false,
+        shouldTriggerBoundedRecovery: false,
+        summary: '连接建立未成功或恢复已停止，请检查网络与节点后重试'
       };
     }
     if (!physicalNetAvailable) {
@@ -670,7 +695,7 @@ export class ConnectionDiagnostics {
         verificationStage: 'CONFIRMED_STALLED',
         isFakeConnectionSuspected: true,
         shouldTriggerBoundedRecovery: true,
-        summary: `已确认断流：VPN/TUN/核心看似存活，但端到端请求失败 (${endToEnd.status})，触发分级恢复`
+        summary: '已确认断流：端到端核验未通过，已触发分级恢复'
       };
     }
     if (tunEvidence.observationState === 'DEGRADED') {
@@ -679,7 +704,7 @@ export class ConnectionDiagnostics {
         verificationStage: 'CONFIRMED_STALLED',
         isFakeConnectionSuspected: true,
         shouldTriggerBoundedRecovery: true,
-        summary: '已确认断流：检测到有出站请求但无回包增量或存在错误，疑似假连接'
+        summary: '已确认断流：检测到出站请求无回包增量，疑似连接阻塞'
       };
     }
     if (endToEnd.status === 'CHANNEL_BYPASSED') {
@@ -688,7 +713,7 @@ export class ConnectionDiagnostics {
         verificationStage: 'CORE_READY',
         isFakeConnectionSuspected: false,
         shouldTriggerBoundedRecovery: false,
-        summary: `核心已就绪但未通过预期通道核验：${endToEnd.detail}`
+        summary: '核心已就绪，当前分流未包含本应用，请在纳入分流的应用中访问验证'
       };
     }
     if (endToEnd.status === 'TARGET_ERROR') {
@@ -697,7 +722,7 @@ export class ConnectionDiagnostics {
         verificationStage: 'VERIFIED_USABLE',
         isFakeConnectionSuspected: false,
         shouldTriggerBoundedRecovery: false,
-        summary: '隧道已将流量送达目标端点，目标站点返回非 2xx 状态（非本地断流）'
+        summary: '隧道已送达目标端点，目标站点返回非 2xx 状态（非本地断流）'
       };
     }
     if (endToEnd.status === 'VERIFIED_EXPECTED_CHANNEL') {
@@ -707,7 +732,7 @@ export class ConnectionDiagnostics {
           verificationStage: 'IDLE_NO_TRAFFIC',
           isFakeConnectionSuspected: false,
           shouldTriggerBoundedRecovery: false,
-          summary: '空闲暂时没有流量 (IDLE_UNKNOWN)，保留最近验证记录，不误判断流'
+          summary: '已连接，当前空闲暂无流量（保留最近验证记录，不误判断流）'
         };
       }
       return {

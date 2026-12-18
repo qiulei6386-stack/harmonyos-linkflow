@@ -94,6 +94,7 @@ struct Index {
   @State private txRateBps: number = 0;
   @State private isPhysicalOnline: boolean = true;
   @State private isBusy: boolean = false;
+  @State private isStoppingBusy: boolean = false;
   @State private isSwitchingProfile: boolean = false;
   @State private isDeletingBusy: boolean = false;
   @State private isFetchingSubscription: boolean = false;
@@ -483,11 +484,11 @@ struct Index {
       this.notificationStatusText = '空闲未发布';
     }
 
-    // Surface clear feedback on auth denial, revocation, or failure
+    // Surface clear user-facing feedback on auth denial, revocation, or failure (raw technical codes stay in diagnostics log)
     if (smSnap.state === ConnectionState.ACTION_REQUIRED && smSnap.errorMessage.length > 0) {
       this.setHomeFeedback(smSnap.errorMessage, true, smSnap.errorCode === 'ERR_SCOPE_CONFIRMATION_REQUIRED' ? '前往应用分流确认' : '重新连接', smSnap.errorCode === 'ERR_SCOPE_CONFIRMATION_REQUIRED' ? 'open_split' : 'retry_connect');
     } else if (smSnap.state === ConnectionState.FAILED && smSnap.errorMessage.length > 0) {
-      this.setHomeFeedback(`${smSnap.errorCode.length > 0 ? `[${smSnap.errorCode}] ` : ''}${smSnap.errorMessage}`, true, '重新连接', 'retry_connect');
+      this.setHomeFeedback(smSnap.errorMessage, true, '重新连接', 'retry_connect');
     } else if (smSnap.state === ConnectionState.CONNECTED && this.homeFeedbackIsError) {
       this.clearHomeFeedback();
     }
@@ -689,23 +690,30 @@ struct Index {
     if (this.controller === null || this.profileStore === null || this.splitStore === null || this.probeService === null) {
       return;
     }
-    if (this.isBusy) {
+    const isCancelOrStop: boolean = this.connState === ConnectionState.CONNECTED ||
+      this.connState === ConnectionState.CONNECTING ||
+      this.connState === ConnectionState.RETRYING ||
+      this.connState === ConnectionState.DISCONNECTING;
+    if (isCancelOrStop) {
+      if (this.isStoppingBusy) {
+        return;
+      }
+      this.isStoppingBusy = true;
+      try {
+        this.clearHomeFeedback();
+        await this.controller.stopSession();
+        this.syncRuntimeAndRefreshUi();
+      } finally {
+        this.isStoppingBusy = false;
+      }
+      return;
+    }
+
+    if (this.isBusy || this.isStoppingBusy) {
       return;
     }
     this.isBusy = true;
     try {
-      if (
-        this.connState === ConnectionState.CONNECTED ||
-        this.connState === ConnectionState.CONNECTING ||
-        this.connState === ConnectionState.RETRYING ||
-        this.connState === ConnectionState.DISCONNECTING
-      ) {
-        this.clearHomeFeedback();
-        await this.controller.stopSession();
-        this.syncRuntimeAndRefreshUi();
-        return;
-      }
-
       const resolved: ResolvedProfileResult = this.profileStore.resolveSelectedProfileForConnect();
       if (!resolved.ok || resolved.profile === null) {
         this.setHomeFeedback(resolved.errorMessage, true, '前往配置页', 'open_profiles');
@@ -1221,16 +1229,20 @@ struct Index {
             themeMode: this.resolvedThemeMode(),
             connectionState: this.connState,
             verificationStage: this.verificationStage,
-            verificationDetail: this.verificationDetail,
             feedbackMessage: this.homeFeedbackMessage,
             feedbackIsError: this.homeFeedbackIsError,
             feedbackActionLabel: this.homeFeedbackActionLabel,
             hasProfiles: this.totalProfileCount > 0,
             totalProfileCount: this.totalProfileCount,
+            selectedProfileId: this.selectedProfileId,
             activeProfileName: this.activeProfileName,
             activeProfileMetaLine: this.activeProfileMetaLine,
+            quickSwitchProfiles: this.quickSwitchProfiles,
+            isSwitchingProfile: this.isSwitchingProfile,
             splitScopeSummary: this.splitResolution.summaryText,
+            scopeSyncStatus: this.scopeSyncStatus,
             scopeNeedsConfirmation: this.splitResolution.requiresScopeConfirmation || !this.splitResolution.valid,
+            isReconnectingApply: this.isReconnectingApply,
             connectedDurationMs: this.connectedDurationMs,
             hasTrafficData: this.hasTrafficData,
             rxBytes: this.rxBytes,
@@ -1240,6 +1252,7 @@ struct Index {
             lowPowerModeEnabled: this.settingsSnap.lowPowerModeEnabled,
             isPhysicalOnline: this.isPhysicalOnline,
             isBusy: this.isBusy,
+            isStoppingBusy: this.isStoppingBusy,
             onToggleConnection: () => {
               void this.handleToggleConnection();
             },
@@ -1251,9 +1264,18 @@ struct Index {
               this.activeTab = 1;
               this.refreshProfilesView();
             },
+            onQuickSwitchProfile: (profileId: string) => {
+              void this.handleSelectProfile(profileId);
+            },
             onOpenSplitTab: () => {
               this.activeTab = 2;
               this.refreshSplitView();
+            },
+            onReconnectApplyChanges: () => {
+              void this.handleReconnectApplySplitChanges();
+            },
+            onRevertPendingDraft: () => {
+              this.handleRevertPendingSplitDraft();
             },
             onOpenTrafficStats: () => {
               this.statsAnchorMs = Date.now();

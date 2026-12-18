@@ -250,11 +250,17 @@ export class ClientFormatters {
       case 'IDLE_NO_TRAFFIC':
         return '已连接 · 当前空闲无流量';
       case 'CONFIRMED_STALLED':
-        return '疑似断流 · 正在检查';
+        return '已确认断流 · 正在检查';
       case 'CORE_READY':
         return '核心已就绪 · 待业务验证';
       case 'ESTABLISHING':
         return '正在建立隧道与核心';
+      case 'DISCONNECTING':
+        return '正在断开并释放隧道';
+      case 'ACTION_REQUIRED':
+        return '需用户授权或确认';
+      case 'FAILED':
+        return '连接失败 · 请检查后重试';
       default:
         return '未连接';
     }
@@ -266,7 +272,11 @@ export class ClientFormatters {
       case 'VERIFIED_USABLE':
         return p.successGreen;
       case 'CONFIRMED_STALLED':
+      case 'FAILED':
         return p.errorRed;
+      case 'DISCONNECTING':
+      case 'ACTION_REQUIRED':
+        return p.warnAmber;
       case 'CORE_READY':
       case 'VERIFYING':
       case 'ESTABLISHING':
