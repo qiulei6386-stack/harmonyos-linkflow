@@ -187,6 +187,7 @@ export interface ExtensionCoreMetrics {
   gcPauseTotalNs?: number;
   gcCpuFraction?: number;
   forcedFreeOsCount?: number;
+  freeOsDebouncedCount?: number;
   effectivePowerMode?: string;
   baseMemLimitMb?: number;
   memLimitMb: number;

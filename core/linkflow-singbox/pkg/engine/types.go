@@ -144,8 +144,9 @@ type MetricsSnapshot struct {
 	NumForcedGC             uint32      `json:"numForcedGc"`
 	GcPauseTotalNs          uint64      `json:"gcPauseTotalNs"`
 	GcCpuFraction           float64     `json:"gcCpuFraction"`
-	ForcedFreeOsCount       uint64      `json:"forcedFreeOsCount"`
-	EffectivePowerMode      string      `json:"effectivePowerMode"`
+	ForcedFreeOsCount       uint64                      `json:"forcedFreeOsCount"`
+	FreeOsDebouncedCount    uint64                      `json:"freeOsDebouncedCount"`
+	EffectivePowerMode      string                      `json:"effectivePowerMode"`
 	BaseMemLimitMB          int         `json:"baseMemLimitMb"`
 	MemLimitMB              int         `json:"memLimitMb"`
 	EffectiveGoGC           int         `json:"effectiveGoGc"`

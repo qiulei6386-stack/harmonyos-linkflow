@@ -38,9 +38,12 @@ export interface PowerPolicyDecision {
 export interface TrafficActivityAssessment {
   hasActiveTraffic: boolean;
   bytesMoved: boolean;
+  deltaBytes: number;
+  trickleIgnored: boolean;
   nextLastTrafficActiveAtMs: number;
   shouldScheduleIdleCooldown: boolean;
   idleCooldownDelayMs: number;
+  nextCooldownStep: number;
 }
 
 const MIN_SAFE_MEM_LIMIT_MB: number = 24;
@@ -49,6 +52,13 @@ const POWER_SAVE_CAP_MB: number = 32;
 const SCREEN_OFF_CAP_MB: number = 28;
 const TRAFFIC_ACTIVE_WINDOW_MS: number = 20000;
 const IDLE_COOLDOWN_GUARD_MS: number = 500;
+// While screen is off, small protocol keepalives (e.g. 52B TCP ACKs, HTTP/2 PINGs)
+// under 2 KiB per sample window must NOT trap the core permanently in SCREEN_OFF_ACTIVE_TRAFFIC.
+const SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES: number = 2048;
+// Bounded exponential backoff delays for screen-off cooldown checks: 20.5s -> 60s -> 180s, then stop.
+// Prevents a 20s polling loop during long screen-off audio/download transfers.
+const MAX_SCREEN_OFF_COOLDOWN_STEPS: number = 3;
+const SCREEN_OFF_BACKOFF_DELAYS_MS: Array<number> = [20500, 60000, 180000];
 
 // HarmonyOS power.DevicePowerMode constants
 const OHOS_MODE_POWER_SAVE: number = 601;
@@ -66,10 +76,14 @@ export class PowerPolicyEngine {
   }
 
   /**
-   * Distinguishes real active byte transfer from idle long-lived TCP/UDP sockets.
-   * Idle connections with zero new bytes do NOT extend the 20s traffic window, and
-   * while screen is off with trailing active traffic, returns a single bounded one-shot
-   * cooldown delay so the core drops to SCREEN_OFF_IDLE once bytes stop flowing.
+   * Distinguishes real active byte transfer from idle long-lived TCP/UDP sockets and
+   * tiny protocol keepalive trickles (e.g. 52B TCP ACKs / HTTP/2 PINGs observed in Round 3).
+   *
+   * - When screen is OFF, only genuine transfer >= screenOffMinBytes (default 2048 B)
+   *   extends the 20s active-traffic window.
+   * - Screen-off cooldown uses bounded exponential steps (20.5s -> 60s -> 180s, max 3 checks)
+   *   and then stops scheduling timers, preventing periodic polling during long background
+   *   transfers while letting truly idle sleep drop to SCREEN_OFF_IDLE in a single wakeup.
    */
   public static evaluateTrafficActivity(
     curRxBytes: number,
@@ -79,37 +93,86 @@ export class PowerPolicyEngine {
     lastTrafficActiveAtMs: number,
     nowMs: number,
     isScreenActive: boolean,
-    coreRunning: boolean
+    coreRunning: boolean,
+    cooldownStep: number = 0,
+    screenOffMinBytes: number = SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES
   ): TrafficActivityAssessment {
-    const bytesMoved: boolean = curRxBytes > prevRxBytes || curTxBytes > prevTxBytes;
-    const nextActiveMs: number = bytesMoved ? nowMs : lastTrafficActiveAtMs;
+    const rxDelta: number = curRxBytes > prevRxBytes ? curRxBytes - prevRxBytes : 0;
+    const txDelta: number = curTxBytes > prevTxBytes ? curTxBytes - prevTxBytes : 0;
+    const deltaBytes: number = rxDelta + txDelta;
+    const rawMoved: boolean = deltaBytes > 0;
+    const threshold: number = isScreenActive ? 1 : (screenOffMinBytes > 0 ? screenOffMinBytes : SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES);
+    const significantTransfer: boolean = deltaBytes >= threshold;
+    const trickleIgnored: boolean = !isScreenActive && rawMoved && !significantTransfer;
+
+    const nextActiveMs: number = significantTransfer ? nowMs : lastTrafficActiveAtMs;
     const elapsedMs: number = nextActiveMs > 0 && nowMs >= nextActiveMs
       ? nowMs - nextActiveMs
       : TRAFFIC_ACTIVE_WINDOW_MS;
     const hasActiveTraffic: boolean = nextActiveMs > 0 && elapsedMs < TRAFFIC_ACTIVE_WINDOW_MS;
 
-    if (!isScreenActive && coreRunning && hasActiveTraffic) {
+    if (isScreenActive || !coreRunning) {
+      return {
+        hasActiveTraffic: hasActiveTraffic,
+        bytesMoved: significantTransfer,
+        deltaBytes: deltaBytes,
+        trickleIgnored: false,
+        nextLastTrafficActiveAtMs: nextActiveMs,
+        shouldScheduleIdleCooldown: false,
+        idleCooldownDelayMs: 0,
+        nextCooldownStep: 0
+      };
+    }
+
+    if (!hasActiveTraffic) {
+      return {
+        hasActiveTraffic: false,
+        bytesMoved: significantTransfer,
+        deltaBytes: deltaBytes,
+        trickleIgnored: trickleIgnored,
+        nextLastTrafficActiveAtMs: nextActiveMs,
+        shouldScheduleIdleCooldown: false,
+        idleCooldownDelayMs: 0,
+        nextCooldownStep: 0
+      };
+    }
+
+    const safeStep: number = cooldownStep < 0 ? 0 : cooldownStep;
+    if (safeStep >= MAX_SCREEN_OFF_COOLDOWN_STEPS) {
+      // Sustained genuine screen-off transfer: protect connection without waking CPU periodically.
+      return {
+        hasActiveTraffic: true,
+        bytesMoved: significantTransfer,
+        deltaBytes: deltaBytes,
+        trickleIgnored: trickleIgnored,
+        nextLastTrafficActiveAtMs: nextActiveMs,
+        shouldScheduleIdleCooldown: false,
+        idleCooldownDelayMs: 0,
+        nextCooldownStep: safeStep
+      };
+    }
+
+    let delayMs: number = 0;
+    if (safeStep === 0) {
       const rawDelay: number = (TRAFFIC_ACTIVE_WINDOW_MS - elapsedMs) + IDLE_COOLDOWN_GUARD_MS;
-      const clampedDelay: number = rawDelay < 1000
+      delayMs = rawDelay < 1000
         ? 1000
         : (rawDelay > TRAFFIC_ACTIVE_WINDOW_MS + IDLE_COOLDOWN_GUARD_MS
           ? TRAFFIC_ACTIVE_WINDOW_MS + IDLE_COOLDOWN_GUARD_MS
           : rawDelay);
-      return {
-        hasActiveTraffic: true,
-        bytesMoved: bytesMoved,
-        nextLastTrafficActiveAtMs: nextActiveMs,
-        shouldScheduleIdleCooldown: true,
-        idleCooldownDelayMs: clampedDelay
-      };
+    } else {
+      delayMs = SCREEN_OFF_BACKOFF_DELAYS_MS[safeStep];
     }
 
     return {
-      hasActiveTraffic: hasActiveTraffic,
-      bytesMoved: bytesMoved,
+      hasActiveTraffic: true,
+      bytesMoved: significantTransfer,
+      deltaBytes: deltaBytes,
+      trickleIgnored: trickleIgnored,
       nextLastTrafficActiveAtMs: nextActiveMs,
-      shouldScheduleIdleCooldown: false,
-      idleCooldownDelayMs: 0
+      shouldScheduleIdleCooldown: true,
+      idleCooldownDelayMs: delayMs,
+      nextCooldownStep: safeStep + 1
     };
   }
 
@@ -137,7 +200,7 @@ export class PowerPolicyEngine {
         allowOptionalProbes: false,
         allowDecorativeNotificationUpdates: false,
         pauseRetriesOffline: true,
-        logFlushIntervalMs: 30000,
+        logFlushIntervalMs: 60000,
         reason: '物理网络已断开：停止无效拨号与轮询，等待系统 netAvailable 事件唤醒'
       };
     }
@@ -161,7 +224,7 @@ export class PowerPolicyEngine {
         allowOptionalProbes: false,
         allowDecorativeNotificationUpdates: false,
         pauseRetriesOffline: false,
-        logFlushIntervalMs: 30000,
+        logFlushIntervalMs: isOffIdle ? 60000 : 30000,
         reason: isThermalElevated
           ? `设备热等级升高 (thermal=${input.thermalLevel})：降低可选探测与日志刷新，优先保障既有隧道稳定`
           : `系统处于省电模式 (mode=${input.systemPowerMode})：限制可选探测与高频统计，维持稳定连接`
@@ -183,7 +246,7 @@ export class PowerPolicyEngine {
         allowOptionalProbes: false,
         allowDecorativeNotificationUpdates: false,
         pauseRetriesOffline: false,
-        logFlushIntervalMs: 30000,
+        logFlushIntervalMs: 60000,
         reason: '熄屏且完全空闲：暂停可选探测与装饰通知刷新、减少写盘与跨进程唤醒，仅保留协议必需状态'
       };
     }
@@ -203,7 +266,7 @@ export class PowerPolicyEngine {
         allowOptionalProbes: false,
         allowDecorativeNotificationUpdates: false,
         pauseRetriesOffline: false,
-        logFlushIntervalMs: 15000,
+        logFlushIntervalMs: 20000,
         reason: '熄屏但存在真实业务流量：保障传输吞吐不激进压低内存，停止 UI 与非必要任务开销'
       };
     }

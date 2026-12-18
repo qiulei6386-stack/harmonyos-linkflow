@@ -6,6 +6,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 const validTestConfig = `{
@@ -360,8 +361,10 @@ func TestPowerModeTransitionsAndGcFreeOsMemoryAB(t *testing.T) {
 	SetSocketProtector(func(fd int) int32 { return 0 })
 	defer SetSocketProtector(nil)
 
+	now := time.Unix(1_797_600_000, 0)
 	fb := &fakeBackend{linked: true}
 	ctrl := NewController(fb)
+	ctrl.nowFn = func() time.Time { return now }
 
 	// Start with custom user baseline 48 MiB -> normal mode keeps 48 MiB & GOGC=50
 	res := ctrl.Start(StartParams{TunFd: 33, ConfigJSON: validTestConfig, MemLimitMB: 48})
@@ -392,6 +395,7 @@ func TestPowerModeTransitionsAndGcFreeOsMemoryAB(t *testing.T) {
 	}
 
 	// screen_off -> normal (upward): restores original user baseline 48 MiB & GOGC=50 without extra FreeOSMemory!
+	now = now.Add(5 * time.Second)
 	if r := ctrl.UpdatePowerMode(PowerModeNormal); !r.OK {
 		t.Fatalf("restore normal failed: %+v", r)
 	}
@@ -401,7 +405,21 @@ func TestPowerModeTransitionsAndGcFreeOsMemoryAB(t *testing.T) {
 		t.Fatalf("expected full restore to base=48 gogc=50 freeOs=1, got status=%+v metrics=%+v", st2, m2)
 	}
 
+	// Rapid toggle back down within 60s cooldown MUST still clamp MemLimit/GOGC immediately,
+	// while debouncing FreeOSMemory to prevent GC thrashing!
+	now = now.Add(5 * time.Second)
+	if r := ctrl.UpdatePowerMode(PowerModeScreenOff); !r.OK {
+		t.Fatalf("rapid screen_off failed: %+v", r)
+	}
+	if mRapid := ctrl.Metrics(); mRapid.ForcedFreeOsCount != 1 || mRapid.FreeOsDebouncedCount != 1 || mRapid.MemLimitMB != 28 || mRapid.EffectiveGoGC != 25 {
+		t.Fatalf("expected debounced FreeOSMemory with immediate limit clamp, got %+v", mRapid)
+	}
+	if r := ctrl.UpdatePowerMode(PowerModeNormal); !r.OK {
+		t.Fatalf("restore normal after rapid toggle failed: %+v", r)
+	}
+
 	// normal -> power_save:nofree (A/B mode without FreeOSMemory): effective=32, GOGC=30, ForcedFreeOsCount remains 1
+	now = now.Add(65 * time.Second)
 	if r := ctrl.UpdatePowerMode("power_save:nofree"); !r.OK {
 		t.Fatalf("power_save:nofree failed: %+v", r)
 	}
@@ -411,7 +429,7 @@ func TestPowerModeTransitionsAndGcFreeOsMemoryAB(t *testing.T) {
 		t.Fatalf("expected power_save:nofree effective=32 gogc=30 freeOs=1, got status=%+v metrics=%+v", st3, m3)
 	}
 
-	// power_save -> screen_off (downward): triggers FreeOSMemory -> ForcedFreeOsCount=2
+	// power_save -> screen_off (downward after >60s cooldown): triggers FreeOSMemory -> ForcedFreeOsCount=2
 	if r := ctrl.UpdatePowerMode(PowerModeScreenOff); !r.OK {
 		t.Fatalf("screen_off after power_save failed: %+v", r)
 	}

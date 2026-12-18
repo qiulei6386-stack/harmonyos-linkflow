@@ -1051,7 +1051,7 @@ describe('PowerPolicyEngine.ets (6 Independent Scenarios & Base Memory Preservat
     assert.equal(s3.effectiveGoGc, 30);
     assert.equal(s3.allowOptionalProbes, false);
 
-    // Scenario 4: Screen OFF + completely idle -> screen_off (28 MiB/GOGC 25), 30s batched log flush, A/B :nofree suffix respected
+    // Scenario 4: Screen OFF + completely idle -> screen_off (28 MiB/GOGC 25), 60s batched log flush, A/B :nofree suffix respected
     const s4 = PowerPolicyEngine.evaluate({
       isUiVisible: false, isScreenActive: false, systemPowerMode: 600, thermalLevel: 0,
       hasActiveTraffic: false, isPhysicalNetworkAvailable: true, userBaseMemLimitMb: 48, allowFreeOsMemoryOnDrop: false
@@ -1062,7 +1062,7 @@ describe('PowerPolicyEngine.ets (6 Independent Scenarios & Base Memory Preservat
     assert.equal(s4.userBaseMemLimitMb, 48);
     assert.equal(s4.effectiveMemLimitMb, 28);
     assert.equal(s4.effectiveGoGc, 25);
-    assert.equal(s4.logFlushIntervalMs, 30000);
+    assert.equal(s4.logFlushIntervalMs, 60000);
     assert.equal(s4.allowDecorativeNotificationUpdates, false);
 
     // Scenario 5: Physical network offline -> pauses retries
@@ -2010,6 +2010,92 @@ describe('Round 3 P0 Recovery Timing Edge Cases (Async L3, Evidence Binding, Awa
     assert.equal(h.exec.getStats().episodeStage, 'TERMINAL_FAILURE');
   });
 });
+
+describe('P1 Background Keepalive & Low-Power Optimization Regressions', () => {
+  it('filters sub-2KiB protocol keepalive trickles (Round 3 52B/156B TCP ACKs) so screen-off drops cleanly into SCREEN_OFF_IDLE', () => {
+    const { PowerPolicyEngine } = PowerPolicyEngineMod;
+
+    // 1. User browses until t=100000, locks screen at t=105000 -> enters SCREEN_OFF_ACTIVE_TRAFFIC, step 0->1
+    const atLock = PowerPolicyEngine.evaluateTrafficActivity(
+      500000, 300000, 500000, 300000, 100000, 105000, false, true, 0
+    );
+    assert.equal(atLock.hasActiveTraffic, true);
+    assert.equal(atLock.shouldScheduleIdleCooldown, true);
+    assert.equal(atLock.idleCooldownDelayMs, 15500);
+    assert.equal(atLock.nextCooldownStep, 1);
+
+    // 2. Cooldown fires at t=120500; during the 15.5s window only 3x52B TCP keepalive ACKs (+156B tx, +312B rx = 468B < 2048B) moved!
+    //    Trickle MUST be ignored so the core drops to SCREEN_OFF_IDLE instead of looping forever in SCREEN_OFF_ACTIVE_TRAFFIC.
+    const afterTrickle = PowerPolicyEngine.evaluateTrafficActivity(
+      500312, 300156, 500000, 300000, atLock.nextLastTrafficActiveAtMs, 120500, false, true, atLock.nextCooldownStep
+    );
+    assert.equal(afterTrickle.trickleIgnored, true);
+    assert.equal(afterTrickle.bytesMoved, false);
+    assert.equal(afterTrickle.hasActiveTraffic, false);
+    assert.equal(afterTrickle.shouldScheduleIdleCooldown, false);
+    assert.equal(afterTrickle.nextCooldownStep, 0);
+
+    const idleDecision = PowerPolicyEngine.evaluate({
+      isUiVisible: false, isScreenActive: false, systemPowerMode: 600, thermalLevel: 0,
+      hasActiveTraffic: afterTrickle.hasActiveTraffic, isPhysicalNetworkAvailable: true,
+      userBaseMemLimitMb: 40, allowFreeOsMemoryOnDrop: true
+    });
+    assert.equal(idleDecision.scenario, 'SCREEN_OFF_IDLE');
+    assert.equal(idleDecision.corePowerMode, 'screen_off');
+    assert.equal(idleDecision.logFlushIntervalMs, 60000);
+    assert.equal(idleDecision.uiRefreshIntervalMs, 0);
+    assert.equal(idleDecision.metricsSyncIntervalMs, 0);
+  });
+
+  it('bounds screen-off cooldown to exponential steps (20.5s -> 60s -> 180s) and stops periodic wakeups during continuous background transfers', () => {
+    const { PowerPolicyEngine } = PowerPolicyEngineMod;
+
+    // Simulate continuous audio stream / download with screen off (> 8 KiB each check)
+    let rx = 1_000_000;
+    let tx = 200_000;
+    let lastActive = 500_000;
+    let now = 500_000;
+    let step = 0;
+
+    // Step 0 -> 1 (~20.5s)
+    const s0 = PowerPolicyEngine.evaluateTrafficActivity(rx + 8192, tx + 1024, rx, tx, lastActive, now, false, true, step);
+    assert.equal(s0.hasActiveTraffic, true);
+    assert.equal(s0.trickleIgnored, false);
+    assert.equal(s0.shouldScheduleIdleCooldown, true);
+    assert.equal(s0.idleCooldownDelayMs, 20500);
+    assert.equal(s0.nextCooldownStep, 1);
+
+    // Step 1 -> 2 (60s)
+    rx += 8192; tx += 1024; lastActive = s0.nextLastTrafficActiveAtMs; now += s0.idleCooldownDelayMs; step = s0.nextCooldownStep;
+    const s1 = PowerPolicyEngine.evaluateTrafficActivity(rx + 16384, tx + 2048, rx, tx, lastActive, now, false, true, step);
+    assert.equal(s1.hasActiveTraffic, true);
+    assert.equal(s1.shouldScheduleIdleCooldown, true);
+    assert.equal(s1.idleCooldownDelayMs, 60000);
+    assert.equal(s1.nextCooldownStep, 2);
+
+    // Step 2 -> 3 (180s)
+    rx += 16384; tx += 2048; lastActive = s1.nextLastTrafficActiveAtMs; now += s1.idleCooldownDelayMs; step = s1.nextCooldownStep;
+    const s2 = PowerPolicyEngine.evaluateTrafficActivity(rx + 32768, tx + 4096, rx, tx, lastActive, now, false, true, step);
+    assert.equal(s2.hasActiveTraffic, true);
+    assert.equal(s2.shouldScheduleIdleCooldown, true);
+    assert.equal(s2.idleCooldownDelayMs, 180000);
+    assert.equal(s2.nextCooldownStep, 3);
+
+    // Step 3 -> stops scheduling cooldown timers completely while protecting active long-lived transfer!
+    rx += 32768; tx += 4096; lastActive = s2.nextLastTrafficActiveAtMs; now += s2.idleCooldownDelayMs; step = s2.nextCooldownStep;
+    const s3 = PowerPolicyEngine.evaluateTrafficActivity(rx + 32768, tx + 4096, rx, tx, lastActive, now, false, true, step);
+    assert.equal(s3.hasActiveTraffic, true);
+    assert.equal(s3.shouldScheduleIdleCooldown, false);
+    assert.equal(s3.idleCooldownDelayMs, 0);
+    assert.equal(s3.nextCooldownStep, 3);
+
+    // Screen turns back ON -> cooldown step resets to 0 immediately
+    const wake = PowerPolicyEngine.evaluateTrafficActivity(rx + 32768, tx + 4096, rx + 32768, tx + 4096, s3.nextLastTrafficActiveAtMs, now + 5000, true, true, s3.nextCooldownStep);
+    assert.equal(wake.nextCooldownStep, 0);
+    assert.equal(wake.shouldScheduleIdleCooldown, false);
+  });
+});
+
 
 
 

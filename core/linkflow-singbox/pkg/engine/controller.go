@@ -35,21 +35,25 @@ type Controller struct {
 	activeRouteDnsSig   string
 	networkAvailable    bool
 	powerMode           string
-	baseMemLimitMB      int
-	memLimitMB          int
-	effectiveGoGC       int
-	forcedFreeOsCount   uint64
-	startedAtUnixMs     int64
-	startCount          uint64
-	startFailureCount   uint64
-	stopCount           uint64
-	rawNetworkEvents    uint64
-	networkSwitches     uint64
-	coreResetCount      uint64
-	routerResetCount    uint64
-	interfaceResetCount uint64
-	lastErrorCode       string
-	lastErrorMessage    string
+	baseMemLimitMB       int
+	memLimitMB           int
+	effectiveGoGC        int
+	forcedFreeOsCount    uint64
+	freeOsDebouncedCount uint64
+	freeOsCooldown       time.Duration
+	lastFreeOsTime       time.Time
+	nowFn                func() time.Time
+	startedAtUnixMs      int64
+	startCount           uint64
+	startFailureCount    uint64
+	stopCount            uint64
+	rawNetworkEvents     uint64
+	networkSwitches      uint64
+	coreResetCount       uint64
+	routerResetCount     uint64
+	interfaceResetCount  uint64
+	lastErrorCode        string
+	lastErrorMessage     string
 }
 
 var defaultController = NewController(newPlatformBackend())
@@ -69,6 +73,8 @@ func NewController(backend Backend) *Controller {
 		baseMemLimitMB:   DefaultMemLimitMB,
 		memLimitMB:       DefaultMemLimitMB,
 		effectiveGoGC:    50,
+		freeOsCooldown:   DefaultFreeOSMemoryCooldown,
+		nowFn:            time.Now,
 	}
 }
 
@@ -534,7 +540,19 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	prof, ok := ApplyPowerProfileTransition(mode, c.baseMemLimitMB, c.powerMode, true)
+	now := time.Now()
+	if c.nowFn != nil {
+		now = c.nowFn()
+	}
+	prof, ok := ApplyPowerProfileTransitionWithBudget(
+		mode,
+		c.baseMemLimitMB,
+		c.powerMode,
+		true,
+		c.lastFreeOsTime,
+		now,
+		c.freeOsCooldown,
+	)
 	if !ok {
 		return ActionResult{
 			OK:           false,
@@ -551,6 +569,9 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 	c.effectiveGoGC = prof.EffectiveGoGC
 	if prof.FreeOSMemoryRan {
 		c.forcedFreeOsCount++
+		c.lastFreeOsTime = now
+	} else if prof.FreeOSMemoryDebounced {
+		c.freeOsDebouncedCount++
 	}
 	return ActionResult{
 		OK:        true,
@@ -558,8 +579,8 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 		SessionID: c.sessionID,
 		TunFd:     c.tunFd,
 		Detail: fmt.Sprintf(
-			"Applied power profile %s (base=%dMiB, effective=%dMiB, gogc=%d, freeOsRan=%v)",
-			prof.Mode, prof.BaseMemLimitMB, prof.EffectiveLimitMB, prof.EffectiveGoGC, prof.FreeOSMemoryRan,
+			"Applied power profile %s (base=%dMiB, effective=%dMiB, gogc=%d, freeOsRan=%v, debounced=%v)",
+			prof.Mode, prof.BaseMemLimitMB, prof.EffectiveLimitMB, prof.EffectiveGoGC, prof.FreeOSMemoryRan, prof.FreeOSMemoryDebounced,
 		),
 	}
 }
@@ -617,6 +638,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 	memLimitMB := c.memLimitMB
 	effectiveGoGC := c.effectiveGoGC
 	forcedFreeOsCount := c.forcedFreeOsCount
+	freeOsDebouncedCount := c.freeOsDebouncedCount
 	lastErrCode := c.lastErrorCode
 	c.mu.Unlock()
 
@@ -685,6 +707,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 		GcPauseTotalNs:          memStats.PauseTotalNs,
 		GcCpuFraction:           memStats.GCCPUFraction,
 		ForcedFreeOsCount:       forcedFreeOsCount,
+		FreeOsDebouncedCount:    freeOsDebouncedCount,
 		EffectivePowerMode:      powerMode,
 		BaseMemLimitMB:          baseMemLimitMB,
 		MemLimitMB:              memLimitMB,

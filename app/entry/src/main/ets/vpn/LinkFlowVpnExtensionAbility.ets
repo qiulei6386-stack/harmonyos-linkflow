@@ -93,6 +93,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private prevObservedTxBytes: number = 0;
   private lastTrafficActiveAtMs: number = 0;
   private screenOffIdleTimerId: number = -1;
+  private screenOffCooldownStep: number = 0;
   private recoveryBaselineCaptured: boolean = false;
   private recoveryBaselineSessionId: number = 0;
   private recoveryBaselineRxBytes: number = 0;
@@ -115,6 +116,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.prevObservedRxBytes = 0;
     this.prevObservedTxBytes = 0;
     this.lastTrafficActiveAtMs = 0;
+    this.screenOffCooldownStep = 0;
     this.recoveryBaselineCaptured = false;
     this.cancelScreenOffIdleCooldown();
     this.netCoalescer.reset();
@@ -906,6 +908,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       gcPauseTotalNs: raw.gcPauseTotalNs ?? 0,
       gcCpuFraction: raw.gcCpuFraction ?? 0,
       forcedFreeOsCount: raw.forcedFreeOsCount ?? 0,
+      freeOsDebouncedCount: raw.freeOsDebouncedCount ?? 0,
       effectivePowerMode: raw.effectivePowerMode ?? this.lastEffectivePowerCommand,
       baseMemLimitMb: raw.baseMemLimitMb ?? this.activeMemLimitMb,
       memLimitMb: raw.memLimitMb,
@@ -1283,6 +1286,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
               const evName: string = data?.event ?? 'unknown';
               if (evName === commonEventManager.Support.COMMON_EVENT_SCREEN_OFF) {
                 this.uiVisibleHint = false;
+                this.screenOffCooldownStep = 0;
+              } else if (evName === commonEventManager.Support.COMMON_EVENT_SCREEN_ON) {
+                this.screenOffCooldownStep = 0;
+                this.cancelScreenOffIdleCooldown();
               }
               this.reevaluateExtensionPowerPolicy(`sys_event:${evName}`);
             }
@@ -1409,9 +1416,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       this.lastTrafficActiveAtMs,
       now,
       isScreenActive,
-      this.coreRunning
+      this.coreRunning,
+      this.screenOffCooldownStep
     );
     this.lastTrafficActiveAtMs = trafficEval.nextLastTrafficActiveAtMs;
+    this.screenOffCooldownStep = trafficEval.nextCooldownStep;
     this.prevObservedRxBytes = curRx;
     this.prevObservedTxBytes = curTx;
     const hasActiveTraffic: boolean = trafficEval.hasActiveTraffic;
@@ -1439,31 +1448,43 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
     const modeChanged: boolean = decision.coreCommandMode !== this.lastEffectivePowerCommand ||
       decision.scenario !== this.lastPowerScenario;
+    const isWakeEvent: boolean = triggerReason === `sys_event:${commonEventManager.Support.COMMON_EVENT_SCREEN_ON}`;
     this.lastPowerScenario = decision.scenario;
 
     if (!this.coreRunning) {
       this.lastEffectivePowerCommand = decision.coreCommandMode;
       return;
     }
-    if (!modeChanged && triggerReason !== 'session_started') {
+    if (!modeChanged && triggerReason !== 'session_started' && !isWakeEvent) {
       return;
     }
 
-    const applyRes: NativeCoreActionResult = NativeCoreAdapter.updatePowerMode(decision.coreCommandMode);
-    if (applyRes.ok) {
-      this.lastEffectivePowerCommand = decision.coreCommandMode;
+    let applyOk: boolean = true;
+    if (modeChanged || triggerReason === 'session_started') {
+      const applyRes: NativeCoreActionResult = NativeCoreAdapter.updatePowerMode(decision.coreCommandMode);
+      applyOk = applyRes.ok;
+      if (applyRes.ok) {
+        this.lastEffectivePowerCommand = decision.coreCommandMode;
+      }
+      this.recordEvent(
+        'power',
+        applyOk ? 'info' : 'warn',
+        0,
+        `[ext] PowerPolicy trigger=${triggerReason} scenario=${decision.scenario} cmd=${decision.coreCommandMode} ` +
+        `base=${decision.userBaseMemLimitMb}MiB eff=${decision.effectiveMemLimitMb}MiB gogc=${decision.effectiveGoGc} ` +
+        `screen=${isScreenActive} ui=${this.uiVisibleHint} thermal=${thermalLevel} traffic=${hasActiveTraffic} ` +
+        `deltaB=${trafficEval.deltaBytes} trickleIgnored=${trafficEval.trickleIgnored} step=${this.screenOffCooldownStep} ` +
+        `cooldownMs=${trafficEval.idleCooldownDelayMs} ok=${applyOk}`
+      );
     }
-    this.recordEvent(
-      'power',
-      applyRes.ok ? 'info' : 'warn',
-      0,
-      `[ext] PowerPolicy trigger=${triggerReason} scenario=${decision.scenario} cmd=${decision.coreCommandMode} ` +
-      `base=${decision.userBaseMemLimitMb}MiB eff=${decision.effectiveMemLimitMb}MiB gogc=${decision.effectiveGoGc} ` +
-      `screen=${isScreenActive} ui=${this.uiVisibleHint} thermal=${thermalLevel} traffic=${hasActiveTraffic} ` +
-      `cooldownMs=${trafficEval.idleCooldownDelayMs} ok=${applyRes.ok}`
-    );
     this.captureAndPersistCoreMetrics(`power:${decision.scenario}:${decision.coreCommandMode}`);
-    this.publishStateEvent(VPN_EVENT_CODE_POWER_APPLIED, `${decision.scenario} (${decision.coreCommandMode})`);
+    if (modeChanged || triggerReason === 'session_started') {
+      this.publishStateEvent(VPN_EVENT_CODE_POWER_APPLIED, `${decision.scenario} (${decision.coreCommandMode})`);
+    }
+    // Flush buffered routine logs once upon entering SCREEN_OFF_IDLE so overnight idle performs minimal disk I/O.
+    if (decision.scenario === 'SCREEN_OFF_IDLE' && modeChanged && this.bridge !== null) {
+      this.bridge.flushPendingEvents();
+    }
   }
 
   private readGenerationFromWant(want: Want): number {

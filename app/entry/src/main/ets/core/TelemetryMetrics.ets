@@ -47,6 +47,7 @@ export interface CoreRuntimeMetricsSnapshot {
   gcPauseTotalNs?: number;
   gcCpuFraction?: number;
   forcedFreeOsCount?: number;
+  freeOsDebouncedCount?: number;
   effectivePowerMode?: string;
   baseMemLimitMb?: number;
   memLimitMb: number;

@@ -3,6 +3,7 @@ package engine
 import (
 	"runtime/debug"
 	"strings"
+	"time"
 )
 
 const (
@@ -12,15 +13,20 @@ const (
 
 	MinSafeMemLimitMB = 24
 	DefaultMemLimitMB = 40
+
+	// DefaultFreeOSMemoryCooldown prevents repeated rapid screen on/off toggles
+	// from thrashing debug.FreeOSMemory() while still applying SetMemoryLimit/GOGC immediately.
+	DefaultFreeOSMemoryCooldown = 60 * time.Second
 )
 
 type PowerProfileResult struct {
-	Mode              string
-	BaseMemLimitMB    int
-	EffectiveLimitMB  int
-	EffectiveGoGC     int
-	FreeOSMemoryRan   bool
-	AllowFreeOSMemory bool
+	Mode                  string
+	BaseMemLimitMB        int
+	EffectiveLimitMB      int
+	EffectiveGoGC         int
+	FreeOSMemoryRan       bool
+	FreeOSMemoryDebounced bool
+	AllowFreeOSMemory     bool
 }
 
 func modeTierRank(mode string) int {
@@ -42,15 +48,37 @@ func ApplyPowerProfile(mode string, requestedBaseLimitMB int) (string, int, bool
 	return res.Mode, res.EffectiveLimitMB, ok
 }
 
-// ApplyPowerProfileTransition separates user baseline limit from runtime effective limit,
-// supports A/B ":nofree" mode suffixes to benchmark FreeOSMemory impact on real devices,
-// enforces a safe memory floor (24 MiB) to avoid severe GC thrashing, never calls runtime.GC()
-// redundantly before debug.FreeOSMemory(), and triggers FreeOSMemory only on downward transitions.
+// ApplyPowerProfileTransition preserves backward compatibility for direct callers without cooldown tracking.
 func ApplyPowerProfileTransition(
 	rawMode string,
 	userBaseLimitMB int,
 	previousMode string,
 	defaultAllowFreeOS bool,
+) (PowerProfileResult, bool) {
+	return ApplyPowerProfileTransitionWithBudget(
+		rawMode,
+		userBaseLimitMB,
+		previousMode,
+		defaultAllowFreeOS,
+		time.Time{},
+		time.Now(),
+		0,
+	)
+}
+
+// ApplyPowerProfileTransitionWithBudget separates user baseline limit from runtime effective limit,
+// supports A/B ":nofree" mode suffixes to benchmark FreeOSMemory impact on real devices,
+// enforces a safe memory floor (24 MiB) to avoid severe GC thrashing, never calls runtime.GC()
+// redundantly before debug.FreeOSMemory(), triggers FreeOSMemory only on downward transitions,
+// and debounces consecutive FreeOSMemory calls within cooldown to prevent rapid screen-toggle thrashing.
+func ApplyPowerProfileTransitionWithBudget(
+	rawMode string,
+	userBaseLimitMB int,
+	previousMode string,
+	defaultAllowFreeOS bool,
+	lastFreeOsTime time.Time,
+	now time.Time,
+	cooldown time.Duration,
 ) (PowerProfileResult, bool) {
 	clean := strings.ToLower(strings.TrimSpace(rawMode))
 	allowFree := defaultAllowFreeOS
@@ -109,17 +137,23 @@ func ApplyPowerProfileTransition(
 	prevClean := strings.ToLower(strings.TrimSpace(previousMode))
 	downwardTransition := modeTierRank(clean) < modeTierRank(prevClean) || (prevClean == "" && clean != PowerModeNormal)
 	ranFree := false
+	debounced := false
 	if allowFree && downwardTransition && clean != PowerModeNormal {
-		debug.FreeOSMemory()
-		ranFree = true
+		if cooldown > 0 && !lastFreeOsTime.IsZero() && now.Sub(lastFreeOsTime) < cooldown {
+			debounced = true
+		} else {
+			debug.FreeOSMemory()
+			ranFree = true
+		}
 	}
 
 	return PowerProfileResult{
-		Mode:              clean,
-		BaseMemLimitMB:    baseMB,
-		EffectiveLimitMB:  effectiveMB,
-		EffectiveGoGC:     gcPercent,
-		FreeOSMemoryRan:   ranFree,
-		AllowFreeOSMemory: allowFree,
+		Mode:                  clean,
+		BaseMemLimitMB:        baseMB,
+		EffectiveLimitMB:      effectiveMB,
+		EffectiveGoGC:         gcPercent,
+		FreeOSMemoryRan:       ranFree,
+		FreeOSMemoryDebounced: debounced,
+		AllowFreeOSMemory:     allowFree,
 	}, true
 }

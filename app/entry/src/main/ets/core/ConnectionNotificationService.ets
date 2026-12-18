@@ -25,6 +25,9 @@ export class ConnectionNotificationService {
   private permissionRestricted: boolean = false;
   private lastErrorCode: number = 0;
   private note: string = '尚未发布通知栏状态卡片';
+  private cachedOpenAgent: WantAgent | null = null;
+  private cachedDisconnectAgent: WantAgent | null = null;
+  private cachedReconnectAgent: WantAgent | null = null;
 
   public constructor(bundleName: string) {
     this.bundleName = bundleName;
@@ -89,14 +92,14 @@ export class ConnectionNotificationService {
       }
     };
 
-    const mainAgent: WantAgent | null = await this.createActionWantAgent('open', 100);
+    const mainAgent: WantAgent | null = await this.getOrCreateActionWantAgent('open', 100);
     if (mainAgent !== null) {
       request.wantAgent = mainAgent;
     }
 
     const buttons: Array<notificationManager.NotificationActionButton> = [];
     if (payload.showDisconnectAction) {
-      const discAgent: WantAgent | null = await this.createActionWantAgent('disconnect', 101);
+      const discAgent: WantAgent | null = await this.getOrCreateActionWantAgent('disconnect', 101);
       if (discAgent !== null) {
         buttons.push({
           title: '断开',
@@ -105,7 +108,7 @@ export class ConnectionNotificationService {
       }
     }
     if (payload.showReconnectAction) {
-      const reconAgent: WantAgent | null = await this.createActionWantAgent('reconnect', 102);
+      const reconAgent: WantAgent | null = await this.getOrCreateActionWantAgent('reconnect', 102);
       if (reconAgent !== null) {
         buttons.push({
           title: '重连',
@@ -142,6 +145,29 @@ export class ConnectionNotificationService {
       this.lastErrorCode = error.code ?? -1;
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'notificationManager.cancel failed code=%{public}d', this.lastErrorCode);
     }
+  }
+
+  private async getOrCreateActionWantAgent(action: string, requestCode: number): Promise<WantAgent | null> {
+    if (action === 'open' && this.cachedOpenAgent !== null) {
+      return this.cachedOpenAgent;
+    }
+    if (action === 'disconnect' && this.cachedDisconnectAgent !== null) {
+      return this.cachedDisconnectAgent;
+    }
+    if (action === 'reconnect' && this.cachedReconnectAgent !== null) {
+      return this.cachedReconnectAgent;
+    }
+    const created: WantAgent | null = await this.createActionWantAgent(action, requestCode);
+    if (created !== null) {
+      if (action === 'open') {
+        this.cachedOpenAgent = created;
+      } else if (action === 'disconnect') {
+        this.cachedDisconnectAgent = created;
+      } else if (action === 'reconnect') {
+        this.cachedReconnectAgent = created;
+      }
+    }
+    return created;
   }
 
   private async createActionWantAgent(action: string, requestCode: number): Promise<WantAgent | null> {

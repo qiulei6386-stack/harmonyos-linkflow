@@ -687,8 +687,18 @@ export class ConnectionController {
     this.onStatePushHook = null;
     this.probeService.setNetworkEventHook(null);
     this.probeService.unsubscribeExtensionState();
+
+    // Keep the VPN status notification card alive if the independent VPN Extension
+    // is still actively forwarding in the background; notify Extension that UI is gone.
+    const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    const extStillActive: boolean = extSnap.extensionAlive &&
+      (extSnap.coreRunning === true || extSnap.tunFd >= 0);
+    if (extStillActive) {
+      this.sendRuntimeCommand('UPDATE_POWER_MODE', '', '', 0, this.reconnectPolicy.isNetworkAvailable(), undefined, undefined, false, this.allowFreeOsMemoryOnDrop);
+    } else {
+      void this.notificationService.cancelCard();
+    }
     this.probeService.getBridge().flushPendingEvents();
-    void this.notificationService.cancelCard();
   }
 
   private rearmExtensionCommonEvent(): void {
@@ -1058,6 +1068,7 @@ export class ConnectionController {
       gcPauseTotalNs: em.gcPauseTotalNs ?? 0,
       gcCpuFraction: em.gcCpuFraction ?? 0,
       forcedFreeOsCount: em.forcedFreeOsCount ?? 0,
+      freeOsDebouncedCount: em.freeOsDebouncedCount ?? 0,
       effectivePowerMode: em.effectivePowerMode ?? this.lastPowerMode,
       baseMemLimitMb: em.baseMemLimitMb ?? this.userBaseMemLimitMb,
       memLimitMb: em.memLimitMb,
