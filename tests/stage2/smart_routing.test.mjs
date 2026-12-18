@@ -555,14 +555,14 @@ describe('Zero-ID Fallback Path, Batch Preset Activation & Shared Container Noti
     assert.equal(resolvedAfterAi.mode, SplitTunnelMode.ALLOW_LIST);
     assert.deepEqual(resolvedAfterAi.trustedApplications, [DEFAULT_CONSERVATIVE_BUNDLE]);
 
-    // One-tap Smart CN Direct enables OpenAI + ALL 12 Google sub-services while preserving app mode
+    // One-tap Smart CN Direct enables OpenAI (3) + ALL 13 Google sub-services while preserving app mode
     const oneTap = store.applyOneTapSmartCnDirect(SELF_BUNDLE);
     assert.equal(oneTap.ok, true);
     assert.equal(store.getRoutingPolicy(), 'overseas_proxy');
     const afterOneTap = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
     assert.equal(afterOneTap.mode, SplitTunnelMode.ALLOW_LIST);
     assert.deepEqual(afterOneTap.trustedApplications, [DEFAULT_CONSERVATIVE_BUNDLE]);
-    assert.equal(afterOneTap.effectiveServiceIds.length, 15);
+    assert.equal(afterOneTap.effectiveServiceIds.length, 16);
     assert.equal(afterOneTap.requiresScopeConfirmation, true);
 
     // Confirm and verify persistence across restart
@@ -570,7 +570,7 @@ describe('Zero-ID Fallback Path, Batch Preset Activation & Shared Container Noti
     const reloaded = new SplitTunnelStore(storage);
     const reloadedRes = reloaded.resolveEffectiveSplitConfig(SELF_BUNDLE);
     assert.equal(reloadedRes.valid, true);
-    assert.equal(reloadedRes.effectiveServiceIds.length, 15);
+    assert.equal(reloadedRes.effectiveServiceIds.length, 16);
     assert.equal(reloaded.isCategoryEnabled('ai_tools'), true);
 
     // Unenumerable category with no service rules (messaging) honestly explains API 26 boundary
@@ -581,7 +581,7 @@ describe('Zero-ID Fallback Path, Batch Preset Activation & Shared Container Noti
 });
 
 describe('Smart Routing Engine, Split DNS, IPv4/IPv6 & sing-box v1.14.9 Config Compilation', () => {
-  it('enforces exact priority across user exceptions, LAN, OpenAI, all 12 Google services, real CN domains/IPv4/IPv6, and unmatched policies', () => {
+  it('enforces exact priority across user exceptions, LAN, OpenAI, all 13 Google services, real CN domains/IPv4/IPv6, and unmatched policies', () => {
     const { SmartRoutingRules } = SmartRoutingRulesMod;
     const { RulePackManager } = RulePackManagerMod;
     const { InMemoryStorageBackend } = FileStorageBackendMod;
@@ -594,7 +594,7 @@ describe('Smart Routing Engine, Split DNS, IPv4/IPv6 & sing-box v1.14.9 Config C
     const cnCidrs = rpm.getCnIpCidrs();
 
     const allServiceIds = svcDoc.groups.flatMap((g) => g.services.map((s) => s.id));
-    assert.equal(allServiceIds.length, 18);
+    assert.equal(allServiceIds.length, 55);
 
     const overseasSelection = {
       routingPolicy: 'overseas_proxy',
@@ -767,14 +767,14 @@ describe('RulePackManager.ets (Offline SHA-256 Verification, Atomic Update, Roll
     const st1 = mgr.getStatus();
     assert.equal(st1.ready, true);
     assert.equal(st1.verifiedSha256, true);
-    assert.equal(st1.activeVersion, '2026.12.18-r1');
+    assert.equal(st1.activeVersion, '2026.12.18-r2');
     assert.equal(st1.stats.cnIpv4CidrCount, 4131);
     assert.equal(st1.stats.cnIpv6CidrCount, 1292);
     assert.ok(st1.stats.cnDomainSuffixCount >= 2800);
 
-    // Build a valid v2 update with recomputed SHA-256 manifest
+    // Build a valid v3 update with recomputed SHA-256 manifest
     const m2 = JSON.parse(baseline.manifestJson);
-    m2.packVersion = '2026.12.19-r2';
+    m2.packVersion = '2026.12.19-r3';
     const v2Bundle = {
       manifestJson: JSON.stringify(m2, null, 2),
       cnDomainsJson: baseline.cnDomainsJson,
@@ -783,11 +783,11 @@ describe('RulePackManager.ets (Offline SHA-256 Verification, Atomic Update, Roll
     };
     const upRes = mgr.applyVerifiedUpdate(v2Bundle);
     assert.equal(upRes.ok, true);
-    assert.equal(mgr.getStatus().activeVersion, '2026.12.19-r2');
+    assert.equal(mgr.getStatus().activeVersion, '2026.12.19-r3');
     assert.equal(mgr.getStatus().hasRollbackBackup, true);
-    assert.equal(mgr.getStatus().backupVersion, '2026.12.18-r1');
+    assert.equal(mgr.getStatus().backupVersion, '2026.12.18-r2');
 
-    // Tampered SHA-256 update MUST be rejected atomically without touching active v2
+    // Tampered SHA-256 update MUST be rejected atomically without touching active v3
     const tampered = {
       manifestJson: v2Bundle.manifestJson,
       cnDomainsJson: v2Bundle.cnDomainsJson + ' ',
@@ -797,21 +797,21 @@ describe('RulePackManager.ets (Offline SHA-256 Verification, Atomic Update, Roll
     const badRes = mgr.applyVerifiedUpdate(tampered);
     assert.equal(badRes.ok, false);
     assert.equal(badRes.errorCode, 'ERR_RULE_SHA256_MISMATCH');
-    assert.equal(mgr.getStatus().activeVersion, '2026.12.19-r2');
+    assert.equal(mgr.getStatus().activeVersion, '2026.12.19-r3');
 
     // Corrupt active file directly on disk -> new RulePackManager auto-recovers from verified backup!
     storage.writeTextAtomic('rules_active_cn_domains.json', '{corrupt json');
     const recovered = new RulePackManager(storage, nodeSha256Hasher, '/sandbox/rules', baseline);
     assert.equal(recovered.getStatus().verifiedSha256, true);
-    assert.equal(recovered.getStatus().activeVersion, '2026.12.18-r1');
+    assert.equal(recovered.getStatus().activeVersion, '2026.12.18-r2');
     assert.match(recovered.getStatus().lastOperationNote, /自动回滚/);
 
-    // Apply v2 again and test manual rollback
+    // Apply v3 again and test manual rollback
     assert.equal(recovered.applyVerifiedUpdate(v2Bundle).ok, true);
     const rb = recovered.rollbackToPrevious();
     assert.equal(rb.ok, true);
     assert.equal(rb.rolledBack, true);
-    assert.equal(recovered.getStatus().activeVersion, '2026.12.18-r1');
+    assert.equal(recovered.getStatus().activeVersion, '2026.12.18-r2');
   });
 });
 

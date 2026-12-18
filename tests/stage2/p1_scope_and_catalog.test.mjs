@@ -126,13 +126,20 @@ describe('P1: Fixed Round 5 scope-check.mjs regression (ZERO confirmation reuse)
   });
 });
 
-describe('P1: Offline 120-App Search Catalog (12 categories, 120 candidates, 176 aliases, 18/18 examples)', () => {
-  test('2. Catalog matches docs/stage2-app-search-candidates.json counts and passes ALL 18 exactMatchExamples', () => {
+describe('P1: Offline App Search Catalog (12 categories, 120 locked base + 11 overseas = 131 candidates, 292 aliases, 18/18 examples)', () => {
+  test('2. Catalog preserves all 120 locked base candidates, adds 11 overseas entries, and passes ALL 18 exactMatchExamples', () => {
     const doc = JSON.parse(fs.readFileSync(CANDIDATES_DOC_PATH, 'utf8'));
     const engine = new AppSearchEngineMod.AppSearchEngine();
 
     assert.equal(engine.getCategories().length, 12);
-    assert.equal(engine.getAllCandidates().length, 120);
+    assert.equal(engine.getAllCandidates().length, 131);
+
+    // Every single locked Round 5 candidate name must still exist in the catalog
+    const allNames = new Set(engine.getAllCandidates().map((c) => c.name));
+    assert.equal(doc.entries.length, 120);
+    for (const app of doc.entries) {
+      assert.ok(allNames.has(app.name), `Missing locked base candidate: ${app.name}`);
+    }
 
     let aliasTotal = 0;
     let verifiedCount = 0;
@@ -149,7 +156,7 @@ describe('P1: Offline 120-App Search Catalog (12 categories, 120 candidates, 176
       assert.ok(!c.verifiedBundleName.includes('com.tencent.mobileqq'));
       assert.ok(!c.verifiedBundleName.includes('com.whatsapp'));
     }
-    assert.equal(aliasTotal, 176);
+    assert.equal(aliasTotal, 292);
     assert.equal(verifiedCount, 1);
 
     // Verify ALL 18/18 exactMatchExamples

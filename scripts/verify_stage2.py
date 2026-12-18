@@ -477,6 +477,11 @@ def main() -> int:
             if re.search(r"\b(const|let|var)\s*\{[^}]+\}\s*=", line) or re.search(r"\{\s*\.\.\.", line):
                 errors.append(f"{ef}:{idx}: object destructuring/spread violates strict ArkTS")
 
+    if not (REPO_ROOT / "third_party" / "catalog" / "overseas-app-catalog-supplement.json").is_file():
+        errors.append("Missing third_party/catalog/overseas-app-catalog-supplement.json")
+    if not (REPO_ROOT / "docs" / "overseas-routing-coverage-matrix.md").is_file():
+        errors.append("Missing docs/overseas-routing-coverage-matrix.md")
+
     for test_suite in (
         "stage2_core.test.mjs",
         "client_v1.test.mjs",
@@ -488,6 +493,7 @@ def main() -> int:
         "review_fixes_regression.test.mjs",
         "plain_split_ux.test.mjs",
         "airport_and_qr.test.mjs",
+        "overseas_routing_coverage.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():
@@ -503,7 +509,7 @@ def main() -> int:
             print(f"  - {e}")
         return 1
 
-    print("STAGE 2 VERIFICATION PASSED: licenses, MIT offline rule pack, 120-app catalog, lockfile, ohos-go overlay patch, C++ NAPI, Go core, strict API 26 ArkTS decoupling, zero-ID Smart Split UI/vault checks, Round 1-5 evidence integrity, Round 3 & Round 4 repros, and all P0/P1/P2/v1/smart_routing test suites verified.")
+    print("STAGE 2 VERIFICATION PASSED: licenses, MIT offline rule pack (55 services), 131-app catalog (120 base + 11 overseas), lockfile, ohos-go overlay patch, C++ NAPI, Go core, strict API 26 ArkTS decoupling, zero-ID Smart Split UI/vault checks, Round 1-5 evidence integrity, Round 3 & Round 4 repros, and all P0/P1/P2/v1/smart_routing/overseas test suites verified.")
     return 0
 
 
