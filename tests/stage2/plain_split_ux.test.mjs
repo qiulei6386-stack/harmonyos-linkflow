@@ -502,3 +502,519 @@ describe('3. Pending Edit Preview (原状态 vs 改后影响), Cancel Reconnect 
     }
   });
 });
+
+describe('4. Offline-Reproduced False-Effective Regressions (Bugs ①–⑤, Bundled Rule Pack Simulation)', () => {
+  const RULES_DIR = path.join(REPO_ROOT, 'app', 'entry', 'src', 'main', 'resources', 'rawfile', 'rules');
+  const bundledServiceGroups = JSON.parse(fs.readFileSync(path.join(RULES_DIR, 'service_groups.json'), 'utf8'));
+  const bundledCnDomainsDoc = JSON.parse(fs.readFileSync(path.join(RULES_DIR, 'cn_domains.json'), 'utf8'));
+  const bundledCnIpDoc = JSON.parse(fs.readFileSync(path.join(RULES_DIR, 'cn_ip.json'), 'utf8'));
+  const bundledCnFull = bundledCnDomainsDoc.rules[0].domain || [];
+  const bundledCnSuffixes = bundledCnDomainsDoc.rules[0].domain_suffix || [];
+  const bundledCnCidrs = bundledCnIpDoc.rules[0].ip_cidr || [];
+
+  function evaluateBundledTarget(target, resolution) {
+    const { SmartRoutingRules } = SmartRoutingRulesMod;
+    return SmartRoutingRules.evaluateTarget(
+      target,
+      {
+        routingPolicy: resolution.routingPolicy,
+        enabledServiceIds: resolution.enabledServiceIds,
+        userDirectDomains: resolution.userDirectDomains,
+        userProxyDomains: resolution.userProxyDomains
+      },
+      bundledServiceGroups,
+      bundledCnFull,
+      bundledCnSuffixes,
+      bundledCnCidrs
+    );
+  }
+
+  function makeSyncStatus(resolution, opts = {}) {
+    return {
+      isSessionActive: Boolean(opts.isSessionActive),
+      hasReceipt: Boolean(opts.hasReceipt),
+      hasPendingChanges: Boolean(opts.hasPendingChanges),
+      activeSummaryText: opts.activeSummaryText || resolution.summaryText,
+      draftSummaryText: resolution.summaryText,
+      activeFingerprint: opts.hasReceipt ? resolution.candidateScopeFingerprint : '',
+      draftFingerprint: resolution.candidateScopeFingerprint,
+      canReconnectApply: Boolean(opts.hasPendingChanges),
+      canRevertDraft: Boolean(opts.hasPendingChanges),
+      pendingStatusBadgeZh: opts.isSessionActive
+        ? (opts.hasPendingChanges ? '重连后生效' : '正在生效')
+        : '下次连接生效'
+    };
+  }
+
+  test('Bug ①: BYPASS_LIST explicitly excluding Huawei Browser + WhatsApp VPN MUST NOT report effective_service_rule_shared_container', () => {
+    const { ConnectionState, SplitTunnelMode } = ProbeModelsMod;
+    const { SplitTunnelStore } = SplitTunnelStoreMod;
+    const { SplitPlainLanguagePresenter } = SplitPlainLanguagePresenterMod;
+
+    const store = new SplitTunnelStore(new MemoryStorage(), bundledServiceGroups);
+    // Switch to BYPASS_LIST where selectedBundles still holds com.huawei.hmos.browser (explicitly bypassed!)
+    store.setMode(SplitTunnelMode.BYPASS_LIST, false, SELF_BUNDLE);
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    const beforeWa = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.ok(beforeWa.blockedApplications.includes('com.huawei.hmos.browser'));
+    assert.equal(SplitPlainLanguagePresenter.isBrowserManaged(beforeWa), false);
+
+    // Force WhatsApp to VPN while browser is explicitly bypassed
+    store.setAppException('cand_007_whatsapp', 'force_vpn', SELF_BUNDLE);
+    const afterWa = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(afterWa.twoLayerAudit.items.length, 1);
+    const waAudit = afterWa.twoLayerAudit.items[0];
+    assert.equal(waAudit.effectiveStatus, 'blocked_layer1_not_captured');
+    assert.equal(waAudit.effective, false);
+    assert.equal(waAudit.layer1Ok, false);
+    assert.equal(afterWa.twoLayerAudit.effectiveCount, 0);
+    assert.equal(afterWa.twoLayerAudit.conflictCount, 1);
+
+    // Plain rows MUST NOT claim browser took effect, even on a connected session
+    const rows = SplitPlainLanguagePresenter.buildPlainCustomRuleRows(
+      afterWa,
+      makeSyncStatus(afterWa, { isSessionActive: true, hasReceipt: true }),
+      ConnectionState.CONNECTED
+    );
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].isEffective, false);
+    assert.equal(rows[0].statusBadge, '已排除浏览器 · 还没生效');
+    assert.ok(rows[0].detailLine.includes('华为浏览器排除在外'));
+    assert.equal(rows[0].safePlanActionKind, 'include_browser_for_web');
+    assertNoForbiddenJargon(rows[0].statusBadge, 'Bug 1 row badge');
+    assertNoForbiddenJargon(rows[0].detailLine, 'Bug 1 row detail');
+
+    // Explicit user action to include browser removes browser from BYPASS_LIST and requires fresh confirmation
+    const fixRes = store.includeBrowserAndEnableWebRule('cand_007_whatsapp', SELF_BUNDLE);
+    assert.equal(fixRes.ok, true);
+    assert.equal(fixRes.requiresConfirmation, true);
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    const resolvedAfterFix = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(resolvedAfterFix.blockedApplications.includes('com.huawei.hmos.browser'), false);
+    assert.equal(resolvedAfterFix.twoLayerAudit.items[0].effectiveStatus, 'effective_service_rule_shared_container');
+    assert.equal(resolvedAfterFix.twoLayerAudit.items[0].effective, true);
+  });
+
+  test('Bug ②: Manual direct whatsapp.com + WhatsApp VPN reports partial/full override honestly and removes conflicting direct rules ONLY after user confirmation', () => {
+    const { ConnectionState } = ProbeModelsMod;
+    const { SplitTunnelStore } = SplitTunnelStoreMod;
+    const { SplitPlainLanguagePresenter } = SplitPlainLanguagePresenterMod;
+
+    const store = new SplitTunnelStore(new MemoryStorage(), bundledServiceGroups);
+    // Keep an unrelated manual direct domain to ensure confirmed removal only removes conflicting ones
+    store.addUserDomainException('example.cn', 'direct', SELF_BUNDLE);
+    store.addUserDomainException('whatsapp.com', 'direct', SELF_BUNDLE);
+    store.setAppException('cand_007_whatsapp', 'force_vpn', SELF_BUNDLE);
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+
+    const res = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+
+    // Verify exact bundled routing priority: web.whatsapp.com -> user_direct_exception, whatsapp.net -> designated_service
+    const webWaEval = evaluateBundledTarget('web.whatsapp.com', res);
+    assert.equal(webWaEval.outbound, 'direct');
+    assert.equal(webWaEval.priorityLayer, 'user_direct_exception');
+    const waNetEval = evaluateBundledTarget('g.whatsapp.net', res);
+    assert.equal(waNetEval.outbound, 'proxy');
+    assert.equal(waNetEval.priorityLayer, 'designated_service');
+
+    // Audit MUST report partial_overridden_by_user_direct (NEVER blind success!)
+    assert.equal(res.twoLayerAudit.items.length, 1);
+    const auditItem = res.twoLayerAudit.items[0];
+    assert.equal(auditItem.effectiveStatus, 'partial_overridden_by_user_direct');
+    assert.equal(auditItem.effective, false);
+    assert.equal(auditItem.partialEffective, true);
+    assert.deepEqual(auditItem.conflictingDirectDomains, ['whatsapp.com']);
+    assert.ok(auditItem.remainingProxyDomains.includes('whatsapp.net'));
+
+    // Presenter (both picker & custom rows) clearly says "只有部分网站使用 VPN" and offers inspect/keep/confirmed-remove
+    const waCandidate = store.searchCatalogApps('WA', 'all').find((r) => r.candidate.stableId === 'cand_007_whatsapp');
+    const waPlan = SplitPlainLanguagePresenter.evaluateAppOptionPlan(
+      waCandidate,
+      'force_vpn',
+      res,
+      store.getAllApps(),
+      bundledServiceGroups
+    );
+    assert.equal(waPlan.hasConflict, true);
+    assert.ok(waPlan.statusNotice.includes('只有部分网站使用 VPN'));
+    assert.equal(waPlan.conflictingDomainsText, 'whatsapp.com');
+    assert.equal(waPlan.safePlans.some((sp) => sp.actionKind === 'remove_conflicting_direct_domains'), true);
+    assertNoForbiddenJargon(waPlan.statusNotice, 'Bug 2 picker partial notice');
+
+    const rows = SplitPlainLanguagePresenter.buildPlainCustomRuleRows(
+      res,
+      makeSyncStatus(res, { isSessionActive: true, hasReceipt: true }),
+      ConnectionState.CONNECTED
+    );
+    assert.equal(rows[0].isEffective, false);
+    assert.equal(rows[0].isPartialEffective, true);
+    assert.ok(rows[0].statusBadge.includes('只有部分网站使用 VPN'));
+    assert.ok(rows[0].detailLine.includes('只有部分网站使用 VPN'));
+    assert.equal(rows[0].needsSafePlanConfirmation, true);
+    assert.equal(rows[0].safePlanActionKind, 'remove_conflicting_direct_domains');
+    assertNoForbiddenJargon(rows[0].detailLine, 'Bug 2 row partial detail');
+
+    // Full override case: all WhatsApp rule domains manually set direct -> blocked_overridden_by_user_direct
+    store.addUserDomainException('whatsapp.net', 'direct', SELF_BUNDLE);
+    store.addUserDomainException('wa.me', 'direct', SELF_BUNDLE);
+    const fullOverrideRes = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    const fullAudit = fullOverrideRes.twoLayerAudit.items[0];
+    assert.equal(fullAudit.effectiveStatus, 'blocked_overridden_by_user_direct');
+    assert.equal(fullAudit.effective, false);
+    assert.equal(fullAudit.partialEffective, false);
+    const fullPlan = SplitPlainLanguagePresenter.evaluateAppOptionPlan(
+      waCandidate,
+      'force_vpn',
+      fullOverrideRes,
+      store.getAllApps(),
+      bundledServiceGroups
+    );
+    assert.ok(fullPlan.statusNotice.includes('这条设置被已有规则覆盖'));
+    assert.equal(fullPlan.options[1].enabled, false, 'Fully overridden force_vpn must not look freely actionable');
+    const fullRows = SplitPlainLanguagePresenter.buildPlainCustomRuleRows(
+      fullOverrideRes,
+      makeSyncStatus(fullOverrideRes, { isSessionActive: true, hasReceipt: true }),
+      ConnectionState.CONNECTED
+    );
+    assert.ok(fullRows[0].detailLine.includes('这条设置被已有规则覆盖'));
+    assertNoForbiddenJargon(fullRows[0].detailLine, 'Bug 2 row full override detail');
+
+    // User explicitly confirms removal of conflicting direct domains -> widens proxy coverage -> requires scope confirmation
+    const rmRes = store.removeConflictingDirectDomainsForCandidate('cand_007_whatsapp', SELF_BUNDLE);
+    assert.equal(rmRes.ok, true);
+    assert.equal(rmRes.affectedCount, 3);
+    assert.equal(rmRes.requiresConfirmation, true);
+    assert.deepEqual(store.getUserDirectDomains(), ['example.cn'], 'Unrelated manual direct rule must remain untouched');
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    const afterConfirmRes = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(afterConfirmRes.twoLayerAudit.items[0].effectiveStatus, 'effective_service_rule_shared_container');
+    assert.equal(evaluateBundledTarget('web.whatsapp.com', afterConfirmRes).outbound, 'proxy');
+  });
+
+  test('Bug ③: Verified QQ safe plan -> revert QQ to auto clearly distinguishes removing single-app rule vs restoring prior overall mode (no silent scope mutation)', () => {
+    const { SplitTunnelMode } = ProbeModelsMod;
+    const { SplitTunnelStore } = SplitTunnelStoreMod;
+    const { SplitPlainLanguagePresenter } = SplitPlainLanguagePresenterMod;
+
+    const storage = new MemoryStorage();
+    const store = new SplitTunnelStore(storage, bundledServiceGroups);
+    const SIM_QQ_BUNDLE = 'com.sim.ohos.qq.demo';
+    store.setVerifiedIdentityOverrides(
+      [{ stableId: 'cand_001_qq', bundleName: SIM_QQ_BUNDLE, sourceZh: 'offline-sim' }],
+      SELF_BUNDLE
+    );
+
+    // Enter safe plan ("只选 QQ + 全部代理") and confirm
+    const safeRes = store.applySafeForceVpnPlanForCandidate('cand_001_qq', SELF_BUNDLE);
+    assert.equal(safeRes.ok, true);
+    assert.equal(safeRes.requiresConfirmation, true);
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+
+    const afterSafe = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(afterSafe.mode, SplitTunnelMode.ALLOW_LIST);
+    assert.deepEqual(afterSafe.trustedApplications, [SIM_QQ_BUNDLE]);
+    assert.equal(afterSafe.routingPolicy, 'global_proxy');
+
+    // Clicking "自动" ONLY removes QQ's single-app record; MUST NOT silently mutate overall mode/scope!
+    const autoRes = store.setAppException('cand_001_qq', 'auto', SELF_BUNDLE);
+    assert.equal(autoRes.ok, true);
+    assert.equal(store.getAppExceptions().length, 0);
+
+    // Reload from storage to confirm both scope and preSafePlanScopeSnapshot persist cleanly
+    const reloaded = new SplitTunnelStore(storage, bundledServiceGroups);
+    const resAfterAuto = reloaded.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(resAfterAuto.mode, SplitTunnelMode.ALLOW_LIST);
+    assert.deepEqual(resAfterAuto.trustedApplications, [SIM_QQ_BUNDLE]);
+    assert.equal(resAfterAuto.routingPolicy, 'global_proxy');
+
+    // Both Home & SplitTunnel summaries honestly reflect the still-active "只管 QQ · 全部用 VPN"
+    const summary = SplitPlainLanguagePresenter.buildPlainSummary(
+      resAfterAuto,
+      false,
+      false,
+      reloaded.getAllApps(),
+      reloaded.getKnownBundleNameMap()
+    );
+    assert.ok(summary.managedAppsLine.includes('QQ'));
+    assert.ok(summary.headline.includes('全部用 VPN'));
+    assertNoForbiddenJargon(summary.explanation, 'Bug 3 summary after auto');
+
+    // Pre-safe-plan restore preview explicitly separates "移除单独设置" vs "恢复之前的上网方式"
+    const preSnap = reloaded.getPreSafePlanScopeSnapshot();
+    assert.ok(preSnap !== null);
+    const restorePreview = SplitPlainLanguagePresenter.buildPreSafePlanRestorePreview(
+      preSnap,
+      resAfterAuto,
+      reloaded.getAllApps(),
+      reloaded.getKnownBundleNameMap()
+    );
+    assert.equal(restorePreview.available, true);
+    assert.ok(restorePreview.currentModeLine.includes('QQ') && restorePreview.currentModeLine.includes('全部用 VPN'));
+    assert.ok(restorePreview.previousModeLine.includes('华为浏览器') && restorePreview.previousModeLine.includes('自动选择'));
+    assert.ok(restorePreview.differenceSummary.includes('移除单独设置'));
+    assertNoForbiddenJargon(restorePreview.differenceSummary, 'Bug 3 differenceSummary');
+    assertNoForbiddenJargon(restorePreview.impactNote, 'Bug 3 impactNote');
+
+    // User explicitly confirms restoring prior overall mode -> cleanly returns to browser-only auto
+    const restoredMut = reloaded.restorePreSafePlanScope('cand_001_qq', SELF_BUNDLE);
+    assert.equal(restoredMut.ok, true);
+    const resRestored = reloaded.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(resRestored.mode, SplitTunnelMode.ALLOW_LIST);
+    assert.deepEqual(resRestored.trustedApplications, ['com.huawei.hmos.browser']);
+    assert.equal(resRestored.routingPolicy, 'overseas_proxy');
+    assert.equal(reloaded.getPreSafePlanScopeSnapshot(), null);
+
+    // Widening restore case: if prior mode was ALL_APPS + overseas_proxy, restoring requires confirmation AND cancel keeps QQ safe plan intact!
+    const storage2 = new MemoryStorage();
+    const s2 = new SplitTunnelStore(storage2, bundledServiceGroups);
+    s2.setVerifiedIdentityOverrides(
+      [{ stableId: 'cand_001_qq', bundleName: SIM_QQ_BUNDLE, sourceZh: 'offline-sim' }],
+      SELF_BUNDLE
+    );
+    s2.setMode(SplitTunnelMode.ALL_APPS, false, SELF_BUNDLE);
+    s2.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    s2.applySafeForceVpnPlanForCandidate('cand_001_qq', SELF_BUNDLE);
+    s2.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    const widenRestore = s2.restorePreSafePlanScope('cand_001_qq', SELF_BUNDLE);
+    assert.equal(widenRestore.ok, true);
+    assert.equal(widenRestore.requiresConfirmation, true, 'Restoring to wider ALL_APPS MUST require confirmation');
+    s2.cancelPendingScopeExpansion();
+    const afterCancelRestore = s2.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(afterCancelRestore.mode, SplitTunnelMode.ALLOW_LIST);
+    assert.deepEqual(afterCancelRestore.trustedApplications, [SIM_QQ_BUNDLE]);
+    assert.ok(s2.getPreSafePlanScopeSnapshot() !== null, 'Cancelling widening restore must preserve preSafePlan snapshot');
+  });
+
+  test('Bug ④ (Critical Regression): Cancel global_proxy expansion + revert WhatsApp + reload MUST NOT leak whatsapp_core; verified hand-selected QQ MUST NOT be deleted on revert', () => {
+    const { SplitTunnelMode } = ProbeModelsMod;
+    const { SplitTunnelStore } = SplitTunnelStoreMod;
+
+    // 1. Exact offline repro (designated_only -> WhatsApp VPN & confirm -> global_proxy -> cancel -> WhatsApp auto -> reload)
+    const storage = new MemoryStorage();
+    const store = new SplitTunnelStore(storage, bundledServiceGroups);
+    store.setRoutingPolicy('designated_only', SELF_BUNDLE);
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+
+    store.setAppException('cand_007_whatsapp', 'force_vpn', SELF_BUNDLE);
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    assert.deepEqual(store.getManualEnabledServiceIds(), [], 'Manual services must stay separate from appException-derived whatsapp_core');
+    assert.ok(store.resolveEffectiveSplitConfig(SELF_BUNDLE).effectiveServiceIds.includes('whatsapp_core'));
+
+    // Expand to global_proxy, then cancel expansion
+    const expRes = store.setRoutingPolicy('global_proxy', SELF_BUNDLE);
+    assert.equal(expRes.requiresConfirmation, true);
+    store.cancelPendingScopeExpansion();
+    assert.deepEqual(
+      store.getManualEnabledServiceIds(),
+      [],
+      'cancelPendingScopeExpansion MUST NOT copy derived whatsapp_core into manual enabledServiceIds!'
+    );
+
+    // Revert WhatsApp back to auto and reload from persisted storage
+    store.setAppException('cand_007_whatsapp', 'auto', SELF_BUNDLE);
+    const reloaded = new SplitTunnelStore(storage, bundledServiceGroups);
+    const reloadedRes = reloaded.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(reloaded.getAppExceptions().length, 0);
+    assert.deepEqual(reloaded.getManualEnabledServiceIds(), []);
+    assert.deepEqual(reloadedRes.enabledServiceIds, []);
+    assert.deepEqual(reloadedRes.effectiveServiceIds, []);
+    assert.equal(
+      evaluateBundledTarget('web.whatsapp.com', reloadedRes).outbound,
+      'direct',
+      'After reverting WhatsApp to auto and reloading, web.whatsapp.com MUST route direct under designated_only!'
+    );
+
+    // 2. Control group (omitting cancel step) also cleanly restores
+    const ctrlStorage = new MemoryStorage();
+    const ctrl = new SplitTunnelStore(ctrlStorage, bundledServiceGroups);
+    ctrl.setRoutingPolicy('designated_only', SELF_BUNDLE);
+    ctrl.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    ctrl.setAppException('cand_007_whatsapp', 'force_vpn', SELF_BUNDLE);
+    ctrl.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    ctrl.setAppException('cand_007_whatsapp', 'auto', SELF_BUNDLE);
+    const ctrlReloaded = new SplitTunnelStore(ctrlStorage, bundledServiceGroups);
+    assert.deepEqual(ctrlReloaded.resolveEffectiveSplitConfig(SELF_BUNDLE).effectiveServiceIds, []);
+    assert.equal(evaluateBundledTarget('web.whatsapp.com', ctrlReloaded.resolveEffectiveSplitConfig(SELF_BUNDLE)).outbound, 'direct');
+
+    // 3. Legacy persisted doc without confirmedManualEnabledServiceIds migrates safely without polluting whatsapp_core
+    const legacyDoc = JSON.parse(storage.readText('linkflow_split_tunnel_v1.json'));
+    // Reconstruct pre-fix legacy confirmed snapshot that stored merged whatsapp_core
+    store.setAppException('cand_007_whatsapp', 'force_vpn', SELF_BUNDLE);
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    const snapJson = JSON.parse(storage.readText('linkflow_split_tunnel_v1.json'));
+    delete snapJson.confirmedManualEnabledServiceIds;
+    storage.writeTextAtomic('linkflow_split_tunnel_v1.json', JSON.stringify(snapJson));
+    const migrated = new SplitTunnelStore(storage, bundledServiceGroups);
+    migrated.setRoutingPolicy('global_proxy', SELF_BUNDLE);
+    migrated.cancelPendingScopeExpansion();
+    migrated.setAppException('cand_007_whatsapp', 'auto', SELF_BUNDLE);
+    assert.deepEqual(migrated.resolveEffectiveSplitConfig(SELF_BUNDLE).effectiveServiceIds, []);
+    assert.ok(legacyDoc.schemaVersion === 2);
+
+    // 4. Verified QQ originally manually selected BEFORE app exception MUST NOT be deleted by cancel/revert
+    const qqStorage = new MemoryStorage();
+    const qqStore = new SplitTunnelStore(qqStorage, bundledServiceGroups);
+    const SIM_QQ_BUNDLE = 'com.sim.ohos.qq.demo';
+    qqStore.setVerifiedIdentityOverrides(
+      [{ stableId: 'cand_001_qq', bundleName: SIM_QQ_BUNDLE, sourceZh: 'offline-sim' }],
+      SELF_BUNDLE
+    );
+    // User manually selects QQ in ALLOW_LIST first and confirms
+    qqStore.toggleAppSelection(SIM_QQ_BUNDLE, SELF_BUNDLE);
+    qqStore.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    assert.ok(qqStore.resolveEffectiveSplitConfig(SELF_BUNDLE).trustedApplications.includes(SIM_QQ_BUNDLE));
+
+    // User sets QQ app exception, attempts global_proxy expansion, cancels, then reverts QQ exception to auto
+    qqStore.setAppException('cand_001_qq', 'force_vpn', SELF_BUNDLE);
+    qqStore.setRoutingPolicy('global_proxy', SELF_BUNDLE);
+    qqStore.cancelPendingScopeExpansion();
+    qqStore.setAppException('cand_001_qq', 'auto', SELF_BUNDLE);
+    const qqReloaded = new SplitTunnelStore(qqStorage, bundledServiceGroups);
+    const qqAfter = qqReloaded.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(qqAfter.mode, SplitTunnelMode.ALLOW_LIST);
+    assert.ok(
+      qqAfter.trustedApplications.includes(SIM_QQ_BUNDLE),
+      'Reverting QQ app exception MUST NEVER delete QQ when user originally manually selected it!'
+    );
+
+    // Contrast: when QQ was NOT manually selected beforehand, adding via setAppException and reverting to auto DOES clean it up
+    const qqAutoOnly = new SplitTunnelStore(new MemoryStorage(), bundledServiceGroups);
+    qqAutoOnly.setVerifiedIdentityOverrides(
+      [{ stableId: 'cand_001_qq', bundleName: SIM_QQ_BUNDLE, sourceZh: 'offline-sim' }],
+      SELF_BUNDLE
+    );
+    qqAutoOnly.setAppException('cand_001_qq', 'force_vpn', SELF_BUNDLE);
+    assert.ok(qqAutoOnly.resolveEffectiveSplitConfig(SELF_BUNDLE).trustedApplications.includes(SIM_QQ_BUNDLE));
+    qqAutoOnly.setAppException('cand_001_qq', 'auto', SELF_BUNDLE);
+    assert.equal(
+      qqAutoOnly.resolveEffectiveSplitConfig(SELF_BUNDLE).trustedApplications.includes(SIM_QQ_BUNDLE),
+      false,
+      'When QQ was only added by setAppException, reverting to auto cleanly removes it'
+    );
+  });
+
+  test('Bug ⑤: designated_only with zero services + Huawei Browser VPN MUST NOT report effective; unconfirmed, pre-reconnect, and failed sessions NEVER declare active success', () => {
+    const { ConnectionState } = ProbeModelsMod;
+    const { SplitTunnelStore } = SplitTunnelStoreMod;
+    const { SplitPlainLanguagePresenter } = SplitPlainLanguagePresenterMod;
+
+    const store = new SplitTunnelStore(new MemoryStorage(), bundledServiceGroups);
+    store.setRoutingPolicy('designated_only', SELF_BUNDLE);
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    store.setAppException('cand_051_huaweiliulanqi', 'force_vpn', SELF_BUNDLE);
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+
+    const resZero = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+
+    // Actual bundled routing evaluation: Google, Baidu, and WhatsApp web ALL route direct!
+    assert.equal(evaluateBundledTarget('www.google.com', resZero).outbound, 'direct');
+    assert.equal(evaluateBundledTarget('www.baidu.com', resZero).outbound, 'direct');
+    assert.equal(evaluateBundledTarget('web.whatsapp.com', resZero).outbound, 'direct');
+
+    // Audit MUST report blocked_designated_only_no_proxy_rules (NEVER effective_native_and_core!)
+    assert.equal(resZero.twoLayerAudit.items.length, 1);
+    assert.equal(resZero.twoLayerAudit.items[0].effectiveStatus, 'blocked_designated_only_no_proxy_rules');
+    assert.equal(resZero.twoLayerAudit.items[0].effective, false);
+    assert.equal(resZero.twoLayerAudit.items[0].layer2Ok, false);
+    assert.equal(resZero.twoLayerAudit.effectiveCount, 0);
+    assert.equal(resZero.twoLayerAudit.conflictCount, 1);
+
+    // Picker disables misleading force_vpn on Huawei Browser under designated_only + 0 services
+    const browserItem = store.searchCatalogApps('华为浏览器', 'all').find((r) => r.candidate.stableId === 'cand_051_huaweiliulanqi');
+    const browserPlan = SplitPlainLanguagePresenter.evaluateAppOptionPlan(
+      browserItem,
+      'force_vpn',
+      resZero,
+      store.getAllApps(),
+      bundledServiceGroups
+    );
+    assert.equal(browserPlan.options[1].enabled, false);
+    assert.equal(browserPlan.safePlans.some((sp) => sp.actionKind === 'switch_to_auto_select'), true);
+    assertNoForbiddenJargon(browserPlan.statusNotice, 'Bug 5 browser picker notice');
+
+    // Custom rows also refuse to claim active even when session is CONNECTED
+    const zeroRows = SplitPlainLanguagePresenter.buildPlainCustomRuleRows(
+      resZero,
+      makeSyncStatus(resZero, { isSessionActive: true, hasReceipt: true }),
+      ConnectionState.CONNECTED
+    );
+    assert.equal(zeroRows[0].isEffective, false);
+    assert.equal(zeroRows[0].statusBadge, '未选指定网站 · 还没生效');
+    assertNoForbiddenJargon(zeroRows[0].detailLine, 'Bug 5 zero-service row detail');
+
+    // With 1 designated service enabled (openai_chatgpt_web), designated_only reports partial_designated_only_scope
+    store.toggleServiceItem('openai_chatgpt_web', true, SELF_BUNDLE);
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    const resPartial = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(evaluateBundledTarget('chatgpt.com', resPartial).outbound, 'proxy');
+    assert.equal(evaluateBundledTarget('www.google.com', resPartial).outbound, 'direct');
+    assert.equal(resPartial.twoLayerAudit.items[0].effectiveStatus, 'partial_designated_only_scope');
+    assert.equal(resPartial.twoLayerAudit.items[0].effective, false);
+    assert.equal(resPartial.twoLayerAudit.items[0].partialEffective, true);
+
+    // Now test session & confirmation honesty when rules themselves ARE valid (overseas_proxy + WhatsApp web)
+    const sHonest = new SplitTunnelStore(new MemoryStorage(), bundledServiceGroups);
+    sHonest.setAppException('cand_007_whatsapp', 'force_vpn', SELF_BUNDLE);
+    // 1. Unconfirmed scope -> NEVER active
+    const unconfirmedRes = sHonest.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(unconfirmedRes.requiresScopeConfirmation, true);
+    const unconfirmedRows = SplitPlainLanguagePresenter.buildPlainCustomRuleRows(
+      unconfirmedRes,
+      makeSyncStatus(unconfirmedRes, { isSessionActive: true, hasReceipt: true }),
+      ConnectionState.CONNECTED
+    );
+    assert.equal(unconfirmedRows[0].isEffective, false);
+    assert.ok(unconfirmedRows[0].statusBadge.includes('待确认范围 · 还没生效'));
+
+    // Confirm scope now
+    sHonest.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    const confirmedRes = sHonest.resolveEffectiveSplitConfig(SELF_BUNDLE);
+
+    // 2. Pre-reconnect (hasPendingChanges === true while connected on old session) -> NEVER active
+    const pendingRows = SplitPlainLanguagePresenter.buildPlainCustomRuleRows(
+      confirmedRes,
+      makeSyncStatus(confirmedRes, { isSessionActive: true, hasReceipt: true, hasPendingChanges: true }),
+      ConnectionState.CONNECTED
+    );
+    assert.equal(pendingRows[0].isEffective, false);
+    assert.ok(pendingRows[0].statusBadge.includes('重连后生效'));
+
+    // 3. Recovery failed / FAILED / ACTION_REQUIRED -> NEVER active
+    const failedRows = SplitPlainLanguagePresenter.buildPlainCustomRuleRows(
+      confirmedRes,
+      makeSyncStatus(confirmedRes, { isSessionActive: false, hasReceipt: false }),
+      ConnectionState.FAILED
+    );
+    assert.equal(failedRows[0].isEffective, false);
+    assert.ok(failedRows[0].statusBadge.includes('连接未成功 · 还没生效'));
+    const failedSummary = SplitPlainLanguagePresenter.buildPlainSummary(
+      confirmedRes,
+      false,
+      false,
+      sHonest.getAllApps(),
+      sHonest.getKnownBundleNameMap(),
+      ConnectionState.FAILED
+    );
+    assert.equal(failedSummary.lifecycleBadge, '连接未成功 · 还没生效');
+    assertNoForbiddenJargon(failedSummary.lifecycleBadge, 'Bug 5 failed summary badge');
+
+    // 4. Connected without verified receipt -> NEVER active
+    const noReceiptRows = SplitPlainLanguagePresenter.buildPlainCustomRuleRows(
+      confirmedRes,
+      makeSyncStatus(confirmedRes, { isSessionActive: true, hasReceipt: false, hasPendingChanges: false }),
+      ConnectionState.CONNECTED
+    );
+    assert.equal(noReceiptRows[0].isEffective, false);
+    assert.ok(noReceiptRows[0].statusBadge.includes('暂无法核实是否生效'));
+
+    // 5. ONLY when confirmed + CONNECTED + hasReceipt + !hasPendingChanges + audit ok -> isEffective === true!
+    const liveRows = SplitPlainLanguagePresenter.buildPlainCustomRuleRows(
+      confirmedRes,
+      makeSyncStatus(confirmedRes, { isSessionActive: true, hasReceipt: true, hasPendingChanges: false }),
+      ConnectionState.CONNECTED
+    );
+    assert.equal(liveRows[0].isEffective, true);
+    assert.equal(liveRows[0].statusBadge, '仅浏览器网站 · 正在生效');
+  });
+});
+
