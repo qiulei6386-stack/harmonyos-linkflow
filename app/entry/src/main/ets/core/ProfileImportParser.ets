@@ -1,11 +1,27 @@
 import { Sanitizer } from '../common/Sanitizer';
+import { AirportSubscriptionParser } from './AirportSubscriptionParser';
+import type {
+  ParsedWsPathResult,
+  QrDeepLinkUnwrapResult,
+  StructuredNodeEntry,
+  StructuredSubscriptionParseResult
+} from './AirportSubscriptionParser';
 import { ProfileConfigManager } from './ProfileConfigManager';
-import type { AuthorizedOutboundProfile, ConfigValidationResult, RealityProfile } from './ProfileConfigManager';
+import type {
+  AuthorizedOutboundProfile,
+  ConfigValidationResult,
+  Hysteria2Options,
+  RealityProfile,
+  ShadowsocksPluginOptions,
+  TransportProfile,
+  TuicOptions
+} from './ProfileConfigManager';
 
 export type ImportSourceKind = 'single_uri' | 'offline_body' | 'https_subscription' | 'manual_form';
 
-export const MAX_IMPORT_BODY_CHARS: number = 262144;
-export const MAX_IMPORT_NODES_PER_BATCH: number = 64;
+// Raised for real airport Clash YAML / sing-box JSON / Base64 subscriptions (2 MiB / 256 nodes).
+export const MAX_IMPORT_BODY_CHARS: number = 2 * 1024 * 1024;
+export const MAX_IMPORT_NODES_PER_BATCH: number = 256;
 export const MAX_DISPLAY_NAME_LENGTH: number = 48;
 const MAX_FAILURE_REASONS_DISPLAY: number = 12;
 
@@ -31,9 +47,11 @@ export interface ProfileImportPreview {
   warnings: Array<string>;
   failureReasons?: Array<string>;
   detectedKind?: UniversalInputKind;
+  detectedFormatLabel?: string;
   requiresExplicitFetch?: boolean;
   normalizedHttpsUrl?: string;
   maskedSubscriptionHost?: string;
+  suggestedSubName?: string;
 }
 
 export interface SubscriptionUrlValidation {
@@ -53,10 +71,35 @@ interface SingleUriParseAttempt {
   failureReason: string;
 }
 
+interface ParsedUriProfileResult {
+  profile: AuthorizedOutboundProfile;
+  displayName: string;
+}
+
 interface ExpandedImportLine {
   lineNumber: number;
   text: string;
   fromInlineBase64: boolean;
+}
+
+interface VmessJsonPayload {
+  v?: string | number;
+  ps?: string;
+  add?: string;
+  port?: string | number;
+  id?: string;
+  aid?: string | number;
+  scy?: string;
+  net?: string;
+  type?: string;
+  host?: string;
+  path?: string;
+  tls?: string;
+  sni?: string;
+  alpn?: string;
+  fp?: string;
+  insecure?: string | number | boolean;
+  allowInsecure?: string | number | boolean;
 }
 
 export type AutoImportDetectedKind = 'empty' | 'https_subscription' | 'single_uri' | 'offline_body';
@@ -68,7 +111,10 @@ export type UniversalInputKind =
   | 'single_uri'
   | 'mixed_multiline'
   | 'plaintext_subscription'
-  | 'base64_subscription';
+  | 'base64_subscription'
+  | 'clash_yaml_subscription'
+  | 'singbox_json_subscription'
+  | 'sip008_json_subscription';
 
 const BASE64_ALPHABET: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
@@ -92,9 +138,10 @@ export class ProfileImportParser {
   }
 
   /**
-   * Fine-grained single-input auto-classifier for the unified Profiles input box:
-   * distinguishes empty, HTTPS subscription URL, rejected plaintext HTTP URL, single node URI,
-   * Base64 subscription body, plaintext multi-node subscription body, and mixed multi-line paste.
+   * Fine-grained single-input auto-classifier for the unified Profiles input box & QR scanner:
+   * distinguishes empty, HTTPS subscription URL (including unwrapped sub://, clash://, sing-box://,
+   * hiddify:// deep links), rejected plaintext HTTP URL, Clash/Mihomo YAML, sing-box JSON, SIP008 JSON,
+   * single node URI, Base64 subscription body, plaintext multi-node subscription body, and mixed multi-line paste.
    * Pure offline inspection: NEVER reads clipboard and NEVER performs any network fetch.
    */
   public static classifyUniversalInput(rawInput: string): UniversalInputKind {
@@ -102,6 +149,18 @@ export class ProfileImportParser {
     if (cleaned.length === 0) {
       return 'empty';
     }
+
+    // Check structured airport subscription formats first (JSON / Clash YAML)
+    if (AirportSubscriptionParser.isSingBoxJsonSubscription(cleaned)) {
+      return 'singbox_json_subscription';
+    }
+    if (AirportSubscriptionParser.isSip008JsonSubscription(cleaned)) {
+      return 'sip008_json_subscription';
+    }
+    if (AirportSubscriptionParser.isClashYamlSubscription(cleaned)) {
+      return 'clash_yaml_subscription';
+    }
+
     const rawLines: Array<string> = cleaned
       .split(/\r?\n/)
       .map((l: string) => l.trim().replace(/[\u200B\uFEFF]/g, ''))
@@ -109,6 +168,23 @@ export class ProfileImportParser {
 
     if (rawLines.length === 1) {
       const single: string = rawLines[0];
+      // Unwrap airport QR deep links (sub://, clash://, clashmeta://, mihomo://, sing-box://, hiddify://)
+      const unwrapped: QrDeepLinkUnwrapResult = AirportSubscriptionParser.unwrapQrOrDeepLink(
+        single,
+        ProfileImportParser.decodeBase64ToUtf8
+      );
+      if (unwrapped.unwrapped) {
+        if (unwrapped.rejectedReason.length > 0) {
+          if (/HTTP/i.test(unwrapped.rejectedReason) || /^http:\/\//i.test(unwrapped.targetText)) {
+            return 'http_rejected';
+          }
+          return 'single_uri';
+        }
+        if (/^https:\/\//i.test(unwrapped.targetText)) {
+          return 'https_subscription';
+        }
+      }
+
       if (/^https:\/\//i.test(single)) {
         return 'https_subscription';
       }
@@ -119,7 +195,7 @@ export class ProfileImportParser {
         return 'single_uri';
       }
       const decodedSingle: string | null = ProfileImportParser.tryDecodeBase64Subscription(single);
-      if (decodedSingle !== null && ProfileImportParser.looksLikeSupportedUriList(decodedSingle)) {
+      if (decodedSingle !== null && ProfileImportParser.looksLikeAnySubscriptionPayload(decodedSingle)) {
         return 'base64_subscription';
       }
       if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(single)) {
@@ -130,7 +206,7 @@ export class ProfileImportParser {
 
     if (!ProfileImportParser.looksLikeSupportedUriList(cleaned)) {
       const decodedWhole: string | null = ProfileImportParser.tryDecodeBase64Subscription(cleaned);
-      if (decodedWhole !== null && ProfileImportParser.looksLikeSupportedUriList(decodedWhole)) {
+      if (decodedWhole !== null && ProfileImportParser.looksLikeAnySubscriptionPayload(decodedWhole)) {
         return 'base64_subscription';
       }
     }
@@ -158,22 +234,22 @@ export class ProfileImportParser {
   }
 
   /**
-   * Single-input universal parser: accepts single URI, mixed multi-line input (mixed protocols,
-   * comments, invalid lines, embedded Base64 lines), plaintext subscription body, Base64/Base64URL
-   * subscription body, or HTTPS subscription URL (never auto-fetches; returns requiresExplicitFetch=true).
+   * Single-input universal parser: accepts single URI, mixed multi-line input, Clash/Mihomo YAML,
+   * sing-box JSON, SIP008 JSON, plaintext/Base64/Base64URL subscription body, HTTPS subscription URL,
+   * or airport QR deep link (`sub://`, `clash://`, `sing-box://`, `hiddify://`).
+   * NEVER auto-fetches any URL; HTTPS sources always return `requiresExplicitFetch: true`.
    */
   public static parseUniversalInput(
     rawInput: string,
     existingDedupHashes?: Set<string>
   ): ProfileImportPreview {
-    const kind: UniversalInputKind = ProfileImportParser.classifyUniversalInput(rawInput);
     const trimmed: string = rawInput.trim().replace(/[\u200B\uFEFF]/g, '');
-
-    if (kind === 'empty') {
+    if (trimmed.length === 0) {
       return {
         valid: false,
         sourceKind: 'single_uri',
         detectedKind: 'empty',
+        detectedFormatLabel: '',
         requiresExplicitFetch: false,
         decodedFromBase64: false,
         totalLinesScanned: 0,
@@ -181,11 +257,84 @@ export class ProfileImportParser {
         invalidCount: 0,
         duplicateCount: 0,
         truncatedCount: 0,
-        errors: ['请先主动粘贴节点链接、混合多行文本、订阅正文或 HTTPS 订阅地址。'],
+        errors: ['请先主动粘贴节点链接、机场订阅正文（Base64 / Clash YAML / sing-box JSON）或 HTTPS 订阅地址，也可点击扫码导入。'],
         warnings: [],
         failureReasons: []
       };
     }
+
+    // Check single-line airport QR deep link unwrap first so errors & suggestedName are preserved
+    if (!/[\r\n]/.test(trimmed)) {
+      const unwrap: QrDeepLinkUnwrapResult = AirportSubscriptionParser.unwrapQrOrDeepLink(
+        trimmed,
+        ProfileImportParser.decodeBase64ToUtf8
+      );
+      if (unwrap.unwrapped) {
+        if (unwrap.rejectedReason.length > 0) {
+          const isHttp: boolean = /HTTP/i.test(unwrap.rejectedReason) || /^http:\/\//i.test(unwrap.targetText);
+          return {
+            valid: false,
+            sourceKind: 'https_subscription',
+            detectedKind: isHttp ? 'http_rejected' : 'single_uri',
+            detectedFormatLabel: unwrap.schemeLabel,
+            requiresExplicitFetch: false,
+            decodedFromBase64: false,
+            totalLinesScanned: 1,
+            candidates: [],
+            invalidCount: 1,
+            duplicateCount: 0,
+            truncatedCount: 0,
+            errors: [unwrap.rejectedReason],
+            warnings: [],
+            failureReasons: [unwrap.rejectedReason],
+            suggestedSubName: unwrap.suggestedName
+          };
+        }
+        const urlCheck: SubscriptionUrlValidation = ProfileImportParser.validateSubscriptionUrl(unwrap.targetText);
+        if (!urlCheck.valid) {
+          return {
+            valid: false,
+            sourceKind: 'https_subscription',
+            detectedKind: 'https_subscription',
+            detectedFormatLabel: `${unwrap.schemeLabel} 订阅链接`,
+            requiresExplicitFetch: false,
+            normalizedHttpsUrl: '',
+            maskedSubscriptionHost: urlCheck.maskedHost,
+            decodedFromBase64: false,
+            totalLinesScanned: 1,
+            candidates: [],
+            invalidCount: 1,
+            duplicateCount: 0,
+            truncatedCount: 0,
+            errors: urlCheck.errors,
+            warnings: [],
+            failureReasons: urlCheck.errors,
+            suggestedSubName: unwrap.suggestedName
+          };
+        }
+        return {
+          valid: false,
+          sourceKind: 'https_subscription',
+          detectedKind: 'https_subscription',
+          detectedFormatLabel: `${unwrap.schemeLabel} 机场订阅`,
+          requiresExplicitFetch: true,
+          normalizedHttpsUrl: urlCheck.normalizedUrl,
+          maskedSubscriptionHost: urlCheck.maskedHost,
+          suggestedSubName: unwrap.suggestedName,
+          decodedFromBase64: false,
+          totalLinesScanned: 1,
+          candidates: [],
+          invalidCount: 0,
+          duplicateCount: 0,
+          truncatedCount: 0,
+          errors: [],
+          warnings: [`已从 ${unwrap.schemeLabel} 解析出加密 HTTPS 订阅来源 (${urlCheck.maskedHost})，仅在您点击“读取订阅并预览”后单次拉取。`],
+          failureReasons: []
+        };
+      }
+    }
+
+    const kind: UniversalInputKind = ProfileImportParser.classifyUniversalInput(trimmed);
 
     if (kind === 'http_rejected') {
       const reason: string = '已拒绝明文 HTTP 链接：订阅更新仅支持 HTTPS 加密地址（禁止明文 HTTP 与自动跳转）。';
@@ -193,6 +342,7 @@ export class ProfileImportParser {
         valid: false,
         sourceKind: 'https_subscription',
         detectedKind: 'http_rejected',
+        detectedFormatLabel: '明文 HTTP（已拒绝）',
         requiresExplicitFetch: false,
         decodedFromBase64: false,
         totalLinesScanned: 1,
@@ -213,6 +363,7 @@ export class ProfileImportParser {
           valid: false,
           sourceKind: 'https_subscription',
           detectedKind: 'https_subscription',
+          detectedFormatLabel: 'HTTPS 订阅',
           requiresExplicitFetch: false,
           normalizedHttpsUrl: '',
           maskedSubscriptionHost: urlCheck.maskedHost,
@@ -231,6 +382,7 @@ export class ProfileImportParser {
         valid: false,
         sourceKind: 'https_subscription',
         detectedKind: 'https_subscription',
+        detectedFormatLabel: 'HTTPS 机场订阅',
         requiresExplicitFetch: true,
         normalizedHttpsUrl: urlCheck.normalizedUrl,
         maskedSubscriptionHost: urlCheck.maskedHost,
@@ -252,11 +404,45 @@ export class ProfileImportParser {
       mappedSource,
       existingDedupHashes
     );
-    preview.detectedKind = preview.decodedFromBase64 && kind !== 'mixed_multiline'
-      ? 'base64_subscription'
-      : kind;
+    if (preview.detectedKind === undefined) {
+      preview.detectedKind = preview.decodedFromBase64 && kind !== 'mixed_multiline'
+        ? 'base64_subscription'
+        : kind;
+    }
     preview.requiresExplicitFetch = false;
     return preview;
+  }
+
+  /**
+   * Dedicated entry point for QR code scan results (camera or gallery).
+   * Unwraps airport QR deep links (`sub://`, `clash://`, `sing-box://`, `hiddify://`),
+   * supports direct HTTPS subscription URLs (never auto-fetches!), single node QR codes,
+   * and offline Base64/YAML/JSON payloads.
+   */
+  public static parseQrScanInput(
+    rawQrText: string,
+    existingDedupHashes?: Set<string>
+  ): ProfileImportPreview {
+    const cleaned: string = rawQrText.trim().replace(/[\u200B\uFEFF]/g, '');
+    if (cleaned.length === 0) {
+      return {
+        valid: false,
+        sourceKind: 'single_uri',
+        detectedKind: 'empty',
+        detectedFormatLabel: '二维码为空',
+        requiresExplicitFetch: false,
+        decodedFromBase64: false,
+        totalLinesScanned: 0,
+        candidates: [],
+        invalidCount: 0,
+        duplicateCount: 0,
+        truncatedCount: 0,
+        errors: ['二维码中未读取到有效文本内容。'],
+        warnings: [],
+        failureReasons: []
+      };
+    }
+    return ProfileImportParser.parseUniversalInput(cleaned, existingDedupHashes);
   }
 
   /**
@@ -334,9 +520,10 @@ export class ProfileImportParser {
   }
 
   /**
-   * Parses a single user-entered node URI (VLESS REALITY, VLESS TLS, Trojan, Shadowsocks, Hysteria2/hy2)
+   * Parses a single user-entered node URI (VLESS, VMess, Trojan, Shadowsocks, Hysteria2/hy2, TUIC, AnyTLS),
+   * OR a structured airport subscription (Clash/Mihomo YAML, sing-box JSON, SIP008 JSON),
    * OR a mixed multi-line / plaintext / Base64 / Base64URL subscription body into validated,
-   * deduplicated candidates with explicit redacted per-line failure reasons.
+   * deduplicated candidates with explicit redacted per-item failure reasons.
    */
   public static parseImportContent(
     rawInput: string,
@@ -357,7 +544,7 @@ export class ProfileImportParser {
         invalidCount: 0,
         duplicateCount: 0,
         truncatedCount: 0,
-        errors: ['导入内容为空，请粘贴单条节点链接或已下载的订阅正文。'],
+        errors: ['导入内容为空，请粘贴单条节点链接或已下载的机场订阅正文。'],
         warnings: [],
         failureReasons: []
       };
@@ -402,11 +589,38 @@ export class ProfileImportParser {
           failureReasons: failureReasons
         };
       }
-    } else if (!ProfileImportParser.looksLikeSupportedUriList(trimmed)) {
-      const decoded: string | null = ProfileImportParser.tryDecodeBase64Subscription(trimmed);
-      if (decoded !== null && ProfileImportParser.looksLikeSupportedUriList(decoded)) {
-        workingText = decoded;
-        decodedFromBase64 = true;
+    } else {
+      // 1. Direct structured airport formats (Clash YAML, sing-box JSON, SIP008 JSON)
+      const directStructured: StructuredSubscriptionParseResult =
+        AirportSubscriptionParser.parseStructuredSubscription(trimmed);
+      if (directStructured.matchedFormat !== 'none') {
+        return ProfileImportParser.finalizeStructuredResult(
+          directStructured,
+          sourceKind,
+          false,
+          existingDedupHashes
+        );
+      }
+
+      // 2. Whole-body Base64 / Base64URL subscription (may decode to URI lines OR Clash YAML / JSON)
+      if (!ProfileImportParser.looksLikeSupportedUriList(trimmed)) {
+        const decoded: string | null = ProfileImportParser.tryDecodeBase64Subscription(trimmed);
+        if (decoded !== null) {
+          const decodedStructured: StructuredSubscriptionParseResult =
+            AirportSubscriptionParser.parseStructuredSubscription(decoded);
+          if (decodedStructured.matchedFormat !== 'none') {
+            return ProfileImportParser.finalizeStructuredResult(
+              decodedStructured,
+              sourceKind,
+              true,
+              existingDedupHashes
+            );
+          }
+          if (ProfileImportParser.looksLikeSupportedUriList(decoded)) {
+            workingText = decoded;
+            decodedFromBase64 = true;
+          }
+        }
       }
     }
 
@@ -446,6 +660,7 @@ export class ProfileImportParser {
     let invalidCount: number = 0;
     let duplicateCount: number = 0;
     let truncatedCount: number = 0;
+    let insecureNodeCount: number = 0;
 
     for (let i = 0; i < expanded.length; i++) {
       const entry: ExpandedImportLine = expanded[i];
@@ -478,6 +693,9 @@ export class ProfileImportParser {
 
       seenBatchHashes.add(parsed.dedupHash);
       candidates.push(parsed);
+      if (parsed.profile.tlsInsecure === true) {
+        insecureNodeCount += 1;
+      }
     }
 
     if (invalidCount > 0) {
@@ -489,21 +707,136 @@ export class ProfileImportParser {
     if (truncatedCount > 0) {
       warnings.push(`单次最多导入 ${MAX_IMPORT_NODES_PER_BATCH} 条节点，已截断剩余 ${truncatedCount} 条。`);
     }
+    if (insecureNodeCount > 0) {
+      warnings.push(`其中 ${insecureNodeCount} 条节点启用了跳过证书校验（insecure），存在中间人风险，请仅在可信场景使用。`);
+    }
     if (candidates.length === 0) {
       if (duplicateCount > 0 && invalidCount === 0) {
         errors.push('解析到的节点均已存在，无需重复导入。');
       } else if (failureReasons.length > 0 && expanded.length === 1) {
         errors.push(failureReasons[0]);
       } else {
-        errors.push('未解析到有效的节点配置（当前支持 VLESS REALITY、VLESS TLS、Trojan、Shadowsocks 与 Hysteria2 链接）。');
+        errors.push('未解析到有效的节点配置（支持 VLESS、VMess、Trojan、Shadowsocks、Hysteria2、TUIC、AnyTLS 及 Clash YAML / sing-box JSON / Base64 机场订阅）。');
       }
+    }
+
+    const formatLabel: string = decodedFromBase64
+      ? 'Base64 机场订阅'
+      : (sourceKind === 'single_uri' ? '单条节点链接' : '节点列表');
+
+    return {
+      valid: candidates.length > 0 && errors.length === 0,
+      sourceKind: sourceKind,
+      detectedFormatLabel: formatLabel,
+      decodedFromBase64: decodedFromBase64,
+      totalLinesScanned: totalLinesScanned,
+      candidates: candidates,
+      invalidCount: invalidCount,
+      duplicateCount: duplicateCount,
+      truncatedCount: truncatedCount,
+      errors: errors,
+      warnings: warnings,
+      failureReasons: failureReasons
+    };
+  }
+
+  private static finalizeStructuredResult(
+    structured: StructuredSubscriptionParseResult,
+    sourceKind: ImportSourceKind,
+    decodedFromBase64: boolean,
+    existingDedupHashes?: Set<string>
+  ): ProfileImportPreview {
+    const errors: Array<string> = [];
+    const warnings: Array<string> = [];
+    const failureReasons: Array<string> = [];
+    const seenBatchHashes: Set<string> = new Set<string>();
+    const candidates: Array<ParsedProfileCandidate> = [];
+
+    let invalidCount: number = 0;
+    let duplicateCount: number = 0;
+    let truncatedCount: number = 0;
+    let insecureNodeCount: number = 0;
+
+    for (let i = 0; i < structured.entries.length; i++) {
+      const entry: StructuredNodeEntry = structured.entries[i];
+      if (entry.profile === null) {
+        invalidCount += 1;
+        if (failureReasons.length < MAX_FAILURE_REASONS_DISPLAY && entry.failureReason.length > 0) {
+          failureReasons.push(Sanitizer.redactText(entry.failureReason));
+        }
+        continue;
+      }
+
+      const attempt: SingleUriParseAttempt = ProfileImportParser.finalizeCandidateWithReason(
+        entry.profile,
+        entry.displayName,
+        entry.profile.protocol.toUpperCase()
+      );
+      if (attempt.candidate === null) {
+        invalidCount += 1;
+        if (failureReasons.length < MAX_FAILURE_REASONS_DISPLAY) {
+          failureReasons.push(Sanitizer.redactText(`节点「${entry.displayName}」：${attempt.failureReason}`));
+        }
+        continue;
+      }
+
+      const parsed: ParsedProfileCandidate = attempt.candidate;
+      const isDupInBatch: boolean = seenBatchHashes.has(parsed.dedupHash);
+      const isDupInStore: boolean = existingDedupHashes !== undefined && existingDedupHashes.has(parsed.dedupHash);
+      if (isDupInBatch || isDupInStore) {
+        duplicateCount += 1;
+        continue;
+      }
+
+      if (candidates.length >= MAX_IMPORT_NODES_PER_BATCH) {
+        truncatedCount += 1;
+        continue;
+      }
+
+      seenBatchHashes.add(parsed.dedupHash);
+      candidates.push(parsed);
+      if (parsed.profile.tlsInsecure === true) {
+        insecureNodeCount += 1;
+      }
+    }
+
+    if (invalidCount > 0) {
+      warnings.push(`已跳过 ${invalidCount} 条不受支持或无效的条目（如过期提示节点或旧协议）。`);
+    }
+    if (duplicateCount > 0) {
+      warnings.push(`已自动去重 ${duplicateCount} 条重复节点。`);
+    }
+    if (truncatedCount > 0) {
+      warnings.push(`单次最多导入 ${MAX_IMPORT_NODES_PER_BATCH} 条节点，已截断剩余 ${truncatedCount} 条。`);
+    }
+    if (insecureNodeCount > 0) {
+      warnings.push(`其中 ${insecureNodeCount} 条节点启用了跳过证书校验（insecure），存在中间人风险，请仅在可信场景使用。`);
+    }
+    if (candidates.length === 0) {
+      if (duplicateCount > 0 && invalidCount === 0) {
+        errors.push('解析到的机场节点均已存在，无需重复导入。');
+      } else {
+        errors.push('订阅文件中未解析到可用节点，请检查机场订阅是否有效或是否已过期。');
+      }
+    }
+
+    let detectedKind: UniversalInputKind = 'clash_yaml_subscription';
+    let formatLabel: string = 'Clash / Mihomo YAML 订阅';
+    if (structured.matchedFormat === 'singbox_json') {
+      detectedKind = 'singbox_json_subscription';
+      formatLabel = 'sing-box JSON 订阅';
+    } else if (structured.matchedFormat === 'sip008_json') {
+      detectedKind = 'sip008_json_subscription';
+      formatLabel = 'Shadowsocks SIP008 订阅';
     }
 
     return {
       valid: candidates.length > 0 && errors.length === 0,
       sourceKind: sourceKind,
+      detectedKind: decodedFromBase64 ? 'base64_subscription' : detectedKind,
+      detectedFormatLabel: decodedFromBase64 ? `Base64 (${formatLabel})` : formatLabel,
       decodedFromBase64: decodedFromBase64,
-      totalLinesScanned: totalLinesScanned,
+      totalLinesScanned: structured.entries.length,
       candidates: candidates,
       invalidCount: invalidCount,
       duplicateCount: duplicateCount,
@@ -547,12 +880,24 @@ export class ProfileImportParser {
       profile.serverName.trim().toLowerCase(),
       profile.tlsEnabled ? '1' : '0',
       profile.cipherMethod.trim().toLowerCase(),
+      String(profile.alterId),
+      profile.flow !== undefined ? profile.flow.trim().toLowerCase() : '',
+      profile.tlsInsecure === true ? '1' : '0',
+      profile.utlsFingerprint !== undefined ? profile.utlsFingerprint.trim().toLowerCase() : '',
+      profile.alpn !== undefined ? profile.alpn.join(',').toLowerCase() : '',
       profile.reality !== undefined ? profile.reality.publicKey.trim() : '',
       profile.reality !== undefined ? profile.reality.shortId.trim().toLowerCase() : '',
-      profile.reality !== undefined ? profile.reality.flow.trim().toLowerCase() : ''
+      profile.reality !== undefined ? profile.reality.flow.trim().toLowerCase() : '',
+      profile.transport !== undefined ? profile.transport.type : '',
+      profile.transport !== undefined ? profile.transport.path.trim() : '',
+      profile.transport !== undefined ? profile.transport.host.trim().toLowerCase() : '',
+      profile.transport !== undefined ? profile.transport.serviceName.trim() : '',
+      profile.hysteria2 !== undefined ? `${profile.hysteria2.obfsType}:${profile.hysteria2.obfsPassword}` : '',
+      profile.tuic !== undefined ? `${profile.tuic.password}:${profile.tuic.congestionControl}:${profile.tuic.udpRelayMode}` : '',
+      profile.ssPlugin !== undefined ? `${profile.ssPlugin.plugin}:${profile.ssPlugin.pluginOpts}` : ''
     ];
     const canonical: string = parts.join('|');
-    // Double independent 32-bit hashes -> 16-hex-char fingerprint that never leaks raw credentials
+    // Double independent 32-bit hashes -> 16-hex-char id that never leaks raw credentials
     let h1: number = 0x811c9dc5;
     let h2: number = 5381;
     for (let i = 0; i < canonical.length; i++) {
@@ -580,35 +925,35 @@ export class ProfileImportParser {
 
   public static inferRegionTag(displayName: string): string {
     const lower: string = displayName.toLowerCase();
-    if (lower.indexOf('香港') >= 0 || lower.indexOf('hk') >= 0 || lower.indexOf('hong kong') >= 0) {
+    if (lower.indexOf('香港') >= 0 || /\bhk\b/.test(lower) || lower.indexOf('hong kong') >= 0 || lower.indexOf('🇭🇰') >= 0) {
       return '香港';
     }
-    if (lower.indexOf('日本') >= 0 || lower.indexOf('东京') >= 0 || lower.indexOf('大阪') >= 0 || lower.indexOf('jp') >= 0 || lower.indexOf('tokyo') >= 0) {
+    if (lower.indexOf('日本') >= 0 || lower.indexOf('东京') >= 0 || lower.indexOf('大阪') >= 0 || /\bjp\b/.test(lower) || lower.indexOf('tokyo') >= 0 || lower.indexOf('🇯🇵') >= 0) {
       return '日本';
     }
-    if (lower.indexOf('新加坡') >= 0 || lower.indexOf('狮城') >= 0 || lower.indexOf('sg') >= 0 || lower.indexOf('singapore') >= 0) {
+    if (lower.indexOf('新加坡') >= 0 || lower.indexOf('狮城') >= 0 || /\bsg\b/.test(lower) || lower.indexOf('singapore') >= 0 || lower.indexOf('🇸🇬') >= 0) {
       return '新加坡';
     }
-    if (lower.indexOf('美国') >= 0 || lower.indexOf('美西') >= 0 || lower.indexOf('洛杉矶') >= 0 || lower.indexOf('us') >= 0 || lower.indexOf('usa') >= 0) {
+    if (lower.indexOf('美国') >= 0 || lower.indexOf('美西') >= 0 || lower.indexOf('美东') >= 0 || lower.indexOf('洛杉矶') >= 0 || lower.indexOf('圣何塞') >= 0 || /\bus\b/.test(lower) || lower.indexOf('usa') >= 0 || lower.indexOf('🇺🇸') >= 0) {
       return '美国';
     }
-    if (lower.indexOf('台湾') >= 0 || lower.indexOf('台北') >= 0 || lower.indexOf('tw') >= 0) {
+    if (lower.indexOf('台湾') >= 0 || lower.indexOf('台北') >= 0 || /\btw\b/.test(lower) || lower.indexOf('🇹🇼') >= 0) {
       return '台湾';
     }
-    if (lower.indexOf('韩国') >= 0 || lower.indexOf('首尔') >= 0 || lower.indexOf('kr') >= 0) {
+    if (lower.indexOf('韩国') >= 0 || lower.indexOf('首尔') >= 0 || /\bkr\b/.test(lower) || lower.indexOf('🇰🇷') >= 0) {
       return '韩国';
     }
-    if (lower.indexOf('德国') >= 0 || lower.indexOf('法兰克福') >= 0 || lower.indexOf('de') >= 0) {
+    if (lower.indexOf('德国') >= 0 || lower.indexOf('法兰克福') >= 0 || /\bde\b/.test(lower) || lower.indexOf('🇩🇪') >= 0) {
       return '德国';
     }
-    if (lower.indexOf('英国') >= 0 || lower.indexOf('伦敦') >= 0 || lower.indexOf('uk') >= 0) {
+    if (lower.indexOf('英国') >= 0 || lower.indexOf('伦敦') >= 0 || /\buk\b/.test(lower) || lower.indexOf('🇬🇧') >= 0) {
       return '英国';
     }
     return '自定';
   }
 
   private static startsWithSupportedScheme(line: string): boolean {
-    return /^(vless|trojan|ss|hysteria2|hy2):\/\//i.test(line);
+    return /^(vless|vmess|trojan|ss|hysteria2|hy2|tuic|anytls):\/\//i.test(line);
   }
 
   private static extractSchemePrefix(line: string): string {
@@ -621,7 +966,14 @@ export class ProfileImportParser {
   }
 
   private static looksLikeSupportedUriList(text: string): boolean {
-    return /^(vless|trojan|ss|hysteria2|hy2):\/\//im.test(text);
+    return /^(vless|vmess|trojan|ss|hysteria2|hy2|tuic|anytls):\/\//im.test(text);
+  }
+
+  private static looksLikeAnySubscriptionPayload(text: string): boolean {
+    return ProfileImportParser.looksLikeSupportedUriList(text) ||
+      AirportSubscriptionParser.isClashYamlSubscription(text) ||
+      AirportSubscriptionParser.isSingBoxJsonSubscription(text) ||
+      AirportSubscriptionParser.isSip008JsonSubscription(text);
   }
 
   private static parseSingleUriCandidateWithReason(uri: string): SingleUriParseAttempt {
@@ -646,14 +998,26 @@ export class ProfileImportParser {
       if (realityProfile !== null) {
         return ProfileImportParser.finalizeCandidateWithReason(realityProfile, rawFragment, 'VLESS REALITY');
       }
-      const tlsVless: AuthorizedOutboundProfile | null = ProfileImportParser.parsePlainVlessTlsUri(uri);
-      if (tlsVless !== null) {
-        return ProfileImportParser.finalizeCandidateWithReason(tlsVless, rawFragment, 'VLESS TLS');
+      const generalVless: AuthorizedOutboundProfile | null = ProfileImportParser.parseVlessUri(uri);
+      if (generalVless !== null) {
+        const lbl: string = generalVless.tlsEnabled ? 'VLESS TLS' : 'VLESS';
+        return ProfileImportParser.finalizeCandidateWithReason(generalVless, rawFragment, lbl);
       }
       return {
         candidate: null,
-        failureReason: 'VLESS 链接参数不完整或不受支持（需包含有效 UUID、主机端口及 security=reality+pbk+sni 或 security=tls）'
+        failureReason: 'VLESS 链接参数不完整或不受支持（需包含有效 UUID、主机端口及有效的传输与安全参数）'
       };
+    }
+
+    if (lower.startsWith('vmess://')) {
+      const vmess: ParsedUriProfileResult | null = ProfileImportParser.parseVmessUri(uri, rawFragment);
+      if (vmess === null) {
+        return {
+          candidate: null,
+          failureReason: 'vmess:// 链接格式无效（缺少服务器地址、有效端口或 UUID）'
+        };
+      }
+      return ProfileImportParser.finalizeCandidateWithReason(vmess.profile, vmess.displayName, 'VMess');
     }
 
     if (lower.startsWith('trojan://')) {
@@ -680,16 +1044,39 @@ export class ProfileImportParser {
       return ProfileImportParser.finalizeCandidateWithReason(ss, rawFragment, 'Shadowsocks');
     }
 
+    if (lower.startsWith('tuic://')) {
+      const tuic: AuthorizedOutboundProfile | null = ProfileImportParser.parseTuicUri(uri);
+      if (tuic === null) {
+        return { candidate: null, failureReason: 'TUIC 链接格式无效（缺少 UUID、密码、有效主机名或端口）' };
+      }
+      return ProfileImportParser.finalizeCandidateWithReason(tuic, rawFragment, 'TUIC');
+    }
+
+    if (lower.startsWith('anytls://')) {
+      const anytls: AuthorizedOutboundProfile | null = ProfileImportParser.parseAnyTlsUri(uri);
+      if (anytls === null) {
+        return { candidate: null, failureReason: 'AnyTLS 链接格式无效（缺少密码、有效主机名或端口）' };
+      }
+      return ProfileImportParser.finalizeCandidateWithReason(anytls, rawFragment, 'AnyTLS');
+    }
+
+    if (lower.startsWith('ssr://')) {
+      return {
+        candidate: null,
+        failureReason: '暂不支持已废弃的 ShadowsocksR (ssr://) 协议（sing-box 1.14 核心已移除该协议）'
+      };
+    }
+
     const schemeMatch: RegExpMatchArray | null = uri.match(/^([a-zA-Z][a-zA-Z0-9+.-]{0,18}):\/\//);
     if (schemeMatch !== null) {
       return {
         candidate: null,
-        failureReason: `暂不支持的协议方案 (${schemeMatch[1].toLowerCase()}://)，当前支持 VLESS/Trojan/Shadowsocks/Hysteria2`
+        failureReason: `暂不支持的协议方案 (${schemeMatch[1].toLowerCase()}://)，当前支持 VLESS/VMess/Trojan/Shadowsocks/Hysteria2/TUIC/AnyTLS`
       };
     }
     return {
       candidate: null,
-      failureReason: '非有效节点链接且不是可解码的 Base64 订阅正文'
+      failureReason: '非有效节点链接且不是可解码的订阅正文'
     };
   }
 
@@ -761,6 +1148,82 @@ export class ProfileImportParser {
     return map;
   }
 
+  private static parseBoolFlag(raw: string | undefined): boolean {
+    if (raw === undefined) {
+      return false;
+    }
+    const low: string = raw.trim().toLowerCase();
+    return low === '1' || low === 'true' || low === 'yes';
+  }
+
+  private static parseAlpnParam(raw: string | undefined): Array<string> | undefined {
+    if (raw === undefined || raw.trim().length === 0) {
+      return undefined;
+    }
+    const out: Array<string> = [];
+    const parts: Array<string> = raw.split(',');
+    for (let i = 0; i < parts.length; i++) {
+      const p: string = parts[i].trim();
+      if (p.length > 0) {
+        out.push(p);
+      }
+    }
+    return out.length > 0 ? out : undefined;
+  }
+
+  private static buildTransportFromQuery(query: Map<string, string>): TransportProfile | null | undefined {
+    const netRaw: string = (query.get('type') ?? query.get('net') ?? 'tcp').trim().toLowerCase();
+    if (netRaw === '' || netRaw === 'tcp' || netRaw === 'raw' || netRaw === 'none') {
+      const headerType: string = (query.get('headertype') ?? '').trim().toLowerCase();
+      if (headerType === 'http') {
+        return {
+          type: 'http',
+          path: (query.get('path') ?? '/').trim() || '/',
+          host: (query.get('host') ?? '').trim(),
+          serviceName: ''
+        };
+      }
+      return undefined;
+    }
+    if (netRaw === 'ws' || netRaw === 'websocket') {
+      const normWs: ParsedWsPathResult = AirportSubscriptionParser.normalizeWsPath(query.get('path') ?? '/');
+      return {
+        type: 'ws',
+        path: normWs.path,
+        host: (query.get('host') ?? '').trim(),
+        serviceName: '',
+        maxEarlyData: normWs.maxEarlyData > 0 ? normWs.maxEarlyData : undefined,
+        earlyDataHeaderName: normWs.maxEarlyData > 0 ? normWs.earlyDataHeaderName : undefined
+      };
+    }
+    if (netRaw === 'httpupgrade') {
+      return {
+        type: 'httpupgrade',
+        path: (query.get('path') ?? '/').trim() || '/',
+        host: (query.get('host') ?? '').trim(),
+        serviceName: ''
+      };
+    }
+    if (netRaw === 'grpc') {
+      return {
+        type: 'grpc',
+        path: '',
+        host: '',
+        serviceName: (query.get('servicename') ?? query.get('path') ?? '').trim()
+      };
+    }
+    if (netRaw === 'h2' || netRaw === 'http') {
+      return {
+        type: 'http',
+        path: (query.get('path') ?? '/').trim() || '/',
+        host: (query.get('host') ?? '').trim(),
+        serviceName: ''
+      };
+    }
+    // Unsupported transports (kcp, quic, xhttp/splithttp, etc.)
+    return null;
+  }
+
   private static splitHostPort(hostPortRaw: string): ParsedHostPort | null {
     const trimmed: string = hostPortRaw.replace(/\/$/, '').trim();
     if (trimmed.length === 0) {
@@ -793,7 +1256,7 @@ export class ProfileImportParser {
     return { host: host, port: port };
   }
 
-  private static parsePlainVlessTlsUri(uri: string): AuthorizedOutboundProfile | null {
+  private static parseVlessUri(uri: string): AuthorizedOutboundProfile | null {
     try {
       const body: string = uri.substring(8).split('#')[0];
       const qIdx: number = body.indexOf('?');
@@ -804,12 +1267,16 @@ export class ProfileImportParser {
       if (query === null) {
         return null;
       }
-      const sec: string = (query.get('security') ?? '').toLowerCase();
-      if (sec !== 'tls') {
+      const sec: string = (query.get('security') ?? '').trim().toLowerCase();
+      // REALITY links must pass ProfileConfigManager.parseRealityUri; do not fall back on broken REALITY links.
+      if (sec === 'reality') {
         return null;
       }
-      const transport: string = (query.get('type') ?? 'tcp').toLowerCase();
-      if (transport !== 'tcp' && transport !== 'raw') {
+      if (sec !== 'tls' && sec !== 'none' && sec !== '') {
+        return null;
+      }
+      const transport = ProfileImportParser.buildTransportFromQuery(query);
+      if (transport === null) {
         return null;
       }
       const atIdx: number = auth.indexOf('@');
@@ -826,9 +1293,213 @@ export class ProfileImportParser {
       prof.server = hp.host;
       prof.serverPort = hp.port;
       prof.credential = uuid;
-      prof.tlsEnabled = true;
-      prof.serverName = (query.get('sni') ?? hp.host).trim();
+      prof.tlsEnabled = sec === 'tls';
+      const sni: string = (query.get('sni') ?? '').trim();
+      const wsHost: string = transport !== undefined ? transport.host : '';
+      prof.serverName = prof.tlsEnabled ? (sni.length > 0 ? sni : (wsHost.length > 0 ? wsHost : hp.host)) : '';
+      const flow: string = (query.get('flow') ?? '').trim();
+      if (flow.length > 0) {
+        prof.flow = flow;
+      }
+      const fp: string = (query.get('fp') ?? '').trim().toLowerCase();
+      if (fp.length > 0) {
+        prof.utlsFingerprint = fp;
+      }
+      const alpn = ProfileImportParser.parseAlpnParam(query.get('alpn'));
+      if (alpn !== undefined) {
+        prof.alpn = alpn;
+      }
+      if (ProfileImportParser.parseBoolFlag(query.get('allowinsecure') ?? query.get('insecure'))) {
+        prof.tlsInsecure = true;
+      }
+      if (transport !== undefined) {
+        prof.transport = transport;
+      }
       return prof;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  private static parseVmessUri(uri: string, rawFragment: string): ParsedUriProfileResult | null {
+    try {
+      const restNoFrag: string = uri.substring(8).split('#')[0].trim();
+      if (restNoFrag.length === 0) {
+        return null;
+      }
+
+      // 1. Standard V2RayN Base64 JSON format: vmess://<base64-json>
+      if (restNoFrag.indexOf('@') < 0 && restNoFrag.indexOf('?') < 0) {
+        const decoded: string | null = ProfileImportParser.decodeBase64ToUtf8(restNoFrag);
+        if (decoded === null) {
+          return null;
+        }
+        const trimmedJson: string = decoded.trim();
+        if (trimmedJson.startsWith('{')) {
+          const obj: VmessJsonPayload = JSON.parse(trimmedJson) as VmessJsonPayload;
+          const server: string = typeof obj.add === 'string' ? obj.add.trim() : '';
+          const port: number = Number(obj.port ?? 0);
+          const uuid: string = typeof obj.id === 'string' ? obj.id.trim() : '';
+          if (server.length === 0 || !Number.isInteger(port) || port < 1 || port > 65535 || uuid.length === 0) {
+            return null;
+          }
+          const aidNum: number = Number(obj.aid ?? 0);
+          const scy: string = typeof obj.scy === 'string' && obj.scy.trim().length > 0 ? obj.scy.trim() : 'auto';
+          const tlsStr: string = typeof obj.tls === 'string' ? obj.tls.trim().toLowerCase() : '';
+          const tlsEnabled: boolean = tlsStr === 'tls' || tlsStr === '1' || tlsStr === 'true';
+          const netStr: string = typeof obj.net === 'string' ? obj.net.trim().toLowerCase() : 'tcp';
+          const headerType: string = typeof obj.type === 'string' ? obj.type.trim().toLowerCase() : '';
+          const hostStr: string = typeof obj.host === 'string' ? obj.host.trim() : '';
+          const pathStr: string = typeof obj.path === 'string' ? obj.path.trim() : '';
+          const sniStr: string = typeof obj.sni === 'string' ? obj.sni.trim() : '';
+
+          let transport: TransportProfile | undefined = undefined;
+          if (netStr === 'ws' || netStr === 'websocket') {
+            const normWs: ParsedWsPathResult = AirportSubscriptionParser.normalizeWsPath(pathStr.length > 0 ? pathStr : '/');
+            transport = {
+              type: 'ws',
+              path: normWs.path,
+              host: hostStr,
+              serviceName: '',
+              maxEarlyData: normWs.maxEarlyData > 0 ? normWs.maxEarlyData : undefined,
+              earlyDataHeaderName: normWs.maxEarlyData > 0 ? normWs.earlyDataHeaderName : undefined
+            };
+          } else if (netStr === 'httpupgrade') {
+            transport = {
+              type: 'httpupgrade',
+              path: pathStr.length > 0 ? pathStr : '/',
+              host: hostStr,
+              serviceName: ''
+            };
+          } else if (netStr === 'grpc') {
+            transport = {
+              type: 'grpc',
+              path: '',
+              host: '',
+              serviceName: pathStr
+            };
+          } else if (netStr === 'h2' || netStr === 'http' || (netStr === 'tcp' && headerType === 'http')) {
+            transport = {
+              type: 'http',
+              path: pathStr.length > 0 ? pathStr : '/',
+              host: hostStr,
+              serviceName: ''
+            };
+          } else if (netStr !== '' && netStr !== 'tcp' && netStr !== 'raw' && netStr !== 'none') {
+            // Unsupported VMess transport (kcp / quic)
+            return null;
+          }
+
+          const prof: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
+          prof.protocol = 'vmess';
+          prof.server = server;
+          prof.serverPort = port;
+          prof.credential = uuid;
+          prof.alterId = Number.isInteger(aidNum) && aidNum >= 0 ? aidNum : 0;
+          prof.cipherMethod = scy;
+          prof.tlsEnabled = tlsEnabled;
+          prof.serverName = tlsEnabled
+            ? (sniStr.length > 0 ? sniStr : (hostStr.length > 0 ? hostStr : server))
+            : '';
+          if (typeof obj.fp === 'string' && obj.fp.trim().length > 0) {
+            prof.utlsFingerprint = obj.fp.trim().toLowerCase();
+          }
+          if (typeof obj.alpn === 'string') {
+            const alpn = ProfileImportParser.parseAlpnParam(obj.alpn);
+            if (alpn !== undefined) {
+              prof.alpn = alpn;
+            }
+          }
+          const rawIns: string = obj.insecure !== undefined ? String(obj.insecure) : (obj.allowInsecure !== undefined ? String(obj.allowInsecure) : '');
+          if (ProfileImportParser.parseBoolFlag(rawIns)) {
+            prof.tlsInsecure = true;
+          }
+          if (transport !== undefined) {
+            prof.transport = transport;
+          }
+          const psName: string = typeof obj.ps === 'string' && obj.ps.trim().length > 0 ? obj.ps.trim() : rawFragment;
+          return { profile: prof, displayName: psName };
+        }
+      }
+
+      // 2. Shadowrocket / URI fallback: vmess://[base64(method:uuid@host:port) | uuid@host:port]?...
+      const qIdx: number = restNoFrag.indexOf('?');
+      let authPart: string = (qIdx >= 0 ? restNoFrag.substring(0, qIdx) : restNoFrag).replace(/\/$/, '');
+      const query: Map<string, string> | null = qIdx >= 0
+        ? ProfileImportParser.parseQueryMap(restNoFrag.substring(qIdx + 1))
+        : new Map<string, string>();
+      if (query === null) {
+        return null;
+      }
+      if (authPart.indexOf('@') < 0) {
+        const b64Auth: string | null = ProfileImportParser.decodeBase64ToUtf8(authPart);
+        if (b64Auth === null || b64Auth.indexOf('@') < 0) {
+          return null;
+        }
+        authPart = b64Auth.trim();
+      }
+      const atIdx: number = authPart.lastIndexOf('@');
+      if (atIdx <= 0) {
+        return null;
+      }
+      const userPart: string = decodeURIComponent(authPart.substring(0, atIdx)).trim();
+      const hp = ProfileImportParser.splitHostPort(authPart.substring(atIdx + 1));
+      if (hp === null) {
+        return null;
+      }
+      let cipher: string = (query.get('encryption') ?? query.get('cipher') ?? 'auto').trim();
+      let uuid: string = userPart;
+      const colonIdx: number = userPart.indexOf(':');
+      if (colonIdx > 0) {
+        cipher = userPart.substring(0, colonIdx).trim() || 'auto';
+        uuid = userPart.substring(colonIdx + 1).trim();
+      }
+
+      // Map Shadowrocket `obfs=websocket&obfsParam=...` onto standard transport keys
+      const obfsParam: string = (query.get('obfs') ?? '').trim().toLowerCase();
+      if (!query.has('type') && obfsParam === 'websocket') {
+        query.set('type', 'ws');
+        if (!query.has('host') && query.has('obfsparam')) {
+          query.set('host', query.get('obfsparam') ?? '');
+        }
+      } else if (!query.has('type') && obfsParam === 'http') {
+        query.set('type', 'http');
+        if (!query.has('host') && query.has('obfsparam')) {
+          query.set('host', query.get('obfsparam') ?? '');
+        }
+      }
+
+      const transport = ProfileImportParser.buildTransportFromQuery(query);
+      if (transport === null) {
+        return null;
+      }
+      const secFlag: string = (query.get('security') ?? query.get('tls') ?? '').trim().toLowerCase();
+      const tlsEnabled: boolean = secFlag === 'tls' || secFlag === '1' || secFlag === 'true';
+      const aidNum: number = Number((query.get('alterid') ?? query.get('aid') ?? '0').trim());
+
+      const prof: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
+      prof.protocol = 'vmess';
+      prof.server = hp.host;
+      prof.serverPort = hp.port;
+      prof.credential = uuid;
+      prof.cipherMethod = cipher.length > 0 ? cipher : 'auto';
+      prof.alterId = Number.isInteger(aidNum) && aidNum >= 0 ? aidNum : 0;
+      prof.tlsEnabled = tlsEnabled;
+      const sni: string = (query.get('sni') ?? query.get('peer') ?? '').trim();
+      const wsHost: string = transport !== undefined ? transport.host : '';
+      prof.serverName = tlsEnabled ? (sni.length > 0 ? sni : (wsHost.length > 0 ? wsHost : hp.host)) : '';
+      if (ProfileImportParser.parseBoolFlag(query.get('allowinsecure') ?? query.get('insecure'))) {
+        prof.tlsInsecure = true;
+      }
+      const alpn = ProfileImportParser.parseAlpnParam(query.get('alpn'));
+      if (alpn !== undefined) {
+        prof.alpn = alpn;
+      }
+      if (transport !== undefined) {
+        prof.transport = transport;
+      }
+      const remarks: string = (query.get('remarks') ?? '').trim();
+      return { profile: prof, displayName: rawFragment.length > 0 ? rawFragment : remarks };
     } catch (_err) {
       return null;
     }
@@ -843,6 +1514,10 @@ export class ProfileImportParser {
         ? ProfileImportParser.parseQueryMap(body.substring(qIdx + 1))
         : new Map<string, string>();
       if (query === null) {
+        return null;
+      }
+      const transport = ProfileImportParser.buildTransportFromQuery(query);
+      if (transport === null) {
         return null;
       }
       const atIdx: number = auth.indexOf('@');
@@ -860,7 +1535,22 @@ export class ProfileImportParser {
       prof.serverPort = hp.port;
       prof.credential = password;
       prof.tlsEnabled = true;
-      prof.serverName = (query.get('sni') ?? query.get('peer') ?? hp.host).trim();
+      const wsHost: string = transport !== undefined ? transport.host : '';
+      prof.serverName = (query.get('sni') ?? query.get('peer') ?? (wsHost.length > 0 ? wsHost : hp.host)).trim();
+      const fp: string = (query.get('fp') ?? '').trim().toLowerCase();
+      if (fp.length > 0) {
+        prof.utlsFingerprint = fp;
+      }
+      const alpn = ProfileImportParser.parseAlpnParam(query.get('alpn'));
+      if (alpn !== undefined) {
+        prof.alpn = alpn;
+      }
+      if (ProfileImportParser.parseBoolFlag(query.get('allowinsecure') ?? query.get('insecure'))) {
+        prof.tlsInsecure = true;
+      }
+      if (transport !== undefined) {
+        prof.transport = transport;
+      }
       return prof;
     } catch (_err) {
       return null;
@@ -879,7 +1569,7 @@ export class ProfileImportParser {
       if (query === null) {
         return null;
       }
-      const atIdx: number = auth.indexOf('@');
+      const atIdx: number = auth.lastIndexOf('@');
       if (atIdx <= 0) {
         return null;
       }
@@ -895,6 +1585,25 @@ export class ProfileImportParser {
       prof.credential = password;
       prof.tlsEnabled = true;
       prof.serverName = (query.get('sni') ?? hp.host).trim();
+      if (ProfileImportParser.parseBoolFlag(query.get('insecure') ?? query.get('allowinsecure'))) {
+        prof.tlsInsecure = true;
+      }
+      const alpn = ProfileImportParser.parseAlpnParam(query.get('alpn'));
+      if (alpn !== undefined) {
+        prof.alpn = alpn;
+      }
+      const obfsType: string = (query.get('obfs') ?? '').trim().toLowerCase();
+      const obfsPass: string = (query.get('obfs-password') ?? '').trim();
+      const upMbps: number | undefined = AirportSubscriptionParser.parseBandwidthMbps(query.get('upmbps') ?? query.get('up'));
+      const downMbps: number | undefined = AirportSubscriptionParser.parseBandwidthMbps(query.get('downmbps') ?? query.get('down'));
+      if (obfsType.length > 0 || upMbps !== undefined || downMbps !== undefined) {
+        prof.hysteria2 = {
+          obfsType: obfsType,
+          obfsPassword: obfsPass,
+          upMbps: upMbps,
+          downMbps: downMbps
+        };
+      }
       return prof;
     } catch (_err) {
       return null;
@@ -903,12 +1612,21 @@ export class ProfileImportParser {
 
   private static parseShadowsocksUri(uri: string): AuthorizedOutboundProfile | null {
     try {
-      const body: string = uri.substring(5).split('#')[0].split('?')[0].trim();
+      const noHash: string = uri.substring(5).split('#')[0].trim();
+      const qIdx: number = noHash.indexOf('?');
+      const body: string = (qIdx >= 0 ? noHash.substring(0, qIdx) : noHash).trim();
+      const query: Map<string, string> | null = qIdx >= 0
+        ? ProfileImportParser.parseQueryMap(noHash.substring(qIdx + 1))
+        : new Map<string, string>();
+      if (query === null) {
+        return null;
+      }
+
       let method: string = '';
       let password: string = '';
       let hostPortRaw: string = '';
 
-      const atIdx: number = body.indexOf('@');
+      const atIdx: number = body.lastIndexOf('@');
       if (atIdx > 0) {
         const userInfoRaw: string = body.substring(0, atIdx);
         hostPortRaw = body.substring(atIdx + 1);
@@ -959,6 +1677,117 @@ export class ProfileImportParser {
       prof.cipherMethod = method;
       prof.tlsEnabled = false;
       prof.serverName = '';
+
+      // SIP002 plugin query (e.g. ?plugin=obfs-local;obfs=http;obfs-host=cdn.example.com)
+      const pluginParam: string = (query.get('plugin') ?? '').trim();
+      if (pluginParam.length > 0) {
+        const semiIdx: number = pluginParam.indexOf(';');
+        const rawPluginName: string = (semiIdx >= 0 ? pluginParam.substring(0, semiIdx) : pluginParam).trim();
+        const rawPluginOpts: string = semiIdx >= 0 ? pluginParam.substring(semiIdx + 1).trim() : '';
+        const normPlugin: string = AirportSubscriptionParser.normalizeSsPluginName(rawPluginName);
+        if (normPlugin.length > 0) {
+          prof.ssPlugin = {
+            plugin: normPlugin,
+            pluginOpts: rawPluginOpts
+          };
+        }
+      }
+      return prof;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  private static parseTuicUri(uri: string): AuthorizedOutboundProfile | null {
+    try {
+      const body: string = uri.substring(7).split('#')[0];
+      const qIdx: number = body.indexOf('?');
+      const auth: string = (qIdx >= 0 ? body.substring(0, qIdx) : body).replace(/\/$/, '');
+      const query: Map<string, string> | null = qIdx >= 0
+        ? ProfileImportParser.parseQueryMap(body.substring(qIdx + 1))
+        : new Map<string, string>();
+      if (query === null) {
+        return null;
+      }
+      const atIdx: number = auth.lastIndexOf('@');
+      if (atIdx <= 0) {
+        return null;
+      }
+      const userInfo: string = decodeURIComponent(auth.substring(0, atIdx));
+      const colonIdx: number = userInfo.indexOf(':');
+      if (colonIdx <= 0) {
+        return null;
+      }
+      const uuid: string = userInfo.substring(0, colonIdx).trim();
+      const password: string = userInfo.substring(colonIdx + 1).trim();
+      const hp = ProfileImportParser.splitHostPort(auth.substring(atIdx + 1));
+      if (hp === null || uuid.length === 0) {
+        return null;
+      }
+      const prof: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
+      prof.protocol = 'tuic';
+      prof.server = hp.host;
+      prof.serverPort = hp.port;
+      prof.credential = uuid;
+      prof.tlsEnabled = true;
+      prof.serverName = (query.get('sni') ?? hp.host).trim();
+      if (ProfileImportParser.parseBoolFlag(query.get('allow_insecure') ?? query.get('insecure') ?? query.get('allowinsecure'))) {
+        prof.tlsInsecure = true;
+      }
+      const alpn = ProfileImportParser.parseAlpnParam(query.get('alpn'));
+      if (alpn !== undefined) {
+        prof.alpn = alpn;
+      }
+      prof.tuic = {
+        password: password,
+        congestionControl: (query.get('congestion_control') ?? 'bbr').trim().toLowerCase(),
+        udpRelayMode: (query.get('udp_relay_mode') ?? 'native').trim().toLowerCase(),
+        zeroRttHandshake: ProfileImportParser.parseBoolFlag(query.get('reduce_rtt') ?? query.get('zero_rtt_handshake'))
+      };
+      return prof;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  private static parseAnyTlsUri(uri: string): AuthorizedOutboundProfile | null {
+    try {
+      const body: string = uri.substring(9).split('#')[0];
+      const qIdx: number = body.indexOf('?');
+      const auth: string = (qIdx >= 0 ? body.substring(0, qIdx) : body).replace(/\/$/, '');
+      const query: Map<string, string> | null = qIdx >= 0
+        ? ProfileImportParser.parseQueryMap(body.substring(qIdx + 1))
+        : new Map<string, string>();
+      if (query === null) {
+        return null;
+      }
+      const atIdx: number = auth.lastIndexOf('@');
+      if (atIdx <= 0) {
+        return null;
+      }
+      const password: string = decodeURIComponent(auth.substring(0, atIdx)).trim();
+      const hp = ProfileImportParser.splitHostPort(auth.substring(atIdx + 1));
+      if (hp === null || password.length === 0) {
+        return null;
+      }
+      const prof: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
+      prof.protocol = 'anytls';
+      prof.server = hp.host;
+      prof.serverPort = hp.port;
+      prof.credential = password;
+      prof.tlsEnabled = true;
+      prof.serverName = (query.get('sni') ?? hp.host).trim();
+      const fp: string = (query.get('fp') ?? '').trim().toLowerCase();
+      if (fp.length > 0) {
+        prof.utlsFingerprint = fp;
+      }
+      const alpn = ProfileImportParser.parseAlpnParam(query.get('alpn'));
+      if (alpn !== undefined) {
+        prof.alpn = alpn;
+      }
+      if (ProfileImportParser.parseBoolFlag(query.get('insecure') ?? query.get('allowinsecure'))) {
+        prof.tlsInsecure = true;
+      }
       return prof;
     } catch (_err) {
       return null;
@@ -1051,6 +1880,42 @@ export class ProfileImportParser {
         flow: src.reality.flow.trim()
       };
     }
+    let transportCopy: TransportProfile | undefined = undefined;
+    if (src.transport !== undefined) {
+      transportCopy = {
+        type: src.transport.type,
+        path: src.transport.path.trim(),
+        host: src.transport.host.trim(),
+        serviceName: src.transport.serviceName.trim(),
+        maxEarlyData: src.transport.maxEarlyData,
+        earlyDataHeaderName: src.transport.earlyDataHeaderName
+      };
+    }
+    let hy2Copy: Hysteria2Options | undefined = undefined;
+    if (src.hysteria2 !== undefined) {
+      hy2Copy = {
+        obfsType: src.hysteria2.obfsType.trim(),
+        obfsPassword: src.hysteria2.obfsPassword.trim(),
+        upMbps: src.hysteria2.upMbps,
+        downMbps: src.hysteria2.downMbps
+      };
+    }
+    let tuicCopy: TuicOptions | undefined = undefined;
+    if (src.tuic !== undefined) {
+      tuicCopy = {
+        password: src.tuic.password.trim(),
+        congestionControl: src.tuic.congestionControl.trim(),
+        udpRelayMode: src.tuic.udpRelayMode.trim(),
+        zeroRttHandshake: src.tuic.zeroRttHandshake
+      };
+    }
+    let ssPluginCopy: ShadowsocksPluginOptions | undefined = undefined;
+    if (src.ssPlugin !== undefined) {
+      ssPluginCopy = {
+        plugin: src.ssPlugin.plugin.trim(),
+        pluginOpts: src.ssPlugin.pluginOpts.trim()
+      };
+    }
     return {
       profileId: src.profileId,
       label: label,
@@ -1062,7 +1927,17 @@ export class ProfileImportParser {
       serverName: src.serverName.trim(),
       cipherMethod: src.cipherMethod.trim(),
       alterId: src.alterId,
-      reality: realityCopy
+      flow: src.flow !== undefined ? src.flow.trim() : undefined,
+      tlsInsecure: src.tlsInsecure === true ? true : undefined,
+      alpn: src.alpn !== undefined && src.alpn.length > 0 ? src.alpn.slice() : undefined,
+      utlsFingerprint: src.utlsFingerprint !== undefined && src.utlsFingerprint.trim().length > 0
+        ? src.utlsFingerprint.trim().toLowerCase()
+        : undefined,
+      reality: realityCopy,
+      transport: transportCopy,
+      hysteria2: hy2Copy,
+      tuic: tuicCopy,
+      ssPlugin: ssPluginCopy
     };
   }
 }

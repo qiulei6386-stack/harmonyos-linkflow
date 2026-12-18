@@ -40,6 +40,16 @@ export interface ProfileSecretPayload {
   k?: string;
   /** REALITY short ID (optional). */
   i?: string;
+  /** TUIC v5 password (optional, kept separate from UUID in `c`). */
+  tp?: string;
+  /** Hysteria2 obfs password (optional). */
+  op?: string;
+  /** Transport Host header (optional). */
+  th?: string;
+  /** Transport path or gRPC service_name (optional). */
+  p?: string;
+  /** Shadowsocks plugin options (optional). */
+  po?: string;
 }
 
 export interface ProfileSecretLoadResult {
@@ -184,6 +194,26 @@ export class SecureCredentialVault {
     if (reality !== undefined) {
       payload.k = reality.publicKey.trim();
       payload.i = reality.shortId.trim();
+    }
+    if (profile.tuic !== undefined && profile.tuic.password.trim().length > 0) {
+      payload.tp = profile.tuic.password.trim();
+    }
+    if (profile.hysteria2 !== undefined && profile.hysteria2.obfsPassword.trim().length > 0) {
+      payload.op = profile.hysteria2.obfsPassword.trim();
+    }
+    if (profile.transport !== undefined && profile.transport.type !== 'tcp') {
+      if (profile.transport.host.trim().length > 0) {
+        payload.th = profile.transport.host.trim();
+      }
+      const pathOrSvc: string = profile.transport.type === 'grpc'
+        ? profile.transport.serviceName.trim()
+        : profile.transport.path.trim();
+      if (pathOrSvc.length > 0) {
+        payload.p = pathOrSvc;
+      }
+    }
+    if (profile.ssPlugin !== undefined && profile.ssPlugin.pluginOpts.trim().length > 0) {
+      payload.po = profile.ssPlugin.pluginOpts.trim();
     }
     const serialized: string = JSON.stringify(payload);
     if (SecureCredentialVault.utf8ByteLength(serialized) > ASSET_STORE_MAX_SECRET_BYTES) {

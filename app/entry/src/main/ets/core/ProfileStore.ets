@@ -1,7 +1,16 @@
 import { Sanitizer } from '../common/Sanitizer';
 import type { JsonStorageBackend } from './FileStorageBackend';
 import { ProfileConfigManager } from './ProfileConfigManager';
-import type { AuthorizedOutboundProfile, AuthorizedProxyProtocol, RealityProfile } from './ProfileConfigManager';
+import type {
+  AuthorizedOutboundProfile,
+  AuthorizedProxyProtocol,
+  Hysteria2Options,
+  ProxyTransportType,
+  RealityProfile,
+  ShadowsocksPluginOptions,
+  TransportProfile,
+  TuicOptions
+} from './ProfileConfigManager';
 import { ProfileImportParser } from './ProfileImportParser';
 import type { ImportSourceKind, ParsedProfileCandidate, ProfileImportPreview } from './ProfileImportParser';
 import { SecureCredentialVault } from './SecureCredentialVault';
@@ -13,7 +22,8 @@ export type ProfileSortMode = 'recent' | 'name' | 'latency';
 
 /**
  * Strictly non-sensitive metadata stored in linkflow_profiles_v1.json.
- * Raw server host/IP, UUID/password, SNI, REALITY publicKey/shortId, and raw subscription URLs
+ * Raw server host/IP, UUID/password, SNI, REALITY publicKey/shortId, transport host/path,
+ * Hysteria2 obfs password, TUIC password, SS plugin opts, and raw subscription URLs
  * are NEVER stored here; they live exclusively in SecureCredentialVault (@kit.AssetStoreKit).
  */
 export interface StoredProfileMeta {
@@ -40,6 +50,25 @@ export interface StoredProfileMeta {
   isFavorite?: boolean;
   lastLatencyCheckedAtMs?: number;
   lastLatencyReachable?: boolean | null;
+  transportType?: ProxyTransportType;
+  wsMaxEarlyData?: number;
+  wsEarlyDataHeaderName?: string;
+  alpn?: Array<string>;
+  tlsInsecure?: boolean;
+  hy2ObfsType?: string;
+  hy2UpMbps?: number;
+  hy2DownMbps?: number;
+  tuicCongestionControl?: string;
+  tuicUdpRelayMode?: string;
+  tuicZeroRtt?: boolean;
+  ssPluginName?: string;
+}
+
+export interface SubscriptionQuotaInfo {
+  uploadBytes: number;
+  downloadBytes: number;
+  totalBytes: number;
+  expireAtSec: number;
 }
 
 export interface StoredSubscriptionMeta {
@@ -49,6 +78,10 @@ export interface StoredSubscriptionMeta {
   hasSavedUrlInVault: boolean;
   lastUpdatedAtMs: number;
   nodeCount: number;
+  uploadBytes?: number;
+  downloadBytes?: number;
+  totalBytes?: number;
+  expireAtSec?: number;
 }
 
 export interface SubscriptionRefreshDiff {
@@ -363,7 +396,11 @@ export class ProfileStore {
         maskedHost: s.maskedHost,
         hasSavedUrlInVault: s.hasSavedUrlInVault,
         lastUpdatedAtMs: s.lastUpdatedAtMs,
-        nodeCount: s.nodeCount
+        nodeCount: s.nodeCount,
+        uploadBytes: s.uploadBytes,
+        downloadBytes: s.downloadBytes,
+        totalBytes: s.totalBytes,
+        expireAtSec: s.expireAtSec
       });
     }
     return out;
@@ -510,7 +547,8 @@ export class ProfileStore {
     httpsUrl: string,
     saveUrlForRefresh: boolean,
     candidates: Array<ParsedProfileCandidate>,
-    existingSourceId: string = ''
+    existingSourceId: string = '',
+    quotaInfo?: SubscriptionQuotaInfo
   ): ProfileMutationResult {
     const urlCheck = ProfileImportParser.validateSubscriptionUrl(httpsUrl);
     if (!urlCheck.valid) {
@@ -692,6 +730,12 @@ export class ProfileStore {
       lastUpdatedAtMs: now,
       nodeCount: importedCount + updatedCount
     };
+    if (quotaInfo !== undefined) {
+      subMeta.uploadBytes = quotaInfo.uploadBytes;
+      subMeta.downloadBytes = quotaInfo.downloadBytes;
+      subMeta.totalBytes = quotaInfo.totalBytes;
+      subMeta.expireAtSec = quotaInfo.expireAtSec;
+    }
 
     const nextSubs: Array<StoredSubscriptionMeta> = [];
     let replacedSub: boolean = false;
@@ -997,6 +1041,55 @@ export class ProfileStore {
       };
     }
 
+    let transport: TransportProfile | undefined = undefined;
+    if (meta.transportType !== undefined && meta.transportType !== 'tcp') {
+      transport = {
+        type: meta.transportType,
+        path: meta.transportType === 'grpc' ? '' : (secretRes.payload.p ?? '/'),
+        host: secretRes.payload.th ?? '',
+        serviceName: meta.transportType === 'grpc' ? (secretRes.payload.p ?? '') : '',
+        maxEarlyData: meta.wsMaxEarlyData,
+        earlyDataHeaderName: meta.wsEarlyDataHeaderName
+      };
+    }
+
+    let hysteria2: Hysteria2Options | undefined = undefined;
+    if (
+      meta.protocol === 'hysteria2' &&
+      ((meta.hy2ObfsType !== undefined && meta.hy2ObfsType.length > 0) ||
+        (meta.hy2UpMbps !== undefined && meta.hy2UpMbps > 0) ||
+        (meta.hy2DownMbps !== undefined && meta.hy2DownMbps > 0))
+    ) {
+      hysteria2 = {
+        obfsType: meta.hy2ObfsType ?? '',
+        obfsPassword: secretRes.payload.op ?? '',
+        upMbps: meta.hy2UpMbps,
+        downMbps: meta.hy2DownMbps
+      };
+    }
+
+    let tuic: TuicOptions | undefined = undefined;
+    if (meta.protocol === 'tuic') {
+      tuic = {
+        password: secretRes.payload.tp ?? '',
+        congestionControl: meta.tuicCongestionControl !== undefined && meta.tuicCongestionControl.length > 0
+          ? meta.tuicCongestionControl
+          : 'bbr',
+        udpRelayMode: meta.tuicUdpRelayMode !== undefined && meta.tuicUdpRelayMode.length > 0
+          ? meta.tuicUdpRelayMode
+          : 'native',
+        zeroRttHandshake: meta.tuicZeroRtt === true
+      };
+    }
+
+    let ssPlugin: ShadowsocksPluginOptions | undefined = undefined;
+    if (meta.protocol === 'shadowsocks' && meta.ssPluginName !== undefined && meta.ssPluginName.length > 0) {
+      ssPlugin = {
+        plugin: meta.ssPluginName,
+        pluginOpts: secretRes.payload.po ?? ''
+      };
+    }
+
     const resolved: AuthorizedOutboundProfile = {
       profileId: meta.profileId,
       label: meta.name,
@@ -1008,7 +1101,15 @@ export class ProfileStore {
       serverName: secretRes.payload.n,
       cipherMethod: meta.cipherMethod,
       alterId: meta.alterId,
-      reality: reality
+      reality: reality,
+      transport: transport,
+      alpn: meta.alpn !== undefined && meta.alpn.length > 0 ? meta.alpn.slice() : undefined,
+      utlsFingerprint: !meta.hasReality && meta.utlsFingerprint.length > 0 ? meta.utlsFingerprint : undefined,
+      tlsInsecure: meta.tlsInsecure === true ? true : undefined,
+      flow: !meta.hasReality && meta.flow.length > 0 ? meta.flow : undefined,
+      hysteria2: hysteria2,
+      tuic: tuic,
+      ssPlugin: ssPlugin
     };
 
     const validation = ProfileConfigManager.validateProfile(resolved);
@@ -1048,8 +1149,8 @@ export class ProfileStore {
       serverPort: p.serverPort,
       tlsEnabled: p.tlsEnabled,
       hasReality: p.reality !== undefined,
-      utlsFingerprint: p.reality !== undefined ? p.reality.fingerprint : '',
-      flow: p.reality !== undefined ? p.reality.flow : '',
+      utlsFingerprint: p.reality !== undefined ? p.reality.fingerprint : (p.utlsFingerprint ?? ''),
+      flow: p.reality !== undefined ? p.reality.flow : (p.flow ?? ''),
       cipherMethod: p.cipherMethod,
       alterId: p.alterId,
       dedupHash: cand.dedupHash,
@@ -1061,7 +1162,19 @@ export class ProfileStore {
       lastVerifiedLatencyMs: -1,
       isFavorite: false,
       lastLatencyCheckedAtMs: 0,
-      lastLatencyReachable: null
+      lastLatencyReachable: null,
+      transportType: p.transport !== undefined ? p.transport.type : 'tcp',
+      wsMaxEarlyData: p.transport !== undefined ? p.transport.maxEarlyData : undefined,
+      wsEarlyDataHeaderName: p.transport !== undefined ? p.transport.earlyDataHeaderName : undefined,
+      alpn: p.alpn !== undefined && p.alpn.length > 0 ? p.alpn.slice() : undefined,
+      tlsInsecure: p.tlsInsecure === true ? true : undefined,
+      hy2ObfsType: p.hysteria2 !== undefined && p.hysteria2.obfsType.length > 0 ? p.hysteria2.obfsType : undefined,
+      hy2UpMbps: p.hysteria2 !== undefined ? p.hysteria2.upMbps : undefined,
+      hy2DownMbps: p.hysteria2 !== undefined ? p.hysteria2.downMbps : undefined,
+      tuicCongestionControl: p.tuic !== undefined ? p.tuic.congestionControl : undefined,
+      tuicUdpRelayMode: p.tuic !== undefined ? p.tuic.udpRelayMode : undefined,
+      tuicZeroRtt: p.tuic !== undefined && p.tuic.zeroRttHandshake === true ? true : undefined,
+      ssPluginName: p.ssPlugin !== undefined && p.ssPlugin.plugin.length > 0 ? p.ssPlugin.plugin : undefined
     };
   }
 
@@ -1107,7 +1220,19 @@ export class ProfileStore {
       lastVerifiedLatencyMs: m.lastVerifiedLatencyMs,
       isFavorite: m.isFavorite === true,
       lastLatencyCheckedAtMs: m.lastLatencyCheckedAtMs ?? 0,
-      lastLatencyReachable: m.lastLatencyReachable ?? null
+      lastLatencyReachable: m.lastLatencyReachable ?? null,
+      transportType: m.transportType,
+      wsMaxEarlyData: m.wsMaxEarlyData,
+      wsEarlyDataHeaderName: m.wsEarlyDataHeaderName,
+      alpn: m.alpn !== undefined ? m.alpn.slice() : undefined,
+      tlsInsecure: m.tlsInsecure,
+      hy2ObfsType: m.hy2ObfsType,
+      hy2UpMbps: m.hy2UpMbps,
+      hy2DownMbps: m.hy2DownMbps,
+      tuicCongestionControl: m.tuicCongestionControl,
+      tuicUdpRelayMode: m.tuicUdpRelayMode,
+      tuicZeroRtt: m.tuicZeroRtt,
+      ssPluginName: m.ssPluginName
     };
   }
 

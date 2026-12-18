@@ -19,9 +19,40 @@ export type AuthorizedProxyProtocol =
   | 'vmess'
   | 'shadowsocks'
   | 'hysteria2'
-  | 'tuic';
+  | 'tuic'
+  | 'anytls';
 
 export type PowerProfileMode = 'normal' | 'power_save' | 'screen_off';
+
+export type ProxyTransportType = 'tcp' | 'ws' | 'grpc' | 'httpupgrade' | 'http';
+
+export interface TransportProfile {
+  type: ProxyTransportType;
+  path: string;
+  host: string;
+  serviceName: string;
+  maxEarlyData?: number;
+  earlyDataHeaderName?: string;
+}
+
+export interface Hysteria2Options {
+  obfsType: string;
+  obfsPassword: string;
+  upMbps?: number;
+  downMbps?: number;
+}
+
+export interface TuicOptions {
+  password: string;
+  congestionControl: string;
+  udpRelayMode: string;
+  zeroRttHandshake?: boolean;
+}
+
+export interface ShadowsocksPluginOptions {
+  plugin: string;
+  pluginOpts: string;
+}
 
 export interface RealityProfile {
   publicKey: string;
@@ -42,6 +73,14 @@ export interface AuthorizedOutboundProfile {
   cipherMethod: string;
   alterId: number;
   reality?: RealityProfile;
+  transport?: TransportProfile;
+  alpn?: Array<string>;
+  utlsFingerprint?: string;
+  tlsInsecure?: boolean;
+  flow?: string;
+  hysteria2?: Hysteria2Options;
+  tuic?: TuicOptions;
+  ssPlugin?: ShadowsocksPluginOptions;
 }
 
 export interface DnsPolicyConfig {
@@ -133,8 +172,29 @@ export interface SingBoxRealityConfig {
 export interface SingBoxTlsConfig {
   enabled: boolean;
   server_name: string;
+  insecure?: boolean;
+  alpn?: Array<string>;
   utls?: SingBoxUTLSConfig;
   reality?: SingBoxRealityConfig;
+}
+
+export interface SingBoxWsHeaders {
+  Host?: string;
+}
+
+export interface SingBoxTransportConfig {
+  type: string;
+  path?: string;
+  host?: string | Array<string>;
+  headers?: SingBoxWsHeaders;
+  service_name?: string;
+  max_early_data?: number;
+  early_data_header_name?: string;
+}
+
+export interface SingBoxHysteria2ObfsConfig {
+  type: string;
+  password: string;
 }
 
 export interface SingBoxOutboundConfig {
@@ -148,7 +208,15 @@ export interface SingBoxOutboundConfig {
   security?: string;
   alter_id?: number;
   method?: string;
+  plugin?: string;
+  plugin_opts?: string;
   congestion_control?: string;
+  udp_relay_mode?: string;
+  zero_rtt_handshake?: boolean;
+  up_mbps?: number;
+  down_mbps?: number;
+  obfs?: SingBoxHysteria2ObfsConfig;
+  transport?: SingBoxTransportConfig;
   tls?: SingBoxTlsConfig;
 }
 
@@ -246,6 +314,21 @@ export class ProfileConfigManager {
       profile.serverPort <= 65535;
   }
 
+  public static readonly VALID_UTLS_FINGERPRINTS: ReadonlyArray<string> = [
+    'chrome', 'firefox', 'edge', 'safari', '360', 'qq', 'ios', 'android',
+    'random', 'randomized', 'chrome_psk', 'chrome_psk_shuffle',
+    'chrome_padding_psk_shuffle', 'chrome_pq', 'chrome_pq_psk'
+  ];
+
+  private static isUuid(val: string): boolean {
+    return /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(val.trim());
+  }
+
+  private static isLoopbackHost(host: string): boolean {
+    const lower: string = host.trim().toLowerCase();
+    return lower === 'localhost' || lower === '127.0.0.1' || lower === '0.0.0.0' || lower === '::1';
+  }
+
   public static validateProfile(profile: AuthorizedOutboundProfile): ConfigValidationResult {
     const errors: Array<string> = [];
     const warnings: Array<string> = [];
@@ -255,6 +338,8 @@ export class ProfileConfigManager {
       errors.push('服务器地址不能为空（严禁在仓库或应用中预置默认节点）。');
     } else if (server.indexOf('://') >= 0 || /\s/.test(server)) {
       errors.push('服务器地址格式非法，仅填写域名或 IP，不要包含协议头或空格。');
+    } else if (ProfileConfigManager.isLoopbackHost(server)) {
+      errors.push('已跳过本机回环或占位提示节点（如 127.0.0.1 / 0.0.0.0）。');
     }
 
     if (!Number.isInteger(profile.serverPort) || profile.serverPort < 1 || profile.serverPort > 65535) {
@@ -263,17 +348,20 @@ export class ProfileConfigManager {
 
     if (profile.credential.trim().length === 0) {
       errors.push('节点凭据（密码 / UUID）不能为空。');
-    } else if (/vless:\/\//i.test(profile.credential)) {
+    } else if (/^(vless|vmess|trojan|ss|hysteria2|hy2|tuic|anytls):\/\//i.test(profile.credential)) {
       errors.push('节点链接请粘贴到专用导入框。');
+    }
+
+    if (profile.protocol === 'vless' || profile.protocol === 'vmess' || profile.protocol === 'tuic') {
+      if (profile.credential.trim().length > 0 && !ProfileConfigManager.isUuid(profile.credential)) {
+        errors.push(`${profile.protocol.toUpperCase()} 需要完整的 UUID。`);
+      }
     }
 
     const reality: RealityProfile | undefined = profile.reality;
     if (reality !== undefined) {
       if (profile.protocol !== 'vless' || !profile.tlsEnabled) {
         errors.push('REALITY 需要 VLESS 和 TLS。');
-      }
-      if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(profile.credential.trim())) {
-        errors.push('VLESS 需要完整的 UUID。');
       }
       if (!ProfileConfigManager.isDomain(profile.serverName.trim()) || /^[0-9.]+$/.test(profile.serverName.trim())) {
         errors.push('请填写节点要求的 SNI 域名。');
@@ -290,13 +378,30 @@ export class ProfileConfigManager {
       if (reality.flow !== '' && reality.flow !== 'xtls-rprx-vision') {
         errors.push('仅支持 Vision 或空 Flow。');
       }
-      const fingerprints: Array<string> = [
-        'chrome', 'firefox', 'edge', 'safari', '360', 'qq', 'ios', 'android',
-        'random', 'randomized', 'chrome_psk', 'chrome_psk_shuffle',
-        'chrome_padding_psk_shuffle', 'chrome_pq', 'chrome_pq_psk'
-      ];
-      if (fingerprints.indexOf(reality.fingerprint) < 0) {
+      if (ProfileConfigManager.VALID_UTLS_FINGERPRINTS.indexOf(reality.fingerprint) < 0) {
         errors.push('不支持此 uTLS 指纹，请检查节点设置。');
+      }
+    }
+
+    if (profile.utlsFingerprint !== undefined && profile.utlsFingerprint.trim().length > 0) {
+      const fpNorm: string = profile.utlsFingerprint.trim().toLowerCase();
+      if (ProfileConfigManager.VALID_UTLS_FINGERPRINTS.indexOf(fpNorm) < 0) {
+        warnings.push(`未识别的 uTLS 指纹（${fpNorm}），连接时将回退默认 TLS 握手。`);
+      }
+    }
+
+    if (profile.transport !== undefined && profile.transport.type !== 'tcp') {
+      const tType: ProxyTransportType = profile.transport.type;
+      if (
+        tType !== 'ws' &&
+        tType !== 'grpc' &&
+        tType !== 'httpupgrade' &&
+        tType !== 'http'
+      ) {
+        errors.push(`不支持的传输层类型: ${tType}`);
+      }
+      if (profile.protocol !== 'vless' && profile.protocol !== 'vmess' && profile.protocol !== 'trojan') {
+        errors.push(`${profile.protocol.toUpperCase()} 不支持 ${tType} 传输层。`);
       }
     }
 
@@ -304,8 +409,15 @@ export class ProfileConfigManager {
       errors.push('Shadowsocks 协议必须指定加密算法。');
     }
 
-    if (!profile.tlsEnabled && (profile.protocol === 'trojan' || profile.protocol === 'hysteria2' || profile.protocol === 'tuic')) {
+    if (
+      !profile.tlsEnabled &&
+      (profile.protocol === 'trojan' || profile.protocol === 'hysteria2' || profile.protocol === 'tuic' || profile.protocol === 'anytls')
+    ) {
       errors.push(`${profile.protocol} 必须启用 TLS 传输安全保护。`);
+    }
+
+    if (profile.tlsInsecure === true) {
+      warnings.push('该节点已标记跳过 TLS 证书校验（allowInsecure / skip-cert-verify），请仅在确认可信时使用。');
     }
 
     return {
@@ -320,7 +432,7 @@ export class ProfileConfigManager {
       /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(name);
   }
 
-  // Parse a single user-entered VLESS REALITY URI in memory. Never retain URI, fragment, or unknown fields.
+  // Parse a single user-entered VLESS REALITY URI in memory (TCP/raw & gRPC). Never retain URI, fragment, or unknown fields.
   public static parseRealityUri(input: string): AuthorizedOutboundProfile | null {
     const uri: string = input.trim().replace(/[\u200B\uFEFF]/g, '');
     if (
@@ -360,7 +472,7 @@ export class ProfileConfigManager {
       const transport: string = (query.get('type') ?? 'tcp').toLowerCase();
       if (
         (query.get('security') ?? '').toLowerCase() !== 'reality' ||
-        (transport !== 'tcp' && transport !== 'raw') ||
+        (transport !== 'tcp' && transport !== 'raw' && transport !== 'grpc') ||
         (query.get('encryption') ?? 'none') !== 'none' ||
         (query.get('headertype') ?? 'none') !== 'none' ||
         (query.get('pqv') ?? '') !== ''
@@ -381,9 +493,17 @@ export class ProfileConfigManager {
         publicKey: (query.get('pbk') ?? '').replace(/=$/, ''),
         shortId: query.get('sid') ?? '',
         fingerprint: (query.get('fp') ?? 'chrome').toLowerCase(),
-        flow: query.get('flow') ?? ''
+        flow: transport === 'grpc' ? '' : (query.get('flow') ?? '')
       };
       profile.reality = reality;
+      if (transport === 'grpc') {
+        profile.transport = {
+          type: 'grpc',
+          path: '',
+          host: '',
+          serviceName: (query.get('servicename') ?? query.get('path') ?? '').trim()
+        };
+      }
       return ProfileConfigManager.validateProfile(profile).valid ? profile : null;
     } catch (_err) {
       return null;
@@ -960,7 +1080,56 @@ export class ProfileConfigManager {
   public static sanitizeProfileSummary(profile: AuthorizedOutboundProfile): string {
     const maskedServer: string = Sanitizer.maskIdentifier(profile.server);
     const realityTag: string = profile.reality !== undefined ? ' reality=true' : '';
-    return `${profile.protocol.toUpperCase()} server=${maskedServer.length > 0 ? maskedServer : '<unset>'}:${profile.serverPort} tls=${profile.tlsEnabled}${realityTag}`;
+    const transportTag: string = profile.transport !== undefined && profile.transport.type !== 'tcp'
+      ? ` transport=${profile.transport.type}`
+      : '';
+    return `${profile.protocol.toUpperCase()} server=${maskedServer.length > 0 ? maskedServer : '<unset>'}:${profile.serverPort} tls=${profile.tlsEnabled}${realityTag}${transportTag}`;
+  }
+
+  private static buildSingBoxTransport(tp?: TransportProfile): SingBoxTransportConfig | undefined {
+    if (tp === undefined || tp.type === 'tcp') {
+      return undefined;
+    }
+    if (tp.type === 'ws') {
+      const wsCfg: SingBoxTransportConfig = {
+        type: 'ws',
+        path: tp.path.trim().length > 0 ? tp.path.trim() : '/'
+      };
+      if (tp.host.trim().length > 0) {
+        wsCfg.headers = { Host: tp.host.trim() };
+      }
+      if (tp.maxEarlyData !== undefined && tp.maxEarlyData > 0) {
+        wsCfg.max_early_data = tp.maxEarlyData;
+        wsCfg.early_data_header_name = tp.earlyDataHeaderName !== undefined && tp.earlyDataHeaderName.trim().length > 0
+          ? tp.earlyDataHeaderName.trim()
+          : 'Sec-WebSocket-Protocol';
+      }
+      return wsCfg;
+    }
+    if (tp.type === 'grpc') {
+      return {
+        type: 'grpc',
+        service_name: tp.serviceName.trim()
+      };
+    }
+    if (tp.type === 'httpupgrade') {
+      const huCfg: SingBoxTransportConfig = {
+        type: 'httpupgrade',
+        path: tp.path.trim().length > 0 ? tp.path.trim() : '/'
+      };
+      if (tp.host.trim().length > 0) {
+        huCfg.host = tp.host.trim();
+      }
+      return huCfg;
+    }
+    const httpCfg: SingBoxTransportConfig = {
+      type: 'http',
+      path: tp.path.trim().length > 0 ? tp.path.trim() : '/'
+    };
+    if (tp.host.trim().length > 0) {
+      httpCfg.host = [tp.host.trim()];
+    }
+    return httpCfg;
   }
 
   private static buildProxyOutbound(profile: AuthorizedOutboundProfile): SingBoxOutboundConfig {
@@ -972,9 +1141,27 @@ export class ProfileConfigManager {
       enabled: profile.tlsEnabled,
       server_name: sni
     };
+    if (profile.tlsInsecure === true) {
+      tlsBlock.insecure = true;
+    }
+    if (profile.alpn !== undefined && profile.alpn.length > 0) {
+      tlsBlock.alpn = profile.alpn.slice();
+    }
+    if (
+      profile.utlsFingerprint !== undefined &&
+      profile.utlsFingerprint.trim().length > 0 &&
+      ProfileConfigManager.VALID_UTLS_FINGERPRINTS.indexOf(profile.utlsFingerprint.trim().toLowerCase()) >= 0
+    ) {
+      tlsBlock.utls = {
+        enabled: true,
+        fingerprint: profile.utlsFingerprint.trim().toLowerCase()
+      };
+    }
+
+    const transportCfg: SingBoxTransportConfig | undefined = ProfileConfigManager.buildSingBoxTransport(profile.transport);
 
     if (profile.protocol === 'trojan') {
-      return {
+      const trojan: SingBoxOutboundConfig = {
         type: 'trojan',
         tag: 'proxy',
         server: server,
@@ -982,16 +1169,23 @@ export class ProfileConfigManager {
         password: cred,
         tls: tlsBlock
       };
+      if (transportCfg !== undefined) {
+        trojan.transport = transportCfg;
+      }
+      return trojan;
     }
+
     if (profile.protocol === 'vless') {
       const vless: SingBoxOutboundConfig = {
         type: 'vless',
         tag: 'proxy',
         server: server,
         server_port: profile.serverPort,
-        uuid: cred,
-        tls: tlsBlock
+        uuid: cred
       };
+      if (profile.tlsEnabled) {
+        vless.tls = tlsBlock;
+      }
       const reality: RealityProfile | undefined = profile.reality;
       if (reality !== undefined) {
         const utls: SingBoxUTLSConfig = {
@@ -1008,9 +1202,15 @@ export class ProfileConfigManager {
         if (reality.flow !== '') {
           vless.flow = reality.flow;
         }
+      } else if (profile.flow !== undefined && profile.flow.trim().length > 0) {
+        vless.flow = profile.flow.trim();
+      }
+      if (transportCfg !== undefined) {
+        vless.transport = transportCfg;
       }
       return vless;
     }
+
     if (profile.protocol === 'vmess') {
       const vm: SingBoxOutboundConfig = {
         type: 'vmess',
@@ -1018,16 +1218,20 @@ export class ProfileConfigManager {
         server: server,
         server_port: profile.serverPort,
         uuid: cred,
-        security: 'auto',
+        security: profile.cipherMethod.trim().length > 0 ? profile.cipherMethod.trim() : 'auto',
         alter_id: profile.alterId
       };
       if (profile.tlsEnabled) {
         vm.tls = tlsBlock;
       }
+      if (transportCfg !== undefined) {
+        vm.transport = transportCfg;
+      }
       return vm;
     }
+
     if (profile.protocol === 'hysteria2') {
-      return {
+      const hy2: SingBoxOutboundConfig = {
         type: 'hysteria2',
         tag: 'proxy',
         server: server,
@@ -1035,20 +1239,64 @@ export class ProfileConfigManager {
         password: cred,
         tls: tlsBlock
       };
+      const hyOpts: Hysteria2Options | undefined = profile.hysteria2;
+      if (hyOpts !== undefined) {
+        if (hyOpts.obfsType.trim().length > 0 && hyOpts.obfsPassword.trim().length > 0) {
+          hy2.obfs = {
+            type: hyOpts.obfsType.trim(),
+            password: hyOpts.obfsPassword.trim()
+          };
+        }
+        if (hyOpts.upMbps !== undefined && hyOpts.upMbps > 0) {
+          hy2.up_mbps = hyOpts.upMbps;
+        }
+        if (hyOpts.downMbps !== undefined && hyOpts.downMbps > 0) {
+          hy2.down_mbps = hyOpts.downMbps;
+        }
+      }
+      return hy2;
     }
+
     if (profile.protocol === 'tuic') {
-      return {
+      if (tlsBlock.alpn === undefined || tlsBlock.alpn.length === 0) {
+        tlsBlock.alpn = ['h3'];
+      }
+      const tuicOpts: TuicOptions | undefined = profile.tuic;
+      const tuic: SingBoxOutboundConfig = {
         type: 'tuic',
         tag: 'proxy',
         server: server,
         server_port: profile.serverPort,
         uuid: cred,
-        congestion_control: 'bbr',
+        congestion_control: tuicOpts !== undefined && tuicOpts.congestionControl.trim().length > 0
+          ? tuicOpts.congestionControl.trim()
+          : 'bbr',
+        udp_relay_mode: tuicOpts !== undefined && tuicOpts.udpRelayMode.trim().length > 0
+          ? tuicOpts.udpRelayMode.trim()
+          : 'native',
+        tls: tlsBlock
+      };
+      if (tuicOpts !== undefined && tuicOpts.password.trim().length > 0) {
+        tuic.password = tuicOpts.password.trim();
+      }
+      if (tuicOpts !== undefined && tuicOpts.zeroRttHandshake === true) {
+        tuic.zero_rtt_handshake = true;
+      }
+      return tuic;
+    }
+
+    if (profile.protocol === 'anytls') {
+      return {
+        type: 'anytls',
+        tag: 'proxy',
+        server: server,
+        server_port: profile.serverPort,
+        password: cred,
         tls: tlsBlock
       };
     }
 
-    return {
+    const ssOut: SingBoxOutboundConfig = {
       type: 'shadowsocks',
       tag: 'proxy',
       server: server,
@@ -1056,5 +1304,12 @@ export class ProfileConfigManager {
       method: profile.cipherMethod.trim(),
       password: cred
     };
+    if (profile.ssPlugin !== undefined && profile.ssPlugin.plugin.trim().length > 0) {
+      ssOut.plugin = profile.ssPlugin.plugin.trim();
+      if (profile.ssPlugin.pluginOpts.trim().length > 0) {
+        ssOut.plugin_opts = profile.ssPlugin.pluginOpts.trim();
+      }
+    }
+    return ssOut;
   }
 }

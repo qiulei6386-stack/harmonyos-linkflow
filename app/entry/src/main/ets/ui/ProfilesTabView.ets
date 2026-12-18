@@ -14,6 +14,7 @@ import type {
   ProfileSortMode,
   StoredProfileMeta,
   StoredSubscriptionMeta,
+  SubscriptionQuotaInfo,
   SubscriptionRefreshDiff
 } from '../core/ProfileStore';
 import { ClientFormatters, ThemeColors } from './ThemeTokens';
@@ -30,6 +31,7 @@ export struct ProfilesTabView {
   @Prop availableOnly: boolean = false;
   @Prop @Watch('onImportModalVisibilityChanged') showImportModal: boolean = false;
   @Prop isFetchingSubscription: boolean = false;
+  @Prop isScanningQr: boolean = false;
   @Prop isSwitchingProfile: boolean = false;
   @Prop isDeletingBusy: boolean = false;
   @Prop checkingLatencyProfileId: string = '';
@@ -52,18 +54,28 @@ export struct ProfilesTabView {
   onDeleteSubscription: (sourceId: string) => void = () => {};
   onToggleImportModal: (open: boolean) => void = () => {};
   onPrivacyModeChanged: (enabled: boolean) => void = () => {};
+  onRequestQrScan: (
+    onResult: (ok: boolean, canceled: boolean, rawText: string, errMsg: string) => void
+  ) => void = () => {};
   onCommitParsedCandidates: (candidates: Array<ParsedProfileCandidate>, sourceKind: ImportSourceKind) => boolean = () => false;
   onFetchAndPreviewSubscription: (
     url: string,
     subName: string,
     saveUrlForRefresh: boolean,
-    onResult: (ok: boolean, body: string, errMsg: string) => void
+    onResult: (
+      ok: boolean,
+      body: string,
+      errMsg: string,
+      suggestedTitle: string,
+      quotaInfo?: SubscriptionQuotaInfo
+    ) => void
   ) => void = () => {};
   onCommitSubscriptionCandidates: (
     subName: string,
     httpsUrl: string,
     saveUrlForRefresh: boolean,
-    candidates: Array<ParsedProfileCandidate>
+    candidates: Array<ParsedProfileCandidate>,
+    quotaInfo?: SubscriptionQuotaInfo
   ) => boolean = () => false;
 
   // Request-versioned preview guard preventing A-slow B-fast cross-source contamination
@@ -76,6 +88,7 @@ export struct ProfilesTabView {
   // Default FALSE: never persist subscription URL in vault unless user explicitly opts in
   @State private saveSubUrlInVault: boolean = false;
   @State private pendingHttpsUrl: string = '';
+  @State private pendingQuotaInfo: SubscriptionQuotaInfo | undefined = undefined;
   @State private resolvedSaveKind: ImportSourceKind = 'single_uri';
   @State private previewResult: ProfileImportPreview | null = null;
   @State private localFetchInFlight: boolean = false;
@@ -151,6 +164,7 @@ export struct ProfilesTabView {
     this.subNameInput = '';
     this.saveSubUrlInVault = false;
     this.pendingHttpsUrl = '';
+    this.pendingQuotaInfo = undefined;
     this.resolvedSaveKind = 'single_uri';
     this.previewResult = null;
     this.localFetchInFlight = false;
@@ -174,19 +188,25 @@ export struct ProfilesTabView {
     const kind: UniversalInputKind = this.currentDetectedKind();
     switch (kind) {
       case 'https_subscription':
-        return '已识别：HTTPS 订阅地址（仅点击下方“读取订阅并预览”后单次拉取，不跟随跳转）';
+        return '已识别：机场 HTTPS 订阅地址（支持普通链接与 sub/clash/sing-box 扫码链接，仅点击下方“读取订阅并预览”后单次拉取）';
       case 'http_rejected':
         return '安全拦截：拒绝明文 HTTP 链接，请使用加密 HTTPS 订阅地址';
+      case 'clash_yaml_subscription':
+        return '已识别：Clash / Mihomo YAML 机场订阅（纯本地解析，不发起网络请求）';
+      case 'singbox_json_subscription':
+        return '已识别：sing-box JSON 机场订阅（纯本地解析，不发起网络请求）';
+      case 'sip008_json_subscription':
+        return '已识别：Shadowsocks SIP008 订阅（纯本地解析，不发起网络请求）';
       case 'single_uri':
-        return '已识别：单条节点链接（支持 VLESS REALITY / VLESS TLS / Trojan / SS / Hysteria2）';
+        return '已识别：单条节点链接（支持 VLESS / VMess / Trojan / SS / Hysteria2 / TUIC / AnyTLS）';
       case 'base64_subscription':
-        return '已识别：Base64 编码订阅正文（纯本地解码校验，不发起网络请求）';
+        return '已识别：Base64 机场订阅正文（纯本地解码校验，不发起网络请求）';
       case 'plaintext_subscription':
         return '已识别：明文多节点订阅正文（纯本地校验并自动去重）';
       case 'mixed_multiline':
         return '已识别：混合多行内容（将逐行识别协议、展开内嵌 Base64、校验并去重）';
       default:
-        return '无需先选类型：直接粘贴单节点、混合多行、明文/Base64 订阅正文或 HTTPS 订阅地址';
+        return '无需先选类型：直接粘贴或扫码导入机场订阅（Base64 / Clash YAML / sing-box JSON / HTTPS 链接）或单条节点';
     }
   }
 
@@ -200,11 +220,127 @@ export struct ProfilesTabView {
     return `检测于 ${hh}:${mm}`;
   }
 
+  private formatQuotaSummaryLine(
+    uploadBytes: number | undefined,
+    downloadBytes: number | undefined,
+    totalBytes: number | undefined,
+    expireAtSec: number | undefined
+  ): string {
+    const parts: Array<string> = [];
+    const usedBytes: number = Math.max(0, uploadBytes ?? 0) + Math.max(0, downloadBytes ?? 0);
+    if (totalBytes !== undefined && totalBytes > 0) {
+      parts.push(`流量已用 ${ClientFormatters.formatBytes(usedBytes)} / ${ClientFormatters.formatBytes(totalBytes)}`);
+    } else if (usedBytes > 0) {
+      parts.push(`累计已用 ${ClientFormatters.formatBytes(usedBytes)}`);
+    }
+    if (expireAtSec !== undefined && expireAtSec > 0) {
+      const d: Date = new Date(expireAtSec * 1000);
+      const yyyy: number = d.getFullYear();
+      const mo: string = (d.getMonth() + 1) < 10 ? `0${d.getMonth() + 1}` : `${d.getMonth() + 1}`;
+      const dd: string = d.getDate() < 10 ? `0${d.getDate()}` : `${d.getDate()}`;
+      parts.push(`到期 ${yyyy}-${mo}-${dd}`);
+    }
+    return parts.join(' · ');
+  }
+
+  private protocolBadgeLetter(item: StoredProfileMeta): string {
+    if (item.hasReality) {
+      return 'R';
+    }
+    if (item.protocol === 'vmess') {
+      return 'M';
+    }
+    if (item.protocol === 'tuic') {
+      return 'U';
+    }
+    return item.protocol.substring(0, 1).toUpperCase();
+  }
+
+  private formatNodeProtocolLine(item: StoredProfileMeta): string {
+    let proto: string = item.protocol.toUpperCase();
+    if (item.hasReality) {
+      proto = `${proto} REALITY`;
+    }
+    if (item.transportType !== undefined && item.transportType !== 'tcp') {
+      proto = `${proto} · ${item.transportType.toUpperCase()}`;
+    } else if (item.ssPluginName !== undefined && item.ssPluginName.length > 0) {
+      proto = `${proto} · OBFS`;
+    } else if (item.hy2ObfsType !== undefined && item.hy2ObfsType.length > 0) {
+      proto = `${proto} · OBFS`;
+    }
+    return `已授权 ${item.maskedServer}:${item.serverPort} · ${proto}`;
+  }
+
+  private triggerQrScanFromPanel(): void {
+    if (this.isScanningQr || this.localFetchInFlight) {
+      return;
+    }
+    this.onRequestQrScan((ok: boolean, canceled: boolean, rawText: string, errMsg: string) => {
+      if (canceled) {
+        return;
+      }
+      if (!ok) {
+        this.importFeedback = errMsg.length > 0 ? errMsg : '扫码未识别到有效内容，请重试或改为粘贴导入。';
+        this.importFeedbackError = true;
+        return;
+      }
+      this.previewGuard.onInputEdited();
+      this.universalInput = rawText;
+      this.maskSensitiveInput = true;
+      this.pendingQuotaInfo = undefined;
+      this.localFetchInFlight = false;
+
+      const preview: ProfileImportPreview = ProfileImportParser.parseQrScanInput(
+        rawText,
+        this.buildExistingHashSet()
+      );
+      if (
+        preview.suggestedSubName !== undefined &&
+        preview.suggestedSubName.length > 0 &&
+        this.subNameInput.trim().length === 0
+      ) {
+        this.subNameInput = preview.suggestedSubName;
+      }
+
+      // Security rule: QR scan NEVER auto-fetches HTTPS subscription URLs without explicit tap!
+      if (preview.requiresExplicitFetch === true && preview.normalizedHttpsUrl !== undefined && preview.normalizedHttpsUrl.length > 0) {
+        this.resolvedSaveKind = 'https_subscription';
+        this.pendingHttpsUrl = preview.normalizedHttpsUrl;
+        this.previewResult = null;
+        this.importFeedback = `已扫码识别机场订阅地址（${preview.maskedSubscriptionHost ?? ''}），请确认下方保存选项后点击“读取订阅并预览”。`;
+        this.importFeedbackError = false;
+        return;
+      }
+
+      this.resolvedSaveKind = preview.sourceKind;
+      this.pendingHttpsUrl = '';
+      this.previewResult = preview;
+      if (preview.valid) {
+        const fmtNote: string = preview.detectedFormatLabel !== undefined && preview.detectedFormatLabel.length > 0
+          ? `（${preview.detectedFormatLabel}）`
+          : '';
+        this.importFeedback = `扫码识别成功${fmtNote}：有效 ${preview.candidates.length} 条，请核对预览后确认保存。`;
+        this.importFeedbackError = false;
+      } else {
+        this.importFeedback = preview.errors.length > 0 ? preview.errors.join('；') : '二维码内容不是有效的订阅或节点配置。';
+        this.importFeedbackError = true;
+      }
+    });
+  }
+
   private runUniversalPreview(): void {
     const preview: ProfileImportPreview = ProfileImportParser.parseUniversalInput(
       this.universalInput,
       this.buildExistingHashSet()
     );
+
+    if (
+      preview.suggestedSubName !== undefined &&
+      preview.suggestedSubName.length > 0 &&
+      this.subNameInput.trim().length === 0
+    ) {
+      this.subNameInput = preview.suggestedSubName;
+    }
 
     if (preview.requiresExplicitFetch && preview.normalizedHttpsUrl !== undefined && preview.normalizedHttpsUrl.length > 0) {
       this.resolvedSaveKind = 'https_subscription';
@@ -216,14 +352,17 @@ export struct ProfilesTabView {
     // Cancel any previous async HTTPS fetch so late responses cannot overwrite this local preview
     this.previewGuard.onModeSwitched();
     this.localFetchInFlight = false;
+    this.pendingQuotaInfo = undefined;
     this.resolvedSaveKind = preview.sourceKind;
     this.pendingHttpsUrl = '';
     this.previewResult = preview;
     if (preview.valid) {
-      const b64Note: string = preview.decodedFromBase64 ? '（已自动 Base64 解码）' : '';
+      const fmtNote: string = preview.detectedFormatLabel !== undefined && preview.detectedFormatLabel.length > 0
+        ? `（${preview.detectedFormatLabel}）`
+        : (preview.decodedFromBase64 ? '（已自动 Base64 解码）' : '');
       const skipNote: string = preview.invalidCount > 0 ? `，失败/跳过 ${preview.invalidCount} 条` : '';
       const dupNote: string = preview.duplicateCount > 0 ? `，去重 ${preview.duplicateCount} 条` : '';
-      this.importFeedback = `自动识别成功：有效 ${preview.candidates.length} 条${dupNote}${skipNote}${b64Note}`;
+      this.importFeedback = `自动识别成功${fmtNote}：有效 ${preview.candidates.length} 条${dupNote}${skipNote}`;
       this.importFeedbackError = false;
     } else {
       this.importFeedback = preview.errors.length > 0 ? preview.errors.join('；') : '未识别到可保存的有效节点。';
@@ -234,6 +373,7 @@ export struct ProfilesTabView {
   private triggerHttpsSubscriptionPreview(normalizedUrl: string, maskedHost: string): void {
     const reqToken: ImportRequestToken = this.previewGuard.beginAsyncRequest();
     this.localFetchInFlight = true;
+    this.pendingQuotaInfo = undefined;
     this.importFeedback = `正在单次读取 ${maskedHost} 的 HTTPS 订阅（不跟随跳转）…`;
     this.importFeedbackError = false;
     this.previewResult = null;
@@ -241,7 +381,13 @@ export struct ProfilesTabView {
       normalizedUrl,
       this.subNameInput.trim(),
       this.saveSubUrlInVault,
-      (ok: boolean, body: string, errMsg: string) => {
+      (
+        ok: boolean,
+        body: string,
+        errMsg: string,
+        suggestedTitle: string,
+        quotaInfo?: SubscriptionQuotaInfo
+      ) => {
         // Strict A-slow B-fast guard: discard late response if input edited, cancelled, or newer request started
         if (!this.previewGuard.tryAcceptResponse(reqToken)) {
           return;
@@ -249,9 +395,14 @@ export struct ProfilesTabView {
         this.localFetchInFlight = false;
         if (!ok) {
           this.previewResult = null;
+          this.pendingQuotaInfo = undefined;
           this.importFeedback = errMsg;
           this.importFeedbackError = true;
           return;
+        }
+        this.pendingQuotaInfo = quotaInfo;
+        if (suggestedTitle.length > 0 && this.subNameInput.trim().length === 0) {
+          this.subNameInput = suggestedTitle;
         }
         const preview: ProfileImportPreview = ProfileImportParser.parseImportContent(
           body,
@@ -260,7 +411,10 @@ export struct ProfilesTabView {
         );
         this.previewResult = preview;
         if (preview.valid) {
-          this.importFeedback = `读取并解析成功：有效 ${preview.candidates.length} 条${preview.duplicateCount > 0 ? `，去重 ${preview.duplicateCount} 条` : ''}${preview.invalidCount > 0 ? `，跳过无效 ${preview.invalidCount} 条` : ''}，请确认后保存。`;
+          const fmtNote: string = preview.detectedFormatLabel !== undefined && preview.detectedFormatLabel.length > 0
+            ? `（${preview.detectedFormatLabel}）`
+            : '';
+          this.importFeedback = `读取并解析成功${fmtNote}：有效 ${preview.candidates.length} 条${preview.duplicateCount > 0 ? `，去重 ${preview.duplicateCount} 条` : ''}${preview.invalidCount > 0 ? `，跳过无效 ${preview.invalidCount} 条` : ''}，请确认后保存。`;
           this.importFeedbackError = false;
         } else {
           this.importFeedback = preview.errors.join('；');
@@ -273,6 +427,7 @@ export struct ProfilesTabView {
   private runManualFallbackPreview(): void {
     this.previewGuard.onModeSwitched();
     this.localFetchInFlight = false;
+    this.pendingQuotaInfo = undefined;
     const prof: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
     prof.protocol = this.manualProtocol;
     prof.server = this.manualServer.trim();
@@ -351,7 +506,8 @@ export struct ProfilesTabView {
         this.subNameInput.trim(),
         this.pendingHttpsUrl,
         this.saveSubUrlInVault,
-        this.previewResult.candidates
+        this.previewResult.candidates,
+        this.pendingQuotaInfo
       );
     } else {
       ok = this.onCommitParsedCandidates(this.previewResult.candidates, this.resolvedSaveKind);
@@ -473,6 +629,33 @@ export struct ProfilesTabView {
         .fontColor(this.palette().textMuted)
         .width('100%')
 
+      // Native ScanKit QR Import Button (supports live camera + photo gallery QR image, zero extra CAMERA permission)
+      Button() {
+        Row({ space: 8 }) {
+          Image($r('app.media.ic_qr_scan'))
+            .width(18)
+            .height(18)
+            .fillColor(this.palette().glowBlue)
+            .objectFit(ImageFit.Contain)
+          Text(this.isScanningQr ? '正在调用系统扫码…' : '扫码识别二维码（相机 / 相册）')
+            .fontSize(13)
+            .fontWeight(600)
+            .fontColor(this.palette().glowBlue)
+        }
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 44 })
+      .backgroundColor(this.palette().activeBlueBg)
+      .border({ width: 1, color: this.palette().primaryBlue })
+      .borderRadius(10)
+      .enabled(!this.isScanningQr && !this.localFetchInFlight)
+      .accessibilityText('扫码识别机场订阅或节点二维码，支持相机和相册图片')
+      .onClick(() => {
+        this.triggerQrScanFromPanel();
+      })
+
       // Live format detection chip (ZERO upfront type/category/protocol selector!)
       Text(this.detectedKindHintLabel())
         .fontSize(11)
@@ -517,6 +700,7 @@ export struct ProfilesTabView {
                 this.previewGuard.onInputEdited();
                 this.universalInput = '';
                 this.pendingHttpsUrl = '';
+                this.pendingQuotaInfo = undefined;
                 this.previewResult = null;
                 this.localFetchInFlight = false;
                 this.importFeedback = '';
@@ -532,7 +716,7 @@ export struct ProfilesTabView {
       } else {
         Column({ space: 6 }) {
           TextArea({
-            placeholder: '直接粘贴单节点链接（vless:// / trojan:// / ss:// / hysteria2:// / hy2://）、混合多行文本、明文或 Base64 订阅正文，或 https:// 订阅地址',
+            placeholder: '直接粘贴机场订阅地址（https:// / sub:// / clash://）、Clash YAML、sing-box JSON、Base64 正文，或节点链接（vless / vmess / trojan / ss / hy2 / tuic / anytls）',
             text: this.universalInput
           })
             .height(112)
@@ -669,11 +853,38 @@ export struct ProfilesTabView {
       // Preview + Failure Reasons Card (always truthful: valid count, dedup count, invalid count & sanitized reasons)
       if (this.previewResult !== null) {
         Column({ space: 8 }) {
-          Text(`识别统计：有效 ${this.previewResult.candidates.length} 条 · 去重 ${this.previewResult.duplicateCount} 条 · 失败/跳过 ${this.previewResult.invalidCount} 条${this.previewResult.decodedFromBase64 ? ' · Base64 已解码' : ''}`)
+          Text(`识别统计：有效 ${this.previewResult.candidates.length} 条 · 去重 ${this.previewResult.duplicateCount} 条 · 失败/跳过 ${this.previewResult.invalidCount} 条${this.previewResult.detectedFormatLabel !== undefined && this.previewResult.detectedFormatLabel.length > 0 ? ` · ${this.previewResult.detectedFormatLabel}` : (this.previewResult.decodedFromBase64 ? ' · Base64 已解码' : '')}`)
             .fontSize(11)
             .fontWeight(600)
             .fontColor(this.previewResult.valid ? this.palette().glowBlue : this.palette().errorRed)
             .width('100%')
+
+          if (this.pendingQuotaInfo !== undefined &&
+            this.formatQuotaSummaryLine(
+              this.pendingQuotaInfo.uploadBytes,
+              this.pendingQuotaInfo.downloadBytes,
+              this.pendingQuotaInfo.totalBytes,
+              this.pendingQuotaInfo.expireAtSec
+            ).length > 0) {
+            Text(`订阅额度：${this.formatQuotaSummaryLine(
+              this.pendingQuotaInfo.uploadBytes,
+              this.pendingQuotaInfo.downloadBytes,
+              this.pendingQuotaInfo.totalBytes,
+              this.pendingQuotaInfo.expireAtSec
+            )}`)
+              .fontSize(11)
+              .fontColor(this.palette().textSecondary)
+              .width('100%')
+          }
+
+          if (this.previewResult.warnings.length > 0) {
+            ForEach(this.previewResult.warnings.slice(0, 3), (warnText: string, wIdx: number) => {
+              Text(`提示：${warnText}`)
+                .fontSize(11)
+                .fontColor(this.palette().warnAmber)
+                .width('100%')
+            }, (warnText: string, wIdx: number) => `warn_${wIdx}_${warnText}`)
+          }
 
           if (this.previewResult.failureReasons !== undefined && this.previewResult.failureReasons.length > 0) {
             Column({ space: 4 }) {
@@ -712,7 +923,7 @@ export struct ProfilesTabView {
                   .layoutWeight(1)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text(`${cand.profile.protocol.toUpperCase()} · ${cand.maskedServer}:${cand.profile.serverPort}`)
+                Text(`${cand.profile.protocol.toUpperCase()}${cand.profile.transport !== undefined && cand.profile.transport.type !== 'tcp' ? `/${cand.profile.transport.type.toUpperCase()}` : ''} · ${cand.maskedServer}:${cand.profile.serverPort}`)
                   .fontSize(11)
                   .fontColor(this.palette().textMuted)
               }
@@ -779,6 +990,7 @@ export struct ProfilesTabView {
         Column({ space: 8 }) {
           Row({ space: 6 }) {
             this.buildProtoPill('VLESS', 'vless')
+            this.buildProtoPill('VMess', 'vmess')
             this.buildProtoPill('Trojan', 'trojan')
             this.buildProtoPill('HY2', 'hysteria2')
             this.buildProtoPill('SS', 'shadowsocks')
@@ -805,7 +1017,7 @@ export struct ProfilesTabView {
           }
           .width('100%')
 
-          TextInput({ placeholder: this.manualProtocol === 'vless' ? 'UUID（已遮挡）' : '密码 / 凭据（已遮挡）', text: this.manualCredential })
+          TextInput({ placeholder: (this.manualProtocol === 'vless' || this.manualProtocol === 'vmess') ? 'UUID（已遮挡）' : '密码 / 凭据（已遮挡）', text: this.manualCredential })
             .type(InputType.Password).showPasswordIcon(false).enableAutoFill(false).copyOption(CopyOptions.None)
             .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
             .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
@@ -885,13 +1097,34 @@ export struct ProfilesTabView {
 
   build() {
     Column() {
-      // Top Header
-      Row() {
+      // Top Header (QR scan + Add button, 44x44 touch targets)
+      Row({ space: 8 }) {
         Text('连接配置')
           .fontSize(20)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette().textPrimary)
           .layoutWeight(1)
+
+        Button() {
+          Image($r('app.media.ic_qr_scan'))
+            .width(20)
+            .height(20)
+            .fillColor(this.palette().textPrimary)
+            .objectFit(ImageFit.Contain)
+        }
+        .width(44)
+        .height(44)
+        .backgroundColor(this.palette().bgElevated)
+        .borderRadius(22)
+        .enabled(!this.isScanningQr)
+        .accessibilityText('扫码导入机场订阅或节点')
+        .onClick(() => {
+          if (!this.showImportModal) {
+            this.onToggleImportModal(true);
+          }
+          this.triggerQrScanFromPanel();
+        })
+
         Button('+')
           .width(44)
           .height(44)
@@ -981,7 +1214,7 @@ export struct ProfilesTabView {
             this.buildImportPanel()
           }
 
-          // Saved HTTPS Subscriptions Section (with 2-step delete confirmation & affected count)
+          // Saved HTTPS Subscriptions Section (with airport quota/expiry & 2-step delete confirmation)
           if (this.subscriptions.length > 0) {
             Column({ space: 8 }) {
               Text('已保存订阅来源')
@@ -1003,6 +1236,12 @@ export struct ProfilesTabView {
                       Text(`${sub.maskedHost} · ${sub.nodeCount} 节点 · ${ClientFormatters.formatDateTimeShort(sub.lastUpdatedAtMs)}`)
                         .fontSize(11)
                         .fontColor(this.palette().textHint)
+                      if (this.formatQuotaSummaryLine(sub.uploadBytes, sub.downloadBytes, sub.totalBytes, sub.expireAtSec).length > 0) {
+                        Text(this.formatQuotaSummaryLine(sub.uploadBytes, sub.downloadBytes, sub.totalBytes, sub.expireAtSec))
+                          .fontSize(10)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette().glowBlue)
+                      }
                       Text(sub.hasSavedUrlInVault ? '已加密保存更新地址' : '未保留地址（单次导入）')
                         .fontSize(10)
                         .fontColor(this.palette().textMuted)
@@ -1103,7 +1342,7 @@ export struct ProfilesTabView {
                 ? '请关闭“仅看可用”筛选，并对节点按需点击“测延迟”获取最新可达性（不常驻后台轮询）。'
                 : (this.searchQuery.trim().length > 0
                   ? '请尝试更换搜索关键词。'
-                  : '点击下方“+ 添加连接配置”，直接粘贴单节点、混合多行、订阅正文或 HTTPS 订阅地址。'))
+                  : '点击右上角扫码图标或下方“+ 添加连接配置”，支持机场订阅链接、Clash YAML、sing-box JSON、Base64 与二维码导入。'))
                 .fontSize(12)
                 .fontColor(this.palette().textMuted)
                 .textAlign(TextAlign.Center)
@@ -1119,7 +1358,7 @@ export struct ProfilesTabView {
               Column({ space: 8 }) {
                 Row({ space: 10 }) {
                   // Left protocol badge
-                  Text(item.hasReality ? 'R' : item.protocol.substring(0, 1).toUpperCase())
+                  Text(this.protocolBadgeLetter(item))
                     .width(36)
                     .height(36)
                     .fontSize(14)
@@ -1152,11 +1391,17 @@ export struct ProfilesTabView {
                     }
                     .width('100%')
 
-                    Text(`已授权 ${item.maskedServer}:${item.serverPort} · ${item.protocol.toUpperCase()}${item.hasReality ? ' REALITY' : ''}`)
+                    Text(this.formatNodeProtocolLine(item))
                       .fontSize(11)
                       .fontColor(this.palette().textMuted)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+                    if (item.tlsInsecure === true) {
+                      Text('注意：此节点跳过证书校验')
+                        .fontSize(10)
+                        .fontColor(this.palette().warnAmber)
+                    }
                   }
                   .alignItems(HorizontalAlign.Start)
                   .layoutWeight(1)

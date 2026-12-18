@@ -1,0 +1,1602 @@
+import { Sanitizer } from '../common/Sanitizer';
+import { ProfileConfigManager } from './ProfileConfigManager';
+import type {
+  AuthorizedOutboundProfile,
+  ProxyTransportType,
+  RealityProfile,
+  TransportProfile
+} from './ProfileConfigManager';
+
+export interface StructuredNodeEntry {
+  displayName: string;
+  profile: AuthorizedOutboundProfile | null;
+  failureReason: string;
+}
+
+export interface StructuredSubscriptionParseResult {
+  matchedFormat: 'none' | 'clash_yaml' | 'singbox_json' | 'sip008_json';
+  entries: Array<StructuredNodeEntry>;
+}
+
+export interface QrDeepLinkUnwrapResult {
+  unwrapped: boolean;
+  schemeLabel: string;
+  targetText: string;
+  suggestedName: string;
+  rejectedReason: string;
+}
+
+export interface ParsedSubscriptionQuota {
+  uploadBytes: number;
+  downloadBytes: number;
+  totalBytes: number;
+  expireAtSec: number;
+}
+
+export interface ParsedWsPathResult {
+  path: string;
+  maxEarlyData: number;
+  earlyDataHeaderName: string;
+}
+
+interface RawYamlProxyMap {
+  scalars: Map<string, string>;
+  arrays: Map<string, Array<string>>;
+  nested: Map<string, Map<string, string>>;
+  nestedHeaders: Map<string, string>;
+}
+
+interface SingBoxRawTls {
+  enabled?: boolean;
+  server_name?: string;
+  insecure?: boolean;
+  alpn?: Array<string> | string;
+  utls?: SingBoxRawUtls;
+  reality?: SingBoxRawReality;
+}
+
+interface SingBoxRawUtls {
+  enabled?: boolean;
+  fingerprint?: string;
+}
+
+interface SingBoxRawReality {
+  enabled?: boolean;
+  public_key?: string;
+  short_id?: string;
+}
+
+interface SingBoxRawWsHeaders {
+  Host?: string;
+  host?: string;
+}
+
+interface SingBoxRawTransport {
+  type?: string;
+  path?: string;
+  host?: string | Array<string>;
+  headers?: SingBoxRawWsHeaders;
+  service_name?: string;
+  max_early_data?: number;
+  early_data_header_name?: string;
+}
+
+interface SingBoxRawObfs {
+  type?: string;
+  password?: string;
+}
+
+interface SingBoxRawOutbound {
+  type?: string;
+  tag?: string;
+  server?: string;
+  server_port?: number | string;
+  password?: string;
+  uuid?: string;
+  flow?: string;
+  security?: string;
+  alter_id?: number | string;
+  method?: string;
+  plugin?: string;
+  plugin_opts?: string;
+  congestion_control?: string;
+  udp_relay_mode?: string;
+  zero_rtt_handshake?: boolean;
+  up_mbps?: number | string;
+  down_mbps?: number | string;
+  obfs?: SingBoxRawObfs;
+  transport?: SingBoxRawTransport;
+  tls?: SingBoxRawTls;
+}
+
+interface SingBoxRawRoot {
+  outbounds?: Array<SingBoxRawOutbound>;
+}
+
+interface Sip008RawServer {
+  remarks?: string;
+  server?: string;
+  server_port?: number | string;
+  password?: string;
+  method?: string;
+  plugin?: string;
+  plugin_opts?: string;
+}
+
+interface Sip008RawRoot {
+  version?: number;
+  servers?: Array<Sip008RawServer>;
+}
+
+/**
+ * Pure-ArkTS, zero-dependency parser for mainstream airport subscription formats & QR deep links:
+ * - Clash / Mihomo YAML (`proxies:` — both block YAML and inline flow-map `- { ... }` syntax)
+ * - sing-box JSON (`{ "outbounds": [...] }`)
+ * - Shadowsocks SIP008 JSON (`{ "version": 1, "servers": [...] }`)
+ * - Airport subscription QR deep links (`sub://`, `clash://install-config?url=...`,
+ *   `sing-box://import-remote-profile?url=...`, `hiddify://import/...`)
+ * - Airport response headers (`Subscription-Userinfo`, `Profile-Title`, `Content-Disposition`)
+ *
+ * Security guarantees:
+ * - Zero network requests, zero clipboard access, zero logging of raw credentials/URLs.
+ * - Rejects plaintext `http://` even when wrapped inside `sub://` / `clash://` / `sing-box://`.
+ */
+export class AirportSubscriptionParser {
+  /**
+   * Unwraps airport subscription QR deep links into their underlying HTTPS subscription URL
+   * while rejecting plaintext HTTP and never auto-fetching.
+   */
+  public static unwrapQrOrDeepLink(
+    rawInput: string,
+    decodeBase64Fn: (raw: string) => string | null
+  ): QrDeepLinkUnwrapResult {
+    const cleaned: string = rawInput.trim().replace(/[\u200B\uFEFF]/g, '');
+    const lower: string = cleaned.toLowerCase();
+
+    // 1. Shadowrocket / V2Board QR: sub://<base64-or-base64url-https-url>[#name]
+    if (lower.startsWith('sub://')) {
+      const rest: string = cleaned.substring(6);
+      const hashIdx: number = rest.indexOf('#');
+      const b64Part: string = (hashIdx >= 0 ? rest.substring(0, hashIdx) : rest).trim();
+      const fragName: string = hashIdx >= 0 ? AirportSubscriptionParser.safeDecodeUri(rest.substring(hashIdx + 1)) : '';
+      const decoded: string | null = decodeBase64Fn(b64Part);
+      if (decoded === null || decoded.trim().length === 0) {
+        return {
+          unwrapped: true,
+          schemeLabel: 'sub://',
+          targetText: '',
+          suggestedName: fragName,
+          rejectedReason: 'sub:// 订阅二维码内容 Base64 解码失败。'
+        };
+      }
+      const targetUrl: string = decoded.trim();
+      if (/^http:\/\//i.test(targetUrl)) {
+        return {
+          unwrapped: true,
+          schemeLabel: 'sub://',
+          targetText: targetUrl,
+          suggestedName: fragName,
+          rejectedReason: '已拒绝 sub:// 内嵌的明文 HTTP 订阅地址，仅支持加密 HTTPS 订阅。'
+        };
+      }
+      if (!/^https:\/\//i.test(targetUrl)) {
+        return {
+          unwrapped: true,
+          schemeLabel: 'sub://',
+          targetText: '',
+          suggestedName: fragName,
+          rejectedReason: 'sub:// 二维码解码后不是有效的 HTTPS 订阅地址。'
+        };
+      }
+      return {
+        unwrapped: true,
+        schemeLabel: 'sub://',
+        targetText: targetUrl,
+        suggestedName: fragName,
+        rejectedReason: ''
+      };
+    }
+
+    // 2. Clash / ClashBox / Mihomo / sing-box one-click & QR subscribe:
+    //    clash://install-config?url=https%3A%2F%2F...&name=...
+    //    clashmeta://install-config?url=...
+    //    mihomo://install-config?url=...
+    //    sing-box://import-remote-profile?url=https%3A%2F%2F...#name
+    if (
+      lower.startsWith('clash://') ||
+      lower.startsWith('clashmeta://') ||
+      lower.startsWith('mihomo://') ||
+      lower.startsWith('sing-box://')
+    ) {
+      const schemePrefix: string = cleaned.substring(0, cleaned.indexOf('://') + 3).toLowerCase();
+      const hashIdx: number = cleaned.indexOf('#');
+      const noHash: string = hashIdx >= 0 ? cleaned.substring(0, hashIdx) : cleaned;
+      const fragName: string = hashIdx >= 0 ? AirportSubscriptionParser.safeDecodeUri(cleaned.substring(hashIdx + 1)) : '';
+      const qIdx: number = noHash.indexOf('?');
+      if (qIdx < 0) {
+        return {
+          unwrapped: true,
+          schemeLabel: schemePrefix,
+          targetText: '',
+          suggestedName: fragName,
+          rejectedReason: `${schemePrefix} 订阅链接缺少 url 参数。`
+        };
+      }
+      const params: Map<string, string> = AirportSubscriptionParser.parseSimpleQuery(noHash.substring(qIdx + 1));
+      const extractedUrl: string = (params.get('url') ?? '').trim();
+      const paramName: string = (params.get('name') ?? '').trim();
+      const finalName: string = paramName.length > 0 ? paramName : fragName;
+      if (extractedUrl.length === 0) {
+        return {
+          unwrapped: true,
+          schemeLabel: schemePrefix,
+          targetText: '',
+          suggestedName: finalName,
+          rejectedReason: `${schemePrefix} 订阅链接未包含有效的订阅地址。`
+        };
+      }
+      if (/^http:\/\//i.test(extractedUrl)) {
+        return {
+          unwrapped: true,
+          schemeLabel: schemePrefix,
+          targetText: extractedUrl,
+          suggestedName: finalName,
+          rejectedReason: `已拒绝 ${schemePrefix} 内嵌的明文 HTTP 订阅地址，仅支持加密 HTTPS 订阅。`
+        };
+      }
+      if (!/^https:\/\//i.test(extractedUrl)) {
+        return {
+          unwrapped: true,
+          schemeLabel: schemePrefix,
+          targetText: '',
+          suggestedName: finalName,
+          rejectedReason: `${schemePrefix} 内嵌地址不是加密 HTTPS 订阅地址。`
+        };
+      }
+      return {
+        unwrapped: true,
+        schemeLabel: schemePrefix,
+        targetText: extractedUrl,
+        suggestedName: finalName,
+        rejectedReason: ''
+      };
+    }
+
+    // 3. Hiddify QR: hiddify://import/https://...#name
+    if (lower.startsWith('hiddify://import/')) {
+      const rest: string = cleaned.substring('hiddify://import/'.length);
+      const hashIdx: number = rest.indexOf('#');
+      const urlCandidate: string = (hashIdx >= 0 ? rest.substring(0, hashIdx) : rest).trim();
+      const fragName: string = hashIdx >= 0 ? AirportSubscriptionParser.safeDecodeUri(rest.substring(hashIdx + 1)) : '';
+      if (/^http:\/\//i.test(urlCandidate)) {
+        return {
+          unwrapped: true,
+          schemeLabel: 'hiddify://',
+          targetText: urlCandidate,
+          suggestedName: fragName,
+          rejectedReason: '已拒绝 hiddify:// 内嵌的明文 HTTP 订阅地址，仅支持加密 HTTPS 订阅。'
+        };
+      }
+      if (/^https:\/\//i.test(urlCandidate)) {
+        return {
+          unwrapped: true,
+          schemeLabel: 'hiddify://',
+          targetText: urlCandidate,
+          suggestedName: fragName,
+          rejectedReason: ''
+        };
+      }
+      return {
+        unwrapped: true,
+        schemeLabel: 'hiddify://',
+        targetText: '',
+        suggestedName: fragName,
+        rejectedReason: 'hiddify:// 链接中未包含有效的 HTTPS 订阅地址。'
+      };
+    }
+
+    return {
+      unwrapped: false,
+      schemeLabel: '',
+      targetText: cleaned,
+      suggestedName: '',
+      rejectedReason: ''
+    };
+  }
+
+  public static isClashYamlSubscription(text: string): boolean {
+    const trimmed: string = text.trim().replace(/^\uFEFF/, '');
+    if (trimmed.length < 16 || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      return false;
+    }
+    return /(^|\r?\n)proxies\s*:\s*(#[^\r\n]*)?(\r?\n|$)/i.test(trimmed);
+  }
+
+  public static isSingBoxJsonSubscription(text: string): boolean {
+    const trimmed: string = text.trim().replace(/^\uFEFF/, '');
+    if (!trimmed.startsWith('{') || trimmed.indexOf('"outbounds"') < 0) {
+      return false;
+    }
+    try {
+      const obj: SingBoxRawRoot = JSON.parse(trimmed) as SingBoxRawRoot;
+      return Array.isArray(obj.outbounds) && obj.outbounds.length > 0;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  public static isSip008JsonSubscription(text: string): boolean {
+    const trimmed: string = text.trim().replace(/^\uFEFF/, '');
+    if (!trimmed.startsWith('{') || trimmed.indexOf('"servers"') < 0) {
+      return false;
+    }
+    try {
+      const obj: Sip008RawRoot = JSON.parse(trimmed) as Sip008RawRoot;
+      return Array.isArray(obj.servers) && obj.servers.length > 0;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  public static parseStructuredSubscription(text: string): StructuredSubscriptionParseResult {
+    if (AirportSubscriptionParser.isSingBoxJsonSubscription(text)) {
+      return {
+        matchedFormat: 'singbox_json',
+        entries: AirportSubscriptionParser.parseSingBoxJsonOutbounds(text)
+      };
+    }
+    if (AirportSubscriptionParser.isSip008JsonSubscription(text)) {
+      return {
+        matchedFormat: 'sip008_json',
+        entries: AirportSubscriptionParser.parseSip008JsonServers(text)
+      };
+    }
+    if (AirportSubscriptionParser.isClashYamlSubscription(text)) {
+      return {
+        matchedFormat: 'clash_yaml',
+        entries: AirportSubscriptionParser.parseClashYamlProxies(text)
+      };
+    }
+    return {
+      matchedFormat: 'none',
+      entries: []
+    };
+  }
+
+  /**
+   * Parses standard airport `Subscription-Userinfo` header:
+   * `upload=123456; download=789012; total=107374182400; expire=1798761600`
+   */
+  public static parseSubscriptionUserinfo(headerValue: string): ParsedSubscriptionQuota | null {
+    const cleaned: string = headerValue.trim();
+    if (cleaned.length === 0) {
+      return null;
+    }
+    let upload: number = 0;
+    let download: number = 0;
+    let total: number = 0;
+    let expire: number = 0;
+    let foundAny: boolean = false;
+    const parts: Array<string> = cleaned.split(';');
+    for (let i = 0; i < parts.length; i++) {
+      const seg: string = parts[i].trim();
+      const eq: number = seg.indexOf('=');
+      if (eq < 1) {
+        continue;
+      }
+      const key: string = seg.substring(0, eq).trim().toLowerCase();
+      const valNum: number = Number(seg.substring(eq + 1).trim());
+      if (!Number.isFinite(valNum) || valNum < 0) {
+        continue;
+      }
+      if (key === 'upload') {
+        upload = Math.floor(valNum);
+        foundAny = true;
+      } else if (key === 'download') {
+        download = Math.floor(valNum);
+        foundAny = true;
+      } else if (key === 'total') {
+        total = Math.floor(valNum);
+        foundAny = true;
+      } else if (key === 'expire') {
+        expire = Math.floor(valNum);
+        foundAny = true;
+      }
+    }
+    if (!foundAny) {
+      return null;
+    }
+    return {
+      uploadBytes: upload,
+      downloadBytes: download,
+      totalBytes: total,
+      expireAtSec: expire
+    };
+  }
+
+  /**
+   * Extracts a clean display title from standard airport `Profile-Title` or `Content-Disposition` headers.
+   */
+  public static parseSubscriptionTitleFromHeaders(
+    profileTitleHeader: string,
+    contentDispositionHeader: string,
+    decodeBase64Fn: (raw: string) => string | null
+  ): string {
+    const rawTitle: string = profileTitleHeader.trim();
+    if (rawTitle.length > 0) {
+      if (rawTitle.toLowerCase().startsWith('base64:')) {
+        const decoded: string | null = decodeBase64Fn(rawTitle.substring(7).trim());
+        if (decoded !== null && decoded.trim().length > 0) {
+          return AirportSubscriptionParser.cleanSubscriptionTitle(decoded);
+        }
+      } else {
+        return AirportSubscriptionParser.cleanSubscriptionTitle(rawTitle);
+      }
+    }
+
+    const disp: string = contentDispositionHeader.trim();
+    if (disp.length > 0) {
+      const utf8Match: RegExpMatchArray | null = disp.match(/filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/);
+      if (utf8Match !== null && utf8Match[1].trim().length > 0) {
+        return AirportSubscriptionParser.cleanSubscriptionTitle(
+          AirportSubscriptionParser.safeDecodeUri(utf8Match[1].trim())
+        );
+      }
+      const plainMatch: RegExpMatchArray | null = disp.match(/filename\s*=\s*"?([^";]+)"?/i);
+      if (plainMatch !== null && plainMatch[1].trim().length > 0) {
+        return AirportSubscriptionParser.cleanSubscriptionTitle(
+          AirportSubscriptionParser.safeDecodeUri(plainMatch[1].trim())
+        );
+      }
+    }
+    return '';
+  }
+
+  /**
+   * Strict-ArkTS case-insensitive header value extractor from `JSON.stringify(resp.header)`.
+   * Avoids `any`, `unknown`, `for..in`, and dynamic index signatures while supporting both
+   * string values (`"subscription-userinfo":"..."`) and single-element arrays (`["..."]`).
+   */
+  public static extractHeaderValueFromJson(headerJson: string, targetHeaderLower: string): string {
+    const trimmed: string = headerJson.trim();
+    if (trimmed.length < 4 || !trimmed.startsWith('{')) {
+      return '';
+    }
+    const want: string = targetHeaderLower.trim().toLowerCase();
+    const n: number = trimmed.length;
+    let i: number = 1;
+
+    while (i < n) {
+      // Skip whitespace and commas
+      while (i < n && (trimmed.charAt(i) === ' ' || trimmed.charAt(i) === '\t' || trimmed.charAt(i) === '\r' || trimmed.charAt(i) === '\n' || trimmed.charAt(i) === ',')) {
+        i += 1;
+      }
+      if (i >= n || trimmed.charAt(i) !== '"') {
+        break;
+      }
+      const keyEnd: number = AirportSubscriptionParser.findJsonStringEnd(trimmed, i);
+      if (keyEnd < 0) {
+        break;
+      }
+      const rawKeySlice: string = trimmed.substring(i, keyEnd + 1);
+      i = keyEnd + 1;
+      while (i < n && (trimmed.charAt(i) === ' ' || trimmed.charAt(i) === '\t' || trimmed.charAt(i) === '\r' || trimmed.charAt(i) === '\n')) {
+        i += 1;
+      }
+      if (i >= n || trimmed.charAt(i) !== ':') {
+        break;
+      }
+      i += 1;
+      while (i < n && (trimmed.charAt(i) === ' ' || trimmed.charAt(i) === '\t' || trimmed.charAt(i) === '\r' || trimmed.charAt(i) === '\n')) {
+        i += 1;
+      }
+      if (i >= n) {
+        break;
+      }
+
+      let keyDecoded: string = '';
+      try {
+        keyDecoded = (JSON.parse(rawKeySlice) as string).toLowerCase();
+      } catch (_err) {
+        keyDecoded = '';
+      }
+
+      const valStart: number = i;
+      const valEnd: number = AirportSubscriptionParser.findJsonValueEnd(trimmed, valStart);
+      if (valEnd < valStart) {
+        break;
+      }
+      const rawValSlice: string = trimmed.substring(valStart, valEnd + 1);
+      i = valEnd + 1;
+
+      if (keyDecoded === want) {
+        try {
+          if (rawValSlice.startsWith('"')) {
+            return (JSON.parse(rawValSlice) as string).trim();
+          }
+          if (rawValSlice.startsWith('[')) {
+            const arr: Array<string> = JSON.parse(rawValSlice) as Array<string>;
+            if (Array.isArray(arr) && arr.length > 0 && typeof arr[0] === 'string') {
+              return arr[0].trim();
+            }
+          }
+        } catch (_err) {
+          return '';
+        }
+        return '';
+      }
+    }
+    return '';
+  }
+
+  private static findJsonStringEnd(src: string, openQuoteIdx: number): number {
+    let i: number = openQuoteIdx + 1;
+    while (i < src.length) {
+      const ch: string = src.charAt(i);
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === '"') {
+        return i;
+      }
+      i += 1;
+    }
+    return -1;
+  }
+
+  private static findJsonValueEnd(src: string, startIdx: number): number {
+    const first: string = src.charAt(startIdx);
+    if (first === '"') {
+      return AirportSubscriptionParser.findJsonStringEnd(src, startIdx);
+    }
+    if (first === '[' || first === '{') {
+      const closeChar: string = first === '[' ? ']' : '}';
+      let depth: number = 0;
+      let i: number = startIdx;
+      while (i < src.length) {
+        const ch: string = src.charAt(i);
+        if (ch === '"') {
+          const endStr: number = AirportSubscriptionParser.findJsonStringEnd(src, i);
+          if (endStr < 0) {
+            return -1;
+          }
+          i = endStr + 1;
+          continue;
+        }
+        if (ch === first) {
+          depth += 1;
+        } else if (ch === closeChar) {
+          depth -= 1;
+          if (depth === 0) {
+            return i;
+          }
+        }
+        i += 1;
+      }
+      return -1;
+    }
+    let i: number = startIdx;
+    while (i < src.length && src.charAt(i) !== ',' && src.charAt(i) !== '}' && src.charAt(i) !== ']') {
+      i += 1;
+    }
+    return i - 1;
+  }
+
+  /**
+   * Normalizes WebSocket path including Clash/v2rayN `?ed=2048` early-data parameter.
+   */
+  public static normalizeWsPath(rawPath: string, explicitEd?: number, explicitEdHeader?: string): ParsedWsPathResult {
+    let path: string = rawPath.trim();
+    let maxEd: number = explicitEd !== undefined && explicitEd > 0 ? Math.floor(explicitEd) : 0;
+    let edHeader: string = explicitEdHeader !== undefined ? explicitEdHeader.trim() : '';
+
+    if (path.length === 0) {
+      path = '/';
+    }
+    const edMatch: RegExpMatchArray | null = path.match(/([?&])ed=(\d+)/i);
+    if (edMatch !== null) {
+      const parsedEd: number = Number(edMatch[2]);
+      if (Number.isInteger(parsedEd) && parsedEd > 0 && maxEd === 0) {
+        maxEd = parsedEd;
+      }
+      path = path.replace(/[?&]ed=\d+/i, '');
+      if (path.length === 0) {
+        path = '/';
+      }
+    }
+    if (maxEd > 0 && edHeader.length === 0) {
+      edHeader = 'Sec-WebSocket-Protocol';
+    }
+    return {
+      path: path,
+      maxEarlyData: maxEd,
+      earlyDataHeaderName: edHeader
+    };
+  }
+
+  public static normalizeSsPluginName(rawPlugin: string): string {
+    const low: string = rawPlugin.trim().toLowerCase();
+    if (low === 'obfs' || low === 'simple-obfs' || low === 'obfs-local') {
+      return 'obfs-local';
+    }
+    if (low === 'v2ray-plugin') {
+      return 'v2ray-plugin';
+    }
+    return '';
+  }
+
+  public static parseBandwidthMbps(raw: string | number | undefined): number | undefined {
+    if (raw === undefined) {
+      return undefined;
+    }
+    if (typeof raw === 'number') {
+      return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : undefined;
+    }
+    const m: RegExpMatchArray | null = raw.trim().match(/^(\d+(?:\.\d+)?)\s*(mbps|kbps|gbps)?/i);
+    if (m === null) {
+      return undefined;
+    }
+    const val: number = Number(m[1]);
+    if (!Number.isFinite(val) || val <= 0) {
+      return undefined;
+    }
+    const unit: string = m[2] !== undefined ? m[2].toLowerCase() : 'mbps';
+    if (unit === 'gbps') {
+      return Math.max(1, Math.floor(val * 1000));
+    }
+    if (unit === 'kbps') {
+      return Math.max(1, Math.floor(val / 1000));
+    }
+    return Math.max(1, Math.floor(val));
+  }
+
+  // ==================== Clash / Mihomo YAML Parser ====================
+
+  private static parseClashYamlProxies(yamlText: string): Array<StructuredNodeEntry> {
+    const lines: Array<string> = yamlText.replace(/^\uFEFF/, '').split(/\r?\n/);
+    let proxiesIdx: number = -1;
+    let proxiesIndent: number = 0;
+
+    for (let i = 0; i < lines.length; i++) {
+      const m: RegExpMatchArray | null = lines[i].match(/^(\s*)proxies\s*:\s*(#.*)?$/i);
+      if (m !== null) {
+        proxiesIdx = i;
+        proxiesIndent = m[1].length;
+        break;
+      }
+    }
+    if (proxiesIdx < 0) {
+      return [];
+    }
+
+    const rawMaps: Array<RawYamlProxyMap> = [];
+    let current: RawYamlProxyMap | null = null;
+    let itemIndent: number = -1;
+    let activeNestedKey: string = '';
+    let activeNestedIndent: number = -1;
+    let inHeadersBlock: boolean = false;
+    let headersIndent: number = -1;
+    let activeArrayKey: string = '';
+    let activeArrayIndent: number = -1;
+
+    for (let i = proxiesIdx + 1; i < lines.length; i++) {
+      const rawLine: string = lines[i];
+      const trimmed: string = rawLine.trim();
+      if (trimmed.length === 0 || trimmed.startsWith('#')) {
+        continue;
+      }
+      const indent: number = AirportSubscriptionParser.leadingSpaces(rawLine);
+
+      // Next top-level section (e.g. proxy-groups:, rules:) terminates proxies block
+      if (indent <= proxiesIndent && !trimmed.startsWith('-')) {
+        break;
+      }
+
+      // New proxy list entry: `- { ... }` (inline flow map) OR `- name: ...` (block map)
+      const isListDash: boolean = trimmed === '-' || trimmed.startsWith('- ');
+      if (isListDash && (itemIndent < 0 || indent <= itemIndent)) {
+        if (current !== null) {
+          rawMaps.push(current);
+          current = null;
+        }
+        itemIndent = indent;
+        activeNestedKey = '';
+        activeNestedIndent = -1;
+        inHeadersBlock = false;
+        headersIndent = -1;
+        activeArrayKey = '';
+        activeArrayIndent = -1;
+
+        const afterDash: string = trimmed.length > 1 ? trimmed.substring(1).trim() : '';
+        if (afterDash.startsWith('{')) {
+          const flowMap: RawYamlProxyMap = AirportSubscriptionParser.parseFlowMapObject(afterDash);
+          rawMaps.push(flowMap);
+          continue;
+        }
+        current = AirportSubscriptionParser.createEmptyYamlMap();
+        if (afterDash.length > 0) {
+          AirportSubscriptionParser.assignYamlKeyValue(current, afterDash, '', false);
+        }
+        continue;
+      }
+
+      if (current === null) {
+        continue;
+      }
+
+      // List item inside an array property (e.g., `alpn:\n  - h2\n  - http/1.1`)
+      if (activeArrayKey.length > 0 && indent > activeArrayIndent && trimmed.startsWith('- ')) {
+        const arrVal: string = AirportSubscriptionParser.unquoteYamlScalar(trimmed.substring(2).trim());
+        const arr: Array<string> | undefined = current.arrays.get(activeArrayKey);
+        if (arr !== undefined && arrVal.length > 0) {
+          arr.push(arrVal);
+        }
+        continue;
+      } else if (activeArrayKey.length > 0 && indent <= activeArrayIndent) {
+        activeArrayKey = '';
+        activeArrayIndent = -1;
+      }
+
+      if (inHeadersBlock && indent <= headersIndent) {
+        inHeadersBlock = false;
+        headersIndent = -1;
+      }
+      if (activeNestedKey.length > 0 && indent <= activeNestedIndent) {
+        activeNestedKey = '';
+        activeNestedIndent = -1;
+      }
+
+      const stripped: string = AirportSubscriptionParser.stripInlineYamlComment(trimmed);
+      const colonIdx: number = stripped.indexOf(':');
+      if (colonIdx < 1) {
+        continue;
+      }
+      const key: string = AirportSubscriptionParser.unquoteYamlScalar(stripped.substring(0, colonIdx)).toLowerCase();
+      const valRaw: string = stripped.substring(colonIdx + 1).trim();
+
+      if (valRaw.length === 0) {
+        if (key === 'alpn') {
+          activeArrayKey = 'alpn';
+          activeArrayIndent = indent;
+          if (!current.arrays.has('alpn')) {
+            current.arrays.set('alpn', []);
+          }
+        } else if (key === 'headers' && activeNestedKey.length > 0) {
+          inHeadersBlock = true;
+          headersIndent = indent;
+        } else {
+          activeNestedKey = key;
+          activeNestedIndent = indent;
+          if (!current.nested.has(key)) {
+            current.nested.set(key, new Map<string, string>());
+          }
+        }
+        continue;
+      }
+
+      if (valRaw.startsWith('{')) {
+        const targetMap: RawYamlProxyMap = current;
+        const subMap: Map<string, string> = AirportSubscriptionParser.parseFlatFlowMap(valRaw);
+        if (key === 'headers') {
+          subMap.forEach((v: string, k: string) => {
+            targetMap.nestedHeaders.set(k.toLowerCase(), v);
+          });
+        } else {
+          const subInner: string = AirportSubscriptionParser.extractBalancedBraces(valRaw);
+          const subPairs: Array<string> = AirportSubscriptionParser.splitTopLevelCommas(subInner);
+          for (let s = 0; s < subPairs.length; s++) {
+            const sp: string = subPairs[s].trim();
+            const sc: number = AirportSubscriptionParser.findTopLevelColon(sp);
+            if (sc > 0) {
+              const sk: string = AirportSubscriptionParser.unquoteYamlScalar(sp.substring(0, sc)).toLowerCase();
+              const sv: string = sp.substring(sc + 1).trim();
+              if (sk === 'headers' && sv.startsWith('{')) {
+                const hdrMap: Map<string, string> = AirportSubscriptionParser.parseFlatFlowMap(sv);
+                hdrMap.forEach((hv: string, hk: string) => {
+                  targetMap.nestedHeaders.set(hk.toLowerCase(), hv);
+                });
+              } else if (sv.startsWith('[') && sv.endsWith(']')) {
+                const arr: Array<string> = AirportSubscriptionParser.parseFlowArray(sv);
+                if (arr.length > 0) {
+                  subMap.set(sk, arr[0]);
+                }
+              }
+            }
+          }
+          targetMap.nested.set(key, subMap);
+        }
+        continue;
+      }
+
+      if (valRaw.startsWith('[') && valRaw.endsWith(']')) {
+        const listVals: Array<string> = AirportSubscriptionParser.parseFlowArray(valRaw);
+        current.arrays.set(key, listVals);
+        if (activeNestedKey.length > 0 && listVals.length > 0) {
+          const nMap: Map<string, string> | undefined = current.nested.get(activeNestedKey);
+          if (nMap !== undefined) {
+            nMap.set(key, listVals[0]);
+          }
+        }
+        continue;
+      }
+
+      AirportSubscriptionParser.assignYamlKeyValue(current, stripped, activeNestedKey, inHeadersBlock);
+    }
+
+    if (current !== null) {
+      rawMaps.push(current);
+    }
+
+    const entries: Array<StructuredNodeEntry> = [];
+    for (let i = 0; i < rawMaps.length; i++) {
+      entries.push(AirportSubscriptionParser.convertClashMapToEntry(rawMaps[i], i + 1));
+    }
+    return entries;
+  }
+
+  private static createEmptyYamlMap(): RawYamlProxyMap {
+    return {
+      scalars: new Map<string, string>(),
+      arrays: new Map<string, Array<string>>(),
+      nested: new Map<string, Map<string, string>>(),
+      nestedHeaders: new Map<string, string>()
+    };
+  }
+
+  private static assignYamlKeyValue(
+    target: RawYamlProxyMap,
+    line: string,
+    nestedKey: string,
+    inHeaders: boolean
+  ): void {
+    const stripped: string = AirportSubscriptionParser.stripInlineYamlComment(line);
+    const colonIdx: number = stripped.indexOf(':');
+    if (colonIdx < 1) {
+      return;
+    }
+    const key: string = AirportSubscriptionParser.unquoteYamlScalar(stripped.substring(0, colonIdx)).toLowerCase();
+    const valRaw: string = stripped.substring(colonIdx + 1).trim();
+    const scalar: string = AirportSubscriptionParser.unquoteYamlScalar(valRaw);
+
+    if (inHeaders) {
+      target.nestedHeaders.set(key, scalar);
+      return;
+    }
+    if (nestedKey.length > 0) {
+      let sub: Map<string, string> | undefined = target.nested.get(nestedKey);
+      if (sub === undefined) {
+        sub = new Map<string, string>();
+        target.nested.set(nestedKey, sub);
+      }
+      sub.set(key, scalar);
+      return;
+    }
+    target.scalars.set(key, scalar);
+  }
+
+  /**
+   * Parses inline Clash YAML flow-map objects like:
+   * `{ name: "HK 01", type: vmess, server: a.example, port: 443, ws-opts: { path: "/ws", headers: { Host: "cdn.a" } }, alpn: [h2, http/1.1] }`
+   */
+  private static parseFlowMapObject(rawBrace: string): RawYamlProxyMap {
+    const out: RawYamlProxyMap = AirportSubscriptionParser.createEmptyYamlMap();
+    const inner: string = AirportSubscriptionParser.extractBalancedBraces(rawBrace);
+    if (inner.length === 0) {
+      return out;
+    }
+    const pairs: Array<string> = AirportSubscriptionParser.splitTopLevelCommas(inner);
+    for (let i = 0; i < pairs.length; i++) {
+      const seg: string = pairs[i].trim();
+      const colonIdx: number = AirportSubscriptionParser.findTopLevelColon(seg);
+      if (colonIdx < 1) {
+        continue;
+      }
+      const key: string = AirportSubscriptionParser.unquoteYamlScalar(seg.substring(0, colonIdx)).toLowerCase();
+      const valRaw: string = seg.substring(colonIdx + 1).trim();
+      if (valRaw.startsWith('{')) {
+        const sub: Map<string, string> = AirportSubscriptionParser.parseFlatFlowMap(valRaw);
+        // Extract nested headers inside ws-opts / http-opts / h2-opts
+        const subInner: string = AirportSubscriptionParser.extractBalancedBraces(valRaw);
+        const subPairs: Array<string> = AirportSubscriptionParser.splitTopLevelCommas(subInner);
+        for (let s = 0; s < subPairs.length; s++) {
+          const sp: string = subPairs[s].trim();
+          const sc: number = AirportSubscriptionParser.findTopLevelColon(sp);
+          if (sc > 0) {
+            const sk: string = AirportSubscriptionParser.unquoteYamlScalar(sp.substring(0, sc)).toLowerCase();
+            const sv: string = sp.substring(sc + 1).trim();
+            if (sk === 'headers' && sv.startsWith('{')) {
+              const hdrMap: Map<string, string> = AirportSubscriptionParser.parseFlatFlowMap(sv);
+              hdrMap.forEach((hv: string, hk: string) => {
+                out.nestedHeaders.set(hk.toLowerCase(), hv);
+              });
+            } else if (sv.startsWith('[') && sv.endsWith(']')) {
+              const arr: Array<string> = AirportSubscriptionParser.parseFlowArray(sv);
+              if (arr.length > 0) {
+                sub.set(sk, arr[0]);
+              }
+            }
+          }
+        }
+        out.nested.set(key, sub);
+      } else if (valRaw.startsWith('[') && valRaw.endsWith(']')) {
+        out.arrays.set(key, AirportSubscriptionParser.parseFlowArray(valRaw));
+      } else {
+        out.scalars.set(key, AirportSubscriptionParser.unquoteYamlScalar(valRaw));
+      }
+    }
+    return out;
+  }
+
+  private static parseFlatFlowMap(rawBrace: string): Map<string, string> {
+    const map: Map<string, string> = new Map<string, string>();
+    const inner: string = AirportSubscriptionParser.extractBalancedBraces(rawBrace);
+    const pairs: Array<string> = AirportSubscriptionParser.splitTopLevelCommas(inner);
+    for (let i = 0; i < pairs.length; i++) {
+      const seg: string = pairs[i].trim();
+      const colonIdx: number = AirportSubscriptionParser.findTopLevelColon(seg);
+      if (colonIdx < 1) {
+        continue;
+      }
+      const k: string = AirportSubscriptionParser.unquoteYamlScalar(seg.substring(0, colonIdx)).toLowerCase();
+      const v: string = seg.substring(colonIdx + 1).trim();
+      if (!v.startsWith('{') && !v.startsWith('[')) {
+        map.set(k, AirportSubscriptionParser.unquoteYamlScalar(v));
+      }
+    }
+    return map;
+  }
+
+  private static parseFlowArray(rawBracket: string): Array<string> {
+    const trimmed: string = rawBracket.trim();
+    if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+      return [];
+    }
+    const inner: string = trimmed.substring(1, trimmed.length - 1).trim();
+    if (inner.length === 0) {
+      return [];
+    }
+    const items: Array<string> = AirportSubscriptionParser.splitTopLevelCommas(inner);
+    const out: Array<string> = [];
+    for (let i = 0; i < items.length; i++) {
+      const cleaned: string = AirportSubscriptionParser.unquoteYamlScalar(items[i]);
+      if (cleaned.length > 0) {
+        out.push(cleaned);
+      }
+    }
+    return out;
+  }
+
+  private static convertClashMapToEntry(m: RawYamlProxyMap, indexNum: number): StructuredNodeEntry {
+    const rawName: string = (m.scalars.get('name') ?? `节点 ${indexNum}`).trim();
+    const rawType: string = (m.scalars.get('type') ?? '').trim().toLowerCase();
+    const server: string = (m.scalars.get('server') ?? '').trim();
+    const port: number = Number((m.scalars.get('port') ?? '').trim());
+
+    if (rawType.length === 0) {
+      return { displayName: rawName, profile: null, failureReason: `Clash 节点 #${indexNum} 缺少 type 字段` };
+    }
+    if (rawType === 'ssr') {
+      return {
+        displayName: rawName,
+        profile: null,
+        failureReason: `Clash 节点「${Sanitizer.redactText(rawName)}」使用已废弃的 SSR 协议（sing-box 1.14 核心不支持）`
+      };
+    }
+
+    const prof: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
+    prof.label = rawName;
+    prof.server = server;
+    prof.serverPort = Number.isInteger(port) ? port : 0;
+
+    const sni: string = (m.scalars.get('servername') ?? m.scalars.get('sni') ?? '').trim();
+    const fp: string = (m.scalars.get('client-fingerprint') ?? m.scalars.get('fingerprint') ?? '').trim().toLowerCase();
+    const insecure: boolean = AirportSubscriptionParser.parseYamlBool(m.scalars.get('skip-cert-verify'));
+    const alpn: Array<string> = m.arrays.get('alpn') ?? [];
+    if (alpn.length > 0) {
+      prof.alpn = alpn.slice();
+    }
+    if (insecure) {
+      prof.tlsInsecure = true;
+    }
+    if (fp.length > 0) {
+      prof.utlsFingerprint = fp;
+    }
+
+    const network: string = (m.scalars.get('network') ?? 'tcp').trim().toLowerCase();
+    const wsOpts: Map<string, string> | undefined = m.nested.get('ws-opts');
+    const grpcOpts: Map<string, string> | undefined = m.nested.get('grpc-opts');
+    const h2Opts: Map<string, string> | undefined = m.nested.get('h2-opts');
+    const httpOpts: Map<string, string> | undefined = m.nested.get('http-opts');
+    const transport: TransportProfile | undefined = AirportSubscriptionParser.buildTransportFromClash(
+      network,
+      wsOpts,
+      grpcOpts,
+      h2Opts,
+      httpOpts,
+      m.nestedHeaders
+    );
+
+    if (rawType === 'ss' || rawType === 'shadowsocks') {
+      prof.protocol = 'shadowsocks';
+      prof.cipherMethod = (m.scalars.get('cipher') ?? m.scalars.get('method') ?? '').trim();
+      prof.credential = (m.scalars.get('password') ?? '').trim();
+      prof.tlsEnabled = false;
+      prof.serverName = '';
+      const rawPlugin: string = (m.scalars.get('plugin') ?? '').trim();
+      const normPlugin: string = AirportSubscriptionParser.normalizeSsPluginName(rawPlugin);
+      if (normPlugin.length > 0) {
+        const pOpts: Map<string, string> | undefined = m.nested.get('plugin-opts');
+        const builtOpts: string = AirportSubscriptionParser.serializeClashSsPluginOpts(normPlugin, pOpts);
+        prof.ssPlugin = { plugin: normPlugin, pluginOpts: builtOpts };
+      }
+      return { displayName: rawName, profile: prof, failureReason: '' };
+    }
+
+    if (rawType === 'vmess') {
+      prof.protocol = 'vmess';
+      prof.credential = (m.scalars.get('uuid') ?? '').trim();
+      const aidNum: number = Number((m.scalars.get('alterid') ?? '0').trim());
+      prof.alterId = Number.isInteger(aidNum) && aidNum >= 0 ? aidNum : 0;
+      const cipher: string = (m.scalars.get('cipher') ?? 'auto').trim();
+      prof.cipherMethod = cipher.length > 0 ? cipher : 'auto';
+      prof.tlsEnabled = AirportSubscriptionParser.parseYamlBool(m.scalars.get('tls'));
+      prof.serverName = sni.length > 0 ? sni : (transport !== undefined && transport.host.length > 0 ? transport.host : server);
+      if (transport !== undefined) {
+        prof.transport = transport;
+      }
+      return { displayName: rawName, profile: prof, failureReason: '' };
+    }
+
+    if (rawType === 'vless') {
+      prof.protocol = 'vless';
+      prof.credential = (m.scalars.get('uuid') ?? '').trim();
+      prof.tlsEnabled = AirportSubscriptionParser.parseYamlBool(m.scalars.get('tls'));
+      prof.serverName = sni.length > 0 ? sni : server;
+      const flow: string = (m.scalars.get('flow') ?? '').trim();
+      if (flow.length > 0) {
+        prof.flow = flow;
+      }
+      const realityOpts: Map<string, string> | undefined = m.nested.get('reality-opts');
+      if (realityOpts !== undefined && (realityOpts.get('public-key') ?? '').trim().length > 0) {
+        prof.tlsEnabled = true;
+        const reality: RealityProfile = {
+          publicKey: (realityOpts.get('public-key') ?? '').trim().replace(/=$/, ''),
+          shortId: (realityOpts.get('short-id') ?? '').trim(),
+          fingerprint: fp.length > 0 ? fp : 'chrome',
+          flow: flow
+        };
+        prof.reality = reality;
+      }
+      if (transport !== undefined) {
+        prof.transport = transport;
+      }
+      return { displayName: rawName, profile: prof, failureReason: '' };
+    }
+
+    if (rawType === 'trojan') {
+      prof.protocol = 'trojan';
+      prof.credential = (m.scalars.get('password') ?? '').trim();
+      prof.tlsEnabled = true;
+      prof.serverName = sni.length > 0 ? sni : server;
+      if (transport !== undefined) {
+        prof.transport = transport;
+      }
+      return { displayName: rawName, profile: prof, failureReason: '' };
+    }
+
+    if (rawType === 'hysteria2' || rawType === 'hy2') {
+      prof.protocol = 'hysteria2';
+      prof.credential = (m.scalars.get('password') ?? m.scalars.get('auth') ?? '').trim();
+      prof.tlsEnabled = true;
+      prof.serverName = sni.length > 0 ? sni : server;
+      const obfsType: string = (m.scalars.get('obfs') ?? '').trim().toLowerCase();
+      const obfsPass: string = (m.scalars.get('obfs-password') ?? '').trim();
+      const upMbps: number | undefined = AirportSubscriptionParser.parseBandwidthMbps(m.scalars.get('up'));
+      const downMbps: number | undefined = AirportSubscriptionParser.parseBandwidthMbps(m.scalars.get('down'));
+      if (obfsType.length > 0 || upMbps !== undefined || downMbps !== undefined) {
+        prof.hysteria2 = {
+          obfsType: obfsType,
+          obfsPassword: obfsPass,
+          upMbps: upMbps,
+          downMbps: downMbps
+        };
+      }
+      return { displayName: rawName, profile: prof, failureReason: '' };
+    }
+
+    if (rawType === 'tuic') {
+      prof.protocol = 'tuic';
+      prof.credential = (m.scalars.get('uuid') ?? '').trim();
+      prof.tlsEnabled = true;
+      prof.serverName = sni.length > 0 ? sni : server;
+      prof.tuic = {
+        password: (m.scalars.get('password') ?? '').trim(),
+        congestionControl: (m.scalars.get('congestion-controller') ?? m.scalars.get('congestion-control') ?? 'bbr').trim().toLowerCase(),
+        udpRelayMode: (m.scalars.get('udp-relay-mode') ?? 'native').trim().toLowerCase(),
+        zeroRttHandshake: AirportSubscriptionParser.parseYamlBool(m.scalars.get('reduce-rtt'))
+      };
+      return { displayName: rawName, profile: prof, failureReason: '' };
+    }
+
+    if (rawType === 'anytls') {
+      prof.protocol = 'anytls';
+      prof.credential = (m.scalars.get('password') ?? '').trim();
+      prof.tlsEnabled = true;
+      prof.serverName = sni.length > 0 ? sni : server;
+      return { displayName: rawName, profile: prof, failureReason: '' };
+    }
+
+    return {
+      displayName: rawName,
+      profile: null,
+      failureReason: `Clash 节点「${Sanitizer.redactText(rawName)}」使用暂不支持的协议 (${rawType})`
+    };
+  }
+
+  private static buildTransportFromClash(
+    network: string,
+    wsOpts: Map<string, string> | undefined,
+    grpcOpts: Map<string, string> | undefined,
+    h2Opts: Map<string, string> | undefined,
+    httpOpts: Map<string, string> | undefined,
+    nestedHeaders: Map<string, string>
+  ): TransportProfile | undefined {
+    if (network === 'ws') {
+      const rawPath: string = wsOpts !== undefined ? (wsOpts.get('path') ?? '/') : '/';
+      const rawEd: number = wsOpts !== undefined ? Number(wsOpts.get('max-early-data') ?? '0') : 0;
+      const edHeader: string = wsOpts !== undefined ? (wsOpts.get('early-data-header-name') ?? '') : '';
+      const normWs: ParsedWsPathResult = AirportSubscriptionParser.normalizeWsPath(rawPath, rawEd, edHeader);
+      const isHttpUpgrade: boolean = wsOpts !== undefined && AirportSubscriptionParser.parseYamlBool(wsOpts.get('v2ray-http-upgrade'));
+      const host: string = (nestedHeaders.get('host') ?? (wsOpts !== undefined ? (wsOpts.get('host') ?? '') : '')).trim();
+      return {
+        type: isHttpUpgrade ? 'httpupgrade' : 'ws',
+        path: normWs.path,
+        host: host,
+        serviceName: '',
+        maxEarlyData: !isHttpUpgrade && normWs.maxEarlyData > 0 ? normWs.maxEarlyData : undefined,
+        earlyDataHeaderName: !isHttpUpgrade && normWs.maxEarlyData > 0 ? normWs.earlyDataHeaderName : undefined
+      };
+    }
+    if (network === 'httpupgrade') {
+      const path: string = wsOpts !== undefined ? (wsOpts.get('path') ?? '/') : '/';
+      const host: string = (nestedHeaders.get('host') ?? (wsOpts !== undefined ? (wsOpts.get('host') ?? '') : '')).trim();
+      return {
+        type: 'httpupgrade',
+        path: path.length > 0 ? path : '/',
+        host: host,
+        serviceName: ''
+      };
+    }
+    if (network === 'grpc') {
+      const svcName: string = grpcOpts !== undefined ? (grpcOpts.get('grpc-service-name') ?? grpcOpts.get('service-name') ?? '') : '';
+      return {
+        type: 'grpc',
+        path: '',
+        host: '',
+        serviceName: svcName.trim()
+      };
+    }
+    if (network === 'h2' || network === 'http') {
+      const opts: Map<string, string> | undefined = h2Opts !== undefined ? h2Opts : httpOpts;
+      const path: string = opts !== undefined ? (opts.get('path') ?? '/') : '/';
+      const host: string = (nestedHeaders.get('host') ?? (opts !== undefined ? (opts.get('host') ?? '') : '')).trim();
+      return {
+        type: 'http',
+        path: path.length > 0 ? path : '/',
+        host: host,
+        serviceName: ''
+      };
+    }
+    return undefined;
+  }
+
+  private static serializeClashSsPluginOpts(pluginName: string, opts: Map<string, string> | undefined): string {
+    if (opts === undefined || opts.size === 0) {
+      return '';
+    }
+    const parts: Array<string> = [];
+    if (pluginName === 'obfs-local') {
+      const mode: string = (opts.get('mode') ?? opts.get('obfs') ?? '').trim();
+      const host: string = (opts.get('host') ?? opts.get('obfs-host') ?? '').trim();
+      if (mode.length > 0) {
+        parts.push(`obfs=${mode}`);
+      }
+      if (host.length > 0) {
+        parts.push(`obfs-host=${host}`);
+      }
+      return parts.join(';');
+    }
+    // v2ray-plugin
+    const mode: string = (opts.get('mode') ?? 'websocket').trim();
+    const host: string = (opts.get('host') ?? '').trim();
+    const path: string = (opts.get('path') ?? '').trim();
+    const tls: boolean = AirportSubscriptionParser.parseYamlBool(opts.get('tls'));
+    parts.push(`mode=${mode}`);
+    if (tls) {
+      parts.push('tls');
+    }
+    if (host.length > 0) {
+      parts.push(`host=${host}`);
+    }
+    if (path.length > 0) {
+      parts.push(`path=${path}`);
+    }
+    return parts.join(';');
+  }
+
+  // ==================== sing-box JSON Subscription Parser ====================
+
+  private static parseSingBoxJsonOutbounds(jsonText: string): Array<StructuredNodeEntry> {
+    let root: SingBoxRawRoot;
+    try {
+      root = JSON.parse(jsonText.trim().replace(/^\uFEFF/, '')) as SingBoxRawRoot;
+    } catch (_err) {
+      return [];
+    }
+    if (!Array.isArray(root.outbounds)) {
+      return [];
+    }
+    const entries: Array<StructuredNodeEntry> = [];
+    const ignoredMetaTypes: Array<string> = ['selector', 'urltest', 'direct', 'block', 'dns'];
+
+    for (let i = 0; i < root.outbounds.length; i++) {
+      const ob: SingBoxRawOutbound = root.outbounds[i];
+      const rawType: string = typeof ob.type === 'string' ? ob.type.trim().toLowerCase() : '';
+      if (rawType.length === 0 || ignoredMetaTypes.indexOf(rawType) >= 0) {
+        continue;
+      }
+      const tag: string = typeof ob.tag === 'string' && ob.tag.trim().length > 0 ? ob.tag.trim() : `节点 ${i + 1}`;
+      const server: string = typeof ob.server === 'string' ? ob.server.trim() : '';
+      const port: number = Number(ob.server_port ?? 0);
+
+      const prof: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
+      prof.label = tag;
+      prof.server = server;
+      prof.serverPort = Number.isInteger(port) ? port : 0;
+
+      // TLS / uTLS / REALITY
+      if (ob.tls !== undefined) {
+        prof.tlsEnabled = ob.tls.enabled === true;
+        if (typeof ob.tls.server_name === 'string' && ob.tls.server_name.trim().length > 0) {
+          prof.serverName = ob.tls.server_name.trim();
+        }
+        if (ob.tls.insecure === true) {
+          prof.tlsInsecure = true;
+        }
+        if (Array.isArray(ob.tls.alpn)) {
+          const cleanAlpn: Array<string> = [];
+          for (let a = 0; a < ob.tls.alpn.length; a++) {
+            if (typeof ob.tls.alpn[a] === 'string' && ob.tls.alpn[a].trim().length > 0) {
+              cleanAlpn.push(ob.tls.alpn[a].trim());
+            }
+          }
+          if (cleanAlpn.length > 0) {
+            prof.alpn = cleanAlpn;
+          }
+        } else if (typeof ob.tls.alpn === 'string' && ob.tls.alpn.trim().length > 0) {
+          prof.alpn = [ob.tls.alpn.trim()];
+        }
+        if (ob.tls.utls !== undefined && ob.tls.utls.enabled === true && typeof ob.tls.utls.fingerprint === 'string') {
+          prof.utlsFingerprint = ob.tls.utls.fingerprint.trim().toLowerCase();
+        }
+        if (ob.tls.reality !== undefined && ob.tls.reality.enabled === true) {
+          prof.tlsEnabled = true;
+          prof.reality = {
+            publicKey: typeof ob.tls.reality.public_key === 'string' ? ob.tls.reality.public_key.trim().replace(/=$/, '') : '',
+            shortId: typeof ob.tls.reality.short_id === 'string' ? ob.tls.reality.short_id.trim() : '',
+            fingerprint: prof.utlsFingerprint !== undefined && prof.utlsFingerprint.length > 0 ? prof.utlsFingerprint : 'chrome',
+            flow: typeof ob.flow === 'string' ? ob.flow.trim() : ''
+          };
+        }
+      } else {
+        prof.tlsEnabled = rawType === 'trojan' || rawType === 'hysteria2' || rawType === 'tuic' || rawType === 'anytls';
+      }
+
+      // Transport
+      if (ob.transport !== undefined && typeof ob.transport.type === 'string') {
+        const tpTypeRaw: string = ob.transport.type.trim().toLowerCase();
+        if (tpTypeRaw === 'ws' || tpTypeRaw === 'grpc' || tpTypeRaw === 'httpupgrade' || tpTypeRaw === 'http') {
+          let tpHost: string = '';
+          if (typeof ob.transport.host === 'string') {
+            tpHost = ob.transport.host.trim();
+          } else if (Array.isArray(ob.transport.host) && ob.transport.host.length > 0) {
+            tpHost = String(ob.transport.host[0]).trim();
+          } else if (ob.transport.headers !== undefined) {
+            tpHost = (ob.transport.headers.Host ?? ob.transport.headers.host ?? '').trim();
+          }
+          const rawPath: string = typeof ob.transport.path === 'string' ? ob.transport.path : '/';
+          const normWs: ParsedWsPathResult = tpTypeRaw === 'ws'
+            ? AirportSubscriptionParser.normalizeWsPath(
+              rawPath,
+              typeof ob.transport.max_early_data === 'number' ? ob.transport.max_early_data : 0,
+              typeof ob.transport.early_data_header_name === 'string' ? ob.transport.early_data_header_name : ''
+            )
+            : { path: rawPath, maxEarlyData: 0, earlyDataHeaderName: '' };
+          const tpType: ProxyTransportType = tpTypeRaw as ProxyTransportType;
+          prof.transport = {
+            type: tpType,
+            path: tpType === 'grpc' ? '' : normWs.path,
+            host: tpHost,
+            serviceName: typeof ob.transport.service_name === 'string' ? ob.transport.service_name.trim() : '',
+            maxEarlyData: tpType === 'ws' && normWs.maxEarlyData > 0 ? normWs.maxEarlyData : undefined,
+            earlyDataHeaderName: tpType === 'ws' && normWs.maxEarlyData > 0 ? normWs.earlyDataHeaderName : undefined
+          };
+        }
+      }
+
+      if (rawType === 'vless') {
+        prof.protocol = 'vless';
+        prof.credential = typeof ob.uuid === 'string' ? ob.uuid.trim() : '';
+        if (typeof ob.flow === 'string' && ob.flow.trim().length > 0) {
+          prof.flow = ob.flow.trim();
+        }
+      } else if (rawType === 'vmess') {
+        prof.protocol = 'vmess';
+        prof.credential = typeof ob.uuid === 'string' ? ob.uuid.trim() : '';
+        prof.cipherMethod = typeof ob.security === 'string' && ob.security.trim().length > 0 ? ob.security.trim() : 'auto';
+        const aid: number = Number(ob.alter_id ?? 0);
+        prof.alterId = Number.isInteger(aid) && aid >= 0 ? aid : 0;
+      } else if (rawType === 'trojan') {
+        prof.protocol = 'trojan';
+        prof.credential = typeof ob.password === 'string' ? ob.password.trim() : '';
+        prof.tlsEnabled = true;
+      } else if (rawType === 'shadowsocks') {
+        prof.protocol = 'shadowsocks';
+        prof.cipherMethod = typeof ob.method === 'string' ? ob.method.trim() : '';
+        prof.credential = typeof ob.password === 'string' ? ob.password.trim() : '';
+        prof.tlsEnabled = false;
+        if (typeof ob.plugin === 'string' && ob.plugin.trim().length > 0) {
+          const normPlugin: string = AirportSubscriptionParser.normalizeSsPluginName(ob.plugin);
+          if (normPlugin.length > 0) {
+            prof.ssPlugin = {
+              plugin: normPlugin,
+              pluginOpts: typeof ob.plugin_opts === 'string' ? ob.plugin_opts.trim() : ''
+            };
+          }
+        }
+      } else if (rawType === 'hysteria2') {
+        prof.protocol = 'hysteria2';
+        prof.credential = typeof ob.password === 'string' ? ob.password.trim() : '';
+        prof.tlsEnabled = true;
+        const obfsType: string = ob.obfs !== undefined && typeof ob.obfs.type === 'string' ? ob.obfs.type.trim().toLowerCase() : '';
+        const obfsPass: string = ob.obfs !== undefined && typeof ob.obfs.password === 'string' ? ob.obfs.password.trim() : '';
+        const up: number | undefined = AirportSubscriptionParser.parseBandwidthMbps(ob.up_mbps);
+        const down: number | undefined = AirportSubscriptionParser.parseBandwidthMbps(ob.down_mbps);
+        if (obfsType.length > 0 || up !== undefined || down !== undefined) {
+          prof.hysteria2 = { obfsType: obfsType, obfsPassword: obfsPass, upMbps: up, downMbps: down };
+        }
+      } else if (rawType === 'tuic') {
+        prof.protocol = 'tuic';
+        prof.credential = typeof ob.uuid === 'string' ? ob.uuid.trim() : '';
+        prof.tlsEnabled = true;
+        prof.tuic = {
+          password: typeof ob.password === 'string' ? ob.password.trim() : '',
+          congestionControl: typeof ob.congestion_control === 'string' && ob.congestion_control.trim().length > 0
+            ? ob.congestion_control.trim().toLowerCase()
+            : 'bbr',
+          udpRelayMode: typeof ob.udp_relay_mode === 'string' && ob.udp_relay_mode.trim().length > 0
+            ? ob.udp_relay_mode.trim().toLowerCase()
+            : 'native',
+          zeroRttHandshake: ob.zero_rtt_handshake === true
+        };
+      } else if (rawType === 'anytls') {
+        prof.protocol = 'anytls';
+        prof.credential = typeof ob.password === 'string' ? ob.password.trim() : '';
+        prof.tlsEnabled = true;
+      } else {
+        entries.push({
+          displayName: tag,
+          profile: null,
+          failureReason: `sing-box 节点「${Sanitizer.redactText(tag)}」使用暂不支持的出站类型 (${rawType})`
+        });
+        continue;
+      }
+
+      if (prof.tlsEnabled && prof.serverName.trim().length === 0) {
+        prof.serverName = server;
+      }
+      entries.push({ displayName: tag, profile: prof, failureReason: '' });
+    }
+    return entries;
+  }
+
+  // ==================== SIP008 Shadowsocks JSON Parser ====================
+
+  private static parseSip008JsonServers(jsonText: string): Array<StructuredNodeEntry> {
+    let root: Sip008RawRoot;
+    try {
+      root = JSON.parse(jsonText.trim().replace(/^\uFEFF/, '')) as Sip008RawRoot;
+    } catch (_err) {
+      return [];
+    }
+    if (!Array.isArray(root.servers)) {
+      return [];
+    }
+    const entries: Array<StructuredNodeEntry> = [];
+    for (let i = 0; i < root.servers.length; i++) {
+      const srv: Sip008RawServer = root.servers[i];
+      const name: string = typeof srv.remarks === 'string' && srv.remarks.trim().length > 0
+        ? srv.remarks.trim()
+        : `SS 节点 ${i + 1}`;
+      const prof: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
+      prof.protocol = 'shadowsocks';
+      prof.label = name;
+      prof.server = typeof srv.server === 'string' ? srv.server.trim() : '';
+      const port: number = Number(srv.server_port ?? 0);
+      prof.serverPort = Number.isInteger(port) ? port : 0;
+      prof.cipherMethod = typeof srv.method === 'string' ? srv.method.trim() : '';
+      prof.credential = typeof srv.password === 'string' ? srv.password.trim() : '';
+      prof.tlsEnabled = false;
+      prof.serverName = '';
+      if (typeof srv.plugin === 'string' && srv.plugin.trim().length > 0) {
+        const normPlugin: string = AirportSubscriptionParser.normalizeSsPluginName(srv.plugin);
+        if (normPlugin.length > 0) {
+          prof.ssPlugin = {
+            plugin: normPlugin,
+            pluginOpts: typeof srv.plugin_opts === 'string' ? srv.plugin_opts.trim() : ''
+          };
+        }
+      }
+      entries.push({ displayName: name, profile: prof, failureReason: '' });
+    }
+    return entries;
+  }
+
+  // ==================== Low-level Pure ArkTS Helpers ====================
+
+  private static leadingSpaces(line: string): number {
+    let count: number = 0;
+    while (count < line.length && (line.charAt(count) === ' ' || line.charAt(count) === '\t')) {
+      count += 1;
+    }
+    return count;
+  }
+
+  private static parseYamlBool(val: string | undefined): boolean {
+    if (val === undefined) {
+      return false;
+    }
+    const low: string = val.trim().toLowerCase();
+    return low === 'true' || low === '1' || low === 'yes' || low === 'on';
+  }
+
+  private static unquoteYamlScalar(raw: string): string {
+    const trimmed: string = raw.trim();
+    if (trimmed.length >= 2) {
+      const first: string = trimmed.charAt(0);
+      const last: string = trimmed.charAt(trimmed.length - 1);
+      if (first === '"' && last === '"') {
+        return trimmed.substring(1, trimmed.length - 1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+      }
+      if (first === "'" && last === "'") {
+        return trimmed.substring(1, trimmed.length - 1).replace(/''/g, "'");
+      }
+    }
+    return trimmed;
+  }
+
+  private static stripInlineYamlComment(line: string): string {
+    let inSingle: boolean = false;
+    let inDouble: boolean = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch: string = line.charAt(i);
+      if (ch === "'" && !inDouble) {
+        inSingle = !inSingle;
+      } else if (ch === '"' && !inSingle && (i === 0 || line.charAt(i - 1) !== '\\')) {
+        inDouble = !inDouble;
+      } else if (ch === '#' && !inSingle && !inDouble && (i === 0 || line.charAt(i - 1) === ' ' || line.charAt(i - 1) === '\t')) {
+        return line.substring(0, i).trim();
+      }
+    }
+    return line.trim();
+  }
+
+  private static extractBalancedBraces(raw: string): string {
+    const start: number = raw.indexOf('{');
+    if (start < 0) {
+      return '';
+    }
+    let depth: number = 0;
+    let inSingle: boolean = false;
+    let inDouble: boolean = false;
+    for (let i = start; i < raw.length; i++) {
+      const ch: string = raw.charAt(i);
+      if (ch === "'" && !inDouble) {
+        inSingle = !inSingle;
+      } else if (ch === '"' && !inSingle && (i === 0 || raw.charAt(i - 1) !== '\\')) {
+        inDouble = !inDouble;
+      } else if (!inSingle && !inDouble) {
+        if (ch === '{') {
+          depth += 1;
+        } else if (ch === '}') {
+          depth -= 1;
+          if (depth === 0) {
+            return raw.substring(start + 1, i).trim();
+          }
+        }
+      }
+    }
+    return raw.substring(start + 1).replace(/\}\s*$/, '').trim();
+  }
+
+  private static splitTopLevelCommas(text: string): Array<string> {
+    const out: Array<string> = [];
+    let start: number = 0;
+    let braceDepth: number = 0;
+    let bracketDepth: number = 0;
+    let inSingle: boolean = false;
+    let inDouble: boolean = false;
+
+    for (let i = 0; i < text.length; i++) {
+      const ch: string = text.charAt(i);
+      if (ch === "'" && !inDouble) {
+        inSingle = !inSingle;
+      } else if (ch === '"' && !inSingle && (i === 0 || text.charAt(i - 1) !== '\\')) {
+        inDouble = !inDouble;
+      } else if (!inSingle && !inDouble) {
+        if (ch === '{') {
+          braceDepth += 1;
+        } else if (ch === '}') {
+          braceDepth = Math.max(0, braceDepth - 1);
+        } else if (ch === '[') {
+          bracketDepth += 1;
+        } else if (ch === ']') {
+          bracketDepth = Math.max(0, bracketDepth - 1);
+        } else if (ch === ',' && braceDepth === 0 && bracketDepth === 0) {
+          out.push(text.substring(start, i));
+          start = i + 1;
+        }
+      }
+    }
+    if (start < text.length) {
+      out.push(text.substring(start));
+    }
+    return out;
+  }
+
+  private static findTopLevelColon(text: string): number {
+    let inSingle: boolean = false;
+    let inDouble: boolean = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch: string = text.charAt(i);
+      if (ch === "'" && !inDouble) {
+        inSingle = !inSingle;
+      } else if (ch === '"' && !inSingle && (i === 0 || text.charAt(i - 1) !== '\\')) {
+        inDouble = !inDouble;
+      } else if (ch === ':' && !inSingle && !inDouble) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private static parseSimpleQuery(qs: string): Map<string, string> {
+    const map: Map<string, string> = new Map<string, string>();
+    const pairs: Array<string> = qs.split('&');
+    for (let i = 0; i < pairs.length; i++) {
+      const eq: number = pairs[i].indexOf('=');
+      if (eq < 1) {
+        continue;
+      }
+      const k: string = AirportSubscriptionParser.safeDecodeUri(pairs[i].substring(0, eq)).toLowerCase();
+      const v: string = AirportSubscriptionParser.safeDecodeUri(pairs[i].substring(eq + 1));
+      map.set(k, v);
+    }
+    return map;
+  }
+
+  private static safeDecodeUri(raw: string): string {
+    try {
+      return decodeURIComponent(raw);
+    } catch (_err) {
+      return raw;
+    }
+  }
+
+  private static cleanSubscriptionTitle(raw: string): string {
+    return Sanitizer.redactText(
+      raw.replace(/[\r\n\t\x00-\x1f\u200B\uFEFF]/g, ' ').replace(/\.(ya?ml|json|txt)$/i, '').replace(/\s+/g, ' ').trim()
+    ).substring(0, 48);
+  }
+}

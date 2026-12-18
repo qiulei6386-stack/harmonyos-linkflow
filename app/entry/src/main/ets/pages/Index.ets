@@ -25,6 +25,7 @@ import type {
   ResolvedProfileResult,
   StoredProfileMeta,
   StoredSubscriptionMeta,
+  SubscriptionQuotaInfo,
   SubscriptionRefreshDiff
 } from '../core/ProfileStore';
 import { ProfileSwitchCoordinator } from '../core/ProfileSwitchCoordinator';
@@ -59,6 +60,7 @@ import { HarmonyAppVisibilityService } from '../services/HarmonyAppVisibilitySer
 import type { AppDiscoveryReport } from '../services/HarmonyAppVisibilityService';
 import { HarmonyAssetVaultBackend } from '../services/HarmonyAssetVaultBackend';
 import { ProfileLatencyService } from '../services/ProfileLatencyService';
+import { QrScanService } from '../services/QrScanService';
 import { HarmonySha256Hasher, RawfileRulePackLoader } from '../services/RawfileRulePackLoader';
 import { SandboxFileStorageBackend } from '../services/SandboxFileStorageBackend';
 import { SubscriptionFetchService } from '../services/SubscriptionFetchService';
@@ -80,6 +82,7 @@ interface PendingSubscriptionRefresh {
   savedUrl: string;
   candidates: Array<ParsedProfileCandidate>;
   diff: SubscriptionRefreshDiff;
+  quotaInfo?: SubscriptionQuotaInfo;
 }
 
 @Entry
@@ -106,6 +109,7 @@ struct Index {
   @State private isSwitchingProfile: boolean = false;
   @State private isDeletingBusy: boolean = false;
   @State private isFetchingSubscription: boolean = false;
+  @State private isScanningQr: boolean = false;
 
   // User Feedback Banner on Home
   @State private homeFeedbackMessage: string = '';
@@ -1154,12 +1158,20 @@ struct Index {
     subName: string,
     httpsUrl: string,
     saveUrl: boolean,
-    candidates: Array<ParsedProfileCandidate>
+    candidates: Array<ParsedProfileCandidate>,
+    quotaInfo?: SubscriptionQuotaInfo
   ): boolean {
     if (this.profileStore === null) {
       return false;
     }
-    const res: ProfileMutationResult = this.profileStore.commitSubscriptionImport(subName, httpsUrl, saveUrl, candidates);
+    const res: ProfileMutationResult = this.profileStore.commitSubscriptionImport(
+      subName,
+      httpsUrl,
+      saveUrl,
+      candidates,
+      undefined,
+      quotaInfo
+    );
     this.refreshProfilesView();
     if (res.ok) {
       this.profileBannerText = `订阅导入完成：新增 ${res.importedCount} 条，更新 ${res.updatedCount} 条（凭据已受安全存储保护）。`;
@@ -1169,6 +1181,27 @@ struct Index {
     this.profileBannerText = res.errorMessage;
     this.profileBannerIsError = true;
     return false;
+  }
+
+  private async handleQrScanRequest(
+    onResult: (ok: boolean, canceled: boolean, rawText: string, errMsg: string) => void
+  ): Promise<void> {
+    if (this.isScanningQr) {
+      return;
+    }
+    this.isScanningQr = true;
+    try {
+      let ctx: common.UIAbilityContext | null = null;
+      try {
+        ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      } catch (_ctxErr) {
+        ctx = null;
+      }
+      const res = await QrScanService.scanQrCode(ctx);
+      onResult(res.ok, res.canceled, res.rawText, res.errorMessage);
+    } finally {
+      this.isScanningQr = false;
+    }
   }
 
   private async handleRefreshSubscription(sourceId: string): Promise<void> {
@@ -1215,7 +1248,8 @@ struct Index {
         subName: subName,
         savedUrl: savedUrl,
         candidates: parsed.candidates,
-        diff: diff
+        diff: diff,
+        quotaInfo: fetched.quotaInfo
       };
       this.pendingRefreshDiff = diff;
       this.profileBannerText = `已获取订阅更新预览（+${diff.addedCount} / ~${diff.updatedCount} / -${diff.removedCount}），请确认后再提交。`;
@@ -1246,7 +1280,8 @@ struct Index {
       pending.savedUrl,
       true,
       pending.candidates,
-      pending.sourceId
+      pending.sourceId,
+      pending.quotaInfo
     );
     this.pendingRefreshPayload = null;
     this.pendingRefreshDiff = null;
@@ -1514,6 +1549,7 @@ struct Index {
             availableOnly: this.profileAvailableOnly,
             showImportModal: this.showImportModal,
             isFetchingSubscription: this.isFetchingSubscription,
+            isScanningQr: this.isScanningQr,
             isSwitchingProfile: this.isSwitchingProfile,
             isDeletingBusy: this.isDeletingBusy,
             checkingLatencyProfileId: this.checkingLatencyProfileId,
@@ -1582,6 +1618,11 @@ struct Index {
                 EntryAbility.setWindowPrivacyMode(false);
               }
             },
+            onRequestQrScan: (
+              onResult: (ok: boolean, canceled: boolean, rawText: string, errMsg: string) => void
+            ) => {
+              void this.handleQrScanRequest(onResult);
+            },
             onCommitParsedCandidates: (candidates: Array<ParsedProfileCandidate>, sourceKind: ImportSourceKind): boolean => {
               return this.handleCommitCandidates(candidates, sourceKind);
             },
@@ -1589,21 +1630,28 @@ struct Index {
               url: string,
               _subName: string,
               _saveUrl: boolean,
-              onResult: (ok: boolean, body: string, errMsg: string) => void
+              onResult: (
+                ok: boolean,
+                body: string,
+                errMsg: string,
+                suggestedTitle: string,
+                quotaInfo?: SubscriptionQuotaInfo
+              ) => void
             ) => {
               this.isFetchingSubscription = true;
               void SubscriptionFetchService.fetchHttpsSubscription(url).then((res) => {
                 this.isFetchingSubscription = false;
-                onResult(res.ok, res.bodyText, res.errorMessage);
+                onResult(res.ok, res.bodyText, res.errorMessage, res.suggestedTitle, res.quotaInfo);
               });
             },
             onCommitSubscriptionCandidates: (
               subName: string,
               httpsUrl: string,
               saveUrlForRefresh: boolean,
-              candidates: Array<ParsedProfileCandidate>
+              candidates: Array<ParsedProfileCandidate>,
+              quotaInfo?: SubscriptionQuotaInfo
             ): boolean => {
-              return this.handleCommitSubscription(subName, httpsUrl, saveUrlForRefresh, candidates);
+              return this.handleCommitSubscription(subName, httpsUrl, saveUrlForRefresh, candidates, quotaInfo);
             }
           })
         } else if (this.activeTab === 2) {
