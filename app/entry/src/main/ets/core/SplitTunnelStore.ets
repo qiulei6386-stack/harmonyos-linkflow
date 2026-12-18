@@ -19,6 +19,7 @@ import {
   SmartRoutingRules
 } from './SmartRoutingRules';
 import type {
+  ServiceDirectOverrideAnalysis,
   ServiceGroupDefinition,
   ServiceGroupsDocument,
   ServiceSelectionResolution,
@@ -41,6 +42,10 @@ export type AppExceptionPolicy = 'auto' | 'force_vpn' | 'force_direct';
 export type AppExceptionEffectiveStatus =
   | 'effective_native_and_core'
   | 'effective_service_rule_shared_container'
+  | 'partial_overridden_by_user_direct'
+  | 'blocked_overridden_by_user_direct'
+  | 'blocked_designated_only_no_proxy_rules'
+  | 'partial_designated_only_scope'
   | 'blocked_cn_overlap_conflict'
   | 'blocked_layer1_not_captured'
   | 'blocked_layer1_all_apps_direct_conflict'
@@ -50,6 +55,19 @@ export interface AppExceptionRecord {
   stableId: string;
   policy: 'force_vpn' | 'force_direct';
   updatedAtMs: number;
+  /** True ONLY when this exception itself added the bundle to ALLOW_LIST (never delete manually selected apps on revert). */
+  addedToAllowListByException?: boolean;
+  /** True ONLY when this exception itself added the bundle to BYPASS_LIST. */
+  addedToBypassListByException?: boolean;
+}
+
+export interface PreSafePlanScopeSnapshot {
+  mode: SplitTunnelMode;
+  selectedBundles: Array<string>;
+  routingPolicy: RoutingFallbackPolicy;
+  reasonAppStableId: string;
+  reasonAppName: string;
+  savedAtMs: number;
 }
 
 export interface PendingAppNoteRecord {
@@ -68,9 +86,13 @@ export interface AppExceptionAuditItem {
   installStateZh: string;
   effectiveStatus: AppExceptionEffectiveStatus;
   effective: boolean;
+  partialEffective: boolean;
   layer1Ok: boolean;
   layer2Ok: boolean;
   linkedServiceIds: Array<string>;
+  conflictingDirectDomains: Array<string>;
+  overriddenRuleDomains: Array<string>;
+  remainingProxyDomains: Array<string>;
   reasonZh: string;
   feasibleActionZh: string;
   disambiguationNoteZh: string;
@@ -160,7 +182,10 @@ interface StoredSplitTunnelDocument {
   pendingAppNotes?: Array<PendingAppNoteRecord>;
   confirmedScopeFingerprint?: string;
   confirmedScopeSnapshot?: CanonicalSplitScope | null;
+  confirmedManualEnabledServiceIds?: Array<string>;
   confirmedAppExceptionsSnapshot?: Array<AppExceptionRecord>;
+  preSafePlanScopeSnapshot?: PreSafePlanScopeSnapshot | null;
+  confirmedPreSafePlanScopeSnapshot?: PreSafePlanScopeSnapshot | null;
   updatedAtMs: number;
 }
 
@@ -205,7 +230,10 @@ export interface SplitEditableSnapshot {
   appExceptions: Array<AppExceptionRecord>;
   confirmedScopeFingerprint: string;
   confirmedScopeSnapshot: CanonicalSplitScope | null;
+  confirmedManualEnabledServiceIds: Array<string>;
   confirmedAppExceptionsSnapshot: Array<AppExceptionRecord>;
+  preSafePlanScopeSnapshot: PreSafePlanScopeSnapshot | null;
+  confirmedPreSafePlanScopeSnapshot: PreSafePlanScopeSnapshot | null;
 }
 
 /**
@@ -218,11 +246,15 @@ export interface SplitEditableSnapshot {
  *    (normalized mode + normalized apps + routingPolicy + effective explicit services + user domain exceptions).
  *    Adding a 3rd app after confirming 2 apps, removing a bypass exclusion, enabling a force_vpn service exception,
  *    or broadening routing policy ALWAYS invalidates prior confirmation and requires fresh confirmation (persisted across reloads!).
- * 2. Cancelling a pending scope expansion cleanly restores the last confirmed (or conservative default) config.
+ * 2. Cancelling a pending scope expansion cleanly restores the last confirmed (or conservative default) config
+ *    WITHOUT polluting manual enabledServiceIds with appException-derived linkedServiceIds or deleting manually selected apps.
  * 3. Empty/invalid ALLOW_LIST or self-bundle inclusion is REJECTED fail-closed (never silently turns global).
  * 4. Existing/new users stay at conservative browser-only default until explicitly confirmed.
- * 5. Two-Layer Route Audit checks BOTH OS VpnConfig capture AND sing-box core path:
+ * 5. Two-Layer Route Audit checks BOTH OS VpnConfig capture AND final sing-box core rule priority:
  *    - Unverified native candidates NEVER enter VpnConfig and NEVER fake effect.
+ *    - BYPASS_LIST excluding browser accurately marks browser website rules as not captured.
+ *    - Higher-priority userDirectDomains overriding service website domains report partial/full conflict honestly.
+ *    - designated_only with zero proxy rules never reports a browser/app force_vpn rule as effective.
  *    - Domestic apps marked force_vpn under CN-direct mode report blocked_cn_overlap_conflict honestly
  *      (NEVER silently proxying all of Tencent/CN) and offer a user-confirmed feasible ALLOW_LIST + global_proxy mode.
  */
@@ -237,6 +269,7 @@ export class SplitTunnelStore {
   private presetOverrides: Array<PresetBundleOverride> = [];
   private manualApps: Array<ManualAppRecord> = [];
   private routingPolicy: RoutingFallbackPolicy = 'overseas_proxy';
+  /** Strictly user-manually-selected service IDs; NEVER polluted by appException-derived linkedServiceIds! */
   private enabledServiceIds: Array<string> = [];
   private userDirectDomains: Array<string> = [];
   private userProxyDomains: Array<string> = [];
@@ -246,7 +279,10 @@ export class SplitTunnelStore {
   private pendingAppNotes: Array<PendingAppNoteRecord> = [];
   private confirmedScopeFingerprint: string = '';
   private confirmedScopeSnapshot: CanonicalSplitScope | null = null;
+  private confirmedManualEnabledServiceIds: Array<string> = [];
   private confirmedAppExceptionsSnapshot: Array<AppExceptionRecord> = [];
+  private preSafePlanScopeSnapshot: PreSafePlanScopeSnapshot | null = null;
+  private confirmedPreSafePlanScopeSnapshot: PreSafePlanScopeSnapshot | null = null;
   private manualSeq: number = 0;
 
   public constructor(storage: JsonStorageBackend, serviceGroupsDoc?: ServiceGroupsDocument) {
@@ -339,18 +375,37 @@ export class SplitTunnelStore {
           this.confirmedScopeFingerprint = storedFp;
           this.confirmedScopeSnapshot = this.cloneScope(parsed.confirmedScopeSnapshot);
           this.confirmedAppExceptionsSnapshot = Array.isArray(parsed.confirmedAppExceptionsSnapshot)
-            ? this.cloneAppExceptions(parsed.confirmedAppExceptionsSnapshot)
+            ? this.sanitizeAppExceptions(parsed.confirmedAppExceptionsSnapshot)
             : this.cloneAppExceptions(this.appExceptions);
+          if (Array.isArray(parsed.confirmedManualEnabledServiceIds)) {
+            this.confirmedManualEnabledServiceIds = SplitScopeFingerprint.normalizeSortedUnique(
+              parsed.confirmedManualEnabledServiceIds,
+              false
+            );
+          } else {
+            // Migrate legacy snapshots: subtract exception-derived services so cancel NEVER pollutes manual services!
+            this.confirmedManualEnabledServiceIds = this.subtractExceptionDerivedServiceIds(
+              parsed.confirmedScopeSnapshot.enabledServiceIds,
+              this.confirmedAppExceptionsSnapshot
+            );
+          }
         } else {
           this.confirmedScopeFingerprint = '';
           this.confirmedScopeSnapshot = null;
+          this.confirmedManualEnabledServiceIds = [];
           this.confirmedAppExceptionsSnapshot = [];
         }
       } else {
         this.confirmedScopeFingerprint = '';
         this.confirmedScopeSnapshot = null;
+        this.confirmedManualEnabledServiceIds = [];
         this.confirmedAppExceptionsSnapshot = [];
       }
+
+      this.preSafePlanScopeSnapshot = this.sanitizePreSafePlanSnapshot(parsed.preSafePlanScopeSnapshot);
+      this.confirmedPreSafePlanScopeSnapshot = parsed.confirmedPreSafePlanScopeSnapshot !== undefined
+        ? this.sanitizePreSafePlanSnapshot(parsed.confirmedPreSafePlanScopeSnapshot)
+        : (this.confirmedScopeSnapshot !== null ? this.sanitizePreSafePlanSnapshot(parsed.preSafePlanScopeSnapshot) : null);
     } catch (_err) {
       this.resetToConservativeDefault(false);
     }
@@ -369,7 +424,10 @@ export class SplitTunnelStore {
     this.appExceptions = [];
     this.confirmedScopeFingerprint = '';
     this.confirmedScopeSnapshot = null;
+    this.confirmedManualEnabledServiceIds = [];
     this.confirmedAppExceptionsSnapshot = [];
+    this.preSafePlanScopeSnapshot = null;
+    this.confirmedPreSafePlanScopeSnapshot = null;
     if (persistNow) {
       this.persist();
     }
@@ -528,7 +586,14 @@ export class SplitTunnelStore {
       };
     }
 
-    const prevPolicy: AppExceptionPolicy = this.getAppExceptionPolicy(stableId);
+    let prevRecord: AppExceptionRecord | null = null;
+    for (let i = 0; i < this.appExceptions.length; i++) {
+      if (this.appExceptions[i].stableId === stableId) {
+        prevRecord = this.appExceptions[i];
+        break;
+      }
+    }
+    const prevPolicy: AppExceptionPolicy = prevRecord !== null ? prevRecord.policy : 'auto';
     const verifiedBundle: string = this.resolveVerifiedBundleForCandidate(stableId);
     const trimmedSelf: string = selfBundleName.trim();
 
@@ -550,14 +615,23 @@ export class SplitTunnelStore {
     }
 
     if (policy === 'auto') {
-      // Restore OS layer list cleanly ONLY for verified non-default bundle that this exception previously added/excluded
-      if (verifiedBundle.length > 0 && verifiedBundle !== DEFAULT_CONSERVATIVE_BUNDLE) {
-        if (prevPolicy === 'force_vpn' && this.mode === SplitTunnelMode.ALLOW_LIST) {
+      // ONLY undo OS-layer bundle additions that THIS app exception itself performed;
+      // NEVER delete a verified bundle (e.g. QQ) that the user originally selected manually!
+      if (verifiedBundle.length > 0 && verifiedBundle !== DEFAULT_CONSERVATIVE_BUNDLE && prevRecord !== null) {
+        if (
+          prevPolicy === 'force_vpn' &&
+          this.mode === SplitTunnelMode.ALLOW_LIST &&
+          prevRecord.addedToAllowListByException === true
+        ) {
           const idx: number = this.selectedBundles.indexOf(verifiedBundle);
           if (idx >= 0 && this.selectedBundles.length > 1) {
             this.selectedBundles.splice(idx, 1);
           }
-        } else if (prevPolicy === 'force_direct' && this.mode === SplitTunnelMode.BYPASS_LIST) {
+        } else if (
+          prevPolicy === 'force_direct' &&
+          this.mode === SplitTunnelMode.BYPASS_LIST &&
+          prevRecord.addedToBypassListByException === true
+        ) {
           const idx: number = this.selectedBundles.indexOf(verifiedBundle);
           if (idx >= 0) {
             this.selectedBundles.splice(idx, 1);
@@ -576,11 +650,18 @@ export class SplitTunnelStore {
       };
     }
 
-    this.appExceptions.push({
+    // Carry forward prior ownership flag if updating in-place, otherwise determine fresh ownership
+    let addedToAllowListByException: boolean = prevRecord !== null && prevRecord.addedToAllowListByException === true;
+    let addedToBypassListByException: boolean = prevRecord !== null && prevRecord.addedToBypassListByException === true;
+
+    const newRecord: AppExceptionRecord = {
       stableId: stableId,
       policy: policy,
-      updatedAtMs: Date.now()
-    });
+      updatedAtMs: Date.now(),
+      addedToAllowListByException: addedToAllowListByException,
+      addedToBypassListByException: addedToBypassListByException
+    };
+    this.appExceptions.push(newRecord);
 
     if (policy === 'force_vpn') {
       if (verifiedBundle.length > 0) {
@@ -597,15 +678,19 @@ export class SplitTunnelStore {
               };
             }
             this.selectedBundles.push(verifiedBundle);
+            newRecord.addedToAllowListByException = true;
           }
         } else if (this.mode === SplitTunnelMode.BYPASS_LIST) {
           const bIdx: number = this.selectedBundles.indexOf(verifiedBundle);
           if (bIdx >= 0) {
             this.selectedBundles.splice(bIdx, 1);
+            newRecord.addedToBypassListByException = false;
           }
         }
       } else if (cand.linkedServiceIds.length > 0) {
-        // Isolated non-spillover service rule (e.g. WhatsApp -> whatsapp_core via shared container)
+        // Isolated non-spillover service rule (e.g. WhatsApp -> whatsapp_core via browser).
+        // NOTE: In BYPASS_LIST when browser is explicitly excluded, do NOT silently remove browser from exclusion;
+        // evaluateTwoLayerAudit will honestly report blocked_layer1_not_captured until user confirms including browser!
         if (this.mode === SplitTunnelMode.ALLOW_LIST && this.selectedBundles.indexOf(DEFAULT_CONSERVATIVE_BUNDLE) < 0) {
           this.selectedBundles.push(DEFAULT_CONSERVATIVE_BUNDLE);
         }
@@ -616,6 +701,7 @@ export class SplitTunnelStore {
           const idx: number = this.selectedBundles.indexOf(verifiedBundle);
           if (idx >= 0 && this.selectedBundles.length > 1) {
             this.selectedBundles.splice(idx, 1);
+            newRecord.addedToAllowListByException = false;
           }
         } else if (this.mode === SplitTunnelMode.BYPASS_LIST) {
           if (this.selectedBundles.indexOf(verifiedBundle) < 0) {
@@ -630,6 +716,7 @@ export class SplitTunnelStore {
               };
             }
             this.selectedBundles.push(verifiedBundle);
+            newRecord.addedToBypassListByException = true;
           }
         }
       }
@@ -651,11 +738,86 @@ export class SplitTunnelStore {
     return this.setAppException(stableId, 'auto', selfBundleName);
   }
 
+  private capturePreSafePlanIfUnset(reasonAppStableId: string, reasonAppName: string): void {
+    if (this.preSafePlanScopeSnapshot !== null) {
+      return;
+    }
+    this.preSafePlanScopeSnapshot = {
+      mode: this.mode,
+      selectedBundles: this.selectedBundles.slice(),
+      routingPolicy: this.routingPolicy,
+      reasonAppStableId: reasonAppStableId,
+      reasonAppName: reasonAppName,
+      savedAtMs: Date.now()
+    };
+  }
+
+  public getPreSafePlanScopeSnapshot(): PreSafePlanScopeSnapshot | null {
+    if (this.preSafePlanScopeSnapshot === null) {
+      return null;
+    }
+    return {
+      mode: this.preSafePlanScopeSnapshot.mode,
+      selectedBundles: this.preSafePlanScopeSnapshot.selectedBundles.slice(),
+      routingPolicy: this.preSafePlanScopeSnapshot.routingPolicy,
+      reasonAppStableId: this.preSafePlanScopeSnapshot.reasonAppStableId,
+      reasonAppName: this.preSafePlanScopeSnapshot.reasonAppName,
+      savedAtMs: this.preSafePlanScopeSnapshot.savedAtMs
+    };
+  }
+
+  /**
+   * Explicitly restores the overall scope/policy captured BEFORE entering a conflict safe plan
+   * (e.g. reverting from "只选 QQ + 全部代理" back to the user's prior "只管华为浏览器 + 自动选择").
+   * NEVER invoked silently when removing a single-app rule; triggers scope confirmation whenever
+   * restoring widens scope relative to the currently confirmed baseline.
+   */
+  public restorePreSafePlanScope(
+    clearAppExceptionStableId: string = '',
+    selfBundleName: string = ''
+  ): SplitMutationResult {
+    if (this.preSafePlanScopeSnapshot === null) {
+      return {
+        ok: false,
+        errorMessage: '没有可恢复的此前上网方式记录。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
+    const target: PreSafePlanScopeSnapshot = this.preSafePlanScopeSnapshot;
+    const trimmedSelf: string = selfBundleName.trim();
+
+    if (clearAppExceptionStableId.length > 0) {
+      for (let i = this.appExceptions.length - 1; i >= 0; i--) {
+        if (this.appExceptions[i].stableId === clearAppExceptionStableId) {
+          this.appExceptions.splice(i, 1);
+        }
+      }
+    }
+
+    this.mode = target.mode;
+    this.selectedBundles = target.selectedBundles.slice();
+    this.routingPolicy = target.routingPolicy;
+    this.preSafePlanScopeSnapshot = null;
+    this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
+    this.persist();
+    const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(trimmedSelf);
+    return {
+      ok: true,
+      errorMessage: '',
+      affectedCount: 1,
+      skippedUnverifiedCount: 0,
+      requiresConfirmation: check.requiresScopeConfirmation
+    };
+  }
+
   /**
    * User-confirmed feasible mode for domestic force_vpn apps (e.g., QQ -> VPN while WeChat stays Direct):
    * Switches to ALLOW_LIST containing ONLY verified force_vpn bundles + routingPolicy = 'global_proxy',
    * so force_vpn apps genuinely route through VPN even for CN IPs/domains, while WeChat and all other
    * unselected apps bypass VPN cleanly at HarmonyOS OS Layer 1!
+   * Records preSafePlanScopeSnapshot so the user can explicitly preview & restore their previous mode later.
    * Always requires explicit bound user confirmation (NEVER silent!).
    */
   public applyFeasibleAllowListForForceVpnApps(selfBundleName: string = ''): SplitMutationResult {
@@ -669,6 +831,16 @@ export class SplitTunnelStore {
         requiresConfirmation: false
       };
     }
+    let reasonId: string = '';
+    let reasonName: string = '指定应用';
+    for (let i = 0; i < audit.items.length; i++) {
+      if (audit.items[i].effectiveStatus === 'blocked_cn_overlap_conflict') {
+        reasonId = audit.items[i].stableId;
+        reasonName = audit.items[i].name;
+        break;
+      }
+    }
+    this.capturePreSafePlanIfUnset(reasonId, reasonName);
     this.mode = SplitTunnelMode.ALLOW_LIST;
     this.selectedBundles = audit.feasibleAllowListBundles.slice();
     this.routingPolicy = 'global_proxy';
@@ -700,6 +872,16 @@ export class SplitTunnelStore {
         requiresConfirmation: false
       };
     }
+    let reasonId: string = '';
+    let reasonName: string = '指定应用';
+    for (let i = 0; i < audit.items.length; i++) {
+      if (audit.items[i].effectiveStatus === 'blocked_layer1_all_apps_direct_conflict') {
+        reasonId = audit.items[i].stableId;
+        reasonName = audit.items[i].name;
+        break;
+      }
+    }
+    this.capturePreSafePlanIfUnset(reasonId, reasonName);
     this.mode = SplitTunnelMode.BYPASS_LIST;
     this.selectedBundles = audit.feasibleBypassListBundles.slice();
     this.reconcileConfirmedBaselineAfterShrink(selfBundleName);
@@ -716,13 +898,15 @@ export class SplitTunnelStore {
 
   /**
    * Safe conflict resolution for a verified domestic app (e.g. QQ under CN-direct mode):
-   * Records the app as force_vpn, switches strictly to ALLOW_LIST containing ONLY verified force_vpn
-   * apps + global_proxy (NEVER silently expanding to all apps), and requires explicit confirmation.
+   * Captures the user's prior mode BEFORE mutating selectedBundles, records the app as force_vpn,
+   * switches strictly to ALLOW_LIST containing ONLY verified force_vpn apps + global_proxy
+   * (NEVER silently expanding to all apps), and requires explicit confirmation.
    */
   public applySafeForceVpnPlanForCandidate(stableId: string, selfBundleName: string = ''): SplitMutationResult {
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
     const verifiedBundle: string = this.resolveVerifiedBundleForCandidate(stableId);
     const trimmedSelf: string = selfBundleName.trim();
-    if (verifiedBundle.length === 0) {
+    if (cand === null || verifiedBundle.length === 0) {
       return {
         ok: false,
         errorMessage: '暂时无法识别这个应用，设置还没生效。',
@@ -740,6 +924,8 @@ export class SplitTunnelStore {
         requiresConfirmation: false
       };
     }
+    // Capture prior scope BEFORE setAppException adds QQ to selectedBundles!
+    this.capturePreSafePlanIfUnset(stableId, cand.name);
     const setRes: SplitMutationResult = this.setAppException(stableId, 'force_vpn', trimmedSelf);
     if (!setRes.ok) {
       return setRes;
@@ -749,11 +935,12 @@ export class SplitTunnelStore {
 
   /**
    * Safe conflict resolution when user wants a verified app (e.g. 微信) to bypass VPN while in ALL_APPS:
-   * Records force_direct and switches cleanly from ALL_APPS to BYPASS_LIST excluding verified direct apps.
+   * Captures prior scope, records force_direct, and switches cleanly from ALL_APPS to BYPASS_LIST excluding verified direct apps.
    */
   public applySafeForceDirectPlanForCandidate(stableId: string, selfBundleName: string = ''): SplitMutationResult {
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
     const verifiedBundle: string = this.resolveVerifiedBundleForCandidate(stableId);
-    if (verifiedBundle.length === 0) {
+    if (cand === null || verifiedBundle.length === 0) {
       return {
         ok: false,
         errorMessage: '暂时无法识别这个应用，设置还没生效。',
@@ -762,6 +949,7 @@ export class SplitTunnelStore {
         requiresConfirmation: false
       };
     }
+    this.capturePreSafePlanIfUnset(stableId, cand.name);
     const setRes: SplitMutationResult = this.setAppException(stableId, 'force_direct', selfBundleName);
     if (!setRes.ok) {
       return setRes;
@@ -798,6 +986,67 @@ export class SplitTunnelStore {
       }
     }
     return this.setAppException(stableId, 'force_vpn', selfBundleName);
+  }
+
+  /**
+   * User-confirmed action to remove ONLY the specific manual direct domains that override
+   * a website service rule (e.g., removing manual direct `whatsapp.com` after user confirmation).
+   * Removing direct domains widens proxy coverage, so bound scope confirmation is enforced automatically.
+   */
+  public removeConflictingDirectDomainsForCandidate(
+    stableId: string,
+    selfBundleName: string = ''
+  ): SplitMutationResult {
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
+    if (cand === null || cand.linkedServiceIds.length === 0) {
+      return {
+        ok: false,
+        errorMessage: '未找到该项对应的网站规则冲突。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
+    const analysis: ServiceDirectOverrideAnalysis = SmartRoutingRules.analyzeServiceDirectOverrides(
+      this.serviceGroupsDoc,
+      cand.linkedServiceIds,
+      this.userDirectDomains
+    );
+    if (analysis.conflictingDirectDomains.length === 0) {
+      return {
+        ok: false,
+        errorMessage: '当前没有与该网站规则冲突的手动直连域名。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
+    let removedCount: number = 0;
+    for (let i = 0; i < analysis.conflictingDirectDomains.length; i++) {
+      const target: string = analysis.conflictingDirectDomains[i];
+      const idx: number = this.userDirectDomains.indexOf(target);
+      if (idx >= 0) {
+        this.userDirectDomains.splice(idx, 1);
+        removedCount += 1;
+      }
+    }
+    this.reconcileConfirmedBaselineAfterShrink(selfBundleName);
+    this.persist();
+    const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
+    return {
+      ok: true,
+      errorMessage: '',
+      affectedCount: removedCount,
+      skippedUnverifiedCount: 0,
+      requiresConfirmation: check.requiresScopeConfirmation
+    };
+  }
+
+  /**
+   * Returns strictly user-manually-selected service IDs (excluding appException-derived linkedServiceIds).
+   */
+  public getManualEnabledServiceIds(): Array<string> {
+    return this.enabledServiceIds.slice();
   }
 
   /**
@@ -894,29 +1143,43 @@ export class SplitTunnelStore {
 
   /**
    * Explicitly binds user confirmation to the EXACT current normalized scope
-   * (mode + effective apps + routingPolicy + effective explicit services + user domain exceptions).
+   * (mode + effective apps + routingPolicy + effective explicit services + user domain exceptions),
+   * while storing user-manual enabledServiceIds SEPARATELY from appException-derived linkedServiceIds!
    */
   public setScopeExpansionConfirmed(confirmed: boolean, selfBundleName: string = ''): void {
     if (!confirmed) {
       this.confirmedScopeFingerprint = '';
       this.confirmedScopeSnapshot = null;
+      this.confirmedManualEnabledServiceIds = [];
       this.confirmedAppExceptionsSnapshot = [];
+      this.confirmedPreSafePlanScopeSnapshot = null;
       this.persist();
       return;
     }
     const candidate: CanonicalSplitScope = this.buildCandidateScope(selfBundleName);
     this.confirmedScopeSnapshot = this.cloneScope(candidate);
     this.confirmedScopeFingerprint = SplitScopeFingerprint.computeFingerprint(candidate);
+    this.confirmedManualEnabledServiceIds = this.enabledServiceIds.slice();
     this.confirmedAppExceptionsSnapshot = this.cloneAppExceptions(this.appExceptions);
+    this.confirmedPreSafePlanScopeSnapshot = this.getPreSafePlanScopeSnapshot();
     this.persist();
   }
 
   /**
    * Cancels an unconfirmed scope expansion and cleanly restores the previously confirmed
    * scope (or the conservative browser-only default if no wider scope was ever confirmed).
+   *
+   * Critical invariant (Bug 4 fix):
+   * - Restores `this.enabledServiceIds` strictly from `this.confirmedManualEnabledServiceIds`
+   *   (NEVER copying exception-derived services like `whatsapp_core` into user manual services!).
+   * - Restores `this.appExceptions` (including bundle ownership flags) so reverting an exception later
+   *   NEVER deletes apps (such as QQ) that the user originally selected manually!
+   * - Restores `this.preSafePlanScopeSnapshot` from `this.confirmedPreSafePlanScopeSnapshot` so cancelling
+   *   a pending safe plan clears it, while cancelling a widening restore keeps it intact.
    */
   public cancelPendingScopeExpansion(): boolean {
-    const target: CanonicalSplitScope = this.confirmedScopeSnapshot !== null
+    const hasConfirmed: boolean = this.confirmedScopeSnapshot !== null;
+    const target: CanonicalSplitScope = hasConfirmed && this.confirmedScopeSnapshot !== null
       ? this.cloneScope(this.confirmedScopeSnapshot)
       : SplitScopeFingerprint.createConservativeBaseline();
 
@@ -929,12 +1192,17 @@ export class SplitTunnelStore {
       this.selectedBundles = [];
     }
     this.routingPolicy = target.routingPolicy;
-    this.enabledServiceIds = target.enabledServiceIds.slice();
+    this.enabledServiceIds = hasConfirmed
+      ? this.confirmedManualEnabledServiceIds.slice()
+      : [];
     this.userProxyDomains = target.userProxyDomains.slice();
     this.userDirectDomains = target.userDirectDomains.slice();
-    this.appExceptions = this.confirmedScopeSnapshot !== null
+    this.appExceptions = hasConfirmed
       ? this.cloneAppExceptions(this.confirmedAppExceptionsSnapshot)
       : [];
+    this.preSafePlanScopeSnapshot = hasConfirmed
+      ? this.sanitizePreSafePlanSnapshot(this.confirmedPreSafePlanScopeSnapshot)
+      : null;
     this.persist();
     return true;
   }
@@ -1725,8 +1993,19 @@ export class SplitTunnelStore {
     const feasibleAllowSet: Array<string> = [];
     const feasibleBypassSet: Array<string> = [];
 
-    const sharedContainerCaptured: boolean = this.mode !== SplitTunnelMode.ALLOW_LIST ||
-      this.selectedBundles.indexOf(DEFAULT_CONSERVATIVE_BUNDLE) >= 0;
+    // Bug 1 fix: In BYPASS_LIST, Huawei Browser is ONLY captured if NOT in selectedBundles!
+    const sharedContainerCaptured: boolean =
+      this.mode === SplitTunnelMode.ALL_APPS ||
+      (this.mode === SplitTunnelMode.ALLOW_LIST && this.selectedBundles.indexOf(DEFAULT_CONSERVATIVE_BUNDLE) >= 0) ||
+      (this.mode === SplitTunnelMode.BYPASS_LIST && this.selectedBundles.indexOf(DEFAULT_CONSERVATIVE_BUNDLE) < 0);
+
+    // Final effective core routing targets (needed to detect Bug 5 designated_only zero/partial proxy coverage)
+    const effectiveExplicitServiceIds: Array<string> = this.getEffectiveExplicitServiceIds();
+    const resolvedAllServices: ServiceSelectionResolution = SmartRoutingRules.resolveSelectedServices(
+      this.serviceGroupsDoc,
+      effectiveExplicitServiceIds
+    );
+    const totalDesignatedProxyTargets: number = resolvedAllServices.effectiveIds.length + this.userProxyDomains.length;
 
     for (let i = 0; i < this.appExceptions.length; i++) {
       const ex: AppExceptionRecord = this.appExceptions[i];
@@ -1762,11 +2041,15 @@ export class SplitTunnelStore {
               installStateZh: installZh,
               effectiveStatus: 'blocked_layer1_not_captured',
               effective: false,
+              partialEffective: false,
               layer1Ok: false,
-              layer2Ok: this.routingPolicy === 'global_proxy' || !cand.hasCnOverlapRisk,
+              layer2Ok: this.routingPolicy === 'global_proxy' || (!cand.hasCnOverlapRisk && this.routingPolicy !== 'designated_only'),
               linkedServiceIds: cand.linkedServiceIds.slice(),
-              reasonZh: `系统应用层尚未将“${cand.name}”纳入 VPN 接管范围，当前指定走 VPN 未生效。`,
-              feasibleActionZh: '将已核验应用纳入仅所选/移除绕过列表并确认范围后生效。',
+              conflictingDirectDomains: [],
+              overriddenRuleDomains: [],
+              remainingProxyDomains: [],
+              reasonZh: `系统应用层尚未将“${cand.name}”纳入 VPN 范围，当前指定走 VPN 尚未生效。`,
+              feasibleActionZh: '将已核验应用纳入仅所选或移出排除列表并确认范围后生效。',
               disambiguationNoteZh: cand.disambiguationNoteZh
             });
           } else if (cand.hasCnOverlapRisk && this.routingPolicy !== 'global_proxy') {
@@ -1782,15 +2065,20 @@ export class SplitTunnelStore {
               installStateZh: installZh,
               effectiveStatus: 'blocked_cn_overlap_conflict',
               effective: false,
+              partialEffective: false,
               layer1Ok: true,
               layer2Ok: false,
               linkedServiceIds: cand.linkedServiceIds.slice(),
-              reasonZh: `两层校验拦截：“${cand.name}”服务器位于国内地址段，而 HarmonyOS API 26 共享 TUN 无法按进程区分流量；当前核心处于“国内直连”模式，仍会将其送回直连（严禁伪造生效或扩大代理整个厂商域）。`,
-              feasibleActionZh: '可改用经确认的可行模式：仅所选（纳入已核验指定走 VPN 的应用）+ 核心全部代理，微信等其余国内应用在系统层直接绕过 VPN。',
+              conflictingDirectDomains: [],
+              overriddenRuleDomains: [],
+              remainingProxyDomains: [],
+              reasonZh: `核心规则冲突：“${cand.name}”服务器位于国内地址段，当前处于非全部代理模式，仍会将其送回直连（严禁伪造生效或扩大代理整个厂商域）。`,
+              feasibleActionZh: '可改用经确认的安全方案：仅所选（纳入已核验指定走 VPN 的应用）+ 全部走 VPN，微信等其余国内应用照常直接上网。',
               disambiguationNoteZh: cand.disambiguationNoteZh
             });
-          } else {
-            effectiveCount += 1;
+          } else if (this.routingPolicy === 'designated_only' && totalDesignatedProxyTargets === 0) {
+            // Bug 5 fix: designated_only with ZERO selected services/proxy domains routes EVERYTHING direct!
+            conflictCount += 1;
             items.push({
               stableId: cand.stableId,
               name: cand.name,
@@ -1799,38 +2087,107 @@ export class SplitTunnelStore {
               identityStatus: idStatus,
               verifiedBundleName: verifiedBundle,
               installStateZh: installZh,
-              effectiveStatus: 'effective_native_and_core',
-              effective: true,
+              effectiveStatus: 'blocked_designated_only_no_proxy_rules',
+              effective: false,
+              partialEffective: false,
               layer1Ok: true,
-              layer2Ok: true,
+              layer2Ok: false,
               linkedServiceIds: cand.linkedServiceIds.slice(),
-              reasonZh: `两层已生效：系统应用层已接管“${cand.name}”，sing-box 核心路径将按代理转发。`,
-              feasibleActionZh: '',
+              conflictingDirectDomains: [],
+              overriddenRuleDomains: [],
+              remainingProxyDomains: [],
+              reasonZh: `当前处于「只让指定网站用 VPN」模式且未勾选任何网站或代理域名，即使把“${cand.name}”纳入范围，所有访问仍会按默认规则直连，设置尚未生效。`,
+              feasibleActionZh: '切换为「自动选择（推荐）」，或在高级设置中勾选需要走 VPN 的网站。',
               disambiguationNoteZh: cand.disambiguationNoteZh
             });
-          }
-        } else if (cand.linkedServiceIds.length > 0) {
-          if (sharedContainerCaptured) {
-            effectiveCount += 1;
+          } else if (this.routingPolicy === 'designated_only') {
+            // Bug 5 fix: designated_only with some services only proxies those selected sites, NOT the whole app!
+            conflictCount += 1;
             items.push({
               stableId: cand.stableId,
               name: cand.name,
               category: cand.category,
               policy: ex.policy,
               identityStatus: idStatus,
-              verifiedBundleName: '',
+              verifiedBundleName: verifiedBundle,
               installStateZh: installZh,
-              effectiveStatus: 'effective_service_rule_shared_container',
-              effective: true,
+              effectiveStatus: 'partial_designated_only_scope',
+              effective: false,
+              partialEffective: true,
               layer1Ok: true,
-              layer2Ok: true,
+              layer2Ok: false,
               linkedServiceIds: cand.linkedServiceIds.slice(),
-              reasonZh: `独立服务规则已生效（经华为浏览器/共享容器）：已启用隔离规则 [${cand.linkedServiceIds.join(', ')}]，不波及同厂商其余应用；原生独立客户端待真机核验真实 bundleName 后自动补充应用级绑定。`,
-              feasibleActionZh: '',
+              conflictingDirectDomains: [],
+              overriddenRuleDomains: [],
+              remainingProxyDomains: [],
+              reasonZh: `当前处于「只让指定网站用 VPN」模式：“${cand.name}”里只有已选的 ${totalDesignatedProxyTargets} 项网站会走 VPN，其余网站仍会直接打开。`,
+              feasibleActionZh: '如需自动区分国内外网站，请改为「自动选择（推荐）」；如需全部走 VPN，请改为「所管应用全部用 VPN」。',
               disambiguationNoteZh: cand.disambiguationNoteZh
             });
           } else {
+            const verifiedOverride: ServiceDirectOverrideAnalysis | null = cand.linkedServiceIds.length > 0
+              ? SmartRoutingRules.analyzeServiceDirectOverrides(
+                this.serviceGroupsDoc,
+                cand.linkedServiceIds,
+                this.userDirectDomains
+              )
+              : null;
+            if (verifiedOverride !== null && verifiedOverride.overrideSeverity !== 'none') {
+              conflictCount += 1;
+              const isFull: boolean = verifiedOverride.overrideSeverity === 'full';
+              items.push({
+                stableId: cand.stableId,
+                name: cand.name,
+                category: cand.category,
+                policy: ex.policy,
+                identityStatus: idStatus,
+                verifiedBundleName: verifiedBundle,
+                installStateZh: installZh,
+                effectiveStatus: isFull ? 'blocked_overridden_by_user_direct' : 'partial_overridden_by_user_direct',
+                effective: false,
+                partialEffective: !isFull,
+                layer1Ok: true,
+                layer2Ok: false,
+                linkedServiceIds: cand.linkedServiceIds.slice(),
+                conflictingDirectDomains: verifiedOverride.conflictingDirectDomains.slice(),
+                overriddenRuleDomains: verifiedOverride.overriddenRuleDomains.slice(),
+                remainingProxyDomains: verifiedOverride.remainingProxyDomains.slice(),
+                reasonZh: isFull
+                  ? `这条设置被已有的手动直连规则（${verifiedOverride.conflictingDirectDomains.join('、')}）覆盖，${cand.name} 相关域名仍会直接打开。`
+                  : `只有部分网站使用 VPN：你手动设为直连的 ${verifiedOverride.conflictingDirectDomains.join('、')} 优先级更高，其余（如 ${verifiedOverride.remainingProxyDomains.slice(0, 2).join('、')}）才走 VPN。`,
+                feasibleActionZh: '可查看冲突并保留手动直连，或在确认后移除冲突的手动直连域名。',
+                disambiguationNoteZh: cand.disambiguationNoteZh
+              });
+            } else {
+              effectiveCount += 1;
+              items.push({
+                stableId: cand.stableId,
+                name: cand.name,
+                category: cand.category,
+                policy: ex.policy,
+                identityStatus: idStatus,
+                verifiedBundleName: verifiedBundle,
+                installStateZh: installZh,
+                effectiveStatus: 'effective_native_and_core',
+                effective: true,
+                partialEffective: false,
+                layer1Ok: true,
+                layer2Ok: true,
+                linkedServiceIds: cand.linkedServiceIds.slice(),
+                conflictingDirectDomains: [],
+                overriddenRuleDomains: [],
+                remainingProxyDomains: [],
+                reasonZh: `应用层与核心规则均已就绪：“${cand.name}”将按当前规则经代理转发。`,
+                feasibleActionZh: '',
+                disambiguationNoteZh: cand.disambiguationNoteZh
+              });
+            }
+          }
+        } else if (cand.linkedServiceIds.length > 0) {
+          if (!sharedContainerCaptured) {
             conflictCount += 1;
+            const excludedByBypass: boolean = this.mode === SplitTunnelMode.BYPASS_LIST &&
+              this.selectedBundles.indexOf(DEFAULT_CONSERVATIVE_BUNDLE) >= 0;
             items.push({
               stableId: cand.stableId,
               name: cand.name,
@@ -1841,13 +2198,98 @@ export class SplitTunnelStore {
               installStateZh: installZh,
               effectiveStatus: 'blocked_layer1_not_captured',
               effective: false,
+              partialEffective: false,
               layer1Ok: false,
               layer2Ok: true,
               linkedServiceIds: cand.linkedServiceIds.slice(),
-              reasonZh: `独立服务规则已就绪，但当前“仅所选”模式未包含华为浏览器共享容器，流量未进入隧道。`,
-              feasibleActionZh: '将华为浏览器纳入仅所选列表即可使网页/共享容器访问生效。',
+              conflictingDirectDomains: [],
+              overriddenRuleDomains: [],
+              remainingProxyDomains: [],
+              reasonZh: excludedByBypass
+                ? `当前“排除所选应用”已将华为浏览器排除在外，浏览器里的 ${cand.name} 网站流量不会进入隧道，设置尚未生效。`
+                : `当前未将华为浏览器纳入管理范围，浏览器里的 ${cand.name} 网站流量不会进入隧道，设置尚未生效。`,
+              feasibleActionZh: excludedByBypass
+                ? '将华为浏览器移出排除列表，即可让浏览器里的该网站走 VPN。'
+                : '将华为浏览器纳入管理范围，即可让浏览器里的该网站走 VPN。',
               disambiguationNoteZh: cand.disambiguationNoteZh
             });
+          } else {
+            // Bug 2 fix: check whether higher-priority userDirectDomains partially or fully override this service!
+            const overrideCheck: ServiceDirectOverrideAnalysis = SmartRoutingRules.analyzeServiceDirectOverrides(
+              this.serviceGroupsDoc,
+              cand.linkedServiceIds,
+              this.userDirectDomains
+            );
+            if (overrideCheck.overrideSeverity === 'full') {
+              conflictCount += 1;
+              items.push({
+                stableId: cand.stableId,
+                name: cand.name,
+                category: cand.category,
+                policy: ex.policy,
+                identityStatus: idStatus,
+                verifiedBundleName: '',
+                installStateZh: installZh,
+                effectiveStatus: 'blocked_overridden_by_user_direct',
+                effective: false,
+                partialEffective: false,
+                layer1Ok: true,
+                layer2Ok: false,
+                linkedServiceIds: cand.linkedServiceIds.slice(),
+                conflictingDirectDomains: overrideCheck.conflictingDirectDomains.slice(),
+                overriddenRuleDomains: overrideCheck.overriddenRuleDomains.slice(),
+                remainingProxyDomains: [],
+                reasonZh: `这条设置被已有的手动直连规则（${overrideCheck.conflictingDirectDomains.join('、')}）完全覆盖，浏览器里的 ${cand.name} 网站仍会直接打开，设置尚未生效。`,
+                feasibleActionZh: '可查看冲突并保持原手动直连规则，或在确认后移除冲突的手动直连域名。',
+                disambiguationNoteZh: cand.disambiguationNoteZh
+              });
+            } else if (overrideCheck.overrideSeverity === 'partial') {
+              conflictCount += 1;
+              items.push({
+                stableId: cand.stableId,
+                name: cand.name,
+                category: cand.category,
+                policy: ex.policy,
+                identityStatus: idStatus,
+                verifiedBundleName: '',
+                installStateZh: installZh,
+                effectiveStatus: 'partial_overridden_by_user_direct',
+                effective: false,
+                partialEffective: true,
+                layer1Ok: true,
+                layer2Ok: false,
+                linkedServiceIds: cand.linkedServiceIds.slice(),
+                conflictingDirectDomains: overrideCheck.conflictingDirectDomains.slice(),
+                overriddenRuleDomains: overrideCheck.overriddenRuleDomains.slice(),
+                remainingProxyDomains: overrideCheck.remainingProxyDomains.slice(),
+                reasonZh: `只有部分网站使用 VPN：你手动设为直连的 ${overrideCheck.conflictingDirectDomains.join('、')} 优先级更高，对应网站仍会直接打开，其余（如 ${overrideCheck.remainingProxyDomains.slice(0, 2).join('、')}）才走 VPN。`,
+                feasibleActionZh: '可查看冲突并保留手动直连，或在确认后移除冲突的手动直连域名让全部对应网站走 VPN。',
+                disambiguationNoteZh: cand.disambiguationNoteZh
+              });
+            } else {
+              effectiveCount += 1;
+              items.push({
+                stableId: cand.stableId,
+                name: cand.name,
+                category: cand.category,
+                policy: ex.policy,
+                identityStatus: idStatus,
+                verifiedBundleName: '',
+                installStateZh: installZh,
+                effectiveStatus: 'effective_service_rule_shared_container',
+                effective: true,
+                partialEffective: false,
+                layer1Ok: true,
+                layer2Ok: true,
+                linkedServiceIds: cand.linkedServiceIds.slice(),
+                conflictingDirectDomains: [],
+                overriddenRuleDomains: [],
+                remainingProxyDomains: [],
+                reasonZh: `独立服务规则已就绪（经华为浏览器）：仅影响浏览器里的 ${cand.name} 网站，不影响独立的 ${cand.name} 应用。`,
+                feasibleActionZh: '',
+                disambiguationNoteZh: cand.disambiguationNoteZh
+              });
+            }
           }
         } else {
           unverifiedCount += 1;
@@ -1861,11 +2303,15 @@ export class SplitTunnelStore {
             installStateZh: installZh,
             effectiveStatus: 'inactive_unverified_identity',
             effective: false,
+            partialEffective: false,
             layer1Ok: false,
             layer2Ok: false,
             linkedServiceIds: [],
-            reasonZh: `规则暂未生效：“${cand.name}”尚未在 HarmonyOS 7.0 真机核验真实应用身份（绝不猜测 Android 包名，也不强制代理整个厂商域名）。`,
-            feasibleActionZh: '待官方目录更新或真机核验真实鸿蒙身份后自动生效；如需访问网页版，可在智能分流规则中按域名配置。',
+            conflictingDirectDomains: [],
+            overriddenRuleDomains: [],
+            remainingProxyDomains: [],
+            reasonZh: `暂时无法识别“${cand.name}”，设置还没生效（绝不猜测 Android 包名，也不强制代理整个厂商域名）。`,
+            feasibleActionZh: '待官方目录更新或真机核验真实鸿蒙身份后自动生效；如需访问网页版，可在高级设置中按域名配置。',
             disambiguationNoteZh: cand.disambiguationNoteZh
           });
         }
@@ -1890,10 +2336,14 @@ export class SplitTunnelStore {
               installStateZh: installZh,
               effectiveStatus: 'effective_native_and_core',
               effective: true,
+              partialEffective: false,
               layer1Ok: true,
               layer2Ok: true,
               linkedServiceIds: [],
-              reasonZh: `两层已生效：“${cand.name}”已在系统应用层直接绕过 VPN 隧道，不经代理。`,
+              conflictingDirectDomains: [],
+              overriddenRuleDomains: [],
+              remainingProxyDomains: [],
+              reasonZh: `“${cand.name}”已排除在 VPN 之外，将直接上网。`,
               feasibleActionZh: '',
               disambiguationNoteZh: cand.disambiguationNoteZh
             });
@@ -1910,11 +2360,15 @@ export class SplitTunnelStore {
               installStateZh: installZh,
               effectiveStatus: 'blocked_layer1_all_apps_direct_conflict',
               effective: false,
+              partialEffective: false,
               layer1Ok: false,
               layer2Ok: cand.hasCnOverlapRisk && this.routingPolicy !== 'global_proxy',
               linkedServiceIds: [],
-              reasonZh: `系统层冲突：当前处于“全量模式”，所有应用均会进入共享 TUN，无法保证“${cand.name}”在系统层完全直连。`,
-              feasibleActionZh: '可切换为“绕过所选”模式并将已核验的直连例外应用加入排除列表（需确认）。',
+              conflictingDirectDomains: [],
+              overriddenRuleDomains: [],
+              remainingProxyDomains: [],
+              reasonZh: `当前处于「手机上全部应用」模式，无法单独把“${cand.name}”排除出 VPN，设置尚未生效。`,
+              feasibleActionZh: '可切换为「排除所选应用」并将已核验的直连应用加入排除列表（需确认）。',
               disambiguationNoteZh: cand.disambiguationNoteZh
             });
           } else {
@@ -1929,10 +2383,14 @@ export class SplitTunnelStore {
               installStateZh: installZh,
               effectiveStatus: 'blocked_layer1_not_captured',
               effective: false,
+              partialEffective: false,
               layer1Ok: false,
               layer2Ok: false,
               linkedServiceIds: [],
-              reasonZh: `系统层尚未将“${cand.name}”排除出 VPN 接管范围，请从仅所选列表移除或加入绕过列表。`,
+              conflictingDirectDomains: [],
+              overriddenRuleDomains: [],
+              remainingProxyDomains: [],
+              reasonZh: `尚未将“${cand.name}”排除出 VPN 范围，请从仅所选列表移出或加入排除列表。`,
               feasibleActionZh: '',
               disambiguationNoteZh: cand.disambiguationNoteZh
             });
@@ -1949,27 +2407,27 @@ export class SplitTunnelStore {
             installStateZh: installZh,
             effectiveStatus: 'inactive_unverified_identity',
             effective: false,
+            partialEffective: false,
             layer1Ok: false,
             layer2Ok: cand.hasCnOverlapRisk && this.routingPolicy !== 'global_proxy',
             linkedServiceIds: [],
-            reasonZh: cand.hasCnOverlapRisk && this.routingPolicy !== 'global_proxy'
-              ? `应用级直连暂未生效：“${cand.name}”尚未核验真实鸿蒙身份，不能写入系统绕过列表（其国内域名/IP 当前仍会由智能国内直连规则处理）。`
-              : `应用级直连暂未生效：“${cand.name}”尚未核验 HarmonyOS 7.0 真实应用身份（绝不猜测 Android 包名）。`,
-            feasibleActionZh: '待真实鸿蒙应用身份核验后自动绑定系统绕过列表。',
+            conflictingDirectDomains: [],
+            overriddenRuleDomains: [],
+            remainingProxyDomains: [],
+            reasonZh: `暂时无法识别“${cand.name}”，设置还没生效。`,
+            feasibleActionZh: '待真实鸿蒙应用身份核验后自动绑定系统排除列表。',
             disambiguationNoteZh: cand.disambiguationNoteZh
           });
         }
       }
     }
 
-    // If any force_vpn exception uses isolated shared-container service rules (e.g. WhatsApp) alongside
-    // verified force_vpn native apps (e.g. QQ), keep feasibleAllowListBundles focused strictly on verified force_vpn apps.
     const canOfferAllow: boolean = hasCnOverlapConflict && feasibleAllowSet.length > 0;
     const canOfferBypass: boolean = hasAllAppsDirectConflict && feasibleBypassSet.length > 0;
 
-    let summaryZh: string = '当前未配置应用级例外，按智能分流规则自动路由。';
+    let summaryZh: string = '当前未配置单独应用规则，按默认分流规则自动联网。';
     if (items.length > 0) {
-      summaryZh = `共 ${items.length} 条应用例外：已生效 ${effectiveCount} 条，两层冲突 ${conflictCount} 条，待核验身份 ${unverifiedCount} 条。`;
+      summaryZh = `共 ${items.length} 项单独设置：可生效 ${effectiveCount} 项，存在冲突 ${conflictCount} 项，暂无法识别 ${unverifiedCount} 项。`;
     }
 
     return {
@@ -2183,7 +2641,9 @@ export class SplitTunnelStore {
     if (SplitScopeFingerprint.isConservativeBrowserDefault(candidate)) {
       this.confirmedScopeFingerprint = '';
       this.confirmedScopeSnapshot = null;
+      this.confirmedManualEnabledServiceIds = [];
       this.confirmedAppExceptionsSnapshot = [];
+      this.confirmedPreSafePlanScopeSnapshot = null;
       return;
     }
     if (this.confirmedScopeSnapshot === null) {
@@ -2193,7 +2653,9 @@ export class SplitTunnelStore {
     if (diff.isStrictlyNarrowerOrEqual && candidate.mode === this.confirmedScopeSnapshot.mode) {
       this.confirmedScopeSnapshot = this.cloneScope(candidate);
       this.confirmedScopeFingerprint = diff.fingerprint;
+      this.confirmedManualEnabledServiceIds = this.enabledServiceIds.slice();
       this.confirmedAppExceptionsSnapshot = this.cloneAppExceptions(this.appExceptions);
+      this.confirmedPreSafePlanScopeSnapshot = this.getPreSafePlanScopeSnapshot();
     }
   }
 
@@ -2242,6 +2704,57 @@ export class SplitTunnelStore {
     return '';
   }
 
+  private subtractExceptionDerivedServiceIds(
+    mergedServiceIds: Array<string>,
+    exceptions: Array<AppExceptionRecord>
+  ): Array<string> {
+    const derivedSet: Set<string> = new Set<string>();
+    for (let i = 0; i < exceptions.length; i++) {
+      if (exceptions[i].policy !== 'force_vpn') {
+        continue;
+      }
+      const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(exceptions[i].stableId);
+      if (cand !== null) {
+        for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+          derivedSet.add(cand.linkedServiceIds[j]);
+        }
+      }
+    }
+    const manualOnly: Array<string> = [];
+    for (let i = 0; i < mergedServiceIds.length; i++) {
+      if (!derivedSet.has(mergedServiceIds[i])) {
+        manualOnly.push(mergedServiceIds[i]);
+      }
+    }
+    return SplitScopeFingerprint.normalizeSortedUnique(manualOnly, false);
+  }
+
+  private sanitizePreSafePlanSnapshot(raw: PreSafePlanScopeSnapshot | null | undefined): PreSafePlanScopeSnapshot | null {
+    if (raw === undefined || raw === null) {
+      return null;
+    }
+    const mode: SplitTunnelMode = (
+      raw.mode === SplitTunnelMode.ALLOW_LIST ||
+      raw.mode === SplitTunnelMode.BYPASS_LIST ||
+      raw.mode === SplitTunnelMode.ALL_APPS
+    ) ? raw.mode : SplitTunnelMode.ALLOW_LIST;
+    const policy: RoutingFallbackPolicy = (
+      raw.routingPolicy === 'designated_only' ||
+      raw.routingPolicy === 'overseas_proxy' ||
+      raw.routingPolicy === 'global_proxy'
+    ) ? raw.routingPolicy : 'overseas_proxy';
+    return {
+      mode: mode,
+      selectedBundles: Array.isArray(raw.selectedBundles)
+        ? VpnConfigRules.normalizeBundleList(raw.selectedBundles)
+        : [DEFAULT_CONSERVATIVE_BUNDLE],
+      routingPolicy: policy,
+      reasonAppStableId: typeof raw.reasonAppStableId === 'string' ? raw.reasonAppStableId : '',
+      reasonAppName: typeof raw.reasonAppName === 'string' ? raw.reasonAppName : '',
+      savedAtMs: typeof raw.savedAtMs === 'number' ? raw.savedAtMs : Date.now()
+    };
+  }
+
   private sanitizeAppExceptions(raw: Array<AppExceptionRecord>): Array<AppExceptionRecord> {
     const out: Array<AppExceptionRecord> = [];
     const seen: Set<string> = new Set<string>();
@@ -2257,7 +2770,9 @@ export class SplitTunnelStore {
         out.push({
           stableId: r.stableId,
           policy: r.policy,
-          updatedAtMs: typeof r.updatedAtMs === 'number' ? r.updatedAtMs : Date.now()
+          updatedAtMs: typeof r.updatedAtMs === 'number' ? r.updatedAtMs : Date.now(),
+          addedToAllowListByException: r.addedToAllowListByException === true,
+          addedToBypassListByException: r.addedToBypassListByException === true
         });
       }
     }
@@ -2294,7 +2809,9 @@ export class SplitTunnelStore {
       out.push({
         stableId: src[i].stableId,
         policy: src[i].policy,
-        updatedAtMs: src[i].updatedAtMs
+        updatedAtMs: src[i].updatedAtMs,
+        addedToAllowListByException: src[i].addedToAllowListByException === true,
+        addedToBypassListByException: src[i].addedToBypassListByException === true
       });
     }
     return out;
@@ -2392,7 +2909,10 @@ export class SplitTunnelStore {
       appExceptions: this.cloneAppExceptions(this.appExceptions),
       confirmedScopeFingerprint: this.confirmedScopeFingerprint,
       confirmedScopeSnapshot: this.confirmedScopeSnapshot !== null ? this.cloneScope(this.confirmedScopeSnapshot) : null,
-      confirmedAppExceptionsSnapshot: this.cloneAppExceptions(this.confirmedAppExceptionsSnapshot)
+      confirmedManualEnabledServiceIds: this.confirmedManualEnabledServiceIds.slice(),
+      confirmedAppExceptionsSnapshot: this.cloneAppExceptions(this.confirmedAppExceptionsSnapshot),
+      preSafePlanScopeSnapshot: this.getPreSafePlanScopeSnapshot(),
+      confirmedPreSafePlanScopeSnapshot: this.sanitizePreSafePlanSnapshot(this.confirmedPreSafePlanScopeSnapshot)
     };
   }
 
@@ -2410,7 +2930,12 @@ export class SplitTunnelStore {
     this.appExceptions = this.cloneAppExceptions(snap.appExceptions);
     this.confirmedScopeFingerprint = snap.confirmedScopeFingerprint;
     this.confirmedScopeSnapshot = snap.confirmedScopeSnapshot !== null ? this.cloneScope(snap.confirmedScopeSnapshot) : null;
+    this.confirmedManualEnabledServiceIds = Array.isArray(snap.confirmedManualEnabledServiceIds)
+      ? snap.confirmedManualEnabledServiceIds.slice()
+      : [];
     this.confirmedAppExceptionsSnapshot = this.cloneAppExceptions(snap.confirmedAppExceptionsSnapshot);
+    this.preSafePlanScopeSnapshot = this.sanitizePreSafePlanSnapshot(snap.preSafePlanScopeSnapshot);
+    this.confirmedPreSafePlanScopeSnapshot = this.sanitizePreSafePlanSnapshot(snap.confirmedPreSafePlanScopeSnapshot);
     return this.persist();
   }
 
@@ -2452,7 +2977,10 @@ export class SplitTunnelStore {
       pendingAppNotes: this.pendingAppNotes,
       confirmedScopeFingerprint: this.confirmedScopeFingerprint,
       confirmedScopeSnapshot: this.confirmedScopeSnapshot,
+      confirmedManualEnabledServiceIds: this.confirmedManualEnabledServiceIds,
       confirmedAppExceptionsSnapshot: this.confirmedAppExceptionsSnapshot,
+      preSafePlanScopeSnapshot: this.preSafePlanScopeSnapshot,
+      confirmedPreSafePlanScopeSnapshot: this.confirmedPreSafePlanScopeSnapshot,
       updatedAtMs: Date.now()
     };
     return this.storage.writeTextAtomic(SPLIT_TUNNEL_STORAGE_KEY, JSON.stringify(doc, null, 2));

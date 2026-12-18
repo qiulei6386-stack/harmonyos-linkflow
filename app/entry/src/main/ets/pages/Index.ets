@@ -38,6 +38,7 @@ import { SplitPlainLanguagePresenter } from '../core/SplitPlainLanguagePresenter
 import type {
   PendingChangePreview,
   PlainSplitSummary,
+  PreSafePlanRestorePreview,
   SafePlanActionKind
 } from '../core/SplitPlainLanguagePresenter';
 import { DEFAULT_CONSERVATIVE_BUNDLE, SplitTunnelStore } from '../core/SplitTunnelStore';
@@ -46,6 +47,7 @@ import type {
   AppExceptionRecord,
   EffectiveSplitResolution,
   PendingAppNoteRecord,
+  PreSafePlanScopeSnapshot,
   SplitAppItem,
   SplitEditableSnapshot,
   SplitMutationResult
@@ -180,6 +182,17 @@ struct Index {
     diffBullets: [],
     canReconnectApply: false,
     canRevertDraft: false
+  };
+  @State private preSafePlanSnapshot: PreSafePlanScopeSnapshot | null = null;
+  @State private preSafePlanPreview: PreSafePlanRestorePreview = {
+    available: false,
+    reasonAppStableId: '',
+    reasonAppName: '',
+    currentModeLine: '',
+    previousModeLine: '',
+    differenceSummary: '',
+    impactNote: '',
+    requiresScopeConfirmationHint: false
   };
   @State private expansionImpactLines: Array<string> = [];
   private currentCatalogQuery: string = '';
@@ -612,7 +625,8 @@ struct Index {
       false,
       false,
       this.splitAllApps,
-      knownMap
+      knownMap,
+      this.connState === ConnectionState.CONNECTED ? ConnectionState.DISCONNECTED : this.connState
     );
 
     if (this.connState === ConnectionState.CONNECTED) {
@@ -622,7 +636,8 @@ struct Index {
           true,
           true,
           this.splitAllApps,
-          knownMap
+          knownMap,
+          ConnectionState.CONNECTED
         );
       } else if (this.scopeSyncStatus.hasReceipt && !this.scopeSyncStatus.hasPendingChanges) {
         this.activePlainSummary = SplitPlainLanguagePresenter.buildPlainSummary(
@@ -630,7 +645,8 @@ struct Index {
           true,
           true,
           this.splitAllApps,
-          knownMap
+          knownMap,
+          ConnectionState.CONNECTED
         );
       } else if (this.scopeSyncStatus.hasReceipt) {
         const sanitizedActive: string = SplitPlainLanguagePresenter.sanitizeLegacySummary(
@@ -652,7 +668,8 @@ struct Index {
           true,
           false,
           this.splitAllApps,
-          knownMap
+          knownMap,
+          ConnectionState.CONNECTED
         );
       }
     } else {
@@ -665,6 +682,15 @@ struct Index {
       this.appliedSplitResolution,
       this.splitAllApps,
       this.serviceGroupsDoc,
+      knownMap
+    );
+    this.preSafePlanSnapshot = this.splitStore !== null
+      ? this.splitStore.getPreSafePlanScopeSnapshot()
+      : null;
+    this.preSafePlanPreview = SplitPlainLanguagePresenter.buildPreSafePlanRestorePreview(
+      this.preSafePlanSnapshot,
+      this.splitResolution,
+      this.splitAllApps,
       knownMap
     );
     this.expansionImpactLines = SplitPlainLanguagePresenter.buildPlainExpansionImpactLines(
@@ -1598,6 +1624,8 @@ struct Index {
             activePlainSummary: this.activePlainSummary,
             draftPlainSummary: this.draftPlainSummary,
             pendingChangePreview: this.pendingChangePreview,
+            preSafePlanSnapshot: this.preSafePlanSnapshot,
+            preSafePlanPreview: this.preSafePlanPreview,
             expansionImpactLines: this.expansionImpactLines,
             resolution: this.splitResolution,
             rulePackStatus: this.rulePackStatus,
@@ -1724,9 +1752,13 @@ struct Index {
               if (this.splitStore !== null && this.probeService !== null) {
                 const res = this.splitStore.setAppException(stableId, policy, this.probeService.getSelfBundleName());
                 const label: string = policy === 'auto'
-                  ? '已改回自动选择'
+                  ? '已移除该应用的单独设置'
                   : (policy === 'force_vpn' ? '已保存为总是用 VPN' : '已保存为不用 VPN');
                 this.handleApplySplitMutation(res, label);
+                if (res.ok && policy === 'auto' && this.preSafePlanPreview.available && !res.requiresConfirmation) {
+                  this.splitFeedbackText = '已移除该应用的单独设置；整体上网方式暂未改变，如需恢复之前的方式请在上方预览确认。';
+                  this.splitFeedbackError = false;
+                }
               }
             },
             onApplySafePlanForApp: (stableId: string, actionKind: SafePlanActionKind) => {
@@ -1741,7 +1773,22 @@ struct Index {
                 } else if (actionKind === 'include_browser_for_web') {
                   const res = this.splitStore.includeBrowserAndEnableWebRule(stableId, selfBundle);
                   this.handleApplySplitMutation(res, '已将华为浏览器加入范围并启用该网站规则');
+                } else if (actionKind === 'remove_conflicting_direct_domains') {
+                  const res = this.splitStore.removeConflictingDirectDomainsForCandidate(stableId, selfBundle);
+                  this.handleApplySplitMutation(res, '已移除冲突的手动直连网站');
+                } else if (actionKind === 'switch_to_auto_select') {
+                  const res = this.splitStore.setRoutingPolicy('overseas_proxy', selfBundle);
+                  this.handleApplySplitMutation(res, '已切换为自动选择（推荐）');
                 }
+              }
+            },
+            onRestorePreSafePlanScope: (clearAppStableId: string) => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.restorePreSafePlanScope(
+                  clearAppStableId,
+                  this.probeService.getSelfBundleName()
+                );
+                this.handleApplySplitMutation(res, '已恢复之前的整体上网方式');
               }
             },
             onSavePendingAppNote: (publicAppName: string) => {

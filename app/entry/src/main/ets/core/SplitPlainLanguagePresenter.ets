@@ -1,13 +1,20 @@
-import { SplitTunnelMode } from '../common/ProbeModels';
+import { ConnectionState, SplitTunnelMode } from '../common/ProbeModels';
 import { CONSERVATIVE_BROWSER_BUNDLE } from '../common/SplitScopeFingerprint';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import type { ScopeSyncStatus } from './ActiveScopeReceiptTracker';
 import type { AppSearchResultItem } from './AppSearchEngine';
-import type { ServiceGroupDefinition, ServiceGroupsDocument, ServiceRuleItem } from './SmartRoutingRules';
+import { SmartRoutingRules } from './SmartRoutingRules';
+import type {
+  ServiceDirectOverrideAnalysis,
+  ServiceGroupDefinition,
+  ServiceGroupsDocument,
+  ServiceRuleItem
+} from './SmartRoutingRules';
 import type {
   AppExceptionAuditItem,
   AppExceptionPolicy,
   EffectiveSplitResolution,
+  PreSafePlanScopeSnapshot,
   SplitAppItem
 } from './SplitTunnelStore';
 
@@ -31,7 +38,9 @@ export type SafePlanActionKind =
   | 'none'
   | 'allow_list_all_vpn'
   | 'bypass_list_direct'
-  | 'include_browser_for_web';
+  | 'include_browser_for_web'
+  | 'remove_conflicting_direct_domains'
+  | 'switch_to_auto_select';
 
 export interface PlainSplitSummary {
   headline: string;
@@ -51,6 +60,17 @@ export interface PendingChangePreview {
   diffBullets: Array<string>;
   canReconnectApply: boolean;
   canRevertDraft: boolean;
+}
+
+export interface PreSafePlanRestorePreview {
+  available: boolean;
+  reasonAppStableId: string;
+  reasonAppName: string;
+  currentModeLine: string;
+  previousModeLine: string;
+  differenceSummary: string;
+  impactNote: string;
+  requiresScopeConfirmationHint: boolean;
 }
 
 export interface PlainAppOptionChoice {
@@ -79,6 +99,8 @@ export interface AppPlainOptionPlan {
   isWebsiteRuleOnly: boolean;
   isIdentityVerified: boolean;
   hasConflict: boolean;
+  conflictingDomainsText: string;
+  remainingProxyDomainsText: string;
   options: Array<PlainAppOptionChoice>;
   safePlan: PlainConflictSafePlan;
   safePlans: Array<PlainConflictSafePlan>;
@@ -91,9 +113,15 @@ export interface PlainCustomRuleRow {
   policyLabel: string;
   statusBadge: string;
   isEffective: boolean;
+  isReadyForNextConnect: boolean;
+  isPartialEffective: boolean;
   isWebsiteRuleOnly: boolean;
   detailLine: string;
   feasibleNextStep: string;
+  conflictingDomainsText: string;
+  overriddenDomainsText: string;
+  remainingProxyDomainsText: string;
+  needsSafePlanConfirmation: boolean;
   safePlanActionKind: SafePlanActionKind;
   safePlanButtonLabel: string;
   safePlanImpactPreview: string;
@@ -250,9 +278,21 @@ export class SplitPlainLanguagePresenter {
     isConnected: boolean,
     hasVerifiedReceipt: boolean,
     allApps: Array<SplitAppItem> = [],
-    knownNameMap?: Map<string, string>
+    knownNameMap?: Map<string, string>,
+    connectionState?: ConnectionState
   ): PlainSplitSummary {
-    if (isConnected && !hasVerifiedReceipt) {
+    const effectiveConnState: ConnectionState = connectionState !== undefined
+      ? connectionState
+      : (isConnected ? ConnectionState.CONNECTED : ConnectionState.DISCONNECTED);
+    const isSessionFailed: boolean =
+      effectiveConnState === ConnectionState.FAILED || effectiveConnState === ConnectionState.ACTION_REQUIRED;
+    const isSessionInTransition: boolean =
+      effectiveConnState === ConnectionState.CONNECTING ||
+      effectiveConnState === ConnectionState.RETRYING ||
+      effectiveConnState === ConnectionState.DISCONNECTING;
+    const liveConnected: boolean = isConnected && effectiveConnState === ConnectionState.CONNECTED;
+
+    if (liveConnected && !hasVerifiedReceipt) {
       return {
         headline: '暂无法核实当前范围',
         compactTag: '暂无法核实当前范围',
@@ -283,10 +323,17 @@ export class SplitPlainLanguagePresenter {
       };
     }
 
-    const timingPrefix: string = isConnected ? '目前' : '连接后';
-    const lifecycleBadge: string = resolution.requiresScopeConfirmation
-      ? '待确认范围'
-      : (isConnected ? '正在生效' : '下次连接生效');
+    const timingPrefix: string = liveConnected && !resolution.requiresScopeConfirmation ? '目前' : '连接后';
+    let lifecycleBadge: string = '下次连接生效';
+    if (resolution.requiresScopeConfirmation) {
+      lifecycleBadge = '待确认范围';
+    } else if (isSessionFailed) {
+      lifecycleBadge = '连接未成功 · 还没生效';
+    } else if (isSessionInTransition) {
+      lifecycleBadge = effectiveConnState === ConnectionState.DISCONNECTING ? '正在断开' : '连接中 · 暂未生效';
+    } else if (liveConnected) {
+      lifecycleBadge = '正在生效';
+    }
 
     const isBrowserOnly: boolean = SplitPlainLanguagePresenter.isBrowserOnlyScope(resolution);
     const userBlockedApps: Array<string> = SplitPlainLanguagePresenter.filterUserBlockedApps(resolution.blockedApplications);
@@ -647,24 +694,144 @@ export class SplitPlainLanguagePresenter {
     ];
   }
 
+  private static describeScopeAndPolicyPlain(
+    mode: SplitTunnelMode,
+    bundles: Array<string>,
+    routingPolicy: RoutingFallbackPolicy,
+    allApps: Array<SplitAppItem>,
+    knownNameMap?: Map<string, string>
+  ): string {
+    const userBundles: Array<string> = mode === SplitTunnelMode.BYPASS_LIST
+      ? SplitPlainLanguagePresenter.filterUserBlockedApps(bundles)
+      : bundles;
+    let scopePart: string = '手机上全部应用';
+    if (mode === SplitTunnelMode.ALLOW_LIST) {
+      scopePart = `只管 ${SplitPlainLanguagePresenter.formatAppNameList(userBundles, allApps, knownNameMap)}`;
+    } else if (mode === SplitTunnelMode.BYPASS_LIST) {
+      scopePart = userBundles.length > 0
+        ? `排除 ${SplitPlainLanguagePresenter.formatAppNameList(userBundles, allApps, knownNameMap)}`
+        : '排除所选应用（未排除任何应用）';
+    }
+    const policyPart: string = routingPolicy === 'global_proxy'
+      ? '全部用 VPN'
+      : (routingPolicy === 'designated_only'
+        ? '只让指定网站用 VPN'
+        : '自动选择（国内网站直接打开，其他网站用 VPN）');
+    return `${scopePart} · ${policyPart}`;
+  }
+
+  private static sameNormalizedBundleList(a: Array<string>, b: Array<string>): boolean {
+    const cleanA: Array<string> = SplitPlainLanguagePresenter.filterUserBlockedApps(a).slice().sort();
+    const cleanB: Array<string> = SplitPlainLanguagePresenter.filterUserBlockedApps(b).slice().sort();
+    if (cleanA.length !== cleanB.length) {
+      return false;
+    }
+    for (let i = 0; i < cleanA.length; i++) {
+      if (cleanA[i] !== cleanB[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Bug 3 fix: Clearly separates "仅移除该应用的单独设置" from "恢复之前的整体上网方式",
+   * showing a plain-language preview of current vs prior mode and requiring explicit user confirmation.
+   */
+  public static buildPreSafePlanRestorePreview(
+    preSafePlan: PreSafePlanScopeSnapshot | null,
+    currentResolution: EffectiveSplitResolution,
+    allApps: Array<SplitAppItem> = [],
+    knownNameMap?: Map<string, string>
+  ): PreSafePlanRestorePreview {
+    if (preSafePlan === null) {
+      return {
+        available: false,
+        reasonAppStableId: '',
+        reasonAppName: '',
+        currentModeLine: '',
+        previousModeLine: '',
+        differenceSummary: '',
+        impactNote: '',
+        requiresScopeConfirmationHint: false
+      };
+    }
+
+    const currentBundles: Array<string> = currentResolution.mode === SplitTunnelMode.ALLOW_LIST
+      ? currentResolution.trustedApplications
+      : (currentResolution.mode === SplitTunnelMode.BYPASS_LIST
+        ? SplitPlainLanguagePresenter.filterUserBlockedApps(currentResolution.blockedApplications)
+        : []);
+    const sameMode: boolean = preSafePlan.mode === currentResolution.mode &&
+      preSafePlan.routingPolicy === currentResolution.routingPolicy &&
+      SplitPlainLanguagePresenter.sameNormalizedBundleList(preSafePlan.selectedBundles, currentBundles);
+    if (sameMode) {
+      return {
+        available: false,
+        reasonAppStableId: preSafePlan.reasonAppStableId,
+        reasonAppName: preSafePlan.reasonAppName,
+        currentModeLine: '',
+        previousModeLine: '',
+        differenceSummary: '',
+        impactNote: '',
+        requiresScopeConfirmationHint: false
+      };
+    }
+
+    const reasonName: string = preSafePlan.reasonAppName.trim().length > 0 ? preSafePlan.reasonAppName.trim() : '指定应用';
+    const currentDesc: string = SplitPlainLanguagePresenter.describeScopeAndPolicyPlain(
+      currentResolution.mode,
+      currentBundles,
+      currentResolution.routingPolicy,
+      allApps,
+      knownNameMap
+    );
+    const prevDesc: string = SplitPlainLanguagePresenter.describeScopeAndPolicyPlain(
+      preSafePlan.mode,
+      preSafePlan.selectedBundles,
+      preSafePlan.routingPolicy,
+      allApps,
+      knownNameMap
+    );
+    const prevIsBrowserDefault: boolean = preSafePlan.mode === SplitTunnelMode.ALLOW_LIST &&
+      preSafePlan.selectedBundles.length === 1 &&
+      preSafePlan.selectedBundles[0] === CONSERVATIVE_BROWSER_BUNDLE &&
+      preSafePlan.routingPolicy === 'overseas_proxy';
+
+    return {
+      available: true,
+      reasonAppStableId: preSafePlan.reasonAppStableId,
+      reasonAppName: reasonName,
+      currentModeLine: `当前整体上网方式：${currentDesc}`,
+      previousModeLine: `之前的整体上网方式：${prevDesc}`,
+      differenceSummary: `「移除单独设置」只会清除对 ${reasonName} 的单项记录，不会静默改动当前的整体上网方式；如果想把整体范围和联网方式也一起恢复，请先核对下方变化再确认。`,
+      impactNote: prevIsBrowserDefault
+        ? '恢复后将回到「只管华为浏览器 · 自动选择（国内网站直接打开，其他网站用 VPN）」，其余 App 照常直接上网。'
+        : `恢复后将切回「${prevDesc}」，牵涉管理范围变化时仍需你确认，也可以随时取消保持现状。`,
+      requiresScopeConfirmationHint: !prevIsBrowserDefault
+    };
+  }
+
   /**
    * Evaluates the EXACT 3 plain-language choices ("自动选择（推荐）", "总是用 VPN", "不用 VPN")
    * and concrete 1-line effect for a single app selected via search or quick picks.
    *
-   * Honesty & capability gating rules:
-   * - ONLY options that can genuinely take effect under the current identity & scope state have `enabled: true`.
-   * - Website-only rules (e.g. WhatsApp, ChatGPT, Google apps) clearly state
-   *   "只影响浏览器里的 X 网站，不影响 X 应用" (dynamically adjusted to actual scope).
-   * - Unverified native apps with no website rules state "暂时无法识别这个应用，设置还没生效"
-   *   and disable un-realizable buttons instead of faking success.
-   * - Verified domestic apps (e.g. QQ) under CN-direct mode detect conflict honestly and present
-   *   a concrete, user-confirmed safe plan without silently expanding to all apps.
+   * Honesty & capability gating rules (including Bugs 1-5 fixes):
+   * - ONLY options that can genuinely take effect under the current identity, scope & routing policy have `enabled: true`.
+   * - Website-only rules check BOTH browser inclusion (including BYPASS_LIST exclusion, Bug 1) AND
+   *   higher-priority manual direct domains (`userDirectDomains`, Bug 2).
+   * - Under `designated_only` with zero selected sites, verified apps (e.g. 华为浏览器) NEVER claim `总是用 VPN` is effective (Bug 5).
+   * - Verified domestic apps (e.g. QQ) under CN-direct mode detect conflict honestly and present a concrete,
+   *   user-confirmed safe plan without silently expanding to all apps; when returning to auto after a safe plan,
+   *   explicitly distinguish removing the single-app rule vs restoring prior overall mode (Bug 3).
    */
   public static evaluateAppOptionPlan(
     item: AppSearchResultItem,
     currentPolicy: AppExceptionPolicy,
     resolution: EffectiveSplitResolution,
-    allApps: Array<SplitAppItem> = []
+    allApps: Array<SplitAppItem> = [],
+    serviceGroupsDoc?: ServiceGroupsDocument,
+    preSafePlan?: PreSafePlanScopeSnapshot | null
   ): AppPlainOptionPlan {
     const appName: string = item.candidate.name;
     const isVerified: boolean = item.effectiveIdentityStatus === 'device_verified' &&
@@ -674,6 +841,9 @@ export class SplitPlainLanguagePresenter {
     const isBrowserManaged: boolean = SplitPlainLanguagePresenter.isBrowserManaged(resolution);
     const isBrowserOnly: boolean = SplitPlainLanguagePresenter.isBrowserOnlyScope(resolution);
     const isHuaweiBrowserEntry: boolean = verifiedBundle === CONSERVATIVE_BROWSER_BUNDLE;
+    const activeServiceDoc: ServiceGroupsDocument = serviceGroupsDoc !== undefined
+      ? serviceGroupsDoc
+      : SmartRoutingRules.createBuiltinServiceGroups();
 
     const noSafePlan: PlainConflictSafePlan = {
       available: false,
@@ -712,6 +882,8 @@ export class SplitPlainLanguagePresenter {
         isWebsiteRuleOnly: false,
         isIdentityVerified: false,
         hasConflict: false,
+        conflictingDomainsText: '',
+        remainingProxyDomainsText: '',
         options: [
           {
             policy: 'auto',
@@ -742,43 +914,86 @@ export class SplitPlainLanguagePresenter {
 
     // CASE 2: Unverified native app WITH verified website rules (e.g. WhatsApp, ChatGPT, Google apps)
     if (!isVerified && hasWebRules) {
+      const overrideAnalysis: ServiceDirectOverrideAnalysis = SmartRoutingRules.analyzeServiceDirectOverrides(
+        activeServiceDoc,
+        item.candidate.linkedServiceIds,
+        resolution.userDirectDomains
+      );
+      const conflictText: string = overrideAnalysis.conflictingDirectDomains.join('、');
+      const remainingText: string = overrideAnalysis.remainingProxyDomains.slice(0, 3).join('、');
+      const hasDirectOverride: boolean = isBrowserManaged && overrideAnalysis.overrideSeverity !== 'none';
+      const isFullOverride: boolean = isBrowserManaged && overrideAnalysis.overrideSeverity === 'full';
+      const isPartialOverride: boolean = isBrowserManaged && overrideAnalysis.overrideSeverity === 'partial';
+
       let webScopeEffect: string = '';
-      if (isBrowserManaged) {
-        if (isBrowserOnly) {
-          webScopeEffect = `只影响浏览器里的 ${appName} 网站，不影响 ${appName} 应用。`;
-        } else if (resolution.mode === SplitTunnelMode.ALLOW_LIST) {
-          webScopeEffect = `只影响已选浏览器里的 ${appName} 网站，不影响独立的 ${appName} 应用。`;
-        } else {
-          webScopeEffect = `会影响浏览器里的 ${appName} 网站，暂无法单独识别独立的 ${appName} 应用。`;
-        }
+      if (!isBrowserManaged) {
+        webScopeEffect = resolution.mode === SplitTunnelMode.BYPASS_LIST
+          ? `当前已将华为浏览器排除在外，浏览器里的 ${appName} 网站不会走 VPN；请先在上方包含华为浏览器。`
+          : `当前范围未包含华为浏览器，所以网站规则暂时不会生效；请先在上方包含华为浏览器。`;
+      } else if (isFullOverride) {
+        webScopeEffect = `这条设置被已有规则覆盖：手动直连的 ${conflictText} 优先级更高，浏览器里的 ${appName} 网站仍会直接打开。`;
+      } else if (isPartialOverride) {
+        webScopeEffect = `只有部分网站使用 VPN：手动直连的 ${conflictText} 仍会直接打开，其余（如 ${remainingText}）才在浏览器里走 VPN，不影响 ${appName} 应用。`;
+      } else if (isBrowserOnly) {
+        webScopeEffect = `只影响浏览器里的 ${appName} 网站，不影响 ${appName} 应用。`;
+      } else if (resolution.mode === SplitTunnelMode.ALLOW_LIST) {
+        webScopeEffect = `只影响已选浏览器里的 ${appName} 网站，不影响独立的 ${appName} 应用。`;
       } else {
-        webScopeEffect = `当前范围未包含华为浏览器，所以网站规则暂时不会生效；请先在上方包含华为浏览器。`;
+        webScopeEffect = `会影响浏览器里的 ${appName} 网站，暂无法单独识别独立的 ${appName} 应用。`;
       }
 
-      const includeBrowserPlan: PlainConflictSafePlan = !isBrowserManaged
-        ? {
+      const webSafePlans: Array<PlainConflictSafePlan> = [];
+      if (!isBrowserManaged) {
+        webSafePlans.push({
           available: true,
           actionKind: 'include_browser_for_web',
           title: '先将华为浏览器加入管理范围',
           impactPreview: `加入华为浏览器并启用规则后，只影响浏览器里的 ${appName} 网站，不影响独立的 ${appName} 应用（如扩大范围需你确认）。`,
           buttonLabel: `加入华为浏览器并启用 ${appName} 网站规则`
-        }
-        : noSafePlan;
+        });
+      }
+      if (hasDirectOverride) {
+        webSafePlans.push({
+          available: true,
+          actionKind: 'remove_conflicting_direct_domains',
+          title: isFullOverride ? '移除覆盖该设置的手动直连网站' : '移除冲突的手动直连网站',
+          impactPreview: `将移除手动直连网站：${conflictText}。移除后浏览器里的全部 ${appName} 对应网站都会改走 VPN（此变更会扩大范围并需你确认；也可保留原手动直连不改动）。`,
+          buttonLabel: `确认移除冲突直连（${conflictText}）`
+        });
+      }
+
+      let statusNotice: string = '';
+      let feasibleNextStep: string = '';
+      if (!isBrowserManaged) {
+        statusNotice = resolution.mode === SplitTunnelMode.BYPASS_LIST
+          ? `暂无法识别独立的 ${appName} 应用，且当前已把华为浏览器排除在外，浏览器里的网站规则暂无法生效。`
+          : `暂无法识别独立的 ${appName} 应用，且当前未管理华为浏览器，网站规则暂无法生效。`;
+        feasibleNextStep = '先将华为浏览器加入「选择哪些应用使用 VPN」，即可让浏览器里的对应网站走 VPN。';
+      } else if (isFullOverride) {
+        statusNotice = `这条设置被已有规则覆盖：你手动设为直接打开的 ${conflictText} 优先级更高，浏览器里的 ${appName} 网站仍会直接打开。`;
+        feasibleNextStep = '可保留现有手动直连规则，或点下方查看并确认移除冲突的手动直连网站。';
+      } else if (isPartialOverride) {
+        statusNotice = `只有部分网站使用 VPN：你手动设为直接打开的 ${conflictText} 优先级更高，对应网站仍会直接打开，其余（如 ${remainingText}）才走 VPN。`;
+        feasibleNextStep = '可保留现有手动直连规则，或点下方确认移除冲突的手动直连网站让全部对应网站走 VPN。';
+      } else {
+        statusNotice = `暂无法识别独立的 ${appName} 应用；目前仅可设置浏览器里的 ${appName} 网站规则。`;
+        feasibleNextStep = `如需在手机浏览器中访问 ${appName} 网站，可选下方「总是用 VPN」（只影响浏览器里的 ${appName} 网站，不影响 ${appName} 应用）。`;
+      }
 
       return {
         stableId: item.candidate.stableId,
         appName: appName,
         currentPolicy: currentPolicy,
-        scopeKindBadge: '仅浏览器网站',
-        statusNotice: isBrowserManaged
-          ? `暂无法识别独立的 ${appName} 应用；目前仅可设置浏览器里的 ${appName} 网站规则。`
-          : `暂无法识别独立的 ${appName} 应用，且当前未管理华为浏览器，网站规则暂无法生效。`,
-        feasibleNextStep: isBrowserManaged
-          ? `如需在手机浏览器中访问 ${appName} 网站，可选下方「总是用 VPN」（只影响浏览器里的 ${appName} 网站，不影响 ${appName} 应用）。`
-          : '先将华为浏览器加入「选择哪些应用使用 VPN」，即可让浏览器里的对应网站走 VPN。',
+        scopeKindBadge: isFullOverride
+          ? '被已有规则覆盖'
+          : (isPartialOverride ? '仅部分网站走 VPN' : '仅浏览器网站'),
+        statusNotice: statusNotice,
+        feasibleNextStep: feasibleNextStep,
         isWebsiteRuleOnly: true,
         isIdentityVerified: false,
-        hasConflict: !isBrowserManaged,
+        hasConflict: !isBrowserManaged || hasDirectOverride,
+        conflictingDomainsText: conflictText,
+        remainingProxyDomainsText: remainingText,
         options: [
           {
             policy: 'auto',
@@ -791,7 +1006,7 @@ export class SplitPlainLanguagePresenter {
             policy: 'force_vpn',
             label: '总是用 VPN',
             effectLine: webScopeEffect,
-            enabled: isBrowserManaged,
+            enabled: isBrowserManaged && !isFullOverride,
             selected: currentPolicy === 'force_vpn'
           },
           {
@@ -802,8 +1017,8 @@ export class SplitPlainLanguagePresenter {
             selected: currentPolicy === 'force_direct'
           }
         ],
-        safePlan: includeBrowserPlan,
-        safePlans: includeBrowserPlan.available ? [includeBrowserPlan] : []
+        safePlan: webSafePlans.length > 0 ? webSafePlans[0] : noSafePlan,
+        safePlans: webSafePlans
       };
     }
 
@@ -813,6 +1028,13 @@ export class SplitPlainLanguagePresenter {
     const isSoleAllowedApp: boolean = resolution.mode === SplitTunnelMode.ALLOW_LIST &&
       resolution.trustedApplications.length === 1 &&
       resolution.trustedApplications[0] === verifiedBundle;
+    const totalDesignatedTargets: number = resolution.effectiveServiceIds.length + resolution.userProxyDomains.length;
+    const designatedZeroConflict: boolean = !cnOverlapConflict &&
+      resolution.routingPolicy === 'designated_only' &&
+      totalDesignatedTargets === 0;
+    const designatedPartialConflict: boolean = !cnOverlapConflict &&
+      resolution.routingPolicy === 'designated_only' &&
+      totalDesignatedTargets > 0;
 
     const safePlans: Array<PlainConflictSafePlan> = [];
     const statusParts: Array<string> = [];
@@ -828,6 +1050,27 @@ export class SplitPlainLanguagePresenter {
         title: `安全方案：只让 ${appName} 等指定应用全部用 VPN`,
         impactPreview: `改为「只管选中的应用 + 全部用 VPN」（仅包含已核实的指定走 VPN 应用），${appName}将真正走 VPN，${otherManagedLabel}。不会偷偷扩大到全部应用，且需你确认后生效。`,
         buttonLabel: `采用安全方案让 ${appName} 用 VPN`
+      });
+    }
+    if (designatedZeroConflict) {
+      statusParts.push(`当前是「只让指定网站用 VPN」模式且还没勾选任何网站，即使选了${appName}，所有网页仍会直接打开，设置还没生效。`);
+      nextStepParts.push('可改为「自动选择（推荐）」（国内网站直接打开，其他网站用 VPN），或去高级设置勾选需要走 VPN 的网站。');
+      safePlans.push({
+        available: true,
+        actionKind: 'switch_to_auto_select',
+        title: '改为「自动选择（推荐）」',
+        impactPreview: `保持当前管理应用不变，将联网方式改为「自动选择（国内网站直接打开，其他网站用 VPN）」，${appName} 里的海外网站才会真正走 VPN（如扩大范围需你确认）。`,
+        buttonLabel: '切换为自动选择（推荐）'
+      });
+    } else if (designatedPartialConflict) {
+      statusParts.push(`当前是「只让指定网站用 VPN」模式，只有已选的 ${totalDesignatedTargets} 项网站会走 VPN，${appName} 里其余网站仍会直接打开。`);
+      nextStepParts.push('如果希望除国内网站外其余网站自动走 VPN，可改为「自动选择（推荐）」。');
+      safePlans.push({
+        available: true,
+        actionKind: 'switch_to_auto_select',
+        title: '改为「自动选择（推荐）」',
+        impactPreview: `改为「自动选择」后，${appName} 里的国内网站直接打开，其余海外网站都会走 VPN（需你确认后生效）。`,
+        buttonLabel: '切换为自动选择（推荐）'
       });
     }
     if (allAppsDirectConflict) {
@@ -846,12 +1089,23 @@ export class SplitPlainLanguagePresenter {
     let statusNotice: string = statusParts.join(' ');
     const feasibleNextStep: string = nextStepParts.join(' ');
 
-    const forceVpnEnabled: boolean = !cnOverlapConflict;
-    const forceVpnEffect: string = cnOverlapConflict
-      ? `与当前「国内网站直接打开」冲突，无法直接生效；请查看下方安全方案。`
-      : (isHuaweiBrowserEntry
-        ? '华为浏览器纳入管理范围，按分流规则联网（不会影响其他未选 App）。'
-        : `${appName} 的联网会改走 VPN（不会波及同厂商其他 App）。`);
+    const forceVpnEnabled: boolean = !cnOverlapConflict && !designatedZeroConflict;
+    let forceVpnEffect: string = '';
+    if (cnOverlapConflict) {
+      forceVpnEffect = '与当前「国内网站直接打开」冲突，无法直接生效；请查看下方安全方案。';
+    } else if (designatedZeroConflict) {
+      forceVpnEffect = `当前是「只让指定网站用 VPN」且未选任何网站，即使勾选 ${appName} 所有访问仍会直接打开，请先改用下方方案。`;
+    } else if (designatedPartialConflict) {
+      forceVpnEffect = `当前是「只让指定网站用 VPN」模式：${appName} 里只有已选的 ${totalDesignatedTargets} 项网站走 VPN，其余网站仍直接打开。`;
+    } else if (isHuaweiBrowserEntry) {
+      forceVpnEffect = resolution.routingPolicy === 'global_proxy'
+        ? '华为浏览器纳入管理范围，其全部网页均用 VPN（不会影响其他未选 App）。'
+        : '华为浏览器纳入管理范围，按「国内网站直接打开，其他网站用 VPN」联网（不会影响其他未选 App）。';
+    } else {
+      forceVpnEffect = resolution.routingPolicy === 'global_proxy'
+        ? `${appName} 的全部联网都会改走 VPN（不会波及同厂商其他 App）。`
+        : `${appName} 纳入管理范围，按当前分流规则联网（不会波及同厂商其他 App）。`;
+    }
 
     const forceDirectEnabled: boolean = !allAppsDirectConflict && !isSoleAllowedApp;
     let forceDirectEffect: string = `${appName} 将直接上网，完全不走 VPN。`;
@@ -861,9 +1115,14 @@ export class SplitPlainLanguagePresenter {
       forceDirectEffect = `当前为「全部应用」模式，无法直接排除 ${appName}；请用下方安全方案改为排除模式。`;
     }
 
-    const autoEffect: string = isHuaweiBrowserEntry
-      ? '在华为浏览器里自动选择：国内网站直接打开，其他网站用 VPN。'
-      : `取消对 ${appName} 的单独限制，跟随上方「选择哪些应用使用 VPN」的默认范围。`;
+    const hasDifferentPreSafePlan: boolean = preSafePlan !== undefined && preSafePlan !== null &&
+      SplitPlainLanguagePresenter.buildPreSafePlanRestorePreview(preSafePlan, resolution, allApps).available;
+    let autoEffect: string = isHuaweiBrowserEntry
+      ? '在华为浏览器里按当前整体规则联网（不保留单独规则）。'
+      : `移除对 ${appName} 的单独设置，跟随上方「选择哪些应用使用 VPN」的当前整体范围。`;
+    if (hasDifferentPreSafePlan && currentPolicy !== 'auto') {
+      autoEffect = `只移除对 ${appName} 的单独设置，不会静默改动当前的整体上网方式（如需恢复之前的方式，可在恢复卡片中预览并确认）。`;
+    }
 
     // Suppress unused parameter warning cleanly while keeping signature forward-compatible
     const _appsCount: number = allApps.length;
@@ -880,7 +1139,9 @@ export class SplitPlainLanguagePresenter {
       feasibleNextStep: feasibleNextStep,
       isWebsiteRuleOnly: false,
       isIdentityVerified: true,
-      hasConflict: cnOverlapConflict || allAppsDirectConflict,
+      hasConflict: cnOverlapConflict || allAppsDirectConflict || designatedZeroConflict || designatedPartialConflict,
+      conflictingDomainsText: '',
+      remainingProxyDomainsText: '',
       options: [
         {
           policy: 'auto',
@@ -911,39 +1172,101 @@ export class SplitPlainLanguagePresenter {
 
   /**
    * Maps TwoLayerRouteAudit items into plain-language, jargon-free rows for the customized app list.
-   * Never confuses "saved" ("下次连接生效") with "active" ("正在生效"), and never claims unverified/conflicting rules are active.
+   *
+   * Strict honesty invariants (Bugs 1, 2, 5):
+   * - Never confuses saved ("下次连接生效"), pending confirmation ("待确认范围 · 还没生效"),
+   *   pending reconnect ("重连后生效"), failed/recovering ("连接未成功 · 还没生效"),
+   *   or unverifiable sessions with actively running ("正在生效").
+   * - `isEffective` is TRUE **ONLY** when rule audit passed AND confirmed AND currently CONNECTED
+   *   with verified receipt AND no pending reconnect!
+   * - Never claims success when overridden by higher-priority manual direct rules (Bug 2)
+   *   or when `designated_only` has zero/partial proxy coverage (Bug 5)
+   *   or when BYPASS_LIST excludes Huawei Browser (Bug 1).
    */
   public static buildPlainCustomRuleRows(
     resolution: EffectiveSplitResolution,
-    scopeSync: ScopeSyncStatus
+    scopeSync: ScopeSyncStatus,
+    connectionState?: ConnectionState
   ): Array<PlainCustomRuleRow> {
     const out: Array<PlainCustomRuleRow> = [];
     const items: Array<AppExceptionAuditItem> = resolution.twoLayerAudit.items;
     const isBrowserOnly: boolean = SplitPlainLanguagePresenter.isBrowserOnlyScope(resolution);
+    const effectiveConnState: ConnectionState = connectionState !== undefined
+      ? connectionState
+      : (scopeSync.isSessionActive ? ConnectionState.CONNECTED : ConnectionState.DISCONNECTED);
+    const isFailedSession: boolean =
+      effectiveConnState === ConnectionState.FAILED || effectiveConnState === ConnectionState.ACTION_REQUIRED;
+    const isTransitionSession: boolean =
+      effectiveConnState === ConnectionState.CONNECTING ||
+      effectiveConnState === ConnectionState.RETRYING ||
+      effectiveConnState === ConnectionState.DISCONNECTING;
+    const isConnectedUnverified: boolean =
+      effectiveConnState === ConnectionState.CONNECTED && !scopeSync.hasReceipt;
+
+    let timingTag: string = '下次连接生效';
+    let liveActiveNow: boolean = false;
+    let readyNextConnect: boolean = false;
+
+    if (resolution.requiresScopeConfirmation) {
+      timingTag = '待确认范围 · 还没生效';
+    } else if (isFailedSession) {
+      timingTag = '连接未成功 · 还没生效';
+    } else if (isTransitionSession) {
+      timingTag = effectiveConnState === ConnectionState.DISCONNECTING ? '正在断开 · 暂未生效' : '连接未完成 · 暂未生效';
+    } else if (isConnectedUnverified) {
+      timingTag = '暂无法核实是否生效';
+    } else if (scopeSync.isSessionActive && scopeSync.hasPendingChanges) {
+      timingTag = '重连后生效';
+    } else if (scopeSync.isSessionActive && scopeSync.hasReceipt && !scopeSync.hasPendingChanges) {
+      timingTag = '正在生效';
+      liveActiveNow = true;
+    } else {
+      timingTag = '下次连接生效';
+      readyNextConnect = true;
+    }
 
     for (let i = 0; i < items.length; i++) {
       const a: AppExceptionAuditItem = items[i];
       const policyLabel: string = a.policy === 'force_vpn'
         ? '总是用 VPN'
         : (a.policy === 'force_direct' ? '不用 VPN' : '自动选择（推荐）');
-
-      const timingTag: string = !scopeSync.isSessionActive
-        ? '下次连接生效'
-        : (scopeSync.hasPendingChanges ? '重连后生效' : '正在生效');
+      const conflictText: string = a.conflictingDirectDomains.join('、');
+      const overriddenText: string = a.overriddenRuleDomains.join('、');
+      const remainingText: string = a.remainingProxyDomains.join('、');
+      const remainingShort: string = a.remainingProxyDomains.slice(0, 2).join('、');
 
       if (a.effectiveStatus === 'effective_native_and_core') {
+        const isBrowserEntry: boolean = a.verifiedBundleName === CONSERVATIVE_BROWSER_BUNDLE;
+        let nativeDetail: string = '';
+        if (a.policy === 'force_vpn') {
+          if (resolution.routingPolicy === 'global_proxy') {
+            nativeDetail = `整款 ${a.name} 应用的联网都会走 VPN。`;
+          } else if (isBrowserEntry) {
+            nativeDetail = `${a.name} 已纳入管理：国内网站直接打开，其他网站用 VPN。`;
+          } else {
+            nativeDetail = `${a.name} 已纳入管理，按当前分流规则经 VPN 联网。`;
+          }
+        } else {
+          nativeDetail = `整款 ${a.name} 应用都会直接上网，不走 VPN。`;
+        }
         out.push({
           stableId: a.stableId,
           name: a.name,
           policy: a.policy,
           policyLabel: policyLabel,
           statusBadge: timingTag,
-          isEffective: true,
+          isEffective: liveActiveNow,
+          isReadyForNextConnect: readyNextConnect,
+          isPartialEffective: false,
           isWebsiteRuleOnly: false,
-          detailLine: a.policy === 'force_vpn'
-            ? `整款 ${a.name} 应用的联网都会走 VPN。`
-            : `整款 ${a.name} 应用都会直接上网，不走 VPN。`,
-          feasibleNextStep: '',
+          detailLine: nativeDetail,
+          feasibleNextStep: resolution.requiresScopeConfirmation
+            ? '请先确认上方范围变化，设置才会生效。'
+            : (isFailedSession ? '当前连接未成功，请先排查节点或重新连接。' : ''),
+          conflictingDomainsText: '',
+          overriddenDomainsText: '',
+          remainingProxyDomainsText: '',
+          needsSafePlanConfirmation: false,
           safePlanActionKind: 'none',
           safePlanButtonLabel: '',
           safePlanImpactPreview: ''
@@ -960,13 +1283,106 @@ export class SplitPlainLanguagePresenter {
           policy: a.policy,
           policyLabel: policyLabel,
           statusBadge: `仅浏览器网站 · ${timingTag}`,
-          isEffective: true,
+          isEffective: liveActiveNow,
+          isReadyForNextConnect: readyNextConnect,
+          isPartialEffective: false,
           isWebsiteRuleOnly: true,
           detailLine: webLine,
-          feasibleNextStep: '',
+          feasibleNextStep: resolution.requiresScopeConfirmation
+            ? '请先确认上方范围变化，浏览器网站规则才会生效。'
+            : (isFailedSession ? '当前连接未成功，浏览器网站规则暂未生效。' : ''),
+          conflictingDomainsText: '',
+          overriddenDomainsText: '',
+          remainingProxyDomainsText: '',
+          needsSafePlanConfirmation: false,
           safePlanActionKind: 'none',
           safePlanButtonLabel: '',
           safePlanImpactPreview: ''
+        });
+      } else if (a.effectiveStatus === 'partial_overridden_by_user_direct') {
+        out.push({
+          stableId: a.stableId,
+          name: a.name,
+          policy: a.policy,
+          policyLabel: policyLabel,
+          statusBadge: liveActiveNow ? '只有部分网站使用 VPN' : `只有部分网站使用 VPN · ${timingTag}`,
+          isEffective: false,
+          isReadyForNextConnect: false,
+          isPartialEffective: true,
+          isWebsiteRuleOnly: a.verifiedBundleName.length === 0,
+          detailLine: `只有部分网站使用 VPN：你手动设为直接打开的 ${conflictText} 优先级更高，对应网站仍会直接打开，其余（如 ${remainingShort}）才走 VPN。`,
+          feasibleNextStep: '可点击「查看冲突」核对受影响域名，选择保留手动直连，或在确认后移除冲突的手动直连网站。',
+          conflictingDomainsText: conflictText,
+          overriddenDomainsText: overriddenText,
+          remainingProxyDomainsText: remainingText,
+          needsSafePlanConfirmation: true,
+          safePlanActionKind: 'remove_conflicting_direct_domains',
+          safePlanButtonLabel: '移除冲突的手动直连网站',
+          safePlanImpactPreview: `确认后将移除手动直连网站：${conflictText}。移除后浏览器里的全部 ${a.name} 对应网站都会走 VPN（会扩大范围并需你确认；不移除则继续保留手动直连）。`
+        });
+      } else if (a.effectiveStatus === 'blocked_overridden_by_user_direct') {
+        out.push({
+          stableId: a.stableId,
+          name: a.name,
+          policy: a.policy,
+          policyLabel: policyLabel,
+          statusBadge: '被已有规则覆盖 · 还没生效',
+          isEffective: false,
+          isReadyForNextConnect: false,
+          isPartialEffective: false,
+          isWebsiteRuleOnly: a.verifiedBundleName.length === 0,
+          detailLine: `这条设置被已有规则覆盖：你手动设为直接打开的 ${conflictText} 优先级更高，浏览器里的 ${a.name} 网站仍会直接打开，设置还没生效。`,
+          feasibleNextStep: '可点击「查看冲突」保留现有手动直连，或在确认后移除冲突的手动直连网站。',
+          conflictingDomainsText: conflictText,
+          overriddenDomainsText: overriddenText,
+          remainingProxyDomainsText: '',
+          needsSafePlanConfirmation: true,
+          safePlanActionKind: 'remove_conflicting_direct_domains',
+          safePlanButtonLabel: '移除冲突的手动直连网站',
+          safePlanImpactPreview: `确认后将移除手动直连网站：${conflictText}。移除后浏览器里的 ${a.name} 网站将改走 VPN（会扩大范围并需你确认；也可保留原手动直连）。`
+        });
+      } else if (a.effectiveStatus === 'blocked_designated_only_no_proxy_rules') {
+        out.push({
+          stableId: a.stableId,
+          name: a.name,
+          policy: a.policy,
+          policyLabel: policyLabel,
+          statusBadge: '未选指定网站 · 还没生效',
+          isEffective: false,
+          isReadyForNextConnect: false,
+          isPartialEffective: false,
+          isWebsiteRuleOnly: false,
+          detailLine: `当前处于「只让指定网站用 VPN」模式且未选任何网站，即使选了 ${a.name}，Google、百度、WhatsApp 网页等所有访问仍会直接打开，设置还没生效。`,
+          feasibleNextStep: '建议切换为「自动选择（推荐）」（国内网站直接打开，其他网站用 VPN），或在高级设置勾选指定网站。',
+          conflictingDomainsText: '',
+          overriddenDomainsText: '',
+          remainingProxyDomainsText: '',
+          needsSafePlanConfirmation: false,
+          safePlanActionKind: 'switch_to_auto_select',
+          safePlanButtonLabel: '切换为自动选择（推荐）',
+          safePlanImpactPreview: `切换为「自动选择」后，${a.name} 里的国内网站直接打开，其他网站走 VPN（如扩大范围需你确认）。`
+        });
+      } else if (a.effectiveStatus === 'partial_designated_only_scope') {
+        const totalTargets: number = resolution.effectiveServiceIds.length + resolution.userProxyDomains.length;
+        out.push({
+          stableId: a.stableId,
+          name: a.name,
+          policy: a.policy,
+          policyLabel: policyLabel,
+          statusBadge: liveActiveNow ? '只有部分网站使用 VPN' : `只有部分网站使用 VPN · ${timingTag}`,
+          isEffective: false,
+          isReadyForNextConnect: false,
+          isPartialEffective: true,
+          isWebsiteRuleOnly: false,
+          detailLine: `当前处于「只让指定网站用 VPN」模式：${a.name} 里只有已选的 ${totalTargets} 项指定网站走 VPN，其余网站仍会直接打开。`,
+          feasibleNextStep: '如希望自动区分国内外网站，可切换为「自动选择（推荐）」。',
+          conflictingDomainsText: '',
+          overriddenDomainsText: '',
+          remainingProxyDomainsText: '',
+          needsSafePlanConfirmation: false,
+          safePlanActionKind: 'switch_to_auto_select',
+          safePlanButtonLabel: '切换为自动选择（推荐）',
+          safePlanImpactPreview: `切换为「自动选择」后，${a.name} 里的国内网站直接打开，其余海外网站走 VPN（如扩大范围需你确认）。`
         });
       } else if (a.effectiveStatus === 'blocked_cn_overlap_conflict') {
         out.push({
@@ -976,9 +1392,15 @@ export class SplitPlainLanguagePresenter {
           policyLabel: policyLabel,
           statusBadge: '规则冲突 · 还没生效',
           isEffective: false,
+          isReadyForNextConnect: false,
+          isPartialEffective: false,
           isWebsiteRuleOnly: false,
           detailLine: `${a.name} 使用国内服务器，当前「国内网站直接打开」规则仍会让它直接上网，设置还没生效。`,
           feasibleNextStep: `可改用安全方案：只把 ${a.name} 等指定走 VPN 的应用纳入范围并全部走 VPN，微信等国内应用照常直接上网。`,
+          conflictingDomainsText: '',
+          overriddenDomainsText: '',
+          remainingProxyDomainsText: '',
+          needsSafePlanConfirmation: false,
           safePlanActionKind: 'allow_list_all_vpn',
           safePlanButtonLabel: '采用安全方案：只让指定应用全部用 VPN',
           safePlanImpactPreview: `只让已核实的指定走 VPN 应用全部走 VPN，其余国内应用照常直接上网，不会偷偷扩大到全部应用（需确认后生效）。`
@@ -991,32 +1413,52 @@ export class SplitPlainLanguagePresenter {
           policyLabel: policyLabel,
           statusBadge: '模式冲突 · 还没生效',
           isEffective: false,
+          isReadyForNextConnect: false,
+          isPartialEffective: false,
           isWebsiteRuleOnly: false,
           detailLine: `当前是「手机上全部应用」模式，暂时无法单独排除 ${a.name}，设置还没生效。`,
           feasibleNextStep: `可改为「排除所选应用」并将 ${a.name} 加入排除列表。`,
+          conflictingDomainsText: '',
+          overriddenDomainsText: '',
+          remainingProxyDomainsText: '',
+          needsSafePlanConfirmation: false,
           safePlanActionKind: 'bypass_list_direct',
           safePlanButtonLabel: `改为排除模式并排除 ${a.name}`,
           safePlanImpactPreview: `切换为「排除所选应用」并排除 ${a.name} 后，${a.name} 会直接上网不走 VPN，其余应用照常按规则联网。`
         });
       } else if (a.effectiveStatus === 'blocked_layer1_not_captured') {
+        const excludedByBypass: boolean = resolution.mode === SplitTunnelMode.BYPASS_LIST &&
+          resolution.blockedApplications.indexOf(CONSERVATIVE_BROWSER_BUNDLE) >= 0;
         out.push({
           stableId: a.stableId,
           name: a.name,
           policy: a.policy,
           policyLabel: policyLabel,
-          statusBadge: '未包含浏览器 · 还没生效',
+          statusBadge: excludedByBypass ? '已排除浏览器 · 还没生效' : '未包含浏览器 · 还没生效',
           isEffective: false,
+          isReadyForNextConnect: false,
+          isPartialEffective: false,
           isWebsiteRuleOnly: a.linkedServiceIds.length > 0,
           detailLine: a.linkedServiceIds.length > 0
-            ? `当前范围没有包含华为浏览器，浏览器里的 ${a.name} 网站规则还没生效。`
+            ? (excludedByBypass
+              ? `当前已把华为浏览器排除在外，浏览器里的 ${a.name} 网站不会走 VPN，设置还没生效。`
+              : `当前范围没有包含华为浏览器，浏览器里的 ${a.name} 网站规则还没生效。`)
             : `当前管理范围未包含 ${a.name}，设置还没生效。`,
           feasibleNextStep: a.linkedServiceIds.length > 0
-            ? '将华为浏览器加入「选择哪些应用使用 VPN」后即可对浏览器里的该网站生效。'
+            ? (excludedByBypass
+              ? '将华为浏览器移出排除列表，即可让浏览器里的该网站走 VPN（需确认范围变化）。'
+              : '将华为浏览器加入「选择哪些应用使用 VPN」后即可对浏览器里的该网站生效。')
             : `请先在上方「选择哪些应用使用 VPN」中包含 ${a.name}。`,
+          conflictingDomainsText: '',
+          overriddenDomainsText: '',
+          remainingProxyDomainsText: '',
+          needsSafePlanConfirmation: false,
           safePlanActionKind: a.linkedServiceIds.length > 0 ? 'include_browser_for_web' : 'none',
-          safePlanButtonLabel: a.linkedServiceIds.length > 0 ? '加入华为浏览器以启用该网站规则' : '',
+          safePlanButtonLabel: a.linkedServiceIds.length > 0
+            ? (excludedByBypass ? '移出浏览器排除并启用该网站规则' : '加入华为浏览器以启用该网站规则')
+            : '',
           safePlanImpactPreview: a.linkedServiceIds.length > 0
-            ? `加入华为浏览器后，只影响浏览器里的 ${a.name} 网站，不影响独立的 ${a.name} 应用。`
+            ? `包含华为浏览器后，只影响浏览器里的 ${a.name} 网站，不影响独立的 ${a.name} 应用（如扩大范围需你确认）。`
             : ''
         });
       } else {
@@ -1027,11 +1469,17 @@ export class SplitPlainLanguagePresenter {
           policyLabel: policyLabel,
           statusBadge: '还没生效',
           isEffective: false,
+          isReadyForNextConnect: false,
+          isPartialEffective: false,
           isWebsiteRuleOnly: false,
           detailLine: '暂时无法识别这个应用，设置还没生效。',
           feasibleNextStep: a.policy === 'force_direct' && resolution.mode === SplitTunnelMode.ALLOW_LIST
             ? `目前本来就没管 ${a.name}，它已经照常直接上网；可以点「改回自动」清理这条记录。`
             : '等后续核实该应用身份后再设置，或点「改回自动」恢复默认。',
+          conflictingDomainsText: '',
+          overriddenDomainsText: '',
+          remainingProxyDomainsText: '',
+          needsSafePlanConfirmation: false,
           safePlanActionKind: 'none',
           safePlanButtonLabel: '',
           safePlanImpactPreview: ''

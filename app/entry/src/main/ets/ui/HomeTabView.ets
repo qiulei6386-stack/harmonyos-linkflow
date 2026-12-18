@@ -536,7 +536,13 @@ export struct HomeTabView {
                     Row({ space: 6 }) {
                       Text(this.isConnectedOrActive()
                         ? (this.scopeSyncStatus.hasReceipt ? '当前分流（正在生效）' : '当前分流（暂无法核实）')
-                        : '分流设置（下次连接生效）')
+                        : (this.scopeNeedsConfirmation
+                          ? '分流设置（待确认范围 · 还没生效）'
+                          : (this.connectionState === ConnectionState.FAILED || this.connectionState === ConnectionState.ACTION_REQUIRED
+                            ? '分流设置（连接未成功 · 还没生效）'
+                            : (this.isConnectingLike()
+                              ? '分流设置（连接未完成 · 暂未生效）'
+                              : '分流设置（下次连接生效）'))))
                         .fontSize(12)
                         .fontColor(this.palette().textMuted)
                         .layoutWeight(1)

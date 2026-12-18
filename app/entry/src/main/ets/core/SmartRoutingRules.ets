@@ -72,6 +72,14 @@ export interface ServiceSelectionResolution {
   sharedCdnNotes: Array<string>;
 }
 
+export interface ServiceDirectOverrideAnalysis {
+  totalRuleDomains: number;
+  overriddenRuleDomains: Array<string>;
+  remainingProxyDomains: Array<string>;
+  conflictingDirectDomains: Array<string>;
+  overrideSeverity: 'none' | 'partial' | 'full';
+}
+
 export const SERVICE_GROUP_OPENAI_ID: string = 'group_openai';
 export const SERVICE_GROUP_GOOGLE_ID: string = 'group_google';
 export const SERVICE_GROUP_OVERSEAS_APPS_ID: string = 'group_overseas_apps';
@@ -961,6 +969,87 @@ export class SmartRoutingRules {
         ? '“智能分流（国内直连）”模式：未命中局域网或国内规则，境外/未识别流量默认走代理'
         : '“全部代理”模式：非局域网流量默认走代理',
       caveatZh: '注：域名与 IP 规则无法 100% 精确判定第三方应用的注册归属国别；若命中共享 CDN 或未收录站点，将按默认兜底策略处理。'
+    };
+  }
+
+  /**
+   * Analyzes whether higher-priority userDirectDomains partially or fully override the domains
+   * of one or more designated website service rules (priority layer 1 user_direct_exception > layer 4 designated_service).
+   */
+  public static analyzeServiceDirectOverrides(
+    serviceDoc: ServiceGroupsDocument,
+    serviceIds: Array<string>,
+    userDirectDomains: Array<string>
+  ): ServiceDirectOverrideAnalysis {
+    const resolved: ServiceSelectionResolution = SmartRoutingRules.resolveSelectedServices(serviceDoc, serviceIds);
+    const ruleDomains: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(
+      resolved.domains.concat(resolved.domainSuffixes),
+      true
+    );
+    const directs: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(userDirectDomains, true);
+
+    if (ruleDomains.length === 0 || directs.length === 0) {
+      return {
+        totalRuleDomains: ruleDomains.length,
+        overriddenRuleDomains: [],
+        remainingProxyDomains: ruleDomains.slice(),
+        conflictingDirectDomains: [],
+        overrideSeverity: 'none'
+      };
+    }
+
+    const overridden: Array<string> = [];
+    const remaining: Array<string> = [];
+    const conflictingDirects: Array<string> = [];
+
+    for (let i = 0; i < ruleDomains.length; i++) {
+      const svcDom: string = ruleDomains[i];
+      let fullyCoveredByDirect: boolean = false;
+
+      for (let j = 0; j < directs.length; j++) {
+        const directDom: string = directs[j];
+        if (svcDom === directDom || svcDom.endsWith(`.${directDom}`)) {
+          fullyCoveredByDirect = true;
+          if (conflictingDirects.indexOf(directDom) < 0) {
+            conflictingDirects.push(directDom);
+          }
+        } else if (directDom.endsWith(`.${svcDom}`)) {
+          // A specific subdomain inside svcDom (e.g. web.whatsapp.com inside whatsapp.com) is forced direct
+          if (conflictingDirects.indexOf(directDom) < 0) {
+            conflictingDirects.push(directDom);
+          }
+          if (overridden.indexOf(directDom) < 0) {
+            overridden.push(directDom);
+          }
+        }
+      }
+
+      if (fullyCoveredByDirect) {
+        if (overridden.indexOf(svcDom) < 0) {
+          overridden.push(svcDom);
+        }
+      } else {
+        remaining.push(svcDom);
+      }
+    }
+
+    if (conflictingDirects.length === 0) {
+      return {
+        totalRuleDomains: ruleDomains.length,
+        overriddenRuleDomains: [],
+        remainingProxyDomains: remaining,
+        conflictingDirectDomains: [],
+        overrideSeverity: 'none'
+      };
+    }
+
+    const isFullOverride: boolean = remaining.length === 0 && resolved.ipCidrs.length === 0;
+    return {
+      totalRuleDomains: ruleDomains.length,
+      overriddenRuleDomains: overridden,
+      remainingProxyDomains: remaining,
+      conflictingDirectDomains: conflictingDirects,
+      overrideSeverity: isFullOverride ? 'full' : 'partial'
     };
   }
 

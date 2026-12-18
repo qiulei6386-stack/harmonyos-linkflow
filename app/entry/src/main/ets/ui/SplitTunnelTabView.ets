@@ -15,6 +15,7 @@ import type {
   PlainCustomRuleRow,
   PlainScopeModeOption,
   PlainSplitSummary,
+  PreSafePlanRestorePreview,
   SafePlanActionKind
 } from '../core/SplitPlainLanguagePresenter';
 import type {
@@ -22,6 +23,7 @@ import type {
   AppExceptionRecord,
   EffectiveSplitResolution,
   PendingAppNoteRecord,
+  PreSafePlanScopeSnapshot,
   SplitAppItem
 } from '../core/SplitTunnelStore';
 import { ThemeColors } from './ThemeTokens';
@@ -91,6 +93,17 @@ export struct SplitTunnelTabView {
     diffBullets: [],
     canReconnectApply: false,
     canRevertDraft: false
+  };
+  @Prop preSafePlanSnapshot: PreSafePlanScopeSnapshot | null = null;
+  @Prop preSafePlanPreview: PreSafePlanRestorePreview = {
+    available: false,
+    reasonAppStableId: '',
+    reasonAppName: '',
+    currentModeLine: '',
+    previousModeLine: '',
+    differenceSummary: '',
+    impactNote: '',
+    requiresScopeConfirmationHint: false
   };
   @Prop expansionImpactLines: Array<string> = [];
   @Prop resolution: EffectiveSplitResolution = {
@@ -183,14 +196,20 @@ export struct SplitTunnelTabView {
   onCatalogQueryChanged: (query: string, category: string) => void = () => {};
   onSetAppException: (stableId: string, policy: AppExceptionPolicy) => void = () => {};
   onApplySafePlanForApp: (stableId: string, actionKind: SafePlanActionKind) => void = () => {};
+  onRestorePreSafePlanScope: (clearAppStableId: string) => void = () => {};
   onSavePendingAppNote: (publicAppName: string) => void = () => {};
   onRemovePendingAppNote: (noteId: string) => void = () => {};
   onBuildAnonymousSuggestion: (publicAppName: string) => void = () => {};
 
-  // Local UI state for collapsible "选择哪些应用使用 VPN", single-row search, and 3-way app picker
+  // Local UI state for collapsible "选择哪些应用使用 VPN", single-row search, 3-way app picker,
+  // conflict inspection / user-confirmed direct-rule removal (Bug 2), and pre-safe-plan restore preview (Bug 3).
   @State private showScopePicker: boolean = false;
   @State private catalogSearchQuery: string = '';
   @State private expandedAppPickerId: string = '';
+  @State private expandedConflictRowId: string = '';
+  @State private confirmingConflictRemovalId: string = '';
+  @State private confirmingPickerConflictId: string = '';
+  @State private showPreSafePlanRestoreConfirm: boolean = false;
   @State private expandedGroupId: string = '';
   @State private showPriorityGuide: boolean = false;
   @State private domainInputDraft: string = '';
@@ -547,6 +566,99 @@ export struct SplitTunnelTabView {
   }
 
   /**
+   * Bug 3 UI: Explicitly distinguishes removing a single-app rule from restoring the overall
+   * prior mode/scope (e.g. reverting from "只管 QQ · 全部用 VPN" back to "只管华为浏览器 · 自动选择"),
+   * with mandatory preview, confirmation, and cancel (NEVER silent!).
+   */
+  @Builder
+  private buildPreSafePlanRestoreCard() {
+    if (this.preSafePlanPreview.available) {
+      Column({ space: 8 }) {
+        Text('提示：你之前切换了整体上网方式')
+          .fontSize(13)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().glowBlue)
+          .width('100%')
+
+        Text(this.preSafePlanPreview.differenceSummary)
+          .fontSize(11)
+          .fontColor(this.palette().textSecondary)
+          .width('100%')
+
+        Column({ space: 4 }) {
+          Text(this.preSafePlanPreview.currentModeLine)
+            .fontSize(11)
+            .fontWeight(600)
+            .fontColor(this.palette().textPrimary)
+            .width('100%')
+          Text(this.preSafePlanPreview.previousModeLine)
+            .fontSize(11)
+            .fontColor(this.palette().textMuted)
+            .width('100%')
+        }
+        .width('100%')
+        .padding(8)
+        .backgroundColor(this.palette().bgCard)
+        .borderRadius(8)
+
+        if (!this.showPreSafePlanRestoreConfirm) {
+          Button('预览并恢复之前的上网方式')
+            .width('100%')
+            .constraintSize({ minHeight: 44 })
+            .fontSize(12)
+            .fontWeight(600)
+            .fontColor(this.palette().glowBlue)
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().primaryBlue })
+            .borderRadius(8)
+            .accessibilityText('预览恢复之前的整体上网方式')
+            .onClick(() => {
+              this.showPreSafePlanRestoreConfirm = true;
+            })
+        } else {
+          Text(this.preSafePlanPreview.impactNote)
+            .fontSize(11)
+            .fontColor(this.palette().warnAmber)
+            .width('100%')
+
+          Row({ space: 8 }) {
+            Button('确认恢复之前的上网方式')
+              .constraintSize({ minHeight: 44 })
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(this.palette().textOnAccent)
+              .backgroundColor(this.palette().buttonBlue)
+              .borderRadius(8)
+              .layoutWeight(1)
+              .onClick(() => {
+                this.showPreSafePlanRestoreConfirm = false;
+                this.onRestorePreSafePlanScope(this.preSafePlanPreview.reasonAppStableId);
+              })
+
+            Button('取消，保持现状')
+              .constraintSize({ minHeight: 44 })
+              .fontSize(12)
+              .fontColor(this.palette().textSecondary)
+              .backgroundColor(this.palette().bgElevated)
+              .border({ width: 1, color: this.palette().borderSubtle })
+              .borderRadius(8)
+              .layoutWeight(1)
+              .onClick(() => {
+                this.showPreSafePlanRestoreConfirm = false;
+              })
+          }
+          .width('100%')
+        }
+      }
+      .width('100%')
+      .padding(12)
+      .backgroundColor(this.palette().activeBlueBg)
+      .border({ width: 1, color: this.palette().primaryBlue })
+      .borderRadius(12)
+    }
+  }
+
+  /**
    * Renders the capability-gated 3-option picker for a single app:
    * ONLY 「自动选择（推荐）」「总是用 VPN」「不用 VPN」 + 1 concrete effect line each.
    * Un-realizable options are disabled and clearly explained; website rules are explicitly separated from whole App.
@@ -559,7 +671,9 @@ export struct SplitTunnelTabView {
         item,
         this.getExceptionPolicy(item.candidate.stableId),
         this.resolution,
-        this.allApps
+        this.allApps,
+        this.serviceGroups,
+        this.preSafePlanSnapshot
       )
     )
   }
@@ -585,13 +699,17 @@ export struct SplitTunnelTabView {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
             Text(plan.scopeKindBadge)
               .fontSize(10)
-              .fontColor(plan.isIdentityVerified
-                ? this.palette().successGreen
-                : (plan.isWebsiteRuleOnly ? this.palette().glowBlue : this.palette().warnAmber))
+              .fontColor(plan.hasConflict
+                ? this.palette().warnAmber
+                : (plan.isIdentityVerified
+                  ? this.palette().successGreen
+                  : (plan.isWebsiteRuleOnly ? this.palette().glowBlue : this.palette().warnAmber)))
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-              .backgroundColor(plan.isIdentityVerified
-                ? this.palette().successBg
-                : (plan.isWebsiteRuleOnly ? this.palette().activeBlueBg : this.palette().warnBg))
+              .backgroundColor(plan.hasConflict
+                ? this.palette().warnBg
+                : (plan.isIdentityVerified
+                  ? this.palette().successBg
+                  : (plan.isWebsiteRuleOnly ? this.palette().activeBlueBg : this.palette().warnBg)))
               .borderRadius(6)
           }
           if (plan.statusNotice.length > 0) {
@@ -605,6 +723,28 @@ export struct SplitTunnelTabView {
         .layoutWeight(1)
       }
       .width('100%')
+
+      // Bug 2: Explicit conflict details block when higher-priority manual direct rules override this app's websites
+      if (plan.conflictingDomainsText.length > 0) {
+        Column({ space: 4 }) {
+          Text(`优先级更高的手动直连网站：${plan.conflictingDomainsText}`)
+            .fontSize(11)
+            .fontWeight(600)
+            .fontColor(this.palette().warnAmber)
+            .width('100%')
+          if (plan.remainingProxyDomainsText.length > 0) {
+            Text(`其余仍会走 VPN 的网站：${plan.remainingProxyDomainsText}`)
+              .fontSize(11)
+              .fontColor(this.palette().textSecondary)
+              .width('100%')
+          }
+        }
+        .width('100%')
+        .padding(8)
+        .backgroundColor(this.palette().warnBg)
+        .border({ width: 1, color: this.palette().warnBorder })
+        .borderRadius(8)
+      }
 
       // Strictly 3 plain choices with 1-line concrete effect; only realizable options are clickable!
       ForEach(plan.options, (opt: PlainAppOptionChoice) => {
@@ -676,7 +816,7 @@ export struct SplitTunnelTabView {
           .padding({ left: 2, right: 2 })
       }
 
-      // Safe conflict resolution plan(s) with explicit impact preview (e.g. QQ vs CN-direct, WeChat in ALL_APPS)
+      // Safe conflict resolution plan(s) with explicit impact preview (e.g. QQ vs CN-direct, Bug 2 manual direct override, Bug 5 designated_only)
       ForEach(plan.safePlans, (sp: PlainConflictSafePlan) => {
         Column({ space: 6 }) {
           Text(sp.title)
@@ -688,24 +828,83 @@ export struct SplitTunnelTabView {
             .fontSize(11)
             .fontColor(this.palette().textSecondary)
             .width('100%')
-          Button(sp.buttonLabel)
-            .width('100%')
-            .constraintSize({ minHeight: 44 })
-            .fontSize(12)
-            .fontWeight(600)
-            .fontColor(this.palette().textOnAccent)
-            .backgroundColor(this.palette().buttonBlue)
-            .borderRadius(8)
-            .onClick(() => {
-              this.onApplySafePlanForApp(plan.stableId, sp.actionKind);
-            })
+
+          if (sp.actionKind === 'remove_conflicting_direct_domains') {
+            if (this.confirmingPickerConflictId === plan.stableId) {
+              Row({ space: 8 }) {
+                Button('确认移除冲突直连')
+                  .constraintSize({ minHeight: 44 })
+                  .fontSize(12)
+                  .fontWeight(600)
+                  .fontColor(this.palette().textOnAccent)
+                  .backgroundColor(this.palette().buttonBlue)
+                  .borderRadius(8)
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    this.confirmingPickerConflictId = '';
+                    this.onApplySafePlanForApp(plan.stableId, sp.actionKind);
+                  })
+                Button('取消，保留手动直连')
+                  .constraintSize({ minHeight: 44 })
+                  .fontSize(12)
+                  .fontColor(this.palette().textSecondary)
+                  .backgroundColor(this.palette().bgCard)
+                  .border({ width: 1, color: this.palette().borderSubtle })
+                  .borderRadius(8)
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    this.confirmingPickerConflictId = '';
+                  })
+              }
+              .width('100%')
+            } else {
+              Row({ space: 8 }) {
+                Button('移除冲突直连（需确认）')
+                  .constraintSize({ minHeight: 44 })
+                  .fontSize(12)
+                  .fontWeight(600)
+                  .fontColor(this.palette().textOnAccent)
+                  .backgroundColor(this.palette().buttonBlue)
+                  .borderRadius(8)
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    this.confirmingPickerConflictId = plan.stableId;
+                  })
+                Button('保留当前手动直连')
+                  .constraintSize({ minHeight: 44 })
+                  .fontSize(12)
+                  .fontColor(this.palette().textSecondary)
+                  .backgroundColor(this.palette().bgCard)
+                  .border({ width: 1, color: this.palette().borderSubtle })
+                  .borderRadius(8)
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    this.confirmingPickerConflictId = '';
+                    this.expandedAppPickerId = '';
+                  })
+              }
+              .width('100%')
+            }
+          } else {
+            Button(sp.buttonLabel)
+              .width('100%')
+              .constraintSize({ minHeight: 44 })
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(this.palette().textOnAccent)
+              .backgroundColor(this.palette().buttonBlue)
+              .borderRadius(8)
+              .onClick(() => {
+                this.onApplySafePlanForApp(plan.stableId, sp.actionKind);
+              })
+          }
         }
         .width('100%')
         .padding(10)
         .backgroundColor(this.palette().activeBlueBg)
         .border({ width: 1, color: this.palette().primaryBlue })
         .borderRadius(10)
-      }, (sp: PlainConflictSafePlan) => `${plan.stableId}_${sp.actionKind}`)
+      }, (sp: PlainConflictSafePlan) => `${plan.stableId}_${sp.actionKind}_${this.confirmingPickerConflictId === plan.stableId}`)
     }
     .width('100%')
     .padding(12)
@@ -1232,13 +1431,27 @@ export struct SplitTunnelTabView {
             : this.displayedPrimarySummary().lifecycleBadge)
             .fontSize(11)
             .fontWeight(600)
-            .fontColor(this.pendingChangePreview.hasPendingChanges || this.resolution.requiresScopeConfirmation
-              ? this.palette().warnAmber
-              : (this.scopeSyncStatus.isSessionActive ? this.palette().successGreen : this.palette().glowBlue))
+            .fontColor(
+              this.pendingChangePreview.hasPendingChanges ||
+              this.resolution.requiresScopeConfirmation ||
+              this.connectionState === ConnectionState.FAILED ||
+              this.connectionState === ConnectionState.ACTION_REQUIRED
+                ? this.palette().warnAmber
+                : (this.scopeSyncStatus.isSessionActive && this.scopeSyncStatus.hasReceipt
+                  ? this.palette().successGreen
+                  : this.palette().glowBlue)
+            )
             .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-            .backgroundColor(this.pendingChangePreview.hasPendingChanges || this.resolution.requiresScopeConfirmation
-              ? this.palette().warnBg
-              : (this.scopeSyncStatus.isSessionActive ? this.palette().successBg : this.palette().activeBlueBg))
+            .backgroundColor(
+              this.pendingChangePreview.hasPendingChanges ||
+              this.resolution.requiresScopeConfirmation ||
+              this.connectionState === ConnectionState.FAILED ||
+              this.connectionState === ConnectionState.ACTION_REQUIRED
+                ? this.palette().warnBg
+                : (this.scopeSyncStatus.isSessionActive && this.scopeSyncStatus.hasReceipt
+                  ? this.palette().successBg
+                  : this.palette().activeBlueBg)
+            )
             .borderRadius(10)
         }
         .width('100%')
@@ -1251,6 +1464,9 @@ export struct SplitTunnelTabView {
 
             // Pending Changes Diff Card (原状态 vs 改后影响 + 重新连接并生效 / 撤销修改)
             this.buildConnectedPendingChangesCard()
+
+            // Bug 3: Explicit distinction between removing a single-app rule vs restoring prior overall mode
+            this.buildPreSafePlanRestoreCard()
 
             if (this.feedbackMessage.length > 0) {
               Text(this.feedbackMessage)
@@ -1278,9 +1494,13 @@ export struct SplitTunnelTabView {
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.palette().textPrimary)
                     .width('100%')
-                  Text(this.scopeSyncStatus.isSessionActive
+                  Text(this.scopeSyncStatus.isSessionActive && this.scopeSyncStatus.hasReceipt
                     ? (this.pendingChangePreview.hasPendingChanges ? '以下为当前正在生效的设置' : '当前连接正按以下规则运行')
-                    : '已保存，下次连接生效')
+                    : (this.resolution.requiresScopeConfirmation
+                      ? '请先确认范围变化，设置还没生效'
+                      : (this.connectionState === ConnectionState.FAILED || this.connectionState === ConnectionState.ACTION_REQUIRED
+                        ? '当前连接未成功，设置还没生效'
+                        : '已保存，下次连接生效')))
                     .fontSize(11)
                     .fontColor(this.palette().textMuted)
                     .width('100%')
@@ -1662,7 +1882,11 @@ export struct SplitTunnelTabView {
                   .padding({ top: 4, bottom: 4 })
               } else {
                 ForEach(
-                  SplitPlainLanguagePresenter.buildPlainCustomRuleRows(this.resolution, this.scopeSyncStatus),
+                  SplitPlainLanguagePresenter.buildPlainCustomRuleRows(
+                    this.resolution,
+                    this.scopeSyncStatus,
+                    this.connectionState
+                  ),
                   (row: PlainCustomRuleRow) => {
                     Column({ space: 6 }) {
                       Row({ space: 8 }) {
@@ -1698,9 +1922,13 @@ export struct SplitTunnelTabView {
                           .margin({ right: 6, bottom: 4 })
                         Text(row.statusBadge)
                           .fontSize(10)
-                          .fontColor(row.isEffective ? this.palette().successGreen : this.palette().warnAmber)
+                          .fontColor(row.isEffective
+                            ? this.palette().successGreen
+                            : (row.isReadyForNextConnect ? this.palette().glowBlue : this.palette().warnAmber))
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                          .backgroundColor(row.isEffective ? this.palette().successBg : this.palette().warnBg)
+                          .backgroundColor(row.isEffective
+                            ? this.palette().successBg
+                            : (row.isReadyForNextConnect ? this.palette().activeBlueBg : this.palette().warnBg))
                           .borderRadius(6)
                           .margin({ bottom: 4 })
                       }
@@ -1718,7 +1946,109 @@ export struct SplitTunnelTabView {
                           .width('100%')
                       }
 
-                      if (row.safePlanActionKind !== 'none') {
+                      // Bug 2: User-direct override conflict inspector — inspect, keep manual direct, or confirm removal
+                      if (row.conflictingDomainsText.length > 0 && row.needsSafePlanConfirmation) {
+                        Column({ space: 6 }) {
+                          Row({ space: 8 }) {
+                            Button(this.expandedConflictRowId === row.stableId ? '收起冲突' : '查看冲突')
+                              .constraintSize({ minHeight: 40 })
+                              .fontSize(11)
+                              .fontWeight(600)
+                              .fontColor(this.palette().warnAmber)
+                              .backgroundColor(this.palette().bgCard)
+                              .border({ width: 1, color: this.palette().warnBorder })
+                              .borderRadius(8)
+                              .layoutWeight(1)
+                              .onClick(() => {
+                                this.expandedConflictRowId = this.expandedConflictRowId === row.stableId ? '' : row.stableId;
+                              })
+                            Button('保留当前手动直连')
+                              .constraintSize({ minHeight: 40 })
+                              .fontSize(11)
+                              .fontColor(this.palette().textSecondary)
+                              .backgroundColor(this.palette().bgCard)
+                              .border({ width: 1, color: this.palette().borderSubtle })
+                              .borderRadius(8)
+                              .layoutWeight(1)
+                              .onClick(() => {
+                                this.expandedConflictRowId = '';
+                                this.confirmingConflictRemovalId = '';
+                              })
+                          }
+                          .width('100%')
+
+                          if (this.expandedConflictRowId === row.stableId) {
+                            Column({ space: 6 }) {
+                              Text(`优先级更高的手动直连网站：${row.conflictingDomainsText}`)
+                                .fontSize(11)
+                                .fontWeight(600)
+                                .fontColor(this.palette().warnAmber)
+                                .width('100%')
+                              if (row.remainingProxyDomainsText.length > 0) {
+                                Text(`其余仍会走 VPN 的网站：${row.remainingProxyDomainsText}`)
+                                  .fontSize(11)
+                                  .fontColor(this.palette().textSecondary)
+                                  .width('100%')
+                              }
+
+                              if (this.confirmingConflictRemovalId === row.stableId) {
+                                Text(row.safePlanImpactPreview)
+                                  .fontSize(11)
+                                  .fontColor(this.palette().textSecondary)
+                                  .width('100%')
+                                Row({ space: 8 }) {
+                                  Button('确认移除冲突直连')
+                                    .constraintSize({ minHeight: 44 })
+                                    .fontSize(12)
+                                    .fontWeight(600)
+                                    .fontColor(this.palette().textOnAccent)
+                                    .backgroundColor(this.palette().buttonBlue)
+                                    .borderRadius(8)
+                                    .layoutWeight(1)
+                                    .onClick(() => {
+                                      this.confirmingConflictRemovalId = '';
+                                      this.expandedConflictRowId = '';
+                                      this.onApplySafePlanForApp(row.stableId, row.safePlanActionKind);
+                                    })
+                                  Button('取消，保留手动直连')
+                                    .constraintSize({ minHeight: 44 })
+                                    .fontSize(12)
+                                    .fontColor(this.palette().textSecondary)
+                                    .backgroundColor(this.palette().bgCard)
+                                    .border({ width: 1, color: this.palette().borderSubtle })
+                                    .borderRadius(8)
+                                    .layoutWeight(1)
+                                    .onClick(() => {
+                                      this.confirmingConflictRemovalId = '';
+                                    })
+                                }
+                                .width('100%')
+                              } else {
+                                Button('移除冲突直连（需确认）')
+                                  .width('100%')
+                                  .constraintSize({ minHeight: 44 })
+                                  .fontSize(12)
+                                  .fontWeight(600)
+                                  .fontColor(this.palette().textOnAccent)
+                                  .backgroundColor(this.palette().buttonBlue)
+                                  .borderRadius(8)
+                                  .onClick(() => {
+                                    this.confirmingConflictRemovalId = row.stableId;
+                                  })
+                              }
+                            }
+                            .width('100%')
+                            .padding(8)
+                            .backgroundColor(this.palette().bgCard)
+                            .borderRadius(8)
+                          }
+                        }
+                        .width('100%')
+                        .padding(8)
+                        .backgroundColor(this.palette().warnBg)
+                        .border({ width: 1, color: this.palette().warnBorder })
+                        .borderRadius(8)
+                      } else if (row.safePlanActionKind !== 'none') {
                         Column({ space: 6 }) {
                           Text(row.safePlanImpactPreview)
                             .fontSize(11)
@@ -1748,11 +2078,13 @@ export struct SplitTunnelTabView {
                     .backgroundColor(this.palette().bgElevated)
                     .border({
                       width: 1,
-                      color: row.isEffective ? this.palette().borderSubtle : this.palette().warnBorder
+                      color: row.isEffective || row.isReadyForNextConnect
+                        ? this.palette().borderSubtle
+                        : this.palette().warnBorder
                     })
                     .borderRadius(10)
                   },
-                  (row: PlainCustomRuleRow) => `${row.stableId}_${row.policy}_${row.statusBadge}`
+                  (row: PlainCustomRuleRow) => `${row.stableId}_${row.policy}_${row.statusBadge}_${this.expandedConflictRowId === row.stableId}_${this.confirmingConflictRemovalId === row.stableId}`
                 )
               }
             }
