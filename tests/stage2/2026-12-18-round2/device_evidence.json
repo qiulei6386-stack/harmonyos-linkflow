@@ -1,0 +1,6056 @@
+{
+  "project": "LinkFlow",
+  "base": "39071e276f744c0c282c0469e672a8983d24aa0b",
+  "branch": "develop",
+  "variant": "原版，只有本机签名及构建输出",
+  "HAP_SHA256": "39a0d32341153ab0e25435f5afa46e59e2fde0ded6f8f59e41df632d5d8a7fb3",
+  "toolchain": "DevEco Studio 26.0.0 Release / API 26 / ARM64 / ohos-go 19667c7 / sing-box 1.14.9",
+  "externalPower": true,
+  "notes": [
+    "A 为不切网对照，switch1 至 switch3 为正式切网。control、B1 和 verify-b1 为预检，不纳入切网计数。",
+    "at 为采集时刻，sampledAtMs 为扩展记录毫秒时间。采样延迟约有 1 秒取整误差，重复快照不视为独立证据。",
+    "FD、活动连接及 RSS 属于扩展进程。无法映射的套接字归入 otherSockets。",
+    "浏览器以随机串的编码请求解码正文。检测时长含人为等待，非首包延迟。接收与发送增量是整个隧道时间窗计数，未验证出口。",
+    "内核计数依次为收字节、收包、发字节、发包。wifi 及 cellular 表示路由表出现该类接口。",
+    "停止后 routeRequested 与 default 可能保留启动请求，实际状态以系统路由、核心及开关为准。",
+    "lab-original 与 lab-fixed 为独立诊断程序，接口与地址查询各 6 次，afterGC.delta 相对基线。未修改 develop 的安装包。"
+  ],
+  "mac_checks": {
+    "base": "39071e276f744c0c282c0469e672a8983d24aa0b",
+    "offline": true,
+    "platform": "darwin/arm64",
+    "node": "v24.14.1",
+    "go": "go version go1.26.12 darwin/arm64",
+    "static": true,
+    "node_results": {
+      "stage1": {
+        "tests": 13,
+        "pass": 13,
+        "fail": 0,
+        "skipped": 0
+      },
+      "stage2": {
+        "tests": 23,
+        "pass": 23,
+        "fail": 0,
+        "skipped": 0
+      }
+    },
+    "go_default": {
+      "PASS": [
+        "TestConfigValidationAntiLoopback",
+        "TestFailClosedStubBackendNeverFakesRunning",
+        "TestNetworkDeduplicationSoftDnsResetAndOfflineAbort",
+        "TestProtectorFailureHardAbortsAndTracksFailureCount",
+        "TestManagedTunFdDupCloseSafety"
+      ],
+      "FAIL": [
+        "TestControllerLifecycleProtectorNetworkSwitchAndPower",
+        "TestParseProcNetDevAndOpenFdCount",
+        "TestPowerModeTransitionsAndGcFreeOsMemoryAB",
+        "TestFdBreakdownSanitizedClassification",
+        "TestMultiRoundNetworkSwitchNoSwitchControlAndFatalTunExit"
+      ],
+      "limitations": "macOS does not expose Linux procfs for FD counts, FD classification or process RSS. Three-round mock test stopped at control stage."
+    },
+    "supplementary": {
+      "go_supplement": {
+        "passed": true,
+        "metrics": [
+          "1000 duplicate/read/write/close cycles, local FD pre=4 post=4",
+          "3 mock handoff rounds, switches=10 core=10 router=10 interface=10 offline aborts=3 local FD pre=4 post=4"
+        ]
+      },
+      "go_supplement_race": {
+        "passed": true,
+        "metrics": [
+          "1000 duplicate/read/write/close cycles, local FD pre=4 post=4",
+          "3 mock handoff rounds, switches=10 core=10 router=10 interface=10 offline aborts=3 local FD pre=4 post=4"
+        ]
+      }
+    }
+  },
+  "observations": [
+    {
+      "at": "2026-12-18T11:57:56+08:00",
+      "sample": "power",
+      "result": {
+        "capacity": 80,
+        "batteryLevel": 3,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "voltage": 4149835,
+        "nowCurrent": -74,
+        "currentAverage": -63,
+        "temperature": 230,
+        "chargeType": 1
+      }
+    },
+    {
+      "at": "2026-12-18T11:58:54+08:00",
+      "sample": "initial-validation",
+      "result": {
+        "enabled": true,
+        "on": false
+      }
+    },
+    {
+      "at": "2026-12-18T11:59:00+08:00",
+      "sample": "real-start",
+      "result": {
+        "lifecycleState": "ACTIVE",
+        "phase": "TUN_PROBE_ACTIVE",
+        "connectionStateMirror": "CONNECTED",
+        "dataPlaneAttached": true,
+        "coreRunning": true,
+        "lastErrorCode": 0,
+        "activeSplitMode": "ALLOW_LIST",
+        "appliedSplitCount": 1,
+        "generation": 32,
+        "extensionAlive": true,
+        "updatedAtMs": 1797566337923,
+        "protected": true,
+        "hasTunnel": true,
+        "browserOnly": true,
+        "default": true,
+        "useCore": true,
+        "tunFdOpen": true
+      }
+    },
+    {
+      "at": "2026-12-18T11:59:01+08:00",
+      "sample": "real-check",
+      "result": {
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 230,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "running": true,
+          "uptimeMs": 8,
+          "tunRxBytes": 232,
+          "tunTxBytes": 232,
+          "tunRxPackets": 2,
+          "tunTxPackets": 2,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 0,
+          "protectFailure": 0,
+          "processRssBytes": 110948352,
+          "heapAllocBytes": 2132288,
+          "numGc": 5,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 112,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 14,
+          "numForcedGc": 1,
+          "gcPauseTotalNs": 1026718,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 0,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566337923
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566337923,
+        "snapshotAgeApproxSec": 3.1
+      }
+    },
+    {
+      "at": "2026-12-18T11:59:22+08:00",
+      "sample": "control-base",
+      "result": {
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.020319259270571974,
+          "running": true,
+          "uptimeMs": 19992,
+          "tunRxBytes": 464,
+          "tunTxBytes": 464,
+          "tunRxPackets": 4,
+          "tunTxPackets": 4,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 0,
+          "protectFailure": 0,
+          "processRssBytes": 115585024,
+          "heapAllocBytes": 2342600,
+          "numGc": 5,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 102,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 14,
+          "numForcedGc": 1,
+          "gcPauseTotalNs": 1026718,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 0,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566357919,
+          "fdBreakdown": {
+            "total": 102,
+            "socketTotal": 63,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 63,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566357919,
+        "generation": 32,
+        "snapshotAgeApproxSec": 4.1
+      }
+    },
+    {
+      "at": "2026-12-18T11:59:23+08:00",
+      "sample": "route-control-0-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            464,
+            4,
+            464,
+            4
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T11:59:27+08:00",
+      "sample": "route-control-0-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            87578,
+            152,
+            39634,
+            167
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T11:59:27+08:00",
+      "sample": "web-control-0",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.14,
+        "rxDeltaBytes": 87114,
+        "txDeltaBytes": 39170
+      }
+    },
+    {
+      "at": "2026-12-18T11:59:37+08:00",
+      "sample": "preflight",
+      "result": {
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 230,
+        "screen": "SLEEP",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00045602578414595855,
+          "running": true,
+          "uptimeMs": 32427,
+          "tunRxBytes": 88883,
+          "tunTxBytes": 51061,
+          "tunRxPackets": 155,
+          "tunTxPackets": 177,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 17,
+          "protectFailure": 0,
+          "processRssBytes": 114618368,
+          "heapAllocBytes": 3329816,
+          "numGc": 14,
+          "memLimitMb": 32,
+          "effectiveGoGc": 30,
+          "effectivePowerMode": "power_save",
+          "powerScenario": "SCREEN_OFF_ACTIVE_TRAFFIC",
+          "openFdCount": 117,
+          "activeConnections": 13,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 41,
+          "numForcedGc": 2,
+          "gcPauseTotalNs": 9502187,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 1,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566370364,
+          "fdBreakdown": {
+            "total": 117,
+            "socketTotal": 77,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 77,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 11,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566370364,
+        "generation": 32,
+        "snapshotAgeApproxSec": 6.6
+      }
+    },
+    {
+      "at": "2026-12-18T12:00:08+08:00",
+      "sample": "sleep-early",
+      "result": {
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.0003297293025699854,
+          "running": true,
+          "uptimeMs": 69021,
+          "tunRxBytes": 88883,
+          "tunTxBytes": 51633,
+          "tunRxPackets": 155,
+          "tunTxPackets": 188,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 17,
+          "protectFailure": 0,
+          "processRssBytes": 114262016,
+          "heapAllocBytes": 3600864,
+          "numGc": 15,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 102,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 15,
+          "numForcedGc": 3,
+          "gcPauseTotalNs": 13207031,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 2,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566406947,
+          "fdBreakdown": {
+            "total": 102,
+            "socketTotal": 64,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 64,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 9,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566406947,
+        "generation": 32,
+        "snapshotAgeApproxSec": 1.1
+      }
+    },
+    {
+      "at": "2026-12-18T12:00:08+08:00",
+      "sample": "route-sleep-early",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            88883,
+            155,
+            51633,
+            188
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:00:19+08:00",
+      "sample": "wake-before-browser",
+      "result": {
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.0003297293025699854,
+          "running": true,
+          "uptimeMs": 69021,
+          "tunRxBytes": 88883,
+          "tunTxBytes": 51633,
+          "tunRxPackets": 155,
+          "tunTxPackets": 188,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 17,
+          "protectFailure": 0,
+          "processRssBytes": 114262016,
+          "heapAllocBytes": 3600864,
+          "numGc": 15,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 102,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 15,
+          "numForcedGc": 3,
+          "gcPauseTotalNs": 13207031,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 2,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566406947,
+          "fdBreakdown": {
+            "total": 102,
+            "socketTotal": 64,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 64,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 9,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566406947,
+        "generation": 32,
+        "snapshotAgeApproxSec": 12.1
+      }
+    },
+    {
+      "at": "2026-12-18T12:00:20+08:00",
+      "sample": "route-A-0-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            88883,
+            155,
+            51633,
+            188
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:00:24+08:00",
+      "sample": "route-A-0-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            111581,
+            230,
+            66315,
+            252
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:00:24+08:00",
+      "sample": "web-A-0",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.15,
+        "rxDeltaBytes": 22698,
+        "txDeltaBytes": 14682
+      }
+    },
+    {
+      "at": "2026-12-18T12:00:31+08:00",
+      "sample": "A-hit0",
+      "result": {
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.0002450487271041284,
+          "running": true,
+          "uptimeMs": 92993,
+          "tunRxBytes": 114825,
+          "tunTxBytes": 70818,
+          "tunRxPackets": 246,
+          "tunTxPackets": 261,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 24,
+          "protectFailure": 0,
+          "processRssBytes": 115613696,
+          "heapAllocBytes": 3175192,
+          "numGc": 18,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 103,
+          "activeConnections": 3,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 20,
+          "numForcedGc": 3,
+          "gcPauseTotalNs": 22109217,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 2,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566430922,
+          "fdBreakdown": {
+            "total": 103,
+            "socketTotal": 66,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 66,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 8,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566430922,
+        "generation": 32,
+        "snapshotAgeApproxSec": 0.1
+      }
+    },
+    {
+      "at": "2026-12-18T12:01:00+08:00",
+      "sample": "route-A-1-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            115241,
+            254,
+            70818,
+            261
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:01:04+08:00",
+      "sample": "route-A-1-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            121237,
+            275,
+            78167,
+            286
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:01:04+08:00",
+      "sample": "web-A-1",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.13,
+        "rxDeltaBytes": 5996,
+        "txDeltaBytes": 7349
+      }
+    },
+    {
+      "at": "2026-12-18T12:01:11+08:00",
+      "sample": "A-hit1",
+      "result": {
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00016918715139323926,
+          "running": true,
+          "uptimeMs": 129901,
+          "tunRxBytes": 122197,
+          "tunTxBytes": 79543,
+          "tunRxPackets": 278,
+          "tunTxPackets": 289,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 25,
+          "protectFailure": 0,
+          "processRssBytes": 122556416,
+          "heapAllocBytes": 3267744,
+          "numGc": 19,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 106,
+          "activeConnections": 3,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 21,
+          "numForcedGc": 3,
+          "gcPauseTotalNs": 22297186,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 2,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566467833,
+          "fdBreakdown": {
+            "total": 106,
+            "socketTotal": 67,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 67,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566467833,
+        "generation": 32,
+        "snapshotAgeApproxSec": 3.2
+      }
+    },
+    {
+      "at": "2026-12-18T12:01:40+08:00",
+      "sample": "route-A-2-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            123508,
+            287,
+            81700,
+            294
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:01:44+08:00",
+      "sample": "route-A-2-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            129420,
+            308,
+            90084,
+            320
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:01:44+08:00",
+      "sample": "web-A-2",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.26,
+        "rxDeltaBytes": 5912,
+        "txDeltaBytes": 8384
+      }
+    },
+    {
+      "at": "2026-12-18T12:01:52+08:00",
+      "sample": "A-hit2",
+      "result": {
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.000126325138643673,
+          "running": true,
+          "uptimeMs": 173035,
+          "tunRxBytes": 130380,
+          "tunTxBytes": 91460,
+          "tunRxPackets": 311,
+          "tunTxPackets": 323,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 25,
+          "protectFailure": 0,
+          "processRssBytes": 122601472,
+          "heapAllocBytes": 2611824,
+          "numGc": 20,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 106,
+          "activeConnections": 3,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 21,
+          "numForcedGc": 3,
+          "gcPauseTotalNs": 26363435,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 2,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566510972,
+          "fdBreakdown": {
+            "total": 106,
+            "socketTotal": 67,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 67,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566510972,
+        "generation": 32,
+        "snapshotAgeApproxSec": 1.0
+      }
+    },
+    {
+      "at": "2026-12-18T12:02:20+08:00",
+      "sample": "route-A-3-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            130588,
+            315,
+            91460,
+            323
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:02:24+08:00",
+      "sample": "route-A-3-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            136813,
+            341,
+            102010,
+            353
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:02:24+08:00",
+      "sample": "web-A-3",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.16,
+        "rxDeltaBytes": 6225,
+        "txDeltaBytes": 10550
+      }
+    },
+    {
+      "at": "2026-12-18T12:02:32+08:00",
+      "sample": "A-hit3",
+      "result": {
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00011005926978527657,
+          "running": true,
+          "uptimeMs": 213086,
+          "tunRxBytes": 139485,
+          "tunTxBytes": 103445,
+          "tunRxPackets": 346,
+          "tunTxPackets": 358,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 26,
+          "protectFailure": 0,
+          "processRssBytes": 122798080,
+          "heapAllocBytes": 2931176,
+          "numGc": 21,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 104,
+          "activeConnections": 3,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 21,
+          "numForcedGc": 3,
+          "gcPauseTotalNs": 26873747,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 2,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566551015,
+          "fdBreakdown": {
+            "total": 104,
+            "socketTotal": 67,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 67,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 8,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566551015,
+        "generation": 32,
+        "snapshotAgeApproxSec": 1.0
+      }
+    },
+    {
+      "at": "2026-12-18T12:02:54+08:00",
+      "sample": "A-cool30",
+      "result": {
+        "capacity": 80,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00011005926978527657,
+          "running": true,
+          "uptimeMs": 213086,
+          "tunRxBytes": 139485,
+          "tunTxBytes": 103445,
+          "tunRxPackets": 346,
+          "tunTxPackets": 358,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 26,
+          "protectFailure": 0,
+          "processRssBytes": 122798080,
+          "heapAllocBytes": 2931176,
+          "numGc": 21,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 104,
+          "activeConnections": 3,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 21,
+          "numForcedGc": 3,
+          "gcPauseTotalNs": 26873747,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 2,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566551015,
+          "fdBreakdown": {
+            "total": 104,
+            "socketTotal": 67,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 67,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 8,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566551015,
+        "generation": 32,
+        "snapshotAgeApproxSec": 23.0
+      }
+    },
+    {
+      "at": "2026-12-18T12:03:05+08:00",
+      "sample": "A-cool30-fresh",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00011005926978527657,
+          "running": true,
+          "uptimeMs": 213086,
+          "tunRxBytes": 139485,
+          "tunTxBytes": 103445,
+          "tunRxPackets": 346,
+          "tunTxPackets": 358,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 26,
+          "protectFailure": 0,
+          "processRssBytes": 122798080,
+          "heapAllocBytes": 2931176,
+          "numGc": 21,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 104,
+          "activeConnections": 3,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 21,
+          "numForcedGc": 3,
+          "gcPauseTotalNs": 26873747,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 2,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566551015,
+          "fdBreakdown": {
+            "total": 104,
+            "socketTotal": 67,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 67,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 8,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566551015,
+        "generation": 32,
+        "snapshotAgeApproxSec": 34.0
+      }
+    },
+    {
+      "at": "2026-12-18T12:03:54+08:00",
+      "sample": "A-cool90",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00011804598745395865,
+          "running": true,
+          "uptimeMs": 290983,
+          "tunRxBytes": 139693,
+          "tunTxBytes": 103601,
+          "tunRxPackets": 350,
+          "tunTxPackets": 361,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 26,
+          "protectFailure": 0,
+          "processRssBytes": 123207680,
+          "heapAllocBytes": 3144840,
+          "numGc": 22,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 102,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 14,
+          "numForcedGc": 3,
+          "gcPauseTotalNs": 32685778,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 2,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566628919,
+          "fdBreakdown": {
+            "total": 102,
+            "socketTotal": 63,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 63,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566628919,
+        "generation": 32,
+        "snapshotAgeApproxSec": 5.1
+      }
+    },
+    {
+      "at": "2026-12-18T12:05:24+08:00",
+      "sample": "A-cool180",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 9.540681513380422e-05,
+          "running": true,
+          "uptimeMs": 378014,
+          "tunRxBytes": 139693,
+          "tunTxBytes": 103601,
+          "tunRxPackets": 350,
+          "tunTxPackets": 361,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 26,
+          "protectFailure": 0,
+          "processRssBytes": 122888192,
+          "heapAllocBytes": 2933880,
+          "numGc": 23,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 102,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 14,
+          "numForcedGc": 3,
+          "gcPauseTotalNs": 33076247,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 2,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566715950,
+          "fdBreakdown": {
+            "total": 102,
+            "socketTotal": 63,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 63,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566715950,
+        "generation": 32,
+        "snapshotAgeApproxSec": 8.0
+      }
+    },
+    {
+      "at": "2026-12-18T12:05:24+08:00",
+      "sample": "delay-A-cool180",
+      "result": {
+        "elapsed": 180.89,
+        "snapshotAge": 8.94
+      }
+    },
+    {
+      "at": "2026-12-18T12:05:39+08:00",
+      "sample": "B1-base",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 7.850270974924318e-05,
+          "running": true,
+          "uptimeMs": 393020,
+          "tunRxBytes": 139693,
+          "tunTxBytes": 103601,
+          "tunRxPackets": 350,
+          "tunTxPackets": 361,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 26,
+          "protectFailure": 0,
+          "processRssBytes": 122474496,
+          "heapAllocBytes": 2088984,
+          "numGc": 24,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 101,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 14,
+          "numForcedGc": 3,
+          "gcPauseTotalNs": 40166872,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 2,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566730947,
+          "fdBreakdown": {
+            "total": 101,
+            "socketTotal": 63,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 63,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 9,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566730947,
+        "generation": 32,
+        "snapshotAgeApproxSec": 8.1
+      }
+    },
+    {
+      "at": "2026-12-18T12:05:39+08:00",
+      "sample": "route-B1-base",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            139693,
+            350,
+            103601,
+            361
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:05:40+08:00",
+      "sample": "route-B1-wifi-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            139693,
+            350,
+            103601,
+            361
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:05:44+08:00",
+      "sample": "route-B1-wifi-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            180893,
+            504,
+            137422,
+            481
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:05:44+08:00",
+      "sample": "web-B1-wifi",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.19,
+        "rxDeltaBytes": 41200,
+        "txDeltaBytes": 33821
+      }
+    },
+    {
+      "at": "2026-12-18T12:05:52+08:00",
+      "sample": "B1-wifi",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 9.382924283748512e-05,
+          "running": true,
+          "uptimeMs": 413246,
+          "tunRxBytes": 191006,
+          "tunTxBytes": 143717,
+          "tunRxPackets": 545,
+          "tunTxPackets": 499,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 41,
+          "protectFailure": 0,
+          "processRssBytes": 124891136,
+          "heapAllocBytes": 3400928,
+          "numGc": 31,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 107,
+          "activeConnections": 4,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 23,
+          "numForcedGc": 3,
+          "gcPauseTotalNs": 48128433,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 2,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566751171,
+          "fdBreakdown": {
+            "total": 107,
+            "socketTotal": 68,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 68,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566751172,
+        "generation": 32,
+        "snapshotAgeApproxSec": 0.8
+      }
+    },
+    {
+      "at": "2026-12-18T12:06:09+08:00",
+      "sample": "verify-b1",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 9.382924283748512e-05,
+          "running": true,
+          "uptimeMs": 428255,
+          "tunRxBytes": 191526,
+          "tunTxBytes": 143717,
+          "tunRxPackets": 555,
+          "tunTxPackets": 499,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 41,
+          "protectFailure": 0,
+          "processRssBytes": 124915712,
+          "heapAllocBytes": 3620656,
+          "numGc": 31,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 105,
+          "activeConnections": 4,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 23,
+          "numForcedGc": 3,
+          "gcPauseTotalNs": 48128433,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 2,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566766184,
+          "fdBreakdown": {
+            "total": 105,
+            "socketTotal": 68,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 68,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 8,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566766184,
+        "generation": 32,
+        "snapshotAgeApproxSec": 2.8
+      }
+    },
+    {
+      "at": "2026-12-18T12:06:09+08:00",
+      "sample": "route-verify",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            192046,
+            565,
+            143717,
+            499
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:06:24+08:00",
+      "sample": "switch1-base",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 9.382924283748512e-05,
+          "running": true,
+          "uptimeMs": 434258,
+          "tunRxBytes": 192046,
+          "tunTxBytes": 143717,
+          "tunRxPackets": 565,
+          "tunTxPackets": 499,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 41,
+          "protectFailure": 0,
+          "processRssBytes": 124923904,
+          "heapAllocBytes": 3673432,
+          "numGc": 31,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 105,
+          "activeConnections": 4,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 23,
+          "numForcedGc": 3,
+          "gcPauseTotalNs": 48128433,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 2,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566772192,
+          "fdBreakdown": {
+            "total": 105,
+            "socketTotal": 68,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 68,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 8,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566772192,
+        "generation": 32,
+        "snapshotAgeApproxSec": 11.8
+      }
+    },
+    {
+      "at": "2026-12-18T12:06:24+08:00",
+      "sample": "route-switch1-base",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            192046,
+            565,
+            143717,
+            499
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:06:25+08:00",
+      "sample": "route-switch1-wifi-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            192046,
+            565,
+            143925,
+            503
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:06:29+08:00",
+      "sample": "route-switch1-wifi-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            204595,
+            615,
+            154124,
+            548
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:06:29+08:00",
+      "sample": "web-switch1-wifi",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.2,
+        "rxDeltaBytes": 12549,
+        "txDeltaBytes": 10199
+      }
+    },
+    {
+      "at": "2026-12-18T12:06:37+08:00",
+      "sample": "switch1-wifi",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 8.733408795788798e-05,
+          "running": true,
+          "uptimeMs": 458602,
+          "tunRxBytes": 206283,
+          "tunTxBytes": 155499,
+          "tunRxPackets": 632,
+          "tunTxPackets": 551,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 46,
+          "protectFailure": 0,
+          "processRssBytes": 124502016,
+          "heapAllocBytes": 3048752,
+          "numGc": 34,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 106,
+          "activeConnections": 3,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 21,
+          "numForcedGc": 3,
+          "gcPauseTotalNs": 48754213,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 2,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797566796525,
+          "fdBreakdown": {
+            "total": 106,
+            "socketTotal": 67,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 67,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566796525,
+        "generation": 32,
+        "snapshotAgeApproxSec": 0.5
+      }
+    },
+    {
+      "at": "2026-12-18T12:07:00+08:00",
+      "sample": "route-switch1-cellular",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            264434,
+            754,
+            180050,
+            672
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": true,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:07:05+08:00",
+      "sample": "route-switch1-cell-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            265800,
+            762,
+            182606,
+            674
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": true,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:07:09+08:00",
+      "sample": "route-switch1-cell-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            268283,
+            774,
+            185282,
+            686
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": true,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:07:09+08:00",
+      "sample": "web-switch1-cell",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.21,
+        "rxDeltaBytes": 2483,
+        "txDeltaBytes": 2676
+      }
+    },
+    {
+      "at": "2026-12-18T12:07:17+08:00",
+      "sample": "switch1-cell",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00016137677160465357,
+          "running": true,
+          "uptimeMs": 498479,
+          "tunRxBytes": 269347,
+          "tunTxBytes": 186853,
+          "tunRxPackets": 779,
+          "tunTxPackets": 689,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 62,
+          "protectFailure": 0,
+          "processRssBytes": 127918080,
+          "heapAllocBytes": 3214128,
+          "numGc": 43,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 167,
+          "activeConnections": 6,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 27,
+          "numForcedGc": 4,
+          "gcPauseTotalNs": 86428121,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 3,
+          "networkSwitches": 2,
+          "rawNetworkEvents": 4,
+          "coreResetCount": 4,
+          "routerResetCount": 4,
+          "interfaceResetCount": 2,
+          "offlineDialAborts": 4,
+          "sampledAtMs": 1797566836409,
+          "fdBreakdown": {
+            "total": 167,
+            "socketTotal": 128,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 128,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566836409,
+        "generation": 32,
+        "snapshotAgeApproxSec": 0.6
+      }
+    },
+    {
+      "at": "2026-12-18T12:07:37+08:00",
+      "sample": "route-switch1-offline",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            270595,
+            803,
+            187753,
+            703
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:07:38+08:00",
+      "sample": "route-switch1-offline-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            270595,
+            803,
+            187837,
+            704
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:07:49+08:00",
+      "sample": "route-switch1-offline-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            271667,
+            823,
+            192036,
+            738
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:07:49+08:00",
+      "sample": "web-switch1-offline",
+      "result": {
+        "responseMatch": false,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 10.5,
+        "rxDeltaBytes": 1072,
+        "txDeltaBytes": 4199
+      }
+    },
+    {
+      "at": "2026-12-18T12:07:50+08:00",
+      "sample": "switch1-offline",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 240,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00015574367679677478,
+          "running": true,
+          "uptimeMs": 519477,
+          "tunRxBytes": 270595,
+          "tunTxBytes": 187837,
+          "tunRxPackets": 803,
+          "tunTxPackets": 704,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 62,
+          "protectFailure": 0,
+          "processRssBytes": 126513152,
+          "heapAllocBytes": 2991608,
+          "numGc": 44,
+          "memLimitMb": 32,
+          "effectiveGoGc": 30,
+          "effectivePowerMode": "power_save",
+          "powerScenario": "NETWORK_OFFLINE",
+          "openFdCount": 165,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 14,
+          "numForcedGc": 5,
+          "gcPauseTotalNs": 88287965,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 4,
+          "networkSwitches": 3,
+          "rawNetworkEvents": 5,
+          "coreResetCount": 5,
+          "routerResetCount": 5,
+          "interfaceResetCount": 3,
+          "offlineDialAborts": 12,
+          "sampledAtMs": 1797566857416,
+          "fdBreakdown": {
+            "total": 165,
+            "socketTotal": 121,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 121,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 15,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566857416,
+        "generation": 32,
+        "snapshotAgeApproxSec": 12.6
+      }
+    },
+    {
+      "at": "2026-12-18T12:07:57+08:00",
+      "sample": "airplane-switch1",
+      "result": {
+        "durationApproxSec": 23.17
+      }
+    },
+    {
+      "at": "2026-12-18T12:08:00+08:00",
+      "sample": "route-switch1-flight-off",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            274152,
+            857,
+            199693,
+            784
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": true,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:08:15+08:00",
+      "sample": "route-wifi-restored-switch1",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            293492,
+            924,
+            210555,
+            831
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": true,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:08:16+08:00",
+      "sample": "switch1-restored",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 250,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00015975553727013504,
+          "running": true,
+          "uptimeMs": 557500,
+          "tunRxBytes": 293804,
+          "tunTxBytes": 210869,
+          "tunRxPackets": 930,
+          "tunTxPackets": 836,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 78,
+          "protectFailure": 0,
+          "processRssBytes": 136691712,
+          "heapAllocBytes": 3519952,
+          "numGc": 53,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 288,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 17,
+          "numForcedGc": 5,
+          "gcPauseTotalNs": 95303902,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 4,
+          "networkSwitches": 5,
+          "rawNetworkEvents": 9,
+          "coreResetCount": 9,
+          "routerResetCount": 9,
+          "interfaceResetCount": 5,
+          "offlineDialAborts": 43,
+          "sampledAtMs": 1797566895426,
+          "fdBreakdown": {
+            "total": 288,
+            "socketTotal": 241,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 241,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 18,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566895426,
+        "generation": 32,
+        "snapshotAgeApproxSec": 0.6
+      }
+    },
+    {
+      "at": "2026-12-18T12:08:16+08:00",
+      "sample": "route-switch1-recovered-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            294961,
+            948,
+            213577,
+            849
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:08:20+08:00",
+      "sample": "route-switch1-recovered-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            344097,
+            1060,
+            233507,
+            955
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:08:20+08:00",
+      "sample": "web-switch1-recovered",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.04,
+        "rxDeltaBytes": 49136,
+        "txDeltaBytes": 19930
+      }
+    },
+    {
+      "at": "2026-12-18T12:08:28+08:00",
+      "sample": "switch1-recovered",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 250,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00018881216273424232,
+          "running": true,
+          "uptimeMs": 566302,
+          "tunRxBytes": 345213,
+          "tunTxBytes": 234939,
+          "tunRxPackets": 1066,
+          "tunTxPackets": 959,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 97,
+          "protectFailure": 0,
+          "processRssBytes": 124784640,
+          "heapAllocBytes": 4064600,
+          "numGc": 61,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 295,
+          "activeConnections": 7,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 29,
+          "numForcedGc": 5,
+          "gcPauseTotalNs": 112075935,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 4,
+          "networkSwitches": 5,
+          "rawNetworkEvents": 9,
+          "coreResetCount": 9,
+          "routerResetCount": 9,
+          "interfaceResetCount": 5,
+          "offlineDialAborts": 43,
+          "sampledAtMs": 1797566904258,
+          "fdBreakdown": {
+            "total": 295,
+            "socketTotal": 248,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 248,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 18,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566904258,
+        "generation": 32,
+        "snapshotAgeApproxSec": 3.7
+      }
+    },
+    {
+      "at": "2026-12-18T12:08:46+08:00",
+      "sample": "switch1-cool30",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 250,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00018881216273424232,
+          "running": true,
+          "uptimeMs": 584312,
+          "tunRxBytes": 346784,
+          "tunTxBytes": 236441,
+          "tunRxPackets": 1080,
+          "tunTxPackets": 963,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 97,
+          "protectFailure": 0,
+          "processRssBytes": 127381504,
+          "heapAllocBytes": 4512768,
+          "numGc": 61,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 288,
+          "activeConnections": 7,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 29,
+          "numForcedGc": 5,
+          "gcPauseTotalNs": 112075935,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 4,
+          "networkSwitches": 5,
+          "rawNetworkEvents": 9,
+          "coreResetCount": 9,
+          "routerResetCount": 9,
+          "interfaceResetCount": 5,
+          "offlineDialAborts": 43,
+          "sampledAtMs": 1797566922256,
+          "fdBreakdown": {
+            "total": 288,
+            "socketTotal": 248,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 248,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 11,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566922256,
+        "generation": 32,
+        "snapshotAgeApproxSec": 3.7
+      }
+    },
+    {
+      "at": "2026-12-18T12:08:46+08:00",
+      "sample": "delay-switch1-cool30",
+      "result": {
+        "elapsed": 30.89,
+        "snapshotAge": 4.12
+      }
+    },
+    {
+      "at": "2026-12-18T12:09:46+08:00",
+      "sample": "switch1-cool90",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 250,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00017474103394060942,
+          "running": true,
+          "uptimeMs": 647326,
+          "tunRxBytes": 348076,
+          "tunTxBytes": 236961,
+          "tunRxPackets": 1103,
+          "tunTxPackets": 973,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 97,
+          "protectFailure": 0,
+          "processRssBytes": 127647744,
+          "heapAllocBytes": 4011344,
+          "numGc": 62,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 280,
+          "activeConnections": 3,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 18,
+          "numForcedGc": 5,
+          "gcPauseTotalNs": 112325154,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 4,
+          "networkSwitches": 5,
+          "rawNetworkEvents": 9,
+          "coreResetCount": 9,
+          "routerResetCount": 9,
+          "interfaceResetCount": 5,
+          "offlineDialAborts": 43,
+          "sampledAtMs": 1797566985283,
+          "fdBreakdown": {
+            "total": 280,
+            "socketTotal": 243,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 243,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 8,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797566985283,
+        "generation": 32,
+        "snapshotAgeApproxSec": 0.7
+      }
+    },
+    {
+      "at": "2026-12-18T12:09:46+08:00",
+      "sample": "delay-switch1-cool90",
+      "result": {
+        "elapsed": 90.87,
+        "snapshotAge": 1.08
+      }
+    },
+    {
+      "at": "2026-12-18T12:11:16+08:00",
+      "sample": "switch1-cool180",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 250,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.0001514502356995821,
+          "running": true,
+          "uptimeMs": 731353,
+          "tunRxBytes": 349168,
+          "tunTxBytes": 236961,
+          "tunRxPackets": 1124,
+          "tunTxPackets": 973,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 97,
+          "protectFailure": 0,
+          "processRssBytes": 127860736,
+          "heapAllocBytes": 2705536,
+          "numGc": 65,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 280,
+          "activeConnections": 3,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 18,
+          "numForcedGc": 5,
+          "gcPauseTotalNs": 116140467,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 4,
+          "networkSwitches": 5,
+          "rawNetworkEvents": 9,
+          "coreResetCount": 9,
+          "routerResetCount": 9,
+          "interfaceResetCount": 5,
+          "offlineDialAborts": 43,
+          "sampledAtMs": 1797567069289,
+          "fdBreakdown": {
+            "total": 280,
+            "socketTotal": 243,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 243,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 8,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567069289,
+        "generation": 32,
+        "snapshotAgeApproxSec": 6.7
+      }
+    },
+    {
+      "at": "2026-12-18T12:11:16+08:00",
+      "sample": "delay-switch1-cool180",
+      "result": {
+        "elapsed": 180.7,
+        "snapshotAge": 6.91
+      }
+    },
+    {
+      "at": "2026-12-18T12:11:22+08:00",
+      "sample": "switch2-base",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 250,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.0001514502356995821,
+          "running": true,
+          "uptimeMs": 731353,
+          "tunRxBytes": 349168,
+          "tunTxBytes": 236961,
+          "tunRxPackets": 1124,
+          "tunTxPackets": 973,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 97,
+          "protectFailure": 0,
+          "processRssBytes": 127860736,
+          "heapAllocBytes": 2705536,
+          "numGc": 65,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 280,
+          "activeConnections": 3,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 18,
+          "numForcedGc": 5,
+          "gcPauseTotalNs": 116140467,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 4,
+          "networkSwitches": 5,
+          "rawNetworkEvents": 9,
+          "coreResetCount": 9,
+          "routerResetCount": 9,
+          "interfaceResetCount": 5,
+          "offlineDialAborts": 43,
+          "sampledAtMs": 1797567069289,
+          "fdBreakdown": {
+            "total": 280,
+            "socketTotal": 243,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 243,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 8,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567069289,
+        "generation": 32,
+        "snapshotAgeApproxSec": 12.7
+      }
+    },
+    {
+      "at": "2026-12-18T12:11:22+08:00",
+      "sample": "route-switch2-base",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            349168,
+            1124,
+            236961,
+            973
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:11:23+08:00",
+      "sample": "route-switch2-wifi-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            349168,
+            1124,
+            236961,
+            973
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:11:27+08:00",
+      "sample": "route-switch2-wifi-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            415509,
+            1263,
+            258109,
+            1095
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:11:27+08:00",
+      "sample": "web-switch2-wifi",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.11,
+        "rxDeltaBytes": 66341,
+        "txDeltaBytes": 21148
+      }
+    },
+    {
+      "at": "2026-12-18T12:11:35+08:00",
+      "sample": "switch2-wifi",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 250,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00015532854724091273,
+          "running": true,
+          "uptimeMs": 756311,
+          "tunRxBytes": 417769,
+          "tunTxBytes": 259717,
+          "tunRxPackets": 1291,
+          "tunTxPackets": 1099,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 108,
+          "protectFailure": 0,
+          "processRssBytes": 129511424,
+          "heapAllocBytes": 4637080,
+          "numGc": 69,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 286,
+          "activeConnections": 6,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 25,
+          "numForcedGc": 5,
+          "gcPauseTotalNs": 122765156,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 4,
+          "networkSwitches": 5,
+          "rawNetworkEvents": 9,
+          "coreResetCount": 9,
+          "routerResetCount": 9,
+          "interfaceResetCount": 5,
+          "offlineDialAborts": 43,
+          "sampledAtMs": 1797567094247,
+          "fdBreakdown": {
+            "total": 286,
+            "socketTotal": 247,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 247,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567094247,
+        "generation": 32,
+        "snapshotAgeApproxSec": 0.8
+      }
+    },
+    {
+      "at": "2026-12-18T12:11:58+08:00",
+      "sample": "route-switch2-cellular",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            430397,
+            1362,
+            266947,
+            1146
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": true,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:12:03+08:00",
+      "sample": "route-switch2-cell-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            430501,
+            1364,
+            266947,
+            1146
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": true,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:12:07+08:00",
+      "sample": "route-switch2-cell-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            435993,
+            1379,
+            273564,
+            1163
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": true,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:12:07+08:00",
+      "sample": "web-switch2-cell",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.22,
+        "rxDeltaBytes": 5492,
+        "txDeltaBytes": 6617
+      }
+    },
+    {
+      "at": "2026-12-18T12:12:15+08:00",
+      "sample": "switch2-cell",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 250,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00018088276788355106,
+          "running": true,
+          "uptimeMs": 19322,
+          "tunRxBytes": 17676,
+          "tunTxBytes": 15564,
+          "tunRxPackets": 62,
+          "tunTxPackets": 59,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 119,
+          "protectFailure": 0,
+          "processRssBytes": 131432448,
+          "heapAllocBytes": 2725664,
+          "numGc": 84,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 399,
+          "activeConnections": 3,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 21,
+          "numForcedGc": 8,
+          "gcPauseTotalNs": 156259377,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 5,
+          "networkSwitches": 7,
+          "rawNetworkEvents": 14,
+          "coreResetCount": 14,
+          "routerResetCount": 14,
+          "interfaceResetCount": 7,
+          "offlineDialAborts": 46,
+          "sampledAtMs": 1797567134646,
+          "fdBreakdown": {
+            "total": 399,
+            "socketTotal": 361,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 361,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 9,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567134646,
+        "generation": 32,
+        "snapshotAgeApproxSec": 0.4
+      }
+    },
+    {
+      "at": "2026-12-18T12:12:35+08:00",
+      "sample": "route-switch2-offline",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            438368,
+            1393,
+            277862,
+            1181
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:12:36+08:00",
+      "sample": "route-switch2-offline-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            438368,
+            1393,
+            277946,
+            1182
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:12:47+08:00",
+      "sample": "route-switch2-offline-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            439232,
+            1409,
+            282249,
+            1218
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:12:47+08:00",
+      "sample": "web-switch2-offline",
+      "result": {
+        "responseMatch": false,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 10.62,
+        "rxDeltaBytes": 864,
+        "txDeltaBytes": 4303
+      }
+    },
+    {
+      "at": "2026-12-18T12:12:48+08:00",
+      "sample": "switch2-offline",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 250,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.0001763660347713344,
+          "running": true,
+          "uptimeMs": 40335,
+          "tunRxBytes": 19039,
+          "tunTxBytes": 17727,
+          "tunRxPackets": 72,
+          "tunTxPackets": 75,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 120,
+          "protectFailure": 0,
+          "processRssBytes": 130887680,
+          "heapAllocBytes": 2703040,
+          "numGc": 85,
+          "memLimitMb": 32,
+          "effectiveGoGc": 30,
+          "effectivePowerMode": "power_save",
+          "powerScenario": "NETWORK_OFFLINE",
+          "openFdCount": 401,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 14,
+          "numForcedGc": 9,
+          "gcPauseTotalNs": 156367815,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 6,
+          "networkSwitches": 8,
+          "rawNetworkEvents": 15,
+          "coreResetCount": 15,
+          "routerResetCount": 15,
+          "interfaceResetCount": 8,
+          "offlineDialAborts": 53,
+          "sampledAtMs": 1797567155657,
+          "fdBreakdown": {
+            "total": 401,
+            "socketTotal": 357,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 357,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 15,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567155657,
+        "generation": 32,
+        "snapshotAgeApproxSec": 12.3
+      }
+    },
+    {
+      "at": "2026-12-18T12:12:55+08:00",
+      "sample": "airplane-switch2",
+      "result": {
+        "durationApproxSec": 23.16
+      }
+    },
+    {
+      "at": "2026-12-18T12:12:58+08:00",
+      "sample": "route-switch2-flight-off",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            441307,
+            1438,
+            289712,
+            1268
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": true,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:13:07+08:00",
+      "sample": "route-wifi-restored-switch2",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            474357,
+            1525,
+            306369,
+            1341
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:13:08+08:00",
+      "sample": "switch2-restored",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 250,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00021141802181549215,
+          "running": true,
+          "uptimeMs": 10137,
+          "tunRxBytes": 34209,
+          "tunTxBytes": 20491,
+          "tunRxPackets": 99,
+          "tunTxPackets": 97,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 145,
+          "protectFailure": 0,
+          "processRssBytes": 137281536,
+          "heapAllocBytes": 3057512,
+          "numGc": 102,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 580,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 14,
+          "numForcedGc": 11,
+          "gcPauseTotalNs": 194992969,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 6,
+          "networkSwitches": 10,
+          "rawNetworkEvents": 20,
+          "coreResetCount": 20,
+          "routerResetCount": 20,
+          "interfaceResetCount": 10,
+          "offlineDialAborts": 84,
+          "sampledAtMs": 1797567186826,
+          "fdBreakdown": {
+            "total": 580,
+            "socketTotal": 536,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 536,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 15,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567186826,
+        "generation": 32,
+        "snapshotAgeApproxSec": 1.2
+      }
+    },
+    {
+      "at": "2026-12-18T12:13:09+08:00",
+      "sample": "route-switch2-recovered-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            480271,
+            1540,
+            310024,
+            1360
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:13:12+08:00",
+      "sample": "route-switch2-recovered-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            517596,
+            1661,
+            331988,
+            1469
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:13:12+08:00",
+      "sample": "web-switch2-recovered",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 2.96,
+        "rxDeltaBytes": 37325,
+        "txDeltaBytes": 21964
+      }
+    },
+    {
+      "at": "2026-12-18T12:13:16+08:00",
+      "sample": "runtime-active",
+      "result": {
+        "runtimeExists": true,
+        "draftExists": false
+      }
+    },
+    {
+      "at": "2026-12-18T12:13:20+08:00",
+      "sample": "switch2-recovered",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00021947214039748272,
+          "running": true,
+          "uptimeMs": 22589,
+          "tunRxBytes": 79188,
+          "tunTxBytes": 47486,
+          "tunRxPackets": 253,
+          "tunTxPackets": 228,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 162,
+          "protectFailure": 0,
+          "processRssBytes": 128479232,
+          "heapAllocBytes": 4063272,
+          "numGc": 110,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 587,
+          "activeConnections": 7,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 29,
+          "numForcedGc": 11,
+          "gcPauseTotalNs": 199453124,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 6,
+          "networkSwitches": 10,
+          "rawNetworkEvents": 20,
+          "coreResetCount": 20,
+          "routerResetCount": 20,
+          "interfaceResetCount": 10,
+          "offlineDialAborts": 84,
+          "sampledAtMs": 1797567199308,
+          "fdBreakdown": {
+            "total": 587,
+            "socketTotal": 544,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 544,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 14,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567199308,
+        "generation": 32,
+        "snapshotAgeApproxSec": 0.7
+      }
+    },
+    {
+      "at": "2026-12-18T12:13:38+08:00",
+      "sample": "switch2-cool30",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 270,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.0002176885142036688,
+          "running": true,
+          "uptimeMs": 34596,
+          "tunRxBytes": 86719,
+          "tunTxBytes": 58852,
+          "tunRxPackets": 277,
+          "tunTxPackets": 257,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 165,
+          "protectFailure": 0,
+          "processRssBytes": 127799296,
+          "heapAllocBytes": 3154712,
+          "numGc": 112,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 578,
+          "activeConnections": 4,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 23,
+          "numForcedGc": 11,
+          "gcPauseTotalNs": 200047966,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 6,
+          "networkSwitches": 10,
+          "rawNetworkEvents": 20,
+          "coreResetCount": 20,
+          "routerResetCount": 20,
+          "interfaceResetCount": 10,
+          "offlineDialAborts": 84,
+          "sampledAtMs": 1797567211335,
+          "fdBreakdown": {
+            "total": 578,
+            "socketTotal": 541,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 541,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 8,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567211335,
+        "generation": 32,
+        "snapshotAgeApproxSec": 6.7
+      }
+    },
+    {
+      "at": "2026-12-18T12:13:38+08:00",
+      "sample": "delay-switch2-cool30",
+      "result": {
+        "elapsed": 30.79,
+        "snapshotAge": 7.25
+      }
+    },
+    {
+      "at": "2026-12-18T12:14:38+08:00",
+      "sample": "switch2-cool90",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00020717574353050359,
+          "running": true,
+          "uptimeMs": 94609,
+          "tunRxBytes": 88124,
+          "tunTxBytes": 59268,
+          "tunRxPackets": 297,
+          "tunTxPackets": 265,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 165,
+          "protectFailure": 0,
+          "processRssBytes": 128172032,
+          "heapAllocBytes": 2579200,
+          "numGc": 115,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 577,
+          "activeConnections": 4,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 19,
+          "numForcedGc": 11,
+          "gcPauseTotalNs": 201526873,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 6,
+          "networkSwitches": 10,
+          "rawNetworkEvents": 20,
+          "coreResetCount": 20,
+          "routerResetCount": 20,
+          "interfaceResetCount": 10,
+          "offlineDialAborts": 84,
+          "sampledAtMs": 1797567271330,
+          "fdBreakdown": {
+            "total": 577,
+            "socketTotal": 540,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 540,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 8,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567271330,
+        "generation": 32,
+        "snapshotAgeApproxSec": 6.7
+      }
+    },
+    {
+      "at": "2026-12-18T12:14:38+08:00",
+      "sample": "delay-switch2-cool90",
+      "result": {
+        "elapsed": 90.9,
+        "snapshotAge": 7.37
+      }
+    },
+    {
+      "at": "2026-12-18T12:16:08+08:00",
+      "sample": "switch2-cool180",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00019529308908629338,
+          "running": true,
+          "uptimeMs": 166619,
+          "tunRxBytes": 88726,
+          "tunTxBytes": 59268,
+          "tunRxPackets": 304,
+          "tunTxPackets": 265,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 165,
+          "protectFailure": 0,
+          "processRssBytes": 128548864,
+          "heapAllocBytes": 2645312,
+          "numGc": 118,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 577,
+          "activeConnections": 4,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 19,
+          "numForcedGc": 11,
+          "gcPauseTotalNs": 205012810,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 6,
+          "networkSwitches": 10,
+          "rawNetworkEvents": 20,
+          "coreResetCount": 20,
+          "routerResetCount": 20,
+          "interfaceResetCount": 10,
+          "offlineDialAborts": 84,
+          "sampledAtMs": 1797567343335,
+          "fdBreakdown": {
+            "total": 577,
+            "socketTotal": 540,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 540,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 8,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567343336,
+        "generation": 32,
+        "snapshotAgeApproxSec": 24.7
+      }
+    },
+    {
+      "at": "2026-12-18T12:16:18+08:00",
+      "sample": "switch2-cool180-fresh",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00019060423618463569,
+          "running": true,
+          "uptimeMs": 197548,
+          "tunRxBytes": 88726,
+          "tunTxBytes": 59268,
+          "tunRxPackets": 304,
+          "tunTxPackets": 265,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 165,
+          "protectFailure": 0,
+          "processRssBytes": 128884736,
+          "heapAllocBytes": 3368104,
+          "numGc": 119,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 579,
+          "activeConnections": 4,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 19,
+          "numForcedGc": 11,
+          "gcPauseTotalNs": 205226404,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 6,
+          "networkSwitches": 10,
+          "rawNetworkEvents": 20,
+          "coreResetCount": 20,
+          "routerResetCount": 20,
+          "interfaceResetCount": 10,
+          "offlineDialAborts": 84,
+          "sampledAtMs": 1797567374238,
+          "fdBreakdown": {
+            "total": 579,
+            "socketTotal": 540,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 540,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567374238,
+        "generation": 32,
+        "snapshotAgeApproxSec": 3.8
+      }
+    },
+    {
+      "at": "2026-12-18T12:16:18+08:00",
+      "sample": "delay-switch2-cool180",
+      "result": {
+        "elapsed": 190.31,
+        "snapshotAge": 3.86
+      }
+    },
+    {
+      "at": "2026-12-18T12:16:24+08:00",
+      "sample": "switch3-base",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00019060423618463569,
+          "running": true,
+          "uptimeMs": 197548,
+          "tunRxBytes": 88726,
+          "tunTxBytes": 59268,
+          "tunRxPackets": 304,
+          "tunTxPackets": 265,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 165,
+          "protectFailure": 0,
+          "processRssBytes": 128884736,
+          "heapAllocBytes": 3368104,
+          "numGc": 119,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 579,
+          "activeConnections": 4,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 19,
+          "numForcedGc": 11,
+          "gcPauseTotalNs": 205226404,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 6,
+          "networkSwitches": 10,
+          "rawNetworkEvents": 20,
+          "coreResetCount": 20,
+          "routerResetCount": 20,
+          "interfaceResetCount": 10,
+          "offlineDialAborts": 84,
+          "sampledAtMs": 1797567374238,
+          "fdBreakdown": {
+            "total": 579,
+            "socketTotal": 540,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 540,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567374238,
+        "generation": 32,
+        "snapshotAgeApproxSec": 9.8
+      }
+    },
+    {
+      "at": "2026-12-18T12:16:24+08:00",
+      "sample": "route-switch3-base",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            529216,
+            1732,
+            345146,
+            1509
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:16:25+08:00",
+      "sample": "route-switch3-wifi-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            529216,
+            1732,
+            345146,
+            1509
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:16:29+08:00",
+      "sample": "route-switch3-wifi-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            560751,
+            1844,
+            371871,
+            1606
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:16:29+08:00",
+      "sample": "web-switch3-wifi",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.2,
+        "rxDeltaBytes": 31535,
+        "txDeltaBytes": 26725
+      }
+    },
+    {
+      "at": "2026-12-18T12:16:37+08:00",
+      "sample": "switch3-wifi",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00019016921765695598,
+          "running": true,
+          "uptimeMs": 219841,
+          "tunRxBytes": 1276260,
+          "tunTxBytes": 137770,
+          "tunRxPackets": 1467,
+          "tunTxPackets": 1312,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 178,
+          "protectFailure": 0,
+          "processRssBytes": 130162688,
+          "heapAllocBytes": 4268512,
+          "numGc": 125,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 586,
+          "activeConnections": 10,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 32,
+          "numForcedGc": 11,
+          "gcPauseTotalNs": 209232498,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 6,
+          "networkSwitches": 10,
+          "rawNetworkEvents": 20,
+          "coreResetCount": 20,
+          "routerResetCount": 20,
+          "interfaceResetCount": 10,
+          "offlineDialAborts": 84,
+          "sampledAtMs": 1797567396554,
+          "fdBreakdown": {
+            "total": 586,
+            "socketTotal": 547,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 547,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567396554,
+        "generation": 32,
+        "snapshotAgeApproxSec": 0.4
+      }
+    },
+    {
+      "at": "2026-12-18T12:17:00+08:00",
+      "sample": "route-switch3-cellular",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            11138,
+            35,
+            5699,
+            38
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": true,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:17:05+08:00",
+      "sample": "route-switch3-cell-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            11138,
+            35,
+            5699,
+            38
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": true,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:17:10+08:00",
+      "sample": "route-switch3-cell-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            39866,
+            102,
+            22317,
+            105
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": true,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:17:10+08:00",
+      "sample": "web-switch3-cell",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.31,
+        "rxDeltaBytes": 28728,
+        "txDeltaBytes": 16618
+      }
+    },
+    {
+      "at": "2026-12-18T12:17:17+08:00",
+      "sample": "switch3-cell",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00021441867798104098,
+          "running": true,
+          "uptimeMs": 18490,
+          "tunRxBytes": 41034,
+          "tunTxBytes": 23693,
+          "tunRxPackets": 109,
+          "tunTxPackets": 108,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 195,
+          "protectFailure": 0,
+          "processRssBytes": 132898816,
+          "heapAllocBytes": 3397096,
+          "numGc": 144,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 698,
+          "activeConnections": 5,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 25,
+          "numForcedGc": 14,
+          "gcPauseTotalNs": 241992656,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 7,
+          "networkSwitches": 12,
+          "rawNetworkEvents": 25,
+          "coreResetCount": 25,
+          "routerResetCount": 25,
+          "interfaceResetCount": 12,
+          "offlineDialAborts": 87,
+          "sampledAtMs": 1797567436658,
+          "fdBreakdown": {
+            "total": 698,
+            "socketTotal": 659,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 659,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567436659,
+        "generation": 32,
+        "snapshotAgeApproxSec": 0.3
+      }
+    },
+    {
+      "at": "2026-12-18T12:17:37+08:00",
+      "sample": "route-switch3-offline",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            42909,
+            127,
+            25902,
+            126
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:17:38+08:00",
+      "sample": "route-switch3-offline-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            42909,
+            127,
+            25902,
+            126
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:17:49+08:00",
+      "sample": "route-switch3-offline-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            43773,
+            143,
+            30017,
+            159
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:17:49+08:00",
+      "sample": "web-switch3-offline",
+      "result": {
+        "responseMatch": false,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 10.66,
+        "rxDeltaBytes": 864,
+        "txDeltaBytes": 4115
+      }
+    },
+    {
+      "at": "2026-12-18T12:17:50+08:00",
+      "sample": "switch3-offline",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00021243207346415623,
+          "running": true,
+          "uptimeMs": 39490,
+          "tunRxBytes": 42909,
+          "tunTxBytes": 25902,
+          "tunRxPackets": 127,
+          "tunTxPackets": 126,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 195,
+          "protectFailure": 0,
+          "processRssBytes": 133132288,
+          "heapAllocBytes": 2886640,
+          "numGc": 147,
+          "memLimitMb": 32,
+          "effectiveGoGc": 30,
+          "effectivePowerMode": "power_save",
+          "powerScenario": "NETWORK_OFFLINE",
+          "openFdCount": 696,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 14,
+          "numForcedGc": 15,
+          "gcPauseTotalNs": 243502187,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 8,
+          "networkSwitches": 13,
+          "rawNetworkEvents": 26,
+          "coreResetCount": 26,
+          "routerResetCount": 26,
+          "interfaceResetCount": 13,
+          "offlineDialAborts": 92,
+          "sampledAtMs": 1797567457640,
+          "fdBreakdown": {
+            "total": 696,
+            "socketTotal": 653,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 653,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 14,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567457641,
+        "generation": 32,
+        "snapshotAgeApproxSec": 12.4
+      }
+    },
+    {
+      "at": "2026-12-18T12:17:57+08:00",
+      "sample": "airplane-switch3",
+      "result": {
+        "durationApproxSec": 23.34
+      }
+    },
+    {
+      "at": "2026-12-18T12:18:00+08:00",
+      "sample": "route-switch3-flight-off",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            46023,
+            177,
+            36966,
+            204
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": false,
+        "cellular": true,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:18:06+08:00",
+      "sample": "route-wifi-restored-switch3",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            77651,
+            272,
+            53789,
+            291
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:18:06+08:00",
+      "sample": "switch3-restored",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00022596118726750418,
+          "running": true,
+          "uptimeMs": 67414,
+          "tunRxBytes": 77495,
+          "tunTxBytes": 53579,
+          "tunRxPackets": 269,
+          "tunTxPackets": 288,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 210,
+          "protectFailure": 0,
+          "processRssBytes": 136663040,
+          "heapAllocBytes": 2968416,
+          "numGc": 160,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 816,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 14,
+          "numForcedGc": 15,
+          "gcPauseTotalNs": 262163908,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 8,
+          "networkSwitches": 15,
+          "rawNetworkEvents": 32,
+          "coreResetCount": 32,
+          "routerResetCount": 32,
+          "interfaceResetCount": 15,
+          "offlineDialAborts": 126,
+          "sampledAtMs": 1797567485558,
+          "fdBreakdown": {
+            "total": 816,
+            "socketTotal": 772,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 772,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 15,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567485558,
+        "generation": 32,
+        "snapshotAgeApproxSec": 0.4
+      }
+    },
+    {
+      "at": "2026-12-18T12:18:07+08:00",
+      "sample": "route-switch3-recovered-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            79044,
+            294,
+            57415,
+            308
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:18:11+08:00",
+      "sample": "route-switch3-recovered-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            126934,
+            402,
+            72856,
+            412
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:18:11+08:00",
+      "sample": "web-switch3-recovered",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.26,
+        "rxDeltaBytes": 47890,
+        "txDeltaBytes": 15441
+      }
+    },
+    {
+      "at": "2026-12-18T12:18:19+08:00",
+      "sample": "switch3-recovered",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00023328779409972247,
+          "running": true,
+          "uptimeMs": 80120,
+          "tunRxBytes": 128102,
+          "tunTxBytes": 74236,
+          "tunRxPackets": 409,
+          "tunTxPackets": 415,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 227,
+          "protectFailure": 0,
+          "processRssBytes": 138170368,
+          "heapAllocBytes": 3604320,
+          "numGc": 169,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 824,
+          "activeConnections": 8,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 31,
+          "numForcedGc": 15,
+          "gcPauseTotalNs": 274567971,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 8,
+          "networkSwitches": 15,
+          "rawNetworkEvents": 32,
+          "coreResetCount": 32,
+          "routerResetCount": 32,
+          "interfaceResetCount": 15,
+          "offlineDialAborts": 126,
+          "sampledAtMs": 1797567498304,
+          "fdBreakdown": {
+            "total": 824,
+            "socketTotal": 781,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 781,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 14,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567498305,
+        "generation": 32,
+        "snapshotAgeApproxSec": 0.7
+      }
+    },
+    {
+      "at": "2026-12-18T12:18:36+08:00",
+      "sample": "switch3-cool30",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00023328779409972247,
+          "running": true,
+          "uptimeMs": 95118,
+          "tunRxBytes": 129465,
+          "tunTxBytes": 75746,
+          "tunRxPackets": 419,
+          "tunTxPackets": 419,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 227,
+          "protectFailure": 0,
+          "processRssBytes": 137048064,
+          "heapAllocBytes": 4458688,
+          "numGc": 169,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 818,
+          "activeConnections": 8,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 31,
+          "numForcedGc": 15,
+          "gcPauseTotalNs": 274567971,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 8,
+          "networkSwitches": 15,
+          "rawNetworkEvents": 32,
+          "coreResetCount": 32,
+          "routerResetCount": 32,
+          "interfaceResetCount": 15,
+          "offlineDialAborts": 126,
+          "sampledAtMs": 1797567513301,
+          "fdBreakdown": {
+            "total": 818,
+            "socketTotal": 781,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 781,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 8,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567513301,
+        "generation": 32,
+        "snapshotAgeApproxSec": 2.7
+      }
+    },
+    {
+      "at": "2026-12-18T12:18:36+08:00",
+      "sample": "delay-switch3-cool30",
+      "result": {
+        "elapsed": 30.82,
+        "snapshotAge": 3.58
+      }
+    },
+    {
+      "at": "2026-12-18T12:19:36+08:00",
+      "sample": "switch3-cool90",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00022341032294664504,
+          "running": true,
+          "uptimeMs": 152134,
+          "tunRxBytes": 130389,
+          "tunTxBytes": 76422,
+          "tunRxPackets": 434,
+          "tunTxPackets": 432,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 227,
+          "protectFailure": 0,
+          "processRssBytes": 136019968,
+          "heapAllocBytes": 3411192,
+          "numGc": 172,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 820,
+          "activeConnections": 4,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 19,
+          "numForcedGc": 15,
+          "gcPauseTotalNs": 275216253,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 8,
+          "networkSwitches": 15,
+          "rawNetworkEvents": 32,
+          "coreResetCount": 32,
+          "routerResetCount": 32,
+          "interfaceResetCount": 15,
+          "offlineDialAborts": 126,
+          "sampledAtMs": 1797567570280,
+          "fdBreakdown": {
+            "total": 820,
+            "socketTotal": 776,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 776,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 15,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567570280,
+        "generation": 32,
+        "snapshotAgeApproxSec": 5.7
+      }
+    },
+    {
+      "at": "2026-12-18T12:19:36+08:00",
+      "sample": "delay-switch3-cool90",
+      "result": {
+        "elapsed": 90.88,
+        "snapshotAge": 6.67
+      }
+    },
+    {
+      "at": "2026-12-18T12:21:06+08:00",
+      "sample": "switch3-cool180",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00020990844385822342,
+          "running": true,
+          "uptimeMs": 239170,
+          "tunRxBytes": 130701,
+          "tunTxBytes": 76422,
+          "tunRxPackets": 440,
+          "tunTxPackets": 432,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 227,
+          "protectFailure": 0,
+          "processRssBytes": 135856128,
+          "heapAllocBytes": 2816456,
+          "numGc": 177,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 815,
+          "activeConnections": 4,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 19,
+          "numForcedGc": 15,
+          "gcPauseTotalNs": 277885628,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 8,
+          "networkSwitches": 15,
+          "rawNetworkEvents": 32,
+          "coreResetCount": 32,
+          "routerResetCount": 32,
+          "interfaceResetCount": 15,
+          "offlineDialAborts": 126,
+          "sampledAtMs": 1797567657355,
+          "fdBreakdown": {
+            "total": 815,
+            "socketTotal": 776,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 776,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567657355,
+        "generation": 32,
+        "snapshotAgeApproxSec": 8.6
+      }
+    },
+    {
+      "at": "2026-12-18T12:21:06+08:00",
+      "sample": "delay-switch3-cool180",
+      "result": {
+        "elapsed": 180.69,
+        "snapshotAge": 9.4
+      }
+    },
+    {
+      "at": "2026-12-18T12:21:10+08:00",
+      "sample": "route-sleep-before-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            130701,
+            440,
+            76422,
+            432
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:21:14+08:00",
+      "sample": "route-sleep-before-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            154935,
+            529,
+            93538,
+            513
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:21:14+08:00",
+      "sample": "web-sleep-before",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.34,
+        "rxDeltaBytes": 24234,
+        "txDeltaBytes": 17116
+      }
+    },
+    {
+      "at": "2026-12-18T12:21:18+08:00",
+      "sample": "sleep-start",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "SLEEP",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00021084724515347584,
+          "running": true,
+          "uptimeMs": 258613,
+          "tunRxBytes": 156311,
+          "tunTxBytes": 94801,
+          "tunRxPackets": 540,
+          "tunTxPackets": 516,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 236,
+          "protectFailure": 0,
+          "processRssBytes": 133730304,
+          "heapAllocBytes": 3462432,
+          "numGc": 183,
+          "memLimitMb": 32,
+          "effectiveGoGc": 30,
+          "effectivePowerMode": "power_save",
+          "powerScenario": "SCREEN_OFF_ACTIVE_TRAFFIC",
+          "openFdCount": 819,
+          "activeConnections": 8,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 28,
+          "numForcedGc": 16,
+          "gcPauseTotalNs": 285439848,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 9,
+          "networkSwitches": 15,
+          "rawNetworkEvents": 32,
+          "coreResetCount": 32,
+          "routerResetCount": 32,
+          "interfaceResetCount": 15,
+          "offlineDialAborts": 126,
+          "sampledAtMs": 1797567676761,
+          "fdBreakdown": {
+            "total": 819,
+            "socketTotal": 781,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 781,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 9,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567676761,
+        "generation": 32,
+        "snapshotAgeApproxSec": 1.2
+      }
+    },
+    {
+      "at": "2026-12-18T12:21:19+08:00",
+      "sample": "route-sleep-start",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            156311,
+            540,
+            95009,
+            520
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:22:21+08:00",
+      "sample": "sleep-after66",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "SLEEP",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00021084724515347584,
+          "running": true,
+          "uptimeMs": 258613,
+          "tunRxBytes": 156311,
+          "tunTxBytes": 94801,
+          "tunRxPackets": 540,
+          "tunTxPackets": 516,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 236,
+          "protectFailure": 0,
+          "processRssBytes": 133730304,
+          "heapAllocBytes": 3462432,
+          "numGc": 183,
+          "memLimitMb": 32,
+          "effectiveGoGc": 30,
+          "effectivePowerMode": "power_save",
+          "powerScenario": "SCREEN_OFF_ACTIVE_TRAFFIC",
+          "openFdCount": 819,
+          "activeConnections": 8,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 28,
+          "numForcedGc": 16,
+          "gcPauseTotalNs": 285439848,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 9,
+          "networkSwitches": 15,
+          "rawNetworkEvents": 32,
+          "coreResetCount": 32,
+          "routerResetCount": 32,
+          "interfaceResetCount": 15,
+          "offlineDialAborts": 126,
+          "sampledAtMs": 1797567676761,
+          "fdBreakdown": {
+            "total": 819,
+            "socketTotal": 781,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 781,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 9,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567676761,
+        "generation": 32,
+        "snapshotAgeApproxSec": 64.2
+      }
+    },
+    {
+      "at": "2026-12-18T12:22:22+08:00",
+      "sample": "route-sleep-after66",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            157351,
+            560,
+            95009,
+            520
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:22:41+08:00",
+      "sample": "screenoff",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "SLEEP",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00021084724515347584,
+          "running": true,
+          "uptimeMs": 258613,
+          "tunRxBytes": 156311,
+          "tunTxBytes": 94801,
+          "tunRxPackets": 540,
+          "tunTxPackets": 516,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 236,
+          "protectFailure": 0,
+          "processRssBytes": 133730304,
+          "heapAllocBytes": 3462432,
+          "numGc": 183,
+          "memLimitMb": 32,
+          "effectiveGoGc": 30,
+          "effectivePowerMode": "power_save",
+          "powerScenario": "SCREEN_OFF_ACTIVE_TRAFFIC",
+          "openFdCount": 819,
+          "activeConnections": 8,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 28,
+          "numForcedGc": 16,
+          "gcPauseTotalNs": 285439848,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 9,
+          "networkSwitches": 15,
+          "rawNetworkEvents": 32,
+          "coreResetCount": 32,
+          "routerResetCount": 32,
+          "interfaceResetCount": 15,
+          "offlineDialAborts": 126,
+          "sampledAtMs": 1797567676761,
+          "fdBreakdown": {
+            "total": 819,
+            "socketTotal": 781,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 781,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 9,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567676761,
+        "generation": 32,
+        "snapshotAgeApproxSec": 84.2
+      }
+    },
+    {
+      "at": "2026-12-18T12:22:42+08:00",
+      "sample": "route-screenoff",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            157455,
+            562,
+            95009,
+            520
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:22:42+08:00",
+      "sample": "locked-status",
+      "result": {
+        "lifecycleState": "ACTIVE",
+        "phase": "TUN_PROBE_ACTIVE",
+        "connectionStateMirror": "CONNECTED",
+        "dataPlaneAttached": true,
+        "coreRunning": true,
+        "lastErrorCode": 0,
+        "activeSplitMode": "ALLOW_LIST",
+        "appliedSplitCount": 1,
+        "generation": 32,
+        "extensionAlive": true,
+        "updatedAtMs": 1797567676761,
+        "protected": true,
+        "hasTunnel": true,
+        "browserOnly": true,
+        "default": true,
+        "useCore": true,
+        "tunFdOpen": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:05+08:00",
+      "sample": "sleep-last",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "SLEEP",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00021084724515347584,
+          "running": true,
+          "uptimeMs": 258613,
+          "tunRxBytes": 156311,
+          "tunTxBytes": 94801,
+          "tunRxPackets": 540,
+          "tunTxPackets": 516,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 236,
+          "protectFailure": 0,
+          "processRssBytes": 133730304,
+          "heapAllocBytes": 3462432,
+          "numGc": 183,
+          "memLimitMb": 32,
+          "effectiveGoGc": 30,
+          "effectivePowerMode": "power_save",
+          "powerScenario": "SCREEN_OFF_ACTIVE_TRAFFIC",
+          "openFdCount": 819,
+          "activeConnections": 8,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 28,
+          "numForcedGc": 16,
+          "gcPauseTotalNs": 285439848,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 9,
+          "networkSwitches": 15,
+          "rawNetworkEvents": 32,
+          "coreResetCount": 32,
+          "routerResetCount": 32,
+          "interfaceResetCount": 15,
+          "offlineDialAborts": 126,
+          "sampledAtMs": 1797567676761,
+          "fdBreakdown": {
+            "total": 819,
+            "socketTotal": 781,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 781,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 9,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567676761,
+        "generation": 32,
+        "snapshotAgeApproxSec": 108.2
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:05+08:00",
+      "sample": "route-sleep-last",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            157663,
+            566,
+            95009,
+            520
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:28+08:00",
+      "sample": "wake2-before-new",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00019648411116627462,
+          "running": true,
+          "uptimeMs": 386829,
+          "tunRxBytes": 178121,
+          "tunTxBytes": 115104,
+          "tunRxPackets": 659,
+          "tunTxPackets": 586,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 244,
+          "protectFailure": 0,
+          "processRssBytes": 128094208,
+          "heapAllocBytes": 4578088,
+          "numGc": 188,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 817,
+          "activeConnections": 6,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 23,
+          "numForcedGc": 16,
+          "gcPauseTotalNs": 293052504,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 9,
+          "networkSwitches": 15,
+          "rawNetworkEvents": 32,
+          "coreResetCount": 32,
+          "routerResetCount": 32,
+          "interfaceResetCount": 15,
+          "offlineDialAborts": 126,
+          "sampledAtMs": 1797567804977,
+          "fdBreakdown": {
+            "total": 817,
+            "socketTotal": 778,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 778,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567804977,
+        "generation": 32,
+        "snapshotAgeApproxSec": 3.0
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:29+08:00",
+      "sample": "route-wake2-pre",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            178485,
+            666,
+            115104,
+            586
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:33+08:00",
+      "sample": "route-wake2-post",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [
+          [
+            198043,
+            718,
+            127089,
+            634
+          ]
+        ],
+        "vpnRouteCount": 1,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:33+08:00",
+      "sample": "web-wake2",
+      "result": {
+        "responseMatch": true,
+        "pageHostMarker": true,
+        "viewAvailable": true,
+        "errorMarkers": [],
+        "elapsedToCheckSec": 3.27,
+        "rxDeltaBytes": 19558,
+        "txDeltaBytes": 11985
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:41+08:00",
+      "sample": "wake2-final",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00019545209372991962,
+          "running": true,
+          "uptimeMs": 402411,
+          "tunRxBytes": 199003,
+          "tunTxBytes": 128822,
+          "tunRxPackets": 721,
+          "tunTxPackets": 637,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 248,
+          "protectFailure": 0,
+          "processRssBytes": 128049152,
+          "heapAllocBytes": 3491888,
+          "numGc": 191,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "BACKGROUND_ACTIVE",
+          "openFdCount": 821,
+          "activeConnections": 9,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 30,
+          "numForcedGc": 16,
+          "gcPauseTotalNs": 296486410,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 9,
+          "networkSwitches": 15,
+          "rawNetworkEvents": 32,
+          "coreResetCount": 32,
+          "routerResetCount": 32,
+          "interfaceResetCount": 15,
+          "offlineDialAborts": 126,
+          "sampledAtMs": 1797567820607,
+          "fdBreakdown": {
+            "total": 821,
+            "socketTotal": 782,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 782,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567820608,
+        "generation": 32,
+        "snapshotAgeApproxSec": 0.4
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:48+08:00",
+      "sample": "real-ended",
+      "result": {
+        "lifecycleState": "DESTROYED",
+        "phase": "IDLE",
+        "connectionStateMirror": "DISCONNECTED",
+        "dataPlaneAttached": false,
+        "coreRunning": false,
+        "lastErrorCode": 0,
+        "activeSplitMode": "ALLOW_LIST",
+        "appliedSplitCount": 0,
+        "generation": 33,
+        "extensionAlive": false,
+        "updatedAtMs": 1797567826550,
+        "protected": true,
+        "hasTunnel": false,
+        "browserOnly": true,
+        "default": true,
+        "useCore": true,
+        "tunFdOpen": false
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:48+08:00",
+      "sample": "route-final",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [],
+        "vpnRouteCount": 0,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": false
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:48+08:00",
+      "sample": "check-ended",
+      "result": {
+        "switchOff": true,
+        "noVpn": true,
+        "wifi": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:50+08:00",
+      "sample": "real-poststop",
+      "result": {
+        "lifecycleState": "DESTROYED",
+        "phase": "IDLE",
+        "connectionStateMirror": "DISCONNECTED",
+        "dataPlaneAttached": false,
+        "coreRunning": false,
+        "lastErrorCode": 0,
+        "activeSplitMode": "ALLOW_LIST",
+        "appliedSplitCount": 0,
+        "generation": 33,
+        "extensionAlive": false,
+        "updatedAtMs": 1797567826550,
+        "protected": true,
+        "hasTunnel": false,
+        "browserOnly": true,
+        "default": true,
+        "useCore": true,
+        "tunFdOpen": false
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:50+08:00",
+      "sample": "runtime-after-stop",
+      "result": {
+        "runtimeExists": false,
+        "draftExists": false
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:51+08:00",
+      "sample": "poststop-aggregate",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": false,
+        "routeRequested": true,
+        "testRoute": false,
+        "vpnDefault": false,
+        "app": true,
+        "extension": false,
+        "metrics": {
+          "fdBreakdown": {}
+        },
+        "sessionRunning": false,
+        "fdOpen": false,
+        "hasAttachment": false,
+        "snapshotUpdatedAt": 1797567826550,
+        "generation": 33
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:54+08:00",
+      "sample": "install-original",
+      "result": {
+        "installSuccess": true,
+        "installed": true,
+        "sha256": "693db14eb99d8b869251925393a7050392073a5fef6fc196f31419bac02a8f53"
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:56+08:00",
+      "sample": "lab-original",
+      "result": {
+        "baseline": {
+          "ok": true,
+          "fd": 53,
+          "delta": 0
+        },
+        "control": {
+          "ok": true,
+          "fd": 53,
+          "delta": 0
+        },
+        "interfaces": {
+          "ok": true,
+          "fd": 59,
+          "delta": 6
+        },
+        "addrs": {
+          "ok": true,
+          "fd": 65,
+          "delta": 6
+        },
+        "afterGC": {
+          "ok": true,
+          "fd": 65,
+          "delta": 12
+        }
+      }
+    },
+    {
+      "at": "2026-12-18T12:23:57+08:00",
+      "sample": "install-fixed",
+      "result": {
+        "installSuccess": true,
+        "installed": true,
+        "sha256": "45d6539c31d2e7c7a9a584cb0c137a3866014c72286181cc76c7c3980e77d64e"
+      }
+    },
+    {
+      "at": "2026-12-18T12:24:00+08:00",
+      "sample": "lab-fixed",
+      "result": {
+        "baseline": {
+          "ok": true,
+          "fd": 53,
+          "delta": 0
+        },
+        "control": {
+          "ok": true,
+          "fd": 53,
+          "delta": 0
+        },
+        "interfaces": {
+          "ok": true,
+          "fd": 53,
+          "delta": 0
+        },
+        "addrs": {
+          "ok": true,
+          "fd": 53,
+          "delta": 0
+        },
+        "afterGC": {
+          "ok": true,
+          "fd": 53,
+          "delta": 0
+        }
+      }
+    },
+    {
+      "at": "2026-12-18T12:24:01+08:00",
+      "sample": "install-develop",
+      "result": {
+        "installSuccess": true,
+        "installed": true,
+        "sha256": "39a0d32341153ab0e25435f5afa46e59e2fde0ded6f8f59e41df632d5d8a7fb3"
+      }
+    },
+    {
+      "at": "2026-12-18T12:24:48+08:00",
+      "sample": "session_events_r2",
+      "result": {
+        "eventCount": 11,
+        "fixedEvents": [
+          {
+            "at": "2026-12-18T11:59:30+08:00",
+            "event": "scenario=SCREEN_OFF_ACTIVE_TRAFFIC"
+          },
+          {
+            "at": "2026-12-18T11:59:49+08:00",
+            "event": "screen_off_idle_cooldown"
+          },
+          {
+            "at": "2026-12-18T11:59:49+08:00",
+            "event": "scenario=SCREEN_OFF_IDLE"
+          },
+          {
+            "at": "2026-12-18T12:06:57+08:00",
+            "event": "GradedRecovery L1"
+          },
+          {
+            "at": "2026-12-18T12:07:58+08:00",
+            "event": "GradedRecovery L1"
+          },
+          {
+            "at": "2026-12-18T12:11:55+08:00",
+            "event": "GradedRecovery L2 core hot-restart"
+          },
+          {
+            "at": "2026-12-18T12:12:56+08:00",
+            "event": "GradedRecovery L2 core hot-restart"
+          },
+          {
+            "at": "2026-12-18T12:16:57+08:00",
+            "event": "GradedRecovery L3 bounded TUN rebuild started"
+          },
+          {
+            "at": "2026-12-18T12:16:58+08:00",
+            "event": "GradedRecovery L3 TUN rebuild finished"
+          },
+          {
+            "at": "2026-12-18T12:17:59+08:00",
+            "event": "GradedRecovery L1"
+          },
+          {
+            "at": "2026-12-18T12:21:16+08:00",
+            "event": "scenario=SCREEN_OFF_ACTIVE_TRAFFIC"
+          }
+        ]
+      }
+    },
+    {
+      "at": "2026-12-18T12:26:22+08:00",
+      "sample": "dry-start",
+      "result": {
+        "lifecycleState": "ACTIVE",
+        "phase": "TUN_PROBE_ACTIVE",
+        "connectionStateMirror": "DISCONNECTED",
+        "dataPlaneAttached": true,
+        "coreRunning": true,
+        "lastErrorCode": 0,
+        "activeSplitMode": "ALLOW_LIST",
+        "appliedSplitCount": 1,
+        "generation": 34,
+        "extensionAlive": true,
+        "updatedAtMs": 1797567980114,
+        "protected": true,
+        "hasTunnel": true,
+        "browserOnly": true,
+        "default": false,
+        "useCore": true,
+        "tunFdOpen": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:26:23+08:00",
+      "sample": "dry-start-details",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 270,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": true,
+        "routeRequested": false,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.024857503848712638,
+          "running": true,
+          "uptimeMs": 8,
+          "tunRxBytes": 76,
+          "tunTxBytes": 76,
+          "tunRxPackets": 1,
+          "tunTxPackets": 1,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 0,
+          "protectFailure": 0,
+          "processRssBytes": 110137344,
+          "heapAllocBytes": 2071168,
+          "numGc": 5,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 109,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 14,
+          "numForcedGc": 1,
+          "gcPauseTotalNs": 1232500,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 0,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797567980114,
+          "fdBreakdown": {
+            "total": 109,
+            "socketTotal": 63,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 63,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 17,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797567980114,
+        "generation": 34,
+        "snapshotAgeApproxSec": 2.9
+      }
+    },
+    {
+      "at": "2026-12-18T12:27:30+08:00",
+      "sample": "dry-before-return",
+      "result": {
+        "lifecycleState": "ACTIVE",
+        "phase": "TUN_PROBE_ACTIVE",
+        "connectionStateMirror": "DISCONNECTED",
+        "dataPlaneAttached": true,
+        "coreRunning": true,
+        "lastErrorCode": 0,
+        "activeSplitMode": "ALLOW_LIST",
+        "appliedSplitCount": 1,
+        "generation": 34,
+        "extensionAlive": true,
+        "updatedAtMs": 1797568017153,
+        "protected": true,
+        "hasTunnel": true,
+        "browserOnly": true,
+        "default": false,
+        "useCore": true,
+        "tunFdOpen": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:27:31+08:00",
+      "sample": "dry-before-return-details",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "SLEEP",
+        "browserOnly": true,
+        "dry": true,
+        "routeRequested": false,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00014637107059541147,
+          "running": true,
+          "uptimeMs": 37046,
+          "tunRxBytes": 576,
+          "tunTxBytes": 576,
+          "tunRxPackets": 6,
+          "tunTxPackets": 6,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 0,
+          "protectFailure": 0,
+          "processRssBytes": 97492992,
+          "heapAllocBytes": 1961400,
+          "numGc": 6,
+          "memLimitMb": 28,
+          "effectiveGoGc": 25,
+          "effectivePowerMode": "screen_off",
+          "powerScenario": "SCREEN_OFF_IDLE",
+          "openFdCount": 102,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 14,
+          "numForcedGc": 2,
+          "gcPauseTotalNs": 4168594,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 1,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797568017153,
+          "fdBreakdown": {
+            "total": 102,
+            "socketTotal": 63,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 63,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797568017153,
+        "generation": 34,
+        "snapshotAgeApproxSec": 33.8
+      }
+    },
+    {
+      "at": "2026-12-18T12:27:55+08:00",
+      "sample": "dry-after-return",
+      "result": {
+        "lifecycleState": "ACTIVE",
+        "phase": "TUN_PROBE_ACTIVE",
+        "connectionStateMirror": "DISCONNECTED",
+        "dataPlaneAttached": true,
+        "coreRunning": true,
+        "lastErrorCode": 0,
+        "activeSplitMode": "ALLOW_LIST",
+        "appliedSplitCount": 1,
+        "generation": 34,
+        "extensionAlive": true,
+        "updatedAtMs": 1797568070920,
+        "protected": true,
+        "hasTunnel": true,
+        "browserOnly": true,
+        "default": false,
+        "useCore": true,
+        "tunFdOpen": true
+      }
+    },
+    {
+      "at": "2026-12-18T12:27:56+08:00",
+      "sample": "dry-after-return-details",
+      "result": {
+        "capacity": 79,
+        "chargingStatus": 2,
+        "pluggedType": 1,
+        "temperature": 260,
+        "screen": "AWAKE",
+        "browserOnly": true,
+        "dry": true,
+        "routeRequested": false,
+        "testRoute": true,
+        "vpnDefault": false,
+        "app": true,
+        "extension": true,
+        "metrics": {
+          "tunChannelAlive": true,
+          "gcCpuFraction": 0.00014637107059541147,
+          "running": true,
+          "uptimeMs": 90814,
+          "tunRxBytes": 576,
+          "tunTxBytes": 576,
+          "tunRxPackets": 6,
+          "tunTxPackets": 6,
+          "tunTxErrors": 0,
+          "tunRxErrors": 0,
+          "protectSuccess": 0,
+          "protectFailure": 0,
+          "processRssBytes": 98332672,
+          "heapAllocBytes": 2205824,
+          "numGc": 6,
+          "memLimitMb": 40,
+          "effectiveGoGc": 50,
+          "effectivePowerMode": "normal",
+          "powerScenario": "FOREGROUND_VISIBLE",
+          "openFdCount": 102,
+          "activeConnections": 0,
+          "tunRxDrops": 0,
+          "tunTxDrops": 0,
+          "numGoroutine": 14,
+          "numForcedGc": 2,
+          "gcPauseTotalNs": 4168594,
+          "thermalLevel": 0,
+          "forcedFreeOsCount": 1,
+          "networkSwitches": 0,
+          "rawNetworkEvents": 0,
+          "coreResetCount": 0,
+          "routerResetCount": 0,
+          "interfaceResetCount": 0,
+          "offlineDialAborts": 0,
+          "sampledAtMs": 1797568070920,
+          "fdBreakdown": {
+            "total": 102,
+            "socketTotal": 63,
+            "tcpSockets": 0,
+            "udpSockets": 0,
+            "unixSockets": 0,
+            "netlinkSockets": 0,
+            "otherSockets": 63,
+            "pipe": 4,
+            "anonInodeEventpoll": 6,
+            "anonInodeOther": 7,
+            "devNode": 11,
+            "regularFile": 10,
+            "other": 1
+          }
+        },
+        "sessionRunning": true,
+        "fdOpen": true,
+        "hasAttachment": true,
+        "snapshotUpdatedAt": 1797568070920,
+        "generation": 34,
+        "snapshotAgeApproxSec": 5.1
+      }
+    },
+    {
+      "at": "2026-12-18T12:28:07+08:00",
+      "sample": "dry-ended",
+      "result": {
+        "lifecycleState": "DESTROYED",
+        "phase": "IDLE",
+        "connectionStateMirror": "DISCONNECTED",
+        "dataPlaneAttached": false,
+        "coreRunning": false,
+        "lastErrorCode": 0,
+        "activeSplitMode": "ALLOW_LIST",
+        "appliedSplitCount": 0,
+        "generation": 35,
+        "extensionAlive": false,
+        "updatedAtMs": 1797568085950,
+        "protected": true,
+        "hasTunnel": false,
+        "browserOnly": true,
+        "default": false,
+        "useCore": true,
+        "tunFdOpen": false
+      }
+    },
+    {
+      "at": "2026-12-18T12:28:07+08:00",
+      "sample": "route-dry-end",
+      "result": {
+        "tunKernelRxBytesPacketsTxBytesPackets": [],
+        "vpnRouteCount": 0,
+        "hasGlobalDefaultLine": false,
+        "wifi": true,
+        "cellular": false,
+        "vpnExtExists": false
+      }
+    },
+    {
+      "at": "2026-12-18T12:28:08+08:00",
+      "sample": "runtime-afterdry",
+      "result": {
+        "runtimeExists": false,
+        "draftExists": false
+      }
+    }
+  ]
+}
