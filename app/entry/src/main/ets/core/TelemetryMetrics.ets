@@ -122,6 +122,7 @@ export class TelemetryMetrics {
 
   private activeConnectedSinceMs: number = 0;
   private continuousTunnelSinceMs: number = 0;
+  private continuousTunnelStopped: boolean = true;
   private lastCoreSessionId: number = 0;
   private lastMetricsSampledAtMs: number = 0;
   private cumulativeConnectedDurationMs: number = 0;
@@ -148,7 +149,21 @@ export class TelemetryMetrics {
       this.reconnectSuccessCount += 1;
     }
     this.activeConnectedSinceMs = nowMs;
-    if (this.continuousTunnelSinceMs <= 0 || !isReconnect) {
+    this.continuousTunnelStopped = false;
+
+    // Never clobber an active running Go core tunnel start time (e.g. cold UI reattach or physical handoff).
+    if (
+      this.latestCoreMetrics !== null &&
+      this.latestCoreMetrics.running &&
+      this.latestCoreMetrics.uptimeMs > 0 &&
+      this.lastMetricsSampledAtMs > 0
+    ) {
+      const inferredCoreStart: number = this.lastMetricsSampledAtMs - this.latestCoreMetrics.uptimeMs;
+      if (inferredCoreStart > 0 && (this.continuousTunnelSinceMs <= 0 || inferredCoreStart < this.continuousTunnelSinceMs)) {
+        this.continuousTunnelSinceMs = inferredCoreStart;
+      }
+    }
+    if (this.continuousTunnelSinceMs <= 0) {
       this.continuousTunnelSinceMs = nowMs;
     }
   }
@@ -157,8 +172,13 @@ export class TelemetryMetrics {
     this.reconnectAttemptCount += 1;
   }
 
-  public recordDisconnect(reason: string, nowMs: number, unplanned: boolean = false): void {
-    this.closeActiveUptime(nowMs);
+  public recordDisconnect(
+    reason: string,
+    nowMs: number,
+    unplanned: boolean = false,
+    preserveContinuousTunnel: boolean = false
+  ): void {
+    this.closeActiveUptime(nowMs, preserveContinuousTunnel);
     this.disconnectCount += 1;
     if (unplanned) {
       this.unplannedDisconnectCount += 1;
@@ -208,7 +228,7 @@ export class TelemetryMetrics {
   }
 
   public recordServiceReclaim(nowMs: number): void {
-    this.closeActiveUptime(nowMs);
+    this.closeActiveUptime(nowMs, false);
     this.serviceReclaimCount += 1;
     this.unplannedDisconnectCount += 1;
     this.recordMarker(`service_reclaimed@${nowMs}`);
@@ -227,6 +247,7 @@ export class TelemetryMetrics {
     this.latestCoreMetrics = metrics;
     this.lastMetricsSampledAtMs = sampledAtMs > 0 ? sampledAtMs : Date.now();
     if (metrics.running) {
+      this.continuousTunnelStopped = false;
       if (metrics.sessionId > 0 && prevSessionId > 0 && metrics.sessionId !== prevSessionId) {
         // Real Go core restart: re-anchor continuous tunnel timer to the new core session start
         const newStart: number = this.lastMetricsSampledAtMs - (metrics.uptimeMs > 0 ? metrics.uptimeMs : 0);
@@ -242,6 +263,7 @@ export class TelemetryMetrics {
       }
     } else {
       this.continuousTunnelSinceMs = 0;
+      this.continuousTunnelStopped = true;
     }
   }
 
@@ -293,17 +315,26 @@ export class TelemetryMetrics {
     const activeUptime: number = this.activeConnectedSinceMs > 0 && nowMs >= this.activeConnectedSinceMs
       ? nowMs - this.activeConnectedSinceMs
       : 0;
-    const continuousUptime: number = this.continuousTunnelSinceMs > 0 && nowMs >= this.continuousTunnelSinceMs
-      ? nowMs - this.continuousTunnelSinceMs
-      : activeUptime;
-    const coreRunningUptime: number = this.latestCoreMetrics !== null &&
-      this.latestCoreMetrics.running &&
-      this.latestCoreMetrics.uptimeMs > 0
-      ? this.latestCoreMetrics.uptimeMs
-      : 0;
-    const effectiveContinuousUptime: number = continuousUptime > coreRunningUptime
-      ? continuousUptime
-      : coreRunningUptime;
+    let effectiveContinuousUptime: number = 0;
+    if (!this.continuousTunnelStopped) {
+      const continuousUptime: number = this.continuousTunnelSinceMs > 0 && nowMs >= this.continuousTunnelSinceMs
+        ? nowMs - this.continuousTunnelSinceMs
+        : activeUptime;
+      let projectedCoreUptime: number = 0;
+      if (
+        this.latestCoreMetrics !== null &&
+        this.latestCoreMetrics.running &&
+        this.latestCoreMetrics.uptimeMs > 0
+      ) {
+        const elapsedSinceSample: number = this.lastMetricsSampledAtMs > 0 && nowMs >= this.lastMetricsSampledAtMs
+          ? nowMs - this.lastMetricsSampledAtMs
+          : 0;
+        projectedCoreUptime = this.latestCoreMetrics.uptimeMs + elapsedSinceSample;
+      }
+      effectiveContinuousUptime = continuousUptime > projectedCoreUptime
+        ? continuousUptime
+        : projectedCoreUptime;
+    }
 
     const reasonSummary: Array<string> = [];
     this.reasonHistogram.forEach((count: number, key: string) => {
@@ -374,11 +405,14 @@ export class TelemetryMetrics {
     };
   }
 
-  private closeActiveUptime(nowMs: number): void {
+  private closeActiveUptime(nowMs: number, preserveContinuousTunnel: boolean): void {
     if (this.activeConnectedSinceMs > 0 && nowMs >= this.activeConnectedSinceMs) {
       this.cumulativeConnectedDurationMs += (nowMs - this.activeConnectedSinceMs);
     }
     this.activeConnectedSinceMs = 0;
-    this.continuousTunnelSinceMs = 0;
+    if (!preserveContinuousTunnel) {
+      this.continuousTunnelSinceMs = 0;
+      this.continuousTunnelStopped = true;
+    }
   }
 }

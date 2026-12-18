@@ -1619,7 +1619,10 @@ export class ConnectionController {
       thermalLevel: em.thermalLevel ?? this.lastThermalLevel,
       lastErrorCode: em.lastErrorCode
     };
-    this.telemetry.updateCoreMetrics(snap, extSnap.updatedAtMs > 0 ? extSnap.updatedAtMs : Date.now());
+    const metricsAnchorMs: number = em.sampledAtMs > 0
+      ? em.sampledAtMs
+      : (extSnap.updatedAtMs > 0 ? extSnap.updatedAtMs : Date.now());
+    this.telemetry.updateCoreMetrics(snap, metricsAnchorMs);
     this.hasConsumedCoreMetrics = true;
 
     if (em.sampledAtMs > this.lastConsumedMetricsMs) {
@@ -1738,7 +1741,7 @@ export class ConnectionController {
     await this.notificationService.updateCard(
       {
         state: smSnap.state,
-        connectedDurationMs: telSnap.activeSessionUptimeMs,
+        connectedDurationMs: smSnap.state === ConnectionState.CONNECTED ? telSnap.continuousTunnelUptimeMs : 0,
         rxBytes: rates.rxBytes,
         txBytes: rates.txBytes,
         rxRateBps: rates.rxRateBps,
@@ -1786,7 +1789,8 @@ export class ConnectionController {
             directive.reason,
             now
           );
-          this.telemetry.recordDisconnect('network_lost', now, true);
+          // Preserve continuousTunnelSinceMs across transient physical handoffs while Go core stays alive
+          this.telemetry.recordDisconnect('network_lost', now, true, true);
           void this.pushNotificationUpdate();
         }
       }
