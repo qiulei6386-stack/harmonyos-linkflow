@@ -1,11 +1,12 @@
 import type { BridgeIoStats } from '../common/EventLogBuffer';
-import type { PowerSnapshot } from '../common/ProbeModels';
+import type { FdBreakdownSnapshot, PowerSnapshot } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 import type { AppKilledDiagnosticRecord } from '../common/SystemDiagnosticsParser';
 
 export interface CoreRuntimeMetricsSnapshot {
   sessionId: number;
   running: boolean;
+  tunChannelAlive?: boolean;
   uptimeMs: number;
   tunInterface?: string;
   tunRxBytes?: number;
@@ -18,6 +19,7 @@ export interface CoreRuntimeMetricsSnapshot {
   tunTxDrops?: number;
   activeConnections?: number;
   openFdCount?: number;
+  fdBreakdown?: FdBreakdownSnapshot;
   startCount: number;
   startFailureCount: number;
   stopCount: number;
@@ -44,6 +46,7 @@ export interface CoreRuntimeMetricsSnapshot {
   effectiveGoGc?: number;
   powerScenario?: string;
   thermalLevel?: number;
+  lastErrorCode?: string;
 }
 
 export interface OverheadAttributionSnapshot {

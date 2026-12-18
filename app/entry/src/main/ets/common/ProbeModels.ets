@@ -118,9 +118,26 @@ export interface UiVpnControlState {
   note: string;
 }
 
+export interface FdBreakdownSnapshot {
+  total: number;
+  socketTotal: number;
+  tcpSockets: number;
+  udpSockets: number;
+  unixSockets: number;
+  netlinkSockets: number;
+  otherSockets: number;
+  pipe: number;
+  anonInodeEventpoll: number;
+  anonInodeOther: number;
+  devNode: number;
+  regularFile: number;
+  other: number;
+}
+
 export interface ExtensionCoreMetrics {
   sessionId: number;
   running: boolean;
+  tunChannelAlive?: boolean;
   uptimeMs: number;
   tunInterface: string;
   tunRxBytes: number;
@@ -150,12 +167,14 @@ export interface ExtensionCoreMetrics {
   powerScenario?: string;
   thermalLevel?: number;
   openFdCount: number;
+  fdBreakdown?: FdBreakdownSnapshot;
   rawNetworkEvents?: number;
   networkSwitches?: number;
   coreResetCount?: number;
   routerResetCount?: number;
   interfaceResetCount?: number;
   offlineDialAborts?: number;
+  lastErrorCode?: string;
   sampledAtMs: number;
 }
 

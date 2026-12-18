@@ -169,7 +169,12 @@ export class EventLogBuffer {
           em.effectivePowerMode ?? '',
           em.powerScenario ?? '',
           em.thermalLevel ?? -1,
-          em.openFdCount
+          em.openFdCount,
+          em.tunChannelAlive === false ? 0 : 1,
+          em.lastErrorCode ?? '',
+          em.fdBreakdown !== undefined
+            ? `${em.fdBreakdown.socketTotal}:${em.fdBreakdown.tcpSockets}:${em.fdBreakdown.udpSockets}:${em.fdBreakdown.anonInodeEventpoll}:${em.fdBreakdown.anonInodeOther}:${em.fdBreakdown.regularFile}`
+            : ''
         ].join(',');
     return [
       snap.generation,

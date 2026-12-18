@@ -910,6 +910,7 @@ export class ConnectionController {
     const snap: CoreRuntimeMetricsSnapshot = {
       sessionId: em.sessionId,
       running: em.running,
+      tunChannelAlive: em.tunChannelAlive,
       uptimeMs: em.uptimeMs,
       tunInterface: em.tunInterface,
       tunRxBytes: em.tunRxBytes,
@@ -922,6 +923,7 @@ export class ConnectionController {
       tunTxDrops: em.tunTxDrops,
       activeConnections: em.activeConnections,
       openFdCount: em.openFdCount,
+      fdBreakdown: em.fdBreakdown,
       startCount: 0,
       startFailureCount: 0,
       stopCount: 0,
@@ -947,7 +949,8 @@ export class ConnectionController {
       memLimitMb: em.memLimitMb,
       effectiveGoGc: em.effectiveGoGc ?? 50,
       powerScenario: em.powerScenario ?? '',
-      thermalLevel: em.thermalLevel ?? this.lastThermalLevel
+      thermalLevel: em.thermalLevel ?? this.lastThermalLevel,
+      lastErrorCode: em.lastErrorCode
     };
     this.telemetry.updateCoreMetrics(snap);
     this.hasConsumedCoreMetrics = true;

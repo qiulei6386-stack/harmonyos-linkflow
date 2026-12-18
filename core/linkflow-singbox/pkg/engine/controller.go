@@ -638,6 +638,8 @@ func (c *Controller) Metrics() MetricsSnapshot {
 		}
 	}
 
+	fdBreakdown := CollectFdBreakdown()
+
 	return MetricsSnapshot{
 		SessionID:           sessionID,
 		Running:             running,
@@ -653,7 +655,8 @@ func (c *Controller) Metrics() MetricsSnapshot {
 		TunRxDrops:          traffic.RxDrops,
 		TunTxDrops:          traffic.TxDrops,
 		ActiveConnections:   traffic.ActiveConnections,
-		OpenFdCount:         CountOpenFds(),
+		OpenFdCount:         fdBreakdown.Total,
+		FdBreakdown:         fdBreakdown,
 		StartCount:          startCount,
 		StartFailureCount:   startFailureCount,
 		StopCount:           stopCount,

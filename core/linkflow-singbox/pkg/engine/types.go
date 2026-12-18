@@ -100,9 +100,10 @@ type MetricsSnapshot struct {
 	TunTxErrors         uint64  `json:"tunTxErrors"`
 	TunRxDrops          uint64  `json:"tunRxDrops"`
 	TunTxDrops          uint64  `json:"tunTxDrops"`
-	ActiveConnections   int64   `json:"activeConnections"`
-	OpenFdCount         int     `json:"openFdCount"`
-	StartCount          uint64  `json:"startCount"`
+	ActiveConnections   int64       `json:"activeConnections"`
+	OpenFdCount         int         `json:"openFdCount"`
+	FdBreakdown         FdBreakdown `json:"fdBreakdown"`
+	StartCount          uint64      `json:"startCount"`
 	StartFailureCount   uint64  `json:"startFailureCount"`
 	StopCount           uint64  `json:"stopCount"`
 	RawNetworkEvents    uint64  `json:"rawNetworkEvents"`

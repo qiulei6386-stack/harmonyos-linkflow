@@ -31,6 +31,7 @@ export interface NetworkCoalescerStats {
   ignoredDuplicateCount: number;
   ignoredStaleLostCount: number;
   ignoredVpnCount: number;
+  ignoredSecondaryNetCount: number;
   activePhysicalNetId: number;
   activeBearer: string;
   activeInterface: string;
@@ -52,6 +53,7 @@ export class NetworkEventCoalescer {
   private ignoredDuplicateCount: number = 0;
   private ignoredStaleLostCount: number = 0;
   private ignoredVpnCount: number = 0;
+  private ignoredSecondaryNetCount: number = 0;
 
   public reset(): void {
     this.activePhysicalNetId = 0;
@@ -67,6 +69,7 @@ export class NetworkEventCoalescer {
     this.ignoredDuplicateCount = 0;
     this.ignoredStaleLostCount = 0;
     this.ignoredVpnCount = 0;
+    this.ignoredSecondaryNetCount = 0;
   }
 
   public evaluate(
@@ -75,7 +78,8 @@ export class NetworkEventCoalescer {
     bearers: Array<string>,
     dnsSignature: string = '',
     interfaceName: string = '',
-    routeSignature: string = ''
+    routeSignature: string = '',
+    isDefaultPhysical: boolean = true
   ): CoalescedNetworkDecision {
     this.rawCallbackCount += 1;
 
@@ -177,6 +181,48 @@ export class NetworkEventCoalescer {
       };
     }
 
+    // Ignore connection-property churn belonging to a non-active secondary physical network.
+    if (
+      eventType === 'netConnectionPropertiesChange' &&
+      this.networkAvailable &&
+      this.activePhysicalNetId > 0 &&
+      netId > 0 &&
+      netId !== this.activePhysicalNetId
+    ) {
+      this.ignoredSecondaryNetCount += 1;
+      return {
+        shouldNotifyCore: false,
+        changeKind: 'NONE',
+        effectiveAvailable: this.networkAvailable,
+        effectiveBearer: this.activeBearer,
+        effectiveNetId: this.activePhysicalNetId,
+        effectiveInterface: this.activeInterface,
+        coreNetPayload: '',
+        reason: `ignored_secondary_net_props(netId=${netId}, active=${this.activePhysicalNetId})`
+      };
+    }
+
+    // During Wi-Fi <-> Cellular handover, do not bounce activePhysicalNetId on non-default secondary callbacks.
+    if (
+      !isDefaultPhysical &&
+      this.networkAvailable &&
+      this.activePhysicalNetId > 0 &&
+      netId > 0 &&
+      netId !== this.activePhysicalNetId
+    ) {
+      this.ignoredSecondaryNetCount += 1;
+      return {
+        shouldNotifyCore: false,
+        changeKind: 'NONE',
+        effectiveAvailable: this.networkAvailable,
+        effectiveBearer: this.activeBearer,
+        effectiveNetId: this.activePhysicalNetId,
+        effectiveInterface: this.activeInterface,
+        coreNetPayload: '',
+        reason: `ignored_non_default_physical_net(netId=${netId}, active=${this.activePhysicalNetId})`
+      };
+    }
+
     const primaryBearer: string = bearers.length > 0
       ? bearers[0]
       : (this.activeBearer.length > 0 ? this.activeBearer : 'UNKNOWN');
@@ -190,17 +236,28 @@ export class NetworkEventCoalescer {
       this.activeBearer !== primaryBearer ||
       (interfaceName.length > 0 && this.activeInterface.length > 0 && this.activeInterface !== interfaceName);
 
+    // Only treat DNS / default-route signature changes as real shifts when a prior signature
+    // was already established; initial empty -> populated metadata enrichment on the same netId
+    // right after netAvailable is absorbed without firing a redundant second reset.
     const dnsChanged: boolean = !physicalChanged &&
       dnsSignature.length > 0 &&
+      this.lastDnsSignature.length > 0 &&
       this.lastDnsSignature !== dnsSignature;
     const routeChanged: boolean = !physicalChanged &&
       routeSignature.length > 0 &&
+      this.lastRouteSignature.length > 0 &&
       this.lastRouteSignature !== routeSignature;
 
     if (!physicalChanged && !dnsChanged && !routeChanged) {
-      // Absorb initial interface metadata enrichment without resetting core when netId+bearer are identical
+      // Absorb initial interface / DNS / default-route metadata enrichment without resetting core
       if (interfaceName.length > 0 && this.activeInterface.length === 0) {
         this.activeInterface = interfaceName;
+      }
+      if (dnsSignature.length > 0 && this.lastDnsSignature.length === 0) {
+        this.lastDnsSignature = dnsSignature;
+      }
+      if (routeSignature.length > 0 && this.lastRouteSignature.length === 0) {
+        this.lastRouteSignature = routeSignature;
       }
       this.ignoredDuplicateCount += 1;
       return {
@@ -272,6 +329,7 @@ export class NetworkEventCoalescer {
       ignoredDuplicateCount: this.ignoredDuplicateCount,
       ignoredStaleLostCount: this.ignoredStaleLostCount,
       ignoredVpnCount: this.ignoredVpnCount,
+      ignoredSecondaryNetCount: this.ignoredSecondaryNetCount,
       activePhysicalNetId: this.activePhysicalNetId,
       activeBearer: this.activeBearer,
       activeInterface: this.activeInterface,

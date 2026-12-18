@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -431,6 +432,221 @@ func TestPowerModeTransitionsAndGcFreeOsMemoryAB(t *testing.T) {
 	}
 	if m4 := ctrl.Metrics(); m4.ProcessRssBytes == 0 {
 		t.Fatalf("expected real ProcessRssBytes > 0 on Linux procfs, got 0")
+	}
+}
+
+func TestManagedTunFdDupCloseSafety(t *testing.T) {
+	// Real Linux socketpair simulates the OS-owned VPN TUN descriptor and kernel peer.
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatalf("Socketpair failed: %v", err)
+	}
+	osOwnedTunFd := fds[0]
+	kernelPeerFd := fds[1]
+	defer func() {
+		_ = syscall.Close(osOwnedTunFd)
+		_ = syscall.Close(kernelPeerFd)
+	}()
+
+	baselineFds := CountOpenFds()
+
+	// 5 rounds of dup -> bidirectional L3 packet I/O -> repeated idempotent Close()
+	for round := 0; round < 5; round++ {
+		managed, err := OpenManagedTunFd(osOwnedTunFd, "test-harmony-vpn")
+		if err != nil {
+			t.Fatalf("round %d OpenManagedTunFd failed: %v", round, err)
+		}
+		if managed.DupFd() == osOwnedTunFd {
+			t.Fatalf("expected dupFd != origFd")
+		}
+
+		// Outbound packet from kernelPeer -> managed.Read
+		outPkt := []byte{0x45, 0x00, 0x00, 0x1c, byte(round)}
+		if _, err := syscall.Write(kernelPeerFd, outPkt); err != nil {
+			t.Fatalf("round %d kernel write failed: %v", round, err)
+		}
+		buf := make([]byte, 64)
+		n, err := managed.Read(buf)
+		if err != nil || n != len(outPkt) || buf[4] != byte(round) {
+			t.Fatalf("round %d managed.Read got n=%d err=%v", round, n, err)
+		}
+
+		// Inbound packet from managed.Write -> kernelPeer
+		inPkt := []byte{0x45, 0x00, 0x00, 0x20, byte(round + 10)}
+		if _, err := managed.Write(inPkt); err != nil {
+			t.Fatalf("round %d managed.Write failed: %v", round, err)
+		}
+		rn, err := syscall.Read(kernelPeerFd, buf)
+		if err != nil || rn != len(inPkt) || buf[4] != byte(round+10) {
+			t.Fatalf("round %d kernel read failed rn=%d err=%v", round, rn, err)
+		}
+
+		// Repeated Close() must be idempotent and MUST NOT close osOwnedTunFd!
+		if err := managed.Close(); err != nil {
+			t.Fatalf("round %d first Close() failed: %v", round, err)
+		}
+		if err := managed.Close(); err != nil {
+			t.Fatalf("round %d second Close() must be idempotent, got err=%v", round, err)
+		}
+		if !managed.IsClosed() {
+			t.Fatalf("round %d expected IsClosed()=true", round)
+		}
+
+		// Prove osOwnedTunFd is still open and functional after managed.Close()
+		probe := []byte{0x45, 0x01}
+		if _, err := syscall.Write(osOwnedTunFd, probe); err != nil {
+			t.Fatalf("round %d OS-owned tunFd was unexpectedly closed: %v", round, err)
+		}
+		if _, err := syscall.Read(kernelPeerFd, buf); err != nil {
+			t.Fatalf("round %d kernel peer failed reading from intact OS-owned fd: %v", round, err)
+		}
+	}
+
+	// FD count must return cleanly to baseline with zero leaked dup fds
+	afterFds := CountOpenFds()
+	if afterFds > baselineFds+2 {
+		t.Fatalf("expected FD count after 5 ManagedTunFd cycles (%d) to stay at baseline (%d)", afterFds, baselineFds)
+	}
+}
+
+func TestFdBreakdownSanitizedClassification(t *testing.T) {
+	tcpSample := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
+		"   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 12345 1 0\n"
+	udpSample := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
+		"   0: 00000000:0035 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 23456 2\n"
+	unixSample := "Num       RefCount Protocol Flags    Type St Inode Path\n" +
+		"0000000000000000: 00000002 00000000 00010000 0001 01 34567 /tmp/private.sock\n"
+	nlSample := "sk               Eth Pid        Groups   Rmem     Wmem     Dump  Locks    Drops    Inode\n" +
+		"0000000000000000 0   100        00000000 0        0        0     2        0        45678\n"
+
+	inodes := ParseProcNetSocketInodes(tcpSample, "", udpSample, "", unixSample, nlSample)
+	targets := []string{
+		"socket:[12345]",
+		"socket:[23456]",
+		"socket:[34567]",
+		"socket:[45678]",
+		"socket:[99999]",
+		"pipe:[11111]",
+		"anon_inode:[eventpoll]",
+		"anon_inode:[eventfd]",
+		"/dev/null",
+		"/data/app/sandbox/secret_config.json",
+		"",
+	}
+	b := ClassifyProcFdTargets(targets, inodes)
+	if b.Total != len(targets) || b.SocketTotal != 5 || b.TcpSockets != 1 || b.UdpSockets != 1 ||
+		b.UnixSockets != 1 || b.NetlinkSockets != 1 || b.OtherSockets != 1 ||
+		b.Pipe != 1 || b.AnonInodeEventpoll != 1 || b.AnonInodeOther != 1 ||
+		b.DevNode != 1 || b.RegularFile != 1 || b.Other != 1 {
+		t.Fatalf("unexpected FdBreakdown classification: %+v", b)
+	}
+
+	live := CollectFdBreakdown()
+	if live.Total <= 0 {
+		t.Fatalf("expected positive live FdBreakdown.Total on Linux, got %+v", live)
+	}
+	sum := live.SocketTotal + live.Pipe + live.AnonInodeEventpoll + live.AnonInodeOther + live.DevNode + live.RegularFile + live.Other
+	if sum != live.Total {
+		t.Fatalf("expected breakdown categories sum (%d) == Total (%d): %+v", sum, live.Total, live)
+	}
+}
+
+func TestMultiRoundNetworkSwitchNoSwitchControlAndFatalTunExit(t *testing.T) {
+	SetNetworkAvailable(true)
+	SetSocketProtector(func(fd int) int32 { return 0 })
+	defer func() {
+		SetNetworkAvailable(true)
+		SetSocketProtector(nil)
+	}()
+
+	// 1. No-switch control baseline: steady Wi-Fi produces 0 switches & 0 core resets.
+	controlBackend := &fakeBackend{linked: true}
+	controlCtrl := NewController(controlBackend)
+	if res := controlCtrl.Start(StartParams{TunFd: 40, ConfigJSON: validTestConfig, MemLimitMB: 40}); !res.OK {
+		t.Fatalf("control start failed: %+v", res)
+	}
+	if m := controlCtrl.Metrics(); m.NetworkSwitches != 0 || m.CoreResetCount != 0 || !m.TunChannelAlive || m.FdBreakdown.Total <= 0 {
+		t.Fatalf("unexpected no-switch control metrics: %+v", m)
+	}
+	controlCtrl.Stop()
+
+	// 2. Three continuous rounds of Wi-Fi -> Cellular -> Offline -> Wi-Fi with duplicate callbacks and stale netLost
+	fb := &fakeBackend{linked: true}
+	ctrl := NewController(fb)
+	if res := ctrl.Start(StartParams{TunFd: 41, ConfigJSON: validTestConfig, MemLimitMB: 40}); !res.OK {
+		t.Fatalf("switch-test start failed: %+v", res)
+	}
+	preSwitchFds := ctrl.Metrics().OpenFdCount
+
+	netID := 200
+	for round := 0; round < 3; round++ {
+		wifiID := netID
+		netID++
+		cellID := netID
+		netID++
+
+		// Establish Wi-Fi + duplicate burst
+		ctrl.NotifyNetworkChange("WIFI|wlan0|r1#d1", wifiID, true)
+		ctrl.NotifyNetworkChange("WIFI|wlan0|r1#d1", wifiID, true)
+
+		// Handover to Cellular + delayed stale netLost for previous Wi-Fi (must be ignored!)
+		ctrl.NotifyNetworkChange("CELLULAR|rmnet0|r2#d2", cellID, true)
+		ctrl.NotifyNetworkChange("LOST", wifiID, false)
+
+		// Airplane mode ON (duplicate LOST coalesced) + offline dial abort verified
+		ctrl.NotifyNetworkChange("LOST", cellID, false)
+		ctrl.NotifyNetworkChange("LOST", cellID, false)
+		if err := ProtectSocket(88); err == nil || !strings.Contains(err.Error(), ErrNetworkOffline) {
+			t.Fatalf("round %d expected offline dial fast-abort, got err=%v", round, err)
+		}
+	}
+	// Restore Wi-Fi cleanly after 3 rounds
+	ctrl.NotifyNetworkChange("WIFI|wlan0|r3#d3", netID, true)
+
+	m := ctrl.Metrics()
+	// 3 rounds x (WIFI + CELL + LOST) + 1 final WIFI = 10 effective physical switches,
+	// 1:1 router/interface reset ratio (no redundant double/triple resets!).
+	if m.NetworkSwitches != 10 || m.CoreResetCount != 10 || m.RouterResetCount != 10 || m.InterfaceResetCount != 10 {
+		t.Fatalf("expected exact 1:1 switch-to-reset counts (10), got %+v", m)
+	}
+	if m.OfflineDialAborts < 3 {
+		t.Fatalf("expected >= 3 OfflineDialAborts across 3 offline rounds, got %d", m.OfflineDialAborts)
+	}
+	if m.OpenFdCount > preSwitchFds+4 {
+		t.Fatalf("expected FD baseline not to grow across 3 switch rounds: pre=%d post=%d", preSwitchFds, m.OpenFdCount)
+	}
+
+	// 3. Fatal TUN channel goroutine exit MUST flip Running=false, TunChannelAlive=false, ERR_TUN_IO_EXITED
+	activeSess := ctrl.Status().SessionID
+	if fb.lastParams.OnTunFatal == nil {
+		t.Fatalf("expected Controller.Start to register OnTunFatal callback")
+	}
+	fb.lastParams.OnTunFatal(errors.New("read harmony-vpn: bad file descriptor"))
+	stFatal := ctrl.Status()
+	mFatal := ctrl.Metrics()
+	if stFatal.Running || stFatal.TunChannelAlive || stFatal.LastErrorCode != ErrTunIoExited {
+		t.Fatalf("expected fatal TUN exit to clear Running and report %s, got %+v", ErrTunIoExited, stFatal)
+	}
+	if mFatal.Running || mFatal.TunChannelAlive || mFatal.LastErrorCode != ErrTunIoExited {
+		t.Fatalf("expected Metrics after fatal TUN exit to reflect dead channel, got %+v", mFatal)
+	}
+
+	// Starting a new session after fatal TUN exit must clean up defunct instance and succeed!
+	if restartRes := ctrl.Start(StartParams{TunFd: 42, ConfigJSON: validTestConfig, MemLimitMB: 40}); !restartRes.OK || !restartRes.Running {
+		t.Fatalf("expected recovery Start after fatal TUN exit to succeed, got %+v", restartRes)
+	}
+	// Stale fatal callback from older sessionID must NOT clobber the newly restarted session!
+	ctrl.ReportTunFatal(activeSess, errors.New("stale old session EOF"))
+	if stNew := ctrl.Status(); !stNew.Running || !stNew.TunChannelAlive || stNew.SessionID == activeSess {
+		t.Fatalf("stale ReportTunFatal corrupted newly started session: %+v", stNew)
+	}
+
+	// Repeated Stop() must be idempotent
+	if s1 := ctrl.Stop(); !s1.OK || s1.Running || s1.TunFd != -1 {
+		t.Fatalf("first Stop failed: %+v", s1)
+	}
+	if s2 := ctrl.Stop(); !s2.OK || s2.Running || s2.TunFd != -1 {
+		t.Fatalf("second Stop must be idempotent: %+v", s2)
 	}
 }
 

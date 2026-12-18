@@ -254,6 +254,17 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const selfBundle: string = want.bundleName ?? 'com.linkflow.harmonyos.probe';
     const descriptor: ValidatedVpnDescriptor = VpnConfigRules.buildProbeDescriptor(request, selfBundle);
 
+    // Local device-test boundary: keep Stage 2 test traffic strictly scoped to the system browser,
+    // and require Stage 1 probe / Dry-Run modes to keep default route disabled.
+    const scopedToBrowser: boolean = descriptor.trustedApplications.length === 1 &&
+      descriptor.trustedApplications[0] === 'com.huawei.hmos.browser' &&
+      descriptor.blockedApplications.length === 0;
+    const realProxyMode: boolean = request.enableSingBoxCore === true && request.isDryRunOnly === false;
+    if (!scopedToBrowser || (request.isDefaultRoute && !realProxyMode)) {
+      descriptor.errors.push('本机测试仅允许系统浏览器。基础探针和 Dry-Run 必须关闭默认路由。');
+      descriptor.valid = false;
+    }
+
     if (!descriptor.valid) {
       const failSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
         ExtensionLifecycleState.ERROR,
@@ -389,7 +400,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       splitCount = descriptor.blockedApplications.length;
     }
     this.appliedSplitCount = splitCount;
-    this.currentTunMtu = vpnConfig.mtu;
+    this.currentTunMtu = descriptor.mtu;
 
     // Step 3: Call VpnConnection.create(vpnConfig) to obtain real TUN file descriptor
     try {
@@ -709,11 +720,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.prevObservedRxBytes = curRx;
     this.prevObservedTxBytes = curTx;
 
+    const tunAlive: boolean = raw.tunChannelAlive !== false;
+    const coreActuallyRunning: boolean = raw.running === true && tunAlive;
+
     const metrics: ExtensionCoreMetrics = {
       sessionId: raw.sessionId,
-      running: raw.running,
+      running: coreActuallyRunning,
+      tunChannelAlive: tunAlive,
       uptimeMs: raw.uptimeMs,
-      tunInterface: raw.tunInterface ?? 'vpn-tun',
+      tunInterface: raw.tunInterface ?? 'linkflow-fd',
       tunRxBytes: curRx,
       tunTxBytes: curTx,
       tunRxPackets: raw.tunRxPackets ?? 0,
@@ -741,15 +756,52 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       powerScenario: this.lastPowerScenario,
       thermalLevel: this.lastThermalLevel,
       openFdCount: raw.openFdCount ?? -1,
+      fdBreakdown: raw.fdBreakdown,
       rawNetworkEvents: raw.rawNetworkEvents ?? 0,
       networkSwitches: raw.networkSwitches ?? 0,
       coreResetCount: raw.coreResetCount ?? 0,
       routerResetCount: raw.routerResetCount ?? 0,
       interfaceResetCount: raw.interfaceResetCount ?? 0,
       offlineDialAborts: raw.offlineDialAborts ?? 0,
+      lastErrorCode: raw.lastErrorCode,
       sampledAtMs: now
     };
     this.lastCoreMetrics = metrics;
+
+    if (!coreActuallyRunning) {
+      this.coreRunning = false;
+      const errCode: string = raw.lastErrorCode !== undefined && raw.lastErrorCode.length > 0
+        ? raw.lastErrorCode
+        : 'ERR_TUN_IO_EXITED';
+      const errNote: string = `Detected unexpected core/TUN channel exit (${errCode}); triggering L2 recovery.`;
+      const deadSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
+        ExtensionLifecycleState.ERROR,
+        Stage1ProbePhase.ERROR,
+        ConnectionState.RETRYING,
+        true
+      );
+      deadSnap.tunFd = this.currentTunFd;
+      deadSnap.dataPlaneAttached = false;
+      deadSnap.coreRunning = false;
+      deadSnap.coreErrorCode = errCode;
+      deadSnap.lastErrorCode = -2006;
+      deadSnap.lastErrorMessage = errNote;
+      deadSnap.coreMetrics = metrics;
+      deadSnap.note = errNote;
+      this.saveExtensionSnapshot(deadSnap);
+      this.recordEvent('vpn', 'error', -2006, `[ext] ${errNote}`);
+      this.publishStateEvent(VPN_EVENT_CODE_ERROR, errNote);
+      if (this.recoveryExecutor !== null) {
+        this.recoveryExecutor.reportFault(
+          this.activeGeneration,
+          `tun_exit:${raw.sessionId}:${errCode}`,
+          errCode,
+          errNote,
+          'LEVEL_2_CORE_RESTART'
+        );
+      }
+      return;
+    }
 
     const snap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
       ExtensionLifecycleState.ACTIVE,
@@ -759,7 +811,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     );
     snap.tunFd = this.currentTunFd;
     snap.dataPlaneAttached = true;
-    snap.coreRunning = raw.running;
+    snap.coreRunning = true;
     snap.coreMetrics = metrics;
     snap.note = triggerReason;
     this.saveExtensionSnapshot(snap);
@@ -897,6 +949,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   private registerCommandWatcher(): void {
+    this.unregisterCommandWatcher();
     if (this.bridge === null) {
       return;
     }
@@ -993,6 +1046,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   private registerPowerAndThermalObservers(): void {
+    this.unregisterPowerAndThermalObservers();
     try {
       const subInfo: commonEventManager.CommonEventSubscribeInfo = {
         events: [
@@ -1175,6 +1229,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   private registerNetworkObserver(): void {
+    this.unregisterNetworkObserver();
     try {
       const conn: connection.NetConnection = connection.createNetConnection();
       conn.on('netAvailable', (netHandle: connection.NetHandle) => {
@@ -1182,13 +1237,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         const digest: SafePropsDigest = bearers.indexOf('VPN') >= 0
           ? { interfaceName: '', dnsSignature: '', routeSignature: '' }
           : this.readSafeNetDigest(netHandle);
+        const isDefPhysical: boolean = this.isDefaultPhysicalNet(netHandle.netId);
         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate(
           'netAvailable',
           netHandle.netId,
           bearers,
           digest.dnsSignature,
           digest.interfaceName,
-          digest.routeSignature
+          digest.routeSignature,
+          isDefPhysical
         );
         this.applyCoalescedNetworkDecision('netAvailable', netHandle.netId, decision);
       });
@@ -1197,13 +1254,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         const digest: SafePropsDigest = bearers.indexOf('VPN') >= 0
           ? { interfaceName: '', dnsSignature: '', routeSignature: '' }
           : this.readSafeNetDigest(data.netHandle);
+        const isDefPhysical: boolean = this.isDefaultPhysicalNet(data.netHandle.netId);
         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate(
           'netCapabilitiesChange',
           data.netHandle.netId,
           bearers,
           digest.dnsSignature,
           digest.interfaceName,
-          digest.routeSignature
+          digest.routeSignature,
+          isDefPhysical
         );
         this.applyCoalescedNetworkDecision('netCapabilitiesChange', data.netHandle.netId, decision);
       });
@@ -1218,13 +1277,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
             return;
           }
           const digest: SafePropsDigest = this.extractSafePropsDigest(data.connectionProperties);
+          const isDefPhysical: boolean = this.isDefaultPhysicalNet(data.netHandle.netId);
           const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate(
             'netConnectionPropertiesChange',
             data.netHandle.netId,
             bearers,
             digest.dnsSignature,
             digest.interfaceName,
-            digest.routeSignature
+            digest.routeSignature,
+            isDefPhysical
           );
           this.applyCoalescedNetworkDecision('netConnectionPropertiesChange', data.netHandle.netId, decision);
         });
@@ -1248,6 +1309,25 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     } catch (err) {
       const error: BusinessError = err as BusinessError;
       this.recordEvent('network', 'warn', error.code ?? -1, '[ext] registerNetworkObserver exception');
+    }
+  }
+
+  private isDefaultPhysicalNet(candidateNetId: number): boolean {
+    if (candidateNetId <= 0) {
+      return false;
+    }
+    try {
+      const defNet: connection.NetHandle = connection.getDefaultNetSync();
+      if (defNet.netId <= 0) {
+        return true;
+      }
+      const defBearers: Array<string> = this.readSafeNetBearers(defNet);
+      if (defBearers.indexOf('VPN') >= 0) {
+        return true;
+      }
+      return defNet.netId === candidateNetId;
+    } catch (_err) {
+      return true;
     }
   }
 
@@ -1324,31 +1404,42 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return { interfaceName: '', dnsSignature: '', routeSignature: '' };
     }
     const ifName: string = props.interfaceName ?? '';
+    const dnsSeen: Set<string> = new Set<string>();
     const dnsList: Array<string> = [];
     if (props.dnses !== undefined && props.dnses !== null) {
       for (let i = 0; i < props.dnses.length; i++) {
-        const addr: string = props.dnses[i].address ?? '';
-        if (addr.length > 0) {
+        const addr: string = (props.dnses[i].address ?? '').trim();
+        if (addr.length > 0 && !dnsSeen.has(addr)) {
+          dnsSeen.add(addr);
           dnsList.push(addr);
         }
       }
     }
     dnsList.sort();
 
+    // Hash ONLY default routes (isDefaultRoute === true) to ignore transient IPv6 link-local /
+    // neighbor / per-prefix route churn that otherwise causes redundant SOFT_DNS_ROUTE resets.
+    const routeSeen: Set<string> = new Set<string>();
     const routeList: Array<string> = [];
     if (props.routes !== undefined && props.routes !== null) {
       for (let i = 0; i < props.routes.length; i++) {
         const r = props.routes[i];
+        if (!r.isDefaultRoute) {
+          continue;
+        }
         const dst: string = r.destination?.address?.address ?? '';
         const plen: number = r.destination?.prefixLength ?? 0;
         const gw: string = r.gateway?.address ?? '';
-        const isDef: string = r.isDefaultRoute ? 'D' : 'N';
-        routeList.push(`${dst}/${plen}>${gw}:${isDef}`);
+        const tuple: string = `${dst}/${plen}>${gw}:D`;
+        if (!routeSeen.has(tuple)) {
+          routeSeen.add(tuple);
+          routeList.push(tuple);
+        }
       }
     }
     routeList.sort();
 
-    // Hash DNS and route tuples so ISP IPs/gateways never leave the device in logs or snapshots.
+    // Hash DNS and default-route tuples so ISP IPs/gateways never leave the device in logs or snapshots.
     const dnsSig: string = dnsList.length > 0 ? `d${dnsList.length}:${this.hashString(dnsList.join(','))}` : '';
     const routeSig: string = routeList.length > 0 ? `r${routeList.length}:${this.hashString(routeList.join(','))}` : '';
     return {
