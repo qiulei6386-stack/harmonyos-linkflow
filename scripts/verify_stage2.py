@@ -110,9 +110,13 @@ def main() -> int:
             "ProfileConfigManager.ets",
             "ReconnectPolicy.ets",
             "TelemetryMetrics.ets",
+            "TrafficRateTracker.ets",
             "NativeCoreAdapter.ets",
+            "NetworkEventCoalescer.ets",
+            "RetryScheduler.ets",
             "ConnectionController.ets",
             "ConnectionDiagnostics.ets",
+            "EndToEndProbeService.ets",
             "NotificationCardFormatter.ets",
             "ConnectionNotificationService.ets",
         ):
@@ -125,33 +129,49 @@ def main() -> int:
             if "@kit.ArkUI" in src:
                 errors.append(f"{ef}: ets/core must stay decoupled from @kit.ArkUI")
 
+    research_doc = REPO_ROOT / "docs" / "clashbox-funbox-stability-research.md"
+    if not research_doc.is_file():
+        errors.append("Missing docs/clashbox-funbox-stability-research.md")
+
     tpl_path = REPO_ROOT / "tests" / "stage2" / "device_evidence_template.json"
     if not tpl_path.is_file():
         errors.append("Missing tests/stage2/device_evidence_template.json")
     else:
         try:
-            json.loads(tpl_path.read_text(encoding="utf-8"))
+            tpl = json.loads(tpl_path.read_text(encoding="utf-8"))
+            groups = set(tpl.get("comparisonGroups", []))
+            if "clashbox_baseline" not in groups or "no_vpn_idle_baseline" not in groups:
+                errors.append("device_evidence_template.json missing required comparisonGroups")
+            rounds = tpl.get("rounds", [])
+            idle_hours = {r.get("targetDurationHours") for r in rounds if r.get("scenario") == "completely_idle"}
+            active_hours = {r.get("targetDurationHours") for r in rounds if r.get("scenario") == "continuous_active"}
+            for req_h in (2, 8, 24, 48, 72):
+                if req_h not in idle_hours:
+                    errors.append(f"device_evidence_template.json missing completely_idle round for {req_h}h")
+                if req_h not in active_hours:
+                    errors.append(f"device_evidence_template.json missing continuous_active round for {req_h}h")
         except Exception as exc:
             errors.append(f"Invalid JSON in device_evidence_template.json: {exc}")
 
-    # 6. Verify historical Stage 1 evidence & b6db4cd acceptance docs were NOT overwritten
+    # 6. Verify historical Stage 1 evidence & baseline/stability docs were NOT overwritten since 36c2931
     diff_ev = subprocess.run(
         [
             "git",
             "diff",
-            "b6db4cd",
+            "36c2931",
             "--",
             "docs/stage1-device-test-report.md",
             "tests/stage1/device_evidence.json",
             "docs/requirements-baseline.md",
             "docs/stability-acceptance.md",
+            "docs/stage2-background-stability-and-power.md",
         ],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
     )
     if diff_ev.returncode != 0 or diff_ev.stdout.strip():
-        errors.append("Historical Stage 1 evidence or b6db4cd acceptance docs were unexpectedly modified!")
+        errors.append("Historical Stage 1 evidence or 36c2931 baseline/stability docs were unexpectedly modified!")
 
     # 7. Verify build script syntax and ELF verifier self-test
     sh_chk = subprocess.run(["bash", "-n", str(REPO_ROOT / "scripts" / "build_libsingbox_ohos.sh")], capture_output=True, text=True)

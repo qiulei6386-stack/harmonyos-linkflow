@@ -8,6 +8,8 @@ export interface NotificationFormatInput {
   txBytes: number;
   rxRateBps: number;
   txRateBps: number;
+  hasTrafficData?: boolean;
+  healthHint?: string;
 }
 
 export interface NotificationCardPayload {
@@ -58,19 +60,23 @@ export class NotificationCardFormatter {
       };
     }
 
+    const hasTraffic: boolean = input.hasTrafficData !== false;
     const dur: string = NotificationCardFormatter.formatDuration(input.connectedDurationMs);
     const upRate: string = NotificationCardFormatter.formatRate(input.txRateBps);
     const downRate: string = NotificationCardFormatter.formatRate(input.rxRateBps);
     const totalTx: string = NotificationCardFormatter.formatBytes(input.txBytes);
     const totalRx: string = NotificationCardFormatter.formatBytes(input.rxBytes);
+    const cleanHint: string = input.healthHint !== undefined && input.healthHint.trim().length > 0
+      ? ` · ${input.healthHint.trim()}`
+      : '';
 
     let title: string = 'LinkFlow';
     let text: string = '';
 
     switch (input.state) {
       case ConnectionState.CONNECTED:
-        title = 'LinkFlow 已连接';
-        text = `时长 ${dur} · ↑${upRate} ↓${downRate}`;
+        title = `LinkFlow 已连接${cleanHint}`;
+        text = hasTraffic ? `时长 ${dur} · ↑${upRate} ↓${downRate}` : `时长 ${dur} · 速率 暂无数据`;
         break;
       case ConnectionState.CONNECTING:
         title = 'LinkFlow 连接中';
@@ -99,9 +105,10 @@ export class NotificationCardFormatter {
     }
 
     // Lock-screen safe: strictly no server domain/IP, node labels, credentials, or user data.
-    const additionalText: string = input.state === ConnectionState.CONNECTED
-      ? `累计 ↑${totalTx} ↓${totalRx}`
-      : '点击管理连接';
+    let additionalText: string = '点击管理连接';
+    if (input.state === ConnectionState.CONNECTED) {
+      additionalText = hasTraffic ? `累计 ↑${totalTx} ↓${totalRx}` : '累计流量 暂无数据';
+    }
 
     return {
       title: Sanitizer.redactText(title),

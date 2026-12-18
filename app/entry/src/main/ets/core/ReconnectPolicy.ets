@@ -286,7 +286,11 @@ export class ReconnectPolicy {
     };
   }
 
-  public static recommendedPowerTuning(isScreenActive: boolean, systemPowerMode: number): PowerTuningRecommendation {
+  public static recommendedPowerTuning(
+    isUiVisible: boolean,
+    isScreenActive: boolean,
+    systemPowerMode: number
+  ): PowerTuningRecommendation {
     // power.DevicePowerMode: MODE_POWER_SAVE = 601, MODE_EXTREME_POWER_SAVE = 603 in HarmonyOS
     if (!isScreenActive) {
       return {
@@ -299,13 +303,13 @@ export class ReconnectPolicy {
       return {
         powerMode: 'power_save',
         memLimitMb: 32,
-        uiPollingEnabled: true
+        uiPollingEnabled: isUiVisible
       };
     }
     return {
       powerMode: 'normal',
       memLimitMb: 40,
-      uiPollingEnabled: true
+      uiPollingEnabled: isUiVisible
     };
   }
 }

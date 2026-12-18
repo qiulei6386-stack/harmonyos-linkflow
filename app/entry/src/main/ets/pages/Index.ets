@@ -18,6 +18,8 @@ import { VpnConfigRules } from '../common/VpnConfigRules';
 import { SystemProbeService } from '../services/SystemProbeService';
 import { ConnectionController } from '../core/ConnectionController';
 import type { Stage2NativeProbeSummary } from '../core/ConnectionController';
+import type { LayeredConnectionEvidence } from '../core/ConnectionDiagnostics';
+import { NotificationCardFormatter } from '../core/NotificationCardFormatter';
 import type { ConnectionStateSnapshot } from '../core/ConnectionStateMachine';
 import { ProfileConfigManager } from '../core/ProfileConfigManager';
 import type {
@@ -27,6 +29,7 @@ import type {
   TunRuntimeConfig
 } from '../core/ProfileConfigManager';
 import type { StabilityTelemetrySnapshot } from '../core/TelemetryMetrics';
+import type { TrafficRateSample } from '../core/TrafficRateTracker';
 
 @Entry
 @Component
@@ -62,8 +65,11 @@ struct Index {
   };
   @State private stage2Telemetry: StabilityTelemetrySnapshot | null = null;
   @State private nativeProbe: Stage2NativeProbeSummary | null = null;
+  @State private stage2Evidence: LayeredConnectionEvidence | null = null;
+  @State private stage2Rates: TrafficRateSample | null = null;
   @State private stage2ConfigSummary: string = '尚未校验 Stage 2 配置';
   @State private stage2NotifyStatus: string = '通知状态待检查';
+  @State private stage2ProbeUrlInput: string = '';
   @State private stage2ExportPath: string = '';
   @State private stage2DryRunMode: boolean = true;
 
@@ -95,6 +101,9 @@ struct Index {
 
   onPageShow(): void {
     this.uiVisible = true;
+    if (this.probeService !== null) {
+      this.powerSnapshot = this.probeService.samplePowerAndDevice();
+    }
     if (this.connectionController !== null) {
       this.connectionController.onVisibilityChanged(true, this.powerSnapshot);
     }
@@ -112,6 +121,9 @@ struct Index {
   onPageHide(): void {
     this.uiVisible = false;
     this.stopRefreshTimer();
+    if (this.probeService !== null) {
+      this.powerSnapshot = this.probeService.samplePowerAndDevice();
+    }
     if (this.connectionController !== null) {
       this.connectionController.onVisibilityChanged(false, this.powerSnapshot);
     }
@@ -160,6 +172,8 @@ struct Index {
     }
     this.stage2State = this.connectionController.syncStateFromRuntime();
     this.stage2Telemetry = this.connectionController.getTelemetrySnapshot();
+    this.stage2Evidence = this.connectionController.getLayeredEvidence();
+    this.stage2Rates = this.connectionController.getLatestTrafficRate();
     this.stage2ConfigSummary = this.connectionController.getLastConfigSummary();
     this.stage2NotifyStatus = this.connectionController.getNotificationStatus().statusNote;
   }
@@ -747,6 +761,35 @@ struct Index {
               Text(`TUN fd: ${this.stage2State.tunFd} | coreRunning: ${this.stage2State.coreRunning} | verified: ${this.stage2State.dataPlaneVerified}`)
                 .fontSize(11)
                 .fontColor('#E2E8F0')
+              if (this.stage2Evidence !== null) {
+                Text(`健康判定 [${this.stage2Evidence.healthAssessment.verdict}]: ${this.stage2Evidence.healthAssessment.summary}`)
+                  .fontSize(11)
+                  .fontColor(this.stage2Evidence.healthAssessment.isFakeConnectionSuspected ? '#F59E0B' : '#4DA3FF')
+                Text(
+                  `五层证据 · 宿主=${this.stage2Evidence.hostApp.lifecycleState} | VPN存活=${this.stage2Evidence.vpnService.extensionAlive} | ` +
+                  `核心=${this.stage2Evidence.singBoxCore.running} | TUN=${this.stage2Evidence.tunForwarding.observationState} | 端到端=${this.stage2Evidence.endToEnd.status}`
+                )
+                  .fontSize(11)
+                  .fontColor('#94A3B8')
+              }
+              if (
+                this.stage2Telemetry !== null &&
+                this.stage2Telemetry.latestCoreMetrics !== null &&
+                this.stage2Rates !== null
+              ) {
+                Text(
+                  `实时速度 ↑${NotificationCardFormatter.formatRate(this.stage2Rates.txRateBps)} ` +
+                  `↓${NotificationCardFormatter.formatRate(this.stage2Rates.rxRateBps)} | ` +
+                  `累计 ↑${NotificationCardFormatter.formatBytes(this.stage2Rates.txBytes)} ` +
+                  `↓${NotificationCardFormatter.formatBytes(this.stage2Rates.rxBytes)}`
+                )
+                  .fontSize(11)
+                  .fontColor('#22C55E')
+              } else {
+                Text('实时速度 暂无数据 | 累计流量 暂无数据（等待核心回传真实 TUN 计数）')
+                  .fontSize(11)
+                  .fontColor('#94A3B8')
+              }
               Text(`说明: ${this.stage2State.reason}`)
                 .fontSize(11)
                 .fontColor('#94A3B8')
@@ -771,11 +814,20 @@ struct Index {
                 .fontColor('#94A3B8')
               if (this.stage2Telemetry !== null) {
                 Text(
-                  `遥测指标 · 会话=${this.stage2Telemetry.sessionStartCount} 重连=${this.stage2Telemetry.reconnectAttemptCount} ` +
-                  `切网=${this.stage2Telemetry.networkSwitchCount} 回收=${this.stage2Telemetry.serviceReclaimCount}`
+                  `遥测 · 会话=${this.stage2Telemetry.sessionStartCount} 非计划断线=${this.stage2Telemetry.unplannedDisconnectCount} ` +
+                  `假连接=${this.stage2Telemetry.fakeConnectionDetectedCount} 切网=${this.stage2Telemetry.networkSwitchCount} 回收=${this.stage2Telemetry.serviceReclaimCount}`
                 )
                   .fontSize(11)
                   .fontColor('#64748B')
+                if (this.stage2Telemetry.latestCoreMetrics !== null) {
+                  Text(
+                    `核心资源 · 接口=${this.stage2Telemetry.latestCoreMetrics.tunInterface ?? 'vpn-tun'} ` +
+                    `丢包(rx/tx)=${this.stage2Telemetry.latestCoreMetrics.tunRxDrops ?? 0}/${this.stage2Telemetry.latestCoreMetrics.tunTxDrops ?? 0} ` +
+                    `连接=${this.stage2Telemetry.latestCoreMetrics.activeConnections ?? 0} FD=${this.stage2Telemetry.latestCoreMetrics.openFdCount ?? -1}`
+                  )
+                    .fontSize(11)
+                    .fontColor('#64748B')
+                }
               }
             }
             .alignItems(HorizontalAlign.Start)
@@ -790,6 +842,39 @@ struct Index {
                 .selectedColor('#2F80FF')
                 .onChange((isOn: boolean) => {
                   this.stage2DryRunMode = isOn;
+                })
+            }
+            .width('100%')
+
+            Row({ space: 8 }) {
+              TextInput({
+                placeholder: '输入授权端到端验证 URL (https://...)，默认留空',
+                text: this.stage2ProbeUrlInput
+              })
+                .fontSize(12)
+                .fontColor('#F8FAFC')
+                .placeholderColor('#64748B')
+                .backgroundColor('#1A2433')
+                .borderRadius(8)
+                .layoutWeight(1)
+                .onChange((val: string) => {
+                  this.stage2ProbeUrlInput = val;
+                })
+              Button('验证端到端(防假连接)')
+                .fontSize(11)
+                .height(36)
+                .backgroundColor('#1A2433')
+                .fontColor('#4DA3FF')
+                .border({ width: 1, color: '#233044' })
+                .onClick(() => {
+                  if (this.connectionController !== null) {
+                    void this.connectionController.runAuthorizedEndToEndVerify(
+                      this.stage2ProbeUrlInput,
+                      true
+                    ).then(() => {
+                      this.syncFromBridge();
+                    });
+                  }
                 })
             }
             .width('100%')

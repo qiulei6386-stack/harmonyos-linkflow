@@ -5,6 +5,17 @@ export interface CoreRuntimeMetricsSnapshot {
   sessionId: number;
   running: boolean;
   uptimeMs: number;
+  tunInterface?: string;
+  tunRxBytes?: number;
+  tunTxBytes?: number;
+  tunRxPackets?: number;
+  tunTxPackets?: number;
+  tunRxErrors?: number;
+  tunTxErrors?: number;
+  tunRxDrops?: number;
+  tunTxDrops?: number;
+  activeConnections?: number;
+  openFdCount?: number;
   startCount: number;
   startFailureCount: number;
   stopCount: number;
@@ -23,13 +34,20 @@ export interface StabilityTelemetrySnapshot {
   sessionStartCount: number;
   connectedSuccessCount: number;
   disconnectCount: number;
+  unplannedDisconnectCount: number;
   reconnectAttemptCount: number;
   reconnectSuccessCount: number;
+  autoRecoverySuccessCount: number;
+  fakeConnectionDetectedCount: number;
+  manualInterventionCount: number;
   networkSwitchCount: number;
   serviceReclaimCount: number;
   authDeniedCount: number;
   activeSessionUptimeMs: number;
   cumulativeConnectedDurationMs: number;
+  longestOutageMs: number;
+  lastEndToEndLatencyMs: number;
+  recoveryDurationsMs: Array<number>;
   lastDisconnectReason: string;
   disconnectReasonCounts: Array<string>;
   latestPowerSnapshot: PowerSnapshot | null;
@@ -38,19 +56,27 @@ export interface StabilityTelemetrySnapshot {
 }
 
 const MAX_EVENT_MARKERS: number = 60;
+const MAX_RECOVERY_SAMPLES: number = 40;
 
 export class TelemetryMetrics {
   private sessionStartCount: number = 0;
   private connectedSuccessCount: number = 0;
   private disconnectCount: number = 0;
+  private unplannedDisconnectCount: number = 0;
   private reconnectAttemptCount: number = 0;
   private reconnectSuccessCount: number = 0;
+  private autoRecoverySuccessCount: number = 0;
+  private fakeConnectionDetectedCount: number = 0;
+  private manualInterventionCount: number = 0;
   private networkSwitchCount: number = 0;
   private serviceReclaimCount: number = 0;
   private authDeniedCount: number = 0;
 
   private activeConnectedSinceMs: number = 0;
   private cumulativeConnectedDurationMs: number = 0;
+  private longestOutageMs: number = 0;
+  private lastEndToEndLatencyMs: number = 0;
+  private recoveryDurationsMs: Array<number> = [];
   private lastDisconnectReason: string = '';
   private reasonHistogram: Map<string, number> = new Map<string, number>();
   private latestPowerSnapshot: PowerSnapshot | null = null;
@@ -73,14 +99,46 @@ export class TelemetryMetrics {
     this.reconnectAttemptCount += 1;
   }
 
-  public recordDisconnect(reason: string, nowMs: number): void {
+  public recordDisconnect(reason: string, nowMs: number, unplanned: boolean = false): void {
     this.closeActiveUptime(nowMs);
     this.disconnectCount += 1;
+    if (unplanned) {
+      this.unplannedDisconnectCount += 1;
+    }
     const cleanReason: string = Sanitizer.redactText(reason.trim());
     const key: string = cleanReason.length > 0 ? cleanReason : 'unspecified';
     this.lastDisconnectReason = key;
     const prevCount: number = this.reasonHistogram.get(key) ?? 0;
     this.reasonHistogram.set(key, prevCount + 1);
+  }
+
+  public recordFakeConnectionDetected(reason: string, nowMs: number): void {
+    this.fakeConnectionDetectedCount += 1;
+    this.recordMarker(`fake_conn@${nowMs}:${reason}`);
+  }
+
+  public recordRecoveryCompleted(durationMs: number, nowMs: number): void {
+    const safeDur: number = durationMs >= 0 ? durationMs : 0;
+    this.autoRecoverySuccessCount += 1;
+    this.recoveryDurationsMs.push(safeDur);
+    if (this.recoveryDurationsMs.length > MAX_RECOVERY_SAMPLES) {
+      this.recoveryDurationsMs.shift();
+    }
+    if (safeDur > this.longestOutageMs) {
+      this.longestOutageMs = safeDur;
+    }
+    this.recordMarker(`recovered_in_${safeDur}ms@${nowMs}`);
+  }
+
+  public recordManualIntervention(reason: string): void {
+    this.manualInterventionCount += 1;
+    this.recordMarker(`manual:${reason}`);
+  }
+
+  public recordEndToEndLatency(latencyMs: number): void {
+    if (latencyMs >= 0) {
+      this.lastEndToEndLatencyMs = latencyMs;
+    }
   }
 
   public recordNetworkSwitch(): void {
@@ -90,6 +148,7 @@ export class TelemetryMetrics {
   public recordServiceReclaim(nowMs: number): void {
     this.closeActiveUptime(nowMs);
     this.serviceReclaimCount += 1;
+    this.unplannedDisconnectCount += 1;
     this.recordMarker(`service_reclaimed@${nowMs}`);
   }
 
@@ -125,18 +184,29 @@ export class TelemetryMetrics {
     for (let i = 0; i < this.appEventMarkers.length; i++) {
       markersCopy.push(this.appEventMarkers[i]);
     }
+    const recoveriesCopy: Array<number> = [];
+    for (let i = 0; i < this.recoveryDurationsMs.length; i++) {
+      recoveriesCopy.push(this.recoveryDurationsMs[i]);
+    }
     return {
       collectedAtMs: nowMs,
       sessionStartCount: this.sessionStartCount,
       connectedSuccessCount: this.connectedSuccessCount,
       disconnectCount: this.disconnectCount,
+      unplannedDisconnectCount: this.unplannedDisconnectCount,
       reconnectAttemptCount: this.reconnectAttemptCount,
       reconnectSuccessCount: this.reconnectSuccessCount,
+      autoRecoverySuccessCount: this.autoRecoverySuccessCount,
+      fakeConnectionDetectedCount: this.fakeConnectionDetectedCount,
+      manualInterventionCount: this.manualInterventionCount,
       networkSwitchCount: this.networkSwitchCount,
       serviceReclaimCount: this.serviceReclaimCount,
       authDeniedCount: this.authDeniedCount,
       activeSessionUptimeMs: activeUptime,
       cumulativeConnectedDurationMs: this.cumulativeConnectedDurationMs + activeUptime,
+      longestOutageMs: this.longestOutageMs,
+      lastEndToEndLatencyMs: this.lastEndToEndLatencyMs,
+      recoveryDurationsMs: recoveriesCopy,
       lastDisconnectReason: this.lastDisconnectReason,
       disconnectReasonCounts: reasonSummary,
       latestPowerSnapshot: this.latestPowerSnapshot,

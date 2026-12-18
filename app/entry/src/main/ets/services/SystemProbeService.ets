@@ -451,7 +451,17 @@ export class SystemProbeService {
     try {
       const conn: connection.NetConnection = connection.createNetConnection();
       conn.on('netAvailable', (netHandle: connection.NetHandle) => {
-        this.recordUiNetworkEvent('netAvailable', netHandle.netId, [], 'Default physical/active net available');
+        let bearers: Array<string> = [];
+        try {
+          const caps: connection.NetCapabilities = connection.getNetCapabilitiesSync(netHandle);
+          bearers = this.mapBearers(caps.bearerTypes);
+        } catch (_err) {
+          bearers = [];
+        }
+        const detail: string = bearers.length > 0
+          ? `bearers=${bearers.join(',')}`
+          : 'Default physical/active net available';
+        this.recordUiNetworkEvent('netAvailable', netHandle.netId, bearers, detail);
       });
       conn.on('netCapabilitiesChange', (info: connection.NetCapabilityInfo) => {
         const bearers: Array<string> = this.mapBearers(info.netCap.bearerTypes);

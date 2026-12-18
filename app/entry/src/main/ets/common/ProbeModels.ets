@@ -118,6 +118,42 @@ export interface UiVpnControlState {
   note: string;
 }
 
+export interface ExtensionCoreMetrics {
+  sessionId: number;
+  running: boolean;
+  uptimeMs: number;
+  tunInterface: string;
+  tunRxBytes: number;
+  tunTxBytes: number;
+  tunRxPackets: number;
+  tunTxPackets: number;
+  tunRxErrors: number;
+  tunTxErrors: number;
+  tunRxDrops: number;
+  tunTxDrops: number;
+  activeConnections: number;
+  protectSuccess: number;
+  protectFailure: number;
+  heapAllocBytes: number;
+  heapSysBytes: number;
+  numGoroutine: number;
+  numGc: number;
+  memLimitMb: number;
+  openFdCount: number;
+  sampledAtMs: number;
+}
+
+export interface UiRuntimeCommand {
+  seq: number;
+  generation: number;
+  action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK';
+  powerMode?: string;
+  netType?: string;
+  netId?: number;
+  netAvailable?: boolean;
+  updatedAtMs: number;
+}
+
 export interface ExtensionRuntimeSnapshot {
   generation: number;
   requestId: string;
@@ -128,6 +164,7 @@ export interface ExtensionRuntimeSnapshot {
   coreRunning?: boolean;
   tunFd: number;
   previousTunFd: number;
+  tunMtu?: number;
   protectProcessNetStatus: string;
   activeSplitMode: SplitTunnelMode;
   appliedSplitCount: number;
@@ -136,6 +173,7 @@ export interface ExtensionRuntimeSnapshot {
   lastErrorCode: number;
   lastErrorMessage: string;
   coreErrorCode?: string;
+  coreMetrics?: ExtensionCoreMetrics;
   updatedAtMs: number;
   note: string;
 }

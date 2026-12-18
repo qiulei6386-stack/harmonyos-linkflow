@@ -21,6 +21,12 @@ PhysicalNetInfo FindBestPhysicalNet();
 /** Binds sockFd directly to the active non-VPN physical network using OH_NetConn_BindSocket. */
 int32_t ProtectSocketFd(int32_t sockFd);
 
+/** Updates cached physical network handle only when confirmed non-VPN & available. */
+void UpdateCachedPhysicalNet(int32_t netId, bool available);
+
+/** Clears cached physical network handle prior to core network-change reset. */
+void InvalidateCachedPhysicalNet();
+
 /** Returns a sanitized JSON string describing current physical network availability & bind readiness. */
 std::string ProbePhysicalNetJson();
 

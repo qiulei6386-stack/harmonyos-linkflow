@@ -210,6 +210,7 @@ std::string StopCoreJson() {
 }
 
 std::string NotifyNetworkChangeJson(const std::string& netType, int32_t netId, bool available) {
+  InvalidateCachedPhysicalNet();
   std::lock_guard<std::mutex> lock(g_loaderMutex);
   if (!g_core.loaded) {
     return BuildUnavailableJson("CORE_LIBRARY_UNAVAILABLE", g_core.loadError);

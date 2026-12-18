@@ -121,14 +121,13 @@ static napi_value Init(napi_env env, napi_value exports) {
 EXTERN_C_END
 
 static napi_module linkflowNapiModule = {
-    1,
-    0,
-    nullptr,
-    nullptr,
-    Init,
-    "linkflow_napi",
-    nullptr,
-    {0},
+    .nm_version = 1,
+    .nm_flags = 0,
+    .nm_filename = nullptr,
+    .nm_register_func = Init,
+    .nm_modname = "linkflow_napi",
+    .nm_priv = nullptr,
+    .reserved = {nullptr},
 };
 
 extern "C" __attribute__((constructor)) void RegisterLinkFlowNapiModule(void) {

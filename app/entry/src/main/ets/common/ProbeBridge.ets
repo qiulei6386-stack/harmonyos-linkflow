@@ -10,6 +10,7 @@ import type {
   ExtensionRuntimeSnapshot,
   ProbeEvent,
   Stage1Report,
+  UiRuntimeCommand,
   UiVpnControlState,
   VpnProbeRequest,
   VpnProbeSnapshot
@@ -48,6 +49,10 @@ export class ProbeBridge {
     return `${this.baseDir}/ext_runtime_snapshot.json`;
   }
 
+  public getUiCommandPath(): string {
+    return `${this.baseDir}/ui_runtime_command.json`;
+  }
+
   public getUiEventsPath(): string {
     return `${this.baseDir}/ui_events.jsonl`;
   }
@@ -70,6 +75,22 @@ export class ProbeBridge {
 
   public getStage2TelemetryPath(): string {
     return `${this.baseDir}/stage2_telemetry_sanitized.json`;
+  }
+
+  public saveUiRuntimeCommand(cmd: UiRuntimeCommand): boolean {
+    return this.writeAtomicText(this.getUiCommandPath(), JSON.stringify(cmd));
+  }
+
+  public loadUiRuntimeCommand(): UiRuntimeCommand | null {
+    const raw: string | null = this.readTextSafe(this.getUiCommandPath());
+    if (raw === null || raw.length === 0) {
+      return null;
+    }
+    try {
+      return JSON.parse(raw) as UiRuntimeCommand;
+    } catch (_err) {
+      return null;
+    }
   }
 
   public saveSingBoxConfig(configJson: string): string | null {

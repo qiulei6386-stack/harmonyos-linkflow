@@ -74,26 +74,34 @@ bash scripts/build_libsingbox_ohos.sh
 
 ---
 
-## 三、阶段二真机验证清单
+## 三、阶段二功能与假连接防御真机验证（`T1–T8`）
 
-在真机打开应用，滚动至 **“6. 阶段二：sing-box 核心集成与七态状态机”** 卡片：
+在真机打开应用，滚动至 **“6. 阶段二：sing-box 核心集成与七态状态机”** 卡片（背景分析见 [clashbox-funbox-stability-research.md](clashbox-funbox-stability-research.md)）：
 
 | 测试序号 | 操作步骤 | 未编译 `libsingbox.so` 时预期（必须诚实） | 已编译放入 `libsingbox.so` 时预期 |
 | --- | --- | --- | --- |
 | **T1. 动态库 `dlopen` & `TLSDESC`** | 点击 **“探测 Native / 网卡”** | 显示 `Native SO: 未加载 (CORE_LIBRARY_UNAVAILABLE)`，`物理出站: WIFI(net=...)` | 显示 `Native SO: 已加载 (linkflow-singbox-bridge/...)`，`hilog` 中可见 `libsingbox.so dlopen + TLSDESC verification OK`，应用不闪退 |
-| **T2. 防回环配置校验** | 保持 `Dry-Run` 开启，点击 **“校验 Stage 2 配置”** | 通过本地 Schema 校验（提示 `libsingbox 未加载`） | **通过 (ArkTS + libsingbox.so 双重校验)** |
-| **T3. 真实 TUN fd 接入与 `Dry-Run` 核心启动** | 点击 **“启动 Stage 2 核心”** | 系统授权后先拿到 `tunFd`，随后 `NativeCoreAdapter.startCore` 报错，扩展**立即 `destroy()` 释放 TUN**，七态状态严格进入 **`FAILED`**（绝不伪造 `CONNECTED`） | 拿到真实 `tunFd >= 0`，`hilog` 显示 `sing-box core started (sessionId=..., tunFd=...)`，不出现 `2203002` 或回环断网 |
-| **T4. 核心优雅停止与资源回收** | 点击 **“停止核心”** | 若处于 `FAILED` 则确认处于无连接态 | 日志先执行 `NativeCoreAdapter.stopCore` 退出 Go 实例，随后 `VpnConnection.destroy()` 回收 `tunFd`，七态恢复 `DISCONNECTED`，`netstat -r` 无残留路由 |
-| **T5. 网络切换与断网恢复** | `libsingbox.so` 运行中执行 Wi-Fi → 5G → 飞行模式 → 恢复 Wi-Fi | 仅记录事件与计数 | `hilog` 显示扩展进程调用 `LF_NotifyNetworkChange`，`networkSwitchCount` 递增；飞行模式期间离线挂起、恢复联网后无需重启服务即可恢复 |
-| **T6. 锁屏 15 分钟与指标导出** | 熄屏锁屏 15 分钟后解锁，点击 **“导出 Stage 2 脱敏遥测报告 (JSON)”** | 导出 `stage2_telemetry_sanitized.json` | 同左，报告中包含脱敏后的 7 态转换历史、五层诊断证据、`screen_off` 模式切换记录、`heapAllocBytes`、`numGoroutine` 与 `ProtectSuccess` 计数 |
-| **T7. 通知栏连接卡片与权限降级** | 启动阶段二会话并锁屏观察通知，随后在系统设置关闭通知权限复测 | 未加载 `.so` 时显示 `连接失败` 卡片后可从应用控制停止 | 显示 `已连接 / 时长 / ↑↓ 速率`（绝不出现服务器/凭据），点击 `断开`/`重连` 真实触发状态机切换；关闭通知权限后应用内控制仍可用 |
+| **T2. 防回环与 MTU 一致性校验** | 保持 `Dry-Run` 开启，点击 **“校验 Stage 2 配置”** | 通过本地 Schema/MTU/防回环校验（提示 `libsingbox 未加载`） | **通过 (ArkTS + MTU + `libsingbox.so` 校验)** |
+| **T3. 真实 TUN fd 接入与启动** | 点击 **“启动 Stage 2 核心”** | 授权后拿到 `tunFd` 随即 Fail-Closed **立即 `destroy()` 释放 TUN**，进入 `FAILED` | 拿到真实 `tunFd >= 0`，`hilog` 显示 `sing-box core started (tunFd=..., mtu=1400)`；此时健康判定为 `TUN_ACTIVE_E2E_UNVERIFIED` |
+| **T4. 优雅停止与串行回收** | 点击 **“停止核心”**，再快速连续启停 2 次 | 确认无连接与残留 `tunFd` | 先 `NativeCoreAdapter.stopCore` 再 `VpnConnection.destroy()`，七态恢复 `DISCONNECTED`，`netstat -r` 无残留路由、FD 无持续上涨 |
+| **T5. 网络切换与断网恢复** | `libsingbox.so` 运行中执行 Wi-Fi ↔ 5G ↔ 飞行模式 ↔ 恢复 Wi-Fi | 仅记录网络事件 | `hilog` 显示调用 `LF_NotifyNetworkChange` + 物理网卡缓存失效刷新；飞行模式期间零唤醒挂起，复网后自动恢复并记录 `recoveryDurationsMs` |
+| **T6. 15 分钟基础烟测（非长稳替代）** | 熄屏锁屏 15 分钟后解锁，点击导出 Stage 2 遥测 JSON | 仅核对启停与采样钩子 | **仅作基础检查**，不可作为过夜或全天稳定结论；确认含 `openFdCount`、`tunRxDrops/tunTxDrops` 与五层证据 |
+| **T7. 合规通知栏状态卡片** | 启动会话，下拉查看通知栏，测试 **`断开`** / **`重连`**，并关闭通知权限复测 | 显示对应真实状态卡片 | 卡片展示 **状态、时长、实时 `↑↓` 速度、累计流量**（锁屏绝不露服务器/凭据），点击按钮触发真实启停；熄屏无刷屏刷新；关权限后降级应用内控制 |
+| **T8. 假连接识别与五层诊断** | 输入用户授权的测试 URL（`https://...`），点击 **“验证端到端(防假连接)”**；再模拟构造失效节点/断流后验证 | 显示物理网络状态与核验说明 | 正常时状态升格为 `HEALTHY_VERIFIED`；模拟假连接时识别 `SUSPECTED_FAKE_CONNECTION`（区别于 `TARGET_ERROR` / `OFFLINE_PHYSICAL`），**不回退直连**，先发 `RESET_NETWORK` 并在预算内触发有界恢复 |
 
 ---
 
-## 四、测试完成后脱敏归档与对照记录（对齐 [stability-acceptance.md](stability-acceptance.md)）
+## 四、正式稳定性长测与 ClashBox 同机对照（2h / 8h / 24h / 48h / 72h）
 
-1. 通过 HDC 拉取并检查导出文件：
-   - `stage1_report_sanitized.json`
-   - `stage2_telemetry_sanitized.json`
-2. 人工复核并剔除任何真实设备标识、原始日志文件与公网 IP 后，复制 [device_evidence_template.json](../tests/stage2/device_evidence_template.json) 填入本轮脱敏结果并另存新报告（例如 `docs/stage2-device-test-report.md`）。若同步执行 ClashBox 同机对照，确保每次仅开启一个 VPN 并在模板中记录真实可对齐条件。
-3. 核查 `git status` 严禁包含 `app/build-profile.json5` 中的本地 `signingConfigs`、任何 `.p12`/`.cer`/`.p7b` 证书、或 `app/entry/libs/` 下的本地 `.so`。
+> 严格执行 [stability-acceptance.md](stability-acceptance.md)：长测前先用应经隧道的第三方 App 完成非缓存请求，**拔掉 USB、脱离调试器**；测试期间不要频繁手动打开 LinkFlow。
+
+1. **五档正式长测矩阵（每档须分别测“完全空闲”与“持续实际使用”）**：
+   - **2 小时 / 8 小时（整夜锁屏） / 24 小时（全天+过夜）/ 48 小时 / 72 小时**：
+     - **完全空闲场景**：锁屏期间 **严禁定时脚本或人为探测维持连接**；解锁后 **不点通知、不重开 LinkFlow**，直接打开第三方 App 发起首个非缓存请求，记录首次结果与耗时（若失败须如实保留再观测恢复）。
+     - **持续实际使用场景**：以固定合法业务负载运行，对照 `tunForwarding` 增量、丢包与端到端成败。
+2. **ClashBox 同机对照（同条件六维指标）**：
+   - 在同一台鸿蒙设备、同一网络与分流范围内轮换启用 **LinkFlow（正常 / 低功耗模式）** 与 **ClashBox（1.7.4 或对照版）**（每次仅启用一个 VPN），记录 **非计划断流次数、恢复耗时、电量消耗（%/h）、平均/峰值内存、CPU 使用率及设备温升**，无法对齐条件须明确注明。
+3. **脱敏归档清单**：
+   - 复制 [tests/stage2/device_evidence_template.json](../tests/stage2/device_evidence_template.json) 填写各档真实测量数据后另存新报告（如 `docs/stage2-device-test-report.md`）；
+   - 核查 `git status` 严禁包含 `app/build-profile.json5` 中的本地 `signingConfigs`、任何 `.p12`/`.cer`/`.p7b` 证书或 `app/entry/libs/` 下的 `.so`。
+

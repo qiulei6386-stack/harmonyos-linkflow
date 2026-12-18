@@ -17,9 +17,11 @@ type Backend interface {
 type Instance interface {
 	Stop() error
 	NotifyNetworkChange(netType string, netID int, available bool) error
+	Stats() RuntimeTrafficStats
 }
 
 type Controller struct {
+	opMu              sync.Mutex
 	mu                sync.Mutex
 	backend           Backend
 	instance          Instance
@@ -30,12 +32,14 @@ type Controller struct {
 	activeNetID       int
 	networkAvailable  bool
 	powerMode         string
+	baseMemLimitMB    int
 	memLimitMB        int
 	startedAtUnixMs   int64
 	startCount        uint64
 	startFailureCount uint64
 	stopCount         uint64
 	networkSwitches   uint64
+	coreResetCount    uint64
 	lastErrorCode     string
 	lastErrorMessage  string
 }
@@ -53,6 +57,7 @@ func NewController(backend Backend) *Controller {
 		activeNetwork:    "unknown",
 		networkAvailable: true,
 		powerMode:        PowerModeNormal,
+		baseMemLimitMB:   40,
 		memLimitMB:       40,
 	}
 }
@@ -62,6 +67,9 @@ func (c *Controller) CheckConfig(configJSON string) ConfigValidationReport {
 }
 
 func (c *Controller) Start(params StartParams) ActionResult {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -119,10 +127,12 @@ func (c *Controller) Start(params StartParams) ActionResult {
 		}
 	}
 
-	if params.MemLimitMB <= 0 {
-		params.MemLimitMB = c.memLimitMB
+	if params.MemLimitMB > 0 {
+		c.baseMemLimitMB = params.MemLimitMB
+	} else {
+		params.MemLimitMB = c.baseMemLimitMB
 	}
-	_, appliedMB, _ := ApplyPowerProfile(c.powerMode, params.MemLimitMB)
+	_, appliedMB, _ := ApplyPowerProfile(c.powerMode, c.baseMemLimitMB)
 	params.MemLimitMB = appliedMB
 
 	inst, err := c.backend.Start(params)
@@ -173,6 +183,9 @@ func (c *Controller) Start(params StartParams) ActionResult {
 }
 
 func (c *Controller) Stop() ActionResult {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	c.mu.Lock()
 	inst := c.instance
 	prevSession := c.sessionID
@@ -231,8 +244,12 @@ func (c *Controller) NotifyNetworkChange(netType string, netID int, available bo
 		cleanType = "UNKNOWN"
 	}
 
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	c.mu.Lock()
 	changed := (c.activeNetwork != cleanType) || (c.activeNetID != netID) || (c.networkAvailable != available)
+	shouldReset := changed || cleanType == "RESET"
 	c.activeNetwork = cleanType
 	c.activeNetID = netID
 	c.networkAvailable = available
@@ -243,9 +260,12 @@ func (c *Controller) NotifyNetworkChange(netType string, netID int, available bo
 	running := c.running
 	sessionID := c.sessionID
 	tunFd := c.tunFd
+	if shouldReset && inst != nil && running {
+		c.coreResetCount++
+	}
 	c.mu.Unlock()
 
-	if inst != nil && running {
+	if shouldReset && inst != nil && running {
 		if err := inst.NotifyNetworkChange(cleanType, netID, available); err != nil {
 			msg := RedactText(err.Error())
 			return ActionResult{
@@ -264,7 +284,7 @@ func (c *Controller) NotifyNetworkChange(netType string, netID int, available bo
 		Running:   running,
 		SessionID: sessionID,
 		TunFd:     tunFd,
-		Detail:    fmt.Sprintf("Network event recorded: type=%s netId=%d available=%v", cleanType, netID, available),
+		Detail:    fmt.Sprintf("Network event recorded: type=%s netId=%d available=%v reset=%v", cleanType, netID, available, shouldReset),
 	}
 }
 
@@ -272,7 +292,7 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	normalized, appliedMB, ok := ApplyPowerProfile(mode, c.memLimitMB)
+	normalized, appliedMB, ok := ApplyPowerProfile(mode, c.baseMemLimitMB)
 	if !ok {
 		return ActionResult{
 			OK:           false,
@@ -323,30 +343,57 @@ func (c *Controller) Metrics() MetricsSnapshot {
 	protOk, protFail := ProtectorStats()
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	inst := c.instance
+	sessionID := c.sessionID
+	running := c.running
+	startedAt := c.startedAtUnixMs
+	startCount := c.startCount
+	startFailureCount := c.startFailureCount
+	stopCount := c.stopCount
+	networkSwitches := c.networkSwitches
+	coreResetCount := c.coreResetCount
+	memLimitMB := c.memLimitMB
+	c.mu.Unlock()
+
+	var traffic RuntimeTrafficStats
+	if inst != nil {
+		traffic = inst.Stats()
+	}
 
 	var uptimeMs int64
-	if c.running && c.startedAtUnixMs > 0 {
-		uptimeMs = time.Now().UnixMilli() - c.startedAtUnixMs
+	if running && startedAt > 0 {
+		uptimeMs = time.Now().UnixMilli() - startedAt
 		if uptimeMs < 0 {
 			uptimeMs = 0
 		}
 	}
 
 	return MetricsSnapshot{
-		SessionID:         c.sessionID,
-		Running:           c.running,
+		SessionID:         sessionID,
+		Running:           running,
 		UptimeMs:          uptimeMs,
-		StartCount:        c.startCount,
-		StartFailureCount: c.startFailureCount,
-		StopCount:         c.stopCount,
-		NetworkSwitches:   c.networkSwitches,
+		TunInterface:      traffic.TunInterface,
+		TunRxBytes:        traffic.RxBytes,
+		TunTxBytes:        traffic.TxBytes,
+		TunRxPackets:      traffic.RxPackets,
+		TunTxPackets:      traffic.TxPackets,
+		TunRxErrors:       traffic.RxErrors,
+		TunTxErrors:       traffic.TxErrors,
+		TunRxDrops:        traffic.RxDrops,
+		TunTxDrops:        traffic.TxDrops,
+		ActiveConnections: traffic.ActiveConnections,
+		OpenFdCount:       CountOpenFds(),
+		StartCount:        startCount,
+		StartFailureCount: startFailureCount,
+		StopCount:         stopCount,
+		NetworkSwitches:   networkSwitches,
+		CoreResetCount:    coreResetCount,
 		ProtectSuccess:    protOk,
 		ProtectFailure:    protFail,
 		HeapAllocBytes:    memStats.HeapAlloc,
 		HeapSysBytes:      memStats.HeapSys,
 		NumGoroutine:      runtime.NumGoroutine(),
 		NumGC:             memStats.NumGC,
-		MemLimitMB:        c.memLimitMB,
+		MemLimitMB:        memLimitMB,
 	}
 }

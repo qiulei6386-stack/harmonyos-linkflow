@@ -53,14 +53,39 @@ type StatusSnapshot struct {
 	LastErrorMessage string `json:"lastErrorMessage"`
 }
 
+type RuntimeTrafficStats struct {
+	TunInterface      string
+	RxBytes           uint64
+	TxBytes           uint64
+	RxPackets         uint64
+	TxPackets         uint64
+	RxErrors          uint64
+	TxErrors          uint64
+	RxDrops           uint64
+	TxDrops           uint64
+	ActiveConnections int64
+}
+
 type MetricsSnapshot struct {
 	SessionID         uint64 `json:"sessionId"`
 	Running           bool   `json:"running"`
 	UptimeMs          int64  `json:"uptimeMs"`
+	TunInterface      string `json:"tunInterface"`
+	TunRxBytes        uint64 `json:"tunRxBytes"`
+	TunTxBytes        uint64 `json:"tunTxBytes"`
+	TunRxPackets      uint64 `json:"tunRxPackets"`
+	TunTxPackets      uint64 `json:"tunTxPackets"`
+	TunRxErrors       uint64 `json:"tunRxErrors"`
+	TunTxErrors       uint64 `json:"tunTxErrors"`
+	TunRxDrops        uint64 `json:"tunRxDrops"`
+	TunTxDrops        uint64 `json:"tunTxDrops"`
+	ActiveConnections int64  `json:"activeConnections"`
+	OpenFdCount       int    `json:"openFdCount"`
 	StartCount        uint64 `json:"startCount"`
 	StartFailureCount uint64 `json:"startFailureCount"`
 	StopCount         uint64 `json:"stopCount"`
 	NetworkSwitches   uint64 `json:"networkSwitches"`
+	CoreResetCount    uint64 `json:"coreResetCount"`
 	ProtectSuccess    uint64 `json:"protectSuccess"`
 	ProtectFailure    uint64 `json:"protectFailure"`
 	HeapAllocBytes    uint64 `json:"heapAllocBytes"`

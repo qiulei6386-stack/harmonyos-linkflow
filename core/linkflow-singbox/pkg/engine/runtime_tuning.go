@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"runtime"
 	"runtime/debug"
 	"strings"
 )
@@ -44,7 +43,6 @@ func ApplyPowerProfile(mode string, requestedLimitMB int) (string, int, bool) {
 	debug.SetMemoryLimit(int64(limitMB) * 1024 * 1024)
 	debug.SetGCPercent(gcPercent)
 	if normalized != PowerModeNormal {
-		runtime.GC()
 		debug.FreeOSMemory()
 	}
 	return normalized, limitMB, true

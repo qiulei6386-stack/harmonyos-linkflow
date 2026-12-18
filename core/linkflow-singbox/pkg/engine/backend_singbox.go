@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 
@@ -18,10 +19,12 @@ import (
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
 	tun "github.com/sagernet/sing-tun"
+	"github.com/sagernet/sing/common/bufio"
 	"github.com/sagernet/sing/common/control"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/common/logger"
+	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/common/x/list"
 	"github.com/sagernet/sing/service"
 	"github.com/sagernet/sing/service/filemanager"
@@ -82,27 +85,40 @@ func (b *singBoxBackend) Start(params StartParams) (Instance, error) {
 		return nil, E.Cause(err, "create sing-box instance")
 	}
 
+	dnsRouter := service.FromContext[adapter.DNSRouter](ctx)
+	plat.dnsRouter = dnsRouter
+
+	tracker := &linkflowTrafficTracker{}
+	if router := boxInstance.Router(); router != nil {
+		router.AppendTracker(tracker)
+	}
+
 	if err := boxInstance.Start(); err != nil {
 		_ = boxInstance.Close()
 		return nil, E.Cause(err, "start sing-box instance")
 	}
 
 	return &singBoxInstance{
-		box:      boxInstance,
-		platform: plat,
+		box:       boxInstance,
+		dnsRouter: dnsRouter,
+		platform:  plat,
+		tracker:   tracker,
 	}, nil
 }
 
 type singBoxInstance struct {
-	mu       sync.Mutex
-	box      *box.Box
-	platform *ohosPlatformAdapter
+	mu        sync.Mutex
+	box       *box.Box
+	dnsRouter adapter.DNSRouter
+	platform  *ohosPlatformAdapter
+	tracker   *linkflowTrafficTracker
 }
 
 func (s *singBoxInstance) Stop() error {
 	s.mu.Lock()
 	b := s.box
 	s.box = nil
+	s.dnsRouter = nil
 	s.mu.Unlock()
 	if b == nil {
 		return nil
@@ -113,12 +129,17 @@ func (s *singBoxInstance) Stop() error {
 func (s *singBoxInstance) NotifyNetworkChange(netType string, netID int, available bool) error {
 	s.mu.Lock()
 	b := s.box
+	d := s.dnsRouter
 	p := s.platform
 	s.mu.Unlock()
 	if b == nil || p == nil {
 		return nil
 	}
-	p.ClearDNSCache()
+	if d != nil {
+		d.ClearCache()
+		d.ResetNetwork()
+	}
+	b.CloseIdleConnections()
 	if router := b.Router(); router != nil {
 		router.ResetNetwork()
 	}
@@ -128,14 +149,160 @@ func (s *singBoxInstance) NotifyNetworkChange(netType string, netID int, availab
 	return nil
 }
 
+func (s *singBoxInstance) Stats() RuntimeTrafficStats {
+	s.mu.Lock()
+	p := s.platform
+	tr := s.tracker
+	s.mu.Unlock()
+
+	var ifaceName string
+	if p != nil {
+		ifaceName = p.myTunName
+	}
+
+	stats, ok := ReadProcNetDevStats(ifaceName)
+	stats.TunInterface = ifaceName
+	if tr != nil {
+		txBytes, rxBytes, activeConns := tr.Snapshot()
+		stats.ActiveConnections = activeConns
+		if !ok || (stats.RxBytes == 0 && stats.TxBytes == 0 && (rxBytes > 0 || txBytes > 0)) {
+			stats.RxBytes = rxBytes
+			stats.TxBytes = txBytes
+		}
+	}
+	return stats
+}
+
+type linkflowTrafficTracker struct {
+	txBytes           atomic.Int64
+	rxBytes           atomic.Int64
+	activeConnections atomic.Int64
+}
+
 var (
-	_ adapter.PlatformInterface  = (*ohosPlatformAdapter)(nil)
+	_ adapter.ConnectionTracker = (*linkflowTrafficTracker)(nil)
+	_ tun.FlowTracker           = (*atomicFlowTracker)(nil)
+)
+
+func (t *linkflowTrafficTracker) Snapshot() (uint64, uint64, int64) {
+	tx := t.txBytes.Load()
+	rx := t.rxBytes.Load()
+	if tx < 0 {
+		tx = 0
+	}
+	if rx < 0 {
+		rx = 0
+	}
+	return uint64(tx), uint64(rx), t.activeConnections.Load()
+}
+
+func (t *linkflowTrafficTracker) RoutedConnection(_ context.Context, conn net.Conn, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
+	t.activeConnections.Add(1)
+	wrapped := bufio.NewInt64CounterConn(conn, []*atomic.Int64{&t.txBytes}, []*atomic.Int64{&t.rxBytes})
+	return &trackedExtendedConn{
+		ExtendedConn: wrapped,
+		tracker:      t,
+	}
+}
+
+func (t *linkflowTrafficTracker) RoutedPacketConnection(_ context.Context, conn N.PacketConn, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
+	t.activeConnections.Add(1)
+	wrapped := bufio.NewInt64CounterPacketConn(conn, []*atomic.Int64{&t.txBytes}, nil, []*atomic.Int64{&t.rxBytes}, nil)
+	return &trackedPacketConn{
+		PacketConn: wrapped,
+		tracker:    t,
+	}
+}
+
+func (t *linkflowTrafficTracker) RoutedFlow(_ context.Context, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) tun.FlowTracker {
+	t.activeConnections.Add(1)
+	return &atomicFlowTracker{
+		tracker: t,
+	}
+}
+
+type trackedExtendedConn struct {
+	N.ExtendedConn
+	tracker *linkflowTrafficTracker
+	closed  atomic.Bool
+}
+
+func (c *trackedExtendedConn) Close() error {
+	if !c.closed.Swap(true) {
+		c.tracker.activeConnections.Add(-1)
+	}
+	return c.ExtendedConn.Close()
+}
+
+func (c *trackedExtendedConn) Upstream() any {
+	return c.ExtendedConn
+}
+
+func (c *trackedExtendedConn) ReaderReplaceable() bool {
+	return true
+}
+
+func (c *trackedExtendedConn) WriterReplaceable() bool {
+	return true
+}
+
+type trackedPacketConn struct {
+	N.PacketConn
+	tracker *linkflowTrafficTracker
+	closed  atomic.Bool
+}
+
+func (c *trackedPacketConn) Close() error {
+	if !c.closed.Swap(true) {
+		c.tracker.activeConnections.Add(-1)
+	}
+	return c.PacketConn.Close()
+}
+
+func (c *trackedPacketConn) Upstream() any {
+	return c.PacketConn
+}
+
+func (c *trackedPacketConn) ReaderReplaceable() bool {
+	return true
+}
+
+func (c *trackedPacketConn) WriterReplaceable() bool {
+	return true
+}
+
+type atomicFlowTracker struct {
+	tracker *linkflowTrafficTracker
+	closed  atomic.Bool
+}
+
+func (f *atomicFlowTracker) AttachFlow(_ tun.FlowHandle) {}
+
+func (f *atomicFlowTracker) CountForward(n int) {
+	f.tracker.txBytes.Add(int64(n))
+}
+
+func (f *atomicFlowTracker) CountReverse(n int) {
+	f.tracker.rxBytes.Add(int64(n))
+}
+
+func (f *atomicFlowTracker) FlowEstablished() {}
+
+func (f *atomicFlowTracker) CloseFlow(_ tun.FlowCloseReason) {
+	if !f.closed.Swap(true) {
+		f.tracker.activeConnections.Add(-1)
+	}
+}
+
+var (
+	_ adapter.PlatformInterface   = (*ohosPlatformAdapter)(nil)
 	_ tun.DefaultInterfaceMonitor = (*ohosInterfaceMonitor)(nil)
 )
 
 type ohosPlatformAdapter struct {
 	tunFd          int
 	networkManager adapter.NetworkManager
+	dnsRouter      adapter.DNSRouter
 	monitor        *ohosInterfaceMonitor
 	myTunName      string
 	myTunAddress   []netip.Addr
@@ -220,7 +387,11 @@ func (p *ohosPlatformAdapter) NetworkExtensionIncludeAllNetworks() bool {
 	return false
 }
 
-func (p *ohosPlatformAdapter) ClearDNSCache() {}
+func (p *ohosPlatformAdapter) ClearDNSCache() {
+	if p.dnsRouter != nil {
+		p.dnsRouter.ClearCache()
+	}
+}
 
 func (p *ohosPlatformAdapter) RequestPermissionForWIFIState() error {
 	return nil

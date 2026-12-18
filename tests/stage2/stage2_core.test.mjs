@@ -17,8 +17,11 @@ let ConnectionStateMachineMod;
 let ProfileConfigManagerMod;
 let ReconnectPolicyMod;
 let TelemetryMetricsMod;
+let TrafficRateTrackerMod;
 let ConnectionDiagnosticsMod;
 let NotificationCardFormatterMod;
+let NetworkEventCoalescerMod;
+let RetrySchedulerMod;
 
 function transpileRelFile(relPath, targetRoot) {
   const srcPath = path.join(ETS_ROOT, relPath);
@@ -45,16 +48,22 @@ before(async () => {
   const cfgPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
   const recPath = transpileRelFile('core/ReconnectPolicy.ets', tmpDir);
   const telPath = transpileRelFile('core/TelemetryMetrics.ets', tmpDir);
+  const ratePath = transpileRelFile('core/TrafficRateTracker.ets', tmpDir);
   const diagPath = transpileRelFile('core/ConnectionDiagnostics.ets', tmpDir);
   const notifPath = transpileRelFile('core/NotificationCardFormatter.ets', tmpDir);
+  const coalescerPath = transpileRelFile('core/NetworkEventCoalescer.ets', tmpDir);
+  const retryPath = transpileRelFile('core/RetryScheduler.ets', tmpDir);
 
   ProbeModels = await import(pathToFileURL(modelsPath).href);
   ConnectionStateMachineMod = await import(pathToFileURL(smPath).href);
   ProfileConfigManagerMod = await import(pathToFileURL(cfgPath).href);
   ReconnectPolicyMod = await import(pathToFileURL(recPath).href);
   TelemetryMetricsMod = await import(pathToFileURL(telPath).href);
+  TrafficRateTrackerMod = await import(pathToFileURL(ratePath).href);
   ConnectionDiagnosticsMod = await import(pathToFileURL(diagPath).href);
   NotificationCardFormatterMod = await import(pathToFileURL(notifPath).href);
+  NetworkEventCoalescerMod = await import(pathToFileURL(coalescerPath).href);
+  RetrySchedulerMod = await import(pathToFileURL(retryPath).href);
 });
 
 after(() => {
@@ -180,6 +189,18 @@ describe('ProfileConfigManager.ets (sing-box Config & Anti-Loopback)', () => {
     assert.ok(res.errors.some((e) => e.includes('auto_route')));
     assert.ok(res.errors.some((e) => e.includes('hijack-dns')));
   });
+
+  it('enforces VpnConfig <-> sing-box TUN MTU alignment (ClashBox #158 regression)', () => {
+    const { ProfileConfigManager } = ProfileConfigManagerMod;
+    const dry = ProfileConfigManager.buildDryRunTunDiagnosticConfig(
+      ProfileConfigManager.createDefaultDnsPolicy(),
+      ProfileConfigManager.createDefaultTunRuntimeConfig()
+    );
+    assert.equal(ProfileConfigManager.validateMtuAlignment(1400, dry.configJson).valid, true);
+    const mismatch = ProfileConfigManager.validateMtuAlignment(1280, dry.configJson);
+    assert.equal(mismatch.valid, false);
+    assert.ok(mismatch.errors.some((e) => e.includes('MTU mismatch')));
+  });
 });
 
 describe('ReconnectPolicy.ets (Network Switch, Offline Pause & Low-Power)', () => {
@@ -212,10 +233,25 @@ describe('ReconnectPolicy.ets (Network Switch, Offline Pause & Low-Power)', () =
     assert.equal(p2.onCoreError('TRANSIENT', true).delayMs, 5000);
     assert.equal(p2.onCoreError('TRANSIENT', true).action, 'FAIL_EXHAUSTED');
 
-    const screenOff = ReconnectPolicy.recommendedPowerTuning(false, 600);
+    const bgScreenOn = ReconnectPolicy.recommendedPowerTuning(false, true, 600);
+    assert.equal(bgScreenOn.powerMode, 'normal');
+    assert.equal(bgScreenOn.memLimitMb, 40);
+    assert.equal(bgScreenOn.uiPollingEnabled, false);
+
+    const screenOff = ReconnectPolicy.recommendedPowerTuning(false, false, 600);
     assert.equal(screenOff.powerMode, 'screen_off');
     assert.equal(screenOff.memLimitMb, 28);
     assert.equal(screenOff.uiPollingEnabled, false);
+
+    const powerSaveHidden = ReconnectPolicy.recommendedPowerTuning(false, true, 601);
+    assert.equal(powerSaveHidden.powerMode, 'power_save');
+    assert.equal(powerSaveHidden.memLimitMb, 32);
+    assert.equal(powerSaveHidden.uiPollingEnabled, false);
+
+    const fgNormal = ReconnectPolicy.recommendedPowerTuning(true, true, 600);
+    assert.equal(fgNormal.powerMode, 'normal');
+    assert.equal(fgNormal.memLimitMb, 40);
+    assert.equal(fgNormal.uiPollingEnabled, true);
   });
 });
 
@@ -245,8 +281,41 @@ describe('TelemetryMetrics.ets (Stage 3/6 Measurement Hooks)', () => {
   });
 });
 
-describe('ConnectionDiagnostics.ets (5-Layer Evidence & Bounded Probe Gate)', () => {
-  it('keeps idle zero traffic delta as IDLE_UNKNOWN (never fake stall), rate-limits probes, and avoids direct fallback', () => {
+describe('TrafficRateTracker.ets (Real TUN Byte Delta & Live Rates)', () => {
+  it('computes real byte deltas and rates, handles session counter resets, and avoids division by zero', () => {
+    const { TrafficRateTracker } = TrafficRateTrackerMod;
+    const tracker = new TrafficRateTracker();
+
+    const s1 = tracker.update(1024, 512, 10000);
+    assert.equal(s1.rxBytes, 1024);
+    assert.equal(s1.rxRateBps, 0);
+
+    // +10240 rxBytes and +2048 txBytes over 2000ms => 5120 B/s down, 1024 B/s up
+    const s2 = tracker.update(11264, 2560, 12000);
+    assert.equal(s2.rxDeltaBytes, 10240);
+    assert.equal(s2.txDeltaBytes, 2048);
+    assert.equal(s2.rxRateBps, 5120);
+    assert.equal(s2.txRateBps, 1024);
+
+    // Zero elapsed ms guard
+    const sameTs = tracker.update(11264, 2560, 12000);
+    assert.equal(sameTs.rxRateBps, 0);
+    assert.equal(sameTs.txRateBps, 0);
+
+    // New TUN session counter restart (lower absolute count)
+    const restart = tracker.update(2048, 1024, 14000);
+    assert.equal(restart.rxDeltaBytes, 2048);
+    assert.equal(restart.txDeltaBytes, 1024);
+    assert.equal(restart.rxRateBps, 1024);
+
+    tracker.reset();
+    assert.equal(tracker.getLatest().rxBytes, 0);
+  });
+});
+
+describe('ConnectionDiagnostics.ets (5-Layer Evidence, Anti-Fake-Connection & Bounded Probe Gate)', () => {
+  it('keeps idle zero traffic delta as IDLE_UNKNOWN, prevents fake HEALTHY_VERIFIED, rate-limits with backoff, and avoids direct fallback', () => {
+    const { ConnectionState } = ProbeModels;
     const { ConnectionDiagnostics, RateLimitedProbeGate } = ConnectionDiagnosticsMod;
 
     const idleTun = ConnectionDiagnostics.assessTunForwarding(1024, 512, 1024, 512, 0, false);
@@ -256,16 +325,77 @@ describe('ConnectionDiagnostics.ets (5-Layer Evidence & Bounded Probe Gate)', ()
     assert.equal(activeTun.observationState, 'ACTIVE_FLOWING');
     assert.equal(activeTun.rxDeltaBytes, 3072);
 
-    const degradedTun = ConnectionDiagnostics.assessTunForwarding(1024, 2048, 1024, 512, 0, true);
+    const degradedTun = ConnectionDiagnostics.assessTunForwarding(1024, 2048, 1024, 512, 0, true, 2);
     assert.equal(degradedTun.observationState, 'DEGRADED');
+    assert.equal(degradedTun.dropCount, 2);
 
-    const gate = new RateLimitedProbeGate(30000);
+    // Anti-fake-connection: VPN + core + TUN up WITHOUT E2E verification -> TUN_ACTIVE_E2E_UNVERIFIED (never blindly HEALTHY)
+    const unverifiedHealth = ConnectionDiagnostics.evaluateHealth(
+      ConnectionState.CONNECTED,
+      true,
+      32,
+      true,
+      true,
+      idleTun,
+      { status: 'UNTESTED', latencyMs: 0, checkedAtMs: 0, usedDirectFallback: false, detail: '' },
+      200000
+    );
+    assert.equal(unverifiedHealth.verdict, 'TUN_ACTIVE_E2E_UNVERIFIED');
+    assert.equal(unverifiedHealth.isFakeConnectionSuspected, false);
+
+    // Idle >60s after E2E verification -> IDLE_UNKNOWN (never misclassified as disconnect)
+    const idleHealth = ConnectionDiagnostics.evaluateHealth(
+      ConnectionState.CONNECTED,
+      true,
+      32,
+      true,
+      true,
+      idleTun,
+      { status: 'VERIFIED_EXPECTED_CHANNEL', latencyMs: 45, checkedAtMs: 100000, usedDirectFallback: false, detail: 'ok' },
+      200000
+    );
+    assert.equal(idleHealth.verdict, 'IDLE_UNKNOWN');
+    assert.equal(idleHealth.shouldTriggerBoundedRecovery, false);
+
+    // Active requests TX without RX (DEGRADED) OR E2E TUNNEL_FAILURE while physical net online -> SUSPECTED_FAKE_CONNECTION
+    const fakeHealth = ConnectionDiagnostics.evaluateHealth(
+      ConnectionState.CONNECTED,
+      true,
+      32,
+      true,
+      true,
+      degradedTun,
+      { status: 'TUNNEL_FAILURE', latencyMs: 5000, checkedAtMs: 200000, usedDirectFallback: false, detail: 'timeout' },
+      201000
+    );
+    assert.equal(fakeHealth.verdict, 'SUSPECTED_FAKE_CONNECTION');
+    assert.equal(fakeHealth.isFakeConnectionSuspected, true);
+    assert.equal(fakeHealth.shouldTriggerBoundedRecovery, true);
+
+    // Target 503 HTTP error -> TARGET_OR_UPSTREAM_ISSUE (does not blame tunnel)
+    const targetIssue = ConnectionDiagnostics.evaluateHealth(
+      ConnectionState.CONNECTED,
+      true,
+      32,
+      true,
+      true,
+      activeTun,
+      { status: 'TARGET_ERROR', latencyMs: 120, checkedAtMs: 200000, usedDirectFallback: false, detail: 'HTTP 503' },
+      200500
+    );
+    assert.equal(targetIssue.verdict, 'TARGET_OR_UPSTREAM_ISSUE');
+    assert.equal(targetIssue.isFakeConnectionSuspected, false);
+
+    // Exponential backoff probe gate
+    const gate = new RateLimitedProbeGate(30000, 300000);
     assert.equal(gate.canRunProbe(100000, false, true, false).allowed, false); // screen off blocked
     assert.equal(gate.canRunProbe(100000, true, false, false).allowed, false); // offline blocked
     assert.equal(gate.canRunProbe(100000, true, true, false).allowed, true);
-    gate.recordProbeAttempt(100000);
-    assert.equal(gate.canRunProbe(110000, true, true, false).allowed, false); // cooldown active
-    assert.equal(gate.canRunProbe(131000, true, true, false).allowed, true);
+    gate.recordProbeOutcome(100000, false); // 1 failure -> 60s cooldown
+    assert.equal(gate.canRunProbe(135000, true, true, false).allowed, false);
+    assert.equal(gate.canRunProbe(161000, true, true, false).allowed, true);
+    gate.recordProbeOutcome(161000, true); // success resets backoff to 30s
+    assert.equal(gate.canRunProbe(192000, true, true, false).allowed, true);
 
     const dnsErr = ConnectionDiagnostics.classifyEndToEndOutcome(
       false,
@@ -283,7 +413,7 @@ describe('ConnectionDiagnostics.ets (5-Layer Evidence & Bounded Probe Gate)', ()
 });
 
 describe('NotificationCardFormatter.ets (Lock-Screen Safe & Rate-Limited Notification Card)', () => {
-  it('formats zero-credential card content, cancels on DISCONNECTED, and suppresses off-screen churn', () => {
+  it('formats zero-credential card content with state, duration, speeds, cumulative traffic, and cancels on DISCONNECTED', () => {
     const { ConnectionState } = ProbeModels;
     const { NotificationCardFormatter } = NotificationCardFormatterMod;
 
@@ -293,13 +423,18 @@ describe('NotificationCardFormatter.ets (Lock-Screen Safe & Rate-Limited Notific
       rxBytes: 2 * 1024 * 1024,
       txBytes: 512 * 1024,
       rxRateBps: 1536,
-      txRateBps: 512
+      txRateBps: 512,
+      healthHint: '已验证'
     });
     assert.equal(connCard.shouldCancel, false);
     assert.equal(connCard.showDisconnectAction, true);
     assert.equal(connCard.showReconnectAction, true);
+    assert.ok(connCard.title.includes('已验证'));
     assert.ok(connCard.text.includes('01:01:05'));
+    assert.ok(connCard.text.includes('512 B/s'));
+    assert.ok(connCard.text.includes('1.5 KB/s'));
     assert.ok(connCard.additionalText.includes('2.0 MB'));
+    assert.ok(connCard.additionalText.includes('512.0 KB'));
 
     // First publish allowed even off-screen for state transitions
     assert.equal(
@@ -313,7 +448,8 @@ describe('NotificationCardFormatter.ets (Lock-Screen Safe & Rate-Limited Notific
       rxBytes: 3 * 1024 * 1024,
       txBytes: 512 * 1024,
       rxRateBps: 4096,
-      txRateBps: 1024
+      txRateBps: 1024,
+      healthHint: '已验证'
     });
     // Blocked off-screen when title state unchanged
     assert.equal(
@@ -344,5 +480,139 @@ describe('NotificationCardFormatter.ets (Lock-Screen Safe & Rate-Limited Notific
       NotificationCardFormatter.shouldPublishUpdate(connCard, discCard, 6000, 5000, false, 3000),
       true
     );
+
+    const noTelemetryCard = NotificationCardFormatter.format({
+      state: ConnectionState.CONNECTED,
+      connectedDurationMs: 12000,
+      rxBytes: 0,
+      txBytes: 0,
+      rxRateBps: 0,
+      txRateBps: 0,
+      hasTrafficData: false,
+      healthHint: '待验证'
+    });
+    assert.ok(noTelemetryCard.text.includes('暂无数据'));
+    assert.ok(!noTelemetryCard.text.includes('0 B/s'));
+    assert.ok(noTelemetryCard.additionalText.includes('暂无数据'));
+    assert.ok(!noTelemetryCard.additionalText.includes('0 B'));
   });
 });
+
+describe('NetworkEventCoalescer.ets (ClashBox #158 Anti-Storm & DNS Switch Coalescing)', () => {
+  it('coalesces duplicate bursts, detects DNS signature shifts, skips VPN bearers, and ignores stale netLost', () => {
+    const { NetworkEventCoalescer } = NetworkEventCoalescerMod;
+    const c = new NetworkEventCoalescer();
+
+    const first = c.evaluate('netAvailable', 101, ['WIFI'], 'wlan0:1:abcd');
+    assert.equal(first.shouldNotifyCore, true);
+    assert.equal(first.effectiveBearer, 'WIFI');
+    assert.equal(first.effectiveNetId, 101);
+
+    // Burst of identical netAvailable / netCapabilitiesChange callbacks on same (netId, bearer, dnsSig)
+    const dup1 = c.evaluate('netCapabilitiesChange', 101, ['WIFI'], 'wlan0:1:abcd');
+    const dup2 = c.evaluate('netAvailable', 101, ['WIFI'], 'wlan0:1:abcd');
+    assert.equal(dup1.shouldNotifyCore, false);
+    assert.ok(dup1.reason.startsWith('ignored_duplicate_'));
+    assert.equal(dup2.shouldNotifyCore, false);
+
+    // DNS property change on same Wi-Fi netId/bearer must notify core
+    const dnsShift = c.evaluate('netCapabilitiesChange', 101, ['WIFI'], 'wlan0:2:ef12');
+    assert.equal(dnsShift.shouldNotifyCore, true);
+    assert.ok(dnsShift.reason.startsWith('dns_changed_'));
+
+    // VPN TUN callback must never perturb physical network state
+    const vpnCb = c.evaluate('netCapabilitiesChange', 200, ['VPN'], '');
+    assert.equal(vpnCb.shouldNotifyCore, false);
+    assert.equal(vpnCb.reason, 'ignored_vpn_bearer');
+
+    // Handover to Cellular netId=102, then delayed netLost for old Wi-Fi netId=101
+    const cellSwitch = c.evaluate('netCapabilitiesChange', 102, ['CELLULAR'], 'rmnet0:1:9988');
+    assert.equal(cellSwitch.shouldNotifyCore, true);
+    assert.equal(cellSwitch.effectiveBearer, 'CELLULAR');
+    assert.equal(cellSwitch.effectiveNetId, 102);
+
+    const staleLost = c.evaluate('netLost', 101, [], '');
+    assert.equal(staleLost.shouldNotifyCore, false);
+    assert.ok(staleLost.reason.startsWith('ignored_stale_netLost'));
+
+    // Loss of active physical network fires once; duplicate offline events are coalesced
+    const realLost = c.evaluate('netLost', 102, [], '');
+    assert.equal(realLost.shouldNotifyCore, true);
+    assert.equal(realLost.effectiveAvailable, false);
+
+    const dupLost = c.evaluate('netLost', 102, [], '');
+    const dupUnavail = c.evaluate('netUnavailable', 0, [], '');
+    assert.equal(dupLost.shouldNotifyCore, false);
+    assert.equal(dupUnavail.shouldNotifyCore, false);
+
+    const stats = c.getStats();
+    assert.equal(stats.effectiveSwitchCount, 4);
+    assert.equal(stats.ignoredDuplicateCount, 4);
+    assert.equal(stats.ignoredStaleLostCount, 1);
+  });
+});
+
+describe('RetryScheduler.ets (Deterministic Fake-Clock Idempotency & Single-Timer Guard)', () => {
+  it('deduplicates polled error snapshots, enforces max 1 active timer, and blocks stale generations or disposed fires', () => {
+    const { RetryScheduler } = RetrySchedulerMod;
+    let nextTimerId = 1;
+    const timers = new Map();
+
+    const scheduler = new RetryScheduler(
+      (cb, delayMs) => {
+        const id = nextTimerId++;
+        timers.set(id, { delayMs, cb, cancelled: false });
+        return id;
+      },
+      (id) => {
+        const rec = timers.get(id);
+        if (rec) {
+          rec.cancelled = true;
+        }
+      }
+    );
+
+    scheduler.resetForGeneration(1);
+
+    // 1. Idempotency guard across repeated 1.2s polling snapshots
+    assert.equal(scheduler.markErrorProcessed('err:1:100:SOCKET_RESET'), true);
+    assert.equal(scheduler.markErrorProcessed('err:1:100:SOCKET_RESET'), false);
+    assert.equal(scheduler.markErrorProcessed('err:1:100:SOCKET_RESET'), false);
+    scheduler.clearProcessedErrors();
+    assert.equal(scheduler.markErrorProcessed('err:1:100:SOCKET_RESET'), true);
+
+    // 2. Single-timer guard: scheduling a replacement timer cancels the prior timer
+    let fires = 0;
+    assert.equal(scheduler.schedule(1, 1500, () => { fires += 1; }), true);
+    assert.equal(scheduler.schedule(1, 3000, () => { fires += 10; }), true);
+    assert.equal(timers.get(1).cancelled, true);
+    assert.equal(timers.get(2).cancelled, false);
+    assert.equal(scheduler.hasPending(), true);
+
+    timers.get(1).cb();
+    assert.equal(fires, 0);
+    timers.get(2).cb();
+    assert.equal(fires, 10);
+    assert.equal(scheduler.hasPending(), false);
+    assert.equal(scheduler.getScheduledCount(), 2);
+    assert.equal(scheduler.getExecutedCount(), 1);
+
+    // 3. Stale-generation guard across resetForGeneration
+    assert.equal(scheduler.schedule(1, 1500, () => { fires += 100; }), true);
+    assert.equal(scheduler.schedule(2, 1500, () => { fires += 100; }), false); // wrong gen refused
+    scheduler.resetForGeneration(2);
+    assert.equal(timers.get(3).cancelled, true);
+    timers.get(3).cb();
+    assert.equal(fires, 10);
+
+    // 4. Dispose cancels active timer and refuses subsequent scheduling
+    assert.equal(scheduler.schedule(2, 2000, () => { fires += 1000; }), true);
+    scheduler.dispose();
+    assert.equal(timers.get(4).cancelled, true);
+    assert.equal(scheduler.hasPending(), false);
+    timers.get(4).cb();
+    assert.equal(scheduler.schedule(2, 1000, () => { fires += 1; }), false);
+    assert.equal(fires, 10);
+  });
+});
+
