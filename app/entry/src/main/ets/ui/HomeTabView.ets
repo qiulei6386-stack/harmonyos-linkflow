@@ -1,5 +1,7 @@
 import { ConnectionState } from '../common/ProbeModels';
 import type { ConnectionVerificationStage } from '../core/ConnectionDiagnostics';
+import { HomeConnectionUiPolicy } from '../core/HomeConnectionUiPolicy';
+import type { HomePrimaryButtonState } from '../core/HomeConnectionUiPolicy';
 import { ClientFormatters, ThemeColors } from './ThemeTokens';
 
 @Component
@@ -11,9 +13,10 @@ export struct HomeTabView {
   @Prop feedbackIsError: boolean = false;
   @Prop feedbackActionLabel: string = '';
   @Prop hasProfiles: boolean = false;
+  @Prop totalProfileCount: number = 0;
   @Prop activeProfileName: string = '';
   @Prop activeProfileMetaLine: string = '';
-  @Prop splitScopeSummary: string = '仅所选应用 · 华为系统浏览器';
+  @Prop splitScopeSummary: string = '仅华为浏览器 · 国内直连';
   @Prop scopeNeedsConfirmation: boolean = false;
   @Prop connectedDurationMs: number = 0;
   @Prop hasTrafficData: boolean = false;
@@ -48,6 +51,22 @@ export struct HomeTabView {
       this.connectionState === ConnectionState.DISCONNECTING;
   }
 
+  private effectiveTotalProfileCount(): number {
+    if (this.totalProfileCount > 0) {
+      return this.totalProfileCount;
+    }
+    return this.hasProfiles ? 1 : 0;
+  }
+
+  private resolvePrimaryButtonState(): HomePrimaryButtonState {
+    return HomeConnectionUiPolicy.resolvePrimaryButton(
+      this.connectionState,
+      this.effectiveTotalProfileCount(),
+      this.isPhysicalOnline,
+      this.isBusy
+    );
+  }
+
   private buttonRingColor(): string {
     return ClientFormatters.stateAccentColor(this.connectionState);
   }
@@ -69,27 +88,7 @@ export struct HomeTabView {
   }
 
   private buttonSubtitle(): string {
-    if (!this.hasProfiles) {
-      return '请先添加配置';
-    }
-    switch (this.connectionState) {
-      case ConnectionState.DISCONNECTED:
-        return '点击一键连接';
-      case ConnectionState.CONNECTING:
-        return '正在建立 VPN 与核心';
-      case ConnectionState.CONNECTED:
-        return '点击断开连接';
-      case ConnectionState.DISCONNECTING:
-        return '正在释放隧道资源';
-      case ConnectionState.RETRYING:
-        return this.isPhysicalOnline ? '正在受限退避重连' : '等待物理网络恢复';
-      case ConnectionState.FAILED:
-        return '点击重新连接';
-      case ConnectionState.ACTION_REQUIRED:
-        return '点击查看所需操作';
-      default:
-        return '点击连接';
-    }
+    return this.resolvePrimaryButtonState().subtitleText;
   }
 
   build() {
@@ -279,9 +278,10 @@ export struct HomeTabView {
               })
               .enabled(!this.isBusy)
               .onClick(() => {
-                if (!this.hasProfiles) {
+                const primary: HomePrimaryButtonState = this.resolvePrimaryButtonState();
+                if (primary.action === 'open_add_profile') {
                   this.onOpenAddProfile();
-                } else {
+                } else if (primary.action === 'disconnect' || primary.action === 'connect') {
                   this.onToggleConnection();
                 }
               })
@@ -332,7 +332,7 @@ export struct HomeTabView {
           .padding({ top: 6, bottom: 4 })
 
           // First-Launch Empty State OR Active Profile & Scope Card
-          if (!this.hasProfiles) {
+          if (!this.hasProfiles && !this.resolvePrimaryButtonState().isActiveSession) {
             Column({ space: 10 }) {
               Text('尚未添加连接配置')
                 .fontSize(15)

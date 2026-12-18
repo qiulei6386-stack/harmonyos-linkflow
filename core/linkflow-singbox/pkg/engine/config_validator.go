@@ -16,11 +16,15 @@ type rawConfigDoc struct {
 
 type rawDNSBlock struct {
 	Servers []map[string]any `json:"servers"`
+	Rules   []map[string]any `json:"rules"`
+	Final   string           `json:"final"`
 }
 
 type rawRouteBlock struct {
 	AutoDetectInterface   *bool            `json:"auto_detect_interface"`
 	Rules                 []map[string]any `json:"rules"`
+	RuleSet               []map[string]any `json:"rule_set"`
+	Final                 string           `json:"final"`
 	DefaultDomainResolver any              `json:"default_domain_resolver"`
 }
 
@@ -28,6 +32,24 @@ type ConfigValidationReport struct {
 	Valid    bool     `json:"valid"`
 	Errors   []string `json:"errors"`
 	Warnings []string `json:"warnings"`
+}
+
+func extractRuleSetTags(raw any) []string {
+	switch v := raw.(type) {
+	case string:
+		if strings.TrimSpace(v) != "" {
+			return []string{strings.TrimSpace(v)}
+		}
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 func ValidateSingBoxConfig(configJSON string) ConfigValidationReport {
@@ -68,23 +90,81 @@ func ValidateSingBoxConfig(configJSON string) ConfigValidationReport {
 		report.Errors = append(report.Errors, "Config must declare at least one 'tun' inbound")
 	}
 
+	outboundTags := map[string]bool{}
 	if len(doc.Outbounds) == 0 {
 		report.Errors = append(report.Errors, "Config must declare at least one outbound")
+	} else {
+		for _, ob := range doc.Outbounds {
+			if tag, ok := ob["tag"].(string); ok && tag != "" {
+				outboundTags[tag] = true
+			}
+		}
 	}
 
+	dnsServerTags := map[string]bool{}
 	if doc.DNS == nil || len(doc.DNS.Servers) == 0 {
 		report.Errors = append(report.Errors, "Config must configure dns.servers to handle in-TUN DNS resolution cleanly")
+	} else {
+		for _, srv := range doc.DNS.Servers {
+			if tag, ok := srv["tag"].(string); ok && tag != "" {
+				dnsServerTags[tag] = true
+			}
+		}
+		if doc.DNS.Final != "" && !dnsServerTags[doc.DNS.Final] {
+			report.Errors = append(report.Errors, fmt.Sprintf("dns.final '%s' references undeclared DNS server", doc.DNS.Final))
+		}
 	}
 
+	ruleSetTags := map[string]bool{}
+	ipOnlyRuleSets := map[string]bool{}
 	if doc.Route == nil {
 		report.Errors = append(report.Errors, "Config must declare route block with DNS hijack rule")
 	} else {
+		if doc.Route.Final != "" && !outboundTags[doc.Route.Final] {
+			report.Errors = append(report.Errors, fmt.Sprintf("route.final '%s' references undeclared outbound", doc.Route.Final))
+		}
+		for _, rs := range doc.Route.RuleSet {
+			tag, _ := rs["tag"].(string)
+			rsType, _ := rs["type"].(string)
+			if strings.TrimSpace(tag) == "" {
+				report.Errors = append(report.Errors, "route.rule_set entry missing tag")
+				continue
+			}
+			ruleSetTags[tag] = true
+			if rsType == "local" {
+				path, _ := rs["path"].(string)
+				if strings.TrimSpace(path) == "" {
+					report.Errors = append(report.Errors, fmt.Sprintf("local rule_set '%s' missing file path", tag))
+				}
+			}
+			if rsType == "remote" {
+				report.Warnings = append(report.Warnings, fmt.Sprintf("remote rule_set '%s' triggers background downloads; prefer local offline rule-sets on mobile", tag))
+			}
+			if strings.Contains(tag, "-ip") {
+				ipOnlyRuleSets[tag] = true
+			}
+		}
+
 		hasHijackDNS := false
 		for _, r := range doc.Route.Rules {
+			if _, hasGeo := r["geosite"]; hasGeo {
+				report.Errors = append(report.Errors, "deprecated 'geosite' field is removed in sing-box 1.14+; use rule_set")
+			}
+			if _, hasGeoIP := r["geoip"]; hasGeoIP {
+				report.Errors = append(report.Errors, "deprecated 'geoip' field is removed in sing-box 1.14+; use rule_set")
+			}
 			action, _ := r["action"].(string)
 			proto, _ := r["protocol"].(string)
 			if action == "hijack-dns" || proto == "dns" {
 				hasHijackDNS = true
+			}
+			for _, ref := range extractRuleSetTags(r["rule_set"]) {
+				if !ruleSetTags[ref] {
+					report.Errors = append(report.Errors, fmt.Sprintf("route.rules references undeclared rule_set '%s'", ref))
+				}
+			}
+			if ob, _ := r["outbound"].(string); ob != "" && !outboundTags[ob] {
+				report.Errors = append(report.Errors, fmt.Sprintf("route.rules references undeclared outbound '%s'", ob))
 			}
 		}
 		if !hasHijackDNS {
@@ -92,6 +172,26 @@ func ValidateSingBoxConfig(configJSON string) ConfigValidationReport {
 		}
 		if doc.Route.AutoDetectInterface != nil && !*doc.Route.AutoDetectInterface {
 			report.Warnings = append(report.Warnings, "auto_detect_interface=false disables sing-box per-socket AutoDetectInterfaceControl; outbound dials will skip OH_NetConn_BindSocket and offline dial abort protection")
+		}
+	}
+
+	// Validate sing-box v1.14.9 split DNS rules (no legacy geosite/geoip, no IP-only rule_set without match_response)
+	if doc.DNS != nil {
+		for _, dr := range doc.DNS.Rules {
+			if _, hasGeo := dr["geosite"]; hasGeo {
+				report.Errors = append(report.Errors, "deprecated 'geosite' in dns.rules is removed in sing-box 1.14+")
+			}
+			if srv, _ := dr["server"].(string); srv != "" && !dnsServerTags[srv] {
+				report.Errors = append(report.Errors, fmt.Sprintf("dns.rules references undeclared server '%s'", srv))
+			}
+			for _, ref := range extractRuleSetTags(dr["rule_set"]) {
+				if !ruleSetTags[ref] {
+					report.Errors = append(report.Errors, fmt.Sprintf("dns.rules references undeclared rule_set '%s'", ref))
+				}
+				if ipOnlyRuleSets[ref] && dr["match_response"] == nil {
+					report.Errors = append(report.Errors, fmt.Sprintf("dns.rules must not reference IP-only rule_set '%s' without match_response in sing-box 1.14+", ref))
+				}
+			}
 		}
 	}
 

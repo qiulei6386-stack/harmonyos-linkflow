@@ -57,13 +57,17 @@ before(async () => {
   const modelsPath = transpileRelFile('common/ProbeModels.ets', tmpDir);
   transpileRelFile('common/Sanitizer.ets', tmpDir);
   transpileRelFile('common/VpnConfigRules.ets', tmpDir);
+  transpileRelFile('common/SplitScopeFingerprint.ets', tmpDir);
   transpileRelFile('common/PresetCatalog.ets', tmpDir);
+  transpileRelFile('core/SmartRoutingRules.ets', tmpDir);
   transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
 
   const storagePath = transpileRelFile('core/FileStorageBackend.ets', tmpDir);
   const vaultPath = transpileRelFile('core/SecureCredentialVault.ets', tmpDir);
   const parserPath = transpileRelFile('core/ProfileImportParser.ets', tmpDir);
   const profileStorePath = transpileRelFile('core/ProfileStore.ets', tmpDir);
+  transpileRelFile('core/AppSearchCatalogData.ets', tmpDir);
+  transpileRelFile('core/AppSearchEngine.ets', tmpDir);
   const splitStorePath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
   const trafficStorePath = transpileRelFile('core/TrafficHistoryStore.ets', tmpDir);
   const settingsStorePath = transpileRelFile('core/AppSettingsStore.ets', tmpDir);
@@ -301,10 +305,16 @@ describe('SplitTunnelStore.ets (Conservative Default, Scope Confirmation, Fail-C
     assert.equal(aiApps[0].verificationStatus, 'unverified');
     assert.equal(aiApps[0].bundleName, '');
 
-    // Enabling a category with only unverified empty placeholders fails gracefully instead of faking selection
-    const toggleAi = store.toggleCategory('ai_tools', true);
-    assert.equal(toggleAi.ok, false);
-    assert.ok(toggleAi.skippedUnverifiedCount >= 2);
+    // Batch-selecting AI Tools now activates real OpenAI/Gemini service rules without requiring manual bundleName!
+    const toggleAi = store.toggleCategory('ai_tools', true, 'com.linkflow.harmonyos.probe');
+    assert.equal(toggleAi.ok, true);
+    assert.ok(toggleAi.affectedCount >= 4);
+    assert.equal(store.isCategoryEnabled('ai_tools'), true);
+
+    // Enabling a category with neither verified native apps nor backing service rules (messaging) still fails gracefully
+    const toggleMsg = store.toggleCategory('messaging', true, 'com.linkflow.harmonyos.probe');
+    assert.equal(toggleMsg.ok, false);
+    assert.ok(toggleMsg.skippedUnverifiedCount >= 1);
   });
 
   it('REJECTS empty ALLOW_LIST and self-bundle loopback (NEVER silently falls back to global)', () => {

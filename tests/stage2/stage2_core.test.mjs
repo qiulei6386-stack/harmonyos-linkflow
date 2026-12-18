@@ -49,10 +49,12 @@ before(async () => {
   const modelsPath = transpileRelFile('common/ProbeModels.ets', tmpDir);
   transpileRelFile('common/Sanitizer.ets', tmpDir);
   transpileRelFile('common/VpnConfigRules.ets', tmpDir);
+  transpileRelFile('common/SplitScopeFingerprint.ets', tmpDir);
   const vpnProtoPath = transpileRelFile('common/VpnEventProtocol.ets', tmpDir);
   const logBufPath = transpileRelFile('common/EventLogBuffer.ets', tmpDir);
   const sysDiagPath = transpileRelFile('common/SystemDiagnosticsParser.ets', tmpDir);
 
+  transpileRelFile('core/SmartRoutingRules.ets', tmpDir);
   const smPath = transpileRelFile('core/ConnectionStateMachine.ets', tmpDir);
   const cfgPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
   const recPath = transpileRelFile('core/ReconnectPolicy.ets', tmpDir);

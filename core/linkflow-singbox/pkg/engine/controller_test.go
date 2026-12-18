@@ -720,4 +720,86 @@ func TestInterfaceQueryTrackerAndToolchainPatchStamp(t *testing.T) {
 	}
 }
 
+func TestValidateSingBoxConfigSmartRoutingAndRuleSets(t *testing.T) {
+	validSmartCfg := `{
+		"dns": {
+			"servers": [
+				{ "tag": "dns-bootstrap", "type": "udp", "server": "223.5.5.5" },
+				{ "tag": "dns-direct", "type": "udp", "server": "223.5.5.5" },
+				{ "tag": "dns-remote", "type": "tls", "server": "8.8.8.8", "detour": "proxy", "domain_resolver": "dns-bootstrap" }
+			],
+			"rules": [
+				{ "rule_set": ["lf-services-proxy"], "action": "route", "server": "dns-remote" },
+				{ "rule_set": ["lf-cn-domains"], "action": "route", "server": "dns-direct" }
+			],
+			"final": "dns-remote"
+		},
+		"inbounds": [
+			{ "type": "tun", "tag": "tun-in", "address": ["10.88.0.2/24", "fd88:1088::2/126"], "mtu": 1400, "auto_route": false, "stack": "gvisor" }
+		],
+		"outbounds": [
+			{ "type": "direct", "tag": "direct" },
+			{ "type": "trojan", "tag": "proxy", "server": "edge.example.invalid", "server_port": 443, "password": "synthetic" }
+		],
+		"route": {
+			"auto_detect_interface": false,
+			"default_domain_resolver": "dns-bootstrap",
+			"final": "proxy",
+			"rule_set": [
+				{ "type": "inline", "tag": "lf-services-proxy", "rules": [{ "domain_suffix": ["openai.com", "google.com"] }] },
+				{ "type": "local", "tag": "lf-cn-domains", "format": "source", "path": "/sandbox/rules_active_cn_domains.json" },
+				{ "type": "local", "tag": "lf-cn-ip", "format": "source", "path": "/sandbox/rules_active_cn_ip.json" }
+			],
+			"rules": [
+				{ "action": "sniff" },
+				{ "protocol": "dns", "action": "hijack-dns" },
+				{ "ip_is_private": true, "outbound": "direct" },
+				{ "rule_set": ["lf-services-proxy"], "outbound": "proxy" },
+				{ "rule_set": ["lf-cn-domains", "lf-cn-ip"], "outbound": "direct" }
+			]
+		}
+	}`
 
+	if rep := ValidateSingBoxConfig(validSmartCfg); !rep.Valid {
+		t.Fatalf("expected valid smart routing sing-box v1.14.9 config to pass, got errors: %v", rep.Errors)
+	}
+
+	// Reject IP-only rule_set referenced inside dns.rules
+	ipInDnsCfg := strings.Replace(
+		validSmartCfg,
+		`"rule_set": ["lf-cn-domains"], "action": "route"`,
+		`"rule_set": ["lf-cn-ip"], "action": "route"`,
+		1,
+	)
+	if rep := ValidateSingBoxConfig(ipInDnsCfg); rep.Valid {
+		t.Fatalf("expected IP-only rule_set inside dns.rules to be rejected")
+	}
+
+	// Reject undeclared rule_set tag
+	undeclaredRsCfg := strings.Replace(
+		validSmartCfg,
+		`"rule_set": ["lf-services-proxy"], "outbound": "proxy"`,
+		`"rule_set": ["lf-does-not-exist"], "outbound": "proxy"`,
+		1,
+	)
+	if rep := ValidateSingBoxConfig(undeclaredRsCfg); rep.Valid {
+		t.Fatalf("expected undeclared rule_set reference to be rejected")
+	}
+
+	// Reject deprecated geosite/geoip fields
+	legacyGeoCfg := strings.Replace(
+		validSmartCfg,
+		`"ip_is_private": true, "outbound": "direct"`,
+		`"geosite": ["cn"], "outbound": "direct"`,
+		1,
+	)
+	if rep := ValidateSingBoxConfig(legacyGeoCfg); rep.Valid {
+		t.Fatalf("expected deprecated geosite field to be rejected in sing-box 1.14+")
+	}
+
+	// Reject undeclared route.final outbound
+	badFinalCfg := strings.Replace(validSmartCfg, `"final": "proxy"`, `"final": "missing-out"`, 1)
+	if rep := ValidateSingBoxConfig(badFinalCfg); rep.Valid {
+		t.Fatalf("expected undeclared route.final outbound to be rejected")
+	}
+}
