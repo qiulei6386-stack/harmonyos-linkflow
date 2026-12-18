@@ -294,6 +294,7 @@ export struct TrafficStatsView {
             .backgroundColor(this.periodView.periodKind === 'daily' ? this.palette().segmentedActiveBg : Color.Transparent)
             .borderRadius(ThemeMetrics.PILL_RADIUS)
             .layoutWeight(1)
+            .animation({ duration: 200, curve: Curve.FastOutSlowIn })
             .accessibilityText('按日查看流量统计')
             .onClick(() => {
               this.onSwitchPeriod('daily');
@@ -308,6 +309,7 @@ export struct TrafficStatsView {
             .backgroundColor(this.periodView.periodKind === 'weekly' ? this.palette().segmentedActiveBg : Color.Transparent)
             .borderRadius(ThemeMetrics.PILL_RADIUS)
             .layoutWeight(1)
+            .animation({ duration: 200, curve: Curve.FastOutSlowIn })
             .accessibilityText('按周查看流量统计')
             .onClick(() => {
               this.onSwitchPeriod('weekly');

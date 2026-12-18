@@ -28,6 +28,16 @@ export interface ThemePalette {
   heroIdleEnd: string;
   heroOuterGlow: string;
   heroMidGlow: string;
+  heroStageIdleTop: string;
+  heroStageConnectingTop: string;
+  heroStageConnectedTop: string;
+  heroStageWarnTop: string;
+  heroStageErrorTop: string;
+  orbSpecularBorder: string;
+  orbPulseWave: string;
+  orbConnectedBurst: string;
+  orbSweepTrack: string;
+  orbPressedTint: string;
   iconWellBlueBg: string;
   iconWellGreenBg: string;
   iconWellPurpleBg: string;
@@ -88,9 +98,9 @@ export class ThemeMetrics {
 
 export class ThemeColors {
   public static readonly BG_CANVAS: string = '#0B1018';
-  public static readonly BG_CARD: string = '#121A26';
-  public static readonly BG_ELEVATED: string = '#1A2536';
-  public static readonly BORDER_SUBTLE: string = '#25344A';
+  public static readonly BG_CARD: string = '#131D2D';
+  public static readonly BG_ELEVATED: string = '#1B293E';
+  public static readonly BORDER_SUBTLE: string = '#2B3D58';
 
   public static readonly PRIMARY_BLUE: string = '#2F80FF';
   public static readonly BUTTON_BLUE: string = '#1E6FFF';
@@ -106,59 +116,69 @@ export class ThemeColors {
 
   public static readonly TEXT_PRIMARY: string = '#F8FAFC';
   public static readonly TEXT_SECONDARY: string = '#E2E8F0';
-  public static readonly TEXT_MUTED: string = '#94A3B8';
-  public static readonly TEXT_HINT: string = '#64748B';
+  public static readonly TEXT_MUTED: string = '#9DB0C8';
+  public static readonly TEXT_HINT: string = '#6C7F99';
 
   public static readonly DARK_PALETTE: ThemePalette = {
     isDark: true,
     bgCanvas: '#0B1018',
-    bgCard: '#121A26',
-    bgCardSubtle: '#162030',
-    bgElevated: '#1A2536',
-    bgInput: '#0E1520',
-    borderHairline: '#1E2B3E',
-    borderSubtle: '#25344A',
-    dividerColor: '#1C283B',
-    cardShadow: '#00000000',
-    tabBarBg: '#0F1622',
-    tabPillBg: '#182C4C',
-    segmentedTrackBg: '#0E1521',
+    bgCard: '#131D2D',
+    bgCardSubtle: '#19263A',
+    bgElevated: '#1F2F47',
+    bgInput: '#0E1624',
+    borderHairline: '#23344D',
+    borderSubtle: '#2F4362',
+    dividerColor: '#213148',
+    cardShadow: '#24000000',
+    tabBarBg: '#101827',
+    tabPillBg: '#1B345C',
+    segmentedTrackBg: '#0E1624',
     segmentedActiveBg: '#1D63EB',
-    primaryBlue: '#2F80FF',
+    primaryBlue: '#3587FF',
     buttonBlue: '#1D63EB',
-    glowBlue: '#5AA8FF',
-    activeBlueBg: '#132A4A',
-    connectingBg: '#11223B',
-    heroGradStart: '#2D7EFF',
-    heroGradEnd: '#1554CC',
-    heroIdleStart: '#172233',
-    heroIdleEnd: '#101826',
-    heroOuterGlow: '#1C2F80FF',
-    heroMidGlow: '#364DA3FF',
-    iconWellBlueBg: '#152A4A',
-    iconWellGreenBg: '#102B20',
-    iconWellPurpleBg: '#1E2042',
-    iconWellAmberBg: '#2E2210',
+    glowBlue: '#63B0FF',
+    activeBlueBg: '#152F54',
+    connectingBg: '#102646',
+    heroGradStart: '#3B90FF',
+    heroGradEnd: '#1452CC',
+    heroIdleStart: '#1A283D',
+    heroIdleEnd: '#111B2B',
+    heroOuterGlow: '#263587FF',
+    heroMidGlow: '#4A5AA8FF',
+    heroStageIdleTop: '#131E32',
+    heroStageConnectingTop: '#0E294D',
+    heroStageConnectedTop: '#0F2E57',
+    heroStageWarnTop: '#2B1F0D',
+    heroStageErrorTop: '#2F1219',
+    orbSpecularBorder: '#4DFFFFFF',
+    orbPulseWave: '#704DA3FF',
+    orbConnectedBurst: '#7838BDF8',
+    orbSweepTrack: '#223552',
+    orbPressedTint: '#26FFFFFF',
+    iconWellBlueBg: '#173056',
+    iconWellGreenBg: '#102E22',
+    iconWellPurpleBg: '#22244B',
+    iconWellAmberBg: '#322410',
     txAccent: '#818CF8',
     successGreen: '#22C55E',
     successBg: '#0F291E',
     warnAmber: '#F59E0B',
     warnBg: '#2B200E',
-    warnBorder: '#614212',
+    warnBorder: '#694713',
     errorRed: '#EF4444',
     errorBg: '#2D1418',
-    errorBorder: '#6E222A',
+    errorBorder: '#75242D',
     textPrimary: '#F8FAFC',
     textSecondary: '#E2E8F0',
-    textMuted: '#94A3B8',
-    textHint: '#64748B',
+    textMuted: '#9DB0C8',
+    textHint: '#6C7F99',
     textOnAccent: '#FFFFFF',
-    haloActive: '#424DA3FF',
-    haloIdle: '#2625344A',
-    shadowActive: '#802F80FF',
-    shadowIdle: '#2E1E6FFF',
-    chartGrid: '#1F2C40',
-    chartAxis: '#94A3B8',
+    haloActive: '#4D5AA8FF',
+    haloIdle: '#33364B6B',
+    shadowActive: '#992F80FF',
+    shadowIdle: '#3D1E6FFF',
+    chartGrid: '#223149',
+    chartAxis: '#9DB0C8',
     chartRxStroke: '#388BFF',
     chartRxFill: 'rgba(56, 139, 255, 0.22)',
     chartRxFillTop: 'rgba(56, 139, 255, 0.34)',
@@ -169,39 +189,49 @@ export class ThemeColors {
     chartTxFillBottom: 'rgba(129, 140, 248, 0.00)',
     chartEmptyScrim: '#CC0B1018',
     statusBarContent: '#F8FAFC',
-    navBarContent: '#94A3B8'
+    navBarContent: '#9DB0C8'
   };
 
   public static readonly LIGHT_PALETTE: ThemePalette = {
     isDark: false,
     bgCanvas: '#F4F7FB',
     bgCard: '#FFFFFF',
-    bgCardSubtle: '#F6F9FC',
-    bgElevated: '#EDF2F8',
+    bgCardSubtle: '#F2F6FC',
+    bgElevated: '#EBF1F9',
     bgInput: '#F5F8FC',
-    borderHairline: '#E6ECF5',
-    borderSubtle: '#D4DFED',
-    dividerColor: '#EDF1F7',
-    cardShadow: '#120F172A',
+    borderHairline: '#DDE6F3',
+    borderSubtle: '#C8D6E8',
+    dividerColor: '#E9EFF7',
+    cardShadow: '#1A0F172A',
     tabBarBg: '#FFFFFF',
-    tabPillBg: '#E6F0FF',
-    segmentedTrackBg: '#E7EEF7',
+    tabPillBg: '#E4EEFF',
+    segmentedTrackBg: '#E6EEF8',
     segmentedActiveBg: '#1A5FE0',
     primaryBlue: '#1D63EB',
     buttonBlue: '#1A5FE0',
     glowBlue: '#1D4ED8',
     activeBlueBg: '#E8F1FF',
-    connectingBg: '#EDF4FF',
-    heroGradStart: '#3B8CFF',
-    heroGradEnd: '#195CE0',
+    connectingBg: '#E5F0FF',
+    heroGradStart: '#3F92FF',
+    heroGradEnd: '#1759DE',
     heroIdleStart: '#FFFFFF',
-    heroIdleEnd: '#F3F7FD',
-    heroOuterGlow: '#181D63EB',
-    heroMidGlow: '#2E2F80FF',
-    iconWellBlueBg: '#E7F0FF',
-    iconWellGreenBg: '#E3F8EC',
-    iconWellPurpleBg: '#ECEBFF',
-    iconWellAmberBg: '#FEF3D7',
+    heroIdleEnd: '#EFF5FD',
+    heroOuterGlow: '#221D63EB',
+    heroMidGlow: '#3D2F80FF',
+    heroStageIdleTop: '#E7EFFB',
+    heroStageConnectingTop: '#DCEBFF',
+    heroStageConnectedTop: '#D9EBFF',
+    heroStageWarnTop: '#FEF3C7',
+    heroStageErrorTop: '#FEE2E2',
+    orbSpecularBorder: '#85FFFFFF',
+    orbPulseWave: '#5C1D63EB',
+    orbConnectedBurst: '#662563EB',
+    orbSweepTrack: '#D4E2F6',
+    orbPressedTint: '#140F172A',
+    iconWellBlueBg: '#E5EFFF',
+    iconWellGreenBg: '#E1F8EB',
+    iconWellPurpleBg: '#EBE9FF',
+    iconWellAmberBg: '#FEF2D4',
     txAccent: '#4F46E5',
     successGreen: '#15803D',
     successBg: '#DCFCE7',
@@ -216,11 +246,11 @@ export class ThemeColors {
     textMuted: '#475569',
     textHint: '#64748B',
     textOnAccent: '#FFFFFF',
-    haloActive: '#381D63EB',
-    haloIdle: '#1F94A3B8',
-    shadowActive: '#421D63EB',
-    shadowIdle: '#180F172A',
-    chartGrid: '#E4EAF3',
+    haloActive: '#421D63EB',
+    haloIdle: '#2994A3B8',
+    shadowActive: '#521D63EB',
+    shadowIdle: '#1F0F172A',
+    chartGrid: '#E2E9F3',
     chartAxis: '#475569',
     chartRxStroke: '#1D63EB',
     chartRxFill: 'rgba(29, 99, 235, 0.16)',

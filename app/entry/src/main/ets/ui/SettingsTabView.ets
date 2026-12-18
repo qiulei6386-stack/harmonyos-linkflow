@@ -99,6 +99,7 @@ export struct SettingsTabView {
       .backgroundColor(this.themePreference === target ? this.palette().segmentedActiveBg : Color.Transparent)
       .borderRadius(ThemeMetrics.PILL_RADIUS)
       .layoutWeight(1)
+      .animation({ duration: 200, curve: Curve.FastOutSlowIn })
       .accessibilityText(`切换外观主题为${label}`)
       .onClick(() => {
         if (this.themePreference !== target) {

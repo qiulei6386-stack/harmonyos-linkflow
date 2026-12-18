@@ -12,8 +12,9 @@ import type { ThemePalette } from './ThemeTokens';
 @Component
 export struct HomeTabView {
   @Prop themeMode: AppThemeMode = 'dark';
-  @Prop connectionState: ConnectionState = ConnectionState.DISCONNECTED;
-  @Prop isVerifyingConnection: boolean = false;
+  @Prop @Watch('onUiVisibleChanged') uiVisible: boolean = true;
+  @Prop @Watch('onConnectionStateChanged') connectionState: ConnectionState = ConnectionState.DISCONNECTED;
+  @Prop @Watch('onConnectionStateChanged') isVerifyingConnection: boolean = false;
   @Prop verifyingConnectionDetail: string = '';
   @Prop verificationStage: ConnectionVerificationStage = 'DISCONNECTED';
   @Prop feedbackMessage: string = '';
@@ -96,6 +97,345 @@ export struct HomeTabView {
 
   @State private showQuickMenu: boolean = false;
 
+  // Living Hero Power Orb kinetic states (strictly gated by uiVisible & cleared in aboutToDisappear)
+  @State private orbPressScale: number = 1.0;
+  @State private orbIsPressed: boolean = false;
+  @State private orbPulseScale: number = 1.0;
+  @State private orbShakeX: number = 0;
+  @State private orbitalAngle: number = 0;
+  @State private wave1Scale: number = 0.96;
+  @State private wave1Opacity: number = 0.0;
+  @State private wave2Scale: number = 0.96;
+  @State private wave2Opacity: number = 0.0;
+  @State private burstScale: number = 0.98;
+  @State private burstOpacity: number = 0.0;
+  @State private haloBreathScale: number = 1.0;
+  @State private haloBreathOpacity: number = 0.72;
+  @State private liveDotScale: number = 1.0;
+
+  private prevConnState: ConnectionState = ConnectionState.DISCONNECTED;
+  private prevVerifying: boolean = false;
+  private orbCycleTimerId: number = -1;
+  private orbStaggerTimerId: number = -1;
+  private orbSubTimerIds: Array<number> = [];
+  private breathExpanded: boolean = false;
+
+  aboutToAppear(): void {
+    this.prevConnState = this.connectionState;
+    this.prevVerifying = this.isVerifyingConnection;
+    this.syncOrbAnimations(false);
+  }
+
+  aboutToDisappear(): void {
+    this.stopAllOrbAnimations();
+  }
+
+  private onUiVisibleChanged(): void {
+    if (!this.uiVisible) {
+      this.stopAllOrbAnimations();
+    } else {
+      this.syncOrbAnimations(false);
+    }
+  }
+
+  private onConnectionStateChanged(): void {
+    const prev: ConnectionState = this.prevConnState;
+    const wasVerifying: boolean = this.prevVerifying;
+    this.prevConnState = this.connectionState;
+    this.prevVerifying = this.isVerifyingConnection;
+    if (!this.uiVisible) {
+      this.stopAllOrbAnimations();
+      return;
+    }
+    const justConnected: boolean =
+      !this.isVerifyingConnection &&
+      !wasVerifying &&
+      prev !== ConnectionState.CONNECTED &&
+      this.connectionState === ConnectionState.CONNECTED;
+    const justErrored: boolean =
+      !this.isVerifyingConnection &&
+      prev !== this.connectionState &&
+      (this.connectionState === ConnectionState.FAILED || this.connectionState === ConnectionState.ACTION_REQUIRED);
+    this.syncOrbAnimations(justConnected);
+    if (justErrored) {
+      this.triggerErrorShake();
+    }
+  }
+
+  private animateSafe(durationMs: number, curve: Curve, updater: () => void): void {
+    try {
+      this.getUIContext().animateTo({ duration: durationMs, curve: curve }, updater);
+    } catch (_err) {
+      updater();
+    }
+  }
+
+  private scheduleSubTimer(delayMs: number, task: () => void): void {
+    const tid: number = setTimeout(() => {
+      const idx: number = this.orbSubTimerIds.indexOf(tid);
+      if (idx >= 0) {
+        this.orbSubTimerIds.splice(idx, 1);
+      }
+      if (this.uiVisible) {
+        task();
+      }
+    }, delayMs);
+    this.orbSubTimerIds.push(tid);
+  }
+
+  private clearOrbTimers(): void {
+    if (this.orbCycleTimerId >= 0) {
+      clearInterval(this.orbCycleTimerId);
+      this.orbCycleTimerId = -1;
+    }
+    if (this.orbStaggerTimerId >= 0) {
+      clearTimeout(this.orbStaggerTimerId);
+      this.orbStaggerTimerId = -1;
+    }
+    for (let i = 0; i < this.orbSubTimerIds.length; i++) {
+      clearTimeout(this.orbSubTimerIds[i]);
+    }
+    this.orbSubTimerIds = [];
+  }
+
+  private stopAllOrbAnimations(): void {
+    this.clearOrbTimers();
+    this.orbIsPressed = false;
+    this.orbPressScale = 1.0;
+    this.orbPulseScale = 1.0;
+    this.orbShakeX = 0;
+    this.wave1Scale = 0.96;
+    this.wave1Opacity = 0.0;
+    this.wave2Scale = 0.96;
+    this.wave2Opacity = 0.0;
+    this.burstScale = 0.98;
+    this.burstOpacity = 0.0;
+    this.haloBreathScale = 1.0;
+    this.haloBreathOpacity = this.isConnectedOrActive() ? 0.78 : 0.45;
+    this.liveDotScale = 1.0;
+    this.breathExpanded = false;
+  }
+
+  private syncOrbAnimations(playConnectedBurst: boolean): void {
+    this.clearOrbTimers();
+    if (!this.uiVisible) {
+      this.stopAllOrbAnimations();
+      return;
+    }
+
+    if (
+      this.isVerifyingConnection ||
+      this.connectionState === ConnectionState.CONNECTING ||
+      this.connectionState === ConnectionState.RETRYING
+    ) {
+      this.burstOpacity = 0.0;
+      this.haloBreathScale = 1.02;
+      this.haloBreathOpacity = 0.78;
+      this.fireConnectingPulseCycle();
+      this.orbCycleTimerId = setInterval(() => {
+        if (!this.uiVisible) {
+          this.stopAllOrbAnimations();
+          return;
+        }
+        this.fireConnectingPulseCycle();
+      }, 1300);
+      return;
+    }
+
+    if (this.connectionState === ConnectionState.DISCONNECTING) {
+      this.wave2Opacity = 0.0;
+      this.burstOpacity = 0.0;
+      this.fireDisconnectingCycle();
+      this.orbCycleTimerId = setInterval(() => {
+        if (!this.uiVisible) {
+          this.stopAllOrbAnimations();
+          return;
+        }
+        this.fireDisconnectingCycle();
+      }, 1050);
+      return;
+    }
+
+    if (this.connectionState === ConnectionState.CONNECTED) {
+      this.wave1Opacity = 0.0;
+      this.wave2Opacity = 0.0;
+      this.orbShakeX = 0;
+      if (playConnectedBurst) {
+        this.triggerConnectedCelebrationBurst();
+      } else {
+        this.animateSafe(320, Curve.EaseOut, () => {
+          this.orbPulseScale = 1.0;
+          this.haloBreathScale = 1.0;
+          this.haloBreathOpacity = 0.72;
+        });
+      }
+      this.breathExpanded = false;
+      this.toggleConnectedBreath();
+      this.orbCycleTimerId = setInterval(() => {
+        if (!this.uiVisible) {
+          this.stopAllOrbAnimations();
+          return;
+        }
+        this.toggleConnectedBreath();
+      }, 2400);
+      return;
+    }
+
+    // DISCONNECTED / FAILED / ACTION_REQUIRED: calm idle state with zero active timers!
+    this.animateSafe(320, Curve.EaseOut, () => {
+      this.orbPulseScale = 1.0;
+      this.wave1Opacity = 0.0;
+      this.wave2Opacity = 0.0;
+      this.burstOpacity = 0.0;
+      this.haloBreathScale = 1.0;
+      this.haloBreathOpacity = 0.48;
+      this.liveDotScale = 1.0;
+    });
+  }
+
+  private fireConnectingPulseCycle(): void {
+    // Wave 1: expand outward cleanly from orb perimeter
+    this.wave1Scale = 0.94;
+    this.wave1Opacity = 0.74;
+    this.scheduleSubTimer(24, () => {
+      this.animateSafe(1150, Curve.EaseOut, () => {
+        this.wave1Scale = 1.48;
+        this.wave1Opacity = 0.0;
+      });
+    });
+
+    // Continuous orbital sweep arc rotation
+    this.animateSafe(1240, Curve.Linear, () => {
+      this.orbitalAngle = this.orbitalAngle + 360;
+    });
+
+    // Subtle heartbeat on core orb & status dot
+    this.animateSafe(600, Curve.EaseInOut, () => {
+      this.orbPulseScale = 1.028;
+      this.liveDotScale = 1.38;
+    });
+    this.scheduleSubTimer(620, () => {
+      this.animateSafe(600, Curve.EaseInOut, () => {
+        this.orbPulseScale = 0.985;
+        this.liveDotScale = 0.95;
+      });
+    });
+
+    // Staggered Wave 2 half-cycle later for fluid dual-ripple radar effect
+    if (this.orbStaggerTimerId >= 0) {
+      clearTimeout(this.orbStaggerTimerId);
+    }
+    this.orbStaggerTimerId = setTimeout(() => {
+      this.orbStaggerTimerId = -1;
+      if (
+        !this.uiVisible ||
+        (!this.isVerifyingConnection &&
+          this.connectionState !== ConnectionState.CONNECTING &&
+          this.connectionState !== ConnectionState.RETRYING)
+      ) {
+        return;
+      }
+      this.wave2Scale = 0.94;
+      this.wave2Opacity = 0.56;
+      this.scheduleSubTimer(24, () => {
+        this.animateSafe(1120, Curve.EaseOut, () => {
+          this.wave2Scale = 1.48;
+          this.wave2Opacity = 0.0;
+        });
+      });
+    }, 640);
+  }
+
+  private fireDisconnectingCycle(): void {
+    // Inward-contracting warm amber ring + reverse orbital sweep
+    this.wave1Scale = 1.32;
+    this.wave1Opacity = 0.64;
+    this.scheduleSubTimer(24, () => {
+      this.animateSafe(900, Curve.EaseIn, () => {
+        this.wave1Scale = 0.88;
+        this.wave1Opacity = 0.0;
+      });
+    });
+    this.animateSafe(980, Curve.Linear, () => {
+      this.orbitalAngle = this.orbitalAngle - 360;
+    });
+    this.animateSafe(450, Curve.EaseOut, () => {
+      this.orbPulseScale = 0.965;
+    });
+  }
+
+  private triggerConnectedCelebrationBurst(): void {
+    this.burstScale = 0.96;
+    this.burstOpacity = 0.86;
+    this.animateSafe(180, Curve.FastOutSlowIn, () => {
+      this.orbPulseScale = 1.055;
+    });
+    this.scheduleSubTimer(24, () => {
+      this.animateSafe(760, Curve.EaseOut, () => {
+        this.burstScale = 1.54;
+        this.burstOpacity = 0.0;
+      });
+    });
+    this.scheduleSubTimer(190, () => {
+      this.animateSafe(280, Curve.EaseOut, () => {
+        this.orbPulseScale = 1.0;
+      });
+    });
+  }
+
+  private toggleConnectedBreath(): void {
+    this.breathExpanded = !this.breathExpanded;
+    const expanded: boolean = this.breathExpanded;
+    this.animateSafe(2250, Curve.EaseInOut, () => {
+      this.haloBreathScale = expanded ? 1.075 : 0.99;
+      this.haloBreathOpacity = expanded ? 0.94 : 0.52;
+      this.liveDotScale = expanded ? 1.35 : 0.92;
+    });
+  }
+
+  private triggerErrorShake(): void {
+    this.animateSafe(60, Curve.EaseOut, () => {
+      this.orbShakeX = -9;
+    });
+    this.scheduleSubTimer(65, () => {
+      this.animateSafe(70, Curve.EaseInOut, () => {
+        this.orbShakeX = 9;
+      });
+    });
+    this.scheduleSubTimer(140, () => {
+      this.animateSafe(70, Curve.EaseInOut, () => {
+        this.orbShakeX = -6;
+      });
+    });
+    this.scheduleSubTimer(215, () => {
+      this.animateSafe(65, Curve.EaseInOut, () => {
+        this.orbShakeX = 4;
+      });
+    });
+    this.scheduleSubTimer(285, () => {
+      this.animateSafe(65, Curve.EaseOut, () => {
+        this.orbShakeX = 0;
+      });
+    });
+  }
+
+  private handleOrbTouch(ev: TouchEvent): void {
+    if (!this.resolvePrimaryButtonState().canTap) {
+      return;
+    }
+    if (ev.type === TouchType.Down) {
+      this.orbIsPressed = true;
+      this.animateSafe(110, Curve.FastOutSlowIn, () => {
+        this.orbPressScale = 0.91;
+      });
+    } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+      this.orbIsPressed = false;
+      this.animateSafe(260, Curve.FastOutSlowIn, () => {
+        this.orbPressScale = 1.0;
+      });
+    }
+  }
+
   private palette(): ThemePalette {
     return ThemeColors.getPalette(this.themeMode);
   }
@@ -129,12 +469,70 @@ export struct HomeTabView {
     );
   }
 
-  private buttonRingColor(): string {
+  private heroStageTopColor(): string {
+    const p: ThemePalette = this.palette();
+    if (this.isVerifyingConnection) {
+      return p.heroStageConnectingTop;
+    }
+    if (this.connectionState === ConnectionState.CONNECTED) {
+      return p.heroStageConnectedTop;
+    }
+    if (this.connectionState === ConnectionState.CONNECTING) {
+      return p.heroStageConnectingTop;
+    }
+    if (this.connectionState === ConnectionState.RETRYING || this.connectionState === ConnectionState.DISCONNECTING) {
+      return p.heroStageWarnTop;
+    }
+    if (this.connectionState === ConnectionState.FAILED || this.connectionState === ConnectionState.ACTION_REQUIRED) {
+      return p.heroStageErrorTop;
+    }
+    return p.heroStageIdleTop;
+  }
+
+  private orbitalSweepColor(): string {
     const p: ThemePalette = this.palette();
     if (this.isVerifyingConnection) {
       return p.glowBlue;
     }
     if (this.connectionState === ConnectionState.CONNECTED) {
+      return p.glowBlue;
+    }
+    if (this.connectionState === ConnectionState.RETRYING || this.connectionState === ConnectionState.DISCONNECTING) {
+      return p.warnAmber;
+    }
+    if (this.connectionState === ConnectionState.FAILED || this.connectionState === ConnectionState.ACTION_REQUIRED) {
+      return p.errorRed;
+    }
+    return p.primaryBlue;
+  }
+
+  private waveRingBorderColor(): string {
+    const p: ThemePalette = this.palette();
+    if (!this.isVerifyingConnection && (this.connectionState === ConnectionState.RETRYING || this.connectionState === ConnectionState.DISCONNECTING)) {
+      return p.warnAmber;
+    }
+    return p.orbPulseWave;
+  }
+
+  private orbitalProgressValue(): number {
+    if (this.isVerifyingConnection) {
+      return 30;
+    }
+    if (this.connectionState === ConnectionState.CONNECTED) {
+      return 100;
+    }
+    if (this.connectionState === ConnectionState.DISCONNECTING) {
+      return 24;
+    }
+    if (this.connectionState === ConnectionState.CONNECTING || this.connectionState === ConnectionState.RETRYING) {
+      return 30;
+    }
+    return 0;
+  }
+
+  private buttonRingColor(): string {
+    const p: ThemePalette = this.palette();
+    if (this.isVerifyingConnection || this.connectionState === ConnectionState.CONNECTED) {
       return p.glowBlue;
     }
     if (this.connectionState === ConnectionState.DISCONNECTED) {
@@ -281,6 +679,16 @@ export struct HomeTabView {
 
   build() {
     Stack({ alignContent: Alignment.TopEnd }) {
+      // Dynamic atmospheric state-reactive backdrop canopy at top of Home screen
+      Column()
+        .width('100%')
+        .height(340)
+        .linearGradient({
+          angle: 180,
+          colors: [[this.heroStageTopColor(), 0.0], [this.palette().bgCanvas, 1.0]]
+        })
+        .animation({ duration: 450, curve: Curve.EaseInOut })
+
       Column() {
         // Refined Top Brand Header (airy balance while keeping primary orb above the fold)
         Row({ space: 10 }) {
@@ -330,79 +738,151 @@ export struct HomeTabView {
           })
         }
         .width('100%')
-        .padding({ left: ThemeMetrics.PAGE_H, right: 12, top: 8, bottom: 4 })
+        .padding({ left: ThemeMetrics.PAGE_H, right: 12, top: 8, bottom: 2 })
 
         Scroll() {
           Column({ space: ThemeMetrics.SECTION_GAP }) {
-            // 1. Signature Multi-Ring Tech-Blue Power Orb (alerts & menus NEVER shift this centerpiece!)
+            // 1. Living 5-Layer Kinetic Power Orb (alerts & menus NEVER shift this centerpiece!)
             Column({ space: 12 }) {
               Stack() {
-                // Outermost atmospheric glow ring
+                // Layer 1: Expanding radar sonar ripple #1 (CONNECTING/RETRYING) or inward teardown ring (DISCONNECTING)
                 Column()
-                  .width(208)
-                  .height(208)
-                  .borderRadius(104)
+                  .width(172)
+                  .height(172)
+                  .borderRadius(86)
+                  .backgroundColor(Color.Transparent)
+                  .border({ width: 2.5, color: this.waveRingBorderColor() })
+                  .scale({ x: this.wave1Scale, y: this.wave1Scale })
+                  .opacity(this.wave1Opacity)
+
+                // Layer 2: Staggered radar sonar ripple #2 for fluid dual-wave connecting motion
+                Column()
+                  .width(172)
+                  .height(172)
+                  .borderRadius(86)
+                  .backgroundColor(Color.Transparent)
+                  .border({ width: 2, color: this.waveRingBorderColor() })
+                  .scale({ x: this.wave2Scale, y: this.wave2Scale })
+                  .opacity(this.wave2Opacity)
+
+                // Layer 2b: One-shot celebration shockwave ring on entering CONNECTED
+                Column()
+                  .width(172)
+                  .height(172)
+                  .borderRadius(86)
+                  .backgroundColor(Color.Transparent)
+                  .border({ width: 3, color: this.palette().orbConnectedBurst })
+                  .scale({ x: this.burstScale, y: this.burstScale })
+                  .opacity(this.burstOpacity)
+
+                // Layer 3: Atmospheric breathing outer halo (calm slow breath in CONNECTED, paused when hidden)
+                Column()
+                  .width(214)
+                  .height(214)
+                  .borderRadius(107)
                   .backgroundColor(this.isConnectedOrActive() ? this.palette().heroOuterGlow : Color.Transparent)
                   .border({
-                    width: this.isConnectedOrActive() ? 1 : 0.5,
+                    width: this.isConnectedOrActive() ? 1.5 : 1,
                     color: this.isConnectedOrActive() ? this.palette().haloActive : this.palette().haloIdle
                   })
+                  .scale({ x: this.haloBreathScale, y: this.haloBreathScale })
+                  .opacity(this.haloBreathOpacity)
 
-                // Middle precision halo ring
-                Column()
-                  .width(186)
-                  .height(186)
-                  .borderRadius(93)
-                  .backgroundColor(Color.Transparent)
-                  .border({
-                    width: this.isConnectedOrActive() ? 1.5 : 1,
-                    color: this.isConnectedOrActive() ? this.palette().heroMidGlow : this.palette().borderHairline
-                  })
-
-                // Core interactive orb with smooth directional gradient
-                Column({ space: 5 }) {
-                  Image($r('app.media.ic_power_core'))
-                    .width(38)
-                    .height(38)
-                    .objectFit(ImageFit.Contain)
-                    .fillColor(this.powerIconTint())
-                    .opacity(this.isConnectingLike() ? 0.72 : 1.0)
-                  Text(ClientFormatters.stateDisplayTitle(this.connectionState, this.isVerifyingConnection))
-                    .fontSize(20)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(this.orbTitleColor())
-                    .lineHeight(26)
-                  Text(this.resolvePrimaryButtonState().subtitleText)
-                    .fontSize(11)
-                    .fontColor(this.orbSubtitleColor())
-                    .opacity(this.isConnectedOrActive() ? 0.88 : 1.0)
-                    .textAlign(TextAlign.Center)
-                    .lineHeight(15)
-                    .maxLines(2)
-                    .padding({ left: 12, right: 12 })
+                // Layer 4: Smooth rotating orbital Progress sweep arc (CONNECTING/RETRYING/DISCONNECTING) -> locked ring (CONNECTED)
+                if (this.isConnectingLike() || this.isConnectedOrActive()) {
+                  Progress({ value: this.orbitalProgressValue(), total: 100, type: ProgressType.Ring })
+                    .width(192)
+                    .height(192)
+                    .color(this.orbitalSweepColor())
+                    .backgroundColor(this.palette().orbSweepTrack)
+                    .style({ strokeWidth: this.isConnectedOrActive() ? 3.5 : 4.5 })
+                    .rotate({ angle: this.isConnectingLike() ? this.orbitalAngle : 0 })
+                } else {
+                  Column()
+                    .width(192)
+                    .height(192)
+                    .borderRadius(96)
+                    .backgroundColor(Color.Transparent)
+                    .border({ width: 1, color: this.palette().borderHairline })
                 }
-                .width(164)
-                .height(164)
-                .borderRadius(82)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-                .linearGradient({
-                  angle: 145,
-                  colors: [[this.orbStartColor(), 0.0], [this.orbEndColor(), 1.0]]
+
+                // Layer 5: Sculpted 3D-feel interactive Core Orb with tactile press rebound & error shake
+                Stack() {
+                  Column({ space: 5 }) {
+                    Image($r('app.media.ic_power_core'))
+                      .width(40)
+                      .height(40)
+                      .objectFit(ImageFit.Contain)
+                      .fillColor(this.powerIconTint())
+                      .scale({
+                        x: this.isConnectedOrActive() ? 1.04 : 1.0,
+                        y: this.isConnectedOrActive() ? 1.04 : 1.0
+                      })
+                      .opacity(this.isConnectingLike() ? 0.85 : 1.0)
+                      .animation({ duration: 280, curve: Curve.EaseOut })
+                    Text(ClientFormatters.stateDisplayTitle(this.connectionState, this.isVerifyingConnection))
+                      .fontSize(20)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.orbTitleColor())
+                      .lineHeight(26)
+                    Text(this.resolvePrimaryButtonState().subtitleText)
+                      .fontSize(11)
+                      .fontColor(this.orbSubtitleColor())
+                      .opacity(this.isConnectedOrActive() ? 0.90 : 1.0)
+                      .textAlign(TextAlign.Center)
+                      .lineHeight(15)
+                      .maxLines(2)
+                      .padding({ left: 12, right: 12 })
+                  }
+                  .width(168)
+                  .height(168)
+                  .borderRadius(84)
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(HorizontalAlign.Center)
+                  .linearGradient({
+                    angle: 140,
+                    colors: [[this.orbStartColor(), 0.0], [this.orbEndColor(), 1.0]]
+                  })
+                  .border({
+                    width: this.isConnectedOrActive() ? 2.5 : 2,
+                    color: this.buttonRingColor()
+                  })
+                  .shadow({
+                    radius: this.isConnectedOrActive() ? 34 : (this.isConnectingLike() ? 24 : 16),
+                    color: this.isConnectedOrActive() ? this.palette().shadowActive : this.palette().shadowIdle,
+                    offsetX: 0,
+                    offsetY: this.isConnectedOrActive() ? 8 : 5
+                  })
+                  .animation({ duration: 340, curve: Curve.EaseInOut })
+
+                  // Inner specular rim & tactile touch highlight overlay
+                  Column()
+                    .width(156)
+                    .height(156)
+                    .borderRadius(78)
+                    .backgroundColor(this.orbIsPressed ? this.palette().orbPressedTint : Color.Transparent)
+                    .border({
+                      width: 1,
+                      color: this.isConnectedOrActive()
+                        ? this.palette().orbSpecularBorder
+                        : this.palette().borderHairline
+                    })
+                    .hitTestBehavior(HitTestMode.None)
+                }
+                .width(168)
+                .height(168)
+                .alignContent(Alignment.Center)
+                .scale({
+                  x: this.orbPressScale * this.orbPulseScale,
+                  y: this.orbPressScale * this.orbPulseScale
                 })
-                .border({
-                  width: this.isConnectedOrActive() ? 2.5 : 2,
-                  color: this.buttonRingColor()
-                })
-                .shadow({
-                  radius: this.isConnectedOrActive() ? 28 : 14,
-                  color: this.isConnectedOrActive() ? this.palette().shadowActive : this.palette().shadowIdle,
-                  offsetX: 0,
-                  offsetY: this.isConnectedOrActive() ? 6 : 4
-                })
+                .translate({ x: this.orbShakeX, y: 0 })
                 .enabled(this.resolvePrimaryButtonState().canTap)
                 .accessibilityText(`${ClientFormatters.stateDisplayTitle(this.connectionState, this.isVerifyingConnection)}，${this.resolvePrimaryButtonState().subtitleText}`)
                 .accessibilityDescription(this.resolveAuthoritativeStatusSummary())
+                .onTouch((ev: TouchEvent) => {
+                  this.handleOrbTouch(ev);
+                })
                 .onClick(() => {
                   const primary: HomePrimaryButtonState = this.resolvePrimaryButtonState();
                   if (primary.action === 'open_add_profile') {
@@ -412,17 +892,18 @@ export struct HomeTabView {
                   }
                 })
               }
-              .width(208)
-              .height(208)
+              .width(236)
+              .height(236)
               .alignContent(Alignment.Center)
 
-              // Single Authoritative Status Capsule (clean status dot + honest status text)
-              Row({ space: 7 }) {
+              // Single Authoritative Status Capsule (pulsing live status dot + honest status text)
+              Row({ space: 8 }) {
                 Column()
-                  .width(7)
-                  .height(7)
+                  .width(8)
+                  .height(8)
                   .borderRadius(4)
                   .backgroundColor(this.resolveAuthoritativeStatusColor())
+                  .scale({ x: this.liveDotScale, y: this.liveDotScale })
                 Text(this.resolveAuthoritativeStatusSummary())
                   .fontSize(12)
                   .fontWeight(FontWeight.Medium)
@@ -430,35 +911,111 @@ export struct HomeTabView {
                   .lineHeight(17)
                   .textAlign(TextAlign.Center)
               }
-              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .padding({ left: 14, right: 14, top: 7, bottom: 7 })
               .backgroundColor(this.palette().bgCard)
               .border({ width: 1, color: this.palette().borderHairline })
               .borderRadius(999)
+              .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
               .justifyContent(FlexAlign.Center)
               .alignItems(VerticalAlign.Center)
 
-              // Real Continuous Tunnel Duration (anchored to running Go core session, never UI visible time)
-              Row({ space: 6 }) {
-                Image($r('app.media.ic_clock'))
-                  .width(14)
-                  .height(14)
-                  .objectFit(ImageFit.Contain)
-                  .fillColor(this.isConnectedOrActive() ? this.palette().glowBlue : this.palette().textHint)
-                Text('隧道连续时长')
-                  .fontSize(12)
-                  .fontColor(this.palette().textMuted)
-                Text(this.isConnectedOrActive() && this.connectedDurationMs > 0
-                  ? ClientFormatters.formatDurationHms(this.connectedDurationMs)
-                  : '--:--:--')
-                  .fontSize(15)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.isConnectedOrActive() ? this.palette().textPrimary : this.palette().textHint)
+              // Compact Above-the-Fold Live Telemetry Bar (Real Go Core Continuous Duration + Live Rx/Tx Rates)
+              Row({ space: 0 }) {
+                Column({ space: 3 }) {
+                  Row({ space: 4 }) {
+                    Image($r('app.media.ic_clock'))
+                      .width(12)
+                      .height(12)
+                      .objectFit(ImageFit.Contain)
+                      .fillColor(this.isConnectedOrActive() ? this.palette().glowBlue : this.palette().textHint)
+                    Text('隧道连续时长')
+                      .fontSize(10)
+                      .fontColor(this.palette().textMuted)
+                  }
+                  Text(this.isConnectedOrActive() && this.connectedDurationMs > 0
+                    ? ClientFormatters.formatDurationHms(this.connectedDurationMs)
+                    : '--:--:--')
+                    .fontSize(14)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.isConnectedOrActive() ? this.palette().textPrimary : this.palette().textHint)
+                    .maxLines(1)
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Center)
+
+                Divider()
+                  .vertical(true)
+                  .height(26)
+                  .color(this.palette().dividerColor)
+                  .strokeWidth(0.5)
+
+                Column({ space: 3 }) {
+                  Row({ space: 3 }) {
+                    Image($r('app.media.ic_arrow_down'))
+                      .width(12)
+                      .height(12)
+                      .objectFit(ImageFit.Contain)
+                      .fillColor(this.hasTrafficData ? this.palette().primaryBlue : this.palette().textHint)
+                    Text('下行速率')
+                      .fontSize(10)
+                      .fontColor(this.palette().textMuted)
+                  }
+                  Text(this.isConnectedOrActive() && this.hasTrafficData
+                    ? ClientFormatters.formatRate(this.rxRateBps)
+                    : '--')
+                    .fontSize(13)
+                    .fontWeight(600)
+                    .fontColor(this.isConnectedOrActive() && this.hasTrafficData
+                      ? this.palette().textPrimary
+                      : this.palette().textHint)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Center)
+
+                Divider()
+                  .vertical(true)
+                  .height(26)
+                  .color(this.palette().dividerColor)
+                  .strokeWidth(0.5)
+
+                Column({ space: 3 }) {
+                  Row({ space: 3 }) {
+                    Image($r('app.media.ic_arrow_up'))
+                      .width(12)
+                      .height(12)
+                      .objectFit(ImageFit.Contain)
+                      .fillColor(this.hasTrafficData ? this.palette().txAccent : this.palette().textHint)
+                    Text('上行速率')
+                      .fontSize(10)
+                      .fontColor(this.palette().textMuted)
+                  }
+                  Text(this.isConnectedOrActive() && this.hasTrafficData
+                    ? ClientFormatters.formatRate(this.txRateBps)
+                    : '--')
+                    .fontSize(13)
+                    .fontWeight(600)
+                    .fontColor(this.isConnectedOrActive() && this.hasTrafficData
+                      ? this.palette().textPrimary
+                      : this.palette().textHint)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Center)
               }
+              .width('100%')
+              .padding({ left: 8, right: 8, top: 10, bottom: 10 })
+              .backgroundColor(this.palette().bgCard)
+              .border({ width: 1, color: this.palette().borderHairline })
+              .borderRadius(ThemeMetrics.CARD_RADIUS)
+              .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
               .alignItems(VerticalAlign.Center)
             }
             .width('100%')
             .alignItems(HorizontalAlign.Center)
-            .padding({ top: 4, bottom: 2 })
+            .padding({ top: 2, bottom: 2 })
 
             // 2. Non-Shifting Contextual Alerts (placed cleanly BELOW the orb!)
             if (!this.isPhysicalOnline) {

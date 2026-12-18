@@ -135,6 +135,7 @@ export struct DiagnosticsLogView {
       .backgroundColor(this.activeFilter === kind ? this.palette().segmentedActiveBg : Color.Transparent)
       .borderRadius(ThemeMetrics.PILL_RADIUS)
       .layoutWeight(1)
+      .animation({ duration: 200, curve: Curve.FastOutSlowIn })
       .accessibilityText(`筛选${label}日志`)
       .onClick(() => {
         this.activeFilter = kind;

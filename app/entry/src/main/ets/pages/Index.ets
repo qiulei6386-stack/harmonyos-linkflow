@@ -317,7 +317,7 @@ struct Index {
   private rulePackManager: RulePackManager | null = null;
   private trafficStore: TrafficHistoryStore | null = null;
   private settingsStore: AppSettingsStore | null = null;
-  private uiVisible: boolean = true;
+  @State private uiVisible: boolean = true;
   private fgTimerId: number = -1;
   private lastPowerSnap: PowerSnapshot | null = null;
 
@@ -1523,6 +1523,11 @@ struct Index {
           .fillColor(this.activeTab === tabIdx && this.subPage === 'none'
             ? this.palette().primaryBlue
             : this.palette().textMuted)
+          .scale({
+            x: this.activeTab === tabIdx && this.subPage === 'none' ? 1.06 : 1.0,
+            y: this.activeTab === tabIdx && this.subPage === 'none' ? 1.06 : 1.0
+          })
+          .animation({ duration: 200, curve: Curve.FastOutSlowIn })
           .alt($r('app.media.ic_app_generic'))
       }
       .width(52)
@@ -1533,6 +1538,7 @@ struct Index {
       .backgroundColor(this.activeTab === tabIdx && this.subPage === 'none'
         ? this.palette().tabPillBg
         : Color.Transparent)
+      .animation({ duration: 220, curve: Curve.FastOutSlowIn })
 
       Text(label)
         .fontSize(11)
@@ -1610,6 +1616,7 @@ struct Index {
         } else if (this.activeTab === 0) {
           HomeTabView({
             themeMode: this.resolvedThemeMode(),
+            uiVisible: this.uiVisible && this.activeTab === 0 && this.subPage === 'none',
             connectionState: this.connState,
             isVerifyingConnection: this.isVerifyingConnection,
             verifyingConnectionDetail: this.verifyingConnectionDetail,
