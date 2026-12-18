@@ -7,6 +7,7 @@ export type ImportSourceKind = 'single_uri' | 'offline_body' | 'https_subscripti
 export const MAX_IMPORT_BODY_CHARS: number = 262144;
 export const MAX_IMPORT_NODES_PER_BATCH: number = 64;
 export const MAX_DISPLAY_NAME_LENGTH: number = 48;
+const MAX_FAILURE_REASONS_DISPLAY: number = 12;
 
 export interface ParsedProfileCandidate {
   displayName: string;
@@ -28,6 +29,11 @@ export interface ProfileImportPreview {
   truncatedCount: number;
   errors: Array<string>;
   warnings: Array<string>;
+  failureReasons?: Array<string>;
+  detectedKind?: UniversalInputKind;
+  requiresExplicitFetch?: boolean;
+  normalizedHttpsUrl?: string;
+  maskedSubscriptionHost?: string;
 }
 
 export interface SubscriptionUrlValidation {
@@ -42,34 +48,215 @@ interface ParsedHostPort {
   port: number;
 }
 
+interface SingleUriParseAttempt {
+  candidate: ParsedProfileCandidate | null;
+  failureReason: string;
+}
+
+interface ExpandedImportLine {
+  lineNumber: number;
+  text: string;
+  fromInlineBase64: boolean;
+}
+
 export type AutoImportDetectedKind = 'empty' | 'https_subscription' | 'single_uri' | 'offline_body';
+
+export type UniversalInputKind =
+  | 'empty'
+  | 'https_subscription'
+  | 'http_rejected'
+  | 'single_uri'
+  | 'mixed_multiline'
+  | 'plaintext_subscription'
+  | 'base64_subscription';
 
 const BASE64_ALPHABET: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
 export class ProfileImportParser {
   /**
-   * Automatically classifies user-entered text into HTTPS subscription URL, single proxy URI,
-   * or offline subscription body (multi-line or Base64) WITHOUT touching clipboard or network.
+   * High-level 4-way classifier kept backward-compatible for existing callers.
+   * Never touches clipboard or network.
    */
   public static detectAutoImportKind(rawInput: string): AutoImportDetectedKind {
+    const universal: UniversalInputKind = ProfileImportParser.classifyUniversalInput(rawInput);
+    if (universal === 'empty') {
+      return 'empty';
+    }
+    if (universal === 'https_subscription' || universal === 'http_rejected') {
+      return 'https_subscription';
+    }
+    if (universal === 'single_uri') {
+      return 'single_uri';
+    }
+    return 'offline_body';
+  }
+
+  /**
+   * Fine-grained single-input auto-classifier for the unified Profiles input box:
+   * distinguishes empty, HTTPS subscription URL, rejected plaintext HTTP URL, single node URI,
+   * Base64 subscription body, plaintext multi-node subscription body, and mixed multi-line paste.
+   * Pure offline inspection: NEVER reads clipboard and NEVER performs any network fetch.
+   */
+  public static classifyUniversalInput(rawInput: string): UniversalInputKind {
     const cleaned: string = rawInput.trim().replace(/[\u200B\uFEFF]/g, '');
     if (cleaned.length === 0) {
       return 'empty';
     }
-    const lines: Array<string> = cleaned
+    const rawLines: Array<string> = cleaned
       .split(/\r?\n/)
-      .map((l: string) => l.trim())
+      .map((l: string) => l.trim().replace(/[\u200B\uFEFF]/g, ''))
       .filter((l: string) => l.length > 0);
-    if (lines.length === 1) {
-      const single: string = lines[0];
-      if (/^https?:\/\//i.test(single)) {
+
+    if (rawLines.length === 1) {
+      const single: string = rawLines[0];
+      if (/^https:\/\//i.test(single)) {
         return 'https_subscription';
       }
-      if (/^(vless|trojan|ss|hysteria2|hy2):\/\//i.test(single)) {
+      if (/^http:\/\//i.test(single)) {
+        return 'http_rejected';
+      }
+      if (ProfileImportParser.startsWithSupportedScheme(single)) {
         return 'single_uri';
       }
+      const decodedSingle: string | null = ProfileImportParser.tryDecodeBase64Subscription(single);
+      if (decodedSingle !== null && ProfileImportParser.looksLikeSupportedUriList(decodedSingle)) {
+        return 'base64_subscription';
+      }
+      if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(single)) {
+        return 'single_uri';
+      }
+      return 'mixed_multiline';
     }
-    return 'offline_body';
+
+    if (!ProfileImportParser.looksLikeSupportedUriList(cleaned)) {
+      const decodedWhole: string | null = ProfileImportParser.tryDecodeBase64Subscription(cleaned);
+      if (decodedWhole !== null && ProfileImportParser.looksLikeSupportedUriList(decodedWhole)) {
+        return 'base64_subscription';
+      }
+    }
+
+    let uriLineCount: number = 0;
+    let nonUriLineCount: number = 0;
+    const schemes: Set<string> = new Set<string>();
+    for (let i = 0; i < rawLines.length; i++) {
+      const line: string = rawLines[i];
+      if (line.startsWith('#') || line.startsWith('//')) {
+        nonUriLineCount += 1;
+        continue;
+      }
+      if (ProfileImportParser.startsWithSupportedScheme(line)) {
+        uriLineCount += 1;
+        schemes.add(ProfileImportParser.extractSchemePrefix(line));
+      } else {
+        nonUriLineCount += 1;
+      }
+    }
+    if (uriLineCount >= 2 && nonUriLineCount === 0 && schemes.size === 1) {
+      return 'plaintext_subscription';
+    }
+    return 'mixed_multiline';
+  }
+
+  /**
+   * Single-input universal parser: accepts single URI, mixed multi-line input (mixed protocols,
+   * comments, invalid lines, embedded Base64 lines), plaintext subscription body, Base64/Base64URL
+   * subscription body, or HTTPS subscription URL (never auto-fetches; returns requiresExplicitFetch=true).
+   */
+  public static parseUniversalInput(
+    rawInput: string,
+    existingDedupHashes?: Set<string>
+  ): ProfileImportPreview {
+    const kind: UniversalInputKind = ProfileImportParser.classifyUniversalInput(rawInput);
+    const trimmed: string = rawInput.trim().replace(/[\u200B\uFEFF]/g, '');
+
+    if (kind === 'empty') {
+      return {
+        valid: false,
+        sourceKind: 'single_uri',
+        detectedKind: 'empty',
+        requiresExplicitFetch: false,
+        decodedFromBase64: false,
+        totalLinesScanned: 0,
+        candidates: [],
+        invalidCount: 0,
+        duplicateCount: 0,
+        truncatedCount: 0,
+        errors: ['请先主动粘贴节点链接、混合多行文本、订阅正文或 HTTPS 订阅地址。'],
+        warnings: [],
+        failureReasons: []
+      };
+    }
+
+    if (kind === 'http_rejected') {
+      const reason: string = '已拒绝明文 HTTP 链接：订阅更新仅支持 HTTPS 加密地址（禁止明文 HTTP 与自动跳转）。';
+      return {
+        valid: false,
+        sourceKind: 'https_subscription',
+        detectedKind: 'http_rejected',
+        requiresExplicitFetch: false,
+        decodedFromBase64: false,
+        totalLinesScanned: 1,
+        candidates: [],
+        invalidCount: 1,
+        duplicateCount: 0,
+        truncatedCount: 0,
+        errors: [reason],
+        warnings: [],
+        failureReasons: [reason]
+      };
+    }
+
+    if (kind === 'https_subscription') {
+      const urlCheck: SubscriptionUrlValidation = ProfileImportParser.validateSubscriptionUrl(trimmed);
+      if (!urlCheck.valid) {
+        return {
+          valid: false,
+          sourceKind: 'https_subscription',
+          detectedKind: 'https_subscription',
+          requiresExplicitFetch: false,
+          normalizedHttpsUrl: '',
+          maskedSubscriptionHost: urlCheck.maskedHost,
+          decodedFromBase64: false,
+          totalLinesScanned: 1,
+          candidates: [],
+          invalidCount: 1,
+          duplicateCount: 0,
+          truncatedCount: 0,
+          errors: urlCheck.errors,
+          warnings: [],
+          failureReasons: urlCheck.errors
+        };
+      }
+      return {
+        valid: false,
+        sourceKind: 'https_subscription',
+        detectedKind: 'https_subscription',
+        requiresExplicitFetch: true,
+        normalizedHttpsUrl: urlCheck.normalizedUrl,
+        maskedSubscriptionHost: urlCheck.maskedHost,
+        decodedFromBase64: false,
+        totalLinesScanned: 1,
+        candidates: [],
+        invalidCount: 0,
+        duplicateCount: 0,
+        truncatedCount: 0,
+        errors: [],
+        warnings: [`已识别加密 HTTPS 订阅来源 (${urlCheck.maskedHost})，仅在您点击“读取订阅并预览”后单次拉取。`],
+        failureReasons: []
+      };
+    }
+
+    const mappedSource: ImportSourceKind = kind === 'single_uri' ? 'single_uri' : 'offline_body';
+    const preview: ProfileImportPreview = ProfileImportParser.parseImportContent(
+      trimmed,
+      mappedSource,
+      existingDedupHashes
+    );
+    preview.detectedKind = preview.decodedFromBase64 && kind !== 'mixed_multiline'
+      ? 'base64_subscription'
+      : kind;
+    preview.requiresExplicitFetch = false;
+    return preview;
   }
 
   /**
@@ -147,8 +334,9 @@ export class ProfileImportParser {
   }
 
   /**
-   * Parses a single user-entered node URI (VLESS REALITY, VLESS TLS, Trojan, Shadowsocks, Hysteria2)
-   * OR a multi-line / Base64 / Base64URL subscription body into validated, deduplicated candidates.
+   * Parses a single user-entered node URI (VLESS REALITY, VLESS TLS, Trojan, Shadowsocks, Hysteria2/hy2)
+   * OR a mixed multi-line / plaintext / Base64 / Base64URL subscription body into validated,
+   * deduplicated candidates with explicit redacted per-line failure reasons.
    */
   public static parseImportContent(
     rawInput: string,
@@ -157,6 +345,7 @@ export class ProfileImportParser {
   ): ProfileImportPreview {
     const errors: Array<string> = [];
     const warnings: Array<string> = [];
+    const failureReasons: Array<string> = [];
     const trimmed: string = rawInput.trim().replace(/^\uFEFF/, '');
     if (trimmed.length === 0) {
       return {
@@ -169,11 +358,13 @@ export class ProfileImportParser {
         duplicateCount: 0,
         truncatedCount: 0,
         errors: ['导入内容为空，请粘贴单条节点链接或已下载的订阅正文。'],
-        warnings: []
+        warnings: [],
+        failureReasons: []
       };
     }
 
     if (trimmed.length > MAX_IMPORT_BODY_CHARS) {
+      const sizeMsg: string = `导入正文超过 ${Math.floor(MAX_IMPORT_BODY_CHARS / 1024)} KiB 上限，请拆分后导入。`;
       return {
         valid: false,
         sourceKind: sourceKind,
@@ -183,8 +374,9 @@ export class ProfileImportParser {
         invalidCount: 0,
         duplicateCount: 0,
         truncatedCount: 0,
-        errors: [`导入正文超过 ${Math.floor(MAX_IMPORT_BODY_CHARS / 1024)} KiB 上限，请拆分后导入。`],
-        warnings: []
+        errors: [sizeMsg],
+        warnings: [],
+        failureReasons: [sizeMsg]
       };
     }
 
@@ -193,7 +385,9 @@ export class ProfileImportParser {
 
     if (sourceKind === 'single_uri') {
       if (/[\r\n]/.test(trimmed)) {
-        errors.push('单条链接导入框仅接受单行节点 URI，多条内容请切换至“离线文本/订阅正文”模式。');
+        const mlErr: string = '单条链接模式仅接受单行节点 URI，多行内容请使用统一自动导入。';
+        errors.push(mlErr);
+        failureReasons.push(mlErr);
         return {
           valid: false,
           sourceKind: sourceKind,
@@ -204,7 +398,8 @@ export class ProfileImportParser {
           duplicateCount: 0,
           truncatedCount: 0,
           errors: errors,
-          warnings: []
+          warnings: [],
+          failureReasons: failureReasons
         };
       }
     } else if (!ProfileImportParser.looksLikeSupportedUriList(trimmed)) {
@@ -215,7 +410,36 @@ export class ProfileImportParser {
       }
     }
 
-    const lines: Array<string> = workingText.split(/\r?\n/);
+    const rawLines: Array<string> = workingText.split(/\r?\n/);
+    const expanded: Array<ExpandedImportLine> = [];
+    for (let i = 0; i < rawLines.length; i++) {
+      const cleanLine: string = rawLines[i].trim().replace(/[\u200B\uFEFF]/g, '');
+      if (cleanLine.length === 0 || cleanLine.startsWith('#') || cleanLine.startsWith('//')) {
+        continue;
+      }
+      // Support mixed multi-line pastes where individual lines contain a Base64-encoded block
+      if (
+        sourceKind !== 'single_uri' &&
+        !ProfileImportParser.startsWithSupportedScheme(cleanLine) &&
+        !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(cleanLine)
+      ) {
+        const inlineDecoded: string | null = ProfileImportParser.tryDecodeBase64Subscription(cleanLine);
+        if (inlineDecoded !== null && ProfileImportParser.looksLikeSupportedUriList(inlineDecoded)) {
+          decodedFromBase64 = true;
+          const subLines: Array<string> = inlineDecoded.split(/\r?\n/);
+          for (let s = 0; s < subLines.length; s++) {
+            const sub: string = subLines[s].trim().replace(/[\u200B\uFEFF]/g, '');
+            if (sub.length === 0 || sub.startsWith('#') || sub.startsWith('//')) {
+              continue;
+            }
+            expanded.push({ lineNumber: i + 1, text: sub, fromInlineBase64: true });
+          }
+          continue;
+        }
+      }
+      expanded.push({ lineNumber: i + 1, text: cleanLine, fromInlineBase64: false });
+    }
+
     const seenBatchHashes: Set<string> = new Set<string>();
     const candidates: Array<ParsedProfileCandidate> = [];
     let totalLinesScanned: number = 0;
@@ -223,19 +447,23 @@ export class ProfileImportParser {
     let duplicateCount: number = 0;
     let truncatedCount: number = 0;
 
-    for (let i = 0; i < lines.length; i++) {
-      const line: string = lines[i].trim().replace(/[\u200B\uFEFF]/g, '');
-      if (line.length === 0 || line.startsWith('#') || line.startsWith('//')) {
-        continue;
-      }
+    for (let i = 0; i < expanded.length; i++) {
+      const entry: ExpandedImportLine = expanded[i];
       totalLinesScanned += 1;
 
-      const parsed: ParsedProfileCandidate | null = ProfileImportParser.parseSingleUriCandidate(line);
-      if (parsed === null) {
+      const attempt: SingleUriParseAttempt = ProfileImportParser.parseSingleUriCandidateWithReason(entry.text);
+      if (attempt.candidate === null) {
         invalidCount += 1;
+        if (failureReasons.length < MAX_FAILURE_REASONS_DISPLAY) {
+          const linePrefix: string = expanded.length > 1
+            ? `第 ${entry.lineNumber} 行${entry.fromInlineBase64 ? '(Base64)' : ''}：`
+            : '';
+          failureReasons.push(Sanitizer.redactText(`${linePrefix}${attempt.failureReason}`));
+        }
         continue;
       }
 
+      const parsed: ParsedProfileCandidate = attempt.candidate;
       const isDupInBatch: boolean = seenBatchHashes.has(parsed.dedupHash);
       const isDupInStore: boolean = existingDedupHashes !== undefined && existingDedupHashes.has(parsed.dedupHash);
       if (isDupInBatch || isDupInStore) {
@@ -264,6 +492,8 @@ export class ProfileImportParser {
     if (candidates.length === 0) {
       if (duplicateCount > 0 && invalidCount === 0) {
         errors.push('解析到的节点均已存在，无需重复导入。');
+      } else if (failureReasons.length > 0 && expanded.length === 1) {
+        errors.push(failureReasons[0]);
       } else {
         errors.push('未解析到有效的节点配置（当前支持 VLESS REALITY、VLESS TLS、Trojan、Shadowsocks 与 Hysteria2 链接）。');
       }
@@ -279,7 +509,8 @@ export class ProfileImportParser {
       duplicateCount: duplicateCount,
       truncatedCount: truncatedCount,
       errors: errors,
-      warnings: warnings
+      warnings: warnings,
+      failureReasons: failureReasons
     };
   }
 
@@ -376,66 +607,118 @@ export class ProfileImportParser {
     return '自定';
   }
 
+  private static startsWithSupportedScheme(line: string): boolean {
+    return /^(vless|trojan|ss|hysteria2|hy2):\/\//i.test(line);
+  }
+
+  private static extractSchemePrefix(line: string): string {
+    const idx: number = line.indexOf('://');
+    if (idx <= 0) {
+      return '';
+    }
+    const raw: string = line.substring(0, idx).toLowerCase();
+    return raw === 'hy2' ? 'hysteria2' : raw;
+  }
+
   private static looksLikeSupportedUriList(text: string): boolean {
     return /^(vless|trojan|ss|hysteria2|hy2):\/\//im.test(text);
   }
 
-  private static parseSingleUriCandidate(uri: string): ParsedProfileCandidate | null {
-    if (uri.length === 0 || uri.length > 4096 || /[\r\n]/.test(uri)) {
-      return null;
+  private static parseSingleUriCandidateWithReason(uri: string): SingleUriParseAttempt {
+    if (uri.length === 0 || /[\r\n]/.test(uri)) {
+      return { candidate: null, failureReason: '空行或包含非法换行符' };
+    }
+    if (uri.length > 4096) {
+      return { candidate: null, failureReason: '单条链接长度超过 4096 字符上限' };
     }
     const lower: string = uri.toLowerCase();
     const rawFragment: string = ProfileImportParser.extractDecodedFragment(uri);
 
+    if (lower.startsWith('http://')) {
+      return { candidate: null, failureReason: '已拒绝明文 HTTP 链接（仅允许 HTTPS 订阅或支持的节点 URI）' };
+    }
+    if (lower.startsWith('https://')) {
+      return { candidate: null, failureReason: 'HTTPS 订阅地址需单独粘贴并点击“读取订阅并预览”，不会在多行文本中自动拉取' };
+    }
+
     if (lower.startsWith('vless://')) {
       const realityProfile: AuthorizedOutboundProfile | null = ProfileConfigManager.parseRealityUri(uri);
       if (realityProfile !== null) {
-        return ProfileImportParser.finalizeCandidate(realityProfile, rawFragment);
+        return ProfileImportParser.finalizeCandidateWithReason(realityProfile, rawFragment, 'VLESS REALITY');
       }
       const tlsVless: AuthorizedOutboundProfile | null = ProfileImportParser.parsePlainVlessTlsUri(uri);
       if (tlsVless !== null) {
-        return ProfileImportParser.finalizeCandidate(tlsVless, rawFragment);
+        return ProfileImportParser.finalizeCandidateWithReason(tlsVless, rawFragment, 'VLESS TLS');
       }
-      return null;
+      return {
+        candidate: null,
+        failureReason: 'VLESS 链接参数不完整或不受支持（需包含有效 UUID、主机端口及 security=reality+pbk+sni 或 security=tls）'
+      };
     }
 
     if (lower.startsWith('trojan://')) {
       const trojan: AuthorizedOutboundProfile | null = ProfileImportParser.parseTrojanUri(uri);
-      return trojan !== null ? ProfileImportParser.finalizeCandidate(trojan, rawFragment) : null;
+      if (trojan === null) {
+        return { candidate: null, failureReason: 'Trojan 链接格式无效（缺少密码、有效主机名或端口）' };
+      }
+      return ProfileImportParser.finalizeCandidateWithReason(trojan, rawFragment, 'Trojan');
     }
 
     if (lower.startsWith('hysteria2://') || lower.startsWith('hy2://')) {
       const hy2: AuthorizedOutboundProfile | null = ProfileImportParser.parseHysteria2Uri(uri);
-      return hy2 !== null ? ProfileImportParser.finalizeCandidate(hy2, rawFragment) : null;
+      if (hy2 === null) {
+        return { candidate: null, failureReason: 'Hysteria2 链接格式无效（缺少认证凭据、有效主机名或端口）' };
+      }
+      return ProfileImportParser.finalizeCandidateWithReason(hy2, rawFragment, 'Hysteria2');
     }
 
     if (lower.startsWith('ss://')) {
       const ss: AuthorizedOutboundProfile | null = ProfileImportParser.parseShadowsocksUri(uri);
-      return ss !== null ? ProfileImportParser.finalizeCandidate(ss, rawFragment) : null;
+      if (ss === null) {
+        return { candidate: null, failureReason: 'Shadowsocks 链接格式无效（加密方式、凭据或主机端口缺失）' };
+      }
+      return ProfileImportParser.finalizeCandidateWithReason(ss, rawFragment, 'Shadowsocks');
     }
 
-    return null;
+    const schemeMatch: RegExpMatchArray | null = uri.match(/^([a-zA-Z][a-zA-Z0-9+.-]{0,18}):\/\//);
+    if (schemeMatch !== null) {
+      return {
+        candidate: null,
+        failureReason: `暂不支持的协议方案 (${schemeMatch[1].toLowerCase()}://)，当前支持 VLESS/Trojan/Shadowsocks/Hysteria2`
+      };
+    }
+    return {
+      candidate: null,
+      failureReason: '非有效节点链接且不是可解码的 Base64 订阅正文'
+    };
   }
 
-  private static finalizeCandidate(
+  private static finalizeCandidateWithReason(
     profile: AuthorizedOutboundProfile,
-    rawFragment: string
-  ): ParsedProfileCandidate | null {
+    rawFragment: string,
+    protoLabel: string
+  ): SingleUriParseAttempt {
     const check: ConfigValidationResult = ProfileConfigManager.validateProfile(profile);
     if (!check.valid) {
-      return null;
+      const safeDetail: string = check.errors.length > 0
+        ? Sanitizer.redactText(check.errors[0])
+        : '节点参数未通过安全校验';
+      return { candidate: null, failureReason: `${protoLabel} 校验失败：${safeDetail}` };
     }
     const maskedServer: string = Sanitizer.maskIdentifier(profile.server.trim());
     const fallbackName: string = `${profile.protocol.toUpperCase()}${profile.reality !== undefined ? ' REALITY' : ''} · ${maskedServer}:${profile.serverPort}`;
     const safeName: string = ProfileImportParser.sanitizeDisplayName(rawFragment, fallbackName);
     const cloned: AuthorizedOutboundProfile = ProfileImportParser.cloneProfile(profile, safeName);
     return {
-      displayName: safeName,
-      regionTag: ProfileImportParser.inferRegionTag(safeName),
-      maskedServer: maskedServer,
-      dedupHash: ProfileImportParser.computeDedupHash(cloned),
-      profile: cloned,
-      sanitizedSummary: ProfileConfigManager.sanitizeProfileSummary(cloned)
+      candidate: {
+        displayName: safeName,
+        regionTag: ProfileImportParser.inferRegionTag(safeName),
+        maskedServer: maskedServer,
+        dedupHash: ProfileImportParser.computeDedupHash(cloned),
+        profile: cloned,
+        sanitizedSummary: ProfileConfigManager.sanitizeProfileSummary(cloned)
+      },
+      failureReason: ''
     };
   }
 
