@@ -1,0 +1,157 @@
+{
+  "kind": "offline_simulation",
+  "referenceCommit": "4904a19c4400a2d5e78545d0cdaf15f33c54f344",
+  "sourceSha256": {
+    "core/PowerPolicyEngine": "387c85c85be51ce76b946318178ddc33bc910555617f6eba0d40535db39c5d27",
+    "common/Sanitizer": "7b4e0dd489443c2b32032080b939c84a917b812586665dc74dac8778d4077b6b",
+    "common/EventLogBuffer": "cb5ffcd8c33d489a3a274dcf945240024472c21f2b8d51932024a6a854869882"
+  },
+  "notes": [
+    "离线逻辑模拟，未运行完整扩展和系统调度器，无法据此推算真机唤醒次数或耗电。",
+    "时间均为模拟毫秒，nextCheckMs 表示距下一次检查的时间，null 表示本次未安排后续检查。",
+    "injected_external_event 是停流后人为注入的事件，不能算作自动降档。",
+    "snapshotWriteWhenOnlyFieldChanges 为写入决策，false 表示仅该字段变化不会触发写入。"
+  ],
+  "power": {
+    "smallTrickle": [
+      {
+        "event": "screen_off",
+        "atMs": 0,
+        "rxDelta": 8192,
+        "txDelta": 0,
+        "trickleIgnored": false,
+        "scenario": "SCREEN_OFF_ACTIVE_TRAFFIC",
+        "memLimitMiB": 32,
+        "goGc": 30,
+        "nextStep": 1,
+        "nextCheckMs": 20500
+      },
+      {
+        "event": "timer",
+        "atMs": 20500,
+        "rxDelta": 312,
+        "txDelta": 156,
+        "trickleIgnored": true,
+        "scenario": "SCREEN_OFF_IDLE",
+        "memLimitMiB": 28,
+        "goGc": 25,
+        "nextStep": 0,
+        "nextCheckMs": null
+      }
+    ],
+    "boundary": [
+      {
+        "event": "screen_off",
+        "atMs": 0,
+        "rxDelta": 4096,
+        "txDelta": 0,
+        "trickleIgnored": false,
+        "scenario": "SCREEN_OFF_ACTIVE_TRAFFIC",
+        "memLimitMiB": 32,
+        "goGc": 30,
+        "nextStep": 1,
+        "nextCheckMs": 20500
+      },
+      {
+        "event": "timer",
+        "atMs": 20500,
+        "rxDelta": 1024,
+        "txDelta": 1024,
+        "trickleIgnored": false,
+        "scenario": "SCREEN_OFF_ACTIVE_TRAFFIC",
+        "memLimitMiB": 32,
+        "goGc": 30,
+        "nextStep": 2,
+        "nextCheckMs": 60000
+      },
+      {
+        "event": "timer",
+        "atMs": 80500,
+        "rxDelta": 1023,
+        "txDelta": 1024,
+        "trickleIgnored": true,
+        "scenario": "SCREEN_OFF_IDLE",
+        "memLimitMiB": 28,
+        "goGc": 25,
+        "nextStep": 0,
+        "nextCheckMs": null
+      }
+    ],
+    "sustainedThenQuiet": [
+      {
+        "event": "screen_off",
+        "atMs": 0,
+        "rxDelta": 8192,
+        "txDelta": 0,
+        "trickleIgnored": false,
+        "scenario": "SCREEN_OFF_ACTIVE_TRAFFIC",
+        "memLimitMiB": 32,
+        "goGc": 30,
+        "nextStep": 1,
+        "nextCheckMs": 20500
+      },
+      {
+        "event": "timer",
+        "atMs": 20500,
+        "rxDelta": 8192,
+        "txDelta": 0,
+        "trickleIgnored": false,
+        "scenario": "SCREEN_OFF_ACTIVE_TRAFFIC",
+        "memLimitMiB": 32,
+        "goGc": 30,
+        "nextStep": 2,
+        "nextCheckMs": 60000
+      },
+      {
+        "event": "timer",
+        "atMs": 80500,
+        "rxDelta": 8192,
+        "txDelta": 0,
+        "trickleIgnored": false,
+        "scenario": "SCREEN_OFF_ACTIVE_TRAFFIC",
+        "memLimitMiB": 32,
+        "goGc": 30,
+        "nextStep": 3,
+        "nextCheckMs": 180000
+      },
+      {
+        "event": "timer",
+        "atMs": 260500,
+        "rxDelta": 8192,
+        "txDelta": 0,
+        "trickleIgnored": false,
+        "scenario": "SCREEN_OFF_ACTIVE_TRAFFIC",
+        "memLimitMiB": 32,
+        "goGc": 30,
+        "nextStep": 3,
+        "nextCheckMs": null
+      },
+      {
+        "event": "injected_external_event",
+        "atMs": 320500,
+        "rxDelta": 0,
+        "txDelta": 0,
+        "trickleIgnored": false,
+        "scenario": "SCREEN_OFF_IDLE",
+        "memLimitMiB": 28,
+        "goGc": 25,
+        "nextStep": 0,
+        "nextCheckMs": null
+      }
+    ]
+  },
+  "snapshotWriteWhenOnlyFieldChanges": {
+    "updatedAtMs": false,
+    "coreMetrics.sampledAtMs": false,
+    "coreMetrics.numGoroutine": false,
+    "coreMetrics.uptimeMs": false,
+    "coreMetrics.startCount": false,
+    "coreMetrics.freeOsDebouncedCount": false,
+    "coreMetrics.connectionLifecycle.stream.closedOffline": false,
+    "coreMetrics.connectionLifecycle.stream.maxLiveAgeMs": false,
+    "coreMetrics.connectionLifecycle.stream.active": true,
+    "coreMetrics.forcedFreeOsCount": true,
+    "coreMetrics.numGc": true,
+    "note": true
+  }
+}

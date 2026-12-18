@@ -1,0 +1,292 @@
+{
+  "base": "4904a19c4400a2d5e78545d0cdaf15f33c54f344",
+  "offline": true,
+  "platform": "darwin/arm64",
+  "node": "v24.14.1",
+  "go": "go version go1.26.12 darwin/arm64",
+  "static": true,
+  "goVet": true,
+  "node_results": {
+    "stage1": {
+      "tests": 13,
+      "pass": 13,
+      "fail": 0,
+      "skipped": 0
+    },
+    "stage2": {
+      "tests": 32,
+      "pass": 32,
+      "fail": 0,
+      "skipped": 0
+    }
+  },
+  "archiveReplay": {
+    "exit": 0,
+    "assertions": [
+      "拒绝早于本次故障的确认",
+      "拒绝重复使用上一个故障的成功证据",
+      "等待 L3 回调并接受随后新验证"
+    ],
+    "cases": {
+      "healthy": {
+        "offline_restore_cycles": 100,
+        "recovery_commands": 0
+      },
+      "unresolved_fault": {
+        "reported_errors": 6,
+        "tiers": [
+          1,
+          1,
+          2,
+          2,
+          3,
+          4
+        ]
+      },
+      "pre_fault_confirmation": {
+        "accepted": false,
+        "after": "AWAITING_VERIFICATION",
+        "ms_before_fault": 5000,
+        "old_by_ms": 6501
+      },
+      "delayed_l3_callback": {
+        "initial": "RECOVERY_IN_FLIGHT",
+        "tiers": [
+          1,
+          1,
+          2,
+          2,
+          3
+        ],
+        "after": "AWAITING_VERIFICATION"
+      },
+      "single_report_no_further_input": {
+        "pending": false,
+        "tiers": [
+          1
+        ],
+        "after": "AWAITING_VERIFICATION"
+      },
+      "independent_recoveries": {
+        "faults": 15,
+        "tiers": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "after": "IDLE"
+      },
+      "repeated_confirmation": {
+        "initial": "AWAITING_VERIFICATION",
+        "accepted": false,
+        "after": "AWAITING_VERIFICATION"
+      },
+      "overlap_rebuild": {
+        "initial": "RECOVERY_IN_FLIGHT",
+        "beforeCallback": "RECOVERY_IN_FLIGHT",
+        "accepted": true,
+        "after": "IDLE",
+        "tiers": [
+          1,
+          1,
+          2,
+          2,
+          3
+        ]
+      },
+      "unverified_fault_then_handoffs": {
+        "reported_errors": 1,
+        "restores": 5,
+        "tiers": [
+          1
+        ],
+        "events": [
+          {
+            "afterRestore": 1,
+            "stage": "AWAITING_VERIFICATION",
+            "lastTier": 1
+          },
+          {
+            "afterRestore": 2,
+            "stage": "AWAITING_VERIFICATION",
+            "lastTier": 1
+          },
+          {
+            "afterRestore": 3,
+            "stage": "AWAITING_VERIFICATION",
+            "lastTier": 1
+          },
+          {
+            "afterRestore": 4,
+            "stage": "AWAITING_VERIFICATION",
+            "lastTier": 1
+          },
+          {
+            "afterRestore": 5,
+            "stage": "AWAITING_VERIFICATION",
+            "lastTier": 1
+          }
+        ]
+      },
+      "delayed_confirmation_while_offline": {
+        "accepted": false,
+        "after": "AWAITING_VERIFICATION"
+      }
+    }
+  },
+  "go_default": {
+    "pass": [
+      "TestConnectionLifecycleFixedLoadControlNoSwitch",
+      "TestConnectionLifecycleThreeRoundSwitchReclaimsHalfClosedGoroutines",
+      "TestConnectionLifecycleTwelveRoundSwitchStressBoundedResources",
+      "TestHalfCloseLingerReclaimsAbandonedButProtectsActiveUpload",
+      "TestSoftResetPreservesHealthyConnectionsAndControllerPublishesLifecycleMetrics",
+      "TestConfigValidationAntiLoopback",
+      "TestFailClosedStubBackendNeverFakesRunning",
+      "TestNetworkDeduplicationSoftDnsResetAndOfflineAbort",
+      "TestProtectorFailureHardAbortsAndTracksFailureCount",
+      "TestManagedTunFdDupCloseSafety",
+      "TestInterfaceQueryTrackerAndToolchainPatchStamp"
+    ],
+    "fail": [
+      "TestControllerLifecycleProtectorNetworkSwitchAndPower",
+      "TestParseProcNetDevAndOpenFdCount",
+      "TestPowerModeTransitionsAndGcFreeOsMemoryAB",
+      "TestFdBreakdownSanitizedClassification",
+      "TestMultiRoundNetworkSwitchNoSwitchControlAndFatalTunExit"
+    ],
+    "dataRaceDetected": false
+  },
+  "go_race": {
+    "pass": [
+      "TestConnectionLifecycleFixedLoadControlNoSwitch",
+      "TestConnectionLifecycleThreeRoundSwitchReclaimsHalfClosedGoroutines",
+      "TestConnectionLifecycleTwelveRoundSwitchStressBoundedResources",
+      "TestHalfCloseLingerReclaimsAbandonedButProtectsActiveUpload",
+      "TestSoftResetPreservesHealthyConnectionsAndControllerPublishesLifecycleMetrics",
+      "TestConfigValidationAntiLoopback",
+      "TestFailClosedStubBackendNeverFakesRunning",
+      "TestNetworkDeduplicationSoftDnsResetAndOfflineAbort",
+      "TestProtectorFailureHardAbortsAndTracksFailureCount",
+      "TestManagedTunFdDupCloseSafety",
+      "TestInterfaceQueryTrackerAndToolchainPatchStamp"
+    ],
+    "fail": [
+      "TestControllerLifecycleProtectorNetworkSwitchAndPower",
+      "TestParseProcNetDevAndOpenFdCount",
+      "TestPowerModeTransitionsAndGcFreeOsMemoryAB",
+      "TestFdBreakdownSanitizedClassification",
+      "TestMultiRoundNetworkSwitchNoSwitchControlAndFatalTunExit"
+    ],
+    "dataRaceDetected": false
+  },
+  "limitations": [
+    "macOS lacks Linux procfs, so the original FD/RSS assertions at controller_test.go lines 237, 336, 452, 564 and 587 failed in both original suites. Later steps in those test functions were not verified by those runs.",
+    "Node tests use simulated timing and events. The untagged Go suite uses in-memory transports and mock backends. These results do not establish device continuity or battery life."
+  ],
+  "supplementary": {
+    "macOsFdRace": {
+      "pass": [
+        "TestMacSocketpairLifecycle",
+        "TestMacMockHandoffsAndRecovery"
+      ],
+      "fail": [],
+      "dataRaceDetected": false,
+      "cycles": 1000,
+      "descriptorRange": "0 to min(4096,soft process limit) exclusive",
+      "beforeAfter": [
+        4,
+        4
+      ],
+      "mockHandoffs": 3,
+      "handoffBeforeAfter": [
+        4,
+        4
+      ]
+    },
+    "lifecycleRaceRepeat": {
+      "shuffled25": {
+        "pass": 124,
+        "fail": 1,
+        "failedNames": [
+          "TestSoftResetPreservesHealthyConnectionsAndControllerPublishesLifecycleMetrics"
+        ],
+        "dataRaceDetected": false
+      },
+      "switchAndLinger10": {
+        "pass": 40,
+        "fail": 0,
+        "failedNames": [],
+        "dataRaceDetected": false
+      },
+      "softStop250": {
+        "pass": 250,
+        "fail": 0,
+        "failedNames": [],
+        "dataRaceDetected": false
+      },
+      "softStop1000EachCpu2And4": {
+        "pass": 1982,
+        "fail": 18,
+        "failedNames": [
+          "TestSoftResetPreservesHealthyConnectionsAndControllerPublishesLifecycleMetrics"
+        ],
+        "dataRaceDetected": false
+      },
+      "stopCause": "The test closes the outbound side before invoking Stop. The concurrent stream may record a normal close before the registry tags it as a core stop. All 18 failures of 2000 focused repeats had zero remaining connections, but violated the expected reason at connection_lifecycle_test.go line 552."
+    },
+    "registryCutoff": {
+      "test": "Go test overlay, memory pipes, race detector enabled, original registry and simulated stream",
+      "method": "Use nowFn to pause Register between sequence allocation and publication in live. Call CurrentSeq and CloseAllBefore, then resume registration. This forces one possible interleaving without changing production code.",
+      "reasons": [
+        "offline",
+        "network_reset",
+        "core_stop"
+      ],
+      "runsPerReason": 5,
+      "totalMissedByFirstSweep": 15,
+      "seq": 1,
+      "cutoff": 1,
+      "removedByFirstSweep": 0,
+      "activeAfterRegistration": 1,
+      "activeAfterSupplementCleanup": 0,
+      "reportedDataRace": false,
+      "interpretation": "A sequence issued before cleanup can be absent from the live set until after the cleanup snapshot. This demonstrates a registry ordering gap, not a proven persistent leak on the phone.",
+      "testSHA256": "d7b818299efaaaed52ab48cf61d15bbf79481e490a8b1e03934afd1bd554df3d"
+    },
+    "overlap": {
+      "test": "Two overlapping registry sweeps using a custom deferred-close callback",
+      "runs": 5,
+      "callbackInvocations": 2,
+      "closeRecords": 1,
+      "activeLeft": 0,
+      "interpretation": "The registry can invoke the callback twice. The original backends also use once-only guards. No duplicate physical close has been established."
+    },
+    "linkedTracker": {
+      "method": "Standalone macOS test of LinkFlow RoutedConnection, writer unwrapping and forced closure, built with the singbox tag plus normal feature tags and cached pinned module dependencies. Used in-memory pipes and a simulated CloseWrite, not a device TUN.",
+      "raceDetector": true,
+      "runs": 3,
+      "each": {
+        "created": 24,
+        "closed": 24,
+        "offline": 12,
+        "reset": 12,
+        "active": 0
+      },
+      "limitation": "The untagged project tests reference the stub failClosedBackend. Running their package with singbox build tags did not compile, so the supplementary linked-backend test used an isolated test overlay containing only the additional fixture and unmodified production sources.",
+      "testSHA256": "ce8200563e1e7c8b3a2aac989db8a075afb69ad6a2adfca5c2e128cfe15d0f54"
+    }
+  }
+}

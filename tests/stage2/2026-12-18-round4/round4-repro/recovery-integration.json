@@ -1,0 +1,207 @@
+{
+  "base": "4904a19",
+  "scope": "Node simulation of selected ArkTS methods, mocked IPC, UI, timers and native calls. No phone or network.",
+  "notes": [
+    "These are supplemental expectations. The original Round 3 replay is independent.",
+    "The 45-second timeout cases fire the executor timer before the pending OS operation resolves.",
+    "The UI retry case assumes a live online controller with retry budget, session settings and no intervening event.",
+    "External checks model manual positive exit confirmation. A warm socket does not trigger a new protect event.",
+    "Different-generation check models independent UI 2 / persisted extension 3 counters for one logical connection. Reconcile the mapping, never suppress stale-command guards.",
+    "The last case tests a proposed stricter rule requiring evidence from the current bearer after restoration."
+  ],
+  "total": 13,
+  "failed": [
+    "l3_destroy_45001",
+    "l3_create_45001",
+    "terminal_observed_by_online_ui",
+    "external_old_delta",
+    "external_different_generation",
+    "confirmation_from_before_handoff"
+  ],
+  "cases": {
+    "ten_handoffs_then_auto_confirm": {
+      "pass": true,
+      "calls": [
+        1,
+        0,
+        0,
+        0
+      ],
+      "before": "AWAITING_VERIFICATION",
+      "after": "IDLE"
+    },
+    "l3_handoff_success": {
+      "pass": true,
+      "before": "RECOVERY_IN_FLIGHT",
+      "after": "AWAITING_VERIFICATION",
+      "final": "IDLE"
+    },
+    "l3_destroy_44999": {
+      "pass": true,
+      "delayMs": 44999,
+      "before": {
+        "nativeStarts": 0,
+        "nativeStops": 1,
+        "abandoned": 0,
+        "uiRetries": 0,
+        "snapshot": "ACTIVE",
+        "coreRunning": false,
+        "executor": "RECOVERY_IN_FLIGHT",
+        "staleCallbacksIgnored": 0
+      },
+      "after": {
+        "nativeStarts": 1,
+        "nativeStops": 1,
+        "abandoned": 0,
+        "uiRetries": 0,
+        "snapshot": "ACTIVE",
+        "coreRunning": true,
+        "executor": "AWAITING_VERIFICATION",
+        "staleCallbacksIgnored": 0
+      }
+    },
+    "l3_destroy_45001": {
+      "pass": false,
+      "delayMs": 45001,
+      "before": {
+        "nativeStarts": 0,
+        "nativeStops": 1,
+        "abandoned": 0,
+        "uiRetries": 0,
+        "snapshot": "ERROR",
+        "coreRunning": false,
+        "executor": "TERMINAL_FAILURE",
+        "staleCallbacksIgnored": 0
+      },
+      "after": {
+        "nativeStarts": 1,
+        "nativeStops": 1,
+        "abandoned": 0,
+        "uiRetries": 0,
+        "snapshot": "ACTIVE",
+        "coreRunning": true,
+        "executor": "TERMINAL_FAILURE",
+        "staleCallbacksIgnored": 1
+      }
+    },
+    "l3_create_44999": {
+      "pass": true,
+      "delayMs": 44999,
+      "before": {
+        "nativeStarts": 0,
+        "nativeStops": 1,
+        "abandoned": 0,
+        "uiRetries": 0,
+        "snapshot": "ACTIVE",
+        "coreRunning": false,
+        "executor": "RECOVERY_IN_FLIGHT",
+        "staleCallbacksIgnored": 0
+      },
+      "after": {
+        "nativeStarts": 1,
+        "nativeStops": 1,
+        "abandoned": 0,
+        "uiRetries": 0,
+        "snapshot": "ACTIVE",
+        "coreRunning": true,
+        "executor": "AWAITING_VERIFICATION",
+        "staleCallbacksIgnored": 0
+      }
+    },
+    "l3_create_45001": {
+      "pass": false,
+      "delayMs": 45001,
+      "before": {
+        "nativeStarts": 0,
+        "nativeStops": 1,
+        "abandoned": 0,
+        "uiRetries": 0,
+        "snapshot": "ERROR",
+        "coreRunning": false,
+        "executor": "TERMINAL_FAILURE",
+        "staleCallbacksIgnored": 0
+      },
+      "after": {
+        "nativeStarts": 1,
+        "nativeStops": 1,
+        "abandoned": 0,
+        "uiRetries": 0,
+        "snapshot": "ACTIVE",
+        "coreRunning": true,
+        "executor": "TERMINAL_FAILURE",
+        "staleCallbacksIgnored": 1
+      }
+    },
+    "stop_during_create": {
+      "pass": true,
+      "nativeStarts": 0,
+      "nativeStops": 1,
+      "abandoned": 1,
+      "uiRetries": 0,
+      "snapshot": "DESTROYED",
+      "coreRunning": false,
+      "executor": "IDLE",
+      "staleCallbacksIgnored": 1
+    },
+    "terminal_observed_by_online_ui": {
+      "pass": false,
+      "errorCode": -2005,
+      "controllerPending": true,
+      "precleanCalls": 1,
+      "retryCalls": 1
+    },
+    "external_fresh": {
+      "pass": true,
+      "storedStageAtCompletion": "RECOVERY_IN_FLIGHT",
+      "storedActionAtCompletion": 0,
+      "trafficAfterL1": true,
+      "submittedAfterMs": 150,
+      "uiStatus": "VERIFIED_EXPECTED_CHANNEL",
+      "commandSent": true,
+      "confirmed": true,
+      "rejected": 0,
+      "finalStage": "IDLE"
+    },
+    "external_old_delta": {
+      "pass": false,
+      "storedStageAtCompletion": "RECOVERY_IN_FLIGHT",
+      "storedActionAtCompletion": 0,
+      "trafficAfterL1": false,
+      "submittedAfterMs": 150,
+      "uiStatus": "VERIFIED_EXPECTED_CHANNEL",
+      "commandSent": true,
+      "confirmed": true,
+      "rejected": 0,
+      "finalStage": "IDLE"
+    },
+    "external_no_traffic": {
+      "pass": true,
+      "storedStageAtCompletion": "RECOVERY_IN_FLIGHT",
+      "storedActionAtCompletion": 0,
+      "trafficAfterL1": false,
+      "submittedAfterMs": 150,
+      "uiStatus": "CHANNEL_BYPASSED",
+      "commandSent": false,
+      "confirmed": false,
+      "rejected": 0,
+      "finalStage": "AWAITING_VERIFICATION"
+    },
+    "external_different_generation": {
+      "pass": false,
+      "storedStageAtCompletion": "RECOVERY_IN_FLIGHT",
+      "storedActionAtCompletion": 0,
+      "trafficAfterL1": true,
+      "submittedAfterMs": 150,
+      "uiStatus": "VERIFIED_EXPECTED_CHANNEL",
+      "commandSent": true,
+      "confirmed": false,
+      "rejected": 1,
+      "finalStage": "AWAITING_VERIFICATION"
+    },
+    "confirmation_from_before_handoff": {
+      "pass": false,
+      "accepted": true,
+      "final": "IDLE"
+    }
+  }
+}
