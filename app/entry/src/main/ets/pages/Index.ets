@@ -291,7 +291,7 @@ struct Index {
     this.connState = smSnap.state;
     this.verificationStage = evidence.healthAssessment.verificationStage;
     this.verificationDetail = evidence.healthAssessment.summary;
-    this.isPhysicalOnline = evidence.healthAssessment.isPhysicalNetworkAvailable;
+    this.isPhysicalOnline = this.controller.isPhysicalNetworkAvailable();
     this.connectedDurationMs = smSnap.state === ConnectionState.CONNECTED ? tel.activeSessionUptimeMs : 0;
 
     const hasCoreMetrics: boolean = tel.latestCoreMetrics !== null;
@@ -303,8 +303,8 @@ struct Index {
 
     // Update truthful diagnostic summary for Screen 5
     if (smSnap.state === ConnectionState.CONNECTED) {
-      this.serviceStatusText = evidence.core.coreRunning ? '运行中' : '状态同步中';
-      this.serviceStatusHealthy = evidence.core.coreRunning;
+      this.serviceStatusText = evidence.singBoxCore.running ? '运行中' : '状态同步中';
+      this.serviceStatusHealthy = evidence.singBoxCore.running;
     } else if (smSnap.state === ConnectionState.CONNECTING || smSnap.state === ConnectionState.RETRYING) {
       this.serviceStatusText = '建立/恢复中';
       this.serviceStatusHealthy = true;
@@ -327,7 +327,7 @@ struct Index {
       this.authStatusGranted = false;
     }
 
-    if (notif.published) {
+    if (notif.active) {
       this.notificationStatusText = '已发布（支持断开/重连）';
     } else if (!notif.permissionGranted) {
       this.notificationStatusText = '未授通知权限（已降级）';

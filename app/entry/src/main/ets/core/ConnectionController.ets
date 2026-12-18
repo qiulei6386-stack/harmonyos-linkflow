@@ -232,6 +232,10 @@ export class ConnectionController {
     return this.lastEndToEnd;
   }
 
+  public isPhysicalNetworkAvailable(): boolean {
+    return this.reconnectPolicy.isNetworkAvailable();
+  }
+
   public getLayeredEvidence(): LayeredConnectionEvidence {
     const now: number = Date.now();
     const smSnap: ConnectionStateSnapshot = this.stateMachine.getSnapshot();
@@ -773,8 +777,8 @@ export class ConnectionController {
       ? extSnap.networkEpoch
       : 1;
     const recSummary = extSnap.recoverySummary;
-    const curActionId: number = recSummary !== undefined ? recSummary.actionId : 0;
-    const curRecoveryCompletedAtMs: number = recSummary !== undefined ? recSummary.lastRecoveryCompletedAtMs : 0;
+    const curActionId: number = recSummary?.actionId ?? 0;
+    const curRecoveryCompletedAtMs: number = recSummary?.lastRecoveryCompletedAtMs ?? 0;
     const capturedBaseline: ExternalVerificationBaseline | null = this.externalVerifyBaseline;
 
     const res: EndToEndEvidence = ConnectionDiagnostics.evaluateExternalAppVerification(
