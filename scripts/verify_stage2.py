@@ -401,6 +401,25 @@ def main() -> int:
         if not (media_dir / icon_png).is_file():
             errors.append(f"Missing bundled app/service icon asset: {media_dir / icon_png}")
 
+    for icon_svg in (
+        "ic_tab_home.svg",
+        "ic_tab_profiles.svg",
+        "ic_tab_split.svg",
+        "ic_tab_settings.svg",
+        "ic_power_core.svg",
+        "ic_arrow_back.svg",
+        "ic_more_vert.svg",
+        "ic_arrow_down.svg",
+        "ic_arrow_up.svg",
+        "ic_chevron_right.svg",
+    ):
+        if not (media_dir / icon_svg).is_file():
+            errors.append(f"Missing bundled local monochrome SVG icon: {media_dir / icon_svg}")
+
+    dark_color_json = ENTRY_DIR / "src" / "main" / "resources" / "dark" / "element" / "color.json"
+    if not dark_color_json.is_file():
+        errors.append(f"Missing dark splash color resource: {dark_color_json}")
+
     # Verify normal user SplitTunnelTabView has ZERO manual package-name / bundleName inputs
     split_ui_txt = (ui_dir / "SplitTunnelTabView.ets").read_text(encoding="utf-8")
     for forbidden_ui in (
@@ -452,6 +471,7 @@ def main() -> int:
         "p0_stop_reverify.test.mjs",
         "p1_scope_and_catalog.test.mjs",
         "p2_power_and_ux.test.mjs",
+        "ux_theme_import_timer.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():
