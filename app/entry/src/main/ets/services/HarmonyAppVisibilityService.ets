@@ -1,6 +1,6 @@
 import { bundleManager } from '@kit.AbilityKit';
 import { HarmonyNativeAppProbeCatalog } from '../core/HarmonyNativeAppProbeCatalog';
-import type { HarmonyAppProbeResult, SingleAppProbeResult } from '../core/HarmonyNativeAppProbeCatalog';
+import type { HarmonyAppProbeResult, ProbedAppPresenceItem, SingleAppProbeResult } from '../core/HarmonyNativeAppProbeCatalog';
 import type { DiscoveredNativeApp, VerifiedAppIdentityRecord } from '../core/SplitTunnelStore';
 
 export interface AppDiscoveryReport {
@@ -13,6 +13,8 @@ export interface AppDiscoveryReport {
   discoveredApps: Array<DiscoveredNativeApp>;
   verifiedIdentities: Array<VerifiedAppIdentityRecord>;
   detectedAppNames: Array<string>;
+  detectedStableIds: Array<string>;
+  probedPresenceItems: Array<ProbedAppPresenceItem>;
   probedSchemeCount: number;
   probedAtMs: number;
 }
@@ -28,15 +30,15 @@ export interface AppDiscoveryReport {
  * - Does NOT treat bundleManager.canOpenLink('https://...') as proof of a specific browser's
  *   package identity (it only reports whether any app handles HTTPS links).
  * - Uses declared module.json5 `querySchemes` + `bundleManager.canOpenLink` ONLY for verified
- *   official HarmonyOS NEXT native apps (QQ, WeChat, etc.) without guessing Android packages.
+ *   official HarmonyOS NEXT native apps and presence-only overseas app checks without guessing Android packages.
  * - Does NOT collect or upload any device app inventory.
  */
 export class HarmonyAppVisibilityService {
   public static readonly API26_BOUNDARY_DISCLOSURE_ZH: string =
     'HarmonyOS 7.0（API 26）将读取全机已安装应用列表限制为系统应用与企业设备管理能力，普通第三方应用依法无法枚举本机其他应用的真实包名与图标；' +
     'canOpenLink("https://...") 仅能确认系统存在可打开网页的处理器，并不能证明具体浏览器身份。' +
-    'LinkFlow 仅通过系统公开的受限链接查询能力识别本机已安装的常用鸿蒙原生应用（如微信、QQ 等），不申请越权权限、不猜测 Android 包名、不虚构已安装或已分流状态、也不采集上传本机应用清单。' +
-    '您无需手填包名：开启智能分流即可自动工作，并可在搜索框为已识别应用或海外服务规则添加设置。';
+    'LinkFlow 仅通过系统公开的受限链接查询能力（上限 50 项）识别本机已安装的常用应用，不申请越权权限、不猜测 Android 包名、不虚构已安装状态、也不采集上传本机应用清单。' +
+    '开启「让手机上全部 App 用 VPN」后，手机上所有已安装 App（含未开放公开查询及兼容容器内的海外 App）均会进入 VPN 并按智能分流规则路由。';
 
   public static discoverLocalCapability(): AppDiscoveryReport {
     let selfBundle: string = 'com.linkflow.harmonyos.probe';
@@ -69,6 +71,8 @@ export class HarmonyAppVisibilityService {
       discoveredApps: probeResult.discoveredApps,
       verifiedIdentities: probeResult.verifiedIdentities,
       detectedAppNames: probeResult.detectedAppNames,
+      detectedStableIds: probeResult.detectedStableIds,
+      probedPresenceItems: probeResult.probedPresenceItems,
       probedSchemeCount: probeResult.probedSchemeCount,
       probedAtMs: Date.now()
     };

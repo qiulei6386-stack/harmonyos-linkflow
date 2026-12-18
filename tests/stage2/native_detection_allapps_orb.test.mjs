@@ -586,8 +586,189 @@ describe('4. Flagship Animated Power Orb & Verifying-State Safety + Zero Jargon'
 
     const splitSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'SplitTunnelTabView.ets'), 'utf8');
     assert.ok(splitSrc.includes('本机应用（'), 'SplitTunnelTabView must section native apps');
-    assert.ok(splitSrc.includes('网站（'), 'SplitTunnelTabView must section website services');
+    assert.ok(splitSrc.includes('网站（') || splitSrc.includes('海外 App 与规则（'), 'SplitTunnelTabView must section overseas app & website rules');
     assert.ok(splitSrc.includes('待核实（'), 'SplitTunnelTabView must section unverified entries');
     assert.ok(splitSrc.includes('检测本机是否安装'), 'SplitTunnelTabView must offer on-demand native probe');
   });
 });
+
+describe('5. App-First All-Apps Mode, Installed-Only Proxied List & Visual Contrast', () => {
+  test('13 overseas presence probes stay within 50 querySchemes, map to catalog, never guess Android bundleNames, and report detected_presence_only accurately', () => {
+    const { HarmonyNativeAppProbeCatalog } = HarmonyNativeAppProbeCatalogMod;
+    const { createBuiltinAppCatalogCandidates } = AppSearchCatalogDataMod;
+    const catalogIds = new Set(createBuiltinAppCatalogCandidates().map((c) => c.stableId));
+    const overseasSpecs = HarmonyNativeAppProbeCatalog.createOverseasPresenceProbeSpecs();
+    assert.equal(overseasSpecs.length, 13, 'must include 13 top overseas presence probes');
+    for (const spec of overseasSpecs) {
+      assert.ok(catalogIds.has(spec.stableId), `overseas probe ${spec.stableId} must map to built-in catalog`);
+      assert.equal(spec.bundleName, '', `overseas presence probe ${spec.stableId} must NEVER inject a guessed bundleName`);
+      assert.ok(spec.probeSchemes.length >= 1, `overseas probe ${spec.stableId} must declare at least 1 scheme`);
+    }
+
+    const batch = HarmonyNativeAppProbeCatalog.probeInstalledApps((link) => {
+      return link.startsWith('weixin://') || link.startsWith('whatsapp://') || link.startsWith('twitter://');
+    });
+    assert.ok(batch.probedPresenceItems.length >= 46, 'must report presence for browser + 32 official + 13 overseas apps');
+
+    const byId = new Map(batch.probedPresenceItems.map((p) => [p.stableId, p]));
+    assert.equal(byId.get('cand_051_huaweiliulanqi').installedOnDevice, true);
+    assert.equal(byId.get('cand_002_weixin').installedOnDevice, true);
+    assert.equal(byId.get('cand_002_weixin').hasVerifiedBundle, true);
+    assert.equal(byId.get('cand_001_qq').installedOnDevice, false);
+    assert.equal(byId.get('cand_007_whatsapp').installedOnDevice, true);
+    assert.equal(byId.get('cand_007_whatsapp').hasVerifiedBundle, false);
+    assert.equal(byId.get('cand_007_whatsapp').bundleName, '');
+    assert.equal(byId.get('cand_016_x').installedOnDevice, true);
+    assert.equal(byId.get('cand_006_telegram').installedOnDevice, false);
+
+    // Single overseas probe: detected_presence_only on true (no fake bundleName), unknown on false
+    const waHit = HarmonyNativeAppProbeCatalog.probeSingleCandidate(
+      'cand_007_whatsapp',
+      (link) => link.startsWith('whatsapp://')
+    );
+    assert.equal(waHit.status, 'detected_presence_only');
+    assert.equal(waHit.bundleName, '');
+    assert.equal(waHit.identityRecord, null);
+    assert.match(waHit.messageZh, /全部 App 用 VPN/);
+
+    const waMiss = HarmonyNativeAppProbeCatalog.probeSingleCandidate(
+      'cand_007_whatsapp',
+      () => false
+    );
+    assert.equal(waMiss.status, 'unknown_not_openable');
+    assert.equal(waMiss.identityRecord, null);
+  });
+
+  test('buildProxiedInstalledApps strictly excludes every uninstalled app and honors ALLOW_LIST, ALL_APPS, BYPASS_LIST, force_direct, and dedicated nodes', () => {
+    const { SplitTunnelStore } = SplitTunnelStoreMod;
+    const { SplitPlainLanguagePresenter } = SplitPlainLanguagePresenterMod;
+    const { HarmonyNativeAppProbeCatalog } = HarmonyNativeAppProbeCatalogMod;
+    const { SplitTunnelMode } = ProbeModelsMod;
+
+    const store = new SplitTunnelStore(new CountingMemoryStorage());
+    // Simulate a phone with Huawei Browser + WeChat + WhatsApp + LinkedIn installed; QQ + Telegram + X NOT installed.
+    const probe = HarmonyNativeAppProbeCatalog.probeInstalledApps((link) => {
+      return link.startsWith('weixin://') || link.startsWith('whatsapp://') || link.startsWith('linkedin://');
+    });
+    store.setDiscoveredNativeApps(probe.discoveredApps);
+    store.mergeDetectedNativeIdentities(probe.verifiedIdentities, SELF_BUNDLE);
+    const serviceLinkedIds = store
+      .getAppSearchEngine()
+      .getAllCandidates()
+      .filter((c) => c.linkedServiceIds.length > 0)
+      .map((c) => c.stableId);
+
+    // 1. Default ALLOW_LIST ([华为浏览器]): ONLY Huawei Browser appears — installed WeChat/WhatsApp NOT included yet, uninstalled apps NEVER shown
+    const resDefault = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    const rowsDefault = SplitPlainLanguagePresenter.buildProxiedInstalledApps(
+      probe.probedPresenceItems,
+      resDefault,
+      serviceLinkedIds
+    );
+    assert.deepEqual(rowsDefault.map((r) => r.stableId), ['cand_051_huaweiliulanqi']);
+
+    // 2. Enable ALL_APPS + confirm: installed Huawei Browser, WeChat, WhatsApp, LinkedIn appear; ALL uninstalled apps (QQ, Telegram, X, etc.) strictly absent!
+    const upRes = store.enableAllAppsSmartMode(SELF_BUNDLE);
+    assert.equal(upRes.ok, true);
+    assert.equal(upRes.requiresConfirmation, true, 'enableAllAppsSmartMode MUST require explicit user confirmation');
+    // Verify cancel restores browser-only cleanly first!
+    store.cancelPendingScopeExpansion();
+    assert.equal(store.getMode(), SplitTunnelMode.ALLOW_LIST);
+    assert.deepEqual(store.resolveEffectiveSplitConfig(SELF_BUNDLE).trustedApplications, [HUAWEI_BROWSER]);
+
+    // Now re-enable ALL_APPS and confirm
+    store.enableAllAppsSmartMode(SELF_BUNDLE);
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+
+    // Pin LinkedIn to US dedicated node
+    const pinRes = store.setAppTargetNode('cand_123_linkedin', 'prof_us', '美国节点', SELF_BUNDLE);
+    assert.equal(pinRes.ok, true);
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+
+    const resAll = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    const rowsAll = SplitPlainLanguagePresenter.buildProxiedInstalledApps(
+      probe.probedPresenceItems,
+      resAll,
+      serviceLinkedIds
+    );
+    const idsAll = rowsAll.map((r) => r.stableId);
+    assert.ok(idsAll.includes('cand_051_huaweiliulanqi'));
+    assert.ok(idsAll.includes('cand_002_weixin'));
+    assert.ok(idsAll.includes('cand_007_whatsapp'));
+    assert.ok(idsAll.includes('cand_123_linkedin'));
+    // Uninstalled apps MUST NEVER appear!
+    assert.equal(idsAll.includes('cand_001_qq'), false, 'uninstalled QQ must NEVER appear in proxied list');
+    assert.equal(idsAll.includes('cand_006_telegram'), false, 'uninstalled Telegram must NEVER appear in proxied list');
+    assert.equal(idsAll.includes('cand_016_x'), false, 'uninstalled X must NEVER appear in proxied list');
+    // Dedicated node app sorts to the very top with its node badge!
+    assert.equal(rowsAll[0].stableId, 'cand_123_linkedin');
+    assert.equal(rowsAll[0].proxyBadge, '专用节点：美国节点');
+    assert.equal(rowsAll[0].canSelectNode, true);
+
+    // 3. Quick-exclude WeChat from ALL_APPS -> switches to BYPASS_LIST, removes WeChat from proxied list WITHOUT excluding Huawei Browser!
+    const exWx = store.quickExcludeInstalledApp('com.tencent.wechat', 'cand_002_weixin', SELF_BUNDLE);
+    assert.equal(exWx.ok, true);
+    const resBypass = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(resBypass.mode, SplitTunnelMode.BYPASS_LIST);
+    assert.ok(resBypass.blockedApplications.includes('com.tencent.wechat'));
+    assert.equal(
+      resBypass.blockedApplications.includes(HUAWEI_BROWSER),
+      false,
+      'switching ALL_APPS -> BYPASS_LIST via quickExcludeInstalledApp MUST NOT accidentally exclude Huawei Browser'
+    );
+    const rowsBypass = SplitPlainLanguagePresenter.buildProxiedInstalledApps(
+      probe.probedPresenceItems,
+      resBypass,
+      serviceLinkedIds
+    );
+    assert.equal(rowsBypass.some((r) => r.stableId === 'cand_002_weixin'), false, 'excluded WeChat must leave proxied list');
+    assert.equal(rowsBypass.some((r) => r.stableId === 'cand_051_huaweiliulanqi'), true, 'Huawei Browser must stay proxied');
+    assert.equal(rowsBypass.some((r) => r.stableId === 'cand_007_whatsapp'), true, 'installed WhatsApp must stay proxied');
+
+    // 4. Quick-exclude a second app while already in BYPASS_LIST preserves WeChat exclusion too
+    const exExtra = store.quickExcludeInstalledApp('com.taobao.taobao4hmos', '', SELF_BUNDLE);
+    assert.equal(exExtra.ok, true);
+    const resBypass2 = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.ok(resBypass2.blockedApplications.includes('com.tencent.wechat'));
+    assert.ok(resBypass2.blockedApplications.includes('com.taobao.taobao4hmos'));
+    assert.equal(resBypass2.blockedApplications.includes(HUAWEI_BROWSER), false);
+  });
+
+  test('In ALL_APPS mode overseas apps show App-first rules (NOT 仅支持网站), and SplitTunnelTabView enforces deepened installed vs disabled grey uninstalled UI with zero jargon', () => {
+    const { SplitTunnelStore } = SplitTunnelStoreMod;
+    const { SplitPlainLanguagePresenter } = SplitPlainLanguagePresenterMod;
+
+    const store = new SplitTunnelStore(new CountingMemoryStorage());
+    store.enableAllAppsSmartMode(SELF_BUNDLE);
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    const resAll = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+
+    for (const q of ['WhatsApp', 'Facebook', 'X', 'ChatGPT', 'LinkedIn']) {
+      const item = store.searchCatalogApps(q, 'all')[0];
+      assert.ok(item, `must find ${q}`);
+      const plan = SplitPlainLanguagePresenter.evaluateAppOptionPlan(item, 'auto', resAll, store.getAllApps());
+      assert.equal(plan.scopeKindBadge, 'App 规则（全 App 走 VPN）', `${q} in ALL_APPS must show App-first badge, not 仅支持网站`);
+      assert.match(plan.options[1].effectLine, /App 与网页/);
+    }
+
+    const splitSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'SplitTunnelTabView.ets'), 'utf8');
+    const advIdx = splitSrc.indexOf('private buildAdvancedSubpage()');
+    const buildIdx = splitSrc.indexOf('  build() {');
+    const splitPrimary = splitSrc.slice(0, advIdx) + splitSrc.slice(buildIdx);
+
+    assert.ok(splitPrimary.includes('开启全部 App 用 VPN（智能分流 · 需确认）'), 'Card 1 must offer prominent 1-tap All-App VPN CTA');
+    assert.ok(splitPrimary.includes('当前走代理的 App（'), 'Must include dedicated installed-only proxied apps card');
+    assert.ok(splitPrimary.includes('仅显示本机已安装'), 'Proxied apps card must declare installed-only guarantee');
+    assert.ok(splitPrimary.includes('本机未检测到的应用（'), 'Must render uninstalled apps clearly in grey disabled section');
+    assert.ok(splitPrimary.includes('.opacity(0.42)'), 'Uninstalled apps must be greyed out visually');
+    assert.ok(splitPrimary.includes('.enabled(false)') || splitPrimary.includes('.enabled(!this.isEntryUninstalledLocked(entry))'), 'Uninstalled apps must be non-operable');
+    assert.ok(splitPrimary.includes('bgElevated'), 'Installed apps must use deepened high-contrast surface');
+
+    const indexSrc = fs.readFileSync(path.join(ETS_ROOT, 'pages', 'Index.ets'), 'utf8');
+    assert.ok(indexSrc.includes('splitProbedPresenceItems'), 'Index.ets must wire splitProbedPresenceItems');
+    assert.ok(indexSrc.includes('splitProxiedInstalledApps'), 'Index.ets must wire splitProxiedInstalledApps');
+    assert.ok(indexSrc.includes('onEnableAllAppsSmartMode'), 'Index.ets must wire onEnableAllAppsSmartMode');
+    assert.ok(indexSrc.includes('onQuickExcludeInstalledApp'), 'Index.ets must wire onQuickExcludeInstalledApp');
+  });
+});
+

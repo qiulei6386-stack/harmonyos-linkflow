@@ -144,6 +144,31 @@ export interface PlainScopeModeOption {
   selected: boolean;
 }
 
+export interface DeviceAppPresenceInput {
+  stableId: string;
+  displayName: string;
+  bundleName: string;
+  iconKey: string;
+  installedOnDevice: boolean;
+  hasVerifiedBundle: boolean;
+  isSharedContainer: boolean;
+  sourceNoteZh: string;
+}
+
+export interface ProxiedInstalledAppRow {
+  stableId: string;
+  displayName: string;
+  bundleName: string;
+  iconKey: string;
+  hasVerifiedBundle: boolean;
+  isSharedContainer: boolean;
+  proxyBadge: string;
+  detailLine: string;
+  targetProfileName: string;
+  canQuickExclude: boolean;
+  canSelectNode: boolean;
+}
+
 /**
  * Pure, ArkUI-free presentation planner for "first-time understandable" split-tunnel & Home copy.
  *
@@ -1014,7 +1039,7 @@ export class SplitPlainLanguagePresenter {
       } else if (resolution.mode === SplitTunnelMode.ALLOW_LIST) {
         webScopeEffect = `只影响已选浏览器里的 ${appName} 网站${nodePhrase}，不影响独立的 ${appName} 应用。`;
       } else {
-        webScopeEffect = `按域名规则对已纳入范围的流量生效${nodePhrase}；未单独核实 ${appName} 原生应用身份，不能据此认定整款原生 App 所有连接均已走 VPN。`;
+        webScopeEffect = `手机已开启全部 App 用 VPN：${appName} App 与网页里的对应连接都会按规则走 VPN${nodePhrase}（由全 App 隧道统一按规则分流）。`;
       }
 
       const webSafePlans: Array<PlainConflictSafePlan> = [];
@@ -1040,9 +1065,9 @@ export class SplitPlainLanguagePresenter {
         webSafePlans.push({
           available: true,
           actionKind: 'expand_to_all_apps_smart',
-          title: '让更多应用跟随智能分流（含兼容容器，需确认）',
-          impactPreview: `切换为「手机上全部应用 + 智能分流（国内直连、其他境外走 VPN）」并保留 ${appName} 域名规则。会扩大到手机全部应用（含兼容容器内多个应用），未命中规则的境外连接走 VPN、局域网与手动直连保持直连、断线后停止代理；不能保证每个原生 App 全部连接均走 VPN，取消可还原原范围。`,
-          buttonLabel: '改为管理全部应用（需确认）'
+          title: `开启全部 App 用 VPN（让 ${appName} App 也走 VPN）`,
+          impactPreview: `切换为「手机上全部 App + 智能分流（国内直连、海外 App 走 VPN）」并启用 ${appName} 规则。手机上已安装的 App（含兼容容器里的海外 App）都会进入 VPN 并按智能规则分流；局域网与手动直连保持直连，取消可还原原范围。`,
+          buttonLabel: '开启全部 App 用 VPN（需确认）'
         });
       }
 
@@ -1050,9 +1075,9 @@ export class SplitPlainLanguagePresenter {
       let feasibleNextStep: string = '';
       if (!isBrowserManaged) {
         statusNotice = resolution.mode === SplitTunnelMode.BYPASS_LIST
-          ? `暂无法识别独立的 ${appName} 应用，且当前已把华为浏览器排除在外，浏览器里的网站规则暂无法生效。`
-          : `暂无法识别独立的 ${appName} 应用，且当前未管理华为浏览器，网站规则暂无法生效。`;
-        feasibleNextStep = '先将华为浏览器加入「选择哪些应用使用 VPN」，即可让浏览器里的对应网站走 VPN。';
+          ? `暂无法单独核实 ${appName} 的鸿蒙标识，且当前已把华为浏览器排除在外，对应规则暂无法生效。`
+          : `暂无法单独核实 ${appName} 的鸿蒙标识，且当前未管理华为浏览器，对应规则暂无法生效。`;
+        feasibleNextStep = '先将华为浏览器加入「选择哪些应用使用 VPN」，或改为「手机上全部应用」让所有 App 进入 VPN。';
       } else if (isFullOverride) {
         statusNotice = `这条设置被已有规则覆盖：你手动设为直接打开的 ${conflictText} 优先级更高，浏览器里的 ${appName} 网站仍会直接打开。`;
         feasibleNextStep = '可保留现有手动直连规则，或点下方查看并确认移除冲突的手动直连网站。';
@@ -1060,11 +1085,11 @@ export class SplitPlainLanguagePresenter {
         statusNotice = `只有部分网站使用 VPN：你手动设为直接打开的 ${conflictText} 优先级更高，对应网站仍会直接打开，其余（如 ${remainingText}）才走 VPN。`;
         feasibleNextStep = '可保留现有手动直连规则，或点下方确认移除冲突的手动直连网站让全部对应网站走 VPN。';
       } else if (isBroadScopeMode) {
-        statusNotice = `未单独核实 ${appName} 原生应用身份；当前为大范围模式，${appName} 网站及域名规则会对已纳入范围的流量生效，但不能用网站命中证明整款原生 App 已走 VPN。`;
-        feasibleNextStep = `可直接勾选「总是用 VPN」或为 ${appName} 域名指定独立节点；如需缩回仅浏览器，可在上方范围调整。`;
+        statusNotice = `已开启全部 App 用 VPN：手机上的 ${appName} App 与浏览器流量进入隧道后，将按智能规则与专用节点设置走 VPN。`;
+        feasibleNextStep = `可直接选择「总是用 VPN」或为 ${appName} 指定专用节点（如美国、新加坡节点）。`;
       } else {
-        statusNotice = `暂无法识别独立的 ${appName} 应用；目前仅可设置浏览器里的 ${appName} 网站规则。`;
-        feasibleNextStep = `如需在手机浏览器中访问 ${appName} 网站，可选下方「总是用 VPN」（只影响浏览器里的 ${appName} 网站，不影响 ${appName} 应用）。`;
+        statusNotice = `当前只管理华为浏览器，尚未管理手机上的独立 ${appName} App；点下方「开启全部 App 用 VPN」即可让所有 App 走 VPN。`;
+        feasibleNextStep = `如需让手机上的 ${appName} App 走 VPN，请点下方「开启全部 App 用 VPN（需确认）」；若只想在浏览器访问，可直接选「总是用 VPN」。`;
       }
 
       return {
@@ -1075,7 +1100,7 @@ export class SplitPlainLanguagePresenter {
           ? '被已有规则覆盖'
           : (isPartialOverride
             ? '仅部分网站走 VPN'
-            : (isBroadScopeMode ? '网站规则（全应用范围）' : '仅浏览器网站')),
+            : (isBroadScopeMode ? 'App 规则（全 App 走 VPN）' : '仅浏览器网站')),
         statusNotice: statusNotice,
         feasibleNextStep: feasibleNextStep,
         isWebsiteRuleOnly: true,
@@ -1617,6 +1642,142 @@ export class SplitPlainLanguagePresenter {
         });
       }
     }
+    return out;
+  }
+
+  /**
+   * Builds the strict "当前走代理的 App" list:
+   * - ONLY includes apps actually detected as installed on THIS phone (`installedOnDevice === true`).
+   *   Uninstalled / undetected apps are NEVER shown here.
+   * - ONLY includes apps that are currently routed through the VPN under `resolution`:
+   *   - ALLOW_LIST: verified bundle present in `trustedApplications`.
+   *   - BYPASS_LIST: installed app NOT excluded in `blockedApplications` and NOT set to `force_direct`.
+   *   - ALL_APPS: installed app NOT set to `force_direct`.
+   */
+  public static buildProxiedInstalledApps(
+    probedItems: Array<DeviceAppPresenceInput>,
+    resolution: EffectiveSplitResolution,
+    serviceLinkedStableIds: Array<string> = []
+  ): Array<ProxiedInstalledAppRow> {
+    const out: Array<ProxiedInstalledAppRow> = [];
+    const seenIds: Set<string> = new Set<string>();
+    const bindingByStableId: Map<string, AppServiceNodeBinding> = new Map<string, AppServiceNodeBinding>();
+    const policyByStableId: Map<string, AppExceptionPolicy> = new Map<string, AppExceptionPolicy>();
+
+    const auditItems: Array<AppExceptionAuditItem> = resolution.twoLayerAudit.items;
+    for (let i = 0; i < auditItems.length; i++) {
+      policyByStableId.set(auditItems[i].stableId, auditItems[i].policy);
+    }
+    const bindings: Array<AppServiceNodeBinding> = resolution.serviceNodeBindings !== undefined
+      ? resolution.serviceNodeBindings
+      : [];
+    for (let i = 0; i < bindings.length; i++) {
+      if (!bindingByStableId.has(bindings[i].stableId)) {
+        bindingByStableId.set(bindings[i].stableId, bindings[i]);
+      }
+    }
+
+    const isBroadScope: boolean = resolution.mode === SplitTunnelMode.ALL_APPS ||
+      resolution.mode === SplitTunnelMode.BYPASS_LIST;
+
+    for (let i = 0; i < probedItems.length; i++) {
+      const item: DeviceAppPresenceInput = probedItems[i];
+      // Strict rule: ONLY apps detected on this phone are shown; uninstalled apps are NEVER shown.
+      if (!item.installedOnDevice) {
+        continue;
+      }
+      if (seenIds.has(item.stableId)) {
+        continue;
+      }
+
+      const policy: AppExceptionPolicy = policyByStableId.get(item.stableId) ?? 'auto';
+      const cleanBundle: string = item.bundleName.trim();
+      const hasBundle: boolean = item.hasVerifiedBundle && cleanBundle.length > 0;
+
+      if (resolution.mode === SplitTunnelMode.ALLOW_LIST) {
+        if (!hasBundle || resolution.trustedApplications.indexOf(cleanBundle) < 0) {
+          continue;
+        }
+      } else if (resolution.mode === SplitTunnelMode.BYPASS_LIST) {
+        if (hasBundle && resolution.blockedApplications.indexOf(cleanBundle) >= 0) {
+          continue;
+        }
+        if (policy === 'force_direct') {
+          continue;
+        }
+      } else {
+        if (policy === 'force_direct') {
+          continue;
+        }
+      }
+
+      seenIds.add(item.stableId);
+      const nodeBinding: AppServiceNodeBinding | undefined = bindingByStableId.get(item.stableId);
+      const targetProfileName: string = nodeBinding !== undefined && nodeBinding.profileName.trim().length > 0
+        ? nodeBinding.profileName.trim()
+        : '';
+      const hasLinkedService: boolean = serviceLinkedStableIds.indexOf(item.stableId) >= 0;
+
+      let proxyBadge: string = '走代理 · 智能分流';
+      let detailLine: string = '';
+      if (targetProfileName.length > 0) {
+        proxyBadge = `专用节点：${targetProfileName}`;
+        detailLine = `本机已安装 · 流量通过「${targetProfileName}」联网`;
+      } else if (resolution.routingPolicy === 'global_proxy') {
+        proxyBadge = '走代理 · 全部用 VPN';
+        detailLine = hasBundle
+          ? '本机已安装 · 全部连接均通过 VPN 联网'
+          : '本机已安装 · 在全部 App 模式下通过 VPN 联网';
+      } else if (resolution.routingPolicy === 'designated_only') {
+        proxyBadge = policy === 'force_vpn' ? '走代理 · 已指定' : '已纳入 · 按指定规则';
+        detailLine = '本机已安装 · 仅已选海外规则走 VPN，其余直接联网';
+      } else if (!hasBundle && isBroadScope) {
+        proxyBadge = '本机已安装 · 走代理';
+        detailLine = '本机已安装 · 全部 App 模式下自动按智能规则走 VPN';
+      } else if (item.isSharedContainer) {
+        proxyBadge = '走代理 · 智能分流';
+        detailLine = '本机已安装 · 国内网站直接打开，其他海外网站用 VPN';
+      } else {
+        proxyBadge = '走代理 · 智能分流';
+        detailLine = '本机已安装 · 国内内容直接联网，海外内容自动走 VPN';
+      }
+
+      out.push({
+        stableId: item.stableId,
+        displayName: item.displayName,
+        bundleName: cleanBundle,
+        iconKey: item.iconKey,
+        hasVerifiedBundle: hasBundle,
+        isSharedContainer: item.isSharedContainer,
+        proxyBadge: proxyBadge,
+        detailLine: detailLine,
+        targetProfileName: targetProfileName,
+        canQuickExclude: hasBundle,
+        canSelectNode: hasLinkedService
+      });
+    }
+
+    // Put dedicated-node / overseas apps first, then Huawei Browser, then other installed apps.
+    out.sort((a: ProxiedInstalledAppRow, b: ProxiedInstalledAppRow): number => {
+      const rank = (r: ProxiedInstalledAppRow): number => {
+        if (r.targetProfileName.length > 0) {
+          return 0;
+        }
+        if (r.canSelectNode) {
+          return 1;
+        }
+        if (r.bundleName === CONSERVATIVE_BROWSER_BUNDLE) {
+          return 2;
+        }
+        return 3;
+      };
+      const diff: number = rank(a) - rank(b);
+      if (diff !== 0) {
+        return diff;
+      }
+      return a.displayName < b.displayName ? -1 : (a.displayName > b.displayName ? 1 : 0);
+    });
+
     return out;
   }
 }

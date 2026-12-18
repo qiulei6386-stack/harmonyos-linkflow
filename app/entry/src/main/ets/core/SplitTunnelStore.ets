@@ -1483,6 +1483,93 @@ export class SplitTunnelStore {
   }
 
   /**
+   * One-tap upgrade from conservative browser-only ALLOW_LIST to whole-device ALL_APPS + smart
+   * routing ("国内直连、海外 App 走 VPN"). Always snapshots prior scope for clean cancel/restore
+   * and enforces explicit user confirmation (NEVER silently widens VPN scope).
+   */
+  public enableAllAppsSmartMode(selfBundleName: string = ''): SplitMutationResult {
+    this.capturePreSafePlanIfUnset('all_apps_smart', '手机全部 App');
+    this.mode = SplitTunnelMode.ALL_APPS;
+    if (this.routingPolicy === 'designated_only') {
+      this.routingPolicy = 'overseas_proxy';
+    }
+    this.persist();
+    const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
+    return {
+      ok: true,
+      errorMessage: '',
+      affectedCount: 1,
+      skippedUnverifiedCount: 0,
+      requiresConfirmation: check.requiresScopeConfirmation
+    };
+  }
+
+  /**
+   * Removes or excludes a verified installed app from VPN right from the "当前走代理的 App" list:
+   * - In ALLOW_LIST: unselects the app (never leaving an empty allow-list silently).
+   * - In ALL_APPS: switches to BYPASS_LIST and adds the app to the exclusion list.
+   * - In BYPASS_LIST: adds the app to the exclusion list.
+   */
+  public quickExcludeInstalledApp(
+    bundleName: string,
+    stableId: string = '',
+    selfBundleName: string = ''
+  ): SplitMutationResult {
+    const cleanBundle: string = bundleName.trim();
+    if (cleanBundle.length === 0) {
+      return {
+        ok: false,
+        errorMessage: '该应用尚未核实鸿蒙应用标识，无法单独排除。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 1,
+        requiresConfirmation: false
+      };
+    }
+    if (this.mode === SplitTunnelMode.ALLOW_LIST) {
+      return this.toggleAppSelection(cleanBundle, selfBundleName);
+    }
+    const cleanStableId: string = stableId.trim();
+    if (this.mode === SplitTunnelMode.ALL_APPS) {
+      if (cleanStableId.length > 0 && this.searchEngine.getCandidateById(cleanStableId) !== null) {
+        const safeRes: SplitMutationResult = this.applySafeForceDirectPlanForCandidate(cleanStableId, selfBundleName);
+        if (safeRes.ok) {
+          return safeRes;
+        }
+      }
+      this.mode = SplitTunnelMode.BYPASS_LIST;
+      this.selectedBundles = [cleanBundle];
+      this.reconcileConfirmedBaselineAfterShrink(selfBundleName);
+      this.persist();
+      const checkAll: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
+      return {
+        ok: true,
+        errorMessage: '',
+        affectedCount: 1,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: checkAll.requiresScopeConfirmation
+      };
+    }
+    // Already in BYPASS_LIST: append excluded bundle without touching prior excluded apps.
+    if (this.selectedBundles.indexOf(cleanBundle) < 0) {
+      this.selectedBundles.push(cleanBundle);
+    }
+    if (cleanStableId.length > 0 && this.searchEngine.getCandidateById(cleanStableId) !== null) {
+      this.setAppException(cleanStableId, 'force_direct', selfBundleName);
+    } else {
+      this.reconcileConfirmedBaselineAfterShrink(selfBundleName);
+      this.persist();
+    }
+    const checkBypass: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
+    return {
+      ok: true,
+      errorMessage: '',
+      affectedCount: 1,
+      skippedUnverifiedCount: 0,
+      requiresConfirmation: checkBypass.requiresScopeConfirmation
+    };
+  }
+
+  /**
    * User-confirmed action to remove ONLY the specific manual direct domains that override
    * a website service rule (e.g., removing manual direct `whatsapp.com` after user confirmation).
    * Removing direct domains widens proxy coverage, so bound scope confirmation is enforced automatically.

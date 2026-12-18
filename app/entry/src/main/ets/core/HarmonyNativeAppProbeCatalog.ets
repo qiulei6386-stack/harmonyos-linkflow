@@ -13,10 +13,24 @@ export interface HarmonyAppProbeSpec {
   sourceNoteZh: string;
 }
 
+export interface ProbedAppPresenceItem {
+  stableId: string;
+  displayName: string;
+  category: PresetCategoryId;
+  bundleName: string;
+  iconKey: string;
+  installedOnDevice: boolean;
+  hasVerifiedBundle: boolean;
+  isSharedContainer: boolean;
+  sourceNoteZh: string;
+}
+
 export interface HarmonyAppProbeResult {
   discoveredApps: Array<DiscoveredNativeApp>;
   verifiedIdentities: Array<VerifiedAppIdentityRecord>;
   detectedAppNames: Array<string>;
+  detectedStableIds: Array<string>;
+  probedPresenceItems: Array<ProbedAppPresenceItem>;
   probedSchemeCount: number;
 }
 
@@ -28,10 +42,13 @@ export interface HarmonyAppProbeResult {
  *   `bundleManager.canOpenLink(scheme://)` — zero privileged permissions (`GET_BUNDLE_INFO_PRIVILEGED`,
  *   `GET_INSTALLED_BUNDLE_LIST`, `MANAGE_VPN` are strictly forbidden).
  * - Uses ONLY HarmonyOS NEXT official bundleNames cross-verified against official Tencent/Huawei SDK docs
- *   and real HarmonyOS NEXT device scans (NEVER guesses Android package names such as com.tencent.mm or
- *   com.tencent.mobileqq).
- * - NEVER fabricates installed status: an app is marked `device_verified` at runtime ONLY when the device's
- *   own `canOpenLink` returns `true` for that app's dedicated public scheme.
+ *   and real HarmonyOS NEXT device scans (NEVER guesses Android package names such as com.tencent.mm,
+ *   com.tencent.mobileqq, com.whatsapp, or com.twitter.android).
+ * - Overseas presence probes intentionally keep `bundleName: ''` so they detect on-device installation
+ *   presence honestly (to highlight installed apps and populate "当前走代理的 App" in whole-device App mode)
+ *   WITHOUT ever injecting guessed Android packages into HarmonyOS VpnConfig.
+ * - NEVER fabricates installed status: an app is marked installed ONLY when the device's own
+ *   `canOpenLink` returns `true` for that app's dedicated public scheme (plus verified system Huawei Browser).
  * - NEVER treats generic `canOpenLink('https://...')` as proof of Huawei Browser identity.
  */
 export class HarmonyNativeAppProbeCatalog {
@@ -55,7 +72,7 @@ export class HarmonyNativeAppProbeCatalog {
         category: 'messaging',
         bundleName: 'com.tencent.mqq',
         iconKey: 'app_qq',
-        probeSchemes: ['qqopenapi', 'mqq', 'mqqapi'],
+        probeSchemes: ['qqopenapi', 'mqq'],
         isSharedContainer: false,
         sourceNoteZh: '本机已通过 QQ 公开协议检测到已安装（官方鸿蒙 QQ）'
       },
@@ -75,7 +92,7 @@ export class HarmonyNativeAppProbeCatalog {
         category: 'messaging',
         bundleName: 'com.alipay.mobile.client',
         iconKey: 'app_generic',
-        probeSchemes: ['alipays', 'alipay'],
+        probeSchemes: ['alipays'],
         isSharedContainer: false,
         sourceNoteZh: '本机已通过支付宝公开协议检测到已安装'
       },
@@ -85,7 +102,7 @@ export class HarmonyNativeAppProbeCatalog {
         category: 'messaging',
         bundleName: 'com.taobao.taobao4hmos',
         iconKey: 'app_generic',
-        probeSchemes: ['tbopen', 'taobao'],
+        probeSchemes: ['tbopen'],
         isSharedContainer: false,
         sourceNoteZh: '本机已通过淘宝公开协议检测到已安装'
       },
@@ -105,7 +122,7 @@ export class HarmonyNativeAppProbeCatalog {
         category: 'messaging',
         bundleName: 'com.xingin.xhs_hos',
         iconKey: 'app_generic',
-        probeSchemes: ['xhsdiscover', 'xiaohongshu'],
+        probeSchemes: ['xhsdiscover'],
         isSharedContainer: false,
         sourceNoteZh: '本机已通过小红书公开协议检测到已安装'
       },
@@ -362,9 +379,159 @@ export class HarmonyNativeAppProbeCatalog {
     ];
   }
 
+  /**
+   * Lawful presence-only probes for top overseas apps (WhatsApp, Telegram, X, Facebook, Instagram,
+   * YouTube, ChatGPT, LinkedIn, Google Photos, Gmail, Google Maps, Discord, Reddit).
+   *
+   * CRITICAL: `bundleName` is intentionally left EMPTY ('') — we NEVER guess Android package names
+   * or inject unverified package IDs into HarmonyOS VpnConfig. When `canOpenLink` returns true on
+   * this phone, it truthfully marks on-device presence so the UI highlights the installed app and
+   * includes it in "当前走代理的 App" under whole-device App VPN (ALL_APPS / BYPASS_LIST).
+   */
+  public static createOverseasPresenceProbeSpecs(): Array<HarmonyAppProbeSpec> {
+    return [
+      {
+        stableId: 'cand_007_whatsapp',
+        displayName: 'WhatsApp',
+        category: 'messaging',
+        bundleName: '',
+        iconKey: 'app_whatsapp',
+        probeSchemes: ['whatsapp'],
+        isSharedContainer: false,
+        sourceNoteZh: '本机已通过公开链接检测到 WhatsApp 应用（开启全部 App 用 VPN 后将按规则走代理）'
+      },
+      {
+        stableId: 'cand_006_telegram',
+        displayName: 'Telegram',
+        category: 'messaging',
+        bundleName: '',
+        iconKey: 'app_generic',
+        probeSchemes: ['tg'],
+        isSharedContainer: false,
+        sourceNoteZh: '本机已通过公开链接检测到 Telegram 应用（开启全部 App 用 VPN 后将按规则走代理）'
+      },
+      {
+        stableId: 'cand_016_x',
+        displayName: 'X',
+        category: 'messaging',
+        bundleName: '',
+        iconKey: 'app_generic',
+        probeSchemes: ['twitter'],
+        isSharedContainer: false,
+        sourceNoteZh: '本机已通过公开链接检测到 X 应用（开启全部 App 用 VPN 后将按规则走代理）'
+      },
+      {
+        stableId: 'cand_017_facebook',
+        displayName: 'Facebook',
+        category: 'messaging',
+        bundleName: '',
+        iconKey: 'app_generic',
+        probeSchemes: ['fb'],
+        isSharedContainer: false,
+        sourceNoteZh: '本机已通过公开链接检测到 Facebook 应用（开启全部 App 用 VPN 后将按规则走代理）'
+      },
+      {
+        stableId: 'cand_018_instagram',
+        displayName: 'Instagram',
+        category: 'video',
+        bundleName: '',
+        iconKey: 'app_generic',
+        probeSchemes: ['instagram'],
+        isSharedContainer: false,
+        sourceNoteZh: '本机已通过公开链接检测到 Instagram 应用（开启全部 App 用 VPN 后将按规则走代理）'
+      },
+      {
+        stableId: 'cand_027_youtube',
+        displayName: 'YouTube',
+        category: 'video',
+        bundleName: '',
+        iconKey: 'svc_youtube',
+        probeSchemes: ['youtube'],
+        isSharedContainer: false,
+        sourceNoteZh: '本机已通过公开链接检测到 YouTube 应用（开启全部 App 用 VPN 后将按规则走代理）'
+      },
+      {
+        stableId: 'cand_041_chatgpt',
+        displayName: 'ChatGPT',
+        category: 'ai_tools',
+        bundleName: '',
+        iconKey: 'svc_openai',
+        probeSchemes: ['chatgpt'],
+        isSharedContainer: false,
+        sourceNoteZh: '本机已通过公开链接检测到 ChatGPT 应用（开启全部 App 用 VPN 后将按规则走代理）'
+      },
+      {
+        stableId: 'cand_123_linkedin',
+        displayName: 'LinkedIn',
+        category: 'messaging',
+        bundleName: '',
+        iconKey: 'app_generic',
+        probeSchemes: ['linkedin'],
+        isSharedContainer: false,
+        sourceNoteZh: '本机已通过公开链接检测到 LinkedIn 应用（开启全部 App 用 VPN 后将按规则走代理）'
+      },
+      {
+        stableId: 'cand_079_googlephotos',
+        displayName: 'Google Photos',
+        category: 'google_suite',
+        bundleName: '',
+        iconKey: 'svc_google_photos',
+        probeSchemes: ['googlephotos'],
+        isSharedContainer: false,
+        sourceNoteZh: '本机已通过公开链接检测到 Google 相册应用（开启全部 App 用 VPN 后将按规则走代理）'
+      },
+      {
+        stableId: 'cand_058_gmail',
+        displayName: 'Gmail',
+        category: 'mail',
+        bundleName: '',
+        iconKey: 'svc_gmail',
+        probeSchemes: ['googlegmail'],
+        isSharedContainer: false,
+        sourceNoteZh: '本机已通过公开链接检测到 Gmail 应用（开启全部 App 用 VPN 后将按规则走代理）'
+      },
+      {
+        stableId: 'cand_085_googlemaps',
+        displayName: 'Google Maps',
+        category: 'maps',
+        bundleName: '',
+        iconKey: 'svc_google_maps',
+        probeSchemes: ['comgooglemaps'],
+        isSharedContainer: false,
+        sourceNoteZh: '本机已通过公开链接检测到 Google 地图应用（开启全部 App 用 VPN 后将按规则走代理）'
+      },
+      {
+        stableId: 'cand_010_discord',
+        displayName: 'Discord',
+        category: 'messaging',
+        bundleName: '',
+        iconKey: 'app_generic',
+        probeSchemes: ['discord'],
+        isSharedContainer: false,
+        sourceNoteZh: '本机已通过公开链接检测到 Discord 应用（开启全部 App 用 VPN 后将按规则走代理）'
+      },
+      {
+        stableId: 'cand_020_reddit',
+        displayName: 'Reddit',
+        category: 'messaging',
+        bundleName: '',
+        iconKey: 'app_generic',
+        probeSchemes: ['reddit'],
+        isSharedContainer: false,
+        sourceNoteZh: '本机已通过公开链接检测到 Reddit 应用（开启全部 App 用 VPN 后将按规则走代理）'
+      }
+    ];
+  }
+
+  public static createAllProbeSpecs(): Array<HarmonyAppProbeSpec> {
+    return HarmonyNativeAppProbeCatalog.createOfficialProbeSpecs().concat(
+      HarmonyNativeAppProbeCatalog.createOverseasPresenceProbeSpecs()
+    );
+  }
+
   public static getAllRequiredQuerySchemes(): Array<string> {
     const out: Array<string> = ['https', 'mailto'];
-    const specs: Array<HarmonyAppProbeSpec> = HarmonyNativeAppProbeCatalog.createOfficialProbeSpecs();
+    const specs: Array<HarmonyAppProbeSpec> = HarmonyNativeAppProbeCatalog.createAllProbeSpecs();
     for (let i = 0; i < specs.length; i++) {
       const schemes: Array<string> = specs[i].probeSchemes;
       for (let j = 0; j < schemes.length; j++) {
@@ -378,9 +545,9 @@ export class HarmonyNativeAppProbeCatalog {
   }
 
   /**
-   * Probes each official HarmonyOS NEXT app using the supplied `canOpenLink` checker.
-   * For each scheme, checks `<scheme>://` first and falls back to `<scheme>://open` so
-   * HarmonyOS skill URI filters that require a non-empty authority still match reliably.
+   * Probes official HarmonyOS NEXT native apps (with verified bundleName) AND top overseas
+   * presence-only apps (with bundleName='') using `canOpenLink`.
+   * Returns BOTH installed apps (deepened & interactive) and not-detected probed apps (greyed out).
    */
   public static probeInstalledApps(canOpenFn: (link: string) => boolean): HarmonyAppProbeResult {
     const discoveredApps: Array<DiscoveredNativeApp> = [
@@ -400,9 +567,23 @@ export class HarmonyNativeAppProbeCatalog {
     ];
     const verifiedIdentities: Array<VerifiedAppIdentityRecord> = [];
     const detectedAppNames: Array<string> = [];
+    const detectedStableIds: Array<string> = ['cand_051_huaweiliulanqi'];
+    const probedPresenceItems: Array<ProbedAppPresenceItem> = [
+      {
+        stableId: 'cand_051_huaweiliulanqi',
+        displayName: '华为浏览器',
+        category: 'browser',
+        bundleName: DEFAULT_CONSERVATIVE_BUNDLE,
+        iconKey: 'app_hmos_browser',
+        installedOnDevice: true,
+        hasVerifiedBundle: true,
+        isSharedContainer: true,
+        sourceNoteZh: '系统内置华为浏览器（已核验）'
+      }
+    ];
     let probedSchemeCount: number = 0;
 
-    const specs: Array<HarmonyAppProbeSpec> = HarmonyNativeAppProbeCatalog.createOfficialProbeSpecs();
+    const specs: Array<HarmonyAppProbeSpec> = HarmonyNativeAppProbeCatalog.createAllProbeSpecs();
     for (let i = 0; i < specs.length; i++) {
       const spec: HarmonyAppProbeSpec = specs[i];
       let detected: boolean = false;
@@ -431,26 +612,48 @@ export class HarmonyNativeAppProbeCatalog {
         }
       }
 
+      const hasVerifiedBundle: boolean = spec.bundleName.trim().length > 0;
+      probedPresenceItems.push({
+        stableId: spec.stableId,
+        displayName: spec.displayName,
+        category: spec.category,
+        bundleName: spec.bundleName,
+        iconKey: spec.iconKey,
+        installedOnDevice: detected,
+        hasVerifiedBundle: hasVerifiedBundle,
+        isSharedContainer: spec.isSharedContainer,
+        sourceNoteZh: detected
+          ? spec.sourceNoteZh
+          : '本机未检测到公开打开入口'
+      });
+
       if (detected) {
-        verifiedIdentities.push({
-          stableId: spec.stableId,
-          bundleName: spec.bundleName,
-          sourceZh: `${spec.sourceNoteZh}（实际流量仍待真机核验）`
-        });
-        discoveredApps.push({
-          id: `detected_${spec.stableId}`,
-          displayName: spec.displayName,
-          subtitleZh: `${spec.sourceNoteZh}（实际流量仍待真机核验）`,
-          category: spec.category,
-          bundleName: spec.bundleName,
-          iconKey: spec.iconKey,
-          verificationStatus: 'device_verified',
-          availability: 'verified_selectable',
-          unavailableReasonZh: '',
-          linkedServiceIds: [],
-          isSharedContainer: spec.isSharedContainer
-        });
-        detectedAppNames.push(spec.displayName);
+        if (detectedStableIds.indexOf(spec.stableId) < 0) {
+          detectedStableIds.push(spec.stableId);
+        }
+        if (detectedAppNames.indexOf(spec.displayName) < 0) {
+          detectedAppNames.push(spec.displayName);
+        }
+        if (hasVerifiedBundle) {
+          verifiedIdentities.push({
+            stableId: spec.stableId,
+            bundleName: spec.bundleName,
+            sourceZh: `${spec.sourceNoteZh}（实际流量仍待真机核验）`
+          });
+          discoveredApps.push({
+            id: `detected_${spec.stableId}`,
+            displayName: spec.displayName,
+            subtitleZh: `${spec.sourceNoteZh}（实际流量仍待真机核验）`,
+            category: spec.category,
+            bundleName: spec.bundleName,
+            iconKey: spec.iconKey,
+            verificationStatus: 'device_verified',
+            availability: 'verified_selectable',
+            unavailableReasonZh: '',
+            linkedServiceIds: [],
+            isSharedContainer: spec.isSharedContainer
+          });
+        }
       }
     }
 
@@ -458,6 +661,8 @@ export class HarmonyNativeAppProbeCatalog {
       discoveredApps: discoveredApps,
       verifiedIdentities: verifiedIdentities,
       detectedAppNames: detectedAppNames,
+      detectedStableIds: detectedStableIds,
+      probedPresenceItems: probedPresenceItems,
       probedSchemeCount: probedSchemeCount
     };
   }
@@ -470,7 +675,7 @@ export class HarmonyNativeAppProbeCatalog {
     stableId: string,
     canOpenFn: (link: string) => boolean
   ): SingleAppProbeResult {
-    const specs: Array<HarmonyAppProbeSpec> = HarmonyNativeAppProbeCatalog.createOfficialProbeSpecs();
+    const specs: Array<HarmonyAppProbeSpec> = HarmonyNativeAppProbeCatalog.createAllProbeSpecs();
     let target: HarmonyAppProbeSpec | null = null;
     for (let i = 0; i < specs.length; i++) {
       if (specs[i].stableId === stableId) {
@@ -519,7 +724,19 @@ export class HarmonyNativeAppProbeCatalog {
     }
 
     if (detected) {
+      const hasBundle: boolean = target.bundleName.trim().length > 0;
       const honestSource: string = `${target.sourceNoteZh}（实际流量仍待真机核验）`;
+      if (!hasBundle) {
+        return {
+          stableId: target.stableId,
+          displayName: target.displayName,
+          status: 'detected_presence_only',
+          bundleName: '',
+          identityRecord: null,
+          discoveredApp: null,
+          messageZh: `已在本机检测到 ${target.displayName} 应用。请开启「让手机上全部 App 用 VPN」，该 App 即可自动按规则走代理（无需手填包名）。`
+        };
+      }
       return {
         stableId: target.stableId,
         displayName: target.displayName,
@@ -573,6 +790,7 @@ export class HarmonyNativeAppProbeCatalog {
 
 export type SingleAppProbeStatus =
   | 'detected'
+  | 'detected_presence_only'
   | 'unknown_not_openable'
   | 'permission_or_error_unknown'
   | 'unsupported_candidate';

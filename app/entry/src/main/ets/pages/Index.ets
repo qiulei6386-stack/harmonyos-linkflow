@@ -10,6 +10,7 @@ import { AppSettingsStore } from '../core/AppSettingsStore';
 import type { AppSettingsDocument, AppThemeMode, AppThemePreference } from '../core/AppSettingsStore';
 import EntryAbility from '../entryability/EntryAbility';
 import type { ScopeSyncStatus } from '../core/ActiveScopeReceiptTracker';
+import type { AppCatalogCandidate } from '../core/AppSearchCatalogData';
 import type { AnonymousAppSuggestionDraft, AppSearchResultItem } from '../core/AppSearchEngine';
 import { ConnectionController } from '../core/ConnectionController';
 import type { AnonymousDiagnosticsExport } from '../core/ConnectionController';
@@ -41,6 +42,7 @@ import type {
   PendingChangePreview,
   PlainSplitSummary,
   PreSafePlanRestorePreview,
+  ProxiedInstalledAppRow,
   SafePlanActionKind
 } from '../core/SplitPlainLanguagePresenter';
 import { DEFAULT_CONSERVATIVE_BUNDLE, SplitTunnelStore } from '../core/SplitTunnelStore';
@@ -58,7 +60,7 @@ import type {
 import { TrafficHistoryStore } from '../core/TrafficHistoryStore';
 import type { TrafficPeriodView } from '../core/TrafficHistoryStore';
 import type { TrafficRateSample } from '../core/TrafficRateTracker';
-import type { SingleAppProbeResult } from '../core/HarmonyNativeAppProbeCatalog';
+import type { ProbedAppPresenceItem, SingleAppProbeResult } from '../core/HarmonyNativeAppProbeCatalog';
 import { HarmonyAppVisibilityService } from '../services/HarmonyAppVisibilityService';
 import type { AppDiscoveryReport } from '../services/HarmonyAppVisibilityService';
 import { HarmonyAssetVaultBackend } from '../services/HarmonyAssetVaultBackend';
@@ -232,6 +234,8 @@ struct Index {
   };
   @State private api26DisclosureText: string = HarmonyAppVisibilityService.API26_BOUNDARY_DISCLOSURE_ZH;
   @State private splitDetectedNativeAppNames: Array<string> = [];
+  @State private splitProbedPresenceItems: Array<ProbedAppPresenceItem> = [];
+  @State private splitProxiedInstalledApps: Array<ProxiedInstalledAppRow> = [];
   @State private splitResolution: EffectiveSplitResolution = {
     valid: true,
     mode: SplitTunnelMode.ALLOW_LIST,
@@ -407,6 +411,7 @@ struct Index {
     const discovery: AppDiscoveryReport = HarmonyAppVisibilityService.discoverLocalCapability();
     this.api26DisclosureText = discovery.api26BoundaryDisclosureZh;
     this.splitDetectedNativeAppNames = discovery.detectedAppNames.slice();
+    this.splitProbedPresenceItems = discovery.probedPresenceItems.slice();
     this.splitStore.setDiscoveredNativeApps(discovery.discoveredApps);
     const selfBundle: string = this.probeService !== null ? this.probeService.getSelfBundleName() : '';
     this.splitStore.mergeDetectedNativeIdentities(discovery.verifiedIdentities, selfBundle);
@@ -897,6 +902,18 @@ struct Index {
     this.splitAppExceptions = this.splitStore.getAppExceptions();
     this.splitPendingAppNotes = this.splitStore.getPendingAppNotes();
     this.splitResolution = this.splitStore.resolveEffectiveSplitConfig(this.probeService.getSelfBundleName());
+    const serviceLinkedStableIds: Array<string> = [];
+    const allCandidates: Array<AppCatalogCandidate> = this.splitStore.getAppSearchEngine().getAllCandidates();
+    for (let i = 0; i < allCandidates.length; i++) {
+      if (allCandidates[i].linkedServiceIds.length > 0) {
+        serviceLinkedStableIds.push(allCandidates[i].stableId);
+      }
+    }
+    this.splitProxiedInstalledApps = SplitPlainLanguagePresenter.buildProxiedInstalledApps(
+      this.splitProbedPresenceItems,
+      this.splitResolution,
+      serviceLinkedStableIds
+    );
     if (this.controller !== null) {
       this.scopeSyncStatus = this.controller.getScopeSyncStatus(
         this.splitResolution,
@@ -1886,6 +1903,8 @@ struct Index {
             routingPolicy: this.splitRoutingPolicy,
             allApps: this.splitAllApps,
             detectedNativeAppNames: this.splitDetectedNativeAppNames,
+            probedPresenceItems: this.splitProbedPresenceItems,
+            proxiedInstalledApps: this.splitProxiedInstalledApps,
             priorityApps: this.splitPriorityApps,
             quickShortcutApps: this.splitQuickShortcuts,
             moreCommonApps: this.splitMoreCommonApps,
@@ -1981,6 +2000,30 @@ struct Index {
                 this.splitFeedbackError = false;
               }
             },
+            onEnableAllAppsSmartMode: () => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.enableAllAppsSmartMode(this.probeService.getSelfBundleName());
+                this.handleApplySplitMutation(
+                  res,
+                  '已准备开启全部 App 用 VPN（国内直连、海外走代理），请在上方查看影响并确认'
+                );
+              }
+            },
+            onQuickExcludeInstalledApp: (bundleName: string, stableId: string) => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.quickExcludeInstalledApp(
+                  bundleName,
+                  stableId,
+                  this.probeService.getSelfBundleName()
+                );
+                this.handleApplySplitMutation(
+                  res,
+                  this.splitMode === SplitTunnelMode.ALLOW_LIST
+                    ? '已将该应用移出代理范围'
+                    : '已将该应用设为不用 VPN'
+                );
+              }
+            },
             onRevokeSelectedApp: (bundleName: string) => {
               if (this.splitStore !== null && this.probeService !== null) {
                 const res = this.splitStore.toggleAppSelection(bundleName, this.probeService.getSelfBundleName());
@@ -2038,6 +2081,9 @@ struct Index {
                     [probeRes.identityRecord],
                     this.probeService.getSelfBundleName()
                   );
+                  this.refreshDeviceAppDiscovery();
+                  this.refreshSplitView();
+                } else if (probeRes.status === 'detected_presence_only') {
                   this.refreshDeviceAppDiscovery();
                   this.refreshSplitView();
                 }
