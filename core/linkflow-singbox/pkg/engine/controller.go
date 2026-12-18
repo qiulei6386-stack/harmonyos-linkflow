@@ -36,6 +36,8 @@ type Controller struct {
 	powerMode           string
 	baseMemLimitMB      int
 	memLimitMB          int
+	effectiveGoGC       int
+	forcedFreeOsCount   uint64
 	startedAtUnixMs     int64
 	startCount          uint64
 	startFailureCount   uint64
@@ -63,8 +65,9 @@ func NewController(backend Backend) *Controller {
 		activeNetwork:    "UNKNOWN",
 		networkAvailable: true,
 		powerMode:        PowerModeNormal,
-		baseMemLimitMB:   40,
-		memLimitMB:       40,
+		baseMemLimitMB:   DefaultMemLimitMB,
+		memLimitMB:       DefaultMemLimitMB,
+		effectiveGoGC:    50,
 	}
 }
 
@@ -155,8 +158,14 @@ func (c *Controller) Start(params StartParams) ActionResult {
 	} else {
 		params.MemLimitMB = c.baseMemLimitMB
 	}
-	_, appliedMB, _ := ApplyPowerProfile(c.powerMode, c.baseMemLimitMB)
-	params.MemLimitMB = appliedMB
+	prof, _ := ApplyPowerProfileTransition(c.powerMode, c.baseMemLimitMB, "", true)
+	c.baseMemLimitMB = prof.BaseMemLimitMB
+	c.memLimitMB = prof.EffectiveLimitMB
+	c.effectiveGoGC = prof.EffectiveGoGC
+	if prof.FreeOSMemoryRan {
+		c.forcedFreeOsCount++
+	}
+	params.MemLimitMB = prof.EffectiveLimitMB
 	SetNetworkAvailable(c.networkAvailable)
 
 	inst, err := c.backend.Start(params)
@@ -191,7 +200,7 @@ func (c *Controller) Start(params StartParams) ActionResult {
 	c.instance = inst
 	c.running = true
 	c.tunFd = params.TunFd
-	c.memLimitMB = appliedMB
+	c.memLimitMB = prof.EffectiveLimitMB
 	c.startedAtUnixMs = time.Now().UnixMilli()
 	c.startCount++
 	c.lastErrorCode = ErrNone
@@ -483,7 +492,7 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	normalized, appliedMB, ok := ApplyPowerProfile(mode, c.baseMemLimitMB)
+	prof, ok := ApplyPowerProfileTransition(mode, c.baseMemLimitMB, c.powerMode, true)
 	if !ok {
 		return ActionResult{
 			OK:           false,
@@ -491,17 +500,25 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 			SessionID:    c.sessionID,
 			TunFd:        c.tunFd,
 			ErrorCode:    ErrPowerModeInvalid,
-			ErrorMessage: fmt.Sprintf("Unsupported power mode %q (expected normal, power_save, screen_off)", mode),
+			ErrorMessage: fmt.Sprintf("Unsupported power mode %q (expected normal, power_save, screen_off; optional :nofree/:free suffix)", mode),
 		}
 	}
-	c.powerMode = normalized
-	c.memLimitMB = appliedMB
+	c.powerMode = prof.Mode
+	c.baseMemLimitMB = prof.BaseMemLimitMB
+	c.memLimitMB = prof.EffectiveLimitMB
+	c.effectiveGoGC = prof.EffectiveGoGC
+	if prof.FreeOSMemoryRan {
+		c.forcedFreeOsCount++
+	}
 	return ActionResult{
 		OK:        true,
 		Running:   c.running,
 		SessionID: c.sessionID,
 		TunFd:     c.tunFd,
-		Detail:    fmt.Sprintf("Applied power profile %s (GOMEMLIMIT=%dMiB)", normalized, appliedMB),
+		Detail: fmt.Sprintf(
+			"Applied power profile %s (base=%dMiB, effective=%dMiB, gogc=%d, freeOsRan=%v)",
+			prof.Mode, prof.BaseMemLimitMB, prof.EffectiveLimitMB, prof.EffectiveGoGC, prof.FreeOSMemoryRan,
+		),
 	}
 }
 
@@ -522,7 +539,9 @@ func (c *Controller) Status() StatusSnapshot {
 		ActiveInterface:  c.activeInterface,
 		NetworkAvailable: c.networkAvailable,
 		PowerMode:        c.powerMode,
+		BaseMemLimitMB:   c.baseMemLimitMB,
 		MemLimitMB:       c.memLimitMB,
+		EffectiveGoGC:    c.effectiveGoGC,
 		StartedAtUnixMs:  c.startedAtUnixMs,
 		LastErrorCode:    c.lastErrorCode,
 		LastErrorMessage: c.lastErrorMessage,
@@ -548,7 +567,11 @@ func (c *Controller) Metrics() MetricsSnapshot {
 	coreResetCount := c.coreResetCount
 	routerResetCount := c.routerResetCount
 	interfaceResetCount := c.interfaceResetCount
+	powerMode := c.powerMode
+	baseMemLimitMB := c.baseMemLimitMB
 	memLimitMB := c.memLimitMB
+	effectiveGoGC := c.effectiveGoGC
+	forcedFreeOsCount := c.forcedFreeOsCount
 	c.mu.Unlock()
 
 	var traffic RuntimeTrafficStats
@@ -592,8 +615,16 @@ func (c *Controller) Metrics() MetricsSnapshot {
 		OfflineDialAborts:   offlineAborts,
 		HeapAllocBytes:      memStats.HeapAlloc,
 		HeapSysBytes:        memStats.HeapSys,
+		ProcessRssBytes:     ReadProcessRssBytes(),
 		NumGoroutine:        runtime.NumGoroutine(),
 		NumGC:               memStats.NumGC,
+		NumForcedGC:         memStats.NumForcedGC,
+		GcPauseTotalNs:      memStats.PauseTotalNs,
+		GcCpuFraction:       memStats.GCCPUFraction,
+		ForcedFreeOsCount:   forcedFreeOsCount,
+		EffectivePowerMode:  powerMode,
+		BaseMemLimitMB:      baseMemLimitMB,
 		MemLimitMB:          memLimitMB,
+		EffectiveGoGC:       effectiveGoGC,
 	}
 }

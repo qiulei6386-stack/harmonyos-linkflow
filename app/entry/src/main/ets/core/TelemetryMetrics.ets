@@ -29,9 +29,19 @@ export interface CoreRuntimeMetricsSnapshot {
   offlineDialAborts?: number;
   heapAllocBytes: number;
   heapSysBytes: number;
+  processRssBytes?: number;
   numGoroutine: number;
   numGc: number;
+  numForcedGc?: number;
+  gcPauseTotalNs?: number;
+  gcCpuFraction?: number;
+  forcedFreeOsCount?: number;
+  effectivePowerMode?: string;
+  baseMemLimitMb?: number;
   memLimitMb: number;
+  effectiveGoGc?: number;
+  powerScenario?: string;
+  thermalLevel?: number;
 }
 
 export interface StabilityTelemetrySnapshot {

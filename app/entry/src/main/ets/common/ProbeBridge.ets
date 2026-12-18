@@ -1,4 +1,5 @@
 import { fileIo } from '@kit.CoreFileKit';
+import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
@@ -15,6 +16,8 @@ import type {
   VpnProbeRequest,
   VpnProbeSnapshot
 } from './ProbeModels';
+import { EventLogBuffer } from './EventLogBuffer';
+import type { BridgeIoStats, LogEnqueueResult } from './EventLogBuffer';
 import { Sanitizer } from './Sanitizer';
 import { VpnStateReconciler } from './VpnStateReconciler';
 
@@ -22,11 +25,21 @@ const LOG_DOMAIN: number = 0xD001;
 const LOG_TAG: string = 'LinkFlowProbe';
 const MAX_EVENT_LINES_PER_STREAM: number = 300;
 const MAX_MERGED_EVENTS: number = 500;
+const STREAM_COMPACT_THRESHOLD_BYTES: number = 65536;
+
+interface StreamReadCursor {
+  byteOffset: number;
+  partialTail: string;
+  cachedEvents: Array<ProbeEvent>;
+}
 
 export class ProbeBridge {
   private readonly baseDir: string;
   private readonly writerTag: string;
   private writeSeq: number = 0;
+  private readonly logBuffer: EventLogBuffer = new EventLogBuffer(8, 5000);
+  private readonly streamCursors: Map<string, StreamReadCursor> = new Map<string, StreamReadCursor>();
+  private readonly utf8Decoder: util.TextDecoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
 
   public constructor(filesDir: string, writerTag: string = 'ui') {
     this.baseDir = `${filesDir}/stage1_probe`;
@@ -35,6 +48,14 @@ export class ProbeBridge {
 
   public getBaseDir(): string {
     return this.baseDir;
+  }
+
+  public setLogFlushIntervalMs(intervalMs: number): void {
+    this.logBuffer.setFlushIntervalMs(intervalMs);
+  }
+
+  public getIoStats(): BridgeIoStats {
+    return this.logBuffer.getIoStats();
   }
 
   public getRequestPath(): string {
@@ -130,6 +151,7 @@ export class ProbeBridge {
   }
 
   public writeSanitizedStage2Report(payloadJson: string): string | null {
+    this.flushPendingEvents();
     const target: string = this.getStage2TelemetryPath();
     const cleanJson: string = Sanitizer.redactText(payloadJson);
     const ok: boolean = this.writeAtomicText(target, cleanJson);
@@ -224,6 +246,10 @@ export class ProbeBridge {
       );
       return false;
     }
+    const sig: string = EventLogBuffer.buildUiControlSignature(state);
+    if (!this.logBuffer.shouldWriteSnapshot('ui_control', sig)) {
+      return true;
+    }
     return this.writeAtomicText(this.getUiControlPath(), JSON.stringify(state));
   }
 
@@ -251,6 +277,10 @@ export class ProbeBridge {
       );
       return false;
     }
+    const sig: string = EventLogBuffer.buildExtensionSnapshotSignature(snapshot);
+    if (!this.logBuffer.shouldWriteSnapshot('ext_snapshot', sig)) {
+      return true;
+    }
     return this.writeAtomicText(this.getExtensionSnapshotPath(), JSON.stringify(snapshot));
   }
 
@@ -276,41 +306,121 @@ export class ProbeBridge {
     return this.loadReconciledSnapshot(SystemVpnActiveCheck.UNAVAILABLE);
   }
 
+  /**
+   * Batched O(1) append logger: buffers routine info events in bounded memory and flushes
+   * immediately on warn/error, batch threshold, or flush interval, avoiding full-file rewrites.
+   */
   public appendEvent(event: ProbeEvent): void {
-    const cleanEvent: ProbeEvent = Sanitizer.sanitizeEvent(event);
-    const streamPath: string = this.selectEventStreamPath(cleanEvent.source);
-    const events: Array<ProbeEvent> = this.readEventStream(streamPath);
-    events.push(cleanEvent);
-    const startIdx: number = events.length > MAX_EVENT_LINES_PER_STREAM
-      ? events.length - MAX_EVENT_LINES_PER_STREAM
-      : 0;
-    const lines: Array<string> = [];
-    for (let i = startIdx; i < events.length; i++) {
-      lines.push(JSON.stringify(events[i]));
+    const now: number = Date.now();
+    const res: LogEnqueueResult = this.logBuffer.enqueue(event, now);
+    if (res.shouldFlushNow) {
+      this.flushStream(res.sanitizedEvent.source, now);
     }
-    this.writeAtomicText(streamPath, lines.join('\n'));
+  }
+
+  public flushPendingEvents(): void {
+    const now: number = Date.now();
+    this.flushStream('ui', now);
+    this.flushStream('extension', now);
+    this.flushStream('system', now);
   }
 
   public loadEvents(): Array<ProbeEvent> {
-    const uiEvents: Array<ProbeEvent> = this.readEventStream(this.getUiEventsPath());
-    const extEvents: Array<ProbeEvent> = this.readEventStream(this.getExtensionEventsPath());
-    const sysEvents: Array<ProbeEvent> = this.readEventStream(this.getSystemEventsPath());
+    this.flushPendingEvents();
+    const uiEvents: Array<ProbeEvent> = this.readEventStreamIncremental(this.getUiEventsPath());
+    const extEvents: Array<ProbeEvent> = this.readEventStreamIncremental(this.getExtensionEventsPath());
+    const sysEvents: Array<ProbeEvent> = this.readEventStreamIncremental(this.getSystemEventsPath());
     return VpnStateReconciler.mergeEventStreams([uiEvents, extEvents, sysEvents], MAX_MERGED_EVENTS);
   }
 
   public clearEvents(): void {
+    this.logBuffer.clearBuffers();
+    this.streamCursors.clear();
     this.writeAtomicText(this.getUiEventsPath(), '');
     this.writeAtomicText(this.getExtensionEventsPath(), '');
     this.writeAtomicText(this.getSystemEventsPath(), '');
   }
 
   public writeSanitizedReport(report: Stage1Report): string | null {
+    this.flushPendingEvents();
     const sanitized: Stage1Report = Sanitizer.sanitizeReport(report);
     const ok: boolean = this.writeAtomicText(
       this.getReportPath(),
       JSON.stringify(sanitized, null, 2)
     );
     return ok ? this.getReportPath() : null;
+  }
+
+  private flushStream(source: 'ui' | 'extension' | 'system', nowMs: number): void {
+    const batch: Array<ProbeEvent> = this.logBuffer.drainStream(source, nowMs);
+    if (batch.length === 0) {
+      return;
+    }
+    const streamPath: string = this.selectEventStreamPath(source);
+    const lines: Array<string> = [];
+    for (let i = 0; i < batch.length; i++) {
+      lines.push(JSON.stringify(batch[i]));
+    }
+    const chunk: string = `${lines.join('\n')}\n`;
+    this.appendChunkAndCompactIfNeeded(streamPath, chunk);
+  }
+
+  private appendChunkAndCompactIfNeeded(streamPath: string, chunk: string): void {
+    this.ensureDir();
+    let file: fileIo.File | null = null;
+    try {
+      file = fileIo.openSync(
+        streamPath,
+        fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.APPEND
+      );
+      fileIo.writeSync(file.fd, chunk);
+      fileIo.closeSync(file.fd);
+      file = null;
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'appendEvent chunk failed code=%{public}d', error.code ?? -1);
+      if (file !== null) {
+        try {
+          fileIo.closeSync(file.fd);
+        } catch (_closeErr) {
+          // ignore close failure
+        }
+      }
+      return;
+    }
+
+    try {
+      const stat: fileIo.Stat = fileIo.statSync(streamPath);
+      if (stat.size > STREAM_COMPACT_THRESHOLD_BYTES) {
+        this.compactStreamFile(streamPath);
+      }
+    } catch (_statErr) {
+      // ignore stat failure during compaction check
+    }
+  }
+
+  private compactStreamFile(streamPath: string): void {
+    const raw: string | null = this.readTextSafe(streamPath);
+    if (raw === null || raw.length === 0) {
+      return;
+    }
+    const lines: Array<string> = raw.split('\n');
+    const kept: Array<string> = [];
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed: string = lines[i].trim();
+      if (trimmed.length > 0) {
+        kept.push(trimmed);
+      }
+    }
+    const startIdx: number = kept.length > MAX_EVENT_LINES_PER_STREAM
+      ? kept.length - MAX_EVENT_LINES_PER_STREAM
+      : 0;
+    const trimmedLines: Array<string> = [];
+    for (let i = startIdx; i < kept.length; i++) {
+      trimmedLines.push(kept[i]);
+    }
+    this.writeAtomicText(streamPath, `${trimmedLines.join('\n')}\n`);
+    this.streamCursors.delete(streamPath);
   }
 
   private selectEventStreamPath(source: 'ui' | 'extension' | 'system'): string {
@@ -323,25 +433,92 @@ export class ProbeBridge {
     return this.getUiEventsPath();
   }
 
-  private readEventStream(streamPath: string): Array<ProbeEvent> {
-    const raw: string | null = this.readTextSafe(streamPath);
-    if (raw === null || raw.length === 0) {
+  private readEventStreamIncremental(streamPath: string): Array<ProbeEvent> {
+    let fileSize: number = 0;
+    try {
+      if (!fileIo.accessSync(streamPath)) {
+        this.streamCursors.delete(streamPath);
+        return [];
+      }
+      fileSize = fileIo.statSync(streamPath).size;
+    } catch (_err) {
       return [];
     }
-    const lines: Array<string> = raw.split('\n');
-    const result: Array<ProbeEvent> = [];
-    for (let i = 0; i < lines.length; i++) {
-      const line: string = lines[i].trim();
-      if (line.length === 0) {
-        continue;
+
+    let cursor: StreamReadCursor | undefined = this.streamCursors.get(streamPath);
+    if (cursor === undefined || fileSize < cursor.byteOffset) {
+      cursor = {
+        byteOffset: 0,
+        partialTail: '',
+        cachedEvents: []
+      };
+      this.streamCursors.set(streamPath, cursor);
+      this.logBuffer.recordFullRead();
+    }
+
+    if (fileSize === cursor.byteOffset) {
+      this.logBuffer.recordIncrementalRead();
+      return this.copyEventArray(cursor.cachedEvents);
+    }
+
+    const deltaBytes: number = fileSize - cursor.byteOffset;
+    if (deltaBytes <= 0) {
+      return this.copyEventArray(cursor.cachedEvents);
+    }
+
+    let file: fileIo.File | null = null;
+    try {
+      file = fileIo.openSync(streamPath, fileIo.OpenMode.READ_ONLY);
+      const buffer: ArrayBuffer = new ArrayBuffer(deltaBytes);
+      const readLen: number = fileIo.readSync(file.fd, buffer, {
+        offset: cursor.byteOffset,
+        length: deltaBytes
+      });
+      fileIo.closeSync(file.fd);
+      file = null;
+
+      if (readLen > 0) {
+        cursor.byteOffset += readLen;
+        const chunkText: string = this.utf8Decoder.decodeToString(new Uint8Array(buffer, 0, readLen));
+        const combined: string = cursor.partialTail + chunkText;
+        const lines: Array<string> = combined.split('\n');
+        cursor.partialTail = combined.endsWith('\n') ? '' : (lines.pop() ?? '');
+        for (let i = 0; i < lines.length; i++) {
+          const line: string = lines[i].trim();
+          if (line.length === 0) {
+            continue;
+          }
+          try {
+            const parsed: ProbeEvent = JSON.parse(line) as ProbeEvent;
+            cursor.cachedEvents.push(Sanitizer.sanitizeEvent(parsed));
+          } catch (_parseErr) {
+            // skip malformed line rather than crashing diagnostic view
+          }
+        }
+        if (cursor.cachedEvents.length > MAX_EVENT_LINES_PER_STREAM) {
+          cursor.cachedEvents = cursor.cachedEvents.slice(cursor.cachedEvents.length - MAX_EVENT_LINES_PER_STREAM);
+        }
+        this.logBuffer.recordIncrementalRead();
       }
-      try {
-        const parsed: ProbeEvent = JSON.parse(line) as ProbeEvent;
-        result.push(Sanitizer.sanitizeEvent(parsed));
-      } catch (_err) {
-        // skip malformed line rather than crashing diagnostic view
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'readEventStreamIncremental failed code=%{public}d', error.code ?? -1);
+      if (file !== null) {
+        try {
+          fileIo.closeSync(file.fd);
+        } catch (_closeErr) {
+          // ignore close failure
+        }
       }
     }
-    return result;
+    return this.copyEventArray(cursor.cachedEvents);
+  }
+
+  private copyEventArray(src: Array<ProbeEvent>): Array<ProbeEvent> {
+    const out: Array<ProbeEvent> = [];
+    for (let i = 0; i < src.length; i++) {
+      out.push(src[i]);
+    }
+    return out;
   }
 }

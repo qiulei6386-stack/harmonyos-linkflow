@@ -353,3 +353,84 @@ func TestProtectorFailureHardAbortsAndTracksFailureCount(t *testing.T) {
 		t.Fatalf("expected ProtectFailure > 0 when protect fails, got %+v", m)
 	}
 }
+
+func TestPowerModeTransitionsAndGcFreeOsMemoryAB(t *testing.T) {
+	SetNetworkAvailable(true)
+	SetSocketProtector(func(fd int) int32 { return 0 })
+	defer SetSocketProtector(nil)
+
+	fb := &fakeBackend{linked: true}
+	ctrl := NewController(fb)
+
+	// Start with custom user baseline 48 MiB -> normal mode keeps 48 MiB & GOGC=50
+	res := ctrl.Start(StartParams{TunFd: 33, ConfigJSON: validTestConfig, MemLimitMB: 48})
+	if !res.OK {
+		t.Fatalf("start failed: %+v", res)
+	}
+	st0 := ctrl.Status()
+	if st0.BaseMemLimitMB != 48 || st0.MemLimitMB != 48 || st0.EffectiveGoGC != 50 {
+		t.Fatalf("unexpected initial baseline status: %+v", st0)
+	}
+
+	// normal -> screen_off (downward): effective clamps to 28 MiB, GOGC=25, base stays 48 MiB, ForcedFreeOsCount=1
+	if r := ctrl.UpdatePowerMode(PowerModeScreenOff); !r.OK {
+		t.Fatalf("screen_off failed: %+v", r)
+	}
+	st1 := ctrl.Status()
+	m1 := ctrl.Metrics()
+	if st1.BaseMemLimitMB != 48 || st1.MemLimitMB != 28 || st1.EffectiveGoGC != 25 || m1.ForcedFreeOsCount != 1 {
+		t.Fatalf("expected base=48 effective=28 gogc=25 freeOs=1 on screen_off, got status=%+v metrics=%+v", st1, m1)
+	}
+
+	// Duplicate screen_off must NOT re-trigger FreeOSMemory!
+	if r := ctrl.UpdatePowerMode(PowerModeScreenOff); !r.OK {
+		t.Fatalf("duplicate screen_off failed: %+v", r)
+	}
+	if mDup := ctrl.Metrics(); mDup.ForcedFreeOsCount != 1 {
+		t.Fatalf("duplicate screen_off should not repeat FreeOSMemory, got ForcedFreeOsCount=%d", mDup.ForcedFreeOsCount)
+	}
+
+	// screen_off -> normal (upward): restores original user baseline 48 MiB & GOGC=50 without extra FreeOSMemory!
+	if r := ctrl.UpdatePowerMode(PowerModeNormal); !r.OK {
+		t.Fatalf("restore normal failed: %+v", r)
+	}
+	st2 := ctrl.Status()
+	m2 := ctrl.Metrics()
+	if st2.BaseMemLimitMB != 48 || st2.MemLimitMB != 48 || st2.EffectiveGoGC != 50 || m2.ForcedFreeOsCount != 1 {
+		t.Fatalf("expected full restore to base=48 gogc=50 freeOs=1, got status=%+v metrics=%+v", st2, m2)
+	}
+
+	// normal -> power_save:nofree (A/B mode without FreeOSMemory): effective=32, GOGC=30, ForcedFreeOsCount remains 1
+	if r := ctrl.UpdatePowerMode("power_save:nofree"); !r.OK {
+		t.Fatalf("power_save:nofree failed: %+v", r)
+	}
+	st3 := ctrl.Status()
+	m3 := ctrl.Metrics()
+	if st3.PowerMode != PowerModePowerSave || st3.BaseMemLimitMB != 48 || st3.MemLimitMB != 32 || st3.EffectiveGoGC != 30 || m3.ForcedFreeOsCount != 1 {
+		t.Fatalf("expected power_save:nofree effective=32 gogc=30 freeOs=1, got status=%+v metrics=%+v", st3, m3)
+	}
+
+	// power_save -> screen_off (downward): triggers FreeOSMemory -> ForcedFreeOsCount=2
+	if r := ctrl.UpdatePowerMode(PowerModeScreenOff); !r.OK {
+		t.Fatalf("screen_off after power_save failed: %+v", r)
+	}
+	if m4 := ctrl.Metrics(); m4.ForcedFreeOsCount != 2 || m4.EffectivePowerMode != PowerModeScreenOff || m4.EffectiveGoGC != 25 {
+		t.Fatalf("expected ForcedFreeOsCount=2 on downward transition to screen_off, got %+v", m4)
+	}
+
+	// Safe floor check: tiny user baseline (10 MiB) is clamped to MinSafeMemLimitMB (24 MiB) to prevent GC thrashing
+	profFloor, ok := ApplyPowerProfileTransition(PowerModeScreenOff, 10, PowerModeNormal, false)
+	if !ok || profFloor.BaseMemLimitMB != MinSafeMemLimitMB || profFloor.EffectiveLimitMB != MinSafeMemLimitMB {
+		t.Fatalf("expected floor clamp to %d MiB, got %+v", MinSafeMemLimitMB, profFloor)
+	}
+
+	// Process RSS parsing & real Linux /proc/self/status check
+	sampleStatus := "Name:\tlinkflow\nVmPeak:\t  120000 kB\nVmRSS:\t   24576 kB\nThreads:\t8\n"
+	if rss := ParseProcStatusVmRss(sampleStatus); rss != 24576*1024 {
+		t.Fatalf("expected VmRSS=25165824, got rss=%d", rss)
+	}
+	if m4 := ctrl.Metrics(); m4.ProcessRssBytes == 0 {
+		t.Fatalf("expected real ProcessRssBytes > 0 on Linux procfs, got 0")
+	}
+}
+

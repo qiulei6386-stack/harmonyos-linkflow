@@ -75,3 +75,32 @@ func CountOpenFds() int {
 	}
 	return len(entries)
 }
+
+// ParseProcStatusVmRss parses the VmRSS line (in kB) from /proc/self/status and returns bytes.
+func ParseProcStatusVmRss(content string) uint64 {
+	lines := strings.Split(content, "\n")
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "VmRSS:") {
+			continue
+		}
+		fields := strings.Fields(line[len("VmRSS:"):])
+		if len(fields) == 0 {
+			return 0
+		}
+		kb, err := strconv.ParseUint(fields[0], 10, 64)
+		if err != nil {
+			return 0
+		}
+		return kb * 1024
+	}
+	return 0
+}
+
+// ReadProcessRssBytes returns the current process resident set size in bytes, or 0 if unavailable.
+func ReadProcessRssBytes() uint64 {
+	raw, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return 0
+	}
+	return ParseProcStatusVmRss(string(raw))
+}

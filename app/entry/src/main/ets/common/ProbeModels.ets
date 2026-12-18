@@ -136,9 +136,19 @@ export interface ExtensionCoreMetrics {
   protectFailure: number;
   heapAllocBytes: number;
   heapSysBytes: number;
+  processRssBytes?: number;
   numGoroutine: number;
   numGc: number;
+  numForcedGc?: number;
+  gcPauseTotalNs?: number;
+  gcCpuFraction?: number;
+  forcedFreeOsCount?: number;
+  effectivePowerMode?: string;
+  baseMemLimitMb?: number;
   memLimitMb: number;
+  effectiveGoGc?: number;
+  powerScenario?: string;
+  thermalLevel?: number;
   openFdCount: number;
   rawNetworkEvents?: number;
   networkSwitches?: number;
@@ -154,6 +164,8 @@ export interface UiRuntimeCommand {
   generation: number;
   action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK' | 'TRIGGER_GRADED_RECOVERY';
   powerMode?: string;
+  uiVisible?: boolean;
+  allowFreeOsMemory?: boolean;
   netType?: string;
   netId?: number;
   netAvailable?: boolean;
@@ -189,6 +201,8 @@ export interface ExtensionRuntimeSnapshot {
 export interface ProbeEvent {
   id: string;
   timestampMs: number;
+  occurredAtMs?: number;
+  receivedAtMs?: number;
   category: 'vpn' | 'auth' | 'network' | 'power' | 'app_visibility' | 'system';
   source: 'ui' | 'extension' | 'system';
   level: 'info' | 'warn' | 'error';
@@ -222,6 +236,7 @@ export interface PowerSnapshot {
   chargingStatus: number;
   powerMode: number;
   powerModeLabel: string;
+  thermalLevel?: number;
   isScreenActive: boolean;
   osFullName: string;
   sdkApiVersion: number;

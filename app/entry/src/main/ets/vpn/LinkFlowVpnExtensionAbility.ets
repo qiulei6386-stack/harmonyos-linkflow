@@ -1,6 +1,6 @@
 import { vpnExtension, VpnExtensionAbility, connection } from '@kit.NetworkKit';
 import { Want } from '@kit.AbilityKit';
-import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
+import { BusinessError, commonEventManager, power, thermal } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import type { WatchEvent } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -28,6 +28,7 @@ import {
   VPN_EVENT_CODE_CORE_READY,
   VPN_EVENT_CODE_DISCONNECTED,
   VPN_EVENT_CODE_ERROR,
+  VPN_EVENT_CODE_POWER_APPLIED,
   VPN_EVENT_CODE_RECOVERY,
   VPN_EVENT_CODE_RUNNING,
   VPN_STATE_COMMON_EVENT,
@@ -38,6 +39,8 @@ import type { NativeCoreActionResult } from '../core/NativeCoreAdapter';
 import { GradedRecoveryExecutor } from '../core/GradedRecoveryExecutor';
 import { NetworkEventCoalescer } from '../core/NetworkEventCoalescer';
 import type { CoalescedNetworkDecision } from '../core/NetworkEventCoalescer';
+import { PowerPolicyEngine } from '../core/PowerPolicyEngine';
+import type { PowerPolicyDecision, PowerScenario } from '../core/PowerPolicyEngine';
 import { ProfileConfigManager } from '../core/ProfileConfigManager';
 import type { CoreRuntimeMetricsSnapshot } from '../core/TelemetryMetrics';
 
@@ -54,6 +57,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private vpnConnection: vpnExtension.VpnConnection | null = null;
   private netConn: connection.NetConnection | null = null;
   private cmdWatcher: fileIo.Watcher | null = null;
+  private powerEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
+  private thermalCallbackRegistered: boolean = false;
+  private thermalCallback: ((level: thermal.ThermalLevel) => void) | null = null;
   private bridge: ProbeBridge | null = null;
   private currentTunFd: number = -1;
   private currentTunMtu: number = 1400;
@@ -74,6 +80,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private activeRequest: VpnProbeRequest | null = null;
   private activeSingBoxConfigJson: string = '';
   private activeMemLimitMb: number = 40;
+  private uiVisibleHint: boolean = true;
+  private allowFreeOsMemoryOnDrop: boolean = true;
+  private isPhysicalNetAvailable: boolean = true;
+  private lastPowerScenario: PowerScenario = 'FOREGROUND_VISIBLE';
+  private lastEffectivePowerCommand: string = 'normal';
+  private lastThermalLevel: number = 0;
+  private prevObservedRxBytes: number = 0;
+  private prevObservedTxBytes: number = 0;
+  private lastTrafficActiveAtMs: number = 0;
   private readonly netCoalescer: NetworkEventCoalescer = new NetworkEventCoalescer();
   private recoveryExecutor: GradedRecoveryExecutor | null = null;
 
@@ -147,6 +162,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     );
     this.registerNetworkObserver();
     this.registerCommandWatcher();
+    this.registerPowerAndThermalObservers();
     void this.initializeProbeTunnel(want, request, myGen);
   }
 
@@ -159,6 +175,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'LinkFlowVpnExtensionAbility onDestroy (gen=%{public}d, fd=%{public}d, core=%{public}s)',
       this.activeGeneration, this.currentTunFd, String(this.coreRunning));
 
+    this.unregisterPowerAndThermalObservers();
     this.unregisterCommandWatcher();
     this.unregisterNetworkObserver();
 
@@ -219,6 +236,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       );
       this.saveExtensionSnapshot(doneSnap);
       this.recordEvent('vpn', 'info', 0, 'VpnExtensionAbility.onDestroy completed (no handle)');
+    }
+    if (this.bridge !== null) {
+      this.bridge.flushPendingEvents();
     }
   }
 
@@ -480,10 +500,6 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         return;
       }
 
-      if (request.desiredPowerMode !== undefined && request.desiredPowerMode.length > 0) {
-        NativeCoreAdapter.updatePowerMode(request.desiredPowerMode);
-      }
-
       this.coreRunning = true;
       if (this.recoveryExecutor !== null) {
         this.recoveryExecutor.markHealthy();
@@ -505,6 +521,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       stage2Snap.coreRunning = true;
       stage2Snap.note = readyNote;
       this.saveExtensionSnapshot(stage2Snap);
+      this.reevaluateExtensionPowerPolicy('session_started');
       this.captureAndPersistCoreMetrics(readyNote);
       this.publishStateEvent(
         isDryRun ? VPN_EVENT_CODE_CORE_READY : VPN_EVENT_CODE_RUNNING,
@@ -560,6 +577,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       `Stale VPN setup aborted (${stage}) and handle destroyed cleanly.`
     );
     this.saveExtensionSnapshot(destroyedSnap);
+    if (this.bridge !== null) {
+      this.bridge.flushPendingEvents();
+    }
   }
 
   private async finalizeDestroy(
@@ -606,6 +626,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         note: `VpnConnection.destroy() rejected (code=${errCode}).`
       };
       this.saveExtensionSnapshot(failSnap);
+    } finally {
+      if (this.bridge !== null) {
+        this.bridge.flushPendingEvents();
+      }
     }
   }
 
@@ -676,13 +700,22 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     if (raw === null) {
       return;
     }
+    const now: number = Date.now();
+    const curRx: number = raw.tunRxBytes ?? 0;
+    const curTx: number = raw.tunTxBytes ?? 0;
+    if (curRx > this.prevObservedRxBytes || curTx > this.prevObservedTxBytes || (raw.activeConnections ?? 0) > 0) {
+      this.lastTrafficActiveAtMs = now;
+    }
+    this.prevObservedRxBytes = curRx;
+    this.prevObservedTxBytes = curTx;
+
     const metrics: ExtensionCoreMetrics = {
       sessionId: raw.sessionId,
       running: raw.running,
       uptimeMs: raw.uptimeMs,
       tunInterface: raw.tunInterface ?? 'vpn-tun',
-      tunRxBytes: raw.tunRxBytes ?? 0,
-      tunTxBytes: raw.tunTxBytes ?? 0,
+      tunRxBytes: curRx,
+      tunTxBytes: curTx,
       tunRxPackets: raw.tunRxPackets ?? 0,
       tunTxPackets: raw.tunTxPackets ?? 0,
       tunRxErrors: raw.tunRxErrors ?? 0,
@@ -694,9 +727,19 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       protectFailure: raw.protectFailure,
       heapAllocBytes: raw.heapAllocBytes,
       heapSysBytes: raw.heapSysBytes,
+      processRssBytes: raw.processRssBytes ?? 0,
       numGoroutine: raw.numGoroutine,
       numGc: raw.numGc,
+      numForcedGc: raw.numForcedGc ?? 0,
+      gcPauseTotalNs: raw.gcPauseTotalNs ?? 0,
+      gcCpuFraction: raw.gcCpuFraction ?? 0,
+      forcedFreeOsCount: raw.forcedFreeOsCount ?? 0,
+      effectivePowerMode: raw.effectivePowerMode ?? this.lastEffectivePowerCommand,
+      baseMemLimitMb: raw.baseMemLimitMb ?? this.activeMemLimitMb,
       memLimitMb: raw.memLimitMb,
+      effectiveGoGc: raw.effectiveGoGc ?? 50,
+      powerScenario: this.lastPowerScenario,
+      thermalLevel: this.lastThermalLevel,
       openFdCount: raw.openFdCount ?? -1,
       rawNetworkEvents: raw.rawNetworkEvents ?? 0,
       networkSwitches: raw.networkSwitches ?? 0,
@@ -704,7 +747,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       routerResetCount: raw.routerResetCount ?? 0,
       interfaceResetCount: raw.interfaceResetCount ?? 0,
       offlineDialAborts: raw.offlineDialAborts ?? 0,
-      sampledAtMs: Date.now()
+      sampledAtMs: now
     };
     this.lastCoreMetrics = metrics;
 
@@ -915,12 +958,18 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
 
-    if (!this.coreRunning) {
+    if (cmd.action === 'UPDATE_POWER_MODE') {
+      if (cmd.uiVisible !== undefined) {
+        this.uiVisibleHint = cmd.uiVisible;
+      }
+      if (cmd.allowFreeOsMemory !== undefined) {
+        this.allowFreeOsMemoryOnDrop = cmd.allowFreeOsMemory;
+      }
+      this.reevaluateExtensionPowerPolicy('ui_power_hint');
       return;
     }
-    if (cmd.action === 'UPDATE_POWER_MODE' && cmd.powerMode !== undefined && cmd.powerMode.length > 0) {
-      NativeCoreAdapter.updatePowerMode(cmd.powerMode);
-      this.captureAndPersistCoreMetrics(`power_mode:${cmd.powerMode}`);
+
+    if (!this.coreRunning) {
       return;
     }
     if (cmd.action === 'RESET_NETWORK') {
@@ -941,6 +990,174 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     if (cmd.action === 'SYNC_METRICS') {
       this.captureAndPersistCoreMetrics('ui_sync_metrics');
     }
+  }
+
+  private registerPowerAndThermalObservers(): void {
+    try {
+      const subInfo: commonEventManager.CommonEventSubscribeInfo = {
+        events: [
+          commonEventManager.Support.COMMON_EVENT_SCREEN_OFF,
+          commonEventManager.Support.COMMON_EVENT_SCREEN_ON,
+          commonEventManager.Support.COMMON_EVENT_POWER_SAVE_MODE_CHANGED,
+          commonEventManager.Support.COMMON_EVENT_THERMAL_LEVEL_CHANGED
+        ]
+      };
+      commonEventManager.createSubscriber(
+        subInfo,
+        (createErr: BusinessError, subscriber: commonEventManager.CommonEventSubscriber) => {
+          if (createErr || subscriber === undefined || subscriber === null) {
+            this.recordEvent('power', 'warn', createErr?.code ?? -1, '[ext] createSubscriber for power/screen/thermal failed');
+            return;
+          }
+          if (this.destroying) {
+            return;
+          }
+          this.powerEventSubscriber = subscriber;
+          commonEventManager.subscribe(
+            subscriber,
+            (subErr: BusinessError, data: commonEventManager.CommonEventData) => {
+              if (subErr || this.destroying) {
+                return;
+              }
+              const evName: string = data?.event ?? 'unknown';
+              if (evName === commonEventManager.Support.COMMON_EVENT_SCREEN_OFF) {
+                this.uiVisibleHint = false;
+              }
+              this.reevaluateExtensionPowerPolicy(`sys_event:${evName}`);
+            }
+          );
+        }
+      );
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      this.recordEvent('power', 'warn', error.code ?? -1, '[ext] registerPowerAndThermalObservers commonEvent exception');
+    }
+
+    try {
+      this.lastThermalLevel = Number(thermal.getLevel());
+      const cb = (level: thermal.ThermalLevel): void => {
+        if (this.destroying) {
+          return;
+        }
+        this.lastThermalLevel = Number(level);
+        this.reevaluateExtensionPowerPolicy(`thermal_cb:${this.lastThermalLevel}`);
+      };
+      this.thermalCallback = cb;
+      thermal.registerThermalLevelCallback(cb);
+      this.thermalCallbackRegistered = true;
+    } catch (_thermalErr) {
+      this.recordEvent('power', 'info', 0, '[ext] thermal.registerThermalLevelCallback skipped on this runtime');
+    }
+  }
+
+  private unregisterPowerAndThermalObservers(): void {
+    if (this.powerEventSubscriber !== null) {
+      const sub: commonEventManager.CommonEventSubscriber = this.powerEventSubscriber;
+      this.powerEventSubscriber = null;
+      try {
+        commonEventManager.unsubscribe(sub, (_err: BusinessError) => {
+          // best-effort unsubscribe
+        });
+      } catch (_err) {
+        // ignore unsubscribe error during teardown
+      }
+    }
+    if (this.thermalCallbackRegistered) {
+      this.thermalCallbackRegistered = false;
+      try {
+        thermal.unregisterThermalLevelCallback();
+      } catch (_err) {
+        // ignore unregister error during teardown
+      }
+      this.thermalCallback = null;
+    }
+  }
+
+  private reevaluateExtensionPowerPolicy(triggerReason: string): void {
+    if (this.destroying) {
+      return;
+    }
+    let isScreenActive: boolean = true;
+    let sysPowerMode: number = 600;
+    let thermalLevel: number = this.lastThermalLevel;
+    try {
+      isScreenActive = power.isActive();
+    } catch (_err) {
+      isScreenActive = true;
+    }
+    try {
+      sysPowerMode = Number(power.getPowerMode());
+    } catch (_err) {
+      sysPowerMode = 600;
+    }
+    try {
+      thermalLevel = Number(thermal.getLevel());
+      this.lastThermalLevel = thermalLevel;
+    } catch (_err) {
+      // retain cached thermal level
+    }
+
+    const now: number = Date.now();
+    let hasActiveTraffic: boolean = (now - this.lastTrafficActiveAtMs) < 20000;
+    if (this.coreRunning) {
+      const raw: CoreRuntimeMetricsSnapshot | null = NativeCoreAdapter.getCoreMetrics();
+      if (raw !== null) {
+        const curRx: number = raw.tunRxBytes ?? 0;
+        const curTx: number = raw.tunTxBytes ?? 0;
+        if (
+          (raw.activeConnections ?? 0) > 0 ||
+          curRx > this.prevObservedRxBytes ||
+          curTx > this.prevObservedTxBytes
+        ) {
+          this.lastTrafficActiveAtMs = now;
+          hasActiveTraffic = true;
+        }
+        this.prevObservedRxBytes = curRx;
+        this.prevObservedTxBytes = curTx;
+      }
+    }
+
+    const decision: PowerPolicyDecision = PowerPolicyEngine.evaluate({
+      isUiVisible: this.uiVisibleHint && isScreenActive,
+      isScreenActive: isScreenActive,
+      systemPowerMode: sysPowerMode,
+      thermalLevel: thermalLevel,
+      hasActiveTraffic: hasActiveTraffic,
+      isPhysicalNetworkAvailable: this.isPhysicalNetAvailable,
+      userBaseMemLimitMb: this.activeMemLimitMb,
+      allowFreeOsMemoryOnDrop: this.allowFreeOsMemoryOnDrop
+    });
+
+    if (this.bridge !== null) {
+      this.bridge.setLogFlushIntervalMs(decision.logFlushIntervalMs);
+    }
+
+    const modeChanged: boolean = decision.coreCommandMode !== this.lastEffectivePowerCommand ||
+      decision.scenario !== this.lastPowerScenario;
+    this.lastPowerScenario = decision.scenario;
+
+    if (!this.coreRunning) {
+      this.lastEffectivePowerCommand = decision.coreCommandMode;
+      return;
+    }
+    if (!modeChanged && triggerReason !== 'session_started') {
+      return;
+    }
+
+    const applyRes: NativeCoreActionResult = NativeCoreAdapter.updatePowerMode(decision.coreCommandMode);
+    if (applyRes.ok) {
+      this.lastEffectivePowerCommand = decision.coreCommandMode;
+    }
+    this.recordEvent(
+      'power',
+      applyRes.ok ? 'info' : 'warn',
+      0,
+      `[ext] PowerPolicy trigger=${triggerReason} scenario=${decision.scenario} cmd=${decision.coreCommandMode} ` +
+      `base=${decision.userBaseMemLimitMb}MiB eff=${decision.effectiveMemLimitMb}MiB gogc=${decision.effectiveGoGc} ` +
+      `screen=${isScreenActive} ui=${this.uiVisibleHint} thermal=${thermalLevel} traffic=${hasActiveTraffic} ok=${applyRes.ok}`
+    );
+    this.captureAndPersistCoreMetrics(`power:${decision.scenario}:${decision.coreCommandMode}`);
+    this.publishStateEvent(VPN_EVENT_CODE_POWER_APPLIED, `${decision.scenario} (${decision.coreCommandMode})`);
   }
 
   private readGenerationFromWant(want: Want): number {
@@ -1046,12 +1263,20 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       0,
       `[ext] ${eventLabel} netId=${rawNetId} kind=${decision.changeKind} decision=${decision.reason} notify=${decision.shouldNotifyCore}`
     );
-    if (this.recoveryExecutor !== null) {
-      if (decision.changeKind === 'OFFLINE') {
+    const prevNetAvail: boolean = this.isPhysicalNetAvailable;
+    if (decision.changeKind === 'OFFLINE') {
+      this.isPhysicalNetAvailable = false;
+      if (this.recoveryExecutor !== null) {
         this.recoveryExecutor.setNetworkAvailable(false);
-      } else if (decision.changeKind === 'RESTORED') {
+      }
+    } else if (decision.changeKind === 'RESTORED' || decision.changeKind === 'HARD_SWITCH') {
+      this.isPhysicalNetAvailable = true;
+      if (this.recoveryExecutor !== null) {
         this.recoveryExecutor.setNetworkAvailable(true);
       }
+    }
+    if (prevNetAvail !== this.isPhysicalNetAvailable) {
+      this.reevaluateExtensionPowerPolicy(`net:${decision.changeKind}`);
     }
     if (!decision.shouldNotifyCore || !this.coreRunning) {
       return;

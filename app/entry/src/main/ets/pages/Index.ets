@@ -76,6 +76,7 @@ struct Index {
   @State private stage2ProbeUrlInput: string = '';
   @State private stage2ExportPath: string = '';
   @State private stage2DryRunMode: boolean = true;
+  @State private allowFreeOsMemoryOnDrop: boolean = true;
 
   // Local authorized outbound profile draft (empty by default; never logged or exported)
   @State private profileProtocol: AuthorizedProxyProtocol = 'trojan';
@@ -212,8 +213,11 @@ struct Index {
     if (this.refreshTimerId !== -1) {
       return;
     }
+    // Event-driven CommonEvent push handles state changes immediately; this 3s foreground-only timer
+    // only refreshes live UI traffic/telemetry while screen is on and page is visible.
     this.refreshTimerId = setInterval(() => {
-      if (this.uiVisible) {
+      const screenOn: boolean = this.powerSnapshot === null || this.powerSnapshot.isScreenActive;
+      if (this.uiVisible && screenOn) {
         this.syncFromBridge();
         if (this.probeService !== null && this.vpnSnapshot.phase === Stage1ProbePhase.STOPPING) {
           void this.probeService.refreshSnapshotWithSystemCheck().then((snap: VpnProbeSnapshot) => {
@@ -222,7 +226,7 @@ struct Index {
           });
         }
       }
-    }, 1200);
+    }, 3000);
   }
 
   private stopRefreshTimer(): void {
@@ -904,10 +908,37 @@ struct Index {
                   )
                     .fontSize(11)
                     .fontColor('#64748B')
+                  Text(
+                    `Go 功耗/GC · 策略=${this.stage2Telemetry.latestCoreMetrics.powerScenario ?? 'N/A'} ` +
+                    `生效=${this.stage2Telemetry.latestCoreMetrics.effectivePowerMode ?? 'normal'} ` +
+                    `上限=${this.stage2Telemetry.latestCoreMetrics.baseMemLimitMb ?? 40}→${this.stage2Telemetry.latestCoreMetrics.memLimitMb}MiB ` +
+                    `GOGC=${this.stage2Telemetry.latestCoreMetrics.effectiveGoGc ?? 50} ` +
+                    `RSS=${NotificationCardFormatter.formatBytes(this.stage2Telemetry.latestCoreMetrics.processRssBytes ?? 0)} ` +
+                    `GC=${this.stage2Telemetry.latestCoreMetrics.numGc}(freeOS=${this.stage2Telemetry.latestCoreMetrics.forcedFreeOsCount ?? 0})`
+                  )
+                    .fontSize(11)
+                    .fontColor('#64748B')
                 }
               }
             }
             .alignItems(HorizontalAlign.Start)
+            .width('100%')
+
+            Row() {
+              Text('降档触发 FreeOSMemory (用于真机功耗 A/B 实测对比)')
+                .fontSize(12)
+                .fontColor('#CBD5E1')
+                .layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.allowFreeOsMemoryOnDrop })
+                .selectedColor('#2F80FF')
+                .onChange((isOn: boolean) => {
+                  this.allowFreeOsMemoryOnDrop = isOn;
+                  if (this.connectionController !== null) {
+                    this.connectionController.setAllowFreeOsMemoryOnDrop(isOn);
+                    this.syncStage2FromController();
+                  }
+                })
+            }
             .width('100%')
 
             Row() {

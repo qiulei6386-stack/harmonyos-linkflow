@@ -9,41 +9,117 @@ const (
 	PowerModeNormal    = "normal"
 	PowerModePowerSave = "power_save"
 	PowerModeScreenOff = "screen_off"
+
+	MinSafeMemLimitMB = 24
+	DefaultMemLimitMB = 40
 )
 
-func ApplyPowerProfile(mode string, requestedLimitMB int) (string, int, bool) {
-	normalized := strings.ToLower(strings.TrimSpace(mode))
-	if normalized == "" {
-		normalized = PowerModeNormal
+type PowerProfileResult struct {
+	Mode              string
+	BaseMemLimitMB    int
+	EffectiveLimitMB  int
+	EffectiveGoGC     int
+	FreeOSMemoryRan   bool
+	AllowFreeOSMemory bool
+}
+
+func modeTierRank(mode string) int {
+	switch mode {
+	case PowerModeNormal:
+		return 3
+	case PowerModePowerSave:
+		return 2
+	case PowerModeScreenOff:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// ApplyPowerProfile preserves backward compatibility for callers passing a mode and base limit.
+func ApplyPowerProfile(mode string, requestedBaseLimitMB int) (string, int, bool) {
+	res, ok := ApplyPowerProfileTransition(mode, requestedBaseLimitMB, "", true)
+	return res.Mode, res.EffectiveLimitMB, ok
+}
+
+// ApplyPowerProfileTransition separates user baseline limit from runtime effective limit,
+// supports A/B ":nofree" mode suffixes to benchmark FreeOSMemory impact on real devices,
+// enforces a safe memory floor (24 MiB) to avoid severe GC thrashing, never calls runtime.GC()
+// redundantly before debug.FreeOSMemory(), and triggers FreeOSMemory only on downward transitions.
+func ApplyPowerProfileTransition(
+	rawMode string,
+	userBaseLimitMB int,
+	previousMode string,
+	defaultAllowFreeOS bool,
+) (PowerProfileResult, bool) {
+	clean := strings.ToLower(strings.TrimSpace(rawMode))
+	allowFree := defaultAllowFreeOS
+	if strings.HasSuffix(clean, ":nofree") {
+		allowFree = false
+		clean = strings.TrimSuffix(clean, ":nofree")
+	} else if strings.HasSuffix(clean, ":free") {
+		allowFree = true
+		clean = strings.TrimSuffix(clean, ":free")
+	}
+	if clean == "" {
+		clean = PowerModeNormal
 	}
 
-	limitMB := requestedLimitMB
-	if limitMB <= 0 {
-		limitMB = 40
+	baseMB := userBaseLimitMB
+	if baseMB <= 0 {
+		baseMB = DefaultMemLimitMB
+	}
+	if baseMB < MinSafeMemLimitMB {
+		baseMB = MinSafeMemLimitMB
 	}
 
+	effectiveMB := baseMB
 	var gcPercent int
-	switch normalized {
+	switch clean {
 	case PowerModeNormal:
 		gcPercent = 50
 	case PowerModePowerSave:
 		gcPercent = 30
-		if limitMB > 32 {
-			limitMB = 32
+		if effectiveMB > 32 {
+			effectiveMB = 32
 		}
 	case PowerModeScreenOff:
 		gcPercent = 25
-		if limitMB > 28 {
-			limitMB = 28
+		if effectiveMB > 28 {
+			effectiveMB = 28
 		}
 	default:
-		return normalized, limitMB, false
+		return PowerProfileResult{
+			Mode:              clean,
+			BaseMemLimitMB:    baseMB,
+			EffectiveLimitMB:  effectiveMB,
+			EffectiveGoGC:     50,
+			FreeOSMemoryRan:   false,
+			AllowFreeOSMemory: allowFree,
+		}, false
 	}
 
-	debug.SetMemoryLimit(int64(limitMB) * 1024 * 1024)
-	debug.SetGCPercent(gcPercent)
-	if normalized != PowerModeNormal {
-		debug.FreeOSMemory()
+	if effectiveMB < MinSafeMemLimitMB {
+		effectiveMB = MinSafeMemLimitMB
 	}
-	return normalized, limitMB, true
+
+	debug.SetMemoryLimit(int64(effectiveMB) * 1024 * 1024)
+	debug.SetGCPercent(gcPercent)
+
+	prevClean := strings.ToLower(strings.TrimSpace(previousMode))
+	downwardTransition := modeTierRank(clean) < modeTierRank(prevClean) || (prevClean == "" && clean != PowerModeNormal)
+	ranFree := false
+	if allowFree && downwardTransition && clean != PowerModeNormal {
+		debug.FreeOSMemory()
+		ranFree = true
+	}
+
+	return PowerProfileResult{
+		Mode:              clean,
+		BaseMemLimitMB:    baseMB,
+		EffectiveLimitMB:  effectiveMB,
+		EffectiveGoGC:     gcPercent,
+		FreeOSMemoryRan:   ranFree,
+		AllowFreeOSMemory: allowFree,
+	}, true
 }
