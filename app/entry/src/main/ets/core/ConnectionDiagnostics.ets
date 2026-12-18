@@ -208,8 +208,20 @@ export class ConnectionDiagnostics {
     prevTxBytes: number,
     errorCount: number,
     hasActiveRequests: boolean,
-    dropCount: number = 0
+    dropCount: number = 0,
+    counterEpochChanged: boolean = false
   ): TunForwardingEvidence {
+    if (counterEpochChanged) {
+      return {
+        rxBytes: rxBytes,
+        txBytes: txBytes,
+        rxDeltaBytes: 0,
+        txDeltaBytes: 0,
+        errorCount: errorCount,
+        dropCount: dropCount,
+        observationState: errorCount > 0 ? 'DEGRADED' : 'IDLE_UNKNOWN'
+      };
+    }
     const rxDelta: number = rxBytes >= prevRxBytes ? rxBytes - prevRxBytes : rxBytes;
     const txDelta: number = txBytes >= prevTxBytes ? txBytes - prevTxBytes : txBytes;
     let state: TunObservationState = 'IDLE_UNKNOWN';
@@ -315,7 +327,8 @@ export class ConnectionDiagnostics {
 
   /**
    * Corroborates an HTTP E2E probe result against real sing-box/TUN byte counters.
-   * Rejects a 2xx HTTP result as CHANNEL_BYPASSED if zero bytes traversed TUN (e.g., direct bypass).
+   * Rejects a 2xx HTTP result as CHANNEL_BYPASSED if zero bytes traversed TUN or if
+   * core restarted / TUN rebuilt mid-probe (refusing cross-epoch cumulative subtraction).
    */
   public static corroborateEndToEndWithTunDelta(
     probeResult: EndToEndEvidence,
@@ -323,7 +336,9 @@ export class ConnectionDiagnostics {
     beforeRxBytes: number,
     beforeTxBytes: number,
     afterRxBytes: number,
-    afterTxBytes: number
+    afterTxBytes: number,
+    beforeCoreSessionId: number = 0,
+    afterCoreSessionId: number = 0
   ): EndToEndEvidence {
     if (probeResult.status !== 'VERIFIED_EXPECTED_CHANNEL') {
       return probeResult;
@@ -338,8 +353,28 @@ export class ConnectionDiagnostics {
         detail: '收到 HTTP 响应但核心尚未上报 TUN 转发计数，无法确认流量经过预期隧道（拒绝误报可用）'
       };
     }
-    const rxDelta: number = afterRxBytes >= beforeRxBytes ? afterRxBytes - beforeRxBytes : afterRxBytes;
-    const txDelta: number = afterTxBytes >= beforeTxBytes ? afterTxBytes - beforeTxBytes : afterTxBytes;
+    if (beforeCoreSessionId > 0 && afterCoreSessionId > 0 && beforeCoreSessionId !== afterCoreSessionId) {
+      return {
+        status: 'CHANNEL_BYPASSED',
+        latencyMs: probeResult.latencyMs,
+        checkedAtMs: probeResult.checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        detail: `核验期间核心发生重启或 TUN 重建 (coreSession ${beforeCoreSessionId} -> ${afterCoreSessionId})，禁止跨重建相减累计流量，请重新核验`
+      };
+    }
+    if (afterRxBytes < beforeRxBytes || afterTxBytes < beforeTxBytes) {
+      return {
+        status: 'CHANNEL_BYPASSED',
+        latencyMs: probeResult.latencyMs,
+        checkedAtMs: probeResult.checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        detail: '核验期间 TUN 累计计数器回落（发生核心/隧道重建），禁止跨重建相减，请重新核验'
+      };
+    }
+    const rxDelta: number = afterRxBytes - beforeRxBytes;
+    const txDelta: number = afterTxBytes - beforeTxBytes;
     if (rxDelta <= 0 || txDelta <= 0) {
       return {
         status: 'CHANNEL_BYPASSED',

@@ -14,6 +14,7 @@ import {
 } from '../common/ProbeModels';
 import type {
   ExtensionCoreMetrics,
+  ExtensionRecoverySummary,
   ExtensionRuntimeSnapshot,
   ProbeEvent,
   UiRuntimeCommand,
@@ -37,6 +38,7 @@ import {
 import { NativeCoreAdapter } from '../core/NativeCoreAdapter';
 import type { NativeCoreActionResult } from '../core/NativeCoreAdapter';
 import { GradedRecoveryExecutor } from '../core/GradedRecoveryExecutor';
+import type { GradedRecoveryStats } from '../core/GradedRecoveryExecutor';
 import { NetworkEventCoalescer } from '../core/NetworkEventCoalescer';
 import type { CoalescedNetworkDecision } from '../core/NetworkEventCoalescer';
 import { PowerPolicyEngine } from '../core/PowerPolicyEngine';
@@ -86,10 +88,19 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private lastPowerScenario: PowerScenario = 'FOREGROUND_VISIBLE';
   private lastEffectivePowerCommand: string = 'normal';
   private lastThermalLevel: number = 0;
+  private prevObservedCoreSessionId: number = 0;
   private prevObservedRxBytes: number = 0;
   private prevObservedTxBytes: number = 0;
   private lastTrafficActiveAtMs: number = 0;
   private screenOffIdleTimerId: number = -1;
+  private recoveryBaselineCaptured: boolean = false;
+  private recoveryBaselineSessionId: number = 0;
+  private recoveryBaselineRxBytes: number = 0;
+  private recoveryBaselineTxBytes: number = 0;
+  private recoveryBaselineRxPackets: number = 0;
+  private recoveryBaselineTxPackets: number = 0;
+  private recoveryBaselineProtectSuccess: number = 0;
+  private recoveryBaselineProtectFailure: number = 0;
   private readonly netCoalescer: NetworkEventCoalescer = new NetworkEventCoalescer();
   private recoveryExecutor: GradedRecoveryExecutor | null = null;
 
@@ -100,9 +111,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.coreRunning = false;
     this.lastCoreMetrics = null;
     this.activeSingBoxConfigJson = '';
+    this.prevObservedCoreSessionId = 0;
     this.prevObservedRxBytes = 0;
     this.prevObservedTxBytes = 0;
     this.lastTrafficActiveAtMs = 0;
+    this.recoveryBaselineCaptured = false;
     this.cancelScreenOffIdleCooldown();
     this.netCoalescer.reset();
     this.bridge = new ProbeBridge(this.context.filesDir, 'ext');
@@ -522,7 +535,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
 
       this.coreRunning = true;
-      if (this.recoveryExecutor !== null) {
+      // Never reset an active unresolved fault episode during an L3 TUN rebuild;
+      // only real fresh business traffic (or E2E confirmation) may close the fault episode.
+      if (!this.rebuildingTunnel && this.recoveryExecutor !== null) {
         this.recoveryExecutor.markHealthy();
       }
       const isDryRun: boolean = request.isDryRunOnly === true;
@@ -654,6 +669,26 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
   }
 
+  private buildRecoverySummary(): ExtensionRecoverySummary | undefined {
+    if (this.recoveryExecutor === null) {
+      return undefined;
+    }
+    const st: GradedRecoveryStats = this.recoveryExecutor.getStats();
+    return {
+      episodeId: st.episodeId,
+      episodeStage: st.episodeStage,
+      hasActiveFault: st.hasActiveFault,
+      l1Calls: st.outboundResetCalls,
+      l2Calls: st.coreRestartCalls,
+      l3Calls: st.tunRebuildCalls,
+      l4Calls: st.terminalFailureCalls,
+      episodesRecovered: st.episodesRecoveredCount,
+      rateLimitedCount: st.rateLimitedCount,
+      lastTriggerReason: st.lastTriggerReason,
+      lastFailureReason: st.lastFailureReason
+    };
+  }
+
   private buildBaseSnapshot(
     lifecycle: ExtensionLifecycleState,
     phase: Stage1ProbePhase,
@@ -679,6 +714,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       lastErrorCode: 0,
       lastErrorMessage: '',
       coreMetrics: this.lastCoreMetrics ?? undefined,
+      recoverySummary: this.buildRecoverySummary(),
       updatedAtMs: Date.now(),
       note: ''
     };
@@ -708,9 +744,26 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       destroyResult: VpnDestroyResult.SUCCEEDED,
       lastErrorCode: 0,
       lastErrorMessage: '',
+      recoverySummary: this.buildRecoverySummary(),
       updatedAtMs: Date.now(),
       note: note
     };
+  }
+
+  private capturePostRecoveryBaseline(): void {
+    const raw: CoreRuntimeMetricsSnapshot | null = NativeCoreAdapter.getCoreMetrics();
+    if (raw === null || !raw.running || raw.tunChannelAlive === false) {
+      this.recoveryBaselineCaptured = false;
+      return;
+    }
+    this.recoveryBaselineSessionId = raw.sessionId;
+    this.recoveryBaselineRxBytes = raw.tunRxBytes ?? 0;
+    this.recoveryBaselineTxBytes = raw.tunTxBytes ?? 0;
+    this.recoveryBaselineRxPackets = raw.tunRxPackets ?? 0;
+    this.recoveryBaselineTxPackets = raw.tunTxPackets ?? 0;
+    this.recoveryBaselineProtectSuccess = raw.protectSuccess;
+    this.recoveryBaselineProtectFailure = raw.protectFailure;
+    this.recoveryBaselineCaptured = true;
   }
 
   private captureAndPersistCoreMetrics(triggerReason: string): void {
@@ -724,15 +777,80 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const now: number = Date.now();
     const curRx: number = raw.tunRxBytes ?? 0;
     const curTx: number = raw.tunTxBytes ?? 0;
-    // Only genuine byte movement marks active traffic; idle keepalive sockets do not block low-power idle.
-    if (curRx > this.prevObservedRxBytes || curTx > this.prevObservedTxBytes) {
-      this.lastTrafficActiveAtMs = now;
+    // Never subtract cumulative counters across core restarts or TUN rebuilds (sessionId epoch change).
+    if (this.prevObservedCoreSessionId > 0 && raw.sessionId > 0 && raw.sessionId !== this.prevObservedCoreSessionId) {
+      this.prevObservedCoreSessionId = raw.sessionId;
+      this.prevObservedRxBytes = curRx;
+      this.prevObservedTxBytes = curTx;
+    } else {
+      // Only genuine byte movement marks active traffic; idle keepalive sockets do not block low-power idle.
+      if (curRx > this.prevObservedRxBytes || curTx > this.prevObservedTxBytes) {
+        this.lastTrafficActiveAtMs = now;
+      }
+      this.prevObservedRxBytes = curRx;
+      this.prevObservedTxBytes = curTx;
+      if (raw.sessionId > 0) {
+        this.prevObservedCoreSessionId = raw.sessionId;
+      }
     }
-    this.prevObservedRxBytes = curRx;
-    this.prevObservedTxBytes = curTx;
 
     const tunAlive: boolean = raw.tunChannelAlive !== false;
     const coreActuallyRunning: boolean = raw.running === true && tunAlive;
+
+    // Close an awaiting fault episode ONLY when genuine fresh same-session bidirectional proxied traffic
+    // has flowed through TUN + protected upstream sockets after the recovery action completed.
+    if (
+      coreActuallyRunning &&
+      this.isPhysicalNetAvailable &&
+      this.recoveryExecutor !== null &&
+      this.recoveryBaselineCaptured &&
+      raw.sessionId > 0 &&
+      raw.sessionId === this.recoveryBaselineSessionId
+    ) {
+      const recStats: GradedRecoveryStats = this.recoveryExecutor.getStats();
+      if (recStats.episodeStage === 'AWAITING_VERIFICATION') {
+        const curRxPkt: number = raw.tunRxPackets ?? 0;
+        const curTxPkt: number = raw.tunTxPackets ?? 0;
+        const rxDelta: number = curRx >= this.recoveryBaselineRxBytes ? curRx - this.recoveryBaselineRxBytes : 0;
+        const txDelta: number = curTx >= this.recoveryBaselineTxBytes ? curTx - this.recoveryBaselineTxBytes : 0;
+        const rxPktDelta: number = curRxPkt >= this.recoveryBaselineRxPackets ? curRxPkt - this.recoveryBaselineRxPackets : 0;
+        const txPktDelta: number = curTxPkt >= this.recoveryBaselineTxPackets ? curTxPkt - this.recoveryBaselineTxPackets : 0;
+        const protOkDelta: number = raw.protectSuccess >= this.recoveryBaselineProtectSuccess
+          ? raw.protectSuccess - this.recoveryBaselineProtectSuccess
+          : 0;
+        const protFailDelta: number = raw.protectFailure >= this.recoveryBaselineProtectFailure
+          ? raw.protectFailure - this.recoveryBaselineProtectFailure
+          : 0;
+        if (
+          rxDelta >= 256 &&
+          txDelta >= 128 &&
+          rxPktDelta >= 2 &&
+          txPktDelta >= 2 &&
+          protOkDelta > 0 &&
+          protFailDelta === 0
+        ) {
+          const confirmed: boolean = this.recoveryExecutor.confirmBusinessRecovery({
+            generation: this.activeGeneration,
+            coreRunning: true,
+            tunChannelAlive: true,
+            networkAvailable: true,
+            freshBidirectionalTraffic: true,
+            verifiedEndToEnd: false,
+            usedDirectFallback: false,
+            verifiedAtMs: now
+          });
+          if (confirmed) {
+            this.recoveryBaselineCaptured = false;
+            this.recordEvent(
+              'vpn',
+              'info',
+              0,
+              `[ext] GradedRecovery business_recovery_confirmed (sess=${raw.sessionId}, +rx=${rxDelta}B, +tx=${txDelta}B, +prot=${protOkDelta})`
+            );
+          }
+        }
+      }
+    }
 
     const metrics: ExtensionCoreMetrics = {
       sessionId: raw.sessionId,
@@ -852,6 +970,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           `[ext] GradedRecovery L1 outbound reset ok=${res.ok} reason=${reason}`
         );
         if (res.ok) {
+          this.capturePostRecoveryBaseline();
           this.captureAndPersistCoreMetrics(`recovery_L1:${reason}`);
           this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, `L1 outbound reset ok (${reason})`);
         }
@@ -885,6 +1004,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           `[ext] GradedRecovery L2 core hot-restart (reuse tunFd=${this.currentTunFd}) ok=${this.coreRunning} err=${startRes.errorCode} reason=${reason}`
         );
         if (this.coreRunning) {
+          this.capturePostRecoveryBaseline();
           this.captureAndPersistCoreMetrics(`recovery_L2:${reason}`);
           this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, `L2 core hot-restart ok (${reason})`);
         }
@@ -940,6 +1060,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
     this.rebuildingTunnel = true;
+    let rebuiltOk: boolean = false;
     try {
       if (this.coreRunning) {
         NativeCoreAdapter.stopCore();
@@ -959,9 +1080,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         return;
       }
       await this.initializeProbeTunnel(this.activeWant, this.activeRequest, gen);
-      this.recordEvent('vpn', 'info', 0, `[ext] GradedRecovery L3 TUN rebuild finished reason=${reason}`);
+      rebuiltOk = !this.destroying && gen === this.activeGeneration && this.coreRunning && this.currentTunFd >= 0;
+      if (rebuiltOk) {
+        this.capturePostRecoveryBaseline();
+      }
+      this.recordEvent('vpn', rebuiltOk ? 'info' : 'warn', 0, `[ext] GradedRecovery L3 TUN rebuild finished ok=${rebuiltOk} reason=${reason}`);
     } finally {
       this.rebuildingTunnel = false;
+      if (this.recoveryExecutor !== null) {
+        this.recoveryExecutor.onTunnelRebuildOutcome(gen, rebuiltOk, reason);
+      }
     }
   }
 
@@ -1009,6 +1137,28 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
     this.lastHandledCmdSeq = cmd.seq;
+
+    if (cmd.action === 'CONFIRM_BUSINESS_RECOVERY' && this.recoveryExecutor !== null) {
+      const tunAlive: boolean = this.lastCoreMetrics !== null
+        ? this.lastCoreMetrics.tunChannelAlive !== false
+        : (this.coreRunning && this.currentTunFd >= 0);
+      const confirmed: boolean = this.recoveryExecutor.confirmBusinessRecovery({
+        generation: cmd.generation > 0 ? cmd.generation : this.activeGeneration,
+        coreRunning: this.coreRunning,
+        tunChannelAlive: tunAlive,
+        networkAvailable: this.isPhysicalNetAvailable,
+        freshBidirectionalTraffic: true,
+        verifiedEndToEnd: true,
+        usedDirectFallback: false,
+        verifiedAtMs: Date.now()
+      });
+      if (confirmed) {
+        this.recoveryBaselineCaptured = false;
+        this.recordEvent('vpn', 'info', 0, `[ext] GradedRecovery business_recovery_confirmed (ui_e2e seq=${cmd.seq})`);
+        this.captureAndPersistCoreMetrics('business_recovery_confirmed');
+      }
+      return;
+    }
 
     if (cmd.action === 'TRIGGER_GRADED_RECOVERY' && this.recoveryExecutor !== null) {
       const stamp: string = `cmd:${cmd.seq}:${cmd.recoveryErrorCode ?? 'FAULT'}`;
@@ -1194,19 +1344,28 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const now: number = Date.now();
     let curRx: number = this.prevObservedRxBytes;
     let curTx: number = this.prevObservedTxBytes;
+    let epochChanged: boolean = false;
     if (this.coreRunning) {
       const raw: CoreRuntimeMetricsSnapshot | null = NativeCoreAdapter.getCoreMetrics();
       if (raw !== null) {
         curRx = raw.tunRxBytes ?? 0;
         curTx = raw.tunTxBytes ?? 0;
+        if (this.prevObservedCoreSessionId > 0 && raw.sessionId > 0 && raw.sessionId !== this.prevObservedCoreSessionId) {
+          epochChanged = true;
+          this.prevObservedCoreSessionId = raw.sessionId;
+        } else if (raw.sessionId > 0) {
+          this.prevObservedCoreSessionId = raw.sessionId;
+        }
       }
     }
 
+    const baselineRx: number = epochChanged ? curRx : this.prevObservedRxBytes;
+    const baselineTx: number = epochChanged ? curTx : this.prevObservedTxBytes;
     const trafficEval: TrafficActivityAssessment = PowerPolicyEngine.evaluateTrafficActivity(
       curRx,
       curTx,
-      this.prevObservedRxBytes,
-      this.prevObservedTxBytes,
+      baselineRx,
+      baselineTx,
       this.lastTrafficActiveAtMs,
       now,
       isScreenActive,
@@ -1405,13 +1564,34 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     } else if (decision.changeKind === 'RESTORED' || decision.changeKind === 'HARD_SWITCH') {
       this.isPhysicalNetAvailable = true;
       if (this.recoveryExecutor !== null) {
+        // Resumes ONLY if a genuine fault episode was previously deferred while offline;
+        // normal healthy switches NEVER trigger or consume fault recovery tiers.
         this.recoveryExecutor.setNetworkAvailable(true);
       }
     }
     if (prevNetAvail !== this.isPhysicalNetAvailable) {
       this.reevaluateExtensionPowerPolicy(`net:${decision.changeKind}`);
     }
-    if (!decision.shouldNotifyCore || !this.coreRunning) {
+    if (!decision.shouldNotifyCore) {
+      return;
+    }
+    if (!this.coreRunning) {
+      // If core previously exited unexpectedly while offline, trigger L2 restart once network returns.
+      if (
+        decision.effectiveAvailable &&
+        this.coreEnabledForSession &&
+        !this.destroying &&
+        this.currentTunFd >= 0 &&
+        this.recoveryExecutor !== null
+      ) {
+        this.recoveryExecutor.reportFault(
+          this.activeGeneration,
+          `core_down_restore:${Date.now()}:${decision.effectiveNetId}`,
+          'ERR_CORE_NOT_RUNNING',
+          'core_not_running_on_network_restore',
+          'LEVEL_2_CORE_RESTART'
+        );
+      }
       return;
     }
     const payload: string = decision.coreNetPayload.length > 0

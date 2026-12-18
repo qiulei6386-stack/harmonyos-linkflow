@@ -1374,5 +1374,364 @@ describe('Post-First-Device-Test Regressions (Dry-Run Watchdog, Fresh-Delta E2E,
   });
 });
 
+describe('Round 2 P0 Recovery Escalation Reproduction & Regression (Groups A, B, C)', () => {
+  function createHarness(configOverrides = {}) {
+    const { GradedRecoveryExecutor } = GradedRecoveryExecutorMod;
+    let nowMs = 1_000_000;
+    let nextTimerId = 1;
+    const queue = [];
+    const cancelled = new Set();
+    const calls = { l1: 0, l2: 0, l3: 0, l4: 0, order: [], terminalErrors: [] };
+    const behavior = { l1Ok: true, l2Ok: true, l3Ok: true };
+
+    const exec = new GradedRecoveryExecutor(
+      {
+        resetOutbound: (reason, gen) => {
+          calls.l1 += 1;
+          calls.order.push(`L1:${gen}:${reason}`);
+          return behavior.l1Ok;
+        },
+        restartCore: (reason, gen) => {
+          calls.l2 += 1;
+          calls.order.push(`L2:${gen}:${reason}`);
+          return behavior.l2Ok;
+        },
+        rebuildTunnel: (reason, gen) => {
+          calls.l3 += 1;
+          calls.order.push(`L3:${gen}:${reason}`);
+          return behavior.l3Ok;
+        },
+        onTerminalFailure: (code, reason, gen) => {
+          calls.l4 += 1;
+          calls.order.push(`L4:${gen}:${code}`);
+          calls.terminalErrors.push({ code, reason, gen });
+        }
+      },
+      {
+        maxOutboundResets: 2,
+        maxCoreRestarts: 2,
+        maxTunRebuilds: 1,
+        baseDelayMs: 1500,
+        maxDelayMs: 60000,
+        rateLimitWindowMs: 300000,
+        maxExecutionsPerWindow: 6,
+        minInterEpisodeCooldownMs: 3000,
+        ...configOverrides
+      },
+      (cb, delayMs) => {
+        const id = nextTimerId++;
+        queue.push({ id, delayMs, cb });
+        return id;
+      },
+      (id) => {
+        cancelled.add(id);
+      },
+      () => nowMs
+    );
+
+    const flushNext = () => {
+      while (queue.length > 0) {
+        const item = queue.shift();
+        if (!cancelled.has(item.id)) {
+          nowMs += Math.max(0, item.delayMs);
+          item.cb();
+          return item.delayMs;
+        }
+      }
+      return -1;
+    };
+
+    const advanceMs = (ms) => {
+      nowMs += ms;
+    };
+
+    return { exec, calls, behavior, flushNext, advanceMs, getNow: () => nowMs };
+  }
+
+  it('Group A: 12 consecutive healthy Wi-Fi <-> Cellular & airplane-mode switches never trigger L1/L2/L3 recovery escalation', () => {
+    const h = createHarness();
+    h.exec.startSession(32, true);
+
+    // Reproduces Round 2 device pattern: 12 independent switches (each with offline gap + restore)
+    for (let round = 1; round <= 12; round++) {
+      const off = h.exec.setNetworkAvailable(false);
+      assert.equal(off.scheduled, false);
+      h.advanceMs(20000);
+      const on = h.exec.setNetworkAvailable(true);
+      assert.equal(on.scheduled, false, `round ${round}: healthy network restore must not schedule fault recovery`);
+      assert.equal(h.flushNext(), -1);
+      h.advanceMs(60000);
+    }
+
+    assert.equal(h.calls.l1, 0);
+    assert.equal(h.calls.l2, 0);
+    assert.equal(h.calls.l3, 0);
+    assert.equal(h.calls.l4, 0);
+    assert.equal(h.exec.getStats().episodeStage, 'IDLE');
+  });
+
+  it('Group A2: 12 independent transient faults spaced over time stay at L1 after fresh business recovery, while rapid storms hit global rate limit', () => {
+    const h = createHarness({ rateLimitWindowMs: 300000, maxExecutionsPerWindow: 6 });
+    h.exec.startSession(40, true);
+
+    // 12 independent faults separated by 10 minutes each, each genuinely recovering with fresh business evidence
+    for (let ep = 1; ep <= 12; ep++) {
+      h.advanceMs(600000);
+      const out = h.exec.reportFault(40, `ep:${ep}:transient`, 'SOCKET_RESET', `transient_ep_${ep}`);
+      assert.equal(out.scheduled, true);
+      assert.equal(out.tier, 'LEVEL_1_OUTBOUND_RESET', `episode ${ep} must start fresh at L1, not escalate`);
+      assert.ok(h.flushNext() >= 0);
+
+      // Command returned true, but episode MUST still await fresh business recovery!
+      assert.equal(h.exec.getStats().episodeStage, 'AWAITING_VERIFICATION');
+
+      // Idle zero traffic or direct fallback MUST NOT confirm recovery
+      assert.equal(h.exec.confirmBusinessRecovery({
+        generation: 40,
+        coreRunning: true,
+        tunChannelAlive: true,
+        networkAvailable: true,
+        freshBidirectionalTraffic: false,
+        verifiedEndToEnd: false,
+        usedDirectFallback: false,
+        verifiedAtMs: h.getNow()
+      }), false);
+      assert.equal(h.exec.confirmBusinessRecovery({
+        generation: 40,
+        coreRunning: true,
+        tunChannelAlive: true,
+        networkAvailable: true,
+        freshBidirectionalTraffic: true,
+        verifiedEndToEnd: true,
+        usedDirectFallback: true,
+        verifiedAtMs: h.getNow()
+      }), false);
+
+      // Genuine fresh bidirectional TUN traffic confirms business recovery and resets episode attempts
+      assert.equal(h.exec.confirmBusinessRecovery({
+        generation: 40,
+        coreRunning: true,
+        tunChannelAlive: true,
+        networkAvailable: true,
+        freshBidirectionalTraffic: true,
+        verifiedEndToEnd: false,
+        usedDirectFallback: false,
+        verifiedAtMs: h.getNow()
+      }), true);
+      assert.equal(h.exec.getStats().episodeStage, 'IDLE');
+    }
+
+    assert.equal(h.calls.l1, 12);
+    assert.equal(h.calls.l2, 0);
+    assert.equal(h.calls.l3, 0);
+    assert.equal(h.calls.l4, 0);
+    assert.equal(h.exec.getStats().episodesRecoveredCount, 12);
+
+    // Now simulate a rapid storm of 7 independent faults inside one 5-minute window -> global rate limiter trips!
+    h.exec.startSession(41, true);
+    for (let i = 1; i <= 6; i++) {
+      h.advanceMs(5000);
+      const r = h.exec.reportFault(41, `storm:${i}`, 'SOCKET_RESET', `storm_${i}`);
+      assert.equal(r.scheduled, true);
+      assert.ok(h.flushNext() >= 0);
+      assert.equal(h.exec.confirmBusinessRecovery({
+        generation: 41,
+        coreRunning: true,
+        tunChannelAlive: true,
+        networkAvailable: true,
+        freshBidirectionalTraffic: true,
+        verifiedEndToEnd: true,
+        usedDirectFallback: false,
+        verifiedAtMs: h.getNow()
+      }), true);
+    }
+    h.advanceMs(5000);
+    const storm7 = h.exec.reportFault(41, 'storm:7', 'SOCKET_RESET', 'storm_7');
+    assert.equal(storm7.scheduled, false);
+    assert.equal(storm7.tier, 'LEVEL_4_USER_ACTION_REQUIRED');
+    assert.equal(h.calls.l4, 1);
+    assert.ok(h.exec.getStats().rateLimitedCount >= 1);
+  });
+
+  it('Group B: single persistent upstream outage escalates L1(2x) -> L2(2x) -> L3(1x) -> L4 terminal failure with NO L3->L1 infinite loop', () => {
+    const h = createHarness({ maxExecutionsPerWindow: 20 });
+    h.exec.startSession(50, true);
+
+    // Every recovery command succeeds locally (core restarts, TUN rebuilds),
+    // yet real upstream remains dead so business recovery is NEVER confirmed!
+    const expectedTiers = [
+      'LEVEL_1_OUTBOUND_RESET',
+      'LEVEL_1_OUTBOUND_RESET',
+      'LEVEL_2_CORE_RESTART',
+      'LEVEL_2_CORE_RESTART',
+      'LEVEL_3_TUN_REBUILD'
+    ];
+    for (let i = 0; i < expectedTiers.length; i++) {
+      h.advanceMs(5000);
+      const out = h.exec.reportFault(50, `persist:${i}`, 'TUNNEL_FAILURE', `upstream_down_${i}`);
+      assert.equal(out.scheduled, true);
+      assert.equal(out.tier, expectedTiers[i]);
+      assert.ok(h.flushNext() >= 0);
+      assert.equal(h.exec.getStats().episodeStage, 'AWAITING_VERIFICATION');
+
+      // Calling markHealthy() (e.g. during L3 initializeProbeTunnel) MUST NOT clear an unresolved fault!
+      h.exec.markHealthy();
+      assert.equal(h.exec.getStats().hasActiveFault, true);
+    }
+
+    // 6th fault in the same unresolved episode MUST escalate to L4 terminal failure (NOT loop back to L1!)
+    h.advanceMs(5000);
+    const terminal = h.exec.reportFault(50, 'persist:5', 'TUNNEL_FAILURE', 'still_down_after_L3');
+    assert.equal(terminal.scheduled, false);
+    assert.equal(terminal.tier, 'LEVEL_4_USER_ACTION_REQUIRED');
+    assert.equal(h.calls.l1, 2);
+    assert.equal(h.calls.l2, 2);
+    assert.equal(h.calls.l3, 1);
+    assert.equal(h.calls.l4, 1);
+    assert.equal(h.exec.getStats().episodeStage, 'TERMINAL_FAILURE');
+
+    // Further faults after terminal failure MUST NOT restart recovery loop
+    const afterTerminal = h.exec.reportFault(50, 'persist:6', 'TUNNEL_FAILURE', 'post_terminal');
+    assert.equal(afterTerminal.scheduled, false);
+    assert.equal(h.calls.l1, 2);
+    assert.equal(h.calls.l4, 1);
+  });
+
+  it('Group C: handles stale generations, mid-switch stop/revoke, offline pause during active fault, and blocks cross-core-restart byte subtraction', () => {
+    const h = createHarness();
+    h.exec.startSession(60, true);
+
+    // 1. Stale generation fault & business recovery confirmation rejected
+    assert.equal(h.exec.reportFault(59, 'stale:1', 'SOCKET_RESET', 'old_gen').scheduled, false);
+    assert.equal(h.exec.confirmBusinessRecovery({
+      generation: 59,
+      coreRunning: true,
+      tunChannelAlive: true,
+      networkAvailable: true,
+      freshBidirectionalTraffic: true,
+      verifiedEndToEnd: true,
+      usedDirectFallback: false
+    }), false);
+
+    // 2. Real fault deferred when network goes offline mid-episode, auto-resumes ONCE when back online
+    const f1 = h.exec.reportFault(60, 'active:1', 'SOCKET_RESET', 'real_fault');
+    assert.equal(f1.scheduled, true);
+    h.exec.setNetworkAvailable(false);
+    assert.equal(h.flushNext(), -1); // Cancelled while offline -> zero dials!
+    assert.equal(h.calls.l1, 0);
+
+    const resume = h.exec.setNetworkAvailable(true);
+    assert.equal(resume.scheduled, true);
+    assert.equal(resume.tier, 'LEVEL_1_OUTBOUND_RESET');
+    // Duplicate trigger while task is pending MUST be coalesced (no concurrent recovery tasks)
+    const concurrent = h.exec.reportFault(60, 'active:2', 'SOCKET_RESET', 'concurrent_fault');
+    assert.equal(concurrent.scheduled, false);
+    assert.ok(h.flushNext() >= 0);
+    assert.equal(h.calls.l1, 1);
+
+    // 3. Manual stop and auth revocation mid-switch cancel pending recovery and refuse resumption
+    h.exec.reportFault(60, 'active:3', 'SOCKET_RESET', 'before_stop');
+    h.exec.onUserManualStop();
+    assert.equal(h.exec.setNetworkAvailable(false).scheduled, false);
+    assert.equal(h.exec.setNetworkAvailable(true).scheduled, false);
+    assert.equal(h.flushNext(), -1);
+    assert.equal(h.calls.l1, 1);
+
+    h.exec.startSession(61, true);
+    h.exec.reportFault(61, 'active:4', 'SOCKET_RESET', 'before_revoke');
+    h.exec.onAuthorizationRevoked();
+    assert.equal(h.exec.setNetworkAvailable(true).scheduled, false);
+    assert.equal(h.flushNext(), -1);
+    assert.equal(h.calls.l1, 1);
+
+    // 4. Same outer VPN generation with core restart (coreSessionId 1 -> 2) MUST NOT subtract bytes across restart!
+    const { TrafficRateTracker } = TrafficRateTrackerMod;
+    const tracker = new TrafficRateTracker();
+    const s1 = tracker.update(100000, 50000, 1000, 1);
+    assert.equal(s1.rxBytes, 100000);
+    const s2 = tracker.update(140000, 70000, 3000, 1);
+    assert.equal(s2.rxDeltaBytes, 40000);
+    assert.equal(s2.txDeltaBytes, 20000);
+    assert.equal(s2.counterEpochChanged, false);
+
+    // Core hot-restarted (coreSessionId 1 -> 2) and counters reset to lower OR higher values:
+    const sAfterRestart = tracker.update(18000, 9000, 5000, 2);
+    assert.equal(sAfterRestart.counterEpochChanged, true);
+    assert.equal(sAfterRestart.rxDeltaBytes, 0);
+    assert.equal(sAfterRestart.txDeltaBytes, 0);
+    assert.equal(sAfterRestart.rxRateBps, 0);
+    assert.equal(sAfterRestart.txRateBps, 0);
+    // Subsequent sample within coreSessionId=2 computes clean positive delta again
+    const sAfterRestartNext = tracker.update(38000, 19000, 7000, 2);
+    assert.equal(sAfterRestartNext.counterEpochChanged, false);
+    assert.equal(sAfterRestartNext.rxDeltaBytes, 20000);
+    assert.equal(sAfterRestartNext.txDeltaBytes, 10000);
+
+    // 5. ConnectionDiagnostics.corroborateEndToEndWithTunDelta & assessTunForwarding MUST reject cross-core-session subtraction
+    const { ConnectionDiagnostics } = ConnectionDiagnosticsMod;
+    const rawOk = {
+      status: 'VERIFIED_EXPECTED_CHANNEL',
+      latencyMs: 120,
+      checkedAtMs: 9000,
+      usedDirectFallback: false,
+      detail: 'HTTP 200'
+    };
+    const crossSession = ConnectionDiagnostics.corroborateEndToEndWithTunDelta(
+      rawOk, true, 10000, 5000, 30000, 15000, 1, 2
+    );
+    assert.equal(crossSession.status, 'CHANNEL_BYPASSED');
+    assert.equal(crossSession.corroboratedByTunDelta, false);
+
+    const epochTun = ConnectionDiagnostics.assessTunForwarding(18000, 9000, 100000, 50000, 0, true, 0, true);
+    assert.equal(epochTun.rxDeltaBytes, 0);
+    assert.equal(epochTun.txDeltaBytes, 0);
+    assert.equal(epochTun.observationState, 'IDLE_UNKNOWN');
+
+    // 6. Out-of-order / duplicate network events coupled with GradedRecoveryExecutor produce zero spurious escalations
+    const { NetworkEventCoalescer } = NetworkEventCoalescerMod;
+    const coalescer = new NetworkEventCoalescer();
+    h.exec.startSession(62, true);
+    const l1BeforeNet = h.calls.l1;
+    const l2BeforeNet = h.calls.l2;
+    const l3BeforeNet = h.calls.l3;
+
+    const seq = [
+      coalescer.evaluate('netAvailable', 301, ['WIFI'], 'd1', 'wlan0', 'r1', true),
+      coalescer.evaluate('netCapabilitiesChange', 301, ['WIFI'], 'd1', 'wlan0', 'r1', true), // duplicate
+      coalescer.evaluate('netAvailable', 302, ['CELLULAR'], 'd2', 'rmnet0', 'r2', true),    // handover to Cell
+      coalescer.evaluate('netLost', 301, [], '', '', '', true),                             // late out-of-order netLost for old Wi-Fi!
+      coalescer.evaluate('netAvailable', 302, ['CELLULAR'], 'd2', 'rmnet0', 'r2', true)     // duplicate
+    ];
+    for (const dec of seq) {
+      if (dec.changeKind === 'OFFLINE') {
+        h.exec.setNetworkAvailable(false);
+      } else if (dec.changeKind === 'RESTORED' || dec.changeKind === 'HARD_SWITCH') {
+        h.exec.setNetworkAvailable(true);
+      }
+    }
+    assert.equal(coalescer.getStats().ignoredStaleLostCount, 1);
+    assert.equal(coalescer.getStats().ignoredDuplicateCount, 2);
+    assert.equal(h.calls.l1, l1BeforeNet);
+    assert.equal(h.calls.l2, l2BeforeNet);
+    assert.equal(h.calls.l3, l3BeforeNet);
+
+    // 7. Async L3 TUN rebuild failure reported via onTunnelRebuildOutcome escalates cleanly to L4 (no loop!)
+    const l4BeforeL3Fail = h.calls.l4;
+    const fL3 = h.exec.reportFault(62, 'l3fail:1', 'ERR_TUN_LOST', 'tun_lost', 'LEVEL_3_TUN_REBUILD');
+    assert.equal(fL3.scheduled, true);
+    assert.equal(fL3.tier, 'LEVEL_3_TUN_REBUILD');
+    assert.ok(h.flushNext() >= 0);
+    assert.equal(h.exec.getStats().episodeStage, 'AWAITING_VERIFICATION');
+    // Stale generation outcome ignored
+    h.exec.onTunnelRebuildOutcome(61, false, 'stale_gen_rebuild');
+    assert.equal(h.calls.l4, l4BeforeL3Fail);
+    // Active generation L3 rebuild failure escalates to L4 terminal failure immediately
+    h.exec.onTunnelRebuildOutcome(62, false, 'tun_create_failed');
+    assert.equal(h.calls.l4, l4BeforeL3Fail + 1);
+    assert.equal(h.exec.getStats().episodeStage, 'TERMINAL_FAILURE');
+  });
+});
+
+
 
 

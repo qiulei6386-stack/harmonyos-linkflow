@@ -187,7 +187,7 @@ export interface ExtensionCoreMetrics {
 export interface UiRuntimeCommand {
   seq: number;
   generation: number;
-  action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK' | 'TRIGGER_GRADED_RECOVERY';
+  action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK' | 'TRIGGER_GRADED_RECOVERY' | 'CONFIRM_BUSINESS_RECOVERY';
   powerMode?: string;
   uiVisible?: boolean;
   allowFreeOsMemory?: boolean;
@@ -197,6 +197,20 @@ export interface UiRuntimeCommand {
   recoveryReason?: string;
   recoveryErrorCode?: string;
   updatedAtMs: number;
+}
+
+export interface ExtensionRecoverySummary {
+  episodeId: number;
+  episodeStage: string;
+  hasActiveFault: boolean;
+  l1Calls: number;
+  l2Calls: number;
+  l3Calls: number;
+  l4Calls: number;
+  episodesRecovered: number;
+  rateLimitedCount: number;
+  lastTriggerReason: string;
+  lastFailureReason: string;
 }
 
 export interface ExtensionRuntimeSnapshot {
@@ -219,6 +233,7 @@ export interface ExtensionRuntimeSnapshot {
   lastErrorMessage: string;
   coreErrorCode?: string;
   coreMetrics?: ExtensionCoreMetrics;
+  recoverySummary?: ExtensionRecoverySummary;
   updatedAtMs: number;
   note: string;
 }

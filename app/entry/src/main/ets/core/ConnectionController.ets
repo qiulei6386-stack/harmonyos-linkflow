@@ -110,6 +110,8 @@ export class ConnectionController {
   private cmdSeq: number = 0;
   private lastSyncCmdMs: number = 0;
   private lastConsumedMetricsMs: number = 0;
+  private lastConsumedCoreSessionId: number = 0;
+  private lastCounterEpochChanged: boolean = false;
   private hasConsumedCoreMetrics: boolean = false;
   private prevTunRxBytes: number = 0;
   private prevTunTxBytes: number = 0;
@@ -243,7 +245,8 @@ export class ConnectionController {
       this.prevTunTxBytes,
       errCount,
       hasRecentE2EAttempt,
-      dropCount
+      dropCount,
+      this.lastCounterEpochChanged
     );
 
     return ConnectionDiagnostics.buildSnapshot(
@@ -412,10 +415,11 @@ export class ConnectionController {
       }
     }
 
-    // Mark explicit VERIFYING stage and sample pre-request real TUN counters
+    // Mark explicit VERIFYING stage and sample pre-request real TUN counters + coreSessionId
     this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
     const beforeExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
     this.ingestExtensionMetrics(beforeExt);
+    const beforeSessionId: number = beforeExt.coreMetrics !== undefined ? beforeExt.coreMetrics.sessionId : 0;
     const beforeRx: number = beforeExt.coreMetrics !== undefined ? beforeExt.coreMetrics.tunRxBytes : 0;
     const beforeTx: number = beforeExt.coreMetrics !== undefined ? beforeExt.coreMetrics.tunTxBytes : 0;
 
@@ -440,6 +444,7 @@ export class ConnectionController {
     const afterExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
     this.ingestExtensionMetrics(afterExt);
     const afterHasMetrics: boolean = afterExt.coreMetrics !== undefined;
+    const afterSessionId: number = afterHasMetrics ? (afterExt.coreMetrics?.sessionId ?? 0) : 0;
     const afterRx: number = afterHasMetrics ? (afterExt.coreMetrics?.tunRxBytes ?? 0) : 0;
     const afterTx: number = afterHasMetrics ? (afterExt.coreMetrics?.tunTxBytes ?? 0) : 0;
 
@@ -449,13 +454,18 @@ export class ConnectionController {
       beforeRx,
       beforeTx,
       afterRx,
-      afterTx
+      afterTx,
+      beforeSessionId,
+      afterSessionId
     );
 
     const okProbe: boolean = res.status === 'VERIFIED_EXPECTED_CHANNEL' || res.status === 'TARGET_ERROR';
     this.probeGate.recordProbeOutcome(Date.now(), okProbe);
     this.lastEndToEnd = res;
     this.telemetry.recordEndToEndLatency(res.latencyMs);
+    if (res.status === 'VERIFIED_EXPECTED_CHANNEL' && !res.usedDirectFallback && res.corroboratedByTunDelta === true) {
+      this.sendRuntimeCommand('CONFIRM_BUSINESS_RECOVERY', '', '', 0, true);
+    }
 
     const evidence: LayeredConnectionEvidence = this.getLayeredEvidence();
     if (
@@ -543,6 +553,9 @@ export class ConnectionController {
       this.telemetry.recordEndToEndLatency(res.latencyMs);
       // Consume baseline so a subsequent request must capture a fresh baseline again.
       this.externalVerifyBaseline = null;
+      if (!res.usedDirectFallback && res.corroboratedByTunDelta === true) {
+        this.sendRuntimeCommand('CONFIRM_BUSINESS_RECOVERY', '', '', 0, true);
+      }
     }
     await this.pushNotificationUpdate();
     return res;
@@ -695,6 +708,8 @@ export class ConnectionController {
       this.rateTracker.reset();
       this.hasConsumedCoreMetrics = false;
       this.lastConsumedMetricsMs = 0;
+      this.lastConsumedCoreSessionId = 0;
+      this.lastCounterEpochChanged = false;
       this.prevTunRxBytes = 0;
       this.prevTunTxBytes = 0;
       this.outageStartedMs = 0;
@@ -849,6 +864,8 @@ export class ConnectionController {
       this.activeStage2Mode = false;
       this.hasConsumedCoreMetrics = false;
       this.lastConsumedMetricsMs = 0;
+      this.lastConsumedCoreSessionId = 0;
+      this.lastCounterEpochChanged = false;
       this.outageStartedMs = 0;
       this.recoveryInProgress = false;
       this.probeService.getBridge().clearRuntimeSingBoxConfig();
@@ -1023,10 +1040,22 @@ export class ConnectionController {
 
     if (em.sampledAtMs > this.lastConsumedMetricsMs) {
       const prevRate: TrafficRateSample = this.rateTracker.getLatest();
-      this.prevTunRxBytes = prevRate.rxBytes;
-      this.prevTunTxBytes = prevRate.txBytes;
+      const updatedRate: TrafficRateSample = this.rateTracker.update(
+        em.tunRxBytes,
+        em.tunTxBytes,
+        em.sampledAtMs,
+        em.sessionId
+      );
       this.lastConsumedMetricsMs = em.sampledAtMs;
-      this.rateTracker.update(em.tunRxBytes, em.tunTxBytes, em.sampledAtMs);
+      this.lastConsumedCoreSessionId = em.sessionId;
+      this.lastCounterEpochChanged = updatedRate.counterEpochChanged;
+      if (updatedRate.counterEpochChanged) {
+        this.prevTunRxBytes = em.tunRxBytes;
+        this.prevTunTxBytes = em.tunTxBytes;
+      } else {
+        this.prevTunRxBytes = prevRate.rxBytes;
+        this.prevTunTxBytes = prevRate.txBytes;
+      }
     }
   }
 
@@ -1043,7 +1072,7 @@ export class ConnectionController {
   }
 
   private sendRuntimeCommand(
-    action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK' | 'TRIGGER_GRADED_RECOVERY',
+    action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK' | 'TRIGGER_GRADED_RECOVERY' | 'CONFIRM_BUSINESS_RECOVERY',
     powerMode: string,
     netType: string,
     netId: number,
