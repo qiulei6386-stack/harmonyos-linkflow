@@ -1,4 +1,4 @@
-import type { ProbeEvent, Stage1Report } from './ProbeModels';
+import type { AppVisibilityItem, ProbeEvent, Stage1Report } from './ProbeModels';
 
 export class Sanitizer {
   private static readonly REDACTED: string = '[REDACTED]';
@@ -87,6 +87,19 @@ export class Sanitizer {
     for (let i = 0; i < report.events.length; i++) {
       cleanEvents.push(Sanitizer.sanitizeEvent(report.events[i]));
     }
+    const cleanVisibility: Array<AppVisibilityItem> = [];
+    for (let i = 0; i < report.appVisibilityChecks.length; i++) {
+      const item: AppVisibilityItem = report.appVisibilityChecks[i];
+      cleanVisibility.push({
+        name: item.name,
+        queryTarget: Sanitizer.redactText(item.queryTarget),
+        method: item.method,
+        supported: item.supported,
+        outcome: item.outcome,
+        errorCode: item.errorCode,
+        statusText: Sanitizer.redactText(item.statusText)
+      });
+    }
     const cleanReport: Stage1Report = {
       reportVersion: report.reportVersion,
       generatedAtMs: report.generatedAtMs,
@@ -97,8 +110,10 @@ export class Sanitizer {
         connectionStateMirror: report.vpnSnapshot.connectionStateMirror,
         dataPlaneAttached: report.vpnSnapshot.dataPlaneAttached,
         requestId: report.vpnSnapshot.requestId,
+        generation: report.vpnSnapshot.generation,
         updatedAtMs: report.vpnSnapshot.updatedAtMs,
         tunFd: report.vpnSnapshot.tunFd,
+        previousTunFd: report.vpnSnapshot.previousTunFd,
         protectProcessNetStatus: Sanitizer.redactText(report.vpnSnapshot.protectProcessNetStatus),
         authorizationGranted: report.vpnSnapshot.authorizationGranted,
         lastErrorCode: report.vpnSnapshot.lastErrorCode,
@@ -109,7 +124,7 @@ export class Sanitizer {
         note: Sanitizer.redactText(report.vpnSnapshot.note)
       },
       powerSnapshot: report.powerSnapshot,
-      appVisibilityChecks: report.appVisibilityChecks,
+      appVisibilityChecks: cleanVisibility,
       networkEvents: report.networkEvents,
       events: cleanEvents
     };

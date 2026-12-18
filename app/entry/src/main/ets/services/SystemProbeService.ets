@@ -3,20 +3,27 @@ import { Want, bundleManager, common } from '@kit.AbilityKit';
 import { BusinessError, batteryInfo, deviceInfo, power } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
-  AppVisibilityItem,
+  AppVisibilityOutcome,
   ConnectionState,
+  DesiredVpnAction,
+  SplitTunnelMode,
+  Stage1ProbePhase,
+  SystemVpnActiveCheck
+} from '../common/ProbeModels';
+import type {
+  AppVisibilityItem,
+  ExtensionRuntimeSnapshot,
   NetworkEventRecord,
   PowerSnapshot,
   ProbeEvent,
-  SplitTunnelMode,
-  Stage1ProbePhase,
   Stage1Report,
+  UiVpnControlState,
   VpnProbeRequest,
-  VpnProbeSnapshot,
-  createIdleVpnSnapshot
+  VpnProbeSnapshot
 } from '../common/ProbeModels';
 import { ProbeBridge } from '../common/ProbeBridge';
 import { VpnConfigRules } from '../common/VpnConfigRules';
+import { AppVisibilityClassifier } from '../common/AppVisibilityClassifier';
 
 const LOG_DOMAIN: number = 0xD001;
 const LOG_TAG: string = 'LinkFlowProbeSvc';
@@ -32,11 +39,18 @@ export class SystemProbeService {
   private networkEvents: Array<NetworkEventRecord> = [];
   private appVisibilityChecks: Array<AppVisibilityItem> = [];
   private lastPowerSnapshot: PowerSnapshot | null = null;
+  private sessionGeneration: number = 0;
+  private lastOsVpnCheck: SystemVpnActiveCheck = SystemVpnActiveCheck.UNAVAILABLE;
+  private uiEventSeq: number = 0;
 
   public constructor(context: common.UIAbilityContext) {
     this.context = context;
-    this.bridge = new ProbeBridge(context.filesDir);
+    this.bridge = new ProbeBridge(context.filesDir, 'ui');
     this.selfBundleName = context.abilityInfo.bundleName;
+
+    const prevUi: UiVpnControlState = this.bridge.loadUiControlState();
+    const prevExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+    this.sessionGeneration = Math.max(prevUi.generation, prevExt.generation);
   }
 
   public getSelfBundleName(): string {
@@ -44,7 +58,18 @@ export class SystemProbeService {
   }
 
   public readSnapshot(): VpnProbeSnapshot {
-    return this.bridge.loadSnapshot();
+    return this.bridge.loadReconciledSnapshot(this.lastOsVpnCheck);
+  }
+
+  public async refreshSnapshotWithSystemCheck(): Promise<VpnProbeSnapshot> {
+    const current: VpnProbeSnapshot = this.readSnapshot();
+    if (
+      current.phase === Stage1ProbePhase.STOPPING ||
+      current.phase === Stage1ProbePhase.TUN_PROBE_ACTIVE
+    ) {
+      this.lastOsVpnCheck = await this.checkSystemVpnActive();
+    }
+    return this.bridge.loadReconciledSnapshot(this.lastOsVpnCheck);
   }
 
   public readEvents(): Array<ProbeEvent> {
@@ -63,14 +88,38 @@ export class SystemProbeService {
     return this.lastPowerSnapshot;
   }
 
+  public async checkSystemVpnActive(): Promise<SystemVpnActiveCheck> {
+    try {
+      const nets: Array<connection.NetHandle> = await connection.getAllNets();
+      for (let i = 0; i < nets.length; i++) {
+        const handle: connection.NetHandle = nets[i];
+        try {
+          const caps: connection.NetCapabilities = await connection.getNetCapabilities(handle);
+          if (caps.bearerTypes.indexOf(connection.NetBearType.BEARER_VPN) >= 0) {
+            return SystemVpnActiveCheck.VPN_STILL_ACTIVE;
+          }
+        } catch (_capErr) {
+          // handle may have just been torn down; continue inspecting remaining handles
+        }
+      }
+      return SystemVpnActiveCheck.NO_VPN;
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      this.appendUiEvent('vpn', 'warn', error.code ?? -1, `checkSystemVpnActive unavailable code=${error.code ?? -1}`);
+      return SystemVpnActiveCheck.UNAVAILABLE;
+    }
+  }
+
   public async startVpnProbe(
     splitMode: SplitTunnelMode,
     rawBundles: Array<string>,
     isDefaultRoute: boolean
   ): Promise<VpnProbeSnapshot> {
+    const myGen: number = ++this.sessionGeneration;
     const now: number = Date.now();
     const request: VpnProbeRequest = {
-      requestId: `probe_${now}`,
+      requestId: `probe_${now}_${myGen}`,
+      generation: myGen,
       createdAtMs: now,
       tunAddress: '10.88.0.2',
       prefixLength: 24,
@@ -86,81 +135,195 @@ export class SystemProbeService {
 
     const validation = VpnConfigRules.buildProbeDescriptor(request, this.selfBundleName);
     if (!validation.valid) {
-      const invalidSnap: VpnProbeSnapshot = createIdleVpnSnapshot();
-      invalidSnap.phase = Stage1ProbePhase.ERROR;
-      invalidSnap.connectionStateMirror = ConnectionState.FAILED;
-      invalidSnap.lastErrorCode = 401;
-      invalidSnap.lastErrorMessage = validation.errors.join('; ');
-      invalidSnap.updatedAtMs = now;
-      invalidSnap.note = 'Local pre-flight validation rejected invalid VpnConfig parameters.';
-      this.bridge.saveSnapshot(invalidSnap);
-      this.appendUiEvent('vpn', 'error', 401, invalidSnap.lastErrorMessage);
-      return invalidSnap;
+      const invalidUi: UiVpnControlState = {
+        generation: myGen,
+        requestId: request.requestId,
+        desiredAction: DesiredVpnAction.START,
+        phase: Stage1ProbePhase.ERROR,
+        connectionStateMirror: ConnectionState.FAILED,
+        authorizationGranted: null,
+        activeSplitMode: splitMode,
+        stopConfirmedBySystem: false,
+        lastErrorCode: 401,
+        lastErrorMessage: validation.errors.join('; '),
+        updatedAtMs: now,
+        note: 'Local pre-flight validation rejected invalid VpnConfig parameters.'
+      };
+      this.bridge.saveUiControlState(invalidUi);
+      this.appendUiEvent('vpn', 'error', 401, invalidUi.lastErrorMessage);
+      return this.readSnapshot();
     }
-
-    this.bridge.saveRequest(request);
-    this.ensureAuthObserver();
-
-    const pendingSnap: VpnProbeSnapshot = createIdleVpnSnapshot();
-    pendingSnap.phase = Stage1ProbePhase.REQUESTING_AUTH;
-    pendingSnap.connectionStateMirror = ConnectionState.CONNECTING;
-    pendingSnap.requestId = request.requestId;
-    pendingSnap.updatedAtMs = now;
-    pendingSnap.activeSplitMode = splitMode;
-    pendingSnap.note = 'Requesting system VPN authorization / starting VpnExtensionAbility...';
-    this.bridge.saveSnapshot(pendingSnap);
-    this.appendUiEvent('vpn', 'info', 0, `startVpnExtensionAbility requested (splitMode=${splitMode})`);
 
     const want: Want = {
       bundleName: this.selfBundleName,
       abilityName: VPN_EXT_ABILITY_NAME,
       parameters: {
-        probeRequestId: request.requestId
+        probeRequestId: request.requestId,
+        probeGeneration: myGen
       }
     };
 
-    try {
-      await vpnExtension.startVpnExtensionAbility(want);
-      this.appendUiEvent('vpn', 'info', 0, 'startVpnExtensionAbility Promise resolved');
-    } catch (err) {
-      const error: BusinessError = err as BusinessError;
-      const errCode: number = error.code ?? -1;
-      const failSnap: VpnProbeSnapshot = createIdleVpnSnapshot();
-      failSnap.phase = Stage1ProbePhase.ERROR;
-      failSnap.connectionStateMirror = ConnectionState.FAILED;
-      failSnap.requestId = request.requestId;
-      failSnap.updatedAtMs = Date.now();
-      failSnap.lastErrorCode = errCode;
-      failSnap.lastErrorMessage = error.message ?? 'startVpnExtensionAbility failed';
-      failSnap.note = 'startVpnExtensionAbility rejected by system.';
-      this.bridge.saveSnapshot(failSnap);
-      this.appendUiEvent('vpn', 'error', errCode, `startVpnExtensionAbility failed code=${errCode}: ${failSnap.lastErrorMessage}`);
-      return failSnap;
+    // Guard repeated start/stop cycles: if previous extension is still marked active, stop cleanly first.
+    const priorExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+    if (priorExt.extensionAlive || priorExt.tunFd >= 0) {
+      this.appendUiEvent('vpn', 'info', 0, `Pre-start cleanup stopping previous extension (gen=${priorExt.generation})`);
+      try {
+        await vpnExtension.stopVpnExtensionAbility(want);
+      } catch (_preStopErr) {
+        // Ignore if extension was already stopped
+      }
+      if (myGen !== this.sessionGeneration) {
+        this.appendUiEvent('vpn', 'warn', 0, `Superseded start gen=${myGen} during pre-start stop`);
+        return this.readSnapshot();
+      }
     }
 
-    return this.bridge.loadSnapshot();
+    this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
+    this.bridge.saveRequest(request);
+    this.ensureAuthObserver();
+
+    const pendingUi: UiVpnControlState = {
+      generation: myGen,
+      requestId: request.requestId,
+      desiredAction: DesiredVpnAction.START,
+      phase: Stage1ProbePhase.REQUESTING_AUTH,
+      connectionStateMirror: ConnectionState.CONNECTING,
+      authorizationGranted: null,
+      activeSplitMode: splitMode,
+      stopConfirmedBySystem: false,
+      lastErrorCode: 0,
+      lastErrorMessage: '',
+      updatedAtMs: Date.now(),
+      note: 'Requesting system VPN authorization / starting VpnExtensionAbility...'
+    };
+    this.bridge.saveUiControlState(pendingUi);
+    this.appendUiEvent('vpn', 'info', 0, `startVpnExtensionAbility requested (splitMode=${splitMode}, gen=${myGen})`);
+
+    try {
+      await vpnExtension.startVpnExtensionAbility(want);
+      if (myGen !== this.sessionGeneration) {
+        this.appendUiEvent('vpn', 'warn', 0, `Ignored stale start completion gen=${myGen} < current=${this.sessionGeneration}`);
+        return this.readSnapshot();
+      }
+      this.appendUiEvent('vpn', 'info', 0, `startVpnExtensionAbility Promise resolved (gen=${myGen})`);
+    } catch (err) {
+      if (myGen !== this.sessionGeneration) {
+        return this.readSnapshot();
+      }
+      const error: BusinessError = err as BusinessError;
+      const errCode: number = error.code ?? -1;
+      const errMsg: string = error.message ?? 'startVpnExtensionAbility failed';
+      const failUi: UiVpnControlState = {
+        generation: myGen,
+        requestId: request.requestId,
+        desiredAction: DesiredVpnAction.START,
+        phase: Stage1ProbePhase.ERROR,
+        connectionStateMirror: ConnectionState.FAILED,
+        authorizationGranted: null,
+        activeSplitMode: splitMode,
+        stopConfirmedBySystem: false,
+        lastErrorCode: errCode,
+        lastErrorMessage: errMsg,
+        updatedAtMs: Date.now(),
+        note: 'startVpnExtensionAbility rejected by system.'
+      };
+      this.bridge.saveUiControlState(failUi);
+      this.appendUiEvent('vpn', 'error', errCode, `startVpnExtensionAbility failed code=${errCode}: ${errMsg}`);
+    }
+
+    return this.readSnapshot();
   }
 
   public async stopVpnProbe(): Promise<VpnProbeSnapshot> {
+    const prevUi: UiVpnControlState = this.bridge.loadUiControlState();
+    const prevExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+    const stopGen: number = ++this.sessionGeneration;
+    const reqId: string = prevUi.requestId.length > 0 ? prevUi.requestId : prevExt.requestId;
+
+    const stoppingUi: UiVpnControlState = {
+      generation: stopGen,
+      requestId: reqId,
+      desiredAction: DesiredVpnAction.STOP,
+      phase: Stage1ProbePhase.STOPPING,
+      connectionStateMirror: ConnectionState.DISCONNECTING,
+      authorizationGranted: prevUi.authorizationGranted,
+      activeSplitMode: prevUi.activeSplitMode,
+      stopConfirmedBySystem: false,
+      lastErrorCode: 0,
+      lastErrorMessage: '',
+      updatedAtMs: Date.now(),
+      note: 'Calling vpnExtension.stopVpnExtensionAbility() and verifying teardown...'
+    };
+    this.bridge.saveUiControlState(stoppingUi);
+    this.appendUiEvent('vpn', 'info', 0, `stopVpnExtensionAbility requested (gen=${stopGen})`);
+
     const want: Want = {
       bundleName: this.selfBundleName,
       abilityName: VPN_EXT_ABILITY_NAME
     };
-    const stoppingSnap: VpnProbeSnapshot = this.bridge.loadSnapshot();
-    stoppingSnap.phase = Stage1ProbePhase.STOPPING;
-    stoppingSnap.connectionStateMirror = ConnectionState.DISCONNECTING;
-    stoppingSnap.updatedAtMs = Date.now();
-    this.bridge.saveSnapshot(stoppingSnap);
 
     try {
       await vpnExtension.stopVpnExtensionAbility(want);
-      this.appendUiEvent('vpn', 'info', 0, 'stopVpnExtensionAbility succeeded');
+      if (stopGen !== this.sessionGeneration) {
+        this.appendUiEvent('vpn', 'warn', 0, `Superseded stop gen=${stopGen} by newer action gen=${this.sessionGeneration}`);
+        return this.readSnapshot();
+      }
+      const osCheck: SystemVpnActiveCheck = await this.checkSystemVpnActive();
+      if (stopGen !== this.sessionGeneration) {
+        return this.readSnapshot();
+      }
+      this.lastOsVpnCheck = osCheck;
+
+      const confirmedUi: UiVpnControlState = {
+        generation: stopGen,
+        requestId: reqId,
+        desiredAction: DesiredVpnAction.STOP,
+        phase: osCheck === SystemVpnActiveCheck.VPN_STILL_ACTIVE ? Stage1ProbePhase.STOPPING : Stage1ProbePhase.IDLE,
+        connectionStateMirror: osCheck === SystemVpnActiveCheck.VPN_STILL_ACTIVE
+          ? ConnectionState.DISCONNECTING
+          : ConnectionState.DISCONNECTED,
+        authorizationGranted: prevUi.authorizationGranted,
+        activeSplitMode: prevUi.activeSplitMode,
+        stopConfirmedBySystem: true,
+        lastErrorCode: 0,
+        lastErrorMessage: '',
+        updatedAtMs: Date.now(),
+        note: `stopVpnExtensionAbility succeeded (osVpnCheck=${osCheck}).`
+      };
+      this.bridge.saveUiControlState(confirmedUi);
+      this.appendUiEvent('vpn', 'info', 0, `stopVpnExtensionAbility succeeded (gen=${stopGen}, osVpnCheck=${osCheck})`);
     } catch (err) {
+      if (stopGen !== this.sessionGeneration) {
+        return this.readSnapshot();
+      }
       const error: BusinessError = err as BusinessError;
-      const code: number = error.code ?? -1;
-      this.appendUiEvent('vpn', 'warn', code, `stopVpnExtensionAbility returned code=${code}: ${error.message ?? ''}`);
+      const errCode: number = error.code ?? -1;
+      const errMsg: string = error.message ?? 'stopVpnExtensionAbility failed';
+      const osCheck: SystemVpnActiveCheck = await this.checkSystemVpnActive();
+      if (stopGen !== this.sessionGeneration) {
+        return this.readSnapshot();
+      }
+      this.lastOsVpnCheck = osCheck;
+
+      const failedStopUi: UiVpnControlState = {
+        generation: stopGen,
+        requestId: reqId,
+        desiredAction: DesiredVpnAction.STOP,
+        phase: Stage1ProbePhase.ERROR,
+        connectionStateMirror: ConnectionState.FAILED,
+        authorizationGranted: prevUi.authorizationGranted,
+        activeSplitMode: prevUi.activeSplitMode,
+        stopConfirmedBySystem: false,
+        lastErrorCode: errCode,
+        lastErrorMessage: errMsg,
+        updatedAtMs: Date.now(),
+        note: `stopVpnExtensionAbility failed code=${errCode} (osVpnCheck=${osCheck}).`
+      };
+      this.bridge.saveUiControlState(failedStopUi);
+      this.appendUiEvent('vpn', 'error', errCode, `stopVpnExtensionAbility failed code=${errCode}: ${errMsg} (osVpnCheck=${osCheck})`);
     }
-    return this.bridge.loadSnapshot();
+
+    return this.bridge.loadReconciledSnapshot(this.lastOsVpnCheck);
   }
 
   public async runAppVisibilityProbe(): Promise<Array<AppVisibilityItem>> {
@@ -170,60 +333,47 @@ export class SystemProbeService {
     try {
       const flags: number = bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION;
       const info: bundleManager.BundleInfo = await bundleManager.getBundleInfoForSelf(flags);
-      items.push({
-        name: '自身应用信息 (getBundleInfoForSelf)',
-        queryTarget: info.name,
-        method: 'getBundleInfoForSelf',
-        supported: true,
-        statusText: `可用 · version=${info.versionName} (${info.versionCode})`
-      });
+      items.push(
+        AppVisibilityClassifier.classifySelfBundleSuccess(info.name, info.versionName, info.versionCode)
+      );
       this.appendUiEvent('app_visibility', 'info', 0, `getBundleInfoForSelf ok: ${info.name}`);
     } catch (err) {
       const error: BusinessError = err as BusinessError;
-      items.push({
-        name: '自身应用信息 (getBundleInfoForSelf)',
-        queryTarget: this.selfBundleName,
-        method: 'getBundleInfoForSelf',
-        supported: false,
-        statusText: `失败 code=${error.code ?? -1}`
-      });
+      const errCode: number = error.code ?? -1;
+      const errMsg: string = error.message ?? 'getBundleInfoForSelf failed';
+      items.push(
+        AppVisibilityClassifier.classifySelfBundleError(this.selfBundleName, errCode, errMsg)
+      );
+      this.appendUiEvent('app_visibility', 'error', errCode, `getBundleInfoForSelf err=${errCode}: ${errMsg}`);
     }
 
-    // 2. Declared querySchemes probes (only works for schemes declared in module.json5)
-    const schemeTargets: Array<string> = ['https://example.com', 'mailto:test@example.com'];
-    for (let i = 0; i < schemeTargets.length; i++) {
-      const target: string = schemeTargets[i];
+    // 2. Declared querySchemes probes (both valid HarmonyOS scheme:// URI format and opaque mailto diagnostic)
+    const probes: Array<[string, string]> = [
+      ['canOpenLink (https://example.com)', 'https://example.com'],
+      ['canOpenLink (mailto:// 规范格式)', 'mailto://'],
+      ['canOpenLink (mailto:test@example.com 格式诊断)', 'mailto:test@example.com']
+    ];
+    for (let i = 0; i < probes.length; i++) {
+      const label: string = probes[i][0];
+      const target: string = probes[i][1];
       try {
         const canOpen: boolean = bundleManager.canOpenLink(target);
-        items.push({
-          name: `canOpenLink (${target})`,
-          queryTarget: target,
-          method: 'canOpenLink',
-          supported: true,
-          statusText: `可打开=${canOpen}（受 module.json5 querySchemes 声明约束）`
-        });
-        this.appendUiEvent('app_visibility', 'info', 0, `canOpenLink(${target}) => ${canOpen}`);
+        const item: AppVisibilityItem = AppVisibilityClassifier.classifyCanOpenLinkSuccess(label, target, canOpen);
+        items.push(item);
+        this.appendUiEvent('app_visibility', 'info', 0, `canOpenLink(${target}) => ${canOpen} [${item.outcome}]`);
       } catch (err) {
         const error: BusinessError = err as BusinessError;
-        items.push({
-          name: `canOpenLink (${target})`,
-          queryTarget: target,
-          method: 'canOpenLink',
-          supported: false,
-          statusText: `受限/失败 code=${error.code ?? -1}`
-        });
-        this.appendUiEvent('app_visibility', 'warn', error.code ?? -1, `canOpenLink(${target}) err=${error.code}`);
+        const errCode: number = error.code ?? -1;
+        const errMsg: string = error.message ?? 'canOpenLink threw error';
+        const item: AppVisibilityItem = AppVisibilityClassifier.classifyCanOpenLinkError(label, target, errCode, errMsg);
+        items.push(item);
+        const level: 'info' | 'warn' | 'error' = item.outcome === AppVisibilityOutcome.INVALID_LINK_FORMAT ? 'info' : 'warn';
+        this.appendUiEvent('app_visibility', level, errCode, `canOpenLink(${target}) err=${errCode} [${item.outcome}]: ${errMsg}`);
       }
     }
 
     // 3. Full installed app enumeration boundary (no privileged permission held)
-    items.push({
-      name: '全机已安装应用列表 (GET_BUNDLE_INFO_PRIVILEGED)',
-      queryTarget: 'ohos.permission.GET_BUNDLE_INFO_PRIVILEGED',
-      method: 'privilegedListCheck',
-      supported: false,
-      statusText: '官方限制：仅系统/特权应用开放，普通三方应用改用分类预设库 + 手动输入 bundleName'
-    });
+    items.push(AppVisibilityClassifier.buildPrivilegedEnumerationBoundaryItem());
     this.appendUiEvent(
       'app_visibility',
       'info',
@@ -333,11 +483,11 @@ export class SystemProbeService {
       ? this.lastPowerSnapshot
       : this.samplePowerAndDevice();
     const report: Stage1Report = {
-      reportVersion: '1.0.0-stage1',
+      reportVersion: '1.1.0-stage1-fix',
       generatedAtMs: Date.now(),
       disclaimer: 'Stage 1 HarmonyOS 7.0 API & capability probe report. TUN creation is not end-to-end proxy connectivity.',
       selfBundleName: this.selfBundleName,
-      vpnSnapshot: this.bridge.loadSnapshot(),
+      vpnSnapshot: this.readSnapshot(),
       powerSnapshot: powerSnap,
       appVisibilityChecks: this.appVisibilityChecks,
       networkEvents: this.networkEvents,
@@ -369,17 +519,22 @@ export class SystemProbeService {
       }
       if (!this.authCallbackRegistered) {
         this.vpnObserver.onAuthorizationResult((granted: boolean) => {
-          const snap: VpnProbeSnapshot = this.bridge.loadSnapshot();
-          snap.authorizationGranted = granted;
-          snap.updatedAtMs = Date.now();
+          const currentUi: UiVpnControlState = this.bridge.loadUiControlState();
+          // Do not let an old auth callback overwrite a newer STOP request or idle state.
+          if (currentUi.desiredAction !== DesiredVpnAction.START) {
+            this.appendUiEvent('auth', 'info', 0, `Ignoring auth callback (granted=${granted}) because desiredAction=${currentUi.desiredAction}`);
+            return;
+          }
+          currentUi.authorizationGranted = granted;
+          currentUi.updatedAtMs = Date.now();
           if (!granted) {
-            snap.phase = Stage1ProbePhase.AUTH_DENIED;
-            snap.connectionStateMirror = ConnectionState.ACTION_REQUIRED;
-            snap.note = 'User declined system VPN authorization dialog. Manual action required.';
-            this.bridge.saveSnapshot(snap);
+            currentUi.phase = Stage1ProbePhase.AUTH_DENIED;
+            currentUi.connectionStateMirror = ConnectionState.ACTION_REQUIRED;
+            currentUi.note = 'User declined system VPN authorization dialog. Manual action required.';
+            this.bridge.saveUiControlState(currentUi);
             this.appendUiEvent('auth', 'warn', 0, 'VPN authorization declined by user -> ACTION_REQUIRED');
           } else {
-            this.bridge.saveSnapshot(snap);
+            this.bridge.saveUiControlState(currentUi);
             this.appendUiEvent('auth', 'info', 0, 'VPN authorization granted by user');
           }
         });
@@ -441,6 +596,8 @@ export class SystemProbeService {
         labels.push('WIFI');
       } else if (t === connection.NetBearType.BEARER_ETHERNET) {
         labels.push('ETHERNET');
+      } else if (t === connection.NetBearType.BEARER_VPN) {
+        labels.push('VPN');
       } else {
         labels.push(`OTHER(${t})`);
       }
@@ -470,10 +627,12 @@ export class SystemProbeService {
     code: number,
     message: string
   ): void {
+    const now: number = Date.now();
+    this.uiEventSeq += 1;
     hilog.info(LOG_DOMAIN, LOG_TAG, '[%{public}s] code=%{public}d %{public}s', category, code, message);
     const event: ProbeEvent = {
-      id: `ui_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-      timestampMs: Date.now(),
+      id: `ui_${now}_${this.uiEventSeq}`,
+      timestampMs: now,
       category: category,
       source: 'ui',
       level: level,

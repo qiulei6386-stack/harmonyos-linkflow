@@ -243,6 +243,7 @@ def main() -> int:
         (re.compile(r":\s*unknown\b"), "explicit ': unknown' type is disallowed in ArkTS"),
         (re.compile(r"\bas\s+unknown\b"), "'as unknown' cast is disallowed in ArkTS"),
         (re.compile(r"\bfor\s*\([^)]*\bin\b"), "'for..in' loop is disallowed in ArkTS"),
+        (re.compile(r"\bFontWeight\.SemiBold\b"), "FontWeight.SemiBold is unavailable in HarmonyOS API 26 SDK; use numeric weight 600"),
     ]
     for ef in ets_files:
         src = ef.read_text(encoding="utf-8")

@@ -1,13 +1,16 @@
 import { common } from '@kit.AbilityKit';
 import {
+  AppVisibilityOutcome,
+  SplitTunnelMode,
+  Stage1ProbePhase,
+  createIdleVpnSnapshot
+} from '../common/ProbeModels';
+import type {
   AppVisibilityItem,
   NetworkEventRecord,
   PowerSnapshot,
   ProbeEvent,
-  SplitTunnelMode,
-  Stage1ProbePhase,
-  VpnProbeSnapshot,
-  createIdleVpnSnapshot
+  VpnProbeSnapshot
 } from '../common/ProbeModels';
 import { PresetAppEntry, PresetCatalogDocument, createInitialPresetCatalog } from '../common/PresetCatalog';
 import { VpnConfigRules } from '../common/VpnConfigRules';
@@ -51,6 +54,11 @@ struct Index {
   onPageShow(): void {
     this.uiVisible = true;
     this.syncFromBridge();
+    if (this.probeService !== null) {
+      void this.probeService.refreshSnapshotWithSystemCheck().then((snap: VpnProbeSnapshot) => {
+        this.vpnSnapshot = snap;
+      });
+    }
     this.startRefreshTimer();
   }
 
@@ -66,6 +74,11 @@ struct Index {
     this.refreshTimerId = setInterval(() => {
       if (this.uiVisible) {
         this.syncFromBridge();
+        if (this.probeService !== null && this.vpnSnapshot.phase === Stage1ProbePhase.STOPPING) {
+          void this.probeService.refreshSnapshotWithSystemCheck().then((snap: VpnProbeSnapshot) => {
+            this.vpnSnapshot = snap;
+          });
+        }
       }
     }, 1200);
   }
@@ -168,12 +181,30 @@ struct Index {
     return `${hh}:${mm}:${ss}`;
   }
 
+  private visibilityBadgeColor(outcome: AppVisibilityOutcome): string {
+    switch (outcome) {
+      case AppVisibilityOutcome.AVAILABLE:
+      case AppVisibilityOutcome.OPENABLE:
+        return '#22C55E';
+      case AppVisibilityOutcome.NOT_OPENABLE:
+        return '#94A3B8';
+      case AppVisibilityOutcome.INVALID_LINK_FORMAT:
+      case AppVisibilityOutcome.INVALID_PARAMETER:
+        return '#FB923C';
+      case AppVisibilityOutcome.SCHEME_NOT_DECLARED:
+      case AppVisibilityOutcome.PERMISSION_RESTRICTED:
+        return '#F59E0B';
+      default:
+        return '#EF4444';
+    }
+  }
+
   @Builder
   private buildSectionHeader(title: string, subtitle: string) {
     Column({ space: 2 }) {
       Text(title)
         .fontSize(15)
-        .fontWeight(FontWeight.SemiBold)
+        .fontWeight(600)
         .fontColor('#F8FAFC')
       Text(subtitle)
         .fontSize(11)
@@ -234,7 +265,10 @@ struct Index {
             .borderRadius(10)
 
             Column({ space: 4 }) {
-              Text(`TUN fd: ${this.vpnSnapshot.tunFd >= 0 ? this.vpnSnapshot.tunFd.toString() : '未建立 (-1)'}`)
+              Text(
+                `TUN fd: ${this.vpnSnapshot.tunFd >= 0 ? this.vpnSnapshot.tunFd.toString() : '未建立 (-1)'}` +
+                (this.vpnSnapshot.previousTunFd >= 0 ? ` | 上次回收 fd: ${this.vpnSnapshot.previousTunFd}` : '')
+              )
                 .fontSize(12)
                 .fontColor('#E2E8F0')
               Text(`protectProcessNet(): ${this.vpnSnapshot.protectProcessNetStatus}`)
@@ -245,7 +279,7 @@ struct Index {
               )
                 .fontSize(12)
                 .fontColor('#94A3B8')
-              Text(`状态机镜像: ${this.vpnSnapshot.connectionStateMirror} | 代理数据面: ${this.vpnSnapshot.dataPlaneAttached ? '已接入' : '未接入'}`)
+              Text(`状态机镜像: ${this.vpnSnapshot.connectionStateMirror} | 代理数据面: ${this.vpnSnapshot.dataPlaneAttached ? '已接入' : '未接入'} | gen=${this.vpnSnapshot.generation}`)
                 .fontSize(11)
                 .fontColor('#64748B')
               if (this.vpnSnapshot.lastErrorCode !== 0) {
@@ -423,11 +457,22 @@ struct Index {
               })
 
             ForEach(this.appChecks, (item: AppVisibilityItem) => {
-              Column({ space: 2 }) {
-                Text(item.name)
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(item.supported ? '#22C55E' : '#F59E0B')
+              Column({ space: 3 }) {
+                Row({ space: 6 }) {
+                  Text(item.name)
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.visibilityBadgeColor(item.outcome))
+                    .layoutWeight(1)
+                  Text(item.outcome)
+                    .fontSize(10)
+                    .fontColor(this.visibilityBadgeColor(item.outcome))
+                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                    .backgroundColor('#0B1018')
+                    .borderRadius(6)
+                }
+                .width('100%')
+
                 Text(item.statusText)
                   .fontSize(11)
                   .fontColor('#94A3B8')

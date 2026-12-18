@@ -63,7 +63,7 @@ export default class EntryAbility extends UIAbility {
 
   private registerSystemDiagnosticWatcher(): void {
     try {
-      const bridge: ProbeBridge = new ProbeBridge(this.context.filesDir);
+      const bridge: ProbeBridge = new ProbeBridge(this.context.filesDir, 'sys');
       hiAppEvent.addWatcher({
         name: 'LinkFlowStage1Watcher',
         appEventFilters: [

@@ -2,23 +2,34 @@ import { fileIo } from '@kit.CoreFileKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
+  SystemVpnActiveCheck,
+  createDefaultExtensionSnapshot,
+  createDefaultUiControlState
+} from './ProbeModels';
+import type {
+  ExtensionRuntimeSnapshot,
   ProbeEvent,
   Stage1Report,
+  UiVpnControlState,
   VpnProbeRequest,
-  VpnProbeSnapshot,
-  createIdleVpnSnapshot
+  VpnProbeSnapshot
 } from './ProbeModels';
 import { Sanitizer } from './Sanitizer';
+import { VpnStateReconciler } from './VpnStateReconciler';
 
 const LOG_DOMAIN: number = 0xD001;
 const LOG_TAG: string = 'LinkFlowProbe';
-const MAX_EVENT_LINES: number = 500;
+const MAX_EVENT_LINES_PER_STREAM: number = 300;
+const MAX_MERGED_EVENTS: number = 500;
 
 export class ProbeBridge {
   private readonly baseDir: string;
+  private readonly writerTag: string;
+  private writeSeq: number = 0;
 
-  public constructor(filesDir: string) {
+  public constructor(filesDir: string, writerTag: string = 'ui') {
     this.baseDir = `${filesDir}/stage1_probe`;
+    this.writerTag = writerTag;
   }
 
   public getBaseDir(): string {
@@ -29,12 +40,24 @@ export class ProbeBridge {
     return `${this.baseDir}/probe_request.json`;
   }
 
-  public getSnapshotPath(): string {
-    return `${this.baseDir}/vpn_snapshot.json`;
+  public getUiControlPath(): string {
+    return `${this.baseDir}/ui_control_state.json`;
   }
 
-  public getEventsPath(): string {
-    return `${this.baseDir}/probe_events.jsonl`;
+  public getExtensionSnapshotPath(): string {
+    return `${this.baseDir}/ext_runtime_snapshot.json`;
+  }
+
+  public getUiEventsPath(): string {
+    return `${this.baseDir}/ui_events.jsonl`;
+  }
+
+  public getExtensionEventsPath(): string {
+    return `${this.baseDir}/ext_events.jsonl`;
+  }
+
+  public getSystemEventsPath(): string {
+    return `${this.baseDir}/sys_events.jsonl`;
   }
 
   public getReportPath(): string {
@@ -54,7 +77,8 @@ export class ProbeBridge {
 
   public writeAtomicText(targetPath: string, content: string): boolean {
     this.ensureDir();
-    const tmpPath: string = `${targetPath}.tmp`;
+    this.writeSeq += 1;
+    const tmpPath: string = `${targetPath}.${this.writerTag}.${Date.now()}.${this.writeSeq}.tmp`;
     let file: fileIo.File | null = null;
     try {
       file = fileIo.openSync(
@@ -73,8 +97,15 @@ export class ProbeBridge {
         try {
           fileIo.closeSync(file.fd);
         } catch (_closeErr) {
-          // ignore close failure on cleanup path
+          // ignore close failure
         }
+      }
+      try {
+        if (fileIo.accessSync(tmpPath)) {
+          fileIo.unlinkSync(tmpPath);
+        }
+      } catch (_unlinkErr) {
+        // ignore temp cleanup failure
       }
       return false;
     }
@@ -109,36 +140,119 @@ export class ProbeBridge {
     }
   }
 
-  public saveSnapshot(snapshot: VpnProbeSnapshot): boolean {
-    return this.writeAtomicText(this.getSnapshotPath(), JSON.stringify(snapshot));
+  public saveUiControlState(state: UiVpnControlState): boolean {
+    const current: UiVpnControlState = this.loadUiControlState();
+    if (current.generation > state.generation) {
+      hilog.warn(
+        LOG_DOMAIN,
+        LOG_TAG,
+        'Ignoring stale UI control write gen=%{public}d < current=%{public}d',
+        state.generation,
+        current.generation
+      );
+      return false;
+    }
+    return this.writeAtomicText(this.getUiControlPath(), JSON.stringify(state));
+  }
+
+  public loadUiControlState(): UiVpnControlState {
+    const raw: string | null = this.readTextSafe(this.getUiControlPath());
+    if (raw === null || raw.length === 0) {
+      return createDefaultUiControlState();
+    }
+    try {
+      return JSON.parse(raw) as UiVpnControlState;
+    } catch (_err) {
+      return createDefaultUiControlState();
+    }
+  }
+
+  public saveExtensionSnapshot(snapshot: ExtensionRuntimeSnapshot): boolean {
+    const current: ExtensionRuntimeSnapshot = this.loadExtensionSnapshot();
+    if (current.generation > snapshot.generation) {
+      hilog.warn(
+        LOG_DOMAIN,
+        LOG_TAG,
+        'Ignoring stale extension snapshot write gen=%{public}d < current=%{public}d',
+        snapshot.generation,
+        current.generation
+      );
+      return false;
+    }
+    return this.writeAtomicText(this.getExtensionSnapshotPath(), JSON.stringify(snapshot));
+  }
+
+  public loadExtensionSnapshot(): ExtensionRuntimeSnapshot {
+    const raw: string | null = this.readTextSafe(this.getExtensionSnapshotPath());
+    if (raw === null || raw.length === 0) {
+      return createDefaultExtensionSnapshot();
+    }
+    try {
+      return JSON.parse(raw) as ExtensionRuntimeSnapshot;
+    } catch (_err) {
+      return createDefaultExtensionSnapshot();
+    }
+  }
+
+  public loadReconciledSnapshot(osVpnCheck: SystemVpnActiveCheck): VpnProbeSnapshot {
+    const uiControl: UiVpnControlState = this.loadUiControlState();
+    const extSnap: ExtensionRuntimeSnapshot = this.loadExtensionSnapshot();
+    return VpnStateReconciler.reconcile(uiControl, extSnap, osVpnCheck);
   }
 
   public loadSnapshot(): VpnProbeSnapshot {
-    const raw: string | null = this.readTextSafe(this.getSnapshotPath());
-    if (raw === null || raw.length === 0) {
-      return createIdleVpnSnapshot();
-    }
-    try {
-      return JSON.parse(raw) as VpnProbeSnapshot;
-    } catch (_err) {
-      return createIdleVpnSnapshot();
-    }
+    return this.loadReconciledSnapshot(SystemVpnActiveCheck.UNAVAILABLE);
   }
 
   public appendEvent(event: ProbeEvent): void {
     const cleanEvent: ProbeEvent = Sanitizer.sanitizeEvent(event);
-    const events: Array<ProbeEvent> = this.loadEvents();
+    const streamPath: string = this.selectEventStreamPath(cleanEvent.source);
+    const events: Array<ProbeEvent> = this.readEventStream(streamPath);
     events.push(cleanEvent);
-    const startIdx: number = events.length > MAX_EVENT_LINES ? events.length - MAX_EVENT_LINES : 0;
+    const startIdx: number = events.length > MAX_EVENT_LINES_PER_STREAM
+      ? events.length - MAX_EVENT_LINES_PER_STREAM
+      : 0;
     const lines: Array<string> = [];
     for (let i = startIdx; i < events.length; i++) {
       lines.push(JSON.stringify(events[i]));
     }
-    this.writeAtomicText(this.getEventsPath(), lines.join('\n'));
+    this.writeAtomicText(streamPath, lines.join('\n'));
   }
 
   public loadEvents(): Array<ProbeEvent> {
-    const raw: string | null = this.readTextSafe(this.getEventsPath());
+    const uiEvents: Array<ProbeEvent> = this.readEventStream(this.getUiEventsPath());
+    const extEvents: Array<ProbeEvent> = this.readEventStream(this.getExtensionEventsPath());
+    const sysEvents: Array<ProbeEvent> = this.readEventStream(this.getSystemEventsPath());
+    return VpnStateReconciler.mergeEventStreams([uiEvents, extEvents, sysEvents], MAX_MERGED_EVENTS);
+  }
+
+  public clearEvents(): void {
+    this.writeAtomicText(this.getUiEventsPath(), '');
+    this.writeAtomicText(this.getExtensionEventsPath(), '');
+    this.writeAtomicText(this.getSystemEventsPath(), '');
+  }
+
+  public writeSanitizedReport(report: Stage1Report): string | null {
+    const sanitized: Stage1Report = Sanitizer.sanitizeReport(report);
+    const ok: boolean = this.writeAtomicText(
+      this.getReportPath(),
+      JSON.stringify(sanitized, null, 2)
+    );
+    return ok ? this.getReportPath() : null;
+  }
+
+  private selectEventStreamPath(source: 'ui' | 'extension' | 'system'): string {
+    if (source === 'extension') {
+      return this.getExtensionEventsPath();
+    }
+    if (source === 'system') {
+      return this.getSystemEventsPath();
+    }
+    return this.getUiEventsPath();
+  }
+
+  private readEventStream(streamPath: string): Array<ProbeEvent> {
+    const raw: string | null = this.readTextSafe(streamPath);
     if (raw === null || raw.length === 0) {
       return [];
     }
@@ -157,18 +271,5 @@ export class ProbeBridge {
       }
     }
     return result;
-  }
-
-  public clearEvents(): void {
-    this.writeAtomicText(this.getEventsPath(), '');
-  }
-
-  public writeSanitizedReport(report: Stage1Report): string | null {
-    const sanitized: Stage1Report = Sanitizer.sanitizeReport(report);
-    const ok: boolean = this.writeAtomicText(
-      this.getReportPath(),
-      JSON.stringify(sanitized, null, 2)
-    );
-    return ok ? this.getReportPath() : null;
   }
 }

@@ -31,8 +31,9 @@
 打开真机桌面上的 **LinkFlow Probe**，按顺序执行并记录结果（同步建议开启终端抓取日志）：
 
 ```bash
-# 终端实时抓取 LinkFlow 与系统 VPN/网络日志（测试完成后立即 Ctrl+C 并手动脱敏）
-hdc shell hilog -T LinkFlowProbe > stage1_hilog_raw.log
+# 终端实时抓取 LinkFlow 全部域日志（测试完成后立即 Ctrl+C 并手动脱敏）
+hdc shell hilog -D 0xD001 > stage1_hilog_raw.log
+# 若按 tag 筛选，请同时包含：LinkFlowProbeSvc,LinkFlowVpnExt,LinkFlowEntry,LinkFlowProbe
 ```
 
 ### 测试 1：用户授权拒绝与同意流程
@@ -51,7 +52,7 @@ hdc shell hilog -T LinkFlowProbe > stage1_hilog_raw.log
    ```bash
    hdc shell netstat -r
    ```
-3. 点击 **“停止 VPN 探针”**，验证 `onDestroy()` 与 `vpnConnection.destroy()` 正常回收 `fd`，状态回到 `IDLE`，状态栏 VPN 图标消失；再次点击启动，验证不会出现 `2203002`（残留冲突）。
+3. 点击 **“停止 VPN 探针”**，验证 `onDestroy()` / `stopVpnExtensionAbility()` 与系统 `BEARER_VPN` 检查完成后，状态恢复 **`IDLE / DISCONNECTED`** 且 **`tunFd = -1`**（保留 `上次回收 fd` 仅用于审计）；连续启停 2–3 次，验证不会出现 `2203002`（残留冲突）或旧回调覆盖新状态。
 
 ### 测试 3：按应用分流（`trustedApplications` / `blockedApplications`）
 1. 在“按应用分流验证”区，切换为 **白名单（`trustedApplications`）**，手动输入一台真机上已确认的浏览器/测试应用真实 `bundleName`（需先用合法开发调试方式确认该应用的真实 `bundleName`，例如 `hdc shell bm dump -n <bundleName>` 仅用于受权测试机核对，不可打包进正式应用权限）。
@@ -60,8 +61,11 @@ hdc shell hilog -T LinkFlowProbe > stage1_hilog_raw.log
 
 ### 测试 4：应用列表可见性与 `canOpenLink` 验证
 1. 点击 **“运行应用可见性探针”**。
-2. 记录 `bundleManager.getBundleInfoForSelf` 返回的自身包信息。
-3. 记录 `bundleManager.canOpenLink("https://example.com")` 与 `bundleManager.canOpenLink("mailto:test@example.com")` 的返回结果。
+2. 记录 `bundleManager.getBundleInfoForSelf` 返回的自身包信息（`AVAILABLE`）。
+3. 记录以下三项 `bundleManager.canOpenLink` 检查及分类结果：
+   - `https://example.com`（标准 HTTPS 链接，`OPENABLE` / `NOT_OPENABLE`）
+   - `mailto://`（HarmonyOS `scheme://` 规范格式，`OPENABLE` 或 `NOT_OPENABLE`）
+   - `mailto:test@example.com`（格式诊断项：若抛出 `17700055`，必须归类为 `INVALID_LINK_FORMAT`，不得误判为“应用未安装”）
 4. 确认文档结论：普通第三方应用无法调用全量包列表查询，预设列表中的未验证应用必须保留 `unverified` 状态。
 
 ### 测试 5：Wi-Fi ↔ 蜂窝网络切换监听

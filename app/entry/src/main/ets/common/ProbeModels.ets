@@ -23,8 +23,48 @@ export enum SplitTunnelMode {
   BYPASS_LIST = 'BYPASS_LIST'
 }
 
+export enum ExtensionLifecycleState {
+  IDLE = 'IDLE',
+  CREATED = 'CREATED',
+  ACTIVE = 'ACTIVE',
+  TEARDOWN_STARTED = 'TEARDOWN_STARTED',
+  DESTROYED = 'DESTROYED',
+  ERROR = 'ERROR'
+}
+
+export enum VpnDestroyResult {
+  NONE = 'NONE',
+  PENDING = 'PENDING',
+  SUCCEEDED = 'SUCCEEDED',
+  FAILED = 'FAILED'
+}
+
+export enum SystemVpnActiveCheck {
+  NO_VPN = 'NO_VPN',
+  VPN_STILL_ACTIVE = 'VPN_STILL_ACTIVE',
+  UNAVAILABLE = 'UNAVAILABLE'
+}
+
+export enum DesiredVpnAction {
+  NONE = 'NONE',
+  START = 'START',
+  STOP = 'STOP'
+}
+
+export enum AppVisibilityOutcome {
+  AVAILABLE = 'AVAILABLE',
+  OPENABLE = 'OPENABLE',
+  NOT_OPENABLE = 'NOT_OPENABLE',
+  INVALID_LINK_FORMAT = 'INVALID_LINK_FORMAT',
+  INVALID_PARAMETER = 'INVALID_PARAMETER',
+  SCHEME_NOT_DECLARED = 'SCHEME_NOT_DECLARED',
+  PERMISSION_RESTRICTED = 'PERMISSION_RESTRICTED',
+  UNKNOWN_ERROR = 'UNKNOWN_ERROR'
+}
+
 export interface VpnProbeRequest {
   requestId: string;
+  generation: number;
   createdAtMs: number;
   tunAddress: string;
   prefixLength: number;
@@ -43,8 +83,10 @@ export interface VpnProbeSnapshot {
   connectionStateMirror: ConnectionState;
   dataPlaneAttached: boolean;
   requestId: string;
+  generation: number;
   updatedAtMs: number;
   tunFd: number;
+  previousTunFd: number;
   protectProcessNetStatus: string;
   authorizationGranted: boolean | null;
   lastErrorCode: number;
@@ -52,6 +94,41 @@ export interface VpnProbeSnapshot {
   activeSplitMode: SplitTunnelMode;
   appliedSplitCount: number;
   extensionAlive: boolean;
+  note: string;
+}
+
+export interface UiVpnControlState {
+  generation: number;
+  requestId: string;
+  desiredAction: DesiredVpnAction;
+  phase: Stage1ProbePhase;
+  connectionStateMirror: ConnectionState;
+  authorizationGranted: boolean | null;
+  activeSplitMode: SplitTunnelMode;
+  stopConfirmedBySystem: boolean;
+  lastErrorCode: number;
+  lastErrorMessage: string;
+  updatedAtMs: number;
+  note: string;
+}
+
+export interface ExtensionRuntimeSnapshot {
+  generation: number;
+  requestId: string;
+  lifecycleState: ExtensionLifecycleState;
+  phase: Stage1ProbePhase;
+  connectionStateMirror: ConnectionState;
+  dataPlaneAttached: boolean;
+  tunFd: number;
+  previousTunFd: number;
+  protectProcessNetStatus: string;
+  activeSplitMode: SplitTunnelMode;
+  appliedSplitCount: number;
+  extensionAlive: boolean;
+  destroyResult: VpnDestroyResult;
+  lastErrorCode: number;
+  lastErrorMessage: string;
+  updatedAtMs: number;
   note: string;
 }
 
@@ -70,6 +147,8 @@ export interface AppVisibilityItem {
   queryTarget: string;
   method: 'getBundleInfoForSelf' | 'canOpenLink' | 'privilegedListCheck';
   supported: boolean;
+  outcome: AppVisibilityOutcome;
+  errorCode: number;
   statusText: string;
 }
 
@@ -154,8 +233,10 @@ export function createIdleVpnSnapshot(): VpnProbeSnapshot {
     connectionStateMirror: ConnectionState.DISCONNECTED,
     dataPlaneAttached: false,
     requestId: '',
+    generation: 0,
     updatedAtMs: 0,
     tunFd: -1,
+    previousTunFd: -1,
     protectProcessNetStatus: 'not_tested',
     authorizationGranted: null,
     lastErrorCode: 0,
@@ -163,7 +244,48 @@ export function createIdleVpnSnapshot(): VpnProbeSnapshot {
     activeSplitMode: SplitTunnelMode.ALL_APPS,
     appliedSplitCount: 0,
     extensionAlive: false,
-    note: 'Stage 1 probe idle. No proxy core attached.'
+    note: 'Probe idle. No proxy core attached.'
   };
   return snapshot;
+}
+
+export function createDefaultUiControlState(): UiVpnControlState {
+  const state: UiVpnControlState = {
+    generation: 0,
+    requestId: '',
+    desiredAction: DesiredVpnAction.NONE,
+    phase: Stage1ProbePhase.IDLE,
+    connectionStateMirror: ConnectionState.DISCONNECTED,
+    authorizationGranted: null,
+    activeSplitMode: SplitTunnelMode.ALL_APPS,
+    stopConfirmedBySystem: false,
+    lastErrorCode: 0,
+    lastErrorMessage: '',
+    updatedAtMs: 0,
+    note: 'UI control idle.'
+  };
+  return state;
+}
+
+export function createDefaultExtensionSnapshot(): ExtensionRuntimeSnapshot {
+  const snap: ExtensionRuntimeSnapshot = {
+    generation: 0,
+    requestId: '',
+    lifecycleState: ExtensionLifecycleState.IDLE,
+    phase: Stage1ProbePhase.IDLE,
+    connectionStateMirror: ConnectionState.DISCONNECTED,
+    dataPlaneAttached: false,
+    tunFd: -1,
+    previousTunFd: -1,
+    protectProcessNetStatus: 'not_tested',
+    activeSplitMode: SplitTunnelMode.ALL_APPS,
+    appliedSplitCount: 0,
+    extensionAlive: false,
+    destroyResult: VpnDestroyResult.NONE,
+    lastErrorCode: 0,
+    lastErrorMessage: '',
+    updatedAtMs: 0,
+    note: 'Extension runtime idle.'
+  };
+  return snap;
 }
