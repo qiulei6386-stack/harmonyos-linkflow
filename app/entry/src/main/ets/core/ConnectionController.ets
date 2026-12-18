@@ -1,5 +1,6 @@
 import {
   ConnectionState,
+  DesiredVpnAction,
   ExtensionLifecycleState,
   SplitTunnelMode,
   Stage1ProbePhase
@@ -10,6 +11,7 @@ import type {
   PowerSnapshot,
   ProbeEvent,
   UiRuntimeCommand,
+  UiVpnControlState,
   VpnProbeSnapshot
 } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
@@ -52,6 +54,11 @@ import type {
 import { ReconnectPolicy } from './ReconnectPolicy';
 import type { PowerTuningRecommendation, RecoveryDirective } from './ReconnectPolicy';
 import { RetryScheduler } from './RetryScheduler';
+import { RulePackManager } from './RulePackManager';
+import { StopVerificationCoordinator } from './StopVerificationCoordinator';
+import type { StopVerifyTickResult } from './StopVerificationCoordinator';
+import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
+import type { ServiceGroupsDocument, SmartRoutingSelection } from './SmartRoutingRules';
 import type { EffectiveSplitResolution } from './SplitTunnelStore';
 import { TelemetryMetrics } from './TelemetryMetrics';
 import type { CoreRuntimeMetricsSnapshot, StabilityTelemetrySnapshot } from './TelemetryMetrics';
@@ -94,8 +101,10 @@ export class ConnectionController {
   private readonly rateTracker: TrafficRateTracker;
   private readonly retryScheduler: RetryScheduler;
   private readonly connectWatchdog: RetryScheduler;
+  private readonly stopVerifier: StopVerificationCoordinator;
   private readonly uiNetCoalescer: NetworkEventCoalescer;
   private trafficHistoryStore: TrafficHistoryStore | null = null;
+  private rulePackManager: RulePackManager | null = null;
   private onStatePushHook: (() => void) | null = null;
 
   private opChain: Promise<void> = Promise.resolve();
@@ -105,6 +114,9 @@ export class ConnectionController {
   private activeStage2Mode: boolean = false;
   private lastFormalMode: boolean = false;
   private lastScopeExpansionConfirmed: boolean = false;
+  private lastConfirmedScopeFingerprint: string = '';
+  private lastSmartRouting: SmartRoutingSelection | null = null;
+  private pendingStopReason: string = '';
   private lowPowerModeEnabled: boolean = true;
   private autoReconnectEnabled: boolean = true;
   private allowBackgroundRun: boolean = true;
@@ -160,6 +172,7 @@ export class ConnectionController {
     this.rateTracker = new TrafficRateTracker();
     this.retryScheduler = new RetryScheduler();
     this.connectWatchdog = new RetryScheduler();
+    this.stopVerifier = new StopVerificationCoordinator();
     this.uiNetCoalescer = new NetworkEventCoalescer();
 
     const initExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
@@ -344,6 +357,10 @@ export class ConnectionController {
     this.trafficHistoryStore = store;
   }
 
+  public attachRulePackManager(manager: RulePackManager | null): void {
+    this.rulePackManager = manager;
+  }
+
   public setLowPowerMode(enabled: boolean): PowerTuningRecommendation {
     this.lowPowerModeEnabled = enabled;
     this.userBaseMemLimitMb = enabled ? 32 : 40;
@@ -397,7 +414,8 @@ export class ConnectionController {
    * Formal daily client connection entry:
    * - Always runs real sing-box proxy mode (never Dry-Run).
    * - Requires a validated EffectiveSplitResolution (rejects empty/invalid allow-list or unconfirmed scope expansion).
-   * - Honors lowPowerMode, autoReconnectEnabled, and allowBackgroundRun settings.
+   * - Compiles real sing-box v1.14.9 split DNS + smart routing rules using RulePackManager offline rules.
+   * - Binds canonical confirmedScopeFingerprint down to VpnExtensionAbility for independent verification.
    */
   public startFormalClientSession(
     profile: AuthorizedOutboundProfile,
@@ -448,6 +466,14 @@ export class ConnectionController {
         splitMode: splitResolution.mode,
         splitBundleNames: splitBundles
       };
+      const smartRouting: SmartRoutingSelection = {
+        routingPolicy: splitResolution.routingPolicy,
+        enabledServiceIds: splitResolution.enabledServiceIds.slice(),
+        userDirectDomains: splitResolution.userDirectDomains.slice(),
+        userProxyDomains: splitResolution.userProxyDomains.slice(),
+        enableIpv6Rules: true,
+        activeRuleSetDir: this.rulePackManager !== null ? this.rulePackManager.getStatus().activeDirPath : ''
+      };
       return await this.startStage2SessionInternal(
         profile,
         dnsPolicy,
@@ -456,7 +482,9 @@ export class ConnectionController {
         false,
         false,
         true,
-        splitResolution.scopeExpansionConfirmed
+        splitResolution.scopeExpansionConfirmed,
+        smartRouting,
+        splitResolution.confirmedScopeFingerprint
       );
     });
   }
@@ -509,6 +537,16 @@ export class ConnectionController {
       );
     }
 
+    // If a prior stop was interrupted mid-teardown, trigger a bounded one-shot OS check on cold start
+    const uiCtrl: UiVpnControlState = this.probeService.getBridge().loadUiControlState();
+    if (!extRunningLive && uiCtrl.desiredAction === DesiredVpnAction.STOP && uiCtrl.phase === Stage1ProbePhase.STOPPING) {
+      void this.reverifyPendingStopNow().then(() => {
+        if (this.onStatePushHook !== null) {
+          this.onStatePushHook();
+        }
+      });
+    }
+
     return this.stateMachine.getSnapshot();
   }
 
@@ -541,7 +579,9 @@ export class ConnectionController {
           this.lastDryRun,
           false,
           this.lastFormalMode,
-          this.lastScopeExpansionConfirmed
+          this.lastScopeExpansionConfirmed,
+          this.lastSmartRouting ?? undefined,
+          this.lastConfirmedScopeFingerprint
         );
       });
     }
@@ -844,6 +884,39 @@ export class ConnectionController {
     this.telemetry.updateIoStats(this.probeService.getBridge().getIoStats());
 
     if (!this.activeStage2Mode) {
+      const curState: ConnectionState = this.stateMachine.getSnapshot().state;
+      const pendingVerifier: boolean = this.stopVerifier !== undefined &&
+        this.stopVerifier !== null &&
+        this.stopVerifier.isPending();
+      if (curState === ConnectionState.DISCONNECTING || pendingVerifier) {
+        const stopSnap: VpnProbeSnapshot = this.probeService.readSnapshot();
+        const doneNow: number = Date.now();
+        const gen: number = this.stateMachine.getActiveGeneration();
+        if (stopSnap.phase === Stage1ProbePhase.ERROR) {
+          if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
+            this.stopVerifier.cancel();
+          }
+          const codeStr: string = stopSnap.coreErrorCode ?? `VPN_${stopSnap.lastErrorCode}`;
+          this.stateMachine.enterFailed(gen, codeStr, stopSnap.lastErrorMessage, doneNow);
+          this.telemetry.recordDisconnect(`stop_error:${codeStr}`, doneNow, false);
+          void this.pushNotificationUpdate();
+        } else if (stopSnap.phase === Stage1ProbePhase.IDLE) {
+          if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
+            this.stopVerifier.cancel();
+          }
+          const stopReason: string = (this.pendingStopReason !== undefined && this.pendingStopReason.length > 0)
+            ? this.pendingStopReason
+            : 'delayed_stop_confirmed';
+          this.stateMachine.completeDisconnected(gen, stopSnap.note, doneNow);
+          this.telemetry.recordDisconnect(stopReason, doneNow, false);
+          if (this.trafficHistoryStore !== null) {
+            this.trafficHistoryStore.endActiveSession(doneNow, stopReason);
+          }
+          this.rateTracker.reset();
+          void this.notificationService.cancelCard();
+          this.pendingStopReason = '';
+        }
+      }
       this.absorbSystemMarkers();
       return this.stateMachine.getSnapshot();
     }
@@ -853,6 +926,23 @@ export class ConnectionController {
     this.maybeRequestMetricsSync();
     this.absorbSystemMarkers();
     void this.pushNotificationUpdate();
+    return this.stateMachine.getSnapshot();
+  }
+
+  public async reverifyPendingStopNow(): Promise<ConnectionStateSnapshot> {
+    if (this.disposed) {
+      return this.stateMachine.getSnapshot();
+    }
+    if (this.stopVerifier !== undefined && this.stopVerifier !== null && this.stopVerifier.isPending()) {
+      await this.stopVerifier.triggerImmediateCheck();
+      return this.syncStateFromRuntime();
+    }
+    const curState: ConnectionState = this.stateMachine.getSnapshot().state;
+    const uiCtrl = this.probeService.getBridge().loadUiControlState();
+    if (curState === ConnectionState.DISCONNECTING || uiCtrl.phase === Stage1ProbePhase.STOPPING) {
+      await this.probeService.refreshSnapshotWithSystemCheck();
+      return this.syncStateFromRuntime();
+    }
     return this.stateMachine.getSnapshot();
   }
 
@@ -871,6 +961,16 @@ export class ConnectionController {
     this.hostTransitionMs = Date.now();
     if (isUiVisible) {
       this.rearmExtensionCommonEvent();
+      if (
+        (this.stopVerifier !== undefined && this.stopVerifier !== null && this.stopVerifier.isPending()) ||
+        this.stateMachine.getSnapshot().state === ConnectionState.DISCONNECTING
+      ) {
+        void this.reverifyPendingStopNow().then(() => {
+          if (this.onStatePushHook !== null) {
+            this.onStatePushHook();
+          }
+        });
+      }
     } else if (
       !this.allowBackgroundRun &&
       this.activeStage2Mode &&
@@ -945,6 +1045,9 @@ export class ConnectionController {
     this.disposed = true;
     this.retryScheduler.dispose();
     this.connectWatchdog.dispose();
+    if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
+      this.stopVerifier.dispose();
+    }
     this.onStatePushHook = null;
     this.probeService.setNetworkEventHook(null);
     this.probeService.unsubscribeExtensionState();
@@ -1012,10 +1115,16 @@ export class ConnectionController {
     useDryRun: boolean,
     isAutoRecovery: boolean,
     isFormalClient: boolean = false,
-    scopeExpansionConfirmed: boolean = false
+    scopeExpansionConfirmed: boolean = false,
+    smartRouting?: SmartRoutingSelection,
+    confirmedScopeFingerprint: string = ''
   ): Promise<ConnectionStateSnapshot> {
     this.retryScheduler.cancel();
     this.connectWatchdog.cancel();
+    if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
+      this.stopVerifier.cancel();
+    }
+    this.pendingStopReason = '';
     this.rearmExtensionCommonEvent();
     const now: number = Date.now();
     this.sessionStartedAtMs = now;
@@ -1026,6 +1135,8 @@ export class ConnectionController {
     this.lastDryRun = useDryRun;
     this.lastFormalMode = isFormalClient;
     this.lastScopeExpansionConfirmed = scopeExpansionConfirmed;
+    this.lastConfirmedScopeFingerprint = confirmedScopeFingerprint;
+    this.lastSmartRouting = smartRouting !== undefined ? smartRouting : null;
     this.activeProfileLabel = profile.label.length > 0 ? profile.label : '未命名节点';
 
     if (!isAutoRecovery) {
@@ -1121,9 +1232,28 @@ export class ConnectionController {
       return this.stateMachine.getSnapshot();
     }
 
+    const svcDoc: ServiceGroupsDocument | undefined = this.rulePackManager !== null
+      ? this.rulePackManager.getServiceGroups()
+      : undefined;
+    const cnDomainsPath: string = this.rulePackManager !== null
+      ? this.rulePackManager.getActiveCnDomainsPath()
+      : '';
+    const cnIpPath: string = this.rulePackManager !== null
+      ? this.rulePackManager.getActiveCnIpPath()
+      : '';
     const built: BuiltSingBoxConfig = useDryRun
       ? ProfileConfigManager.buildDryRunTunDiagnosticConfig(dnsPolicy, tunConfig)
-      : ProfileConfigManager.buildSingBoxConfig(profile, dnsPolicy, tunConfig);
+      : (isFormalClient && smartRouting !== undefined
+        ? ProfileConfigManager.buildSingBoxConfig(
+          profile,
+          dnsPolicy,
+          tunConfig,
+          smartRouting,
+          svcDoc,
+          cnDomainsPath,
+          cnIpPath
+        )
+        : ProfileConfigManager.buildSingBoxConfig(profile, dnsPolicy, tunConfig));
     if (!built.valid) {
       this.connectWatchdog.cancel();
       this.reconnectPolicy.onCoreError('ERR_CONFIG_INVALID', false);
@@ -1154,6 +1284,10 @@ export class ConnectionController {
     const tunAddr: string = tunParts[0];
     const prefixLen: number = tunParts.length > 1 ? Number(tunParts[1]) : 24;
     const effectivePower: string = this.lowPowerModeEnabled ? 'power_save' : this.lastPowerMode;
+    const reqPolicy: RoutingFallbackPolicy = smartRouting !== undefined ? smartRouting.routingPolicy : 'overseas_proxy';
+    const reqServices: Array<string> = smartRouting !== undefined ? smartRouting.enabledServiceIds : [];
+    const reqProxyDom: Array<string> = smartRouting !== undefined ? smartRouting.userProxyDomains : [];
+    const reqDirectDom: Array<string> = smartRouting !== undefined ? smartRouting.userDirectDomains : [];
 
     const vpnSnap: VpnProbeSnapshot = isFormalClient
       ? await this.probeService.startFormalVpnSession(
@@ -1167,7 +1301,12 @@ export class ConnectionController {
         tunAddr,
         Number.isInteger(prefixLen) ? prefixLen : 24,
         scopeExpansionConfirmed,
-        this.autoReconnectEnabled
+        this.autoReconnectEnabled,
+        confirmedScopeFingerprint,
+        reqPolicy,
+        reqServices,
+        reqProxyDom,
+        reqDirectDom
       )
       : await this.probeService.startStage2VpnSession(
         tunConfig.splitMode,
@@ -1205,9 +1344,13 @@ export class ConnectionController {
   private async stopSessionInternal(reason: string, clearDesire: boolean): Promise<ConnectionStateSnapshot> {
     this.retryScheduler.cancel();
     this.connectWatchdog.cancel();
+    if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
+      this.stopVerifier.cancel();
+    }
     this.externalVerifyBaseline = null;
     const now: number = Date.now();
     const gen: number = this.stateMachine.getActiveGeneration();
+    this.pendingStopReason = reason;
     if (clearDesire) {
       this.reconnectPolicy.onUserManualStop();
       this.activeStage2Mode = false;
@@ -1231,16 +1374,98 @@ export class ConnectionController {
       const codeStr: string = vpnSnap.coreErrorCode ?? `VPN_${vpnSnap.lastErrorCode}`;
       this.stateMachine.enterFailed(gen, codeStr, vpnSnap.lastErrorMessage, doneNow);
       this.telemetry.recordDisconnect(`stop_error:${codeStr}`, doneNow, false);
+      this.pendingStopReason = '';
       await this.pushNotificationUpdate();
     } else if (vpnSnap.phase === Stage1ProbePhase.IDLE) {
       this.stateMachine.completeDisconnected(gen, vpnSnap.note, doneNow);
       this.telemetry.recordDisconnect(reason, doneNow, false);
+      this.pendingStopReason = '';
       if (clearDesire) {
         this.rateTracker.reset();
         await this.notificationService.cancelCard();
       }
+    } else if (
+      vpnSnap.phase === Stage1ProbePhase.STOPPING &&
+      this.stopVerifier !== undefined &&
+      this.stopVerifier !== null
+    ) {
+      // Delayed OS BEARER_VPN teardown: arm bounded per-(requestId, generation) verifier (ZERO endless polling!)
+      const stopGen: number = vpnSnap.generation;
+      const stopReqId: string = vpnSnap.requestId;
+      this.stopVerifier.beginVerification(
+        stopGen,
+        gen,
+        stopReqId,
+        clearDesire,
+        reason,
+        {
+          performSystemCheck: (expectedGen: number, expectedReqId: string): Promise<VpnProbeSnapshot> =>
+            this.probeService.reconcilePendingStopWithSystemCheck(expectedGen, expectedReqId),
+          readExtensionSnapshot: (): ExtensionRuntimeSnapshot =>
+            this.probeService.getBridge().loadExtensionSnapshot(),
+          readUiControlState: (): UiVpnControlState =>
+            this.probeService.getBridge().loadUiControlState(),
+          getCurrentCtrlGeneration: (): number => this.stateMachine.getActiveGeneration(),
+          onOutcome: (outcome: StopVerifyTickResult): void => {
+            this.handleStopVerifyOutcome(outcome, clearDesire, reason);
+          }
+        }
+      );
     }
     return this.stateMachine.getSnapshot();
+  }
+
+  private handleStopVerifyOutcome(
+    outcome: StopVerifyTickResult,
+    clearDesire: boolean,
+    reason: string
+  ): void {
+    if (this.disposed || outcome.outcome === 'superseded') {
+      return;
+    }
+    const curGen: number = this.stateMachine.getActiveGeneration();
+    if (curGen !== outcome.ctrlGeneration) {
+      return;
+    }
+    const now: number = Date.now();
+    if (outcome.outcome === 'confirmed_stopped') {
+      const note: string = outcome.snapshot !== null && outcome.snapshot.note.length > 0
+        ? outcome.snapshot.note
+        : '延迟复核确认系统 VPN 路由已撤销，断开完成。';
+      this.stateMachine.completeDisconnected(curGen, note, now);
+      this.telemetry.recordDisconnect(reason, now, false);
+      this.pendingStopReason = '';
+      if (clearDesire) {
+        this.rateTracker.reset();
+        if (this.trafficHistoryStore !== null) {
+          this.trafficHistoryStore.endActiveSession(now, reason);
+        }
+        void this.notificationService.cancelCard();
+      } else {
+        void this.pushNotificationUpdate();
+      }
+      if (this.onStatePushHook !== null) {
+        this.onStatePushHook();
+      }
+      return;
+    }
+
+    if (outcome.outcome === 'explicit_failure' || outcome.outcome === 'timeout') {
+      if (outcome.outcome === 'timeout') {
+        this.probeService.recordStopVerifyTimeout(
+          outcome.stopGeneration,
+          outcome.requestId,
+          outcome.errorMessage
+        );
+      }
+      this.stateMachine.enterFailed(curGen, outcome.errorCode, outcome.errorMessage, now);
+      this.telemetry.recordDisconnect(`stop_${outcome.outcome}:${outcome.errorCode}`, now, false);
+      this.pendingStopReason = '';
+      void this.pushNotificationUpdate();
+      if (this.onStatePushHook !== null) {
+        this.onStatePushHook();
+      }
+    }
   }
 
   private executeAutoRecovery(reason: string): Promise<ConnectionStateSnapshot> {
@@ -1268,7 +1493,9 @@ export class ConnectionController {
         this.lastDryRun,
         true,
         this.lastFormalMode,
-        this.lastScopeExpansionConfirmed
+        this.lastScopeExpansionConfirmed,
+        this.lastSmartRouting ?? undefined,
+        this.lastConfirmedScopeFingerprint ?? ''
       );
     });
   }
@@ -1392,7 +1619,7 @@ export class ConnectionController {
       thermalLevel: em.thermalLevel ?? this.lastThermalLevel,
       lastErrorCode: em.lastErrorCode
     };
-    this.telemetry.updateCoreMetrics(snap);
+    this.telemetry.updateCoreMetrics(snap, extSnap.updatedAtMs > 0 ? extSnap.updatedAtMs : Date.now());
     this.hasConsumedCoreMetrics = true;
 
     if (em.sampledAtMs > this.lastConsumedMetricsMs) {

@@ -197,6 +197,14 @@ export class VpnConfigRules {
         prefixLength: 0,
         isDefaultRoute: true
       });
+      if (request.acceptIpv6) {
+        routes.push({
+          destinationAddress: '::',
+          family: 2,
+          prefixLength: 0,
+          isDefaultRoute: true
+        });
+      }
     } else {
       // Safe non-hijacking probe subnet when testing TUN creation without taking default route
       routes.push({

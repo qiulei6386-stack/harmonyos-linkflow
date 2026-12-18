@@ -82,6 +82,9 @@ export interface StabilityTelemetrySnapshot {
   serviceReclaimCount: number;
   authDeniedCount: number;
   activeSessionUptimeMs: number;
+  continuousTunnelUptimeMs: number;
+  postRecoveryUptimeMs: number;
+  lastMetricsSampledAtMs: number;
   cumulativeConnectedDurationMs: number;
   longestOutageMs: number;
   lastEndToEndLatencyMs: number;
@@ -118,6 +121,9 @@ export class TelemetryMetrics {
   private coreAutoProbeCount: number = 0;
 
   private activeConnectedSinceMs: number = 0;
+  private continuousTunnelSinceMs: number = 0;
+  private lastCoreSessionId: number = 0;
+  private lastMetricsSampledAtMs: number = 0;
   private cumulativeConnectedDurationMs: number = 0;
   private longestOutageMs: number = 0;
   private lastEndToEndLatencyMs: number = 0;
@@ -142,6 +148,9 @@ export class TelemetryMetrics {
       this.reconnectSuccessCount += 1;
     }
     this.activeConnectedSinceMs = nowMs;
+    if (this.continuousTunnelSinceMs <= 0 || !isReconnect) {
+      this.continuousTunnelSinceMs = nowMs;
+    }
   }
 
   public recordReconnectAttempt(): void {
@@ -213,8 +222,27 @@ export class TelemetryMetrics {
     this.latestPowerSnapshot = snap;
   }
 
-  public updateCoreMetrics(metrics: CoreRuntimeMetricsSnapshot): void {
+  public updateCoreMetrics(metrics: CoreRuntimeMetricsSnapshot, sampledAtMs: number = Date.now()): void {
+    const prevSessionId: number = this.lastCoreSessionId;
     this.latestCoreMetrics = metrics;
+    this.lastMetricsSampledAtMs = sampledAtMs > 0 ? sampledAtMs : Date.now();
+    if (metrics.running) {
+      if (metrics.sessionId > 0 && prevSessionId > 0 && metrics.sessionId !== prevSessionId) {
+        // Real Go core restart: re-anchor continuous tunnel timer to the new core session start
+        const newStart: number = this.lastMetricsSampledAtMs - (metrics.uptimeMs > 0 ? metrics.uptimeMs : 0);
+        this.continuousTunnelSinceMs = newStart > 0 ? newStart : this.lastMetricsSampledAtMs;
+      } else if (metrics.uptimeMs > 0) {
+        const inferredCoreStart: number = this.lastMetricsSampledAtMs - metrics.uptimeMs;
+        if (this.continuousTunnelSinceMs <= 0 || (inferredCoreStart > 0 && inferredCoreStart < this.continuousTunnelSinceMs)) {
+          this.continuousTunnelSinceMs = inferredCoreStart;
+        }
+      }
+      if (metrics.sessionId > 0) {
+        this.lastCoreSessionId = metrics.sessionId;
+      }
+    } else {
+      this.continuousTunnelSinceMs = 0;
+    }
   }
 
   public updateIoStats(stats: BridgeIoStats): void {
@@ -265,6 +293,18 @@ export class TelemetryMetrics {
     const activeUptime: number = this.activeConnectedSinceMs > 0 && nowMs >= this.activeConnectedSinceMs
       ? nowMs - this.activeConnectedSinceMs
       : 0;
+    const continuousUptime: number = this.continuousTunnelSinceMs > 0 && nowMs >= this.continuousTunnelSinceMs
+      ? nowMs - this.continuousTunnelSinceMs
+      : activeUptime;
+    const coreRunningUptime: number = this.latestCoreMetrics !== null &&
+      this.latestCoreMetrics.running &&
+      this.latestCoreMetrics.uptimeMs > 0
+      ? this.latestCoreMetrics.uptimeMs
+      : 0;
+    const effectiveContinuousUptime: number = continuousUptime > coreRunningUptime
+      ? continuousUptime
+      : coreRunningUptime;
+
     const reasonSummary: Array<string> = [];
     this.reasonHistogram.forEach((count: number, key: string) => {
       reasonSummary.push(`${key}:${count}`);
@@ -307,6 +347,9 @@ export class TelemetryMetrics {
       serviceReclaimCount: this.serviceReclaimCount,
       authDeniedCount: this.authDeniedCount,
       activeSessionUptimeMs: activeUptime,
+      continuousTunnelUptimeMs: effectiveContinuousUptime,
+      postRecoveryUptimeMs: activeUptime,
+      lastMetricsSampledAtMs: this.lastMetricsSampledAtMs,
       cumulativeConnectedDurationMs: this.cumulativeConnectedDurationMs + activeUptime,
       longestOutageMs: this.longestOutageMs,
       lastEndToEndLatencyMs: this.lastEndToEndLatencyMs,
@@ -336,5 +379,6 @@ export class TelemetryMetrics {
       this.cumulativeConnectedDurationMs += (nowMs - this.activeConnectedSinceMs);
     }
     this.activeConnectedSinceMs = 0;
+    this.continuousTunnelSinceMs = 0;
   }
 }

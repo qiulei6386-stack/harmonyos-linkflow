@@ -1,6 +1,17 @@
 import { SplitTunnelMode } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 import { VpnConfigRules } from '../common/VpnConfigRules';
+import {
+  BUILTIN_LAN_DOMAIN_SUFFIXES,
+  FALLBACK_CORE_CN_CIDRS,
+  FALLBACK_CORE_CN_SUFFIXES,
+  SmartRoutingRules
+} from './SmartRoutingRules';
+import type {
+  ServiceGroupsDocument,
+  ServiceSelectionResolution,
+  SmartRoutingSelection
+} from './SmartRoutingRules';
 
 export type AuthorizedProxyProtocol =
   | 'trojan'
@@ -38,6 +49,8 @@ export interface DnsPolicyConfig {
   remoteDnsServer: string;
   remoteDnsType: 'tls' | 'https' | 'udp';
   bypassPrivateCidrs: boolean;
+  /** Optional domestic direct DNS server IP for CN/LAN split DNS (defaults to bootstrapServerIp). */
+  directDnsServerIp?: string;
 }
 
 export interface TunRuntimeConfig {
@@ -46,6 +59,8 @@ export interface TunRuntimeConfig {
   stack: 'gvisor' | 'system' | 'mixed';
   splitMode: SplitTunnelMode;
   splitBundleNames: Array<string>;
+  acceptIpv6?: boolean;
+  tunIpv6AddressCidr?: string;
 }
 
 export interface ConfigValidationResult {
@@ -80,8 +95,17 @@ export interface SingBoxDnsServerConfig {
   domain_resolver?: string;
 }
 
+export interface SingBoxDnsRuleConfig {
+  domain?: Array<string>;
+  domain_suffix?: Array<string>;
+  rule_set?: Array<string>;
+  action: string;
+  server?: string;
+}
+
 export interface SingBoxDnsConfig {
   servers: Array<SingBoxDnsServerConfig>;
+  rules?: Array<SingBoxDnsRuleConfig>;
   final: string;
 }
 
@@ -128,10 +152,28 @@ export interface SingBoxOutboundConfig {
   tls?: SingBoxTlsConfig;
 }
 
+export interface SingBoxHeadlessRuleEntry {
+  domain?: Array<string>;
+  domain_suffix?: Array<string>;
+  ip_cidr?: Array<string>;
+}
+
+export interface SingBoxRuleSetConfig {
+  type: 'inline' | 'local';
+  tag: string;
+  format?: 'source' | 'binary';
+  path?: string;
+  rules?: Array<SingBoxHeadlessRuleEntry>;
+}
+
 export interface SingBoxRouteRuleConfig {
   protocol?: string;
   action?: string;
   ip_is_private?: boolean;
+  domain?: Array<string>;
+  domain_suffix?: Array<string>;
+  ip_cidr?: Array<string>;
+  rule_set?: Array<string>;
   outbound?: string;
 }
 
@@ -140,6 +182,7 @@ export interface SingBoxRouteConfig {
   default_domain_resolver: string;
   final: string;
   rules: Array<SingBoxRouteRuleConfig>;
+  rule_set?: Array<SingBoxRuleSetConfig>;
 }
 
 export interface SingBoxClashApiConfig {
@@ -376,7 +419,11 @@ export class ProfileConfigManager {
   public static buildSingBoxConfig(
     profile: AuthorizedOutboundProfile,
     dnsPolicy: DnsPolicyConfig,
-    tunConfig: TunRuntimeConfig
+    tunConfig: TunRuntimeConfig,
+    smartRouting?: SmartRoutingSelection,
+    serviceGroups?: ServiceGroupsDocument,
+    cnDomainsPath: string = '',
+    cnIpPath: string = ''
   ): BuiltSingBoxConfig {
     const pVal: ConfigValidationResult = ProfileConfigManager.validateProfile(profile);
     const dtVal: ConfigValidationResult = ProfileConfigManager.validateDnsAndTun(dnsPolicy, tunConfig);
@@ -402,22 +449,24 @@ export class ProfileConfigManager {
       type: 'direct',
       tag: 'direct'
     };
-    // sing-box 1.14+: protocol sniffing moved from inbound fields to explicit route rule action='sniff'
-    // placed before protocol='dns' hijack-dns.
-    const routeRules: Array<SingBoxRouteRuleConfig> = [
-      { action: 'sniff' },
-      { protocol: 'dns', action: 'hijack-dns' }
-    ];
-    if (dnsPolicy.bypassPrivateCidrs) {
-      routeRules.push({ ip_is_private: true, outbound: 'direct' });
-    }
+
+    const bootstrapIp: string = dnsPolicy.bootstrapServerIp.trim();
+    const directDnsIp: string = dnsPolicy.directDnsServerIp !== undefined &&
+      VpnConfigRules.isValidIpv4Address(dnsPolicy.directDnsServerIp)
+      ? dnsPolicy.directDnsServerIp.trim()
+      : bootstrapIp;
 
     // sing-box 1.14+ deprecates setting detour='direct' on DNS servers when direct has no options.
-    // Leaving detour unset routes bootstrap DNS directly through the protected physical interface.
+    // Leaving detour unset routes bootstrap & direct DNS through the protected physical interface.
     const bootstrapServer: SingBoxDnsServerConfig = {
       tag: 'dns-bootstrap',
       type: 'udp',
-      server: dnsPolicy.bootstrapServerIp.trim()
+      server: bootstrapIp
+    };
+    const directDnsServer: SingBoxDnsServerConfig = {
+      tag: 'dns-direct',
+      type: 'udp',
+      server: directDnsIp
     };
     const remoteServer: SingBoxDnsServerConfig = {
       tag: 'dns-remote',
@@ -426,15 +475,206 @@ export class ProfileConfigManager {
       detour: 'proxy',
       domain_resolver: 'dns-bootstrap'
     };
+
+    const tunAddresses: Array<string> = [tunConfig.tunAddressCidr];
+    if (tunConfig.acceptIpv6 === true) {
+      const v6Cidr: string = tunConfig.tunIpv6AddressCidr !== undefined && tunConfig.tunIpv6AddressCidr.indexOf('/') > 0
+        ? tunConfig.tunIpv6AddressCidr.trim()
+        : 'fd88:1088::2/126';
+      tunAddresses.push(v6Cidr);
+    }
     const tunInbound: SingBoxTunInboundConfig = {
       type: 'tun',
       tag: 'tun-in',
-      address: [tunConfig.tunAddressCidr],
+      address: tunAddresses,
       mtu: tunConfig.mtu,
       auto_route: false,
       strict_route: false,
       stack: tunConfig.stack
     };
+
+    // sing-box 1.14+: protocol sniffing moved from inbound fields to explicit route rule action='sniff'
+    // placed before protocol='dns' hijack-dns.
+    const routeRules: Array<SingBoxRouteRuleConfig> = [
+      { action: 'sniff' },
+      { protocol: 'dns', action: 'hijack-dns' }
+    ];
+    const dnsRules: Array<SingBoxDnsRuleConfig> = [];
+    const ruleSets: Array<SingBoxRuleSetConfig> = [];
+    let routeFinal: string = 'proxy';
+    let dnsFinal: string = 'dns-remote';
+    const dnsServers: Array<SingBoxDnsServerConfig> = [bootstrapServer, remoteServer];
+
+    if (smartRouting === undefined) {
+      // Legacy Stage 2 / probe direct-pass behavior (preserved for backward compatibility)
+      if (dnsPolicy.bypassPrivateCidrs) {
+        routeRules.push({ ip_is_private: true, outbound: 'direct' });
+      }
+    } else {
+      dnsServers.splice(1, 0, directDnsServer);
+      const svcDoc: ServiceGroupsDocument = serviceGroups !== undefined
+        ? serviceGroups
+        : SmartRoutingRules.createBuiltinServiceGroups();
+      const svcResolved: ServiceSelectionResolution = SmartRoutingRules.resolveSelectedServices(
+        svcDoc,
+        smartRouting.enabledServiceIds
+      );
+
+      // Priority 1: User explicit direct domain exceptions -> direct + dns-direct
+      if (smartRouting.userDirectDomains.length > 0) {
+        routeRules.push({
+          domain_suffix: smartRouting.userDirectDomains.slice(),
+          outbound: 'direct'
+        });
+        dnsRules.push({
+          domain_suffix: smartRouting.userDirectDomains.slice(),
+          action: 'route',
+          server: 'dns-direct'
+        });
+      }
+
+      // Priority 2: User explicit proxy domain exceptions -> proxy + dns-remote
+      if (smartRouting.userProxyDomains.length > 0) {
+        routeRules.push({
+          domain_suffix: smartRouting.userProxyDomains.slice(),
+          outbound: 'proxy'
+        });
+        dnsRules.push({
+          domain_suffix: smartRouting.userProxyDomains.slice(),
+          action: 'route',
+          server: 'dns-remote'
+        });
+      }
+
+      // Priority 3: LAN / Private IPv4+IPv6 & local domains -> direct + dns-direct
+      if (dnsPolicy.bypassPrivateCidrs) {
+        routeRules.push({ ip_is_private: true, outbound: 'direct' });
+      }
+      routeRules.push({
+        domain_suffix: BUILTIN_LAN_DOMAIN_SUFFIXES.slice(),
+        outbound: 'direct'
+      });
+      dnsRules.push({
+        domain_suffix: BUILTIN_LAN_DOMAIN_SUFFIXES.slice(),
+        action: 'route',
+        server: 'dns-direct'
+      });
+
+      // Priority 4: Designated enabled overseas service groups -> proxy + dns-remote
+      // Split domain rule-set (`lf-services-proxy`) and IP rule-set (`lf-services-proxy-ip`) strictly
+      // so sing-box v1.14.9 DNS rules NEVER reference an ip_cidr rule-set!
+      if (svcResolved.domains.length > 0 || svcResolved.domainSuffixes.length > 0) {
+        const svcDomainEntry: SingBoxHeadlessRuleEntry = {};
+        if (svcResolved.domains.length > 0) {
+          svcDomainEntry.domain = svcResolved.domains;
+        }
+        if (svcResolved.domainSuffixes.length > 0) {
+          svcDomainEntry.domain_suffix = svcResolved.domainSuffixes;
+        }
+        ruleSets.push({
+          type: 'inline',
+          tag: 'lf-services-proxy',
+          rules: [svcDomainEntry]
+        });
+        routeRules.push({
+          rule_set: ['lf-services-proxy'],
+          outbound: 'proxy'
+        });
+        dnsRules.push({
+          rule_set: ['lf-services-proxy'],
+          action: 'route',
+          server: 'dns-remote'
+        });
+      }
+      if (svcResolved.ipCidrs.length > 0) {
+        ruleSets.push({
+          type: 'inline',
+          tag: 'lf-services-proxy-ip',
+          rules: [{ ip_cidr: svcResolved.ipCidrs }]
+        });
+        routeRules.push({
+          rule_set: ['lf-services-proxy-ip'],
+          outbound: 'proxy'
+        });
+      }
+
+      // Priority 5: Domestic CN domains & CN IPv4+IPv6 -> direct + dns-direct
+      // Active in both `overseas_proxy` ("智能分流 · 国内直连") and `designated_only` ("仅指定服务").
+      if (smartRouting.routingPolicy !== 'global_proxy') {
+        if (cnDomainsPath.trim().length > 0) {
+          ruleSets.push({
+            type: 'local',
+            tag: 'lf-cn-domains',
+            format: 'source',
+            path: cnDomainsPath.trim()
+          });
+        } else {
+          ruleSets.push({
+            type: 'inline',
+            tag: 'lf-cn-domains',
+            rules: [{ domain_suffix: FALLBACK_CORE_CN_SUFFIXES.slice() }]
+          });
+        }
+
+        if (cnIpPath.trim().length > 0) {
+          ruleSets.push({
+            type: 'local',
+            tag: 'lf-cn-ip',
+            format: 'source',
+            path: cnIpPath.trim()
+          });
+        } else {
+          ruleSets.push({
+            type: 'inline',
+            tag: 'lf-cn-ip',
+            rules: [{ ip_cidr: FALLBACK_CORE_CN_CIDRS.slice() }]
+          });
+        }
+
+        routeRules.push({
+          rule_set: ['lf-cn-domains'],
+          outbound: 'direct'
+        });
+        routeRules.push({
+          rule_set: ['lf-cn-ip'],
+          outbound: 'direct'
+        });
+        dnsRules.push({
+          rule_set: ['lf-cn-domains'],
+          action: 'route',
+          server: 'dns-direct'
+        });
+      }
+
+      // Priority 6: Unmatched fallback policy (explicitly distinguished)
+      if (smartRouting.routingPolicy === 'designated_only') {
+        routeFinal = 'direct';
+        dnsFinal = 'dns-direct';
+      } else {
+        routeFinal = 'proxy';
+        dnsFinal = 'dns-remote';
+      }
+    }
+
+    const dnsBlock: SingBoxDnsConfig = {
+      servers: dnsServers,
+      final: dnsFinal
+    };
+    if (dnsRules.length > 0) {
+      dnsBlock.rules = dnsRules;
+    }
+
+    const routeBlock: SingBoxRouteConfig = {
+      // Required in sing-box v1.14.9 so common/dialer/default.go invokes PlatformInterface.AutoDetectInterfaceControl(fd)
+      // -> OH_NetConn_BindSocket + offline dial abort gate on every outbound socket.
+      auto_detect_interface: true,
+      default_domain_resolver: 'dns-bootstrap',
+      final: routeFinal,
+      rules: routeRules
+    };
+    if (ruleSets.length > 0) {
+      routeBlock.rule_set = ruleSets;
+    }
 
     const configObj: SingBoxDocumentConfig = {
       log: {
@@ -445,29 +685,22 @@ export class ProfileConfigManager {
       certificate: {
         store: 'mozilla'
       },
-      dns: {
-        servers: [bootstrapServer, remoteServer],
-        final: 'dns-remote'
-      },
+      dns: dnsBlock,
       inbounds: [tunInbound],
       outbounds: [proxyOutbound, directOutbound],
-      route: {
-        // Required in sing-box v1.14.9 so common/dialer/default.go invokes PlatformInterface.AutoDetectInterfaceControl(fd)
-        // -> OH_NetConn_BindSocket + offline dial abort gate on every outbound socket.
-        auto_detect_interface: true,
-        default_domain_resolver: 'dns-bootstrap',
-        final: 'proxy',
-        rules: routeRules
-      }
+      route: routeBlock
     };
 
     const jsonText: string = JSON.stringify(configObj, null, 2);
     const deepCheck: ConfigValidationResult = ProfileConfigManager.validateConfigJson(jsonText);
+    const routingNote: string = smartRouting !== undefined
+      ? ` routing=${smartRouting.routingPolicy} svc=${smartRouting.enabledServiceIds.length}`
+      : '';
     return {
       valid: deepCheck.valid,
       isDryRunOnly: false,
       configJson: jsonText,
-      sanitizedSummary: ProfileConfigManager.sanitizeProfileSummary(profile),
+      sanitizedSummary: `${ProfileConfigManager.sanitizeProfileSummary(profile)}${routingNote}`,
       validation: deepCheck
     };
   }
@@ -577,20 +810,56 @@ export class ProfileConfigManager {
       }
     }
 
+    const dnsServerTags: Set<string> = new Set<string>();
     const dnsCfg: SingBoxDnsConfig | undefined = parsed.dns;
     if (dnsCfg === undefined || !Array.isArray(dnsCfg.servers) || dnsCfg.servers.length === 0) {
       errors.push('dns.servers must contain at least one resolver');
+    } else {
+      for (let i = 0; i < dnsCfg.servers.length; i++) {
+        dnsServerTags.add(dnsCfg.servers[i].tag);
+      }
+      if (typeof dnsCfg.final === 'string' && dnsCfg.final.length > 0 && !dnsServerTags.has(dnsCfg.final)) {
+        errors.push(`dns.final '${dnsCfg.final}' does not match any declared dns.servers tag`);
+      }
     }
 
+    const outboundTags: Set<string> = new Set<string>();
     const outbounds: Array<SingBoxOutboundConfig> | undefined = parsed.outbounds;
     if (!Array.isArray(outbounds) || outbounds.length === 0) {
       errors.push('outbounds must be non-empty');
+    } else {
+      for (let i = 0; i < outbounds.length; i++) {
+        if (typeof outbounds[i].tag === 'string') {
+          outboundTags.add(outbounds[i].tag);
+        }
+      }
     }
 
     const routeCfg: SingBoxRouteConfig | undefined = parsed.route;
+    const ruleSetTags: Set<string> = new Set<string>();
+    const ipOnlyRuleSetTags: Set<string> = new Set<string>();
     if (routeCfg === undefined) {
       errors.push('route section is required');
     } else {
+      if (typeof routeCfg.final === 'string' && routeCfg.final.length > 0 && !outboundTags.has(routeCfg.final)) {
+        errors.push(`route.final '${routeCfg.final}' does not match any declared outbound tag`);
+      }
+      if (Array.isArray(routeCfg.rule_set)) {
+        for (let i = 0; i < routeCfg.rule_set.length; i++) {
+          const rs: SingBoxRuleSetConfig = routeCfg.rule_set[i];
+          if (typeof rs.tag !== 'string' || rs.tag.length === 0) {
+            errors.push('route.rule_set entry missing tag');
+          } else {
+            ruleSetTags.add(rs.tag);
+            if (rs.tag.indexOf('-ip') >= 0) {
+              ipOnlyRuleSetTags.add(rs.tag);
+            }
+          }
+          if (rs.type === 'local' && (rs.path === undefined || rs.path.trim().length === 0)) {
+            errors.push(`local rule_set '${rs.tag}' missing path`);
+          }
+        }
+      }
       const rules: Array<SingBoxRouteRuleConfig> | undefined = routeCfg.rules;
       let hasHijackDns: boolean = false;
       if (Array.isArray(rules)) {
@@ -599,6 +868,13 @@ export class ProfileConfigManager {
           if (r.action === 'hijack-dns' || r.protocol === 'dns') {
             hasHijackDns = true;
           }
+          if (Array.isArray(r.rule_set)) {
+            for (let k = 0; k < r.rule_set.length; k++) {
+              if (!ruleSetTags.has(r.rule_set[k])) {
+                errors.push(`route.rules references undeclared rule_set '${r.rule_set[k]}'`);
+              }
+            }
+          }
         }
       }
       if (!hasHijackDns) {
@@ -606,6 +882,27 @@ export class ProfileConfigManager {
       }
       if (routeCfg.auto_detect_interface === false) {
         warnings.push('auto_detect_interface=false disables per-socket AutoDetectInterfaceControl / OH_NetConn_BindSocket protection');
+      }
+    }
+
+    // Verify sing-box v1.14.9 DNS rules only reference declared servers & domain-only rule_sets
+    if (dnsCfg !== undefined && Array.isArray(dnsCfg.rules)) {
+      for (let i = 0; i < dnsCfg.rules.length; i++) {
+        const dr: SingBoxDnsRuleConfig = dnsCfg.rules[i];
+        if (dr.server !== undefined && dr.server.length > 0 && !dnsServerTags.has(dr.server)) {
+          errors.push(`dns.rules references undeclared server '${dr.server}'`);
+        }
+        if (Array.isArray(dr.rule_set)) {
+          for (let k = 0; k < dr.rule_set.length; k++) {
+            const rsTag: string = dr.rule_set[k];
+            if (!ruleSetTags.has(rsTag)) {
+              errors.push(`dns.rules references undeclared rule_set '${rsTag}'`);
+            }
+            if (ipOnlyRuleSetTags.has(rsTag)) {
+              errors.push(`dns.rules must not reference IP-only rule_set '${rsTag}' without match_response in sing-box 1.14+`);
+            }
+          }
+        }
       }
     }
 

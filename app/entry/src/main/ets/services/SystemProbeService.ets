@@ -149,27 +149,135 @@ export class SystemProbeService {
 
   public async refreshSnapshotWithSystemCheck(): Promise<VpnProbeSnapshot> {
     const current: VpnProbeSnapshot = this.readSnapshot();
+    const uiControl: UiVpnControlState = this.bridge.loadUiControlState();
     if (
       current.phase === Stage1ProbePhase.STOPPING ||
-      current.phase === Stage1ProbePhase.TUN_PROBE_ACTIVE
+      current.phase === Stage1ProbePhase.TUN_PROBE_ACTIVE ||
+      (uiControl.desiredAction === DesiredVpnAction.STOP && uiControl.phase === Stage1ProbePhase.STOPPING)
     ) {
+      const checkGen: number = uiControl.generation;
+      const checkReqId: string = uiControl.requestId;
       this.lastOsVpnCheck = await this.checkSystemVpnActive();
-      const uiControl: UiVpnControlState = this.bridge.loadUiControlState();
+      const latestUi: UiVpnControlState = this.bridge.loadUiControlState();
       if (
-        uiControl.desiredAction === DesiredVpnAction.STOP &&
-        uiControl.stopConfirmedBySystem &&
+        latestUi.desiredAction === DesiredVpnAction.STOP &&
+        latestUi.generation === checkGen &&
+        (checkReqId.length === 0 || latestUi.requestId === checkReqId) &&
+        latestUi.stopConfirmedBySystem &&
         this.lastOsVpnCheck === SystemVpnActiveCheck.NO_VPN
       ) {
-        this.finalizeExtensionSnapshotAfterOsStop(uiControl.generation, uiControl.requestId);
+        this.finalizeExtensionSnapshotAfterOsStop(latestUi.generation, latestUi.requestId);
+        const latestExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+        if (latestExt.destroyResult !== VpnDestroyResult.FAILED) {
+          const settledUi: UiVpnControlState = {
+            generation: latestUi.generation,
+            requestId: latestUi.requestId,
+            desiredAction: DesiredVpnAction.STOP,
+            phase: Stage1ProbePhase.IDLE,
+            connectionStateMirror: ConnectionState.DISCONNECTED,
+            authorizationGranted: latestUi.authorizationGranted,
+            activeSplitMode: latestUi.activeSplitMode,
+            stopConfirmedBySystem: true,
+            lastErrorCode: 0,
+            lastErrorMessage: '',
+            updatedAtMs: Date.now(),
+            note: `stopVpnExtensionAbility confirmed and delayed OS check verified NO_VPN (gen=${latestUi.generation}).`
+          };
+          this.bridge.saveUiControlState(settledUi);
+          this.appendUiEvent('vpn', 'info', 0, `Delayed stop verification converged to IDLE/DISCONNECTED (gen=${latestUi.generation})`);
+        }
       }
     }
     return this.bridge.loadReconciledSnapshot(this.lastOsVpnCheck);
+  }
+
+  public async reconcilePendingStopWithSystemCheck(
+    expectedStopGen: number,
+    expectedRequestId: string
+  ): Promise<VpnProbeSnapshot> {
+    const beforeUi: UiVpnControlState = this.bridge.loadUiControlState();
+    if (
+      beforeUi.desiredAction !== DesiredVpnAction.STOP ||
+      beforeUi.generation !== expectedStopGen ||
+      (expectedRequestId.length > 0 && beforeUi.requestId !== expectedRequestId)
+    ) {
+      return this.readSnapshot();
+    }
+    const osCheck: SystemVpnActiveCheck = await this.checkSystemVpnActive();
+    const afterUi: UiVpnControlState = this.bridge.loadUiControlState();
+    // Stale callback guard: if a newer session started while checkSystemVpnActive() was awaiting, ignore!
+    if (
+      afterUi.desiredAction !== DesiredVpnAction.STOP ||
+      afterUi.generation !== expectedStopGen ||
+      (expectedRequestId.length > 0 && afterUi.requestId !== expectedRequestId)
+    ) {
+      return this.readSnapshot();
+    }
+    this.lastOsVpnCheck = osCheck;
+    if (afterUi.stopConfirmedBySystem && osCheck === SystemVpnActiveCheck.NO_VPN) {
+      this.finalizeExtensionSnapshotAfterOsStop(afterUi.generation, afterUi.requestId);
+      const latestExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+      if (latestExt.destroyResult !== VpnDestroyResult.FAILED) {
+        const settledUi: UiVpnControlState = {
+          generation: afterUi.generation,
+          requestId: afterUi.requestId,
+          desiredAction: DesiredVpnAction.STOP,
+          phase: Stage1ProbePhase.IDLE,
+          connectionStateMirror: ConnectionState.DISCONNECTED,
+          authorizationGranted: afterUi.authorizationGranted,
+          activeSplitMode: afterUi.activeSplitMode,
+          stopConfirmedBySystem: true,
+          lastErrorCode: 0,
+          lastErrorMessage: '',
+          updatedAtMs: Date.now(),
+          note: `stopVpnExtensionAbility confirmed and bounded re-check verified NO_VPN (gen=${afterUi.generation}).`
+        };
+        this.bridge.saveUiControlState(settledUi);
+        this.appendUiEvent('vpn', 'info', 0, `Bounded stop re-check converged to IDLE/DISCONNECTED (gen=${afterUi.generation})`);
+      }
+    }
+    return this.bridge.loadReconciledSnapshot(this.lastOsVpnCheck);
+  }
+
+  public recordStopVerifyTimeout(stopGen: number, reqId: string, errorMessage: string): void {
+    const latestUi: UiVpnControlState = this.bridge.loadUiControlState();
+    if (
+      latestUi.desiredAction !== DesiredVpnAction.STOP ||
+      latestUi.generation !== stopGen ||
+      (reqId.length > 0 && latestUi.requestId !== reqId)
+    ) {
+      return;
+    }
+    const latestExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+    if (latestExt.destroyResult === VpnDestroyResult.FAILED) {
+      return;
+    }
+    const timeoutUi: UiVpnControlState = {
+      generation: latestUi.generation,
+      requestId: latestUi.requestId,
+      desiredAction: DesiredVpnAction.STOP,
+      phase: Stage1ProbePhase.ERROR,
+      connectionStateMirror: ConnectionState.FAILED,
+      authorizationGranted: latestUi.authorizationGranted,
+      activeSplitMode: latestUi.activeSplitMode,
+      stopConfirmedBySystem: false,
+      lastErrorCode: -2010,
+      lastErrorMessage: errorMessage,
+      updatedAtMs: Date.now(),
+      note: errorMessage
+    };
+    this.bridge.saveUiControlState(timeoutUi);
+    this.appendUiEvent('vpn', 'error', -2010, errorMessage);
   }
 
   private finalizeExtensionSnapshotAfterOsStop(stopGen: number, reqId: string): void {
     const latestExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
     // Never overwrite an explicit VpnConnection.destroy() failure reported by the extension.
     if (latestExt.destroyResult === VpnDestroyResult.FAILED) {
+      return;
+    }
+    // Guard against clobbering a newer session started after this stop generation.
+    if (latestExt.generation > stopGen) {
       return;
     }
     const needsTerminalSync: boolean = latestExt.extensionAlive ||
@@ -310,7 +418,12 @@ export class SystemProbeService {
     tunAddress: string,
     prefixLength: number,
     scopeExpansionConfirmed: boolean,
-    autoReconnectEnabled: boolean
+    autoReconnectEnabled: boolean,
+    confirmedScopeFingerprint: string = '',
+    routingPolicy: 'designated_only' | 'overseas_proxy' | 'global_proxy' = 'overseas_proxy',
+    enabledServiceIds: Array<string> = [],
+    userProxyDomains: Array<string> = [],
+    userDirectDomains: Array<string> = []
   ): Promise<VpnProbeSnapshot> {
     return this.startVpnInternal(
       splitMode,
@@ -326,7 +439,12 @@ export class SystemProbeService {
       prefixLength,
       false,
       scopeExpansionConfirmed,
-      autoReconnectEnabled
+      autoReconnectEnabled,
+      confirmedScopeFingerprint,
+      routingPolicy,
+      enabledServiceIds,
+      userProxyDomains,
+      userDirectDomains
     );
   }
 
@@ -344,7 +462,12 @@ export class SystemProbeService {
     prefixLength: number,
     isProbeSession: boolean,
     scopeExpansionConfirmed: boolean,
-    autoReconnectEnabled: boolean
+    autoReconnectEnabled: boolean,
+    confirmedScopeFingerprint: string = '',
+    routingPolicy: 'designated_only' | 'overseas_proxy' | 'global_proxy' = 'overseas_proxy',
+    enabledServiceIds: Array<string> = [],
+    userProxyDomains: Array<string> = [],
+    userDirectDomains: Array<string> = []
   ): Promise<VpnProbeSnapshot> {
     const myGen: number = ++this.sessionGeneration;
     const now: number = Date.now();
@@ -369,6 +492,11 @@ export class SystemProbeService {
       desiredPowerMode: desiredPowerMode,
       isProbeSession: isProbeSession,
       scopeExpansionConfirmed: scopeExpansionConfirmed,
+      confirmedScopeFingerprint: confirmedScopeFingerprint,
+      routingPolicy: routingPolicy,
+      enabledServiceIds: enabledServiceIds.slice(),
+      userProxyDomains: userProxyDomains.slice(),
+      userDirectDomains: userDirectDomains.slice(),
       autoReconnectEnabled: autoReconnectEnabled
     };
 

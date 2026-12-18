@@ -85,6 +85,16 @@ export interface VpnProbeRequest {
   isProbeSession?: boolean;
   /** Explicit user confirmation when formal client expands split scope beyond conservative browser-only default. */
   scopeExpansionConfirmed?: boolean;
+  /** Canonical scope fingerprint bound across UI, persistence, and VPN Extension (prevents confirmation reuse). */
+  confirmedScopeFingerprint?: string;
+  /** Active sing-box routing fallback policy for formal client sessions. */
+  routingPolicy?: 'designated_only' | 'overseas_proxy' | 'global_proxy';
+  /** Explicitly enabled overseas service IDs bound into the scope fingerprint. */
+  enabledServiceIds?: Array<string>;
+  /** User-specified forced proxy domain exceptions bound into the scope fingerprint. */
+  userProxyDomains?: Array<string>;
+  /** User-specified forced direct domain exceptions bound into the scope fingerprint. */
+  userDirectDomains?: Array<string>;
   /** Controls whether VPN Extension auto-reconnects on transient faults / network switches. */
   autoReconnectEnabled?: boolean;
 }
