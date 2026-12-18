@@ -14,7 +14,9 @@
 | **sing-tun** | `https://github.com/SagerNet/sing-tun` | `v0.9.7-0.20261210153310-9920e8469dfc` | 同 module pseudo-version | `GPL-3.0-or-later` | 接管系统 VPN 返回的 TUN 文件描述符并运行 gVisor/System TUN 栈 |
 | **sing** | `https://github.com/SagerNet/sing` | `v0.9.7-0.20261206004712-46da6330808e` | 同 module pseudo-version | `GPL-3.0-or-later` | `sing-box` 基础网络原语、控制接口与异常工具 |
 | **ohos-go 工具链** | `https://github.com/star4277/ohos-go` | `v1.26.5-beta1` | `19667c7abfc332f848b5bd1f293e4aeb0e9991a9` | `BSD-3-Clause` | 提供 `GOOS=openharmony` `GOARCH=arm64` 及 musl 兼容 **TLSDESC** 动态库编译支持 |
-| **Mozilla CA Roots** | `with_embedded_certificate` / Mozilla NSS |随 `sing-box v1.14.9` 构建标签内嵌 | - | `MPL-2.0` | 在 HarmonyOS 沙箱缺少 Go 系统根证书目录时提供 TLS CA 校验 |
+| **Mozilla CA Roots** | `with_embedded_certificate` / Mozilla NSS | 随 `sing-box v1.14.9` 构建标签内嵌 | - | `MPL-2.0` | 在 HarmonyOS 沙箱缺少 Go 系统根证书目录时提供 TLS CA 校验 |
+| **v2fly/domain-list-community** | `https://github.com/v2fly/domain-list-community` | `2026-12-17` snapshot | `a66d7331c93a0268eb9517b57ca288d1e05f9722` | `MIT` | 离线版本化国内直连域名规则与 OpenAI / Google / YouTube 服务分组域名规则（完整许可见 `third_party/licenses/v2fly-domain-list-community-MIT.txt`） |
+| **gaoyifan/china-operator-ip** | `https://github.com/gaoyifan/china-operator-ip` | `ip-lists` `2026-12-17` | `7d63891590b4c2547c00cdaacc9870c8f2f42599` | `MIT` | 基于 BGP 路由观测的中国大陆 IPv4 + IPv6 地址段规则（`china.txt`、`china6.txt`，完整许可见 `third_party/licenses/gaoyifan-china-operator-ip-MIT.txt`） |
 
 > **禁止事项**：
 > - `sing-box` LICENSE 附加条款要求衍生作品**不得未经许可使用 `sing-box` 名称或暗示官方关联**，本工程对外部二进制与界面统一命名为 **`LinkFlow`** / `libsingbox.so`（仅内部适配桥接标识源码来源），严禁冒用 `sing-box` 官方品牌发布。
@@ -26,3 +28,5 @@
 
 - 本期桥接代码位于 [core/linkflow-singbox/](core/linkflow-singbox/) 与 [app/entry/src/main/cpp/](app/entry/src/main/cpp/)，通过标准 `adapter.PlatformInterface` 与 cgo C-ABI 对接，**尽量避免修改 `sing-box` 上游核心文件**。
 - 如后续真机测试确需对上游 `sing-box` 或 `ohos-go` 施加源码补丁，所有 `.patch` 文件与 SHA-256 校验值必须放入 [third_party/patches/](third_party/patches/) 并同步登记至 [third_party/sing-box-lock.json](third_party/sing-box-lock.json)。
+- 离线智能分流规则包位于 [app/entry/src/main/resources/rawfile/rules/](app/entry/src/main/resources/rawfile/rules/)，由 [scripts/build_routing_rule_pack.py](scripts/build_routing_rule_pack.py) 从上述 MIT 许可上游生成并校验 SHA-256，不依赖未声明许可的数据源。
+

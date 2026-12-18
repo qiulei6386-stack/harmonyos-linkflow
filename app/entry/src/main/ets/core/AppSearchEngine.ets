@@ -1,0 +1,394 @@
+import {
+  APP_CATALOG_CATEGORIES,
+  APP_CATALOG_VERSION,
+  createBuiltinAppCatalogCandidates
+} from './AppSearchCatalogData';
+import type { AppCatalogCandidate, CatalogIdentityStatus } from './AppSearchCatalogData';
+import { VpnConfigRules } from '../common/VpnConfigRules';
+
+export interface VerifiedAppIdentityRecord {
+  stableId: string;
+  bundleName: string;
+  sourceZh: string;
+  verifiedDate: string;
+  platformVersion: string;
+}
+
+export interface LocalUserAliasRecord {
+  stableId: string;
+  alias: string;
+}
+
+export type AppSearchMatchKind =
+  | 'exact_name'
+  | 'exact_alias'
+  | 'exact_compact'
+  | 'exact_pinyin'
+  | 'prefix_name'
+  | 'prefix_alias'
+  | 'substring'
+  | 'browse';
+
+export interface AppSearchResultItem {
+  candidate: AppCatalogCandidate;
+  effectiveIdentityStatus: CatalogIdentityStatus;
+  effectiveBundleName: string;
+  effectiveIdentitySourceZh: string;
+  installStateZh: string;
+  matchScore: number;
+  matchKind: AppSearchMatchKind;
+  matchedTerm: string;
+}
+
+export interface AnonymousAppSuggestionDraft {
+  schemaVersion: number;
+  publicAppName: string;
+  catalogVersion: string;
+  platformNote: string;
+  privacyNoticeZh: string;
+}
+
+/**
+ * Pure offline local search & disambiguation engine over LinkFlow's 120-candidate App Catalog
+ * (12 categories, 120 entries, 176 aliases from docs/stage2-app-search-candidates.json).
+ *
+ * Strict privacy & API 26 invariants:
+ * - Runs 100% locally in memory; NEVER transmits search terms or installed app lists.
+ * - NEVER guesses Android package names; only binds device-verified HarmonyOS bundleNames.
+ * - Strictly distinguishes three states: catalog identity verification, device install state
+ *   (unknown without privileged API), and actual rule effectiveness.
+ * - Disambiguates QQ vs QQ Music/Browser/Mail/TIM, WeChat vs WeCom/WeRead, and
+ *   WhatsApp vs WhatsApp Business / Web / Shared Container.
+ */
+export class AppSearchEngine {
+  private readonly baseCandidates: Array<AppCatalogCandidate>;
+
+  public constructor(candidates?: Array<AppCatalogCandidate>) {
+    this.baseCandidates = candidates !== undefined ? candidates : createBuiltinAppCatalogCandidates();
+  }
+
+  public getCatalogVersion(): string {
+    return APP_CATALOG_VERSION;
+  }
+
+  public getCategories(): Array<string> {
+    return APP_CATALOG_CATEGORIES.slice();
+  }
+
+  public getAllCandidates(): Array<AppCatalogCandidate> {
+    return this.baseCandidates.slice();
+  }
+
+  public getCandidateById(stableId: string): AppCatalogCandidate | null {
+    for (let i = 0; i < this.baseCandidates.length; i++) {
+      if (this.baseCandidates[i].stableId === stableId) {
+        return this.baseCandidates[i];
+      }
+    }
+    return null;
+  }
+
+  public getCandidateByName(name: string): AppCatalogCandidate | null {
+    const norm: string = AppSearchEngine.normalizeQuery(name);
+    for (let i = 0; i < this.baseCandidates.length; i++) {
+      if (AppSearchEngine.normalizeQuery(this.baseCandidates[i].name) === norm) {
+        return this.baseCandidates[i];
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Normalizes user search input:
+   * - Full-width ASCII (FF01..FF5E) -> half-width ASCII
+   * - Full-width space (3000) -> ASCII space
+   * - Trim & collapse consecutive whitespace
+   * - Lowercase
+   */
+  public static normalizeQuery(raw: string): string {
+    let out: string = '';
+    for (let i = 0; i < raw.length; i++) {
+      const code: number = raw.charCodeAt(i);
+      if (code === 0x3000) {
+        out += ' ';
+      } else if (code >= 0xff01 && code <= 0xff5e) {
+        out += String.fromCharCode(code - 0xfee0);
+      } else {
+        out += raw.charAt(i);
+      }
+    }
+    return out.trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+
+  public static compactNormalized(norm: string): string {
+    return norm.replace(/\s+/g, '');
+  }
+
+  public search(
+    rawQuery: string,
+    categoryFilter: string = 'all',
+    verifiedOverrides: Array<VerifiedAppIdentityRecord> = [],
+    localAliases: Array<LocalUserAliasRecord> = [],
+    batchOneOnly: boolean = false
+  ): Array<AppSearchResultItem> {
+    const normQuery: string = AppSearchEngine.normalizeQuery(rawQuery);
+    const compactQuery: string = AppSearchEngine.compactNormalized(normQuery);
+    const results: Array<AppSearchResultItem> = [];
+
+    for (let i = 0; i < this.baseCandidates.length; i++) {
+      const cand: AppCatalogCandidate = this.baseCandidates[i];
+      if (categoryFilter !== 'all' && categoryFilter.length > 0 && cand.category !== categoryFilter) {
+        continue;
+      }
+      if (batchOneOnly && cand.priorityBatch !== 1) {
+        continue;
+      }
+
+      const identity = this.resolveIdentity(cand, verifiedOverrides);
+
+      if (normQuery.length === 0) {
+        const browseScore: number = cand.priorityBatch === 1 ? 500 : (cand.priorityBatch === 2 ? 300 : 100);
+        results.push({
+          candidate: cand,
+          effectiveIdentityStatus: identity.status,
+          effectiveBundleName: identity.bundleName,
+          effectiveIdentitySourceZh: identity.sourceZh,
+          installStateZh: identity.installStateZh,
+          matchScore: browseScore - i,
+          matchKind: 'browse',
+          matchedTerm: ''
+        });
+        continue;
+      }
+
+      const evalMatch = this.scoreCandidate(cand, normQuery, compactQuery, localAliases);
+      if (evalMatch.score > 0) {
+        results.push({
+          candidate: cand,
+          effectiveIdentityStatus: identity.status,
+          effectiveBundleName: identity.bundleName,
+          effectiveIdentitySourceZh: identity.sourceZh,
+          installStateZh: identity.installStateZh,
+          matchScore: evalMatch.score,
+          matchKind: evalMatch.kind,
+          matchedTerm: evalMatch.term
+        });
+      }
+    }
+
+    results.sort((a: AppSearchResultItem, b: AppSearchResultItem) => {
+      if (b.matchScore !== a.matchScore) {
+        return b.matchScore - a.matchScore;
+      }
+      if (a.candidate.priorityBatch !== b.candidate.priorityBatch) {
+        return a.candidate.priorityBatch - b.candidate.priorityBatch;
+      }
+      if (a.candidate.name.length !== b.candidate.name.length) {
+        return a.candidate.name.length - b.candidate.name.length;
+      }
+      return a.candidate.stableId < b.candidate.stableId ? -1 : (a.candidate.stableId > b.candidate.stableId ? 1 : 0);
+    });
+
+    return results;
+  }
+
+  public getBatchOneQuickStrip(
+    verifiedOverrides: Array<VerifiedAppIdentityRecord> = []
+  ): Array<AppSearchResultItem> {
+    const priorityNames: Array<string> = [
+      'QQ',
+      '微信',
+      'WhatsApp',
+      'ChatGPT',
+      'Google 搜索',
+      '华为浏览器',
+      '企业微信',
+      'YouTube',
+      'Gemini',
+      'QQ音乐'
+    ];
+    const out: Array<AppSearchResultItem> = [];
+    for (let i = 0; i < priorityNames.length; i++) {
+      const cand: AppCatalogCandidate | null = this.getCandidateByName(priorityNames[i]);
+      if (cand === null) {
+        continue;
+      }
+      const identity = this.resolveIdentity(cand, verifiedOverrides);
+      out.push({
+        candidate: cand,
+        effectiveIdentityStatus: identity.status,
+        effectiveBundleName: identity.bundleName,
+        effectiveIdentitySourceZh: identity.sourceZh,
+        installStateZh: identity.installStateZh,
+        matchScore: 1000 - i,
+        matchKind: 'browse',
+        matchedTerm: ''
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Builds a strictly privacy-preserving anonymous suggestion draft containing ONLY the public app name
+   * entered by the user — ZERO device identifiers, ZERO installed app list, ZERO search history.
+   */
+  public static buildAnonymousSuggestionDraft(rawPublicAppName: string): AnonymousAppSuggestionDraft | null {
+    const cleaned: string = rawPublicAppName.trim().replace(/[\r\n\t]+/g, ' ').substring(0, 48);
+    if (cleaned.length === 0) {
+      return null;
+    }
+    return {
+      schemaVersion: 1,
+      publicAppName: cleaned,
+      catalogVersion: APP_CATALOG_VERSION,
+      platformNote: 'HarmonyOS 7.0 (API 26)',
+      privacyNoticeZh: '仅包含用户主动填写的公开应用名称；不包含设备标识、已安装应用清单、搜索历史或任何网络凭据。'
+    };
+  }
+
+  private resolveIdentity(
+    cand: AppCatalogCandidate,
+    overrides: Array<VerifiedAppIdentityRecord>
+  ): IdentityResolution {
+    for (let i = 0; i < overrides.length; i++) {
+      const ov: VerifiedAppIdentityRecord = overrides[i];
+      if (ov.stableId === cand.stableId && VpnConfigRules.isValidBundleName(ov.bundleName)) {
+        return {
+          status: 'device_verified',
+          bundleName: ov.bundleName.trim(),
+          sourceZh: ov.sourceZh.length > 0 ? ov.sourceZh : '已核验鸿蒙真实应用身份',
+          installStateZh: '安装状态未知（API 26 普通权限不扫描全机清单）'
+        };
+      }
+    }
+    if (cand.identityStatus === 'device_verified' && VpnConfigRules.isValidBundleName(cand.verifiedBundleName)) {
+      return {
+        status: 'device_verified',
+        bundleName: cand.verifiedBundleName,
+        sourceZh: cand.identitySourceZh,
+        installStateZh: cand.verifiedBundleName === 'com.huawei.hmos.browser'
+          ? '系统浏览器（真机实测已验证）'
+          : '安装状态未知（API 26 普通权限不扫描全机清单）'
+      };
+    }
+    return {
+      status: 'unverified_candidate',
+      bundleName: '',
+      sourceZh: cand.identitySourceZh,
+      installStateZh: '安装状态未知（绝不等同于未安装）'
+    };
+  }
+
+  private scoreCandidate(
+    cand: AppCatalogCandidate,
+    normQuery: string,
+    compactQuery: string,
+    localAliases: Array<LocalUserAliasRecord>
+  ): CandidateMatchScore {
+    const normName: string = AppSearchEngine.normalizeQuery(cand.name);
+    const compactName: string = AppSearchEngine.compactNormalized(normName);
+    const normPyFull: string = AppSearchEngine.normalizeQuery(cand.pinyinFull);
+    const normPyInit: string = AppSearchEngine.normalizeQuery(cand.pinyinInitials);
+    const batchBonus: number = cand.priorityBatch === 1 ? 15 : (cand.priorityBatch === 2 ? 5 : 0);
+
+    // 1. Exact formal name match (e.g. "QQ", "ｑＱ", "WHATSAPP", "微信", "TIM", "QQ浏览器")
+    if (normName === normQuery) {
+      return { score: 1000 + batchBonus, kind: 'exact_name', term: cand.name };
+    }
+
+    // 2. Exact catalog alias or user local alias match (e.g. "WA", "腾讯QQ", "WeChat", "weixin", "企微", "B站", "谷歌地图", "GPT", "qq mail")
+    for (let i = 0; i < cand.aliases.length; i++) {
+      const aNorm: string = AppSearchEngine.normalizeQuery(cand.aliases[i]);
+      if (aNorm === normQuery) {
+        return { score: 960 + batchBonus, kind: 'exact_alias', term: cand.aliases[i] };
+      }
+    }
+    for (let i = 0; i < localAliases.length; i++) {
+      if (localAliases[i].stableId === cand.stableId) {
+        const laNorm: string = AppSearchEngine.normalizeQuery(localAliases[i].alias);
+        if (laNorm === normQuery) {
+          return { score: 955 + batchBonus, kind: 'exact_alias', term: localAliases[i].alias };
+        }
+      }
+    }
+
+    // 3. Space-collapsed exact name or alias match (e.g. "QQ 音乐" -> "QQ音乐", "qqmail" -> "QQ Mail")
+    if (compactName === compactQuery) {
+      return { score: 930 + batchBonus, kind: 'exact_compact', term: cand.name };
+    }
+    for (let i = 0; i < cand.aliases.length; i++) {
+      const aCompact: string = AppSearchEngine.compactNormalized(AppSearchEngine.normalizeQuery(cand.aliases[i]));
+      if (aCompact === compactQuery) {
+        return { score: 910 + batchBonus, kind: 'exact_compact', term: cand.aliases[i] };
+      }
+    }
+
+    // 4. Exact pinyin full or initials match (e.g. "weixin", "wx", "qywx", "qqyy", "gpt")
+    if (normPyFull === compactQuery && compactQuery.length >= 2) {
+      return { score: 890 + batchBonus, kind: 'exact_pinyin', term: cand.pinyinFull };
+    }
+    if (normPyInit === compactQuery && compactQuery.length >= 2) {
+      return { score: 870 + batchBonus, kind: 'exact_pinyin', term: cand.pinyinInitials };
+    }
+
+    // 5. Prefix match on name / compact name
+    if (normName.startsWith(normQuery) || compactName.startsWith(compactQuery)) {
+      return { score: 650 + batchBonus, kind: 'prefix_name', term: cand.name };
+    }
+
+    // 6. Prefix match on aliases or pinyin (only for queries >= 2 chars to avoid single-letter noise)
+    if (compactQuery.length >= 2) {
+      for (let i = 0; i < cand.aliases.length; i++) {
+        const aNorm: string = AppSearchEngine.normalizeQuery(cand.aliases[i]);
+        const aCompact: string = AppSearchEngine.compactNormalized(aNorm);
+        if (aNorm.startsWith(normQuery) || aCompact.startsWith(compactQuery)) {
+          return { score: 600 + batchBonus, kind: 'prefix_alias', term: cand.aliases[i] };
+        }
+      }
+      if (normPyFull.startsWith(compactQuery)) {
+        return { score: 560 + batchBonus, kind: 'prefix_alias', term: cand.pinyinFull };
+      }
+      if (normPyInit.startsWith(compactQuery)) {
+        return { score: 540 + batchBonus, kind: 'prefix_alias', term: cand.pinyinInitials };
+      }
+    }
+
+    // 7. Substring match on name, aliases, or local aliases (queries >= 2 chars, or CJK >= 1 char)
+    const allowShortCjk: boolean = compactQuery.length === 1 && compactQuery.charCodeAt(0) > 0x7f;
+    if (compactQuery.length >= 2 || allowShortCjk) {
+      if (normName.indexOf(normQuery) >= 0 || compactName.indexOf(compactQuery) >= 0) {
+        return { score: 420 + batchBonus, kind: 'substring', term: cand.name };
+      }
+      for (let i = 0; i < cand.aliases.length; i++) {
+        const aNorm: string = AppSearchEngine.normalizeQuery(cand.aliases[i]);
+        const aCompact: string = AppSearchEngine.compactNormalized(aNorm);
+        if (aNorm.indexOf(normQuery) >= 0 || aCompact.indexOf(compactQuery) >= 0) {
+          return { score: 380 + batchBonus, kind: 'substring', term: cand.aliases[i] };
+        }
+      }
+      for (let i = 0; i < localAliases.length; i++) {
+        if (localAliases[i].stableId === cand.stableId) {
+          const laNorm: string = AppSearchEngine.normalizeQuery(localAliases[i].alias);
+          if (laNorm.indexOf(normQuery) >= 0) {
+            return { score: 370 + batchBonus, kind: 'substring', term: localAliases[i].alias };
+          }
+        }
+      }
+    }
+
+    return { score: 0, kind: 'browse', term: '' };
+  }
+}
+
+interface IdentityResolution {
+  status: CatalogIdentityStatus;
+  bundleName: string;
+  sourceZh: string;
+  installStateZh: string;
+}
+
+interface CandidateMatchScore {
+  score: number;
+  kind: AppSearchMatchKind;
+  term: string;
+}

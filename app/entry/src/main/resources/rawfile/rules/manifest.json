@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "packVersion": "2026.12.18-r1",
+  "builtAtUtc": "2026-12-18T00:20:00Z",
+  "singBoxRuleSetVersion": 3,
+  "upstreams": [
+    {
+      "name": "v2fly/domain-list-community",
+      "repository": "https://github.com/v2fly/domain-list-community",
+      "commitSha": "a66d7331c93a0268eb9517b57ca288d1e05f9722",
+      "license": "MIT",
+      "usage": "CN direct domains (tld-cn, geolocation-cn, major domestic services) and OpenAI/Google/YouTube service domain rules"
+    },
+    {
+      "name": "gaoyifan/china-operator-ip",
+      "repository": "https://github.com/gaoyifan/china-operator-ip",
+      "commitSha": "7d63891590b4c2547c00cdaacc9870c8f2f42599",
+      "license": "MIT",
+      "usage": "BGP-verified China mainland IPv4 (china.txt) and IPv6 (china6.txt) CIDR blocks"
+    }
+  ],
+  "stats": {
+    "cnDomainSuffixCount": 2803,
+    "cnDomainFullCount": 2,
+    "cnIpv4CidrCount": 4131,
+    "cnIpv6CidrCount": 1292,
+    "serviceGroupCount": 3,
+    "serviceItemCount": 18
+  },
+  "files": [
+    {
+      "name": "cn_domains.json",
+      "sizeBytes": 40839,
+      "sha256": "7e6e3b2c0c6ae9f14b16483e221b585789329c3a3ba3475ae5d9f08062dec682"
+    },
+    {
+      "name": "cn_ip.json",
+      "sizeBytes": 98018,
+      "sha256": "0eeaf6395d484d3b3b8c0933933622a6c151b3b89544d732fc7b7a592ba9d685"
+    },
+    {
+      "name": "service_groups.json",
+      "sizeBytes": 24517,
+      "sha256": "732de227c30b2370150c9d91f56a10bb5281a8121ebae2e55202a211862fb30c"
+    }
+  ]
+}

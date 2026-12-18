@@ -14,6 +14,10 @@ export class SandboxFileStorageBackend implements JsonStorageBackend {
     this.ensureDir();
   }
 
+  public getBaseDir(): string {
+    return this.dirPath;
+  }
+
   public readText(key: string): string | null {
     const safeName: string = this.sanitizeKey(key);
     if (safeName.length === 0) {
