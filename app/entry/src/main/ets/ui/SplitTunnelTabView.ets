@@ -5,6 +5,7 @@ import type { ScopeSyncStatus } from '../core/ActiveScopeReceiptTracker';
 import type { AppSearchResultItem } from '../core/AppSearchEngine';
 import type { AppThemeMode } from '../core/AppSettingsStore';
 import type { RulePackStatus } from '../core/RulePackManager';
+import type { StoredProfileMeta } from '../core/ProfileStore';
 import type { ServiceGroupDefinition, ServiceGroupsDocument, ServiceRuleItem } from '../core/SmartRoutingRules';
 import { SplitPlainLanguagePresenter } from '../core/SplitPlainLanguagePresenter';
 import type {
@@ -48,6 +49,8 @@ export struct SplitTunnelTabView {
   @Prop quickShortcutApps: Array<AppSearchResultItem> = [];
   @Prop moreCommonApps: Array<AppSearchResultItem> = [];
   @Prop catalogSearchResults: Array<AppSearchResultItem> = [];
+  @Prop availableNodes: Array<StoredProfileMeta> = [];
+  @Prop primaryProfileId: string = '';
   @Prop appExceptions: Array<AppExceptionRecord> = [];
   @Prop pendingAppNotes: Array<PendingAppNoteRecord> = [];
   @Prop suggestionDraftPreview: string = '';
@@ -197,6 +200,7 @@ export struct SplitTunnelTabView {
   onResetRulePackBaseline: () => void = () => {};
   onCatalogQueryChanged: (query: string, category: string) => void = () => {};
   onSetAppException: (stableId: string, policy: AppExceptionPolicy) => void = () => {};
+  onSetAppTargetNode: (stableId: string, profileId: string, profileName: string) => void = () => {};
   onApplySafePlanForApp: (stableId: string, actionKind: SafePlanActionKind) => void = () => {};
   onRestorePreSafePlanScope: (clearAppStableId: string) => void = () => {};
   onSavePendingAppNote: (publicAppName: string) => void = () => {};
@@ -204,12 +208,13 @@ export struct SplitTunnelTabView {
   onBuildAnonymousSuggestion: (publicAppName: string) => void = () => {};
 
   // Local UI state for collapsible "选择哪些应用使用 VPN", single-row search, 3-way app picker,
-  // collapsible「更多应用」list, conflict inspection / user-confirmed direct-rule removal (Bug 2),
+  // collapsible「更多应用」list, per-app target node selector, conflict inspection (Bug 2),
   // and pre-safe-plan restore preview (Bug 3).
   @State private showScopePicker: boolean = false;
   @State private showMoreCommonApps: boolean = false;
   @State private catalogSearchQuery: string = '';
   @State private expandedAppPickerId: string = '';
+  @State private expandedNodePickerAppId: string = '';
   @State private expandedConflictRowId: string = '';
   @State private confirmingConflictRemovalId: string = '';
   @State private confirmingPickerConflictId: string = '';
@@ -275,6 +280,50 @@ export struct SplitTunnelTabView {
       }
     }
     return 'auto';
+  }
+
+  private getAssignedNodeId(stableId: string): string {
+    for (let i = 0; i < this.appExceptions.length; i++) {
+      const ex: AppExceptionRecord = this.appExceptions[i];
+      if (ex.stableId === stableId && ex.policy === 'force_vpn' && typeof ex.targetProfileId === 'string') {
+        return ex.targetProfileId.trim();
+      }
+    }
+    return '';
+  }
+
+  private getAssignedNodeName(stableId: string): string {
+    const pid: string = this.getAssignedNodeId(stableId);
+    if (pid.length === 0) {
+      return '';
+    }
+    for (let i = 0; i < this.availableNodes.length; i++) {
+      if (this.availableNodes[i].profileId === pid) {
+        return this.availableNodes[i].name;
+      }
+    }
+    for (let i = 0; i < this.appExceptions.length; i++) {
+      const ex: AppExceptionRecord = this.appExceptions[i];
+      if (ex.stableId === stableId && typeof ex.targetProfileNameHint === 'string' && ex.targetProfileNameHint.trim().length > 0) {
+        return ex.targetProfileNameHint.trim();
+      }
+    }
+    return pid;
+  }
+
+  private formatNodeMetaSubLabel(node: StoredProfileMeta): string {
+    const parts: Array<string> = [];
+    if (node.regionTag.trim().length > 0) {
+      parts.push(node.regionTag.trim());
+    }
+    parts.push(node.protocol.toUpperCase());
+    if (node.lastVerifiedLatencyMs > 0) {
+      parts.push(`${node.lastVerifiedLatencyMs} ms`);
+    }
+    if (node.profileId === this.primaryProfileId) {
+      parts.push('当前主节点');
+    }
+    return parts.join(' · ');
   }
 
   private displayedPrimarySummary(): PlainSplitSummary {
@@ -694,7 +743,9 @@ export struct SplitTunnelTabView {
         this.resolution,
         this.allApps,
         this.serviceGroups,
-        this.preSafePlanSnapshot
+        this.preSafePlanSnapshot,
+        this.getAssignedNodeId(item.candidate.stableId),
+        this.getAssignedNodeName(item.candidate.stableId)
       )
     )
   }
@@ -826,7 +877,198 @@ export struct SplitTunnelTabView {
             this.onSetAppException(plan.stableId, opt.policy);
           }
         })
-      }, (opt: PlainAppOptionChoice) => `${plan.stableId}_${opt.policy}_${opt.enabled}_${opt.selected}`)
+      }, (opt: PlainAppOptionChoice) => `${plan.stableId}_${opt.policy}_${opt.enabled}_${opt.selected}_${plan.targetProfileId !== undefined ? plan.targetProfileId : ''}`)
+
+      // Optional per-app dedicated node picker (e.g. LinkedIn -> US node, Google Photos -> Singapore node)
+      if (plan.canSelectTargetNode === true) {
+        Column({ space: 6 }) {
+          Row({ space: 8 }) {
+            Column({ space: 2 }) {
+              Text('指定节点（可选）')
+                .fontSize(12)
+                .fontWeight(600)
+                .fontColor(this.palette().textPrimary)
+              Text(
+                plan.targetProfileName !== undefined && plan.targetProfileName.length > 0
+                  ? `当前已指定：${plan.targetProfileName}`
+                  : '当前跟随主节点（默认）'
+              )
+                .fontSize(11)
+                .fontColor(
+                  plan.targetProfileName !== undefined && plan.targetProfileName.length > 0
+                    ? this.palette().glowBlue
+                    : this.palette().textMuted
+                )
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+
+            Text(this.expandedNodePickerAppId === plan.stableId ? '收起' : '选择节点')
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(this.palette().glowBlue)
+          }
+          .width('100%')
+          .constraintSize({ minHeight: 44 })
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .backgroundColor(this.palette().bgCard)
+          .border({
+            width: 1,
+            color: plan.targetProfileId !== undefined && plan.targetProfileId.length > 0
+              ? this.palette().primaryBlue
+              : this.palette().borderSubtle
+          })
+          .borderRadius(10)
+          .accessibilityText(`为 ${plan.appName} 选择指定节点`)
+          .onClick(() => {
+            this.expandedNodePickerAppId = this.expandedNodePickerAppId === plan.stableId ? '' : plan.stableId;
+          })
+
+          if (this.expandedNodePickerAppId === plan.stableId) {
+            Column({ space: 6 }) {
+              if (plan.nodeAssignmentNote !== undefined && plan.nodeAssignmentNote.length > 0) {
+                Text(plan.nodeAssignmentNote)
+                  .fontSize(11)
+                  .fontColor(this.palette().textMuted)
+                  .width('100%')
+              }
+
+              // Default option: follow primary node
+              Row({ space: 8 }) {
+                Column({ space: 2 }) {
+                  Text('跟随当前主节点（默认）')
+                    .fontSize(12)
+                    .fontWeight(
+                      !(plan.targetProfileId !== undefined && plan.targetProfileId.length > 0)
+                        ? 600
+                        : FontWeight.Medium
+                    )
+                    .fontColor(this.palette().textPrimary)
+                  Text('不单独固定节点，随首页当前主节点一起切换')
+                    .fontSize(11)
+                    .fontColor(this.palette().textMuted)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                Text(!(plan.targetProfileId !== undefined && plan.targetProfileId.length > 0) ? '✓' : '选用')
+                  .fontSize(12)
+                  .fontWeight(600)
+                  .fontColor(
+                    !(plan.targetProfileId !== undefined && plan.targetProfileId.length > 0)
+                      ? this.palette().primaryBlue
+                      : this.palette().glowBlue
+                  )
+              }
+              .width('100%')
+              .constraintSize({ minHeight: 44 })
+              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+              .backgroundColor(
+                !(plan.targetProfileId !== undefined && plan.targetProfileId.length > 0)
+                  ? this.palette().activeBlueBg
+                  : this.palette().bgElevated
+              )
+              .border({
+                width: 1,
+                color: !(plan.targetProfileId !== undefined && plan.targetProfileId.length > 0)
+                  ? this.palette().primaryBlue
+                  : this.palette().borderSubtle
+              })
+              .borderRadius(8)
+              .accessibilityText(`${plan.appName} 跟随当前主节点`)
+              .onClick(() => {
+                this.onSetAppTargetNode(plan.stableId, '', '');
+                this.expandedNodePickerAppId = '';
+              })
+
+              if (this.availableNodes.length === 0) {
+                Text('还没有已保存的节点，请先在「配置」页添加节点后再为该应用指定专用节点。')
+                  .fontSize(11)
+                  .fontColor(this.palette().warnAmber)
+                  .width('100%')
+                  .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+              } else {
+                ForEach(
+                  this.availableNodes,
+                  (node: StoredProfileMeta) => {
+                    Row({ space: 8 }) {
+                      Column({ space: 2 }) {
+                        Row({ space: 6 }) {
+                          Text(node.name)
+                            .fontSize(12)
+                            .fontWeight(plan.targetProfileId === node.profileId ? 600 : FontWeight.Medium)
+                            .fontColor(this.palette().textPrimary)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          if (plan.targetProfileId === node.profileId) {
+                            Text('已指定')
+                              .fontSize(10)
+                              .fontColor(this.palette().glowBlue)
+                              .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                              .backgroundColor(this.palette().activeBlueBg)
+                              .borderRadius(4)
+                          }
+                        }
+                        Text(this.formatNodeMetaSubLabel(node))
+                          .fontSize(11)
+                          .fontColor(this.palette().textMuted)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      }
+                      .alignItems(HorizontalAlign.Start)
+                      .layoutWeight(1)
+
+                      Text(plan.targetProfileId === node.profileId ? '✓' : '选用')
+                        .fontSize(12)
+                        .fontWeight(600)
+                        .fontColor(
+                          plan.targetProfileId === node.profileId
+                            ? this.palette().primaryBlue
+                            : this.palette().glowBlue
+                        )
+                    }
+                    .width('100%')
+                    .constraintSize({ minHeight: 44 })
+                    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                    .backgroundColor(
+                      plan.targetProfileId === node.profileId
+                        ? this.palette().activeBlueBg
+                        : this.palette().bgElevated
+                    )
+                    .border({
+                      width: 1,
+                      color: plan.targetProfileId === node.profileId
+                        ? this.palette().primaryBlue
+                        : this.palette().borderSubtle
+                    })
+                    .borderRadius(8)
+                    .accessibilityText(`为 ${plan.appName} 指定节点 ${node.name}`)
+                    .onClick(() => {
+                      this.onSetAppTargetNode(plan.stableId, node.profileId, node.name);
+                      this.expandedNodePickerAppId = '';
+                    })
+                  },
+                  (node: StoredProfileMeta) => `${plan.stableId}_node_${node.profileId}_${plan.targetProfileId === node.profileId}_${this.primaryProfileId === node.profileId}`
+                )
+              }
+            }
+            .width('100%')
+            .padding(8)
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
+            .borderRadius(10)
+          }
+        }
+        .width('100%')
+      } else if (plan.nodeAssignmentNote !== undefined && plan.nodeAssignmentNote.length > 0) {
+        Text(plan.nodeAssignmentNote)
+          .fontSize(11)
+          .fontColor(this.palette().textMuted)
+          .width('100%')
+          .padding({ left: 2, right: 2 })
+      }
 
       // Feasible next step for unverified apps
       if (plan.feasibleNextStep.length > 0 && plan.safePlans.length === 0) {
@@ -2069,6 +2311,7 @@ export struct SplitTunnelTabView {
                           .borderRadius(8)
                           .accessibilityText(`将 ${row.name} 改回自动选择`)
                           .onClick(() => {
+                            this.expandedNodePickerAppId = '';
                             this.onSetAppException(row.stableId, 'auto');
                           })
                       }
@@ -2092,7 +2335,18 @@ export struct SplitTunnelTabView {
                             ? this.palette().successBg
                             : (row.isReadyForNextConnect ? this.palette().activeBlueBg : this.palette().warnBg))
                           .borderRadius(6)
-                          .margin({ bottom: 4 })
+                          .margin({ right: 6, bottom: 4 })
+                        if (row.targetProfileName !== undefined && row.targetProfileName.length > 0) {
+                          Text(`节点：${row.targetProfileName}`)
+                            .fontSize(10)
+                            .fontWeight(600)
+                            .fontColor(this.palette().glowBlue)
+                            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                            .backgroundColor(this.palette().activeBlueBg)
+                            .border({ width: 1, color: this.palette().primaryBlue })
+                            .borderRadius(6)
+                            .margin({ bottom: 4 })
+                        }
                       }
                       .width('100%')
 
@@ -2100,6 +2354,125 @@ export struct SplitTunnelTabView {
                         .fontSize(12)
                         .fontColor(this.palette().textSecondary)
                         .width('100%')
+
+                      if (
+                        row.policy === 'force_vpn' &&
+                        row.isWebsiteRuleOnly &&
+                        (row.isEffective || row.isReadyForNextConnect || row.isPartialEffective)
+                      ) {
+                        Column({ space: 6 }) {
+                          Row({ space: 8 }) {
+                            Text(
+                              row.targetProfileName !== undefined && row.targetProfileName.length > 0
+                                ? `当前专用节点：${row.targetProfileName}`
+                                : '当前节点：跟随主节点（默认）'
+                            )
+                              .fontSize(11)
+                              .fontColor(this.palette().textMuted)
+                              .layoutWeight(1)
+                              .maxLines(1)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            Text(this.expandedNodePickerAppId === `row_${row.stableId}` ? '收起' : '更换节点')
+                              .fontSize(11)
+                              .fontWeight(600)
+                              .fontColor(this.palette().glowBlue)
+                          }
+                          .width('100%')
+                          .constraintSize({ minHeight: 44 })
+                          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                          .backgroundColor(this.palette().bgCard)
+                          .border({ width: 1, color: this.palette().borderSubtle })
+                          .borderRadius(8)
+                          .accessibilityText(`为 ${row.name} 更换专用节点`)
+                          .onClick(() => {
+                            const key: string = `row_${row.stableId}`;
+                            this.expandedNodePickerAppId = this.expandedNodePickerAppId === key ? '' : key;
+                          })
+
+                          if (this.expandedNodePickerAppId === `row_${row.stableId}`) {
+                            Column({ space: 6 }) {
+                              Row({ space: 8 }) {
+                                Text('跟随当前主节点（默认）')
+                                  .fontSize(12)
+                                  .fontWeight(this.getAssignedNodeId(row.stableId).length === 0 ? 600 : FontWeight.Medium)
+                                  .fontColor(this.palette().textPrimary)
+                                  .layoutWeight(1)
+                                Text(this.getAssignedNodeId(row.stableId).length === 0 ? '✓' : '选用')
+                                  .fontSize(12)
+                                  .fontWeight(600)
+                                  .fontColor(this.palette().glowBlue)
+                              }
+                              .width('100%')
+                              .constraintSize({ minHeight: 44 })
+                              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                              .backgroundColor(
+                                this.getAssignedNodeId(row.stableId).length === 0
+                                  ? this.palette().activeBlueBg
+                                  : this.palette().bgElevated
+                              )
+                              .borderRadius(8)
+                              .onClick(() => {
+                                this.onSetAppTargetNode(row.stableId, '', '');
+                                this.expandedNodePickerAppId = '';
+                              })
+
+                              if (this.availableNodes.length === 0) {
+                                Text('还没有已保存的节点，请先在「配置」页添加节点。')
+                                  .fontSize(11)
+                                  .fontColor(this.palette().warnAmber)
+                                  .width('100%')
+                              } else {
+                                ForEach(
+                                  this.availableNodes,
+                                  (node: StoredProfileMeta) => {
+                                    Row({ space: 8 }) {
+                                      Column({ space: 2 }) {
+                                        Text(node.name)
+                                          .fontSize(12)
+                                          .fontWeight(this.getAssignedNodeId(row.stableId) === node.profileId ? 600 : FontWeight.Medium)
+                                          .fontColor(this.palette().textPrimary)
+                                          .maxLines(1)
+                                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                        Text(this.formatNodeMetaSubLabel(node))
+                                          .fontSize(11)
+                                          .fontColor(this.palette().textMuted)
+                                          .maxLines(1)
+                                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                      }
+                                      .alignItems(HorizontalAlign.Start)
+                                      .layoutWeight(1)
+                                      Text(this.getAssignedNodeId(row.stableId) === node.profileId ? '✓' : '选用')
+                                        .fontSize(12)
+                                        .fontWeight(600)
+                                        .fontColor(this.palette().glowBlue)
+                                    }
+                                    .width('100%')
+                                    .constraintSize({ minHeight: 44 })
+                                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                                    .backgroundColor(
+                                      this.getAssignedNodeId(row.stableId) === node.profileId
+                                        ? this.palette().activeBlueBg
+                                        : this.palette().bgElevated
+                                    )
+                                    .borderRadius(8)
+                                    .onClick(() => {
+                                      this.onSetAppTargetNode(row.stableId, node.profileId, node.name);
+                                      this.expandedNodePickerAppId = '';
+                                    })
+                                  },
+                                  (node: StoredProfileMeta) => `row_${row.stableId}_node_${node.profileId}_${this.getAssignedNodeId(row.stableId) === node.profileId}`
+                                )
+                              }
+                            }
+                            .width('100%')
+                            .padding(8)
+                            .backgroundColor(this.palette().bgCard)
+                            .border({ width: 1, color: this.palette().borderSubtle })
+                            .borderRadius(8)
+                          }
+                        }
+                        .width('100%')
+                      }
 
                       if (row.feasibleNextStep.length > 0 && row.safePlanActionKind === 'none') {
                         Text(row.feasibleNextStep)
@@ -2246,7 +2619,7 @@ export struct SplitTunnelTabView {
                     })
                     .borderRadius(10)
                   },
-                  (row: PlainCustomRuleRow) => `${row.stableId}_${row.policy}_${row.statusBadge}_${this.expandedConflictRowId === row.stableId}_${this.confirmingConflictRemovalId === row.stableId}`
+                  (row: PlainCustomRuleRow) => `${row.stableId}_${row.policy}_${row.statusBadge}_${row.targetProfileName !== undefined ? row.targetProfileName : ''}_${this.expandedNodePickerAppId === 'row_' + row.stableId}_${this.expandedConflictRowId === row.stableId}_${this.confirmingConflictRemovalId === row.stableId}`
                 )
               }
             }

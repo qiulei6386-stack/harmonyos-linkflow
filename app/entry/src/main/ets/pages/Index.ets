@@ -20,6 +20,7 @@ import { ProfileImportParser } from '../core/ProfileImportParser';
 import type { ImportSourceKind, ParsedProfileCandidate } from '../core/ProfileImportParser';
 import { ProfileStore } from '../core/ProfileStore';
 import type {
+  ExtraProfilesResolutionResult,
   ProfileMutationResult,
   ProfileSortMode,
   ResolvedProfileResult,
@@ -46,6 +47,7 @@ import { DEFAULT_CONSERVATIVE_BUNDLE, SplitTunnelStore } from '../core/SplitTunn
 import type {
   AppExceptionPolicy,
   AppExceptionRecord,
+  AppServiceNodeBinding,
   EffectiveSplitResolution,
   PendingAppNoteRecord,
   PreSafePlanScopeSnapshot,
@@ -117,8 +119,9 @@ struct Index {
   @State private homeFeedbackActionLabel: string = '';
   private homeFeedbackActionKind: string = '';
 
-  // Profiles State (totalProfileCount is ALWAYS unfiltered so search never breaks Home hasProfiles!)
+  // Profiles State (totalProfileCount & allSavedNodes are ALWAYS unfiltered so search never breaks Home or per-app node picker!)
   @State private profiles: Array<StoredProfileMeta> = [];
+  @State private allSavedNodes: Array<StoredProfileMeta> = [];
   @State private quickSwitchProfiles: Array<StoredProfileMeta> = [];
   @State private totalProfileCount: number = 0;
   @State private subscriptions: Array<StoredSubscriptionMeta> = [];
@@ -726,6 +729,7 @@ struct Index {
       return;
     }
     this.totalProfileCount = this.profileStore.getProfileCount();
+    this.allSavedNodes = this.profileStore.listProfiles('', 'recent', false);
     this.profiles = this.profileStore.listProfiles(
       this.profileSearchQuery,
       this.profileSortMode,
@@ -749,6 +753,46 @@ struct Index {
       this.activeProfileName = '';
       this.activeProfileMetaLine = '';
     }
+  }
+
+  private resolveExtraOutboundsForSplit(
+    splitRes: EffectiveSplitResolution,
+    primaryProfileId: string
+  ): ExtraProfilesResolutionResult {
+    if (this.profileStore === null) {
+      return {
+        ok: false,
+        entries: [],
+        missingProfileIds: [],
+        errorCode: 'ERR_STORE_UNAVAILABLE',
+        errorMessage: '配置存储尚未初始化，无法读取应用指定节点。'
+      };
+    }
+    const bindings: Array<AppServiceNodeBinding> = splitRes.serviceNodeBindings !== undefined
+      ? splitRes.serviceNodeBindings
+      : [];
+    const targetIds: Array<string> = [];
+    for (let i = 0; i < bindings.length; i++) {
+      const pid: string = bindings[i].profileId.trim();
+      if (pid.length > 0 && targetIds.indexOf(pid) < 0) {
+        targetIds.push(pid);
+      }
+    }
+    return this.profileStore.resolveExtraProfilesForRouting(targetIds, primaryProfileId);
+  }
+
+  private collectSubscriptionProfileIds(sourceId: string): Array<string> {
+    if (this.profileStore === null || sourceId.length === 0) {
+      return [];
+    }
+    const all: Array<StoredProfileMeta> = this.profileStore.listProfiles('', 'recent', false);
+    const ids: Array<string> = [];
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].sourceId === sourceId) {
+        ids.push(all[i].profileId);
+      }
+    }
+    return ids;
   }
 
   private refreshSplitView(): void {
@@ -810,6 +854,15 @@ struct Index {
       this.refreshPlainSplitPresentations();
       return;
     }
+    const extraRes: ExtraProfilesResolutionResult = this.resolveExtraOutboundsForSplit(
+      splitRes,
+      resolved.profile.profileId
+    );
+    if (!extraRes.ok) {
+      this.splitFeedbackText = extraRes.errorMessage;
+      this.splitFeedbackError = true;
+      return;
+    }
 
     this.isReconnectingApply = true;
     this.isBusy = true;
@@ -830,7 +883,8 @@ struct Index {
         this.settingsSnap.mtu,
         this.settingsSnap.lowPowerModeEnabled,
         this.settingsSnap.autoReconnectOnNetworkSwitch,
-        this.settingsSnap.allowBackgroundRun
+        this.settingsSnap.allowBackgroundRun,
+        extraRes.entries
       );
       const settledSnap: ConnectionStateSnapshot = await this.controller.awaitSessionSettlement(15000);
       const activeReceipt = this.controller.getActiveScopeReceipt();
@@ -931,6 +985,15 @@ struct Index {
         return;
       }
 
+      const extraRes: ExtraProfilesResolutionResult = this.resolveExtraOutboundsForSplit(
+        splitRes,
+        resolved.profile.profileId
+      );
+      if (!extraRes.ok) {
+        this.setHomeFeedback(extraRes.errorMessage, true, '前往分流页调整', 'open_split');
+        return;
+      }
+
       this.clearHomeFeedback();
       // Remove any legacy plaintext draft left from earlier engineering probe builds
       this.controller.clearAuthorizedProfileDraft();
@@ -943,7 +1006,8 @@ struct Index {
         this.settingsSnap.mtu,
         this.settingsSnap.lowPowerModeEnabled,
         this.settingsSnap.autoReconnectOnNetworkSwitch,
-        this.settingsSnap.allowBackgroundRun
+        this.settingsSnap.allowBackgroundRun,
+        extraRes.entries
       );
       if (startSnap.state === ConnectionState.CONNECTED && this.controller.getActiveScopeReceipt().active) {
         this.appliedSplitSnapshot = pendingAppliedSnapshot;
@@ -982,7 +1046,10 @@ struct Index {
     }
     this.isDeletingBusy = true;
     try {
-      const affectsRunning: boolean = profileId === this.selectedProfileId &&
+      const referencedApps: Array<string> = this.splitStore !== null
+        ? this.splitStore.getAppsReferencingProfiles([profileId])
+        : [];
+      const affectsRunning: boolean = (profileId === this.selectedProfileId || referencedApps.length > 0) &&
         this.isConnectionStateBusyForProfileMutation(this.connState);
       if (affectsRunning) {
         const stopped: boolean = await this.ensureSessionStoppedBeforeDelete();
@@ -993,8 +1060,14 @@ struct Index {
         }
       }
       if (this.profileStore.deleteProfile(profileId)) {
+        let clearedNote: string = '';
+        if (this.splitStore !== null && this.probeService !== null && referencedApps.length > 0) {
+          this.splitStore.clearDeletedProfileAssignments([profileId], this.probeService.getSelfBundleName());
+          this.refreshSplitView();
+          clearedNote = `（已将 ${referencedApps.join('、')} 改回跟随主节点）`;
+        }
         this.refreshProfilesView();
-        this.profileBannerText = '已安全删除配置并清除系统密钥库中的关联凭据。';
+        this.profileBannerText = `已安全删除配置并清除系统密钥库中的关联凭据${clearedNote}。`;
         this.profileBannerIsError = false;
       } else {
         this.profileBannerText = '删除配置写入失败，已保留原配置与密钥库凭据。';
@@ -1011,9 +1084,15 @@ struct Index {
     }
     this.isDeletingBusy = true;
     try {
-      const affectedCount: number = this.profileStore.countProfilesForSubscription(sourceId);
-      const affectsRunning: boolean = this.profileStore.subscriptionContainsProfile(sourceId, this.selectedProfileId) &&
-        this.isConnectionStateBusyForProfileMutation(this.connState);
+      const subProfileIds: Array<string> = this.collectSubscriptionProfileIds(sourceId);
+      const affectedCount: number = subProfileIds.length;
+      const referencedApps: Array<string> = this.splitStore !== null
+        ? this.splitStore.getAppsReferencingProfiles(subProfileIds)
+        : [];
+      const affectsRunning: boolean = (
+        this.profileStore.subscriptionContainsProfile(sourceId, this.selectedProfileId) ||
+        referencedApps.length > 0
+      ) && this.isConnectionStateBusyForProfileMutation(this.connState);
       if (affectsRunning) {
         const stopped: boolean = await this.ensureSessionStoppedBeforeDelete();
         if (!stopped) {
@@ -1027,8 +1106,14 @@ struct Index {
         this.pendingRefreshDiff = null;
       }
       if (this.profileStore.deleteSubscriptionSource(sourceId)) {
+        let clearedNote: string = '';
+        if (this.splitStore !== null && this.probeService !== null && referencedApps.length > 0) {
+          this.splitStore.clearDeletedProfileAssignments(subProfileIds, this.probeService.getSelfBundleName());
+          this.refreshSplitView();
+          clearedNote = `，并将 ${referencedApps.join('、')} 改回跟随主节点`;
+        }
         this.refreshProfilesView();
-        this.profileBannerText = `已安全删除订阅及其关联的 ${affectedCount} 个节点和密钥库条目。`;
+        this.profileBannerText = `已安全删除订阅及其关联的 ${affectedCount} 个节点和密钥库条目${clearedNote}。`;
         this.profileBannerIsError = false;
       } else {
         this.profileBannerText = '删除订阅写入失败，已保留原订阅及节点凭据。';
@@ -1108,6 +1193,17 @@ struct Index {
             return { state: ConnectionState.FAILED, errorCode: r.errorCode, errorMessage: r.errorMessage };
           }
           const splitRes: EffectiveSplitResolution = splitStore.resolveEffectiveSplitConfig(selfBundle);
+          const extraRes: ExtraProfilesResolutionResult = this.resolveExtraOutboundsForSplit(
+            splitRes,
+            r.profile.profileId
+          );
+          if (!extraRes.ok) {
+            return {
+              state: ConnectionState.FAILED,
+              errorCode: extraRes.errorCode,
+              errorMessage: extraRes.errorMessage
+            };
+          }
           const snap = await ctrl.startFormalClientSession(
             r.profile,
             splitRes,
@@ -1115,7 +1211,8 @@ struct Index {
             this.settingsSnap.mtu,
             this.settingsSnap.lowPowerModeEnabled,
             this.settingsSnap.autoReconnectOnNetworkSwitch,
-            this.settingsSnap.allowBackgroundRun
+            this.settingsSnap.allowBackgroundRun,
+            extraRes.entries
           );
           return { state: snap.state, errorCode: snap.errorCode, errorMessage: snap.errorMessage };
         },
@@ -1268,13 +1365,17 @@ struct Index {
       return;
     }
     const pending: PendingSubscriptionRefresh = this.pendingRefreshPayload;
+    const subIdsBefore: Array<string> = this.collectSubscriptionProfileIds(pending.sourceId);
+    const pinnedInSubBefore: Array<string> = this.splitStore !== null
+      ? this.splitStore.getAppsReferencingProfiles(subIdsBefore)
+      : [];
     if (
-      pending.diff.selectedProfileWillBeRemoved &&
+      (pending.diff.selectedProfileWillBeRemoved || (pending.diff.removedCount > 0 && pinnedInSubBefore.length > 0)) &&
       this.isConnectionStateBusyForProfileMutation(this.connState)
     ) {
       const stopped: boolean = await this.ensureSessionStoppedBeforeDelete();
       if (!stopped) {
-        this.profileBannerText = '当前活动节点将被此次更新移除，但未能确认停止会话，已取消更新并保留原配置。';
+        this.profileBannerText = '当前活动节点或应用指定节点可能被此次更新移除，但未能确认停止会话，已取消更新并保留原配置。';
         this.profileBannerIsError = true;
         return;
       }
@@ -1289,9 +1390,27 @@ struct Index {
     );
     this.pendingRefreshPayload = null;
     this.pendingRefreshDiff = null;
+    let clearedNote: string = '';
+    if (res.ok && this.splitStore !== null && this.probeService !== null && subIdsBefore.length > 0) {
+      const subIdsAfter: Array<string> = this.collectSubscriptionProfileIds(pending.sourceId);
+      const removedIds: Array<string> = [];
+      for (let i = 0; i < subIdsBefore.length; i++) {
+        if (subIdsAfter.indexOf(subIdsBefore[i]) < 0) {
+          removedIds.push(subIdsBefore[i]);
+        }
+      }
+      if (removedIds.length > 0) {
+        const affectedApps: Array<string> = this.splitStore.getAppsReferencingProfiles(removedIds);
+        if (affectedApps.length > 0) {
+          this.splitStore.clearDeletedProfileAssignments(removedIds, this.probeService.getSelfBundleName());
+          this.refreshSplitView();
+          clearedNote = `，并将 ${affectedApps.join('、')} 改回跟随主节点`;
+        }
+      }
+    }
     this.refreshProfilesView();
     this.profileBannerText = res.ok
-      ? `订阅已更新：新增 ${res.importedCount} 条，保留更新 ${res.updatedCount} 条（移除 ${pending.diff.removedCount} 条）。`
+      ? `订阅已更新：新增 ${res.importedCount} 条，保留更新 ${res.updatedCount} 条（移除 ${pending.diff.removedCount} 条${clearedNote}）。`
       : res.errorMessage;
     this.profileBannerIsError = !res.ok;
   }
@@ -1670,6 +1789,8 @@ struct Index {
             quickShortcutApps: this.splitQuickShortcuts,
             moreCommonApps: this.splitMoreCommonApps,
             catalogSearchResults: this.splitCatalogSearchResults,
+            availableNodes: this.allSavedNodes,
+            primaryProfileId: this.selectedProfileId,
             appExceptions: this.splitAppExceptions,
             pendingAppNotes: this.splitPendingAppNotes,
             suggestionDraftPreview: this.splitSuggestionDraftPreview,
@@ -1813,6 +1934,20 @@ struct Index {
                   this.splitFeedbackText = '已移除该应用的单独设置；整体上网方式暂未改变，如需恢复之前的方式请在上方预览确认。';
                   this.splitFeedbackError = false;
                 }
+              }
+            },
+            onSetAppTargetNode: (stableId: string, profileId: string, profileName: string) => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.setAppTargetNode(
+                  stableId,
+                  profileId,
+                  profileName,
+                  this.probeService.getSelfBundleName()
+                );
+                const label: string = profileId.trim().length > 0
+                  ? `已指定节点：${profileName}`
+                  : '已改回跟随当前主节点';
+                this.handleApplySplitMutation(res, label);
               }
             },
             onApplySafePlanForApp: (stableId: string, actionKind: SafePlanActionKind) => {

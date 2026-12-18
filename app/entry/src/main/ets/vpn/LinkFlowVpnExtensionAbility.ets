@@ -369,6 +369,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       const reqServices: Array<string> = Array.isArray(request.enabledServiceIds) ? request.enabledServiceIds : [];
       const reqProxyDom: Array<string> = Array.isArray(request.userProxyDomains) ? request.userProxyDomains : [];
       const reqDirectDom: Array<string> = Array.isArray(request.userDirectDomains) ? request.userDirectDomains : [];
+      const reqNodeBindings: Array<string> = Array.isArray(request.serviceNodeBindings)
+        ? request.serviceNodeBindings
+        : [];
       const canonicalScope: CanonicalSplitScope = SplitScopeFingerprint.canonicalize(
         request.splitMode,
         descriptor.trustedApplications,
@@ -377,7 +380,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         reqPolicy,
         reqServices,
         reqProxyDom,
-        reqDirectDom
+        reqDirectDom,
+        reqNodeBindings
       );
       const expectedFp: string = SplitScopeFingerprint.computeFingerprint(canonicalScope);
       const isConservativeScope: boolean = SplitScopeFingerprint.isConservativeBrowserDefault(canonicalScope);

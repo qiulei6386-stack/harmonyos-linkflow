@@ -59,6 +59,20 @@ export interface AppExceptionRecord {
   addedToAllowListByException?: boolean;
   /** True ONLY when this exception itself added the bundle to BYPASS_LIST. */
   addedToBypassListByException?: boolean;
+  /** Optional per-app target node profileId (empty = follow current primary node). NEVER stores server host or credentials. */
+  targetProfileId?: string;
+  /** Optional sanitized display label hint for the assigned target node (e.g. "美国节点"). */
+  targetProfileNameHint?: string;
+}
+
+export interface AppServiceNodeBinding {
+  stableId: string;
+  appName: string;
+  serviceId: string;
+  profileId: string;
+  profileName: string;
+  outboundTag: string;
+  dnsServerTag: string;
 }
 
 export interface PreSafePlanScopeSnapshot {
@@ -96,6 +110,8 @@ export interface AppExceptionAuditItem {
   reasonZh: string;
   feasibleActionZh: string;
   disambiguationNoteZh: string;
+  targetProfileId?: string;
+  targetProfileName?: string;
 }
 
 export interface TwoLayerRouteAudit {
@@ -199,6 +215,10 @@ export interface EffectiveSplitResolution {
   effectiveServiceIds: Array<string>;
   userDirectDomains: Array<string>;
   userProxyDomains: Array<string>;
+  /** Per-app/per-service dedicated exit node assignments (only non-empty when user explicitly chose custom nodes). */
+  serviceNodeBindings?: Array<AppServiceNodeBinding>;
+  /** Canonical sorted "serviceId=profileId" keys bound into SplitScopeFingerprint. */
+  rawServiceNodeBindingKeys?: Array<string>;
   isExpandedBeyondConservativeDefault: boolean;
   scopeExpansionConfirmed: boolean;
   confirmedScopeFingerprint: string;
@@ -650,16 +670,24 @@ export class SplitTunnelStore {
       };
     }
 
-    // Carry forward prior ownership flag if updating in-place, otherwise determine fresh ownership
+    // Carry forward prior ownership flag & assigned target node if staying in force_vpn
     let addedToAllowListByException: boolean = prevRecord !== null && prevRecord.addedToAllowListByException === true;
     let addedToBypassListByException: boolean = prevRecord !== null && prevRecord.addedToBypassListByException === true;
+    const carriedTargetProfileId: string = policy === 'force_vpn' && prevRecord !== null && typeof prevRecord.targetProfileId === 'string'
+      ? prevRecord.targetProfileId.trim()
+      : '';
+    const carriedTargetProfileName: string = policy === 'force_vpn' && carriedTargetProfileId.length > 0 && prevRecord !== null && typeof prevRecord.targetProfileNameHint === 'string'
+      ? prevRecord.targetProfileNameHint.trim()
+      : '';
 
     const newRecord: AppExceptionRecord = {
       stableId: stableId,
       policy: policy,
       updatedAtMs: Date.now(),
       addedToAllowListByException: addedToAllowListByException,
-      addedToBypassListByException: addedToBypassListByException
+      addedToBypassListByException: addedToBypassListByException,
+      targetProfileId: carriedTargetProfileId,
+      targetProfileNameHint: carriedTargetProfileName
     };
     this.appExceptions.push(newRecord);
 
@@ -732,6 +760,255 @@ export class SplitTunnelStore {
       skippedUnverifiedCount: verifiedBundle.length === 0 && cand.linkedServiceIds.length === 0 ? 1 : 0,
       requiresConfirmation: check.requiresScopeConfirmation
     };
+  }
+
+  /**
+   * Assigns a dedicated exit node (profileId) to an individual app's website rules
+   * (e.g. LinkedIn -> US node, Google Photos -> Singapore node), or clears back to
+   * "跟随当前主节点" when profileId is empty.
+   *
+   * Honesty & safety invariants:
+   * - Only apps with real verified website service rules (`linkedServiceIds.length > 0`) can bind
+   *   independent sing-box outbounds on HarmonyOS TUN; unverified native-only apps or shared browser
+   *   containers return a clear honest error instead of faking per-node split routing.
+   * - Choosing a specific node activates `force_vpn` for that app automatically; clearing to empty
+   *   preserves `force_vpn` on the primary node without deleting the rule.
+   * - NEVER stores credentials, server IPs, or ports — only opaque profileId + sanitized display label hint.
+   */
+  public setAppTargetNode(
+    stableId: string,
+    rawProfileId: string,
+    rawProfileNameHint: string = '',
+    selfBundleName: string = ''
+  ): SplitMutationResult {
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
+    if (cand === null) {
+      return {
+        ok: false,
+        errorMessage: '未在本地应用目录中找到该条目。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
+    if (cand.linkedServiceIds.length === 0) {
+      return {
+        ok: false,
+        errorMessage: `当前暂时无法为“${cand.name}”单独指定专用节点，仅支持已内置网站分流规则的应用（如领英、Google 相册、Facebook、X 等）。`,
+        affectedCount: 0,
+        skippedUnverifiedCount: 1,
+        requiresConfirmation: false
+      };
+    }
+
+    const cleanProfileId: string = rawProfileId.trim();
+    const cleanNameHint: string = rawProfileNameHint.trim().replace(/[\r\n\t]+/g, ' ').substring(0, 48);
+    const trimmedSelf: string = selfBundleName.trim();
+
+    let existingIdx: number = -1;
+    for (let i = 0; i < this.appExceptions.length; i++) {
+      if (this.appExceptions[i].stableId === stableId) {
+        existingIdx = i;
+        break;
+      }
+    }
+
+    if (cleanProfileId.length === 0) {
+      // Clear dedicated node back to primary default node while preserving existing policy
+      if (existingIdx >= 0) {
+        this.appExceptions[existingIdx].targetProfileId = '';
+        this.appExceptions[existingIdx].targetProfileNameHint = '';
+        this.appExceptions[existingIdx].updatedAtMs = Date.now();
+        this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
+        this.persist();
+      }
+      const chk: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(trimmedSelf);
+      return {
+        ok: true,
+        errorMessage: '',
+        affectedCount: existingIdx >= 0 ? 1 : 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: chk.requiresScopeConfirmation
+      };
+    }
+
+    // Ensure the app has an active `force_vpn` rule first (activating browser capture when in ALLOW_LIST)
+    if (existingIdx < 0 || this.appExceptions[existingIdx].policy !== 'force_vpn') {
+      const baseRes: SplitMutationResult = this.setAppException(stableId, 'force_vpn', trimmedSelf);
+      if (!baseRes.ok) {
+        return baseRes;
+      }
+    }
+
+    for (let i = 0; i < this.appExceptions.length; i++) {
+      if (this.appExceptions[i].stableId === stableId) {
+        this.appExceptions[i].targetProfileId = cleanProfileId;
+        this.appExceptions[i].targetProfileNameHint = cleanNameHint.length > 0 ? cleanNameHint : cleanProfileId;
+        this.appExceptions[i].updatedAtMs = Date.now();
+        break;
+      }
+    }
+    this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
+    this.persist();
+    const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(trimmedSelf);
+    return {
+      ok: true,
+      errorMessage: '',
+      affectedCount: 1,
+      skippedUnverifiedCount: 0,
+      requiresConfirmation: check.requiresScopeConfirmation
+    };
+  }
+
+  public getAppTargetProfileId(stableId: string): string {
+    for (let i = 0; i < this.appExceptions.length; i++) {
+      const ex: AppExceptionRecord = this.appExceptions[i];
+      if (ex.stableId === stableId && ex.policy === 'force_vpn' && typeof ex.targetProfileId === 'string') {
+        return ex.targetProfileId.trim();
+      }
+    }
+    return '';
+  }
+
+  public getAppTargetProfileName(stableId: string): string {
+    for (let i = 0; i < this.appExceptions.length; i++) {
+      const ex: AppExceptionRecord = this.appExceptions[i];
+      if (
+        ex.stableId === stableId &&
+        ex.policy === 'force_vpn' &&
+        typeof ex.targetProfileId === 'string' &&
+        ex.targetProfileId.trim().length > 0
+      ) {
+        return typeof ex.targetProfileNameHint === 'string' && ex.targetProfileNameHint.trim().length > 0
+          ? ex.targetProfileNameHint.trim()
+          : ex.targetProfileId.trim();
+      }
+    }
+    return '';
+  }
+
+  /**
+   * Builds deterministic per-service node routing bindings from active `force_vpn` app exceptions.
+   * When multiple apps share the same serviceId, the most recently updated assignment wins cleanly.
+   */
+  public getServiceNodeBindings(): Array<AppServiceNodeBinding> {
+    const sortedExceptions: Array<AppExceptionRecord> = this.appExceptions.slice();
+    sortedExceptions.sort((a: AppExceptionRecord, b: AppExceptionRecord) => b.updatedAtMs - a.updatedAtMs);
+
+    const seenServices: Set<string> = new Set<string>();
+    const out: Array<AppServiceNodeBinding> = [];
+    for (let i = 0; i < sortedExceptions.length; i++) {
+      const ex: AppExceptionRecord = sortedExceptions[i];
+      if (ex.policy !== 'force_vpn') {
+        continue;
+      }
+      const pid: string = typeof ex.targetProfileId === 'string' ? ex.targetProfileId.trim() : '';
+      if (pid.length === 0) {
+        continue;
+      }
+      const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
+      if (cand === null || cand.linkedServiceIds.length === 0) {
+        continue;
+      }
+      const pName: string = typeof ex.targetProfileNameHint === 'string' && ex.targetProfileNameHint.trim().length > 0
+        ? ex.targetProfileNameHint.trim()
+        : pid;
+      const outTag: string = SmartRoutingRules.buildOutboundTagForProfile(pid);
+      const dnsTag: string = SmartRoutingRules.buildDnsTagForProfile(pid);
+      for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+        const sid: string = cand.linkedServiceIds[j];
+        if (seenServices.has(sid)) {
+          continue;
+        }
+        seenServices.add(sid);
+        out.push({
+          stableId: cand.stableId,
+          appName: cand.name,
+          serviceId: sid,
+          profileId: pid,
+          profileName: pName,
+          outboundTag: outTag,
+          dnsServerTag: dnsTag
+        });
+      }
+    }
+    out.sort((a: AppServiceNodeBinding, b: AppServiceNodeBinding) => (a.serviceId < b.serviceId ? -1 : (a.serviceId > b.serviceId ? 1 : 0)));
+    return out;
+  }
+
+  public getRawServiceNodeBindingKeys(): Array<string> {
+    const bindings: Array<AppServiceNodeBinding> = this.getServiceNodeBindings();
+    const keys: Array<string> = [];
+    for (let i = 0; i < bindings.length; i++) {
+      keys.push(`${bindings[i].serviceId}=${bindings[i].profileId}`);
+    }
+    return SplitScopeFingerprint.normalizeSortedUnique(keys, false);
+  }
+
+  public getAppsReferencingProfiles(profileIds: Array<string>): Array<string> {
+    const targetSet: Set<string> = new Set<string>();
+    for (let i = 0; i < profileIds.length; i++) {
+      const pid: string = profileIds[i].trim();
+      if (pid.length > 0) {
+        targetSet.add(pid);
+      }
+    }
+    if (targetSet.size === 0) {
+      return [];
+    }
+    const appNames: Array<string> = [];
+    for (let i = 0; i < this.appExceptions.length; i++) {
+      const ex: AppExceptionRecord = this.appExceptions[i];
+      const pid: string = typeof ex.targetProfileId === 'string' ? ex.targetProfileId.trim() : '';
+      if (ex.policy === 'force_vpn' && pid.length > 0 && targetSet.has(pid)) {
+        const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
+        const name: string = cand !== null ? cand.name : ex.stableId;
+        if (appNames.indexOf(name) < 0) {
+          appNames.push(name);
+        }
+      }
+    }
+    return appNames;
+  }
+
+  /**
+   * Cleans up per-app node assignments whose referenced profileId(s) were deleted,
+   * reverting those apps cleanly to "跟随当前主节点" without losing their VPN rule.
+   */
+  public clearDeletedProfileAssignments(
+    deletedProfileIds: Array<string>,
+    selfBundleName: string = ''
+  ): Array<string> {
+    const targetSet: Set<string> = new Set<string>();
+    for (let i = 0; i < deletedProfileIds.length; i++) {
+      const pid: string = deletedProfileIds[i].trim();
+      if (pid.length > 0) {
+        targetSet.add(pid);
+      }
+    }
+    if (targetSet.size === 0) {
+      return [];
+    }
+    const affectedApps: Array<string> = [];
+    for (let i = 0; i < this.appExceptions.length; i++) {
+      const ex: AppExceptionRecord = this.appExceptions[i];
+      const pid: string = typeof ex.targetProfileId === 'string' ? ex.targetProfileId.trim() : '';
+      if (pid.length > 0 && targetSet.has(pid)) {
+        ex.targetProfileId = '';
+        ex.targetProfileNameHint = '';
+        ex.updatedAtMs = Date.now();
+        const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
+        const name: string = cand !== null ? cand.name : ex.stableId;
+        if (affectedApps.indexOf(name) < 0) {
+          affectedApps.push(name);
+        }
+      }
+    }
+    if (affectedApps.length > 0) {
+      this.reconcileConfirmedBaselineAfterShrink(selfBundleName.trim());
+      this.persist();
+    }
+    return affectedApps;
   }
 
   public removeAppException(stableId: string, selfBundleName: string = ''): SplitMutationResult {
@@ -2184,6 +2461,12 @@ export class SplitTunnelStore {
             }
           }
         } else if (cand.linkedServiceIds.length > 0) {
+          const itemTargetPid: string = typeof ex.targetProfileId === 'string' ? ex.targetProfileId.trim() : '';
+          const itemTargetName: string = itemTargetPid.length > 0
+            ? (typeof ex.targetProfileNameHint === 'string' && ex.targetProfileNameHint.trim().length > 0
+              ? ex.targetProfileNameHint.trim()
+              : itemTargetPid)
+            : '';
           if (!sharedContainerCaptured) {
             conflictCount += 1;
             const excludedByBypass: boolean = this.mode === SplitTunnelMode.BYPASS_LIST &&
@@ -2211,7 +2494,9 @@ export class SplitTunnelStore {
               feasibleActionZh: excludedByBypass
                 ? '将华为浏览器移出排除列表，即可让浏览器里的该网站走 VPN。'
                 : '将华为浏览器纳入管理范围，即可让浏览器里的该网站走 VPN。',
-              disambiguationNoteZh: cand.disambiguationNoteZh
+              disambiguationNoteZh: cand.disambiguationNoteZh,
+              targetProfileId: itemTargetPid,
+              targetProfileName: itemTargetName
             });
           } else {
             // Bug 2 fix: check whether higher-priority userDirectDomains partially or fully override this service!
@@ -2241,7 +2526,9 @@ export class SplitTunnelStore {
                 remainingProxyDomains: [],
                 reasonZh: `这条设置被已有的手动直连规则（${overrideCheck.conflictingDirectDomains.join('、')}）完全覆盖，浏览器里的 ${cand.name} 网站仍会直接打开，设置尚未生效。`,
                 feasibleActionZh: '可查看冲突并保持原手动直连规则，或在确认后移除冲突的手动直连域名。',
-                disambiguationNoteZh: cand.disambiguationNoteZh
+                disambiguationNoteZh: cand.disambiguationNoteZh,
+                targetProfileId: itemTargetPid,
+                targetProfileName: itemTargetName
               });
             } else if (overrideCheck.overrideSeverity === 'partial') {
               conflictCount += 1;
@@ -2264,10 +2551,15 @@ export class SplitTunnelStore {
                 remainingProxyDomains: overrideCheck.remainingProxyDomains.slice(),
                 reasonZh: `只有部分网站使用 VPN：你手动设为直连的 ${overrideCheck.conflictingDirectDomains.join('、')} 优先级更高，对应网站仍会直接打开，其余（如 ${overrideCheck.remainingProxyDomains.slice(0, 2).join('、')}）才走 VPN。`,
                 feasibleActionZh: '可查看冲突并保留手动直连，或在确认后移除冲突的手动直连域名让全部对应网站走 VPN。',
-                disambiguationNoteZh: cand.disambiguationNoteZh
+                disambiguationNoteZh: cand.disambiguationNoteZh,
+                targetProfileId: itemTargetPid,
+                targetProfileName: itemTargetName
               });
             } else {
               effectiveCount += 1;
+              const nodeSuffixZh: string = itemTargetName.length > 0
+                ? `，并指定通过「${itemTargetName}」联网`
+                : '';
               items.push({
                 stableId: cand.stableId,
                 name: cand.name,
@@ -2285,9 +2577,11 @@ export class SplitTunnelStore {
                 conflictingDirectDomains: [],
                 overriddenRuleDomains: [],
                 remainingProxyDomains: [],
-                reasonZh: `独立服务规则已就绪（经华为浏览器）：仅影响浏览器里的 ${cand.name} 网站，不影响独立的 ${cand.name} 应用。`,
+                reasonZh: `独立服务规则已就绪（经华为浏览器）：仅影响浏览器里的 ${cand.name} 网站${nodeSuffixZh}，不影响独立的 ${cand.name} 应用。`,
                 feasibleActionZh: '',
-                disambiguationNoteZh: cand.disambiguationNoteZh
+                disambiguationNoteZh: cand.disambiguationNoteZh,
+                targetProfileId: itemTargetPid,
+                targetProfileName: itemTargetName
               });
             }
           }
@@ -2453,6 +2747,8 @@ export class SplitTunnelStore {
   public resolveEffectiveSplitConfig(selfBundleName: string): EffectiveSplitResolution {
     const trimmedSelf: string = selfBundleName.trim();
     const effectiveExplicitServices: Array<string> = this.getEffectiveExplicitServiceIds();
+    const serviceNodeBindings: Array<AppServiceNodeBinding> = this.getServiceNodeBindings();
+    const rawServiceNodeBindingKeys: Array<string> = this.getRawServiceNodeBindingKeys();
     const resolvedServices: ServiceSelectionResolution = SmartRoutingRules.resolveSelectedServices(
       this.serviceGroupsDoc,
       effectiveExplicitServices
@@ -2492,6 +2788,8 @@ export class SplitTunnelStore {
           effectiveServiceIds: resolvedServices.effectiveIds,
           userDirectDomains: this.userDirectDomains.slice(),
           userProxyDomains: this.userProxyDomains.slice(),
+          serviceNodeBindings: serviceNodeBindings,
+          rawServiceNodeBindingKeys: rawServiceNodeBindingKeys,
           isExpandedBeyondConservativeDefault: false,
           scopeExpansionConfirmed: false,
           confirmedScopeFingerprint: this.confirmedScopeFingerprint,
@@ -2516,6 +2814,8 @@ export class SplitTunnelStore {
           effectiveServiceIds: resolvedServices.effectiveIds,
           userDirectDomains: this.userDirectDomains.slice(),
           userProxyDomains: this.userProxyDomains.slice(),
+          serviceNodeBindings: serviceNodeBindings,
+          rawServiceNodeBindingKeys: rawServiceNodeBindingKeys,
           isExpandedBeyondConservativeDefault: !isConservative,
           scopeExpansionConfirmed: false,
           confirmedScopeFingerprint: this.confirmedScopeFingerprint,
@@ -2548,6 +2848,8 @@ export class SplitTunnelStore {
         effectiveServiceIds: resolvedServices.effectiveIds,
         userDirectDomains: this.userDirectDomains.slice(),
         userProxyDomains: this.userProxyDomains.slice(),
+        serviceNodeBindings: serviceNodeBindings,
+        rawServiceNodeBindingKeys: rawServiceNodeBindingKeys,
         isExpandedBeyondConservativeDefault: !isConservative,
         scopeExpansionConfirmed: false,
         confirmedScopeFingerprint: this.confirmedScopeFingerprint,
@@ -2577,6 +2879,8 @@ export class SplitTunnelStore {
         effectiveServiceIds: resolvedServices.effectiveIds,
         userDirectDomains: this.userDirectDomains.slice(),
         userProxyDomains: this.userProxyDomains.slice(),
+        serviceNodeBindings: serviceNodeBindings,
+        rawServiceNodeBindingKeys: rawServiceNodeBindingKeys,
         isExpandedBeyondConservativeDefault: true,
         scopeExpansionConfirmed: false,
         confirmedScopeFingerprint: this.confirmedScopeFingerprint,
@@ -2601,6 +2905,8 @@ export class SplitTunnelStore {
       effectiveServiceIds: resolvedServices.effectiveIds,
       userDirectDomains: this.userDirectDomains.slice(),
       userProxyDomains: this.userProxyDomains.slice(),
+      serviceNodeBindings: serviceNodeBindings,
+      rawServiceNodeBindingKeys: rawServiceNodeBindingKeys,
       isExpandedBeyondConservativeDefault: !isConservative,
       scopeExpansionConfirmed: isConservative ? true : exactConfirmed,
       confirmedScopeFingerprint: isConservative ? candFp : this.confirmedScopeFingerprint,
@@ -2626,7 +2932,8 @@ export class SplitTunnelStore {
       this.routingPolicy,
       this.getEffectiveExplicitServiceIds(),
       this.userProxyDomains,
-      this.userDirectDomains
+      this.userDirectDomains,
+      this.getRawServiceNodeBindingKeys()
     );
   }
 
@@ -2767,12 +3074,20 @@ export class SplitTunnelStore {
         this.searchEngine.getCandidateById(r.stableId) !== null
       ) {
         seen.add(r.stableId);
+        const cleanPid: string = r.policy === 'force_vpn' && typeof r.targetProfileId === 'string'
+          ? r.targetProfileId.trim().substring(0, 80)
+          : '';
+        const cleanPName: string = cleanPid.length > 0 && typeof r.targetProfileNameHint === 'string'
+          ? r.targetProfileNameHint.trim().replace(/[\r\n\t]+/g, ' ').substring(0, 48)
+          : '';
         out.push({
           stableId: r.stableId,
           policy: r.policy,
           updatedAtMs: typeof r.updatedAtMs === 'number' ? r.updatedAtMs : Date.now(),
           addedToAllowListByException: r.addedToAllowListByException === true,
-          addedToBypassListByException: r.addedToBypassListByException === true
+          addedToBypassListByException: r.addedToBypassListByException === true,
+          targetProfileId: cleanPid,
+          targetProfileNameHint: cleanPName
         });
       }
     }
@@ -2811,7 +3126,9 @@ export class SplitTunnelStore {
         policy: src[i].policy,
         updatedAtMs: src[i].updatedAtMs,
         addedToAllowListByException: src[i].addedToAllowListByException === true,
-        addedToBypassListByException: src[i].addedToBypassListByException === true
+        addedToBypassListByException: src[i].addedToBypassListByException === true,
+        targetProfileId: typeof src[i].targetProfileId === 'string' ? src[i].targetProfileId : '',
+        targetProfileNameHint: typeof src[i].targetProfileNameHint === 'string' ? src[i].targetProfileNameHint : ''
       });
     }
     return out;
@@ -2890,7 +3207,8 @@ export class SplitTunnelStore {
       routingPolicy: s.routingPolicy,
       enabledServiceIds: s.enabledServiceIds.slice(),
       userProxyDomains: s.userProxyDomains.slice(),
-      userDirectDomains: s.userDirectDomains.slice()
+      userDirectDomains: s.userDirectDomains.slice(),
+      serviceNodeBindings: Array.isArray(s.serviceNodeBindings) ? s.serviceNodeBindings.slice() : []
     };
   }
 

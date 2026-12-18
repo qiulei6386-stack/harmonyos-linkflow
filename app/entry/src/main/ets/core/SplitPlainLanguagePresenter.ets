@@ -13,6 +13,7 @@ import type {
 import type {
   AppExceptionAuditItem,
   AppExceptionPolicy,
+  AppServiceNodeBinding,
   EffectiveSplitResolution,
   PreSafePlanScopeSnapshot,
   SplitAppItem
@@ -104,6 +105,10 @@ export interface AppPlainOptionPlan {
   options: Array<PlainAppOptionChoice>;
   safePlan: PlainConflictSafePlan;
   safePlans: Array<PlainConflictSafePlan>;
+  canSelectTargetNode?: boolean;
+  targetProfileId?: string;
+  targetProfileName?: string;
+  nodeAssignmentNote?: string;
 }
 
 export interface PlainCustomRuleRow {
@@ -125,6 +130,7 @@ export interface PlainCustomRuleRow {
   safePlanActionKind: SafePlanActionKind;
   safePlanButtonLabel: string;
   safePlanImpactPreview: string;
+  targetProfileName?: string;
 }
 
 export interface PlainScopeModeOption {
@@ -571,6 +577,30 @@ export class SplitPlainLanguagePresenter {
     return out;
   }
 
+  private static formatNodeAssignmentsSummary(resolution: EffectiveSplitResolution | null): string {
+    if (resolution === null || resolution.serviceNodeBindings === undefined || resolution.serviceNodeBindings.length === 0) {
+      return '';
+    }
+    const seenApps: Set<string> = new Set<string>();
+    const pairs: Array<string> = [];
+    const list: Array<AppServiceNodeBinding> = resolution.serviceNodeBindings;
+    for (let i = 0; i < list.length; i++) {
+      const b: AppServiceNodeBinding = list[i];
+      if (seenApps.has(b.stableId)) {
+        continue;
+      }
+      seenApps.add(b.stableId);
+      pairs.push(`${b.appName} → ${b.profileName}`);
+    }
+    if (pairs.length === 0) {
+      return '';
+    }
+    if (pairs.length <= 3) {
+      return `专用节点：${pairs.join('、')}。`;
+    }
+    return `专用节点：${pairs[0]}、${pairs[1]} 等 ${pairs.length} 项。`;
+  }
+
   /**
    * Builds the plain-language "原状态 vs 改后影响" comparison when editing split rules while connected.
    */
@@ -605,6 +635,10 @@ export class SplitPlainLanguagePresenter {
     } else {
       previousLine = SplitPlainLanguagePresenter.sanitizeLegacySummary(scopeSync.activeSummaryText);
     }
+    const prevNodeNote: string = SplitPlainLanguagePresenter.formatNodeAssignmentsSummary(appliedResolution);
+    if (prevNodeNote.length > 0) {
+      previousLine = `${previousLine} ${prevNodeNote}`;
+    }
 
     const draftPlain: PlainSplitSummary = SplitPlainLanguagePresenter.buildPlainSummary(
       draftResolution,
@@ -613,6 +647,10 @@ export class SplitPlainLanguagePresenter {
       allApps,
       knownNameMap
     );
+    const nextNodeNote: string = SplitPlainLanguagePresenter.formatNodeAssignmentsSummary(draftResolution);
+    const nextImpactLine: string = nextNodeNote.length > 0
+      ? `${draftPlain.explanation} ${nextNodeNote}`
+      : draftPlain.explanation;
 
     const diffBullets: Array<string> = draftResolution.requiresScopeConfirmation
       ? SplitPlainLanguagePresenter.buildPlainExpansionImpactLines(
@@ -626,7 +664,7 @@ export class SplitPlainLanguagePresenter {
     return {
       hasPendingChanges: true,
       previousStateLine: previousLine,
-      nextImpactLine: draftPlain.explanation,
+      nextImpactLine: nextImpactLine,
       diffBullets: diffBullets,
       canReconnectApply: scopeSync.canReconnectApply,
       canRevertDraft: scopeSync.canRevertDraft
@@ -836,7 +874,9 @@ export class SplitPlainLanguagePresenter {
     resolution: EffectiveSplitResolution,
     allApps: Array<SplitAppItem> = [],
     serviceGroupsDoc?: ServiceGroupsDocument,
-    preSafePlan?: PreSafePlanScopeSnapshot | null
+    preSafePlan?: PreSafePlanScopeSnapshot | null,
+    assignedProfileId: string = '',
+    assignedProfileName: string = ''
   ): AppPlainOptionPlan {
     const appName: string = item.candidate.name;
     const isVerified: boolean = item.effectiveIdentityStatus === 'device_verified' &&
@@ -849,6 +889,10 @@ export class SplitPlainLanguagePresenter {
     const activeServiceDoc: ServiceGroupsDocument = serviceGroupsDoc !== undefined
       ? serviceGroupsDoc
       : SmartRoutingRules.createBuiltinServiceGroups();
+    const cleanAssignedPid: string = currentPolicy === 'force_vpn' ? assignedProfileId.trim() : '';
+    const cleanAssignedName: string = cleanAssignedPid.length > 0
+      ? (assignedProfileName.trim().length > 0 ? assignedProfileName.trim() : cleanAssignedPid)
+      : '';
 
     const noSafePlan: PlainConflictSafePlan = {
       available: false,
@@ -913,11 +957,15 @@ export class SplitPlainLanguagePresenter {
           }
         ],
         safePlan: noSafePlan,
-        safePlans: []
+        safePlans: [],
+        canSelectTargetNode: false,
+        targetProfileId: '',
+        targetProfileName: '',
+        nodeAssignmentNote: ''
       };
     }
 
-    // CASE 2: Unverified native app WITH verified website rules (e.g. WhatsApp, ChatGPT, Google apps)
+    // CASE 2: Unverified native app WITH verified website rules (e.g. WhatsApp, LinkedIn, Google Photos, ChatGPT, Facebook, X)
     if (!isVerified && hasWebRules) {
       const overrideAnalysis: ServiceDirectOverrideAnalysis = SmartRoutingRules.analyzeServiceDirectOverrides(
         activeServiceDoc,
@@ -929,6 +977,9 @@ export class SplitPlainLanguagePresenter {
       const hasDirectOverride: boolean = isBrowserManaged && overrideAnalysis.overrideSeverity !== 'none';
       const isFullOverride: boolean = isBrowserManaged && overrideAnalysis.overrideSeverity === 'full';
       const isPartialOverride: boolean = isBrowserManaged && overrideAnalysis.overrideSeverity === 'partial';
+      const nodePhrase: string = cleanAssignedName.length > 0
+        ? `，将通过「${cleanAssignedName}」联网`
+        : '';
 
       let webScopeEffect: string = '';
       if (!isBrowserManaged) {
@@ -938,13 +989,13 @@ export class SplitPlainLanguagePresenter {
       } else if (isFullOverride) {
         webScopeEffect = `这条设置被已有规则覆盖：手动直连的 ${conflictText} 优先级更高，浏览器里的 ${appName} 网站仍会直接打开。`;
       } else if (isPartialOverride) {
-        webScopeEffect = `只有部分网站使用 VPN：手动直连的 ${conflictText} 仍会直接打开，其余（如 ${remainingText}）才在浏览器里走 VPN，不影响 ${appName} 应用。`;
+        webScopeEffect = `只有部分网站使用 VPN：手动直连的 ${conflictText} 仍会直接打开，其余（如 ${remainingText}）才在浏览器里走 VPN${nodePhrase}，不影响 ${appName} 应用。`;
       } else if (isBrowserOnly) {
-        webScopeEffect = `只影响浏览器里的 ${appName} 网站，不影响 ${appName} 应用。`;
+        webScopeEffect = `只影响浏览器里的 ${appName} 网站${nodePhrase}，不影响 ${appName} 应用。`;
       } else if (resolution.mode === SplitTunnelMode.ALLOW_LIST) {
-        webScopeEffect = `只影响已选浏览器里的 ${appName} 网站，不影响独立的 ${appName} 应用。`;
+        webScopeEffect = `只影响已选浏览器里的 ${appName} 网站${nodePhrase}，不影响独立的 ${appName} 应用。`;
       } else {
-        webScopeEffect = `会影响浏览器里的 ${appName} 网站，暂无法单独识别独立的 ${appName} 应用。`;
+        webScopeEffect = `会影响浏览器里的 ${appName} 网站${nodePhrase}，暂无法单独识别独立的 ${appName} 应用。`;
       }
 
       const webSafePlans: Array<PlainConflictSafePlan> = [];
@@ -1023,7 +1074,13 @@ export class SplitPlainLanguagePresenter {
           }
         ],
         safePlan: webSafePlans.length > 0 ? webSafePlans[0] : noSafePlan,
-        safePlans: webSafePlans
+        safePlans: webSafePlans,
+        canSelectTargetNode: isBrowserManaged && !isFullOverride,
+        targetProfileId: cleanAssignedPid,
+        targetProfileName: cleanAssignedName,
+        nodeAssignmentNote: isBrowserManaged && !isFullOverride
+          ? `可为浏览器里的 ${appName} 网站单独指定节点（例如领英选美国节点、Google 相册选新加坡节点）；未指定时默认跟随当前主节点。`
+          : ''
       };
     }
 
@@ -1171,7 +1228,13 @@ export class SplitPlainLanguagePresenter {
         }
       ],
       safePlan: safePlan,
-      safePlans: safePlans
+      safePlans: safePlans,
+      canSelectTargetNode: false,
+      targetProfileId: '',
+      targetProfileName: '',
+      nodeAssignmentNote: isHuaweiBrowserEntry
+        ? '浏览器本身默认使用当前主节点；如果想让里面的某个网站走专用节点，请直接搜索并设置该网站（如领英、Google 相册）。'
+        : ''
     };
   }
 
@@ -1235,6 +1298,7 @@ export class SplitPlainLanguagePresenter {
       const policyLabel: string = a.policy === 'force_vpn'
         ? '总是用 VPN'
         : (a.policy === 'force_direct' ? '不用 VPN' : '自动选择（推荐）');
+      const rowNodeName: string = typeof a.targetProfileName === 'string' ? a.targetProfileName.trim() : '';
       const conflictText: string = a.conflictingDirectDomains.join('、');
       const overriddenText: string = a.overriddenRuleDomains.join('、');
       const remainingText: string = a.remainingProxyDomains.join('、');
@@ -1274,14 +1338,16 @@ export class SplitPlainLanguagePresenter {
           needsSafePlanConfirmation: false,
           safePlanActionKind: 'none',
           safePlanButtonLabel: '',
-          safePlanImpactPreview: ''
+          safePlanImpactPreview: '',
+          targetProfileName: ''
         });
       } else if (a.effectiveStatus === 'effective_service_rule_shared_container') {
+        const nodeDetailPart: string = rowNodeName.length > 0 ? `（使用节点：${rowNodeName}）` : '';
         const webLine: string = isBrowserOnly
-          ? `只影响浏览器里的 ${a.name} 网站，不影响 ${a.name} 应用。`
+          ? `只影响浏览器里的 ${a.name} 网站${nodeDetailPart}，不影响 ${a.name} 应用。`
           : (resolution.mode === SplitTunnelMode.ALLOW_LIST
-            ? `只影响已选浏览器里的 ${a.name} 网站，不影响独立的 ${a.name} 应用。`
-            : `会影响浏览器里的 ${a.name} 网站，暂无法单独识别独立的 ${a.name} 应用。`);
+            ? `只影响已选浏览器里的 ${a.name} 网站${nodeDetailPart}，不影响独立的 ${a.name} 应用。`
+            : `会影响浏览器里的 ${a.name} 网站${nodeDetailPart}，暂无法单独识别独立的 ${a.name} 应用。`);
         out.push({
           stableId: a.stableId,
           name: a.name,
@@ -1302,9 +1368,11 @@ export class SplitPlainLanguagePresenter {
           needsSafePlanConfirmation: false,
           safePlanActionKind: 'none',
           safePlanButtonLabel: '',
-          safePlanImpactPreview: ''
+          safePlanImpactPreview: '',
+          targetProfileName: rowNodeName
         });
       } else if (a.effectiveStatus === 'partial_overridden_by_user_direct') {
+        const partialNodePart: string = rowNodeName.length > 0 ? `（使用节点：${rowNodeName}）` : '';
         out.push({
           stableId: a.stableId,
           name: a.name,
@@ -1315,7 +1383,7 @@ export class SplitPlainLanguagePresenter {
           isReadyForNextConnect: false,
           isPartialEffective: true,
           isWebsiteRuleOnly: a.verifiedBundleName.length === 0,
-          detailLine: `只有部分网站使用 VPN：你手动设为直接打开的 ${conflictText} 优先级更高，对应网站仍会直接打开，其余（如 ${remainingShort}）才走 VPN。`,
+          detailLine: `只有部分网站使用 VPN：你手动设为直接打开的 ${conflictText} 优先级更高，对应网站仍会直接打开，其余（如 ${remainingShort}）才走 VPN${partialNodePart}。`,
           feasibleNextStep: '可点击「查看冲突」核对受影响域名，选择保留手动直连，或在确认后移除冲突的手动直连网站。',
           conflictingDomainsText: conflictText,
           overriddenDomainsText: overriddenText,
@@ -1323,7 +1391,8 @@ export class SplitPlainLanguagePresenter {
           needsSafePlanConfirmation: true,
           safePlanActionKind: 'remove_conflicting_direct_domains',
           safePlanButtonLabel: '移除冲突的手动直连网站',
-          safePlanImpactPreview: `确认后将移除手动直连网站：${conflictText}。移除后浏览器里的全部 ${a.name} 对应网站都会走 VPN（会扩大范围并需你确认；不移除则继续保留手动直连）。`
+          safePlanImpactPreview: `确认后将移除手动直连网站：${conflictText}。移除后浏览器里的全部 ${a.name} 对应网站都会走 VPN（会扩大范围并需你确认；不移除则继续保留手动直连）。`,
+          targetProfileName: rowNodeName
         });
       } else if (a.effectiveStatus === 'blocked_overridden_by_user_direct') {
         out.push({

@@ -1,5 +1,6 @@
 import { SplitTunnelMode } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
+import { SplitScopeFingerprint } from '../common/SplitScopeFingerprint';
 import { VpnConfigRules } from '../common/VpnConfigRules';
 import {
   BUILTIN_LAN_DOMAIN_SUFFIXES,
@@ -9,6 +10,8 @@ import {
 } from './SmartRoutingRules';
 import type {
   ServiceGroupsDocument,
+  ServiceOutboundAssignment,
+  ServiceRuleItem,
   ServiceSelectionResolution,
   SmartRoutingSelection
 } from './SmartRoutingRules';
@@ -114,6 +117,13 @@ export interface BuiltSingBoxConfig {
   configJson: string;
   sanitizedSummary: string;
   validation: ConfigValidationResult;
+}
+
+export interface ExtraOutboundProfileEntry {
+  profileId: string;
+  outboundTag: string;
+  dnsServerTag: string;
+  profile: AuthorizedOutboundProfile;
 }
 
 export interface SingBoxLogConfig {
@@ -543,12 +553,37 @@ export class ProfileConfigManager {
     smartRouting?: SmartRoutingSelection,
     serviceGroups?: ServiceGroupsDocument,
     cnDomainsPath: string = '',
-    cnIpPath: string = ''
+    cnIpPath: string = '',
+    extraOutbounds: Array<ExtraOutboundProfileEntry> = []
   ): BuiltSingBoxConfig {
     const pVal: ConfigValidationResult = ProfileConfigManager.validateProfile(profile);
     const dtVal: ConfigValidationResult = ProfileConfigManager.validateDnsAndTun(dnsPolicy, tunConfig);
     const combinedErrors: Array<string> = pVal.errors.concat(dtVal.errors);
     const combinedWarnings: Array<string> = pVal.warnings.concat(dtVal.warnings);
+
+    // Deduplicate and validate every additional per-app outbound profile before emitting config
+    const validatedExtras: Array<ExtraOutboundProfileEntry> = [];
+    const seenExtraProfileIds: Set<string> = new Set<string>();
+    const extraByProfileId: Map<string, ExtraOutboundProfileEntry> = new Map<string, ExtraOutboundProfileEntry>();
+    for (let i = 0; i < extraOutbounds.length; i++) {
+      const ex: ExtraOutboundProfileEntry = extraOutbounds[i];
+      if (ex.profileId.length === 0 || ex.profileId === profile.profileId || seenExtraProfileIds.has(ex.profileId)) {
+        continue;
+      }
+      seenExtraProfileIds.add(ex.profileId);
+      const exVal: ConfigValidationResult = ProfileConfigManager.validateProfile(ex.profile);
+      if (!exVal.valid) {
+        for (let e = 0; e < exVal.errors.length; e++) {
+          combinedErrors.push(`附加节点(${ex.profile.label || ex.profileId}): ${exVal.errors[e]}`);
+        }
+      } else {
+        validatedExtras.push(ex);
+        extraByProfileId.set(ex.profileId, ex);
+        for (let w = 0; w < exVal.warnings.length; w++) {
+          combinedWarnings.push(exVal.warnings[w]);
+        }
+      }
+    }
 
     if (combinedErrors.length > 0) {
       return {
@@ -564,11 +599,19 @@ export class ProfileConfigManager {
       };
     }
 
-    const proxyOutbound: SingBoxOutboundConfig = ProfileConfigManager.buildProxyOutbound(profile);
+    const outboundsList: Array<SingBoxOutboundConfig> = [
+      ProfileConfigManager.buildProxyOutbound(profile, 'proxy')
+    ];
+    for (let i = 0; i < validatedExtras.length; i++) {
+      outboundsList.push(
+        ProfileConfigManager.buildProxyOutbound(validatedExtras[i].profile, validatedExtras[i].outboundTag)
+      );
+    }
     const directOutbound: SingBoxOutboundConfig = {
       type: 'direct',
       tag: 'direct'
     };
+    outboundsList.push(directOutbound);
 
     const bootstrapIp: string = dnsPolicy.bootstrapServerIp.trim();
     const directDnsIp: string = dnsPolicy.directDnsServerIp !== undefined &&
@@ -625,6 +668,17 @@ export class ProfileConfigManager {
     let dnsFinal: string = 'dns-remote';
     const dnsServers: Array<SingBoxDnsServerConfig> = [bootstrapServer, remoteServer];
 
+    // Add per-outbound remote DNS resolvers so GeoDNS matches each dedicated node's exit region (e.g. US / SG)
+    for (let i = 0; i < validatedExtras.length; i++) {
+      dnsServers.push({
+        tag: validatedExtras[i].dnsServerTag,
+        type: dnsPolicy.remoteDnsType,
+        server: dnsPolicy.remoteDnsServer.trim(),
+        detour: validatedExtras[i].outboundTag,
+        domain_resolver: 'dns-bootstrap'
+      });
+    }
+
     if (smartRouting === undefined) {
       // Legacy Stage 2 / probe direct-pass behavior (preserved for backward compatibility)
       if (dnsPolicy.bypassPrivateCidrs) {
@@ -635,10 +689,6 @@ export class ProfileConfigManager {
       const svcDoc: ServiceGroupsDocument = serviceGroups !== undefined
         ? serviceGroups
         : SmartRoutingRules.createBuiltinServiceGroups();
-      const svcResolved: ServiceSelectionResolution = SmartRoutingRules.resolveSelectedServices(
-        svcDoc,
-        smartRouting.enabledServiceIds
-      );
 
       // Priority 1: User explicit direct domain exceptions -> direct + dns-direct
       if (smartRouting.userDirectDomains.length > 0) {
@@ -680,16 +730,143 @@ export class ProfileConfigManager {
         server: 'dns-direct'
       });
 
-      // Priority 4: Designated enabled overseas service groups -> proxy + dns-remote
+      // Priority 4A: Per-service dedicated node assignments (each service's OWN domains/IPs routed to its dedicated outbound & GeoDNS)
+      const rawAssignments: Array<ServiceOutboundAssignment> = smartRouting.serviceOutboundAssignments !== undefined
+        ? smartRouting.serviceOutboundAssignments
+        : [];
+      const customAssignedServiceIds: Set<string> = new Set<string>();
+      const groupedCustomProfileIds: Array<string> = [];
+      const groupedServiceIdsByProfile: Map<string, Array<string>> = new Map<string, Array<string>>();
+
+      for (let i = 0; i < rawAssignments.length; i++) {
+        const asg: ServiceOutboundAssignment = rawAssignments[i];
+        // If assigned node equals primary profile, cleanly fall through to primary 'proxy' outbound without duplicate rule_sets
+        if (asg.profileId === profile.profileId || !extraByProfileId.has(asg.profileId)) {
+          continue;
+        }
+        if (customAssignedServiceIds.has(asg.serviceId)) {
+          continue;
+        }
+        customAssignedServiceIds.add(asg.serviceId);
+        let list: Array<string> | undefined = groupedServiceIdsByProfile.get(asg.profileId);
+        if (list === undefined) {
+          list = [];
+          groupedServiceIdsByProfile.set(asg.profileId, list);
+          groupedCustomProfileIds.push(asg.profileId);
+        }
+        list.push(asg.serviceId);
+      }
+
+      for (let g = 0; g < groupedCustomProfileIds.length; g++) {
+        const targetPid: string = groupedCustomProfileIds[g];
+        const extraEntry: ExtraOutboundProfileEntry | undefined = extraByProfileId.get(targetPid);
+        const sids: Array<string> | undefined = groupedServiceIdsByProfile.get(targetPid);
+        if (extraEntry === undefined || sids === undefined || sids.length === 0) {
+          continue;
+        }
+        const nodeDomains: Array<string> = [];
+        const nodeSuffixes: Array<string> = [];
+        const nodeCidrs: Array<string> = [];
+        for (let s = 0; s < sids.length; s++) {
+          const item: ServiceRuleItem | null = SmartRoutingRules.findServiceItemById(svcDoc, sids[s]);
+          if (item === null) {
+            continue;
+          }
+          for (let d = 0; d < item.domains.length; d++) {
+            nodeDomains.push(item.domains[d]);
+          }
+          for (let f = 0; f < item.domainSuffixes.length; f++) {
+            nodeSuffixes.push(item.domainSuffixes[f]);
+          }
+          for (let c = 0; c < item.ipCidrs.length; c++) {
+            nodeCidrs.push(item.ipCidrs[c]);
+          }
+        }
+        const normNodeDomains: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(nodeDomains, true);
+        const normNodeSuffixes: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(nodeSuffixes, true);
+        const normNodeCidrs: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(nodeCidrs, false);
+
+        if (normNodeDomains.length > 0 || normNodeSuffixes.length > 0) {
+          const nodeDomEntry: SingBoxHeadlessRuleEntry = {};
+          if (normNodeDomains.length > 0) {
+            nodeDomEntry.domain = normNodeDomains;
+          }
+          if (normNodeSuffixes.length > 0) {
+            nodeDomEntry.domain_suffix = normNodeSuffixes;
+          }
+          const rsTag: string = `lf-svc-node-${g}`;
+          ruleSets.push({
+            type: 'inline',
+            tag: rsTag,
+            rules: [nodeDomEntry]
+          });
+          routeRules.push({
+            rule_set: [rsTag],
+            outbound: extraEntry.outboundTag
+          });
+          dnsRules.push({
+            rule_set: [rsTag],
+            action: 'route',
+            server: extraEntry.dnsServerTag
+          });
+        }
+        if (normNodeCidrs.length > 0) {
+          const rsIpTag: string = `lf-svc-node-${g}-ip`;
+          ruleSets.push({
+            type: 'inline',
+            tag: rsIpTag,
+            rules: [{ ip_cidr: normNodeCidrs }]
+          });
+          routeRules.push({
+            rule_set: [rsIpTag],
+            outbound: extraEntry.outboundTag
+          });
+        }
+      }
+
+      // Priority 4B: Remaining enabled overseas services & shared dependencies (e.g. google_account_assets) -> primary proxy + dns-remote
       // Split domain rule-set (`lf-services-proxy`) and IP rule-set (`lf-services-proxy-ip`) strictly
       // so sing-box v1.14.9 DNS rules NEVER reference an ip_cidr rule-set!
-      if (svcResolved.domains.length > 0 || svcResolved.domainSuffixes.length > 0) {
-        const svcDomainEntry: SingBoxHeadlessRuleEntry = {};
-        if (svcResolved.domains.length > 0) {
-          svcDomainEntry.domain = svcResolved.domains;
+      const svcResolvedFull: ServiceSelectionResolution = SmartRoutingRules.resolveSelectedServices(
+        svcDoc,
+        smartRouting.enabledServiceIds
+      );
+      const defaultOnlyServiceIds: Array<string> = [];
+      for (let i = 0; i < svcResolvedFull.effectiveIds.length; i++) {
+        const effId: string = svcResolvedFull.effectiveIds[i];
+        if (!customAssignedServiceIds.has(effId)) {
+          defaultOnlyServiceIds.push(effId);
         }
-        if (svcResolved.domainSuffixes.length > 0) {
-          svcDomainEntry.domain_suffix = svcResolved.domainSuffixes;
+      }
+      const defDomains: Array<string> = [];
+      const defSuffixes: Array<string> = [];
+      const defCidrs: Array<string> = [];
+      for (let i = 0; i < defaultOnlyServiceIds.length; i++) {
+        const item: ServiceRuleItem | null = SmartRoutingRules.findServiceItemById(svcDoc, defaultOnlyServiceIds[i]);
+        if (item === null) {
+          continue;
+        }
+        for (let d = 0; d < item.domains.length; d++) {
+          defDomains.push(item.domains[d]);
+        }
+        for (let f = 0; f < item.domainSuffixes.length; f++) {
+          defSuffixes.push(item.domainSuffixes[f]);
+        }
+        for (let c = 0; c < item.ipCidrs.length; c++) {
+          defCidrs.push(item.ipCidrs[c]);
+        }
+      }
+      const normDefDomains: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(defDomains, true);
+      const normDefSuffixes: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(defSuffixes, true);
+      const normDefCidrs: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(defCidrs, false);
+
+      if (normDefDomains.length > 0 || normDefSuffixes.length > 0) {
+        const svcDomainEntry: SingBoxHeadlessRuleEntry = {};
+        if (normDefDomains.length > 0) {
+          svcDomainEntry.domain = normDefDomains;
+        }
+        if (normDefSuffixes.length > 0) {
+          svcDomainEntry.domain_suffix = normDefSuffixes;
         }
         ruleSets.push({
           type: 'inline',
@@ -706,11 +883,11 @@ export class ProfileConfigManager {
           server: 'dns-remote'
         });
       }
-      if (svcResolved.ipCidrs.length > 0) {
+      if (normDefCidrs.length > 0) {
         ruleSets.push({
           type: 'inline',
           tag: 'lf-services-proxy-ip',
-          rules: [{ ip_cidr: svcResolved.ipCidrs }]
+          rules: [{ ip_cidr: normDefCidrs }]
         });
         routeRules.push({
           rule_set: ['lf-services-proxy-ip'],
@@ -807,14 +984,14 @@ export class ProfileConfigManager {
       },
       dns: dnsBlock,
       inbounds: [tunInbound],
-      outbounds: [proxyOutbound, directOutbound],
+      outbounds: outboundsList,
       route: routeBlock
     };
 
     const jsonText: string = JSON.stringify(configObj, null, 2);
     const deepCheck: ConfigValidationResult = ProfileConfigManager.validateConfigJson(jsonText);
     const routingNote: string = smartRouting !== undefined
-      ? ` routing=${smartRouting.routingPolicy} svc=${smartRouting.enabledServiceIds.length}`
+      ? ` routing=${smartRouting.routingPolicy} svc=${smartRouting.enabledServiceIds.length}${validatedExtras.length > 0 ? ` extraOutbounds=${validatedExtras.length}` : ''}`
       : '';
     return {
       valid: deepCheck.valid,
@@ -988,6 +1165,9 @@ export class ProfileConfigManager {
           if (r.action === 'hijack-dns' || r.protocol === 'dns') {
             hasHijackDns = true;
           }
+          if (typeof r.outbound === 'string' && r.outbound.length > 0 && !outboundTags.has(r.outbound)) {
+            errors.push(`route.rules references undeclared outbound '${r.outbound}'`);
+          }
           if (Array.isArray(r.rule_set)) {
             for (let k = 0; k < r.rule_set.length; k++) {
               if (!ruleSetTags.has(r.rule_set[k])) {
@@ -1002,6 +1182,16 @@ export class ProfileConfigManager {
       }
       if (routeCfg.auto_detect_interface === false) {
         warnings.push('auto_detect_interface=false disables per-socket AutoDetectInterfaceControl / OH_NetConn_BindSocket protection');
+      }
+    }
+
+    // Verify every DNS server detour references a declared outbound tag
+    if (dnsCfg !== undefined && Array.isArray(dnsCfg.servers)) {
+      for (let i = 0; i < dnsCfg.servers.length; i++) {
+        const srv: SingBoxDnsServerConfig = dnsCfg.servers[i];
+        if (srv.detour !== undefined && srv.detour.length > 0 && !outboundTags.has(srv.detour)) {
+          errors.push(`dns.servers['${srv.tag}'].detour '${srv.detour}' does not match any declared outbound tag`);
+        }
       }
     }
 
@@ -1132,7 +1322,10 @@ export class ProfileConfigManager {
     return httpCfg;
   }
 
-  private static buildProxyOutbound(profile: AuthorizedOutboundProfile): SingBoxOutboundConfig {
+  private static buildProxyOutbound(
+    profile: AuthorizedOutboundProfile,
+    outboundTag: string = 'proxy'
+  ): SingBoxOutboundConfig {
     const server: string = profile.server.trim();
     const cred: string = profile.credential.trim();
     const sni: string = profile.serverName.trim().length > 0 ? profile.serverName.trim() : server;
@@ -1163,7 +1356,7 @@ export class ProfileConfigManager {
     if (profile.protocol === 'trojan') {
       const trojan: SingBoxOutboundConfig = {
         type: 'trojan',
-        tag: 'proxy',
+        tag: outboundTag,
         server: server,
         server_port: profile.serverPort,
         password: cred,
@@ -1178,7 +1371,7 @@ export class ProfileConfigManager {
     if (profile.protocol === 'vless') {
       const vless: SingBoxOutboundConfig = {
         type: 'vless',
-        tag: 'proxy',
+        tag: outboundTag,
         server: server,
         server_port: profile.serverPort,
         uuid: cred
@@ -1214,7 +1407,7 @@ export class ProfileConfigManager {
     if (profile.protocol === 'vmess') {
       const vm: SingBoxOutboundConfig = {
         type: 'vmess',
-        tag: 'proxy',
+        tag: outboundTag,
         server: server,
         server_port: profile.serverPort,
         uuid: cred,
@@ -1233,7 +1426,7 @@ export class ProfileConfigManager {
     if (profile.protocol === 'hysteria2') {
       const hy2: SingBoxOutboundConfig = {
         type: 'hysteria2',
-        tag: 'proxy',
+        tag: outboundTag,
         server: server,
         server_port: profile.serverPort,
         password: cred,
@@ -1264,7 +1457,7 @@ export class ProfileConfigManager {
       const tuicOpts: TuicOptions | undefined = profile.tuic;
       const tuic: SingBoxOutboundConfig = {
         type: 'tuic',
-        tag: 'proxy',
+        tag: outboundTag,
         server: server,
         server_port: profile.serverPort,
         uuid: cred,
@@ -1288,7 +1481,7 @@ export class ProfileConfigManager {
     if (profile.protocol === 'anytls') {
       return {
         type: 'anytls',
-        tag: 'proxy',
+        tag: outboundTag,
         server: server,
         server_port: profile.serverPort,
         password: cred,
@@ -1298,7 +1491,7 @@ export class ProfileConfigManager {
 
     const ssOut: SingBoxOutboundConfig = {
       type: 'shadowsocks',
-      tag: 'proxy',
+      tag: outboundTag,
       server: server,
       server_port: profile.serverPort,
       method: profile.cipherMethod.trim(),

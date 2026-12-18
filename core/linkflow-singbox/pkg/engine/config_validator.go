@@ -109,6 +109,9 @@ func ValidateSingBoxConfig(configJSON string) ConfigValidationReport {
 			if tag, ok := srv["tag"].(string); ok && tag != "" {
 				dnsServerTags[tag] = true
 			}
+			if detour, _ := srv["detour"].(string); detour != "" && !outboundTags[detour] {
+				report.Errors = append(report.Errors, fmt.Sprintf("dns.servers detour '%s' references undeclared outbound", detour))
+			}
 		}
 		if doc.DNS.Final != "" && !dnsServerTags[doc.DNS.Final] {
 			report.Errors = append(report.Errors, fmt.Sprintf("dns.final '%s' references undeclared DNS server", doc.DNS.Final))

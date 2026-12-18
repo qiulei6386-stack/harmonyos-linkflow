@@ -50,6 +50,7 @@ import type {
   BuiltSingBoxConfig,
   ConfigValidationResult,
   DnsPolicyConfig,
+  ExtraOutboundProfileEntry,
   PowerProfileMode,
   TunRuntimeConfig
 } from './ProfileConfigManager';
@@ -60,8 +61,8 @@ import { RulePackManager } from './RulePackManager';
 import { StopVerificationCoordinator } from './StopVerificationCoordinator';
 import type { StopVerifyTickResult } from './StopVerificationCoordinator';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
-import type { ServiceGroupsDocument, SmartRoutingSelection } from './SmartRoutingRules';
-import type { EffectiveSplitResolution } from './SplitTunnelStore';
+import type { ServiceGroupsDocument, ServiceOutboundAssignment, SmartRoutingSelection } from './SmartRoutingRules';
+import type { AppServiceNodeBinding, EffectiveSplitResolution } from './SplitTunnelStore';
 import { TelemetryMetrics } from './TelemetryMetrics';
 import type { CoreRuntimeMetricsSnapshot, StabilityTelemetrySnapshot } from './TelemetryMetrics';
 import { TrafficHistoryStore } from './TrafficHistoryStore';
@@ -121,6 +122,8 @@ export class ConnectionController {
   private lastConfirmedScopeFingerprint: string = '';
   private lastRequestedScopeSummary: string = '';
   private lastSmartRouting: SmartRoutingSelection | null = null;
+  private lastExtraOutbounds: Array<ExtraOutboundProfileEntry> = [];
+  private lastServiceNodeBindings: Array<string> = [];
   private pendingStopReason: string = '';
   private lowPowerModeEnabled: boolean = true;
   private autoReconnectEnabled: boolean = true;
@@ -475,7 +478,8 @@ export class ConnectionController {
     tunMtu: number,
     lowPowerMode: boolean,
     autoReconnectEnabled: boolean,
-    allowBackgroundRun: boolean
+    allowBackgroundRun: boolean,
+    extraOutbounds: Array<ExtraOutboundProfileEntry> = []
   ): Promise<ConnectionStateSnapshot> {
     this.lowPowerModeEnabled = lowPowerMode;
     this.userBaseMemLimitMb = lowPowerMode ? 32 : 40;
@@ -517,13 +521,31 @@ export class ConnectionController {
         splitMode: splitResolution.mode,
         splitBundleNames: splitBundles
       };
+      const serviceBindings: Array<AppServiceNodeBinding> = splitResolution.serviceNodeBindings !== undefined
+        ? splitResolution.serviceNodeBindings
+        : [];
+      const outboundAssignments: Array<ServiceOutboundAssignment> = [];
+      for (let i = 0; i < serviceBindings.length; i++) {
+        const b: AppServiceNodeBinding = serviceBindings[i];
+        outboundAssignments.push({
+          serviceId: b.serviceId,
+          profileId: b.profileId,
+          profileName: b.profileName,
+          outboundTag: b.outboundTag,
+          dnsServerTag: b.dnsServerTag
+        });
+      }
+      const rawNodeBindingKeys: Array<string> = splitResolution.rawServiceNodeBindingKeys !== undefined
+        ? splitResolution.rawServiceNodeBindingKeys.slice()
+        : [];
       const smartRouting: SmartRoutingSelection = {
         routingPolicy: splitResolution.routingPolicy,
         enabledServiceIds: splitResolution.enabledServiceIds.slice(),
         userDirectDomains: splitResolution.userDirectDomains.slice(),
         userProxyDomains: splitResolution.userProxyDomains.slice(),
         enableIpv6Rules: true,
-        activeRuleSetDir: this.rulePackManager !== null ? this.rulePackManager.getStatus().activeDirPath : ''
+        activeRuleSetDir: this.rulePackManager !== null ? this.rulePackManager.getStatus().activeDirPath : '',
+        serviceOutboundAssignments: outboundAssignments
       };
       return await this.startStage2SessionInternal(
         profile,
@@ -536,7 +558,9 @@ export class ConnectionController {
         splitResolution.scopeExpansionConfirmed,
         smartRouting,
         splitResolution.confirmedScopeFingerprint,
-        splitResolution.summaryText
+        splitResolution.summaryText,
+        extraOutbounds,
+        rawNodeBindingKeys
       );
     });
   }
@@ -639,7 +663,9 @@ export class ConnectionController {
           this.lastScopeExpansionConfirmed,
           this.lastSmartRouting ?? undefined,
           this.lastConfirmedScopeFingerprint,
-          this.lastRequestedScopeSummary
+          this.lastRequestedScopeSummary,
+          this.lastExtraOutbounds,
+          this.lastServiceNodeBindings
         );
       });
     }
@@ -1183,7 +1209,9 @@ export class ConnectionController {
     scopeExpansionConfirmed: boolean = false,
     smartRouting?: SmartRoutingSelection,
     confirmedScopeFingerprint: string = '',
-    requestedScopeSummary: string = ''
+    requestedScopeSummary: string = '',
+    extraOutbounds: Array<ExtraOutboundProfileEntry> = [],
+    serviceNodeBindings: Array<string> = []
   ): Promise<ConnectionStateSnapshot> {
     this.retryScheduler.cancel();
     this.connectWatchdog.cancel();
@@ -1204,6 +1232,8 @@ export class ConnectionController {
     this.lastConfirmedScopeFingerprint = confirmedScopeFingerprint;
     this.lastRequestedScopeSummary = requestedScopeSummary;
     this.lastSmartRouting = smartRouting !== undefined ? smartRouting : null;
+    this.lastExtraOutbounds = extraOutbounds.slice();
+    this.lastServiceNodeBindings = serviceNodeBindings.slice();
     this.activeProfileLabel = profile.label.length > 0 ? profile.label : '未命名节点';
 
     if (!isAutoRecovery) {
@@ -1322,7 +1352,8 @@ export class ConnectionController {
           smartRouting,
           svcDoc,
           cnDomainsPath,
-          cnIpPath
+          cnIpPath,
+          extraOutbounds
         )
         : ProfileConfigManager.buildSingBoxConfig(profile, dnsPolicy, tunConfig));
     if (!built.valid) {
@@ -1378,7 +1409,8 @@ export class ConnectionController {
         reqServices,
         reqProxyDom,
         reqDirectDom,
-        requestedScopeSummary
+        requestedScopeSummary,
+        serviceNodeBindings
       )
       : await this.probeService.startStage2VpnSession(
         tunConfig.splitMode,
@@ -1585,7 +1617,9 @@ export class ConnectionController {
         this.lastScopeExpansionConfirmed,
         this.lastSmartRouting ?? undefined,
         this.lastConfirmedScopeFingerprint ?? '',
-        this.lastRequestedScopeSummary ?? ''
+        this.lastRequestedScopeSummary ?? '',
+        this.lastExtraOutbounds,
+        this.lastServiceNodeBindings
       );
     });
   }

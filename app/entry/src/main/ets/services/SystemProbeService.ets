@@ -449,7 +449,8 @@ export class SystemProbeService {
     enabledServiceIds: Array<string> = [],
     userProxyDomains: Array<string> = [],
     userDirectDomains: Array<string> = [],
-    requestedScopeSummary: string = ''
+    requestedScopeSummary: string = '',
+    serviceNodeBindings: Array<string> = []
   ): Promise<VpnProbeSnapshot> {
     return this.startVpnInternal(
       splitMode,
@@ -471,7 +472,8 @@ export class SystemProbeService {
       enabledServiceIds,
       userProxyDomains,
       userDirectDomains,
-      requestedScopeSummary
+      requestedScopeSummary,
+      serviceNodeBindings
     );
   }
 
@@ -495,7 +497,8 @@ export class SystemProbeService {
     enabledServiceIds: Array<string> = [],
     userProxyDomains: Array<string> = [],
     userDirectDomains: Array<string> = [],
-    requestedScopeSummary: string = ''
+    requestedScopeSummary: string = '',
+    serviceNodeBindings: Array<string> = []
   ): Promise<VpnProbeSnapshot> {
     const myGen: number = ++this.sessionGeneration;
     const now: number = Date.now();
@@ -526,6 +529,7 @@ export class SystemProbeService {
       enabledServiceIds: enabledServiceIds.slice(),
       userProxyDomains: userProxyDomains.slice(),
       userDirectDomains: userDirectDomains.slice(),
+      serviceNodeBindings: serviceNodeBindings.slice(),
       autoReconnectEnabled: autoReconnectEnabled
     };
 

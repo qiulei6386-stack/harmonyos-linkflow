@@ -95,6 +95,8 @@ export interface VpnProbeRequest {
   userProxyDomains?: Array<string>;
   /** User-specified forced direct domain exceptions bound into the scope fingerprint. */
   userDirectDomains?: Array<string>;
+  /** Optional opaque per-service custom node bindings ("serviceId=profileId") bound into the scope fingerprint (zero credentials). */
+  serviceNodeBindings?: Array<string>;
   /** Controls whether VPN Extension auto-reconnects on transient faults / network switches. */
   autoReconnectEnabled?: boolean;
   /** Human-readable sanitized summary of the requested split scope echoed back by Extension only after real activation. */

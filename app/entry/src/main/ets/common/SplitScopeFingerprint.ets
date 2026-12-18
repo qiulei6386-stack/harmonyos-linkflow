@@ -13,6 +13,8 @@ export interface CanonicalSplitScope {
   enabledServiceIds: Array<string>;
   userProxyDomains: Array<string>;
   userDirectDomains: Array<string>;
+  /** Optional sorted unique "serviceId=profileId" bindings for per-app/per-service custom exit nodes. */
+  serviceNodeBindings?: Array<string>;
 }
 
 export interface ScopeExpansionDiff {
@@ -39,7 +41,8 @@ export class SplitScopeFingerprint {
       routingPolicy: 'overseas_proxy',
       enabledServiceIds: [],
       userProxyDomains: [],
-      userDirectDomains: []
+      userDirectDomains: [],
+      serviceNodeBindings: []
     };
   }
 
@@ -69,7 +72,8 @@ export class SplitScopeFingerprint {
     routingPolicy: RoutingFallbackPolicy,
     enabledServiceIds: Array<string>,
     userProxyDomains: Array<string>,
-    userDirectDomains: Array<string>
+    userDirectDomains: Array<string>,
+    rawServiceNodeBindings: Array<string> = []
   ): CanonicalSplitScope {
     const trimmedSelf: string = selfBundleName.trim();
     let trusted: Array<string> = [];
@@ -96,12 +100,13 @@ export class SplitScopeFingerprint {
       routingPolicy: routingPolicy,
       enabledServiceIds: SplitScopeFingerprint.normalizeSortedUnique(enabledServiceIds, false),
       userProxyDomains: SplitScopeFingerprint.normalizeSortedUnique(userProxyDomains, true),
-      userDirectDomains: SplitScopeFingerprint.normalizeSortedUnique(userDirectDomains, true)
+      userDirectDomains: SplitScopeFingerprint.normalizeSortedUnique(userDirectDomains, true),
+      serviceNodeBindings: SplitScopeFingerprint.normalizeSortedUnique(rawServiceNodeBindings, false)
     };
   }
 
   public static serializeCanonical(scope: CanonicalSplitScope): string {
-    return [
+    const parts: Array<string> = [
       'v2',
       `mode=${scope.mode}`,
       `allow=${scope.trustedApplications.join(',')}`,
@@ -110,7 +115,12 @@ export class SplitScopeFingerprint {
       `svc=${scope.enabledServiceIds.join(',')}`,
       `px=${scope.userProxyDomains.join(',')}`,
       `dx=${scope.userDirectDomains.join(',')}`
-    ].join('|');
+    ];
+    const bindings: Array<string> = scope.serviceNodeBindings !== undefined ? scope.serviceNodeBindings : [];
+    if (bindings.length > 0) {
+      parts.push(`nodes=${bindings.join(',')}`);
+    }
+    return parts.join('|');
   }
 
   /**

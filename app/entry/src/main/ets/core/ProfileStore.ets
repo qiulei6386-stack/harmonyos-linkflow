@@ -4,6 +4,7 @@ import { ProfileConfigManager } from './ProfileConfigManager';
 import type {
   AuthorizedOutboundProfile,
   AuthorizedProxyProtocol,
+  ExtraOutboundProfileEntry,
   Hysteria2Options,
   ProxyTransportType,
   RealityProfile,
@@ -15,6 +16,7 @@ import { ProfileImportParser } from './ProfileImportParser';
 import type { ImportSourceKind, ParsedProfileCandidate, ProfileImportPreview } from './ProfileImportParser';
 import { SecureCredentialVault } from './SecureCredentialVault';
 import type { ProfileSecretLoadResult, VaultOpResult } from './SecureCredentialVault';
+import { SmartRoutingRules } from './SmartRoutingRules';
 
 export const PROFILES_STORAGE_KEY: string = 'linkflow_profiles_v1.json';
 
@@ -121,6 +123,14 @@ export interface ResolvedProfileResult {
   ok: boolean;
   meta: StoredProfileMeta | null;
   profile: AuthorizedOutboundProfile | null;
+  errorCode: string;
+  errorMessage: string;
+}
+
+export interface ExtraProfilesResolutionResult {
+  ok: boolean;
+  entries: Array<ExtraOutboundProfileEntry>;
+  missingProfileIds: Array<string>;
   errorCode: string;
   errorMessage: string;
 }
@@ -1127,6 +1137,61 @@ export class ProfileStore {
       ok: true,
       meta: meta,
       profile: resolved,
+      errorCode: '',
+      errorMessage: ''
+    };
+  }
+
+  /**
+   * Securely resolves all additional profiles referenced by per-app/per-service node routing
+   * (skipping the primary profileId which already compiles as the main 'proxy' outbound).
+   * Fails explicitly if any assigned node is missing or its vault secret is unavailable so traffic
+   * is NEVER silently misrouted to the wrong exit region.
+   */
+  public resolveExtraProfilesForRouting(
+    profileIds: Array<string>,
+    primaryProfileId: string
+  ): ExtraProfilesResolutionResult {
+    const entries: Array<ExtraOutboundProfileEntry> = [];
+    const missingProfileIds: Array<string> = [];
+    const errorNotes: Array<string> = [];
+    const seen: Set<string> = new Set<string>();
+
+    for (let i = 0; i < profileIds.length; i++) {
+      const pid: string = profileIds[i].trim();
+      if (pid.length === 0 || pid === primaryProfileId || seen.has(pid)) {
+        continue;
+      }
+      seen.add(pid);
+      const res: ResolvedProfileResult = this.resolveProfileForConnect(pid);
+      if (!res.ok || res.profile === null) {
+        missingProfileIds.push(pid);
+        const label: string = res.meta !== null ? res.meta.name : pid;
+        errorNotes.push(res.errorMessage.length > 0 ? `${label}：${res.errorMessage}` : `节点 ${label} 不可用`);
+        continue;
+      }
+      entries.push({
+        profileId: pid,
+        outboundTag: SmartRoutingRules.buildOutboundTagForProfile(pid),
+        dnsServerTag: SmartRoutingRules.buildDnsTagForProfile(pid),
+        profile: res.profile
+      });
+    }
+
+    if (missingProfileIds.length > 0) {
+      return {
+        ok: false,
+        entries: [],
+        missingProfileIds: missingProfileIds,
+        errorCode: 'ERR_ASSIGNED_NODE_MISSING',
+        errorMessage: `部分应用指定的专用节点不可用（${errorNotes.join('；')}），请前往分流页重新选择节点或改为跟随主节点。`
+      };
+    }
+
+    return {
+      ok: true,
+      entries: entries,
+      missingProfileIds: [],
       errorCode: '',
       errorMessage: ''
     };

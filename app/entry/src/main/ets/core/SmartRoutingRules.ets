@@ -34,6 +34,14 @@ export interface ServiceGroupsDocument {
   groups: Array<ServiceGroupDefinition>;
 }
 
+export interface ServiceOutboundAssignment {
+  serviceId: string;
+  profileId: string;
+  profileName: string;
+  outboundTag: string;
+  dnsServerTag: string;
+}
+
 export interface SmartRoutingSelection {
   routingPolicy: RoutingFallbackPolicy;
   enabledServiceIds: Array<string>;
@@ -42,12 +50,20 @@ export interface SmartRoutingSelection {
   enableIpv6Rules: boolean;
   /** Optional directory containing active verified cn_domains.json & cn_ip.json for sing-box local rule_set. */
   activeRuleSetDir?: string;
+  /** Optional per-service custom node outbound assignments (e.g. LinkedIn -> US node, Google Photos -> SG node). */
+  serviceOutboundAssignments?: Array<ServiceOutboundAssignment>;
 }
 
 export interface RoutingEvaluationResult {
   target: string;
   outbound: 'direct' | 'proxy';
+  /** Exact sing-box outbound tag ('direct', 'proxy', or 'proxy_node_<id>' when routed to a per-app dedicated node). */
+  outboundTag?: string;
   dnsServer: 'dns-direct' | 'dns-remote';
+  /** Exact sing-box DNS server tag ('dns-direct', 'dns-remote', or 'dns-remote-<node>'). */
+  dnsServerTag?: string;
+  assignedProfileId?: string;
+  assignedProfileName?: string;
   priorityLayer:
     | 'user_direct_exception'
     | 'user_proxy_exception'
@@ -1275,12 +1291,44 @@ export class SmartRoutingRules {
     return false;
   }
 
+  public static buildSafeNodeSuffix(profileId: string): string {
+    const cleaned: string = profileId.trim().replace(/[^a-zA-Z0-9_]/g, '_').toLowerCase();
+    let h: number = 0x811c9dc5;
+    for (let i = 0; i < profileId.length; i++) {
+      h ^= profileId.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    const shortClean: string = cleaned.length > 18 ? cleaned.substring(0, 18) : (cleaned.length > 0 ? cleaned : 'node');
+    return `${shortClean}_${h.toString(16).padStart(8, '0')}`;
+  }
+
+  public static buildOutboundTagForProfile(profileId: string): string {
+    return `proxy_node_${SmartRoutingRules.buildSafeNodeSuffix(profileId)}`;
+  }
+
+  public static buildDnsTagForProfile(profileId: string): string {
+    return `dns-remote-${SmartRoutingRules.buildSafeNodeSuffix(profileId)}`;
+  }
+
+  public static findServiceItemById(doc: ServiceGroupsDocument, serviceId: string): ServiceRuleItem | null {
+    for (let g = 0; g < doc.groups.length; g++) {
+      const grp: ServiceGroupDefinition = doc.groups[g];
+      for (let s = 0; s < grp.services.length; s++) {
+        if (grp.services[s].id === serviceId) {
+          return grp.services[s];
+        }
+      }
+    }
+    return null;
+  }
+
   /**
    * Evaluates a target domain or IPv4/IPv6 address using the exact priority order compiled into sing-box:
    *  1. User direct exception -> direct (dns-direct)
    *  2. User proxy exception  -> proxy  (dns-remote)
    *  3. LAN / Private IPv4+IPv6 & .local -> direct (dns-direct)
-   *  4. Designated enabled overseas services -> proxy (dns-remote)
+   *  4A. Per-service dedicated node assignments (e.g. LinkedIn -> US node, Google Photos -> SG node)
+   *  4B. Designated enabled overseas services -> proxy (dns-remote)
    *  5. Domestic CN domains & CN IPv4/IPv6 (in designated_only or overseas_proxy) -> direct (dns-direct)
    *  6. Unmatched fallback:
    *     - designated_only: direct (dns-direct)
@@ -1304,7 +1352,9 @@ export class SmartRoutingRules {
       return {
         target: normTarget,
         outbound: 'direct',
+        outboundTag: 'direct',
         dnsServer: 'dns-direct',
+        dnsServerTag: 'dns-direct',
         priorityLayer: 'user_direct_exception',
         matchedDetail: '命中用户自定义直连例外',
         caveatZh: ''
@@ -1316,7 +1366,9 @@ export class SmartRoutingRules {
       return {
         target: normTarget,
         outbound: 'proxy',
+        outboundTag: 'proxy',
         dnsServer: 'dns-remote',
+        dnsServerTag: 'dns-remote',
         priorityLayer: 'user_proxy_exception',
         matchedDetail: '命中用户自定义代理例外',
         caveatZh: ''
@@ -1331,14 +1383,44 @@ export class SmartRoutingRules {
       return {
         target: normTarget,
         outbound: 'direct',
+        outboundTag: 'direct',
         dnsServer: 'dns-direct',
+        dnsServerTag: 'dns-direct',
         priorityLayer: 'lan_private',
         matchedDetail: '局域网 / 私有地址段强制直连',
         caveatZh: ''
       };
     }
 
-    // 4. Designated enabled overseas services (takes precedence over generic CN/CDN rules!)
+    // 4A. Per-service dedicated node assignments (evaluated strictly on each service's OWN rules before default proxy)
+    const assignments: Array<ServiceOutboundAssignment> = selection.serviceOutboundAssignments !== undefined
+      ? selection.serviceOutboundAssignments
+      : [];
+    for (let i = 0; i < assignments.length; i++) {
+      const asg: ServiceOutboundAssignment = assignments[i];
+      const svcItem: ServiceRuleItem | null = SmartRoutingRules.findServiceItemById(serviceDoc, asg.serviceId);
+      if (svcItem === null) {
+        continue;
+      }
+      const matchedOwn: boolean = (!isIp && SmartRoutingRules.matchesDomainOrSuffix(normTarget, svcItem.domains, svcItem.domainSuffixes)) ||
+        (isIp && SmartRoutingRules.matchesAnyCidr(normTarget, svcItem.ipCidrs));
+      if (matchedOwn) {
+        return {
+          target: normTarget,
+          outbound: 'proxy',
+          outboundTag: asg.outboundTag,
+          dnsServer: 'dns-remote',
+          dnsServerTag: asg.dnsServerTag,
+          assignedProfileId: asg.profileId,
+          assignedProfileName: asg.profileName,
+          priorityLayer: 'designated_service',
+          matchedDetail: `命中指定节点服务规则（${svcItem.titleZh} -> ${asg.profileName}）`,
+          caveatZh: svcItem.sharedCdnNoteZh
+        };
+      }
+    }
+
+    // 4B. Designated enabled overseas services (takes precedence over generic CN/CDN rules!)
     const resolvedSvc: ServiceSelectionResolution = SmartRoutingRules.resolveSelectedServices(
       serviceDoc,
       selection.enabledServiceIds
@@ -1350,7 +1432,9 @@ export class SmartRoutingRules {
       return {
         target: normTarget,
         outbound: 'proxy',
+        outboundTag: 'proxy',
         dnsServer: 'dns-remote',
+        dnsServerTag: 'dns-remote',
         priorityLayer: 'designated_service',
         matchedDetail: `命中已选境外服务规则（共 ${resolvedSvc.effectiveIds.length} 项）`,
         caveatZh: resolvedSvc.sharedCdnNotes.length > 0 ? resolvedSvc.sharedCdnNotes[0] : ''
@@ -1363,7 +1447,9 @@ export class SmartRoutingRules {
         return {
           target: normTarget,
           outbound: 'direct',
+          outboundTag: 'direct',
           dnsServer: 'dns-direct',
+          dnsServerTag: 'dns-direct',
           priorityLayer: 'cn_direct_domain',
           matchedDetail: '命中本地版本化国内直连域名规则（MIT v2fly）',
           caveatZh: '注：仅按域名规则直连，域名不代表应用国别；若开启独立 DoH/ECH 或共享 CDN，可能退化为按目标 IP 判断。'
@@ -1373,7 +1459,9 @@ export class SmartRoutingRules {
         return {
           target: normTarget,
           outbound: 'direct',
+          outboundTag: 'direct',
           dnsServer: 'dns-direct',
+          dnsServerTag: 'dns-direct',
           priorityLayer: 'cn_direct_ip',
           matchedDetail: '命中本地版本化国内 BGP IPv4/IPv6 地址规则（MIT china-operator-ip）',
           caveatZh: ''
@@ -1386,7 +1474,9 @@ export class SmartRoutingRules {
       return {
         target: normTarget,
         outbound: 'direct',
+        outboundTag: 'direct',
         dnsServer: 'dns-direct',
+        dnsServerTag: 'dns-direct',
         priorityLayer: 'fallback_direct',
         matchedDetail: '“仅指定服务”模式：未命中指定服务，默认直连',
         caveatZh: '注：若目标通过加密 DNS + ECH 隐藏 SNI 或共享 CDN 纯 IP 访问且未命中服务列表，将按本策略直连。'
@@ -1396,7 +1486,9 @@ export class SmartRoutingRules {
     return {
       target: normTarget,
       outbound: 'proxy',
+      outboundTag: 'proxy',
       dnsServer: 'dns-remote',
+      dnsServerTag: 'dns-remote',
       priorityLayer: 'fallback_proxy',
       matchedDetail: selection.routingPolicy === 'overseas_proxy'
         ? '“智能分流（国内直连）”模式：未命中局域网或国内规则，境外/未识别流量默认走代理'
