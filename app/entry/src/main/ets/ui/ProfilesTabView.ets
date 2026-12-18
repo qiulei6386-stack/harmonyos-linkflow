@@ -1,4 +1,6 @@
 import type { AppThemeMode } from '../core/AppSettingsStore';
+import { ImportPreviewGuard } from '../core/ImportPreviewGuard';
+import type { ImportRequestToken } from '../core/ImportPreviewGuard';
 import { ProfileConfigManager } from '../core/ProfileConfigManager';
 import type { AuthorizedOutboundProfile, AuthorizedProxyProtocol, RealityProfile } from '../core/ProfileConfigManager';
 import { ProfileImportParser } from '../core/ProfileImportParser';
@@ -8,7 +10,12 @@ import type {
   ProfileImportPreview,
   UniversalInputKind
 } from '../core/ProfileImportParser';
-import type { ProfileSortMode, StoredProfileMeta, StoredSubscriptionMeta } from '../core/ProfileStore';
+import type {
+  ProfileSortMode,
+  StoredProfileMeta,
+  StoredSubscriptionMeta,
+  SubscriptionRefreshDiff
+} from '../core/ProfileStore';
 import { ClientFormatters, ThemeColors } from './ThemeTokens';
 import type { ThemePalette } from './ThemeTokens';
 
@@ -20,21 +27,31 @@ export struct ProfilesTabView {
   @Prop selectedProfileId: string = '';
   @Prop searchQuery: string = '';
   @Prop sortMode: ProfileSortMode = 'recent';
-  @Prop showImportModal: boolean = false;
+  @Prop availableOnly: boolean = false;
+  @Prop @Watch('onImportModalVisibilityChanged') showImportModal: boolean = false;
   @Prop isFetchingSubscription: boolean = false;
   @Prop isSwitchingProfile: boolean = false;
+  @Prop isDeletingBusy: boolean = false;
+  @Prop checkingLatencyProfileId: string = '';
+  @Prop pendingRefreshDiff: SubscriptionRefreshDiff | null = null;
   @Prop statusBannerText: string = '';
   @Prop statusBannerIsError: boolean = false;
   @Prop existingDedupHashes: Array<string> = [];
 
   onSearchChange: (q: string) => void = () => {};
   onCycleSortMode: () => void = () => {};
+  onToggleAvailableOnly: (availableOnly: boolean) => void = () => {};
   onSelectProfile: (profileId: string) => void = () => {};
+  onToggleFavoriteProfile: (profileId: string) => void = () => {};
+  onCheckProfileLatency: (profileId: string) => void = () => {};
   onRenameProfile: (profileId: string, newName: string) => void = () => {};
   onDeleteProfile: (profileId: string) => void = () => {};
   onRefreshSubscription: (sourceId: string) => void = () => {};
+  onConfirmSubscriptionRefresh: () => void = () => {};
+  onCancelSubscriptionRefresh: () => void = () => {};
   onDeleteSubscription: (sourceId: string) => void = () => {};
   onToggleImportModal: (open: boolean) => void = () => {};
+  onPrivacyModeChanged: (enabled: boolean) => void = () => {};
   onCommitParsedCandidates: (candidates: Array<ParsedProfileCandidate>, sourceKind: ImportSourceKind) => boolean = () => false;
   onFetchAndPreviewSubscription: (
     url: string,
@@ -49,13 +66,19 @@ export struct ProfilesTabView {
     candidates: Array<ParsedProfileCandidate>
   ) => boolean = () => false;
 
+  // Request-versioned preview guard preventing A-slow B-fast cross-source contamination
+  private readonly previewGuard: ImportPreviewGuard = new ImportPreviewGuard();
+
   // Single-Input Universal Auto-Import State (NO upfront category/protocol/type selector!)
   @State private universalInput: string = '';
+  @State private maskSensitiveInput: boolean = true;
   @State private subNameInput: string = '';
-  @State private saveSubUrlInVault: boolean = true;
+  // Default FALSE: never persist subscription URL in vault unless user explicitly opts in
+  @State private saveSubUrlInVault: boolean = false;
   @State private pendingHttpsUrl: string = '';
   @State private resolvedSaveKind: ImportSourceKind = 'single_uri';
   @State private previewResult: ProfileImportPreview | null = null;
+  @State private localFetchInFlight: boolean = false;
   @State private importFeedback: string = '';
   @State private importFeedbackError: boolean = false;
 
@@ -73,10 +96,31 @@ export struct ProfilesTabView {
   @State private manualFingerprint: string = 'chrome';
   @State private manualFlow: string = 'xtls-rprx-vision';
 
-  // Inline rename / delete confirmation
+  // Inline rename / 2-step delete confirmations (profile AND subscription)
   @State private renamingId: string = '';
   @State private renameDraft: string = '';
   @State private confirmDeleteId: string = '';
+  @State private confirmDeleteSubId: string = '';
+
+  aboutToAppear(): void {
+    if (this.showImportModal) {
+      this.onPrivacyModeChanged(true);
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.clearImportForm();
+    this.onPrivacyModeChanged(false);
+  }
+
+  onImportModalVisibilityChanged(): void {
+    if (this.showImportModal) {
+      this.onPrivacyModeChanged(true);
+    } else {
+      this.clearImportForm();
+      this.onPrivacyModeChanged(false);
+    }
+  }
 
   private palette(): ThemePalette {
     return ThemeColors.getPalette(this.themeMode);
@@ -101,11 +145,15 @@ export struct ProfilesTabView {
   }
 
   private clearImportForm(): void {
+    this.previewGuard.onCancelledOrClosed();
     this.universalInput = '';
+    this.maskSensitiveInput = true;
     this.subNameInput = '';
+    this.saveSubUrlInVault = false;
     this.pendingHttpsUrl = '';
     this.resolvedSaveKind = 'single_uri';
     this.previewResult = null;
+    this.localFetchInFlight = false;
     this.importFeedback = '';
     this.importFeedbackError = false;
     this.showAdvancedManualFallback = false;
@@ -142,6 +190,16 @@ export struct ProfilesTabView {
     }
   }
 
+  private formatLatencyCheckedTime(tsMs: number | undefined): string {
+    if (tsMs === undefined || tsMs <= 0) {
+      return '未检测';
+    }
+    const d: Date = new Date(tsMs);
+    const hh: string = d.getHours() < 10 ? `0${d.getHours()}` : `${d.getHours()}`;
+    const mm: string = d.getMinutes() < 10 ? `0${d.getMinutes()}` : `${d.getMinutes()}`;
+    return `检测于 ${hh}:${mm}`;
+  }
+
   private runUniversalPreview(): void {
     const preview: ProfileImportPreview = ProfileImportParser.parseUniversalInput(
       this.universalInput,
@@ -155,6 +213,9 @@ export struct ProfilesTabView {
       return;
     }
 
+    // Cancel any previous async HTTPS fetch so late responses cannot overwrite this local preview
+    this.previewGuard.onModeSwitched();
+    this.localFetchInFlight = false;
     this.resolvedSaveKind = preview.sourceKind;
     this.pendingHttpsUrl = '';
     this.previewResult = preview;
@@ -171,6 +232,8 @@ export struct ProfilesTabView {
   }
 
   private triggerHttpsSubscriptionPreview(normalizedUrl: string, maskedHost: string): void {
+    const reqToken: ImportRequestToken = this.previewGuard.beginAsyncRequest();
+    this.localFetchInFlight = true;
     this.importFeedback = `正在单次读取 ${maskedHost} 的 HTTPS 订阅（不跟随跳转）…`;
     this.importFeedbackError = false;
     this.previewResult = null;
@@ -179,6 +242,11 @@ export struct ProfilesTabView {
       this.subNameInput.trim(),
       this.saveSubUrlInVault,
       (ok: boolean, body: string, errMsg: string) => {
+        // Strict A-slow B-fast guard: discard late response if input edited, cancelled, or newer request started
+        if (!this.previewGuard.tryAcceptResponse(reqToken)) {
+          return;
+        }
+        this.localFetchInFlight = false;
         if (!ok) {
           this.previewResult = null;
           this.importFeedback = errMsg;
@@ -203,6 +271,8 @@ export struct ProfilesTabView {
   }
 
   private runManualFallbackPreview(): void {
+    this.previewGuard.onModeSwitched();
+    this.localFetchInFlight = false;
     const prof: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
     prof.protocol = this.manualProtocol;
     prof.server = this.manualServer.trim();
@@ -293,20 +363,104 @@ export struct ProfilesTabView {
   }
 
   @Builder
+  private buildRefreshDiffPreviewCard(diff: SubscriptionRefreshDiff) {
+    Column({ space: 8 }) {
+      Text(`订阅更新差异预览 · ${diff.sourceName}`)
+        .fontSize(14)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.palette().textPrimary)
+        .width('100%')
+
+      Text(`新增 +${diff.addedCount} · 更新 ~${diff.updatedCount} · 移除 -${diff.removedCount} · 未变化 ${diff.unchangedCount}${diff.duplicateOtherSourceCount > 0 ? ` · 与其他来源重复 ${diff.duplicateOtherSourceCount}` : ''}`)
+        .fontSize(12)
+        .fontWeight(600)
+        .fontColor(this.palette().glowBlue)
+        .width('100%')
+
+      if (diff.selectedProfileWillBeRemoved) {
+        Text('注意：当前选中的节点将被此次更新移除；若当前正在连接，确认前请先断开或切换节点。提交失败时将自动恢复原凭据与可用配置。')
+          .fontSize(11)
+          .fontColor(this.palette().warnAmber)
+          .width('100%')
+          .padding(8)
+          .backgroundColor(this.palette().warnBg)
+          .border({ width: 1, color: this.palette().warnBorder })
+          .borderRadius(8)
+      }
+
+      if (diff.addedNames.length > 0) {
+        Text(`+ 新增：${diff.addedNames.slice(0, 4).join('、')}${diff.addedNames.length > 4 ? ` 等 ${diff.addedNames.length} 个` : ''}`)
+          .fontSize(11)
+          .fontColor(this.palette().successGreen)
+          .width('100%')
+      }
+
+      if (diff.updatedNames.length > 0) {
+        Text(`~ 更新：${diff.updatedNames.slice(0, 4).join('、')}${diff.updatedNames.length > 4 ? ` 等 ${diff.updatedNames.length} 个` : ''}`)
+          .fontSize(11)
+          .fontColor(this.palette().glowBlue)
+          .width('100%')
+      }
+
+      if (diff.removedNames.length > 0) {
+        Text(`- 移除：${diff.removedNames.slice(0, 4).join('、')}${diff.removedNames.length > 4 ? ` 等 ${diff.removedNames.length} 个` : ''}`)
+          .fontSize(11)
+          .fontColor(this.palette().errorRed)
+          .width('100%')
+      }
+
+      Row({ space: 8 }) {
+        Button('确认提交更新')
+          .constraintSize({ minHeight: 44 })
+          .fontSize(12)
+          .fontWeight(600)
+          .fontColor(this.palette().textOnAccent)
+          .backgroundColor(this.palette().buttonBlue)
+          .borderRadius(10)
+          .layoutWeight(1)
+          .accessibilityText('确认提交订阅更新')
+          .onClick(() => {
+            this.onConfirmSubscriptionRefresh();
+          })
+
+        Button('取消保留原配置')
+          .constraintSize({ minHeight: 44 })
+          .fontSize(12)
+          .fontColor(this.palette().textSecondary)
+          .backgroundColor(this.palette().bgElevated)
+          .border({ width: 1, color: this.palette().borderSubtle })
+          .borderRadius(10)
+          .layoutWeight(1)
+          .accessibilityText('取消订阅更新并保留原配置')
+          .onClick(() => {
+            this.onCancelSubscriptionRefresh();
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor(this.palette().bgCard)
+    .border({ width: 1, color: this.palette().primaryBlue })
+    .borderRadius(14)
+  }
+
+  @Builder
   private buildImportPanel() {
     Column({ space: 12 }) {
-      Row() {
+      Row({ space: 8 }) {
         Text('统一导入连接配置')
           .fontSize(16)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette().textPrimary)
           .layoutWeight(1)
         Button('取消')
-          .height(30)
+          .constraintSize({ minHeight: 44, minWidth: 64 })
           .fontSize(12)
           .fontColor(this.palette().textMuted)
           .backgroundColor(this.palette().bgElevated)
           .borderRadius(8)
+          .accessibilityText('取消导入并清空敏感草稿')
           .onClick(() => {
             this.clearImportForm();
             this.onToggleImportModal(false);
@@ -314,7 +468,7 @@ export struct ProfilesTabView {
       }
       .width('100%')
 
-      Text('绝不静默读取剪贴板、不自动访问链接、不跟随重定向、不记录凭据；导入失败或取消时绝不影响已保存配置。')
+      Text('窗口已启用防截屏/任务切换隐私保护；绝不静默读剪贴板、不自动访问链接、不跟随跳转、退出自动清空输入草稿。')
         .fontSize(11)
         .fontColor(this.palette().textMuted)
         .width('100%')
@@ -325,34 +479,121 @@ export struct ProfilesTabView {
         .fontWeight(FontWeight.Medium)
         .fontColor(this.currentDetectedKind() === 'http_rejected' ? this.palette().errorRed : this.palette().glowBlue)
         .width('100%')
-        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
         .backgroundColor(this.currentDetectedKind() === 'http_rejected' ? this.palette().errorBg : this.palette().activeBlueBg)
         .borderRadius(8)
 
-      // Single Universal Input Box
-      TextArea({
-        placeholder: '直接粘贴单节点链接（vless:// / trojan:// / ss:// / hysteria2:// / hy2://）、混合多行文本、明文或 Base64 订阅正文，或 https:// 订阅地址',
-        text: this.universalInput
-      })
-        .height(112)
-        .fontSize(12)
-        .fontColor(this.palette().textPrimary)
-        .placeholderColor(this.palette().textHint)
+      // Masked vs Visible Sensitive Input Control (protects pasted tokens/UUIDs/subscription URLs)
+      if (this.universalInput.length > 0 && this.maskSensitiveInput) {
+        Column({ space: 8 }) {
+          Text(`敏感输入已遮挡保护（共 ${this.universalInput.length} 字符，关闭或退出后自动清空）`)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().textPrimary)
+            .width('100%')
+          Text('••••••••••••••••••••••••••••••••')
+            .fontSize(12)
+            .fontColor(this.palette().textHint)
+            .width('100%')
+          Row({ space: 8 }) {
+            Button('显示并编辑原文')
+              .constraintSize({ minHeight: 44 })
+              .fontSize(11)
+              .fontColor(this.palette().glowBlue)
+              .backgroundColor(this.palette().activeBlueBg)
+              .borderRadius(8)
+              .layoutWeight(1)
+              .onClick(() => {
+                this.maskSensitiveInput = false;
+              })
+            Button('清空重新粘贴')
+              .constraintSize({ minHeight: 44 })
+              .fontSize(11)
+              .fontColor(this.palette().errorRed)
+              .backgroundColor(this.palette().errorBg)
+              .borderRadius(8)
+              .layoutWeight(1)
+              .onClick(() => {
+                this.previewGuard.onInputEdited();
+                this.universalInput = '';
+                this.pendingHttpsUrl = '';
+                this.previewResult = null;
+                this.localFetchInFlight = false;
+                this.importFeedback = '';
+              })
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding(10)
         .backgroundColor(this.palette().bgInput)
         .border({ width: 1, color: this.palette().borderSubtle })
         .borderRadius(10)
-        .width('100%')
-        .onChange((val: string) => {
-          this.universalInput = val;
-          this.previewResult = null;
-          this.importFeedback = '';
-        })
+      } else {
+        Column({ space: 6 }) {
+          TextArea({
+            placeholder: '直接粘贴单节点链接（vless:// / trojan:// / ss:// / hysteria2:// / hy2://）、混合多行文本、明文或 Base64 订阅正文，或 https:// 订阅地址',
+            text: this.universalInput
+          })
+            .height(112)
+            .fontSize(12)
+            .fontColor(this.palette().textPrimary)
+            .placeholderColor(this.palette().textHint)
+            .backgroundColor(this.palette().bgInput)
+            .border({ width: 1, color: this.palette().borderSubtle })
+            .borderRadius(10)
+            .copyOption(CopyOptions.None)
+            .enableAutoFill(false)
+            .width('100%')
+            .accessibilityText('统一导入配置输入框')
+            .onChange((val: string) => {
+              this.previewGuard.onInputEdited();
+              this.universalInput = val;
+              this.pendingHttpsUrl = '';
+              this.previewResult = null;
+              this.localFetchInFlight = false;
+              this.importFeedback = '';
+            })
 
-      // Optional HTTPS metadata controls appear ONLY when user pastes an https:// subscription URL
+          if (this.universalInput.length > 0) {
+            Row({ space: 8 }) {
+              Button('遮挡敏感内容')
+                .constraintSize({ minHeight: 44 })
+                .fontSize(11)
+                .fontColor(this.palette().textSecondary)
+                .backgroundColor(this.palette().bgElevated)
+                .borderRadius(8)
+                .onClick(() => {
+                  this.maskSensitiveInput = true;
+                })
+              Button('清空')
+                .constraintSize({ minHeight: 44 })
+                .fontSize(11)
+                .fontColor(this.palette().textMuted)
+                .backgroundColor(this.palette().bgElevated)
+                .borderRadius(8)
+                .onClick(() => {
+                  this.previewGuard.onInputEdited();
+                  this.universalInput = '';
+                  this.pendingHttpsUrl = '';
+                  this.previewResult = null;
+                  this.localFetchInFlight = false;
+                  this.importFeedback = '';
+                })
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.End)
+          }
+        }
+        .width('100%')
+      }
+
+      // Optional HTTPS metadata controls appear prominently when HTTPS subscription URL is detected
+      // Explicit opt-in: "加密保存地址供更新" defaults to OFF (false)!
       if (this.currentDetectedKind() === 'https_subscription') {
         Column({ space: 8 }) {
           TextInput({ placeholder: '订阅名称（可选，例如：主力订阅）', text: this.subNameInput })
-            .height(38)
+            .height(44)
             .fontSize(12)
             .fontColor(this.palette().textPrimary)
             .placeholderColor(this.palette().textHint)
@@ -363,39 +604,58 @@ export struct ProfilesTabView {
               this.subNameInput = v;
             })
 
-          Row() {
-            Text('加密保存订阅地址以支持手动更新')
-              .fontSize(12)
-              .fontColor(this.palette().textSecondary)
-              .layoutWeight(1)
+          Row({ space: 8 }) {
+            Column({ space: 2 }) {
+              Text('加密保存地址供更新（默认关闭）')
+                .fontSize(12)
+                .fontWeight(600)
+                .fontColor(this.palette().textPrimary)
+              Text(this.saveSubUrlInVault
+                ? '已开启：订阅地址仅加密存入系统密钥库，便于日后手动检查更新。'
+                : '默认关闭：仅本次单次拉取节点，不留存订阅 URL，最大程度保护隐私。')
+                .fontSize(10)
+                .fontColor(this.palette().textMuted)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+
             Toggle({ type: ToggleType.Switch, isOn: this.saveSubUrlInVault })
               .selectedColor(this.palette().primaryBlue)
+              .accessibilityText('加密保存订阅地址供更新开关')
               .onChange((on: boolean) => {
                 this.saveSubUrlInVault = on;
               })
           }
           .width('100%')
+          .padding(10)
+          .backgroundColor(this.palette().bgElevated)
+          .border({ width: 1, color: this.palette().borderSubtle })
+          .borderRadius(8)
         }
         .width('100%')
       }
 
       // Single explicit trigger button (HTTPS only fetches after user explicitly taps here!)
       Button(
-        this.isFetchingSubscription
+        this.localFetchInFlight
           ? '正在单次读取订阅…'
           : (this.currentDetectedKind() === 'https_subscription'
             ? '读取订阅并预览'
             : '自动识别并预览')
       )
         .width('100%')
-        .height(42)
+        .constraintSize({ minHeight: 44 })
         .fontSize(13)
         .fontWeight(600)
         .fontColor(this.palette().textOnAccent)
         .backgroundColor(this.palette().buttonBlue)
         .borderRadius(10)
-        .enabled(!this.isFetchingSubscription)
+        .enabled(!this.localFetchInFlight)
+        .accessibilityText(this.currentDetectedKind() === 'https_subscription' ? '读取订阅并预览' : '自动识别并预览')
         .onClick(() => {
+          if (this.universalInput.length > 0) {
+            this.maskSensitiveInput = true;
+          }
           this.runUniversalPreview();
         })
 
@@ -444,7 +704,7 @@ export struct ProfilesTabView {
 
           if (this.previewResult.valid && this.previewResult.candidates.length > 0) {
             ForEach(this.previewResult.candidates.slice(0, 6), (cand: ParsedProfileCandidate) => {
-              Row() {
+              Row({ space: 6 }) {
                 Text(cand.displayName)
                   .fontSize(12)
                   .fontWeight(FontWeight.Medium)
@@ -469,13 +729,14 @@ export struct ProfilesTabView {
 
             Button(`确认安全保存（${this.previewResult.candidates.length} 条）`)
               .width('100%')
-              .height(42)
+              .constraintSize({ minHeight: 44 })
               .fontSize(14)
               .fontWeight(600)
               .fontColor(this.palette().textOnAccent)
               .backgroundColor(this.palette().successGreen)
               .borderRadius(10)
               .margin({ top: 4 })
+              .accessibilityText(`确认安全保存 ${this.previewResult.candidates.length} 条节点`)
               .onClick(() => {
                 this.confirmSavePreview();
               })
@@ -505,8 +766,12 @@ export struct ProfilesTabView {
           .fontColor(this.palette().glowBlue)
       }
       .width('100%')
-      .padding({ top: 2, bottom: 2 })
+      .constraintSize({ minHeight: 44 })
+      .alignItems(VerticalAlign.Center)
       .onClick(() => {
+        this.previewGuard.onModeSwitched();
+        this.localFetchInFlight = false;
+        this.previewResult = null;
         this.showAdvancedManualFallback = !this.showAdvancedManualFallback;
       })
 
@@ -521,33 +786,34 @@ export struct ProfilesTabView {
           .width('100%')
 
           TextInput({ placeholder: '显示名称（例如：新加坡 01）', text: this.manualName })
-            .height(38).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+            .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
             .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
             .onChange((v: string) => { this.manualName = v; })
 
           Row({ space: 8 }) {
             TextInput({ placeholder: '服务器域名或 IP', text: this.manualServer })
-              .height(38).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+              .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
               .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
+              .enableAutoFill(false).copyOption(CopyOptions.None)
               .layoutWeight(3)
               .onChange((v: string) => { this.manualServer = v; })
             TextInput({ placeholder: '端口', text: this.manualPort })
-              .height(38).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+              .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
               .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
               .layoutWeight(1)
               .onChange((v: string) => { this.manualPort = v; })
           }
           .width('100%')
 
-          TextInput({ placeholder: this.manualProtocol === 'vless' ? 'UUID' : '密码 / 凭据', text: this.manualCredential })
+          TextInput({ placeholder: this.manualProtocol === 'vless' ? 'UUID（已遮挡）' : '密码 / 凭据（已遮挡）', text: this.manualCredential })
             .type(InputType.Password).showPasswordIcon(false).enableAutoFill(false).copyOption(CopyOptions.None)
-            .height(38).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+            .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
             .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
             .onChange((v: string) => { this.manualCredential = v; })
 
           if (this.manualProtocol !== 'shadowsocks') {
             TextInput({ placeholder: 'SNI 域名', text: this.manualSni })
-              .height(38).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+              .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
               .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
               .onChange((v: string) => { this.manualSni = v; })
           }
@@ -563,18 +829,20 @@ export struct ProfilesTabView {
             .width('100%')
 
             if (this.manualRealityEnabled) {
-              TextInput({ placeholder: 'REALITY 公钥 (43 位 Base64URL)', text: this.manualPublicKey })
-                .height(38).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+              TextInput({ placeholder: 'REALITY 公钥 (43 位 Base64URL，已遮挡)', text: this.manualPublicKey })
+                .type(InputType.Password).showPasswordIcon(false).enableAutoFill(false).copyOption(CopyOptions.None)
+                .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
                 .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
                 .onChange((v: string) => { this.manualPublicKey = v; })
               Row({ space: 8 }) {
                 TextInput({ placeholder: 'Short ID (十六进制)', text: this.manualShortId })
-                  .height(38).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+                  .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
                   .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
+                  .enableAutoFill(false).copyOption(CopyOptions.None)
                   .layoutWeight(1)
                   .onChange((v: string) => { this.manualShortId = v; })
                 TextInput({ placeholder: 'uTLS 指纹', text: this.manualFingerprint })
-                  .height(38).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+                  .height(44).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
                   .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8)
                   .layoutWeight(1)
                   .onChange((v: string) => { this.manualFingerprint = v; })
@@ -584,7 +852,7 @@ export struct ProfilesTabView {
           }
 
           Button('校验手动节点并预览')
-            .width('100%').height(38).fontSize(12).fontWeight(600)
+            .width('100%').constraintSize({ minHeight: 44 }).fontSize(12).fontWeight(600)
             .fontColor(this.palette().glowBlue).backgroundColor(this.palette().activeBlueBg)
             .border({ width: 1, color: this.palette().primaryBlue }).borderRadius(8)
             .onClick(() => { this.runManualFallbackPreview(); })
@@ -605,7 +873,7 @@ export struct ProfilesTabView {
       .fontSize(11)
       .fontColor(this.manualProtocol === proto ? this.palette().glowBlue : this.palette().textMuted)
       .textAlign(TextAlign.Center)
-      .padding({ top: 6, bottom: 6 })
+      .constraintSize({ minHeight: 44 })
       .backgroundColor(this.manualProtocol === proto ? this.palette().activeBlueBg : this.palette().bgElevated)
       .border({ width: 1, color: this.manualProtocol === proto ? this.palette().primaryBlue : this.palette().borderSubtle })
       .borderRadius(8)
@@ -625,47 +893,71 @@ export struct ProfilesTabView {
           .fontColor(this.palette().textPrimary)
           .layoutWeight(1)
         Button('+')
-          .width(36)
-          .height(36)
+          .width(44)
+          .height(44)
           .fontSize(22)
           .fontColor(this.showImportModal ? this.palette().textOnAccent : this.palette().textPrimary)
           .backgroundColor(this.showImportModal ? this.palette().buttonBlue : this.palette().bgElevated)
-          .borderRadius(18)
+          .borderRadius(22)
+          .accessibilityText(this.showImportModal ? '关闭导入面板' : '添加连接配置')
           .onClick(() => {
             this.onToggleImportModal(!this.showImportModal);
           })
       }
       .width('100%')
-      .padding({ left: 18, right: 18, top: 14, bottom: 10 })
+      .padding({ left: 16, right: 16, top: 10, bottom: 8 })
 
-      // Search & Sort Bar
-      Row({ space: 10 }) {
+      // Search + Sort + Available-Only Filter Bar (320vp & 1.5x font safe)
+      Column({ space: 8 }) {
         TextInput({ placeholder: '搜索已授权的连接配置', text: this.searchQuery })
-          .height(40)
+          .height(44)
           .fontSize(13)
           .fontColor(this.palette().textPrimary)
           .placeholderColor(this.palette().textHint)
           .backgroundColor(this.palette().bgCard)
           .border({ width: 1, color: this.palette().borderSubtle })
           .borderRadius(12)
-          .layoutWeight(1)
+          .width('100%')
+          .accessibilityText('搜索已授权的连接配置')
           .onChange((val: string) => {
             this.onSearchChange(val);
           })
 
-        Button(this.sortModeLabel())
-          .height(40)
-          .fontSize(12)
-          .fontColor(this.palette().textSecondary)
-          .backgroundColor(this.palette().bgCard)
-          .border({ width: 1, color: this.palette().borderSubtle })
-          .borderRadius(12)
-          .onClick(() => {
-            this.onCycleSortMode();
-          })
+        Row({ space: 8 }) {
+          Button(`排序：${this.sortModeLabel()}`)
+            .constraintSize({ minHeight: 44 })
+            .fontSize(12)
+            .fontColor(this.palette().textSecondary)
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderSubtle })
+            .borderRadius(10)
+            .layoutWeight(1)
+            .accessibilityText(`切换排序方式，当前${this.sortModeLabel()}`)
+            .onClick(() => {
+              this.onCycleSortMode();
+            })
+
+          Button(this.availableOnly ? '✓ 仅看可用' : '筛选：仅看可用')
+            .constraintSize({ minHeight: 44 })
+            .fontSize(12)
+            .fontWeight(this.availableOnly ? 600 : FontWeight.Normal)
+            .fontColor(this.availableOnly ? this.palette().successGreen : this.palette().textSecondary)
+            .backgroundColor(this.availableOnly ? this.palette().successBg : this.palette().bgCard)
+            .border({
+              width: 1,
+              color: this.availableOnly ? this.palette().successGreen : this.palette().borderSubtle
+            })
+            .borderRadius(10)
+            .layoutWeight(1)
+            .accessibilityText(this.availableOnly ? '取消仅看可用节点筛选' : '只显示最近测得可用的节点')
+            .onClick(() => {
+              this.onToggleAvailableOnly(!this.availableOnly);
+            })
+        }
+        .width('100%')
       }
       .width('100%')
-      .padding({ left: 18, right: 18, bottom: 10 })
+      .padding({ left: 16, right: 16, bottom: 10 })
 
       Scroll() {
         Column({ space: 12 }) {
@@ -680,11 +972,16 @@ export struct ProfilesTabView {
               .borderRadius(10)
           }
 
+          // Subscription Refresh Diff Confirmation Card (shown BEFORE committing refresh)
+          if (this.pendingRefreshDiff !== null) {
+            this.buildRefreshDiffPreviewCard(this.pendingRefreshDiff)
+          }
+
           if (this.showImportModal) {
             this.buildImportPanel()
           }
 
-          // Saved HTTPS Subscriptions Section
+          // Saved HTTPS Subscriptions Section (with 2-step delete confirmation & affected count)
           if (this.subscriptions.length > 0) {
             Column({ space: 8 }) {
               Text('已保存订阅来源')
@@ -694,48 +991,101 @@ export struct ProfilesTabView {
                 .width('100%')
 
               ForEach(this.subscriptions, (sub: StoredSubscriptionMeta) => {
-                Row({ space: 8 }) {
-                  Column({ space: 2 }) {
-                    Text(sub.name)
-                      .fontSize(13)
-                      .fontWeight(600)
-                      .fontColor(this.palette().textPrimary)
-                    Text(`${sub.maskedHost} · ${sub.nodeCount} 节点 · ${ClientFormatters.formatDateTimeShort(sub.lastUpdatedAtMs)}`)
-                      .fontSize(11)
-                      .fontColor(this.palette().textHint)
-                  }
-                  .alignItems(HorizontalAlign.Start)
-                  .layoutWeight(1)
+                Column({ space: 8 }) {
+                  Row({ space: 8 }) {
+                    Column({ space: 2 }) {
+                      Text(sub.name)
+                        .fontSize(13)
+                        .fontWeight(600)
+                        .fontColor(this.palette().textPrimary)
+                        .maxLines(2)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      Text(`${sub.maskedHost} · ${sub.nodeCount} 节点 · ${ClientFormatters.formatDateTimeShort(sub.lastUpdatedAtMs)}`)
+                        .fontSize(11)
+                        .fontColor(this.palette().textHint)
+                      Text(sub.hasSavedUrlInVault ? '已加密保存更新地址' : '未保留地址（单次导入）')
+                        .fontSize(10)
+                        .fontColor(this.palette().textMuted)
+                    }
+                    .alignItems(HorizontalAlign.Start)
+                    .layoutWeight(1)
 
-                  if (sub.hasSavedUrlInVault) {
-                    Button('更新')
-                      .height(30)
+                    if (sub.hasSavedUrlInVault) {
+                      Button('检查更新')
+                        .constraintSize({ minHeight: 44 })
+                        .fontSize(11)
+                        .fontColor(this.palette().glowBlue)
+                        .backgroundColor(this.palette().activeBlueBg)
+                        .borderRadius(8)
+                        .enabled(!this.isFetchingSubscription && !this.isDeletingBusy)
+                        .accessibilityText(`检查订阅 ${sub.name} 的更新差异`)
+                        .onClick(() => {
+                          this.confirmDeleteSubId = '';
+                          this.onRefreshSubscription(sub.sourceId);
+                        })
+                    }
+
+                    Button('删除')
+                      .constraintSize({ minHeight: 44 })
                       .fontSize(11)
-                      .fontColor(this.palette().glowBlue)
-                      .backgroundColor(this.palette().activeBlueBg)
+                      .fontColor(this.palette().errorRed)
+                      .backgroundColor(this.palette().errorBg)
                       .borderRadius(8)
-                      .enabled(!this.isFetchingSubscription)
+                      .enabled(!this.isDeletingBusy)
+                      .accessibilityText(`删除订阅 ${sub.name}`)
                       .onClick(() => {
-                        this.onRefreshSubscription(sub.sourceId);
+                        this.confirmDeleteId = '';
+                        this.confirmDeleteSubId = this.confirmDeleteSubId === sub.sourceId ? '' : sub.sourceId;
                       })
                   }
+                  .width('100%')
 
-                  Button('删除')
-                    .height(30)
-                    .fontSize(11)
-                    .fontColor(this.palette().errorRed)
+                  if (this.confirmDeleteSubId === sub.sourceId) {
+                    Column({ space: 8 }) {
+                      Text(`确认删除订阅“${sub.name}”？将影响旗下 ${sub.nodeCount} 个节点及受保护凭据。若包含当前连接、连接中或重试中的节点，将先安全停止并核实断开；停止失败时保留全部原数据。`)
+                        .fontSize(11)
+                        .fontColor(this.palette().errorRed)
+                        .width('100%')
+
+                      Row({ space: 8 }) {
+                        Button(`确认删除（${sub.nodeCount} 节点）`)
+                          .constraintSize({ minHeight: 44 })
+                          .fontSize(11)
+                          .fontWeight(600)
+                          .fontColor(this.palette().textOnAccent)
+                          .backgroundColor(this.palette().errorRed)
+                          .borderRadius(8)
+                          .layoutWeight(1)
+                          .enabled(!this.isDeletingBusy)
+                          .onClick(() => {
+                            this.confirmDeleteSubId = '';
+                            this.onDeleteSubscription(sub.sourceId);
+                          })
+                        Button('取消')
+                          .constraintSize({ minHeight: 44 })
+                          .fontSize(11)
+                          .fontColor(this.palette().textMuted)
+                          .backgroundColor(this.palette().bgElevated)
+                          .borderRadius(8)
+                          .onClick(() => {
+                            this.confirmDeleteSubId = '';
+                          })
+                      }
+                      .width('100%')
+                    }
+                    .width('100%')
+                    .padding(10)
                     .backgroundColor(this.palette().errorBg)
+                    .border({ width: 1, color: this.palette().errorBorder })
                     .borderRadius(8)
-                    .onClick(() => {
-                      this.onDeleteSubscription(sub.sourceId);
-                    })
+                  }
                 }
                 .width('100%')
-                .padding(10)
+                .padding(12)
                 .backgroundColor(this.palette().bgCard)
                 .border({ width: 1, color: this.palette().borderSubtle })
                 .borderRadius(12)
-              }, (sub: StoredSubscriptionMeta) => sub.sourceId)
+              }, (sub: StoredSubscriptionMeta) => `${sub.sourceId}_${sub.nodeCount}_${sub.lastUpdatedAtMs}`)
             }
             .width('100%')
           }
@@ -743,13 +1093,17 @@ export struct ProfilesTabView {
           // Empty State vs Profile Radio Cards
           if (this.profiles.length === 0) {
             Column({ space: 8 }) {
-              Text(this.searchQuery.trim().length > 0 ? '未找到匹配的连接配置' : '暂无已保存的连接配置')
+              Text(this.availableOnly
+                ? '暂无已测得可用的节点'
+                : (this.searchQuery.trim().length > 0 ? '未找到匹配的连接配置' : '暂无已保存的连接配置'))
                 .fontSize(15)
                 .fontWeight(600)
                 .fontColor(this.palette().textPrimary)
-              Text(this.searchQuery.trim().length > 0
-                ? '请尝试更换搜索关键词。'
-                : '点击下方“+ 添加连接配置”，直接粘贴单节点、混合多行、订阅正文或 HTTPS 订阅地址。')
+              Text(this.availableOnly
+                ? '请关闭“仅看可用”筛选，并对节点按需点击“测延迟”获取最新可达性（不常驻后台轮询）。'
+                : (this.searchQuery.trim().length > 0
+                  ? '请尝试更换搜索关键词。'
+                  : '点击下方“+ 添加连接配置”，直接粘贴单节点、混合多行、订阅正文或 HTTPS 订阅地址。'))
                 .fontSize(12)
                 .fontColor(this.palette().textMuted)
                 .textAlign(TextAlign.Center)
@@ -766,8 +1120,8 @@ export struct ProfilesTabView {
                 Row({ space: 10 }) {
                   // Left protocol badge
                   Text(item.hasReality ? 'R' : item.protocol.substring(0, 1).toUpperCase())
-                    .width(34)
-                    .height(34)
+                    .width(36)
+                    .height(36)
                     .fontSize(14)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(item.profileId === this.selectedProfileId ? this.palette().textOnAccent : this.palette().glowBlue)
@@ -777,13 +1131,18 @@ export struct ProfilesTabView {
 
                   Column({ space: 4 }) {
                     Row({ space: 6 }) {
+                      if (item.isFavorite === true) {
+                        Text('★')
+                          .fontSize(12)
+                          .fontColor(this.palette().warnAmber)
+                      }
                       Text(item.name)
                         .fontSize(14)
                         .fontWeight(600)
                         .fontColor(this.palette().textPrimary)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .constraintSize({ maxWidth: '66%' })
+                        .layoutWeight(1)
                       Text(item.regionTag)
                         .fontSize(10)
                         .fontColor(this.palette().glowBlue)
@@ -791,6 +1150,8 @@ export struct ProfilesTabView {
                         .backgroundColor(this.palette().activeBlueBg)
                         .borderRadius(6)
                     }
+                    .width('100%')
+
                     Text(`已授权 ${item.maskedServer}:${item.serverPort} · ${item.protocol.toUpperCase()}${item.hasReality ? ' REALITY' : ''}`)
                       .fontSize(11)
                       .fontColor(this.palette().textMuted)
@@ -800,27 +1161,39 @@ export struct ProfilesTabView {
                   .alignItems(HorizontalAlign.Start)
                   .layoutWeight(1)
 
-                  Column({ space: 4 }) {
-                    Text(item.lastVerifiedLatencyMs > 0 ? `${item.lastVerifiedLatencyMs} ms` : '未测速')
-                      .fontSize(11)
-                      .fontColor(item.lastVerifiedLatencyMs > 0 ? this.palette().successGreen : this.palette().textHint)
+                  Column({ space: 3 }) {
+                    Text(
+                      this.checkingLatencyProfileId === item.profileId
+                        ? '检测中…'
+                        : (item.lastVerifiedLatencyMs > 0 ? `${item.lastVerifiedLatencyMs} ms` : '未知')
+                    )
+                      .fontSize(12)
+                      .fontWeight(600)
+                      .fontColor(item.lastVerifiedLatencyMs > 0
+                        ? this.palette().successGreen
+                        : (item.lastLatencyReachable === false ? this.palette().warnAmber : this.palette().textHint))
+                    Text(this.formatLatencyCheckedTime(item.lastLatencyCheckedAtMs))
+                      .fontSize(9)
+                      .fontColor(this.palette().textHint)
                     Text(item.profileId === this.selectedProfileId ? '●' : '○')
-                      .fontSize(18)
+                      .fontSize(16)
                       .fontColor(item.profileId === this.selectedProfileId ? this.palette().primaryBlue : this.palette().textHint)
                   }
                   .alignItems(HorizontalAlign.End)
                 }
                 .width('100%')
-                .enabled(!this.isSwitchingProfile)
+                .constraintSize({ minHeight: 52 })
+                .enabled(!this.isSwitchingProfile && !this.isDeletingBusy)
+                .accessibilityText(`${item.name}，${item.profileId === this.selectedProfileId ? '当前选中' : '点击切换'}，延迟${item.lastVerifiedLatencyMs > 0 ? `${item.lastVerifiedLatencyMs}毫秒` : '未知'}`)
                 .onClick(() => {
                   this.onSelectProfile(item.profileId);
                 })
 
-                // Inline rename editor OR compact action row
+                // Inline rename editor OR 2-step delete confirm OR accessible action row
                 if (this.renamingId === item.profileId) {
                   Row({ space: 8 }) {
                     TextInput({ placeholder: '输入新配置名称', text: this.renameDraft })
-                      .height(34)
+                      .height(44)
                       .fontSize(12)
                       .fontColor(this.palette().textPrimary)
                       .backgroundColor(this.palette().bgInput)
@@ -831,14 +1204,16 @@ export struct ProfilesTabView {
                         this.renameDraft = v;
                       })
                     Button('保存')
-                      .height(34).fontSize(11).fontColor(this.palette().textOnAccent)
+                      .constraintSize({ minHeight: 44 })
+                      .fontSize(11).fontColor(this.palette().textOnAccent)
                       .backgroundColor(this.palette().buttonBlue).borderRadius(8)
                       .onClick(() => {
                         this.onRenameProfile(item.profileId, this.renameDraft);
                         this.renamingId = '';
                       })
                     Button('取消')
-                      .height(34).fontSize(11).fontColor(this.palette().textMuted)
+                      .constraintSize({ minHeight: 44 })
+                      .fontSize(11).fontColor(this.palette().textMuted)
                       .backgroundColor(this.palette().bgElevated).borderRadius(8)
                       .onClick(() => {
                         this.renamingId = '';
@@ -846,44 +1221,79 @@ export struct ProfilesTabView {
                   }
                   .width('100%')
                 } else if (this.confirmDeleteId === item.profileId) {
-                  Row({ space: 8 }) {
-                    Text('确认删除此配置及加密凭据？')
-                      .fontSize(11).fontColor(this.palette().errorRed).layoutWeight(1)
-                    Button('确认删除')
-                      .height(30).fontSize(11).fontColor(this.palette().textOnAccent)
-                      .backgroundColor(this.palette().errorRed).borderRadius(8)
-                      .onClick(() => {
-                        this.confirmDeleteId = '';
-                        this.onDeleteProfile(item.profileId);
-                      })
-                    Button('取消')
-                      .height(30).fontSize(11).fontColor(this.palette().textMuted)
-                      .backgroundColor(this.palette().bgElevated).borderRadius(8)
-                      .onClick(() => {
-                        this.confirmDeleteId = '';
-                      })
+                  Column({ space: 8 }) {
+                    Text('确认删除此节点及密钥库凭据？若当前处于连接、连接中或重试状态，将先安全停止并核实断开，停止失败则保留原数据。')
+                      .fontSize(11).fontColor(this.palette().errorRed).width('100%')
+                    Row({ space: 8 }) {
+                      Button('确认删除')
+                        .constraintSize({ minHeight: 44 }).fontSize(11).fontColor(this.palette().textOnAccent)
+                        .backgroundColor(this.palette().errorRed).borderRadius(8)
+                        .layoutWeight(1)
+                        .enabled(!this.isDeletingBusy)
+                        .onClick(() => {
+                          this.confirmDeleteId = '';
+                          this.onDeleteProfile(item.profileId);
+                        })
+                      Button('取消')
+                        .constraintSize({ minHeight: 44 }).fontSize(11).fontColor(this.palette().textMuted)
+                        .backgroundColor(this.palette().bgElevated).borderRadius(8)
+                        .onClick(() => {
+                          this.confirmDeleteId = '';
+                        })
+                    }
+                    .width('100%')
                   }
                   .width('100%')
                 } else {
-                  Row({ space: 12 }) {
-                    Text('重命名')
+                  Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End, alignItems: ItemAlign.Center }) {
+                    Button(item.isFavorite === true ? '★ 已收藏' : '☆ 收藏')
+                      .constraintSize({ minHeight: 44 })
+                      .fontSize(11)
+                      .fontColor(item.isFavorite === true ? this.palette().warnAmber : this.palette().textMuted)
+                      .backgroundColor(Color.Transparent)
+                      .margin({ right: 4 })
+                      .accessibilityText(item.isFavorite === true ? `取消收藏 ${item.name}` : `收藏并置顶 ${item.name}`)
+                      .onClick(() => {
+                        this.onToggleFavoriteProfile(item.profileId);
+                      })
+
+                    Button(this.checkingLatencyProfileId === item.profileId ? '测速中…' : '测延迟')
+                      .constraintSize({ minHeight: 44 })
+                      .fontSize(11)
+                      .fontColor(this.palette().glowBlue)
+                      .backgroundColor(Color.Transparent)
+                      .margin({ right: 4 })
+                      .enabled(this.checkingLatencyProfileId.length === 0)
+                      .accessibilityText(`按需检测 ${item.name} 的连接延迟`)
+                      .onClick(() => {
+                        this.onCheckProfileLatency(item.profileId);
+                      })
+
+                    Button('重命名')
+                      .constraintSize({ minHeight: 44 })
                       .fontSize(11)
                       .fontColor(this.palette().textMuted)
+                      .backgroundColor(Color.Transparent)
+                      .margin({ right: 4 })
                       .onClick(() => {
                         this.confirmDeleteId = '';
                         this.renamingId = item.profileId;
                         this.renameDraft = item.name;
                       })
-                    Text('删除')
+
+                    Button('删除')
+                      .constraintSize({ minHeight: 44 })
                       .fontSize(11)
                       .fontColor(this.palette().errorRed)
+                      .backgroundColor(Color.Transparent)
+                      .enabled(!this.isDeletingBusy)
                       .onClick(() => {
                         this.renamingId = '';
+                        this.confirmDeleteSubId = '';
                         this.confirmDeleteId = item.profileId;
                       })
                   }
                   .width('100%')
-                  .justifyContent(FlexAlign.End)
                 }
               }
               .width('100%')
@@ -894,25 +1304,26 @@ export struct ProfilesTabView {
                 color: item.profileId === this.selectedProfileId ? this.palette().primaryBlue : this.palette().borderSubtle
               })
               .borderRadius(14)
-            }, (item: StoredProfileMeta) => `${item.profileId}_${item.updatedAtMs}_${item.profileId === this.selectedProfileId}`)
+            }, (item: StoredProfileMeta) => `${item.profileId}_${item.updatedAtMs}_${item.isFavorite === true}_${item.lastVerifiedLatencyMs}_${item.profileId === this.selectedProfileId}`)
           }
 
           // Bottom Primary Add Button matching design
           Button('+ 添加连接配置')
             .width('100%')
-            .height(46)
+            .constraintSize({ minHeight: 46 })
             .fontSize(14)
             .fontWeight(600)
             .fontColor(this.palette().glowBlue)
             .backgroundColor(this.palette().bgCard)
             .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(14)
+            .accessibilityText('添加连接配置')
             .onClick(() => {
               this.onToggleImportModal(true);
             })
         }
         .width('100%')
-        .padding({ left: 18, right: 18, bottom: 20 })
+        .padding({ left: 16, right: 16, bottom: 20 })
       }
       .layoutWeight(1)
       .scrollBar(BarState.Off)

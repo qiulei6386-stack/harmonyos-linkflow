@@ -35,8 +35,11 @@ export interface StoredProfileMeta {
   createdAtMs: number;
   updatedAtMs: number;
   lastUsedAtMs: number;
-  /** Latest real verified latency in ms, or -1 if never verified. */
+  /** Latest real verified latency in ms, or -1 if never verified / unreachable. */
   lastVerifiedLatencyMs: number;
+  isFavorite?: boolean;
+  lastLatencyCheckedAtMs?: number;
+  lastLatencyReachable?: boolean | null;
 }
 
 export interface StoredSubscriptionMeta {
@@ -46,6 +49,21 @@ export interface StoredSubscriptionMeta {
   hasSavedUrlInVault: boolean;
   lastUpdatedAtMs: number;
   nodeCount: number;
+}
+
+export interface SubscriptionRefreshDiff {
+  sourceId: string;
+  sourceName: string;
+  addedCount: number;
+  updatedCount: number;
+  removedCount: number;
+  unchangedCount: number;
+  duplicateOtherSourceCount: number;
+  addedNames: Array<string>;
+  updatedNames: Array<string>;
+  removedNames: Array<string>;
+  affectsSelectedProfile: boolean;
+  selectedProfileWillBeRemoved: boolean;
 }
 
 interface StoredProfilesDocument {
@@ -134,11 +152,68 @@ export class ProfileStore {
     return idx >= 0 ? this.cloneMeta(this.profiles[idx]) : null;
   }
 
-  public listProfiles(query: string = '', sortMode: ProfileSortMode = 'recent'): Array<StoredProfileMeta> {
+  public countProfilesForSubscription(sourceId: string): number {
+    if (sourceId.length === 0) {
+      return 0;
+    }
+    let count: number = 0;
+    for (let i = 0; i < this.profiles.length; i++) {
+      if (this.profiles[i].sourceId === sourceId) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  public subscriptionContainsProfile(sourceId: string, profileId: string): boolean {
+    if (sourceId.length === 0 || profileId.length === 0) {
+      return false;
+    }
+    for (let i = 0; i < this.profiles.length; i++) {
+      if (this.profiles[i].sourceId === sourceId && this.profiles[i].profileId === profileId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public listQuickSwitchProfiles(limit: number = 4): Array<StoredProfileMeta> {
+    const cap: number = limit > 0 ? limit : 4;
+    const all: Array<StoredProfileMeta> = [];
+    for (let i = 0; i < this.profiles.length; i++) {
+      all.push(this.cloneMeta(this.profiles[i]));
+    }
+    all.sort((a: StoredProfileMeta, b: StoredProfileMeta) => {
+      const aSel: number = a.profileId === this.selectedProfileId ? 1 : 0;
+      const bSel: number = b.profileId === this.selectedProfileId ? 1 : 0;
+      if (aSel !== bSel) {
+        return bSel - aSel;
+      }
+      const aFav: number = a.isFavorite === true ? 1 : 0;
+      const bFav: number = b.isFavorite === true ? 1 : 0;
+      if (aFav !== bFav) {
+        return bFav - aFav;
+      }
+      if (a.lastUsedAtMs !== b.lastUsedAtMs) {
+        return b.lastUsedAtMs - a.lastUsedAtMs;
+      }
+      return b.updatedAtMs - a.updatedAtMs;
+    });
+    return all.slice(0, cap);
+  }
+
+  public listProfiles(
+    query: string = '',
+    sortMode: ProfileSortMode = 'recent',
+    availableOnly: boolean = false
+  ): Array<StoredProfileMeta> {
     const normQuery: string = query.trim().toLowerCase();
     const out: Array<StoredProfileMeta> = [];
     for (let i = 0; i < this.profiles.length; i++) {
       const p: StoredProfileMeta = this.profiles[i];
+      if (availableOnly && p.lastVerifiedLatencyMs <= 0) {
+        continue;
+      }
       if (normQuery.length > 0) {
         const hitName: boolean = p.name.toLowerCase().indexOf(normQuery) >= 0;
         const hitRegion: boolean = p.regionTag.toLowerCase().indexOf(normQuery) >= 0;
@@ -152,15 +227,32 @@ export class ProfileStore {
     }
 
     if (sortMode === 'name') {
-      out.sort((a: StoredProfileMeta, b: StoredProfileMeta) => a.name.localeCompare(b.name));
+      out.sort((a: StoredProfileMeta, b: StoredProfileMeta) => {
+        const aFav: number = a.isFavorite === true ? 1 : 0;
+        const bFav: number = b.isFavorite === true ? 1 : 0;
+        if (aFav !== bFav) {
+          return bFav - aFav;
+        }
+        return a.name.localeCompare(b.name);
+      });
     } else if (sortMode === 'latency') {
       out.sort((a: StoredProfileMeta, b: StoredProfileMeta) => {
+        const aFav: number = a.isFavorite === true ? 1 : 0;
+        const bFav: number = b.isFavorite === true ? 1 : 0;
+        if (aFav !== bFav) {
+          return bFav - aFav;
+        }
         const la: number = a.lastVerifiedLatencyMs > 0 ? a.lastVerifiedLatencyMs : 9999999;
         const lb: number = b.lastVerifiedLatencyMs > 0 ? b.lastVerifiedLatencyMs : 9999999;
         return la - lb;
       });
     } else {
       out.sort((a: StoredProfileMeta, b: StoredProfileMeta) => {
+        const aFav: number = a.isFavorite === true ? 1 : 0;
+        const bFav: number = b.isFavorite === true ? 1 : 0;
+        if (aFav !== bFav) {
+          return bFav - aFav;
+        }
         if (a.profileId === this.selectedProfileId && b.profileId !== this.selectedProfileId) {
           return -1;
         }
@@ -171,6 +263,94 @@ export class ProfileStore {
       });
     }
     return out;
+  }
+
+  public computeSubscriptionRefreshDiff(
+    sourceId: string,
+    candidates: Array<ParsedProfileCandidate>
+  ): SubscriptionRefreshDiff {
+    let sourceName: string = '已保存订阅';
+    for (let i = 0; i < this.subscriptions.length; i++) {
+      if (this.subscriptions[i].sourceId === sourceId) {
+        sourceName = this.subscriptions[i].name;
+        break;
+      }
+    }
+
+    const oldByHash: Map<string, StoredProfileMeta> = new Map<string, StoredProfileMeta>();
+    const otherHashes: Set<string> = new Set<string>();
+    for (let i = 0; i < this.profiles.length; i++) {
+      const p: StoredProfileMeta = this.profiles[i];
+      if (p.sourceId === sourceId) {
+        oldByHash.set(p.dedupHash, p);
+      } else {
+        otherHashes.add(p.dedupHash);
+      }
+    }
+
+    const seenBatch: Set<string> = new Set<string>();
+    const retainedIds: Set<string> = new Set<string>();
+    const addedNames: Array<string> = [];
+    const updatedNames: Array<string> = [];
+    const removedNames: Array<string> = [];
+    let unchangedCount: number = 0;
+    let duplicateOtherSourceCount: number = 0;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const cand: ParsedProfileCandidate = candidates[i];
+      if (seenBatch.has(cand.dedupHash)) {
+        continue;
+      }
+      seenBatch.add(cand.dedupHash);
+      if (otherHashes.has(cand.dedupHash)) {
+        duplicateOtherSourceCount += 1;
+        continue;
+      }
+      const prior: StoredProfileMeta | undefined = oldByHash.get(cand.dedupHash);
+      if (prior !== undefined) {
+        retainedIds.add(prior.profileId);
+        const changedMeta: boolean = prior.name !== cand.displayName ||
+          prior.serverPort !== cand.profile.serverPort ||
+          prior.tlsEnabled !== cand.profile.tlsEnabled ||
+          prior.hasReality !== (cand.profile.reality !== undefined);
+        if (changedMeta) {
+          updatedNames.push(cand.displayName);
+        } else {
+          unchangedCount += 1;
+        }
+      } else {
+        addedNames.push(cand.displayName);
+      }
+    }
+
+    let affectsSelectedProfile: boolean = false;
+    let selectedProfileWillBeRemoved: boolean = false;
+    oldByHash.forEach((oldMeta: StoredProfileMeta) => {
+      if (oldMeta.profileId === this.selectedProfileId) {
+        affectsSelectedProfile = true;
+      }
+      if (!retainedIds.has(oldMeta.profileId)) {
+        removedNames.push(oldMeta.name);
+        if (oldMeta.profileId === this.selectedProfileId) {
+          selectedProfileWillBeRemoved = true;
+        }
+      }
+    });
+
+    return {
+      sourceId: sourceId,
+      sourceName: sourceName,
+      addedCount: addedNames.length,
+      updatedCount: updatedNames.length,
+      removedCount: removedNames.length,
+      unchangedCount: unchangedCount,
+      duplicateOtherSourceCount: duplicateOtherSourceCount,
+      addedNames: addedNames,
+      updatedNames: updatedNames,
+      removedNames: removedNames,
+      affectsSelectedProfile: affectsSelectedProfile,
+      selectedProfileWillBeRemoved: selectedProfileWillBeRemoved
+    };
   }
 
   public listSubscriptions(): Array<StoredSubscriptionMeta> {
@@ -369,6 +549,52 @@ export class ProfileStore {
 
     const now: number = Date.now();
     const sourceId: string = existingSourceId.length > 0 ? existingSourceId : this.nextSourceId(now);
+    const isExistingSource: boolean = existingSourceId.length > 0;
+
+    // 1. Back up prior subscription URL and ALL prior node secrets for this source BEFORE mutating vault
+    const priorSubUrl: string | null = isExistingSource ? this.loadSubscriptionUrlFromVault(sourceId) : null;
+    const oldSourceByHash: Map<string, StoredProfileMeta> = new Map<string, StoredProfileMeta>();
+    const otherSourceHashes: Set<string> = new Set<string>();
+    const nextProfiles: Array<StoredProfileMeta> = [];
+    const priorSecretsBackup: Map<string, AuthorizedOutboundProfile> = new Map<string, AuthorizedOutboundProfile>();
+
+    for (let i = 0; i < this.profiles.length; i++) {
+      const existing: StoredProfileMeta = this.profiles[i];
+      if (existing.sourceId === sourceId) {
+        oldSourceByHash.set(existing.dedupHash, existing);
+        const resolvedOld: ResolvedProfileResult = this.resolveProfileForConnect(existing.profileId);
+        if (resolvedOld.ok && resolvedOld.profile !== null) {
+          priorSecretsBackup.set(existing.profileId, resolvedOld.profile);
+        }
+      } else {
+        otherSourceHashes.add(existing.dedupHash);
+        nextProfiles.push(existing);
+      }
+    }
+
+    const writtenNewIds: Array<string> = [];
+    const overwrittenPriorIds: Array<string> = [];
+    let urlMutatedInVault: boolean = false;
+
+    const rollbackVaultMutations = (): void => {
+      for (let r = 0; r < writtenNewIds.length; r++) {
+        this.vault.deleteProfileSecret(writtenNewIds[r]);
+      }
+      for (let r = 0; r < overwrittenPriorIds.length; r++) {
+        const pid: string = overwrittenPriorIds[r];
+        const orig: AuthorizedOutboundProfile | undefined = priorSecretsBackup.get(pid);
+        if (orig !== undefined) {
+          this.vault.saveProfileSecret(pid, orig);
+        }
+      }
+      if (urlMutatedInVault) {
+        if (priorSubUrl !== null && priorSubUrl.length > 0) {
+          this.vault.saveSubscriptionUrl(sourceId, priorSubUrl);
+        } else {
+          this.vault.deleteSubscriptionUrl(sourceId);
+        }
+      }
+    };
 
     if (saveUrlForRefresh) {
       const saveUrlRes: VaultOpResult = this.vault.saveSubscriptionUrl(sourceId, urlCheck.normalizedUrl);
@@ -383,21 +609,7 @@ export class ProfileStore {
           errorMessage: saveUrlRes.errorMessage
         };
       }
-    }
-
-    const writtenNewIds: Array<string> = [];
-    const nextProfiles: Array<StoredProfileMeta> = [];
-    const oldSourceByHash: Map<string, StoredProfileMeta> = new Map<string, StoredProfileMeta>();
-    const otherSourceHashes: Set<string> = new Set<string>();
-
-    for (let i = 0; i < this.profiles.length; i++) {
-      const existing: StoredProfileMeta = this.profiles[i];
-      if (existing.sourceId === sourceId) {
-        oldSourceByHash.set(existing.dedupHash, existing);
-      } else {
-        otherSourceHashes.add(existing.dedupHash);
-        nextProfiles.push(existing);
-      }
+      urlMutatedInVault = true;
     }
 
     let importedCount: number = 0;
@@ -418,12 +630,7 @@ export class ProfileStore {
       const targetId: string = prior !== undefined ? prior.profileId : this.nextProfileId(now);
       const vRes: VaultOpResult = this.vault.saveProfileSecret(targetId, cand.profile);
       if (!vRes.ok) {
-        for (let r = 0; r < writtenNewIds.length; r++) {
-          this.vault.deleteProfileSecret(writtenNewIds[r]);
-        }
-        if (existingSourceId.length === 0 && saveUrlForRefresh) {
-          this.vault.deleteSubscriptionUrl(sourceId);
-        }
+        rollbackVaultMutations();
         return {
           ok: false,
           importedCount: 0,
@@ -437,6 +644,7 @@ export class ProfileStore {
 
       if (prior !== undefined) {
         retainedIds.add(prior.profileId);
+        overwrittenPriorIds.push(prior.profileId);
         const refreshed: StoredProfileMeta = this.buildMetaFromCandidate(
           prior.profileId,
           cand,
@@ -447,6 +655,9 @@ export class ProfileStore {
         refreshed.createdAtMs = prior.createdAtMs;
         refreshed.lastUsedAtMs = prior.lastUsedAtMs;
         refreshed.lastVerifiedLatencyMs = prior.lastVerifiedLatencyMs;
+        refreshed.isFavorite = prior.isFavorite === true;
+        refreshed.lastLatencyCheckedAtMs = prior.lastLatencyCheckedAtMs ?? 0;
+        refreshed.lastLatencyReachable = prior.lastLatencyReachable ?? null;
         nextProfiles.push(refreshed);
         updatedCount += 1;
       } else {
@@ -457,9 +668,7 @@ export class ProfileStore {
     }
 
     if (importedCount === 0 && updatedCount === 0) {
-      if (existingSourceId.length === 0 && saveUrlForRefresh) {
-        this.vault.deleteSubscriptionUrl(sourceId);
-      }
+      rollbackVaultMutations();
       return {
         ok: false,
         importedCount: 0,
@@ -470,13 +679,6 @@ export class ProfileStore {
         errorMessage: '订阅中的节点均已存在于其他配置中。'
       };
     }
-
-    // Delete vault secrets of stale nodes removed from this subscription source
-    oldSourceByHash.forEach((oldMeta: StoredProfileMeta) => {
-      if (!retainedIds.has(oldMeta.profileId)) {
-        this.vault.deleteProfileSecret(oldMeta.profileId);
-      }
-    });
 
     const safeSubName: string = ProfileImportParser.sanitizeDisplayName(
       sourceName,
@@ -515,13 +717,12 @@ export class ProfileStore {
       this.selectedProfileId = this.profiles.length > 0 ? this.profiles[0].profileId : '';
     }
 
+    // 2. Commit metadata atomically BEFORE deleting stale old vault secrets so failure restores 100% of old working state
     if (!this.persist()) {
       this.profiles = prevProfiles;
       this.subscriptions = prevSubs;
       this.selectedProfileId = prevSel;
-      for (let r = 0; r < writtenNewIds.length; r++) {
-        this.vault.deleteProfileSecret(writtenNewIds[r]);
-      }
+      rollbackVaultMutations();
       return {
         ok: false,
         importedCount: 0,
@@ -529,8 +730,18 @@ export class ProfileStore {
         skippedDuplicateCount: skippedDuplicateCount,
         selectedProfileId: this.selectedProfileId,
         errorCode: 'ERR_METADATA_PERSIST',
-        errorMessage: '保存订阅元数据失败，已回滚。'
+        errorMessage: '保存订阅元数据失败，已完整回滚原配置与受保护凭据。'
       };
+    }
+
+    // 3. Only AFTER persist() succeeded: clean up stale removed nodes' vault secrets and remove URL if opt-out
+    oldSourceByHash.forEach((oldMeta: StoredProfileMeta) => {
+      if (!retainedIds.has(oldMeta.profileId)) {
+        this.vault.deleteProfileSecret(oldMeta.profileId);
+      }
+    });
+    if (!saveUrlForRefresh && priorSubUrl !== null) {
+      this.vault.deleteSubscriptionUrl(sourceId);
     }
 
     return {
@@ -577,14 +788,64 @@ export class ProfileStore {
     return this.persist();
   }
 
+  public toggleFavorite(profileId: string): boolean {
+    const idx: number = this.findProfileIndex(profileId);
+    if (idx < 0) {
+      return false;
+    }
+    this.profiles[idx].isFavorite = !(this.profiles[idx].isFavorite === true);
+    this.profiles[idx].updatedAtMs = Date.now();
+    return this.persist();
+  }
+
   public recordVerifiedLatency(profileId: string, latencyMs: number): void {
     const idx: number = this.findProfileIndex(profileId);
     if (idx < 0 || latencyMs <= 0) {
       return;
     }
+    const now: number = Date.now();
     this.profiles[idx].lastVerifiedLatencyMs = Math.round(latencyMs);
-    this.profiles[idx].updatedAtMs = Date.now();
+    this.profiles[idx].lastLatencyCheckedAtMs = now;
+    this.profiles[idx].lastLatencyReachable = true;
+    this.profiles[idx].updatedAtMs = now;
     this.persist();
+  }
+
+  /**
+   * Records an on-demand latency check result (reachable latencyMs > 0 OR unreachable/unknown latencyMs <= 0).
+   */
+  public recordLatencyCheckResult(profileId: string, latencyMs: number, checkedAtMs: number = Date.now()): boolean {
+    const idx: number = this.findProfileIndex(profileId);
+    if (idx < 0) {
+      return false;
+    }
+    if (latencyMs > 0) {
+      this.profiles[idx].lastVerifiedLatencyMs = Math.round(latencyMs);
+      this.profiles[idx].lastLatencyReachable = true;
+    } else {
+      this.profiles[idx].lastVerifiedLatencyMs = -1;
+      this.profiles[idx].lastLatencyReachable = false;
+    }
+    this.profiles[idx].lastLatencyCheckedAtMs = checkedAtMs;
+    this.profiles[idx].updatedAtMs = checkedAtMs;
+    return this.persist();
+  }
+
+  public clearAllLatencyHistory(): boolean {
+    let changed: boolean = false;
+    for (let i = 0; i < this.profiles.length; i++) {
+      if (
+        this.profiles[i].lastVerifiedLatencyMs !== -1 ||
+        (this.profiles[i].lastLatencyCheckedAtMs ?? 0) > 0 ||
+        this.profiles[i].lastLatencyReachable !== null
+      ) {
+        this.profiles[i].lastVerifiedLatencyMs = -1;
+        this.profiles[i].lastLatencyCheckedAtMs = 0;
+        this.profiles[i].lastLatencyReachable = null;
+        changed = true;
+      }
+    }
+    return changed ? this.persist() : true;
   }
 
   public deleteProfile(profileId: string): boolean {
@@ -592,11 +853,14 @@ export class ProfileStore {
     if (idx < 0) {
       return false;
     }
+    const prevProfiles: Array<StoredProfileMeta> = this.profiles.map((p: StoredProfileMeta) => this.cloneMeta(p));
+    const prevSubs: Array<StoredSubscriptionMeta> = this.listSubscriptions();
+    const prevSel: string = this.selectedProfileId;
+
     const target: StoredProfileMeta = this.profiles[idx];
-    this.vault.deleteProfileSecret(target.profileId);
     this.profiles.splice(idx, 1);
 
-    // Update owning subscription node count (and remove empty subscription entry + vault URL)
+    let deleteEmptySubUrl: boolean = false;
     if (target.sourceId.length > 0) {
       let remaining: number = 0;
       for (let i = 0; i < this.profiles.length; i++) {
@@ -607,7 +871,7 @@ export class ProfileStore {
       for (let j = this.subscriptions.length - 1; j >= 0; j--) {
         if (this.subscriptions[j].sourceId === target.sourceId) {
           if (remaining === 0) {
-            this.vault.deleteSubscriptionUrl(target.sourceId);
+            deleteEmptySubUrl = true;
             this.subscriptions.splice(j, 1);
           } else {
             this.subscriptions[j].nodeCount = remaining;
@@ -619,14 +883,32 @@ export class ProfileStore {
     if (this.selectedProfileId === profileId) {
       this.selectedProfileId = this.profiles.length > 0 ? this.profiles[0].profileId : '';
     }
-    return this.persist();
+
+    // Persist metadata FIRST so any storage failure keeps 100% of old profiles AND vault secrets intact!
+    if (!this.persist()) {
+      this.profiles = prevProfiles;
+      this.subscriptions = prevSubs;
+      this.selectedProfileId = prevSel;
+      return false;
+    }
+
+    this.vault.deleteProfileSecret(target.profileId);
+    if (deleteEmptySubUrl && target.sourceId.length > 0) {
+      this.vault.deleteSubscriptionUrl(target.sourceId);
+    }
+    return true;
   }
 
   public deleteSubscriptionSource(sourceId: string): boolean {
+    const prevProfiles: Array<StoredProfileMeta> = this.profiles.map((p: StoredProfileMeta) => this.cloneMeta(p));
+    const prevSubs: Array<StoredSubscriptionMeta> = this.listSubscriptions();
+    const prevSel: string = this.selectedProfileId;
+    const removedProfileIds: Array<string> = [];
     let removedAny: boolean = false;
+
     for (let i = this.profiles.length - 1; i >= 0; i--) {
       if (this.profiles[i].sourceId === sourceId) {
-        this.vault.deleteProfileSecret(this.profiles[i].profileId);
+        removedProfileIds.push(this.profiles[i].profileId);
         this.profiles.splice(i, 1);
         removedAny = true;
       }
@@ -637,11 +919,27 @@ export class ProfileStore {
         removedAny = true;
       }
     }
-    this.vault.deleteSubscriptionUrl(sourceId);
+    if (!removedAny) {
+      return false;
+    }
+
     if (this.findProfileIndex(this.selectedProfileId) < 0) {
       this.selectedProfileId = this.profiles.length > 0 ? this.profiles[0].profileId : '';
     }
-    return removedAny ? this.persist() : false;
+
+    // Persist metadata FIRST so storage failure never destroys vault secrets!
+    if (!this.persist()) {
+      this.profiles = prevProfiles;
+      this.subscriptions = prevSubs;
+      this.selectedProfileId = prevSel;
+      return false;
+    }
+
+    for (let i = 0; i < removedProfileIds.length; i++) {
+      this.vault.deleteProfileSecret(removedProfileIds[i]);
+    }
+    this.vault.deleteSubscriptionUrl(sourceId);
+    return true;
   }
 
   public resolveSelectedProfileForConnect(): ResolvedProfileResult {
@@ -760,7 +1058,10 @@ export class ProfileStore {
       createdAtMs: now,
       updatedAtMs: now,
       lastUsedAtMs: 0,
-      lastVerifiedLatencyMs: -1
+      lastVerifiedLatencyMs: -1,
+      isFavorite: false,
+      lastLatencyCheckedAtMs: 0,
+      lastLatencyReachable: null
     };
   }
 
@@ -803,7 +1104,10 @@ export class ProfileStore {
       createdAtMs: m.createdAtMs,
       updatedAtMs: m.updatedAtMs,
       lastUsedAtMs: m.lastUsedAtMs,
-      lastVerifiedLatencyMs: m.lastVerifiedLatencyMs
+      lastVerifiedLatencyMs: m.lastVerifiedLatencyMs,
+      isFavorite: m.isFavorite === true,
+      lastLatencyCheckedAtMs: m.lastLatencyCheckedAtMs ?? 0,
+      lastLatencyReachable: m.lastLatencyReachable ?? null
     };
   }
 

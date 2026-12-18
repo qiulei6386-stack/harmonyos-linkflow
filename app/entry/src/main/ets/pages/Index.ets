@@ -19,7 +19,14 @@ import { ProfileConfigManager } from '../core/ProfileConfigManager';
 import { ProfileImportParser } from '../core/ProfileImportParser';
 import type { ImportSourceKind, ParsedProfileCandidate } from '../core/ProfileImportParser';
 import { ProfileStore } from '../core/ProfileStore';
-import type { ProfileMutationResult, ProfileSortMode, ResolvedProfileResult, StoredProfileMeta, StoredSubscriptionMeta } from '../core/ProfileStore';
+import type {
+  ProfileMutationResult,
+  ProfileSortMode,
+  ResolvedProfileResult,
+  StoredProfileMeta,
+  StoredSubscriptionMeta,
+  SubscriptionRefreshDiff
+} from '../core/ProfileStore';
 import { ProfileSwitchCoordinator } from '../core/ProfileSwitchCoordinator';
 import type { ProfileConnectAttemptResult, ProfileValidationCheck } from '../core/ProfileSwitchCoordinator';
 import { RulePackManager } from '../core/RulePackManager';
@@ -43,6 +50,7 @@ import type { TrafficRateSample } from '../core/TrafficRateTracker';
 import { HarmonyAppVisibilityService } from '../services/HarmonyAppVisibilityService';
 import type { AppDiscoveryReport } from '../services/HarmonyAppVisibilityService';
 import { HarmonyAssetVaultBackend } from '../services/HarmonyAssetVaultBackend';
+import { ProfileLatencyService } from '../services/ProfileLatencyService';
 import { HarmonySha256Hasher, RawfileRulePackLoader } from '../services/RawfileRulePackLoader';
 import { SandboxFileStorageBackend } from '../services/SandboxFileStorageBackend';
 import { SubscriptionFetchService } from '../services/SubscriptionFetchService';
@@ -57,6 +65,14 @@ import type { ThemePalette } from '../ui/ThemeTokens';
 import { TrafficStatsView } from '../ui/TrafficStatsView';
 
 type ActiveSubPage = 'none' | 'traffic_stats' | 'diagnostics_log';
+
+interface PendingSubscriptionRefresh {
+  sourceId: string;
+  subName: string;
+  savedUrl: string;
+  candidates: Array<ParsedProfileCandidate>;
+  diff: SubscriptionRefreshDiff;
+}
 
 @Entry
 @Component
@@ -79,6 +95,7 @@ struct Index {
   @State private isPhysicalOnline: boolean = true;
   @State private isBusy: boolean = false;
   @State private isSwitchingProfile: boolean = false;
+  @State private isDeletingBusy: boolean = false;
   @State private isFetchingSubscription: boolean = false;
 
   // User Feedback Banner on Home
@@ -89,6 +106,7 @@ struct Index {
 
   // Profiles State (totalProfileCount is ALWAYS unfiltered so search never breaks Home hasProfiles!)
   @State private profiles: Array<StoredProfileMeta> = [];
+  @State private quickSwitchProfiles: Array<StoredProfileMeta> = [];
   @State private totalProfileCount: number = 0;
   @State private subscriptions: Array<StoredSubscriptionMeta> = [];
   @State private selectedProfileId: string = '';
@@ -96,7 +114,11 @@ struct Index {
   @State private activeProfileMetaLine: string = '';
   @State private profileSearchQuery: string = '';
   @State private profileSortMode: ProfileSortMode = 'recent';
+  @State private profileAvailableOnly: boolean = false;
+  @State private checkingLatencyProfileId: string = '';
   @State private showImportModal: boolean = false;
+  @State private pendingRefreshDiff: SubscriptionRefreshDiff | null = null;
+  private pendingRefreshPayload: PendingSubscriptionRefresh | null = null;
   @State private profileBannerText: string = '';
   @State private profileBannerIsError: boolean = false;
   @State private existingDedupHashes: Array<string> = [];
@@ -327,6 +349,10 @@ struct Index {
   onPageHide(): void {
     this.uiVisible = false;
     this.stopForegroundDisplayTimer();
+    if (this.showImportModal) {
+      this.showImportModal = false;
+    }
+    EntryAbility.setWindowPrivacyMode(false);
     if (this.trafficStore !== null) {
       this.trafficStore.flush(Date.now());
     }
@@ -338,6 +364,7 @@ struct Index {
   aboutToDisappear(): void {
     this.uiVisible = false;
     this.stopForegroundDisplayTimer();
+    EntryAbility.setWindowPrivacyMode(false);
     if (this.trafficStore !== null) {
       this.trafficStore.flush(Date.now());
     }
@@ -514,7 +541,12 @@ struct Index {
       return;
     }
     this.totalProfileCount = this.profileStore.getProfileCount();
-    this.profiles = this.profileStore.listProfiles(this.profileSearchQuery, this.profileSortMode);
+    this.profiles = this.profileStore.listProfiles(
+      this.profileSearchQuery,
+      this.profileSortMode,
+      this.profileAvailableOnly
+    );
+    this.quickSwitchProfiles = this.profileStore.listQuickSwitchProfiles(4);
     this.subscriptions = this.profileStore.listSubscriptions();
     this.selectedProfileId = this.profileStore.getSelectedProfileId();
     const hashes: Array<string> = [];
@@ -717,6 +749,119 @@ struct Index {
     }
   }
 
+  private isConnectionStateBusyForProfileMutation(state: ConnectionState): boolean {
+    return state === ConnectionState.CONNECTED ||
+      state === ConnectionState.CONNECTING ||
+      state === ConnectionState.RETRYING ||
+      state === ConnectionState.DISCONNECTING;
+  }
+
+  private async ensureSessionStoppedBeforeDelete(): Promise<boolean> {
+    if (this.controller === null) {
+      return true;
+    }
+    const curState: ConnectionState = this.controller.getStateSnapshot().state;
+    if (!this.isConnectionStateBusyForProfileMutation(curState)) {
+      return true;
+    }
+    await this.controller.stopSession();
+    const settled: ConnectionStateSnapshot = await this.controller.awaitSessionSettlement(8000);
+    this.syncRuntimeAndRefreshUi();
+    return settled.state === ConnectionState.DISCONNECTED;
+  }
+
+  private async handleDeleteProfile(profileId: string): Promise<void> {
+    if (this.profileStore === null || this.isDeletingBusy) {
+      return;
+    }
+    this.isDeletingBusy = true;
+    try {
+      const affectsRunning: boolean = profileId === this.selectedProfileId &&
+        this.isConnectionStateBusyForProfileMutation(this.connState);
+      if (affectsRunning) {
+        const stopped: boolean = await this.ensureSessionStoppedBeforeDelete();
+        if (!stopped) {
+          this.profileBannerText = '无法确认停止当前活动/连接中/重试中的会话，已取消删除并保留原配置与凭据。';
+          this.profileBannerIsError = true;
+          return;
+        }
+      }
+      if (this.profileStore.deleteProfile(profileId)) {
+        this.refreshProfilesView();
+        this.profileBannerText = '已安全删除配置并清除系统密钥库中的关联凭据。';
+        this.profileBannerIsError = false;
+      } else {
+        this.profileBannerText = '删除配置写入失败，已保留原配置与密钥库凭据。';
+        this.profileBannerIsError = true;
+      }
+    } finally {
+      this.isDeletingBusy = false;
+    }
+  }
+
+  private async handleDeleteSubscription(sourceId: string): Promise<void> {
+    if (this.profileStore === null || this.isDeletingBusy) {
+      return;
+    }
+    this.isDeletingBusy = true;
+    try {
+      const affectedCount: number = this.profileStore.countProfilesForSubscription(sourceId);
+      const affectsRunning: boolean = this.profileStore.subscriptionContainsProfile(sourceId, this.selectedProfileId) &&
+        this.isConnectionStateBusyForProfileMutation(this.connState);
+      if (affectsRunning) {
+        const stopped: boolean = await this.ensureSessionStoppedBeforeDelete();
+        if (!stopped) {
+          this.profileBannerText = '该订阅包含当前正在连接、运行或重试的节点，未能确认停止会话，已保留全部原数据与凭据。';
+          this.profileBannerIsError = true;
+          return;
+        }
+      }
+      if (this.pendingRefreshPayload !== null && this.pendingRefreshPayload.sourceId === sourceId) {
+        this.pendingRefreshPayload = null;
+        this.pendingRefreshDiff = null;
+      }
+      if (this.profileStore.deleteSubscriptionSource(sourceId)) {
+        this.refreshProfilesView();
+        this.profileBannerText = `已安全删除订阅及其关联的 ${affectedCount} 个节点和密钥库条目。`;
+        this.profileBannerIsError = false;
+      } else {
+        this.profileBannerText = '删除订阅写入失败，已保留原订阅及节点凭据。';
+        this.profileBannerIsError = true;
+      }
+    } finally {
+      this.isDeletingBusy = false;
+    }
+  }
+
+  private async handleCheckProfileLatency(profileId: string): Promise<void> {
+    if (this.profileStore === null || this.checkingLatencyProfileId.length > 0) {
+      return;
+    }
+    const resolved: ResolvedProfileResult = this.profileStore.resolveProfileForConnect(profileId);
+    if (!resolved.ok || resolved.profile === null) {
+      this.profileBannerText = resolved.errorMessage.length > 0 ? resolved.errorMessage : '无法读取该节点参数，延迟未知。';
+      this.profileBannerIsError = true;
+      return;
+    }
+    this.checkingLatencyProfileId = profileId;
+    try {
+      const res = await ProfileLatencyService.probeTcpEndpoint(
+        resolved.profile.server,
+        resolved.profile.serverPort,
+        this.isPhysicalOnline,
+        3500
+      );
+      this.profileStore.recordLatencyCheckResult(profileId, res.latencyMs, res.checkedAtMs);
+      this.refreshProfilesView();
+      this.profileBannerText = res.ok
+        ? `按需检测完成：${resolved.meta !== null ? resolved.meta.name : '节点'} ${res.detail}`
+        : `${resolved.meta !== null ? resolved.meta.name : '节点'}：${res.detail}`;
+      this.profileBannerIsError = !res.ok;
+    } finally {
+      this.checkingLatencyProfileId = '';
+    }
+  }
+
   private async handleSelectProfile(profileId: string): Promise<void> {
     if (
       this.profileStore === null ||
@@ -747,6 +892,10 @@ struct Index {
           const snap = await ctrl.stopSession();
           return snap.state;
         },
+        awaitDisconnectSettlement: async (timeoutMs: number): Promise<ConnectionState> => {
+          const settled = await ctrl.awaitSessionSettlement(timeoutMs);
+          return settled.state;
+        },
         connectProfile: async (id: string): Promise<ProfileConnectAttemptResult> => {
           const r: ResolvedProfileResult = store.resolveProfileForConnect(id);
           if (!r.ok || r.profile === null) {
@@ -763,7 +912,12 @@ struct Index {
             this.settingsSnap.allowBackgroundRun
           );
           return { state: snap.state, errorCode: snap.errorCode, errorMessage: snap.errorMessage };
-        }
+        },
+        awaitConnectSettlement: async (_id: string, timeoutMs: number): Promise<ProfileConnectAttemptResult> => {
+          const settled = await ctrl.awaitSessionSettlement(timeoutMs);
+          return { state: settled.state, errorCode: settled.errorCode, errorMessage: settled.errorMessage };
+        },
+        settlementTimeoutMs: 15000
       });
 
       this.refreshProfilesView();
@@ -830,7 +984,9 @@ struct Index {
       return;
     }
     this.isFetchingSubscription = true;
-    this.profileBannerText = '正在拉取最新 HTTPS 订阅…';
+    this.pendingRefreshPayload = null;
+    this.pendingRefreshDiff = null;
+    this.profileBannerText = '正在拉取最新 HTTPS 订阅并计算变更差异…';
     this.profileBannerIsError = false;
     try {
       const fetched = await SubscriptionFetchService.fetchHttpsSubscription(savedUrl);
@@ -852,15 +1008,62 @@ struct Index {
           break;
         }
       }
-      const res = this.profileStore.commitSubscriptionImport(subName, savedUrl, true, parsed.candidates, sourceId);
-      this.refreshProfilesView();
-      this.profileBannerText = res.ok
-        ? `订阅已更新：新增 ${res.importedCount} 条，保留更新 ${res.updatedCount} 条。`
-        : res.errorMessage;
-      this.profileBannerIsError = !res.ok;
+      const diff: SubscriptionRefreshDiff = this.profileStore.computeSubscriptionRefreshDiff(
+        sourceId,
+        parsed.candidates
+      );
+      this.pendingRefreshPayload = {
+        sourceId: sourceId,
+        subName: subName,
+        savedUrl: savedUrl,
+        candidates: parsed.candidates,
+        diff: diff
+      };
+      this.pendingRefreshDiff = diff;
+      this.profileBannerText = `已获取订阅更新预览（+${diff.addedCount} / ~${diff.updatedCount} / -${diff.removedCount}），请确认后再提交。`;
+      this.profileBannerIsError = false;
     } finally {
       this.isFetchingSubscription = false;
     }
+  }
+
+  private async handleConfirmSubscriptionRefresh(): Promise<void> {
+    if (this.profileStore === null || this.pendingRefreshPayload === null) {
+      return;
+    }
+    const pending: PendingSubscriptionRefresh = this.pendingRefreshPayload;
+    if (
+      pending.diff.selectedProfileWillBeRemoved &&
+      this.isConnectionStateBusyForProfileMutation(this.connState)
+    ) {
+      const stopped: boolean = await this.ensureSessionStoppedBeforeDelete();
+      if (!stopped) {
+        this.profileBannerText = '当前活动节点将被此次更新移除，但未能确认停止会话，已取消更新并保留原配置。';
+        this.profileBannerIsError = true;
+        return;
+      }
+    }
+    const res: ProfileMutationResult = this.profileStore.commitSubscriptionImport(
+      pending.subName,
+      pending.savedUrl,
+      true,
+      pending.candidates,
+      pending.sourceId
+    );
+    this.pendingRefreshPayload = null;
+    this.pendingRefreshDiff = null;
+    this.refreshProfilesView();
+    this.profileBannerText = res.ok
+      ? `订阅已更新：新增 ${res.importedCount} 条，保留更新 ${res.updatedCount} 条（移除 ${pending.diff.removedCount} 条）。`
+      : res.errorMessage;
+    this.profileBannerIsError = !res.ok;
+  }
+
+  private handleCancelSubscriptionRefresh(): void {
+    this.pendingRefreshPayload = null;
+    this.pendingRefreshDiff = null;
+    this.profileBannerText = '已取消订阅更新，原配置与受保护凭据未受影响。';
+    this.profileBannerIsError = false;
   }
 
   private async handleVerifyReachability(): Promise<void> {
@@ -1089,9 +1292,13 @@ struct Index {
             selectedProfileId: this.selectedProfileId,
             searchQuery: this.profileSearchQuery,
             sortMode: this.profileSortMode,
+            availableOnly: this.profileAvailableOnly,
             showImportModal: this.showImportModal,
             isFetchingSubscription: this.isFetchingSubscription,
             isSwitchingProfile: this.isSwitchingProfile,
+            isDeletingBusy: this.isDeletingBusy,
+            checkingLatencyProfileId: this.checkingLatencyProfileId,
+            pendingRefreshDiff: this.pendingRefreshDiff,
             statusBannerText: this.profileBannerText,
             statusBannerIsError: this.profileBannerIsError,
             existingDedupHashes: this.existingDedupHashes,
@@ -1109,8 +1316,20 @@ struct Index {
               }
               this.refreshProfilesView();
             },
+            onToggleAvailableOnly: (avail: boolean) => {
+              this.profileAvailableOnly = avail;
+              this.refreshProfilesView();
+            },
             onSelectProfile: (profileId: string) => {
               void this.handleSelectProfile(profileId);
+            },
+            onToggleFavoriteProfile: (profileId: string) => {
+              if (this.profileStore !== null && this.profileStore.toggleFavorite(profileId)) {
+                this.refreshProfilesView();
+              }
+            },
+            onCheckProfileLatency: (profileId: string) => {
+              void this.handleCheckProfileLatency(profileId);
             },
             onRenameProfile: (profileId: string, newName: string) => {
               if (this.profileStore !== null && this.profileStore.renameProfile(profileId, newName)) {
@@ -1120,31 +1339,25 @@ struct Index {
               }
             },
             onDeleteProfile: (profileId: string) => {
-              if (this.profileStore !== null) {
-                const deletingActive: boolean = profileId === this.selectedProfileId &&
-                  (this.connState === ConnectionState.CONNECTED || this.connState === ConnectionState.CONNECTING);
-                if (deletingActive && this.controller !== null) {
-                  void this.controller.stopSession();
-                }
-                if (this.profileStore.deleteProfile(profileId)) {
-                  this.refreshProfilesView();
-                  this.profileBannerText = '已删除配置并清除系统密钥库中的关联凭据。';
-                  this.profileBannerIsError = false;
-                }
-              }
+              void this.handleDeleteProfile(profileId);
             },
             onRefreshSubscription: (sourceId: string) => {
               void this.handleRefreshSubscription(sourceId);
             },
+            onConfirmSubscriptionRefresh: () => {
+              void this.handleConfirmSubscriptionRefresh();
+            },
+            onCancelSubscriptionRefresh: () => {
+              this.handleCancelSubscriptionRefresh();
+            },
             onDeleteSubscription: (sourceId: string) => {
-              if (this.profileStore !== null && this.profileStore.deleteSubscriptionSource(sourceId)) {
-                this.refreshProfilesView();
-                this.profileBannerText = '已删除订阅来源及其关联节点与密钥库条目。';
-                this.profileBannerIsError = false;
-              }
+              void this.handleDeleteSubscription(sourceId);
             },
             onToggleImportModal: (open: boolean) => {
               this.showImportModal = open;
+            },
+            onPrivacyModeChanged: (enabled: boolean) => {
+              EntryAbility.setWindowPrivacyMode(enabled);
             },
             onCommitParsedCandidates: (candidates: Array<ParsedProfileCandidate>, sourceKind: ImportSourceKind): boolean => {
               return this.handleCommitCandidates(candidates, sourceKind);

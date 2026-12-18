@@ -70,6 +70,24 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  /**
+   * Toggles HarmonyOS window privacy mode so task-switcher / recents thumbnails
+   * and screenshots NEVER expose pasted proxy URIs, credentials, or subscription URLs.
+   */
+  public static setWindowPrivacyMode(enabled: boolean): void {
+    const win: window.Window | null = EntryAbility.activeMainWindow;
+    if (win === null) {
+      return;
+    }
+    try {
+      win.setWindowPrivacyMode(enabled).catch((_privErr: BusinessError) => {
+        // ignore if window does not allow privacy mode update
+      });
+    } catch (_err) {
+      // ignore privacy mode exception
+    }
+  }
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     AppStorage.setOrCreate<boolean>('isUiForeground', false);
     const sysDark: boolean = EntryAbility.isSystemDarkMode(this.context.config.colorMode);
