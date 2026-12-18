@@ -195,6 +195,19 @@ export interface SplitMutationResult {
   requiresConfirmation: boolean;
 }
 
+export interface SplitEditableSnapshot {
+  mode: SplitTunnelMode;
+  selectedBundles: Array<string>;
+  routingPolicy: RoutingFallbackPolicy;
+  enabledServiceIds: Array<string>;
+  userDirectDomains: Array<string>;
+  userProxyDomains: Array<string>;
+  appExceptions: Array<AppExceptionRecord>;
+  confirmedScopeFingerprint: string;
+  confirmedScopeSnapshot: CanonicalSplitScope | null;
+  confirmedAppExceptionsSnapshot: Array<AppExceptionRecord>;
+}
+
 /**
  * Manages BOTH app-level HarmonyOS VpnConfig split tunneling (trustedApplications / blockedApplications / ALL_APPS)
  * AND sing-box service-rule smart routing (Smart CN Direct, ChatGPT/OpenAI, Google Suite, WhatsApp/Telegram/GitHub,
@@ -2251,6 +2264,63 @@ export class SplitTunnelStore {
       userProxyDomains: s.userProxyDomains.slice(),
       userDirectDomains: s.userDirectDomains.slice()
     };
+  }
+
+  /**
+   * Captures a deep snapshot of all editable split-tunnel settings so the UI can cleanly
+   * revert pending unapplied draft edits back to the currently running session's applied config.
+   */
+  public captureEditableSnapshot(): SplitEditableSnapshot {
+    return {
+      mode: this.mode,
+      selectedBundles: this.selectedBundles.slice(),
+      routingPolicy: this.routingPolicy,
+      enabledServiceIds: this.enabledServiceIds.slice(),
+      userDirectDomains: this.userDirectDomains.slice(),
+      userProxyDomains: this.userProxyDomains.slice(),
+      appExceptions: this.cloneAppExceptions(this.appExceptions),
+      confirmedScopeFingerprint: this.confirmedScopeFingerprint,
+      confirmedScopeSnapshot: this.confirmedScopeSnapshot !== null ? this.cloneScope(this.confirmedScopeSnapshot) : null,
+      confirmedAppExceptionsSnapshot: this.cloneAppExceptions(this.confirmedAppExceptionsSnapshot)
+    };
+  }
+
+  /**
+   * Restores editable split-tunnel settings from a previously captured running-session snapshot
+   * without losing confirmed authorization boundaries or altering unrelated metadata.
+   */
+  public restoreEditableSnapshot(snap: SplitEditableSnapshot): boolean {
+    this.mode = snap.mode;
+    this.selectedBundles = snap.selectedBundles.slice();
+    this.routingPolicy = snap.routingPolicy;
+    this.enabledServiceIds = snap.enabledServiceIds.slice();
+    this.userDirectDomains = snap.userDirectDomains.slice();
+    this.userProxyDomains = snap.userProxyDomains.slice();
+    this.appExceptions = this.cloneAppExceptions(snap.appExceptions);
+    this.confirmedScopeFingerprint = snap.confirmedScopeFingerprint;
+    this.confirmedScopeSnapshot = snap.confirmedScopeSnapshot !== null ? this.cloneScope(snap.confirmedScopeSnapshot) : null;
+    this.confirmedAppExceptionsSnapshot = this.cloneAppExceptions(snap.confirmedAppExceptionsSnapshot);
+    return this.persist();
+  }
+
+  /**
+   * Returns the top 3 priority verification candidates (QQ, WeChat, WhatsApp) for quick access
+   * on the streamlined primary SplitTunnel screen without dumping 120 entries or 12 categories.
+   */
+  public getPriorityVerificationApps(): Array<AppSearchResultItem> {
+    const priorityIds: Array<string> = ['qq', 'wechat', 'whatsapp'];
+    const allBatch: Array<AppSearchResultItem> = this.getBatchOneQuickApps();
+    const out: Array<AppSearchResultItem> = [];
+    for (let p = 0; p < priorityIds.length; p++) {
+      const targetId: string = priorityIds[p];
+      for (let i = 0; i < allBatch.length; i++) {
+        if (allBatch[i].candidate.stableId === targetId) {
+          out.push(allBatch[i]);
+          break;
+        }
+      }
+    }
+    return out;
   }
 
   private persist(): boolean {

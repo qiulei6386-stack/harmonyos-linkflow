@@ -5,11 +5,11 @@ import {
   Stage1ProbePhase
 } from '../common/ProbeModels';
 import type { PowerSnapshot, ProbeEvent, VpnProbeSnapshot } from '../common/ProbeModels';
-import type { PresetCategoryId, PresetCategoryMeta } from '../common/PresetCatalog';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import { AppSettingsStore } from '../core/AppSettingsStore';
 import type { AppSettingsDocument, AppThemeMode, AppThemePreference } from '../core/AppSettingsStore';
 import EntryAbility from '../entryability/EntryAbility';
+import type { ScopeSyncStatus } from '../core/ActiveScopeReceiptTracker';
 import type { AnonymousAppSuggestionDraft, AppSearchResultItem } from '../core/AppSearchEngine';
 import { ConnectionController } from '../core/ConnectionController';
 import type { AnonymousDiagnosticsExport } from '../core/ConnectionController';
@@ -34,6 +34,7 @@ import type {
   EffectiveSplitResolution,
   PendingAppNoteRecord,
   SplitAppItem,
+  SplitEditableSnapshot,
   SplitMutationResult
 } from '../core/SplitTunnelStore';
 import { TrafficHistoryStore } from '../core/TrafficHistoryStore';
@@ -100,19 +101,31 @@ struct Index {
   @State private profileBannerIsError: boolean = false;
   @State private existingDedupHashes: Array<string> = [];
 
-  // Split-Tunnel & Smart Routing State
+  // Split-Tunnel & Smart Routing State (no 6-category toggle cards; background-indexed search + exceptions)
+  @State private splitShowAdvancedPage: boolean = false;
   @State private splitMode: SplitTunnelMode = SplitTunnelMode.ALLOW_LIST;
   @State private splitRoutingPolicy: RoutingFallbackPolicy = 'overseas_proxy';
-  @State private splitCategories: Array<PresetCategoryMeta> = [];
   @State private splitAllApps: Array<SplitAppItem> = [];
-  @State private splitBatchOneApps: Array<AppSearchResultItem> = [];
-  @State private splitCatalogCategories: Array<string> = [];
+  @State private splitPriorityApps: Array<AppSearchResultItem> = [];
   @State private splitCatalogSearchResults: Array<AppSearchResultItem> = [];
   @State private splitAppExceptions: Array<AppExceptionRecord> = [];
   @State private splitPendingAppNotes: Array<PendingAppNoteRecord> = [];
   @State private splitSuggestionDraftPreview: string = '';
+  @State private isReconnectingApply: boolean = false;
+  @State private scopeSyncStatus: ScopeSyncStatus = {
+    isSessionActive: false,
+    hasReceipt: false,
+    hasPendingChanges: false,
+    activeSummaryText: '未连接（连接后按下方配置生效）',
+    draftSummaryText: '仅华为浏览器 · 国内直连',
+    activeFingerprint: '',
+    draftFingerprint: '',
+    canReconnectApply: false,
+    canRevertDraft: false,
+    pendingStatusBadgeZh: '未连接'
+  };
   private currentCatalogQuery: string = '';
-  private currentCatalogCategory: string = 'all';
+  private appliedSplitSnapshot: SplitEditableSnapshot | null = null;
   @State private serviceGroupsDoc: ServiceGroupsDocument = SmartRoutingRules.createBuiltinServiceGroups();
   @State private rulePackStatus: RulePackStatus = {
     ready: true,
@@ -452,6 +465,29 @@ struct Index {
       this.clearHomeFeedback();
     }
 
+    if (smSnap.state === ConnectionState.CONNECTED) {
+      const receipt = this.controller.getActiveScopeReceipt();
+      if (
+        receipt.active &&
+        this.appliedSplitSnapshot === null &&
+        this.splitStore !== null &&
+        (receipt.appliedScopeFingerprint.length === 0 ||
+          receipt.appliedScopeFingerprint === this.splitResolution.candidateScopeFingerprint)
+      ) {
+        this.appliedSplitSnapshot = this.splitStore.captureEditableSnapshot();
+      }
+    } else if (
+      smSnap.state === ConnectionState.DISCONNECTED ||
+      smSnap.state === ConnectionState.FAILED ||
+      smSnap.state === ConnectionState.ACTION_REQUIRED
+    ) {
+      this.appliedSplitSnapshot = null;
+    }
+    this.scopeSyncStatus = this.controller.getScopeSyncStatus(
+      this.splitResolution,
+      this.appliedSplitSnapshot !== null
+    );
+
     if (this.subPage === 'traffic_stats') {
       this.refreshTrafficStatsView();
     } else if (this.subPage === 'diagnostics_log') {
@@ -490,7 +526,7 @@ struct Index {
     const selMeta: StoredProfileMeta | null = this.profileStore.getSelectedProfileMeta();
     if (selMeta !== null) {
       this.activeProfileName = selMeta.name;
-      const latLabel: string = selMeta.lastVerifiedLatencyMs > 0 ? `${selMeta.lastVerifiedLatencyMs} ms` : '未测速';
+      const latLabel: string = selMeta.lastVerifiedLatencyMs > 0 ? `${selMeta.lastVerifiedLatencyMs} ms` : '未知';
       this.activeProfileMetaLine = `${selMeta.protocol.toUpperCase()}${selMeta.hasReality ? ' REALITY' : ''} · ${selMeta.maskedServer}:${selMeta.serverPort} · ${latLabel}`;
     } else {
       this.activeProfileName = '';
@@ -509,17 +545,97 @@ struct Index {
     }
     this.splitMode = this.splitStore.getMode();
     this.splitRoutingPolicy = this.splitStore.getRoutingPolicy();
-    this.splitCategories = this.splitStore.getCategories();
     this.splitAllApps = this.splitStore.getAllApps();
-    this.splitBatchOneApps = this.splitStore.getBatchOneQuickApps();
-    this.splitCatalogCategories = this.splitStore.getCatalogCategories();
-    this.splitCatalogSearchResults = this.splitStore.searchCatalogApps(
-      this.currentCatalogQuery,
-      this.currentCatalogCategory
-    );
+    this.splitPriorityApps = this.splitStore.getPriorityVerificationApps();
+    this.splitCatalogSearchResults = this.currentCatalogQuery.trim().length > 0
+      ? this.splitStore.searchCatalogApps(this.currentCatalogQuery, 'all')
+      : [];
     this.splitAppExceptions = this.splitStore.getAppExceptions();
     this.splitPendingAppNotes = this.splitStore.getPendingAppNotes();
     this.splitResolution = this.splitStore.resolveEffectiveSplitConfig(this.probeService.getSelfBundleName());
+    if (this.controller !== null) {
+      this.scopeSyncStatus = this.controller.getScopeSyncStatus(
+        this.splitResolution,
+        this.appliedSplitSnapshot !== null
+      );
+    }
+  }
+
+  private async handleReconnectApplySplitChanges(): Promise<void> {
+    if (
+      this.controller === null ||
+      this.profileStore === null ||
+      this.splitStore === null ||
+      this.probeService === null ||
+      this.isReconnectingApply ||
+      this.isBusy
+    ) {
+      return;
+    }
+    const resolved: ResolvedProfileResult = this.profileStore.resolveSelectedProfileForConnect();
+    if (!resolved.ok || resolved.profile === null) {
+      this.splitFeedbackText = resolved.errorMessage.length > 0 ? resolved.errorMessage : '请先在配置页选择有效节点。';
+      this.splitFeedbackError = true;
+      return;
+    }
+    const splitRes: EffectiveSplitResolution = this.splitStore.resolveEffectiveSplitConfig(
+      this.probeService.getSelfBundleName()
+    );
+    this.splitResolution = splitRes;
+    if (!splitRes.valid) {
+      this.splitFeedbackText = splitRes.errorMessage;
+      this.splitFeedbackError = true;
+      return;
+    }
+
+    this.isReconnectingApply = true;
+    this.isBusy = true;
+    try {
+      await this.controller.stopSession();
+      const stoppedSnap: ConnectionStateSnapshot = await this.controller.awaitSessionSettlement(8000);
+      if (stoppedSnap.state !== ConnectionState.DISCONNECTED) {
+        this.splitFeedbackText = '旧会话尚未确认断开，已取消重连应用，请先等待断开完成或重试。';
+        this.splitFeedbackError = true;
+        this.syncRuntimeAndRefreshUi();
+        return;
+      }
+      const nextSnapSnapshot: SplitEditableSnapshot = this.splitStore.captureEditableSnapshot();
+      await this.controller.startFormalClientSession(
+        resolved.profile,
+        splitRes,
+        ProfileConfigManager.createDefaultDnsPolicy(),
+        this.settingsSnap.mtu,
+        this.settingsSnap.lowPowerModeEnabled,
+        this.settingsSnap.autoReconnectOnNetworkSwitch,
+        this.settingsSnap.allowBackgroundRun
+      );
+      const settledSnap: ConnectionStateSnapshot = await this.controller.awaitSessionSettlement(15000);
+      if (settledSnap.state === ConnectionState.CONNECTED) {
+        this.appliedSplitSnapshot = nextSnapSnapshot;
+        this.splitFeedbackText = '已重新连接并经 VPN 扩展回执确认新分流范围生效。';
+        this.splitFeedbackError = false;
+      } else {
+        this.splitFeedbackText = settledSnap.errorMessage.length > 0
+          ? `重连应用未完成：${settledSnap.errorMessage}`
+          : '新分流范围尚未完成连接建立，请检查连接状态。';
+        this.splitFeedbackError = true;
+      }
+      this.syncRuntimeAndRefreshUi();
+      this.refreshSplitView();
+    } finally {
+      this.isReconnectingApply = false;
+      this.isBusy = false;
+    }
+  }
+
+  private handleRevertPendingSplitDraft(): void {
+    if (this.splitStore === null || this.appliedSplitSnapshot === null) {
+      return;
+    }
+    this.splitStore.restoreEditableSnapshot(this.appliedSplitSnapshot);
+    this.refreshSplitView();
+    this.splitFeedbackText = '已撤销待生效更改，恢复为当前运行会话的分流范围。';
+    this.splitFeedbackError = false;
   }
 
   private refreshTrafficStatsView(): void {
@@ -581,8 +697,9 @@ struct Index {
       this.clearHomeFeedback();
       // Remove any legacy plaintext draft left from earlier engineering probe builds
       this.controller.clearAuthorizedProfileDraft();
+      const pendingAppliedSnapshot: SplitEditableSnapshot = this.splitStore.captureEditableSnapshot();
 
-      await this.controller.startFormalClientSession(
+      const startSnap: ConnectionStateSnapshot = await this.controller.startFormalClientSession(
         resolved.profile,
         splitRes,
         ProfileConfigManager.createDefaultDnsPolicy(),
@@ -591,6 +708,9 @@ struct Index {
         this.settingsSnap.autoReconnectOnNetworkSwitch,
         this.settingsSnap.allowBackgroundRun
       );
+      if (startSnap.state === ConnectionState.CONNECTED) {
+        this.appliedSplitSnapshot = pendingAppliedSnapshot;
+      }
       this.syncRuntimeAndRefreshUi();
     } finally {
       this.isBusy = false;
@@ -1053,22 +1173,32 @@ struct Index {
         } else if (this.activeTab === 2) {
           SplitTunnelTabView({
             themeMode: this.resolvedThemeMode(),
+            showAdvancedPage: this.splitShowAdvancedPage,
             splitMode: this.splitMode,
             routingPolicy: this.splitRoutingPolicy,
-            categories: this.splitCategories,
             allApps: this.splitAllApps,
-            batchOneApps: this.splitBatchOneApps,
-            catalogCategories: this.splitCatalogCategories,
+            priorityApps: this.splitPriorityApps,
             catalogSearchResults: this.splitCatalogSearchResults,
             appExceptions: this.splitAppExceptions,
             pendingAppNotes: this.splitPendingAppNotes,
             suggestionDraftPreview: this.splitSuggestionDraftPreview,
             serviceGroups: this.serviceGroupsDoc,
+            scopeSyncStatus: this.scopeSyncStatus,
             resolution: this.splitResolution,
             rulePackStatus: this.rulePackStatus,
             api26DisclosureText: this.api26DisclosureText,
             feedbackMessage: this.splitFeedbackText,
             feedbackIsError: this.splitFeedbackError,
+            isReconnectingApply: this.isReconnectingApply,
+            onToggleAdvancedPage: (open: boolean) => {
+              this.splitShowAdvancedPage = open;
+            },
+            onReconnectApplyChanges: () => {
+              void this.handleReconnectApplySplitChanges();
+            },
+            onRevertPendingDraft: () => {
+              this.handleRevertPendingSplitDraft();
+            },
             onApplyOneTapSmartCnDirect: () => {
               if (this.splitStore !== null && this.probeService !== null) {
                 const res = this.splitStore.applyOneTapSmartCnDirect(this.probeService.getSelfBundleName());
@@ -1127,34 +1257,10 @@ struct Index {
                 this.splitFeedbackError = false;
               }
             },
-            onSelectAllApps: (selectAll: boolean) => {
-              if (this.splitStore !== null && this.probeService !== null) {
-                const res = this.splitStore.selectAllAvailableApps(selectAll, this.probeService.getSelfBundleName());
-                this.handleApplySplitMutation(res, selectAll ? '已全选当前可用原生应用' : '已清空已选原生应用');
-              }
-            },
-            onToggleCategory: (catId: PresetCategoryId, enable: boolean) => {
-              if (this.splitStore !== null && this.probeService !== null) {
-                const res = this.splitStore.toggleCategory(catId, enable, this.probeService.getSelfBundleName());
-                this.handleApplySplitMutation(res, enable ? '已启用该分类分流规则' : '已取消该分类分流规则');
-              }
-            },
-            onTogglePresetOrApp: (itemId: string) => {
-              if (this.splitStore !== null && this.probeService !== null) {
-                const res = this.splitStore.togglePresetOrAppById(itemId, this.probeService.getSelfBundleName());
-                this.handleApplySplitMutation(res, '已更新分流选择');
-              }
-            },
             onRevokeSelectedApp: (bundleName: string) => {
               if (this.splitStore !== null && this.probeService !== null) {
                 const res = this.splitStore.toggleAppSelection(bundleName, this.probeService.getSelfBundleName());
                 this.handleApplySplitMutation(res, '已撤销该应用选择');
-              }
-            },
-            onToggleFavorite: (itemId: string) => {
-              if (this.splitStore !== null) {
-                this.splitStore.toggleFavorite(itemId);
-                this.refreshSplitView();
               }
             },
             onAddDomainException: (domain: string, target: 'direct' | 'proxy') => {
@@ -1187,10 +1293,11 @@ struct Index {
             },
             onCatalogQueryChanged: (query: string, category: string) => {
               this.currentCatalogQuery = query;
-              this.currentCatalogCategory = category;
               this.splitSuggestionDraftPreview = '';
               if (this.splitStore !== null) {
-                this.splitCatalogSearchResults = this.splitStore.searchCatalogApps(query, category);
+                this.splitCatalogSearchResults = query.trim().length > 0
+                  ? this.splitStore.searchCatalogApps(query, category)
+                  : [];
               }
             },
             onSetAppException: (stableId: string, policy: AppExceptionPolicy) => {

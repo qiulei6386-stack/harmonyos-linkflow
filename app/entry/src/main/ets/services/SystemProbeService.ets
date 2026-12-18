@@ -143,6 +143,31 @@ export class SystemProbeService {
     }
   }
 
+  /**
+   * Returns the real installed HAP versionName and versionCode read from HarmonyOS bundleManager.
+   * Never returns hardcoded beta strings.
+   */
+  public getInstalledVersionDisplay(): string {
+    try {
+      const info: bundleManager.BundleInfo = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION
+      );
+      const name: string = typeof info.versionName === 'string' && info.versionName.trim().length > 0
+        ? info.versionName.trim()
+        : '1.0.0';
+      const code: number = typeof info.versionCode === 'number' && info.versionCode > 0
+        ? info.versionCode
+        : 0;
+      return code > 0 ? `${name} (${code})` : name;
+    } catch (_err) {
+      return '1.0.0';
+    }
+  }
+
+  public clearEvents(): void {
+    this.bridge.clearEvents();
+  }
+
   public readSnapshot(): VpnProbeSnapshot {
     return this.bridge.loadReconciledSnapshot(this.lastOsVpnCheck);
   }
@@ -423,7 +448,8 @@ export class SystemProbeService {
     routingPolicy: 'designated_only' | 'overseas_proxy' | 'global_proxy' = 'overseas_proxy',
     enabledServiceIds: Array<string> = [],
     userProxyDomains: Array<string> = [],
-    userDirectDomains: Array<string> = []
+    userDirectDomains: Array<string> = [],
+    requestedScopeSummary: string = ''
   ): Promise<VpnProbeSnapshot> {
     return this.startVpnInternal(
       splitMode,
@@ -444,7 +470,8 @@ export class SystemProbeService {
       routingPolicy,
       enabledServiceIds,
       userProxyDomains,
-      userDirectDomains
+      userDirectDomains,
+      requestedScopeSummary
     );
   }
 
@@ -467,7 +494,8 @@ export class SystemProbeService {
     routingPolicy: 'designated_only' | 'overseas_proxy' | 'global_proxy' = 'overseas_proxy',
     enabledServiceIds: Array<string> = [],
     userProxyDomains: Array<string> = [],
-    userDirectDomains: Array<string> = []
+    userDirectDomains: Array<string> = [],
+    requestedScopeSummary: string = ''
   ): Promise<VpnProbeSnapshot> {
     const myGen: number = ++this.sessionGeneration;
     const now: number = Date.now();
@@ -493,6 +521,7 @@ export class SystemProbeService {
       isProbeSession: isProbeSession,
       scopeExpansionConfirmed: scopeExpansionConfirmed,
       confirmedScopeFingerprint: confirmedScopeFingerprint,
+      requestedScopeSummary: requestedScopeSummary,
       routingPolicy: routingPolicy,
       enabledServiceIds: enabledServiceIds.slice(),
       userProxyDomains: userProxyDomains.slice(),

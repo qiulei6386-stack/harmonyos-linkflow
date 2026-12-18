@@ -1,0 +1,238 @@
+import {
+  ConnectionState,
+  ExtensionLifecycleState,
+  SplitTunnelMode,
+  Stage1ProbePhase
+} from '../common/ProbeModels';
+import type { ExtensionRuntimeSnapshot, VpnProbeSnapshot } from '../common/ProbeModels';
+import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
+import type { EffectiveSplitResolution } from './SplitTunnelStore';
+
+export interface ActiveRuntimeScopeReceipt {
+  active: boolean;
+  generation: number;
+  requestId: string;
+  coreSessionId: number;
+  appliedSplitMode: SplitTunnelMode;
+  appliedSplitCount: number;
+  appliedRoutingPolicy: RoutingFallbackPolicy;
+  appliedScopeFingerprint: string;
+  appliedScopeSummary: string;
+  appliedAtMs: number;
+}
+
+export interface ScopeSyncStatus {
+  isSessionActive: boolean;
+  hasReceipt: boolean;
+  hasPendingChanges: boolean;
+  activeSummaryText: string;
+  draftSummaryText: string;
+  activeFingerprint: string;
+  draftFingerprint: string;
+  canReconnectApply: boolean;
+  canRevertDraft: boolean;
+  pendingStatusBadgeZh: string;
+}
+
+/**
+ * Tracks the authoritative running-session split-tunnel scope strictly from the live VPN Extension's
+ * same-session ACTIVE receipt.
+ *
+ * Security & truthfulness invariants:
+ * 1. NEVER marks an edited draft as active before the VPN Extension actually creates the tunnel and starts sing-box.
+ * 2. REJECTS stale generation callbacks, mismatched requestId callbacks, ERROR / AUTH_DENIED / DESTROYED snapshots,
+ *    and unattached data planes so failed or late callbacks can NEVER overwrite active state or mark a draft active.
+ * 3. Clears active receipt immediately when session stops, fails, requires action, or Extension is destroyed.
+ */
+export class ActiveScopeReceiptTracker {
+  private receipt: ActiveRuntimeScopeReceipt = ActiveScopeReceiptTracker.createEmptyReceipt();
+
+  public static createEmptyReceipt(): ActiveRuntimeScopeReceipt {
+    return {
+      active: false,
+      generation: 0,
+      requestId: '',
+      coreSessionId: 0,
+      appliedSplitMode: SplitTunnelMode.ALLOW_LIST,
+      appliedSplitCount: 0,
+      appliedRoutingPolicy: 'overseas_proxy',
+      appliedScopeFingerprint: '',
+      appliedScopeSummary: '',
+      appliedAtMs: 0
+    };
+  }
+
+  public clear(): void {
+    this.receipt = ActiveScopeReceiptTracker.createEmptyReceipt();
+  }
+
+  public getReceipt(): ActiveRuntimeScopeReceipt {
+    return {
+      active: this.receipt.active,
+      generation: this.receipt.generation,
+      requestId: this.receipt.requestId,
+      coreSessionId: this.receipt.coreSessionId,
+      appliedSplitMode: this.receipt.appliedSplitMode,
+      appliedSplitCount: this.receipt.appliedSplitCount,
+      appliedRoutingPolicy: this.receipt.appliedRoutingPolicy,
+      appliedScopeFingerprint: this.receipt.appliedScopeFingerprint,
+      appliedScopeSummary: this.receipt.appliedScopeSummary,
+      appliedAtMs: this.receipt.appliedAtMs
+    };
+  }
+
+  /**
+   * Reconciles active scope receipt strictly from the live running session's Extension snapshot.
+   * Rejects stale generations, mismatched request IDs, errors, auth denials, and inactive states.
+   */
+  public reconcileFromRuntime(
+    connState: ConnectionState,
+    expectedMinExtGen: number,
+    expectedRequestId: string,
+    extSnap: ExtensionRuntimeSnapshot,
+    vpnSnap: VpnProbeSnapshot
+  ): ActiveRuntimeScopeReceipt {
+    if (
+      connState === ConnectionState.DISCONNECTED ||
+      connState === ConnectionState.FAILED ||
+      connState === ConnectionState.ACTION_REQUIRED
+    ) {
+      this.clear();
+      return this.getReceipt();
+    }
+
+    if (
+      extSnap.lifecycleState === ExtensionLifecycleState.DESTROYED ||
+      extSnap.lifecycleState === ExtensionLifecycleState.ERROR ||
+      extSnap.lifecycleState === ExtensionLifecycleState.TEARDOWN_STARTED ||
+      extSnap.phase === Stage1ProbePhase.ERROR ||
+      extSnap.phase === Stage1ProbePhase.AUTH_DENIED ||
+      vpnSnap.phase === Stage1ProbePhase.ERROR ||
+      vpnSnap.phase === Stage1ProbePhase.AUTH_DENIED
+    ) {
+      if (extSnap.generation >= this.receipt.generation) {
+        this.clear();
+      }
+      return this.getReceipt();
+    }
+
+    // Only accept receipts from a genuinely active, error-free, attached running session
+    const isTrulyActive: boolean = connState === ConnectionState.CONNECTED &&
+      extSnap.extensionAlive &&
+      extSnap.coreRunning === true &&
+      extSnap.lifecycleState === ExtensionLifecycleState.ACTIVE &&
+      extSnap.dataPlaneAttached &&
+      extSnap.tunFd >= 0 &&
+      extSnap.lastErrorCode === 0;
+
+    if (!isTrulyActive) {
+      return this.getReceipt();
+    }
+
+    // Reject stale generation callbacks
+    if (expectedMinExtGen > 0 && extSnap.generation < expectedMinExtGen) {
+      return this.getReceipt();
+    }
+    if (this.receipt.active && extSnap.generation < this.receipt.generation) {
+      return this.getReceipt();
+    }
+
+    // Reject mismatched requestId callbacks for the same generation (prevents old failed/cancelled attempt polluting active receipt)
+    if (
+      expectedRequestId.length > 0 &&
+      extSnap.requestId.length > 0 &&
+      extSnap.requestId !== expectedRequestId
+    ) {
+      return this.getReceipt();
+    }
+
+    const coreSessId: number = extSnap.coreMetrics !== undefined ? extSnap.coreMetrics.sessionId : 0;
+    const appliedFp: string = extSnap.appliedScopeFingerprint !== undefined ? extSnap.appliedScopeFingerprint.trim() : '';
+    const appliedPolicy: RoutingFallbackPolicy = extSnap.appliedRoutingPolicy !== undefined
+      ? extSnap.appliedRoutingPolicy
+      : 'overseas_proxy';
+    const fallbackSummary: string = ActiveScopeReceiptTracker.buildFallbackSummary(
+      extSnap.activeSplitMode,
+      extSnap.appliedSplitCount,
+      appliedPolicy
+    );
+    const appliedSummary: string = extSnap.appliedScopeSummary !== undefined && extSnap.appliedScopeSummary.trim().length > 0
+      ? extSnap.appliedScopeSummary.trim()
+      : fallbackSummary;
+
+    this.receipt = {
+      active: true,
+      generation: extSnap.generation,
+      requestId: extSnap.requestId,
+      coreSessionId: coreSessId,
+      appliedSplitMode: extSnap.activeSplitMode,
+      appliedSplitCount: extSnap.appliedSplitCount,
+      appliedRoutingPolicy: appliedPolicy,
+      appliedScopeFingerprint: appliedFp,
+      appliedScopeSummary: appliedSummary,
+      appliedAtMs: extSnap.updatedAtMs > 0 ? extSnap.updatedAtMs : Date.now()
+    };
+    return this.getReceipt();
+  }
+
+  public compareWithDraft(
+    connState: ConnectionState,
+    draftResolution: EffectiveSplitResolution,
+    hasRevertSnapshot: boolean
+  ): ScopeSyncStatus {
+    const isSessionActive: boolean = connState === ConnectionState.CONNECTED && this.receipt.active;
+    const draftFp: string = draftResolution.candidateScopeFingerprint;
+    const activeFp: string = this.receipt.appliedScopeFingerprint;
+
+    if (!isSessionActive) {
+      return {
+        isSessionActive: false,
+        hasReceipt: false,
+        hasPendingChanges: false,
+        activeSummaryText: '未连接（连接后按下方配置生效）',
+        draftSummaryText: draftResolution.summaryText,
+        activeFingerprint: '',
+        draftFingerprint: draftFp,
+        canReconnectApply: false,
+        canRevertDraft: false,
+        pendingStatusBadgeZh: '未连接'
+      };
+    }
+
+    const fingerprintDiffers: boolean = activeFp.length > 0 && draftFp.length > 0
+      ? activeFp !== draftFp
+      : (this.receipt.appliedSplitMode !== draftResolution.mode ||
+        this.receipt.appliedRoutingPolicy !== draftResolution.routingPolicy);
+
+    const canReconnectApply: boolean = fingerprintDiffers &&
+      draftResolution.valid &&
+      !draftResolution.requiresScopeConfirmation;
+
+    return {
+      isSessionActive: true,
+      hasReceipt: true,
+      hasPendingChanges: fingerprintDiffers,
+      activeSummaryText: this.receipt.appliedScopeSummary,
+      draftSummaryText: draftResolution.summaryText,
+      activeFingerprint: activeFp,
+      draftFingerprint: draftFp,
+      canReconnectApply: canReconnectApply,
+      canRevertDraft: fingerprintDiffers && hasRevertSnapshot,
+      pendingStatusBadgeZh: fingerprintDiffers ? '已修改 · 待重连生效' : '运行中 · 与当前设置一致'
+    };
+  }
+
+  private static buildFallbackSummary(
+    mode: SplitTunnelMode,
+    splitCount: number,
+    policy: RoutingFallbackPolicy
+  ): string {
+    const modeZh: string = mode === SplitTunnelMode.ALL_APPS
+      ? '全量接管'
+      : (mode === SplitTunnelMode.BYPASS_LIST ? `绕过 ${splitCount} 个应用` : `仅所选 ${splitCount} 个应用`);
+    const policyZh: string = policy === 'designated_only'
+      ? '仅指定服务'
+      : (policy === 'global_proxy' ? '全部代理' : '国内直连');
+    return `${modeZh} · ${policyZh}`;
+  }
+}

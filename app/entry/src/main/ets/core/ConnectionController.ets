@@ -18,6 +18,8 @@ import { Sanitizer } from '../common/Sanitizer';
 import { VpnEventProtocol } from '../common/VpnEventProtocol';
 import type { CrossProcessStatePayload } from '../common/VpnEventProtocol';
 import { SystemProbeService } from '../services/SystemProbeService';
+import { ActiveScopeReceiptTracker } from './ActiveScopeReceiptTracker';
+import type { ActiveRuntimeScopeReceipt, ScopeSyncStatus } from './ActiveScopeReceiptTracker';
 import { ConnectionStateMachine } from './ConnectionStateMachine';
 import type { ConnectionStateSnapshot } from './ConnectionStateMachine';
 import { ConnectionDiagnostics, RateLimitedProbeGate } from './ConnectionDiagnostics';
@@ -103,6 +105,7 @@ export class ConnectionController {
   private readonly connectWatchdog: RetryScheduler;
   private readonly stopVerifier: StopVerificationCoordinator;
   private readonly uiNetCoalescer: NetworkEventCoalescer;
+  private readonly activeScopeTracker: ActiveScopeReceiptTracker;
   private trafficHistoryStore: TrafficHistoryStore | null = null;
   private rulePackManager: RulePackManager | null = null;
   private onStatePushHook: (() => void) | null = null;
@@ -111,10 +114,12 @@ export class ConnectionController {
   private disposed: boolean = false;
   private activeCtrlGeneration: number = 0;
   private activeExtensionGeneration: number = 0;
+  private activeRequestId: string = '';
   private activeStage2Mode: boolean = false;
   private lastFormalMode: boolean = false;
   private lastScopeExpansionConfirmed: boolean = false;
   private lastConfirmedScopeFingerprint: string = '';
+  private lastRequestedScopeSummary: string = '';
   private lastSmartRouting: SmartRoutingSelection | null = null;
   private pendingStopReason: string = '';
   private lowPowerModeEnabled: boolean = true;
@@ -174,6 +179,7 @@ export class ConnectionController {
     this.connectWatchdog = new RetryScheduler();
     this.stopVerifier = new StopVerificationCoordinator();
     this.uiNetCoalescer = new NetworkEventCoalescer();
+    this.activeScopeTracker = new ActiveScopeReceiptTracker();
 
     const initExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
     const initVpn: VpnProbeSnapshot = this.probeService.readSnapshot();
@@ -247,6 +253,51 @@ export class ConnectionController {
 
   public isPhysicalNetworkAvailable(): boolean {
     return this.reconnectPolicy.isNetworkAvailable();
+  }
+
+  public getActiveScopeReceipt(): ActiveRuntimeScopeReceipt {
+    return this.activeScopeTracker.getReceipt();
+  }
+
+  public getScopeSyncStatus(
+    draftResolution: EffectiveSplitResolution,
+    hasRevertSnapshot: boolean
+  ): ScopeSyncStatus {
+    return this.activeScopeTracker.compareWithDraft(
+      this.stateMachine.getState(),
+      draftResolution,
+      hasRevertSnapshot
+    );
+  }
+
+  /**
+   * Waits (with a strict upper timeout) for a CONNECTING / DISCONNECTING transition to settle
+   * into CONNECTED, DISCONNECTED, FAILED, or ACTION_REQUIRED.
+   * Used by ProfileSwitchCoordinator and verified deletion so CONNECTING is NEVER misclassified as success.
+   */
+  public async awaitSessionSettlement(timeoutMs: number = 15000): Promise<ConnectionStateSnapshot> {
+    const boundMs: number = timeoutMs >= 500 ? timeoutMs : 500;
+    const deadline: number = Date.now() + boundMs;
+    while (!this.disposed) {
+      const snap: ConnectionStateSnapshot = this.syncStateFromRuntime();
+      if (
+        snap.state === ConnectionState.CONNECTED ||
+        snap.state === ConnectionState.DISCONNECTED ||
+        snap.state === ConnectionState.FAILED ||
+        snap.state === ConnectionState.ACTION_REQUIRED
+      ) {
+        return snap;
+      }
+      if (Date.now() >= deadline) {
+        return snap;
+      }
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(() => {
+          resolve();
+        }, 250);
+      });
+    }
+    return this.stateMachine.getSnapshot();
   }
 
   public getLayeredEvidence(): LayeredConnectionEvidence {
@@ -484,7 +535,8 @@ export class ConnectionController {
         true,
         splitResolution.scopeExpansionConfirmed,
         smartRouting,
-        splitResolution.confirmedScopeFingerprint
+        splitResolution.confirmedScopeFingerprint,
+        splitResolution.summaryText
       );
     });
   }
@@ -507,6 +559,7 @@ export class ConnectionController {
     if (extRunningLive && !this.activeStage2Mode) {
       const now: number = Date.now();
       this.activeStage2Mode = true;
+      this.activeRequestId = extSnap.requestId;
       this.lastFormalMode = extSnap.requestId.startsWith('client_');
       this.lastDryRun = vpnSnap.connectionStateMirror === ConnectionState.DISCONNECTED;
       const gen: number = this.stateMachine.beginConnecting(
@@ -525,6 +578,10 @@ export class ConnectionController {
     const extStage: string = extSnap.recoverySummary !== undefined ? extSnap.recoverySummary.episodeStage : '';
     if (!extRunningLive && (extSnap.lastErrorCode === -2005 || extStage === 'TERMINAL_FAILURE')) {
       this.activeStage2Mode = false;
+      this.activeRequestId = '';
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
       this.reconnectPolicy.onUserManualStop();
       const now: number = Date.now();
       const gen: number = this.stateMachine.beginConnecting(`reattach_l4_${now}`, 'terminal_l4_observed', now);
@@ -581,7 +638,8 @@ export class ConnectionController {
           this.lastFormalMode,
           this.lastScopeExpansionConfirmed,
           this.lastSmartRouting ?? undefined,
-          this.lastConfirmedScopeFingerprint
+          this.lastConfirmedScopeFingerprint,
+          this.lastRequestedScopeSummary
         );
       });
     }
@@ -913,9 +971,16 @@ export class ConnectionController {
             this.trafficHistoryStore.endActiveSession(doneNow, stopReason);
           }
           this.rateTracker.reset();
+          if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
           void this.notificationService.cancelCard();
           this.pendingStopReason = '';
         }
+      } else if (curState === ConnectionState.DISCONNECTED || curState === ConnectionState.FAILED || curState === ConnectionState.ACTION_REQUIRED) {
+        if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
       }
       this.absorbSystemMarkers();
       return this.stateMachine.getSnapshot();
@@ -1117,7 +1182,8 @@ export class ConnectionController {
     isFormalClient: boolean = false,
     scopeExpansionConfirmed: boolean = false,
     smartRouting?: SmartRoutingSelection,
-    confirmedScopeFingerprint: string = ''
+    confirmedScopeFingerprint: string = '',
+    requestedScopeSummary: string = ''
   ): Promise<ConnectionStateSnapshot> {
     this.retryScheduler.cancel();
     this.connectWatchdog.cancel();
@@ -1136,10 +1202,15 @@ export class ConnectionController {
     this.lastFormalMode = isFormalClient;
     this.lastScopeExpansionConfirmed = scopeExpansionConfirmed;
     this.lastConfirmedScopeFingerprint = confirmedScopeFingerprint;
+    this.lastRequestedScopeSummary = requestedScopeSummary;
     this.lastSmartRouting = smartRouting !== undefined ? smartRouting : null;
     this.activeProfileLabel = profile.label.length > 0 ? profile.label : '未命名节点';
 
     if (!isAutoRecovery) {
+      this.activeRequestId = '';
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
       this.rateTracker.reset();
       this.hasConsumedCoreMetrics = false;
       this.lastConsumedMetricsMs = 0;
@@ -1306,7 +1377,8 @@ export class ConnectionController {
         reqPolicy,
         reqServices,
         reqProxyDom,
-        reqDirectDom
+        reqDirectDom,
+        requestedScopeSummary
       )
       : await this.probeService.startStage2VpnSession(
         tunConfig.splitMode,
@@ -1324,6 +1396,7 @@ export class ConnectionController {
     if (gen !== this.activeCtrlGeneration) {
       return this.stateMachine.getSnapshot();
     }
+    this.activeRequestId = vpnSnap.requestId;
     this.syncObservedExtensionGeneration(vpnSnap.generation, 0);
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
     this.ingestExtensionMetrics(extSnap);
@@ -1354,6 +1427,10 @@ export class ConnectionController {
     if (clearDesire) {
       this.reconnectPolicy.onUserManualStop();
       this.activeStage2Mode = false;
+      this.activeRequestId = '';
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
       this.hasConsumedCoreMetrics = false;
       this.lastConsumedMetricsMs = 0;
       this.lastConsumedCoreSessionId = 0;
@@ -1372,11 +1449,17 @@ export class ConnectionController {
     }
     if (vpnSnap.phase === Stage1ProbePhase.ERROR) {
       const codeStr: string = vpnSnap.coreErrorCode ?? `VPN_${vpnSnap.lastErrorCode}`;
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
       this.stateMachine.enterFailed(gen, codeStr, vpnSnap.lastErrorMessage, doneNow);
       this.telemetry.recordDisconnect(`stop_error:${codeStr}`, doneNow, false);
       this.pendingStopReason = '';
       await this.pushNotificationUpdate();
     } else if (vpnSnap.phase === Stage1ProbePhase.IDLE) {
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
       this.stateMachine.completeDisconnected(gen, vpnSnap.note, doneNow);
       this.telemetry.recordDisconnect(reason, doneNow, false);
       this.pendingStopReason = '';
@@ -1432,6 +1515,9 @@ export class ConnectionController {
       const note: string = outcome.snapshot !== null && outcome.snapshot.note.length > 0
         ? outcome.snapshot.note
         : '延迟复核确认系统 VPN 路由已撤销，断开完成。';
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
       this.stateMachine.completeDisconnected(curGen, note, now);
       this.telemetry.recordDisconnect(reason, now, false);
       this.pendingStopReason = '';
@@ -1457,6 +1543,9 @@ export class ConnectionController {
           outcome.requestId,
           outcome.errorMessage
         );
+      }
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
       }
       this.stateMachine.enterFailed(curGen, outcome.errorCode, outcome.errorMessage, now);
       this.telemetry.recordDisconnect(`stop_${outcome.outcome}:${outcome.errorCode}`, now, false);
@@ -1495,7 +1584,8 @@ export class ConnectionController {
         this.lastFormalMode,
         this.lastScopeExpansionConfirmed,
         this.lastSmartRouting ?? undefined,
-        this.lastConfirmedScopeFingerprint ?? ''
+        this.lastConfirmedScopeFingerprint ?? '',
+        this.lastRequestedScopeSummary ?? ''
       );
     });
   }
@@ -1833,6 +1923,9 @@ export class ConnectionController {
       }
       this.connectWatchdog.cancel();
       this.retryScheduler.cancel();
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
       this.reconnectPolicy.onAuthDenied();
       this.telemetry.recordAuthDenied();
       this.stateMachine.enterActionRequired(
@@ -1890,6 +1983,9 @@ export class ConnectionController {
         this.scheduleBoundedRetry(directive.delayMs, `core_error:${errCode}`);
       } else {
         this.retryScheduler.cancel();
+        if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
         this.telemetry.recordDisconnect(`error:${errCode}`, now, recoverable);
         this.stateMachine.enterFailed(gen, errCode, errMsg, now);
       }
@@ -1912,6 +2008,9 @@ export class ConnectionController {
       this.connectWatchdog.cancel();
       this.retryScheduler.clearProcessedErrors();
       this.retryScheduler.cancel();
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
       const dryNote: string = vpnSnap.note.length > 0
         ? vpnSnap.note
         : `Dry-Run 本地 TUN + sing-box 核心运行中 (fd=${vpnSnap.tunFd}，未连接远端代理)`;
@@ -1943,6 +2042,15 @@ export class ConnectionController {
           this.recoveryInProgress = false;
         }
       }
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.reconcileFromRuntime(
+          this.stateMachine.getState(),
+          this.activeExtensionGeneration,
+          this.activeRequestId,
+          extSnap,
+          vpnSnap
+        );
+      }
       return;
     }
 
@@ -1957,6 +2065,9 @@ export class ConnectionController {
         return;
       }
       this.connectWatchdog.cancel();
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
       this.hostAppState = 'VPN_EXT_RECLAIMED';
       this.hostTransitionMs = now;
       this.lastRestartReason = 'service_reclaimed';

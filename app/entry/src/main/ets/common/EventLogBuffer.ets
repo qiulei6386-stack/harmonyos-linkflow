@@ -213,6 +213,8 @@ export class EventLogBuffer {
       snap.networkEpoch ?? 0,
       snap.lastErrorMessage,
       snap.note,
+      snap.appliedScopeFingerprint ?? '',
+      snap.appliedScopeSummary ?? '',
       metricsSig,
       recoverySig
     ].join('|');

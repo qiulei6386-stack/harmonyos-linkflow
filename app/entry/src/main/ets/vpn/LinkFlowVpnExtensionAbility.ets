@@ -68,6 +68,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private currentTunFd: number = -1;
   private currentTunMtu: number = 1400;
   private appliedSplitCount: number = 0;
+  private appliedScopeFingerprint: string = '';
+  private appliedRoutingPolicy: 'designated_only' | 'overseas_proxy' | 'global_proxy' = 'overseas_proxy';
+  private appliedScopeSummary: string = '';
   private currentDryRun: boolean = false;
   private activeRequestId: string = '';
   private activeGeneration: number = 0;
@@ -173,6 +176,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.activeMemLimitMb = request.memLimitMb !== undefined && request.memLimitMb > 0 ? request.memLimitMb : 40;
     this.autoReconnectEnabled = request.autoReconnectEnabled !== false;
     this.appliedSplitCount = 0;
+    this.appliedScopeFingerprint = '';
+    this.appliedRoutingPolicy = request.routingPolicy ?? 'overseas_proxy';
+    this.appliedScopeSummary = '';
     this.protectStatus = 'pending';
 
     this.ensureRecoveryExecutor();
@@ -239,6 +245,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.vpnConnection = null;
     this.lastCoreMetrics = null;
     this.activeSingBoxConfigJson = '';
+    this.appliedSplitCount = 0;
+    this.appliedScopeFingerprint = '';
+    this.appliedScopeSummary = '';
     if (this.bridge !== null) {
       this.bridge.clearRuntimeSingBoxConfig();
     }
@@ -686,6 +695,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
 
       this.coreRunning = true;
+      this.appliedScopeFingerprint = typeof request.confirmedScopeFingerprint === 'string'
+        ? request.confirmedScopeFingerprint.trim()
+        : '';
+      this.appliedRoutingPolicy = request.routingPolicy ?? 'overseas_proxy';
+      this.appliedScopeSummary = typeof request.requestedScopeSummary === 'string'
+        ? request.requestedScopeSummary.trim()
+        : '';
       // Never reset an active unresolved fault episode during an L3 TUN rebuild;
       // only real fresh business traffic (or E2E confirmation) may close the fault episode.
       if (rebuildOpId === 0 && !this.rebuildingTunnel && this.recoveryExecutor !== null) {
@@ -704,6 +720,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       );
       stage2Snap.tunFd = tunFd;
       stage2Snap.appliedSplitCount = splitCount;
+      stage2Snap.appliedScopeFingerprint = this.appliedScopeFingerprint;
+      stage2Snap.appliedRoutingPolicy = this.appliedRoutingPolicy;
+      stage2Snap.appliedScopeSummary = this.appliedScopeSummary;
       stage2Snap.dataPlaneAttached = true;
       stage2Snap.coreRunning = true;
       stage2Snap.note = readyNote;
@@ -906,6 +925,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       protectProcessNetStatus: this.protectStatus,
       activeSplitMode: this.activeSplitMode,
       appliedSplitCount: this.appliedSplitCount,
+      appliedScopeFingerprint: lifecycle === ExtensionLifecycleState.ACTIVE ? this.appliedScopeFingerprint : '',
+      appliedRoutingPolicy: lifecycle === ExtensionLifecycleState.ACTIVE ? this.appliedRoutingPolicy : undefined,
+      appliedScopeSummary: lifecycle === ExtensionLifecycleState.ACTIVE ? this.appliedScopeSummary : '',
       extensionAlive: alive,
       destroyResult: VpnDestroyResult.NONE,
       lastErrorCode: 0,

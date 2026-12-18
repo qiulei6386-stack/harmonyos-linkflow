@@ -97,6 +97,8 @@ export interface VpnProbeRequest {
   userDirectDomains?: Array<string>;
   /** Controls whether VPN Extension auto-reconnects on transient faults / network switches. */
   autoReconnectEnabled?: boolean;
+  /** Human-readable sanitized summary of the requested split scope echoed back by Extension only after real activation. */
+  requestedScopeSummary?: string;
 }
 
 export interface VpnProbeSnapshot {
@@ -282,6 +284,9 @@ export interface ExtensionRuntimeSnapshot {
   protectProcessNetStatus: string;
   activeSplitMode: SplitTunnelMode;
   appliedSplitCount: number;
+  appliedScopeFingerprint?: string;
+  appliedRoutingPolicy?: 'designated_only' | 'overseas_proxy' | 'global_proxy';
+  appliedScopeSummary?: string;
   extensionAlive: boolean;
   destroyResult: VpnDestroyResult;
   lastErrorCode: number;
