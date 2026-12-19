@@ -17,6 +17,7 @@ import type {
   ExtensionRecoverySummary,
   ExtensionRuntimeSnapshot,
   ProbeEvent,
+  RuntimePreferenceSnapshot,
   UiRuntimeCommand,
   UiVpnControlState,
   VpnProbeRequest
@@ -51,6 +52,7 @@ import type { CoreRuntimeMetricsSnapshot } from '../core/TelemetryMetrics';
 
 const LOG_DOMAIN: number = 0xD001;
 const LOG_TAG: string = 'LinkFlowVpnExt';
+const MAX_HANDLED_ONESHOT_KEYS: number = 64;
 
 interface SafePropsDigest {
   interfaceName: string;
@@ -85,8 +87,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private coreEnabledForSession: boolean = false;
   private extEventSeq: number = 0;
   private lastHandledCmdSeq: number = 0;
+  private lastHandledCmdAction: string = '';
   private lastHandledUiInstanceId: string = '';
   private lastHandledCmdUpdatedAtMs: number = 0;
+  private appliedPrefsRevision: number = 0;
+  private readonly handledOneShotCmdKeys: Array<string> = [];
   private lastCoreMetrics: ExtensionCoreMetrics | null = null;
   private activeWant: Want | null = null;
   private activeRequest: VpnProbeRequest | null = null;
@@ -95,6 +100,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private uiVisibleHint: boolean = true;
   private allowFreeOsMemoryOnDrop: boolean = true;
   private autoReconnectEnabled: boolean = true;
+  private allowBackgroundRun: boolean = true;
   private isPhysicalNetAvailable: boolean = true;
   private lastPowerScenario: PowerScenario = 'FOREGROUND_VISIBLE';
   private lastEffectivePowerCommand: string = 'normal';
@@ -129,8 +135,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.activeRebuildOpId = 0;
     this.coreRunning = false;
     this.lastHandledCmdSeq = 0;
+    this.lastHandledCmdAction = '';
     this.lastHandledUiInstanceId = '';
     this.lastHandledCmdUpdatedAtMs = 0;
+    this.appliedPrefsRevision = 0;
+    this.handledOneShotCmdKeys.length = 0;
     this.lastCoreMetrics = null;
     this.activeSingBoxConfigJson = '';
     this.prevObservedCoreSessionId = 0;
@@ -142,6 +151,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.screenOffCooldownPlannedDelayMs = 0;
     this.lastScreenOffTimerDeferralMs = 0;
     this.userLowPowerHint = false;
+    this.allowBackgroundRun = true;
     this.recoveryBaselineCaptured = false;
     this.recoveryBaselineNetworkEpoch = 0;
     this.recoveryBaselineCapturedAtMs = 0;
@@ -180,8 +190,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.coreEnabledForSession = request.enableSingBoxCore === true;
     this.currentDryRun = request.isDryRunOnly === true;
     this.currentTunMtu = request.mtu;
-    this.activeMemLimitMb = request.memLimitMb !== undefined && request.memLimitMb > 0 ? request.memLimitMb : 40;
-    this.autoReconnectEnabled = request.autoReconnectEnabled !== false;
+    this.resolveInitialUserPreferences(request, myGen);
     this.appliedSplitCount = 0;
     this.appliedTrustedApplications = [];
     this.appliedScopeFingerprint = '';
@@ -670,12 +679,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         return;
       }
 
+      // Refresh merged user preferences right before starting core so cold start, new session,
+      // and L3 rebuild all inherit the latest low-power / memory / auto-reconnect settings on tick 1.
+      this.syncRuntimePreferencesFromBridge(rebuildOpId > 0 ? 'before_rebuild_start_core' : 'before_start_core', false);
+
       // Step 4C: Stage 2 Mode -> Attach real sing-box core via NAPI + dlopen("libsingbox.so")
       const workDir: string = `${this.context.filesDir}/singbox_work`;
       const cacheDir: string = `${this.context.cacheDir}/singbox_cache`;
-      const memLimit: number = request.memLimitMb !== undefined && request.memLimitMb > 0
-        ? request.memLimitMb
-        : 40;
+      const memLimit: number = this.activeMemLimitMb >= 24
+        ? this.activeMemLimitMb
+        : (request.memLimitMb !== undefined && request.memLimitMb > 0 ? request.memLimitMb : 40);
       const startRes: NativeCoreActionResult = NativeCoreAdapter.startCore(
         tunFd,
         singBoxConfigJson,
@@ -767,13 +780,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       stage2Snap.coreRunning = true;
       stage2Snap.note = readyNote;
       this.saveExtensionSnapshot(stage2Snap);
-      this.reevaluateExtensionPowerPolicy('session_started');
+      this.reevaluateExtensionPowerPolicy(rebuildOpId > 0 ? 'tunnel_rebuilt' : 'session_started');
       this.captureAndPersistCoreMetrics(readyNote);
       this.publishStateEvent(
         isDryRun ? VPN_EVENT_CODE_CORE_READY : VPN_EVENT_CODE_RUNNING,
         readyNote
       );
-      this.recordEvent('vpn', 'info', 0, `sing-box core started (sessionId=${startRes.sessionId}, tunFd=${tunFd}, mtu=${vpnConfig.mtu}, dryRun=${isDryRun})`);
+      this.recordEvent('vpn', 'info', 0, `sing-box core started (sessionId=${startRes.sessionId}, tunFd=${tunFd}, mtu=${vpnConfig.mtu}, dryRun=${isDryRun}, userLowPower=${this.userLowPowerHint}, baseMemMb=${this.activeMemLimitMb})`);
     } catch (err) {
       if (!stillValid()) {
         await this.destroyAbandonedConnection(localConn, -1, myGen, 'catch VpnConnection.create', rebuildOpId);
@@ -979,6 +992,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       appliedScopeFingerprint: lifecycle === ExtensionLifecycleState.ACTIVE ? this.appliedScopeFingerprint : '',
       appliedRoutingPolicy: lifecycle === ExtensionLifecycleState.ACTIVE ? this.appliedRoutingPolicy : undefined,
       appliedScopeSummary: lifecycle === ExtensionLifecycleState.ACTIVE ? this.appliedScopeSummary : '',
+      appliedPrefsRevision: this.appliedPrefsRevision,
+      appliedUserLowPowerMode: this.userLowPowerHint,
+      appliedAutoReconnectEnabled: this.autoReconnectEnabled,
+      lastHandledCmdSeq: this.lastHandledCmdSeq,
+      lastHandledCmdAction: this.lastHandledCmdAction,
       extensionAlive: alive,
       destroyResult: VpnDestroyResult.NONE,
       lastErrorCode: 0,
@@ -1324,6 +1342,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         }
         NativeCoreAdapter.stopCore();
         this.coreRunning = false;
+        this.syncRuntimePreferencesFromBridge('before_l2_core_restart', false);
         const workDir: string = `${this.context.filesDir}/singbox_work`;
         const cacheDir: string = `${this.context.cacheDir}/singbox_cache`;
         const startRes: NativeCoreActionResult = NativeCoreAdapter.startCore(
@@ -1341,6 +1360,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           `[ext] GradedRecovery L2 core hot-restart (reuse tunFd=${this.currentTunFd}) ok=${this.coreRunning} err=${startRes.errorCode} reason=${reason}`
         );
         if (this.coreRunning) {
+          this.reevaluateExtensionPowerPolicy('core_restarted');
           this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, `L2 core hot-restart ok (${reason})`);
         }
         return this.coreRunning;
@@ -1459,6 +1479,128 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
   }
 
+  private resolveInitialUserPreferences(request: VpnProbeRequest, myGen: number): void {
+    // Seed from persisted mergeable preference snapshot if matching current or global generation.
+    if (this.bridge !== null) {
+      const persisted: RuntimePreferenceSnapshot | null = this.bridge.loadRuntimePreferences();
+      if (persisted !== null && (persisted.generation === 0 || persisted.generation === myGen)) {
+        this.userLowPowerHint = persisted.userLowPowerMode;
+        this.activeMemLimitMb = persisted.userBaseMemLimitMb >= 24
+          ? persisted.userBaseMemLimitMb
+          : (this.userLowPowerHint ? 32 : 40);
+        this.autoReconnectEnabled = persisted.autoReconnectEnabled;
+        this.allowBackgroundRun = persisted.allowBackgroundRun;
+        this.allowFreeOsMemoryOnDrop = persisted.allowFreeOsMemoryOnDrop;
+        this.uiVisibleHint = persisted.uiVisible;
+        this.appliedPrefsRevision = persisted.prefsRevision;
+      }
+    }
+
+    // Explicit fields in VpnProbeRequest carry the exact user intent for this session start/rebuild.
+    // Transient system thermal throttling is evaluated dynamically via lastThermalLevel and never baked here.
+    if (request.userLowPowerMode !== undefined) {
+      this.userLowPowerHint = request.userLowPowerMode;
+    } else if (typeof request.desiredPowerMode === 'string') {
+      const dm: string = request.desiredPowerMode.trim().toLowerCase();
+      if (dm === 'power_save' || dm === 'screen_off' || dm.indexOf('power_save:') === 0 || dm.indexOf('screen_off:') === 0) {
+        this.userLowPowerHint = true;
+      } else if (dm === 'normal' || dm.indexOf('normal:') === 0) {
+        this.userLowPowerHint = false;
+      }
+    }
+
+    if (request.userBaseMemLimitMb !== undefined && request.userBaseMemLimitMb >= 24) {
+      this.activeMemLimitMb = Math.round(request.userBaseMemLimitMb);
+    } else if (request.memLimitMb !== undefined && request.memLimitMb >= 24) {
+      this.activeMemLimitMb = Math.round(request.memLimitMb);
+    } else {
+      this.activeMemLimitMb = this.userLowPowerHint ? 32 : 40;
+    }
+
+    if (request.autoReconnectEnabled !== undefined) {
+      this.autoReconnectEnabled = request.autoReconnectEnabled;
+    }
+    if (request.allowFreeOsMemoryOnDrop !== undefined) {
+      this.allowFreeOsMemoryOnDrop = request.allowFreeOsMemoryOnDrop;
+    }
+    if (request.allowBackgroundRun !== undefined) {
+      this.allowBackgroundRun = request.allowBackgroundRun;
+    }
+  }
+
+  private syncRuntimePreferencesFromBridge(triggerReason: string, reevaluateAndPersist: boolean): boolean {
+    if (this.bridge === null || this.destroying) {
+      return false;
+    }
+    const prefs: RuntimePreferenceSnapshot | null = this.bridge.loadRuntimePreferences();
+    if (prefs === null || prefs === undefined) {
+      return false;
+    }
+    if (prefs.generation > 0 && this.activeGeneration > 0 && prefs.generation !== this.activeGeneration) {
+      return false;
+    }
+    if (prefs.prefsRevision <= this.appliedPrefsRevision) {
+      return false;
+    }
+
+    const prevUiVisible: boolean = this.uiVisibleHint;
+    const prevAutoReconnect: boolean = this.autoReconnectEnabled;
+    const prevUserLowPower: boolean = this.userLowPowerHint;
+    const prevMemMb: number = this.activeMemLimitMb;
+
+    this.appliedPrefsRevision = prefs.prefsRevision;
+    this.userLowPowerHint = prefs.userLowPowerMode;
+    this.activeMemLimitMb = prefs.userBaseMemLimitMb >= 24
+      ? Math.round(prefs.userBaseMemLimitMb)
+      : (this.userLowPowerHint ? 32 : 40);
+    this.autoReconnectEnabled = prefs.autoReconnectEnabled;
+    this.allowBackgroundRun = prefs.allowBackgroundRun;
+    this.allowFreeOsMemoryOnDrop = prefs.allowFreeOsMemoryOnDrop;
+    this.uiVisibleHint = prefs.uiVisible;
+
+    if (this.recoveryExecutor !== null && prevAutoReconnect !== this.autoReconnectEnabled) {
+      this.recoveryExecutor.setAutoReconnectEnabled(this.autoReconnectEnabled);
+    }
+
+    this.recordEvent(
+      'power',
+      'info',
+      0,
+      `[ext] RuntimePrefs applied rev=${prefs.prefsRevision} gen=${this.activeGeneration} ` +
+      `lowPower=${this.userLowPowerHint} (was=${prevUserLowPower}) memMb=${this.activeMemLimitMb} (was=${prevMemMb}) ` +
+      `autoReconnect=${this.autoReconnectEnabled} uiVisible=${this.uiVisibleHint} reason=${triggerReason}`
+    );
+
+    if (reevaluateAndPersist) {
+      const resumedForeground: boolean = !prevUiVisible && this.uiVisibleHint;
+      this.reevaluateExtensionPowerPolicy(resumedForeground ? 'ui_foreground_resume' : triggerReason);
+      if (this.coreRunning) {
+        this.captureAndPersistCoreMetrics(`prefs_applied:rev=${prefs.prefsRevision}`, undefined, true);
+      }
+    }
+    return true;
+  }
+
+  private handleRuntimePreferenceUpdate(): void {
+    this.syncRuntimePreferencesFromBridge('ui_runtime_prefs_watcher', true);
+  }
+
+  private hasHandledOneShotCommand(key: string): boolean {
+    for (let i = 0; i < this.handledOneShotCmdKeys.length; i++) {
+      if (this.handledOneShotCmdKeys[i] === key) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private recordOneShotCommandHandled(key: string): void {
+    this.handledOneShotCmdKeys.push(key);
+    while (this.handledOneShotCmdKeys.length > MAX_HANDLED_ONESHOT_KEYS) {
+      this.handledOneShotCmdKeys.shift();
+    }
+  }
+
   private registerCommandWatcher(): void {
     this.unregisterCommandWatcher();
     if (this.bridge === null) {
@@ -1469,7 +1611,12 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         this.bridge.getBaseDir(),
         0x80 | 0x08 | 0x02,
         (ev: WatchEvent) => {
-          if (ev.fileName !== undefined && ev.fileName.indexOf('ui_runtime_command.json') >= 0) {
+          if (ev.fileName === undefined) {
+            return;
+          }
+          if (ev.fileName.indexOf('ui_runtime_prefs.json') >= 0) {
+            this.handleRuntimePreferenceUpdate();
+          } else if (ev.fileName.indexOf('ui_runtime_command.json') >= 0) {
             this.handleUiRuntimeCommand();
           }
         }
@@ -1498,6 +1645,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     if (this.bridge === null || this.destroying) {
       return;
     }
+    // Always merge any pending independent preference snapshot first so a trailing SYNC_METRICS
+    // in ui_runtime_command.json can NEVER cause userLowPowerMode or autoReconnectEnabled to be missed.
+    this.syncRuntimePreferencesFromBridge('cmd_piggyback', true);
+
     const cmd: UiRuntimeCommand | null = this.bridge.loadUiRuntimeCommand();
     if (cmd === null || cmd === undefined) {
       return;
@@ -1510,6 +1661,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const incomingUiId: string = cmd.uiInstanceId !== undefined ? cmd.uiInstanceId : '';
     const lastUiId: string = this.lastHandledUiInstanceId !== undefined ? this.lastHandledUiInstanceId : '';
     const lastCmdTs: number = this.lastHandledCmdUpdatedAtMs !== undefined ? this.lastHandledCmdUpdatedAtMs : 0;
+    const oneShotKey: string = `${incomingUiId}|${cmd.generation}|${cmd.seq}|${cmd.action}`;
+    if (this.hasHandledOneShotCommand(oneShotKey)) {
+      return;
+    }
     if (incomingUiId.length > 0 && lastUiId.length > 0 && incomingUiId !== lastUiId) {
       // A newer UI instance restarted while this Extension stayed alive; reject only strictly older timestamps.
       if (cmd.updatedAtMs < lastCmdTs) {
@@ -1518,7 +1673,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     } else if (cmd.seq <= this.lastHandledCmdSeq) {
       return;
     }
+    this.recordOneShotCommandHandled(oneShotKey);
     this.lastHandledCmdSeq = cmd.seq;
+    this.lastHandledCmdAction = cmd.action;
     if (incomingUiId.length > 0) {
       this.lastHandledUiInstanceId = incomingUiId;
     }
@@ -1538,6 +1695,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           0,
           `[ext] UPDATE_AUTO_RECONNECT enabled=${this.autoReconnectEnabled} (gen=${this.activeGeneration}, seq=${cmd.seq})`
         );
+        if (this.coreRunning) {
+          this.captureAndPersistCoreMetrics('update_auto_reconnect', undefined, true);
+        }
       }
       return;
     }
@@ -1859,12 +2019,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       this.lastEffectivePowerCommand = decision.coreCommandMode;
       return;
     }
-    if (!modeChanged && triggerReason !== 'session_started' && !isWakeEvent) {
+    const isCoreBootReason: boolean = triggerReason === 'session_started' ||
+      triggerReason === 'tunnel_rebuilt' ||
+      triggerReason === 'core_restarted';
+    if (!modeChanged && !isCoreBootReason && !isWakeEvent) {
       return;
     }
 
     let applyOk: boolean = true;
-    const appliedPowerUpdate: boolean = modeChanged || triggerReason === 'session_started';
+    const appliedPowerUpdate: boolean = modeChanged || isCoreBootReason;
     if (appliedPowerUpdate) {
       const applyRes: NativeCoreActionResult = NativeCoreAdapter.updatePowerMode(decision.coreCommandMode);
       applyOk = applyRes.ok;

@@ -746,7 +746,10 @@ export class SystemProbeService {
     desiredPowerMode: string,
     mtu: number,
     tunAddress: string,
-    prefixLength: number
+    prefixLength: number,
+    userLowPowerMode?: boolean,
+    allowFreeOsMemoryOnDrop: boolean = true,
+    allowBackgroundRun: boolean = true
   ): Promise<VpnProbeSnapshot> {
     return this.startVpnInternal(
       splitMode,
@@ -762,7 +765,18 @@ export class SystemProbeService {
       prefixLength,
       true,
       false,
-      true
+      true,
+      '',
+      'overseas_proxy',
+      [],
+      [],
+      [],
+      '',
+      [],
+      false,
+      userLowPowerMode,
+      allowFreeOsMemoryOnDrop,
+      allowBackgroundRun
     );
   }
 
@@ -785,7 +799,10 @@ export class SystemProbeService {
     userDirectDomains: Array<string> = [],
     requestedScopeSummary: string = '',
     serviceNodeBindings: Array<string> = [],
-    enforceCatalogPresetBundlesOnly: boolean = false
+    enforceCatalogPresetBundlesOnly: boolean = false,
+    userLowPowerMode?: boolean,
+    allowFreeOsMemoryOnDrop: boolean = true,
+    allowBackgroundRun: boolean = true
   ): Promise<VpnProbeSnapshot> {
     return this.startVpnInternal(
       splitMode,
@@ -809,7 +826,10 @@ export class SystemProbeService {
       userDirectDomains,
       requestedScopeSummary,
       serviceNodeBindings,
-      enforceCatalogPresetBundlesOnly
+      enforceCatalogPresetBundlesOnly,
+      userLowPowerMode,
+      allowFreeOsMemoryOnDrop,
+      allowBackgroundRun
     );
   }
 
@@ -835,12 +855,19 @@ export class SystemProbeService {
     userDirectDomains: Array<string> = [],
     requestedScopeSummary: string = '',
     serviceNodeBindings: Array<string> = [],
-    enforceCatalogPresetBundlesOnly: boolean = false
+    enforceCatalogPresetBundlesOnly: boolean = false,
+    userLowPowerMode?: boolean,
+    allowFreeOsMemoryOnDrop: boolean = true,
+    allowBackgroundRun: boolean = true
   ): Promise<VpnProbeSnapshot> {
     const myGen: number = ++this.sessionGeneration;
     this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
     this.lastOsVpnCheckGen = 0;
     const now: number = Date.now();
+    const resolvedUserLowPower: boolean = userLowPowerMode !== undefined
+      ? userLowPowerMode
+      : (desiredPowerMode === 'power_save' || desiredPowerMode === 'screen_off');
+    const resolvedBaseMemMb: number = memLimitMb >= 24 ? Math.round(memLimitMb) : (resolvedUserLowPower ? 32 : 40);
     const request: VpnProbeRequest = {
       requestId: `${isProbeSession ? 'probe' : 'client'}_${now}_${myGen}`,
       generation: myGen,
@@ -857,9 +884,13 @@ export class SystemProbeService {
       acceptIpv6: false,
       enableSingBoxCore: enableSingBoxCore,
       singBoxConfigPath: singBoxConfigPath,
-      memLimitMb: memLimitMb,
+      memLimitMb: resolvedBaseMemMb,
       isDryRunOnly: isDryRunOnly,
       desiredPowerMode: desiredPowerMode,
+      userLowPowerMode: resolvedUserLowPower,
+      userBaseMemLimitMb: resolvedBaseMemMb,
+      allowFreeOsMemoryOnDrop: allowFreeOsMemoryOnDrop,
+      allowBackgroundRun: allowBackgroundRun,
       isProbeSession: isProbeSession,
       scopeExpansionConfirmed: scopeExpansionConfirmed,
       confirmedScopeFingerprint: confirmedScopeFingerprint,
@@ -920,6 +951,20 @@ export class SystemProbeService {
 
     this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
     this.bridge.saveRequest(request);
+    const prefsRes = this.bridge.mergeRuntimePreferences(
+      {
+        generation: myGen,
+        userLowPowerMode: resolvedUserLowPower,
+        userBaseMemLimitMb: resolvedBaseMemMb,
+        autoReconnectEnabled: autoReconnectEnabled,
+        allowBackgroundRun: allowBackgroundRun,
+        allowFreeOsMemoryOnDrop: allowFreeOsMemoryOnDrop
+      },
+      now
+    );
+    if (!prefsRes.ok) {
+      this.appendUiEvent('power', 'warn', -1, `Initial runtime prefs snapshot write failed: ${prefsRes.errorMessage}`);
+    }
     this.ensureAuthObserver();
 
     const pendingUi: UiVpnControlState = {

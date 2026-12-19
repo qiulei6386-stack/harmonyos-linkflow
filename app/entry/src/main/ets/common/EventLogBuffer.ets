@@ -215,6 +215,10 @@ export class EventLogBuffer {
       snap.note,
       snap.appliedScopeFingerprint ?? '',
       snap.appliedScopeSummary ?? '',
+      snap.appliedPrefsRevision ?? 0,
+      snap.appliedUserLowPowerMode === true ? 1 : 0,
+      snap.appliedAutoReconnectEnabled === false ? 0 : 1,
+      snap.lastHandledCmdSeq ?? 0,
       metricsSig,
       recoverySig
     ].join('|');

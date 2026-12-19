@@ -7,11 +7,15 @@ import {
   SystemVpnActiveCheck,
   VpnDestroyResult,
   createDefaultExtensionSnapshot,
+  createDefaultRuntimePreferenceSnapshot,
   createDefaultUiControlState
 } from './ProbeModels';
 import type {
   ExtensionRuntimeSnapshot,
   ProbeEvent,
+  RuntimePreferencePatch,
+  RuntimePreferenceSnapshot,
+  RuntimePreferenceWriteResult,
   Stage1Report,
   UiRuntimeCommand,
   UiVpnControlState,
@@ -76,6 +80,10 @@ export class ProbeBridge {
     return `${this.baseDir}/ui_runtime_command.json`;
   }
 
+  public getUiRuntimePrefsPath(): string {
+    return `${this.baseDir}/ui_runtime_prefs.json`;
+  }
+
   public getUiEventsPath(): string {
     return `${this.baseDir}/ui_events.jsonl`;
   }
@@ -129,6 +137,114 @@ export class ProbeBridge {
     } catch (_err) {
       // ignore missing file
     }
+  }
+
+  public loadRuntimePreferences(): RuntimePreferenceSnapshot | null {
+    const raw: string | null = this.readTextSafe(this.getUiRuntimePrefsPath());
+    if (raw === null || raw.length === 0) {
+      return null;
+    }
+    try {
+      const parsed: RuntimePreferenceSnapshot = JSON.parse(raw) as RuntimePreferenceSnapshot;
+      if (parsed === null || parsed === undefined || typeof parsed !== 'object') {
+        return null;
+      }
+      const fallback: RuntimePreferenceSnapshot = createDefaultRuntimePreferenceSnapshot();
+      return {
+        schemaVersion: typeof parsed.schemaVersion === 'number' ? parsed.schemaVersion : 1,
+        generation: typeof parsed.generation === 'number' && parsed.generation >= 0 ? parsed.generation : 0,
+        prefsRevision: typeof parsed.prefsRevision === 'number' && parsed.prefsRevision >= 0 ? parsed.prefsRevision : 0,
+        uiInstanceId: typeof parsed.uiInstanceId === 'string' ? parsed.uiInstanceId : '',
+        updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : 0,
+        userLowPowerMode: typeof parsed.userLowPowerMode === 'boolean' ? parsed.userLowPowerMode : fallback.userLowPowerMode,
+        userBaseMemLimitMb: typeof parsed.userBaseMemLimitMb === 'number' && parsed.userBaseMemLimitMb >= 24
+          ? Math.round(parsed.userBaseMemLimitMb)
+          : fallback.userBaseMemLimitMb,
+        autoReconnectEnabled: typeof parsed.autoReconnectEnabled === 'boolean' ? parsed.autoReconnectEnabled : fallback.autoReconnectEnabled,
+        allowBackgroundRun: typeof parsed.allowBackgroundRun === 'boolean' ? parsed.allowBackgroundRun : fallback.allowBackgroundRun,
+        allowFreeOsMemoryOnDrop: typeof parsed.allowFreeOsMemoryOnDrop === 'boolean'
+          ? parsed.allowFreeOsMemoryOnDrop
+          : fallback.allowFreeOsMemoryOnDrop,
+        uiVisible: typeof parsed.uiVisible === 'boolean' ? parsed.uiVisible : fallback.uiVisible
+      };
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  public saveRuntimePreferences(snapshot: RuntimePreferenceSnapshot): boolean {
+    const current: RuntimePreferenceSnapshot | null = this.loadRuntimePreferences();
+    if (
+      current !== null &&
+      current.generation > 0 &&
+      snapshot.generation > 0 &&
+      snapshot.generation < current.generation
+    ) {
+      hilog.warn(
+        LOG_DOMAIN,
+        LOG_TAG,
+        'Ignoring stale runtime prefs write gen=%{public}d < current=%{public}d',
+        snapshot.generation,
+        current.generation
+      );
+      return false;
+    }
+    return this.writeAtomicText(this.getUiRuntimePrefsPath(), JSON.stringify(snapshot));
+  }
+
+  /**
+   * Atomically merges partial user preference updates into ui_runtime_prefs.json without
+   * clobbering sibling preferences or competing with one-shot ui_runtime_command.json writes
+   * (such as SYNC_METRICS). Rejects stale generation writes and surfaces I/O errors cleanly.
+   */
+  public mergeRuntimePreferences(
+    patch: RuntimePreferencePatch,
+    nowMs: number = Date.now()
+  ): RuntimePreferenceWriteResult {
+    const existing: RuntimePreferenceSnapshot = this.loadRuntimePreferences() ?? createDefaultRuntimePreferenceSnapshot();
+    const incomingGen: number = patch.generation !== undefined && patch.generation > 0
+      ? patch.generation
+      : existing.generation;
+    if (existing.generation > 0 && incomingGen > 0 && incomingGen < existing.generation) {
+      return {
+        ok: false,
+        snapshot: existing,
+        errorMessage: `stale_generation_rejected:${incomingGen}<${existing.generation}`
+      };
+    }
+    const nextMemMb: number = patch.userBaseMemLimitMb !== undefined && patch.userBaseMemLimitMb >= 24
+      ? Math.round(patch.userBaseMemLimitMb)
+      : existing.userBaseMemLimitMb;
+    const merged: RuntimePreferenceSnapshot = {
+      schemaVersion: 1,
+      generation: incomingGen,
+      prefsRevision: existing.prefsRevision + 1,
+      uiInstanceId: patch.uiInstanceId !== undefined && patch.uiInstanceId.length > 0
+        ? patch.uiInstanceId
+        : existing.uiInstanceId,
+      updatedAtMs: nowMs,
+      userLowPowerMode: patch.userLowPowerMode !== undefined ? patch.userLowPowerMode : existing.userLowPowerMode,
+      userBaseMemLimitMb: nextMemMb,
+      autoReconnectEnabled: patch.autoReconnectEnabled !== undefined ? patch.autoReconnectEnabled : existing.autoReconnectEnabled,
+      allowBackgroundRun: patch.allowBackgroundRun !== undefined ? patch.allowBackgroundRun : existing.allowBackgroundRun,
+      allowFreeOsMemoryOnDrop: patch.allowFreeOsMemoryOnDrop !== undefined
+        ? patch.allowFreeOsMemoryOnDrop
+        : existing.allowFreeOsMemoryOnDrop,
+      uiVisible: patch.uiVisible !== undefined ? patch.uiVisible : existing.uiVisible
+    };
+    const ok: boolean = this.writeAtomicText(this.getUiRuntimePrefsPath(), JSON.stringify(merged));
+    if (!ok) {
+      return {
+        ok: false,
+        snapshot: existing,
+        errorMessage: 'runtime_prefs_atomic_write_failed'
+      };
+    }
+    return {
+      ok: true,
+      snapshot: merged,
+      errorMessage: ''
+    };
   }
 
   public saveUiRuntimeCommand(cmd: UiRuntimeCommand): boolean {

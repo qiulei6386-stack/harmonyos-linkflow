@@ -663,13 +663,13 @@ struct Index {
       return false;
     }
     // Only poll foreground telemetry on screens displaying live duration/speed/stats;
-    // static tabs (Profiles / Split / Settings) stay purely event-driven to save battery & file I/O.
-    return this.activeTab === 0 || this.subPage === 'traffic_stats';
+    // static tabs (Profiles / Split / Settings) and static subpages stay purely event-driven.
+    return (this.activeTab === 0 && this.subPage === 'none') || this.subPage === 'traffic_stats';
   }
 
   private ensureForegroundDisplayTimerState(): void {
     const screenActive: boolean = this.lastPowerSnap === null || this.lastPowerSnap.isScreenActive;
-    const isLiveTelemetryScreen: boolean = this.activeTab === 0 || this.subPage === 'traffic_stats';
+    const isLiveTelemetryScreen: boolean = (this.activeTab === 0 && this.subPage === 'none') || this.subPage === 'traffic_stats';
     const policyUiIntervalMs: number = this.controller !== null
       ? this.controller.getActivePowerPolicyDecision().uiRefreshIntervalMs
       : (this.settingsSnap.lowPowerModeEnabled ? 5000 : 3000);

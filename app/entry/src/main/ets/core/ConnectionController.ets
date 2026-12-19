@@ -11,6 +11,8 @@ import type {
   ExtensionRuntimeSnapshot,
   PowerSnapshot,
   ProbeEvent,
+  RuntimePreferencePatch,
+  RuntimePreferenceWriteResult,
   UiRuntimeCommand,
   UiVpnControlState,
   VpnProbeSnapshot
@@ -154,6 +156,10 @@ export class ConnectionController {
     allowFreeOsMemoryOnDrop: true
   });
   private lastPowerCommandSent: string = '';
+  private lastPowerCommandSessionGen: number = 0;
+  private lastPendingPrefsRevision: number = 0;
+  private lastRuntimePrefWriteFailed: boolean = false;
+  private lastRuntimePrefWriteError: string = '';
   private hostAppState: HostAppLifecycleState = 'FOREGROUND';
   private hostTransitionMs: number = Date.now();
   private uiVisible: boolean = true;
@@ -504,6 +510,11 @@ export class ConnectionController {
   public setLowPowerMode(enabled: boolean): PowerTuningRecommendation {
     this.lowPowerModeEnabled = enabled;
     this.userBaseMemLimitMb = enabled ? 32 : 40;
+    this.persistRuntimePreferencePatch({
+      userLowPowerMode: this.lowPowerModeEnabled,
+      userBaseMemLimitMb: this.userBaseMemLimitMb,
+      allowFreeOsMemoryOnDrop: this.allowFreeOsMemoryOnDrop
+    });
     return this.evaluateAndNotifyPowerPolicy(this.lastSystemPowerMode);
   }
 
@@ -511,11 +522,22 @@ export class ConnectionController {
     return this.lastPowerDecision;
   }
 
+  public hasPendingRuntimePrefFailure(): boolean {
+    return this.lastRuntimePrefWriteFailed;
+  }
+
+  public getLastRuntimePrefWriteError(): string {
+    return this.lastRuntimePrefWriteError;
+  }
+
   public setAutoReconnectEnabled(enabled: boolean): void {
     this.autoReconnectEnabled = enabled;
     if (!enabled) {
       this.retryScheduler.cancel();
     }
+    this.persistRuntimePreferencePatch({
+      autoReconnectEnabled: enabled
+    });
     if (this.activeStage2Mode) {
       this.sendRuntimeCommand(
         'UPDATE_AUTO_RECONNECT',
@@ -540,6 +562,9 @@ export class ConnectionController {
 
   public setAllowBackgroundRun(enabled: boolean): void {
     this.allowBackgroundRun = enabled;
+    this.persistRuntimePreferencePatch({
+      allowBackgroundRun: enabled
+    });
   }
 
   public startStage2Session(
@@ -675,6 +700,8 @@ export class ConnectionController {
       const now: number = Date.now();
       this.activeStage2Mode = true;
       this.activeRequestId = extSnap.requestId;
+      this.lastPowerCommandSent = '';
+      this.lastPowerCommandSessionGen = 0;
       this.lastFormalMode = extSnap.requestId.startsWith('client_');
       this.lastDryRun = vpnSnap.connectionStateMirror === ConnectionState.DISCONNECTED;
       this.reattachVerificationPending = true;
@@ -1416,6 +1443,10 @@ export class ConnectionController {
     const extStillActive: boolean = extSnap.extensionAlive &&
       (extSnap.coreRunning === true || extSnap.tunFd >= 0);
     if (extStillActive) {
+      this.persistRuntimePreferencePatch({
+        uiVisible: false,
+        allowFreeOsMemoryOnDrop: this.allowFreeOsMemoryOnDrop
+      });
       this.sendRuntimeCommand('UPDATE_POWER_MODE', '', '', 0, this.reconnectPolicy.isNetworkAvailable(), undefined, undefined, false, this.allowFreeOsMemoryOnDrop);
     } else {
       void this.notificationService.cancelCard();
@@ -1670,6 +1701,11 @@ export class ConnectionController {
     const reqServices: Array<string> = smartRouting !== undefined ? smartRouting.enabledServiceIds : [];
     const reqProxyDom: Array<string> = smartRouting !== undefined ? smartRouting.userProxyDomains : [];
     const reqDirectDom: Array<string> = smartRouting !== undefined ? smartRouting.userDirectDomains : [];
+    // Clear previous session's dedup cache so the new session / rebuild always delivers fresh preferences.
+    this.lastPowerCommandSent = '';
+    this.lastPowerCommandSessionGen = 0;
+    this.lastRuntimePrefWriteFailed = false;
+    this.lastRuntimePrefWriteError = '';
 
     const vpnSnap: VpnProbeSnapshot = isFormalClient
       ? await this.probeService.startFormalVpnSession(
@@ -1691,7 +1727,10 @@ export class ConnectionController {
         reqDirectDom,
         requestedScopeSummary,
         serviceNodeBindings,
-        enforceCatalogPresetBundlesOnly
+        enforceCatalogPresetBundlesOnly,
+        this.lowPowerModeEnabled,
+        this.allowFreeOsMemoryOnDrop,
+        this.allowBackgroundRun
       )
       : await this.probeService.startStage2VpnSession(
         tunConfig.splitMode,
@@ -1700,10 +1739,13 @@ export class ConnectionController {
         savedConfigPath,
         this.userBaseMemLimitMb,
         useDryRun,
-        this.lastPowerMode,
+        effectivePower,
         tunConfig.mtu,
         tunAddr,
-        Number.isInteger(prefixLen) ? prefixLen : 24
+        Number.isInteger(prefixLen) ? prefixLen : 24,
+        this.lowPowerModeEnabled,
+        this.allowFreeOsMemoryOnDrop,
+        this.allowBackgroundRun
       );
 
     if (gen !== this.activeCtrlGeneration) {
@@ -2107,6 +2149,43 @@ export class ConnectionController {
     this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
   }
 
+  private ensureUiInstanceId(): string {
+    if (this.uiInstanceId === undefined || this.uiInstanceId.length === 0) {
+      const randSuffix: number = Math.floor(Math.random() * 1000000000);
+      this.uiInstanceId = `ui_${Date.now()}_${randSuffix}`;
+    }
+    return this.uiInstanceId;
+  }
+
+  private persistRuntimePreferencePatch(patch: RuntimePreferencePatch): boolean {
+    const bridge = this.probeService.getBridge();
+    if (typeof bridge.mergeRuntimePreferences !== 'function') {
+      return true;
+    }
+    const targetGen: number = this.activeStage2Mode ? this.getTargetExtensionGeneration() : 0;
+    const fullPatch: RuntimePreferencePatch = {
+      generation: patch.generation !== undefined ? patch.generation : targetGen,
+      uiInstanceId: this.ensureUiInstanceId(),
+      userLowPowerMode: patch.userLowPowerMode,
+      userBaseMemLimitMb: patch.userBaseMemLimitMb,
+      autoReconnectEnabled: patch.autoReconnectEnabled,
+      allowBackgroundRun: patch.allowBackgroundRun,
+      allowFreeOsMemoryOnDrop: patch.allowFreeOsMemoryOnDrop,
+      uiVisible: patch.uiVisible
+    };
+    const res: RuntimePreferenceWriteResult = bridge.mergeRuntimePreferences(fullPatch, Date.now());
+    if (!res.ok) {
+      this.lastRuntimePrefWriteFailed = true;
+      this.lastRuntimePrefWriteError = res.errorMessage.length > 0 ? res.errorMessage : 'runtime_prefs_write_failed';
+      this.telemetry.recordMarker(`runtime_prefs_write_failed:${this.lastRuntimePrefWriteError}`);
+      return false;
+    }
+    this.lastRuntimePrefWriteFailed = false;
+    this.lastRuntimePrefWriteError = '';
+    this.lastPendingPrefsRevision = res.snapshot.prefsRevision;
+    return true;
+  }
+
   private sendRuntimeCommand(
     action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK' | 'TRIGGER_GRADED_RECOVERY' | 'CONFIRM_BUSINESS_RECOVERY' | 'UPDATE_AUTO_RECONNECT',
     powerMode: string,
@@ -2126,11 +2205,8 @@ export class ConnectionController {
     autoReconnectEnabled?: boolean,
     userLowPowerMode?: boolean,
     userBaseMemLimitMb?: number
-  ): void {
-    if (this.uiInstanceId === undefined || this.uiInstanceId.length === 0) {
-      const randSuffix: number = Math.floor(Math.random() * 1000000000);
-      this.uiInstanceId = `ui_${Date.now()}_${randSuffix}`;
-    }
+  ): boolean {
+    const uiId: string = this.ensureUiInstanceId();
     const prevCmd: UiRuntimeCommand | null = this.probeService.getBridge().loadUiRuntimeCommand();
     if (prevCmd !== null && prevCmd !== undefined && prevCmd.seq > this.cmdSeq) {
       this.cmdSeq = prevCmd.seq;
@@ -2141,7 +2217,7 @@ export class ConnectionController {
       : this.activeCtrlGeneration;
     const cmd: UiRuntimeCommand = {
       seq: this.cmdSeq,
-      uiInstanceId: this.uiInstanceId,
+      uiInstanceId: uiId,
       generation: targetGen,
       action: action,
       powerMode: powerMode.length > 0 ? powerMode : undefined,
@@ -2163,7 +2239,12 @@ export class ConnectionController {
       recoveryActionId: recoveryActionId,
       updatedAtMs: Date.now()
     };
-    this.probeService.getBridge().saveUiRuntimeCommand(cmd);
+    const saved: boolean = this.probeService.getBridge().saveUiRuntimeCommand(cmd);
+    if (saved === false) {
+      this.telemetry.recordMarker(`runtime_cmd_write_failed:${action}:gen=${targetGen}:seq=${this.cmdSeq}`);
+      return false;
+    }
+    return true;
   }
 
   private async pushNotificationUpdate(): Promise<void> {
@@ -2787,14 +2868,23 @@ export class ConnectionController {
 
     this.lastPowerDecision = decision;
     this.probeService.getBridge().setLogFlushIntervalMs(decision.logFlushIntervalMs);
-    const hintKey: string = `${decision.coreCommandMode}|ui=${this.uiVisible}|free=${this.allowFreeOsMemoryOnDrop}|userLp=${this.lowPowerModeEnabled}|base=${this.userBaseMemLimitMb}`;
-    const changed: boolean = hintKey !== this.lastPowerCommandSent;
+    const targetGen: number = this.getTargetExtensionGeneration();
+    const hintKey: string = `gen=${targetGen}|${decision.coreCommandMode}|ui=${this.uiVisible}|free=${this.allowFreeOsMemoryOnDrop}|userLp=${this.lowPowerModeEnabled}|base=${this.userBaseMemLimitMb}`;
+    const changed: boolean = hintKey !== this.lastPowerCommandSent ||
+      this.lastPowerCommandSessionGen !== targetGen ||
+      this.lastRuntimePrefWriteFailed;
     this.lastPowerMode = decision.corePowerMode;
     this.lastMemLimitMb = decision.effectiveMemLimitMb;
 
     if (changed && this.activeStage2Mode) {
-      this.lastPowerCommandSent = hintKey;
-      this.sendRuntimeCommand(
+      const prefsOk: boolean = this.persistRuntimePreferencePatch({
+        generation: targetGen,
+        userLowPowerMode: this.lowPowerModeEnabled,
+        userBaseMemLimitMb: this.userBaseMemLimitMb,
+        allowFreeOsMemoryOnDrop: this.allowFreeOsMemoryOnDrop,
+        uiVisible: this.uiVisible
+      });
+      const cmdOk: boolean = this.sendRuntimeCommand(
         'UPDATE_POWER_MODE',
         decision.coreCommandMode,
         '',
@@ -2814,8 +2904,12 @@ export class ConnectionController {
         this.lowPowerModeEnabled,
         this.userBaseMemLimitMb
       );
+      if (prefsOk && cmdOk) {
+        this.lastPowerCommandSent = hintKey;
+        this.lastPowerCommandSessionGen = targetGen;
+      }
       this.telemetry.recordMarker(
-        `power_hint:${decision.scenario}:cmd=${decision.coreCommandMode}:base=${decision.userBaseMemLimitMb}MiB:eff=${decision.effectiveMemLimitMb}MiB`
+        `power_hint:${decision.scenario}:gen=${targetGen}:cmd=${decision.coreCommandMode}:base=${decision.userBaseMemLimitMb}MiB:eff=${decision.effectiveMemLimitMb}MiB:prefsOk=${prefsOk}:cmdOk=${cmdOk}`
       );
     }
     return {

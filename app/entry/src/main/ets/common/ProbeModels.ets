@@ -81,6 +81,14 @@ export interface VpnProbeRequest {
   memLimitMb?: number;
   isDryRunOnly?: boolean;
   desiredPowerMode?: string;
+  /** Explicit persisted user low-power preference carried on cold start / new session / L3 rebuild (separate from transient thermal throttling). */
+  userLowPowerMode?: boolean;
+  /** Explicit user base memory cap (MiB) carried on startup / rebuild. */
+  userBaseMemLimitMb?: number;
+  /** Whether Go runtime may release OS pages on low-power drops. */
+  allowFreeOsMemoryOnDrop?: boolean;
+  /** Whether background continuity is enabled by user preference. */
+  allowBackgroundRun?: boolean;
   /** True (or omitted) for engineering probe / debug sessions (enforces browser-only guard); false for formal client sessions. */
   isProbeSession?: boolean;
   /** Explicit user confirmation when formal client expands split scope beyond conservative browser-only default. */
@@ -266,6 +274,37 @@ export interface UiRuntimeCommand {
   updatedAtMs: number;
 }
 
+export interface RuntimePreferenceSnapshot {
+  schemaVersion: number;
+  generation: number;
+  prefsRevision: number;
+  uiInstanceId: string;
+  updatedAtMs: number;
+  userLowPowerMode: boolean;
+  userBaseMemLimitMb: number;
+  autoReconnectEnabled: boolean;
+  allowBackgroundRun: boolean;
+  allowFreeOsMemoryOnDrop: boolean;
+  uiVisible: boolean;
+}
+
+export interface RuntimePreferencePatch {
+  generation?: number;
+  uiInstanceId?: string;
+  userLowPowerMode?: boolean;
+  userBaseMemLimitMb?: number;
+  autoReconnectEnabled?: boolean;
+  allowBackgroundRun?: boolean;
+  allowFreeOsMemoryOnDrop?: boolean;
+  uiVisible?: boolean;
+}
+
+export interface RuntimePreferenceWriteResult {
+  ok: boolean;
+  snapshot: RuntimePreferenceSnapshot;
+  errorMessage: string;
+}
+
 export interface ExtensionRecoverySummary {
   episodeId: number;
   actionId?: number;
@@ -303,6 +342,16 @@ export interface ExtensionRuntimeSnapshot {
   appliedScopeFingerprint?: string;
   appliedRoutingPolicy?: 'designated_only' | 'overseas_proxy' | 'global_proxy';
   appliedScopeSummary?: string;
+  /** Monotonic revision from ui_runtime_prefs.json most recently applied by Extension for this session. */
+  appliedPrefsRevision?: number;
+  /** User low-power preference currently active in Extension (independent of transient thermal throttling). */
+  appliedUserLowPowerMode?: boolean;
+  /** Auto-reconnect preference currently active in Extension. */
+  appliedAutoReconnectEnabled?: boolean;
+  /** Sequence number of the last one-shot UiRuntimeCommand handled by Extension in this session. */
+  lastHandledCmdSeq?: number;
+  /** Action name of the last one-shot UiRuntimeCommand handled by Extension in this session. */
+  lastHandledCmdAction?: string;
   extensionAlive: boolean;
   destroyResult: VpnDestroyResult;
   lastErrorCode: number;
@@ -474,4 +523,21 @@ export function createDefaultExtensionSnapshot(): ExtensionRuntimeSnapshot {
     note: 'Extension runtime idle.'
   };
   return snap;
+}
+
+export function createDefaultRuntimePreferenceSnapshot(): RuntimePreferenceSnapshot {
+  const prefs: RuntimePreferenceSnapshot = {
+    schemaVersion: 1,
+    generation: 0,
+    prefsRevision: 0,
+    uiInstanceId: '',
+    updatedAtMs: 0,
+    userLowPowerMode: false,
+    userBaseMemLimitMb: 40,
+    autoReconnectEnabled: true,
+    allowBackgroundRun: true,
+    allowFreeOsMemoryOnDrop: true,
+    uiVisible: true
+  };
+  return prefs;
 }
