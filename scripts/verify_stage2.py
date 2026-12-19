@@ -553,6 +553,7 @@ def main() -> int:
         "batch6_i18n_and_device_adapt.test.mjs",
         "p0_exact_domain_parity.test.mjs",
         "p0_container_and_service_split.test.mjs",
+        "p0_prefs_queue_and_quick_surface.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():

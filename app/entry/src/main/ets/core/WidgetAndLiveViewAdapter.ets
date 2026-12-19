@@ -304,14 +304,15 @@ export class WidgetAndLiveViewAdapter {
 
   /**
    * Stable visual signature for event-driven formProvider.updateForm deduplication.
-   * Excludes volatile updatedAtMs so static states never cause redundant widget pushes.
+   * Excludes BOTH volatile `updatedAtMs` AND per-second `durationText` so active connections
+   * NEVER trigger per-second desktop widget refreshes; widgets sync strictly on real state,
+   * verification, scope, action, or theme transitions!
    */
   public static buildCardSignature(payload: FormBindingPayload): string {
     return [
       payload.title,
       payload.statusText,
       payload.scopeSummary,
-      payload.durationText,
       payload.primaryAction,
       payload.primaryActionLabel,
       payload.isConnected ? '1' : '0',
@@ -323,7 +324,11 @@ export class WidgetAndLiveViewAdapter {
   /**
    * Reconstructs trustworthy Desktop Widget state directly from persisted bridge snapshots
    * (used by LinkFlowFormAbility.onAddForm / onUpdateForm / onFormEvent when UI may be closed).
-   * Any stale snapshot (> 90s) or mismatched session generation degrades to "正在核对连接".
+   *
+   * Freshness trust guarantee:
+   * - Active CONNECTED freshness is measured STRICTLY from `extSnap.updatedAtMs` (NEVER
+   *   `Math.max(reconciled.updatedAtMs, extSnap.updatedAtMs)`), so a fresh UI timestamp can
+   *   NEVER disguise a stale/dead Extension snapshot as live connected!
    */
   public static buildWidgetCardFromPersistedSnapshots(
     reconciled: VpnProbeSnapshot,
@@ -370,10 +375,10 @@ export class WidgetAndLiveViewAdapter {
       return WidgetAndLiveViewAdapter.toFormBindingPayload(card, isDark);
     }
 
-    const latestTs: number = Math.max(reconciled.updatedAtMs, extSnap.updatedAtMs);
-    const ageMs: number = latestTs > 0 && nowMs >= latestTs ? nowMs - latestTs : STALE_WIDGET_SNAPSHOT_MS + 1;
+    const extTs: number = extSnap.updatedAtMs > 0 ? extSnap.updatedAtMs : 0;
+    const extAgeMs: number = extTs > 0 && nowMs >= extTs ? nowMs - extTs : STALE_WIDGET_SNAPSHOT_MS + 1;
     const generationMatches: boolean = reconciled.generation > 0 && extSnap.generation === reconciled.generation;
-    const isFresh: boolean = ageMs <= STALE_WIDGET_SNAPSHOT_MS;
+    const isFreshFromExtension: boolean = extAgeMs <= STALE_WIDGET_SNAPSHOT_MS;
     const extHealthyActive: boolean =
       generationMatches &&
       extSnap.extensionAlive === true &&
@@ -381,7 +386,7 @@ export class WidgetAndLiveViewAdapter {
       extSnap.dataPlaneAttached === true &&
       extSnap.coreRunning === true;
 
-    if (!isFresh || (connState === ConnectionState.CONNECTED && !extHealthyActive)) {
+    if (!isFreshFromExtension || (connState === ConnectionState.CONNECTED && !extHealthyActive)) {
       const verifyingCard: DesktopWidgetCardData = WidgetAndLiveViewAdapter.buildDesktopWidgetData({
         state: ConnectionState.CONNECTING,
         isVerifying: true,
@@ -465,3 +470,186 @@ export class WidgetAndLiveViewAdapter {
     return `${widget.statusText} · ${formPart} · ${liveView.disclosureNoteZh}`;
   }
 }
+
+export interface WidgetFormUpdateOutcome {
+  ok: boolean;
+  errorCode: number;
+}
+
+export interface WidgetSyncResult {
+  updatedCount: number;
+  failedCount: number;
+  prunedCount: number;
+  diskReads: number;
+  skippedByDedup: boolean;
+  signatureCommitted: boolean;
+}
+
+const MAX_TRANSIENT_FORM_RETRIES: number = 2;
+const FORM_NOT_FOUND_ERROR_CODE: number = 16501001;
+
+/**
+ * Pure event-driven desktop widget sync coordinator shared by HarmonyQuickSurfaceService and offline tests:
+ * 1. Caches registered form IDs in memory (eliminating disk reads on every UI refresh).
+ * 2. Deduplicates updates by stable non-volatile signature (never pushing every second).
+ * 3. NEVER advances `lastSyncedSignature` when ANY form update fails with a transient error.
+ * 4. Retries ONLY failed form IDs with a strict bounded retry cap (max 2 attempts per signature).
+ * 5. Prunes removed cards (error 16501001) immediately from both disk registry and memory cache.
+ */
+export class WidgetSyncCoordinator {
+  private readonly registry: ActiveWidgetFormRegistry;
+  private cachedFormIds: Array<string> | null = null;
+  private diskReadCount: number = 0;
+  private lastCommittedSignature: string = '';
+  private pendingSignature: string = '';
+  private failedFormIdsForPendingSig: Array<string> = [];
+  private retryCountByFormId: Map<string, number> = new Map<string, number>();
+
+  constructor(registry: ActiveWidgetFormRegistry) {
+    this.registry = registry;
+  }
+
+  public getDiskReadCount(): number {
+    return this.diskReadCount;
+  }
+
+  public getCachedFormIds(): Array<string> {
+    if (this.cachedFormIds === null) {
+      this.diskReadCount += 1;
+      this.cachedFormIds = this.registry.loadFormIds();
+    }
+    return this.cachedFormIds.slice();
+  }
+
+  public invalidateFormCache(): void {
+    this.cachedFormIds = null;
+  }
+
+  public resetSyncDeduplication(): void {
+    this.lastCommittedSignature = '';
+    this.pendingSignature = '';
+    this.failedFormIdsForPendingSig = [];
+    this.retryCountByFormId.clear();
+  }
+
+  public async syncAsync(
+    payload: FormBindingPayload,
+    updateFormFn: (formId: string, payload: FormBindingPayload) => Promise<WidgetFormUpdateOutcome>,
+    force: boolean = false
+  ): Promise<WidgetSyncResult> {
+    const beforeReads: number = this.diskReadCount;
+    const allFormIds: Array<string> = this.getCachedFormIds();
+    const sig: string = WidgetAndLiveViewAdapter.buildCardSignature(payload);
+
+    if (allFormIds.length === 0) {
+      this.lastCommittedSignature = '';
+      this.pendingSignature = '';
+      this.failedFormIdsForPendingSig = [];
+      this.retryCountByFormId.clear();
+      return {
+        updatedCount: 0,
+        failedCount: 0,
+        prunedCount: 0,
+        diskReads: this.diskReadCount - beforeReads,
+        skippedByDedup: true,
+        signatureCommitted: false
+      };
+    }
+
+    let targets: Array<string> = [];
+    if (force || sig !== this.lastCommittedSignature) {
+      if (sig !== this.pendingSignature || force) {
+        this.pendingSignature = sig;
+        this.failedFormIdsForPendingSig = [];
+        this.retryCountByFormId.clear();
+        targets = allFormIds.slice();
+      } else {
+        // Same un-committed signature: retry ONLY previously failed forms still within bounded retry cap
+        for (let i = 0; i < this.failedFormIdsForPendingSig.length; i++) {
+          const fid: string = this.failedFormIdsForPendingSig[i];
+          if (allFormIds.indexOf(fid) < 0) {
+            continue;
+          }
+          const attempts: number = this.retryCountByFormId.get(fid) ?? 0;
+          if (attempts < MAX_TRANSIENT_FORM_RETRIES) {
+            targets.push(fid);
+          }
+        }
+        if (targets.length === 0) {
+          return {
+            updatedCount: 0,
+            failedCount: this.failedFormIdsForPendingSig.length,
+            prunedCount: 0,
+            diskReads: this.diskReadCount - beforeReads,
+            skippedByDedup: true,
+            signatureCommitted: false
+          };
+        }
+      }
+    } else {
+      return {
+        updatedCount: 0,
+        failedCount: 0,
+        prunedCount: 0,
+        diskReads: this.diskReadCount - beforeReads,
+        skippedByDedup: true,
+        signatureCommitted: true
+      };
+    }
+
+    const invalidIds: Array<string> = [];
+    const stillFailed: Array<string> = [];
+    let updatedCount: number = 0;
+    for (let i = 0; i < targets.length; i++) {
+      const formId: string = targets[i];
+      const out: WidgetFormUpdateOutcome = await updateFormFn(formId, payload);
+      if (out.ok) {
+        updatedCount += 1;
+        this.retryCountByFormId.delete(formId);
+      } else if (out.errorCode === FORM_NOT_FOUND_ERROR_CODE) {
+        invalidIds.push(formId);
+        this.retryCountByFormId.delete(formId);
+      } else {
+        const prevAttempts: number = this.retryCountByFormId.get(formId) ?? 0;
+        this.retryCountByFormId.set(formId, prevAttempts + 1);
+        stillFailed.push(formId);
+      }
+    }
+
+    if (invalidIds.length > 0) {
+      const remaining: Array<string> = this.registry.pruneFormIds(invalidIds);
+      this.cachedFormIds = remaining.slice();
+    }
+
+    // Preserve any previously failed IDs that already exhausted retries unless pruned
+    const mergedFailed: Array<string> = stillFailed.slice();
+    for (let i = 0; i < this.failedFormIdsForPendingSig.length; i++) {
+      const oldFid: string = this.failedFormIdsForPendingSig[i];
+      if (
+        targets.indexOf(oldFid) < 0 &&
+        invalidIds.indexOf(oldFid) < 0 &&
+        mergedFailed.indexOf(oldFid) < 0
+      ) {
+        mergedFailed.push(oldFid);
+      }
+    }
+    this.failedFormIdsForPendingSig = mergedFailed;
+
+    const allSucceeded: boolean = mergedFailed.length === 0;
+    if (allSucceeded) {
+      this.lastCommittedSignature = sig;
+      this.pendingSignature = '';
+      this.retryCountByFormId.clear();
+    }
+
+    return {
+      updatedCount: updatedCount,
+      failedCount: mergedFailed.length,
+      prunedCount: invalidIds.length,
+      diskReads: this.diskReadCount - beforeReads,
+      skippedByDedup: false,
+      signatureCommitted: allSucceeded
+    };
+  }
+}
+

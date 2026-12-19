@@ -598,6 +598,7 @@ struct Index {
     this.hasBackgroundedSinceDiscovery = false;
     if (returningFromBackground) {
       HarmonyAppVisibilityService.invalidateAutoRefreshCooldown();
+      this.quickSurfaceService.invalidateFormCache();
       this.lastOsCheckCompletedAtMs = 0;
     }
     if (!this.showImportModal) {
@@ -729,10 +730,9 @@ struct Index {
     const action: string | undefined = AppStorage.get<string>('linkflowPendingNotificationAction');
     if (action !== undefined && action.length > 0) {
       AppStorage.setOrCreate<string>('linkflowPendingNotificationAction', '');
-      if (this.controller !== null && (action === 'disconnect' || action === 'reconnect')) {
-        void this.controller.handleNotificationAction(action).then(() => {
-          this.syncRuntimeAndRefreshUi();
-        });
+      if (action === 'disconnect' || action === 'reconnect') {
+        void this.handleQuickSurfaceAction(action);
+        return;
       }
     }
 
@@ -746,26 +746,86 @@ struct Index {
       this.subPage = 'none';
       return;
     }
+    if (widgetAction === 'disconnect' || widgetAction === 'reconnect' || widgetAction === 'connect') {
+      void this.handleQuickSurfaceAction(widgetAction);
+    }
+  }
+
+  /**
+   * Unified handler for desktop widget & notification quick actions (`connect`, `reconnect`, `disconnect`).
+   * - On cold start (when controller.lastProfile is null), reconnect & connect BOTH route through
+   *   the shared Home connection flow reading persisted selected profile + latest confirmed split scope,
+   *   surfacing actionable guidance if profile is missing, scope requires confirmation, or auth is needed.
+   * - Always awaits old session teardown before reconnecting and forces widget cleanup on disconnect.
+   */
+  private async handleQuickSurfaceAction(action: 'connect' | 'reconnect' | 'disconnect'): Promise<void> {
+    this.activeTab = 0;
+    this.subPage = 'none';
     if (this.controller === null) {
       return;
     }
-    if (widgetAction === 'disconnect' || widgetAction === 'reconnect') {
-      this.activeTab = 0;
-      this.subPage = 'none';
-      void this.controller.handleNotificationAction(widgetAction).then(() => {
+
+    if (action === 'disconnect') {
+      if (this.isStoppingBusy) {
+        return;
+      }
+      this.isStoppingBusy = true;
+      try {
+        await this.controller.handleNotificationAction('disconnect');
         this.syncRuntimeAndRefreshUi();
-      });
-    } else if (widgetAction === 'connect') {
-      this.activeTab = 0;
-      this.subPage = 'none';
+        this.syncQuickSurfaceState(true);
+      } finally {
+        this.isStoppingBusy = false;
+      }
+      return;
+    }
+
+    if (action === 'connect') {
       if (
         !this.isBusy &&
+        !this.isStoppingBusy &&
         !this.isVerifyingConnection &&
-        (this.connState === ConnectionState.DISCONNECTED || this.connState === ConnectionState.FAILED)
+        (this.connState === ConnectionState.DISCONNECTED ||
+          this.connState === ConnectionState.FAILED ||
+          this.connState === ConnectionState.ACTION_REQUIRED)
       ) {
-        void this.handleToggleConnection();
+        await this.handleToggleConnection();
+        this.syncQuickSurfaceState(true);
+      }
+      return;
+    }
+
+    // action === 'reconnect'
+    if (this.isBusy || this.isStoppingBusy) {
+      return;
+    }
+    if (this.isVerifyingConnection || this.isReattachTimedOut) {
+      this.isStoppingBusy = true;
+      try {
+        await this.controller.safeResetUnverifiedSession('quick_surface_reconnect_reset');
+        this.syncRuntimeAndRefreshUi();
+      } finally {
+        this.isStoppingBusy = false;
+      }
+    } else if (
+      this.connState === ConnectionState.CONNECTED ||
+      this.connState === ConnectionState.CONNECTING ||
+      this.connState === ConnectionState.RETRYING ||
+      this.connState === ConnectionState.DISCONNECTING
+    ) {
+      this.isStoppingBusy = true;
+      try {
+        await this.controller.stopSession();
+        this.syncRuntimeAndRefreshUi();
+      } finally {
+        this.isStoppingBusy = false;
       }
     }
+
+    // Always reuse the shared Home connect flow so persisted selected profile, latest confirmed
+    // split scope, dedicated extra outbounds, and actionable error guidance work on cold start too!
+    await this.handleToggleConnection();
+    this.syncQuickSurfaceState(true);
   }
 
   private async refreshWithOsCheck(force: boolean = false): Promise<void> {

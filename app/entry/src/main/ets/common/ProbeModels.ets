@@ -111,6 +111,8 @@ export interface VpnProbeRequest {
   serviceNodeBindings?: Array<string>;
   /** Controls whether VPN Extension auto-reconnects on transient faults / network switches. */
   autoReconnectEnabled?: boolean;
+  /** Preference revision from ui_runtime_prefs.json captured when this startup request was created. */
+  prefsRevision?: number;
   /** Human-readable sanitized summary of the requested split scope echoed back by Extension only after real activation. */
   requestedScopeSummary?: string;
   /** When true, VPN Extension strictly restricts trustedApplications/blockedApplications (excluding self) to catalog-known exact bundleNames. */
@@ -309,6 +311,31 @@ export interface RuntimePreferenceWriteResult {
   errorMessage: string;
 }
 
+export interface CriticalCommandQueueDocument {
+  schemaVersion: number;
+  generation: number;
+  entries: Array<UiRuntimeCommand>;
+  updatedAtMs: number;
+}
+
+export interface CommandEnqueueResult {
+  ok: boolean;
+  duplicate: boolean;
+  droppedOldest: boolean;
+  queueLength: number;
+  errorMessage: string;
+}
+
+export interface RuntimeCommandReceipt {
+  seq: number;
+  uiInstanceId: string;
+  generation: number;
+  action: string;
+  outcome: 'accepted' | 'rejected';
+  reason: string;
+  handledAtMs: number;
+}
+
 export interface ExtensionRecoverySummary {
   episodeId: number;
   actionId?: number;
@@ -356,6 +383,8 @@ export interface ExtensionRuntimeSnapshot {
   lastHandledCmdSeq?: number;
   /** Action name of the last one-shot UiRuntimeCommand handled by Extension in this session. */
   lastHandledCmdAction?: string;
+  /** Bounded recent accept/reject receipts for critical one-shot commands. */
+  lastCommandReceipts?: Array<RuntimeCommandReceipt>;
   extensionAlive: boolean;
   destroyResult: VpnDestroyResult;
   lastErrorCode: number;

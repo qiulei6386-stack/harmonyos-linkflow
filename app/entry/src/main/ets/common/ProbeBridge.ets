@@ -11,6 +11,8 @@ import {
   createDefaultUiControlState
 } from './ProbeModels';
 import type {
+  CommandEnqueueResult,
+  CriticalCommandQueueDocument,
   ExtensionRuntimeSnapshot,
   ProbeEvent,
   RuntimePreferencePatch,
@@ -24,6 +26,8 @@ import type {
 } from './ProbeModels';
 import { EventLogBuffer } from './EventLogBuffer';
 import type { BridgeIoStats, LogEnqueueResult } from './EventLogBuffer';
+import { RuntimeCommandQueue } from './RuntimeCommandQueue';
+import type { CriticalQueueEnqueueOutput } from './RuntimeCommandQueue';
 import { Sanitizer } from './Sanitizer';
 import { VpnStateReconciler } from './VpnStateReconciler';
 
@@ -78,6 +82,10 @@ export class ProbeBridge {
 
   public getUiCommandPath(): string {
     return `${this.baseDir}/ui_runtime_command.json`;
+  }
+
+  public getCriticalCommandQueuePath(): string {
+    return `${this.baseDir}/ui_runtime_cmd_queue.json`;
   }
 
   public getUiRuntimePrefsPath(): string {
@@ -247,7 +255,63 @@ export class ProbeBridge {
     };
   }
 
+  public loadCriticalCommandQueue(): CriticalCommandQueueDocument {
+    const raw: string | null = this.readTextSafe(this.getCriticalCommandQueuePath());
+    if (raw === null || raw.length === 0) {
+      return RuntimeCommandQueue.createEmptyQueue(0, 0);
+    }
+    try {
+      const parsed: CriticalCommandQueueDocument = JSON.parse(raw) as CriticalCommandQueueDocument;
+      if (parsed === null || parsed === undefined || typeof parsed !== 'object') {
+        return RuntimeCommandQueue.createEmptyQueue(0, 0);
+      }
+      return {
+        schemaVersion: 1,
+        generation: typeof parsed.generation === 'number' && parsed.generation >= 0 ? parsed.generation : 0,
+        entries: Array.isArray(parsed.entries) ? parsed.entries : [],
+        updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : 0
+      };
+    } catch (_err) {
+      return RuntimeCommandQueue.createEmptyQueue(0, 0);
+    }
+  }
+
+  public enqueueCriticalCommand(cmd: UiRuntimeCommand, nowMs: number = Date.now()): CommandEnqueueResult {
+    const existing: CriticalCommandQueueDocument = this.loadCriticalCommandQueue();
+    const out: CriticalQueueEnqueueOutput = RuntimeCommandQueue.enqueue(existing, cmd, nowMs);
+    if (!out.result.ok) {
+      return out.result;
+    }
+    if (out.result.duplicate) {
+      return out.result;
+    }
+    const written: boolean = this.writeAtomicText(this.getCriticalCommandQueuePath(), JSON.stringify(out.doc));
+    if (!written) {
+      return {
+        ok: false,
+        duplicate: false,
+        droppedOldest: false,
+        queueLength: existing.entries.length,
+        errorMessage: 'critical_cmd_queue_atomic_write_failed'
+      };
+    }
+    return out.result;
+  }
+
+  public clearCriticalCommandQueue(generation: number = 0): boolean {
+    const emptyDoc: CriticalCommandQueueDocument = RuntimeCommandQueue.createEmptyQueue(generation, Date.now());
+    return this.writeAtomicText(this.getCriticalCommandQueuePath(), JSON.stringify(emptyDoc));
+  }
+
+  /**
+   * Separates coalescable SYNC_METRICS (ui_runtime_command.json) from critical one-shot commands
+   * (bounded atomic FIFO queue in ui_runtime_cmd_queue.json) so rapid metrics refreshes can NEVER
+   * overwrite recovery, confirmation, reset, or preference commands.
+   */
   public saveUiRuntimeCommand(cmd: UiRuntimeCommand): boolean {
+    if (RuntimeCommandQueue.isCriticalAction(cmd.action)) {
+      return this.enqueueCriticalCommand(cmd, cmd.updatedAtMs > 0 ? cmd.updatedAtMs : Date.now()).ok;
+    }
     return this.writeAtomicText(this.getUiCommandPath(), JSON.stringify(cmd));
   }
 

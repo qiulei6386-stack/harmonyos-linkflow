@@ -3,30 +3,49 @@ import { liveViewManager } from '@kit.LiveViewKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import {
   ActiveWidgetFormRegistry,
-  WidgetAndLiveViewAdapter
+  WidgetAndLiveViewAdapter,
+  WidgetSyncCoordinator
 } from '../core/WidgetAndLiveViewAdapter';
 import type {
   FormBindingPayload,
   LiveViewUnavailableReason,
-  QuickSurfaceCapabilityState
+  QuickSurfaceCapabilityState,
+  WidgetFormUpdateOutcome,
+  WidgetSyncResult
 } from '../core/WidgetAndLiveViewAdapter';
 import { SandboxFileStorageBackend } from './SandboxFileStorageBackend';
 
 /**
  * HarmonyOS SDK 26.0.0.105 live capability prober & event-driven FormKit desktop card updater.
  *
- * Platform honesty guarantees:
- * 1. FormKit (@kit.FormKit): checks `canIUse('SystemCapability.Ability.Form')`, tracks active
- *    form IDs persisted by LinkFlowFormAbility, and pushes `formProvider.updateForm` ONLY on
- *    visual state changes (strictly event-driven, zero polling).
+ * Platform honesty & power guarantees:
+ * 1. FormKit (@kit.FormKit): checks `canIUse('SystemCapability.Ability.Form')`, caches active
+ *    form IDs in memory via WidgetSyncCoordinator (reloaded ONLY on foreground/explicit refresh,
+ *    zero per-refresh disk reads), and pushes `formProvider.updateForm` ONLY on non-volatile
+ *    visual state changes (no per-second pushes, failure-aware bounded retries for failed cards).
  * 2. LiveViewKit (@kit.LiveViewKit): checks `canIUse('SystemCapability.LiveView.LiveViewService')`
  *    and calls `await liveViewManager.isLiveViewEnabled()`. Because HarmonyOS SDK 26.0.0.105
  *    does NOT declare a VPN-specific Live View scene, `liveViewVpnSceneApproved` remains `false`
  *    and LinkFlow NEVER calls `startLiveView` with an unrelated business scene (taxi/delivery/flight/timer).
  */
 export class HarmonyQuickSurfaceService {
-  private lastSyncedSignature: string = '';
-  private lastSyncedFormCount: number = -1;
+  private cachedFilesDir: string = '';
+  private syncCoordinator: WidgetSyncCoordinator | null = null;
+
+  private ensureCoordinator(filesDir: string): WidgetSyncCoordinator {
+    if (this.syncCoordinator === null || this.cachedFilesDir !== filesDir) {
+      this.cachedFilesDir = filesDir;
+      const reg: ActiveWidgetFormRegistry = new ActiveWidgetFormRegistry(new SandboxFileStorageBackend(filesDir));
+      this.syncCoordinator = new WidgetSyncCoordinator(reg);
+    }
+    return this.syncCoordinator;
+  }
+
+  public invalidateFormCache(): void {
+    if (this.syncCoordinator !== null) {
+      this.syncCoordinator.invalidateFormCache();
+    }
+  }
 
   public async probeCapabilitiesAsync(filesDir: string): Promise<QuickSurfaceCapabilityState> {
     const nowMs: number = Date.now();
@@ -40,8 +59,9 @@ export class HarmonyQuickSurfaceService {
     let activeFormCount: number = 0;
     if (filesDir.length > 0) {
       try {
-        const reg: ActiveWidgetFormRegistry = new ActiveWidgetFormRegistry(new SandboxFileStorageBackend(filesDir));
-        activeFormCount = reg.loadFormIds().length;
+        const coord: WidgetSyncCoordinator = this.ensureCoordinator(filesDir);
+        coord.invalidateFormCache();
+        activeFormCount = coord.getCachedFormIds().length;
       } catch (_regErr) {
         activeFormCount = 0;
       }
@@ -85,8 +105,9 @@ export class HarmonyQuickSurfaceService {
 
   /**
    * Event-driven desktop card sync: invokes `formProvider.updateForm` ONLY when visual content
-   * signature or registered form count actually changed (or force === true). Prunes invalid/removed
-   * form IDs reported by the OS cleanly.
+   * signature actually changed (or force === true, or bounded retry for previously failed forms).
+   * Uses cached form IDs (zero disk reads on steady-state refreshes) and never commits a signature
+   * when any card update fails.
    */
   public async syncDesktopWidgetFormsAsync(
     filesDir: string,
@@ -106,47 +127,30 @@ export class HarmonyQuickSurfaceService {
       return 0;
     }
 
-    const registry: ActiveWidgetFormRegistry = new ActiveWidgetFormRegistry(new SandboxFileStorageBackend(filesDir));
-    const formIds: Array<string> = registry.loadFormIds();
-    if (formIds.length === 0) {
-      this.lastSyncedFormCount = 0;
-      return 0;
-    }
-
-    const sig: string = WidgetAndLiveViewAdapter.buildCardSignature(payload);
-    if (!force && sig === this.lastSyncedSignature && formIds.length === this.lastSyncedFormCount) {
-      return 0;
-    }
-
+    const coord: WidgetSyncCoordinator = this.ensureCoordinator(filesDir);
     const binding: formBindingData.FormBindingData = formBindingData.createFormBindingData(payload);
-    const invalidIds: Array<string> = [];
-    let updatedCount: number = 0;
-    for (let i = 0; i < formIds.length; i++) {
-      const formId: string = formIds[i];
-      try {
-        await formProvider.updateForm(formId, binding);
-        updatedCount += 1;
-      } catch (err) {
-        const bErr: BusinessError = err as BusinessError;
-        // 16501001: form ID does not exist / was removed from launcher
-        if (bErr !== undefined && bErr !== null && bErr.code === 16501001) {
-          invalidIds.push(formId);
+    const res: WidgetSyncResult = await coord.syncAsync(
+      payload,
+      async (formId: string, _p: FormBindingPayload): Promise<WidgetFormUpdateOutcome> => {
+        try {
+          await formProvider.updateForm(formId, binding);
+          return { ok: true, errorCode: 0 };
+        } catch (err) {
+          const bErr: BusinessError = err as BusinessError;
+          return {
+            ok: false,
+            errorCode: bErr !== undefined && bErr !== null && typeof bErr.code === 'number' ? bErr.code : -1
+          };
         }
-      }
-    }
-
-    if (invalidIds.length > 0) {
-      const remaining: Array<string> = registry.pruneFormIds(invalidIds);
-      this.lastSyncedFormCount = remaining.length;
-    } else {
-      this.lastSyncedFormCount = formIds.length;
-    }
-    this.lastSyncedSignature = sig;
-    return updatedCount;
+      },
+      force
+    );
+    return res.updatedCount;
   }
 
   public resetSyncDeduplication(): void {
-    this.lastSyncedSignature = '';
-    this.lastSyncedFormCount = -1;
+    if (this.syncCoordinator !== null) {
+      this.syncCoordinator.resetSyncDeduplication();
+    }
   }
 }

@@ -916,6 +916,10 @@ export class ConnectionController {
     return this.enqueueOp(() => this.stopSessionInternal('user_manual_stop', true));
   }
 
+  public hasActiveReconnectContext(): boolean {
+    return this.lastProfile !== null && this.lastDnsPolicy !== null && this.lastTunConfig !== null;
+  }
+
   public handleNotificationAction(action: string): Promise<ConnectionStateSnapshot> {
     if (action === 'disconnect') {
       this.telemetry.recordManualIntervention('notification_disconnect');
@@ -929,6 +933,7 @@ export class ConnectionController {
           this.lastDnsPolicy === null ||
           this.lastTunConfig === null
         ) {
+          this.telemetry.recordMarker('notification_reconnect_needs_persisted_profile');
           return this.stateMachine.getSnapshot();
         }
         this.lastRestartReason = 'notification_reconnect';
@@ -1070,7 +1075,7 @@ export class ConnectionController {
       afterNetEpoch === beforeNetEpoch
     ) {
       const recSummary = afterExt.recoverySummary;
-      this.sendRuntimeCommand(
+      const confirmDelivered: boolean = this.sendRuntimeCommand(
         'CONFIRM_BUSINESS_RECOVERY',
         '',
         '',
@@ -1087,6 +1092,9 @@ export class ConnectionController {
         beforeCapturedAtMs,
         afterNetEpoch
       );
+      if (!confirmDelivered) {
+        this.telemetry.recordMarker(`confirm_business_recovery_write_failed:sess=${afterSessionId}`);
+      }
     }
 
     const evidence: LayeredConnectionEvidence = this.getLayeredEvidence();
@@ -1993,8 +2001,13 @@ export class ConnectionController {
     this.lastRestartReason = `fake_conn:${errStatus}`;
 
     // When VPN Extension is alive, delegate L1(outbound reset) -> L2(core restart) -> L3(TUN rebuild) to Extension!
+    // CRITICAL: Inspect write result BEFORE transitioning to RETRYING so failed command delivery NEVER fakes recovery!
     if (extSnap.extensionAlive) {
-      this.sendRuntimeCommand(
+      if (!this.reconnectPolicy.isAutoReconnectEnabled()) {
+        this.telemetry.recordMarker(`fake_conn_recovery_suppressed_auto_reconnect_off:${errStatus}`);
+        return;
+      }
+      const cmdDelivered: boolean = this.sendRuntimeCommand(
         'TRIGGER_GRADED_RECOVERY',
         '',
         'RESET',
@@ -2003,6 +2016,16 @@ export class ConnectionController {
         `FAKE_${errStatus}`,
         summary
       );
+      if (!cmdDelivered) {
+        this.telemetry.recordMarker(`fake_conn_cmd_write_failed:${errStatus}`);
+        this.stateMachine.enterFailed(
+          this.activeCtrlGeneration,
+          'ERR_RECOVERY_CMD_WRITE_FAILED',
+          `恢复指令写入失败，未能通知 VPN 扩展恢复（${errStatus}）`,
+          now
+        );
+        return;
+      }
       this.stateMachine.enterRetrying(
         this.activeCtrlGeneration,
         `Extension graded recovery triggered (${errStatus})`,

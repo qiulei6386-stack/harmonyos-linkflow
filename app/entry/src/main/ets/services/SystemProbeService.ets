@@ -874,6 +874,8 @@ export class SystemProbeService {
       ? userLowPowerMode
       : (desiredPowerMode === 'power_save' || desiredPowerMode === 'screen_off');
     const resolvedBaseMemMb: number = memLimitMb >= 24 ? Math.round(memLimitMb) : (resolvedUserLowPower ? 32 : 40);
+    const currentPersistedPrefs = this.bridge.loadRuntimePreferences();
+    const requestPrefsRevision: number = currentPersistedPrefs !== null ? currentPersistedPrefs.prefsRevision : 0;
     const request: VpnProbeRequest = {
       requestId: `${isProbeSession ? 'probe' : 'client'}_${now}_${myGen}`,
       generation: myGen,
@@ -897,6 +899,7 @@ export class SystemProbeService {
       userBaseMemLimitMb: resolvedBaseMemMb,
       allowFreeOsMemoryOnDrop: allowFreeOsMemoryOnDrop,
       allowBackgroundRun: allowBackgroundRun,
+      prefsRevision: requestPrefsRevision,
       isProbeSession: isProbeSession,
       scopeExpansionConfirmed: scopeExpansionConfirmed,
       confirmedScopeFingerprint: confirmedScopeFingerprint,
