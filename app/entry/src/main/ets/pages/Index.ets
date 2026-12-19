@@ -8,7 +8,7 @@ import type { PowerSnapshot, ProbeEvent, VpnProbeSnapshot } from '../common/Prob
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import { AppSettingsStore } from '../core/AppSettingsStore';
 import type { AppSettingsDocument, AppThemeMode, AppThemePreference } from '../core/AppSettingsStore';
-import { BatchLatencyTestCoordinator } from '../core/BatchLatencyTestCoordinator';
+import { BatchLatencyTestCoordinator, LatencyCancelToken } from '../core/BatchLatencyTestCoordinator';
 import type {
   BatchLatencyItemResult,
   BatchLatencyProbeOutput,
@@ -69,6 +69,7 @@ import type {
   AppExceptionRecord,
   AppServiceNodeBinding,
   AppTargetNodeConflictPreview,
+  ClashRuleImportBatchResult,
   ContainerHostActionMode,
   ContainerHostChangePreview,
   EffectiveSplitResolution,
@@ -172,10 +173,12 @@ struct Index {
   @State private checkingLatencyProfileId: string = '';
   @State private batchLatencyRunning: boolean = false;
   @State private batchLatencyProgressText: string = '';
+  private activeBatchLatencyUiToken: number = 0;
   @State private showImportModal: boolean = false;
   @State private pendingRefreshDiff: SubscriptionRefreshDiff | null = null;
   @State private pendingRefreshAffectedApps: Array<string> = [];
   private pendingRefreshPayload: PendingSubscriptionRefresh | null = null;
+  private pendingRefreshFromAutoCheck: boolean = false;
   @State private profileBannerText: string = '';
   @State private profileBannerIsError: boolean = false;
   @State private existingDedupHashes: Array<string> = [];
@@ -1154,8 +1157,8 @@ struct Index {
       : [];
     this.splitAppExceptions = this.splitStore.getAppExceptions();
     this.splitPendingAppNotes = this.splitStore.getPendingAppNotes();
-    this.existingDirectDomainsUi = this.splitStore.getUserDirectDomains();
-    this.existingProxyDomainsUi = this.splitStore.getUserProxyDomains();
+    this.existingDirectDomainsUi = this.splitStore.getUserDirectDomains().concat(this.splitStore.getUserDirectExactDomains());
+    this.existingProxyDomainsUi = this.splitStore.getUserProxyDomains().concat(this.splitStore.getUserProxyExactDomains());
     this.preferredContainerHosts = this.splitStore.getPreferredContainerHosts();
     this.preferredContainerServiceIds = this.splitStore.getPreferredContainerServiceIds();
     this.splitResolution = this.splitStore.resolveEffectiveSplitConfig(this.probeService.getSelfBundleName());
@@ -1591,6 +1594,7 @@ struct Index {
     if (!this.batchLatencyRunning && !this.batchLatencyCoordinator.isRunning()) {
       return;
     }
+    this.activeBatchLatencyUiToken += 1;
     this.batchLatencyCoordinator.cancel(reason);
     this.batchLatencyRunning = false;
     this.batchLatencyProgressText = '';
@@ -1624,12 +1628,22 @@ struct Index {
     if (targets.length === 0) {
       return;
     }
+    this.activeBatchLatencyUiToken += 1;
+    const myUiToken: number = this.activeBatchLatencyUiToken;
     this.batchLatencyRunning = true;
     this.batchLatencyProgressText = `正在批量检测「${scopeLabel}」(0/${targets.length}) · 仅 TCP 端口连通，不代表代理可用`;
     const progress: BatchLatencyProgress = await this.batchLatencyCoordinator.runBatch(
       targets,
       scopeLabel,
-      async (pid: string, _runId: number): Promise<BatchLatencyProbeOutput> => {
+      async (pid: string, _runId: number, cancelToken?: LatencyCancelToken): Promise<BatchLatencyProbeOutput> => {
+        if (cancelToken !== undefined && cancelToken.isCancelled()) {
+          return {
+            reachable: false,
+            latencyMs: -1,
+            timedOut: false,
+            errorMessage: '已取消检测'
+          };
+        }
         const resolved: ResolvedProfileResult = store.resolveProfileForConnect(pid);
         if (!resolved.ok || resolved.profile === null) {
           return {
@@ -1643,7 +1657,8 @@ struct Index {
           resolved.profile.server,
           resolved.profile.serverPort,
           this.isPhysicalOnline,
-          3500
+          3500,
+          cancelToken
         );
         return {
           reachable: probeRes.ok && probeRes.latencyMs > 0,
@@ -1653,16 +1668,26 @@ struct Index {
         };
       },
       (p: BatchLatencyProgress) => {
+        if (myUiToken !== this.activeBatchLatencyUiToken) {
+          return;
+        }
         if (p.running) {
           this.batchLatencyProgressText = `批量测速「${p.scopeLabel}」${p.completedCount}/${p.totalCount}（TCP 连通 ${p.reachableCount} · 仅端口握手，不代表代理可用）`;
         }
       },
       (item: BatchLatencyItemResult, _runId: number) => {
-        // Coordinator already drops late callbacks after cancel / new run
+        if (myUiToken !== this.activeBatchLatencyUiToken) {
+          return;
+        }
         store.recordLatencyCheckResult(item.profileId, item.tcpLatencyMs, item.checkedAtMs);
         this.refreshProfilesView();
       }
     );
+    // Crucial race guard: if user cancelled and immediately restarted another batch,
+    // an older runBatch resolving late MUST NOT clear the newer batch's running flag or progress!
+    if (myUiToken !== this.activeBatchLatencyUiToken) {
+      return;
+    }
     this.batchLatencyRunning = false;
     this.batchLatencyProgressText = '';
     if (!progress.cancelled) {
@@ -1833,11 +1858,19 @@ struct Index {
       this.profileBannerIsError = true;
       return;
     }
+    if (!this.autoRefreshCoordinator.tryBeginManualRefresh(sourceId)) {
+      this.profileBannerText = '该订阅正在检查更新中，请稍候…';
+      this.profileBannerIsError = false;
+      return;
+    }
     this.isFetchingSubscription = true;
     this.pendingRefreshPayload = null;
     this.pendingRefreshDiff = null;
+    this.pendingRefreshAffectedApps = [];
+    this.pendingRefreshFromAutoCheck = false;
     this.profileBannerText = '正在拉取最新 HTTPS 订阅并计算变更差异…';
     this.profileBannerIsError = false;
+    let succeeded: boolean = false;
     try {
       const fetched = await SubscriptionFetchService.fetchHttpsSubscription(savedUrl);
       if (!fetched.ok) {
@@ -1851,6 +1884,7 @@ struct Index {
         this.profileBannerIsError = true;
         return;
       }
+      succeeded = true;
       let subName: string = '已保存订阅';
       for (let i = 0; i < this.subscriptions.length; i++) {
         if (this.subscriptions[i].sourceId === sourceId) {
@@ -1862,9 +1896,18 @@ struct Index {
         sourceId,
         parsed.candidates
       );
-      const subIdsBefore: Array<string> = this.collectSubscriptionProfileIds(sourceId);
-      const affectedApps: Array<string> = this.splitStore !== null
-        ? this.splitStore.getAppsReferencingProfiles(subIdsBefore)
+      const hasNodeDelta: boolean = diff.addedCount > 0 || diff.updatedCount > 0 || diff.removedCount > 0;
+      if (!hasNodeDelta) {
+        this.profileStore.updateSubscriptionMetadataOnly(sourceId, fetched.quotaInfo, Date.now());
+        this.refreshProfilesView();
+        this.profileBannerText = fetched.quotaInfo !== undefined
+          ? `订阅「${subName}」节点列表无变化，已独立更新有效流量与到期信息。`
+          : `订阅「${subName}」已是最新，无需改动节点配置。`;
+        this.profileBannerIsError = false;
+        return;
+      }
+      const affectedApps: Array<string> = this.splitStore !== null && diff.affectedProfileIds.length > 0
+        ? this.splitStore.getAppsReferencingProfiles(diff.affectedProfileIds)
         : [];
       this.pendingRefreshPayload = {
         sourceId: sourceId,
@@ -1876,9 +1919,11 @@ struct Index {
       };
       this.pendingRefreshDiff = diff;
       this.pendingRefreshAffectedApps = affectedApps;
+      this.pendingRefreshFromAutoCheck = false;
       this.profileBannerText = `已获取订阅更新预览（+${diff.addedCount} / ~${diff.updatedCount} / -${diff.removedCount}），请确认后再提交。`;
       this.profileBannerIsError = false;
     } finally {
+      this.autoRefreshCoordinator.finishManualRefresh(sourceId, succeeded);
       this.isFetchingSubscription = false;
     }
   }
@@ -1888,17 +1933,20 @@ struct Index {
       return;
     }
     const pending: PendingSubscriptionRefresh = this.pendingRefreshPayload;
-    const subIdsBefore: Array<string> = this.collectSubscriptionProfileIds(pending.sourceId);
-    const pinnedInSubBefore: Array<string> = this.splitStore !== null
-      ? this.splitStore.getAppsReferencingProfiles(subIdsBefore)
+    const removedIdsPlanned: Array<string> = pending.diff.removedProfileIds !== undefined
+      ? pending.diff.removedProfileIds.slice()
       : [];
+    const pinnedRemovedBefore: Array<string> = this.splitStore !== null && removedIdsPlanned.length > 0
+      ? this.splitStore.getAppsReferencingProfiles(removedIdsPlanned)
+      : [];
+    const subIdsBefore: Array<string> = this.collectSubscriptionProfileIds(pending.sourceId);
     if (
-      (pending.diff.selectedProfileWillBeRemoved || (pending.diff.removedCount > 0 && pinnedInSubBefore.length > 0)) &&
+      (pending.diff.selectedProfileWillBeRemoved || pinnedRemovedBefore.length > 0) &&
       this.isConnectionStateBusyForProfileMutation(this.connState)
     ) {
       const stopped: boolean = await this.ensureSessionStoppedBeforeDelete();
       if (!stopped) {
-        this.profileBannerText = '当前活动节点或应用指定节点可能被此次更新移除，但未能确认停止会话，已取消更新并保留原配置。';
+        this.profileBannerText = '当前活动节点或应用指定节点将被此次更新移除，但未能确认停止会话，已取消更新并保留原配置。';
         this.profileBannerIsError = true;
         return;
       }
@@ -1914,6 +1962,7 @@ struct Index {
     this.pendingRefreshPayload = null;
     this.pendingRefreshDiff = null;
     this.pendingRefreshAffectedApps = [];
+    this.pendingRefreshFromAutoCheck = false;
     let clearedNote: string = '';
     if (res.ok && this.splitStore !== null && this.probeService !== null && subIdsBefore.length > 0) {
       const subIdsAfter: Array<string> = this.collectSubscriptionProfileIds(pending.sourceId);
@@ -1940,9 +1989,17 @@ struct Index {
   }
 
   private handleCancelSubscriptionRefresh(): void {
+    const cancelledPayload: PendingSubscriptionRefresh | null = this.pendingRefreshPayload;
+    const fromAuto: boolean = this.pendingRefreshFromAutoCheck;
     this.pendingRefreshPayload = null;
     this.pendingRefreshDiff = null;
     this.pendingRefreshAffectedApps = [];
+    this.pendingRefreshFromAutoCheck = false;
+    if (fromAuto && cancelledPayload !== null && this.profileStore !== null) {
+      // Advance check timestamp so cancelling an auto-check preview does not loop-prompt or starve other sources.
+      this.profileStore.updateSubscriptionMetadataOnly(cancelledPayload.sourceId, undefined, Date.now());
+      this.refreshProfilesView();
+    }
     this.profileBannerText = '已取消订阅更新，原配置与受保护凭据未受影响。';
     this.profileBannerIsError = false;
   }
@@ -1984,45 +2041,65 @@ struct Index {
     if (dueList.length === 0) {
       return;
     }
-    const nextDue: AutoRefreshDueCandidate = dueList[0];
-    const gen: number = this.autoRefreshCoordinator.tryBeginRefresh(nextDue.sourceId);
-    if (gen < 0) {
-      return;
-    }
-    const savedUrl: string | null = this.profileStore.loadSubscriptionUrlFromVault(nextDue.sourceId);
-    if (savedUrl === null) {
-      this.autoRefreshCoordinator.markFailure(nextDue.sourceId, gen);
-      return;
-    }
-    this.profileStore.markSubscriptionAutoRefreshAttempt(nextDue.sourceId, Date.now());
+
     this.isFetchingSubscription = true;
     try {
-      const fetched = await SubscriptionFetchService.fetchHttpsSubscription(savedUrl);
-      if (!this.uiVisible || gen !== this.autoRefreshCoordinator.getGeneration()) {
-        return;
-      }
-      if (!fetched.ok) {
-        this.autoRefreshCoordinator.markFailure(nextDue.sourceId, gen);
-        return;
-      }
-      const parsed = ProfileImportParser.parseImportContent(fetched.bodyText, 'https_subscription');
-      if (!parsed.valid) {
-        this.autoRefreshCoordinator.markFailure(nextDue.sourceId, gen);
-        return;
-      }
-      if (!this.autoRefreshCoordinator.markSuccess(nextDue.sourceId, gen)) {
-        return;
-      }
-      const diff: SubscriptionRefreshDiff = this.profileStore.computeSubscriptionRefreshDiff(
-        nextDue.sourceId,
-        parsed.candidates
-      );
-      const subIdsBefore: Array<string> = this.collectSubscriptionProfileIds(nextDue.sourceId);
-      const affectedApps: Array<string> = this.splitStore !== null
-        ? this.splitStore.getAppsReferencingProfiles(subIdsBefore)
-        : [];
-      const impact = SubscriptionAutoRefreshCoordinator.assessDiffImpact(diff, affectedApps);
-      if (impact.requiresUserConfirmation) {
+      // Fair serial check across ALL due sources (oldest-checked first). Unchanged sources persist
+      // their real check timestamp & updated quota/expiry metadata and proceed to the next source;
+      // sources with real node changes pause cleanly for user diff confirmation.
+      for (let idx = 0; idx < dueList.length; idx++) {
+        if (
+          this.profileStore === null ||
+          !this.uiVisible ||
+          !this.isScreenActiveUi ||
+          !this.isPhysicalOnline ||
+          this.pendingRefreshPayload !== null
+        ) {
+          break;
+        }
+        const nextDue: AutoRefreshDueCandidate = dueList[idx];
+        const gen: number = this.autoRefreshCoordinator.tryBeginRefresh(nextDue.sourceId);
+        if (gen < 0) {
+          continue;
+        }
+        const savedUrl: string | null = this.profileStore.loadSubscriptionUrlFromVault(nextDue.sourceId);
+        if (savedUrl === null) {
+          this.autoRefreshCoordinator.markFailure(nextDue.sourceId, gen);
+          continue;
+        }
+        this.profileStore.markSubscriptionAutoRefreshAttempt(nextDue.sourceId, Date.now());
+        const fetched = await SubscriptionFetchService.fetchHttpsSubscription(savedUrl);
+        if (!this.uiVisible || gen !== this.autoRefreshCoordinator.getGeneration()) {
+          this.autoRefreshCoordinator.markFailure(nextDue.sourceId, gen);
+          break;
+        }
+        if (!fetched.ok) {
+          this.autoRefreshCoordinator.markFailure(nextDue.sourceId, gen);
+          continue;
+        }
+        const parsed = ProfileImportParser.parseImportContent(fetched.bodyText, 'https_subscription');
+        if (!parsed.valid) {
+          this.autoRefreshCoordinator.markFailure(nextDue.sourceId, gen);
+          continue;
+        }
+        if (!this.autoRefreshCoordinator.markSuccess(nextDue.sourceId, gen)) {
+          break;
+        }
+        const diff: SubscriptionRefreshDiff = this.profileStore.computeSubscriptionRefreshDiff(
+          nextDue.sourceId,
+          parsed.candidates
+        );
+        const affectedApps: Array<string> = this.splitStore !== null && diff.affectedProfileIds.length > 0
+          ? this.splitStore.getAppsReferencingProfiles(diff.affectedProfileIds)
+          : [];
+        const impact = SubscriptionAutoRefreshCoordinator.assessDiffImpact(diff, affectedApps);
+        if (!impact.requiresUserConfirmation) {
+          // Persist real successful check timestamp + updated valid quota/expiry metadata so this
+          // unchanged source will NOT repeat on the next foreground check or starve other sources!
+          this.profileStore.updateSubscriptionMetadataOnly(nextDue.sourceId, fetched.quotaInfo, Date.now());
+          this.refreshProfilesView();
+          continue;
+        }
         this.pendingRefreshPayload = {
           sourceId: nextDue.sourceId,
           subName: nextDue.sourceName,
@@ -2033,58 +2110,46 @@ struct Index {
         };
         this.pendingRefreshDiff = diff;
         this.pendingRefreshAffectedApps = affectedApps;
+        this.pendingRefreshFromAutoCheck = true;
         this.profileBannerText = `前台检测到订阅「${nextDue.sourceName}」有更新（+${diff.addedCount} / ~${diff.updatedCount} / -${diff.removedCount}），请在配置页确认差异后再应用。`;
         this.profileBannerIsError = false;
+        break;
       }
     } finally {
       this.isFetchingSubscription = false;
     }
   }
 
-  private handleImportClashCompatibleRules(directDomains: Array<string>, proxyDomains: Array<string>): void {
+  private handleImportClashCompatibleRules(
+    directDomains: Array<string>,
+    proxyDomains: Array<string>,
+    directExactDomains: Array<string> = [],
+    proxyExactDomains: Array<string> = []
+  ): void {
     if (this.splitStore === null || this.probeService === null) {
       return;
     }
     const selfBundle: string = this.probeService.getSelfBundleName();
-    const existingDirect: Set<string> = new Set<string>(this.splitStore.getUserDirectDomains());
-    const existingProxy: Set<string> = new Set<string>(this.splitStore.getUserProxyDomains());
-    let addedDirect: number = 0;
-    let addedProxy: number = 0;
-    let skippedConflicts: number = 0;
-
-    for (let i = 0; i < directDomains.length; i++) {
-      const dom: string = directDomains[i].trim().toLowerCase();
-      if (dom.length === 0 || existingDirect.has(dom)) {
-        continue;
-      }
-      if (existingProxy.has(dom)) {
-        skippedConflicts += 1;
-        continue;
-      }
-      const r: SplitMutationResult = this.splitStore.addUserDomainException(dom, 'direct', selfBundle);
-      if (r.ok) {
-        existingDirect.add(dom);
-        addedDirect += 1;
-      }
-    }
-    for (let i = 0; i < proxyDomains.length; i++) {
-      const dom: string = proxyDomains[i].trim().toLowerCase();
-      if (dom.length === 0 || existingProxy.has(dom)) {
-        continue;
-      }
-      if (existingDirect.has(dom)) {
-        skippedConflicts += 1;
-        continue;
-      }
-      const r: SplitMutationResult = this.splitStore.addUserDomainException(dom, 'proxy', selfBundle);
-      if (r.ok) {
-        existingProxy.add(dom);
-        addedProxy += 1;
-      }
-    }
+    const res: ClashRuleImportBatchResult = this.splitStore.importClashDomainRulesAtomically(
+      directDomains,
+      proxyDomains,
+      directExactDomains,
+      proxyExactDomains,
+      selfBundle
+    );
     this.refreshSplitView();
-    if (addedDirect + addedProxy > 0 || skippedConflicts > 0) {
-      this.profileBannerText = `${this.profileBannerText} 已附加导入 Clash 兼容域名规则（直连 +${addedDirect}，代理 +${addedProxy}${skippedConflicts > 0 ? `，保留冲突原规则 ${skippedConflicts} 条` : ''}）。`;
+    if (!res.ok) {
+      this.profileBannerText = `${this.profileBannerText} ${res.errorMessage}`;
+      this.profileBannerIsError = true;
+      return;
+    }
+    const addedDirectTotal: number = res.addedDirectSuffixCount + res.addedDirectExactCount;
+    const addedProxyTotal: number = res.addedProxySuffixCount + res.addedProxyExactCount;
+    if (addedDirectTotal + addedProxyTotal > 0 || res.skippedConflictCount > 0) {
+      const exactNote: string = (res.addedDirectExactCount + res.addedProxyExactCount) > 0
+        ? `，含精确主机名 ${res.addedDirectExactCount + res.addedProxyExactCount} 条`
+        : '';
+      this.profileBannerText = `${this.profileBannerText} 已附加导入 Clash 兼容域名规则（直连 +${addedDirectTotal}，代理 +${addedProxyTotal}${exactNote}${res.skippedConflictCount > 0 ? `，保留冲突原规则 ${res.skippedConflictCount} 条` : ''}）。`;
     }
   }
 
@@ -2549,8 +2614,13 @@ struct Index {
             onDeleteSubscription: (sourceId: string) => {
               void this.handleDeleteSubscription(sourceId);
             },
-            onImportClashCompatibleRules: (directDomains: Array<string>, proxyDomains: Array<string>) => {
-              this.handleImportClashCompatibleRules(directDomains, proxyDomains);
+            onImportClashCompatibleRules: (
+              directDomains: Array<string>,
+              proxyDomains: Array<string>,
+              directExactDomains: Array<string>,
+              proxyExactDomains: Array<string>
+            ) => {
+              this.handleImportClashCompatibleRules(directDomains, proxyDomains, directExactDomains, proxyExactDomains);
             },
             onToggleImportModal: (open: boolean) => {
               this.showImportModal = open;

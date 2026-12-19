@@ -80,6 +80,7 @@ export class SubscriptionAutoRefreshCoordinator {
     }
     const nowMs: number = this.nowFn();
     const out: Array<AutoRefreshDueCandidate> = [];
+    const lastCheckedBySource: Map<string, number> = new Map<string, number>();
 
     for (let i = 0; i < subscriptions.length; i++) {
       const sub: StoredSubscriptionMeta = subscriptions[i];
@@ -94,10 +95,16 @@ export class SubscriptionAutoRefreshCoordinator {
         continue;
       }
       const intervalMs: number = SubscriptionAutoRefreshCoordinator.sanitizeIntervalHours(sub.autoRefreshIntervalHours) * 3600 * 1000;
-      const elapsedMs: number = sub.lastUpdatedAtMs > 0 && nowMs >= sub.lastUpdatedAtMs
-        ? nowMs - sub.lastUpdatedAtMs
+      const lastUpdated: number = sub.lastUpdatedAtMs > 0 ? sub.lastUpdatedAtMs : 0;
+      const lastChecked: number = sub.lastAutoRefreshCheckedAtMs !== undefined && sub.lastAutoRefreshCheckedAtMs > 0
+        ? sub.lastAutoRefreshCheckedAtMs
+        : 0;
+      const effectiveAnchorMs: number = lastChecked > lastUpdated ? lastChecked : lastUpdated;
+      const elapsedMs: number = effectiveAnchorMs > 0 && nowMs >= effectiveAnchorMs
+        ? nowMs - effectiveAnchorMs
         : intervalMs;
       if (elapsedMs >= intervalMs) {
+        lastCheckedBySource.set(sub.sourceId, effectiveAnchorMs);
         out.push({
           sourceId: sub.sourceId,
           sourceName: sub.name,
@@ -106,7 +113,35 @@ export class SubscriptionAutoRefreshCoordinator {
         });
       }
     }
+    // Fair ordering across multiple due subscriptions: oldest checked first, then most overdue, then sourceId ASC.
+    out.sort((a: AutoRefreshDueCandidate, b: AutoRefreshDueCandidate): number => {
+      const aAnchor: number = lastCheckedBySource.get(a.sourceId) ?? 0;
+      const bAnchor: number = lastCheckedBySource.get(b.sourceId) ?? 0;
+      if (aAnchor !== bAnchor) {
+        return aAnchor - bAnchor;
+      }
+      if (a.overdueMs !== b.overdueMs) {
+        return b.overdueMs - a.overdueMs;
+      }
+      return a.sourceId < b.sourceId ? -1 : (a.sourceId > b.sourceId ? 1 : 0);
+    });
     return out;
+  }
+
+  public tryBeginManualRefresh(sourceId: string): boolean {
+    if (this.inFlightSourceIds.has(sourceId)) {
+      return false;
+    }
+    this.inFlightSourceIds.add(sourceId);
+    return true;
+  }
+
+  public finishManualRefresh(sourceId: string, succeeded: boolean): void {
+    this.inFlightSourceIds.delete(sourceId);
+    if (succeeded) {
+      this.failureCounts.set(sourceId, 0);
+      this.nextAllowedAttemptAtMs.delete(sourceId);
+    }
   }
 
   public tryBeginRefresh(sourceId: string): number {

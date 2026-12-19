@@ -45,7 +45,54 @@ export interface BatchLatencyProgress {
   results: Array<BatchLatencyItemResult>;
 }
 
-export type SingleNodeTcpProbeFn = (profileId: string, runId: number) => Promise<BatchLatencyProbeOutput>;
+export class LatencyCancelToken {
+  private cancelled: boolean = false;
+  private readonly listeners: Array<() => void> = [];
+
+  public isCancelled(): boolean {
+    return this.cancelled;
+  }
+
+  public cancel(): void {
+    if (this.cancelled) {
+      return;
+    }
+    this.cancelled = true;
+    const cbs: Array<() => void> = this.listeners.slice();
+    this.listeners.length = 0;
+    for (let i = 0; i < cbs.length; i++) {
+      try {
+        cbs[i]();
+      } catch (_err) {
+        // ignore listener failure
+      }
+    }
+  }
+
+  public onCancel(cb: () => void): () => void {
+    if (this.cancelled) {
+      try {
+        cb();
+      } catch (_err) {
+        // ignore
+      }
+      return (): void => {};
+    }
+    this.listeners.push(cb);
+    return (): void => {
+      const idx: number = this.listeners.indexOf(cb);
+      if (idx >= 0) {
+        this.listeners.splice(idx, 1);
+      }
+    };
+  }
+}
+
+export type SingleNodeTcpProbeFn = (
+  profileId: string,
+  runId: number,
+  cancelToken?: LatencyCancelToken
+) => Promise<BatchLatencyProbeOutput>;
 
 const DEFAULT_MAX_CONCURRENCY: number = 3;
 
@@ -54,10 +101,11 @@ const DEFAULT_MAX_CONCURRENCY: number = 3;
  *
  * Guarantees:
  * - Strictly user-initiated (zero background polling).
- * - Bounded concurrency (default 3) so bulk checks never saturate sockets or FD limits.
- * - Generation-guarded (`runId`): cancelling on backgrounding, page leave, or profile deletion
- *   immediately stops scheduling remaining items and discards any late in-flight probe results
- *   so stale data NEVER pollutes a newer node list.
+ * - Bounded concurrency (default 3) enforced GLOBALLY across overlapping cancelled + restarted batches
+ *   so rapid cancel-and-restart NEVER exceeds socket/FD concurrency limits.
+ * - Generation-guarded (`runId`) with active `LatencyCancelToken` propagation so cancelling immediately
+ *   aborts underlying TCP sockets, prevents late returns from clearing a newer batch's progress, and
+ *   discards any stale probe output.
  * - Strictly distinguishes TCP handshake reachability (`tcp_reachable`, `proxyVerified: false`)
  *   from real end-to-end proxy usability.
  */
@@ -70,9 +118,13 @@ export class BatchLatencyTestCoordinator {
   private cancelReason: string = '';
   private scopeLabel: string = '';
   private results: Array<BatchLatencyItemResult> = [];
+  private activeCancelToken: LatencyCancelToken | null = null;
   private activeInFlightCount: number = 0;
+  private globalInFlightCount: number = 0;
   private peakConcurrencyObserved: number = 0;
+  private peakGlobalConcurrencyObserved: number = 0;
   private discardedLateResultsCount: number = 0;
+  private readonly slotWaiters: Array<() => void> = [];
 
   public constructor(maxConcurrency: number = DEFAULT_MAX_CONCURRENCY, nowFn?: () => number) {
     this.maxConcurrency = maxConcurrency >= 1 && maxConcurrency <= 6 ? Math.floor(maxConcurrency) : DEFAULT_MAX_CONCURRENCY;
@@ -89,6 +141,14 @@ export class BatchLatencyTestCoordinator {
 
   public getPeakConcurrencyObserved(): number {
     return this.peakConcurrencyObserved;
+  }
+
+  public getPeakGlobalConcurrencyObserved(): number {
+    return this.peakGlobalConcurrencyObserved;
+  }
+
+  public getGlobalInFlightCount(): number {
+    return this.globalInFlightCount;
   }
 
   public getDiscardedLateResultsCount(): number {
@@ -142,6 +202,10 @@ export class BatchLatencyTestCoordinator {
     if (!this.running && this.activeRunId === 0) {
       return;
     }
+    if (this.activeCancelToken !== null) {
+      this.activeCancelToken.cancel();
+      this.activeCancelToken = null;
+    }
     this.activeRunId += 1;
     this.running = false;
     this.cancelled = true;
@@ -152,6 +216,50 @@ export class BatchLatencyTestCoordinator {
         this.results[i].errorMessage = '已取消检测';
       }
     }
+    this.wakeSlotWaiters();
+  }
+
+  private acquireGlobalSlot(myRunId: number): Promise<boolean> {
+    if (myRunId !== this.activeRunId) {
+      return Promise.resolve(false);
+    }
+    if (this.globalInFlightCount < this.maxConcurrency) {
+      this.globalInFlightCount += 1;
+      if (this.globalInFlightCount > this.peakGlobalConcurrencyObserved) {
+        this.peakGlobalConcurrencyObserved = this.globalInFlightCount;
+      }
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve: (acquired: boolean) => void) => {
+      const tryClaim = (): void => {
+        if (myRunId !== this.activeRunId) {
+          resolve(false);
+          return;
+        }
+        if (this.globalInFlightCount < this.maxConcurrency) {
+          this.globalInFlightCount += 1;
+          if (this.globalInFlightCount > this.peakGlobalConcurrencyObserved) {
+            this.peakGlobalConcurrencyObserved = this.globalInFlightCount;
+          }
+          resolve(true);
+          return;
+        }
+        this.slotWaiters.push(tryClaim);
+      };
+      this.slotWaiters.push(tryClaim);
+    });
+  }
+
+  private releaseGlobalSlot(): void {
+    this.globalInFlightCount = Math.max(0, this.globalInFlightCount - 1);
+    this.wakeSlotWaiters();
+  }
+
+  private wakeSlotWaiters(): void {
+    const waiters: Array<() => void> = this.slotWaiters.splice(0, this.slotWaiters.length);
+    for (let i = 0; i < waiters.length; i++) {
+      waiters[i]();
+    }
   }
 
   public async runBatch(
@@ -161,6 +269,12 @@ export class BatchLatencyTestCoordinator {
     onProgress?: (progress: BatchLatencyProgress) => void,
     onItemResult?: (item: BatchLatencyItemResult, runId: number) => void
   ): Promise<BatchLatencyProgress> {
+    // Cancel any previously active batch's underlying sockets before starting a new batch.
+    if (this.activeCancelToken !== null) {
+      this.activeCancelToken.cancel();
+    }
+    const myCancelToken: LatencyCancelToken = new LatencyCancelToken();
+    this.activeCancelToken = myCancelToken;
     this.activeRunId += 1;
     const myRunId: number = this.activeRunId;
     this.running = targets.length > 0;
@@ -180,6 +294,7 @@ export class BatchLatencyTestCoordinator {
         errorMessage: ''
       });
     }
+    this.wakeSlotWaiters();
 
     if (onProgress !== undefined) {
       onProgress(this.getProgress());
@@ -194,12 +309,17 @@ export class BatchLatencyTestCoordinator {
 
     const runWorker = async (): Promise<void> => {
       while (myRunId === this.activeRunId && nextIdx < targets.length) {
+        const acquired: boolean = await this.acquireGlobalSlot(myRunId);
+        if (!acquired) {
+          break;
+        }
+        if (myRunId !== this.activeRunId || nextIdx >= targets.length) {
+          this.releaseGlobalSlot();
+          break;
+        }
         const myIdx: number = nextIdx;
         nextIdx += 1;
         const target: BatchLatencyTarget = targets[myIdx];
-        if (myRunId !== this.activeRunId) {
-          break;
-        }
         this.results[myIdx].status = 'testing';
         this.activeInFlightCount += 1;
         if (this.activeInFlightCount > this.peakConcurrencyObserved) {
@@ -211,7 +331,7 @@ export class BatchLatencyTestCoordinator {
 
         let probeOut: BatchLatencyProbeOutput;
         try {
-          probeOut = await probeFn(target.profileId, myRunId);
+          probeOut = await probeFn(target.profileId, myRunId, myCancelToken);
         } catch (err) {
           probeOut = {
             reachable: false,
@@ -221,6 +341,7 @@ export class BatchLatencyTestCoordinator {
           };
         } finally {
           this.activeInFlightCount = Math.max(0, this.activeInFlightCount - 1);
+          this.releaseGlobalSlot();
         }
 
         // Generation guard: discard late results after cancel / page leave / profile deletion / newer run!
@@ -251,7 +372,7 @@ export class BatchLatencyTestCoordinator {
             : 'TCP 不可达';
         }
 
-        if (onItemResult !== undefined) {
+        if (onItemResult !== undefined && myRunId === this.activeRunId) {
           onItemResult({
             profileId: item.profileId,
             label: item.label,
@@ -275,10 +396,27 @@ export class BatchLatencyTestCoordinator {
 
     if (myRunId === this.activeRunId) {
       this.running = false;
+      if (this.activeCancelToken === myCancelToken) {
+        this.activeCancelToken = null;
+      }
       if (onProgress !== undefined) {
         onProgress(this.getProgress());
       }
+      return this.getProgress();
     }
-    return this.getProgress();
+    // Superseded/cancelled run MUST NOT overwrite or return the newer active run's progress!
+    return {
+      runId: myRunId,
+      running: false,
+      cancelled: true,
+      cancelReason: this.cancelReason.length > 0 ? this.cancelReason : 'superseded',
+      scopeLabel: scopeLabel,
+      totalCount: targets.length,
+      completedCount: 0,
+      reachableCount: 0,
+      timeoutCount: 0,
+      failedCount: 0,
+      results: []
+    };
   }
 }

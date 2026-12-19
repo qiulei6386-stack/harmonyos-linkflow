@@ -658,6 +658,12 @@ export class ConnectionController {
         enabledServiceIds: splitResolution.enabledServiceIds.slice(),
         userDirectDomains: splitResolution.userDirectDomains.slice(),
         userProxyDomains: splitResolution.userProxyDomains.slice(),
+        userDirectExactDomains: splitResolution.userDirectExactDomains !== undefined
+          ? splitResolution.userDirectExactDomains.slice()
+          : [],
+        userProxyExactDomains: splitResolution.userProxyExactDomains !== undefined
+          ? splitResolution.userProxyExactDomains.slice()
+          : [],
         enableIpv6Rules: true,
         activeRuleSetDir: this.rulePackManager !== null ? this.rulePackManager.getStatus().activeDirPath : '',
         serviceOutboundAssignments: outboundAssignments

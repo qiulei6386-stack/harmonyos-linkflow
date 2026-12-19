@@ -87,6 +87,8 @@ export interface StoredSubscriptionMeta {
   autoRefreshEnabled?: boolean;
   autoRefreshIntervalHours?: number;
   lastAutoRefreshAttemptAtMs?: number;
+  /** Timestamp of the most recent successful foreground or manual refresh check (even when 0 nodes changed). */
+  lastAutoRefreshCheckedAtMs?: number;
 }
 
 export interface SubscriptionRefreshDiff {
@@ -100,6 +102,12 @@ export interface SubscriptionRefreshDiff {
   addedNames: Array<string>;
   updatedNames: Array<string>;
   removedNames: Array<string>;
+  /** Exact profileIds whose metadata or connection credentials actually changed. */
+  updatedProfileIds: Array<string>;
+  /** Exact profileIds that will be removed by this refresh. */
+  removedProfileIds: Array<string>;
+  /** Union of updatedProfileIds and removedProfileIds (used to compute real affected app bindings). */
+  affectedProfileIds: Array<string>;
   affectsSelectedProfile: boolean;
   selectedProfileWillBeRemoved: boolean;
 }
@@ -339,6 +347,9 @@ export class ProfileStore {
     const addedNames: Array<string> = [];
     const updatedNames: Array<string> = [];
     const removedNames: Array<string> = [];
+    const updatedProfileIds: Array<string> = [];
+    const removedProfileIds: Array<string> = [];
+    const affectedProfileIds: Array<string> = [];
     let unchangedCount: number = 0;
     let duplicateOtherSourceCount: number = 0;
 
@@ -355,12 +366,11 @@ export class ProfileStore {
       const prior: StoredProfileMeta | undefined = oldByHash.get(cand.dedupHash);
       if (prior !== undefined) {
         retainedIds.add(prior.profileId);
-        const changedMeta: boolean = prior.name !== cand.displayName ||
-          prior.serverPort !== cand.profile.serverPort ||
-          prior.tlsEnabled !== cand.profile.tlsEnabled ||
-          prior.hasReality !== (cand.profile.reality !== undefined);
-        if (changedMeta) {
+        const changed: boolean = this.hasCandidateChangedComparedToPrior(prior, cand);
+        if (changed) {
           updatedNames.push(cand.displayName);
+          updatedProfileIds.push(prior.profileId);
+          affectedProfileIds.push(prior.profileId);
         } else {
           unchangedCount += 1;
         }
@@ -369,19 +379,20 @@ export class ProfileStore {
       }
     }
 
-    let affectsSelectedProfile: boolean = false;
     let selectedProfileWillBeRemoved: boolean = false;
     oldByHash.forEach((oldMeta: StoredProfileMeta) => {
-      if (oldMeta.profileId === this.selectedProfileId) {
-        affectsSelectedProfile = true;
-      }
       if (!retainedIds.has(oldMeta.profileId)) {
         removedNames.push(oldMeta.name);
+        removedProfileIds.push(oldMeta.profileId);
+        affectedProfileIds.push(oldMeta.profileId);
         if (oldMeta.profileId === this.selectedProfileId) {
           selectedProfileWillBeRemoved = true;
         }
       }
     });
+
+    const affectsSelectedProfile: boolean = this.selectedProfileId.length > 0 &&
+      (selectedProfileWillBeRemoved || updatedProfileIds.indexOf(this.selectedProfileId) >= 0);
 
     return {
       sourceId: sourceId,
@@ -394,9 +405,82 @@ export class ProfileStore {
       addedNames: addedNames,
       updatedNames: updatedNames,
       removedNames: removedNames,
+      updatedProfileIds: updatedProfileIds,
+      removedProfileIds: removedProfileIds,
+      affectedProfileIds: affectedProfileIds,
       affectsSelectedProfile: affectsSelectedProfile,
       selectedProfileWillBeRemoved: selectedProfileWillBeRemoved
     };
+  }
+
+  private hasCandidateChangedComparedToPrior(prior: StoredProfileMeta, cand: ParsedProfileCandidate): boolean {
+    const p: AuthorizedOutboundProfile = cand.profile;
+    const candTransport: ProxyTransportType = p.transport !== undefined ? p.transport.type : 'tcp';
+    const priorTransport: ProxyTransportType = prior.transportType !== undefined ? prior.transportType : 'tcp';
+    const candUtls: string = p.reality !== undefined ? p.reality.fingerprint : (p.utlsFingerprint ?? '');
+    const candFlow: string = p.reality !== undefined ? p.reality.flow : (p.flow ?? '');
+    const candAlpn: string = p.alpn !== undefined ? p.alpn.join(',') : '';
+    const priorAlpn: string = prior.alpn !== undefined ? prior.alpn.join(',') : '';
+    const candHy2Obfs: string = p.hysteria2 !== undefined ? p.hysteria2.obfsType : '';
+    const candTuicCc: string = p.tuic !== undefined ? p.tuic.congestionControl : '';
+    const candSsPlugin: string = p.ssPlugin !== undefined ? p.ssPlugin.plugin : '';
+    if (
+      prior.name !== cand.displayName ||
+      prior.protocol !== p.protocol ||
+      prior.serverPort !== p.serverPort ||
+      prior.tlsEnabled !== p.tlsEnabled ||
+      prior.hasReality !== (p.reality !== undefined) ||
+      prior.utlsFingerprint !== candUtls ||
+      prior.flow !== candFlow ||
+      prior.cipherMethod !== p.cipherMethod ||
+      prior.alterId !== p.alterId ||
+      priorTransport !== candTransport ||
+      priorAlpn !== candAlpn ||
+      (prior.tlsInsecure === true) !== (p.tlsInsecure === true) ||
+      (prior.hy2ObfsType ?? '') !== candHy2Obfs ||
+      (prior.tuicCongestionControl ?? '') !== candTuicCc ||
+      (prior.ssPluginName ?? '') !== candSsPlugin
+    ) {
+      return true;
+    }
+    if (!this.vault.isAvailable()) {
+      return false;
+    }
+    const existingSecret = this.vault.loadProfileSecret(prior.profileId);
+    if (!existingSecret.ok || !existingSecret.found || existingSecret.payload === null) {
+      return true;
+    }
+    const oldSec = existingSecret.payload;
+    if (
+      oldSec.s !== p.server.trim() ||
+      oldSec.c !== p.credential.trim() ||
+      oldSec.n !== p.serverName.trim()
+    ) {
+      return true;
+    }
+    const newPubKey: string = p.reality !== undefined ? p.reality.publicKey : '';
+    const newShortId: string = p.reality !== undefined ? p.reality.shortId : '';
+    if ((oldSec.k ?? '') !== newPubKey || (oldSec.i ?? '') !== newShortId) {
+      return true;
+    }
+    const newPath: string = p.transport !== undefined
+      ? (p.transport.type === 'grpc' ? p.transport.serviceName : p.transport.path)
+      : '';
+    const newHost: string = p.transport !== undefined ? p.transport.host : '';
+    if ((oldSec.p ?? '') !== newPath || (oldSec.th ?? '') !== newHost) {
+      return true;
+    }
+    const newHy2Pass: string = p.hysteria2 !== undefined ? p.hysteria2.obfsPassword : '';
+    const newTuicPass: string = p.tuic !== undefined ? p.tuic.password : '';
+    const newSsOpts: string = p.ssPlugin !== undefined ? p.ssPlugin.pluginOpts : '';
+    if (
+      (oldSec.op ?? '') !== newHy2Pass ||
+      (oldSec.tp ?? '') !== newTuicPass ||
+      (oldSec.po ?? '') !== newSsOpts
+    ) {
+      return true;
+    }
+    return false;
   }
 
   public listSubscriptions(): Array<StoredSubscriptionMeta> {
@@ -418,7 +502,8 @@ export class ProfileStore {
         autoRefreshIntervalHours: s.autoRefreshIntervalHours !== undefined && s.autoRefreshIntervalHours > 0
           ? s.autoRefreshIntervalHours
           : 24,
-        lastAutoRefreshAttemptAtMs: s.lastAutoRefreshAttemptAtMs !== undefined ? s.lastAutoRefreshAttemptAtMs : 0
+        lastAutoRefreshAttemptAtMs: s.lastAutoRefreshAttemptAtMs !== undefined ? s.lastAutoRefreshAttemptAtMs : 0,
+        lastAutoRefreshCheckedAtMs: s.lastAutoRefreshCheckedAtMs !== undefined ? s.lastAutoRefreshCheckedAtMs : 0
       });
     }
     return out;
@@ -774,7 +859,8 @@ export class ProfileStore {
       nodeCount: importedCount + updatedCount,
       autoRefreshEnabled: saveUrlForRefresh ? priorAutoRefreshEnabled : false,
       autoRefreshIntervalHours: priorAutoRefreshIntervalHours,
-      lastAutoRefreshAttemptAtMs: priorLastAutoRefreshAttemptAtMs
+      lastAutoRefreshAttemptAtMs: priorLastAutoRefreshAttemptAtMs,
+      lastAutoRefreshCheckedAtMs: now
     };
     if (quotaInfo !== undefined) {
       subMeta.uploadBytes = quotaInfo.uploadBytes;
@@ -875,6 +961,38 @@ export class ProfileStore {
     for (let i = 0; i < this.subscriptions.length; i++) {
       if (this.subscriptions[i].sourceId === sourceId) {
         this.subscriptions[i].lastAutoRefreshAttemptAtMs = attemptedAtMs;
+        return this.persist();
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Updates lastAutoRefreshCheckedAtMs and (when valid) traffic quota / expiry metadata for a subscription
+   * WITHOUT altering profiles, selectedProfileId, or vault credentials. Prevents unchanged subscriptions
+   * from repeatedly firing due checks and starving other due subscriptions.
+   */
+  public updateSubscriptionMetadataOnly(
+    sourceId: string,
+    quotaInfo?: SubscriptionQuotaInfo,
+    checkedAtMs: number = Date.now()
+  ): boolean {
+    for (let i = 0; i < this.subscriptions.length; i++) {
+      if (this.subscriptions[i].sourceId === sourceId) {
+        this.subscriptions[i].lastAutoRefreshCheckedAtMs = checkedAtMs;
+        this.subscriptions[i].lastAutoRefreshAttemptAtMs = checkedAtMs;
+        if (
+          quotaInfo !== undefined &&
+          (quotaInfo.totalBytes > 0 ||
+            quotaInfo.uploadBytes > 0 ||
+            quotaInfo.downloadBytes > 0 ||
+            quotaInfo.expireAtSec > 0)
+        ) {
+          this.subscriptions[i].uploadBytes = quotaInfo.uploadBytes;
+          this.subscriptions[i].downloadBytes = quotaInfo.downloadBytes;
+          this.subscriptions[i].totalBytes = quotaInfo.totalBytes;
+          this.subscriptions[i].expireAtSec = quotaInfo.expireAtSec;
+        }
         return this.persist();
       }
     }

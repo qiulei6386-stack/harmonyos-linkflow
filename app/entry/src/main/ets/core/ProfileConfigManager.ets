@@ -692,7 +692,21 @@ export class ProfileConfigManager {
         ? serviceGroups
         : SmartRoutingRules.createBuiltinServiceGroups();
 
-      // Priority 1: User explicit direct domain exceptions (sorted longest-label-first) -> direct + dns-direct
+      // Priority 1: User explicit direct domain exceptions (exact DOMAIN first, then longest-label DOMAIN-SUFFIX) -> direct + dns-direct
+      const sortedUserDirectExact: Array<string> = smartRouting.userDirectExactDomains !== undefined
+        ? SmartRoutingRules.sortDomainsBySpecificity(smartRouting.userDirectExactDomains)
+        : [];
+      if (sortedUserDirectExact.length > 0) {
+        routeRules.push({
+          domain: sortedUserDirectExact,
+          outbound: 'direct'
+        });
+        dnsRules.push({
+          domain: sortedUserDirectExact,
+          action: 'route',
+          server: 'dns-direct'
+        });
+      }
       const sortedUserDirect: Array<string> = SmartRoutingRules.sortDomainsBySpecificity(smartRouting.userDirectDomains);
       if (sortedUserDirect.length > 0) {
         routeRules.push({
@@ -706,7 +720,21 @@ export class ProfileConfigManager {
         });
       }
 
-      // Priority 2: User explicit proxy domain exceptions (sorted longest-label-first) -> proxy + dns-remote
+      // Priority 2: User explicit proxy domain exceptions (exact DOMAIN first, then longest-label DOMAIN-SUFFIX) -> proxy + dns-remote
+      const sortedUserProxyExact: Array<string> = smartRouting.userProxyExactDomains !== undefined
+        ? SmartRoutingRules.sortDomainsBySpecificity(smartRouting.userProxyExactDomains)
+        : [];
+      if (sortedUserProxyExact.length > 0) {
+        routeRules.push({
+          domain: sortedUserProxyExact,
+          outbound: 'proxy'
+        });
+        dnsRules.push({
+          domain: sortedUserProxyExact,
+          action: 'route',
+          server: 'dns-remote'
+        });
+      }
       const sortedUserProxy: Array<string> = SmartRoutingRules.sortDomainsBySpecificity(smartRouting.userProxyDomains);
       if (sortedUserProxy.length > 0) {
         routeRules.push({

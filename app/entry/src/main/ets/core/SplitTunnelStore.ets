@@ -300,6 +300,8 @@ interface StoredSplitTunnelDocument {
   enabledServiceIds?: Array<string>;
   userDirectDomains?: Array<string>;
   userProxyDomains?: Array<string>;
+  userDirectExactDomains?: Array<string>;
+  userProxyExactDomains?: Array<string>;
   appExceptions?: Array<AppExceptionRecord>;
   verifiedIdentityOverrides?: Array<VerifiedAppIdentityRecord>;
   localUserAliases?: Array<LocalUserAliasRecord>;
@@ -327,6 +329,8 @@ export interface EffectiveSplitResolution {
   effectiveServiceIds: Array<string>;
   userDirectDomains: Array<string>;
   userProxyDomains: Array<string>;
+  userDirectExactDomains?: Array<string>;
+  userProxyExactDomains?: Array<string>;
   /** Per-app/per-service dedicated exit node assignments (only non-empty when user explicitly chose custom nodes). */
   serviceNodeBindings?: Array<AppServiceNodeBinding>;
   /** Canonical sorted "serviceId=profileId" keys bound into SplitScopeFingerprint. */
@@ -354,6 +358,17 @@ export interface SplitMutationResult {
   requiresConfirmation: boolean;
 }
 
+export interface ClashRuleImportBatchResult {
+  ok: boolean;
+  addedDirectSuffixCount: number;
+  addedProxySuffixCount: number;
+  addedDirectExactCount: number;
+  addedProxyExactCount: number;
+  skippedConflictCount: number;
+  rolledBack: boolean;
+  errorMessage: string;
+}
+
 export interface SplitEditableSnapshot {
   mode: SplitTunnelMode;
   selectedBundles: Array<string>;
@@ -361,6 +376,8 @@ export interface SplitEditableSnapshot {
   enabledServiceIds: Array<string>;
   userDirectDomains: Array<string>;
   userProxyDomains: Array<string>;
+  userDirectExactDomains?: Array<string>;
+  userProxyExactDomains?: Array<string>;
   appExceptions: Array<AppExceptionRecord>;
   confirmedScopeFingerprint: string;
   confirmedScopeSnapshot: CanonicalSplitScope | null;
@@ -412,6 +429,8 @@ export class SplitTunnelStore {
   private enabledServiceIds: Array<string> = [];
   private userDirectDomains: Array<string> = [];
   private userProxyDomains: Array<string> = [];
+  private userDirectExactDomains: Array<string> = [];
+  private userProxyExactDomains: Array<string> = [];
   private appExceptions: Array<AppExceptionRecord> = [];
   private verifiedIdentityOverrides: Array<VerifiedAppIdentityRecord> = [];
   private localUserAliases: Array<LocalUserAliasRecord> = [];
@@ -495,6 +514,12 @@ export class SplitTunnelStore {
       this.userProxyDomains = Array.isArray(parsed.userProxyDomains)
         ? SplitScopeFingerprint.normalizeSortedUnique(parsed.userProxyDomains, true)
         : [];
+      this.userDirectExactDomains = Array.isArray(parsed.userDirectExactDomains)
+        ? SplitScopeFingerprint.normalizeSortedUnique(parsed.userDirectExactDomains, true)
+        : [];
+      this.userProxyExactDomains = Array.isArray(parsed.userProxyExactDomains)
+        ? SplitScopeFingerprint.normalizeSortedUnique(parsed.userProxyExactDomains, true)
+        : [];
       this.appExceptions = Array.isArray(parsed.appExceptions)
         ? this.sanitizeAppExceptions(parsed.appExceptions)
         : [];
@@ -576,6 +601,8 @@ export class SplitTunnelStore {
     this.enabledServiceIds = [];
     this.userDirectDomains = [];
     this.userProxyDomains = [];
+    this.userDirectExactDomains = [];
+    this.userProxyExactDomains = [];
     this.appExceptions = [];
     this.confirmedScopeFingerprint = '';
     this.confirmedScopeSnapshot = null;
@@ -1324,12 +1351,22 @@ export class SplitTunnelStore {
     return this.userProxyDomains.slice();
   }
 
+  public getUserDirectExactDomains(): Array<string> {
+    return this.userDirectExactDomains.slice();
+  }
+
+  public getUserProxyExactDomains(): Array<string> {
+    return this.userProxyExactDomains.slice();
+  }
+
   public getSmartRoutingSelection(activeRuleSetDir: string = ''): SmartRoutingSelection {
     return {
       routingPolicy: this.routingPolicy,
       enabledServiceIds: this.getEffectiveExplicitServiceIds(),
       userDirectDomains: this.userDirectDomains.slice(),
       userProxyDomains: this.userProxyDomains.slice(),
+      userDirectExactDomains: this.userDirectExactDomains.slice(),
+      userProxyExactDomains: this.userProxyExactDomains.slice(),
       enableIpv6Rules: true,
       activeRuleSetDir: activeRuleSetDir
     };
@@ -3122,6 +3159,201 @@ export class SplitTunnelStore {
     };
   }
 
+  /**
+   * Atomically imports compatible Clash DOMAIN (exact) and DOMAIN-SUFFIX rules into user rules
+   * without silently altering existing conflicting manual rules. Any validation error or persist()
+   * failure rolls back 100% of changes so partial imports never pollute split-tunnel state.
+   */
+  public importClashDomainRulesAtomically(
+    directSuffixes: Array<string>,
+    proxySuffixes: Array<string>,
+    directExacts: Array<string> = [],
+    proxyExacts: Array<string> = [],
+    selfBundleName: string = ''
+  ): ClashRuleImportBatchResult {
+    const normalizeAndValidate = (rawList: Array<string>): Array<string> | null => {
+      const out: Array<string> = [];
+      const seen: Set<string> = new Set<string>();
+      for (let i = 0; i < rawList.length; i++) {
+        const norm: string = rawList[i].trim().toLowerCase().replace(/^\.+/, '').replace(/\.+$/, '');
+        if (norm.length === 0) {
+          continue;
+        }
+        if (!SmartRoutingRules.isValidDomainRule(norm)) {
+          return null;
+        }
+        if (!seen.has(norm)) {
+          seen.add(norm);
+          out.push(norm);
+        }
+      }
+      return out;
+    };
+
+    const cleanDirectSuffix: Array<string> | null = normalizeAndValidate(directSuffixes);
+    const cleanProxySuffix: Array<string> | null = normalizeAndValidate(proxySuffixes);
+    const cleanDirectExact: Array<string> | null = normalizeAndValidate(directExacts);
+    const cleanProxyExact: Array<string> | null = normalizeAndValidate(proxyExacts);
+    if (
+      cleanDirectSuffix === null ||
+      cleanProxySuffix === null ||
+      cleanDirectExact === null ||
+      cleanProxyExact === null
+    ) {
+      return {
+        ok: false,
+        addedDirectSuffixCount: 0,
+        addedProxySuffixCount: 0,
+        addedDirectExactCount: 0,
+        addedProxyExactCount: 0,
+        skippedConflictCount: 0,
+        rolledBack: true,
+        errorMessage: '导入的 Clash 规则中包含不合法域名，已完整回滚本次规则导入。'
+      };
+    }
+
+    const prevDirectSuffix: Array<string> = this.userDirectDomains.slice();
+    const prevProxySuffix: Array<string> = this.userProxyDomains.slice();
+    const prevDirectExact: Array<string> = this.userDirectExactDomains.slice();
+    const prevProxyExact: Array<string> = this.userProxyExactDomains.slice();
+    const prevConfirmedFp: string = this.confirmedScopeFingerprint;
+    const prevConfirmedSnap: CanonicalSplitScope | null = this.confirmedScopeSnapshot !== null
+      ? this.cloneScope(this.confirmedScopeSnapshot)
+      : null;
+    const prevConfirmedManual: Array<string> = this.confirmedManualEnabledServiceIds.slice();
+    const prevConfirmedEx: Array<AppExceptionRecord> = this.cloneAppExceptions(this.confirmedAppExceptionsSnapshot);
+    const prevConfirmedPreSafe: PreSafePlanScopeSnapshot | null = this.sanitizePreSafePlanSnapshot(
+      this.confirmedPreSafePlanScopeSnapshot
+    );
+
+    const existingDirectAll: Set<string> = new Set<string>(prevDirectSuffix);
+    for (let i = 0; i < prevDirectExact.length; i++) {
+      existingDirectAll.add(prevDirectExact[i]);
+    }
+    const existingProxyAll: Set<string> = new Set<string>(prevProxySuffix);
+    for (let i = 0; i < prevProxyExact.length; i++) {
+      existingProxyAll.add(prevProxyExact[i]);
+    }
+
+    const nextDirectSuffix: Array<string> = prevDirectSuffix.slice();
+    const nextProxySuffix: Array<string> = prevProxySuffix.slice();
+    const nextDirectExact: Array<string> = prevDirectExact.slice();
+    const nextProxyExact: Array<string> = prevProxyExact.slice();
+
+    let addedDirectSuffix: number = 0;
+    let addedProxySuffix: number = 0;
+    let addedDirectExact: number = 0;
+    let addedProxyExact: number = 0;
+    let skippedConflicts: number = 0;
+
+    for (let i = 0; i < cleanDirectSuffix.length; i++) {
+      const dom: string = cleanDirectSuffix[i];
+      if (nextDirectSuffix.indexOf(dom) >= 0) {
+        continue;
+      }
+      if (existingProxyAll.has(dom)) {
+        skippedConflicts += 1;
+        continue;
+      }
+      nextDirectSuffix.push(dom);
+      existingDirectAll.add(dom);
+      addedDirectSuffix += 1;
+    }
+    for (let i = 0; i < cleanDirectExact.length; i++) {
+      const dom: string = cleanDirectExact[i];
+      if (nextDirectExact.indexOf(dom) >= 0) {
+        continue;
+      }
+      if (existingProxyAll.has(dom)) {
+        skippedConflicts += 1;
+        continue;
+      }
+      nextDirectExact.push(dom);
+      existingDirectAll.add(dom);
+      addedDirectExact += 1;
+    }
+    for (let i = 0; i < cleanProxySuffix.length; i++) {
+      const dom: string = cleanProxySuffix[i];
+      if (nextProxySuffix.indexOf(dom) >= 0) {
+        continue;
+      }
+      if (existingDirectAll.has(dom)) {
+        skippedConflicts += 1;
+        continue;
+      }
+      nextProxySuffix.push(dom);
+      existingProxyAll.add(dom);
+      addedProxySuffix += 1;
+    }
+    for (let i = 0; i < cleanProxyExact.length; i++) {
+      const dom: string = cleanProxyExact[i];
+      if (nextProxyExact.indexOf(dom) >= 0) {
+        continue;
+      }
+      if (existingDirectAll.has(dom)) {
+        skippedConflicts += 1;
+        continue;
+      }
+      nextProxyExact.push(dom);
+      existingProxyAll.add(dom);
+      addedProxyExact += 1;
+    }
+
+    const totalAdded: number = addedDirectSuffix + addedProxySuffix + addedDirectExact + addedProxyExact;
+    if (totalAdded === 0) {
+      return {
+        ok: true,
+        addedDirectSuffixCount: 0,
+        addedProxySuffixCount: 0,
+        addedDirectExactCount: 0,
+        addedProxyExactCount: 0,
+        skippedConflictCount: skippedConflicts,
+        rolledBack: false,
+        errorMessage: ''
+      };
+    }
+
+    this.userDirectDomains = SplitScopeFingerprint.normalizeSortedUnique(nextDirectSuffix, true);
+    this.userProxyDomains = SplitScopeFingerprint.normalizeSortedUnique(nextProxySuffix, true);
+    this.userDirectExactDomains = SplitScopeFingerprint.normalizeSortedUnique(nextDirectExact, true);
+    this.userProxyExactDomains = SplitScopeFingerprint.normalizeSortedUnique(nextProxyExact, true);
+    this.reconcileConfirmedBaselineAfterShrink(selfBundleName);
+
+    const persisted: boolean = this.persist();
+    if (!persisted) {
+      this.userDirectDomains = prevDirectSuffix;
+      this.userProxyDomains = prevProxySuffix;
+      this.userDirectExactDomains = prevDirectExact;
+      this.userProxyExactDomains = prevProxyExact;
+      this.confirmedScopeFingerprint = prevConfirmedFp;
+      this.confirmedScopeSnapshot = prevConfirmedSnap;
+      this.confirmedManualEnabledServiceIds = prevConfirmedManual;
+      this.confirmedAppExceptionsSnapshot = prevConfirmedEx;
+      this.confirmedPreSafePlanScopeSnapshot = prevConfirmedPreSafe;
+      return {
+        ok: false,
+        addedDirectSuffixCount: 0,
+        addedProxySuffixCount: 0,
+        addedDirectExactCount: 0,
+        addedProxyExactCount: 0,
+        skippedConflictCount: skippedConflicts,
+        rolledBack: true,
+        errorMessage: '持久化保存 Clash 兼容规则失败，已完整回滚到导入前状态。'
+      };
+    }
+
+    return {
+      ok: true,
+      addedDirectSuffixCount: addedDirectSuffix,
+      addedProxySuffixCount: addedProxySuffix,
+      addedDirectExactCount: addedDirectExact,
+      addedProxyExactCount: addedProxyExact,
+      skippedConflictCount: skippedConflicts,
+      rolledBack: false,
+      errorMessage: ''
+    };
+  }
+
   public getAllApps(): Array<SplitAppItem> {
     const baseDoc = createInitialPresetCatalog();
     const out: Array<SplitAppItem> = [];
@@ -4346,6 +4578,8 @@ export class SplitTunnelStore {
       effectiveServiceIds: resolvedServices.effectiveIds,
       userDirectDomains: this.userDirectDomains.slice(),
       userProxyDomains: this.userProxyDomains.slice(),
+      userDirectExactDomains: this.userDirectExactDomains.slice(),
+      userProxyExactDomains: this.userProxyExactDomains.slice(),
       serviceNodeBindings: serviceNodeBindings,
       rawServiceNodeBindingKeys: rawServiceNodeBindingKeys,
       manualPresetSelectionActive: manualPresetActive,
@@ -4366,6 +4600,14 @@ export class SplitTunnelStore {
   private buildCandidateScope(selfBundleName: string): CanonicalSplitScope {
     const trusted: Array<string> = this.mode === SplitTunnelMode.ALLOW_LIST ? this.selectedBundles : [];
     const blocked: Array<string> = this.mode === SplitTunnelMode.BYPASS_LIST ? this.selectedBundles : [];
+    const mergedProxyForFp: Array<string> = this.userProxyDomains.slice();
+    for (let i = 0; i < this.userProxyExactDomains.length; i++) {
+      mergedProxyForFp.push(`exact:${this.userProxyExactDomains[i]}`);
+    }
+    const mergedDirectForFp: Array<string> = this.userDirectDomains.slice();
+    for (let i = 0; i < this.userDirectExactDomains.length; i++) {
+      mergedDirectForFp.push(`exact:${this.userDirectExactDomains[i]}`);
+    }
     return SplitScopeFingerprint.canonicalize(
       this.mode,
       trusted,
@@ -4373,8 +4615,8 @@ export class SplitTunnelStore {
       selfBundleName,
       this.routingPolicy,
       this.getEffectiveExplicitServiceIds(),
-      this.userProxyDomains,
-      this.userDirectDomains,
+      mergedProxyForFp,
+      mergedDirectForFp,
       this.getRawServiceNodeBindingKeys()
     );
   }
@@ -4666,6 +4908,8 @@ export class SplitTunnelStore {
       enabledServiceIds: this.enabledServiceIds.slice(),
       userDirectDomains: this.userDirectDomains.slice(),
       userProxyDomains: this.userProxyDomains.slice(),
+      userDirectExactDomains: this.userDirectExactDomains.slice(),
+      userProxyExactDomains: this.userProxyExactDomains.slice(),
       appExceptions: this.cloneAppExceptions(this.appExceptions),
       confirmedScopeFingerprint: this.confirmedScopeFingerprint,
       confirmedScopeSnapshot: this.confirmedScopeSnapshot !== null ? this.cloneScope(this.confirmedScopeSnapshot) : null,
@@ -4690,6 +4934,12 @@ export class SplitTunnelStore {
     this.enabledServiceIds = snap.enabledServiceIds.slice();
     this.userDirectDomains = snap.userDirectDomains.slice();
     this.userProxyDomains = snap.userProxyDomains.slice();
+    this.userDirectExactDomains = Array.isArray(snap.userDirectExactDomains)
+      ? SplitScopeFingerprint.normalizeSortedUnique(snap.userDirectExactDomains, true)
+      : [];
+    this.userProxyExactDomains = Array.isArray(snap.userProxyExactDomains)
+      ? SplitScopeFingerprint.normalizeSortedUnique(snap.userProxyExactDomains, true)
+      : [];
     this.appExceptions = this.cloneAppExceptions(snap.appExceptions);
     this.confirmedScopeFingerprint = snap.confirmedScopeFingerprint;
     this.confirmedScopeSnapshot = snap.confirmedScopeSnapshot !== null ? this.cloneScope(snap.confirmedScopeSnapshot) : null;
@@ -4830,6 +5080,12 @@ export class SplitTunnelStore {
       userProxyDomains: Array.isArray(raw.userProxyDomains)
         ? SplitScopeFingerprint.normalizeSortedUnique(raw.userProxyDomains, true)
         : [],
+      userDirectExactDomains: Array.isArray(raw.userDirectExactDomains)
+        ? SplitScopeFingerprint.normalizeSortedUnique(raw.userDirectExactDomains, true)
+        : [],
+      userProxyExactDomains: Array.isArray(raw.userProxyExactDomains)
+        ? SplitScopeFingerprint.normalizeSortedUnique(raw.userProxyExactDomains, true)
+        : [],
       appExceptions: Array.isArray(raw.appExceptions) ? this.sanitizeAppExceptions(raw.appExceptions) : [],
       confirmedScopeFingerprint: typeof raw.confirmedScopeFingerprint === 'string' ? raw.confirmedScopeFingerprint : '',
       confirmedScopeSnapshot: raw.confirmedScopeSnapshot !== undefined && raw.confirmedScopeSnapshot !== null
@@ -4903,6 +5159,8 @@ export class SplitTunnelStore {
       enabledServiceIds: this.enabledServiceIds,
       userDirectDomains: this.userDirectDomains,
       userProxyDomains: this.userProxyDomains,
+      userDirectExactDomains: this.userDirectExactDomains,
+      userProxyExactDomains: this.userProxyExactDomains,
       appExceptions: this.appExceptions,
       verifiedIdentityOverrides: this.verifiedIdentityOverrides,
       localUserAliases: this.localUserAliases,

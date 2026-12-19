@@ -47,6 +47,10 @@ export interface SmartRoutingSelection {
   enabledServiceIds: Array<string>;
   userDirectDomains: Array<string>;
   userProxyDomains: Array<string>;
+  /** Exact-host user direct rules (Clash DOMAIN semantics: matches host only, not subdomains). */
+  userDirectExactDomains?: Array<string>;
+  /** Exact-host user proxy rules (Clash DOMAIN semantics: matches host only, not subdomains). */
+  userProxyExactDomains?: Array<string>;
   enableIpv6Rules: boolean;
   /** Optional directory containing active verified cn_domains.json & cn_ip.json for sing-box local rule_set. */
   activeRuleSetDir?: string;
@@ -1725,9 +1729,12 @@ export class SmartRoutingRules {
     const isIp: boolean = SmartRoutingRules.parseIpv4ToUint32(normTarget) !== null ||
       SmartRoutingRules.expandIpv6ToWords(normTarget) !== null;
 
-    // 1. User direct exception (highest priority; sorted longest-label-first)
+    // 1. User direct exception (highest priority; exact DOMAIN first, then longest-label DOMAIN-SUFFIX)
+    const sortedDirectExact: Array<string> = selection.userDirectExactDomains !== undefined
+      ? SmartRoutingRules.sortDomainsBySpecificity(selection.userDirectExactDomains)
+      : [];
     const sortedDirect: Array<string> = SmartRoutingRules.sortDomainsBySpecificity(selection.userDirectDomains);
-    if (!isIp && SmartRoutingRules.matchesDomainOrSuffix(normTarget, [], sortedDirect)) {
+    if (!isIp && SmartRoutingRules.matchesDomainOrSuffix(normTarget, sortedDirectExact, sortedDirect)) {
       return {
         target: normTarget,
         outbound: 'direct',
@@ -1740,9 +1747,12 @@ export class SmartRoutingRules {
       };
     }
 
-    // 2. User proxy exception (sorted longest-label-first)
+    // 2. User proxy exception (exact DOMAIN first, then longest-label DOMAIN-SUFFIX)
+    const sortedProxyExact: Array<string> = selection.userProxyExactDomains !== undefined
+      ? SmartRoutingRules.sortDomainsBySpecificity(selection.userProxyExactDomains)
+      : [];
     const sortedProxy: Array<string> = SmartRoutingRules.sortDomainsBySpecificity(selection.userProxyDomains);
-    if (!isIp && SmartRoutingRules.matchesDomainOrSuffix(normTarget, [], sortedProxy)) {
+    if (!isIp && SmartRoutingRules.matchesDomainOrSuffix(normTarget, sortedProxyExact, sortedProxy)) {
       return {
         target: normTarget,
         outbound: 'proxy',

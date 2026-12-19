@@ -67,7 +67,12 @@ export struct ProfilesTabView {
   onConfirmSubscriptionRefresh: () => void = () => {};
   onCancelSubscriptionRefresh: () => void = () => {};
   onDeleteSubscription: (sourceId: string) => void = () => {};
-  onImportClashCompatibleRules: (directDomains: Array<string>, proxyDomains: Array<string>) => void = () => {};
+  onImportClashCompatibleRules: (
+    directDomains: Array<string>,
+    proxyDomains: Array<string>,
+    directExactDomains: Array<string>,
+    proxyExactDomains: Array<string>
+  ) => void = () => {};
   onToggleImportModal: (open: boolean) => void = () => {};
   onPrivacyModeChanged: (enabled: boolean) => void = () => {};
   onRequestQrScan: (
@@ -346,7 +351,9 @@ export struct ProfilesTabView {
     if (compat === null) {
       return false;
     }
-    return compat.importableDirectDomains.length + compat.importableProxyDomains.length > 0;
+    const exactCount: number = (compat.importableDirectExactDomains !== undefined ? compat.importableDirectExactDomains.length : 0) +
+      (compat.importableProxyExactDomains !== undefined ? compat.importableProxyExactDomains.length : 0);
+    return compat.importableDirectDomains.length + compat.importableProxyDomains.length + exactCount > 0;
   }
 
   private getClashCompatSummary(): string {
@@ -664,9 +671,12 @@ export struct ProfilesTabView {
       return;
     }
     const clashCompat: ClashCompatibilityPreview | null = this.getReconciledClashCompatibility();
+    const hasExactClash: boolean = clashCompat !== null &&
+      ((clashCompat.importableDirectExactDomains !== undefined && clashCompat.importableDirectExactDomains.length > 0) ||
+        (clashCompat.importableProxyExactDomains !== undefined && clashCompat.importableProxyExactDomains.length > 0));
     const shouldImportClashRules: boolean = this.importClashRulesOptIn &&
       clashCompat !== null &&
-      (clashCompat.importableDirectDomains.length > 0 || clashCompat.importableProxyDomains.length > 0);
+      (clashCompat.importableDirectDomains.length > 0 || clashCompat.importableProxyDomains.length > 0 || hasExactClash);
     let ok: boolean = false;
     if (this.resolvedSaveKind === 'https_subscription' && this.pendingHttpsUrl.length > 0) {
       ok = this.onCommitSubscriptionCandidates(
@@ -683,7 +693,9 @@ export struct ProfilesTabView {
       if (shouldImportClashRules && clashCompat !== null) {
         this.onImportClashCompatibleRules(
           clashCompat.importableDirectDomains,
-          clashCompat.importableProxyDomains
+          clashCompat.importableProxyDomains,
+          clashCompat.importableDirectExactDomains !== undefined ? clashCompat.importableDirectExactDomains : [],
+          clashCompat.importableProxyExactDomains !== undefined ? clashCompat.importableProxyExactDomains : []
         );
       }
       this.clearImportForm();

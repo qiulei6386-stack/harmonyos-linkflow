@@ -40,8 +40,14 @@ export interface ClashCompatibilityPreview {
   hasRules: boolean;
   groups: Array<ClashGroupPreviewItem>;
   rules: Array<ClashRulePreviewItem>;
+  /** DOMAIN-SUFFIX direct rules (matches domain and subdomains). */
   importableDirectDomains: Array<string>;
+  /** DOMAIN-SUFFIX proxy rules (matches domain and subdomains). */
   importableProxyDomains: Array<string>;
+  /** Exact DOMAIN direct rules (matches exact host only, never subdomains). */
+  importableDirectExactDomains: Array<string>;
+  /** Exact DOMAIN proxy rules (matches exact host only, never subdomains). */
+  importableProxyExactDomains: Array<string>;
   skippedRuleCount: number;
   conflictCount: number;
   summaryZh: string;
@@ -413,13 +419,24 @@ export class AirportSubscriptionParser {
   public static parseClashCompatibilityPreview(
     yamlText: string,
     existingDirectDomains: Array<string> = [],
-    existingProxyDomains: Array<string> = []
+    existingProxyDomains: Array<string> = [],
+    existingDirectExactDomains: Array<string> = [],
+    existingProxyExactDomains: Array<string> = []
   ): ClashCompatibilityPreview {
     const lines: Array<string> = yamlText.replace(/^\uFEFF/, '').split(/\r?\n/);
     const groups: Array<ClashGroupPreviewItem> = AirportSubscriptionParser.parseClashProxyGroups(lines);
-    const groupNamesUpper: Set<string> = new Set<string>();
+    const importableGroupNamesUpper: Set<string> = new Set<string>();
+    const unsupportedGroupNamesUpper: Set<string> = new Set<string>();
     for (let i = 0; i < groups.length; i++) {
-      groupNamesUpper.add(groups[i].name.trim().toUpperCase());
+      const upperName: string = groups[i].name.trim().toUpperCase();
+      if (upperName.length === 0) {
+        continue;
+      }
+      if (groups[i].importable) {
+        importableGroupNamesUpper.add(upperName);
+      } else {
+        unsupportedGroupNamesUpper.add(upperName);
+      }
     }
 
     const rawRules: Array<string> = AirportSubscriptionParser.extractClashRuleLines(lines);
@@ -433,6 +450,13 @@ export class AirportSubscriptionParser {
         existingDirectSet.add(norm);
       }
     }
+    const existingDirectExactSet: Set<string> = new Set<string>();
+    for (let i = 0; i < existingDirectExactDomains.length; i++) {
+      const norm: string = existingDirectExactDomains[i].trim().toLowerCase().replace(/^\.+/, '');
+      if (norm.length > 0) {
+        existingDirectExactSet.add(norm);
+      }
+    }
     const existingProxySet: Set<string> = new Set<string>();
     for (let i = 0; i < existingProxyDomains.length; i++) {
       const norm: string = existingProxyDomains[i].trim().toLowerCase().replace(/^\.+/, '');
@@ -440,12 +464,23 @@ export class AirportSubscriptionParser {
         existingProxySet.add(norm);
       }
     }
+    const existingProxyExactSet: Set<string> = new Set<string>();
+    for (let i = 0; i < existingProxyExactDomains.length; i++) {
+      const norm: string = existingProxyExactDomains[i].trim().toLowerCase().replace(/^\.+/, '');
+      if (norm.length > 0) {
+        existingProxyExactSet.add(norm);
+      }
+    }
 
     const rules: Array<ClashRulePreviewItem> = [];
     const importableDirectDomains: Array<string> = [];
     const importableProxyDomains: Array<string> = [];
-    const seenDirect: Set<string> = new Set<string>();
-    const seenProxy: Set<string> = new Set<string>();
+    const importableDirectExactDomains: Array<string> = [];
+    const importableProxyExactDomains: Array<string> = [];
+    const seenDirectSuffix: Set<string> = new Set<string>();
+    const seenProxySuffix: Set<string> = new Set<string>();
+    const seenDirectExact: Set<string> = new Set<string>();
+    const seenProxyExact: Set<string> = new Set<string>();
     const warnings: Array<string> = [];
     let skippedRuleCount: number = 0;
     let conflictCount: number = 0;
@@ -468,6 +503,7 @@ export class AirportSubscriptionParser {
       let cleanDomain: string = '';
 
       if (ruleType === 'DOMAIN' || ruleType === 'DOMAIN-SUFFIX') {
+        const isExact: boolean = ruleType === 'DOMAIN';
         cleanDomain = patternRaw.trim().toLowerCase().replace(/^\.+/, '');
         const validDomain: boolean = cleanDomain.length >= 3 &&
           cleanDomain.length <= 253 &&
@@ -479,19 +515,30 @@ export class AirportSubscriptionParser {
         } else if (targetUpper === 'DIRECT') {
           mappedAction = 'direct';
           importable = true;
-          reason = '可导入到“手动直连网站”';
-          if (existingProxySet.has(cleanDomain)) {
+          reason = isExact
+            ? '可导入到“手动直连网站（精确主机名，不含子域名）”'
+            : '可导入到“手动直连网站（含子域名后缀）”';
+          const existingProxyHit: boolean = isExact
+            ? (existingProxyExactSet.has(cleanDomain) || existingProxySet.has(cleanDomain))
+            : (existingProxySet.has(cleanDomain) || existingProxyExactSet.has(cleanDomain));
+          const sameFileProxyHit: boolean = isExact
+            ? seenProxyExact.has(cleanDomain)
+            : seenProxySuffix.has(cleanDomain);
+          if (existingProxyHit) {
             conflictsWithExisting = true;
             conflictDetail = '与现有手动代理域名冲突';
-          } else if (seenProxy.has(cleanDomain)) {
+          } else if (sameFileProxyHit) {
             conflictsWithExisting = true;
             conflictDetail = '与同文件前面已出现的代理规则冲突（按先命中优先保留前者）';
             importable = false;
           }
-          if (importable && !seenDirect.has(cleanDomain)) {
-            if (importableDirectDomains.length < MAX_IMPORTABLE_DOMAINS) {
-              seenDirect.add(cleanDomain);
-              importableDirectDomains.push(cleanDomain);
+          const targetBucket: Array<string> = isExact ? importableDirectExactDomains : importableDirectDomains;
+          const seenSet: Set<string> = isExact ? seenDirectExact : seenDirectSuffix;
+          const totalDirectCount: number = importableDirectDomains.length + importableDirectExactDomains.length;
+          if (importable && !seenSet.has(cleanDomain)) {
+            if (totalDirectCount < MAX_IMPORTABLE_DOMAINS) {
+              seenSet.add(cleanDomain);
+              targetBucket.push(cleanDomain);
             } else {
               importable = false;
               reason = `直连域名超出单次导入上限 (${MAX_IMPORTABLE_DOMAINS})，已截断`;
@@ -501,30 +548,48 @@ export class AirportSubscriptionParser {
           mappedAction = 'reject';
           importable = false;
           reason = '暂不自动导入 REJECT/PASS 拦截规则，避免误阻断正常业务';
-        } else if (targetRaw.length > 0) {
+        } else if (targetUpper === 'PROXY' || importableGroupNamesUpper.has(targetUpper)) {
           mappedAction = 'proxy';
           importable = true;
-          const targetDesc: string = targetUpper === 'PROXY' || groupNamesUpper.has(targetUpper)
-            ? `原策略组「${targetRaw}」`
-            : `策略「${targetRaw}」`;
-          reason = `可导入到“手动代理网站”（${targetDesc}将沿用当前所选节点，不静默切换出口）`;
-          if (existingDirectSet.has(cleanDomain)) {
+          const matchKindText: string = isExact ? '精确主机名，不含子域名' : '含子域名后缀';
+          const targetDesc: string = targetUpper === 'PROXY'
+            ? '标准 PROXY 策略'
+            : `已解析的可兼容策略组「${targetRaw}」`;
+          reason = `可导入到“手动代理网站（${matchKindText}）”（${targetDesc}将沿用当前所选节点，不静默切换出口）`;
+          const existingDirectHit: boolean = isExact
+            ? (existingDirectExactSet.has(cleanDomain) || existingDirectSet.has(cleanDomain))
+            : (existingDirectSet.has(cleanDomain) || existingDirectExactSet.has(cleanDomain));
+          const sameFileDirectHit: boolean = isExact
+            ? seenDirectExact.has(cleanDomain)
+            : seenDirectSuffix.has(cleanDomain);
+          if (existingDirectHit) {
             conflictsWithExisting = true;
             conflictDetail = '与现有手动直连域名冲突';
-          } else if (seenDirect.has(cleanDomain)) {
+          } else if (sameFileDirectHit) {
             conflictsWithExisting = true;
             conflictDetail = '与同文件前面已出现的直连规则冲突（按先命中优先保留前者）';
             importable = false;
           }
-          if (importable && !seenProxy.has(cleanDomain)) {
-            if (importableProxyDomains.length < MAX_IMPORTABLE_DOMAINS) {
-              seenProxy.add(cleanDomain);
-              importableProxyDomains.push(cleanDomain);
+          const targetBucket: Array<string> = isExact ? importableProxyExactDomains : importableProxyDomains;
+          const seenSet: Set<string> = isExact ? seenProxyExact : seenProxySuffix;
+          const totalProxyCount: number = importableProxyDomains.length + importableProxyExactDomains.length;
+          if (importable && !seenSet.has(cleanDomain)) {
+            if (totalProxyCount < MAX_IMPORTABLE_DOMAINS) {
+              seenSet.add(cleanDomain);
+              targetBucket.push(cleanDomain);
             } else {
               importable = false;
               reason = `代理域名超出单次导入上限 (${MAX_IMPORTABLE_DOMAINS})，已截断`;
             }
           }
+        } else if (unsupportedGroupNamesUpper.has(targetUpper)) {
+          mappedAction = 'unsupported';
+          importable = false;
+          reason = `目标策略组「${targetRaw}」属于暂不支持的组类型（如 relay），已拒绝映射为代理`;
+        } else if (targetRaw.length > 0) {
+          mappedAction = 'unsupported';
+          importable = false;
+          reason = `未识别的目标策略「${targetRaw}」（既非 DIRECT/PROXY，也不在已解析的可兼容策略组中），已跳过而非按代理导入`;
         } else {
           mappedAction = 'unsupported';
           importable = false;
@@ -599,13 +664,17 @@ export class AirportSubscriptionParser {
       warnings.push(`规则总数 ${rawRules.length} 条，预览列表仅展示前 ${MAX_PREVIEW_RULES} 条。`);
     }
 
-    const totalImportableDomains: number = importableDirectDomains.length + importableProxyDomains.length;
+    const totalDirectCount: number = importableDirectDomains.length + importableDirectExactDomains.length;
+    const totalProxyCount: number = importableProxyDomains.length + importableProxyExactDomains.length;
+    const totalImportableDomains: number = totalDirectCount + totalProxyCount;
     const summaryParts: Array<string> = [];
     if (hasProxyGroups) {
       summaryParts.push(`识别 ${groups.length} 个策略组`);
     }
     if (hasRules) {
-      summaryParts.push(`可安全导入 ${totalImportableDomains} 条域名规则（直连 ${importableDirectDomains.length} / 代理 ${importableProxyDomains.length}），已跳过 ${skippedRuleCount} 条`);
+      summaryParts.push(
+        `可安全导入 ${totalImportableDomains} 条域名规则（直连 ${totalDirectCount} / 代理 ${totalProxyCount}，保留 DOMAIN 精确与 DOMAIN-SUFFIX 后缀语义），已跳过 ${skippedRuleCount} 条`
+      );
     }
     if (conflictCount > 0) {
       summaryParts.push(`${conflictCount} 条存在冲突`);
@@ -618,6 +687,8 @@ export class AirportSubscriptionParser {
       rules: rules,
       importableDirectDomains: importableDirectDomains,
       importableProxyDomains: importableProxyDomains,
+      importableDirectExactDomains: importableDirectExactDomains,
+      importableProxyExactDomains: importableProxyExactDomains,
       skippedRuleCount: skippedRuleCount,
       conflictCount: conflictCount,
       summaryZh: summaryParts.length > 0 ? summaryParts.join(' · ') : '未检测到 Clash 策略组或分流规则',
@@ -627,12 +698,14 @@ export class AirportSubscriptionParser {
 
   /**
    * Re-evaluates conflict markers of a parsed ClashCompatibilityPreview against the user's
-   * live manual direct/proxy domains without re-parsing the full YAML document.
+   * live manual direct/proxy domains (both suffix and exact) without re-parsing the full YAML document.
    */
   public static reconcileClashCompatibilityWithExisting(
     preview: ClashCompatibilityPreview,
     existingDirectDomains: Array<string>,
-    existingProxyDomains: Array<string>
+    existingProxyDomains: Array<string>,
+    existingDirectExactDomains: Array<string> = [],
+    existingProxyExactDomains: Array<string> = []
   ): ClashCompatibilityPreview {
     const existingDirectSet: Set<string> = new Set<string>();
     for (let i = 0; i < existingDirectDomains.length; i++) {
@@ -641,9 +714,21 @@ export class AirportSubscriptionParser {
         existingDirectSet.add(norm);
       }
     }
+    for (let i = 0; i < existingDirectExactDomains.length; i++) {
+      const norm: string = existingDirectExactDomains[i].trim().toLowerCase().replace(/^\.+/, '');
+      if (norm.length > 0) {
+        existingDirectSet.add(norm);
+      }
+    }
     const existingProxySet: Set<string> = new Set<string>();
     for (let i = 0; i < existingProxyDomains.length; i++) {
       const norm: string = existingProxyDomains[i].trim().toLowerCase().replace(/^\.+/, '');
+      if (norm.length > 0) {
+        existingProxySet.add(norm);
+      }
+    }
+    for (let i = 0; i < existingProxyExactDomains.length; i++) {
+      const norm: string = existingProxyExactDomains[i].trim().toLowerCase().replace(/^\.+/, '');
       if (norm.length > 0) {
         existingProxySet.add(norm);
       }
@@ -690,6 +775,12 @@ export class AirportSubscriptionParser {
       rules: updatedRules,
       importableDirectDomains: preview.importableDirectDomains.slice(),
       importableProxyDomains: preview.importableProxyDomains.slice(),
+      importableDirectExactDomains: preview.importableDirectExactDomains !== undefined
+        ? preview.importableDirectExactDomains.slice()
+        : [],
+      importableProxyExactDomains: preview.importableProxyExactDomains !== undefined
+        ? preview.importableProxyExactDomains.slice()
+        : [],
       skippedRuleCount: preview.skippedRuleCount,
       conflictCount: conflictCount,
       summaryZh: preview.summaryZh,

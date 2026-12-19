@@ -853,12 +853,16 @@ export class ProfileImportParser {
   public static reconcileClashCompatibilityWithExisting(
     preview: ClashCompatibilityPreview,
     existingDirectDomains: Array<string>,
-    existingProxyDomains: Array<string>
+    existingProxyDomains: Array<string>,
+    existingDirectExactDomains: Array<string> = [],
+    existingProxyExactDomains: Array<string> = []
   ): ClashCompatibilityPreview {
     return AirportSubscriptionParser.reconcileClashCompatibilityWithExisting(
       preview,
       existingDirectDomains,
-      existingProxyDomains
+      existingProxyDomains,
+      existingDirectExactDomains,
+      existingProxyExactDomains
     );
   }
 
