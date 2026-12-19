@@ -1,0 +1,9 @@
+﻿host,window,tcp_watch_seconds,new_established_tcp_tun,new_established_tcp_wifi,new_established_tcp_other,counter_interval_ms,proxy_route_delta,proxy_rx_bytes,direct_route_delta,direct_rx_bytes,other_route_delta,other_rx_bytes,tun_rx_drops_delta,tun_tx_drops_delta,same_epoch,exact_allow_list,ipv4,ipv6
+easyabroad,idle,11.55,0,0,0,12000,0,0,0,0,0,0,0,0,True,True,True,False
+easyabroad,launch,61.1,10,0,0,51608,47,540672,0,0,0,0,0,0,True,True,True,False
+easyabroad,translate_activity,88.12,0,0,0,87125,12,26985738,0,0,0,0,0,0,True,True,True,False
+droitong,idle,9.81,0,0,0,11984,0,0,0,0,0,0,0,0,True,True,True,False
+droitong,installation_activity,85.75,4,0,0,104767,66,349126102,1,0,0,0,0,0,True,True,True,False
+droitong,refresh_activity,86.25,5,0,0,78784,56,4859861,0,0,0,0,0,0,True,True,True,False
+easyabroad,session_total,,,,,,59,27526650,0,0,0,0,0,0,,True,True,False
+droitong,session_total,,,,,,122,353986050,1,0,0,0,0,0,,True,True,False
