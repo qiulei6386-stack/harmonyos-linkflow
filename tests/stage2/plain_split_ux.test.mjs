@@ -470,13 +470,31 @@ describe('2. Single-App Capability Gating: QQ (Unverified & CN-Conflict Safe Pla
     assert.equal(revertedPlain.isPureConservativeDefault, true);
     assert.equal(revertedPlain.explanation, '连接后只管华为浏览器。按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。其他 App 照常上网。');
 
-    // When Huawei Browser is bypassed -> WhatsApp website rule is disabled and offers includeBrowserAndEnableWebRule
+    // When Huawei Browser is bypassed in BYPASS_LIST: default Huawei Browser is excluded (never claimed managed),
+    // remaining unexcluded catalog browsers/containers are recognized honestly, AND safePlan still offers un-excluding Huawei Browser.
     store.setMode(SplitTunnelMode.BYPASS_LIST, false, SELF_BUNDLE);
     store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
     const bypassedBrowserRes = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
-    assert.equal(SplitPlainLanguagePresenter.isBrowserManaged(bypassedBrowserRes), false);
-    const waBlockedPlan = SplitPlainLanguagePresenter.evaluateAppOptionPlan(wa, 'auto', bypassedBrowserRes, store.getAllApps());
+    assert.equal(SplitPlainLanguagePresenter.isDefaultBrowserManaged(bypassedBrowserRes), false);
+    const waPartialPlan = SplitPlainLanguagePresenter.evaluateAppOptionPlan(wa, 'auto', bypassedBrowserRes, store.getAllApps());
+    assert.equal(waPartialPlan.options[1].enabled, true);
+    assert.equal(waPartialPlan.canSelectTargetNode, true);
+    assert.ok(waPartialPlan.statusNotice.includes('华为浏览器'));
+    assert.equal(waPartialPlan.statusNotice.includes('全部 App 用 VPN'), false);
+    assert.equal(waPartialPlan.safePlan.available, true);
+    assert.equal(waPartialPlan.safePlan.actionKind, 'include_browser_for_web');
+
+    // When ALL catalog browsers & containers are excluded in BYPASS_LIST -> fully blocked
+    const remainingCarriers = SplitPlainLanguagePresenter.resolveCapturedWebCarriers(bypassedBrowserRes);
+    const toExclude = remainingCarriers.capturedBrowserBundles.concat(remainingCarriers.capturedContainerBundles);
+    for (const b of toExclude) {
+      store.toggleAppSelection(b, SELF_BUNDLE);
+    }
+    const allExcludedRes = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(SplitPlainLanguagePresenter.isBrowserManaged(allExcludedRes), false);
+    const waBlockedPlan = SplitPlainLanguagePresenter.evaluateAppOptionPlan(wa, 'auto', allExcludedRes, store.getAllApps());
     assert.equal(waBlockedPlan.options[1].enabled, false);
+    assert.equal(waBlockedPlan.canSelectTargetNode, false);
     assert.equal(waBlockedPlan.safePlan.available, true);
     assert.equal(waBlockedPlan.safePlan.actionKind, 'include_browser_for_web');
   });
@@ -664,20 +682,21 @@ describe('4. Offline-Reproduced False-Effective Regressions (Bugs ①–⑤, Bun
     store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
     const beforeWa = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
     assert.ok(beforeWa.blockedApplications.includes('com.huawei.hmos.browser'));
-    assert.equal(SplitPlainLanguagePresenter.isBrowserManaged(beforeWa), false);
+    assert.equal(SplitPlainLanguagePresenter.isDefaultBrowserManaged(beforeWa), false);
 
-    // Force WhatsApp to VPN while browser is explicitly bypassed
+    // Force WhatsApp to VPN while Huawei Browser is explicitly bypassed (other catalog browsers/containers remain unexcluded)
     store.setAppException('cand_007_whatsapp', 'force_vpn', SELF_BUNDLE);
     const afterWa = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
     assert.equal(afterWa.twoLayerAudit.items.length, 1);
     const waAudit = afterWa.twoLayerAudit.items[0];
-    assert.equal(waAudit.effectiveStatus, 'blocked_layer1_not_captured');
+    assert.notEqual(waAudit.effectiveStatus, 'effective_service_rule_shared_container');
+    assert.equal(waAudit.effectiveStatus, 'partial_web_carriers_excluded_in_bypass');
     assert.equal(waAudit.effective, false);
-    assert.equal(waAudit.layer1Ok, false);
+    assert.equal(waAudit.partialEffective, true);
     assert.equal(afterWa.twoLayerAudit.effectiveCount, 0);
     assert.equal(afterWa.twoLayerAudit.conflictCount, 1);
 
-    // Plain rows MUST NOT claim browser took effect, even on a connected session
+    // Plain rows MUST NOT claim Huawei Browser took effect, even on a connected session
     const rows = SplitPlainLanguagePresenter.buildPlainCustomRuleRows(
       afterWa,
       makeSyncStatus(afterWa, { isSessionActive: true, hasReceipt: true }),
@@ -685,13 +704,14 @@ describe('4. Offline-Reproduced False-Effective Regressions (Bugs ①–⑤, Bun
     );
     assert.equal(rows.length, 1);
     assert.equal(rows[0].isEffective, false);
-    assert.equal(rows[0].statusBadge, '已排除浏览器 · 还没生效');
+    assert.equal(rows[0].isPartialEffective, true);
+    assert.ok(rows[0].statusBadge.includes('已排除华为浏览器'));
     assert.ok(rows[0].detailLine.includes('华为浏览器排除在外'));
     assert.equal(rows[0].safePlanActionKind, 'include_browser_for_web');
     assertNoForbiddenJargon(rows[0].statusBadge, 'Bug 1 row badge');
     assertNoForbiddenJargon(rows[0].detailLine, 'Bug 1 row detail');
 
-    // Explicit user action to include browser removes browser from BYPASS_LIST and requires fresh confirmation
+    // Explicit user action to include Huawei Browser removes browser from BYPASS_LIST and requires fresh confirmation
     const fixRes = store.includeBrowserAndEnableWebRule('cand_007_whatsapp', SELF_BUNDLE);
     assert.equal(fixRes.ok, true);
     assert.equal(fixRes.requiresConfirmation, true);

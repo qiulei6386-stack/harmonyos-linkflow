@@ -858,7 +858,9 @@ describe('4. Auto Mode Add/Cancel/Revert, Manual Direct Conflict, BYPASS_LIST Ex
     const xAudit = res.twoLayerAudit.items.find((i) => i.stableId === 'cand_016_x');
     assert.ok(xAudit !== undefined);
     assert.notEqual(xAudit.effectiveStatus, 'effective_service_rule_shared_container');
-    assert.equal(xAudit.effectiveStatus, 'blocked_layer1_not_captured');
+    assert.equal(xAudit.effectiveStatus, 'partial_web_carriers_excluded_in_bypass');
+    assert.equal(xAudit.effective, false);
+    assert.equal(xAudit.partialEffective, true);
   });
 
   test('4.4 Legacy r1 saved store + rule-pack upgrade from r1 to r2 NEVER silently expands scope or auto-enables new services', () => {

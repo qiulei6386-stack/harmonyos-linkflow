@@ -18,6 +18,8 @@ export interface CapturedWebCarrierSummary {
   capturedContainerBundles: Array<string>;
   capturedContainerNames: Array<string>;
   excludedBrowserBundles: Array<string>;
+  excludedBrowserNames?: Array<string>;
+  excludedContainerBundles?: Array<string>;
 }
 
 export interface VerifiedAppIdentityRecord {
@@ -275,32 +277,44 @@ export class AppSearchEngine {
       };
     }
 
-    // BYPASS_LIST
+    // BYPASS_LIST:
+    // Do NOT judge web carrier availability solely by Huawei Browser!
+    // Track excluded browsers & containers explicitly while recognizing remaining unexcluded
+    // catalog browsers (Quark / UC / QQ Browser / Edge...) and containers (DroiTong / EasyAbroad).
+    const excludedBrowserNames: Array<string> = [];
+    const excludedContainerBundles: Array<string> = [];
     for (let i = 0; i < browsers.length; i++) {
       if (blockedApplications.indexOf(browsers[i]) >= 0) {
         excludedBrowserBundles.push(browsers[i]);
+        excludedBrowserNames.push(AppSearchEngine.getCatalogBundleDisplayName(browsers[i]) || '浏览器');
       } else {
         capturedBrowserBundles.push(browsers[i]);
         capturedBrowserNames.push(AppSearchEngine.getCatalogBundleDisplayName(browsers[i]) || '浏览器');
       }
     }
     for (let i = 0; i < containers.length; i++) {
-      if (blockedApplications.indexOf(containers[i]) < 0) {
+      if (blockedApplications.indexOf(containers[i]) >= 0) {
+        excludedContainerBundles.push(containers[i]);
+      } else {
         capturedContainerBundles.push(containers[i]);
         capturedContainerNames.push(AppSearchEngine.getCatalogBundleDisplayName(containers[i]) || '兼容容器');
       }
     }
     const hasDefaultBrowser: boolean = blockedApplications.indexOf(CONSERVATIVE_BROWSER_BUNDLE) < 0;
+    const hasBrowser: boolean = capturedBrowserBundles.length > 0;
+    const hasContainerHost: boolean = capturedContainerBundles.length > 0;
     return {
-      hasBrowser: hasDefaultBrowser,
+      hasBrowser: hasBrowser,
       hasDefaultBrowser: hasDefaultBrowser,
-      hasContainerHost: false,
-      hasAnyWebCarrier: hasDefaultBrowser,
+      hasContainerHost: hasContainerHost,
+      hasAnyWebCarrier: hasBrowser || hasContainerHost,
       capturedBrowserBundles: capturedBrowserBundles,
       capturedBrowserNames: capturedBrowserNames,
       capturedContainerBundles: capturedContainerBundles,
       capturedContainerNames: capturedContainerNames,
-      excludedBrowserBundles: excludedBrowserBundles
+      excludedBrowserBundles: excludedBrowserBundles,
+      excludedBrowserNames: excludedBrowserNames,
+      excludedContainerBundles: excludedContainerBundles
     };
   }
 

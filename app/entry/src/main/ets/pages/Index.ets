@@ -1051,15 +1051,21 @@ struct Index {
       ) {
         this.appliedSplitSnapshot = this.splitStore.captureEditableSnapshot();
         this.appliedSplitResolution = this.splitResolution;
-        if (this.activeRulePackContext === null) {
-          this.activeRulePackContext = this.buildCurrentRulePackContext();
-        }
-        if (this.activeServiceGroupsDoc === null) {
-          this.activeServiceGroupsDoc = this.serviceGroupsDoc;
-        }
         const liveProfileId: string = this.controller.getActiveSessionProfileId();
         if (liveProfileId.length > 0) {
           this.activePrimaryProfileId = liveProfileId;
+          if (this.activeRulePackContext === null) {
+            this.activeRulePackContext = this.buildCurrentRulePackContext();
+          }
+          if (this.activeServiceGroupsDoc === null) {
+            this.activeServiceGroupsDoc = this.serviceGroupsDoc;
+          }
+        } else {
+          // Cold-reattached session without verified live primary node / rule pack snapshot:
+          // leave active predictor metadata empty so route predictor reports unknown instead of draft.
+          this.activePrimaryProfileId = '';
+          this.activeRulePackContext = null;
+          this.activeServiceGroupsDoc = null;
         }
       }
     } else if (
@@ -1330,13 +1336,16 @@ struct Index {
       this.connState === ConnectionState.CONNECTED &&
       this.scopeSyncStatus.hasReceipt
     ) {
-      if (this.appliedSplitResolution !== null) {
+      const hasVerifiedActiveContext: boolean = this.activePrimaryProfileId.trim().length > 0 &&
+        this.activeServiceGroupsDoc !== null &&
+        (this.rulePackContext === null || this.activeRulePackContext !== null);
+      if (hasVerifiedActiveContext && this.appliedSplitResolution !== null) {
         this.activeRouteScope = LocalRoutePredictor.fromEffectiveResolution(
           this.appliedSplitResolution,
           liveIpv6State
         );
         this.activeScopeAvailability = 'available';
-      } else if (this.appliedSplitSnapshot !== null && this.probeService !== null) {
+      } else if (hasVerifiedActiveContext && this.appliedSplitSnapshot !== null && this.probeService !== null) {
         this.activeRouteScope = LocalRoutePredictor.fromEditableSnapshot(
           this.appliedSplitSnapshot,
           this.probeService.getSelfBundleName(),
@@ -1344,7 +1353,7 @@ struct Index {
         );
         this.activeScopeAvailability = 'available';
       } else {
-        // Never substitute draft config when active session snapshot is unavailable!
+        // Never substitute draft config, draft node, or draft rule pack when active session snapshot is unavailable!
         this.activeRouteScope = null;
         this.activeScopeAvailability = 'unavailable_unknown';
       }

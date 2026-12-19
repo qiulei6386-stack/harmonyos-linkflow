@@ -534,5 +534,160 @@ describe('P1 #6: Catalog-derived LocalRoutePredictor, BYPASS_LIST browser honest
     assert.ok(uiSrc.includes('private getRoutePredictorCatalogOptions('));
     assert.ok(uiSrc.includes('private getRoutePredictorWebCarrierOptions('));
     assert.equal(uiSrc.includes('this.quickShortcuts,'), false, 'Invalid quickShortcuts typo must stay fixed');
+    // P1 #5: Priority guide explicitly explains manual proxy uses primary node and overrides dedicated nodes
+    assert.ok(
+      uiSrc.includes('优先于应用/服务专用节点'),
+      'SplitTunnelTabView priority guide must state manual proxy overrides dedicated node'
+    );
+    // P1 #5: BYPASS_LIST routing toggle uses 除已排除应用外的其余应用 instead of 所选应用都走 VPN
+    assert.ok(uiSrc.includes('其余应用都走 VPN'));
+    assert.ok(uiSrc.includes('除已排除应用外的其余应用都走 VPN'));
+  });
+
+  it('P1 #5: BYPASS_LIST recognizes remaining unexcluded browsers/containers when Huawei Browser is excluded, never describes BYPASS_LIST as ALL_APPS, and explains manual-proxy precedence', () => {
+    const carriers = AppSearchEngineMod.AppSearchEngine.resolveCapturedWebCarriers(
+      ProbeModels.SplitTunnelMode.BYPASS_LIST,
+      [],
+      ['com.huawei.hmos.browser']
+    );
+    assert.equal(carriers.hasDefaultBrowser, false);
+    assert.equal(carriers.hasBrowser, true, 'Quark/UC/QQ Browser remain unexcluded in BYPASS_LIST');
+    assert.equal(carriers.hasContainerHost, true, 'DroiTong/EasyAbroad remain unexcluded in BYPASS_LIST');
+    assert.equal(carriers.hasAnyWebCarrier, true);
+    assert.ok(carriers.capturedBrowserBundles.includes('com.quark.ohosbrowser'));
+    assert.ok(carriers.capturedContainerBundles.includes('com.droi.tong'));
+    assert.deepEqual(carriers.excludedBrowserBundles, ['com.huawei.hmos.browser']);
+
+    const store = new SplitTunnelStoreMod.SplitTunnelStore(new MemoryStorage());
+    // Add manual proxy domain to verify precedence warning on dedicated node selection
+    store.addUserDomainException('photos.google.com', 'proxy', SELF_BUNDLE, 'exact');
+    store.setMode(ProbeModels.SplitTunnelMode.BYPASS_LIST, false, SELF_BUNDLE);
+    store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    store.setAppException('cand_007_whatsapp', 'force_vpn', SELF_BUNDLE);
+    const res = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
+
+    const engine = SplitTunnelStoreMod.SplitTunnelStore.getSharedSearchEngine();
+    const waItem = engine.search('WhatsApp', 'all', [], [], false).find((h) => h.candidate.stableId === 'cand_007_whatsapp');
+    assert.ok(waItem);
+    const plan = SplitPlainLanguagePresenterMod.SplitPlainLanguagePresenter.evaluateAppOptionPlan(
+      waItem,
+      'force_vpn',
+      res,
+      [],
+      store.getServiceGroupsDocument()
+    );
+    assert.equal(plan.canSelectTargetNode, true, 'Remaining unexcluded carriers MUST allow dedicated node assignment');
+    assert.equal(plan.options[1].enabled, true);
+    assert.equal(plan.statusNotice.includes('全部 App 用 VPN'), false, 'BYPASS_LIST must NEVER say 全部 App 用 VPN');
+    assert.equal(plan.options[1].effectLine.includes('全部 App 用 VPN'), false);
+    assert.ok(plan.options[1].effectLine.includes('除已排除应用'));
+    assert.ok(plan.nodeAssignmentNote.includes('手动代理网站优先于此处专用节点'));
+    assert.equal(
+      SplitPlainLanguagePresenterMod.SplitPlainLanguagePresenter.findForbiddenJargon(
+        `${plan.statusNotice} ${plan.feasibleNextStep} ${plan.options[1].effectLine} ${plan.nodeAssignmentNote}`
+      ),
+      ''
+    );
+
+    // Pure BYPASS_LIST excluding only WeChat (no browsers excluded) must STILL never say 全部 App 用 VPN
+    const storeWechat = new SplitTunnelStoreMod.SplitTunnelStore(new MemoryStorage());
+    storeWechat.setMode(ProbeModels.SplitTunnelMode.BYPASS_LIST, false, SELF_BUNDLE);
+    storeWechat.toggleAppSelection('com.huawei.hmos.browser', SELF_BUNDLE); // remove Huawei Browser from excluded
+    storeWechat.toggleAppSelection('com.tencent.wechat', SELF_BUNDLE); // exclude WeChat only
+    storeWechat.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+    const wcRes = storeWechat.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    const wcPlan = SplitPlainLanguagePresenterMod.SplitPlainLanguagePresenter.evaluateAppOptionPlan(
+      waItem,
+      'auto',
+      wcRes,
+      [],
+      storeWechat.getServiceGroupsDocument()
+    );
+    assert.equal(wcPlan.statusNotice.includes('全部 App 用 VPN'), false);
+    assert.ok(wcPlan.statusNotice.includes('除已排除应用外的其余应用'));
+    assert.equal(wcPlan.scopeKindBadge.includes('全 App'), false);
+
+    // Precedence note contains zero forbidden jargon and clarifies manual proxy primary > dedicated node
+    const precNote = SplitPlainLanguagePresenterMod.SplitPlainLanguagePresenter.buildRoutingPrecedenceNote(true, true);
+    assert.ok(precNote.includes('手动直连网站'));
+    assert.ok(precNote.includes('手动代理网站'));
+    assert.ok(precNote.includes('优先于应用专用节点'));
+    assert.equal(
+      SplitPlainLanguagePresenterMod.SplitPlainLanguagePresenter.findForbiddenJargon(precNote),
+      ''
+    );
+  });
+
+  it('P1 #5: compareActiveAndDraft NEVER substitutes draft node/rules when active primary or rule pack is missing on cold start', () => {
+    const nodes = [makeFakeNode('node_draft', 'Draft-Node', 'JP')];
+    const scope = {
+      valid: true,
+      mode: ProbeModels.SplitTunnelMode.ALLOW_LIST,
+      trustedApplications: ['com.huawei.hmos.browser'],
+      blockedApplications: [],
+      routingPolicy: 'overseas_proxy',
+      enabledServiceIds: [],
+      userDirectDomains: [],
+      userProxyDomains: [],
+      userDirectExactDomains: [],
+      userProxyExactDomains: [],
+      serviceNodeBindings: [],
+      requiresScopeConfirmation: false,
+      errorMessage: '',
+      ipv6CoverageState: 'disabled_ipv4_only'
+    };
+    const draftPack = {
+      packVersion: 'v2026-draft',
+      source: 'bundled',
+      verifiedSha256: 'abc',
+      cnFullDomains: ['example.cn'],
+      cnDomainSuffixes: ['cn'],
+      cnIpCidrs: []
+    };
+    const draftDoc = SmartRoutingRulesMod.SmartRoutingRules.createBuiltinServiceGroups();
+
+    // 1. Missing activePrimaryProfileId ('') -> MUST return active_snapshot_unavailable instead of using node_draft!
+    const cmpMissingPrimary = LocalRoutePredictorMod.LocalRoutePredictor.compareActiveAndDraft(
+      'example.org',
+      { label: '华为浏览器', bundleName: 'com.huawei.hmos.browser', websiteOnly: false },
+      scope,
+      scope,
+      nodes,
+      'node_draft',
+      draftDoc,
+      'zh-Hans',
+      draftPack,
+      'available',
+      '',
+      draftPack,
+      draftDoc
+    );
+    assert.equal(cmpMissingPrimary.activeAvailability, 'unavailable_unknown');
+    assert.equal(cmpMissingPrimary.activeResult.category, 'active_snapshot_unavailable');
+    assert.equal(cmpMissingPrimary.activeResult.assignedProfileId, '');
+
+    // 2. Missing activeRulePack (null while draft has draftPack) -> MUST return active_snapshot_unavailable!
+    const cmpMissingPack = LocalRoutePredictorMod.LocalRoutePredictor.compareActiveAndDraft(
+      'example.org',
+      { label: '华为浏览器', bundleName: 'com.huawei.hmos.browser', websiteOnly: false },
+      scope,
+      scope,
+      nodes,
+      'node_draft',
+      draftDoc,
+      'zh-Hans',
+      draftPack,
+      'available',
+      'node_draft',
+      null,
+      draftDoc
+    );
+    assert.equal(cmpMissingPack.activeAvailability, 'unavailable_unknown');
+    assert.equal(cmpMissingPack.activeResult.category, 'active_snapshot_unavailable');
+
+    // 3. Disclosure distinguishes rule prediction, observed tunnel total traffic, and verified egress across 3 locales
+    assert.ok(LocalRoutePredictorMod.LocalRoutePredictor.getDisclosureText('zh-Hans').includes('总流量也不能证明'));
+    assert.ok(LocalRoutePredictorMod.LocalRoutePredictor.getDisclosureText('zh-Hant').includes('總流量也不代表'));
+    assert.ok(LocalRoutePredictorMod.LocalRoutePredictor.getDisclosureText('en').includes('total tunnel traffic'));
   });
 });

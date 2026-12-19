@@ -340,12 +340,12 @@ export class LocalRoutePredictor {
 
   public static getDisclosureText(locale: ResolvedAppLocale): string {
     if (locale === 'en') {
-      return 'Local rule prediction only — no network request or DNS query is sent, your input is never saved or logged, and real egress still requires a live test.';
+      return 'Local rule prediction only — no network request or DNS query is sent, your input is never saved or logged. Observed total tunnel traffic alone does not prove a specific app used a specific egress node; real egress requires independent verification.';
     }
     if (locale === 'zh-Hant') {
-      return '僅依本機分流規則推算，未發起任何網路或 DNS 請求，不會儲存或記錄輸入的網址，亦不等同於實測真實出口。';
+      return '僅依本機分流規則推算，未發起任何網路或 DNS 請求，不會儲存或記錄輸入的網址；隧道已觀測到的總流量也不代表特定應用實際經由指定節點出站，真實出口需另行核驗。';
     }
-    return '仅根据本地分流规则推算，未发起任何网络或 DNS 请求，不会保存或记录输入的网址，也不等同于实测真实出口。';
+    return '仅根据本地分流规则推算，未发起任何网络或 DNS 请求，不会保存或记录输入的网址；隧道已观测到的总流量也不能证明某款应用实际走了指定节点，真实出口需另行核验。';
   }
 
   public static buildUnavailableActiveResult(
@@ -860,36 +860,61 @@ export class LocalRoutePredictor {
       locale,
       rulePack
     );
+    let effectiveAvailability: ActiveScopeAvailability = resolvedAvailability;
     let activeResult: LocalRoutePredictionResult | null = null;
     if (resolvedAvailability === 'unavailable_unknown') {
       const activeVer: string = activeRulePack !== undefined && activeRulePack !== null
         ? activeRulePack.packVersion
-        : (rulePack !== null ? rulePack.packVersion : '');
+        : '';
       activeResult = LocalRoutePredictor.buildUnavailableActiveResult(
         draftResult.normalizedTarget,
         locale,
         activeVer
       );
     } else if (resolvedAvailability === 'available' && activeScope !== null) {
-      const effectiveActivePrimary: string = activePrimaryProfileId !== undefined && activePrimaryProfileId.trim().length > 0
-        ? activePrimaryProfileId
-        : primaryProfileId;
-      const effectiveActivePack: LocalRouteRulePackContext | null = activeRulePack !== undefined
-        ? activeRulePack
-        : rulePack;
-      const effectiveActiveServiceDoc: ServiceGroupsDocument = activeServiceDoc !== undefined && activeServiceDoc !== null
-        ? activeServiceDoc
-        : serviceDoc;
-      activeResult = LocalRoutePredictor.predictSingle(
-        rawTarget,
-        appInput,
-        activeScope,
-        availableNodes,
-        effectiveActivePrimary,
-        effectiveActiveServiceDoc,
-        locale,
-        effectiveActivePack
+      const explicitAvailability: boolean = activeAvailability === 'available';
+      const missingActivePrimary: boolean = explicitAvailability
+        ? (activePrimaryProfileId === undefined || activePrimaryProfileId.trim().length === 0)
+        : (activePrimaryProfileId !== undefined && activePrimaryProfileId.trim().length === 0);
+      const missingActiveServiceDoc: boolean = explicitAvailability
+        ? (activeServiceDoc === undefined || activeServiceDoc === null)
+        : (activeServiceDoc !== undefined && activeServiceDoc === null);
+      const missingActiveRulePack: boolean = rulePack !== null && (
+        explicitAvailability
+          ? (activeRulePack === undefined || activeRulePack === null)
+          : (activeRulePack !== undefined && activeRulePack === null)
       );
+
+      if (missingActivePrimary || missingActiveServiceDoc || missingActiveRulePack) {
+        // NEVER silently substitute draft primary node, draft service doc, or draft rule pack
+        // when the live session's active snapshot metadata cannot be verified (e.g. cold reattach).
+        effectiveAvailability = 'unavailable_unknown';
+        activeResult = LocalRoutePredictor.buildUnavailableActiveResult(
+          draftResult.normalizedTarget,
+          locale,
+          activeRulePack !== undefined && activeRulePack !== null ? activeRulePack.packVersion : ''
+        );
+      } else {
+        const effectiveActivePrimary: string = activePrimaryProfileId !== undefined && activePrimaryProfileId.trim().length > 0
+          ? activePrimaryProfileId
+          : primaryProfileId;
+        const effectiveActivePack: LocalRouteRulePackContext | null = activeRulePack !== undefined
+          ? activeRulePack
+          : rulePack;
+        const effectiveActiveServiceDoc: ServiceGroupsDocument = activeServiceDoc !== undefined && activeServiceDoc !== null
+          ? activeServiceDoc
+          : serviceDoc;
+        activeResult = LocalRoutePredictor.predictSingle(
+          rawTarget,
+          appInput,
+          activeScope,
+          availableNodes,
+          effectiveActivePrimary,
+          effectiveActiveServiceDoc,
+          locale,
+          effectiveActivePack
+        );
+      }
     }
 
     const differsFromActive: boolean = activeResult !== null && (
@@ -903,7 +928,7 @@ export class LocalRoutePredictor {
     return {
       normalizedTarget: draftResult.normalizedTarget,
       appLabel: appInput.label,
-      activeAvailability: resolvedAvailability,
+      activeAvailability: effectiveAvailability,
       activeResult: activeResult,
       draftResult: draftResult,
       differsFromActive: differsFromActive,

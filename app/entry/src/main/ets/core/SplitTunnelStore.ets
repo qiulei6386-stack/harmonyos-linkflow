@@ -57,6 +57,7 @@ export type AppExceptionPolicy = 'auto' | 'force_vpn' | 'force_direct';
 export type AppExceptionEffectiveStatus =
   | 'effective_native_and_core'
   | 'effective_service_rule_shared_container'
+  | 'partial_web_carriers_excluded_in_bypass'
   | 'partial_overridden_by_user_direct'
   | 'blocked_overridden_by_user_direct'
   | 'blocked_designated_only_no_proxy_rules'
@@ -5391,8 +5392,7 @@ export class SplitTunnelStore {
           const itemTargetName: string = this.getAppTargetProfileName(ex.stableId);
           if (!sharedContainerCaptured) {
             conflictCount += 1;
-            const excludedByBypass: boolean = this.mode === SplitTunnelMode.BYPASS_LIST &&
-              this.selectedBundles.indexOf(DEFAULT_CONSERVATIVE_BUNDLE) >= 0;
+            const excludedByBypass: boolean = this.mode === SplitTunnelMode.BYPASS_LIST;
             items.push({
               stableId: cand.stableId,
               name: cand.name,
@@ -5411,10 +5411,10 @@ export class SplitTunnelStore {
               overriddenRuleDomains: [],
               remainingProxyDomains: [],
               reasonZh: excludedByBypass
-                ? `当前“排除所选应用”已将华为浏览器排除在外，浏览器里的 ${cand.name} 网站流量不会进入隧道，设置尚未生效。`
+                ? `当前“排除所选应用”已将全部已收录浏览器和兼容容器排除在外，${cand.name} 对应网站流量不会进入隧道，设置尚未生效。`
                 : `当前未将浏览器或兼容容器纳入管理范围，${cand.name} 对应网站流量不会进入隧道，设置尚未生效。`,
               feasibleActionZh: excludedByBypass
-                ? '将华为浏览器移出排除列表，即可让浏览器里的该网站走 VPN。'
+                ? '将需要使用的浏览器或兼容容器移出排除列表，即可让对应网站走 VPN。'
                 : '将浏览器或兼容容器纳入管理范围，即可让对应网站规则生效。',
               disambiguationNoteZh: cand.disambiguationNoteZh,
               targetProfileId: itemTargetPid,
@@ -5478,6 +5478,49 @@ export class SplitTunnelStore {
                 targetProfileId: itemTargetPid,
                 targetProfileName: itemTargetName
               });
+            } else if (
+              this.mode === SplitTunnelMode.BYPASS_LIST &&
+              webCarriers.excludedBrowserBundles.length > 0
+            ) {
+              // Partial web-carrier exclusion in BYPASS_LIST (e.g. Huawei Browser excluded while Quark/UC/QQ/DroiTong/EasyAbroad remain active):
+              // NEVER claim Huawei Browser took effect, and honestly surface remaining unexcluded carriers!
+              conflictCount += 1;
+              const nodeSuffixZh: string = itemTargetName.length > 0
+                ? `，并指定通过「${itemTargetName}」联网`
+                : '';
+              const excludedNames: string = webCarriers.excludedBrowserNames !== undefined &&
+                webCarriers.excludedBrowserNames.length > 0
+                ? webCarriers.excludedBrowserNames.join('、')
+                : '华为浏览器';
+              const remainingNames: string = webCarriers.capturedBrowserNames
+                .concat(webCarriers.capturedContainerNames)
+                .slice(0, 4)
+                .join('、');
+              items.push({
+                stableId: cand.stableId,
+                name: cand.name,
+                category: cand.category,
+                policy: ex.policy,
+                identityStatus: idStatus,
+                verifiedBundleName: '',
+                installStateZh: installZh,
+                effectiveStatus: 'partial_web_carriers_excluded_in_bypass',
+                effective: false,
+                partialEffective: true,
+                layer1Ok: true,
+                layer2Ok: true,
+                linkedServiceIds: cand.linkedServiceIds.slice(),
+                conflictingDirectDomains: [],
+                overriddenRuleDomains: [],
+                remainingProxyDomains: [],
+                reasonZh: `已将${excludedNames}排除在外（其中的 ${cand.name} 网站不会走 VPN），但其余未排除的浏览器或容器（如 ${remainingNames}）里的对应网站会按规则走 VPN${nodeSuffixZh}。`,
+                feasibleActionZh: !webCarriers.hasDefaultBrowser
+                  ? '若你使用华为浏览器访问该网站，可将其移出排除列表；若使用未排除的浏览器或容器则可直接生效。'
+                  : '若你使用已排除的浏览器访问该网站，可将其移出排除列表。',
+                disambiguationNoteZh: cand.disambiguationNoteZh,
+                targetProfileId: itemTargetPid,
+                targetProfileName: itemTargetName
+              });
             } else {
               effectiveCount += 1;
               const nodeSuffixZh: string = itemTargetName.length > 0
@@ -5491,6 +5534,8 @@ export class SplitTunnelStore {
               } else if (this.mode === SplitTunnelMode.ALLOW_LIST && webCarriers.hasBrowser && webCarriers.hasContainerHost) {
                 const names: string = webCarriers.capturedBrowserNames.concat(webCarriers.capturedContainerNames).join('、');
                 carrierReasonZh = `独立服务规则已就绪（经${names}）：仅影响已选范围里的 ${cand.name} 对应连接${nodeSuffixZh}，不影响未选中的其他应用。`;
+              } else if (this.mode === SplitTunnelMode.BYPASS_LIST) {
+                carrierReasonZh = `独立服务规则已就绪（除已排除应用外的其余应用）：未排除的浏览器与容器访问 ${cand.name} 对应域名时将按此规则走代理${nodeSuffixZh}，已排除应用保持直连。`;
               } else if (this.mode === SplitTunnelMode.ALL_APPS) {
                 carrierReasonZh = `独立服务规则已就绪（全应用模式）：手机上所有应用访问 ${cand.name} 对应域名时都会按此规则走代理${nodeSuffixZh}。`;
               }

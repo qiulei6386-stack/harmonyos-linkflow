@@ -2406,7 +2406,7 @@ export struct SplitTunnelTabView {
                   .fontWeight(600)
                   .fontColor(this.palette().textPrimary)
                   .width('100%')
-                Text('1. 用户手动直连网站（直连 + 本地 DNS）\n2. 用户手动代理网站（代理 + 远端加密 DNS）\n3. 局域网与私网地址 / 本地域名（直连 + 本地 DNS）\n4. 已勾选海外服务规则组（代理 + 远端加密 DNS）\n5. 国内域名与国内 BGP IPv4/IPv6 地址段（直连 + 本地 DNS）\n6. 其余与未识别流量：按上方默认策略转发')
+                Text('1. 用户手动直连网站（最高优先：直连 + 本地 DNS）\n2. 用户手动代理网站（走当前主节点 + 远端加密 DNS，优先于应用/服务专用节点）\n3. 局域网与私网地址 / 本地域名（直连 + 本地 DNS）\n4. 已勾选海外服务规则与专用节点指定（精确域名优先于泛域名，各走对应出口与远端 DNS）\n5. 国内域名与国内 BGP IPv4/IPv6 地址段（直连 + 本地 DNS）\n6. 其余与未识别流量：按上方默认策略转发')
                   .fontSize(11)
                   .lineHeight(18)
                   .fontColor(this.palette().textSecondary)
@@ -3448,8 +3448,20 @@ export struct SplitTunnelTabView {
                   this.buildContainerHostCard(preset, this.containerHostCardStatus(preset))
                 }, (preset: ContainerHostPresetDef) => `container_${preset.id}_${this.isContainerHostSelected(preset.id)}_${this.routingPolicy}_${this.isContainerHostApplied(preset)}_${this.pendingChangePreview.hasPendingChanges}_${this.isVerifyingConnection}_${this.isReattachTimedOut}_${this.connectionState}_${this.getProbedEntryStatus(preset.stableId)}`)
 
-                if (this.selectedPresetApps.length > 1) {
+                if (this.splitMode === SplitTunnelMode.ALLOW_LIST && this.selectedPresetApps.length > 1) {
                   Text(`当前已多选 ${this.selectedPresetApps.length} 款应用，同一方式（${this.routingPolicy === 'global_proxy' ? '所选应用都走 VPN' : '按网站自动选择直连或 VPN'}）统一适用于全部勾选项。`)
+                    .fontSize(11)
+                    .lineHeight(16)
+                    .fontColor(this.palette().warnAmber)
+                    .width('100%')
+                } else if (this.splitMode === SplitTunnelMode.BYPASS_LIST && this.selectedPresetApps.length > 0) {
+                  Text(`当前已排除 ${this.selectedPresetApps.length} 款应用直接上网，同一方式（${this.routingPolicy === 'global_proxy' ? '其余未排除应用都走 VPN' : '除已排除应用外按网站自动选择直连或 VPN'}）适用于除已排除应用外的其余应用。`)
+                    .fontSize(11)
+                    .lineHeight(16)
+                    .fontColor(this.palette().warnAmber)
+                    .width('100%')
+                } else if (this.splitMode === SplitTunnelMode.ALL_APPS) {
+                  Text(`当前为全部应用模式，同一方式（${this.routingPolicy === 'global_proxy' ? '全部应用都走 VPN' : '全部应用按网站自动选择直连或 VPN'}）适用于手机上全部应用。`)
                     .fontSize(11)
                     .lineHeight(16)
                     .fontColor(this.palette().warnAmber)
@@ -3678,9 +3690,13 @@ export struct SplitTunnelTabView {
               }
 
               if (this.showPresetAppPicker) {
-                // Routing mode toggle strictly for the checked apps (never switches to ALL_APPS)
+                // Routing mode toggle strictly scoped to the current SplitTunnelMode (never implies ALL_APPS in BYPASS_LIST)
                 Row({ space: 8 }) {
-                  Button('所选应用都走 VPN')
+                  Button(
+                    this.splitMode === SplitTunnelMode.BYPASS_LIST
+                      ? '其余应用都走 VPN'
+                      : (this.splitMode === SplitTunnelMode.ALL_APPS ? '全部应用都走 VPN' : '所选应用都走 VPN')
+                  )
                     .layoutWeight(1)
                     .constraintSize({ minHeight: 38 })
                     .fontSize(12)
@@ -3689,7 +3705,11 @@ export struct SplitTunnelTabView {
                     .backgroundColor(this.routingPolicy === 'global_proxy' ? this.palette().buttonBlue : this.palette().bgCardSubtle)
                     .border({ width: 1, color: this.routingPolicy === 'global_proxy' ? this.palette().primaryBlue : this.palette().borderHairline })
                     .borderRadius(ThemeMetrics.INNER_RADIUS)
-                    .accessibilityText('所选应用都走 VPN')
+                    .accessibilityText(
+                      this.splitMode === SplitTunnelMode.BYPASS_LIST
+                        ? '除已排除应用外的其余应用都走 VPN'
+                        : (this.splitMode === SplitTunnelMode.ALL_APPS ? '全部应用都走 VPN' : '所选应用都走 VPN')
+                    )
                     .onClick(() => {
                       this.onSetManualRoutingPolicy('global_proxy');
                     })
@@ -3709,9 +3729,19 @@ export struct SplitTunnelTabView {
                 }
                 .width('100%')
 
-                Text(this.routingPolicy === 'global_proxy'
-                  ? '所选应用都走 VPN：仅对已勾选应用生效（仅本地局域网保持直连），节点故障不自动直连；未勾选的其他应用不受影响。'
-                  : '按网站自动选择直连或 VPN：仅对已勾选应用生效，国内网站与局域网直连，其他海外网站自动走 VPN；未勾选的其他应用不受影响。')
+                Text(
+                  this.splitMode === SplitTunnelMode.BYPASS_LIST
+                    ? (this.routingPolicy === 'global_proxy'
+                      ? '除已排除应用外的其余应用都走 VPN（仅本地局域网保持直连），节点故障不自动直连；已排除应用直接上网。'
+                      : '除已排除应用外的其余应用按网站自动选择直连或 VPN：国内网站与局域网直连，其他海外网站自动走 VPN；已排除应用直接上网。')
+                    : (this.splitMode === SplitTunnelMode.ALL_APPS
+                      ? (this.routingPolicy === 'global_proxy'
+                        ? '手机上全部应用都走 VPN（仅本地局域网保持直连），节点故障不自动直连。'
+                        : '手机上全部应用按网站自动选择直连或 VPN：国内网站与局域网直连，其他海外网站自动走 VPN。')
+                      : (this.routingPolicy === 'global_proxy'
+                        ? '所选应用都走 VPN：仅对已勾选应用生效（仅本地局域网保持直连），节点故障不自动直连；未勾选的其他应用不受影响。'
+                        : '按网站自动选择直连或 VPN：仅对已勾选应用生效，国内网站与局域网直连，其他海外网站自动走 VPN；未勾选的其他应用不受影响。'))
+                )
                   .fontSize(10)
                   .lineHeight(15)
                   .fontColor(this.palette().textMuted)
