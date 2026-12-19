@@ -1,0 +1,1542 @@
+diff --git a/app/entry/src/main/ets/core/LocaleManager.ets b/app/entry/src/main/ets/core/LocaleManager.ets
+index 96e68058c9dc920727279f7ab2f22e1d3087a68c..136943f88934dfeee2588f1bd08f13edef04608c 100644
+--- a/app/entry/src/main/ets/core/LocaleManager.ets
++++ b/app/entry/src/main/ets/core/LocaleManager.ets
+@@ -146,6 +146,20 @@ export interface LocalizedStringsBundle {
+   subCheckNeedsSavedUrl: string;
+   profilesAvailableOnly: string;
+   splitTitle: string;
++  simpleSmartHint: string;
++  simpleSmartUnverified: string;
++  simpleSmartReview: string;
++  simpleSmartApps: string;
++  simpleSmartRules: string;
++  simpleSmartEnableTitle: string;
++  simpleSmartEnableBody: string;
++  simpleSmartDisableTitle: string;
++  simpleSmartBrowserBody: string;
++  simpleSmartConfirmOn: string;
++  simpleSmartConfirmOff: string;
++  simpleSmartCancel: string;
++  simpleSmartReconnect: string;
++  simpleSmartNoChange: string;
+   splitChooseAppsAction: string;
+   splitCustomAppAction: string;
+   splitAdvancedAction: string;
+@@ -588,6 +602,20 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
+   subCheckNeedsSavedUrl: '这个订阅没有保存更新地址，无法自动检查。重新导入并选择保存地址后再开启。',
+   profilesAvailableOnly: '仅看可用',
+   splitTitle: '智能分流',
++  simpleSmartHint: '仅出境易、卓易通和华为浏览器按网站自动分流。',
++  simpleSmartUnverified: '暂时无法确认实际范围',
++  simpleSmartReview: '有修改待确认，请打开高级设置',
++  simpleSmartApps: '应用与节点',
++  simpleSmartRules: '网站与规则',
++  simpleSmartEnableTitle: '开启智能分流？',
++  simpleSmartEnableBody: '仅出境易、卓易通和华为浏览器按网站自动分流，其他应用直连。容器内的后台请求也会参与。',
++  simpleSmartDisableTitle: '关闭智能分流？',
++  simpleSmartBrowserBody: '关闭后只让华为浏览器参与分流，其他应用直连。',
++  simpleSmartConfirmOn: '确认开启',
++  simpleSmartConfirmOff: '确认关闭',
++  simpleSmartCancel: '取消',
++  simpleSmartReconnect: '重新连接并生效',
++  simpleSmartNoChange: '设置未改变，请重试。',
+   splitChooseAppsAction: '选择应用',
+   splitCustomAppAction: '单独设置应用',
+   splitAdvancedAction: '高级设置',
+@@ -1007,6 +1035,20 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
+   subCheckNeedsSavedUrl: '這個訂閱沒有儲存更新網址，無法自動檢查。重新匯入並選擇儲存網址後再開啟。',
+   profilesAvailableOnly: '僅看可用',
+   splitTitle: '智慧分流',
++  simpleSmartHint: '僅出境易、卓易通和華為瀏覽器依網站自動分流。',
++  simpleSmartUnverified: '暫時無法確認實際範圍',
++  simpleSmartReview: '有變更待確認，請開啟進階設定',
++  simpleSmartApps: '應用與節點',
++  simpleSmartRules: '網站與規則',
++  simpleSmartEnableTitle: '開啟智慧分流？',
++  simpleSmartEnableBody: '僅出境易、卓易通和華為瀏覽器依網站自動分流，其他應用程式直連。容器內的背景請求也會參與。',
++  simpleSmartDisableTitle: '關閉智慧分流？',
++  simpleSmartBrowserBody: '關閉後只有華為瀏覽器參與分流，其他應用程式直連。',
++  simpleSmartConfirmOn: '確認開啟',
++  simpleSmartConfirmOff: '確認關閉',
++  simpleSmartCancel: '取消',
++  simpleSmartReconnect: '重新連線並生效',
++  simpleSmartNoChange: '設定未變更，請再試一次。',
+   splitChooseAppsAction: '選擇應用',
+   splitCustomAppAction: '單獨設定應用',
+   splitAdvancedAction: '進階設定',
+@@ -1426,6 +1468,20 @@ const EN_BUNDLE: LocalizedStringsBundle = {
+   subCheckNeedsSavedUrl: 'The update address of this subscription was not saved, so it cannot be checked automatically. Import it again and choose to save the address.',
+   profilesAvailableOnly: 'Reachable Only',
+   splitTitle: 'Smart Routing',
++  simpleSmartHint: 'Route only EasyAbroad, DroiTong and Huawei Browser by website.',
++  simpleSmartUnverified: 'Cannot verify which apps are covered yet',
++  simpleSmartReview: 'Open Advanced to confirm your changes',
++  simpleSmartApps: 'Apps & Nodes',
++  simpleSmartRules: 'Websites & Rules',
++  simpleSmartEnableTitle: 'Turn on Smart Routing?',
++  simpleSmartEnableBody: 'Route only EasyAbroad, DroiTong and Huawei Browser by website, including background requests inside the containers. Other apps connect directly.',
++  simpleSmartDisableTitle: 'Turn off Smart Routing?',
++  simpleSmartBrowserBody: 'Only Huawei Browser will use routing. Other apps will connect directly.',
++  simpleSmartConfirmOn: 'Turn On',
++  simpleSmartConfirmOff: 'Turn Off',
++  simpleSmartCancel: 'Cancel',
++  simpleSmartReconnect: 'Reconnect & Apply',
++  simpleSmartNoChange: 'Settings are unchanged. Please try again.',
+   splitChooseAppsAction: 'Choose Apps',
+   splitCustomAppAction: 'Per-App Rule',
+   splitAdvancedAction: 'Advanced',
+diff --git a/app/entry/src/main/ets/core/SplitTunnelStore.ets b/app/entry/src/main/ets/core/SplitTunnelStore.ets
+index 698b02796d26130873eedbe4fb97bad37ebb1e9e..d1d6582f1e075be512c11c23013d1337517cfe4d 100644
+--- a/app/entry/src/main/ets/core/SplitTunnelStore.ets
++++ b/app/entry/src/main/ets/core/SplitTunnelStore.ets
+@@ -51,6 +51,7 @@ export const CONTAINER_RECOMMENDED_SERVICE_IDS: Array<string> = [
+ 
+ export const SPLIT_TUNNEL_STORAGE_KEY: string = 'linkflow_split_tunnel_v1.json';
+ export const DEFAULT_CONSERVATIVE_BUNDLE: string = CONSERVATIVE_BROWSER_BUNDLE;
++const SIMPLE_SMART_BUNDLES: Array<string> = ['com.easy.hmos.abroad', 'com.droi.tong', DEFAULT_CONSERVATIVE_BUNDLE];
+ 
+ export type AppExceptionPolicy = 'auto' | 'force_vpn' | 'force_direct';
+ 
+@@ -93,6 +94,15 @@ export interface AppServiceNodeBinding {
+   dnsServerTag: string;
+ }
+ 
++/** Previous application scope only. Rules, favorites and node assignments stay live. */
++export interface SimpleSmartOrigin {
++  mode: SplitTunnelMode;
++  selectedBundles: Array<string>;
++  routingPolicy: RoutingFallbackPolicy;
++  scopeKey: string;
++  manualPresetSelections: Array<ManualPresetSelectionRecord>;
++}
++
+ export interface PreSafePlanScopeSnapshot {
+   mode: SplitTunnelMode;
+   selectedBundles: Array<string>;
+@@ -369,6 +379,7 @@ interface StoredSplitTunnelDocument {
+   manualPresetSelections?: Array<ManualPresetSelectionRecord>;
+   preManualPresetSnapshot?: SplitEditableSnapshot | null;
+   conservativeScopeBaseline?: ConservativeScopeBaselineRecord | null;
++  simpleSmartOrigin?: SimpleSmartOrigin | null;
+   updatedAtMs: number;
+ }
+ 
+@@ -440,6 +451,7 @@ export interface DeletedProfileCleanupResult {
+ }
+ 
+ export interface SplitEditableSnapshot {
++  simpleSmartOrigin?: SimpleSmartOrigin | null;
+   mode: SplitTunnelMode;
+   selectedBundles: Array<string>;
+   routingPolicy: RoutingFallbackPolicy;
+@@ -782,6 +794,7 @@ export class SplitTunnelStore {
+   private preferredContainerServiceIds: Array<string> = [];
+   private manualPresetSelections: Array<ManualPresetSelectionRecord> = [];
+   private preManualPresetSnapshot: SplitEditableSnapshot | null = null;
++  private simpleSmartOrigin: SimpleSmartOrigin | null = null;
+   private conservativeScopeBaseline: ConservativeScopeBaselineRecord | null = null;
+   private manualSeq: number = 0;
+ 
+@@ -946,6 +959,7 @@ export class SplitTunnelStore {
+       this.preManualPresetSnapshot = parsed.preManualPresetSnapshot !== undefined && parsed.preManualPresetSnapshot !== null
+         ? this.sanitizeEditableSnapshot(parsed.preManualPresetSnapshot)
+         : null;
++      this.simpleSmartOrigin = this.hasConfirmedSmartScope() ? this.copySimpleSmartOrigin(parsed.simpleSmartOrigin) : null;
+       const liveBaseline: ConservativeScopeBaselineRecord | null = this.computeConservativeScopeBaseline();
+       this.conservativeScopeBaseline = liveBaseline !== null
+         ? liveBaseline
+@@ -982,6 +996,7 @@ export class SplitTunnelStore {
+     this.preferredContainerServiceIds = [];
+     this.manualPresetSelections = [];
+     this.preManualPresetSnapshot = null;
++    this.simpleSmartOrigin = null;
+     this.conservativeScopeBaseline = null;
+     if (persistNow) {
+       this.persist();
+@@ -3745,6 +3760,198 @@ export class SplitTunnelStore {
+     return this.setAppException(stableId, 'force_vpn', selfBundleName);
+   }
+ 
++  public static isSimpleSmartScope(mode: SplitTunnelMode, policy: RoutingFallbackPolicy, trusted: Array<string>): boolean {
++    return mode === SplitTunnelMode.ALLOW_LIST && policy === 'overseas_proxy' &&
++      trusted.length === SIMPLE_SMART_BUNDLES.length &&
++      SIMPLE_SMART_BUNDLES.every((name: string): boolean => trusted.indexOf(name) >= 0);
++  }
++
++  private hasConfirmedSmartScope(): boolean {
++    return this.confirmedScopeSnapshot !== null && SplitTunnelStore.isSimpleSmartScope(this.confirmedScopeSnapshot.mode,
++      this.confirmedScopeSnapshot.routingPolicy, this.confirmedScopeSnapshot.trustedApplications);
++  }
++
++  // Same preset validation as the advanced checkboxes. No discovery, inferred app or extra host.
++  private selectSimpleSmartPresets(selfBundleName: string): boolean {
++    this.manualPresetSelections = [];
++    for (let i = 0; i < SIMPLE_SMART_BUNDLES.length; i++) {
++      const name: string = SIMPLE_SMART_BUNDLES[i];
++      const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateByPresetBundleName(name);
++      if (cand === null || AppSearchEngine.resolveSelectablePresetBundle(cand) !== name ||
++        !AppSearchEngine.isKnownCatalogBundleName(name) || name === selfBundleName.trim()) {
++        return false;
++      }
++      this.upsertManualPresetSelectionRecord(cand, name);
++    }
++    this.mode = SplitTunnelMode.ALLOW_LIST;
++    this.selectedBundles = SIMPLE_SMART_BUNDLES.slice();
++    this.routingPolicy = 'overseas_proxy';
++    return true;
++  }
++
++  private simpleSmartScopeKey(mode: SplitTunnelMode, bundles: Array<string>, policy: RoutingFallbackPolicy): string {
++    const scope: CanonicalSplitScope = SplitScopeFingerprint.canonicalize(mode,
++      mode === SplitTunnelMode.ALLOW_LIST ? bundles : [],
++      mode === SplitTunnelMode.BYPASS_LIST ? bundles : [], '', policy, [], [], []);
++    return SplitScopeFingerprint.computeFingerprint(scope);
++  }
++
++  // Never filter a partially stale exclusion list: removing even one exclusion widens the tunnel.
++  private copySimpleSmartOrigin(raw: SimpleSmartOrigin | null | undefined): SimpleSmartOrigin | null {
++    if (raw === null || raw === undefined || !Array.isArray(raw.selectedBundles) ||
++      raw.selectedBundles.length > API26_MAX_SPLIT_APPS ||
++      (raw.mode !== SplitTunnelMode.ALLOW_LIST && raw.mode !== SplitTunnelMode.BYPASS_LIST &&
++        raw.mode !== SplitTunnelMode.ALL_APPS) ||
++      (raw.routingPolicy !== 'overseas_proxy' && raw.routingPolicy !== 'global_proxy' &&
++        raw.routingPolicy !== 'designated_only') ||
++      SplitTunnelStore.isSimpleSmartScope(raw.mode, raw.routingPolicy, raw.selectedBundles) ||
++      !Array.isArray(raw.manualPresetSelections) || raw.manualPresetSelections.length > API26_MAX_SPLIT_APPS ||
++      (raw.mode === SplitTunnelMode.ALLOW_LIST && raw.selectedBundles.length === 0)) {
++      return null;
++    }
++    const names: Array<string> = [];
++    for (let i = 0; i < raw.selectedBundles.length; i++) {
++      const name: string = raw.selectedBundles[i];
++      if (typeof name !== 'string' || !VpnConfigRules.isValidBundleName(name) || names.indexOf(name) >= 0) {
++        return null;
++      }
++      names.push(name);
++    }
++    if (raw.scopeKey !== this.simpleSmartScopeKey(raw.mode, names, raw.routingPolicy)) {
++      return null;
++    }
++    for (let i = 0; i < raw.manualPresetSelections.length; i++) {
++      if (!raw.manualPresetSelections[i] || typeof raw.manualPresetSelections[i].bundleName !== 'string') {
++        return null;
++      }
++    }
++    const presets: Array<ManualPresetSelectionRecord> = this.sanitizeManualPresetSelections(raw.manualPresetSelections);
++    if (presets.length !== raw.manualPresetSelections.length) {
++      return null;
++    }
++    return { mode: raw.mode, selectedBundles: names, routingPolicy: raw.routingPolicy, scopeKey: raw.scopeKey,
++      manualPresetSelections: presets };
++  }
++
++  private restorableSimpleSmartOrigin(): SimpleSmartOrigin | null {
++    if (!SplitTunnelStore.isSimpleSmartScope(this.mode, this.routingPolicy, this.selectedBundles) ||
++      !this.hasConfirmedSmartScope()) {
++      return null;
++    }
++    const origin: SimpleSmartOrigin | null = this.copySimpleSmartOrigin(this.simpleSmartOrigin);
++    if (origin === null) {
++      return null;
++    }
++    const known: Map<string, string> = this.getKnownBundleNameMap();
++    for (let i = 0; i < origin.selectedBundles.length; i++) {
++      const name: string = origin.selectedBundles[i];
++      if (!known.has(name)) {
++        return null;
++      }
++    }
++    return origin;
++  }
++
++  public getSimpleSmartOffTarget(): string {
++    return this.restorableSimpleSmartOrigin() === null ? 'browser' : 'restore';
++  }
++
++  public getSimpleSmartOffSummary(locale: string = 'zh-Hans'): string {
++    const origin: SimpleSmartOrigin | null = this.restorableSimpleSmartOrigin();
++    const en: boolean = locale.startsWith('en');
++    const hant: boolean = locale === 'zh-Hant';
++    if (origin === null) {
++      return en ? 'Huawei Browser only, routed by website' :
++        (hant ? '僅華為瀏覽器，按網站自動分流' : '仅华为浏览器，按网站自动分流');
++    }
++    const count: number = origin.selectedBundles.length;
++    let scope: string = en ? 'All apps on this phone' : (hant ? '手機上的全部應用' : '手机上的全部应用');
++    if (origin.mode === SplitTunnelMode.ALLOW_LIST) {
++      if (count === 1 && origin.selectedBundles[0] === DEFAULT_CONSERVATIVE_BUNDLE) {
++        scope = en ? 'Huawei Browser only' : (hant ? '僅華為瀏覽器' : '仅华为浏览器');
++      } else {
++        scope = en ? `Only the ${count} previously selected ${count === 1 ? 'app' : 'apps'}` :
++          (hant ? `僅原來選中的 ${count} 個應用` : `仅原来选中的 ${count} 个应用`);
++      }
++    } else if (origin.mode === SplitTunnelMode.BYPASS_LIST && count > 0) {
++      scope = en ? `All apps except the ${count} previously excluded ${count === 1 ? 'app' : 'apps'}` :
++        (hant ? `排除原來的 ${count} 個應用，其餘應用` : `排除原来的 ${count} 个应用，其余应用`);
++    }
++    if (en) {
++      const strategy: string = origin.routingPolicy === 'global_proxy' ? 'all traffic through the node' :
++        (origin.routingPolicy === 'designated_only' ? 'only specified websites through the node' : 'routed by website');
++      return `${scope}, ${strategy}`;
++    }
++    if (hant) {
++      const strategy: string = origin.routingPolicy === 'global_proxy' ? '全部透過節點連線' :
++        (origin.routingPolicy === 'designated_only' ? '只有指定網站透過節點連線' : '按網站自動分流');
++      return `${scope}，${strategy}`;
++    }
++    const policy: string = origin.routingPolicy === 'global_proxy' ? '全部通过节点联网' :
++      (origin.routingPolicy === 'designated_only' ? '只有指定网站通过节点联网' : '按网站自动分流');
++    return `${scope}，${policy}`;
++  }
++
++  /**
++   * Called only after the user confirms the displayed scope. Never persist an intermediate draft,
++   * reuse the advanced undo slots, or bind unrelated pending edits to the simple confirmation.
++   */
++  public applySimpleSmartChoice(enable: boolean, selfBundleName: string = ''): SplitMutationResult {
++    const before: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
++    if (!before.valid || before.requiresScopeConfirmation) {
++      return { ok: false, errorMessage: before.requiresScopeConfirmation ?
++        '请先在高级设置中确认或取消待处理的更改。' : '请先在高级设置中检查原分流设置。',
++        affectedCount: 0, skippedUnverifiedCount: 0, requiresConfirmation: before.requiresScopeConfirmation };
++    }
++    const active: boolean = SplitTunnelStore.isSimpleSmartScope(before.mode, before.routingPolicy, before.trustedApplications);
++    if (enable === active) {
++      return { ok: true, errorMessage: '', affectedCount: 0, skippedUnverifiedCount: 0, requiresConfirmation: false };
++    }
++    const previous: SplitEditableSnapshot = this.captureEditableSnapshot();
++    let committed: boolean = false;
++    let errorMessage: string = '分流范围校验失败，已保留原设置。';
++    try {
++      if (enable) {
++        const origin: SimpleSmartOrigin = {
++          mode: this.mode, selectedBundles: this.selectedBundles.slice(), routingPolicy: this.routingPolicy,
++          manualPresetSelections: this.cloneManualPresetSelections(this.manualPresetSelections),
++          scopeKey: this.simpleSmartScopeKey(this.mode, this.selectedBundles, this.routingPolicy)
++        };
++        this.simpleSmartOrigin = this.copySimpleSmartOrigin(origin);
++        if (this.simpleSmartOrigin === null || !this.selectSimpleSmartPresets(selfBundleName)) {
++          return { ok: false, errorMessage: errorMessage, affectedCount: 0,
++            skippedUnverifiedCount: 0, requiresConfirmation: false };
++        }
++      } else {
++        const origin: SimpleSmartOrigin | null = this.restorableSimpleSmartOrigin();
++        this.mode = origin === null ? SplitTunnelMode.ALLOW_LIST : origin.mode;
++        this.selectedBundles = origin === null ? [DEFAULT_CONSERVATIVE_BUNDLE] : origin.selectedBundles.slice();
++        this.routingPolicy = origin === null ? 'overseas_proxy' : origin.routingPolicy;
++        this.manualPresetSelections = origin === null ? [] : origin.manualPresetSelections;
++        this.syncManualPresetRecordsToSelectedBundles();
++        this.simpleSmartOrigin = null;
++      }
++      this.bindCurrentScope(selfBundleName);
++      const target: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
++      const exact: boolean = SplitTunnelStore.isSimpleSmartScope(target.mode, target.routingPolicy, target.trustedApplications);
++      if (exact === enable && (!enable || (target.manualPresetSelectionActive && target.blockedApplications.length === 0)) &&
++        target.valid && target.scopeExpansionConfirmed && !target.requiresScopeConfirmation &&
++        target.candidateScopeFingerprint === this.confirmedScopeFingerprint) {
++        errorMessage = '分流设置保存失败，已保留原设置。';
++        committed = this.persist();
++      }
++    } catch (_) {
++      committed = false;
++    } finally {
++      if (!committed) {
++        // writeTextAtomic left the original document intact. Roll back RAM without a second write.
++        this.applyEditableSnapshotInMemory(previous);
++      }
++    }
++    return { ok: committed, errorMessage: committed ? '' : errorMessage, affectedCount: committed ? 1 : 0,
++      skippedUnverifiedCount: 0, requiresConfirmation: false };
++  }
++
+   /**
+    * One-tap upgrade from conservative browser-only ALLOW_LIST to whole-device ALL_APPS + smart
+    * routing ("国内直连、海外 App 走 VPN"). Always snapshots prior scope for clean cancel/restore
+@@ -4048,6 +4255,11 @@ export class SplitTunnelStore {
+       this.persist();
+       return;
+     }
++    this.bindCurrentScope(selfBundleName);
++    this.persist();
++  }
++
++  private bindCurrentScope(selfBundleName: string): void {
+     const candidate: CanonicalSplitScope = this.buildCandidateScope(selfBundleName);
+     this.confirmedScopeSnapshot = this.cloneScope(candidate);
+     this.confirmedScopeFingerprint = SplitScopeFingerprint.computeFingerprint(candidate);
+@@ -4056,7 +4268,6 @@ export class SplitTunnelStore {
+     this.confirmedAppExceptionsSnapshot = this.cloneAppExceptions(this.appExceptions);
+     this.confirmedServiceNodeOverridesSnapshot = this.cloneServiceNodeOverrides(this.serviceNodeOverrides);
+     this.confirmedPreSafePlanScopeSnapshot = this.getPreSafePlanScopeSnapshot();
+-    this.persist();
+   }
+ 
+   /**
+@@ -6513,6 +6724,7 @@ export class SplitTunnelStore {
+    */
+   public captureEditableSnapshot(): SplitEditableSnapshot {
+     return {
++      simpleSmartOrigin: this.copySimpleSmartOrigin(this.simpleSmartOrigin),
+       mode: this.mode,
+       selectedBundles: this.selectedBundles.slice(),
+       routingPolicy: this.routingPolicy,
+@@ -6576,6 +6788,7 @@ export class SplitTunnelStore {
+       : this.seedServiceNodeOverridesFromExceptions(this.confirmedAppExceptionsSnapshot);
+     this.preSafePlanScopeSnapshot = this.sanitizePreSafePlanSnapshot(snap.preSafePlanScopeSnapshot);
+     this.confirmedPreSafePlanScopeSnapshot = this.sanitizePreSafePlanSnapshot(snap.confirmedPreSafePlanScopeSnapshot);
++    this.simpleSmartOrigin = this.hasConfirmedSmartScope() ? this.copySimpleSmartOrigin(snap.simpleSmartOrigin) : null;
+     if (Array.isArray(snap.preferredContainerHosts)) {
+       this.preferredContainerHosts = this.sanitizeContainerHosts(snap.preferredContainerHosts);
+     }
+@@ -6755,6 +6968,7 @@ export class SplitTunnelStore {
+         : this.seedServiceNodeOverridesFromExceptions(cleanConfirmedExceptions),
+       preSafePlanScopeSnapshot: this.sanitizePreSafePlanSnapshot(raw.preSafePlanScopeSnapshot),
+       confirmedPreSafePlanScopeSnapshot: this.sanitizePreSafePlanSnapshot(raw.confirmedPreSafePlanScopeSnapshot),
++      simpleSmartOrigin: this.copySimpleSmartOrigin(raw.simpleSmartOrigin),
+       preferredContainerHosts: Array.isArray(raw.preferredContainerHosts)
+         ? this.sanitizeContainerHosts(raw.preferredContainerHosts)
+         : [],
+@@ -6840,6 +7054,9 @@ export class SplitTunnelStore {
+   }
+ 
+   private persist(): boolean {
++    // A pending advanced edit can still be cancelled. Retire the old restore point
++    // only once another scope has actually been confirmed and written.
++    const nextOrigin: SimpleSmartOrigin | null = this.hasConfirmedSmartScope() ? this.simpleSmartOrigin : null;
+     const liveBaseline: ConservativeScopeBaselineRecord | null = this.computeConservativeScopeBaseline();
+     const nextBaseline: ConservativeScopeBaselineRecord | null = liveBaseline !== null
+       ? liveBaseline
+@@ -6875,12 +7092,14 @@ export class SplitTunnelStore {
+       preferredContainerServiceIds: this.preferredContainerServiceIds,
+       manualPresetSelections: this.manualPresetSelections,
+       preManualPresetSnapshot: this.preManualPresetSnapshot,
++      simpleSmartOrigin: nextOrigin,
+       conservativeScopeBaseline: nextBaseline,
+       updatedAtMs: Date.now()
+     };
+     const written: boolean = this.storage.writeTextAtomic(SPLIT_TUNNEL_STORAGE_KEY, JSON.stringify(doc, null, 2));
+     if (written) {
+       this.conservativeScopeBaseline = nextBaseline;
++      this.simpleSmartOrigin = nextOrigin;
+     }
+     return written;
+   }
+diff --git a/app/entry/src/main/ets/pages/Index.ets b/app/entry/src/main/ets/pages/Index.ets
+index 293d17764a63423f3b9a407db0e13d9c7c887d30..8b4044d031c21df3f632a47ca06d5e4634bb0af7 100644
+--- a/app/entry/src/main/ets/pages/Index.ets
++++ b/app/entry/src/main/ets/pages/Index.ets
+@@ -2034,6 +2034,107 @@ struct Index {
+     this.manualConfirmationPreview = this.splitStore.buildManualPresetConfirmationPreview(selfBundle, isLiveConnected);
+   }
+ 
++  private openSplitReview(reason: string): void {
++    this.splitFeedbackText = reason;
++    this.splitFeedbackError = true;
++    this.refreshSplitView();
++    if (this.activeTab === 2) {
++      this.splitShowAdvancedPage = true;
++    }
++  }
++
++  private isSimpleRoutingBusy(): boolean {
++    return this.isBusy || this.isReconnectingApply || this.isVerifyingConnection ||
++      this.connState === ConnectionState.CONNECTING || this.connState === ConnectionState.DISCONNECTING ||
++      this.connState === ConnectionState.RETRYING;
++  }
++
++  // Bind the dialog to the exact saved scope and, when connected, the verified running session.
++  private smartChoiceGuard(enable: boolean): string {
++    if (this.activeTab !== 2 || this.splitShowAdvancedPage || this.isSimpleRoutingBusy() ||
++      this.isReattachTimedOut || this.controller === null || this.splitStore === null || this.probeService === null ||
++      this.pendingContainerActionPreview !== null || this.pendingSharedNodeConflict !== null ||
++      this.pendingChangePreview.hasPendingChanges) {
++      return '';
++    }
++    const draft: EffectiveSplitResolution = this.splitStore.resolveEffectiveSplitConfig(this.probeService.getSelfBundleName());
++    const alreadySmart: boolean = SplitTunnelStore.isSimpleSmartScope(draft.mode, draft.routingPolicy, draft.trustedApplications);
++    if (!draft.valid || draft.requiresScopeConfirmation || draft.candidateScopeFingerprint.length === 0 ||
++      draft.candidateScopeFingerprint !== this.splitResolution.candidateScopeFingerprint || alreadySmart === enable) {
++      return '';
++    }
++    const receipt = this.controller.getActiveScopeReceipt();
++    let key: string = draft.candidateScopeFingerprint;
++    if (this.connState === ConnectionState.CONNECTED) {
++      if (!receipt.active || receipt.appliedScopeFingerprint !== draft.candidateScopeFingerprint ||
++        receipt.appliedSplitMode !== draft.mode || receipt.appliedRoutingPolicy !== draft.routingPolicy) {
++        return '';
++      }
++      key += '|' + receipt.generation.toString() + '|' + receipt.requestId;
++    } else if (this.connState !== ConnectionState.DISCONNECTED || receipt.active) {
++      return '';
++    }
++    const restoreKey: string = enable ? '' : (this.splitStore.captureEditableSnapshot().simpleSmartOrigin?.scopeKey ?? '');
++    return key + '|' + this.connState + '|' + this.splitStore.getSimpleSmartOffTarget() + '|' + restoreKey;
++  }
++
++  private requestSimpleSmart(enable: boolean): void {
++    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
++    const guard: string = this.smartChoiceGuard(enable);
++    if (guard.length === 0 || this.splitStore === null) {
++      this.openSplitReview(this.isReattachTimedOut ? bundle.simpleSmartUnverified : bundle.simpleSmartReview);
++      return;
++    }
++    const reconnect: boolean = this.connState === ConnectionState.CONNECTED;
++    let detail: string = bundle.simpleSmartEnableBody;
++    if (!enable) {
++      detail = this.splitStore.getSimpleSmartOffTarget() === 'restore'
++        ? this.splitStore.getSimpleSmartOffSummary(bundle.locale)
++        : bundle.simpleSmartBrowserBody;
++    }
++    this.getUIContext().showAlertDialog({
++      title: enable ? bundle.simpleSmartEnableTitle : bundle.simpleSmartDisableTitle,
++      message: detail,
++      autoCancel: true,
++      primaryButton: {
++        value: bundle.simpleSmartCancel,
++        action: () => {}
++      },
++      secondaryButton: {
++        value: reconnect ? bundle.simpleSmartReconnect : (enable ? bundle.simpleSmartConfirmOn : bundle.simpleSmartConfirmOff),
++        action: () => {
++          void this.commitSimpleSmart(enable, guard, reconnect);
++        }
++      }
++    });
++  }
++
++  private async commitSimpleSmart(enable: boolean, guard: string, reconnect: boolean): Promise<void> {
++    if (this.activeTab !== 2 || this.splitShowAdvancedPage) {
++      return;
++    }
++    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
++    if (this.splitStore === null || this.probeService === null || guard.length === 0 ||
++      guard !== this.smartChoiceGuard(enable) || reconnect !== (this.connState === ConnectionState.CONNECTED)) {
++      this.openSplitReview(bundle.simpleSmartNoChange);
++      return;
++    }
++    const result: SplitMutationResult = this.splitStore.applySimpleSmartChoice(enable, this.probeService.getSelfBundleName());
++    if (!result.ok || result.requiresConfirmation) {
++      this.openSplitReview(result.errorMessage.length > 0 ? result.errorMessage : bundle.simpleSmartNoChange);
++      return;
++    }
++    this.splitFeedbackText = '';
++    this.splitFeedbackError = false;
++    this.refreshSplitView();
++    if (reconnect) {
++      await this.handleReconnectApplySplitChanges();
++      if (this.activeTab === 2 && (this.splitFeedbackError || this.pendingChangePreview.hasPendingChanges)) {
++        this.splitShowAdvancedPage = true;
++      }
++    }
++  }
++
+   private async handleReconnectApplySplitChanges(): Promise<void> {
+     if (
+       this.controller === null ||
+@@ -2111,7 +2212,10 @@ struct Index {
+       );
+       const settledSnap: ConnectionStateSnapshot = await this.controller.awaitSessionSettlement(15000);
+       const activeReceipt = this.controller.getActiveScopeReceipt();
+-      if (settledSnap.state === ConnectionState.CONNECTED && activeReceipt.active) {
++      if (settledSnap.state === ConnectionState.CONNECTED && activeReceipt.active &&
++        splitRes.candidateScopeFingerprint.length > 0 &&
++        activeReceipt.appliedScopeFingerprint === splitRes.candidateScopeFingerprint &&
++        activeReceipt.appliedSplitMode === splitRes.mode && activeReceipt.appliedRoutingPolicy === splitRes.routingPolicy) {
+         this.appliedSplitSnapshot = nextSnapSnapshot;
+         this.appliedSplitResolution = splitRes;
+         this.activeRulePackContext = this.buildCurrentRulePackContext();
+@@ -2150,7 +2254,10 @@ struct Index {
+     if (this.splitStore === null || this.appliedSplitSnapshot === null) {
+       return;
+     }
+-    this.splitStore.restoreEditableSnapshot(this.appliedSplitSnapshot);
++    if (!this.splitStore.restoreEditableSnapshot(this.appliedSplitSnapshot)) {
++      this.openSplitReview(this.getLocalizedBundle().simpleSmartNoChange);
++      return;
++    }
+     this.refreshSplitView();
+     this.splitFeedbackText = '已撤销修改，继续保持当前正在生效的设置。';
+     this.splitFeedbackError = false;
+@@ -5799,6 +5906,7 @@ struct Index {
+       this.showImportModal = true;
+       this.clearHomeFeedback();
+     } else if (kind === 'open_split') {
++      this.splitShowAdvancedPage = true;
+       this.activeTab = 2;
+       this.clearHomeFeedback();
+     } else if (kind === 'retry_connect') {
+@@ -5942,6 +6050,7 @@ struct Index {
+         this.cancelActiveSmartNodeSelection('left_profiles_tab');
+       }
+       this.subPage = 'none';
++      this.splitShowAdvancedPage = false;
+       this.activeTab = tabIdx;
+       if (tabIdx === 0) {
+         this.syncRuntimeAndRefreshUi();
+@@ -6067,6 +6176,8 @@ struct Index {
+               void this.handleSelectProfile(profileId);
+             },
+             onOpenSplitTab: () => {
++              this.splitShowAdvancedPage = this.splitResolution.requiresScopeConfirmation ||
++                this.pendingChangePreview.hasPendingChanges || !this.splitResolution.valid;
+               this.activeTab = 2;
+               this.refreshDeviceAppDiscovery();
+               this.refreshSplitView();
+@@ -6308,6 +6419,10 @@ struct Index {
+             locale: this.getResolvedLocale(),
+             layoutMetrics: this.layoutMetrics,
+             showAdvancedPage: this.splitShowAdvancedPage,
++            simpleRoutingBusy: this.isSimpleRoutingBusy(),
++            onRequestSimpleSmart: (enable: boolean) => {
++              this.requestSimpleSmart(enable);
++            },
+             connectionState: this.isVerifyingConnection ? ConnectionState.CONNECTING : this.connState,
+             isVerifyingConnection: this.isVerifyingConnection,
+             isReattachTimedOut: this.isReattachTimedOut,
+diff --git a/app/entry/src/main/ets/ui/SplitTunnelTabView.ets b/app/entry/src/main/ets/ui/SplitTunnelTabView.ets
+index c01cb3a33304bfee26ddec32d9dac6ac18657331..562212ac021999f50894e54074e0c58c2fff452f 100644
+--- a/app/entry/src/main/ets/ui/SplitTunnelTabView.ets
++++ b/app/entry/src/main/ets/ui/SplitTunnelTabView.ets
+@@ -93,6 +93,10 @@ export struct SplitTunnelTabView {
+     bottomSafeInsetVp: 0
+   });
+   @Prop showAdvancedPage: boolean = false;
++  @Prop simpleRoutingBusy: boolean = false;
++  @State private showWebsiteRules: boolean = false;
++  @State private simpleToggleEpoch: number = 0;
++  onRequestSimpleSmart: (enable: boolean) => void = () => {};
+   @Prop @Watch('onRouteContextChanged') connectionState: ConnectionState = ConnectionState.DISCONNECTED;
+   @Prop @Watch('onRouteContextChanged') isVerifyingConnection: boolean = false;
+   @Prop @Watch('onRouteContextChanged') isReattachTimedOut: boolean = false;
+@@ -2647,13 +2651,29 @@ export struct SplitTunnelTabView {
+     .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
+   }
+ 
+-  /**
+-   * Secondary Subpage ("高级设置"):
+-   * Houses local route prediction ("会走哪条线路"), advanced website service groups, custom domains,
+-   * routing policy details, offline rule pack SHA-256/rollback, and HarmonyOS technical disclosures.
+-   */
+   @Builder
+-  private buildAdvancedSubpage() {
++  private buildAdvancedTab(label: string, websites: boolean) {
++    Button(label)
++      .layoutWeight(1)
++      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
++      .fontSize(15)
++      .fontWeight(600)
++      .fontColor(this.showWebsiteRules === websites ? this.palette().textOnAccent : this.palette().textSecondary)
++      .backgroundColor(this.showWebsiteRules === websites ? this.palette().buttonBlue : Color.Transparent)
++      .borderRadius(ThemeMetrics.INNER_RADIUS)
++      .accessibilityText(label)
++      .onClick(() => {
++        if (this.showWebsiteRules && !websites) {
++          this.routeCheckDomainInput = '';
++          this.routeCheckAppQuery = '';
++          this.routeCheckResult = null;
++        }
++        this.showWebsiteRules = websites;
++      })
++  }
++
++  @Builder
++  private buildAdvancedHeader() {
+     Column() {
+       Row({ space: 12 }) {
+         Row() {
+@@ -2673,6 +2693,7 @@ export struct SplitTunnelTabView {
+         .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
+         .accessibilityText(this.t().splitAdvancedBackA11y)
+         .onClick(() => {
++          this.showWebsiteRules = false;
+           this.routeCheckDomainInput = '';
+           this.routeCheckAppQuery = '';
+           this.routeCheckResult = null;
+@@ -2684,11 +2705,6 @@ export struct SplitTunnelTabView {
+             .fontSize(20)
+             .fontWeight(FontWeight.Bold)
+             .fontColor(this.palette().textPrimary)
+-          Text(this.t().splitAdvancedSubtitle)
+-            .fontSize(11)
+-            .fontColor(this.palette().textMuted)
+-            .maxLines(1)
+-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+         }
+         .alignItems(HorizontalAlign.Start)
+         .layoutWeight(1)
+@@ -2696,6 +2712,28 @@ export struct SplitTunnelTabView {
+       .width('100%')
+       .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, top: ThemeMetrics.HEADER_TOP, bottom: 10 })
+ 
++      Row({ space: 4 }) {
++        this.buildAdvancedTab(this.t().simpleSmartApps, false)
++        this.buildAdvancedTab(this.t().simpleSmartRules, true)
++      }
++      .width('100%')
++      .padding(4)
++      .backgroundColor(this.palette().bgCard)
++      .borderRadius(ThemeMetrics.CARD_RADIUS)
++      .margin({ bottom: 12 })
++    }
++    .width('100%')
++  }
++
++  /**
++   * Secondary Subpage ("高级设置"):
++   * Houses local route prediction ("会走哪条线路"), advanced website service groups, custom domains,
++   * routing policy details, offline rule pack SHA-256/rollback, and HarmonyOS technical disclosures.
++   */
++  @Builder
++  private buildWebsiteSettings() {
++    Column() {
++      this.buildAdvancedHeader()
+       Scroll() {
+         Column({ space: ThemeMetrics.CARD_GAP }) {
+           this.buildPlainScopeConfirmationOrErrorBanner()
+@@ -3667,85 +3705,13 @@ export struct SplitTunnelTabView {
+     }
+   }
+ 
+-  /**
+-   * Primary First-Time-Understandable Split Tunnel Screen:
+-   * Immediately answers: 1) 哪些应用走 VPN  2) 何时生效  3) 下一步点哪里.
+-   * Shows ONE unified primary status without badge clutter.
+-   */
+-  private t(): LocalizedStringsBundle {
+-    return LocaleManager.getBundle(this.locale);
+-  }
+-
+-  build() {
+-    if (this.showAdvancedPage) {
+-      this.buildAdvancedSubpage()
++  @Builder
++  private buildAdvancedSubpage() {
++    if (this.showWebsiteRules) {
++      this.buildWebsiteSettings()
+     } else {
+       Column() {
+-        // Flagship Jargon-Free Primary Header with single unified primary status pill
+-        Row({ space: 8 }) {
+-          Text(this.t().splitTitle)
+-            .fontSize(22)
+-            .fontWeight(FontWeight.Bold)
+-            .fontColor(this.palette().textPrimary)
+-            .maxLines(1)
+-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+-            .layoutWeight(1)
+-
+-          Row({ space: 6 }) {
+-            Column()
+-              .width(7)
+-              .height(7)
+-              .borderRadius(4)
+-              .backgroundColor(
+-                this.pendingChangePreview.hasPendingChanges ||
+-                this.resolution.requiresScopeConfirmation ||
+-                this.isReattachTimedOut ||
+-                this.displayedPrimarySummary().isUnverifiable ||
+-                this.connectionState === ConnectionState.FAILED ||
+-                this.connectionState === ConnectionState.ACTION_REQUIRED
+-                  ? this.palette().warnAmber
+-                  : (!this.isVerifyingConnection && this.scopeSyncStatus.isSessionActive && this.scopeSyncStatus.hasReceipt
+-                    ? this.palette().successGreen
+-                    : this.palette().glowBlue)
+-              )
+-            Text(this.pendingChangePreview.hasPendingChanges
+-              ? this.t().splitEditedPendingReconnect
+-              : this.displayedPrimarySummary().lifecycleBadge)
+-              .fontSize(11)
+-              .fontWeight(600)
+-              .fontColor(
+-                this.pendingChangePreview.hasPendingChanges ||
+-                this.resolution.requiresScopeConfirmation ||
+-                this.isReattachTimedOut ||
+-                this.displayedPrimarySummary().isUnverifiable ||
+-                this.connectionState === ConnectionState.FAILED ||
+-                this.connectionState === ConnectionState.ACTION_REQUIRED
+-                  ? this.palette().warnAmber
+-                  : (!this.isVerifyingConnection && this.scopeSyncStatus.isSessionActive && this.scopeSyncStatus.hasReceipt
+-                    ? this.palette().successGreen
+-                    : this.palette().glowBlue)
+-              )
+-          }
+-          .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+-          .backgroundColor(
+-            this.pendingChangePreview.hasPendingChanges ||
+-            this.resolution.requiresScopeConfirmation ||
+-            this.isReattachTimedOut ||
+-            this.displayedPrimarySummary().isUnverifiable ||
+-            this.connectionState === ConnectionState.FAILED ||
+-            this.connectionState === ConnectionState.ACTION_REQUIRED
+-              ? this.palette().warnBg
+-              : (!this.isVerifyingConnection && this.scopeSyncStatus.isSessionActive && this.scopeSyncStatus.hasReceipt
+-                ? this.palette().successBg
+-                : this.palette().activeBlueBg)
+-          )
+-          .borderRadius(999)
+-          .alignItems(VerticalAlign.Center)
+-          .accessibilityText(this.displayedPrimarySummary().accessibilitySummary)
+-        }
+-        .width('100%')
+-        .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, top: ThemeMetrics.HEADER_TOP, bottom: 10 })
+-
++        this.buildAdvancedHeader()
+         Scroll() {
+           Column({ space: ThemeMetrics.CARD_GAP }) {
+             // Top Priority: Scope Expansion Confirmation or Blocked Config Banner
+@@ -5593,54 +5559,6 @@ export struct SplitTunnelTabView {
+             .border({ width: 1, color: this.palette().borderHairline })
+             .borderRadius(ThemeMetrics.CARD_RADIUS)
+             .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
+-
+-            // CARD 5: Clean Secondary Entry to Advanced Settings (technical details live here!)
+-            Row({ space: 12 }) {
+-              Row() {
+-                Image($r('app.media.ic_tab_settings'))
+-                  .width(19)
+-                  .height(19)
+-                  .objectFit(ImageFit.Contain)
+-                  .fillColor(this.palette().txAccent)
+-              }
+-              .width(ThemeMetrics.ICON_WELL)
+-              .height(ThemeMetrics.ICON_WELL)
+-              .borderRadius(ThemeMetrics.ICON_WELL_RADIUS)
+-              .justifyContent(FlexAlign.Center)
+-              .alignItems(VerticalAlign.Center)
+-              .backgroundColor(this.palette().iconWellPurpleBg)
+-
+-              Column({ space: 2 }) {
+-                Text(this.t().splitAdvancedAction)
+-                  .fontSize(15)
+-                  .fontWeight(600)
+-                  .fontColor(this.palette().textPrimary)
+-                Text(`${this.t().splitRouteCheckTitle} · v${this.rulePackStatus.activeVersion}`)
+-                  .fontSize(12)
+-                  .fontColor(this.palette().textMuted)
+-                  .maxLines(1)
+-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+-              }
+-              .alignItems(HorizontalAlign.Start)
+-              .layoutWeight(1)
+-
+-              Image($r('app.media.ic_chevron_right'))
+-                .width(18)
+-                .height(18)
+-                .objectFit(ImageFit.Contain)
+-                .fillColor(this.palette().textHint)
+-            }
+-            .width('100%')
+-            .constraintSize({ minHeight: 64 })
+-            .padding(ThemeMetrics.CARD_PAD)
+-            .backgroundColor(this.palette().bgCard)
+-            .border({ width: 1, color: this.palette().borderHairline })
+-            .borderRadius(ThemeMetrics.CARD_RADIUS)
+-            .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
+-            .accessibilityText('打开高级分流设置、指定网站服务组与离线规则版本')
+-            .onClick(() => {
+-              this.onToggleAdvancedPage(true);
+-            })
+           }
+           .width('100%')
+           .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: ThemeMetrics.SCROLL_BOTTOM })
+@@ -5653,4 +5571,112 @@ export struct SplitTunnelTabView {
+       .backgroundColor(this.palette().bgCanvas)
+     }
+   }
++
++  private t(): LocalizedStringsBundle {
++    return LocaleManager.getBundle(this.locale);
++  }
++
++  private smartSwitchOn(): boolean {
++    // The switch represents the selected scope, never connectivity or a successful web request.
++    if (this.resolution.requiresScopeConfirmation || !this.resolution.valid ||
++      (this.scopeSyncStatus.isSessionActive && (!this.scopeSyncStatus.hasReceipt ||
++        this.scopeSyncStatus.hasPendingChanges ||
++        this.scopeSyncStatus.activeFingerprint !== this.resolution.candidateScopeFingerprint))) {
++      return this.scopeSyncStatus.hasReceipt && this.activeRouteScope !== null &&
++        SplitTunnelStore.isSimpleSmartScope(this.activeRouteScope.mode, this.activeRouteScope.routingPolicy,
++          this.activeRouteScope.trustedApplications);
++    }
++    return SplitTunnelStore.isSimpleSmartScope(this.splitMode, this.routingPolicy, this.resolution.trustedApplications);
++  }
++
++  private smartSwitchKeys(): Array<string> {
++    return [`smart_${this.smartSwitchOn() ? '1' : '0'}_${this.simpleToggleEpoch}`];
++  }
++
++  private requestSmartToggle(enable: boolean): void {
++    if (enable === this.smartSwitchOn()) {
++      return;
++    }
++    // Rebind to the saved value immediately, including when the system dialog is dismissed.
++    this.simpleToggleEpoch += 1;
++    if (!this.simpleRoutingBusy) {
++      this.onRequestSimpleSmart(enable);
++    }
++  }
++
++  @Builder
++  private buildSimpleRouting() {
++    Column() {
++      Row() {
++        Button({ type: ButtonType.Circle }) {
++          Image($r('app.media.ic_tab_settings'))
++            .width(22)
++            .height(22)
++            .objectFit(ImageFit.Contain)
++            .fillColor(this.palette().textSecondary)
++        }
++        .width(46)
++        .height(46)
++        .backgroundColor(this.palette().bgCard)
++        .accessibilityText(this.t().splitAdvancedAction)
++        .onClick(() => {
++          this.showWebsiteRules = false;
++          this.onToggleAdvancedPage(true);
++        })
++      }
++      .width('100%')
++      .justifyContent(FlexAlign.End)
++      .padding({ right: this.layoutMetrics.horizontalPaddingVp, top: ThemeMetrics.HEADER_TOP })
++
++      Scroll() {
++        Column({ space: 22 }) {
++          Image($r('app.media.ic_svc_smart'))
++            .width(76)
++            .height(76)
++            .objectFit(ImageFit.Contain)
++            .accessibilityLevel('no')
++
++          Text(this.t().splitTitle)
++            .fontSize(26)
++            .fontWeight(FontWeight.Bold)
++            .fontColor(this.palette().textPrimary)
++            .textAlign(TextAlign.Center)
++            .onClick(() => {
++              this.requestSmartToggle(!this.smartSwitchOn());
++            })
++
++          ForEach(this.smartSwitchKeys(), (_key: string) => {
++            Toggle({ type: ToggleType.Switch, isOn: this.smartSwitchOn() })
++              .width(64)
++              .height(38)
++              .selectedColor(this.palette().primaryBlue)
++              .enabled(!this.simpleRoutingBusy)
++              .accessibilityText(this.t().splitTitle)
++              .accessibilityDescription(this.t().simpleSmartHint)
++              .onChange((enable: boolean) => {
++                this.requestSmartToggle(enable);
++              })
++          }, (key: string) => key)
++        }
++        .width('100%')
++        .alignItems(HorizontalAlign.Center)
++        .padding({ top: 20, left: 20, right: 20, bottom: 82 })
++      }
++      .width('100%')
++      .layoutWeight(1)
++      .align(Alignment.Center)
++      .scrollBar(BarState.Off)
++    }
++    .width('100%')
++    .height('100%')
++    .backgroundColor(this.palette().bgCanvas)
++  }
++
++  build() {
++    if (this.showAdvancedPage) {
++      this.buildAdvancedSubpage()
++    } else {
++      this.buildSimpleRouting()
++    }
++  }
+ }
+diff --git a/tests/stage2/native_detection_allapps_orb.test.mjs b/tests/stage2/native_detection_allapps_orb.test.mjs
+index 1c2752b4fb318444bb243cfdf0cda0edef94525d..6b9dc23f929f576d02ba9b0dbe573077fec0d96c 100644
+--- a/tests/stage2/native_detection_allapps_orb.test.mjs
++++ b/tests/stage2/native_detection_allapps_orb.test.mjs
+@@ -763,17 +763,19 @@ describe('5. App-First All-Apps Mode, Installed-Only Proxied List & Visual Contr
+     }
+ 
+     const splitSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'SplitTunnelTabView.ets'), 'utf8');
+-    const advIdx = splitSrc.indexOf('private buildAdvancedSubpage()');
+-    const buildIdx = splitSrc.indexOf('  build() {');
+-    const splitPrimary = splitSrc.slice(0, advIdx) + splitSrc.slice(buildIdx);
+-
+-    assert.ok(splitPrimary.includes('开启全部 App 用 VPN（智能分流 · 需确认）'), 'Card 1 must offer prominent 1-tap All-App VPN CTA');
+-    assert.ok(splitPrimary.includes('当前走代理的 App（'), 'Must include dedicated installed-only proxied apps card');
+-    assert.ok(splitPrimary.includes('仅显示本机已安装'), 'Proxied apps card must declare installed-only guarantee');
+-    assert.ok(splitPrimary.includes('未发现公开入口的应用（'), 'Must render not_found apps clearly in grey disabled section without claiming uninstalled');
+-    assert.ok(splitPrimary.includes('.opacity(0.42)'), 'Uninstalled apps must be greyed out visually');
+-    assert.ok(splitPrimary.includes('.enabled(false)') || splitPrimary.includes('.enabled(!this.isEntryUninstalledLocked(entry))'), 'Uninstalled apps must be non-operable');
+-    assert.ok(splitPrimary.includes('bgElevated'), 'Installed apps must use deepened high-contrast surface');
++    const appsStart = splitSrc.indexOf('private buildAdvancedSubpage()');
++    const simpleStart = splitSrc.indexOf('private buildSimpleRouting()');
++    assert.ok(appsStart > 0 && simpleStart > appsStart);
++    const advancedApps = splitSrc.slice(appsStart, simpleStart);
++    assert.ok(!splitSrc.slice(simpleStart).includes('onEnableAllAppsSmartMode'));
++
++    assert.ok(advancedApps.includes('开启全部 App 用 VPN（智能分流 · 需确认）'), 'Advanced must keep the explicit All-App VPN action');
++    assert.ok(advancedApps.includes('当前走代理的 App（'), 'Must include dedicated installed-only proxied apps card');
++    assert.ok(advancedApps.includes('仅显示本机已安装'), 'Proxied apps card must declare installed-only guarantee');
++    assert.ok(advancedApps.includes('未发现公开入口的应用（'), 'Must render not_found apps clearly in grey disabled section without claiming uninstalled');
++    assert.ok(advancedApps.includes('.opacity(0.42)'), 'Uninstalled apps must be greyed out visually');
++    assert.ok(advancedApps.includes('.enabled(false)') || advancedApps.includes('.enabled(!this.isEntryUninstalledLocked(entry))'), 'Uninstalled apps must be non-operable');
++    assert.ok(advancedApps.includes('bgElevated'), 'Installed apps must use deepened high-contrast surface');
+ 
+     const indexSrc = fs.readFileSync(path.join(ETS_ROOT, 'pages', 'Index.ets'), 'utf8');
+     assert.ok(indexSrc.includes('splitProbedPresenceItems'), 'Index.ets must wire splitProbedPresenceItems');
+diff --git a/tests/stage2/plain_split_ux.test.mjs b/tests/stage2/plain_split_ux.test.mjs
+index 8ff1d99a662c480cf4320f82a97ba9d6e2a41ee3..ee9d70ce1d3fbbbd9503f42ad4a4734cf279187b 100644
+--- a/tests/stage2/plain_split_ux.test.mjs
++++ b/tests/stage2/plain_split_ux.test.mjs
+@@ -575,13 +575,15 @@ describe('3. Pending Edit Preview (原状态 vs 改后影响), Cancel Reconnect
+     const settingsSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'SettingsTabView.ets'), 'utf8');
+     const indexSrc = fs.readFileSync(path.join(ETS_ROOT, 'pages', 'Index.ets'), 'utf8');
+ 
+-    // SplitTunnel primary view (excluding buildAdvancedSubpage)
+-    const advIdx = splitSrc.indexOf('private buildAdvancedSubpage()');
+-    const buildIdx = splitSrc.indexOf('  build() {');
+-    assert.ok(advIdx > 0 && buildIdx > advIdx);
+-    const splitPrimaryOnly = splitSrc.slice(0, advIdx) + splitSrc.slice(buildIdx);
++    // App controls are now in Advanced. Keep the original plain-language checks for
++    // those controls and the simple switch, excluding only the technical website settings.
++    const websites = splitSrc.indexOf('private buildWebsiteSettings()');
++    const apps = splitSrc.indexOf('private buildContainerHostCard(');
++    const simple = splitSrc.indexOf('private buildSimpleRouting()');
++    assert.ok(websites > 0 && apps > websites && simple > apps);
++    const splitPrimaryOnly = splitSrc.slice(0, websites) + splitSrc.slice(apps);
++    assert.ok(!splitSrc.slice(simple).includes('选择哪些应用使用 VPN'));
+ 
+-    // Must contain required plain-language primary UI entries & buttons
+     assert.ok(splitPrimaryOnly.includes('选择哪些应用使用 VPN'));
+     assert.ok(splitPrimaryOnly.includes('单独设置一个应用'));
+     assert.ok(splitPrimaryOnly.includes('重新连接并生效'));
+diff --git a/tests/stage2/simple_routing_ui.test.mjs b/tests/stage2/simple_routing_ui.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a6b6defb4b4608ada079d3b67088d396c56eddb7
+--- /dev/null
++++ b/tests/stage2/simple_routing_ui.test.mjs
+@@ -0,0 +1,164 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { readFileSync } from 'node:fs';
++import { stripTypeScriptTypes } from 'node:module';
++
++const read = file => readFileSync(new URL('../../app/entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8');
++const ui = read('ui/SplitTunnelTabView');
++const index = read('pages/Index');
++const strings = read('core/LocaleManager');
++const store = read('core/SplitTunnelStore');
++const excerpt = (body, from, to) => {
++  const start = body.indexOf(from);
++  const end = body.indexOf(to, start + from.length);
++  assert.ok(start >= 0 && end > start, from);
++  return body.slice(start, end);
++};
++const state = Object.fromEntries(['DISCONNECTED', 'CONNECTING', 'CONNECTED', 'DISCONNECTING', 'RETRYING'].map(x => [x,x]));
++const modes = { ALLOW_LIST: 'ALLOW_LIST', ALL_APPS: 'ALL_APPS', BYPASS_LIST: 'BYPASS_LIST' };
++const three = ['com.easy.hmos.abroad','com.droi.tong','com.huawei.hmos.browser'];
++const smart = (mode, policy, selected) => mode === 'ALLOW_LIST' && policy === 'overseas_proxy' &&
++  three.length === selected.length && three.every(name => selected.includes(name));
++function fixture(connected = false) {
++  const methods = excerpt(index, '  private openSplitReview(', '  private async handleReconnectApplySplitChanges(');
++  const uiMethods = excerpt(ui, '  private smartSwitchOn()', '  @Builder\n  private buildSimpleRouting()');
++  const Main = new Function('ConnectionState', 'SplitTunnelStore',
++    stripTypeScriptTypes('class Main {' + methods + uiMethods + '}') + '\nreturn Main;')(state, {isSimpleSmartScope:smart});
++  const x = new Main();
++  const draft = { valid:true, requiresScopeConfirmation:false, mode:'ALL_APPS', routingPolicy:'overseas_proxy',
++    trustedApplications:[], candidateScopeFingerprint:'initial' };
++  const receipt = {active:connected, appliedScopeFingerprint:'initial', appliedSplitMode:'ALL_APPS',
++    appliedRoutingPolicy:'overseas_proxy', generation:1, requestId:'mock-1'};
++  let recordedDialog;
++  const events = [];
++  Object.assign(x, {
++    connState:connected?'CONNECTED':'DISCONNECTED', activeTab:2, splitShowAdvancedPage:false,
++    isBusy:false, isVerifyingConnection:false, isReattachTimedOut:false, isReconnectingApply:false,
++    simpleRoutingBusy:false, simpleToggleEpoch:0, pendingContainerActionPreview:null, pendingSharedNodeConflict:null,
++    pendingChangePreview:{hasPendingChanges:false}, splitResolution:{...draft}, splitMode:draft.mode,
++    routingPolicy:draft.routingPolicy, resolution:draft, scopeSyncStatus:{hasReceipt:connected},
++    activeRouteScope:null, controller:{getActiveScopeReceipt:()=>receipt},
++    probeService:{getSelfBundleName:()=>'self'}, splitStore:{
++      resolveEffectiveSplitConfig:()=>draft,
++      captureEditableSnapshot:()=>({simpleSmartOrigin:{scopeKey:'old'}}),
++      getSimpleSmartOffTarget:()=> 'restore', getSimpleSmartOffSummary:()=> 'previous selection',
++      applySimpleSmartChoice:(value)=>{events.push(value?'enable':'disable');return {ok:true,requiresConfirmation:false}}
++    },
++    getLocalizedBundle:()=>({locale:'zh-Hans', simpleSmartCancel:'cancel',simpleSmartEnableBody:'only three',
++      simpleSmartConfirmOn:'on',simpleSmartConfirmOff:'off',simpleSmartReconnect:'reconnect',
++      simpleSmartReview:'review',simpleSmartNoChange:'unchanged',simpleSmartUnverified:'unknown'}),
++    getUIContext:()=>({showAlertDialog:d=>{recordedDialog=d}}),
++    refreshSplitView:()=>{}, onRequestSimpleSmart:(on)=>x.requestSimpleSmart(on),
++    handleReconnectApplySplitChanges:async()=>events.push('reconnect')
++  });
++  return { x,events,draft,receipt,dialog:()=>recordedDialog };
++}
++
++test('routing tab renders a single title, switch and icon-only advanced entry',()=>{
++  const main=excerpt(ui, '  private buildSimpleRouting()', '  build() {');
++  assert.equal(main.match(/\bText\(/g)?.length,1);
++  assert.equal(main.match(/\bToggle\(/g)?.length,1);
++  assert.equal(main.match(/\bButton\(/g)?.length,1);
++  assert.match(main,/Text\(this.t\(\).splitTitle\)/);
++  assert.match(main,/ic_tab_settings/);
++  assert.match(main,/onToggleAdvancedPage\(true\)/);
++  assert.doesNotMatch(main,/buildPlainScope|ContainerHostCard|buildLocalRoute|feedbackMessage|onEnableAllAppsSmartMode|TextInput\(/);
++  assert.match(ui,/if \(this.showAdvancedPage\) \{\s*this.buildAdvancedSubpage\(\)\s*\} else \{\s*this.buildSimpleRouting\(\)/);
++  assert.equal(ui.match(/this.buildAdvancedHeader\(\)/g)?.length,2);
++  assert.match(ui,/this.buildWebsiteSettings\(\)/);
++  assert.match(ui,/this.onToggleAdvancedPage\(false\)/);
++  for(const name of ['buildSharedNodePicker','buildPendingContainerActionPreviewCard','buildLocalRoutePredictorCard','buildConnectedPendingChangesCard']) {
++    assert.ok(ui.includes('this.'+name+'('));
++  }
++  assert.ok(store.includes('static isSimpleSmartScope('));
++  for(const lang of ['仅出境易、卓易通和华为浏览器','僅出境易、卓易通和華為瀏覽器','EasyAbroad, DroiTong and Huawei Browser']) assert.ok(strings.includes(lang));
++});
++
++test('neither the legacy all-apps setting nor selecting one host implies the three-app smart preset',()=>{
++  const {x,draft}=fixture();
++  assert.equal(x.smartSwitchOn(),false);
++  x.splitMode=modes.ALLOW_LIST;
++  draft.trustedApplications=three.slice(0,1);
++  assert.equal(x.smartSwitchOn(),false);
++  draft.trustedApplications=three.slice().reverse();
++  assert.equal(x.smartSwitchOn(),true);
++  x.routingPolicy='global_proxy';
++  assert.equal(x.smartSwitchOn(),false);
++  x.routingPolicy='overseas_proxy'; draft.requiresScopeConfirmation=true;
++  assert.equal(x.smartSwitchOn(),false);
++});
++
++test('dismissing the switch confirmation never changes routing or starts the VPN',()=>{
++  const {x,events,dialog}=fixture();
++  const k=x.smartSwitchKeys()[0];
++  x.requestSmartToggle(true);
++  assert.notEqual(k,x.smartSwitchKeys()[0]);
++  assert.equal(dialog().message,'only three');
++  dialog().primaryButton.action();
++  assert.deepEqual(events,[]);
++  assert.equal(x.smartSwitchOn(),false);
++  x.requestSmartToggle(true);
++  dialog().secondaryButton.action();
++  assert.deepEqual(events,['enable']);
++});
++
++test('reconnect needs an explicit click and a matching live session at confirmation time',()=>{
++  for(const changed of ['same','generation','scope','tab','pending','offline']){
++    const {x,draft,receipt,events,dialog}=fixture(true);
++    x.requestSimpleSmart(true);
++    assert.equal(dialog().secondaryButton.value,'reconnect');
++    assert.deepEqual(events,[]);
++    if(changed==='generation')receipt.generation++;
++    if(changed==='scope')draft.candidateScopeFingerprint='other';
++    if(changed==='tab')x.activeTab=1;
++    if(changed==='pending')x.pendingChangePreview.hasPendingChanges=true;
++    if(changed==='offline')x.connState='DISCONNECTED';
++    dialog().secondaryButton.action();
++    assert.deepEqual(events,changed==='same'?['enable','reconnect']:[],changed);
++  }
++});
++
++test('pending or unverified changes are reviewed without broadening scope; storage failure cannot reconnect',()=>{
++  for(const reason of ['pending','scope','verification','conflict','disk']){
++    const {x,events,draft,dialog}=fixture(true);
++    if(reason==='pending')x.pendingChangePreview.hasPendingChanges=true;
++    if(reason==='scope')draft.requiresScopeConfirmation=true;
++    if(reason==='verification')x.isReattachTimedOut=true;
++    if(reason==='conflict')x.pendingContainerActionPreview={};
++    if(reason==='disk')x.splitStore.applySimpleSmartChoice=()=>({ok:false,errorMessage:'disk error'});
++    x.requestSimpleSmart(true);
++    if(reason==='disk')dialog().secondaryButton.action();
++    else assert.equal(dialog(),undefined);
++    assert.deepEqual(events,[]);
++    assert.equal(x.splitShowAdvancedPage,true);
++    assert.equal(x.splitFeedbackError,true);
++  }
++});
++
++test('a changed restore target invalidates a pending confirmation even when the summary is identical',()=>{
++  for (const changed of [true,false]) {
++    const {x,events,draft,dialog}=fixture();
++    Object.assign(draft, {mode:'ALLOW_LIST',trustedApplications:three});
++    x.splitMode=draft.mode;
++    x.requestSmartToggle(false);
++    assert.equal(dialog().message,'previous selection');
++    if (changed) x.splitStore.captureEditableSnapshot=()=>({simpleSmartOrigin:{scopeKey:'new'}});
++    dialog().secondaryButton.action();
++    assert.deepEqual(events,changed?[]:['disable']);
++  }
++});
++
++test('a running session with unapplied edits shows the verified scope, not the saved draft',()=>{
++  const {x,draft}=fixture(true);
++  x.splitMode='ALLOW_LIST';
++  draft.trustedApplications=three;
++  x.scopeSyncStatus={isSessionActive:true,hasReceipt:true,hasPendingChanges:true,activeFingerprint:'old'};
++  x.activeRouteScope={mode:'ALL_APPS',routingPolicy:'overseas_proxy',trustedApplications:[]};
++  assert.equal(x.smartSwitchOn(),false);
++  x.activeRouteScope={mode:'ALLOW_LIST',routingPolicy:'overseas_proxy',trustedApplications:three};
++  x.splitMode='ALL_APPS';
++  draft.trustedApplications=[];
++  assert.equal(x.smartSwitchOn(),true);
++  x.scopeSyncStatus.hasReceipt=false;
++  assert.equal(x.smartSwitchOn(),false);
++});
+diff --git a/tests/stage2/simple_smart_switch_store.test.mjs b/tests/stage2/simple_smart_switch_store.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b4874ed9b202536766674c737d2693b97f2855e4
+--- /dev/null
++++ b/tests/stage2/simple_smart_switch_store.test.mjs
+@@ -0,0 +1,350 @@
++// Synthetic scopes only. Load the actual ArkTS store without a device or network.
++import { after, test } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { pathToFileURL } from 'node:url';
++import { stripTypeScriptTypes } from 'node:module';
++
++const root = path.resolve(import.meta.dirname, '../../app/entry/src/main/ets');
++const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lf-simple-smart-'));
++after(() => fs.rmSync(tmp, { recursive: true, force: true }));
++const seen = new Set();
++function compile(rel) {
++  const target = path.join(tmp, rel + '.mjs');
++  if (!seen.has(rel)) {
++    seen.add(rel);
++    const source = fs.readFileSync(path.join(root, rel + '.ets'), 'utf8');
++    const js = stripTypeScriptTypes(source, { mode: 'transform' })
++      .replace(/from\s+(['"])(\.[^'"]+)\1/g, (_, q, spec) => {
++        compile(path.join(path.dirname(rel), spec));
++        return 'from ' + q + spec + '.mjs' + q;
++      });
++    fs.mkdirSync(path.dirname(target), { recursive: true });
++    fs.writeFileSync(target, js);
++  }
++  return pathToFileURL(target).href;
++}
++const { SplitTunnelStore: Store, SPLIT_TUNNEL_STORAGE_KEY: key } = await import(compile('core/SplitTunnelStore'));
++const { InMemoryStorageBackend: Storage } = await import(compile('core/FileStorageBackend'));
++const { VpnConfigRules } = await import(compile('common/VpnConfigRules'));
++const { SplitScopeFingerprint } = await import(compile('common/SplitScopeFingerprint'));
++const SELF = 'com.example.linkflow';
++const BROWSER = 'com.huawei.hmos.browser';
++const HOST = 'com.easy.hmos.abroad';
++const TONG = 'com.droi.tong';
++const THREE = [HOST, TONG, BROWSER];
++const OTHER = 'com.example.reader';
++const SMART = 'overseas_proxy';
++const resolve = store => store.resolveEffectiveSplitConfig(SELF);
++const check = result => assert.equal(result.ok, true, result.errorMessage);
++const set = (store, enable) => check(store.applySimpleSmartChoice(enable, SELF));
++function confirm(store) {
++  store.setScopeExpansionConfirmed(true, SELF);
++  assert.equal(resolve(store).valid, true);
++}
++function expectOn(store) {
++  const scope = resolve(store);
++  assert.equal(scope.valid, true);
++  assert.equal(scope.scopeExpansionConfirmed, true);
++  assert.equal(scope.requiresScopeConfirmation, false);
++  assert.equal(scope.confirmedScopeFingerprint, scope.candidateScopeFingerprint);
++  assert.equal(scope.manualPresetSelectionActive, true);
++  assert.equal(scope.mode, 'ALLOW_LIST');
++  assert.equal(scope.routingPolicy, SMART);
++  assert.deepEqual(scope.trustedApplications.slice().sort(), THREE.slice().sort());
++  assert.deepEqual(scope.blockedApplications, []);
++  const descriptor = VpnConfigRules.buildProbeDescriptor({
++    tunAddress: '10.88.0.2', prefixLength: 24, mtu: 1400, dnsAddresses: [],
++    splitMode: scope.mode, splitBundleNames: scope.trustedApplications,
++    includeSelfInSplit: false, isDefaultRoute: true, acceptIpv4: true, acceptIpv6: false
++  }, SELF);
++  assert.equal(descriptor.valid, true);
++  assert.deepEqual(descriptor.trustedApplications.slice().sort(), THREE.slice().sort());
++  assert.deepEqual(descriptor.blockedApplications, []);
++  const canonical = SplitScopeFingerprint.canonicalize(scope.mode, descriptor.trustedApplications,
++    descriptor.blockedApplications, SELF, scope.routingPolicy, scope.enabledServiceIds,
++    scope.userProxyDomains, scope.userDirectDomains, scope.rawServiceNodeBindingKeys,
++    scope.userProxyExactDomains, scope.userDirectExactDomains);
++  assert.equal(SplitScopeFingerprint.computeFingerprint(canonical), scope.confirmedScopeFingerprint);
++}
++function expectBrowser(store) {
++  const scope = resolve(store);
++  assert.equal(scope.valid, true);
++  assert.equal(scope.mode, 'ALLOW_LIST');
++  assert.equal(scope.routingPolicy, SMART);
++  assert.deepEqual(scope.trustedApplications, [BROWSER]);
++  assert.equal(store.getSimpleSmartOffTarget(), 'browser');
++  assert.equal(store.captureEditableSnapshot().simpleSmartOrigin, null);
++}
++
++test('only three distinct presets in an allow-list, independent of order', () => {
++  const match = Store.isSimpleSmartScope;
++  assert.equal(match('ALLOW_LIST', SMART, THREE.slice().reverse()), true);
++  for (const names of [[], [HOST, TONG], [HOST, HOST, BROWSER], [...THREE, OTHER], [OTHER, TONG, BROWSER]]) {
++    assert.equal(match('ALLOW_LIST', SMART, names), false);
++  }
++  assert.equal(match('ALL_APPS', SMART, THREE), false);
++  assert.equal(match('BYPASS_LIST', SMART, THREE), false);
++  assert.equal(match('ALLOW_LIST', 'global_proxy', THREE), false);
++});
++
++test('one atomic write per change, survives restart, consumes only the matching restore point', () => {
++  const db = new Storage();
++  const store = new Store(db);
++  const start = db.writeCount;
++  set(store, true);
++  expectOn(store);
++  assert.equal(db.writeCount, start + 1);
++  const fresh = new Store(db);
++  expectOn(fresh);
++  assert.equal(fresh.getSimpleSmartOffTarget(), 'restore');
++  assert.match(fresh.getSimpleSmartOffSummary(), /华为浏览器/);
++  set(fresh, true);
++  assert.equal(db.writeCount, start + 1);
++  set(fresh, false);
++  assert.equal(db.writeCount, start + 2);
++  expectBrowser(new Store(db));
++  set(fresh, false);
++  assert.equal(db.writeCount, start + 2);
++});
++
++test('user-confirmed host-only global policy, websites, node pin and favorites survive a round trip', () => {
++  const db = new Storage();
++  const store = new Store(db);
++  check(store.selectContainerHostPreset('easyabroad', true, 'global_proxy', true, SELF));
++  check(store.addUserDomainException('example.org', 'direct', SELF));
++  check(store.setAppException('cand_027_youtube', 'force_vpn', SELF));
++  check(store.setAppTargetNode('cand_027_youtube', 'test_profile', 'synthetic', SELF));
++  store.toggleFavorite('cand_027_youtube');
++  confirm(store);
++  const before = resolve(store);
++  assert.deepEqual(before.trustedApplications, [HOST]);
++  assert.ok(before.serviceNodeBindings.length > 0);
++  const favorites = store.getFavoriteAppIds();
++  const records = store.getManualPresetSelections();
++  const preSafe = store.getPreSafePlanScopeSnapshot();
++  set(store, true);
++  const fresh = new Store(db);
++  expectOn(fresh);
++  assert.match(fresh.getSimpleSmartOffSummary(), /1 个应用.*全部通过节点/);
++  assert.deepEqual(resolve(fresh).serviceNodeBindings, before.serviceNodeBindings);
++  assert.deepEqual(resolve(fresh).userDirectDomains, ['example.org']);
++  assert.deepEqual(fresh.getFavoriteAppIds(), favorites);
++  assert.deepEqual(fresh.getPreSafePlanScopeSnapshot(), preSafe);
++  set(fresh, false);
++  const restored = new Store(db);
++  assert.deepEqual(resolve(restored).trustedApplications, [HOST]);
++  assert.equal(resolve(restored).routingPolicy, 'global_proxy');
++  assert.deepEqual(resolve(restored).serviceNodeBindings, before.serviceNodeBindings);
++  assert.deepEqual(restored.getManualPresetSelections(), records);
++  assert.deepEqual(restored.getFavoriteAppIds(), favorites);
++  assert.equal(restored.getSimpleSmartOffTarget(), 'browser');
++});
++
++test('legacy exact three in another order with no backup falls back to browser', () => {
++  const db = new Storage();
++  const store = new Store(db);
++  check(store.selectContainerHostPreset('zhuoyitong', true, SMART, false, SELF));
++  check(store.selectContainerHostPreset('easyabroad', true, SMART, false, SELF));
++  confirm(store);
++  const fresh = new Store(db);
++  expectOn(fresh);
++  assert.equal(fresh.getSimpleSmartOffTarget(), 'browser');
++  set(fresh, false);
++  expectBrowser(new Store(db));
++});
++
++for (const policy of [SMART, 'global_proxy', 'designated_only']) {
++  test('explicitly restore prior all-app scope and policy ' + policy, () => {
++    const db = new Storage();
++    const store = new Store(db);
++    check(store.enableAllAppsSmartMode(SELF));
++    check(store.setRoutingPolicy(policy, SELF));
++    confirm(store);
++    const prior = store.getPreSafePlanScopeSnapshot();
++    set(store, true);
++    const fresh = new Store(db);
++    expectOn(fresh);
++    assert.equal(fresh.getSimpleSmartOffTarget(), 'restore');
++    assert.match(fresh.getSimpleSmartOffSummary(), /全部应用/);
++    assert.match(fresh.getSimpleSmartOffSummary('en'), /All apps on this phone/);
++    assert.match(fresh.getSimpleSmartOffSummary('zh-Hant'), /全部應用/);
++    assert.match(fresh.getSimpleSmartOffSummary(),
++      policy === SMART ? /按网站/ : policy === 'global_proxy' ? /全部通过节点/ : /只有指定网站/);
++    set(fresh, false);
++    const restored = new Store(db);
++    assert.equal(resolve(restored).valid, true);
++    assert.equal(resolve(restored).mode, 'ALL_APPS');
++    assert.equal(resolve(restored).routingPolicy, policy);
++    assert.deepEqual(restored.getPreSafePlanScopeSnapshot(), prior);
++    assert.equal(restored.getSimpleSmartOffTarget(), 'browser');
++  });
++}
++
++test('a registered manual app is replaced, never appended, then restored in a bypass list', () => {
++  const db = new Storage();
++  const store = new Store(db);
++  check(store.addManualApp(OTHER, 'Reader', true, SELF));
++  store.setMode('BYPASS_LIST', false, SELF);
++  confirm(store);
++  const before = resolve(store);
++  assert.ok(before.blockedApplications.includes(OTHER));
++  set(store, true);
++  const fresh = new Store(db);
++  expectOn(fresh);
++  assert.match(fresh.getSimpleSmartOffSummary(), /排除原来的 2 个应用/);
++  set(fresh, false);
++  const after = resolve(new Store(db));
++  assert.equal(after.valid, true);
++  assert.deepEqual(after.blockedApplications, before.blockedApplications);
++  assert.equal(after.mode, 'BYPASS_LIST');
++});
++
++for (const enable of [true, false]) {
++  test('an unrelated pending edit cannot be silently confirmed, enable=' + enable, () => {
++    const db = new Storage();
++    const store = new Store(db);
++    if (!enable) set(store, true);
++    check(store.addManualApp(OTHER, 'Reader', true, SELF));
++    assert.equal(resolve(store).requiresScopeConfirmation, true);
++    const before = store.captureEditableSnapshot();
++    const disk = db.readText(key);
++    const result = store.applySimpleSmartChoice(enable, SELF);
++    assert.equal(result.ok, false);
++    assert.equal(result.requiresConfirmation, true);
++    assert.deepEqual(store.captureEditableSnapshot(), before);
++    assert.equal(db.readText(key), disk);
++    assert.equal(store.cancelPendingScopeExpansion(), true);
++    if (!enable) {
++      expectOn(store);
++      assert.equal(store.getSimpleSmartOffTarget(), 'restore');
++    }
++  });
++
++  for (const throws of [true, false]) {
++    test('failed atomic save leaves disk and RAM unchanged with no rollback write, enable=' + enable +
++      ', throws=' + throws, () => {
++      const db = new Storage();
++      const store = new Store(db);
++      check(store.selectContainerHostPreset('easyabroad', true, 'global_proxy', true, SELF));
++      confirm(store);
++      if (!enable) set(store, true);
++      const before = store.captureEditableSnapshot();
++      const disk = db.readText(key);
++      let attempts = 0;
++      db.writeTextAtomic = () => {
++        attempts++;
++        if (throws) throw new Error('unavailable');
++        return false;
++      };
++      assert.equal(store.applySimpleSmartChoice(enable, SELF).ok, false);
++      assert.equal(attempts, 1);
++      assert.equal(db.readText(key), disk);
++      assert.deepEqual(store.captureEditableSnapshot(), before);
++      assert.equal(store.getSimpleSmartOffTarget(), enable ? 'browser' : 'restore');
++    });
++  }
++}
++
++test('stale or partially corrupted exclusion lists cannot widen the restored scope', () => {
++  for (const damage of [
++    doc => { doc.manualApps = []; },
++    doc => { doc.simpleSmartOrigin.selectedBundles.pop(); },
++    doc => { doc.simpleSmartOrigin.mode = 'ALL_APPS'; },
++    doc => { doc.simpleSmartOrigin.routingPolicy = 'global_proxy'; },
++    doc => { doc.simpleSmartOrigin.manualPresetSelections = [null]; }
++  ]) {
++    const db = new Storage();
++    const store = new Store(db);
++    check(store.addManualApp(OTHER, 'Reader', true, SELF));
++    store.setMode('BYPASS_LIST', false, SELF);
++    confirm(store);
++    set(store, true);
++    const doc = JSON.parse(db.readText(key));
++    damage(doc);
++    db.writeTextAtomic(key, JSON.stringify(doc));
++    const fresh = new Store(db);
++    expectOn(fresh);
++    assert.equal(fresh.getSimpleSmartOffTarget(), 'browser');
++    assert.match(fresh.getSimpleSmartOffSummary(), /仅华为浏览器/);
++    set(fresh, false);
++    expectBrowser(new Store(db));
++  }
++});
++
++test('reject self as preset without a disk write', () => {
++  const db = new Storage();
++  const store = new Store(db);
++  const before = store.captureEditableSnapshot();
++  const n = db.writeCount;
++  assert.equal(store.applySimpleSmartChoice(true, HOST).ok, false);
++  assert.equal(db.writeCount, n);
++  assert.deepEqual(store.captureEditableSnapshot(), before);
++});
++
++test('retain a manual native app exception without appending its bundle to the three presets', () => {
++  const db = new Storage();
++  const store = new Store(db);
++  const qq = 'com.example.demo.qq';
++  check(store.setVerifiedIdentityOverrides([{
++    stableId: 'cand_001_qq', bundleName: qq, sourceZh: '示例',
++    verifiedDate: '2026-01-01', platformVersion: 'HarmonyOS'
++  }], SELF));
++  check(store.setAppException('cand_001_qq', 'force_vpn', SELF));
++  confirm(store);
++  const prior = resolve(store);
++  assert.ok(prior.trustedApplications.includes(qq));
++  const exceptions = store.getAppExceptions();
++  set(store, true);
++  const active = new Store(db);
++  expectOn(active);
++  assert.deepEqual(active.getAppExceptions(), exceptions);
++  set(active, false);
++  assert.deepEqual(resolve(new Store(db)).trustedApplications, prior.trustedApplications);
++});
++
++test('a rejected post-bind resolution never leaves a partial setting or writes a rollback', () => {
++  for (const enable of [true, false]) {
++    const db = new Storage();
++    const store = new Store(db);
++    check(store.selectContainerHostPreset('easyabroad', true, 'global_proxy', true, SELF));
++    confirm(store);
++    if (!enable) set(store, true);
++    const before = store.captureEditableSnapshot();
++    const prior = db.readText(key);
++    const writes = db.writeCount;
++    const realResolve = store.resolveEffectiveSplitConfig.bind(store);
++    let calls = 0;
++    store.resolveEffectiveSplitConfig = self => {
++      const scope = realResolve(self);
++      if (++calls === 2) {
++        if (enable) scope.trustedApplications.push(OTHER);
++        else scope.valid = false;
++      }
++      return scope;
++    };
++    assert.equal(store.applySimpleSmartChoice(enable, SELF).ok, false);
++    assert.equal(db.readText(key), prior);
++    assert.equal(db.writeCount, writes);
++    assert.deepEqual(store.captureEditableSnapshot(), before);
++  }
++});
++
++test('advanced changes retire an obsolete restore point after confirmation', () => {
++  const db = new Storage();
++  const store = new Store(db);
++  store.setMode('ALL_APPS', true, SELF);
++  set(store, true);
++  assert.match(store.getSimpleSmartOffSummary(), /全部应用/);
++  check(store.setRoutingPolicy('global_proxy', SELF));
++  confirm(store);
++  check(store.setRoutingPolicy(SMART, SELF));
++  confirm(store);
++  const fresh = new Store(db);
++  expectOn(fresh);
++  assert.equal(fresh.getSimpleSmartOffTarget(), 'browser');
++  set(fresh, false);
++  expectBrowser(new Store(db));
++});

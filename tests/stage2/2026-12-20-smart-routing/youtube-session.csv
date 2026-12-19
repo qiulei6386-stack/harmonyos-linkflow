@@ -1,0 +1,15 @@
+event,relative_s,scope_match,snapshot_age_ms,app_tun_rx_bytes,app_tun_tx_bytes,fd_count,active_connections,sockets,window_seconds,interface_samples,container_ui_samples,same_session,interface_rx_delta_bytes,interface_tx_delta_bytes,check_result
+start_verified,0,1,,,,,,,,,,,,,active
+host_open,25,1,23474,576,576,55,0,3,,,,,,,
+host_retry,92,1,90177,576,576,55,0,3,,,,,,,
+before_user_confirmation,129,1,2921,13813507,681766,55,10,15,,,,,,,
+user_confirmed_playback,242,1,113116,13813507,681766,55,10,15,,,,,,,
+playback_check_1,246,1,116875,13813507,681766,55,10,15,,,,,,,
+playback_check_2,250,1,121335,13813507,681766,55,10,15,,,,,,,
+playback_check_3,255,1,125781,13813507,681766,55,10,15,,,,,,,
+interface_window_1,287,,,,,,,,22.83,7,7,1,4847,46137,
+before_disconnect,361,1,5192,58716806,1973060,58,12,18,,,,,,,
+interface_window_2,362,,,,,,,,63.58,18,15,1,22240204,361307,
+home_after_stop,367,,,,,,,,,,,,,,disconnected_no_pending_check
+system_after_stop,369,,,,,,,,,,,,,,extension_destroyed_tunnel_cleared
+restored,374,,,,,,,,,,,,,,scope_identical_backup_removed_offline

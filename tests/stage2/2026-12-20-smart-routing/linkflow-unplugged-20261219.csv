@@ -1,0 +1,6 @@
+time_minute,battery_pct,status_bar,source_image,result_date,linkflow_share_pct,day_screen_on_min,day_screen_off_activity_min,linkflow_fg_s,linkflow_fg_mAh,linkflow_bg_s,linkflow_bg_mAh,observation
+2026-12-19T22:38:00+08:00,71,cellular_icon,1,2026-12-19,,,,,,,,browser_result_before
+2026-12-19T22:39:00+08:00,71,cellular_icon,6,,4,259,35,,,,,battery_start
+2026-12-19T22:39:00+08:00,71,cellular_icon,5,,,,,817,23.12,84,10.90,app_detail_before_2026-12-19
+2026-12-20T07:09:00+08:00,68,wifi_and_cellular_icons,3,,4,1,14,,,,,battery_end
+2026-12-20T07:09:00+08:00,68,wifi_and_cellular_icons,4,2026-12-20,,,,,,,,browser_result_after

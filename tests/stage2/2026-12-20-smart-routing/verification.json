@@ -1,0 +1,70 @@
+{
+  "date": "2026-12-20",
+  "source_commit": "91f12eb61bbc93e70cbb9a287b5f0e4092322619",
+  "source_tree": "69c7b2869dced658d7cdd58eb0bbf9cb8b36f519",
+  "base_commit": "71fe58963d45f7c1176ccaec51066e245a129f57",
+  "patch": {
+    "filename": "LinkFlow-20261220-smart-routing.patch",
+    "sha256": "bc10e1ae3abc6802cd00368602b2cbdd1b777e5bd1c4feb290314747f9aafb2e",
+    "bytes": 76565,
+    "file_count": 8,
+    "applies_cleanly": true,
+    "build_input_files_matched": 381
+  },
+  "offline": {
+    "node_version": "24.24.0",
+    "all_tests": {
+      "tests": 579,
+      "suites": 176,
+      "pass": 579,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0
+    },
+    "smart_switch_subset": {
+      "tests": 26,
+      "suites": 0,
+      "pass": 26,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0
+    },
+    "verify_stage1": "pass",
+    "verify_stage2_with_history": "pass"
+  },
+  "build": {
+    "devEco_studio": "26.0.0 Release",
+    "variant": "debug",
+    "abi": "arm64-v8a",
+    "version_name": "1.0.0-beta.1",
+    "version_code": 1000100,
+    "signed_hap_bytes": 57423369,
+    "arkts_warning_entries": 60,
+    "signature_verified": true,
+    "matches_previous_signer": true,
+    "archive_integrity": "pass",
+    "compiled_module_changed": true,
+    "compiled_module_matches_unsigned": true,
+    "native_libraries_match_unsigned": true,
+    "core_elf_check": "pass"
+  },
+  "device_update": {
+    "in_place": true,
+    "existing_install_retained": true,
+    "update_time_advanced": true,
+    "settings_profiles_split_files_present": true,
+    "split_settings_byte_identical": true,
+    "vpn_active_before": true,
+    "vpn_extension_running_after": false,
+    "system_tunnel_after": false
+  },
+  "not_verified_on_simplified_build": [
+    "three_app_live_routing",
+    "per_app_egress",
+    "automatic_failover",
+    "overnight_continuity",
+    "incremental_battery_use"
+  ]
+}
