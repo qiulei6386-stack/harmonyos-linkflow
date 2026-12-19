@@ -2595,7 +2595,11 @@ export struct SplitTunnelTabView {
         }
 
         ForEach(this.pendingSharedNodeConflict.overlappingApps, (ov: SharedServiceNodeConflictItem, idx: number) => {
-          Text(`• 受影响应用：${ov.appName}（原设置：${ov.currentProfileName}，共用域名：${ov.sharedDomainsSample.join('、')}）`)
+          Text(
+            ov.partialImpactNoteZh !== undefined && ov.partialImpactNoteZh.length > 0
+              ? `• ${ov.appName}：${ov.partialImpactNoteZh}`
+              : `• 受影响应用：${ov.appName}（原设置：${ov.currentProfileName}，共用域名：${ov.sharedDomainsSample.join('、')}）`
+          )
             .fontSize(11)
             .lineHeight(16)
             .fontColor(this.palette().warnAmber)

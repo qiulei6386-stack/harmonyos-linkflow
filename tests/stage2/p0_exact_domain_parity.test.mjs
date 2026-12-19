@@ -130,7 +130,7 @@ describe('P0 #1: Typed exact-domain (DOMAIN) cross-process parity, editing, roll
     const selfBundle = 'com.linkflow.app';
 
     // Switch to non-default scope (Huawei Browser + Droitong) and confirm baseline
-    const toggleRes = store.toggleManualPresetSelection('cand_126_droitong', true, selfBundle);
+    const toggleRes = store.toggleManualPresetApp('cand_133_zhuoyitong', true, false, selfBundle);
     assert.equal(toggleRes.ok, true);
     store.setScopeExpansionConfirmed(true, selfBundle);
 

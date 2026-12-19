@@ -2992,22 +2992,15 @@ struct Index {
             onToggleContainerServicePref: (serviceId: string) => {
               if (this.splitStore !== null && this.probeService !== null) {
                 const current: Array<string> = this.splitStore.getPreferredContainerServiceIds();
-                const next: Array<string> = current.slice();
-                const idx: number = next.indexOf(serviceId);
-                const turningOn: boolean = idx < 0;
-                if (turningOn) {
-                  next.push(serviceId);
-                } else {
-                  next.splice(idx, 1);
-                }
-                const res = this.splitStore.setPreferredContainerServices(
-                  next,
+                const turningOn: boolean = current.indexOf(serviceId) < 0;
+                const res = this.splitStore.toggleContainerRecommendedService(
+                  serviceId,
                   turningOn,
                   this.probeService.getSelfBundleName()
                 );
                 this.handleApplySplitMutation(
                   res,
-                  turningOn ? '已勾选该常用服务（仅在已确认范围内生效）' : '已移除该常用服务偏好'
+                  turningOn ? '已启用该常用服务规则（仅在已确认范围内生效）' : '已取消该常用服务规则（手动设置不受影响）'
                 );
               }
             },
@@ -3016,7 +3009,7 @@ struct Index {
                 return;
               }
               const selfBundle: string = this.probeService.getSelfBundleName();
-              // NEVER silently replace Huawei Browser or existing selected apps on checkbox toggle!
+              // NEVER silently replace Huawei Browser, ALL_APPS, or BYPASS_LIST on checkbox toggle!
               if (checked) {
                 this.pendingContainerActionPreview = this.splitStore.previewContainerHostAction(
                   hostId,
@@ -3091,23 +3084,32 @@ struct Index {
                 return;
               }
               const preview: ContainerHostChangePreview = this.pendingContainerActionPreview;
-              this.pendingContainerActionPreview = null;
-              if (!preview.canApply) {
-                this.splitFeedbackText = preview.blockedReasonZh;
+              const selfBundle: string = this.probeService.getSelfBundleName();
+              // Re-verify live scope immediately before committing
+              const freshPreview: ContainerHostChangePreview = this.splitStore.previewContainerHostAction(
+                preview.hostId,
+                preview.actionMode,
+                preview.routingPolicy,
+                selfBundle
+              );
+              if (!freshPreview.canApply) {
+                this.pendingContainerActionPreview = freshPreview;
+                this.splitFeedbackText = freshPreview.blockedReasonZh;
                 this.splitFeedbackError = true;
                 return;
               }
-              const replaceScope: boolean = preview.actionMode === 'only_this_container';
+              this.pendingContainerActionPreview = null;
+              const replaceScope: boolean = freshPreview.actionMode === 'only_this_container';
               const res: SplitMutationResult = this.splitStore.selectContainerHostPreset(
-                preview.hostId,
+                freshPreview.hostId,
                 true,
-                preview.routingPolicy,
+                freshPreview.routingPolicy,
                 replaceScope,
-                this.probeService.getSelfBundleName()
+                selfBundle
               );
               this.handleApplySplitMutation(
                 res,
-                `${preview.summaryZh}，确认范围后连接或重连生效`
+                `${freshPreview.summaryZh}，确认范围后连接或重连生效`
               );
             },
             onCancelContainerHostAction: () => {
@@ -3124,17 +3126,30 @@ struct Index {
                 return;
               }
               const conflict: AppTargetNodeConflictPreview = this.pendingSharedNodeConflict;
-              this.pendingSharedNodeConflict = null;
+              const selfBundle: string = this.probeService.getSelfBundleName();
               const res: SplitMutationResult = this.splitStore.setAppTargetNode(
                 conflict.stableId,
                 conflict.targetProfileId,
                 conflict.targetProfileName,
-                this.probeService.getSelfBundleName(),
-                true
+                selfBundle,
+                true,
+                conflict.conflictSnapshotHash ?? ''
               );
+              if (!res.ok && res.requiresConfirmation) {
+                // Live config changed before confirmation — refresh preview instead of blindly overwriting!
+                this.pendingSharedNodeConflict = this.splitStore.previewAppTargetNodeAssignment(
+                  conflict.stableId,
+                  conflict.targetProfileId,
+                  conflict.targetProfileName
+                );
+                this.splitFeedbackText = res.errorMessage;
+                this.splitFeedbackError = true;
+                return;
+              }
+              this.pendingSharedNodeConflict = null;
               const label: string = conflict.targetProfileId.length > 0
-                ? `已同步指定节点：${conflict.targetProfileName}（共用域名的相关应用已一并更新）`
-                : '已同步改回跟随当前主节点';
+                ? `已按服务更新专用节点：${conflict.targetProfileName}（未共用的其他服务保持原节点）`
+                : '已将所选服务改回跟随当前主节点';
               this.handleApplySplitMutation(res, label);
             },
             onCancelSharedNodeConflict: () => {

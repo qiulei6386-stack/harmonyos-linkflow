@@ -263,14 +263,23 @@ export interface ContainerHostChangePreview {
   caveatZh: string;
 }
 
+export interface ServiceNodeOverrideRecord {
+  serviceId: string;
+  profileId: string;
+  profileNameHint: string;
+  updatedAtMs: number;
+}
+
 export interface SharedServiceNodeConflictItem {
   stableId: string;
   appName: string;
   sharedServiceIds: Array<string>;
+  unaffectedServiceIds?: Array<string>;
   sharedDomainsSample: Array<string>;
   currentPolicy: AppExceptionPolicy;
   currentProfileId: string;
   currentProfileName: string;
+  partialImpactNoteZh?: string;
 }
 
 export interface AppTargetNodeConflictPreview {
@@ -285,6 +294,7 @@ export interface AppTargetNodeConflictPreview {
   sharedDomainsSample: Array<string>;
   summaryZh: string;
   cannotSeparateNoticeZh: string;
+  conflictSnapshotHash?: string;
 }
 
 interface StoredSplitTunnelDocument {
@@ -298,18 +308,22 @@ interface StoredSplitTunnelDocument {
   scopeExpansionConfirmed?: boolean;
   routingPolicy?: RoutingFallbackPolicy;
   enabledServiceIds?: Array<string>;
+  containerDerivedServiceIds?: Array<string>;
   userDirectDomains?: Array<string>;
   userProxyDomains?: Array<string>;
   userDirectExactDomains?: Array<string>;
   userProxyExactDomains?: Array<string>;
   appExceptions?: Array<AppExceptionRecord>;
+  serviceNodeOverrides?: Array<ServiceNodeOverrideRecord>;
   verifiedIdentityOverrides?: Array<VerifiedAppIdentityRecord>;
   localUserAliases?: Array<LocalUserAliasRecord>;
   pendingAppNotes?: Array<PendingAppNoteRecord>;
   confirmedScopeFingerprint?: string;
   confirmedScopeSnapshot?: CanonicalSplitScope | null;
   confirmedManualEnabledServiceIds?: Array<string>;
+  confirmedContainerDerivedServiceIds?: Array<string>;
   confirmedAppExceptionsSnapshot?: Array<AppExceptionRecord>;
+  confirmedServiceNodeOverridesSnapshot?: Array<ServiceNodeOverrideRecord>;
   preSafePlanScopeSnapshot?: PreSafePlanScopeSnapshot | null;
   confirmedPreSafePlanScopeSnapshot?: PreSafePlanScopeSnapshot | null;
   preferredContainerHosts?: Array<ContainerHostId>;
@@ -374,15 +388,19 @@ export interface SplitEditableSnapshot {
   selectedBundles: Array<string>;
   routingPolicy: RoutingFallbackPolicy;
   enabledServiceIds: Array<string>;
+  containerDerivedServiceIds?: Array<string>;
   userDirectDomains: Array<string>;
   userProxyDomains: Array<string>;
   userDirectExactDomains?: Array<string>;
   userProxyExactDomains?: Array<string>;
   appExceptions: Array<AppExceptionRecord>;
+  serviceNodeOverrides?: Array<ServiceNodeOverrideRecord>;
   confirmedScopeFingerprint: string;
   confirmedScopeSnapshot: CanonicalSplitScope | null;
   confirmedManualEnabledServiceIds: Array<string>;
+  confirmedContainerDerivedServiceIds?: Array<string>;
   confirmedAppExceptionsSnapshot: Array<AppExceptionRecord>;
+  confirmedServiceNodeOverridesSnapshot?: Array<ServiceNodeOverrideRecord>;
   preSafePlanScopeSnapshot: PreSafePlanScopeSnapshot | null;
   confirmedPreSafePlanScopeSnapshot: PreSafePlanScopeSnapshot | null;
   preferredContainerHosts?: Array<ContainerHostId>;
@@ -425,20 +443,26 @@ export class SplitTunnelStore {
   private presetOverrides: Array<PresetBundleOverride> = [];
   private manualApps: Array<ManualAppRecord> = [];
   private routingPolicy: RoutingFallbackPolicy = 'overseas_proxy';
-  /** Strictly user-manually-selected service IDs; NEVER polluted by appException-derived linkedServiceIds! */
+  /** Strictly user-manually-selected service IDs; NEVER polluted by appException or container-toggle derived IDs! */
   private enabledServiceIds: Array<string> = [];
+  /** Services enabled strictly via container recommended service toggles; unchecking revokes only these. */
+  private containerDerivedServiceIds: Array<string> = [];
   private userDirectDomains: Array<string> = [];
   private userProxyDomains: Array<string> = [];
   private userDirectExactDomains: Array<string> = [];
   private userProxyExactDomains: Array<string> = [];
   private appExceptions: Array<AppExceptionRecord> = [];
+  /** Authoritative per-service dedicated exit overrides so shared services (e.g. Google TV) split cleanly without clobbering sibling services (e.g. Google Play). */
+  private serviceNodeOverrides: Array<ServiceNodeOverrideRecord> = [];
   private verifiedIdentityOverrides: Array<VerifiedAppIdentityRecord> = [];
   private localUserAliases: Array<LocalUserAliasRecord> = [];
   private pendingAppNotes: Array<PendingAppNoteRecord> = [];
   private confirmedScopeFingerprint: string = '';
   private confirmedScopeSnapshot: CanonicalSplitScope | null = null;
   private confirmedManualEnabledServiceIds: Array<string> = [];
+  private confirmedContainerDerivedServiceIds: Array<string> = [];
   private confirmedAppExceptionsSnapshot: Array<AppExceptionRecord> = [];
+  private confirmedServiceNodeOverridesSnapshot: Array<ServiceNodeOverrideRecord> = [];
   private preSafePlanScopeSnapshot: PreSafePlanScopeSnapshot | null = null;
   private confirmedPreSafePlanScopeSnapshot: PreSafePlanScopeSnapshot | null = null;
   private preferredContainerHosts: Array<ContainerHostId> = [];
@@ -508,6 +532,9 @@ export class SplitTunnelStore {
       this.enabledServiceIds = Array.isArray(parsed.enabledServiceIds)
         ? SplitScopeFingerprint.normalizeSortedUnique(parsed.enabledServiceIds, false)
         : [];
+      this.containerDerivedServiceIds = Array.isArray(parsed.containerDerivedServiceIds)
+        ? SplitScopeFingerprint.normalizeSortedUnique(parsed.containerDerivedServiceIds, false)
+        : [];
       this.userDirectDomains = Array.isArray(parsed.userDirectDomains)
         ? SplitScopeFingerprint.normalizeSortedUnique(parsed.userDirectDomains, true)
         : [];
@@ -523,6 +550,9 @@ export class SplitTunnelStore {
       this.appExceptions = Array.isArray(parsed.appExceptions)
         ? this.sanitizeAppExceptions(parsed.appExceptions)
         : [];
+      this.serviceNodeOverrides = Array.isArray(parsed.serviceNodeOverrides)
+        ? this.sanitizeServiceNodeOverrides(parsed.serviceNodeOverrides)
+        : this.seedServiceNodeOverridesFromExceptions(this.appExceptions);
       this.verifiedIdentityOverrides = Array.isArray(parsed.verifiedIdentityOverrides)
         ? this.sanitizeVerifiedOverrides(parsed.verifiedIdentityOverrides)
         : [];
@@ -549,6 +579,12 @@ export class SplitTunnelStore {
           this.confirmedAppExceptionsSnapshot = Array.isArray(parsed.confirmedAppExceptionsSnapshot)
             ? this.sanitizeAppExceptions(parsed.confirmedAppExceptionsSnapshot)
             : this.cloneAppExceptions(this.appExceptions);
+          this.confirmedServiceNodeOverridesSnapshot = Array.isArray(parsed.confirmedServiceNodeOverridesSnapshot)
+            ? this.sanitizeServiceNodeOverrides(parsed.confirmedServiceNodeOverridesSnapshot)
+            : this.cloneServiceNodeOverrides(this.serviceNodeOverrides);
+          this.confirmedContainerDerivedServiceIds = Array.isArray(parsed.confirmedContainerDerivedServiceIds)
+            ? SplitScopeFingerprint.normalizeSortedUnique(parsed.confirmedContainerDerivedServiceIds, false)
+            : this.containerDerivedServiceIds.slice();
           if (Array.isArray(parsed.confirmedManualEnabledServiceIds)) {
             this.confirmedManualEnabledServiceIds = SplitScopeFingerprint.normalizeSortedUnique(
               parsed.confirmedManualEnabledServiceIds,
@@ -565,13 +601,17 @@ export class SplitTunnelStore {
           this.confirmedScopeFingerprint = '';
           this.confirmedScopeSnapshot = null;
           this.confirmedManualEnabledServiceIds = [];
+          this.confirmedContainerDerivedServiceIds = [];
           this.confirmedAppExceptionsSnapshot = [];
+          this.confirmedServiceNodeOverridesSnapshot = [];
         }
       } else {
         this.confirmedScopeFingerprint = '';
         this.confirmedScopeSnapshot = null;
         this.confirmedManualEnabledServiceIds = [];
+        this.confirmedContainerDerivedServiceIds = [];
         this.confirmedAppExceptionsSnapshot = [];
+        this.confirmedServiceNodeOverridesSnapshot = [];
       }
 
       this.preSafePlanScopeSnapshot = this.sanitizePreSafePlanSnapshot(parsed.preSafePlanScopeSnapshot);
@@ -603,15 +643,19 @@ export class SplitTunnelStore {
     this.manualApps = [];
     this.routingPolicy = 'overseas_proxy';
     this.enabledServiceIds = [];
+    this.containerDerivedServiceIds = [];
     this.userDirectDomains = [];
     this.userProxyDomains = [];
     this.userDirectExactDomains = [];
     this.userProxyExactDomains = [];
     this.appExceptions = [];
+    this.serviceNodeOverrides = [];
     this.confirmedScopeFingerprint = '';
     this.confirmedScopeSnapshot = null;
     this.confirmedManualEnabledServiceIds = [];
+    this.confirmedContainerDerivedServiceIds = [];
     this.confirmedAppExceptionsSnapshot = [];
+    this.confirmedServiceNodeOverridesSnapshot = [];
     this.preSafePlanScopeSnapshot = null;
     this.confirmedPreSafePlanScopeSnapshot = null;
     this.preferredContainerHosts = [];
@@ -843,7 +887,7 @@ export class SplitTunnelStore {
     }
 
     if (selected) {
-      if (this.mode !== SplitTunnelMode.ALLOW_LIST || replaceExistingScope) {
+      if (replaceExistingScope) {
         this.mode = SplitTunnelMode.ALLOW_LIST;
         this.selectedBundles = [exactBundle];
         this.manualPresetSelections = [{
@@ -853,6 +897,16 @@ export class SplitTunnelStore {
           evidenceLevel: cand.evidenceLevel ?? '目录预设',
           selectedAtMs: Date.now()
         }];
+      } else if (this.mode === SplitTunnelMode.ALL_APPS) {
+        // ALL_APPS already covers every app including this host; NEVER replace mode into ALLOW_LIST([exactBundle])!
+        this.upsertManualPresetSelectionRecord(cand, exactBundle);
+      } else if (this.mode === SplitTunnelMode.BYPASS_LIST) {
+        // BYPASS_LIST: remove ONLY this host from the exclusion list so it re-enters VPN scope while preserving BYPASS_LIST and all other exclusions!
+        const exIdx: number = this.selectedBundles.indexOf(exactBundle);
+        if (exIdx >= 0) {
+          this.selectedBundles.splice(exIdx, 1);
+        }
+        this.upsertManualPresetSelectionRecord(cand, exactBundle);
       } else {
         if (this.selectedBundles.indexOf(exactBundle) < 0) {
           if (this.selectedBundles.length >= API26_MAX_SPLIT_APPS) {
@@ -923,10 +977,13 @@ export class SplitTunnelStore {
   /**
    * Computes an exact before/after preview for container host actions WITHOUT mutating state.
    * Explicitly distinguishes:
-   * - 'add_to_current': keeps existing apps (e.g. Huawei Browser) and adds this container host.
-   * - 'only_this_container': replaces current allow-list with ONLY this container host.
+   * - 'add_to_current':
+   *   - ALLOW_LIST: keeps existing apps (e.g. Huawei Browser) and adds this container host.
+   *   - ALL_APPS: preserves ALL_APPS and explains the host is already covered (NEVER switches to container-only!).
+   *   - BYPASS_LIST: preserves BYPASS_LIST & all other excluded apps, only removing this host from exclusions if present.
+   * - 'only_this_container': explicitly replaces current scope with ALLOW_LIST containing ONLY this container host.
    * Blocks host-exclusive `global_proxy` ("全部走所选节点") whenever the resulting scope contains
-   * any non-container app (mixed list), so normal apps like Huawei Browser never get silently switched.
+   * any non-container app (mixed list / ALL_APPS / BYPASS_LIST), so normal apps never get silently forced to proxy.
    */
   public previewContainerHostAction(
     hostId: ContainerHostId,
@@ -951,6 +1008,67 @@ export class SplitTunnelStore {
       currentAppNames.push('手机上全部应用');
     } else if (this.mode === SplitTunnelMode.BYPASS_LIST) {
       currentAppNames.push(`除 ${this.selectedBundles.length} 个排除应用外的全部应用`);
+    }
+
+    const policyLabel: string = routingPolicy === 'global_proxy'
+      ? '仅此容器全部走所选节点'
+      : (routingPolicy === 'overseas_proxy' ? '按网站自动选择直连或 VPN' : '保持现有网站分流方式');
+
+    const cand = this.searchEngine.getCandidateById(stableId);
+    const caveatZh: string = cand !== null
+      ? `容器包含自身后台请求；容器内独立进程、系统共享组件或部分 IPv6/UDP 流量不一定全部走当前通道，不能承诺容器内每个应用都走代理。`
+      : '容器内独立进程或部分流量不一定全部走当前通道。';
+
+    // Handle additive mode under ALL_APPS and BYPASS_LIST without replacing mode!
+    if (actionMode === 'add_to_current' && this.mode === SplitTunnelMode.ALL_APPS) {
+      const blockedReasonZh: string = routingPolicy === 'global_proxy'
+        ? `当前已开启「手机上全部应用」，「${hostDisplayName}」已在范围内；不能套用「仅容器全部走节点」，避免把手机上全部应用改为强制走代理。如需仅让该容器全部走节点，请明确选择「仅使用这个容器」。`
+        : '';
+      return {
+        hostId: hostId,
+        hostDisplayName: hostDisplayName,
+        actionMode: actionMode,
+        routingPolicy: routingPolicy,
+        currentAppNames: currentAppNames,
+        nextAppNames: ['手机上全部应用'],
+        addedAppNames: [],
+        removedAppNames: [],
+        willReplaceExistingApps: false,
+        isMixedNonContainerScope: true,
+        canApply: blockedReasonZh.length === 0,
+        blockedReasonZh: blockedReasonZh,
+        summaryZh: `当前已是「手机上全部应用」，「${hostDisplayName}」已在覆盖范围内；确认后将保持全部应用模式并保留其他应用，不会改为仅使用该容器（${policyLabel}）`,
+        caveatZh: caveatZh
+      };
+    }
+
+    if (actionMode === 'add_to_current' && this.mode === SplitTunnelMode.BYPASS_LIST) {
+      const wasExcluded: boolean = this.selectedBundles.indexOf(hostBundle) >= 0;
+      const nextExcludedCount: number = wasExcluded
+        ? Math.max(0, this.selectedBundles.length - 1)
+        : this.selectedBundles.length;
+      const blockedReasonZh: string = routingPolicy === 'global_proxy'
+        ? `当前处于「排除所选应用」模式，仍包含其他普通应用，不能套用「仅容器全部走节点」，避免把其他应用整组强制走代理。如需仅让该容器全部走节点，请明确选择「仅使用这个容器」。`
+        : '';
+      const summaryZh: string = wasExcluded
+        ? `保持「排除所选应用」模式和其他 ${nextExcludedCount} 个排除项不变，仅将「${hostDisplayName}」移出排除名单使其重新进入分流范围（${policyLabel}）`
+        : `保持「排除所选应用」模式和全部 ${nextExcludedCount} 个排除项不变，「${hostDisplayName}」当前已在分流范围内（${policyLabel}）`;
+      return {
+        hostId: hostId,
+        hostDisplayName: hostDisplayName,
+        actionMode: actionMode,
+        routingPolicy: routingPolicy,
+        currentAppNames: currentAppNames,
+        nextAppNames: [`除 ${nextExcludedCount} 个排除应用外的全部应用`],
+        addedAppNames: wasExcluded ? [hostDisplayName] : [],
+        removedAppNames: [],
+        willReplaceExistingApps: false,
+        isMixedNonContainerScope: true,
+        canApply: blockedReasonZh.length === 0,
+        blockedReasonZh: blockedReasonZh,
+        summaryZh: summaryZh,
+        caveatZh: caveatZh
+      };
     }
 
     const nextBundles: Array<string> = [];
@@ -1003,18 +1121,9 @@ export class SplitTunnelStore {
       blockedReasonZh = `当前名单包含非容器应用（${nextAppNames.filter((n: string) => n !== '出境易' && n !== '卓易通').join('、')}），不能套用「仅容器全部走节点」方案，避免把浏览器等其他应用整组强制走代理。请改选「仅使用这个容器」，或保持「按网站自动选择」。`;
     }
 
-    const policyLabel: string = routingPolicy === 'global_proxy'
-      ? '仅此容器全部走所选节点'
-      : (routingPolicy === 'overseas_proxy' ? '按网站自动选择直连或 VPN' : '保持现有网站分流方式');
-
     const summaryZh: string = actionMode === 'only_this_container'
       ? `仅使用「${hostDisplayName}」（${policyLabel}）${removedAppNames.length > 0 ? `，将移出：${removedAppNames.join('、')}` : ''}`
       : `将「${hostDisplayName}」添加到当前名单并保留原有应用（${policyLabel}）`;
-
-    const cand = this.searchEngine.getCandidateById(stableId);
-    const caveatZh: string = cand !== null
-      ? `容器包含自身后台请求；容器内独立进程、系统共享组件或部分 IPv6/UDP 流量不一定全部走当前通道，不能承诺容器内每个应用都走代理。`
-      : '容器内独立进程或部分流量不一定全部走当前通道。';
 
     return {
       hostId: hostId,
@@ -1036,10 +1145,10 @@ export class SplitTunnelStore {
 
   /**
    * Direct checkbox & routing mode action for 出境易 (com.easy.hmos.abroad) and 卓易通 (com.droi.tong).
-   * - Defaults to `replaceExistingScope = false` (preserves Huawei Browser & other selected apps).
-   * - Explicit `replaceExistingScope = true` ("仅使用这个容器") selects ONLY this container host.
-   * - Hard-blocks host-exclusive `global_proxy` when the resulting scope is a mixed list containing
-   *   any non-container app, leaving all existing state untouched on refusal.
+   * - Defaults to `replaceExistingScope = false` (preserves Huawei Browser, ALL_APPS, or BYPASS_LIST & other apps).
+   * - Explicit `replaceExistingScope = true` ("仅使用这个容器") selects ONLY this container host in ALLOW_LIST.
+   * - Hard-blocks host-exclusive `global_proxy` when the resulting scope is a mixed list / ALL_APPS / BYPASS_LIST,
+   *   leaving all existing state untouched on refusal.
    */
   public selectContainerHostPreset(
     hostId: ContainerHostId,
@@ -1051,12 +1160,12 @@ export class SplitTunnelStore {
     const stableId: string = hostId === 'easyabroad' ? 'cand_132_chujingyi' : 'cand_133_zhuoyitong';
     const trimmedSelf: string = selfBundleName.trim();
 
-    if (selected && routingPolicy === 'global_proxy') {
+    if (selected) {
       const actionMode: ContainerHostActionMode = replaceExistingScope ? 'only_this_container' : 'add_to_current';
       const preview: ContainerHostChangePreview = this.previewContainerHostAction(
         hostId,
         actionMode,
-        'global_proxy',
+        routingPolicy,
         trimmedSelf
       );
       if (!preview.canApply) {
@@ -1275,6 +1384,11 @@ export class SplitTunnelStore {
   /**
    * Saves the user's preferred common overseas services (e.g. Google 翻译, 相册, 搜索, 地图, YouTube,
    * WhatsApp, Facebook, X) for automatic matching strictly within the user's authorized scope.
+   *
+   * Provenance invariant:
+   * - Services enabled here are tracked in `containerDerivedServiceIds` (NOT mixed into manual `enabledServiceIds`).
+   * - Unchecking revokes ONLY the container-derived provenance; any service that the user ALSO enabled manually
+   *   or via an active app exception remains active cleanly.
    */
   public setPreferredContainerServices(serviceIds: Array<string>, applyToSmartRules: boolean, selfBundleName: string = ''): SplitMutationResult {
     const allowed: Set<string> = new Set<string>();
@@ -1289,13 +1403,39 @@ export class SplitTunnelStore {
       }
     }
     clean.sort();
+    const prevPreferred: Array<string> = this.preferredContainerServiceIds.slice();
+    const prevDerived: Array<string> = this.containerDerivedServiceIds.slice();
+    const prevEnabled: Array<string> = this.enabledServiceIds.slice();
+
     this.preferredContainerServiceIds = clean;
-    if (applyToSmartRules && clean.length > 0) {
-      const merged: Array<string> = this.enabledServiceIds.concat(clean);
-      this.enabledServiceIds = SplitScopeFingerprint.normalizeSortedUnique(merged, false);
-      this.reconcileConfirmedBaselineAfterShrink(selfBundleName);
+    if (applyToSmartRules) {
+      // Sync container-derived rules directly with the checked preferred container services
+      this.containerDerivedServiceIds = SplitScopeFingerprint.normalizeSortedUnique(clean, false);
+    } else {
+      // Remove any unchecked preferred services from containerDerivedServiceIds (preserving checked ones)
+      const keepSet: Set<string> = new Set<string>(clean);
+      const nextDerived: Array<string> = [];
+      for (let i = 0; i < this.containerDerivedServiceIds.length; i++) {
+        if (keepSet.has(this.containerDerivedServiceIds[i])) {
+          nextDerived.push(this.containerDerivedServiceIds[i]);
+        }
+      }
+      this.containerDerivedServiceIds = SplitScopeFingerprint.normalizeSortedUnique(nextDerived, false);
     }
-    this.persist();
+
+    this.reconcileConfirmedBaselineAfterShrink(selfBundleName);
+    if (!this.persist()) {
+      this.preferredContainerServiceIds = prevPreferred;
+      this.containerDerivedServiceIds = prevDerived;
+      this.enabledServiceIds = prevEnabled;
+      return {
+        ok: false,
+        errorMessage: '保存常用服务设置失败，已恢复原配置。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
     const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
     return {
       ok: true,
@@ -1304,6 +1444,32 @@ export class SplitTunnelStore {
       skippedUnverifiedCount: 0,
       requiresConfirmation: check.requiresScopeConfirmation
     };
+  }
+
+  /**
+   * Toggles a single container-recommended service with provenance tracking:
+   * - Turning ON adds to `preferredContainerServiceIds` and `containerDerivedServiceIds`.
+   * - Turning OFF removes from `preferredContainerServiceIds` and `containerDerivedServiceIds`,
+   *   automatically revoking the active rule unless it is still enabled manually or by an app exception.
+   */
+  public toggleContainerRecommendedService(
+    serviceId: string,
+    enable: boolean,
+    selfBundleName: string = ''
+  ): SplitMutationResult {
+    const cleanId: string = serviceId.trim();
+    const next: Array<string> = this.preferredContainerServiceIds.slice();
+    const idx: number = next.indexOf(cleanId);
+    if (enable && idx < 0) {
+      next.push(cleanId);
+    } else if (!enable && idx >= 0) {
+      next.splice(idx, 1);
+    }
+    return this.setPreferredContainerServices(next, true, selfBundleName);
+  }
+
+  public getContainerDerivedServiceIds(): Array<string> {
+    return this.containerDerivedServiceIds.slice();
   }
 
   /**
@@ -1662,6 +1828,9 @@ export class SplitTunnelStore {
           }
         }
       }
+      if (cand.linkedServiceIds.length > 0) {
+        this.pruneUnusedServiceNodeOverrides(cand.linkedServiceIds);
+      }
       this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
       this.persist();
       const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(trimmedSelf);
@@ -1719,14 +1888,10 @@ export class SplitTunnelStore {
             newRecord.addedToBypassListByException = false;
           }
         }
-      } else if (cand.linkedServiceIds.length > 0) {
-        // Isolated non-spillover service rule (e.g. WhatsApp -> whatsapp_core via browser).
-        // NOTE: In BYPASS_LIST when browser is explicitly excluded, do NOT silently remove browser from exclusion;
-        // evaluateTwoLayerAudit will honestly report blocked_layer1_not_captured until user confirms including browser!
-        if (this.mode === SplitTunnelMode.ALLOW_LIST && this.selectedBundles.indexOf(DEFAULT_CONSERVATIVE_BUNDLE) < 0) {
-          this.selectedBundles.push(DEFAULT_CONSERVATIVE_BUNDLE);
-        }
       }
+      // NOTE: NEVER silently inject Huawei Browser into `selectedBundles` for website-only services!
+      // When the user explicitly chose ONLY Droitong or EasyAbroad (or an empty allow-list), rules take
+      // effect strictly within the user's current authorized scope (and empty allow-list stays blocked).
     } else if (policy === 'force_direct') {
       if (verifiedBundle.length > 0) {
         if (this.mode === SplitTunnelMode.ALLOW_LIST) {
@@ -1828,9 +1993,144 @@ export class SplitTunnelStore {
     return peers;
   }
 
+  private getServiceTitleForDisplay(serviceId: string): string {
+    const item = SmartRoutingRules.findServiceItemById(this.serviceGroupsDoc, serviceId);
+    return item !== null && item.titleZh.length > 0 ? item.titleZh : serviceId;
+  }
+
+  private getEffectiveServiceNodeOverride(serviceId: string): ServiceNodeOverrideRecord | null {
+    for (let i = 0; i < this.serviceNodeOverrides.length; i++) {
+      if (this.serviceNodeOverrides[i].serviceId === serviceId && this.serviceNodeOverrides[i].profileId.length > 0) {
+        return this.serviceNodeOverrides[i];
+      }
+    }
+    return null;
+  }
+
+  private upsertServiceNodeOverride(serviceId: string, profileId: string, profileNameHint: string, nowMs: number): void {
+    const cleanSid: string = serviceId.trim();
+    const cleanPid: string = profileId.trim();
+    if (cleanSid.length === 0) {
+      return;
+    }
+    if (cleanPid.length === 0) {
+      for (let i = this.serviceNodeOverrides.length - 1; i >= 0; i--) {
+        if (this.serviceNodeOverrides[i].serviceId === cleanSid) {
+          this.serviceNodeOverrides.splice(i, 1);
+        }
+      }
+      return;
+    }
+    const cleanName: string = profileNameHint.trim().length > 0 ? profileNameHint.trim() : cleanPid;
+    for (let i = 0; i < this.serviceNodeOverrides.length; i++) {
+      if (this.serviceNodeOverrides[i].serviceId === cleanSid) {
+        this.serviceNodeOverrides[i] = {
+          serviceId: cleanSid,
+          profileId: cleanPid,
+          profileNameHint: cleanName,
+          updatedAtMs: nowMs
+        };
+        return;
+      }
+    }
+    this.serviceNodeOverrides.push({
+      serviceId: cleanSid,
+      profileId: cleanPid,
+      profileNameHint: cleanName,
+      updatedAtMs: nowMs
+    });
+  }
+
+  private pruneUnusedServiceNodeOverrides(candidateServiceIds: Array<string>): void {
+    const stillActiveServices: Set<string> = new Set<string>();
+    for (let i = 0; i < this.appExceptions.length; i++) {
+      const ex: AppExceptionRecord = this.appExceptions[i];
+      if (ex.policy !== 'force_vpn') {
+        continue;
+      }
+      const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
+      if (cand === null) {
+        continue;
+      }
+      for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+        stillActiveServices.add(cand.linkedServiceIds[j]);
+      }
+    }
+    for (let i = 0; i < candidateServiceIds.length; i++) {
+      const sid: string = candidateServiceIds[i];
+      if (!stillActiveServices.has(sid)) {
+        for (let k = this.serviceNodeOverrides.length - 1; k >= 0; k--) {
+          if (this.serviceNodeOverrides[k].serviceId === sid) {
+            this.serviceNodeOverrides.splice(k, 1);
+          }
+        }
+      }
+    }
+  }
+
+  private syncDerivedExceptionSummaries(): void {
+    for (let i = 0; i < this.appExceptions.length; i++) {
+      const ex: AppExceptionRecord = this.appExceptions[i];
+      if (ex.policy !== 'force_vpn') {
+        ex.targetProfileId = '';
+        ex.targetProfileNameHint = '';
+        continue;
+      }
+      const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
+      if (cand === null || cand.linkedServiceIds.length === 0) {
+        continue;
+      }
+      const uniquePids: Array<string> = [];
+      let singleName: string = '';
+      for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+        const ov: ServiceNodeOverrideRecord | null = this.getEffectiveServiceNodeOverride(cand.linkedServiceIds[j]);
+        const pid: string = ov !== null ? ov.profileId : '';
+        if (uniquePids.indexOf(pid) < 0) {
+          uniquePids.push(pid);
+        }
+        if (ov !== null && singleName.length === 0) {
+          singleName = ov.profileNameHint;
+        }
+      }
+      if (uniquePids.length === 1 && uniquePids[0].length > 0) {
+        ex.targetProfileId = uniquePids[0];
+        ex.targetProfileNameHint = singleName.length > 0 ? singleName : uniquePids[0];
+      } else {
+        // Multi-service app split across different nodes (or all primary): per-service authority lives in serviceNodeOverrides
+        ex.targetProfileId = '';
+        ex.targetProfileNameHint = '';
+      }
+    }
+  }
+
+  private computeConflictSnapshotHash(): string {
+    const parts: Array<string> = [];
+    const exCopy: Array<AppExceptionRecord> = this.appExceptions.slice();
+    exCopy.sort((a: AppExceptionRecord, b: AppExceptionRecord) => (a.stableId < b.stableId ? -1 : (a.stableId > b.stableId ? 1 : 0)));
+    for (let i = 0; i < exCopy.length; i++) {
+      parts.push(`ex:${exCopy[i].stableId}=${exCopy[i].policy}`);
+    }
+    const ovCopy: Array<ServiceNodeOverrideRecord> = this.serviceNodeOverrides.slice();
+    ovCopy.sort((a: ServiceNodeOverrideRecord, b: ServiceNodeOverrideRecord) => (a.serviceId < b.serviceId ? -1 : (a.serviceId > b.serviceId ? 1 : 0)));
+    for (let i = 0; i < ovCopy.length; i++) {
+      parts.push(`ov:${ovCopy[i].serviceId}=${ovCopy[i].profileId}`);
+    }
+    return parts.join('|');
+  }
+
+  public getServiceNodeOverrides(): Array<ServiceNodeOverrideRecord> {
+    return this.cloneServiceNodeOverrides(this.serviceNodeOverrides);
+  }
+
   /**
-   * Checks real serviceId AND resolved domain overlap BEFORE changing an app's dedicated node.
-   * Prevents silent last-write-wins overwrites across shared services (e.g. YouTube / YouTube Music / Google TV).
+   * Checks real serviceId AND resolved domain overlap at SERVICE GRANULARITY BEFORE changing an app's dedicated node.
+   *
+   * Service-level exit split guarantee (P0 #3):
+   * - Changing YouTube (`['google_youtube']`) from A -> B affects ONLY `google_youtube`.
+   * - If Google TV binds `['google_play', 'google_youtube']` and Play Store binds `['google_play']` both on A:
+   *   - Google TV is flagged for its overlapping `google_youtube` service while explicitly noting its sibling
+   *     `google_play` service stays on A!
+   *   - Play Store (`google_play` only) is NOT touched and stays on Node A!
    */
   public previewAppTargetNodeAssignment(
     stableId: string,
@@ -1842,6 +2142,7 @@ export class SplitTunnelStore {
     const cleanProfileName: string = cleanProfileId.length > 0
       ? (rawProfileNameHint.trim().length > 0 ? rawProfileNameHint.trim() : cleanProfileId)
       : '跟随当前主节点';
+    const snapHash: string = this.computeConflictSnapshotHash();
 
     if (cand === null || cand.linkedServiceIds.length === 0) {
       return {
@@ -1855,7 +2156,8 @@ export class SplitTunnelStore {
         sharedServiceIds: [],
         sharedDomainsSample: [],
         summaryZh: '',
-        cannotSeparateNoticeZh: ''
+        cannotSeparateNoticeZh: '',
+        conflictSnapshotHash: snapHash
       };
     }
 
@@ -1877,6 +2179,7 @@ export class SplitTunnelStore {
       }
 
       const sharedSids: Array<string> = [];
+      const unaffectedSids: Array<string> = [];
       for (let j = 0; j < otherCand.linkedServiceIds.length; j++) {
         const sid: string = otherCand.linkedServiceIds[j];
         if (candServiceSet.has(sid)) {
@@ -1884,6 +2187,8 @@ export class SplitTunnelStore {
           if (allSharedServiceIds.indexOf(sid) < 0) {
             allSharedServiceIds.push(sid);
           }
+        } else {
+          unaffectedSids.push(sid);
         }
       }
 
@@ -1908,30 +2213,65 @@ export class SplitTunnelStore {
         continue;
       }
 
-      const effectiveOtherPid: string = ex.policy === 'force_vpn'
-        ? this.getAppTargetProfileId(ex.stableId)
-        : '';
-      const effectiveOtherName: string = ex.policy === 'force_vpn'
-        ? (effectiveOtherPid.length > 0 ? this.getAppTargetProfileName(ex.stableId) : '跟随当前主节点')
-        : '不用 VPN（直连）';
+      // Compare strictly at the overlapping service level!
+      let sharedDiffers: boolean = ex.policy === 'force_direct';
+      let sharedCurrentPid: string = '';
+      const sharedCurrentLabels: Array<string> = [];
+      if (ex.policy === 'force_vpn') {
+        const checkSids: Array<string> = sharedSids.length > 0 ? sharedSids : otherCand.linkedServiceIds;
+        for (let s = 0; s < checkSids.length; s++) {
+          const ov: ServiceNodeOverrideRecord | null = this.getEffectiveServiceNodeOverride(checkSids[s]);
+          const curPid: string = ov !== null ? ov.profileId : '';
+          const curName: string = ov !== null ? ov.profileNameHint : '跟随当前主节点';
+          if (curPid !== cleanProfileId) {
+            sharedDiffers = true;
+            if (sharedCurrentPid.length === 0) {
+              sharedCurrentPid = curPid;
+            }
+          }
+          const lbl: string = checkSids.length > 1
+            ? `${this.getServiceTitleForDisplay(checkSids[s])}：${curName}`
+            : curName;
+          if (sharedCurrentLabels.indexOf(lbl) < 0) {
+            sharedCurrentLabels.push(lbl);
+          }
+        }
+      } else {
+        sharedCurrentLabels.push('不用 VPN（直连）');
+      }
 
-      const differs: boolean = ex.policy === 'force_direct' || effectiveOtherPid !== cleanProfileId;
-      if (differs) {
+      if (sharedDiffers) {
+        let partialNote: string = '';
+        if (unaffectedSids.length > 0 && ex.policy === 'force_vpn') {
+          const keptParts: Array<string> = [];
+          for (let u = 0; u < unaffectedSids.length; u++) {
+            const ov: ServiceNodeOverrideRecord | null = this.getEffectiveServiceNodeOverride(unaffectedSids[u]);
+            const keptNode: string = ov !== null ? ov.profileNameHint : '跟随当前主节点';
+            keptParts.push(`${this.getServiceTitleForDisplay(unaffectedSids[u])}保持「${keptNode}」`);
+          }
+          const changedTitles: Array<string> = [];
+          for (let s = 0; s < sharedSids.length; s++) {
+            changedTitles.push(this.getServiceTitleForDisplay(sharedSids[s]));
+          }
+          partialNote = `仅影响共用部分（${changedTitles.join('、')}），${otherCand.name} 的其余服务（${keptParts.join('、')}）保持不变。`;
+        }
         overlappingApps.push({
           stableId: otherCand.stableId,
           appName: otherCand.name,
           sharedServiceIds: sharedSids,
+          unaffectedServiceIds: unaffectedSids,
           sharedDomainsSample: sharedDoms.slice(0, 4),
           currentPolicy: ex.policy,
-          currentProfileId: effectiveOtherPid,
-          currentProfileName: effectiveOtherName
+          currentProfileId: sharedCurrentPid,
+          currentProfileName: sharedCurrentLabels.join('；'),
+          partialImpactNoteZh: partialNote
         });
       }
     }
 
     const sampleDomains: Array<string> = (allSharedDomains.length > 0 ? allSharedDomains : candDomains).slice(0, 4);
     const cannotSeparateNoticeZh: string = coSharingCatalogApps.length > 0
-      ? `「${cand.name}」与 ${coSharingCatalogApps.join('、')} 共用相同网站域名（如 ${sampleDomains.join('、')}），受系统域名分流原理限制无法分别走不同节点，修改后会同步生效。`
+      ? `「${cand.name}」与 ${coSharingCatalogApps.join('、')} 共用部分网站域名（如 ${sampleDomains.join('、')}），共用服务会按服务粒度同步走同一节点，未共用的其他服务保持原出口不变。`
       : '';
 
     let summaryZh: string = '';
@@ -1939,9 +2279,12 @@ export class SplitTunnelStore {
       const affectedDesc: Array<string> = [];
       for (let i = 0; i < overlappingApps.length; i++) {
         const item: SharedServiceNodeConflictItem = overlappingApps[i];
-        affectedDesc.push(`${item.appName}（当前：${item.currentProfileName}）`);
+        const partialSuffix: string = item.partialImpactNoteZh !== undefined && item.partialImpactNoteZh.length > 0
+          ? `（${item.partialImpactNoteZh}）`
+          : `（当前：${item.currentProfileName}）`;
+        affectedDesc.push(`${item.appName}${partialSuffix}`);
       }
-      summaryZh = `将「${cand.name}」改为「${cleanProfileName}」会同时影响共用相同网站域名的应用：${affectedDesc.join('、')}。它们无法拆成不同节点，请确认是否同步改为「${cleanProfileName}」。`;
+      summaryZh = `将「${cand.name}」改为「${cleanProfileName}」会影响共用相同网站服务的应用：${affectedDesc.join('；')}。未共用的其他服务不会改出口，请确认是否继续。`;
     }
 
     return {
@@ -1955,28 +2298,31 @@ export class SplitTunnelStore {
       sharedServiceIds: allSharedServiceIds,
       sharedDomainsSample: sampleDomains,
       summaryZh: summaryZh,
-      cannotSeparateNoticeZh: cannotSeparateNoticeZh
+      cannotSeparateNoticeZh: cannotSeparateNoticeZh,
+      conflictSnapshotHash: snapHash
     };
   }
 
   /**
-   * Assigns a dedicated exit node (profileId) to an individual app's website rules
+   * Assigns a dedicated exit node (profileId) to an individual app's website services
    * (e.g. LinkedIn -> US node, Google Photos -> Singapore node), or clears back to
    * "跟随当前主节点" when profileId is empty.
    *
-   * Shared-service & domain conflict protection:
-   * - If another configured app shares the same serviceId or overlapping domains (e.g. YouTube,
-   *   YouTube Music, Google TV sharing `google_youtube`) with a different node/policy, refuses
-   *   silent last-write-wins overwrite until `confirmSharedOverwrite === true`.
-   * - Upon confirmation, synchronizes all overlapping `force_vpn` records to the exact effective
-   *   node so UI and compiled sing-box routing NEVER diverge.
+   * Service-level exit split & atomic rollback (P0 #3):
+   * - Updates ONLY `cand.linkedServiceIds` in `serviceNodeOverrides` so multi-service peers
+   *   (e.g. Google TV binding `google_play` + `google_youtube`) split cleanly without ever
+   *   clobbering unrelated sibling services (`google_play` / Play Store stays untouched on Node A!).
+   * - Re-verifies live conflict state right before confirming (`expectedConflictHash`); refuses
+   *   stale confirmations without mutating state.
+   * - Rolls back 100% of exceptions, overrides, and confirmation baselines on persist failure.
    */
   public setAppTargetNode(
     stableId: string,
     rawProfileId: string,
     rawProfileNameHint: string = '',
     selfBundleName: string = '',
-    confirmSharedOverwrite: boolean = false
+    confirmSharedOverwrite: boolean = false,
+    expectedConflictHash: string = ''
   ): SplitMutationResult {
     const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
     if (cand === null) {
@@ -2007,6 +2353,19 @@ export class SplitTunnelStore {
       cleanProfileId,
       cleanNameHint
     );
+    if (
+      confirmSharedOverwrite &&
+      expectedConflictHash.trim().length > 0 &&
+      conflictPreview.conflictSnapshotHash !== expectedConflictHash.trim()
+    ) {
+      return {
+        ok: false,
+        errorMessage: '应用专用节点在确认前已发生变化，请重新核对最新影响后再确认。',
+        affectedCount: conflictPreview.overlappingApps.length,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: true
+      };
+    }
     if (conflictPreview.hasConflict && !confirmSharedOverwrite) {
       return {
         ok: false,
@@ -2017,6 +2376,33 @@ export class SplitTunnelStore {
       };
     }
 
+    // Full rollback snapshot in case persist() fails
+    const prevExceptions: Array<AppExceptionRecord> = this.cloneAppExceptions(this.appExceptions);
+    const prevOverrides: Array<ServiceNodeOverrideRecord> = this.cloneServiceNodeOverrides(this.serviceNodeOverrides);
+    const prevSelectedBundles: Array<string> = this.selectedBundles.slice();
+    const prevConfirmedFp: string = this.confirmedScopeFingerprint;
+    const prevConfirmedSnap: CanonicalSplitScope | null = this.confirmedScopeSnapshot !== null
+      ? this.cloneScope(this.confirmedScopeSnapshot)
+      : null;
+    const prevConfirmedManualSvcs: Array<string> = this.confirmedManualEnabledServiceIds.slice();
+    const prevConfirmedContainerSvcs: Array<string> = this.confirmedContainerDerivedServiceIds.slice();
+    const prevConfirmedExceptions: Array<AppExceptionRecord> = this.cloneAppExceptions(this.confirmedAppExceptionsSnapshot);
+    const prevConfirmedOverrides: Array<ServiceNodeOverrideRecord> = this.cloneServiceNodeOverrides(this.confirmedServiceNodeOverridesSnapshot);
+    const prevConfirmedPreSafe: PreSafePlanScopeSnapshot | null = this.sanitizePreSafePlanSnapshot(this.confirmedPreSafePlanScopeSnapshot);
+
+    const rollbackAll = (): void => {
+      this.appExceptions = prevExceptions;
+      this.serviceNodeOverrides = prevOverrides;
+      this.selectedBundles = prevSelectedBundles;
+      this.confirmedScopeFingerprint = prevConfirmedFp;
+      this.confirmedScopeSnapshot = prevConfirmedSnap;
+      this.confirmedManualEnabledServiceIds = prevConfirmedManualSvcs;
+      this.confirmedContainerDerivedServiceIds = prevConfirmedContainerSvcs;
+      this.confirmedAppExceptionsSnapshot = prevConfirmedExceptions;
+      this.confirmedServiceNodeOverridesSnapshot = prevConfirmedOverrides;
+      this.confirmedPreSafePlanScopeSnapshot = prevConfirmedPreSafe;
+    };
+
     let existingIdx: number = -1;
     for (let i = 0; i < this.appExceptions.length; i++) {
       if (this.appExceptions[i].stableId === stableId) {
@@ -2026,77 +2412,87 @@ export class SplitTunnelStore {
     }
 
     const nowMs: number = Date.now();
-    const syncCoSharingIds: Set<string> = new Set<string>();
-    for (let i = 0; i < conflictPreview.overlappingApps.length; i++) {
-      syncCoSharingIds.add(conflictPreview.overlappingApps[i].stableId);
-    }
 
     if (cleanProfileId.length === 0) {
-      // Clear dedicated node back to primary default node while keeping co-sharing apps synchronized
-      let affected: number = 0;
+      // Clear ONLY this app's linked services back to primary default node — sibling services stay untouched!
+      for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+        this.upsertServiceNodeOverride(cand.linkedServiceIds[j], '', '', nowMs);
+      }
       if (existingIdx >= 0) {
-        this.appExceptions[existingIdx].targetProfileId = '';
-        this.appExceptions[existingIdx].targetProfileNameHint = '';
         this.appExceptions[existingIdx].updatedAtMs = nowMs;
-        affected += 1;
       }
-      for (let i = 0; i < this.appExceptions.length; i++) {
-        const ex: AppExceptionRecord = this.appExceptions[i];
-        if (ex.stableId !== stableId && syncCoSharingIds.has(ex.stableId) && ex.policy === 'force_vpn') {
-          ex.targetProfileId = '';
-          ex.targetProfileNameHint = '';
-          ex.updatedAtMs = nowMs;
-          affected += 1;
-        }
-      }
-      if (affected > 0) {
-        this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
-        this.persist();
+      this.syncDerivedExceptionSummaries();
+      this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
+      if (!this.persist()) {
+        rollbackAll();
+        return {
+          ok: false,
+          errorMessage: '保存恢复默认节点设置失败，已恢复原配置。',
+          affectedCount: 0,
+          skippedUnverifiedCount: 0,
+          requiresConfirmation: false
+        };
       }
       const chk: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(trimmedSelf);
       return {
         ok: true,
         errorMessage: '',
-        affectedCount: affected,
+        affectedCount: cand.linkedServiceIds.length,
         skippedUnverifiedCount: 0,
         requiresConfirmation: chk.requiresScopeConfirmation
       };
     }
 
-    // Ensure the app has an active `force_vpn` rule first (activating browser capture when in ALLOW_LIST)
+    // Ensure the app has an active `force_vpn` rule first (NEVER injecting Huawei Browser!)
     if (existingIdx < 0 || this.appExceptions[existingIdx].policy !== 'force_vpn') {
       const baseRes: SplitMutationResult = this.setAppException(stableId, 'force_vpn', trimmedSelf);
       if (!baseRes.ok) {
+        rollbackAll();
         return baseRes;
       }
     }
 
-    let affectedCount: number = 0;
+    // Update ONLY `cand.linkedServiceIds` in serviceNodeOverrides!
+    // Never overwrite sibling services of multi-service co-sharing peers (e.g. Google TV's google_play stays on Node A!).
     const effectiveName: string = cleanNameHint.length > 0 ? cleanNameHint : cleanProfileId;
+    for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+      this.upsertServiceNodeOverride(cand.linkedServiceIds[j], cleanProfileId, effectiveName, nowMs);
+    }
+
+    // If a co-sharing peer was previously `force_direct` strictly on these shared services, switch its policy on confirmation
+    const directConflictIds: Set<string> = new Set<string>();
+    for (let i = 0; i < conflictPreview.overlappingApps.length; i++) {
+      if (conflictPreview.overlappingApps[i].currentPolicy === 'force_direct') {
+        directConflictIds.add(conflictPreview.overlappingApps[i].stableId);
+      }
+    }
     for (let i = 0; i < this.appExceptions.length; i++) {
       const ex: AppExceptionRecord = this.appExceptions[i];
       if (ex.stableId === stableId) {
-        ex.targetProfileId = cleanProfileId;
-        ex.targetProfileNameHint = effectiveName;
         ex.updatedAtMs = nowMs;
-        affectedCount += 1;
-      } else if (syncCoSharingIds.has(ex.stableId)) {
-        if (ex.policy === 'force_direct') {
-          ex.policy = 'force_vpn';
-        }
-        ex.targetProfileId = cleanProfileId;
-        ex.targetProfileNameHint = effectiveName;
+      } else if (directConflictIds.has(ex.stableId)) {
+        ex.policy = 'force_vpn';
         ex.updatedAtMs = nowMs;
-        affectedCount += 1;
       }
     }
+
+    this.syncDerivedExceptionSummaries();
     this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
-    this.persist();
+    if (!this.persist()) {
+      rollbackAll();
+      return {
+        ok: false,
+        errorMessage: '保存专用节点设置失败，已自动恢复原配置。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
     const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(trimmedSelf);
     return {
       ok: true,
       errorMessage: '',
-      affectedCount: affectedCount,
+      affectedCount: cand.linkedServiceIds.length,
       skippedUnverifiedCount: 0,
       requiresConfirmation: check.requiresScopeConfirmation
     };
@@ -2104,20 +2500,34 @@ export class SplitTunnelStore {
 
   /**
    * Returns the AUTHORITATIVE effective dedicated node ID for `stableId` matching actual compiled
-   * sing-box service bindings (so co-sharing apps NEVER display divergent nodes in UI vs routing!).
+   * sing-box service bindings:
+   * - Single-node apps or uniform multi-service apps return that exact profileId.
+   * - Multi-service apps whose services are split across DIFFERENT nodes (e.g. Google TV with
+   *   google_play -> A and google_youtube -> B) return '' here (use getAppServiceNodeBindings /
+   *   getAppTargetProfileName to inspect each service's exact exit).
    */
   public getAppTargetProfileId(stableId: string): string {
     const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
     if (cand !== null && cand.linkedServiceIds.length > 0) {
       const bindings: Array<AppServiceNodeBinding> = this.getServiceNodeBindings();
+      const pids: Array<string> = [];
       for (let j = 0; j < cand.linkedServiceIds.length; j++) {
         const sid: string = cand.linkedServiceIds[j];
+        let matchedPid: string = '';
         for (let b = 0; b < bindings.length; b++) {
           if (bindings[b].serviceId === sid && bindings[b].profileId.length > 0) {
-            return bindings[b].profileId;
+            matchedPid = bindings[b].profileId;
+            break;
           }
         }
+        if (pids.indexOf(matchedPid) < 0) {
+          pids.push(matchedPid);
+        }
       }
+      if (pids.length === 1) {
+        return pids[0];
+      }
+      return '';
     }
     for (let i = 0; i < this.appExceptions.length; i++) {
       const ex: AppExceptionRecord = this.appExceptions[i];
@@ -2132,14 +2542,33 @@ export class SplitTunnelStore {
     const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
     if (cand !== null && cand.linkedServiceIds.length > 0) {
       const bindings: Array<AppServiceNodeBinding> = this.getServiceNodeBindings();
+      const distinctPids: Array<string> = [];
+      const perServiceParts: Array<string> = [];
+      let singleName: string = '';
       for (let j = 0; j < cand.linkedServiceIds.length; j++) {
         const sid: string = cand.linkedServiceIds[j];
+        let matchedPid: string = '';
+        let matchedName: string = '跟随当前主节点';
         for (let b = 0; b < bindings.length; b++) {
           if (bindings[b].serviceId === sid && bindings[b].profileId.length > 0) {
-            return bindings[b].profileName.length > 0 ? bindings[b].profileName : bindings[b].profileId;
+            matchedPid = bindings[b].profileId;
+            matchedName = bindings[b].profileName.length > 0 ? bindings[b].profileName : bindings[b].profileId;
+            break;
           }
         }
+        if (distinctPids.indexOf(matchedPid) < 0) {
+          distinctPids.push(matchedPid);
+        }
+        if (matchedPid.length > 0 && singleName.length === 0) {
+          singleName = matchedName;
+        }
+        perServiceParts.push(`${this.getServiceTitleForDisplay(sid)}：${matchedName}`);
       }
+      if (distinctPids.length === 1) {
+        return distinctPids[0].length > 0 ? singleName : '';
+      }
+      // Split across multiple exits (e.g. Google TV: Google Play -> A, YouTube -> B)
+      return `分服务出口（${perServiceParts.join('；')}）`;
     }
     for (let i = 0; i < this.appExceptions.length; i++) {
       const ex: AppExceptionRecord = this.appExceptions[i];
@@ -2158,49 +2587,52 @@ export class SplitTunnelStore {
   }
 
   /**
-   * Builds deterministic per-service node routing bindings from active `force_vpn` app exceptions.
-   * When multiple apps share the same serviceId, the most recently updated assignment wins cleanly.
+   * Builds deterministic per-service node routing bindings directly from authoritative `serviceNodeOverrides`
+   * scoped strictly to services referenced by active `force_vpn` app exceptions.
    */
   public getServiceNodeBindings(): Array<AppServiceNodeBinding> {
-    const sortedExceptions: Array<AppExceptionRecord> = this.appExceptions.slice();
-    sortedExceptions.sort((a: AppExceptionRecord, b: AppExceptionRecord) => b.updatedAtMs - a.updatedAtMs);
-
-    const seenServices: Set<string> = new Set<string>();
-    const out: Array<AppServiceNodeBinding> = [];
-    for (let i = 0; i < sortedExceptions.length; i++) {
-      const ex: AppExceptionRecord = sortedExceptions[i];
+    const activeServiceOwners: Map<string, AppCatalogCandidate> = new Map<string, AppCatalogCandidate>();
+    for (let i = 0; i < this.appExceptions.length; i++) {
+      const ex: AppExceptionRecord = this.appExceptions[i];
       if (ex.policy !== 'force_vpn') {
-        continue;
-      }
-      const pid: string = typeof ex.targetProfileId === 'string' ? ex.targetProfileId.trim() : '';
-      if (pid.length === 0) {
         continue;
       }
       const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
       if (cand === null || cand.linkedServiceIds.length === 0) {
         continue;
       }
-      const pName: string = typeof ex.targetProfileNameHint === 'string' && ex.targetProfileNameHint.trim().length > 0
-        ? ex.targetProfileNameHint.trim()
-        : pid;
-      const outTag: string = SmartRoutingRules.buildOutboundTagForProfile(pid);
-      const dnsTag: string = SmartRoutingRules.buildDnsTagForProfile(pid);
       for (let j = 0; j < cand.linkedServiceIds.length; j++) {
         const sid: string = cand.linkedServiceIds[j];
-        if (seenServices.has(sid)) {
-          continue;
+        if (!activeServiceOwners.has(sid)) {
+          activeServiceOwners.set(sid, cand);
         }
-        seenServices.add(sid);
-        out.push({
-          stableId: cand.stableId,
-          appName: cand.name,
-          serviceId: sid,
-          profileId: pid,
-          profileName: pName,
-          outboundTag: outTag,
-          dnsServerTag: dnsTag
-        });
       }
+    }
+
+    const out: Array<AppServiceNodeBinding> = [];
+    const seenServices: Set<string> = new Set<string>();
+    for (let i = 0; i < this.serviceNodeOverrides.length; i++) {
+      const ov: ServiceNodeOverrideRecord = this.serviceNodeOverrides[i];
+      const sid: string = ov.serviceId.trim();
+      const pid: string = ov.profileId.trim();
+      if (sid.length === 0 || pid.length === 0 || seenServices.has(sid)) {
+        continue;
+      }
+      const owner: AppCatalogCandidate | undefined = activeServiceOwners.get(sid);
+      if (owner === undefined) {
+        continue;
+      }
+      seenServices.add(sid);
+      const pName: string = ov.profileNameHint.trim().length > 0 ? ov.profileNameHint.trim() : pid;
+      out.push({
+        stableId: owner.stableId,
+        appName: owner.name,
+        serviceId: sid,
+        profileId: pid,
+        profileName: pName,
+        outboundTag: SmartRoutingRules.buildOutboundTagForProfile(pid),
+        dnsServerTag: SmartRoutingRules.buildDnsTagForProfile(pid)
+      });
     }
     out.sort((a: AppServiceNodeBinding, b: AppServiceNodeBinding) => (a.serviceId < b.serviceId ? -1 : (a.serviceId > b.serviceId ? 1 : 0)));
     return out;
@@ -2226,16 +2658,32 @@ export class SplitTunnelStore {
     if (targetSet.size === 0) {
       return [];
     }
+    const matchingServiceIds: Set<string> = new Set<string>();
+    for (let i = 0; i < this.serviceNodeOverrides.length; i++) {
+      if (targetSet.has(this.serviceNodeOverrides[i].profileId)) {
+        matchingServiceIds.add(this.serviceNodeOverrides[i].serviceId);
+      }
+    }
     const appNames: Array<string> = [];
     for (let i = 0; i < this.appExceptions.length; i++) {
       const ex: AppExceptionRecord = this.appExceptions[i];
+      if (ex.policy !== 'force_vpn') {
+        continue;
+      }
+      const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
+      const name: string = cand !== null ? cand.name : ex.stableId;
       const pid: string = typeof ex.targetProfileId === 'string' ? ex.targetProfileId.trim() : '';
-      if (ex.policy === 'force_vpn' && pid.length > 0 && targetSet.has(pid)) {
-        const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
-        const name: string = cand !== null ? cand.name : ex.stableId;
-        if (appNames.indexOf(name) < 0) {
-          appNames.push(name);
+      let referencesTarget: boolean = pid.length > 0 && targetSet.has(pid);
+      if (!referencesTarget && cand !== null) {
+        for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+          if (matchingServiceIds.has(cand.linkedServiceIds[j])) {
+            referencesTarget = true;
+            break;
+          }
         }
+      }
+      if (referencesTarget && appNames.indexOf(name) < 0) {
+        appNames.push(name);
       }
     }
     return appNames;
@@ -2893,7 +3341,9 @@ export class SplitTunnelStore {
       this.confirmedScopeFingerprint = '';
       this.confirmedScopeSnapshot = null;
       this.confirmedManualEnabledServiceIds = [];
+      this.confirmedContainerDerivedServiceIds = [];
       this.confirmedAppExceptionsSnapshot = [];
+      this.confirmedServiceNodeOverridesSnapshot = [];
       this.confirmedPreSafePlanScopeSnapshot = null;
       this.persist();
       return;
@@ -2902,7 +3352,9 @@ export class SplitTunnelStore {
     this.confirmedScopeSnapshot = this.cloneScope(candidate);
     this.confirmedScopeFingerprint = SplitScopeFingerprint.computeFingerprint(candidate);
     this.confirmedManualEnabledServiceIds = this.enabledServiceIds.slice();
+    this.confirmedContainerDerivedServiceIds = this.containerDerivedServiceIds.slice();
     this.confirmedAppExceptionsSnapshot = this.cloneAppExceptions(this.appExceptions);
+    this.confirmedServiceNodeOverridesSnapshot = this.cloneServiceNodeOverrides(this.serviceNodeOverrides);
     this.confirmedPreSafePlanScopeSnapshot = this.getPreSafePlanScopeSnapshot();
     this.persist();
   }
@@ -2937,12 +3389,18 @@ export class SplitTunnelStore {
     this.enabledServiceIds = hasConfirmed
       ? this.confirmedManualEnabledServiceIds.slice()
       : [];
+    this.containerDerivedServiceIds = hasConfirmed
+      ? this.confirmedContainerDerivedServiceIds.slice()
+      : [];
     this.userProxyDomains = target.userProxyDomains.slice();
     this.userDirectDomains = target.userDirectDomains.slice();
     this.userProxyExactDomains = target.userProxyExactDomains !== undefined ? target.userProxyExactDomains.slice() : [];
     this.userDirectExactDomains = target.userDirectExactDomains !== undefined ? target.userDirectExactDomains.slice() : [];
     this.appExceptions = hasConfirmed
       ? this.cloneAppExceptions(this.confirmedAppExceptionsSnapshot)
+      : [];
+    this.serviceNodeOverrides = hasConfirmed
+      ? this.cloneServiceNodeOverrides(this.confirmedServiceNodeOverridesSnapshot)
       : [];
     this.preSafePlanScopeSnapshot = hasConfirmed
       ? this.sanitizePreSafePlanSnapshot(this.confirmedPreSafePlanScopeSnapshot)
@@ -4095,7 +4553,7 @@ export class SplitTunnelStore {
    * NEVER adds spillover rules for domestic apps like QQ or WeChat!
    */
   public getEffectiveExplicitServiceIds(): Array<string> {
-    const merged: Array<string> = this.enabledServiceIds.slice();
+    const merged: Array<string> = this.enabledServiceIds.concat(this.containerDerivedServiceIds);
     for (let i = 0; i < this.appExceptions.length; i++) {
       const ex: AppExceptionRecord = this.appExceptions[i];
       if (ex.policy !== 'force_vpn') {
@@ -4135,10 +4593,22 @@ export class SplitTunnelStore {
     const feasibleBypassSet: Array<string> = [];
 
     // Bug 1 fix: In BYPASS_LIST, Huawei Browser is ONLY captured if NOT in selectedBundles!
-    const sharedContainerCaptured: boolean =
+    const browserCaptured: boolean =
       this.mode === SplitTunnelMode.ALL_APPS ||
       (this.mode === SplitTunnelMode.ALLOW_LIST && this.selectedBundles.indexOf(DEFAULT_CONSERVATIVE_BUNDLE) >= 0) ||
       (this.mode === SplitTunnelMode.BYPASS_LIST && this.selectedBundles.indexOf(DEFAULT_CONSERVATIVE_BUNDLE) < 0);
+    // Container-only ALLOW_LIST (e.g. Droitong / EasyAbroad selected without browser) can still apply
+    // website/service rules strictly inside the chosen container scope without injecting Huawei Browser!
+    let containerHostCapturedInAllowList: boolean = false;
+    if (this.mode === SplitTunnelMode.ALLOW_LIST) {
+      for (let c = 0; c < this.selectedBundles.length; c++) {
+        if (SplitTunnelStore.isContainerHostBundle(this.selectedBundles[c])) {
+          containerHostCapturedInAllowList = true;
+          break;
+        }
+      }
+    }
+    const sharedContainerCaptured: boolean = browserCaptured || containerHostCapturedInAllowList;
 
     // Final effective core routing targets (needed to detect Bug 5 designated_only zero/partial proxy coverage)
     const effectiveExplicitServiceIds: Array<string> = this.getEffectiveExplicitServiceIds();
@@ -4146,7 +4616,9 @@ export class SplitTunnelStore {
       this.serviceGroupsDoc,
       effectiveExplicitServiceIds
     );
-    const totalDesignatedProxyTargets: number = resolvedAllServices.effectiveIds.length + this.userProxyDomains.length;
+    const totalDesignatedProxyTargets: number = resolvedAllServices.effectiveIds.length +
+      this.userProxyDomains.length +
+      this.userProxyExactDomains.length;
 
     for (let i = 0; i < this.appExceptions.length; i++) {
       const ex: AppExceptionRecord = this.appExceptions[i];
@@ -4325,12 +4797,8 @@ export class SplitTunnelStore {
             }
           }
         } else if (cand.linkedServiceIds.length > 0) {
-          const itemTargetPid: string = typeof ex.targetProfileId === 'string' ? ex.targetProfileId.trim() : '';
-          const itemTargetName: string = itemTargetPid.length > 0
-            ? (typeof ex.targetProfileNameHint === 'string' && ex.targetProfileNameHint.trim().length > 0
-              ? ex.targetProfileNameHint.trim()
-              : itemTargetPid)
-            : '';
+          const itemTargetPid: string = this.getAppTargetProfileId(ex.stableId);
+          const itemTargetName: string = this.getAppTargetProfileName(ex.stableId);
           if (!sharedContainerCaptured) {
             conflictCount += 1;
             const excludedByBypass: boolean = this.mode === SplitTunnelMode.BYPASS_LIST &&
@@ -4835,7 +5303,9 @@ export class SplitTunnelStore {
       this.confirmedScopeFingerprint = '';
       this.confirmedScopeSnapshot = null;
       this.confirmedManualEnabledServiceIds = [];
+      this.confirmedContainerDerivedServiceIds = [];
       this.confirmedAppExceptionsSnapshot = [];
+      this.confirmedServiceNodeOverridesSnapshot = [];
       this.confirmedPreSafePlanScopeSnapshot = null;
       return;
     }
@@ -4847,7 +5317,9 @@ export class SplitTunnelStore {
       this.confirmedScopeSnapshot = this.cloneScope(candidate);
       this.confirmedScopeFingerprint = diff.fingerprint;
       this.confirmedManualEnabledServiceIds = this.enabledServiceIds.slice();
+      this.confirmedContainerDerivedServiceIds = this.containerDerivedServiceIds.slice();
       this.confirmedAppExceptionsSnapshot = this.cloneAppExceptions(this.appExceptions);
+      this.confirmedServiceNodeOverridesSnapshot = this.cloneServiceNodeOverrides(this.serviceNodeOverrides);
       this.confirmedPreSafePlanScopeSnapshot = this.getPreSafePlanScopeSnapshot();
     }
   }
@@ -5089,6 +5561,80 @@ export class SplitTunnelStore {
     return SplitScopeFingerprint.normalizeScope(s);
   }
 
+  private sanitizeServiceNodeOverrides(raw: Array<ServiceNodeOverrideRecord>): Array<ServiceNodeOverrideRecord> {
+    const out: Array<ServiceNodeOverrideRecord> = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < raw.length; i++) {
+      const r: ServiceNodeOverrideRecord = raw[i];
+      const sid: string = typeof r.serviceId === 'string' ? r.serviceId.trim() : '';
+      const pid: string = typeof r.profileId === 'string' ? r.profileId.trim().substring(0, 80) : '';
+      if (sid.length === 0 || pid.length === 0 || seen.has(sid)) {
+        continue;
+      }
+      seen.add(sid);
+      const pName: string = typeof r.profileNameHint === 'string' && r.profileNameHint.trim().length > 0
+        ? r.profileNameHint.trim().replace(/[\r\n\t]+/g, ' ').substring(0, 48)
+        : pid;
+      out.push({
+        serviceId: sid,
+        profileId: pid,
+        profileNameHint: pName,
+        updatedAtMs: typeof r.updatedAtMs === 'number' ? r.updatedAtMs : Date.now()
+      });
+    }
+    return out;
+  }
+
+  private cloneServiceNodeOverrides(src: Array<ServiceNodeOverrideRecord>): Array<ServiceNodeOverrideRecord> {
+    const out: Array<ServiceNodeOverrideRecord> = [];
+    for (let i = 0; i < src.length; i++) {
+      out.push({
+        serviceId: src[i].serviceId,
+        profileId: src[i].profileId,
+        profileNameHint: src[i].profileNameHint,
+        updatedAtMs: src[i].updatedAtMs
+      });
+    }
+    return out;
+  }
+
+  private seedServiceNodeOverridesFromExceptions(exceptions: Array<AppExceptionRecord>): Array<ServiceNodeOverrideRecord> {
+    const sorted: Array<AppExceptionRecord> = exceptions.slice();
+    sorted.sort((a: AppExceptionRecord, b: AppExceptionRecord) => b.updatedAtMs - a.updatedAtMs);
+    const out: Array<ServiceNodeOverrideRecord> = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < sorted.length; i++) {
+      const ex: AppExceptionRecord = sorted[i];
+      if (ex.policy !== 'force_vpn') {
+        continue;
+      }
+      const pid: string = typeof ex.targetProfileId === 'string' ? ex.targetProfileId.trim() : '';
+      if (pid.length === 0) {
+        continue;
+      }
+      const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
+      if (cand === null || cand.linkedServiceIds.length === 0) {
+        continue;
+      }
+      const pName: string = typeof ex.targetProfileNameHint === 'string' && ex.targetProfileNameHint.trim().length > 0
+        ? ex.targetProfileNameHint.trim()
+        : pid;
+      for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+        const sid: string = cand.linkedServiceIds[j];
+        if (!seen.has(sid)) {
+          seen.add(sid);
+          out.push({
+            serviceId: sid,
+            profileId: pid,
+            profileNameHint: pName,
+            updatedAtMs: ex.updatedAtMs
+          });
+        }
+      }
+    }
+    return out;
+  }
+
   /**
    * Captures a deep snapshot of all editable split-tunnel settings so the UI can cleanly
    * revert pending unapplied draft edits back to the currently running session's applied config.
@@ -5099,15 +5645,19 @@ export class SplitTunnelStore {
       selectedBundles: this.selectedBundles.slice(),
       routingPolicy: this.routingPolicy,
       enabledServiceIds: this.enabledServiceIds.slice(),
+      containerDerivedServiceIds: this.containerDerivedServiceIds.slice(),
       userDirectDomains: this.userDirectDomains.slice(),
       userProxyDomains: this.userProxyDomains.slice(),
       userDirectExactDomains: this.userDirectExactDomains.slice(),
       userProxyExactDomains: this.userProxyExactDomains.slice(),
       appExceptions: this.cloneAppExceptions(this.appExceptions),
+      serviceNodeOverrides: this.cloneServiceNodeOverrides(this.serviceNodeOverrides),
       confirmedScopeFingerprint: this.confirmedScopeFingerprint,
       confirmedScopeSnapshot: this.confirmedScopeSnapshot !== null ? this.cloneScope(this.confirmedScopeSnapshot) : null,
       confirmedManualEnabledServiceIds: this.confirmedManualEnabledServiceIds.slice(),
+      confirmedContainerDerivedServiceIds: this.confirmedContainerDerivedServiceIds.slice(),
       confirmedAppExceptionsSnapshot: this.cloneAppExceptions(this.confirmedAppExceptionsSnapshot),
+      confirmedServiceNodeOverridesSnapshot: this.cloneServiceNodeOverrides(this.confirmedServiceNodeOverridesSnapshot),
       preSafePlanScopeSnapshot: this.getPreSafePlanScopeSnapshot(),
       confirmedPreSafePlanScopeSnapshot: this.sanitizePreSafePlanSnapshot(this.confirmedPreSafePlanScopeSnapshot),
       preferredContainerHosts: this.preferredContainerHosts.slice(),
@@ -5125,6 +5675,9 @@ export class SplitTunnelStore {
     this.selectedBundles = snap.selectedBundles.slice();
     this.routingPolicy = snap.routingPolicy;
     this.enabledServiceIds = snap.enabledServiceIds.slice();
+    this.containerDerivedServiceIds = Array.isArray(snap.containerDerivedServiceIds)
+      ? SplitScopeFingerprint.normalizeSortedUnique(snap.containerDerivedServiceIds, false)
+      : [];
     this.userDirectDomains = snap.userDirectDomains.slice();
     this.userProxyDomains = snap.userProxyDomains.slice();
     this.userDirectExactDomains = Array.isArray(snap.userDirectExactDomains)
@@ -5134,12 +5687,21 @@ export class SplitTunnelStore {
       ? SplitScopeFingerprint.normalizeSortedUnique(snap.userProxyExactDomains, true)
       : [];
     this.appExceptions = this.cloneAppExceptions(snap.appExceptions);
+    this.serviceNodeOverrides = Array.isArray(snap.serviceNodeOverrides)
+      ? this.sanitizeServiceNodeOverrides(snap.serviceNodeOverrides)
+      : this.seedServiceNodeOverridesFromExceptions(this.appExceptions);
     this.confirmedScopeFingerprint = snap.confirmedScopeFingerprint;
     this.confirmedScopeSnapshot = snap.confirmedScopeSnapshot !== null ? this.cloneScope(snap.confirmedScopeSnapshot) : null;
     this.confirmedManualEnabledServiceIds = Array.isArray(snap.confirmedManualEnabledServiceIds)
       ? snap.confirmedManualEnabledServiceIds.slice()
       : [];
+    this.confirmedContainerDerivedServiceIds = Array.isArray(snap.confirmedContainerDerivedServiceIds)
+      ? SplitScopeFingerprint.normalizeSortedUnique(snap.confirmedContainerDerivedServiceIds, false)
+      : [];
     this.confirmedAppExceptionsSnapshot = this.cloneAppExceptions(snap.confirmedAppExceptionsSnapshot);
+    this.confirmedServiceNodeOverridesSnapshot = Array.isArray(snap.confirmedServiceNodeOverridesSnapshot)
+      ? this.sanitizeServiceNodeOverrides(snap.confirmedServiceNodeOverridesSnapshot)
+      : this.seedServiceNodeOverridesFromExceptions(this.confirmedAppExceptionsSnapshot);
     this.preSafePlanScopeSnapshot = this.sanitizePreSafePlanSnapshot(snap.preSafePlanScopeSnapshot);
     this.confirmedPreSafePlanScopeSnapshot = this.sanitizePreSafePlanSnapshot(snap.confirmedPreSafePlanScopeSnapshot);
     if (Array.isArray(snap.preferredContainerHosts)) {
@@ -5258,6 +5820,12 @@ export class SplitTunnelStore {
       raw.routingPolicy === 'overseas_proxy' ||
       raw.routingPolicy === 'global_proxy'
     ) ? raw.routingPolicy : 'overseas_proxy';
+    const cleanExceptions: Array<AppExceptionRecord> = Array.isArray(raw.appExceptions)
+      ? this.sanitizeAppExceptions(raw.appExceptions)
+      : [];
+    const cleanConfirmedExceptions: Array<AppExceptionRecord> = Array.isArray(raw.confirmedAppExceptionsSnapshot)
+      ? this.sanitizeAppExceptions(raw.confirmedAppExceptionsSnapshot)
+      : [];
     return {
       mode: mode,
       selectedBundles: Array.isArray(raw.selectedBundles)
@@ -5266,6 +5834,9 @@ export class SplitTunnelStore {
       routingPolicy: policy,
       enabledServiceIds: Array.isArray(raw.enabledServiceIds)
         ? SplitScopeFingerprint.normalizeSortedUnique(raw.enabledServiceIds, false)
+        : [],
+      containerDerivedServiceIds: Array.isArray(raw.containerDerivedServiceIds)
+        ? SplitScopeFingerprint.normalizeSortedUnique(raw.containerDerivedServiceIds, false)
         : [],
       userDirectDomains: Array.isArray(raw.userDirectDomains)
         ? SplitScopeFingerprint.normalizeSortedUnique(raw.userDirectDomains, true)
@@ -5279,7 +5850,10 @@ export class SplitTunnelStore {
       userProxyExactDomains: Array.isArray(raw.userProxyExactDomains)
         ? SplitScopeFingerprint.normalizeSortedUnique(raw.userProxyExactDomains, true)
         : [],
-      appExceptions: Array.isArray(raw.appExceptions) ? this.sanitizeAppExceptions(raw.appExceptions) : [],
+      appExceptions: cleanExceptions,
+      serviceNodeOverrides: Array.isArray(raw.serviceNodeOverrides)
+        ? this.sanitizeServiceNodeOverrides(raw.serviceNodeOverrides)
+        : this.seedServiceNodeOverridesFromExceptions(cleanExceptions),
       confirmedScopeFingerprint: typeof raw.confirmedScopeFingerprint === 'string' ? raw.confirmedScopeFingerprint : '',
       confirmedScopeSnapshot: raw.confirmedScopeSnapshot !== undefined && raw.confirmedScopeSnapshot !== null
         ? this.cloneScope(raw.confirmedScopeSnapshot)
@@ -5287,9 +5861,13 @@ export class SplitTunnelStore {
       confirmedManualEnabledServiceIds: Array.isArray(raw.confirmedManualEnabledServiceIds)
         ? SplitScopeFingerprint.normalizeSortedUnique(raw.confirmedManualEnabledServiceIds, false)
         : [],
-      confirmedAppExceptionsSnapshot: Array.isArray(raw.confirmedAppExceptionsSnapshot)
-        ? this.sanitizeAppExceptions(raw.confirmedAppExceptionsSnapshot)
+      confirmedContainerDerivedServiceIds: Array.isArray(raw.confirmedContainerDerivedServiceIds)
+        ? SplitScopeFingerprint.normalizeSortedUnique(raw.confirmedContainerDerivedServiceIds, false)
         : [],
+      confirmedAppExceptionsSnapshot: cleanConfirmedExceptions,
+      confirmedServiceNodeOverridesSnapshot: Array.isArray(raw.confirmedServiceNodeOverridesSnapshot)
+        ? this.sanitizeServiceNodeOverrides(raw.confirmedServiceNodeOverridesSnapshot)
+        : this.seedServiceNodeOverridesFromExceptions(cleanConfirmedExceptions),
       preSafePlanScopeSnapshot: this.sanitizePreSafePlanSnapshot(raw.preSafePlanScopeSnapshot),
       confirmedPreSafePlanScopeSnapshot: this.sanitizePreSafePlanSnapshot(raw.confirmedPreSafePlanScopeSnapshot),
       preferredContainerHosts: Array.isArray(raw.preferredContainerHosts)
@@ -5350,18 +5928,22 @@ export class SplitTunnelStore {
       manualApps: this.manualApps,
       routingPolicy: this.routingPolicy,
       enabledServiceIds: this.enabledServiceIds,
+      containerDerivedServiceIds: this.containerDerivedServiceIds,
       userDirectDomains: this.userDirectDomains,
       userProxyDomains: this.userProxyDomains,
       userDirectExactDomains: this.userDirectExactDomains,
       userProxyExactDomains: this.userProxyExactDomains,
       appExceptions: this.appExceptions,
+      serviceNodeOverrides: this.serviceNodeOverrides,
       verifiedIdentityOverrides: this.verifiedIdentityOverrides,
       localUserAliases: this.localUserAliases,
       pendingAppNotes: this.pendingAppNotes,
       confirmedScopeFingerprint: this.confirmedScopeFingerprint,
       confirmedScopeSnapshot: this.confirmedScopeSnapshot,
       confirmedManualEnabledServiceIds: this.confirmedManualEnabledServiceIds,
+      confirmedContainerDerivedServiceIds: this.confirmedContainerDerivedServiceIds,
       confirmedAppExceptionsSnapshot: this.confirmedAppExceptionsSnapshot,
+      confirmedServiceNodeOverridesSnapshot: this.confirmedServiceNodeOverridesSnapshot,
       preSafePlanScopeSnapshot: this.preSafePlanScopeSnapshot,
       confirmedPreSafePlanScopeSnapshot: this.confirmedPreSafePlanScopeSnapshot,
       preferredContainerHosts: this.preferredContainerHosts,
