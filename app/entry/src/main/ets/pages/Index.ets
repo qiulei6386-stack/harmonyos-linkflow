@@ -28,9 +28,14 @@ import type {
   BackupRestorePreviewResult
 } from '../core/EncryptedBackupService';
 import { PowerDrivenRefreshScheduler } from '../core/PowerDrivenRefreshScheduler';
-import type { AnonymousDiagnosticsExport } from '../core/ConnectionController';
+import type { AnonymousDiagnosticsExport, ExternalVerificationStartResult } from '../core/ConnectionController';
 import { ConnectionDiagnostics } from '../core/ConnectionDiagnostics';
-import type { ConnectionVerificationStage, LayeredConnectionEvidence } from '../core/ConnectionDiagnostics';
+import type {
+  ConnectionVerificationStage,
+  E2EChannelEligibility,
+  EndToEndEvidence,
+  LayeredConnectionEvidence
+} from '../core/ConnectionDiagnostics';
 import type { ConnectionStateSnapshot } from '../core/ConnectionStateMachine';
 import { LocaleManager } from '../core/LocaleManager';
 import type { AppLanguagePreference, LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
@@ -1019,6 +1024,9 @@ struct Index {
       this.appliedSplitResolution = null;
       this.activeRulePackContext = null;
       this.activePrimaryProfileId = '';
+      if (this.homeFeedbackActionKind === 'complete_external_verify') {
+        this.clearHomeFeedback();
+      }
     }
     this.scopeSyncStatus = this.controller.getScopeSyncStatus(
       this.splitResolution,
@@ -2866,15 +2874,121 @@ struct Index {
     if (this.controller === null) {
       return;
     }
-    const ev = await this.controller.runAuthorizedEndToEndVerify('https://www.gstatic.com/generate_204', true);
-    if (ev.status === 'VERIFIED_EXPECTED_CHANNEL' && ev.latencyMs > 0 && this.profileStore !== null && this.selectedProfileId.length > 0) {
-      this.profileStore.recordVerifiedLatency(this.selectedProfileId, ev.latencyMs);
+    if (this.connState !== ConnectionState.CONNECTED || this.isVerifyingConnection) {
+      this.setHomeFeedback('当前尚未建立稳定连接，请先连接完成后再检查。', false);
+      return;
+    }
+    const targetProfileId: string = this.selectedProfileId;
+    const eligibility: E2EChannelEligibility = this.controller.isUiChannelEligibleForDirectProbe();
+    if (!eligibility.eligible) {
+      // Conservative default (e.g. browser-only scope excluding LinkFlow itself):
+      // NEVER expand scope silently; start user-initiated external-app verification flow instead!
+      const startRes: ExternalVerificationStartResult = await this.controller.beginExternalAppVerificationAsync(
+        targetProfileId
+      );
+      if (startRes.ok) {
+        this.setHomeFeedback(
+          '当前仅为你选择的应用启用了 VPN（不含 LinkFlow 自身），已记录当前流量起点。请去已选应用打开一个新网页，再回来点「查看检查结果」。',
+          false,
+          '查看检查结果',
+          'complete_external_verify',
+          '取消',
+          'cancel_external_verify'
+        );
+      } else if (startRes.status === 'VERIFY_SAMPLE_TIMEOUT') {
+        this.setHomeFeedback('暂未获取到最新流量采样，未判定直连或断流，请稍后再试。', false);
+      } else {
+        this.setHomeFeedback(startRes.detail, false);
+      }
+      this.syncRuntimeAndRefreshUi();
+      return;
+    }
+
+    const ev: EndToEndEvidence = await this.controller.runAuthorizedEndToEndVerify(
+      'https://www.gstatic.com/generate_204',
+      true,
+      targetProfileId,
+      false
+    );
+    if (
+      ev.status === 'VERIFIED_EXPECTED_CHANNEL' &&
+      ev.independentEgressConfirmed === true &&
+      ev.boundProfileId === targetProfileId &&
+      this.selectedProfileId === targetProfileId &&
+      this.connState === ConnectionState.CONNECTED &&
+      ev.latencyMs > 0 &&
+      this.profileStore !== null &&
+      targetProfileId.length > 0
+    ) {
+      this.profileStore.recordVerifiedLatency(targetProfileId, ev.latencyMs);
       this.refreshProfilesView();
-      this.setHomeFeedback(`通道连通性验证通过（${ev.latencyMs} ms，已核对同会话 TUN 双向流量增量）。`, false);
+      this.setHomeFeedback(`连接检查通过（${ev.latencyMs} ms，已核实预期出口与同会话双向流量增量）。`, false);
+    } else if (ev.status === 'TRAFFIC_OBSERVED_EGRESS_UNCONFIRMED') {
+      this.setHomeFeedback(
+        '已观察到流量，出口未确认（总收发增量仅说明隧道有流量经过，不能将其他后台流量视为该应用或指定出口已验证）。',
+        false
+      );
+    } else if (ev.status === 'VERIFY_SAMPLE_TIMEOUT') {
+      this.setHomeFeedback('暂未获取到最新流量采样，未判定直连或断流，请稍后重新检查。', false);
+    } else if (ev.status === 'VERIFY_INVALIDATED') {
+      this.setHomeFeedback('检查期间发生了切网、换节点或断开，旧结果已作废，未写入当前节点。', false);
+    } else if (ev.status === 'TARGET_ERROR') {
+      this.setHomeFeedback(ev.detail, false);
+    } else if (ev.status === 'CHANNEL_BYPASSED') {
+      const fallbackStart: ExternalVerificationStartResult = await this.controller.beginExternalAppVerificationAsync(
+        targetProfileId
+      );
+      if (fallbackStart.ok) {
+        this.setHomeFeedback(
+          '当前应用范围不包含 LinkFlow 自身，已记录流量起点。请去已选应用打开新网页，再回来点「查看检查结果」。',
+          false,
+          '查看检查结果',
+          'complete_external_verify',
+          '取消',
+          'cancel_external_verify'
+        );
+      } else {
+        this.setHomeFeedback(fallbackStart.detail, false);
+      }
+    } else {
+      this.setHomeFeedback(ev.detail, true);
+    }
+    this.syncRuntimeAndRefreshUi();
+  }
+
+  private async handleCompleteExternalVerify(): Promise<void> {
+    if (this.controller === null) {
+      return;
+    }
+    const ev: EndToEndEvidence = await this.controller.completeExternalAppVerificationAsync(
+      false,
+      false,
+      '用户在已选应用打开新页面'
+    );
+    if (ev.status === 'TRAFFIC_OBSERVED_EGRESS_UNCONFIRMED') {
+      this.setHomeFeedback(
+        '已观察到流量，出口未确认（总收发增量仅证明隧道有流量经过，不能将其他后台流量当成该应用或指定出口已验证）。',
+        false
+      );
+    } else if (ev.status === 'VERIFY_SAMPLE_TIMEOUT') {
+      this.setHomeFeedback(
+        '暂未获取到最新流量采样，未判定直连或断流，请稍后再点「查看检查结果」。',
+        false,
+        '查看检查结果',
+        'complete_external_verify',
+        '取消',
+        'cancel_external_verify'
+      );
+    } else if (ev.status === 'VERIFY_INVALIDATED') {
+      this.setHomeFeedback('检查期间发生了切网、换节点或断开，旧记录已作废。', false);
     } else if (ev.status === 'CHANNEL_BYPASSED') {
       this.setHomeFeedback(
-        '当前分流范围不包含 LinkFlow 自身，请使用纳入分流的应用（如华为系统浏览器）访问网页并观察下方真实收发流量增长。',
-        false
+        '尚未观察到新的隧道流量增长，请确认已在已选应用中打开未缓存新页面，再重试检查（未判定断流）。',
+        false,
+        '再次查看结果',
+        'complete_external_verify',
+        '取消',
+        'cancel_external_verify'
       );
     } else {
       this.setHomeFeedback(ev.detail, true);
@@ -2900,6 +3014,13 @@ struct Index {
       this.clearHomeFeedback();
     } else if (kind === 'retry_connect') {
       void this.handleToggleConnection();
+    } else if (kind === 'complete_external_verify') {
+      void this.handleCompleteExternalVerify();
+    } else if (kind === 'cancel_external_verify') {
+      if (this.controller !== null) {
+        this.controller.cancelExternalAppVerification();
+      }
+      this.clearHomeFeedback();
     } else if (kind === 'reverify_connection' && this.controller !== null) {
       this.clearHomeFeedback();
       void this.controller.triggerManualReverifyNow().then(() => {

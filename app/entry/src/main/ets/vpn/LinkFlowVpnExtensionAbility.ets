@@ -709,7 +709,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
       // Refresh merged user preferences right before starting core so cold start, new session,
       // and L3 rebuild all inherit the latest low-power / memory / auto-reconnect settings on tick 1.
-      this.syncRuntimePreferencesFromBridge(rebuildOpId > 0 ? 'before_rebuild_start_core' : 'before_start_core', false);
+      if (typeof this.syncRuntimePreferencesFromBridge === 'function') {
+        this.syncRuntimePreferencesFromBridge(rebuildOpId > 0 ? 'before_rebuild_start_core' : 'before_start_core', false);
+      }
 
       // Step 4C: Stage 2 Mode -> Attach real sing-box core via NAPI + dlopen("libsingbox.so")
       const workDir: string = `${this.context.filesDir}/singbox_work`;
@@ -1018,9 +1020,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       tunFd: -1,
       previousTunFd: -1,
       tunMtu: this.currentTunMtu,
-      appliedAcceptIpv6: lifecycle === ExtensionLifecycleState.ACTIVE ? this.appliedAcceptIpv6 : false,
-      ipv6CoverageState: lifecycle === ExtensionLifecycleState.ACTIVE ? this.ipv6CoverageState : 'unknown',
-      metricsSampleSeq: this.metricsSampleSeq,
+      appliedAcceptIpv6: lifecycle === ExtensionLifecycleState.ACTIVE ? (this.appliedAcceptIpv6 === true) : false,
+      ipv6CoverageState: lifecycle === ExtensionLifecycleState.ACTIVE ? (this.ipv6CoverageState ?? 'unknown') : 'unknown',
+      metricsSampleSeq: this.metricsSampleSeq ?? 0,
       protectProcessNetStatus: this.protectStatus,
       activeSplitMode: this.activeSplitMode,
       appliedSplitCount: this.appliedSplitCount,
@@ -1035,7 +1037,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       appliedAutoReconnectEnabled: this.autoReconnectEnabled,
       lastHandledCmdSeq: this.lastHandledCmdSeq,
       lastHandledCmdAction: this.lastHandledCmdAction,
-      lastCommandReceipts: this.recentCommandReceipts.slice(),
+      lastCommandReceipts: Array.isArray(this.recentCommandReceipts) ? this.recentCommandReceipts.slice() : [],
       extensionAlive: alive,
       destroyResult: VpnDestroyResult.NONE,
       lastErrorCode: 0,
@@ -1301,7 +1303,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       sampledAtMs: now
     };
     this.lastCoreMetrics = metrics;
-    this.metricsSampleSeq += 1;
+    this.metricsSampleSeq = (this.metricsSampleSeq ?? 0) + 1;
 
     if (!coreActuallyRunning) {
       this.coreRunning = false;
@@ -1388,7 +1390,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         }
         NativeCoreAdapter.stopCore();
         this.coreRunning = false;
-        this.syncRuntimePreferencesFromBridge('before_l2_core_restart', false);
+        if (typeof this.syncRuntimePreferencesFromBridge === 'function') {
+          this.syncRuntimePreferencesFromBridge('before_l2_core_restart', false);
+        }
         const workDir: string = `${this.context.filesDir}/singbox_work`;
         const cacheDir: string = `${this.context.cacheDir}/singbox_cache`;
         const startRes: NativeCoreActionResult = NativeCoreAdapter.startCore(
@@ -1696,14 +1700,55 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
     // Always merge any pending independent preference snapshot and critical queue first so a trailing
     // SYNC_METRICS in ui_runtime_command.json can NEVER starve preferences or critical commands.
-    this.syncRuntimePreferencesFromBridge('cmd_piggyback', true);
-    this.handleCriticalCommandQueue();
+    if (typeof this.syncRuntimePreferencesFromBridge === 'function') {
+      this.syncRuntimePreferencesFromBridge('cmd_piggyback', true);
+    }
+    if (typeof this.handleCriticalCommandQueue === 'function') {
+      this.handleCriticalCommandQueue();
+    }
 
     const cmd: UiRuntimeCommand | null = this.bridge.loadUiRuntimeCommand();
     if (cmd === null || cmd === undefined) {
       return;
     }
-    this.processSingleUiRuntimeCommand(cmd, false);
+    if (typeof this.processSingleUiRuntimeCommand === 'function') {
+      this.processSingleUiRuntimeCommand(cmd, false);
+      return;
+    }
+    if (cmd.generation !== this.activeGeneration || cmd.seq <= this.lastHandledCmdSeq) {
+      return;
+    }
+    this.lastHandledCmdSeq = cmd.seq;
+    this.lastHandledCmdAction = cmd.action;
+    if (cmd.action === 'CONFIRM_BUSINESS_RECOVERY' && this.recoveryExecutor !== null) {
+      const tunAlive: boolean = this.lastCoreMetrics !== null
+        ? this.lastCoreMetrics.tunChannelAlive !== false
+        : (this.coreRunning && this.currentTunFd >= 0);
+      const sampleVerifiedAtMs: number = cmd.verifiedAtMs !== undefined && cmd.verifiedAtMs > 0
+        ? cmd.verifiedAtMs
+        : cmd.updatedAtMs;
+      const confirmed: boolean = this.recoveryExecutor.confirmBusinessRecovery({
+        generation: cmd.generation,
+        coreRunning: this.coreRunning,
+        tunChannelAlive: tunAlive,
+        networkAvailable: this.isPhysicalNetAvailable,
+        freshBidirectionalTraffic: true,
+        verifiedEndToEnd: true,
+        usedDirectFallback: false,
+        verifiedAtMs: sampleVerifiedAtMs,
+        baselineCapturedAtMs: cmd.baselineCapturedAtMs,
+        networkEpoch: cmd.networkEpoch,
+        episodeId: cmd.recoveryEpisodeId,
+        actionId: cmd.recoveryActionId,
+        coreSessionId: cmd.coreSessionId
+      });
+      if (confirmed) {
+        this.recoveryBaselineCaptured = false;
+      }
+      if (this.coreRunning) {
+        this.captureAndPersistCoreMetrics('confirm_business_recovery', undefined, true);
+      }
+    }
   }
 
   private processSingleUiRuntimeCommand(cmd: UiRuntimeCommand, isCriticalQueue: boolean): boolean {

@@ -107,6 +107,20 @@ export interface AnonymousDiagnosticsExport {
   previewJson: string;
 }
 
+export interface FreshSnapshotWaitResult {
+  ok: boolean;
+  invalidated: boolean;
+  timedOut: boolean;
+  snapshot: ExtensionRuntimeSnapshot;
+}
+
+export interface ExternalVerificationStartResult {
+  ok: boolean;
+  status: 'BASELINE_READY' | 'VERIFY_SAMPLE_TIMEOUT' | 'VERIFY_INVALIDATED' | 'TUNNEL_FAILURE' | 'OFFLINE_PHYSICAL';
+  baseline: ExternalVerificationBaseline | null;
+  detail: string;
+}
+
 export class ConnectionController {
   private readonly probeService: SystemProbeService;
   private readonly stateMachine: ConnectionStateMachine;
@@ -133,6 +147,9 @@ export class ConnectionController {
   private activeRequestId: string = '';
   private activeStage2Mode: boolean = false;
   private configRevision: number = 1;
+  private verifyEpoch: number = 0;
+  private externalVerifyEpoch: number = 0;
+  private pendingMetricsWaiters: Array<() => void> = [];
   private manuallyStoppedOrRevoked: boolean = false;
   private lastStopProbeSnapshot: VpnProbeSnapshot | null = null;
   private lastFormalMode: boolean = false;
@@ -634,6 +651,7 @@ export class ConnectionController {
     if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
       this.rebuildGate.cancelPendingRebuild('config_revision_changed');
     }
+    this.invalidateInFlightVerification('config_revision_changed');
   }
 
   public hasPendingConfirmedRebuild(): boolean {
@@ -943,6 +961,7 @@ export class ConnectionController {
    */
   public safeResetUnverifiedSession(reason: string = 'user_safe_reset_unverified'): Promise<ConnectionStateSnapshot> {
     this.manuallyStoppedOrRevoked = true;
+    this.invalidateInFlightVerification(`safe_reset:${reason}`);
     if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
       this.rebuildGate.cancelPendingRebuild(`safe_reset:${reason}`);
     }
@@ -1049,8 +1068,187 @@ export class ConnectionController {
     return Promise.resolve(this.stateMachine.getSnapshot());
   }
 
-  public async runAuthorizedEndToEndVerify(probeUrl: string, forceManual: boolean): Promise<EndToEndEvidence> {
+  public isUiChannelEligibleForDirectProbe(): E2EChannelEligibility {
+    const splitMode: SplitTunnelMode = this.lastTunConfig !== null
+      ? this.lastTunConfig.splitMode
+      : SplitTunnelMode.ALLOW_LIST;
+    const splitBundles: Array<string> = this.lastTunConfig !== null
+      ? this.lastTunConfig.splitBundleNames
+      : [];
+    return ConnectionDiagnostics.assessUiProbeChannelEligibility(
+      this.lastDefaultRoute,
+      splitMode,
+      splitBundles,
+      this.probeService.getSelfBundleName(),
+      false
+    );
+  }
+
+  public invalidateInFlightVerification(reason: string): void {
+    this.verifyEpoch = (this.verifyEpoch ?? 0) + 1;
+    this.externalVerifyBaseline = null;
+    this.externalVerifyEpoch = 0;
+    if (this.telemetry !== undefined && this.telemetry !== null && typeof this.telemetry.recordMarker === 'function') {
+      this.telemetry.recordMarker(`verify_invalidated:${reason}:epoch=${this.verifyEpoch}`);
+    }
+    this.notifyMetricsWaiters();
+  }
+
+  public notifyMetricsWaiters(): void {
+    if (!Array.isArray(this.pendingMetricsWaiters) || this.pendingMetricsWaiters.length === 0) {
+      return;
+    }
+    const copy: Array<() => void> = this.pendingMetricsWaiters.slice();
+    for (let i = 0; i < copy.length; i++) {
+      try {
+        copy[i]();
+      } catch (_err) {
+        // isolate individual waiter errors
+      }
+    }
+  }
+
+  private isSnapshotFreshForVerify(
+    snap: ExtensionRuntimeSnapshot,
+    minSampleSeq: number,
+    minUpdatedAtMs: number,
+    expectedExtGen: number,
+    expectedNetEpoch: number
+  ): boolean {
+    if (snap.coreMetrics === undefined) {
+      return false;
+    }
+    if (expectedExtGen > 0 && snap.generation > 0 && snap.generation !== expectedExtGen) {
+      return false;
+    }
+    const snapNetEpoch: number = snap.networkEpoch !== undefined && snap.networkEpoch > 0
+      ? snap.networkEpoch
+      : expectedNetEpoch;
+    if (expectedNetEpoch > 0 && snapNetEpoch !== expectedNetEpoch) {
+      return false;
+    }
+    const snapSeq: number = snap.metricsSampleSeq !== undefined ? snap.metricsSampleSeq : 0;
+    const snapTime: number = snap.coreMetrics.sampledAtMs > 0 ? snap.coreMetrics.sampledAtMs : snap.updatedAtMs;
+    if (snapSeq > 0 && minSampleSeq > 0) {
+      return snapSeq > minSampleSeq;
+    }
+    if (snapSeq > minSampleSeq) {
+      return true;
+    }
+    return snapTime > minUpdatedAtMs || snap.updatedAtMs > minUpdatedAtMs;
+  }
+
+  private awaitFreshExtensionSnapshot(
+    minSampleSeq: number,
+    minUpdatedAtMs: number,
+    expectedExtGen: number,
+    expectedNetEpoch: number,
+    expectedVerifyEpoch: number,
+    timeoutMs: number = 2500
+  ): Promise<FreshSnapshotWaitResult> {
+    const bridge = this.probeService.getBridge();
+    const immediate: ExtensionRuntimeSnapshot = bridge.loadExtensionSnapshot();
+    if (this.disposed || this.verifyEpoch !== expectedVerifyEpoch) {
+      return Promise.resolve({
+        ok: false,
+        invalidated: true,
+        timedOut: false,
+        snapshot: immediate
+      });
+    }
+    if (this.isSnapshotFreshForVerify(immediate, minSampleSeq, minUpdatedAtMs, expectedExtGen, expectedNetEpoch)) {
+      return Promise.resolve({
+        ok: true,
+        invalidated: false,
+        timedOut: false,
+        snapshot: immediate
+      });
+    }
+
+    const boundedTimeout: number = timeoutMs > 50 ? timeoutMs : 50;
+    return new Promise<FreshSnapshotWaitResult>((resolve: (val: FreshSnapshotWaitResult) => void) => {
+      let settled: boolean = false;
+      let fallbackTimerId: number = -1;
+      let deadlineTimerId: number = -1;
+
+      const finish = (ok: boolean, invalidated: boolean, timedOut: boolean, snap: ExtensionRuntimeSnapshot): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (fallbackTimerId !== -1) {
+          clearTimeout(fallbackTimerId);
+          fallbackTimerId = -1;
+        }
+        if (deadlineTimerId !== -1) {
+          clearTimeout(deadlineTimerId);
+          deadlineTimerId = -1;
+        }
+        const idx: number = this.pendingMetricsWaiters.indexOf(checkNow);
+        if (idx >= 0) {
+          this.pendingMetricsWaiters.splice(idx, 1);
+        }
+        resolve({
+          ok: ok,
+          invalidated: invalidated,
+          timedOut: timedOut,
+          snapshot: snap
+        });
+      };
+
+      const checkNow = (): void => {
+        if (settled) {
+          return;
+        }
+        const cur: ExtensionRuntimeSnapshot = bridge.loadExtensionSnapshot();
+        if (this.disposed || this.verifyEpoch !== expectedVerifyEpoch) {
+          finish(false, true, false, cur);
+          return;
+        }
+        if (this.isSnapshotFreshForVerify(cur, minSampleSeq, minUpdatedAtMs, expectedExtGen, expectedNetEpoch)) {
+          finish(true, false, false, cur);
+        }
+      };
+
+      this.pendingMetricsWaiters.push(checkNow);
+
+      // Single bounded fallback check in case IPC event wakeup is delayed; ZERO background polling!
+      const fallbackDelay: number = boundedTimeout > 350 ? 350 : Math.floor(boundedTimeout / 2);
+      if (fallbackDelay > 0 && fallbackDelay < boundedTimeout) {
+        fallbackTimerId = setTimeout(() => {
+          fallbackTimerId = -1;
+          checkNow();
+        }, fallbackDelay);
+      }
+
+      deadlineTimerId = setTimeout(() => {
+        deadlineTimerId = -1;
+        const latest: ExtensionRuntimeSnapshot = bridge.loadExtensionSnapshot();
+        if (this.disposed || this.verifyEpoch !== expectedVerifyEpoch) {
+          finish(false, true, false, latest);
+          return;
+        }
+        if (this.isSnapshotFreshForVerify(latest, minSampleSeq, minUpdatedAtMs, expectedExtGen, expectedNetEpoch)) {
+          finish(true, false, false, latest);
+          return;
+        }
+        finish(false, false, true, latest);
+      }, boundedTimeout);
+    });
+  }
+
+  public async runAuthorizedEndToEndVerify(
+    probeUrl: string,
+    forceManual: boolean,
+    boundProfileId: string = '',
+    independentEgressConfirmed: boolean = false,
+    freshSnapshotTimeoutMs: number = 2500
+  ): Promise<EndToEndEvidence> {
     const now: number = Date.now();
+    const myVerifyEpoch: number = this.verifyEpoch;
+    const targetProfileId: string = boundProfileId.trim().length > 0
+      ? boundProfileId.trim()
+      : (this.lastProfile !== null ? this.lastProfile.profileId : '');
     const networkOnline: boolean = this.reconnectPolicy.isNetworkAvailable();
     if (!networkOnline) {
       this.lastEndToEnd = ConnectionDiagnostics.classifyEndToEndOutcome(
@@ -1066,19 +1264,7 @@ export class ConnectionController {
       return this.lastEndToEnd;
     }
 
-    const splitMode: SplitTunnelMode = this.lastTunConfig !== null
-      ? this.lastTunConfig.splitMode
-      : SplitTunnelMode.ALL_APPS;
-    const splitBundles: Array<string> = this.lastTunConfig !== null
-      ? this.lastTunConfig.splitBundleNames
-      : [];
-    const eligibility: E2EChannelEligibility = ConnectionDiagnostics.assessUiProbeChannelEligibility(
-      this.lastDefaultRoute,
-      splitMode,
-      splitBundles,
-      this.probeService.getSelfBundleName(),
-      false
-    );
+    const eligibility: E2EChannelEligibility = this.isUiChannelEligibleForDirectProbe();
     if (!eligibility.eligible) {
       this.lastEndToEnd = {
         status: 'CHANNEL_BYPASSED',
@@ -1086,6 +1272,8 @@ export class ConnectionController {
         checkedAtMs: now,
         usedDirectFallback: false,
         corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: targetProfileId,
         detail: `${eligibility.reasonCode}: ${eligibility.detail}`
       };
       this.telemetry.recordMarker(`e2e_channel_ineligible:${eligibility.reasonCode}`);
@@ -1101,15 +1289,68 @@ export class ConnectionController {
       }
     }
 
-    // Mark explicit VERIFYING stage and sample pre-request real TUN counters + coreSessionId + networkEpoch
+    // Step 1: Request & await a genuinely FRESH pre-probe snapshot matching (session gen, networkEpoch, metricsSampleSeq)
+    const initExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    const initSeq: number = initExt.metricsSampleSeq !== undefined ? initExt.metricsSampleSeq : 0;
+    const initUpdatedAt: number = initExt.coreMetrics !== undefined && initExt.coreMetrics.sampledAtMs > 0
+      ? initExt.coreMetrics.sampledAtMs
+      : initExt.updatedAtMs;
+    const expectedExtGen: number = this.getTargetExtensionGeneration();
+    const expectedInitNetEpoch: number = initExt.networkEpoch !== undefined && initExt.networkEpoch > 0
+      ? initExt.networkEpoch
+      : 0;
+
     this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
-    const beforeExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    const beforeWait: FreshSnapshotWaitResult = await this.awaitFreshExtensionSnapshot(
+      initSeq,
+      initUpdatedAt,
+      expectedExtGen,
+      expectedInitNetEpoch,
+      myVerifyEpoch,
+      freshSnapshotTimeoutMs
+    );
+    if (beforeWait.invalidated || this.verifyEpoch !== myVerifyEpoch) {
+      const invRes: EndToEndEvidence = {
+        status: 'VERIFY_INVALIDATED',
+        latencyMs: 0,
+        checkedAtMs: Date.now(),
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: targetProfileId,
+        detail: '检查期间发生切网、换节点或断开，已作废本次结果'
+      };
+      this.lastEndToEnd = invRes;
+      return invRes;
+    }
+    if (beforeWait.timedOut || !beforeWait.ok) {
+      const timeoutRes: EndToEndEvidence = {
+        status: 'VERIFY_SAMPLE_TIMEOUT',
+        latencyMs: 0,
+        checkedAtMs: Date.now(),
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: targetProfileId,
+        detail: '未获取到请求前最新流量采样（超时），未判定直连或断流，请稍后重试'
+      };
+      this.lastEndToEnd = timeoutRes;
+      await this.pushNotificationUpdate();
+      return timeoutRes;
+    }
+
+    const beforeExt: ExtensionRuntimeSnapshot = beforeWait.snapshot;
     this.syncObservedExtensionGeneration(0, beforeExt.generation);
     this.ingestExtensionMetrics(beforeExt);
-    const beforeCapturedAtMs: number = now;
+    const beforeCapturedAtMs: number = Date.now();
+    const beforeExtGen: number = beforeExt.generation > 0 ? beforeExt.generation : expectedExtGen;
     const beforeNetEpoch: number = beforeExt.networkEpoch !== undefined && beforeExt.networkEpoch > 0
       ? beforeExt.networkEpoch
       : 1;
+    const beforeSeq: number = beforeExt.metricsSampleSeq !== undefined ? beforeExt.metricsSampleSeq : 0;
+    const beforeSampledAt: number = beforeExt.coreMetrics !== undefined && beforeExt.coreMetrics.sampledAtMs > 0
+      ? beforeExt.coreMetrics.sampledAtMs
+      : beforeExt.updatedAtMs;
     const beforeSessionId: number = beforeExt.coreMetrics !== undefined ? beforeExt.coreMetrics.sessionId : 0;
     const beforeRx: number = beforeExt.coreMetrics !== undefined ? beforeExt.coreMetrics.tunRxBytes : 0;
     const beforeTx: number = beforeExt.coreMetrics !== undefined ? beforeExt.coreMetrics.tunTxBytes : 0;
@@ -1117,31 +1358,102 @@ export class ConnectionController {
     this.lastEndToEnd = {
       status: 'VERIFYING',
       latencyMs: 0,
-      checkedAtMs: now,
+      checkedAtMs: beforeCapturedAtMs,
       usedDirectFallback: false,
-      detail: '正在通过预期隧道执行非缓存端到端核验...'
+      boundProfileId: targetProfileId,
+      detail: '正在通过预期隧道执行非缓存连接检查...'
     };
     this.telemetry.recordAppActiveProbe();
     await this.pushNotificationUpdate();
 
     const rawRes: EndToEndEvidence = await EndToEndProbeService.verifyAuthorizedEndpoint(probeUrl, networkOnline, 5000);
+    if (this.verifyEpoch !== myVerifyEpoch || this.disposed) {
+      const invLate: EndToEndEvidence = {
+        status: 'VERIFY_INVALIDATED',
+        latencyMs: 0,
+        checkedAtMs: Date.now(),
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: targetProfileId,
+        detail: '检查期间发生切网、换节点或断开，迟到结果已作废，不会记入新节点'
+      };
+      this.lastEndToEnd = invLate;
+      return invLate;
+    }
     if (rawRes.status === 'UNTESTED') {
       this.lastEndToEnd = rawRes;
       return rawRes;
     }
+    if (rawRes.status === 'TARGET_ERROR') {
+      const targetErrRes: EndToEndEvidence = {
+        status: 'TARGET_ERROR',
+        latencyMs: rawRes.latencyMs,
+        checkedAtMs: rawRes.checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: targetProfileId,
+        detail: rawRes.detail
+      };
+      this.lastEndToEnd = targetErrRes;
+      await this.pushNotificationUpdate();
+      return targetErrRes;
+    }
 
-    // Request post-probe TUN counter snapshot from Extension and corroborate bidirectional traffic growth
+    // Step 2: Request & await a genuinely FRESH post-probe snapshot with strictly newer sampleSeq/timestamp
     this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
-    const afterExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
-    this.syncObservedExtensionGeneration(0, afterExt.generation);
-    this.ingestExtensionMetrics(afterExt);
-    const afterHasMetrics: boolean = afterExt.coreMetrics !== undefined;
+    const afterWait: FreshSnapshotWaitResult = await this.awaitFreshExtensionSnapshot(
+      beforeSeq,
+      beforeSampledAt,
+      beforeExtGen,
+      beforeNetEpoch,
+      myVerifyEpoch,
+      freshSnapshotTimeoutMs
+    );
+    if (afterWait.invalidated || this.verifyEpoch !== myVerifyEpoch) {
+      const invAfter: EndToEndEvidence = {
+        status: 'VERIFY_INVALIDATED',
+        latencyMs: 0,
+        checkedAtMs: Date.now(),
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: targetProfileId,
+        detail: '检查期间发生切网、换节点或断开，迟到结果已作废，不会记入新节点'
+      };
+      this.lastEndToEnd = invAfter;
+      return invAfter;
+    }
+
+    const afterExt: ExtensionRuntimeSnapshot = afterWait.snapshot;
+    if (afterWait.ok) {
+      this.syncObservedExtensionGeneration(0, afterExt.generation);
+      this.ingestExtensionMetrics(afterExt);
+    }
+    const afterHasMetrics: boolean = afterWait.ok && afterExt.coreMetrics !== undefined;
     const afterSessionId: number = afterHasMetrics ? (afterExt.coreMetrics?.sessionId ?? 0) : 0;
     const afterRx: number = afterHasMetrics ? (afterExt.coreMetrics?.tunRxBytes ?? 0) : 0;
     const afterTx: number = afterHasMetrics ? (afterExt.coreMetrics?.tunTxBytes ?? 0) : 0;
     const afterNetEpoch: number = afterExt.networkEpoch !== undefined && afterExt.networkEpoch > 0
       ? afterExt.networkEpoch
       : beforeNetEpoch;
+
+    if (afterWait.ok && afterNetEpoch !== beforeNetEpoch) {
+      const epochDriftRes: EndToEndEvidence = {
+        status: 'VERIFY_INVALIDATED',
+        latencyMs: 0,
+        checkedAtMs: Date.now(),
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: targetProfileId,
+        detail: '检查期间底层物理网络已切换，旧采样已作废'
+      };
+      this.lastEndToEnd = epochDriftRes;
+      await this.pushNotificationUpdate();
+      return epochDriftRes;
+    }
 
     const res: EndToEndEvidence = ConnectionDiagnostics.corroborateEndToEndWithTunDelta(
       rawRes,
@@ -1151,39 +1463,46 @@ export class ConnectionController {
       afterRx,
       afterTx,
       beforeSessionId,
-      afterSessionId
+      afterSessionId,
+      afterWait.ok && !afterWait.timedOut,
+      independentEgressConfirmed,
+      targetProfileId
     );
 
-    const okProbe: boolean = res.status === 'VERIFIED_EXPECTED_CHANNEL' || res.status === 'TARGET_ERROR';
+    const okProbe: boolean = res.status === 'VERIFIED_EXPECTED_CHANNEL' ||
+      res.status === 'TRAFFIC_OBSERVED_EGRESS_UNCONFIRMED' ||
+      res.status === 'TARGET_ERROR' ||
+      res.status === 'VERIFY_SAMPLE_TIMEOUT';
     this.probeGate.recordProbeOutcome(Date.now(), okProbe);
     this.lastEndToEnd = res;
-    this.telemetry.recordEndToEndLatency(res.latencyMs);
-    if (
-      res.status === 'VERIFIED_EXPECTED_CHANNEL' &&
-      !res.usedDirectFallback &&
-      res.corroboratedByTunDelta === true &&
-      afterNetEpoch === beforeNetEpoch
-    ) {
-      const recSummary = afterExt.recoverySummary;
-      const confirmDelivered: boolean = this.sendRuntimeCommand(
-        'CONFIRM_BUSINESS_RECOVERY',
-        '',
-        '',
-        0,
-        true,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        res.checkedAtMs,
-        afterSessionId,
-        recSummary?.episodeId,
-        recSummary?.actionId,
-        beforeCapturedAtMs,
-        afterNetEpoch
-      );
-      if (!confirmDelivered) {
-        this.telemetry.recordMarker(`confirm_business_recovery_write_failed:sess=${afterSessionId}`);
+    if (res.status === 'VERIFIED_EXPECTED_CHANNEL' && res.independentEgressConfirmed === true) {
+      this.telemetry.recordEndToEndLatency(res.latencyMs);
+      if (
+        !res.usedDirectFallback &&
+        res.corroboratedByTunDelta === true &&
+        afterNetEpoch === beforeNetEpoch
+      ) {
+        const recSummary = afterExt.recoverySummary;
+        const confirmDelivered: boolean = this.sendRuntimeCommand(
+          'CONFIRM_BUSINESS_RECOVERY',
+          '',
+          '',
+          0,
+          true,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          res.checkedAtMs,
+          afterSessionId,
+          recSummary?.episodeId,
+          recSummary?.actionId,
+          beforeCapturedAtMs,
+          afterNetEpoch
+        );
+        if (!confirmDelivered) {
+          this.telemetry.recordMarker(`confirm_business_recovery_write_failed:sess=${afterSessionId}`);
+        }
       }
     }
 
@@ -1198,6 +1517,257 @@ export class ConnectionController {
 
     await this.pushNotificationUpdate();
     return res;
+  }
+
+  /**
+   * User-initiated external-app verification Step 1 (conservative default when LinkFlow itself is not in scope):
+   * - Never expands VPN scope and sends zero automatic external requests.
+   * - Waits for a fresh matching BEFORE snapshot from Extension so subsequent delta is accurate.
+   */
+  public async beginExternalAppVerificationAsync(
+    boundProfileId: string = '',
+    timeoutMs: number = 2500
+  ): Promise<ExternalVerificationStartResult> {
+    if (!this.reconnectPolicy.isNetworkAvailable()) {
+      return {
+        ok: false,
+        status: 'OFFLINE_PHYSICAL',
+        baseline: null,
+        detail: '当前无可用网络，无法开始检查。'
+      };
+    }
+    const myVerifyEpoch: number = this.verifyEpoch;
+    const targetProfileId: string = boundProfileId.trim().length > 0
+      ? boundProfileId.trim()
+      : (this.lastProfile !== null ? this.lastProfile.profileId : '');
+    const initExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    const initSeq: number = initExt.metricsSampleSeq !== undefined ? initExt.metricsSampleSeq : 0;
+    const initUpdatedAt: number = initExt.coreMetrics !== undefined && initExt.coreMetrics.sampledAtMs > 0
+      ? initExt.coreMetrics.sampledAtMs
+      : initExt.updatedAtMs;
+    const expectedExtGen: number = this.getTargetExtensionGeneration();
+    const expectedNetEpoch: number = initExt.networkEpoch !== undefined && initExt.networkEpoch > 0
+      ? initExt.networkEpoch
+      : 0;
+
+    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
+    const waitRes: FreshSnapshotWaitResult = await this.awaitFreshExtensionSnapshot(
+      initSeq,
+      initUpdatedAt,
+      expectedExtGen,
+      expectedNetEpoch,
+      myVerifyEpoch,
+      timeoutMs
+    );
+    if (waitRes.invalidated || this.verifyEpoch !== myVerifyEpoch) {
+      this.externalVerifyBaseline = null;
+      this.externalVerifyEpoch = 0;
+      return {
+        ok: false,
+        status: 'VERIFY_INVALIDATED',
+        baseline: null,
+        detail: '检查期间发生切网、换节点或断开，已取消本次检查。'
+      };
+    }
+    if (waitRes.timedOut || !waitRes.ok) {
+      return {
+        ok: false,
+        status: 'VERIFY_SAMPLE_TIMEOUT',
+        baseline: null,
+        detail: '暂未获取到最新流量采样（超时），未判定直连或断流，请稍后再试。'
+      };
+    }
+
+    const extSnap: ExtensionRuntimeSnapshot = waitRes.snapshot;
+    this.syncObservedExtensionGeneration(0, extSnap.generation);
+    this.ingestExtensionMetrics(extSnap);
+    const em: ExtensionCoreMetrics | undefined = extSnap.coreMetrics;
+    if (em === undefined || !em.running || em.tunChannelAlive === false) {
+      this.externalVerifyBaseline = null;
+      this.externalVerifyEpoch = 0;
+      return {
+        ok: false,
+        status: 'TUNNEL_FAILURE',
+        baseline: null,
+        detail: '当前隧道或核心未就绪，请先确认连接状态。'
+      };
+    }
+    const extGen: number = extSnap.generation > 0 ? extSnap.generation : expectedExtGen;
+    const netEpoch: number = extSnap.networkEpoch !== undefined && extSnap.networkEpoch > 0
+      ? extSnap.networkEpoch
+      : 1;
+    const recSummary = extSnap.recoverySummary;
+    const baseline: ExternalVerificationBaseline = {
+      generation: this.activeCtrlGeneration,
+      extensionGeneration: extGen,
+      coreSessionId: em.sessionId,
+      networkEpoch: netEpoch,
+      recoveryActionId: recSummary !== undefined ? recSummary.actionId : 0,
+      recoveryCompletedAtMs: recSummary !== undefined ? recSummary.lastRecoveryCompletedAtMs : 0,
+      boundProfileId: targetProfileId,
+      sampleSeq: extSnap.metricsSampleSeq !== undefined ? extSnap.metricsSampleSeq : 0,
+      beforeRxBytes: em.tunRxBytes,
+      beforeTxBytes: em.tunTxBytes,
+      capturedAtMs: Date.now()
+    };
+    this.externalVerifyBaseline = baseline;
+    this.externalVerifyEpoch = myVerifyEpoch;
+    this.telemetry.recordMarker(
+      `ext_verify_async_baseline:gen=${baseline.generation}:extGen=${extGen}:sess=${baseline.coreSessionId}:netEpoch=${netEpoch}:seq=${baseline.sampleSeq ?? 0}`
+    );
+    return {
+      ok: true,
+      status: 'BASELINE_READY',
+      baseline: baseline,
+      detail: '已记录当前流量起点。请前往已选应用打开一个新网页，再回来查看检查结果。'
+    };
+  }
+
+  /**
+   * User-initiated external-app verification Step 2:
+   * - Awaits a fresh AFTER snapshot strictly newer than baseline.sampleSeq / capturedAtMs.
+   * - Invalidates cleanly if network switched, node switched, or session disconnected.
+   * - Without independent egress confirmation, positive TUN Rx/Tx delta reports
+   *   TRAFFIC_OBSERVED_EGRESS_UNCONFIRMED ("已观察到流量，出口未确认").
+   */
+  public async completeExternalAppVerificationAsync(
+    expectedExitMatched: boolean = false,
+    independentEgressConfirmed: boolean = false,
+    note: string = '',
+    timeoutMs: number = 2500
+  ): Promise<EndToEndEvidence> {
+    const capturedBaseline: ExternalVerificationBaseline | null = this.externalVerifyBaseline;
+    const boundEpoch: number = this.externalVerifyEpoch;
+    const currentProfileId: string = this.lastProfile !== null ? this.lastProfile.profileId : '';
+    if (capturedBaseline === null || (boundEpoch > 0 && boundEpoch !== this.verifyEpoch)) {
+      this.externalVerifyBaseline = null;
+      this.externalVerifyEpoch = 0;
+      const invRes: EndToEndEvidence = {
+        status: 'VERIFY_INVALIDATED',
+        latencyMs: 0,
+        checkedAtMs: Date.now(),
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: capturedBaseline?.boundProfileId ?? currentProfileId,
+        detail: '检查期间已发生切网、换节点或断开，旧记录已作废，请重新开始检查'
+      };
+      this.lastEndToEnd = invRes;
+      await this.pushNotificationUpdate();
+      return invRes;
+    }
+
+    const expectedExtGen: number = capturedBaseline.extensionGeneration ?? this.getTargetExtensionGeneration();
+    const expectedNetEpoch: number = capturedBaseline.networkEpoch ?? 0;
+    const minSeq: number = capturedBaseline.sampleSeq ?? 0;
+    const minTs: number = capturedBaseline.capturedAtMs;
+
+    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
+    const waitRes: FreshSnapshotWaitResult = await this.awaitFreshExtensionSnapshot(
+      minSeq,
+      minTs,
+      expectedExtGen,
+      expectedNetEpoch,
+      boundEpoch,
+      timeoutMs
+    );
+    if (waitRes.invalidated || (boundEpoch > 0 && boundEpoch !== this.verifyEpoch)) {
+      this.externalVerifyBaseline = null;
+      this.externalVerifyEpoch = 0;
+      const invLate: EndToEndEvidence = {
+        status: 'VERIFY_INVALIDATED',
+        latencyMs: 0,
+        checkedAtMs: Date.now(),
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: capturedBaseline.boundProfileId ?? currentProfileId,
+        detail: '检查期间发生切网、换节点或断开，迟到结果已作废'
+      };
+      this.lastEndToEnd = invLate;
+      await this.pushNotificationUpdate();
+      return invLate;
+    }
+
+    const extSnap: ExtensionRuntimeSnapshot = waitRes.snapshot;
+    if (waitRes.ok) {
+      this.syncObservedExtensionGeneration(0, extSnap.generation);
+      this.ingestExtensionMetrics(extSnap);
+    }
+    const em: ExtensionCoreMetrics | undefined = waitRes.ok ? extSnap.coreMetrics : undefined;
+    const hasTelemetry: boolean = em !== undefined;
+    const coreRunning: boolean = hasTelemetry && em!.running && extSnap.coreRunning === true;
+    const tunAlive: boolean = hasTelemetry && em!.tunChannelAlive !== false;
+    const afterRx: number = hasTelemetry ? em!.tunRxBytes : 0;
+    const afterTx: number = hasTelemetry ? em!.tunTxBytes : 0;
+    const curSessId: number = hasTelemetry ? em!.sessionId : 0;
+    const curExtGen: number = extSnap.generation > 0 ? extSnap.generation : expectedExtGen;
+    const curNetEpoch: number = extSnap.networkEpoch !== undefined && extSnap.networkEpoch > 0
+      ? extSnap.networkEpoch
+      : expectedNetEpoch;
+    const recSummary = extSnap.recoverySummary;
+    const curActionId: number = recSummary?.actionId ?? 0;
+    const curRecoveryCompletedAtMs: number = recSummary?.lastRecoveryCompletedAtMs ?? 0;
+
+    const res: EndToEndEvidence = ConnectionDiagnostics.evaluateExternalAppVerification(
+      capturedBaseline,
+      this.activeCtrlGeneration,
+      curSessId,
+      coreRunning,
+      tunAlive,
+      hasTelemetry,
+      afterRx,
+      afterTx,
+      expectedExitMatched,
+      0,
+      note,
+      Date.now(),
+      curExtGen,
+      curNetEpoch,
+      curActionId,
+      curRecoveryCompletedAtMs,
+      waitRes.ok && !waitRes.timedOut,
+      independentEgressConfirmed ? 'explicit_expected_exit' : 'traffic_only_unconfirmed',
+      currentProfileId
+    );
+
+    this.lastEndToEnd = res;
+    if (
+      res.status === 'VERIFIED_EXPECTED_CHANNEL' ||
+      res.status === 'TRAFFIC_OBSERVED_EGRESS_UNCONFIRMED' ||
+      res.status === 'VERIFY_INVALIDATED'
+    ) {
+      this.externalVerifyBaseline = null;
+      this.externalVerifyEpoch = 0;
+    }
+    if (res.status === 'VERIFIED_EXPECTED_CHANNEL' && res.independentEgressConfirmed === true) {
+      if (!res.usedDirectFallback && res.corroboratedByTunDelta === true) {
+        this.sendRuntimeCommand(
+          'CONFIRM_BUSINESS_RECOVERY',
+          '',
+          '',
+          0,
+          true,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          res.checkedAtMs,
+          curSessId,
+          recSummary?.episodeId,
+          recSummary?.actionId,
+          capturedBaseline.capturedAtMs,
+          curNetEpoch
+        );
+      }
+    }
+    await this.pushNotificationUpdate();
+    return res;
+  }
+
+  public cancelExternalAppVerification(): void {
+    this.externalVerifyBaseline = null;
+    this.externalVerifyEpoch = 0;
   }
 
   /**
@@ -1233,6 +1803,8 @@ export class ConnectionController {
       networkEpoch: netEpoch,
       recoveryActionId: recSummary !== undefined ? recSummary.actionId : 0,
       recoveryCompletedAtMs: recSummary !== undefined ? recSummary.lastRecoveryCompletedAtMs : 0,
+      boundProfileId: this.lastProfile !== null && this.lastProfile !== undefined ? this.lastProfile.profileId : '',
+      sampleSeq: extSnap.metricsSampleSeq !== undefined ? extSnap.metricsSampleSeq : 0,
       beforeRxBytes: em.tunRxBytes,
       beforeTxBytes: em.tunTxBytes,
       capturedAtMs: now
@@ -1530,6 +2102,7 @@ export class ConnectionController {
 
   public dispose(): void {
     this.disposed = true;
+    this.invalidateInFlightVerification('controller_disposed');
     this.retryScheduler.dispose();
     this.connectWatchdog.dispose();
     if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
@@ -1588,6 +2161,7 @@ export class ConnectionController {
       if (payload.epoch > this.activeExtensionGeneration) {
         this.activeExtensionGeneration = payload.epoch;
       }
+      this.notifyMetricsWaiters();
       this.syncStateFromRuntime();
       if (this.onStatePushHook !== null) {
         this.onStatePushHook();
@@ -1630,6 +2204,7 @@ export class ConnectionController {
       this.telemetry.recordMarker('rebuild_refused_stop_still_pending');
       return this.stateMachine.getSnapshot();
     }
+    this.invalidateInFlightVerification(isAutoRecovery ? 'auto_recovery_start' : 'session_start');
     this.retryScheduler.cancel();
     this.connectWatchdog.cancel();
     if (!isConfirmedRebuild) {
@@ -1903,6 +2478,9 @@ export class ConnectionController {
   }
 
   private async stopSessionInternal(reason: string, clearDesire: boolean): Promise<ConnectionStateSnapshot> {
+    if (typeof this.invalidateInFlightVerification === 'function') {
+      this.invalidateInFlightVerification(`stop:${reason}`);
+    }
     this.retryScheduler.cancel();
     this.connectWatchdog.cancel();
     if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
@@ -2333,7 +2911,41 @@ export class ConnectionController {
   }
 
   private executeAutoRecovery(reason: string): Promise<ConnectionStateSnapshot> {
-    return this.requestConfirmedRebuild('auto_recovery', reason);
+    if (typeof this.requestConfirmedRebuild === 'function') {
+      return this.requestConfirmedRebuild('auto_recovery', reason);
+    }
+    return this.enqueueOp(async (): Promise<ConnectionStateSnapshot> => {
+      if (
+        this.disposed ||
+        !this.activeStage2Mode ||
+        !this.reconnectPolicy.isUserDesiringConnected() ||
+        !this.reconnectPolicy.isNetworkAvailable() ||
+        this.lastProfile === null ||
+        this.lastDnsPolicy === null ||
+        this.lastTunConfig === null
+      ) {
+        return this.stateMachine.getSnapshot();
+      }
+      this.telemetry.recordReconnectAttempt(reason, Date.now());
+      await this.stopSessionInternal(`preclean_before_recovery:${reason}`, false);
+      return await this.startStage2SessionInternal(
+        this.lastProfile,
+        this.lastDnsPolicy,
+        this.lastTunConfig,
+        this.lastDefaultRoute,
+        this.lastDryRun,
+        true,
+        this.lastFormalMode,
+        this.lastScopeExpansionConfirmed,
+        this.lastSmartRouting ?? undefined,
+        this.lastConfirmedScopeFingerprint ?? '',
+        this.lastRequestedScopeSummary ?? '',
+        this.lastExtraOutbounds,
+        this.lastServiceNodeBindings,
+        this.lastEnforceCatalogPresetBundlesOnly,
+        true
+      );
+    });
   }
 
   private async handleSuspectedFakeConnection(summary: string, errStatus: string): Promise<void> {
@@ -2616,7 +3228,9 @@ export class ConnectionController {
     userLowPowerMode?: boolean,
     userBaseMemLimitMb?: number
   ): boolean {
-    const uiId: string = this.ensureUiInstanceId();
+    const uiId: string = typeof this.ensureUiInstanceId === 'function'
+      ? this.ensureUiInstanceId()
+      : (this.uiInstanceId ?? 'ui_ext');
     const prevCmd: UiRuntimeCommand | null = this.probeService.getBridge().loadUiRuntimeCommand();
     if (prevCmd !== null && prevCmd !== undefined && prevCmd.seq > this.cmdSeq) {
       this.cmdSeq = prevCmd.seq;
@@ -2726,6 +3340,7 @@ export class ConnectionController {
       return;
     }
 
+    this.invalidateInFlightVerification(`network_event:${cbType}:${decision.changeKind}`);
     const now: number = Date.now();
     const primaryBearer: string = decision.effectiveBearer;
     if (cbType === 'netLost' || cbType === 'netUnavailable') {

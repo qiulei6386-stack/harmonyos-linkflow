@@ -51,7 +51,7 @@ export class EndToEndProbeService {
       });
       const latencyMs: number = Date.now() - startedMs;
       const statusCode: number = resp.responseCode;
-      if (statusCode >= 200 && statusCode < 400) {
+      if (statusCode >= 200 && statusCode < 300) {
         return ConnectionDiagnostics.classifyEndToEndOutcome(
           true,
           latencyMs,
@@ -62,13 +62,24 @@ export class EndToEndProbeService {
           Date.now()
         );
       }
+      if (statusCode >= 300 && statusCode < 400) {
+        return ConnectionDiagnostics.classifyEndToEndOutcome(
+          false,
+          latencyMs,
+          physicalNetAvailable,
+          false,
+          true,
+          `目标站点发生跳转 (HTTP ${statusCode})，未判定直连或本地断流`,
+          Date.now()
+        );
+      }
       return ConnectionDiagnostics.classifyEndToEndOutcome(
         false,
         latencyMs,
         physicalNetAvailable,
         false,
         true,
-        `Authorized endpoint responded HTTP ${statusCode}`,
+        `目标站点返回单站异常 (HTTP ${statusCode})，未判定直连或本地断流`,
         Date.now()
       );
     } catch (err) {

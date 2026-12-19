@@ -348,8 +348,9 @@ export class ConnectionDiagnostics {
 
   /**
    * Corroborates an HTTP E2E probe result against real sing-box/TUN byte counters.
-   * Rejects a 2xx HTTP result as CHANNEL_BYPASSED if zero bytes traversed TUN or if
-   * core restarted / TUN rebuilt mid-probe (refusing cross-epoch cumulative subtraction).
+   * - Missing fresh post-probe sample -> VERIFY_SAMPLE_TIMEOUT (never falsely blames direct bypass or stalled tunnel).
+   * - Total TUN Rx/Tx growth without independent egress proof -> TRAFFIC_OBSERVED_EGRESS_UNCONFIRMED.
+   * - Rejects cross-epoch cumulative counter subtraction on core restart / TUN rebuild.
    */
   public static corroborateEndToEndWithTunDelta(
     probeResult: EndToEndEvidence,
@@ -359,10 +360,34 @@ export class ConnectionDiagnostics {
     afterRxBytes: number,
     afterTxBytes: number,
     beforeCoreSessionId: number = 0,
-    afterCoreSessionId: number = 0
+    afterCoreSessionId: number = 0,
+    freshSampleAvailable: boolean = true,
+    independentEgressConfirmed: boolean = true,
+    boundProfileId: string = ''
   ): EndToEndEvidence {
     if (probeResult.status !== 'VERIFIED_EXPECTED_CHANNEL') {
-      return probeResult;
+      return {
+        status: probeResult.status,
+        latencyMs: probeResult.latencyMs,
+        checkedAtMs: probeResult.checkedAtMs,
+        usedDirectFallback: probeResult.usedDirectFallback,
+        corroboratedByTunDelta: probeResult.corroboratedByTunDelta,
+        independentEgressConfirmed: false,
+        boundProfileId: boundProfileId.length > 0 ? boundProfileId : probeResult.boundProfileId,
+        detail: probeResult.detail
+      };
+    }
+    if (!freshSampleAvailable) {
+      return {
+        status: 'VERIFY_SAMPLE_TIMEOUT',
+        latencyMs: probeResult.latencyMs,
+        checkedAtMs: probeResult.checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: boundProfileId,
+        detail: '暂未收到最新隧道流量采样（采样超时），未判定直连或断流，请稍后重试'
+      };
     }
     if (!hasCoreTelemetry) {
       return {
@@ -371,6 +396,8 @@ export class ConnectionDiagnostics {
         checkedAtMs: probeResult.checkedAtMs,
         usedDirectFallback: false,
         corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: boundProfileId,
         detail: '收到 HTTP 响应但核心尚未上报 TUN 转发计数，无法确认流量经过预期隧道（拒绝误报可用）'
       };
     }
@@ -381,6 +408,8 @@ export class ConnectionDiagnostics {
         checkedAtMs: probeResult.checkedAtMs,
         usedDirectFallback: false,
         corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: boundProfileId,
         detail: `核验期间核心发生重启或 TUN 重建 (coreSession ${beforeCoreSessionId} -> ${afterCoreSessionId})，禁止跨重建相减累计流量，请重新核验`
       };
     }
@@ -391,6 +420,8 @@ export class ConnectionDiagnostics {
         checkedAtMs: probeResult.checkedAtMs,
         usedDirectFallback: false,
         corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: boundProfileId,
         detail: '核验期间 TUN 累计计数器回落（发生核心/隧道重建），禁止跨重建相减，请重新核验'
       };
     }
@@ -403,7 +434,21 @@ export class ConnectionDiagnostics {
         checkedAtMs: probeResult.checkedAtMs,
         usedDirectFallback: false,
         corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: boundProfileId,
         detail: `HTTP 响应成功但请求前后 TUN 双向增量不足 (txDelta=${txDelta}, rxDelta=${rxDelta})，疑似绕过隧道直连，不认定为预期通道可用`
+      };
+    }
+    if (!independentEgressConfirmed) {
+      return {
+        status: 'TRAFFIC_OBSERVED_EGRESS_UNCONFIRMED',
+        latencyMs: probeResult.latencyMs,
+        checkedAtMs: probeResult.checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: true,
+        independentEgressConfirmed: false,
+        boundProfileId: boundProfileId,
+        detail: `已观察到流量，出口未确认（隧道总增量 +tx=${txDelta}B/+rx=${rxDelta}B；总收发增量仅表明隧道有流量，不能代表该应用或指定出口已验证）`
       };
     }
     return {
@@ -412,6 +457,8 @@ export class ConnectionDiagnostics {
       checkedAtMs: probeResult.checkedAtMs,
       usedDirectFallback: false,
       corroboratedByTunDelta: true,
+      independentEgressConfirmed: true,
+      boundProfileId: boundProfileId,
       detail: `${probeResult.detail} · TUN双向核验(+tx=${txDelta}B/+rx=${rxDelta}B)`
     };
   }
@@ -419,12 +466,13 @@ export class ConnectionDiagnostics {
   /**
    * Verifies an external third-party app uncached request strictly by requiring:
    * 1) A fresh pre-request baseline captured in the SAME active UI generation, extension generation,
-   *    core session, AND physical networkEpoch;
-   * 2) Baseline captured AFTER the latest recovery action completed (preventing pre-L1 traffic from
-   *    clearing a subsequent fault!);
-   * 3) Live core + live TUN channel telemetry;
-   * 4) Positive bidirectional TUN byte delta (rxDelta > 0 && txDelta > 0) since baseline;
-   * 5) Expected exit/channel match confirmation (no direct bypass fallback).
+   *    core session, physical networkEpoch, and boundProfileId;
+   * 2) Fresh post-request snapshot (missing fresh sample -> VERIFY_SAMPLE_TIMEOUT, never false bypass/stalled);
+   * 3) Baseline captured AFTER the latest recovery action completed;
+   * 4) Live core + live TUN channel telemetry;
+   * 5) Positive bidirectional TUN byte delta (rxDelta > 0 && txDelta > 0) since baseline;
+   * 6) In 'traffic_only_unconfirmed' mode (no independent egress proof), positive total TUN delta reports
+   *    TRAFFIC_OBSERVED_EGRESS_UNCONFIRMED ("已观察到流量，出口未确认") — NEVER claiming verified app/egress!
    */
   public static evaluateExternalAppVerification(
     baseline: ExternalVerificationBaseline | null,
@@ -442,9 +490,24 @@ export class ConnectionDiagnostics {
     currentExtensionGeneration: number = 0,
     currentNetworkEpoch: number = 0,
     currentRecoveryActionId: number = 0,
-    currentRecoveryCompletedAtMs: number = 0
+    currentRecoveryCompletedAtMs: number = 0,
+    freshSampleAvailable: boolean = true,
+    egressObservationMode: 'explicit_expected_exit' | 'traffic_only_unconfirmed' = 'explicit_expected_exit',
+    currentBoundProfileId: string = ''
   ): EndToEndEvidence {
     const safeLatency: number = latencyMs > 0 ? latencyMs : 0;
+    if (!freshSampleAvailable) {
+      return {
+        status: 'VERIFY_SAMPLE_TIMEOUT',
+        latencyMs: safeLatency,
+        checkedAtMs: checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: currentBoundProfileId,
+        detail: '暂未获取到最新隧道流量采样（超时），未判定直连或断流，请稍后再试'
+      };
+    }
     if (baseline === null) {
       return {
         status: 'CHANNEL_BYPASSED',
@@ -452,7 +515,26 @@ export class ConnectionDiagnostics {
         checkedAtMs: checkedAtMs,
         usedDirectFallback: false,
         corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: currentBoundProfileId,
         detail: '拒绝认定通过：尚未采样请求前同会话 TUN 基线，禁止使用历史累计流量替代新请求增量核验'
+      };
+    }
+    if (
+      baseline.boundProfileId !== undefined &&
+      baseline.boundProfileId.length > 0 &&
+      currentBoundProfileId.length > 0 &&
+      baseline.boundProfileId !== currentBoundProfileId
+    ) {
+      return {
+        status: 'VERIFY_INVALIDATED',
+        latencyMs: 0,
+        checkedAtMs: checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: baseline.boundProfileId,
+        detail: '检查期间已切换节点，旧检查基线已作废，结果不会记入新节点'
       };
     }
     if (
@@ -465,6 +547,8 @@ export class ConnectionDiagnostics {
         checkedAtMs: checkedAtMs,
         usedDirectFallback: false,
         corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: currentBoundProfileId,
         detail: `拒绝认定通过：请求前基线属于旧会话 (baseGen=${baseline.generation}/sess=${baseline.coreSessionId} != curGen=${currentGeneration}/sess=${currentCoreSessionId})，请重新采样基线`
       };
     }
@@ -480,6 +564,8 @@ export class ConnectionDiagnostics {
         checkedAtMs: checkedAtMs,
         usedDirectFallback: false,
         corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: currentBoundProfileId,
         detail: `拒绝认定通过：扩展会话代次已变更 (baseExtGen=${baseline.extensionGeneration} != curExtGen=${currentExtensionGeneration})，请重新采样基线`
       };
     }
@@ -495,6 +581,8 @@ export class ConnectionDiagnostics {
         checkedAtMs: checkedAtMs,
         usedDirectFallback: false,
         corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: currentBoundProfileId,
         detail: `拒绝认定通过：物理网络代次已切换 (baseNetEpoch=${baseline.networkEpoch} != curNetEpoch=${currentNetworkEpoch})，禁止跨物理网络复用旧基线`
       };
     }
@@ -508,6 +596,8 @@ export class ConnectionDiagnostics {
         checkedAtMs: checkedAtMs,
         usedDirectFallback: false,
         corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: currentBoundProfileId,
         detail: '拒绝认定通过：请求前基线采样早于最近一次恢复完成时间，禁止使用恢复前流量误清后续故障，请重新采样'
       };
     }
@@ -522,6 +612,8 @@ export class ConnectionDiagnostics {
         checkedAtMs: checkedAtMs,
         usedDirectFallback: false,
         corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: currentBoundProfileId,
         detail: `拒绝认定通过：基线绑定恢复动作编号不一致 (baseAction=${baseline.recoveryActionId} != curAction=${currentRecoveryActionId})，请重新采样`
       };
     }
@@ -532,16 +624,20 @@ export class ConnectionDiagnostics {
         checkedAtMs: checkedAtMs,
         usedDirectFallback: false,
         corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: currentBoundProfileId,
         detail: `拒绝认定通过：核心或 TUN 数据通道未存活 (telemetry=${hasCoreTelemetry}, coreRunning=${coreRunning}, tunAlive=${tunChannelAlive})`
       };
     }
-    if (!expectedExitMatched) {
+    if (egressObservationMode === 'explicit_expected_exit' && !expectedExitMatched) {
       return {
         status: 'CHANNEL_BYPASSED',
         latencyMs: safeLatency,
         checkedAtMs: checkedAtMs,
         usedDirectFallback: true,
         corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: currentBoundProfileId,
         detail: '拒绝认定通过：未确认请求命中预期代理出口（疑似直连回退或命中缓存）'
       };
     }
@@ -552,6 +648,8 @@ export class ConnectionDiagnostics {
         checkedAtMs: checkedAtMs,
         usedDirectFallback: false,
         corroboratedByTunDelta: false,
+        independentEgressConfirmed: false,
+        boundProfileId: currentBoundProfileId,
         detail: '拒绝认定通过：采样期间核心会话发生重启导致 TUN 计数归零，请重新采样并核验'
       };
     }
@@ -564,16 +662,34 @@ export class ConnectionDiagnostics {
         checkedAtMs: checkedAtMs,
         usedDirectFallback: false,
         corroboratedByTunDelta: false,
-        detail: `拒绝认定通过：本次新请求前后同会话 TUN 双向增量为 0 (+tx=${txDelta}B, +rx=${rxDelta}B)，禁止以历史累计流量判定可用`
+        independentEgressConfirmed: false,
+        boundProfileId: currentBoundProfileId,
+        detail: egressObservationMode === 'traffic_only_unconfirmed'
+          ? `未观察到新的隧道双向流量增量 (+tx=${txDelta}B, +rx=${rxDelta}B)，请确认已在已选应用中打开未缓存新页面（未判定断流）`
+          : `拒绝认定通过：本次新请求前后同会话 TUN 双向增量为 0 (+tx=${txDelta}B, +rx=${rxDelta}B)，禁止以历史累计流量判定可用`
       };
     }
-    const label: string = note.trim().length > 0 ? note.trim() : '第三方应用非缓存请求核验通过';
+    const label: string = note.trim().length > 0 ? note.trim() : '已选应用打开新页面';
+    if (egressObservationMode === 'traffic_only_unconfirmed' || !expectedExitMatched) {
+      return {
+        status: 'TRAFFIC_OBSERVED_EGRESS_UNCONFIRMED',
+        latencyMs: safeLatency,
+        checkedAtMs: checkedAtMs,
+        usedDirectFallback: false,
+        corroboratedByTunDelta: true,
+        independentEgressConfirmed: false,
+        boundProfileId: currentBoundProfileId,
+        detail: Sanitizer.redactText(`已观察到流量，出口未确认（${label} · 隧道总增量 +tx=${txDelta}B/+rx=${rxDelta}B；不能将其他后台流量当成该应用或指定出口已验证）`)
+      };
+    }
     return {
       status: 'VERIFIED_EXPECTED_CHANNEL',
       latencyMs: safeLatency,
       checkedAtMs: checkedAtMs,
       usedDirectFallback: false,
       corroboratedByTunDelta: true,
+      independentEgressConfirmed: true,
+      boundProfileId: currentBoundProfileId,
       detail: Sanitizer.redactText(`${label} · 同会话新请求双向增量(+tx=${txDelta}B/+rx=${rxDelta}B) · 预期出口已确认`)
     };
   }
