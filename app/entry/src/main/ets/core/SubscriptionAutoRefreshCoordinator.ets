@@ -1,3 +1,4 @@
+import { ProfileStore } from './ProfileStore';
 import type { StoredSubscriptionMeta, SubscriptionRefreshDiff } from './ProfileStore';
 
 export interface AutoRefreshDueCandidate {
@@ -15,9 +16,6 @@ export interface AutoRefreshImpactAssessment {
   impactReasons: Array<string>;
 }
 
-const DEFAULT_INTERVAL_HOURS: number = 24;
-const MIN_INTERVAL_HOURS: number = 6;
-const MAX_INTERVAL_HOURS: number = 720;
 const BASE_BACKOFF_MS: number = 15 * 60 * 1000;
 const MAX_BACKOFF_MS: number = 180 * 60 * 1000;
 
@@ -42,18 +40,15 @@ export class SubscriptionAutoRefreshCoordinator {
     this.nowFn = nowFn !== undefined ? nowFn : (): number => Date.now();
   }
 
+  // Scheduling uses exactly the intervals storage allows (6 / 12 / 24 / 72 hours, 7 days).
   public static sanitizeIntervalHours(hours?: number): number {
-    if (hours === undefined || !Number.isFinite(hours) || hours <= 0) {
-      return DEFAULT_INTERVAL_HOURS;
-    }
-    const rounded: number = Math.round(hours);
-    if (rounded < MIN_INTERVAL_HOURS) {
-      return MIN_INTERVAL_HOURS;
-    }
-    if (rounded > MAX_INTERVAL_HOURS) {
-      return MAX_INTERVAL_HOURS;
-    }
-    return rounded;
+    return ProfileStore.normalizeSubscriptionCheckIntervalHours(hours);
+  }
+
+  /** End of the failure back-off for one subscription; 0 when none is recorded. */
+  public getBackoffUntilMs(sourceId: string): number {
+    const until: number | undefined = this.nextAllowedAttemptAtMs.get(sourceId);
+    return until !== undefined ? until : 0;
   }
 
   public cancelAll(): void {

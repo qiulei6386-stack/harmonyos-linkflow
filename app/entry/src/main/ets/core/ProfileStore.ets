@@ -20,6 +20,14 @@ import { SmartRoutingRules } from './SmartRoutingRules';
 
 export const PROFILES_STORAGE_KEY: string = 'linkflow_profiles_v1.json';
 
+/**
+ * The ONLY check intervals a subscription can have: 6 / 12 / 24 / 72 hours and 7 days.
+ * Kept here (not in a separate file) so every module that loads ProfileStore already has it;
+ * `SubscriptionCheckSchedule` and the refresh coordinator read this same list.
+ */
+export const SUB_CHECK_INTERVAL_OPTIONS_HOURS: Array<number> = [6, 12, 24, 72, 168];
+export const SUB_CHECK_DEFAULT_INTERVAL_HOURS: number = 24;
+
 export type ProfileSortMode = 'recent' | 'name' | 'latency';
 
 /**
@@ -60,6 +68,8 @@ export interface StoredProfileMeta {
   lastTcpLatencyMs?: number;
   lastTcpCheckedAtMs?: number;
   lastTcpReachable?: boolean | null;
+  /** Distinguishes TCP handshake timeout from hard failure so smart node selection keeps them separate. */
+  lastTcpTimedOut?: boolean;
   transportType?: ProxyTransportType;
   wsMaxEarlyData?: number;
   wsEarlyDataHeaderName?: string;
@@ -99,6 +109,21 @@ export interface StoredSubscriptionMeta {
   lastAutoRefreshAttemptAtMs?: number;
   /** Timestamp of the most recent successful foreground or manual refresh check (even when 0 nodes changed). */
   lastAutoRefreshCheckedAtMs?: number;
+}
+
+export type SubscriptionAutoRefreshErrorCode =
+  | ''
+  | 'ERR_SUB_NOT_FOUND'
+  | 'ERR_SUB_URL_NOT_SAVED'
+  | 'ERR_SUB_AUTO_REFRESH_PERSIST';
+
+/** `enabled`, `intervalHours` and `revision` are always the values that are really stored. */
+export interface SubscriptionAutoRefreshSaveResult {
+  ok: boolean;
+  errorCode: SubscriptionAutoRefreshErrorCode;
+  enabled: boolean;
+  intervalHours: number;
+  revision: number;
 }
 
 export interface SubscriptionRefreshValidation {
@@ -165,6 +190,10 @@ export interface SubscriptionRefreshDiff {
   affectedProfileIds: Array<string>;
   affectsSelectedProfile: boolean;
   selectedProfileWillBeRemoved: boolean;
+  /** Summary when Clash proxy-groups changed or were cleared (even when node list is unchanged). */
+  clashGroupDeltaSummary?: string;
+  clashGroupsCleared?: boolean;
+  activeClashGroupRemoved?: boolean;
 }
 
 interface StoredProfilesDocument {
@@ -181,6 +210,10 @@ export interface ProfileMutationResult {
   updatedCount: number;
   skippedDuplicateCount: number;
   selectedProfileId: string;
+  /** Canonical sourceId generated or reused by commitSubscriptionImport / commitCandidates. */
+  sourceId?: string;
+  /** Profile IDs belonging to the committed source/batch after persistence succeeded. */
+  committedProfileIds?: Array<string>;
   errorCode: string;
   errorMessage: string;
   partialRollbackFailure?: boolean;
@@ -1018,6 +1051,8 @@ export class ProfileStore {
       updatedCount: 0,
       skippedDuplicateCount: skippedDuplicateCount,
       selectedProfileId: this.selectedProfileId,
+      sourceId: sourceId,
+      committedProfileIds: writtenNewIds.slice(),
       errorCode: '',
       errorMessage: ''
     };
@@ -1377,12 +1412,21 @@ export class ProfileStore {
       }
     }
 
+    const committedSourceIds: Array<string> = [];
+    for (let i = 0; i < this.profiles.length; i++) {
+      if (this.profiles[i].sourceId === sourceId) {
+        committedSourceIds.push(this.profiles[i].profileId);
+      }
+    }
+
     return {
       ok: true,
       importedCount: importedCount,
       updatedCount: updatedCount,
       skippedDuplicateCount: skippedDuplicateCount,
       selectedProfileId: this.selectedProfileId,
+      sourceId: sourceId,
+      committedProfileIds: committedSourceIds,
       errorCode: '',
       errorMessage: '',
       vaultCleanupWarning: cleanupFailCount > 0
@@ -1391,33 +1435,99 @@ export class ProfileStore {
     };
   }
 
+  /**
+   * Maps any stored or requested value onto an allowed check interval. Missing or invalid values use
+   * the default; other values move UP to the next allowed interval so a subscription is never checked
+   * more often than its owner chose (values above 7 days stay at 7 days, the longest choice).
+   */
+  public static normalizeSubscriptionCheckIntervalHours(hours?: number): number {
+    if (hours === undefined || !Number.isFinite(hours) || hours <= 0) {
+      return SUB_CHECK_DEFAULT_INTERVAL_HOURS;
+    }
+    for (let i = 0; i < SUB_CHECK_INTERVAL_OPTIONS_HOURS.length; i++) {
+      if (hours <= SUB_CHECK_INTERVAL_OPTIONS_HOURS[i]) {
+        return SUB_CHECK_INTERVAL_OPTIONS_HOURS[i];
+      }
+    }
+    return SUB_CHECK_INTERVAL_OPTIONS_HOURS[SUB_CHECK_INTERVAL_OPTIONS_HOURS.length - 1];
+  }
+
+  /**
+   * Turns the foreground update check of one subscription on or off and/or sets its interval.
+   *
+   * - `intervalHours` omitted keeps the interval already chosen (24 hours when none was).
+   * - The interval is normalized by `normalizeSubscriptionCheckIntervalHours`, the same rule
+   *   scheduling uses.
+   * - When the change cannot be written, the switch, the interval AND the revision are restored,
+   *   so nothing in memory differs from disk and an open refresh preview is not invalidated.
+   * - `ERR_SUB_URL_NOT_SAVED` (the address was never saved) is reported separately from
+   *   `ERR_SUB_AUTO_REFRESH_PERSIST` (the write failed).
+   */
+  public setSubscriptionAutoRefreshDetailed(
+    sourceId: string,
+    enabled: boolean,
+    intervalHours?: number
+  ): SubscriptionAutoRefreshSaveResult {
+    for (let i = 0; i < this.subscriptions.length; i++) {
+      const subItem: StoredSubscriptionMeta = this.subscriptions[i];
+      if (subItem.sourceId !== sourceId) {
+        continue;
+      }
+      const prevEnabled: boolean | undefined = subItem.autoRefreshEnabled;
+      const prevInterval: number | undefined = subItem.autoRefreshIntervalHours;
+      const prevRevision: number | undefined = subItem.revision;
+      const curRev: number = prevRevision !== undefined && prevRevision > 0 ? prevRevision : 1;
+      const curInterval: number = ProfileStore.normalizeSubscriptionCheckIntervalHours(prevInterval);
+      if (enabled && !subItem.hasSavedUrlInVault) {
+        return {
+          ok: false,
+          errorCode: 'ERR_SUB_URL_NOT_SAVED',
+          enabled: prevEnabled === true,
+          intervalHours: curInterval,
+          revision: curRev
+        };
+      }
+      const nextInterval: number = intervalHours !== undefined
+        ? ProfileStore.normalizeSubscriptionCheckIntervalHours(intervalHours)
+        : curInterval;
+      subItem.autoRefreshEnabled = enabled;
+      subItem.autoRefreshIntervalHours = nextInterval;
+      subItem.revision = curRev + 1;
+      if (!this.persist()) {
+        subItem.autoRefreshEnabled = prevEnabled;
+        subItem.autoRefreshIntervalHours = prevInterval;
+        subItem.revision = prevRevision;
+        return {
+          ok: false,
+          errorCode: 'ERR_SUB_AUTO_REFRESH_PERSIST',
+          enabled: prevEnabled === true,
+          intervalHours: curInterval,
+          revision: curRev
+        };
+      }
+      return {
+        ok: true,
+        errorCode: '',
+        enabled: enabled,
+        intervalHours: nextInterval,
+        revision: curRev + 1
+      };
+    }
+    return {
+      ok: false,
+      errorCode: 'ERR_SUB_NOT_FOUND',
+      enabled: false,
+      intervalHours: SUB_CHECK_DEFAULT_INTERVAL_HOURS,
+      revision: 0
+    };
+  }
+
   public setSubscriptionAutoRefresh(
     sourceId: string,
     enabled: boolean,
     intervalHours?: number
   ): boolean {
-    for (let i = 0; i < this.subscriptions.length; i++) {
-      const subItem: StoredSubscriptionMeta = this.subscriptions[i];
-      if (subItem.sourceId === sourceId) {
-        if (enabled && !subItem.hasSavedUrlInVault) {
-          return false;
-        }
-        subItem.autoRefreshEnabled = enabled;
-        const curRev: number = subItem.revision !== undefined && subItem.revision > 0 ? subItem.revision : 1;
-        subItem.revision = curRev + 1;
-        if (intervalHours !== undefined && Number.isFinite(intervalHours) && intervalHours >= 1) {
-          const clamped: number = Math.min(168, Math.max(1, Math.floor(intervalHours)));
-          subItem.autoRefreshIntervalHours = clamped;
-        } else if (
-          subItem.autoRefreshIntervalHours === undefined ||
-          subItem.autoRefreshIntervalHours < 1
-        ) {
-          subItem.autoRefreshIntervalHours = 24;
-        }
-        return this.persist();
-      }
-    }
-    return false;
+    return this.setSubscriptionAutoRefreshDetailed(sourceId, enabled, intervalHours).ok;
   }
 
   public markSubscriptionAutoRefreshAttempt(sourceId: string, attemptedAtMs: number = Date.now()): boolean {
@@ -1496,10 +1606,19 @@ export class ProfileStore {
     if (safeName.length === 0) {
       return false;
     }
+    const prevName: string = this.profiles[idx].name;
+    const prevRegion: string = this.profiles[idx].regionTag;
+    const prevUpdatedAtMs: number = this.profiles[idx].updatedAtMs;
     this.profiles[idx].name = safeName;
     this.profiles[idx].regionTag = ProfileImportParser.inferRegionTag(safeName);
     this.profiles[idx].updatedAtMs = Date.now();
-    return this.persist();
+    if (!this.persist()) {
+      this.profiles[idx].name = prevName;
+      this.profiles[idx].regionTag = prevRegion;
+      this.profiles[idx].updatedAtMs = prevUpdatedAtMs;
+      return false;
+    }
+    return true;
   }
 
   public toggleFavorite(profileId: string): boolean {
@@ -1507,9 +1626,16 @@ export class ProfileStore {
     if (idx < 0) {
       return false;
     }
-    this.profiles[idx].isFavorite = !(this.profiles[idx].isFavorite === true);
+    const prevFav: boolean = this.profiles[idx].isFavorite === true;
+    const prevUpdatedAtMs: number = this.profiles[idx].updatedAtMs;
+    this.profiles[idx].isFavorite = !prevFav;
     this.profiles[idx].updatedAtMs = Date.now();
-    return this.persist();
+    if (!this.persist()) {
+      this.profiles[idx].isFavorite = prevFav;
+      this.profiles[idx].updatedAtMs = prevUpdatedAtMs;
+      return false;
+    }
+    return true;
   }
 
   public recordVerifiedLatency(profileId: string, latencyMs: number): void {
@@ -1536,7 +1662,8 @@ export class ProfileStore {
   public recordTcpLatencyCheckResult(
     profileId: string,
     latencyMs: number,
-    checkedAtMs: number = Date.now()
+    checkedAtMs: number = Date.now(),
+    timedOut: boolean = false
   ): boolean {
     const idx: number = this.findProfileIndex(profileId);
     if (idx < 0) {
@@ -1545,9 +1672,11 @@ export class ProfileStore {
     if (latencyMs > 0) {
       this.profiles[idx].lastTcpLatencyMs = Math.round(latencyMs);
       this.profiles[idx].lastTcpReachable = true;
+      this.profiles[idx].lastTcpTimedOut = false;
     } else {
       this.profiles[idx].lastTcpLatencyMs = -1;
       this.profiles[idx].lastTcpReachable = false;
+      this.profiles[idx].lastTcpTimedOut = timedOut === true;
     }
     this.profiles[idx].lastTcpCheckedAtMs = checkedAtMs;
     if (
@@ -1613,6 +1742,7 @@ export class ProfileStore {
         p.lastTcpLatencyMs = -1;
         p.lastTcpCheckedAtMs = 0;
         p.lastTcpReachable = null;
+        p.lastTcpTimedOut = false;
         changed = true;
       }
     }

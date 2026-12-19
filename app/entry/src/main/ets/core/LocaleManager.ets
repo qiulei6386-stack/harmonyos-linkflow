@@ -54,6 +54,96 @@ export interface LocalizedStringsBundle {
   profilesSearchPlaceholder: string;
   profilesBatchTestAction: string;
   profilesBatchTestCancel: string;
+  /** `{n}` = number of saved nodes in the subscription (not affected by list filters). */
+  profilesTestSubscriptionCount: string;
+  profilesTestSubscriptionHint: string;
+  /** `{n}` = number of nodes the list currently shows. */
+  profilesTestFilteredCount: string;
+  profilesTestFilteredHint: string;
+  profilesTestFilteredScope: string;
+  profilesBatchOffline: string;
+  /** Placeholders: `{scope}` `{done}` `{total}` `{ok}`. */
+  profilesBatchProgress: string;
+  /** Placeholders: `{scope}` `{ok}` `{total}` `{timeout}` `{failed}`. */
+  profilesBatchDone: string;
+  nodePickerSearchPlaceholder: string;
+  nodePickerAllSources: string;
+  nodePickerManualSource: string;
+  nodePickerFavoritesOnly: string;
+  nodePickerFollowPrimaryTitle: string;
+  nodePickerFollowPrimaryDesc: string;
+  nodePickerUseAction: string;
+  nodePickerAssignedBadge: string;
+  nodePickerPrimaryBadge: string;
+  nodePickerFavoriteBadge: string;
+  nodePickerNoSavedNodes: string;
+  nodePickerNoMatch: string;
+  nodePickerClearFilters: string;
+  /** Placeholders: `{n}` matching nodes, `{total}` saved nodes. */
+  nodePickerMatchCount: string;
+  /** `{n}` = matching nodes not rendered. */
+  nodePickerMoreHidden: string;
+  nodePickerUntested: string;
+  /** `{n}` = older tunnel-verified latency in ms, shown only as an old record. */
+  nodePickerStaleVerified: string;
+  /** `{n}` = older port-check latency in ms, shown only as an old record. */
+  nodePickerStaleTcp: string;
+  /** Placeholders: `{owner}` app or rule name, `{node}` node name. */
+  nodePickerPickA11y: string;
+  /** Placeholder: `{owner}` app or rule name. */
+  nodePickerFollowA11y: string;
+  splitFavOnlyToggle: string;
+  /** `{n}` = number of starred apps. */
+  splitFavCount: string;
+  splitFavAdd: string;
+  splitFavRemove: string;
+  splitFavMarked: string;
+  /** Placeholder: `{app}` app name. */
+  splitFavAddA11y: string;
+  /** Placeholder: `{app}` app name. */
+  splitFavRemoveA11y: string;
+  splitFavEmpty: string;
+  /** Placeholder: `{q}` search text. */
+  splitFavEmptyForQuery: string;
+  splitFavListHint: string;
+  splitFavSaveFailed: string;
+  profilesImportFromFileBtn: string;
+  profilesImportFileHint: string;
+  profilesImportFileReading: string;
+  /** Placeholders: `{file}` file name, `{n}` importable nodes. */
+  profilesImportFileLoaded: string;
+  /** Placeholders: `{file}` file name, `{reason}` parser explanation. */
+  profilesImportFileInvalid: string;
+  /** Placeholders: `{file}` file name, `{host}` masked host. */
+  profilesImportFileNeedsFetch: string;
+  profilesImportFileUnchanged: string;
+  profilesImportFileErrType: string;
+  profilesImportFileErrTooLarge: string;
+  profilesImportFileErrEmpty: string;
+  profilesImportFileErrNotText: string;
+  profilesImportFileErrRead: string;
+  profilesImportFileErrPicker: string;
+  subCheckSwitchTitle: string;
+  subCheckSwitchDesc: string;
+  subCheckIntervalTitle: string;
+  /** `{n}` = hours. */
+  subCheckIntervalHours: string;
+  /** `{n}` = days. */
+  subCheckIntervalDays: string;
+  /** `{time}` = clock text. */
+  subCheckLastChecked: string;
+  subCheckNeverChecked: string;
+  /** `{time}` = clock text. */
+  subCheckNextEarliest: string;
+  subCheckDueNow: string;
+  /** `{time}` = clock text. */
+  subCheckBackoffUntil: string;
+  subCheckForegroundOnly: string;
+  /** `{interval}` = interval label. */
+  subCheckSaved: string;
+  subCheckTurnedOff: string;
+  subCheckSaveFailed: string;
+  subCheckNeedsSavedUrl: string;
   profilesAvailableOnly: string;
   splitTitle: string;
   splitChooseAppsAction: string;
@@ -98,6 +188,83 @@ export interface LocalizedStringsBundle {
   diagShowPreview: string;
   diagHidePreview: string;
   diagPrivacyFooter: string;
+  diagSaving: string;
+  /** `{file}` = chosen file name, `{size}` = saved size. */
+  diagSaveDone: string;
+  diagSaveCancelled: string;
+  /** `{written}` / `{total}` = bytes. */
+  diagSaveIncomplete: string;
+  diagSaveErrPicker: string;
+  diagSaveErrWrite: string;
+  diagSaveErrTooLarge: string;
+  diagSaveErrBuild: string;
+  diagSaveBlocked: string;
+  /** `{n}` = preview length in characters. */
+  diagPreviewTruncatedNote: string;
+  failoverTitle: string;
+  failoverDesc: string;
+  failoverSwitchLabel: string;
+  failoverCandidatesTitle: string;
+  failoverCandidatesEmpty: string;
+  failoverAddCandidate: string;
+  /** `{n}` = maximum number of backup nodes. */
+  failoverAddListTitle: string;
+  failoverMoveUp: string;
+  failoverMoveDown: string;
+  failoverRemove: string;
+  failoverPinLabel: string;
+  failoverPinDesc: string;
+  /** `{name}` = node name. */
+  failoverCurrentNode: string;
+  failoverNeedCandidate: string;
+  failoverSaveFailed: string;
+  /** `{n}` = maximum number of backup nodes. */
+  failoverTooMany: string;
+  /** `{to}` = backup node name. */
+  failoverSwitchingNow: string;
+  failoverSwitchDone: string;
+  failoverSwitchFailedKeep: string;
+  failoverStateOff: string;
+  failoverStatePinned: string;
+  /** `{n}` = switches per window. */
+  failoverStateStoppedTooMany: string;
+  failoverStateOffline: string;
+  /** `{time}` = earliest next switch. */
+  failoverStateCooldown: string;
+  failoverStateNoCandidate: string;
+  failoverStateStopped: string;
+  failoverStateNotConnected: string;
+  failoverStateNeedsUser: string;
+  failoverStateNotNode: string;
+  failoverStateRepairing: string;
+  failoverStateSwitching: string;
+  /** `{n}` / `{total}` = failed checks / threshold. */
+  failoverStateWatching: string;
+  failoverStateHealthy: string;
+  failoverLastSwitchNone: string;
+  /** `{time}`, `{from}`, `{to}`, `{reason}`. */
+  failoverLastSwitchOk: string;
+  failoverLastSwitchFailed: string;
+  failoverReasonExhausted: string;
+  /** `{n}` = failed checks in a row. */
+  failoverReasonRepeated: string;
+  failoverAttemptFailedGeneric: string;
+  failoverStateScope: string;
+  failoverStateDedicated: string;
+  failoverAddFirstHint: string;
+  failoverOnlyPrimaryHint: string;
+  failoverCannotAddCurrent: string;
+  failoverOpenProfilesToAdd: string;
+  failoverAutoDisabledNoBackup: string;
+  failoverCurrentPrimaryBadge: string;
+  /** `{to}`, `{current}` */
+  failoverRollbackPersistPaused: string;
+  failoverContextUnverifiedPaused: string;
+  failoverStatePausedNeedReview: string;
+  failoverStateWatchingUnverified: string;
+  failoverAddSearchPlaceholder: string;
+  failoverShowMoreCandidates: string;
+  failoverWidgetChooseNode: string;
   // Home extended labels & authoritative status summaries
   homeMenuOpen: string;
   homeMenuClose: string;
@@ -255,6 +422,49 @@ export interface LocalizedStringsBundle {
   settingsBackupPreviewTextBtn: string;
   settingsBackupScopeReconfirmWarn: string;
   diagIpv6CoverageTitle: string;
+  smartPickFastestBtn: string;
+  smartPickCancelBtn: string;
+  smartPickRunning: string;
+  smartPickBlockedByPin: string;
+  smartPickResultVerified: string;
+  smartPickResultTcpOnly: string;
+  smartPickResultAlreadyOptimal: string;
+  smartPickNoUsable: string;
+  smartPickOffline: string;
+  smartPickDebounced: string;
+  smartPickCancelled: string;
+  smartPickDedicatedPreservedNote: string;
+  smartPickOptInTitle: string;
+  smartPickOptInDesc: string;
+  smartPickSaveFailed: string;
+  // Rule pack standalone local update (Item 9)
+  rulePackRemoteUnconfigured: string;
+  rulePackImportLocalBtn: string;
+  rulePackImportingBtn: string;
+  rulePackPreviewTitle: string;
+  rulePackPreviewConfirmBtn: string;
+  rulePackPreviewCancelBtn: string;
+  rulePackVersionUpgrade: string;
+  rulePackVersionSame: string;
+  rulePackVersionDowngrade: string;
+  rulePackDowngradeWarn: string;
+  rulePackReconnectNeededNote: string;
+  rulePackRemovedServicesWarn: string;
+  rulePackImportCancelled: string;
+  rulePackUpdatedPendingReconnect: string;
+  // Optional IPv6 dual-stack (Item 10)
+  ipv6DualStackTitle: string;
+  ipv6DualStackDesc: string;
+  ipv6DualStackPendingReconnect: string;
+  ipv6DualStackSaveFailed: string;
+  // Clash proxy groups (Item 11)
+  clashGroupsSectionTitle: string;
+  clashGroupsActiveBadge: string;
+  clashGroupsActivateBtn: string;
+  clashGroupsDeactivateBtn: string;
+  clashGroupsUnsupportedTitle: string;
+  clashGroupsPendingReconnectNote: string;
+  clashGroupsDedicatedPriorityNote: string;
 }
 
 const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
@@ -309,6 +519,73 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   profilesSearchPlaceholder: '搜索节点名称或地区',
   profilesBatchTestAction: '批量测速',
   profilesBatchTestCancel: '停止测速',
+  profilesTestSubscriptionCount: '测本订阅 {n} 个',
+  profilesTestSubscriptionHint: '测这个订阅里已保存的全部节点，包括还没测过和上次失败的，不受搜索和“仅看可用”影响。只检查端口能否连上，不代表代理可用。',
+  profilesTestFilteredCount: '测当前筛选 {n} 个',
+  profilesTestFilteredHint: '只测列表里现在显示的节点。只检查端口能否连上，不代表代理可用。',
+  profilesTestFilteredScope: '当前筛选',
+  profilesBatchOffline: '现在没有可用网络，无法测速。',
+  profilesBatchProgress: '正在测「{scope}」{done}/{total} · 端口可连 {ok} 个（只检查端口，不代表代理可用）',
+  profilesBatchDone: '「{scope}」测完：端口可连 {ok}/{total}，超时 {timeout}，失败 {failed}。这只说明端口能连上，代理是否可用要实际连接后才知道。',
+  nodePickerSearchPlaceholder: '搜索节点名称或地区',
+  nodePickerAllSources: '全部来源',
+  nodePickerManualSource: '手动添加',
+  nodePickerFavoritesOnly: '只看收藏',
+  nodePickerFollowPrimaryTitle: '跟随当前主节点（默认）',
+  nodePickerFollowPrimaryDesc: '不单独固定节点，随首页当前主节点一起切换',
+  nodePickerUseAction: '选用',
+  nodePickerAssignedBadge: '已指定',
+  nodePickerPrimaryBadge: '当前主节点',
+  nodePickerFavoriteBadge: '收藏',
+  nodePickerNoSavedNodes: '还没有已保存的节点，请先在「配置」页添加节点。',
+  nodePickerNoMatch: '没有符合条件的节点，可以清空搜索和筛选再找。',
+  nodePickerClearFilters: '清空筛选',
+  nodePickerMatchCount: '符合 {n} 个，共 {total} 个',
+  nodePickerMoreHidden: '还有 {n} 个没显示，输入名称或地区缩小范围',
+  nodePickerUntested: '还没测过',
+  nodePickerStaleVerified: '旧记录：之前验证过 {n} ms，最近端口连不上',
+  nodePickerStaleTcp: '旧记录：之前端口可连 {n} ms，最近验证失败',
+  nodePickerPickA11y: '为 {owner} 选用节点 {node}',
+  nodePickerFollowA11y: '{owner} 跟随当前主节点',
+  splitFavOnlyToggle: '只看收藏',
+  splitFavCount: '已收藏 {n} 个',
+  splitFavAdd: '收藏',
+  splitFavRemove: '取消收藏',
+  splitFavMarked: '已收藏',
+  splitFavAddA11y: '收藏 {app}，方便以后快速找到。只影响收藏列表，不改变哪些应用走 VPN。',
+  splitFavRemoveA11y: '取消收藏 {app}。只影响收藏列表，不改变哪些应用走 VPN。',
+  splitFavEmpty: '还没有收藏的应用。点开应用卡片，再点右上角的星标就能收藏。',
+  splitFavEmptyForQuery: '收藏里没有符合“{q}”的应用。',
+  splitFavListHint: '收藏只是方便查找，不会改变哪些应用走 VPN。',
+  splitFavSaveFailed: '保存收藏失败，已恢复原样，请稍后再试。',
+  profilesImportFromFileBtn: '从文件导入',
+  profilesImportFileHint: '选一个 .txt、.yaml、.yml 或 .json 文件。文件里的网址不会自动打开，保存前会先让你预览。',
+  profilesImportFileReading: '正在读取所选文件…',
+  profilesImportFileLoaded: '已读取「{file}」，识别到 {n} 条可导入的节点，请核对预览后确认保存。',
+  profilesImportFileInvalid: '「{file}」里没有识别到可导入的节点：{reason}',
+  profilesImportFileNeedsFetch: '「{file}」里是一个订阅网址（{host}）。不会自动联网；确认下方保存选项后，点“读取订阅并预览”才会请求。',
+  profilesImportFileUnchanged: '已保存的配置没有变化。',
+  profilesImportFileErrType: '只能选 .txt、.yaml、.yml 或 .json 文件。',
+  profilesImportFileErrTooLarge: '文件超过 2 MB 上限，没有读取。',
+  profilesImportFileErrEmpty: '文件是空的，没有可导入的内容。',
+  profilesImportFileErrNotText: '文件不是可读的文本，可能已损坏，或不是配置文件。',
+  profilesImportFileErrRead: '读取文件失败，请确认文件还在，然后重试。',
+  profilesImportFileErrPicker: '无法打开系统文件选择器，请稍后重试。',
+  subCheckSwitchTitle: '打开应用时自动检查更新',
+  subCheckSwitchDesc: '默认关闭。只在你打开应用并且联网时检查，有变动会先给你看差异，由你确认。',
+  subCheckIntervalTitle: '检查间隔',
+  subCheckIntervalHours: '{n} 小时',
+  subCheckIntervalDays: '{n} 天',
+  subCheckLastChecked: '上次检查：{time}',
+  subCheckNeverChecked: '还没有检查过',
+  subCheckNextEarliest: '最早下次检查：{time}（需要打开应用）',
+  subCheckDueNow: '已到检查时间，下次打开应用并联网时会检查',
+  subCheckBackoffUntil: '上次检查失败，{time} 之前不会再试',
+  subCheckForegroundOnly: '不会在后台联网检查。',
+  subCheckSaved: '已保存：打开应用时每 {interval} 检查一次，有变动会先让你确认。',
+  subCheckTurnedOff: '已关闭这个订阅的自动检查。',
+  subCheckSaveFailed: '没能保存设置，开关和间隔都已恢复原样，请稍后再试。',
+  subCheckNeedsSavedUrl: '这个订阅没有保存更新地址，无法自动检查。重新导入并选择保存地址后再开启。',
   profilesAvailableOnly: '仅看可用',
   splitTitle: '智能分流',
   splitChooseAppsAction: '选择应用',
@@ -349,10 +626,74 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   diagExportBtn: '导出匿名报告',
   diagEmptyHint: '暂无匹配条件的本地脱敏记录',
   diagEmptyPrivacySub: '所有运行日志均在本地自动脱敏，不包含密码、UUID、密钥或订阅链接。',
-  diagExportedReady: '已生成匿名脱敏诊断文件',
+  diagExportedReady: '诊断报告已保存',
   diagShowPreview: '查看脱敏预览 ▾',
   diagHidePreview: '收起预览 ▴',
-  diagPrivacyFooter: '导出时将自动脱敏，不包含个人身份信息、节点地址、UUID 或敏感内容',
+  diagPrivacyFooter: '报告只含连接状态、计数和错误代码，不含节点地址、密钥、设备标识、应用名单和访问记录。保存位置由你选择，不会自动上传。',
+  diagSaving: '正在打开系统保存窗口…',
+  diagSaveDone: '已保存到你选择的文件「{file}」（{size}）。',
+  diagSaveCancelled: '已取消保存，没有写入任何文件。',
+  diagSaveIncomplete: '文件只写入了一部分（{written}/{total} 字节），这个文件不能用。请重新保存，最好换个位置。',
+  diagSaveErrPicker: '无法打开系统保存窗口，请稍后重试。',
+  diagSaveErrWrite: '写入所选文件失败，请换个位置重试。',
+  diagSaveErrTooLarge: '报告超过大小上限，没有保存。',
+  diagSaveErrBuild: '没能生成诊断报告，没有保存任何文件。请稍后再试。',
+  diagSaveBlocked: '报告里发现疑似地址或标识，为保护隐私已停止保存。',
+  diagPreviewTruncatedNote: '这里只预览前 {n} 个字符，保存的文件是完整报告。',
+  failoverTitle: '节点故障自动切换',
+  failoverDesc: '当前节点在原地多次自动修复后仍连不上时，按你排好的顺序换到备用节点。断网时只等网络恢复，不会换节点；不会改成直连，也不会改动分流范围、应用专用节点和域名例外。只在 App 运行时生效，不额外唤醒手机。',
+  failoverSwitchLabel: '自动换备用节点',
+  failoverCandidatesTitle: '备用节点（从上往下依次尝试）',
+  failoverCandidatesEmpty: '还没有备用节点。先添加至少一个，才能开启。',
+  failoverAddCandidate: '添加备用节点',
+  failoverAddListTitle: '点节点名加入备用列表（最多 {n} 个）',
+  failoverMoveUp: '上移',
+  failoverMoveDown: '下移',
+  failoverRemove: '移除',
+  failoverPinLabel: '固定当前节点',
+  failoverPinDesc: '打开后暂停自动切换，一直用当前节点。',
+  failoverCurrentNode: '当前节点：{name}',
+  failoverNeedCandidate: '请先添加至少一个备用节点，再开启自动切换。',
+  failoverSaveFailed: '保存失败，已恢复原设置，请稍后再试。',
+  failoverTooMany: '备用节点最多 {n} 个，请先移除一个。',
+  failoverSwitchingNow: '当前节点连不上，正在换到备用节点「{to}」…',
+  failoverSwitchDone: '已自动换到备用节点「{to}」。',
+  failoverSwitchFailedKeep: '备用节点「{to}」也没连上，已恢复原来的节点选择。',
+  failoverStateOff: '自动切换未开启。',
+  failoverStatePinned: '已固定当前节点，自动切换已暂停。',
+  failoverStateStoppedTooMany: '短时间内已自动切换 {n} 次，已暂停自动切换。请检查网络或节点后手动选择。',
+  failoverStateOffline: '没有网络，等网络恢复后再判断，不会换节点。',
+  failoverStateCooldown: '刚切换过，{time} 前不会再自动切换，避免来回换。',
+  failoverStateNoCandidate: '没有可用的备用节点（都刚失败过或已删除），保持当前选择不变。',
+  failoverStateStopped: '你已断开连接，自动切换不会自行连接。',
+  failoverStateNotConnected: '未连接，自动切换暂不工作。',
+  failoverStateNeedsUser: '需要你处理（例如重新授权），自动切换不会代替你操作。',
+  failoverStateNotNode: '这次失败不是节点问题（例如配置或授权），换节点也解决不了。',
+  failoverStateRepairing: '正在原节点上自动修复，修不好才会换节点。',
+  failoverStateSwitching: '正在换到备用节点…',
+  failoverStateWatching: '正在留意当前节点：连续 {n}/{total} 次检测失败。',
+  failoverStateHealthy: '当前节点工作正常。',
+  failoverLastSwitchNone: '还没有自动切换过。',
+  failoverLastSwitchOk: '上次自动切换：{time} 从「{from}」换到「{to}」。原因：{reason}',
+  failoverLastSwitchFailed: '上次尝试：{time} 从「{from}」换到「{to}」没有成功，原来的选择已保留。原因：{reason}',
+  failoverReasonExhausted: '原节点多次自动修复后仍连不上',
+  failoverReasonRepeated: '连续 {n} 次检测都连不通原节点',
+  failoverAttemptFailedGeneric: '备用节点没有连上',
+  failoverStateScope: '分流范围需要先确认，自动切换没有连接新节点。',
+  failoverStateDedicated: '应用专用节点和备用节点有冲突，自动切换没有连接新节点。',
+  failoverAddFirstHint: '先添加一个备用节点（不能与当前主节点相同），开关才会启用。',
+  failoverOnlyPrimaryHint: '当前列表里只剩正在使用的主节点，请再添加一个其他节点作为备用，开关才会启用。',
+  failoverCannotAddCurrent: '不能把当前主节点选作自己的备用节点，请选择其他节点。',
+  failoverOpenProfilesToAdd: '前往配置页添加节点',
+  failoverAutoDisabledNoBackup: '已没有与当前主节点不同的可用备用节点，自动切换已自动关闭。',
+  failoverCurrentPrimaryBadge: '当前主节点（不会自切）',
+  failoverRollbackPersistPaused: '备用节点「{to}」未连上，且恢复原节点选择保存失败；当前仍停留在「{current}」，已暂停自动切换，请手动确认节点。',
+  failoverContextUnverifiedPaused: '无法核实当前生效的分流范围、专用节点、域名例外、DNS 或规则版本，已暂停自动切换，未应用待生效改动，也未改动分流范围或回退直连。',
+  failoverStatePausedNeedReview: '自动切换已暂停，请检查节点选择与分流状态后再手动处理。',
+  failoverStateWatchingUnverified: '已连接，待端到端验证后确认可用',
+  failoverAddSearchPlaceholder: '搜索可添加的备用节点',
+  failoverShowMoreCandidates: '显示更多节点（剩余 {n} 个）',
+  failoverWidgetChooseNode: '选择节点',
   homeMenuOpen: '打开快捷菜单',
   homeMenuClose: '关闭快捷菜单',
   homeStatusVerifyingDefault: '正在核对系统连接状态，请稍候…',
@@ -502,7 +843,47 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   settingsBackupPasteA11y: '加密备份密文输入框',
   settingsBackupPreviewTextBtn: '校验并预览文本恢复差异',
   settingsBackupScopeReconfirmWarn: '注意：此备份包含扩大范围或全应用模式。恢复不会沿用旧设备授权，连接前必须在本机重新确认应用范围。',
-  diagIpv6CoverageTitle: 'IPv6 覆盖说明'
+  diagIpv6CoverageTitle: 'IPv6 覆盖说明',
+  smartPickFastestBtn: '智能优选',
+  smartPickCancelBtn: '取消优选',
+  smartPickRunning: '正在智能优选 {done}/{total} · 端口可连 {ok} 个…',
+  smartPickBlockedByPin: '已开启“固定当前节点”，未执行智能优选覆盖。',
+  smartPickResultVerified: '已按新鲜端到端验证记录优选「{name}」({ms}ms)。',
+  smartPickResultTcpOnly: '已优选「{name}」(TCP {ms}ms，仅端口可达，未验证端到端代理可用性)。',
+  smartPickResultAlreadyOptimal: '当前节点「{name}」已是优选结果 ({ms}ms)，保持不变。',
+  smartPickNoUsable: '暂无可用节点（超时 {timeout}、失败 {failed}、过期 {stale}），未修改当前选择。',
+  smartPickOffline: '当前无可用物理网络，无法执行智能优选测速。',
+  smartPickDebounced: '操作过于频繁，请稍后再点智能优选。',
+  smartPickCancelled: '已取消智能优选，不会修改当前节点。',
+  smartPickDedicatedPreservedNote: '已保留 {n} 个应用专用节点绑定不受影响。',
+  smartPickOptInTitle: '手动连接前智能优选节点',
+  smartPickOptInDesc: '默认关闭。仅在你手动点连接且未固定当前节点时，优先参考新鲜的端到端成功记录；不会自动修改应用专用节点。',
+  smartPickSaveFailed: '保存智能优选设置失败，已恢复原状态。',
+  rulePackRemoteUnconfigured: '暂未配置可信在线规则更新源（留待后续接入），不会自动联网；支持从本机导入校验规则包并一键回滚。',
+  rulePackImportLocalBtn: '导入本地规则包',
+  rulePackImportingBtn: '正在校验规则包…',
+  rulePackPreviewTitle: '规则包差异预览（确认后才替换）',
+  rulePackPreviewConfirmBtn: '确认替换规则包',
+  rulePackPreviewCancelBtn: '取消',
+  rulePackVersionUpgrade: '版本升级',
+  rulePackVersionSame: '同版本替换',
+  rulePackVersionDowngrade: '版本降级',
+  rulePackDowngradeWarn: '注意：候选规则包版本低于当前版本，请确认后再替换。',
+  rulePackReconnectNeededNote: '当前正在连接中，确认替换后不会中断现有隧道，新规则将在下次重新连接后生效。',
+  rulePackRemovedServicesWarn: '注意：新规则包不再包含 {n} 个你已启用的网站服务，请核对后再确认。',
+  rulePackImportCancelled: '已取消选择本地规则包，当前规则未改动。',
+  rulePackUpdatedPendingReconnect: '规则包已更新（v{ver}），当前连接继续按原规则运行，重连后生效。',
+  ipv6DualStackTitle: '可选 IPv6 双栈（默认关闭）',
+  ipv6DualStackDesc: '默认关闭（仅 IPv4 隧道）。开启后尝试同时在系统 VPN 隧道、sing-box 与 DNS 启用 IPv6；若设备或内核不支持将明确提示并保持原配置，不静默绕过规则。',
+  ipv6DualStackPendingReconnect: 'IPv6 双栈设置已保存，将在下次重新连接后生效。',
+  ipv6DualStackSaveFailed: '保存 IPv6 双栈设置失败，已恢复原状态。',
+  clashGroupsSectionTitle: 'Clash 策略组',
+  clashGroupsActiveBadge: '当前路由策略',
+  clashGroupsActivateBtn: '作为主路由策略',
+  clashGroupsDeactivateBtn: '改回单节点模式',
+  clashGroupsUnsupportedTitle: '以下策略组无法等价执行（未导入，不会自动直连）：',
+  clashGroupsPendingReconnectNote: '策略组选择已保存，重新连接后将按新策略路由。',
+  clashGroupsDedicatedPriorityNote: '已配置的应用专用节点仍保持最高优先级，不被主策略组覆盖。'
 };
 
 const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
@@ -557,6 +938,73 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   profilesSearchPlaceholder: '搜尋節點名稱或地區',
   profilesBatchTestAction: '批次測速',
   profilesBatchTestCancel: '停止測速',
+  profilesTestSubscriptionCount: '測本訂閱 {n} 個',
+  profilesTestSubscriptionHint: '測這個訂閱裡已儲存的全部節點，包括還沒測過和上次失敗的，不受搜尋和「僅看可用」影響。只檢查連接埠能否連上，不代表代理可用。',
+  profilesTestFilteredCount: '測目前篩選 {n} 個',
+  profilesTestFilteredHint: '只測清單裡現在顯示的節點。只檢查連接埠能否連上，不代表代理可用。',
+  profilesTestFilteredScope: '目前篩選',
+  profilesBatchOffline: '現在沒有可用網路，無法測速。',
+  profilesBatchProgress: '正在測「{scope}」{done}/{total} · 連接埠可連 {ok} 個（只檢查連接埠，不代表代理可用）',
+  profilesBatchDone: '「{scope}」測完：連接埠可連 {ok}/{total}，逾時 {timeout}，失敗 {failed}。這只說明連接埠能連上，代理是否可用要實際連線後才知道。',
+  nodePickerSearchPlaceholder: '搜尋節點名稱或地區',
+  nodePickerAllSources: '全部來源',
+  nodePickerManualSource: '手動新增',
+  nodePickerFavoritesOnly: '只看收藏',
+  nodePickerFollowPrimaryTitle: '跟隨目前主節點（預設）',
+  nodePickerFollowPrimaryDesc: '不單獨固定節點，隨首頁目前主節點一起切換',
+  nodePickerUseAction: '選用',
+  nodePickerAssignedBadge: '已指定',
+  nodePickerPrimaryBadge: '目前主節點',
+  nodePickerFavoriteBadge: '收藏',
+  nodePickerNoSavedNodes: '還沒有已儲存的節點，請先在「設定」頁新增節點。',
+  nodePickerNoMatch: '沒有符合條件的節點，可以清空搜尋和篩選再找。',
+  nodePickerClearFilters: '清空篩選',
+  nodePickerMatchCount: '符合 {n} 個，共 {total} 個',
+  nodePickerMoreHidden: '還有 {n} 個沒顯示，輸入名稱或地區縮小範圍',
+  nodePickerUntested: '還沒測過',
+  nodePickerStaleVerified: '舊紀錄：之前驗證過 {n} ms，最近連接埠連不上',
+  nodePickerStaleTcp: '舊紀錄：之前連接埠可連 {n} ms，最近驗證失敗',
+  nodePickerPickA11y: '為 {owner} 選用節點 {node}',
+  nodePickerFollowA11y: '{owner} 跟隨目前主節點',
+  splitFavOnlyToggle: '只看收藏',
+  splitFavCount: '已收藏 {n} 個',
+  splitFavAdd: '收藏',
+  splitFavRemove: '取消收藏',
+  splitFavMarked: '已收藏',
+  splitFavAddA11y: '收藏 {app}，方便之後快速找到。只影響收藏清單，不改變哪些應用走 VPN。',
+  splitFavRemoveA11y: '取消收藏 {app}。只影響收藏清單，不改變哪些應用走 VPN。',
+  splitFavEmpty: '還沒有收藏的應用。點開應用卡片，再點右上角的星號就能收藏。',
+  splitFavEmptyForQuery: '收藏裡沒有符合「{q}」的應用。',
+  splitFavListHint: '收藏只是方便查找，不會改變哪些應用走 VPN。',
+  splitFavSaveFailed: '儲存收藏失敗，已恢復原樣，請稍後再試。',
+  profilesImportFromFileBtn: '從檔案匯入',
+  profilesImportFileHint: '選一個 .txt、.yaml、.yml 或 .json 檔案。檔案裡的網址不會自動開啟，儲存前會先讓你預覽。',
+  profilesImportFileReading: '正在讀取所選檔案…',
+  profilesImportFileLoaded: '已讀取「{file}」，辨識到 {n} 筆可匯入的節點，請核對預覽後確認儲存。',
+  profilesImportFileInvalid: '「{file}」裡沒有辨識到可匯入的節點：{reason}',
+  profilesImportFileNeedsFetch: '「{file}」裡是一個訂閱網址（{host}）。不會自動連網；確認下方儲存選項後，點「讀取訂閱並預覽」才會請求。',
+  profilesImportFileUnchanged: '已儲存的設定沒有變化。',
+  profilesImportFileErrType: '只能選 .txt、.yaml、.yml 或 .json 檔案。',
+  profilesImportFileErrTooLarge: '檔案超過 2 MB 上限，沒有讀取。',
+  profilesImportFileErrEmpty: '檔案是空的，沒有可匯入的內容。',
+  profilesImportFileErrNotText: '檔案不是可讀的文字，可能已損毀，或不是設定檔。',
+  profilesImportFileErrRead: '讀取檔案失敗，請確認檔案還在，然後重試。',
+  profilesImportFileErrPicker: '無法開啟系統檔案選擇器，請稍後重試。',
+  subCheckSwitchTitle: '開啟應用時自動檢查更新',
+  subCheckSwitchDesc: '預設關閉。只在你開啟應用並且連網時檢查，有變動會先給你看差異，由你確認。',
+  subCheckIntervalTitle: '檢查間隔',
+  subCheckIntervalHours: '{n} 小時',
+  subCheckIntervalDays: '{n} 天',
+  subCheckLastChecked: '上次檢查：{time}',
+  subCheckNeverChecked: '還沒有檢查過',
+  subCheckNextEarliest: '最早下次檢查：{time}（需要開啟應用）',
+  subCheckDueNow: '已到檢查時間，下次開啟應用並連網時會檢查',
+  subCheckBackoffUntil: '上次檢查失敗，{time} 之前不會再試',
+  subCheckForegroundOnly: '不會在背景連網檢查。',
+  subCheckSaved: '已儲存：開啟應用時每 {interval} 檢查一次，有變動會先讓你確認。',
+  subCheckTurnedOff: '已關閉這個訂閱的自動檢查。',
+  subCheckSaveFailed: '沒能儲存設定，開關和間隔都已恢復原樣，請稍後再試。',
+  subCheckNeedsSavedUrl: '這個訂閱沒有儲存更新網址，無法自動檢查。重新匯入並選擇儲存網址後再開啟。',
   profilesAvailableOnly: '僅看可用',
   splitTitle: '智慧分流',
   splitChooseAppsAction: '選擇應用',
@@ -597,10 +1045,74 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   diagExportBtn: '匯出匿名報告',
   diagEmptyHint: '暫無符合條件的本機去識別記錄',
   diagEmptyPrivacySub: '所有執行日誌均於本機自動去識別，不含密碼、UUID、金鑰或訂閱連結。',
-  diagExportedReady: '已產生匿名去識別診斷檔案',
+  diagExportedReady: '診斷報告已儲存',
   diagShowPreview: '檢視預覽 ▾',
   diagHidePreview: '收合預覽 ▴',
-  diagPrivacyFooter: '匯出時將自動去識別，不含個人身分資訊、節點位址、UUID 或敏感內容',
+  diagPrivacyFooter: '報告只含連線狀態、計數和錯誤代碼，不含節點位址、金鑰、裝置識別碼、應用程式名單和瀏覽記錄。儲存位置由你選擇，不會自動上傳。',
+  diagSaving: '正在開啟系統儲存視窗…',
+  diagSaveDone: '已儲存到你選擇的檔案「{file}」（{size}）。',
+  diagSaveCancelled: '已取消儲存，沒有寫入任何檔案。',
+  diagSaveIncomplete: '檔案只寫入了一部分（{written}/{total} 位元組），這個檔案不能用。請重新儲存，最好換個位置。',
+  diagSaveErrPicker: '無法開啟系統儲存視窗，請稍後重試。',
+  diagSaveErrWrite: '寫入所選檔案失敗，請換個位置重試。',
+  diagSaveErrTooLarge: '報告超過大小上限，沒有儲存。',
+  diagSaveErrBuild: '沒能產生診斷報告，沒有儲存任何檔案。請稍後再試。',
+  diagSaveBlocked: '報告裡發現疑似位址或識別碼，為保護隱私已停止儲存。',
+  diagPreviewTruncatedNote: '這裡只預覽前 {n} 個字元，儲存的檔案是完整報告。',
+  failoverTitle: '節點故障自動切換',
+  failoverDesc: '目前節點在原地多次自動修復後仍連不上時，依你排好的順序換到備用節點。斷網時只等網路恢復，不會換節點；不會改成直連，也不會改動分流範圍、應用程式專用節點和網域例外。只在 App 執行時生效，不額外喚醒手機。',
+  failoverSwitchLabel: '自動換備用節點',
+  failoverCandidatesTitle: '備用節點（由上往下依序嘗試）',
+  failoverCandidatesEmpty: '還沒有備用節點。先新增至少一個，才能開啟。',
+  failoverAddCandidate: '新增備用節點',
+  failoverAddListTitle: '點節點名稱加入備用清單（最多 {n} 個）',
+  failoverMoveUp: '上移',
+  failoverMoveDown: '下移',
+  failoverRemove: '移除',
+  failoverPinLabel: '固定目前節點',
+  failoverPinDesc: '開啟後暫停自動切換，一直使用目前節點。',
+  failoverCurrentNode: '目前節點：{name}',
+  failoverNeedCandidate: '請先新增至少一個備用節點，再開啟自動切換。',
+  failoverSaveFailed: '儲存失敗，已恢復原設定，請稍後再試。',
+  failoverTooMany: '備用節點最多 {n} 個，請先移除一個。',
+  failoverSwitchingNow: '目前節點連不上，正在換到備用節點「{to}」…',
+  failoverSwitchDone: '已自動換到備用節點「{to}」。',
+  failoverSwitchFailedKeep: '備用節點「{to}」也沒連上，已恢復原本的節點選擇。',
+  failoverStateOff: '自動切換未開啟。',
+  failoverStatePinned: '已固定目前節點，自動切換已暫停。',
+  failoverStateStoppedTooMany: '短時間內已自動切換 {n} 次，已暫停自動切換。請檢查網路或節點後手動選擇。',
+  failoverStateOffline: '沒有網路，等網路恢復後再判斷，不會換節點。',
+  failoverStateCooldown: '剛切換過，{time} 前不會再自動切換，避免來回切換。',
+  failoverStateNoCandidate: '沒有可用的備用節點（都剛失敗過或已刪除），維持目前選擇不變。',
+  failoverStateStopped: '你已中斷連線，自動切換不會自行連線。',
+  failoverStateNotConnected: '未連線，自動切換暫不運作。',
+  failoverStateNeedsUser: '需要你處理（例如重新授權），自動切換不會代替你操作。',
+  failoverStateNotNode: '這次失敗不是節點問題（例如設定或授權），換節點也解決不了。',
+  failoverStateRepairing: '正在原節點上自動修復，修不好才會換節點。',
+  failoverStateSwitching: '正在換到備用節點…',
+  failoverStateWatching: '正在留意目前節點：連續 {n}/{total} 次檢測失敗。',
+  failoverStateHealthy: '目前節點運作正常。',
+  failoverLastSwitchNone: '還沒有自動切換過。',
+  failoverLastSwitchOk: '上次自動切換：{time} 從「{from}」換到「{to}」。原因：{reason}',
+  failoverLastSwitchFailed: '上次嘗試：{time} 從「{from}」換到「{to}」沒有成功，原本的選擇已保留。原因：{reason}',
+  failoverReasonExhausted: '原節點多次自動修復後仍連不上',
+  failoverReasonRepeated: '連續 {n} 次檢測都連不通原節點',
+  failoverAttemptFailedGeneric: '備用節點沒有連上',
+  failoverStateScope: '分流範圍需要先確認，自動切換沒有連接新節點。',
+  failoverStateDedicated: '應用程式專用節點和備用節點有衝突，自動切換沒有連接新節點。',
+  failoverAddFirstHint: '請先新增一個備用節點（不能與目前主節點相同），開關才會啟用。',
+  failoverOnlyPrimaryHint: '目前清單裡只剩正在使用的主節點，請再新增一個其他節點作為備用，開關才會啟用。',
+  failoverCannotAddCurrent: '不能把目前主節點選作自己的備用節點，請選擇其他節點。',
+  failoverOpenProfilesToAdd: '前往設定頁新增節點',
+  failoverAutoDisabledNoBackup: '已沒有與目前主節點不同的可用備用節點，自動切換已自動關閉。',
+  failoverCurrentPrimaryBadge: '目前主節點（不會自切）',
+  failoverRollbackPersistPaused: '備用節點「{to}」未連上，且恢復原節點選擇儲存失敗；目前仍停留在「{current}」，已暫停自動切換，請手動確認節點。',
+  failoverContextUnverifiedPaused: '無法核實目前生效的分流範圍、專用節點、網域例外、DNS 或規則版本，已暫停自動切換，未套用待生效改動，也未改動分流範圍或退回直連。',
+  failoverStatePausedNeedReview: '自動切換已暫停，請檢查節點選擇與分流狀態後再手動處理。',
+  failoverStateWatchingUnverified: '已連線，待端到端驗證後確認可用',
+  failoverAddSearchPlaceholder: '搜尋可新增的備用節點',
+  failoverShowMoreCandidates: '顯示更多節點（剩餘 {n} 個）',
+  failoverWidgetChooseNode: '選擇節點',
   homeMenuOpen: '開啟快捷選單',
   homeMenuClose: '關閉快捷選單',
   homeStatusVerifyingDefault: '正在核對系統連線狀態，請稍候…',
@@ -750,7 +1262,47 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   settingsBackupPasteA11y: '加密備份密文輸入框',
   settingsBackupPreviewTextBtn: '校驗並預覽文字還原差異',
   settingsBackupScopeReconfirmWarn: '注意：此備份包含擴大範圍或全應用模式。還原不會沿用舊裝置授權，連線前必須在本機重新確認應用範圍。',
-  diagIpv6CoverageTitle: 'IPv6 覆蓋說明'
+  diagIpv6CoverageTitle: 'IPv6 覆蓋說明',
+  smartPickFastestBtn: '智慧優選',
+  smartPickCancelBtn: '取消優選',
+  smartPickRunning: '正在智慧優選 {done}/{total} · 連接埠可連 {ok} 個…',
+  smartPickBlockedByPin: '已開啟「固定目前節點」，未執行智慧優選覆蓋。',
+  smartPickResultVerified: '已依新鮮端到端驗證紀錄優選「{name}」({ms}ms)。',
+  smartPickResultTcpOnly: '已優選「{name}」(TCP {ms}ms，僅連接埠可達，未驗證端到端代理可用性)。',
+  smartPickResultAlreadyOptimal: '目前節點「{name}」已是優選結果 ({ms}ms)，保持不變。',
+  smartPickNoUsable: '暫無可用節點（逾時 {timeout}、失敗 {failed}、過期 {stale}），未修改目前選擇。',
+  smartPickOffline: '目前無可用實體網路，無法執行智慧優選測速。',
+  smartPickDebounced: '操作過於頻繁，請稍後再點智慧優選。',
+  smartPickCancelled: '已取消智慧優選，不會修改目前節點。',
+  smartPickDedicatedPreservedNote: '已保留 {n} 個應用專用節點綁定不受影響。',
+  smartPickOptInTitle: '手動連線前智慧優選節點',
+  smartPickOptInDesc: '預設關閉。僅在你手動點連線且未固定目前節點時，優先參考新鮮的端到端成功紀錄；不會自動修改應用專用節點。',
+  smartPickSaveFailed: '儲存智慧優選設定失敗，已恢復原狀態。',
+  rulePackRemoteUnconfigured: '暫未設定可信線上規則更新來源（留待後續接入），不會自動連網；支援從本機匯入校驗規則包並一鍵回滾。',
+  rulePackImportLocalBtn: '匯入本機規則包',
+  rulePackImportingBtn: '正在校驗規則包…',
+  rulePackPreviewTitle: '規則包差異預覽（確認後才替換）',
+  rulePackPreviewConfirmBtn: '確認替換規則包',
+  rulePackPreviewCancelBtn: '取消',
+  rulePackVersionUpgrade: '版本升級',
+  rulePackVersionSame: '同版本替換',
+  rulePackVersionDowngrade: '版本降級',
+  rulePackDowngradeWarn: '注意：候選規則包版本低於目前版本，請確認後再替換。',
+  rulePackReconnectNeededNote: '目前正在連線中，確認替換後不會中斷現有隧道，新規則將在下次重新連線後生效。',
+  rulePackRemovedServicesWarn: '注意：新規則包不再包含 {n} 個你已啟用的網站服務，請核對後再確認。',
+  rulePackImportCancelled: '已取消選擇本機規則包，目前規則未改動。',
+  rulePackUpdatedPendingReconnect: '規則包已更新（v{ver}），目前連線繼續按原規則運行，重連後生效。',
+  ipv6DualStackTitle: '可選 IPv6 雙棧（預設關閉）',
+  ipv6DualStackDesc: '預設關閉（僅 IPv4 隧道）。開啟後嘗試同時在系統 VPN 隧道、sing-box 與 DNS 啟用 IPv6；若裝置或核心不支援將明確提示並保持原設定，不靜默繞過規則。',
+  ipv6DualStackPendingReconnect: 'IPv6 雙棧設定已儲存，將在下次重新連線後生效。',
+  ipv6DualStackSaveFailed: '儲存 IPv6 雙棧設定失敗，已恢復原狀態。',
+  clashGroupsSectionTitle: 'Clash 策略組',
+  clashGroupsActiveBadge: '目前路由策略',
+  clashGroupsActivateBtn: '作為主路由策略',
+  clashGroupsDeactivateBtn: '改回單節點模式',
+  clashGroupsUnsupportedTitle: '以下策略組無法等價執行（未匯入，不會自動直連）：',
+  clashGroupsPendingReconnectNote: '策略組選擇已儲存，重新連線後將依新策略路由。',
+  clashGroupsDedicatedPriorityNote: '已設定的應用專用節點仍保持最高優先順序，不被主策略組覆蓋。'
 };
 
 const EN_BUNDLE: LocalizedStringsBundle = {
@@ -805,6 +1357,73 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   profilesSearchPlaceholder: 'Search node name or region',
   profilesBatchTestAction: 'Batch Test',
   profilesBatchTestCancel: 'Cancel Test',
+  profilesTestSubscriptionCount: 'Test all {n} in subscription',
+  profilesTestSubscriptionHint: 'Tests every saved node in this subscription, including untested and previously failed ones. Search and "Reachable Only" do not limit it. This only checks that the port answers, not that the proxy works.',
+  profilesTestFilteredCount: 'Test {n} shown',
+  profilesTestFilteredHint: 'Tests only the nodes the list shows now. This only checks that the port answers, not that the proxy works.',
+  profilesTestFilteredScope: 'Current filter',
+  profilesBatchOffline: 'No network right now, so nodes cannot be tested.',
+  profilesBatchProgress: 'Testing "{scope}" {done}/{total} · {ok} ports answered (port check only, not proof the proxy works)',
+  profilesBatchDone: '"{scope}" tested: {ok}/{total} ports answered, {timeout} timed out, {failed} failed. This only shows the port answers; connect to confirm the proxy works.',
+  nodePickerSearchPlaceholder: 'Search node name or region',
+  nodePickerAllSources: 'All sources',
+  nodePickerManualSource: 'Added manually',
+  nodePickerFavoritesOnly: 'Favorites only',
+  nodePickerFollowPrimaryTitle: 'Follow the main node (default)',
+  nodePickerFollowPrimaryDesc: 'No fixed node here; it switches together with the main node on Home',
+  nodePickerUseAction: 'Use',
+  nodePickerAssignedBadge: 'Assigned',
+  nodePickerPrimaryBadge: 'Main node',
+  nodePickerFavoriteBadge: 'Favorite',
+  nodePickerNoSavedNodes: 'No saved nodes yet. Add one on the Profiles page first.',
+  nodePickerNoMatch: 'No node matches. Clear the search and filters to see more.',
+  nodePickerClearFilters: 'Clear filters',
+  nodePickerMatchCount: '{n} match, {total} saved',
+  nodePickerMoreHidden: '{n} more not shown. Type a name or region to narrow down.',
+  nodePickerUntested: 'Not tested yet',
+  nodePickerStaleVerified: 'Old record: verified at {n} ms earlier; the port stopped answering since',
+  nodePickerStaleTcp: 'Old record: port answered in {n} ms earlier; verification failed since',
+  nodePickerPickA11y: 'Use node {node} for {owner}',
+  nodePickerFollowA11y: '{owner} follows the main node',
+  splitFavOnlyToggle: 'Favorites only',
+  splitFavCount: '{n} starred',
+  splitFavAdd: 'Star',
+  splitFavRemove: 'Unstar',
+  splitFavMarked: 'Starred',
+  splitFavAddA11y: 'Star {app} to find it quickly later. This only changes the favorites list, not which apps use the VPN.',
+  splitFavRemoveA11y: 'Unstar {app}. This only changes the favorites list, not which apps use the VPN.',
+  splitFavEmpty: 'No starred apps yet. Open an app card and tap the star in its top right corner.',
+  splitFavEmptyForQuery: 'No starred app matches "{q}".',
+  splitFavListHint: 'Starring is only for finding apps faster. It does not change which apps use the VPN.',
+  splitFavSaveFailed: 'Could not save the favorite. Nothing was changed; please try again later.',
+  profilesImportFromFileBtn: 'Import from file',
+  profilesImportFileHint: 'Pick one .txt, .yaml, .yml or .json file. Web addresses inside it are never opened automatically, and you get a preview before anything is saved.',
+  profilesImportFileReading: 'Reading the selected file…',
+  profilesImportFileLoaded: 'Read "{file}": {n} nodes can be imported. Check the preview, then confirm to save.',
+  profilesImportFileInvalid: 'No importable node was found in "{file}": {reason}',
+  profilesImportFileNeedsFetch: '"{file}" contains a subscription address ({host}). Nothing is requested automatically; check the save options below, then tap "Fetch & Preview" to request it.',
+  profilesImportFileUnchanged: 'Your saved profiles were not changed.',
+  profilesImportFileErrType: 'Only .txt, .yaml, .yml or .json files can be picked.',
+  profilesImportFileErrTooLarge: 'The file is larger than the 2 MB limit and was not read.',
+  profilesImportFileErrEmpty: 'The file is empty, so there is nothing to import.',
+  profilesImportFileErrNotText: 'The file is not readable text. It may be damaged or not a profile file.',
+  profilesImportFileErrRead: 'The file could not be read. Check that it still exists and try again.',
+  profilesImportFileErrPicker: 'The system file picker could not be opened. Please try again later.',
+  subCheckSwitchTitle: 'Check for updates while the app is open',
+  subCheckSwitchDesc: 'Off by default. It only checks while you have the app open and are online. Changes are shown to you first and need your confirmation.',
+  subCheckIntervalTitle: 'Check every',
+  subCheckIntervalHours: '{n} h',
+  subCheckIntervalDays: '{n} days',
+  subCheckLastChecked: 'Last checked: {time}',
+  subCheckNeverChecked: 'Not checked yet',
+  subCheckNextEarliest: 'Earliest next check: {time} (the app must be open)',
+  subCheckDueNow: 'Due now. It is checked the next time the app is open and online.',
+  subCheckBackoffUntil: 'The last check failed. No retry before {time}.',
+  subCheckForegroundOnly: 'Nothing is checked in the background.',
+  subCheckSaved: 'Saved: checked every {interval} while the app is open. Changes need your confirmation first.',
+  subCheckTurnedOff: 'Automatic checks are off for this subscription.',
+  subCheckSaveFailed: 'The setting could not be saved. The switch and the interval are back to what they were; please try again later.',
+  subCheckNeedsSavedUrl: 'The update address of this subscription was not saved, so it cannot be checked automatically. Import it again and choose to save the address.',
   profilesAvailableOnly: 'Reachable Only',
   splitTitle: 'Smart Routing',
   splitChooseAppsAction: 'Choose Apps',
@@ -845,10 +1464,74 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   diagExportBtn: 'Export Anonymous Report',
   diagEmptyHint: 'No matching sanitized local records',
   diagEmptyPrivacySub: 'All runtime logs are redacted locally with zero passwords, UUIDs, keys, or subscription URLs.',
-  diagExportedReady: 'Sanitized anonymous report created',
+  diagExportedReady: 'Diagnostics report saved',
   diagShowPreview: 'Preview Report ▾',
   diagHidePreview: 'Hide Preview ▴',
-  diagPrivacyFooter: 'Automatically sanitized on export — zero personal info, server hosts, UUIDs, or credentials',
+  diagPrivacyFooter: 'The report holds only connection states, counts and error codes. It never contains server addresses, keys, device identifiers, app lists or visited content. You choose where it is saved, and it is never uploaded.',
+  diagSaving: 'Opening the system save window…',
+  diagSaveDone: 'Saved to "{file}" ({size}), the file you chose.',
+  diagSaveCancelled: 'Saving was cancelled. No file was written.',
+  diagSaveIncomplete: 'Only part of the file was written ({written} of {total} bytes), so it cannot be used. Please save again, ideally to another location.',
+  diagSaveErrPicker: 'The system save window could not be opened. Please try again later.',
+  diagSaveErrWrite: 'Could not write to the chosen file. Please try another location.',
+  diagSaveErrTooLarge: 'The report is larger than the size limit and was not saved.',
+  diagSaveErrBuild: 'The diagnostics report could not be created, so nothing was saved. Please try again later.',
+  diagSaveBlocked: 'Something that looks like an address or identifier was found in the report, so saving was stopped to protect your privacy.',
+  diagPreviewTruncatedNote: 'Only the first {n} characters are previewed here; the saved file holds the complete report.',
+  failoverTitle: 'Automatic backup node',
+  failoverDesc: 'When the current node still cannot connect after several automatic repairs, LinkFlow switches to your backup nodes in the order you set. Without a network it only waits and never switches. It never goes direct and never changes your split scope, per-app nodes or domain exceptions. It works only while the app is running and never wakes the phone.',
+  failoverSwitchLabel: 'Switch to a backup node automatically',
+  failoverCandidatesTitle: 'Backup nodes (tried from top to bottom)',
+  failoverCandidatesEmpty: 'No backup nodes yet. Add at least one to turn this on.',
+  failoverAddCandidate: 'Add backup node',
+  failoverAddListTitle: 'Tap a node to add it (up to {n})',
+  failoverMoveUp: 'Move up',
+  failoverMoveDown: 'Move down',
+  failoverRemove: 'Remove',
+  failoverPinLabel: 'Keep the current node',
+  failoverPinDesc: 'Pauses automatic switching and stays on the current node.',
+  failoverCurrentNode: 'Current node: {name}',
+  failoverNeedCandidate: 'Add at least one backup node before turning on automatic switching.',
+  failoverSaveFailed: 'Could not save. The previous settings were kept; please try again later.',
+  failoverTooMany: 'You can have up to {n} backup nodes. Remove one first.',
+  failoverSwitchingNow: 'The current node cannot be reached. Switching to backup node "{to}"…',
+  failoverSwitchDone: 'Switched to backup node "{to}" automatically.',
+  failoverSwitchFailedKeep: 'Backup node "{to}" did not connect either. Your previous node choice was restored.',
+  failoverStateOff: 'Automatic switching is off.',
+  failoverStatePinned: 'The current node is kept; automatic switching is paused.',
+  failoverStateStoppedTooMany: 'Switched {n} times in a short while, so automatic switching is paused. Check your network or nodes and choose one yourself.',
+  failoverStateOffline: 'No network. Waiting for it to come back; nodes are not switched meanwhile.',
+  failoverStateCooldown: 'Just switched. No further automatic switch before {time}, to avoid switching back and forth.',
+  failoverStateNoCandidate: 'No backup node is available right now (all failed recently or were deleted). Your current choice is kept.',
+  failoverStateStopped: 'You disconnected, so automatic switching will not connect on its own.',
+  failoverStateNotConnected: 'Not connected; automatic switching is idle.',
+  failoverStateNeedsUser: 'Your action is needed (for example, allowing the VPN again). Automatic switching will not do it for you.',
+  failoverStateNotNode: 'This failure is not caused by the node (for example settings or permission), so switching would not help.',
+  failoverStateRepairing: 'Repairing the current node automatically; it switches only if that does not help.',
+  failoverStateSwitching: 'Switching to a backup node…',
+  failoverStateWatching: 'Watching the current node: {n} of {total} checks failed in a row.',
+  failoverStateHealthy: 'The current node works normally.',
+  failoverLastSwitchNone: 'No automatic switch yet.',
+  failoverLastSwitchOk: 'Last automatic switch: {time} from "{from}" to "{to}". Reason: {reason}',
+  failoverLastSwitchFailed: 'Last attempt: {time} from "{from}" to "{to}" did not succeed; the previous choice was kept. Reason: {reason}',
+  failoverReasonExhausted: 'the previous node still could not connect after several automatic repairs',
+  failoverReasonRepeated: '{n} checks in a row could not reach the previous node',
+  failoverAttemptFailedGeneric: 'the backup node did not connect',
+  failoverStateScope: 'the split scope must be confirmed first, so no new node was connected',
+  failoverStateDedicated: 'a per-app node conflicts with the backup node, so no new node was connected',
+  failoverAddFirstHint: 'Add a backup node first (different from the current primary node) to enable this switch.',
+  failoverOnlyPrimaryHint: 'Only the current primary node is in the backup list. Add another node first to enable this switch.',
+  failoverCannotAddCurrent: 'You cannot add the current primary node as its own backup. Choose another node.',
+  failoverOpenProfilesToAdd: 'Open Profiles to add a node',
+  failoverAutoDisabledNoBackup: 'No backup node different from the current primary remains, so automatic switching was turned off.',
+  failoverCurrentPrimaryBadge: 'Current primary (skipped)',
+  failoverRollbackPersistPaused: 'Backup node "{to}" failed to connect and restoring the previous node failed to save. Current selection stays "{current}". Automatic switching is paused until you review.',
+  failoverContextUnverifiedPaused: 'Could not verify the active split scope, per-app nodes, domain rules, DNS, or rule pack version. Automatic switching is paused without applying pending edits or changing scope.',
+  failoverStatePausedNeedReview: 'Automatic switching is paused until you review your node and split settings.',
+  failoverStateWatchingUnverified: 'Connected (awaiting end-to-end verification)',
+  failoverAddSearchPlaceholder: 'Search backup nodes to add',
+  failoverShowMoreCandidates: 'Show more nodes ({n} remaining)',
+  failoverWidgetChooseNode: 'Choose node',
   homeMenuOpen: 'Open quick menu',
   homeMenuClose: 'Close quick menu',
   homeStatusVerifyingDefault: 'Checking system VPN status…',
@@ -998,7 +1681,47 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   settingsBackupPasteA11y: 'Encrypted backup ciphertext input',
   settingsBackupPreviewTextBtn: 'Verify & Preview Text Restore Diff',
   settingsBackupScopeReconfirmWarn: 'Notice: this backup includes expanded app scope or All Apps mode. Old device confirmations are never imported; you must reconfirm scope locally before connecting.',
-  diagIpv6CoverageTitle: 'IPv6 Coverage Scope'
+  diagIpv6CoverageTitle: 'IPv6 Coverage Scope',
+  smartPickFastestBtn: 'Smart Pick',
+  smartPickCancelBtn: 'Cancel Pick',
+  smartPickRunning: 'Smart picking {done}/{total} · {ok} port reachable…',
+  smartPickBlockedByPin: 'Current node is pinned; smart selection skipped.',
+  smartPickResultVerified: 'Selected "{name}" ({ms}ms) from fresh end-to-end verified record.',
+  smartPickResultTcpOnly: 'Selected "{name}" (TCP {ms}ms, port reachable only; end-to-end proxy not yet verified).',
+  smartPickResultAlreadyOptimal: 'Current node "{name}" is already optimal ({ms}ms).',
+  smartPickNoUsable: 'No usable node found (timeout {timeout}, failed {failed}, expired {stale}); current selection kept.',
+  smartPickOffline: 'No physical network available for smart node selection.',
+  smartPickDebounced: 'Too frequent; please wait a moment before running smart selection again.',
+  smartPickCancelled: 'Smart selection cancelled; current node unchanged.',
+  smartPickDedicatedPreservedNote: 'Preserved {n} per-app dedicated node binding(s).',
+  smartPickOptInTitle: 'Smart-Pick Fastest Before Manual Connect',
+  smartPickOptInDesc: 'Off by default. Only on your manual Connect tap (when current node is not pinned), prefers fresh end-to-end verified records and never changes per-app dedicated nodes.',
+  smartPickSaveFailed: 'Failed to save smart-pick preference; restored previous value.',
+  rulePackRemoteUnconfigured: 'No trusted online rule update source is configured yet (reserved for future integration). LinkFlow never auto-fetches rules; import a local verified rule pack or roll back in one tap.',
+  rulePackImportLocalBtn: 'Import Local Rule Pack',
+  rulePackImportingBtn: 'Verifying Rule Pack…',
+  rulePackPreviewTitle: 'Rule Pack Diff Preview (Confirm to Apply)',
+  rulePackPreviewConfirmBtn: 'Confirm Replace Pack',
+  rulePackPreviewCancelBtn: 'Cancel',
+  rulePackVersionUpgrade: 'Upgrade',
+  rulePackVersionSame: 'Same Version',
+  rulePackVersionDowngrade: 'Downgrade',
+  rulePackDowngradeWarn: 'Caution: Candidate pack version is older than the active version. Confirm carefully.',
+  rulePackReconnectNeededNote: 'VPN is currently active. Replacing updates disk rules safely without dropping the tunnel; reconnect to apply.',
+  rulePackRemovedServicesWarn: 'Caution: Candidate pack removes {n} enabled website service(s). Review before confirming.',
+  rulePackImportCancelled: 'Local rule pack import cancelled; active rules unchanged.',
+  rulePackUpdatedPendingReconnect: 'Rule pack updated to v{ver}. Current tunnel keeps previous rules until reconnect.',
+  ipv6DualStackTitle: 'Optional IPv6 Dual-Stack (Off by Default)',
+  ipv6DualStackDesc: 'Off by default (IPv4-only tunnel). When enabled, attempts IPv6 across system VPN tunnel, sing-box, and DNS; if unsupported by device/kernel, reports honestly and keeps existing config without bypassing rules.',
+  ipv6DualStackPendingReconnect: 'IPv6 dual-stack setting saved; reconnect to apply.',
+  ipv6DualStackSaveFailed: 'Failed to save IPv6 dual-stack setting; restored previous value.',
+  clashGroupsSectionTitle: 'Clash Proxy Groups',
+  clashGroupsActiveBadge: 'Active Route Strategy',
+  clashGroupsActivateBtn: 'Use as Primary Route',
+  clashGroupsDeactivateBtn: 'Back to Single Node',
+  clashGroupsUnsupportedTitle: 'Unsupported groups (NOT imported, never auto-direct):',
+  clashGroupsPendingReconnectNote: 'Proxy group selection saved; reconnect to apply.',
+  clashGroupsDedicatedPriorityNote: 'Per-app dedicated node bindings always keep priority over the primary Clash group.'
 };
 
 export class LocaleManager {
@@ -1040,6 +1763,20 @@ export class LocaleManager {
       return EN_BUNDLE;
     }
     return ZH_HANS_BUNDLE;
+  }
+
+  /** Fills the `{n}` count placeholder of a localized label. */
+  public static fillCount(template: string, count: number): string {
+    return template.split('{n}').join(String(count));
+  }
+
+  /** Fills `{name}` placeholders; `names[i]` is replaced by `values[i]`. */
+  public static fillTemplate(template: string, names: Array<string>, values: Array<string>): string {
+    let out: string = template;
+    for (let i = 0; i < names.length && i < values.length; i++) {
+      out = out.split(`{${names[i]}}`).join(values[i]);
+    }
+    return out;
   }
 
   public static formatAppActiveStatus(appName: string, locale: ResolvedAppLocale): string {

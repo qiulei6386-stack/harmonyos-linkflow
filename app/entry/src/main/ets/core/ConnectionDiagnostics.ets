@@ -777,7 +777,8 @@ export class ConnectionDiagnostics {
     physicalNetAvailable: boolean,
     tunEvidence: TunForwardingEvidence,
     endToEnd: EndToEndEvidence,
-    nowMs: number
+    nowMs: number,
+    snapshotStaleWhileScreenOff: boolean = false
   ): FakeConnectionAssessment {
     if (overallState === ConnectionState.DISCONNECTED) {
       return {
@@ -845,6 +846,15 @@ export class ConnectionDiagnostics {
         isFakeConnectionSuspected: true,
         shouldTriggerBoundedRecovery: true,
         summary: '已确认断流：VPN/TUN/sing-box 任一层未存活，禁止假连接伪装'
+      };
+    }
+    if (snapshotStaleWhileScreenOff) {
+      return {
+        verdict: 'IDLE_UNKNOWN',
+        verificationStage: 'IDLE_NO_TRAFFIC',
+        isFakeConnectionSuspected: false,
+        shouldTriggerBoundedRecovery: false,
+        summary: '屏幕关闭中：暂未刷新实时采样（保留休眠前快照，不误判断联，也不按最新实时数据展示）'
       };
     }
     if (endToEnd.status === 'VERIFYING') {
@@ -960,7 +970,8 @@ export class ConnectionDiagnostics {
     coreMetrics: CoreRuntimeMetricsSnapshot | null,
     nowMs: number,
     physicalNetAvailable: boolean = true,
-    ipv6CoverageState: Ipv6TunnelCoverageState = 'unknown'
+    ipv6CoverageState: Ipv6TunnelCoverageState = 'unknown',
+    snapshotStaleWhileScreenOff: boolean = false
   ): LayeredConnectionEvidence {
     const routeSummary: string = vpnSnap.tunFd >= 0
       ? `split=${vpnSnap.activeSplitMode} count=${vpnSnap.appliedSplitCount}`
@@ -976,7 +987,8 @@ export class ConnectionDiagnostics {
       physicalNetAvailable,
       tunEvidence,
       endToEnd,
-      nowMs
+      nowMs,
+      snapshotStaleWhileScreenOff
     );
     return {
       capturedAtMs: nowMs,

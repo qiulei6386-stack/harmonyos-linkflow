@@ -53,12 +53,14 @@ import type { CoalescedNetworkDecision } from '../core/NetworkEventCoalescer';
 import { PowerPolicyEngine } from '../core/PowerPolicyEngine';
 import type { PowerPolicyDecision, PowerScenario, TrafficActivityAssessment } from '../core/PowerPolicyEngine';
 import { ProfileConfigManager } from '../core/ProfileConfigManager';
+import type { ConfigValidationResult } from '../core/ProfileConfigManager';
 import { AppSearchEngine } from '../core/AppSearchEngine';
 import type { CoreRuntimeMetricsSnapshot } from '../core/TelemetryMetrics';
 
 const LOG_DOMAIN: number = 0xD001;
 const LOG_TAG: string = 'LinkFlowVpnExt';
 const MAX_HANDLED_ONESHOT_KEYS: number = 64;
+const MAX_SETTLED_DESTROY_CLAIMS: number = 8;
 
 interface SafePropsDigest {
   interfaceName: string;
@@ -66,11 +68,24 @@ interface SafePropsDigest {
   routeSignature: string;
 }
 
+interface SharedDestroyOutcome {
+  ok: boolean;
+  errorCode: number;
+  errorMessage: string;
+}
+
+interface DestroyClaimEntry {
+  promise: Promise<SharedDestroyOutcome>;
+  settled: boolean;
+  outcome: SharedDestroyOutcome | null;
+}
+
 export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private vpnConnection: vpnExtension.VpnConnection | null = null;
   private netConn: connection.NetConnection | null = null;
   private cmdWatcher: fileIo.Watcher | null = null;
   private powerEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
+  private powerSubSeq: number = 0;
   private thermalCallbackRegistered: boolean = false;
   private thermalCallback: ((level: thermal.ThermalLevel) => void) | null = null;
   private bridge: ProbeBridge | null = null;
@@ -144,6 +159,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private readonly netCoalescer: NetworkEventCoalescer = new NetworkEventCoalescer();
   private recoveryExecutor: GradedRecoveryExecutor | null = null;
   private activeRebuildMarker: TunnelRebuildMarker | null = null;
+  /**
+   * Bounded shared single-destroy map ensuring every VpnConnection handle calls destroy() AT MOST ONCE,
+   * all concurrent cleanup/onDestroy waiters receive the exact same outcome (never stuck in TEARDOWN_STARTED),
+   * and settled entries are evicted beyond MAX_SETTLED_DESTROY_CLAIMS so memory stays O(1) bounded.
+   */
+  private destroyClaims: Map<vpnExtension.VpnConnection, DestroyClaimEntry> =
+    new Map<vpnExtension.VpnConnection, DestroyClaimEntry>();
   /** Once consumed, RAM rebuilds and delayed teardown must leave all later handoffs alone. */
   private consumedConfigToken: string = '';
 
@@ -251,7 +273,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
   onDestroy(): void {
     // A rejected onCreate owns no connection, native core, handoff file or runtime snapshot.
-    if (this.activeRequest === null) {
+    // Guard repeated onDestroy calls idempotently so core isn't stopped twice and snapshots aren't overwritten.
+    if (this.activeRequest === null || this.destroying) {
       return;
     }
     const now: number = Date.now();
@@ -679,18 +702,44 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         return;
       }
 
-      // Step 4B: Enforce VpnConfig <-> sing-box TUN MTU parity (ClashBox #158 regression guard)
-      const mtuCheck = ProfileConfigManager.validateMtuAlignment(vpnConfig.mtu ?? descriptor.mtu, singBoxConfigJson);
-      if (!mtuCheck.valid) {
-        const mtuErr: string = mtuCheck.errors.join('; ');
-        this.recordEvent('vpn', 'error', -2003, `MTU parity check failed [ERR_MTU_MISMATCH]: ${mtuErr}; releasing TUN fd=${tunFd}`);
+      const runSharedDestroy = async (conn: vpnExtension.VpnConnection): Promise<SharedDestroyOutcome> => {
+        if (typeof this.destroyConnectionOnce === 'function') {
+          return await this.destroyConnectionOnce(conn);
+        }
         try {
-          await localConn.destroy();
-        } catch (_destroyErr) {
-          // ignore destroy cleanup error
+          await conn.destroy();
+          return { ok: true, errorCode: 0, errorMessage: '' };
+        } catch (dErr) {
+          const de: BusinessError = dErr as BusinessError;
+          return { ok: false, errorCode: de.code ?? -1, errorMessage: de.message ?? 'VpnConnection.destroy() failed' };
+        }
+      };
+
+      // Step 4B: Enforce VpnConfig <-> sing-box TUN MTU parity (ClashBox #158 regression guard)
+      const mtuCheck: ConfigValidationResult = ProfileConfigManager.validateMtuAlignment(vpnConfig.mtu ?? descriptor.mtu, singBoxConfigJson);
+      const fallbackIpv6Check: ConfigValidationResult = { valid: true, errors: [], warnings: [] };
+      const ipv6Check: ConfigValidationResult = typeof ProfileConfigManager.validateIpv6Alignment === 'function'
+        ? ProfileConfigManager.validateIpv6Alignment(descriptor.acceptIpv6 === true, singBoxConfigJson)
+        : fallbackIpv6Check;
+      if (!mtuCheck.valid || !ipv6Check.valid) {
+        const mismatchCode: string = !mtuCheck.valid ? 'ERR_MTU_MISMATCH' : 'ERR_IPV6_MISMATCH';
+        const mtuErr: string = (!mtuCheck.valid ? mtuCheck.errors : ipv6Check.errors).join('; ');
+        this.recordEvent('vpn', 'error', -2003, `TUN parity check failed [${mismatchCode}]: ${mtuErr}; releasing TUN fd=${tunFd}`);
+        const destroyOutcome: SharedDestroyOutcome = await runSharedDestroy(localConn);
+        if (!destroyOutcome.ok) {
+          this.recordEvent(
+            'vpn',
+            'error',
+            destroyOutcome.errorCode,
+            `TUN parity cleanup destroy() failed [${mismatchCode}] code=${destroyOutcome.errorCode}: ${destroyOutcome.errorMessage}`
+          );
         }
         if (this.vpnConnection === localConn) {
           this.vpnConnection = null;
+        }
+        // Re-check validity AFTER async destroy() so onDestroy() or a newer generation is NEVER clobbered!
+        if (!stillValid()) {
+          return;
         }
         this.currentTunFd = -1;
         this.coreRunning = false;
@@ -706,11 +755,17 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         mtuFailSnap.tunFd = -1;
         mtuFailSnap.previousTunFd = tunFd;
         mtuFailSnap.appliedSplitCount = splitCount;
-        mtuFailSnap.lastErrorCode = -2003;
-        mtuFailSnap.coreErrorCode = 'ERR_MTU_MISMATCH';
-        mtuFailSnap.lastErrorMessage = mtuErr;
-        mtuFailSnap.note = `Released TUN fd=${tunFd} due to ERR_MTU_MISMATCH.`;
+        mtuFailSnap.destroyResult = destroyOutcome.ok ? VpnDestroyResult.SUCCEEDED : VpnDestroyResult.FAILED;
+        mtuFailSnap.lastErrorCode = destroyOutcome.ok ? -2003 : destroyOutcome.errorCode;
+        mtuFailSnap.coreErrorCode = mismatchCode;
+        mtuFailSnap.lastErrorMessage = destroyOutcome.ok
+          ? mtuErr
+          : `${mtuErr}; destroy() failed (code=${destroyOutcome.errorCode}): ${destroyOutcome.errorMessage}`;
+        mtuFailSnap.note = destroyOutcome.ok
+          ? `Released TUN fd=${tunFd} due to ${mismatchCode}.`
+          : `TUN parity failure (${mismatchCode}) and destroy() rejected (code=${destroyOutcome.errorCode}).`;
         this.saveExtensionSnapshot(mtuFailSnap);
+        this.publishStateEvent(VPN_EVENT_CODE_ERROR, mtuFailSnap.lastErrorMessage);
         return;
       }
 
@@ -747,22 +802,26 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           ? startRes.errorMessage
           : 'libsingbox.so failed to start with real TUN fd';
         this.recordEvent('vpn', 'error', -2001, `sing-box startCore failed [${errCodeStr}]: ${errMsgStr}; releasing TUN fd=${tunFd}`);
-        try {
-          await localConn.destroy();
-        } catch (_destroyErr) {
-          // ignore destroy cleanup error after core failure
+        const destroyOutcome: SharedDestroyOutcome = await runSharedDestroy(localConn);
+        if (!destroyOutcome.ok) {
+          this.recordEvent(
+            'vpn',
+            'error',
+            destroyOutcome.errorCode,
+            `startCore cleanup destroy() failed [${errCodeStr}] code=${destroyOutcome.errorCode}: ${destroyOutcome.errorMessage}`
+          );
         }
         if (this.vpnConnection === localConn) {
           this.vpnConnection = null;
+        }
+        if (!stillValid()) {
+          return;
         }
         this.currentTunFd = -1;
         this.coreRunning = false;
         this.appliedAcceptIpv6 = false;
         this.ipv6CoverageState = 'unknown';
 
-        if (!stillValid()) {
-          return;
-        }
         const coreFailSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
           ExtensionLifecycleState.ERROR,
           Stage1ProbePhase.ERROR,
@@ -774,12 +833,17 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         coreFailSnap.appliedSplitCount = splitCount;
         coreFailSnap.coreRunning = false;
         coreFailSnap.dataPlaneAttached = false;
-        coreFailSnap.lastErrorCode = -2001;
+        coreFailSnap.destroyResult = destroyOutcome.ok ? VpnDestroyResult.SUCCEEDED : VpnDestroyResult.FAILED;
+        coreFailSnap.lastErrorCode = destroyOutcome.ok ? -2001 : destroyOutcome.errorCode;
         coreFailSnap.coreErrorCode = errCodeStr;
-        coreFailSnap.lastErrorMessage = `${errCodeStr}: ${errMsgStr}`;
-        coreFailSnap.note = `Real TUN fd=${tunFd} was acquired and released cleanly after sing-box core reported ${errCodeStr}.`;
+        coreFailSnap.lastErrorMessage = destroyOutcome.ok
+          ? `${errCodeStr}: ${errMsgStr}`
+          : `${errCodeStr}: ${errMsgStr}; destroy() failed (code=${destroyOutcome.errorCode}): ${destroyOutcome.errorMessage}`;
+        coreFailSnap.note = destroyOutcome.ok
+          ? `Real TUN fd=${tunFd} was acquired and released cleanly after sing-box core reported ${errCodeStr}.`
+          : `sing-box core failed (${errCodeStr}) and destroy() rejected (code=${destroyOutcome.errorCode}).`;
         this.saveExtensionSnapshot(coreFailSnap);
-        this.publishStateEvent(VPN_EVENT_CODE_ERROR, `${errCodeStr}: ${errMsgStr}`);
+        this.publishStateEvent(VPN_EVENT_CODE_ERROR, coreFailSnap.lastErrorMessage);
         return;
       }
 
@@ -837,11 +901,51 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         await this.destroyAbandonedConnection(localConn, -1, myGen, 'catch VpnConnection.create', rebuildOpId);
         return;
       }
+      // Cleanly destroy localConn on create() rejection (including L3 rebuild handles) through shared
+      // single-destroy ownership so no handle leaks, no handle is double-destroyed, and any concurrent
+      // onDestroy() shares the exact same destroy() outcome instead of stalling in TEARDOWN_STARTED.
+      let destroyOutcome: SharedDestroyOutcome;
+      if (typeof this.destroyConnectionOnce === 'function') {
+        destroyOutcome = await this.destroyConnectionOnce(localConn);
+      } else {
+        try {
+          await localConn.destroy();
+          destroyOutcome = { ok: true, errorCode: 0, errorMessage: '' };
+        } catch (dErr) {
+          const de: BusinessError = dErr as BusinessError;
+          destroyOutcome = { ok: false, errorCode: de.code ?? -1, errorMessage: de.message ?? 'VpnConnection.destroy() failed' };
+        }
+      }
+      if (!destroyOutcome.ok) {
+        this.recordEvent(
+          'vpn',
+          'error',
+          destroyOutcome.errorCode,
+          `create() rejection cleanup destroy() failed code=${destroyOutcome.errorCode}: ${destroyOutcome.errorMessage}`
+        );
+      }
+      if (this.vpnConnection === localConn) {
+        this.vpnConnection = null;
+      }
+      if (!stillValid()) {
+        return;
+      }
       const error: BusinessError = err as BusinessError;
       const errCode: number = error.code ?? -1;
+      const rawErrMsg: string = typeof error.message === 'string' ? error.message : '';
+      const isConfirmedIpv6Unsup: boolean = typeof this.isConfirmedIpv6UnsupportedError === 'function'
+        ? this.isConfirmedIpv6UnsupportedError(errCode, rawErrMsg, descriptor.acceptIpv6 === true)
+        : (
+          descriptor.acceptIpv6 === true &&
+          errCode !== 2200002 &&
+          errCode !== 2200003 &&
+          errCode !== 2203001 &&
+          errCode !== 2203002 &&
+          /(ipv6|inet6|af_inet6|ip6|dual[\s_-]?stack|address[\s_-]?family|family\s*=?\s*2)/i.test(rawErrMsg.trim().toLowerCase())
+        );
       this.appliedTrustedApplications = [];
       this.appliedAcceptIpv6 = false;
-      this.ipv6CoverageState = descriptor.acceptIpv6 === true ? 'unsupported_by_device' : 'unknown';
+      this.ipv6CoverageState = isConfirmedIpv6Unsup ? 'unsupported_by_device' : 'unknown';
       const failSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
         ExtensionLifecycleState.ERROR,
         errCode === 2203001 ? Stage1ProbePhase.AUTH_DENIED : Stage1ProbePhase.ERROR,
@@ -851,15 +955,113 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       failSnap.tunFd = -1;
       failSnap.appliedSplitCount = 0;
       failSnap.appliedTrustedApplications = [];
+      failSnap.destroyResult = destroyOutcome.ok ? VpnDestroyResult.SUCCEEDED : VpnDestroyResult.FAILED;
       failSnap.lastErrorCode = errCode;
       const explainedNote: string = this.explainVpnError(errCode, request.splitMode === SplitTunnelMode.ALLOW_LIST);
-      failSnap.lastErrorMessage = errCode === 2200001 && request.splitMode === SplitTunnelMode.ALLOW_LIST
-        ? explainedNote
-        : (error.message ?? explainedNote);
-      failSnap.note = explainedNote;
+      if (isConfirmedIpv6Unsup) {
+        failSnap.ipv6CoverageState = 'unsupported_by_device';
+        failSnap.coreErrorCode = 'ERR_IPV6_UNSUPPORTED';
+        failSnap.lastErrorMessage = `当前设备或系统暂不支持 IPv6 双栈 VPN 隧道（错误码 ${errCode}），已中止本次双栈连接并保留原配置与分流规则（未静默绕过规则）。请在设置中关闭“可选 IPv6 双栈”后重新连接。`;
+        failSnap.note = failSnap.lastErrorMessage;
+      } else {
+        failSnap.lastErrorMessage = errCode === 2200001 && request.splitMode === SplitTunnelMode.ALLOW_LIST
+          ? explainedNote
+          : (rawErrMsg.length > 0 ? rawErrMsg : explainedNote);
+        failSnap.note = explainedNote;
+      }
+      if (!destroyOutcome.ok) {
+        failSnap.note = `${failSnap.note} (cleanup destroy() rejected code=${destroyOutcome.errorCode}: ${destroyOutcome.errorMessage})`;
+      }
       this.saveExtensionSnapshot(failSnap);
       this.publishStateEvent(VPN_EVENT_CODE_ERROR, failSnap.note);
       this.recordEvent('vpn', 'error', errCode, `VpnConnection.create() failed code=${errCode}: ${failSnap.lastErrorMessage}`);
+    }
+  }
+
+  /**
+   * Classifies a VpnConnection.create() rejection as IPv6-unsupported ONLY when dual-stack was requested
+   * AND explicit IPv6/address-family error evidence exists.
+   * NEVER misclassifies transient VPN service unavailability (2200002), internal/permission errors (2200003),
+   * authorization denial (2203001), or another active VPN conflict (2203002) as device IPv6 unsupport!
+   */
+  private isConfirmedIpv6UnsupportedError(
+    errCode: number,
+    rawMessage: string,
+    acceptIpv6: boolean
+  ): boolean {
+    if (!acceptIpv6) {
+      return false;
+    }
+    if (errCode === 2200002 || errCode === 2200003 || errCode === 2203001 || errCode === 2203002) {
+      return false;
+    }
+    const lower: string = rawMessage.trim().toLowerCase();
+    if (lower.length === 0) {
+      return false;
+    }
+    // A malformed IPv6 prefix, address or route is not proof of a device limitation.
+    const subjectFirst: RegExp = /\b(ipv6|af_inet6|inet6|ip6|dual[\s_-]?stack|address[\s_-]?family)\b(?:\s+address\s+family)?\s*[:=-]?\s*(?:is\s+)?(?:unsupported|not\s+supported)(?:$|[.,:;()]|\s+(?:by|on|in)\s)/;
+    const reasonFirst: RegExp = /\b(?:unsupported|does\s+not\s+support|no\s+support\s+for)\s+(?:ipv6|af_inet6|inet6|ip6|dual[\s_-]?stack|address[\s_-]?family)\b(?:\s+address\s+family)?(?:$|[.,:;()])/;
+    const localized: RegExp = /(?:不支持\s*(?:ipv6|af_inet6|双栈|地址族)(?:$|[，。,:：；（）()])|(?:ipv6|af_inet6|双栈|地址族)\s*(?:暂)?不受?支持)/;
+    return subjectFirst.test(lower) || reasonFirst.test(lower) || localized.test(lower);
+  }
+
+  private destroyConnectionOnce(conn: vpnExtension.VpnConnection): Promise<SharedDestroyOutcome> {
+    if (this.destroyClaims === undefined || this.destroyClaims === null) {
+      this.destroyClaims = new Map<vpnExtension.VpnConnection, DestroyClaimEntry>();
+    }
+    const existing: DestroyClaimEntry | undefined = this.destroyClaims.get(conn);
+    if (existing !== undefined) {
+      return existing.promise;
+    }
+    const placeholderOutcome: SharedDestroyOutcome = { ok: true, errorCode: 0, errorMessage: '' };
+    const placeholderPromise: Promise<SharedDestroyOutcome> = Promise.resolve(placeholderOutcome);
+    const entry: DestroyClaimEntry = {
+      promise: placeholderPromise,
+      settled: false,
+      outcome: null
+    };
+    const runPromise: Promise<SharedDestroyOutcome> = (async (): Promise<SharedDestroyOutcome> => {
+      let res: SharedDestroyOutcome;
+      try {
+        await conn.destroy();
+        res = { ok: true, errorCode: 0, errorMessage: '' };
+      } catch (err) {
+        const error: BusinessError = err as BusinessError;
+        res = {
+          ok: false,
+          errorCode: error.code ?? -1,
+          errorMessage: error.message ?? 'VpnConnection.destroy() failed'
+        };
+      }
+      entry.settled = true;
+      entry.outcome = res;
+      this.pruneSettledDestroyClaims(conn);
+      return res;
+    })();
+    entry.promise = runPromise;
+    this.destroyClaims.set(conn, entry);
+    return runPromise;
+  }
+
+  private pruneSettledDestroyClaims(keepConn?: vpnExtension.VpnConnection): void {
+    if (
+      this.destroyClaims === undefined ||
+      this.destroyClaims === null ||
+      this.destroyClaims.size <= MAX_SETTLED_DESTROY_CLAIMS
+    ) {
+      return;
+    }
+    const toDelete: Array<vpnExtension.VpnConnection> = [];
+    let excess: number = this.destroyClaims.size - MAX_SETTLED_DESTROY_CLAIMS;
+    this.destroyClaims.forEach((val: DestroyClaimEntry, key: vpnExtension.VpnConnection) => {
+      if (excess > 0 && val.settled && key !== keepConn) {
+        toDelete.push(key);
+        excess -= 1;
+      }
+    });
+    for (let i = 0; i < toDelete.length; i++) {
+      this.destroyClaims.delete(toDelete[i]);
     }
   }
 
@@ -875,22 +1077,33 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     stage: string,
     rebuildOpId: number = 0
   ): Promise<void> {
-    if (rebuildOpId > 0) {
+    const runDestroy = async (): Promise<SharedDestroyOutcome> => {
+      if (typeof this.destroyConnectionOnce === 'function') {
+        return await this.destroyConnectionOnce(conn);
+      }
       try {
         await conn.destroy();
+        return { ok: true, errorCode: 0, errorMessage: '' };
+      } catch (dErr) {
+        const de: BusinessError = dErr as BusinessError;
+        return { ok: false, errorCode: de.code ?? -1, errorMessage: de.message ?? 'VpnConnection.destroy() failed' };
+      }
+    };
+    if (rebuildOpId > 0) {
+      const destroyOutcome: SharedDestroyOutcome = await runDestroy();
+      if (destroyOutcome.ok) {
         this.recordEvent(
           'vpn',
           'warn',
           0,
           `Expired L3 rebuild opId=${rebuildOpId} (${stage}, gen=${myGen}, fd=${tunFd}) cleaned temporary handle only without starting core or overwriting L4 state`
         );
-      } catch (err) {
-        const error: BusinessError = err as BusinessError;
+      } else {
         this.recordEvent(
           'vpn',
           'warn',
-          error.code ?? -1,
-          `destroyAbandonedConnection expired L3 opId=${rebuildOpId} (${stage}) failed: ${error.message ?? ''}`
+          destroyOutcome.errorCode,
+          `destroyAbandonedConnection expired L3 opId=${rebuildOpId} (${stage}) failed: ${destroyOutcome.errorMessage}`
         );
       }
       if (this.vpnConnection === conn) {
@@ -903,28 +1116,79 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
 
-    if (this.coreRunning) {
+    if (this.coreRunning && this.activeGeneration === myGen) {
       NativeCoreAdapter.stopCore();
       this.coreRunning = false;
     }
-    try {
-      await conn.destroy();
+    const destroyOutcome: SharedDestroyOutcome = await runDestroy();
+    if (destroyOutcome.ok) {
       this.recordEvent('vpn', 'warn', 0, `Aborted stale setup (${stage}, gen=${myGen}, fd=${tunFd}) and destroyed handle`);
-    } catch (err) {
-      const error: BusinessError = err as BusinessError;
-      this.recordEvent('vpn', 'warn', error.code ?? -1, `destroyAbandonedConnection (${stage}) failed: ${error.message ?? ''}`);
+    } else {
+      this.recordEvent(
+        'vpn',
+        'warn',
+        destroyOutcome.errorCode,
+        `destroyAbandonedConnection (${stage}) failed: ${destroyOutcome.errorMessage}`
+      );
     }
     if (this.vpnConnection === conn) {
       this.vpnConnection = null;
     }
-    this.currentTunFd = -1;
-    const destroyedSnap: ExtensionRuntimeSnapshot = this.buildDestroyedSnapshot(
-      myGen,
-      this.activeRequestId,
-      tunFd,
-      `Stale VPN setup aborted (${stage}) and handle destroyed cleanly.`
-    );
-    this.saveExtensionSnapshot(destroyedSnap);
+    if (this.activeGeneration === myGen) {
+      this.currentTunFd = -1;
+    }
+    // Never clobber a newer generation's snapshot, an explicit DESTROYED snapshot, or a prior destroy failure!
+    const existingDisk: ExtensionRuntimeSnapshot | null = this.bridge !== null && typeof this.bridge.loadExtensionSnapshot === 'function'
+      ? this.bridge.loadExtensionSnapshot()
+      : null;
+    const newerGenOnDisk: boolean = this.activeGeneration > myGen ||
+      (existingDisk !== null && existingDisk.generation > myGen);
+    const sameGenAlreadyTerminal: boolean = existingDisk !== null &&
+      existingDisk.generation === myGen &&
+      (
+        existingDisk.destroyResult === VpnDestroyResult.FAILED ||
+        (destroyOutcome.ok && existingDisk.lifecycleState === ExtensionLifecycleState.DESTROYED)
+      );
+    if (!newerGenOnDisk && !sameGenAlreadyTerminal) {
+      if (!destroyOutcome.ok) {
+        const failSnap: ExtensionRuntimeSnapshot = {
+          generation: myGen,
+          requestId: this.activeRequestId,
+          lifecycleState: ExtensionLifecycleState.ERROR,
+          phase: Stage1ProbePhase.ERROR,
+          connectionStateMirror: ConnectionState.FAILED,
+          dataPlaneAttached: false,
+          coreRunning: false,
+          tunFd: -1,
+          previousTunFd: tunFd,
+          tunMtu: this.currentTunMtu,
+          appliedAcceptIpv6: false,
+          ipv6CoverageState: 'unknown',
+          metricsSampleSeq: this.metricsSampleSeq,
+          protectProcessNetStatus: this.protectStatus,
+          activeSplitMode: this.activeSplitMode,
+          appliedSplitCount: 0,
+          appliedTrustedApplications: [],
+          appliedScopeFingerprint: '',
+          appliedScopeSummary: '',
+          extensionAlive: false,
+          destroyResult: VpnDestroyResult.FAILED,
+          lastErrorCode: destroyOutcome.errorCode,
+          lastErrorMessage: destroyOutcome.errorMessage,
+          updatedAtMs: Date.now(),
+          note: `Stale VPN setup destroy() rejected (${stage}, code=${destroyOutcome.errorCode}).`
+        };
+        this.saveExtensionSnapshot(failSnap);
+      } else {
+        const destroyedSnap: ExtensionRuntimeSnapshot = this.buildDestroyedSnapshot(
+          myGen,
+          this.activeRequestId,
+          tunFd,
+          `Stale VPN setup aborted (${stage}) and handle destroyed cleanly.`
+        );
+        this.saveExtensionSnapshot(destroyedSnap);
+      }
+    }
     if (this.bridge !== null) {
       this.bridge.flushPendingEvents();
     }
@@ -937,49 +1201,67 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     reqId: string
   ): Promise<void> {
     try {
-      await conn.destroy();
-      this.recordEvent('vpn', 'info', 0, `VpnConnection.destroy() succeeded (previousTunFd=${prevFd})`);
-      const doneSnap: ExtensionRuntimeSnapshot = this.buildDestroyedSnapshot(
-        myGen,
-        reqId,
-        prevFd,
-        `VpnExtensionAbility destroyed and VpnConnection.destroy() succeeded (previousTunFd=${prevFd}).`
-      );
-      this.saveExtensionSnapshot(doneSnap);
-      this.recordEvent('vpn', 'info', 0, 'VpnExtensionAbility.onDestroy completed');
-    } catch (err) {
-      const error: BusinessError = err as BusinessError;
-      const errCode: number = error.code ?? -1;
-      const errMsg: string = error.message ?? 'VpnConnection.destroy() failed';
-      this.recordEvent('vpn', 'error', errCode, `VpnConnection.destroy() failed code=${errCode}: ${errMsg}`);
-      const failSnap: ExtensionRuntimeSnapshot = {
-        generation: myGen,
-        requestId: reqId,
-        lifecycleState: ExtensionLifecycleState.ERROR,
-        phase: Stage1ProbePhase.ERROR,
-        connectionStateMirror: ConnectionState.FAILED,
-        dataPlaneAttached: false,
-        coreRunning: false,
-        tunFd: -1,
-        previousTunFd: prevFd,
-        tunMtu: this.currentTunMtu,
-        appliedAcceptIpv6: false,
-        ipv6CoverageState: 'unknown',
-        metricsSampleSeq: this.metricsSampleSeq,
-        protectProcessNetStatus: this.protectStatus,
-        activeSplitMode: this.activeSplitMode,
-        appliedSplitCount: 0,
-        appliedTrustedApplications: [],
-        appliedScopeFingerprint: '',
-        appliedScopeSummary: '',
-        extensionAlive: false,
-        destroyResult: VpnDestroyResult.FAILED,
-        lastErrorCode: errCode,
-        lastErrorMessage: errMsg,
-        updatedAtMs: Date.now(),
-        note: `VpnConnection.destroy() rejected (code=${errCode}).`
-      };
-      this.saveExtensionSnapshot(failSnap);
+      // Share the single in-flight/settled destroy() promise even if failure cleanup already started it,
+      // so onDestroy() ALWAYS finishes its terminal snapshot and NEVER stalls in TEARDOWN_STARTED!
+      let destroyOutcome: SharedDestroyOutcome;
+      if (typeof this.destroyConnectionOnce === 'function') {
+        destroyOutcome = await this.destroyConnectionOnce(conn);
+      } else {
+        try {
+          await conn.destroy();
+          destroyOutcome = { ok: true, errorCode: 0, errorMessage: '' };
+        } catch (dErr) {
+          const de: BusinessError = dErr as BusinessError;
+          destroyOutcome = { ok: false, errorCode: de.code ?? -1, errorMessage: de.message ?? 'VpnConnection.destroy() failed' };
+        }
+      }
+      const existingDisk: ExtensionRuntimeSnapshot | null = this.bridge !== null && typeof this.bridge.loadExtensionSnapshot === 'function'
+        ? this.bridge.loadExtensionSnapshot()
+        : null;
+      if (this.activeGeneration > myGen || (existingDisk !== null && existingDisk.generation > myGen)) {
+        return;
+      }
+      if (destroyOutcome.ok) {
+        this.recordEvent('vpn', 'info', 0, `VpnConnection.destroy() succeeded (previousTunFd=${prevFd})`);
+        const doneSnap: ExtensionRuntimeSnapshot = this.buildDestroyedSnapshot(
+          myGen,
+          reqId,
+          prevFd,
+          `VpnExtensionAbility destroyed and VpnConnection.destroy() succeeded (previousTunFd=${prevFd}).`
+        );
+        this.saveExtensionSnapshot(doneSnap);
+        this.recordEvent('vpn', 'info', 0, 'VpnExtensionAbility.onDestroy completed');
+      } else {
+        this.recordEvent('vpn', 'error', destroyOutcome.errorCode, `VpnConnection.destroy() failed code=${destroyOutcome.errorCode}: ${destroyOutcome.errorMessage}`);
+        const failSnap: ExtensionRuntimeSnapshot = {
+          generation: myGen,
+          requestId: reqId,
+          lifecycleState: ExtensionLifecycleState.ERROR,
+          phase: Stage1ProbePhase.ERROR,
+          connectionStateMirror: ConnectionState.FAILED,
+          dataPlaneAttached: false,
+          coreRunning: false,
+          tunFd: -1,
+          previousTunFd: prevFd,
+          tunMtu: this.currentTunMtu,
+          appliedAcceptIpv6: false,
+          ipv6CoverageState: 'unknown',
+          metricsSampleSeq: this.metricsSampleSeq,
+          protectProcessNetStatus: this.protectStatus,
+          activeSplitMode: this.activeSplitMode,
+          appliedSplitCount: 0,
+          appliedTrustedApplications: [],
+          appliedScopeFingerprint: '',
+          appliedScopeSummary: '',
+          extensionAlive: false,
+          destroyResult: VpnDestroyResult.FAILED,
+          lastErrorCode: destroyOutcome.errorCode,
+          lastErrorMessage: destroyOutcome.errorMessage,
+          updatedAtMs: Date.now(),
+          note: `VpnConnection.destroy() rejected (code=${destroyOutcome.errorCode}).`
+        };
+        this.saveExtensionSnapshot(failSnap);
+      }
     } finally {
       if (this.bridge !== null) {
         this.bridge.flushPendingEvents();
@@ -1034,7 +1316,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       previousTunFd: -1,
       tunMtu: this.currentTunMtu,
       appliedAcceptIpv6: lifecycle === ExtensionLifecycleState.ACTIVE ? (this.appliedAcceptIpv6 === true) : false,
-      ipv6CoverageState: lifecycle === ExtensionLifecycleState.ACTIVE ? (this.ipv6CoverageState ?? 'unknown') : 'unknown',
+      ipv6CoverageState: lifecycle === ExtensionLifecycleState.ACTIVE
+        ? (this.ipv6CoverageState ?? 'unknown')
+        : (lifecycle === ExtensionLifecycleState.ERROR && this.ipv6CoverageState === 'unsupported_by_device'
+          ? 'unsupported_by_device'
+          : 'unknown'),
       metricsSampleSeq: this.metricsSampleSeq ?? 0,
       protectProcessNetStatus: this.protectStatus,
       activeSplitMode: this.activeSplitMode,
@@ -1404,6 +1690,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
 
+    // Never let a metrics sync overwrite an active L4 TERMINAL_FAILURE snapshot with ACTIVE / CONNECTED!
+    const inTerminalL4: boolean = this.recoveryExecutor !== null &&
+      this.recoveryExecutor.getStats().episodeStage === 'TERMINAL_FAILURE';
+    if (inTerminalL4) {
+      if (typeof this.persistReceiptsSnapshotWhenNotRunning === 'function') {
+        this.persistReceiptsSnapshotWhenNotRunning(triggerReason);
+      }
+      return;
+    }
+
     const snap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
       ExtensionLifecycleState.ACTIVE,
       Stage1ProbePhase.TUN_PROBE_ACTIVE,
@@ -1561,10 +1857,22 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       this.vpnConnection = null;
       this.currentTunFd = -1;
       if (oldConn !== null) {
-        try {
-          await oldConn.destroy();
-        } catch (_destroyErr) {
-          // continue rebuild after best-effort cleanup
+        if (typeof this.destroyConnectionOnce === 'function') {
+          const oldDestroy: SharedDestroyOutcome = await this.destroyConnectionOnce(oldConn);
+          if (!oldDestroy.ok) {
+            this.recordEvent(
+              'vpn',
+              'warn',
+              oldDestroy.errorCode,
+              `[ext] L3 rebuild opId=${operationId} oldConn.destroy() rejected code=${oldDestroy.errorCode}: ${oldDestroy.errorMessage}`
+            );
+          }
+        } else {
+          try {
+            await oldConn.destroy();
+          } catch (_destroyErr) {
+            // continue rebuild after best-effort cleanup
+          }
         }
       }
       // If L3 45s timeout -> L4 or generation rollover happened while oldConn.destroy() was pending,
@@ -1788,31 +2096,155 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   private persistReceiptsSnapshotWhenNotRunning(reason: string): void {
-    if (this.bridge === null || this.destroying) {
+    if (this.bridge === null || this.destroying || this.activeGeneration <= 0) {
       return;
     }
-    const snap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
-      this.currentTunFd >= 0 ? ExtensionLifecycleState.ACTIVE : ExtensionLifecycleState.CREATED,
-      this.currentTunFd >= 0 ? Stage1ProbePhase.TUN_PROBE_ACTIVE : Stage1ProbePhase.REQUESTING_AUTH,
-      ConnectionState.CONNECTING,
-      true
+    const existing: ExtensionRuntimeSnapshot | null = typeof this.bridge.loadExtensionSnapshot === 'function'
+      ? this.bridge.loadExtensionSnapshot()
+      : null;
+    // An older session instance must NEVER overwrite a newer session's snapshot on disk.
+    if (existing !== null && existing.generation > this.activeGeneration) {
+      return;
+    }
+    const latestReceipts: Array<RuntimeCommandReceipt> = Array.isArray(this.recentCommandReceipts)
+      ? this.recentCommandReceipts.slice()
+      : [];
+
+    if (existing !== null && existing.generation === this.activeGeneration) {
+      const existingHasError: boolean =
+        existing.lifecycleState === ExtensionLifecycleState.ERROR ||
+        existing.phase === Stage1ProbePhase.ERROR ||
+        existing.phase === Stage1ProbePhase.AUTH_DENIED ||
+        existing.connectionStateMirror === ConnectionState.FAILED ||
+        existing.connectionStateMirror === ConnectionState.ACTION_REQUIRED ||
+        existing.lastErrorCode !== 0 ||
+        (existing.coreErrorCode !== undefined && existing.coreErrorCode.length > 0);
+      const existingIsRetrying: boolean =
+        existing.connectionStateMirror === ConnectionState.RETRYING ||
+        existing.rebuildMarker !== undefined;
+      const existingIsEnded: boolean =
+        existing.lifecycleState === ExtensionLifecycleState.DESTROYED ||
+        existing.lifecycleState === ExtensionLifecycleState.TEARDOWN_STARTED ||
+        existing.connectionStateMirror === ConnectionState.DISCONNECTED;
+      const existingCoreStopped: boolean = existing.coreRunning === false;
+
+      if (existingHasError || existingIsRetrying || existingIsEnded || existingCoreStopped) {
+        const preservedRecovery: ExtensionRecoverySummary | undefined =
+          existing.recoverySummary !== undefined && existing.recoverySummary.episodeStage === 'TERMINAL_FAILURE'
+            ? existing.recoverySummary
+            : (typeof this.buildRecoverySummary === 'function'
+              ? this.buildRecoverySummary()
+              : existing.recoverySummary);
+        const preservedSnap: ExtensionRuntimeSnapshot = {
+          generation: existing.generation,
+          requestId: existing.requestId,
+          lifecycleState: existing.lifecycleState,
+          phase: existing.phase,
+          connectionStateMirror: existing.connectionStateMirror,
+          dataPlaneAttached: false,
+          coreRunning: false,
+          tunFd: existing.tunFd,
+          previousTunFd: existing.previousTunFd,
+          tunMtu: existing.tunMtu,
+          appliedAcceptIpv6: existing.appliedAcceptIpv6,
+          ipv6CoverageState: existing.ipv6CoverageState,
+          metricsSampleSeq: existing.metricsSampleSeq,
+          protectProcessNetStatus: existing.protectProcessNetStatus,
+          activeSplitMode: existing.activeSplitMode,
+          appliedSplitCount: existing.appliedSplitCount,
+          appliedTrustedApplications: Array.isArray(existing.appliedTrustedApplications)
+            ? existing.appliedTrustedApplications.slice()
+            : [],
+          appliedScopeFingerprint: existing.appliedScopeFingerprint,
+          appliedRoutingPolicy: existing.appliedRoutingPolicy,
+          appliedScopeSummary: existing.appliedScopeSummary,
+          appliedPrefsRevision: this.appliedPrefsRevision,
+          appliedUserLowPowerMode: this.userLowPowerHint,
+          appliedAutoReconnectEnabled: this.autoReconnectEnabled,
+          lastHandledCmdSeq: this.lastHandledCmdSeq,
+          lastHandledCmdAction: this.lastHandledCmdAction,
+          lastCommandReceipts: latestReceipts,
+          extensionAlive: existing.extensionAlive,
+          destroyResult: existing.destroyResult,
+          lastErrorCode: existing.lastErrorCode,
+          coreErrorCode: existing.coreErrorCode,
+          lastErrorMessage: existing.lastErrorMessage,
+          networkEpoch: existing.networkEpoch,
+          coreMetrics: existing.coreMetrics,
+          recoverySummary: preservedRecovery,
+          rebuildMarker: existing.rebuildMarker,
+          // Keep existing timestamp on terminal ERROR/DESTROYED snapshots so UI does not re-trigger error stamps.
+          updatedAtMs: (existingHasError || existingIsEnded) && existing.updatedAtMs > 0
+            ? existing.updatedAtMs
+            : Date.now(),
+          note: existing.note.length > 0 ? existing.note : reason
+        };
+        this.saveExtensionSnapshot(preservedSnap, true);
+        if (!existingIsEnded && typeof this.publishStateEvent === 'function') {
+          this.publishStateEvent(
+            existingHasError ? VPN_EVENT_CODE_ERROR : VPN_EVENT_CODE_RECOVERY,
+            preservedSnap.note
+          );
+        }
+        return;
+      }
+    }
+
+    const summary: ExtensionRecoverySummary | undefined = typeof this.buildRecoverySummary === 'function'
+      ? this.buildRecoverySummary()
+      : undefined;
+    const isTerminalL4: boolean = summary !== undefined && summary.episodeStage === 'TERMINAL_FAILURE';
+    const isRecovering: boolean = this.rebuildingTunnel === true || (
+      summary !== undefined && (
+        summary.episodeStage === 'RECOVERY_SCHEDULED' ||
+        summary.episodeStage === 'RECOVERY_IN_FLIGHT' ||
+        summary.episodeStage === 'OFFLINE_PAUSED' ||
+        summary.episodeStage === 'AWAITING_VERIFICATION'
+      )
     );
+    const lifecycle: ExtensionLifecycleState = (isTerminalL4 || isRecovering)
+      ? ExtensionLifecycleState.ERROR
+      : ExtensionLifecycleState.CREATED;
+    const phase: Stage1ProbePhase = (isTerminalL4 || isRecovering)
+      ? Stage1ProbePhase.ERROR
+      : Stage1ProbePhase.REQUESTING_AUTH;
+    const stateMirror: ConnectionState = isTerminalL4
+      ? ConnectionState.FAILED
+      : (isRecovering ? ConnectionState.RETRYING : ConnectionState.CONNECTING);
+    const snap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(lifecycle, phase, stateMirror, true);
     snap.tunFd = this.currentTunFd;
-    snap.dataPlaneAttached = this.currentTunFd >= 0 && this.coreRunning;
+    snap.coreRunning = false;
+    snap.dataPlaneAttached = false;
+    if (isTerminalL4) {
+      snap.lastErrorCode = -2005;
+      snap.coreErrorCode = 'ERR_RECOVERY_TERMINAL_L4';
+      snap.lastErrorMessage = summary !== undefined && summary.lastFailureReason.length > 0
+        ? summary.lastFailureReason
+        : reason;
+    }
     snap.note = reason;
     this.saveExtensionSnapshot(snap, true);
     if (typeof this.publishStateEvent === 'function') {
-      this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, reason);
+      this.publishStateEvent(isTerminalL4 ? VPN_EVENT_CODE_ERROR : VPN_EVENT_CODE_RECOVERY, reason);
     }
   }
 
   private handleCriticalCommandQueue(): void {
-    if (this.bridge === null) {
+    if (this.bridge === null || this.destroying) {
       return;
+    }
+    if (this.activeGeneration > 0 && typeof this.bridge.loadExtensionSnapshot === 'function') {
+      const diskSnap: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+      if (diskSnap.generation > this.activeGeneration) {
+        return;
+      }
     }
     this.syncRuntimePreferencesFromBridge('critical_queue_piggyback', true);
     const queueDoc: CriticalCommandQueueDocument = this.bridge.loadCriticalCommandQueue();
     if (queueDoc.entries.length === 0) {
+      return;
+    }
+    if (this.activeGeneration > 0 && queueDoc.generation > this.activeGeneration) {
       return;
     }
     const receiptBefore: string = typeof this.buildReceiptFingerprint === 'function'
@@ -1901,6 +2333,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   private processSingleUiRuntimeCommand(cmd: UiRuntimeCommand, isCriticalQueue: boolean): boolean {
+    if (this.activeGeneration > 0 && cmd.generation > this.activeGeneration) {
+      // Never let a dying older session reject or overwrite a newer session's command.
+      return false;
+    }
     // The two files can arrive in either order, including after a transient read failure.
     // Only another critical command can make a FIFO entry stale within the same UI.
     const critical: boolean = cmd.action !== 'SYNC_METRICS';
@@ -2036,16 +2472,31 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         cmd.recoveryReason ?? 'ui_triggered_recovery',
         this.coreRunning ? 'LEVEL_1_OUTBOUND_RESET' : 'LEVEL_2_CORE_RESTART'
       );
+      const recStatsAfter: GradedRecoveryStats = this.recoveryExecutor.getStats();
+      // Distinguish genuine rejection (terminal L4 / disabled / stopped) from active deferral/coalescing
+      // (OFFLINE_PAUSED, RECOVERY_SCHEDULED, RECOVERY_IN_FLIGHT) so Controller does NOT falsely enter FAILED!
+      const acceptedOrDeferred: boolean = outcome.scheduled || (
+        recStatsAfter.hasActiveFault && (
+          recStatsAfter.episodeStage === 'OFFLINE_PAUSED' ||
+          recStatsAfter.episodeStage === 'RECOVERY_SCHEDULED' ||
+          recStatsAfter.episodeStage === 'RECOVERY_IN_FLIGHT'
+        )
+      );
+      const receiptDetail: string = outcome.scheduled
+        ? `tier=${outcome.tier}:delayMs=${outcome.delayMs}:stage=${recStatsAfter.episodeStage}`
+        : (acceptedOrDeferred
+          ? `deferred:${recStatsAfter.episodeStage}:tier=${outcome.tier}`
+          : `rejected:${recStatsAfter.episodeStage}:tier=${outcome.tier}`);
       this.recordCommandReceipt(
         cmd,
-        outcome.scheduled ? 'accepted' : 'rejected',
-        `tier=${outcome.tier}:delayMs=${outcome.delayMs}`
+        acceptedOrDeferred ? 'accepted' : 'rejected',
+        receiptDetail
       );
       this.recordEvent(
         'vpn',
         'warn',
         0,
-        `[ext] TRIGGER_GRADED_RECOVERY tier=${outcome.tier} delayMs=${outcome.delayMs} scheduled=${outcome.scheduled}`
+        `[ext] TRIGGER_GRADED_RECOVERY tier=${outcome.tier} delayMs=${outcome.delayMs} scheduled=${outcome.scheduled} stage=${recStatsAfter.episodeStage}`
       );
       return true;
     }
@@ -2127,6 +2578,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
   private registerPowerAndThermalObservers(): void {
     this.unregisterPowerAndThermalObservers();
+    const mySubSeq: number = ++this.powerSubSeq;
     try {
       const subInfo: commonEventManager.CommonEventSubscribeInfo = {
         events: [
@@ -2143,14 +2595,14 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
             this.recordEvent('power', 'warn', createErr?.code ?? -1, '[ext] createSubscriber for power/screen/thermal failed');
             return;
           }
-          if (this.destroying) {
+          if (this.destroying || mySubSeq !== this.powerSubSeq) {
             return;
           }
           this.powerEventSubscriber = subscriber;
           commonEventManager.subscribe(
             subscriber,
             (subErr: BusinessError, data: commonEventManager.CommonEventData) => {
-              if (subErr || this.destroying) {
+              if (subErr || this.destroying || mySubSeq !== this.powerSubSeq) {
                 return;
               }
               const evName: string = data?.event ?? 'unknown';
@@ -2191,6 +2643,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   private unregisterPowerAndThermalObservers(): void {
+    this.powerSubSeq += 1;
     if (this.powerEventSubscriber !== null) {
       const sub: commonEventManager.CommonEventSubscriber = this.powerEventSubscriber;
       this.powerEventSubscriber = null;

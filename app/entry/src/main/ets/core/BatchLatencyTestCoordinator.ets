@@ -1,3 +1,5 @@
+import type { StoredProfileMeta } from './ProfileStore';
+
 export type BatchLatencyItemStatus =
   | 'pending'
   | 'testing'
@@ -43,6 +45,49 @@ export interface BatchLatencyProgress {
   timeoutCount: number;
   failedCount: number;
   results: Array<BatchLatencyItemResult>;
+}
+
+/**
+ * Decides WHICH nodes a manual batch test covers. Two scopes exist and must never be confused:
+ * - a subscription: every saved node of that source, whatever the list's search box or
+ *   "reachable only" filter currently shows (untested and failed nodes are the point of a re-test);
+ * - the current filter: exactly the nodes the list shows right now.
+ */
+export class BatchLatencyScope {
+  public static collectSourceProfileIds(
+    allSavedNodes: Array<StoredProfileMeta>,
+    sourceId: string
+  ): Array<string> {
+    const wanted: string = sourceId.trim();
+    const out: Array<string> = [];
+    if (wanted.length === 0) {
+      return out;
+    }
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < allSavedNodes.length; i++) {
+      const item: StoredProfileMeta = allSavedNodes[i];
+      if (item.sourceId !== wanted || item.profileId.length === 0 || seen.has(item.profileId)) {
+        continue;
+      }
+      seen.add(item.profileId);
+      out.push(item.profileId);
+    }
+    return out;
+  }
+
+  public static collectFilteredProfileIds(filteredNodes: Array<StoredProfileMeta>): Array<string> {
+    const out: Array<string> = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < filteredNodes.length; i++) {
+      const id: string = filteredNodes[i].profileId;
+      if (id.length === 0 || seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  }
 }
 
 export class LatencyCancelToken {

@@ -8,6 +8,8 @@ import type {
 } from '../core/EncryptedBackupService';
 import { LocaleManager } from '../core/LocaleManager';
 import type { AppLanguagePreference, LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
+import { FAILOVER_MAX_CANDIDATES } from '../core/NodeFailoverPolicy';
+import type { NodeFailoverDisabledReasonCode } from '../core/NodeFailoverPolicy';
 import type { StoredProfileMeta } from '../core/ProfileStore';
 import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
 import type { ResponsiveLayoutMetrics } from '../core/ResponsiveLayoutPolicy';
@@ -40,17 +42,50 @@ export struct SettingsTabView {
   @Prop quickSurfaceStatusText: string = '已就绪（桌面卡片/实况窗待真机验证，不可用时自动退回标准通知）';
   @Prop appVersionDisplay: string = '版本未获取';
   @Prop settingsFeedbackText: string = '';
+  @Prop settingsFeedbackIsError: boolean = false;
   @Prop isDebugBuild: boolean = false;
   @Prop availableNodes: Array<StoredProfileMeta> = [];
+  // Node failover card: the saved switch, ordered backups, pin, and what happened last.
+  @Prop failoverEnabled: boolean = false;
+  @Prop failoverPinned: boolean = false;
+  @Prop failoverCanEnable: boolean = false;
+  @Prop failoverDisabledReasonCode: NodeFailoverDisabledReasonCode = 'NO_BACKUP_CANDIDATE';
+  @Prop failoverCurrentPrimaryId: string = '';
+  @Prop failoverSwitchSyncRev: number = 0;
+  @Prop failoverPinSyncRev: number = 0;
+  @Prop smartFastestOptIn: boolean = false;
+  @Prop smartFastestSyncRev: number = 0;
+  @Prop ipv6DualStackEnabled: boolean = false;
+  @Prop ipv6DualStackSyncRev: number = 0;
+  @Prop ipv6CoverageNote: string = '';
+  @Prop failoverFeedbackText: string = '';
+  @Prop failoverFeedbackIsError: boolean = false;
+  @Prop failoverCandidateNodes: Array<StoredProfileMeta> = [];
+  @Prop failoverAddableNodes: Array<StoredProfileMeta> = [];
+  @Prop failoverStatusText: string = '';
+  @Prop failoverLastSwitchText: string = '';
+  @Prop failoverCurrentNodeText: string = '';
   @Prop backupBusy: boolean = false;
   @Prop backupExportSummaryText: string = '';
   @Prop backupStatusText: string = '';
   @Prop backupStatusIsError: boolean = false;
+  @Prop pendingRestoreReconnectNotice: string = '';
   @Prop @Watch('onBackupPreviewChanged') backupRestorePreview: BackupRestorePreviewResult | null = null;
 
   onToggleAllowBackground: (enabled: boolean) => void = () => {};
   onToggleLowPower: (enabled: boolean) => void = () => {};
   onToggleAutoReconnect: (enabled: boolean) => void = () => {};
+  onSetNodeFailoverEnabled: (enabled: boolean) => void = () => {};
+  onAddNodeFailoverCandidate: (profileId: string) => void = () => {};
+  onMoveNodeFailoverCandidate: (profileId: string, delta: number) => void = () => {};
+  onRemoveNodeFailoverCandidate: (profileId: string) => void = () => {};
+  onSetNodeFailoverPinned: (pinned: boolean) => void = () => {};
+  onToggleSmartFastestOptIn: (enabled: boolean) => void = () => {};
+  onToggleIpv6DualStack: (enabled: boolean) => void = () => {};
+  onOpenProfilesTab: () => void = () => {};
+  @State private showFailoverAddList: boolean = false;
+  @State private failoverAddSearchQuery: string = '';
+  @State private failoverAddVisibleLimit: number = 20;
   onSelectThemePreference: (pref: AppThemePreference) => void = () => {};
   onSelectLanguagePreference: (pref: AppLanguagePreference) => void = () => {};
   onExportBackupToFile: (passphrase: string) => void = () => {};
@@ -196,6 +231,51 @@ export struct SettingsTabView {
 
   private t(): LocalizedStringsBundle {
     return LocaleManager.getBundle(this.locale);
+  }
+
+  private failoverSwitchRenderKeys(): Array<string> {
+    return [`fo_sw_${this.failoverEnabled ? '1' : '0'}_${this.failoverSwitchSyncRev}`];
+  }
+
+  private failoverPinRenderKeys(): Array<string> {
+    return [`fo_pin_${this.failoverPinned ? '1' : '0'}_${this.failoverPinSyncRev}`];
+  }
+
+  private smartFastestRenderKeys(): Array<string> {
+    return [`smart_fast_${this.smartFastestOptIn ? '1' : '0'}_${this.smartFastestSyncRev}`];
+  }
+
+  private ipv6DualStackRenderKeys(): Array<string> {
+    return [`ipv6_ds_${this.ipv6DualStackEnabled ? '1' : '0'}_${this.ipv6DualStackSyncRev}`];
+  }
+
+  private failoverDisabledGuidanceText(): string {
+    return this.failoverDisabledReasonCode === 'ONLY_CURRENT_PRIMARY'
+      ? this.t().failoverOnlyPrimaryHint
+      : this.t().failoverAddFirstHint;
+  }
+
+  private filteredFailoverAddableNodes(): Array<StoredProfileMeta> {
+    const q: string = this.failoverAddSearchQuery.trim().toLowerCase();
+    if (q.length === 0) {
+      return this.failoverAddableNodes;
+    }
+    return this.failoverAddableNodes.filter((n: StoredProfileMeta): boolean => {
+      return n.name.toLowerCase().indexOf(q) >= 0 || n.regionTag.toLowerCase().indexOf(q) >= 0;
+    });
+  }
+
+  private visibleFailoverAddableNodes(): Array<StoredProfileMeta> {
+    const all: Array<StoredProfileMeta> = this.filteredFailoverAddableNodes();
+    const limit: number = this.failoverAddVisibleLimit > 0 ? this.failoverAddVisibleLimit : 20;
+    return all.length > limit ? all.slice(0, limit) : all;
+  }
+
+  private failoverSwitchAccessibilityText(): string {
+    if (!this.failoverCanEnable && !this.failoverEnabled) {
+      return `${this.t().failoverSwitchLabel}：${this.failoverDisabledGuidanceText()}`;
+    }
+    return `${this.t().failoverSwitchLabel}：${this.failoverStatusText}`;
   }
 
   private themeSummarySubtitle(): string {
@@ -369,12 +449,16 @@ export struct SettingsTabView {
             Text(this.settingsFeedbackText)
               .fontSize(12)
               .lineHeight(18)
-              .fontColor(this.palette().successGreen)
+              .fontColor(this.settingsFeedbackIsError ? this.palette().errorRed : this.palette().successGreen)
               .width('100%')
               .padding(12)
-              .backgroundColor(this.palette().successBg)
-              .border({ width: 1, color: this.palette().successGreen })
+              .backgroundColor(this.settingsFeedbackIsError ? this.palette().errorBg : this.palette().successBg)
+              .border({
+                width: 1,
+                color: this.settingsFeedbackIsError ? this.palette().errorBorder : this.palette().successGreen
+              })
               .borderRadius(ThemeMetrics.INNER_RADIUS)
+              .accessibilityText(this.settingsFeedbackText)
           }
 
           // Section 1: Appearance Theme & Language Selector
@@ -595,6 +679,332 @@ export struct SettingsTabView {
               .alignItems(VerticalAlign.Center)
             }
             .width('100%')
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderHairline })
+            .borderRadius(ThemeMetrics.CARD_RADIUS)
+            .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
+          }
+          .width('100%')
+
+          // Section 2b: Node failover. Opt-in; only the user's ordered backups are ever used; pin pauses it.
+          Column({ space: 6 }) {
+            this.buildSectionEyebrow(this.t().failoverTitle)
+
+            Column({ space: 10 }) {
+              Row({ space: 12 }) {
+                Column({ space: 3 }) {
+                  Text(this.t().failoverSwitchLabel)
+                    .fontSize(15).fontWeight(600).fontColor(this.palette().textPrimary)
+                  Text(this.t().failoverDesc)
+                    .fontSize(11).lineHeight(16).fontColor(this.palette().textMuted)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                ForEach(this.failoverSwitchRenderKeys(), (_swKey: string) => {
+                  Toggle({ type: ToggleType.Switch, isOn: this.failoverEnabled })
+                    .selectedColor(this.palette().primaryBlue)
+                    .enabled(this.failoverCanEnable || this.failoverEnabled)
+                    .opacity((this.failoverCanEnable || this.failoverEnabled) ? 1.0 : 0.45)
+                    .accessibilityText(this.failoverSwitchAccessibilityText())
+                    .onChange((isOn: boolean) => {
+                      if (isOn !== this.failoverEnabled) {
+                        this.onSetNodeFailoverEnabled(isOn);
+                      }
+                    })
+                }, (swKey: string) => swKey)
+              }
+              .width('100%')
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+              .alignItems(VerticalAlign.Center)
+
+              if (!this.failoverCanEnable) {
+                Column({ space: 8 }) {
+                  Text(this.failoverDisabledGuidanceText())
+                    .fontSize(12)
+                    .lineHeight(18)
+                    .fontWeight(600)
+                    .fontColor(this.palette().warnAmber)
+                    .width('100%')
+                    .accessibilityText(this.failoverDisabledGuidanceText())
+                  if (this.failoverAddableNodes.length > 0 && this.failoverCandidateNodes.length < FAILOVER_MAX_CANDIDATES) {
+                    Button(this.t().failoverAddCandidate)
+                      .width('100%')
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                      .fontSize(12)
+                      .fontWeight(600)
+                      .fontColor(this.palette().glowBlue)
+                      .backgroundColor(this.palette().activeBlueBg)
+                      .borderRadius(ThemeMetrics.PILL_RADIUS)
+                      .accessibilityText(this.t().failoverAddCandidate)
+                      .onClick(() => {
+                        this.showFailoverAddList = true;
+                      })
+                  } else {
+                    Button(this.t().failoverOpenProfilesToAdd)
+                      .width('100%')
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                      .fontSize(12)
+                      .fontWeight(600)
+                      .fontColor(this.palette().glowBlue)
+                      .backgroundColor(this.palette().activeBlueBg)
+                      .borderRadius(ThemeMetrics.PILL_RADIUS)
+                      .accessibilityText(this.t().failoverOpenProfilesToAdd)
+                      .onClick(() => {
+                        this.onOpenProfilesTab();
+                      })
+                  }
+                }
+                .width('100%')
+                .padding(10)
+                .backgroundColor(this.palette().warnBg)
+                .border({ width: 1, color: this.palette().warnAmber })
+                .borderRadius(ThemeMetrics.INNER_RADIUS)
+              }
+
+              if (this.failoverFeedbackText.length > 0) {
+                Text(this.failoverFeedbackText)
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor(this.failoverFeedbackIsError ? this.palette().errorRed : this.palette().textSecondary)
+                  .width('100%')
+                  .padding(10)
+                  .backgroundColor(this.failoverFeedbackIsError ? this.palette().errorBg : this.palette().bgCardSubtle)
+                  .border({
+                    width: 1,
+                    color: this.failoverFeedbackIsError ? this.palette().errorBorder : this.palette().borderHairline
+                  })
+                  .borderRadius(ThemeMetrics.INNER_RADIUS)
+                  .accessibilityText(this.failoverFeedbackText)
+              }
+
+              Text(this.failoverCurrentNodeText)
+                .fontSize(12).lineHeight(18).fontColor(this.palette().textSecondary).width('100%')
+              Text(this.failoverStatusText)
+                .fontSize(12).lineHeight(18).fontColor(this.palette().textSecondary).width('100%')
+                .accessibilityText(this.failoverStatusText)
+              Text(this.failoverLastSwitchText)
+                .fontSize(11).lineHeight(17).fontColor(this.palette().textMuted).width('100%')
+                .accessibilityText(this.failoverLastSwitchText)
+
+              Divider().color(this.palette().dividerColor).strokeWidth(0.5)
+
+              Text(this.t().failoverCandidatesTitle)
+                .fontSize(13).fontWeight(600).fontColor(this.palette().textPrimary).width('100%')
+              if (this.failoverCandidateNodes.length === 0) {
+                Text(this.t().failoverCandidatesEmpty)
+                  .fontSize(11).lineHeight(16).fontColor(this.palette().textMuted).width('100%')
+              } else {
+                ForEach(this.failoverCandidateNodes, (node: StoredProfileMeta, index: number) => {
+                  // Name on its own line and the buttons below it, so nothing overflows on a small screen.
+                  Column({ space: 6 }) {
+                    Text(
+                      node.profileId === this.failoverCurrentPrimaryId
+                        ? `${index + 1}. ${node.name} · ${this.t().failoverCurrentPrimaryBadge}`
+                        : `${index + 1}. ${node.name}`
+                    )
+                      .fontSize(13)
+                      .fontColor(this.palette().textPrimary)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                    Row({ space: 8 }) {
+                      Button(this.t().failoverMoveUp)
+                        .fontSize(12)
+                        .fontColor(this.palette().glowBlue)
+                        .backgroundColor(this.palette().activeBlueBg)
+                        .borderRadius(999)
+                        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN, minWidth: 64 })
+                        .enabled(index > 0)
+                        .accessibilityText(`${node.name}: ${this.t().failoverMoveUp}`)
+                        .onClick(() => {
+                          this.onMoveNodeFailoverCandidate(node.profileId, -1);
+                        })
+                      Button(this.t().failoverMoveDown)
+                        .fontSize(12)
+                        .fontColor(this.palette().glowBlue)
+                        .backgroundColor(this.palette().activeBlueBg)
+                        .borderRadius(999)
+                        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN, minWidth: 64 })
+                        .enabled(index < this.failoverCandidateNodes.length - 1)
+                        .accessibilityText(`${node.name}: ${this.t().failoverMoveDown}`)
+                        .onClick(() => {
+                          this.onMoveNodeFailoverCandidate(node.profileId, 1);
+                        })
+                      Button(this.t().failoverRemove)
+                        .fontSize(12)
+                        .fontColor(this.palette().errorRed)
+                        .backgroundColor(this.palette().bgCardSubtle)
+                        .borderRadius(999)
+                        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN, minWidth: 64 })
+                        .accessibilityText(`${node.name}: ${this.t().failoverRemove}`)
+                        .onClick(() => {
+                          this.onRemoveNodeFailoverCandidate(node.profileId);
+                        })
+                    }
+                    .width('100%')
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start)
+                }, (node: StoredProfileMeta, index: number) => `${node.profileId}_${index}_${this.failoverCandidateNodes.length}`)
+              }
+
+              if (this.failoverAddableNodes.length > 0 && this.failoverCandidateNodes.length < FAILOVER_MAX_CANDIDATES) {
+                Button(this.t().failoverAddCandidate)
+                  .width('100%')
+                  .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                  .fontSize(13)
+                  .fontWeight(600)
+                  .fontColor(this.palette().glowBlue)
+                  .backgroundColor(this.palette().activeBlueBg)
+                  .borderRadius(ThemeMetrics.INNER_RADIUS)
+                  .accessibilityText(this.t().failoverAddCandidate)
+                  .onClick(() => {
+                    this.showFailoverAddList = !this.showFailoverAddList;
+                  })
+                if (this.showFailoverAddList) {
+                  Text(LocaleManager.fillCount(this.t().failoverAddListTitle, FAILOVER_MAX_CANDIDATES))
+                    .fontSize(11).lineHeight(16).fontColor(this.palette().textMuted).width('100%')
+                  if (this.failoverAddableNodes.length > 8) {
+                    TextInput({
+                      placeholder: this.t().failoverAddSearchPlaceholder,
+                      text: this.failoverAddSearchQuery
+                    })
+                      .width('100%')
+                      .height(40)
+                      .fontSize(13)
+                      .fontColor(this.palette().textPrimary)
+                      .placeholderColor(this.palette().textHint)
+                      .backgroundColor(this.palette().bgCardSubtle)
+                      .borderRadius(ThemeMetrics.INNER_RADIUS)
+                      .accessibilityText(this.t().failoverAddSearchPlaceholder)
+                      .onChange((val: string) => {
+                        this.failoverAddSearchQuery = val;
+                        this.failoverAddVisibleLimit = 20;
+                      })
+                  }
+                  ForEach(this.visibleFailoverAddableNodes(), (node: StoredProfileMeta) => {
+                    Text(`＋ ${node.name}`)
+                      .fontSize(13)
+                      .fontColor(this.palette().textPrimary)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                      .padding({ left: 10, right: 10 })
+                      .backgroundColor(this.palette().bgCardSubtle)
+                      .borderRadius(ThemeMetrics.INNER_RADIUS)
+                      .accessibilityText(`${this.t().failoverAddCandidate}: ${node.name}`)
+                      .onClick(() => {
+                        this.onAddNodeFailoverCandidate(node.profileId);
+                      })
+                  }, (node: StoredProfileMeta) => node.profileId)
+                  if (this.filteredFailoverAddableNodes().length > this.visibleFailoverAddableNodes().length) {
+                    Button(LocaleManager.fillCount(
+                      this.t().failoverShowMoreCandidates,
+                      this.filteredFailoverAddableNodes().length - this.visibleFailoverAddableNodes().length
+                    ))
+                      .width('100%')
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                      .fontSize(12)
+                      .fontWeight(600)
+                      .fontColor(this.palette().glowBlue)
+                      .backgroundColor(this.palette().activeBlueBg)
+                      .borderRadius(ThemeMetrics.INNER_RADIUS)
+                      .onClick(() => {
+                        this.failoverAddVisibleLimit += 20;
+                      })
+                  }
+                }
+              }
+
+              Divider().color(this.palette().dividerColor).strokeWidth(0.5)
+
+              Row({ space: 12 }) {
+                Column({ space: 3 }) {
+                  Text(this.t().failoverPinLabel)
+                    .fontSize(14).fontWeight(600).fontColor(this.palette().textPrimary)
+                  Text(this.t().failoverPinDesc)
+                    .fontSize(11).lineHeight(16).fontColor(this.palette().textMuted)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                ForEach(this.failoverPinRenderKeys(), (_pinKey: string) => {
+                  Toggle({ type: ToggleType.Switch, isOn: this.failoverPinned })
+                    .selectedColor(this.palette().primaryBlue)
+                    .accessibilityText(this.t().failoverPinLabel)
+                    .onChange((isOn: boolean) => {
+                      if (isOn !== this.failoverPinned) {
+                        this.onSetNodeFailoverPinned(isOn);
+                      }
+                    })
+                }, (pinKey: string) => pinKey)
+              }
+              .width('100%')
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+              .alignItems(VerticalAlign.Center)
+
+              Divider().color(this.palette().dividerColor).strokeWidth(0.5)
+
+              Row({ space: 12 }) {
+                Column({ space: 3 }) {
+                  Text(this.t().smartPickOptInTitle)
+                    .fontSize(14).fontWeight(600).fontColor(this.palette().textPrimary)
+                  Text(this.t().smartPickOptInDesc)
+                    .fontSize(11).lineHeight(16).fontColor(this.palette().textMuted)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                ForEach(this.smartFastestRenderKeys(), (_sfKey: string) => {
+                  Toggle({ type: ToggleType.Switch, isOn: this.smartFastestOptIn })
+                    .selectedColor(this.palette().primaryBlue)
+                    .accessibilityText(this.t().smartPickOptInTitle)
+                    .onChange((isOn: boolean) => {
+                      if (isOn !== this.smartFastestOptIn) {
+                        this.onToggleSmartFastestOptIn(isOn);
+                      }
+                    })
+                }, (sfKey: string) => sfKey)
+              }
+              .width('100%')
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+              .alignItems(VerticalAlign.Center)
+
+              Divider().color(this.palette().dividerColor).strokeWidth(0.5)
+
+              Row({ space: 12 }) {
+                Column({ space: 3 }) {
+                  Text(this.t().ipv6DualStackTitle)
+                    .fontSize(14).fontWeight(600).fontColor(this.palette().textPrimary)
+                  Text(this.t().ipv6DualStackDesc)
+                    .fontSize(11).lineHeight(16).fontColor(this.palette().textMuted)
+                  if (this.ipv6CoverageNote.length > 0) {
+                    Text(this.ipv6CoverageNote)
+                      .fontSize(10).lineHeight(15).fontColor(this.palette().textHint)
+                  }
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                ForEach(this.ipv6DualStackRenderKeys(), (_v6Key: string) => {
+                  Toggle({ type: ToggleType.Switch, isOn: this.ipv6DualStackEnabled })
+                    .selectedColor(this.palette().primaryBlue)
+                    .accessibilityText(this.t().ipv6DualStackTitle)
+                    .onChange((isOn: boolean) => {
+                      if (isOn !== this.ipv6DualStackEnabled) {
+                        this.onToggleIpv6DualStack(isOn);
+                      }
+                    })
+                }, (v6Key: string) => v6Key)
+              }
+              .width('100%')
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+              .alignItems(VerticalAlign.Center)
+            }
+            .width('100%')
+            .padding(ThemeMetrics.CARD_PAD)
             .backgroundColor(this.palette().bgCard)
             .border({ width: 1, color: this.palette().borderHairline })
             .borderRadius(ThemeMetrics.CARD_RADIUS)
@@ -974,6 +1384,21 @@ export struct SettingsTabView {
                       .lineHeight(16)
                       .fontColor(this.backupStatusIsError ? this.palette().errorRed : this.palette().successGreen)
                       .width('100%')
+                      .accessibilityText(this.backupStatusText)
+                  }
+
+                  if (this.pendingRestoreReconnectNotice.length > 0) {
+                    Text(this.pendingRestoreReconnectNotice)
+                      .fontSize(11)
+                      .lineHeight(16)
+                      .fontWeight(600)
+                      .fontColor(this.palette().warnAmber)
+                      .width('100%')
+                      .padding(8)
+                      .backgroundColor(this.palette().warnBg)
+                      .border({ width: 1, color: this.palette().warnAmber })
+                      .borderRadius(8)
+                      .accessibilityText(this.pendingRestoreReconnectNotice)
                   }
 
                   if (this.backupExportSummaryText.length > 0) {

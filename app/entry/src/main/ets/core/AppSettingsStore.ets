@@ -7,6 +7,11 @@ export const SETTINGS_STORAGE_KEY: string = 'linkflow_settings_v1.json';
 export type AppThemeMode = 'dark' | 'light';
 export type AppThemePreference = 'system' | 'light' | 'dark';
 
+export interface SettingsToggleWriteResult {
+  ok: boolean;
+  snapshot: AppSettingsDocument;
+}
+
 export interface AppSettingsDocument {
   schemaVersion: number;
   allowBackgroundRun: boolean;
@@ -17,6 +22,10 @@ export interface AppSettingsDocument {
   themePreference: AppThemePreference;
   themeMode: AppThemeMode;
   languagePreference?: AppLanguagePreference;
+  /** Daily Feature 8: strictly opt-in (default false) smart fastest node check before manual connect. */
+  smartFastestAutoOnManualConnect?: boolean;
+  /** Daily Feature 10: strictly opt-in (default false) IPv6 dual-stack tunnel mode. */
+  ipv6DualStackEnabled?: boolean;
   updatedAtMs: number;
 }
 
@@ -41,6 +50,8 @@ export class AppSettingsStore {
       themePreference: 'system',
       themeMode: 'dark',
       languagePreference: 'system',
+      smartFastestAutoOnManualConnect: false,
+      ipv6DualStackEnabled: false,
       updatedAtMs: 0
     };
   }
@@ -106,6 +117,8 @@ export class AppSettingsStore {
         themePreference: pref,
         themeMode: themeVal,
         languagePreference: langPref,
+        smartFastestAutoOnManualConnect: parsed.smartFastestAutoOnManualConnect === true,
+        ipv6DualStackEnabled: parsed.ipv6DualStackEnabled === true,
         updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : 0
       };
     } catch (_err) {
@@ -125,6 +138,8 @@ export class AppSettingsStore {
       themePreference: this.state.themePreference,
       themeMode: this.state.themeMode,
       languagePreference: this.state.languagePreference ?? 'system',
+      smartFastestAutoOnManualConnect: this.state.smartFastestAutoOnManualConnect === true,
+      ipv6DualStackEnabled: this.state.ipv6DualStackEnabled === true,
       updatedAtMs: this.state.updatedAtMs
     };
   }
@@ -183,8 +198,39 @@ export class AppSettingsStore {
     if (!Number.isInteger(mtu) || mtu < 576 || mtu > 1500) {
       return false;
     }
+    const prevMtu: number = this.state.mtu;
+    const prevUpdated: number = this.state.updatedAtMs;
     this.state.mtu = mtu;
-    return this.persist();
+    if (!this.persist()) {
+      this.state.mtu = prevMtu;
+      this.state.updatedAtMs = prevUpdated;
+      return false;
+    }
+    return true;
+  }
+
+  public setSmartFastestAutoOnManualConnectDetailed(enabled: boolean): SettingsToggleWriteResult {
+    const prevVal: boolean = this.state.smartFastestAutoOnManualConnect === true;
+    const prevUpdated: number = this.state.updatedAtMs;
+    this.state.smartFastestAutoOnManualConnect = enabled === true;
+    if (!this.persist()) {
+      this.state.smartFastestAutoOnManualConnect = prevVal;
+      this.state.updatedAtMs = prevUpdated;
+      return { ok: false, snapshot: this.getSnapshot() };
+    }
+    return { ok: true, snapshot: this.getSnapshot() };
+  }
+
+  public setIpv6DualStackEnabledDetailed(enabled: boolean): SettingsToggleWriteResult {
+    const prevVal: boolean = this.state.ipv6DualStackEnabled === true;
+    const prevUpdated: number = this.state.updatedAtMs;
+    this.state.ipv6DualStackEnabled = enabled === true;
+    if (!this.persist()) {
+      this.state.ipv6DualStackEnabled = prevVal;
+      this.state.updatedAtMs = prevUpdated;
+      return { ok: false, snapshot: this.getSnapshot() };
+    }
+    return { ok: true, snapshot: this.getSnapshot() };
   }
 
   public restoreSnapshot(doc: AppSettingsDocument): boolean {
@@ -213,6 +259,12 @@ export class AppSettingsStore {
       themeMode: nextMode,
       languagePreference: nextLang,
       mtu: nextMtu,
+      smartFastestAutoOnManualConnect: typeof doc.smartFastestAutoOnManualConnect === 'boolean'
+        ? doc.smartFastestAutoOnManualConnect
+        : (prev.smartFastestAutoOnManualConnect === true),
+      ipv6DualStackEnabled: typeof doc.ipv6DualStackEnabled === 'boolean'
+        ? doc.ipv6DualStackEnabled
+        : (prev.ipv6DualStackEnabled === true),
       updatedAtMs: Date.now()
     };
 
@@ -242,6 +294,9 @@ export class AppSettingsStore {
     if (isSessionActive) {
       if (priorSettings.mtu !== nextSettings.mtu) {
         deferredReconnectFields.push('mtu');
+      }
+      if ((priorSettings.ipv6DualStackEnabled === true) !== (nextSettings.ipv6DualStackEnabled === true)) {
+        deferredReconnectFields.push('ipv6_dual_stack');
       }
       if (hasPendingSplitChanges) {
         deferredReconnectFields.push('split_scope');

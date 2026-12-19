@@ -81,6 +81,17 @@ export interface QuickSurfaceInput {
   liveViewPermissionGranted: boolean;
   liveViewVpnSceneApproved?: boolean;
   liveViewUnavailableReason?: LiveViewUnavailableReason;
+  /** False when no node is currently selected (e.g. fresh install or after deleting the selected node). */
+  hasSelectedProfile?: boolean;
+}
+
+interface PersistedProfileIdRef {
+  profileId?: string;
+}
+
+interface PersistedProfileSelectionDoc {
+  selectedProfileId?: string;
+  profiles?: Array<PersistedProfileIdRef>;
 }
 
 interface ActiveFormsStoreDoc {
@@ -228,13 +239,36 @@ export class WidgetAndLiveViewAdapter {
     return `${pad(h)}:${pad(m)}:${pad(s)}`;
   }
 
+  public static hasPersistedSelectedProfile(storage: JsonStorageBackend): boolean {
+    const raw: string | null = storage.readText('linkflow_profiles_v1.json');
+    if (raw === null || raw.trim().length === 0) {
+      return false;
+    }
+    try {
+      const parsed: PersistedProfileSelectionDoc = JSON.parse(raw) as PersistedProfileSelectionDoc;
+      const selId: string = typeof parsed.selectedProfileId === 'string' ? parsed.selectedProfileId.trim() : '';
+      if (selId.length === 0 || !Array.isArray(parsed.profiles)) {
+        return false;
+      }
+      for (let i = 0; i < parsed.profiles.length; i++) {
+        if (parsed.profiles[i].profileId === selId) {
+          return true;
+        }
+      }
+      return false;
+    } catch (_err) {
+      return false;
+    }
+  }
+
   public static buildDesktopWidgetData(input: QuickSurfaceInput, nowMs: number = Date.now()): DesktopWidgetCardData {
     const l: LocalizedStringsBundle = LocaleManager.getBundle(input.locale);
     const isLiveConnected: boolean = !input.isVerifying && input.state === ConnectionState.CONNECTED;
+    const hasSelected: boolean = input.hasSelectedProfile !== false;
 
     let statusText: string = l.statusDisconnected;
-    let primaryAction: QuickSurfaceActionKind = 'connect';
-    let primaryActionLabel: string = l.connectAction;
+    let primaryAction: QuickSurfaceActionKind = hasSelected ? 'connect' : 'open_app';
+    let primaryActionLabel: string = hasSelected ? l.connectAction : l.failoverWidgetChooseNode;
 
     if (input.isVerifying) {
       statusText = l.statusVerifying;
@@ -262,13 +296,14 @@ export class WidgetAndLiveViewAdapter {
       primaryActionLabel = l.recheckAction;
     } else if (input.state === ConnectionState.FAILED) {
       statusText = l.statusFailed;
-      primaryAction = 'reconnect';
-      primaryActionLabel = l.notifReconnectBtn;
+      primaryAction = hasSelected ? 'reconnect' : 'open_app';
+      primaryActionLabel = hasSelected ? l.notifReconnectBtn : l.failoverWidgetChooseNode;
     }
 
-    const cleanScope: string = input.scopeCompactTag.trim().length > 0
-      ? input.scopeCompactTag.trim()
-      : l.splitAutoModeDesc;
+    const cleanScope: string = !hasSelected && !input.isVerifying && !isLiveConnected &&
+      (input.state === ConnectionState.DISCONNECTED || input.state === ConnectionState.FAILED)
+      ? l.profilesChooseBeforeConnecting
+      : (input.scopeCompactTag.trim().length > 0 ? input.scopeCompactTag.trim() : l.splitAutoModeDesc);
 
     return {
       state: input.isVerifying ? ConnectionState.CONNECTING : input.state,
@@ -335,7 +370,8 @@ export class WidgetAndLiveViewAdapter {
     extSnap: ExtensionRuntimeSnapshot,
     locale: ResolvedAppLocale,
     isDark: boolean,
-    nowMs: number = Date.now()
+    nowMs: number = Date.now(),
+    hasSelectedProfile: boolean = true
   ): FormBindingPayload {
     const l: LocalizedStringsBundle = LocaleManager.getBundle(locale);
     const connState: ConnectionState = reconciled.connectionStateMirror;
@@ -355,7 +391,8 @@ export class WidgetAndLiveViewAdapter {
         locale: locale,
         liveViewApiAvailable: false,
         liveViewPermissionGranted: false,
-        liveViewVpnSceneApproved: false
+        liveViewVpnSceneApproved: false,
+        hasSelectedProfile: hasSelectedProfile
       }, nowMs);
       return WidgetAndLiveViewAdapter.toFormBindingPayload(card, isDark);
     }
@@ -370,7 +407,8 @@ export class WidgetAndLiveViewAdapter {
         locale: locale,
         liveViewApiAvailable: false,
         liveViewPermissionGranted: false,
-        liveViewVpnSceneApproved: false
+        liveViewVpnSceneApproved: false,
+        hasSelectedProfile: hasSelectedProfile
       }, nowMs);
       return WidgetAndLiveViewAdapter.toFormBindingPayload(card, isDark);
     }

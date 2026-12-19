@@ -1,6 +1,8 @@
 import type { ProbeEvent } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 import type { AppThemeMode } from '../core/AppSettingsStore';
+import { DIAGNOSTICS_PREVIEW_MAX_CHARS } from '../core/DiagnosticsReportExport';
+import type { DiagnosticsExportStatus } from '../core/DiagnosticsReportExport';
 import { LocaleManager } from '../core/LocaleManager';
 import type { LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
 import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
@@ -21,8 +23,12 @@ export struct DiagnosticsLogView {
     bottomSafeInsetVp: 0
   });
   @Prop events: Array<ProbeEvent> = [];
-  @Prop @Watch('onExportedPathChanged') exportedPath: string = '';
+  // Result of the last export. Only 'saved' means a complete report is in the file the user chose.
+  @Prop @Watch('onExportStateChanged') exportStatus: DiagnosticsExportStatus = 'idle';
+  @Prop exportMessage: string = '';
+  // Page preview only (already cut by the report builder); the saved file is the complete report.
   @Prop exportedPreviewJson: string = '';
+  @Prop exportPreviewTruncated: boolean = false;
   @Prop ipv6CoverageNote: string = '';
 
   onBack: () => void = () => {};
@@ -33,15 +39,56 @@ export struct DiagnosticsLogView {
   @State private showExportPreview: boolean = false;
 
   aboutToAppear(): void {
-    if (this.exportedPath.length > 0 && this.exportedPreviewJson.length > 0) {
+    this.onExportStateChanged();
+  }
+
+  onExportStateChanged(): void {
+    if (this.exportStatus === 'saved' && this.exportedPreviewJson.length > 0) {
       this.showExportPreview = true;
+    } else if (this.exportStatus === 'cancelled' || this.exportStatus === 'saving' || this.exportStatus === 'idle') {
+      this.showExportPreview = false;
     }
   }
 
-  onExportedPathChanged(): void {
-    if (this.exportedPath.length > 0 && this.exportedPreviewJson.length > 0) {
-      this.showExportPreview = true;
+  private exportBannerColor(): string {
+    const p: ThemePalette = this.palette();
+    if (this.exportStatus === 'saved') {
+      return p.successGreen;
     }
+    if (this.exportStatus === 'cancelled') {
+      return p.warnAmber;
+    }
+    if (this.exportStatus === 'failed' || this.exportStatus === 'incomplete' || this.exportStatus === 'blocked') {
+      return p.errorRed;
+    }
+    return p.glowBlue;
+  }
+
+  private exportBannerBg(): string {
+    const p: ThemePalette = this.palette();
+    if (this.exportStatus === 'saved') {
+      return p.successBg;
+    }
+    if (this.exportStatus === 'cancelled') {
+      return p.warnBg;
+    }
+    if (this.exportStatus === 'failed' || this.exportStatus === 'incomplete' || this.exportStatus === 'blocked') {
+      return p.errorBg;
+    }
+    return p.activeBlueBg;
+  }
+
+  private exportBannerIcon(): string {
+    if (this.exportStatus === 'saved') {
+      return '✓';
+    }
+    if (this.exportStatus === 'cancelled') {
+      return '!';
+    }
+    if (this.exportStatus === 'saving') {
+      return '…';
+    }
+    return '×';
   }
 
   private palette(): ThemePalette {
@@ -236,6 +283,83 @@ export struct DiagnosticsLogView {
       .width('100%')
       .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: 10 })
 
+      // Pinned Export Result Banner (always visible immediately above the timeline without scrolling
+      // past 120 logs; high-contrast amber styling for cancelled saves so feedback is unmistakable).
+      if (this.exportStatus !== 'idle') {
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            Text(this.exportBannerIcon())
+              .fontSize(12)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.exportBannerColor())
+              .width(22)
+              .height(22)
+              .textAlign(TextAlign.Center)
+              .borderRadius(11)
+              .backgroundColor(this.palette().bgCard)
+              .border({ width: 1, color: this.exportBannerColor() })
+
+            if (this.exportStatus === 'saved') {
+              Text(this.t().diagExportedReady)
+                .fontSize(13).fontWeight(600).fontColor(this.exportBannerColor()).layoutWeight(1)
+            } else {
+              Text(this.exportStatus === 'saving' ? this.t().diagSaving : this.exportMessage)
+                .fontSize(13).fontWeight(600).lineHeight(19).fontColor(this.exportBannerColor()).layoutWeight(1)
+            }
+            if (this.exportedPreviewJson.length > 0 && this.exportStatus !== 'saving') {
+              Text(this.showExportPreview ? this.t().diagHidePreview : this.t().diagShowPreview)
+                .fontSize(12)
+                .fontWeight(600)
+                .fontColor(this.palette().glowBlue)
+                .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp })
+                .accessibilityText(this.showExportPreview ? this.t().diagHidePreview : this.t().diagShowPreview)
+                .onClick(() => {
+                  this.showExportPreview = !this.showExportPreview;
+                })
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          if (this.exportStatus === 'saved' && this.exportMessage.length > 0) {
+            Text(this.exportMessage)
+              .fontSize(11)
+              .lineHeight(16)
+              .fontColor(this.palette().textSecondary)
+              .width('100%')
+          }
+
+          if (this.showExportPreview && this.exportedPreviewJson.length > 0 && this.exportStatus !== 'saving') {
+            Scroll() {
+              Text(this.exportedPreviewJson)
+                .fontSize(10)
+                .lineHeight(16)
+                .fontColor(this.palette().textSecondary)
+                .width('100%')
+            }
+            .constraintSize({ maxHeight: 180 })
+            .padding(10)
+            .backgroundColor(this.palette().bgCard)
+            .borderRadius(ThemeMetrics.PILL_RADIUS)
+            .width('100%')
+            if (this.exportPreviewTruncated) {
+              Text(LocaleManager.fillCount(this.t().diagPreviewTruncatedNote, DIAGNOSTICS_PREVIEW_MAX_CHARS))
+                .fontSize(11)
+                .lineHeight(16)
+                .fontColor(this.palette().textMuted)
+                .width('100%')
+            }
+          }
+        }
+        .width('100%')
+        .padding(ThemeMetrics.CARD_PAD_COMPACT)
+        .backgroundColor(this.exportBannerBg())
+        .border({ width: 1.5, color: this.exportBannerColor() })
+        .borderRadius(16)
+        .margin({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: 10 })
+        .accessibilityText(this.exportMessage)
+      }
+
       // Timeline List
       Scroll() {
         Column({ space: 10 }) {
@@ -334,44 +458,6 @@ export struct DiagnosticsLogView {
               .alignItems(VerticalAlign.Top)
             }, (ev: ProbeEvent) => `${ev.id}_${ev.timestampMs}`)
           }
-
-          // Export Result Banner & Optional Sanitized Preview
-          if (this.exportedPath.length > 0) {
-            Column({ space: 8 }) {
-              Row() {
-                Text(this.t().diagExportedReady)
-                  .fontSize(13).fontWeight(600).fontColor(this.palette().successGreen).layoutWeight(1)
-                Text(this.showExportPreview ? this.t().diagHidePreview : this.t().diagShowPreview)
-                  .fontSize(12).fontWeight(600).fontColor(this.palette().glowBlue)
-                  .onClick(() => {
-                    this.showExportPreview = !this.showExportPreview;
-                  })
-              }
-              .width('100%')
-
-              Text(this.exportedPath)
-                .fontSize(11)
-                .lineHeight(16)
-                .fontColor(this.palette().textMuted)
-                .width('100%')
-
-              if (this.showExportPreview && this.exportedPreviewJson.length > 0) {
-                Text(this.exportedPreviewJson.substring(0, 1400))
-                  .fontSize(10)
-                  .lineHeight(16)
-                  .fontColor(this.palette().textSecondary)
-                  .padding(10)
-                  .backgroundColor(this.palette().bgCard)
-                  .borderRadius(ThemeMetrics.PILL_RADIUS)
-                  .width('100%')
-              }
-            }
-            .width('100%')
-            .padding(ThemeMetrics.CARD_PAD_COMPACT)
-            .backgroundColor(this.palette().successBg)
-            .border({ width: 1, color: this.palette().successGreen })
-            .borderRadius(16)
-          }
         }
         .width('100%')
         .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: 16 })
@@ -387,7 +473,7 @@ export struct DiagnosticsLogView {
             .height(17)
             .objectFit(ImageFit.Contain)
             .fillColor(this.palette().textPrimary)
-          Text(this.t().diagExportBtn)
+          Text(this.exportStatus === 'saving' ? this.t().diagSaving : this.t().diagExportBtn)
             .fontSize(14)
             .fontWeight(600)
             .fontColor(this.palette().textPrimary)
@@ -400,7 +486,9 @@ export struct DiagnosticsLogView {
         .border({ width: 1, color: this.palette().borderSubtle })
         .borderRadius(14)
         .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-        .accessibilityText(this.t().diagExportBtn)
+        .enabled(this.exportStatus !== 'saving')
+        .opacity(this.exportStatus === 'saving' ? 0.6 : 1)
+        .accessibilityText(`${this.t().diagExportBtn}. ${this.t().diagPrivacyFooter}`)
         .onClick(() => {
           this.onExportAnonymous();
         })

@@ -110,7 +110,7 @@ proxies: # airport feed
       public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
       short-id: 1a2b3c4d
   - { name: "🇸🇬 新加坡 03 Trojan WS", type: trojan, server: sg03.airport.example.invalid, port: 443, password: "trojanPassSecret03", sni: "sg.cdn.example.invalid", skip-cert-verify: true, network: ws, ws-opts: { path: "/tr-ws", headers: { Host: "sg.cdn.example.invalid" } } }
-  - { name: "🇺🇸 美国 04 SS 2022 OBFS", type: ss, server: us04.airport.example.invalid, port: 8388, cipher: "2022-blake3-aes-128-gcm", password: "c2VjdXJlc3MyMDIya2V5MTY=", plugin: "obfs", plugin-opts: { mode: "http", host: "bing.com" } }
+  - { name: "🇺🇸 美国 04 SS 2022 OBFS", type: ss, server: us04.airport.example.invalid, port: 8388, cipher: "2022-blake3-aes-128-gcm", password: "${Buffer.alloc(16, 0x41).toString('base64')}", plugin: "obfs", plugin-opts: { mode: "http", host: "bing.com" } }
   - name: "🇹🇼 台湾 05 HY2 Salamander"
     type: hysteria2
     server: tw05.airport.example.invalid
@@ -219,6 +219,43 @@ proxy-groups:
     assert.equal(b64Preview.valid, true);
     assert.equal(b64Preview.decodedFromBase64, true);
     assert.equal(b64Preview.candidates.length, 7);
+  });
+
+  test('Shadowsocks 2022 rejects malformed credentials before import or startup and keeps legacy passwords intact', () => {
+    const { ProfileConfigManager } = ProfileConfigManagerMod;
+    const { ProfileImportParser } = ProfileImportParserMod;
+    const key = (length) => Buffer.alloc(length, 0xab).toString('base64');
+    const aes128 = '2022-blake3-aes-128-gcm';
+    const aes256 = '2022-blake3-aes-256-gcm';
+    const chacha = '2022-blake3-chacha20-poly1305';
+    const profile = {
+      ...ProfileConfigManager.createEmptyTemplateProfile(),
+      protocol: 'shadowsocks', server: 'fixture.example.invalid', tlsEnabled: false
+    };
+    for (const [cipherMethod, credential, expected] of [
+      [aes128, key(16), true], [aes128, key(17), false], [aes128, key(15), false],
+      [aes128, key(16) + ':' + key(16), true], [aes128, key(16) + ':', false],
+      [aes128, key(16).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', ''), false],
+      [aes128, '!' + key(16).slice(1), false], [aes256, key(32), true],
+      [aes256, key(32) + ':' + key(16), false], [chacha, key(32), true],
+      [chacha, key(32) + ':' + key(32), false], ['aes-128-gcm', 'fixture-only', true]
+    ]) {
+      const node = { ...profile, cipherMethod, credential };
+      const checked = ProfileConfigManager.validateProfile(node);
+      assert.equal(checked.valid, expected);
+      assert.ok(!checked.errors.join(' ').includes(credential));
+      const compiled = ProfileConfigManager.buildSingBoxConfig(
+        node, ProfileConfigManager.createDefaultDnsPolicy(), ProfileConfigManager.createDefaultTunRuntimeConfig()
+      );
+      assert.equal(compiled.valid, expected);
+    }
+    const malformed = JSON.stringify({ outbounds: [
+      { type: 'shadowsocks', tag: 'invalid', server: profile.server, server_port: 443, method: aes128, password: key(17) }
+    ] });
+    const rejected = ProfileImportParser.parseUniversalInput(malformed);
+    assert.equal(rejected.valid, false);
+    assert.equal(rejected.candidates.length, 0);
+    assert.ok(!JSON.stringify(rejected.errors).includes(key(17)));
   });
 
   test('2. sing-box JSON and SIP008 JSON subscriptions parse cleanly and ignore meta outbounds', () => {

@@ -35,6 +35,22 @@ export interface ReattachVerifyHandlers {
   onTimeout: (result: ReattachTimeoutResult) => void;
 }
 
+interface VerificationRun {
+  readonly runId: number;
+  readonly ctrlGeneration: number;
+  readonly extGeneration: number;
+  readonly requestId: string;
+  readonly startedAtMs: number;
+  readonly handlers: ReattachVerifyHandlers;
+  active: boolean;
+  inFlight: boolean;
+  attemptCount: number;
+  timerId: number;
+  deadlineTimerId: number;
+  lastOsVpnCheck: SystemVpnActiveCheck;
+  lastHasExtensionResponse: boolean;
+}
+
 const DEFAULT_REATTACH_BACKOFF_MS: Array<number> = [1500, 3000, 5000];
 const DEFAULT_REATTACH_TIMEOUT_MS: number = 12000;
 
@@ -47,7 +63,9 @@ const DEFAULT_REATTACH_TIMEOUT_MS: number = 12000;
  *    on "正在核对连接" when OS query stays UNAVAILABLE or when another VPN app is active without LinkFlow reply.
  * 3. Immediately cancels all timers on CONNECTED, DISCONNECTED, manual stop, background hide, rapid reconnect,
  *    or dispose().
- * 4. Re-validates activeToken and ctrlGeneration after every async await so stale callbacks NEVER mutate newer sessions.
+ * 4. Isolates EVERY verification run's timers, in-flight flags, callbacks, and cleanup ownership in a dedicated
+ *    per-generation `VerificationRun` record so a late Promise resolution or stale timeout from an older run
+ *    can NEVER cancel, clear, or corrupt a newer verification's timers or state.
  */
 export class ReattachVerificationCoordinator {
   private readonly backoffMs: Array<number>;
@@ -56,20 +74,9 @@ export class ReattachVerificationCoordinator {
   private readonly scheduleFn: (fn: () => void, delayMs: number) => number;
   private readonly clearFn: (id: number) => void;
 
-  private active: boolean = false;
-  private inFlight: boolean = false;
   private disposed: boolean = false;
-  private tokenSeq: number = 0;
-  private activeToken: number = 0;
-  private timerId: number = -1;
-  private ctrlGeneration: number = 0;
-  private extGeneration: number = 0;
-  private requestId: string = '';
-  private startedAtMs: number = 0;
-  private attemptCount: number = 0;
-  private lastOsVpnCheck: SystemVpnActiveCheck = SystemVpnActiveCheck.UNAVAILABLE;
-  private lastHasExtensionResponse: boolean = false;
-  private handlers: ReattachVerifyHandlers | null = null;
+  private runSeq: number = 0;
+  private currentRun: VerificationRun | null = null;
 
   public constructor(
     backoffMs: Array<number> = DEFAULT_REATTACH_BACKOFF_MS,
@@ -90,15 +97,20 @@ export class ReattachVerificationCoordinator {
   }
 
   public isPending(): boolean {
-    return this.active && !this.disposed;
+    return !this.disposed && this.currentRun !== null && this.currentRun.active;
   }
 
   public hasArmedTimer(): boolean {
-    return this.timerId !== -1;
+    const run: VerificationRun | null = this.currentRun;
+    if (this.disposed || run === null || !run.active) {
+      return false;
+    }
+    return run.timerId !== -1 || run.deadlineTimerId !== -1;
   }
 
   public getAttemptCount(): number {
-    return this.attemptCount;
+    const run: VerificationRun | null = this.currentRun;
+    return run !== null && run.active ? run.attemptCount : 0;
   }
 
   public beginVerification(
@@ -111,31 +123,40 @@ export class ReattachVerificationCoordinator {
     if (this.disposed || !handlers.isUiVisible()) {
       return;
     }
-    this.tokenSeq += 1;
-    this.activeToken = this.tokenSeq;
-    this.active = true;
-    this.inFlight = false;
-    this.ctrlGeneration = ctrlGeneration;
-    this.extGeneration = extGeneration;
-    this.requestId = requestId;
-    this.startedAtMs = this.nowFn();
-    this.attemptCount = 0;
-    this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
-    this.lastHasExtensionResponse = false;
-    this.handlers = handlers;
-    this.armNextTimer(this.activeToken);
+    this.runSeq += 1;
+    const run: VerificationRun = {
+      runId: this.runSeq,
+      ctrlGeneration: ctrlGeneration,
+      extGeneration: extGeneration,
+      requestId: requestId,
+      startedAtMs: this.nowFn(),
+      handlers: handlers,
+      active: true,
+      inFlight: false,
+      attemptCount: 0,
+      timerId: -1,
+      deadlineTimerId: -1,
+      lastOsVpnCheck: SystemVpnActiveCheck.UNAVAILABLE,
+      lastHasExtensionResponse: false
+    };
+    this.currentRun = run;
+    this.armNextTimer(run);
   }
 
   public async triggerImmediateRecheck(): Promise<ReattachCheckTickResult | null> {
-    if (!this.active || this.disposed || this.handlers === null) {
+    const run: VerificationRun | null = this.currentRun;
+    if (run === null || !this.isCurrentActiveRun(run)) {
       return null;
     }
-    if (!this.handlers.isUiVisible()) {
-      this.pauseForBackground();
+    if (!run.handlers.isUiVisible()) {
+      this.stopRun(run);
       return null;
     }
-    this.clearArmedTimer();
-    return await this.runSingleTick(this.activeToken);
+    if (run.inFlight) {
+      return null;
+    }
+    this.clearRunTimer(run);
+    return await this.runSingleTick(run);
   }
 
   /**
@@ -147,15 +168,11 @@ export class ReattachVerificationCoordinator {
   }
 
   public cancel(): void {
-    this.activeToken += 1;
-    this.active = false;
-    this.inFlight = false;
-    this.clearArmedTimer();
-    this.ctrlGeneration = 0;
-    this.extGeneration = 0;
-    this.requestId = '';
-    this.attemptCount = 0;
-    this.handlers = null;
+    const run: VerificationRun | null = this.currentRun;
+    if (run !== null) {
+      this.stopRun(run);
+    }
+    this.currentRun = null;
   }
 
   public dispose(): void {
@@ -163,64 +180,132 @@ export class ReattachVerificationCoordinator {
     this.cancel();
   }
 
-  private armNextTimer(token: number): void {
-    this.clearArmedTimer();
-    if (!this.active || this.disposed || token !== this.activeToken) {
+  private isCurrentActiveRun(run: VerificationRun): boolean {
+    return !this.disposed && run.active && this.currentRun === run;
+  }
+
+  private stopRun(run: VerificationRun): void {
+    run.active = false;
+    run.inFlight = false;
+    this.clearRunTimer(run);
+    this.clearRunDeadlineTimer(run);
+    if (this.currentRun === run) {
+      this.currentRun = null;
+    }
+  }
+
+  private clearRunTimer(run: VerificationRun): void {
+    if (run.timerId !== -1) {
+      const id: number = run.timerId;
+      run.timerId = -1;
+      this.clearFn(id);
+    }
+  }
+
+  private clearRunDeadlineTimer(run: VerificationRun): void {
+    if (run.deadlineTimerId !== -1) {
+      const id: number = run.deadlineTimerId;
+      run.deadlineTimerId = -1;
+      this.clearFn(id);
+    }
+  }
+
+  private armNextTimer(run: VerificationRun): void {
+    this.clearRunTimer(run);
+    if (!this.isCurrentActiveRun(run)) {
       return;
     }
-    if (this.handlers === null || !this.handlers.isUiVisible()) {
-      this.cancel();
+    if (!run.handlers.isUiVisible()) {
+      this.stopRun(run);
       return;
     }
-    const idx: number = this.attemptCount < this.backoffMs.length
-      ? this.attemptCount
+    const idx: number = run.attemptCount < this.backoffMs.length
+      ? run.attemptCount
       : this.backoffMs.length - 1;
     const delay: number = this.backoffMs[idx];
-    this.timerId = this.scheduleFn(() => {
-      this.timerId = -1;
-      void this.runSingleTick(token);
+    let scheduledId: number = -1;
+    scheduledId = this.scheduleFn(() => {
+      if (run.timerId === scheduledId) {
+        run.timerId = -1;
+      }
+      if (!this.isCurrentActiveRun(run)) {
+        return;
+      }
+      void this.runSingleTick(run);
     }, delay);
-  }
-
-  private clearArmedTimer(): void {
-    if (this.timerId !== -1) {
-      this.clearFn(this.timerId);
-      this.timerId = -1;
+    if (this.isCurrentActiveRun(run)) {
+      run.timerId = scheduledId;
+    } else if (scheduledId !== -1) {
+      this.clearFn(scheduledId);
     }
   }
 
-  private async runSingleTick(token: number): Promise<ReattachCheckTickResult | null> {
-    if (!this.active || this.disposed || token !== this.activeToken || this.handlers === null) {
-      return null;
+  private armDeadlineTimer(run: VerificationRun, remainingMs: number): void {
+    this.clearRunDeadlineTimer(run);
+    if (!this.isCurrentActiveRun(run)) {
+      return;
     }
-    if (this.inFlight) {
-      return null;
+    const boundedMs: number = remainingMs > 0 ? remainingMs : 1;
+    let scheduledDeadlineId: number = -1;
+    scheduledDeadlineId = this.scheduleFn(() => {
+      if (run.deadlineTimerId === scheduledDeadlineId) {
+        run.deadlineTimerId = -1;
+      }
+      if (!this.isCurrentActiveRun(run)) {
+        return;
+      }
+      const elapsedMs: number = this.nowFn() - run.startedAtMs;
+      if (!run.handlers.isUiVisible() || run.handlers.getCurrentCtrlGeneration() !== run.ctrlGeneration) {
+        this.stopRun(run);
+        return;
+      }
+      const timeoutPayload: ReattachTimeoutResult = {
+        ctrlGeneration: run.ctrlGeneration,
+        extGeneration: run.extGeneration,
+        requestId: run.requestId,
+        attempt: run.attemptCount,
+        elapsedMs: elapsedMs,
+        lastOsVpnCheck: run.lastOsVpnCheck,
+        hasExtensionResponse: run.lastHasExtensionResponse
+      };
+      this.stopRun(run);
+      run.handlers.onTimeout(timeoutPayload);
+    }, boundedMs);
+    if (this.isCurrentActiveRun(run)) {
+      run.deadlineTimerId = scheduledDeadlineId;
+    } else if (scheduledDeadlineId !== -1) {
+      this.clearFn(scheduledDeadlineId);
     }
-    const h: ReattachVerifyHandlers = this.handlers;
-    const ctrlGen: number = this.ctrlGeneration;
-    const extGen: number = this.extGeneration;
-    const reqId: string = this.requestId;
+  }
 
-    if (!h.isUiVisible()) {
-      this.cancel();
+  private async runSingleTick(run: VerificationRun): Promise<ReattachCheckTickResult | null> {
+    if (!this.isCurrentActiveRun(run) || run.inFlight) {
       return null;
     }
-    if (h.getCurrentCtrlGeneration() !== ctrlGen) {
-      this.cancel();
+
+    if (!run.handlers.isUiVisible()) {
+      this.stopRun(run);
+      return null;
+    }
+    if (run.handlers.getCurrentCtrlGeneration() !== run.ctrlGeneration) {
+      this.stopRun(run);
       return {
         outcome: 'superseded',
-        osVpnCheck: this.lastOsVpnCheck,
-        hasExtensionResponse: this.lastHasExtensionResponse,
+        osVpnCheck: run.lastOsVpnCheck,
+        hasExtensionResponse: run.lastHasExtensionResponse,
         note: ''
       };
     }
 
-    this.inFlight = true;
-    this.attemptCount += 1;
-    const attemptNum: number = this.attemptCount;
+    run.inFlight = true;
+    run.attemptCount += 1;
+    const attemptNum: number = run.attemptCount;
+    const remainingMs: number = this.maxDurationMs - (this.nowFn() - run.startedAtMs);
+    this.armDeadlineTimer(run, remainingMs > 0 ? remainingMs : 1);
+
     let tick: ReattachCheckTickResult | null = null;
     try {
-      tick = await h.performRecheck(ctrlGen, extGen, reqId);
+      tick = await run.handlers.performRecheck(run.ctrlGeneration, run.extGeneration, run.requestId);
     } catch (_err) {
       tick = {
         outcome: 'still_pending',
@@ -229,61 +314,73 @@ export class ReattachVerificationCoordinator {
         note: ''
       };
     } finally {
-      this.inFlight = false;
+      // Strictly scoped to THIS run only: a late settlement from an older cancelled/paused run
+      // NEVER touches any newer run's deadlineTimerId, timerId, or inFlight state!
+      this.clearRunDeadlineTimer(run);
+      run.inFlight = false;
     }
 
-    // Re-check token, visibility, and session generation AFTER async await
-    if (!this.active || this.disposed || token !== this.activeToken || h.getCurrentCtrlGeneration() !== ctrlGen) {
+    // Re-check ownership, visibility, and session generation AFTER async await
+    if (!this.isCurrentActiveRun(run)) {
       return {
         outcome: 'superseded',
-        osVpnCheck: tick !== null ? tick.osVpnCheck : this.lastOsVpnCheck,
-        hasExtensionResponse: tick !== null ? tick.hasExtensionResponse : this.lastHasExtensionResponse,
+        osVpnCheck: tick !== null ? tick.osVpnCheck : run.lastOsVpnCheck,
+        hasExtensionResponse: tick !== null ? tick.hasExtensionResponse : run.lastHasExtensionResponse,
+        note: ''
+      };
+    }
+    if (run.handlers.getCurrentCtrlGeneration() !== run.ctrlGeneration) {
+      this.stopRun(run);
+      return {
+        outcome: 'superseded',
+        osVpnCheck: tick !== null ? tick.osVpnCheck : run.lastOsVpnCheck,
+        hasExtensionResponse: tick !== null ? tick.hasExtensionResponse : run.lastHasExtensionResponse,
         note: ''
       };
     }
 
-    const res: ReattachCheckTickResult = tick !== null
-      ? tick
-      : {
-          outcome: 'still_pending',
-          osVpnCheck: SystemVpnActiveCheck.UNAVAILABLE,
-          hasExtensionResponse: false,
-          note: ''
-        };
-    this.lastOsVpnCheck = res.osVpnCheck;
-    this.lastHasExtensionResponse = res.hasExtensionResponse;
+    const fallbackTick: ReattachCheckTickResult = {
+      outcome: 'still_pending',
+      osVpnCheck: SystemVpnActiveCheck.UNAVAILABLE,
+      hasExtensionResponse: false,
+      note: ''
+    };
+    const res: ReattachCheckTickResult = tick !== null ? tick : fallbackTick;
+    run.lastOsVpnCheck = res.osVpnCheck;
+    run.lastHasExtensionResponse = res.hasExtensionResponse;
 
     if (res.outcome === 'superseded') {
-      this.cancel();
+      this.stopRun(run);
       return res;
     }
     if (res.outcome === 'verified_connected' || res.outcome === 'confirmed_disconnected') {
-      this.cancel();
-      h.onSettled(res);
+      this.stopRun(run);
+      run.handlers.onSettled(res);
       return res;
     }
 
-    if (!h.isUiVisible()) {
-      this.cancel();
+    if (!run.handlers.isUiVisible()) {
+      this.stopRun(run);
       return res;
     }
 
-    const elapsedMs: number = this.nowFn() - this.startedAtMs;
+    const elapsedMs: number = this.nowFn() - run.startedAtMs;
     if (attemptNum >= this.backoffMs.length || elapsedMs >= this.maxDurationMs) {
-      this.cancel();
-      h.onTimeout({
-        ctrlGeneration: ctrlGen,
-        extGeneration: extGen,
-        requestId: reqId,
+      const timeoutPayload: ReattachTimeoutResult = {
+        ctrlGeneration: run.ctrlGeneration,
+        extGeneration: run.extGeneration,
+        requestId: run.requestId,
         attempt: attemptNum,
         elapsedMs: elapsedMs,
         lastOsVpnCheck: res.osVpnCheck,
         hasExtensionResponse: res.hasExtensionResponse
-      });
+      };
+      this.stopRun(run);
+      run.handlers.onTimeout(timeoutPayload);
       return res;
     }
 
-    this.armNextTimer(token);
+    this.armNextTimer(run);
     return res;
   }
 }

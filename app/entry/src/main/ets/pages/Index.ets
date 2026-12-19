@@ -53,6 +53,26 @@ import type {
 } from '../core/LocalRoutePredictor';
 import type { ClashRuleCommitPayload } from '../core/AirportSubscriptionParser';
 import { ProfileConfigManager } from '../core/ProfileConfigManager';
+import type {
+  AuthorizedOutboundProfile,
+  ClashCompiledGroupPlan,
+  DnsPolicyConfig,
+  ExtraOutboundProfileEntry
+} from '../core/ProfileConfigManager';
+import { ClashProxyGroupManager } from '../core/ClashProxyGroupManager';
+import type {
+  ClashExecutableGroupRecord,
+  ClashGroupRefreshDiff,
+  ClashPriorSourceSnapshot,
+  ClashProxyGroupAnalysis,
+  ClashRuntimeCompileResult,
+  ClashSelectionSnapshotEntry
+} from '../core/ClashProxyGroupManager';
+import { ClashProxyGroupStore } from '../core/ClashProxyGroupStore';
+import type {
+  ClashGroupsStoreDocument,
+  ClashSourceGroupsDocument
+} from '../core/ClashProxyGroupStore';
 import { ProfileImportParser } from '../core/ProfileImportParser';
 import type { ImportSourceKind, ParsedProfileCandidate } from '../core/ProfileImportParser';
 import { ProfileStore } from '../core/ProfileStore';
@@ -67,17 +87,43 @@ import type {
   ResolvedProfileResult,
   StoredProfileMeta,
   StoredSubscriptionMeta,
+  SubscriptionAutoRefreshSaveResult,
   SubscriptionQuotaInfo,
   SubscriptionRefreshDiff,
   SubscriptionRefreshValidation
 } from '../core/ProfileStore';
+import type { SubscriptionBackoffEntry } from '../core/SubscriptionCheckSchedule';
 import { ProfileSwitchCoordinator } from '../core/ProfileSwitchCoordinator';
-import type { ProfileConnectAttemptResult, ProfileValidationCheck } from '../core/ProfileSwitchCoordinator';
+import type {
+  ProfileConnectAttemptResult,
+  ProfileSwitchOutcome,
+  ProfileValidationCheck
+} from '../core/ProfileSwitchCoordinator';
+import { FAILOVER_MAX_CANDIDATES, NodeFailoverPolicy, NodeFailoverSettingsStore } from '../core/NodeFailoverPolicy';
+import type {
+  NodeFailoverDecision,
+  NodeFailoverDisabledReasonCode,
+  NodeFailoverReasonCode,
+  NodeFailoverSample,
+  NodeFailoverSaveResult,
+  NodeFailoverSettings,
+  NodeFailoverStatus,
+  NodeFailoverSwitchEligibility
+} from '../core/NodeFailoverPolicy';
 import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
 import type { ResponsiveLayoutMetrics } from '../core/ResponsiveLayoutPolicy';
 import { RulePackManager } from '../core/RulePackManager';
 import type { RulePackBundleInput, RulePackOpResult, RulePackStatus } from '../core/RulePackManager';
+import { RulePackUpdateCoordinator } from '../core/RulePackUpdateCoordinator';
+import type {
+  RulePackDiffPreview,
+  RulePackFileReadResult,
+  RulePackPreviewResult
+} from '../core/RulePackUpdateCoordinator';
+import { RulePackImportFileService } from '../services/RulePackImportFileService';
 import { SecureCredentialVault } from '../core/SecureCredentialVault';
+import { SmartNodeSelectionCoordinator, SmartNodeSelector } from '../core/SmartNodeSelector';
+import type { SmartNodeSelectionDecision, SmartNodeSelectionProgress } from '../core/SmartNodeSelector';
 import { SmartRoutingRules } from '../core/SmartRoutingRules';
 import type { ServiceGroupsDocument } from '../core/SmartRoutingRules';
 import { SplitPlainLanguagePresenter } from '../core/SplitPlainLanguagePresenter';
@@ -92,6 +138,7 @@ import { DEFAULT_CONSERVATIVE_BUNDLE, SplitTunnelStore } from '../core/SplitTunn
 import type {
   AppExceptionPolicy,
   AppExceptionRecord,
+  AppFavoriteToggleResult,
   AppServiceNodeBinding,
   AppTargetNodeConflictPreview,
   ClashRuleImportBatchResult,
@@ -125,6 +172,16 @@ import { HarmonyAppVisibilityService } from '../services/HarmonyAppVisibilitySer
 import type { AppDiscoveryReport } from '../services/HarmonyAppVisibilityService';
 import { HarmonyAssetVaultBackend } from '../services/HarmonyAssetVaultBackend';
 import { HarmonyBackupFileService } from '../services/HarmonyBackupFileService';
+import { ProfileImportFileService } from '../services/ProfileImportFileService';
+import { ProfileFileImport } from '../core/ProfileFileImport';
+import type { ProfileFileReadResult } from '../core/ProfileFileImport';
+import { DiagnosticsReportFileService } from '../services/DiagnosticsReportFileService';
+import { DiagnosticsReportExport } from '../core/DiagnosticsReportExport';
+import type {
+  DiagnosticsExportStatus,
+  DiagnosticsFileSaveResult,
+  DiagnosticsReportBuildResult
+} from '../core/DiagnosticsReportExport';
 import type { BackupFileReadResult, BackupFileSaveResult } from '../services/HarmonyBackupFileService';
 import { HarmonyCryptoBackupBackend } from '../services/HarmonyCryptoBackupBackend';
 import { HarmonyQuickSurfaceService } from '../services/HarmonyQuickSurfaceService';
@@ -145,6 +202,11 @@ import { TrafficStatsView } from '../ui/TrafficStatsView';
 
 type ActiveSubPage = 'none' | 'traffic_stats' | 'diagnostics_log';
 
+interface ClashGroupSyncResult {
+  ok: boolean;
+  note: string;
+}
+
 interface PendingSubscriptionRefresh {
   previewToken: number;
   sourceId: string;
@@ -158,6 +220,41 @@ interface PendingSubscriptionRefresh {
   candidates: Array<ParsedProfileCandidate>;
   diff: SubscriptionRefreshDiff;
   quotaInfo?: SubscriptionQuotaInfo;
+  rawClashYaml?: string;
+  clashGroupDiff?: ClashGroupRefreshDiff;
+}
+
+interface FailoverSessionBlueprint {
+  receiptVerified: boolean;
+  appliedScopeFingerprint: string;
+  splitResolution: EffectiveSplitResolution;
+  appliedSplitSnapshot: SplitEditableSnapshot | null;
+  dnsPolicy: DnsPolicyConfig;
+  mtu: number;
+  acceptIpv6?: boolean;
+  rulePackVersion: string;
+  serviceGroupsVersion: string;
+  dedicatedProfileIds: Array<string>;
+  clashGroupActive?: boolean;
+}
+
+interface FailoverBlueprintCheckResult {
+  ok: boolean;
+  errorCode: string;
+  blueprint: FailoverSessionBlueprint | null;
+  extraRes: ExtraProfilesResolutionResult | null;
+}
+
+interface ActiveSwitchExecution {
+  opId: number;
+  kind: 'manual' | 'failover' | 'smart_pick';
+  targetProfileId: string;
+  cancelled: boolean;
+  cancelReason: string;
+  attemptCtrlGen: number;
+  preemptedActiveSwitch?: boolean;
+  blueprint: FailoverSessionBlueprint | null;
+  extraEntries: Array<ExtraOutboundProfileEntry>;
 }
 
 @Entry
@@ -209,6 +306,7 @@ struct Index {
   @State private quickSwitchProfiles: Array<StoredProfileMeta> = [];
   @State private totalProfileCount: number = 0;
   @State private subscriptions: Array<StoredSubscriptionMeta> = [];
+  @State private subscriptionBackoffUntil: Array<SubscriptionBackoffEntry> = [];
   @State private selectedProfileId: string = '';
   @State private activeProfileName: string = '';
   @State private activeProfileMetaLine: string = '';
@@ -246,7 +344,11 @@ struct Index {
     bottomSafeInsetVp: 0
   });
   private readonly batchLatencyCoordinator: BatchLatencyTestCoordinator = new BatchLatencyTestCoordinator(3);
+  private readonly smartNodeCoordinator: SmartNodeSelectionCoordinator = new SmartNodeSelectionCoordinator(this.batchLatencyCoordinator);
   private readonly autoRefreshCoordinator: SubscriptionAutoRefreshCoordinator = new SubscriptionAutoRefreshCoordinator();
+  // Node failover: the policy only decides; Index acts through the same switch path as a manual choice.
+  private readonly nodeFailoverPolicy: NodeFailoverPolicy = new NodeFailoverPolicy();
+  private nodeFailoverStore: NodeFailoverSettingsStore | null = null;
   private readonly backupService: EncryptedBackupService = new EncryptedBackupService(new HarmonyCryptoBackupBackend());
   private readonly quickSurfaceService: HarmonyQuickSurfaceService = new HarmonyQuickSurfaceService();
   private quickSurfaceCap: QuickSurfaceCapabilityState = WidgetAndLiveViewAdapter.createDefaultCapabilities();
@@ -260,6 +362,8 @@ struct Index {
   @State private splitQuickShortcuts: Array<AppSearchResultItem> = [];
   @State private splitMoreCommonApps: Array<AppSearchResultItem> = [];
   @State private splitCatalogSearchResults: Array<AppSearchResultItem> = [];
+  @State private splitFavoriteAppIds: Array<string> = [];
+  @State private splitFavoriteApps: Array<AppSearchResultItem> = [];
   @State private splitAppExceptions: Array<AppExceptionRecord> = [];
   @State private splitPendingAppNotes: Array<PendingAppNoteRecord> = [];
   @State private splitSuggestionDraftPreview: string = '';
@@ -359,6 +463,11 @@ struct Index {
     upstreams: [],
     lastOperationNote: ''
   };
+  @State private rulePackImporting: boolean = false;
+  @State private pendingRulePackPreview: RulePackDiffPreview | null = null;
+  @State private rulePackFeedbackText: string = '';
+  @State private rulePackFeedbackIsError: boolean = false;
+  private rulePackHasher: HarmonySha256Hasher | null = null;
   @State private api26DisclosureText: string = HarmonyAppVisibilityService.API26_BOUNDARY_DISCLOSURE_ZH;
   @State private splitDetectedNativeAppNames: Array<string> = [];
   @State private splitProbedPresenceItems: Array<ProbedAppPresenceItem> = [];
@@ -467,9 +576,47 @@ struct Index {
   @State private isDebugBuild: boolean = false;
   @State private appVersionDisplay: string = '版本未获取';
   @State private settingsFeedbackText: string = '';
+  @State private settingsFeedbackIsError: boolean = false;
+  @State private pendingRestoreReconnectNotice: string = '';
   @State private logEvents: Array<ProbeEvent> = [];
-  @State private exportedReportPath: string = '';
+  // Diagnostics export: one status for both entry points. Only 'saved' means a complete report was
+  // written to the file the user chose; `exportedPreviewJson` is the page preview only.
+  @State private diagExportStatus: DiagnosticsExportStatus = 'idle';
+  @State private diagExportMessage: string = '';
   @State private exportedPreviewJson: string = '';
+  @State private diagExportPreviewTruncated: boolean = false;
+  @State private failoverSettings: NodeFailoverSettings = NodeFailoverPolicy.defaultSettings();
+  @State private failoverCanEnable: boolean = false;
+  @State private failoverDisabledReasonCode: NodeFailoverDisabledReasonCode = 'NO_BACKUP_CANDIDATE';
+  @State private failoverSwitchSyncRev: number = 0;
+  @State private failoverPinSyncRev: number = 0;
+  @State private smartPickRunning: boolean = false;
+  @State private smartPickProgressText: string = '';
+  @State private smartFastestSyncRev: number = 0;
+  @State private ipv6DualStackSyncRev: number = 0;
+  @State private clashGroupsDoc: ClashGroupsStoreDocument = {
+    schemaVersion: 1,
+    activeSourceId: '',
+    activeGroupId: '',
+    sources: []
+  };
+  @State private clashGroupDedicatedConflictNote: string = '';
+  private clashGroupStore: ClashProxyGroupStore | null = null;
+  private localClashImportSeq: number = 0;
+  private activeRunningClashGroupName: string = '';
+  private activeRunningClashGroupSummary: string = '';
+  private activeSmartPickUiToken: number = 0;
+  @State private failoverFeedbackText: string = '';
+  @State private failoverFeedbackIsError: boolean = false;
+  @State private failoverCandidateNodes: Array<StoredProfileMeta> = [];
+  @State private failoverAddableNodes: Array<StoredProfileMeta> = [];
+  @State private failoverStatusText: string = '';
+  @State private failoverLastSwitchText: string = '';
+  @State private failoverCurrentNodeText: string = '';
+  private lastFailoverBlueprint: FailoverSessionBlueprint | null = null;
+  private activeSwitchExec: ActiveSwitchExecution | null = null;
+  private switchExecSeq: number = 0;
+  private lastSyncedConnStateForWidget: ConnectionState = ConnectionState.DISCONNECTED;
 
   // Core Services & Stores
   private probeService: SystemProbeService | null = null;
@@ -500,6 +647,7 @@ struct Index {
 
     const bundledRules: RulePackBundleInput | null = RawfileRulePackLoader.loadBundledBaseline(ctx);
     const shaHasher: HarmonySha256Hasher = new HarmonySha256Hasher();
+    this.rulePackHasher = shaHasher;
     this.rulePackManager = new RulePackManager(
       fileBackend,
       shaHasher,
@@ -510,7 +658,13 @@ struct Index {
     this.serviceGroupsDoc = this.rulePackManager.getServiceGroups();
 
     this.profileStore = new ProfileStore(fileBackend, vault);
+    this.clashGroupStore = new ClashProxyGroupStore(fileBackend);
+    this.clashGroupsDoc = this.clashGroupStore.getSnapshot();
     this.splitStore = new SplitTunnelStore(fileBackend, this.serviceGroupsDoc);
+    this.nodeFailoverStore = new NodeFailoverSettingsStore(fileBackend);
+    this.failoverSettings = this.nodeFailoverStore.load();
+    this.nodeFailoverPolicy.setAvailabilityCheck((id: string): boolean => this.isFailoverCandidateAvailable(id));
+    this.nodeFailoverPolicy.updateSettings(this.failoverSettings);
     this.refreshDeviceAppDiscovery();
 
     this.trafficStore = new TrafficHistoryStore(fileBackend);
@@ -544,11 +698,16 @@ struct Index {
 
     svc.startNetworkMonitor();
     svc.startPowerAndThermalMonitor((snap: PowerSnapshot) => {
+      const wasScreenActive: boolean = this.isScreenActiveUi;
       this.lastPowerSnap = snap;
       this.isScreenActiveUi = snap.isScreenActive;
       this.powerModeStatusText = ClientFormatters.powerModeLabel(snap.powerMode);
       if (this.controller !== null) {
         this.controller.onPowerSampled(snap, this.uiVisible);
+      }
+      if (!wasScreenActive && snap.isScreenActive && this.uiVisible) {
+        this.syncRuntimeAndRefreshUi();
+        void this.refreshWithOsCheck(true);
       }
       this.ensureForegroundDisplayTimerState();
     });
@@ -637,6 +796,9 @@ struct Index {
       return true;
     }
     if (this.activeTab !== 0) {
+      if (this.activeTab === 1) {
+        this.cancelActiveSmartNodeSelection('left_profiles_tab');
+      }
       this.activeTab = 0;
       this.syncRuntimeAndRefreshUi();
       return true;
@@ -683,6 +845,7 @@ struct Index {
     this.hasBackgroundedSinceDiscovery = true;
     this.stopForegroundDisplayTimer();
     this.cancelActiveBatchLatencyTest('page_hidden');
+    this.cancelActiveSmartNodeSelection('page_hidden');
     this.autoRefreshCoordinator.cancelAll();
     HarmonyAppVisibilityService.cancelPendingRefresh();
     this.isRefreshingAppDiscovery = false;
@@ -707,6 +870,7 @@ struct Index {
     this.uiVisible = false;
     this.stopForegroundDisplayTimer();
     this.cancelActiveBatchLatencyTest('page_disappear');
+    this.cancelActiveSmartNodeSelection('page_disappear');
     this.autoRefreshCoordinator.cancelAll();
     HarmonyAppVisibilityService.cancelPendingRefresh();
     this.isRefreshingAppDiscovery = false;
@@ -823,6 +987,10 @@ struct Index {
         return;
       }
       this.isStoppingBusy = true;
+      this.cancelAnyInFlightSwitch('quick_surface_disconnect');
+      this.lastFailoverBlueprint = null;
+      this.pendingRestoreReconnectNotice = '';
+      this.nodeFailoverPolicy.onUserStopped(Date.now());
       try {
         await this.controller.handleNotificationAction('disconnect');
         this.syncRuntimeAndRefreshUi();
@@ -974,6 +1142,21 @@ struct Index {
       ? (this.verifyingConnectionDetail.length > 0 ? this.verifyingConnectionDetail : '正在核对系统连接状态…')
       : evidence.healthAssessment.summary;
     this.isPhysicalOnline = this.controller.isPhysicalNetworkAvailable();
+    if (
+      smSnap.state === ConnectionState.ACTION_REQUIRED ||
+      smSnap.errorCode === 'AUTH_DENIED' ||
+      vpnSnap.phase === Stage1ProbePhase.AUTH_DENIED ||
+      this.controller.isManuallyStoppedOrRevoked()
+    ) {
+      this.cancelAnyInFlightSwitch(
+        smSnap.errorCode === 'AUTH_DENIED' || vpnSnap.phase === Stage1ProbePhase.AUTH_DENIED
+          ? 'auth_revoked'
+          : 'manual_stop_or_revoked'
+      );
+      this.lastFailoverBlueprint = null;
+    }
+    // Failover reads the state this sync already has: no extra probe, timer or wake-up.
+    this.evaluateNodeFailover(smSnap, evidence);
     const isVerifiedConnected: boolean = !verifyingReattach && smSnap.state === ConnectionState.CONNECTED;
     this.connectedDurationMs = isVerifiedConnected
       ? tel.continuousTunnelUptimeMs
@@ -1080,7 +1263,12 @@ struct Index {
           this.activePrimaryProfileId = '';
           this.activeRulePackContext = null;
           this.activeServiceGroupsDoc = null;
+          this.activeRunningClashGroupName = '';
+          this.activeRunningClashGroupSummary = '';
         }
+      }
+      if (receipt.active && this.appliedSplitResolution !== null) {
+        this.captureFailoverBlueprintIfVerified();
       }
     } else if (
       smSnap.state === ConnectionState.DISCONNECTED ||
@@ -1092,6 +1280,18 @@ struct Index {
       this.activeRulePackContext = null;
       this.activeServiceGroupsDoc = null;
       this.activePrimaryProfileId = '';
+      this.activeRunningClashGroupName = '';
+      this.activeRunningClashGroupSummary = '';
+      if (
+        smSnap.state === ConnectionState.DISCONNECTED ||
+        smSnap.state === ConnectionState.ACTION_REQUIRED ||
+        smSnap.errorCode !== 'ERR_RECOVERY_TERMINAL_L4'
+      ) {
+        this.lastFailoverBlueprint = null;
+      }
+      if (smSnap.state === ConnectionState.DISCONNECTED) {
+        this.pendingRestoreReconnectNotice = '';
+      }
       if (this.homeFeedbackActionKind === 'complete_external_verify') {
         this.clearHomeFeedback();
       }
@@ -1112,7 +1312,13 @@ struct Index {
     } else if (this.subPage === 'diagnostics_log') {
       this.logEvents = this.probeService.readEvents();
     }
-    this.updateQuickSurfaceStatusText();
+    const forceWidgetOnEnd: boolean = this.lastSyncedConnStateForWidget !== this.connState && (
+      this.connState === ConnectionState.DISCONNECTED ||
+      this.connState === ConnectionState.FAILED ||
+      this.connState === ConnectionState.ACTION_REQUIRED
+    );
+    this.lastSyncedConnStateForWidget = this.connState;
+    this.updateQuickSurfaceStatusText(forceWidgetOnEnd);
     this.ensureForegroundDisplayTimerState();
   }
 
@@ -1186,6 +1392,8 @@ struct Index {
         this.activeRulePackContext = null;
         this.activeServiceGroupsDoc = null;
         this.activePrimaryProfileId = '';
+        this.activeRunningClashGroupName = '';
+        this.activeRunningClashGroupSummary = '';
       }
       this.scopeSyncStatus = this.controller.getScopeSyncStatus(
         this.splitResolution,
@@ -1205,6 +1413,7 @@ struct Index {
       ? this.activePlainSummary.managedAppsLine
       : this.draftPlainSummary.managedAppsLine;
     const isConnectedLike: boolean = !this.isVerifyingConnection && this.connState === ConnectionState.CONNECTED;
+    const hasSelected: boolean = this.selectedProfileId.trim().length > 0;
     const widget: DesktopWidgetCardData = WidgetAndLiveViewAdapter.buildDesktopWidgetData({
       state: this.connState,
       isVerifying: this.isVerifyingConnection,
@@ -1215,7 +1424,8 @@ struct Index {
       liveViewApiAvailable: this.quickSurfaceCap.liveViewSysCapAvailable,
       liveViewPermissionGranted: this.quickSurfaceCap.liveViewEnabledBySystem,
       liveViewVpnSceneApproved: this.quickSurfaceCap.liveViewVpnSceneApproved,
-      liveViewUnavailableReason: this.quickSurfaceCap.liveViewUnavailableReason
+      liveViewUnavailableReason: this.quickSurfaceCap.liveViewUnavailableReason,
+      hasSelectedProfile: hasSelected
     });
     const liveView: LiveViewStatusPayload = WidgetAndLiveViewAdapter.buildLiveViewPayload({
       state: this.connState,
@@ -1227,7 +1437,8 @@ struct Index {
       liveViewApiAvailable: this.quickSurfaceCap.liveViewSysCapAvailable,
       liveViewPermissionGranted: this.quickSurfaceCap.liveViewEnabledBySystem,
       liveViewVpnSceneApproved: this.quickSurfaceCap.liveViewVpnSceneApproved,
-      liveViewUnavailableReason: this.quickSurfaceCap.liveViewUnavailableReason
+      liveViewUnavailableReason: this.quickSurfaceCap.liveViewUnavailableReason,
+      hasSelectedProfile: hasSelected
     });
     this.quickSurfaceStatusText = WidgetAndLiveViewAdapter.formatQuickSurfaceSummary(
       widget,
@@ -1531,6 +1742,7 @@ struct Index {
     }
     this.totalProfileCount = this.profileStore.getProfileCount();
     this.allSavedNodes = this.profileStore.listProfiles('', 'recent', false);
+    this.refreshNodeFailoverLists();
     this.profiles = this.profileStore.listProfiles(
       this.profileSearchQuery,
       this.profileSortMode,
@@ -1538,6 +1750,7 @@ struct Index {
     );
     this.quickSwitchProfiles = this.profileStore.listQuickSwitchProfiles(4);
     this.subscriptions = this.profileStore.listSubscriptions();
+    this.refreshSubscriptionBackoffState();
     this.selectedProfileId = this.profileStore.getSelectedProfileId();
     const hashes: Array<string> = [];
     this.profileStore.getExistingDedupHashes().forEach((h: string) => {
@@ -1550,6 +1763,42 @@ struct Index {
     const runningMeta: StoredProfileMeta | null = runningPrimaryId.length > 0
       ? this.profileStore.getProfileMeta(runningPrimaryId)
       : null;
+    const isRunningActiveSession: boolean = this.isConnectionStateBusyForProfileMutation(this.connState);
+    const activeClashRec: ClashExecutableGroupRecord | null = this.getActiveClashRoutingGroupRecord();
+    const smartAutoEnabled: boolean = this.settingsSnap.smartFastestAutoOnManualConnect === true;
+
+    // Truthful Clash group vs single-node presentation (including coexistence with pre-connect auto-pick):
+    // - Running Clash group session shows the running Clash group (never pretending single node),
+    //   with pending-switch notice if the user changed/deactivated group before reconnecting.
+    // - Idle with Clash group selected shows the Clash group + selected member, and notes that
+    //   single-node pre-connect auto-pick is paused while Clash group owns the primary route.
+    if (isRunningActiveSession && this.activeRunningClashGroupName.length > 0) {
+      this.activeProfileName = `策略组：${this.activeRunningClashGroupName}`;
+      const pendingSuffix: string = activeClashRec === null
+        ? ' · 待重连切回单节点模式'
+        : (activeClashRec.name !== this.activeRunningClashGroupName ? ` · 待重连切换至策略组：${activeClashRec.name}` : '');
+      const baseSummary: string = this.activeRunningClashGroupSummary.length > 0
+        ? this.activeRunningClashGroupSummary
+        : `Clash 策略组运行中`;
+      this.activeProfileMetaLine = `${baseSummary}${pendingSuffix}`;
+      return;
+    }
+    if (!isRunningActiveSession && activeClashRec !== null) {
+      let chosenMemberLabel: string = '未选择成员';
+      for (let i = 0; i < activeClashRec.members.length; i++) {
+        if (activeClashRec.members[i].memberKey === activeClashRec.selectedMemberKey) {
+          chosenMemberLabel = activeClashRec.members[i].displayLabel;
+          break;
+        }
+      }
+      const smartCoexistNote: string = smartAutoEnabled
+        ? ' · 连接前单节点优选已暂停（以策略组为准）'
+        : '';
+      this.activeProfileName = `策略组：${activeClashRec.name}`;
+      this.activeProfileMetaLine = `Clash ${activeClashRec.groupType} · 当前成员：${chosenMemberLabel}${smartCoexistNote}`;
+      return;
+    }
+
     const displayMeta: StoredProfileMeta | null = runningMeta !== null ? runningMeta : selMeta;
     if (displayMeta !== null) {
       this.activeProfileName = displayMeta.name;
@@ -1571,7 +1820,10 @@ struct Index {
         selMeta !== null &&
         selMeta.profileId !== runningMeta.profileId
       ) ? ` · 待选：${selMeta.name}` : '';
-      this.activeProfileMetaLine = `${displayMeta.protocol.toUpperCase()}${displayMeta.hasReality ? ' REALITY' : ''} · ${displayMeta.maskedServer}:${displayMeta.serverPort} · ${latLabel}${draftDivergenceSuffix}`;
+      const pendingClashSuffix: string = (isRunningActiveSession && activeClashRec !== null)
+        ? ` · 待重连启用策略组：${activeClashRec.name}`
+        : '';
+      this.activeProfileMetaLine = `${displayMeta.protocol.toUpperCase()}${displayMeta.hasReality ? ' REALITY' : ''} · ${displayMeta.maskedServer}:${displayMeta.serverPort} · ${latLabel}${draftDivergenceSuffix}${pendingClashSuffix}`;
     } else {
       this.activeProfileName = '';
       this.activeProfileMetaLine = '';
@@ -1580,7 +1832,8 @@ struct Index {
 
   private resolveExtraOutboundsForSplit(
     splitRes: EffectiveSplitResolution,
-    primaryProfileId: string
+    primaryProfileId: string,
+    clashGroupActive: boolean = false
   ): ExtraProfilesResolutionResult {
     if (this.profileStore === null) {
       return {
@@ -1601,7 +1854,40 @@ struct Index {
         targetIds.push(pid);
       }
     }
-    return this.profileStore.resolveExtraProfilesForRouting(targetIds, primaryProfileId);
+    // When an active Clash group owns 'proxy', NEVER skip a dedicated node that happens to match
+    // the saved single-node selection — keep its own dedicated outbound and DNS!
+    return this.profileStore.resolveExtraProfilesForRouting(targetIds, clashGroupActive ? '' : primaryProfileId);
+  }
+
+  private hasActiveClashRoutingGroup(): boolean {
+    return this.clashGroupsDoc.activeGroupId.trim().length > 0 &&
+      this.clashGroupsDoc.activeSourceId.trim().length > 0;
+  }
+
+  private getActiveClashRoutingGroupRecord(): ClashExecutableGroupRecord | null {
+    if (!this.hasActiveClashRoutingGroup()) {
+      return null;
+    }
+    for (let i = 0; i < this.clashGroupsDoc.sources.length; i++) {
+      const src = this.clashGroupsDoc.sources[i];
+      if (src.sourceId !== this.clashGroupsDoc.activeSourceId) {
+        continue;
+      }
+      for (let j = 0; j < src.executableGroups.length; j++) {
+        if (src.executableGroups[j].groupId === this.clashGroupsDoc.activeGroupId) {
+          return src.executableGroups[j];
+        }
+      }
+    }
+    return null;
+  }
+
+  private getActiveClashRoutingGroupName(): string {
+    const rec: ClashExecutableGroupRecord | null = this.getActiveClashRoutingGroupRecord();
+    if (rec !== null) {
+      return rec.name;
+    }
+    return this.hasActiveClashRoutingGroup() ? this.clashGroupsDoc.activeGroupId : '';
   }
 
   private collectSubscriptionProfileIds(sourceId: string): Array<string> {
@@ -1636,6 +1922,8 @@ struct Index {
     this.splitCatalogSearchResults = this.currentCatalogQuery.trim().length > 0
       ? this.splitStore.searchCatalogApps(this.currentCatalogQuery, 'all')
       : [];
+    this.splitFavoriteAppIds = this.splitStore.getFavoriteAppIds();
+    this.splitFavoriteApps = this.splitStore.getFavoriteCatalogApps();
     this.splitAppExceptions = this.splitStore.getAppExceptions();
     this.splitPendingAppNotes = this.splitStore.getPendingAppNotes();
     this.existingDirectDomainsUi = this.splitStore.getUserDirectDomains();
@@ -1777,9 +2065,17 @@ struct Index {
       this.refreshPlainSplitPresentations();
       return;
     }
+    const clashPlanRes: ClashRuntimeCompileResult | null = this.resolveActiveClashGroupPlanForConnect(splitRes);
+    if (clashPlanRes !== null && !clashPlanRes.ok) {
+      this.splitFeedbackText = clashPlanRes.errorMessage;
+      this.splitFeedbackError = true;
+      return;
+    }
+    const clashGroupActive: boolean = clashPlanRes !== null && clashPlanRes.ok && clashPlanRes.plan !== null;
     const extraRes: ExtraProfilesResolutionResult = this.resolveExtraOutboundsForSplit(
       splitRes,
-      resolved.profile.profileId
+      resolved.profile.profileId,
+      clashGroupActive
     );
     if (!extraRes.ok) {
       this.splitFeedbackText = extraRes.errorMessage;
@@ -1789,6 +2085,8 @@ struct Index {
 
     this.isReconnectingApply = true;
     this.isBusy = true;
+    this.cancelActiveSmartNodeSelection('reconnect_apply_split');
+    this.cancelActiveFailoverSwitch('reconnect_apply_split');
     try {
       await this.controller.stopSession();
       const stoppedSnap: ConnectionStateSnapshot = await this.controller.awaitSessionSettlement(8000);
@@ -1807,7 +2105,9 @@ struct Index {
         this.settingsSnap.lowPowerModeEnabled,
         this.settingsSnap.autoReconnectOnNetworkSwitch,
         this.settingsSnap.allowBackgroundRun,
-        extraRes.entries
+        extraRes.entries,
+        this.settingsSnap.ipv6DualStackEnabled === true,
+        clashPlanRes !== null ? clashPlanRes.plan : null
       );
       const settledSnap: ConnectionStateSnapshot = await this.controller.awaitSessionSettlement(15000);
       const activeReceipt = this.controller.getActiveScopeReceipt();
@@ -1817,6 +2117,12 @@ struct Index {
         this.activeRulePackContext = this.buildCurrentRulePackContext();
         this.activeServiceGroupsDoc = this.serviceGroupsDoc;
         this.activePrimaryProfileId = resolved.profile.profileId;
+        this.activeRunningClashGroupName = clashGroupActive ? this.getActiveClashRoutingGroupName() : '';
+        this.activeRunningClashGroupSummary = (clashGroupActive && clashPlanRes !== null)
+          ? clashPlanRes.effectiveDisplaySummary
+          : '';
+        this.pendingRestoreReconnectNotice = '';
+        this.captureFailoverBlueprintIfVerified();
         this.splitFeedbackText = '已重新连接，新分流设置已生效（尚未核实网页是否能正常打开）。';
         this.splitFeedbackError = false;
       } else {
@@ -1825,6 +2131,8 @@ struct Index {
         this.activeRulePackContext = null;
         this.activeServiceGroupsDoc = null;
         this.activePrimaryProfileId = '';
+        this.activeRunningClashGroupName = '';
+        this.activeRunningClashGroupSummary = '';
         this.splitFeedbackText = settledSnap.errorMessage.length > 0
           ? `重新连接未完成，新设置尚未生效：${settledSnap.errorMessage}`
           : '重新连接尚未完成，新分流设置尚未生效，请查看首页连接状态。';
@@ -1873,10 +2181,15 @@ struct Index {
         return;
       }
       this.isStoppingBusy = true;
+      this.cancelAnyInFlightSwitch('user_safe_reset');
+      this.lastFailoverBlueprint = null;
+      this.pendingRestoreReconnectNotice = '';
+      this.nodeFailoverPolicy.onUserStopped(Date.now());
       try {
         this.clearHomeFeedback();
         await this.controller.safeResetUnverifiedSession('user_safe_reset_from_home');
         this.syncRuntimeAndRefreshUi();
+        this.updateQuickSurfaceStatusText(true);
       } finally {
         this.isStoppingBusy = false;
       }
@@ -1891,10 +2204,16 @@ struct Index {
         return;
       }
       this.isStoppingBusy = true;
+      // A manual disconnect ends every automatic step, including a failover still running.
+      this.cancelAnyInFlightSwitch('user_disconnected');
+      this.lastFailoverBlueprint = null;
+      this.pendingRestoreReconnectNotice = '';
+      this.nodeFailoverPolicy.onUserStopped(Date.now());
       try {
         this.clearHomeFeedback();
         await this.controller.stopSession();
         this.syncRuntimeAndRefreshUi();
+        this.updateQuickSurfaceStatusText(true);
       } finally {
         this.isStoppingBusy = false;
       }
@@ -1905,7 +2224,40 @@ struct Index {
       return;
     }
     this.isBusy = true;
+    // The user asked to connect: cancel any stale failover/smart-pick and arm automatic failover for this session.
+    this.cancelActiveSmartNodeSelection('new_session_started');
+    this.cancelActiveFailoverSwitch('new_session_started');
+    this.pendingRestoreReconnectNotice = '';
+    this.nodeFailoverPolicy.onUserStarted(Date.now());
     try {
+      const clashGroupModeActive: boolean = this.hasActiveClashRoutingGroup();
+      if (
+        !clashGroupModeActive &&
+        this.settingsSnap.smartFastestAutoOnManualConnect === true &&
+        !this.failoverSettings.pinned
+      ) {
+        const allNodes: Array<StoredProfileMeta> = this.profileStore.listProfiles('', 'recent', false);
+        const curSelId: string = this.profileStore.getSelectedProfileId();
+        const dedIds: Array<string> = this.collectDedicatedBindingProfileIds();
+        const prePick: SmartNodeSelectionDecision = SmartNodeSelector.selectBestNode(
+          allNodes,
+          curSelId,
+          false,
+          dedIds,
+          Date.now()
+        );
+        if (
+          prePick.ok &&
+          !prePick.alreadyOptimal &&
+          prePick.recommendedTier === 'fresh_verified' &&
+          prePick.recommendedProfileId.length > 0
+        ) {
+          if (this.profileStore.selectProfile(prePick.recommendedProfileId)) {
+            this.refreshProfilesView();
+            this.refreshNodeFailoverLists();
+          }
+        }
+      }
       const resolved: ResolvedProfileResult = this.profileStore.resolveSelectedProfileForConnect();
       if (!resolved.ok || resolved.profile === null) {
         const prompt: string = resolved.errorCode === 'ERR_NO_PROFILE_SELECTED' && this.totalProfileCount > 0
@@ -1931,9 +2283,17 @@ struct Index {
         return;
       }
 
+      const clashPlanRes: ClashRuntimeCompileResult | null = this.resolveActiveClashGroupPlanForConnect(splitRes);
+      if (clashPlanRes !== null && !clashPlanRes.ok) {
+        this.setHomeFeedback(clashPlanRes.errorMessage, true);
+        this.syncRuntimeAndRefreshUi();
+        return;
+      }
+      const clashGroupActive: boolean = clashPlanRes !== null && clashPlanRes.ok && clashPlanRes.plan !== null;
       const extraRes: ExtraProfilesResolutionResult = this.resolveExtraOutboundsForSplit(
         splitRes,
-        resolved.profile.profileId
+        resolved.profile.profileId,
+        clashGroupActive
       );
       if (!extraRes.ok) {
         this.setHomeFeedback(extraRes.errorMessage, true, '前往分流页调整', 'open_split');
@@ -1941,6 +2301,10 @@ struct Index {
       }
 
       this.clearHomeFeedback();
+      if (clashGroupActive && this.settingsSnap.smartFastestAutoOnManualConnect === true) {
+        const grpName: string = this.getActiveClashRoutingGroupName();
+        this.setHomeFeedback(`当前按已启用的 Clash 策略组「${grpName}」连接（已暂停单节点连接前优选）。`, false);
+      }
       // Remove any legacy plaintext draft left from earlier engineering probe builds
       this.controller.clearAuthorizedProfileDraft();
       const pendingAppliedSnapshot: SplitEditableSnapshot = this.splitStore.captureEditableSnapshot();
@@ -1955,7 +2319,9 @@ struct Index {
         this.settingsSnap.lowPowerModeEnabled,
         this.settingsSnap.autoReconnectOnNetworkSwitch,
         this.settingsSnap.allowBackgroundRun,
-        extraRes.entries
+        extraRes.entries,
+        this.settingsSnap.ipv6DualStackEnabled === true,
+        clashPlanRes !== null ? clashPlanRes.plan : null
       );
       if (startSnap.state === ConnectionState.CONNECTED && this.controller.getActiveScopeReceipt().active) {
         this.appliedSplitSnapshot = pendingAppliedSnapshot;
@@ -1963,7 +2329,21 @@ struct Index {
         this.activeRulePackContext = pendingRulePack;
         this.activeServiceGroupsDoc = pendingServiceDoc;
         this.activePrimaryProfileId = resolved.profile.profileId;
+        this.activeRunningClashGroupName = clashGroupActive ? this.getActiveClashRoutingGroupName() : '';
+        this.activeRunningClashGroupSummary = (clashGroupActive && clashPlanRes !== null)
+          ? clashPlanRes.effectiveDisplaySummary
+          : '';
+        this.captureFailoverBlueprintIfVerified();
+      } else if (startSnap.state !== ConnectionState.CONNECTING && startSnap.state !== ConnectionState.RETRYING) {
+        this.activeRunningClashGroupName = '';
+        this.activeRunningClashGroupSummary = '';
+      } else {
+        this.activeRunningClashGroupName = clashGroupActive ? this.getActiveClashRoutingGroupName() : '';
+        this.activeRunningClashGroupSummary = (clashGroupActive && clashPlanRes !== null)
+          ? clashPlanRes.effectiveDisplaySummary
+          : '';
       }
+      this.refreshProfilesView();
       this.syncRuntimeAndRefreshUi();
     } finally {
       this.isBusy = false;
@@ -2002,6 +2382,7 @@ struct Index {
       return;
     }
     this.cancelActiveBatchLatencyTest('profile_deleted');
+    this.cancelActiveSmartNodeSelection('profile_deleted');
     this.isDeletingBusy = true;
     try {
       const referencedApps: Array<string> = this.splitStore !== null
@@ -2057,6 +2438,18 @@ struct Index {
           }
         }
         this.refreshProfilesView();
+        if (this.clashGroupStore !== null) {
+          this.clashGroupsDoc = this.clashGroupStore.reconcileDeletedProfileDetailed(profileId).snapshot;
+        }
+        this.cancelAnyInFlightSwitch('profile_deleted');
+        if (this.controller !== null) {
+          this.controller.clearRetainedSessionContextForDeletedProfiles(
+            [profileId],
+            this.selectedProfileId.trim().length === 0
+          );
+        }
+        this.refreshNodeFailoverView(Date.now());
+        this.updateQuickSurfaceStatusText(true);
         const vaultWarn: string = !delRes.vaultCleanupOk && delRes.errorMessage.length > 0
           ? `；${delRes.errorMessage}`
           : '';
@@ -2087,6 +2480,7 @@ struct Index {
       return;
     }
     this.cancelActiveBatchLatencyTest('subscription_deleted');
+    this.cancelActiveSmartNodeSelection('subscription_deleted');
     this.isDeletingBusy = true;
     try {
       const subProfileIds: Array<string> = this.collectSubscriptionProfileIds(sourceId);
@@ -2147,6 +2541,18 @@ struct Index {
           }
         }
         this.refreshProfilesView();
+        if (this.clashGroupStore !== null) {
+          this.clashGroupsDoc = this.clashGroupStore.removeSourceGroupsDetailed(sourceId).snapshot;
+        }
+        this.cancelAnyInFlightSwitch('subscription_deleted');
+        if (this.controller !== null) {
+          this.controller.clearRetainedSessionContextForDeletedProfiles(
+            subProfileIds,
+            this.selectedProfileId.trim().length === 0
+          );
+        }
+        this.refreshNodeFailoverView(Date.now());
+        this.updateQuickSurfaceStatusText(true);
         const vaultWarn: string = !delRes.vaultCleanupOk && delRes.errorMessage.length > 0
           ? `；${delRes.errorMessage}`
           : '';
@@ -2255,7 +2661,7 @@ struct Index {
       return;
     }
     if (!this.isPhysicalOnline) {
-      this.profileBannerText = '当前无物理网络，无法执行批量 TCP 延迟检测。';
+      this.profileBannerText = this.getLocalizedBundle().profilesBatchOffline;
       this.profileBannerIsError = true;
       return;
     }
@@ -2277,7 +2683,11 @@ struct Index {
     this.activeBatchLatencyUiToken += 1;
     const myUiToken: number = this.activeBatchLatencyUiToken;
     this.batchLatencyRunning = true;
-    this.batchLatencyProgressText = `正在批量检测「${scopeLabel}」(0/${targets.length}) · 仅 TCP 端口连通，不代表代理可用`;
+    this.batchLatencyProgressText = LocaleManager.fillTemplate(
+      this.getLocalizedBundle().profilesBatchProgress,
+      ['scope', 'done', 'total', 'ok'],
+      [scopeLabel, '0', String(targets.length), '0']
+    );
     const progress: BatchLatencyProgress = await this.batchLatencyCoordinator.runBatch(
       targets,
       scopeLabel,
@@ -2318,14 +2728,18 @@ struct Index {
           return;
         }
         if (p.running) {
-          this.batchLatencyProgressText = `批量测速「${p.scopeLabel}」${p.completedCount}/${p.totalCount}（TCP 连通 ${p.reachableCount} · 仅端口握手，不代表代理可用）`;
+          this.batchLatencyProgressText = LocaleManager.fillTemplate(
+            this.getLocalizedBundle().profilesBatchProgress,
+            ['scope', 'done', 'total', 'ok'],
+            [p.scopeLabel, String(p.completedCount), String(p.totalCount), String(p.reachableCount)]
+          );
         }
       },
       (item: BatchLatencyItemResult, _runId: number) => {
         if (myUiToken !== this.activeBatchLatencyUiToken) {
           return;
         }
-        store.recordTcpLatencyCheckResult(item.profileId, item.tcpLatencyMs, item.checkedAtMs);
+        store.recordTcpLatencyCheckResult(item.profileId, item.tcpLatencyMs, item.checkedAtMs, item.status === 'timeout');
         this.refreshProfilesView();
       }
     );
@@ -2337,9 +2751,527 @@ struct Index {
     this.batchLatencyRunning = false;
     this.batchLatencyProgressText = '';
     if (!progress.cancelled) {
-      this.profileBannerText = `批量 TCP 延迟检测完成（${progress.scopeLabel}）：连通 ${progress.reachableCount} / ${progress.totalCount}，超时 ${progress.timeoutCount}，失败 ${progress.failedCount}（仅 TCP 端口握手，代理可用需实际连接验证）。`;
+      this.profileBannerText = LocaleManager.fillTemplate(
+        this.getLocalizedBundle().profilesBatchDone,
+        ['scope', 'ok', 'total', 'timeout', 'failed'],
+        [
+          progress.scopeLabel,
+          String(progress.reachableCount),
+          String(progress.totalCount),
+          String(progress.timeoutCount),
+          String(progress.failedCount)
+        ]
+      );
       this.profileBannerIsError = progress.reachableCount === 0 && progress.totalCount > 0;
     }
+  }
+
+  private collectDedicatedBindingProfileIds(): Array<string> {
+    if (this.splitStore === null || this.probeService === null) {
+      return [];
+    }
+    const res: EffectiveSplitResolution = this.splitStore.resolveEffectiveSplitConfig(this.probeService.getSelfBundleName());
+    const ids: Array<string> = [];
+    const bindings: Array<AppServiceNodeBinding> = res.serviceNodeBindings !== undefined ? res.serviceNodeBindings : [];
+    for (let i = 0; i < bindings.length; i++) {
+      const pid: string = bindings[i].profileId.trim();
+      if (pid.length > 0 && ids.indexOf(pid) < 0) {
+        ids.push(pid);
+      }
+    }
+    return ids;
+  }
+
+  private cancelActiveSmartNodeSelection(reason: string): void {
+    const hasSmartSwitch: boolean = this.activeSwitchExec !== null && this.activeSwitchExec.kind === 'smart_pick';
+    if (!this.smartPickRunning && !this.smartNodeCoordinator.isRunning() && !hasSmartSwitch) {
+      return;
+    }
+    this.activeSmartPickUiToken += 1;
+    this.smartNodeCoordinator.cancel(reason);
+    if (this.activeSwitchExec !== null && this.activeSwitchExec.kind === 'smart_pick') {
+      this.activeSwitchExec.cancelled = true;
+      this.activeSwitchExec.cancelReason = reason;
+    }
+    this.smartPickRunning = false;
+    this.smartPickProgressText = '';
+    if (reason === 'user_cancelled') {
+      this.profileBannerText = this.getLocalizedBundle().smartPickCancelled;
+      this.profileBannerIsError = false;
+    }
+  }
+
+  private handleToggleSmartFastestOptIn(enabled: boolean): void {
+    if (this.settingsStore === null) {
+      return;
+    }
+    const res = this.settingsStore.setSmartFastestAutoOnManualConnectDetailed(enabled);
+    this.settingsSnap = res.snapshot;
+    this.smartFastestSyncRev += 1;
+    if (!res.ok) {
+      this.settingsFeedbackText = this.getLocalizedBundle().smartPickSaveFailed;
+      this.settingsFeedbackIsError = true;
+    } else {
+      this.settingsFeedbackText = '';
+      this.settingsFeedbackIsError = false;
+    }
+    this.refreshProfilesView();
+  }
+
+  private handleToggleIpv6DualStack(enabled: boolean): void {
+    if (this.settingsStore === null) {
+      return;
+    }
+    const res = this.settingsStore.setIpv6DualStackEnabledDetailed(enabled);
+    this.settingsSnap = res.snapshot;
+    this.ipv6DualStackSyncRev += 1;
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    if (!res.ok) {
+      this.settingsFeedbackText = bundle.ipv6DualStackSaveFailed;
+      this.settingsFeedbackIsError = true;
+    } else if (this.isConnectionStateBusyForProfileMutation(this.connState)) {
+      this.settingsFeedbackText = bundle.ipv6DualStackPendingReconnect;
+      this.settingsFeedbackIsError = false;
+    } else {
+      this.settingsFeedbackText = '';
+      this.settingsFeedbackIsError = false;
+    }
+  }
+
+  private async handleSmartPickFastestNode(): Promise<void> {
+    if (this.profileStore === null || this.isDeletingBusy || this.batchLatencyRunning) {
+      return;
+    }
+    const b: LocalizedStringsBundle = this.getLocalizedBundle();
+    const store: ProfileStore = this.profileStore;
+    const allNodes: Array<StoredProfileMeta> = store.listProfiles('', 'recent', false);
+    const currentId: string = store.getSelectedProfileId();
+    const dedicatedIds: Array<string> = this.collectDedicatedBindingProfileIds();
+
+    if (this.hasActiveClashRoutingGroup()) {
+      const grpName: string = this.getActiveClashRoutingGroupName();
+      this.profileBannerText = `当前已启用 Clash 策略组「${grpName}」作为主路由，已暂停单节点智能优选；如需切回单节点请先在策略组卡片点击「改回单节点模式」。`;
+      this.profileBannerIsError = true;
+      return;
+    }
+    if (this.failoverSettings.pinned && currentId.length > 0) {
+      this.profileBannerText = b.smartPickBlockedByPin;
+      this.profileBannerIsError = true;
+      return;
+    }
+    if (allNodes.length === 0) {
+      return;
+    }
+
+    this.activeSmartPickUiToken += 1;
+    const myUiToken: number = this.activeSmartPickUiToken;
+    this.smartPickRunning = true;
+    this.smartPickProgressText = LocaleManager.fillTemplate(
+      b.smartPickRunning,
+      ['done', 'total', 'ok'],
+      ['0', String(allNodes.length), '0']
+    );
+
+    try {
+      const decision: SmartNodeSelectionDecision = await this.smartNodeCoordinator.runSmartSelection(
+        {
+          candidates: allNodes,
+          currentSelectedId: currentId,
+          pinnedCurrentNode: this.failoverSettings.pinned,
+          dedicatedBindingProfileIds: dedicatedIds,
+          isPhysicalOnline: this.isPhysicalOnline,
+          probeIfNoFreshRecord: true
+        },
+        async (pid: string, _runId: number, cancelToken?: LatencyCancelToken): Promise<BatchLatencyProbeOutput> => {
+          if (cancelToken !== undefined && cancelToken.isCancelled()) {
+            return { reachable: false, latencyMs: -1, timedOut: false, errorMessage: '已取消检测' };
+          }
+          const resolved: ResolvedProfileResult = store.resolveProfileForConnect(pid);
+          if (!resolved.ok || resolved.profile === null) {
+            return {
+              reachable: false,
+              latencyMs: -1,
+              timedOut: false,
+              errorMessage: resolved.errorMessage.length > 0 ? resolved.errorMessage : '节点参数不可读'
+            };
+          }
+          const probeRes = await ProfileLatencyService.probeTcpEndpoint(
+            resolved.profile.server,
+            resolved.profile.serverPort,
+            this.isPhysicalOnline,
+            3500,
+            cancelToken
+          );
+          return {
+            reachable: probeRes.ok && probeRes.latencyMs > 0,
+            latencyMs: probeRes.latencyMs,
+            timedOut: !probeRes.ok && probeRes.detail.indexOf('超时') >= 0,
+            errorMessage: probeRes.detail
+          };
+        },
+        (pid: string, latencyMs: number, timedOut: boolean, checkedAtMs: number) => {
+          if (myUiToken !== this.activeSmartPickUiToken) {
+            return;
+          }
+          store.recordTcpLatencyCheckResult(pid, latencyMs, checkedAtMs, timedOut);
+          this.refreshProfilesView();
+        },
+        (progress: SmartNodeSelectionProgress) => {
+          if (myUiToken !== this.activeSmartPickUiToken) {
+            return;
+          }
+          if (progress.running) {
+            this.smartPickProgressText = LocaleManager.fillTemplate(
+              this.getLocalizedBundle().smartPickRunning,
+              ['done', 'total', 'ok'],
+              [String(progress.completed), String(progress.total), String(progress.reachableCount)]
+            );
+          }
+        }
+      );
+
+      if (myUiToken !== this.activeSmartPickUiToken) {
+        return;
+      }
+      const loc: LocalizedStringsBundle = this.getLocalizedBundle();
+
+      if (decision.blockedReasonCode === 'CANCELLED') {
+        return;
+      }
+      if (this.hasActiveClashRoutingGroup()) {
+        const grpName: string = this.getActiveClashRoutingGroupName();
+        this.profileBannerText = `已启用 Clash 策略组「${grpName}」，已中止单节点智能优选切换。`;
+        this.profileBannerIsError = true;
+        return;
+      }
+      if (decision.blockedByPin || this.failoverSettings.pinned) {
+        this.profileBannerText = loc.smartPickBlockedByPin;
+        this.profileBannerIsError = true;
+        return;
+      }
+      if (decision.blockedReasonCode === 'OFFLINE') {
+        this.profileBannerText = loc.smartPickOffline;
+        this.profileBannerIsError = true;
+        return;
+      }
+      if (decision.blockedReasonCode === 'DEBOUNCED') {
+        this.profileBannerText = loc.smartPickDebounced;
+        this.profileBannerIsError = false;
+        return;
+      }
+      if (!decision.ok || decision.recommendedProfileId.length === 0) {
+        this.profileBannerText = LocaleManager.fillTemplate(
+          loc.smartPickNoUsable,
+          ['timeout', 'failed', 'stale'],
+          [
+            String(decision.summaryCounts.timeoutCount),
+            String(decision.summaryCounts.failedCount),
+            String(decision.summaryCounts.staleCount)
+          ]
+        );
+        this.profileBannerIsError = true;
+        return;
+      }
+
+      const dedSuffix: string = decision.preservedDedicatedBindingCount > 0
+        ? ` ${LocaleManager.fillCount(loc.smartPickDedicatedPreservedNote, decision.preservedDedicatedBindingCount)}`
+        : '';
+      if (decision.alreadyOptimal) {
+        this.profileBannerText = `${LocaleManager.fillTemplate(
+          loc.smartPickResultAlreadyOptimal,
+          ['name', 'ms'],
+          [decision.recommendedProfileName, String(decision.recommendedLatencyMs)]
+        )}${dedSuffix}`;
+        this.profileBannerIsError = false;
+        return;
+      }
+
+      const isConnectedNow: boolean = this.connState === ConnectionState.CONNECTED ||
+        this.connState === ConnectionState.CONNECTING ||
+        this.connState === ConnectionState.RETRYING;
+      let effectiveDedCount: number = decision.preservedDedicatedBindingCount;
+      if (isConnectedNow) {
+        if (this.isSwitchingProfile || this.isBusy || this.isStoppingBusy) {
+          this.profileBannerText = '当前已有连接或切换操作正在进行，已暂停智能优选切换。';
+          this.profileBannerIsError = true;
+          return;
+        }
+        // Smart-pick is an automated recommendation: while connected it MUST preserve the verified
+        // active session blueprint (dedicated node X, scope, DNS, MTU) and NEVER apply pending draft Y!
+        const verifiedBp: FailoverBlueprintCheckResult = this.verifyFailoverPreservedBlueprint(
+          decision.recommendedProfileId
+        );
+        if (!verifiedBp.ok || verifiedBp.blueprint === null || verifiedBp.extraRes === null) {
+          this.profileBannerText = verifiedBp.errorCode === 'ERR_FAILOVER_CLASH_GROUP_ACTIVE'
+            ? `当前已启用 Clash 策略组「${this.getActiveClashRoutingGroupName()}」作为主路由，已暂停单节点智能优选切换。`
+            : loc.failoverContextUnverifiedPaused;
+          this.profileBannerIsError = true;
+          return;
+        }
+        effectiveDedCount = verifiedBp.blueprint.dedicatedProfileIds.length;
+        this.switchExecSeq = (this.switchExecSeq ?? 0) + 1;
+        const smartExec: ActiveSwitchExecution = {
+          opId: this.switchExecSeq,
+          kind: 'smart_pick',
+          targetProfileId: decision.recommendedProfileId,
+          cancelled: false,
+          cancelReason: '',
+          attemptCtrlGen: 0,
+          blueprint: verifiedBp.blueprint,
+          extraEntries: verifiedBp.extraRes.entries
+        };
+        this.activeSwitchExec = smartExec;
+        this.isSwitchingProfile = true;
+        let swOutcome: ProfileSwitchOutcome;
+        try {
+          swOutcome = await this.switchProfileWithRollback(decision.recommendedProfileId);
+        } finally {
+          if (this.activeSwitchExec === smartExec) {
+            this.activeSwitchExec = null;
+            this.isSwitchingProfile = false;
+          }
+        }
+        this.refreshProfilesView();
+        this.syncRuntimeAndRefreshUi();
+        if (myUiToken !== this.activeSmartPickUiToken || swOutcome.cancelled === true || smartExec.cancelled) {
+          if (swOutcome.rollbackSelectFailed === true && swOutcome.errorMessage.length > 0) {
+            this.profileBannerText = swOutcome.errorMessage;
+            this.profileBannerIsError = true;
+          }
+          return;
+        }
+        if (!swOutcome.ok || !swOutcome.switched) {
+          if (swOutcome.errorMessage.length > 0) {
+            this.profileBannerText = swOutcome.errorMessage;
+            this.profileBannerIsError = true;
+          }
+          return;
+        }
+        this.appliedSplitSnapshot = verifiedBp.blueprint.appliedSplitSnapshot;
+        this.appliedSplitResolution = verifiedBp.blueprint.splitResolution;
+        this.activePrimaryProfileId = decision.recommendedProfileId;
+      } else {
+        if (myUiToken !== this.activeSmartPickUiToken || this.failoverSettings.pinned || this.hasActiveClashRoutingGroup()) {
+          return;
+        }
+        const selOk: boolean = store.selectProfile(decision.recommendedProfileId);
+        if (!selOk) {
+          this.profileBannerText = loc.smartPickSaveFailed;
+          this.profileBannerIsError = true;
+          return;
+        }
+        this.refreshProfilesView();
+        this.refreshNodeFailoverLists();
+        this.updateQuickSurfaceStatusText(true);
+      }
+
+      if (myUiToken !== this.activeSmartPickUiToken || this.failoverSettings.pinned) {
+        return;
+      }
+      const effectiveDedSuffix: string = effectiveDedCount > 0
+        ? ` ${LocaleManager.fillCount(loc.smartPickDedicatedPreservedNote, effectiveDedCount)}`
+        : '';
+      const baseMsg: string = decision.endToEndVerified
+        ? LocaleManager.fillTemplate(
+          loc.smartPickResultVerified,
+          ['name', 'ms'],
+          [decision.recommendedProfileName, String(decision.recommendedLatencyMs)]
+        )
+        : LocaleManager.fillTemplate(
+          loc.smartPickResultTcpOnly,
+          ['name', 'ms'],
+          [decision.recommendedProfileName, String(decision.recommendedLatencyMs)]
+        );
+      this.profileBannerText = `${baseMsg}${effectiveDedSuffix}`;
+      this.profileBannerIsError = false;
+    } finally {
+      if (myUiToken === this.activeSmartPickUiToken) {
+        this.smartPickRunning = false;
+        this.smartPickProgressText = '';
+      }
+    }
+  }
+
+  private cancelActiveFailoverSwitch(reason: string): void {
+    if (this.activeSwitchExec !== null && this.activeSwitchExec.kind === 'failover') {
+      this.activeSwitchExec.cancelled = true;
+      this.activeSwitchExec.cancelReason = reason;
+    }
+    this.nodeFailoverPolicy.cancelPendingSwitch();
+  }
+
+  private cancelAnyInFlightSwitch(reason: string): void {
+    if (this.activeSwitchExec !== null) {
+      this.activeSwitchExec.cancelled = true;
+      this.activeSwitchExec.cancelReason = reason;
+    }
+    this.cancelActiveSmartNodeSelection(reason);
+    this.nodeFailoverPolicy.cancelPendingSwitch();
+  }
+
+  private isFailoverSwitchCancelled(opId: number): boolean {
+    if (this.activeSwitchExec === null || this.activeSwitchExec.opId !== opId) {
+      return true;
+    }
+    return this.activeSwitchExec.cancelled;
+  }
+
+  private captureFailoverBlueprintIfVerified(): void {
+    if (this.controller === null || this.appliedSplitResolution === null) {
+      return;
+    }
+    const receipt = this.controller.getActiveScopeReceipt();
+    if (!receipt.active || receipt.appliedScopeFingerprint.trim().length === 0) {
+      return;
+    }
+    if (receipt.appliedScopeFingerprint !== this.appliedSplitResolution.candidateScopeFingerprint) {
+      return;
+    }
+    const activeDns: DnsPolicyConfig | null = typeof this.controller.getActiveSessionDnsPolicy === 'function'
+      ? this.controller.getActiveSessionDnsPolicy()
+      : ProfileConfigManager.createDefaultDnsPolicy();
+    if (activeDns === null) {
+      return;
+    }
+    const activeMtu: number = typeof this.controller.getActiveSessionMtu === 'function'
+      ? this.controller.getActiveSessionMtu()
+      : this.settingsSnap.mtu;
+    const activeAcceptIpv6: boolean = typeof this.controller.getActiveSessionAcceptIpv6 === 'function'
+      ? this.controller.getActiveSessionAcceptIpv6()
+      : false;
+    const dedIds: Array<string> = [];
+    const bindings: Array<AppServiceNodeBinding> = this.appliedSplitResolution.serviceNodeBindings !== undefined
+      ? this.appliedSplitResolution.serviceNodeBindings
+      : [];
+    for (let i = 0; i < bindings.length; i++) {
+      const pid: string = bindings[i].profileId.trim();
+      if (pid.length > 0 && dedIds.indexOf(pid) < 0) {
+        dedIds.push(pid);
+      }
+    }
+    const rpVer: string = this.activeRulePackContext !== null
+      ? this.activeRulePackContext.packVersion
+      : (this.rulePackManager !== null ? this.rulePackManager.getStatus().activeVersion : '');
+    const sgVer: string = this.activeServiceGroupsDoc !== null
+      ? this.activeServiceGroupsDoc.packVersion
+      : this.serviceGroupsDoc.packVersion;
+    this.lastFailoverBlueprint = {
+      receiptVerified: true,
+      appliedScopeFingerprint: receipt.appliedScopeFingerprint,
+      splitResolution: this.appliedSplitResolution,
+      appliedSplitSnapshot: this.appliedSplitSnapshot,
+      dnsPolicy: activeDns,
+      mtu: activeMtu > 0 ? activeMtu : this.settingsSnap.mtu,
+      acceptIpv6: activeAcceptIpv6,
+      rulePackVersion: rpVer,
+      serviceGroupsVersion: sgVer,
+      dedicatedProfileIds: dedIds,
+      clashGroupActive: this.hasActiveClashRoutingGroup()
+    };
+  }
+
+  private verifyFailoverPreservedBlueprint(targetProfileId: string): FailoverBlueprintCheckResult {
+    if (this.hasActiveClashRoutingGroup()) {
+      return { ok: false, errorCode: 'ERR_FAILOVER_CLASH_GROUP_ACTIVE', blueprint: null, extraRes: null };
+    }
+    const bp: FailoverSessionBlueprint | null = this.lastFailoverBlueprint;
+    if (bp !== null && bp.clashGroupActive === true) {
+      return { ok: false, errorCode: 'ERR_FAILOVER_CLASH_GROUP_ACTIVE', blueprint: null, extraRes: null };
+    }
+    if (bp === null || !bp.receiptVerified || bp.appliedScopeFingerprint.trim().length === 0 || this.controller === null) {
+      return { ok: false, errorCode: 'ERR_FAILOVER_CONTEXT_UNVERIFIED', blueprint: null, extraRes: null };
+    }
+    const splitRes: EffectiveSplitResolution = bp.splitResolution;
+    if (!splitRes.valid || splitRes.requiresScopeConfirmation) {
+      return { ok: false, errorCode: 'ERR_FAILOVER_SCOPE_UNCONFIRMED', blueprint: null, extraRes: null };
+    }
+    if (splitRes.candidateScopeFingerprint !== bp.appliedScopeFingerprint) {
+      return { ok: false, errorCode: 'ERR_FAILOVER_CONTEXT_UNVERIFIED', blueprint: null, extraRes: null };
+    }
+    const liveState: ConnectionState = this.controller.getStateSnapshot().state;
+    if (liveState === ConnectionState.CONNECTED) {
+      const receipt = this.controller.getActiveScopeReceipt();
+      if (
+        !receipt.active ||
+        receipt.appliedScopeFingerprint !== bp.appliedScopeFingerprint ||
+        receipt.appliedSplitMode !== splitRes.mode ||
+        receipt.appliedRoutingPolicy !== splitRes.routingPolicy
+      ) {
+        return { ok: false, errorCode: 'ERR_FAILOVER_CONTEXT_UNVERIFIED', blueprint: null, extraRes: null };
+      }
+      if (typeof this.controller.getActiveSessionDnsPolicy === 'function') {
+        const liveDns: DnsPolicyConfig | null = this.controller.getActiveSessionDnsPolicy();
+        if (
+          liveDns === null ||
+          liveDns.remoteDnsServer !== bp.dnsPolicy.remoteDnsServer ||
+          liveDns.bootstrapServerIp !== bp.dnsPolicy.bootstrapServerIp ||
+          liveDns.remoteDnsType !== bp.dnsPolicy.remoteDnsType
+        ) {
+          return { ok: false, errorCode: 'ERR_FAILOVER_CONTEXT_UNVERIFIED', blueprint: null, extraRes: null };
+        }
+      }
+      if (typeof this.controller.getActiveSessionMtu === 'function') {
+        const liveMtu: number = this.controller.getActiveSessionMtu();
+        if (liveMtu > 0 && liveMtu !== bp.mtu) {
+          return { ok: false, errorCode: 'ERR_FAILOVER_CONTEXT_UNVERIFIED', blueprint: null, extraRes: null };
+        }
+      }
+    }
+    // Verify rule pack & service groups versions have not drifted from the running session's version.
+    if (this.rulePackManager !== null && bp.rulePackVersion.length > 0) {
+      const curRpVer: string = this.rulePackManager.getStatus().activeVersion;
+      if (curRpVer.length > 0 && curRpVer !== bp.rulePackVersion) {
+        return { ok: false, errorCode: 'ERR_FAILOVER_CONTEXT_UNVERIFIED', blueprint: null, extraRes: null };
+      }
+    }
+    if (bp.serviceGroupsVersion.length > 0 && this.serviceGroupsDoc.packVersion !== bp.serviceGroupsVersion) {
+      return { ok: false, errorCode: 'ERR_FAILOVER_CONTEXT_UNVERIFIED', blueprint: null, extraRes: null };
+    }
+    const extraRes: ExtraProfilesResolutionResult = this.resolveExtraOutboundsForSplit(splitRes, targetProfileId);
+    if (!extraRes.ok) {
+      return { ok: false, errorCode: 'ERR_FAILOVER_DEDICATED_CONFLICT', blueprint: null, extraRes: null };
+    }
+    // Verify resolved dedicated profile IDs match the running blueprint (minus targetProfileId when identical).
+    for (let i = 0; i < bp.dedicatedProfileIds.length; i++) {
+      const expectedId: string = bp.dedicatedProfileIds[i];
+      if (expectedId === targetProfileId) {
+        continue;
+      }
+      let found: boolean = false;
+      for (let j = 0; j < extraRes.entries.length; j++) {
+        if (extraRes.entries[j].profileId === expectedId) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        return { ok: false, errorCode: 'ERR_FAILOVER_DEDICATED_CONFLICT', blueprint: null, extraRes: null };
+      }
+    }
+    return { ok: true, errorCode: '', blueprint: bp, extraRes: extraRes };
+  }
+
+  private async cleanupUnfinishedSwitchAttempt(
+    ctrl: ConnectionController,
+    attemptCtrlGen: number,
+    reason: string,
+    isRollbackPreClean: boolean = false
+  ): Promise<ConnectionState> {
+    if (attemptCtrlGen <= 0) {
+      return ctrl.getStateSnapshot().state;
+    }
+    if (typeof ctrl.stopSessionIfGenerationMatches === 'function') {
+      const stopped = await ctrl.stopSessionIfGenerationMatches(attemptCtrlGen, reason, isRollbackPreClean);
+      return stopped.state;
+    }
+    const curSnap = ctrl.getStateSnapshot();
+    if (curSnap.generation !== attemptCtrlGen || curSnap.state === ConnectionState.DISCONNECTED) {
+      return curSnap.state;
+    }
+    const snap = isRollbackPreClean && typeof ctrl.stopForControlledSwitch === 'function'
+      ? await ctrl.stopForControlledSwitch(reason)
+      : await ctrl.stopSession();
+    return snap.state;
   }
 
   private async handleSelectProfile(profileId: string): Promise<void> {
@@ -2347,76 +3279,66 @@ struct Index {
       this.profileStore === null ||
       this.splitStore === null ||
       this.controller === null ||
-      this.probeService === null ||
-      this.isSwitchingProfile
+      this.probeService === null
     ) {
       return;
     }
+    if (this.hasActiveClashRoutingGroup()) {
+      const grpName: string = this.getActiveClashRoutingGroupName();
+      this.profileBannerText = `当前已启用 Clash 策略组「${grpName}」作为主路由，已暂停单节点切换；请先在策略组卡片点击「改回单节点模式」后再选择单个节点。`;
+      this.profileBannerIsError = true;
+      return;
+    }
+    // User manual selection ALWAYS wins over an in-flight automatic failover, smart pick, or prior switch to another node.
+    this.cancelActiveSmartNodeSelection('manual_select');
+    let preemptedActiveSwitch: boolean = false;
+    if (this.activeSwitchExec !== null) {
+      if (this.activeSwitchExec.kind === 'failover') {
+        this.cancelActiveFailoverSwitch('manual_select');
+        this.nodeFailoverPolicy.onManualSelect(profileId, Date.now());
+        preemptedActiveSwitch = !this.controller.isManuallyStoppedOrRevoked();
+      } else if (this.activeSwitchExec.targetProfileId !== profileId) {
+        this.cancelAnyInFlightSwitch('manual_select');
+        this.nodeFailoverPolicy.onManualSelect(profileId, Date.now());
+        preemptedActiveSwitch = !this.controller.isManuallyStoppedOrRevoked();
+      } else if (this.isSwitchingProfile) {
+        return;
+      }
+    } else if (this.isSwitchingProfile) {
+      return;
+    }
     const store: ProfileStore = this.profileStore;
-    const splitStore: SplitTunnelStore = this.splitStore;
-    const ctrl: ConnectionController = this.controller;
-    const selfBundle: string = this.probeService.getSelfBundleName();
-    ctrl.bumpConfigRevision();
 
+    this.switchExecSeq = (this.switchExecSeq ?? 0) + 1;
+    const myOpId: number = this.switchExecSeq;
+    const manualExec: ActiveSwitchExecution = {
+      opId: myOpId,
+      kind: 'manual',
+      targetProfileId: profileId,
+      cancelled: false,
+      cancelReason: '',
+      attemptCtrlGen: 0,
+      preemptedActiveSwitch: preemptedActiveSwitch,
+      blueprint: null,
+      extraEntries: []
+    };
+    this.activeSwitchExec = manualExec;
     this.isSwitchingProfile = true;
     this.profileBannerText = '';
     try {
-      const outcome = await ProfileSwitchCoordinator.switchProfile(profileId, {
-        getCurrentState: (): ConnectionState => ctrl.getStateSnapshot().state,
-        getSelectedProfileId: (): string => store.getSelectedProfileId(),
-        validateCandidateProfile: (id: string): ProfileValidationCheck => {
-          const r: ResolvedProfileResult = store.resolveProfileForConnect(id);
-          return { ok: r.ok && r.profile !== null, errorMessage: r.errorMessage };
-        },
-        selectProfile: (id: string): boolean => store.selectProfile(id),
-        disconnectCurrent: async (): Promise<ConnectionState> => {
-          const snap = await ctrl.stopSession();
-          return snap.state;
-        },
-        awaitDisconnectSettlement: async (timeoutMs: number): Promise<ConnectionState> => {
-          const settled = await ctrl.awaitSessionSettlement(timeoutMs);
-          return settled.state;
-        },
-        connectProfile: async (id: string): Promise<ProfileConnectAttemptResult> => {
-          const r: ResolvedProfileResult = store.resolveProfileForConnect(id);
-          if (!r.ok || r.profile === null) {
-            return { state: ConnectionState.FAILED, errorCode: r.errorCode, errorMessage: r.errorMessage };
-          }
-          const splitRes: EffectiveSplitResolution = splitStore.resolveEffectiveSplitConfig(selfBundle);
-          const extraRes: ExtraProfilesResolutionResult = this.resolveExtraOutboundsForSplit(
-            splitRes,
-            r.profile.profileId
-          );
-          if (!extraRes.ok) {
-            return {
-              state: ConnectionState.FAILED,
-              errorCode: extraRes.errorCode,
-              errorMessage: extraRes.errorMessage
-            };
-          }
-          const snap = await ctrl.startFormalClientSession(
-            r.profile,
-            splitRes,
-            ProfileConfigManager.createDefaultDnsPolicy(),
-            this.settingsSnap.mtu,
-            this.settingsSnap.lowPowerModeEnabled,
-            this.settingsSnap.autoReconnectOnNetworkSwitch,
-            this.settingsSnap.allowBackgroundRun,
-            extraRes.entries
-          );
-          return { state: snap.state, errorCode: snap.errorCode, errorMessage: snap.errorMessage };
-        },
-        awaitConnectSettlement: async (_id: string, timeoutMs: number): Promise<ProfileConnectAttemptResult> => {
-          const settled = await ctrl.awaitSessionSettlement(timeoutMs);
-          return { state: settled.state, errorCode: settled.errorCode, errorMessage: settled.errorMessage };
-        },
-        settlementTimeoutMs: 15000
-      });
+      const outcome: ProfileSwitchOutcome = await this.switchProfileWithRollback(profileId);
 
       this.refreshProfilesView();
       this.syncRuntimeAndRefreshUi();
 
+      if (outcome.cancelled === true) {
+        return;
+      }
       if (outcome.ok && outcome.switched) {
+        // The user's own pick: automatic failover starts counting afresh and does not switch it away.
+        this.nodeFailoverPolicy.onManualSelect(profileId, Date.now());
+        this.refreshNodeFailoverLists();
+        this.refreshNodeFailoverView(Date.now());
         if (
           this.pendingRefreshPayload !== null &&
           this.pendingRefreshPayload.selectedProfileIdAtPreview !== store.getSelectedProfileId()
@@ -2431,8 +3353,675 @@ struct Index {
         this.profileBannerIsError = true;
       }
     } finally {
-      this.isSwitchingProfile = false;
+      if (this.activeSwitchExec === manualExec) {
+        this.activeSwitchExec = null;
+        this.isSwitchingProfile = false;
+      }
     }
+  }
+
+  // Shared by a manual choice and automatic failover: pre-validates the target, stops and verifies
+  // the old session, connects, and rolls back to the previous node when the target does not come up.
+  private async switchProfileWithRollback(profileId: string): Promise<ProfileSwitchOutcome> {
+    if (this.profileStore === null || this.splitStore === null || this.controller === null || this.probeService === null) {
+      return {
+        ok: false,
+        switched: false,
+        rolledBack: false,
+        activeProfileId: '',
+        finalState: this.connState,
+        errorCode: 'ERR_NOT_READY',
+        errorMessage: ''
+      };
+    }
+    const store: ProfileStore = this.profileStore;
+    const splitStore: SplitTunnelStore = this.splitStore;
+    const ctrl: ConnectionController = this.controller;
+    const selfBundle: string = this.probeService.getSelfBundleName();
+    const boundExec: ActiveSwitchExecution | null = this.activeSwitchExec;
+    const preserveActiveBlueprint: boolean = boundExec !== null &&
+      (boundExec.kind === 'failover' || boundExec.kind === 'smart_pick') &&
+      boundExec.blueprint !== null;
+    const checkCancelled = (): boolean => {
+      if (boundExec === null) {
+        return false;
+      }
+      if (boundExec.cancelled) {
+        return true;
+      }
+      if (this.activeSwitchExec !== boundExec) {
+        return true;
+      }
+      if (boundExec.kind === 'failover' || boundExec.kind === 'smart_pick') {
+        if (this.failoverSettings.pinned) {
+          boundExec.cancelled = true;
+          boundExec.cancelReason = boundExec.kind === 'smart_pick' ? 'pinned_current_node' : 'failover_pinned';
+          return true;
+        }
+        if (this.hasActiveClashRoutingGroup()) {
+          boundExec.cancelled = true;
+          boundExec.cancelReason = 'clash_group_active';
+          return true;
+        }
+      }
+      return false;
+    };
+    const getCancelReason = (): string => (boundExec !== null ? boundExec.cancelReason : '');
+    let attemptCtrlGen: number = 0;
+
+    ctrl.bumpConfigRevision();
+    return await ProfileSwitchCoordinator.switchProfile(profileId, {
+        getCurrentState: (): ConnectionState => ctrl.getStateSnapshot().state,
+        getSelectedProfileId: (): string => store.getSelectedProfileId(),
+        validateCandidateProfile: (id: string): ProfileValidationCheck => {
+          const r: ResolvedProfileResult = store.resolveProfileForConnect(id);
+          return { ok: r.ok && r.profile !== null, errorMessage: r.errorMessage };
+        },
+        selectProfile: (id: string): boolean => store.selectProfile(id),
+        disconnectCurrent: async (): Promise<ConnectionState> => {
+          const snap = typeof ctrl.stopForControlledSwitch === 'function'
+            ? await ctrl.stopForControlledSwitch('controlled_profile_switch')
+            : await ctrl.stopSession();
+          return snap.state;
+        },
+        awaitDisconnectSettlement: async (timeoutMs: number): Promise<ConnectionState> => {
+          const settled = await ctrl.awaitSessionSettlement(timeoutMs);
+          return settled.state;
+        },
+        connectProfile: async (id: string): Promise<ProfileConnectAttemptResult> => {
+          if (checkCancelled()) {
+            return { state: ctrl.getStateSnapshot().state, errorCode: 'ERR_SWITCH_CANCELLED', errorMessage: '' };
+          }
+          const r: ResolvedProfileResult = store.resolveProfileForConnect(id);
+          if (!r.ok || r.profile === null) {
+            return { state: ConnectionState.FAILED, errorCode: r.errorCode, errorMessage: r.errorMessage };
+          }
+          // During automatic failover or smart-pick, strictly preserve the running session's verified blueprint
+          // (active scope, dedicated node X, domain exceptions, DNS, MTU) without applying pending draft Y!
+          const preservedBp: FailoverSessionBlueprint | null = preserveActiveBlueprint && boundExec !== null
+            ? boundExec.blueprint
+            : null;
+          const splitRes: EffectiveSplitResolution = preservedBp !== null
+            ? preservedBp.splitResolution
+            : splitStore.resolveEffectiveSplitConfig(selfBundle);
+          const extraRes: ExtraProfilesResolutionResult = this.resolveExtraOutboundsForSplit(
+            splitRes,
+            r.profile.profileId,
+            false
+          );
+          if (!extraRes.ok) {
+            return {
+              state: ConnectionState.FAILED,
+              errorCode: extraRes.errorCode,
+              errorMessage: extraRes.errorMessage
+            };
+          }
+          const dnsPolicy: DnsPolicyConfig = preservedBp !== null
+            ? preservedBp.dnsPolicy
+            : ProfileConfigManager.createDefaultDnsPolicy();
+          const sessionMtu: number = preservedBp !== null ? preservedBp.mtu : this.settingsSnap.mtu;
+          const sessionAcceptIpv6: boolean = preservedBp !== null
+            ? preservedBp.acceptIpv6 === true
+            : this.settingsSnap.ipv6DualStackEnabled === true;
+          const snap = await ctrl.startFormalClientSession(
+            r.profile,
+            splitRes,
+            dnsPolicy,
+            sessionMtu,
+            this.settingsSnap.lowPowerModeEnabled,
+            this.settingsSnap.autoReconnectOnNetworkSwitch,
+            this.settingsSnap.allowBackgroundRun,
+            extraRes.entries,
+            sessionAcceptIpv6,
+            null
+          );
+          attemptCtrlGen = snap.generation;
+          if (boundExec !== null) {
+            boundExec.attemptCtrlGen = snap.generation;
+          }
+          return { state: snap.state, errorCode: snap.errorCode, errorMessage: snap.errorMessage };
+        },
+        awaitConnectSettlement: async (_id: string, timeoutMs: number): Promise<ProfileConnectAttemptResult> => {
+          const settled = await ctrl.awaitSessionSettlement(timeoutMs);
+          return { state: settled.state, errorCode: settled.errorCode, errorMessage: settled.errorMessage };
+        },
+        cleanupAttempt: async (): Promise<ConnectionState> => {
+          const isRollbackPreClean: boolean = !checkCancelled();
+          // Always pass isControlledSwitchCleanup=true: attempt-scoped cleanup must stop ONLY this
+          // attempt's generation and must NEVER poison manuallyStoppedOrRevoked to cancel a newer
+          // manual selection C (real user Disconnect already marked manuallyStoppedOrRevoked in stopSession).
+          return await this.cleanupUnfinishedSwitchAttempt(
+            ctrl,
+            attemptCtrlGen,
+            isRollbackPreClean ? 'switch_rollback_preclean' : 'switch_attempt_cleanup',
+            true
+          );
+        },
+        preemptedActiveSwitch: boundExec !== null && boundExec.preemptedActiveSwitch === true,
+        isCancelled: checkCancelled,
+        getCancelReason: getCancelReason,
+        settlementTimeoutMs: 15000
+      });
+  }
+
+  private isFailoverCandidateAvailable(profileId: string): boolean {
+    return this.profileStore !== null && this.profileStore.getProfileMeta(profileId) !== null;
+  }
+
+  private profileNameOf(profileId: string): string {
+    if (this.profileStore === null || profileId.length === 0) {
+      return '';
+    }
+    const meta: StoredProfileMeta | null = this.profileStore.getProfileMeta(profileId);
+    return meta !== null ? meta.name : '';
+  }
+
+  // Backup list for the settings card. Deleted nodes and non-distinct-only states are reconciled here
+  // so switch state, UI text, and disk storage always agree.
+  private refreshNodeFailoverLists(): void {
+    if (this.nodeFailoverStore === null) {
+      return;
+    }
+    const currentPrimaryId: string = this.profileStore !== null ? this.profileStore.getSelectedProfileId() : '';
+    const allIds: Array<string> = this.allSavedNodes.map((m: StoredProfileMeta): string => m.profileId);
+    const reconciled: NodeFailoverSaveResult = this.nodeFailoverStore.reconcileWithAvailableProfiles(
+      allIds,
+      currentPrimaryId
+    );
+    this.failoverSettings = reconciled.settings;
+    this.nodeFailoverPolicy.updateSettings(reconciled.settings);
+    const elig: NodeFailoverSwitchEligibility = NodeFailoverPolicy.evaluateSwitchEligibility(
+      reconciled.settings,
+      currentPrimaryId,
+      allIds
+    );
+    this.failoverCanEnable = elig.canEnable;
+    this.failoverDisabledReasonCode = elig.reasonCode;
+    if (!reconciled.ok && reconciled.errorCode === 'ERR_FAILOVER_PERSIST') {
+      const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+      this.failoverSwitchSyncRev += 1;
+      this.failoverFeedbackText = bundle.failoverSaveFailed;
+      this.failoverFeedbackIsError = true;
+      this.settingsFeedbackText = bundle.failoverSaveFailed;
+      this.settingsFeedbackIsError = true;
+    } else if (reconciled.autoDisabled === true) {
+      const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+      this.failoverSwitchSyncRev += 1;
+      this.failoverFeedbackText = bundle.failoverAutoDisabledNoBackup;
+      this.failoverFeedbackIsError = true;
+    }
+    const ids: Array<string> = reconciled.settings.candidateProfileIds;
+    const chosen: Array<StoredProfileMeta> = [];
+    for (let i = 0; i < ids.length; i++) {
+      for (let j = 0; j < this.allSavedNodes.length; j++) {
+        if (this.allSavedNodes[j].profileId === ids[i]) {
+          chosen.push(this.allSavedNodes[j]);
+          break;
+        }
+      }
+    }
+    this.failoverCandidateNodes = chosen;
+    // Never offer the current primary node as a backup candidate for itself; expose ALL addable
+    // candidates (SettingsTabView provides search & pagination so node #31+ are selectable).
+    this.failoverAddableNodes = this.allSavedNodes
+      .filter((m: StoredProfileMeta): boolean => ids.indexOf(m.profileId) < 0 && m.profileId !== currentPrimaryId);
+  }
+
+  private refreshNodeFailoverView(nowMs: number): void {
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    const status: NodeFailoverStatus = this.nodeFailoverPolicy.getStatus(nowMs);
+    this.failoverStatusText = NodeFailoverPolicy.describeStatus(status, bundle, nowMs);
+    this.failoverLastSwitchText = NodeFailoverPolicy.describeLastSwitch(
+      status.lastSwitch,
+      (id: string): string => this.profileNameOf(id),
+      bundle,
+      nowMs
+    );
+    const current: string = this.profileStore !== null ? this.profileNameOf(this.profileStore.getSelectedProfileId()) : '';
+    this.failoverCurrentNodeText = LocaleManager.fillTemplate(
+      bundle.failoverCurrentNode,
+      ['name'],
+      [current.length > 0 ? current : '—']
+    );
+  }
+
+  private applyNodeFailoverSave(res: NodeFailoverSaveResult, kind: 'switch' | 'pin' | 'list' = 'list'): void {
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    this.failoverSettings = res.settings;
+    if (!res.settings.enabled || res.settings.pinned) {
+      this.cancelActiveFailoverSwitch(!res.settings.enabled ? 'failover_disabled' : 'failover_pinned');
+      if (res.settings.pinned) {
+        this.cancelActiveSmartNodeSelection('pinned_current_node');
+      }
+    } else if (
+      this.activeSwitchExec !== null &&
+      this.activeSwitchExec.kind === 'failover' &&
+      this.activeSwitchExec.targetProfileId.length > 0 &&
+      res.settings.candidateProfileIds.indexOf(this.activeSwitchExec.targetProfileId) < 0
+    ) {
+      // Removing the candidate currently being tried while another backup remains MUST cancel the in-flight attempt!
+      this.cancelActiveFailoverSwitch('candidate_removed');
+    }
+    this.nodeFailoverPolicy.updateSettings(res.settings);
+    this.refreshNodeFailoverLists();
+    this.refreshNodeFailoverView(Date.now());
+    if (!res.ok) {
+      if (kind === 'pin') {
+        this.failoverPinSyncRev += 1;
+      } else {
+        this.failoverSwitchSyncRev += 1;
+      }
+      let msg: string = bundle.failoverSaveFailed;
+      if (res.errorCode === 'ERR_FAILOVER_NEEDS_CANDIDATE') {
+        msg = bundle.failoverNeedCandidate;
+      } else if (res.errorCode === 'ERR_FAILOVER_CANNOT_ADD_CURRENT') {
+        msg = bundle.failoverCannotAddCurrent;
+      } else if (res.errorCode === 'ERR_FAILOVER_TOO_MANY') {
+        msg = LocaleManager.fillCount(bundle.failoverTooMany, FAILOVER_MAX_CANDIDATES);
+      }
+      this.failoverFeedbackText = msg;
+      this.failoverFeedbackIsError = true;
+      this.settingsFeedbackText = msg;
+      this.settingsFeedbackIsError = true;
+    } else if (res.autoDisabled === true) {
+      this.failoverSwitchSyncRev += 1;
+      this.failoverFeedbackText = bundle.failoverAutoDisabledNoBackup;
+      this.failoverFeedbackIsError = true;
+      this.settingsFeedbackText = bundle.failoverAutoDisabledNoBackup;
+      this.settingsFeedbackIsError = true;
+    } else {
+      this.failoverFeedbackText = '';
+      this.failoverFeedbackIsError = false;
+    }
+  }
+
+  // Runs on every existing state sync. While a manual connect, stop or switch is running, the user's
+  // action owns the session and nothing is decided.
+  private evaluateNodeFailover(smSnap: ConnectionStateSnapshot, evidence: LayeredConnectionEvidence): void {
+    if (this.profileStore === null) {
+      return;
+    }
+    const now: number = Date.now();
+    if (!this.isSwitchingProfile && !this.isBusy && !this.isStoppingBusy) {
+      const sample: NodeFailoverSample = {
+        activeProfileId: this.profileStore.getSelectedProfileId(),
+        connectionState: `${smSnap.state}`,
+        errorCode: smSnap.errorCode,
+        physicalOnline: this.isPhysicalOnline,
+        endToEndStatus: evidence.endToEnd.status,
+        endToEndCheckedAtMs: evidence.endToEnd.checkedAtMs
+      };
+      const decision: NodeFailoverDecision = this.nodeFailoverPolicy.evaluate(sample, now);
+      if (decision.action === 'switch') {
+        void this.runAutomaticFailover(decision.targetProfileId, decision.reasonCode);
+      }
+    }
+    this.refreshNodeFailoverView(now);
+  }
+
+  // Switches the primary node to one of the user's backups. Verifies and preserves the active running
+  // session blueprint (confirmed scope, active per-app dedicated nodes, domain exceptions, DNS, MTU,
+  // and rule pack version) without applying pending draft edits, expanding scope, or going direct.
+  private async runAutomaticFailover(targetProfileId: string, reasonCode: NodeFailoverReasonCode): Promise<void> {
+    if (
+      this.profileStore === null ||
+      this.splitStore === null ||
+      this.controller === null ||
+      this.probeService === null ||
+      this.isSwitchingProfile ||
+      this.isBusy ||
+      this.isStoppingBusy
+    ) {
+      return;
+    }
+    const store: ProfileStore = this.profileStore;
+    const ctrl: ConnectionController = this.controller;
+    const fromProfileId: string = store.getSelectedProfileId();
+    const token: number = this.nodeFailoverPolicy.beginSwitch(fromProfileId, targetProfileId, reasonCode, Date.now());
+    if (token < 0) {
+      return;
+    }
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    const targetName: string = this.profileNameOf(targetProfileId);
+    this.switchExecSeq = (this.switchExecSeq ?? 0) + 1;
+    const myOpId: number = this.switchExecSeq;
+    const exec: ActiveSwitchExecution = {
+      opId: myOpId,
+      kind: 'failover',
+      targetProfileId: targetProfileId,
+      cancelled: false,
+      cancelReason: '',
+      attemptCtrlGen: 0,
+      blueprint: null,
+      extraEntries: []
+    };
+    this.activeSwitchExec = exec;
+    this.isSwitchingProfile = true;
+    let ok: boolean = false;
+    let cancelled: boolean = false;
+    let pauseForManual: boolean = false;
+    let rollbackPersistFailed: boolean = false;
+    let finalProfileId: string = fromProfileId;
+    let errorCode: string = '';
+    try {
+      const verified: FailoverBlueprintCheckResult = this.verifyFailoverPreservedBlueprint(targetProfileId);
+      if (!verified.ok || verified.blueprint === null || verified.extraRes === null) {
+        errorCode = verified.errorCode.length > 0 ? verified.errorCode : 'ERR_FAILOVER_CONTEXT_UNVERIFIED';
+        pauseForManual = true;
+        return;
+      }
+      const splitRes: EffectiveSplitResolution = verified.blueprint.splitResolution;
+      if (!splitRes.valid) {
+        errorCode = 'ERR_FAILOVER_SCOPE_UNCONFIRMED';
+        pauseForManual = true;
+        return;
+      }
+      const extraRes: ExtraProfilesResolutionResult = this.resolveExtraOutboundsForSplit(splitRes, targetProfileId);
+      if (!extraRes.ok) {
+        errorCode = 'ERR_FAILOVER_DEDICATED_CONFLICT';
+        pauseForManual = true;
+        return;
+      }
+      exec.blueprint = verified.blueprint;
+      exec.extraEntries = extraRes.entries;
+      if (this.isFailoverSwitchCancelled(myOpId)) {
+        cancelled = true;
+        return;
+      }
+      this.setHomeFeedback(LocaleManager.fillTemplate(bundle.failoverSwitchingNow, ['to'], [targetName]), false);
+      const stillActive: boolean = this.isConnectionStateBusyForProfileMutation(ctrl.getStateSnapshot().state);
+      const outcome: ProfileSwitchOutcome = stillActive
+        ? await this.switchProfileWithRollback(targetProfileId)
+        : await this.startFailoverTargetFromIdle(targetProfileId, fromProfileId, splitRes, extraRes);
+      if (outcome.cancelled === true || this.isFailoverSwitchCancelled(myOpId)) {
+        cancelled = true;
+        if (outcome.rollbackSelectFailed === true || outcome.errorCode === 'ERR_CANCEL_RESTORE_SELECT_FAILED') {
+          rollbackPersistFailed = true;
+          pauseForManual = true;
+          finalProfileId = outcome.activeProfileId.length > 0 ? outcome.activeProfileId : store.getSelectedProfileId();
+        }
+        return;
+      }
+      ok = outcome.ok && outcome.switched && outcome.activeProfileId === targetProfileId;
+      rollbackPersistFailed = outcome.rollbackSelectFailed === true || outcome.errorCode === 'ERR_ROLLBACK_SELECT_PERSIST_FAILED';
+      finalProfileId = outcome.activeProfileId.length > 0 ? outcome.activeProfileId : store.getSelectedProfileId();
+      errorCode = ok ? '' : (outcome.errorCode.length > 0 ? outcome.errorCode : 'ERR_SWITCH_FAILED');
+      if (ok && exec.blueprint !== null) {
+        // Keep applied session snapshot at the preserved blueprint (e.g. dedicated node X),
+        // leaving any unapplied draft edits (e.g. Y) pending until user explicitly reconnects!
+        this.appliedSplitSnapshot = exec.blueprint.appliedSplitSnapshot;
+        this.appliedSplitResolution = exec.blueprint.splitResolution;
+        this.activePrimaryProfileId = targetProfileId;
+      }
+      if (rollbackPersistFailed) {
+        pauseForManual = true;
+      }
+    } finally {
+      if (this.activeSwitchExec === exec) {
+        this.activeSwitchExec = null;
+        this.isSwitchingProfile = false;
+      }
+      if (!cancelled) {
+        const recorded: boolean = this.nodeFailoverPolicy.completeSwitch(token, ok, finalProfileId, errorCode, Date.now());
+        if (pauseForManual) {
+          this.nodeFailoverPolicy.pauseForManualIntervention('PAUSED_NEED_REVIEW');
+        }
+        this.refreshProfilesView();
+        this.syncRuntimeAndRefreshUi();
+        if (recorded) {
+          if (ok) {
+            this.setHomeFeedback(LocaleManager.fillTemplate(bundle.failoverSwitchDone, ['to'], [targetName]), false);
+          } else if (rollbackPersistFailed) {
+            const actualName: string = this.profileNameOf(finalProfileId);
+            this.setHomeFeedback(
+              LocaleManager.fillTemplate(
+                bundle.failoverRollbackPersistPaused,
+                ['to', 'current'],
+                [targetName, actualName.length > 0 ? actualName : '—']
+              ),
+              true
+            );
+          } else if (errorCode === 'ERR_FAILOVER_CLASH_GROUP_ACTIVE') {
+            this.setHomeFeedback(
+              `当前已启用 Clash 策略组「${this.getActiveClashRoutingGroupName()}」作为主路由，已暂停单节点自动切换；如需自动切换备用节点请先改回单节点模式。`,
+              true
+            );
+          } else if (errorCode === 'ERR_FAILOVER_CONTEXT_UNVERIFIED') {
+            this.setHomeFeedback(bundle.failoverContextUnverifiedPaused, true);
+          } else {
+            this.setHomeFeedback(LocaleManager.fillTemplate(bundle.failoverSwitchFailedKeep, ['to'], [targetName]), true);
+          }
+        }
+      } else {
+        if (pauseForManual) {
+          this.nodeFailoverPolicy.pauseForManualIntervention('PAUSED_NEED_REVIEW');
+        }
+        this.refreshProfilesView();
+        this.refreshNodeFailoverLists();
+        this.refreshNodeFailoverView(Date.now());
+        this.syncRuntimeAndRefreshUi();
+        if (rollbackPersistFailed) {
+          const actualName: string = this.profileNameOf(finalProfileId);
+          this.setHomeFeedback(
+            LocaleManager.fillTemplate(
+              bundle.failoverRollbackPersistPaused,
+              ['to', 'current'],
+              [targetName, actualName.length > 0 ? actualName : '—']
+            ),
+            true
+          );
+        }
+      }
+    }
+  }
+
+  // After the same-node recovery gave up the session has ended, so the switch coordinator would only
+  // change the selection. Connect the backup here; when it does not come up, stop ONLY this half-open
+  // attempt and honestly restore (or report persist failure for) the previous choice.
+  private async startFailoverTargetFromIdle(
+    targetProfileId: string,
+    fromProfileId: string,
+    splitRes: EffectiveSplitResolution,
+    extraRes: ExtraProfilesResolutionResult
+  ): Promise<ProfileSwitchOutcome> {
+    if (this.profileStore === null || this.splitStore === null || this.controller === null) {
+      return {
+        ok: false,
+        switched: false,
+        rolledBack: false,
+        activeProfileId: fromProfileId,
+        finalState: this.connState,
+        errorCode: 'ERR_NOT_READY',
+        errorMessage: ''
+      };
+    }
+    const store: ProfileStore = this.profileStore;
+    const ctrl: ConnectionController = this.controller;
+    const boundExec: ActiveSwitchExecution | null = this.activeSwitchExec;
+    const isCancelledNow = (): boolean => {
+      if (boundExec === null) {
+        return false;
+      }
+      if (boundExec.cancelled || this.activeSwitchExec !== boundExec) {
+        return true;
+      }
+      if (this.failoverSettings.pinned) {
+        boundExec.cancelled = true;
+        boundExec.cancelReason = 'failover_pinned';
+        return true;
+      }
+      if (this.hasActiveClashRoutingGroup()) {
+        boundExec.cancelled = true;
+        boundExec.cancelReason = 'clash_group_active';
+        return true;
+      }
+      return false;
+    };
+    let wroteTargetSelection: boolean = false;
+    const cancelledOutcome = (): ProfileSwitchOutcome => {
+      const reason: string = boundExec !== null ? boundExec.cancelReason : '';
+      const baseCode: string = reason.length > 0 ? `ERR_SWITCH_CANCELLED:${reason}` : 'ERR_SWITCH_CANCELLED';
+      if (
+        wroteTargetSelection &&
+        fromProfileId.length > 0 &&
+        fromProfileId !== targetProfileId &&
+        store.getSelectedProfileId() === targetProfileId
+      ) {
+        // Only restore previous selection if storage still holds THIS attempt's write
+        // (never overwrite a user manual pick C and never auto-reconnect!).
+        const restored: boolean = store.selectProfile(fromProfileId);
+        if (!restored) {
+          return {
+            ok: false,
+            switched: false,
+            rolledBack: false,
+            cancelled: true,
+            rollbackSelectFailed: true,
+            activeProfileId: store.getSelectedProfileId(),
+            finalState: ctrl.getStateSnapshot().state,
+            errorCode: 'ERR_CANCEL_RESTORE_SELECT_FAILED',
+            errorMessage: '自动切换已取消，但恢复原主节点选择写盘失败，已暂停自动切换并保留当前实际选择。'
+          };
+        }
+      }
+      return {
+        ok: false,
+        switched: false,
+        rolledBack: false,
+        cancelled: true,
+        activeProfileId: store.getSelectedProfileId(),
+        finalState: ctrl.getStateSnapshot().state,
+        errorCode: baseCode,
+        errorMessage: ''
+      };
+    };
+
+    if (isCancelledNow()) {
+      return cancelledOutcome();
+    }
+    const resolved: ResolvedProfileResult = store.resolveProfileForConnect(targetProfileId);
+    if (!resolved.ok || resolved.profile === null) {
+      return {
+        ok: false,
+        switched: false,
+        rolledBack: false,
+        activeProfileId: store.getSelectedProfileId(),
+        finalState: ctrl.getStateSnapshot().state,
+        errorCode: 'ERR_TARGET_PROFILE_INVALID',
+        errorMessage: resolved.errorMessage
+      };
+    }
+    if (isCancelledNow()) {
+      return cancelledOutcome();
+    }
+    if (!store.selectProfile(targetProfileId)) {
+      return {
+        ok: false,
+        switched: false,
+        rolledBack: false,
+        activeProfileId: store.getSelectedProfileId(),
+        finalState: ctrl.getStateSnapshot().state,
+        errorCode: 'ERR_SELECT_FAILED',
+        errorMessage: ''
+      };
+    }
+    wroteTargetSelection = true;
+    const preservedBp: FailoverSessionBlueprint | null = boundExec !== null ? boundExec.blueprint : null;
+    const pendingAppliedSnapshot: SplitEditableSnapshot | null = preservedBp !== null
+      ? preservedBp.appliedSplitSnapshot
+      : this.splitStore.captureEditableSnapshot();
+    const pendingRulePack: LocalRouteRulePackContext | null = this.buildCurrentRulePackContext();
+    const pendingServiceDoc: ServiceGroupsDocument = this.serviceGroupsDoc;
+    const dnsPolicy: DnsPolicyConfig = preservedBp !== null
+      ? preservedBp.dnsPolicy
+      : ProfileConfigManager.createDefaultDnsPolicy();
+    const sessionMtu: number = preservedBp !== null ? preservedBp.mtu : this.settingsSnap.mtu;
+    const sessionAcceptIpv6: boolean = preservedBp !== null
+      ? preservedBp.acceptIpv6 === true
+      : this.settingsSnap.ipv6DualStackEnabled === true;
+
+    if (isCancelledNow()) {
+      return cancelledOutcome();
+    }
+    let snap: ConnectionStateSnapshot = await ctrl.startFormalClientSession(
+      resolved.profile,
+      splitRes,
+      dnsPolicy,
+      sessionMtu,
+      this.settingsSnap.lowPowerModeEnabled,
+      this.settingsSnap.autoReconnectOnNetworkSwitch,
+      this.settingsSnap.allowBackgroundRun,
+      extraRes.entries,
+      sessionAcceptIpv6,
+      null
+    );
+    const attemptCtrlGen: number = snap.generation;
+    if (boundExec !== null) {
+      boundExec.attemptCtrlGen = attemptCtrlGen;
+    }
+    if (isCancelledNow()) {
+      await this.cleanupUnfinishedSwitchAttempt(ctrl, attemptCtrlGen, 'failover_idle_cancelled', true);
+      return cancelledOutcome();
+    }
+    if (snap.state === ConnectionState.CONNECTING || snap.state === ConnectionState.RETRYING) {
+      snap = await ctrl.awaitSessionSettlement(15000);
+    }
+    if (isCancelledNow()) {
+      await this.cleanupUnfinishedSwitchAttempt(ctrl, attemptCtrlGen, 'failover_idle_cancelled_after_settle', true);
+      return cancelledOutcome();
+    }
+    if (snap.state === ConnectionState.CONNECTED) {
+      if (ctrl.getActiveScopeReceipt().active) {
+        this.appliedSplitSnapshot = pendingAppliedSnapshot;
+        this.appliedSplitResolution = splitRes;
+        this.activeRulePackContext = pendingRulePack;
+        this.activeServiceGroupsDoc = pendingServiceDoc;
+        this.activePrimaryProfileId = targetProfileId;
+      }
+      return {
+        ok: true,
+        switched: true,
+        rolledBack: false,
+        activeProfileId: targetProfileId,
+        finalState: snap.state,
+        errorCode: '',
+        errorMessage: ''
+      };
+    }
+    if (snap.state !== ConnectionState.DISCONNECTED) {
+      if (attemptCtrlGen > 0 && typeof ctrl.stopSessionIfGenerationMatches === 'function') {
+        await ctrl.stopSessionIfGenerationMatches(attemptCtrlGen, 'failover_idle_failed_cleanup');
+      } else {
+        await ctrl.stopSession();
+      }
+    }
+    if (isCancelledNow()) {
+      return cancelledOutcome();
+    }
+    if (fromProfileId.length > 0) {
+      const restoredPrev: boolean = store.selectProfile(fromProfileId);
+      if (!restoredPrev) {
+        return {
+          ok: false,
+          switched: false,
+          rolledBack: false,
+          rollbackSelectFailed: true,
+          activeProfileId: store.getSelectedProfileId(),
+          finalState: ctrl.getStateSnapshot().state,
+          errorCode: 'ERR_ROLLBACK_SELECT_PERSIST_FAILED',
+          errorMessage: ''
+        };
+      }
+    }
+    return {
+      ok: false,
+      switched: false,
+      rolledBack: false,
+      activeProfileId: fromProfileId,
+      finalState: ctrl.getStateSnapshot().state,
+      errorCode: snap.errorCode.length > 0 ? snap.errorCode : 'ERR_SWITCH_FAILED',
+      errorMessage: snap.errorMessage
+    };
   }
 
   private formatCheckpointRollbackFailure(
@@ -2451,7 +4040,8 @@ struct Index {
   private handleCommitCandidates(
     candidates: Array<ParsedProfileCandidate>,
     sourceKind: ImportSourceKind,
-    clashRules?: ClashRuleCommitPayload
+    clashRules?: ClashRuleCommitPayload,
+    clashYamlText?: string
   ): boolean {
     if (this.profileStore === null) {
       return false;
@@ -2460,10 +4050,14 @@ struct Index {
       ? this.profileStore.captureTransactionCheckpoint()
       : null;
     const sessionBusy: boolean = this.isConnectionStateBusyForProfileMutation(this.connState);
+    const hasLocalClashGroups: boolean = clashYamlText !== undefined && clashYamlText.trim().length > 0;
+    const localImportSourceId: string = hasLocalClashGroups
+      ? `local_clash_${Date.now()}_${++this.localClashImportSeq}`
+      : '';
     const res: ProfileMutationResult = this.profileStore.commitCandidates(
       candidates,
       sourceKind,
-      '',
+      localImportSourceId,
       !sessionBusy
     );
     if (!res.ok) {
@@ -2511,9 +4105,19 @@ struct Index {
       }
     }
     this.refreshProfilesView();
+    const committedLocalSourceId: string = res.sourceId !== undefined && res.sourceId.length > 0
+      ? res.sourceId
+      : localImportSourceId;
+    let clashGroupNote: string = '';
+    let groupSaveFailed: boolean = false;
+    if (hasLocalClashGroups && committedLocalSourceId.length > 0 && clashYamlText !== undefined) {
+      const localSync: ClashGroupSyncResult = this.syncClashGroupsFromYaml(committedLocalSourceId, '本地 Clash 导入', clashYamlText);
+      clashGroupNote = localSync.note;
+      groupSaveFailed = !localSync.ok;
+    }
     const keepRunningNote: string = sessionBusy ? '（当前连接继续使用原节点，如需切换请手动点选）' : '';
-    this.profileBannerText = `已安全保存 ${res.importedCount} 个配置至平台密钥库${res.skippedDuplicateCount > 0 ? `（去重 ${res.skippedDuplicateCount} 条）` : ''}${keepRunningNote}。${clashSuffix}`;
-    this.profileBannerIsError = false;
+    this.profileBannerText = `已安全保存 ${res.importedCount} 个配置至平台密钥库${res.skippedDuplicateCount > 0 ? `（去重 ${res.skippedDuplicateCount} 条）` : ''}${keepRunningNote}。${clashSuffix}${clashGroupNote}`;
+    this.profileBannerIsError = groupSaveFailed;
     return true;
   }
 
@@ -2523,7 +4127,8 @@ struct Index {
     saveUrl: boolean,
     candidates: Array<ParsedProfileCandidate>,
     quotaInfo?: SubscriptionQuotaInfo,
-    clashRules?: ClashRuleCommitPayload
+    clashRules?: ClashRuleCommitPayload,
+    clashYamlText?: string
   ): boolean {
     if (this.profileStore === null) {
       return false;
@@ -2585,11 +4190,22 @@ struct Index {
       }
     }
     this.refreshProfilesView();
+    const committedSubSourceId: string = res.sourceId !== undefined ? res.sourceId.trim() : '';
+    let groupSaveFailed: boolean = false;
+    if (committedSubSourceId.length > 0) {
+      const grp: ClashGroupSyncResult = this.syncClashGroupsFromYaml(
+        committedSubSourceId,
+        subName || 'Clash 订阅',
+        clashYamlText !== undefined ? clashYamlText : ''
+      );
+      groupSaveFailed = !grp.ok;
+      clashSuffix = `${clashSuffix}${grp.note}`;
+    }
     const vaultWarn: string = res.vaultCleanupWarning !== undefined && res.vaultCleanupWarning.length > 0
       ? res.vaultCleanupWarning
       : '';
     this.profileBannerText = `订阅导入完成：新增 ${res.importedCount} 条，更新 ${res.updatedCount} 条（凭据已受安全存储保护）。${clashSuffix}${vaultWarn}`;
-    this.profileBannerIsError = vaultWarn.length > 0;
+    this.profileBannerIsError = groupSaveFailed || vaultWarn.length > 0;
     return true;
   }
 
@@ -2614,9 +4230,473 @@ struct Index {
     }
   }
 
+  private syncClashGroupsFromYaml(sourceId: string, sourceName: string, yamlText: string): ClashGroupSyncResult {
+    if (this.profileStore === null || this.clashGroupStore === null || sourceId.trim().length === 0) {
+      return { ok: false, note: '策略组暂时无法保存，请稍后重试。' };
+    }
+    const allMeta: Array<StoredProfileMeta> = this.profileStore.listProfiles('', 'recent', false);
+    const scopedProfiles: Array<StoredProfileMeta> = allMeta.filter(
+      (m: StoredProfileMeta): boolean => m.sourceId === sourceId
+    );
+    const priorSelections = this.clashGroupStore.getPriorSelectionsForSource(sourceId);
+    const hadPriorSourceGroups: boolean = this.clashGroupStore.getSourceDocument(sourceId) !== null;
+    const analysis: ClashProxyGroupAnalysis = ClashProxyGroupManager.analyzeAndReconcileClashYaml(
+      yamlText,
+      sourceId,
+      sourceName,
+      scopedProfiles,
+      priorSelections
+    );
+    if (!analysis.hasAnyProxyGroups) {
+      if (hadPriorSourceGroups) {
+        const cleared = this.clashGroupStore.saveSourceAnalysisDetailed(analysis);
+        this.clashGroupsDoc = cleared.snapshot;
+        return { ok: cleared.ok, note: cleared.ok ? '（该订阅已移除 Clash 策略组，原策略组记录已清空）' : `（${cleared.errorMessage}）` };
+      }
+      return { ok: true, note: '' };
+    }
+    const saved = this.clashGroupStore.saveSourceAnalysisDetailed(analysis);
+    this.clashGroupsDoc = saved.snapshot;
+    if (!saved.ok) {
+      return { ok: false, note: `（${saved.errorMessage}）` };
+    }
+    const parts: Array<string> = [];
+    if (analysis.executableGroups.length > 0) {
+      parts.push(`可执行策略组 ${analysis.executableGroups.length} 个`);
+    }
+    if (analysis.unsupportedGroups.length > 0) {
+      parts.push(`不支持策略组 ${analysis.unsupportedGroups.length} 个已明确列出`);
+    }
+    if (analysis.driftNotices.length > 0) {
+      parts.push(`${analysis.driftNotices.length} 个策略组已选成员随更新调整`);
+    }
+    return { ok: true, note: parts.length > 0 ? ` Clash 策略组：${parts.join('，')}。` : '' };
+  }
+
+  private handleSelectClashGroupMember(sourceId: string, groupId: string, memberKey: string): void {
+    if (this.clashGroupStore === null) {
+      return;
+    }
+    const res = this.clashGroupStore.setGroupSelectionDetailed(sourceId, groupId, memberKey);
+    this.clashGroupsDoc = res.snapshot;
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    if (!res.ok) {
+      this.profileBannerText = res.errorMessage;
+      this.profileBannerIsError = true;
+    } else if (this.isConnectionStateBusyForProfileMutation(this.connState)) {
+      this.profileBannerText = bundle.clashGroupsPendingReconnectNote;
+      this.profileBannerIsError = false;
+    } else {
+      this.profileBannerText = '已保存 Clash 策略组成员选择。';
+      this.profileBannerIsError = false;
+    }
+    this.refreshProfilesView();
+  }
+
+  private handleToggleAllowClashUrlTest(enabled: boolean): void {
+    if (this.clashGroupStore === null) {
+      return;
+    }
+    const res = this.clashGroupStore.setAllowUrlTestProbeDetailed(enabled);
+    this.clashGroupsDoc = res.snapshot;
+    if (!res.ok) {
+      this.profileBannerText = res.errorMessage;
+      this.profileBannerIsError = true;
+      return;
+    }
+    this.profileBannerText = enabled
+      ? '已开启 Clash url-test 主动测速授权（仅对显式启用且包含 url-test 的策略组在连接后生效）。'
+      : '已关闭 Clash url-test 主动测速授权（若原启用组含 url-test 已自动切回单节点模式）。';
+    this.profileBannerIsError = false;
+    this.refreshProfilesView();
+  }
+
+  private handleToggleActiveClashGroup(sourceId: string, groupId: string): void {
+    if (this.clashGroupStore === null) {
+      return;
+    }
+    const res = this.clashGroupStore.setActiveRoutingGroupDetailed(sourceId, groupId);
+    this.clashGroupsDoc = res.snapshot;
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    if (!res.ok) {
+      this.profileBannerText = res.errorMessage;
+      this.profileBannerIsError = true;
+      return;
+    }
+    if (groupId.length > 0) {
+      this.cancelActiveFailoverSwitch('clash_group_active');
+      this.cancelActiveSmartNodeSelection('clash_group_active');
+    }
+    if (groupId.length > 0 && this.splitResolution.serviceNodeBindings !== undefined && this.splitResolution.serviceNodeBindings.length > 0) {
+      this.clashGroupDedicatedConflictNote = bundle.clashGroupsDedicatedPriorityNote;
+    } else {
+      this.clashGroupDedicatedConflictNote = '';
+    }
+    if (this.isConnectionStateBusyForProfileMutation(this.connState)) {
+      this.profileBannerText = bundle.clashGroupsPendingReconnectNote;
+      this.profileBannerIsError = false;
+    } else {
+      this.profileBannerText = groupId.length > 0
+        ? '已切换为主路由 Clash 策略组，点击连接后生效。'
+        : '已切回单节点路由模式。';
+      this.profileBannerIsError = false;
+    }
+    this.refreshProfilesView();
+  }
+
+  private resolveActiveClashGroupPlanForConnect(splitRes: EffectiveSplitResolution): ClashRuntimeCompileResult | null {
+    if (
+      this.clashGroupStore === null ||
+      this.profileStore === null ||
+      this.clashGroupsDoc.activeGroupId.trim().length === 0 ||
+      this.clashGroupsDoc.activeSourceId.trim().length === 0
+    ) {
+      this.clashGroupDedicatedConflictNote = '';
+      return null;
+    }
+    const srcDoc: ClashSourceGroupsDocument | null = this.clashGroupStore.getSourceDocument(
+      this.clashGroupsDoc.activeSourceId
+    );
+    if (srcDoc === null) {
+      return {
+        ok: false,
+        errorCode: 'ERR_CLASH_SOURCE_MISSING',
+        errorMessage: '已启用的 Clash 策略组所属订阅不存在，已中止连接（请切回单节点模式）。',
+        plan: null,
+        effectiveDisplaySummary: '',
+        dedicatedConflicts: [],
+        warnings: []
+      };
+    }
+    const store: ProfileStore = this.profileStore;
+    const allIds: Set<string> = new Set<string>(
+      store.listProfiles('', 'recent', false).map((m: StoredProfileMeta): string => m.profileId)
+    );
+    const bindings: Array<AppServiceNodeBinding> = splitRes.serviceNodeBindings !== undefined
+      ? splitRes.serviceNodeBindings
+      : [];
+    const compiled: ClashRuntimeCompileResult = ClashProxyGroupManager.compileGroupForSingBox(
+      this.clashGroupsDoc.activeGroupId,
+      srcDoc.executableGroups,
+      {
+        resolveProfile: (pid: string): AuthorizedOutboundProfile | null => {
+          const r: ResolvedProfileResult = store.resolveProfileForConnect(pid);
+          return r.ok ? r.profile : null;
+        }
+      },
+      bindings,
+      allIds,
+      this.clashGroupsDoc.allowUrlTestProbe === true
+    );
+    if (compiled.dedicatedConflicts.length > 0) {
+      this.clashGroupDedicatedConflictNote = compiled.dedicatedConflicts[0].message;
+    } else {
+      this.clashGroupDedicatedConflictNote = '';
+    }
+    return compiled;
+  }
+
+  // Opens the system document picker for ONE local rule-pack file, validates source/format/version/SHA-256,
+  // and presents an explicit diff preview before touching active rules. Zero network access.
+  private async handleImportLocalRulePack(): Promise<void> {
+    if (this.rulePackImporting || this.rulePackManager === null || this.rulePackHasher === null) {
+      return;
+    }
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    this.rulePackImporting = true;
+    this.rulePackFeedbackText = '';
+    this.rulePackFeedbackIsError = false;
+    try {
+      let ctx: common.UIAbilityContext | null = null;
+      try {
+        ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      } catch (_ctxErr) {
+        ctx = null;
+      }
+      if (ctx === null) {
+        this.rulePackFeedbackText = '无法获取系统文件选择器上下文，当前规则未改动。';
+        this.rulePackFeedbackIsError = true;
+        return;
+      }
+      const readRes: RulePackFileReadResult = await RulePackImportFileService.pickAndReadLocalRulePackFile(ctx);
+      if (readRes.cancelled) {
+        this.rulePackFeedbackText = bundle.rulePackImportCancelled;
+        this.rulePackFeedbackIsError = false;
+        return;
+      }
+      if (!readRes.ok) {
+        this.rulePackFeedbackText = readRes.errorMessage.length > 0
+          ? readRes.errorMessage
+          : '读取本地规则包失败，已保留当前规则。';
+        this.rulePackFeedbackIsError = true;
+        return;
+      }
+      const enabledServices: Array<string> = this.splitResolution.enabledServiceIds.slice();
+      const sessionActive: boolean = this.isConnectionStateBusyForProfileMutation(this.connState);
+      const previewRes: RulePackPreviewResult = RulePackUpdateCoordinator.inspectAndPreviewLocalPackage(
+        readRes.text,
+        readRes.fileName,
+        readRes.byteLength,
+        this.rulePackManager,
+        this.rulePackHasher,
+        enabledServices,
+        sessionActive
+      );
+      if (!previewRes.ok || previewRes.preview === null) {
+        this.pendingRulePackPreview = null;
+        this.rulePackFeedbackText = previewRes.errorMessage.length > 0
+          ? previewRes.errorMessage
+          : '规则包校验失败，已保留当前规则版本。';
+        this.rulePackFeedbackIsError = true;
+        return;
+      }
+      this.pendingRulePackPreview = previewRes.preview;
+      this.rulePackFeedbackText = '';
+      this.rulePackFeedbackIsError = false;
+    } catch (_err) {
+      this.pendingRulePackPreview = null;
+      this.rulePackFeedbackText = '导入本地规则包时发生异常，已保留当前规则。';
+      this.rulePackFeedbackIsError = true;
+    } finally {
+      this.rulePackImporting = false;
+    }
+  }
+
+  private handleConfirmRulePackUpdate(): void {
+    if (this.rulePackManager === null || this.pendingRulePackPreview === null) {
+      return;
+    }
+    const preview: RulePackDiffPreview = this.pendingRulePackPreview;
+    const op: RulePackOpResult = RulePackUpdateCoordinator.applyConfirmedPreview(this.rulePackManager, preview);
+    this.finalizeRulePackMutation(op);
+  }
+
+  private handleApplyRulePackMutation(kind: 'rollback' | 'baseline'): void {
+    if (this.rulePackManager === null) {
+      return;
+    }
+    const op: RulePackOpResult = kind === 'rollback'
+      ? this.rulePackManager.rollbackToPrevious()
+      : this.rulePackManager.resetToBundledBaseline();
+    this.finalizeRulePackMutation(op);
+  }
+
+  private finalizeRulePackMutation(op: RulePackOpResult): void {
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    if (op.ok && this.rulePackManager !== null) {
+      this.pendingRulePackPreview = null;
+      this.serviceGroupsDoc = this.rulePackManager.getServiceGroups();
+      if (this.splitStore !== null) {
+        this.splitStore.setServiceGroupsDocument(this.serviceGroupsDoc);
+      }
+      this.cachedRulePackContextKey = '';
+      this.cachedRulePackContext = null;
+      this.refreshSplitView();
+      this.syncRuntimeAndRefreshUi();
+      const sessionActive: boolean = this.isConnectionStateBusyForProfileMutation(this.connState);
+      if (sessionActive) {
+        this.rulePackFeedbackText = LocaleManager.fillTemplate(
+          bundle.rulePackUpdatedPendingReconnect,
+          ['ver'],
+          [op.activeVersion]
+        );
+      } else {
+        this.rulePackFeedbackText = op.message;
+      }
+      this.rulePackFeedbackIsError = false;
+      this.splitFeedbackText = this.rulePackFeedbackText;
+      this.splitFeedbackError = false;
+    } else {
+      this.rulePackFeedbackText = op.message.length > 0 ? op.message : '规则包操作失败，已保留当前版本。';
+      this.rulePackFeedbackIsError = true;
+      this.splitFeedbackText = this.rulePackFeedbackText;
+      this.splitFeedbackError = true;
+    }
+  }
+
+  // Opens the system document picker for ONE profile file. Only reads bytes: parsing, preview and
+  // the explicit confirm-to-save all stay in the import panel, and nothing is requested online.
+  private async handleProfileFileImportRequest(
+    onResult: (res: ProfileFileReadResult) => void
+  ): Promise<void> {
+    let ctx: common.UIAbilityContext | null = null;
+    try {
+      ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    } catch (_ctxErr) {
+      ctx = null;
+    }
+    if (ctx === null) {
+      onResult(ProfileFileImport.failure('', 0, 'ERR_FILE_IMPORT_PICKER'));
+      return;
+    }
+    let res: ProfileFileReadResult;
+    try {
+      res = await ProfileImportFileService.pickAndReadProfileFile(ctx);
+    } catch (_pickErr) {
+      res = ProfileFileImport.failure('', 0, 'ERR_FILE_IMPORT_READ');
+    }
+    onResult(res);
+  }
+
+  // The ONE export path for the diagnostics page and the settings page. The controller assembles and
+  // redacts the report (and keeps its sandbox copy), the allowlist rebuilds it from known-safe fields,
+  // and the user picks where the COMPLETE report is saved. Nothing is uploaded; the page only shows a
+  // truncated preview. A second tap while the save dialog is open does nothing.
+  private async exportDiagnosticsReport(): Promise<void> {
+    if (this.diagExportStatus === 'saving') {
+      return;
+    }
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    if (this.controller === null) {
+      this.diagExportStatus = 'failed';
+      this.diagExportMessage = DiagnosticsReportExport.describeBuildError('ERR_DIAG_EMPTY', bundle);
+      return;
+    }
+    const exp: AnonymousDiagnosticsExport = this.controller.exportAnonymousDiagnosticsReport();
+    const built: DiagnosticsReportBuildResult = DiagnosticsReportExport.buildFromSanitizedJson(exp.previewJson, Date.now());
+    this.exportedPreviewJson = built.previewText;
+    this.diagExportPreviewTruncated = built.previewTruncated;
+    if (!built.ok) {
+      this.diagExportStatus = built.errorCode === 'ERR_DIAG_FORBIDDEN_CONTENT' ? 'blocked' : 'failed';
+      this.diagExportMessage = DiagnosticsReportExport.describeBuildError(built.errorCode, bundle);
+      return;
+    }
+    let ctx: common.UIAbilityContext | null = null;
+    try {
+      ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    } catch (_ctxErr) {
+      ctx = null;
+    }
+    if (ctx === null) {
+      this.diagExportStatus = 'failed';
+      this.diagExportMessage = DiagnosticsReportExport.describeBuildError('ERR_DIAG_PICKER', bundle);
+      return;
+    }
+    this.diagExportStatus = 'saving';
+    this.diagExportMessage = bundle.diagSaving;
+    try {
+      const saved: DiagnosticsFileSaveResult = await DiagnosticsReportFileService.saveReportFile(
+        ctx,
+        built.fullJson,
+        DiagnosticsReportExport.buildDefaultFileName(Date.now())
+      );
+      this.diagExportStatus = saved.status;
+      this.diagExportMessage = DiagnosticsReportExport.describeSaveResult(saved, this.getLocalizedBundle());
+    } catch (_saveErr) {
+      const failedRes: DiagnosticsFileSaveResult = DiagnosticsReportExport.failedSave(
+        DiagnosticsReportExport.buildDefaultFileName(Date.now()),
+        built.byteLength,
+        'ERR_DIAG_WRITE'
+      );
+      this.diagExportStatus = 'failed';
+      this.diagExportMessage = DiagnosticsReportExport.describeSaveResult(failedRes, this.getLocalizedBundle());
+    }
+  }
+
   private computeSubProfileIdsSnapshotHash(sourceId: string): string {
     const ids: Array<string> = this.collectSubscriptionProfileIds(sourceId).slice().sort();
     return ids.join(',');
+  }
+
+  private computeClashGroupRefreshPreview(
+    sourceId: string,
+    subName: string,
+    yamlText: string,
+    candidates: Array<ParsedProfileCandidate>
+  ): ClashGroupRefreshDiff {
+    if (this.profileStore === null || this.clashGroupStore === null) {
+      return {
+        hasGroupDelta: false,
+        groupsCleared: false,
+        activeGroupRemoved: false,
+        activeGroupChanged: false,
+        addedGroupCount: 0,
+        removedGroupCount: 0,
+        changedGroupCount: 0,
+        summaryZh: ''
+      };
+    }
+    const priorDoc: ClashSourceGroupsDocument | null = this.clashGroupStore.getSourceDocument(sourceId);
+    let priorSnap: ClashPriorSourceSnapshot | null = null;
+    if (priorDoc !== null) {
+      const snapObj: ClashPriorSourceSnapshot = {
+        sourceId: priorDoc.sourceId,
+        executableGroups: priorDoc.executableGroups,
+        unsupportedGroups: priorDoc.unsupportedGroups
+      };
+      priorSnap = snapObj;
+    }
+    const priorSelections: Array<ClashSelectionSnapshotEntry> = this.clashGroupStore.getPriorSelectionsForSource(sourceId);
+    const allMeta: Array<StoredProfileMeta> = this.profileStore.listProfiles('', 'recent', false);
+    const existingByDedup: Map<string, StoredProfileMeta> = new Map<string, StoredProfileMeta>();
+    for (let i = 0; i < allMeta.length; i++) {
+      if (allMeta[i].sourceId === sourceId) {
+        existingByDedup.set(allMeta[i].dedupHash, allMeta[i]);
+      }
+    }
+    const projectedProfiles: Array<StoredProfileMeta> = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const c: ParsedProfileCandidate = candidates[i];
+      const ex: StoredProfileMeta | undefined = existingByDedup.get(c.dedupHash);
+      if (ex !== undefined) {
+        projectedProfiles.push({
+          profileId: ex.profileId,
+          name: c.displayName,
+          regionTag: c.regionTag,
+          protocol: ex.protocol,
+          maskedServer: c.maskedServer,
+          serverPort: c.profile.serverPort,
+          tlsEnabled: c.profile.tlsEnabled,
+          hasReality: ex.hasReality,
+          utlsFingerprint: ex.utlsFingerprint,
+          flow: ex.flow,
+          cipherMethod: ex.cipherMethod,
+          alterId: ex.alterId,
+          dedupHash: c.dedupHash,
+          sourceId: sourceId,
+          sourceKind: ex.sourceKind,
+          createdAtMs: ex.createdAtMs,
+          updatedAtMs: ex.updatedAtMs,
+          lastUsedAtMs: ex.lastUsedAtMs,
+          lastVerifiedLatencyMs: ex.lastVerifiedLatencyMs
+        });
+      } else {
+        projectedProfiles.push({
+          profileId: `preview_cand_${i}_${c.dedupHash.slice(0, 8)}`,
+          name: c.displayName,
+          regionTag: c.regionTag,
+          protocol: c.profile.protocol,
+          maskedServer: c.maskedServer,
+          serverPort: c.profile.serverPort,
+          tlsEnabled: c.profile.tlsEnabled,
+          hasReality: c.profile.reality !== undefined,
+          utlsFingerprint: c.profile.utlsFingerprint !== undefined ? c.profile.utlsFingerprint : '',
+          flow: c.profile.flow !== undefined ? c.profile.flow : '',
+          cipherMethod: c.profile.cipherMethod !== undefined ? c.profile.cipherMethod : '',
+          alterId: c.profile.alterId !== undefined ? c.profile.alterId : 0,
+          dedupHash: c.dedupHash,
+          sourceId: sourceId,
+          sourceKind: 'https_subscription',
+          createdAtMs: 0,
+          updatedAtMs: 0,
+          lastUsedAtMs: 0,
+          lastVerifiedLatencyMs: -1
+        });
+      }
+    }
+    const nextAnalysis: ClashProxyGroupAnalysis = ClashProxyGroupManager.analyzeAndReconcileClashYaml(
+      yamlText,
+      sourceId,
+      subName,
+      projectedProfiles,
+      priorSelections
+    );
+    return ClashProxyGroupManager.computeGroupRefreshDiff(
+      priorSnap,
+      nextAnalysis,
+      this.clashGroupsDoc.activeSourceId,
+      this.clashGroupsDoc.activeGroupId
+    );
   }
 
   private computeSubscriptionDiffSignature(
@@ -2630,7 +4710,10 @@ struct Index {
       ? diff.affectedProfileIds.slice().sort()
       : [];
     const apps: Array<string> = affectedApps.slice().sort();
-    return `${diff.sourceId}|a=${diff.addedCount}|u=${diff.updatedCount}|r=${diff.removedCount}|selRem=${diff.selectedProfileWillBeRemoved ? '1' : '0'}|rem=${removed.join(',')}|aff=${affected.join(',')}|apps=${apps.join(',')}`;
+    const gSum: string = diff.clashGroupDeltaSummary !== undefined ? diff.clashGroupDeltaSummary : '';
+    const gClr: string = diff.clashGroupsCleared === true ? '1' : '0';
+    const gActRem: string = diff.activeClashGroupRemoved === true ? '1' : '0';
+    return `${diff.sourceId}|a=${diff.addedCount}|u=${diff.updatedCount}|r=${diff.removedCount}|selRem=${diff.selectedProfileWillBeRemoved ? '1' : '0'}|rem=${removed.join(',')}|aff=${affected.join(',')}|apps=${apps.join(',')}|gClr=${gClr}|gActRem=${gActRem}|gSum=${gSum}`;
   }
 
   private async handleRefreshSubscription(sourceId: string): Promise<void> {
@@ -2696,13 +4779,24 @@ struct Index {
         sourceId,
         parsed.candidates
       );
+      const groupDiff: ClashGroupRefreshDiff = this.computeClashGroupRefreshPreview(
+        sourceId,
+        subName,
+        fetched.bodyText,
+        parsed.candidates
+      );
+      if (groupDiff.hasGroupDelta) {
+        diff.clashGroupDeltaSummary = groupDiff.summaryZh;
+        diff.clashGroupsCleared = groupDiff.groupsCleared;
+        diff.activeClashGroupRemoved = groupDiff.activeGroupRemoved;
+      }
       const hasNodeDelta: boolean = diff.addedCount > 0 || diff.updatedCount > 0 || diff.removedCount > 0;
-      if (!hasNodeDelta) {
+      if (!hasNodeDelta && !groupDiff.hasGroupDelta) {
         this.profileStore.updateSubscriptionMetadataOnly(sourceId, fetched.quotaInfo, Date.now());
         this.refreshProfilesView();
         this.profileBannerText = fetched.quotaInfo !== undefined
-          ? `订阅「${subName}」节点列表无变化，已独立更新有效流量与到期信息。`
-          : `订阅「${subName}」已是最新，无需改动节点配置。`;
+          ? `订阅「${subName}」节点与策略组均无变化，已独立更新有效流量与到期信息。`
+          : `订阅「${subName}」已是最新，无需改动节点或策略组配置。`;
         this.profileBannerIsError = false;
         return;
       }
@@ -2722,13 +4816,17 @@ struct Index {
         diffSignature: this.computeSubscriptionDiffSignature(diff, affectedApps),
         candidates: parsed.candidates,
         diff: diff,
-        quotaInfo: fetched.quotaInfo
+        quotaInfo: fetched.quotaInfo,
+        rawClashYaml: fetched.bodyText,
+        clashGroupDiff: groupDiff
       };
       this.pendingRefreshDiff = diff;
       this.pendingRefreshAffectedApps = affectedApps;
       this.pendingRefreshFromAutoCheck = false;
-      this.profileBannerText = `已获取订阅更新预览（+${diff.addedCount} / ~${diff.updatedCount} / -${diff.removedCount}），请确认后再提交。`;
-      this.profileBannerIsError = false;
+      this.profileBannerText = hasNodeDelta
+        ? `已获取订阅更新预览（+${diff.addedCount} / ~${diff.updatedCount} / -${diff.removedCount}${groupDiff.hasGroupDelta ? '，含 Clash 策略组变更' : ''}），请确认后再提交。`
+        : `已检测到订阅「${subName}」仅 Clash 策略组发生变更（${groupDiff.summaryZh}），请确认后再提交。`;
+      this.profileBannerIsError = groupDiff.activeGroupRemoved;
     } finally {
       this.autoRefreshCoordinator.finishManualRefresh(sourceId, succeeded);
       this.isFetchingSubscription = false;
@@ -2781,6 +4879,17 @@ struct Index {
       pending.sourceId,
       pending.candidates
     );
+    const liveGroupDiff: ClashGroupRefreshDiff = this.computeClashGroupRefreshPreview(
+      pending.sourceId,
+      pending.subName,
+      pending.rawClashYaml !== undefined ? pending.rawClashYaml : '',
+      pending.candidates
+    );
+    if (liveGroupDiff.hasGroupDelta) {
+      liveDiff.clashGroupDeltaSummary = liveGroupDiff.summaryZh;
+      liveDiff.clashGroupsCleared = liveGroupDiff.groupsCleared;
+      liveDiff.activeClashGroupRemoved = liveGroupDiff.activeGroupRemoved;
+    }
     const liveAffectedApps: Array<string> = this.splitStore !== null && liveDiff.affectedProfileIds.length > 0
       ? this.splitStore.getAppsReferencingProfiles(liveDiff.affectedProfileIds)
       : [];
@@ -2804,11 +4913,13 @@ struct Index {
         diffSignature: liveDiffSig,
         candidates: pending.candidates,
         diff: liveDiff,
-        quotaInfo: pending.quotaInfo
+        quotaInfo: pending.quotaInfo,
+        rawClashYaml: pending.rawClashYaml,
+        clashGroupDiff: liveGroupDiff
       };
       this.pendingRefreshDiff = liveDiff;
       this.pendingRefreshAffectedApps = liveAffectedApps;
-      this.profileBannerText = '当前活动节点、订阅成员或应用指定绑定在预览后已变化，已为您刷新最新差异预览，请重新核对后确认。';
+      this.profileBannerText = '当前活动节点、订阅成员、策略组或应用指定绑定在预览后已变化，已为您刷新最新差异预览，请重新核对后确认。';
       this.profileBannerIsError = true;
       return false;
     }
@@ -2845,13 +4956,17 @@ struct Index {
       }
     }
     const subIdsBefore: Array<string> = this.collectSubscriptionProfileIds(pending.sourceId);
+    const activeGroupRemovedPlanned: boolean = pending.diff.activeClashGroupRemoved === true ||
+      (pending.clashGroupDiff !== undefined && pending.clashGroupDiff.activeGroupRemoved === true);
     if (
-      (affectsRunningSessionNode || pending.diff.selectedProfileWillBeRemoved || pinnedRemovedBefore.length > 0) &&
+      (affectsRunningSessionNode || pending.diff.selectedProfileWillBeRemoved || pinnedRemovedBefore.length > 0 || activeGroupRemovedPlanned) &&
       this.isConnectionStateBusyForProfileMutation(this.connState)
     ) {
       const stopped: boolean = await this.ensureSessionStoppedBeforeDelete();
       if (!stopped) {
-        this.profileBannerText = '当前活动节点或应用指定节点将被此次更新移除/改写，但未能确认停止会话，已取消更新并保留原配置。';
+        this.profileBannerText = activeGroupRemovedPlanned
+          ? '当前已启用的主路由 Clash 策略组将被此次更新移除，但未能确认停止会话，已取消更新并保留原配置。'
+          : '当前活动节点或应用指定节点将被此次更新移除/改写，但未能确认停止会话，已取消更新并保留原配置。';
         this.profileBannerIsError = true;
         return;
       }
@@ -2859,6 +4974,28 @@ struct Index {
       if (!this.revalidatePendingSubscriptionRefresh(pending)) {
         return;
       }
+    }
+    const hasNodeDelta: boolean = pending.diff.addedCount > 0 || pending.diff.updatedCount > 0 || pending.diff.removedCount > 0;
+    if (!hasNodeDelta) {
+      const refreshBody: string = pending.rawClashYaml !== undefined ? pending.rawClashYaml : '';
+      const groupSync: ClashGroupSyncResult = this.syncClashGroupsFromYaml(pending.sourceId, pending.subName, refreshBody);
+      if (!groupSync.ok) {
+        this.profileBannerText = `策略组未更新${groupSync.note} 已保留预览，可再次确认。`;
+        this.profileBannerIsError = true;
+        return;
+      }
+      const metadataSaved: boolean = this.profileStore.updateSubscriptionMetadataOnly(pending.sourceId, pending.quotaInfo, Date.now());
+      if (this.pendingRefreshPayload !== null && this.pendingRefreshPayload.previewToken === pending.previewToken) {
+        this.clearPendingSubscriptionRefresh();
+      }
+      this.refreshProfilesView();
+      const activeWarn: string = activeGroupRemovedPlanned
+        ? ' 原启用的主路由策略组已移除，已切回单节点模式，请重新确认出口后再连接。'
+        : '';
+      const metadataWarn: string = metadataSaved ? '' : ' 订阅用量和检查时间未能保存，请稍后刷新。';
+      this.profileBannerText = `订阅「${pending.subName}」策略组已同步更新${groupSync.note}${activeWarn}${metadataWarn}`;
+      this.profileBannerIsError = activeGroupRemovedPlanned || !metadataSaved;
+      return;
     }
     const res: ProfileMutationResult = this.profileStore.commitSubscriptionImport(
       pending.subName,
@@ -2907,6 +5044,15 @@ struct Index {
       }
     }
     this.refreshProfilesView();
+    if (res.ok) {
+      const refreshBody: string = pending.rawClashYaml !== undefined ? pending.rawClashYaml : '';
+      const groupSync: ClashGroupSyncResult = this.syncClashGroupsFromYaml(pending.sourceId, pending.subName, refreshBody);
+      if (groupSync.ok) {
+        clearedNote = `${clearedNote}${groupSync.note}`;
+      } else {
+        cleanupWarning = `${cleanupWarning} 策略组未更新${groupSync.note} 请重新刷新订阅。`;
+      }
+    }
     const vaultWarn: string = res.vaultCleanupWarning !== undefined && res.vaultCleanupWarning.length > 0
       ? res.vaultCleanupWarning
       : '';
@@ -2945,13 +5091,51 @@ struct Index {
     this.profileBannerIsError = false;
   }
 
+  private subscriptionIntervalLabel(hours: number): string {
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    if (hours >= 168 && hours % 24 === 0) {
+      return LocaleManager.fillCount(bundle.subCheckIntervalDays, hours / 24);
+    }
+    return LocaleManager.fillCount(bundle.subCheckIntervalHours, hours);
+  }
+
+  // Failure back-offs live only in the coordinator's memory; mirror them for the profiles page.
+  private refreshSubscriptionBackoffState(): void {
+    const entries: Array<SubscriptionBackoffEntry> = [];
+    for (let i = 0; i < this.subscriptions.length; i++) {
+      const until: number = this.autoRefreshCoordinator.getBackoffUntilMs(this.subscriptions[i].sourceId);
+      if (until > 0) {
+        entries.push({ sourceId: this.subscriptions[i].sourceId, backoffUntilMs: until });
+      }
+    }
+    this.subscriptionBackoffUntil = entries;
+  }
+
+  // Shows what was really stored. "No saved address" and "could not write" are different problems
+  // with different remedies, so they get different messages.
+  private reportSubscriptionCheckSave(res: SubscriptionAutoRefreshSaveResult): void {
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    if (res.ok) {
+      this.profileBannerText = res.enabled
+        ? LocaleManager.fillTemplate(bundle.subCheckSaved, ['interval'], [this.subscriptionIntervalLabel(res.intervalHours)])
+        : bundle.subCheckTurnedOff;
+      this.profileBannerIsError = false;
+      return;
+    }
+    this.profileBannerText = res.errorCode === 'ERR_SUB_URL_NOT_SAVED'
+      ? bundle.subCheckNeedsSavedUrl
+      : bundle.subCheckSaveFailed;
+    this.profileBannerIsError = true;
+  }
+
   private handleToggleSubscriptionAutoRefresh(sourceId: string, enabled: boolean): void {
     if (this.profileStore === null) {
       return;
     }
-    const ok: boolean = this.profileStore.setSubscriptionAutoRefresh(sourceId, enabled, 24);
+    // The interval already chosen is kept; the store rolls everything back when the save fails.
+    const res: SubscriptionAutoRefreshSaveResult = this.profileStore.setSubscriptionAutoRefreshDetailed(sourceId, enabled);
     if (
-      ok &&
+      res.ok &&
       !enabled &&
       this.pendingRefreshFromAutoCheck &&
       this.pendingRefreshPayload !== null &&
@@ -2960,15 +5144,25 @@ struct Index {
       this.clearPendingSubscriptionRefresh();
     }
     this.refreshProfilesView();
-    if (ok) {
-      this.profileBannerText = enabled
-        ? '已开启前台到期自动检查更新（每 24 小时仅前台触发，有变动会先展示差异供您确认）。'
-        : '已关闭该订阅的前台到期自动检查更新。';
-      this.profileBannerIsError = false;
-    } else {
-      this.profileBannerText = '该订阅未加密保存更新地址，无法开启自动检查更新。';
-      this.profileBannerIsError = true;
+    this.reportSubscriptionCheckSave(res);
+  }
+
+  private handleSetSubscriptionCheckInterval(sourceId: string, intervalHours: number): void {
+    if (this.profileStore === null) {
+      return;
     }
+    const meta: StoredSubscriptionMeta | null = this.profileStore.getSubscriptionMeta(sourceId);
+    if (meta === null) {
+      return;
+    }
+    // Changing the interval never flips the switch.
+    const res: SubscriptionAutoRefreshSaveResult = this.profileStore.setSubscriptionAutoRefreshDetailed(
+      sourceId,
+      meta.autoRefreshEnabled === true,
+      intervalHours
+    );
+    this.refreshProfilesView();
+    this.reportSubscriptionCheckSave(res);
   }
 
   private async checkDueSubscriptionsInForeground(): Promise<void> {
@@ -3055,11 +5249,22 @@ struct Index {
           nextDue.sourceId,
           parsed.candidates
         );
+        const autoGroupDiff: ClashGroupRefreshDiff = this.computeClashGroupRefreshPreview(
+          nextDue.sourceId,
+          nextDue.sourceName,
+          fetched.bodyText,
+          parsed.candidates
+        );
+        if (autoGroupDiff.hasGroupDelta) {
+          diff.clashGroupDeltaSummary = autoGroupDiff.summaryZh;
+          diff.clashGroupsCleared = autoGroupDiff.groupsCleared;
+          diff.activeClashGroupRemoved = autoGroupDiff.activeGroupRemoved;
+        }
         const affectedApps: Array<string> = this.splitStore !== null && diff.affectedProfileIds.length > 0
           ? this.splitStore.getAppsReferencingProfiles(diff.affectedProfileIds)
           : [];
         const impact = SubscriptionAutoRefreshCoordinator.assessDiffImpact(diff, affectedApps);
-        if (!impact.requiresUserConfirmation) {
+        if (!impact.requiresUserConfirmation && !autoGroupDiff.hasGroupDelta) {
           // Persist real successful check timestamp + updated valid quota/expiry metadata so this
           // unchanged source will NOT repeat on the next foreground check or starve other sources!
           this.profileStore.updateSubscriptionMetadataOnly(nextDue.sourceId, fetched.quotaInfo, Date.now());
@@ -3079,17 +5284,23 @@ struct Index {
           diffSignature: this.computeSubscriptionDiffSignature(diff, affectedApps),
           candidates: parsed.candidates,
           diff: diff,
-          quotaInfo: fetched.quotaInfo
+          quotaInfo: fetched.quotaInfo,
+          rawClashYaml: fetched.bodyText,
+          clashGroupDiff: autoGroupDiff
         };
         this.pendingRefreshDiff = diff;
         this.pendingRefreshAffectedApps = affectedApps;
         this.pendingRefreshFromAutoCheck = true;
-        this.profileBannerText = `前台检测到订阅「${nextDue.sourceName}」有更新（+${diff.addedCount} / ~${diff.updatedCount} / -${diff.removedCount}），请在配置页确认差异后再应用。`;
-        this.profileBannerIsError = false;
+        this.profileBannerText = autoGroupDiff.hasGroupDelta && !impact.requiresUserConfirmation
+          ? `前台检测到订阅「${nextDue.sourceName}」Clash 策略组有变更（${autoGroupDiff.summaryZh}），请在配置页确认后再应用。`
+          : `前台检测到订阅「${nextDue.sourceName}」有更新（+${diff.addedCount} / ~${diff.updatedCount} / -${diff.removedCount}），请在配置页确认差异后再应用。`;
+        this.profileBannerIsError = autoGroupDiff.activeGroupRemoved;
         break;
       }
     } finally {
       this.isFetchingSubscription = false;
+      // A failed check starts a back-off; show it instead of a next-check time that will not happen.
+      this.refreshSubscriptionBackoffState();
     }
   }
 
@@ -3197,6 +5408,7 @@ struct Index {
       this.backupStatusText = `完整加密备份已保存到「${saveRes.displayFileName}」。`;
       this.backupStatusIsError = false;
       this.settingsFeedbackText = this.backupStatusText;
+      this.settingsFeedbackIsError = false;
     } finally {
       this.backupBusy = false;
     }
@@ -3258,12 +5470,14 @@ struct Index {
         this.backupStatusText = preview.errorMessage;
         this.backupStatusIsError = true;
         this.settingsFeedbackText = preview.errorMessage;
+        this.settingsFeedbackIsError = true;
         return;
       }
       this.backupRestorePreview = preview;
       this.backupStatusText = `已读取「${readRes.displayFileName}」：${preview.summaryZh}`;
       this.backupStatusIsError = false;
       this.settingsFeedbackText = preview.summaryZh;
+      this.settingsFeedbackIsError = false;
     } finally {
       this.backupBusy = false;
     }
@@ -3277,6 +5491,7 @@ struct Index {
       this.backupStatusText = '本地存储尚未就绪，无法校验备份。';
       this.backupStatusIsError = true;
       this.settingsFeedbackText = this.backupStatusText;
+      this.settingsFeedbackIsError = true;
       return;
     }
     this.backupRestorePreview = null;
@@ -3296,12 +5511,14 @@ struct Index {
         this.backupStatusText = preview.errorMessage;
         this.backupStatusIsError = true;
         this.settingsFeedbackText = preview.errorMessage;
+        this.settingsFeedbackIsError = true;
         return;
       }
       this.backupRestorePreview = preview;
       this.backupStatusText = preview.summaryZh;
       this.backupStatusIsError = false;
       this.settingsFeedbackText = preview.summaryZh;
+      this.settingsFeedbackIsError = false;
     } finally {
       this.backupBusy = false;
     }
@@ -3343,9 +5560,13 @@ struct Index {
     const priorSettings: AppSettingsDocument = settingsStore.getSnapshot();
     const priorSplit: SplitEditableSnapshot = splitStore.captureEditableSnapshot();
     const expectedHash: string = preview.liveBaselineHash !== undefined ? preview.liveBaselineHash : '';
-    const wasSessionActive: boolean = this.connState === ConnectionState.CONNECTED ||
-      this.connState === ConnectionState.CONNECTING ||
-      this.connState === ConnectionState.RETRYING;
+    const liveStateBefore: ConnectionState =
+      this.controller !== null && typeof this.controller.getStateSnapshot === 'function'
+        ? this.controller.getStateSnapshot().state
+        : this.connState;
+    const wasSessionActive: boolean = liveStateBefore === ConnectionState.CONNECTED ||
+      liveStateBefore === ConnectionState.CONNECTING ||
+      liveStateBefore === ConnectionState.RETRYING;
     const res: BackupRestoreApplyResult = EncryptedBackupService.applyRestoreWithResolutions(
       preview.payload,
       choices,
@@ -3373,36 +5594,52 @@ struct Index {
         this.settingsFeedbackText = this.backupStatusText;
       }
       this.backupStatusIsError = true;
+      this.settingsFeedbackIsError = true;
       return;
     }
     if (!res.ok && res.errorCode === 'ERR_BACKUP_REBIND_TARGET_INVALID') {
       this.backupStatusText = res.errorMessage;
       this.backupStatusIsError = true;
       this.settingsFeedbackText = res.errorMessage;
+      this.settingsFeedbackIsError = true;
       return;
     }
     this.backupRestorePreview = null;
     if (res.ok) {
       const restoredSettings: AppSettingsDocument = settingsStore.getSnapshot();
+      const restoredSplit: SplitEditableSnapshot = splitStore.captureEditableSnapshot();
       if (this.controller !== null) {
         this.controller.bumpConfigRevision();
       }
       // Reapply all immediate runtime preferences (allowBackgroundRun, lowPower, autoReconnect,
       // theme, locale, notification, desktop widgets) WITHOUT auto-disconnecting or auto-confirming scope.
       this.applySettingsSnapshotToRuntime(restoredSettings, true);
+      const splitChangedDuringActive: boolean = wasSessionActive &&
+        (JSON.stringify(priorSplit) !== JSON.stringify(restoredSplit));
+      const effectiveHasPendingSplit: boolean = this.scopeSyncStatus.hasPendingChanges || splitChangedDuringActive;
       const syncPlan: RestoreRuntimeSyncPlan = AppSettingsStore.analyzeRestoreRuntimeSync(
         priorSettings,
         restoredSettings,
         wasSessionActive,
-        this.scopeSyncStatus.hasPendingChanges,
+        effectiveHasPendingSplit,
         this.splitResolution.requiresScopeConfirmation
       );
+      const liveStateAfter: ConnectionState =
+        this.controller !== null && typeof this.controller.getStateSnapshot === 'function'
+          ? this.controller.getStateSnapshot().state
+          : this.connState;
+      const stoppedRetryNote: string =
+        liveStateBefore === ConnectionState.RETRYING && liveStateAfter === ConnectionState.FAILED
+          ? '（恢复的设置关闭了自动重连，当前重试已停止）'
+          : '';
+      this.pendingRestoreReconnectNotice = syncPlan.reconnectNoticeZh;
       const finalSummary: string = syncPlan.reconnectNoticeZh.length > 0
-        ? `${res.summaryZh} ${syncPlan.reconnectNoticeZh}`
-        : res.summaryZh;
+        ? `${res.summaryZh}${stoppedRetryNote} ${syncPlan.reconnectNoticeZh}`
+        : `${res.summaryZh}${stoppedRetryNote}`;
       this.backupStatusText = finalSummary;
       this.backupStatusIsError = false;
       this.settingsFeedbackText = finalSummary;
+      this.settingsFeedbackIsError = false;
     } else {
       // Failure / rollback MUST also resync theme, locale, controller runtime prefs, notification & widgets!
       const rolledBackSettings: AppSettingsDocument = settingsStore.getSnapshot();
@@ -3412,6 +5649,7 @@ struct Index {
         : res.errorMessage;
       this.backupStatusIsError = true;
       this.settingsFeedbackText = this.backupStatusText;
+      this.settingsFeedbackIsError = true;
     }
   }
 
@@ -3701,6 +5939,7 @@ struct Index {
     .onClick(() => {
       if (this.activeTab === 1 && tabIdx !== 1) {
         this.cancelActiveBatchLatencyTest('left_profiles_tab');
+        this.cancelActiveSmartNodeSelection('left_profiles_tab');
       }
       this.subPage = 'none';
       this.activeTab = tabIdx;
@@ -3713,6 +5952,10 @@ struct Index {
         this.refreshSplitView();
       } else if (tabIdx === 3) {
         this.settingsFeedbackText = '';
+        this.settingsFeedbackIsError = false;
+        this.failoverFeedbackText = '';
+        this.failoverFeedbackIsError = false;
+        this.refreshNodeFailoverLists();
         this.syncRuntimeAndRefreshUi();
       }
       this.ensureForegroundDisplayTimerState();
@@ -3752,8 +5995,10 @@ struct Index {
             locale: this.getResolvedLocale(),
             layoutMetrics: this.layoutMetrics,
             events: this.logEvents,
-            exportedPath: this.exportedReportPath,
+            exportStatus: this.diagExportStatus,
+            exportMessage: this.diagExportMessage,
             exportedPreviewJson: this.exportedPreviewJson,
+            exportPreviewTruncated: this.diagExportPreviewTruncated,
             ipv6CoverageNote: this.ipv6CoverageNote,
             onBack: () => {
               this.subPage = 'none';
@@ -3764,11 +6009,7 @@ struct Index {
               }
             },
             onExportAnonymous: () => {
-              if (this.controller !== null) {
-                const exp: AnonymousDiagnosticsExport = this.controller.exportAnonymousDiagnosticsReport();
-                this.exportedReportPath = exp.path ?? '导出失败：沙箱文件写入不可用';
-                this.exportedPreviewJson = exp.previewJson;
-              }
+              void this.exportDiagnosticsReport();
             }
           })
         } else if (this.activeTab === 0) {
@@ -3875,7 +6116,9 @@ struct Index {
             locale: this.getResolvedLocale(),
             layoutMetrics: this.layoutMetrics,
             profiles: this.profiles,
+            allSavedProfiles: this.allSavedNodes,
             subscriptions: this.subscriptions,
+            subscriptionBackoffUntil: this.subscriptionBackoffUntil,
             selectedProfileId: this.selectedProfileId,
             searchQuery: this.profileSearchQuery,
             sortMode: this.profileSortMode,
@@ -3888,6 +6131,9 @@ struct Index {
             checkingLatencyProfileId: this.checkingLatencyProfileId,
             batchLatencyRunning: this.batchLatencyRunning,
             batchLatencyProgressText: this.batchLatencyProgressText,
+            smartPickRunning: this.smartPickRunning,
+            smartPickProgressText: this.smartPickProgressText,
+            failoverPinned: this.failoverSettings.pinned,
             pendingRefreshDiff: this.pendingRefreshDiff,
             pendingRefreshAffectedApps: this.pendingRefreshAffectedApps,
             statusBannerText: this.profileBannerText,
@@ -3897,6 +6143,8 @@ struct Index {
             existingProxyDomains: this.existingProxyDomainsUi,
             existingDirectExactDomains: this.existingDirectExactDomainsUi,
             existingProxyExactDomains: this.existingProxyExactDomainsUi,
+            clashGroupsDoc: this.clashGroupsDoc,
+            clashGroupDedicatedConflictNote: this.clashGroupDedicatedConflictNote,
             onSearchChange: (q: string) => {
               this.profileSearchQuery = q;
               this.refreshProfilesView();
@@ -3919,8 +6167,13 @@ struct Index {
               void this.handleSelectProfile(profileId);
             },
             onToggleFavoriteProfile: (profileId: string) => {
-              if (this.profileStore !== null && this.profileStore.toggleFavorite(profileId)) {
+              if (this.profileStore !== null) {
+                const ok: boolean = this.profileStore.toggleFavorite(profileId);
                 this.refreshProfilesView();
+                if (!ok) {
+                  this.profileBannerText = this.getLocalizedBundle().splitFavSaveFailed;
+                  this.profileBannerIsError = true;
+                }
               }
             },
             onCheckProfileLatency: (profileId: string) => {
@@ -3931,6 +6184,12 @@ struct Index {
             },
             onCancelBatchLatencyTest: () => {
               this.cancelActiveBatchLatencyTest('user_cancelled');
+            },
+            onSmartPickFastestNode: () => {
+              void this.handleSmartPickFastestNode();
+            },
+            onCancelSmartPickFastestNode: () => {
+              this.cancelActiveSmartNodeSelection('user_cancelled');
             },
             onRenameProfile: (profileId: string, newName: string) => {
               if (this.profileStore !== null && this.profileStore.renameProfile(profileId, newName)) {
@@ -3950,6 +6209,9 @@ struct Index {
             },
             onToggleSubscriptionAutoRefresh: (sourceId: string, enabled: boolean) => {
               this.handleToggleSubscriptionAutoRefresh(sourceId, enabled);
+            },
+            onSetSubscriptionCheckInterval: (sourceId: string, intervalHours: number) => {
+              this.handleSetSubscriptionCheckInterval(sourceId, intervalHours);
             },
             onConfirmSubscriptionRefresh: () => {
               void this.handleConfirmSubscriptionRefresh();
@@ -3988,12 +6250,18 @@ struct Index {
             ) => {
               void this.handleQrScanRequest(onResult);
             },
+            onRequestImportFile: (
+              onResult: (res: ProfileFileReadResult) => void
+            ) => {
+              void this.handleProfileFileImportRequest(onResult);
+            },
             onCommitParsedCandidates: (
               candidates: Array<ParsedProfileCandidate>,
               sourceKind: ImportSourceKind,
-              clashRules?: ClashRuleCommitPayload
+              clashRules?: ClashRuleCommitPayload,
+              clashYamlText?: string
             ): boolean => {
-              return this.handleCommitCandidates(candidates, sourceKind, clashRules);
+              return this.handleCommitCandidates(candidates, sourceKind, clashRules, clashYamlText);
             },
             onFetchAndPreviewSubscription: (
               url: string,
@@ -4019,9 +6287,19 @@ struct Index {
               saveUrlForRefresh: boolean,
               candidates: Array<ParsedProfileCandidate>,
               quotaInfo?: SubscriptionQuotaInfo,
-              clashRules?: ClashRuleCommitPayload
+              clashRules?: ClashRuleCommitPayload,
+              clashYamlText?: string
             ): boolean => {
-              return this.handleCommitSubscription(subName, httpsUrl, saveUrlForRefresh, candidates, quotaInfo, clashRules);
+              return this.handleCommitSubscription(subName, httpsUrl, saveUrlForRefresh, candidates, quotaInfo, clashRules, clashYamlText);
+            },
+            onSelectClashGroupMember: (sourceId: string, groupId: string, memberKey: string) => {
+              this.handleSelectClashGroupMember(sourceId, groupId, memberKey);
+            },
+            onToggleActiveClashGroup: (sourceId: string, groupId: string) => {
+              this.handleToggleActiveClashGroup(sourceId, groupId);
+            },
+            onToggleAllowClashUrlTest: (enabled: boolean) => {
+              this.handleToggleAllowClashUrlTest(enabled);
             }
           })
         } else if (this.activeTab === 2) {
@@ -4043,7 +6321,10 @@ struct Index {
             quickShortcutApps: this.splitQuickShortcuts,
             moreCommonApps: this.splitMoreCommonApps,
             catalogSearchResults: this.splitCatalogSearchResults,
+            favoriteAppIds: this.splitFavoriteAppIds,
+            favoriteApps: this.splitFavoriteApps,
             availableNodes: this.allSavedNodes,
+            nodeSubscriptions: this.subscriptions,
             primaryProfileId: this.selectedProfileId,
             appExceptions: this.splitAppExceptions,
             pendingAppNotes: this.splitPendingAppNotes,
@@ -4058,6 +6339,10 @@ struct Index {
             expansionImpactLines: this.expansionImpactLines,
             resolution: this.splitResolution,
             rulePackStatus: this.rulePackStatus,
+            rulePackImporting: this.rulePackImporting,
+            pendingRulePackPreview: this.pendingRulePackPreview,
+            rulePackFeedbackText: this.rulePackFeedbackText,
+            rulePackFeedbackIsError: this.rulePackFeedbackIsError,
             api26DisclosureText: this.api26DisclosureText,
             feedbackMessage: this.splitFeedbackText,
             feedbackIsError: this.splitFeedbackError,
@@ -4506,21 +6791,22 @@ struct Index {
                 this.handleApplySplitMutation(res, '已更新手动网站规则');
               }
             },
+            onImportLocalRulePack: () => {
+              void this.handleImportLocalRulePack();
+            },
+            onConfirmRulePackUpdate: () => {
+              this.handleConfirmRulePackUpdate();
+            },
+            onCancelRulePackPreview: () => {
+              this.pendingRulePackPreview = null;
+              this.rulePackFeedbackText = this.getLocalizedBundle().rulePackImportCancelled;
+              this.rulePackFeedbackIsError = false;
+            },
             onRollbackRulePack: () => {
-              if (this.rulePackManager !== null) {
-                const op: RulePackOpResult = this.rulePackManager.rollbackToPrevious();
-                this.refreshSplitView();
-                this.splitFeedbackText = op.message;
-                this.splitFeedbackError = !op.ok;
-              }
+              this.handleApplyRulePackMutation('rollback');
             },
             onResetRulePackBaseline: () => {
-              if (this.rulePackManager !== null) {
-                const op: RulePackOpResult = this.rulePackManager.resetToBundledBaseline();
-                this.refreshSplitView();
-                this.splitFeedbackText = op.message;
-                this.splitFeedbackError = !op.ok;
-              }
+              this.handleApplyRulePackMutation('baseline');
             },
             onCatalogQueryChanged: (query: string, category: string) => {
               this.currentCatalogQuery = query;
@@ -4569,6 +6855,20 @@ struct Index {
                   this.splitFeedbackError = false;
                 }
               }
+            },
+            onToggleFavoriteApp: (stableId: string) => {
+              if (this.splitStore === null) {
+                return;
+              }
+              // Only the favorites list changes. A failed save is rolled back by the store, so the
+              // refreshed list always shows what is really stored.
+              const favRes: AppFavoriteToggleResult = this.splitStore.toggleFavoriteDetailed(stableId);
+              if (!favRes.ok) {
+                this.splitFeedbackText = this.getLocalizedBundle().splitFavSaveFailed;
+                this.splitFeedbackError = true;
+              }
+              this.splitFavoriteAppIds = this.splitStore.getFavoriteAppIds();
+              this.splitFavoriteApps = this.splitStore.getFavoriteCatalogApps();
             },
             onSetAppTargetNode: (stableId: string, profileId: string, profileName: string) => {
               if (this.splitStore !== null && this.probeService !== null) {
@@ -4683,13 +6983,76 @@ struct Index {
             quickSurfaceStatusText: this.quickSurfaceStatusText,
             appVersionDisplay: this.appVersionDisplay,
             settingsFeedbackText: this.settingsFeedbackText,
+            settingsFeedbackIsError: this.settingsFeedbackIsError,
             isDebugBuild: this.isDebugBuild,
             backupBusy: this.backupBusy,
             backupExportSummaryText: this.backupExportSummaryText,
             backupStatusText: this.backupStatusText,
             backupStatusIsError: this.backupStatusIsError,
+            pendingRestoreReconnectNotice: this.pendingRestoreReconnectNotice,
             backupRestorePreview: this.backupRestorePreview,
             availableNodes: this.allSavedNodes,
+            failoverEnabled: this.failoverSettings.enabled,
+            failoverPinned: this.failoverSettings.pinned,
+            failoverCanEnable: this.failoverCanEnable,
+            failoverDisabledReasonCode: this.failoverDisabledReasonCode,
+            failoverCurrentPrimaryId: this.selectedProfileId,
+            failoverSwitchSyncRev: this.failoverSwitchSyncRev,
+            failoverPinSyncRev: this.failoverPinSyncRev,
+            smartFastestOptIn: this.settingsSnap.smartFastestAutoOnManualConnect === true,
+            smartFastestSyncRev: this.smartFastestSyncRev,
+            ipv6DualStackEnabled: this.settingsSnap.ipv6DualStackEnabled === true,
+            ipv6DualStackSyncRev: this.ipv6DualStackSyncRev,
+            ipv6CoverageNote: this.ipv6CoverageNote,
+            failoverFeedbackText: this.failoverFeedbackText,
+            failoverFeedbackIsError: this.failoverFeedbackIsError,
+            failoverCandidateNodes: this.failoverCandidateNodes,
+            failoverAddableNodes: this.failoverAddableNodes,
+            failoverStatusText: this.failoverStatusText,
+            failoverLastSwitchText: this.failoverLastSwitchText,
+            failoverCurrentNodeText: this.failoverCurrentNodeText,
+            onSetNodeFailoverEnabled: (enabled: boolean) => {
+              if (this.nodeFailoverStore !== null) {
+                const primaryId: string = this.profileStore !== null ? this.profileStore.getSelectedProfileId() : '';
+                const allIds: Array<string> = this.allSavedNodes.map((m: StoredProfileMeta): string => m.profileId);
+                this.applyNodeFailoverSave(
+                  this.nodeFailoverStore.setEnabled(enabled, primaryId, allIds),
+                  'switch'
+                );
+              }
+            },
+            onAddNodeFailoverCandidate: (profileId: string) => {
+              if (this.nodeFailoverStore !== null) {
+                const primaryId: string = this.profileStore !== null ? this.profileStore.getSelectedProfileId() : '';
+                this.applyNodeFailoverSave(this.nodeFailoverStore.addCandidate(profileId, primaryId), 'list');
+              }
+            },
+            onMoveNodeFailoverCandidate: (profileId: string, delta: number) => {
+              if (this.nodeFailoverStore !== null) {
+                this.applyNodeFailoverSave(this.nodeFailoverStore.moveCandidate(profileId, delta), 'list');
+              }
+            },
+            onRemoveNodeFailoverCandidate: (profileId: string) => {
+              if (this.nodeFailoverStore !== null) {
+                const primaryId: string = this.profileStore !== null ? this.profileStore.getSelectedProfileId() : '';
+                this.applyNodeFailoverSave(this.nodeFailoverStore.removeCandidate(profileId, primaryId), 'list');
+              }
+            },
+            onSetNodeFailoverPinned: (pinned: boolean) => {
+              if (this.nodeFailoverStore !== null) {
+                this.applyNodeFailoverSave(this.nodeFailoverStore.setPinned(pinned), 'pin');
+              }
+            },
+            onToggleSmartFastestOptIn: (enabled: boolean) => {
+              this.handleToggleSmartFastestOptIn(enabled);
+            },
+            onToggleIpv6DualStack: (enabled: boolean) => {
+              this.handleToggleIpv6DualStack(enabled);
+            },
+            onOpenProfilesTab: () => {
+              this.subPage = 'none';
+              this.activeTab = 1;
+            },
             onToggleAllowBackground: (enabled: boolean) => {
               if (this.settingsStore !== null) {
                 this.settingsSnap = this.settingsStore.setAllowBackgroundRun(enabled);
@@ -4734,6 +7097,7 @@ struct Index {
                 ? '繁體中文'
                 : (pref === 'en' ? 'English' : (pref === 'zh-Hans' ? '简体中文' : '跟随系统'));
               this.settingsFeedbackText = `显示语言已切换为「${label}」并已持久化保存。`;
+              this.settingsFeedbackIsError = false;
             },
             onExportBackupToFile: (passphrase: string) => {
               void this.handleExportBackupToFile(passphrase);
@@ -4760,27 +7124,31 @@ struct Index {
               if (this.probeService !== null) {
                 this.logEvents = this.probeService.readEvents();
               }
-              if (this.controller !== null) {
-                const exp: AnonymousDiagnosticsExport = this.controller.exportAnonymousDiagnosticsReport();
-                this.exportedReportPath = exp.path ?? '导出失败：沙箱文件写入不可用';
-                this.exportedPreviewJson = exp.previewJson;
-              }
+              // Same export as the diagnostics page; open that page first so the result is visible there.
               this.subPage = 'diagnostics_log';
+              void this.exportDiagnosticsReport();
             },
             onClearTrafficHistory: () => {
               if (this.trafficStore !== null) {
                 this.trafficStore.clearHistory();
                 this.refreshTrafficStatsView();
                 this.settingsFeedbackText = '已清除本地流量统计与历史会话记录（节点与分流规则未受影响）。';
+                this.settingsFeedbackIsError = false;
               }
             },
             onClearDiagnosticsLogs: () => {
               if (this.probeService !== null) {
                 this.probeService.clearEvents();
                 this.logEvents = [];
-                this.exportedReportPath = '';
-                this.exportedPreviewJson = '';
+                // A save dialog that is still open keeps its own result; otherwise clear the old one.
+                if (this.diagExportStatus !== 'saving') {
+                  this.diagExportStatus = 'idle';
+                  this.diagExportMessage = '';
+                  this.exportedPreviewJson = '';
+                  this.diagExportPreviewTruncated = false;
+                }
                 this.settingsFeedbackText = '已清除本地脱敏诊断日志。';
+                this.settingsFeedbackIsError = false;
               }
             },
             onClearLatencyHistory: () => {
@@ -4788,6 +7156,7 @@ struct Index {
                 this.profileStore.clearAllLatencyHistory();
                 this.refreshProfilesView();
                 this.settingsFeedbackText = '已清除全部节点的延迟检测记录（节点与密钥库凭据未受影响）。';
+                this.settingsFeedbackIsError = false;
               }
             },
             onOpenDebugProbe: () => {

@@ -42,8 +42,11 @@ export class SystemProbeService {
   private authCallbackRegistered: boolean = false;
   private netConn: connection.NetConnection | null = null;
   private extEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
+  private extSubSeq: number = 0;
   private powerEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
+  private powerSubSeq: number = 0;
   private thermalCallbackRegistered: boolean = false;
+  private disposed: boolean = false;
   private selfBundleName: string = 'com.linkflow.harmonyos.probe';
   private networkEvents: Array<NetworkEventRecord> = [];
   private appVisibilityChecks: Array<AppVisibilityItem> = [];
@@ -93,15 +96,22 @@ export class SystemProbeService {
     onPush: (payload: CrossProcessStatePayload) => void
   ): void {
     this.unsubscribeExtensionState();
+    if (this.disposed) {
+      return;
+    }
+    const mySeq: number = ++this.extSubSeq;
     try {
       const subInfo: commonEventManager.CommonEventSubscribeInfo = {
         events: [VPN_STATE_COMMON_EVENT],
         publisherBundleName: this.selfBundleName
       };
       commonEventManager.createSubscriber(subInfo).then((subscriber: commonEventManager.CommonEventSubscriber) => {
+        if (this.disposed || mySeq !== this.extSubSeq) {
+          return;
+        }
         this.extEventSubscriber = subscriber;
         commonEventManager.subscribe(subscriber, (err: BusinessError, data: commonEventManager.CommonEventData) => {
-          if (err && err.code !== 0) {
+          if (this.disposed || mySeq !== this.extSubSeq || (err && err.code !== 0)) {
             return;
           }
           const parsed: CrossProcessStatePayload | null = VpnEventProtocol.parsePayload(data.data);
@@ -119,6 +129,7 @@ export class SystemProbeService {
   }
 
   public unsubscribeExtensionState(): void {
+    this.extSubSeq += 1;
     const sub: commonEventManager.CommonEventSubscriber | null = this.extEventSubscriber;
     this.extEventSubscriber = null;
     if (sub === null) {
@@ -389,6 +400,13 @@ export class SystemProbeService {
         latestUi.desiredAction !== DesiredVpnAction.STOP &&
         osCheck === SystemVpnActiveCheck.NO_VPN
       ) {
+        const sameSessionConfigMissingReclaim: boolean =
+          latestUi.desiredAction === DesiredVpnAction.START &&
+          latestExt.generation === latestUi.generation &&
+          (latestUi.requestId.length === 0 || latestExt.requestId.length === 0 || latestExt.requestId === latestUi.requestId) &&
+          latestExt.lifecycleState === ExtensionLifecycleState.ERROR &&
+          latestExt.lastErrorCode === -2002 &&
+          latestExt.coreErrorCode === 'ERR_CONFIG_MISSING';
         const claimsAlreadyActiveTunnel: boolean = latestExt.lifecycleState === ExtensionLifecycleState.ACTIVE &&
           (latestExt.extensionAlive || latestExt.tunFd >= 0 || latestExt.dataPlaneAttached || latestExt.coreRunning === true);
         const staleAbandonedTeardown: boolean =
@@ -401,10 +419,11 @@ export class SystemProbeService {
           latestExt.updatedAtMs > 0 &&
           (Date.now() - latestExt.updatedAtMs) > 30000;
         const staleAbandonedUiControl: boolean =
+          !sameSessionConfigMissingReclaim &&
           latestUi.desiredAction === DesiredVpnAction.START &&
           (latestUi.phase === Stage1ProbePhase.TUN_PROBE_ACTIVE ||
             latestUi.connectionStateMirror === ConnectionState.CONNECTED);
-        if (claimsAlreadyActiveTunnel || staleAbandonedTeardown || staleAbandonedStartup || staleAbandonedUiControl) {
+        if (!sameSessionConfigMissingReclaim && (claimsAlreadyActiveTunnel || staleAbandonedTeardown || staleAbandonedStartup || staleAbandonedUiControl)) {
           const settledGen: number = Math.max(latestUi.generation, latestExt.generation);
           const prevFd: number = latestExt.previousTunFd >= 0
             ? latestExt.previousTunFd
@@ -811,7 +830,8 @@ export class SystemProbeService {
     allowFreeOsMemoryOnDrop: boolean = true,
     allowBackgroundRun: boolean = true,
     userProxyExactDomains: Array<string> = [],
-    userDirectExactDomains: Array<string> = []
+    userDirectExactDomains: Array<string> = [],
+    acceptIpv6: boolean = false
   ): Promise<VpnProbeSnapshot> {
     return this.startVpnInternal(
       splitMode,
@@ -840,7 +860,8 @@ export class SystemProbeService {
       allowFreeOsMemoryOnDrop,
       allowBackgroundRun,
       userProxyExactDomains,
-      userDirectExactDomains
+      userDirectExactDomains,
+      acceptIpv6
     );
   }
 
@@ -871,7 +892,8 @@ export class SystemProbeService {
     allowFreeOsMemoryOnDrop: boolean = true,
     allowBackgroundRun: boolean = true,
     userProxyExactDomains: Array<string> = [],
-    userDirectExactDomains: Array<string> = []
+    userDirectExactDomains: Array<string> = [],
+    acceptIpv6: boolean = false
   ): Promise<VpnProbeSnapshot> {
     const myGen: number = ++this.sessionGeneration;
     this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
@@ -921,6 +943,9 @@ export class SystemProbeService {
       autoReconnectEnabled: autoReconnectEnabled,
       enforceCatalogPresetBundlesOnly: enforceCatalogPresetBundlesOnly
     };
+    if (!isProbeSession && acceptIpv6 === true) {
+      request.acceptIpv6 = true;
+    }
 
     const discardStaged = (): void => {
       if (enableSingBoxCore && singBoxConfigPath.length > 0) {
@@ -1382,6 +1407,10 @@ export class SystemProbeService {
 
   public startPowerAndThermalMonitor(onPowerChange: (snap: PowerSnapshot) => void): void {
     this.stopPowerAndThermalMonitor();
+    if (this.disposed) {
+      return;
+    }
+    const mySeq: number = ++this.powerSubSeq;
     try {
       const subInfo: commonEventManager.CommonEventSubscribeInfo = {
         events: [
@@ -1392,9 +1421,12 @@ export class SystemProbeService {
         ]
       };
       commonEventManager.createSubscriber(subInfo).then((subscriber: commonEventManager.CommonEventSubscriber) => {
+        if (this.disposed || mySeq !== this.powerSubSeq) {
+          return;
+        }
         this.powerEventSubscriber = subscriber;
         commonEventManager.subscribe(subscriber, (err: BusinessError, data: commonEventManager.CommonEventData) => {
-          if (err && err.code !== 0) {
+          if (this.disposed || mySeq !== this.powerSubSeq || (err && err.code !== 0)) {
             return;
           }
           const evName: string = data?.event ?? 'unknown';
@@ -1412,6 +1444,9 @@ export class SystemProbeService {
 
     try {
       thermal.registerThermalLevelCallback((level: thermal.ThermalLevel) => {
+        if (this.disposed) {
+          return;
+        }
         const snap: PowerSnapshot = this.samplePowerAndDevice();
         snap.thermalLevel = Number(level);
         this.lastPowerSnapshot = snap;
@@ -1425,6 +1460,7 @@ export class SystemProbeService {
   }
 
   public stopPowerAndThermalMonitor(): void {
+    this.powerSubSeq += 1;
     const sub: commonEventManager.CommonEventSubscriber | null = this.powerEventSubscriber;
     this.powerEventSubscriber = null;
     if (sub !== null) {
@@ -1522,6 +1558,8 @@ export class SystemProbeService {
   }
 
   public dispose(): void {
+    this.disposed = true;
+    this.onNetworkEventHook = null;
     this.stopNetworkMonitor();
     this.stopPowerAndThermalMonitor();
     this.unsubscribeExtensionState();

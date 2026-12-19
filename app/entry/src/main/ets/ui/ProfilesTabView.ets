@@ -7,10 +7,22 @@ import type {
   ClashRulePreviewItem
 } from '../core/AirportSubscriptionParser';
 import type { AppThemeMode } from '../core/AppSettingsStore';
+import type {
+  ClashExecutableGroupRecord,
+  ClashGroupMemberRef,
+  ClashUnsupportedGroupRecord
+} from '../core/ClashProxyGroupManager';
+import type {
+  ClashGroupsStoreDocument,
+  ClashSourceGroupsDocument
+} from '../core/ClashProxyGroupStore';
+import { BatchLatencyScope } from '../core/BatchLatencyTestCoordinator';
 import { ImportPreviewGuard } from '../core/ImportPreviewGuard';
 import type { ImportRequestToken } from '../core/ImportPreviewGuard';
 import { ProfileConfigManager } from '../core/ProfileConfigManager';
 import type { AuthorizedOutboundProfile, AuthorizedProxyProtocol, RealityProfile } from '../core/ProfileConfigManager';
+import { ProfileFileImport } from '../core/ProfileFileImport';
+import type { ProfileFileImportPlan, ProfileFileReadResult } from '../core/ProfileFileImport';
 import { ProfileImportParser } from '../core/ProfileImportParser';
 import type {
   ImportSourceKind,
@@ -31,6 +43,8 @@ import { LocaleManager } from '../core/LocaleManager';
 import type { LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
 import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
 import type { ResponsiveLayoutMetrics } from '../core/ResponsiveLayoutPolicy';
+import { SUBSCRIPTION_CHECK_INTERVAL_OPTIONS_HOURS, SubscriptionCheckSchedule } from '../core/SubscriptionCheckSchedule';
+import type { SubscriptionBackoffEntry, SubscriptionCheckScheduleView } from '../core/SubscriptionCheckSchedule';
 import { SubscriptionQuotaEvaluator } from '../core/SubscriptionQuotaEvaluator';
 import type { SubscriptionQuotaEvaluation } from '../core/SubscriptionQuotaEvaluator';
 import { ClientFormatters, ThemeColors, ThemeMetrics } from './ThemeTokens';
@@ -47,7 +61,10 @@ export struct ProfilesTabView {
     bottomSafeInsetVp: 0
   });
   @Prop profiles: Array<StoredProfileMeta> = [];
+  @Prop allSavedProfiles: Array<StoredProfileMeta> = [];
   @Prop subscriptions: Array<StoredSubscriptionMeta> = [];
+  /** Running failure back-offs of subscription checks (in memory only, from the refresh coordinator). */
+  @Prop subscriptionBackoffUntil: Array<SubscriptionBackoffEntry> = [];
   @Prop selectedProfileId: string = '';
   @Prop searchQuery: string = '';
   @Prop sortMode: ProfileSortMode = 'recent';
@@ -60,6 +77,9 @@ export struct ProfilesTabView {
   @Prop checkingLatencyProfileId: string = '';
   @Prop batchLatencyRunning: boolean = false;
   @Prop batchLatencyProgressText: string = '';
+  @Prop smartPickRunning: boolean = false;
+  @Prop smartPickProgressText: string = '';
+  @Prop failoverPinned: boolean = false;
   @Prop pendingRefreshDiff: SubscriptionRefreshDiff | null = null;
   @Prop pendingRefreshAffectedApps: Array<string> = [];
   @Prop statusBannerText: string = '';
@@ -69,6 +89,13 @@ export struct ProfilesTabView {
   @Prop existingProxyDomains: Array<string> = [];
   @Prop existingDirectExactDomains: Array<string> = [];
   @Prop existingProxyExactDomains: Array<string> = [];
+  @Prop clashGroupsDoc: ClashGroupsStoreDocument = {
+    schemaVersion: 1,
+    activeSourceId: '',
+    activeGroupId: '',
+    sources: []
+  };
+  @Prop clashGroupDedicatedConflictNote: string = '';
 
   onSearchChange: (q: string) => void = () => {};
   onCycleSortMode: () => void = () => {};
@@ -78,11 +105,14 @@ export struct ProfilesTabView {
   onCheckProfileLatency: (profileId: string) => void = () => {};
   onStartBatchLatencyTest: (profileIds: Array<string>, scopeLabel: string) => void = () => {};
   onCancelBatchLatencyTest: () => void = () => {};
+  onSmartPickFastestNode: () => void = () => {};
+  onCancelSmartPickFastestNode: () => void = () => {};
   onRenameProfile: (profileId: string, newName: string) => void = () => {};
   onDeleteProfile: (profileId: string) => void = () => {};
   getProfileReferencedApps: (profileId: string) => Array<string> = () => [];
   onRefreshSubscription: (sourceId: string) => void = () => {};
   onToggleSubscriptionAutoRefresh: (sourceId: string, enabled: boolean) => void = () => {};
+  onSetSubscriptionCheckInterval: (sourceId: string, intervalHours: number) => void = () => {};
   onConfirmSubscriptionRefresh: () => void = () => {};
   onCancelSubscriptionRefresh: () => void = () => {};
   onDeleteSubscription: (sourceId: string) => void = () => {};
@@ -98,10 +128,14 @@ export struct ProfilesTabView {
   onRequestQrScan: (
     onResult: (ok: boolean, canceled: boolean, rawText: string, errMsg: string) => void
   ) => void = () => {};
+  onRequestImportFile: (
+    onResult: (res: ProfileFileReadResult) => void
+  ) => void = () => {};
   onCommitParsedCandidates: (
     candidates: Array<ParsedProfileCandidate>,
     sourceKind: ImportSourceKind,
-    clashRules?: ClashRuleCommitPayload
+    clashRules?: ClashRuleCommitPayload,
+    clashYamlText?: string
   ) => boolean = () => false;
   onFetchAndPreviewSubscription: (
     url: string,
@@ -121,8 +155,15 @@ export struct ProfilesTabView {
     saveUrlForRefresh: boolean,
     candidates: Array<ParsedProfileCandidate>,
     quotaInfo?: SubscriptionQuotaInfo,
-    clashRules?: ClashRuleCommitPayload
+    clashRules?: ClashRuleCommitPayload,
+    clashYamlText?: string
   ) => boolean = () => false;
+  onSelectClashGroupMember: (sourceId: string, groupId: string, memberKey: string) => void = () => {};
+  onToggleActiveClashGroup: (sourceId: string, groupId: string) => void = () => {};
+  onToggleAllowClashUrlTest: (enabled: boolean) => void = () => {};
+
+  private pendingClashYamlRaw: string = '';
+  @State private savedClashGroupsExpanded: boolean = true;
 
   // Request-versioned preview guard preventing A-slow B-fast cross-source contamination
   private readonly previewGuard: ImportPreviewGuard = new ImportPreviewGuard();
@@ -142,6 +183,7 @@ export struct ProfilesTabView {
   @State private resolvedSaveKind: ImportSourceKind = 'single_uri';
   @State private previewResult: ProfileImportPreview | null = null;
   @State private localFetchInFlight: boolean = false;
+  @State private isReadingImportFile: boolean = false;
   @State private importFeedback: string = '';
   @State private importFeedbackError: boolean = false;
 
@@ -217,6 +259,7 @@ export struct ProfilesTabView {
     this.saveSubUrlInVault = false;
     this.importClashRulesOptIn = false;
     this.clashGroupRemaps = [];
+    this.pendingClashYamlRaw = '';
     this.pendingHttpsUrl = '';
     this.pendingQuotaInfo = undefined;
     this.resolvedSaveKind = 'single_uri';
@@ -262,6 +305,57 @@ export struct ProfilesTabView {
       default:
         return '无需先选类型：直接粘贴或扫码导入机场订阅（Base64 / Clash YAML / sing-box JSON / HTTPS 链接）或单条节点';
     }
+  }
+
+  private subscriptionSchedule(sub: StoredSubscriptionMeta): SubscriptionCheckScheduleView {
+    return SubscriptionCheckSchedule.describe(
+      sub,
+      Date.now(),
+      SubscriptionCheckSchedule.findBackoffUntilMs(this.subscriptionBackoffUntil, sub.sourceId)
+    );
+  }
+
+  private checkIntervalLabel(hours: number): string {
+    if (hours >= 168 && hours % 24 === 0) {
+      return LocaleManager.fillCount(this.t().subCheckIntervalDays, hours / 24);
+    }
+    return LocaleManager.fillCount(this.t().subCheckIntervalHours, hours);
+  }
+
+  private subscriptionLastCheckedLine(sub: StoredSubscriptionMeta): string {
+    const view: SubscriptionCheckScheduleView = this.subscriptionSchedule(sub);
+    if (view.lastCheckedAtMs <= 0) {
+      return this.t().subCheckNeverChecked;
+    }
+    return LocaleManager.fillTemplate(
+      this.t().subCheckLastChecked,
+      ['time'],
+      [SubscriptionCheckSchedule.formatClock(view.lastCheckedAtMs, Date.now())]
+    );
+  }
+
+  // Empty while automatic checks are off. A running failure back-off is shown instead of the
+  // regular next-check time, because nothing is retried before it ends.
+  private subscriptionNextCheckLine(sub: StoredSubscriptionMeta): string {
+    const view: SubscriptionCheckScheduleView = this.subscriptionSchedule(sub);
+    if (!view.enabled) {
+      return '';
+    }
+    if (view.backoffUntilMs > 0) {
+      return LocaleManager.fillTemplate(
+        this.t().subCheckBackoffUntil,
+        ['time'],
+        [SubscriptionCheckSchedule.formatClock(view.backoffUntilMs, Date.now())]
+      );
+    }
+    if (view.isDueNow) {
+      return this.t().subCheckDueNow;
+    }
+    return LocaleManager.fillTemplate(
+      this.t().subCheckNextEarliest,
+      ['time'],
+      [SubscriptionCheckSchedule.formatClock(view.nextEarliestAtMs, Date.now())]
+    );
   }
 
   private formatLatencyCheckedTime(tsMs: number | undefined): string {
@@ -318,21 +412,24 @@ export struct ProfilesTabView {
   }
 
   private getCurrentVisibleProfileIds(): Array<string> {
-    const out: Array<string> = [];
-    for (let i = 0; i < this.profiles.length; i++) {
-      out.push(this.profiles[i].profileId);
-    }
-    return out;
+    return BatchLatencyScope.collectFilteredProfileIds(this.profiles);
   }
 
+  private filteredTestLabel(): string {
+    return LocaleManager.fillCount(this.t().profilesTestFilteredCount, this.getCurrentVisibleProfileIds().length);
+  }
+
+  private subscriptionTestLabel(sourceId: string): string {
+    return LocaleManager.fillCount(
+      this.t().profilesTestSubscriptionCount,
+      this.getProfileIdsForSubscription(sourceId).length
+    );
+  }
+
+  // `profiles` is already narrowed by the search box and "reachable only"; a subscription test
+  // must cover every saved node of that subscription, untested and failed ones included.
   private getProfileIdsForSubscription(sourceId: string): Array<string> {
-    const out: Array<string> = [];
-    for (let i = 0; i < this.profiles.length; i++) {
-      if (this.profiles[i].sourceId === sourceId) {
-        out.push(this.profiles[i].profileId);
-      }
-    }
-    return out;
+    return BatchLatencyScope.collectSourceProfileIds(this.allSavedProfiles, sourceId);
   }
 
   private setClashGroupRemap(groupName: string, remap: ClashGroupRemapChoice): void {
@@ -603,6 +700,7 @@ export struct ProfilesTabView {
       if (preview.requiresExplicitFetch === true && preview.normalizedHttpsUrl !== undefined && preview.normalizedHttpsUrl.length > 0) {
         this.resolvedSaveKind = 'https_subscription';
         this.pendingHttpsUrl = preview.normalizedHttpsUrl;
+        this.pendingClashYamlRaw = '';
         this.previewResult = null;
         this.importFeedback = `已扫码识别机场订阅地址（${preview.maskedSubscriptionHost ?? ''}），请确认下方保存选项后点击“读取订阅并预览”。`;
         this.importFeedbackError = false;
@@ -611,6 +709,9 @@ export struct ProfilesTabView {
 
       this.resolvedSaveKind = preview.sourceKind;
       this.pendingHttpsUrl = '';
+      this.pendingClashYamlRaw = preview.clashCompatibility !== undefined && preview.clashCompatibility.hasProxyGroups
+        ? rawText
+        : '';
       this.previewResult = preview;
       if (preview.valid) {
         const fmtNote: string = preview.detectedFormatLabel !== undefined && preview.detectedFormatLabel.length > 0
@@ -620,6 +721,85 @@ export struct ProfilesTabView {
         this.importFeedbackError = false;
       } else {
         this.importFeedback = preview.errors.length > 0 ? preview.errors.join('；') : '二维码内容不是有效的订阅或节点配置。';
+        this.importFeedbackError = true;
+      }
+    });
+  }
+
+  // "Import from file": the user picks one file with the system picker. Its text goes through the
+  // same preview as pasted text and is saved only after the usual explicit confirmation.
+  private triggerFileImportFromPanel(): void {
+    if (this.isReadingImportFile || this.isScanningQr || this.localFetchInFlight) {
+      return;
+    }
+    this.isReadingImportFile = true;
+    this.onRequestImportFile((res: ProfileFileReadResult) => {
+      this.isReadingImportFile = false;
+      if (!this.showImportModal) {
+        // The panel was closed while the picker was open: drop the result instead of reviving it.
+        return;
+      }
+      if (res.cancelled) {
+        // Cancelling changes nothing, not even what is already typed or previewed in this panel.
+        return;
+      }
+      if (!res.ok) {
+        this.importFeedback = `${ProfileFileImport.describeError(res.errorCode, this.t())} ${this.t().profilesImportFileUnchanged}`;
+        this.importFeedbackError = true;
+        return;
+      }
+      // A late answer of an earlier subscription request must not overwrite this file's preview.
+      this.previewGuard.onModeSwitched();
+      this.localFetchInFlight = false;
+      this.pendingQuotaInfo = undefined;
+      this.clashGroupRemaps = [];
+      this.importClashRulesOptIn = false;
+      // Keep the paste box light: a large file is previewed below, not echoed into the text field.
+      this.universalInput = res.text.length <= 2000 ? res.text : '';
+      this.maskSensitiveInput = true;
+
+      const plan: ProfileFileImportPlan = ProfileFileImport.planFromText(res.text, this.buildExistingHashSet());
+      if (plan.suggestedSubName.length > 0 && this.subNameInput.trim().length === 0) {
+        this.subNameInput = plan.suggestedSubName;
+      }
+      if (plan.action === 'needs_explicit_fetch') {
+        // Nothing is requested here: the address is only staged for the user's own explicit tap.
+        this.resolvedSaveKind = 'https_subscription';
+        this.pendingHttpsUrl = plan.stagedHttpsUrl;
+        this.pendingClashYamlRaw = '';
+        this.previewResult = null;
+        this.importFeedback = LocaleManager.fillTemplate(
+          this.t().profilesImportFileNeedsFetch,
+          ['file', 'host'],
+          [res.displayFileName, plan.maskedHost]
+        );
+        this.importFeedbackError = false;
+        return;
+      }
+      const preview: ProfileImportPreview | null = plan.preview;
+      if (preview === null) {
+        return;
+      }
+      this.resolvedSaveKind = preview.sourceKind;
+      this.pendingHttpsUrl = '';
+      this.pendingClashYamlRaw = preview.clashCompatibility !== undefined && preview.clashCompatibility.hasProxyGroups
+        ? res.text
+        : '';
+      this.previewResult = preview;
+      if (preview.valid) {
+        this.importFeedback = LocaleManager.fillTemplate(
+          this.t().profilesImportFileLoaded,
+          ['file', 'n'],
+          [res.displayFileName, String(preview.candidates.length)]
+        );
+        this.importFeedbackError = false;
+      } else {
+        const reason: string = preview.errors.length > 0 ? preview.errors.join('；') : this.t().profilesImportFileErrNotText;
+        this.importFeedback = `${LocaleManager.fillTemplate(
+          this.t().profilesImportFileInvalid,
+          ['file', 'reason'],
+          [res.displayFileName, reason]
+        )} ${this.t().profilesImportFileUnchanged}`;
         this.importFeedbackError = true;
       }
     });
@@ -642,6 +822,7 @@ export struct ProfilesTabView {
     if (preview.requiresExplicitFetch && preview.normalizedHttpsUrl !== undefined && preview.normalizedHttpsUrl.length > 0) {
       this.resolvedSaveKind = 'https_subscription';
       this.pendingHttpsUrl = preview.normalizedHttpsUrl;
+      this.pendingClashYamlRaw = '';
       this.triggerHttpsSubscriptionPreview(preview.normalizedHttpsUrl, preview.maskedSubscriptionHost ?? '');
       return;
     }
@@ -654,6 +835,9 @@ export struct ProfilesTabView {
     this.pendingHttpsUrl = '';
     this.clashGroupRemaps = [];
     this.importClashRulesOptIn = false;
+    this.pendingClashYamlRaw = preview.clashCompatibility !== undefined && preview.clashCompatibility.hasProxyGroups
+      ? this.universalInput
+      : '';
     this.previewResult = preview;
     if (preview.valid) {
       const fmtNote: string = preview.detectedFormatLabel !== undefined && preview.detectedFormatLabel.length > 0
@@ -675,6 +859,7 @@ export struct ProfilesTabView {
     this.pendingQuotaInfo = undefined;
     this.clashGroupRemaps = [];
     this.importClashRulesOptIn = false;
+    this.pendingClashYamlRaw = '';
     this.importFeedback = `正在单次读取 ${maskedHost} 的 HTTPS 订阅（不跟随跳转）…`;
     this.importFeedbackError = false;
     this.previewResult = null;
@@ -697,6 +882,7 @@ export struct ProfilesTabView {
         if (!ok) {
           this.previewResult = null;
           this.pendingQuotaInfo = undefined;
+          this.pendingClashYamlRaw = '';
           this.importFeedback = errMsg;
           this.importFeedbackError = true;
           return;
@@ -712,6 +898,9 @@ export struct ProfilesTabView {
         );
         this.clashGroupRemaps = [];
         this.importClashRulesOptIn = false;
+        this.pendingClashYamlRaw = preview.clashCompatibility !== undefined && preview.clashCompatibility.hasProxyGroups
+          ? body
+          : '';
         this.previewResult = preview;
         if (preview.valid) {
           const fmtNote: string = preview.detectedFormatLabel !== undefined && preview.detectedFormatLabel.length > 0
@@ -731,6 +920,7 @@ export struct ProfilesTabView {
     this.previewGuard.onModeSwitched();
     this.localFetchInFlight = false;
     this.pendingQuotaInfo = undefined;
+    this.pendingClashYamlRaw = '';
     const prof: AuthorizedOutboundProfile = ProfileConfigManager.createEmptyTemplateProfile();
     prof.protocol = this.manualProtocol;
     prof.server = this.manualServer.trim();
@@ -831,13 +1021,15 @@ export struct ProfilesTabView {
         this.saveSubUrlInVault,
         this.previewResult.candidates,
         this.pendingQuotaInfo,
-        clashPayload
+        clashPayload,
+        this.pendingClashYamlRaw.length > 0 ? this.pendingClashYamlRaw : undefined
       );
     } else {
       ok = this.onCommitParsedCandidates(
         this.previewResult.candidates,
         this.resolvedSaveKind,
-        clashPayload
+        clashPayload,
+        this.pendingClashYamlRaw.length > 0 ? this.pendingClashYamlRaw : undefined
       );
     }
     if (ok) {
@@ -946,6 +1138,21 @@ export struct ProfilesTabView {
           .padding(10)
           .backgroundColor(this.palette().warnBg)
           .border({ width: 1, color: this.palette().warnBorder })
+          .borderRadius(ThemeMetrics.PILL_RADIUS)
+      }
+
+      if (diff.clashGroupDeltaSummary !== undefined && diff.clashGroupDeltaSummary.length > 0) {
+        Text(diff.clashGroupDeltaSummary)
+          .fontSize(11)
+          .lineHeight(17)
+          .fontColor(diff.activeClashGroupRemoved === true ? this.palette().errorRed : this.palette().warnAmber)
+          .width('100%')
+          .padding(10)
+          .backgroundColor(diff.activeClashGroupRemoved === true ? this.palette().errorBg : this.palette().warnBg)
+          .border({
+            width: 1,
+            color: diff.activeClashGroupRemoved === true ? this.palette().errorBorder : this.palette().warnBorder
+          })
           .borderRadius(ThemeMetrics.PILL_RADIUS)
       }
 
@@ -1080,6 +1287,28 @@ export struct ProfilesTabView {
         this.triggerQrScanFromPanel();
       })
 
+      // Import from a file the user picks with the system picker (.txt / .yaml / .yml / .json).
+      // No storage permission, no automatic request for addresses inside the file.
+      Button(this.isReadingImportFile ? this.t().profilesImportFileReading : this.t().profilesImportFromFileBtn)
+        .width('100%')
+        .constraintSize({ minHeight: 46 })
+        .fontSize(13)
+        .fontWeight(600)
+        .fontColor(this.palette().glowBlue)
+        .backgroundColor(this.palette().bgCardSubtle)
+        .border({ width: 1, color: this.palette().borderHairline })
+        .borderRadius(ThemeMetrics.INNER_RADIUS)
+        .enabled(!this.isReadingImportFile && !this.isScanningQr && !this.localFetchInFlight)
+        .accessibilityText(`${this.t().profilesImportFromFileBtn}. ${this.t().profilesImportFileHint}`)
+        .onClick(() => {
+          this.triggerFileImportFromPanel();
+        })
+      Text(this.t().profilesImportFileHint)
+        .fontSize(11)
+        .lineHeight(16)
+        .fontColor(this.palette().textHint)
+        .width('100%')
+
       // Live format detection chip (ZERO upfront type/category/protocol selector!)
       Text(this.detectedKindHintLabel())
         .fontSize(11)
@@ -1125,6 +1354,7 @@ export struct ProfilesTabView {
                 this.previewGuard.onInputEdited();
                 this.universalInput = '';
                 this.pendingHttpsUrl = '';
+                this.pendingClashYamlRaw = '';
                 this.pendingQuotaInfo = undefined;
                 this.previewResult = null;
                 this.clashGroupsExpanded = false;
@@ -1160,6 +1390,7 @@ export struct ProfilesTabView {
               this.previewGuard.onInputEdited();
               this.universalInput = val;
               this.pendingHttpsUrl = '';
+              this.pendingClashYamlRaw = '';
               this.previewResult = null;
               this.localFetchInFlight = false;
               this.importFeedback = '';
@@ -1186,6 +1417,7 @@ export struct ProfilesTabView {
                   this.previewGuard.onInputEdited();
                   this.universalInput = '';
                   this.pendingHttpsUrl = '';
+                  this.pendingClashYamlRaw = '';
                   this.previewResult = null;
                   this.localFetchInFlight = false;
                   this.importFeedback = '';
@@ -1745,12 +1977,38 @@ export struct ProfilesTabView {
       .borderRadius(ThemeMetrics.INNER_RADIUS)
       .margin({ bottom: this.layoutMetrics.shouldWrapActionRow ? 6 : 0 })
       .enabled(this.batchLatencyRunning || (this.profiles.length > 0 && !this.isDeletingBusy))
-      .accessibilityText(this.batchLatencyRunning ? this.t().profilesBatchTestCancel : this.t().profilesBatchTestAction)
+      .accessibilityText(this.batchLatencyRunning
+        ? this.t().profilesBatchTestCancel
+        : `${this.filteredTestLabel()}. ${this.t().profilesTestFilteredHint}`)
       .onClick(() => {
         if (this.batchLatencyRunning) {
           this.onCancelBatchLatencyTest();
         } else {
-          this.onStartBatchLatencyTest(this.getCurrentVisibleProfileIds(), this.t().profilesTitle);
+          this.onStartBatchLatencyTest(this.getCurrentVisibleProfileIds(), this.t().profilesTestFilteredScope);
+        }
+      })
+
+    Button(this.smartPickRunning ? this.t().smartPickCancelBtn : this.t().smartPickFastestBtn)
+      .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp, minWidth: 84 })
+      .fontSize(12)
+      .fontWeight(600)
+      .fontColor(this.smartPickRunning ? this.palette().errorRed : this.palette().successGreen)
+      .backgroundColor(this.smartPickRunning ? this.palette().errorBg : this.palette().successBg)
+      .border({
+        width: 1,
+        color: this.smartPickRunning ? this.palette().errorBorder : this.palette().successGreen
+      })
+      .borderRadius(ThemeMetrics.INNER_RADIUS)
+      .margin({ bottom: this.layoutMetrics.shouldWrapActionRow ? 6 : 0 })
+      .enabled(this.smartPickRunning || (this.allSavedProfiles.length > 0 && !this.isDeletingBusy && !this.batchLatencyRunning))
+      .accessibilityText(this.smartPickRunning
+        ? this.t().smartPickCancelBtn
+        : (this.failoverPinned ? this.t().smartPickBlockedByPin : this.t().smartPickFastestBtn))
+      .onClick(() => {
+        if (this.smartPickRunning) {
+          this.onCancelSmartPickFastestNode();
+        } else {
+          this.onSmartPickFastestNode();
         }
       })
   }
@@ -1861,6 +2119,43 @@ export struct ProfilesTabView {
           .width('100%')
         }
 
+        // Says exactly what the batch button above covers right now (the list's current filter),
+        // as opposed to each subscription's own "test all N" entry further down.
+        if (!this.batchLatencyRunning && this.profiles.length > 0) {
+          Text(this.filteredTestLabel())
+            .fontSize(11)
+            .lineHeight(16)
+            .fontColor(this.palette().textHint)
+            .width('100%')
+            .accessibilityText(`${this.filteredTestLabel()}. ${this.t().profilesTestFilteredHint}`)
+        }
+
+        if (this.smartPickRunning && this.smartPickProgressText.length > 0) {
+          Row({ space: 8 }) {
+            Text(this.smartPickProgressText)
+              .fontSize(11)
+              .lineHeight(16)
+              .fontColor(this.palette().successGreen)
+              .layoutWeight(1)
+            Button(this.t().smartPickCancelBtn)
+              .constraintSize({ minHeight: 36 })
+              .fontSize(11)
+              .fontColor(this.palette().errorRed)
+              .backgroundColor(this.palette().errorBg)
+              .borderRadius(ThemeMetrics.PILL_RADIUS)
+              .accessibilityText(this.t().smartPickCancelBtn)
+              .onClick(() => {
+                this.onCancelSmartPickFastestNode();
+              })
+          }
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .backgroundColor(this.palette().successBg)
+          .border({ width: 1, color: this.palette().successGreen })
+          .borderRadius(ThemeMetrics.INNER_RADIUS)
+          .alignItems(VerticalAlign.Center)
+        }
+
         if (this.batchLatencyRunning && this.batchLatencyProgressText.length > 0) {
           Row({ space: 8 }) {
             Text(this.batchLatencyProgressText)
@@ -1943,7 +2238,7 @@ export struct ProfilesTabView {
                     .layoutWeight(1)
 
                     if (this.getProfileIdsForSubscription(sub.sourceId).length > 0) {
-                      Button('测本组')
+                      Button(this.subscriptionTestLabel(sub.sourceId))
                         .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                         .fontSize(11)
                         .fontWeight(600)
@@ -1952,7 +2247,7 @@ export struct ProfilesTabView {
                         .border({ width: 1, color: this.palette().borderHairline })
                         .borderRadius(ThemeMetrics.PILL_RADIUS)
                         .enabled(!this.batchLatencyRunning && !this.isDeletingBusy)
-                        .accessibilityText(`对订阅 ${sub.name} 下节点执行批量 TCP 延迟检测`)
+                        .accessibilityText(`${sub.name}: ${this.subscriptionTestLabel(sub.sourceId)}. ${this.t().profilesTestSubscriptionHint}`)
                         .onClick(() => {
                           this.onStartBatchLatencyTest(this.getProfileIdsForSubscription(sub.sourceId), sub.name);
                         })
@@ -2032,34 +2327,92 @@ export struct ProfilesTabView {
                   }
 
                   if (sub.hasSavedUrlInVault) {
-                    Row({ space: 8 }) {
-                      Column({ space: 2 }) {
-                        Text('前台到期自动检查更新')
-                          .fontSize(11)
-                          .fontWeight(600)
-                          .fontColor(this.palette().textSecondary)
-                        Text('默认关闭；开启后仅在打开 App 且超过 24 小时检查一次，有变动先展示差异再由您确认。')
+                    Column({ space: 6 }) {
+                      Row({ space: 8 }) {
+                        Column({ space: 2 }) {
+                          Text(this.t().subCheckSwitchTitle)
+                            .fontSize(11)
+                            .fontWeight(600)
+                            .fontColor(this.palette().textSecondary)
+                          Text(`${this.t().subCheckSwitchDesc} ${this.t().subCheckForegroundOnly}`)
+                            .fontSize(10)
+                            .lineHeight(14)
+                            .fontColor(this.palette().textMuted)
+                        }
+                        .alignItems(HorizontalAlign.Start)
+                        .layoutWeight(1)
+
+                        Toggle({ type: ToggleType.Switch, isOn: sub.autoRefreshEnabled === true })
+                          .selectedColor(this.palette().primaryBlue)
+                          .accessibilityText(`${sub.name}: ${this.t().subCheckSwitchTitle}`)
+                          .onChange((isOn: boolean) => {
+                            if (isOn !== (sub.autoRefreshEnabled === true)) {
+                              this.onToggleSubscriptionAutoRefresh(sub.sourceId, isOn);
+                            }
+                          })
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Center)
+
+                      // Interval choice: one shared list for storage and scheduling (6/12/24/72 h, 7 days).
+                      Text(this.t().subCheckIntervalTitle)
+                        .fontSize(11)
+                        .fontWeight(600)
+                        .fontColor(this.palette().textSecondary)
+                        .width('100%')
+                      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+                        ForEach(
+                          SUBSCRIPTION_CHECK_INTERVAL_OPTIONS_HOURS,
+                          (hours: number) => {
+                            Button(this.checkIntervalLabel(hours))
+                              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN, minWidth: 56 })
+                              .fontSize(11)
+                              .fontWeight(this.subscriptionSchedule(sub).intervalHours === hours ? 600 : FontWeight.Medium)
+                              .fontColor(this.subscriptionSchedule(sub).intervalHours === hours
+                                ? this.palette().glowBlue
+                                : this.palette().textSecondary)
+                              .backgroundColor(this.subscriptionSchedule(sub).intervalHours === hours
+                                ? this.palette().activeBlueBg
+                                : this.palette().bgElevated)
+                              .border({
+                                width: 1,
+                                color: this.subscriptionSchedule(sub).intervalHours === hours
+                                  ? this.palette().primaryBlue
+                                  : this.palette().borderHairline
+                              })
+                              .borderRadius(ThemeMetrics.PILL_RADIUS)
+                              .margin({ right: 6, bottom: 6 })
+                              .accessibilityText(`${sub.name}: ${this.t().subCheckIntervalTitle} ${this.checkIntervalLabel(hours)}`)
+                              .onClick(() => {
+                                if (this.subscriptionSchedule(sub).intervalHours !== hours) {
+                                  this.onSetSubscriptionCheckInterval(sub.sourceId, hours);
+                                }
+                              })
+                          },
+                          (hours: number) => `${sub.sourceId}_iv_${hours}_${this.subscriptionSchedule(sub).intervalHours === hours}`
+                        )
+                      }
+                      .width('100%')
+
+                      Text(this.subscriptionLastCheckedLine(sub))
+                        .fontSize(10)
+                        .lineHeight(14)
+                        .fontColor(this.palette().textMuted)
+                        .width('100%')
+                      if (this.subscriptionNextCheckLine(sub).length > 0) {
+                        Text(this.subscriptionNextCheckLine(sub))
                           .fontSize(10)
                           .lineHeight(14)
-                          .fontColor(this.palette().textMuted)
+                          .fontColor(this.subscriptionSchedule(sub).backoffUntilMs > 0
+                            ? this.palette().warnAmber
+                            : this.palette().textMuted)
+                          .width('100%')
                       }
-                      .alignItems(HorizontalAlign.Start)
-                      .layoutWeight(1)
-
-                      Toggle({ type: ToggleType.Switch, isOn: sub.autoRefreshEnabled === true })
-                        .selectedColor(this.palette().primaryBlue)
-                        .accessibilityText(`订阅 ${sub.name} 前台到期自动检查更新开关`)
-                        .onChange((isOn: boolean) => {
-                          if (isOn !== (sub.autoRefreshEnabled === true)) {
-                            this.onToggleSubscriptionAutoRefresh(sub.sourceId, isOn);
-                          }
-                        })
                     }
                     .width('100%')
                     .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                     .backgroundColor(this.palette().bgCardSubtle)
                     .borderRadius(ThemeMetrics.PILL_RADIUS)
-                    .alignItems(VerticalAlign.Center)
                   }
 
                   if (this.confirmDeleteSubId === sub.sourceId) {
@@ -2118,6 +2471,198 @@ export struct ProfilesTabView {
                 .borderRadius(ThemeMetrics.CARD_RADIUS)
                 .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
               }, (sub: StoredSubscriptionMeta) => `${sub.sourceId}_${sub.nodeCount}_${sub.lastUpdatedAtMs}_${sub.autoRefreshEnabled === true ? 1 : 0}`)
+            }
+            .width('100%')
+          }
+
+          // Clash Proxy Groups Section (executable select / url-test + explicit unsupported disclosure)
+          if (this.clashGroupsDoc.sources.length > 0) {
+            Column({ space: 8 }) {
+              Row() {
+                Text(`${this.t().clashGroupsSectionTitle}（${this.clashGroupsDoc.sources.length}）`)
+                  .fontSize(12)
+                  .fontWeight(600)
+                  .fontColor(this.palette().textMuted)
+                  .layoutWeight(1)
+                Button(this.savedClashGroupsExpanded ? '收起' : '展开')
+                  .constraintSize({ minHeight: 32 })
+                  .fontSize(11)
+                  .fontColor(this.palette().textSecondary)
+                  .backgroundColor(this.palette().bgCardSubtle)
+                  .borderRadius(ThemeMetrics.PILL_RADIUS)
+                  .onClick(() => { this.savedClashGroupsExpanded = !this.savedClashGroupsExpanded; })
+              }
+              .width('100%')
+              .padding({ left: 4, top: 2 })
+
+              if (this.savedClashGroupsExpanded) {
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text('允许 Clash url-test 主动测速（默认关闭）')
+                      .fontSize(12)
+                      .fontWeight(600)
+                      .fontColor(this.palette().textPrimary)
+                    Text('开启后才允许包含 url-test 的策略组按有界间隔（≥300s）执行 sing-box 主动测速；关闭时仅执行纯手动 select 组，绝不私自联网测速。')
+                      .fontSize(10)
+                      .lineHeight(15)
+                      .fontColor(this.palette().textMuted)
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                  Toggle({ type: ToggleType.Switch, isOn: this.clashGroupsDoc.allowUrlTestProbe === true })
+                    .selectedColor(this.palette().primaryBlue)
+                    .onChange((isOn: boolean) => {
+                      if (isOn !== (this.clashGroupsDoc.allowUrlTestProbe === true)) {
+                        this.onToggleAllowClashUrlTest(isOn);
+                      }
+                    })
+                }
+                .width('100%')
+                .padding(10)
+                .backgroundColor(this.palette().bgCard)
+                .border({ width: 1, color: this.palette().borderHairline })
+                .borderRadius(12)
+
+                if (this.clashGroupDedicatedConflictNote.length > 0) {
+                  Text(this.clashGroupDedicatedConflictNote)
+                    .fontSize(11)
+                    .lineHeight(16)
+                    .fontColor(this.palette().warnAmber)
+                    .width('100%')
+                    .padding(10)
+                    .backgroundColor(this.palette().warnBg)
+                    .borderRadius(10)
+                }
+
+                ForEach(this.clashGroupsDoc.sources, (srcDoc: ClashSourceGroupsDocument) => {
+                  Column({ space: 10 }) {
+                    Text(srcDoc.sourceName.length > 0 ? srcDoc.sourceName : srcDoc.sourceId)
+                      .fontSize(13)
+                      .fontWeight(600)
+                      .fontColor(this.palette().textPrimary)
+                      .width('100%')
+
+                    ForEach(srcDoc.executableGroups, (grp: ClashExecutableGroupRecord) => {
+                      Column({ space: 6 }) {
+                        Row({ space: 6 }) {
+                          Text(grp.name)
+                            .fontSize(13)
+                            .fontWeight(600)
+                            .fontColor(this.palette().textPrimary)
+                            .layoutWeight(1)
+                          Text(grp.groupType)
+                            .fontSize(10)
+                            .fontColor(this.palette().glowBlue)
+                            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                            .backgroundColor(this.palette().activeBlueBg)
+                            .borderRadius(6)
+                          if (this.clashGroupsDoc.activeGroupId === grp.groupId) {
+                            Text(this.t().clashGroupsActiveBadge)
+                              .fontSize(10)
+                              .fontWeight(600)
+                              .fontColor(this.palette().successGreen)
+                              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                              .backgroundColor(this.palette().successBg)
+                              .borderRadius(6)
+                          }
+                        }
+                        .width('100%')
+
+                        if (grp.groupType === 'select') {
+                          Flex({ wrap: FlexWrap.Wrap }) {
+                            ForEach(grp.members, (mem: ClashGroupMemberRef) => {
+                              Button(mem.executable ? mem.displayLabel : `${mem.displayLabel} (${mem.issueNote})`)
+                                .constraintSize({ minHeight: 34 })
+                                .fontSize(11)
+                                .fontWeight(grp.selectedMemberKey === mem.memberKey ? 600 : 400)
+                                .fontColor(
+                                  !mem.executable
+                                    ? this.palette().textHint
+                                    : (grp.selectedMemberKey === mem.memberKey
+                                      ? this.palette().textOnAccent
+                                      : this.palette().textSecondary)
+                                )
+                                .backgroundColor(
+                                  grp.selectedMemberKey === mem.memberKey
+                                    ? this.palette().primaryBlue
+                                    : this.palette().bgCardSubtle
+                                )
+                                .borderRadius(ThemeMetrics.PILL_RADIUS)
+                                .margin({ right: 6, bottom: 6 })
+                                .enabled(mem.executable)
+                                .onClick(() => {
+                                  this.onSelectClashGroupMember(srcDoc.sourceId, grp.groupId, mem.memberKey);
+                                })
+                            }, (mem: ClashGroupMemberRef) => `${grp.groupId}_${mem.memberKey}_${mem.executable ? 1 : 0}`)
+                          }
+                          .width('100%')
+                        } else {
+                          Text(`sing-box urltest · 间隔 ${grp.urlTestIntervalSec}s · 容差 ${grp.urlTestToleranceMs}ms · ${grp.members.length} 成员`)
+                            .fontSize(11)
+                            .fontColor(this.palette().textMuted)
+                            .width('100%')
+                        }
+
+                        Button(
+                          this.clashGroupsDoc.activeGroupId === grp.groupId
+                            ? this.t().clashGroupsDeactivateBtn
+                            : this.t().clashGroupsActivateBtn
+                        )
+                          .constraintSize({ minHeight: 36 })
+                          .fontSize(11)
+                          .fontWeight(600)
+                          .fontColor(
+                            this.clashGroupsDoc.activeGroupId === grp.groupId
+                              ? this.palette().warnAmber
+                              : this.palette().glowBlue
+                          )
+                          .backgroundColor(
+                            this.clashGroupsDoc.activeGroupId === grp.groupId
+                              ? this.palette().warnBg
+                              : this.palette().activeBlueBg
+                          )
+                          .borderRadius(8)
+                          .onClick(() => {
+                            this.onToggleActiveClashGroup(
+                              srcDoc.sourceId,
+                              this.clashGroupsDoc.activeGroupId === grp.groupId ? '' : grp.groupId
+                            );
+                          })
+                      }
+                      .width('100%')
+                      .padding(10)
+                      .backgroundColor(this.palette().bgCardSubtle)
+                      .borderRadius(10)
+                    }, (grp: ClashExecutableGroupRecord) => `${grp.groupId}_${grp.selectedMemberKey}_${this.clashGroupsDoc.activeGroupId === grp.groupId ? 1 : 0}`)
+
+                    if (srcDoc.unsupportedGroups.length > 0) {
+                      Column({ space: 4 }) {
+                        Text(this.t().clashGroupsUnsupportedTitle)
+                          .fontSize(11)
+                          .fontWeight(600)
+                          .fontColor(this.palette().warnAmber)
+                          .width('100%')
+                        ForEach(srcDoc.unsupportedGroups, (ug: ClashUnsupportedGroupRecord) => {
+                          Text(`• ${ug.name} (${ug.rawType})：${ug.reasonMessage}`)
+                            .fontSize(10)
+                            .lineHeight(15)
+                            .fontColor(this.palette().textMuted)
+                            .width('100%')
+                        }, (ug: ClashUnsupportedGroupRecord) => `${srcDoc.sourceId}_ug_${ug.name}_${ug.reasonCode}`)
+                      }
+                      .width('100%')
+                      .padding(10)
+                      .backgroundColor(this.palette().warnBg)
+                      .borderRadius(10)
+                    }
+                  }
+                  .width('100%')
+                  .padding(ThemeMetrics.CARD_PAD)
+                  .backgroundColor(this.palette().bgCard)
+                  .border({ width: 1, color: this.palette().borderHairline })
+                  .borderRadius(ThemeMetrics.CARD_RADIUS)
+                }, (srcDoc: ClashSourceGroupsDocument) => `${srcDoc.sourceId}_${srcDoc.updatedAtMs}_${this.clashGroupsDoc.activeGroupId}`)
+              }
             }
             .width('100%')
           }

@@ -127,6 +127,30 @@ export interface ExtraOutboundProfileEntry {
   profile: AuthorizedOutboundProfile;
 }
 
+export interface ClashCompiledLeafOutbound {
+  profileId: string;
+  outboundTag: string;
+  profile: AuthorizedOutboundProfile;
+}
+
+export interface ClashCompiledGroupOutbound {
+  tag: string;
+  type: 'selector' | 'urltest';
+  outbounds: Array<string>;
+  defaultTag?: string;
+  url?: string;
+  interval?: string;
+  tolerance?: number;
+}
+
+export interface ClashCompiledGroupPlan {
+  rootGroupId: string;
+  rootGroupName: string;
+  rootGroupType: 'select' | 'url-test';
+  leafOutbounds: Array<ClashCompiledLeafOutbound>;
+  groupOutbounds: Array<ClashCompiledGroupOutbound>;
+}
+
 export interface SingBoxLogConfig {
   disabled?: boolean;
   level: string;
@@ -158,6 +182,7 @@ export interface SingBoxDnsConfig {
   servers: Array<SingBoxDnsServerConfig>;
   rules?: Array<SingBoxDnsRuleConfig>;
   final: string;
+  strategy?: 'ipv4_only' | 'prefer_ipv4' | 'prefer_ipv6' | 'ipv6_only';
 }
 
 export interface SingBoxTunInboundConfig {
@@ -230,6 +255,12 @@ export interface SingBoxOutboundConfig {
   obfs?: SingBoxHysteria2ObfsConfig;
   transport?: SingBoxTransportConfig;
   tls?: SingBoxTlsConfig;
+  outbounds?: Array<string>;
+  default?: string;
+  url?: string;
+  interval?: string;
+  tolerance?: number;
+  interrupt_exist_connections?: boolean;
 }
 
 export interface SingBoxHeadlessRuleEntry {
@@ -341,6 +372,27 @@ export class ProfileConfigManager {
     return lower === 'localhost' || lower === '127.0.0.1' || lower === '0.0.0.0' || lower === '::1';
   }
 
+  // Mirror sing-shadowsocks2's input format without storing or logging decoded credentials.
+  private static isValidSs2022Credential(method: string, credential: string): boolean {
+    const shortForm: boolean = method === '2022-blake3-aes-128-gcm';
+    const singleOnly: boolean = method === '2022-blake3-chacha20-poly1305';
+    if (!shortForm && !singleOnly && method !== '2022-blake3-aes-256-gcm') {
+      return false;
+    }
+    const parts: Array<string> = credential.split(':');
+    if (singleOnly && parts.length !== 1) {
+      return false;
+    }
+    for (let i = 0; i < parts.length; i++) {
+      // Standard padded Base64 for 16 or 32 bytes. No UTF-8 conversion for binary input.
+      const part: string = parts[i].replace(/[\r\n]/g, '');
+      if (shortForm ? !/^[A-Za-z0-9+/]{22}==$/.test(part) : !/^[A-Za-z0-9+/]{43}=$/.test(part)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   public static validateProfile(profile: AuthorizedOutboundProfile): ConfigValidationResult {
     const errors: Array<string> = [];
     const warnings: Array<string> = [];
@@ -417,8 +469,14 @@ export class ProfileConfigManager {
       }
     }
 
-    if (profile.protocol === 'shadowsocks' && profile.cipherMethod.trim().length === 0) {
-      errors.push('Shadowsocks 协议必须指定加密算法。');
+    if (profile.protocol === 'shadowsocks') {
+      const method: string = profile.cipherMethod.trim();
+      if (method.length === 0) {
+        errors.push('Shadowsocks 协议必须指定加密算法。');
+      } else if (method.toLowerCase().startsWith('2022-') && profile.credential.trim().length > 0 &&
+        !ProfileConfigManager.isValidSs2022Credential(method, profile.credential.trim())) {
+        errors.push('Shadowsocks 2022 的算法与凭据格式或长度不匹配，请核对原始配置。');
+      }
     }
 
     if (
@@ -556,12 +614,44 @@ export class ProfileConfigManager {
     serviceGroups?: ServiceGroupsDocument,
     cnDomainsPath: string = '',
     cnIpPath: string = '',
-    extraOutbounds: Array<ExtraOutboundProfileEntry> = []
+    extraOutbounds: Array<ExtraOutboundProfileEntry> = [],
+    clashGroupPlan?: ClashCompiledGroupPlan
   ): BuiltSingBoxConfig {
-    const pVal: ConfigValidationResult = ProfileConfigManager.validateProfile(profile);
+    const useClashGroups: boolean = clashGroupPlan !== undefined && clashGroupPlan !== null;
+    const clashSkippedProfileVal: ConfigValidationResult = { valid: true, errors: [], warnings: [] };
+    const pVal: ConfigValidationResult = useClashGroups
+      ? clashSkippedProfileVal
+      : ProfileConfigManager.validateProfile(profile);
     const dtVal: ConfigValidationResult = ProfileConfigManager.validateDnsAndTun(dnsPolicy, tunConfig);
     const combinedErrors: Array<string> = pVal.errors.concat(dtVal.errors);
     const combinedWarnings: Array<string> = pVal.warnings.concat(dtVal.warnings);
+
+    // Validate compiled Clash group outbounds when active
+    const validatedClashLeaves: Array<ClashCompiledLeafOutbound> = [];
+    const seenClashTags: Set<string> = new Set<string>();
+    if (useClashGroups && clashGroupPlan !== undefined) {
+      if (!Array.isArray(clashGroupPlan.groupOutbounds) || clashGroupPlan.groupOutbounds.length === 0) {
+        combinedErrors.push('ERR_CLASH_GROUP_EMPTY: Clash 策略组缺少可执行出站定义');
+      }
+      if (!Array.isArray(clashGroupPlan.leafOutbounds) || clashGroupPlan.leafOutbounds.length === 0) {
+        combinedErrors.push('ERR_CLASH_GROUP_NO_LEAVES: Clash 策略组没有可用代理节点成员（已禁止自动回退直连）');
+      }
+      for (let i = 0; i < clashGroupPlan.leafOutbounds.length; i++) {
+        const leaf: ClashCompiledLeafOutbound = clashGroupPlan.leafOutbounds[i];
+        if (leaf.outboundTag.length === 0 || seenClashTags.has(leaf.outboundTag)) {
+          continue;
+        }
+        seenClashTags.add(leaf.outboundTag);
+        const lv: ConfigValidationResult = ProfileConfigManager.validateProfile(leaf.profile);
+        if (!lv.valid) {
+          for (let e = 0; e < lv.errors.length; e++) {
+            combinedErrors.push(`Clash 策略组成员(${leaf.profile.label || leaf.profileId}): ${lv.errors[e]}`);
+          }
+        } else {
+          validatedClashLeaves.push(leaf);
+        }
+      }
+    }
 
     // Deduplicate and validate every additional per-app outbound profile before emitting config
     const validatedExtras: Array<ExtraOutboundProfileEntry> = [];
@@ -569,7 +659,7 @@ export class ProfileConfigManager {
     const extraByProfileId: Map<string, ExtraOutboundProfileEntry> = new Map<string, ExtraOutboundProfileEntry>();
     for (let i = 0; i < extraOutbounds.length; i++) {
       const ex: ExtraOutboundProfileEntry = extraOutbounds[i];
-      if (ex.profileId.length === 0 || ex.profileId === profile.profileId || seenExtraProfileIds.has(ex.profileId)) {
+      if (ex.profileId.length === 0 || (!useClashGroups && ex.profileId === profile.profileId) || seenExtraProfileIds.has(ex.profileId)) {
         continue;
       }
       seenExtraProfileIds.add(ex.profileId);
@@ -601,9 +691,39 @@ export class ProfileConfigManager {
       };
     }
 
-    const outboundsList: Array<SingBoxOutboundConfig> = [
-      ProfileConfigManager.buildProxyOutbound(profile, 'proxy')
-    ];
+    const outboundsList: Array<SingBoxOutboundConfig> = [];
+    if (useClashGroups && clashGroupPlan !== undefined) {
+      for (let i = 0; i < clashGroupPlan.groupOutbounds.length; i++) {
+        const grp: ClashCompiledGroupOutbound = clashGroupPlan.groupOutbounds[i];
+        const grpOb: SingBoxOutboundConfig = {
+          type: grp.type,
+          tag: grp.tag,
+          outbounds: grp.outbounds.slice()
+        };
+        if (grp.type === 'selector' && grp.defaultTag !== undefined && grp.defaultTag.length > 0) {
+          grpOb.default = grp.defaultTag;
+        }
+        if (grp.type === 'urltest') {
+          if (grp.url !== undefined && grp.url.length > 0) {
+            grpOb.url = grp.url;
+          }
+          if (grp.interval !== undefined && grp.interval.length > 0) {
+            grpOb.interval = grp.interval;
+          }
+          if (grp.tolerance !== undefined && grp.tolerance > 0) {
+            grpOb.tolerance = grp.tolerance;
+          }
+        }
+        outboundsList.push(grpOb);
+      }
+      for (let i = 0; i < validatedClashLeaves.length; i++) {
+        outboundsList.push(
+          ProfileConfigManager.buildProxyOutbound(validatedClashLeaves[i].profile, validatedClashLeaves[i].outboundTag)
+        );
+      }
+    } else {
+      outboundsList.push(ProfileConfigManager.buildProxyOutbound(profile, 'proxy'));
+    }
     for (let i = 0; i < validatedExtras.length; i++) {
       outboundsList.push(
         ProfileConfigManager.buildProxyOutbound(validatedExtras[i].profile, validatedExtras[i].outboundTag)
@@ -772,7 +892,7 @@ export class ProfileConfigManager {
       for (let i = 0; i < rawAssignments.length; i++) {
         const a: ServiceOutboundAssignment = rawAssignments[i];
         const boundPid: string = typeof a.profileId === 'string' ? a.profileId.trim() : '';
-        if (boundPid.length > 0 && boundPid !== profile.profileId && !extraByProfileId.has(boundPid)) {
+        if (boundPid.length > 0 && (useClashGroups || boundPid !== profile.profileId) && !extraByProfileId.has(boundPid)) {
           const boundLabel: string = typeof a.profileName === 'string' && a.profileName.trim().length > 0
             ? a.profileName.trim()
             : boundPid;
@@ -789,11 +909,14 @@ export class ProfileConfigManager {
           };
         }
       }
+      // When an active Clash proxy group owns 'proxy', NEVER alias a dedicated node matching
+      // `profile.profileId` to 'proxy'/'dns-remote': keep its own dedicated outbound & DNS!
+      const effectivePrimaryIdForRules: string = useClashGroups ? '' : profile.profileId;
       const rulePlan: CompiledServiceRulePlan = SmartRoutingRules.compileServiceRulePlan(
         svcDoc,
         smartRouting.enabledServiceIds,
         rawAssignments,
-        profile.profileId,
+        effectivePrimaryIdForRules,
         (pid: string): ResolvedOutboundTags | null => {
           const extraEntry: ExtraOutboundProfileEntry | undefined = extraByProfileId.get(pid);
           if (extraEntry === undefined) {
@@ -975,7 +1098,8 @@ export class ProfileConfigManager {
 
     const dnsBlock: SingBoxDnsConfig = {
       servers: dnsServers,
-      final: dnsFinal
+      final: dnsFinal,
+      strategy: tunConfig.acceptIpv6 === true ? 'prefer_ipv4' : 'ipv4_only'
     };
     if (dnsRules.length > 0) {
       dnsBlock.rules = dnsRules;
@@ -1150,6 +1274,53 @@ export class ProfileConfigManager {
           outboundTags.add(outbounds[i].tag);
         }
       }
+      // Validate selector / urltest group outbounds: non-empty members, declared references, and acyclic graph.
+      const groupMembersByTag: Map<string, Array<string>> = new Map<string, Array<string>>();
+      for (let i = 0; i < outbounds.length; i++) {
+        const ob: SingBoxOutboundConfig = outbounds[i];
+        if (ob.type === 'selector' || ob.type === 'urltest') {
+          if (!Array.isArray(ob.outbounds) || ob.outbounds.length === 0) {
+            errors.push(`group outbound '${ob.tag}' must have at least one member`);
+            continue;
+          }
+          groupMembersByTag.set(ob.tag, ob.outbounds);
+          for (let m = 0; m < ob.outbounds.length; m++) {
+            const memberTag: string = ob.outbounds[m];
+            if (!outboundTags.has(memberTag)) {
+              errors.push(`group outbound '${ob.tag}' references undeclared member '${memberTag}'`);
+            }
+          }
+          if (ob.type === 'selector' && ob.default !== undefined && ob.default.length > 0 && ob.outbounds.indexOf(ob.default) < 0) {
+            errors.push(`selector outbound '${ob.tag}' default '${ob.default}' is not in outbounds`);
+          }
+        }
+      }
+      const visitColor: Map<string, number> = new Map<string, number>();
+      const checkGroupCycle = (tag: string): boolean => {
+        const c: number = visitColor.get(tag) ?? 0;
+        if (c === 1) {
+          return true;
+        }
+        if (c === 2) {
+          return false;
+        }
+        visitColor.set(tag, 1);
+        const members: Array<string> | undefined = groupMembersByTag.get(tag);
+        if (members !== undefined) {
+          for (let m = 0; m < members.length; m++) {
+            if (groupMembersByTag.has(members[m]) && checkGroupCycle(members[m])) {
+              return true;
+            }
+          }
+        }
+        visitColor.set(tag, 2);
+        return false;
+      };
+      groupMembersByTag.forEach((_members: Array<string>, tag: string) => {
+        if (checkGroupCycle(tag)) {
+          errors.push(`group outbound '${tag}' contains a cycle`);
+        }
+      });
     }
 
     const routeCfg: SingBoxRouteConfig | undefined = parsed.route;
@@ -1263,6 +1434,37 @@ export class ProfileConfigManager {
       errors: errors,
       warnings: warnings
     };
+  }
+
+  public static validateIpv6Alignment(acceptIpv6: boolean, singBoxConfigJson: string): ConfigValidationResult {
+    const errors: Array<string> = [];
+    const warnings: Array<string> = [];
+    let parsed: SingBoxDocumentConfig | null = null;
+    try {
+      parsed = JSON.parse(singBoxConfigJson) as SingBoxDocumentConfig;
+    } catch (_err) {
+      return { valid: false, errors: ['ERR_IPV6_MISMATCH: invalid sing-box JSON'], warnings: [] };
+    }
+    const inbounds: Array<SingBoxTunInboundConfig> = parsed !== null && Array.isArray(parsed.inbounds)
+      ? parsed.inbounds
+      : [];
+    let hasIpv6Address: boolean = false;
+    for (let i = 0; i < inbounds.length; i++) {
+      if (inbounds[i].type === 'tun' && Array.isArray(inbounds[i].address)) {
+        for (let j = 0; j < inbounds[i].address.length; j++) {
+          if (inbounds[i].address[j].indexOf(':') >= 0) {
+            hasIpv6Address = true;
+          }
+        }
+      }
+    }
+    if (acceptIpv6 && !hasIpv6Address) {
+      errors.push('ERR_IPV6_MISMATCH: OS VPN requested IPv6 dual-stack but sing-box tun-in has no IPv6 address.');
+    }
+    if (!acceptIpv6 && hasIpv6Address) {
+      errors.push('ERR_IPV6_MISMATCH: OS VPN is IPv4-only but sing-box tun-in unexpectedly includes an IPv6 address.');
+    }
+    return { valid: errors.length === 0, errors: errors, warnings: warnings };
   }
 
   public static validateMtuAlignment(vpnConfigMtu: number, singBoxConfigJson: string): ConfigValidationResult {

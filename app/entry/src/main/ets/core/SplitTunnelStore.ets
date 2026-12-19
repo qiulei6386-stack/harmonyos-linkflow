@@ -411,6 +411,15 @@ export interface SplitMutationResult {
   requiresConfirmation: boolean;
 }
 
+/** Outcome of starring / un-starring an app. `isFavorite` is always the state that is really stored. */
+export interface AppFavoriteToggleResult {
+  ok: boolean;
+  isFavorite: boolean;
+  errorMessage: string;
+}
+
+const MAX_FAVORITE_APP_IDS: number = 256;
+
 export interface ClashRuleImportBatchResult {
   ok: boolean;
   addedDirectSuffixCount: number;
@@ -820,7 +829,9 @@ export class SplitTunnelStore {
       this.selectedBundles = Array.isArray(parsed.selectedBundles)
         ? VpnConfigRules.normalizeBundleList(parsed.selectedBundles)
         : [DEFAULT_CONSERVATIVE_BUNDLE];
-      this.favoriteIds = Array.isArray(parsed.favoriteIds) ? parsed.favoriteIds : ['verified_hmos_browser'];
+      this.favoriteIds = Array.isArray(parsed.favoriteIds)
+        ? SplitTunnelStore.sanitizeFavoriteIds(parsed.favoriteIds)
+        : ['verified_hmos_browser'];
       this.presetOverrides = Array.isArray(parsed.presetBundleOverrides) ? parsed.presetBundleOverrides : [];
       this.manualApps = Array.isArray(parsed.manualApps) ? parsed.manualApps : [];
 
@@ -5104,23 +5115,82 @@ export class SplitTunnelStore {
     };
   }
 
-  public toggleFavorite(itemId: string): boolean {
-    const idx: number = this.favoriteIds.indexOf(itemId);
-    let nowFav: boolean = false;
-    if (idx >= 0) {
+  /** Keeps only real, distinct ids; a damaged stored list must never break the app list. */
+  private static sanitizeFavoriteIds(raw: Array<string>): Array<string> {
+    const out: Array<string> = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < raw.length && out.length < MAX_FAVORITE_APP_IDS; i++) {
+      const item: string = raw[i];
+      if (typeof item !== 'string') {
+        continue;
+      }
+      const id: string = item.trim();
+      if (id.length === 0 || seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  }
+
+  public getFavoriteAppIds(): Array<string> {
+    return this.favoriteIds.slice();
+  }
+
+  public isFavoriteApp(itemId: string): boolean {
+    return this.favoriteIds.indexOf(itemId.trim()) >= 0;
+  }
+
+  /** Starred catalog apps, in the order they were starred. */
+  public getFavoriteCatalogApps(): Array<AppSearchResultItem> {
+    return this.searchEngine.getAppsByStableIds(this.favoriteIds, this.verifiedIdentityOverrides);
+  }
+
+  /**
+   * Stars or un-stars one app. Touches ONLY the favorites: scope, exceptions, dedicated nodes and
+   * scope confirmation stay exactly as they are. When the change cannot be saved it is rolled
+   * back, so what the list shows is always what a restart will show.
+   */
+  public toggleFavoriteDetailed(itemId: string): AppFavoriteToggleResult {
+    const id: string = itemId.trim();
+    if (id.length === 0) {
+      return { ok: false, isFavorite: false, errorMessage: '无法识别要收藏的应用。' };
+    }
+    const idx: number = this.favoriteIds.indexOf(id);
+    const wasFav: boolean = idx >= 0;
+    if (!wasFav && this.favoriteIds.length >= MAX_FAVORITE_APP_IDS) {
+      return { ok: false, isFavorite: false, errorMessage: `最多收藏 ${MAX_FAVORITE_APP_IDS} 个应用，请先取消一些再收藏。` };
+    }
+    const prevIds: Array<string> = this.favoriteIds.slice();
+    const prevManualFavs: Array<boolean> = [];
+    for (let i = 0; i < this.manualApps.length; i++) {
+      prevManualFavs.push(this.manualApps[i].isFavorite);
+    }
+
+    const nowFav: boolean = !wasFav;
+    if (wasFav) {
       this.favoriteIds.splice(idx, 1);
-      nowFav = false;
     } else {
-      this.favoriteIds.push(itemId);
-      nowFav = true;
+      this.favoriteIds.push(id);
     }
     for (let i = 0; i < this.manualApps.length; i++) {
-      if (this.manualApps[i].id === itemId) {
+      if (this.manualApps[i].id === id) {
         this.manualApps[i].isFavorite = nowFav;
       }
     }
-    this.persist();
-    return nowFav;
+    if (!this.persist()) {
+      this.favoriteIds = prevIds;
+      for (let i = 0; i < this.manualApps.length && i < prevManualFavs.length; i++) {
+        this.manualApps[i].isFavorite = prevManualFavs[i];
+      }
+      return { ok: false, isFavorite: wasFav, errorMessage: '保存收藏失败，已恢复原样，请稍后再试。' };
+    }
+    return { ok: true, isFavorite: nowFav, errorMessage: '' };
+  }
+
+  public toggleFavorite(itemId: string): boolean {
+    return this.toggleFavoriteDetailed(itemId).isFavorite;
   }
 
   public setPresetBundleOverride(entryId: string, rawBundleName: string, selfBundleName: string = ''): SplitMutationResult {

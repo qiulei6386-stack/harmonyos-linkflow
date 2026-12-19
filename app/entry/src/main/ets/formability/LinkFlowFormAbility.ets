@@ -47,12 +47,14 @@ export default class LinkFlowFormAbility extends FormExtensionAbility {
     const bridge: ProbeBridge = new ProbeBridge(filesDir, 'ui');
     const reconciled: VpnProbeSnapshot = bridge.loadReconciledSnapshot(SystemVpnActiveCheck.UNAVAILABLE);
     const extSnap: ExtensionRuntimeSnapshot = bridge.loadExtensionSnapshot();
+    const hasSelectedProfile: boolean = WidgetAndLiveViewAdapter.hasPersistedSelectedProfile(storage);
     return WidgetAndLiveViewAdapter.buildWidgetCardFromPersistedSnapshots(
       reconciled,
       extSnap,
       locale,
       isDark,
-      Date.now()
+      Date.now(),
+      hasSelectedProfile
     );
   }
 

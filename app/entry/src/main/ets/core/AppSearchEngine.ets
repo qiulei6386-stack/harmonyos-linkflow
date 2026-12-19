@@ -614,6 +614,41 @@ export class AppSearchEngine {
     return this.buildResultListByNames(names, verifiedOverrides);
   }
 
+  /**
+   * Result items for an explicit list of catalog ids, in the given order. Ids that are not catalog
+   * apps (for example ids of other list kinds) are skipped; nothing is searched or guessed.
+   */
+  public getAppsByStableIds(
+    stableIds: Array<string>,
+    verifiedOverrides: Array<VerifiedAppIdentityRecord> = []
+  ): Array<AppSearchResultItem> {
+    const out: Array<AppSearchResultItem> = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < stableIds.length; i++) {
+      const id: string = stableIds[i];
+      if (seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      const cand: AppCatalogCandidate | null = this.getCandidateById(id);
+      if (cand === null) {
+        continue;
+      }
+      const identity: IdentityResolution = this.resolveIdentity(cand, verifiedOverrides);
+      out.push({
+        candidate: cand,
+        effectiveIdentityStatus: identity.status,
+        effectiveBundleName: identity.bundleName,
+        effectiveIdentitySourceZh: identity.sourceZh,
+        installStateZh: identity.installStateZh,
+        matchScore: 1000 - i,
+        matchKind: 'browse',
+        matchedTerm: ''
+      });
+    }
+    return out;
+  }
+
   private buildResultListByNames(
     names: Array<string>,
     verifiedOverrides: Array<VerifiedAppIdentityRecord>
