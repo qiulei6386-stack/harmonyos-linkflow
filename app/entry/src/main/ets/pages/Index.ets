@@ -23,6 +23,7 @@ import { ConnectionController } from '../core/ConnectionController';
 import { BACKUP_MIN_PASSPHRASE_LENGTH, EncryptedBackupService } from '../core/EncryptedBackupService';
 import type {
   BackupExportResult,
+  BackupMissingNodeResolutionChoice,
   BackupRestoreApplyResult,
   BackupRestorePreviewResult
 } from '../core/EncryptedBackupService';
@@ -32,6 +33,8 @@ import type { ConnectionVerificationStage, LayeredConnectionEvidence } from '../
 import type { ConnectionStateSnapshot } from '../core/ConnectionStateMachine';
 import { LocaleManager } from '../core/LocaleManager';
 import type { AppLanguagePreference, LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
+import { LocalRoutePredictor } from '../core/LocalRoutePredictor';
+import type { RoutePredictionScopeInput } from '../core/LocalRoutePredictor';
 import type { ClashRuleCommitPayload } from '../core/AirportSubscriptionParser';
 import { ProfileConfigManager } from '../core/ProfileConfigManager';
 import { ProfileImportParser } from '../core/ProfileImportParser';
@@ -297,6 +300,7 @@ struct Index {
   private currentCatalogQuery: string = '';
   private appliedSplitSnapshot: SplitEditableSnapshot | null = null;
   private appliedSplitResolution: EffectiveSplitResolution | null = null;
+  @State private activeRouteScope: RoutePredictionScopeInput | null = null;
   @State private serviceGroupsDoc: ServiceGroupsDocument = SmartRoutingRules.createBuiltinServiceGroups();
   @State private rulePackStatus: RulePackStatus = {
     ready: true,
@@ -1156,6 +1160,28 @@ struct Index {
       }
     } else {
       this.activePlainSummary = this.draftPlainSummary;
+    }
+
+    if (
+      !this.isVerifyingConnection &&
+      !this.isReattachTimedOut &&
+      this.connState === ConnectionState.CONNECTED &&
+      this.scopeSyncStatus.hasReceipt
+    ) {
+      if (this.appliedSplitResolution !== null) {
+        this.activeRouteScope = LocalRoutePredictor.fromEffectiveResolution(this.appliedSplitResolution);
+      } else if (this.appliedSplitSnapshot !== null && this.probeService !== null) {
+        this.activeRouteScope = LocalRoutePredictor.fromEditableSnapshot(
+          this.appliedSplitSnapshot,
+          this.probeService.getSelfBundleName()
+        );
+      } else if (!this.scopeSyncStatus.hasPendingChanges) {
+        this.activeRouteScope = LocalRoutePredictor.fromEffectiveResolution(this.splitResolution);
+      } else {
+        this.activeRouteScope = null;
+      }
+    } else {
+      this.activeRouteScope = null;
     }
 
     this.pendingChangePreview = SplitPlainLanguagePresenter.buildPendingChangePreview(
@@ -2601,12 +2627,14 @@ struct Index {
       this.backupStatusIsError = true;
       return;
     }
+    this.backupRestorePreview = null;
     this.backupBusy = true;
     this.backupStatusText = '正在读取所选备份文件…';
     this.backupStatusIsError = false;
     try {
       const readRes: BackupFileReadResult = await HarmonyBackupFileService.pickAndReadEncryptedBackupFile(ctx);
       if (readRes.cancelled) {
+        this.backupRestorePreview = null;
         this.backupStatusText = '已取消选择备份文件。';
         this.backupStatusIsError = false;
         return;
@@ -2651,6 +2679,7 @@ struct Index {
       this.settingsFeedbackText = this.backupStatusText;
       return;
     }
+    this.backupRestorePreview = null;
     this.backupBusy = true;
     this.backupStatusText = '正在解密并校验备份内容…';
     this.backupStatusIsError = false;
@@ -2678,7 +2707,7 @@ struct Index {
     }
   }
 
-  private handleConfirmEncryptedRestore(): void {
+  private handleConfirmEncryptedRestore(choices: Array<BackupMissingNodeResolutionChoice>): void {
     if (
       this.backupBusy ||
       this.settingsStore === null ||
@@ -2689,21 +2718,46 @@ struct Index {
     ) {
       return;
     }
+    const preview: BackupRestorePreviewResult = this.backupRestorePreview;
     const settingsStore: AppSettingsStore = this.settingsStore;
     const splitStore: SplitTunnelStore = this.splitStore;
     const priorSettings: AppSettingsDocument = settingsStore.getSnapshot();
     const priorSplit: SplitEditableSnapshot = splitStore.captureEditableSnapshot();
-    const res: BackupRestoreApplyResult = EncryptedBackupService.applyRestoreAtomically(
-      this.backupRestorePreview.payload,
+    const expectedHash: string = preview.liveBaselineHash !== undefined ? preview.liveBaselineHash : '';
+    const res: BackupRestoreApplyResult = EncryptedBackupService.applyRestoreWithResolutions(
+      preview.payload,
+      choices,
       priorSettings,
       priorSplit,
+      expectedHash,
+      this.collectExistingProfileIds(),
       (nextSettings: AppSettingsDocument): boolean => settingsStore.restoreSnapshot(nextSettings),
       (nextSplit: SplitEditableSnapshot): boolean => splitStore.restoreEditableSnapshot(nextSplit)
     );
+    if (!res.ok && res.errorCode === 'ERR_BACKUP_PREVIEW_STALE') {
+      this.backupRestorePreview = EncryptedBackupService.refreshPreviewAgainstLiveConfig(
+        preview,
+        priorSettings,
+        priorSplit
+      );
+      this.backupStatusText = res.errorMessage;
+      this.backupStatusIsError = true;
+      this.settingsFeedbackText = res.errorMessage;
+      return;
+    }
+    if (!res.ok && res.errorCode === 'ERR_BACKUP_REBIND_TARGET_INVALID') {
+      this.backupStatusText = res.errorMessage;
+      this.backupStatusIsError = true;
+      this.settingsFeedbackText = res.errorMessage;
+      return;
+    }
     this.backupRestorePreview = null;
     if (res.ok) {
       this.settingsSnap = settingsStore.getSnapshot();
       EntryAbility.applyThemePreference(this.settingsSnap.themePreference, this.systemIsDarkMode);
+      if (this.controller !== null) {
+        this.controller.setDisplayLocale(this.getResolvedLocale());
+      }
       this.refreshSplitView();
       this.syncRuntimeAndRefreshUi();
       this.backupStatusText = res.summaryZh;
@@ -3244,6 +3298,7 @@ struct Index {
             manualConfirmationPreview: this.manualConfirmationPreview,
             pendingContainerActionPreview: this.pendingContainerActionPreview,
             pendingSharedNodeConflict: this.pendingSharedNodeConflict,
+            activeRouteScope: this.activeRouteScope,
             onRecheckConnection: () => {
               if (this.controller !== null) {
                 void this.controller.triggerManualReverifyNow().then(() => {
@@ -3804,6 +3859,7 @@ struct Index {
             backupStatusText: this.backupStatusText,
             backupStatusIsError: this.backupStatusIsError,
             backupRestorePreview: this.backupRestorePreview,
+            availableNodes: this.allSavedNodes,
             onToggleAllowBackground: (enabled: boolean) => {
               if (this.settingsStore !== null) {
                 this.settingsSnap = this.settingsStore.setAllowBackgroundRun(enabled);
@@ -3858,8 +3914,8 @@ struct Index {
             onPreviewEncryptedRestore: (rawJson: string, passphrase: string) => {
               void this.handlePreviewEncryptedRestore(rawJson, passphrase);
             },
-            onConfirmEncryptedRestore: () => {
-              this.handleConfirmEncryptedRestore();
+            onConfirmEncryptedRestore: (choices: Array<BackupMissingNodeResolutionChoice>) => {
+              this.handleConfirmEncryptedRestore(choices);
             },
             onCancelEncryptedRestore: () => {
               this.handleCancelEncryptedRestore();

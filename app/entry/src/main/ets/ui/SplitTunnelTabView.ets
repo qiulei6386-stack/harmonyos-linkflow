@@ -49,6 +49,13 @@ import type {
 } from '../core/SplitTunnelStore';
 import { LocaleManager } from '../core/LocaleManager';
 import type { LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
+import { LocalRoutePredictor } from '../core/LocalRoutePredictor';
+import type {
+  LocalRouteComparisonResult,
+  LocalRoutePredictionResult,
+  RoutePredictionAppInput,
+  RoutePredictionScopeInput
+} from '../core/LocalRoutePredictor';
 import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
 import type { ResponsiveLayoutMetrics } from '../core/ResponsiveLayoutPolicy';
 import { ThemeColors, ThemeMetrics } from './ThemeTokens';
@@ -253,6 +260,7 @@ export struct SplitTunnelTabView {
   };
   @Prop pendingContainerActionPreview: ContainerHostChangePreview | null = null;
   @Prop pendingSharedNodeConflict: AppTargetNodeConflictPreview | null = null;
+  @Prop activeRouteScope: RoutePredictionScopeInput | null = null;
 
   onRecheckConnection: () => void = () => {};
   onRefreshAppDiscovery: () => void = () => {};
@@ -313,7 +321,7 @@ export struct SplitTunnelTabView {
 
   // Local UI state for collapsible "当前走代理的 App", "选择应用", "选择哪些应用使用 VPN", single-row search,
   // 3-way app picker, collapsible「更多应用」list, per-app target node selector, conflict inspection,
-  // and pre-safe-plan restore preview.
+  // pre-safe-plan restore preview, and local-only route predictor ("会走哪条线路").
   @State private showPresetAppPicker: boolean = false;
   @State private presetPickerQuery: string = '';
   @State private showAllPresetPickerRows: boolean = false;
@@ -336,6 +344,66 @@ export struct SplitTunnelTabView {
   @State private editingDomainOriginal: string = '';
   @State private editingDomainOriginalTarget: 'direct' | 'proxy' = 'direct';
   @State private editingDomainOriginalMatchMode: 'suffix' | 'exact' = 'suffix';
+  // Pure transient in-memory state for local route prediction (never persisted, logged, or transmitted)
+  @State private routeCheckDomainInput: string = '';
+  @State private routeCheckSelectedAppIdx: number = 0;
+  @State private routeCheckResult: LocalRouteComparisonResult | null = null;
+
+  aboutToDisappear(): void {
+    this.routeCheckDomainInput = '';
+    this.routeCheckResult = null;
+  }
+
+  private getRoutePredictorPresets(): Array<RoutePredictionAppInput> {
+    return [
+      { label: '华为浏览器', bundleName: 'com.huawei.hmos.browser', isContainerHost: false, websiteOnly: false },
+      { label: '卓易通', bundleName: 'com.droi.tong', isContainerHost: true, websiteOnly: false },
+      { label: '出境易', bundleName: 'com.easy.hmos.abroad', isContainerHost: true, websiteOnly: false },
+      { label: 'QQ', bundleName: 'com.tencent.mqq', isContainerHost: false, websiteOnly: false },
+      { label: '微信', bundleName: 'com.tencent.wechat', isContainerHost: false, websiteOnly: false },
+      { label: 'WhatsApp 网站', bundleName: '', isContainerHost: false, websiteOnly: true },
+      { label: 'YouTube 网站', bundleName: '', isContainerHost: false, websiteOnly: true },
+      { label: 'Google 相册网站', bundleName: '', isContainerHost: false, websiteOnly: true }
+    ];
+  }
+
+  private runLocalRoutePrediction(): void {
+    const cleaned: string = LocalRoutePredictor.normalizeTargetInput(this.routeCheckDomainInput);
+    if (cleaned.length === 0) {
+      this.routeCheckResult = null;
+      return;
+    }
+    const presets: Array<RoutePredictionAppInput> = this.getRoutePredictorPresets();
+    const idx: number = this.routeCheckSelectedAppIdx >= 0 && this.routeCheckSelectedAppIdx < presets.length
+      ? this.routeCheckSelectedAppIdx
+      : 0;
+    const appInput: RoutePredictionAppInput = presets[idx];
+    const draftScope: RoutePredictionScopeInput = LocalRoutePredictor.fromEffectiveResolution(this.resolution);
+    this.routeCheckResult = LocalRoutePredictor.compareActiveAndDraft(
+      cleaned,
+      appInput,
+      this.activeRouteScope,
+      draftScope,
+      this.availableNodes,
+      this.primaryProfileId,
+      this.serviceGroups,
+      this.locale
+    );
+  }
+
+  private routeCategoryColor(cat: string): string {
+    const p: ThemePalette = this.palette();
+    if (cat === 'predicted_direct' || cat === 'outside_app_scope') {
+      return p.successGreen;
+    }
+    if (cat === 'predicted_primary_vpn' || cat === 'predicted_dedicated_node') {
+      return p.glowBlue;
+    }
+    if (cat === 'blocked_invalid_node' || cat === 'blocked_invalid_scope') {
+      return p.errorRed;
+    }
+    return p.warnAmber;
+  }
 
   private palette(): ThemePalette {
     return ThemeColors.getPalette(this.themeMode);
@@ -940,14 +1008,14 @@ export struct SplitTunnelTabView {
     if (this.resolution.requiresScopeConfirmation) {
       Column({ space: 10 }) {
         Text(this.manualConfirmationPreview.hasManualPresetSelection
-          ? '请确认即将应用的应用范围'
-          : '范围已扩大，请确认后再使用')
+          ? this.t().splitConfirmManualTitle
+          : this.t().splitConfirmExpandedTitle)
           .fontSize(15)
           .fontWeight(600)
           .fontColor(this.palette().warnAmber)
           .width('100%')
 
-        Text('确认前请核对最终名单与影响范围，确认后才会保存并在连接/重连时应用：')
+        Text(this.t().splitConfirmSubtitle)
           .fontSize(12)
           .lineHeight(18)
           .fontColor(this.palette().textSecondary)
@@ -978,7 +1046,7 @@ export struct SplitTunnelTabView {
         .borderRadius(ThemeMetrics.PILL_RADIUS)
 
         Row({ space: 8 }) {
-          Button('确认扩大范围')
+          Button(this.t().splitConfirmApproveBtn)
             .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
             .fontSize(12)
             .fontWeight(600)
@@ -986,11 +1054,11 @@ export struct SplitTunnelTabView {
             .backgroundColor(this.palette().buttonBlue)
             .borderRadius(ThemeMetrics.PILL_RADIUS)
             .layoutWeight(1)
-            .accessibilityText('确认使用当前应用范围')
+            .accessibilityText(this.t().splitConfirmApproveBtn)
             .onClick(() => {
               this.onConfirmScopeExpansion();
             })
-          Button('取消，保持原设置')
+          Button(this.t().splitConfirmCancelBtn)
             .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
             .fontSize(12)
             .fontColor(this.palette().textSecondary)
@@ -998,7 +1066,7 @@ export struct SplitTunnelTabView {
             .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(ThemeMetrics.PILL_RADIUS)
             .layoutWeight(1)
-            .accessibilityText('取消修改并保持原设置')
+            .accessibilityText(this.t().splitConfirmCancelBtn)
             .onClick(() => {
               this.onCancelScopeExpansion();
             })
@@ -1006,7 +1074,7 @@ export struct SplitTunnelTabView {
         .width('100%')
 
         if (this.hasManualRevertSnapshot) {
-          Button('一键撤回全部手动选择（无损恢复原节点与规则）')
+          Button(this.t().splitConfirmRevertAllBtn)
             .width('100%')
             .constraintSize({ minHeight: 40 })
             .fontSize(11)
@@ -1767,10 +1835,191 @@ export struct SplitTunnelTabView {
       })
   }
 
+  @Builder
+  private buildRoutePredictionBlock(sectionTitle: string, res: LocalRoutePredictionResult) {
+    Column({ space: 4 }) {
+      Text(sectionTitle)
+        .fontSize(11)
+        .fontWeight(600)
+        .fontColor(this.palette().textMuted)
+        .width('100%')
+      Text(res.outboundLabel)
+        .fontSize(13)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.routeCategoryColor(res.category))
+        .width('100%')
+      Text(res.reasonSummary)
+        .fontSize(11)
+        .lineHeight(16)
+        .fontColor(this.palette().textSecondary)
+        .width('100%')
+      if (res.dnsSummary.length > 0) {
+        Text(`DNS: ${res.dnsSummary}`)
+          .fontSize(10)
+          .fontColor(this.palette().textHint)
+          .width('100%')
+      }
+      if (res.caveatSummary.length > 0) {
+        Text(res.caveatSummary)
+          .fontSize(11)
+          .lineHeight(16)
+          .fontColor(this.palette().warnAmber)
+          .width('100%')
+      }
+    }
+    .width('100%')
+    .padding(10)
+    .backgroundColor(this.palette().bgCardSubtle)
+    .border({ width: 1, color: this.palette().borderHairline })
+    .borderRadius(ThemeMetrics.INNER_RADIUS)
+  }
+
+  @Builder
+  private buildLocalRoutePredictorCard() {
+    Column({ space: 10 }) {
+      Text(this.t().splitRouteCheckTitle)
+        .fontSize(15)
+        .fontWeight(600)
+        .fontColor(this.palette().textPrimary)
+        .width('100%')
+
+      Text(this.t().splitRouteCheckSubtitle)
+        .fontSize(12)
+        .lineHeight(17)
+        .fontColor(this.palette().textMuted)
+        .width('100%')
+
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+        ForEach(this.getRoutePredictorPresets(), (preset: RoutePredictionAppInput, idx: number) => {
+          Button(preset.label)
+            .constraintSize({ minHeight: 36 })
+            .fontSize(11)
+            .fontWeight(this.routeCheckSelectedAppIdx === idx ? 600 : FontWeight.Normal)
+            .fontColor(this.routeCheckSelectedAppIdx === idx
+              ? this.palette().textOnAccent
+              : this.palette().textSecondary)
+            .backgroundColor(this.routeCheckSelectedAppIdx === idx
+              ? this.palette().buttonBlue
+              : this.palette().bgCardSubtle)
+            .border({
+              width: this.routeCheckSelectedAppIdx === idx ? 0 : 1,
+              color: this.palette().borderHairline
+            })
+            .borderRadius(ThemeMetrics.PILL_RADIUS)
+            .margin({ right: 6, bottom: 6 })
+            .onClick(() => {
+              this.routeCheckSelectedAppIdx = idx;
+              if (this.routeCheckDomainInput.trim().length > 0) {
+                this.runLocalRoutePrediction();
+              }
+            })
+        }, (preset: RoutePredictionAppInput, idx: number) => `rp_${idx}_${preset.label}_${this.routeCheckSelectedAppIdx === idx}`)
+      }
+      .width('100%')
+
+      TextInput({
+        text: this.routeCheckDomainInput,
+        placeholder: this.t().splitRouteCheckPlaceholder
+      })
+        .width('100%')
+        .height(ThemeMetrics.TOUCH_MIN)
+        .fontSize(13)
+        .fontColor(this.palette().textPrimary)
+        .placeholderColor(this.palette().textHint)
+        .backgroundColor(this.palette().bgInput)
+        .border({ width: 1, color: this.palette().borderSubtle })
+        .borderRadius(ThemeMetrics.INNER_RADIUS)
+        .onChange((val: string) => {
+          this.routeCheckDomainInput = val;
+        })
+        .onSubmit(() => {
+          this.runLocalRoutePrediction();
+        })
+
+      Row({ space: 8 }) {
+        Button(this.t().splitRouteCheckBtn)
+          .layoutWeight(1)
+          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+          .fontSize(13)
+          .fontWeight(600)
+          .fontColor(this.palette().textOnAccent)
+          .backgroundColor(this.palette().buttonBlue)
+          .borderRadius(ThemeMetrics.PILL_RADIUS)
+          .enabled(this.routeCheckDomainInput.trim().length > 0)
+          .onClick(() => {
+            this.runLocalRoutePrediction();
+          })
+
+        Button(this.t().splitRouteCheckClearBtn)
+          .constraintSize({ minWidth: 72, minHeight: ThemeMetrics.TOUCH_MIN })
+          .fontSize(12)
+          .fontColor(this.palette().textSecondary)
+          .backgroundColor(this.palette().bgCardSubtle)
+          .border({ width: 1, color: this.palette().borderHairline })
+          .borderRadius(ThemeMetrics.PILL_RADIUS)
+          .enabled(this.routeCheckDomainInput.length > 0 || this.routeCheckResult !== null)
+          .onClick(() => {
+            this.routeCheckDomainInput = '';
+            this.routeCheckResult = null;
+          })
+      }
+      .width('100%')
+
+      if (this.routeCheckResult !== null) {
+        Column({ space: 8 }) {
+          Row({ space: 6 }) {
+            Text(`${this.routeCheckResult.appLabel} · ${this.routeCheckResult.normalizedTarget}`)
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(this.palette().textPrimary)
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (this.routeCheckResult.differsFromActive) {
+              Text(this.t().splitRouteCheckDiffBadge)
+                .fontSize(10)
+                .fontWeight(600)
+                .fontColor(this.palette().warnAmber)
+                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                .backgroundColor(this.palette().warnBg)
+                .borderRadius(999)
+            }
+          }
+          .width('100%')
+
+          if (this.routeCheckResult.activeResult !== null) {
+            this.buildRoutePredictionBlock(
+              this.t().splitRouteCheckActiveLabel,
+              this.routeCheckResult.activeResult
+            )
+          }
+
+          this.buildRoutePredictionBlock(
+            this.t().splitRouteCheckDraftLabel,
+            this.routeCheckResult.draftResult
+          )
+
+          Text(this.routeCheckResult.disclosureText)
+            .fontSize(11)
+            .lineHeight(16)
+            .fontColor(this.palette().textHint)
+            .width('100%')
+        }
+        .width('100%')
+      }
+    }
+    .width('100%')
+    .padding(ThemeMetrics.CARD_PAD)
+    .backgroundColor(this.palette().bgCard)
+    .border({ width: 1, color: this.palette().borderHairline })
+    .borderRadius(ThemeMetrics.CARD_RADIUS)
+    .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
+  }
+
   /**
    * Secondary Subpage ("高级设置"):
-   * Houses all advanced website service groups, custom domains, routing policy details,
-   * offline rule pack SHA-256/rollback, and HarmonyOS API 26 technical disclosures.
+   * Houses local route prediction ("会走哪条线路"), advanced website service groups, custom domains,
+   * routing policy details, offline rule pack SHA-256/rollback, and HarmonyOS technical disclosures.
    */
   @Builder
   private buildAdvancedSubpage() {
@@ -1793,15 +2042,17 @@ export struct SplitTunnelTabView {
         .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
         .accessibilityText('返回分流页')
         .onClick(() => {
+          this.routeCheckDomainInput = '';
+          this.routeCheckResult = null;
           this.onToggleAdvancedPage(false);
         })
 
         Column({ space: 2 }) {
-          Text('高级分流设置')
+          Text(this.t().splitAdvancedAction)
             .fontSize(20)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette().textPrimary)
-          Text('指定网站服务组、自定义域名、离线规则包与系统说明')
+          Text('会走哪条线路、网站服务组、自定义域名与离线规则包')
             .fontSize(11)
             .fontColor(this.palette().textMuted)
             .maxLines(1)
@@ -1811,7 +2062,7 @@ export struct SplitTunnelTabView {
         .layoutWeight(1)
       }
       .width('100%')
-      .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, top: ThemeMetrics.HEADER_TOP, bottom: 10 })
+      .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, top: ThemeMetrics.HEADER_TOP, bottom: 10 })
 
       Scroll() {
         Column({ space: ThemeMetrics.CARD_GAP }) {
@@ -1828,6 +2079,9 @@ export struct SplitTunnelTabView {
               .backgroundColor(this.feedbackIsError ? this.palette().warnBg : this.palette().successBg)
               .borderRadius(ThemeMetrics.INNER_RADIUS)
           }
+
+          // 0. Local-Only Route Predictor ("会走哪条线路")
+          this.buildLocalRoutePredictorCard()
 
           // 1. Routing Policy Selector (Advanced)
           Column({ space: 12 }) {
@@ -4679,11 +4933,11 @@ export struct SplitTunnelTabView {
               .backgroundColor(this.palette().iconWellPurpleBg)
 
               Column({ space: 2 }) {
-                Text('高级设置')
+                Text(this.t().splitAdvancedAction)
                   .fontSize(15)
                   .fontWeight(600)
                   .fontColor(this.palette().textPrimary)
-                Text(`网站服务组、自定义域名与离线规则 v${this.rulePackStatus.activeVersion}`)
+                Text(`${this.t().splitRouteCheckTitle} · v${this.rulePackStatus.activeVersion}`)
                   .fontSize(12)
                   .fontColor(this.palette().textMuted)
                   .maxLines(1)

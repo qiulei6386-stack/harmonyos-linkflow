@@ -256,7 +256,7 @@ export struct DiagnosticsLogView {
 
               Text(this.t().diagEmptyHint)
                 .fontSize(15).fontWeight(600).fontColor(this.palette().textPrimary)
-              Text('所有运行日志均在本地自动脱敏，不包含密码、UUID、密钥或订阅链接。')
+              Text(this.t().diagEmptyPrivacySub)
                 .fontSize(12).lineHeight(18).fontColor(this.palette().textMuted).textAlign(TextAlign.Center)
             }
             .width('100%')
@@ -318,9 +318,9 @@ export struct DiagnosticsLogView {
           if (this.exportedPath.length > 0) {
             Column({ space: 8 }) {
               Row() {
-                Text('已生成匿名脱敏诊断文件')
+                Text(this.t().diagExportedReady)
                   .fontSize(13).fontWeight(600).fontColor(this.palette().successGreen).layoutWeight(1)
-                Text(this.showExportPreview ? '收起预览 ▴' : '查看脱敏预览 ▾')
+                Text(this.showExportPreview ? this.t().diagHidePreview : this.t().diagShowPreview)
                   .fontSize(12).fontWeight(600).fontColor(this.palette().glowBlue)
                   .onClick(() => {
                     this.showExportPreview = !this.showExportPreview;
@@ -384,7 +384,7 @@ export struct DiagnosticsLogView {
           this.onExportAnonymous();
         })
 
-        Text('导出时将自动脱敏，不包含个人身份信息、节点地址、UUID 或敏感内容')
+        Text(this.t().diagPrivacyFooter)
           .fontSize(11)
           .lineHeight(16)
           .fontColor(this.palette().textHint)

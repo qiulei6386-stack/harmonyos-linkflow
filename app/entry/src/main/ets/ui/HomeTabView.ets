@@ -633,50 +633,51 @@ export struct HomeTabView {
    * never reports "断流" when ACTION_REQUIRED (auth denied / scope unconfirmed), and never leaks raw technical tags.
    */
   private resolveAuthoritativeStatusSummary(): string {
+    const b: LocalizedStringsBundle = this.t();
     if (this.isVerifyingConnection) {
       return this.verifyingConnectionDetail.length > 0
         ? this.verifyingConnectionDetail
-        : '正在核对系统连接状态，请稍候…';
+        : b.homeStatusVerifyingDefault;
     }
     if (this.connectionState === ConnectionState.DISCONNECTED) {
-      return this.effectiveTotalProfileCount() > 0 ? '已就绪 · 点击上方按钮一键建立安全连接' : '请先添加您的已授权节点配置';
+      return this.effectiveTotalProfileCount() > 0 ? b.homeStatusReady : b.homeStatusNeedProfile;
     }
     if (this.connectionState === ConnectionState.DISCONNECTING) {
-      return '正在断开连接并清理隧道，请稍候';
+      return b.homeStatusDisconnecting;
     }
     if (this.connectionState === ConnectionState.CONNECTING) {
-      return '正在建立 VPN 连接，可随时点击取消';
+      return b.homeStatusConnecting;
     }
     if (this.connectionState === ConnectionState.RETRYING) {
       return this.isPhysicalOnline
-        ? '网络已恢复，正在自动重新连接'
-        : '当前无网络连接，已暂停重试等待恢复';
+        ? b.homeStatusRetryingOnline
+        : b.homeStatusRetryingOffline;
     }
     if (this.connectionState === ConnectionState.ACTION_REQUIRED) {
       if (this.isReattachTimedOut) {
-        return '暂未确认系统连接状态，请重新核对或点击安全断开';
+        return b.homeStatusReattachTimeout;
       }
-      return '需要完成系统 VPN 授权或确认分流范围（并非断流）';
+      return b.homeStatusActionRequired;
     }
     if (this.connectionState === ConnectionState.FAILED) {
-      return '连接未建立或已停止重试，请检查网络或配置后重试';
+      return b.homeStatusFailed;
     }
     // CONNECTED: strictly distinguish saved vs active rule vs verified internet reachability
     if (this.verificationStage === 'VERIFIED_USABLE') {
-      return '已连接，且已确认可以正常联网';
+      return b.homeStatusVerifiedUsable;
     }
     if (this.verificationStage === 'VERIFYING') {
-      return '已连接，正在确认网页是否能正常打开…';
+      return b.homeStatusVerifyingWeb;
     }
     if (this.verificationStage === 'IDLE_NO_TRAFFIC') {
-      return '已连接，当前空闲暂无业务流量';
+      return b.homeStatusIdleNoTraffic;
     }
     if (this.verificationStage === 'CONFIRMED_STALLED') {
-      return '检测到网络异常，正在自动尝试恢复';
+      return b.homeStatusStalledRecovering;
     }
     return this.scopeSyncStatus.hasReceipt
-      ? '已连接（分流设置已生效，暂未确认网页是否能正常打开）'
-      : '已连接，正在同步分流状态（暂未确认网页是否能正常打开）';
+      ? b.homeStatusConnectedWithReceipt
+      : b.homeStatusConnectedSyncing;
   }
 
   private resolveAuthoritativeStatusColor(): string {
@@ -758,7 +759,7 @@ export struct HomeTabView {
             color: this.palette().borderHairline
           })
           .borderRadius(22)
-          .accessibilityText(this.showQuickMenu ? '关闭快捷菜单' : '打开快捷菜单')
+          .accessibilityText(this.showQuickMenu ? this.t().homeMenuClose : this.t().homeMenuOpen)
           .onClick(() => {
             this.showQuickMenu = !this.showQuickMenu;
           })
@@ -1245,7 +1246,7 @@ export struct HomeTabView {
                 // Quick Node Switcher (Recent & Favorite nodes right on Home config card)
                 if (this.quickSwitchProfiles.length > 1) {
                   Column({ space: 6 }) {
-                    Text(this.isSwitchingProfile ? '正在安全切换节点…' : '快捷切换（收藏 / 最近）')
+                    Text(this.isSwitchingProfile ? this.t().statusConnecting : this.t().homeQuickSwitchTitle)
                       .fontSize(11)
                       .fontColor(this.palette().textHint)
                       .width('100%')

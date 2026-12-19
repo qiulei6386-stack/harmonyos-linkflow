@@ -424,7 +424,7 @@ export struct TrafficStatsView {
           .fontSize(20)
           .fontColor(this.palette().textSecondary)
           .backgroundColor(Color.Transparent)
-          .accessibilityText(this.periodView.periodKind === 'daily' ? '查看前一天' : '查看前一周')
+          .accessibilityText(this.periodView.periodKind === 'daily' ? this.t().statsPrevDay : this.t().statsPrevWeek)
           .onClick(() => {
             this.onStepDate(this.periodView.periodKind === 'daily' ? -1 : -7);
           })
@@ -445,7 +445,7 @@ export struct TrafficStatsView {
           .fontColor(this.canStepForward ? this.palette().textSecondary : this.palette().textHint)
           .backgroundColor(Color.Transparent)
           .enabled(this.canStepForward)
-          .accessibilityText(this.periodView.periodKind === 'daily' ? '查看后一天' : '查看后一周')
+          .accessibilityText(this.periodView.periodKind === 'daily' ? this.t().statsNextDay : this.t().statsNextWeek)
           .onClick(() => {
             this.onStepDate(this.periodView.periodKind === 'daily' ? 1 : 7);
           })
@@ -494,7 +494,7 @@ export struct TrafficStatsView {
                     .fontSize(13)
                     .fontWeight(600)
                     .fontColor(this.palette().textSecondary)
-                  Text('仅记录同会话真实 TUN 转发增量，不生成模拟曲线')
+                  Text(this.t().statsChartEmptySub)
                     .fontSize(11)
                     .lineHeight(16)
                     .fontColor(this.palette().textMuted)
@@ -561,13 +561,13 @@ export struct TrafficStatsView {
 
               Column({ space: 10 }) {
                 Row() {
-                  Text(this.periodView.periodKind === 'daily' ? '当日累计连接时长' : '当周累计连接时长')
+                  Text(this.periodView.periodKind === 'daily' ? this.t().statsDailyDurationLabel : this.t().statsWeeklyDurationLabel)
                     .fontSize(13)
                     .fontColor(this.palette().textMuted)
                     .layoutWeight(1)
                   Text(this.periodView.totalDurationMs > 0
                     ? ClientFormatters.formatDurationHms(this.periodView.totalDurationMs)
-                    : '暂无记录')
+                    : this.t().statsNoRecordLabel)
                     .fontSize(15)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.periodView.totalDurationMs > 0 ? this.palette().textPrimary : this.palette().textHint)
@@ -577,13 +577,13 @@ export struct TrafficStatsView {
                 Divider().color(this.palette().dividerColor).strokeWidth(0.5)
 
                 Row() {
-                  Text('本次隧道连续时长')
+                  Text(this.t().statsActiveTunnelDurationLabel)
                     .fontSize(13)
                     .fontColor(this.palette().textMuted)
                     .layoutWeight(1)
                   Text(this.activeSessionDurationMs > 0
                     ? ClientFormatters.formatDurationHms(this.activeSessionDurationMs)
-                    : '未连接')
+                    : this.t().statusDisconnected)
                     .fontSize(15)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.activeSessionDurationMs > 0 ? this.palette().textPrimary : this.palette().textHint)
@@ -605,12 +605,12 @@ export struct TrafficStatsView {
           // Session History List
           Column({ space: 10 }) {
             Row() {
-              Text('会话历史')
+              Text(this.t().statsSessionHistoryTitle)
                 .fontSize(14)
                 .fontWeight(600)
                 .fontColor(this.palette().textPrimary)
                 .layoutWeight(1)
-              Text(`${this.periodView.sessions.length} 条`)
+              Text(`${this.periodView.sessions.length}`)
                 .fontSize(11)
                 .fontWeight(600)
                 .fontColor(this.palette().textMuted)
@@ -622,7 +622,7 @@ export struct TrafficStatsView {
             .alignItems(VerticalAlign.Center)
 
             if (this.periodView.sessions.length === 0) {
-              Text('暂无历史连接会话记录')
+              Text(this.t().statsNoSessionHistory)
                 .fontSize(12)
                 .fontColor(this.palette().textHint)
                 .padding(16)
@@ -640,7 +640,7 @@ export struct TrafficStatsView {
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                       if (sess.active) {
-                        Text('进行中')
+                        Text(this.t().statsSessionActiveBadge)
                           .fontSize(10)
                           .fontWeight(600)
                           .fontColor(this.palette().successGreen)
@@ -649,7 +649,7 @@ export struct TrafficStatsView {
                           .borderRadius(999)
                       }
                     }
-                    Text(`${ClientFormatters.formatDateTimeShort(sess.startedAtMs)} · 时长 ${ClientFormatters.formatDurationHms(sess.durationMs)}`)
+                    Text(`${ClientFormatters.formatDateTimeShort(sess.startedAtMs)} · ${ClientFormatters.formatDurationHms(sess.durationMs)}`)
                       .fontSize(11)
                       .fontColor(this.palette().textHint)
                   }

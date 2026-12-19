@@ -93,6 +93,114 @@ export interface LocalizedStringsBundle {
   diagRefreshBtn: string;
   diagExportBtn: string;
   diagEmptyHint: string;
+  diagEmptyPrivacySub: string;
+  diagExportedReady: string;
+  diagShowPreview: string;
+  diagHidePreview: string;
+  diagPrivacyFooter: string;
+  // Home extended labels & authoritative status summaries
+  homeMenuOpen: string;
+  homeMenuClose: string;
+  homeStatusVerifyingDefault: string;
+  homeStatusReady: string;
+  homeStatusNeedProfile: string;
+  homeStatusDisconnecting: string;
+  homeStatusConnecting: string;
+  homeStatusRetryingOnline: string;
+  homeStatusRetryingOffline: string;
+  homeStatusReattachTimeout: string;
+  homeStatusActionRequired: string;
+  homeStatusFailed: string;
+  homeStatusVerifiedUsable: string;
+  homeStatusVerifyingWeb: string;
+  homeStatusIdleNoTraffic: string;
+  homeStatusStalledRecovering: string;
+  homeStatusConnectedWithReceipt: string;
+  homeStatusConnectedSyncing: string;
+  homeQuickSwitchTitle: string;
+  homeManageProfilesLink: string;
+  homeManageSplitLink: string;
+  homeViewStatsLink: string;
+  // Profiles extended labels
+  profilesSortRecent: string;
+  profilesSortName: string;
+  profilesSortLatency: string;
+  profilesRefreshDiffTitle: string;
+  profilesRefreshConfirmBtn: string;
+  profilesRefreshCancelBtn: string;
+  profilesRefreshSelectedRemovedWarn: string;
+  profilesLatencyTesting: string;
+  profilesLatencyUnknown: string;
+  profilesLatencyVerifiedPrefix: string;
+  profilesLatencyTcpUnreachable: string;
+  profilesLatencyUnreachable: string;
+  profilesEmptyTitle: string;
+  profilesEmptySubtitle: string;
+  // Split extended labels & local route predictor
+  splitConfirmExpandedTitle: string;
+  splitConfirmManualTitle: string;
+  splitConfirmSubtitle: string;
+  splitConfirmApproveBtn: string;
+  splitConfirmCancelBtn: string;
+  splitConfirmRevertAllBtn: string;
+  splitRouteCheckTitle: string;
+  splitRouteCheckSubtitle: string;
+  splitRouteCheckPlaceholder: string;
+  splitRouteCheckBtn: string;
+  splitRouteCheckClearBtn: string;
+  splitRouteCheckActiveLabel: string;
+  splitRouteCheckDraftLabel: string;
+  splitRouteCheckDiffBadge: string;
+  // Settings extended labels & backup resolution choices
+  settingsAllowBgTitle: string;
+  settingsAllowBgDesc: string;
+  settingsLowPowerTitle: string;
+  settingsLowPowerDesc: string;
+  settingsAutoReconnectTitle: string;
+  settingsAutoReconnectDesc: string;
+  settingsViewLogsBtn: string;
+  settingsDiagVpnService: string;
+  settingsDiagNetPerm: string;
+  settingsDiagPowerState: string;
+  settingsDiagNotifCard: string;
+  settingsDiagQuickSurface: string;
+  settingsPrivacySummary: string;
+  settingsPrivacyPolicyTitle: string;
+  settingsPrivacyPolicyDesc: string;
+  settingsExportDiagBtn: string;
+  settingsBackupCardTitle: string;
+  settingsBackupCardDesc: string;
+  settingsBackupSecurityNote: string;
+  settingsBackupPassphrasePlaceholder: string;
+  settingsBackupMissingNodesTitle: string;
+  settingsBackupActionRebind: string;
+  settingsBackupActionDisable: string;
+  settingsBackupActionFollowPrimary: string;
+  settingsBackupNoLocalNodesHint: string;
+  settingsBackupConfirmRestoreBtn: string;
+  settingsBackupCancelRestoreBtn: string;
+  settingsClearHistoryHint: string;
+  settingsClearTrafficBtn: string;
+  settingsClearLogsBtn: string;
+  settingsClearLatencyBtn: string;
+  settingsConfirmClearBtn: string;
+  settingsCancelBtn: string;
+  settingsLicensesTitle: string;
+  settingsLicensesDesc: string;
+  settingsSystemLimitNote: string;
+  settingsCoreEngineFooter: string;
+  // TrafficStats extended labels
+  statsDailyDurationLabel: string;
+  statsWeeklyDurationLabel: string;
+  statsActiveTunnelDurationLabel: string;
+  statsNoRecordLabel: string;
+  statsNoSessionHistory: string;
+  statsSessionActiveBadge: string;
+  statsChartEmptySub: string;
+  statsPrevDay: string;
+  statsNextDay: string;
+  statsPrevWeek: string;
+  statsNextWeek: string;
 }
 
 const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
@@ -176,7 +284,7 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   statsTotalTx: '累计上行',
   statsTotalDuration: '累计时长',
   statsNoDataHint: '该时段暂无流量记录',
-  statsSessionHistoryTitle: '会话记录',
+  statsSessionHistoryTitle: '会话历史',
   diagTitle: '诊断日志',
   diagBackLabel: '返回',
   diagFilterAll: '全部',
@@ -185,7 +293,110 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   diagFilterPower: '省电与系统',
   diagRefreshBtn: '刷新',
   diagExportBtn: '导出匿名报告',
-  diagEmptyHint: '暂无匹配条件的本地脱敏记录'
+  diagEmptyHint: '暂无匹配条件的本地脱敏记录',
+  diagEmptyPrivacySub: '所有运行日志均在本地自动脱敏，不包含密码、UUID、密钥或订阅链接。',
+  diagExportedReady: '已生成匿名脱敏诊断文件',
+  diagShowPreview: '查看脱敏预览 ▾',
+  diagHidePreview: '收起预览 ▴',
+  diagPrivacyFooter: '导出时将自动脱敏，不包含个人身份信息、节点地址、UUID 或敏感内容',
+  homeMenuOpen: '打开快捷菜单',
+  homeMenuClose: '关闭快捷菜单',
+  homeStatusVerifyingDefault: '正在核对系统连接状态，请稍候…',
+  homeStatusReady: '已就绪 · 点击上方按钮一键建立安全连接',
+  homeStatusNeedProfile: '请先添加您的已授权节点配置',
+  homeStatusDisconnecting: '正在断开连接并清理隧道，请稍候',
+  homeStatusConnecting: '正在建立 VPN 连接，可随时点击取消',
+  homeStatusRetryingOnline: '网络已恢复，正在自动重新连接',
+  homeStatusRetryingOffline: '当前无网络连接，已暂停重试等待恢复',
+  homeStatusReattachTimeout: '暂未确认系统连接状态，请重新核对或点击安全断开',
+  homeStatusActionRequired: '需要完成系统 VPN 授权或确认分流范围（并非断流）',
+  homeStatusFailed: '连接未建立或已停止重试，请检查网络或配置后重试',
+  homeStatusVerifiedUsable: '已连接，且已确认可以正常联网',
+  homeStatusVerifyingWeb: '已连接，正在确认网页是否能正常打开…',
+  homeStatusIdleNoTraffic: '已连接，当前空闲暂无业务流量',
+  homeStatusStalledRecovering: '检测到网络异常，正在自动尝试恢复',
+  homeStatusConnectedWithReceipt: '已连接（分流设置已生效，暂未确认网页是否能正常打开）',
+  homeStatusConnectedSyncing: '已连接，正在同步分流状态（暂未确认网页是否能正常打开）',
+  homeQuickSwitchTitle: '快捷切换节点',
+  homeManageProfilesLink: '管理节点',
+  homeManageSplitLink: '调整分流',
+  homeViewStatsLink: '查看统计',
+  profilesSortRecent: '最近使用',
+  profilesSortName: '按名称',
+  profilesSortLatency: '按延迟',
+  profilesRefreshDiffTitle: '订阅更新差异预览',
+  profilesRefreshConfirmBtn: '确认更新订阅',
+  profilesRefreshCancelBtn: '取消保留原配置',
+  profilesRefreshSelectedRemovedWarn: '注意：当前选中的节点将被此次更新移除；若当前正在连接，确认前请先断开或切换节点。提交失败时将自动恢复原凭据与可用配置。',
+  profilesLatencyTesting: '检测中',
+  profilesLatencyUnknown: '未知',
+  profilesLatencyVerifiedPrefix: '已验证',
+  profilesLatencyTcpUnreachable: 'TCP 不可达',
+  profilesLatencyUnreachable: '不可达',
+  profilesEmptyTitle: '还没有保存的节点',
+  profilesEmptySubtitle: '点击右上角“导入配置”，粘贴单条链接、机场订阅或扫码即可添加。',
+  splitConfirmExpandedTitle: '范围已扩大，请确认后再使用',
+  splitConfirmManualTitle: '请确认即将应用的应用范围',
+  splitConfirmSubtitle: '确认前请核对最终名单与影响范围，确认后才会保存并在连接/重连时应用：',
+  splitConfirmApproveBtn: '确认应用范围',
+  splitConfirmCancelBtn: '取消，保持原设置',
+  splitConfirmRevertAllBtn: '一键撤回全部手动选择（无损恢复原节点与规则）',
+  splitRouteCheckTitle: '会走哪条线路（本地查询）',
+  splitRouteCheckSubtitle: '选一个应用并输入域名，仅按本地规则推算线路，不发网络请求、不保存记录。',
+  splitRouteCheckPlaceholder: '输入域名或网址（如 translate.google.com 或 baidu.com）',
+  splitRouteCheckBtn: '本地查询',
+  splitRouteCheckClearBtn: '清空',
+  splitRouteCheckActiveLabel: '当前生效方案',
+  splitRouteCheckDraftLabel: '当前设置（重连后生效）',
+  splitRouteCheckDiffBadge: '与当前生效不同',
+  settingsAllowBgTitle: '允许后台运行',
+  settingsAllowBgDesc: '在后台维持连接与分流规则（受系统策略限制）；关闭后切至后台将安全断开',
+  settingsLowPowerTitle: '低功耗模式',
+  settingsLowPowerDesc: '降低后台活跃度与内存占用，熄屏空闲自动降档，减少电量消耗',
+  settingsAutoReconnectTitle: '网络切换时自动重连',
+  settingsAutoReconnectDesc: '在 Wi-Fi 与移动数据切换后自动恢复连接，无网络时暂停无效拨号',
+  settingsViewLogsBtn: '查看日志',
+  settingsDiagVpnService: '连接服务',
+  settingsDiagNetPerm: '网络权限',
+  settingsDiagPowerState: '系统省电状态',
+  settingsDiagNotifCard: '通知状态卡片',
+  settingsDiagQuickSurface: '桌面卡片与快捷入口',
+  settingsPrivacySummary: '节点凭据仅存于系统安全密钥库；绝不自动读取剪贴板、绝不上传已安装应用清单或搜索关键词；订阅更新地址默认不保存。',
+  settingsPrivacyPolicyTitle: '隐私说明与权限用途',
+  settingsPrivacyPolicyDesc: '查看数据边界、系统权限用途与隐私政策说明',
+  settingsExportDiagBtn: '脱敏诊断导出并预览',
+  settingsBackupCardTitle: '加密备份与恢复（不含凭据）',
+  settingsBackupCardDesc: '导出或恢复主题、语言与分流偏好，默认排除节点凭据、订阅地址与本机密钥',
+  settingsBackupSecurityNote: '安全说明：通过系统文件选择器完整保存或打开加密备份文件（PBKDF2-SHA256 + AES-256-GCM）。仅导出可编辑偏好，默认不含节点密码、UUID、服务器地址、订阅链接、设备信息与旧设备范围确认记录。',
+  settingsBackupPassphrasePlaceholder: '设置或输入备份口令（至少 8 位）',
+  settingsBackupMissingNodesTitle: '本机缺少以下原指定节点，请逐项选择处理方式：',
+  settingsBackupActionRebind: '改绑本机节点',
+  settingsBackupActionDisable: '停用该项规则',
+  settingsBackupActionFollowPrimary: '改为跟随主节点',
+  settingsBackupNoLocalNodesHint: '本机暂无可用节点可改绑，可选择“改为跟随主节点”或“停用该项规则”。',
+  settingsBackupConfirmRestoreBtn: '确认恢复配置',
+  settingsBackupCancelRestoreBtn: '取消保留现状',
+  settingsClearHistoryHint: '分项清除本地历史记录（均保留已保存节点与分流设置）',
+  settingsClearTrafficBtn: '清除流量与会话',
+  settingsClearLogsBtn: '清除诊断日志',
+  settingsClearLatencyBtn: '清除延迟记录',
+  settingsConfirmClearBtn: '确认清除',
+  settingsCancelBtn: '取消',
+  settingsLicensesTitle: '开源许可与对应源码',
+  settingsLicensesDesc: 'GPL-3.0-or-later · sing-box v1.14.9 · MIT 离线规则包',
+  settingsSystemLimitNote: '上述功能的实际可用性取决于 HarmonyOS 的系统策略与设备设置，不提供、也不尝试绕过操作系统的限制。',
+  settingsCoreEngineFooter: '核心引擎：sing-box v1.14.9（GPL-3.0-or-later）',
+  statsDailyDurationLabel: '当日累计连接时长',
+  statsWeeklyDurationLabel: '当周累计连接时长',
+  statsActiveTunnelDurationLabel: '本次隧道连续时长',
+  statsNoRecordLabel: '暂无记录',
+  statsNoSessionHistory: '暂无历史连接会话记录',
+  statsSessionActiveBadge: '进行中',
+  statsChartEmptySub: '仅记录同会话真实 TUN 转发增量，不生成模拟曲线',
+  statsPrevDay: '查看前一天',
+  statsNextDay: '查看后一天',
+  statsPrevWeek: '查看前一周',
+  statsNextWeek: '查看后一周'
 };
 
 const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
@@ -278,7 +489,110 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   diagFilterPower: '省電與系統',
   diagRefreshBtn: '重新整理',
   diagExportBtn: '匯出匿名報告',
-  diagEmptyHint: '暫無符合條件的本機去識別記錄'
+  diagEmptyHint: '暫無符合條件的本機去識別記錄',
+  diagEmptyPrivacySub: '所有執行日誌均於本機自動去識別，不含密碼、UUID、金鑰或訂閱連結。',
+  diagExportedReady: '已產生匿名去識別診斷檔案',
+  diagShowPreview: '檢視預覽 ▾',
+  diagHidePreview: '收合預覽 ▴',
+  diagPrivacyFooter: '匯出時將自動去識別，不含個人身分資訊、節點位址、UUID 或敏感內容',
+  homeMenuOpen: '開啟快捷選單',
+  homeMenuClose: '關閉快捷選單',
+  homeStatusVerifyingDefault: '正在核對系統連線狀態，請稍候…',
+  homeStatusReady: '已就緒 · 點擊上方按鈕一鍵建立安全連線',
+  homeStatusNeedProfile: '請先加入您已授權的節點設定',
+  homeStatusDisconnecting: '正在中斷連線並清理隧道，請稍候',
+  homeStatusConnecting: '正在建立 VPN 連線，可隨時點擊取消',
+  homeStatusRetryingOnline: '網路已恢復，正在自動重新連線',
+  homeStatusRetryingOffline: '目前無網路連線，已暫停重試等待恢復',
+  homeStatusReattachTimeout: '暫未確認系統連線狀態，請重新核對或點擊安全中斷',
+  homeStatusActionRequired: '需要完成系統 VPN 授權或確認分流範圍（並非斷線）',
+  homeStatusFailed: '連線未建立或已停止重試，請檢查網路或設定後重試',
+  homeStatusVerifiedUsable: '已連線，且已確認可正常上網',
+  homeStatusVerifyingWeb: '已連線，正在確認網頁是否能正常開啟…',
+  homeStatusIdleNoTraffic: '已連線，目前閒置暫無流量',
+  homeStatusStalledRecovering: '偵測到網路異常，正在自動嘗試恢復',
+  homeStatusConnectedWithReceipt: '已連線（分流設定已生效，暫未確認網頁是否能正常開啟）',
+  homeStatusConnectedSyncing: '已連線，正在同步分流狀態（暫未確認網頁是否能正常開啟）',
+  homeQuickSwitchTitle: '快捷切換節點',
+  homeManageProfilesLink: '管理節點',
+  homeManageSplitLink: '調整分流',
+  homeViewStatsLink: '檢視統計',
+  profilesSortRecent: '最近使用',
+  profilesSortName: '依名稱',
+  profilesSortLatency: '依延遲',
+  profilesRefreshDiffTitle: '訂閱更新差異預覽',
+  profilesRefreshConfirmBtn: '確認更新訂閱',
+  profilesRefreshCancelBtn: '取消保留原設定',
+  profilesRefreshSelectedRemovedWarn: '注意：目前選中的節點將被此次更新移除；若正在連線，確認前請先中斷或切換節點。提交失敗時將自動還原原憑證與設定。',
+  profilesLatencyTesting: '檢測中',
+  profilesLatencyUnknown: '未知',
+  profilesLatencyVerifiedPrefix: '已驗證',
+  profilesLatencyTcpUnreachable: 'TCP 無法連線',
+  profilesLatencyUnreachable: '無法連線',
+  profilesEmptyTitle: '尚未儲存任何節點',
+  profilesEmptySubtitle: '點擊右上角「匯入設定」，貼上單條連結、機場訂閱或掃碼即可加入。',
+  splitConfirmExpandedTitle: '範圍已擴大，請確認後再使用',
+  splitConfirmManualTitle: '請確認即將套用的應用範圍',
+  splitConfirmSubtitle: '確認前請核對最終名單與影響範圍，確認後才會儲存並於連線/重連時套用：',
+  splitConfirmApproveBtn: '確認套用範圍',
+  splitConfirmCancelBtn: '取消，保持原設定',
+  splitConfirmRevertAllBtn: '一鍵撤回全部手動選擇（無損還原原節點與規則）',
+  splitRouteCheckTitle: '會走哪條線路（本機查詢）',
+  splitRouteCheckSubtitle: '選一個應用並輸入網域，僅依本機規則推算線路，不發網路請求、不儲存記錄。',
+  splitRouteCheckPlaceholder: '輸入網域或網址（如 translate.google.com 或 baidu.com）',
+  splitRouteCheckBtn: '本機查詢',
+  splitRouteCheckClearBtn: '清空',
+  splitRouteCheckActiveLabel: '目前生效方案',
+  splitRouteCheckDraftLabel: '目前設定（重連後生效）',
+  splitRouteCheckDiffBadge: '與目前生效不同',
+  settingsAllowBgTitle: '允許背景執行',
+  settingsAllowBgDesc: '於背景維持連線與分流規則（受系統策略限制）；關閉後切至背景將安全中斷',
+  settingsLowPowerTitle: '低功耗模式',
+  settingsLowPowerDesc: '降低背景活躍度與記憶體佔用，鎖屏閒置自動降檔，減少耗電',
+  settingsAutoReconnectTitle: '切換網路時自動重連',
+  settingsAutoReconnectDesc: '於 Wi-Fi 與行動數據切換後自動恢復連線，無網路時暫停無效撥號',
+  settingsViewLogsBtn: '檢視日誌',
+  settingsDiagVpnService: '連線服務',
+  settingsDiagNetPerm: '網路權限',
+  settingsDiagPowerState: '系統省電狀態',
+  settingsDiagNotifCard: '通知狀態卡片',
+  settingsDiagQuickSurface: '桌面卡片與快捷入口',
+  settingsPrivacySummary: '節點憑證僅存於系統安全金鑰庫；絕不自動讀取剪貼簿、絕不上傳已安裝應用清單或搜尋關鍵字；訂閱更新網址預設不儲存。',
+  settingsPrivacyPolicyTitle: '隱私說明與權限用途',
+  settingsPrivacyPolicyDesc: '檢視資料邊界、系統權限用途與隱私政策說明',
+  settingsExportDiagBtn: '去識別診斷匯出並預覽',
+  settingsBackupCardTitle: '加密備份與還原（不含憑證）',
+  settingsBackupCardDesc: '匯出或還原主題、語言與分流偏好，預設排除節點憑證、訂閱網址與本機金鑰',
+  settingsBackupSecurityNote: '安全說明：透過系統檔案選擇器完整儲存或開啟加密備份檔（PBKDF2-SHA256 + AES-256-GCM）。僅匯出可編輯偏好，預設不含節點密碼、UUID、伺服器位址、訂閱連結、裝置資訊與舊裝置範圍確認記錄。',
+  settingsBackupPassphrasePlaceholder: '設定或輸入備份口令（至少 8 字元）',
+  settingsBackupMissingNodesTitle: '本機缺少以下原指定節點，請逐項選擇處理方式：',
+  settingsBackupActionRebind: '改綁本機節點',
+  settingsBackupActionDisable: '停用該項規則',
+  settingsBackupActionFollowPrimary: '改為跟隨主節點',
+  settingsBackupNoLocalNodesHint: '本機尚無可用節點可改綁，可選擇「改為跟隨主節點」或「停用該項規則」。',
+  settingsBackupConfirmRestoreBtn: '確認還原設定',
+  settingsBackupCancelRestoreBtn: '取消保留現狀',
+  settingsClearHistoryHint: '分項清除本機歷史記錄（均保留已儲存節點與分流設定）',
+  settingsClearTrafficBtn: '清除流量與連線記錄',
+  settingsClearLogsBtn: '清除診斷日誌',
+  settingsClearLatencyBtn: '清除延遲記錄',
+  settingsConfirmClearBtn: '確認清除',
+  settingsCancelBtn: '取消',
+  settingsLicensesTitle: '開源授權與對應原始碼',
+  settingsLicensesDesc: 'GPL-3.0-or-later · sing-box v1.14.9 · MIT 離線規則包',
+  settingsSystemLimitNote: '上述功能的實際可用性取決於 HarmonyOS 的系統策略與裝置設定，不提供、亦不嘗試繞過作業系統限制。',
+  settingsCoreEngineFooter: '核心引擎：sing-box v1.14.9（GPL-3.0-or-later）',
+  statsDailyDurationLabel: '當日累計連線時長',
+  statsWeeklyDurationLabel: '當週累計連線時長',
+  statsActiveTunnelDurationLabel: '本次隧道連續時長',
+  statsNoRecordLabel: '暫無記錄',
+  statsNoSessionHistory: '暫無歷史連線記錄',
+  statsSessionActiveBadge: '進行中',
+  statsChartEmptySub: '僅記錄同工作階段真實 TUN 轉發增量，不產生模擬曲線',
+  statsPrevDay: '檢視前一天',
+  statsNextDay: '檢視後一天',
+  statsPrevWeek: '檢視前一週',
+  statsNextWeek: '檢視後一週'
 };
 
 const EN_BUNDLE: LocalizedStringsBundle = {
@@ -371,7 +685,110 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   diagFilterPower: 'Power & System',
   diagRefreshBtn: 'Refresh',
   diagExportBtn: 'Export Anonymous Report',
-  diagEmptyHint: 'No matching sanitized local records'
+  diagEmptyHint: 'No matching sanitized local records',
+  diagEmptyPrivacySub: 'All runtime logs are redacted locally with zero passwords, UUIDs, keys, or subscription URLs.',
+  diagExportedReady: 'Sanitized anonymous report created',
+  diagShowPreview: 'Preview Report ▾',
+  diagHidePreview: 'Hide Preview ▴',
+  diagPrivacyFooter: 'Automatically sanitized on export — zero personal info, server hosts, UUIDs, or credentials',
+  homeMenuOpen: 'Open quick menu',
+  homeMenuClose: 'Close quick menu',
+  homeStatusVerifyingDefault: 'Checking system VPN status…',
+  homeStatusReady: 'Ready · Tap above to connect securely',
+  homeStatusNeedProfile: 'Import an authorized profile to begin',
+  homeStatusDisconnecting: 'Disconnecting and cleaning up tunnel…',
+  homeStatusConnecting: 'Connecting VPN — tap anytime to cancel',
+  homeStatusRetryingOnline: 'Network restored · Reconnecting automatically',
+  homeStatusRetryingOffline: 'Offline · Paused reconnect until network returns',
+  homeStatusReattachTimeout: 'Could not verify system VPN state — recheck or disconnect safely',
+  homeStatusActionRequired: 'VPN authorization or routing scope confirmation required',
+  homeStatusFailed: 'Connection failed or retries stopped — check network or profile',
+  homeStatusVerifiedUsable: 'Connected · End-to-end access verified',
+  homeStatusVerifyingWeb: 'Connected · Checking real web reachability…',
+  homeStatusIdleNoTraffic: 'Connected · Idle with no active traffic',
+  homeStatusStalledRecovering: 'Network stall detected · Recovering automatically',
+  homeStatusConnectedWithReceipt: 'Connected (routing active · web reachability not yet verified)',
+  homeStatusConnectedSyncing: 'Connected · Syncing active routing state',
+  homeQuickSwitchTitle: 'Quick Switch',
+  homeManageProfilesLink: 'Manage',
+  homeManageSplitLink: 'Edit Routing',
+  homeViewStatsLink: 'Details',
+  profilesSortRecent: 'Recent',
+  profilesSortName: 'Name',
+  profilesSortLatency: 'Latency',
+  profilesRefreshDiffTitle: 'Subscription Update Diff',
+  profilesRefreshConfirmBtn: 'Confirm Update',
+  profilesRefreshCancelBtn: 'Cancel & Keep Current',
+  profilesRefreshSelectedRemovedWarn: 'Note: The active node will be removed by this update. Disconnect or switch nodes first; failures roll back automatically.',
+  profilesLatencyTesting: 'Testing',
+  profilesLatencyUnknown: 'Unknown',
+  profilesLatencyVerifiedPrefix: 'Verified',
+  profilesLatencyTcpUnreachable: 'TCP Failed',
+  profilesLatencyUnreachable: 'Unreachable',
+  profilesEmptyTitle: 'No Saved Nodes Yet',
+  profilesEmptySubtitle: 'Tap Import to paste a node URI, subscription, or scan a QR code.',
+  splitConfirmExpandedTitle: 'Expanded Scope · Please Confirm',
+  splitConfirmManualTitle: 'Confirm App Routing Scope',
+  splitConfirmSubtitle: 'Review the final app scope and impact before saving and applying on connect/reconnect:',
+  splitConfirmApproveBtn: 'Confirm Scope',
+  splitConfirmCancelBtn: 'Cancel & Keep Current',
+  splitConfirmRevertAllBtn: 'Revert All Manual Selections (Restore Previous Nodes & Rules)',
+  splitRouteCheckTitle: 'Predicted Route Check (Local Only)',
+  splitRouteCheckSubtitle: 'Pick an app and enter a domain to inspect local routing rules — no network calls, never saved or logged.',
+  splitRouteCheckPlaceholder: 'Enter domain or URL (e.g. translate.google.com or baidu.com)',
+  splitRouteCheckBtn: 'Predict Route',
+  splitRouteCheckClearBtn: 'Clear',
+  splitRouteCheckActiveLabel: 'Active Session Route',
+  splitRouteCheckDraftLabel: 'Current Settings (After Reconnect)',
+  splitRouteCheckDiffBadge: 'Differs from active',
+  settingsAllowBgTitle: 'Allow Background Run',
+  settingsAllowBgDesc: 'Maintain VPN connection & routing in background (subject to OS policy); disabling disconnects on background',
+  settingsLowPowerTitle: 'Low-Power Mode',
+  settingsLowPowerDesc: 'Reduces background activity and steps down automatically when screen is off and idle',
+  settingsAutoReconnectTitle: 'Auto-Reconnect on Network Switch',
+  settingsAutoReconnectDesc: 'Recovers automatically across Wi-Fi / cellular switches and pauses dialing while offline',
+  settingsViewLogsBtn: 'View Logs',
+  settingsDiagVpnService: 'VPN Service',
+  settingsDiagNetPerm: 'Network Permission',
+  settingsDiagPowerState: 'System Power Mode',
+  settingsDiagNotifCard: 'Status Notification',
+  settingsDiagQuickSurface: 'Home Widget & Shortcuts',
+  settingsPrivacySummary: 'Node credentials stay inside the HarmonyOS secure vault. LinkFlow never reads clipboard automatically, never uploads installed app lists or search queries, and keeps subscription URL saving OFF by default.',
+  settingsPrivacyPolicyTitle: 'Privacy & Permission Usage',
+  settingsPrivacyPolicyDesc: 'Review data boundaries, permissions, and privacy policy',
+  settingsExportDiagBtn: 'Export & Preview Sanitized Report',
+  settingsBackupCardTitle: 'Encrypted Backup & Restore (No Secrets)',
+  settingsBackupCardDesc: 'Export or restore theme, language, and routing preferences; excludes node credentials, URLs, and device keys',
+  settingsBackupSecurityNote: 'Security note: Uses the system file picker with PBKDF2-SHA256 + AES-256-GCM. Exports editable preferences only — excludes passwords, UUIDs, server hosts, subscription URLs, device IDs, and prior-device scope confirmations.',
+  settingsBackupPassphrasePlaceholder: 'Enter backup passphrase (8+ characters)',
+  settingsBackupMissingNodesTitle: 'Missing dedicated nodes on this device — choose how to handle each:',
+  settingsBackupActionRebind: 'Rebind Local Node',
+  settingsBackupActionDisable: 'Disable Rule',
+  settingsBackupActionFollowPrimary: 'Follow Primary',
+  settingsBackupNoLocalNodesHint: 'No local nodes available for rebinding; choose Follow Primary or Disable Rule.',
+  settingsBackupConfirmRestoreBtn: 'Confirm Restore',
+  settingsBackupCancelRestoreBtn: 'Cancel & Keep Current',
+  settingsClearHistoryHint: 'Clear local history selectively (saved profiles and routing rules are preserved)',
+  settingsClearTrafficBtn: 'Clear Traffic & Sessions',
+  settingsClearLogsBtn: 'Clear Diagnostic Logs',
+  settingsClearLatencyBtn: 'Clear Latency History',
+  settingsConfirmClearBtn: 'Confirm Clear',
+  settingsCancelBtn: 'Cancel',
+  settingsLicensesTitle: 'Open-Source Licenses & Source Code',
+  settingsLicensesDesc: 'GPL-3.0-or-later · sing-box v1.14.9 · MIT Offline Rule Packs',
+  settingsSystemLimitNote: 'Availability depends on HarmonyOS system policy and device settings; LinkFlow never attempts to bypass OS restrictions.',
+  settingsCoreEngineFooter: 'Core engine: sing-box v1.14.9 (GPL-3.0-or-later)',
+  statsDailyDurationLabel: 'Daily Connected Time',
+  statsWeeklyDurationLabel: 'Weekly Connected Time',
+  statsActiveTunnelDurationLabel: 'Current Continuous Tunnel',
+  statsNoRecordLabel: 'No record',
+  statsNoSessionHistory: 'No recorded sessions yet',
+  statsSessionActiveBadge: 'Active',
+  statsChartEmptySub: 'Records real same-session TUN forwarding deltas only — no simulated curves',
+  statsPrevDay: 'Previous day',
+  statsNextDay: 'Next day',
+  statsPrevWeek: 'Previous week',
+  statsNextWeek: 'Next week'
 };
 
 export class LocaleManager {

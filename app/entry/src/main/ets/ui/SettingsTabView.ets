@@ -2,10 +2,13 @@ import type { AppThemeMode, AppThemePreference } from '../core/AppSettingsStore'
 import type {
   BackupConflictItem,
   BackupMissingNodeBinding,
+  BackupMissingNodeResolutionAction,
+  BackupMissingNodeResolutionChoice,
   BackupRestorePreviewResult
 } from '../core/EncryptedBackupService';
 import { LocaleManager } from '../core/LocaleManager';
 import type { AppLanguagePreference, LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
+import type { StoredProfileMeta } from '../core/ProfileStore';
 import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
 import type { ResponsiveLayoutMetrics } from '../core/ResponsiveLayoutPolicy';
 import { ThemeColors, ThemeMetrics } from './ThemeTokens';
@@ -38,11 +41,12 @@ export struct SettingsTabView {
   @Prop appVersionDisplay: string = '版本未获取';
   @Prop settingsFeedbackText: string = '';
   @Prop isDebugBuild: boolean = false;
+  @Prop availableNodes: Array<StoredProfileMeta> = [];
   @Prop backupBusy: boolean = false;
   @Prop backupExportSummaryText: string = '';
   @Prop backupStatusText: string = '';
   @Prop backupStatusIsError: boolean = false;
-  @Prop backupRestorePreview: BackupRestorePreviewResult | null = null;
+  @Prop @Watch('onBackupPreviewChanged') backupRestorePreview: BackupRestorePreviewResult | null = null;
 
   onToggleAllowBackground: (enabled: boolean) => void = () => {};
   onToggleLowPower: (enabled: boolean) => void = () => {};
@@ -52,7 +56,7 @@ export struct SettingsTabView {
   onExportBackupToFile: (passphrase: string) => void = () => {};
   onImportBackupFromFile: (passphrase: string) => void = () => {};
   onPreviewEncryptedRestore: (rawJson: string, passphrase: string) => void = () => {};
-  onConfirmEncryptedRestore: () => void = () => {};
+  onConfirmEncryptedRestore: (choices: Array<BackupMissingNodeResolutionChoice>) => void = () => {};
   onCancelEncryptedRestore: () => void = () => {};
   onOpenDiagnosticsLog: () => void = () => {};
   onExportAndPreviewDiagnostics: () => void = () => {};
@@ -68,10 +72,102 @@ export struct SettingsTabView {
   @State private showPasteRestoreFallback: boolean = false;
   @State private backupPassphraseDraft: string = '';
   @State private restoreInputDraft: string = '';
+  @State private backupMissingChoices: Array<BackupMissingNodeResolutionChoice> = [];
 
   aboutToDisappear(): void {
     this.backupPassphraseDraft = '';
     this.restoreInputDraft = '';
+    this.backupMissingChoices = [];
+  }
+
+  onBackupPreviewChanged(): void {
+    const next: Array<BackupMissingNodeResolutionChoice> = [];
+    if (this.backupRestorePreview !== null) {
+      const list: Array<BackupMissingNodeBinding> = this.backupRestorePreview.missingNodeBindings;
+      for (let i = 0; i < list.length; i++) {
+        const mb: BackupMissingNodeBinding = list[i];
+        next.push({
+          stableId: mb.stableId,
+          serviceId: mb.serviceId,
+          action: 'follow_primary'
+        });
+      }
+    }
+    this.backupMissingChoices = next;
+  }
+
+  private bindingKey(mb: BackupMissingNodeBinding): string {
+    return mb.serviceId !== undefined && mb.serviceId.length > 0 ? `svc:${mb.serviceId}` : `app:${mb.stableId}`;
+  }
+
+  private choiceKey(ch: BackupMissingNodeResolutionChoice): string {
+    return ch.serviceId !== undefined && ch.serviceId.length > 0 ? `svc:${ch.serviceId}` : `app:${ch.stableId}`;
+  }
+
+  private getMissingChoiceAction(mb: BackupMissingNodeBinding): BackupMissingNodeResolutionAction {
+    const key: string = this.bindingKey(mb);
+    for (let i = 0; i < this.backupMissingChoices.length; i++) {
+      if (this.choiceKey(this.backupMissingChoices[i]) === key) {
+        return this.backupMissingChoices[i].action;
+      }
+    }
+    return 'follow_primary';
+  }
+
+  private getMissingChoiceTargetId(mb: BackupMissingNodeBinding): string {
+    const key: string = this.bindingKey(mb);
+    for (let i = 0; i < this.backupMissingChoices.length; i++) {
+      if (this.choiceKey(this.backupMissingChoices[i]) === key) {
+        return this.backupMissingChoices[i].targetProfileId ?? '';
+      }
+    }
+    return '';
+  }
+
+  private setMissingChoice(
+    mb: BackupMissingNodeBinding,
+    action: BackupMissingNodeResolutionAction,
+    targetNode?: StoredProfileMeta
+  ): void {
+    const key: string = this.bindingKey(mb);
+    let targetId: string | undefined = undefined;
+    let targetName: string | undefined = undefined;
+    if (action === 'rebind') {
+      if (targetNode !== undefined) {
+        targetId = targetNode.profileId;
+        targetName = targetNode.name;
+      } else if (this.availableNodes.length > 0) {
+        targetId = this.availableNodes[0].profileId;
+        targetName = this.availableNodes[0].name;
+      }
+    }
+    const next: Array<BackupMissingNodeResolutionChoice> = [];
+    let replaced: boolean = false;
+    for (let i = 0; i < this.backupMissingChoices.length; i++) {
+      const ch: BackupMissingNodeResolutionChoice = this.backupMissingChoices[i];
+      if (this.choiceKey(ch) === key) {
+        next.push({
+          stableId: mb.stableId,
+          serviceId: mb.serviceId,
+          action: action,
+          targetProfileId: targetId,
+          targetProfileName: targetName
+        });
+        replaced = true;
+      } else {
+        next.push(ch);
+      }
+    }
+    if (!replaced) {
+      next.push({
+        stableId: mb.stableId,
+        serviceId: mb.serviceId,
+        action: action,
+        targetProfileId: targetId,
+        targetProfileName: targetName
+      });
+    }
+    this.backupMissingChoices = next;
   }
 
   private getBackupConflicts(): Array<BackupConflictItem> {
@@ -103,6 +199,22 @@ export struct SettingsTabView {
   }
 
   private themeSummarySubtitle(): string {
+    if (this.locale === 'en') {
+      if (this.themePreference === 'system') {
+        return `Following system (${this.themeMode === 'light' ? 'Light' : 'Dark'}), synced with status bar & gesture area`;
+      }
+      return this.themePreference === 'light'
+        ? 'Fixed Light theme across all screens, status bar & navigation bar'
+        : 'Fixed Dark theme across all screens, status bar & navigation bar';
+    }
+    if (this.locale === 'zh-Hant') {
+      if (this.themePreference === 'system') {
+        return `目前跟隨系統（已套用${this.themeMode === 'light' ? '白色淺色' : '深色石墨'}），同步狀態列與手勢區`;
+      }
+      return this.themePreference === 'light'
+        ? '已固定白色淺色主題，同步狀態列、導覽區與全部介面'
+        : '已固定深色石墨主題，同步狀態列、導覽區與全部介面';
+    }
     if (this.themePreference === 'system') {
       return `当前跟随系统（已应用${this.themeMode === 'light' ? '白色浅色' : '深色石墨'}），同步状态栏与手势区`;
     }
@@ -121,10 +233,40 @@ export struct SettingsTabView {
     if (this.languagePreference === 'zh-Hans') {
       return '已固定简体中文显示，支持简体中文、繁體中文与 English 即时切换';
     }
+    if (this.locale === 'en') {
+      return `Following system language (resolved: ${this.locale}); instant switch across 简体中文 / 繁體中文 / English`;
+    }
+    if (this.locale === 'zh-Hant') {
+      return `跟隨系統語言（目前解析：${this.locale}），支援简体中文 / 繁體中文 / English 即時切換`;
+    }
     return `跟随系统语言（当前解析：${this.locale}），支持简体中文 / 繁體中文 / English 即时切换`;
   }
 
   private confirmClearPrompt(kind: ClearConfirmKind): string {
+    if (this.locale === 'en') {
+      if (kind === 'traffic') {
+        return 'Clear all local daily/weekly traffic stats and session history? (Saved nodes and routing rules stay intact.)';
+      }
+      if (kind === 'logs') {
+        return 'Clear all local sanitized diagnostic logs? (Active connection and profiles are unaffected.)';
+      }
+      if (kind === 'latency') {
+        return 'Clear latency history for all nodes? (All nodes and credentials stay intact.)';
+      }
+      return '';
+    }
+    if (this.locale === 'zh-Hant') {
+      if (kind === 'traffic') {
+        return '確認清除全部本機日/週流量統計與連線歷史？（不會刪除節點與分流規則）';
+      }
+      if (kind === 'logs') {
+        return '確認清除全部本機去識別診斷日誌？（不影響目前連線與設定）';
+      }
+      if (kind === 'latency') {
+        return '確認清除全部節點的延遲檢測記錄？（節點與憑證均保留）';
+      }
+      return '';
+    }
     if (kind === 'traffic') {
       return '确认清除全部本地日/周流量统计与历史会话记录？（不会删除节点与分流规则）';
     }
@@ -344,9 +486,9 @@ export struct SettingsTabView {
                 .backgroundColor(this.palette().iconWellBlueBg)
 
                 Column({ space: 3 }) {
-                  Text('允许后台运行')
+                  Text(this.t().settingsAllowBgTitle)
                     .fontSize(15).fontWeight(600).fontColor(this.palette().textPrimary)
-                  Text('在后台维持连接与分流规则（受系统策略限制）；关闭后切至后台将安全断开')
+                  Text(this.t().settingsAllowBgDesc)
                     .fontSize(11).lineHeight(16).fontColor(this.palette().textMuted)
                 }
                 .alignItems(HorizontalAlign.Start)
@@ -354,7 +496,7 @@ export struct SettingsTabView {
 
                 Toggle({ type: ToggleType.Switch, isOn: this.allowBackgroundRun })
                   .selectedColor(this.palette().primaryBlue)
-                  .accessibilityText('允许后台运行开关')
+                  .accessibilityText(this.t().settingsAllowBgTitle)
                   .onChange((isOn: boolean) => {
                     if (isOn !== this.allowBackgroundRun) {
                       this.onToggleAllowBackground(isOn);
@@ -387,9 +529,9 @@ export struct SettingsTabView {
                 .backgroundColor(this.palette().iconWellGreenBg)
 
                 Column({ space: 3 }) {
-                  Text('低功耗模式')
+                  Text(this.t().settingsLowPowerTitle)
                     .fontSize(15).fontWeight(600).fontColor(this.palette().textPrimary)
-                  Text('降低后台活跃度与内存占用，熄屏空闲自动降档，减少电量消耗')
+                  Text(this.t().settingsLowPowerDesc)
                     .fontSize(11).lineHeight(16).fontColor(this.palette().textMuted)
                 }
                 .alignItems(HorizontalAlign.Start)
@@ -397,7 +539,7 @@ export struct SettingsTabView {
 
                 Toggle({ type: ToggleType.Switch, isOn: this.lowPowerModeEnabled })
                   .selectedColor(this.palette().primaryBlue)
-                  .accessibilityText('低功耗模式开关')
+                  .accessibilityText(this.t().settingsLowPowerTitle)
                   .onChange((isOn: boolean) => {
                     if (isOn !== this.lowPowerModeEnabled) {
                       this.onToggleLowPower(isOn);
@@ -430,9 +572,9 @@ export struct SettingsTabView {
                 .backgroundColor(this.palette().iconWellPurpleBg)
 
                 Column({ space: 3 }) {
-                  Text('网络切换时自动重连')
+                  Text(this.t().settingsAutoReconnectTitle)
                     .fontSize(15).fontWeight(600).fontColor(this.palette().textPrimary)
-                  Text('在 Wi-Fi 与移动数据切换后自动恢复连接，无网络时暂停无效拨号')
+                  Text(this.t().settingsAutoReconnectDesc)
                     .fontSize(11).lineHeight(16).fontColor(this.palette().textMuted)
                 }
                 .alignItems(HorizontalAlign.Start)
@@ -440,7 +582,7 @@ export struct SettingsTabView {
 
                 Toggle({ type: ToggleType.Switch, isOn: this.autoReconnectOnNetworkSwitch })
                   .selectedColor(this.palette().primaryBlue)
-                  .accessibilityText('网络切换自动重连开关')
+                  .accessibilityText(this.t().settingsAutoReconnectTitle)
                   .onChange((isOn: boolean) => {
                     if (isOn !== this.autoReconnectOnNetworkSwitch) {
                       this.onToggleAutoReconnect(isOn);
@@ -462,7 +604,7 @@ export struct SettingsTabView {
 
           // Section 3: Running Diagnostics Summary Card linking to Screen 6 (Diagnostics Log)
           Column({ space: 6 }) {
-            this.buildSectionEyebrow('运行状态')
+            this.buildSectionEyebrow(this.t().settingsDiagnosticsTitle)
 
             Column({ space: 12 }) {
               Row({ space: 10 }) {
@@ -480,14 +622,14 @@ export struct SettingsTabView {
                 .alignItems(VerticalAlign.Center)
                 .backgroundColor(this.palette().iconWellBlueBg)
 
-                Text('运行诊断')
+                Text(this.t().settingsDiagnosticsTitle)
                   .fontSize(15)
                   .fontWeight(600)
                   .fontColor(this.palette().textPrimary)
                   .layoutWeight(1)
 
                 Row({ space: 3 }) {
-                  Text('查看日志')
+                  Text(this.t().settingsViewLogsBtn)
                     .fontSize(12)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette().glowBlue)
@@ -508,7 +650,7 @@ export struct SettingsTabView {
                   this.serviceStatusHealthy ? this.palette().successGreen : this.palette().warnAmber,
                   this.serviceStatusHealthy ? this.palette().iconWellGreenBg : this.palette().iconWellAmberBg
                 )
-                Text('连接服务')
+                Text(this.t().settingsDiagVpnService)
                   .fontSize(13)
                   .fontColor(this.palette().textSecondary)
                   .layoutWeight(1)
@@ -525,7 +667,7 @@ export struct SettingsTabView {
                   this.authStatusGranted ? this.palette().successGreen : this.palette().textHint,
                   this.authStatusGranted ? this.palette().iconWellGreenBg : this.palette().bgCardSubtle
                 )
-                Text('网络权限')
+                Text(this.t().settingsDiagNetPerm)
                   .fontSize(13)
                   .fontColor(this.palette().textSecondary)
                   .layoutWeight(1)
@@ -539,7 +681,7 @@ export struct SettingsTabView {
 
               Row({ space: 10 }) {
                 this.buildStatusIndicatorDot(this.palette().primaryBlue, this.palette().iconWellBlueBg)
-                Text('系统省电状态')
+                Text(this.t().settingsDiagPowerState)
                   .fontSize(13)
                   .fontColor(this.palette().textSecondary)
                   .layoutWeight(1)
@@ -553,7 +695,7 @@ export struct SettingsTabView {
 
               Row({ space: 10 }) {
                 this.buildStatusIndicatorDot(this.palette().txAccent, this.palette().iconWellPurpleBg)
-                Text('通知状态卡片')
+                Text(this.t().settingsDiagNotifCard)
                   .fontSize(13)
                   .fontColor(this.palette().textSecondary)
                   .layoutWeight(1)
@@ -569,7 +711,7 @@ export struct SettingsTabView {
               Row({ space: 10 }) {
                 this.buildStatusIndicatorDot(this.palette().primaryBlue, this.palette().iconWellBlueBg)
                 Column({ space: 2 }) {
-                  Text('桌面卡片与实况窗')
+                  Text(this.t().settingsDiagQuickSurface)
                     .fontSize(13)
                     .fontColor(this.palette().textSecondary)
                   Text(this.quickSurfaceStatusText)
@@ -589,7 +731,7 @@ export struct SettingsTabView {
             .border({ width: 1, color: this.palette().borderHairline })
             .borderRadius(ThemeMetrics.CARD_RADIUS)
             .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-            .accessibilityText('运行诊断摘要，点击查看详细脱敏日志')
+            .accessibilityText(this.t().settingsDiagnosticsTitle)
             .onClick(() => {
               this.onOpenDiagnosticsLog();
             })
@@ -598,7 +740,7 @@ export struct SettingsTabView {
 
           // Section 4: Privacy & Data Controls Card (itemized history clearing + redacted export preview)
           Column({ space: 6 }) {
-            this.buildSectionEyebrow('隐私与数据')
+            this.buildSectionEyebrow(this.t().settingsPrivacyTitle)
 
             Column({ space: 12 }) {
               Row({ space: 10 }) {
@@ -616,7 +758,7 @@ export struct SettingsTabView {
                 .alignItems(VerticalAlign.Center)
                 .backgroundColor(this.palette().iconWellBlueBg)
 
-                Text('隐私与数据控制')
+                Text(this.t().settingsPrivacyTitle)
                   .fontSize(15)
                   .fontWeight(600)
                   .fontColor(this.palette().textPrimary)
@@ -625,7 +767,7 @@ export struct SettingsTabView {
               .width('100%')
               .alignItems(VerticalAlign.Center)
 
-              Text('节点凭据仅存于系统安全密钥库；绝不自动读取剪贴板、绝不上传已安装应用清单或搜索关键词；订阅更新地址默认不保存。')
+              Text(this.t().settingsPrivacySummary)
                 .fontSize(12)
                 .lineHeight(18)
                 .fontColor(this.palette().textMuted)
@@ -633,18 +775,18 @@ export struct SettingsTabView {
 
               Row({ space: 10 }) {
                 Column({ space: 2 }) {
-                  Text('隐私说明与权限用途')
+                  Text(this.t().settingsPrivacyPolicyTitle)
                     .fontSize(14)
                     .fontWeight(600)
                     .fontColor(this.palette().textPrimary)
-                  Text('查看数据边界、系统权限用途与隐私政策说明')
+                  Text(this.t().settingsPrivacyPolicyDesc)
                     .fontSize(11)
                     .fontColor(this.palette().textMuted)
                 }
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
 
-                Text(this.showPrivacyDetails ? '收起 ▴' : '查看 ▾')
+                Text(this.showPrivacyDetails ? this.t().diagHidePreview : this.t().diagShowPreview)
                   .fontSize(12)
                   .fontWeight(600)
                   .fontColor(this.palette().glowBlue)
@@ -655,7 +797,7 @@ export struct SettingsTabView {
               .width('100%')
               .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
               .alignItems(VerticalAlign.Center)
-              .accessibilityText('展开或收起隐私说明与系统权限用途')
+              .accessibilityText(this.t().settingsPrivacyPolicyTitle)
               .onClick(() => {
                 this.showPrivacyDetails = !this.showPrivacyDetails;
               })
@@ -681,7 +823,7 @@ export struct SettingsTabView {
                 .borderRadius(ThemeMetrics.INNER_RADIUS)
               }
 
-              Button('脱敏诊断导出并预览')
+              Button(this.t().settingsExportDiagBtn)
                 .width('100%')
                 .constraintSize({ minHeight: 46 })
                 .fontSize(13)
@@ -690,7 +832,7 @@ export struct SettingsTabView {
                 .backgroundColor(this.palette().activeBlueBg)
                 .border({ width: 1, color: this.palette().primaryBlue })
                 .borderRadius(ThemeMetrics.INNER_RADIUS)
-                .accessibilityText('生成并预览匿名脱敏诊断报告')
+                .accessibilityText(this.t().settingsExportDiagBtn)
                 .onClick(() => {
                   this.confirmClearKind = '';
                   this.onExportAndPreviewDiagnostics();
@@ -700,11 +842,11 @@ export struct SettingsTabView {
 
               Row({ space: 10 }) {
                 Column({ space: 2 }) {
-                  Text('加密备份与恢复（不含凭据）')
+                  Text(this.t().settingsBackupCardTitle)
                     .fontSize(14)
                     .fontWeight(600)
                     .fontColor(this.palette().textPrimary)
-                  Text('导出或恢复主题、语言与分流偏好，默认排除节点凭据、订阅地址与本机密钥')
+                  Text(this.t().settingsBackupCardDesc)
                     .fontSize(11)
                     .lineHeight(16)
                     .fontColor(this.palette().textMuted)
@@ -712,7 +854,7 @@ export struct SettingsTabView {
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
 
-                Text(this.showBackupPanel ? '收起 ▴' : '打开 ▾')
+                Text(this.showBackupPanel ? this.t().diagHidePreview : this.t().diagShowPreview)
                   .fontSize(12)
                   .fontWeight(600)
                   .fontColor(this.palette().glowBlue)
@@ -723,7 +865,7 @@ export struct SettingsTabView {
               .width('100%')
               .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
               .alignItems(VerticalAlign.Center)
-              .accessibilityText('展开或收起加密备份与恢复面板')
+              .accessibilityText(this.t().settingsBackupTitle)
               .onClick(() => {
                 this.showBackupPanel = !this.showBackupPanel;
                 if (!this.showBackupPanel) {
@@ -736,13 +878,13 @@ export struct SettingsTabView {
 
               if (this.showBackupPanel) {
                 Column({ space: 10 }) {
-                  Text('安全说明：通过系统文件选择器完整保存或打开加密备份文件（PBKDF2-SHA256 + AES-256-GCM）。仅导出可编辑偏好，默认不含节点密码、UUID、服务器地址、订阅链接、设备信息与旧设备范围确认记录。')
+                  Text(this.t().settingsBackupSecurityNote)
                     .fontSize(11)
                     .lineHeight(16)
                     .fontColor(this.palette().textMuted)
                     .width('100%')
 
-                  TextInput({ placeholder: '输入至少 8 位备份口令（用于加密保存或解密恢复）', text: this.backupPassphraseDraft })
+                  TextInput({ placeholder: this.t().settingsBackupPassphrasePlaceholder, text: this.backupPassphraseDraft })
                     .type(InputType.Password)
                     .height(ThemeMetrics.TOUCH_MIN)
                     .fontSize(13)
@@ -751,7 +893,7 @@ export struct SettingsTabView {
                     .backgroundColor(this.palette().bgInput)
                     .border({ width: 1, color: this.palette().borderSubtle })
                     .borderRadius(ThemeMetrics.PILL_RADIUS)
-                    .accessibilityText('备份加密或解密口令输入框')
+                    .accessibilityText(this.t().settingsBackupPassphrasePlaceholder)
                     .onChange((val: string) => {
                       this.backupPassphraseDraft = val;
                     })
@@ -929,20 +1071,112 @@ export struct SettingsTabView {
                       }
 
                       if (this.getBackupMissingBindings().length > 0) {
-                        Column({ space: 2 }) {
-                          Text('本机缺少以下应用原指定的节点（恢复后自动改为跟随主节点，防止误连）：')
+                        Column({ space: 8 }) {
+                          Text(this.t().settingsBackupMissingNodesTitle)
                             .fontSize(10)
                             .lineHeight(15)
                             .fontWeight(600)
                             .fontColor(this.palette().warnAmber)
                             .width('100%')
+
                           ForEach(this.getBackupMissingBindings(), (mb: BackupMissingNodeBinding, mIdx: number) => {
-                            Text(`• ${mb.appDisplayName}：原节点「${mb.missingProfileName}」在本机不存在`)
-                              .fontSize(10)
-                              .lineHeight(15)
-                              .fontColor(this.palette().textSecondary)
+                            Column({ space: 5 }) {
+                              Text(`• ${mb.appDisplayName}（${mb.missingProfileName}）`)
+                                .fontSize(11)
+                                .lineHeight(15)
+                                .fontWeight(600)
+                                .fontColor(this.palette().textPrimary)
+                                .width('100%')
+
+                              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+                                Button(this.t().settingsBackupActionFollowPrimary)
+                                  .constraintSize({ minHeight: 34 })
+                                  .fontSize(10)
+                                  .fontWeight(this.getMissingChoiceAction(mb) === 'follow_primary' ? 600 : FontWeight.Normal)
+                                  .fontColor(this.getMissingChoiceAction(mb) === 'follow_primary'
+                                    ? this.palette().textOnAccent
+                                    : this.palette().textSecondary)
+                                  .backgroundColor(this.getMissingChoiceAction(mb) === 'follow_primary'
+                                    ? this.palette().buttonBlue
+                                    : this.palette().bgCard)
+                                  .borderRadius(ThemeMetrics.PILL_RADIUS)
+                                  .margin({ right: 6, bottom: 4 })
+                                  .onClick(() => {
+                                    this.setMissingChoice(mb, 'follow_primary');
+                                  })
+
+                                Button(this.t().settingsBackupActionDisable)
+                                  .constraintSize({ minHeight: 34 })
+                                  .fontSize(10)
+                                  .fontWeight(this.getMissingChoiceAction(mb) === 'disable_exception' ? 600 : FontWeight.Normal)
+                                  .fontColor(this.getMissingChoiceAction(mb) === 'disable_exception'
+                                    ? this.palette().textOnAccent
+                                    : this.palette().textSecondary)
+                                  .backgroundColor(this.getMissingChoiceAction(mb) === 'disable_exception'
+                                    ? this.palette().errorRed
+                                    : this.palette().bgCard)
+                                  .borderRadius(ThemeMetrics.PILL_RADIUS)
+                                  .margin({ right: 6, bottom: 4 })
+                                  .onClick(() => {
+                                    this.setMissingChoice(mb, 'disable_exception');
+                                  })
+
+                                if (this.availableNodes.length > 0) {
+                                  Button(this.t().settingsBackupActionRebind)
+                                    .constraintSize({ minHeight: 34 })
+                                    .fontSize(10)
+                                    .fontWeight(this.getMissingChoiceAction(mb) === 'rebind' ? 600 : FontWeight.Normal)
+                                    .fontColor(this.getMissingChoiceAction(mb) === 'rebind'
+                                      ? this.palette().textOnAccent
+                                      : this.palette().glowBlue)
+                                    .backgroundColor(this.getMissingChoiceAction(mb) === 'rebind'
+                                      ? this.palette().buttonBlue
+                                      : this.palette().activeBlueBg)
+                                    .borderRadius(ThemeMetrics.PILL_RADIUS)
+                                    .margin({ bottom: 4 })
+                                    .onClick(() => {
+                                      this.setMissingChoice(mb, 'rebind');
+                                    })
+                                }
+                              }
                               .width('100%')
-                          }, (mb: BackupMissingNodeBinding, mIdx: number) => `bmiss_${mIdx}_${mb.missingProfileId}`)
+
+                              if (this.availableNodes.length === 0) {
+                                Text(this.t().settingsBackupNoLocalNodesHint)
+                                  .fontSize(10)
+                                  .lineHeight(14)
+                                  .fontColor(this.palette().textHint)
+                                  .width('100%')
+                              } else if (this.getMissingChoiceAction(mb) === 'rebind') {
+                                Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+                                  ForEach(this.availableNodes.slice(0, 8), (node: StoredProfileMeta) => {
+                                    Button(node.name)
+                                      .constraintSize({ minHeight: 30 })
+                                      .fontSize(10)
+                                      .fontWeight(this.getMissingChoiceTargetId(mb) === node.profileId ? 600 : FontWeight.Normal)
+                                      .fontColor(this.getMissingChoiceTargetId(mb) === node.profileId
+                                        ? this.palette().textOnAccent
+                                        : this.palette().textSecondary)
+                                      .backgroundColor(this.getMissingChoiceTargetId(mb) === node.profileId
+                                        ? this.palette().successGreen
+                                        : this.palette().bgCard)
+                                      .border({ width: 1, color: this.palette().borderHairline })
+                                      .borderRadius(ThemeMetrics.PILL_RADIUS)
+                                      .margin({ right: 6, bottom: 4 })
+                                      .onClick(() => {
+                                        this.setMissingChoice(mb, 'rebind', node);
+                                      })
+                                  }, (node: StoredProfileMeta) => `rebind_${this.bindingKey(mb)}_${node.profileId}`)
+                                }
+                                .width('100%')
+                              }
+                            }
+                            .width('100%')
+                            .padding(8)
+                            .backgroundColor(this.palette().bgCard)
+                            .border({ width: 1, color: this.palette().borderHairline })
+                            .borderRadius(8)
+                          }, (mb: BackupMissingNodeBinding, mIdx: number) => `bmiss_${mIdx}_${this.bindingKey(mb)}_${this.getMissingChoiceAction(mb)}_${this.getMissingChoiceTargetId(mb)}`)
                         }
                         .width('100%')
                         .padding(8)
@@ -951,7 +1185,7 @@ export struct SettingsTabView {
                       }
 
                       ForEach(this.getBackupConflicts(), (c: BackupConflictItem, idx: number) => {
-                        Text(`• ${c.labelZh}：当前「${c.currentValue}」→ 恢复为「${c.incomingValue}」`)
+                        Text(`• ${c.labelZh}：${c.currentValue} → ${c.incomingValue}`)
                           .fontSize(10)
                           .lineHeight(15)
                           .fontColor(this.palette().warnAmber)
@@ -967,7 +1201,7 @@ export struct SettingsTabView {
                       }, (tip: string, tIdx: number) => `btip_${tIdx}`)
 
                       Row({ space: 8 }) {
-                        Button('确认恢复配置')
+                        Button(this.t().settingsBackupConfirmRestoreBtn)
                           .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                           .fontSize(12)
                           .fontWeight(600)
@@ -977,10 +1211,10 @@ export struct SettingsTabView {
                           .layoutWeight(1)
                           .onClick(() => {
                             this.restoreInputDraft = '';
-                            this.onConfirmEncryptedRestore();
+                            this.onConfirmEncryptedRestore(this.backupMissingChoices.slice());
                           })
 
-                        Button('取消保留现状')
+                        Button(this.t().settingsBackupCancelRestoreBtn)
                           .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                           .fontSize(12)
                           .fontColor(this.palette().textMuted)
@@ -1009,13 +1243,13 @@ export struct SettingsTabView {
 
               Divider().color(this.palette().dividerColor).strokeWidth(0.5)
 
-              Text('分项清除本地历史记录（均保留已保存节点与分流设置）')
+              Text(this.t().settingsClearHistoryHint)
                 .fontSize(11)
                 .fontColor(this.palette().textMuted)
                 .width('100%')
 
               Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
-                Button('清除流量与会话')
+                Button(this.t().settingsClearTrafficBtn)
                   .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                   .fontSize(12)
                   .fontWeight(FontWeight.Medium)
@@ -1027,7 +1261,7 @@ export struct SettingsTabView {
                     this.confirmClearKind = this.confirmClearKind === 'traffic' ? '' : 'traffic';
                   })
 
-                Button('清除诊断日志')
+                Button(this.t().settingsClearLogsBtn)
                   .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                   .fontSize(12)
                   .fontWeight(FontWeight.Medium)
@@ -1039,7 +1273,7 @@ export struct SettingsTabView {
                     this.confirmClearKind = this.confirmClearKind === 'logs' ? '' : 'logs';
                   })
 
-                Button('清除延迟记录')
+                Button(this.t().settingsClearLatencyBtn)
                   .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                   .fontSize(12)
                   .fontWeight(FontWeight.Medium)
@@ -1061,7 +1295,7 @@ export struct SettingsTabView {
                     .fontColor(this.palette().errorRed)
                     .width('100%')
                   Row({ space: 8 }) {
-                    Button('确认清除')
+                    Button(this.t().settingsConfirmClearBtn)
                       .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                       .fontSize(12)
                       .fontWeight(600)
@@ -1080,7 +1314,7 @@ export struct SettingsTabView {
                           this.onClearLatencyHistory();
                         }
                       })
-                    Button('取消')
+                    Button(this.t().settingsCancelBtn)
                       .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                       .fontSize(12)
                       .fontColor(this.palette().textMuted)
@@ -1110,23 +1344,23 @@ export struct SettingsTabView {
 
           // Section 5: Open-Source Licenses & Corresponding Source Card (GPL-3.0-or-later compliance)
           Column({ space: 6 }) {
-            this.buildSectionEyebrow('关于与开源许可')
+            this.buildSectionEyebrow(this.t().settingsAboutTitle)
 
             Column({ space: 10 }) {
               Row({ space: 10 }) {
                 Column({ space: 3 }) {
-                  Text('开源许可与对应源码')
+                  Text(this.t().settingsLicensesTitle)
                     .fontSize(15)
                     .fontWeight(600)
                     .fontColor(this.palette().textPrimary)
-                  Text('GPL-3.0-or-later · sing-box v1.14.9 · MIT 离线规则包')
+                  Text(this.t().settingsLicensesDesc)
                     .fontSize(11)
                     .fontColor(this.palette().textMuted)
                 }
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
 
-                Text(this.showLicenseDetails ? '收起 ▴' : '详情 ▾')
+                Text(this.showLicenseDetails ? this.t().diagHidePreview : this.t().diagShowPreview)
                   .fontSize(12)
                   .fontWeight(600)
                   .fontColor(this.palette().glowBlue)
@@ -1137,7 +1371,7 @@ export struct SettingsTabView {
               .width('100%')
               .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
               .alignItems(VerticalAlign.Center)
-              .accessibilityText('展开或收起开源许可与对应源码说明')
+              .accessibilityText(this.t().settingsLicensesTitle)
               .onClick(() => {
                 this.showLicenseDetails = !this.showLicenseDetails;
               })
@@ -1180,7 +1414,7 @@ export struct SettingsTabView {
               .objectFit(ImageFit.Contain)
               .fillColor(this.palette().glowBlue)
               .margin({ top: 1 })
-            Text('上述功能的实际可用性取决于 HarmonyOS 的系统策略与设备设置，不提供、也不尝试绕过操作系统的限制。')
+            Text(this.t().settingsSystemLimitNote)
               .fontSize(12)
               .lineHeight(18)
               .fontColor(this.palette().textMuted)
@@ -1227,7 +1461,7 @@ export struct SettingsTabView {
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().textMuted)
-            Text('核心引擎：sing-box v1.14.9（GPL-3.0-or-later）')
+            Text(this.t().settingsCoreEngineFooter)
               .fontSize(11)
               .fontColor(this.palette().textHint)
           }

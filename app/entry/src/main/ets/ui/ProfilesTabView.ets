@@ -194,13 +194,14 @@ export struct ProfilesTabView {
   }
 
   private sortModeLabel(): string {
+    const b: LocalizedStringsBundle = this.t();
     if (this.sortMode === 'name') {
-      return '按名称';
+      return b.profilesSortName;
     }
     if (this.sortMode === 'latency') {
-      return '按延迟';
+      return b.profilesSortLatency;
     }
-    return '最近使用';
+    return b.profilesSortRecent;
   }
 
   private clearImportForm(): void {
@@ -501,22 +502,22 @@ export struct ProfilesTabView {
 
   private formatNodeLatencyPrimary(item: StoredProfileMeta): string {
     if (this.checkingLatencyProfileId === item.profileId) {
-      return '检测中';
+      return this.t().profilesLatencyTesting;
     }
     if (item.lastVerifiedLatencyMs > 0) {
-      return `已验证 ${item.lastVerifiedLatencyMs}ms`;
+      return `${this.t().profilesLatencyVerifiedPrefix} ${item.lastVerifiedLatencyMs}ms`;
     }
     const tcpMs: number = item.lastTcpLatencyMs !== undefined ? item.lastTcpLatencyMs : -1;
     if (tcpMs > 0) {
       return `TCP ${tcpMs}ms`;
     }
     if (item.lastTcpReachable === false) {
-      return 'TCP 不可达';
+      return this.t().profilesLatencyTcpUnreachable;
     }
     if (item.lastLatencyReachable === false) {
-      return '不可达';
+      return this.t().profilesLatencyUnreachable;
     }
-    return '未知';
+    return this.t().profilesLatencyUnknown;
   }
 
   private formatNodeLatencySecondary(item: StoredProfileMeta): string {
@@ -879,13 +880,13 @@ export struct ProfilesTabView {
   @Builder
   private buildRefreshDiffPreviewCard(diff: SubscriptionRefreshDiff) {
     Column({ space: 10 }) {
-      Text(`订阅更新差异预览 · ${diff.sourceName}`)
+      Text(`${this.t().profilesRefreshDiffTitle} · ${diff.sourceName}`)
         .fontSize(15)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette().textPrimary)
         .width('100%')
 
-      Text(`新增 +${diff.addedCount} · 更新 ~${diff.updatedCount} · 移除 -${diff.removedCount} · 未变化 ${diff.unchangedCount}${diff.duplicateOtherSourceCount > 0 ? ` · 与其他来源重复 ${diff.duplicateOtherSourceCount}` : ''}`)
+      Text(`+${diff.addedCount} · ~${diff.updatedCount} · -${diff.removedCount} · =${diff.unchangedCount}${diff.duplicateOtherSourceCount > 0 ? ` · dup ${diff.duplicateOtherSourceCount}` : ''}`)
         .fontSize(12)
         .fontWeight(600)
         .fontColor(this.palette().glowBlue)
@@ -893,7 +894,7 @@ export struct ProfilesTabView {
         .width('100%')
 
       if (diff.selectedProfileWillBeRemoved) {
-        Text('注意：当前选中的节点将被此次更新移除；若当前正在连接，确认前请先断开或切换节点。提交失败时将自动恢复原凭据与可用配置。')
+        Text(this.t().profilesRefreshSelectedRemovedWarn)
           .fontSize(11)
           .lineHeight(17)
           .fontColor(this.palette().warnAmber)
@@ -917,7 +918,7 @@ export struct ProfilesTabView {
       }
 
       if (diff.addedNames.length > 0) {
-        Text(`+ 新增：${diff.addedNames.slice(0, 4).join('、')}${diff.addedNames.length > 4 ? ` 等 ${diff.addedNames.length} 个` : ''}`)
+        Text(`+ ${diff.addedNames.slice(0, 4).join(', ')}${diff.addedNames.length > 4 ? ` (+${diff.addedNames.length - 4})` : ''}`)
           .fontSize(11)
           .lineHeight(16)
           .fontColor(this.palette().successGreen)
@@ -925,7 +926,7 @@ export struct ProfilesTabView {
       }
 
       if (diff.updatedNames.length > 0) {
-        Text(`~ 更新：${diff.updatedNames.slice(0, 4).join('、')}${diff.updatedNames.length > 4 ? ` 等 ${diff.updatedNames.length} 个` : ''}`)
+        Text(`~ ${diff.updatedNames.slice(0, 4).join(', ')}${diff.updatedNames.length > 4 ? ` (+${diff.updatedNames.length - 4})` : ''}`)
           .fontSize(11)
           .lineHeight(16)
           .fontColor(this.palette().glowBlue)
@@ -933,7 +934,7 @@ export struct ProfilesTabView {
       }
 
       if (diff.removedNames.length > 0) {
-        Text(`- 移除：${diff.removedNames.slice(0, 4).join('、')}${diff.removedNames.length > 4 ? ` 等 ${diff.removedNames.length} 个` : ''}`)
+        Text(`- ${diff.removedNames.slice(0, 4).join(', ')}${diff.removedNames.length > 4 ? ` (+${diff.removedNames.length - 4})` : ''}`)
           .fontSize(11)
           .lineHeight(16)
           .fontColor(this.palette().errorRed)
@@ -941,7 +942,7 @@ export struct ProfilesTabView {
       }
 
       Row({ space: 8 }) {
-        Button('确认提交更新')
+        Button(this.t().profilesRefreshConfirmBtn)
           .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
           .fontSize(12)
           .fontWeight(600)
@@ -949,12 +950,12 @@ export struct ProfilesTabView {
           .backgroundColor(this.palette().buttonBlue)
           .borderRadius(ThemeMetrics.PILL_RADIUS)
           .layoutWeight(1)
-          .accessibilityText('确认提交订阅更新')
+          .accessibilityText(this.t().profilesRefreshConfirmBtn)
           .onClick(() => {
             this.onConfirmSubscriptionRefresh();
           })
 
-        Button('取消保留原配置')
+        Button(this.t().profilesRefreshCancelBtn)
           .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
           .fontSize(12)
           .fontColor(this.palette().textSecondary)
@@ -962,7 +963,7 @@ export struct ProfilesTabView {
           .border({ width: 1, color: this.palette().borderHairline })
           .borderRadius(ThemeMetrics.PILL_RADIUS)
           .layoutWeight(1)
-          .accessibilityText('取消订阅更新并保留原配置')
+          .accessibilityText(this.t().profilesRefreshCancelBtn)
           .onClick(() => {
             this.onCancelSubscriptionRefresh();
           })
