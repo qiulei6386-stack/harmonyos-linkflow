@@ -1,4 +1,5 @@
 import { ConnectionState, SplitTunnelMode } from '../common/ProbeModels';
+import type { Ipv6TunnelCoverageState } from '../common/ProbeModels';
 import { CONSERVATIVE_BROWSER_BUNDLE } from '../common/SplitScopeFingerprint';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import type { ScopeSyncStatus } from '../core/ActiveScopeReceiptTracker';
@@ -51,8 +52,10 @@ import { LocaleManager } from '../core/LocaleManager';
 import type { LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
 import { LocalRoutePredictor } from '../core/LocalRoutePredictor';
 import type {
+  ActiveScopeAvailability,
   LocalRouteComparisonResult,
   LocalRoutePredictionResult,
+  LocalRouteRulePackContext,
   RoutePredictionAppInput,
   RoutePredictionScopeInput
 } from '../core/LocalRoutePredictor';
@@ -261,6 +264,12 @@ export struct SplitTunnelTabView {
   @Prop pendingContainerActionPreview: ContainerHostChangePreview | null = null;
   @Prop pendingSharedNodeConflict: AppTargetNodeConflictPreview | null = null;
   @Prop activeRouteScope: RoutePredictionScopeInput | null = null;
+  @Prop activeScopeAvailability: ActiveScopeAvailability = 'disconnected';
+  @Prop activePrimaryProfileId: string = '';
+  @Prop rulePackContext: LocalRouteRulePackContext | null = null;
+  @Prop activeRulePackContext: LocalRouteRulePackContext | null = null;
+  @Prop ipv6CoverageState: Ipv6TunnelCoverageState = 'disabled_ipv4_only';
+  @Prop ipv6CoverageNote: string = '';
 
   onRecheckConnection: () => void = () => {};
   onRefreshAppDiscovery: () => void = () => {};
@@ -378,7 +387,10 @@ export struct SplitTunnelTabView {
       ? this.routeCheckSelectedAppIdx
       : 0;
     const appInput: RoutePredictionAppInput = presets[idx];
-    const draftScope: RoutePredictionScopeInput = LocalRoutePredictor.fromEffectiveResolution(this.resolution);
+    const draftScope: RoutePredictionScopeInput = LocalRoutePredictor.fromEffectiveResolution(
+      this.resolution,
+      'disabled_ipv4_only'
+    );
     this.routeCheckResult = LocalRoutePredictor.compareActiveAndDraft(
       cleaned,
       appInput,
@@ -387,7 +399,11 @@ export struct SplitTunnelTabView {
       this.availableNodes,
       this.primaryProfileId,
       this.serviceGroups,
-      this.locale
+      this.locale,
+      this.rulePackContext,
+      this.activeScopeAvailability,
+      this.activePrimaryProfileId,
+      this.activeRulePackContext
     );
   }
 
@@ -1859,6 +1875,12 @@ export struct SplitTunnelTabView {
           .fontColor(this.palette().textHint)
           .width('100%')
       }
+      if (res.rulePackVersion.length > 0 || res.outboundTag.length > 0) {
+        Text(`${res.outboundTag.length > 0 ? `出口标识：${res.outboundTag}` : ''}${res.outboundTag.length > 0 && res.rulePackVersion.length > 0 ? ' · ' : ''}${res.rulePackVersion.length > 0 ? `规则包 v${res.rulePackVersion}` : ''}`)
+          .fontSize(10)
+          .fontColor(this.palette().textHint)
+          .width('100%')
+      }
       if (res.caveatSummary.length > 0) {
         Text(res.caveatSummary)
           .fontSize(11)
@@ -1888,6 +1910,14 @@ export struct SplitTunnelTabView {
         .lineHeight(17)
         .fontColor(this.palette().textMuted)
         .width('100%')
+
+      if (this.ipv6CoverageNote.length > 0) {
+        Text(this.ipv6CoverageNote)
+          .fontSize(11)
+          .lineHeight(16)
+          .fontColor(this.palette().textHint)
+          .width('100%')
+      }
 
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
         ForEach(this.getRoutePredictorPresets(), (preset: RoutePredictionAppInput, idx: number) => {
@@ -2143,7 +2173,7 @@ export struct SplitTunnelTabView {
                   .lineHeight(18)
                   .fontColor(this.palette().textSecondary)
                   .width('100%')
-                Text('边界说明：规则基于开源域名与 BGP IPv4/IPv6 数据，无法用域名精确证明应用国别；独立 DoH+ECH 或第三方共享 CDN 域名可能退化为按目标 IP 判断。')
+                Text(`边界说明：规则基于开源域名与 BGP IPv4/IPv6 数据，无法用域名精确证明应用国别；独立 DoH+ECH 或第三方共享 CDN 域名可能退化为按目标 IP 判断。${this.ipv6CoverageNote.length > 0 ? this.ipv6CoverageNote : ''}`)
                   .fontSize(10)
                   .lineHeight(16)
                   .fontColor(this.palette().textHint)

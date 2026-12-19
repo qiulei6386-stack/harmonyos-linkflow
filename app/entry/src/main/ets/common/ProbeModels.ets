@@ -355,6 +355,12 @@ export interface ExtensionRecoverySummary {
   lastFailureReason: string;
 }
 
+export type Ipv6TunnelCoverageState =
+  | 'disabled_ipv4_only'
+  | 'enabled_attached'
+  | 'unsupported_by_device'
+  | 'unknown';
+
 export interface ExtensionRuntimeSnapshot {
   generation: number;
   requestId: string;
@@ -366,6 +372,12 @@ export interface ExtensionRuntimeSnapshot {
   tunFd: number;
   previousTunFd: number;
   tunMtu?: number;
+  /** Whether the OS VpnConfig created for this session actually enabled IPv6 (acceptIpv6). */
+  appliedAcceptIpv6?: boolean;
+  /** Authoritative IPv6 tunnel coverage state for this session (never inferred from rule pack alone). */
+  ipv6CoverageState?: Ipv6TunnelCoverageState;
+  /** Monotonic sample sequence incremented each time Extension persists fresh core metrics. */
+  metricsSampleSeq?: number;
   protectProcessNetStatus: string;
   activeSplitMode: SplitTunnelMode;
   appliedSplitCount: number;

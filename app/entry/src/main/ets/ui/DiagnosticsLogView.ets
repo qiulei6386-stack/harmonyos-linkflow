@@ -23,6 +23,7 @@ export struct DiagnosticsLogView {
   @Prop events: Array<ProbeEvent> = [];
   @Prop @Watch('onExportedPathChanged') exportedPath: string = '';
   @Prop exportedPreviewJson: string = '';
+  @Prop ipv6CoverageNote: string = '';
 
   onBack: () => void = () => {};
   onExportAnonymous: () => void = () => {};
@@ -238,6 +239,26 @@ export struct DiagnosticsLogView {
       // Timeline List
       Scroll() {
         Column({ space: 10 }) {
+          if (this.ipv6CoverageNote.length > 0) {
+            Column({ space: 4 }) {
+              Text('IPv6 覆盖说明')
+                .fontSize(12)
+                .fontWeight(600)
+                .fontColor(this.palette().textPrimary)
+                .width('100%')
+              Text(this.ipv6CoverageNote)
+                .fontSize(11)
+                .lineHeight(17)
+                .fontColor(this.palette().textSecondary)
+                .width('100%')
+            }
+            .width('100%')
+            .padding(ThemeMetrics.CARD_PAD_COMPACT)
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderHairline })
+            .borderRadius(ThemeMetrics.CARD_RADIUS)
+          }
+
           if (this.filteredEvents().length === 0) {
             Column({ space: 8 }) {
               Row() {

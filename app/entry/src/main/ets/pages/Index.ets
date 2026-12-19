@@ -4,7 +4,7 @@ import {
   SplitTunnelMode,
   Stage1ProbePhase
 } from '../common/ProbeModels';
-import type { PowerSnapshot, ProbeEvent, VpnProbeSnapshot } from '../common/ProbeModels';
+import type { Ipv6TunnelCoverageState, PowerSnapshot, ProbeEvent, VpnProbeSnapshot } from '../common/ProbeModels';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import { AppSettingsStore } from '../core/AppSettingsStore';
 import type { AppSettingsDocument, AppThemeMode, AppThemePreference } from '../core/AppSettingsStore';
@@ -29,12 +29,17 @@ import type {
 } from '../core/EncryptedBackupService';
 import { PowerDrivenRefreshScheduler } from '../core/PowerDrivenRefreshScheduler';
 import type { AnonymousDiagnosticsExport } from '../core/ConnectionController';
+import { ConnectionDiagnostics } from '../core/ConnectionDiagnostics';
 import type { ConnectionVerificationStage, LayeredConnectionEvidence } from '../core/ConnectionDiagnostics';
 import type { ConnectionStateSnapshot } from '../core/ConnectionStateMachine';
 import { LocaleManager } from '../core/LocaleManager';
 import type { AppLanguagePreference, LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
 import { LocalRoutePredictor } from '../core/LocalRoutePredictor';
-import type { RoutePredictionScopeInput } from '../core/LocalRoutePredictor';
+import type {
+  ActiveScopeAvailability,
+  LocalRouteRulePackContext,
+  RoutePredictionScopeInput
+} from '../core/LocalRoutePredictor';
 import type { ClashRuleCommitPayload } from '../core/AirportSubscriptionParser';
 import { ProfileConfigManager } from '../core/ProfileConfigManager';
 import { ProfileImportParser } from '../core/ProfileImportParser';
@@ -301,6 +306,12 @@ struct Index {
   private appliedSplitSnapshot: SplitEditableSnapshot | null = null;
   private appliedSplitResolution: EffectiveSplitResolution | null = null;
   @State private activeRouteScope: RoutePredictionScopeInput | null = null;
+  @State private activeScopeAvailability: ActiveScopeAvailability = 'disconnected';
+  @State private activePrimaryProfileId: string = '';
+  @State private rulePackContext: LocalRouteRulePackContext | null = null;
+  @State private activeRulePackContext: LocalRouteRulePackContext | null = null;
+  @State private ipv6CoverageState: Ipv6TunnelCoverageState = 'disabled_ipv4_only';
+  @State private ipv6CoverageNote: string = '';
   @State private serviceGroupsDoc: ServiceGroupsDocument = SmartRoutingRules.createBuiltinServiceGroups();
   @State private rulePackStatus: RulePackStatus = {
     ready: true,
@@ -986,11 +997,18 @@ struct Index {
         receipt.active &&
         this.appliedSplitSnapshot === null &&
         this.splitStore !== null &&
-        (receipt.appliedScopeFingerprint.length === 0 ||
-          receipt.appliedScopeFingerprint === this.splitResolution.candidateScopeFingerprint)
+        receipt.appliedScopeFingerprint.length > 0 &&
+        receipt.appliedScopeFingerprint === this.splitResolution.candidateScopeFingerprint
       ) {
         this.appliedSplitSnapshot = this.splitStore.captureEditableSnapshot();
         this.appliedSplitResolution = this.splitResolution;
+        if (this.activeRulePackContext === null) {
+          this.activeRulePackContext = this.buildCurrentRulePackContext();
+        }
+        const liveProfileId: string = this.controller.getActiveSessionProfileId();
+        if (liveProfileId.length > 0) {
+          this.activePrimaryProfileId = liveProfileId;
+        }
       }
     } else if (
       smSnap.state === ConnectionState.DISCONNECTED ||
@@ -999,6 +1017,8 @@ struct Index {
     ) {
       this.appliedSplitSnapshot = null;
       this.appliedSplitResolution = null;
+      this.activeRulePackContext = null;
+      this.activePrimaryProfileId = '';
     }
     this.scopeSyncStatus = this.controller.getScopeSyncStatus(
       this.splitResolution,
@@ -1018,6 +1038,21 @@ struct Index {
     }
     this.updateQuickSurfaceStatusText();
     this.ensureForegroundDisplayTimerState();
+  }
+
+  private buildCurrentRulePackContext(): LocalRouteRulePackContext | null {
+    if (this.rulePackManager === null) {
+      return null;
+    }
+    const status: RulePackStatus = this.rulePackManager.getStatus();
+    return {
+      packVersion: status.activeVersion,
+      source: status.source,
+      verifiedSha256: status.verifiedSha256,
+      cnFullDomains: this.rulePackManager.getCnFullDomains().slice(),
+      cnDomainSuffixes: this.rulePackManager.getCnDomainSuffixes().slice(),
+      cnIpCidrs: this.rulePackManager.getCnIpCidrs().slice()
+    };
   }
 
   private getResolvedLocale(): ResolvedAppLocale {
@@ -1083,6 +1118,12 @@ struct Index {
     const knownMap: Map<string, string> = this.splitStore !== null
       ? this.splitStore.getKnownBundleNameMap()
       : new Map<string, string>();
+    const liveIpv6State: Ipv6TunnelCoverageState = this.controller !== null
+      ? this.controller.getRuntimeIpv6CoverageState()
+      : 'disabled_ipv4_only';
+    this.ipv6CoverageState = liveIpv6State;
+    this.ipv6CoverageNote = ConnectionDiagnostics.describeIpv6Boundary(liveIpv6State, this.getResolvedLocale());
+    this.rulePackContext = this.buildCurrentRulePackContext();
 
     this.draftPlainSummary = SplitPlainLanguagePresenter.buildPlainSummary(
       this.splitResolution,
@@ -1180,26 +1221,41 @@ struct Index {
       this.activePlainSummary = this.draftPlainSummary;
     }
 
-    if (
+    const sessionIsDisconnectedLike: boolean = !this.isVerifyingConnection &&
+      !this.isReattachTimedOut &&
+      (this.connState === ConnectionState.DISCONNECTED ||
+        this.connState === ConnectionState.FAILED ||
+        this.connState === ConnectionState.ACTION_REQUIRED);
+    if (sessionIsDisconnectedLike) {
+      this.activeRouteScope = null;
+      this.activeScopeAvailability = 'disconnected';
+    } else if (
       !this.isVerifyingConnection &&
       !this.isReattachTimedOut &&
       this.connState === ConnectionState.CONNECTED &&
       this.scopeSyncStatus.hasReceipt
     ) {
       if (this.appliedSplitResolution !== null) {
-        this.activeRouteScope = LocalRoutePredictor.fromEffectiveResolution(this.appliedSplitResolution);
+        this.activeRouteScope = LocalRoutePredictor.fromEffectiveResolution(
+          this.appliedSplitResolution,
+          liveIpv6State
+        );
+        this.activeScopeAvailability = 'available';
       } else if (this.appliedSplitSnapshot !== null && this.probeService !== null) {
         this.activeRouteScope = LocalRoutePredictor.fromEditableSnapshot(
           this.appliedSplitSnapshot,
-          this.probeService.getSelfBundleName()
+          this.probeService.getSelfBundleName(),
+          liveIpv6State
         );
-      } else if (!this.scopeSyncStatus.hasPendingChanges) {
-        this.activeRouteScope = LocalRoutePredictor.fromEffectiveResolution(this.splitResolution);
+        this.activeScopeAvailability = 'available';
       } else {
+        // Never substitute draft config when active session snapshot is unavailable!
         this.activeRouteScope = null;
+        this.activeScopeAvailability = 'unavailable_unknown';
       }
     } else {
       this.activeRouteScope = null;
+      this.activeScopeAvailability = 'unavailable_unknown';
     }
 
     this.pendingChangePreview = SplitPlainLanguagePresenter.buildPendingChangePreview(
@@ -1499,11 +1555,15 @@ struct Index {
       if (settledSnap.state === ConnectionState.CONNECTED && activeReceipt.active) {
         this.appliedSplitSnapshot = nextSnapSnapshot;
         this.appliedSplitResolution = splitRes;
+        this.activeRulePackContext = this.buildCurrentRulePackContext();
+        this.activePrimaryProfileId = resolved.profile.profileId;
         this.splitFeedbackText = '已重新连接，新分流设置已生效（尚未核实网页是否能正常打开）。';
         this.splitFeedbackError = false;
       } else {
         this.appliedSplitSnapshot = null;
         this.appliedSplitResolution = null;
+        this.activeRulePackContext = null;
+        this.activePrimaryProfileId = '';
         this.splitFeedbackText = settledSnap.errorMessage.length > 0
           ? `重新连接未完成，新设置尚未生效：${settledSnap.errorMessage}`
           : '重新连接尚未完成，新分流设置尚未生效，请查看首页连接状态。';
@@ -1620,6 +1680,7 @@ struct Index {
       // Remove any legacy plaintext draft left from earlier engineering probe builds
       this.controller.clearAuthorizedProfileDraft();
       const pendingAppliedSnapshot: SplitEditableSnapshot = this.splitStore.captureEditableSnapshot();
+      const pendingRulePack: LocalRouteRulePackContext | null = this.buildCurrentRulePackContext();
 
       const startSnap: ConnectionStateSnapshot = await this.controller.startFormalClientSession(
         resolved.profile,
@@ -1634,6 +1695,8 @@ struct Index {
       if (startSnap.state === ConnectionState.CONNECTED && this.controller.getActiveScopeReceipt().active) {
         this.appliedSplitSnapshot = pendingAppliedSnapshot;
         this.appliedSplitResolution = splitRes;
+        this.activeRulePackContext = pendingRulePack;
+        this.activePrimaryProfileId = resolved.profile.profileId;
       }
       this.syncRuntimeAndRefreshUi();
     } finally {
@@ -3008,6 +3071,7 @@ struct Index {
             events: this.logEvents,
             exportedPath: this.exportedReportPath,
             exportedPreviewJson: this.exportedPreviewJson,
+            ipv6CoverageNote: this.ipv6CoverageNote,
             onBack: () => {
               this.subPage = 'none';
             },
@@ -3063,6 +3127,7 @@ struct Index {
             isPhysicalOnline: this.isPhysicalOnline,
             isBusy: this.isBusy,
             isStoppingBusy: this.isStoppingBusy,
+            ipv6CoverageNote: this.ipv6CoverageNote,
             onToggleConnection: () => {
               void this.handleToggleConnection();
             },
@@ -3321,6 +3386,12 @@ struct Index {
             pendingContainerActionPreview: this.pendingContainerActionPreview,
             pendingSharedNodeConflict: this.pendingSharedNodeConflict,
             activeRouteScope: this.activeRouteScope,
+            activeScopeAvailability: this.activeScopeAvailability,
+            activePrimaryProfileId: this.activePrimaryProfileId,
+            rulePackContext: this.rulePackContext,
+            activeRulePackContext: this.activeRulePackContext,
+            ipv6CoverageState: this.ipv6CoverageState,
+            ipv6CoverageNote: this.ipv6CoverageNote,
             onRecheckConnection: () => {
               if (this.controller !== null) {
                 void this.controller.triggerManualReverifyNow().then(() => {

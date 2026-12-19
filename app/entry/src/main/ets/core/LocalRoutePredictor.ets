@@ -1,4 +1,5 @@
 import { SplitTunnelMode } from '../common/ProbeModels';
+import type { Ipv6TunnelCoverageState } from '../common/ProbeModels';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import type { ResolvedAppLocale } from './LocaleManager';
 import type { StoredProfileMeta } from './ProfileStore';
@@ -21,9 +22,23 @@ export type LocalRouteCategory =
   | 'predicted_direct'
   | 'predicted_primary_vpn'
   | 'predicted_dedicated_node'
+  | 'depends_on_dns_resolution'
+  | 'ipv6_not_captured'
+  | 'active_snapshot_unavailable'
   | 'blocked_invalid_node'
   | 'blocked_unconfirmed_scope'
   | 'blocked_invalid_scope';
+
+export type ActiveScopeAvailability = 'disconnected' | 'available' | 'unavailable_unknown';
+
+export interface LocalRouteRulePackContext {
+  packVersion: string;
+  source: 'active_sandbox' | 'bundled_offline' | 'builtin_fallback';
+  verifiedSha256: boolean;
+  cnFullDomains: Array<string>;
+  cnDomainSuffixes: Array<string>;
+  cnIpCidrs: Array<string>;
+}
 
 export interface RoutePredictionAppInput {
   label: string;
@@ -46,12 +61,17 @@ export interface RoutePredictionScopeInput {
   serviceNodeBindings: Array<AppServiceNodeBinding>;
   requiresScopeConfirmation: boolean;
   errorMessage: string;
+  ipv6CoverageState?: Ipv6TunnelCoverageState;
 }
 
 export interface LocalRoutePredictionResult {
   category: LocalRouteCategory;
   normalizedTarget: string;
   outboundLabel: string;
+  outboundTag: string;
+  dnsServerTag: string;
+  rulePackVersion: string;
+  usingFullRulePack: boolean;
   reasonSummary: string;
   dnsSummary: string;
   caveatSummary: string;
@@ -63,6 +83,7 @@ export interface LocalRoutePredictionResult {
 export interface LocalRouteComparisonResult {
   normalizedTarget: string;
   appLabel: string;
+  activeAvailability: ActiveScopeAvailability;
   activeResult: LocalRoutePredictionResult | null;
   draftResult: LocalRoutePredictionResult;
   differsFromActive: boolean;
@@ -88,9 +109,13 @@ const KNOWN_CONTAINER_BUNDLES: Array<string> = [
  *
  * Security & privacy guarantees:
  * - Zero network requests, zero DNS lookups, zero disk writes, zero logging of user-entered domains.
- * - Reuses SmartRoutingRules.evaluateTarget so predicted priority matches sing-box route & DNS order.
- * - Strictly separates OS app-scope capture from domain routing, and marks all outputs as local
- *   rule predictions rather than verified real-world egress.
+ * - Uses the SAME full offline CN domain/IP rule pack version as active sing-box config (never pretending
+ *   SmartRoutingRules's minimal fallback table is the active rule pack).
+ * - Aligns primary/dedicated outbound & DNS tags strictly with ProfileConfigManager.
+ * - Blocks with clear "暂不能连接" when primary or dedicated node is deleted/unavailable.
+ * - Marks unmatched smart-routing domains as "取决于解析结果" without sending any DNS query.
+ * - Reports IPv6 tunnel runtime truth honestly (rule-pack IPv6 entries do not mean IPv6 is captured).
+ * - Never substitutes draft configuration when active session snapshot is unavailable (displays "未知").
  */
 export class LocalRoutePredictor {
   public static normalizeTargetInput(raw: string): string {
@@ -130,7 +155,10 @@ export class LocalRoutePredictor {
     return text.replace(/^\.+/, '').replace(/\.+$/, '').trim();
   }
 
-  public static fromEffectiveResolution(res: EffectiveSplitResolution): RoutePredictionScopeInput {
+  public static fromEffectiveResolution(
+    res: EffectiveSplitResolution,
+    ipv6CoverageState: Ipv6TunnelCoverageState = 'disabled_ipv4_only'
+  ): RoutePredictionScopeInput {
     return {
       valid: res.valid,
       mode: res.mode,
@@ -144,13 +172,15 @@ export class LocalRoutePredictor {
       userProxyExactDomains: res.userProxyExactDomains !== undefined ? res.userProxyExactDomains.slice() : [],
       serviceNodeBindings: res.serviceNodeBindings !== undefined ? res.serviceNodeBindings.slice() : [],
       requiresScopeConfirmation: res.requiresScopeConfirmation,
-      errorMessage: res.errorMessage
+      errorMessage: res.errorMessage,
+      ipv6CoverageState: ipv6CoverageState
     };
   }
 
   public static fromEditableSnapshot(
     snap: SplitEditableSnapshot,
-    selfBundleName: string
+    selfBundleName: string,
+    ipv6CoverageState: Ipv6TunnelCoverageState = 'disabled_ipv4_only'
   ): RoutePredictionScopeInput {
     const trusted: Array<string> = [];
     const blocked: Array<string> = [];
@@ -225,18 +255,47 @@ export class LocalRoutePredictor {
       userProxyExactDomains: Array.isArray(snap.userProxyExactDomains) ? snap.userProxyExactDomains.slice() : [],
       serviceNodeBindings: bindings,
       requiresScopeConfirmation: false,
-      errorMessage: valid ? '' : '当前应用名单为空，无法建立连接。'
+      errorMessage: valid ? '' : '当前应用名单为空，无法建立连接。',
+      ipv6CoverageState: ipv6CoverageState
     };
   }
 
   public static getDisclosureText(locale: ResolvedAppLocale): string {
     if (locale === 'en') {
-      return 'Local rule prediction only — no network request is sent, your input is never saved or logged, and real egress still requires a live test.';
+      return 'Local rule prediction only — no network request or DNS query is sent, your input is never saved or logged, and real egress still requires a live test.';
     }
     if (locale === 'zh-Hant') {
-      return '僅依本機分流規則推算，未發起任何網路請求，不會儲存或記錄輸入的網址，亦不等同於實測真實出口。';
+      return '僅依本機分流規則推算，未發起任何網路或 DNS 請求，不會儲存或記錄輸入的網址，亦不等同於實測真實出口。';
     }
-    return '仅根据本地分流规则推算，未发起任何网络请求，不会保存或记录输入的网址，也不等同于实测真实出口。';
+    return '仅根据本地分流规则推算，未发起任何网络或 DNS 请求，不会保存或记录输入的网址，也不等同于实测真实出口。';
+  }
+
+  public static buildUnavailableActiveResult(
+    normalizedTarget: string,
+    locale: ResolvedAppLocale = 'zh-Hans',
+    rulePackVersion: string = ''
+  ): LocalRoutePredictionResult {
+    return {
+      category: 'active_snapshot_unavailable',
+      normalizedTarget: normalizedTarget,
+      outboundLabel: locale === 'en'
+        ? 'Active configuration unknown'
+        : (locale === 'zh-Hant' ? '目前生效配置未知' : '当前生效配置未知'),
+      outboundTag: '',
+      dnsServerTag: '',
+      rulePackVersion: rulePackVersion,
+      usingFullRulePack: false,
+      reasonSummary: locale === 'en'
+        ? 'The live session configuration snapshot is currently unavailable; draft edits are never shown as active.'
+        : (locale === 'zh-Hant'
+          ? '暫未取得目前會話的實際生效配置，不會用未生效草稿替代顯示，請先重新核對或重新連線。'
+          : '暂未取得当前会话的实际生效配置，不会用未生效草稿替代显示；请先核对连接或重新连接。'),
+      dnsSummary: '',
+      caveatSummary: '',
+      assignedProfileId: '',
+      assignedProfileName: '',
+      priorityLayer: 'active_snapshot_unavailable'
+    };
   }
 
   public static predictSingle(
@@ -246,22 +305,39 @@ export class LocalRoutePredictor {
     availableNodes: Array<StoredProfileMeta>,
     primaryProfileId: string,
     serviceDoc: ServiceGroupsDocument = SmartRoutingRules.createBuiltinServiceGroups(),
-    locale: ResolvedAppLocale = 'zh-Hans'
+    locale: ResolvedAppLocale = 'zh-Hans',
+    rulePack: LocalRouteRulePackContext | null = null
   ): LocalRoutePredictionResult {
     const target: string = LocalRoutePredictor.normalizeTargetInput(rawTarget);
     const nodeNameMap: Map<string, string> = new Map<string, string>();
     for (let i = 0; i < availableNodes.length; i++) {
       nodeNameMap.set(availableNodes[i].profileId, availableNodes[i].name);
     }
-    const primaryName: string = primaryProfileId.length > 0 && nodeNameMap.has(primaryProfileId)
-      ? (nodeNameMap.get(primaryProfileId) as string)
+    const trimmedPrimaryId: string = primaryProfileId.trim();
+    const hasValidPrimary: boolean = trimmedPrimaryId.length > 0 && nodeNameMap.has(trimmedPrimaryId);
+    const primaryName: string = hasValidPrimary
+      ? (nodeNameMap.get(trimmedPrimaryId) as string)
       : (locale === 'en' ? 'Primary Node' : (locale === 'zh-Hant' ? '目前主節點' : '当前主节点'));
+
+    const hasFullPackData: boolean = rulePack !== null &&
+      (rulePack.cnFullDomains.length > 0 || rulePack.cnDomainSuffixes.length > 0 || rulePack.cnIpCidrs.length > 0);
+    const usingFullRulePack: boolean = hasFullPackData && rulePack !== null && rulePack.source !== 'builtin_fallback';
+    const rulePackVersion: string = rulePack !== null && rulePack.packVersion.trim().length > 0
+      ? rulePack.packVersion.trim()
+      : 'builtin-fallback';
+    const ipv6State: Ipv6TunnelCoverageState = scope.ipv6CoverageState !== undefined
+      ? scope.ipv6CoverageState
+      : 'disabled_ipv4_only';
 
     if (!scope.valid) {
       return {
         category: 'blocked_invalid_scope',
         normalizedTarget: target,
-        outboundLabel: locale === 'en' ? 'Blocked (invalid app scope)' : (locale === 'zh-Hant' ? '無法連線（應用範圍無效）' : '无法连接（应用范围无效）'),
+        outboundLabel: locale === 'en' ? 'Blocked (invalid app scope)' : (locale === 'zh-Hant' ? '暫不能連線（應用範圍無效）' : '暂不能连接（应用范围无效）'),
+        outboundTag: '',
+        dnsServerTag: '',
+        rulePackVersion: rulePackVersion,
+        usingFullRulePack: usingFullRulePack,
         reasonSummary: scope.errorMessage.length > 0
           ? scope.errorMessage
           : (locale === 'en' ? 'Selected app list is empty.' : '当前未选择任何应用，连接会被阻止。'),
@@ -270,6 +346,30 @@ export class LocalRoutePredictor {
         assignedProfileId: '',
         assignedProfileName: '',
         priorityLayer: 'invalid_scope'
+      };
+    }
+
+    if (!hasValidPrimary) {
+      return {
+        category: 'blocked_invalid_node',
+        normalizedTarget: target,
+        outboundLabel: locale === 'en'
+          ? 'Cannot connect · Primary node missing or unavailable'
+          : (locale === 'zh-Hant' ? '暫不能連線 · 主節點已刪除或不可用' : '暂不能连接 · 主节点已删除或不可用'),
+        outboundTag: '',
+        dnsServerTag: '',
+        rulePackVersion: rulePackVersion,
+        usingFullRulePack: usingFullRulePack,
+        reasonSummary: locale === 'en'
+          ? 'The selected primary node no longer exists or is unavailable; connection is blocked instead of silently falling back to direct.'
+          : (locale === 'zh-Hant'
+            ? '目前主節點已刪除或尚未選擇有效節點，暫不能建立連線，也不會靜默直連。'
+            : '当前主节点已删除或尚未选择有效节点，暂不能建立连接，也不会悄悄直连。'),
+        dnsSummary: '',
+        caveatSummary: '',
+        assignedProfileId: trimmedPrimaryId,
+        assignedProfileName: '',
+        priorityLayer: 'invalid_primary_node'
       };
     }
 
@@ -291,6 +391,10 @@ export class LocalRoutePredictor {
         category: 'outside_app_scope',
         normalizedTarget: target,
         outboundLabel: locale === 'en' ? 'Direct (outside VPN app scope)' : (locale === 'zh-Hant' ? '直接上網（未納入 VPN 名單）' : '直接上网（未纳入 VPN 名单）'),
+        outboundTag: 'system_direct',
+        dnsServerTag: 'system_dns',
+        rulePackVersion: rulePackVersion,
+        usingFullRulePack: usingFullRulePack,
         reasonSummary: reason,
         dnsSummary: locale === 'en' ? 'System DNS' : (locale === 'zh-Hant' ? '系統 DNS' : '系统 DNS'),
         caveatSummary: '',
@@ -300,16 +404,79 @@ export class LocalRoutePredictor {
       };
     }
 
-    // 2. Domain / IP Routing Layer Check using exact SmartRoutingRules precedence
+    // 2. Literal IPv6 runtime coverage guard (rule pack containing IPv6 CIDRs does NOT mean TUN captures IPv6!)
+    const isIpv4: boolean = SmartRoutingRules.parseIpv4ToUint32(target) !== null;
+    const isIpv6: boolean = !isIpv4 && SmartRoutingRules.expandIpv6ToWords(target) !== null;
+    const isIp: boolean = isIpv4 || isIpv6;
+    if (isIpv6 && ipv6State !== 'enabled_attached') {
+      const label: string = ipv6State === 'unsupported_by_device'
+        ? (locale === 'en'
+          ? 'IPv6 not handled by VPN (device unsupported)'
+          : (locale === 'zh-Hant' ? 'IPv6 未經 VPN（裝置不支援）' : 'IPv6 未经 VPN（设备或系统不支持）'))
+        : (ipv6State === 'unknown'
+          ? (locale === 'en'
+            ? 'IPv6 route unknown (tunnel IPv6 state unconfirmed)'
+            : (locale === 'zh-Hant' ? 'IPv6 出口未知（目前隧道 IPv6 狀態未確認）' : 'IPv6 出口未知（当前隧道 IPv6 状态未确认）'))
+          : (locale === 'en'
+            ? 'IPv6 not handled by VPN (tunnel is IPv4-only)'
+            : (locale === 'zh-Hant' ? 'IPv6 未經 VPN（目前隧道僅處理 IPv4）' : 'IPv6 未经 VPN（当前隧道仅处理 IPv4）')));
+      const reason: string = ipv6State === 'unknown'
+        ? (locale === 'en'
+          ? 'Current tunnel IPv6 state is unknown; IPv6 entries in the rule pack alone cannot determine this target route.'
+          : (locale === 'zh-Hant'
+            ? '目前尚未確認隧道是否啟用 IPv6，不能僅憑規則包中的 IPv6 條目判斷此位址出口。'
+            : '当前尚未确认隧道是否启用 IPv6，不能仅凭规则包中的 IPv6 条目判断此地址出口。'))
+        : (locale === 'en'
+          ? 'The VPN tunnel does not enable IPv6 capture (rule-pack IPv6 entries do not expand capture); this IPv6 target will not enter the tunnel.'
+          : (locale === 'zh-Hant'
+            ? '目前隧道未啟用 IPv6（規則包包含 IPv6 條目不代表本次已處理 IPv6 流量），此 IPv6 位址不會進入隧道，也不會自動擴大範圍。'
+            : '当前隧道未启用 IPv6（规则包包含 IPv6 条目不代表本次已处理 IPv6 流量），此 IPv6 地址不会进入隧道，也不会自动扩大范围。'));
+      return {
+        category: 'ipv6_not_captured',
+        normalizedTarget: target,
+        outboundLabel: label,
+        outboundTag: ipv6State === 'unknown' ? '' : 'system_direct',
+        dnsServerTag: ipv6State === 'unknown' ? '' : 'system_dns',
+        rulePackVersion: rulePackVersion,
+        usingFullRulePack: usingFullRulePack,
+        reasonSummary: reason,
+        dnsSummary: ipv6State === 'unknown'
+          ? (locale === 'en' ? 'Unknown' : '未知')
+          : (locale === 'en' ? 'System DNS' : (locale === 'zh-Hant' ? '系統 DNS' : '系统 DNS')),
+        caveatSummary: locale === 'en'
+          ? 'Rule-pack IPv6 entries are only applied if the active tunnel enables IPv6.'
+          : (locale === 'zh-Hant'
+            ? '規則包中的 IPv6 規則僅在實際啟用 IPv6 隧道時才會生效。'
+            : '规则包中的 IPv6 规则仅在实际启用 IPv6 隧道时才会生效。'),
+        assignedProfileId: '',
+        assignedProfileName: '',
+        priorityLayer: 'ipv6_not_captured'
+      };
+    }
+
+    // 3. Domain / IP Routing Layer Check using exact SmartRoutingRules precedence & ProfileConfigManager tags
     const assignments: Array<ServiceOutboundAssignment> = [];
+    let firstMissingDedicatedId: string = '';
+    let firstMissingDedicatedName: string = '';
     for (let i = 0; i < scope.serviceNodeBindings.length; i++) {
       const b: AppServiceNodeBinding = scope.serviceNodeBindings[i];
+      const pid: string = b.profileId.trim();
+      if (pid.length === 0) {
+        continue;
+      }
+      const isPrimaryBinding: boolean = pid === trimmedPrimaryId;
+      if (!isPrimaryBinding && !nodeNameMap.has(pid) && firstMissingDedicatedId.length === 0) {
+        firstMissingDedicatedId = pid;
+        firstMissingDedicatedName = b.profileName.trim().length > 0 ? b.profileName.trim() : pid;
+      }
       assignments.push({
         serviceId: b.serviceId,
-        profileId: b.profileId,
-        profileName: b.profileName,
-        outboundTag: b.outboundTag,
-        dnsServerTag: b.dnsServerTag
+        profileId: pid,
+        profileName: isPrimaryBinding
+          ? primaryName
+          : (nodeNameMap.has(pid) ? (nodeNameMap.get(pid) as string) : b.profileName),
+        outboundTag: isPrimaryBinding ? 'proxy' : SmartRoutingRules.buildOutboundTagForProfile(pid),
+        dnsServerTag: isPrimaryBinding ? 'dns-remote' : SmartRoutingRules.buildDnsTagForProfile(pid)
       });
     }
     const selection: SmartRoutingSelection = {
@@ -319,11 +486,21 @@ export class LocalRoutePredictor {
       userProxyDomains: scope.userProxyDomains.slice(),
       userDirectExactDomains: scope.userDirectExactDomains.slice(),
       userProxyExactDomains: scope.userProxyExactDomains.slice(),
-      enableIpv6Rules: true,
+      enableIpv6Rules: ipv6State === 'enabled_attached',
       serviceOutboundAssignments: assignments
     };
 
-    const evalRes: RoutingEvaluationResult = SmartRoutingRules.evaluateTarget(target, selection, serviceDoc);
+    const evalRes: RoutingEvaluationResult = hasFullPackData && rulePack !== null
+      ? SmartRoutingRules.evaluateTarget(
+        target,
+        selection,
+        serviceDoc,
+        rulePack.cnFullDomains,
+        rulePack.cnDomainSuffixes,
+        rulePack.cnIpCidrs
+      )
+      : SmartRoutingRules.evaluateTarget(target, selection, serviceDoc);
+
     const caveats: Array<string> = [];
     if (appInput.isContainerHost === true) {
       caveats.push(locale === 'en'
@@ -339,9 +516,29 @@ export class LocalRoutePredictor {
           ? '僅影響在已選瀏覽器或容器內開啟此網站，不代表獨立 App 本身。'
           : '只影响在已选浏览器或容器内打开该网站，不代表独立 App 本身。'));
     }
+    if (!isIp && ipv6State !== 'enabled_attached') {
+      caveats.push(ipv6State === 'unknown'
+        ? (locale === 'en'
+          ? 'Tunnel IPv6 coverage is currently unknown; if this domain resolves and connects over IPv6, routing cannot be confirmed locally.'
+          : (locale === 'zh-Hant'
+            ? '目前隧道 IPv6 狀態未知，若此網域經由 IPv6 連線，無法僅憑規則確定出口。'
+            : '当前隧道 IPv6 状态未知，若此域名通过 IPv6 连接，无法仅凭规则确定出口。'))
+        : (locale === 'en'
+          ? 'Current tunnel handles IPv4 only; IPv6 connections for this domain will not enter the VPN tunnel.'
+          : (locale === 'zh-Hant'
+            ? '目前隧道僅處理 IPv4，若此網域改走 IPv6 連線則不會進入隧道。'
+            : '当前隧道仅处理 IPv4，若此域名改走 IPv6 连接则不会进入隧道。')));
+    }
+    if (!usingFullRulePack && scope.routingPolicy !== 'global_proxy') {
+      caveats.push(locale === 'en'
+        ? 'Full offline China rule pack is not loaded; only the minimal built-in list was checked.'
+        : (locale === 'zh-Hant'
+          ? '目前未載入完整本機國內規則包，僅依內建精簡清單推算。'
+          : '当前未加载完整本地国内规则包，仅按内置精简清单推算。'));
+    }
 
     const assignedId: string = evalRes.assignedProfileId !== undefined ? evalRes.assignedProfileId.trim() : '';
-    if (assignedId.length > 0 && assignedId !== primaryProfileId && !nodeNameMap.has(assignedId)) {
+    if (assignedId.length > 0 && assignedId !== trimmedPrimaryId && !nodeNameMap.has(assignedId)) {
       const missingName: string = evalRes.assignedProfileName !== undefined && evalRes.assignedProfileName.length > 0
         ? evalRes.assignedProfileName
         : assignedId;
@@ -349,10 +546,14 @@ export class LocalRoutePredictor {
         category: 'blocked_invalid_node',
         normalizedTarget: target,
         outboundLabel: locale === 'en'
-          ? `Blocked · Assigned node missing (${missingName})`
+          ? `Cannot connect · Assigned node missing (${missingName})`
           : (locale === 'zh-Hant'
-            ? `已阻止連線 · 指定節點「${missingName}」不可用`
-            : `已阻止连接 · 指定节点「${missingName}」不可用`),
+            ? `暫不能連線 · 指定節點「${missingName}」不可用`
+            : `暂不能连接 · 指定节点「${missingName}」不可用`),
+        outboundTag: '',
+        dnsServerTag: '',
+        rulePackVersion: rulePackVersion,
+        usingFullRulePack: usingFullRulePack,
         reasonSummary: locale === 'en'
           ? 'The dedicated node assigned to this rule no longer exists; LinkFlow blocks connection instead of silently falling back to direct.'
           : (locale === 'zh-Hant'
@@ -366,31 +567,117 @@ export class LocalRoutePredictor {
       };
     }
 
-    const reasonText: string = LocalRoutePredictor.formatLayerReason(evalRes, locale);
-    const dnsText: string = evalRes.dnsServer === 'dns-direct'
-      ? (locale === 'en' ? 'Local direct DNS' : (locale === 'zh-Hant' ? '本機直連 DNS' : '本地直连 DNS'))
-      : (locale === 'en' ? 'Remote proxy DNS' : (locale === 'zh-Hant' ? '遠端代理 DNS' : '远端代理 DNS'));
+    if (firstMissingDedicatedId.length > 0) {
+      return {
+        category: 'blocked_invalid_node',
+        normalizedTarget: target,
+        outboundLabel: locale === 'en'
+          ? `Cannot connect · Dedicated node missing (${firstMissingDedicatedName})`
+          : (locale === 'zh-Hant'
+            ? `暫不能連線 · 另有指定節點「${firstMissingDedicatedName}」已刪除`
+            : `暂不能连接 · 配置中指定节点「${firstMissingDedicatedName}」已删除`),
+        outboundTag: '',
+        dnsServerTag: '',
+        rulePackVersion: rulePackVersion,
+        usingFullRulePack: usingFullRulePack,
+        reasonSummary: locale === 'en'
+          ? 'Another enabled service rule still references a deleted dedicated node, so sing-box config build is blocked until you rebind or clear it.'
+          : (locale === 'zh-Hant'
+            ? '分流配置中仍有規則綁定已刪除的專用節點，啟動時會被阻止，請先更換節點或改回自動。'
+            : '分流配置中仍有规则绑定已删除的专用节点，启动时会被阻止，请先更换节点或改回自动。'),
+        dnsSummary: '',
+        caveatSummary: caveats.join(' '),
+        assignedProfileId: firstMissingDedicatedId,
+        assignedProfileName: firstMissingDedicatedName,
+        priorityLayer: 'invalid_dedicated_node'
+      };
+    }
+
+    const isDedicatedMatch: boolean = assignedId.length > 0 &&
+      assignedId !== trimmedPrimaryId &&
+      nodeNameMap.has(assignedId);
+    const alignedOutboundTag: string = evalRes.outbound === 'direct'
+      ? 'direct'
+      : (isDedicatedMatch ? SmartRoutingRules.buildOutboundTagForProfile(assignedId) : 'proxy');
+    const alignedDnsTag: string = evalRes.outbound === 'direct'
+      ? 'dns-direct'
+      : (isDedicatedMatch ? SmartRoutingRules.buildDnsTagForProfile(assignedId) : 'dns-remote');
+
+    const isDnsDependentSmartDomain: boolean = scope.routingPolicy === 'overseas_proxy' &&
+      evalRes.priorityLayer === 'fallback_proxy' &&
+      !isIp &&
+      target.length > 0;
+
+    const reasonText: string = isDnsDependentSmartDomain
+      ? (locale === 'en'
+        ? 'Not matched in the local domain table; at runtime sing-box checks the resolved IP against the China IP list (China IP goes direct, overseas IP uses primary node). No network or DNS query was sent.'
+        : (locale === 'zh-Hant'
+          ? '未命中本機固定網域名單；實際連線時會依解析出的 IP 判斷（國內 IP 直連，境外 IP 走主節點），目前僅本機推算，未發起任何網路或 DNS 請求。'
+          : '未命中本地固定域名表；实际连接时会按解析出的 IP 判断（国内 IP 直连，境外 IP 走主节点），当前仅本地推算，未发起任何网络或 DNS 请求。'))
+      : LocalRoutePredictor.formatLayerReason(evalRes, locale);
+
+    const dnsText: string = isDnsDependentSmartDomain
+      ? (locale === 'en'
+        ? 'Depends on DNS resolution (dns-remote -> dns-direct if China IP)'
+        : (locale === 'zh-Hant'
+          ? '取決於解析結果（先經 dns-remote，命中國內 IP 改用 dns-direct）'
+          : '取决于解析结果（先用 dns-remote，命中国内 IP 改用 dns-direct）'))
+      : (alignedDnsTag === 'dns-direct'
+        ? (locale === 'en' ? 'Local direct DNS (dns-direct)' : (locale === 'zh-Hant' ? '本機直連 DNS（dns-direct）' : '本地直连 DNS（dns-direct）'))
+        : (isDedicatedMatch
+          ? (locale === 'en'
+            ? `Dedicated remote DNS (${alignedDnsTag})`
+            : (locale === 'zh-Hant' ? `指定節點遠端 DNS（${alignedDnsTag}）` : `指定节点远端 DNS（${alignedDnsTag}）`))
+          : (locale === 'en' ? 'Remote proxy DNS (dns-remote)' : (locale === 'zh-Hant' ? '遠端代理 DNS（dns-remote）' : '远端代理 DNS（dns-remote）'))));
 
     if (scope.requiresScopeConfirmation) {
-      const previewDest: string = evalRes.outbound === 'direct'
-        ? (locale === 'en' ? 'Direct' : (locale === 'zh-Hant' ? '直連' : '直连'))
-        : (assignedId.length > 0 && nodeNameMap.has(assignedId)
-          ? (nodeNameMap.get(assignedId) as string)
-          : primaryName);
+      const previewDest: string = isDnsDependentSmartDomain
+        ? (locale === 'en' ? 'Depends on DNS resolution' : (locale === 'zh-Hant' ? '取決於解析結果' : '取决于解析结果'))
+        : (evalRes.outbound === 'direct'
+          ? (locale === 'en' ? 'Direct' : (locale === 'zh-Hant' ? '直連' : '直连'))
+          : (isDedicatedMatch
+            ? (nodeNameMap.get(assignedId) as string)
+            : primaryName));
       return {
         category: 'blocked_unconfirmed_scope',
         normalizedTarget: target,
         outboundLabel: locale === 'en'
           ? `Needs confirmation · Would use ${previewDest}`
           : (locale === 'zh-Hant'
-            ? `需確認範圍 · 確認後預計走 ${previewDest}`
-            : `需先确认范围 · 确认后预计走 ${previewDest}`),
+            ? `需確認範圍 · 確認後預計：${previewDest}`
+            : `需先确认范围 · 确认后预计：${previewDest}`),
+        outboundTag: alignedOutboundTag,
+        dnsServerTag: alignedDnsTag,
+        rulePackVersion: rulePackVersion,
+        usingFullRulePack: usingFullRulePack,
         reasonSummary: reasonText,
         dnsSummary: dnsText,
         caveatSummary: caveats.join(' '),
-        assignedProfileId: assignedId,
-        assignedProfileName: assignedId.length > 0 && nodeNameMap.has(assignedId) ? (nodeNameMap.get(assignedId) as string) : '',
+        assignedProfileId: isDedicatedMatch ? assignedId : '',
+        assignedProfileName: isDedicatedMatch ? (nodeNameMap.get(assignedId) as string) : '',
         priorityLayer: evalRes.priorityLayer
+      };
+    }
+
+    if (isDnsDependentSmartDomain) {
+      return {
+        category: 'depends_on_dns_resolution',
+        normalizedTarget: target,
+        outboundLabel: locale === 'en'
+          ? `Depends on DNS resolution (Direct for CN IP / ${primaryName} otherwise)`
+          : (locale === 'zh-Hant'
+            ? `取決於解析結果（國內 IP 直連 / 其餘走 ${primaryName}）`
+            : `取决于解析结果（国内 IP 直连 / 其余走 ${primaryName}）`),
+        outboundTag: 'proxy',
+        dnsServerTag: 'dns-remote',
+        rulePackVersion: rulePackVersion,
+        usingFullRulePack: usingFullRulePack,
+        reasonSummary: reasonText,
+        dnsSummary: dnsText,
+        caveatSummary: caveats.join(' '),
+        assignedProfileId: trimmedPrimaryId,
+        assignedProfileName: primaryName,
+        priorityLayer: 'depends_on_dns_resolution'
       };
     }
 
@@ -399,6 +686,10 @@ export class LocalRoutePredictor {
         category: 'predicted_direct',
         normalizedTarget: target,
         outboundLabel: locale === 'en' ? 'Direct (no VPN)' : (locale === 'zh-Hant' ? '直接連線（不走 VPN）' : '直接连接（不走 VPN）'),
+        outboundTag: 'direct',
+        dnsServerTag: 'dns-direct',
+        rulePackVersion: rulePackVersion,
+        usingFullRulePack: usingFullRulePack,
         reasonSummary: reasonText,
         dnsSummary: dnsText,
         caveatSummary: caveats.join(' '),
@@ -408,7 +699,7 @@ export class LocalRoutePredictor {
       };
     }
 
-    if (assignedId.length > 0 && assignedId !== primaryProfileId && nodeNameMap.has(assignedId)) {
+    if (isDedicatedMatch) {
       const dedName: string = nodeNameMap.get(assignedId) as string;
       return {
         category: 'predicted_dedicated_node',
@@ -416,6 +707,10 @@ export class LocalRoutePredictor {
         outboundLabel: locale === 'en'
           ? `Dedicated Node · ${dedName}`
           : (locale === 'zh-Hant' ? `指定節點 · ${dedName}` : `指定节点 · ${dedName}`),
+        outboundTag: alignedOutboundTag,
+        dnsServerTag: alignedDnsTag,
+        rulePackVersion: rulePackVersion,
+        usingFullRulePack: usingFullRulePack,
         reasonSummary: reasonText,
         dnsSummary: dnsText,
         caveatSummary: caveats.join(' '),
@@ -431,10 +726,14 @@ export class LocalRoutePredictor {
       outboundLabel: locale === 'en'
         ? `Primary VPN · ${primaryName}`
         : (locale === 'zh-Hant' ? `主節點 VPN · ${primaryName}` : `主节点 VPN · ${primaryName}`),
+      outboundTag: 'proxy',
+      dnsServerTag: 'dns-remote',
+      rulePackVersion: rulePackVersion,
+      usingFullRulePack: usingFullRulePack,
       reasonSummary: reasonText,
       dnsSummary: dnsText,
       caveatSummary: caveats.join(' '),
-      assignedProfileId: primaryProfileId,
+      assignedProfileId: trimmedPrimaryId,
       assignedProfileName: primaryName,
       priorityLayer: evalRes.priorityLayer
     };
@@ -448,8 +747,15 @@ export class LocalRoutePredictor {
     availableNodes: Array<StoredProfileMeta>,
     primaryProfileId: string,
     serviceDoc: ServiceGroupsDocument = SmartRoutingRules.createBuiltinServiceGroups(),
-    locale: ResolvedAppLocale = 'zh-Hans'
+    locale: ResolvedAppLocale = 'zh-Hans',
+    rulePack: LocalRouteRulePackContext | null = null,
+    activeAvailability?: ActiveScopeAvailability,
+    activePrimaryProfileId?: string,
+    activeRulePack?: LocalRouteRulePackContext | null
   ): LocalRouteComparisonResult {
+    const resolvedAvailability: ActiveScopeAvailability = activeAvailability !== undefined
+      ? activeAvailability
+      : (activeScope !== null ? 'available' : 'disconnected');
     const draftResult: LocalRoutePredictionResult = LocalRoutePredictor.predictSingle(
       rawTarget,
       appInput,
@@ -457,27 +763,50 @@ export class LocalRoutePredictor {
       availableNodes,
       primaryProfileId,
       serviceDoc,
-      locale
+      locale,
+      rulePack
     );
-    const activeResult: LocalRoutePredictionResult | null = activeScope !== null
-      ? LocalRoutePredictor.predictSingle(
+    let activeResult: LocalRoutePredictionResult | null = null;
+    if (resolvedAvailability === 'unavailable_unknown') {
+      const activeVer: string = activeRulePack !== undefined && activeRulePack !== null
+        ? activeRulePack.packVersion
+        : (rulePack !== null ? rulePack.packVersion : '');
+      activeResult = LocalRoutePredictor.buildUnavailableActiveResult(
+        draftResult.normalizedTarget,
+        locale,
+        activeVer
+      );
+    } else if (resolvedAvailability === 'available' && activeScope !== null) {
+      const effectiveActivePrimary: string = activePrimaryProfileId !== undefined && activePrimaryProfileId.trim().length > 0
+        ? activePrimaryProfileId
+        : primaryProfileId;
+      const effectiveActivePack: LocalRouteRulePackContext | null = activeRulePack !== undefined
+        ? activeRulePack
+        : rulePack;
+      activeResult = LocalRoutePredictor.predictSingle(
         rawTarget,
         appInput,
         activeScope,
         availableNodes,
-        primaryProfileId,
+        effectiveActivePrimary,
         serviceDoc,
-        locale
-      )
-      : null;
+        locale,
+        effectiveActivePack
+      );
+    }
+
     const differsFromActive: boolean = activeResult !== null && (
+      activeResult.category === 'active_snapshot_unavailable' ||
       activeResult.category !== draftResult.category ||
       activeResult.assignedProfileId !== draftResult.assignedProfileId ||
+      activeResult.outboundTag !== draftResult.outboundTag ||
+      activeResult.dnsServerTag !== draftResult.dnsServerTag ||
       activeResult.priorityLayer !== draftResult.priorityLayer
     );
     return {
       normalizedTarget: draftResult.normalizedTarget,
       appLabel: appInput.label,
+      activeAvailability: resolvedAvailability,
       activeResult: activeResult,
       draftResult: draftResult,
       differsFromActive: differsFromActive,
@@ -536,11 +865,11 @@ export class LocalRoutePredictor {
           return 'Matched configured service routing rule';
         case 'cn_direct_domain':
         case 'cn_direct_ip':
-          return 'Matched local China direct rule list';
+          return 'Matched local China direct rule pack';
         case 'fallback_direct':
           return 'Unmatched target goes direct under selected-sites-only mode';
         default:
-          return 'Unmatched overseas target uses VPN under smart routing';
+          return 'Unmatched target uses primary VPN under current mode';
       }
     }
     if (locale === 'zh-Hant') {
@@ -555,11 +884,11 @@ export class LocalRoutePredictor {
           return '命中已開啟的常用服務分流規則';
         case 'cn_direct_domain':
         case 'cn_direct_ip':
-          return '命中本機國內直連規則庫';
+          return '命中本機國內直連規則包';
         case 'fallback_direct':
           return '未命中已指定網站，依設定直接連線';
         default:
-          return '未命中國內直連，依智慧分流使用 VPN';
+          return '未命中直連規則，依目前模式走主節點 VPN';
       }
     }
     switch (evalRes.priorityLayer) {
@@ -573,11 +902,11 @@ export class LocalRoutePredictor {
         return '命中已开启的常用服务分流规则';
       case 'cn_direct_domain':
       case 'cn_direct_ip':
-        return '命中本地国内直连规则库';
+        return '命中本地国内直连规则包';
       case 'fallback_direct':
         return '未命中已指定网站，按当前模式直接连接';
       default:
-        return '未命中国内直连，按智能分流走 VPN';
+        return '未命中直连规则，按当前模式走主节点 VPN';
     }
   }
 }

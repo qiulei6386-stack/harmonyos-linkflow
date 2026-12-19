@@ -97,6 +97,7 @@ export struct HomeTabView {
   @Prop isPhysicalOnline: boolean = true;
   @Prop isBusy: boolean = false;
   @Prop isStoppingBusy: boolean = false;
+  @Prop ipv6CoverageNote: string = '';
 
   onToggleConnection: () => void = () => {};
   onOpenAddProfile: () => void = () => {};
@@ -1352,6 +1353,16 @@ export struct HomeTabView {
                         .width('100%')
                         .maxLines(3)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+                      if (this.ipv6CoverageNote.length > 0) {
+                        Text(this.ipv6CoverageNote)
+                          .fontSize(10)
+                          .lineHeight(15)
+                          .fontColor(this.palette().textHint)
+                          .width('100%')
+                          .maxLines(2)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      }
                     }
                     .alignItems(HorizontalAlign.Start)
                     .layoutWeight(1)

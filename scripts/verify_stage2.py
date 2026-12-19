@@ -557,6 +557,7 @@ def main() -> int:
         "p1_sub_latency_clash_atomic.test.mjs",
         "p1_backup_i18n_and_route_predict.test.mjs",
         "p0_stop_confirmed_rebuild_and_autoreconnect.test.mjs",
+        "p1_route_pack_and_ipv6_truth.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():

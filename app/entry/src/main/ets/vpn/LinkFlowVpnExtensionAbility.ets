@@ -74,6 +74,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private bridge: ProbeBridge | null = null;
   private currentTunFd: number = -1;
   private currentTunMtu: number = 1400;
+  private appliedAcceptIpv6: boolean = false;
+  private ipv6CoverageState: 'disabled_ipv4_only' | 'enabled_attached' | 'unsupported_by_device' | 'unknown' = 'unknown';
+  private metricsSampleSeq: number = 0;
   private appliedSplitCount: number = 0;
   private appliedTrustedApplications: Array<string> = [];
   private appliedScopeFingerprint: string = '';
@@ -275,6 +278,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.lastCoreMetrics = null;
     this.activeSingBoxConfigJson = '';
     this.appliedSplitCount = 0;
+    this.appliedAcceptIpv6 = false;
+    this.ipv6CoverageState = 'unknown';
     this.appliedTrustedApplications = [];
     this.appliedScopeFingerprint = '';
     this.appliedScopeSummary = '';
@@ -294,6 +299,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       tunFd: -1,
       previousTunFd: prevFd,
       tunMtu: this.currentTunMtu,
+      appliedAcceptIpv6: false,
+      ipv6CoverageState: 'unknown',
+      metricsSampleSeq: this.metricsSampleSeq,
       protectProcessNetStatus: this.protectStatus,
       activeSplitMode: this.activeSplitMode,
       appliedSplitCount: 0,
@@ -637,7 +645,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
       this.vpnConnection = localConn;
       this.currentTunFd = tunFd;
-      this.recordEvent('vpn', 'info', 0, `VpnConnection.create() succeeded, tunFd=${tunFd}, mtu=${vpnConfig.mtu}`);
+      this.appliedAcceptIpv6 = descriptor.acceptIpv6 === true;
+      this.ipv6CoverageState = descriptor.acceptIpv6 === true
+        ? 'enabled_attached'
+        : 'disabled_ipv4_only';
+      this.recordEvent('vpn', 'info', 0, `VpnConnection.create() succeeded, tunFd=${tunFd}, mtu=${vpnConfig.mtu}, acceptIpv6=${this.appliedAcceptIpv6}`);
 
       // Step 4A: Stage 1 TUN-only probe mode (explicitly not CONNECTED)
       if (request.enableSingBoxCore !== true) {
@@ -669,6 +681,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         }
         this.currentTunFd = -1;
         this.coreRunning = false;
+        this.appliedAcceptIpv6 = false;
+        this.ipv6CoverageState = 'unknown';
 
         const mtuFailSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
           ExtensionLifecycleState.ERROR,
@@ -728,6 +742,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         }
         this.currentTunFd = -1;
         this.coreRunning = false;
+        this.appliedAcceptIpv6 = false;
+        this.ipv6CoverageState = 'unknown';
 
         if (!stillValid()) {
           return;
@@ -809,6 +825,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       const error: BusinessError = err as BusinessError;
       const errCode: number = error.code ?? -1;
       this.appliedTrustedApplications = [];
+      this.appliedAcceptIpv6 = false;
+      this.ipv6CoverageState = descriptor.acceptIpv6 === true ? 'unsupported_by_device' : 'unknown';
       const failSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
         ExtensionLifecycleState.ERROR,
         errCode === 2203001 ? Stage1ProbePhase.AUTH_DENIED : Stage1ProbePhase.ERROR,
@@ -930,6 +948,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         tunFd: -1,
         previousTunFd: prevFd,
         tunMtu: this.currentTunMtu,
+        appliedAcceptIpv6: false,
+        ipv6CoverageState: 'unknown',
+        metricsSampleSeq: this.metricsSampleSeq,
         protectProcessNetStatus: this.protectStatus,
         activeSplitMode: this.activeSplitMode,
         appliedSplitCount: 0,
@@ -997,6 +1018,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       tunFd: -1,
       previousTunFd: -1,
       tunMtu: this.currentTunMtu,
+      appliedAcceptIpv6: lifecycle === ExtensionLifecycleState.ACTIVE ? this.appliedAcceptIpv6 : false,
+      ipv6CoverageState: lifecycle === ExtensionLifecycleState.ACTIVE ? this.ipv6CoverageState : 'unknown',
+      metricsSampleSeq: this.metricsSampleSeq,
       protectProcessNetStatus: this.protectStatus,
       activeSplitMode: this.activeSplitMode,
       appliedSplitCount: this.appliedSplitCount,
@@ -1045,6 +1069,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       tunFd: -1,
       previousTunFd: prevFd,
       tunMtu: this.currentTunMtu,
+      appliedAcceptIpv6: false,
+      ipv6CoverageState: 'unknown',
+      metricsSampleSeq: this.metricsSampleSeq,
       protectProcessNetStatus: this.protectStatus,
       activeSplitMode: this.activeSplitMode,
       appliedSplitCount: 0,
@@ -1274,6 +1301,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       sampledAtMs: now
     };
     this.lastCoreMetrics = metrics;
+    this.metricsSampleSeq += 1;
 
     if (!coreActuallyRunning) {
       this.coreRunning = false;
@@ -1322,6 +1350,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     snap.coreMetrics = metrics;
     snap.note = triggerReason;
     this.saveExtensionSnapshot(snap, forceSnapshotWrite);
+    if (triggerReason === 'ui_sync_metrics') {
+      this.publishStateEvent(VPN_EVENT_CODE_RUNNING, `metrics_synced:${this.metricsSampleSeq}`);
+    }
   }
 
   private ensureRecoveryExecutor(): void {

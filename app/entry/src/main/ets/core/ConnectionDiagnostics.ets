@@ -1,5 +1,5 @@
 import { ConnectionState, SplitTunnelMode, Stage1ProbePhase } from '../common/ProbeModels';
-import type { VpnProbeSnapshot } from '../common/ProbeModels';
+import type { Ipv6TunnelCoverageState, VpnProbeSnapshot } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 import type { CoreRuntimeMetricsSnapshot } from './TelemetryMetrics';
 
@@ -23,6 +23,9 @@ export type EndToEndStatus =
   | 'UNTESTED'
   | 'VERIFYING'
   | 'VERIFIED_EXPECTED_CHANNEL'
+  | 'TRAFFIC_OBSERVED_EGRESS_UNCONFIRMED'
+  | 'VERIFY_SAMPLE_TIMEOUT'
+  | 'VERIFY_INVALIDATED'
   | 'CHANNEL_BYPASSED'
   | 'TARGET_ERROR'
   | 'OFFLINE_PHYSICAL'
@@ -83,6 +86,8 @@ export interface VpnServiceEvidence {
   tunFd: number;
   previousTunFd: number;
   routeSummary: string;
+  ipv6CoverageState?: Ipv6TunnelCoverageState;
+  ipv6BoundarySummary?: string;
 }
 
 export interface SingBoxCoreEvidence {
@@ -109,6 +114,10 @@ export interface EndToEndEvidence {
   checkedAtMs: number;
   usedDirectFallback: boolean;
   corroboratedByTunDelta?: boolean;
+  /** True only when an independent egress check confirmed the expected proxy exit (never inferred from total TUN delta alone). */
+  independentEgressConfirmed?: boolean;
+  /** Profile ID bound when verification began so late results never pollute a switched node. */
+  boundProfileId?: string;
   detail: string;
 }
 
@@ -119,6 +128,8 @@ export interface ExternalVerificationBaseline {
   networkEpoch?: number;
   recoveryActionId?: number;
   recoveryCompletedAtMs?: number;
+  boundProfileId?: string;
+  sampleSeq?: number;
   beforeRxBytes: number;
   beforeTxBytes: number;
   capturedAtMs: number;
@@ -599,6 +610,46 @@ export class ConnectionDiagnostics {
       coreErrorCode === 'AUTH_DENIED';
   }
 
+  public static describeIpv6Boundary(
+    state: Ipv6TunnelCoverageState,
+    locale: 'zh-Hans' | 'zh-Hant' | 'en' = 'zh-Hans'
+  ): string {
+    if (locale === 'en') {
+      if (state === 'enabled_attached') {
+        return 'Current tunnel handles IPv4 and IPv6 forwarding (real IPv6 egress still depends on network and node support).';
+      }
+      if (state === 'unsupported_by_device') {
+        return 'This device or OS does not support IPv6 tunneling; IPv6 traffic bypasses VPN.';
+      }
+      if (state === 'disabled_ipv4_only') {
+        return 'Current tunnel handles IPv4 only (IPv6 tunnel disabled); IPv6 entries in the rule pack do not mean IPv6 traffic is routed through VPN.';
+      }
+      return 'Current IPv6 tunnel state is unknown; rule-pack IPv6 entries alone do not confirm IPv6 routing.';
+    }
+    if (locale === 'zh-Hant') {
+      if (state === 'enabled_attached') {
+        return '目前隧道已啟用 IPv4 與 IPv6 轉發（實際 IPv6 出口仍取決於網路與節點支援）。';
+      }
+      if (state === 'unsupported_by_device') {
+        return '目前裝置或系統暫不支援 IPv6 隧道，IPv6 流量不會經由 VPN 處理。';
+      }
+      if (state === 'disabled_ipv4_only') {
+        return '目前隧道僅處理 IPv4（未啟用 IPv6 隧道）；規則包中的 IPv6 條目不代表本次已處理 IPv6 流量。';
+      }
+      return '目前 IPv6 隧道狀態未知，不能僅憑規則包中的 IPv6 條目判斷實際出口。';
+    }
+    if (state === 'enabled_attached') {
+      return '当前隧道已启用 IPv4 与 IPv6 转发（实际 IPv6 出口仍取决于网络与节点支持）。';
+    }
+    if (state === 'unsupported_by_device') {
+      return '当前设备或系统暂不支持 IPv6 隧道，IPv6 流量不会经由 VPN 处理。';
+    }
+    if (state === 'disabled_ipv4_only') {
+      return '当前隧道仅处理 IPv4（未启用 IPv6 隧道）；规则包中的 IPv6 条目不代表本次已处理 IPv6 流量。';
+    }
+    return '当前 IPv6 隧道状态未知，不能仅凭规则包中的 IPv6 条目判断实际出口。';
+  }
+
   /**
    * Anti-fake-connection judge: never promotes VPN icon / process alive / tunFd alone to HEALTHY_VERIFIED.
    */
@@ -707,22 +758,49 @@ export class ConnectionDiagnostics {
         summary: '已确认断流：检测到出站请求无回包增量，疑似连接阻塞'
       };
     }
+    if (endToEnd.status === 'TRAFFIC_OBSERVED_EGRESS_UNCONFIRMED') {
+      return {
+        verdict: 'TUN_ACTIVE_E2E_UNVERIFIED',
+        verificationStage: 'CORE_READY',
+        isFakeConnectionSuspected: false,
+        shouldTriggerBoundedRecovery: false,
+        summary: '已观察到流量，出口未确认（总收发增量不代表指定应用或出口已验证）'
+      };
+    }
+    if (endToEnd.status === 'VERIFY_SAMPLE_TIMEOUT') {
+      return {
+        verdict: 'TUN_ACTIVE_E2E_UNVERIFIED',
+        verificationStage: 'CORE_READY',
+        isFakeConnectionSuspected: false,
+        shouldTriggerBoundedRecovery: false,
+        summary: '暂未获取到最新流量采样，未判定直连或断流，请稍后重新检查'
+      };
+    }
+    if (endToEnd.status === 'VERIFY_INVALIDATED') {
+      return {
+        verdict: 'TUN_ACTIVE_E2E_UNVERIFIED',
+        verificationStage: 'CORE_READY',
+        isFakeConnectionSuspected: false,
+        shouldTriggerBoundedRecovery: false,
+        summary: '检查期间发生切网、换节点或断开，旧检查结果已作废'
+      };
+    }
     if (endToEnd.status === 'CHANNEL_BYPASSED') {
       return {
         verdict: 'TUN_ACTIVE_E2E_UNVERIFIED',
         verificationStage: 'CORE_READY',
         isFakeConnectionSuspected: false,
         shouldTriggerBoundedRecovery: false,
-        summary: '核心已就绪，当前分流未包含本应用，请在纳入分流的应用中访问验证'
+        summary: '核心已就绪，当前分流未包含本应用，请在已选应用中打开新页面后回来查看结果'
       };
     }
     if (endToEnd.status === 'TARGET_ERROR') {
       return {
         verdict: 'TARGET_OR_UPSTREAM_ISSUE',
-        verificationStage: 'VERIFIED_USABLE',
+        verificationStage: 'CORE_READY',
         isFakeConnectionSuspected: false,
         shouldTriggerBoundedRecovery: false,
-        summary: '隧道已送达目标端点，目标站点返回非 2xx 状态（非本地断流）'
+        summary: '目标站点返回重定向或单站异常（未判定直连或本地断流）'
       };
     }
     if (endToEnd.status === 'VERIFIED_EXPECTED_CHANNEL') {
@@ -765,7 +843,8 @@ export class ConnectionDiagnostics {
     endToEnd: EndToEndEvidence,
     coreMetrics: CoreRuntimeMetricsSnapshot | null,
     nowMs: number,
-    physicalNetAvailable: boolean = true
+    physicalNetAvailable: boolean = true,
+    ipv6CoverageState: Ipv6TunnelCoverageState = 'unknown'
   ): LayeredConnectionEvidence {
     const routeSummary: string = vpnSnap.tunFd >= 0
       ? `split=${vpnSnap.activeSplitMode} count=${vpnSnap.appliedSplitCount}`
@@ -793,7 +872,9 @@ export class ConnectionDiagnostics {
         phase: vpnSnap.phase,
         tunFd: vpnSnap.tunFd,
         previousTunFd: vpnSnap.previousTunFd,
-        routeSummary: routeSummary
+        routeSummary: routeSummary,
+        ipv6CoverageState: ipv6CoverageState,
+        ipv6BoundarySummary: ConnectionDiagnostics.describeIpv6Boundary(ipv6CoverageState, 'zh-Hans')
       },
       singBoxCore: {
         loaded: coreLoaded,

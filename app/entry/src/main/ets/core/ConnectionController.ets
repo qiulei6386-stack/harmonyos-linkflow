@@ -9,6 +9,7 @@ import {
 import type {
   ExtensionCoreMetrics,
   ExtensionRuntimeSnapshot,
+  Ipv6TunnelCoverageState,
   PowerSnapshot,
   ProbeEvent,
   RuntimePreferencePatch,
@@ -408,6 +409,33 @@ export class ConnectionController {
     return this.stateMachine.getSnapshot();
   }
 
+  public getRuntimeIpv6CoverageState(): Ipv6TunnelCoverageState {
+    const smState: ConnectionState = this.stateMachine.getState();
+    if (smState === ConnectionState.DISCONNECTED) {
+      return 'disabled_ipv4_only';
+    }
+    if (this.reattachVerificationPending || !this.activeStage2Mode) {
+      return 'unknown';
+    }
+    const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    if (extSnap.lifecycleState === ExtensionLifecycleState.ACTIVE) {
+      if (extSnap.ipv6CoverageState !== undefined) {
+        return extSnap.ipv6CoverageState;
+      }
+      if (extSnap.appliedAcceptIpv6 !== undefined) {
+        return extSnap.appliedAcceptIpv6 ? 'enabled_attached' : 'disabled_ipv4_only';
+      }
+    }
+    return 'unknown';
+  }
+
+  public getActiveSessionProfileId(): string {
+    if (!this.activeStage2Mode || this.reattachVerificationPending || this.lastProfile === null) {
+      return '';
+    }
+    return this.lastProfile.profileId;
+  }
+
   public getLayeredEvidence(): LayeredConnectionEvidence {
     const now: number = Date.now();
     const smSnap: ConnectionStateSnapshot = this.stateMachine.getSnapshot();
@@ -457,7 +485,8 @@ export class ConnectionController {
       this.lastEndToEnd,
       coreMetrics,
       now,
-      this.reconnectPolicy.isNetworkAvailable()
+      this.reconnectPolicy.isNetworkAvailable(),
+      this.getRuntimeIpv6CoverageState()
     );
   }
 
@@ -696,7 +725,8 @@ export class ConnectionController {
         mtu: tunMtu,
         stack: 'gvisor',
         splitMode: splitResolution.mode,
-        splitBundleNames: splitBundles
+        splitBundleNames: splitBundles,
+        acceptIpv6: false
       };
       const serviceBindings: Array<AppServiceNodeBinding> = splitResolution.serviceNodeBindings !== undefined
         ? splitResolution.serviceNodeBindings
@@ -726,7 +756,7 @@ export class ConnectionController {
         userProxyExactDomains: splitResolution.userProxyExactDomains !== undefined
           ? splitResolution.userProxyExactDomains.slice()
           : [],
-        enableIpv6Rules: true,
+        enableIpv6Rules: false,
         activeRuleSetDir: this.rulePackManager !== null ? this.rulePackManager.getStatus().activeDirPath : '',
         serviceOutboundAssignments: outboundAssignments
       };
