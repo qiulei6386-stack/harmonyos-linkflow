@@ -15,6 +15,7 @@ import type {
   CriticalCommandQueueDocument,
   ExtensionRuntimeSnapshot,
   ProbeEvent,
+  RuntimeCommandReceipt,
   RuntimePreferencePatch,
   RuntimePreferenceSnapshot,
   RuntimePreferenceWriteResult,
@@ -278,7 +279,13 @@ export class ProbeBridge {
 
   public enqueueCriticalCommand(cmd: UiRuntimeCommand, nowMs: number = Date.now()): CommandEnqueueResult {
     const existing: CriticalCommandQueueDocument = this.loadCriticalCommandQueue();
-    const out: CriticalQueueEnqueueOutput = RuntimeCommandQueue.enqueue(existing, cmd, nowMs);
+    const extSnap: ExtensionRuntimeSnapshot = this.loadExtensionSnapshot();
+    const ackedReceipts: Array<RuntimeCommandReceipt> | undefined = (
+      extSnap.generation > 0 &&
+      (cmd.generation <= 0 || extSnap.generation === cmd.generation) &&
+      Array.isArray(extSnap.recentCommandReceipts)
+    ) ? extSnap.recentCommandReceipts : undefined;
+    const out: CriticalQueueEnqueueOutput = RuntimeCommandQueue.enqueue(existing, cmd, nowMs, ackedReceipts);
     if (!out.result.ok) {
       return out.result;
     }
@@ -292,15 +299,56 @@ export class ProbeBridge {
         duplicate: false,
         droppedOldest: false,
         queueLength: existing.entries.length,
+        rejectedReason: 'ERR_QUEUE_WRITE_FAILED',
         errorMessage: 'critical_cmd_queue_atomic_write_failed'
       };
     }
     return out.result;
   }
 
+  public pruneHandledCriticalCommands(
+    generation: number,
+    handledKeys: Array<string>,
+    receipts: Array<RuntimeCommandReceipt>,
+    nowMs: number = Date.now()
+  ): boolean {
+    const existing: CriticalCommandQueueDocument = this.loadCriticalCommandQueue();
+    if (existing.entries.length === 0) {
+      return true;
+    }
+    if (generation > 0 && existing.generation > 0 && existing.generation !== generation) {
+      return true;
+    }
+    const pruned: CriticalCommandQueueDocument = RuntimeCommandQueue.pruneHandledEntries(
+      existing,
+      handledKeys,
+      receipts,
+      nowMs
+    );
+    if (pruned.entries.length === existing.entries.length) {
+      return true;
+    }
+    return this.writeAtomicText(this.getCriticalCommandQueuePath(), JSON.stringify(pruned));
+  }
+
   public clearCriticalCommandQueue(generation: number = 0): boolean {
     const emptyDoc: CriticalCommandQueueDocument = RuntimeCommandQueue.createEmptyQueue(generation, Date.now());
     return this.writeAtomicText(this.getCriticalCommandQueuePath(), JSON.stringify(emptyDoc));
+  }
+
+  public saveUiRuntimeCommandDetailed(cmd: UiRuntimeCommand): CommandEnqueueResult {
+    if (RuntimeCommandQueue.isCriticalAction(cmd.action)) {
+      return this.enqueueCriticalCommand(cmd, cmd.updatedAtMs > 0 ? cmd.updatedAtMs : Date.now());
+    }
+    const ok: boolean = this.writeAtomicText(this.getUiCommandPath(), JSON.stringify(cmd));
+    return {
+      ok: ok,
+      duplicate: false,
+      droppedOldest: false,
+      queueLength: 0,
+      rejectedReason: ok ? '' : 'ERR_CMD_WRITE_FAILED',
+      errorMessage: ok ? '' : 'ui_runtime_command_write_failed'
+    };
   }
 
   /**
@@ -309,10 +357,8 @@ export class ProbeBridge {
    * overwrite recovery, confirmation, reset, or preference commands.
    */
   public saveUiRuntimeCommand(cmd: UiRuntimeCommand): boolean {
-    if (RuntimeCommandQueue.isCriticalAction(cmd.action)) {
-      return this.enqueueCriticalCommand(cmd, cmd.updatedAtMs > 0 ? cmd.updatedAtMs : Date.now()).ok;
-    }
-    return this.writeAtomicText(this.getUiCommandPath(), JSON.stringify(cmd));
+    const res: CommandEnqueueResult = this.saveUiRuntimeCommandDetailed(cmd);
+    return res.ok && !res.droppedOldest;
   }
 
   public loadUiRuntimeCommand(): UiRuntimeCommand | null {

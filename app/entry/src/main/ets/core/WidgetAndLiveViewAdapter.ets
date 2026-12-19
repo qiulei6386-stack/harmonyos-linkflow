@@ -504,6 +504,11 @@ export class WidgetSyncCoordinator {
   private pendingSignature: string = '';
   private failedFormIdsForPendingSig: Array<string> = [];
   private retryCountByFormId: Map<string, number> = new Map<string, number>();
+  private desiredVersion: number = 0;
+  private desiredPayload: FormBindingPayload | null = null;
+  private desiredForce: boolean = false;
+  private desiredUpdateFn: ((formId: string, payload: FormBindingPayload) => Promise<WidgetFormUpdateOutcome>) | null = null;
+  private activeDrainPromise: Promise<WidgetSyncResult> | null = null;
 
   constructor(registry: ActiveWidgetFormRegistry) {
     this.registry = registry;
@@ -532,10 +537,62 @@ export class WidgetSyncCoordinator {
     this.retryCountByFormId.clear();
   }
 
-  public async syncAsync(
+  /**
+   * Version-serialized, latest-wins coalescing multi-card sync:
+   * - Concurrent calls increment monotonic `desiredVersion` and coalesce to the latest payload.
+   * - If a newer version arrives mid-loop (e.g. DISCONNECTED while CONNECTED is still updating
+   *   card 1 of 2), the stale version immediately aborts remaining cards without committing its
+   *   signature, and the serializer flushes the newest version across ALL cards cleanly.
+   */
+  public syncAsync(
     payload: FormBindingPayload,
     updateFormFn: (formId: string, payload: FormBindingPayload) => Promise<WidgetFormUpdateOutcome>,
     force: boolean = false
+  ): Promise<WidgetSyncResult> {
+    this.desiredVersion += 1;
+    this.desiredPayload = payload;
+    this.desiredForce = this.desiredForce || force;
+    this.desiredUpdateFn = updateFormFn;
+    if (this.activeDrainPromise !== null) {
+      return this.activeDrainPromise;
+    }
+    this.activeDrainPromise = this.drainSerializedLoop().finally(() => {
+      this.activeDrainPromise = null;
+    });
+    return this.activeDrainPromise;
+  }
+
+  private async drainSerializedLoop(): Promise<WidgetSyncResult> {
+    let lastResult: WidgetSyncResult = {
+      updatedCount: 0,
+      failedCount: 0,
+      prunedCount: 0,
+      diskReads: 0,
+      skippedByDedup: true,
+      signatureCommitted: false
+    };
+    while (this.desiredPayload !== null && this.desiredUpdateFn !== null) {
+      const runVersion: number = this.desiredVersion;
+      const runPayload: FormBindingPayload = this.desiredPayload;
+      const runForce: boolean = this.desiredForce;
+      const runUpdateFn: (formId: string, payload: FormBindingPayload) => Promise<WidgetFormUpdateOutcome> = this.desiredUpdateFn;
+      this.desiredForce = false;
+
+      lastResult = await this.executeVersionedSyncPass(runVersion, runPayload, runUpdateFn, runForce);
+      if (runVersion === this.desiredVersion) {
+        this.desiredPayload = null;
+        this.desiredUpdateFn = null;
+        break;
+      }
+    }
+    return lastResult;
+  }
+
+  private async executeVersionedSyncPass(
+    runVersion: number,
+    payload: FormBindingPayload,
+    updateFormFn: (formId: string, payload: FormBindingPayload) => Promise<WidgetFormUpdateOutcome>,
+    force: boolean
   ): Promise<WidgetSyncResult> {
     const beforeReads: number = this.diskReadCount;
     const allFormIds: Array<string> = this.getCachedFormIds();
@@ -600,7 +657,12 @@ export class WidgetSyncCoordinator {
     const invalidIds: Array<string> = [];
     const stillFailed: Array<string> = [];
     let updatedCount: number = 0;
+    let superseded: boolean = false;
     for (let i = 0; i < targets.length; i++) {
+      if (runVersion !== this.desiredVersion) {
+        superseded = true;
+        break;
+      }
       const formId: string = targets[i];
       const out: WidgetFormUpdateOutcome = await updateFormFn(formId, payload);
       if (out.ok) {
@@ -614,11 +676,32 @@ export class WidgetSyncCoordinator {
         this.retryCountByFormId.set(formId, prevAttempts + 1);
         stillFailed.push(formId);
       }
+      if (runVersion !== this.desiredVersion) {
+        superseded = true;
+        break;
+      }
     }
 
     if (invalidIds.length > 0) {
       const remaining: Array<string> = this.registry.pruneFormIds(invalidIds);
       this.cachedFormIds = remaining.slice();
+    }
+
+    // If a newer state version arrived while this pass was awaiting async form updates,
+    // NEVER commit this stale version's signature; force the next pass to flush all active cards!
+    if (superseded || runVersion !== this.desiredVersion) {
+      this.pendingSignature = '';
+      this.failedFormIdsForPendingSig = [];
+      this.retryCountByFormId.clear();
+      this.desiredForce = true;
+      return {
+        updatedCount: updatedCount,
+        failedCount: stillFailed.length,
+        prunedCount: invalidIds.length,
+        diskReads: this.diskReadCount - beforeReads,
+        skippedByDedup: false,
+        signatureCommitted: false
+      };
     }
 
     // Preserve any previously failed IDs that already exhausted retries unless pruned

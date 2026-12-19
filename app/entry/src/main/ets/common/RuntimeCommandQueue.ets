@@ -62,11 +62,67 @@ export class RuntimeCommandQueue {
     return `${uiId}|${cmd.generation}|${cmd.seq}|${cmd.action}`;
   }
 
-  public static enqueue(
+  public static buildReceiptKey(receipt: RuntimeCommandReceipt): string {
+    return `${receipt.uiInstanceId}|${receipt.generation}|${receipt.seq}|${receipt.action}`;
+  }
+
+  public static buildHandledKeysFromReceipts(
+    receipts: Array<RuntimeCommandReceipt> | null | undefined,
+    generation: number
+  ): Array<string> {
+    const keys: Array<string> = [];
+    if (!Array.isArray(receipts)) {
+      return keys;
+    }
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < receipts.length; i++) {
+      const r: RuntimeCommandReceipt = receipts[i];
+      if (generation > 0 && r.generation > 0 && r.generation !== generation) {
+        continue;
+      }
+      const key: string = RuntimeCommandQueue.buildReceiptKey(r);
+      if (!seen.has(key)) {
+        seen.add(key);
+        keys.push(key);
+      }
+    }
+    return keys;
+  }
+
+  public static findMatchingReceipt(
+    receipts: Array<RuntimeCommandReceipt> | null | undefined,
+    generation: number,
+    uiInstanceId: string,
+    seq: number,
+    action: string
+  ): RuntimeCommandReceipt | null {
+    if (!Array.isArray(receipts) || seq <= 0) {
+      return null;
+    }
+    for (let i = receipts.length - 1; i >= 0; i--) {
+      const r: RuntimeCommandReceipt = receipts[i];
+      if (
+        r.seq === seq &&
+        r.action === action &&
+        r.uiInstanceId === uiInstanceId &&
+        (generation <= 0 || r.generation === generation)
+      ) {
+        return r;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Reclaims already-handled commands from the critical queue using handled one-shot keys and/or
+   * persisted receipts so active capacity stays bounded without losing unprocessed commands.
+   */
+  public static pruneHandledEntries(
     existing: CriticalCommandQueueDocument | null,
-    cmd: UiRuntimeCommand,
+    handledKeys: Array<string>,
+    receipts: Array<RuntimeCommandReceipt> | null | undefined = undefined,
     nowMs: number = Date.now()
-  ): CriticalQueueEnqueueOutput {
+  ): CriticalCommandQueueDocument {
     const base: CriticalCommandQueueDocument = existing !== null && existing !== undefined
       ? {
         schemaVersion: 1,
@@ -75,6 +131,57 @@ export class RuntimeCommandQueue {
         updatedAtMs: typeof existing.updatedAtMs === 'number' ? existing.updatedAtMs : 0
       }
       : RuntimeCommandQueue.createEmptyQueue(0, 0);
+
+    const handledSet: Set<string> = new Set<string>(handledKeys);
+    if (Array.isArray(receipts)) {
+      for (let i = 0; i < receipts.length; i++) {
+        handledSet.add(RuntimeCommandQueue.buildReceiptKey(receipts[i]));
+      }
+    }
+    if (handledSet.size === 0 || base.entries.length === 0) {
+      return base;
+    }
+
+    const remaining: Array<UiRuntimeCommand> = [];
+    let prunedAny: boolean = false;
+    for (let i = 0; i < base.entries.length; i++) {
+      const key: string = RuntimeCommandQueue.buildOneShotKey(base.entries[i]);
+      if (handledSet.has(key)) {
+        prunedAny = true;
+      } else {
+        remaining.push(base.entries[i]);
+      }
+    }
+    if (!prunedAny) {
+      return base;
+    }
+    return {
+      schemaVersion: 1,
+      generation: base.generation,
+      entries: remaining,
+      updatedAtMs: nowMs
+    };
+  }
+
+  public static enqueue(
+    existing: CriticalCommandQueueDocument | null,
+    cmd: UiRuntimeCommand,
+    nowMs: number = Date.now(),
+    ackedReceipts?: Array<RuntimeCommandReceipt>
+  ): CriticalQueueEnqueueOutput {
+    const rawBase: CriticalCommandQueueDocument = existing !== null && existing !== undefined
+      ? {
+        schemaVersion: 1,
+        generation: typeof existing.generation === 'number' && existing.generation >= 0 ? existing.generation : 0,
+        entries: Array.isArray(existing.entries) ? existing.entries.slice() : [],
+        updatedAtMs: typeof existing.updatedAtMs === 'number' ? existing.updatedAtMs : 0
+      }
+      : RuntimeCommandQueue.createEmptyQueue(0, 0);
+
+    // Reclaim already-acknowledged entries before checking capacity
+    const base: CriticalCommandQueueDocument = Array.isArray(ackedReceipts) && ackedReceipts.length > 0
+      ? RuntimeCommandQueue.pruneHandledEntries(rawBase, [], ackedReceipts, nowMs)
+      : rawBase;
 
     // Reject strictly stale-generation writes
     if (base.generation > 0 && cmd.generation > 0 && cmd.generation < base.generation) {
@@ -85,6 +192,7 @@ export class RuntimeCommandQueue {
           duplicate: false,
           droppedOldest: false,
           queueLength: base.entries.length,
+          rejectedReason: 'ERR_STALE_GENERATION',
           errorMessage: `stale_generation_rejected:${cmd.generation}<${base.generation}`
         }
       };
@@ -108,18 +216,29 @@ export class RuntimeCommandQueue {
             duplicate: true,
             droppedOldest: false,
             queueLength: base.entries.length,
+            rejectedReason: '',
             errorMessage: ''
           }
         };
       }
     }
 
-    let droppedOldest: boolean = false;
-    base.entries.push(cmd);
-    while (base.entries.length > MAX_CRITICAL_COMMAND_QUEUE_LEN) {
-      base.entries.shift();
-      droppedOldest = true;
+    // Bounded capacity guard: NEVER silently drop oldest unhandled commands and report ok=true!
+    if (base.entries.length >= MAX_CRITICAL_COMMAND_QUEUE_LEN) {
+      return {
+        doc: base,
+        result: {
+          ok: false,
+          duplicate: false,
+          droppedOldest: false,
+          queueLength: base.entries.length,
+          rejectedReason: 'ERR_CMD_QUEUE_FULL',
+          errorMessage: `critical_cmd_queue_full:${base.entries.length}/${MAX_CRITICAL_COMMAND_QUEUE_LEN}`
+        }
+      };
     }
+
+    base.entries.push(cmd);
     base.updatedAtMs = nowMs;
 
     return {
@@ -127,8 +246,9 @@ export class RuntimeCommandQueue {
       result: {
         ok: true,
         duplicate: false,
-        droppedOldest: droppedOldest,
+        droppedOldest: false,
         queueLength: base.entries.length,
+        rejectedReason: '',
         errorMessage: ''
       }
     };

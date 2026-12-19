@@ -128,11 +128,11 @@ export class HarmonyQuickSurfaceService {
     }
 
     const coord: WidgetSyncCoordinator = this.ensureCoordinator(filesDir);
-    const binding: formBindingData.FormBindingData = formBindingData.createFormBindingData(payload);
     const res: WidgetSyncResult = await coord.syncAsync(
       payload,
-      async (formId: string, _p: FormBindingPayload): Promise<WidgetFormUpdateOutcome> => {
+      async (formId: string, latestPayload: FormBindingPayload): Promise<WidgetFormUpdateOutcome> => {
         try {
+          const binding: formBindingData.FormBindingData = formBindingData.createFormBindingData(latestPayload);
           await formProvider.updateForm(formId, binding);
           return { ok: true, errorCode: 0 };
         } catch (err) {

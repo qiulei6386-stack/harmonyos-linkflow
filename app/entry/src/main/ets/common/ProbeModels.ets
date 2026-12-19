@@ -266,6 +266,7 @@ export interface UiRuntimeCommand {
   userLowPowerMode?: boolean;
   userBaseMemLimitMb?: number;
   autoReconnectEnabled?: boolean;
+  prefsRevision?: number;
   netType?: string;
   netId?: number;
   netAvailable?: boolean;
@@ -323,6 +324,7 @@ export interface CommandEnqueueResult {
   duplicate: boolean;
   droppedOldest: boolean;
   queueLength: number;
+  rejectedReason?: string;
   errorMessage: string;
 }
 

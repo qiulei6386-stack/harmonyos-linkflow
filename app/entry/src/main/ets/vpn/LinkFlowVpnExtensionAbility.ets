@@ -98,6 +98,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private lastHandledUiInstanceId: string = '';
   private lastHandledCmdUpdatedAtMs: number = 0;
   private appliedPrefsRevision: number = 0;
+  private appliedPrefsUpdatedAtMs: number = 0;
   private readonly handledOneShotCmdKeys: Array<string> = [];
   private recentCommandReceipts: Array<RuntimeCommandReceipt> = [];
   private lastCoreMetrics: ExtensionCoreMetrics | null = null;
@@ -195,6 +196,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.activeRequest = request;
     this.activeGeneration = myGen;
     this.activeRequestId = request.requestId;
+    this.hydrateHandledCommandsForSameGeneration(myGen);
     this.activeSplitMode = request.splitMode;
     this.coreEnabledForSession = request.enableSingBoxCore === true;
     this.currentDryRun = request.isDryRunOnly === true;
@@ -1529,6 +1531,32 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
   }
 
+  private hydrateHandledCommandsForSameGeneration(myGen: number): void {
+    if (this.bridge === null || myGen <= 0) {
+      return;
+    }
+    const existingSnap: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+    if (existingSnap.generation !== myGen) {
+      return;
+    }
+    const priorReceipts: Array<RuntimeCommandReceipt> = Array.isArray(existingSnap.recentCommandReceipts)
+      ? existingSnap.recentCommandReceipts
+      : [];
+    if (priorReceipts.length === 0) {
+      return;
+    }
+    this.recentCommandReceipts = priorReceipts.slice();
+    const keys: Array<string> = RuntimeCommandQueue.buildHandledKeysFromReceipts(priorReceipts, myGen);
+    for (let i = 0; i < keys.length; i++) {
+      if (this.handledOneShotCmdKeys.indexOf(keys[i]) < 0) {
+        this.recordOneShotCommandHandled(keys[i]);
+      }
+    }
+    if (typeof this.bridge.pruneHandledCriticalCommands === 'function') {
+      this.bridge.pruneHandledCriticalCommands(myGen, this.handledOneShotCmdKeys, this.recentCommandReceipts);
+    }
+  }
+
   private resolveInitialUserPreferences(request: VpnProbeRequest, myGen: number): void {
     const persisted: RuntimePreferenceSnapshot | null = this.bridge !== null
       ? this.bridge.loadRuntimePreferences()
@@ -1545,6 +1573,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.allowFreeOsMemoryOnDrop = resolved.allowFreeOsMemoryOnDrop;
     this.uiVisibleHint = resolved.uiVisible;
     this.appliedPrefsRevision = resolved.appliedPrefsRevision;
+    this.appliedPrefsUpdatedAtMs = resolved.source === 'persisted_newer' && persisted !== null
+      ? persisted.updatedAtMs
+      : (typeof request.createdAtMs === 'number' ? request.createdAtMs : 0);
     this.recordEvent(
       'power',
       'info',
@@ -1575,6 +1606,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const prevMemMb: number = this.activeMemLimitMb;
 
     this.appliedPrefsRevision = prefs.prefsRevision;
+    this.appliedPrefsUpdatedAtMs = prefs.updatedAtMs > 0 ? prefs.updatedAtMs : this.appliedPrefsUpdatedAtMs;
     this.userLowPowerHint = prefs.userLowPowerMode;
     this.activeMemLimitMb = prefs.userBaseMemLimitMb >= 24
       ? Math.round(prefs.userBaseMemLimitMb)
@@ -1689,6 +1721,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         processedAny = true;
       }
     }
+    if (typeof this.bridge.pruneHandledCriticalCommands === 'function') {
+      this.bridge.pruneHandledCriticalCommands(
+        this.activeGeneration,
+        this.handledOneShotCmdKeys,
+        this.recentCommandReceipts
+      );
+    }
     if (processedAny && !this.destroying && this.coreRunning) {
       this.captureAndPersistCoreMetrics('critical_queue_drained', undefined, true);
     }
@@ -1775,8 +1814,27 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.lastHandledCmdUpdatedAtMs = evalRes.nextLastUpdatedAtMs;
 
     if (cmd.action === 'UPDATE_AUTO_RECONNECT') {
+      const appliedRev: number = typeof this.appliedPrefsRevision === 'number' ? this.appliedPrefsRevision : 0;
+      const appliedTs: number = typeof this.appliedPrefsUpdatedAtMs === 'number' ? this.appliedPrefsUpdatedAtMs : 0;
+      const cmdRev: number = typeof cmd.prefsRevision === 'number' ? cmd.prefsRevision : 0;
+      const staleByRev: boolean = appliedRev > 0 && cmdRev > 0 && cmdRev < appliedRev;
+      const staleByTs: boolean = appliedRev > 0 && cmdRev === 0 && appliedTs > 0 && cmd.updatedAtMs > 0 && cmd.updatedAtMs < appliedTs;
+      if (staleByRev || staleByTs) {
+        this.recordCommandReceipt(
+          cmd,
+          'rejected',
+          staleByRev ? `rejected_stale_prefs_revision:${cmdRev}<${appliedRev}` : 'rejected_stale_prefs_timestamp'
+        );
+        return true;
+      }
       if (cmd.autoReconnectEnabled !== undefined) {
         this.autoReconnectEnabled = cmd.autoReconnectEnabled;
+        if (cmdRev > appliedRev) {
+          this.appliedPrefsRevision = cmdRev;
+        }
+        if (cmd.updatedAtMs > appliedTs) {
+          this.appliedPrefsUpdatedAtMs = cmd.updatedAtMs;
+        }
         if (this.recoveryExecutor !== null) {
           this.recoveryExecutor.setAutoReconnectEnabled(this.autoReconnectEnabled);
         }
@@ -1857,6 +1915,19 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
 
     if (cmd.action === 'UPDATE_POWER_MODE') {
+      const appliedRev: number = typeof this.appliedPrefsRevision === 'number' ? this.appliedPrefsRevision : 0;
+      const appliedTs: number = typeof this.appliedPrefsUpdatedAtMs === 'number' ? this.appliedPrefsUpdatedAtMs : 0;
+      const cmdRev: number = typeof cmd.prefsRevision === 'number' ? cmd.prefsRevision : 0;
+      const staleByRev: boolean = appliedRev > 0 && cmdRev > 0 && cmdRev < appliedRev;
+      const staleByTs: boolean = appliedRev > 0 && cmdRev === 0 && appliedTs > 0 && cmd.updatedAtMs > 0 && cmd.updatedAtMs < appliedTs;
+      if (staleByRev || staleByTs) {
+        this.recordCommandReceipt(
+          cmd,
+          'rejected',
+          staleByRev ? `rejected_stale_prefs_revision:${cmdRev}<${appliedRev}` : 'rejected_stale_prefs_timestamp'
+        );
+        return true;
+      }
       const prevUiVisible: boolean = this.uiVisibleHint;
       if (cmd.uiVisible !== undefined) {
         this.uiVisibleHint = cmd.uiVisible;
@@ -1873,6 +1944,12 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         }
       } else if (cmd.userBaseMemLimitMb !== undefined && cmd.userBaseMemLimitMb > 0) {
         this.activeMemLimitMb = cmd.userBaseMemLimitMb;
+      }
+      if (cmdRev > appliedRev) {
+        this.appliedPrefsRevision = cmdRev;
+      }
+      if (cmd.updatedAtMs > appliedTs) {
+        this.appliedPrefsUpdatedAtMs = cmd.updatedAtMs;
       }
       this.recordCommandReceipt(cmd, 'accepted', `lowPower=${this.userLowPowerHint}:uiVisible=${this.uiVisibleHint}`);
       const resumedForeground: boolean = !prevUiVisible && this.uiVisibleHint;

@@ -134,9 +134,8 @@ describe('P0 #4: Extension preference revision precedence and bounded critical c
     assert.equal(Q.isCriticalAction('RESET_NETWORK'), true);
 
     let doc = Q.createEmptyQueue(5, 1000);
-    // Enqueue 18 distinct critical commands -> bounded to 16 (oldest 2 dropped)
-    let droppedCount = 0;
-    for (let i = 1; i <= 18; i++) {
+    // Enqueue 16 distinct critical commands -> fills bounded queue cleanly
+    for (let i = 1; i <= 16; i++) {
       const out = Q.enqueue(doc, {
         seq: i,
         uiInstanceId: 'ui_a',
@@ -145,12 +144,46 @@ describe('P0 #4: Extension preference revision precedence and bounded critical c
         updatedAtMs: 1000 + i
       }, 1000 + i);
       assert.equal(out.result.ok, true);
-      if (out.result.droppedOldest) droppedCount += 1;
+      assert.equal(out.result.droppedOldest, false);
       doc = out.doc;
     }
     assert.equal(doc.entries.length, 16);
-    assert.equal(droppedCount, 2);
-    assert.equal(doc.entries[0].seq, 3);
+    assert.equal(doc.entries[0].seq, 1);
+
+    // 17th unhandled command MUST be rejected honestly (ERR_CMD_QUEUE_FULL) without silently dropping oldest!
+    const overflow = Q.enqueue(doc, {
+      seq: 17,
+      uiInstanceId: 'ui_a',
+      generation: 5,
+      action: 'TRIGGER_GRADED_RECOVERY',
+      updatedAtMs: 1017
+    }, 1017);
+    assert.equal(overflow.result.ok, false);
+    assert.equal(overflow.result.droppedOldest, false);
+    assert.equal(overflow.result.rejectedReason, 'ERR_CMD_QUEUE_FULL');
+    assert.equal(overflow.doc.entries.length, 16);
+    assert.equal(overflow.doc.entries[0].seq, 1, 'oldest unhandled entry must NOT be silently dropped');
+
+    // Once receipt acknowledges seq=1, enqueue prunes handled entry and accepts seq=17 cleanly!
+    const afterAck = Q.enqueue(doc, {
+      seq: 17,
+      uiInstanceId: 'ui_a',
+      generation: 5,
+      action: 'TRIGGER_GRADED_RECOVERY',
+      updatedAtMs: 1017
+    }, 1017, [{
+      seq: 1,
+      uiInstanceId: 'ui_a',
+      generation: 5,
+      action: 'TRIGGER_GRADED_RECOVERY',
+      outcome: 'accepted',
+      reason: 'ok',
+      handledAtMs: 1016
+    }]);
+    assert.equal(afterAck.result.ok, true);
+    assert.equal(afterAck.doc.entries.length, 16);
+    assert.equal(afterAck.doc.entries[0].seq, 2);
+    doc = afterAck.doc;
 
     // Duplicate command is deduplicated idempotently
     const dup = Q.enqueue(doc, doc.entries[doc.entries.length - 1], 2000);

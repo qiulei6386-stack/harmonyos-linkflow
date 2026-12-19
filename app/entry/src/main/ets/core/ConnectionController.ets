@@ -7,11 +7,13 @@ import {
   SystemVpnActiveCheck
 } from '../common/ProbeModels';
 import type {
+  CommandEnqueueResult,
   ExtensionCoreMetrics,
   ExtensionRuntimeSnapshot,
   Ipv6TunnelCoverageState,
   PowerSnapshot,
   ProbeEvent,
+  RuntimeCommandReceipt,
   RuntimePreferencePatch,
   RuntimePreferenceWriteResult,
   UiRuntimeCommand,
@@ -121,6 +123,29 @@ export interface ExternalVerificationStartResult {
   detail: string;
 }
 
+export interface PendingRecoveryCommandTrack {
+  generation: number;
+  ctrlGeneration: number;
+  uiInstanceId: string;
+  seq: number;
+  action: 'TRIGGER_GRADED_RECOVERY';
+  errStatus: string;
+  summary: string;
+  sentAtMs: number;
+}
+
+export interface DetailedRuntimeCommandResult {
+  ok: boolean;
+  rejectedReason: string;
+  errorMessage: string;
+  generation: number;
+  uiInstanceId: string;
+  seq: number;
+  action: UiRuntimeCommand['action'];
+}
+
+const RECOVERY_RECEIPT_TIMEOUT_MS: number = 8000;
+
 export class ConnectionController {
   private readonly probeService: SystemProbeService;
   private readonly stateMachine: ConnectionStateMachine;
@@ -150,6 +175,8 @@ export class ConnectionController {
   private verifyEpoch: number = 0;
   private externalVerifyEpoch: number = 0;
   private pendingMetricsWaiters: Array<() => void> = [];
+  private pendingRecoveryCmd: PendingRecoveryCommandTrack | null = null;
+  private pendingRecoveryTimeoutId: number = -1;
   private manuallyStoppedOrRevoked: boolean = false;
   private lastStopProbeSnapshot: VpnProbeSnapshot | null = null;
   private lastFormalMode: boolean = false;
@@ -611,6 +638,9 @@ export class ConnectionController {
       }
       if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
         this.rebuildGate.cancelAutoRecoveryOnly('auto_reconnect_disabled');
+      }
+      if (typeof this.clearPendingRecoveryCommand === 'function') {
+        this.clearPendingRecoveryCommand('auto_reconnect_disabled');
       }
       if (
         this.stateMachine !== undefined &&
@@ -2114,6 +2144,7 @@ export class ConnectionController {
   public dispose(): void {
     this.disposed = true;
     this.invalidateInFlightVerification('controller_disposed');
+    this.clearPendingRecoveryCommand('controller_disposed');
     this.retryScheduler.dispose();
     this.connectWatchdog.dispose();
     if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
@@ -2491,6 +2522,9 @@ export class ConnectionController {
   private async stopSessionInternal(reason: string, clearDesire: boolean): Promise<ConnectionStateSnapshot> {
     if (typeof this.invalidateInFlightVerification === 'function') {
       this.invalidateInFlightVerification(`stop:${reason}`);
+    }
+    if (typeof this.clearPendingRecoveryCommand === 'function') {
+      this.clearPendingRecoveryCommand(`stop:${reason}`);
     }
     this.retryScheduler.cancel();
     this.connectWatchdog.cancel();
@@ -2959,6 +2993,109 @@ export class ConnectionController {
     });
   }
 
+  public hasPendingRecoveryReceipt(): boolean {
+    return this.pendingRecoveryCmd !== null;
+  }
+
+  private clearPendingRecoveryCommand(reason: string): void {
+    if (this.pendingRecoveryTimeoutId >= 0) {
+      clearTimeout(this.pendingRecoveryTimeoutId);
+      this.pendingRecoveryTimeoutId = -1;
+    }
+    if (this.pendingRecoveryCmd !== null) {
+      this.telemetry.recordMarker(`pending_recovery_cleared:${reason}:seq=${this.pendingRecoveryCmd.seq}`);
+      this.pendingRecoveryCmd = null;
+    }
+  }
+
+  private findReceiptInSnapshot(
+    extSnap: ExtensionRuntimeSnapshot,
+    track: PendingRecoveryCommandTrack
+  ): RuntimeCommandReceipt | null {
+    const receipts: Array<RuntimeCommandReceipt> | undefined = extSnap.recentCommandReceipts;
+    if (!Array.isArray(receipts)) {
+      return null;
+    }
+    for (let i = receipts.length - 1; i >= 0; i--) {
+      const r: RuntimeCommandReceipt = receipts[i];
+      if (
+        r.seq === track.seq &&
+        r.action === track.action &&
+        r.uiInstanceId === track.uiInstanceId &&
+        (track.generation <= 0 || r.generation === track.generation)
+      ) {
+        return r;
+      }
+    }
+    return null;
+  }
+
+  private reconcilePendingRecoveryReceipt(extSnap: ExtensionRuntimeSnapshot, now: number): boolean {
+    const track: PendingRecoveryCommandTrack | null = this.pendingRecoveryCmd;
+    if (track === null) {
+      return false;
+    }
+    // Preempt immediately if user stopped/revoked, session generation changed, or auto-reconnect was disabled
+    const autoRecEnabled: boolean = typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+      ? this.reconnectPolicy.isAutoReconnectEnabled()
+      : this.autoReconnectEnabled !== false;
+    if (
+      this.disposed ||
+      this.manuallyStoppedOrRevoked ||
+      !this.reconnectPolicy.isUserDesiringConnected() ||
+      !autoRecEnabled ||
+      track.ctrlGeneration !== this.activeCtrlGeneration
+    ) {
+      this.clearPendingRecoveryCommand('preempted_before_receipt');
+      return false;
+    }
+
+    const matched: RuntimeCommandReceipt | null = this.findReceiptInSnapshot(extSnap, track);
+    if (matched === null) {
+      if ((now - track.sentAtMs) >= RECOVERY_RECEIPT_TIMEOUT_MS) {
+        this.clearPendingRecoveryCommand('receipt_timeout');
+        this.telemetry.recordMarker(`fake_conn_recovery_receipt_timeout:seq=${track.seq}:${track.errStatus}`);
+        this.stateMachine.enterFailed(
+          this.activeCtrlGeneration,
+          'ERR_RECOVERY_RECEIPT_TIMEOUT',
+          `等待 VPN 扩展受理恢复指令超时（${track.errStatus}），请手动重新连接。`,
+          now
+        );
+        void this.pushNotificationUpdate();
+        if (this.onStatePushHook !== null) {
+          this.onStatePushHook();
+        }
+        return true;
+      }
+      return false;
+    }
+
+    this.clearPendingRecoveryCommand(`receipt_${matched.outcome}`);
+    if (matched.outcome === 'accepted') {
+      this.telemetry.recordMarker(`fake_conn_recovery_receipt_accepted:seq=${matched.seq}:${matched.reason}`);
+      this.stateMachine.enterRetrying(
+        this.activeCtrlGeneration,
+        `Extension accepted graded recovery (${track.errStatus}, seq=${matched.seq})`,
+        `FAKE_${track.errStatus}`,
+        track.summary,
+        now
+      );
+    } else {
+      this.telemetry.recordMarker(`fake_conn_recovery_receipt_rejected:seq=${matched.seq}:${matched.reason}`);
+      this.stateMachine.enterFailed(
+        this.activeCtrlGeneration,
+        'ERR_RECOVERY_CMD_REJECTED',
+        `VPN 扩展未受理恢复指令（${matched.reason}），请手动重新连接。`,
+        now
+      );
+    }
+    void this.pushNotificationUpdate();
+    if (this.onStatePushHook !== null) {
+      this.onStatePushHook();
+    }
+    return true;
+  }
+
   private async handleSuspectedFakeConnection(summary: string, errStatus: string): Promise<void> {
     const now: number = Date.now();
     this.telemetry.recordFakeConnectionDetected(`${errStatus}:${summary}`, now);
@@ -2973,13 +3110,15 @@ export class ConnectionController {
       : this.autoReconnectEnabled !== false;
 
     // When VPN Extension is alive, delegate L1(outbound reset) -> L2(core restart) -> L3(TUN rebuild) to Extension!
-    // CRITICAL: Inspect write result BEFORE transitioning to RETRYING so failed command delivery NEVER fakes recovery!
+    // CRITICAL (P0 #4): Writing to disk alone NEVER proves Extension accepted or executed recovery.
+    // Wait for matching Extension receipt (generation, uiInstanceId, seq, action) via event push or
+    // single bounded timeout (zero high-frequency polling!) before entering RETRYING.
     if (extSnap.extensionAlive) {
-      if (!autoRecEnabled) {
+      if (!autoRecEnabled || this.manuallyStoppedOrRevoked || !this.reconnectPolicy.isUserDesiringConnected()) {
         this.telemetry.recordMarker(`fake_conn_recovery_suppressed_auto_reconnect_off:${errStatus}`);
         return;
       }
-      const cmdDelivered: boolean = this.sendRuntimeCommand(
+      const sendRes: DetailedRuntimeCommandResult = this.sendRuntimeCommandDetailed(
         'TRIGGER_GRADED_RECOVERY',
         '',
         'RESET',
@@ -2988,23 +3127,54 @@ export class ConnectionController {
         `FAKE_${errStatus}`,
         summary
       );
-      if (!cmdDelivered) {
-        this.telemetry.recordMarker(`fake_conn_cmd_write_failed:${errStatus}`);
+      if (!sendRes.ok) {
+        const failCode: string = sendRes.rejectedReason === 'ERR_CMD_QUEUE_FULL'
+          ? 'ERR_CMD_QUEUE_FULL'
+          : 'ERR_RECOVERY_CMD_WRITE_FAILED';
+        this.telemetry.recordMarker(`fake_conn_cmd_write_failed:${failCode}:${errStatus}`);
         this.stateMachine.enterFailed(
           this.activeCtrlGeneration,
-          'ERR_RECOVERY_CMD_WRITE_FAILED',
-          `恢复指令写入失败，未能通知 VPN 扩展恢复（${errStatus}）`,
+          failCode,
+          sendRes.rejectedReason === 'ERR_CMD_QUEUE_FULL'
+            ? `恢复指令队列已满，未能投递恢复请求（${errStatus}），请手动重新连接。`
+            : `恢复指令写入失败，未能通知 VPN 扩展恢复（${errStatus}）`,
           now
         );
+        await this.pushNotificationUpdate();
         return;
       }
-      this.stateMachine.enterRetrying(
-        this.activeCtrlGeneration,
-        `Extension graded recovery triggered (${errStatus})`,
-        `FAKE_${errStatus}`,
-        summary,
-        now
-      );
+      this.clearPendingRecoveryCommand('superseded_by_newer_fault');
+      this.pendingRecoveryCmd = {
+        generation: sendRes.generation,
+        ctrlGeneration: this.activeCtrlGeneration,
+        uiInstanceId: sendRes.uiInstanceId,
+        seq: sendRes.seq,
+        action: 'TRIGGER_GRADED_RECOVERY',
+        errStatus: errStatus,
+        summary: summary,
+        sentAtMs: now
+      };
+      // Check immediately in case Extension already persisted a synchronous receipt
+      const latestExtSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+      if (this.reconcilePendingRecoveryReceipt(latestExtSnap, now)) {
+        return;
+      }
+      // Arm a SINGLE bounded timeout (zero polling!) so missing/stalled receipts fail honestly
+      const expectedSeq: number = sendRes.seq;
+      const expectedCtrlGen: number = this.activeCtrlGeneration;
+      this.pendingRecoveryTimeoutId = setTimeout(() => {
+        this.pendingRecoveryTimeoutId = -1;
+        if (
+          this.disposed ||
+          this.pendingRecoveryCmd === null ||
+          this.pendingRecoveryCmd.seq !== expectedSeq ||
+          this.pendingRecoveryCmd.ctrlGeneration !== expectedCtrlGen
+        ) {
+          return;
+        }
+        const checkSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+        this.reconcilePendingRecoveryReceipt(checkSnap, Date.now());
+      }, RECOVERY_RECEIPT_TIMEOUT_MS);
       return;
     }
 
@@ -3216,6 +3386,120 @@ export class ConnectionController {
     return true;
   }
 
+  private sendRuntimeCommandDetailed(
+    action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK' | 'TRIGGER_GRADED_RECOVERY' | 'CONFIRM_BUSINESS_RECOVERY' | 'UPDATE_AUTO_RECONNECT',
+    powerMode: string,
+    netType: string,
+    netId: number,
+    netAvailable: boolean,
+    recoveryErrorCode?: string,
+    recoveryReason?: string,
+    uiVisible?: boolean,
+    allowFreeOsMemory?: boolean,
+    verifiedAtMs?: number,
+    coreSessionId?: number,
+    recoveryEpisodeId?: number,
+    recoveryActionId?: number,
+    baselineCapturedAtMs?: number,
+    networkEpoch?: number,
+    autoReconnectEnabled?: boolean,
+    userLowPowerMode?: boolean,
+    userBaseMemLimitMb?: number
+  ): DetailedRuntimeCommandResult {
+    const uiId: string = typeof this.ensureUiInstanceId === 'function'
+      ? this.ensureUiInstanceId()
+      : (this.uiInstanceId ?? 'ui_ext');
+    const bridge = this.probeService.getBridge();
+    const prevCmd: UiRuntimeCommand | null = bridge.loadUiRuntimeCommand();
+    if (prevCmd !== null && prevCmd !== undefined && prevCmd.seq > this.cmdSeq) {
+      this.cmdSeq = prevCmd.seq;
+    }
+    this.cmdSeq += 1;
+    const targetGen: number = (this.activeExtensionGeneration !== undefined && this.activeExtensionGeneration > 0)
+      ? this.activeExtensionGeneration
+      : this.activeCtrlGeneration;
+    const attachPrefsRev: number | undefined = (action === 'UPDATE_AUTO_RECONNECT' || action === 'UPDATE_POWER_MODE') &&
+      typeof this.lastPendingPrefsRevision === 'number' &&
+      this.lastPendingPrefsRevision > 0
+      ? this.lastPendingPrefsRevision
+      : undefined;
+    const cmd: UiRuntimeCommand = {
+      seq: this.cmdSeq,
+      uiInstanceId: uiId,
+      generation: targetGen,
+      action: action,
+      powerMode: powerMode.length > 0 ? powerMode : undefined,
+      uiVisible: uiVisible,
+      allowFreeOsMemory: allowFreeOsMemory,
+      userLowPowerMode: userLowPowerMode,
+      userBaseMemLimitMb: userBaseMemLimitMb,
+      autoReconnectEnabled: autoReconnectEnabled,
+      prefsRevision: attachPrefsRev,
+      netType: netType.length > 0 ? netType : undefined,
+      netId: netId,
+      netAvailable: netAvailable,
+      recoveryErrorCode: recoveryErrorCode,
+      recoveryReason: recoveryReason,
+      verifiedAtMs: verifiedAtMs,
+      baselineCapturedAtMs: baselineCapturedAtMs,
+      networkEpoch: networkEpoch,
+      coreSessionId: coreSessionId,
+      recoveryEpisodeId: recoveryEpisodeId,
+      recoveryActionId: recoveryActionId,
+      updatedAtMs: Date.now()
+    };
+    if (typeof bridge.saveUiRuntimeCommandDetailed === 'function') {
+      const enqRes: CommandEnqueueResult = bridge.saveUiRuntimeCommandDetailed(cmd);
+      const delivered: boolean = enqRes.ok && !enqRes.droppedOldest;
+      if (!delivered) {
+        const rejReason: string = enqRes.rejectedReason !== undefined && enqRes.rejectedReason.length > 0
+          ? enqRes.rejectedReason
+          : 'ERR_CMD_WRITE_FAILED';
+        this.telemetry.recordMarker(`runtime_cmd_write_failed:${action}:${rejReason}:gen=${targetGen}:seq=${this.cmdSeq}`);
+        return {
+          ok: false,
+          rejectedReason: rejReason,
+          errorMessage: enqRes.errorMessage,
+          generation: targetGen,
+          uiInstanceId: uiId,
+          seq: this.cmdSeq,
+          action: action
+        };
+      }
+      return {
+        ok: true,
+        rejectedReason: '',
+        errorMessage: '',
+        generation: targetGen,
+        uiInstanceId: uiId,
+        seq: this.cmdSeq,
+        action: action
+      };
+    }
+    const saved: boolean = bridge.saveUiRuntimeCommand(cmd);
+    if (saved === false) {
+      this.telemetry.recordMarker(`runtime_cmd_write_failed:${action}:gen=${targetGen}:seq=${this.cmdSeq}`);
+      return {
+        ok: false,
+        rejectedReason: 'ERR_CMD_WRITE_FAILED',
+        errorMessage: 'saveUiRuntimeCommand_returned_false',
+        generation: targetGen,
+        uiInstanceId: uiId,
+        seq: this.cmdSeq,
+        action: action
+      };
+    }
+    return {
+      ok: true,
+      rejectedReason: '',
+      errorMessage: '',
+      generation: targetGen,
+      uiInstanceId: uiId,
+      seq: this.cmdSeq,
+      action: action
+    };
+  }
+
   private sendRuntimeCommand(
     action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK' | 'TRIGGER_GRADED_RECOVERY' | 'CONFIRM_BUSINESS_RECOVERY' | 'UPDATE_AUTO_RECONNECT',
     powerMode: string,
@@ -3236,6 +3520,28 @@ export class ConnectionController {
     userLowPowerMode?: boolean,
     userBaseMemLimitMb?: number
   ): boolean {
+    if (typeof this.sendRuntimeCommandDetailed === 'function') {
+      return this.sendRuntimeCommandDetailed(
+        action,
+        powerMode,
+        netType,
+        netId,
+        netAvailable,
+        recoveryErrorCode,
+        recoveryReason,
+        uiVisible,
+        allowFreeOsMemory,
+        verifiedAtMs,
+        coreSessionId,
+        recoveryEpisodeId,
+        recoveryActionId,
+        baselineCapturedAtMs,
+        networkEpoch,
+        autoReconnectEnabled,
+        userLowPowerMode,
+        userBaseMemLimitMb
+      ).ok;
+    }
     const uiId: string = typeof this.ensureUiInstanceId === 'function'
       ? this.ensureUiInstanceId()
       : (this.uiInstanceId ?? 'ui_ext');
@@ -3414,6 +3720,9 @@ export class ConnectionController {
       this.connectWatchdog.cancel();
       this.retryScheduler.cancel();
       this.manuallyStoppedOrRevoked = true;
+      if (typeof this.clearPendingRecoveryCommand === 'function') {
+        this.clearPendingRecoveryCommand('auth_denied');
+      }
       if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
         this.rebuildGate.cancelPendingRebuild('auth_denied');
       }
@@ -3429,6 +3738,10 @@ export class ConnectionController {
         now
       );
       return;
+    }
+
+    if (typeof this.reconcilePendingRecoveryReceipt === 'function') {
+      this.reconcilePendingRecoveryReceipt(extSnap, now);
     }
 
     const extEpisodeStage: string = extSnap.recoverySummary !== undefined ? extSnap.recoverySummary.episodeStage : '';

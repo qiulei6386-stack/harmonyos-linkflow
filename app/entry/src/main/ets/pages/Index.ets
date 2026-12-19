@@ -515,7 +515,7 @@ struct Index {
       if (this.uiVisible) {
         this.syncRuntimeAndRefreshUi();
       } else {
-        this.updateQuickSurfaceStatusText(false);
+        this.syncBackgroundQuickSurfaceFromController(false);
       }
     });
 
@@ -681,6 +681,7 @@ struct Index {
     }
     if (this.controller !== null) {
       this.controller.onVisibilityChanged(false, this.lastPowerSnap);
+      this.syncBackgroundQuickSurfaceFromController(false);
     }
   }
 
@@ -1082,6 +1083,44 @@ struct Index {
     const cap: QuickSurfaceCapabilityState = await this.quickSurfaceService.probeCapabilitiesAsync(filesDir);
     this.quickSurfaceCap = cap;
     this.updateQuickSurfaceStatusText(true);
+  }
+
+  /**
+   * Synchronizes desktop widget / quick surface state while the UI is backgrounded by reading the
+   * latest live ConnectionController snapshot (never stale pre-hide @State values) without waking
+   * foreground timers or heavy chart/log views.
+   */
+  private syncBackgroundQuickSurfaceFromController(forceWidgetSync: boolean = false): void {
+    if (this.controller !== null) {
+      const snap: ConnectionStateSnapshot = this.controller.syncStateFromRuntime();
+      const telSnap: StabilityTelemetrySnapshot = this.controller.getTelemetrySnapshot();
+      const verifying: boolean = this.controller.isReattachVerificationPending();
+      this.connState = snap.state;
+      this.isVerifyingConnection = verifying;
+      this.connectedDurationMs = (!verifying && snap.state === ConnectionState.CONNECTED)
+        ? telSnap.continuousTunnelUptimeMs
+        : 0;
+      if (
+        snap.state === ConnectionState.DISCONNECTED ||
+        snap.state === ConnectionState.FAILED ||
+        snap.state === ConnectionState.ACTION_REQUIRED
+      ) {
+        this.appliedSplitSnapshot = null;
+        this.appliedSplitResolution = null;
+        this.activeRulePackContext = null;
+        this.activePrimaryProfileId = '';
+      }
+      this.scopeSyncStatus = this.controller.getScopeSyncStatus(
+        this.splitResolution,
+        this.appliedSplitSnapshot !== null
+      );
+      const forceOnDisconnect: boolean = snap.state === ConnectionState.DISCONNECTED ||
+        snap.state === ConnectionState.FAILED ||
+        snap.state === ConnectionState.ACTION_REQUIRED;
+      this.updateQuickSurfaceStatusText(forceWidgetSync || forceOnDisconnect);
+      return;
+    }
+    this.updateQuickSurfaceStatusText(forceWidgetSync);
   }
 
   private updateQuickSurfaceStatusText(forceWidgetSync: boolean = false): void {
