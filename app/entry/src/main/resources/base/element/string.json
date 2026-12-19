@@ -15,6 +15,18 @@
     {
       "name": "vpn_ext_desc",
       "value": "LinkFlow 独立 VPN 扩展与核心连接服务"
+    },
+    {
+      "name": "form_ability_desc",
+      "value": "LinkFlow 桌面连接状态卡片服务"
+    },
+    {
+      "name": "form_card_display_name",
+      "value": "LinkFlow 连接状态"
+    },
+    {
+      "name": "form_card_desc",
+      "value": "查看真实连接状态、应用范围与快捷连接控制"
     }
   ]
 }

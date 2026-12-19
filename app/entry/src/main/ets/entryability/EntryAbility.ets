@@ -120,6 +120,10 @@ export default class EntryAbility extends UIAbility {
         if (typeof raw === 'string' && raw.length > 0) {
           AppStorage.setOrCreate<string>('linkflowPendingNotificationAction', raw);
         }
+        const widgetAct: Object | undefined = want.parameters['linkflowWidgetAction'];
+        if (typeof widgetAct === 'string' && widgetAct.length > 0) {
+          AppStorage.setOrCreate<string>('linkflowPendingWidgetAction', widgetAct);
+        }
       }
     } catch (_err) {
       // ignore missing want parameters

@@ -87,7 +87,12 @@ import { TrafficHistoryStore } from '../core/TrafficHistoryStore';
 import type { TrafficPeriodView } from '../core/TrafficHistoryStore';
 import type { TrafficRateSample } from '../core/TrafficRateTracker';
 import { WidgetAndLiveViewAdapter } from '../core/WidgetAndLiveViewAdapter';
-import type { DesktopWidgetCardData, LiveViewStatusPayload } from '../core/WidgetAndLiveViewAdapter';
+import type {
+  DesktopWidgetCardData,
+  FormBindingPayload,
+  LiveViewStatusPayload,
+  QuickSurfaceCapabilityState
+} from '../core/WidgetAndLiveViewAdapter';
 import type { ContainerHostId, ContainerHostRoutingMode } from '../core/ContainerHostPreset';
 import type { ProbedAppPresenceItem, SingleAppProbeResult } from '../core/HarmonyNativeAppProbeCatalog';
 import { HarmonyAppVisibilityService } from '../services/HarmonyAppVisibilityService';
@@ -96,6 +101,7 @@ import { HarmonyAssetVaultBackend } from '../services/HarmonyAssetVaultBackend';
 import { HarmonyBackupFileService } from '../services/HarmonyBackupFileService';
 import type { BackupFileReadResult, BackupFileSaveResult } from '../services/HarmonyBackupFileService';
 import { HarmonyCryptoBackupBackend } from '../services/HarmonyCryptoBackupBackend';
+import { HarmonyQuickSurfaceService } from '../services/HarmonyQuickSurfaceService';
 import { ProfileLatencyService } from '../services/ProfileLatencyService';
 import { QrScanService } from '../services/QrScanService';
 import { HarmonySha256Hasher, RawfileRulePackLoader } from '../services/RawfileRulePackLoader';
@@ -201,6 +207,8 @@ struct Index {
   private readonly batchLatencyCoordinator: BatchLatencyTestCoordinator = new BatchLatencyTestCoordinator(3);
   private readonly autoRefreshCoordinator: SubscriptionAutoRefreshCoordinator = new SubscriptionAutoRefreshCoordinator();
   private readonly backupService: EncryptedBackupService = new EncryptedBackupService(new HarmonyCryptoBackupBackend());
+  private readonly quickSurfaceService: HarmonyQuickSurfaceService = new HarmonyQuickSurfaceService();
+  private quickSurfaceCap: QuickSurfaceCapabilityState = WidgetAndLiveViewAdapter.createDefaultCapabilities();
 
   // Split-Tunnel & Smart Routing State (no 6-category toggle cards; background-indexed search + exceptions)
   @State private splitShowAdvancedPage: boolean = false;
@@ -465,6 +473,8 @@ struct Index {
     ctrl.setOnStatePushHook(() => {
       if (this.uiVisible) {
         this.syncRuntimeAndRefreshUi();
+      } else {
+        this.updateQuickSurfaceStatusText(false);
       }
     });
 
@@ -495,6 +505,7 @@ struct Index {
     this.refreshTrafficStatsView();
     this.syncRuntimeAndRefreshUi();
     void this.refreshWithOsCheck();
+    void this.refreshQuickSurfaceCapabilities();
     this.consumePendingNotificationAction();
   }
 
@@ -601,6 +612,7 @@ struct Index {
     }
     this.syncRuntimeAndRefreshUi();
     void this.refreshWithOsCheck(returningFromBackground);
+    void this.refreshQuickSurfaceCapabilities();
     this.consumePendingNotificationAction();
     this.startForegroundDisplayTimer();
     void this.checkDueSubscriptionsInForeground();
@@ -708,17 +720,44 @@ struct Index {
 
   private consumePendingNotificationAction(): void {
     const action: string | undefined = AppStorage.get<string>('linkflowPendingNotificationAction');
-    if (action === undefined || action.length === 0) {
+    if (action !== undefined && action.length > 0) {
+      AppStorage.setOrCreate<string>('linkflowPendingNotificationAction', '');
+      if (this.controller !== null && (action === 'disconnect' || action === 'reconnect')) {
+        void this.controller.handleNotificationAction(action).then(() => {
+          this.syncRuntimeAndRefreshUi();
+        });
+      }
+    }
+
+    const widgetAction: string | undefined = AppStorage.get<string>('linkflowPendingWidgetAction');
+    if (widgetAction === undefined || widgetAction.length === 0) {
       return;
     }
-    AppStorage.setOrCreate<string>('linkflowPendingNotificationAction', '');
+    AppStorage.setOrCreate<string>('linkflowPendingWidgetAction', '');
+    if (widgetAction === 'open_app') {
+      this.activeTab = 0;
+      this.subPage = 'none';
+      return;
+    }
     if (this.controller === null) {
       return;
     }
-    if (action === 'disconnect' || action === 'reconnect') {
-      void this.controller.handleNotificationAction(action).then(() => {
+    if (widgetAction === 'disconnect' || widgetAction === 'reconnect') {
+      this.activeTab = 0;
+      this.subPage = 'none';
+      void this.controller.handleNotificationAction(widgetAction).then(() => {
         this.syncRuntimeAndRefreshUi();
       });
+    } else if (widgetAction === 'connect') {
+      this.activeTab = 0;
+      this.subPage = 'none';
+      if (
+        !this.isBusy &&
+        !this.isVerifyingConnection &&
+        (this.connState === ConnectionState.DISCONNECTED || this.connState === ConnectionState.FAILED)
+      ) {
+        void this.handleToggleConnection();
+      }
     }
   }
 
@@ -892,31 +931,55 @@ struct Index {
     return LocaleManager.getBundle(this.settingsSnap.languagePreference);
   }
 
-  private updateQuickSurfaceStatusText(): void {
+  private async refreshQuickSurfaceCapabilities(): Promise<void> {
+    const filesDir: string = this.probeService !== null ? this.probeService.getFilesDir() : '';
+    const cap: QuickSurfaceCapabilityState = await this.quickSurfaceService.probeCapabilitiesAsync(filesDir);
+    this.quickSurfaceCap = cap;
+    this.updateQuickSurfaceStatusText(true);
+  }
+
+  private updateQuickSurfaceStatusText(forceWidgetSync: boolean = false): void {
     const scopeCompact: string = this.activePlainSummary.managedAppsLine.length > 0
       ? this.activePlainSummary.managedAppsLine
       : this.draftPlainSummary.managedAppsLine;
+    const isConnectedLike: boolean = !this.isVerifyingConnection && this.connState === ConnectionState.CONNECTED;
     const widget: DesktopWidgetCardData = WidgetAndLiveViewAdapter.buildDesktopWidgetData({
       state: this.connState,
       isVerifying: this.isVerifyingConnection,
       hasVerifiedReceipt: this.scopeSyncStatus.hasReceipt && !this.scopeSyncStatus.hasPendingChanges,
       scopeCompactTag: scopeCompact,
-      connectedDurationMs: this.connectedDurationMs,
+      connectedDurationMs: isConnectedLike ? this.connectedDurationMs : 0,
       locale: this.getResolvedLocale(),
-      liveViewApiAvailable: false,
-      liveViewPermissionGranted: false
+      liveViewApiAvailable: this.quickSurfaceCap.liveViewSysCapAvailable,
+      liveViewPermissionGranted: this.quickSurfaceCap.liveViewEnabledBySystem,
+      liveViewVpnSceneApproved: this.quickSurfaceCap.liveViewVpnSceneApproved,
+      liveViewUnavailableReason: this.quickSurfaceCap.liveViewUnavailableReason
     });
     const liveView: LiveViewStatusPayload = WidgetAndLiveViewAdapter.buildLiveViewPayload({
       state: this.connState,
       isVerifying: this.isVerifyingConnection,
       hasVerifiedReceipt: this.scopeSyncStatus.hasReceipt && !this.scopeSyncStatus.hasPendingChanges,
       scopeCompactTag: scopeCompact,
-      connectedDurationMs: this.connectedDurationMs,
+      connectedDurationMs: isConnectedLike ? this.connectedDurationMs : 0,
       locale: this.getResolvedLocale(),
-      liveViewApiAvailable: false,
-      liveViewPermissionGranted: false
+      liveViewApiAvailable: this.quickSurfaceCap.liveViewSysCapAvailable,
+      liveViewPermissionGranted: this.quickSurfaceCap.liveViewEnabledBySystem,
+      liveViewVpnSceneApproved: this.quickSurfaceCap.liveViewVpnSceneApproved,
+      liveViewUnavailableReason: this.quickSurfaceCap.liveViewUnavailableReason
     });
-    this.quickSurfaceStatusText = `${widget.statusText} · ${liveView.disclosureNoteZh}`;
+    this.quickSurfaceStatusText = WidgetAndLiveViewAdapter.formatQuickSurfaceSummary(
+      widget,
+      liveView,
+      this.quickSurfaceCap
+    );
+    const filesDir: string = this.probeService !== null ? this.probeService.getFilesDir() : '';
+    if (filesDir.length > 0) {
+      const formPayload: FormBindingPayload = WidgetAndLiveViewAdapter.toFormBindingPayload(
+        widget,
+        this.resolvedThemeMode() === 'dark'
+      );
+      void this.quickSurfaceService.syncDesktopWidgetFormsAsync(filesDir, formPayload, forceWidgetSync);
+    }
   }
 
   private refreshPlainSplitPresentations(): void {
@@ -2468,6 +2531,7 @@ struct Index {
 
   onSystemThemeChanged(): void {
     EntryAbility.applyThemePreference(this.settingsSnap.themePreference, this.systemIsDarkMode);
+    this.updateQuickSurfaceStatusText(false);
   }
 
   @Builder
@@ -3408,6 +3472,7 @@ struct Index {
                 this.settingsSnap = this.settingsStore.setThemePreference(pref);
               }
               EntryAbility.applyThemePreference(pref, this.systemIsDarkMode);
+              this.updateQuickSurfaceStatusText(false);
             },
             onSelectLanguagePreference: (pref: AppLanguagePreference) => {
               if (this.settingsStore !== null) {

@@ -1,8 +1,25 @@
-import { ConnectionState } from '../common/ProbeModels';
+import {
+  ConnectionState,
+  ExtensionLifecycleState,
+  Stage1ProbePhase
+} from '../common/ProbeModels';
+import type { ExtensionRuntimeSnapshot, VpnProbeSnapshot } from '../common/ProbeModels';
+import type { FileStorageBackend } from './FileStorageBackend';
 import { LocaleManager } from './LocaleManager';
 import type { LocalizedStringsBundle, ResolvedAppLocale } from './LocaleManager';
 
 export type QuickSurfaceActionKind = 'connect' | 'disconnect' | 'reconnect' | 'open_app';
+
+export type LiveViewUnavailableReason =
+  | 'NO_SYSCAP'
+  | 'DISABLED_BY_SYSTEM'
+  | 'NO_VPN_SCENE_APPROVAL'
+  | 'PROBE_FAILED'
+  | 'APPROVED';
+
+export const STALE_WIDGET_SNAPSHOT_MS: number = 90000;
+export const ACTIVE_WIDGET_FORMS_STORAGE_KEY: string = 'linkflow_active_forms_v1.json';
+const MAX_PERSISTED_WIDGET_FORMS: number = 32;
 
 export interface DesktopWidgetCardData {
   state: ConnectionState;
@@ -17,9 +34,33 @@ export interface DesktopWidgetCardData {
   deviceVerificationStatus: 'pending_deveco26_device_test';
 }
 
+export interface FormBindingPayload {
+  title: string;
+  statusText: string;
+  scopeSummary: string;
+  durationText: string;
+  primaryAction: QuickSurfaceActionKind;
+  primaryActionLabel: string;
+  isConnected: boolean;
+  isVerifying: boolean;
+  isDark: boolean;
+  updatedAtMs: number;
+}
+
+export interface QuickSurfaceCapabilityState {
+  formKitAvailable: boolean;
+  activeFormCount: number;
+  liveViewSysCapAvailable: boolean;
+  liveViewEnabledBySystem: boolean;
+  liveViewVpnSceneApproved: boolean;
+  liveViewUnavailableReason: LiveViewUnavailableReason;
+  probedAtMs: number;
+}
+
 export interface LiveViewStatusPayload {
   supportedOnDevice: boolean;
   permissionGranted: boolean;
+  vpnSceneApproved: boolean;
   shouldDisplayLiveView: boolean;
   fallbackToStandardNotification: boolean;
   title: string;
@@ -38,18 +79,146 @@ export interface QuickSurfaceInput {
   locale: ResolvedAppLocale;
   liveViewApiAvailable: boolean;
   liveViewPermissionGranted: boolean;
+  liveViewVpnSceneApproved?: boolean;
+  liveViewUnavailableReason?: LiveViewUnavailableReason;
+}
+
+interface ActiveFormsStoreDoc {
+  schemaVersion: number;
+  formIds: Array<string>;
+  updatedAtMs: number;
 }
 
 /**
- * Pure, testable adapter producing Desktop Form Card & HarmonyOS Live View state payloads
- * directly from the verified connection state & scope receipt (NEVER fabricates connected state
- * while verifying or disconnected, and gracefully degrades to standard notification + in-app entry
- * whenever Live View permission/API is unavailable on a device).
+ * Persists registered HarmonyOS FormKit card IDs so UI & FormExtensionAbility stay synchronized
+ * on add/cast/update/remove without background polling.
+ */
+export class ActiveWidgetFormRegistry {
+  private readonly storage: FileStorageBackend;
+
+  constructor(storage: FileStorageBackend) {
+    this.storage = storage;
+  }
+
+  public loadFormIds(): Array<string> {
+    const raw: string | null = this.storage.readText(ACTIVE_WIDGET_FORMS_STORAGE_KEY);
+    if (raw === null || raw.trim().length === 0) {
+      return [];
+    }
+    try {
+      const parsed: ActiveFormsStoreDoc = JSON.parse(raw) as ActiveFormsStoreDoc;
+      if (!Array.isArray(parsed.formIds)) {
+        return [];
+      }
+      const seen: Set<string> = new Set<string>();
+      const out: Array<string> = [];
+      for (let i = 0; i < parsed.formIds.length; i++) {
+        const id: string = typeof parsed.formIds[i] === 'string' ? parsed.formIds[i].trim() : '';
+        if (id.length > 0 && !seen.has(id) && out.length < MAX_PERSISTED_WIDGET_FORMS) {
+          seen.add(id);
+          out.push(id);
+        }
+      }
+      return out;
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  public addFormId(formId: string, nowMs: number = Date.now()): Array<string> {
+    const clean: string = formId.trim();
+    const list: Array<string> = this.loadFormIds();
+    if (clean.length === 0) {
+      return list;
+    }
+    if (list.indexOf(clean) < 0) {
+      list.push(clean);
+      while (list.length > MAX_PERSISTED_WIDGET_FORMS) {
+        list.shift();
+      }
+      this.saveFormIds(list, nowMs);
+    }
+    return list;
+  }
+
+  public removeFormId(formId: string, nowMs: number = Date.now()): Array<string> {
+    const clean: string = formId.trim();
+    const list: Array<string> = this.loadFormIds();
+    const next: Array<string> = [];
+    let removed: boolean = false;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] === clean) {
+        removed = true;
+      } else {
+        next.push(list[i]);
+      }
+    }
+    if (removed) {
+      this.saveFormIds(next, nowMs);
+    }
+    return next;
+  }
+
+  public pruneFormIds(invalidIds: Array<string>, nowMs: number = Date.now()): Array<string> {
+    if (invalidIds.length === 0) {
+      return this.loadFormIds();
+    }
+    const dropSet: Set<string> = new Set<string>();
+    for (let i = 0; i < invalidIds.length; i++) {
+      dropSet.add(invalidIds[i].trim());
+    }
+    const list: Array<string> = this.loadFormIds();
+    const next: Array<string> = [];
+    let changed: boolean = false;
+    for (let i = 0; i < list.length; i++) {
+      if (dropSet.has(list[i])) {
+        changed = true;
+      } else {
+        next.push(list[i]);
+      }
+    }
+    if (changed) {
+      this.saveFormIds(next, nowMs);
+    }
+    return next;
+  }
+
+  private saveFormIds(ids: Array<string>, nowMs: number): void {
+    const doc: ActiveFormsStoreDoc = {
+      schemaVersion: 1,
+      formIds: ids,
+      updatedAtMs: nowMs
+    };
+    this.storage.writeTextAtomic(ACTIVE_WIDGET_FORMS_STORAGE_KEY, JSON.stringify(doc));
+  }
+}
+
+/**
+ * Pure, testable adapter producing HarmonyOS @kit.FormKit Desktop Widget card payloads &
+ * @kit.LiveViewKit capability/degradation decisions directly from verified session state.
  *
- * NOTE: ArkUI FormExtensionAbility & Live View Kit visual rendering require local DevEco Studio 26
- * SDK compilation and real-device verification.
+ * Safety invariants:
+ * - Stale persisted snapshots (> 90s) or mismatched session generations NEVER display "connected";
+ *   they degrade honestly to "正在核对连接".
+ * - Disconnected / failed / revoked states clear duration and active scope indicators cleanly.
+ * - Live View requires ALL THREE: device SysCap, system Live View enabled, AND approved VPN scene.
+ *   Because HarmonyOS SDK 26.0.0.105 has NO VPN-specific Live View scene, LinkFlow NEVER spoofs
+ *   unrelated scenes (delivery/taxi/flight/timer) and falls back cleanly to standard notification
+ *   + FormKit desktop card.
  */
 export class WidgetAndLiveViewAdapter {
+  public static createDefaultCapabilities(): QuickSurfaceCapabilityState {
+    return {
+      formKitAvailable: false,
+      activeFormCount: 0,
+      liveViewSysCapAvailable: false,
+      liveViewEnabledBySystem: false,
+      liveViewVpnSceneApproved: false,
+      liveViewUnavailableReason: 'NO_SYSCAP',
+      probedAtMs: 0
+    };
+  }
+
   public static formatDurationShort(ms: number): string {
     const sec: number = ms > 0 ? Math.floor(ms / 1000) : 0;
     const h: number = Math.floor(sec / 3600);
@@ -107,12 +276,145 @@ export class WidgetAndLiveViewAdapter {
       title: 'LinkFlow',
       statusText: statusText,
       scopeSummary: isLiveConnected && !input.hasVerifiedReceipt ? l.splitUnverifiedRecheck : cleanScope,
-      durationText: isLiveConnected ? WidgetAndLiveViewAdapter.formatDurationShort(input.connectedDurationMs) : '--:--:--',
+      durationText: isLiveConnected && input.hasVerifiedReceipt
+        ? WidgetAndLiveViewAdapter.formatDurationShort(input.connectedDurationMs)
+        : '--:--:--',
       primaryAction: primaryAction,
       primaryActionLabel: primaryActionLabel,
       updatedAtMs: nowMs,
       deviceVerificationStatus: 'pending_deveco26_device_test'
     };
+  }
+
+  public static toFormBindingPayload(card: DesktopWidgetCardData, isDark: boolean): FormBindingPayload {
+    const connected: boolean = !card.isVerifying && card.state === ConnectionState.CONNECTED && card.durationText !== '--:--:--';
+    return {
+      title: card.title,
+      statusText: card.statusText,
+      scopeSummary: card.scopeSummary,
+      durationText: card.durationText,
+      primaryAction: card.primaryAction,
+      primaryActionLabel: card.primaryActionLabel,
+      isConnected: connected,
+      isVerifying: card.isVerifying,
+      isDark: isDark,
+      updatedAtMs: card.updatedAtMs
+    };
+  }
+
+  /**
+   * Stable visual signature for event-driven formProvider.updateForm deduplication.
+   * Excludes volatile updatedAtMs so static states never cause redundant widget pushes.
+   */
+  public static buildCardSignature(payload: FormBindingPayload): string {
+    return [
+      payload.title,
+      payload.statusText,
+      payload.scopeSummary,
+      payload.durationText,
+      payload.primaryAction,
+      payload.primaryActionLabel,
+      payload.isConnected ? '1' : '0',
+      payload.isVerifying ? '1' : '0',
+      payload.isDark ? 'D' : 'L'
+    ].join('|');
+  }
+
+  /**
+   * Reconstructs trustworthy Desktop Widget state directly from persisted bridge snapshots
+   * (used by LinkFlowFormAbility.onAddForm / onUpdateForm / onFormEvent when UI may be closed).
+   * Any stale snapshot (> 90s) or mismatched session generation degrades to "正在核对连接".
+   */
+  public static buildWidgetCardFromPersistedSnapshots(
+    reconciled: VpnProbeSnapshot,
+    extSnap: ExtensionRuntimeSnapshot,
+    locale: ResolvedAppLocale,
+    isDark: boolean,
+    nowMs: number = Date.now()
+  ): FormBindingPayload {
+    const l: LocalizedStringsBundle = LocaleManager.getBundle(locale);
+    const connState: ConnectionState = reconciled.connectionStateMirror;
+    const isStoppedOrIdle: boolean =
+      connState === ConnectionState.DISCONNECTED ||
+      reconciled.phase === Stage1ProbePhase.IDLE ||
+      extSnap.lifecycleState === ExtensionLifecycleState.DESTROYED ||
+      extSnap.lifecycleState === ExtensionLifecycleState.IDLE;
+
+    if (isStoppedOrIdle) {
+      const card: DesktopWidgetCardData = WidgetAndLiveViewAdapter.buildDesktopWidgetData({
+        state: ConnectionState.DISCONNECTED,
+        isVerifying: false,
+        hasVerifiedReceipt: false,
+        scopeCompactTag: l.splitSelectedAfterConnect,
+        connectedDurationMs: 0,
+        locale: locale,
+        liveViewApiAvailable: false,
+        liveViewPermissionGranted: false,
+        liveViewVpnSceneApproved: false
+      }, nowMs);
+      return WidgetAndLiveViewAdapter.toFormBindingPayload(card, isDark);
+    }
+
+    if (connState === ConnectionState.FAILED || connState === ConnectionState.ACTION_REQUIRED) {
+      const card: DesktopWidgetCardData = WidgetAndLiveViewAdapter.buildDesktopWidgetData({
+        state: connState,
+        isVerifying: false,
+        hasVerifiedReceipt: false,
+        scopeCompactTag: connState === ConnectionState.ACTION_REQUIRED ? l.statusActionRequired : l.statusFailed,
+        connectedDurationMs: 0,
+        locale: locale,
+        liveViewApiAvailable: false,
+        liveViewPermissionGranted: false,
+        liveViewVpnSceneApproved: false
+      }, nowMs);
+      return WidgetAndLiveViewAdapter.toFormBindingPayload(card, isDark);
+    }
+
+    const latestTs: number = Math.max(reconciled.updatedAtMs, extSnap.updatedAtMs);
+    const ageMs: number = latestTs > 0 && nowMs >= latestTs ? nowMs - latestTs : STALE_WIDGET_SNAPSHOT_MS + 1;
+    const generationMatches: boolean = reconciled.generation > 0 && extSnap.generation === reconciled.generation;
+    const isFresh: boolean = ageMs <= STALE_WIDGET_SNAPSHOT_MS;
+    const extHealthyActive: boolean =
+      generationMatches &&
+      extSnap.extensionAlive === true &&
+      extSnap.tunFd >= 0 &&
+      extSnap.dataPlaneAttached === true &&
+      extSnap.coreRunning === true;
+
+    if (!isFresh || (connState === ConnectionState.CONNECTED && !extHealthyActive)) {
+      const verifyingCard: DesktopWidgetCardData = WidgetAndLiveViewAdapter.buildDesktopWidgetData({
+        state: ConnectionState.CONNECTING,
+        isVerifying: true,
+        hasVerifiedReceipt: false,
+        scopeCompactTag: l.statusVerifying,
+        connectedDurationMs: 0,
+        locale: locale,
+        liveViewApiAvailable: false,
+        liveViewPermissionGranted: false,
+        liveViewVpnSceneApproved: false
+      }, nowMs);
+      return WidgetAndLiveViewAdapter.toFormBindingPayload(verifyingCard, isDark);
+    }
+
+    const scopeSummary: string = typeof extSnap.appliedScopeSummary === 'string' && extSnap.appliedScopeSummary.trim().length > 0
+      ? extSnap.appliedScopeSummary.trim()
+      : l.splitAutoModeDesc;
+    const uptimeMs: number = extSnap.coreMetrics !== undefined && extSnap.coreMetrics.uptimeMs > 0
+      ? extSnap.coreMetrics.uptimeMs
+      : 0;
+
+    const liveCard: DesktopWidgetCardData = WidgetAndLiveViewAdapter.buildDesktopWidgetData({
+      state: connState,
+      isVerifying: false,
+      hasVerifiedReceipt: connState === ConnectionState.CONNECTED && extHealthyActive,
+      scopeCompactTag: scopeSummary,
+      connectedDurationMs: uptimeMs,
+      locale: locale,
+      liveViewApiAvailable: false,
+      liveViewPermissionGranted: false,
+      liveViewVpnSceneApproved: false
+    }, nowMs);
+    return WidgetAndLiveViewAdapter.toFormBindingPayload(liveCard, isDark);
   }
 
   public static buildLiveViewPayload(input: QuickSurfaceInput): LiveViewStatusPayload {
@@ -122,18 +424,26 @@ export class WidgetAndLiveViewAdapter {
       input.state === ConnectionState.CONNECTING ||
       input.state === ConnectionState.RETRYING ||
       input.state === ConnectionState.DISCONNECTING;
-    const canShowLiveView: boolean = activeSession && input.liveViewApiAvailable && input.liveViewPermissionGranted;
+    const sceneApproved: boolean = input.liveViewVpnSceneApproved === true;
+    const canShowLiveView: boolean =
+      activeSession &&
+      input.liveViewApiAvailable &&
+      input.liveViewPermissionGranted &&
+      sceneApproved;
 
-    let disclosure: string = '实况窗需系统实况窗权限与真机适配验证；不可用时自动保留标准通知与应用内控制入口。';
+    let disclosure: string = '系统支持实况窗服务，但 HarmonyOS SDK 26.0.0.105 未提供 VPN 专项场景，不冒充其他业务场景，已自动保留标准通知与桌面卡片。';
     if (!input.liveViewApiAvailable) {
-      disclosure = '当前系统或设备未提供实况窗接口，已自动降级为标准通知栏卡片与应用内控制入口。';
+      disclosure = '当前系统或设备未提供实况窗接口，已自动降级为标准通知栏卡片与桌面卡片。';
     } else if (!input.liveViewPermissionGranted) {
-      disclosure = '尚未授予实况窗或通知权限，可继续使用应用内连接与分流控制。';
+      disclosure = '系统实况窗开关未开启或未授权，已自动保留标准通知、桌面卡片与应用内控制入口。';
+    } else if (sceneApproved) {
+      disclosure = '实况窗已启用（需在真机验证实际展示与更新）。';
     }
 
     return {
       supportedOnDevice: input.liveViewApiAvailable,
       permissionGranted: input.liveViewPermissionGranted,
+      vpnSceneApproved: sceneApproved,
       shouldDisplayLiveView: canShowLiveView,
       fallbackToStandardNotification: activeSession && !canShowLiveView,
       title: `${widget.title} · ${widget.statusText}`,
@@ -142,5 +452,16 @@ export class WidgetAndLiveViewAdapter {
       actionLabel: widget.primaryActionLabel,
       disclosureNoteZh: disclosure
     };
+  }
+
+  public static formatQuickSurfaceSummary(
+    widget: DesktopWidgetCardData,
+    liveView: LiveViewStatusPayload,
+    cap: QuickSurfaceCapabilityState
+  ): string {
+    const formPart: string = cap.formKitAvailable
+      ? (cap.activeFormCount > 0 ? `桌面卡片已添加 ${cap.activeFormCount} 张（事件驱动同步）` : '桌面卡片已声明就绪（长按桌面添加）')
+      : '桌面卡片待真机支持验证';
+    return `${widget.statusText} · ${formPart} · ${liveView.disclosureNoteZh}`;
   }
 }

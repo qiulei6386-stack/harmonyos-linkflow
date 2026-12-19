@@ -91,6 +91,20 @@
         "type": "vpn",
         "description": "$string:vpn_ext_desc",
         "exported": false
+      },
+      {
+        "name": "LinkFlowFormAbility",
+        "srcEntry": "./ets/formability/LinkFlowFormAbility.ets",
+        "type": "form",
+        "label": "$string:form_card_display_name",
+        "description": "$string:form_ability_desc",
+        "exported": false,
+        "metadata": [
+          {
+            "name": "ohos.extension.form",
+            "resource": "$profile:form_config"
+          }
+        ]
       }
     ],
     "requestPermissions": [

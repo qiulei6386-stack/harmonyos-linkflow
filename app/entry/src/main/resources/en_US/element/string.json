@@ -15,6 +15,18 @@
     {
       "name": "vpn_ext_desc",
       "value": "LinkFlow isolated VPN extension and core tunnel service"
+    },
+    {
+      "name": "form_ability_desc",
+      "value": "LinkFlow desktop connection status card service"
+    },
+    {
+      "name": "form_card_display_name",
+      "value": "LinkFlow Status"
+    },
+    {
+      "name": "form_card_desc",
+      "value": "View verified VPN status, active app scope, and quick actions"
     }
   ]
 }

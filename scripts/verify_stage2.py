@@ -549,6 +549,7 @@ def main() -> int:
         "batch2_power_prefs_bridge.test.mjs",
         "batch3_sub_latency_clash.test.mjs",
         "batch4_backup_file_and_restore.test.mjs",
+        "batch5_form_widget_and_liveview.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():
