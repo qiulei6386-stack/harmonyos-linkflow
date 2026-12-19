@@ -3,6 +3,7 @@ import type { Ipv6TunnelCoverageState } from '../common/ProbeModels';
 import { CONSERVATIVE_BROWSER_BUNDLE } from '../common/SplitScopeFingerprint';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import type { ScopeSyncStatus } from '../core/ActiveScopeReceiptTracker';
+import { AppSearchEngine } from '../core/AppSearchEngine';
 import type { AppSearchResultItem } from '../core/AppSearchEngine';
 import type { AppThemeMode } from '../core/AppSettingsStore';
 import {
@@ -34,6 +35,7 @@ import type {
   ProxiedInstalledAppRow,
   SafePlanActionKind
 } from '../core/SplitPlainLanguagePresenter';
+import { SplitTunnelStore } from '../core/SplitTunnelStore';
 import type {
   AppExceptionPolicy,
   AppExceptionRecord,
@@ -82,11 +84,11 @@ export struct SplitTunnelTabView {
     bottomSafeInsetVp: 0
   });
   @Prop showAdvancedPage: boolean = false;
-  @Prop connectionState: ConnectionState = ConnectionState.DISCONNECTED;
-  @Prop isVerifyingConnection: boolean = false;
-  @Prop isReattachTimedOut: boolean = false;
-  @Prop splitMode: SplitTunnelMode = SplitTunnelMode.ALLOW_LIST;
-  @Prop routingPolicy: RoutingFallbackPolicy = 'overseas_proxy';
+  @Prop @Watch('onRouteContextChanged') connectionState: ConnectionState = ConnectionState.DISCONNECTED;
+  @Prop @Watch('onRouteContextChanged') isVerifyingConnection: boolean = false;
+  @Prop @Watch('onRouteContextChanged') isReattachTimedOut: boolean = false;
+  @Prop @Watch('onRouteContextChanged') splitMode: SplitTunnelMode = SplitTunnelMode.ALLOW_LIST;
+  @Prop @Watch('onRouteContextChanged') routingPolicy: RoutingFallbackPolicy = 'overseas_proxy';
   @Prop allApps: Array<SplitAppItem> = [];
   @Prop detectedNativeAppNames: Array<string> = [];
   @Prop probedPresenceItems: Array<ProbedAppPresenceItem> = [];
@@ -95,17 +97,17 @@ export struct SplitTunnelTabView {
   @Prop quickShortcutApps: Array<AppSearchResultItem> = [];
   @Prop moreCommonApps: Array<AppSearchResultItem> = [];
   @Prop catalogSearchResults: Array<AppSearchResultItem> = [];
-  @Prop availableNodes: Array<StoredProfileMeta> = [];
-  @Prop primaryProfileId: string = '';
+  @Prop @Watch('onRouteContextChanged') availableNodes: Array<StoredProfileMeta> = [];
+  @Prop @Watch('onRouteContextChanged') primaryProfileId: string = '';
   @Prop appExceptions: Array<AppExceptionRecord> = [];
   @Prop pendingAppNotes: Array<PendingAppNoteRecord> = [];
   @Prop suggestionDraftPreview: string = '';
-  @Prop serviceGroups: ServiceGroupsDocument = {
+  @Prop @Watch('onRouteContextChanged') serviceGroups: ServiceGroupsDocument = {
     schemaVersion: 1,
     packVersion: '2026.12.18-r3',
     groups: []
   };
-  @Prop scopeSyncStatus: ScopeSyncStatus = {
+  @Prop @Watch('onRouteContextChanged') scopeSyncStatus: ScopeSyncStatus = {
     isSessionActive: false,
     hasReceipt: false,
     hasPendingChanges: false,
@@ -161,7 +163,7 @@ export struct SplitTunnelTabView {
     requiresScopeConfirmationHint: false
   };
   @Prop expansionImpactLines: Array<string> = [];
-  @Prop resolution: EffectiveSplitResolution = {
+  @Prop @Watch('onRouteContextChanged') resolution: EffectiveSplitResolution = {
     valid: true,
     mode: SplitTunnelMode.ALLOW_LIST,
     trustedApplications: [CONSERVATIVE_BROWSER_BUNDLE],
@@ -173,6 +175,7 @@ export struct SplitTunnelTabView {
     userProxyDomains: [],
     userDirectExactDomains: [],
     userProxyExactDomains: [],
+    serviceNodeBindings: [],
     isExpandedBeyondConservativeDefault: false,
     scopeExpansionConfirmed: true,
     confirmedScopeFingerprint: '',
@@ -246,6 +249,8 @@ export struct SplitTunnelTabView {
   @Prop droiTongChecked: boolean = false;
   @Prop hasManualRevertSnapshot: boolean = false;
   @Prop appliedTrustedApplications: Array<string> = [];
+  @Prop appliedSplitMode: SplitTunnelMode = SplitTunnelMode.ALLOW_LIST;
+  @Prop appliedBlockedApplications: Array<string> = [];
   @Prop manualConfirmationPreview: ManualPresetConfirmationPreview = {
     hasManualPresetSelection: false,
     finalAppNames: [],
@@ -263,12 +268,13 @@ export struct SplitTunnelTabView {
   };
   @Prop pendingContainerActionPreview: ContainerHostChangePreview | null = null;
   @Prop pendingSharedNodeConflict: AppTargetNodeConflictPreview | null = null;
-  @Prop activeRouteScope: RoutePredictionScopeInput | null = null;
-  @Prop activeScopeAvailability: ActiveScopeAvailability = 'disconnected';
-  @Prop activePrimaryProfileId: string = '';
-  @Prop rulePackContext: LocalRouteRulePackContext | null = null;
-  @Prop activeRulePackContext: LocalRouteRulePackContext | null = null;
-  @Prop ipv6CoverageState: Ipv6TunnelCoverageState = 'disabled_ipv4_only';
+  @Prop @Watch('onRouteContextChanged') activeRouteScope: RoutePredictionScopeInput | null = null;
+  @Prop @Watch('onRouteContextChanged') activeScopeAvailability: ActiveScopeAvailability = 'disconnected';
+  @Prop @Watch('onRouteContextChanged') activePrimaryProfileId: string = '';
+  @Prop @Watch('onRouteContextChanged') rulePackContext: LocalRouteRulePackContext | null = null;
+  @Prop @Watch('onRouteContextChanged') activeRulePackContext: LocalRouteRulePackContext | null = null;
+  @Prop @Watch('onRouteContextChanged') activeServiceGroupsDoc: ServiceGroupsDocument | null = null;
+  @Prop @Watch('onRouteContextChanged') ipv6CoverageState: Ipv6TunnelCoverageState = 'disabled_ipv4_only';
   @Prop ipv6CoverageNote: string = '';
 
   onRecheckConnection: () => void = () => {};
@@ -355,25 +361,74 @@ export struct SplitTunnelTabView {
   @State private editingDomainOriginalMatchMode: 'suffix' | 'exact' = 'suffix';
   // Pure transient in-memory state for local route prediction (never persisted, logged, or transmitted)
   @State private routeCheckDomainInput: string = '';
-  @State private routeCheckSelectedAppIdx: number = 0;
+  @State private routeCheckAppQuery: string = '';
+  @State private routeCheckSelectedAppKey: string = 'b:com.huawei.hmos.browser';
+  @State private routeCheckSelectedAppLabel: string = '华为浏览器';
+  @State private routeCheckSelectedAppBundle: string = CONSERVATIVE_BROWSER_BUNDLE;
+  @State private routeCheckSelectedAppIsHost: boolean = false;
+  @State private routeCheckSelectedAppWebsiteOnly: boolean = false;
+  @State private routeCheckWebCarrierBundle: string = CONSERVATIVE_BROWSER_BUNDLE;
   @State private routeCheckResult: LocalRouteComparisonResult | null = null;
 
-  aboutToDisappear(): void {
-    this.routeCheckDomainInput = '';
+  private onRouteContextChanged(): void {
     this.routeCheckResult = null;
   }
 
-  private getRoutePredictorPresets(): Array<RoutePredictionAppInput> {
-    return [
-      { label: '华为浏览器', bundleName: 'com.huawei.hmos.browser', isContainerHost: false, websiteOnly: false },
-      { label: '卓易通', bundleName: 'com.droi.tong', isContainerHost: true, websiteOnly: false },
-      { label: '出境易', bundleName: 'com.easy.hmos.abroad', isContainerHost: true, websiteOnly: false },
-      { label: 'QQ', bundleName: 'com.tencent.mqq', isContainerHost: false, websiteOnly: false },
-      { label: '微信', bundleName: 'com.tencent.wechat', isContainerHost: false, websiteOnly: false },
-      { label: 'WhatsApp 网站', bundleName: '', isContainerHost: false, websiteOnly: true },
-      { label: 'YouTube 网站', bundleName: '', isContainerHost: false, websiteOnly: true },
-      { label: 'Google 相册网站', bundleName: '', isContainerHost: false, websiteOnly: true }
-    ];
+  aboutToDisappear(): void {
+    this.routeCheckDomainInput = '';
+    this.routeCheckAppQuery = '';
+    this.routeCheckResult = null;
+  }
+
+  private buildRouteOptionKey(opt: RoutePredictionAppInput): string {
+    if (opt.bundleName.trim().length > 0) {
+      return `b:${opt.bundleName.trim()}`;
+    }
+    if (opt.stableId !== undefined && opt.stableId.trim().length > 0) {
+      return `s:${opt.stableId.trim()}`;
+    }
+    return `l:${opt.label}`;
+  }
+
+  private getRoutePredictorCatalogOptions(): Array<RoutePredictionAppInput> {
+    const prioritized: Array<string> = this.splitMode === SplitTunnelMode.ALLOW_LIST
+      ? this.resolution.trustedApplications
+      : (this.splitMode === SplitTunnelMode.BYPASS_LIST ? this.resolution.blockedApplications : []);
+    return LocalRoutePredictor.buildCatalogAppInputs(prioritized, this.routeCheckAppQuery, 18);
+  }
+
+  private getRoutePredictorWebCarrierOptions(): Array<RoutePredictionAppInput> {
+    const out: Array<RoutePredictionAppInput> = [];
+    const browsers: Array<string> = LocalRoutePredictor.getCatalogBrowserBundles();
+    for (let i = 0; i < browsers.length; i++) {
+      const b: string = browsers[i];
+      out.push({
+        label: AppSearchEngine.getCatalogBundleDisplayName(b) || b,
+        bundleName: b,
+        isContainerHost: false,
+        websiteOnly: false
+      });
+    }
+    const containers: Array<string> = LocalRoutePredictor.getCatalogContainerHostBundles();
+    for (let i = 0; i < containers.length; i++) {
+      const c: string = containers[i];
+      out.push({
+        label: AppSearchEngine.getCatalogBundleDisplayName(c) || c,
+        bundleName: c,
+        isContainerHost: true,
+        websiteOnly: false
+      });
+    }
+    return out;
+  }
+
+  private selectRoutePredictorApp(opt: RoutePredictionAppInput): void {
+    this.routeCheckSelectedAppKey = this.buildRouteOptionKey(opt);
+    this.routeCheckSelectedAppLabel = opt.label;
+    this.routeCheckSelectedAppBundle = opt.bundleName.trim();
+    this.routeCheckSelectedAppIsHost = opt.isContainerHost === true;
+    this.routeCheckSelectedAppWebsiteOnly = opt.websiteOnly === true || opt.bundleName.trim().length === 0;
+    this.routeCheckResult = null;
   }
 
   private runLocalRoutePrediction(): void {
@@ -382,14 +437,31 @@ export struct SplitTunnelTabView {
       this.routeCheckResult = null;
       return;
     }
-    const presets: Array<RoutePredictionAppInput> = this.getRoutePredictorPresets();
-    const idx: number = this.routeCheckSelectedAppIdx >= 0 && this.routeCheckSelectedAppIdx < presets.length
-      ? this.routeCheckSelectedAppIdx
-      : 0;
-    const appInput: RoutePredictionAppInput = presets[idx];
+    let appInput: RoutePredictionAppInput;
+    if (this.routeCheckSelectedAppWebsiteOnly) {
+      const carrierBundle: string = this.routeCheckWebCarrierBundle.trim();
+      const carrierName: string = carrierBundle.length > 0
+        ? (AppSearchEngine.getCatalogBundleDisplayName(carrierBundle) || carrierBundle)
+        : '';
+      appInput = {
+        label: carrierName.length > 0
+          ? `${this.routeCheckSelectedAppLabel}（经${carrierName}）`
+          : this.routeCheckSelectedAppLabel,
+        bundleName: carrierBundle,
+        isContainerHost: carrierBundle.length > 0 && AppSearchEngine.isCatalogContainerHostBundle(carrierBundle),
+        websiteOnly: true
+      };
+    } else {
+      appInput = {
+        label: this.routeCheckSelectedAppLabel,
+        bundleName: this.routeCheckSelectedAppBundle,
+        isContainerHost: this.routeCheckSelectedAppIsHost,
+        websiteOnly: false
+      };
+    }
     const draftScope: RoutePredictionScopeInput = LocalRoutePredictor.fromEffectiveResolution(
       this.resolution,
-      'disabled_ipv4_only'
+      this.ipv6CoverageState
     );
     this.routeCheckResult = LocalRoutePredictor.compareActiveAndDraft(
       cleaned,
@@ -403,7 +475,8 @@ export struct SplitTunnelTabView {
       this.rulePackContext,
       this.activeScopeAvailability,
       this.activePrimaryProfileId,
-      this.activeRulePackContext
+      this.activeRulePackContext,
+      this.activeServiceGroupsDoc
     );
   }
 
@@ -479,19 +552,95 @@ export struct SplitTunnelTabView {
     return 'auto';
   }
 
-  private getAssignedNodeId(stableId: string): string {
-    const linkedIds: Array<string> = this.findLinkedServiceIdsForApp(stableId);
-    if (linkedIds.length > 0 && this.resolution.serviceNodeBindings.length > 0) {
-      for (let j = 0; j < linkedIds.length; j++) {
-        for (let b = 0; b < this.resolution.serviceNodeBindings.length; b++) {
-          if (
-            this.resolution.serviceNodeBindings[b].serviceId === linkedIds[j] &&
-            this.resolution.serviceNodeBindings[b].profileId.length > 0
-          ) {
-            return this.resolution.serviceNodeBindings[b].profileId;
-          }
+  private resolveServiceDisplayTitle(serviceId: string): string {
+    for (let g = 0; g < this.serviceGroups.groups.length; g++) {
+      const items: Array<ServiceRuleItem> = this.serviceGroups.groups[g].items;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].id === serviceId && items[i].titleZh.trim().length > 0) {
+          return items[i].titleZh.trim();
         }
       }
+    }
+    return serviceId;
+  }
+
+  private resolveNodeDisplayNameById(profileId: string, fallbackHint: string = ''): string {
+    const cleanId: string = profileId.trim();
+    if (cleanId.length === 0) {
+      return '跟随当前主节点';
+    }
+    for (let i = 0; i < this.availableNodes.length; i++) {
+      if (this.availableNodes[i].profileId === cleanId && this.availableNodes[i].name.trim().length > 0) {
+        return this.availableNodes[i].name.trim();
+      }
+    }
+    if (fallbackHint.trim().length > 0) {
+      return fallbackHint.trim();
+    }
+    return cleanId;
+  }
+
+  private getDistinctLinkedServiceProfileIds(stableId: string): Array<string> {
+    const linkedIds: Array<string> = this.findLinkedServiceIdsForApp(stableId);
+    if (linkedIds.length === 0) {
+      return [];
+    }
+    const bindings = this.resolution.serviceNodeBindings !== undefined ? this.resolution.serviceNodeBindings : [];
+    const distinctPids: Array<string> = [];
+    for (let j = 0; j < linkedIds.length; j++) {
+      const sid: string = linkedIds[j];
+      let matchedPid: string = '';
+      for (let b = 0; b < bindings.length; b++) {
+        if (bindings[b].serviceId === sid && bindings[b].profileId.trim().length > 0) {
+          matchedPid = bindings[b].profileId.trim();
+          break;
+        }
+      }
+      if (distinctPids.indexOf(matchedPid) < 0) {
+        distinctPids.push(matchedPid);
+      }
+    }
+    return distinctPids;
+  }
+
+  private isMultiServiceSplitExit(stableId: string): boolean {
+    return this.getDistinctLinkedServiceProfileIds(stableId).length > 1;
+  }
+
+  private getPerServiceNodeBreakdownText(stableId: string): string {
+    const linkedIds: Array<string> = this.findLinkedServiceIdsForApp(stableId);
+    if (linkedIds.length === 0) {
+      return '';
+    }
+    const bindings = this.resolution.serviceNodeBindings !== undefined ? this.resolution.serviceNodeBindings : [];
+    const parts: Array<string> = [];
+    for (let j = 0; j < linkedIds.length; j++) {
+      const sid: string = linkedIds[j];
+      let matchedPid: string = '';
+      let matchedHint: string = '';
+      for (let b = 0; b < bindings.length; b++) {
+        if (bindings[b].serviceId === sid && bindings[b].profileId.trim().length > 0) {
+          matchedPid = bindings[b].profileId.trim();
+          matchedHint = bindings[b].profileName;
+          break;
+        }
+      }
+      const nodeLabel: string = this.resolveNodeDisplayNameById(matchedPid, matchedHint);
+      parts.push(`${this.resolveServiceDisplayTitle(sid)}：${nodeLabel}`);
+    }
+    return parts.join('；');
+  }
+
+  private getAssignedNodeId(stableId: string): string {
+    const linkedIds: Array<string> = this.findLinkedServiceIdsForApp(stableId);
+    if (linkedIds.length > 0) {
+      const distinctPids: Array<string> = this.getDistinctLinkedServiceProfileIds(stableId);
+      // Multi-service app split across different nodes (e.g. Google TV: google_play -> A, google_youtube -> B):
+      // NEVER pretend the first binding is the single whole-app node!
+      if (distinctPids.length === 1) {
+        return distinctPids[0];
+      }
+      return '';
     }
     for (let i = 0; i < this.appExceptions.length; i++) {
       const ex: AppExceptionRecord = this.appExceptions[i];
@@ -504,7 +653,7 @@ export struct SplitTunnelTabView {
 
   private findLinkedServiceIdsForApp(stableId: string): Array<string> {
     const pools: Array<Array<AppSearchResultItem>> = [
-      this.quickShortcuts,
+      this.quickShortcutApps,
       this.moreCommonApps,
       this.priorityApps,
       this.catalogSearchResults
@@ -517,10 +666,17 @@ export struct SplitTunnelTabView {
         }
       }
     }
+    const cand = SplitTunnelStore.getSharedSearchEngine().getCandidateById(stableId);
+    if (cand !== null) {
+      return cand.linkedServiceIds;
+    }
     return [];
   }
 
   private getAssignedNodeName(stableId: string): string {
+    if (this.isMultiServiceSplitExit(stableId)) {
+      return `分服务出口（${this.getPerServiceNodeBreakdownText(stableId)}）`;
+    }
     const pid: string = this.getAssignedNodeId(stableId);
     if (pid.length === 0) {
       return '';
@@ -528,6 +684,12 @@ export struct SplitTunnelTabView {
     for (let i = 0; i < this.availableNodes.length; i++) {
       if (this.availableNodes[i].profileId === pid) {
         return this.availableNodes[i].name;
+      }
+    }
+    const bindings = this.resolution.serviceNodeBindings !== undefined ? this.resolution.serviceNodeBindings : [];
+    for (let b = 0; b < bindings.length; b++) {
+      if (bindings[b].profileId === pid && bindings[b].profileName.trim().length > 0) {
+        return bindings[b].profileName.trim();
       }
     }
     for (let i = 0; i < this.appExceptions.length; i++) {
@@ -661,17 +823,28 @@ export struct SplitTunnelTabView {
     const candidateBundle: string = preset.verifiedBundleName.trim().length > 0
       ? preset.verifiedBundleName.trim()
       : preset.thirdPartyClueBundleName.trim();
-    return !this.isVerifyingConnection &&
-      this.connectionState === ConnectionState.CONNECTED &&
-      this.scopeSyncStatus.hasReceipt &&
-      candidateBundle.length > 0 &&
-      this.appliedTrustedApplications.indexOf(candidateBundle) >= 0;
+    if (
+      this.isVerifyingConnection ||
+      this.connectionState !== ConnectionState.CONNECTED ||
+      !this.scopeSyncStatus.hasReceipt ||
+      candidateBundle.length === 0
+    ) {
+      return false;
+    }
+    if (this.appliedSplitMode === SplitTunnelMode.ALL_APPS) {
+      return true;
+    }
+    if (this.appliedSplitMode === SplitTunnelMode.BYPASS_LIST) {
+      return this.appliedBlockedApplications.indexOf(candidateBundle) < 0;
+    }
+    return this.appliedTrustedApplications.indexOf(candidateBundle) >= 0;
   }
 
   private containerHostCardStatus(preset: ContainerHostPresetDef): PlainPresetCardStatus {
+    const selected: boolean = this.isContainerHostSelected(preset.id);
     return SplitPlainLanguagePresenter.buildPresetAppCardStatus({
       displayName: preset.displayName,
-      selected: this.isContainerHostSelected(preset.id),
+      selected: selected,
       appliedInActiveSession: this.isContainerHostApplied(preset),
       isConnected: this.connectionState === ConnectionState.CONNECTED,
       hasVerifiedReceipt: this.scopeSyncStatus.hasReceipt,
@@ -681,7 +854,9 @@ export struct SplitTunnelTabView {
       isReattachTimedOut: this.isReattachTimedOut,
       entryStatus: this.getProbedEntryStatus(preset.stableId),
       isContainerHost: true,
-      connectionState: this.connectionState
+      connectionState: this.connectionState,
+      scopeMode: this.splitMode,
+      excludedInBypass: this.splitMode === SplitTunnelMode.BYPASS_LIST && !selected
     });
   }
 
@@ -1591,13 +1766,21 @@ export struct SplitTunnelTabView {
                   .width('100%')
               }
 
+              if (this.isMultiServiceSplitExit(plan.stableId)) {
+                Text(`当前为分服务出口：${this.getPerServiceNodeBreakdownText(plan.stableId)}。点下方任意节点可将全部关联服务统一切换（若影响其他应用会先提示确认）。`)
+                  .fontSize(11)
+                  .lineHeight(16)
+                  .fontColor(this.palette().warnAmber)
+                  .width('100%')
+              }
+
               // Default option: follow primary node
               Row({ space: 8 }) {
                 Column({ space: 2 }) {
                   Text('跟随当前主节点（默认）')
                     .fontSize(12)
                     .fontWeight(
-                      !(plan.targetProfileId !== undefined && plan.targetProfileId.length > 0)
+                      !this.isMultiServiceSplitExit(plan.stableId) && !(plan.targetProfileId !== undefined && plan.targetProfileId.length > 0)
                         ? 600
                         : FontWeight.Medium
                     )
@@ -1609,11 +1792,11 @@ export struct SplitTunnelTabView {
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
 
-                Text(!(plan.targetProfileId !== undefined && plan.targetProfileId.length > 0) ? '✓' : '选用')
+                Text(!this.isMultiServiceSplitExit(plan.stableId) && !(plan.targetProfileId !== undefined && plan.targetProfileId.length > 0) ? '✓' : '选用')
                   .fontSize(12)
                   .fontWeight(600)
                   .fontColor(
-                    !(plan.targetProfileId !== undefined && plan.targetProfileId.length > 0)
+                    !this.isMultiServiceSplitExit(plan.stableId) && !(plan.targetProfileId !== undefined && plan.targetProfileId.length > 0)
                       ? this.palette().primaryBlue
                       : this.palette().glowBlue
                   )
@@ -1622,13 +1805,13 @@ export struct SplitTunnelTabView {
               .constraintSize({ minHeight: 44 })
               .padding({ left: 10, right: 10, top: 8, bottom: 8 })
               .backgroundColor(
-                !(plan.targetProfileId !== undefined && plan.targetProfileId.length > 0)
+                !this.isMultiServiceSplitExit(plan.stableId) && !(plan.targetProfileId !== undefined && plan.targetProfileId.length > 0)
                   ? this.palette().activeBlueBg
                   : this.palette().bgElevated
               )
               .border({
                 width: 1,
-                color: !(plan.targetProfileId !== undefined && plan.targetProfileId.length > 0)
+                color: !this.isMultiServiceSplitExit(plan.stableId) && !(plan.targetProfileId !== undefined && plan.targetProfileId.length > 0)
                   ? this.palette().primaryBlue
                   : this.palette().borderSubtle
               })
@@ -1919,33 +2102,93 @@ export struct SplitTunnelTabView {
           .width('100%')
       }
 
+      TextInput({
+        text: this.routeCheckAppQuery,
+        placeholder: this.locale === 'en'
+          ? 'Filter app / browser / container locally...'
+          : (this.locale === 'zh-Hant' ? '本機篩選應用、瀏覽器或容器（不留存記錄）' : '本地筛选应用、浏览器或容器（不留存记录）')
+      })
+        .width('100%')
+        .height(ThemeMetrics.TOUCH_MIN)
+        .fontSize(12)
+        .fontColor(this.palette().textPrimary)
+        .placeholderColor(this.palette().textHint)
+        .backgroundColor(this.palette().bgInput)
+        .border({ width: 1, color: this.palette().borderSubtle })
+        .borderRadius(ThemeMetrics.INNER_RADIUS)
+        .onChange((val: string) => {
+          this.routeCheckAppQuery = val;
+        })
+
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
-        ForEach(this.getRoutePredictorPresets(), (preset: RoutePredictionAppInput, idx: number) => {
+        ForEach(this.getRoutePredictorCatalogOptions(), (preset: RoutePredictionAppInput) => {
           Button(preset.label)
             .constraintSize({ minHeight: 36 })
             .fontSize(11)
-            .fontWeight(this.routeCheckSelectedAppIdx === idx ? 600 : FontWeight.Normal)
-            .fontColor(this.routeCheckSelectedAppIdx === idx
+            .fontWeight(this.routeCheckSelectedAppKey === this.buildRouteOptionKey(preset) ? 600 : FontWeight.Normal)
+            .fontColor(this.routeCheckSelectedAppKey === this.buildRouteOptionKey(preset)
               ? this.palette().textOnAccent
               : this.palette().textSecondary)
-            .backgroundColor(this.routeCheckSelectedAppIdx === idx
+            .backgroundColor(this.routeCheckSelectedAppKey === this.buildRouteOptionKey(preset)
               ? this.palette().buttonBlue
               : this.palette().bgCardSubtle)
             .border({
-              width: this.routeCheckSelectedAppIdx === idx ? 0 : 1,
+              width: this.routeCheckSelectedAppKey === this.buildRouteOptionKey(preset) ? 0 : 1,
               color: this.palette().borderHairline
             })
             .borderRadius(ThemeMetrics.PILL_RADIUS)
             .margin({ right: 6, bottom: 6 })
             .onClick(() => {
-              this.routeCheckSelectedAppIdx = idx;
-              if (this.routeCheckDomainInput.trim().length > 0) {
-                this.runLocalRoutePrediction();
-              }
+              this.selectRoutePredictorApp(preset);
             })
-        }, (preset: RoutePredictionAppInput, idx: number) => `rp_${idx}_${preset.label}_${this.routeCheckSelectedAppIdx === idx}`)
+        }, (preset: RoutePredictionAppInput) => `rp_${this.buildRouteOptionKey(preset)}_${this.routeCheckSelectedAppKey === this.buildRouteOptionKey(preset)}`)
       }
       .width('100%')
+
+      if (this.routeCheckSelectedAppWebsiteOnly) {
+        Column({ space: 6 }) {
+          Text(
+            this.locale === 'en'
+              ? 'Select the browser or container app opening this website:'
+              : (this.locale === 'zh-Hant'
+                ? '選擇實際開啟該網站的瀏覽器或相容容器：'
+                : '选择实际打开该网站的浏览器或兼容容器：')
+          )
+            .fontSize(11)
+            .fontColor(this.palette().textSecondary)
+            .width('100%')
+          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+            ForEach(this.getRoutePredictorWebCarrierOptions(), (carrier: RoutePredictionAppInput) => {
+              Button(carrier.label)
+                .constraintSize({ minHeight: 34 })
+                .fontSize(11)
+                .fontWeight(this.routeCheckWebCarrierBundle === carrier.bundleName ? 600 : FontWeight.Normal)
+                .fontColor(this.routeCheckWebCarrierBundle === carrier.bundleName
+                  ? this.palette().textOnAccent
+                  : this.palette().textSecondary)
+                .backgroundColor(this.routeCheckWebCarrierBundle === carrier.bundleName
+                  ? this.palette().buttonBlue
+                  : this.palette().bgCardSubtle)
+                .border({
+                  width: this.routeCheckWebCarrierBundle === carrier.bundleName ? 0 : 1,
+                  color: this.palette().borderHairline
+                })
+                .borderRadius(ThemeMetrics.PILL_RADIUS)
+                .margin({ right: 6, bottom: 6 })
+                .onClick(() => {
+                  this.routeCheckWebCarrierBundle = carrier.bundleName;
+                  this.routeCheckResult = null;
+                })
+            }, (carrier: RoutePredictionAppInput) => `rpc_${carrier.bundleName}_${this.routeCheckWebCarrierBundle === carrier.bundleName}`)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding(8)
+        .backgroundColor(this.palette().bgCardSubtle)
+        .border({ width: 1, color: this.palette().borderSubtle })
+        .borderRadius(ThemeMetrics.INNER_RADIUS)
+      }
 
       TextInput({
         text: this.routeCheckDomainInput,
@@ -1961,6 +2204,7 @@ export struct SplitTunnelTabView {
         .borderRadius(ThemeMetrics.INNER_RADIUS)
         .onChange((val: string) => {
           this.routeCheckDomainInput = val;
+          this.routeCheckResult = null;
         })
         .onSubmit(() => {
           this.runLocalRoutePrediction();
@@ -1987,9 +2231,10 @@ export struct SplitTunnelTabView {
           .backgroundColor(this.palette().bgCardSubtle)
           .border({ width: 1, color: this.palette().borderHairline })
           .borderRadius(ThemeMetrics.PILL_RADIUS)
-          .enabled(this.routeCheckDomainInput.length > 0 || this.routeCheckResult !== null)
+          .enabled(this.routeCheckDomainInput.length > 0 || this.routeCheckAppQuery.length > 0 || this.routeCheckResult !== null)
           .onClick(() => {
             this.routeCheckDomainInput = '';
+            this.routeCheckAppQuery = '';
             this.routeCheckResult = null;
           })
       }
@@ -2073,6 +2318,7 @@ export struct SplitTunnelTabView {
         .accessibilityText('返回分流页')
         .onClick(() => {
           this.routeCheckDomainInput = '';
+          this.routeCheckAppQuery = '';
           this.routeCheckResult = null;
           this.onToggleAdvancedPage(false);
         })
@@ -2696,7 +2942,13 @@ export struct SplitTunnelTabView {
         .width('100%')
 
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
-        Button(this.isContainerHostSelected(preset.id) ? '已在当前名单中' : '添加到当前名单')
+        Button(
+          this.splitMode === SplitTunnelMode.ALL_APPS
+            ? '已在全部应用范围内'
+            : (this.splitMode === SplitTunnelMode.BYPASS_LIST
+              ? (this.isContainerHostSelected(preset.id) ? '已在当前范围内' : '移出排除并纳入 VPN')
+              : (this.isContainerHostSelected(preset.id) ? '已在当前名单中' : '添加到当前名单'))
+        )
           .constraintSize({ minHeight: 40 })
           .fontSize(11)
           .fontWeight(600)
@@ -2708,7 +2960,7 @@ export struct SplitTunnelTabView {
           })
           .borderRadius(ThemeMetrics.INNER_RADIUS)
           .margin({ right: 8, bottom: 6 })
-          .accessibilityText(`将 ${preset.displayName} 添加到当前应用名单并保留原有应用`)
+          .accessibilityText(`将 ${preset.displayName} 纳入当前应用范围并保留原有设置`)
           .onClick(() => {
             this.onPreviewContainerHostAction(preset.id, 'add_to_current', null);
           })
@@ -3356,7 +3608,13 @@ export struct SplitTunnelTabView {
                       .fontSize(15)
                       .fontWeight(600)
                       .fontColor(this.palette().textPrimary)
-                    Text(`已选 ${this.selectedPresetApps.length} 款 · 共 ${this.selectablePresetApps.length} 款预设`)
+                    Text(
+                      this.splitMode === SplitTunnelMode.ALL_APPS
+                        ? `全部应用已覆盖 · 共 ${this.selectablePresetApps.length} 款预设`
+                        : (this.splitMode === SplitTunnelMode.BYPASS_LIST
+                          ? `已排除 ${this.selectedPresetApps.length} 款 · 共 ${this.selectablePresetApps.length} 款预设`
+                          : `已选 ${this.selectedPresetApps.length} 款 · 共 ${this.selectablePresetApps.length} 款预设`)
+                    )
                       .fontSize(10)
                       .fontWeight(600)
                       .fontColor(this.palette().glowBlue)
@@ -3384,12 +3642,12 @@ export struct SplitTunnelTabView {
               .width('100%')
               .constraintSize({ minHeight: 48 })
               .alignItems(VerticalAlign.Center)
-              .accessibilityText(`选择应用，已选 ${this.selectedPresetApps.length} 款`)
+              .accessibilityText(`选择应用，当前列表 ${this.selectedPresetApps.length} 项`)
               .onClick(() => {
                 this.showPresetAppPicker = !this.showPresetAppPicker;
               })
 
-              // Always show currently checked preset apps as removable chips right inside 选择应用
+              // Always show currently checked (ALLOW_LIST) or excluded (BYPASS_LIST) preset apps as removable chips
               if (this.selectedPresetApps.length > 0) {
                 Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
                   ForEach(this.selectedPresetApps, (sel: SelectablePresetAppItem) => {
@@ -3411,11 +3669,18 @@ export struct SplitTunnelTabView {
                     .border({ width: 1, color: this.palette().primaryBlue })
                     .borderRadius(999)
                     .margin({ right: 6, bottom: 6 })
-                    .accessibilityText(`取消勾选 ${sel.displayName}`)
+                    .accessibilityText(
+                      this.splitMode === SplitTunnelMode.BYPASS_LIST
+                        ? `将 ${sel.displayName} 移出排除名单`
+                        : `取消勾选 ${sel.displayName}`
+                    )
                     .onClick(() => {
-                      this.onToggleManualPresetApp(sel.stableId, false);
+                      this.onToggleManualPresetApp(
+                        sel.stableId,
+                        this.splitMode === SplitTunnelMode.BYPASS_LIST
+                      );
                     })
-                  }, (sel: SelectablePresetAppItem) => `selchip_${sel.stableId}_${sel.primaryStatusCode}_${sel.appliedInActiveSession}`)
+                  }, (sel: SelectablePresetAppItem) => `selchip_${sel.stableId}_${sel.primaryStatusCode}_${sel.appliedInActiveSession}_${this.splitMode}`)
                 }
                 .width('100%')
               }
@@ -3765,13 +4030,20 @@ export struct SplitTunnelTabView {
                       // Inline dedicated node picker for installed proxied overseas apps (e.g. LinkedIn -> US, Google Photos -> SG)
                       if (appRow.canSelectNode && this.expandedNodePickerAppId === `proxied_${appRow.stableId}`) {
                         Column({ space: 6 }) {
+                          if (this.isMultiServiceSplitExit(appRow.stableId)) {
+                            Text(`当前为分服务出口：${this.getPerServiceNodeBreakdownText(appRow.stableId)}`)
+                              .fontSize(11)
+                              .lineHeight(15)
+                              .fontColor(this.palette().warnAmber)
+                              .width('100%')
+                          }
                           Row({ space: 8 }) {
                             Text('跟随当前主节点（默认）')
                               .fontSize(12)
-                              .fontWeight(this.getAssignedNodeId(appRow.stableId).length === 0 ? 600 : FontWeight.Medium)
+                              .fontWeight(!this.isMultiServiceSplitExit(appRow.stableId) && this.getAssignedNodeId(appRow.stableId).length === 0 ? 600 : FontWeight.Medium)
                               .fontColor(this.palette().textPrimary)
                               .layoutWeight(1)
-                            Text(this.getAssignedNodeId(appRow.stableId).length === 0 ? '✓' : '选用')
+                            Text(!this.isMultiServiceSplitExit(appRow.stableId) && this.getAssignedNodeId(appRow.stableId).length === 0 ? '✓' : '选用')
                               .fontSize(12)
                               .fontWeight(600)
                               .fontColor(this.palette().glowBlue)
@@ -3779,7 +4051,7 @@ export struct SplitTunnelTabView {
                           .width('100%')
                           .constraintSize({ minHeight: 42 })
                           .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                          .backgroundColor(this.getAssignedNodeId(appRow.stableId).length === 0
+                          .backgroundColor(!this.isMultiServiceSplitExit(appRow.stableId) && this.getAssignedNodeId(appRow.stableId).length === 0
                             ? this.palette().activeBlueBg
                             : this.palette().bgCard)
                           .borderRadius(8)
@@ -4707,13 +4979,20 @@ export struct SplitTunnelTabView {
 
                           if (this.expandedNodePickerAppId === `row_${row.stableId}`) {
                             Column({ space: 6 }) {
+                              if (this.isMultiServiceSplitExit(row.stableId)) {
+                                Text(`当前为分服务出口：${this.getPerServiceNodeBreakdownText(row.stableId)}`)
+                                  .fontSize(11)
+                                  .lineHeight(15)
+                                  .fontColor(this.palette().warnAmber)
+                                  .width('100%')
+                              }
                               Row({ space: 8 }) {
                                 Text('跟随当前主节点（默认）')
                                   .fontSize(12)
-                                  .fontWeight(this.getAssignedNodeId(row.stableId).length === 0 ? 600 : FontWeight.Medium)
+                                  .fontWeight(!this.isMultiServiceSplitExit(row.stableId) && this.getAssignedNodeId(row.stableId).length === 0 ? 600 : FontWeight.Medium)
                                   .fontColor(this.palette().textPrimary)
                                   .layoutWeight(1)
-                                Text(this.getAssignedNodeId(row.stableId).length === 0 ? '✓' : '选用')
+                                Text(!this.isMultiServiceSplitExit(row.stableId) && this.getAssignedNodeId(row.stableId).length === 0 ? '✓' : '选用')
                                   .fontSize(12)
                                   .fontWeight(600)
                                   .fontColor(this.palette().glowBlue)
@@ -4722,7 +5001,7 @@ export struct SplitTunnelTabView {
                               .constraintSize({ minHeight: 44 })
                               .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                               .backgroundColor(
-                                this.getAssignedNodeId(row.stableId).length === 0
+                                !this.isMultiServiceSplitExit(row.stableId) && this.getAssignedNodeId(row.stableId).length === 0
                                   ? this.palette().activeBlueBg
                                   : this.palette().bgElevated
                               )

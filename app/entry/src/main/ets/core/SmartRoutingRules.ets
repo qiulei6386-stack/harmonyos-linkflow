@@ -135,6 +135,8 @@ export interface ServiceDirectOverrideAnalysis {
   overriddenRuleDomains: Array<string>;
   remainingProxyDomains: Array<string>;
   conflictingDirectDomains: Array<string>;
+  conflictingDirectSuffixDomains?: Array<string>;
+  conflictingDirectExactDomains?: Array<string>;
   overrideSeverity: 'none' | 'partial' | 'full';
 }
 
@@ -1926,27 +1928,55 @@ export class SmartRoutingRules {
   }
 
   /**
-   * Analyzes whether higher-priority userDirectDomains partially or fully override the domains
-   * of one or more designated website service rules (priority layer 1 user_direct_exception > layer 4 designated_service).
+   * Analyzes whether higher-priority userDirectDomains (suffix) or userDirectExactDomains (exact)
+   * partially or fully override the domains of one or more designated website service rules
+   * (priority layer 1 user_direct_exception > layer 4 designated_service).
+   *
+   * Distinguishes exact vs suffix semantics strictly:
+   * - Suffix direct `d` fully covers service domain `s` when `s === d || s.endsWith('.' + d)`,
+   *   and partially overrides suffix service domain `s` when `d.endsWith('.' + s)`.
+   * - Exact direct `e` NEVER matches subdomains of `e`:
+   *   - Against a suffix service domain `s` (covering `s` and `*.s`), exact direct `e === s` or
+   *     `e.endsWith('.' + s)` overrides ONLY that exact host (`partial`, leaving `*.s` proxied).
+   *   - Against an exact-only service domain `s` (not in `domainSuffixes`), exact direct `e === s`
+   *     fully overrides `s`.
    */
   public static analyzeServiceDirectOverrides(
     serviceDoc: ServiceGroupsDocument,
     serviceIds: Array<string>,
-    userDirectDomains: Array<string>
+    userDirectDomains: Array<string>,
+    userDirectExactDomains: Array<string> = []
   ): ServiceDirectOverrideAnalysis {
     const resolved: ServiceSelectionResolution = SmartRoutingRules.resolveSelectedServices(serviceDoc, serviceIds);
-    const ruleDomains: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(
-      resolved.domains.concat(resolved.domainSuffixes),
+    const suffixServiceDomains: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(
+      resolved.domainSuffixes,
       true
     );
-    const directs: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(userDirectDomains, true);
+    const exactOnlyServiceDomains: Array<string> = [];
+    const normalizedExactCandidates: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(
+      resolved.domains,
+      true
+    );
+    for (let i = 0; i < normalizedExactCandidates.length; i++) {
+      if (suffixServiceDomains.indexOf(normalizedExactCandidates[i]) < 0) {
+        exactOnlyServiceDomains.push(normalizedExactCandidates[i]);
+      }
+    }
+    const ruleDomains: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(
+      exactOnlyServiceDomains.concat(suffixServiceDomains),
+      true
+    );
+    const directSuffixes: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(userDirectDomains, true);
+    const directExacts: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(userDirectExactDomains, true);
 
-    if (ruleDomains.length === 0 || directs.length === 0) {
+    if (ruleDomains.length === 0 || (directSuffixes.length === 0 && directExacts.length === 0)) {
       return {
         totalRuleDomains: ruleDomains.length,
         overriddenRuleDomains: [],
         remainingProxyDomains: ruleDomains.slice(),
         conflictingDirectDomains: [],
+        conflictingDirectSuffixDomains: [],
+        conflictingDirectExactDomains: [],
         overrideSeverity: 'none'
       };
     }
@@ -1954,25 +1984,62 @@ export class SmartRoutingRules {
     const overridden: Array<string> = [];
     const remaining: Array<string> = [];
     const conflictingDirects: Array<string> = [];
+    const conflictingSuffixes: Array<string> = [];
+    const conflictingExacts: Array<string> = [];
 
     for (let i = 0; i < ruleDomains.length; i++) {
       const svcDom: string = ruleDomains[i];
+      const isSuffixServiceRule: boolean = suffixServiceDomains.indexOf(svcDom) >= 0;
       let fullyCoveredByDirect: boolean = false;
 
-      for (let j = 0; j < directs.length; j++) {
-        const directDom: string = directs[j];
+      for (let j = 0; j < directSuffixes.length; j++) {
+        const directDom: string = directSuffixes[j];
         if (svcDom === directDom || svcDom.endsWith(`.${directDom}`)) {
           fullyCoveredByDirect = true;
           if (conflictingDirects.indexOf(directDom) < 0) {
             conflictingDirects.push(directDom);
           }
-        } else if (directDom.endsWith(`.${svcDom}`)) {
-          // A specific subdomain inside svcDom (e.g. web.whatsapp.com inside whatsapp.com) is forced direct
+          if (conflictingSuffixes.indexOf(directDom) < 0) {
+            conflictingSuffixes.push(directDom);
+          }
+        } else if (isSuffixServiceRule && directDom.endsWith(`.${svcDom}`)) {
+          // A specific subdomain suffix inside suffix rule svcDom (e.g. web.whatsapp.com inside whatsapp.com)
           if (conflictingDirects.indexOf(directDom) < 0) {
             conflictingDirects.push(directDom);
           }
+          if (conflictingSuffixes.indexOf(directDom) < 0) {
+            conflictingSuffixes.push(directDom);
+          }
           if (overridden.indexOf(directDom) < 0) {
             overridden.push(directDom);
+          }
+        }
+      }
+
+      for (let k = 0; k < directExacts.length; k++) {
+        const exactDom: string = directExacts[k];
+        if (!isSuffixServiceRule) {
+          // Service entry is exact-only: exact direct matches ONLY when identical
+          if (exactDom === svcDom) {
+            fullyCoveredByDirect = true;
+            if (conflictingDirects.indexOf(exactDom) < 0) {
+              conflictingDirects.push(exactDom);
+            }
+            if (conflictingExacts.indexOf(exactDom) < 0) {
+              conflictingExacts.push(exactDom);
+            }
+          }
+        } else if (exactDom === svcDom || exactDom.endsWith(`.${svcDom}`)) {
+          // Exact direct host inside a suffix service rule (e.g. exact web.whatsapp.com or exact apex whatsapp.com):
+          // overrides ONLY that exact host, NEVER covering other *.svcDom subdomains!
+          if (conflictingDirects.indexOf(exactDom) < 0) {
+            conflictingDirects.push(exactDom);
+          }
+          if (conflictingExacts.indexOf(exactDom) < 0) {
+            conflictingExacts.push(exactDom);
+          }
+          if (overridden.indexOf(exactDom) < 0) {
+            overridden.push(exactDom);
           }
         }
       }
@@ -1992,6 +2059,8 @@ export class SmartRoutingRules {
         overriddenRuleDomains: [],
         remainingProxyDomains: remaining,
         conflictingDirectDomains: [],
+        conflictingDirectSuffixDomains: [],
+        conflictingDirectExactDomains: [],
         overrideSeverity: 'none'
       };
     }
@@ -2002,6 +2071,8 @@ export class SmartRoutingRules {
       overriddenRuleDomains: overridden,
       remainingProxyDomains: remaining,
       conflictingDirectDomains: conflictingDirects,
+      conflictingDirectSuffixDomains: conflictingSuffixes,
+      conflictingDirectExactDomains: conflictingExacts,
       overrideSeverity: isFullOverride ? 'full' : 'partial'
     };
   }

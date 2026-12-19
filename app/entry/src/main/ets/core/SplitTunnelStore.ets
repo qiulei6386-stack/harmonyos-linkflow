@@ -31,6 +31,7 @@ import { AppSearchEngine } from './AppSearchEngine';
 import type {
   AnonymousAppSuggestionDraft,
   AppSearchResultItem,
+  CapturedWebCarrierSummary,
   LocalUserAliasRecord,
   VerifiedAppIdentityRecord
 } from './AppSearchEngine';
@@ -208,6 +209,13 @@ export interface ManualPresetSelectionRecord {
   selectedAtMs: number;
 }
 
+export type PresetScopeCoverageState =
+  | 'selected_allow'
+  | 'not_selected_allow'
+  | 'covered_all_apps'
+  | 'covered_bypass'
+  | 'excluded_bypass';
+
 export interface SelectablePresetAppItem {
   stableId: string;
   displayName: string;
@@ -218,6 +226,7 @@ export interface SelectablePresetAppItem {
   isSharedContainer: boolean;
   isContainerHost: boolean;
   selected: boolean;
+  scopeCoverageState?: PresetScopeCoverageState;
   entryStatus: 'entry_reachable' | 'not_found' | 'query_failed' | 'no_probe';
   appliedInActiveSession: boolean;
   primaryStatusCode: ManualPresetStatusCode;
@@ -957,6 +966,18 @@ export class SplitTunnelStore {
     return this.preManualPresetSnapshot !== null;
   }
 
+  public isPresetAppExcludedInBypass(stableId: string): boolean {
+    if (this.mode !== SplitTunnelMode.BYPASS_LIST) {
+      return false;
+    }
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
+    if (cand === null) {
+      return false;
+    }
+    const exactBundle: string = AppSearchEngine.resolveSelectablePresetBundle(cand);
+    return exactBundle.length > 0 && this.selectedBundles.indexOf(exactBundle) >= 0;
+  }
+
   public isPresetAppSelected(stableId: string): boolean {
     const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
     if (cand === null) {
@@ -966,7 +987,13 @@ export class SplitTunnelStore {
     if (exactBundle.length === 0) {
       return false;
     }
-    return this.mode === SplitTunnelMode.ALLOW_LIST && this.selectedBundles.indexOf(exactBundle) >= 0;
+    if (this.mode === SplitTunnelMode.ALL_APPS) {
+      return true;
+    }
+    if (this.mode === SplitTunnelMode.BYPASS_LIST) {
+      return this.selectedBundles.indexOf(exactBundle) < 0;
+    }
+    return this.selectedBundles.indexOf(exactBundle) >= 0;
   }
 
   public isContainerHostChecked(hostId: ContainerHostId): boolean {
@@ -979,8 +1006,9 @@ export class SplitTunnelStore {
    * searchable locally by Chinese name, alias (e.g. 出镜易), English name, or pinyin.
    * - Never fabricates bundleNames for website-only apps or reuses Android IDs.
    * - Every preset item stays manually selectable even when entry status is no_probe / not_found / query_failed.
-   * - Emits ONE clear primary status (`已选择，连接后生效` / `已为X开启分流` / `已修改，重连后生效` /
-   *   `未能确认，请重新检查` / `待确认范围` / `已检测到入口` / `未选择`) instead of stacking 3 badges side-by-side,
+   * - Accurately reflects ALLOW_LIST (selected vs unselected), BYPASS_LIST (covered vs excluded),
+   *   and ALL_APPS (covered by all-apps scope) with accurate active-session receipt comparison.
+   * - Emits ONE clear primary status instead of stacking badges side-by-side,
    *   clears active status immediately on disconnect, and keeps installation visibility, applied rule,
    *   and unverified traffic coverage strictly separated in `detailNoteZh`.
    */
@@ -993,7 +1021,9 @@ export class SplitTunnelStore {
     hasPendingChanges: boolean = false,
     requiresScopeConfirmation: boolean = false,
     isVerifyingConnection: boolean = false,
-    isReattachTimedOut: boolean = false
+    isReattachTimedOut: boolean = false,
+    appliedMode?: SplitTunnelMode,
+    appliedBlockedApps: Array<string> = []
   ): Array<SelectablePresetAppItem> {
     const trimmedQuery: string = rawQuery.trim();
     const candidates: Array<AppCatalogCandidate> = [];
@@ -1012,7 +1042,7 @@ export class SplitTunnelStore {
       }
     } else {
       const allPresets: Array<AppCatalogCandidate> = this.searchEngine.getSelectablePresetCandidates();
-      // Pin 出境易 & 卓易通 first, then currently selected presets, then remaining presets in catalog order
+      // Pin 出境易 & 卓易通 first, then explicitly chosen/excluded presets, then remaining presets in catalog order
       const pinnedIds: Array<string> = ['cand_132_chujingyi', 'cand_133_zhuoyitong'];
       const added: Set<string> = new Set<string>();
       for (let p = 0; p < pinnedIds.length; p++) {
@@ -1024,7 +1054,10 @@ export class SplitTunnelStore {
       }
       for (let i = 0; i < allPresets.length; i++) {
         const c: AppCatalogCandidate = allPresets[i];
-        if (!added.has(c.stableId) && this.isPresetAppSelected(c.stableId)) {
+        const pinInOrder: boolean = this.mode === SplitTunnelMode.ALLOW_LIST
+          ? this.isPresetAppSelected(c.stableId)
+          : (this.mode === SplitTunnelMode.BYPASS_LIST && this.isPresetAppExcludedInBypass(c.stableId));
+        if (!added.has(c.stableId) && pinInOrder) {
           candidates.push(c);
           added.add(c.stableId);
         }
@@ -1040,6 +1073,7 @@ export class SplitTunnelStore {
 
     const out: Array<SelectablePresetAppItem> = [];
     const liveVerified: boolean = isConnected && hasVerifiedReceipt && !isVerifyingConnection;
+    const effectiveAppliedMode: SplitTunnelMode = appliedMode !== undefined ? appliedMode : SplitTunnelMode.ALLOW_LIST;
     for (let i = 0; i < candidates.length; i++) {
       const c: AppCatalogCandidate = candidates[i];
       const exactBundle: string = AppSearchEngine.resolveSelectablePresetBundle(c);
@@ -1053,10 +1087,31 @@ export class SplitTunnelStore {
         rawEntry === 'entry_reachable' || rawEntry === 'not_found' || rawEntry === 'query_failed'
           ? rawEntry
           : 'no_probe';
-      const selected: boolean = this.mode === SplitTunnelMode.ALLOW_LIST &&
-        this.selectedBundles.indexOf(exactBundle) >= 0;
-      const appliedInActiveSession: boolean = liveVerified &&
-        appliedTrustedApps.indexOf(exactBundle) >= 0;
+      const inSelectedList: boolean = this.selectedBundles.indexOf(exactBundle) >= 0;
+      let selected: boolean = false;
+      let scopeCoverageState: PresetScopeCoverageState = 'not_selected_allow';
+      if (this.mode === SplitTunnelMode.ALL_APPS) {
+        selected = true;
+        scopeCoverageState = 'covered_all_apps';
+      } else if (this.mode === SplitTunnelMode.BYPASS_LIST) {
+        selected = !inSelectedList;
+        scopeCoverageState = inSelectedList ? 'excluded_bypass' : 'covered_bypass';
+      } else {
+        selected = inSelectedList;
+        scopeCoverageState = inSelectedList ? 'selected_allow' : 'not_selected_allow';
+      }
+
+      let appliedInActiveSession: boolean = false;
+      if (liveVerified) {
+        if (effectiveAppliedMode === SplitTunnelMode.ALL_APPS) {
+          appliedInActiveSession = true;
+        } else if (effectiveAppliedMode === SplitTunnelMode.BYPASS_LIST) {
+          appliedInActiveSession = appliedBlockedApps.indexOf(exactBundle) < 0;
+        } else {
+          appliedInActiveSession = appliedTrustedApps.indexOf(exactBundle) >= 0;
+        }
+      }
+
       const isHost: boolean = c.stableId === 'cand_132_chujingyi' || c.stableId === 'cand_133_zhuoyitong';
       const formatted: PresetCardStatusOutput = PresetCardStatusFormatter.format({
         displayName: c.name,
@@ -1069,7 +1124,9 @@ export class SplitTunnelStore {
         requiresScopeConfirmation: requiresScopeConfirmation,
         isVerifyingConnection: isVerifyingConnection,
         isReattachTimedOut: isReattachTimedOut,
-        isContainerHost: isHost
+        isContainerHost: isHost,
+        scopeMode: this.mode,
+        excludedInBypass: scopeCoverageState === 'excluded_bypass'
       });
 
       let primaryCode: ManualPresetStatusCode = 'preset';
@@ -1093,6 +1150,7 @@ export class SplitTunnelStore {
         isSharedContainer: c.variantType === 'shared_container',
         isContainerHost: isHost,
         selected: selected,
+        scopeCoverageState: scopeCoverageState,
         entryStatus: entryStatus,
         appliedInActiveSession: appliedInActiveSession,
         primaryStatusCode: primaryCode,
@@ -1225,6 +1283,25 @@ export class SplitTunnelStore {
         if (idx >= 0) {
           this.selectedBundles.splice(idx, 1);
         }
+      } else if (this.mode === SplitTunnelMode.BYPASS_LIST) {
+        // Unchecking an app in BYPASS_LIST excludes it from VPN (shrinks scope safely)
+        if (this.selectedBundles.indexOf(exactBundle) < 0) {
+          if (this.selectedBundles.length >= API26_MAX_SPLIT_APPS) {
+            rollback();
+            return {
+              ok: false,
+              errorMessage: `当前系统单次最多排除 ${API26_MAX_SPLIT_APPS} 个应用，请先移出其他排除项。`,
+              affectedCount: 0,
+              skippedUnverifiedCount: 0,
+              requiresConfirmation: false
+            };
+          }
+          this.selectedBundles.push(exactBundle);
+        }
+      } else if (this.mode === SplitTunnelMode.ALL_APPS) {
+        // Unchecking a single app in ALL_APPS narrows cleanly to BYPASS_LIST excluding that app
+        this.mode = SplitTunnelMode.BYPASS_LIST;
+        this.selectedBundles = [exactBundle];
       }
       this.removeManualPresetSelectionRecord(exactBundle);
     }
@@ -3618,8 +3695,9 @@ export class SplitTunnelStore {
   }
 
   /**
-   * User-confirmed action to remove ONLY the specific manual direct domains that override
-   * a website service rule (e.g., removing manual direct `whatsapp.com` after user confirmation).
+   * User-confirmed action to remove ONLY the specific manual direct domains (suffix and/or exact)
+   * that override a website service rule (e.g., removing manual direct `whatsapp.com` or exact `web.whatsapp.com`
+   * after user confirmation).
    * Removing direct domains widens proxy coverage, so bound scope confirmation is enforced automatically.
    */
   public removeConflictingDirectDomainsForCandidate(
@@ -3639,9 +3717,16 @@ export class SplitTunnelStore {
     const analysis: ServiceDirectOverrideAnalysis = SmartRoutingRules.analyzeServiceDirectOverrides(
       this.serviceGroupsDoc,
       cand.linkedServiceIds,
-      this.userDirectDomains
+      this.userDirectDomains,
+      this.userDirectExactDomains
     );
-    if (analysis.conflictingDirectDomains.length === 0) {
+    const suffixConflicts: Array<string> = analysis.conflictingDirectSuffixDomains !== undefined
+      ? analysis.conflictingDirectSuffixDomains
+      : analysis.conflictingDirectDomains;
+    const exactConflicts: Array<string> = analysis.conflictingDirectExactDomains !== undefined
+      ? analysis.conflictingDirectExactDomains
+      : [];
+    if (suffixConflicts.length === 0 && exactConflicts.length === 0) {
       return {
         ok: false,
         errorMessage: '当前没有与该网站规则冲突的手动直连域名。',
@@ -3650,17 +3735,35 @@ export class SplitTunnelStore {
         requiresConfirmation: false
       };
     }
+    const prevSnap: SplitEditableSnapshot = this.captureEditableSnapshot();
     let removedCount: number = 0;
-    for (let i = 0; i < analysis.conflictingDirectDomains.length; i++) {
-      const target: string = analysis.conflictingDirectDomains[i];
+    for (let i = 0; i < suffixConflicts.length; i++) {
+      const target: string = suffixConflicts[i];
       const idx: number = this.userDirectDomains.indexOf(target);
       if (idx >= 0) {
         this.userDirectDomains.splice(idx, 1);
         removedCount += 1;
       }
     }
+    for (let i = 0; i < exactConflicts.length; i++) {
+      const targetExact: string = exactConflicts[i];
+      const idxExact: number = this.userDirectExactDomains.indexOf(targetExact);
+      if (idxExact >= 0) {
+        this.userDirectExactDomains.splice(idxExact, 1);
+        removedCount += 1;
+      }
+    }
     this.reconcileConfirmedBaselineAfterShrink(selfBundleName);
-    this.persist();
+    if (!this.persist()) {
+      this.applyEditableSnapshotInMemory(prevSnap);
+      return {
+        ok: false,
+        errorMessage: '保存直连冲突移除失败，已恢复原规则。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
     const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
     return {
       ok: true,
@@ -5038,23 +5141,15 @@ export class SplitTunnelStore {
     const feasibleAllowSet: Array<string> = [];
     const feasibleBypassSet: Array<string> = [];
 
-    // Bug 1 fix: In BYPASS_LIST, Huawei Browser is ONLY captured if NOT in selectedBundles!
-    const browserCaptured: boolean =
-      this.mode === SplitTunnelMode.ALL_APPS ||
-      (this.mode === SplitTunnelMode.ALLOW_LIST && this.selectedBundles.indexOf(DEFAULT_CONSERVATIVE_BUNDLE) >= 0) ||
-      (this.mode === SplitTunnelMode.BYPASS_LIST && this.selectedBundles.indexOf(DEFAULT_CONSERVATIVE_BUNDLE) < 0);
-    // Container-only ALLOW_LIST (e.g. Droitong / EasyAbroad selected without browser) can still apply
-    // website/service rules strictly inside the chosen container scope without injecting Huawei Browser!
-    let containerHostCapturedInAllowList: boolean = false;
-    if (this.mode === SplitTunnelMode.ALLOW_LIST) {
-      for (let c = 0; c < this.selectedBundles.length; c++) {
-        if (SplitTunnelStore.isContainerHostBundle(this.selectedBundles[c])) {
-          containerHostCapturedInAllowList = true;
-          break;
-        }
-      }
-    }
-    const sharedContainerCaptured: boolean = browserCaptured || containerHostCapturedInAllowList;
+    // Unified catalog-driven web carrier check (matches SplitPlainLanguagePresenter & LocalRoutePredictor):
+    // recognizes all catalog browsers in ALLOW_LIST, container-only scopes (DroiTong / EasyAbroad),
+    // and enforces BYPASS_LIST exclusion honesty for Huawei Browser.
+    const webCarriers: CapturedWebCarrierSummary = AppSearchEngine.resolveCapturedWebCarriers(
+      this.mode,
+      this.mode === SplitTunnelMode.ALLOW_LIST ? this.selectedBundles : [],
+      this.mode === SplitTunnelMode.BYPASS_LIST ? this.selectedBundles : []
+    );
+    const sharedContainerCaptured: boolean = webCarriers.hasAnyWebCarrier;
 
     // Final effective core routing targets (needed to detect Bug 5 designated_only zero/partial proxy coverage)
     const effectiveExplicitServiceIds: Array<string> = this.getEffectiveExplicitServiceIds();
@@ -5188,7 +5283,8 @@ export class SplitTunnelStore {
               ? SmartRoutingRules.analyzeServiceDirectOverrides(
                 this.serviceGroupsDoc,
                 cand.linkedServiceIds,
-                this.userDirectDomains
+                this.userDirectDomains,
+                this.userDirectExactDomains
               )
               : null;
             if (verifiedOverride !== null && verifiedOverride.overrideSeverity !== 'none') {
@@ -5268,20 +5364,21 @@ export class SplitTunnelStore {
               remainingProxyDomains: [],
               reasonZh: excludedByBypass
                 ? `当前“排除所选应用”已将华为浏览器排除在外，浏览器里的 ${cand.name} 网站流量不会进入隧道，设置尚未生效。`
-                : `当前未将华为浏览器纳入管理范围，浏览器里的 ${cand.name} 网站流量不会进入隧道，设置尚未生效。`,
+                : `当前未将浏览器或兼容容器纳入管理范围，${cand.name} 对应网站流量不会进入隧道，设置尚未生效。`,
               feasibleActionZh: excludedByBypass
                 ? '将华为浏览器移出排除列表，即可让浏览器里的该网站走 VPN。'
-                : '将华为浏览器纳入管理范围，即可让浏览器里的该网站走 VPN。',
+                : '将浏览器或兼容容器纳入管理范围，即可让对应网站规则生效。',
               disambiguationNoteZh: cand.disambiguationNoteZh,
               targetProfileId: itemTargetPid,
               targetProfileName: itemTargetName
             });
           } else {
-            // Bug 2 fix: check whether higher-priority userDirectDomains partially or fully override this service!
+            // Check whether higher-priority userDirectDomains or userDirectExactDomains override this service!
             const overrideCheck: ServiceDirectOverrideAnalysis = SmartRoutingRules.analyzeServiceDirectOverrides(
               this.serviceGroupsDoc,
               cand.linkedServiceIds,
-              this.userDirectDomains
+              this.userDirectDomains,
+              this.userDirectExactDomains
             );
             if (overrideCheck.overrideSeverity === 'full') {
               conflictCount += 1;
@@ -5302,7 +5399,7 @@ export class SplitTunnelStore {
                 conflictingDirectDomains: overrideCheck.conflictingDirectDomains.slice(),
                 overriddenRuleDomains: overrideCheck.overriddenRuleDomains.slice(),
                 remainingProxyDomains: [],
-                reasonZh: `这条设置被已有的手动直连规则（${overrideCheck.conflictingDirectDomains.join('、')}）完全覆盖，浏览器里的 ${cand.name} 网站仍会直接打开，设置尚未生效。`,
+                reasonZh: `这条设置被已有的手动直连规则（${overrideCheck.conflictingDirectDomains.join('、')}）完全覆盖，${cand.name} 相关网站仍会直接打开，设置尚未生效。`,
                 feasibleActionZh: '可查看冲突并保持原手动直连规则，或在确认后移除冲突的手动直连域名。',
                 disambiguationNoteZh: cand.disambiguationNoteZh,
                 targetProfileId: itemTargetPid,
@@ -5338,6 +5435,17 @@ export class SplitTunnelStore {
               const nodeSuffixZh: string = itemTargetName.length > 0
                 ? `，并指定通过「${itemTargetName}」联网`
                 : '';
+              let carrierReasonZh: string = `独立服务规则已就绪（经华为浏览器）：仅影响浏览器里的 ${cand.name} 网站${nodeSuffixZh}，不影响独立的 ${cand.name} 应用。`;
+              if (this.mode === SplitTunnelMode.ALLOW_LIST && !webCarriers.hasBrowser && webCarriers.hasContainerHost) {
+                carrierReasonZh = `独立服务规则已就绪（经已选容器 ${webCarriers.capturedContainerNames.join('、')}）：仅影响所选容器内的 ${cand.name} 对应连接${nodeSuffixZh}，不影响其他普通应用。`;
+              } else if (this.mode === SplitTunnelMode.ALLOW_LIST && webCarriers.hasBrowser && !webCarriers.hasContainerHost) {
+                carrierReasonZh = `独立服务规则已就绪（经${webCarriers.capturedBrowserNames.join('、')}）：仅影响已选浏览器里的 ${cand.name} 网站${nodeSuffixZh}，不影响独立的 ${cand.name} 应用。`;
+              } else if (this.mode === SplitTunnelMode.ALLOW_LIST && webCarriers.hasBrowser && webCarriers.hasContainerHost) {
+                const names: string = webCarriers.capturedBrowserNames.concat(webCarriers.capturedContainerNames).join('、');
+                carrierReasonZh = `独立服务规则已就绪（经${names}）：仅影响已选范围里的 ${cand.name} 对应连接${nodeSuffixZh}，不影响未选中的其他应用。`;
+              } else if (this.mode === SplitTunnelMode.ALL_APPS) {
+                carrierReasonZh = `独立服务规则已就绪（全应用模式）：手机上所有应用访问 ${cand.name} 对应域名时都会按此规则走代理${nodeSuffixZh}。`;
+              }
               items.push({
                 stableId: cand.stableId,
                 name: cand.name,
@@ -5355,7 +5463,7 @@ export class SplitTunnelStore {
                 conflictingDirectDomains: [],
                 overriddenRuleDomains: [],
                 remainingProxyDomains: [],
-                reasonZh: `独立服务规则已就绪（经华为浏览器）：仅影响浏览器里的 ${cand.name} 网站${nodeSuffixZh}，不影响独立的 ${cand.name} 应用。`,
+                reasonZh: carrierReasonZh,
                 feasibleActionZh: '',
                 disambiguationNoteZh: cand.disambiguationNoteZh,
                 targetProfileId: itemTargetPid,

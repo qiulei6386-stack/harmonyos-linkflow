@@ -321,6 +321,7 @@ struct Index {
   @State private activePrimaryProfileId: string = '';
   @State private rulePackContext: LocalRouteRulePackContext | null = null;
   @State private activeRulePackContext: LocalRouteRulePackContext | null = null;
+  @State private activeServiceGroupsDoc: ServiceGroupsDocument | null = null;
   @State private ipv6CoverageState: Ipv6TunnelCoverageState = 'disabled_ipv4_only';
   @State private ipv6CoverageNote: string = '';
   @State private serviceGroupsDoc: ServiceGroupsDocument = SmartRoutingRules.createBuiltinServiceGroups();
@@ -358,6 +359,8 @@ struct Index {
   @State private droiTongChecked: boolean = false;
   @State private hasManualRevertSnapshot: boolean = false;
   @State private appliedTrustedApplications: Array<string> = [];
+  @State private appliedSplitMode: SplitTunnelMode = SplitTunnelMode.ALLOW_LIST;
+  @State private appliedBlockedApplications: Array<string> = [];
   private currentPresetPickerQuery: string = '';
   @State private manualConfirmationPreview: ManualPresetConfirmationPreview = {
     hasManualPresetSelection: false,
@@ -1017,6 +1020,9 @@ struct Index {
         if (this.activeRulePackContext === null) {
           this.activeRulePackContext = this.buildCurrentRulePackContext();
         }
+        if (this.activeServiceGroupsDoc === null) {
+          this.activeServiceGroupsDoc = this.serviceGroupsDoc;
+        }
         const liveProfileId: string = this.controller.getActiveSessionProfileId();
         if (liveProfileId.length > 0) {
           this.activePrimaryProfileId = liveProfileId;
@@ -1030,6 +1036,7 @@ struct Index {
       this.appliedSplitSnapshot = null;
       this.appliedSplitResolution = null;
       this.activeRulePackContext = null;
+      this.activeServiceGroupsDoc = null;
       this.activePrimaryProfileId = '';
       if (this.homeFeedbackActionKind === 'complete_external_verify') {
         this.clearHomeFeedback();
@@ -1108,6 +1115,7 @@ struct Index {
         this.appliedSplitSnapshot = null;
         this.appliedSplitResolution = null;
         this.activeRulePackContext = null;
+        this.activeServiceGroupsDoc = null;
         this.activePrimaryProfileId = '';
       }
       this.scopeSyncStatus = this.controller.getScopeSyncStatus(
@@ -1496,13 +1504,24 @@ struct Index {
     }
     const selfBundle: string = this.probeService.getSelfBundleName();
     const isLiveConnected: boolean = this.connState === ConnectionState.CONNECTED && !this.isVerifyingConnection;
-    const appliedTrusted: Array<string> = this.controller !== null
-      ? this.controller.getActiveScopeReceipt().appliedTrustedApplications
+    const activeReceipt = this.controller !== null
+      ? this.controller.getActiveScopeReceipt()
+      : null;
+    const appliedTrusted: Array<string> = activeReceipt !== null
+      ? activeReceipt.appliedTrustedApplications
+      : [];
+    const appliedMode: SplitTunnelMode = activeReceipt !== null
+      ? activeReceipt.appliedSplitMode
+      : SplitTunnelMode.ALLOW_LIST;
+    const appliedBlocked: Array<string> = this.appliedSplitResolution !== null
+      ? this.appliedSplitResolution.blockedApplications
       : [];
     const hasReceipt: boolean = this.scopeSyncStatus.hasReceipt;
     const entryMap: Map<string, string> = this.buildEntryStatusMap();
 
     this.appliedTrustedApplications = appliedTrusted.slice();
+    this.appliedSplitMode = appliedMode;
+    this.appliedBlockedApplications = appliedBlocked.slice();
     const hasPending: boolean = this.scopeSyncStatus.hasPendingChanges;
     const needsConfirm: boolean = this.splitResolution.requiresScopeConfirmation;
     this.selectablePresetApps = this.splitStore.getSelectablePresetApps(
@@ -1514,7 +1533,9 @@ struct Index {
       hasPending,
       needsConfirm,
       this.isVerifyingConnection,
-      this.isReattachTimedOut
+      this.isReattachTimedOut,
+      appliedMode,
+      appliedBlocked
     );
     const allPresets: Array<SelectablePresetAppItem> = this.currentPresetPickerQuery.trim().length === 0
       ? this.selectablePresetApps
@@ -1527,11 +1548,16 @@ struct Index {
         hasPending,
         needsConfirm,
         this.isVerifyingConnection,
-        this.isReattachTimedOut
+        this.isReattachTimedOut,
+        appliedMode,
+        appliedBlocked
       );
     const selectedList: Array<SelectablePresetAppItem> = [];
+    const currentMode: SplitTunnelMode = this.splitStore.getMode();
     for (let i = 0; i < allPresets.length; i++) {
-      if (allPresets[i].selected) {
+      if (currentMode === SplitTunnelMode.ALLOW_LIST && allPresets[i].selected) {
+        selectedList.push(allPresets[i]);
+      } else if (currentMode === SplitTunnelMode.BYPASS_LIST && allPresets[i].scopeCoverageState === 'excluded_bypass') {
         selectedList.push(allPresets[i]);
       }
     }
@@ -1609,6 +1635,7 @@ struct Index {
         this.appliedSplitSnapshot = nextSnapSnapshot;
         this.appliedSplitResolution = splitRes;
         this.activeRulePackContext = this.buildCurrentRulePackContext();
+        this.activeServiceGroupsDoc = this.serviceGroupsDoc;
         this.activePrimaryProfileId = resolved.profile.profileId;
         this.splitFeedbackText = '已重新连接，新分流设置已生效（尚未核实网页是否能正常打开）。';
         this.splitFeedbackError = false;
@@ -1616,6 +1643,7 @@ struct Index {
         this.appliedSplitSnapshot = null;
         this.appliedSplitResolution = null;
         this.activeRulePackContext = null;
+        this.activeServiceGroupsDoc = null;
         this.activePrimaryProfileId = '';
         this.splitFeedbackText = settledSnap.errorMessage.length > 0
           ? `重新连接未完成，新设置尚未生效：${settledSnap.errorMessage}`
@@ -1734,6 +1762,7 @@ struct Index {
       this.controller.clearAuthorizedProfileDraft();
       const pendingAppliedSnapshot: SplitEditableSnapshot = this.splitStore.captureEditableSnapshot();
       const pendingRulePack: LocalRouteRulePackContext | null = this.buildCurrentRulePackContext();
+      const pendingServiceDoc: ServiceGroupsDocument = this.serviceGroupsDoc;
 
       const startSnap: ConnectionStateSnapshot = await this.controller.startFormalClientSession(
         resolved.profile,
@@ -1749,6 +1778,7 @@ struct Index {
         this.appliedSplitSnapshot = pendingAppliedSnapshot;
         this.appliedSplitResolution = splitRes;
         this.activeRulePackContext = pendingRulePack;
+        this.activeServiceGroupsDoc = pendingServiceDoc;
         this.activePrimaryProfileId = resolved.profile.profileId;
       }
       this.syncRuntimeAndRefreshUi();
@@ -3650,6 +3680,8 @@ struct Index {
             droiTongChecked: this.droiTongChecked,
             hasManualRevertSnapshot: this.hasManualRevertSnapshot,
             appliedTrustedApplications: this.appliedTrustedApplications,
+            appliedSplitMode: this.appliedSplitMode,
+            appliedBlockedApplications: this.appliedBlockedApplications,
             manualConfirmationPreview: this.manualConfirmationPreview,
             pendingContainerActionPreview: this.pendingContainerActionPreview,
             pendingSharedNodeConflict: this.pendingSharedNodeConflict,
@@ -3658,6 +3690,7 @@ struct Index {
             activePrimaryProfileId: this.activePrimaryProfileId,
             rulePackContext: this.rulePackContext,
             activeRulePackContext: this.activeRulePackContext,
+            activeServiceGroupsDoc: this.activeServiceGroupsDoc,
             ipv6CoverageState: this.ipv6CoverageState,
             ipv6CoverageNote: this.ipv6CoverageNote,
             onRecheckConnection: () => {

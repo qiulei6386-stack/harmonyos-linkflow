@@ -1,6 +1,9 @@
 import { SplitTunnelMode } from '../common/ProbeModels';
 import type { Ipv6TunnelCoverageState } from '../common/ProbeModels';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
+import { AppSearchEngine } from './AppSearchEngine';
+import type { CapturedWebCarrierSummary } from './AppSearchEngine';
+import type { AppCatalogCandidate } from './AppSearchCatalogData';
 import type { ResolvedAppLocale } from './LocaleManager';
 import type { StoredProfileMeta } from './ProfileStore';
 import { SmartRoutingRules } from './SmartRoutingRules';
@@ -45,6 +48,7 @@ export interface RoutePredictionAppInput {
   bundleName: string;
   isContainerHost?: boolean;
   websiteOnly?: boolean;
+  stableId?: string;
 }
 
 export interface RoutePredictionScopeInput {
@@ -90,20 +94,6 @@ export interface LocalRouteComparisonResult {
   disclosureText: string;
 }
 
-const KNOWN_BROWSER_BUNDLES: Array<string> = [
-  'com.huawei.hmos.browser',
-  'com.tencent.mtt',
-  'com.quark.browser',
-  'com.uc.browser',
-  'com.microsoft.emmx',
-  'com.kiwibrowser.browser'
-];
-
-const KNOWN_CONTAINER_BUNDLES: Array<string> = [
-  'com.droi.tong',
-  'com.easy.hmos.abroad'
-];
-
 /**
  * Pure local-only route predictor ("会走哪条线路").
  *
@@ -118,6 +108,109 @@ const KNOWN_CONTAINER_BUNDLES: Array<string> = [
  * - Never substitutes draft configuration when active session snapshot is unavailable (displays "未知").
  */
 export class LocalRoutePredictor {
+  public static getCatalogBrowserBundles(): Array<string> {
+    return AppSearchEngine.getCatalogBrowserBundles();
+  }
+
+  public static getCatalogContainerHostBundles(): Array<string> {
+    return AppSearchEngine.getCatalogContainerHostBundles();
+  }
+
+  /**
+   * Builds selectable RoutePredictionAppInput entries dynamically from the bundled AppSearchCatalogData
+   * single source of truth + currently selected/excluded bundles, NEVER hardcoding mismatched browser IDs.
+   * Pure in-memory query (zero persistence, zero network, zero logging).
+   */
+  public static buildCatalogAppInputs(
+    prioritizedBundles: Array<string> = [],
+    rawQuery: string = '',
+    maxCount: number = 24
+  ): Array<RoutePredictionAppInput> {
+    const engine: AppSearchEngine = SplitTunnelStore.getSharedSearchEngine();
+    const out: Array<RoutePredictionAppInput> = [];
+    const seenKeys: Set<string> = new Set<string>();
+    const trimmedQuery: string = rawQuery.trim();
+
+    const pushCandidate = (cand: AppCatalogCandidate): void => {
+      const exactBundle: string = AppSearchEngine.resolveSelectablePresetBundle(cand);
+      const isHost: boolean = AppSearchEngine.isCatalogContainerHostBundle(exactBundle);
+      const isWebsiteOnly: boolean = exactBundle.length === 0;
+      const key: string = exactBundle.length > 0 ? `b:${exactBundle}` : `s:${cand.stableId}`;
+      if (seenKeys.has(key)) {
+        return;
+      }
+      seenKeys.add(key);
+      out.push({
+        label: isWebsiteOnly ? `${cand.name}（网站）` : cand.name,
+        bundleName: exactBundle,
+        isContainerHost: isHost,
+        websiteOnly: isWebsiteOnly,
+        stableId: cand.stableId
+      });
+    };
+
+    if (trimmedQuery.length > 0) {
+      const hits = engine.search(trimmedQuery, 'all', [], [], false);
+      for (let i = 0; i < hits.length && out.length < maxCount; i++) {
+        pushCandidate(hits[i].candidate);
+      }
+      return out;
+    }
+
+    // 1. Prioritize currently selected/excluded bundles from user scope
+    for (let i = 0; i < prioritizedBundles.length && out.length < maxCount; i++) {
+      const b: string = prioritizedBundles[i].trim();
+      if (b.length === 0) {
+        continue;
+      }
+      const cand: AppCatalogCandidate | null = engine.getCandidateByPresetBundleName(b);
+      if (cand !== null) {
+        pushCandidate(cand);
+      } else {
+        const key: string = `b:${b}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          out.push({
+            label: AppSearchEngine.getCatalogBundleDisplayName(b) || b,
+            bundleName: b,
+            isContainerHost: AppSearchEngine.isCatalogContainerHostBundle(b),
+            websiteOnly: false
+          });
+        }
+      }
+    }
+
+    // 2. Pin catalog browsers and compatibility containers so users always pick the real carrier opening a site
+    const browsers: Array<string> = AppSearchEngine.getCatalogBrowserBundles();
+    for (let i = 0; i < browsers.length && out.length < maxCount; i++) {
+      const cand: AppCatalogCandidate | null = engine.getCandidateByPresetBundleName(browsers[i]);
+      if (cand !== null) {
+        pushCandidate(cand);
+      }
+    }
+    const containers: Array<string> = AppSearchEngine.getCatalogContainerHostBundles();
+    for (let i = 0; i < containers.length && out.length < maxCount; i++) {
+      const cand: AppCatalogCandidate | null = engine.getCandidateByPresetBundleName(containers[i]);
+      if (cand !== null) {
+        pushCandidate(cand);
+      }
+    }
+
+    // 3. Pin frequently queried native apps (QQ / WeChat) then fill remaining catalog presets up to maxCount
+    const quickIds: Array<string> = ['cand_001_qq', 'cand_002_weixin'];
+    for (let i = 0; i < quickIds.length && out.length < maxCount; i++) {
+      const cand: AppCatalogCandidate | null = engine.getCandidateById(quickIds[i]);
+      if (cand !== null) {
+        pushCandidate(cand);
+      }
+    }
+    const presets: Array<AppCatalogCandidate> = engine.getSelectablePresetCandidates();
+    for (let i = 0; i < presets.length && out.length < maxCount; i++) {
+      pushCandidate(presets[i]);
+    }
+    return out;
+  }
+
   public static normalizeTargetInput(raw: string): string {
     let text: string = raw.trim().toLowerCase();
     if (text.length === 0) {
@@ -361,17 +454,32 @@ export class LocalRoutePredictor {
     // 1. OS App-Scope Layer Check
     const appCaptured: boolean = LocalRoutePredictor.isAppInScope(appInput, scope);
     if (!appCaptured) {
-      const reason: string = appInput.websiteOnly === true
-        ? (locale === 'en'
-          ? 'No supported browser or container host is in the current VPN app scope, so websites opened outside selected apps will go direct.'
+      const genericWebWithoutCarrier: boolean = (appInput.websiteOnly === true || appInput.bundleName.trim().length === 0) &&
+        appInput.bundleName.trim().length === 0;
+      const bypassExcludedBrowsers: boolean = genericWebWithoutCarrier &&
+        scope.mode === SplitTunnelMode.BYPASS_LIST &&
+        AppSearchEngine.resolveCapturedWebCarriers(scope.mode, scope.trustedApplications, scope.blockedApplications)
+          .excludedBrowserBundles.length > 0;
+      let reason: string = '';
+      if (bypassExcludedBrowsers) {
+        reason = locale === 'en'
+          ? 'At least one browser is excluded in Bypass mode; pick the exact browser or container app you use to open this website instead of assuming another unexcluded browser.'
           : (locale === 'zh-Hant'
-            ? '目前 VPN 名單未包含常用瀏覽器或相容容器，透過瀏覽器存取此網站不會經過 VPN。'
-            : '当前 VPN 名单未包含常用浏览器或兼容容器，通过浏览器访问该网站不会经过 VPN。'))
-        : (locale === 'en'
+            ? '目前排除名單已排除部分瀏覽器，請在上方改選您實際開啟此網站的具體瀏覽器或相容容器再查詢，避免誤判。'
+            : '当前排除名单已排除部分浏览器，请在上方改选您实际打开该网站的具体浏览器或兼容容器再查询，避免误判。');
+      } else if (genericWebWithoutCarrier) {
+        reason = locale === 'en'
+          ? 'No catalog browser or container host is in the current VPN app scope, so websites opened outside selected apps will go direct.'
+          : (locale === 'zh-Hant'
+            ? '目前 VPN 名單未包含目錄中的瀏覽器或相容容器，透過未納入的瀏覽器存取此網站不會經過 VPN。'
+            : '当前 VPN 名单未包含目录中的浏览器或兼容容器，通过未纳入的浏览器访问该网站不会经过 VPN。');
+      } else {
+        reason = locale === 'en'
           ? `${appInput.label} is outside the current VPN app scope, so all its traffic stays direct.`
           : (locale === 'zh-Hant'
             ? `「${appInput.label}」不在目前 VPN 應用範圍內，將由系統直接上網。`
-            : `「${appInput.label}」不在当前 VPN 应用范围内，将由系统直接上网。`));
+            : `「${appInput.label}」不在当前 VPN 应用范围内，将由系统直接上网。`);
+      }
       return {
         category: 'outside_app_scope',
         normalizedTarget: target,
@@ -736,7 +844,8 @@ export class LocalRoutePredictor {
     rulePack: LocalRouteRulePackContext | null = null,
     activeAvailability?: ActiveScopeAvailability,
     activePrimaryProfileId?: string,
-    activeRulePack?: LocalRouteRulePackContext | null
+    activeRulePack?: LocalRouteRulePackContext | null,
+    activeServiceDoc?: ServiceGroupsDocument | null
   ): LocalRouteComparisonResult {
     const resolvedAvailability: ActiveScopeAvailability = activeAvailability !== undefined
       ? activeAvailability
@@ -768,13 +877,16 @@ export class LocalRoutePredictor {
       const effectiveActivePack: LocalRouteRulePackContext | null = activeRulePack !== undefined
         ? activeRulePack
         : rulePack;
+      const effectiveActiveServiceDoc: ServiceGroupsDocument = activeServiceDoc !== undefined && activeServiceDoc !== null
+        ? activeServiceDoc
+        : serviceDoc;
       activeResult = LocalRoutePredictor.predictSingle(
         rawTarget,
         appInput,
         activeScope,
         availableNodes,
         effectiveActivePrimary,
-        serviceDoc,
+        effectiveActiveServiceDoc,
         locale,
         effectiveActivePack
       );
@@ -804,35 +916,29 @@ export class LocalRoutePredictor {
       return true;
     }
     const bundle: string = appInput.bundleName.trim();
-    if (appInput.websiteOnly === true || bundle.length === 0) {
+    // Explicit app/browser/container bundle chosen: evaluate that EXACT bundle!
+    if (bundle.length > 0) {
       if (scope.mode === SplitTunnelMode.ALLOW_LIST) {
-        for (let i = 0; i < KNOWN_BROWSER_BUNDLES.length; i++) {
-          if (scope.trustedApplications.indexOf(KNOWN_BROWSER_BUNDLES[i]) >= 0) {
-            return true;
-          }
-        }
-        for (let i = 0; i < KNOWN_CONTAINER_BUNDLES.length; i++) {
-          if (scope.trustedApplications.indexOf(KNOWN_CONTAINER_BUNDLES[i]) >= 0) {
-            return true;
-          }
-        }
-        return false;
+        return scope.trustedApplications.indexOf(bundle) >= 0;
       }
       if (scope.mode === SplitTunnelMode.BYPASS_LIST) {
-        for (let i = 0; i < KNOWN_BROWSER_BUNDLES.length; i++) {
-          if (scope.blockedApplications.indexOf(KNOWN_BROWSER_BUNDLES[i]) < 0) {
-            return true;
-          }
-        }
-        return false;
+        return scope.blockedApplications.indexOf(bundle) < 0;
       }
       return false;
     }
+    // Generic website-only query without an explicit carrier bundle:
+    // Use AppSearchEngine catalog single source of truth; in BYPASS_LIST NEVER claim captured
+    // if ANY catalog browser was excluded (user might have excluded the actual browser they use!).
+    const carriers: CapturedWebCarrierSummary = AppSearchEngine.resolveCapturedWebCarriers(
+      scope.mode,
+      scope.trustedApplications,
+      scope.blockedApplications
+    );
     if (scope.mode === SplitTunnelMode.ALLOW_LIST) {
-      return scope.trustedApplications.indexOf(bundle) >= 0;
+      return carriers.hasAnyWebCarrier;
     }
     if (scope.mode === SplitTunnelMode.BYPASS_LIST) {
-      return scope.blockedApplications.indexOf(bundle) < 0;
+      return carriers.excludedBrowserBundles.length === 0;
     }
     return false;
   }

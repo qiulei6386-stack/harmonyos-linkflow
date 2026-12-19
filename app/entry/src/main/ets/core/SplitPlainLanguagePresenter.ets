@@ -3,7 +3,8 @@ import { PresetCardStatusFormatter } from './PresetCardStatusFormatter';
 import { CONSERVATIVE_BROWSER_BUNDLE } from '../common/SplitScopeFingerprint';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import type { ScopeSyncStatus } from './ActiveScopeReceiptTracker';
-import type { AppSearchResultItem } from './AppSearchEngine';
+import { AppSearchEngine } from './AppSearchEngine';
+import type { AppSearchResultItem, CapturedWebCarrierSummary } from './AppSearchEngine';
 import { SmartRoutingRules } from './SmartRoutingRules';
 import type {
   ServiceDirectOverrideAnalysis,
@@ -219,14 +220,16 @@ export class SplitPlainLanguagePresenter {
     return '';
   }
 
+  public static resolveCapturedWebCarriers(resolution: EffectiveSplitResolution): CapturedWebCarrierSummary {
+    return AppSearchEngine.resolveCapturedWebCarriers(
+      resolution.mode,
+      resolution.trustedApplications,
+      resolution.blockedApplications
+    );
+  }
+
   public static isBrowserManaged(resolution: EffectiveSplitResolution): boolean {
-    if (resolution.mode === SplitTunnelMode.ALL_APPS) {
-      return true;
-    }
-    if (resolution.mode === SplitTunnelMode.ALLOW_LIST) {
-      return resolution.trustedApplications.indexOf(CONSERVATIVE_BROWSER_BUNDLE) >= 0;
-    }
-    return resolution.blockedApplications.indexOf(CONSERVATIVE_BROWSER_BUNDLE) < 0;
+    return SplitPlainLanguagePresenter.resolveCapturedWebCarriers(resolution).hasBrowser;
   }
 
   public static isBrowserOnlyScope(resolution: EffectiveSplitResolution): boolean {
@@ -254,6 +257,10 @@ export class SplitPlainLanguagePresenter {
       if (allApps[i].bundleName === trimmed && allApps[i].displayName.trim().length > 0) {
         return allApps[i].displayName.trim();
       }
+    }
+    const catalogName: string = AppSearchEngine.getCatalogBundleDisplayName(trimmed);
+    if (catalogName.length > 0) {
+      return catalogName;
     }
     return '已核实应用';
   }
@@ -1022,14 +1029,19 @@ export class SplitPlainLanguagePresenter {
       item.effectiveBundleName.length > 0;
     const verifiedBundle: string = isVerified ? item.effectiveBundleName : '';
     const hasWebRules: boolean = item.candidate.linkedServiceIds.length > 0;
-    const isBrowserManaged: boolean = SplitPlainLanguagePresenter.isBrowserManaged(resolution);
+    const carriers: CapturedWebCarrierSummary = SplitPlainLanguagePresenter.resolveCapturedWebCarriers(resolution);
+    const hasWebCarrier: boolean = carriers.hasAnyWebCarrier;
+    const isBrowserManaged: boolean = carriers.hasBrowser;
+    const isContainerOnlyWebScope: boolean = resolution.mode === SplitTunnelMode.ALLOW_LIST &&
+      !carriers.hasBrowser &&
+      carriers.hasContainerHost;
     const isBrowserOnly: boolean = SplitPlainLanguagePresenter.isBrowserOnlyScope(resolution);
     const isHuaweiBrowserEntry: boolean = verifiedBundle === CONSERVATIVE_BROWSER_BUNDLE;
     const activeServiceDoc: ServiceGroupsDocument = serviceGroupsDoc !== undefined
       ? serviceGroupsDoc
       : SmartRoutingRules.createBuiltinServiceGroups();
     const cleanAssignedPid: string = currentPolicy === 'force_vpn' ? assignedProfileId.trim() : '';
-    const cleanAssignedName: string = cleanAssignedPid.length > 0
+    const cleanAssignedName: string = currentPolicy === 'force_vpn'
       ? (assignedProfileName.trim().length > 0 ? assignedProfileName.trim() : cleanAssignedPid)
       : '';
 
@@ -1123,38 +1135,50 @@ export class SplitPlainLanguagePresenter {
       const overrideAnalysis: ServiceDirectOverrideAnalysis = SmartRoutingRules.analyzeServiceDirectOverrides(
         activeServiceDoc,
         item.candidate.linkedServiceIds,
-        resolution.userDirectDomains
+        resolution.userDirectDomains,
+        resolution.userDirectExactDomains ?? []
       );
       const conflictText: string = overrideAnalysis.conflictingDirectDomains.join('、');
       const remainingText: string = overrideAnalysis.remainingProxyDomains.slice(0, 3).join('、');
-      const hasDirectOverride: boolean = isBrowserManaged && overrideAnalysis.overrideSeverity !== 'none';
-      const isFullOverride: boolean = isBrowserManaged && overrideAnalysis.overrideSeverity === 'full';
-      const isPartialOverride: boolean = isBrowserManaged && overrideAnalysis.overrideSeverity === 'partial';
+      const hasDirectOverride: boolean = hasWebCarrier && overrideAnalysis.overrideSeverity !== 'none';
+      const isFullOverride: boolean = hasWebCarrier && overrideAnalysis.overrideSeverity === 'full';
+      const isPartialOverride: boolean = hasWebCarrier && overrideAnalysis.overrideSeverity === 'partial';
       const isBroadScopeMode: boolean = resolution.mode === SplitTunnelMode.ALL_APPS ||
         (resolution.mode === SplitTunnelMode.BYPASS_LIST && isBrowserManaged);
       const nodePhrase: string = cleanAssignedName.length > 0
         ? `，将通过「${cleanAssignedName}」联网`
         : '';
+      const containerNamesText: string = carriers.capturedContainerNames.join('、');
+      const browserNamesText: string = carriers.capturedBrowserNames.join('、');
+      const mixedCarrierNamesText: string = carriers.capturedBrowserNames.concat(carriers.capturedContainerNames).join('、');
 
       let webScopeEffect: string = '';
-      if (!isBrowserManaged) {
+      if (!hasWebCarrier) {
         webScopeEffect = resolution.mode === SplitTunnelMode.BYPASS_LIST
           ? `当前已将华为浏览器排除在外，浏览器里的 ${appName} 网站不会走 VPN；请先在上方包含华为浏览器。`
-          : `当前范围未包含华为浏览器，所以网站规则暂时不会生效；请先在上方包含华为浏览器。`;
+          : `当前范围未包含浏览器或兼容容器，所以网站规则暂时不会生效；请先在上方选择浏览器或兼容容器。`;
       } else if (isFullOverride) {
-        webScopeEffect = `这条设置被已有规则覆盖：手动直连的 ${conflictText} 优先级更高，浏览器里的 ${appName} 网站仍会直接打开。`;
+        webScopeEffect = isContainerOnlyWebScope
+          ? `这条设置被已有规则覆盖：手动直连的 ${conflictText} 优先级更高，「${containerNamesText}」里的 ${appName} 相关网站仍会直接打开。`
+          : `这条设置被已有规则覆盖：手动直连的 ${conflictText} 优先级更高，浏览器里的 ${appName} 网站仍会直接打开。`;
       } else if (isPartialOverride) {
-        webScopeEffect = `只有部分网站使用 VPN：手动直连的 ${conflictText} 仍会直接打开，其余（如 ${remainingText}）才在浏览器里走 VPN${nodePhrase}，不影响 ${appName} 应用。`;
+        webScopeEffect = isContainerOnlyWebScope
+          ? `只有部分网站使用 VPN：手动直连的 ${conflictText} 仍会直接打开，其余（如 ${remainingText}）才在「${containerNamesText}」里走 VPN${nodePhrase}，不影响其他普通应用。`
+          : `只有部分网站使用 VPN：手动直连的 ${conflictText} 仍会直接打开，其余（如 ${remainingText}）才在浏览器里走 VPN${nodePhrase}，不影响 ${appName} 应用。`;
+      } else if (isContainerOnlyWebScope) {
+        webScopeEffect = `只影响已选容器「${containerNamesText}」里的 ${appName} 网站与相关连接${nodePhrase}，不影响其他普通应用（容器内部分独立进程可能不覆盖）。`;
       } else if (isBrowserOnly) {
         webScopeEffect = `只影响浏览器里的 ${appName} 网站${nodePhrase}，不影响 ${appName} 应用。`;
       } else if (resolution.mode === SplitTunnelMode.ALLOW_LIST) {
-        webScopeEffect = `只影响已选浏览器里的 ${appName} 网站${nodePhrase}，不影响独立的 ${appName} 应用。`;
+        webScopeEffect = carriers.hasContainerHost
+          ? `只影响已选应用（${mixedCarrierNamesText}）里的 ${appName} 网站与相关连接${nodePhrase}，不影响未选中的其他应用。`
+          : `只影响已选浏览器（${browserNamesText}）里的 ${appName} 网站${nodePhrase}，不影响独立的 ${appName} 应用。`;
       } else {
         webScopeEffect = `手机已开启全部 App 用 VPN：${appName} App 与网页里的对应连接都会按规则走 VPN${nodePhrase}（由全 App 隧道统一按规则分流）。`;
       }
 
       const webSafePlans: Array<PlainConflictSafePlan> = [];
-      if (!isBrowserManaged) {
+      if (!hasWebCarrier) {
         webSafePlans.push({
           available: true,
           actionKind: 'include_browser_for_web',
@@ -1168,11 +1192,11 @@ export class SplitPlainLanguagePresenter {
           available: true,
           actionKind: 'remove_conflicting_direct_domains',
           title: isFullOverride ? '移除覆盖该设置的手动直连网站' : '移除冲突的手动直连网站',
-          impactPreview: `将移除手动直连网站：${conflictText}。移除后浏览器里的全部 ${appName} 对应网站都会改走 VPN（此变更会扩大范围并需你确认；也可保留原手动直连不改动）。`,
+          impactPreview: `将移除手动直连网站：${conflictText}。移除后对应范围内的全部 ${appName} 网站都会改走 VPN（此变更会扩大范围并需你确认；也可保留原手动直连不改动）。`,
           buttonLabel: `确认移除冲突直连（${conflictText}）`
         });
       }
-      if (resolution.mode === SplitTunnelMode.ALLOW_LIST && isBrowserManaged && !isFullOverride) {
+      if (resolution.mode === SplitTunnelMode.ALLOW_LIST && hasWebCarrier && !isContainerOnlyWebScope && !isFullOverride) {
         webSafePlans.push({
           available: true,
           actionKind: 'expand_to_all_apps_smart',
@@ -1184,46 +1208,60 @@ export class SplitPlainLanguagePresenter {
 
       let statusNotice: string = '';
       let feasibleNextStep: string = '';
-      if (!isBrowserManaged) {
+      if (!hasWebCarrier) {
         statusNotice = resolution.mode === SplitTunnelMode.BYPASS_LIST
           ? `暂无法单独核实 ${appName} 的鸿蒙标识，且当前已把华为浏览器排除在外，对应规则暂无法生效。`
-          : `暂无法单独核实 ${appName} 的鸿蒙标识，且当前未管理华为浏览器，对应规则暂无法生效。`;
-        feasibleNextStep = '先将华为浏览器加入「选择哪些应用使用 VPN」，或改为「手机上全部应用」让所有 App 进入 VPN。';
+          : `暂无法单独核实 ${appName} 的鸿蒙标识，且当前未管理浏览器或兼容容器，对应规则暂无法生效。`;
+        feasibleNextStep = '先将浏览器或兼容容器加入「选择应用」，或改为「手机上全部应用」让所有 App 进入 VPN。';
       } else if (isFullOverride) {
-        statusNotice = `这条设置被已有规则覆盖：你手动设为直接打开的 ${conflictText} 优先级更高，浏览器里的 ${appName} 网站仍会直接打开。`;
+        statusNotice = isContainerOnlyWebScope
+          ? `这条设置被已有规则覆盖：你手动设为直接打开的 ${conflictText} 优先级更高，「${containerNamesText}」里的 ${appName} 网站仍会直接打开。`
+          : `这条设置被已有规则覆盖：你手动设为直接打开的 ${conflictText} 优先级更高，浏览器里的 ${appName} 网站仍会直接打开。`;
         feasibleNextStep = '可保留现有手动直连规则，或点下方查看并确认移除冲突的手动直连网站。';
       } else if (isPartialOverride) {
         statusNotice = `只有部分网站使用 VPN：你手动设为直接打开的 ${conflictText} 优先级更高，对应网站仍会直接打开，其余（如 ${remainingText}）才走 VPN。`;
         feasibleNextStep = '可保留现有手动直连规则，或点下方确认移除冲突的手动直连网站让全部对应网站走 VPN。';
+      } else if (isContainerOnlyWebScope) {
+        statusNotice = `当前只管理「${containerNamesText}」：可在该容器范围内直接为 ${appName} 启用规则或指定专用节点，不影响其他普通应用。`;
+        feasibleNextStep = `可直接选「总是用 VPN」或为 ${appName} 指定专用节点；容器内部分独立进程可能不覆盖。`;
       } else if (isBroadScopeMode) {
         statusNotice = `已开启全部 App 用 VPN：手机上的 ${appName} App 与浏览器流量进入隧道后，将按智能规则与专用节点设置走 VPN。`;
         feasibleNextStep = `可直接选择「总是用 VPN」或为 ${appName} 指定专用节点（如美国、新加坡节点）。`;
       } else {
-        statusNotice = `当前只管理华为浏览器，尚未管理手机上的独立 ${appName} App；点下方「开启全部 App 用 VPN」即可让所有 App 走 VPN。`;
-        feasibleNextStep = `如需让手机上的 ${appName} App 走 VPN，请点下方「开启全部 App 用 VPN（需确认）」；若只想在浏览器访问，可直接选「总是用 VPN」。`;
+        const currentCarrierDesc: string = carriers.hasContainerHost
+          ? mixedCarrierNamesText
+          : browserNamesText;
+        statusNotice = `当前只管理「${currentCarrierDesc}」，尚未管理手机上的独立 ${appName} App；点下方「开启全部 App 用 VPN」即可让所有 App 走 VPN。`;
+        feasibleNextStep = `如需让手机上的 ${appName} App 走 VPN，请点下方「开启全部 App 用 VPN（需确认）」；若只想在已选范围内访问，可直接选「总是用 VPN」。`;
       }
+
+      const scopeKindBadge: string = isFullOverride
+        ? '被已有规则覆盖'
+        : (isPartialOverride
+          ? '仅部分网站走 VPN'
+          : (isContainerOnlyWebScope
+            ? `容器内规则（${containerNamesText}）`
+            : (isBroadScopeMode ? 'App 规则（全 App 走 VPN）' : '仅浏览器网站')));
 
       return {
         stableId: item.candidate.stableId,
         appName: appName,
         currentPolicy: currentPolicy,
-        scopeKindBadge: isFullOverride
-          ? '被已有规则覆盖'
-          : (isPartialOverride
-            ? '仅部分网站走 VPN'
-            : (isBroadScopeMode ? 'App 规则（全 App 走 VPN）' : '仅浏览器网站')),
+        scopeKindBadge: scopeKindBadge,
         statusNotice: statusNotice,
         feasibleNextStep: feasibleNextStep,
         isWebsiteRuleOnly: true,
         isIdentityVerified: false,
-        hasConflict: !isBrowserManaged || hasDirectOverride,
+        hasConflict: !hasWebCarrier || hasDirectOverride,
         conflictingDomainsText: conflictText,
         remainingProxyDomainsText: remainingText,
         options: [
           {
             policy: 'auto',
             label: '自动选择（推荐）',
-            effectLine: `跟随默认分流规则，不单独固定浏览器里的 ${appName} 网站。`,
+            effectLine: isContainerOnlyWebScope
+              ? `跟随默认分流规则，不单独固定「${containerNamesText}」里的 ${appName} 规则。`
+              : `跟随默认分流规则，不单独固定浏览器里的 ${appName} 网站。`,
             enabled: true,
             selected: currentPolicy === 'auto'
           },
@@ -1231,7 +1269,7 @@ export class SplitPlainLanguagePresenter {
             policy: 'force_vpn',
             label: '总是用 VPN',
             effectLine: webScopeEffect,
-            enabled: isBrowserManaged && !isFullOverride,
+            enabled: hasWebCarrier && !isFullOverride,
             selected: currentPolicy === 'force_vpn'
           },
           {
@@ -1244,11 +1282,13 @@ export class SplitPlainLanguagePresenter {
         ],
         safePlan: webSafePlans.length > 0 ? webSafePlans[0] : noSafePlan,
         safePlans: webSafePlans,
-        canSelectTargetNode: isBrowserManaged && !isFullOverride,
+        canSelectTargetNode: hasWebCarrier && !isFullOverride,
         targetProfileId: cleanAssignedPid,
         targetProfileName: cleanAssignedName,
-        nodeAssignmentNote: isBrowserManaged && !isFullOverride
-          ? `可为 ${appName} 对应网站与域名单独指定节点（例如领英选美国节点、Google 相册选新加坡节点）；未指定时默认跟随当前主节点。`
+        nodeAssignmentNote: hasWebCarrier && !isFullOverride
+          ? (isContainerOnlyWebScope
+            ? `可在已选容器「${containerNamesText}」范围内为 ${appName} 对应域名单独指定节点；未指定时默认跟随当前主节点。`
+            : `可为 ${appName} 对应网站与域名单独指定节点（例如领英选美国节点、Google 相册选新加坡节点）；未指定时默认跟随当前主节点。`)
           : ''
       };
     }

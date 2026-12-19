@@ -4,7 +4,21 @@ import {
   createBuiltinAppCatalogCandidates
 } from './AppSearchCatalogData';
 import type { AppCatalogCandidate, CatalogIdentityStatus } from './AppSearchCatalogData';
+import { SplitTunnelMode } from '../common/ProbeModels';
+import { CONSERVATIVE_BROWSER_BUNDLE } from '../common/SplitScopeFingerprint';
 import { VpnConfigRules } from '../common/VpnConfigRules';
+
+export interface CapturedWebCarrierSummary {
+  hasBrowser: boolean;
+  hasDefaultBrowser: boolean;
+  hasContainerHost: boolean;
+  hasAnyWebCarrier: boolean;
+  capturedBrowserBundles: Array<string>;
+  capturedBrowserNames: Array<string>;
+  capturedContainerBundles: Array<string>;
+  capturedContainerNames: Array<string>;
+  excludedBrowserBundles: Array<string>;
+}
 
 export interface VerifiedAppIdentityRecord {
   stableId: string;
@@ -94,6 +108,201 @@ export class AppSearchEngine {
   }
 
   private static cachedKnownBundles: Set<string> | null = null;
+  private static cachedBrowserBundles: Array<string> | null = null;
+  private static cachedContainerHostBundles: Array<string> | null = null;
+  private static cachedBundleDisplayNames: Map<string, string> | null = null;
+
+  private static ensureCarrierCaches(): void {
+    if (
+      AppSearchEngine.cachedBrowserBundles !== null &&
+      AppSearchEngine.cachedContainerHostBundles !== null &&
+      AppSearchEngine.cachedBundleDisplayNames !== null
+    ) {
+      return;
+    }
+    const browsers: Array<string> = [];
+    const containers: Array<string> = [];
+    const nameMap: Map<string, string> = new Map<string, string>();
+    const all: Array<AppCatalogCandidate> = createBuiltinAppCatalogCandidates();
+    for (let i = 0; i < all.length; i++) {
+      const c: AppCatalogCandidate = all[i];
+      const exactBundle: string = AppSearchEngine.resolveSelectablePresetBundle(c);
+      if (exactBundle.length === 0) {
+        continue;
+      }
+      if (!nameMap.has(exactBundle) && c.name.trim().length > 0) {
+        nameMap.set(exactBundle, c.name.trim());
+      }
+      if (c.presetRole === '浏览器' && browsers.indexOf(exactBundle) < 0) {
+        browsers.push(exactBundle);
+      }
+      if (c.presetRole === '兼容平台宿主' && containers.indexOf(exactBundle) < 0) {
+        containers.push(exactBundle);
+      }
+    }
+    if (browsers.indexOf(CONSERVATIVE_BROWSER_BUNDLE) < 0) {
+      browsers.unshift(CONSERVATIVE_BROWSER_BUNDLE);
+    }
+    if (!nameMap.has(CONSERVATIVE_BROWSER_BUNDLE)) {
+      nameMap.set(CONSERVATIVE_BROWSER_BUNDLE, '华为浏览器');
+    }
+    AppSearchEngine.cachedBrowserBundles = browsers;
+    AppSearchEngine.cachedContainerHostBundles = containers;
+    AppSearchEngine.cachedBundleDisplayNames = nameMap;
+  }
+
+  public static getCatalogBrowserBundles(): Array<string> {
+    AppSearchEngine.ensureCarrierCaches();
+    return AppSearchEngine.cachedBrowserBundles !== null ? AppSearchEngine.cachedBrowserBundles.slice() : [];
+  }
+
+  public static getCatalogContainerHostBundles(): Array<string> {
+    AppSearchEngine.ensureCarrierCaches();
+    return AppSearchEngine.cachedContainerHostBundles !== null ? AppSearchEngine.cachedContainerHostBundles.slice() : [];
+  }
+
+  public static isCatalogBrowserBundle(exactBundleName: string): boolean {
+    const trimmed: string = exactBundleName.trim();
+    if (trimmed.length === 0) {
+      return false;
+    }
+    AppSearchEngine.ensureCarrierCaches();
+    return AppSearchEngine.cachedBrowserBundles !== null &&
+      AppSearchEngine.cachedBrowserBundles.indexOf(trimmed) >= 0;
+  }
+
+  public static isCatalogContainerHostBundle(exactBundleName: string): boolean {
+    const trimmed: string = exactBundleName.trim();
+    if (trimmed.length === 0) {
+      return false;
+    }
+    AppSearchEngine.ensureCarrierCaches();
+    return AppSearchEngine.cachedContainerHostBundles !== null &&
+      AppSearchEngine.cachedContainerHostBundles.indexOf(trimmed) >= 0;
+  }
+
+  public static getCatalogBundleDisplayName(exactBundleName: string): string {
+    const trimmed: string = exactBundleName.trim();
+    if (trimmed.length === 0) {
+      return '';
+    }
+    AppSearchEngine.ensureCarrierCaches();
+    if (AppSearchEngine.cachedBundleDisplayNames !== null) {
+      const found: string | undefined = AppSearchEngine.cachedBundleDisplayNames.get(trimmed);
+      if (found !== undefined) {
+        return found;
+      }
+    }
+    return '';
+  }
+
+  /**
+   * Single source of truth for resolving which catalog-known browsers and compatibility container hosts
+   * are captured under the current split-tunnel scope.
+   * - ALLOW_LIST: captures any explicitly selected catalog browser (Huawei/QQ/UC/Quark/Wukong/360)
+   *   and/or compatibility container host (DroiTong / EasyAbroad).
+   * - BYPASS_LIST: tracks excluded browsers explicitly; if the conservative default browser is excluded,
+   *   never pretends another unverified third-party browser or unconfirmed container captures user traffic.
+   * - ALL_APPS: all browsers and container hosts are covered.
+   */
+  public static resolveCapturedWebCarriers(
+    mode: SplitTunnelMode,
+    trustedApplications: Array<string>,
+    blockedApplications: Array<string>
+  ): CapturedWebCarrierSummary {
+    AppSearchEngine.ensureCarrierCaches();
+    const browsers: Array<string> = AppSearchEngine.cachedBrowserBundles !== null
+      ? AppSearchEngine.cachedBrowserBundles
+      : [CONSERVATIVE_BROWSER_BUNDLE];
+    const containers: Array<string> = AppSearchEngine.cachedContainerHostBundles !== null
+      ? AppSearchEngine.cachedContainerHostBundles
+      : [];
+
+    const capturedBrowserBundles: Array<string> = [];
+    const capturedBrowserNames: Array<string> = [];
+    const capturedContainerBundles: Array<string> = [];
+    const capturedContainerNames: Array<string> = [];
+    const excludedBrowserBundles: Array<string> = [];
+
+    if (mode === SplitTunnelMode.ALL_APPS) {
+      for (let i = 0; i < browsers.length; i++) {
+        capturedBrowserBundles.push(browsers[i]);
+        capturedBrowserNames.push(AppSearchEngine.getCatalogBundleDisplayName(browsers[i]) || '浏览器');
+      }
+      for (let i = 0; i < containers.length; i++) {
+        capturedContainerBundles.push(containers[i]);
+        capturedContainerNames.push(AppSearchEngine.getCatalogBundleDisplayName(containers[i]) || '兼容容器');
+      }
+      return {
+        hasBrowser: true,
+        hasDefaultBrowser: true,
+        hasContainerHost: capturedContainerBundles.length > 0,
+        hasAnyWebCarrier: true,
+        capturedBrowserBundles: capturedBrowserBundles,
+        capturedBrowserNames: capturedBrowserNames,
+        capturedContainerBundles: capturedContainerBundles,
+        capturedContainerNames: capturedContainerNames,
+        excludedBrowserBundles: []
+      };
+    }
+
+    if (mode === SplitTunnelMode.ALLOW_LIST) {
+      for (let i = 0; i < browsers.length; i++) {
+        if (trustedApplications.indexOf(browsers[i]) >= 0) {
+          capturedBrowserBundles.push(browsers[i]);
+          capturedBrowserNames.push(AppSearchEngine.getCatalogBundleDisplayName(browsers[i]) || '浏览器');
+        }
+      }
+      for (let i = 0; i < containers.length; i++) {
+        if (trustedApplications.indexOf(containers[i]) >= 0) {
+          capturedContainerBundles.push(containers[i]);
+          capturedContainerNames.push(AppSearchEngine.getCatalogBundleDisplayName(containers[i]) || '兼容容器');
+        }
+      }
+      const hasDefaultBrowser: boolean = capturedBrowserBundles.indexOf(CONSERVATIVE_BROWSER_BUNDLE) >= 0;
+      const hasBrowser: boolean = capturedBrowserBundles.length > 0;
+      const hasContainerHost: boolean = capturedContainerBundles.length > 0;
+      return {
+        hasBrowser: hasBrowser,
+        hasDefaultBrowser: hasDefaultBrowser,
+        hasContainerHost: hasContainerHost,
+        hasAnyWebCarrier: hasBrowser || hasContainerHost,
+        capturedBrowserBundles: capturedBrowserBundles,
+        capturedBrowserNames: capturedBrowserNames,
+        capturedContainerBundles: capturedContainerBundles,
+        capturedContainerNames: capturedContainerNames,
+        excludedBrowserBundles: []
+      };
+    }
+
+    // BYPASS_LIST
+    for (let i = 0; i < browsers.length; i++) {
+      if (blockedApplications.indexOf(browsers[i]) >= 0) {
+        excludedBrowserBundles.push(browsers[i]);
+      } else {
+        capturedBrowserBundles.push(browsers[i]);
+        capturedBrowserNames.push(AppSearchEngine.getCatalogBundleDisplayName(browsers[i]) || '浏览器');
+      }
+    }
+    for (let i = 0; i < containers.length; i++) {
+      if (blockedApplications.indexOf(containers[i]) < 0) {
+        capturedContainerBundles.push(containers[i]);
+        capturedContainerNames.push(AppSearchEngine.getCatalogBundleDisplayName(containers[i]) || '兼容容器');
+      }
+    }
+    const hasDefaultBrowser: boolean = blockedApplications.indexOf(CONSERVATIVE_BROWSER_BUNDLE) < 0;
+    return {
+      hasBrowser: hasDefaultBrowser,
+      hasDefaultBrowser: hasDefaultBrowser,
+      hasContainerHost: false,
+      hasAnyWebCarrier: hasDefaultBrowser,
+      capturedBrowserBundles: capturedBrowserBundles,
+      capturedBrowserNames: capturedBrowserNames,
+      capturedContainerBundles: capturedContainerBundles,
+      capturedContainerNames: capturedContainerNames,
+      excludedBrowserBundles: excludedBrowserBundles
+    };
+  }
 
   /**
    * Returns the exact-case Set of all HarmonyOS bundleNames present in the bundled 226-app catalog
