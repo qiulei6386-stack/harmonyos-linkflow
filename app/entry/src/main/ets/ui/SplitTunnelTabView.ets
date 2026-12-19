@@ -161,6 +161,8 @@ export struct SplitTunnelTabView {
     effectiveServiceIds: [],
     userDirectDomains: [],
     userProxyDomains: [],
+    userDirectExactDomains: [],
+    userProxyExactDomains: [],
     isExpandedBeyondConservativeDefault: false,
     scopeExpansionConfirmed: true,
     confirmedScopeFingerprint: '',
@@ -178,6 +180,8 @@ export struct SplitTunnelTabView {
       addedServiceIds: [],
       addedProxyDomains: [],
       removedDirectDomains: [],
+      addedProxyExactDomains: [],
+      removedDirectExactDomains: [],
       impactLines: []
     },
     sharedContainerWarnings: [],
@@ -283,8 +287,16 @@ export struct SplitTunnelTabView {
   onEnableAllAppsSmartMode: () => void = () => {};
   onQuickExcludeInstalledApp: (bundleName: string, stableId: string) => void = () => {};
   onRevokeSelectedApp: (bundleName: string) => void = () => {};
-  onAddDomainException: (domain: string, target: 'direct' | 'proxy') => void = () => {};
-  onRemoveDomainException: (domain: string, target: 'direct' | 'proxy') => void = () => {};
+  onAddDomainException: (domain: string, target: 'direct' | 'proxy', matchMode?: 'suffix' | 'exact') => void = () => {};
+  onRemoveDomainException: (domain: string, target: 'direct' | 'proxy', matchMode?: 'suffix' | 'exact') => void = () => {};
+  onUpdateDomainException: (
+    oldDomain: string,
+    oldTarget: 'direct' | 'proxy',
+    oldMatchMode: 'suffix' | 'exact',
+    newDomain: string,
+    newTarget: 'direct' | 'proxy',
+    newMatchMode: 'suffix' | 'exact'
+  ) => void = () => {};
   onRollbackRulePack: () => void = () => {};
   onResetRulePackBaseline: () => void = () => {};
   onCatalogQueryChanged: (query: string, category: string) => void = () => {};
@@ -320,6 +332,10 @@ export struct SplitTunnelTabView {
   @State private showPriorityGuide: boolean = false;
   @State private domainInputDraft: string = '';
   @State private domainExceptionTarget: 'direct' | 'proxy' = 'direct';
+  @State private domainExceptionMatchMode: 'suffix' | 'exact' = 'suffix';
+  @State private editingDomainOriginal: string = '';
+  @State private editingDomainOriginalTarget: 'direct' | 'proxy' = 'direct';
+  @State private editingDomainOriginalMatchMode: 'suffix' | 'exact' = 'suffix';
 
   private palette(): ThemePalette {
     return ThemeColors.getPalette(this.themeMode);
@@ -2033,9 +2049,11 @@ export struct SplitTunnelTabView {
             .borderRadius(14)
           }, (group: ServiceGroupDefinition) => `${group.id}_${this.expandedGroupId === group.id}_${this.countGroupSelected(group)}`)
 
-          // 3. Custom Website Domain Rules
+          // 3. Custom Website Domain Rules (Suffix + Exact Hostname)
           Column({ space: 8 }) {
-            Text(`手动网站域名规则（直接打开 ${this.resolution.userDirectDomains.length} / 用 VPN ${this.resolution.userProxyDomains.length}）`)
+            Text(
+              `手动网站域名规则（直接打开 ${this.resolution.userDirectDomains.length + (this.resolution.userDirectExactDomains !== undefined ? this.resolution.userDirectExactDomains.length : 0)} / 用 VPN ${this.resolution.userProxyDomains.length + (this.resolution.userProxyExactDomains !== undefined ? this.resolution.userProxyExactDomains.length : 0)}）`
+            )
               .fontSize(13)
               .fontWeight(600)
               .fontColor(this.palette().textPrimary)
@@ -2058,42 +2076,150 @@ export struct SplitTunnelTabView {
             .width('100%')
 
             Row({ space: 8 }) {
-              TextInput({ placeholder: '输入网站域名，例如 example.com', text: this.domainInputDraft })
+              Button('整站及子域名')
+                .constraintSize({ minHeight: 36 }).fontSize(11)
+                .fontColor(this.domainExceptionMatchMode === 'suffix' ? this.palette().textOnAccent : this.palette().textMuted)
+                .backgroundColor(this.domainExceptionMatchMode === 'suffix' ? this.palette().buttonBlue : this.palette().bgElevated)
+                .borderRadius(8).layoutWeight(1)
+                .onClick(() => { this.domainExceptionMatchMode = 'suffix'; })
+              Button('仅精确主机名')
+                .constraintSize({ minHeight: 36 }).fontSize(11)
+                .fontColor(this.domainExceptionMatchMode === 'exact' ? this.palette().textOnAccent : this.palette().textMuted)
+                .backgroundColor(this.domainExceptionMatchMode === 'exact' ? this.palette().buttonBlue : this.palette().bgElevated)
+                .borderRadius(8).layoutWeight(1)
+                .onClick(() => { this.domainExceptionMatchMode = 'exact'; })
+            }
+            .width('100%')
+
+            Row({ space: 8 }) {
+              TextInput({
+                placeholder: this.domainExceptionMatchMode === 'exact'
+                  ? '输入精确主机名，例如 api.example.com'
+                  : '输入网站域名，例如 example.com',
+                text: this.domainInputDraft
+              })
                 .height(44).fontSize(12).fontColor(this.palette().textPrimary)
                 .placeholderColor(this.palette().textHint).backgroundColor(this.palette().bgInput)
                 .border({ width: 1, color: this.palette().borderSubtle }).borderRadius(8).layoutWeight(1)
                 .onChange((v: string) => { this.domainInputDraft = v; })
-              Button('添加')
+              Button(this.editingDomainOriginal.length > 0 ? '保存' : '添加')
                 .constraintSize({ minWidth: 64, minHeight: 44 }).fontSize(12).fontColor(this.palette().textOnAccent)
                 .backgroundColor(this.palette().buttonBlue).borderRadius(8)
                 .onClick(() => {
-                  this.onAddDomainException(this.domainInputDraft, this.domainExceptionTarget);
+                  if (this.editingDomainOriginal.length > 0) {
+                    this.onUpdateDomainException(
+                      this.editingDomainOriginal,
+                      this.editingDomainOriginalTarget,
+                      this.editingDomainOriginalMatchMode,
+                      this.domainInputDraft,
+                      this.domainExceptionTarget,
+                      this.domainExceptionMatchMode
+                    );
+                    this.editingDomainOriginal = '';
+                  } else {
+                    this.onAddDomainException(this.domainInputDraft, this.domainExceptionTarget, this.domainExceptionMatchMode);
+                  }
                   this.domainInputDraft = '';
                 })
+              if (this.editingDomainOriginal.length > 0) {
+                Button('取消')
+                  .constraintSize({ minWidth: 56, minHeight: 44 }).fontSize(12).fontColor(this.palette().textSecondary)
+                  .backgroundColor(this.palette().bgElevated).borderRadius(8)
+                  .onClick(() => {
+                    this.editingDomainOriginal = '';
+                    this.domainInputDraft = '';
+                  })
+              }
             }
             .width('100%')
 
             ForEach(this.resolution.userDirectDomains, (dom: string) => {
-              Row() {
-                Text(`直接打开 · ${dom}`).fontSize(12).fontColor(this.palette().successGreen).layoutWeight(1)
+              Row({ space: 6 }) {
+                Text(`直接打开 · 整站 · ${dom}`).fontSize(12).fontColor(this.palette().successGreen).layoutWeight(1)
+                Button('编辑')
+                  .constraintSize({ minWidth: 48, minHeight: 36 }).fontSize(11).fontColor(this.palette().textSecondary)
+                  .backgroundColor(this.palette().bgCard).borderRadius(6)
+                  .onClick(() => {
+                    this.editingDomainOriginal = dom;
+                    this.editingDomainOriginalTarget = 'direct';
+                    this.editingDomainOriginalMatchMode = 'suffix';
+                    this.domainInputDraft = dom;
+                    this.domainExceptionTarget = 'direct';
+                    this.domainExceptionMatchMode = 'suffix';
+                  })
                 Button('移除')
-                  .constraintSize({ minWidth: 52, minHeight: 36 }).fontSize(11).fontColor(this.palette().textSecondary)
+                  .constraintSize({ minWidth: 48, minHeight: 36 }).fontSize(11).fontColor(this.palette().textSecondary)
                   .backgroundColor(this.palette().bgElevated).borderRadius(6)
-                  .onClick(() => { this.onRemoveDomainException(dom, 'direct'); })
+                  .onClick(() => { this.onRemoveDomainException(dom, 'direct', 'suffix'); })
               }
               .width('100%').padding(8).backgroundColor(this.palette().bgElevated).borderRadius(8)
             }, (dom: string) => `dx_${dom}`)
 
-            ForEach(this.resolution.userProxyDomains, (dom: string) => {
-              Row() {
-                Text(`用 VPN · ${dom}`).fontSize(12).fontColor(this.palette().glowBlue).layoutWeight(1)
+            ForEach(this.resolution.userDirectExactDomains ?? [], (dom: string) => {
+              Row({ space: 6 }) {
+                Text(`直接打开 · 仅精确主机名 · ${dom}`).fontSize(12).fontColor(this.palette().successGreen).layoutWeight(1)
+                Button('编辑')
+                  .constraintSize({ minWidth: 48, minHeight: 36 }).fontSize(11).fontColor(this.palette().textSecondary)
+                  .backgroundColor(this.palette().bgCard).borderRadius(6)
+                  .onClick(() => {
+                    this.editingDomainOriginal = dom;
+                    this.editingDomainOriginalTarget = 'direct';
+                    this.editingDomainOriginalMatchMode = 'exact';
+                    this.domainInputDraft = dom;
+                    this.domainExceptionTarget = 'direct';
+                    this.domainExceptionMatchMode = 'exact';
+                  })
                 Button('移除')
-                  .constraintSize({ minWidth: 52, minHeight: 36 }).fontSize(11).fontColor(this.palette().textSecondary)
+                  .constraintSize({ minWidth: 48, minHeight: 36 }).fontSize(11).fontColor(this.palette().textSecondary)
                   .backgroundColor(this.palette().bgElevated).borderRadius(6)
-                  .onClick(() => { this.onRemoveDomainException(dom, 'proxy'); })
+                  .onClick(() => { this.onRemoveDomainException(dom, 'direct', 'exact'); })
+              }
+              .width('100%').padding(8).backgroundColor(this.palette().bgElevated).borderRadius(8)
+            }, (dom: string) => `dxe_${dom}`)
+
+            ForEach(this.resolution.userProxyDomains, (dom: string) => {
+              Row({ space: 6 }) {
+                Text(`用 VPN · 整站 · ${dom}`).fontSize(12).fontColor(this.palette().glowBlue).layoutWeight(1)
+                Button('编辑')
+                  .constraintSize({ minWidth: 48, minHeight: 36 }).fontSize(11).fontColor(this.palette().textSecondary)
+                  .backgroundColor(this.palette().bgCard).borderRadius(6)
+                  .onClick(() => {
+                    this.editingDomainOriginal = dom;
+                    this.editingDomainOriginalTarget = 'proxy';
+                    this.editingDomainOriginalMatchMode = 'suffix';
+                    this.domainInputDraft = dom;
+                    this.domainExceptionTarget = 'proxy';
+                    this.domainExceptionMatchMode = 'suffix';
+                  })
+                Button('移除')
+                  .constraintSize({ minWidth: 48, minHeight: 36 }).fontSize(11).fontColor(this.palette().textSecondary)
+                  .backgroundColor(this.palette().bgElevated).borderRadius(6)
+                  .onClick(() => { this.onRemoveDomainException(dom, 'proxy', 'suffix'); })
               }
               .width('100%').padding(8).backgroundColor(this.palette().bgElevated).borderRadius(8)
             }, (dom: string) => `px_${dom}`)
+
+            ForEach(this.resolution.userProxyExactDomains ?? [], (dom: string) => {
+              Row({ space: 6 }) {
+                Text(`用 VPN · 仅精确主机名 · ${dom}`).fontSize(12).fontColor(this.palette().glowBlue).layoutWeight(1)
+                Button('编辑')
+                  .constraintSize({ minWidth: 48, minHeight: 36 }).fontSize(11).fontColor(this.palette().textSecondary)
+                  .backgroundColor(this.palette().bgCard).borderRadius(6)
+                  .onClick(() => {
+                    this.editingDomainOriginal = dom;
+                    this.editingDomainOriginalTarget = 'proxy';
+                    this.editingDomainOriginalMatchMode = 'exact';
+                    this.domainInputDraft = dom;
+                    this.domainExceptionTarget = 'proxy';
+                    this.domainExceptionMatchMode = 'exact';
+                  })
+                Button('移除')
+                  .constraintSize({ minWidth: 48, minHeight: 36 }).fontSize(11).fontColor(this.palette().textSecondary)
+                  .backgroundColor(this.palette().bgElevated).borderRadius(6)
+                  .onClick(() => { this.onRemoveDomainException(dom, 'proxy', 'exact'); })
+              }
+              .width('100%').padding(8).backgroundColor(this.palette().bgElevated).borderRadius(8)
+            }, (dom: string) => `pxe_${dom}`)
 
             if (this.enabledServicePreviewList().length > 0) {
               Divider().color(this.palette().borderSubtle).strokeWidth(1)

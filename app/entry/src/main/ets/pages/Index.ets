@@ -3293,16 +3293,43 @@ struct Index {
                 this.handleApplySplitMutation(res, '已更新应用范围（请在上方查看影响并确认）');
               }
             },
-            onAddDomainException: (domain: string, target: 'direct' | 'proxy') => {
+            onAddDomainException: (domain: string, target: 'direct' | 'proxy', matchMode?: 'suffix' | 'exact') => {
               if (this.splitStore !== null && this.probeService !== null) {
-                const res = this.splitStore.addUserDomainException(domain, target, this.probeService.getSelfBundleName());
-                this.handleApplySplitMutation(res, target === 'direct' ? '已添加直接打开的网站规则' : '已添加用 VPN 的网站规则');
+                const mode: 'suffix' | 'exact' = matchMode === 'exact' ? 'exact' : 'suffix';
+                const res = this.splitStore.addUserDomainException(domain, target, this.probeService.getSelfBundleName(), mode);
+                const modeLabel: string = mode === 'exact' ? '精确主机名' : '网站';
+                this.handleApplySplitMutation(
+                  res,
+                  target === 'direct' ? `已添加直接打开的${modeLabel}规则` : `已添加用 VPN 的${modeLabel}规则`
+                );
               }
             },
-            onRemoveDomainException: (domain: string, target: 'direct' | 'proxy') => {
+            onRemoveDomainException: (domain: string, target: 'direct' | 'proxy', matchMode?: 'suffix' | 'exact') => {
               if (this.splitStore !== null && this.probeService !== null) {
-                const res = this.splitStore.removeUserDomainException(domain, target, this.probeService.getSelfBundleName());
+                const mode: 'suffix' | 'exact' = matchMode === 'exact' ? 'exact' : 'suffix';
+                const res = this.splitStore.removeUserDomainException(domain, target, this.probeService.getSelfBundleName(), mode);
                 this.handleApplySplitMutation(res, '已移除手动网站规则');
+              }
+            },
+            onUpdateDomainException: (
+              oldDomain: string,
+              oldTarget: 'direct' | 'proxy',
+              oldMatchMode: 'suffix' | 'exact',
+              newDomain: string,
+              newTarget: 'direct' | 'proxy',
+              newMatchMode: 'suffix' | 'exact'
+            ) => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const res = this.splitStore.updateUserDomainException(
+                  oldDomain,
+                  oldTarget,
+                  oldMatchMode,
+                  newDomain,
+                  newTarget,
+                  newMatchMode,
+                  this.probeService.getSelfBundleName()
+                );
+                this.handleApplySplitMutation(res, '已更新手动网站规则');
               }
             },
             onRollbackRulePack: () => {

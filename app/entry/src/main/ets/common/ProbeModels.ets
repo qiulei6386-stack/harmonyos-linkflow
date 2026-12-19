@@ -99,10 +99,14 @@ export interface VpnProbeRequest {
   routingPolicy?: 'designated_only' | 'overseas_proxy' | 'global_proxy';
   /** Explicitly enabled overseas service IDs bound into the scope fingerprint. */
   enabledServiceIds?: Array<string>;
-  /** User-specified forced proxy domain exceptions bound into the scope fingerprint. */
+  /** User-specified forced proxy domain exceptions (DOMAIN-SUFFIX) bound into the scope fingerprint. */
   userProxyDomains?: Array<string>;
-  /** User-specified forced direct domain exceptions bound into the scope fingerprint. */
+  /** User-specified forced direct domain exceptions (DOMAIN-SUFFIX) bound into the scope fingerprint. */
   userDirectDomains?: Array<string>;
+  /** User-specified forced proxy exact-host exceptions (DOMAIN) bound into the scope fingerprint. */
+  userProxyExactDomains?: Array<string>;
+  /** User-specified forced direct exact-host exceptions (DOMAIN) bound into the scope fingerprint. */
+  userDirectExactDomains?: Array<string>;
   /** Optional opaque per-service custom node bindings ("serviceId=profileId") bound into the scope fingerprint (zero credentials). */
   serviceNodeBindings?: Array<string>;
   /** Controls whether VPN Extension auto-reconnects on transient faults / network switches. */

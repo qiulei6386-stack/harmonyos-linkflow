@@ -463,8 +463,10 @@ export class SplitPlainLanguagePresenter {
     }
 
     const extraServiceCount: number = resolution.enabledServiceIds.length;
-    const manualDirectCount: number = resolution.userDirectDomains.length;
-    const manualProxyCount: number = resolution.userProxyDomains.length;
+    const manualDirectCount: number = resolution.userDirectDomains.length +
+      (resolution.userDirectExactDomains !== undefined ? resolution.userDirectExactDomains.length : 0);
+    const manualProxyCount: number = resolution.userProxyDomains.length +
+      (resolution.userProxyExactDomains !== undefined ? resolution.userProxyExactDomains.length : 0);
     const manualTotalCount: number = manualDirectCount + manualProxyCount;
     const customAppCount: number = resolution.twoLayerAudit.items.length;
     const effectiveCustomCount: number = resolution.twoLayerAudit.effectiveCount;
@@ -1260,7 +1262,9 @@ export class SplitPlainLanguagePresenter {
     const isSoleAllowedApp: boolean = resolution.mode === SplitTunnelMode.ALLOW_LIST &&
       resolution.trustedApplications.length === 1 &&
       resolution.trustedApplications[0] === verifiedBundle;
-    const totalDesignatedTargets: number = resolution.effectiveServiceIds.length + resolution.userProxyDomains.length;
+    const totalDesignatedTargets: number = resolution.effectiveServiceIds.length +
+      resolution.userProxyDomains.length +
+      (resolution.userProxyExactDomains !== undefined ? resolution.userProxyExactDomains.length : 0);
     const designatedZeroConflict: boolean = !cnOverlapConflict &&
       resolution.routingPolicy === 'designated_only' &&
       totalDesignatedTargets === 0;
@@ -1630,7 +1634,9 @@ export class SplitPlainLanguagePresenter {
           safePlanImpactPreview: `切换为「自动选择」后，${a.name} 里的国内网站直接打开，其他网站走 VPN（如扩大范围需你确认）。`
         });
       } else if (a.effectiveStatus === 'partial_designated_only_scope') {
-        const totalTargets: number = resolution.effectiveServiceIds.length + resolution.userProxyDomains.length;
+        const totalTargets: number = resolution.effectiveServiceIds.length +
+          resolution.userProxyDomains.length +
+          (resolution.userProxyExactDomains !== undefined ? resolution.userProxyExactDomains.length : 0);
         out.push({
           stableId: a.stableId,
           name: a.name,

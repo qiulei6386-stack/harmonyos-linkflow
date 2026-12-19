@@ -538,10 +538,14 @@ export class SplitTunnelStore {
         ? parsed.confirmedScopeFingerprint.trim()
         : '';
       if (storedFp.length > 0 && parsed.confirmedScopeSnapshot !== undefined && parsed.confirmedScopeSnapshot !== null) {
-        const recomputed: string = SplitScopeFingerprint.computeFingerprint(parsed.confirmedScopeSnapshot);
-        if (recomputed === storedFp) {
-          this.confirmedScopeFingerprint = storedFp;
-          this.confirmedScopeSnapshot = this.cloneScope(parsed.confirmedScopeSnapshot);
+        const normalizedSnap: CanonicalSplitScope = SplitScopeFingerprint.normalizeScope(parsed.confirmedScopeSnapshot);
+        const recomputed: string = SplitScopeFingerprint.computeFingerprint(normalizedSnap);
+        const legacyValid: boolean = recomputed !== storedFp &&
+          SplitScopeFingerprint.hasLegacyExactPrefix(parsed.confirmedScopeSnapshot) &&
+          SplitScopeFingerprint.computeLegacyExactPrefixFingerprint(parsed.confirmedScopeSnapshot) === storedFp;
+        if (recomputed === storedFp || legacyValid) {
+          this.confirmedScopeFingerprint = recomputed;
+          this.confirmedScopeSnapshot = this.cloneScope(normalizedSnap);
           this.confirmedAppExceptionsSnapshot = Array.isArray(parsed.confirmedAppExceptionsSnapshot)
             ? this.sanitizeAppExceptions(parsed.confirmedAppExceptionsSnapshot)
             : this.cloneAppExceptions(this.appExceptions);
@@ -553,7 +557,7 @@ export class SplitTunnelStore {
           } else {
             // Migrate legacy snapshots: subtract exception-derived services so cancel NEVER pollutes manual services!
             this.confirmedManualEnabledServiceIds = this.subtractExceptionDerivedServiceIds(
-              parsed.confirmedScopeSnapshot.enabledServiceIds,
+              normalizedSnap.enabledServiceIds,
               this.confirmedAppExceptionsSnapshot
             );
           }
@@ -2935,6 +2939,8 @@ export class SplitTunnelStore {
       : [];
     this.userProxyDomains = target.userProxyDomains.slice();
     this.userDirectDomains = target.userDirectDomains.slice();
+    this.userProxyExactDomains = target.userProxyExactDomains !== undefined ? target.userProxyExactDomains.slice() : [];
+    this.userDirectExactDomains = target.userDirectExactDomains !== undefined ? target.userDirectExactDomains.slice() : [];
     this.appExceptions = hasConfirmed
       ? this.cloneAppExceptions(this.confirmedAppExceptionsSnapshot)
       : [];
@@ -3097,7 +3103,12 @@ export class SplitTunnelStore {
     };
   }
 
-  public addUserDomainException(domain: string, target: 'direct' | 'proxy', selfBundleName: string = ''): SplitMutationResult {
+  public addUserDomainException(
+    domain: string,
+    target: 'direct' | 'proxy',
+    selfBundleName: string = '',
+    matchMode: 'suffix' | 'exact' = 'suffix'
+  ): SplitMutationResult {
     const norm: string = domain.trim().toLowerCase().replace(/^\.+/, '').replace(/\.+$/, '');
     if (!SmartRoutingRules.isValidDomainRule(norm)) {
       return {
@@ -3108,7 +3119,39 @@ export class SplitTunnelStore {
         requiresConfirmation: false
       };
     }
-    if (target === 'direct') {
+    const prevDirectSuffix: Array<string> = this.userDirectDomains.slice();
+    const prevProxySuffix: Array<string> = this.userProxyDomains.slice();
+    const prevDirectExact: Array<string> = this.userDirectExactDomains.slice();
+    const prevProxyExact: Array<string> = this.userProxyExactDomains.slice();
+    const prevConfirmedFp: string = this.confirmedScopeFingerprint;
+    const prevConfirmedSnap: CanonicalSplitScope | null = this.confirmedScopeSnapshot !== null
+      ? this.cloneScope(this.confirmedScopeSnapshot)
+      : null;
+    const prevConfirmedManualSvcs: Array<string> = this.confirmedManualEnabledServiceIds.slice();
+    const prevConfirmedExceptions: Array<AppExceptionRecord> = this.cloneAppExceptions(this.confirmedAppExceptionsSnapshot);
+    const prevConfirmedPreSafe: PreSafePlanScopeSnapshot | null = this.sanitizePreSafePlanSnapshot(this.confirmedPreSafePlanScopeSnapshot);
+
+    if (matchMode === 'exact') {
+      if (target === 'direct') {
+        const oppIdx: number = this.userProxyExactDomains.indexOf(norm);
+        if (oppIdx >= 0) {
+          this.userProxyExactDomains.splice(oppIdx, 1);
+        }
+        if (this.userDirectExactDomains.indexOf(norm) < 0) {
+          this.userDirectExactDomains.push(norm);
+        }
+        this.userDirectExactDomains = SplitScopeFingerprint.normalizeSortedUnique(this.userDirectExactDomains, true);
+      } else {
+        const oppIdx: number = this.userDirectExactDomains.indexOf(norm);
+        if (oppIdx >= 0) {
+          this.userDirectExactDomains.splice(oppIdx, 1);
+        }
+        if (this.userProxyExactDomains.indexOf(norm) < 0) {
+          this.userProxyExactDomains.push(norm);
+        }
+        this.userProxyExactDomains = SplitScopeFingerprint.normalizeSortedUnique(this.userProxyExactDomains, true);
+      }
+    } else if (target === 'direct') {
       const oppIdx: number = this.userProxyDomains.indexOf(norm);
       if (oppIdx >= 0) {
         this.userProxyDomains.splice(oppIdx, 1);
@@ -3128,7 +3171,24 @@ export class SplitTunnelStore {
       this.userProxyDomains = SplitScopeFingerprint.normalizeSortedUnique(this.userProxyDomains, true);
     }
     this.reconcileConfirmedBaselineAfterShrink(selfBundleName);
-    this.persist();
+    if (!this.persist()) {
+      this.userDirectDomains = prevDirectSuffix;
+      this.userProxyDomains = prevProxySuffix;
+      this.userDirectExactDomains = prevDirectExact;
+      this.userProxyExactDomains = prevProxyExact;
+      this.confirmedScopeFingerprint = prevConfirmedFp;
+      this.confirmedScopeSnapshot = prevConfirmedSnap;
+      this.confirmedManualEnabledServiceIds = prevConfirmedManualSvcs;
+      this.confirmedAppExceptionsSnapshot = prevConfirmedExceptions;
+      this.confirmedPreSafePlanScopeSnapshot = prevConfirmedPreSafe;
+      return {
+        ok: false,
+        errorMessage: '保存手动网站规则失败，已自动恢复原配置。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
     const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
     return {
       ok: true,
@@ -3139,16 +3199,160 @@ export class SplitTunnelStore {
     };
   }
 
-  public removeUserDomainException(domain: string, target: 'direct' | 'proxy', selfBundleName: string = ''): SplitMutationResult {
-    const norm: string = domain.trim().toLowerCase();
-    const arr: Array<string> = target === 'direct' ? this.userDirectDomains : this.userProxyDomains;
+  public removeUserDomainException(
+    domain: string,
+    target: 'direct' | 'proxy',
+    selfBundleName: string = '',
+    matchMode: 'suffix' | 'exact' = 'suffix'
+  ): SplitMutationResult {
+    const norm: string = domain.trim().toLowerCase().replace(/^\.+/, '').replace(/\.+$/, '');
+    const arr: Array<string> = matchMode === 'exact'
+      ? (target === 'direct' ? this.userDirectExactDomains : this.userProxyExactDomains)
+      : (target === 'direct' ? this.userDirectDomains : this.userProxyDomains);
     const idx: number = arr.indexOf(norm);
     if (idx < 0) {
-      return { ok: false, errorMessage: '未找到该例外域名。', affectedCount: 0, skippedUnverifiedCount: 0, requiresConfirmation: false };
+      return { ok: false, errorMessage: '未找到该手动网站规则。', affectedCount: 0, skippedUnverifiedCount: 0, requiresConfirmation: false };
     }
+    const prevDirectSuffix: Array<string> = this.userDirectDomains.slice();
+    const prevProxySuffix: Array<string> = this.userProxyDomains.slice();
+    const prevDirectExact: Array<string> = this.userDirectExactDomains.slice();
+    const prevProxyExact: Array<string> = this.userProxyExactDomains.slice();
+    const prevConfirmedFp: string = this.confirmedScopeFingerprint;
+    const prevConfirmedSnap: CanonicalSplitScope | null = this.confirmedScopeSnapshot !== null
+      ? this.cloneScope(this.confirmedScopeSnapshot)
+      : null;
+    const prevConfirmedManualSvcs: Array<string> = this.confirmedManualEnabledServiceIds.slice();
+    const prevConfirmedExceptions: Array<AppExceptionRecord> = this.cloneAppExceptions(this.confirmedAppExceptionsSnapshot);
+    const prevConfirmedPreSafe: PreSafePlanScopeSnapshot | null = this.sanitizePreSafePlanSnapshot(this.confirmedPreSafePlanScopeSnapshot);
+
     arr.splice(idx, 1);
     this.reconcileConfirmedBaselineAfterShrink(selfBundleName);
-    this.persist();
+    if (!this.persist()) {
+      this.userDirectDomains = prevDirectSuffix;
+      this.userProxyDomains = prevProxySuffix;
+      this.userDirectExactDomains = prevDirectExact;
+      this.userProxyExactDomains = prevProxyExact;
+      this.confirmedScopeFingerprint = prevConfirmedFp;
+      this.confirmedScopeSnapshot = prevConfirmedSnap;
+      this.confirmedManualEnabledServiceIds = prevConfirmedManualSvcs;
+      this.confirmedAppExceptionsSnapshot = prevConfirmedExceptions;
+      this.confirmedPreSafePlanScopeSnapshot = prevConfirmedPreSafe;
+      return {
+        ok: false,
+        errorMessage: '保存移除结果失败，已自动恢复原配置。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
+    const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
+    return {
+      ok: true,
+      errorMessage: '',
+      affectedCount: 1,
+      skippedUnverifiedCount: 0,
+      requiresConfirmation: check.requiresScopeConfirmation
+    };
+  }
+
+  public updateUserDomainException(
+    oldDomain: string,
+    oldTarget: 'direct' | 'proxy',
+    oldMatchMode: 'suffix' | 'exact',
+    newDomain: string,
+    newTarget: 'direct' | 'proxy',
+    newMatchMode: 'suffix' | 'exact',
+    selfBundleName: string = ''
+  ): SplitMutationResult {
+    const oldNorm: string = oldDomain.trim().toLowerCase().replace(/^\.+/, '').replace(/\.+$/, '');
+    const newNorm: string = newDomain.trim().toLowerCase().replace(/^\.+/, '').replace(/\.+$/, '');
+    if (!SmartRoutingRules.isValidDomainRule(newNorm)) {
+      return {
+        ok: false,
+        errorMessage: '请输入合法的域名（例如 example.com），不要包含协议头或路径。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
+    const oldArr: Array<string> = oldMatchMode === 'exact'
+      ? (oldTarget === 'direct' ? this.userDirectExactDomains : this.userProxyExactDomains)
+      : (oldTarget === 'direct' ? this.userDirectDomains : this.userProxyDomains);
+    const oldIdx: number = oldArr.indexOf(oldNorm);
+    if (oldIdx < 0) {
+      return {
+        ok: false,
+        errorMessage: '原手动网站规则不存在，请刷新后重试。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
+
+    const prevDirectSuffix: Array<string> = this.userDirectDomains.slice();
+    const prevProxySuffix: Array<string> = this.userProxyDomains.slice();
+    const prevDirectExact: Array<string> = this.userDirectExactDomains.slice();
+    const prevProxyExact: Array<string> = this.userProxyExactDomains.slice();
+    const prevConfirmedFp: string = this.confirmedScopeFingerprint;
+    const prevConfirmedSnap: CanonicalSplitScope | null = this.confirmedScopeSnapshot !== null
+      ? this.cloneScope(this.confirmedScopeSnapshot)
+      : null;
+    const prevConfirmedManualSvcs: Array<string> = this.confirmedManualEnabledServiceIds.slice();
+    const prevConfirmedExceptions: Array<AppExceptionRecord> = this.cloneAppExceptions(this.confirmedAppExceptionsSnapshot);
+    const prevConfirmedPreSafe: PreSafePlanScopeSnapshot | null = this.sanitizePreSafePlanSnapshot(this.confirmedPreSafePlanScopeSnapshot);
+
+    oldArr.splice(oldIdx, 1);
+    if (newMatchMode === 'exact') {
+      if (newTarget === 'direct') {
+        const oppIdx: number = this.userProxyExactDomains.indexOf(newNorm);
+        if (oppIdx >= 0) {
+          this.userProxyExactDomains.splice(oppIdx, 1);
+        }
+        this.userDirectExactDomains.push(newNorm);
+        this.userDirectExactDomains = SplitScopeFingerprint.normalizeSortedUnique(this.userDirectExactDomains, true);
+      } else {
+        const oppIdx: number = this.userDirectExactDomains.indexOf(newNorm);
+        if (oppIdx >= 0) {
+          this.userDirectExactDomains.splice(oppIdx, 1);
+        }
+        this.userProxyExactDomains.push(newNorm);
+        this.userProxyExactDomains = SplitScopeFingerprint.normalizeSortedUnique(this.userProxyExactDomains, true);
+      }
+    } else if (newTarget === 'direct') {
+      const oppIdx: number = this.userProxyDomains.indexOf(newNorm);
+      if (oppIdx >= 0) {
+        this.userProxyDomains.splice(oppIdx, 1);
+      }
+      this.userDirectDomains.push(newNorm);
+      this.userDirectDomains = SplitScopeFingerprint.normalizeSortedUnique(this.userDirectDomains, true);
+    } else {
+      const oppIdx: number = this.userDirectDomains.indexOf(newNorm);
+      if (oppIdx >= 0) {
+        this.userDirectDomains.splice(oppIdx, 1);
+      }
+      this.userProxyDomains.push(newNorm);
+      this.userProxyDomains = SplitScopeFingerprint.normalizeSortedUnique(this.userProxyDomains, true);
+    }
+
+    this.reconcileConfirmedBaselineAfterShrink(selfBundleName);
+    if (!this.persist()) {
+      this.userDirectDomains = prevDirectSuffix;
+      this.userProxyDomains = prevProxySuffix;
+      this.userDirectExactDomains = prevDirectExact;
+      this.userProxyExactDomains = prevProxyExact;
+      this.confirmedScopeFingerprint = prevConfirmedFp;
+      this.confirmedScopeSnapshot = prevConfirmedSnap;
+      this.confirmedManualEnabledServiceIds = prevConfirmedManualSvcs;
+      this.confirmedAppExceptionsSnapshot = prevConfirmedExceptions;
+      this.confirmedPreSafePlanScopeSnapshot = prevConfirmedPreSafe;
+      return {
+        ok: false,
+        errorMessage: '保存修改后的网站规则失败，已自动恢复原配置。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
     const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
     return {
       ok: true,
@@ -4508,6 +4712,8 @@ export class SplitTunnelStore {
         effectiveServiceIds: resolvedServices.effectiveIds,
         userDirectDomains: this.userDirectDomains.slice(),
         userProxyDomains: this.userProxyDomains.slice(),
+        userDirectExactDomains: this.userDirectExactDomains.slice(),
+        userProxyExactDomains: this.userProxyExactDomains.slice(),
         serviceNodeBindings: serviceNodeBindings,
         rawServiceNodeBindingKeys: rawServiceNodeBindingKeys,
         isExpandedBeyondConservativeDefault: !isConservative,
@@ -4551,6 +4757,8 @@ export class SplitTunnelStore {
         effectiveServiceIds: resolvedServices.effectiveIds,
         userDirectDomains: this.userDirectDomains.slice(),
         userProxyDomains: this.userProxyDomains.slice(),
+        userDirectExactDomains: this.userDirectExactDomains.slice(),
+        userProxyExactDomains: this.userProxyExactDomains.slice(),
         serviceNodeBindings: serviceNodeBindings,
         rawServiceNodeBindingKeys: rawServiceNodeBindingKeys,
         manualPresetSelectionActive: manualPresetActive,
@@ -4600,14 +4808,6 @@ export class SplitTunnelStore {
   private buildCandidateScope(selfBundleName: string): CanonicalSplitScope {
     const trusted: Array<string> = this.mode === SplitTunnelMode.ALLOW_LIST ? this.selectedBundles : [];
     const blocked: Array<string> = this.mode === SplitTunnelMode.BYPASS_LIST ? this.selectedBundles : [];
-    const mergedProxyForFp: Array<string> = this.userProxyDomains.slice();
-    for (let i = 0; i < this.userProxyExactDomains.length; i++) {
-      mergedProxyForFp.push(`exact:${this.userProxyExactDomains[i]}`);
-    }
-    const mergedDirectForFp: Array<string> = this.userDirectDomains.slice();
-    for (let i = 0; i < this.userDirectExactDomains.length; i++) {
-      mergedDirectForFp.push(`exact:${this.userDirectExactDomains[i]}`);
-    }
     return SplitScopeFingerprint.canonicalize(
       this.mode,
       trusted,
@@ -4615,9 +4815,11 @@ export class SplitTunnelStore {
       selfBundleName,
       this.routingPolicy,
       this.getEffectiveExplicitServiceIds(),
-      mergedProxyForFp,
-      mergedDirectForFp,
-      this.getRawServiceNodeBindingKeys()
+      this.userProxyDomains,
+      this.userDirectDomains,
+      this.getRawServiceNodeBindingKeys(),
+      this.userProxyExactDomains,
+      this.userDirectExactDomains
     );
   }
 
@@ -4884,16 +5086,7 @@ export class SplitTunnelStore {
   }
 
   private cloneScope(s: CanonicalSplitScope): CanonicalSplitScope {
-    return {
-      mode: s.mode,
-      trustedApplications: s.trustedApplications.slice(),
-      blockedApplications: s.blockedApplications.slice(),
-      routingPolicy: s.routingPolicy,
-      enabledServiceIds: s.enabledServiceIds.slice(),
-      userProxyDomains: s.userProxyDomains.slice(),
-      userDirectDomains: s.userDirectDomains.slice(),
-      serviceNodeBindings: Array.isArray(s.serviceNodeBindings) ? s.serviceNodeBindings.slice() : []
-    };
+    return SplitScopeFingerprint.normalizeScope(s);
   }
 
   /**

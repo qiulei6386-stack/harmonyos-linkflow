@@ -451,15 +451,37 @@ export class EncryptedBackupService {
         });
       }
     }
+    const splitDirectSuffix: Array<string> = [];
+    const splitDirectExact: Array<string> = Array.isArray(split.userDirectExactDomains) ? split.userDirectExactDomains.slice() : [];
+    const rawDirect: Array<string> = Array.isArray(split.userDirectDomains) ? split.userDirectDomains : [];
+    for (let i = 0; i < rawDirect.length; i++) {
+      const d: string = rawDirect[i].trim();
+      if (d.toLowerCase().startsWith('exact:')) {
+        splitDirectExact.push(d.substring(6));
+      } else if (d.length > 0) {
+        splitDirectSuffix.push(d);
+      }
+    }
+    const splitProxySuffix: Array<string> = [];
+    const splitProxyExact: Array<string> = Array.isArray(split.userProxyExactDomains) ? split.userProxyExactDomains.slice() : [];
+    const rawProxy: Array<string> = Array.isArray(split.userProxyDomains) ? split.userProxyDomains : [];
+    for (let i = 0; i < rawProxy.length; i++) {
+      const d: string = rawProxy[i].trim();
+      if (d.toLowerCase().startsWith('exact:')) {
+        splitProxyExact.push(d.substring(6));
+      } else if (d.length > 0) {
+        splitProxySuffix.push(d);
+      }
+    }
     return {
       mode: split.mode,
       selectedBundles: Array.isArray(split.selectedBundles) ? split.selectedBundles.slice() : [],
       routingPolicy: split.routingPolicy,
       enabledServiceIds: Array.isArray(split.enabledServiceIds) ? split.enabledServiceIds.slice() : [],
-      userDirectDomains: Array.isArray(split.userDirectDomains) ? split.userDirectDomains.slice() : [],
-      userProxyDomains: Array.isArray(split.userProxyDomains) ? split.userProxyDomains.slice() : [],
-      userDirectExactDomains: Array.isArray(split.userDirectExactDomains) ? split.userDirectExactDomains.slice() : [],
-      userProxyExactDomains: Array.isArray(split.userProxyExactDomains) ? split.userProxyExactDomains.slice() : [],
+      userDirectDomains: splitDirectSuffix,
+      userProxyDomains: splitProxySuffix,
+      userDirectExactDomains: splitDirectExact,
+      userProxyExactDomains: splitProxyExact,
       appExceptions: cleanExceptions,
       confirmedScopeFingerprint: '',
       confirmedScopeSnapshot: null,
@@ -485,6 +507,15 @@ export class EncryptedBackupService {
       return true;
     }
     if (bundles.length === 1 && bundles[0] !== CONSERVATIVE_DEFAULT_BROWSER) {
+      return true;
+    }
+    if (Array.isArray(split.enabledServiceIds) && split.enabledServiceIds.length > 0) {
+      return true;
+    }
+    if (Array.isArray(split.userProxyDomains) && split.userProxyDomains.length > 0) {
+      return true;
+    }
+    if (Array.isArray(split.userProxyExactDomains) && split.userProxyExactDomains.length > 0) {
       return true;
     }
     return false;
@@ -1104,16 +1135,20 @@ export class EncryptedBackupService {
     const incDirect: Array<string> = Array.isArray(incoming.splitConfig.userDirectDomains) ? incoming.splitConfig.userDirectDomains : [];
     const curProxy: Array<string> = Array.isArray(currentSplit.userProxyDomains) ? currentSplit.userProxyDomains : [];
     const incProxy: Array<string> = Array.isArray(incoming.splitConfig.userProxyDomains) ? incoming.splitConfig.userProxyDomains : [];
-    const curDirectKey: string = curDirect.slice().sort().join(',');
-    const incDirectKey: string = incDirect.slice().sort().join(',');
-    const curProxyKey: string = curProxy.slice().sort().join(',');
-    const incProxyKey: string = incProxy.slice().sort().join(',');
+    const curDirectExact: Array<string> = Array.isArray(currentSplit.userDirectExactDomains) ? currentSplit.userDirectExactDomains : [];
+    const incDirectExact: Array<string> = Array.isArray(incoming.splitConfig.userDirectExactDomains) ? incoming.splitConfig.userDirectExactDomains : [];
+    const curProxyExact: Array<string> = Array.isArray(currentSplit.userProxyExactDomains) ? currentSplit.userProxyExactDomains : [];
+    const incProxyExact: Array<string> = Array.isArray(incoming.splitConfig.userProxyExactDomains) ? incoming.splitConfig.userProxyExactDomains : [];
+    const curDirectKey: string = `${curDirect.slice().sort().join(',')}|${curDirectExact.slice().sort().join(',')}`;
+    const incDirectKey: string = `${incDirect.slice().sort().join(',')}|${incDirectExact.slice().sort().join(',')}`;
+    const curProxyKey: string = `${curProxy.slice().sort().join(',')}|${curProxyExact.slice().sort().join(',')}`;
+    const incProxyKey: string = `${incProxy.slice().sort().join(',')}|${incProxyExact.slice().sort().join(',')}`;
     if (curDirectKey !== incDirectKey || curProxyKey !== incProxyKey) {
       conflicts.push({
         field: 'manualDomains',
         labelZh: '手动网站规则',
-        currentValue: `直连 ${curDirect.length} / 代理 ${curProxy.length}`,
-        incomingValue: `直连 ${incDirect.length} / 代理 ${incProxy.length}`
+        currentValue: `直连 ${curDirect.length + curDirectExact.length}（精确 ${curDirectExact.length}） / 代理 ${curProxy.length + curProxyExact.length}（精确 ${curProxyExact.length}）`,
+        incomingValue: `直连 ${incDirect.length + incDirectExact.length}（精确 ${incDirectExact.length}） / 代理 ${incProxy.length + incProxyExact.length}（精确 ${incProxyExact.length}）`
       });
     }
     return conflicts;

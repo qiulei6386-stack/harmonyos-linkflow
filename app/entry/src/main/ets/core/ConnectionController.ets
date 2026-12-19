@@ -1708,6 +1708,12 @@ export class ConnectionController {
     const reqServices: Array<string> = smartRouting !== undefined ? smartRouting.enabledServiceIds : [];
     const reqProxyDom: Array<string> = smartRouting !== undefined ? smartRouting.userProxyDomains : [];
     const reqDirectDom: Array<string> = smartRouting !== undefined ? smartRouting.userDirectDomains : [];
+    const reqProxyExactDom: Array<string> = smartRouting !== undefined && smartRouting.userProxyExactDomains !== undefined
+      ? smartRouting.userProxyExactDomains
+      : [];
+    const reqDirectExactDom: Array<string> = smartRouting !== undefined && smartRouting.userDirectExactDomains !== undefined
+      ? smartRouting.userDirectExactDomains
+      : [];
     // Clear previous session's dedup cache so the new session / rebuild always delivers fresh preferences.
     this.lastPowerCommandSent = '';
     this.lastPowerCommandSessionGen = 0;
@@ -1737,7 +1743,9 @@ export class ConnectionController {
         enforceCatalogPresetBundlesOnly,
         this.lowPowerModeEnabled,
         this.allowFreeOsMemoryOnDrop,
-        this.allowBackgroundRun
+        this.allowBackgroundRun,
+        reqProxyExactDom,
+        reqDirectExactDom
       )
       : await this.probeService.startStage2VpnSession(
         tunConfig.splitMode,

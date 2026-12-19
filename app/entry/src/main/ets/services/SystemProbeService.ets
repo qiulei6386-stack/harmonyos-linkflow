@@ -802,7 +802,9 @@ export class SystemProbeService {
     enforceCatalogPresetBundlesOnly: boolean = false,
     userLowPowerMode?: boolean,
     allowFreeOsMemoryOnDrop: boolean = true,
-    allowBackgroundRun: boolean = true
+    allowBackgroundRun: boolean = true,
+    userProxyExactDomains: Array<string> = [],
+    userDirectExactDomains: Array<string> = []
   ): Promise<VpnProbeSnapshot> {
     return this.startVpnInternal(
       splitMode,
@@ -829,7 +831,9 @@ export class SystemProbeService {
       enforceCatalogPresetBundlesOnly,
       userLowPowerMode,
       allowFreeOsMemoryOnDrop,
-      allowBackgroundRun
+      allowBackgroundRun,
+      userProxyExactDomains,
+      userDirectExactDomains
     );
   }
 
@@ -858,7 +862,9 @@ export class SystemProbeService {
     enforceCatalogPresetBundlesOnly: boolean = false,
     userLowPowerMode?: boolean,
     allowFreeOsMemoryOnDrop: boolean = true,
-    allowBackgroundRun: boolean = true
+    allowBackgroundRun: boolean = true,
+    userProxyExactDomains: Array<string> = [],
+    userDirectExactDomains: Array<string> = []
   ): Promise<VpnProbeSnapshot> {
     const myGen: number = ++this.sessionGeneration;
     this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
@@ -899,6 +905,8 @@ export class SystemProbeService {
       enabledServiceIds: enabledServiceIds.slice(),
       userProxyDomains: userProxyDomains.slice(),
       userDirectDomains: userDirectDomains.slice(),
+      userProxyExactDomains: userProxyExactDomains.slice(),
+      userDirectExactDomains: userDirectExactDomains.slice(),
       serviceNodeBindings: serviceNodeBindings.slice(),
       autoReconnectEnabled: autoReconnectEnabled,
       enforceCatalogPresetBundlesOnly: enforceCatalogPresetBundlesOnly
