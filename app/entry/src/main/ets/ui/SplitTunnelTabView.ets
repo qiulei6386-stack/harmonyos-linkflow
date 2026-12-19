@@ -93,6 +93,10 @@ export struct SplitTunnelTabView {
     bottomSafeInsetVp: 0
   });
   @Prop showAdvancedPage: boolean = false;
+  @Prop simpleRoutingBusy: boolean = false;
+  @State private showWebsiteRules: boolean = false;
+  @State private simpleToggleEpoch: number = 0;
+  onRequestSimpleSmart: (enable: boolean) => void = () => {};
   @Prop @Watch('onRouteContextChanged') connectionState: ConnectionState = ConnectionState.DISCONNECTED;
   @Prop @Watch('onRouteContextChanged') isVerifyingConnection: boolean = false;
   @Prop @Watch('onRouteContextChanged') isReattachTimedOut: boolean = false;
@@ -2647,13 +2651,29 @@ export struct SplitTunnelTabView {
     .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
   }
 
-  /**
-   * Secondary Subpage ("高级设置"):
-   * Houses local route prediction ("会走哪条线路"), advanced website service groups, custom domains,
-   * routing policy details, offline rule pack SHA-256/rollback, and HarmonyOS technical disclosures.
-   */
   @Builder
-  private buildAdvancedSubpage() {
+  private buildAdvancedTab(label: string, websites: boolean) {
+    Button(label)
+      .layoutWeight(1)
+      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+      .fontSize(15)
+      .fontWeight(600)
+      .fontColor(this.showWebsiteRules === websites ? this.palette().textOnAccent : this.palette().textSecondary)
+      .backgroundColor(this.showWebsiteRules === websites ? this.palette().buttonBlue : Color.Transparent)
+      .borderRadius(ThemeMetrics.INNER_RADIUS)
+      .accessibilityText(label)
+      .onClick(() => {
+        if (this.showWebsiteRules && !websites) {
+          this.routeCheckDomainInput = '';
+          this.routeCheckAppQuery = '';
+          this.routeCheckResult = null;
+        }
+        this.showWebsiteRules = websites;
+      })
+  }
+
+  @Builder
+  private buildAdvancedHeader() {
     Column() {
       Row({ space: 12 }) {
         Row() {
@@ -2673,6 +2693,7 @@ export struct SplitTunnelTabView {
         .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
         .accessibilityText(this.t().splitAdvancedBackA11y)
         .onClick(() => {
+          this.showWebsiteRules = false;
           this.routeCheckDomainInput = '';
           this.routeCheckAppQuery = '';
           this.routeCheckResult = null;
@@ -2684,11 +2705,6 @@ export struct SplitTunnelTabView {
             .fontSize(20)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette().textPrimary)
-          Text(this.t().splitAdvancedSubtitle)
-            .fontSize(11)
-            .fontColor(this.palette().textMuted)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
@@ -2696,6 +2712,28 @@ export struct SplitTunnelTabView {
       .width('100%')
       .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, top: ThemeMetrics.HEADER_TOP, bottom: 10 })
 
+      Row({ space: 4 }) {
+        this.buildAdvancedTab(this.t().simpleSmartApps, false)
+        this.buildAdvancedTab(this.t().simpleSmartRules, true)
+      }
+      .width('100%')
+      .padding(4)
+      .backgroundColor(this.palette().bgCard)
+      .borderRadius(ThemeMetrics.CARD_RADIUS)
+      .margin({ bottom: 12 })
+    }
+    .width('100%')
+  }
+
+  /**
+   * Secondary Subpage ("高级设置"):
+   * Houses local route prediction ("会走哪条线路"), advanced website service groups, custom domains,
+   * routing policy details, offline rule pack SHA-256/rollback, and HarmonyOS technical disclosures.
+   */
+  @Builder
+  private buildWebsiteSettings() {
+    Column() {
+      this.buildAdvancedHeader()
       Scroll() {
         Column({ space: ThemeMetrics.CARD_GAP }) {
           this.buildPlainScopeConfirmationOrErrorBanner()
@@ -3667,85 +3705,13 @@ export struct SplitTunnelTabView {
     }
   }
 
-  /**
-   * Primary First-Time-Understandable Split Tunnel Screen:
-   * Immediately answers: 1) 哪些应用走 VPN  2) 何时生效  3) 下一步点哪里.
-   * Shows ONE unified primary status without badge clutter.
-   */
-  private t(): LocalizedStringsBundle {
-    return LocaleManager.getBundle(this.locale);
-  }
-
-  build() {
-    if (this.showAdvancedPage) {
-      this.buildAdvancedSubpage()
+  @Builder
+  private buildAdvancedSubpage() {
+    if (this.showWebsiteRules) {
+      this.buildWebsiteSettings()
     } else {
       Column() {
-        // Flagship Jargon-Free Primary Header with single unified primary status pill
-        Row({ space: 8 }) {
-          Text(this.t().splitTitle)
-            .fontSize(22)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette().textPrimary)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-
-          Row({ space: 6 }) {
-            Column()
-              .width(7)
-              .height(7)
-              .borderRadius(4)
-              .backgroundColor(
-                this.pendingChangePreview.hasPendingChanges ||
-                this.resolution.requiresScopeConfirmation ||
-                this.isReattachTimedOut ||
-                this.displayedPrimarySummary().isUnverifiable ||
-                this.connectionState === ConnectionState.FAILED ||
-                this.connectionState === ConnectionState.ACTION_REQUIRED
-                  ? this.palette().warnAmber
-                  : (!this.isVerifyingConnection && this.scopeSyncStatus.isSessionActive && this.scopeSyncStatus.hasReceipt
-                    ? this.palette().successGreen
-                    : this.palette().glowBlue)
-              )
-            Text(this.pendingChangePreview.hasPendingChanges
-              ? this.t().splitEditedPendingReconnect
-              : this.displayedPrimarySummary().lifecycleBadge)
-              .fontSize(11)
-              .fontWeight(600)
-              .fontColor(
-                this.pendingChangePreview.hasPendingChanges ||
-                this.resolution.requiresScopeConfirmation ||
-                this.isReattachTimedOut ||
-                this.displayedPrimarySummary().isUnverifiable ||
-                this.connectionState === ConnectionState.FAILED ||
-                this.connectionState === ConnectionState.ACTION_REQUIRED
-                  ? this.palette().warnAmber
-                  : (!this.isVerifyingConnection && this.scopeSyncStatus.isSessionActive && this.scopeSyncStatus.hasReceipt
-                    ? this.palette().successGreen
-                    : this.palette().glowBlue)
-              )
-          }
-          .padding({ left: 11, right: 11, top: 6, bottom: 6 })
-          .backgroundColor(
-            this.pendingChangePreview.hasPendingChanges ||
-            this.resolution.requiresScopeConfirmation ||
-            this.isReattachTimedOut ||
-            this.displayedPrimarySummary().isUnverifiable ||
-            this.connectionState === ConnectionState.FAILED ||
-            this.connectionState === ConnectionState.ACTION_REQUIRED
-              ? this.palette().warnBg
-              : (!this.isVerifyingConnection && this.scopeSyncStatus.isSessionActive && this.scopeSyncStatus.hasReceipt
-                ? this.palette().successBg
-                : this.palette().activeBlueBg)
-          )
-          .borderRadius(999)
-          .alignItems(VerticalAlign.Center)
-          .accessibilityText(this.displayedPrimarySummary().accessibilitySummary)
-        }
-        .width('100%')
-        .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, top: ThemeMetrics.HEADER_TOP, bottom: 10 })
-
+        this.buildAdvancedHeader()
         Scroll() {
           Column({ space: ThemeMetrics.CARD_GAP }) {
             // Top Priority: Scope Expansion Confirmation or Blocked Config Banner
@@ -5593,54 +5559,6 @@ export struct SplitTunnelTabView {
             .border({ width: 1, color: this.palette().borderHairline })
             .borderRadius(ThemeMetrics.CARD_RADIUS)
             .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-
-            // CARD 5: Clean Secondary Entry to Advanced Settings (technical details live here!)
-            Row({ space: 12 }) {
-              Row() {
-                Image($r('app.media.ic_tab_settings'))
-                  .width(19)
-                  .height(19)
-                  .objectFit(ImageFit.Contain)
-                  .fillColor(this.palette().txAccent)
-              }
-              .width(ThemeMetrics.ICON_WELL)
-              .height(ThemeMetrics.ICON_WELL)
-              .borderRadius(ThemeMetrics.ICON_WELL_RADIUS)
-              .justifyContent(FlexAlign.Center)
-              .alignItems(VerticalAlign.Center)
-              .backgroundColor(this.palette().iconWellPurpleBg)
-
-              Column({ space: 2 }) {
-                Text(this.t().splitAdvancedAction)
-                  .fontSize(15)
-                  .fontWeight(600)
-                  .fontColor(this.palette().textPrimary)
-                Text(`${this.t().splitRouteCheckTitle} · v${this.rulePackStatus.activeVersion}`)
-                  .fontSize(12)
-                  .fontColor(this.palette().textMuted)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-
-              Image($r('app.media.ic_chevron_right'))
-                .width(18)
-                .height(18)
-                .objectFit(ImageFit.Contain)
-                .fillColor(this.palette().textHint)
-            }
-            .width('100%')
-            .constraintSize({ minHeight: 64 })
-            .padding(ThemeMetrics.CARD_PAD)
-            .backgroundColor(this.palette().bgCard)
-            .border({ width: 1, color: this.palette().borderHairline })
-            .borderRadius(ThemeMetrics.CARD_RADIUS)
-            .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-            .accessibilityText('打开高级分流设置、指定网站服务组与离线规则版本')
-            .onClick(() => {
-              this.onToggleAdvancedPage(true);
-            })
           }
           .width('100%')
           .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: ThemeMetrics.SCROLL_BOTTOM })
@@ -5651,6 +5569,114 @@ export struct SplitTunnelTabView {
       .width('100%')
       .height('100%')
       .backgroundColor(this.palette().bgCanvas)
+    }
+  }
+
+  private t(): LocalizedStringsBundle {
+    return LocaleManager.getBundle(this.locale);
+  }
+
+  private smartSwitchOn(): boolean {
+    // The switch represents the selected scope, never connectivity or a successful web request.
+    if (this.resolution.requiresScopeConfirmation || !this.resolution.valid ||
+      (this.scopeSyncStatus.isSessionActive && (!this.scopeSyncStatus.hasReceipt ||
+        this.scopeSyncStatus.hasPendingChanges ||
+        this.scopeSyncStatus.activeFingerprint !== this.resolution.candidateScopeFingerprint))) {
+      return this.scopeSyncStatus.hasReceipt && this.activeRouteScope !== null &&
+        SplitTunnelStore.isSimpleSmartScope(this.activeRouteScope.mode, this.activeRouteScope.routingPolicy,
+          this.activeRouteScope.trustedApplications);
+    }
+    return SplitTunnelStore.isSimpleSmartScope(this.splitMode, this.routingPolicy, this.resolution.trustedApplications);
+  }
+
+  private smartSwitchKeys(): Array<string> {
+    return [`smart_${this.smartSwitchOn() ? '1' : '0'}_${this.simpleToggleEpoch}`];
+  }
+
+  private requestSmartToggle(enable: boolean): void {
+    if (enable === this.smartSwitchOn()) {
+      return;
+    }
+    // Rebind to the saved value immediately, including when the system dialog is dismissed.
+    this.simpleToggleEpoch += 1;
+    if (!this.simpleRoutingBusy) {
+      this.onRequestSimpleSmart(enable);
+    }
+  }
+
+  @Builder
+  private buildSimpleRouting() {
+    Column() {
+      Row() {
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.ic_tab_settings'))
+            .width(22)
+            .height(22)
+            .objectFit(ImageFit.Contain)
+            .fillColor(this.palette().textSecondary)
+        }
+        .width(46)
+        .height(46)
+        .backgroundColor(this.palette().bgCard)
+        .accessibilityText(this.t().splitAdvancedAction)
+        .onClick(() => {
+          this.showWebsiteRules = false;
+          this.onToggleAdvancedPage(true);
+        })
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.End)
+      .padding({ right: this.layoutMetrics.horizontalPaddingVp, top: ThemeMetrics.HEADER_TOP })
+
+      Scroll() {
+        Column({ space: 22 }) {
+          Image($r('app.media.ic_svc_smart'))
+            .width(76)
+            .height(76)
+            .objectFit(ImageFit.Contain)
+            .accessibilityLevel('no')
+
+          Text(this.t().splitTitle)
+            .fontSize(26)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette().textPrimary)
+            .textAlign(TextAlign.Center)
+            .onClick(() => {
+              this.requestSmartToggle(!this.smartSwitchOn());
+            })
+
+          ForEach(this.smartSwitchKeys(), (_key: string) => {
+            Toggle({ type: ToggleType.Switch, isOn: this.smartSwitchOn() })
+              .width(64)
+              .height(38)
+              .selectedColor(this.palette().primaryBlue)
+              .enabled(!this.simpleRoutingBusy)
+              .accessibilityText(this.t().splitTitle)
+              .accessibilityDescription(this.t().simpleSmartHint)
+              .onChange((enable: boolean) => {
+                this.requestSmartToggle(enable);
+              })
+          }, (key: string) => key)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
+        .padding({ top: 20, left: 20, right: 20, bottom: 82 })
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .align(Alignment.Center)
+      .scrollBar(BarState.Off)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette().bgCanvas)
+  }
+
+  build() {
+    if (this.showAdvancedPage) {
+      this.buildAdvancedSubpage()
+    } else {
+      this.buildSimpleRouting()
     }
   }
 }

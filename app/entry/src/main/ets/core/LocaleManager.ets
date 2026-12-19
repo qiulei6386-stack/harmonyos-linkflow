@@ -146,6 +146,20 @@ export interface LocalizedStringsBundle {
   subCheckNeedsSavedUrl: string;
   profilesAvailableOnly: string;
   splitTitle: string;
+  simpleSmartHint: string;
+  simpleSmartUnverified: string;
+  simpleSmartReview: string;
+  simpleSmartApps: string;
+  simpleSmartRules: string;
+  simpleSmartEnableTitle: string;
+  simpleSmartEnableBody: string;
+  simpleSmartDisableTitle: string;
+  simpleSmartBrowserBody: string;
+  simpleSmartConfirmOn: string;
+  simpleSmartConfirmOff: string;
+  simpleSmartCancel: string;
+  simpleSmartReconnect: string;
+  simpleSmartNoChange: string;
   splitChooseAppsAction: string;
   splitCustomAppAction: string;
   splitAdvancedAction: string;
@@ -588,6 +602,20 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   subCheckNeedsSavedUrl: '这个订阅没有保存更新地址，无法自动检查。重新导入并选择保存地址后再开启。',
   profilesAvailableOnly: '仅看可用',
   splitTitle: '智能分流',
+  simpleSmartHint: '仅出境易、卓易通和华为浏览器按网站自动分流。',
+  simpleSmartUnverified: '暂时无法确认实际范围',
+  simpleSmartReview: '有修改待确认，请打开高级设置',
+  simpleSmartApps: '应用与节点',
+  simpleSmartRules: '网站与规则',
+  simpleSmartEnableTitle: '开启智能分流？',
+  simpleSmartEnableBody: '仅出境易、卓易通和华为浏览器按网站自动分流，其他应用直连。容器内的后台请求也会参与。',
+  simpleSmartDisableTitle: '关闭智能分流？',
+  simpleSmartBrowserBody: '关闭后只让华为浏览器参与分流，其他应用直连。',
+  simpleSmartConfirmOn: '确认开启',
+  simpleSmartConfirmOff: '确认关闭',
+  simpleSmartCancel: '取消',
+  simpleSmartReconnect: '重新连接并生效',
+  simpleSmartNoChange: '设置未改变，请重试。',
   splitChooseAppsAction: '选择应用',
   splitCustomAppAction: '单独设置应用',
   splitAdvancedAction: '高级设置',
@@ -1007,6 +1035,20 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   subCheckNeedsSavedUrl: '這個訂閱沒有儲存更新網址，無法自動檢查。重新匯入並選擇儲存網址後再開啟。',
   profilesAvailableOnly: '僅看可用',
   splitTitle: '智慧分流',
+  simpleSmartHint: '僅出境易、卓易通和華為瀏覽器依網站自動分流。',
+  simpleSmartUnverified: '暫時無法確認實際範圍',
+  simpleSmartReview: '有變更待確認，請開啟進階設定',
+  simpleSmartApps: '應用與節點',
+  simpleSmartRules: '網站與規則',
+  simpleSmartEnableTitle: '開啟智慧分流？',
+  simpleSmartEnableBody: '僅出境易、卓易通和華為瀏覽器依網站自動分流，其他應用程式直連。容器內的背景請求也會參與。',
+  simpleSmartDisableTitle: '關閉智慧分流？',
+  simpleSmartBrowserBody: '關閉後只有華為瀏覽器參與分流，其他應用程式直連。',
+  simpleSmartConfirmOn: '確認開啟',
+  simpleSmartConfirmOff: '確認關閉',
+  simpleSmartCancel: '取消',
+  simpleSmartReconnect: '重新連線並生效',
+  simpleSmartNoChange: '設定未變更，請再試一次。',
   splitChooseAppsAction: '選擇應用',
   splitCustomAppAction: '單獨設定應用',
   splitAdvancedAction: '進階設定',
@@ -1426,6 +1468,20 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   subCheckNeedsSavedUrl: 'The update address of this subscription was not saved, so it cannot be checked automatically. Import it again and choose to save the address.',
   profilesAvailableOnly: 'Reachable Only',
   splitTitle: 'Smart Routing',
+  simpleSmartHint: 'Route only EasyAbroad, DroiTong and Huawei Browser by website.',
+  simpleSmartUnverified: 'Cannot verify which apps are covered yet',
+  simpleSmartReview: 'Open Advanced to confirm your changes',
+  simpleSmartApps: 'Apps & Nodes',
+  simpleSmartRules: 'Websites & Rules',
+  simpleSmartEnableTitle: 'Turn on Smart Routing?',
+  simpleSmartEnableBody: 'Route only EasyAbroad, DroiTong and Huawei Browser by website, including background requests inside the containers. Other apps connect directly.',
+  simpleSmartDisableTitle: 'Turn off Smart Routing?',
+  simpleSmartBrowserBody: 'Only Huawei Browser will use routing. Other apps will connect directly.',
+  simpleSmartConfirmOn: 'Turn On',
+  simpleSmartConfirmOff: 'Turn Off',
+  simpleSmartCancel: 'Cancel',
+  simpleSmartReconnect: 'Reconnect & Apply',
+  simpleSmartNoChange: 'Settings are unchanged. Please try again.',
   splitChooseAppsAction: 'Choose Apps',
   splitCustomAppAction: 'Per-App Rule',
   splitAdvancedAction: 'Advanced',

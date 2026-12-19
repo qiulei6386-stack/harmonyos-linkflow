@@ -51,6 +51,7 @@ export const CONTAINER_RECOMMENDED_SERVICE_IDS: Array<string> = [
 
 export const SPLIT_TUNNEL_STORAGE_KEY: string = 'linkflow_split_tunnel_v1.json';
 export const DEFAULT_CONSERVATIVE_BUNDLE: string = CONSERVATIVE_BROWSER_BUNDLE;
+const SIMPLE_SMART_BUNDLES: Array<string> = ['com.easy.hmos.abroad', 'com.droi.tong', DEFAULT_CONSERVATIVE_BUNDLE];
 
 export type AppExceptionPolicy = 'auto' | 'force_vpn' | 'force_direct';
 
@@ -91,6 +92,15 @@ export interface AppServiceNodeBinding {
   profileName: string;
   outboundTag: string;
   dnsServerTag: string;
+}
+
+/** Previous application scope only. Rules, favorites and node assignments stay live. */
+export interface SimpleSmartOrigin {
+  mode: SplitTunnelMode;
+  selectedBundles: Array<string>;
+  routingPolicy: RoutingFallbackPolicy;
+  scopeKey: string;
+  manualPresetSelections: Array<ManualPresetSelectionRecord>;
 }
 
 export interface PreSafePlanScopeSnapshot {
@@ -369,6 +379,7 @@ interface StoredSplitTunnelDocument {
   manualPresetSelections?: Array<ManualPresetSelectionRecord>;
   preManualPresetSnapshot?: SplitEditableSnapshot | null;
   conservativeScopeBaseline?: ConservativeScopeBaselineRecord | null;
+  simpleSmartOrigin?: SimpleSmartOrigin | null;
   updatedAtMs: number;
 }
 
@@ -440,6 +451,7 @@ export interface DeletedProfileCleanupResult {
 }
 
 export interface SplitEditableSnapshot {
+  simpleSmartOrigin?: SimpleSmartOrigin | null;
   mode: SplitTunnelMode;
   selectedBundles: Array<string>;
   routingPolicy: RoutingFallbackPolicy;
@@ -782,6 +794,7 @@ export class SplitTunnelStore {
   private preferredContainerServiceIds: Array<string> = [];
   private manualPresetSelections: Array<ManualPresetSelectionRecord> = [];
   private preManualPresetSnapshot: SplitEditableSnapshot | null = null;
+  private simpleSmartOrigin: SimpleSmartOrigin | null = null;
   private conservativeScopeBaseline: ConservativeScopeBaselineRecord | null = null;
   private manualSeq: number = 0;
 
@@ -946,6 +959,7 @@ export class SplitTunnelStore {
       this.preManualPresetSnapshot = parsed.preManualPresetSnapshot !== undefined && parsed.preManualPresetSnapshot !== null
         ? this.sanitizeEditableSnapshot(parsed.preManualPresetSnapshot)
         : null;
+      this.simpleSmartOrigin = this.hasConfirmedSmartScope() ? this.copySimpleSmartOrigin(parsed.simpleSmartOrigin) : null;
       const liveBaseline: ConservativeScopeBaselineRecord | null = this.computeConservativeScopeBaseline();
       this.conservativeScopeBaseline = liveBaseline !== null
         ? liveBaseline
@@ -982,6 +996,7 @@ export class SplitTunnelStore {
     this.preferredContainerServiceIds = [];
     this.manualPresetSelections = [];
     this.preManualPresetSnapshot = null;
+    this.simpleSmartOrigin = null;
     this.conservativeScopeBaseline = null;
     if (persistNow) {
       this.persist();
@@ -3745,6 +3760,198 @@ export class SplitTunnelStore {
     return this.setAppException(stableId, 'force_vpn', selfBundleName);
   }
 
+  public static isSimpleSmartScope(mode: SplitTunnelMode, policy: RoutingFallbackPolicy, trusted: Array<string>): boolean {
+    return mode === SplitTunnelMode.ALLOW_LIST && policy === 'overseas_proxy' &&
+      trusted.length === SIMPLE_SMART_BUNDLES.length &&
+      SIMPLE_SMART_BUNDLES.every((name: string): boolean => trusted.indexOf(name) >= 0);
+  }
+
+  private hasConfirmedSmartScope(): boolean {
+    return this.confirmedScopeSnapshot !== null && SplitTunnelStore.isSimpleSmartScope(this.confirmedScopeSnapshot.mode,
+      this.confirmedScopeSnapshot.routingPolicy, this.confirmedScopeSnapshot.trustedApplications);
+  }
+
+  // Same preset validation as the advanced checkboxes. No discovery, inferred app or extra host.
+  private selectSimpleSmartPresets(selfBundleName: string): boolean {
+    this.manualPresetSelections = [];
+    for (let i = 0; i < SIMPLE_SMART_BUNDLES.length; i++) {
+      const name: string = SIMPLE_SMART_BUNDLES[i];
+      const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateByPresetBundleName(name);
+      if (cand === null || AppSearchEngine.resolveSelectablePresetBundle(cand) !== name ||
+        !AppSearchEngine.isKnownCatalogBundleName(name) || name === selfBundleName.trim()) {
+        return false;
+      }
+      this.upsertManualPresetSelectionRecord(cand, name);
+    }
+    this.mode = SplitTunnelMode.ALLOW_LIST;
+    this.selectedBundles = SIMPLE_SMART_BUNDLES.slice();
+    this.routingPolicy = 'overseas_proxy';
+    return true;
+  }
+
+  private simpleSmartScopeKey(mode: SplitTunnelMode, bundles: Array<string>, policy: RoutingFallbackPolicy): string {
+    const scope: CanonicalSplitScope = SplitScopeFingerprint.canonicalize(mode,
+      mode === SplitTunnelMode.ALLOW_LIST ? bundles : [],
+      mode === SplitTunnelMode.BYPASS_LIST ? bundles : [], '', policy, [], [], []);
+    return SplitScopeFingerprint.computeFingerprint(scope);
+  }
+
+  // Never filter a partially stale exclusion list: removing even one exclusion widens the tunnel.
+  private copySimpleSmartOrigin(raw: SimpleSmartOrigin | null | undefined): SimpleSmartOrigin | null {
+    if (raw === null || raw === undefined || !Array.isArray(raw.selectedBundles) ||
+      raw.selectedBundles.length > API26_MAX_SPLIT_APPS ||
+      (raw.mode !== SplitTunnelMode.ALLOW_LIST && raw.mode !== SplitTunnelMode.BYPASS_LIST &&
+        raw.mode !== SplitTunnelMode.ALL_APPS) ||
+      (raw.routingPolicy !== 'overseas_proxy' && raw.routingPolicy !== 'global_proxy' &&
+        raw.routingPolicy !== 'designated_only') ||
+      SplitTunnelStore.isSimpleSmartScope(raw.mode, raw.routingPolicy, raw.selectedBundles) ||
+      !Array.isArray(raw.manualPresetSelections) || raw.manualPresetSelections.length > API26_MAX_SPLIT_APPS ||
+      (raw.mode === SplitTunnelMode.ALLOW_LIST && raw.selectedBundles.length === 0)) {
+      return null;
+    }
+    const names: Array<string> = [];
+    for (let i = 0; i < raw.selectedBundles.length; i++) {
+      const name: string = raw.selectedBundles[i];
+      if (typeof name !== 'string' || !VpnConfigRules.isValidBundleName(name) || names.indexOf(name) >= 0) {
+        return null;
+      }
+      names.push(name);
+    }
+    if (raw.scopeKey !== this.simpleSmartScopeKey(raw.mode, names, raw.routingPolicy)) {
+      return null;
+    }
+    for (let i = 0; i < raw.manualPresetSelections.length; i++) {
+      if (!raw.manualPresetSelections[i] || typeof raw.manualPresetSelections[i].bundleName !== 'string') {
+        return null;
+      }
+    }
+    const presets: Array<ManualPresetSelectionRecord> = this.sanitizeManualPresetSelections(raw.manualPresetSelections);
+    if (presets.length !== raw.manualPresetSelections.length) {
+      return null;
+    }
+    return { mode: raw.mode, selectedBundles: names, routingPolicy: raw.routingPolicy, scopeKey: raw.scopeKey,
+      manualPresetSelections: presets };
+  }
+
+  private restorableSimpleSmartOrigin(): SimpleSmartOrigin | null {
+    if (!SplitTunnelStore.isSimpleSmartScope(this.mode, this.routingPolicy, this.selectedBundles) ||
+      !this.hasConfirmedSmartScope()) {
+      return null;
+    }
+    const origin: SimpleSmartOrigin | null = this.copySimpleSmartOrigin(this.simpleSmartOrigin);
+    if (origin === null) {
+      return null;
+    }
+    const known: Map<string, string> = this.getKnownBundleNameMap();
+    for (let i = 0; i < origin.selectedBundles.length; i++) {
+      const name: string = origin.selectedBundles[i];
+      if (!known.has(name)) {
+        return null;
+      }
+    }
+    return origin;
+  }
+
+  public getSimpleSmartOffTarget(): string {
+    return this.restorableSimpleSmartOrigin() === null ? 'browser' : 'restore';
+  }
+
+  public getSimpleSmartOffSummary(locale: string = 'zh-Hans'): string {
+    const origin: SimpleSmartOrigin | null = this.restorableSimpleSmartOrigin();
+    const en: boolean = locale.startsWith('en');
+    const hant: boolean = locale === 'zh-Hant';
+    if (origin === null) {
+      return en ? 'Huawei Browser only, routed by website' :
+        (hant ? '僅華為瀏覽器，按網站自動分流' : '仅华为浏览器，按网站自动分流');
+    }
+    const count: number = origin.selectedBundles.length;
+    let scope: string = en ? 'All apps on this phone' : (hant ? '手機上的全部應用' : '手机上的全部应用');
+    if (origin.mode === SplitTunnelMode.ALLOW_LIST) {
+      if (count === 1 && origin.selectedBundles[0] === DEFAULT_CONSERVATIVE_BUNDLE) {
+        scope = en ? 'Huawei Browser only' : (hant ? '僅華為瀏覽器' : '仅华为浏览器');
+      } else {
+        scope = en ? `Only the ${count} previously selected ${count === 1 ? 'app' : 'apps'}` :
+          (hant ? `僅原來選中的 ${count} 個應用` : `仅原来选中的 ${count} 个应用`);
+      }
+    } else if (origin.mode === SplitTunnelMode.BYPASS_LIST && count > 0) {
+      scope = en ? `All apps except the ${count} previously excluded ${count === 1 ? 'app' : 'apps'}` :
+        (hant ? `排除原來的 ${count} 個應用，其餘應用` : `排除原来的 ${count} 个应用，其余应用`);
+    }
+    if (en) {
+      const strategy: string = origin.routingPolicy === 'global_proxy' ? 'all traffic through the node' :
+        (origin.routingPolicy === 'designated_only' ? 'only specified websites through the node' : 'routed by website');
+      return `${scope}, ${strategy}`;
+    }
+    if (hant) {
+      const strategy: string = origin.routingPolicy === 'global_proxy' ? '全部透過節點連線' :
+        (origin.routingPolicy === 'designated_only' ? '只有指定網站透過節點連線' : '按網站自動分流');
+      return `${scope}，${strategy}`;
+    }
+    const policy: string = origin.routingPolicy === 'global_proxy' ? '全部通过节点联网' :
+      (origin.routingPolicy === 'designated_only' ? '只有指定网站通过节点联网' : '按网站自动分流');
+    return `${scope}，${policy}`;
+  }
+
+  /**
+   * Called only after the user confirms the displayed scope. Never persist an intermediate draft,
+   * reuse the advanced undo slots, or bind unrelated pending edits to the simple confirmation.
+   */
+  public applySimpleSmartChoice(enable: boolean, selfBundleName: string = ''): SplitMutationResult {
+    const before: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
+    if (!before.valid || before.requiresScopeConfirmation) {
+      return { ok: false, errorMessage: before.requiresScopeConfirmation ?
+        '请先在高级设置中确认或取消待处理的更改。' : '请先在高级设置中检查原分流设置。',
+        affectedCount: 0, skippedUnverifiedCount: 0, requiresConfirmation: before.requiresScopeConfirmation };
+    }
+    const active: boolean = SplitTunnelStore.isSimpleSmartScope(before.mode, before.routingPolicy, before.trustedApplications);
+    if (enable === active) {
+      return { ok: true, errorMessage: '', affectedCount: 0, skippedUnverifiedCount: 0, requiresConfirmation: false };
+    }
+    const previous: SplitEditableSnapshot = this.captureEditableSnapshot();
+    let committed: boolean = false;
+    let errorMessage: string = '分流范围校验失败，已保留原设置。';
+    try {
+      if (enable) {
+        const origin: SimpleSmartOrigin = {
+          mode: this.mode, selectedBundles: this.selectedBundles.slice(), routingPolicy: this.routingPolicy,
+          manualPresetSelections: this.cloneManualPresetSelections(this.manualPresetSelections),
+          scopeKey: this.simpleSmartScopeKey(this.mode, this.selectedBundles, this.routingPolicy)
+        };
+        this.simpleSmartOrigin = this.copySimpleSmartOrigin(origin);
+        if (this.simpleSmartOrigin === null || !this.selectSimpleSmartPresets(selfBundleName)) {
+          return { ok: false, errorMessage: errorMessage, affectedCount: 0,
+            skippedUnverifiedCount: 0, requiresConfirmation: false };
+        }
+      } else {
+        const origin: SimpleSmartOrigin | null = this.restorableSimpleSmartOrigin();
+        this.mode = origin === null ? SplitTunnelMode.ALLOW_LIST : origin.mode;
+        this.selectedBundles = origin === null ? [DEFAULT_CONSERVATIVE_BUNDLE] : origin.selectedBundles.slice();
+        this.routingPolicy = origin === null ? 'overseas_proxy' : origin.routingPolicy;
+        this.manualPresetSelections = origin === null ? [] : origin.manualPresetSelections;
+        this.syncManualPresetRecordsToSelectedBundles();
+        this.simpleSmartOrigin = null;
+      }
+      this.bindCurrentScope(selfBundleName);
+      const target: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
+      const exact: boolean = SplitTunnelStore.isSimpleSmartScope(target.mode, target.routingPolicy, target.trustedApplications);
+      if (exact === enable && (!enable || (target.manualPresetSelectionActive && target.blockedApplications.length === 0)) &&
+        target.valid && target.scopeExpansionConfirmed && !target.requiresScopeConfirmation &&
+        target.candidateScopeFingerprint === this.confirmedScopeFingerprint) {
+        errorMessage = '分流设置保存失败，已保留原设置。';
+        committed = this.persist();
+      }
+    } catch (_) {
+      committed = false;
+    } finally {
+      if (!committed) {
+        // writeTextAtomic left the original document intact. Roll back RAM without a second write.
+        this.applyEditableSnapshotInMemory(previous);
+      }
+    }
+    return { ok: committed, errorMessage: committed ? '' : errorMessage, affectedCount: committed ? 1 : 0,
+      skippedUnverifiedCount: 0, requiresConfirmation: false };
+  }
+
   /**
    * One-tap upgrade from conservative browser-only ALLOW_LIST to whole-device ALL_APPS + smart
    * routing ("国内直连、海外 App 走 VPN"). Always snapshots prior scope for clean cancel/restore
@@ -4048,6 +4255,11 @@ export class SplitTunnelStore {
       this.persist();
       return;
     }
+    this.bindCurrentScope(selfBundleName);
+    this.persist();
+  }
+
+  private bindCurrentScope(selfBundleName: string): void {
     const candidate: CanonicalSplitScope = this.buildCandidateScope(selfBundleName);
     this.confirmedScopeSnapshot = this.cloneScope(candidate);
     this.confirmedScopeFingerprint = SplitScopeFingerprint.computeFingerprint(candidate);
@@ -4056,7 +4268,6 @@ export class SplitTunnelStore {
     this.confirmedAppExceptionsSnapshot = this.cloneAppExceptions(this.appExceptions);
     this.confirmedServiceNodeOverridesSnapshot = this.cloneServiceNodeOverrides(this.serviceNodeOverrides);
     this.confirmedPreSafePlanScopeSnapshot = this.getPreSafePlanScopeSnapshot();
-    this.persist();
   }
 
   /**
@@ -6513,6 +6724,7 @@ export class SplitTunnelStore {
    */
   public captureEditableSnapshot(): SplitEditableSnapshot {
     return {
+      simpleSmartOrigin: this.copySimpleSmartOrigin(this.simpleSmartOrigin),
       mode: this.mode,
       selectedBundles: this.selectedBundles.slice(),
       routingPolicy: this.routingPolicy,
@@ -6576,6 +6788,7 @@ export class SplitTunnelStore {
       : this.seedServiceNodeOverridesFromExceptions(this.confirmedAppExceptionsSnapshot);
     this.preSafePlanScopeSnapshot = this.sanitizePreSafePlanSnapshot(snap.preSafePlanScopeSnapshot);
     this.confirmedPreSafePlanScopeSnapshot = this.sanitizePreSafePlanSnapshot(snap.confirmedPreSafePlanScopeSnapshot);
+    this.simpleSmartOrigin = this.hasConfirmedSmartScope() ? this.copySimpleSmartOrigin(snap.simpleSmartOrigin) : null;
     if (Array.isArray(snap.preferredContainerHosts)) {
       this.preferredContainerHosts = this.sanitizeContainerHosts(snap.preferredContainerHosts);
     }
@@ -6755,6 +6968,7 @@ export class SplitTunnelStore {
         : this.seedServiceNodeOverridesFromExceptions(cleanConfirmedExceptions),
       preSafePlanScopeSnapshot: this.sanitizePreSafePlanSnapshot(raw.preSafePlanScopeSnapshot),
       confirmedPreSafePlanScopeSnapshot: this.sanitizePreSafePlanSnapshot(raw.confirmedPreSafePlanScopeSnapshot),
+      simpleSmartOrigin: this.copySimpleSmartOrigin(raw.simpleSmartOrigin),
       preferredContainerHosts: Array.isArray(raw.preferredContainerHosts)
         ? this.sanitizeContainerHosts(raw.preferredContainerHosts)
         : [],
@@ -6840,6 +7054,9 @@ export class SplitTunnelStore {
   }
 
   private persist(): boolean {
+    // A pending advanced edit can still be cancelled. Retire the old restore point
+    // only once another scope has actually been confirmed and written.
+    const nextOrigin: SimpleSmartOrigin | null = this.hasConfirmedSmartScope() ? this.simpleSmartOrigin : null;
     const liveBaseline: ConservativeScopeBaselineRecord | null = this.computeConservativeScopeBaseline();
     const nextBaseline: ConservativeScopeBaselineRecord | null = liveBaseline !== null
       ? liveBaseline
@@ -6875,12 +7092,14 @@ export class SplitTunnelStore {
       preferredContainerServiceIds: this.preferredContainerServiceIds,
       manualPresetSelections: this.manualPresetSelections,
       preManualPresetSnapshot: this.preManualPresetSnapshot,
+      simpleSmartOrigin: nextOrigin,
       conservativeScopeBaseline: nextBaseline,
       updatedAtMs: Date.now()
     };
     const written: boolean = this.storage.writeTextAtomic(SPLIT_TUNNEL_STORAGE_KEY, JSON.stringify(doc, null, 2));
     if (written) {
       this.conservativeScopeBaseline = nextBaseline;
+      this.simpleSmartOrigin = nextOrigin;
     }
     return written;
   }

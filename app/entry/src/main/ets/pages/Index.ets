@@ -2034,6 +2034,107 @@ struct Index {
     this.manualConfirmationPreview = this.splitStore.buildManualPresetConfirmationPreview(selfBundle, isLiveConnected);
   }
 
+  private openSplitReview(reason: string): void {
+    this.splitFeedbackText = reason;
+    this.splitFeedbackError = true;
+    this.refreshSplitView();
+    if (this.activeTab === 2) {
+      this.splitShowAdvancedPage = true;
+    }
+  }
+
+  private isSimpleRoutingBusy(): boolean {
+    return this.isBusy || this.isReconnectingApply || this.isVerifyingConnection ||
+      this.connState === ConnectionState.CONNECTING || this.connState === ConnectionState.DISCONNECTING ||
+      this.connState === ConnectionState.RETRYING;
+  }
+
+  // Bind the dialog to the exact saved scope and, when connected, the verified running session.
+  private smartChoiceGuard(enable: boolean): string {
+    if (this.activeTab !== 2 || this.splitShowAdvancedPage || this.isSimpleRoutingBusy() ||
+      this.isReattachTimedOut || this.controller === null || this.splitStore === null || this.probeService === null ||
+      this.pendingContainerActionPreview !== null || this.pendingSharedNodeConflict !== null ||
+      this.pendingChangePreview.hasPendingChanges) {
+      return '';
+    }
+    const draft: EffectiveSplitResolution = this.splitStore.resolveEffectiveSplitConfig(this.probeService.getSelfBundleName());
+    const alreadySmart: boolean = SplitTunnelStore.isSimpleSmartScope(draft.mode, draft.routingPolicy, draft.trustedApplications);
+    if (!draft.valid || draft.requiresScopeConfirmation || draft.candidateScopeFingerprint.length === 0 ||
+      draft.candidateScopeFingerprint !== this.splitResolution.candidateScopeFingerprint || alreadySmart === enable) {
+      return '';
+    }
+    const receipt = this.controller.getActiveScopeReceipt();
+    let key: string = draft.candidateScopeFingerprint;
+    if (this.connState === ConnectionState.CONNECTED) {
+      if (!receipt.active || receipt.appliedScopeFingerprint !== draft.candidateScopeFingerprint ||
+        receipt.appliedSplitMode !== draft.mode || receipt.appliedRoutingPolicy !== draft.routingPolicy) {
+        return '';
+      }
+      key += '|' + receipt.generation.toString() + '|' + receipt.requestId;
+    } else if (this.connState !== ConnectionState.DISCONNECTED || receipt.active) {
+      return '';
+    }
+    const restoreKey: string = enable ? '' : (this.splitStore.captureEditableSnapshot().simpleSmartOrigin?.scopeKey ?? '');
+    return key + '|' + this.connState + '|' + this.splitStore.getSimpleSmartOffTarget() + '|' + restoreKey;
+  }
+
+  private requestSimpleSmart(enable: boolean): void {
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    const guard: string = this.smartChoiceGuard(enable);
+    if (guard.length === 0 || this.splitStore === null) {
+      this.openSplitReview(this.isReattachTimedOut ? bundle.simpleSmartUnverified : bundle.simpleSmartReview);
+      return;
+    }
+    const reconnect: boolean = this.connState === ConnectionState.CONNECTED;
+    let detail: string = bundle.simpleSmartEnableBody;
+    if (!enable) {
+      detail = this.splitStore.getSimpleSmartOffTarget() === 'restore'
+        ? this.splitStore.getSimpleSmartOffSummary(bundle.locale)
+        : bundle.simpleSmartBrowserBody;
+    }
+    this.getUIContext().showAlertDialog({
+      title: enable ? bundle.simpleSmartEnableTitle : bundle.simpleSmartDisableTitle,
+      message: detail,
+      autoCancel: true,
+      primaryButton: {
+        value: bundle.simpleSmartCancel,
+        action: () => {}
+      },
+      secondaryButton: {
+        value: reconnect ? bundle.simpleSmartReconnect : (enable ? bundle.simpleSmartConfirmOn : bundle.simpleSmartConfirmOff),
+        action: () => {
+          void this.commitSimpleSmart(enable, guard, reconnect);
+        }
+      }
+    });
+  }
+
+  private async commitSimpleSmart(enable: boolean, guard: string, reconnect: boolean): Promise<void> {
+    if (this.activeTab !== 2 || this.splitShowAdvancedPage) {
+      return;
+    }
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    if (this.splitStore === null || this.probeService === null || guard.length === 0 ||
+      guard !== this.smartChoiceGuard(enable) || reconnect !== (this.connState === ConnectionState.CONNECTED)) {
+      this.openSplitReview(bundle.simpleSmartNoChange);
+      return;
+    }
+    const result: SplitMutationResult = this.splitStore.applySimpleSmartChoice(enable, this.probeService.getSelfBundleName());
+    if (!result.ok || result.requiresConfirmation) {
+      this.openSplitReview(result.errorMessage.length > 0 ? result.errorMessage : bundle.simpleSmartNoChange);
+      return;
+    }
+    this.splitFeedbackText = '';
+    this.splitFeedbackError = false;
+    this.refreshSplitView();
+    if (reconnect) {
+      await this.handleReconnectApplySplitChanges();
+      if (this.activeTab === 2 && (this.splitFeedbackError || this.pendingChangePreview.hasPendingChanges)) {
+        this.splitShowAdvancedPage = true;
+      }
+    }
+  }
+
   private async handleReconnectApplySplitChanges(): Promise<void> {
     if (
       this.controller === null ||
@@ -2111,7 +2212,10 @@ struct Index {
       );
       const settledSnap: ConnectionStateSnapshot = await this.controller.awaitSessionSettlement(15000);
       const activeReceipt = this.controller.getActiveScopeReceipt();
-      if (settledSnap.state === ConnectionState.CONNECTED && activeReceipt.active) {
+      if (settledSnap.state === ConnectionState.CONNECTED && activeReceipt.active &&
+        splitRes.candidateScopeFingerprint.length > 0 &&
+        activeReceipt.appliedScopeFingerprint === splitRes.candidateScopeFingerprint &&
+        activeReceipt.appliedSplitMode === splitRes.mode && activeReceipt.appliedRoutingPolicy === splitRes.routingPolicy) {
         this.appliedSplitSnapshot = nextSnapSnapshot;
         this.appliedSplitResolution = splitRes;
         this.activeRulePackContext = this.buildCurrentRulePackContext();
@@ -2150,7 +2254,10 @@ struct Index {
     if (this.splitStore === null || this.appliedSplitSnapshot === null) {
       return;
     }
-    this.splitStore.restoreEditableSnapshot(this.appliedSplitSnapshot);
+    if (!this.splitStore.restoreEditableSnapshot(this.appliedSplitSnapshot)) {
+      this.openSplitReview(this.getLocalizedBundle().simpleSmartNoChange);
+      return;
+    }
     this.refreshSplitView();
     this.splitFeedbackText = '已撤销修改，继续保持当前正在生效的设置。';
     this.splitFeedbackError = false;
@@ -5799,6 +5906,7 @@ struct Index {
       this.showImportModal = true;
       this.clearHomeFeedback();
     } else if (kind === 'open_split') {
+      this.splitShowAdvancedPage = true;
       this.activeTab = 2;
       this.clearHomeFeedback();
     } else if (kind === 'retry_connect') {
@@ -5942,6 +6050,7 @@ struct Index {
         this.cancelActiveSmartNodeSelection('left_profiles_tab');
       }
       this.subPage = 'none';
+      this.splitShowAdvancedPage = false;
       this.activeTab = tabIdx;
       if (tabIdx === 0) {
         this.syncRuntimeAndRefreshUi();
@@ -6067,6 +6176,8 @@ struct Index {
               void this.handleSelectProfile(profileId);
             },
             onOpenSplitTab: () => {
+              this.splitShowAdvancedPage = this.splitResolution.requiresScopeConfirmation ||
+                this.pendingChangePreview.hasPendingChanges || !this.splitResolution.valid;
               this.activeTab = 2;
               this.refreshDeviceAppDiscovery();
               this.refreshSplitView();
@@ -6308,6 +6419,10 @@ struct Index {
             locale: this.getResolvedLocale(),
             layoutMetrics: this.layoutMetrics,
             showAdvancedPage: this.splitShowAdvancedPage,
+            simpleRoutingBusy: this.isSimpleRoutingBusy(),
+            onRequestSimpleSmart: (enable: boolean) => {
+              this.requestSimpleSmart(enable);
+            },
             connectionState: this.isVerifyingConnection ? ConnectionState.CONNECTING : this.connState,
             isVerifyingConnection: this.isVerifyingConnection,
             isReattachTimedOut: this.isReattachTimedOut,

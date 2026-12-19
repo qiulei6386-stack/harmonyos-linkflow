@@ -763,17 +763,19 @@ describe('5. App-First All-Apps Mode, Installed-Only Proxied List & Visual Contr
     }
 
     const splitSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'SplitTunnelTabView.ets'), 'utf8');
-    const advIdx = splitSrc.indexOf('private buildAdvancedSubpage()');
-    const buildIdx = splitSrc.indexOf('  build() {');
-    const splitPrimary = splitSrc.slice(0, advIdx) + splitSrc.slice(buildIdx);
+    const appsStart = splitSrc.indexOf('private buildAdvancedSubpage()');
+    const simpleStart = splitSrc.indexOf('private buildSimpleRouting()');
+    assert.ok(appsStart > 0 && simpleStart > appsStart);
+    const advancedApps = splitSrc.slice(appsStart, simpleStart);
+    assert.ok(!splitSrc.slice(simpleStart).includes('onEnableAllAppsSmartMode'));
 
-    assert.ok(splitPrimary.includes('开启全部 App 用 VPN（智能分流 · 需确认）'), 'Card 1 must offer prominent 1-tap All-App VPN CTA');
-    assert.ok(splitPrimary.includes('当前走代理的 App（'), 'Must include dedicated installed-only proxied apps card');
-    assert.ok(splitPrimary.includes('仅显示本机已安装'), 'Proxied apps card must declare installed-only guarantee');
-    assert.ok(splitPrimary.includes('未发现公开入口的应用（'), 'Must render not_found apps clearly in grey disabled section without claiming uninstalled');
-    assert.ok(splitPrimary.includes('.opacity(0.42)'), 'Uninstalled apps must be greyed out visually');
-    assert.ok(splitPrimary.includes('.enabled(false)') || splitPrimary.includes('.enabled(!this.isEntryUninstalledLocked(entry))'), 'Uninstalled apps must be non-operable');
-    assert.ok(splitPrimary.includes('bgElevated'), 'Installed apps must use deepened high-contrast surface');
+    assert.ok(advancedApps.includes('开启全部 App 用 VPN（智能分流 · 需确认）'), 'Advanced must keep the explicit All-App VPN action');
+    assert.ok(advancedApps.includes('当前走代理的 App（'), 'Must include dedicated installed-only proxied apps card');
+    assert.ok(advancedApps.includes('仅显示本机已安装'), 'Proxied apps card must declare installed-only guarantee');
+    assert.ok(advancedApps.includes('未发现公开入口的应用（'), 'Must render not_found apps clearly in grey disabled section without claiming uninstalled');
+    assert.ok(advancedApps.includes('.opacity(0.42)'), 'Uninstalled apps must be greyed out visually');
+    assert.ok(advancedApps.includes('.enabled(false)') || advancedApps.includes('.enabled(!this.isEntryUninstalledLocked(entry))'), 'Uninstalled apps must be non-operable');
+    assert.ok(advancedApps.includes('bgElevated'), 'Installed apps must use deepened high-contrast surface');
 
     const indexSrc = fs.readFileSync(path.join(ETS_ROOT, 'pages', 'Index.ets'), 'utf8');
     assert.ok(indexSrc.includes('splitProbedPresenceItems'), 'Index.ets must wire splitProbedPresenceItems');

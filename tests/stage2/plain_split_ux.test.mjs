@@ -575,13 +575,15 @@ describe('3. Pending Edit Preview (原状态 vs 改后影响), Cancel Reconnect 
     const settingsSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'SettingsTabView.ets'), 'utf8');
     const indexSrc = fs.readFileSync(path.join(ETS_ROOT, 'pages', 'Index.ets'), 'utf8');
 
-    // SplitTunnel primary view (excluding buildAdvancedSubpage)
-    const advIdx = splitSrc.indexOf('private buildAdvancedSubpage()');
-    const buildIdx = splitSrc.indexOf('  build() {');
-    assert.ok(advIdx > 0 && buildIdx > advIdx);
-    const splitPrimaryOnly = splitSrc.slice(0, advIdx) + splitSrc.slice(buildIdx);
+    // App controls are now in Advanced. Keep the original plain-language checks for
+    // those controls and the simple switch, excluding only the technical website settings.
+    const websites = splitSrc.indexOf('private buildWebsiteSettings()');
+    const apps = splitSrc.indexOf('private buildContainerHostCard(');
+    const simple = splitSrc.indexOf('private buildSimpleRouting()');
+    assert.ok(websites > 0 && apps > websites && simple > apps);
+    const splitPrimaryOnly = splitSrc.slice(0, websites) + splitSrc.slice(apps);
+    assert.ok(!splitSrc.slice(simple).includes('选择哪些应用使用 VPN'));
 
-    // Must contain required plain-language primary UI entries & buttons
     assert.ok(splitPrimaryOnly.includes('选择哪些应用使用 VPN'));
     assert.ok(splitPrimaryOnly.includes('单独设置一个应用'));
     assert.ok(splitPrimaryOnly.includes('重新连接并生效'));
