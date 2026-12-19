@@ -1,0 +1,3427 @@
+diff --git a/app/entry/src/main/ets/common/ProbeBridge.ets b/app/entry/src/main/ets/common/ProbeBridge.ets
+index b57a739..1c9b28a 100644
+--- a/app/entry/src/main/ets/common/ProbeBridge.ets
++++ b/app/entry/src/main/ets/common/ProbeBridge.ets
+@@ -3,7 +3,9 @@ import { util } from '@kit.ArkTS';
+ import { BusinessError } from '@kit.BasicServicesKit';
+ import { hilog } from '@kit.PerformanceAnalysisKit';
+ import {
++  ExtensionLifecycleState,
+   SystemVpnActiveCheck,
++  VpnDestroyResult,
+   createDefaultExtensionSnapshot,
+   createDefaultUiControlState
+ } from './ProbeModels';
+@@ -273,7 +275,7 @@ export class ProbeBridge {
+     }
+   }
+ 
+-  public saveExtensionSnapshot(snapshot: ExtensionRuntimeSnapshot): boolean {
++  public saveExtensionSnapshot(snapshot: ExtensionRuntimeSnapshot, forceWrite: boolean = false): boolean {
+     const current: ExtensionRuntimeSnapshot = this.loadExtensionSnapshot();
+     if (current.generation > snapshot.generation) {
+       hilog.warn(
+@@ -285,7 +287,26 @@ export class ProbeBridge {
+       );
+       return false;
+     }
++    // Guard against late async same-generation ACTIVE/CREATED write-backs after terminal DESTROYED.
++    if (
++      current.generation === snapshot.generation &&
++      current.lifecycleState === ExtensionLifecycleState.DESTROYED &&
++      !current.extensionAlive &&
++      snapshot.lifecycleState !== ExtensionLifecycleState.DESTROYED &&
++      snapshot.destroyResult !== VpnDestroyResult.FAILED
++    ) {
++      hilog.warn(
++        LOG_DOMAIN,
++        LOG_TAG,
++        'Ignoring late non-terminal extension snapshot write over DESTROYED gen=%{public}d',
++        snapshot.generation
++      );
++      return false;
++    }
+     const sig: string = EventLogBuffer.buildExtensionSnapshotSignature(snapshot);
++    if (forceWrite) {
++      this.logBuffer.invalidateSnapshotKey('ext_snapshot');
++    }
+     if (!this.logBuffer.shouldWriteSnapshot('ext_snapshot', sig)) {
+       return true;
+     }
+diff --git a/app/entry/src/main/ets/core/ConnectionController.ets b/app/entry/src/main/ets/core/ConnectionController.ets
+index 5648cbc..93378b4 100644
+--- a/app/entry/src/main/ets/core/ConnectionController.ets
++++ b/app/entry/src/main/ets/core/ConnectionController.ets
+@@ -57,6 +57,8 @@ import type {
+ } from './ProfileConfigManager';
+ import { ReconnectPolicy } from './ReconnectPolicy';
+ import type { PowerTuningRecommendation, RecoveryDirective } from './ReconnectPolicy';
++import { ReattachVerificationCoordinator } from './ReattachVerificationCoordinator';
++import type { ReattachCheckTickResult, ReattachTimeoutResult } from './ReattachVerificationCoordinator';
+ import { RetryScheduler } from './RetryScheduler';
+ import { RulePackManager } from './RulePackManager';
+ import { StopVerificationCoordinator } from './StopVerificationCoordinator';
+@@ -106,6 +108,7 @@ export class ConnectionController {
+   private readonly retryScheduler: RetryScheduler;
+   private readonly connectWatchdog: RetryScheduler;
+   private readonly stopVerifier: StopVerificationCoordinator;
++  private readonly reattachVerifier: ReattachVerificationCoordinator;
+   private readonly uiNetCoalescer: NetworkEventCoalescer;
+   private readonly activeScopeTracker: ActiveScopeReceiptTracker;
+   private trafficHistoryStore: TrafficHistoryStore | null = null;
+@@ -147,6 +150,8 @@ export class ConnectionController {
+   private cmdSeq: number = 0;
+   private uiInstanceId: string = '';
+   private reattachVerificationPending: boolean = false;
++  private reattachVerificationTimedOut: boolean = false;
++  private reattachTimeoutReasonCode: string = '';
+   private reattachBaselineExtUpdatedAtMs: number = 0;
+   private reattachVerificationNote: string = '';
+   private lastSyncCmdMs: number = 0;
+@@ -187,6 +192,7 @@ export class ConnectionController {
+     this.retryScheduler = new RetryScheduler();
+     this.connectWatchdog = new RetryScheduler();
+     this.stopVerifier = new StopVerificationCoordinator();
++    this.reattachVerifier = new ReattachVerificationCoordinator();
+     this.uiNetCoalescer = new NetworkEventCoalescer();
+     this.activeScopeTracker = new ActiveScopeReceiptTracker();
+ 
+@@ -265,17 +271,25 @@ export class ConnectionController {
+   }
+ 
+   public isReattachVerificationPending(): boolean {
+-    return this.reattachVerificationPending;
++    return this.reattachVerificationPending === true;
++  }
++
++  public isReattachVerificationTimedOut(): boolean {
++    return this.reattachVerificationTimedOut === true;
++  }
++
++  public getReattachTimeoutReasonCode(): string {
++    return this.reattachTimeoutReasonCode !== undefined ? this.reattachTimeoutReasonCode : '';
+   }
+ 
+   public getReattachVerificationNote(): string {
+-    return this.reattachVerificationNote;
++    return this.reattachVerificationNote !== undefined ? this.reattachVerificationNote : '';
+   }
+ 
+   /**
+    * When UI returns from background or screen-off while holding a previously connected session,
+-   * if the extension snapshot is stale (>15s), enter non-destructive verification ("正在核对连接")
+-   * and immediately send a SYNC_METRICS probe so live extension ownership is re-corroborated with OS VPN state.
++   * if the extension snapshot is stale (>15s), enter non-destructive verification ("正在核对连接"),
++   * invalidate any stale cached OS VPN result, send a SYNC_METRICS probe, and arm bounded recheck.
+    */
+   public beginForegroundReverificationIfStale(maxFreshAgeMs: number = 15000): boolean {
+     if (!this.activeStage2Mode || this.reattachVerificationPending) {
+@@ -299,13 +313,21 @@ export class ConnectionController {
+       return false;
+     }
+     this.reattachVerificationPending = true;
++    this.reattachVerificationTimedOut = false;
++    this.reattachTimeoutReasonCode = '';
+     this.reattachBaselineExtUpdatedAtMs = extSnap.updatedAtMs;
+     this.reattachVerificationNote = '正在核对后台连接状态…';
++    if (typeof this.probeService.invalidateOsVpnCheckCache === 'function') {
++      this.probeService.invalidateOsVpnCheckCache();
++    }
+     if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+       this.activeScopeTracker.clear();
+     }
+     this.lastSyncCmdMs = 0;
+-    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
++    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
++    if (typeof this.armBoundedReattachVerifierIfNeeded === 'function') {
++      this.armBoundedReattachVerifierIfNeeded();
++    }
+     return true;
+   }
+ 
+@@ -626,7 +648,6 @@ export class ConnectionController {
+     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+     const vpnSnap: VpnProbeSnapshot = this.probeService.readSnapshot();
+     this.syncObservedExtensionGeneration(vpnSnap.generation, extSnap.generation);
+-    this.ingestExtensionMetrics(extSnap);
+ 
+     const extRunningLive: boolean = extSnap.extensionAlive &&
+       extSnap.coreRunning === true &&
+@@ -641,6 +662,8 @@ export class ConnectionController {
+       this.lastFormalMode = extSnap.requestId.startsWith('client_');
+       this.lastDryRun = vpnSnap.connectionStateMirror === ConnectionState.DISCONNECTED;
+       this.reattachVerificationPending = true;
++      this.reattachVerificationTimedOut = false;
++      this.reattachTimeoutReasonCode = '';
+       this.reattachBaselineExtUpdatedAtMs = extSnap.updatedAtMs;
+       this.reattachVerificationNote = '正在核对系统连接状态…';
+       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+@@ -654,16 +677,52 @@ export class ConnectionController {
+       this.activeCtrlGeneration = gen;
+       this.reconnectPolicy.onUserStartRequested();
+       // Only promote to CONNECTED if OS VPN active check ALREADY succeeded AND snapshot is fresh;
+-      // otherwise stay in CONNECTING ("正在核对连接") and request a live SYNC_METRICS heartbeat.
++      // otherwise stay in CONNECTING ("正在核对连接"), send SYNC_METRICS, and arm bounded recheck.
+       this.reconcileIntoStateMachine(vpnSnap, extSnap);
+       if (this.reattachVerificationPending) {
+         this.maybeRequestMetricsSync();
++        if (typeof this.armBoundedReattachVerifierIfNeeded === 'function') {
++          this.armBoundedReattachVerifierIfNeeded();
++        }
+       } else {
+         void this.pushNotificationUpdate();
+       }
+       return this.stateMachine.getSnapshot();
+     }
+ 
++    if (!extRunningLive && vpnSnap.osVpnCheck === SystemVpnActiveCheck.NO_VPN) {
++      if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
++        this.reattachVerifier.cancel();
++      }
++      this.reattachVerificationPending = false;
++      this.reattachVerificationTimedOut = false;
++      this.reattachTimeoutReasonCode = '';
++      this.reattachBaselineExtUpdatedAtMs = 0;
++      this.reattachVerificationNote = '';
++      this.activeStage2Mode = false;
++      this.activeRequestId = '';
++      this.hasConsumedCoreMetrics = false;
++      this.lastConsumedMetricsMs = 0;
++      this.lastConsumedCoreSessionId = 0;
++      this.lastCounterEpochChanged = false;
++      this.prevTunRxBytes = 0;
++      this.prevTunTxBytes = 0;
++      this.externalVerifyBaseline = null;
++      this.reconnectPolicy.onUserManualStop();
++      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
++        this.activeScopeTracker.clear();
++      }
++      if (this.rateTracker !== undefined && this.rateTracker !== null) {
++        this.rateTracker.reset();
++      }
++      if (this.telemetry !== undefined && this.telemetry !== null && typeof this.telemetry.resetActiveSessionUptime === 'function') {
++        this.telemetry.resetActiveSessionUptime();
++      }
++      if (this.notificationService !== undefined && this.notificationService !== null) {
++        void this.notificationService.cancelCard();
++      }
++    }
++
+     // If Extension is in terminal L4 error or auth denied on cold start, reflect honestly WITHOUT starting retries
+     const extStage: string = extSnap.recoverySummary !== undefined ? extSnap.recoverySummary.episodeStage : '';
+     if (!extRunningLive && (extSnap.lastErrorCode === -2005 || extStage === 'TERMINAL_FAILURE')) {
+@@ -697,6 +756,112 @@ export class ConnectionController {
+     return this.stateMachine.getSnapshot();
+   }
+ 
++  public async triggerManualReverifyNow(): Promise<ConnectionStateSnapshot> {
++    if (this.disposed) {
++      return this.stateMachine.getSnapshot();
++    }
++    const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
++    const now: number = Date.now();
++    this.reattachVerificationTimedOut = false;
++    this.reattachTimeoutReasonCode = '';
++    if (typeof this.probeService.invalidateOsVpnCheckCache === 'function') {
++      this.probeService.invalidateOsVpnCheckCache();
++    }
++    if (extSnap.extensionAlive && extSnap.coreRunning === true && extSnap.tunFd >= 0 && extSnap.dataPlaneAttached) {
++      this.activeStage2Mode = true;
++      this.activeRequestId = extSnap.requestId;
++      this.reattachVerificationPending = true;
++      this.reattachBaselineExtUpdatedAtMs = extSnap.updatedAtMs;
++      this.reattachVerificationNote = '正在重新核对系统连接状态…';
++      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
++        this.activeScopeTracker.clear();
++      }
++      if (this.stateMachine.getState() !== ConnectionState.CONNECTING) {
++        const gen: number = this.stateMachine.beginConnecting(
++          extSnap.requestId.length > 0 ? extSnap.requestId : `reverify_${now}`,
++          'user_manual_reverify',
++          now
++        );
++        this.activeCtrlGeneration = gen;
++      }
++      this.lastSyncCmdMs = 0;
++      this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
++    }
++    await this.probeService.refreshSnapshotWithSystemCheck();
++    const res: ConnectionStateSnapshot = this.syncStateFromRuntime();
++    if (this.reattachVerificationPending && typeof this.armBoundedReattachVerifierIfNeeded === 'function') {
++      this.armBoundedReattachVerifierIfNeeded();
++    }
++    return res;
++  }
++
++  /**
++   * Safely stops ONLY LinkFlow's own VPN extension and idempotently cleans LinkFlow's local
++   * persisted state, receipt, rate, uptime, and notification WITHOUT affecting any other VPN app
++   * or altering saved profiles / split-tunnel settings.
++   */
++  public safeResetUnverifiedSession(reason: string = 'user_safe_reset_unverified'): Promise<ConnectionStateSnapshot> {
++    return this.enqueueOp(async (): Promise<ConnectionStateSnapshot> => {
++      this.retryScheduler.cancel();
++      this.connectWatchdog.cancel();
++      if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
++        this.stopVerifier.cancel();
++      }
++      if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
++        this.reattachVerifier.cancel();
++      }
++      const now: number = Date.now();
++      const gen: number = this.stateMachine.getActiveGeneration();
++      this.reconnectPolicy.onUserManualStop();
++      this.activeStage2Mode = false;
++      this.activeRequestId = '';
++      this.reattachVerificationPending = false;
++      this.reattachVerificationTimedOut = false;
++      this.reattachTimeoutReasonCode = '';
++      this.reattachBaselineExtUpdatedAtMs = 0;
++      this.reattachVerificationNote = '';
++      this.pendingStopReason = '';
++      this.hasConsumedCoreMetrics = false;
++      this.lastConsumedMetricsMs = 0;
++      this.lastConsumedCoreSessionId = 0;
++      this.lastCounterEpochChanged = false;
++      this.prevTunRxBytes = 0;
++      this.prevTunTxBytes = 0;
++      this.outageStartedMs = 0;
++      this.recoveryInProgress = false;
++      this.externalVerifyBaseline = null;
++      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
++        this.activeScopeTracker.clear();
++      }
++      if (this.rateTracker !== undefined && this.rateTracker !== null) {
++        this.rateTracker.reset();
++      }
++      if (this.telemetry !== undefined && this.telemetry !== null && typeof this.telemetry.resetActiveSessionUptime === 'function') {
++        this.telemetry.resetActiveSessionUptime();
++      }
++      if (this.trafficHistoryStore !== null) {
++        this.trafficHistoryStore.endActiveSession(now, reason);
++      }
++
++      const snap: VpnProbeSnapshot = typeof this.probeService.safeResetLocalSessionState === 'function'
++        ? await this.probeService.safeResetLocalSessionState(reason)
++        : await this.probeService.stopVpnProbe();
++      const doneNow: number = Date.now();
++      this.stateMachine.completeDisconnected(
++        gen,
++        snap.note.length > 0 ? snap.note : '已安全重置 LinkFlow 连接状态。',
++        doneNow
++      );
++      if (this.telemetry !== undefined && this.telemetry !== null && typeof this.telemetry.recordDisconnect === 'function') {
++        this.telemetry.recordDisconnect(reason, doneNow, false);
++      }
++      if (this.notificationService !== undefined && this.notificationService !== null) {
++        await this.notificationService.cancelCard();
++      }
++      return this.stateMachine.getSnapshot();
++    });
++  }
++
+   public stopSession(): Promise<ConnectionStateSnapshot> {
+     return this.enqueueOp(() => this.stopSessionInternal('user_manual_stop', true));
+   }
+@@ -1031,7 +1196,9 @@ export class ConnectionController {
+ 
+   public syncStateFromRuntime(): ConnectionStateSnapshot {
+     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+-    this.ingestExtensionMetrics(extSnap);
++    if (!this.reattachVerificationPending) {
++      this.ingestExtensionMetrics(extSnap);
++    }
+     this.telemetry.updateIoStats(this.probeService.getBridge().getIoStats());
+ 
+     if (!this.activeStage2Mode) {
+@@ -1055,25 +1222,31 @@ export class ConnectionController {
+           if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
+             this.stopVerifier.cancel();
+           }
++          if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
++            this.reattachVerifier.cancel();
++          }
+           const stopReason: string = (this.pendingStopReason !== undefined && this.pendingStopReason.length > 0)
+             ? this.pendingStopReason
+             : 'delayed_stop_confirmed';
+           this.stateMachine.completeDisconnected(gen, stopSnap.note, doneNow);
+           this.telemetry.recordDisconnect(stopReason, doneNow, false);
++          if (typeof this.telemetry.resetActiveSessionUptime === 'function') {
++            this.telemetry.resetActiveSessionUptime();
++          }
+           if (this.trafficHistoryStore !== null) {
+             this.trafficHistoryStore.endActiveSession(doneNow, stopReason);
+           }
+           this.rateTracker.reset();
+           if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+-        this.activeScopeTracker.clear();
+-      }
++            this.activeScopeTracker.clear();
++          }
+           void this.notificationService.cancelCard();
+           this.pendingStopReason = '';
+         }
+       } else if (curState === ConnectionState.DISCONNECTED || curState === ConnectionState.FAILED || curState === ConnectionState.ACTION_REQUIRED) {
+         if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+-        this.activeScopeTracker.clear();
+-      }
++          this.activeScopeTracker.clear();
++        }
+       }
+       this.absorbSystemMarkers();
+       return this.stateMachine.getSnapshot();
+@@ -1129,16 +1302,25 @@ export class ConnectionController {
+           }
+         });
+       }
+-    } else if (
+-      !this.allowBackgroundRun &&
+-      this.activeStage2Mode &&
+-      this.lastFormalMode &&
+-      (this.stateMachine.getState() === ConnectionState.CONNECTED ||
+-        this.stateMachine.getState() === ConnectionState.CONNECTING ||
+-        this.stateMachine.getState() === ConnectionState.RETRYING)
+-    ) {
+-      this.telemetry.recordMarker('background_disallowed_graceful_stop');
+-      void this.stopSession();
++      if (this.reattachVerificationPending && typeof this.armBoundedReattachVerifierIfNeeded === 'function') {
++        this.armBoundedReattachVerifierIfNeeded();
++      }
++    } else {
++      // Stop bounded foreground recheck timer immediately on hide/screen-off (ZERO background polling!).
++      if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
++        this.reattachVerifier.pauseForBackground();
++      }
++      if (
++        !this.allowBackgroundRun &&
++        this.activeStage2Mode &&
++        this.lastFormalMode &&
++        (this.stateMachine.getState() === ConnectionState.CONNECTED ||
++          this.stateMachine.getState() === ConnectionState.CONNECTING ||
++          this.stateMachine.getState() === ConnectionState.RETRYING)
++      ) {
++        this.telemetry.recordMarker('background_disallowed_graceful_stop');
++        void this.stopSession();
++      }
+     }
+     if (latestPower !== null) {
+       this.isScreenActive = latestPower.isScreenActive;
+@@ -1156,6 +1338,9 @@ export class ConnectionController {
+   public onPowerSampled(powerSnap: PowerSnapshot, isUiVisible: boolean): PowerTuningRecommendation {
+     this.uiVisible = isUiVisible;
+     this.isScreenActive = powerSnap.isScreenActive;
++    if (!powerSnap.isScreenActive && this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
++      this.reattachVerifier.pauseForBackground();
++    }
+     if (powerSnap.thermalLevel !== undefined) {
+       this.lastThermalLevel = powerSnap.thermalLevel;
+     }
+@@ -1206,6 +1391,9 @@ export class ConnectionController {
+     if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
+       this.stopVerifier.dispose();
+     }
++    if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
++      this.reattachVerifier.dispose();
++    }
+     this.onStatePushHook = null;
+     this.probeService.setNetworkEventHook(null);
+     this.probeService.unsubscribeExtensionState();
+@@ -1286,6 +1474,9 @@ export class ConnectionController {
+     if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
+       this.stopVerifier.cancel();
+     }
++    if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
++      this.reattachVerifier.cancel();
++    }
+     this.pendingStopReason = '';
+     this.rearmExtensionCommonEvent();
+     const now: number = Date.now();
+@@ -1308,12 +1499,17 @@ export class ConnectionController {
+     if (!isAutoRecovery) {
+       this.activeRequestId = '';
+       this.reattachVerificationPending = false;
++      this.reattachVerificationTimedOut = false;
++      this.reattachTimeoutReasonCode = '';
+       this.reattachBaselineExtUpdatedAtMs = 0;
+       this.reattachVerificationNote = '';
+       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+         this.activeScopeTracker.clear();
+       }
+       this.rateTracker.reset();
++      if (typeof this.telemetry.resetActiveSessionUptime === 'function') {
++        this.telemetry.resetActiveSessionUptime();
++      }
+       this.hasConsumedCoreMetrics = false;
+       this.lastConsumedMetricsMs = 0;
+       this.lastConsumedCoreSessionId = 0;
+@@ -1525,6 +1721,9 @@ export class ConnectionController {
+     if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
+       this.stopVerifier.cancel();
+     }
++    if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
++      this.reattachVerifier.cancel();
++    }
+     this.externalVerifyBaseline = null;
+     const now: number = Date.now();
+     const gen: number = this.stateMachine.getActiveGeneration();
+@@ -1534,6 +1733,8 @@ export class ConnectionController {
+       this.activeStage2Mode = false;
+       this.activeRequestId = '';
+       this.reattachVerificationPending = false;
++      this.reattachVerificationTimedOut = false;
++      this.reattachTimeoutReasonCode = '';
+       this.reattachBaselineExtUpdatedAtMs = 0;
+       this.reattachVerificationNote = '';
+       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+@@ -1543,6 +1744,8 @@ export class ConnectionController {
+       this.lastConsumedMetricsMs = 0;
+       this.lastConsumedCoreSessionId = 0;
+       this.lastCounterEpochChanged = false;
++      this.prevTunRxBytes = 0;
++      this.prevTunTxBytes = 0;
+       this.outageStartedMs = 0;
+       this.recoveryInProgress = false;
+       this.probeService.getBridge().clearRuntimeSingBoxConfig();
+@@ -1570,6 +1773,9 @@ export class ConnectionController {
+       }
+       this.stateMachine.completeDisconnected(gen, vpnSnap.note, doneNow);
+       this.telemetry.recordDisconnect(reason, doneNow, false);
++      if (typeof this.telemetry.resetActiveSessionUptime === 'function') {
++        this.telemetry.resetActiveSessionUptime();
++      }
+       this.pendingStopReason = '';
+       if (clearDesire) {
+         this.rateTracker.reset();
+@@ -1623,11 +1829,17 @@ export class ConnectionController {
+       const note: string = outcome.snapshot !== null && outcome.snapshot.note.length > 0
+         ? outcome.snapshot.note
+         : '延迟复核确认系统 VPN 路由已撤销，断开完成。';
++      if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
++        this.reattachVerifier.cancel();
++      }
+       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+         this.activeScopeTracker.clear();
+       }
+       this.stateMachine.completeDisconnected(curGen, note, now);
+       this.telemetry.recordDisconnect(reason, now, false);
++      if (typeof this.telemetry.resetActiveSessionUptime === 'function') {
++        this.telemetry.resetActiveSessionUptime();
++      }
+       this.pendingStopReason = '';
+       if (clearDesire) {
+         this.rateTracker.reset();
+@@ -1869,7 +2081,7 @@ export class ConnectionController {
+       return;
+     }
+     this.lastSyncCmdMs = now;
+-    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
++    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
+   }
+ 
+   private sendRuntimeCommand(
+@@ -2119,18 +2331,35 @@ export class ConnectionController {
+     const verifyingReattach: boolean = this.reattachVerificationPending === true;
+ 
+     // P0 Stale-Reattach Clearance: when OS confirms NO_VPN (or persisted extension is already ended)
+-    // during cold-start/upgrade/foreground verification, clear stale connection, receipt, timer,
+-    // and notification immediately WITHOUT auto-relaunching a dead past session.
++    // during cold-start/upgrade/foreground verification, idempotently clear stale connection, receipt,
++    // uptime, rate, timers, runtime config, and notification WITHOUT auto-relaunching a dead session.
+     if (
+       verifyingReattach &&
+       (vpnSnap.osVpnCheck === SystemVpnActiveCheck.NO_VPN ||
+         (vpnSnap.phase === Stage1ProbePhase.IDLE && !vpnSnap.extensionAlive))
+     ) {
++      if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
++        this.reattachVerifier.cancel();
++      }
++      if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
++        this.stopVerifier.cancel();
++      }
+       this.reattachVerificationPending = false;
++      this.reattachVerificationTimedOut = false;
++      this.reattachTimeoutReasonCode = '';
+       this.reattachBaselineExtUpdatedAtMs = 0;
+       this.reattachVerificationNote = '';
+       this.activeStage2Mode = false;
+       this.activeRequestId = '';
++      this.hasConsumedCoreMetrics = false;
++      this.lastConsumedMetricsMs = 0;
++      this.lastConsumedCoreSessionId = 0;
++      this.lastCounterEpochChanged = false;
++      this.prevTunRxBytes = 0;
++      this.prevTunTxBytes = 0;
++      this.outageStartedMs = 0;
++      this.recoveryInProgress = false;
++      this.externalVerifyBaseline = null;
+       this.connectWatchdog.cancel();
+       this.retryScheduler.cancel();
+       this.reconnectPolicy.onUserManualStop();
+@@ -2140,6 +2369,15 @@ export class ConnectionController {
+       if (this.rateTracker !== undefined && this.rateTracker !== null) {
+         this.rateTracker.reset();
+       }
++      if (this.telemetry !== undefined && this.telemetry !== null && typeof this.telemetry.resetActiveSessionUptime === 'function') {
++        this.telemetry.resetActiveSessionUptime();
++      }
++      if (this.trafficHistoryStore !== undefined && this.trafficHistoryStore !== null) {
++        this.trafficHistoryStore.endActiveSession(now, 'stale_reattach_no_vpn');
++      }
++      if (typeof this.probeService.getBridge().clearRuntimeSingBoxConfig === 'function') {
++        this.probeService.getBridge().clearRuntimeSingBoxConfig();
++      }
+       this.stateMachine.completeDisconnected(
+         gen,
+         vpnSnap.note.length > 0 ? vpnSnap.note : '系统确认当前无本应用 VPN 隧道，已清理旧连接状态。',
+@@ -2164,7 +2402,12 @@ export class ConnectionController {
+       vpnSnap.tunFd >= 0 &&
+       vpnSnap.connectionStateMirror === ConnectionState.DISCONNECTED
+     ) {
++      if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
++        this.reattachVerifier.cancel();
++      }
+       this.reattachVerificationPending = false;
++      this.reattachVerificationTimedOut = false;
++      this.reattachTimeoutReasonCode = '';
+       this.reattachBaselineExtUpdatedAtMs = 0;
+       this.reattachVerificationNote = '';
+       this.connectWatchdog.cancel();
+@@ -2189,13 +2432,19 @@ export class ConnectionController {
+       if (verifyingReattach) {
+         const osConfirmedActive: boolean = vpnSnap.osVpnCheck === SystemVpnActiveCheck.VPN_STILL_ACTIVE;
+         const baseTs: number = this.reattachBaselineExtUpdatedAtMs !== undefined ? this.reattachBaselineExtUpdatedAtMs : 0;
++        const extMatchesGen: boolean = this.activeExtensionGeneration <= 0 || extSnap.generation >= this.activeExtensionGeneration;
++        const extMatchesReq: boolean = this.activeRequestId.length === 0 ||
++          extSnap.requestId.length === 0 ||
++          extSnap.requestId === this.activeRequestId;
+         const extFreshOrResponded: boolean =
+-          (baseTs > 0 && extSnap.updatedAtMs > baseTs) ||
+-          (extSnap.updatedAtMs > 0 && now >= extSnap.updatedAtMs && (now - extSnap.updatedAtMs) <= 15000) ||
+-          (extSnap.coreMetrics !== undefined &&
+-            extSnap.coreMetrics.sampledAtMs > 0 &&
+-            now >= extSnap.coreMetrics.sampledAtMs &&
+-            (now - extSnap.coreMetrics.sampledAtMs) <= 15000);
++          extMatchesGen &&
++          extMatchesReq &&
++          ((baseTs > 0 && extSnap.updatedAtMs > baseTs) ||
++            (extSnap.updatedAtMs > 0 && now >= extSnap.updatedAtMs && (now - extSnap.updatedAtMs) <= 15000) ||
++            (extSnap.coreMetrics !== undefined &&
++              extSnap.coreMetrics.sampledAtMs > 0 &&
++              now >= extSnap.coreMetrics.sampledAtMs &&
++              (now - extSnap.coreMetrics.sampledAtMs) <= 15000));
+         if (!osConfirmedActive || !extFreshOrResponded) {
+           // Unknown OS state or uncorroborated VPN (could belong to another VPN app):
+           // NEVER report CONNECTED and NEVER emit an active split-tunnel receipt.
+@@ -2207,9 +2456,15 @@ export class ConnectionController {
+           }
+           return;
+         }
++        if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
++          this.reattachVerifier.cancel();
++        }
+         this.reattachVerificationPending = false;
++        this.reattachVerificationTimedOut = false;
++        this.reattachTimeoutReasonCode = '';
+         this.reattachBaselineExtUpdatedAtMs = 0;
+         this.reattachVerificationNote = '';
++        this.ingestExtensionMetrics(extSnap);
+         this.stateMachine.attachTunDescriptor(gen, vpnSnap.tunFd, now);
+       }
+ 
+@@ -2243,15 +2498,38 @@ export class ConnectionController {
+       return;
+     }
+ 
+-    // Silent OS VPN disappearance (revocation or external termination while extension did not write DESTROYED)
+-    if (
++    const latestUiCtrl: UiVpnControlState = this.probeService.getBridge().loadUiControlState();
++    const externalNoVpnTermination: boolean =
+       vpnSnap.osVpnCheck === SystemVpnActiveCheck.NO_VPN &&
+       vpnSnap.phase === Stage1ProbePhase.IDLE &&
+       !vpnSnap.extensionAlive &&
+-      extSnap.lifecycleState !== ExtensionLifecycleState.DESTROYED
+-    ) {
++      (extSnap.lifecycleState !== ExtensionLifecycleState.DESTROYED ||
++        latestUiCtrl.desiredAction !== DesiredVpnAction.START);
++
++    // Silent OS VPN disappearance (system revocation, abnormal exit, or NO_VPN cleared stale session)
++    if (externalNoVpnTermination) {
++      if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
++        this.reattachVerifier.cancel();
++      }
++      if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
++        this.stopVerifier.cancel();
++      }
++      this.reattachVerificationPending = false;
++      this.reattachVerificationTimedOut = false;
++      this.reattachTimeoutReasonCode = '';
++      this.reattachBaselineExtUpdatedAtMs = 0;
++      this.reattachVerificationNote = '';
+       this.activeStage2Mode = false;
+       this.activeRequestId = '';
++      this.hasConsumedCoreMetrics = false;
++      this.lastConsumedMetricsMs = 0;
++      this.lastConsumedCoreSessionId = 0;
++      this.lastCounterEpochChanged = false;
++      this.prevTunRxBytes = 0;
++      this.prevTunTxBytes = 0;
++      this.outageStartedMs = 0;
++      this.recoveryInProgress = false;
++      this.externalVerifyBaseline = null;
+       this.connectWatchdog.cancel();
+       this.retryScheduler.cancel();
+       this.reconnectPolicy.onUserManualStop();
+@@ -2261,6 +2539,15 @@ export class ConnectionController {
+       if (this.rateTracker !== undefined && this.rateTracker !== null) {
+         this.rateTracker.reset();
+       }
++      if (this.telemetry !== undefined && this.telemetry !== null && typeof this.telemetry.resetActiveSessionUptime === 'function') {
++        this.telemetry.resetActiveSessionUptime();
++      }
++      if (this.trafficHistoryStore !== undefined && this.trafficHistoryStore !== null) {
++        this.trafficHistoryStore.endActiveSession(now, 'os_vpn_revoked_or_ended');
++      }
++      if (typeof this.probeService.getBridge().clearRuntimeSingBoxConfig === 'function') {
++        this.probeService.getBridge().clearRuntimeSingBoxConfig();
++      }
+       this.stateMachine.completeDisconnected(
+         gen,
+         vpnSnap.note.length > 0 ? vpnSnap.note : '系统确认当前无本应用 VPN 隧道，已收敛为未连接。',
+@@ -2276,6 +2563,7 @@ export class ConnectionController {
+       vpnSnap.phase === Stage1ProbePhase.IDLE &&
+       !vpnSnap.extensionAlive &&
+       this.reconnectPolicy.isUserDesiringConnected() &&
++      latestUiCtrl.desiredAction === DesiredVpnAction.START &&
+       extSnap.lifecycleState === ExtensionLifecycleState.DESTROYED
+     ) {
+       const reclaimStamp: string = `reclaim:${gen}:${extSnap.updatedAtMs}:${vpnSnap.updatedAtMs}`;
+@@ -2306,6 +2594,149 @@ export class ConnectionController {
+     }
+   }
+ 
++  private armBoundedReattachVerifierIfNeeded(): void {
++    if (
++      this.disposed ||
++      !this.reattachVerificationPending ||
++      !this.uiVisible ||
++      this.reattachVerifier === undefined ||
++      this.reattachVerifier === null ||
++      this.reattachVerifier.isPending()
++    ) {
++      return;
++    }
++    const ctrlGen: number = this.activeCtrlGeneration;
++    const extGen: number = this.activeExtensionGeneration;
++    const reqId: string = this.activeRequestId;
++    this.reattachVerifier.beginVerification(ctrlGen, extGen, reqId, {
++      performRecheck: (expectedCtrlGen: number, expectedExtGen: number, expectedReqId: string): Promise<ReattachCheckTickResult> =>
++        this.performBoundedReattachRecheck(expectedCtrlGen, expectedExtGen, expectedReqId),
++      getCurrentCtrlGeneration: (): number => this.activeCtrlGeneration,
++      isUiVisible: (): boolean => this.uiVisible && this.isScreenActive && !this.disposed,
++      onSettled: (): void => {
++        if (!this.disposed && this.onStatePushHook !== null) {
++          this.onStatePushHook();
++        }
++      },
++      onTimeout: (timeoutRes: ReattachTimeoutResult): void => {
++        this.handleReattachVerifyTimeout(timeoutRes);
++      }
++    });
++  }
++
++  private async performBoundedReattachRecheck(
++    expectedCtrlGen: number,
++    expectedExtGen: number,
++    expectedReqId: string
++  ): Promise<ReattachCheckTickResult> {
++    if (
++      this.disposed ||
++      !this.reattachVerificationPending ||
++      expectedCtrlGen !== this.activeCtrlGeneration ||
++      (expectedReqId.length > 0 && this.activeRequestId.length > 0 && this.activeRequestId !== expectedReqId)
++    ) {
++      return {
++        outcome: 'superseded',
++        osVpnCheck: SystemVpnActiveCheck.UNAVAILABLE,
++        hasExtensionResponse: false,
++        note: ''
++      };
++    }
++
++    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
++    const refreshed: VpnProbeSnapshot = await this.probeService.refreshSnapshotWithSystemCheck();
++
++    if (
++      this.disposed ||
++      expectedCtrlGen !== this.activeCtrlGeneration ||
++      (expectedExtGen > 0 && this.activeExtensionGeneration > expectedExtGen && !this.reattachVerificationPending)
++    ) {
++      return {
++        outcome: 'superseded',
++        osVpnCheck: refreshed.osVpnCheck ?? SystemVpnActiveCheck.UNAVAILABLE,
++        hasExtensionResponse: false,
++        note: ''
++      };
++    }
++
++    const snap: ConnectionStateSnapshot = this.syncStateFromRuntime();
++    const extAfter: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
++    const baseTs: number = this.reattachBaselineExtUpdatedAtMs;
++    const now: number = Date.now();
++    const hasExtResp: boolean =
++      (baseTs > 0 && extAfter.updatedAtMs > baseTs) ||
++      (extAfter.updatedAtMs > 0 && now >= extAfter.updatedAtMs && (now - extAfter.updatedAtMs) <= 15000);
++
++    if (!this.reattachVerificationPending) {
++      if (snap.state === ConnectionState.CONNECTED) {
++        return {
++          outcome: 'verified_connected',
++          osVpnCheck: refreshed.osVpnCheck ?? SystemVpnActiveCheck.UNAVAILABLE,
++          hasExtensionResponse: true,
++          note: snap.reason
++        };
++      }
++      return {
++        outcome: 'confirmed_disconnected',
++        osVpnCheck: refreshed.osVpnCheck ?? SystemVpnActiveCheck.UNAVAILABLE,
++        hasExtensionResponse: hasExtResp,
++        note: snap.reason
++      };
++    }
++
++    return {
++      outcome: 'still_pending',
++      osVpnCheck: refreshed.osVpnCheck ?? SystemVpnActiveCheck.UNAVAILABLE,
++      hasExtensionResponse: hasExtResp,
++      note: this.reattachVerificationNote
++    };
++  }
++
++  private handleReattachVerifyTimeout(result: ReattachTimeoutResult): void {
++    if (
++      this.disposed ||
++      !this.reattachVerificationPending ||
++      result.ctrlGeneration !== this.activeCtrlGeneration
++    ) {
++      return;
++    }
++    const now: number = Date.now();
++    const gen: number = this.activeCtrlGeneration;
++    this.reattachVerificationPending = false;
++    this.reattachVerificationTimedOut = true;
++    this.activeStage2Mode = false;
++    this.connectWatchdog.cancel();
++    this.retryScheduler.cancel();
++    this.reconnectPolicy.onUserManualStop();
++    if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
++      this.activeScopeTracker.clear();
++    }
++    if (this.rateTracker !== undefined && this.rateTracker !== null) {
++      this.rateTracker.reset();
++    }
++    if (this.telemetry !== undefined && this.telemetry !== null && typeof this.telemetry.resetActiveSessionUptime === 'function') {
++      this.telemetry.resetActiveSessionUptime();
++    }
++
++    const otherVpnSuspected: boolean =
++      result.lastOsVpnCheck === SystemVpnActiveCheck.VPN_STILL_ACTIVE && !result.hasExtensionResponse;
++    const errCode: string = otherVpnSuspected
++      ? 'ERR_REATTACH_OTHER_VPN_OR_NO_REPLY'
++      : 'ERR_REATTACH_OS_UNAVAILABLE';
++    const errMsg: string = otherVpnSuspected
++      ? '系统存在 VPN，但多次核对未收到 LinkFlow 回应（可能为其他 VPN）。暂未标记为已连接，可点击重新核对或安全断开重置。'
++      : '多次核对仍无法确认系统 VPN 状态，暂未标记为已连接。可点击重新核对或安全断开重置。';
++    this.reattachTimeoutReasonCode = errCode;
++    this.reattachVerificationNote = errMsg;
++    this.stateMachine.enterActionRequired(gen, errCode, errMsg, now);
++    if (this.notificationService !== undefined && this.notificationService !== null) {
++      void this.notificationService.cancelCard();
++    }
++    if (this.onStatePushHook !== null) {
++      this.onStatePushHook();
++    }
++  }
++
+   private evaluateAndNotifyPowerPolicy(systemPowerMode: number): PowerTuningRecommendation {
+     const rates: TrafficRateSample = this.rateTracker.getLatest();
+     // Distinguish idle long-lived sockets from active byte transfer: only real byte rates mark active traffic.
+diff --git a/app/entry/src/main/ets/core/HomeConnectionUiPolicy.ets b/app/entry/src/main/ets/core/HomeConnectionUiPolicy.ets
+index 8766888..7f0d50a 100644
+--- a/app/entry/src/main/ets/core/HomeConnectionUiPolicy.ets
++++ b/app/entry/src/main/ets/core/HomeConnectionUiPolicy.ets
+@@ -34,7 +34,8 @@ export class HomeConnectionUiPolicy {
+     isPhysicalOnline: boolean,
+     isBusy: boolean,
+     isStoppingBusy: boolean = false,
+-    isVerifyingReattach: boolean = false
++    isVerifyingReattach: boolean = false,
++    isReattachTimedOut: boolean = false
+   ): HomePrimaryButtonState {
+     const hasProfiles: boolean = totalProfileCount > 0;
+     const active: boolean = HomeConnectionUiPolicy.isActiveOrTransitioning(connectionState);
+@@ -46,7 +47,7 @@ export class HomeConnectionUiPolicy {
+         isActiveSession: true,
+         canTap: allowCancelVerify,
+         action: allowCancelVerify ? 'disconnect' : 'noop_busy',
+-        subtitleText: allowCancelVerify ? '正在核对系统连接 · 点击可重置' : '正在重置连接状态…'
++        subtitleText: allowCancelVerify ? '正在核对系统连接 · 点击安全断开' : '正在重置连接状态…'
+       };
+     }
+ 
+@@ -93,6 +94,17 @@ export class HomeConnectionUiPolicy {
+       };
+     }
+ 
++    if (isReattachTimedOut) {
++      const allowSafeReset: boolean = !isStoppingBusy;
++      return {
++        hasProfiles: hasProfiles,
++        isActiveSession: true,
++        canTap: allowSafeReset,
++        action: allowSafeReset ? 'disconnect' : 'noop_busy',
++        subtitleText: allowSafeReset ? '核对超时 · 点击安全断开' : '正在重置连接状态…'
++      };
++    }
++
+     if (!hasProfiles) {
+       return {
+         hasProfiles: false,
+diff --git a/app/entry/src/main/ets/core/ReattachVerificationCoordinator.ets b/app/entry/src/main/ets/core/ReattachVerificationCoordinator.ets
+new file mode 100644
+index 0000000..58d85a7
+--- /dev/null
++++ b/app/entry/src/main/ets/core/ReattachVerificationCoordinator.ets
+@@ -0,0 +1,289 @@
++import { SystemVpnActiveCheck } from '../common/ProbeModels';
++
++export type ReattachCheckOutcomeKind =
++  | 'verified_connected'
++  | 'confirmed_disconnected'
++  | 'still_pending'
++  | 'superseded';
++
++export interface ReattachCheckTickResult {
++  outcome: ReattachCheckOutcomeKind;
++  osVpnCheck: SystemVpnActiveCheck;
++  hasExtensionResponse: boolean;
++  note: string;
++}
++
++export interface ReattachTimeoutResult {
++  ctrlGeneration: number;
++  extGeneration: number;
++  requestId: string;
++  attempt: number;
++  elapsedMs: number;
++  lastOsVpnCheck: SystemVpnActiveCheck;
++  hasExtensionResponse: boolean;
++}
++
++export interface ReattachVerifyHandlers {
++  performRecheck: (
++    ctrlGeneration: number,
++    extGeneration: number,
++    requestId: string
++  ) => Promise<ReattachCheckTickResult>;
++  getCurrentCtrlGeneration: () => number;
++  isUiVisible: () => boolean;
++  onSettled: (result: ReattachCheckTickResult) => void;
++  onTimeout: (result: ReattachTimeoutResult) => void;
++}
++
++const DEFAULT_REATTACH_BACKOFF_MS: Array<number> = [1500, 3000, 5000];
++const DEFAULT_REATTACH_TIMEOUT_MS: number = 12000;
++
++/**
++ * Pure, bounded per-(ctrlGeneration, extGeneration, requestId) reattach verification coordinator.
++ *
++ * Guarantees:
++ * 1. Runs ONLY while foreground UI is visible and verification is still pending; NEVER polls in background/screen-off.
++ * 2. Uses strictly bounded backoff retries (default [1500, 3000, 5000] ms, max 12s) so UI NEVER spins forever
++ *    on "正在核对连接" when OS query stays UNAVAILABLE or when another VPN app is active without LinkFlow reply.
++ * 3. Immediately cancels all timers on CONNECTED, DISCONNECTED, manual stop, background hide, rapid reconnect,
++ *    or dispose().
++ * 4. Re-validates activeToken and ctrlGeneration after every async await so stale callbacks NEVER mutate newer sessions.
++ */
++export class ReattachVerificationCoordinator {
++  private readonly backoffMs: Array<number>;
++  private readonly maxDurationMs: number;
++  private readonly nowFn: () => number;
++  private readonly scheduleFn: (fn: () => void, delayMs: number) => number;
++  private readonly clearFn: (id: number) => void;
++
++  private active: boolean = false;
++  private inFlight: boolean = false;
++  private disposed: boolean = false;
++  private tokenSeq: number = 0;
++  private activeToken: number = 0;
++  private timerId: number = -1;
++  private ctrlGeneration: number = 0;
++  private extGeneration: number = 0;
++  private requestId: string = '';
++  private startedAtMs: number = 0;
++  private attemptCount: number = 0;
++  private lastOsVpnCheck: SystemVpnActiveCheck = SystemVpnActiveCheck.UNAVAILABLE;
++  private lastHasExtensionResponse: boolean = false;
++  private handlers: ReattachVerifyHandlers | null = null;
++
++  public constructor(
++    backoffMs: Array<number> = DEFAULT_REATTACH_BACKOFF_MS,
++    maxDurationMs: number = DEFAULT_REATTACH_TIMEOUT_MS,
++    nowFn?: () => number,
++    scheduleFn?: (fn: () => void, delayMs: number) => number,
++    clearFn?: (id: number) => void
++  ) {
++    this.backoffMs = backoffMs.length > 0 ? backoffMs.slice() : DEFAULT_REATTACH_BACKOFF_MS.slice();
++    this.maxDurationMs = maxDurationMs > 0 ? maxDurationMs : DEFAULT_REATTACH_TIMEOUT_MS;
++    this.nowFn = nowFn !== undefined ? nowFn : (): number => Date.now();
++    this.scheduleFn = scheduleFn !== undefined
++      ? scheduleFn
++      : (fn: () => void, delayMs: number): number => setTimeout(fn, delayMs);
++    this.clearFn = clearFn !== undefined
++      ? clearFn
++      : (id: number): void => { clearTimeout(id); };
++  }
++
++  public isPending(): boolean {
++    return this.active && !this.disposed;
++  }
++
++  public hasArmedTimer(): boolean {
++    return this.timerId !== -1;
++  }
++
++  public getAttemptCount(): number {
++    return this.attemptCount;
++  }
++
++  public beginVerification(
++    ctrlGeneration: number,
++    extGeneration: number,
++    requestId: string,
++    handlers: ReattachVerifyHandlers
++  ): void {
++    this.cancel();
++    if (this.disposed || !handlers.isUiVisible()) {
++      return;
++    }
++    this.tokenSeq += 1;
++    this.activeToken = this.tokenSeq;
++    this.active = true;
++    this.inFlight = false;
++    this.ctrlGeneration = ctrlGeneration;
++    this.extGeneration = extGeneration;
++    this.requestId = requestId;
++    this.startedAtMs = this.nowFn();
++    this.attemptCount = 0;
++    this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
++    this.lastHasExtensionResponse = false;
++    this.handlers = handlers;
++    this.armNextTimer(this.activeToken);
++  }
++
++  public async triggerImmediateRecheck(): Promise<ReattachCheckTickResult | null> {
++    if (!this.active || this.disposed || this.handlers === null) {
++      return null;
++    }
++    if (!this.handlers.isUiVisible()) {
++      this.pauseForBackground();
++      return null;
++    }
++    this.clearArmedTimer();
++    return await this.runSingleTick(this.activeToken);
++  }
++
++  /**
++   * Stops all scheduled recheck timers immediately when UI goes to background or screen turns off.
++   * Zero background polling!
++   */
++  public pauseForBackground(): void {
++    this.cancel();
++  }
++
++  public cancel(): void {
++    this.activeToken += 1;
++    this.active = false;
++    this.inFlight = false;
++    this.clearArmedTimer();
++    this.ctrlGeneration = 0;
++    this.extGeneration = 0;
++    this.requestId = '';
++    this.attemptCount = 0;
++    this.handlers = null;
++  }
++
++  public dispose(): void {
++    this.disposed = true;
++    this.cancel();
++  }
++
++  private armNextTimer(token: number): void {
++    this.clearArmedTimer();
++    if (!this.active || this.disposed || token !== this.activeToken) {
++      return;
++    }
++    if (this.handlers === null || !this.handlers.isUiVisible()) {
++      this.cancel();
++      return;
++    }
++    const idx: number = this.attemptCount < this.backoffMs.length
++      ? this.attemptCount
++      : this.backoffMs.length - 1;
++    const delay: number = this.backoffMs[idx];
++    this.timerId = this.scheduleFn(() => {
++      this.timerId = -1;
++      void this.runSingleTick(token);
++    }, delay);
++  }
++
++  private clearArmedTimer(): void {
++    if (this.timerId !== -1) {
++      this.clearFn(this.timerId);
++      this.timerId = -1;
++    }
++  }
++
++  private async runSingleTick(token: number): Promise<ReattachCheckTickResult | null> {
++    if (!this.active || this.disposed || token !== this.activeToken || this.handlers === null) {
++      return null;
++    }
++    if (this.inFlight) {
++      return null;
++    }
++    const h: ReattachVerifyHandlers = this.handlers;
++    const ctrlGen: number = this.ctrlGeneration;
++    const extGen: number = this.extGeneration;
++    const reqId: string = this.requestId;
++
++    if (!h.isUiVisible()) {
++      this.cancel();
++      return null;
++    }
++    if (h.getCurrentCtrlGeneration() !== ctrlGen) {
++      this.cancel();
++      return {
++        outcome: 'superseded',
++        osVpnCheck: this.lastOsVpnCheck,
++        hasExtensionResponse: this.lastHasExtensionResponse,
++        note: ''
++      };
++    }
++
++    this.inFlight = true;
++    this.attemptCount += 1;
++    const attemptNum: number = this.attemptCount;
++    let tick: ReattachCheckTickResult | null = null;
++    try {
++      tick = await h.performRecheck(ctrlGen, extGen, reqId);
++    } catch (_err) {
++      tick = {
++        outcome: 'still_pending',
++        osVpnCheck: SystemVpnActiveCheck.UNAVAILABLE,
++        hasExtensionResponse: false,
++        note: ''
++      };
++    } finally {
++      this.inFlight = false;
++    }
++
++    // Re-check token, visibility, and session generation AFTER async await
++    if (!this.active || this.disposed || token !== this.activeToken || h.getCurrentCtrlGeneration() !== ctrlGen) {
++      return {
++        outcome: 'superseded',
++        osVpnCheck: tick !== null ? tick.osVpnCheck : this.lastOsVpnCheck,
++        hasExtensionResponse: tick !== null ? tick.hasExtensionResponse : this.lastHasExtensionResponse,
++        note: ''
++      };
++    }
++
++    const res: ReattachCheckTickResult = tick !== null
++      ? tick
++      : {
++          outcome: 'still_pending',
++          osVpnCheck: SystemVpnActiveCheck.UNAVAILABLE,
++          hasExtensionResponse: false,
++          note: ''
++        };
++    this.lastOsVpnCheck = res.osVpnCheck;
++    this.lastHasExtensionResponse = res.hasExtensionResponse;
++
++    if (res.outcome === 'superseded') {
++      this.cancel();
++      return res;
++    }
++    if (res.outcome === 'verified_connected' || res.outcome === 'confirmed_disconnected') {
++      this.cancel();
++      h.onSettled(res);
++      return res;
++    }
++
++    if (!h.isUiVisible()) {
++      this.cancel();
++      return res;
++    }
++
++    const elapsedMs: number = this.nowFn() - this.startedAtMs;
++    if (attemptNum >= this.backoffMs.length || elapsedMs >= this.maxDurationMs) {
++      this.cancel();
++      h.onTimeout({
++        ctrlGeneration: ctrlGen,
++        extGeneration: extGen,
++        requestId: reqId,
++        attempt: attemptNum,
++        elapsedMs: elapsedMs,
++        lastOsVpnCheck: res.osVpnCheck,
++        hasExtensionResponse: res.hasExtensionResponse
++      });
++      return res;
++    }
++
++    this.armNextTimer(token);
++    return res;
++  }
++}
+diff --git a/app/entry/src/main/ets/core/TelemetryMetrics.ets b/app/entry/src/main/ets/core/TelemetryMetrics.ets
+index 6092741..ebc7ba8 100644
+--- a/app/entry/src/main/ets/core/TelemetryMetrics.ets
++++ b/app/entry/src/main/ets/core/TelemetryMetrics.ets
+@@ -267,6 +267,15 @@ export class TelemetryMetrics {
+     }
+   }
+ 
++  public resetActiveSessionUptime(): void {
++    this.activeConnectedSinceMs = 0;
++    this.continuousTunnelSinceMs = 0;
++    this.continuousTunnelStopped = true;
++    this.lastCoreSessionId = 0;
++    this.lastMetricsSampledAtMs = 0;
++    this.latestCoreMetrics = null;
++  }
++
+   public updateIoStats(stats: BridgeIoStats): void {
+     this.latestIoStats = stats;
+   }
+diff --git a/app/entry/src/main/ets/pages/Index.ets b/app/entry/src/main/ets/pages/Index.ets
+index 0832be9..62ca2fb 100644
+--- a/app/entry/src/main/ets/pages/Index.ets
++++ b/app/entry/src/main/ets/pages/Index.ets
+@@ -104,6 +104,7 @@ struct Index {
+   // Connection & Runtime State (strictly bound to ConnectionController + VPN Extension)
+   @State private connState: ConnectionState = ConnectionState.DISCONNECTED;
+   @State private isVerifyingConnection: boolean = false;
++  @State private isReattachTimedOut: boolean = false;
+   @State private verifyingConnectionDetail: string = '';
+   @State private verificationStage: ConnectionVerificationStage = 'DISCONNECTED';
+   @State private verificationDetail: string = '';
+@@ -120,12 +121,15 @@ struct Index {
+   @State private isDeletingBusy: boolean = false;
+   @State private isFetchingSubscription: boolean = false;
+   @State private isScanningQr: boolean = false;
++  private osCheckInFlight: boolean = false;
+ 
+   // User Feedback Banner on Home
+   @State private homeFeedbackMessage: string = '';
+   @State private homeFeedbackIsError: boolean = false;
+   @State private homeFeedbackActionLabel: string = '';
+   private homeFeedbackActionKind: string = '';
++  @State private homeFeedbackSecondaryActionLabel: string = '';
++  private homeFeedbackSecondaryActionKind: string = '';
+ 
+   // Profiles State (totalProfileCount & allSavedNodes are ALWAYS unfiltered so search never breaks Home or per-app node picker!)
+   @State private profiles: Array<StoredProfileMeta> = [];
+@@ -354,6 +358,7 @@ struct Index {
+   private trafficStore: TrafficHistoryStore | null = null;
+   private settingsStore: AppSettingsStore | null = null;
+   @State private uiVisible: boolean = true;
++  @State private isScreenActiveUi: boolean = true;
+   private fgTimerId: number = -1;
+   private lastPowerSnap: PowerSnapshot | null = null;
+ 
+@@ -411,12 +416,15 @@ struct Index {
+     svc.startNetworkMonitor();
+     svc.startPowerAndThermalMonitor((snap: PowerSnapshot) => {
+       this.lastPowerSnap = snap;
++      this.isScreenActiveUi = snap.isScreenActive;
+       this.powerModeStatusText = ClientFormatters.powerModeLabel(snap.powerMode);
+       if (this.controller !== null) {
+         this.controller.onPowerSampled(snap, this.uiVisible);
+       }
++      this.ensureForegroundDisplayTimerState();
+     });
+     this.lastPowerSnap = svc.samplePowerAndDevice();
++    this.isScreenActiveUi = this.lastPowerSnap.isScreenActive;
+     this.powerModeStatusText = ClientFormatters.powerModeLabel(this.lastPowerSnap.powerMode);
+     ctrl.onPowerSampled(this.lastPowerSnap, true);
+ 
+@@ -513,6 +521,7 @@ struct Index {
+     }
+     if (this.probeService !== null) {
+       this.lastPowerSnap = this.probeService.samplePowerAndDevice();
++      this.isScreenActiveUi = this.lastPowerSnap.isScreenActive;
+       this.powerModeStatusText = ClientFormatters.powerModeLabel(this.lastPowerSnap.powerMode);
+     }
+     this.refreshDeviceAppDiscovery(false);
+@@ -574,6 +583,9 @@ struct Index {
+     if (!this.uiVisible) {
+       return false;
+     }
++    if (this.lastPowerSnap !== null && !this.lastPowerSnap.isScreenActive) {
++      return false;
++    }
+     if (this.isVerifyingConnection || this.isBusy || this.isStoppingBusy) {
+       return true;
+     }
+@@ -639,13 +651,21 @@ struct Index {
+   }
+ 
+   private async refreshWithOsCheck(): Promise<void> {
+-    if (this.probeService !== null) {
+-      await this.probeService.refreshSnapshotWithSystemCheck();
++    if (this.osCheckInFlight) {
++      return;
+     }
+-    if (this.controller !== null) {
+-      await this.controller.reverifyPendingStopNow();
++    this.osCheckInFlight = true;
++    try {
++      if (this.probeService !== null) {
++        await this.probeService.refreshSnapshotWithSystemCheck();
++      }
++      if (this.controller !== null) {
++        await this.controller.reverifyPendingStopNow();
++      }
++      this.syncRuntimeAndRefreshUi();
++    } finally {
++      this.osCheckInFlight = false;
+     }
+-    this.syncRuntimeAndRefreshUi();
+   }
+ 
+   private syncRuntimeAndRefreshUi(): void {
+@@ -660,8 +680,10 @@ struct Index {
+     const notif = this.controller.getNotificationStatus();
+ 
+     const verifyingReattach: boolean = this.controller.isReattachVerificationPending();
++    const reattachTimedOut: boolean = this.controller.isReattachVerificationTimedOut();
+     this.connState = smSnap.state;
+     this.isVerifyingConnection = verifyingReattach;
++    this.isReattachTimedOut = reattachTimedOut;
+     this.verifyingConnectionDetail = this.controller.getReattachVerificationNote();
+     this.verificationStage = verifyingReattach ? 'VERIFYING' : evidence.healthAssessment.verificationStage;
+     this.verificationDetail = verifyingReattach
+@@ -684,6 +706,9 @@ struct Index {
+     if (verifyingReattach) {
+       this.serviceStatusText = '正在核对连接';
+       this.serviceStatusHealthy = true;
++    } else if (reattachTimedOut) {
++      this.serviceStatusText = '核对超时未确认';
++      this.serviceStatusHealthy = false;
+     } else if (smSnap.state === ConnectionState.CONNECTED) {
+       this.serviceStatusText = evidence.singBoxCore.running ? '运行中' : '状态同步中';
+       this.serviceStatusHealthy = evidence.singBoxCore.running;
+@@ -717,12 +742,28 @@ struct Index {
+       this.notificationStatusText = '空闲未发布';
+     }
+ 
+-    // Surface clear user-facing feedback on auth denial, revocation, or failure (raw technical codes stay in diagnostics log)
+-    if (smSnap.state === ConnectionState.ACTION_REQUIRED && smSnap.errorMessage.length > 0) {
++    // Surface clear user-facing feedback on auth denial, revocation, timeout, or failure (raw technical codes stay in diagnostics log)
++    if (reattachTimedOut && smSnap.state === ConnectionState.ACTION_REQUIRED) {
++      const timeoutMsg: string = smSnap.errorMessage.length > 0
++        ? smSnap.errorMessage
++        : '多次核对仍无法确认系统 VPN 状态，暂未标记为已连接。可点击重新核对或安全断开重置。';
++      this.setHomeFeedback(
++        timeoutMsg,
++        true,
++        '重新核对',
++        'reverify_connection',
++        '安全断开',
++        'safe_disconnect'
++      );
++    } else if (smSnap.state === ConnectionState.ACTION_REQUIRED && smSnap.errorMessage.length > 0) {
+       this.setHomeFeedback(smSnap.errorMessage, true, smSnap.errorCode === 'ERR_SCOPE_CONFIRMATION_REQUIRED' ? '前往应用分流确认' : '重新连接', smSnap.errorCode === 'ERR_SCOPE_CONFIRMATION_REQUIRED' ? 'open_split' : 'retry_connect');
+     } else if (smSnap.state === ConnectionState.FAILED && smSnap.errorMessage.length > 0) {
+       this.setHomeFeedback(smSnap.errorMessage, true, '重新连接', 'retry_connect');
+-    } else if (smSnap.state === ConnectionState.CONNECTED && this.homeFeedbackIsError) {
++    } else if (
++      (smSnap.state === ConnectionState.CONNECTED && this.homeFeedbackIsError) ||
++      (smSnap.state === ConnectionState.DISCONNECTED &&
++        (this.homeFeedbackActionKind === 'reverify_connection' || this.homeFeedbackSecondaryActionKind === 'safe_disconnect'))
++    ) {
+       this.clearHomeFeedback();
+     }
+ 
+@@ -860,11 +901,20 @@ struct Index {
+     );
+   }
+ 
+-  private setHomeFeedback(message: string, isError: boolean, actionLabel: string = '', actionKind: string = ''): void {
++  private setHomeFeedback(
++    message: string,
++    isError: boolean,
++    actionLabel: string = '',
++    actionKind: string = '',
++    secondaryActionLabel: string = '',
++    secondaryActionKind: string = ''
++  ): void {
+     this.homeFeedbackMessage = message;
+     this.homeFeedbackIsError = isError;
+     this.homeFeedbackActionLabel = actionLabel;
+     this.homeFeedbackActionKind = actionKind;
++    this.homeFeedbackSecondaryActionLabel = secondaryActionLabel;
++    this.homeFeedbackSecondaryActionKind = secondaryActionKind;
+   }
+ 
+   private clearHomeFeedback(): void {
+@@ -872,6 +922,8 @@ struct Index {
+     this.homeFeedbackIsError = false;
+     this.homeFeedbackActionLabel = '';
+     this.homeFeedbackActionKind = '';
++    this.homeFeedbackSecondaryActionLabel = '';
++    this.homeFeedbackSecondaryActionKind = '';
+   }
+ 
+   private refreshProfilesView(): void {
+@@ -1148,6 +1200,20 @@ struct Index {
+     if (this.controller === null || this.profileStore === null || this.splitStore === null || this.probeService === null) {
+       return;
+     }
++    if (this.isVerifyingConnection || this.isReattachTimedOut) {
++      if (this.isStoppingBusy) {
++        return;
++      }
++      this.isStoppingBusy = true;
++      try {
++        this.clearHomeFeedback();
++        await this.controller.safeResetUnverifiedSession('user_safe_reset_from_home');
++        this.syncRuntimeAndRefreshUi();
++      } finally {
++        this.isStoppingBusy = false;
++      }
++      return;
++    }
+     const isCancelOrStop: boolean = this.connState === ConnectionState.CONNECTED ||
+       this.connState === ConnectionState.CONNECTING ||
+       this.connState === ConnectionState.RETRYING ||
+@@ -1653,15 +1719,39 @@ struct Index {
+   }
+ 
+   private handleFeedbackAction(): void {
+-    if (this.homeFeedbackActionKind === 'open_profiles') {
++    this.dispatchFeedbackActionKind(this.homeFeedbackActionKind);
++  }
++
++  private handleFeedbackSecondaryAction(): void {
++    this.dispatchFeedbackActionKind(this.homeFeedbackSecondaryActionKind);
++  }
++
++  private dispatchFeedbackActionKind(kind: string): void {
++    if (kind === 'open_profiles') {
+       this.activeTab = 1;
+       this.showImportModal = true;
+       this.clearHomeFeedback();
+-    } else if (this.homeFeedbackActionKind === 'open_split') {
++    } else if (kind === 'open_split') {
+       this.activeTab = 2;
+       this.clearHomeFeedback();
+-    } else if (this.homeFeedbackActionKind === 'retry_connect') {
++    } else if (kind === 'retry_connect') {
+       void this.handleToggleConnection();
++    } else if (kind === 'reverify_connection' && this.controller !== null) {
++      this.clearHomeFeedback();
++      void this.controller.triggerManualReverifyNow().then(() => {
++        this.syncRuntimeAndRefreshUi();
++      });
++    } else if (kind === 'safe_disconnect' && this.controller !== null) {
++      if (this.isStoppingBusy) {
++        return;
++      }
++      this.isStoppingBusy = true;
++      this.clearHomeFeedback();
++      void this.controller.safeResetUnverifiedSession('user_safe_reset_timeout').then(() => {
++        this.syncRuntimeAndRefreshUi();
++      }).finally(() => {
++        this.isStoppingBusy = false;
++      });
+     }
+   }
+ 
+@@ -1804,14 +1894,16 @@ struct Index {
+         } else if (this.activeTab === 0) {
+           HomeTabView({
+             themeMode: this.resolvedThemeMode(),
+-            uiVisible: this.uiVisible && this.activeTab === 0 && this.subPage === 'none',
++            uiVisible: this.uiVisible && this.isScreenActiveUi && this.activeTab === 0 && this.subPage === 'none',
+             connectionState: this.connState,
+             isVerifyingConnection: this.isVerifyingConnection,
++            isReattachTimedOut: this.isReattachTimedOut,
+             verifyingConnectionDetail: this.verifyingConnectionDetail,
+             verificationStage: this.verificationStage,
+             feedbackMessage: this.homeFeedbackMessage,
+             feedbackIsError: this.homeFeedbackIsError,
+             feedbackActionLabel: this.homeFeedbackActionLabel,
++            feedbackSecondaryActionLabel: this.homeFeedbackSecondaryActionLabel,
+             hasProfiles: this.totalProfileCount > 0,
+             totalProfileCount: this.totalProfileCount,
+             selectedProfileId: this.selectedProfileId,
+@@ -1883,6 +1975,9 @@ struct Index {
+             onFeedbackAction: () => {
+               this.handleFeedbackAction();
+             },
++            onFeedbackSecondaryAction: () => {
++              this.handleFeedbackSecondaryAction();
++            },
+             onDismissFeedback: () => {
+               this.clearHomeFeedback();
+             },
+diff --git a/app/entry/src/main/ets/services/SystemProbeService.ets b/app/entry/src/main/ets/services/SystemProbeService.ets
+index 4bf9eab..50c474a 100644
+--- a/app/entry/src/main/ets/services/SystemProbeService.ets
++++ b/app/entry/src/main/ets/services/SystemProbeService.ets
+@@ -50,6 +50,8 @@ export class SystemProbeService {
+   private sessionGeneration: number = 0;
+   private lastOsVpnCheck: SystemVpnActiveCheck = SystemVpnActiveCheck.UNAVAILABLE;
+   private lastOsVpnCheckGen: number = 0;
++  private inFlightOsCheckKey: string = '';
++  private inFlightOsCheckPromise: Promise<SystemVpnActiveCheck> | null = null;
+   private uiEventSeq: number = 0;
+   private onNetworkEventHook: ((eventType: string, netId: number, bearers: Array<string>) => void) | null = null;
+ 
+@@ -71,6 +73,11 @@ export class SystemProbeService {
+     return this.lastOsVpnCheck;
+   }
+ 
++  public invalidateOsVpnCheckCache(): void {
++    this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
++    this.lastOsVpnCheckGen = 0;
++  }
++
+   public setNetworkEventHook(
+     hook: ((eventType: string, netId: number, bearers: Array<string>) => void) | null
+   ): void {
+@@ -191,6 +198,8 @@ export class SystemProbeService {
+     const hasPersistedActiveExt: boolean = extBefore.extensionAlive ||
+       extBefore.tunFd >= 0 ||
+       extBefore.lifecycleState === ExtensionLifecycleState.ACTIVE ||
++      extBefore.lifecycleState === ExtensionLifecycleState.TEARDOWN_STARTED ||
++      extBefore.phase === Stage1ProbePhase.STOPPING ||
+       extBefore.coreRunning === true;
+     const needsOsCheck: boolean =
+       current.phase === Stage1ProbePhase.STOPPING ||
+@@ -203,27 +212,76 @@ export class SystemProbeService {
+       const checkReqId: string = uiControl.requestId;
+       const checkAction: DesiredVpnAction = uiControl.desiredAction;
+       const checkExtGen: number = extBefore.generation;
++      const checkExtReqId: string = extBefore.requestId;
++      const checkExtLifecycle: ExtensionLifecycleState = extBefore.lifecycleState;
+       const checkExtUpdatedAtMs: number = extBefore.updatedAtMs;
+-      const osCheck: SystemVpnActiveCheck = await this.checkSystemVpnActive();
++      const checkKey: string = `${checkGen}|${checkReqId}|${checkAction}|${checkExtGen}`;
++
++      let osCheck: SystemVpnActiveCheck;
++      if (
++        this.inFlightOsCheckPromise !== undefined &&
++        this.inFlightOsCheckPromise !== null &&
++        this.inFlightOsCheckKey === checkKey
++      ) {
++        osCheck = await this.inFlightOsCheckPromise;
++      } else {
++        const osPromise: Promise<SystemVpnActiveCheck> = this.checkSystemVpnActive();
++        this.inFlightOsCheckKey = checkKey;
++        this.inFlightOsCheckPromise = osPromise;
++        try {
++          osCheck = await osPromise;
++        } finally {
++          if (this.inFlightOsCheckPromise === osPromise) {
++            this.inFlightOsCheckPromise = null;
++            this.inFlightOsCheckKey = '';
++          }
++        }
++      }
+ 
+       const latestUi: UiVpnControlState = this.bridge.loadUiControlState();
+       const latestExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+-      const uiSuperseded: boolean =
++      const uiSessionReplaced: boolean =
+         latestUi.generation !== checkGen ||
+         latestUi.desiredAction !== checkAction ||
+         (checkReqId.length > 0 && latestUi.requestId !== checkReqId);
+-      const extSuperseded: boolean =
++      const extRequestChanged: boolean =
++        checkExtReqId.length > 0 &&
++        latestExt.requestId.length > 0 &&
++        latestExt.requestId !== checkExtReqId;
++      const extLifecycleChanged: boolean = latestExt.lifecycleState !== checkExtLifecycle;
++      const sameSessionActivated: boolean =
++        !uiSessionReplaced &&
++        latestExt.generation === checkExtGen &&
++        !extRequestChanged &&
++        checkExtLifecycle !== ExtensionLifecycleState.ACTIVE &&
++        latestExt.lifecycleState === ExtensionLifecycleState.ACTIVE &&
++        latestExt.extensionAlive;
++      const extSessionReplaced: boolean =
+         latestExt.generation > checkExtGen ||
+-        (latestExt.generation === checkExtGen &&
+-          latestExt.extensionAlive &&
+-          latestExt.lifecycleState === ExtensionLifecycleState.ACTIVE &&
+-          latestExt.updatedAtMs > checkExtUpdatedAtMs);
+-      if (uiSuperseded || extSuperseded) {
+-        // Stale async OS result: a newer session started or the live extension just updated;
++        extRequestChanged ||
++        (extLifecycleChanged && !sameSessionActivated);
++      const sameSessionHeartbeat: boolean =
++        !uiSessionReplaced &&
++        !extSessionReplaced &&
++        latestExt.generation === checkExtGen &&
++        latestExt.extensionAlive &&
++        latestExt.lifecycleState === ExtensionLifecycleState.ACTIVE &&
++        latestExt.updatedAtMs > checkExtUpdatedAtMs;
++
++      if (uiSessionReplaced || extSessionReplaced) {
++        // Stale async OS result: a newer session started or the extension changed lifecycle/request;
+         // never clobber the newer session or overwrite lastOsVpnCheck with outdated results.
+         return this.readSnapshot();
+       }
+ 
++      if ((sameSessionHeartbeat || sameSessionActivated) && osCheck === SystemVpnActiveCheck.NO_VPN) {
++        // Ambiguous race: OS returned NO_VPN while the exact same live extension just activated or
++        // emitted a fresh ACTIVE heartbeat. Do NOT destructively wipe disk or poison cache with NO_VPN;
++        // leave UNAVAILABLE so a bounded follow-up OS check confirms cleanly.
++        return this.readSnapshot();
++      }
++
++      // Same-session heartbeat with VPN_STILL_ACTIVE corroborates (never supersedes!) the OS result!
+       this.lastOsVpnCheck = osCheck;
+       this.lastOsVpnCheckGen = Math.max(latestUi.generation, latestExt.generation);
+ 
+@@ -231,28 +289,80 @@ export class SystemProbeService {
+         latestUi.desiredAction === DesiredVpnAction.STOP &&
+         latestUi.generation === checkGen &&
+         (checkReqId.length === 0 || latestUi.requestId === checkReqId) &&
+-        latestUi.stopConfirmedBySystem &&
+         osCheck === SystemVpnActiveCheck.NO_VPN
+       ) {
+-        this.finalizeExtensionSnapshotAfterOsStop(latestUi.generation, latestUi.requestId);
+-        const postStopExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+-        if (postStopExt.destroyResult !== VpnDestroyResult.FAILED) {
+-          const settledUi: UiVpnControlState = {
+-            generation: latestUi.generation,
+-            requestId: latestUi.requestId,
+-            desiredAction: DesiredVpnAction.STOP,
+-            phase: Stage1ProbePhase.IDLE,
+-            connectionStateMirror: ConnectionState.DISCONNECTED,
+-            authorizationGranted: latestUi.authorizationGranted,
+-            activeSplitMode: latestUi.activeSplitMode,
+-            stopConfirmedBySystem: true,
+-            lastErrorCode: 0,
+-            lastErrorMessage: '',
+-            updatedAtMs: Date.now(),
+-            note: `stopVpnExtensionAbility confirmed and delayed OS check verified NO_VPN (gen=${latestUi.generation}).`
+-          };
+-          this.bridge.saveUiControlState(settledUi);
+-          this.appendUiEvent('vpn', 'info', 0, `Delayed stop verification converged to IDLE/DISCONNECTED (gen=${latestUi.generation})`);
++        const staleAbandonedStop: boolean =
++          !latestUi.stopConfirmedBySystem &&
++          latestUi.lastErrorCode === 0 &&
++          latestExt.destroyResult !== VpnDestroyResult.FAILED &&
++          (!latestExt.extensionAlive ||
++            (latestExt.updatedAtMs > 0 && (Date.now() - latestExt.updatedAtMs) > 15000));
++        if (latestUi.stopConfirmedBySystem || staleAbandonedStop) {
++          if (latestUi.stopConfirmedBySystem && typeof this.finalizeExtensionSnapshotAfterOsStop === 'function') {
++            this.finalizeExtensionSnapshotAfterOsStop(latestUi.generation, latestUi.requestId);
++          } else if (staleAbandonedStop) {
++            const settledGen: number = Math.max(latestUi.generation, latestExt.generation);
++            const prevFd: number = latestExt.previousTunFd >= 0
++              ? latestExt.previousTunFd
++              : (latestExt.tunFd >= 0 ? latestExt.tunFd : -1);
++            const abandonedExt: ExtensionRuntimeSnapshot = {
++              generation: settledGen,
++              requestId: latestExt.requestId.length > 0 ? latestExt.requestId : latestUi.requestId,
++              lifecycleState: ExtensionLifecycleState.DESTROYED,
++              phase: Stage1ProbePhase.IDLE,
++              connectionStateMirror: ConnectionState.DISCONNECTED,
++              dataPlaneAttached: false,
++              coreRunning: false,
++              tunFd: -1,
++              previousTunFd: prevFd,
++              tunMtu: latestExt.tunMtu,
++              protectProcessNetStatus: latestExt.protectProcessNetStatus,
++              activeSplitMode: latestExt.activeSplitMode,
++              appliedSplitCount: 0,
++              appliedTrustedApplications: [],
++              appliedScopeFingerprint: '',
++              appliedScopeSummary: '',
++              extensionAlive: false,
++              destroyResult: VpnDestroyResult.NONE,
++              lastErrorCode: 0,
++              lastErrorMessage: '',
++              updatedAtMs: Date.now(),
++              note: `OS verified NO_VPN after interrupted stop; cleared stale STOPPING snapshot (gen=${settledGen}).`
++            };
++            try {
++              this.bridge.saveExtensionSnapshot(abandonedExt);
++              this.bridge.clearRuntimeSingBoxConfig();
++            } catch (_abandonedErr) {
++              // ignore read-only test doubles
++            }
++          }
++          const postStopExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
++          if (postStopExt.destroyResult !== VpnDestroyResult.FAILED) {
++            const settledUi: UiVpnControlState = {
++              generation: latestUi.generation,
++              requestId: latestUi.requestId,
++              desiredAction: latestUi.stopConfirmedBySystem ? DesiredVpnAction.STOP : DesiredVpnAction.NONE,
++              phase: Stage1ProbePhase.IDLE,
++              connectionStateMirror: ConnectionState.DISCONNECTED,
++              authorizationGranted: latestUi.authorizationGranted,
++              activeSplitMode: latestUi.activeSplitMode,
++              stopConfirmedBySystem: latestUi.stopConfirmedBySystem,
++              lastErrorCode: 0,
++              lastErrorMessage: '',
++              updatedAtMs: Date.now(),
++              note: latestUi.stopConfirmedBySystem
++                ? `stopVpnExtensionAbility confirmed and delayed OS check verified NO_VPN (gen=${latestUi.generation}).`
++                : `Interrupted stop converged to IDLE/DISCONNECTED after OS verified NO_VPN (gen=${latestUi.generation}).`
++            };
++            try {
++              this.bridge.saveUiControlState(settledUi);
++              if (typeof this.appendUiEvent === 'function') {
++                this.appendUiEvent('vpn', 'info', 0, `Delayed stop verification converged to IDLE/DISCONNECTED (gen=${latestUi.generation})`);
++              }
++            } catch (_settleErr) {
++              // ignore read-only test doubles
++            }
++          }
+         }
+       } else if (
+         latestUi.desiredAction !== DesiredVpnAction.STOP &&
+@@ -263,8 +373,17 @@ export class SystemProbeService {
+           latestExt.recoverySummary.pendingRebuildOpId !== undefined &&
+           latestExt.recoverySummary.pendingRebuildOpId > 0;
+         const claimsAlreadyActiveTunnel: boolean = latestExt.lifecycleState === ExtensionLifecycleState.ACTIVE &&
+-          (latestExt.extensionAlive || latestExt.tunFd >= 0 || latestExt.dataPlaneAttached);
+-        if (claimsAlreadyActiveTunnel && !inActiveL3Rebuild) {
++          (latestExt.extensionAlive || latestExt.tunFd >= 0 || latestExt.dataPlaneAttached || latestExt.coreRunning === true);
++        const staleAbandonedTeardown: boolean =
++          (latestExt.lifecycleState === ExtensionLifecycleState.TEARDOWN_STARTED ||
++            latestExt.phase === Stage1ProbePhase.STOPPING) &&
++          latestExt.destroyResult !== VpnDestroyResult.FAILED;
++        const staleAbandonedStartup: boolean =
++          latestExt.lifecycleState === ExtensionLifecycleState.CREATED &&
++          latestExt.extensionAlive &&
++          latestExt.updatedAtMs > 0 &&
++          (Date.now() - latestExt.updatedAtMs) > 30000;
++        if ((claimsAlreadyActiveTunnel || staleAbandonedTeardown || staleAbandonedStartup) && !inActiveL3Rebuild) {
+           const settledGen: number = Math.max(latestUi.generation, latestExt.generation);
+           const prevFd: number = latestExt.previousTunFd >= 0
+             ? latestExt.previousTunFd
+@@ -313,7 +432,9 @@ export class SystemProbeService {
+             this.bridge.saveExtensionSnapshot(clearedExt);
+             this.bridge.saveUiControlState(clearedUi);
+             this.bridge.clearRuntimeSingBoxConfig();
+-            this.appendUiEvent('vpn', 'info', 0, `Cleared stale active VPN snapshot after OS verified NO_VPN (gen=${settledGen})`);
++            if (typeof this.appendUiEvent === 'function') {
++              this.appendUiEvent('vpn', 'info', 0, `Cleared stale active VPN snapshot after OS verified NO_VPN (gen=${settledGen})`);
++            }
+           } catch (_persistErr) {
+             // Read-only test doubles still reconcile authoritatively through VpnStateReconciler.
+           }
+@@ -416,9 +537,12 @@ export class SystemProbeService {
+     const needsTerminalSync: boolean = latestExt.extensionAlive ||
+       latestExt.tunFd >= 0 ||
+       latestExt.coreRunning === true ||
++      latestExt.dataPlaneAttached ||
++      latestExt.lifecycleState === ExtensionLifecycleState.ACTIVE ||
+       latestExt.lifecycleState === ExtensionLifecycleState.TEARDOWN_STARTED ||
+       latestExt.phase === Stage1ProbePhase.STOPPING ||
+-      latestExt.connectionStateMirror === ConnectionState.DISCONNECTING;
++      latestExt.connectionStateMirror === ConnectionState.DISCONNECTING ||
++      (latestExt.appliedScopeFingerprint !== undefined && latestExt.appliedScopeFingerprint.length > 0);
+     if (!needsTerminalSync) {
+       return;
+     }
+@@ -440,6 +564,8 @@ export class SystemProbeService {
+       activeSplitMode: latestExt.activeSplitMode,
+       appliedSplitCount: 0,
+       appliedTrustedApplications: [],
++      appliedScopeFingerprint: '',
++      appliedScopeSummary: '',
+       extensionAlive: false,
+       destroyResult: VpnDestroyResult.SUCCEEDED,
+       lastErrorCode: 0,
+@@ -448,6 +574,7 @@ export class SystemProbeService {
+       note: `Extension stopped and OS confirmed zero active BEARER_VPN networks (previousTunFd=${prevFd}).`
+     };
+     this.bridge.saveExtensionSnapshot(finalized);
++    this.bridge.clearRuntimeSingBoxConfig();
+   }
+ 
+   public readEvents(): Array<ProbeEvent> {
+@@ -469,6 +596,7 @@ export class SystemProbeService {
+   public async checkSystemVpnActive(): Promise<SystemVpnActiveCheck> {
+     try {
+       const nets: Array<connection.NetHandle> = await connection.getAllNets();
++      let hadCapQueryError: boolean = false;
+       for (let i = 0; i < nets.length; i++) {
+         const handle: connection.NetHandle = nets[i];
+         try {
+@@ -477,13 +605,22 @@ export class SystemProbeService {
+             return SystemVpnActiveCheck.VPN_STILL_ACTIVE;
+           }
+         } catch (_capErr) {
+-          // handle may have just been torn down; continue inspecting remaining handles
++          // Incomplete capability query (permission/transient IPC error); do NOT falsely claim NO_VPN.
++          hadCapQueryError = true;
++        }
++      }
++      if (hadCapQueryError) {
++        if (typeof this.appendUiEvent === 'function') {
++          this.appendUiEvent('vpn', 'warn', -1, 'checkSystemVpnActive incomplete: getNetCapabilities failed for one or more handles');
+         }
++        return SystemVpnActiveCheck.UNAVAILABLE;
+       }
+       return SystemVpnActiveCheck.NO_VPN;
+     } catch (err) {
+       const error: BusinessError = err as BusinessError;
+-      this.appendUiEvent('vpn', 'warn', error.code ?? -1, `checkSystemVpnActive unavailable code=${error.code ?? -1}`);
++      if (typeof this.appendUiEvent === 'function') {
++        this.appendUiEvent('vpn', 'warn', error.code ?? -1, `checkSystemVpnActive unavailable code=${error.code ?? -1}`);
++      }
+       return SystemVpnActiveCheck.UNAVAILABLE;
+     }
+   }
+@@ -789,6 +926,7 @@ export class SystemProbeService {
+         return this.readSnapshot();
+       }
+       this.lastOsVpnCheck = osCheck;
++      this.lastOsVpnCheckGen = Math.max(stopGen, this.bridge.loadExtensionSnapshot().generation);
+ 
+       if (osCheck === SystemVpnActiveCheck.NO_VPN) {
+         this.finalizeExtensionSnapshotAfterOsStop(stopGen, reqId);
+@@ -824,6 +962,7 @@ export class SystemProbeService {
+         return this.readSnapshot();
+       }
+       this.lastOsVpnCheck = osCheck;
++      this.lastOsVpnCheckGen = Math.max(stopGen, this.bridge.loadExtensionSnapshot().generation);
+ 
+       const failedStopUi: UiVpnControlState = {
+         generation: stopGen,
+@@ -846,6 +985,90 @@ export class SystemProbeService {
+     return this.bridge.loadReconciledSnapshot(this.lastOsVpnCheck);
+   }
+ 
++  /**
++   * Safely stops ONLY LinkFlow's own VpnExtensionAbility and idempotently clears LinkFlow's local
++   * persisted stale/unverified state WITHOUT touching any other app's active VPN or altering
++   * user profiles / split-tunnel settings.
++   */
++  public async safeResetLocalSessionState(reason: string): Promise<VpnProbeSnapshot> {
++    const prevUi: UiVpnControlState = this.bridge.loadUiControlState();
++    const prevExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
++    const resetGen: number = ++this.sessionGeneration;
++    const reqId: string = prevUi.requestId.length > 0 ? prevUi.requestId : prevExt.requestId;
++    const want: Want = {
++      bundleName: this.selfBundleName,
++      abilityName: VPN_EXT_ABILITY_NAME
++    };
++
++    try {
++      await vpnExtension.stopVpnExtensionAbility(want);
++    } catch (_ignoreStopErr) {
++      // Extension may already be stopped/reclaimed; safe reset only affects LinkFlow's own extension.
++    }
++    this.bridge.clearRuntimeSingBoxConfig();
++    if (resetGen !== this.sessionGeneration) {
++      return this.readSnapshot();
++    }
++
++    const osCheck: SystemVpnActiveCheck = await this.checkSystemVpnActive();
++    if (resetGen !== this.sessionGeneration) {
++      return this.readSnapshot();
++    }
++    this.lastOsVpnCheck = osCheck;
++    this.lastOsVpnCheckGen = resetGen;
++
++    const now: number = Date.now();
++    const prevFd: number = prevExt.previousTunFd >= 0
++      ? prevExt.previousTunFd
++      : (prevExt.tunFd >= 0 ? prevExt.tunFd : -1);
++    const resetExt: ExtensionRuntimeSnapshot = {
++      generation: resetGen,
++      requestId: reqId,
++      lifecycleState: ExtensionLifecycleState.DESTROYED,
++      phase: Stage1ProbePhase.IDLE,
++      connectionStateMirror: ConnectionState.DISCONNECTED,
++      dataPlaneAttached: false,
++      coreRunning: false,
++      tunFd: -1,
++      previousTunFd: prevFd,
++      tunMtu: prevExt.tunMtu,
++      protectProcessNetStatus: prevExt.protectProcessNetStatus,
++      activeSplitMode: prevExt.activeSplitMode,
++      appliedSplitCount: 0,
++      appliedTrustedApplications: [],
++      appliedScopeFingerprint: '',
++      appliedScopeSummary: '',
++      extensionAlive: false,
++      destroyResult: osCheck === SystemVpnActiveCheck.NO_VPN ? VpnDestroyResult.SUCCEEDED : VpnDestroyResult.NONE,
++      lastErrorCode: 0,
++      lastErrorMessage: '',
++      updatedAtMs: now,
++      note: osCheck === SystemVpnActiveCheck.VPN_STILL_ACTIVE
++        ? `已安全重置 LinkFlow 本地会话状态（系统仍存在其他 VPN，未影响其他应用）。`
++        : `已安全停止 LinkFlow 并清理本地会话状态（${reason}）。`
++    };
++    const resetUi: UiVpnControlState = {
++      generation: resetGen,
++      requestId: reqId,
++      desiredAction: DesiredVpnAction.NONE,
++      phase: Stage1ProbePhase.IDLE,
++      connectionStateMirror: ConnectionState.DISCONNECTED,
++      authorizationGranted: prevUi.authorizationGranted,
++      activeSplitMode: prevUi.activeSplitMode,
++      stopConfirmedBySystem: osCheck === SystemVpnActiveCheck.NO_VPN,
++      lastErrorCode: 0,
++      lastErrorMessage: '',
++      updatedAtMs: now,
++      note: resetExt.note
++    };
++    this.bridge.saveExtensionSnapshot(resetExt, true);
++    this.bridge.saveUiControlState(resetUi);
++    if (typeof this.appendUiEvent === 'function') {
++      this.appendUiEvent('vpn', 'info', 0, `safeResetLocalSessionState completed (gen=${resetGen}, osCheck=${osCheck}, reason=${reason})`);
++    }
++    return this.readSnapshot();
++  }
++
+   public async runAppVisibilityProbe(): Promise<Array<AppVisibilityItem>> {
+     const items: Array<AppVisibilityItem> = [];
+ 
+diff --git a/app/entry/src/main/ets/ui/HomeTabView.ets b/app/entry/src/main/ets/ui/HomeTabView.ets
+index 3967415..8c90d3b 100644
+--- a/app/entry/src/main/ets/ui/HomeTabView.ets
++++ b/app/entry/src/main/ets/ui/HomeTabView.ets
+@@ -15,11 +15,13 @@ export struct HomeTabView {
+   @Prop @Watch('onUiVisibleChanged') uiVisible: boolean = true;
+   @Prop @Watch('onConnectionStateChanged') connectionState: ConnectionState = ConnectionState.DISCONNECTED;
+   @Prop @Watch('onConnectionStateChanged') isVerifyingConnection: boolean = false;
++  @Prop isReattachTimedOut: boolean = false;
+   @Prop verifyingConnectionDetail: string = '';
+   @Prop verificationStage: ConnectionVerificationStage = 'DISCONNECTED';
+   @Prop feedbackMessage: string = '';
+   @Prop feedbackIsError: boolean = false;
+   @Prop feedbackActionLabel: string = '';
++  @Prop feedbackSecondaryActionLabel: string = '';
+   @Prop hasProfiles: boolean = false;
+   @Prop totalProfileCount: number = 0;
+   @Prop selectedProfileId: string = '';
+@@ -92,6 +94,7 @@ export struct HomeTabView {
+   onOpenDiagnostics: () => void = () => {};
+   onToggleLowPower: (enabled: boolean) => void = () => {};
+   onFeedbackAction: () => void = () => {};
++  onFeedbackSecondaryAction: () => void = () => {};
+   onDismissFeedback: () => void = () => {};
+   onVerifyReachability: () => void = () => {};
+ 
+@@ -465,7 +468,8 @@ export struct HomeTabView {
+       this.isPhysicalOnline,
+       this.isBusy,
+       this.isStoppingBusy,
+-      this.isVerifyingConnection
++      this.isVerifyingConnection,
++      this.isReattachTimedOut
+     );
+   }
+ 
+@@ -634,6 +638,9 @@ export struct HomeTabView {
+         : '当前无网络连接，已暂停重试等待恢复';
+     }
+     if (this.connectionState === ConnectionState.ACTION_REQUIRED) {
++      if (this.isReattachTimedOut) {
++        return '暂未确认系统连接状态，请重新核对或点击安全断开';
++      }
+       return '需要完成系统 VPN 授权或确认分流范围（并非断流）';
+     }
+     if (this.connectionState === ConnectionState.FAILED) {
+@@ -1066,17 +1073,35 @@ export struct HomeTabView {
+                   .fontColor(this.palette().textSecondary)
+                   .width('100%')
+ 
+-                if (this.feedbackActionLabel.length > 0) {
+-                  Button(this.feedbackActionLabel)
+-                    .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+-                    .fontSize(12)
+-                    .fontWeight(600)
+-                    .fontColor(this.palette().textOnAccent)
+-                    .backgroundColor(this.palette().buttonBlue)
+-                    .borderRadius(ThemeMetrics.PILL_RADIUS)
+-                    .onClick(() => {
+-                      this.onFeedbackAction();
+-                    })
++                if (this.feedbackActionLabel.length > 0 || this.feedbackSecondaryActionLabel.length > 0) {
++                  Row({ space: 10 }) {
++                    if (this.feedbackActionLabel.length > 0) {
++                      Button(this.feedbackActionLabel)
++                        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
++                        .fontSize(12)
++                        .fontWeight(600)
++                        .fontColor(this.palette().textOnAccent)
++                        .backgroundColor(this.palette().buttonBlue)
++                        .borderRadius(ThemeMetrics.PILL_RADIUS)
++                        .onClick(() => {
++                          this.onFeedbackAction();
++                        })
++                    }
++                    if (this.feedbackSecondaryActionLabel.length > 0) {
++                      Button(this.feedbackSecondaryActionLabel)
++                        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
++                        .fontSize(12)
++                        .fontWeight(600)
++                        .fontColor(this.palette().errorRed)
++                        .backgroundColor(this.palette().bgCard)
++                        .border({ width: 1, color: this.palette().errorBorder })
++                        .borderRadius(ThemeMetrics.PILL_RADIUS)
++                        .onClick(() => {
++                          this.onFeedbackSecondaryAction();
++                        })
++                    }
++                  }
++                  .width('100%')
+                 }
+               }
+               .width('100%')
+diff --git a/app/entry/src/main/ets/ui/SplitTunnelTabView.ets b/app/entry/src/main/ets/ui/SplitTunnelTabView.ets
+index c805a8c..f365e31 100644
+--- a/app/entry/src/main/ets/ui/SplitTunnelTabView.ets
++++ b/app/entry/src/main/ets/ui/SplitTunnelTabView.ets
+@@ -509,6 +509,13 @@ export struct SplitTunnelTabView {
+ 
+     if (applied) {
+       badges.push('重连后已应用');
++      if (entryStatus === 'entry_reachable') {
++        badges.push('检测到入口');
++      } else if (entryStatus === 'query_failed') {
++        badges.push('查询受限');
++      } else {
++        badges.push('未核实安装');
++      }
+       badges.push('流量覆盖未验证');
+     } else if (checked) {
+       if (entryStatus === 'entry_reachable') {
+@@ -551,6 +558,9 @@ export struct SplitTunnelTabView {
+     if (badge === '流量覆盖未验证' || badge === '查询受限') {
+       return p.warnAmber;
+     }
++    if (badge === '未核实安装') {
++      return p.textSecondary;
++    }
+     return p.textMuted;
+   }
+ 
+diff --git a/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets b/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets
+index 256aef9..2ea6531 100644
+--- a/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets
++++ b/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets
+@@ -277,6 +277,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+       activeSplitMode: this.activeSplitMode,
+       appliedSplitCount: 0,
+       appliedTrustedApplications: [],
++      appliedScopeFingerprint: '',
++      appliedScopeSummary: '',
+       extensionAlive: false,
+       destroyResult: conn !== null ? VpnDestroyResult.PENDING : VpnDestroyResult.SUCCEEDED,
+       lastErrorCode: 0,
+@@ -898,6 +900,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+         protectProcessNetStatus: this.protectStatus,
+         activeSplitMode: this.activeSplitMode,
+         appliedSplitCount: 0,
++        appliedTrustedApplications: [],
++        appliedScopeFingerprint: '',
++        appliedScopeSummary: '',
+         extensionAlive: false,
+         destroyResult: VpnDestroyResult.FAILED,
+         lastErrorCode: errCode,
+@@ -1005,6 +1010,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+       activeSplitMode: this.activeSplitMode,
+       appliedSplitCount: 0,
+       appliedTrustedApplications: [],
++      appliedScopeFingerprint: '',
++      appliedScopeSummary: '',
+       extensionAlive: false,
+       destroyResult: VpnDestroyResult.SUCCEEDED,
+       lastErrorCode: 0,
+@@ -1043,7 +1050,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+ 
+   private captureAndPersistCoreMetrics(
+     triggerReason: string,
+-    preSampledRaw?: CoreRuntimeMetricsSnapshot | null
++    preSampledRaw?: CoreRuntimeMetricsSnapshot | null,
++    forceSnapshotWrite: boolean = false
+   ): void {
+     if (!this.coreRunning || this.destroying || this.currentTunFd < 0) {
+       return;
+@@ -1274,7 +1282,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+     snap.coreRunning = true;
+     snap.coreMetrics = metrics;
+     snap.note = triggerReason;
+-    this.saveExtensionSnapshot(snap);
++    this.saveExtensionSnapshot(snap, forceSnapshotWrite);
+   }
+ 
+   private ensureRecoveryExecutor(): void {
+@@ -1615,7 +1623,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+       return;
+     }
+     if (cmd.action === 'SYNC_METRICS') {
+-      this.captureAndPersistCoreMetrics('ui_sync_metrics');
++      if (cmd.uiVisible !== undefined) {
++        this.uiVisibleHint = cmd.uiVisible;
++      }
++      this.captureAndPersistCoreMetrics('ui_sync_metrics', undefined, true);
+     }
+   }
+ 
+@@ -2221,9 +2232,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+     }
+   }
+ 
+-  private saveExtensionSnapshot(snapshot: ExtensionRuntimeSnapshot): void {
++  private saveExtensionSnapshot(snapshot: ExtensionRuntimeSnapshot, forceWrite: boolean = false): void {
+     if (this.bridge !== null) {
+-      this.bridge.saveExtensionSnapshot(snapshot);
++      if (forceWrite) {
++        this.bridge.saveExtensionSnapshot(snapshot, true);
++      } else {
++        this.bridge.saveExtensionSnapshot(snapshot);
++      }
+     }
+   }
+ 
+diff --git a/docs/container-host-acceptance-plan.md b/docs/container-host-acceptance-plan.md
+index 73c3ad7..e548e2d 100644
+--- a/docs/container-host-acceptance-plan.md
++++ b/docs/container-host-acceptance-plan.md
+@@ -49,3 +49,32 @@
+    - 记录 `same`、`different`、`unknown`、`skippedUdpWeakMatch`、`skippedRateLimited`、`timedOut`、`invalidUid`、`droppedQueueFull`、`queryErrors`。
+    - 核验导出的 JSON 中不含任何 UID 原值、IP、端口或域名。
+    - 若 C1/C2 出现 `different` 或大量 `unknown`，说明容器内部存在跨身份子进程或弱匹配，必须继续保持「无法保证全覆盖」提示，不得自动绑定。
++
++## 七、P0 状态修复复测与 P2 同机对照验收方案
++
++> **如实说明**：2026 年 12 月 19 日单宿主真机实测仅验证了出境易与卓易通手动白名单分流与代理回传（其中卓易通安装阶段有 1 次直连选择且返回 0 B，尚无法确认其目标身份），**未进行切网、长时间锁屏或拔线耗电测试**，因此本轮**不宣称**任何实测续航或耗电改善，所有功耗结论须按下述对照方案真机复测后得出。
++
++### 7.1 P0 状态一致性与清理复测矩阵
++
++1. **后台返回同会话核对（修复「正在核对系统」卡住）**：
++   - 仅选卓易通或出境易建立真实连接，切入目标宿主使用 30 秒以上再切回 LinkFlow。
++   - 核验：首页在首次系统查询与扩展 `SYNC_METRICS` 心跳**任意返回顺序**下均迅速恢复 `已连接`，不陷入无限转圈；分流页宿主卡片同步显示 `重连后已应用`、`未核实安装 / 检测到入口`、`流量覆盖未验证` 三项独立状态，通知卡片与计时一致。
++   - 模拟系统查询受限（`UNAVAILABLE`）或系统中存在其他 VPN 且 LinkFlow 核心无回应：有界退避复查（约 12 秒上限）后停止转圈，**不得显示已连接**，首页提供「重新核对」与「安全断开」双入口；点击「安全断开」仅清理 LinkFlow 自身状态，不影响其他应用 VPN 及用户已保存节点/分流配置。
++2. **停止与异常退出残留清理（分别独立验证）**：
++   - **正常点击断开（立即撤路由 & 延迟撤路由）**：核对 UI 控制记录、扩展快照、`singbox_config.json`、生效范围回执、计时、速率、通知卡片和全部定时器在确认断开后均已清零，无需重启应用即可立即重连。
++   - **系统设置撤销 VPN**：在系统 VPN 设置手动断开后切回 LinkFlow，核对状态直接收敛为未连接，不触发 `SERVICE_RECLAIMED` 误复活。
++   - **强制停止 + 冷启动** 与 **强制停止 + 同签名覆盖安装 + 首次冷启动**：核对首次打开期间绝不闪现 `已连接`，系统确认 `NO_VPN` 后自动清掉磁盘旧 `ACTIVE` 快照（且不伪造 `VpnDestroyResult.SUCCEEDED`），用户节点与分流配置无损保留。
++   - **快速断开重连 & L3 重建窗口**：核对旧代次迟到回调绝不清掉新会话，活跃 L3 重建不被瞬时 `NO_VPN` 误清。
++
++### 7.2 P2 同机、同网络、同负载对照验收步骤（拔线脱离 USB 供电）
++
++在**同一台 HarmonyOS 7.0 真机、同一 Wi-Fi / 蜂窝网络、同一测试节点、相同屏幕亮度与测试时长**下，拔掉 USB 供电并脱离调试器，分四组对照（A. 无 VPN 基线；B. 对标客户端 ClashBox；C. LinkFlow 普通模式；D. LinkFlow 低功耗模式）：
++
++1. **完全空闲锁屏对照（2 小时 / 8 小时整夜）**：
++   - 锁屏期间**禁止**人为制造定时探测或通过 USB 持续轮询；确认 UI 隐藏与灭屏后 `fgTimerId`、动效定时器及 `ReattachVerificationCoordinator` 全部停用（零后台 UI 轮询）。
++   - 唤醒后**先直接用纳入分流的应用发起非缓存请求**（记录首包成败、耗时与出口），再打开 LinkFlow 检查状态一致性。
++2. **连续切网与恢复对照（至少 3 轮 Wi-Fi ↔ 蜂窝 / 飞行模式）**：
++   - 记录原始网络回调数、去重后有效切换数、核心重置次数、是否触发非预期 L2/L3 升级、自动恢复耗时及唤醒/复网后首请求结果。
++3. **资源、CPU、唤醒与断开后回落指标**：
++   - 分别在测试前、切网峰值、冷却 180 秒及**点击断开后 30 秒**采集（均以脱敏汇总记录）：每小时电量变化（百分点/h，仅采拔线数据）、进程 CPU 时间、系统唤醒次数、设备温升、RSS 内存、FD 总数及分类（socket / eventpoll / 普通文件）、活跃连接数与 Go 协程数。
++   - 验收重点：保持 `ohos-go` FD 修复有效、冷却后 FD 与协程不阶梯式增长、断开后隧道/路由/扩展进程与临时配置完全回落至空闲基线。
+diff --git a/scripts/verify_stage2.py b/scripts/verify_stage2.py
+index 5d73f01..e935b54 100644
+--- a/scripts/verify_stage2.py
++++ b/scripts/verify_stage2.py
+@@ -313,6 +313,7 @@ def main() -> int:
+     required_v1_core = (
+         "TunnelRebuildGuard.ets",
+         "StopVerificationCoordinator.ets",
++        "ReattachVerificationCoordinator.ets",
+         "ActiveScopeReceiptTracker.ets",
+         "ImportPreviewGuard.ets",
+         "FileStorageBackend.ets",
+@@ -516,6 +517,8 @@ def main() -> int:
+         errors.append("SplitTunnelTabView.ets must use structured entryStatus instead of indexOf('检测到')")
+     if "未装 · 仅网站" in split_ui_src:
+         errors.append("SplitTunnelTabView.ets must not emit misleading label '未装 · 仅网站'")
++    if "candidateClueBundleName" in split_ui_src:
++        errors.append("SplitTunnelTabView.ets must use preset.thirdPartyClueBundleName (DevEco 26 fix cd80314)")
+ 
+     for test_suite in (
+         "stage2_core.test.mjs",
+@@ -531,6 +534,7 @@ def main() -> int:
+         "overseas_routing_coverage.test.mjs",
+         "per_app_node_routing.test.mjs",
+         "p0_stale_reattach_and_seq.test.mjs",
++        "p0_state_cleanup_and_reattach_race.test.mjs",
+         "native_detection_allapps_orb.test.mjs",
+         "container_routing_and_diag.test.mjs",
+         "presets_integration.test.mjs",
+diff --git a/tests/stage2/p0_stale_reattach_and_seq.test.mjs b/tests/stage2/p0_stale_reattach_and_seq.test.mjs
+index f9c144e..3250336 100644
+--- a/tests/stage2/p0_stale_reattach_and_seq.test.mjs
++++ b/tests/stage2/p0_stale_reattach_and_seq.test.mjs
+@@ -535,4 +535,87 @@ describe('Round 7 P0: Stale Reattach, Cold Start, Foreground Re-check, Concurren
+     ext.handleUiRuntimeCommand();
+     assert.equal(handled, 5, 'Late command from older UI instance must be rejected');
+   });
++
++  it('P0 #1 same-session reattach race (600000 ms stale snapshot): forward & reverse order of OS VPN_STILL_ACTIVE vs extension heartbeat both converge to CONNECTED without losing OS cache', async () => {
++    const draft = {
++      candidateScopeFingerprint: 'fp_droitong_only',
++      mode: 'ALLOW_LIST',
++      routingPolicy: 'global_proxy',
++      valid: true,
++      requiresScopeConfirmation: false,
++      summaryText: '只管卓易通 · 全部用 VPN'
++    };
++
++    // Order A (forward): OS returns VPN_STILL_ACTIVE first, then same-session extension updates updatedAtMs
++    {
++      let resolveOs;
++      const h = createHarness({
++        ageMs: 600000,
++        generation: 12,
++        requestId: 'client_droitong_same_session',
++        osCheckFn: () => new Promise((resolve) => { resolveOs = resolve; })
++      });
++      h.setExt({
++        ...h.getExt(),
++        appliedScopeFingerprint: 'fp_droitong_only',
++        appliedScopeSummary: '只管卓易通 · 全部用 VPN',
++        appliedRoutingPolicy: 'global_proxy',
++        appliedTrustedApplications: ['com.droi.tong']
++      });
++      assert.equal(h.controller.reattachFromRuntimeIfActive().state, 'CONNECTING');
++      const pending = h.service.refreshSnapshotWithSystemCheck();
++      resolveOs('VPN_STILL_ACTIVE');
++      await pending;
++      assert.equal(h.service.getLastOsVpnCheck(), 'VPN_STILL_ACTIVE');
++
++      // Same session heartbeat updates updatedAtMs
++      h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
++      const snap = h.controller.syncStateFromRuntime();
++      assert.equal(snap.state, 'CONNECTED', 'Forward order must converge to CONNECTED');
++      assert.equal(h.controller.isReattachVerificationPending(), false);
++      assert.equal(h.controller.getScopeSyncStatus(draft, false).hasReceipt, true);
++    }
++
++    // Order B (reverse — real-device race): while refreshSnapshotWithSystemCheck() is awaiting OS,
++    // the live same-session extension responds to SYNC_METRICS and advances updatedAtMs BEFORE OS returns VPN_STILL_ACTIVE!
++    {
++      let resolveOs;
++      const h = createHarness({
++        ageMs: 600000,
++        generation: 12,
++        requestId: 'client_droitong_same_session',
++        osCheckFn: () => new Promise((resolve) => { resolveOs = resolve; })
++      });
++      h.setExt({
++        ...h.getExt(),
++        appliedScopeFingerprint: 'fp_droitong_only',
++        appliedScopeSummary: '只管卓易通 · 全部用 VPN',
++        appliedRoutingPolicy: 'global_proxy',
++        appliedTrustedApplications: ['com.droi.tong']
++      });
++      assert.equal(h.controller.reattachFromRuntimeIfActive().state, 'CONNECTING');
++      const pending = h.service.refreshSnapshotWithSystemCheck();
++
++      // Extension replies to SYNC_METRICS first (same generation=12, same requestId, only updatedAtMs advances)
++      h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
++      // Then OS returns VPN_STILL_ACTIVE
++      resolveOs('VPN_STILL_ACTIVE');
++      await pending;
++
++      assert.equal(
++        h.service.getLastOsVpnCheck(),
++        'VPN_STILL_ACTIVE',
++        'Same-session live heartbeat must NOT cause extSuperseded to discard VPN_STILL_ACTIVE into UNAVAILABLE'
++      );
++      let snap = h.controller.syncStateFromRuntime();
++      for (let i = 0; i < 9 && snap.state !== 'CONNECTED'; i++) {
++        snap = h.controller.syncStateFromRuntime();
++      }
++      assert.equal(snap.state, 'CONNECTED', 'Reverse order must converge to CONNECTED without staying stuck in CONNECTING across 10 syncs');
++      assert.equal(h.controller.isReattachVerificationPending(), false);
++      const scope = h.controller.getScopeSyncStatus(draft, false);
++      assert.equal(scope.hasReceipt, true, 'SplitTunnel receipt must be restored immediately after reverse-order confirmation');
++      assert.deepEqual(h.controller.activeScopeTracker.getReceipt().appliedTrustedApplications, ['com.droi.tong']);
++    }
++  });
+ });
+diff --git a/tests/stage2/p0_state_cleanup_and_reattach_race.test.mjs b/tests/stage2/p0_state_cleanup_and_reattach_race.test.mjs
+new file mode 100644
+index 0000000..b1f35c5
+--- /dev/null
++++ b/tests/stage2/p0_state_cleanup_and_reattach_race.test.mjs
+@@ -0,0 +1,1164 @@
++// Comprehensive regression suite for 2026-12-19 P0 State Fixes, P1 Smart Split-Tunnel, & P2 Power Guards:
++// - P0 #1: Forward/reverse OS vs same-session heartbeat race, foreground cache invalidation, concurrent OS dedup,
++//          incomplete OS/permission query (UNAVAILABLE, never fake NO_VPN or CONNECTED), idle SYNC_METRICS forceWrite,
++//          bounded ReattachVerificationCoordinator backoff & timeout with safe disconnect + re-verify, other-VPN safety.
++// - P0 #2: Separate coverage for normal stop (immediate & delayed), system revocation (no false SERVICE_RECLAIMED),
++//          force-stop + cold start, same-signature overwrite install, stale TEARDOWN_STARTED/CREATED self-heal,
++//          rapid disconnect/reconnect, late stale/same-gen write-back rejection, L3 rebuild protection, idempotent cleanup,
++//          and user profile/split-tunnel preservation.
++// - P1:    157 presets + auto-discovery coexistence, 出境易/卓易通 single & multi-select, Huawei Browser, QQ, WeChat,
++//          per-app dedicated nodes, smart vs global_proxy switch, 1-click revert, cold restart, LAN/DNS/IPv6/process
++//          boundaries, separate install/applied/traffic badges, and zero forbidden normal-page jargon.
++// - P2:    Background & screen-off immediate timer stop (zero background UI polling).
++import { describe, it, before, after } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import vm from 'node:vm';
++import { fileURLToPath, pathToFileURL } from 'node:url';
++import { stripTypeScriptTypes } from 'node:module';
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++const REPO_ROOT = path.resolve(__dirname, '..', '..');
++const ETS_ROOT = path.join(REPO_ROOT, 'app', 'entry', 'src', 'main', 'ets');
++
++let tmpDir = '';
++let ProbeModels;
++let EventLogBufferMod;
++let VpnStateReconcilerMod;
++let ActiveScopeReceiptTrackerMod;
++let ConnectionStateMachineMod;
++let ReconnectPolicyMod;
++let TelemetryMetricsMod;
++let TrafficRateTrackerMod;
++let ReattachVerificationCoordinatorMod;
++let StopVerificationCoordinatorMod;
++let HomeConnectionUiPolicyMod;
++let SplitTunnelStoreMod;
++let SplitPlainLanguagePresenterMod;
++let ProfileConfigManagerMod;
++
++function transpileRelFile(relPath, targetRoot) {
++  const srcPath = path.join(ETS_ROOT, relPath);
++  const raw = fs.readFileSync(srcPath, 'utf8');
++  const stripped = stripTypeScriptTypes(raw, { mode: 'transform' });
++  const rewritten = stripped.replace(
++    /from\s+(['"])(\.[^'"]+)\1/g,
++    (_m, q, rel) => `from ${q}${rel.endsWith('.mjs') ? rel : `${rel}.mjs`}${q}`
++  );
++  const outRel = relPath.replace(/\.ets$/, '.mjs');
++  const outPath = path.join(targetRoot, outRel);
++  fs.mkdirSync(path.dirname(outPath), { recursive: true });
++  fs.writeFileSync(outPath, rewritten, 'utf8');
++  return outPath;
++}
++
++function extractMethods(relPath, names, scopeBindings) {
++  const lines = fs.readFileSync(path.join(ETS_ROOT, relPath), 'utf8').split('\n');
++  const body = names.map((name) => {
++    const start = lines.findIndex((s) => /^  (public|private) (async )?/.test(s) && s.includes(' ' + name + '('));
++    const end = lines.indexOf('  }', start + 1);
++    assert.ok(start >= 0 && end > start, `Method not found: ${relPath}/${name}`);
++    return lines.slice(start, end + 1).join('\n');
++  }).join('\n');
++  const js = stripTypeScriptTypes('class Extracted {\n' + body + '\n}', { mode: 'transform' });
++  return Function(...Object.keys(scopeBindings), '"use strict";\n' + js + '\nreturn Extracted;')(...Object.values(scopeBindings));
++}
++
++function createFakeClock(startMs = 5_000_000) {
++  let now = startMs;
++  let seq = 0;
++  const timers = new Map();
++  return {
++    now: () => now,
++    setNow: (t) => { now = t; },
++    schedule: (fn, delayMs) => {
++      const id = ++seq;
++      timers.set(id, { at: now + delayMs, fn });
++      return id;
++    },
++    clear: (id) => { timers.delete(id); },
++    activeCount: () => timers.size,
++    async advanceBy(ms) {
++      const target = now + ms;
++      for (;;) {
++        const due = [...timers.entries()]
++          .filter(([, job]) => job.at <= target)
++          .sort((a, b) => a[1].at - b[1].at);
++        if (due.length === 0) break;
++        const [id, job] = due[0];
++        timers.delete(id);
++        now = job.at;
++        job.fn();
++        await new Promise((r) => setImmediate(r));
++        await new Promise((r) => setImmediate(r));
++      }
++      now = target;
++    }
++  };
++}
++
++class MemoryStorage {
++  constructor() { this.map = new Map(); }
++  readText(key) { return this.map.has(key) ? this.map.get(key) : null; }
++  writeTextAtomic(key, content) { this.map.set(key, content); return true; }
++  deleteKey(key) { this.map.delete(key); }
++}
++
++let ServiceClass;
++let ControllerClass;
++let ProbeBridgeSaveClass;
++let CheckSystemClass;
++
++before(async () => {
++  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-state-fix-'));
++  const probePath = transpileRelFile('common/ProbeModels.ets', tmpDir);
++  transpileRelFile('common/Sanitizer.ets', tmpDir);
++  transpileRelFile('common/PresetCatalog.ets', tmpDir);
++  transpileRelFile('common/VpnConfigRules.ets', tmpDir);
++  transpileRelFile('common/SplitScopeFingerprint.ets', tmpDir);
++  const elPath = transpileRelFile('common/EventLogBuffer.ets', tmpDir);
++  const recPath = transpileRelFile('common/VpnStateReconciler.ets', tmpDir);
++  const actPath = transpileRelFile('core/ActiveScopeReceiptTracker.ets', tmpDir);
++  const smPath = transpileRelFile('core/ConnectionStateMachine.ets', tmpDir);
++  const rpPath = transpileRelFile('core/ReconnectPolicy.ets', tmpDir);
++  const tmPath = transpileRelFile('core/TelemetryMetrics.ets', tmpDir);
++  const trPath = transpileRelFile('core/TrafficRateTracker.ets', tmpDir);
++  const rvPath = transpileRelFile('core/ReattachVerificationCoordinator.ets', tmpDir);
++  const svPath = transpileRelFile('core/StopVerificationCoordinator.ets', tmpDir);
++  const hpPath = transpileRelFile('core/HomeConnectionUiPolicy.ets', tmpDir);
++  transpileRelFile('core/AppSearchCatalogData.ets', tmpDir);
++  transpileRelFile('core/AppSearchEngine.ets', tmpDir);
++  transpileRelFile('core/SmartRoutingRules.ets', tmpDir);
++  transpileRelFile('core/FileStorageBackend.ets', tmpDir);
++  const stPath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
++  const plPath = transpileRelFile('core/SplitPlainLanguagePresenter.ets', tmpDir);
++  const pcPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
++
++  ProbeModels = await import(pathToFileURL(probePath).href);
++  EventLogBufferMod = await import(pathToFileURL(elPath).href);
++  VpnStateReconcilerMod = await import(pathToFileURL(recPath).href);
++  ActiveScopeReceiptTrackerMod = await import(pathToFileURL(actPath).href);
++  ConnectionStateMachineMod = await import(pathToFileURL(smPath).href);
++  ReconnectPolicyMod = await import(pathToFileURL(rpPath).href);
++  TelemetryMetricsMod = await import(pathToFileURL(tmPath).href);
++  TrafficRateTrackerMod = await import(pathToFileURL(trPath).href);
++  ReattachVerificationCoordinatorMod = await import(pathToFileURL(rvPath).href);
++  StopVerificationCoordinatorMod = await import(pathToFileURL(svPath).href);
++  HomeConnectionUiPolicyMod = await import(pathToFileURL(hpPath).href);
++  SplitTunnelStoreMod = await import(pathToFileURL(stPath).href);
++  SplitPlainLanguagePresenterMod = await import(pathToFileURL(plPath).href);
++  ProfileConfigManagerMod = await import(pathToFileURL(pcPath).href);
++
++  const vpnExtStub = {
++    stopVpnExtensionAbilityCalls: [],
++    stopVpnExtensionAbility: async (want) => {
++      vpnExtStub.stopVpnExtensionAbilityCalls.push(want);
++    }
++  };
++  const serviceBindings = {
++    ...ProbeModels,
++    vpnExtension: vpnExtStub,
++    VPN_EXT_ABILITY_NAME: 'LinkFlowVpnExtensionAbility'
++  };
++  ServiceClass = extractMethods('services/SystemProbeService.ets', [
++    'getBridge', 'getLastOsVpnCheck', 'invalidateOsVpnCheckCache', 'readSnapshot',
++    'refreshSnapshotWithSystemCheck', 'finalizeExtensionSnapshotAfterOsStop',
++    'reconcilePendingStopWithSystemCheck', 'stopVpnProbe', 'safeResetLocalSessionState'
++  ], serviceBindings);
++  ServiceClass.__vpnExtStub = vpnExtStub;
++
++  ControllerClass = extractMethods('core/ConnectionController.ets', [
++    'isReattachVerificationPending', 'isReattachVerificationTimedOut', 'getReattachTimeoutReasonCode',
++    'getReattachVerificationNote', 'beginForegroundReverificationIfStale', 'getScopeSyncStatus',
++    'syncObservedExtensionGeneration', 'reattachFromRuntimeIfActive', 'triggerManualReverifyNow',
++    'safeResetUnverifiedSession', 'reconcileIntoStateMachine', 'reverifyPendingStopNow',
++    'syncStateFromRuntime', 'sendRuntimeCommand', 'onVisibilityChanged', 'onPowerSampled',
++    'stopSessionInternal', 'handleStopVerifyOutcome',
++    'armBoundedReattachVerifierIfNeeded', 'performBoundedReattachRecheck', 'handleReattachVerifyTimeout',
++    'ingestExtensionMetrics'
++  ], { ...ProbeModels });
++
++  ProbeBridgeSaveClass = extractMethods('common/ProbeBridge.ets', [
++    'saveExtensionSnapshot'
++  ], {
++    ...ProbeModels,
++    EventLogBuffer: EventLogBufferMod.EventLogBuffer,
++    hilog: { warn: () => {}, info: () => {} },
++    LOG_DOMAIN: 0xD001,
++    LOG_TAG: 'TestBridge'
++  });
++});
++
++after(() => {
++  if (tmpDir) {
++    fs.rmSync(tmpDir, { recursive: true, force: true });
++  }
++});
++
++function createIntegratedHarness({
++  ageMs = 600000,
++  generation = 12,
++  requestId = 'client_droitong_live',
++  desiredAction = 'START',
++  uiPhase = 'REQUESTING_AUTH',
++  stopConfirmedBySystem = false,
++  extLifecycle = 'ACTIVE',
++  extPhase = 'TUN_PROBE_ACTIVE',
++  extMirror = 'CONNECTED',
++  extAlive = true,
++  coreRunning = true,
++  dataPlaneAttached = true,
++  tunFd = 31,
++  destroyResult = 'NONE',
++  appliedBundles = ['com.droi.tong'],
++  appliedFingerprint = 'fp_droitong_only',
++  appliedSummary = '只管卓易通 · 全部用 VPN',
++  appliedPolicy = 'global_proxy',
++  osCheckFn = async () => 'VPN_STILL_ACTIVE',
++  inL3Rebuild = false,
++  reattachBackoffMs = [1500, 3000, 5000],
++  reattachTimeoutMs = 12000
++} = {}) {
++  const clock = createFakeClock();
++  const baseTs = Date.now() - ageMs;
++  const noop = () => {};
++
++  let ui = {
++    ...ProbeModels.createDefaultUiControlState(),
++    generation,
++    requestId,
++    updatedAtMs: baseTs,
++    activeSplitMode: 'ALLOW_LIST',
++    desiredAction,
++    phase: uiPhase,
++    connectionStateMirror: desiredAction === 'STOP' ? 'DISCONNECTING' : (desiredAction === 'START' ? 'CONNECTING' : 'DISCONNECTED'),
++    authorizationGranted: true,
++    stopConfirmedBySystem
++  };
++
++  let ext = {
++    ...ProbeModels.createDefaultExtensionSnapshot(),
++    generation,
++    requestId,
++    updatedAtMs: baseTs,
++    activeSplitMode: 'ALLOW_LIST',
++    lifecycleState: extLifecycle,
++    phase: extPhase,
++    connectionStateMirror: extMirror,
++    extensionAlive: extAlive,
++    coreRunning,
++    dataPlaneAttached,
++    tunFd,
++    previousTunFd: -1,
++    appliedSplitCount: appliedBundles.length,
++    appliedTrustedApplications: appliedBundles.slice(),
++    appliedRoutingPolicy: appliedPolicy,
++    appliedScopeFingerprint: appliedFingerprint,
++    appliedScopeSummary: appliedSummary,
++    destroyResult,
++    coreMetrics: coreRunning ? {
++      sessionId: 77,
++      running: true,
++      tunChannelAlive: true,
++      uptimeMs: 185000,
++      tunInterface: 'linkflow-fd',
++      tunRxBytes: 500000,
++      tunTxBytes: 120000,
++      tunRxPackets: 300,
++      tunTxPackets: 200,
++      tunRxErrors: 0,
++      tunTxErrors: 0,
++      tunRxDrops: 0,
++      tunTxDrops: 0,
++      activeConnections: 2,
++      startCount: 1,
++      startFailureCount: 0,
++      stopCount: 0,
++      protectSuccess: 40,
++      protectFailure: 0,
++      heapAllocBytes: 8000000,
++      heapSysBytes: 16000000,
++      numGoroutine: 16,
++      numGc: 4,
++      memLimitMb: 32,
++      openFdCount: 44,
++      sampledAtMs: baseTs
++    } : undefined,
++    recoverySummary: inL3Rebuild ? {
++      episodeId: 1,
++      pendingRebuildOpId: 9,
++      episodeStage: 'RECOVERY_IN_FLIGHT',
++      hasActiveFault: true,
++      l1Calls: 2, l2Calls: 2, l3Calls: 1, l4Calls: 0,
++      episodesRecovered: 0, rateLimitedCount: 0,
++      lastTriggerReason: 'test_l3', lastFailureReason: ''
++    } : undefined
++  };
++
++  let savedCmd = null;
++  let configCleared = 0;
++  let notifCancelled = 0;
++  let notifUpdates = 0;
++  let historyEnds = 0;
++  let pushHooks = 0;
++  let osCalls = 0;
++  const events = [];
++
++  const bridge = {
++    loadUiControlState: () => ui,
++    saveUiControlState: (next) => { ui = { ...next }; return true; },
++    loadExtensionSnapshot: () => ext,
++    saveExtensionSnapshot: (next) => { ext = { ...next }; return true; },
++    clearRuntimeSingBoxConfig: () => { configCleared++; },
++    loadUiRuntimeCommand: () => savedCmd,
++    saveUiRuntimeCommand: (c) => { savedCmd = { ...c }; return true; },
++    getIoStats: () => null,
++    loadReconciledSnapshot: (osCheck) => VpnStateReconcilerMod.VpnStateReconciler.reconcile(ui, ext, osCheck)
++  };
++
++  const service = Object.assign(new ServiceClass(), {
++    bridge,
++    selfBundleName: 'com.linkflow.harmonyos.probe',
++    sessionGeneration: generation,
++    lastOsVpnCheck: 'UNAVAILABLE',
++    lastOsVpnCheckGen: 0,
++    inFlightOsCheckKey: '',
++    inFlightOsCheckPromise: null,
++    appendUiEvent: (_cat, _lvl, _code, msg) => { events.push(msg); },
++    checkSystemVpnActive: async () => {
++      osCalls++;
++      return osCheckFn(osCalls);
++    }
++  });
++
++  const telemetry = new TelemetryMetricsMod.TelemetryMetrics();
++  const rateTracker = new TrafficRateTrackerMod.TrafficRateTracker();
++  const reattachVerifier = new ReattachVerificationCoordinatorMod.ReattachVerificationCoordinator(
++    reattachBackoffMs,
++    reattachTimeoutMs,
++    clock.now,
++    clock.schedule,
++    clock.clear
++  );
++  const stopVerifier = new StopVerificationCoordinatorMod.StopVerificationCoordinator(
++    [250, 500, 1000],
++    4000,
++    clock.now,
++    clock.schedule,
++    clock.clear
++  );
++
++  const controller = Object.assign(new ControllerClass(), {
++    probeService: service,
++    stateMachine: new ConnectionStateMachineMod.ConnectionStateMachine(),
++    activeScopeTracker: new ActiveScopeReceiptTrackerMod.ActiveScopeReceiptTracker(),
++    reconnectPolicy: new ReconnectPolicyMod.ReconnectPolicy(5, 1500, 60000),
++    telemetry,
++    rateTracker,
++    reattachVerifier,
++    stopVerifier,
++    trafficHistoryStore: {
++      endActiveSession: () => { historyEnds++; },
++      recordRealTrafficDelta: noop
++    },
++    activeExtensionGeneration: 0,
++    activeStage2Mode: false,
++    lastFormalMode: true,
++    lastDryRun: false,
++    allowBackgroundRun: true,
++    lowPowerModeEnabled: true,
++    disposed: false,
++    activeCtrlGeneration: 0,
++    recoveryInProgress: false,
++    outageStartedMs: 0,
++    activeRequestId: '',
++    pendingStopReason: '',
++    cmdSeq: 0,
++    uiInstanceId: '',
++    reattachVerificationPending: false,
++    reattachVerificationTimedOut: false,
++    reattachTimeoutReasonCode: '',
++    reattachBaselineExtUpdatedAtMs: 0,
++    reattachVerificationNote: '',
++    lastSyncCmdMs: 0,
++    lastConsumedMetricsMs: 0,
++    lastConsumedCoreSessionId: 0,
++    lastCounterEpochChanged: false,
++    hasConsumedCoreMetrics: false,
++    prevTunRxBytes: 0,
++    prevTunTxBytes: 0,
++    externalVerifyBaseline: null,
++    uiVisible: true,
++    isScreenActive: true,
++    lastThermalLevel: 0,
++    hostAppState: 'FOREGROUND',
++    hostTransitionMs: Date.now(),
++    connectWatchdog: { cancel: noop, dispose: noop },
++    retryScheduler: { clearProcessedErrors: noop, cancel: noop, dispose: noop, markErrorProcessed: () => true },
++    notificationService: {
++      cancelCard: async () => { notifCancelled++; },
++      updateCard: async () => { notifUpdates++; }
++    },
++    pushNotificationUpdate: async () => { notifUpdates++; },
++    rearmExtensionCommonEvent: noop,
++    evaluateAndNotifyPowerPolicy: () => ({}),
++    absorbSystemMarkers: noop,
++    onStatePushHook: () => { pushHooks++; },
++    enqueueOp: (fn) => fn(),
++    maybeRequestMetricsSync() {
++      this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
++    }
++  });
++
++  return {
++    clock,
++    service,
++    controller,
++    telemetry,
++    rateTracker,
++    reattachVerifier,
++    stopVerifier,
++    getUi: () => ui,
++    getExt: () => ext,
++    setUi: (n) => { ui = n; },
++    setExt: (n) => { ext = n; },
++    getOsCalls: () => osCalls,
++    getConfigCleared: () => configCleared,
++    getNotifCancelled: () => notifCancelled,
++    getHistoryEnds: () => historyEnds,
++    getPushHooks: () => pushHooks,
++    getSavedCmd: () => savedCmd,
++    events
++  };
++}
++
++describe('P0 #1: Reattach Race, Foreground Re-check, Incomplete OS Query, Idle Heartbeat & Bounded Timeout', () => {
++  it('1. Foreground return from DroiTong: invalidates stale OS cache, handles reverse-order heartbeat + VPN_STILL_ACTIVE, restores CONNECTED & appliedTrustedApplications', async () => {
++    const draft = {
++      candidateScopeFingerprint: 'fp_droitong_only',
++      mode: 'ALLOW_LIST',
++      routingPolicy: 'global_proxy',
++      valid: true,
++      requiresScopeConfirmation: false,
++      summaryText: '只管卓易通 · 全部用 VPN'
++    };
++    let resolveOs;
++    let calls = 0;
++    const h = createIntegratedHarness({
++      ageMs: 50,
++      osCheckFn: () => {
++        calls++;
++        if (calls === 1) return Promise.resolve('VPN_STILL_ACTIVE');
++        return new Promise((resolve) => { resolveOs = resolve; });
++      }
++    });
++
++    // Establish initial live DroiTong session
++    h.controller.reattachFromRuntimeIfActive();
++    await h.service.refreshSnapshotWithSystemCheck();
++    assert.equal(h.controller.syncStateFromRuntime().state, 'CONNECTED');
++    assert.equal(h.controller.getScopeSyncStatus(draft, false).hasReceipt, true);
++
++    // User spends 10 minutes inside DroiTong -> both snapshot & metrics timestamps age out (>15s)
++    const staleTs = Date.now() - 600000;
++    h.setExt({
++      ...h.getExt(),
++      updatedAtMs: staleTs,
++      coreMetrics: { ...h.getExt().coreMetrics, sampledAtMs: staleTs }
++    });
++
++    // Return to foreground: beginForegroundReverificationIfStale MUST invalidate stale cached VPN_STILL_ACTIVE
++    assert.equal(h.controller.beginForegroundReverificationIfStale(), true);
++    assert.equal(h.service.getLastOsVpnCheck(), 'UNAVAILABLE', 'Stale OS cache must be invalidated on foreground reverification');
++    assert.equal(h.controller.getScopeSyncStatus(draft, false).hasReceipt, false);
++
++    // Launch async OS check; live extension answers SYNC_METRICS BEFORE OS IPC returns!
++    const pendingOs = h.service.refreshSnapshotWithSystemCheck();
++    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
++    resolveOs('VPN_STILL_ACTIVE');
++    await pendingOs;
++
++    assert.equal(h.service.getLastOsVpnCheck(), 'VPN_STILL_ACTIVE', 'Same-session heartbeat must corroborate, not discard VPN_STILL_ACTIVE');
++    const afterSync = h.controller.syncStateFromRuntime();
++    assert.equal(afterSync.state, 'CONNECTED');
++    assert.equal(h.controller.isReattachVerificationPending(), false);
++    assert.equal(h.reattachVerifier.isPending(), false, 'Bounded recheck timer must stop once CONNECTED');
++    assert.equal(h.clock.activeCount(), 0);
++    const scope = h.controller.getScopeSyncStatus(draft, false);
++    assert.equal(scope.hasReceipt, true);
++    assert.equal(scope.pendingStatusBadgeZh, '正在生效');
++    assert.deepEqual(h.controller.activeScopeTracker.getReceipt().appliedTrustedApplications, ['com.droi.tong']);
++  });
++
++  it('2. Raced NO_VPN with same-session heartbeat does NOT wipe live extension; session replacement (different requestId or lifecycle change) ALWAYS discards stale OS result', async () => {
++    // Part A: Same-session heartbeat races with NO_VPN -> do NOT wipe disk or poison cache with NO_VPN
++    {
++      let resolveOs;
++      const h = createIntegratedHarness({
++        ageMs: 600000,
++        osCheckFn: () => new Promise((resolve) => { resolveOs = resolve; })
++      });
++      const pending = h.service.refreshSnapshotWithSystemCheck();
++      h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
++      resolveOs('NO_VPN');
++      await pending;
++      assert.equal(h.getExt().extensionAlive, true, 'Raced NO_VPN against live same-session heartbeat must not wipe extension');
++      assert.equal(h.service.getLastOsVpnCheck(), 'UNAVAILABLE', 'Must not cache ambiguous raced NO_VPN');
++    }
++
++    // Part B: Different requestId (same gen) -> MUST discard stale VPN_STILL_ACTIVE
++    {
++      let resolveOs;
++      const h = createIntegratedHarness({
++        ageMs: 600000,
++        requestId: 'req_old',
++        osCheckFn: () => new Promise((resolve) => { resolveOs = resolve; })
++      });
++      const pending = h.service.refreshSnapshotWithSystemCheck();
++      h.setExt({ ...h.getExt(), requestId: 'req_new', updatedAtMs: Date.now() });
++      resolveOs('VPN_STILL_ACTIVE');
++      await pending;
++      assert.equal(h.service.getLastOsVpnCheck(), 'UNAVAILABLE', 'Changed requestId is session replacement -> must discard stale OS check');
++    }
++
++    // Part C: Lifecycle changed ACTIVE -> DESTROYED mid-check -> MUST discard stale VPN_STILL_ACTIVE
++    {
++      let resolveOs;
++      const h = createIntegratedHarness({
++        ageMs: 600000,
++        osCheckFn: () => new Promise((resolve) => { resolveOs = resolve; })
++      });
++      const pending = h.service.refreshSnapshotWithSystemCheck();
++      h.setExt({
++        ...h.getExt(),
++        lifecycleState: 'DESTROYED',
++        extensionAlive: false,
++        coreRunning: false,
++        tunFd: -1,
++        updatedAtMs: Date.now()
++      });
++      resolveOs('VPN_STILL_ACTIVE');
++      await pending;
++      assert.equal(h.service.getLastOsVpnCheck(), 'UNAVAILABLE', 'Lifecycle change to DESTROYED must discard stale VPN_STILL_ACTIVE');
++    }
++  });
++
++  it('3. Concurrent refreshSnapshotWithSystemCheck deduplicates same-session OS IPC calls without blocking a newer generation', async () => {
++    const resolvers = [];
++    const h = createIntegratedHarness({
++      generation: 12,
++      osCheckFn: () => new Promise((resolve) => { resolvers.push(resolve); })
++    });
++
++    // Two overlapping calls for same session (e.g. aboutToAppear + immediate onPageShow) share ONE OS IPC
++    const p1 = h.service.refreshSnapshotWithSystemCheck();
++    const p2 = h.service.refreshSnapshotWithSystemCheck();
++    assert.equal(h.getOsCalls(), 1, 'Overlapping same-session OS checks must coalesce to 1 IPC call');
++
++    // Now session bumps to generation 13 -> new OS check runs immediately without waiting for stale gen 12
++    h.setUi({ ...h.getUi(), generation: 13, requestId: 'client_gen13' });
++    h.setExt({ ...h.getExt(), generation: 13, requestId: 'client_gen13', updatedAtMs: Date.now() });
++    const p3 = h.service.refreshSnapshotWithSystemCheck();
++    assert.equal(h.getOsCalls(), 2, 'Newer generation must run its own fresh OS check');
++
++    // Resolve gen 13 first, then late gen 12 resolves NO_VPN
++    resolvers[1]('VPN_STILL_ACTIVE');
++    await p3;
++    assert.equal(h.service.getLastOsVpnCheck(), 'VPN_STILL_ACTIVE');
++
++    resolvers[0]('NO_VPN');
++    await Promise.all([p1, p2]);
++    assert.equal(h.service.getLastOsVpnCheck(), 'VPN_STILL_ACTIVE', 'Late gen 12 NO_VPN must never overwrite gen 13 VPN_STILL_ACTIVE');
++    assert.equal(h.getExt().generation, 13);
++    assert.equal(h.getExt().extensionAlive, true);
++  });
++
++  it('4. Incomplete OS capability query (getNetCapabilities throws) returns UNAVAILABLE, never falsely NO_VPN', async () => {
++    const src = fs.readFileSync(path.join(ETS_ROOT, 'services', 'SystemProbeService.ets'), 'utf8');
++    const start = src.indexOf('  public async checkSystemVpnActive(');
++    const end = src.indexOf('\n  }', start);
++    const methodCode = src.slice(start, end + 4);
++    const js = stripTypeScriptTypes(`class Svc {\n${methodCode}\n}`, { mode: 'transform' });
++
++    const runCheck = async (nets, capFn) => {
++      const connMock = {
++        NetBearType: { BEARER_VPN: 4, BEARER_WIFI: 1 },
++        getAllNets: async () => nets,
++        getNetCapabilities: capFn
++      };
++      const Cls = Function('connection', 'SystemVpnActiveCheck', `"use strict";\n${js}\nreturn Svc;`)(
++        connMock,
++        ProbeModels.SystemVpnActiveCheck
++      );
++      const inst = new Cls();
++      inst.appendUiEvent = () => {};
++      return await inst.checkSystemVpnActive();
++    };
++
++    // Permission/IPC failure on net capability lookup -> UNAVAILABLE (NOT NO_VPN!)
++    const partialErr = await runCheck([{ netId: 100 }, { netId: 101 }], async (h) => {
++      if (h.netId === 100) return { bearerTypes: [1] };
++      throw new Error('201 permission denied');
++    });
++    assert.equal(partialErr, 'UNAVAILABLE');
++
++    // If another handle IS BEARER_VPN, still returns VPN_STILL_ACTIVE immediately
++    const vpnFound = await runCheck([{ netId: 100 }, { netId: 101 }], async (h) => {
++      if (h.netId === 100) throw new Error('transient');
++      return { bearerTypes: [4] };
++    });
++    assert.equal(vpnFound, 'VPN_STILL_ACTIVE');
++
++    // Clean non-VPN handles -> NO_VPN
++    const cleanNoVpn = await runCheck([{ netId: 100 }], async () => ({ bearerTypes: [1] }));
++    assert.equal(cleanNoVpn, 'NO_VPN');
++  });
++
++  it('5. Idle SYNC_METRICS forceWrite flushes fresh updatedAtMs even when metrics signature is unchanged; non-forced writes still deduplicate', () => {
++    const logBuffer = new EventLogBufferMod.EventLogBuffer();
++    let persisted = null;
++    let diskWrites = 0;
++
++    const bridge = Object.assign(new ProbeBridgeSaveClass(), {
++      logBuffer,
++      loadExtensionSnapshot: () => persisted || ProbeModels.createDefaultExtensionSnapshot(),
++      getExtensionSnapshotPath: () => '/sandbox/ext.json',
++      writeAtomicText: (_p, text) => {
++        diskWrites++;
++        persisted = JSON.parse(text);
++        return true;
++      }
++    });
++
++    const t1 = Date.now() - 120000;
++    const idleSnap1 = {
++      ...ProbeModels.createDefaultExtensionSnapshot(),
++      generation: 9,
++      requestId: 'req_idle',
++      lifecycleState: 'ACTIVE',
++      phase: 'TUN_PROBE_ACTIVE',
++      connectionStateMirror: 'CONNECTED',
++      extensionAlive: true,
++      coreRunning: true,
++      dataPlaneAttached: true,
++      tunFd: 28,
++      note: 'ui_sync_metrics',
++      updatedAtMs: t1
++    };
++    assert.equal(bridge.saveExtensionSnapshot(idleSnap1, false), true);
++    assert.equal(diskWrites, 1);
++
++    // Identical non-forced background snapshot -> skipped to save disk I/O
++    const idleSnap2 = { ...idleSnap1, updatedAtMs: t1 + 30000 };
++    assert.equal(bridge.saveExtensionSnapshot(idleSnap2, false), true);
++    assert.equal(diskWrites, 1, 'Routine identical write should remain deduplicated for low power');
++
++    // Explicit SYNC_METRICS heartbeat (forceWrite = true) -> MUST flush fresh updatedAtMs!
++    const t3 = Date.now();
++    const idleSnap3 = { ...idleSnap1, updatedAtMs: t3 };
++    assert.equal(bridge.saveExtensionSnapshot(idleSnap3, true), true);
++    assert.equal(diskWrites, 2, 'Explicit SYNC_METRICS forceWrite must flush updatedAtMs even on zero-byte idle tunnel');
++    assert.equal(persisted.updatedAtMs, t3);
++  });
++
++  it('6. Bounded reattach recheck recovers on transient UNAVAILABLE, times out cleanly on persistent other-VPN/UNAVAILABLE without infinite spin, and safeReset leaves other VPN & user settings intact', async () => {
++    // Part A: Transient UNAVAILABLE -> recovers on 2nd bounded recheck tick -> stops timer immediately
++    {
++      let tick = 0;
++      const h = createIntegratedHarness({
++        ageMs: 600000,
++        osCheckFn: async () => {
++          tick++;
++          return tick >= 2 ? 'VPN_STILL_ACTIVE' : 'UNAVAILABLE';
++        }
++      });
++      assert.equal(h.controller.reattachFromRuntimeIfActive().state, 'CONNECTING');
++      assert.equal(h.reattachVerifier.isPending(), true);
++      assert.equal(h.clock.activeCount(), 1);
++
++      // Tick 1 (1500ms): OS still UNAVAILABLE
++      await h.clock.advanceBy(1500);
++      assert.equal(h.controller.isReattachVerificationPending(), true);
++      assert.equal(h.controller.stateMachine.getState(), 'CONNECTING');
++
++      // Live extension responds before tick 2 (3000ms) -> tick 2 gets VPN_STILL_ACTIVE -> CONNECTED!
++      h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
++      await h.clock.advanceBy(3000);
++      assert.equal(h.controller.stateMachine.getState(), 'CONNECTED');
++      assert.equal(h.controller.isReattachVerificationPending(), false);
++      assert.equal(h.controller.isReattachVerificationTimedOut(), false);
++      assert.equal(h.clock.activeCount(), 0, 'All bounded recheck timers must stop immediately on CONNECTED');
++    }
++
++    // Part B: Another VPN app is active (OS returns VPN_STILL_ACTIVE, LinkFlow extension NEVER replies)
++    // -> bounded timeout stops spinning -> ACTION_REQUIRED (NEVER CONNECTED!) -> safeReset cleans ONLY LinkFlow!
++    {
++      ServiceClass.__vpnExtStub.stopVpnExtensionAbilityCalls.length = 0;
++      const h = createIntegratedHarness({
++        ageMs: 600000,
++        osCheckFn: async () => 'VPN_STILL_ACTIVE',
++        reattachBackoffMs: [1500, 3000, 5000],
++        reattachTimeoutMs: 12000
++      });
++      assert.equal(h.controller.reattachFromRuntimeIfActive().state, 'CONNECTING');
++
++      // Exhaust all 3 bounded backoff ticks (1500 + 3000 + 5000 = 9500ms)
++      await h.clock.advanceBy(10000);
++      assert.equal(h.clock.activeCount(), 0, 'Must NOT spin infinitely after bounded recheck timeout');
++      assert.equal(h.controller.isReattachVerificationPending(), false);
++      assert.equal(h.controller.isReattachVerificationTimedOut(), true);
++      assert.equal(h.controller.getReattachTimeoutReasonCode(), 'ERR_REATTACH_OTHER_VPN_OR_NO_REPLY');
++      assert.equal(h.controller.stateMachine.getState(), 'ACTION_REQUIRED', 'Timeout must never claim CONNECTED');
++      assert.equal(h.controller.activeScopeTracker.getReceipt().active, false);
++      assert.equal(h.getNotifCancelled(), 1);
++
++      // Home primary button preserves safe disconnect action on timeout
++      const btn = HomeConnectionUiPolicyMod.HomeConnectionUiPolicy.resolvePrimaryButton(
++        'ACTION_REQUIRED', 2, true, false, false, false, true
++      );
++      assert.equal(btn.canTap, true);
++      assert.equal(btn.action, 'disconnect');
++      assert.match(btn.subtitleText, /安全断开/);
++
++      // User clicks Safe Disconnect: stops ONLY LinkFlow's own bundleName, cleans LinkFlow local state, converges to DISCONNECTED!
++      const afterReset = await h.controller.safeResetUnverifiedSession('user_safe_reset_timeout');
++      assert.equal(afterReset.state, 'DISCONNECTED');
++      assert.equal(h.controller.isReattachVerificationTimedOut(), false);
++      assert.equal(h.getExt().lifecycleState, 'DESTROYED');
++      assert.equal(h.getExt().extensionAlive, false);
++      assert.equal(h.getExt().appliedScopeFingerprint, '');
++      assert.deepEqual(h.getExt().appliedTrustedApplications, []);
++      assert.equal(h.getUi().desiredAction, 'NONE');
++      assert.equal(h.getConfigCleared(), 1);
++      assert.equal(h.telemetry.getSnapshot(Date.now()).continuousTunnelUptimeMs, 0);
++      assert.equal(ServiceClass.__vpnExtStub.stopVpnExtensionAbilityCalls.length, 1);
++      assert.equal(ServiceClass.__vpnExtStub.stopVpnExtensionAbilityCalls[0].bundleName, 'com.linkflow.harmonyos.probe');
++    }
++  });
++
++  it('7. P2 power guard: background hide and screen-off immediately cancel bounded reattach timers (ZERO background polling)', async () => {
++    const h = createIntegratedHarness({
++      ageMs: 600000,
++      osCheckFn: async () => 'UNAVAILABLE'
++    });
++    h.controller.reattachFromRuntimeIfActive();
++    assert.equal(h.clock.activeCount(), 1, 'Foreground recheck timer armed while visible');
++
++    // UI hides -> timer MUST cancel immediately
++    h.controller.onVisibilityChanged(false, null);
++    assert.equal(h.clock.activeCount(), 0, 'Background hide must cancel reattach timer immediately');
++
++    // Advance 60 seconds in background -> ZERO OS queries!
++    const callsBeforeBg = h.getOsCalls();
++    await h.clock.advanceBy(60000);
++    assert.equal(h.getOsCalls(), callsBeforeBg, 'Must perform ZERO background OS polling while hidden');
++
++    // Return to foreground -> re-arms cleanly, then screen-off cancels immediately!
++    h.controller.onVisibilityChanged(true, { isScreenActive: true, powerMode: 600 });
++    assert.equal(h.clock.activeCount(), 1);
++    h.controller.onPowerSampled({ isScreenActive: false, powerMode: 600 }, true);
++    assert.equal(h.clock.activeCount(), 0, 'Screen-off must cancel reattach timer immediately');
++  });
++});
++
++describe('P0 #2: Complete Idempotent Stop & Stale State Residue Cleanup Across All Teardown Paths', () => {
++  it('8. Normal UI stop (immediate & delayed OS teardown) clears persisted scope/config, receipt, uptime, rate, notification & timers, and allows immediate reconnect', async () => {
++    let osStatus = 'VPN_STILL_ACTIVE';
++    const h = createIntegratedHarness({
++      ageMs: 50,
++      osCheckFn: async () => osStatus
++    });
++
++    // Establish active verified session
++    h.controller.reattachFromRuntimeIfActive();
++    await h.service.refreshSnapshotWithSystemCheck();
++    assert.equal(h.controller.syncStateFromRuntime().state, 'CONNECTED');
++    assert.ok(h.telemetry.getSnapshot(Date.now()).continuousTunnelUptimeMs > 0);
++    assert.equal(h.controller.activeScopeTracker.getReceipt().active, true);
++
++    // Trigger normal UI stop while OS teardown is briefly delayed (returns VPN_STILL_ACTIVE first)
++    const stoppingSnap = await h.controller.stopSessionInternal('user_manual_stop', true);
++    assert.equal(stoppingSnap.state, 'DISCONNECTING');
++    assert.equal(h.stopVerifier.isPending(), true);
++    assert.equal(h.controller.activeScopeTracker.getReceipt().active, false);
++
++    // Delayed OS teardown completes -> NO_VPN -> bounded verifier settles everything cleanly!
++    osStatus = 'NO_VPN';
++    await h.clock.advanceBy(300);
++
++    assert.equal(h.controller.stateMachine.getState(), 'DISCONNECTED');
++    assert.equal(h.stopVerifier.isPending(), false);
++    assert.equal(h.clock.activeCount(), 0);
++    assert.equal(h.getExt().lifecycleState, 'DESTROYED');
++    assert.equal(h.getExt().extensionAlive, false);
++    assert.equal(h.getExt().coreRunning, false);
++    assert.equal(h.getExt().tunFd, -1);
++    assert.equal(h.getExt().appliedScopeFingerprint, '');
++    assert.equal(h.getExt().appliedScopeSummary, '');
++    assert.deepEqual(h.getExt().appliedTrustedApplications, []);
++    assert.equal(h.getUi().phase, 'IDLE');
++    assert.equal(h.getUi().connectionStateMirror, 'DISCONNECTED');
++    assert.ok(h.getConfigCleared() >= 1);
++    assert.ok(h.getNotifCancelled() >= 1);
++    assert.equal(h.telemetry.getSnapshot(Date.now()).continuousTunnelUptimeMs, 0, 'Continuous tunnel uptime must reset to 0 after stop');
++    assert.equal(h.controller.activeScopeTracker.getReceipt().active, false);
++  });
++
++  it('9. System VPN revocation while live clears state cleanly and NEVER misclassifies as SERVICE_RECLAIMED / auto-resurrects', async () => {
++    let osStatus = 'VPN_STILL_ACTIVE';
++    const h = createIntegratedHarness({
++      ageMs: 50,
++      osCheckFn: async () => osStatus
++    });
++
++    // Establish live session
++    h.controller.reattachFromRuntimeIfActive();
++    await h.service.refreshSnapshotWithSystemCheck();
++    assert.equal(h.controller.syncStateFromRuntime().state, 'CONNECTED');
++
++    // System revokes VPN silently while UI stays open (extension did NOT run normal onDestroy)
++    osStatus = 'NO_VPN';
++    await h.service.refreshSnapshotWithSystemCheck();
++    assert.equal(h.getUi().desiredAction, 'NONE');
++    assert.equal(h.getExt().lifecycleState, 'DESTROYED');
++    assert.equal(h.getExt().destroyResult, 'NONE');
++
++    // syncStateFromRuntime must converge to DISCONNECTED — NOT RETRYING / SERVICE_RECLAIMED!
++    const afterRevoke = h.controller.syncStateFromRuntime();
++    assert.equal(afterRevoke.state, 'DISCONNECTED', 'System revocation must settle to DISCONNECTED, never auto-resurrect');
++    assert.equal(h.controller.reconnectPolicy.isUserDesiringConnected(), false);
++    assert.equal(h.telemetry.getSnapshot(Date.now()).continuousTunnelUptimeMs, 0);
++    assert.equal(h.controller.activeScopeTracker.getReceipt().active, false);
++    assert.equal(h.getNotifCancelled(), 1);
++    assert.equal(h.getHistoryEnds(), 1);
++  });
++
++  it('10. Force-stop + cold start AND same-signature overwrite install self-heal stale ACTIVE, TEARDOWN_STARTED, and abandoned CREATED snapshots idempotently without fabricating destroy()', async () => {
++    // Case A: Same-signature overwrite install with stale ACTIVE/CONNECTED snapshot on disk (10 min old)
++    {
++      const h = createIntegratedHarness({
++        ageMs: 600000,
++        desiredAction: 'START',
++        extLifecycle: 'ACTIVE',
++        extPhase: 'TUN_PROBE_ACTIVE',
++        extMirror: 'CONNECTED',
++        extAlive: true,
++        coreRunning: true,
++        tunFd: 37,
++        osCheckFn: async () => 'NO_VPN'
++      });
++
++      const first = h.controller.reattachFromRuntimeIfActive();
++      assert.equal(first.state, 'CONNECTING', 'Cold start must NEVER flash CONNECTED');
++      assert.equal(h.telemetry.getSnapshot(Date.now()).continuousTunnelUptimeMs, 0, 'Must NOT ingest dead core uptime before OS verification');
++
++      await h.service.refreshSnapshotWithSystemCheck();
++      const settled = h.controller.syncStateFromRuntime();
++      assert.equal(settled.state, 'DISCONNECTED');
++      assert.equal(h.getExt().lifecycleState, 'DESTROYED');
++      assert.equal(h.getExt().destroyResult, 'NONE', 'Must NOT fabricate VpnDestroyResult.SUCCEEDED on external kill/reinstall');
++      assert.equal(h.getExt().tunFd, -1);
++      assert.equal(h.getExt().appliedScopeFingerprint, '');
++      assert.deepEqual(h.getExt().appliedTrustedApplications, []);
++      assert.equal(h.getUi().desiredAction, 'NONE');
++      assert.equal(h.getUi().phase, 'IDLE');
++      assert.ok(h.getConfigCleared() >= 1);
++      assert.equal(h.telemetry.getSnapshot(Date.now()).continuousTunnelUptimeMs, 0);
++
++      // Idempotent second check causes zero side effects or resurrection
++      await h.service.refreshSnapshotWithSystemCheck();
++      assert.equal(h.controller.syncStateFromRuntime().state, 'DISCONNECTED');
++    }
++
++    // Case B: Force-stop mid-teardown (stale TEARDOWN_STARTED + STOP desiredAction with stopConfirmedBySystem=false)
++    {
++      const h = createIntegratedHarness({
++        ageMs: 60000,
++        desiredAction: 'STOP',
++        uiPhase: 'STOPPING',
++        stopConfirmedBySystem: false,
++        extLifecycle: 'TEARDOWN_STARTED',
++        extPhase: 'STOPPING',
++        extMirror: 'DISCONNECTING',
++        extAlive: false,
++        coreRunning: false,
++        dataPlaneAttached: false,
++        tunFd: -1,
++        destroyResult: 'PENDING',
++        osCheckFn: async () => 'NO_VPN'
++      });
++      const res = await h.service.refreshSnapshotWithSystemCheck();
++      assert.equal(res.phase, 'IDLE');
++      assert.equal(res.connectionStateMirror, 'DISCONNECTED');
++      assert.equal(h.getExt().lifecycleState, 'DESTROYED');
++      assert.equal(h.getExt().destroyResult, 'NONE');
++      assert.equal(h.getUi().phase, 'IDLE');
++      assert.equal(h.getConfigCleared(), 1);
++    }
++
++    // Case C: Force-stop mid-startup (stale CREATED > 30s old) -> self-heals on NO_VPN
++    {
++      const h = createIntegratedHarness({
++        ageMs: 120000,
++        desiredAction: 'START',
++        uiPhase: 'REQUESTING_AUTH',
++        extLifecycle: 'CREATED',
++        extPhase: 'REQUESTING_AUTH',
++        extMirror: 'CONNECTING',
++        extAlive: true,
++        coreRunning: false,
++        dataPlaneAttached: false,
++        tunFd: -1,
++        osCheckFn: async () => 'NO_VPN'
++      });
++      const res = await h.service.refreshSnapshotWithSystemCheck();
++      assert.equal(res.phase, 'IDLE');
++      assert.equal(h.getExt().lifecycleState, 'DESTROYED');
++      assert.equal(h.getExt().extensionAlive, false);
++      assert.equal(h.getUi().desiredAction, 'NONE');
++    }
++  });
++
++  it('11. Late stale-generation AND late same-generation non-terminal write-backs are rejected by ProbeBridge.saveExtensionSnapshot', () => {
++    const logBuffer = new EventLogBufferMod.EventLogBuffer();
++    let persisted = {
++      ...ProbeModels.createDefaultExtensionSnapshot(),
++      generation: 15,
++      requestId: 'req_15',
++      lifecycleState: 'DESTROYED',
++      phase: 'IDLE',
++      connectionStateMirror: 'DISCONNECTED',
++      extensionAlive: false,
++      coreRunning: false,
++      tunFd: -1,
++      destroyResult: 'SUCCEEDED'
++    };
++
++    const bridge = Object.assign(new ProbeBridgeSaveClass(), {
++      logBuffer,
++      loadExtensionSnapshot: () => persisted,
++      getExtensionSnapshotPath: () => '/sandbox/ext.json',
++      writeAtomicText: (_p, text) => { persisted = JSON.parse(text); return true; }
++    });
++
++    // Older generation ACTIVE write-back rejected
++    const staleOldGen = { ...persisted, generation: 14, lifecycleState: 'ACTIVE', extensionAlive: true, tunFd: 25 };
++    assert.equal(bridge.saveExtensionSnapshot(staleOldGen, true), false);
++    assert.equal(persisted.generation, 15);
++    assert.equal(persisted.lifecycleState, 'DESTROYED');
++
++    // Late same-generation ACTIVE write-back over DESTROYED rejected
++    const lateSameGenActive = { ...persisted, generation: 15, lifecycleState: 'ACTIVE', extensionAlive: true, tunFd: 25, destroyResult: 'NONE' };
++    assert.equal(bridge.saveExtensionSnapshot(lateSameGenActive, true), false);
++    assert.equal(persisted.lifecycleState, 'DESTROYED');
++    assert.equal(persisted.extensionAlive, false);
++
++    // Explicit destroy failure is STILL preserved if written
++    const explicitFail = { ...persisted, generation: 15, lifecycleState: 'ERROR', destroyResult: 'FAILED', lastErrorCode: -1 };
++    assert.equal(bridge.saveExtensionSnapshot(explicitFail, true), true);
++    assert.equal(persisted.destroyResult, 'FAILED');
++  });
++
++  it('12. Active L3 TUN rebuild is protected from transient NO_VPN, while rapid disconnect + reconnect never lets old stop check clear new session', async () => {
++    // Part A: L3 rebuild protection
++    {
++      const h = createIntegratedHarness({
++        ageMs: 1000,
++        inL3Rebuild: true,
++        osCheckFn: async () => 'NO_VPN'
++      });
++      const res = await h.service.refreshSnapshotWithSystemCheck();
++      assert.equal(res.tunFd, 31);
++      assert.equal(h.getExt().extensionAlive, true, 'Transient NO_VPN during L3 rebuild must NOT clear live session');
++    }
++
++    // Part B: Rapid disconnect + reconnect race
++    {
++      let resolveOldStopOs;
++      const h = createIntegratedHarness({
++        generation: 20,
++        requestId: 'req_20',
++        desiredAction: 'STOP',
++        uiPhase: 'STOPPING',
++        stopConfirmedBySystem: true,
++        extLifecycle: 'TEARDOWN_STARTED',
++        extPhase: 'STOPPING',
++        extMirror: 'DISCONNECTING',
++        extAlive: false,
++        coreRunning: false,
++        tunFd: -1,
++        osCheckFn: () => new Promise((resolve) => { resolveOldStopOs = resolve; })
++      });
++      const pendingOldStop = h.service.reconcilePendingStopWithSystemCheck(20, 'req_20');
++
++      // Before old stop OS check resolves, user rapidly reconnects as gen 21!
++      h.setUi({
++        ...h.getUi(),
++        generation: 21,
++        requestId: 'req_21',
++        desiredAction: 'START',
++        phase: 'TUN_PROBE_ACTIVE',
++        connectionStateMirror: 'CONNECTED',
++        stopConfirmedBySystem: false
++      });
++      h.setExt({
++        ...h.getExt(),
++        generation: 21,
++        requestId: 'req_21',
++        lifecycleState: 'ACTIVE',
++        phase: 'TUN_PROBE_ACTIVE',
++        connectionStateMirror: 'CONNECTED',
++        extensionAlive: true,
++        coreRunning: true,
++        dataPlaneAttached: true,
++        tunFd: 44
++      });
++
++      // Late gen 20 NO_VPN resolves
++      resolveOldStopOs('NO_VPN');
++      const afterLate = await pendingOldStop;
++      assert.equal(afterLate.generation, 21);
++      assert.equal(afterLate.connectionStateMirror, 'CONNECTED');
++      assert.equal(h.getExt().generation, 21);
++      assert.equal(h.getExt().extensionAlive, true);
++      assert.equal(h.getExt().tunFd, 44);
++    }
++  });
++});
++
++describe('P1: Smart Split-Tunnel Full Matrix (157 Presets, Hosts, Browser/QQ/WeChat, Dedicated Nodes, Modes, Revert, Restart & Plain Copy)', () => {
++  it('13. 出境易/卓易通 single & multi-select, Huawei Browser/QQ/WeChat, per-app nodes, smart vs global_proxy switch, auto-refresh preservation, 1-click revert, and cold restart', () => {
++    const storage = new MemoryStorage();
++    const SELF = 'com.linkflow.harmonyos.probe';
++    const BROWSER = 'com.huawei.hmos.browser';
++    const EASY = 'com.easy.hmos.abroad';
++    const DROI = 'com.droi.tong';
++
++    const store = new SplitTunnelStoreMod.SplitTunnelStore(storage);
++    // Verify 157 selectable presets exist even with query_failed / no_probe
++    const failedEntryMap = new Map([
++      ['cand_132_chujingyi', 'query_failed'],
++      ['cand_133_zhuoyitong', 'no_probe']
++    ]);
++    const all157 = store.getSelectablePresetApps('', failedEntryMap, [], false, false);
++    assert.equal(all157.length, 157, 'All 157 HarmonyOS preset apps must remain manually selectable even on probe failure');
++
++    // Start from conservative default (Huawei Browser + smart overseas_proxy) + per-app dedicated node (LinkedIn -> US, Google Photos -> SG)
++    assert.equal(store.setAppException('cand_123_linkedin', 'force_vpn', SELF).ok, true);
++    assert.equal(store.setAppTargetNode('cand_123_linkedin', 'p_us', '美国节点', SELF).ok, true);
++    assert.equal(store.setAppException('cand_079_googlephotos', 'force_vpn', SELF).ok, true);
++    assert.equal(store.setAppTargetNode('cand_079_googlephotos', 'p_sg', '新加坡节点', SELF).ok, true);
++    assert.equal(store.setAppException('cand_002_weixin', 'force_direct', SELF).ok, true);
++    assert.equal(store.setAppException('cand_001_qq', 'force_vpn', SELF).ok, true);
++
++    // Single-select DroiTong + global_proxy (replacing default browser cleanly)
++    const rDroi = store.selectContainerHostPreset('droitong', true, 'global_proxy', true, SELF);
++    assert.equal(rDroi.ok, true);
++    let res = store.resolveEffectiveSplitConfig(SELF);
++    assert.deepEqual(res.trustedApplications, [DROI]);
++    assert.equal(res.routingPolicy, 'global_proxy');
++    assert.equal(res.requiresScopeConfirmation, true, 'Must require explicit confirmation before applying host scope');
++    store.setScopeExpansionConfirmed(true, SELF);
++    assert.equal(store.resolveEffectiveSplitConfig(SELF).valid, true);
++
++    // Multi-select: add EasyAbroad alongside DroiTong -> requires fresh confirmation, switches smoothly between global_proxy and overseas_proxy
++    assert.equal(store.selectContainerHostPreset('easyabroad', true, null, false, SELF).ok, true);
++    res = store.resolveEffectiveSplitConfig(SELF);
++    assert.deepEqual(res.trustedApplications.slice().sort(), [DROI, EASY].sort());
++    assert.equal(res.requiresScopeConfirmation, true, 'Adding 2nd host must invalidate prior confirmation');
++
++    // Switch to smart mode (overseas_proxy) and back to global_proxy
++    assert.equal(store.setManualSelectedRoutingPolicy('overseas_proxy', SELF).ok, true);
++    assert.equal(store.getRoutingPolicy(), 'overseas_proxy');
++    assert.equal(store.setManualSelectedRoutingPolicy('global_proxy', SELF).ok, true);
++    assert.equal(store.getRoutingPolicy(), 'global_proxy');
++
++    // Auto-discovery refresh MUST NOT overwrite manual selection or expand scope!
++    store.mergeDetectedNativeIdentities([], SELF);
++    assert.deepEqual(store.resolveEffectiveSplitConfig(SELF).trustedApplications.slice().sort(), [DROI, EASY].sort());
++
++    // Cold restart from persisted storage preserves manual selection, routing policy, and per-app dedicated nodes!
++    const reloaded = new SplitTunnelStoreMod.SplitTunnelStore(storage);
++    assert.deepEqual(reloaded.resolveEffectiveSplitConfig(SELF).trustedApplications.slice().sort(), [DROI, EASY].sort());
++    assert.equal(reloaded.getRoutingPolicy(), 'global_proxy');
++    const bindings = reloaded.getServiceNodeBindings();
++    assert.ok(bindings.some((b) => b.serviceId === 'linkedin_core' && b.profileId === 'p_us'));
++    assert.ok(bindings.some((b) => b.serviceId === 'google_photos' && b.profileId === 'p_sg'));
++
++    // 1-click lossless revert restores original Huawei Browser + overseas_proxy + QQ/WeChat/per-app node rules!
++    assert.equal(reloaded.revertManualPresetChanges(SELF).ok, true);
++    const revertedRes = reloaded.resolveEffectiveSplitConfig(SELF);
++    assert.equal(revertedRes.mode, 'ALLOW_LIST');
++    assert.deepEqual(revertedRes.trustedApplications, [BROWSER]);
++    assert.equal(revertedRes.routingPolicy, 'overseas_proxy');
++    assert.ok(reloaded.getServiceNodeBindings().some((b) => b.serviceId === 'linkedin_core' && b.profileId === 'p_us'));
++    assert.ok(reloaded.getServiceNodeBindings().some((b) => b.serviceId === 'google_photos' && b.profileId === 'p_sg'));
++  });
++
++  it('14. Global-proxy host config enforces LAN private bypass, DNS alignment, no silent ALL_APPS fallback, separated install/applied/traffic badges, and zero forbidden jargon', () => {
++    const sampleProfile = {
++      profileId: 'p_main',
++      label: '主节点',
++      protocol: 'vless',
++      server: 'edge.example.invalid',
++      serverPort: 443,
++      credential: '11111111-2222-4333-8444-555555555555',
++      tlsEnabled: true,
++      serverName: 'www.example.com',
++      cipherMethod: 'aes-128-gcm',
++      alterId: 0,
++      reality: {
++        publicKey: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_',
++        shortId: 'a1b2c3d4',
++        fingerprint: 'chrome',
++        flow: 'xtls-rprx-vision'
++      }
++    };
++    const built = ProfileConfigManagerMod.ProfileConfigManager.buildSingBoxConfig(
++      sampleProfile,
++      ProfileConfigManagerMod.ProfileConfigManager.createDefaultDnsPolicy(),
++      { tunAddressCidr: '10.88.0.2/24', mtu: 1400, stack: 'gvisor', splitMode: 'ALLOW_LIST', splitBundleNames: ['com.droi.tong'] },
++      {
++        routingPolicy: 'global_proxy',
++        enabledServiceIds: [],
++        userDirectDomains: [],
++        userProxyDomains: [],
++        enableIpv6Rules: true,
++        activeRuleSetDir: ''
++      }
++    );
++    assert.equal(built.valid, true);
++    const cfg = JSON.parse(built.configJson);
++    assert.equal(cfg.route.final, 'proxy', 'global_proxy must default unknown targets to proxy (never silent direct fallback)');
++    assert.ok(cfg.route.rules.some((r) => r.ip_is_private === true && r.outbound === 'direct'), 'LAN private IP exception must stay direct');
++    assert.equal(cfg.dns.final, 'dns-remote', 'global_proxy DNS must use remote DNS');
++
++    // Verify SplitTunnelTabView container host badges separate applied / install / traffic states cleanly
++    const splitSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'SplitTunnelTabView.ets'), 'utf8');
++    assert.ok(splitSrc.includes("badges.push('重连后已应用')"));
++    assert.ok(splitSrc.includes("badges.push('未核实安装')"));
++    assert.ok(splitSrc.includes("badges.push('流量覆盖未验证')"));
++    assert.ok(splitSrc.includes('独立隔离进程或使用 IPv6，可能不被覆盖'));
++    assert.ok(splitSrc.includes('绝不自动改为全部应用'));
++
++    // Verify ZERO forbidden jargon in newly modified user-facing strings across HomeTabView, HomeConnectionUiPolicy & Index
++    const forbidden = SplitPlainLanguagePresenterMod.NORMAL_PAGE_FORBIDDEN_JARGON;
++    const userStrings = [
++      '正在核对系统连接 · 点击安全断开',
++      '核对超时 · 点击安全断开',
++      '暂未确认系统连接状态，请重新核对或点击安全断开',
++      '多次核对仍无法确认系统 VPN 状态，暂未标记为已连接。可点击重新核对或安全断开重置。',
++      '系统存在 VPN，但多次核对未收到 LinkFlow 回应（可能为其他 VPN）。暂未标记为已连接，可点击重新核对或安全断开重置。',
++      '重连后已应用',
++      '未核实安装',
++      '流量覆盖未验证'
++    ];
++    for (const s of userStrings) {
++      for (const bad of forbidden) {
++        assert.equal(s.includes(bad), false, `User-facing string must not contain forbidden jargon "${bad}": ${s}`);
++      }
++    }
++  });
++});
