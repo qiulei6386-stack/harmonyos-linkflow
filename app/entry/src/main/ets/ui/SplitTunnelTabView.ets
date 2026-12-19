@@ -369,8 +369,47 @@ export struct SplitTunnelTabView {
   @State private routeCheckSelectedAppWebsiteOnly: boolean = false;
   @State private routeCheckWebCarrierBundle: string = CONSERVATIVE_BROWSER_BUNDLE;
   @State private routeCheckResult: LocalRouteComparisonResult | null = null;
+  private lastRouteContextKey: string = '';
+
+  private computeRouteContextSemanticKey(): string {
+    const activeRuleVer: string = this.activeRulePackContext !== null
+      ? `${this.activeRulePackContext.packVersion}:${this.activeRulePackContext.verifiedSha256}`
+      : '';
+    const draftRuleVer: string = this.rulePackContext !== null
+      ? `${this.rulePackContext.packVersion}:${this.rulePackContext.verifiedSha256}`
+      : '';
+    const activeSvcVer: string = this.activeServiceGroupsDoc !== null
+      ? this.activeServiceGroupsDoc.packVersion
+      : '';
+    const activeScopePart: string = this.activeRouteScope !== null
+      ? `${this.activeRouteScope.mode}|${this.activeRouteScope.routingPolicy}|${this.activeRouteScope.trustedApplications.join(',')}|${this.activeRouteScope.blockedApplications.join(',')}|${this.activeRouteScope.enabledServiceIds.join(',')}|${this.activeRouteScope.userDirectDomains.join(',')}|${this.activeRouteScope.userProxyDomains.join(',')}|${this.activeRouteScope.userDirectExactDomains.join(',')}|${this.activeRouteScope.userProxyExactDomains.join(',')}|${this.activeRouteScope.serviceNodeBindings.map((b: AppServiceNodeBinding) => `${b.serviceId}=${b.profileId}`).join(',')}|${this.activeRouteScope.ipv6CoverageState ?? ''}`
+      : 'null';
+    const nodeSig: string = this.availableNodes
+      .map((n: StoredProfileMeta) => `${n.profileId}:${n.name}`)
+      .join(',');
+    return [
+      this.resolution.candidateScopeFingerprint,
+      this.resolution.valid ? '1' : '0',
+      this.primaryProfileId,
+      this.activePrimaryProfileId,
+      this.activeScopeAvailability,
+      this.ipv6CoverageState,
+      this.locale,
+      this.serviceGroups.packVersion,
+      activeSvcVer,
+      draftRuleVer,
+      activeRuleVer,
+      activeScopePart,
+      nodeSig
+    ].join('||');
+  }
 
   private onRouteContextChanged(): void {
+    const nextKey: string = this.computeRouteContextSemanticKey();
+    if (nextKey === this.lastRouteContextKey) {
+      return;
+    }
+    this.lastRouteContextKey = nextKey;
     this.routeCheckResult = null;
   }
 
@@ -378,6 +417,7 @@ export struct SplitTunnelTabView {
     this.routeCheckDomainInput = '';
     this.routeCheckAppQuery = '';
     this.routeCheckResult = null;
+    this.lastRouteContextKey = '';
   }
 
   private buildRouteOptionKey(opt: RoutePredictionAppInput): string {
@@ -463,6 +503,7 @@ export struct SplitTunnelTabView {
       this.resolution,
       this.ipv6CoverageState
     );
+    this.lastRouteContextKey = this.computeRouteContextSemanticKey();
     this.routeCheckResult = LocalRoutePredictor.compareActiveAndDraft(
       cleaned,
       appInput,
@@ -707,8 +748,14 @@ export struct SplitTunnelTabView {
       parts.push(node.regionTag.trim());
     }
     parts.push(node.protocol.toUpperCase());
-    if (node.lastVerifiedLatencyMs > 0) {
-      parts.push(`${node.lastVerifiedLatencyMs} ms`);
+    const hasExplicitVerified: boolean = node.lastVerifiedLatencyMs > 0 &&
+      (node.lastLatencySource === 'tunnel_verified' || (node.lastVerifiedCheckedAtMs ?? 0) > 0);
+    if (hasExplicitVerified) {
+      parts.push(`${this.t().profilesLatencyVerifiedPrefix} ${node.lastVerifiedLatencyMs} ms`);
+    } else if ((node.lastTcpLatencyMs ?? -1) > 0) {
+      parts.push(`TCP ${node.lastTcpLatencyMs} ms`);
+    } else if (node.lastVerifiedLatencyMs > 0) {
+      parts.push(`${this.t().profilesLatencyLegacyReview} ${node.lastVerifiedLatencyMs} ms`);
     }
     if (node.profileId === this.primaryProfileId) {
       parts.push('当前主节点');
@@ -1286,13 +1333,13 @@ export struct SplitTunnelTabView {
       .borderRadius(ThemeMetrics.CARD_RADIUS)
     } else if (!this.resolution.valid && this.resolution.errorMessage.length > 0) {
       Column({ space: 10 }) {
-        Text('还没选好要管理的应用')
+        Text(this.t().splitEmptyAppsTitle)
           .fontSize(15)
           .fontWeight(600)
           .fontColor(this.palette().errorRed)
           .width('100%')
         Text(this.resolution.errorCode === 'ERR_SPLIT_ALLOW_LIST_EMPTY'
-          ? '当前已选应用名单为空，已拒绝连接（绝不会自动改为全部应用）。请至少勾选 1 款应用，或点击下方恢复原设置。'
+          ? this.t().splitEmptyAppsBody
           : this.draftPlainSummary.explanation)
           .fontSize(12)
           .lineHeight(18)
@@ -1300,7 +1347,7 @@ export struct SplitTunnelTabView {
           .width('100%')
         Row({ space: 8 }) {
           if (this.hasManualRevertSnapshot) {
-            Button('一键撤回原设置')
+            Button(this.t().splitOneClickRevertBtn)
               .layoutWeight(1)
               .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
               .fontSize(12)
@@ -1312,7 +1359,7 @@ export struct SplitTunnelTabView {
                 this.onRevertManualPresetChanges();
               })
           }
-          Button('恢复默认（只管华为浏览器）')
+          Button(this.t().splitResetDefaultBtn)
             .layoutWeight(1)
             .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
             .fontSize(12)
@@ -1343,14 +1390,14 @@ export struct SplitTunnelTabView {
   private buildConnectedPendingChangesCard() {
     if (this.pendingChangePreview.hasPendingChanges) {
       Column({ space: 10 }) {
-        Text('设置已修改，重新连接后才会生效')
+        Text(this.t().splitPendingReconnectTitle)
           .fontSize(14)
           .fontWeight(600)
           .fontColor(this.palette().warnAmber)
           .width('100%')
 
         Column({ space: 4 }) {
-          Text('原状态（当前正在生效）')
+          Text(this.t().splitPendingPrevStateLabel)
             .fontSize(11)
             .fontWeight(600)
             .fontColor(this.palette().textMuted)

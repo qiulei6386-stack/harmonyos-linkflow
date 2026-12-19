@@ -332,6 +332,11 @@ struct Index {
   @State private rulePackContext: LocalRouteRulePackContext | null = null;
   @State private activeRulePackContext: LocalRouteRulePackContext | null = null;
   @State private activeServiceGroupsDoc: ServiceGroupsDocument | null = null;
+  private cachedRulePackContextKey: string = '';
+  private cachedRulePackContext: LocalRouteRulePackContext | null = null;
+  private lastPlainSplitSyncKey: string = '';
+  private lastActiveRouteScopeKey: string = '';
+  private runtimeSyncGeneration: number = 0;
   @State private ipv6CoverageState: Ipv6TunnelCoverageState = 'disabled_ipv4_only';
   @State private ipv6CoverageNote: string = '';
   @State private serviceGroupsDoc: ServiceGroupsDocument = SmartRoutingRules.createBuiltinServiceGroups();
@@ -526,9 +531,9 @@ struct Index {
 
     ctrl.setOnStatePushHook(() => {
       if (this.uiVisible) {
-        this.syncRuntimeAndRefreshUi();
+        this.syncRuntimeAndRefreshUi(true);
       } else {
-        this.syncBackgroundQuickSurfaceFromController(false);
+        this.syncBackgroundQuickSurfaceFromController(false, true);
       }
     });
 
@@ -931,21 +936,27 @@ struct Index {
       if (this.probeService !== null) {
         await this.probeService.refreshSnapshotWithSystemCheck();
       }
+      const seqBeforeReverify: number = this.runtimeSyncGeneration;
       if (this.controller !== null) {
         await this.controller.reverifyPendingStopNow();
       }
       this.lastOsCheckCompletedAtMs = Date.now();
-      this.syncRuntimeAndRefreshUi();
+      // If reverifyPendingStopNow() already pushed a freshly synced UI refresh via onStatePushHook,
+      // avoid executing a redundant second full runtime sync for the exact same OS check cycle.
+      if (this.runtimeSyncGeneration === seqBeforeReverify) {
+        this.syncRuntimeAndRefreshUi(false);
+      }
     } finally {
       this.osCheckInFlight = false;
     }
   }
 
-  private syncRuntimeAndRefreshUi(): void {
+  private syncRuntimeAndRefreshUi(fromPushHook: boolean = false): void {
     if (this.controller === null || this.probeService === null) {
       return;
     }
-    const smSnap: ConnectionStateSnapshot = this.controller.syncStateFromRuntime();
+    this.runtimeSyncGeneration += 1;
+    const smSnap: ConnectionStateSnapshot = this.controller.syncOrReadStateForUi(fromPushHook);
     const vpnSnap: VpnProbeSnapshot = this.probeService.readSnapshot();
     const evidence: LayeredConnectionEvidence = this.controller.getLayeredEvidence();
     const rates: TrafficRateSample = this.controller.getLatestTrafficRate();
@@ -1104,10 +1115,16 @@ struct Index {
 
   private buildCurrentRulePackContext(): LocalRouteRulePackContext | null {
     if (this.rulePackManager === null) {
+      this.cachedRulePackContextKey = '';
+      this.cachedRulePackContext = null;
       return null;
     }
     const status: RulePackStatus = this.rulePackManager.getStatus();
-    return {
+    const cacheKey: string = `${status.activeVersion}|${status.source}|${status.verifiedSha256 ? '1' : '0'}`;
+    if (this.cachedRulePackContext !== null && this.cachedRulePackContextKey === cacheKey) {
+      return this.cachedRulePackContext;
+    }
+    const built: LocalRouteRulePackContext = {
       packVersion: status.activeVersion,
       source: status.source,
       verifiedSha256: status.verifiedSha256,
@@ -1115,6 +1132,9 @@ struct Index {
       cnDomainSuffixes: this.rulePackManager.getCnDomainSuffixes().slice(),
       cnIpCidrs: this.rulePackManager.getCnIpCidrs().slice()
     };
+    this.cachedRulePackContextKey = cacheKey;
+    this.cachedRulePackContext = built;
+    return built;
   }
 
   private getResolvedLocale(): ResolvedAppLocale {
@@ -1137,9 +1157,12 @@ struct Index {
    * latest live ConnectionController snapshot (never stale pre-hide @State values) without waking
    * foreground timers or heavy chart/log views.
    */
-  private syncBackgroundQuickSurfaceFromController(forceWidgetSync: boolean = false): void {
+  private syncBackgroundQuickSurfaceFromController(
+    forceWidgetSync: boolean = false,
+    fromPushHook: boolean = false
+  ): void {
     if (this.controller !== null) {
-      const snap: ConnectionStateSnapshot = this.controller.syncStateFromRuntime();
+      const snap: ConnectionStateSnapshot = this.controller.syncOrReadStateForUi(fromPushHook);
       const telSnap: StabilityTelemetrySnapshot = this.controller.getTelemetrySnapshot();
       const verifying: boolean = this.controller.isReattachVerificationPending();
       this.connState = snap.state;
@@ -1215,16 +1238,53 @@ struct Index {
     }
   }
 
-  private refreshPlainSplitPresentations(): void {
-    const knownMap: Map<string, string> = this.splitStore !== null
-      ? this.splitStore.getKnownBundleNameMap()
-      : new Map<string, string>();
+  private refreshPlainSplitPresentations(force: boolean = false): void {
     const liveIpv6State: Ipv6TunnelCoverageState = this.controller !== null
       ? this.controller.getRuntimeIpv6CoverageState()
       : 'disabled_ipv4_only';
+    const resolvedLocale: ResolvedAppLocale = this.getResolvedLocale();
+    const nextRulePack: LocalRouteRulePackContext | null = this.buildCurrentRulePackContext();
+    const draftPackKey: string = nextRulePack !== null
+      ? `${nextRulePack.packVersion}:${nextRulePack.source}:${nextRulePack.verifiedSha256 ? '1' : '0'}`
+      : 'null';
+    const activePackKey: string = this.activeRulePackContext !== null
+      ? `${this.activeRulePackContext.packVersion}:${this.activeRulePackContext.verifiedSha256 ? '1' : '0'}`
+      : 'null';
+    const appliedFp: string = this.appliedSplitResolution !== null
+      ? this.appliedSplitResolution.candidateScopeFingerprint
+      : (this.appliedSplitSnapshot !== null ? 'snap' : 'null');
+    const plainSyncKey: string = [
+      this.connState,
+      this.isVerifyingConnection ? '1' : '0',
+      this.isReattachTimedOut ? '1' : '0',
+      this.verifyingConnectionDetail,
+      this.scopeSyncStatus.hasReceipt ? '1' : '0',
+      this.scopeSyncStatus.hasPendingChanges ? '1' : '0',
+      this.scopeSyncStatus.activeFingerprint,
+      this.splitResolution.candidateScopeFingerprint,
+      appliedFp,
+      this.activePrimaryProfileId,
+      liveIpv6State,
+      resolvedLocale,
+      draftPackKey,
+      activePackKey,
+      this.serviceGroupsDoc.packVersion,
+      this.activeServiceGroupsDoc !== null ? this.activeServiceGroupsDoc.packVersion : 'null',
+      String(this.splitAllApps.length)
+    ].join('|');
+    if (!force && plainSyncKey === this.lastPlainSplitSyncKey) {
+      return;
+    }
+    this.lastPlainSplitSyncKey = plainSyncKey;
+
+    const knownMap: Map<string, string> = this.splitStore !== null
+      ? this.splitStore.getKnownBundleNameMap()
+      : new Map<string, string>();
     this.ipv6CoverageState = liveIpv6State;
-    this.ipv6CoverageNote = ConnectionDiagnostics.describeIpv6Boundary(liveIpv6State, this.getResolvedLocale());
-    this.rulePackContext = this.buildCurrentRulePackContext();
+    this.ipv6CoverageNote = ConnectionDiagnostics.describeIpv6Boundary(liveIpv6State, resolvedLocale);
+    if (this.rulePackContext !== nextRulePack) {
+      this.rulePackContext = nextRulePack;
+    }
 
     this.draftPlainSummary = SplitPlainLanguagePresenter.buildPlainSummary(
       this.splitResolution,
@@ -1328,7 +1388,10 @@ struct Index {
         this.connState === ConnectionState.FAILED ||
         this.connState === ConnectionState.ACTION_REQUIRED);
     if (sessionIsDisconnectedLike) {
-      this.activeRouteScope = null;
+      if (this.activeRouteScope !== null) {
+        this.activeRouteScope = null;
+      }
+      this.lastActiveRouteScopeKey = 'disconnected';
       this.activeScopeAvailability = 'disconnected';
     } else if (
       !this.isVerifyingConnection &&
@@ -1339,26 +1402,39 @@ struct Index {
       const hasVerifiedActiveContext: boolean = this.activePrimaryProfileId.trim().length > 0 &&
         this.activeServiceGroupsDoc !== null &&
         (this.rulePackContext === null || this.activeRulePackContext !== null);
+      const nextActiveScopeKey: string = `${appliedFp}|${liveIpv6State}|${this.activePrimaryProfileId}|${activePackKey}`;
       if (hasVerifiedActiveContext && this.appliedSplitResolution !== null) {
-        this.activeRouteScope = LocalRoutePredictor.fromEffectiveResolution(
-          this.appliedSplitResolution,
-          liveIpv6State
-        );
+        if (this.activeRouteScope === null || this.lastActiveRouteScopeKey !== nextActiveScopeKey) {
+          this.activeRouteScope = LocalRoutePredictor.fromEffectiveResolution(
+            this.appliedSplitResolution,
+            liveIpv6State
+          );
+          this.lastActiveRouteScopeKey = nextActiveScopeKey;
+        }
         this.activeScopeAvailability = 'available';
       } else if (hasVerifiedActiveContext && this.appliedSplitSnapshot !== null && this.probeService !== null) {
-        this.activeRouteScope = LocalRoutePredictor.fromEditableSnapshot(
-          this.appliedSplitSnapshot,
-          this.probeService.getSelfBundleName(),
-          liveIpv6State
-        );
+        if (this.activeRouteScope === null || this.lastActiveRouteScopeKey !== nextActiveScopeKey) {
+          this.activeRouteScope = LocalRoutePredictor.fromEditableSnapshot(
+            this.appliedSplitSnapshot,
+            this.probeService.getSelfBundleName(),
+            liveIpv6State
+          );
+          this.lastActiveRouteScopeKey = nextActiveScopeKey;
+        }
         this.activeScopeAvailability = 'available';
       } else {
         // Never substitute draft config, draft node, or draft rule pack when active session snapshot is unavailable!
-        this.activeRouteScope = null;
+        if (this.activeRouteScope !== null) {
+          this.activeRouteScope = null;
+        }
+        this.lastActiveRouteScopeKey = 'unavailable_unknown';
         this.activeScopeAvailability = 'unavailable_unknown';
       }
     } else {
-      this.activeRouteScope = null;
+      if (this.activeRouteScope !== null) {
+        this.activeRouteScope = null;
+      }
+      this.lastActiveRouteScopeKey = 'unavailable_unknown';
       this.activeScopeAvailability = 'unavailable_unknown';
     }
 
@@ -1477,6 +1553,8 @@ struct Index {
         latLabel = `${this.getLocalizedBundle().profilesLatencyVerifiedPrefix} ${latState.effectiveMs} ms`;
       } else if (latState.effectiveStatus === 'tcp_ok') {
         latLabel = `TCP ${latState.effectiveMs} ms`;
+      } else if (latState.effectiveStatus === 'legacy_unverified') {
+        latLabel = `${this.getLocalizedBundle().profilesLatencyLegacyReview} ${latState.effectiveMs} ms`;
       } else if (latState.effectiveStatus === 'tcp_failed') {
         latLabel = this.getLocalizedBundle().profilesLatencyTcpUnreachable;
       } else if (latState.effectiveStatus === 'verified_failed') {
@@ -1579,7 +1657,7 @@ struct Index {
         this.appliedSplitSnapshot !== null
       );
     }
-    this.refreshPlainSplitPresentations();
+    this.refreshPlainSplitPresentations(true);
     this.refreshManualPresetPickerState();
   }
 

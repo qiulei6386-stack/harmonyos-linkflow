@@ -228,6 +228,32 @@ export interface LocalizedStringsBundle {
   splitPolicyGlobalDesc: string;
   splitRouteFilterPlaceholder: string;
   splitRouteWebCarrierPrompt: string;
+  // Batch 6 i18n keys (Split empty/pending, Profiles masked input/Clash/legacy latency, Settings backup paste/warn, Diag IPv6)
+  splitEmptyAppsTitle: string;
+  splitEmptyAppsBody: string;
+  splitOneClickRevertBtn: string;
+  splitResetDefaultBtn: string;
+  splitPendingReconnectTitle: string;
+  splitPendingPrevStateLabel: string;
+  profilesQrScanA11y: string;
+  profilesSensitiveMaskedPrefix: string;
+  profilesSensitiveMaskedSuffix: string;
+  profilesRevealInputBtn: string;
+  profilesClearRepasteBtn: string;
+  profilesClashPreviewTitle: string;
+  profilesClashExpandGroupsPrefix: string;
+  profilesClashExpandGroupsSuffix: string;
+  profilesClashCollapseGroupsBtn: string;
+  profilesLatencyLegacyReview: string;
+  profilesLatencyLegacyReviewSub: string;
+  settingsBackupHidePasteBtn: string;
+  settingsBackupShowPasteBtn: string;
+  settingsBackupClearBtn: string;
+  settingsBackupPastePlaceholder: string;
+  settingsBackupPasteA11y: string;
+  settingsBackupPreviewTextBtn: string;
+  settingsBackupScopeReconfirmWarn: string;
+  diagIpv6CoverageTitle: string;
 }
 
 const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
@@ -449,7 +475,32 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   splitPolicyOverseasDesc: '自动选择（国内直连）：局域网、国内域名、国内 IPv4/IPv6 与直连规则直接打开，指定境外服务及未命中直连规则的海外流量经 VPN 与远端加密 DNS 转发。',
   splitPolicyGlobalDesc: '所管应用全部用 VPN：除本地局域网与手动直连网站外，所管应用的其余联网全部走 VPN（扩大范围需重新确认）。',
   splitRouteFilterPlaceholder: '本地筛选应用、浏览器或容器（不留存记录）',
-  splitRouteWebCarrierPrompt: '选择实际打开该网站的浏览器或兼容容器：'
+  splitRouteWebCarrierPrompt: '选择实际打开该网站的浏览器或兼容容器：',
+  splitEmptyAppsTitle: '还没选好要管理的应用',
+  splitEmptyAppsBody: '当前已选应用名单为空，已拒绝连接（绝不会自动改为全部应用）。请至少勾选 1 款应用，或点击下方恢复原设置。',
+  splitOneClickRevertBtn: '一键撤回原设置',
+  splitResetDefaultBtn: '恢复默认（只管华为浏览器）',
+  splitPendingReconnectTitle: '设置已修改，重新连接后才会生效',
+  splitPendingPrevStateLabel: '原状态（当前正在生效）',
+  profilesQrScanA11y: '扫码识别机场订阅或节点二维码，支持相机和相册图片',
+  profilesSensitiveMaskedPrefix: '敏感输入已遮挡保护（共 ',
+  profilesSensitiveMaskedSuffix: ' 字符，关闭或退出后自动清空）',
+  profilesRevealInputBtn: '显示并编辑原文',
+  profilesClearRepasteBtn: '清空重新粘贴',
+  profilesClashPreviewTitle: 'Clash 策略组与规则兼容预览',
+  profilesClashExpandGroupsPrefix: '展开全部 ',
+  profilesClashExpandGroupsSuffix: ' 个策略组 ▾',
+  profilesClashCollapseGroupsBtn: '收起部分策略组 ▴',
+  profilesLatencyLegacyReview: '历史待复核',
+  profilesLatencyLegacyReviewSub: '旧版记录来源未区分，建议重新测速或通道核验',
+  settingsBackupHidePasteBtn: '收起文本粘贴恢复 ▴',
+  settingsBackupShowPasteBtn: '高级：粘贴完整密文恢复 ▾',
+  settingsBackupClearBtn: '清空',
+  settingsBackupPastePlaceholder: '粘贴完整加密备份文本，再点下方“校验并预览”',
+  settingsBackupPasteA11y: '加密备份密文输入框',
+  settingsBackupPreviewTextBtn: '校验并预览文本恢复差异',
+  settingsBackupScopeReconfirmWarn: '注意：此备份包含扩大范围或全应用模式。恢复不会沿用旧设备授权，连接前必须在本机重新确认应用范围。',
+  diagIpv6CoverageTitle: 'IPv6 覆盖说明'
 };
 
 const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
@@ -671,7 +722,32 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   splitPolicyOverseasDesc: '自動選擇（國內直連）：區域網路、國內網域、國內 IPv4/IPv6 與直連規則直接開啟，指定境外服務及未命中直連規則的海外流量經 VPN 與遠端加密 DNS 轉發。',
   splitPolicyGlobalDesc: '所管應用全部用 VPN：除本機區域網路與手動直連網站外，所管應用的其餘連線全部走 VPN（擴大範圍需重新確認）。',
   splitRouteFilterPlaceholder: '本機篩選應用、瀏覽器或容器（不留存記錄）',
-  splitRouteWebCarrierPrompt: '選擇實際開啟該網站的瀏覽器或相容容器：'
+  splitRouteWebCarrierPrompt: '選擇實際開啟該網站的瀏覽器或相容容器：',
+  splitEmptyAppsTitle: '尚未選好要管理的應用',
+  splitEmptyAppsBody: '目前所選應用名單為空，已拒絕連線（絕不會自動改為全部應用）。請至少勾選 1 款應用，或點擊下方恢復原設定。',
+  splitOneClickRevertBtn: '一鍵撤回原設定',
+  splitResetDefaultBtn: '恢復預設（只管華為瀏覽器）',
+  splitPendingReconnectTitle: '設定已修改，重新連線後才會生效',
+  splitPendingPrevStateLabel: '原狀態（目前正在生效）',
+  profilesQrScanA11y: '掃碼辨識機場訂閱或節點 QR Code，支援相機與相簿圖片',
+  profilesSensitiveMaskedPrefix: '敏感輸入已遮罩保護（共 ',
+  profilesSensitiveMaskedSuffix: ' 字元，關閉或離開後自動清空）',
+  profilesRevealInputBtn: '顯示並編輯原文',
+  profilesClearRepasteBtn: '清空重新貼上',
+  profilesClashPreviewTitle: 'Clash 策略組與規則相容預覽',
+  profilesClashExpandGroupsPrefix: '展開全部 ',
+  profilesClashExpandGroupsSuffix: ' 個策略組 ▾',
+  profilesClashCollapseGroupsBtn: '收合部分策略組 ▴',
+  profilesLatencyLegacyReview: '歷史待覆核',
+  profilesLatencyLegacyReviewSub: '舊版紀錄來源未區分，建議重新測速或通道核驗',
+  settingsBackupHidePasteBtn: '收合文字貼上還原 ▴',
+  settingsBackupShowPasteBtn: '進階：貼上完整密文還原 ▾',
+  settingsBackupClearBtn: '清空',
+  settingsBackupPastePlaceholder: '貼上完整加密備份文字，再點下方「校驗並預覽」',
+  settingsBackupPasteA11y: '加密備份密文輸入框',
+  settingsBackupPreviewTextBtn: '校驗並預覽文字還原差異',
+  settingsBackupScopeReconfirmWarn: '注意：此備份包含擴大範圍或全應用模式。還原不會沿用舊裝置授權，連線前必須在本機重新確認應用範圍。',
+  diagIpv6CoverageTitle: 'IPv6 覆蓋說明'
 };
 
 const EN_BUNDLE: LocalizedStringsBundle = {
@@ -893,7 +969,32 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   splitPolicyOverseasDesc: 'Auto (China Direct): LAN, China domains/IPs, and direct rules go direct; overseas services and unmatched traffic use VPN and remote encrypted DNS.',
   splitPolicyGlobalDesc: 'All managed apps via VPN: all traffic from managed apps uses VPN except LAN and manual direct websites (scope expansion requires confirmation).',
   splitRouteFilterPlaceholder: 'Filter app / browser / container locally...',
-  splitRouteWebCarrierPrompt: 'Select the browser or container app opening this website:'
+  splitRouteWebCarrierPrompt: 'Select the browser or container app opening this website:',
+  splitEmptyAppsTitle: 'No apps selected yet',
+  splitEmptyAppsBody: 'Your selected app list is empty, so connection is blocked (never silently expanded to all apps). Select at least 1 app or restore your previous settings below.',
+  splitOneClickRevertBtn: 'Revert Previous Settings',
+  splitResetDefaultBtn: 'Restore Default (Huawei Browser Only)',
+  splitPendingReconnectTitle: 'Settings edited — reconnect to apply',
+  splitPendingPrevStateLabel: 'Previous state (currently active)',
+  profilesQrScanA11y: 'Scan subscription or node QR code using camera or gallery',
+  profilesSensitiveMaskedPrefix: 'Sensitive input masked (',
+  profilesSensitiveMaskedSuffix: ' chars; cleared automatically when closed)',
+  profilesRevealInputBtn: 'Reveal & Edit Text',
+  profilesClearRepasteBtn: 'Clear & Paste Again',
+  profilesClashPreviewTitle: 'Clash Proxy Groups & Rules Preview',
+  profilesClashExpandGroupsPrefix: 'Show All ',
+  profilesClashExpandGroupsSuffix: ' Proxy Groups ▾',
+  profilesClashCollapseGroupsBtn: 'Collapse Proxy Groups ▴',
+  profilesLatencyLegacyReview: 'Legacy · Re-check',
+  profilesLatencyLegacyReviewSub: 'Legacy record source unknown; re-test or verify tunnel recommended',
+  settingsBackupHidePasteBtn: 'Hide Paste Restore ▴',
+  settingsBackupShowPasteBtn: 'Advanced: Paste Full Ciphertext Restore ▾',
+  settingsBackupClearBtn: 'Clear',
+  settingsBackupPastePlaceholder: 'Paste full encrypted backup text, then tap Verify & Preview below',
+  settingsBackupPasteA11y: 'Encrypted backup ciphertext input',
+  settingsBackupPreviewTextBtn: 'Verify & Preview Text Restore Diff',
+  settingsBackupScopeReconfirmWarn: 'Notice: this backup includes expanded app scope or All Apps mode. Old device confirmations are never imported; you must reconfirm scope locally before connecting.',
+  diagIpv6CoverageTitle: 'IPv6 Coverage Scope'
 };
 
 export class LocaleManager {

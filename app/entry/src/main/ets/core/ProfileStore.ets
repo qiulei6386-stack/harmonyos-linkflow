@@ -51,7 +51,11 @@ export interface StoredProfileMeta {
   lastVerifiedLatencyMs: number;
   isFavorite?: boolean;
   lastLatencyCheckedAtMs?: number;
+  /** Dedicated timestamp strictly for real end-to-end tunnel verification (never overwritten by TCP probes). */
+  lastVerifiedCheckedAtMs?: number;
   lastLatencyReachable?: boolean | null;
+  /** Authoritative source of the persisted verified latency field; absent/legacy_unknown marks pre-separation history. */
+  lastLatencySource?: 'tunnel_verified' | 'tcp_probe' | 'legacy_unknown';
   /** Latest TCP port handshake latency in ms, or -1 if untested/unreachable. NEVER implies proxy/tunnel usability. */
   lastTcpLatencyMs?: number;
   lastTcpCheckedAtMs?: number;
@@ -116,12 +120,16 @@ export type EffectiveLatencyDisplayStatus =
   | 'tcp_ok'
   | 'tcp_failed'
   | 'verified_failed'
+  | 'legacy_unverified'
   | 'unknown';
 
 export interface ProfileLatencyDisplayState {
   effectiveStatus: EffectiveLatencyDisplayStatus;
   effectiveMs: number;
   latestCheckedAtMs: number;
+  verifiedCheckedAtMs: number;
+  tcpCheckedAtMs: number;
+  isLegacyUnknownSource: boolean;
   isCurrentlyAvailable: boolean;
   hasNewerTcpFailureOverVerified: boolean;
   hasNewerVerifiedFailureOverTcp: boolean;
@@ -322,20 +330,28 @@ export class ProfileStore {
    *   is NEVER masked by an older successful latency record!
    */
   public static evaluateLatencyDisplayState(meta: StoredProfileMeta): ProfileLatencyDisplayState {
-    const verMs: number = meta.lastVerifiedLatencyMs > 0 ? meta.lastVerifiedLatencyMs : -1;
-    const verTs: number = meta.lastLatencyCheckedAtMs !== undefined ? meta.lastLatencyCheckedAtMs : 0;
+    const verMsRaw: number = meta.lastVerifiedLatencyMs > 0 ? meta.lastVerifiedLatencyMs : -1;
+    const explicitVerTs: number = meta.lastVerifiedCheckedAtMs !== undefined ? meta.lastVerifiedCheckedAtMs : 0;
+    const legacySharedTs: number = meta.lastLatencyCheckedAtMs !== undefined ? meta.lastLatencyCheckedAtMs : 0;
+    const isVerifiedSourceKnown: boolean = meta.lastLatencySource === 'tunnel_verified' || explicitVerTs > 0;
+    const isLegacyUnknown: boolean = verMsRaw > 0 && !isVerifiedSourceKnown;
+    const verMs: number = isLegacyUnknown ? -1 : verMsRaw;
+    const verTs: number = explicitVerTs > 0 ? explicitVerTs : (isVerifiedSourceKnown ? legacySharedTs : 0);
     const tcpMs: number = meta.lastTcpLatencyMs !== undefined && meta.lastTcpLatencyMs > 0
       ? meta.lastTcpLatencyMs
       : -1;
     const tcpTs: number = meta.lastTcpCheckedAtMs !== undefined ? meta.lastTcpCheckedAtMs : 0;
-    const latestTs: number = tcpTs > verTs ? tcpTs : verTs;
+    const latestTs: number = Math.max(tcpTs, verTs, legacySharedTs);
 
     const newerTcpFailed: boolean = meta.lastTcpReachable === false && (verMs <= 0 || tcpTs > verTs);
     if (newerTcpFailed) {
       return {
         effectiveStatus: 'tcp_failed',
         effectiveMs: -1,
-        latestCheckedAtMs: latestTs,
+        latestCheckedAtMs: tcpTs > 0 ? tcpTs : latestTs,
+        verifiedCheckedAtMs: verTs,
+        tcpCheckedAtMs: tcpTs,
+        isLegacyUnknownSource: false,
         isCurrentlyAvailable: false,
         hasNewerTcpFailureOverVerified: verMs > 0,
         hasNewerVerifiedFailureOverTcp: false,
@@ -345,12 +361,17 @@ export class ProfileStore {
       };
     }
 
-    const newerVerifiedFailed: boolean = meta.lastLatencyReachable === false && (tcpMs <= 0 || verTs >= tcpTs);
+    const newerVerifiedFailed: boolean = meta.lastLatencyReachable === false &&
+      (meta.lastLatencySource === 'tunnel_verified' || explicitVerTs > 0 || legacySharedTs > 0) &&
+      (tcpMs <= 0 || verTs >= tcpTs);
     if (newerVerifiedFailed) {
       return {
         effectiveStatus: 'verified_failed',
         effectiveMs: -1,
-        latestCheckedAtMs: latestTs,
+        latestCheckedAtMs: verTs > 0 ? verTs : latestTs,
+        verifiedCheckedAtMs: verTs,
+        tcpCheckedAtMs: tcpTs,
+        isLegacyUnknownSource: false,
         isCurrentlyAvailable: false,
         hasNewerTcpFailureOverVerified: false,
         hasNewerVerifiedFailureOverTcp: tcpMs > 0,
@@ -364,7 +385,10 @@ export class ProfileStore {
       return {
         effectiveStatus: 'verified_ok',
         effectiveMs: verMs,
-        latestCheckedAtMs: latestTs,
+        latestCheckedAtMs: verTs > 0 ? verTs : latestTs,
+        verifiedCheckedAtMs: verTs,
+        tcpCheckedAtMs: tcpTs,
+        isLegacyUnknownSource: false,
         isCurrentlyAvailable: true,
         hasNewerTcpFailureOverVerified: false,
         hasNewerVerifiedFailureOverTcp: false,
@@ -378,7 +402,10 @@ export class ProfileStore {
       return {
         effectiveStatus: 'tcp_ok',
         effectiveMs: tcpMs,
-        latestCheckedAtMs: latestTs,
+        latestCheckedAtMs: tcpTs > 0 ? tcpTs : latestTs,
+        verifiedCheckedAtMs: verTs,
+        tcpCheckedAtMs: tcpTs,
+        isLegacyUnknownSource: false,
         isCurrentlyAvailable: true,
         hasNewerTcpFailureOverVerified: false,
         hasNewerVerifiedFailureOverTcp: false,
@@ -388,10 +415,30 @@ export class ProfileStore {
       };
     }
 
+    if (isLegacyUnknown) {
+      return {
+        effectiveStatus: 'legacy_unverified',
+        effectiveMs: verMsRaw,
+        latestCheckedAtMs: legacySharedTs,
+        verifiedCheckedAtMs: 0,
+        tcpCheckedAtMs: tcpTs,
+        isLegacyUnknownSource: true,
+        isCurrentlyAvailable: false,
+        hasNewerTcpFailureOverVerified: false,
+        hasNewerVerifiedFailureOverTcp: false,
+        olderVerifiedMs: -1,
+        tcpMs: -1,
+        verifiedMs: -1
+      };
+    }
+
     return {
       effectiveStatus: 'unknown',
       effectiveMs: -1,
       latestCheckedAtMs: latestTs,
+      verifiedCheckedAtMs: verTs,
+      tcpCheckedAtMs: tcpTs,
+      isLegacyUnknownSource: false,
       isCurrentlyAvailable: false,
       hasNewerTcpFailureOverVerified: false,
       hasNewerVerifiedFailureOverTcp: false,
@@ -1189,7 +1236,9 @@ export class ProfileStore {
         refreshed.lastVerifiedLatencyMs = prior.lastVerifiedLatencyMs;
         refreshed.isFavorite = prior.isFavorite === true;
         refreshed.lastLatencyCheckedAtMs = prior.lastLatencyCheckedAtMs ?? 0;
+        refreshed.lastVerifiedCheckedAtMs = prior.lastVerifiedCheckedAtMs ?? 0;
         refreshed.lastLatencyReachable = prior.lastLatencyReachable ?? null;
+        refreshed.lastLatencySource = prior.lastLatencySource;
         refreshed.lastTcpLatencyMs = prior.lastTcpLatencyMs ?? -1;
         refreshed.lastTcpCheckedAtMs = prior.lastTcpCheckedAtMs ?? 0;
         refreshed.lastTcpReachable = prior.lastTcpReachable ?? null;
@@ -1455,8 +1504,10 @@ export class ProfileStore {
     }
     const now: number = Date.now();
     this.profiles[idx].lastVerifiedLatencyMs = Math.round(latencyMs);
+    this.profiles[idx].lastVerifiedCheckedAtMs = now;
     this.profiles[idx].lastLatencyCheckedAtMs = now;
     this.profiles[idx].lastLatencyReachable = true;
+    this.profiles[idx].lastLatencySource = 'tunnel_verified';
     this.profiles[idx].updatedAtMs = now;
     this.persist();
   }
@@ -1464,8 +1515,8 @@ export class ProfileStore {
   /**
    * Records a TCP port handshake probe result ONLY into the separate TCP latency fields
    * (`lastTcpLatencyMs` / `lastTcpCheckedAtMs` / `lastTcpReachable`).
-   * NEVER writes `lastVerifiedLatencyMs`, preserving strict honesty between TCP port reachability
-   * and real end-to-end tunnel verification.
+   * NEVER writes `lastVerifiedLatencyMs` or `lastVerifiedCheckedAtMs`, preserving strict honesty
+   * between TCP port reachability and real end-to-end tunnel verification.
    */
   public recordTcpLatencyCheckResult(
     profileId: string,
@@ -1484,6 +1535,12 @@ export class ProfileStore {
       this.profiles[idx].lastTcpReachable = false;
     }
     this.profiles[idx].lastTcpCheckedAtMs = checkedAtMs;
+    if (
+      this.profiles[idx].lastLatencySource === undefined &&
+      this.profiles[idx].lastVerifiedLatencyMs <= 0
+    ) {
+      this.profiles[idx].lastLatencySource = 'tcp_probe';
+    }
     this.profiles[idx].updatedAtMs = checkedAtMs;
     return this.persist();
   }
@@ -1512,7 +1569,9 @@ export class ProfileStore {
       this.profiles[idx].lastVerifiedLatencyMs = -1;
       this.profiles[idx].lastLatencyReachable = false;
     }
+    this.profiles[idx].lastVerifiedCheckedAtMs = checkedAtMs;
     this.profiles[idx].lastLatencyCheckedAtMs = checkedAtMs;
+    this.profiles[idx].lastLatencySource = 'tunnel_verified';
     this.profiles[idx].updatedAtMs = checkedAtMs;
     return this.persist();
   }
@@ -1523,15 +1582,19 @@ export class ProfileStore {
       const p: StoredProfileMeta = this.profiles[i];
       if (
         p.lastVerifiedLatencyMs !== -1 ||
+        (p.lastVerifiedCheckedAtMs ?? 0) > 0 ||
         (p.lastLatencyCheckedAtMs ?? 0) > 0 ||
         p.lastLatencyReachable !== null ||
+        p.lastLatencySource !== undefined ||
         (p.lastTcpLatencyMs ?? -1) !== -1 ||
         (p.lastTcpCheckedAtMs ?? 0) > 0 ||
         (p.lastTcpReachable ?? null) !== null
       ) {
         p.lastVerifiedLatencyMs = -1;
+        p.lastVerifiedCheckedAtMs = 0;
         p.lastLatencyCheckedAtMs = 0;
         p.lastLatencyReachable = null;
+        p.lastLatencySource = undefined;
         p.lastTcpLatencyMs = -1;
         p.lastTcpCheckedAtMs = 0;
         p.lastTcpReachable = null;
@@ -1944,7 +2007,9 @@ export class ProfileStore {
       lastVerifiedLatencyMs: -1,
       isFavorite: false,
       lastLatencyCheckedAtMs: 0,
+      lastVerifiedCheckedAtMs: 0,
       lastLatencyReachable: null,
+      lastLatencySource: undefined,
       lastTcpLatencyMs: -1,
       lastTcpCheckedAtMs: 0,
       lastTcpReachable: null,
@@ -2005,7 +2070,9 @@ export class ProfileStore {
       lastVerifiedLatencyMs: m.lastVerifiedLatencyMs,
       isFavorite: m.isFavorite === true,
       lastLatencyCheckedAtMs: m.lastLatencyCheckedAtMs ?? 0,
+      lastVerifiedCheckedAtMs: m.lastVerifiedCheckedAtMs ?? 0,
       lastLatencyReachable: m.lastLatencyReachable ?? null,
+      lastLatencySource: m.lastLatencySource,
       lastTcpLatencyMs: m.lastTcpLatencyMs ?? -1,
       lastTcpCheckedAtMs: m.lastTcpCheckedAtMs ?? 0,
       lastTcpReachable: m.lastTcpReachable ?? null,

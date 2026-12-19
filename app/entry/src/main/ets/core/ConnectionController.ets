@@ -2246,6 +2246,20 @@ export class ConnectionController {
     return this.activeCtrlGeneration;
   }
 
+  private inSyncedPushEvent: boolean = false;
+
+  /**
+   * Returns the already-synced state snapshot when invoked synchronously inside a push callback
+   * that JUST completed `syncStateFromRuntime()`, avoiding redundant cross-process snapshot
+   * reads and duplicate telemetry/notification work on the exact same event.
+   */
+  public syncOrReadStateForUi(fromPushHook: boolean = false): ConnectionStateSnapshot {
+    if (fromPushHook && this.inSyncedPushEvent) {
+      return this.stateMachine.getSnapshot();
+    }
+    return this.syncStateFromRuntime();
+  }
+
   private rearmExtensionCommonEvent(): void {
     this.probeService.rearmExtensionStateSubscription((payload: CrossProcessStatePayload) => {
       if (this.disposed) {
@@ -2261,7 +2275,12 @@ export class ConnectionController {
       this.notifyMetricsWaiters();
       this.syncStateFromRuntime();
       if (this.onStatePushHook !== null) {
-        this.onStatePushHook();
+        this.inSyncedPushEvent = true;
+        try {
+          this.onStatePushHook();
+        } finally {
+          this.inSyncedPushEvent = false;
+        }
       }
     });
   }

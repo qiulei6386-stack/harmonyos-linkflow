@@ -95,9 +95,9 @@ class FaultyVaultBackend {
   }
   getSecret(alias) {
     if (!this.items.has(alias)) {
-      return { ok: true, found: false, secret: '', errorCode: '', errorMessage: '' };
+      return { ok: true, found: false, secretUtf8: '', errorCode: '', errorMessage: '' };
     }
-    return { ok: true, found: true, secret: this.items.get(alias), errorCode: '', errorMessage: '' };
+    return { ok: true, found: true, secretUtf8: this.items.get(alias), errorCode: '', errorMessage: '' };
   }
   removeSecret(alias) {
     if (this.failAllRemoves || this.failRemoveAliases.has(alias)) {
@@ -261,7 +261,7 @@ describe('P1 #7a: Clash proxy-groups strict precedence over generic PROXY keywor
     assert.deepEqual(preview.importableProxyDomains, [], 'relay PROXY group MUST NOT fall back to built-in PROXY');
     assert.deepEqual(preview.importableProxyExactDomains, []);
     assert.deepEqual(preview.importableDirectExactDomains, ['direct.example.cn'], 'case-insensitive built-in direct still works');
-    const relayRule = preview.rules.find((r) => r.value === 'example.org');
+    const relayRule = preview.rules.find((r) => r.pattern === 'example.org');
     assert.ok(relayRule, 'rule for example.org must appear in preview');
     assert.equal(relayRule.importable, false);
     assert.equal(relayRule.mappedAction, 'unsupported');
@@ -321,7 +321,7 @@ describe('P1 #7a: Clash proxy-groups strict precedence over generic PROXY keywor
     assert.equal(preview.warnings.some((w) => w.includes('DIRECT')), true, 'must warn on reserved built-in collision');
     assert.deepEqual(preview.importableDirectDomains, [], 'colliding DIRECT group must fail closed');
     assert.deepEqual(preview.importableProxyDomains, ['clean.example.com'], 'unshadowed case-insensitive proxy still imports');
-    const ambigRule = preview.rules.find((r) => r.value === 'ambiguous.example.com');
+    const ambigRule = preview.rules.find((r) => r.pattern === 'ambiguous.example.com');
     assert.ok(ambigRule);
     assert.equal(ambigRule.importable, false);
     assert.equal(ambigRule.mappedAction, 'unsupported');
@@ -337,10 +337,10 @@ describe('P1 #7b: Honest Vault + Metadata Rollback & Subscription Preview Revali
 
     const c1 = makeCand('SG-Initial', '203.0.113.10', 443, '11111111-1111-4111-8111-111111111111');
     const c2 = makeCand('JP-New', '203.0.113.11', 443, '22222222-2222-4222-8222-222222222222');
-    assert.equal(store.commitCandidates([c1]).ok, true);
+    assert.equal(store.commitCandidates([c1], 'single_uri').ok, true);
 
     const cp = store.captureTransactionCheckpoint();
-    assert.equal(store.commitCandidates([c2]).ok, true);
+    assert.equal(store.commitCandidates([c2], 'single_uri').ok, true);
     assert.equal(store.listProfiles().length, 2);
 
     // Inject vault remove failure during rollback -> must NEVER falsely claim full rollback!
@@ -353,7 +353,7 @@ describe('P1 #7b: Honest Vault + Metadata Rollback & Subscription Preview Revali
 
     // Re-import c2 and inject metadata persist failure -> must report metadataOk=false
     vaultBackend.failAllRemoves = false;
-    assert.equal(store.commitCandidates([c2]).ok, true);
+    assert.equal(store.commitCandidates([c2], 'single_uri').ok, true);
     storage.failWrites = true;
     const rbMetaFail = store.rollbackTransactionCheckpointDetailed(cp);
     assert.equal(rbMetaFail.ok, false);
@@ -651,7 +651,7 @@ describe('P1 #8a: BatchLatencyTestCoordinator Semaphore Safety & Newer-Failure L
     const c1 = makeCand('SG-Healthy', '203.0.113.20', 443, '33333333-3333-4333-8333-333333333333');
     const c2 = makeCand('JP-NewerTcpFail', '203.0.113.21', 443, '44444444-4444-4444-8444-444444444444');
     const c3 = makeCand('US-NewerVerFail', '203.0.113.22', 443, '55555555-5555-4555-8555-555555555555');
-    assert.equal(store.commitCandidates([c1, c2, c3]).ok, true);
+    assert.equal(store.commitCandidates([c1, c2, c3], 'single_uri').ok, true);
 
     const all = store.listProfiles();
     const p1 = all.find((p) => p.name === 'SG-Healthy');
@@ -675,19 +675,43 @@ describe('P1 #8a: BatchLatencyTestCoordinator Semaphore Safety & Newer-Failure L
     assert.equal(st1.effectiveStatus, 'verified_ok');
     assert.equal(st1.isCurrentlyAvailable, true);
     assert.equal(st1.effectiveMs, 48);
+    assert.equal(st1.verifiedCheckedAtMs, 2000);
+    assert.equal(st1.tcpCheckedAtMs, 0);
 
     assert.equal(st2.effectiveStatus, 'tcp_failed');
     assert.equal(st2.isCurrentlyAvailable, false);
     assert.equal(st2.hasNewerTcpFailureOverVerified, true);
     assert.equal(st2.olderVerifiedMs, 35);
+    assert.equal(st2.verifiedCheckedAtMs, 1000);
+    assert.equal(st2.tcpCheckedAtMs, 2000);
 
     assert.equal(st3.effectiveStatus, 'verified_failed');
     assert.equal(st3.isCurrentlyAvailable, false);
     assert.equal(st3.hasNewerVerifiedFailureOverTcp, true);
+    assert.equal(st3.tcpCheckedAtMs, 1000);
+    assert.equal(st3.verifiedCheckedAtMs, 2000);
 
     // availableOnly filter MUST drop both p2 and p3!
     const availOnly = store.listProfiles('', 'latency', true);
     assert.deepEqual(availOnly.map((p) => p.name), ['SG-Healthy']);
+
+    // Legacy unknown-source record (lastVerifiedLatencyMs > 0 WITHOUT lastLatencySource or lastVerifiedCheckedAtMs)
+    const legacyMeta = {
+      ...refreshed[0],
+      lastVerifiedLatencyMs: 74,
+      lastLatencyCheckedAtMs: 1700000000000,
+      lastVerifiedCheckedAtMs: 0,
+      lastLatencyReachable: true,
+      lastLatencySource: undefined,
+      lastTcpLatencyMs: -1,
+      lastTcpCheckedAtMs: 0,
+      lastTcpReachable: null
+    };
+    const stLegacy = ProfileStoreMod.ProfileStore.evaluateLatencyDisplayState(legacyMeta);
+    assert.equal(stLegacy.effectiveStatus, 'legacy_unverified');
+    assert.equal(stLegacy.isLegacyUnknownSource, true);
+    assert.equal(stLegacy.isCurrentlyAvailable, false);
+    assert.equal(stLegacy.effectiveMs, 74);
 
     // When a NEWER verified success arrives at t=3000 for p2, it supersedes the older t=2000 TCP failure
     store.recordLatencyCheckResult(p2.profileId, 41, 3000, 'tunnel_verified');
@@ -697,10 +721,53 @@ describe('P1 #8a: BatchLatencyTestCoordinator Semaphore Safety & Newer-Failure L
     assert.equal(st2Recovered.effectiveStatus, 'verified_ok');
     assert.equal(st2Recovered.isCurrentlyAvailable, true);
     assert.equal(st2Recovered.effectiveMs, 41);
+    assert.equal(st2Recovered.verifiedCheckedAtMs, 3000);
+    assert.equal(st2Recovered.tcpCheckedAtMs, 2000);
+  });
+
+  it('preserves >200 Clash rules in structuredRules for lossless group remapping and reports truncation when exceeding cap', () => {
+    const lines = [
+      'proxy-groups:',
+      '  - name: AI',
+      '    type: select',
+      '    proxies:',
+      '      - NodeA',
+      'rules:'
+    ];
+    for (let i = 0; i < 220; i++) {
+      lines.push(`  - DOMAIN-SUFFIX,direct-${i}.example.cn,DIRECT`);
+    }
+    for (let i = 0; i < 15; i++) {
+      lines.push(`  - DOMAIN,ai-${i}.example.org,AI`);
+    }
+    const preview = AirportParserMod.AirportSubscriptionParser.parseClashCompatibilityPreview(lines.join('\n'));
+    assert.equal(preview.rules.length, 200, 'Display preview stays capped at 200');
+    assert.equal(preview.structuredRules.length, 235, 'Structured rules retain all 235 rules beyond display cap');
+    assert.equal(preview.totalRuleCount, 235);
+    assert.equal(preview.truncatedStructuredRuleCount, 0);
+    assert.equal(preview.cappedImportableDomainCount, 20, '220 direct rules exceed MAX_IMPORTABLE_DOMAINS=200 by 20');
+    assert.ok(preview.warnings.some((w) => w.includes('截断')), 'Must warn when importable domain cap truncates rules');
+
+    // Remapping AI -> follow_primary MUST pick up all 15 rules sitting at indices 220..234 (beyond display cap!)
+    const remapped = AirportParserMod.AirportSubscriptionParser.reconcileClashCompatibilityWithExisting(
+      preview, [], [], [], [], [{ groupName: 'AI', remap: 'follow_primary' }]
+    );
+    assert.equal(remapped.importableProxyExactDomains.length, 15);
+    assert.ok(remapped.importableProxyExactDomains.includes('ai-14.example.org'));
+
+    // Exceeding MAX_STRUCTURED_RULES=2000 reports truncatedStructuredRuleCount & explicit warning
+    const hugeLines = ['rules:'];
+    for (let i = 0; i < 2040; i++) {
+      hugeLines.push(`  - DOMAIN,h-${i}.example.net,DIRECT`);
+    }
+    const hugePreview = AirportParserMod.AirportSubscriptionParser.parseClashCompatibilityPreview(hugeLines.join('\n'));
+    assert.equal(hugePreview.totalRuleCount, 2040);
+    assert.equal(hugePreview.truncatedStructuredRuleCount, 40);
+    assert.ok(hugePreview.warnings.some((w) => w.includes('40') && w.includes('截断')));
   });
 });
 
-describe('P1 #8b: Complete 3-Locale LocaleManager & 4-Locale string.json Parity + UI Localization Wiring', () => {
+describe('P1 #8b: Complete 3-Locale LocaleManager & 4-Locale string.json Parity + UI Localization & Perf Wiring', () => {
   it('verifies zh-Hans, zh-Hant, and en LocaleManager bundles have exact key parity and zero CJK in English', () => {
     const zhHans = LocaleMod.LocaleManager.getStrings('zh-Hans');
     const zhHant = LocaleMod.LocaleManager.getStrings('zh-Hant');
@@ -747,21 +814,37 @@ describe('P1 #8b: Complete 3-Locale LocaleManager & 4-Locale string.json Parity 
     }
   });
 
-  it('verifies ProfilesTabView, SettingsTabView, and SplitTunnelTabView wire newly localized keys via this.t()', () => {
+  it('verifies ProfilesTabView, SettingsTabView, SplitTunnelTabView, DiagnosticsLogView, Index, and Controller wire Batch 6 i18n, Clash expand, and perf dedup', () => {
     const profSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'ProfilesTabView.ets'), 'utf8');
     const setSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'SettingsTabView.ets'), 'utf8');
     const splitSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'SplitTunnelTabView.ets'), 'utf8');
+    const diagSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'DiagnosticsLogView.ets'), 'utf8');
+    const idxSrc = fs.readFileSync(path.join(ETS_ROOT, 'pages', 'Index.ets'), 'utf8');
+    const ctrlSrc = fs.readFileSync(path.join(ETS_ROOT, 'core', 'ConnectionController.ets'), 'utf8');
 
     assert.match(profSrc, /this\.t\(\)\.profilesImportTitle/);
     assert.match(profSrc, /this\.t\(\)\.profilesLatencyNewerTcpFailed/);
+    assert.match(profSrc, /this\.t\(\)\.profilesLatencyLegacyReview/);
+    assert.match(profSrc, /this\.t\(\)\.profilesRevealInputBtn/);
+    assert.match(profSrc, /clashGroupsExpanded/);
+    assert.match(profSrc, /getTotalClashGroupCount\s*\(\)\s*>\s*6/);
     assert.match(profSrc, /ProfileStore\.evaluateLatencyDisplayState\s*\(/);
     assert.match(setSrc, /this\.t\(\)\.settingsPermInternet/);
     assert.match(setSrc, /this\.t\(\)\.settingsPermVpn/);
     assert.match(setSrc, /this\.t\(\)\.settingsPermNetworkInfo/);
     assert.match(setSrc, /this\.t\(\)\.settingsPermNotification/);
     assert.match(setSrc, /this\.t\(\)\.settingsPermAppLink/);
+    assert.match(setSrc, /this\.t\(\)\.settingsBackupScopeReconfirmWarn/);
+    assert.match(setSrc, /this\.t\(\)\.settingsBackupPreviewTextBtn/);
     assert.match(splitSrc, /this\.t\(\)\.splitPolicyAutoSummary/);
     assert.match(splitSrc, /this\.t\(\)\.splitAdvancedTitle/);
     assert.match(splitSrc, /this\.t\(\)\.splitRoutePredictCheckBtn/);
+    assert.match(splitSrc, /this\.t\(\)\.splitEmptyAppsTitle/);
+    assert.match(splitSrc, /this\.t\(\)\.splitPendingReconnectTitle/);
+    assert.match(splitSrc, /computeRouteContextSemanticKey\s*\(/);
+    assert.match(diagSrc, /this\.t\(\)\.diagIpv6CoverageTitle/);
+    assert.match(ctrlSrc, /syncOrReadStateForUi\s*\(/);
+    assert.match(idxSrc, /cachedRulePackContextKey/);
+    assert.match(idxSrc, /lastPlainSplitSyncKey/);
   });
 });

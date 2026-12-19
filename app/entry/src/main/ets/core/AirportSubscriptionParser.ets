@@ -54,13 +54,29 @@ export interface ClashRulePreviewItem {
   conflictDetail: string;
 }
 
+export interface ClashStructuredRuleEntry {
+  ruleType: string;
+  pattern: string;
+  target: string;
+  /** Redacted & display-capped text strictly for UI preview; never re-parsed during reconciliation. */
+  displayRawLine: string;
+}
+
 export interface ClashCompatibilityPreview {
   hasProxyGroups: boolean;
   hasRules: boolean;
   groups: Array<ClashGroupPreviewItem>;
   rules: Array<ClashRulePreviewItem>;
-  /** Sanitized raw rule lines preserved for live per-group remap & conflict re-evaluation. */
+  /** Bounded structured parsed rules kept separate from display-truncated `rules` for lossless remap & conflict re-evaluation. */
+  structuredRules?: Array<ClashStructuredRuleEntry>;
+  /** Sanitized raw rule lines preserved for backward-compatible diagnostics/callers. */
   rawRuleLines?: Array<string>;
+  /** Total rule lines encountered in the source document before preview/structured caps. */
+  totalRuleCount?: number;
+  /** Number of rules omitted because source exceeded MAX_STRUCTURED_RULES cap (0 when none truncated). */
+  truncatedStructuredRuleCount?: number;
+  /** Number of importable domain rules omitted because MAX_IMPORTABLE_DOMAINS cap was reached. */
+  cappedImportableDomainCount?: number;
   /** DOMAIN-SUFFIX direct rules (matches domain and subdomains). */
   importableDirectDomains: Array<string>;
   /** DOMAIN-SUFFIX proxy rules (matches domain and subdomains). */
@@ -462,7 +478,7 @@ export class AirportSubscriptionParser {
   /**
    * Re-evaluates group remapping and conflict markers of a parsed ClashCompatibilityPreview
    * against the user's live manual direct/proxy domains (both suffix and exact) and explicit
-   * per-group remap choices without re-parsing the full YAML document.
+   * per-group remap choices without re-parsing the full YAML document or truncated preview text.
    */
   public static reconcileClashCompatibilityWithExisting(
     preview: ClashCompatibilityPreview,
@@ -472,6 +488,21 @@ export class AirportSubscriptionParser {
     existingProxyExactDomains: Array<string> = [],
     groupRemapOverrides: Array<ClashGroupRemapEntry> = []
   ): ClashCompatibilityPreview {
+    if (preview.structuredRules !== undefined && preview.structuredRules.length > 0) {
+      const totalCount: number = preview.totalRuleCount !== undefined && preview.totalRuleCount >= preview.structuredRules.length
+        ? preview.totalRuleCount
+        : preview.structuredRules.length;
+      return AirportSubscriptionParser.evaluateClashCompatibilityStructured(
+        preview.groups,
+        preview.structuredRules,
+        totalCount,
+        existingDirectDomains,
+        existingProxyDomains,
+        existingDirectExactDomains,
+        existingProxyExactDomains,
+        groupRemapOverrides
+      );
+    }
     const rawLines: Array<string> = [];
     if (preview.rawRuleLines !== undefined && preview.rawRuleLines.length > 0) {
       for (let i = 0; i < preview.rawRuleLines.length; i++) {
@@ -496,9 +527,54 @@ export class AirportSubscriptionParser {
     );
   }
 
+  private static parseRawClashRuleToStructured(raw: string): ClashStructuredRuleEntry {
+    const parts: Array<string> = raw.split(',').map((seg: string) => seg.trim());
+    const ruleType: string = parts.length > 0 ? parts[0].toUpperCase() : '';
+    const patternRaw: string = parts.length >= 2 ? parts[1] : '';
+    const targetRaw: string = parts.length >= 3 ? parts[2] : (parts.length === 2 ? parts[1] : '');
+    const cleanPattern: string = (ruleType === 'DOMAIN' || ruleType === 'DOMAIN-SUFFIX')
+      ? patternRaw.trim().toLowerCase().replace(/^\.+/, '').substring(0, 255)
+      : Sanitizer.redactText(patternRaw).substring(0, 128);
+    const cleanTarget: string = Sanitizer.redactText(targetRaw).substring(0, 128);
+    return {
+      ruleType: ruleType,
+      pattern: cleanPattern,
+      target: cleanTarget,
+      displayRawLine: Sanitizer.redactText(raw).substring(0, 120)
+    };
+  }
+
   private static evaluateClashCompatibility(
     baseGroups: Array<ClashGroupPreviewItem>,
     rawRules: Array<string>,
+    existingDirectDomains: Array<string>,
+    existingProxyDomains: Array<string>,
+    existingDirectExactDomains: Array<string>,
+    existingProxyExactDomains: Array<string>,
+    groupRemapOverrides: Array<ClashGroupRemapEntry>
+  ): ClashCompatibilityPreview {
+    const MAX_STRUCTURED_RULES: number = 2000;
+    const structured: Array<ClashStructuredRuleEntry> = [];
+    const cap: number = rawRules.length < MAX_STRUCTURED_RULES ? rawRules.length : MAX_STRUCTURED_RULES;
+    for (let i = 0; i < cap; i++) {
+      structured.push(AirportSubscriptionParser.parseRawClashRuleToStructured(rawRules[i]));
+    }
+    return AirportSubscriptionParser.evaluateClashCompatibilityStructured(
+      baseGroups,
+      structured,
+      rawRules.length,
+      existingDirectDomains,
+      existingProxyDomains,
+      existingDirectExactDomains,
+      existingProxyExactDomains,
+      groupRemapOverrides
+    );
+  }
+
+  private static evaluateClashCompatibilityStructured(
+    baseGroups: Array<ClashGroupPreviewItem>,
+    structuredRulesInput: Array<ClashStructuredRuleEntry>,
+    sourceTotalRuleCount: number,
     existingDirectDomains: Array<string>,
     existingProxyDomains: Array<string>,
     existingDirectExactDomains: Array<string>,
@@ -558,7 +634,13 @@ export class AirportSubscriptionParser {
     }
 
     const hasProxyGroups: boolean = groups.length > 0;
-    const hasRules: boolean = rawRules.length > 0;
+    const totalRuleCount: number = sourceTotalRuleCount >= structuredRulesInput.length
+      ? sourceTotalRuleCount
+      : structuredRulesInput.length;
+    const truncatedStructuredRuleCount: number = totalRuleCount > structuredRulesInput.length
+      ? totalRuleCount - structuredRulesInput.length
+      : 0;
+    const hasRules: boolean = totalRuleCount > 0;
 
     const existingDirectSet: Set<string> = new Set<string>();
     for (let i = 0; i < existingDirectDomains.length; i++) {
@@ -590,6 +672,7 @@ export class AirportSubscriptionParser {
     }
 
     const rules: Array<ClashRulePreviewItem> = [];
+    const preservedStructuredRules: Array<ClashStructuredRuleEntry> = [];
     const preservedRawLines: Array<string> = [];
     const importableDirectDomains: Array<string> = [];
     const importableProxyDomains: Array<string> = [];
@@ -607,21 +690,27 @@ export class AirportSubscriptionParser {
       });
       warnings.push(`检测到与内置策略关键字重名的自定义 proxy-groups（${collidedList.join('、')}），相关规则已保守跳过。`);
     }
-    let skippedRuleCount: number = 0;
+    let skippedRuleCount: number = truncatedStructuredRuleCount;
     let conflictCount: number = 0;
+    let cappedImportableDomainCount: number = 0;
     const MAX_PREVIEW_RULES: number = 200;
     const MAX_PRESERVED_RAW_RULES: number = 1200;
     const MAX_IMPORTABLE_DOMAINS: number = 200;
 
-    for (let i = 0; i < rawRules.length; i++) {
-      const raw: string = rawRules[i];
+    for (let i = 0; i < structuredRulesInput.length; i++) {
+      const entry: ClashStructuredRuleEntry = structuredRulesInput[i];
+      preservedStructuredRules.push({
+        ruleType: entry.ruleType,
+        pattern: entry.pattern,
+        target: entry.target,
+        displayRawLine: entry.displayRawLine
+      });
       if (preservedRawLines.length < MAX_PRESERVED_RAW_RULES) {
-        preservedRawLines.push(Sanitizer.redactText(raw).substring(0, 160));
+        preservedRawLines.push(entry.displayRawLine);
       }
-      const parts: Array<string> = raw.split(',').map((seg: string) => seg.trim());
-      const ruleType: string = parts.length > 0 ? parts[0].toUpperCase() : '';
-      const patternRaw: string = parts.length >= 2 ? parts[1] : '';
-      const targetRaw: string = parts.length >= 3 ? parts[2] : (parts.length === 2 ? parts[1] : '');
+      const ruleType: string = entry.ruleType.toUpperCase();
+      const patternRaw: string = entry.pattern;
+      const targetRaw: string = entry.target;
       const targetUpper: string = targetRaw.toUpperCase();
 
       let mappedAction: ClashRuleMappedAction = 'unsupported';
@@ -696,6 +785,7 @@ export class AirportSubscriptionParser {
                 targetBucket.push(cleanDomain);
               } else {
                 importable = false;
+                cappedImportableDomainCount += 1;
                 reason = `直连域名超出单次导入上限 (${MAX_IMPORTABLE_DOMAINS})，已截断`;
               }
             }
@@ -736,6 +826,7 @@ export class AirportSubscriptionParser {
                 targetBucket.push(cleanDomain);
               } else {
                 importable = false;
+                cappedImportableDomainCount += 1;
                 reason = `代理域名超出单次导入上限 (${MAX_IMPORTABLE_DOMAINS})，已截断`;
               }
             }
@@ -750,7 +841,7 @@ export class AirportSubscriptionParser {
           } else {
             mappedAction = 'unsupported';
             importable = false;
-            reason = '缺少目标动作，已跳过';
+            reason = '规则缺少目标策略，已跳过';
           }
         }
       } else if (ruleType === 'MATCH' || ruleType === 'FINAL') {
@@ -791,10 +882,10 @@ export class AirportSubscriptionParser {
       }
       if (rules.length < MAX_PREVIEW_RULES) {
         rules.push({
-          rawLine: Sanitizer.redactText(raw).substring(0, 120),
+          rawLine: entry.displayRawLine,
           ruleType: ruleType,
-          pattern: cleanDomain.length > 0 ? cleanDomain : Sanitizer.redactText(patternRaw).substring(0, 64),
-          target: Sanitizer.redactText(targetRaw).substring(0, 48),
+          pattern: cleanDomain.length > 0 ? cleanDomain : patternRaw.substring(0, 64),
+          target: targetRaw.substring(0, 48),
           mappedAction: mappedAction,
           importable: importable,
           reason: reason,
@@ -823,8 +914,17 @@ export class AirportSubscriptionParser {
     if (conflictCount > 0) {
       warnings.push(`有 ${conflictCount} 条 Clash 域名规则与现有手动规则或同文件规则存在冲突，导入规则默认关闭，确认前请核对。`);
     }
-    if (rawRules.length > MAX_PREVIEW_RULES) {
-      warnings.push(`规则总数 ${rawRules.length} 条，预览列表仅展示前 ${MAX_PREVIEW_RULES} 条。`);
+    if (truncatedStructuredRuleCount > 0) {
+      warnings.push(
+        `原配置共 ${totalRuleCount} 条规则，超出结构化解析上限 (${structuredRulesInput.length})，尾部 ${truncatedStructuredRuleCount} 条规则已截断且未参与重映射。`
+      );
+    } else if (totalRuleCount > MAX_PREVIEW_RULES) {
+      warnings.push(`规则总数 ${totalRuleCount} 条，全部已结构化保留用于重映射与冲突检测，下方预览列表仅展示前 ${MAX_PREVIEW_RULES} 条。`);
+    }
+    if (cappedImportableDomainCount > 0) {
+      warnings.push(
+        `有 ${cappedImportableDomainCount} 条可导入域名因超出单次导入上限 (${MAX_IMPORTABLE_DOMAINS}) 而被截断，未纳入导入清单。`
+      );
     }
 
     const totalDirectCount: number = importableDirectDomains.length + importableDirectExactDomains.length;
@@ -842,13 +942,20 @@ export class AirportSubscriptionParser {
     if (conflictCount > 0) {
       summaryParts.push(`${conflictCount} 条存在冲突`);
     }
+    if (truncatedStructuredRuleCount > 0 || cappedImportableDomainCount > 0) {
+      summaryParts.push(`截断 ${truncatedStructuredRuleCount + cappedImportableDomainCount} 条`);
+    }
 
     return {
       hasProxyGroups: hasProxyGroups,
       hasRules: hasRules,
       groups: groups,
       rules: rules,
+      structuredRules: preservedStructuredRules,
       rawRuleLines: preservedRawLines,
+      totalRuleCount: totalRuleCount,
+      truncatedStructuredRuleCount: truncatedStructuredRuleCount,
+      cappedImportableDomainCount: cappedImportableDomainCount,
       importableDirectDomains: importableDirectDomains,
       importableProxyDomains: importableProxyDomains,
       importableDirectExactDomains: importableDirectExactDomains,

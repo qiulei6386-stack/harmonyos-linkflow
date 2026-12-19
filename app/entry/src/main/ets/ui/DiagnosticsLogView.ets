@@ -241,7 +241,7 @@ export struct DiagnosticsLogView {
         Column({ space: 10 }) {
           if (this.ipv6CoverageNote.length > 0) {
             Column({ space: 4 }) {
-              Text('IPv6 覆盖说明')
+              Text(this.t().diagIpv6CoverageTitle)
                 .fontSize(12)
                 .fontWeight(600)
                 .fontColor(this.palette().textPrimary)

@@ -993,7 +993,7 @@ export struct SettingsTabView {
                   }
 
                   Row({ space: 8 }) {
-                    Text(this.showPasteRestoreFallback ? '收起文本粘贴恢复 ▴' : '高级：粘贴完整密文恢复 ▾')
+                    Text(this.showPasteRestoreFallback ? this.t().settingsBackupHidePasteBtn : this.t().settingsBackupShowPasteBtn)
                       .fontSize(11)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette().textMuted)
@@ -1002,7 +1002,7 @@ export struct SettingsTabView {
                         this.showPasteRestoreFallback = !this.showPasteRestoreFallback;
                       })
 
-                    Text('清空')
+                    Text(this.t().settingsBackupClearBtn)
                       .fontSize(11)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette().textMuted)
@@ -1018,7 +1018,7 @@ export struct SettingsTabView {
 
                   if (this.showPasteRestoreFallback) {
                     Column({ space: 8 }) {
-                      TextArea({ placeholder: '粘贴完整加密备份文本，再点下方“校验并预览”', text: this.restoreInputDraft })
+                      TextArea({ placeholder: this.t().settingsBackupPastePlaceholder, text: this.restoreInputDraft })
                         .height(84)
                         .fontSize(11)
                         .fontColor(this.palette().textPrimary)
@@ -1026,12 +1026,12 @@ export struct SettingsTabView {
                         .backgroundColor(this.palette().bgInput)
                         .border({ width: 1, color: this.palette().borderSubtle })
                         .borderRadius(ThemeMetrics.PILL_RADIUS)
-                        .accessibilityText('加密备份密文输入框')
+                        .accessibilityText(this.t().settingsBackupPasteA11y)
                         .onChange((val: string) => {
                           this.restoreInputDraft = val;
                         })
 
-                      Button('校验并预览文本恢复差异')
+                      Button(this.t().settingsBackupPreviewTextBtn)
                         .width('100%')
                         .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
                         .fontSize(12)
@@ -1059,7 +1059,7 @@ export struct SettingsTabView {
                         .width('100%')
 
                       if (this.requiresBackupLocalReconfirm()) {
-                        Text('注意：此备份包含扩大范围或全应用模式。恢复不会沿用旧设备授权，连接前必须在本机重新确认应用范围。')
+                        Text(this.t().settingsBackupScopeReconfirmWarn)
                           .fontSize(10)
                           .lineHeight(15)
                           .fontWeight(600)

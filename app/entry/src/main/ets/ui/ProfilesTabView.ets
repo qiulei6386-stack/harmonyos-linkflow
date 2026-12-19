@@ -136,6 +136,7 @@ export struct ProfilesTabView {
   // Default FALSE: never auto-import Clash domain rules unless user explicitly opts in
   @State private importClashRulesOptIn: boolean = false;
   @State private clashGroupRemaps: Array<ClashGroupRemapEntry> = [];
+  @State private clashGroupsExpanded: boolean = false;
   @State private pendingHttpsUrl: string = '';
   @State private pendingQuotaInfo: SubscriptionQuotaInfo | undefined = undefined;
   @State private resolvedSaveKind: ImportSourceKind = 'single_uri';
@@ -400,7 +401,12 @@ export struct ProfilesTabView {
     if (compat === null) {
       return [];
     }
-    return compat.groups.slice(0, 6);
+    return this.clashGroupsExpanded ? compat.groups : compat.groups.slice(0, 6);
+  }
+
+  private getTotalClashGroupCount(): number {
+    const compat: ClashCompatibilityPreview | null = this.getReconciledClashCompatibility();
+    return compat !== null ? compat.groups.length : 0;
   }
 
   private hasImportableClashDomains(): boolean {
@@ -420,7 +426,7 @@ export struct ProfilesTabView {
 
   private getClashCompatWarnings(): Array<string> {
     const compat: ClashCompatibilityPreview | null = this.getReconciledClashCompatibility();
-    return compat !== null ? compat.warnings.slice(0, 3) : [];
+    return compat !== null ? compat.warnings.slice(0, 5) : [];
   }
 
   private formatQuotaWarningBadge(sub: StoredSubscriptionMeta): string {
@@ -494,6 +500,9 @@ export struct ProfilesTabView {
     if (state.effectiveStatus === 'tcp_ok') {
       return p.glowBlue;
     }
+    if (state.effectiveStatus === 'legacy_unverified') {
+      return p.warnAmber;
+    }
     if (state.effectiveStatus === 'tcp_failed' || state.effectiveStatus === 'verified_failed') {
       return p.errorRed;
     }
@@ -511,6 +520,9 @@ export struct ProfilesTabView {
     if (state.effectiveStatus === 'tcp_ok') {
       return `TCP ${state.effectiveMs}ms`;
     }
+    if (state.effectiveStatus === 'legacy_unverified') {
+      return `${this.t().profilesLatencyLegacyReview} ${state.effectiveMs}ms`;
+    }
     if (state.effectiveStatus === 'tcp_failed') {
       return this.t().profilesLatencyTcpUnreachable;
     }
@@ -523,28 +535,35 @@ export struct ProfilesTabView {
   private formatNodeLatencySecondary(item: StoredProfileMeta): string {
     const state: ProfileLatencyDisplayState = ProfileStore.evaluateLatencyDisplayState(item);
     if (state.effectiveStatus === 'tcp_failed') {
-      const timePart: string = this.formatLatencyCheckedTime(state.latestCheckedAtMs);
+      const timePart: string = this.formatLatencyCheckedTime(state.tcpCheckedAtMs > 0 ? state.tcpCheckedAtMs : state.latestCheckedAtMs);
       if (state.hasNewerTcpFailureOverVerified) {
         return `${this.t().profilesLatencyNewerTcpFailedSub} · ${timePart}`;
       }
       return timePart;
     }
     if (state.effectiveStatus === 'verified_failed') {
-      const timePart: string = this.formatLatencyCheckedTime(state.latestCheckedAtMs);
+      const timePart: string = this.formatLatencyCheckedTime(state.verifiedCheckedAtMs > 0 ? state.verifiedCheckedAtMs : state.latestCheckedAtMs);
       if (state.hasNewerVerifiedFailureOverTcp) {
         return `${this.t().profilesLatencyNewerVerifiedFailedSub} · ${timePart}`;
       }
       return timePart;
     }
     if (state.effectiveStatus === 'verified_ok') {
-      const timePart: string = this.formatLatencyCheckedTime(state.latestCheckedAtMs);
+      const verTimePart: string = this.formatLatencyCheckedTime(state.verifiedCheckedAtMs > 0 ? state.verifiedCheckedAtMs : state.latestCheckedAtMs);
       if (state.tcpMs > 0) {
-        return `TCP ${state.tcpMs}ms · ${timePart}`;
+        const tcpTimePart: string = state.tcpCheckedAtMs > 0 ? ` (${this.formatLatencyCheckedTime(state.tcpCheckedAtMs)})` : '';
+        return `${this.t().profilesLatencyVerifiedSub} ${verTimePart} · TCP ${state.tcpMs}ms${tcpTimePart}`;
       }
-      return `${this.t().profilesLatencyVerifiedSub} · ${timePart}`;
+      return `${this.t().profilesLatencyVerifiedSub} · ${verTimePart}`;
     }
     if (state.effectiveStatus === 'tcp_ok') {
-      return `${this.t().profilesLatencyTcpOnlySub} · ${this.formatLatencyCheckedTime(state.latestCheckedAtMs)}`;
+      const tcpTimePart: string = this.formatLatencyCheckedTime(state.tcpCheckedAtMs > 0 ? state.tcpCheckedAtMs : state.latestCheckedAtMs);
+      return `${this.t().profilesLatencyTcpOnlySub} · ${tcpTimePart}`;
+    }
+    if (state.effectiveStatus === 'legacy_unverified') {
+      return state.latestCheckedAtMs > 0
+        ? `${this.t().profilesLatencyLegacyReviewSub} · ${this.formatLatencyCheckedTime(state.latestCheckedAtMs)}`
+        : this.t().profilesLatencyLegacyReviewSub;
     }
     return this.formatLatencyCheckedTime(state.latestCheckedAtMs);
   }
@@ -1056,7 +1075,7 @@ export struct ProfilesTabView {
       .border({ width: 1, color: this.palette().primaryBlue })
       .borderRadius(ThemeMetrics.INNER_RADIUS)
       .enabled(!this.isScanningQr && !this.localFetchInFlight)
-      .accessibilityText('扫码识别机场订阅或节点二维码，支持相机和相册图片')
+      .accessibilityText(this.t().profilesQrScanA11y)
       .onClick(() => {
         this.triggerQrScanFromPanel();
       })
@@ -1075,7 +1094,7 @@ export struct ProfilesTabView {
       // Masked vs Visible Sensitive Input Control (protects pasted tokens/UUIDs/subscription URLs)
       if (this.universalInput.length > 0 && this.maskSensitiveInput) {
         Column({ space: 8 }) {
-          Text(`敏感输入已遮挡保护（共 ${this.universalInput.length} 字符，关闭或退出后自动清空）`)
+          Text(`${this.t().profilesSensitiveMaskedPrefix}${this.universalInput.length}${this.t().profilesSensitiveMaskedSuffix}`)
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette().textPrimary)
@@ -1085,7 +1104,7 @@ export struct ProfilesTabView {
             .fontColor(this.palette().textHint)
             .width('100%')
           Row({ space: 8 }) {
-            Button('显示并编辑原文')
+            Button(this.t().profilesRevealInputBtn)
               .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
               .fontSize(12)
               .fontColor(this.palette().glowBlue)
@@ -1095,7 +1114,7 @@ export struct ProfilesTabView {
               .onClick(() => {
                 this.maskSensitiveInput = false;
               })
-            Button('清空重新粘贴')
+            Button(this.t().profilesClearRepasteBtn)
               .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
               .fontSize(12)
               .fontColor(this.palette().errorRed)
@@ -1108,6 +1127,7 @@ export struct ProfilesTabView {
                 this.pendingHttpsUrl = '';
                 this.pendingQuotaInfo = undefined;
                 this.previewResult = null;
+                this.clashGroupsExpanded = false;
                 this.localFetchInFlight = false;
                 this.importFeedback = '';
               })
@@ -1355,7 +1375,7 @@ export struct ProfilesTabView {
             // Clash proxy-groups & rules compatibility preview (opt-in OFF by default; never silently changes egress)
             if (this.getReconciledClashCompatibility() !== null) {
               Column({ space: 6 }) {
-                Text('Clash 策略组与规则兼容预览')
+                Text(this.t().profilesClashPreviewTitle)
                   .fontSize(12)
                   .fontWeight(600)
                   .fontColor(this.palette().textPrimary)
@@ -1431,6 +1451,24 @@ export struct ProfilesTabView {
                   }
                   .width('100%')
                 }, (grp: ClashGroupPreviewItem, gIdx: number) => `cgrp_${gIdx}_${grp.name}_${this.getAppliedClashGroupRemap(grp)}`)
+
+                if (this.getTotalClashGroupCount() > 6) {
+                  Button(
+                    this.clashGroupsExpanded
+                      ? this.t().profilesClashCollapseGroupsBtn
+                      : `${this.t().profilesClashExpandGroupsPrefix}${this.getTotalClashGroupCount()}${this.t().profilesClashExpandGroupsSuffix}`
+                  )
+                    .width('100%')
+                    .constraintSize({ minHeight: 34 })
+                    .fontSize(11)
+                    .fontWeight(600)
+                    .fontColor(this.palette().glowBlue)
+                    .backgroundColor(this.palette().activeBlueBg)
+                    .borderRadius(ThemeMetrics.PILL_RADIUS)
+                    .onClick(() => {
+                      this.clashGroupsExpanded = !this.clashGroupsExpanded;
+                    })
+                }
 
                 ForEach(this.getClashCompatWarnings(), (cw: string, cwIdx: number) => {
                   Text(`注意：${cw}`)
