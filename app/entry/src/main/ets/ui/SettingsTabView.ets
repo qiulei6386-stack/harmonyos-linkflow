@@ -1,4 +1,5 @@
 import type { AppThemeMode, AppThemePreference } from '../core/AppSettingsStore';
+import type { AppLanguagePreference } from '../core/LocaleManager';
 import { ThemeColors, ThemeMetrics } from './ThemeTokens';
 import type { ThemePalette } from './ThemeTokens';
 
@@ -11,12 +12,14 @@ export struct SettingsTabView {
   @Prop autoReconnectOnNetworkSwitch: boolean = true;
   @Prop themePreference: AppThemePreference = 'system';
   @Prop themeMode: AppThemeMode = 'dark';
+  @Prop languagePreference: AppLanguagePreference = 'system';
   @Prop serviceStatusText: string = '空闲待命';
   @Prop serviceStatusHealthy: boolean = true;
   @Prop authStatusText: string = '待首次授权';
   @Prop authStatusGranted: boolean = false;
   @Prop powerModeStatusText: string = '正常模式';
   @Prop notificationStatusText: string = '等待连接发布状态卡片';
+  @Prop quickSurfaceStatusText: string = '已就绪（桌面卡片/实况窗待真机验证，不可用时自动退回标准通知）';
   @Prop appVersionDisplay: string = '版本未获取';
   @Prop settingsFeedbackText: string = '';
   @Prop isDebugBuild: boolean = false;
@@ -25,6 +28,7 @@ export struct SettingsTabView {
   onToggleLowPower: (enabled: boolean) => void = () => {};
   onToggleAutoReconnect: (enabled: boolean) => void = () => {};
   onSelectThemePreference: (pref: AppThemePreference) => void = () => {};
+  onSelectLanguagePreference: (pref: AppLanguagePreference) => void = () => {};
   onOpenDiagnosticsLog: () => void = () => {};
   onExportAndPreviewDiagnostics: () => void = () => {};
   onClearTrafficHistory: () => void = () => {};
@@ -47,6 +51,19 @@ export struct SettingsTabView {
     return this.themePreference === 'light'
       ? '已固定白色浅色主题，同步状态栏、导航区与全部界面'
       : '已固定深色石墨主题，同步状态栏、导航区与全部界面';
+  }
+
+  private languageSummarySubtitle(): string {
+    if (this.languagePreference === 'zh-Hant') {
+      return '已選擇繁體中文（已同步標籤、核心狀態與通知文案，多語資源待真機系統語言切換驗證）';
+    }
+    if (this.languagePreference === 'en') {
+      return 'English selected (tabs, status & notifications aligned; full system locale switch pending device verification)';
+    }
+    if (this.languagePreference === 'zh-Hans') {
+      return '已固定简体中文显示，支持简体中文、繁體中文与 English 即时切换';
+    }
+    return '跟随系统语言，支持简体中文 / 繁體中文 / English 即时切换并持久化';
   }
 
   private confirmClearPrompt(kind: ClearConfirmKind): string {
@@ -109,6 +126,26 @@ export struct SettingsTabView {
       })
   }
 
+  @Builder
+  private buildLanguageOptionPill(label: string, target: AppLanguagePreference) {
+    Text(label)
+      .fontSize(11)
+      .fontWeight(this.languagePreference === target ? 600 : FontWeight.Normal)
+      .fontColor(this.languagePreference === target ? this.palette().textOnAccent : this.palette().textMuted)
+      .textAlign(TextAlign.Center)
+      .constraintSize({ minHeight: 40 })
+      .backgroundColor(this.languagePreference === target ? this.palette().segmentedActiveBg : Color.Transparent)
+      .borderRadius(ThemeMetrics.PILL_RADIUS)
+      .layoutWeight(1)
+      .animation({ duration: 200, curve: Curve.FastOutSlowIn })
+      .accessibilityText(`切换显示语言为${label}`)
+      .onClick(() => {
+        if (this.languagePreference !== target) {
+          this.onSelectLanguagePreference(target);
+        }
+      })
+  }
+
   build() {
     Column() {
       // Flagship Header
@@ -136,9 +173,9 @@ export struct SettingsTabView {
               .borderRadius(ThemeMetrics.INNER_RADIUS)
           }
 
-          // Section 1: Appearance Theme Selector (跟随系统 / 浅色 / 深色) in a unified segmented track
+          // Section 1: Appearance Theme & Language Selector
           Column({ space: 6 }) {
-            this.buildSectionEyebrow('外观显示')
+            this.buildSectionEyebrow('外观与语言')
 
             Column({ space: 12 }) {
               Column({ space: 3 }) {
@@ -158,6 +195,32 @@ export struct SettingsTabView {
                 this.buildThemeOptionPill('跟随系统', 'system')
                 this.buildThemeOptionPill('浅色', 'light')
                 this.buildThemeOptionPill('深色', 'dark')
+              }
+              .width('100%')
+              .padding(4)
+              .backgroundColor(this.palette().segmentedTrackBg)
+              .borderRadius(14)
+
+              Divider().color(this.palette().dividerColor).strokeWidth(0.5)
+
+              Column({ space: 3 }) {
+                Text('界面显示语言')
+                  .fontSize(15)
+                  .fontWeight(600)
+                  .fontColor(this.palette().textPrimary)
+                Text(this.languageSummarySubtitle())
+                  .fontSize(12)
+                  .lineHeight(17)
+                  .fontColor(this.palette().textMuted)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .width('100%')
+
+              Row({ space: 4 }) {
+                this.buildLanguageOptionPill('跟随系统', 'system')
+                this.buildLanguageOptionPill('简体中文', 'zh-Hans')
+                this.buildLanguageOptionPill('繁體中文', 'zh-Hant')
+                this.buildLanguageOptionPill('English', 'en')
               }
               .width('100%')
               .padding(4)
@@ -415,6 +478,23 @@ export struct SettingsTabView {
               }
               .width('100%')
               .alignItems(VerticalAlign.Center)
+
+              Row({ space: 10 }) {
+                this.buildStatusIndicatorDot(this.palette().primaryBlue, this.palette().iconWellBlueBg)
+                Column({ space: 2 }) {
+                  Text('桌面卡片与实况窗')
+                    .fontSize(13)
+                    .fontColor(this.palette().textSecondary)
+                  Text(this.quickSurfaceStatusText)
+                    .fontSize(11)
+                    .lineHeight(16)
+                    .fontColor(this.palette().textMuted)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Top)
             }
             .width('100%')
             .padding(ThemeMetrics.CARD_PAD)

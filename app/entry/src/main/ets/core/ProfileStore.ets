@@ -84,6 +84,9 @@ export interface StoredSubscriptionMeta {
   downloadBytes?: number;
   totalBytes?: number;
   expireAtSec?: number;
+  autoRefreshEnabled?: boolean;
+  autoRefreshIntervalHours?: number;
+  lastAutoRefreshAttemptAtMs?: number;
 }
 
 export interface SubscriptionRefreshDiff {
@@ -410,10 +413,25 @@ export class ProfileStore {
         uploadBytes: s.uploadBytes,
         downloadBytes: s.downloadBytes,
         totalBytes: s.totalBytes,
-        expireAtSec: s.expireAtSec
+        expireAtSec: s.expireAtSec,
+        autoRefreshEnabled: s.autoRefreshEnabled === true,
+        autoRefreshIntervalHours: s.autoRefreshIntervalHours !== undefined && s.autoRefreshIntervalHours > 0
+          ? s.autoRefreshIntervalHours
+          : 24,
+        lastAutoRefreshAttemptAtMs: s.lastAutoRefreshAttemptAtMs !== undefined ? s.lastAutoRefreshAttemptAtMs : 0
       });
     }
     return out;
+  }
+
+  public getSubscriptionMeta(sourceId: string): StoredSubscriptionMeta | null {
+    const all: Array<StoredSubscriptionMeta> = this.listSubscriptions();
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].sourceId === sourceId) {
+        return all[i];
+      }
+    }
+    return null;
   }
 
   public getExistingDedupHashes(): Set<string> {
@@ -728,6 +746,21 @@ export class ProfileStore {
       };
     }
 
+    let priorAutoRefreshEnabled: boolean = false;
+    let priorAutoRefreshIntervalHours: number = 24;
+    let priorLastAutoRefreshAttemptAtMs: number = 0;
+    for (let i = 0; i < this.subscriptions.length; i++) {
+      if (this.subscriptions[i].sourceId === sourceId) {
+        priorAutoRefreshEnabled = this.subscriptions[i].autoRefreshEnabled === true;
+        priorAutoRefreshIntervalHours = this.subscriptions[i].autoRefreshIntervalHours !== undefined &&
+          this.subscriptions[i].autoRefreshIntervalHours > 0
+          ? this.subscriptions[i].autoRefreshIntervalHours
+          : 24;
+        priorLastAutoRefreshAttemptAtMs = this.subscriptions[i].lastAutoRefreshAttemptAtMs ?? 0;
+        break;
+      }
+    }
+
     const safeSubName: string = ProfileImportParser.sanitizeDisplayName(
       sourceName,
       `订阅 · ${urlCheck.maskedHost}`
@@ -738,7 +771,10 @@ export class ProfileStore {
       maskedHost: urlCheck.maskedHost,
       hasSavedUrlInVault: saveUrlForRefresh,
       lastUpdatedAtMs: now,
-      nodeCount: importedCount + updatedCount
+      nodeCount: importedCount + updatedCount,
+      autoRefreshEnabled: saveUrlForRefresh ? priorAutoRefreshEnabled : false,
+      autoRefreshIntervalHours: priorAutoRefreshIntervalHours,
+      lastAutoRefreshAttemptAtMs: priorLastAutoRefreshAttemptAtMs
     };
     if (quotaInfo !== undefined) {
       subMeta.uploadBytes = quotaInfo.uploadBytes;
@@ -807,6 +843,42 @@ export class ProfileStore {
       errorCode: '',
       errorMessage: ''
     };
+  }
+
+  public setSubscriptionAutoRefresh(
+    sourceId: string,
+    enabled: boolean,
+    intervalHours?: number
+  ): boolean {
+    for (let i = 0; i < this.subscriptions.length; i++) {
+      if (this.subscriptions[i].sourceId === sourceId) {
+        if (enabled && !this.subscriptions[i].hasSavedUrlInVault) {
+          return false;
+        }
+        this.subscriptions[i].autoRefreshEnabled = enabled;
+        if (intervalHours !== undefined && Number.isFinite(intervalHours) && intervalHours >= 1) {
+          const clamped: number = Math.min(168, Math.max(1, Math.floor(intervalHours)));
+          this.subscriptions[i].autoRefreshIntervalHours = clamped;
+        } else if (
+          this.subscriptions[i].autoRefreshIntervalHours === undefined ||
+          (this.subscriptions[i].autoRefreshIntervalHours as number) < 1
+        ) {
+          this.subscriptions[i].autoRefreshIntervalHours = 24;
+        }
+        return this.persist();
+      }
+    }
+    return false;
+  }
+
+  public markSubscriptionAutoRefreshAttempt(sourceId: string, attemptedAtMs: number = Date.now()): boolean {
+    for (let i = 0; i < this.subscriptions.length; i++) {
+      if (this.subscriptions[i].sourceId === sourceId) {
+        this.subscriptions[i].lastAutoRefreshAttemptAtMs = attemptedAtMs;
+        return this.persist();
+      }
+    }
+    return false;
   }
 
   public loadSubscriptionUrlFromVault(sourceId: string): string | null {

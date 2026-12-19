@@ -1,3 +1,8 @@
+import type {
+  ClashCompatibilityPreview,
+  ClashGroupPreviewItem,
+  ClashRulePreviewItem
+} from '../core/AirportSubscriptionParser';
 import type { AppThemeMode } from '../core/AppSettingsStore';
 import { ImportPreviewGuard } from '../core/ImportPreviewGuard';
 import type { ImportRequestToken } from '../core/ImportPreviewGuard';
@@ -17,6 +22,8 @@ import type {
   SubscriptionQuotaInfo,
   SubscriptionRefreshDiff
 } from '../core/ProfileStore';
+import { SubscriptionQuotaEvaluator } from '../core/SubscriptionQuotaEvaluator';
+import type { SubscriptionQuotaEvaluation } from '../core/SubscriptionQuotaEvaluator';
 import { ClientFormatters, ThemeColors, ThemeMetrics } from './ThemeTokens';
 import type { ThemePalette } from './ThemeTokens';
 
@@ -35,10 +42,15 @@ export struct ProfilesTabView {
   @Prop isSwitchingProfile: boolean = false;
   @Prop isDeletingBusy: boolean = false;
   @Prop checkingLatencyProfileId: string = '';
+  @Prop batchLatencyRunning: boolean = false;
+  @Prop batchLatencyProgressText: string = '';
   @Prop pendingRefreshDiff: SubscriptionRefreshDiff | null = null;
+  @Prop pendingRefreshAffectedApps: Array<string> = [];
   @Prop statusBannerText: string = '';
   @Prop statusBannerIsError: boolean = false;
   @Prop existingDedupHashes: Array<string> = [];
+  @Prop existingDirectDomains: Array<string> = [];
+  @Prop existingProxyDomains: Array<string> = [];
 
   onSearchChange: (q: string) => void = () => {};
   onCycleSortMode: () => void = () => {};
@@ -46,12 +58,16 @@ export struct ProfilesTabView {
   onSelectProfile: (profileId: string) => void = () => {};
   onToggleFavoriteProfile: (profileId: string) => void = () => {};
   onCheckProfileLatency: (profileId: string) => void = () => {};
+  onStartBatchLatencyTest: (profileIds: Array<string>, scopeLabel: string) => void = () => {};
+  onCancelBatchLatencyTest: () => void = () => {};
   onRenameProfile: (profileId: string, newName: string) => void = () => {};
   onDeleteProfile: (profileId: string) => void = () => {};
   onRefreshSubscription: (sourceId: string) => void = () => {};
+  onToggleSubscriptionAutoRefresh: (sourceId: string, enabled: boolean) => void = () => {};
   onConfirmSubscriptionRefresh: () => void = () => {};
   onCancelSubscriptionRefresh: () => void = () => {};
   onDeleteSubscription: (sourceId: string) => void = () => {};
+  onImportClashCompatibleRules: (directDomains: Array<string>, proxyDomains: Array<string>) => void = () => {};
   onToggleImportModal: (open: boolean) => void = () => {};
   onPrivacyModeChanged: (enabled: boolean) => void = () => {};
   onRequestQrScan: (
@@ -87,6 +103,8 @@ export struct ProfilesTabView {
   @State private subNameInput: string = '';
   // Default FALSE: never persist subscription URL in vault unless user explicitly opts in
   @State private saveSubUrlInVault: boolean = false;
+  // Default FALSE: never auto-import Clash domain rules unless user explicitly opts in
+  @State private importClashRulesOptIn: boolean = false;
   @State private pendingHttpsUrl: string = '';
   @State private pendingQuotaInfo: SubscriptionQuotaInfo | undefined = undefined;
   @State private resolvedSaveKind: ImportSourceKind = 'single_uri';
@@ -123,6 +141,7 @@ export struct ProfilesTabView {
 
   aboutToDisappear(): void {
     this.clearImportForm();
+    this.onCancelBatchLatencyTest();
     this.onPrivacyModeChanged(false);
   }
 
@@ -163,6 +182,7 @@ export struct ProfilesTabView {
     this.maskSensitiveInput = true;
     this.subNameInput = '';
     this.saveSubUrlInVault = false;
+    this.importClashRulesOptIn = false;
     this.pendingHttpsUrl = '';
     this.pendingQuotaInfo = undefined;
     this.resolvedSaveKind = 'single_uri';
@@ -220,27 +240,35 @@ export struct ProfilesTabView {
     return `${hh}:${mm}`;
   }
 
+  private evaluateQuota(
+    uploadBytes: number | undefined,
+    downloadBytes: number | undefined,
+    totalBytes: number | undefined,
+    expireAtSec: number | undefined
+  ): SubscriptionQuotaEvaluation {
+    return SubscriptionQuotaEvaluator.evaluate({
+      uploadBytes: uploadBytes,
+      downloadBytes: downloadBytes,
+      totalBytes: totalBytes,
+      expireAtSec: expireAtSec
+    });
+  }
+
   private formatQuotaSummaryLine(
     uploadBytes: number | undefined,
     downloadBytes: number | undefined,
     totalBytes: number | undefined,
     expireAtSec: number | undefined
   ): string {
-    const parts: Array<string> = [];
-    const usedBytes: number = Math.max(0, uploadBytes ?? 0) + Math.max(0, downloadBytes ?? 0);
-    if (totalBytes !== undefined && totalBytes > 0) {
-      parts.push(`流量已用 ${ClientFormatters.formatBytes(usedBytes)} / ${ClientFormatters.formatBytes(totalBytes)}`);
-    } else if (usedBytes > 0) {
-      parts.push(`累计已用 ${ClientFormatters.formatBytes(usedBytes)}`);
+    const hasAnyField: boolean =
+      (uploadBytes !== undefined && uploadBytes >= 0) ||
+      (downloadBytes !== undefined && downloadBytes >= 0) ||
+      (totalBytes !== undefined && totalBytes > 0) ||
+      (expireAtSec !== undefined && expireAtSec > 0);
+    if (!hasAnyField) {
+      return '';
     }
-    if (expireAtSec !== undefined && expireAtSec > 0) {
-      const d: Date = new Date(expireAtSec * 1000);
-      const yyyy: number = d.getFullYear();
-      const mo: string = (d.getMonth() + 1) < 10 ? `0${d.getMonth() + 1}` : `${d.getMonth() + 1}`;
-      const dd: string = d.getDate() < 10 ? `0${d.getDate()}` : `${d.getDate()}`;
-      parts.push(`到期 ${yyyy}-${mo}-${dd}`);
-    }
-    return parts.join(' · ');
+    return this.evaluateQuota(uploadBytes, downloadBytes, totalBytes, expireAtSec).summaryLineZh;
   }
 
   private computeQuotaRatioPercent(
@@ -248,12 +276,107 @@ export struct ProfilesTabView {
     downloadBytes: number | undefined,
     totalBytes: number | undefined
   ): number {
-    if (totalBytes === undefined || totalBytes <= 0) {
+    const evalRes: SubscriptionQuotaEvaluation = this.evaluateQuota(uploadBytes, downloadBytes, totalBytes, undefined);
+    if (!evalRes.hasQuotaData) {
       return -1;
     }
-    const usedBytes: number = Math.max(0, uploadBytes ?? 0) + Math.max(0, downloadBytes ?? 0);
-    const pct: number = Math.round((usedBytes / totalBytes) * 100);
-    return Math.min(100, Math.max(2, pct));
+    return Math.min(100, Math.max(2, evalRes.usedPercent));
+  }
+
+  private getCurrentVisibleProfileIds(): Array<string> {
+    const out: Array<string> = [];
+    for (let i = 0; i < this.profiles.length; i++) {
+      out.push(this.profiles[i].profileId);
+    }
+    return out;
+  }
+
+  private getProfileIdsForSubscription(sourceId: string): Array<string> {
+    const out: Array<string> = [];
+    for (let i = 0; i < this.profiles.length; i++) {
+      if (this.profiles[i].sourceId === sourceId) {
+        out.push(this.profiles[i].profileId);
+      }
+    }
+    return out;
+  }
+
+  private getReconciledClashCompatibility(): ClashCompatibilityPreview | null {
+    if (this.previewResult === null || this.previewResult.clashCompatibility === undefined) {
+      return null;
+    }
+    const compat: ClashCompatibilityPreview = this.previewResult.clashCompatibility;
+    if (!compat.hasProxyGroups && !compat.hasRules) {
+      return null;
+    }
+    return ProfileImportParser.reconcileClashCompatibilityWithExisting(
+      compat,
+      this.existingDirectDomains,
+      this.existingProxyDomains
+    );
+  }
+
+  private getReconciledClashSkippedRules(): Array<ClashRulePreviewItem> {
+    const compat: ClashCompatibilityPreview | null = this.getReconciledClashCompatibility();
+    if (compat === null) {
+      return [];
+    }
+    const out: Array<ClashRulePreviewItem> = [];
+    for (let i = 0; i < compat.rules.length; i++) {
+      if (!compat.rules[i].importable || compat.rules[i].conflictsWithExisting) {
+        out.push(compat.rules[i]);
+      }
+      if (out.length >= 6) {
+        break;
+      }
+    }
+    return out;
+  }
+
+  private getReconciledClashGroups(): Array<ClashGroupPreviewItem> {
+    const compat: ClashCompatibilityPreview | null = this.getReconciledClashCompatibility();
+    if (compat === null) {
+      return [];
+    }
+    return compat.groups.slice(0, 6);
+  }
+
+  private hasImportableClashDomains(): boolean {
+    const compat: ClashCompatibilityPreview | null = this.getReconciledClashCompatibility();
+    if (compat === null) {
+      return false;
+    }
+    return compat.importableDirectDomains.length + compat.importableProxyDomains.length > 0;
+  }
+
+  private getClashCompatSummary(): string {
+    const compat: ClashCompatibilityPreview | null = this.getReconciledClashCompatibility();
+    return compat !== null ? compat.summaryZh : '';
+  }
+
+  private getClashCompatWarnings(): Array<string> {
+    const compat: ClashCompatibilityPreview | null = this.getReconciledClashCompatibility();
+    return compat !== null ? compat.warnings.slice(0, 3) : [];
+  }
+
+  private formatQuotaWarningBadge(sub: StoredSubscriptionMeta): string {
+    const evalRes: SubscriptionQuotaEvaluation = this.evaluateQuota(
+      sub.uploadBytes,
+      sub.downloadBytes,
+      sub.totalBytes,
+      sub.expireAtSec
+    );
+    return evalRes.warningBadgeZh;
+  }
+
+  private isQuotaCritical(sub: StoredSubscriptionMeta): boolean {
+    const evalRes: SubscriptionQuotaEvaluation = this.evaluateQuota(
+      sub.uploadBytes,
+      sub.downloadBytes,
+      sub.totalBytes,
+      sub.expireAtSec
+    );
+    return evalRes.quotaStatus === 'exhausted' || evalRes.expiryStatus === 'expired';
   }
 
   private protocolBadgeLetter(item: StoredProfileMeta): string {
@@ -540,6 +663,10 @@ export struct ProfilesTabView {
     if (this.previewResult === null || !this.previewResult.valid || this.previewResult.candidates.length === 0) {
       return;
     }
+    const clashCompat: ClashCompatibilityPreview | null = this.getReconciledClashCompatibility();
+    const shouldImportClashRules: boolean = this.importClashRulesOptIn &&
+      clashCompat !== null &&
+      (clashCompat.importableDirectDomains.length > 0 || clashCompat.importableProxyDomains.length > 0);
     let ok: boolean = false;
     if (this.resolvedSaveKind === 'https_subscription' && this.pendingHttpsUrl.length > 0) {
       ok = this.onCommitSubscriptionCandidates(
@@ -553,6 +680,12 @@ export struct ProfilesTabView {
       ok = this.onCommitParsedCandidates(this.previewResult.candidates, this.resolvedSaveKind);
     }
     if (ok) {
+      if (shouldImportClashRules && clashCompat !== null) {
+        this.onImportClashCompatibleRules(
+          clashCompat.importableDirectDomains,
+          clashCompat.importableProxyDomains
+        );
+      }
       this.clearImportForm();
       this.onToggleImportModal(false);
     }
@@ -634,6 +767,18 @@ export struct ProfilesTabView {
 
       if (diff.selectedProfileWillBeRemoved) {
         Text('注意：当前选中的节点将被此次更新移除；若当前正在连接，确认前请先断开或切换节点。提交失败时将自动恢复原凭据与可用配置。')
+          .fontSize(11)
+          .lineHeight(17)
+          .fontColor(this.palette().warnAmber)
+          .width('100%')
+          .padding(10)
+          .backgroundColor(this.palette().warnBg)
+          .border({ width: 1, color: this.palette().warnBorder })
+          .borderRadius(ThemeMetrics.PILL_RADIUS)
+      }
+
+      if (this.pendingRefreshAffectedApps.length > 0) {
+        Text(`受影响的应用指定节点：${this.pendingRefreshAffectedApps.join('、')}（确认后若其节点被移除，将自动改回跟随主节点；取消则保留原绑定）`)
           .fontSize(11)
           .lineHeight(17)
           .fontColor(this.palette().warnAmber)
@@ -1066,6 +1211,88 @@ export struct ProfilesTabView {
                 .width('100%')
             }
 
+            // Clash proxy-groups & rules compatibility preview (opt-in OFF by default; never silently changes egress)
+            if (this.getReconciledClashCompatibility() !== null) {
+              Column({ space: 6 }) {
+                Text('Clash 策略组与规则兼容预览')
+                  .fontSize(12)
+                  .fontWeight(600)
+                  .fontColor(this.palette().textPrimary)
+                  .width('100%')
+                Text(this.getClashCompatSummary())
+                  .fontSize(11)
+                  .lineHeight(16)
+                  .fontColor(this.palette().glowBlue)
+                  .width('100%')
+
+                ForEach(this.getReconciledClashGroups(), (grp: ClashGroupPreviewItem, gIdx: number) => {
+                  Text(`• 分组「${grp.name}」(${grp.groupType}，${grp.memberCount} 项)：${grp.reason}`)
+                    .fontSize(10)
+                    .lineHeight(15)
+                    .fontColor(grp.importable ? this.palette().textSecondary : this.palette().warnAmber)
+                    .width('100%')
+                }, (grp: ClashGroupPreviewItem, gIdx: number) => `cgrp_${gIdx}_${grp.name}`)
+
+                ForEach(this.getClashCompatWarnings(), (cw: string, cwIdx: number) => {
+                  Text(`注意：${cw}`)
+                    .fontSize(10)
+                    .lineHeight(15)
+                    .fontColor(this.palette().warnAmber)
+                    .width('100%')
+                }, (cw: string, cwIdx: number) => `cw_${cwIdx}_${cw}`)
+
+                if (this.getReconciledClashSkippedRules().length > 0) {
+                  Column({ space: 2 }) {
+                    Text('已跳过或冲突的规则（节选）：')
+                      .fontSize(10)
+                      .fontWeight(600)
+                      .fontColor(this.palette().textMuted)
+                      .width('100%')
+                    ForEach(this.getReconciledClashSkippedRules(), (cr: ClashRulePreviewItem, rIdx: number) => {
+                      Text(`• ${cr.ruleType}${cr.pattern.length > 0 ? `,${cr.pattern}` : ''}：${cr.conflictsWithExisting ? cr.conflictDetail : cr.reason}`)
+                        .fontSize(10)
+                        .lineHeight(15)
+                        .fontColor(cr.conflictsWithExisting ? this.palette().errorRed : this.palette().textMuted)
+                        .width('100%')
+                    }, (cr: ClashRulePreviewItem, rIdx: number) => `cr_${rIdx}_${cr.rawLine}`)
+                  }
+                  .width('100%')
+                }
+
+                if (this.hasImportableClashDomains()) {
+                  Row({ space: 8 }) {
+                    Column({ space: 2 }) {
+                      Text('同时导入兼容的网站规则（默认关闭）')
+                        .fontSize(11)
+                        .fontWeight(600)
+                        .fontColor(this.palette().textPrimary)
+                      Text('仅追加无冲突的 DOMAIN / DOMAIN-SUFFIX 规则，不覆盖现有手动规则，不切换当前出站节点。')
+                        .fontSize(10)
+                        .lineHeight(15)
+                        .fontColor(this.palette().textMuted)
+                    }
+                    .alignItems(HorizontalAlign.Start)
+                    .layoutWeight(1)
+
+                    Toggle({ type: ToggleType.Switch, isOn: this.importClashRulesOptIn })
+                      .selectedColor(this.palette().primaryBlue)
+                      .accessibilityText('是否导入兼容的 Clash 域名规则')
+                      .onChange((on: boolean) => {
+                        this.importClashRulesOptIn = on;
+                      })
+                  }
+                  .width('100%')
+                  .padding({ top: 4 })
+                  .alignItems(VerticalAlign.Center)
+                }
+              }
+              .width('100%')
+              .padding(10)
+              .backgroundColor(this.palette().bgCard)
+              .border({ width: 1, color: this.palette().borderHairline })
+              .borderRadius(ThemeMetrics.PILL_RADIUS)
+            }
+
             Button(`确认安全保存（${this.previewResult.candidates.length} 条）`)
               .width('100%')
               .constraintSize({ minHeight: 46 })
@@ -1352,8 +1579,54 @@ export struct ProfilesTabView {
             .onClick(() => {
               this.onToggleAvailableOnly(!this.availableOnly);
             })
+
+          Button(this.batchLatencyRunning ? '停止测速' : '批量测速')
+            .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+            .fontSize(12)
+            .fontWeight(600)
+            .fontColor(this.batchLatencyRunning ? this.palette().errorRed : this.palette().glowBlue)
+            .backgroundColor(this.batchLatencyRunning ? this.palette().errorBg : this.palette().activeBlueBg)
+            .border({
+              width: 1,
+              color: this.batchLatencyRunning ? this.palette().errorBorder : this.palette().primaryBlue
+            })
+            .borderRadius(ThemeMetrics.INNER_RADIUS)
+            .enabled(this.batchLatencyRunning || (this.profiles.length > 0 && !this.isDeletingBusy))
+            .accessibilityText(this.batchLatencyRunning ? '取消当前批量 TCP 延迟检测' : '对当前列表节点执行批量 TCP 延迟检测')
+            .onClick(() => {
+              if (this.batchLatencyRunning) {
+                this.onCancelBatchLatencyTest();
+              } else {
+                this.onStartBatchLatencyTest(this.getCurrentVisibleProfileIds(), '当前列表');
+              }
+            })
         }
         .width('100%')
+
+        if (this.batchLatencyRunning && this.batchLatencyProgressText.length > 0) {
+          Row({ space: 8 }) {
+            Text(this.batchLatencyProgressText)
+              .fontSize(11)
+              .lineHeight(16)
+              .fontColor(this.palette().glowBlue)
+              .layoutWeight(1)
+            Button('取消')
+              .constraintSize({ minHeight: 36 })
+              .fontSize(11)
+              .fontColor(this.palette().errorRed)
+              .backgroundColor(this.palette().errorBg)
+              .borderRadius(ThemeMetrics.PILL_RADIUS)
+              .onClick(() => {
+                this.onCancelBatchLatencyTest();
+              })
+          }
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .backgroundColor(this.palette().activeBlueBg)
+          .border({ width: 1, color: this.palette().primaryBlue })
+          .borderRadius(ThemeMetrics.INNER_RADIUS)
+          .alignItems(VerticalAlign.Center)
+        }
       }
       .width('100%')
       .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, bottom: 10 })
@@ -1381,7 +1654,7 @@ export struct ProfilesTabView {
             this.buildImportPanel()
           }
 
-          // Saved HTTPS Subscriptions Section (with airport quota bar & 2-step delete confirmation)
+          // Saved HTTPS Subscriptions Section (with honest quota remaining/expiry badges, per-group TCP test, opt-in auto-refresh & 2-step delete confirmation)
           if (this.subscriptions.length > 0) {
             Column({ space: 8 }) {
               Text(`已保存订阅来源（${this.subscriptions.length}）`)
@@ -1393,7 +1666,7 @@ export struct ProfilesTabView {
 
               ForEach(this.subscriptions, (sub: StoredSubscriptionMeta) => {
                 Column({ space: 10 }) {
-                  Row({ space: 10 }) {
+                  Row({ space: 8 }) {
                     Column({ space: 3 }) {
                       Text(sub.name)
                         .fontSize(14)
@@ -1410,6 +1683,22 @@ export struct ProfilesTabView {
                     }
                     .alignItems(HorizontalAlign.Start)
                     .layoutWeight(1)
+
+                    if (this.getProfileIdsForSubscription(sub.sourceId).length > 0) {
+                      Button('测本组')
+                        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                        .fontSize(11)
+                        .fontWeight(600)
+                        .fontColor(this.palette().textSecondary)
+                        .backgroundColor(this.palette().bgCardSubtle)
+                        .border({ width: 1, color: this.palette().borderHairline })
+                        .borderRadius(ThemeMetrics.PILL_RADIUS)
+                        .enabled(!this.batchLatencyRunning && !this.isDeletingBusy)
+                        .accessibilityText(`对订阅 ${sub.name} 下节点执行批量 TCP 延迟检测`)
+                        .onClick(() => {
+                          this.onStartBatchLatencyTest(this.getProfileIdsForSubscription(sub.sourceId), sub.name);
+                        })
+                    }
 
                     if (sub.hasSavedUrlInVault) {
                       Button('检查更新')
@@ -1444,6 +1733,19 @@ export struct ProfilesTabView {
 
                   if (this.formatQuotaSummaryLine(sub.uploadBytes, sub.downloadBytes, sub.totalBytes, sub.expireAtSec).length > 0) {
                     Column({ space: 5 }) {
+                      if (this.formatQuotaWarningBadge(sub).length > 0) {
+                        Text(this.formatQuotaWarningBadge(sub))
+                          .fontSize(11)
+                          .fontWeight(600)
+                          .fontColor(this.isQuotaCritical(sub) ? this.palette().errorRed : this.palette().warnAmber)
+                          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                          .backgroundColor(this.isQuotaCritical(sub) ? this.palette().errorBg : this.palette().warnBg)
+                          .border({
+                            width: 1,
+                            color: this.isQuotaCritical(sub) ? this.palette().errorBorder : this.palette().warnBorder
+                          })
+                          .borderRadius(999)
+                      }
                       if (this.computeQuotaRatioPercent(sub.uploadBytes, sub.downloadBytes, sub.totalBytes) >= 0) {
                         Row() {
                           Column()
@@ -1467,7 +1769,39 @@ export struct ProfilesTabView {
                         .fontColor(this.palette().glowBlue)
                         .width('100%')
                     }
+                    .alignItems(HorizontalAlign.Start)
                     .width('100%')
+                  }
+
+                  if (sub.hasSavedUrlInVault) {
+                    Row({ space: 8 }) {
+                      Column({ space: 2 }) {
+                        Text('前台到期自动检查更新')
+                          .fontSize(11)
+                          .fontWeight(600)
+                          .fontColor(this.palette().textSecondary)
+                        Text('默认关闭；开启后仅在打开 App 且超过 24 小时检查一次，有变动先展示差异再由您确认。')
+                          .fontSize(10)
+                          .lineHeight(14)
+                          .fontColor(this.palette().textMuted)
+                      }
+                      .alignItems(HorizontalAlign.Start)
+                      .layoutWeight(1)
+
+                      Toggle({ type: ToggleType.Switch, isOn: sub.autoRefreshEnabled === true })
+                        .selectedColor(this.palette().primaryBlue)
+                        .accessibilityText(`订阅 ${sub.name} 前台到期自动检查更新开关`)
+                        .onChange((isOn: boolean) => {
+                          if (isOn !== (sub.autoRefreshEnabled === true)) {
+                            this.onToggleSubscriptionAutoRefresh(sub.sourceId, isOn);
+                          }
+                        })
+                    }
+                    .width('100%')
+                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                    .backgroundColor(this.palette().bgCardSubtle)
+                    .borderRadius(ThemeMetrics.PILL_RADIUS)
+                    .alignItems(VerticalAlign.Center)
                   }
 
                   if (this.confirmDeleteSubId === sub.sourceId) {
@@ -1517,7 +1851,7 @@ export struct ProfilesTabView {
                 .border({ width: 1, color: this.palette().borderHairline })
                 .borderRadius(ThemeMetrics.CARD_RADIUS)
                 .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-              }, (sub: StoredSubscriptionMeta) => `${sub.sourceId}_${sub.nodeCount}_${sub.lastUpdatedAtMs}`)
+              }, (sub: StoredSubscriptionMeta) => `${sub.sourceId}_${sub.nodeCount}_${sub.lastUpdatedAtMs}_${sub.autoRefreshEnabled === true ? 1 : 0}`)
             }
             .width('100%')
           }

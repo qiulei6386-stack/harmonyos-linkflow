@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "LinkFlow 原生安全網路連線管理用戶端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "LinkFlow 安全網路連線管理主介面"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "LinkFlow"
+    },
+    {
+      "name": "vpn_ext_desc",
+      "value": "LinkFlow 獨立 VPN 擴充與核心連線服務"
+    }
+  ]
+}

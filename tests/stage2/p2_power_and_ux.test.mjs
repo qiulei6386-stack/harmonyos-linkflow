@@ -49,6 +49,7 @@ before(async () => {
   const storagePath = transpileRelFile('core/FileStorageBackend.ets', tmpDir);
   const powerPath = transpileRelFile('core/PowerPolicyEngine.ets', tmpDir);
   const telPath = transpileRelFile('core/TelemetryMetrics.ets', tmpDir);
+  transpileRelFile('core/LocaleManager.ets', tmpDir);
   const settingsPath = transpileRelFile('core/AppSettingsStore.ets', tmpDir);
   transpileRelFile('core/AirportSubscriptionParser.ets', tmpDir);
   const parserPath = transpileRelFile('core/ProfileImportParser.ets', tmpDir);

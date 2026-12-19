@@ -1,4 +1,6 @@
 import type { JsonStorageBackend } from './FileStorageBackend';
+import { LocaleManager } from './LocaleManager';
+import type { AppLanguagePreference } from './LocaleManager';
 
 export const SETTINGS_STORAGE_KEY: string = 'linkflow_settings_v1.json';
 
@@ -14,6 +16,7 @@ export interface AppSettingsDocument {
   mtu: number;
   themePreference: AppThemePreference;
   themeMode: AppThemeMode;
+  languagePreference?: AppLanguagePreference;
   updatedAtMs: number;
 }
 
@@ -37,6 +40,7 @@ export class AppSettingsStore {
       mtu: 1400,
       themePreference: 'system',
       themeMode: 'dark',
+      languagePreference: 'system',
       updatedAtMs: 0
     };
   }
@@ -87,6 +91,7 @@ export class AppSettingsStore {
       const themeVal: AppThemeMode = pref === 'light'
         ? 'light'
         : (pref === 'dark' ? 'dark' : (parsed.themeMode === 'light' ? 'light' : 'dark'));
+      const langPref: AppLanguagePreference = LocaleManager.normalizePreference(parsed.languagePreference);
       this.state = {
         schemaVersion: 2,
         allowBackgroundRun: typeof parsed.allowBackgroundRun === 'boolean' ? parsed.allowBackgroundRun : defaults.allowBackgroundRun,
@@ -100,6 +105,7 @@ export class AppSettingsStore {
         mtu: mtuVal,
         themePreference: pref,
         themeMode: themeVal,
+        languagePreference: langPref,
         updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : 0
       };
     } catch (_err) {
@@ -118,6 +124,7 @@ export class AppSettingsStore {
       mtu: this.state.mtu,
       themePreference: this.state.themePreference,
       themeMode: this.state.themeMode,
+      languagePreference: this.state.languagePreference ?? 'system',
       updatedAtMs: this.state.updatedAtMs
     };
   }
@@ -162,6 +169,12 @@ export class AppSettingsStore {
     const resolved: AppThemeMode = mode === 'light' ? 'light' : 'dark';
     this.state.themePreference = resolved;
     this.state.themeMode = resolved;
+    this.persist();
+    return this.getSnapshot();
+  }
+
+  public setLanguagePreference(preference: AppLanguagePreference): AppSettingsDocument {
+    this.state.languagePreference = LocaleManager.normalizePreference(preference);
     this.persist();
     return this.getSnapshot();
   }

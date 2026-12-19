@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "LinkFlow native secure network connection client"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "LinkFlow secure network connection manager UI"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "LinkFlow"
+    },
+    {
+      "name": "vpn_ext_desc",
+      "value": "LinkFlow isolated VPN extension and core tunnel service"
+    }
+  ]
+}

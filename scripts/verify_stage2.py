@@ -543,6 +543,7 @@ def main() -> int:
         "manual_preset_vpn_e2e.test.mjs",
         "rc1_simplified_split_and_release_readiness.test.mjs",
         "p0_reconnect_toggle_and_power_sched.test.mjs",
+        "p1_everyday_features.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():

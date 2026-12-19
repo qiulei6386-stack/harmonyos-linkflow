@@ -13,9 +13,45 @@ export interface StructuredNodeEntry {
   failureReason: string;
 }
 
+export type ClashRuleMappedAction = 'direct' | 'proxy' | 'reject' | 'unsupported';
+
+export interface ClashGroupPreviewItem {
+  name: string;
+  groupType: string;
+  memberCount: number;
+  importable: boolean;
+  reason: string;
+}
+
+export interface ClashRulePreviewItem {
+  rawLine: string;
+  ruleType: string;
+  pattern: string;
+  target: string;
+  mappedAction: ClashRuleMappedAction;
+  importable: boolean;
+  reason: string;
+  conflictsWithExisting: boolean;
+  conflictDetail: string;
+}
+
+export interface ClashCompatibilityPreview {
+  hasProxyGroups: boolean;
+  hasRules: boolean;
+  groups: Array<ClashGroupPreviewItem>;
+  rules: Array<ClashRulePreviewItem>;
+  importableDirectDomains: Array<string>;
+  importableProxyDomains: Array<string>;
+  skippedRuleCount: number;
+  conflictCount: number;
+  summaryZh: string;
+  warnings: Array<string>;
+}
+
 export interface StructuredSubscriptionParseResult {
   matchedFormat: 'none' | 'clash_yaml' | 'singbox_json' | 'sip008_json';
   entries: Array<StructuredNodeEntry>;
+  clashCompatibility?: ClashCompatibilityPreview;
 }
 
 export interface QrDeepLinkUnwrapResult {
@@ -354,7 +390,8 @@ export class AirportSubscriptionParser {
     if (AirportSubscriptionParser.isClashYamlSubscription(text)) {
       return {
         matchedFormat: 'clash_yaml',
-        entries: AirportSubscriptionParser.parseClashYamlProxies(text)
+        entries: AirportSubscriptionParser.parseClashYamlProxies(text),
+        clashCompatibility: AirportSubscriptionParser.parseClashCompatibilityPreview(text)
       };
     }
     return {
@@ -364,17 +401,490 @@ export class AirportSubscriptionParser {
   }
 
   /**
+   * Parses Clash / Mihomo `proxy-groups:` and `rules:` sections into an honest, preview-first
+   * compatibility summary.
+   *
+   * Safety guarantees:
+   * - Only semantically safe `DOMAIN` / `DOMAIN-SUFFIX` rules targeting `DIRECT` or proxy groups
+   *   are marked importable; `MATCH`/`FINAL`/`RULE-SET`/`GEOIP`/`IP-CIDR`/`PROCESS-NAME`/`REJECT`
+   *   are explicitly skipped with clear reasons so nothing silently widens routing scope or switches egress.
+   * - Detects conflicts against existing manual direct/proxy domains and internal rule contradictions.
+   */
+  public static parseClashCompatibilityPreview(
+    yamlText: string,
+    existingDirectDomains: Array<string> = [],
+    existingProxyDomains: Array<string> = []
+  ): ClashCompatibilityPreview {
+    const lines: Array<string> = yamlText.replace(/^\uFEFF/, '').split(/\r?\n/);
+    const groups: Array<ClashGroupPreviewItem> = AirportSubscriptionParser.parseClashProxyGroups(lines);
+    const groupNamesUpper: Set<string> = new Set<string>();
+    for (let i = 0; i < groups.length; i++) {
+      groupNamesUpper.add(groups[i].name.trim().toUpperCase());
+    }
+
+    const rawRules: Array<string> = AirportSubscriptionParser.extractClashRuleLines(lines);
+    const hasProxyGroups: boolean = groups.length > 0;
+    const hasRules: boolean = rawRules.length > 0;
+
+    const existingDirectSet: Set<string> = new Set<string>();
+    for (let i = 0; i < existingDirectDomains.length; i++) {
+      const norm: string = existingDirectDomains[i].trim().toLowerCase().replace(/^\.+/, '');
+      if (norm.length > 0) {
+        existingDirectSet.add(norm);
+      }
+    }
+    const existingProxySet: Set<string> = new Set<string>();
+    for (let i = 0; i < existingProxyDomains.length; i++) {
+      const norm: string = existingProxyDomains[i].trim().toLowerCase().replace(/^\.+/, '');
+      if (norm.length > 0) {
+        existingProxySet.add(norm);
+      }
+    }
+
+    const rules: Array<ClashRulePreviewItem> = [];
+    const importableDirectDomains: Array<string> = [];
+    const importableProxyDomains: Array<string> = [];
+    const seenDirect: Set<string> = new Set<string>();
+    const seenProxy: Set<string> = new Set<string>();
+    const warnings: Array<string> = [];
+    let skippedRuleCount: number = 0;
+    let conflictCount: number = 0;
+    const MAX_PREVIEW_RULES: number = 200;
+    const MAX_IMPORTABLE_DOMAINS: number = 200;
+
+    for (let i = 0; i < rawRules.length; i++) {
+      const raw: string = rawRules[i];
+      const parts: Array<string> = raw.split(',').map((seg: string) => seg.trim());
+      const ruleType: string = parts.length > 0 ? parts[0].toUpperCase() : '';
+      const patternRaw: string = parts.length >= 2 ? parts[1] : '';
+      const targetRaw: string = parts.length >= 3 ? parts[2] : (parts.length === 2 ? parts[1] : '');
+      const targetUpper: string = targetRaw.toUpperCase();
+
+      let mappedAction: ClashRuleMappedAction = 'unsupported';
+      let importable: boolean = false;
+      let reason: string = '';
+      let conflictsWithExisting: boolean = false;
+      let conflictDetail: string = '';
+      let cleanDomain: string = '';
+
+      if (ruleType === 'DOMAIN' || ruleType === 'DOMAIN-SUFFIX') {
+        cleanDomain = patternRaw.trim().toLowerCase().replace(/^\.+/, '');
+        const validDomain: boolean = cleanDomain.length >= 3 &&
+          cleanDomain.length <= 253 &&
+          /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(cleanDomain);
+        if (!validDomain) {
+          mappedAction = 'unsupported';
+          importable = false;
+          reason = '域名格式不规范或包含通配符，已跳过';
+        } else if (targetUpper === 'DIRECT') {
+          mappedAction = 'direct';
+          importable = true;
+          reason = '可导入到“手动直连网站”';
+          if (existingProxySet.has(cleanDomain)) {
+            conflictsWithExisting = true;
+            conflictDetail = '与现有手动代理域名冲突';
+          } else if (seenProxy.has(cleanDomain)) {
+            conflictsWithExisting = true;
+            conflictDetail = '与同文件前面已出现的代理规则冲突（按先命中优先保留前者）';
+            importable = false;
+          }
+          if (importable && !seenDirect.has(cleanDomain)) {
+            if (importableDirectDomains.length < MAX_IMPORTABLE_DOMAINS) {
+              seenDirect.add(cleanDomain);
+              importableDirectDomains.push(cleanDomain);
+            } else {
+              importable = false;
+              reason = `直连域名超出单次导入上限 (${MAX_IMPORTABLE_DOMAINS})，已截断`;
+            }
+          }
+        } else if (targetUpper === 'REJECT' || targetUpper === 'REJECT-DROP' || targetUpper === 'PASS') {
+          mappedAction = 'reject';
+          importable = false;
+          reason = '暂不自动导入 REJECT/PASS 拦截规则，避免误阻断正常业务';
+        } else if (targetRaw.length > 0) {
+          mappedAction = 'proxy';
+          importable = true;
+          const targetDesc: string = targetUpper === 'PROXY' || groupNamesUpper.has(targetUpper)
+            ? `原策略组「${targetRaw}」`
+            : `策略「${targetRaw}」`;
+          reason = `可导入到“手动代理网站”（${targetDesc}将沿用当前所选节点，不静默切换出口）`;
+          if (existingDirectSet.has(cleanDomain)) {
+            conflictsWithExisting = true;
+            conflictDetail = '与现有手动直连域名冲突';
+          } else if (seenDirect.has(cleanDomain)) {
+            conflictsWithExisting = true;
+            conflictDetail = '与同文件前面已出现的直连规则冲突（按先命中优先保留前者）';
+            importable = false;
+          }
+          if (importable && !seenProxy.has(cleanDomain)) {
+            if (importableProxyDomains.length < MAX_IMPORTABLE_DOMAINS) {
+              seenProxy.add(cleanDomain);
+              importableProxyDomains.push(cleanDomain);
+            } else {
+              importable = false;
+              reason = `代理域名超出单次导入上限 (${MAX_IMPORTABLE_DOMAINS})，已截断`;
+            }
+          }
+        } else {
+          mappedAction = 'unsupported';
+          importable = false;
+          reason = '缺少目标动作，已跳过';
+        }
+      } else if (ruleType === 'MATCH' || ruleType === 'FINAL') {
+        mappedAction = 'unsupported';
+        importable = false;
+        reason = '暂不自动导入 MATCH/FINAL 兜底规则，防止静默改变默认出站策略';
+      } else if (ruleType === 'RULE-SET' || ruleType === 'SUB-RULE') {
+        mappedAction = 'unsupported';
+        importable = false;
+        reason = '暂不自动导入远程/外部 RULE-SET，避免未经确认引入未知规则';
+      } else if (ruleType === 'GEOIP' || ruleType === 'GEOSITE') {
+        mappedAction = 'unsupported';
+        importable = false;
+        reason = 'LinkFlow 已内置可校验本地国内直连路由表，忽略外部 GEOIP/GEOSITE 规则';
+      } else if (ruleType === 'IP-CIDR' || ruleType === 'IP-CIDR6' || ruleType === 'SRC-IP-CIDR' || ruleType === 'IP-ASN') {
+        mappedAction = 'unsupported';
+        importable = false;
+        reason = '暂不支持从 Clash 导入 IP/ASN 规则，保留现有局域网与国内 IP 边界';
+      } else if (ruleType === 'PROCESS-NAME' || ruleType === 'PROCESS-PATH' || ruleType === 'PROCESS-NAME-REGEX') {
+        mappedAction = 'unsupported';
+        importable = false;
+        reason = '桌面进程名规则不适用于 HarmonyOS 应用分流，已跳过';
+      } else if (ruleType === 'DOMAIN-KEYWORD' || ruleType === 'DOMAIN-REGEX') {
+        mappedAction = 'unsupported';
+        importable = false;
+        reason = '宽泛关键词/正则规则易误命中无关站点，暂不自动导入';
+      } else {
+        mappedAction = 'unsupported';
+        importable = false;
+        reason = `暂不支持 ${ruleType.length > 0 ? ruleType : '未知类型'} 规则，已跳过`;
+      }
+
+      if (!importable) {
+        skippedRuleCount += 1;
+      }
+      if (conflictsWithExisting) {
+        conflictCount += 1;
+      }
+      if (rules.length < MAX_PREVIEW_RULES) {
+        rules.push({
+          rawLine: Sanitizer.redactText(raw).substring(0, 120),
+          ruleType: ruleType,
+          pattern: cleanDomain.length > 0 ? cleanDomain : Sanitizer.redactText(patternRaw).substring(0, 64),
+          target: Sanitizer.redactText(targetRaw).substring(0, 48),
+          mappedAction: mappedAction,
+          importable: importable,
+          reason: reason,
+          conflictsWithExisting: conflictsWithExisting,
+          conflictDetail: conflictDetail
+        });
+      }
+    }
+
+    let hasAutoProbeGroup: boolean = false;
+    for (let i = 0; i < groups.length; i++) {
+      const gt: string = groups[i].groupType.toLowerCase();
+      if (gt === 'url-test' || gt === 'fallback' || gt === 'load-balance') {
+        hasAutoProbeGroup = true;
+        break;
+      }
+    }
+    if (hasAutoProbeGroup) {
+      warnings.push('检测到 Clash 自动测速/故障转移策略组：为保护续航，LinkFlow 不会自动启用后台定时测速或自动切换出口节点。');
+    }
+    if (conflictCount > 0) {
+      warnings.push(`有 ${conflictCount} 条 Clash 域名规则与现有手动规则或同文件规则存在冲突，导入规则默认关闭，确认前请核对。`);
+    }
+    if (rawRules.length > MAX_PREVIEW_RULES) {
+      warnings.push(`规则总数 ${rawRules.length} 条，预览列表仅展示前 ${MAX_PREVIEW_RULES} 条。`);
+    }
+
+    const totalImportableDomains: number = importableDirectDomains.length + importableProxyDomains.length;
+    const summaryParts: Array<string> = [];
+    if (hasProxyGroups) {
+      summaryParts.push(`识别 ${groups.length} 个策略组`);
+    }
+    if (hasRules) {
+      summaryParts.push(`可安全导入 ${totalImportableDomains} 条域名规则（直连 ${importableDirectDomains.length} / 代理 ${importableProxyDomains.length}），已跳过 ${skippedRuleCount} 条`);
+    }
+    if (conflictCount > 0) {
+      summaryParts.push(`${conflictCount} 条存在冲突`);
+    }
+
+    return {
+      hasProxyGroups: hasProxyGroups,
+      hasRules: hasRules,
+      groups: groups,
+      rules: rules,
+      importableDirectDomains: importableDirectDomains,
+      importableProxyDomains: importableProxyDomains,
+      skippedRuleCount: skippedRuleCount,
+      conflictCount: conflictCount,
+      summaryZh: summaryParts.length > 0 ? summaryParts.join(' · ') : '未检测到 Clash 策略组或分流规则',
+      warnings: warnings
+    };
+  }
+
+  /**
+   * Re-evaluates conflict markers of a parsed ClashCompatibilityPreview against the user's
+   * live manual direct/proxy domains without re-parsing the full YAML document.
+   */
+  public static reconcileClashCompatibilityWithExisting(
+    preview: ClashCompatibilityPreview,
+    existingDirectDomains: Array<string>,
+    existingProxyDomains: Array<string>
+  ): ClashCompatibilityPreview {
+    const existingDirectSet: Set<string> = new Set<string>();
+    for (let i = 0; i < existingDirectDomains.length; i++) {
+      const norm: string = existingDirectDomains[i].trim().toLowerCase().replace(/^\.+/, '');
+      if (norm.length > 0) {
+        existingDirectSet.add(norm);
+      }
+    }
+    const existingProxySet: Set<string> = new Set<string>();
+    for (let i = 0; i < existingProxyDomains.length; i++) {
+      const norm: string = existingProxyDomains[i].trim().toLowerCase().replace(/^\.+/, '');
+      if (norm.length > 0) {
+        existingProxySet.add(norm);
+      }
+    }
+
+    const updatedRules: Array<ClashRulePreviewItem> = [];
+    let conflictCount: number = 0;
+    for (let i = 0; i < preview.rules.length; i++) {
+      const r: ClashRulePreviewItem = preview.rules[i];
+      let conflicts: boolean = r.conflictsWithExisting;
+      let detail: string = r.conflictDetail;
+      if (r.mappedAction === 'direct' && existingProxySet.has(r.pattern)) {
+        conflicts = true;
+        detail = '与您当前的手动代理域名冲突';
+      } else if (r.mappedAction === 'proxy' && existingDirectSet.has(r.pattern)) {
+        conflicts = true;
+        detail = '与您当前的手动直连域名冲突';
+      }
+      if (conflicts) {
+        conflictCount += 1;
+      }
+      updatedRules.push({
+        rawLine: r.rawLine,
+        ruleType: r.ruleType,
+        pattern: r.pattern,
+        target: r.target,
+        mappedAction: r.mappedAction,
+        importable: r.importable,
+        reason: r.reason,
+        conflictsWithExisting: conflicts,
+        conflictDetail: detail
+      });
+    }
+
+    const warnings: Array<string> = preview.warnings.slice();
+    if (conflictCount > 0 && preview.conflictCount === 0) {
+      warnings.push(`有 ${conflictCount} 条 Clash 域名规则与您现有的手动直连/代理域名存在冲突，请确认后再导入。`);
+    }
+
+    return {
+      hasProxyGroups: preview.hasProxyGroups,
+      hasRules: preview.hasRules,
+      groups: preview.groups.slice(),
+      rules: updatedRules,
+      importableDirectDomains: preview.importableDirectDomains.slice(),
+      importableProxyDomains: preview.importableProxyDomains.slice(),
+      skippedRuleCount: preview.skippedRuleCount,
+      conflictCount: conflictCount,
+      summaryZh: preview.summaryZh,
+      warnings: warnings
+    };
+  }
+
+  private static parseClashProxyGroups(lines: Array<string>): Array<ClashGroupPreviewItem> {
+    let startIdx: number = -1;
+    let baseIndent: number = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const stripped: string = AirportSubscriptionParser.stripInlineYamlComment(lines[i]);
+      if (/^proxy-groups\s*:\s*$/i.test(stripped)) {
+        startIdx = i + 1;
+        baseIndent = AirportSubscriptionParser.leadingSpaces(lines[i]);
+        break;
+      }
+    }
+    if (startIdx < 0) {
+      return [];
+    }
+
+    const groups: Array<ClashGroupPreviewItem> = [];
+    let currentName: string = '';
+    let currentType: string = '';
+    let currentMembers: number = 0;
+    let inProxiesList: boolean = false;
+    let proxiesListIndent: number = -1;
+
+    const flushCurrent = (): void => {
+      if (currentName.length === 0) {
+        return;
+      }
+      const lowerType: string = currentType.toLowerCase();
+      let importable: boolean = false;
+      let reason: string = '';
+      if (lowerType === 'select') {
+        importable = true;
+        reason = '手动选择组：节点会导入到配置列表，不自动改变当前选中节点';
+      } else if (lowerType === 'url-test' || lowerType === 'fallback' || lowerType === 'load-balance') {
+        importable = true;
+        reason = `${lowerType} 策略组：节点可导入，但不自动开启后台周期测速以保护续航`;
+      } else if (lowerType === 'relay') {
+        importable = false;
+        reason = '暂不支持链式转发策略组 (relay)，已跳过';
+      } else {
+        importable = false;
+        reason = `暂不支持 ${currentType.length > 0 ? currentType : '未知'} 策略组类型`;
+      }
+      groups.push({
+        name: Sanitizer.redactText(currentName).substring(0, 48),
+        groupType: currentType.length > 0 ? currentType : 'unknown',
+        memberCount: currentMembers,
+        importable: importable,
+        reason: reason
+      });
+      currentName = '';
+      currentType = '';
+      currentMembers = 0;
+      inProxiesList = false;
+      proxiesListIndent = -1;
+    };
+
+    for (let i = startIdx; i < lines.length; i++) {
+      const rawLine: string = lines[i];
+      const noComment: string = AirportSubscriptionParser.stripInlineYamlComment(rawLine);
+      if (noComment.length === 0) {
+        continue;
+      }
+      const indent: number = AirportSubscriptionParser.leadingSpaces(rawLine);
+      if (indent <= baseIndent && !noComment.startsWith('-')) {
+        break;
+      }
+
+      if (noComment.startsWith('- ')) {
+        const afterDash: string = noComment.substring(2).trim();
+        if (inProxiesList && indent > proxiesListIndent && !afterDash.startsWith('name:') && !afterDash.startsWith('{')) {
+          currentMembers += 1;
+          continue;
+        }
+        flushCurrent();
+        if (afterDash.startsWith('{')) {
+          const inner: string = AirportSubscriptionParser.extractBalancedBraces(afterDash);
+          const pairs: Array<string> = AirportSubscriptionParser.splitTopLevelCommas(inner);
+          for (let p = 0; p < pairs.length; p++) {
+            const colon: number = AirportSubscriptionParser.findTopLevelColon(pairs[p]);
+            if (colon < 1) {
+              continue;
+            }
+            const k: string = pairs[p].substring(0, colon).trim().toLowerCase();
+            const v: string = pairs[p].substring(colon + 1).trim();
+            if (k === 'name') {
+              currentName = AirportSubscriptionParser.unquoteYamlScalar(v);
+            } else if (k === 'type') {
+              currentType = AirportSubscriptionParser.unquoteYamlScalar(v);
+            } else if (k === 'proxies' && v.startsWith('[') && v.endsWith(']')) {
+              const items: Array<string> = AirportSubscriptionParser.splitTopLevelCommas(v.substring(1, v.length - 1));
+              currentMembers = items.filter((it: string) => it.trim().length > 0).length;
+            }
+          }
+          flushCurrent();
+          continue;
+        }
+        const colon: number = AirportSubscriptionParser.findTopLevelColon(afterDash);
+        if (colon > 0) {
+          const k: string = afterDash.substring(0, colon).trim().toLowerCase();
+          const v: string = AirportSubscriptionParser.unquoteYamlScalar(afterDash.substring(colon + 1));
+          if (k === 'name') {
+            currentName = v;
+          } else if (k === 'type') {
+            currentType = v;
+          }
+        }
+        continue;
+      }
+
+      const colon: number = AirportSubscriptionParser.findTopLevelColon(noComment);
+      if (colon > 0) {
+        const k: string = noComment.substring(0, colon).trim().toLowerCase();
+        const rawVal: string = noComment.substring(colon + 1).trim();
+        if (k === 'name') {
+          inProxiesList = false;
+          currentName = AirportSubscriptionParser.unquoteYamlScalar(rawVal);
+        } else if (k === 'type') {
+          inProxiesList = false;
+          currentType = AirportSubscriptionParser.unquoteYamlScalar(rawVal);
+        } else if (k === 'proxies') {
+          if (rawVal.startsWith('[') && rawVal.endsWith(']')) {
+            const items: Array<string> = AirportSubscriptionParser.splitTopLevelCommas(rawVal.substring(1, rawVal.length - 1));
+            currentMembers = items.filter((it: string) => it.trim().length > 0).length;
+            inProxiesList = false;
+          } else {
+            inProxiesList = true;
+            proxiesListIndent = indent;
+          }
+        } else {
+          inProxiesList = false;
+        }
+      }
+    }
+    flushCurrent();
+    return groups;
+  }
+
+  private static extractClashRuleLines(lines: Array<string>): Array<string> {
+    let startIdx: number = -1;
+    let baseIndent: number = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const stripped: string = AirportSubscriptionParser.stripInlineYamlComment(lines[i]);
+      if (/^rules\s*:\s*$/i.test(stripped)) {
+        startIdx = i + 1;
+        baseIndent = AirportSubscriptionParser.leadingSpaces(lines[i]);
+        break;
+      }
+    }
+    if (startIdx < 0) {
+      return [];
+    }
+
+    const out: Array<string> = [];
+    for (let i = startIdx; i < lines.length; i++) {
+      const rawLine: string = lines[i];
+      const noComment: string = AirportSubscriptionParser.stripInlineYamlComment(rawLine);
+      if (noComment.length === 0) {
+        continue;
+      }
+      const indent: number = AirportSubscriptionParser.leadingSpaces(rawLine);
+      if (indent <= baseIndent && !noComment.startsWith('-')) {
+        break;
+      }
+      if (noComment.startsWith('- ')) {
+        const entry: string = AirportSubscriptionParser.unquoteYamlScalar(noComment.substring(2));
+        if (entry.length > 0) {
+          out.push(entry);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
    * Parses standard airport `Subscription-Userinfo` header:
    * `upload=123456; download=789012; total=107374182400; expire=1798761600`
+   *
+   * Honesty rule: omitted `upload`, `download`, or `total` fields stay `-1` (unknown)
+   * rather than defaulting to `0`, so downstream quota UI never infers 100% remaining allowance.
    */
   public static parseSubscriptionUserinfo(headerValue: string): ParsedSubscriptionQuota | null {
     const cleaned: string = headerValue.trim();
     if (cleaned.length === 0) {
       return null;
     }
-    let upload: number = 0;
-    let download: number = 0;
-    let total: number = 0;
+    let upload: number = -1;
+    let download: number = -1;
+    let total: number = -1;
     let expire: number = 0;
     let foundAny: boolean = false;
     const parts: Array<string> = cleaned.split(';');

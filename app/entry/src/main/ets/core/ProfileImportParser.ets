@@ -1,6 +1,7 @@
 import { Sanitizer } from '../common/Sanitizer';
 import { AirportSubscriptionParser } from './AirportSubscriptionParser';
 import type {
+  ClashCompatibilityPreview,
   ParsedWsPathResult,
   QrDeepLinkUnwrapResult,
   StructuredNodeEntry,
@@ -52,6 +53,7 @@ export interface ProfileImportPreview {
   normalizedHttpsUrl?: string;
   maskedSubscriptionHost?: string;
   suggestedSubName?: string;
+  clashCompatibility?: ClashCompatibilityPreview;
 }
 
 export interface SubscriptionUrlValidation {
@@ -843,8 +845,21 @@ export class ProfileImportParser {
       truncatedCount: truncatedCount,
       errors: errors,
       warnings: warnings,
-      failureReasons: failureReasons
+      failureReasons: failureReasons,
+      clashCompatibility: structured.clashCompatibility
     };
+  }
+
+  public static reconcileClashCompatibilityWithExisting(
+    preview: ClashCompatibilityPreview,
+    existingDirectDomains: Array<string>,
+    existingProxyDomains: Array<string>
+  ): ClashCompatibilityPreview {
+    return AirportSubscriptionParser.reconcileClashCompatibilityWithExisting(
+      preview,
+      existingDirectDomains,
+      existingProxyDomains
+    );
   }
 
   public static buildManualCandidate(

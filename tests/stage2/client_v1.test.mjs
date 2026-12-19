@@ -72,6 +72,7 @@ before(async () => {
   transpileRelFile('core/PresetCardStatusFormatter.ets', tmpDir);
   const splitStorePath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
   const trafficStorePath = transpileRelFile('core/TrafficHistoryStore.ets', tmpDir);
+  transpileRelFile('core/LocaleManager.ets', tmpDir);
   const settingsStorePath = transpileRelFile('core/AppSettingsStore.ets', tmpDir);
   const switchPath = transpileRelFile('core/ProfileSwitchCoordinator.ets', tmpDir);
   const smPath = transpileRelFile('core/ConnectionStateMachine.ets', tmpDir);

@@ -79,6 +79,7 @@ before(async () => {
 
   const storagePath = transpileRelFile('core/FileStorageBackend.ets', tmpDir);
   const vaultPath = transpileRelFile('core/SecureCredentialVault.ets', tmpDir);
+  transpileRelFile('core/LocaleManager.ets', tmpDir);
   const settingsPath = transpileRelFile('core/AppSettingsStore.ets', tmpDir);
   const themePath = transpileRelFile('ui/ThemeTokens.ets', tmpDir);
   transpileRelFile('core/AirportSubscriptionParser.ets', tmpDir);
