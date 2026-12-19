@@ -26,7 +26,25 @@ let BackupMod;
 let AppSettingsMod;
 let LocaleMod;
 let SmartRoutingMod;
+let SplitTunnelStoreMod;
 let RoutePredictorMod;
+
+class MemoryStorage {
+  constructor() {
+    this.map = new Map();
+  }
+  readText(key) {
+    return this.map.has(key) ? this.map.get(key) : null;
+  }
+  writeText(key, value) {
+    this.map.set(key, value);
+    return true;
+  }
+  remove(key) {
+    this.map.delete(key);
+    return true;
+  }
+}
 
 function transpileRelFile(relPath, targetRoot) {
   const srcPath = path.join(ETS_ROOT, relPath);
@@ -163,6 +181,7 @@ before(async () => {
   AppSettingsMod = await import(pathToFileURL(path.join(tmpDir, 'core/AppSettingsStore.mjs')).href);
   LocaleMod = await import(pathToFileURL(path.join(tmpDir, 'core/LocaleManager.mjs')).href);
   SmartRoutingMod = await import(pathToFileURL(path.join(tmpDir, 'core/SmartRoutingRules.mjs')).href);
+  SplitTunnelStoreMod = await import(pathToFileURL(path.join(tmpDir, 'core/SplitTunnelStore.mjs')).href);
   RoutePredictorMod = await import(pathToFileURL(path.join(tmpDir, 'core/LocalRoutePredictor.mjs')).href);
 });
 
@@ -172,61 +191,49 @@ after(() => {
   }
 });
 
-describe('P1 #7a: Encrypted backup missing-node resolution & live-config drift re-check', () => {
-  it('detects missing app & service bindings, blocks stale preview on live drift, validates rebind targets, and applies per-binding resolutions while keeping confirmations stripped', () => {
+describe('P1 #7a: Encrypted backup missing-node resolution, canonical service bindings & multi-egress round-trip', () => {
+  it('verifies full SplitTunnelStore save -> export -> missing-node rebind -> restore -> reload -> LocalRoutePredictor pipeline with multi-egress app', () => {
+    const SELF_BUNDLE = 'com.linkflow.client.demo';
     const svc = new BackupMod.EncryptedBackupService(createNodeCryptoProvider());
     const passphrase = 'LinkFlow-Safe-Backup-Passphrase-2026!';
+
+    // 1. Build authentic multi-egress configuration through real SplitTunnelStore production APIs:
+    //    - Google Play Store (`google_play`) -> `local-sg` (exists on target device)
+    //    - Google TV (`google_play` + `google_youtube`) -> initially `local-sg`
+    //    - YouTube (`google_youtube`) -> `deleted-us-node` (missing on target device; splits Google TV across two exits!)
+    //    - Google Photos (`google_photos`) -> `deleted-sg-node` (missing on target device)
+    //    - Reddit (`reddit_core`) -> `deleted-jp-node` (missing on target device)
+    const srcStorage = new MemoryStorage();
+    const srcStore = new SplitTunnelStoreMod.SplitTunnelStore(srcStorage);
+    assert.equal(srcStore.setAppTargetNode('cand_105_googleplayshangdian', 'local-sg', 'SG-Local', SELF_BUNDLE, true).ok, true);
+    assert.equal(srcStore.setAppTargetNode('cand_109_googletv', 'local-sg', 'SG-Local', SELF_BUNDLE, true).ok, true);
+    assert.equal(srcStore.setAppTargetNode('cand_027_youtube', 'deleted-us-node', 'US-Old', SELF_BUNDLE, true).ok, true);
+    assert.equal(srcStore.setAppTargetNode('cand_079_googlephotos', 'deleted-sg-node', 'SG-Old', SELF_BUNDLE, true).ok, true);
+    assert.equal(srcStore.setAppTargetNode('cand_020_reddit', 'deleted-jp-node', 'JP-Old', SELF_BUNDLE, true).ok, true);
+    srcStore.setScopeExpansionConfirmed(true, SELF_BUNDLE);
+
+    const exportedSplit = srcStore.captureEditableSnapshot();
+    assert.ok(exportedSplit.confirmedScopeFingerprint.length > 0, 'source store had confirmed scope fingerprint');
+    // Verify canonical ServiceNodeOverrideRecord schema (profileId / profileNameHint, never targetProfileId)
+    const ytOv = exportedSplit.serviceNodeOverrides.find((o) => o.serviceId === 'google_youtube');
+    assert.ok(ytOv, 'google_youtube override must exist in canonical snapshot');
+    assert.equal(ytOv.profileId, 'deleted-us-node');
+    assert.equal(ytOv.profileNameHint, 'US-Old');
+    assert.equal('targetProfileId' in ytOv, false);
+    assert.equal('sourceAppStableId' in ytOv, false);
 
     const exportedSettings = makeSettings({
       themePreference: 'light',
       languagePreference: 'en',
       lowPowerModeEnabled: true
     });
-    const exportedSplit = makeSplitSnapshot({
-      mode: ProbeModels.SplitTunnelMode.ALLOW_LIST,
-      selectedBundles: ['com.huawei.hmos.browser', 'com.droi.tong'],
-      enabledServiceIds: ['google_youtube', 'google_photos', 'reddit_core'],
-      confirmedScopeFingerprint: 'old-device-confirmed-fp-must-strip',
-      appExceptions: [
-        {
-          stableId: 'cand_youtube',
-          policy: 'force_vpn',
-          updatedAtMs: 1700000001000,
-          targetProfileId: 'deleted-us-node',
-          targetProfileNameHint: 'US-Old'
-        },
-        {
-          stableId: 'cand_reddit',
-          policy: 'force_vpn',
-          updatedAtMs: 1700000002000,
-          targetProfileId: 'deleted-jp-node',
-          targetProfileNameHint: 'JP-Old'
-        },
-        {
-          stableId: 'cand_github',
-          policy: 'force_vpn',
-          updatedAtMs: 1700000003000,
-          targetProfileId: 'local-sg',
-          targetProfileNameHint: 'SG-Local'
-        }
-      ],
-      serviceNodeOverrides: [
-        {
-          serviceId: 'google_photos',
-          targetProfileId: 'deleted-sg-node',
-          targetProfileNameHint: 'SG-Old',
-          sourceAppStableId: 'cand_google_photos',
-          updatedAtMs: 1700000004000
-        }
-      ]
-    });
 
-    const exp = svc.exportEncryptedBackup(exportedSettings, exportedSplit, [], passphrase, 1700000010000);
+    const exp = svc.exportEncryptedBackup(passphrase, exportedSettings, exportedSplit, [], 1700000010000);
     assert.equal(exp.ok, true);
 
     const liveSettings = makeSettings({ themePreference: 'dark', lowPowerModeEnabled: false });
     const liveSplit = makeSplitSnapshot({ selectedBundles: ['com.huawei.hmos.browser'] });
-    const localProfileIds = ['local-sg', 'local-us'];
+    const localProfileIds = ['local-primary', 'local-sg', 'local-us'];
 
     const preview = svc.previewEncryptedRestore(
       exp.envelopeJson,
@@ -239,9 +246,16 @@ describe('P1 #7a: Encrypted backup missing-node resolution & live-config drift r
     assert.ok(preview.liveBaselineHash && preview.liveBaselineHash.startsWith('live_'));
     assert.equal(preview.requiresLocalScopeReconfirmation, true);
     assert.equal(preview.payload.splitConfig.confirmedScopeFingerprint, '');
+    // Exactly 3 missing service overrides (google_youtube, google_photos, reddit_core); google_play exists on local-sg!
     assert.equal(preview.missingNodeBindings.length, 3);
+    const missingSvcIds = preview.missingNodeBindings.map((m) => m.serviceId).sort();
+    assert.deepEqual(missingSvcIds, ['google_photos', 'google_youtube', 'reddit_core']);
+    for (const mb of preview.missingNodeBindings) {
+      assert.equal(mb.bindingKind, 'service');
+      assert.equal(mb.stableId, '', 'service override missing binding must not fabricate fake app stableId');
+    }
 
-    // 1. Live config drifts AFTER preview -> confirmation MUST abort with ERR_BACKUP_PREVIEW_STALE!
+    // 2. Live config drifts AFTER preview -> confirmation MUST abort with ERR_BACKUP_PREVIEW_STALE!
     const driftedSettings = makeSettings({ themePreference: 'dark', lowPowerModeEnabled: true });
     let settingsWriteCount = 0;
     let splitWriteCount = 0;
@@ -260,7 +274,7 @@ describe('P1 #7a: Encrypted backup missing-node resolution & live-config drift r
     assert.equal(settingsWriteCount, 0);
     assert.equal(splitWriteCount, 0);
 
-    // 2. Refresh preview against drifted live config produces new baseline hash
+    // 3. Refresh preview against drifted live config produces new baseline hash
     const refreshed = BackupMod.EncryptedBackupService.refreshPreviewAgainstLiveConfig(
       preview,
       driftedSettings,
@@ -269,10 +283,10 @@ describe('P1 #7a: Encrypted backup missing-node resolution & live-config drift r
     assert.equal(refreshed.ok, true);
     assert.notEqual(refreshed.liveBaselineHash, preview.liveBaselineHash);
 
-    // 3. Rebinding to a non-existent profile ID (or when device has zero local nodes) MUST be rejected
+    // 4. Rebinding to a non-existent profile ID (or when device has zero local nodes) MUST be rejected
     const badRebind = BackupMod.EncryptedBackupService.applyRestoreWithResolutions(
       refreshed.payload,
-      [{ stableId: 'cand_youtube', action: 'rebind', targetProfileId: 'ghost-node', targetProfileName: 'Ghost' }],
+      [{ stableId: '', serviceId: 'google_youtube', action: 'rebind', targetProfileId: 'ghost-node', targetProfileName: 'Ghost' }],
       driftedSettings,
       liveSplit,
       refreshed.liveBaselineHash,
@@ -285,7 +299,7 @@ describe('P1 #7a: Encrypted backup missing-node resolution & live-config drift r
 
     const emptyDeviceRebind = BackupMod.EncryptedBackupService.applyRestoreWithResolutions(
       refreshed.payload,
-      [{ stableId: 'cand_youtube', action: 'rebind', targetProfileId: 'local-us', targetProfileName: 'US' }],
+      [{ stableId: '', serviceId: 'google_youtube', action: 'rebind', targetProfileId: 'local-us', targetProfileName: 'US' }],
       driftedSettings,
       liveSplit,
       refreshed.liveBaselineHash,
@@ -296,39 +310,117 @@ describe('P1 #7a: Encrypted backup missing-node resolution & live-config drift r
     assert.equal(emptyDeviceRebind.ok, false);
     assert.equal(emptyDeviceRebind.errorCode, 'ERR_BACKUP_REBIND_TARGET_INVALID');
 
-    // 4. Apply explicit per-binding choices: rebind YouTube -> local-us, disable Reddit, rebind google_photos -> local-sg
+    // 5. Apply explicit per-service resolutions into a real destination SplitTunnelStore, reload, and predict!
+    const dstStorage = new MemoryStorage();
+    const dstStore = new SplitTunnelStoreMod.SplitTunnelStore(dstStorage);
     let appliedSettings = null;
-    let appliedSplit = null;
     const applyOk = BackupMod.EncryptedBackupService.applyRestoreWithResolutions(
       refreshed.payload,
       [
-        { stableId: 'cand_youtube', action: 'rebind', targetProfileId: 'local-us', targetProfileName: 'US-Local' },
-        { stableId: 'cand_reddit', action: 'disable_exception' },
-        {
-          stableId: 'cand_google_photos',
-          serviceId: 'google_photos',
-          action: 'rebind',
-          targetProfileId: 'local-sg',
-          targetProfileName: 'SG-Local'
-        }
+        { stableId: '', serviceId: 'google_youtube', action: 'rebind', targetProfileId: 'local-us', targetProfileName: 'US-Local' },
+        { stableId: '', serviceId: 'google_photos', action: 'rebind', targetProfileId: 'local-sg', targetProfileName: 'SG-Local' },
+        { stableId: '', serviceId: 'reddit_core', action: 'disable_exception' }
       ],
       driftedSettings,
       liveSplit,
       refreshed.liveBaselineHash,
       localProfileIds,
       (s) => { appliedSettings = s; return true; },
-      (sp) => { appliedSplit = sp; return true; }
+      (sp) => dstStore.restoreEditableSnapshot(sp)
     );
     assert.equal(applyOk.ok, true);
     assert.equal(appliedSettings.languagePreference, 'en');
-    assert.equal(appliedSplit.confirmedScopeFingerprint, '');
-    assert.equal(appliedSplit.appExceptions.find((e) => e.stableId === 'cand_reddit'), undefined);
-    assert.equal(appliedSplit.appExceptions.find((e) => e.stableId === 'cand_youtube')?.targetProfileId, 'local-us');
-    assert.equal(appliedSplit.appExceptions.find((e) => e.stableId === 'cand_github')?.targetProfileId, 'local-sg');
-    assert.equal(
-      appliedSplit.serviceNodeOverrides.find((o) => o.serviceId === 'google_photos')?.targetProfileId,
-      'local-sg'
+
+    // Cold reload SplitTunnelStore from persisted storage
+    const reloadedStore = new SplitTunnelStoreMod.SplitTunnelStore(dstStorage);
+    const reloadedSnap = reloadedStore.captureEditableSnapshot();
+    assert.equal(reloadedSnap.confirmedScopeFingerprint, '', 'device confirmation must stay stripped after reload');
+    assert.equal(reloadedSnap.appExceptions.find((e) => e.stableId === 'cand_020_reddit'), undefined);
+    assert.equal(reloadedSnap.serviceNodeOverrides.find((o) => o.serviceId === 'google_play')?.profileId, 'local-sg');
+    assert.equal(reloadedSnap.serviceNodeOverrides.find((o) => o.serviceId === 'google_youtube')?.profileId, 'local-us');
+    assert.equal(reloadedSnap.serviceNodeOverrides.find((o) => o.serviceId === 'google_photos')?.profileId, 'local-sg');
+    assert.equal(reloadedSnap.serviceNodeOverrides.find((o) => o.serviceId === 'reddit_core'), undefined);
+
+    // Real production converter produces complete AppServiceNodeBinding with stableId & appName
+    const scopeInput = RoutePredictorMod.LocalRoutePredictor.fromEditableSnapshot(reloadedSnap, SELF_BUNDLE);
+    assert.equal(scopeInput.serviceNodeBindings.length, 3);
+    for (const b of scopeInput.serviceNodeBindings) {
+      assert.ok(typeof b.stableId === 'string' && b.stableId.length > 0, `binding ${b.serviceId} must have real stableId`);
+      assert.ok(typeof b.appName === 'string' && b.appName.length > 0, `binding ${b.serviceId} must have real appName`);
+    }
+
+    // Predict multi-egress routing (Google TV / Play Store -> local-sg, YouTube -> local-us, Photos -> local-sg, Reddit -> primary)
+    const targetNodes = [
+      makeNodeMeta('local-primary', 'HK Primary'),
+      makeNodeMeta('local-sg', 'SG-Local'),
+      makeNodeMeta('local-us', 'US-Local')
+    ];
+    const svcDoc = SmartRoutingMod.SmartRoutingRules.createBuiltinServiceGroups();
+    const browserApp = { label: '华为浏览器', bundleName: 'com.huawei.hmos.browser' };
+
+    const playPred = RoutePredictorMod.LocalRoutePredictor.predictSingle('play.google.com', browserApp, scopeInput, targetNodes, 'local-primary', svcDoc, 'zh-Hans');
+    assert.equal(playPred.category, 'predicted_dedicated_node');
+    assert.equal(playPred.assignedProfileId, 'local-sg');
+
+    const ytPred = RoutePredictorMod.LocalRoutePredictor.predictSingle('www.youtube.com', browserApp, scopeInput, targetNodes, 'local-primary', svcDoc, 'zh-Hans');
+    assert.equal(ytPred.category, 'predicted_dedicated_node');
+    assert.equal(ytPred.assignedProfileId, 'local-us');
+
+    const photosPred = RoutePredictorMod.LocalRoutePredictor.predictSingle('photos.google.com', browserApp, scopeInput, targetNodes, 'local-primary', svcDoc, 'zh-Hans');
+    assert.equal(photosPred.category, 'predicted_dedicated_node');
+    assert.equal(photosPred.assignedProfileId, 'local-sg');
+
+    const redditPred = RoutePredictorMod.LocalRoutePredictor.predictSingle('www.reddit.com', browserApp, scopeInput, targetNodes, 'local-primary', svcDoc, 'zh-Hans');
+    assert.equal(redditPred.category, 'predicted_primary_vpn');
+  });
+
+  it('normalizes historical legacy backups containing targetProfileId on serviceNodeOverrides without any/casts', () => {
+    const svc = new BackupMod.EncryptedBackupService(createNodeCryptoProvider());
+    const passphrase = 'Legacy-Compat-Passphrase-2026!';
+    const legacySplit = makeSplitSnapshot({
+      enabledServiceIds: ['google_photos'],
+      appExceptions: [
+        {
+          stableId: 'cand_079_googlephotos',
+          policy: 'force_vpn',
+          updatedAtMs: 1700000004000,
+          targetProfileId: 'deleted-legacy-sg',
+          targetProfileNameHint: 'Legacy-SG'
+        }
+      ],
+      serviceNodeOverrides: [
+        {
+          serviceId: 'google_photos',
+          targetProfileId: 'deleted-legacy-sg',
+          targetProfileNameHint: 'Legacy-SG',
+          updatedAtMs: 1700000004000
+        }
+      ]
+    });
+    const exp = svc.exportEncryptedBackup(passphrase, makeSettings(), legacySplit, [], 1700000010000);
+    assert.equal(exp.ok, true);
+    const preview = svc.previewEncryptedRestore(exp.envelopeJson, passphrase, makeSettings(), makeSplitSnapshot(), ['local-sg']);
+    assert.equal(preview.ok, true);
+    assert.equal(preview.missingNodeBindings.length, 1);
+    assert.equal(preview.missingNodeBindings[0].serviceId, 'google_photos');
+    assert.equal(preview.missingNodeBindings[0].missingProfileId, 'deleted-legacy-sg');
+
+    let savedSplit = null;
+    const applied = BackupMod.EncryptedBackupService.applyRestoreWithResolutions(
+      preview.payload,
+      [{ stableId: '', serviceId: 'google_photos', action: 'rebind', targetProfileId: 'local-sg', targetProfileName: 'SG-Local' }],
+      makeSettings(),
+      makeSplitSnapshot(),
+      preview.liveBaselineHash,
+      ['local-sg'],
+      () => true,
+      (sp) => { savedSplit = sp; return true; }
     );
+    assert.equal(applied.ok, true);
+    const normOv = savedSplit.serviceNodeOverrides.find((o) => o.serviceId === 'google_photos');
+    assert.equal(normOv.profileId, 'local-sg');
+    assert.equal(normOv.profileNameHint, 'SG-Local');
+    assert.equal('targetProfileId' in normOv, false);
   });
 
   it('static wiring ensures Index clears stale backup preview on picker open/cancel and refreshes on drift', () => {
@@ -428,6 +520,8 @@ describe('P1 #8: Pure local-only route predictor ("会走哪条线路")', () => 
       userProxyExactDomains: [],
       serviceNodeBindings: [
         {
+          stableId: 'cand_103_googlefanyi',
+          appName: 'Google 翻译',
           serviceId: 'google_translate',
           profileId: 'node-sg',
           profileName: 'SG Dedicated',
@@ -435,6 +529,8 @@ describe('P1 #8: Pure local-only route predictor ("会走哪条线路")', () => 
           dnsServerTag: 'dns-node-sg'
         },
         {
+          stableId: 'cand_050_googlesousuo',
+          appName: 'Google 搜索',
           serviceId: 'google_search',
           profileId: 'node-us',
           profileName: 'US Dedicated',
@@ -510,6 +606,8 @@ describe('P1 #8: Pure local-only route predictor ("会走哪条线路")', () => 
       userProxyExactDomains: [],
       serviceNodeBindings: [
         {
+          stableId: 'cand_103_googlefanyi',
+          appName: 'Google 翻译',
           serviceId: 'google_translate',
           profileId: 'node-us',
           profileName: 'US Dedicated',
@@ -524,6 +622,8 @@ describe('P1 #8: Pure local-only route predictor ("会走哪条线路")', () => 
       ...activeScope,
       serviceNodeBindings: [
         {
+          stableId: 'cand_103_googlefanyi',
+          appName: 'Google 翻译',
           serviceId: 'google_translate',
           profileId: 'node-sg',
           profileName: 'SG Dedicated',
@@ -554,6 +654,8 @@ describe('P1 #8: Pure local-only route predictor ("会走哪条线路")', () => 
       ...activeScope,
       serviceNodeBindings: [
         {
+          stableId: 'cand_103_googlefanyi',
+          appName: 'Google 翻译',
           serviceId: 'google_translate',
           profileId: 'node-deleted-999',
           profileName: 'Deleted Node',

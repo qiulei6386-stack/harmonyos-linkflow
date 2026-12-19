@@ -270,6 +270,15 @@ export interface ServiceNodeOverrideRecord {
   updatedAtMs: number;
 }
 
+export interface LegacyCompatibleServiceNodeOverrideInput {
+  serviceId?: string;
+  profileId?: string;
+  profileNameHint?: string;
+  targetProfileId?: string;
+  targetProfileNameHint?: string;
+  updatedAtMs?: number;
+}
+
 export interface SharedServiceNodeConflictItem {
   stableId: string;
   appName: string;
@@ -433,6 +442,194 @@ export interface SplitEditableSnapshot {
  *      (NEVER silently proxying all of Tencent/CN) and offer a user-confirmed feasible ALLOW_LIST + global_proxy mode.
  */
 export class SplitTunnelStore {
+  private static sharedSearchEngineCache: AppSearchEngine | null = null;
+
+  public static getSharedSearchEngine(): AppSearchEngine {
+    if (SplitTunnelStore.sharedSearchEngineCache === null) {
+      SplitTunnelStore.sharedSearchEngineCache = new AppSearchEngine();
+    }
+    return SplitTunnelStore.sharedSearchEngineCache;
+  }
+
+  /**
+   * Normalizes a canonical or legacy `ServiceNodeOverrideRecord` strictly without `any` or unsafe casts.
+   * Reads canonical `profileId` / `profileNameHint` first, falling back to legacy `targetProfileId` /
+   * `targetProfileNameHint` only for historical backup compatibility.
+   */
+  public static normalizeServiceNodeOverride(
+    raw: LegacyCompatibleServiceNodeOverrideInput | null | undefined,
+    fallbackNowMs: number = Date.now()
+  ): ServiceNodeOverrideRecord | null {
+    if (raw === null || raw === undefined) {
+      return null;
+    }
+    const sid: string = typeof raw.serviceId === 'string' ? raw.serviceId.trim() : '';
+    const canonicalPid: string = typeof raw.profileId === 'string' ? raw.profileId.trim() : '';
+    const legacyPid: string = typeof raw.targetProfileId === 'string' ? raw.targetProfileId.trim() : '';
+    const pid: string = (canonicalPid.length > 0 ? canonicalPid : legacyPid).substring(0, 80);
+    if (sid.length === 0 || pid.length === 0) {
+      return null;
+    }
+    const canonicalName: string = typeof raw.profileNameHint === 'string' ? raw.profileNameHint.trim() : '';
+    const legacyName: string = typeof raw.targetProfileNameHint === 'string' ? raw.targetProfileNameHint.trim() : '';
+    const rawName: string = canonicalName.length > 0 ? canonicalName : legacyName;
+    const pName: string = rawName.length > 0
+      ? rawName.replace(/[\r\n\t]+/g, ' ').substring(0, 48)
+      : pid;
+    const ts: number = typeof raw.updatedAtMs === 'number' && Number.isFinite(raw.updatedAtMs)
+      ? raw.updatedAtMs
+      : fallbackNowMs;
+    return {
+      serviceId: sid,
+      profileId: pid,
+      profileNameHint: pName,
+      updatedAtMs: ts
+    };
+  }
+
+  public static normalizeServiceNodeOverrides(
+    raw: Array<LegacyCompatibleServiceNodeOverrideInput> | null | undefined,
+    fallbackNowMs: number = Date.now()
+  ): Array<ServiceNodeOverrideRecord> {
+    const out: Array<ServiceNodeOverrideRecord> = [];
+    if (!Array.isArray(raw)) {
+      return out;
+    }
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < raw.length; i++) {
+      const normalized: ServiceNodeOverrideRecord | null = SplitTunnelStore.normalizeServiceNodeOverride(raw[i], fallbackNowMs);
+      if (normalized === null || seen.has(normalized.serviceId)) {
+        continue;
+      }
+      seen.add(normalized.serviceId);
+      out.push(normalized);
+    }
+    return out;
+  }
+
+  /**
+   * Single production converter from `(appExceptions, serviceNodeOverrides)` to complete `AppServiceNodeBinding`
+   * records. Preserves exact `stableId` and `appName` from owning active `force_vpn` catalog apps without
+   * ever fabricating fake default ownership for orphaned service overrides.
+   */
+  public static buildServiceNodeBindingsFromRecords(
+    appExceptions: Array<AppExceptionRecord> | null | undefined,
+    serviceNodeOverrides: Array<LegacyCompatibleServiceNodeOverrideInput> | null | undefined,
+    searchEngine?: AppSearchEngine
+  ): Array<AppServiceNodeBinding> {
+    const engine: AppSearchEngine = searchEngine !== undefined ? searchEngine : SplitTunnelStore.getSharedSearchEngine();
+    const activeServiceOwners: Map<string, AppCatalogCandidate> = new Map<string, AppCatalogCandidate>();
+    if (Array.isArray(appExceptions)) {
+      for (let i = 0; i < appExceptions.length; i++) {
+        const ex: AppExceptionRecord = appExceptions[i];
+        if (ex.policy !== 'force_vpn') {
+          continue;
+        }
+        const cand: AppCatalogCandidate | null = engine.getCandidateById(ex.stableId);
+        if (cand === null || cand.linkedServiceIds.length === 0) {
+          continue;
+        }
+        for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+          const sid: string = cand.linkedServiceIds[j];
+          if (!activeServiceOwners.has(sid)) {
+            activeServiceOwners.set(sid, cand);
+          }
+        }
+      }
+    }
+
+    const normalizedOverrides: Array<ServiceNodeOverrideRecord> = SplitTunnelStore.normalizeServiceNodeOverrides(serviceNodeOverrides);
+    const out: Array<AppServiceNodeBinding> = [];
+    const seenServices: Set<string> = new Set<string>();
+    for (let i = 0; i < normalizedOverrides.length; i++) {
+      const ov: ServiceNodeOverrideRecord = normalizedOverrides[i];
+      const sid: string = ov.serviceId;
+      const pid: string = ov.profileId;
+      if (sid.length === 0 || pid.length === 0 || seenServices.has(sid)) {
+        continue;
+      }
+      const owner: AppCatalogCandidate | undefined = activeServiceOwners.get(sid);
+      if (owner === undefined) {
+        continue;
+      }
+      seenServices.add(sid);
+      const pName: string = ov.profileNameHint.length > 0 ? ov.profileNameHint : pid;
+      out.push({
+        stableId: owner.stableId,
+        appName: owner.name,
+        serviceId: sid,
+        profileId: pid,
+        profileName: pName,
+        outboundTag: SmartRoutingRules.buildOutboundTagForProfile(pid),
+        dnsServerTag: SmartRoutingRules.buildDnsTagForProfile(pid)
+      });
+    }
+    out.sort((a: AppServiceNodeBinding, b: AppServiceNodeBinding) => (a.serviceId < b.serviceId ? -1 : (a.serviceId > b.serviceId ? 1 : 0)));
+    return out;
+  }
+
+  public static buildServiceNodeBindingsFromSnapshot(
+    snap: SplitEditableSnapshot,
+    searchEngine?: AppSearchEngine
+  ): Array<AppServiceNodeBinding> {
+    return SplitTunnelStore.buildServiceNodeBindingsFromRecords(
+      snap.appExceptions,
+      snap.serviceNodeOverrides,
+      searchEngine
+    );
+  }
+
+  /**
+   * Synchronizes display-only `targetProfileId` / `targetProfileNameHint` on `appExceptions` from the
+   * authoritative per-service `serviceNodeOverrides` table. Multi-service apps split across distinct nodes
+   * clear their single-app summary hint so per-service authority always stays unambiguous.
+   */
+  public static syncExceptionSummariesInRecords(
+    appExceptions: Array<AppExceptionRecord>,
+    serviceNodeOverrides: Array<ServiceNodeOverrideRecord>,
+    searchEngine?: AppSearchEngine
+  ): void {
+    const engine: AppSearchEngine = searchEngine !== undefined ? searchEngine : SplitTunnelStore.getSharedSearchEngine();
+    const overrideMap: Map<string, ServiceNodeOverrideRecord> = new Map<string, ServiceNodeOverrideRecord>();
+    for (let i = 0; i < serviceNodeOverrides.length; i++) {
+      const ov: ServiceNodeOverrideRecord = serviceNodeOverrides[i];
+      if (ov.serviceId.trim().length > 0 && ov.profileId.trim().length > 0) {
+        overrideMap.set(ov.serviceId.trim(), ov);
+      }
+    }
+    for (let i = 0; i < appExceptions.length; i++) {
+      const ex: AppExceptionRecord = appExceptions[i];
+      if (ex.policy !== 'force_vpn') {
+        ex.targetProfileId = '';
+        ex.targetProfileNameHint = '';
+        continue;
+      }
+      const cand: AppCatalogCandidate | null = engine.getCandidateById(ex.stableId);
+      if (cand === null || cand.linkedServiceIds.length === 0) {
+        continue;
+      }
+      const uniquePids: Array<string> = [];
+      let singleName: string = '';
+      for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+        const ov: ServiceNodeOverrideRecord | undefined = overrideMap.get(cand.linkedServiceIds[j]);
+        const pid: string = ov !== undefined ? ov.profileId : '';
+        if (uniquePids.indexOf(pid) < 0) {
+          uniquePids.push(pid);
+        }
+        if (ov !== undefined && singleName.length === 0) {
+          singleName = ov.profileNameHint;
+        }
+      }
+      if (uniquePids.length === 1 && uniquePids[0].length > 0) {
+        ex.targetProfileId = uniquePids[0];
+        ex.targetProfileNameHint = singleName.length > 0 ? singleName : uniquePids[0];
+      } else {
+        ex.targetProfileId = '';
+        ex.targetProfileNameHint = '';
+      }
+    }
+  }
+
   private readonly storage: JsonStorageBackend;
   private readonly searchEngine: AppSearchEngine = new AppSearchEngine();
   private serviceGroupsDoc: ServiceGroupsDocument = SmartRoutingRules.createBuiltinServiceGroups();
@@ -2069,38 +2266,11 @@ export class SplitTunnelStore {
   }
 
   private syncDerivedExceptionSummaries(): void {
-    for (let i = 0; i < this.appExceptions.length; i++) {
-      const ex: AppExceptionRecord = this.appExceptions[i];
-      if (ex.policy !== 'force_vpn') {
-        ex.targetProfileId = '';
-        ex.targetProfileNameHint = '';
-        continue;
-      }
-      const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
-      if (cand === null || cand.linkedServiceIds.length === 0) {
-        continue;
-      }
-      const uniquePids: Array<string> = [];
-      let singleName: string = '';
-      for (let j = 0; j < cand.linkedServiceIds.length; j++) {
-        const ov: ServiceNodeOverrideRecord | null = this.getEffectiveServiceNodeOverride(cand.linkedServiceIds[j]);
-        const pid: string = ov !== null ? ov.profileId : '';
-        if (uniquePids.indexOf(pid) < 0) {
-          uniquePids.push(pid);
-        }
-        if (ov !== null && singleName.length === 0) {
-          singleName = ov.profileNameHint;
-        }
-      }
-      if (uniquePids.length === 1 && uniquePids[0].length > 0) {
-        ex.targetProfileId = uniquePids[0];
-        ex.targetProfileNameHint = singleName.length > 0 ? singleName : uniquePids[0];
-      } else {
-        // Multi-service app split across different nodes (or all primary): per-service authority lives in serviceNodeOverrides
-        ex.targetProfileId = '';
-        ex.targetProfileNameHint = '';
-      }
-    }
+    SplitTunnelStore.syncExceptionSummariesInRecords(
+      this.appExceptions,
+      this.serviceNodeOverrides,
+      this.searchEngine
+    );
   }
 
   private computeConflictSnapshotHash(): string {
@@ -2591,51 +2761,11 @@ export class SplitTunnelStore {
    * scoped strictly to services referenced by active `force_vpn` app exceptions.
    */
   public getServiceNodeBindings(): Array<AppServiceNodeBinding> {
-    const activeServiceOwners: Map<string, AppCatalogCandidate> = new Map<string, AppCatalogCandidate>();
-    for (let i = 0; i < this.appExceptions.length; i++) {
-      const ex: AppExceptionRecord = this.appExceptions[i];
-      if (ex.policy !== 'force_vpn') {
-        continue;
-      }
-      const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
-      if (cand === null || cand.linkedServiceIds.length === 0) {
-        continue;
-      }
-      for (let j = 0; j < cand.linkedServiceIds.length; j++) {
-        const sid: string = cand.linkedServiceIds[j];
-        if (!activeServiceOwners.has(sid)) {
-          activeServiceOwners.set(sid, cand);
-        }
-      }
-    }
-
-    const out: Array<AppServiceNodeBinding> = [];
-    const seenServices: Set<string> = new Set<string>();
-    for (let i = 0; i < this.serviceNodeOverrides.length; i++) {
-      const ov: ServiceNodeOverrideRecord = this.serviceNodeOverrides[i];
-      const sid: string = ov.serviceId.trim();
-      const pid: string = ov.profileId.trim();
-      if (sid.length === 0 || pid.length === 0 || seenServices.has(sid)) {
-        continue;
-      }
-      const owner: AppCatalogCandidate | undefined = activeServiceOwners.get(sid);
-      if (owner === undefined) {
-        continue;
-      }
-      seenServices.add(sid);
-      const pName: string = ov.profileNameHint.trim().length > 0 ? ov.profileNameHint.trim() : pid;
-      out.push({
-        stableId: owner.stableId,
-        appName: owner.name,
-        serviceId: sid,
-        profileId: pid,
-        profileName: pName,
-        outboundTag: SmartRoutingRules.buildOutboundTagForProfile(pid),
-        dnsServerTag: SmartRoutingRules.buildDnsTagForProfile(pid)
-      });
-    }
-    out.sort((a: AppServiceNodeBinding, b: AppServiceNodeBinding) => (a.serviceId < b.serviceId ? -1 : (a.serviceId > b.serviceId ? 1 : 0)));
-    return out;
+    return SplitTunnelStore.buildServiceNodeBindingsFromRecords(
+      this.appExceptions,
+      this.serviceNodeOverrides,
+      this.searchEngine
+    );
   }
 
   public getRawServiceNodeBindingKeys(): Array<string> {
@@ -5561,28 +5691,8 @@ export class SplitTunnelStore {
     return SplitScopeFingerprint.normalizeScope(s);
   }
 
-  private sanitizeServiceNodeOverrides(raw: Array<ServiceNodeOverrideRecord>): Array<ServiceNodeOverrideRecord> {
-    const out: Array<ServiceNodeOverrideRecord> = [];
-    const seen: Set<string> = new Set<string>();
-    for (let i = 0; i < raw.length; i++) {
-      const r: ServiceNodeOverrideRecord = raw[i];
-      const sid: string = typeof r.serviceId === 'string' ? r.serviceId.trim() : '';
-      const pid: string = typeof r.profileId === 'string' ? r.profileId.trim().substring(0, 80) : '';
-      if (sid.length === 0 || pid.length === 0 || seen.has(sid)) {
-        continue;
-      }
-      seen.add(sid);
-      const pName: string = typeof r.profileNameHint === 'string' && r.profileNameHint.trim().length > 0
-        ? r.profileNameHint.trim().replace(/[\r\n\t]+/g, ' ').substring(0, 48)
-        : pid;
-      out.push({
-        serviceId: sid,
-        profileId: pid,
-        profileNameHint: pName,
-        updatedAtMs: typeof r.updatedAtMs === 'number' ? r.updatedAtMs : Date.now()
-      });
-    }
-    return out;
+  private sanitizeServiceNodeOverrides(raw: Array<LegacyCompatibleServiceNodeOverrideInput>): Array<ServiceNodeOverrideRecord> {
+    return SplitTunnelStore.normalizeServiceNodeOverrides(raw);
   }
 
   private cloneServiceNodeOverrides(src: Array<ServiceNodeOverrideRecord>): Array<ServiceNodeOverrideRecord> {
@@ -5687,9 +5797,13 @@ export class SplitTunnelStore {
       ? SplitScopeFingerprint.normalizeSortedUnique(snap.userProxyExactDomains, true)
       : [];
     this.appExceptions = this.cloneAppExceptions(snap.appExceptions);
-    this.serviceNodeOverrides = Array.isArray(snap.serviceNodeOverrides)
+    const normalizedIncomingOverrides: Array<ServiceNodeOverrideRecord> = Array.isArray(snap.serviceNodeOverrides)
       ? this.sanitizeServiceNodeOverrides(snap.serviceNodeOverrides)
+      : [];
+    this.serviceNodeOverrides = normalizedIncomingOverrides.length > 0 || Array.isArray(snap.serviceNodeOverrides)
+      ? normalizedIncomingOverrides
       : this.seedServiceNodeOverridesFromExceptions(this.appExceptions);
+    this.syncDerivedExceptionSummaries();
     this.confirmedScopeFingerprint = snap.confirmedScopeFingerprint;
     this.confirmedScopeSnapshot = snap.confirmedScopeSnapshot !== null ? this.cloneScope(snap.confirmedScopeSnapshot) : null;
     this.confirmedManualEnabledServiceIds = Array.isArray(snap.confirmedManualEnabledServiceIds)

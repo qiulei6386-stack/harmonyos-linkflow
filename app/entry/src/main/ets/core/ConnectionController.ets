@@ -589,6 +589,17 @@ export class ConnectionController {
     return this.lastRuntimePrefWriteError;
   }
 
+  public isAutoReconnectEnabled(): boolean {
+    if (
+      this.reconnectPolicy !== undefined &&
+      this.reconnectPolicy !== null &&
+      typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+    ) {
+      return this.reconnectPolicy.isAutoReconnectEnabled();
+    }
+    return this.autoReconnectEnabled !== false;
+  }
+
   public setAutoReconnectEnabled(enabled: boolean): void {
     this.autoReconnectEnabled = enabled;
     if (this.reconnectPolicy !== undefined && this.reconnectPolicy !== null && typeof this.reconnectPolicy.setAutoReconnectEnabled === 'function') {
@@ -2425,7 +2436,7 @@ export class ConnectionController {
         tunAddr,
         Number.isInteger(prefixLen) ? prefixLen : 24,
         scopeExpansionConfirmed,
-        this.autoReconnectEnabled,
+        this.isAutoReconnectEnabled(),
         confirmedScopeFingerprint,
         reqPolicy,
         reqServices,
@@ -2724,10 +2735,9 @@ export class ConnectionController {
     const scopeConfirmed: boolean = forExternalCaller
       ? true
       : (!this.lastFormalMode || this.lastScopeExpansionConfirmed || isConservativeBrowserOnly);
-    const autoRecOn: boolean = this.autoReconnectEnabled !== false &&
-      (typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
-        ? this.reconnectPolicy.isAutoReconnectEnabled()
-        : true);
+    const autoRecOn: boolean = typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+      ? this.reconnectPolicy.isAutoReconnectEnabled()
+      : this.autoReconnectEnabled !== false;
     return {
       disposed: this.disposed,
       networkAvailable: this.reconnectPolicy.isNetworkAvailable(),
@@ -2754,11 +2764,12 @@ export class ConnectionController {
         return this.stateMachine.getSnapshot();
       }
       if (isAuto) {
+        const autoRecOn: boolean = typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+          ? this.reconnectPolicy.isAutoReconnectEnabled()
+          : this.autoReconnectEnabled !== false;
         if (
           !this.activeStage2Mode ||
-          this.autoReconnectEnabled === false ||
-          (typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function' &&
-            !this.reconnectPolicy.isAutoReconnectEnabled()) ||
+          !autoRecOn ||
           !this.reconnectPolicy.isUserDesiringConnected() ||
           this.manuallyStoppedOrRevoked ||
           !this.reconnectPolicy.isNetworkAvailable() ||
@@ -2957,10 +2968,9 @@ export class ConnectionController {
 
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
     this.lastRestartReason = `fake_conn:${errStatus}`;
-    const autoRecEnabled: boolean = this.autoReconnectEnabled !== false &&
-      (typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
-        ? this.reconnectPolicy.isAutoReconnectEnabled()
-        : true);
+    const autoRecEnabled: boolean = typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+      ? this.reconnectPolicy.isAutoReconnectEnabled()
+      : this.autoReconnectEnabled !== false;
 
     // When VPN Extension is alive, delegate L1(outbound reset) -> L2(core restart) -> L3(TUN rebuild) to Extension!
     // CRITICAL: Inspect write result BEFORE transitioning to RETRYING so failed command delivery NEVER fakes recovery!
@@ -3023,20 +3033,18 @@ export class ConnectionController {
   }
 
   private scheduleBoundedRetry(delayMs: number, reason: string): void {
-    const autoRecEnabled: boolean = this.autoReconnectEnabled !== false &&
-      (typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
-        ? this.reconnectPolicy.isAutoReconnectEnabled()
-        : true);
+    const autoRecEnabled: boolean = typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+      ? this.reconnectPolicy.isAutoReconnectEnabled()
+      : this.autoReconnectEnabled !== false;
     if (delayMs < 0 || this.disposed || !autoRecEnabled || !this.reconnectPolicy.isNetworkAvailable()) {
       this.retryScheduler.cancel();
       return;
     }
     const expectedGen: number = this.activeCtrlGeneration;
     this.retryScheduler.schedule(expectedGen, delayMs, () => {
-      const stillAutoRec: boolean = this.autoReconnectEnabled !== false &&
-        (typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
-          ? this.reconnectPolicy.isAutoReconnectEnabled()
-          : true);
+      const stillAutoRec: boolean = typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+        ? this.reconnectPolicy.isAutoReconnectEnabled()
+        : this.autoReconnectEnabled !== false;
       if (
         !this.disposed &&
         stillAutoRec &&
@@ -3375,7 +3383,10 @@ export class ConnectionController {
     }
 
     const directive: RecoveryDirective = this.reconnectPolicy.onNetworkAvailable(primaryBearer, decision.effectiveNetId);
-    if (directive.action === 'START_CONNECT' && this.activeStage2Mode && this.autoReconnectEnabled) {
+    const autoRecForNet: boolean = typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+      ? this.reconnectPolicy.isAutoReconnectEnabled()
+      : this.autoReconnectEnabled !== false;
+    if (directive.action === 'START_CONNECT' && this.activeStage2Mode && autoRecForNet) {
       const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
       // Only relaunch Extension from UI if Extension is no longer alive; otherwise Extension recovers autonomously.
       if (!extSnap.extensionAlive) {
@@ -3456,10 +3467,9 @@ export class ConnectionController {
         ? vpnSnap.lastErrorMessage
         : (extSnap.lastErrorMessage.length > 0 ? extSnap.lastErrorMessage : '连接恢复已终止，需要人工检查后重新连接');
 
-      const autoRecEnabled: boolean = this.autoReconnectEnabled !== false &&
-        (typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
-          ? this.reconnectPolicy.isAutoReconnectEnabled()
-          : true);
+      const autoRecEnabled: boolean = typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+        ? this.reconnectPolicy.isAutoReconnectEnabled()
+        : this.autoReconnectEnabled !== false;
 
       if (!autoRecEnabled) {
         this.retryScheduler.cancel();
@@ -3760,10 +3770,9 @@ export class ConnectionController {
         this.outageStartedMs = now;
       }
       this.telemetry.recordServiceReclaim(now);
-      const autoRecEnabled: boolean = this.autoReconnectEnabled !== false &&
-        (typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
-          ? this.reconnectPolicy.isAutoReconnectEnabled()
-          : true);
+      const autoRecEnabled: boolean = typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+        ? this.reconnectPolicy.isAutoReconnectEnabled()
+        : this.autoReconnectEnabled !== false;
       if (!autoRecEnabled) {
         this.retryScheduler.cancel();
         if (this.rebuildGate !== undefined && this.rebuildGate !== null) {

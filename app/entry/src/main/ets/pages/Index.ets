@@ -806,7 +806,7 @@ struct Index {
       try {
         await this.controller.handleNotificationAction('disconnect');
         this.syncRuntimeAndRefreshUi();
-        this.syncQuickSurfaceState(true);
+        this.updateQuickSurfaceStatusText(true);
       } finally {
         this.isStoppingBusy = false;
       }
@@ -823,7 +823,7 @@ struct Index {
           this.connState === ConnectionState.ACTION_REQUIRED)
       ) {
         await this.handleToggleConnection();
-        this.syncQuickSurfaceState(true);
+        this.updateQuickSurfaceStatusText(true);
       }
       return;
     }
@@ -841,14 +841,14 @@ struct Index {
         this.syncRuntimeAndRefreshUi();
         if (this.connState !== ConnectionState.DISCONNECTED) {
           this.setHomeFeedback('旧连接尚未确认断开，已取消快捷重连，请稍后手动重试。', true);
-          this.syncQuickSurfaceState(true);
+          this.updateQuickSurfaceStatusText(true);
           return;
         }
       } finally {
         this.isStoppingBusy = false;
       }
       await this.handleToggleConnection();
-      this.syncQuickSurfaceState(true);
+      this.updateQuickSurfaceStatusText(true);
       return;
     }
 
@@ -865,7 +865,7 @@ struct Index {
             this.connState === ConnectionState.ACTION_REQUIRED)
         ) {
           void this.handleToggleConnection().then(() => {
-            this.syncQuickSurfaceState(true);
+            this.updateQuickSurfaceStatusText(true);
           });
         }
       });
@@ -873,7 +873,7 @@ struct Index {
       if (ctrl.hasPendingConfirmedRebuild()) {
         this.setHomeFeedback('正在等待旧隧道确认释放，释放完成后将自动重新连接（期间可点击断开取消）。', false);
       }
-      this.syncQuickSurfaceState(true);
+      this.updateQuickSurfaceStatusText(true);
     } finally {
       this.isStoppingBusy = false;
     }

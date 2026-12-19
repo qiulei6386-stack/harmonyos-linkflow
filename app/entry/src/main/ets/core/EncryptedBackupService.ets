@@ -1,8 +1,17 @@
 import { SplitTunnelMode } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 import type { AppSettingsDocument } from './AppSettingsStore';
+import type { AppCatalogCandidate } from './AppSearchCatalogData';
 import type { StoredProfileMeta } from './ProfileStore';
-import type { AppExceptionRecord, ServiceNodeOverrideRecord, SplitEditableSnapshot } from './SplitTunnelStore';
+import { SmartRoutingRules } from './SmartRoutingRules';
+import type { ServiceGroupDefinition, ServiceGroupsDocument } from './SmartRoutingRules';
+import { SplitTunnelStore } from './SplitTunnelStore';
+import type {
+  AppExceptionRecord,
+  LegacyCompatibleServiceNodeOverrideInput,
+  ServiceNodeOverrideRecord,
+  SplitEditableSnapshot
+} from './SplitTunnelStore';
 
 export const BACKUP_ENVELOPE_MAGIC: string = 'LINKFLOW_ENCRYPTED_BACKUP';
 export const BACKUP_SCHEMA_VERSION: number = 1;
@@ -190,6 +199,7 @@ export interface BackupMissingNodeResolutionChoice {
 }
 
 export interface BackupMissingNodeBinding {
+  bindingKind?: 'app' | 'service';
   stableId: string;
   serviceId?: string;
   appDisplayName: string;
@@ -498,7 +508,7 @@ export class EncryptedBackupService {
       userDirectExactDomains: splitDirectExact,
       userProxyExactDomains: splitProxyExact,
       appExceptions: cleanExceptions,
-      serviceNodeOverrides: Array.isArray(split.serviceNodeOverrides) ? split.serviceNodeOverrides.slice() : [],
+      serviceNodeOverrides: SplitTunnelStore.normalizeServiceNodeOverrides(split.serviceNodeOverrides),
       confirmedScopeFingerprint: '',
       confirmedScopeSnapshot: null,
       confirmedManualEnabledServiceIds: [],
@@ -936,26 +946,69 @@ export class EncryptedBackupService {
     // ALWAYS strip old-device scope confirmation fingerprints & live receipts (including legacy v1 backups!)
     const cleanedSplit: SplitEditableSnapshot = EncryptedBackupService.stripDeviceConfirmationsAndReceipts(payload.splitConfig);
 
-    // Inspect per-app and per-service dedicated node bindings against target device's existing profiles;
-    // clear dead bindings in the base payload so legacy callers remain fail-safe, while recording exact
-    // stableId/serviceId metadata so interactive restore lets users choose rebind / disable / follow_primary.
+    // Inspect per-service (authoritative) and per-app dedicated node bindings against target device's
+    // existing profiles. Always normalize via SplitTunnelStore so both canonical (`profileId`) and legacy
+    // (`targetProfileId`) backup records are handled strictly without `any`, casts, or fabricated app IDs.
     const existingSet: Set<string> = new Set<string>(existingProfileIds);
     const missingNodeBindings: Array<BackupMissingNodeBinding> = [];
     const seenMissingKey: Set<string> = new Set<string>();
+    const rawOverrides: Array<ServiceNodeOverrideRecord> = SplitTunnelStore.normalizeServiceNodeOverrides(
+      cleanedSplit.serviceNodeOverrides
+    );
+    const coveredServiceIds: Set<string> = new Set<string>();
+    const sanitizedOverrides: Array<ServiceNodeOverrideRecord> = [];
+    for (let i = 0; i < rawOverrides.length; i++) {
+      const ov: ServiceNodeOverrideRecord = rawOverrides[i];
+      coveredServiceIds.add(ov.serviceId);
+      const pid: string = ov.profileId.trim();
+      if (pid.length > 0 && !existingSet.has(pid)) {
+        const missingName: string = ov.profileNameHint.trim().length > 0
+          ? ov.profileNameHint.trim()
+          : '原指定节点';
+        const key: string = `svc:${ov.serviceId}`;
+        if (!seenMissingKey.has(key)) {
+          seenMissingKey.add(key);
+          missingNodeBindings.push({
+            bindingKind: 'service',
+            stableId: '',
+            serviceId: ov.serviceId,
+            appDisplayName: EncryptedBackupService.resolveServiceDisplayName(ov.serviceId),
+            missingProfileId: pid,
+            missingProfileName: missingName
+          });
+        }
+      } else {
+        sanitizedOverrides.push(ov);
+      }
+    }
+    cleanedSplit.serviceNodeOverrides = sanitizedOverrides;
+
     const sanitizedExceptions: Array<AppExceptionRecord> = [];
     for (let i = 0; i < cleanedSplit.appExceptions.length; i++) {
       const rec: AppExceptionRecord = cleanedSplit.appExceptions[i];
       const pid: string = typeof rec.targetProfileId === 'string' ? rec.targetProfileId.trim() : '';
+      const cand: AppCatalogCandidate | null = SplitTunnelStore.getSharedSearchEngine().getCandidateById(rec.stableId);
+      let allLinkedCoveredByServiceOverrides: boolean = false;
+      if (cand !== null && cand.linkedServiceIds.length > 0) {
+        allLinkedCoveredByServiceOverrides = true;
+        for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+          if (!coveredServiceIds.has(cand.linkedServiceIds[j])) {
+            allLinkedCoveredByServiceOverrides = false;
+            break;
+          }
+        }
+      }
       if (pid.length > 0 && !existingSet.has(pid)) {
         const missingName: string = typeof rec.targetProfileNameHint === 'string' && rec.targetProfileNameHint.trim().length > 0
           ? rec.targetProfileNameHint.trim()
           : '原指定节点';
         const key: string = `app:${rec.stableId}`;
-        if (!seenMissingKey.has(key)) {
+        if (!allLinkedCoveredByServiceOverrides && !seenMissingKey.has(key)) {
           seenMissingKey.add(key);
           missingNodeBindings.push({
+            bindingKind: 'app',
             stableId: rec.stableId,
-            appDisplayName: rec.stableId,
+            appDisplayName: cand !== null ? cand.name : rec.stableId,
             missingProfileId: pid,
             missingProfileName: missingName
           });
@@ -974,34 +1027,7 @@ export class EncryptedBackupService {
       }
     }
     cleanedSplit.appExceptions = sanitizedExceptions;
-
-    const rawOverrides: Array<ServiceNodeOverrideRecord> = Array.isArray(cleanedSplit.serviceNodeOverrides)
-      ? cleanedSplit.serviceNodeOverrides
-      : [];
-    const sanitizedOverrides: Array<ServiceNodeOverrideRecord> = [];
-    for (let i = 0; i < rawOverrides.length; i++) {
-      const ov: ServiceNodeOverrideRecord = rawOverrides[i];
-      const pid: string = typeof ov.targetProfileId === 'string' ? ov.targetProfileId.trim() : '';
-      if (pid.length > 0 && !existingSet.has(pid)) {
-        const missingName: string = typeof ov.targetProfileNameHint === 'string' && ov.targetProfileNameHint.trim().length > 0
-          ? ov.targetProfileNameHint.trim()
-          : '原指定节点';
-        const key: string = `svc:${ov.serviceId}`;
-        if (!seenMissingKey.has(key)) {
-          seenMissingKey.add(key);
-          missingNodeBindings.push({
-            stableId: ov.sourceAppStableId !== undefined && ov.sourceAppStableId.length > 0 ? ov.sourceAppStableId : ov.serviceId,
-            serviceId: ov.serviceId,
-            appDisplayName: ov.serviceId,
-            missingProfileId: pid,
-            missingProfileName: missingName
-          });
-        }
-      } else {
-        sanitizedOverrides.push(ov);
-      }
-    }
-    cleanedSplit.serviceNodeOverrides = sanitizedOverrides;
+    SplitTunnelStore.syncExceptionSummariesInRecords(cleanedSplit.appExceptions, cleanedSplit.serviceNodeOverrides);
 
     const cleanPayload: LinkFlowBackupPayload = {
       schemaVersion: payload.schemaVersion,
@@ -1209,6 +1235,21 @@ export class EncryptedBackupService {
     return conflicts;
   }
 
+  public static resolveServiceDisplayName(serviceId: string): string {
+    const trimmed: string = serviceId.trim();
+    if (trimmed.length === 0) {
+      return '';
+    }
+    const doc: ServiceGroupsDocument = SmartRoutingRules.createBuiltinServiceGroups();
+    for (let i = 0; i < doc.groups.length; i++) {
+      const grp: ServiceGroupDefinition = doc.groups[i];
+      if (grp.id === trimmed) {
+        return grp.displayName;
+      }
+    }
+    return trimmed;
+  }
+
   /**
    * Computes a deterministic non-cryptographic snapshot hash of the user's current live
    * settings and editable split configuration so confirmation can reject stale previews
@@ -1233,12 +1274,12 @@ export class EncryptedBackupService {
     }
     appExList.sort();
     const svcOvList: Array<string> = [];
-    const overrides: Array<ServiceNodeOverrideRecord> = cleanSplit.serviceNodeOverrides !== undefined
-      ? cleanSplit.serviceNodeOverrides
-      : [];
+    const overrides: Array<ServiceNodeOverrideRecord> = SplitTunnelStore.normalizeServiceNodeOverrides(
+      cleanSplit.serviceNodeOverrides
+    );
     for (let i = 0; i < overrides.length; i++) {
       const o: ServiceNodeOverrideRecord = overrides[i];
-      svcOvList.push(`${o.serviceId}:${o.targetProfileId}`);
+      svcOvList.push(`${o.serviceId}:${o.profileId}`);
     }
     svcOvList.sort();
     const parts: Array<string> = [
@@ -1356,28 +1397,78 @@ export class EncryptedBackupService {
       }
     }
 
+    const nowMs: number = Date.now();
     const safeSplit: SplitEditableSnapshot = EncryptedBackupService.stripDeviceConfirmationsAndReceipts(payload.splitConfig);
+    const existingOverrides: Array<ServiceNodeOverrideRecord> = SplitTunnelStore.normalizeServiceNodeOverrides(
+      safeSplit.serviceNodeOverrides,
+      nowMs
+    );
+    const upsertOverride = (serviceId: string, profileId: string, profileNameHint: string): void => {
+      for (let idx = existingOverrides.length - 1; idx >= 0; idx--) {
+        if (existingOverrides[idx].serviceId === serviceId) {
+          existingOverrides.splice(idx, 1);
+        }
+      }
+      if (profileId.length > 0) {
+        existingOverrides.push({
+          serviceId: serviceId,
+          profileId: profileId,
+          profileNameHint: profileNameHint.length > 0 ? profileNameHint : profileId,
+          updatedAtMs: nowMs
+        });
+      }
+    };
+
+    const disabledServiceIds: Set<string> = new Set<string>();
+    const nextEnabledServices: Array<string> = Array.isArray(safeSplit.enabledServiceIds)
+      ? safeSplit.enabledServiceIds.slice()
+      : [];
+    const nextContainerDerivedServices: Array<string> = Array.isArray(safeSplit.containerDerivedServiceIds)
+      ? safeSplit.containerDerivedServiceIds.slice()
+      : [];
+
     const resolvedExceptions: Array<AppExceptionRecord> = [];
     for (let i = 0; i < safeSplit.appExceptions.length; i++) {
       const rec: AppExceptionRecord = safeSplit.appExceptions[i];
       const choice: BackupMissingNodeResolutionChoice | undefined = appChoiceMap.get(rec.stableId);
+      const cand: AppCatalogCandidate | null = SplitTunnelStore.getSharedSearchEngine().getCandidateById(rec.stableId);
       if (choice === undefined) {
         resolvedExceptions.push(rec);
         continue;
       }
       if (choice.action === 'disable_exception') {
+        if (cand !== null) {
+          for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+            const sid: string = cand.linkedServiceIds[j];
+            if (!svcChoiceMap.has(sid)) {
+              upsertOverride(sid, '', '');
+            }
+          }
+        }
         continue;
       }
       if (choice.action === 'rebind') {
+        const tid: string = choice.targetProfileId !== undefined ? choice.targetProfileId.trim() : '';
+        const tName: string = choice.targetProfileName !== undefined && choice.targetProfileName.trim().length > 0
+          ? choice.targetProfileName.trim()
+          : tid;
         resolvedExceptions.push({
           stableId: rec.stableId,
           policy: rec.policy,
           updatedAtMs: rec.updatedAtMs,
           addedToAllowListByException: rec.addedToAllowListByException,
           addedToBypassListByException: rec.addedToBypassListByException,
-          targetProfileId: choice.targetProfileId !== undefined ? choice.targetProfileId.trim() : '',
-          targetProfileNameHint: choice.targetProfileName !== undefined ? choice.targetProfileName.trim() : ''
+          targetProfileId: tid,
+          targetProfileNameHint: tName
         });
+        if (cand !== null && tid.length > 0) {
+          for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+            const sid: string = cand.linkedServiceIds[j];
+            if (!svcChoiceMap.has(sid)) {
+              upsertOverride(sid, tid, tName);
+            }
+          }
+        }
       } else {
         resolvedExceptions.push({
           stableId: rec.stableId,
@@ -1388,38 +1479,63 @@ export class EncryptedBackupService {
           targetProfileId: '',
           targetProfileNameHint: ''
         });
-      }
-    }
-    safeSplit.appExceptions = resolvedExceptions;
-
-    const existingOverrides: Array<ServiceNodeOverrideRecord> = Array.isArray(safeSplit.serviceNodeOverrides)
-      ? safeSplit.serviceNodeOverrides.slice()
-      : [];
-    const nextEnabledServices: Array<string> = Array.isArray(safeSplit.enabledServiceIds)
-      ? safeSplit.enabledServiceIds.slice()
-      : [];
-    svcChoiceMap.forEach((choice: BackupMissingNodeResolutionChoice, serviceId: string) => {
-      for (let idx = existingOverrides.length - 1; idx >= 0; idx--) {
-        if (existingOverrides[idx].serviceId === serviceId) {
-          existingOverrides.splice(idx, 1);
+        if (cand !== null) {
+          for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+            const sid: string = cand.linkedServiceIds[j];
+            if (!svcChoiceMap.has(sid)) {
+              upsertOverride(sid, '', '');
+            }
+          }
         }
       }
+    }
+
+    svcChoiceMap.forEach((choice: BackupMissingNodeResolutionChoice, serviceId: string) => {
+      upsertOverride(serviceId, '', '');
       if (choice.action === 'disable_exception') {
+        disabledServiceIds.add(serviceId);
         const sIdx: number = nextEnabledServices.indexOf(serviceId);
         if (sIdx >= 0) {
           nextEnabledServices.splice(sIdx, 1);
         }
+        const cIdx: number = nextContainerDerivedServices.indexOf(serviceId);
+        if (cIdx >= 0) {
+          nextContainerDerivedServices.splice(cIdx, 1);
+        }
       } else if (choice.action === 'rebind' && choice.targetProfileId !== undefined && choice.targetProfileId.trim().length > 0) {
-        existingOverrides.push({
-          serviceId: serviceId,
-          targetProfileId: choice.targetProfileId.trim(),
-          targetProfileNameHint: choice.targetProfileName !== undefined ? choice.targetProfileName.trim() : '',
-          sourceAppStableId: choice.stableId,
-          updatedAtMs: Date.now()
-        });
+        const tid: string = choice.targetProfileId.trim();
+        const tName: string = choice.targetProfileName !== undefined && choice.targetProfileName.trim().length > 0
+          ? choice.targetProfileName.trim()
+          : tid;
+        upsertOverride(serviceId, tid, tName);
       }
     });
+
+    const finalExceptions: Array<AppExceptionRecord> = [];
+    for (let i = 0; i < resolvedExceptions.length; i++) {
+      const rec: AppExceptionRecord = resolvedExceptions[i];
+      if (disabledServiceIds.size > 0 && rec.policy === 'force_vpn') {
+        const cand: AppCatalogCandidate | null = SplitTunnelStore.getSharedSearchEngine().getCandidateById(rec.stableId);
+        if (cand !== null && cand.linkedServiceIds.length > 0) {
+          let allDisabled: boolean = true;
+          for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+            if (!disabledServiceIds.has(cand.linkedServiceIds[j])) {
+              allDisabled = false;
+              break;
+            }
+          }
+          if (allDisabled) {
+            continue;
+          }
+        }
+      }
+      finalExceptions.push(rec);
+    }
+
+    SplitTunnelStore.syncExceptionSummariesInRecords(finalExceptions, existingOverrides);
+    safeSplit.appExceptions = finalExceptions;
     safeSplit.enabledServiceIds = nextEnabledServices;
+    safeSplit.containerDerivedServiceIds = nextContainerDerivedServices;
     safeSplit.serviceNodeOverrides = existingOverrides;
 
     const resolvedPayload: LinkFlowBackupPayload = {

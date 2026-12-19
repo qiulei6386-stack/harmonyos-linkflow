@@ -10,10 +10,10 @@ import type {
   ServiceOutboundAssignment,
   SmartRoutingSelection
 } from './SmartRoutingRules';
+import { SplitTunnelStore } from './SplitTunnelStore';
 import type {
   AppServiceNodeBinding,
   EffectiveSplitResolution,
-  ServiceNodeOverrideRecord,
   SplitEditableSnapshot
 } from './SplitTunnelStore';
 
@@ -204,22 +204,7 @@ export class LocalRoutePredictor {
       blocked.push(selfBundleName);
     }
 
-    const bindings: Array<AppServiceNodeBinding> = [];
-    const overrides: Array<ServiceNodeOverrideRecord> = Array.isArray(snap.serviceNodeOverrides)
-      ? snap.serviceNodeOverrides
-      : [];
-    for (let i = 0; i < overrides.length; i++) {
-      const ov: ServiceNodeOverrideRecord = overrides[i];
-      if (ov.serviceId.trim().length > 0 && ov.targetProfileId.trim().length > 0) {
-        bindings.push({
-          serviceId: ov.serviceId.trim(),
-          profileId: ov.targetProfileId.trim(),
-          profileName: ov.targetProfileNameHint.trim(),
-          outboundTag: SmartRoutingRules.buildOutboundTagForProfile(ov.targetProfileId.trim()),
-          dnsServerTag: SmartRoutingRules.buildDnsTagForProfile(ov.targetProfileId.trim())
-        });
-      }
-    }
+    const bindings: Array<AppServiceNodeBinding> = SplitTunnelStore.buildServiceNodeBindingsFromSnapshot(snap);
 
     const mergedServices: Array<string> = [];
     const addService = (sid: string): void => {
