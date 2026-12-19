@@ -38,6 +38,61 @@ export interface LocalizedStringsBundle {
   languageLabelZhHans: string;
   languageLabelZhHant: string;
   languageLabelEn: string;
+  // Screen headers & core labels across all 6 screens
+  homeActiveNodeLabel: string;
+  homeSplitScopeLabel: string;
+  homeTrafficCardTitle: string;
+  homeVerifyAction: string;
+  homeLowPowerLabel: string;
+  homeDurationLabel: string;
+  homeDownloadLabel: string;
+  homeUploadLabel: string;
+  homeNoDataLabel: string;
+  homeOfflineBanner: string;
+  profilesTitle: string;
+  profilesAddButton: string;
+  profilesSearchPlaceholder: string;
+  profilesBatchTestAction: string;
+  profilesBatchTestCancel: string;
+  profilesAvailableOnly: string;
+  splitTitle: string;
+  splitChooseAppsAction: string;
+  splitCustomAppAction: string;
+  splitAdvancedAction: string;
+  splitReconnectApplyAction: string;
+  splitRevertAction: string;
+  splitSearchPlaceholder: string;
+  settingsTitle: string;
+  settingsAppearanceTitle: string;
+  settingsLanguageTitle: string;
+  settingsBackgroundPowerTitle: string;
+  settingsBackupTitle: string;
+  settingsPrivacyTitle: string;
+  settingsDiagnosticsTitle: string;
+  settingsAboutTitle: string;
+  settingsThemeSystem: string;
+  settingsThemeLight: string;
+  settingsThemeDark: string;
+  settingsBackupExportBtn: string;
+  settingsBackupImportBtn: string;
+  statsTitle: string;
+  statsBackLabel: string;
+  statsDailyTab: string;
+  statsWeeklyTab: string;
+  statsTotalRx: string;
+  statsTotalTx: string;
+  statsTotalDuration: string;
+  statsNoDataHint: string;
+  statsSessionHistoryTitle: string;
+  diagTitle: string;
+  diagBackLabel: string;
+  diagFilterAll: string;
+  diagFilterConn: string;
+  diagFilterNet: string;
+  diagFilterPower: string;
+  diagRefreshBtn: string;
+  diagExportBtn: string;
+  diagEmptyHint: string;
 }
 
 const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
@@ -76,7 +131,61 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   languageLabelSystem: '跟随系统',
   languageLabelZhHans: '简体中文',
   languageLabelZhHant: '繁體中文',
-  languageLabelEn: 'English'
+  languageLabelEn: 'English',
+  homeActiveNodeLabel: '当前节点',
+  homeSplitScopeLabel: '应用分流',
+  homeTrafficCardTitle: '流量统计',
+  homeVerifyAction: '检查连接',
+  homeLowPowerLabel: '低功耗省电模式',
+  homeDurationLabel: '本次时长',
+  homeDownloadLabel: '下行',
+  homeUploadLabel: '上行',
+  homeNoDataLabel: '暂无数据',
+  homeOfflineBanner: '当前无物理网络，恢复后将按设置自动重连',
+  profilesTitle: '连接配置',
+  profilesAddButton: '导入配置',
+  profilesSearchPlaceholder: '搜索节点名称或地区',
+  profilesBatchTestAction: '批量测速',
+  profilesBatchTestCancel: '停止测速',
+  profilesAvailableOnly: '仅看可用',
+  splitTitle: '智能分流',
+  splitChooseAppsAction: '选择应用',
+  splitCustomAppAction: '单独设置应用',
+  splitAdvancedAction: '高级设置',
+  splitReconnectApplyAction: '重新连接并生效',
+  splitRevertAction: '撤销修改',
+  splitSearchPlaceholder: '搜应用名、别名或拼音（如 QQ、微信、卓易通）',
+  settingsTitle: '设置',
+  settingsAppearanceTitle: '外观与显示',
+  settingsLanguageTitle: '显示语言',
+  settingsBackgroundPowerTitle: '后台与省电',
+  settingsBackupTitle: '加密备份与恢复',
+  settingsPrivacyTitle: '隐私与数据控制',
+  settingsDiagnosticsTitle: '诊断日志',
+  settingsAboutTitle: '关于与许可',
+  settingsThemeSystem: '跟随系统',
+  settingsThemeLight: '白色浅色',
+  settingsThemeDark: '深色石墨',
+  settingsBackupExportBtn: '加密并保存到文件',
+  settingsBackupImportBtn: '从文件选择并预览',
+  statsTitle: '流量统计',
+  statsBackLabel: '返回',
+  statsDailyTab: '日统计',
+  statsWeeklyTab: '周统计',
+  statsTotalRx: '累计下行',
+  statsTotalTx: '累计上行',
+  statsTotalDuration: '累计时长',
+  statsNoDataHint: '该时段暂无流量记录',
+  statsSessionHistoryTitle: '会话记录',
+  diagTitle: '诊断日志',
+  diagBackLabel: '返回',
+  diagFilterAll: '全部',
+  diagFilterConn: '连接',
+  diagFilterNet: '网络',
+  diagFilterPower: '省电与系统',
+  diagRefreshBtn: '刷新',
+  diagExportBtn: '导出匿名报告',
+  diagEmptyHint: '暂无匹配条件的本地脱敏记录'
 };
 
 const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
@@ -115,7 +224,61 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   languageLabelSystem: '跟隨系統',
   languageLabelZhHans: '简体中文',
   languageLabelZhHant: '繁體中文',
-  languageLabelEn: 'English'
+  languageLabelEn: 'English',
+  homeActiveNodeLabel: '目前節點',
+  homeSplitScopeLabel: '應用分流',
+  homeTrafficCardTitle: '流量統計',
+  homeVerifyAction: '檢查連線',
+  homeLowPowerLabel: '低功耗省電模式',
+  homeDurationLabel: '本次時長',
+  homeDownloadLabel: '下行',
+  homeUploadLabel: '上行',
+  homeNoDataLabel: '暫無資料',
+  homeOfflineBanner: '目前無實體網路，恢復後將依設定自動重連',
+  profilesTitle: '連線設定',
+  profilesAddButton: '匯入設定',
+  profilesSearchPlaceholder: '搜尋節點名稱或地區',
+  profilesBatchTestAction: '批次測速',
+  profilesBatchTestCancel: '停止測速',
+  profilesAvailableOnly: '僅看可用',
+  splitTitle: '智慧分流',
+  splitChooseAppsAction: '選擇應用',
+  splitCustomAppAction: '單獨設定應用',
+  splitAdvancedAction: '進階設定',
+  splitReconnectApplyAction: '重新連線並生效',
+  splitRevertAction: '撤銷修改',
+  splitSearchPlaceholder: '搜尋應用名稱、別名或拼音（如 QQ、微信、卓易通）',
+  settingsTitle: '設定',
+  settingsAppearanceTitle: '外觀與顯示',
+  settingsLanguageTitle: '顯示語言',
+  settingsBackgroundPowerTitle: '背景與省電',
+  settingsBackupTitle: '加密備份與還原',
+  settingsPrivacyTitle: '隱私與資料控制',
+  settingsDiagnosticsTitle: '診斷日誌',
+  settingsAboutTitle: '關於與授權',
+  settingsThemeSystem: '跟隨系統',
+  settingsThemeLight: '白色淺色',
+  settingsThemeDark: '深色石墨',
+  settingsBackupExportBtn: '加密並儲存至檔案',
+  settingsBackupImportBtn: '從檔案選擇並預覽',
+  statsTitle: '流量統計',
+  statsBackLabel: '返回',
+  statsDailyTab: '日統計',
+  statsWeeklyTab: '週統計',
+  statsTotalRx: '累計下行',
+  statsTotalTx: '累計上行',
+  statsTotalDuration: '累計時長',
+  statsNoDataHint: '該時段暫無流量記錄',
+  statsSessionHistoryTitle: '連線記錄',
+  diagTitle: '診斷日誌',
+  diagBackLabel: '返回',
+  diagFilterAll: '全部',
+  diagFilterConn: '連線',
+  diagFilterNet: '網路',
+  diagFilterPower: '省電與系統',
+  diagRefreshBtn: '重新整理',
+  diagExportBtn: '匯出匿名報告',
+  diagEmptyHint: '暫無符合條件的本機去識別記錄'
 };
 
 const EN_BUNDLE: LocalizedStringsBundle = {
@@ -154,7 +317,61 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   languageLabelSystem: 'Follow System',
   languageLabelZhHans: '简体中文',
   languageLabelZhHant: '繁體中文',
-  languageLabelEn: 'English'
+  languageLabelEn: 'English',
+  homeActiveNodeLabel: 'Active Node',
+  homeSplitScopeLabel: 'App Routing',
+  homeTrafficCardTitle: 'Traffic Stats',
+  homeVerifyAction: 'Verify Link',
+  homeLowPowerLabel: 'Low-Power Mode',
+  homeDurationLabel: 'Duration',
+  homeDownloadLabel: 'Down',
+  homeUploadLabel: 'Up',
+  homeNoDataLabel: 'No data',
+  homeOfflineBanner: 'No physical network. Auto-reconnect will run once online.',
+  profilesTitle: 'Profiles',
+  profilesAddButton: 'Import',
+  profilesSearchPlaceholder: 'Search node name or region',
+  profilesBatchTestAction: 'Batch Test',
+  profilesBatchTestCancel: 'Cancel Test',
+  profilesAvailableOnly: 'Reachable Only',
+  splitTitle: 'Smart Routing',
+  splitChooseAppsAction: 'Choose Apps',
+  splitCustomAppAction: 'Per-App Rule',
+  splitAdvancedAction: 'Advanced',
+  splitReconnectApplyAction: 'Reconnect & Apply',
+  splitRevertAction: 'Revert Changes',
+  splitSearchPlaceholder: 'Search app name or alias (QQ, WeChat, EasyAbroad...)',
+  settingsTitle: 'Settings',
+  settingsAppearanceTitle: 'Appearance',
+  settingsLanguageTitle: 'Language',
+  settingsBackgroundPowerTitle: 'Background & Power',
+  settingsBackupTitle: 'Encrypted Backup & Restore',
+  settingsPrivacyTitle: 'Privacy & Data',
+  settingsDiagnosticsTitle: 'Diagnostics',
+  settingsAboutTitle: 'About & Licenses',
+  settingsThemeSystem: 'System',
+  settingsThemeLight: 'Light',
+  settingsThemeDark: 'Dark',
+  settingsBackupExportBtn: 'Encrypt & Save to File',
+  settingsBackupImportBtn: 'Select Backup File',
+  statsTitle: 'Traffic Stats',
+  statsBackLabel: 'Back',
+  statsDailyTab: 'Daily',
+  statsWeeklyTab: 'Weekly',
+  statsTotalRx: 'Total Down',
+  statsTotalTx: 'Total Up',
+  statsTotalDuration: 'Total Duration',
+  statsNoDataHint: 'No recorded traffic in this period',
+  statsSessionHistoryTitle: 'Sessions',
+  diagTitle: 'Diagnostics',
+  diagBackLabel: 'Back',
+  diagFilterAll: 'All',
+  diagFilterConn: 'VPN',
+  diagFilterNet: 'Network',
+  diagFilterPower: 'Power & System',
+  diagRefreshBtn: 'Refresh',
+  diagExportBtn: 'Export Anonymous Report',
+  diagEmptyHint: 'No matching sanitized local records'
 };
 
 export class LocaleManager {

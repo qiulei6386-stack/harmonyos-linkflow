@@ -102,7 +102,7 @@ export class ConnectionNotificationService {
       const discAgent: WantAgent | null = await this.getOrCreateActionWantAgent('disconnect', 101);
       if (discAgent !== null) {
         buttons.push({
-          title: '断开',
+          title: payload.disconnectButtonLabel,
           wantAgent: discAgent
         });
       }
@@ -111,7 +111,7 @@ export class ConnectionNotificationService {
       const reconAgent: WantAgent | null = await this.getOrCreateActionWantAgent('reconnect', 102);
       if (reconAgent !== null) {
         buttons.push({
-          title: '重连',
+          title: payload.reconnectButtonLabel,
           wantAgent: reconAgent
         });
       }

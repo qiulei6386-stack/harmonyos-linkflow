@@ -4,7 +4,10 @@ import type {
   BackupMissingNodeBinding,
   BackupRestorePreviewResult
 } from '../core/EncryptedBackupService';
-import type { AppLanguagePreference } from '../core/LocaleManager';
+import { LocaleManager } from '../core/LocaleManager';
+import type { AppLanguagePreference, LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
+import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
+import type { ResponsiveLayoutMetrics } from '../core/ResponsiveLayoutPolicy';
 import { ThemeColors, ThemeMetrics } from './ThemeTokens';
 import type { ThemePalette } from './ThemeTokens';
 
@@ -18,6 +21,13 @@ export struct SettingsTabView {
   @Prop themePreference: AppThemePreference = 'system';
   @Prop themeMode: AppThemeMode = 'dark';
   @Prop languagePreference: AppLanguagePreference = 'system';
+  @Prop locale: ResolvedAppLocale = 'zh-Hans';
+  @Prop layoutMetrics: ResponsiveLayoutMetrics = ResponsiveLayoutPolicy.compute({
+    windowWidthVp: 360,
+    windowHeightVp: 780,
+    fontScale: 1.0,
+    bottomSafeInsetVp: 0
+  });
   @Prop serviceStatusText: string = '空闲待命';
   @Prop serviceStatusHealthy: boolean = true;
   @Prop authStatusText: string = '待首次授权';
@@ -88,6 +98,10 @@ export struct SettingsTabView {
     return ThemeColors.getPalette(this.themeMode);
   }
 
+  private t(): LocalizedStringsBundle {
+    return LocaleManager.getBundle(this.locale);
+  }
+
   private themeSummarySubtitle(): string {
     if (this.themePreference === 'system') {
       return `当前跟随系统（已应用${this.themeMode === 'light' ? '白色浅色' : '深色石墨'}），同步状态栏与手势区`;
@@ -99,15 +113,15 @@ export struct SettingsTabView {
 
   private languageSummarySubtitle(): string {
     if (this.languagePreference === 'zh-Hant') {
-      return '已選擇繁體中文（已同步標籤、核心狀態與通知文案，多語資源待真機系統語言切換驗證）';
+      return '已選擇繁體中文（已同步六介面、通知與桌面卡片；系統語言自動切換待真機核驗）';
     }
     if (this.languagePreference === 'en') {
-      return 'English selected (tabs, status & notifications aligned; full system locale switch pending device verification)';
+      return 'English selected (all 6 screens, notifications & widget synced; OS locale change pending device test)';
     }
     if (this.languagePreference === 'zh-Hans') {
       return '已固定简体中文显示，支持简体中文、繁體中文与 English 即时切换';
     }
-    return '跟随系统语言，支持简体中文 / 繁體中文 / English 即时切换并持久化';
+    return `跟随系统语言（当前解析：${this.locale}），支持简体中文 / 繁體中文 / English 即时切换`;
   }
 
   private confirmClearPrompt(kind: ClearConfirmKind): string {
@@ -157,12 +171,13 @@ export struct SettingsTabView {
       .fontWeight(this.themePreference === target ? 600 : FontWeight.Normal)
       .fontColor(this.themePreference === target ? this.palette().textOnAccent : this.palette().textMuted)
       .textAlign(TextAlign.Center)
-      .constraintSize({ minHeight: 40 })
+      .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp, minWidth: 68 })
+      .padding({ left: 8, right: 8 })
       .backgroundColor(this.themePreference === target ? this.palette().segmentedActiveBg : Color.Transparent)
       .borderRadius(ThemeMetrics.PILL_RADIUS)
-      .layoutWeight(1)
+      .layoutWeight(this.layoutMetrics.shouldWrapActionRow ? 0 : 1)
       .animation({ duration: 200, curve: Curve.FastOutSlowIn })
-      .accessibilityText(`切换外观主题为${label}`)
+      .accessibilityText(label)
       .onClick(() => {
         if (this.themePreference !== target) {
           this.onSelectThemePreference(target);
@@ -177,12 +192,13 @@ export struct SettingsTabView {
       .fontWeight(this.languagePreference === target ? 600 : FontWeight.Normal)
       .fontColor(this.languagePreference === target ? this.palette().textOnAccent : this.palette().textMuted)
       .textAlign(TextAlign.Center)
-      .constraintSize({ minHeight: 40 })
+      .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp, minWidth: 64 })
+      .padding({ left: 8, right: 8 })
       .backgroundColor(this.languagePreference === target ? this.palette().segmentedActiveBg : Color.Transparent)
       .borderRadius(ThemeMetrics.PILL_RADIUS)
-      .layoutWeight(1)
+      .layoutWeight(this.layoutMetrics.shouldWrapActionRow ? 0 : 1)
       .animation({ duration: 200, curve: Curve.FastOutSlowIn })
-      .accessibilityText(`切换显示语言为${label}`)
+      .accessibilityText(label)
       .onClick(() => {
         if (this.languagePreference !== target) {
           this.onSelectLanguagePreference(target);
@@ -194,14 +210,16 @@ export struct SettingsTabView {
     Column() {
       // Flagship Header
       Row() {
-        Text('设置与隐私')
+        Text(this.t().settingsTitle)
           .fontSize(22)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette().textPrimary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
       }
       .width('100%')
-      .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, top: ThemeMetrics.HEADER_TOP, bottom: 10 })
+      .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, top: ThemeMetrics.HEADER_TOP, bottom: 10 })
 
       Scroll() {
         Column({ space: ThemeMetrics.CARD_GAP }) {
@@ -219,11 +237,11 @@ export struct SettingsTabView {
 
           // Section 1: Appearance Theme & Language Selector
           Column({ space: 6 }) {
-            this.buildSectionEyebrow('外观与语言')
+            this.buildSectionEyebrow(this.t().settingsAppearanceTitle)
 
             Column({ space: 12 }) {
               Column({ space: 3 }) {
-                Text('界面外观主题')
+                Text(this.t().settingsAppearanceTitle)
                   .fontSize(15)
                   .fontWeight(600)
                   .fontColor(this.palette().textPrimary)
@@ -235,20 +253,32 @@ export struct SettingsTabView {
               .alignItems(HorizontalAlign.Start)
               .width('100%')
 
-              Row({ space: 4 }) {
-                this.buildThemeOptionPill('跟随系统', 'system')
-                this.buildThemeOptionPill('浅色', 'light')
-                this.buildThemeOptionPill('深色', 'dark')
+              if (this.layoutMetrics.shouldWrapActionRow) {
+                Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+                  this.buildThemeOptionPill(this.t().settingsThemeSystem, 'system')
+                  this.buildThemeOptionPill(this.t().settingsThemeLight, 'light')
+                  this.buildThemeOptionPill(this.t().settingsThemeDark, 'dark')
+                }
+                .width('100%')
+                .padding(4)
+                .backgroundColor(this.palette().segmentedTrackBg)
+                .borderRadius(14)
+              } else {
+                Row({ space: 4 }) {
+                  this.buildThemeOptionPill(this.t().settingsThemeSystem, 'system')
+                  this.buildThemeOptionPill(this.t().settingsThemeLight, 'light')
+                  this.buildThemeOptionPill(this.t().settingsThemeDark, 'dark')
+                }
+                .width('100%')
+                .padding(4)
+                .backgroundColor(this.palette().segmentedTrackBg)
+                .borderRadius(14)
               }
-              .width('100%')
-              .padding(4)
-              .backgroundColor(this.palette().segmentedTrackBg)
-              .borderRadius(14)
 
               Divider().color(this.palette().dividerColor).strokeWidth(0.5)
 
               Column({ space: 3 }) {
-                Text('界面显示语言')
+                Text(this.t().settingsLanguageTitle)
                   .fontSize(15)
                   .fontWeight(600)
                   .fontColor(this.palette().textPrimary)
@@ -260,16 +290,29 @@ export struct SettingsTabView {
               .alignItems(HorizontalAlign.Start)
               .width('100%')
 
-              Row({ space: 4 }) {
-                this.buildLanguageOptionPill('跟随系统', 'system')
-                this.buildLanguageOptionPill('简体中文', 'zh-Hans')
-                this.buildLanguageOptionPill('繁體中文', 'zh-Hant')
-                this.buildLanguageOptionPill('English', 'en')
+              if (this.layoutMetrics.shouldWrapActionRow) {
+                Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+                  this.buildLanguageOptionPill(this.t().languageLabelSystem, 'system')
+                  this.buildLanguageOptionPill(this.t().languageLabelZhHans, 'zh-Hans')
+                  this.buildLanguageOptionPill(this.t().languageLabelZhHant, 'zh-Hant')
+                  this.buildLanguageOptionPill(this.t().languageLabelEn, 'en')
+                }
+                .width('100%')
+                .padding(4)
+                .backgroundColor(this.palette().segmentedTrackBg)
+                .borderRadius(14)
+              } else {
+                Row({ space: 4 }) {
+                  this.buildLanguageOptionPill(this.t().languageLabelSystem, 'system')
+                  this.buildLanguageOptionPill(this.t().languageLabelZhHans, 'zh-Hans')
+                  this.buildLanguageOptionPill(this.t().languageLabelZhHant, 'zh-Hant')
+                  this.buildLanguageOptionPill(this.t().languageLabelEn, 'en')
+                }
+                .width('100%')
+                .padding(4)
+                .backgroundColor(this.palette().segmentedTrackBg)
+                .borderRadius(14)
               }
-              .width('100%')
-              .padding(4)
-              .backgroundColor(this.palette().segmentedTrackBg)
-              .borderRadius(14)
             }
             .width('100%')
             .padding(ThemeMetrics.CARD_PAD)
@@ -282,7 +325,7 @@ export struct SettingsTabView {
 
           // Section 2: Background & Power Switches (with tinted icon wells & inset hairline dividers)
           Column({ space: 6 }) {
-            this.buildSectionEyebrow('后台与省电')
+            this.buildSectionEyebrow(this.t().settingsBackgroundPowerTitle)
 
             Column({ space: 0 }) {
               Row({ space: 12 }) {
@@ -713,39 +756,75 @@ export struct SettingsTabView {
                       this.backupPassphraseDraft = val;
                     })
 
-                  Row({ space: 8 }) {
-                    Button(this.backupBusy ? '处理中…' : '加密并保存到文件')
-                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
-                      .fontSize(12)
-                      .fontWeight(600)
-                      .fontColor(this.palette().textOnAccent)
-                      .backgroundColor(this.palette().buttonBlue)
-                      .borderRadius(ThemeMetrics.PILL_RADIUS)
-                      .enabled(!this.backupBusy)
-                      .layoutWeight(1)
-                      .accessibilityText('使用口令加密偏好配置并通过系统文件选择器保存完整备份文件')
-                      .onClick(() => {
-                        this.onExportBackupToFile(this.backupPassphraseDraft);
-                        this.backupPassphraseDraft = '';
-                      })
+                  if (this.layoutMetrics.shouldWrapActionRow) {
+                    Column({ space: 8 }) {
+                      Button(this.backupBusy ? '...' : this.t().settingsBackupExportBtn)
+                        .width('100%')
+                        .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp })
+                        .fontSize(12)
+                        .fontWeight(600)
+                        .fontColor(this.palette().textOnAccent)
+                        .backgroundColor(this.palette().buttonBlue)
+                        .borderRadius(ThemeMetrics.PILL_RADIUS)
+                        .enabled(!this.backupBusy)
+                        .accessibilityText(this.t().settingsBackupExportBtn)
+                        .onClick(() => {
+                          this.onExportBackupToFile(this.backupPassphraseDraft);
+                          this.backupPassphraseDraft = '';
+                        })
 
-                    Button(this.backupBusy ? '读取中…' : '从文件选择并预览')
-                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
-                      .fontSize(12)
-                      .fontWeight(600)
-                      .fontColor(this.palette().glowBlue)
-                      .backgroundColor(this.palette().activeBlueBg)
-                      .border({ width: 1, color: this.palette().primaryBlue })
-                      .borderRadius(ThemeMetrics.PILL_RADIUS)
-                      .enabled(!this.backupBusy)
-                      .layoutWeight(1)
-                      .accessibilityText('通过系统文件选择器打开加密备份文件并解密预览差异')
-                      .onClick(() => {
-                        this.onImportBackupFromFile(this.backupPassphraseDraft);
-                        this.backupPassphraseDraft = '';
-                      })
+                      Button(this.backupBusy ? '...' : this.t().settingsBackupImportBtn)
+                        .width('100%')
+                        .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp })
+                        .fontSize(12)
+                        .fontWeight(600)
+                        .fontColor(this.palette().glowBlue)
+                        .backgroundColor(this.palette().activeBlueBg)
+                        .border({ width: 1, color: this.palette().primaryBlue })
+                        .borderRadius(ThemeMetrics.PILL_RADIUS)
+                        .enabled(!this.backupBusy)
+                        .accessibilityText(this.t().settingsBackupImportBtn)
+                        .onClick(() => {
+                          this.onImportBackupFromFile(this.backupPassphraseDraft);
+                          this.backupPassphraseDraft = '';
+                        })
+                    }
+                    .width('100%')
+                  } else {
+                    Row({ space: 8 }) {
+                      Button(this.backupBusy ? '...' : this.t().settingsBackupExportBtn)
+                        .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp })
+                        .fontSize(12)
+                        .fontWeight(600)
+                        .fontColor(this.palette().textOnAccent)
+                        .backgroundColor(this.palette().buttonBlue)
+                        .borderRadius(ThemeMetrics.PILL_RADIUS)
+                        .enabled(!this.backupBusy)
+                        .layoutWeight(1)
+                        .accessibilityText(this.t().settingsBackupExportBtn)
+                        .onClick(() => {
+                          this.onExportBackupToFile(this.backupPassphraseDraft);
+                          this.backupPassphraseDraft = '';
+                        })
+
+                      Button(this.backupBusy ? '...' : this.t().settingsBackupImportBtn)
+                        .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp })
+                        .fontSize(12)
+                        .fontWeight(600)
+                        .fontColor(this.palette().glowBlue)
+                        .backgroundColor(this.palette().activeBlueBg)
+                        .border({ width: 1, color: this.palette().primaryBlue })
+                        .borderRadius(ThemeMetrics.PILL_RADIUS)
+                        .enabled(!this.backupBusy)
+                        .layoutWeight(1)
+                        .accessibilityText(this.t().settingsBackupImportBtn)
+                        .onClick(() => {
+                          this.onImportBackupFromFile(this.backupPassphraseDraft);
+                          this.backupPassphraseDraft = '';
+                        })
+                    }
+                    .width('100%')
                   }
-                  .width('100%')
 
                   if (this.backupStatusText.length > 0) {
                     Text(this.backupStatusText)
@@ -1157,7 +1236,7 @@ export struct SettingsTabView {
           .padding({ top: 8, bottom: 12 })
         }
         .width('100%')
-        .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, bottom: ThemeMetrics.SCROLL_BOTTOM })
+        .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: ThemeMetrics.SCROLL_BOTTOM })
       }
       .layoutWeight(1)
       .scrollBar(BarState.Off)

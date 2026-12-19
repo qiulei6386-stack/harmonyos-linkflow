@@ -22,6 +22,10 @@ import type {
   SubscriptionQuotaInfo,
   SubscriptionRefreshDiff
 } from '../core/ProfileStore';
+import { LocaleManager } from '../core/LocaleManager';
+import type { LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
+import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
+import type { ResponsiveLayoutMetrics } from '../core/ResponsiveLayoutPolicy';
 import { SubscriptionQuotaEvaluator } from '../core/SubscriptionQuotaEvaluator';
 import type { SubscriptionQuotaEvaluation } from '../core/SubscriptionQuotaEvaluator';
 import { ClientFormatters, ThemeColors, ThemeMetrics } from './ThemeTokens';
@@ -30,6 +34,13 @@ import type { ThemePalette } from './ThemeTokens';
 @Component
 export struct ProfilesTabView {
   @Prop themeMode: AppThemeMode = 'dark';
+  @Prop locale: ResolvedAppLocale = 'zh-Hans';
+  @Prop layoutMetrics: ResponsiveLayoutMetrics = ResponsiveLayoutPolicy.compute({
+    windowWidthVp: 360,
+    windowHeightVp: 780,
+    fontScale: 1.0,
+    bottomSafeInsetVp: 0
+  });
   @Prop profiles: Array<StoredProfileMeta> = [];
   @Prop subscriptions: Array<StoredSubscriptionMeta> = [];
   @Prop selectedProfileId: string = '';
@@ -1468,15 +1479,79 @@ export struct ProfilesTabView {
       })
   }
 
+  private t(): LocalizedStringsBundle {
+    return LocaleManager.getBundle(this.locale);
+  }
+
+  @Builder
+  private buildProfileFilterButtons() {
+    Button(`${this.sortModeLabel()}`)
+      .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp, minWidth: 84 })
+      .fontSize(12)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.palette().textSecondary)
+      .backgroundColor(this.palette().bgCard)
+      .border({ width: 1, color: this.palette().borderHairline })
+      .borderRadius(ThemeMetrics.INNER_RADIUS)
+      .layoutWeight(this.layoutMetrics.shouldWrapActionRow ? 0 : 1)
+      .margin({ right: this.layoutMetrics.shouldWrapActionRow ? 8 : 0, bottom: this.layoutMetrics.shouldWrapActionRow ? 6 : 0 })
+      .accessibilityText(this.sortModeLabel())
+      .onClick(() => {
+        this.onCycleSortMode();
+      })
+
+    Button(this.availableOnly ? `✓ ${this.t().profilesAvailableOnly}` : this.t().profilesAvailableOnly)
+      .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp, minWidth: 84 })
+      .fontSize(12)
+      .fontWeight(this.availableOnly ? 600 : FontWeight.Medium)
+      .fontColor(this.availableOnly ? this.palette().successGreen : this.palette().textSecondary)
+      .backgroundColor(this.availableOnly ? this.palette().successBg : this.palette().bgCard)
+      .border({
+        width: 1,
+        color: this.availableOnly ? this.palette().successGreen : this.palette().borderHairline
+      })
+      .borderRadius(ThemeMetrics.INNER_RADIUS)
+      .layoutWeight(this.layoutMetrics.shouldWrapActionRow ? 0 : 1)
+      .margin({ right: this.layoutMetrics.shouldWrapActionRow ? 8 : 0, bottom: this.layoutMetrics.shouldWrapActionRow ? 6 : 0 })
+      .accessibilityText(this.t().profilesAvailableOnly)
+      .onClick(() => {
+        this.onToggleAvailableOnly(!this.availableOnly);
+      })
+
+    Button(this.batchLatencyRunning ? this.t().profilesBatchTestCancel : this.t().profilesBatchTestAction)
+      .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp, minWidth: 84 })
+      .fontSize(12)
+      .fontWeight(600)
+      .fontColor(this.batchLatencyRunning ? this.palette().errorRed : this.palette().glowBlue)
+      .backgroundColor(this.batchLatencyRunning ? this.palette().errorBg : this.palette().activeBlueBg)
+      .border({
+        width: 1,
+        color: this.batchLatencyRunning ? this.palette().errorBorder : this.palette().primaryBlue
+      })
+      .borderRadius(ThemeMetrics.INNER_RADIUS)
+      .margin({ bottom: this.layoutMetrics.shouldWrapActionRow ? 6 : 0 })
+      .enabled(this.batchLatencyRunning || (this.profiles.length > 0 && !this.isDeletingBusy))
+      .accessibilityText(this.batchLatencyRunning ? this.t().profilesBatchTestCancel : this.t().profilesBatchTestAction)
+      .onClick(() => {
+        if (this.batchLatencyRunning) {
+          this.onCancelBatchLatencyTest();
+        } else {
+          this.onStartBatchLatencyTest(this.getCurrentVisibleProfileIds(), this.t().profilesTitle);
+        }
+      })
+  }
+
   build() {
     Column() {
       // Flagship Header with count pill, QR scan button, and '+' action button (all >=44x44)
       Row({ space: 8 }) {
         Row({ space: 8 }) {
-          Text('连接配置')
+          Text(this.t().profilesTitle)
             .fontSize(22)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette().textPrimary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.profiles.length > 0) {
             Text(`${this.profiles.length}`)
               .fontSize(11)
@@ -1497,8 +1572,8 @@ export struct ProfilesTabView {
             .fillColor(this.palette().textPrimary)
             .objectFit(ImageFit.Contain)
         }
-        .width(ThemeMetrics.TOUCH_MIN)
-        .height(ThemeMetrics.TOUCH_MIN)
+        .width(this.layoutMetrics.minTouchTargetVp)
+        .height(this.layoutMetrics.minTouchTargetVp)
         .backgroundColor(this.palette().bgCard)
         .border({ width: 1, color: this.palette().borderHairline })
         .borderRadius(22)
@@ -1513,8 +1588,8 @@ export struct ProfilesTabView {
         })
 
         Button('+')
-          .width(ThemeMetrics.TOUCH_MIN)
-          .height(ThemeMetrics.TOUCH_MIN)
+          .width(this.layoutMetrics.minTouchTargetVp)
+          .height(this.layoutMetrics.minTouchTargetVp)
           .fontSize(22)
           .fontColor(this.showImportModal ? this.palette().textOnAccent : this.palette().textPrimary)
           .backgroundColor(this.showImportModal ? this.palette().buttonBlue : this.palette().bgCard)
@@ -1524,13 +1599,13 @@ export struct ProfilesTabView {
           })
           .borderRadius(22)
           .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-          .accessibilityText(this.showImportModal ? '关闭导入面板' : '添加连接配置')
+          .accessibilityText(this.t().profilesAddButton)
           .onClick(() => {
             this.onToggleImportModal(!this.showImportModal);
           })
       }
       .width('100%')
-      .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, top: ThemeMetrics.HEADER_TOP, bottom: 8 })
+      .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, top: ThemeMetrics.HEADER_TOP, bottom: 8 })
 
       // Refined Search Bar (with leading vector search icon) + Sort & Filter Chips
       Column({ space: 8 }) {
@@ -1542,14 +1617,14 @@ export struct ProfilesTabView {
             .fillColor(this.palette().textHint)
             .margin({ left: 12 })
 
-          TextInput({ placeholder: '搜索已授权的连接配置', text: this.searchQuery })
-            .height(ThemeMetrics.TOUCH_MIN)
+          TextInput({ placeholder: this.t().profilesSearchPlaceholder, text: this.searchQuery })
+            .height(this.layoutMetrics.minTouchTargetVp)
             .fontSize(13)
             .fontColor(this.palette().textPrimary)
             .placeholderColor(this.palette().textHint)
             .backgroundColor(Color.Transparent)
             .layoutWeight(1)
-            .accessibilityText('搜索已授权的连接配置')
+            .accessibilityText(this.t().profilesSearchPlaceholder)
             .onChange((val: string) => {
               this.onSearchChange(val);
             })
@@ -1560,60 +1635,17 @@ export struct ProfilesTabView {
         .borderRadius(14)
         .alignItems(VerticalAlign.Center)
 
-        Row({ space: 8 }) {
-          Button(`排序：${this.sortModeLabel()}`)
-            .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette().textSecondary)
-            .backgroundColor(this.palette().bgCard)
-            .border({ width: 1, color: this.palette().borderHairline })
-            .borderRadius(ThemeMetrics.INNER_RADIUS)
-            .layoutWeight(1)
-            .accessibilityText(`切换排序方式，当前${this.sortModeLabel()}`)
-            .onClick(() => {
-              this.onCycleSortMode();
-            })
-
-          Button(this.availableOnly ? '✓ 仅看可用' : '筛选：仅看可用')
-            .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
-            .fontSize(12)
-            .fontWeight(this.availableOnly ? 600 : FontWeight.Medium)
-            .fontColor(this.availableOnly ? this.palette().successGreen : this.palette().textSecondary)
-            .backgroundColor(this.availableOnly ? this.palette().successBg : this.palette().bgCard)
-            .border({
-              width: 1,
-              color: this.availableOnly ? this.palette().successGreen : this.palette().borderHairline
-            })
-            .borderRadius(ThemeMetrics.INNER_RADIUS)
-            .layoutWeight(1)
-            .accessibilityText(this.availableOnly ? '取消仅看可用节点筛选' : '只显示最近测得可用的节点')
-            .onClick(() => {
-              this.onToggleAvailableOnly(!this.availableOnly);
-            })
-
-          Button(this.batchLatencyRunning ? '停止测速' : '批量测速')
-            .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
-            .fontSize(12)
-            .fontWeight(600)
-            .fontColor(this.batchLatencyRunning ? this.palette().errorRed : this.palette().glowBlue)
-            .backgroundColor(this.batchLatencyRunning ? this.palette().errorBg : this.palette().activeBlueBg)
-            .border({
-              width: 1,
-              color: this.batchLatencyRunning ? this.palette().errorBorder : this.palette().primaryBlue
-            })
-            .borderRadius(ThemeMetrics.INNER_RADIUS)
-            .enabled(this.batchLatencyRunning || (this.profiles.length > 0 && !this.isDeletingBusy))
-            .accessibilityText(this.batchLatencyRunning ? '取消当前批量 TCP 延迟检测' : '对当前列表节点执行批量 TCP 延迟检测')
-            .onClick(() => {
-              if (this.batchLatencyRunning) {
-                this.onCancelBatchLatencyTest();
-              } else {
-                this.onStartBatchLatencyTest(this.getCurrentVisibleProfileIds(), '当前列表');
-              }
-            })
+        if (this.layoutMetrics.shouldWrapActionRow) {
+          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+            this.buildProfileFilterButtons()
+          }
+          .width('100%')
+        } else {
+          Row({ space: 8 }) {
+            this.buildProfileFilterButtons()
+          }
+          .width('100%')
         }
-        .width('100%')
 
         if (this.batchLatencyRunning && this.batchLatencyProgressText.length > 0) {
           Row({ space: 8 }) {
@@ -1622,7 +1654,7 @@ export struct ProfilesTabView {
               .lineHeight(16)
               .fontColor(this.palette().glowBlue)
               .layoutWeight(1)
-            Button('取消')
+            Button(this.t().profilesBatchTestCancel)
               .constraintSize({ minHeight: 36 })
               .fontSize(11)
               .fontColor(this.palette().errorRed)
@@ -1641,7 +1673,7 @@ export struct ProfilesTabView {
         }
       }
       .width('100%')
-      .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, bottom: 10 })
+      .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: 10 })
 
       Scroll() {
         Column({ space: ThemeMetrics.CARD_GAP }) {
@@ -2144,7 +2176,7 @@ export struct ProfilesTabView {
             })
         }
         .width('100%')
-        .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, bottom: ThemeMetrics.SCROLL_BOTTOM })
+        .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: ThemeMetrics.SCROLL_BOTTOM })
       }
       .layoutWeight(1)
       .scrollBar(BarState.Off)

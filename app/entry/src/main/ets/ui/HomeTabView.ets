@@ -4,7 +4,11 @@ import type { AppThemeMode } from '../core/AppSettingsStore';
 import type { ConnectionVerificationStage } from '../core/ConnectionDiagnostics';
 import { HomeConnectionUiPolicy } from '../core/HomeConnectionUiPolicy';
 import type { HomePrimaryButtonState } from '../core/HomeConnectionUiPolicy';
+import { LocaleManager } from '../core/LocaleManager';
+import type { LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
 import type { StoredProfileMeta } from '../core/ProfileStore';
+import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
+import type { ResponsiveLayoutMetrics } from '../core/ResponsiveLayoutPolicy';
 import type { PendingChangePreview, PlainSplitSummary } from '../core/SplitPlainLanguagePresenter';
 import { ClientFormatters, ThemeColors, ThemeMetrics } from './ThemeTokens';
 import type { ThemePalette } from './ThemeTokens';
@@ -12,6 +16,13 @@ import type { ThemePalette } from './ThemeTokens';
 @Component
 export struct HomeTabView {
   @Prop themeMode: AppThemeMode = 'dark';
+  @Prop locale: ResolvedAppLocale = 'zh-Hans';
+  @Prop layoutMetrics: ResponsiveLayoutMetrics = ResponsiveLayoutPolicy.compute({
+    windowWidthVp: 360,
+    windowHeightVp: 780,
+    fontScale: 1.0,
+    bottomSafeInsetVp: 0
+  });
   @Prop @Watch('onUiVisibleChanged') uiVisible: boolean = true;
   @Prop @Watch('onConnectionStateChanged') connectionState: ConnectionState = ConnectionState.DISCONNECTED;
   @Prop @Watch('onConnectionStateChanged') isVerifyingConnection: boolean = false;
@@ -688,6 +699,10 @@ export struct HomeTabView {
     return p.glowBlue;
   }
 
+  private t(): LocalizedStringsBundle {
+    return LocaleManager.getBundle(this.locale);
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopEnd }) {
       // Dynamic atmospheric state-reactive backdrop canopy at top of Home screen
@@ -717,7 +732,7 @@ export struct HomeTabView {
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette().textPrimary)
                 .lineHeight(23)
-              Text('安全网络连接')
+              Text(this.t().tabHome)
                 .fontSize(11)
                 .fontColor(this.palette().textMuted)
                 .lineHeight(14)
@@ -733,8 +748,8 @@ export struct HomeTabView {
               .objectFit(ImageFit.Contain)
               .fillColor(this.palette().textSecondary)
           }
-          .width(ThemeMetrics.TOUCH_MIN)
-          .height(ThemeMetrics.TOUCH_MIN)
+          .width(this.layoutMetrics.minTouchTargetVp)
+          .height(this.layoutMetrics.minTouchTargetVp)
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
           .backgroundColor(this.showQuickMenu ? this.palette().bgCard : Color.Transparent)
@@ -749,7 +764,7 @@ export struct HomeTabView {
           })
         }
         .width('100%')
-        .padding({ left: ThemeMetrics.PAGE_H, right: 12, top: 8, bottom: 2 })
+        .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: 12, top: 8, bottom: 2 })
 
         Scroll() {
           Column({ space: ThemeMetrics.SECTION_GAP }) {
@@ -967,7 +982,7 @@ export struct HomeTabView {
                       .height(12)
                       .objectFit(ImageFit.Contain)
                       .fillColor(this.hasTrafficData ? this.palette().primaryBlue : this.palette().textHint)
-                    Text('下行速率')
+                    Text(this.t().homeDownloadLabel)
                       .fontSize(10)
                       .fontColor(this.palette().textMuted)
                   }
@@ -998,7 +1013,7 @@ export struct HomeTabView {
                       .height(12)
                       .objectFit(ImageFit.Contain)
                       .fillColor(this.hasTrafficData ? this.palette().txAccent : this.palette().textHint)
-                    Text('上行速率')
+                    Text(this.t().homeUploadLabel)
                       .fontSize(10)
                       .fontColor(this.palette().textMuted)
                   }
@@ -1037,7 +1052,7 @@ export struct HomeTabView {
                   .borderRadius(4)
                   .backgroundColor(this.palette().warnAmber)
                   .margin({ top: 5 })
-                Text('当前设备无物理网络连接，已暂停无效重试，待联网后自动恢复。')
+                Text(this.t().homeOfflineBanner)
                   .fontSize(12)
                   .lineHeight(18)
                   .fontColor(this.palette().textSecondary)
@@ -1054,14 +1069,14 @@ export struct HomeTabView {
             if (this.feedbackMessage.length > 0) {
               Column({ space: 8 }) {
                 Row() {
-                  Text(this.feedbackIsError ? '需要处理' : '状态说明')
+                  Text(this.feedbackIsError ? this.t().statusActionRequired : this.t().tabHome)
                     .fontSize(13)
                     .fontWeight(600)
                     .fontColor(this.feedbackIsError ? this.palette().errorRed : this.palette().glowBlue)
                     .layoutWeight(1)
-                  Button('关闭')
-                    .constraintSize({ minHeight: 36 })
-                    .fontSize(11)
+                  Button('×')
+                    .constraintSize({ minHeight: 36, minWidth: 36 })
+                    .fontSize(14)
                     .fontColor(this.palette().textMuted)
                     .backgroundColor(Color.Transparent)
                     .accessibilityText('关闭状态提示')
@@ -1078,28 +1093,30 @@ export struct HomeTabView {
                   .width('100%')
 
                 if (this.feedbackActionLabel.length > 0 || this.feedbackSecondaryActionLabel.length > 0) {
-                  Row({ space: 10 }) {
+                  Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
                     if (this.feedbackActionLabel.length > 0) {
                       Button(this.feedbackActionLabel)
-                        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                        .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp })
                         .fontSize(12)
                         .fontWeight(600)
                         .fontColor(this.palette().textOnAccent)
                         .backgroundColor(this.palette().buttonBlue)
                         .borderRadius(ThemeMetrics.PILL_RADIUS)
+                        .margin({ right: 8, bottom: 4 })
                         .onClick(() => {
                           this.onFeedbackAction();
                         })
                     }
                     if (this.feedbackSecondaryActionLabel.length > 0) {
                       Button(this.feedbackSecondaryActionLabel)
-                        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                        .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp })
                         .fontSize(12)
                         .fontWeight(600)
                         .fontColor(this.palette().errorRed)
                         .backgroundColor(this.palette().bgCard)
                         .border({ width: 1, color: this.palette().errorBorder })
                         .borderRadius(ThemeMetrics.PILL_RADIUS)
+                        .margin({ bottom: 4 })
                         .onClick(() => {
                           this.onFeedbackSecondaryAction();
                         })
@@ -1134,11 +1151,11 @@ export struct HomeTabView {
                   .backgroundColor(this.palette().iconWellBlueBg)
 
                   Column({ space: 2 }) {
-                    Text('尚未添加连接配置')
+                    Text(this.t().onboardingEmptyTitle)
                       .fontSize(15)
                       .fontWeight(600)
                       .fontColor(this.palette().textPrimary)
-                    Text('支持粘贴、订阅链接或二维码快速导入')
+                    Text(this.t().profilesAddButton)
                       .fontSize(12)
                       .fontColor(this.palette().textMuted)
                   }
@@ -1147,13 +1164,13 @@ export struct HomeTabView {
                 }
                 .width('100%')
 
-                Text('LinkFlow 不内置任何节点，也不自动读取剪贴板。请导入您自有授权的节点链接、离线订阅正文或 HTTPS 订阅地址。')
+                Text(this.t().onboardingEmptyBody)
                   .fontSize(12)
                   .lineHeight(18)
                   .fontColor(this.palette().textMuted)
                   .width('100%')
 
-                Button('+ 添加连接配置')
+                Button(`+ ${this.t().onboardingAddConfigButton}`)
                   .width('100%')
                   .constraintSize({ minHeight: 46 })
                   .fontSize(14)
@@ -1190,7 +1207,7 @@ export struct HomeTabView {
                   .backgroundColor(this.palette().iconWellBlueBg)
 
                   Column({ space: 2 }) {
-                    Text('当前连接配置')
+                    Text(this.t().homeActiveNodeLabel)
                       .fontSize(11)
                       .fontColor(this.palette().textMuted)
                     Text(this.activeProfileName.length > 0 ? this.activeProfileName : '请选择连接配置')
@@ -1416,13 +1433,13 @@ export struct HomeTabView {
             // 4. Real Rx / Tx Traffic Card — SOLE Traffic Stats Entry on Home!
             Column({ space: 12 }) {
               Row() {
-                Text('实时收发与流量统计')
+                Text(this.t().homeTrafficCardTitle)
                   .fontSize(13)
                   .fontWeight(600)
                   .fontColor(this.palette().textSecondary)
                   .layoutWeight(1)
                 Row({ space: 3 }) {
-                  Text('查看日周统计')
+                  Text(this.t().statsTitle)
                     .fontSize(12)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette().glowBlue)
@@ -1454,16 +1471,16 @@ export struct HomeTabView {
                   .backgroundColor(this.palette().iconWellBlueBg)
 
                   Column({ space: 2 }) {
-                    Text('接收流量')
+                    Text(this.t().statsTotalRx)
                       .fontSize(11)
                       .fontColor(this.palette().textMuted)
-                    Text(this.hasTrafficData ? ClientFormatters.formatBytes(this.rxBytes) : '暂无数据')
+                    Text(this.hasTrafficData ? ClientFormatters.formatBytes(this.rxBytes) : this.t().homeNoDataLabel)
                       .fontSize(17)
                       .fontWeight(FontWeight.Bold)
                       .fontColor(this.hasTrafficData ? this.palette().textPrimary : this.palette().textHint)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    Text(this.hasTrafficData ? ClientFormatters.formatRate(this.rxRateBps) : '待真实转发')
+                    Text(this.hasTrafficData ? ClientFormatters.formatRate(this.rxRateBps) : '--')
                       .fontSize(10)
                       .fontColor(this.palette().textHint)
                   }
@@ -1493,16 +1510,16 @@ export struct HomeTabView {
                   .backgroundColor(this.palette().iconWellPurpleBg)
 
                   Column({ space: 2 }) {
-                    Text('发送流量')
+                    Text(this.t().statsTotalTx)
                       .fontSize(11)
                       .fontColor(this.palette().textMuted)
-                    Text(this.hasTrafficData ? ClientFormatters.formatBytes(this.txBytes) : '暂无数据')
+                    Text(this.hasTrafficData ? ClientFormatters.formatBytes(this.txBytes) : this.t().homeNoDataLabel)
                       .fontSize(17)
                       .fontWeight(FontWeight.Bold)
                       .fontColor(this.hasTrafficData ? this.palette().textPrimary : this.palette().textHint)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    Text(this.hasTrafficData ? ClientFormatters.formatRate(this.txRateBps) : '待真实转发')
+                    Text(this.hasTrafficData ? ClientFormatters.formatRate(this.txRateBps) : '--')
                       .fontSize(10)
                       .fontColor(this.palette().textHint)
                   }
@@ -1523,7 +1540,7 @@ export struct HomeTabView {
             .border({ width: 1, color: this.palette().borderHairline })
             .borderRadius(ThemeMetrics.CARD_RADIUS)
             .shadow({ radius: 12, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-            .accessibilityText('实时流量统计卡片，点击进入按日按周流量统计详情')
+            .accessibilityText(this.t().homeTrafficCardTitle)
             .onClick(() => {
               this.onOpenTrafficStats();
             })
@@ -1545,7 +1562,7 @@ export struct HomeTabView {
               .backgroundColor(this.palette().iconWellGreenBg)
 
               Column({ space: 2 }) {
-                Text('低功耗模式')
+                Text(this.t().homeLowPowerLabel)
                   .fontSize(15)
                   .fontWeight(600)
                   .fontColor(this.palette().textPrimary)
@@ -1558,7 +1575,7 @@ export struct HomeTabView {
 
               Toggle({ type: ToggleType.Switch, isOn: this.lowPowerModeEnabled })
                 .selectedColor(this.palette().primaryBlue)
-                .accessibilityText('低功耗模式开关')
+                .accessibilityText(this.t().homeLowPowerLabel)
                 .onChange((isOn: boolean) => {
                   if (isOn !== this.lowPowerModeEnabled) {
                     this.onToggleLowPower(isOn);
@@ -1575,7 +1592,7 @@ export struct HomeTabView {
 
             // 6. Optional on-demand connection check when connected (never auto-polls in idle)
             if (this.isConnectedOrActive()) {
-              Button('检查连接')
+              Button(this.t().homeVerifyAction)
                 .width('100%')
                 .constraintSize({ minHeight: 46 })
                 .fontSize(13)
@@ -1584,14 +1601,14 @@ export struct HomeTabView {
                 .backgroundColor(this.palette().activeBlueBg)
                 .border({ width: 1, color: this.palette().primaryBlue })
                 .borderRadius(ThemeMetrics.INNER_RADIUS)
-                .accessibilityText('检查当前连接是否可以正常打开网页')
+                .accessibilityText(this.t().homeVerifyAction)
                 .onClick(() => {
                   this.onVerifyReachability();
                 })
             }
           }
           .width('100%')
-          .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, bottom: ThemeMetrics.SCROLL_BOTTOM })
+          .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: ThemeMetrics.SCROLL_BOTTOM })
         }
         .layoutWeight(1)
         .scrollBar(BarState.Off)
@@ -1608,18 +1625,18 @@ export struct HomeTabView {
               .height(17)
               .objectFit(ImageFit.Contain)
               .fillColor(this.palette().textSecondary)
-            Text('诊断日志')
+            Text(this.t().diagTitle)
               .fontSize(13)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().textPrimary)
           }
           .width(148)
-          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+          .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp })
           .padding({ left: 12, right: 12 })
           .backgroundColor(this.palette().bgCardSubtle)
           .borderRadius(ThemeMetrics.PILL_RADIUS)
           .alignItems(VerticalAlign.Center)
-          .accessibilityText('打开诊断日志')
+          .accessibilityText(this.t().diagTitle)
           .onClick(() => {
             this.showQuickMenu = false;
             this.onOpenDiagnostics();
@@ -1631,18 +1648,18 @@ export struct HomeTabView {
               .height(17)
               .objectFit(ImageFit.Contain)
               .fillColor(this.palette().glowBlue)
-            Text('添加配置')
+            Text(this.t().profilesAddButton)
               .fontSize(13)
               .fontWeight(600)
               .fontColor(this.palette().glowBlue)
           }
           .width(148)
-          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+          .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp })
           .padding({ left: 12, right: 12 })
           .backgroundColor(this.palette().activeBlueBg)
           .borderRadius(ThemeMetrics.PILL_RADIUS)
           .alignItems(VerticalAlign.Center)
-          .accessibilityText('添加连接配置')
+          .accessibilityText(this.t().profilesAddButton)
           .onClick(() => {
             this.showQuickMenu = false;
             this.onOpenAddProfile();

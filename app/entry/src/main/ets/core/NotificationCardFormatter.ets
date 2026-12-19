@@ -1,6 +1,8 @@
 import { ConnectionState } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 
+export type NotificationLocale = 'zh-Hans' | 'zh-Hant' | 'en';
+
 export interface NotificationFormatInput {
   state: ConnectionState;
   connectedDurationMs: number;
@@ -10,6 +12,7 @@ export interface NotificationFormatInput {
   txRateBps: number;
   hasTrafficData?: boolean;
   healthHint?: string;
+  locale?: NotificationLocale;
 }
 
 export interface NotificationCardPayload {
@@ -19,6 +22,8 @@ export interface NotificationCardPayload {
   shouldCancel: boolean;
   showDisconnectAction: boolean;
   showReconnectAction: boolean;
+  disconnectButtonLabel: string;
+  reconnectButtonLabel: string;
 }
 
 export class NotificationCardFormatter {
@@ -49,14 +54,20 @@ export class NotificationCardFormatter {
   }
 
   public static format(input: NotificationFormatInput): NotificationCardPayload {
+    const loc: NotificationLocale = input.locale === 'en' || input.locale === 'zh-Hant' ? input.locale : 'zh-Hans';
+    const discLabel: string = loc === 'en' ? 'Disconnect' : (loc === 'zh-Hant' ? '中斷' : '断开');
+    const reconLabel: string = loc === 'en' ? 'Reconnect' : (loc === 'zh-Hant' ? '重連' : '重连');
+
     if (input.state === ConnectionState.DISCONNECTED) {
       return {
-        title: 'LinkFlow 未连接',
-        text: '安全隧道已断开',
+        title: loc === 'en' ? 'LinkFlow Disconnected' : (loc === 'zh-Hant' ? 'LinkFlow 未連線' : 'LinkFlow 未连接'),
+        text: loc === 'en' ? 'Secure tunnel disconnected' : (loc === 'zh-Hant' ? '安全通道已中斷' : '安全隧道已断开'),
         additionalText: '',
         shouldCancel: true,
         showDisconnectAction: false,
-        showReconnectAction: false
+        showReconnectAction: false,
+        disconnectButtonLabel: discLabel,
+        reconnectButtonLabel: reconLabel
       };
     }
 
@@ -75,39 +86,65 @@ export class NotificationCardFormatter {
 
     switch (input.state) {
       case ConnectionState.CONNECTED:
-        title = `LinkFlow 已连接${cleanHint}`;
-        text = hasTraffic ? `时长 ${dur} · ↑${upRate} ↓${downRate}` : `时长 ${dur} · 速率 暂无数据`;
+        if (loc === 'en') {
+          title = `LinkFlow Connected${cleanHint}`;
+          text = hasTraffic ? `Duration ${dur} · ↑${upRate} ↓${downRate}` : `Duration ${dur} · Speed: No data`;
+        } else if (loc === 'zh-Hant') {
+          title = `LinkFlow 已連線${cleanHint}`;
+          text = hasTraffic ? `時長 ${dur} · ↑${upRate} ↓${downRate}` : `時長 ${dur} · 速率 暫無資料`;
+        } else {
+          title = `LinkFlow 已连接${cleanHint}`;
+          text = hasTraffic ? `时长 ${dur} · ↑${upRate} ↓${downRate}` : `时长 ${dur} · 速率 暂无数据`;
+        }
         break;
       case ConnectionState.CONNECTING:
-        title = 'LinkFlow 连接中';
-        text = '正在建立安全 VPN 连接';
+        title = loc === 'en' ? 'LinkFlow Connecting' : (loc === 'zh-Hant' ? 'LinkFlow 連線中' : 'LinkFlow 连接中');
+        text = loc === 'en'
+          ? 'Establishing secure VPN connection'
+          : (loc === 'zh-Hant' ? '正在建立安全 VPN 連線' : '正在建立安全 VPN 连接');
         break;
       case ConnectionState.DISCONNECTING:
-        title = 'LinkFlow 断开中';
-        text = '正在断开连接并释放网络资源';
+        title = loc === 'en' ? 'LinkFlow Disconnecting' : (loc === 'zh-Hant' ? 'LinkFlow 中斷中' : 'LinkFlow 断开中');
+        text = loc === 'en'
+          ? 'Disconnecting and releasing network resources'
+          : (loc === 'zh-Hant' ? '正在中斷連線並釋放網路資源' : '正在断开连接并释放网络资源');
         break;
       case ConnectionState.RETRYING:
-        title = 'LinkFlow 重试中';
-        text = '等待网络稳定或退避恢复连接';
+        title = loc === 'en' ? 'LinkFlow Recovering' : (loc === 'zh-Hant' ? 'LinkFlow 重試中' : 'LinkFlow 重试中');
+        text = loc === 'en'
+          ? 'Waiting for stable network or backoff recovery'
+          : (loc === 'zh-Hant' ? '等待網路穩定或退避恢復連線' : '等待网络稳定或退避恢复连接');
         break;
       case ConnectionState.ACTION_REQUIRED:
-        title = 'LinkFlow 需用户操作';
-        text = '请进入应用检查授权或连接配置';
+        title = loc === 'en' ? 'LinkFlow Action Required' : (loc === 'zh-Hant' ? 'LinkFlow 需要操作' : 'LinkFlow 需用户操作');
+        text = loc === 'en'
+          ? 'Open LinkFlow to check VPN permission or profile'
+          : (loc === 'zh-Hant' ? '請進入應用檢查授權或連線設定' : '请进入应用检查授权或连接配置');
         break;
       case ConnectionState.FAILED:
-        title = 'LinkFlow 连接失败';
-        text = '已安全停止，点击查看诊断详情';
+        title = loc === 'en' ? 'LinkFlow Connection Failed' : (loc === 'zh-Hant' ? 'LinkFlow 連線失敗' : 'LinkFlow 连接失败');
+        text = loc === 'en'
+          ? 'Stopped safely. Tap to inspect diagnostics.'
+          : (loc === 'zh-Hant' ? '已安全停止，點擊檢視診斷詳情' : '已安全停止，点击查看诊断详情');
         break;
       default:
         title = `LinkFlow (${input.state})`;
-        text = `时长 ${dur}`;
+        text = loc === 'en' ? `Duration ${dur}` : (loc === 'zh-Hant' ? `時長 ${dur}` : `时长 ${dur}`);
         break;
     }
 
     // Lock-screen safe: strictly no server domain/IP, node labels, credentials, or user data.
-    let additionalText: string = '点击返回 LinkFlow 管理连接';
+    let additionalText: string = loc === 'en'
+      ? 'Tap to open LinkFlow'
+      : (loc === 'zh-Hant' ? '點擊返回 LinkFlow 管理連線' : '点击返回 LinkFlow 管理连接');
     if (input.state === ConnectionState.CONNECTED) {
-      additionalText = hasTraffic ? `累计 ↑${totalTx} ↓${totalRx}` : '累计流量 暂无数据 · 点击返回应用';
+      if (loc === 'en') {
+        additionalText = hasTraffic ? `Total ↑${totalTx} ↓${totalRx}` : 'Total traffic: No data · Tap to open';
+      } else if (loc === 'zh-Hant') {
+        additionalText = hasTraffic ? `累計 ↑${totalTx} ↓${totalRx}` : '累計流量 暫無資料 · 點擊返回應用';
+      } else {
+        additionalText = hasTraffic ? `累计 ↑${totalTx} ↓${totalRx}` : '累计流量 暂无数据 · 点击返回应用';
+      }
     }
 
     return {
@@ -121,7 +158,9 @@ export class NotificationCardFormatter {
       showReconnectAction: input.state === ConnectionState.CONNECTED ||
         input.state === ConnectionState.FAILED ||
         input.state === ConnectionState.ACTION_REQUIRED ||
-        input.state === ConnectionState.RETRYING
+        input.state === ConnectionState.RETRYING,
+      disconnectButtonLabel: discLabel,
+      reconnectButtonLabel: reconLabel
     };
   }
 
@@ -136,8 +175,12 @@ export class NotificationCardFormatter {
     if (nextPayload.shouldCancel) {
       return prevPayload !== null && !prevPayload.shouldCancel;
     }
-    // Always surface genuine state transitions immediately
-    if (prevPayload === null || prevPayload.title !== nextPayload.title) {
+    // Always surface genuine state transitions or language changes immediately
+    if (
+      prevPayload === null ||
+      prevPayload.title !== nextPayload.title ||
+      prevPayload.disconnectButtonLabel !== nextPayload.disconnectButtonLabel
+    ) {
       return true;
     }
     // Zero off-screen churn when lock screen / display is off

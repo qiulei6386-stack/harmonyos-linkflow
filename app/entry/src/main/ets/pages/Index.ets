@@ -135,6 +135,11 @@ struct Index {
   @State private activeTab: number = 0;
   @State private subPage: ActiveSubPage = 'none';
   @StorageProp('systemIsDarkMode') @Watch('onSystemThemeChanged') private systemIsDarkMode: boolean = true;
+  @StorageProp('linkflowSystemLanguageTag') @Watch('onSystemConfigChanged') private systemLanguageTag: string = 'zh-Hans-CN';
+  @StorageProp('linkflowSystemFontScale') @Watch('onSystemConfigChanged') private systemFontScale: number = 1.0;
+  @StorageProp('linkflowBottomAvoidVp') @Watch('onWindowMetricsChanged') private bottomAvoidVp: number = 0;
+  @StorageProp('linkflowWindowWidthVp') @Watch('onWindowMetricsChanged') private windowWidthVp: number = 360;
+  @StorageProp('linkflowWindowHeightVp') @Watch('onWindowMetricsChanged') private windowHeightVp: number = 780;
 
   // Connection & Runtime State (strictly bound to ConnectionController + VPN Extension)
   @State private connState: ConnectionState = ConnectionState.DISCONNECTED;
@@ -469,6 +474,8 @@ struct Index {
     ctrl.setLowPowerMode(this.settingsSnap.lowPowerModeEnabled);
     ctrl.setAutoReconnectEnabled(this.settingsSnap.autoReconnectOnNetworkSwitch);
     ctrl.setAllowFreeOsMemoryOnDrop(this.settingsSnap.allowFreeOsMemoryOnDrop);
+    ctrl.setDisplayLocale(this.getResolvedLocale());
+    this.recomputeLayoutMetrics();
 
     ctrl.setOnStatePushHook(() => {
       if (this.uiVisible) {
@@ -924,11 +931,11 @@ struct Index {
   }
 
   private getResolvedLocale(): ResolvedAppLocale {
-    return LocaleManager.resolveLocale(this.settingsSnap.languagePreference);
+    return LocaleManager.resolveLocale(this.settingsSnap.languagePreference, this.systemLanguageTag);
   }
 
   private getLocalizedBundle(): LocalizedStringsBundle {
-    return LocaleManager.getBundle(this.settingsSnap.languagePreference);
+    return LocaleManager.getBundle(this.settingsSnap.languagePreference, this.systemLanguageTag);
   }
 
   private async refreshQuickSurfaceCapabilities(): Promise<void> {
@@ -2534,6 +2541,27 @@ struct Index {
     this.updateQuickSurfaceStatusText(false);
   }
 
+  private recomputeLayoutMetrics(): void {
+    this.layoutMetrics = ResponsiveLayoutPolicy.compute({
+      windowWidthVp: this.windowWidthVp > 0 ? this.windowWidthVp : 360,
+      windowHeightVp: this.windowHeightVp > 0 ? this.windowHeightVp : 780,
+      fontScale: this.systemFontScale > 0 ? this.systemFontScale : 1.0,
+      bottomSafeInsetVp: this.bottomAvoidVp > 0 ? this.bottomAvoidVp : 0
+    });
+  }
+
+  onSystemConfigChanged(): void {
+    this.recomputeLayoutMetrics();
+    if (this.controller !== null) {
+      this.controller.setDisplayLocale(this.getResolvedLocale());
+    }
+    this.updateQuickSurfaceStatusText(false);
+  }
+
+  onWindowMetricsChanged(): void {
+    this.recomputeLayoutMetrics();
+  }
+
   @Builder
   private buildBottomTabItem(tabIdx: number, iconRes: Resource, label: string) {
     Column({ space: 3 }) {
@@ -2603,6 +2631,8 @@ struct Index {
         if (this.subPage === 'traffic_stats') {
           TrafficStatsView({
             themeMode: this.resolvedThemeMode(),
+            locale: this.getResolvedLocale(),
+            layoutMetrics: this.layoutMetrics,
             periodView: this.statsPeriodView,
             activeSessionDurationMs: this.connectedDurationMs,
             canStepForward: this.canStepStatsForward(),
@@ -2624,6 +2654,8 @@ struct Index {
         } else if (this.subPage === 'diagnostics_log') {
           DiagnosticsLogView({
             themeMode: this.resolvedThemeMode(),
+            locale: this.getResolvedLocale(),
+            layoutMetrics: this.layoutMetrics,
             events: this.logEvents,
             exportedPath: this.exportedReportPath,
             exportedPreviewJson: this.exportedPreviewJson,
@@ -2646,6 +2678,8 @@ struct Index {
         } else if (this.activeTab === 0) {
           HomeTabView({
             themeMode: this.resolvedThemeMode(),
+            locale: this.getResolvedLocale(),
+            layoutMetrics: this.layoutMetrics,
             uiVisible: this.uiVisible && this.isScreenActiveUi && this.activeTab === 0 && this.subPage === 'none',
             connectionState: this.connState,
             isVerifyingConnection: this.isVerifyingConnection,
@@ -2741,6 +2775,8 @@ struct Index {
         } else if (this.activeTab === 1) {
           ProfilesTabView({
             themeMode: this.resolvedThemeMode(),
+            locale: this.getResolvedLocale(),
+            layoutMetrics: this.layoutMetrics,
             profiles: this.profiles,
             subscriptions: this.subscriptions,
             selectedProfileId: this.selectedProfileId,
@@ -2879,6 +2915,8 @@ struct Index {
         } else if (this.activeTab === 2) {
           SplitTunnelTabView({
             themeMode: this.resolvedThemeMode(),
+            locale: this.getResolvedLocale(),
+            layoutMetrics: this.layoutMetrics,
             showAdvancedPage: this.splitShowAdvancedPage,
             connectionState: this.isVerifyingConnection ? ConnectionState.CONNECTING : this.connState,
             isVerifyingConnection: this.isVerifyingConnection,
@@ -3427,6 +3465,8 @@ struct Index {
             themePreference: this.settingsSnap.themePreference,
             themeMode: this.resolvedThemeMode(),
             languagePreference: this.settingsSnap.languagePreference,
+            locale: this.getResolvedLocale(),
+            layoutMetrics: this.layoutMetrics,
             serviceStatusText: this.serviceStatusText,
             serviceStatusHealthy: this.serviceStatusHealthy,
             authStatusText: this.authStatusText,
@@ -3478,7 +3518,10 @@ struct Index {
               if (this.settingsStore !== null) {
                 this.settingsSnap = this.settingsStore.setLanguagePreference(pref);
               }
-              this.updateQuickSurfaceStatusText();
+              if (this.controller !== null) {
+                this.controller.setDisplayLocale(this.getResolvedLocale());
+              }
+              this.updateQuickSurfaceStatusText(true);
               const label: string = pref === 'zh-Hant'
                 ? '繁體中文'
                 : (pref === 'en' ? 'English' : (pref === 'zh-Hans' ? '简体中文' : '跟随系统'));
@@ -3555,8 +3598,8 @@ struct Index {
       })
       .layoutWeight(1)
 
-      // Persistent 4-Tab Bottom Navigation Bar: interactive Row avoids gesture bar while wrapper
-      // expands tabBarBg into SafeAreaEdge.BOTTOM so zero white strip appears under the gesture pill.
+      // Persistent 4-Tab Bottom Navigation Bar: single-layer bottom avoidance via expandSafeArea
+      // (NEVER double-padded with bottomAvoidVp; tabBarBg extends cleanly behind gesture pill).
       Column() {
         Row() {
           this.buildBottomTabItem(0, $r('app.media.ic_tab_home'), this.getLocalizedBundle().tabHome)
@@ -3588,8 +3631,8 @@ struct Index {
         this.layoutMetrics = ResponsiveLayoutPolicy.compute({
           windowWidthVp: nextW,
           windowHeightVp: nextH,
-          fontScale: 1.0,
-          bottomSafeInsetVp: 0
+          fontScale: this.systemFontScale > 0 ? this.systemFontScale : 1.0,
+          bottomSafeInsetVp: this.bottomAvoidVp > 0 ? this.bottomAvoidVp : 0
         });
       }
     })

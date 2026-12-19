@@ -1,6 +1,10 @@
 import type { ProbeEvent } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 import type { AppThemeMode } from '../core/AppSettingsStore';
+import { LocaleManager } from '../core/LocaleManager';
+import type { LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
+import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
+import type { ResponsiveLayoutMetrics } from '../core/ResponsiveLayoutPolicy';
 import { ClientFormatters, ThemeColors, ThemeMetrics } from './ThemeTokens';
 import type { ThemePalette } from './ThemeTokens';
 
@@ -9,6 +13,13 @@ export type DiagnosticsFilterKind = 'all' | 'connection' | 'network' | 'power';
 @Component
 export struct DiagnosticsLogView {
   @Prop themeMode: AppThemeMode = 'dark';
+  @Prop locale: ResolvedAppLocale = 'zh-Hans';
+  @Prop layoutMetrics: ResponsiveLayoutMetrics = ResponsiveLayoutPolicy.compute({
+    windowWidthVp: 360,
+    windowHeightVp: 780,
+    fontScale: 1.0,
+    bottomSafeInsetVp: 0
+  });
   @Prop events: Array<ProbeEvent> = [];
   @Prop @Watch('onExportedPathChanged') exportedPath: string = '';
   @Prop exportedPreviewJson: string = '';
@@ -36,6 +47,10 @@ export struct DiagnosticsLogView {
     return ThemeColors.getPalette(this.themeMode);
   }
 
+  private t(): LocalizedStringsBundle {
+    return LocaleManager.getBundle(this.locale);
+  }
+
   private filteredEvents(): Array<ProbeEvent> {
     const out: Array<ProbeEvent> = [];
     for (let i = this.events.length - 1; i >= 0; i--) {
@@ -58,17 +73,18 @@ export struct DiagnosticsLogView {
   }
 
   private categoryTitle(cat: string): string {
+    const b: LocalizedStringsBundle = this.t();
     switch (cat) {
       case 'vpn':
-        return '连接状态';
+        return b.diagFilterConn;
       case 'network':
-        return '网络切换';
+        return b.diagFilterNet;
       case 'power':
-        return '电池与省电';
+        return b.diagFilterPower;
       case 'system':
-        return '系统事件';
+        return b.diagFilterPower;
       default:
-        return '运行记录';
+        return b.diagTitle;
     }
   }
 
@@ -131,12 +147,13 @@ export struct DiagnosticsLogView {
       .fontWeight(this.activeFilter === kind ? 600 : FontWeight.Normal)
       .fontColor(this.activeFilter === kind ? this.palette().textOnAccent : this.palette().textMuted)
       .textAlign(TextAlign.Center)
-      .constraintSize({ minHeight: 40 })
+      .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp, minWidth: 64 })
+      .padding({ left: 10, right: 10 })
       .backgroundColor(this.activeFilter === kind ? this.palette().segmentedActiveBg : Color.Transparent)
       .borderRadius(ThemeMetrics.PILL_RADIUS)
-      .layoutWeight(1)
+      .layoutWeight(this.layoutMetrics.shouldWrapActionRow ? 0 : 1)
       .animation({ duration: 200, curve: Curve.FastOutSlowIn })
-      .accessibilityText(`筛选${label}日志`)
+      .accessibilityText(label)
       .onClick(() => {
         this.activeFilter = kind;
       })
@@ -153,57 +170,72 @@ export struct DiagnosticsLogView {
             .objectFit(ImageFit.Contain)
             .fillColor(this.palette().textPrimary)
         }
-        .width(ThemeMetrics.TOUCH_MIN)
-        .height(ThemeMetrics.TOUCH_MIN)
+        .width(this.layoutMetrics.minTouchTargetVp)
+        .height(this.layoutMetrics.minTouchTargetVp)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
         .backgroundColor(this.palette().bgCard)
         .border({ width: 1, color: this.palette().borderHairline })
         .borderRadius(22)
         .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-        .accessibilityText('返回上一页')
+        .accessibilityText(this.t().diagBackLabel)
         .onClick(() => {
           this.onBack();
         })
 
-        Text('诊断日志')
+        Text(this.t().diagTitle)
           .fontSize(22)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette().textPrimary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
 
-        Button('刷新')
-          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN, minWidth: 64 })
+        Button(this.t().diagRefreshBtn)
+          .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp, minWidth: 64 })
           .fontSize(12)
           .fontWeight(600)
           .fontColor(this.palette().glowBlue)
           .backgroundColor(this.palette().activeBlueBg)
           .borderRadius(999)
-          .accessibilityText('刷新脱敏诊断日志')
+          .accessibilityText(this.t().diagRefreshBtn)
           .onClick(() => {
             this.onRefreshLogs();
           })
       }
       .width('100%')
-      .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, top: ThemeMetrics.HEADER_TOP, bottom: 10 })
+      .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, top: ThemeMetrics.HEADER_TOP, bottom: 10 })
 
-      // Unified Segmented 4-Category Filter Bar
+      // Unified Segmented 4-Category Filter Bar (wraps gracefully at 320vp / 1.5x large font)
       Column() {
-        Row({ space: 4 }) {
-          this.buildFilterPill('全部', 'all')
-          this.buildFilterPill('连接状态', 'connection')
-          this.buildFilterPill('网络切换', 'network')
-          this.buildFilterPill('电池与系统', 'power')
+        if (this.layoutMetrics.shouldWrapActionRow) {
+          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+            this.buildFilterPill(this.t().diagFilterAll, 'all')
+            this.buildFilterPill(this.t().diagFilterConn, 'connection')
+            this.buildFilterPill(this.t().diagFilterNet, 'network')
+            this.buildFilterPill(this.t().diagFilterPower, 'power')
+          }
+          .width('100%')
+          .padding(4)
+          .backgroundColor(this.palette().segmentedTrackBg)
+          .borderRadius(14)
+        } else {
+          Row({ space: 4 }) {
+            this.buildFilterPill(this.t().diagFilterAll, 'all')
+            this.buildFilterPill(this.t().diagFilterConn, 'connection')
+            this.buildFilterPill(this.t().diagFilterNet, 'network')
+            this.buildFilterPill(this.t().diagFilterPower, 'power')
+          }
+          .width('100%')
+          .padding(4)
+          .backgroundColor(this.palette().segmentedTrackBg)
+          .borderRadius(14)
         }
-        .width('100%')
-        .padding(4)
-        .backgroundColor(this.palette().segmentedTrackBg)
-        .borderRadius(14)
       }
       .width('100%')
-      .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, bottom: 10 })
+      .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: 10 })
 
-      // Timeline List (flush 16vp grid)
+      // Timeline List
       Scroll() {
         Column({ space: 10 }) {
           if (this.filteredEvents().length === 0) {
@@ -222,7 +254,7 @@ export struct DiagnosticsLogView {
               .alignItems(VerticalAlign.Center)
               .backgroundColor(this.palette().iconWellBlueBg)
 
-              Text('暂无此类诊断日志')
+              Text(this.t().diagEmptyHint)
                 .fontSize(15).fontWeight(600).fontColor(this.palette().textPrimary)
               Text('所有运行日志均在本地自动脱敏，不包含密码、UUID、密钥或订阅链接。')
                 .fontSize(12).lineHeight(18).fontColor(this.palette().textMuted).textAlign(TextAlign.Center)
@@ -321,7 +353,7 @@ export struct DiagnosticsLogView {
           }
         }
         .width('100%')
-        .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, bottom: 16 })
+        .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: 16 })
       }
       .layoutWeight(1)
       .scrollBar(BarState.Off)
@@ -334,20 +366,20 @@ export struct DiagnosticsLogView {
             .height(17)
             .objectFit(ImageFit.Contain)
             .fillColor(this.palette().textPrimary)
-          Text('导出匿名诊断信息')
+          Text(this.t().diagExportBtn)
             .fontSize(14)
             .fontWeight(600)
             .fontColor(this.palette().textPrimary)
         }
         .width('100%')
-        .height(48)
+        .constraintSize({ minHeight: 48 })
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
         .backgroundColor(this.palette().bgCard)
         .border({ width: 1, color: this.palette().borderSubtle })
         .borderRadius(14)
         .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-        .accessibilityText('导出匿名脱敏诊断信息')
+        .accessibilityText(this.t().diagExportBtn)
         .onClick(() => {
           this.onExportAnonymous();
         })
@@ -360,7 +392,7 @@ export struct DiagnosticsLogView {
           .width('100%')
       }
       .width('100%')
-      .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, top: 10, bottom: 14 })
+      .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, top: 10, bottom: 14 })
       .backgroundColor(this.palette().tabBarBg)
       .border({ width: { top: 0.5 }, color: this.palette().borderHairline })
     }

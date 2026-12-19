@@ -173,6 +173,7 @@ export class ConnectionController {
   private reattachBaselineExtUpdatedAtMs: number = 0;
   private reattachVerificationNote: string = '';
   private lastSyncCmdMs: number = 0;
+  private displayLocale: 'zh-Hans' | 'zh-Hant' | 'en' = 'zh-Hans';
   private lastConsumedMetricsMs: number = 0;
   private lastConsumedCoreSessionId: number = 0;
   private lastCounterEpochChanged: boolean = false;
@@ -2253,6 +2254,14 @@ export class ConnectionController {
     return true;
   }
 
+  public setDisplayLocale(locale: 'zh-Hans' | 'zh-Hant' | 'en'): void {
+    if (this.displayLocale === locale) {
+      return;
+    }
+    this.displayLocale = locale;
+    void this.pushNotificationUpdate();
+  }
+
   private async pushNotificationUpdate(): Promise<void> {
     if (this.reattachVerificationPending) {
       return;
@@ -2260,21 +2269,22 @@ export class ConnectionController {
     const smSnap: ConnectionStateSnapshot = this.stateMachine.getSnapshot();
     const telSnap: StabilityTelemetrySnapshot = this.telemetry.getSnapshot(Date.now());
     const rates: TrafficRateSample = this.rateTracker.getLatest();
+    const loc: 'zh-Hans' | 'zh-Hant' | 'en' = this.displayLocale;
 
     let hint: string = '';
     if (smSnap.state === ConnectionState.CONNECTED) {
       const evidence: LayeredConnectionEvidence = this.getLayeredEvidence();
       const stage = evidence.healthAssessment.verificationStage;
       if (stage === 'VERIFIED_USABLE') {
-        hint = '真实连接可用';
+        hint = loc === 'en' ? 'Verified' : (loc === 'zh-Hant' ? '連線可用' : '真实连接可用');
       } else if (stage === 'VERIFYING') {
-        hint = '正在验证';
+        hint = loc === 'en' ? 'Verifying' : (loc === 'zh-Hant' ? '正在驗證' : '正在验证');
       } else if (stage === 'CONFIRMED_STALLED') {
-        hint = '疑似断流';
+        hint = loc === 'en' ? 'Stalled' : (loc === 'zh-Hant' ? '疑似中斷' : '疑似断流');
       } else if (stage === 'IDLE_NO_TRAFFIC') {
-        hint = '空闲无流量';
+        hint = loc === 'en' ? 'Idle' : (loc === 'zh-Hant' ? '閒置無流量' : '空闲无流量');
       } else {
-        hint = '核心已就绪·待验证';
+        hint = loc === 'en' ? 'Ready · Unverified' : (loc === 'zh-Hant' ? '已就緒·待驗證' : '核心已就绪·待验证');
       }
     }
 
@@ -2287,7 +2297,8 @@ export class ConnectionController {
         rxRateBps: rates.rxRateBps,
         txRateBps: rates.txRateBps,
         hasTrafficData: this.hasConsumedCoreMetrics,
-        healthHint: hint
+        healthHint: hint,
+        locale: loc
       },
       this.isScreenActive
     );

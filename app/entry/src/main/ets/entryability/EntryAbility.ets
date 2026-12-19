@@ -1,6 +1,6 @@
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { KeyboardAvoidMode, window } from '@kit.ArkUI';
+import { display, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { hiAppEvent, hilog } from '@kit.PerformanceAnalysisKit';
 import { ProbeBridge } from '../common/ProbeBridge';
 import type { ProbeEvent } from '../common/ProbeModels';
@@ -12,6 +12,7 @@ import type {
 } from '../common/SystemDiagnosticsParser';
 import { AppSettingsStore } from '../core/AppSettingsStore';
 import type { AppThemeMode, AppThemePreference } from '../core/AppSettingsStore';
+import { HarmonyLocaleService } from '../services/HarmonyLocaleService';
 import { SandboxFileStorageBackend } from '../services/SandboxFileStorageBackend';
 import { ThemeColors } from '../ui/ThemeTokens';
 import type { ThemePalette } from '../ui/ThemeTokens';
@@ -26,6 +27,9 @@ export default class EntryAbility extends UIAbility {
   private watcherRegistered: boolean = false;
   private sysBridge: ProbeBridge | null = null;
   private sysEventSeq: number = 0;
+  private observedWindow: window.Window | null = null;
+  private avoidAreaChangeHandler: ((data: window.AvoidAreaOptions) => void) | null = null;
+  private windowSizeChangeHandler: ((size: window.Size) => void) | null = null;
 
   public static isSystemDarkMode(colorMode: ConfigurationConstant.ColorMode | undefined): boolean {
     return colorMode !== ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
@@ -88,11 +92,115 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  private static getDisplayDensity(): number {
+    try {
+      const d: display.Display = display.getDefaultDisplaySync();
+      if (typeof d.densityPixels === 'number' && Number.isFinite(d.densityPixels) && d.densityPixels > 0) {
+        return d.densityPixels;
+      }
+    } catch (_err) {
+      // fallback below
+    }
+    return 1;
+  }
+
+  private publishSystemConfigToAppStorage(configLanguage?: string, fontSizeScale?: number): void {
+    const langTag: string = HarmonyLocaleService.getSystemLanguageTag(configLanguage);
+    AppStorage.setOrCreate<string>('linkflowSystemLanguageTag', langTag);
+    const scale: number = typeof fontSizeScale === 'number' && Number.isFinite(fontSizeScale) && fontSizeScale > 0
+      ? fontSizeScale
+      : 1.0;
+    AppStorage.setOrCreate<number>('linkflowSystemFontScale', scale);
+  }
+
+  private publishWindowAvoidAndSize(win: window.Window): void {
+    const density: number = EntryAbility.getDisplayDensity();
+    try {
+      const sysArea: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const navArea: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      const topPx: number = sysArea.topRect.height > 0 ? sysArea.topRect.height : 0;
+      const navBottomPx: number = navArea.bottomRect.height > 0 ? navArea.bottomRect.height : 0;
+      const sysBottomPx: number = sysArea.bottomRect.height > 0 ? sysArea.bottomRect.height : 0;
+      const bottomPx: number = Math.max(navBottomPx, sysBottomPx);
+      AppStorage.setOrCreate<number>('linkflowTopAvoidVp', Math.round(topPx / density));
+      AppStorage.setOrCreate<number>('linkflowBottomAvoidVp', Math.round(bottomPx / density));
+    } catch (_avoidErr) {
+      // keep existing avoid-area values if window does not support avoid area query
+    }
+    try {
+      const rect: window.Rect = win.getWindowProperties().windowRect;
+      if (rect.width > 0 && rect.height > 0) {
+        AppStorage.setOrCreate<number>('linkflowWindowWidthVp', Math.round(rect.width / density));
+        AppStorage.setOrCreate<number>('linkflowWindowHeightVp', Math.round(rect.height / density));
+      }
+    } catch (_rectErr) {
+      // ignore window rect read failure
+    }
+  }
+
+  private attachWindowAdaptationListeners(win: window.Window): void {
+    this.detachWindowAdaptationListeners();
+    this.observedWindow = win;
+    this.publishWindowAvoidAndSize(win);
+    const avoidHandler = (data: window.AvoidAreaOptions): void => {
+      if (
+        data.type === window.AvoidAreaType.TYPE_SYSTEM ||
+        data.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR
+      ) {
+        this.publishWindowAvoidAndSize(win);
+      }
+    };
+    const sizeHandler = (size: window.Size): void => {
+      const density: number = EntryAbility.getDisplayDensity();
+      if (size.width > 0 && size.height > 0) {
+        AppStorage.setOrCreate<number>('linkflowWindowWidthVp', Math.round(size.width / density));
+        AppStorage.setOrCreate<number>('linkflowWindowHeightVp', Math.round(size.height / density));
+      }
+      this.publishWindowAvoidAndSize(win);
+    };
+    try {
+      win.on('avoidAreaChange', avoidHandler);
+      this.avoidAreaChangeHandler = avoidHandler;
+    } catch (_onAvoidErr) {
+      this.avoidAreaChangeHandler = null;
+    }
+    try {
+      win.on('windowSizeChange', sizeHandler);
+      this.windowSizeChangeHandler = sizeHandler;
+    } catch (_onSizeErr) {
+      this.windowSizeChangeHandler = null;
+    }
+  }
+
+  private detachWindowAdaptationListeners(): void {
+    const win: window.Window | null = this.observedWindow;
+    if (win !== null) {
+      if (this.avoidAreaChangeHandler !== null) {
+        try {
+          win.off('avoidAreaChange', this.avoidAreaChangeHandler);
+        } catch (_err) {
+          // ignore listener cleanup errors
+        }
+        this.avoidAreaChangeHandler = null;
+      }
+      if (this.windowSizeChangeHandler !== null) {
+        try {
+          win.off('windowSizeChange', this.windowSizeChangeHandler);
+        } catch (_err) {
+          // ignore listener cleanup errors
+        }
+        this.windowSizeChangeHandler = null;
+      }
+    }
+    this.observedWindow = null;
+  }
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     AppStorage.setOrCreate<boolean>('isUiForeground', false);
     const sysDark: boolean = EntryAbility.isSystemDarkMode(this.context.config.colorMode);
     EntryAbility.systemIsDark = sysDark;
     AppStorage.setOrCreate<boolean>('systemIsDarkMode', sysDark);
+    this.publishSystemConfigToAppStorage(this.context.config.language, this.context.config.fontSizeScale);
     this.sysBridge = new ProbeBridge(this.context.filesDir, 'sys');
     this.forwardNotificationAction(want);
     this.recordLastExitDiagnostic(launchParam);
@@ -104,6 +212,7 @@ export default class EntryAbility extends UIAbility {
     const sysDark: boolean = EntryAbility.isSystemDarkMode(newConfig.colorMode);
     EntryAbility.systemIsDark = sysDark;
     AppStorage.setOrCreate<boolean>('systemIsDarkMode', sysDark);
+    this.publishSystemConfigToAppStorage(newConfig.language, newConfig.fontSizeScale);
     EntryAbility.applyThemePreference(EntryAbility.activePreference, sysDark);
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onConfigurationUpdate systemIsDark=%{public}s', String(sysDark));
   }
@@ -181,6 +290,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    this.detachWindowAdaptationListeners();
     EntryAbility.activeMainWindow = null;
     if (this.watcherRegistered) {
       try {
@@ -211,12 +321,14 @@ export default class EntryAbility extends UIAbility {
     const sysDark: boolean = EntryAbility.isSystemDarkMode(this.context.config.colorMode);
     EntryAbility.systemIsDark = sysDark;
     AppStorage.setOrCreate<boolean>('systemIsDarkMode', sysDark);
+    this.publishSystemConfigToAppStorage(this.context.config.language, this.context.config.fontSizeScale);
 
     // Apply window background & system bars BEFORE loadContent to prevent initial white-strip flash
     try {
       const preWin: window.Window = windowStage.getMainWindowSync();
       EntryAbility.activeMainWindow = preWin;
       EntryAbility.applyThemePreference(savedPref, sysDark);
+      this.publishWindowAvoidAndSize(preWin);
     } catch (_preErr) {
       // will retry after loadContent
     }
@@ -230,6 +342,7 @@ export default class EntryAbility extends UIAbility {
         const mainWin: window.Window = windowStage.getMainWindowSync();
         EntryAbility.activeMainWindow = mainWin;
         EntryAbility.applyThemePreference(savedPref, sysDark);
+        this.attachWindowAdaptationListeners(mainWin);
         // Resize viewport cleanly when soft keyboard pops up (preserving theme background & bottom spacing)
         mainWin.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
       } catch (_winErr) {
@@ -238,12 +351,22 @@ export default class EntryAbility extends UIAbility {
     });
   }
 
+  onWindowStageDestroy(): void {
+    this.detachWindowAdaptationListeners();
+    EntryAbility.activeMainWindow = null;
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onWindowStageDestroy');
+  }
+
   onForeground(): void {
     AppStorage.setOrCreate<boolean>('isUiForeground', true);
     const sysDark: boolean = EntryAbility.isSystemDarkMode(this.context.config.colorMode);
     EntryAbility.systemIsDark = sysDark;
     AppStorage.setOrCreate<boolean>('systemIsDarkMode', sysDark);
+    this.publishSystemConfigToAppStorage(this.context.config.language, this.context.config.fontSizeScale);
     EntryAbility.applyThemePreference(EntryAbility.activePreference, sysDark);
+    if (EntryAbility.activeMainWindow !== null) {
+      this.publishWindowAvoidAndSize(EntryAbility.activeMainWindow);
+    }
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onForeground');
   }
 

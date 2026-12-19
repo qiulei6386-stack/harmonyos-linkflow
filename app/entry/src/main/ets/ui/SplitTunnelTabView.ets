@@ -47,6 +47,10 @@ import type {
   SharedServiceNodeConflictItem,
   SplitAppItem
 } from '../core/SplitTunnelStore';
+import { LocaleManager } from '../core/LocaleManager';
+import type { LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
+import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
+import type { ResponsiveLayoutMetrics } from '../core/ResponsiveLayoutPolicy';
 import { ThemeColors, ThemeMetrics } from './ThemeTokens';
 import type { ThemePalette } from './ThemeTokens';
 
@@ -60,6 +64,13 @@ interface EnabledServicePreviewItem {
 @Component
 export struct SplitTunnelTabView {
   @Prop themeMode: AppThemeMode = 'dark';
+  @Prop locale: ResolvedAppLocale = 'zh-Hans';
+  @Prop layoutMetrics: ResponsiveLayoutMetrics = ResponsiveLayoutPolicy.compute({
+    windowWidthVp: 360,
+    windowHeightVp: 780,
+    fontScale: 1.0,
+    bottomSafeInsetVp: 0
+  });
   @Prop showAdvancedPage: boolean = false;
   @Prop connectionState: ConnectionState = ConnectionState.DISCONNECTED;
   @Prop isVerifyingConnection: boolean = false;
@@ -2506,6 +2517,10 @@ export struct SplitTunnelTabView {
    * Immediately answers: 1) 哪些应用走 VPN  2) 何时生效  3) 下一步点哪里.
    * Shows ONE unified primary status without badge clutter.
    */
+  private t(): LocalizedStringsBundle {
+    return LocaleManager.getBundle(this.locale);
+  }
+
   build() {
     if (this.showAdvancedPage) {
       this.buildAdvancedSubpage()
@@ -2513,10 +2528,12 @@ export struct SplitTunnelTabView {
       Column() {
         // Flagship Jargon-Free Primary Header with single unified primary status pill
         Row({ space: 8 }) {
-          Text('分流')
+          Text(this.t().splitTitle)
             .fontSize(22)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette().textPrimary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
 
           Row({ space: 6 }) {
@@ -2537,7 +2554,7 @@ export struct SplitTunnelTabView {
                     : this.palette().glowBlue)
               )
             Text(this.pendingChangePreview.hasPendingChanges
-              ? '已修改，重连后生效'
+              ? this.t().splitEditedPendingReconnect
               : this.displayedPrimarySummary().lifecycleBadge)
               .fontSize(11)
               .fontWeight(600)
@@ -2572,7 +2589,7 @@ export struct SplitTunnelTabView {
           .accessibilityText(this.displayedPrimarySummary().accessibilitySummary)
         }
         .width('100%')
-        .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, top: ThemeMetrics.HEADER_TOP, bottom: 10 })
+        .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, top: ThemeMetrics.HEADER_TOP, bottom: 10 })
 
         Scroll() {
           Column({ space: ThemeMetrics.CARD_GAP }) {
@@ -4564,7 +4581,7 @@ export struct SplitTunnelTabView {
             })
           }
           .width('100%')
-          .padding({ left: ThemeMetrics.PAGE_H, right: ThemeMetrics.PAGE_H, bottom: ThemeMetrics.SCROLL_BOTTOM })
+          .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: ThemeMetrics.SCROLL_BOTTOM })
         }
         .layoutWeight(1)
         .scrollBar(BarState.Off)
