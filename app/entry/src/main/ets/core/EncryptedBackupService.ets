@@ -1,7 +1,8 @@
+import { SplitTunnelMode } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 import type { AppSettingsDocument } from './AppSettingsStore';
 import type { StoredProfileMeta } from './ProfileStore';
-import type { SplitEditableSnapshot } from './SplitTunnelStore';
+import type { AppExceptionRecord, SplitEditableSnapshot } from './SplitTunnelStore';
 
 export const BACKUP_ENVELOPE_MAGIC: string = 'LINKFLOW_ENCRYPTED_BACKUP';
 export const BACKUP_SCHEMA_VERSION: number = 1;
@@ -11,6 +12,137 @@ export const BACKUP_DEFAULT_ITERATIONS: number = 120000;
 export const BACKUP_MIN_ITERATIONS: number = 100000;
 export const BACKUP_MIN_PASSPHRASE_LENGTH: number = 8;
 export const BACKUP_AAD_LABEL: string = 'linkflow-backup-v1';
+export const BACKUP_MAX_FILE_BYTES: number = 2 * 1024 * 1024;
+const BACKUP_IO_CHUNK_BYTES: number = 16384;
+const BACKUP_MAX_IO_ITERATIONS: number = 2048;
+const CONSERVATIVE_DEFAULT_BROWSER: string = 'com.huawei.hmos.browser';
+
+export interface BackupBoundedIoResult {
+  ok: boolean;
+  totalBytes: number;
+  errorCode: string;
+  errorMessage: string;
+}
+
+export interface BackupBoundedReadResult {
+  ok: boolean;
+  bytes: Uint8Array | null;
+  totalBytes: number;
+  errorCode: string;
+  errorMessage: string;
+}
+
+/**
+ * Pure bounded short-read / short-write loop helper shared by HarmonyBackupFileService (@kit.CoreFileKit)
+ * and offline automated tests. Guarantees size limits and detects partial/stalled I/O cleanly.
+ */
+export class BackupBoundedStreamIo {
+  public static writeAllBytesBounded(
+    data: Uint8Array,
+    writeChunkFn: (chunk: ArrayBuffer) => number,
+    maxBytes: number = BACKUP_MAX_FILE_BYTES
+  ): BackupBoundedIoResult {
+    if (data.byteLength > maxBytes) {
+      return {
+        ok: false,
+        totalBytes: 0,
+        errorCode: 'ERR_BACKUP_TOO_LARGE',
+        errorMessage: '备份数据大小超过安全上限，已中止写入。'
+      };
+    }
+    let offset: number = 0;
+    let iterations: number = 0;
+    while (offset < data.byteLength) {
+      iterations += 1;
+      if (iterations > BACKUP_MAX_IO_ITERATIONS) {
+        return {
+          ok: false,
+          totalBytes: offset,
+          errorCode: 'ERR_BACKUP_SHORT_WRITE_LIMIT',
+          errorMessage: '写入备份文件次数异常超出上限，已中止写入。'
+        };
+      }
+      const end: number = Math.min(data.byteLength, offset + BACKUP_IO_CHUNK_BYTES);
+      const sliceCopy: Uint8Array = data.slice(offset, end);
+      const written: number = writeChunkFn(sliceCopy.buffer);
+      if (!Number.isFinite(written) || written <= 0) {
+        return {
+          ok: false,
+          totalBytes: offset,
+          errorCode: 'ERR_BACKUP_SHORT_WRITE',
+          errorMessage: '写入备份文件发生中断或零字节写入，未能保存完整备份。'
+        };
+      }
+      offset += Math.min(written, end - offset);
+    }
+    return {
+      ok: true,
+      totalBytes: offset,
+      errorCode: '',
+      errorMessage: ''
+    };
+  }
+
+  public static readAllBytesBounded(
+    readChunkFn: (buf: ArrayBuffer) => number,
+    maxBytes: number = BACKUP_MAX_FILE_BYTES
+  ): BackupBoundedReadResult {
+    const chunks: Array<Uint8Array> = [];
+    let totalRead: number = 0;
+    let iterations: number = 0;
+    while (iterations < BACKUP_MAX_IO_ITERATIONS) {
+      iterations += 1;
+      const chunkBuf: ArrayBuffer = new ArrayBuffer(BACKUP_IO_CHUNK_BYTES);
+      const n: number = readChunkFn(chunkBuf);
+      if (!Number.isFinite(n) || n < 0) {
+        return {
+          ok: false,
+          bytes: null,
+          totalBytes: totalRead,
+          errorCode: 'ERR_BACKUP_READ_FAILED',
+          errorMessage: '读取备份文件失败。'
+        };
+      }
+      if (n === 0) {
+        break;
+      }
+      const actualLen: number = Math.min(n, BACKUP_IO_CHUNK_BYTES);
+      if (totalRead + actualLen > maxBytes) {
+        return {
+          ok: false,
+          bytes: null,
+          totalBytes: totalRead,
+          errorCode: 'ERR_BACKUP_TOO_LARGE',
+          errorMessage: `所选备份文件超出 ${Math.floor(maxBytes / 1024)} KB 安全上限，已停止读取。`
+        };
+      }
+      chunks.push(new Uint8Array(chunkBuf, 0, actualLen).slice());
+      totalRead += actualLen;
+    }
+    if (iterations >= BACKUP_MAX_IO_ITERATIONS && totalRead >= maxBytes) {
+      return {
+        ok: false,
+        bytes: null,
+        totalBytes: totalRead,
+        errorCode: 'ERR_BACKUP_TOO_LARGE',
+        errorMessage: '读取备份文件超出允许分段上限，已停止读取。'
+      };
+    }
+    const merged: Uint8Array = new Uint8Array(totalRead);
+    let pos: number = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      merged.set(chunks[i], pos);
+      pos += chunks[i].byteLength;
+    }
+    return {
+      ok: true,
+      bytes: merged,
+      totalBytes: totalRead,
+      errorCode: '',
+      errorMessage: ''
+    };
+  }
+}
 
 export interface AesGcmEncryptOutput {
   ciphertext: Uint8Array;
@@ -29,6 +161,9 @@ export interface BackupCryptoProvider {
   pbkdf2Sha256(passphrase: string, salt: Uint8Array, iterations: number, keyLengthBytes: number): Uint8Array;
   aes256GcmEncrypt(key: Uint8Array, iv: Uint8Array, plaintext: Uint8Array, aad: Uint8Array): AesGcmEncryptOutput;
   aes256GcmDecrypt(key: Uint8Array, iv: Uint8Array, ciphertext: Uint8Array, authTag: Uint8Array, aad: Uint8Array): Uint8Array | null;
+  pbkdf2Sha256Async?: (passphrase: string, salt: Uint8Array, iterations: number, keyLengthBytes: number) => Promise<Uint8Array>;
+  aes256GcmEncryptAsync?: (key: Uint8Array, iv: Uint8Array, plaintext: Uint8Array, aad: Uint8Array) => Promise<AesGcmEncryptOutput>;
+  aes256GcmDecryptAsync?: (key: Uint8Array, iv: Uint8Array, ciphertext: Uint8Array, authTag: Uint8Array, aad: Uint8Array) => Promise<Uint8Array | null>;
 }
 
 /**
@@ -42,6 +177,12 @@ export interface SanitizedProfileBackupRef {
   maskedServer: string;
   serverPort: number;
   isFavorite: boolean;
+}
+
+export interface BackupMissingNodeBinding {
+  appDisplayName: string;
+  missingProfileId: string;
+  missingProfileName: string;
 }
 
 export interface LinkFlowBackupPayload {
@@ -88,6 +229,8 @@ export interface BackupRestorePreviewResult {
   ok: boolean;
   payload: LinkFlowBackupPayload | null;
   conflicts: Array<BackupConflictItem>;
+  missingNodeBindings: Array<BackupMissingNodeBinding>;
+  requiresLocalScopeReconfirmation: boolean;
   requiresReentryItems: Array<string>;
   profileRefCount: number;
   summaryZh: string;
@@ -98,23 +241,35 @@ export interface BackupRestorePreviewResult {
 export interface BackupRestoreApplyResult {
   ok: boolean;
   rolledBack: boolean;
+  rollbackPartialFailure?: boolean;
   summaryZh: string;
   errorCode: string;
   errorMessage: string;
+}
+
+interface ParsedBackupEnvelopeCheck {
+  ok: boolean;
+  errorCode: string;
+  errorMessage: string;
+  env: LinkFlowEncryptedBackupEnvelope | null;
+  salt: Uint8Array | null;
+  iv: Uint8Array | null;
+  ciphertext: Uint8Array | null;
+  authTag: Uint8Array | null;
 }
 
 const DEFAULT_EXCLUDED_SENSITIVE_ITEMS: Array<string> = [
   '节点受保护凭据（密码、UUID、REALITY 公钥、原始服务器地址）',
   '已加密保存的 HTTPS 订阅地址',
   '系统安全密钥库（Asset Store）别名与设备绑定密钥',
-  '系统 VPN 授权状态与历史诊断日志'
+  '旧设备的 VPN 授权状态、范围确认记录、实时运行状态与历史诊断日志'
 ];
 
 const DEFAULT_REENTRY_GUIDANCE: Array<string> = [
   '节点配置与凭据：默认不包含在备份中，恢复后请在“配置”页重新粘贴、扫码或从订阅导入。',
   '加密订阅地址：如需自动检查更新，请在导入订阅时重新开启加密保存。',
-  '系统 VPN 授权与范围确认：更换设备或重新安装后，首次连接需再次通过系统 VPN 授权弹窗。',
-  '按应用指定节点：节点尚未重新导入前，涉及旧节点 ID 的绑定需在“分流”页重新指定。'
+  '本机范围重新确认：恢复不包含旧设备的范围确认记录，涉及扩大范围或全应用时，需在本机重新确认后方可连接。',
+  '按应用指定节点：本机缺少对应节点时，原绑定已自动清空为跟随主节点，防止误连或失效。'
 ];
 
 const B64_CHARS: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -275,8 +430,145 @@ export class EncryptedBackupService {
   }
 
   /**
-   * Creates an encrypted backup envelope containing ONLY non-sensitive settings, split config,
-   * and masked profile directory references. Never includes raw server hosts, credentials, or URLs.
+   * Strips ALL device-bound confirmation fingerprints, confirmed scope snapshots, and runtime
+   * receipts from a SplitEditableSnapshot so backups contain ONLY editable user preferences.
+   * Invoked on BOTH export AND restore (including legacy v1 backups!) so any expanded scope or
+   * ALL_APPS configuration ALWAYS requires fresh explicit confirmation on the target device.
+   */
+  public static stripDeviceConfirmationsAndReceipts(split: SplitEditableSnapshot): SplitEditableSnapshot {
+    const cleanExceptions: Array<AppExceptionRecord> = [];
+    if (Array.isArray(split.appExceptions)) {
+      for (let i = 0; i < split.appExceptions.length; i++) {
+        const rec: AppExceptionRecord = split.appExceptions[i];
+        cleanExceptions.push({
+          candidateId: rec.candidateId,
+          displayName: rec.displayName,
+          policy: rec.policy,
+          linkedServiceIds: Array.isArray(rec.linkedServiceIds) ? rec.linkedServiceIds.slice() : [],
+          bundleName: rec.bundleName,
+          targetProfileId: rec.targetProfileId,
+          targetProfileName: rec.targetProfileName,
+          updatedAtMs: rec.updatedAtMs
+        });
+      }
+    }
+    return {
+      mode: split.mode,
+      selectedBundles: Array.isArray(split.selectedBundles) ? split.selectedBundles.slice() : [],
+      routingPolicy: split.routingPolicy,
+      enabledServiceIds: Array.isArray(split.enabledServiceIds) ? split.enabledServiceIds.slice() : [],
+      userDirectDomains: Array.isArray(split.userDirectDomains) ? split.userDirectDomains.slice() : [],
+      userProxyDomains: Array.isArray(split.userProxyDomains) ? split.userProxyDomains.slice() : [],
+      userDirectExactDomains: Array.isArray(split.userDirectExactDomains) ? split.userDirectExactDomains.slice() : [],
+      userProxyExactDomains: Array.isArray(split.userProxyExactDomains) ? split.userProxyExactDomains.slice() : [],
+      appExceptions: cleanExceptions,
+      confirmedScopeFingerprint: '',
+      confirmedScopeSnapshot: null,
+      confirmedManualEnabledServiceIds: [],
+      confirmedAppExceptionsSnapshot: [],
+      preSafePlanScopeSnapshot: null,
+      confirmedPreSafePlanScopeSnapshot: null,
+      preferredContainerHosts: Array.isArray(split.preferredContainerHosts) ? split.preferredContainerHosts.slice() : [],
+      preferredContainerServiceIds: Array.isArray(split.preferredContainerServiceIds) ? split.preferredContainerServiceIds.slice() : [],
+      manualPresetSelections: Array.isArray(split.manualPresetSelections) ? split.manualPresetSelections.slice() : []
+    };
+  }
+
+  public static requiresLocalScopeReconfirmation(split: SplitEditableSnapshot): boolean {
+    if (split.mode === SplitTunnelMode.ALL_APPS || split.mode === SplitTunnelMode.BYPASS_LIST) {
+      return true;
+    }
+    if (split.routingPolicy === 'global_proxy') {
+      return true;
+    }
+    const bundles: Array<string> = Array.isArray(split.selectedBundles) ? split.selectedBundles : [];
+    if (bundles.length > 1) {
+      return true;
+    }
+    if (bundles.length === 1 && bundles[0] !== CONSERVATIVE_DEFAULT_BROWSER) {
+      return true;
+    }
+    return false;
+  }
+
+  private buildPortablePayload(
+    settings: AppSettingsDocument,
+    splitConfig: SplitEditableSnapshot,
+    profiles: Array<StoredProfileMeta>,
+    nowMs: number
+  ): LinkFlowBackupPayload {
+    const sanitizedRefs: Array<SanitizedProfileBackupRef> = [];
+    for (let i = 0; i < profiles.length; i++) {
+      const p: StoredProfileMeta = profiles[i];
+      sanitizedRefs.push({
+        name: Sanitizer.redactText(p.name).substring(0, 48),
+        protocol: p.protocol,
+        regionTag: p.regionTag,
+        maskedServer: p.maskedServer,
+        serverPort: p.serverPort,
+        isFavorite: p.isFavorite === true
+      });
+    }
+    return {
+      schemaVersion: BACKUP_SCHEMA_VERSION,
+      exportedAtMs: nowMs,
+      settings: settings,
+      splitConfig: EncryptedBackupService.stripDeviceConfirmationsAndReceipts(splitConfig),
+      profileDirectoryRefs: sanitizedRefs,
+      excludedSensitiveItems: DEFAULT_EXCLUDED_SENSITIVE_ITEMS.slice()
+    };
+  }
+
+  private buildEncryptedEnvelopeResult(
+    nowMs: number,
+    salt: Uint8Array,
+    iv: Uint8Array,
+    enc: AesGcmEncryptOutput
+  ): BackupExportResult {
+    const saltB64: string = EncryptedBackupService.encodeBase64(salt);
+    const ivB64: string = EncryptedBackupService.encodeBase64(iv);
+    const ciphertextB64: string = EncryptedBackupService.encodeBase64(enc.ciphertext);
+    const authTagB64: string = EncryptedBackupService.encodeBase64(enc.authTag);
+    const envelopeSha256: string = this.computeEnvelopeIntegritySha256(
+      BACKUP_ENVELOPE_MAGIC,
+      BACKUP_SCHEMA_VERSION,
+      nowMs,
+      BACKUP_KDF_ALGORITHM,
+      BACKUP_DEFAULT_ITERATIONS,
+      BACKUP_CIPHER_ALGORITHM,
+      saltB64,
+      ivB64,
+      ciphertextB64,
+      authTagB64
+    );
+    const envelope: LinkFlowEncryptedBackupEnvelope = {
+      magic: BACKUP_ENVELOPE_MAGIC,
+      schemaVersion: BACKUP_SCHEMA_VERSION,
+      createdAtMs: nowMs,
+      kdf: BACKUP_KDF_ALGORITHM,
+      iterations: BACKUP_DEFAULT_ITERATIONS,
+      cipher: BACKUP_CIPHER_ALGORITHM,
+      saltB64: saltB64,
+      ivB64: ivB64,
+      ciphertextB64: ciphertextB64,
+      authTagB64: authTagB64,
+      envelopeSha256: envelopeSha256,
+      excludedSensitiveItems: DEFAULT_EXCLUDED_SENSITIVE_ITEMS.slice()
+    };
+    return {
+      ok: true,
+      envelopeJson: JSON.stringify(envelope, null, 2),
+      envelopeSha256: envelopeSha256,
+      excludedSensitiveItems: DEFAULT_EXCLUDED_SENSITIVE_ITEMS.slice(),
+      errorCode: '',
+      errorMessage: ''
+    };
+  }
+
+  /**
+   * Creates an encrypted backup envelope containing ONLY editable non-sensitive settings,
+   * confirmation-stripped split preferences, and masked profile directory references.
+   * Never includes raw server hosts, credentials, keys, subscription URLs, or device info.
    */
   public exportEncryptedBackup(
     passphrase: string,
@@ -306,28 +598,7 @@ export class EncryptedBackupService {
       };
     }
 
-    const sanitizedRefs: Array<SanitizedProfileBackupRef> = [];
-    for (let i = 0; i < profiles.length; i++) {
-      const p: StoredProfileMeta = profiles[i];
-      sanitizedRefs.push({
-        name: Sanitizer.redactText(p.name).substring(0, 48),
-        protocol: p.protocol,
-        regionTag: p.regionTag,
-        maskedServer: p.maskedServer,
-        serverPort: p.serverPort,
-        isFavorite: p.isFavorite === true
-      });
-    }
-
-    const payload: LinkFlowBackupPayload = {
-      schemaVersion: BACKUP_SCHEMA_VERSION,
-      exportedAtMs: nowMs,
-      settings: settings,
-      splitConfig: splitConfig,
-      profileDirectoryRefs: sanitizedRefs,
-      excludedSensitiveItems: DEFAULT_EXCLUDED_SENSITIVE_ITEMS.slice()
-    };
-
+    const payload: LinkFlowBackupPayload = this.buildPortablePayload(settings, splitConfig, profiles, nowMs);
     try {
       const plaintextBytes: Uint8Array = EncryptedBackupService.encodeUtf8(JSON.stringify(payload));
       const salt: Uint8Array = this.crypto.randomBytes(16);
@@ -335,47 +606,7 @@ export class EncryptedBackupService {
       const aad: Uint8Array = EncryptedBackupService.encodeUtf8(BACKUP_AAD_LABEL);
       const key: Uint8Array = this.crypto.pbkdf2Sha256(passphrase, salt, BACKUP_DEFAULT_ITERATIONS, 32);
       const enc: AesGcmEncryptOutput = this.crypto.aes256GcmEncrypt(key, iv, plaintextBytes, aad);
-
-      const saltB64: string = EncryptedBackupService.encodeBase64(salt);
-      const ivB64: string = EncryptedBackupService.encodeBase64(iv);
-      const ciphertextB64: string = EncryptedBackupService.encodeBase64(enc.ciphertext);
-      const authTagB64: string = EncryptedBackupService.encodeBase64(enc.authTag);
-      const envelopeSha256: string = this.computeEnvelopeIntegritySha256(
-        BACKUP_ENVELOPE_MAGIC,
-        BACKUP_SCHEMA_VERSION,
-        nowMs,
-        BACKUP_KDF_ALGORITHM,
-        BACKUP_DEFAULT_ITERATIONS,
-        BACKUP_CIPHER_ALGORITHM,
-        saltB64,
-        ivB64,
-        ciphertextB64,
-        authTagB64
-      );
-
-      const envelope: LinkFlowEncryptedBackupEnvelope = {
-        magic: BACKUP_ENVELOPE_MAGIC,
-        schemaVersion: BACKUP_SCHEMA_VERSION,
-        createdAtMs: nowMs,
-        kdf: BACKUP_KDF_ALGORITHM,
-        iterations: BACKUP_DEFAULT_ITERATIONS,
-        cipher: BACKUP_CIPHER_ALGORITHM,
-        saltB64: saltB64,
-        ivB64: ivB64,
-        ciphertextB64: ciphertextB64,
-        authTagB64: authTagB64,
-        envelopeSha256: envelopeSha256,
-        excludedSensitiveItems: DEFAULT_EXCLUDED_SENSITIVE_ITEMS.slice()
-      };
-
-      return {
-        ok: true,
-        envelopeJson: JSON.stringify(envelope, null, 2),
-        envelopeSha256: envelopeSha256,
-        excludedSensitiveItems: DEFAULT_EXCLUDED_SENSITIVE_ITEMS.slice(),
-        errorCode: '',
-        errorMessage: ''
-      };
+      return this.buildEncryptedEnvelopeResult(nowMs, salt, iv, enc);
     } catch (_err) {
       return {
         ok: false,
@@ -389,50 +620,127 @@ export class EncryptedBackupService {
   }
 
   /**
-   * Validates envelope format, version, algorithm whitelist, integrity hash, decrypts using the user's
-   * passphrase, and returns a conflict & re-entry preview WITHOUT mutating any live state.
+   * Non-blocking async encrypted export for ArkUI so 120,000 PBKDF2 iterations never block the UI thread.
    */
-  public previewEncryptedRestore(
-    rawEnvelopeJson: string,
+  public async exportEncryptedBackupAsync(
     passphrase: string,
-    currentSettings: AppSettingsDocument,
-    currentSplit: SplitEditableSnapshot
-  ): BackupRestorePreviewResult {
+    settings: AppSettingsDocument,
+    splitConfig: SplitEditableSnapshot,
+    profiles: Array<StoredProfileMeta>,
+    nowMs: number = Date.now()
+  ): Promise<BackupExportResult> {
     if (!this.crypto.isAvailable()) {
       return {
         ok: false,
-        payload: null,
-        conflicts: [],
-        requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
-        profileRefCount: 0,
-        summaryZh: '',
+        envelopeJson: '',
+        envelopeSha256: '',
+        excludedSensitiveItems: DEFAULT_EXCLUDED_SENSITIVE_ITEMS.slice(),
         errorCode: 'ERR_CRYPTO_UNAVAILABLE',
-        errorMessage: '系统加密组件当前不可用，无法解密备份文件。'
+        errorMessage: '系统加密组件当前不可用，已拒绝明文导出备份。'
+      };
+    }
+    if (passphrase.length < BACKUP_MIN_PASSPHRASE_LENGTH) {
+      return {
+        ok: false,
+        envelopeJson: '',
+        envelopeSha256: '',
+        excludedSensitiveItems: DEFAULT_EXCLUDED_SENSITIVE_ITEMS.slice(),
+        errorCode: 'ERR_BACKUP_WEAK_PASSPHRASE',
+        errorMessage: `备份加密口令长度至少需要 ${BACKUP_MIN_PASSPHRASE_LENGTH} 个字符。`
+      };
+    }
+
+    const payload: LinkFlowBackupPayload = this.buildPortablePayload(settings, splitConfig, profiles, nowMs);
+    try {
+      const plaintextBytes: Uint8Array = EncryptedBackupService.encodeUtf8(JSON.stringify(payload));
+      const salt: Uint8Array = this.crypto.randomBytes(16);
+      const iv: Uint8Array = this.crypto.randomBytes(12);
+      const aad: Uint8Array = EncryptedBackupService.encodeUtf8(BACKUP_AAD_LABEL);
+      const key: Uint8Array = this.crypto.pbkdf2Sha256Async !== undefined
+        ? await this.crypto.pbkdf2Sha256Async(passphrase, salt, BACKUP_DEFAULT_ITERATIONS, 32)
+        : this.crypto.pbkdf2Sha256(passphrase, salt, BACKUP_DEFAULT_ITERATIONS, 32);
+      const enc: AesGcmEncryptOutput = this.crypto.aes256GcmEncryptAsync !== undefined
+        ? await this.crypto.aes256GcmEncryptAsync(key, iv, plaintextBytes, aad)
+        : this.crypto.aes256GcmEncrypt(key, iv, plaintextBytes, aad);
+      return this.buildEncryptedEnvelopeResult(nowMs, salt, iv, enc);
+    } catch (_err) {
+      return {
+        ok: false,
+        envelopeJson: '',
+        envelopeSha256: '',
+        excludedSensitiveItems: DEFAULT_EXCLUDED_SENSITIVE_ITEMS.slice(),
+        errorCode: 'ERR_BACKUP_ENCRYPT_FAILED',
+        errorMessage: '生成加密备份失败，未输出明文内容。'
+      };
+    }
+  }
+
+  private buildFailedPreview(errorCode: string, errorMessage: string): BackupRestorePreviewResult {
+    return {
+      ok: false,
+      payload: null,
+      conflicts: [],
+      missingNodeBindings: [],
+      requiresLocalScopeReconfirmation: false,
+      requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
+      profileRefCount: 0,
+      summaryZh: '',
+      errorCode: errorCode,
+      errorMessage: errorMessage
+    };
+  }
+
+  private parseAndValidateEnvelope(
+    rawEnvelopeJson: string,
+    passphrase: string
+  ): ParsedBackupEnvelopeCheck {
+    if (!this.crypto.isAvailable()) {
+      return {
+        ok: false,
+        errorCode: 'ERR_CRYPTO_UNAVAILABLE',
+        errorMessage: '系统加密组件当前不可用，无法解密备份文件。',
+        env: null,
+        salt: null,
+        iv: null,
+        ciphertext: null,
+        authTag: null
       };
     }
     const trimmed: string = rawEnvelopeJson.trim();
     if (trimmed.length === 0) {
       return {
         ok: false,
-        payload: null,
-        conflicts: [],
-        requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
-        profileRefCount: 0,
-        summaryZh: '',
         errorCode: 'ERR_BACKUP_EMPTY',
-        errorMessage: '请先粘贴加密备份内容。'
+        errorMessage: '请先选择或粘贴加密备份文件。',
+        env: null,
+        salt: null,
+        iv: null,
+        ciphertext: null,
+        authTag: null
+      };
+    }
+    if (trimmed.length > BACKUP_MAX_FILE_BYTES) {
+      return {
+        ok: false,
+        errorCode: 'ERR_BACKUP_TOO_LARGE',
+        errorMessage: '备份内容超过安全大小上限，已拒绝解析。',
+        env: null,
+        salt: null,
+        iv: null,
+        ciphertext: null,
+        authTag: null
       };
     }
     if (passphrase.length < BACKUP_MIN_PASSPHRASE_LENGTH) {
       return {
         ok: false,
-        payload: null,
-        conflicts: [],
-        requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
-        profileRefCount: 0,
-        summaryZh: '',
         errorCode: 'ERR_BACKUP_WEAK_PASSPHRASE',
-        errorMessage: `请输入至少 ${BACKUP_MIN_PASSPHRASE_LENGTH} 位备份解密口令。`
+        errorMessage: `请输入至少 ${BACKUP_MIN_PASSPHRASE_LENGTH} 位备份解密口令。`,
+        env: null,
+        salt: null,
+        iv: null,
+        ciphertext: null,
+        authTag: null
       };
     }
 
@@ -442,38 +750,38 @@ export class EncryptedBackupService {
     } catch (_err) {
       return {
         ok: false,
-        payload: null,
-        conflicts: [],
-        requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
-        profileRefCount: 0,
-        summaryZh: '',
         errorCode: 'ERR_BACKUP_INVALID_FORMAT',
-        errorMessage: '备份内容不是有效的 JSON 格式，已取消恢复。'
+        errorMessage: '备份内容不是有效的 JSON 格式，已取消恢复。',
+        env: null,
+        salt: null,
+        iv: null,
+        ciphertext: null,
+        authTag: null
       };
     }
 
     if (env.magic !== BACKUP_ENVELOPE_MAGIC) {
       return {
         ok: false,
-        payload: null,
-        conflicts: [],
-        requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
-        profileRefCount: 0,
-        summaryZh: '',
         errorCode: 'ERR_BACKUP_INVALID_FORMAT',
-        errorMessage: '不是 LinkFlow 加密备份格式（文件头标识不匹配）。'
+        errorMessage: '不是 LinkFlow 加密备份格式（文件头标识不匹配）。',
+        env: null,
+        salt: null,
+        iv: null,
+        ciphertext: null,
+        authTag: null
       };
     }
     if (env.schemaVersion !== BACKUP_SCHEMA_VERSION) {
       return {
         ok: false,
-        payload: null,
-        conflicts: [],
-        requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
-        profileRefCount: 0,
-        summaryZh: '',
         errorCode: 'ERR_BACKUP_UNSUPPORTED_VERSION',
-        errorMessage: `不支持的备份版本（v${String(env.schemaVersion)}），当前仅支持 v${BACKUP_SCHEMA_VERSION}。`
+        errorMessage: `不支持的备份版本（v${String(env.schemaVersion)}），当前仅支持 v${BACKUP_SCHEMA_VERSION}。`,
+        env: null,
+        salt: null,
+        iv: null,
+        ciphertext: null,
+        authTag: null
       };
     }
     if (
@@ -484,13 +792,13 @@ export class EncryptedBackupService {
     ) {
       return {
         ok: false,
-        payload: null,
-        conflicts: [],
-        requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
-        profileRefCount: 0,
-        summaryZh: '',
         errorCode: 'ERR_BACKUP_UNSUPPORTED_CRYPTO',
-        errorMessage: '备份加密算法或迭代参数不符合安全要求，已拒绝恢复。'
+        errorMessage: '备份加密算法或迭代参数不符合安全要求，已拒绝恢复。',
+        env: null,
+        salt: null,
+        iv: null,
+        ciphertext: null,
+        authTag: null
       };
     }
 
@@ -509,13 +817,13 @@ export class EncryptedBackupService {
     if (typeof env.envelopeSha256 !== 'string' || env.envelopeSha256.toLowerCase() !== expectedSha.toLowerCase()) {
       return {
         ok: false,
-        payload: null,
-        conflicts: [],
-        requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
-        profileRefCount: 0,
-        summaryZh: '',
         errorCode: 'ERR_BACKUP_INTEGRITY_FAILED',
-        errorMessage: '备份完整性校验未通过（文件已损坏或被篡改），已阻止导入。'
+        errorMessage: '备份完整性校验未通过（文件已损坏或被篡改），已阻止导入。',
+        env: null,
+        salt: null,
+        iv: null,
+        ciphertext: null,
+        authTag: null
       };
     }
 
@@ -526,99 +834,205 @@ export class EncryptedBackupService {
     if (salt === null || iv === null || ciphertext === null || authTag === null || salt.length < 16 || iv.length !== 12 || authTag.length !== 16) {
       return {
         ok: false,
-        payload: null,
-        conflicts: [],
-        requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
-        profileRefCount: 0,
-        summaryZh: '',
         errorCode: 'ERR_BACKUP_CORRUPTED',
-        errorMessage: '备份密文或认证标签字段损坏，无法解密。'
+        errorMessage: '备份密文或认证标签字段损坏，无法解密。',
+        env: null,
+        salt: null,
+        iv: null,
+        ciphertext: null,
+        authTag: null
       };
     }
 
-    let plainBytes: Uint8Array | null = null;
-    try {
-      const aad: Uint8Array = EncryptedBackupService.encodeUtf8(BACKUP_AAD_LABEL);
-      const key: Uint8Array = this.crypto.pbkdf2Sha256(passphrase, salt, env.iterations, 32);
-      plainBytes = this.crypto.aes256GcmDecrypt(key, iv, ciphertext, authTag, aad);
-    } catch (_decErr) {
-      plainBytes = null;
-    }
+    return {
+      ok: true,
+      errorCode: '',
+      errorMessage: '',
+      env: env,
+      salt: salt,
+      iv: iv,
+      ciphertext: ciphertext,
+      authTag: authTag
+    };
+  }
 
+  private finalizeRestoredPreview(
+    plainBytes: Uint8Array | null,
+    currentSettings: AppSettingsDocument,
+    currentSplit: SplitEditableSnapshot,
+    existingProfileIds: Array<string>
+  ): BackupRestorePreviewResult {
     if (plainBytes === null) {
-      return {
-        ok: false,
-        payload: null,
-        conflicts: [],
-        requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
-        profileRefCount: 0,
-        summaryZh: '',
-        errorCode: 'ERR_BACKUP_DECRYPT_FAILED',
-        errorMessage: '解密失败：口令错误或密文认证标签校验不通过，原配置未受影响。'
-      };
+      return this.buildFailedPreview(
+        'ERR_BACKUP_DECRYPT_FAILED',
+        '解密失败：口令错误或密文认证标签校验不通过，原配置未受影响。'
+      );
     }
 
     const plainText: string | null = EncryptedBackupService.decodeUtf8(plainBytes);
     if (plainText === null) {
-      return {
-        ok: false,
-        payload: null,
-        conflicts: [],
-        requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
-        profileRefCount: 0,
-        summaryZh: '',
-        errorCode: 'ERR_BACKUP_CORRUPTED',
-        errorMessage: '备份明文 UTF-8 解码失败，文件可能已损坏。'
-      };
+      return this.buildFailedPreview('ERR_BACKUP_CORRUPTED', '备份明文 UTF-8 解码失败，文件可能已损坏。');
     }
 
     let payload: LinkFlowBackupPayload;
     try {
       payload = JSON.parse(plainText) as LinkFlowBackupPayload;
     } catch (_parseErr) {
-      return {
-        ok: false,
-        payload: null,
-        conflicts: [],
-        requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
-        profileRefCount: 0,
-        summaryZh: '',
-        errorCode: 'ERR_BACKUP_CORRUPTED',
-        errorMessage: '解密后的备份内容结构损坏，已取消恢复。'
-      };
+      return this.buildFailedPreview('ERR_BACKUP_CORRUPTED', '解密后的备份内容结构损坏，已取消恢复。');
     }
 
     if (payload.schemaVersion !== BACKUP_SCHEMA_VERSION || payload.settings === undefined || payload.splitConfig === undefined) {
-      return {
-        ok: false,
-        payload: null,
-        conflicts: [],
-        requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
-        profileRefCount: 0,
-        summaryZh: '',
-        errorCode: 'ERR_BACKUP_CORRUPTED',
-        errorMessage: '备份缺少必要配置段落，已拒绝恢复。'
-      };
+      return this.buildFailedPreview('ERR_BACKUP_CORRUPTED', '备份缺少必要配置段落，已拒绝恢复。');
     }
+
+    // ALWAYS strip old-device scope confirmation fingerprints & live receipts (including legacy v1 backups!)
+    const cleanedSplit: SplitEditableSnapshot = EncryptedBackupService.stripDeviceConfirmationsAndReceipts(payload.splitConfig);
+
+    // Inspect per-app dedicated node bindings against target device's existing profiles;
+    // clear dead bindings so restored state cannot misconnect or fail unexpectedly.
+    const existingSet: Set<string> = new Set<string>(existingProfileIds);
+    const missingNodeBindings: Array<BackupMissingNodeBinding> = [];
+    const sanitizedExceptions: Array<AppExceptionRecord> = [];
+    for (let i = 0; i < cleanedSplit.appExceptions.length; i++) {
+      const rec: AppExceptionRecord = cleanedSplit.appExceptions[i];
+      const pid: string = typeof rec.targetProfileId === 'string' ? rec.targetProfileId.trim() : '';
+      if (pid.length > 0 && !existingSet.has(pid)) {
+        missingNodeBindings.push({
+          appDisplayName: rec.displayName,
+          missingProfileId: pid,
+          missingProfileName: typeof rec.targetProfileName === 'string' && rec.targetProfileName.trim().length > 0
+            ? rec.targetProfileName.trim()
+            : '原指定节点'
+        });
+        sanitizedExceptions.push({
+          candidateId: rec.candidateId,
+          displayName: rec.displayName,
+          policy: rec.policy,
+          linkedServiceIds: rec.linkedServiceIds.slice(),
+          bundleName: rec.bundleName,
+          targetProfileId: '',
+          targetProfileName: '',
+          updatedAtMs: rec.updatedAtMs
+        });
+      } else {
+        sanitizedExceptions.push(rec);
+      }
+    }
+    cleanedSplit.appExceptions = sanitizedExceptions;
+
+    const cleanPayload: LinkFlowBackupPayload = {
+      schemaVersion: payload.schemaVersion,
+      exportedAtMs: payload.exportedAtMs,
+      settings: payload.settings,
+      splitConfig: cleanedSplit,
+      profileDirectoryRefs: Array.isArray(payload.profileDirectoryRefs) ? payload.profileDirectoryRefs : [],
+      excludedSensitiveItems: Array.isArray(payload.excludedSensitiveItems)
+        ? payload.excludedSensitiveItems
+        : DEFAULT_EXCLUDED_SENSITIVE_ITEMS.slice()
+    };
 
     const conflicts: Array<BackupConflictItem> = EncryptedBackupService.computeRestoreConflicts(
       currentSettings,
       currentSplit,
-      payload
+      cleanPayload
     );
-    const refCount: number = Array.isArray(payload.profileDirectoryRefs) ? payload.profileDirectoryRefs.length : 0;
-    const summaryZh: string = `解密与完整性校验通过：检测到 ${conflicts.length} 项设置/分流差异，附带 ${refCount} 条脱敏节点目录提示（不含凭据，需重新导入节点）。`;
+    const refCount: number = cleanPayload.profileDirectoryRefs.length;
+    const needsLocalConfirm: boolean = EncryptedBackupService.requiresLocalScopeReconfirmation(cleanedSplit);
+    const reentry: Array<string> = DEFAULT_REENTRY_GUIDANCE.slice();
+    if (needsLocalConfirm) {
+      reentry.unshift('本备份包含扩大后的应用范围或全应用模式：恢复后不会沿用旧设备授权，连接前必须在本机重新确认范围。');
+    }
+    if (missingNodeBindings.length > 0) {
+      const names: Array<string> = [];
+      for (let i = 0; i < missingNodeBindings.length; i++) {
+        names.push(`${missingNodeBindings[i].appDisplayName}（原节点：${missingNodeBindings[i].missingProfileName}）`);
+      }
+      reentry.unshift(`本机缺少 ${missingNodeBindings.length} 项应用专用节点绑定，恢复时将重置为跟随主节点：${names.join('、')}`);
+    }
+
+    const parts: Array<string> = [
+      `解密与完整性校验通过：检测到 ${conflicts.length} 项设置/分流差异`,
+      `附带 ${refCount} 条脱敏节点目录提示（不含凭据，需重新导入节点）`
+    ];
+    if (missingNodeBindings.length > 0) {
+      parts.push(`${missingNodeBindings.length} 项缺失节点绑定将重置为跟随主节点`);
+    }
+    if (needsLocalConfirm) {
+      parts.push('扩大范围需在本机重新确认');
+    }
 
     return {
       ok: true,
-      payload: payload,
+      payload: cleanPayload,
       conflicts: conflicts,
-      requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
+      missingNodeBindings: missingNodeBindings,
+      requiresLocalScopeReconfirmation: needsLocalConfirm,
+      requiresReentryItems: reentry,
       profileRefCount: refCount,
-      summaryZh: summaryZh,
+      summaryZh: `${parts.join(' · ')}。`,
       errorCode: '',
       errorMessage: ''
     };
+  }
+
+  /**
+   * Validates envelope format, version, algorithm whitelist, integrity hash, decrypts using the user's
+   * passphrase, strips old-device confirmations, inspects missing node bindings, and returns a preview
+   * WITHOUT mutating any live state.
+   */
+  public previewEncryptedRestore(
+    rawEnvelopeJson: string,
+    passphrase: string,
+    currentSettings: AppSettingsDocument,
+    currentSplit: SplitEditableSnapshot,
+    existingProfileIds: Array<string> = []
+  ): BackupRestorePreviewResult {
+    const parsed = this.parseAndValidateEnvelope(rawEnvelopeJson, passphrase);
+    if (!parsed.ok || parsed.env === null || parsed.salt === null || parsed.iv === null || parsed.ciphertext === null || parsed.authTag === null) {
+      return this.buildFailedPreview(parsed.errorCode, parsed.errorMessage);
+    }
+
+    let plainBytes: Uint8Array | null = null;
+    try {
+      const aad: Uint8Array = EncryptedBackupService.encodeUtf8(BACKUP_AAD_LABEL);
+      const key: Uint8Array = this.crypto.pbkdf2Sha256(passphrase, parsed.salt, parsed.env.iterations, 32);
+      plainBytes = this.crypto.aes256GcmDecrypt(key, parsed.iv, parsed.ciphertext, parsed.authTag, aad);
+    } catch (_decErr) {
+      plainBytes = null;
+    }
+
+    return this.finalizeRestoredPreview(plainBytes, currentSettings, currentSplit, existingProfileIds);
+  }
+
+  /**
+   * Non-blocking async encrypted restore preview for ArkUI.
+   */
+  public async previewEncryptedRestoreAsync(
+    rawEnvelopeJson: string,
+    passphrase: string,
+    currentSettings: AppSettingsDocument,
+    currentSplit: SplitEditableSnapshot,
+    existingProfileIds: Array<string> = []
+  ): Promise<BackupRestorePreviewResult> {
+    const parsed = this.parseAndValidateEnvelope(rawEnvelopeJson, passphrase);
+    if (!parsed.ok || parsed.env === null || parsed.salt === null || parsed.iv === null || parsed.ciphertext === null || parsed.authTag === null) {
+      return this.buildFailedPreview(parsed.errorCode, parsed.errorMessage);
+    }
+
+    let plainBytes: Uint8Array | null = null;
+    try {
+      const aad: Uint8Array = EncryptedBackupService.encodeUtf8(BACKUP_AAD_LABEL);
+      const key: Uint8Array = this.crypto.pbkdf2Sha256Async !== undefined
+        ? await this.crypto.pbkdf2Sha256Async(passphrase, parsed.salt, parsed.env.iterations, 32)
+        : this.crypto.pbkdf2Sha256(passphrase, parsed.salt, parsed.env.iterations, 32);
+      plainBytes = this.crypto.aes256GcmDecryptAsync !== undefined
+        ? await this.crypto.aes256GcmDecryptAsync(key, parsed.iv, parsed.ciphertext, parsed.authTag, aad)
+        : this.crypto.aes256GcmDecrypt(key, parsed.iv, parsed.ciphertext, parsed.authTag, aad);
+    } catch (_decErr) {
+      plainBytes = null;
+    }
+
+    return this.finalizeRestoredPreview(plainBytes, currentSettings, currentSplit, existingProfileIds);
   }
 
   public static computeRestoreConflicts(
@@ -708,7 +1122,8 @@ export class EncryptedBackupService {
 
   /**
    * Atomically applies a previewed backup payload to Settings + SplitTunnel stores.
-   * If either persistence step fails, automatically rolls back BOTH stores to their prior snapshot.
+   * Always strips device-bound confirmations defensively. Verifies BOTH rollback writes on failure
+   * and reports rollbackPartialFailure honestly if rollback itself encounters an I/O error.
    */
   public static applyRestoreAtomically(
     payload: LinkFlowBackupPayload,
@@ -717,34 +1132,52 @@ export class EncryptedBackupService {
     applySettingsFn: (settings: AppSettingsDocument) => boolean,
     applySplitFn: (split: SplitEditableSnapshot) => boolean
   ): BackupRestoreApplyResult {
+    const safeSplit: SplitEditableSnapshot = EncryptedBackupService.stripDeviceConfirmationsAndReceipts(payload.splitConfig);
     const settingsOk: boolean = applySettingsFn(payload.settings);
     if (!settingsOk) {
       return {
         ok: false,
         rolledBack: true,
+        rollbackPartialFailure: false,
         summaryZh: '',
         errorCode: 'ERR_RESTORE_SETTINGS_WRITE',
         errorMessage: '写入基础设置失败，已保留原设置与分流规则。'
       };
     }
 
-    const splitOk: boolean = applySplitFn(payload.splitConfig);
+    const splitOk: boolean = applySplitFn(safeSplit);
     if (!splitOk) {
-      applySettingsFn(priorSettings);
-      applySplitFn(priorSplit);
+      const rbSettingsOk: boolean = applySettingsFn(priorSettings);
+      const rbSplitOk: boolean = applySplitFn(priorSplit);
+      const bothRolledBack: boolean = rbSettingsOk && rbSplitOk;
+      if (!bothRolledBack) {
+        return {
+          ok: false,
+          rolledBack: false,
+          rollbackPartialFailure: true,
+          summaryZh: '',
+          errorCode: 'ERR_RESTORE_ROLLBACK_PARTIAL_FAILURE',
+          errorMessage: `写入分流配置失败，且自动回滚未能完整恢复（设置回滚：${rbSettingsOk ? '成功' : '失败'}，分流回滚：${rbSplitOk ? '成功' : '失败'}），请检查存储空间并核对设置与分流页面。`
+        };
+      }
       return {
         ok: false,
         rolledBack: true,
+        rollbackPartialFailure: false,
         summaryZh: '',
         errorCode: 'ERR_RESTORE_SPLIT_WRITE',
         errorMessage: '写入分流配置失败，已自动回滚基础设置与原有分流规则。'
       };
     }
 
+    const reconfirmHint: string = EncryptedBackupService.requiresLocalScopeReconfirmation(safeSplit)
+      ? '；扩大范围或全应用配置需在本机重新确认后方可连接'
+      : '';
     return {
       ok: true,
       rolledBack: false,
-      summaryZh: '已安全恢复设置与分流配置；节点凭据与订阅地址未包含在备份中，请按需重新导入并在重连后生效。',
+      rollbackPartialFailure: false,
+      summaryZh: `已安全恢复设置与分流配置${reconfirmHint}；节点凭据与订阅地址未包含在备份中，请按需重新导入并在重连后生效。`,
       errorCode: '',
       errorMessage: ''
     };

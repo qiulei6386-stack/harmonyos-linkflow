@@ -20,7 +20,7 @@ import type { ScopeSyncStatus } from '../core/ActiveScopeReceiptTracker';
 import type { AppCatalogCandidate } from '../core/AppSearchCatalogData';
 import type { AnonymousAppSuggestionDraft, AppSearchResultItem } from '../core/AppSearchEngine';
 import { ConnectionController } from '../core/ConnectionController';
-import { EncryptedBackupService } from '../core/EncryptedBackupService';
+import { BACKUP_MIN_PASSPHRASE_LENGTH, EncryptedBackupService } from '../core/EncryptedBackupService';
 import type {
   BackupExportResult,
   BackupRestoreApplyResult,
@@ -93,6 +93,8 @@ import type { ProbedAppPresenceItem, SingleAppProbeResult } from '../core/Harmon
 import { HarmonyAppVisibilityService } from '../services/HarmonyAppVisibilityService';
 import type { AppDiscoveryReport } from '../services/HarmonyAppVisibilityService';
 import { HarmonyAssetVaultBackend } from '../services/HarmonyAssetVaultBackend';
+import { HarmonyBackupFileService } from '../services/HarmonyBackupFileService';
+import type { BackupFileReadResult, BackupFileSaveResult } from '../services/HarmonyBackupFileService';
 import { HarmonyCryptoBackupBackend } from '../services/HarmonyCryptoBackupBackend';
 import { ProfileLatencyService } from '../services/ProfileLatencyService';
 import { QrScanService } from '../services/QrScanService';
@@ -185,8 +187,10 @@ struct Index {
   @State private existingDirectDomainsUi: Array<string> = [];
   @State private existingProxyDomainsUi: Array<string> = [];
   @State private quickSurfaceStatusText: string = '已就绪（桌面卡片/实况窗待真机验证，不可用时自动退回标准通知）';
-  @State private backupExportPreviewJson: string = '';
+  @State private backupBusy: boolean = false;
   @State private backupExportSummaryText: string = '';
+  @State private backupStatusText: string = '';
+  @State private backupStatusIsError: boolean = false;
   @State private backupRestorePreview: BackupRestorePreviewResult | null = null;
   @State private layoutMetrics: ResponsiveLayoutMetrics = ResponsiveLayoutPolicy.compute({
     windowWidthVp: 360,
@@ -2153,55 +2157,187 @@ struct Index {
     }
   }
 
-  private handleExportEncryptedBackup(passphrase: string): BackupExportResult {
-    if (this.settingsStore === null || this.splitStore === null || this.profileStore === null) {
-      return {
-        ok: false,
-        envelopeJson: '',
-        envelopeSha256: '',
-        excludedSensitiveItems: EncryptedBackupService.getDefaultExcludedSensitiveItems(),
-        errorCode: 'ERR_STORE_UNAVAILABLE',
-        errorMessage: '本地存储尚未就绪，无法生成加密备份。'
-      };
+  private collectExistingProfileIds(): Array<string> {
+    if (this.profileStore === null) {
+      return [];
     }
-    const res: BackupExportResult = this.backupService.exportEncryptedBackup(
-      passphrase,
-      this.settingsStore.getSnapshot(),
-      this.splitStore.captureEditableSnapshot(),
-      this.profileStore.listProfiles('', 'recent', false)
-    );
-    if (res.ok) {
-      this.backupExportPreviewJson = res.envelopeJson;
-      this.backupExportSummaryText = `SHA-256 校验前缀：${res.envelopeSha256.substring(0, 16)}… · 已排除节点凭据、订阅地址与密钥库条目`;
-    } else {
-      this.backupExportPreviewJson = '';
-      this.backupExportSummaryText = '';
+    const list: Array<StoredProfileMeta> = this.profileStore.listProfiles('', 'recent', false);
+    const ids: Array<string> = [];
+    for (let i = 0; i < list.length; i++) {
+      ids.push(list[i].id);
     }
-    return res;
+    return ids;
   }
 
-  private handlePreviewEncryptedRestore(rawJson: string, passphrase: string): void {
+  private async handleExportBackupToFile(passphrase: string): Promise<void> {
+    if (this.backupBusy) {
+      return;
+    }
+    if (this.settingsStore === null || this.splitStore === null || this.profileStore === null) {
+      this.backupStatusText = '本地存储尚未就绪，无法生成加密备份。';
+      this.backupStatusIsError = true;
+      return;
+    }
+    if (passphrase.length < BACKUP_MIN_PASSPHRASE_LENGTH) {
+      this.backupStatusText = `备份加密口令长度至少需要 ${BACKUP_MIN_PASSPHRASE_LENGTH} 个字符。`;
+      this.backupStatusIsError = true;
+      return;
+    }
+    let ctx: common.UIAbilityContext | null = null;
+    try {
+      ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    } catch (_ctxErr) {
+      ctx = null;
+    }
+    if (ctx === null) {
+      this.backupStatusText = '无法获取系统文件保存上下文，请回到主界面后重试。';
+      this.backupStatusIsError = true;
+      return;
+    }
+    this.backupBusy = true;
+    this.backupStatusText = '正在使用系统加密模块生成加密备份…';
+    this.backupStatusIsError = false;
+    try {
+      const exp: BackupExportResult = await this.backupService.exportEncryptedBackupAsync(
+        passphrase,
+        this.settingsStore.getSnapshot(),
+        this.splitStore.captureEditableSnapshot(),
+        this.profileStore.listProfiles('', 'recent', false)
+      );
+      if (!exp.ok) {
+        this.backupExportSummaryText = '';
+        this.backupStatusText = exp.errorMessage;
+        this.backupStatusIsError = true;
+        return;
+      }
+      const saveRes: BackupFileSaveResult = await HarmonyBackupFileService.saveEncryptedBackupFile(
+        ctx,
+        exp.envelopeJson
+      );
+      if (saveRes.cancelled) {
+        this.backupStatusText = '已取消保存备份文件（未写出任何数据）。';
+        this.backupStatusIsError = false;
+        return;
+      }
+      if (!saveRes.ok) {
+        this.backupStatusText = saveRes.errorMessage;
+        this.backupStatusIsError = true;
+        return;
+      }
+      this.backupExportSummaryText = `文件：${saveRes.displayFileName}（${saveRes.bytesWritten} B） · SHA-256 前缀 ${exp.envelopeSha256.substring(0, 16)}… · 已排除节点凭据、订阅地址、密钥与本机授权记录`;
+      this.backupStatusText = `完整加密备份已保存到「${saveRes.displayFileName}」。`;
+      this.backupStatusIsError = false;
+      this.settingsFeedbackText = this.backupStatusText;
+    } finally {
+      this.backupBusy = false;
+    }
+  }
+
+  private async handleImportBackupFromFile(passphrase: string): Promise<void> {
+    if (this.backupBusy) {
+      return;
+    }
     if (this.settingsStore === null || this.splitStore === null) {
-      this.settingsFeedbackText = '本地存储尚未就绪，无法校验备份。';
+      this.backupStatusText = '本地存储尚未就绪，无法校验备份。';
+      this.backupStatusIsError = true;
       return;
     }
-    const preview: BackupRestorePreviewResult = this.backupService.previewEncryptedRestore(
-      rawJson,
-      passphrase,
-      this.settingsStore.getSnapshot(),
-      this.splitStore.captureEditableSnapshot()
-    );
-    if (!preview.ok) {
-      this.backupRestorePreview = null;
-      this.settingsFeedbackText = preview.errorMessage;
+    if (passphrase.length < BACKUP_MIN_PASSPHRASE_LENGTH) {
+      this.backupStatusText = `请先输入至少 ${BACKUP_MIN_PASSPHRASE_LENGTH} 个字符的备份解密口令，再选择文件。`;
+      this.backupStatusIsError = true;
       return;
     }
-    this.backupRestorePreview = preview;
-    this.settingsFeedbackText = preview.summaryZh;
+    let ctx: common.UIAbilityContext | null = null;
+    try {
+      ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    } catch (_ctxErr) {
+      ctx = null;
+    }
+    if (ctx === null) {
+      this.backupStatusText = '无法获取系统文件选择上下文，请回到主界面后重试。';
+      this.backupStatusIsError = true;
+      return;
+    }
+    this.backupBusy = true;
+    this.backupStatusText = '正在读取所选备份文件…';
+    this.backupStatusIsError = false;
+    try {
+      const readRes: BackupFileReadResult = await HarmonyBackupFileService.pickAndReadEncryptedBackupFile(ctx);
+      if (readRes.cancelled) {
+        this.backupStatusText = '已取消选择备份文件。';
+        this.backupStatusIsError = false;
+        return;
+      }
+      if (!readRes.ok) {
+        this.backupRestorePreview = null;
+        this.backupStatusText = readRes.errorMessage;
+        this.backupStatusIsError = true;
+        return;
+      }
+      this.backupStatusText = `正在解密并校验「${readRes.displayFileName}」（${readRes.bytesRead} B）…`;
+      const preview: BackupRestorePreviewResult = await this.backupService.previewEncryptedRestoreAsync(
+        readRes.contentText,
+        passphrase,
+        this.settingsStore.getSnapshot(),
+        this.splitStore.captureEditableSnapshot(),
+        this.collectExistingProfileIds()
+      );
+      if (!preview.ok) {
+        this.backupRestorePreview = null;
+        this.backupStatusText = preview.errorMessage;
+        this.backupStatusIsError = true;
+        this.settingsFeedbackText = preview.errorMessage;
+        return;
+      }
+      this.backupRestorePreview = preview;
+      this.backupStatusText = `已读取「${readRes.displayFileName}」：${preview.summaryZh}`;
+      this.backupStatusIsError = false;
+      this.settingsFeedbackText = preview.summaryZh;
+    } finally {
+      this.backupBusy = false;
+    }
+  }
+
+  private async handlePreviewEncryptedRestore(rawJson: string, passphrase: string): Promise<void> {
+    if (this.backupBusy) {
+      return;
+    }
+    if (this.settingsStore === null || this.splitStore === null) {
+      this.backupStatusText = '本地存储尚未就绪，无法校验备份。';
+      this.backupStatusIsError = true;
+      this.settingsFeedbackText = this.backupStatusText;
+      return;
+    }
+    this.backupBusy = true;
+    this.backupStatusText = '正在解密并校验备份内容…';
+    this.backupStatusIsError = false;
+    try {
+      const preview: BackupRestorePreviewResult = await this.backupService.previewEncryptedRestoreAsync(
+        rawJson,
+        passphrase,
+        this.settingsStore.getSnapshot(),
+        this.splitStore.captureEditableSnapshot(),
+        this.collectExistingProfileIds()
+      );
+      if (!preview.ok) {
+        this.backupRestorePreview = null;
+        this.backupStatusText = preview.errorMessage;
+        this.backupStatusIsError = true;
+        this.settingsFeedbackText = preview.errorMessage;
+        return;
+      }
+      this.backupRestorePreview = preview;
+      this.backupStatusText = preview.summaryZh;
+      this.backupStatusIsError = false;
+      this.settingsFeedbackText = preview.summaryZh;
+    } finally {
+      this.backupBusy = false;
+    }
   }
 
   private handleConfirmEncryptedRestore(): void {
     if (
+      this.backupBusy ||
       this.settingsStore === null ||
       this.splitStore === null ||
       this.backupRestorePreview === null ||
@@ -2227,16 +2363,24 @@ struct Index {
       EntryAbility.applyThemePreference(this.settingsSnap.themePreference, this.systemIsDarkMode);
       this.refreshSplitView();
       this.syncRuntimeAndRefreshUi();
+      this.backupStatusText = res.summaryZh;
+      this.backupStatusIsError = false;
       this.settingsFeedbackText = res.summaryZh;
     } else {
       this.settingsSnap = settingsStore.getSnapshot();
       this.refreshSplitView();
-      this.settingsFeedbackText = res.errorMessage;
+      this.backupStatusText = res.rollbackPartialFailure
+        ? `警告：${res.errorMessage}`
+        : res.errorMessage;
+      this.backupStatusIsError = true;
+      this.settingsFeedbackText = this.backupStatusText;
     }
   }
 
   private handleCancelEncryptedRestore(): void {
     this.backupRestorePreview = null;
+    this.backupStatusText = '已取消恢复预览，原设置与分流未改变。';
+    this.backupStatusIsError = false;
   }
 
   private async handleVerifyReachability(): Promise<void> {
@@ -3229,8 +3373,10 @@ struct Index {
             appVersionDisplay: this.appVersionDisplay,
             settingsFeedbackText: this.settingsFeedbackText,
             isDebugBuild: this.isDebugBuild,
-            backupExportPreviewJson: this.backupExportPreviewJson,
+            backupBusy: this.backupBusy,
             backupExportSummaryText: this.backupExportSummaryText,
+            backupStatusText: this.backupStatusText,
+            backupStatusIsError: this.backupStatusIsError,
             backupRestorePreview: this.backupRestorePreview,
             onToggleAllowBackground: (enabled: boolean) => {
               if (this.settingsStore !== null) {
@@ -3273,11 +3419,14 @@ struct Index {
                 : (pref === 'en' ? 'English' : (pref === 'zh-Hans' ? '简体中文' : '跟随系统'));
               this.settingsFeedbackText = `显示语言已切换为「${label}」并已持久化保存。`;
             },
-            onExportEncryptedBackup: (passphrase: string): BackupExportResult => {
-              return this.handleExportEncryptedBackup(passphrase);
+            onExportBackupToFile: (passphrase: string) => {
+              void this.handleExportBackupToFile(passphrase);
+            },
+            onImportBackupFromFile: (passphrase: string) => {
+              void this.handleImportBackupFromFile(passphrase);
             },
             onPreviewEncryptedRestore: (rawJson: string, passphrase: string) => {
-              this.handlePreviewEncryptedRestore(rawJson, passphrase);
+              void this.handlePreviewEncryptedRestore(rawJson, passphrase);
             },
             onConfirmEncryptedRestore: () => {
               this.handleConfirmEncryptedRestore();

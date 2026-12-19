@@ -47,9 +47,14 @@ class MemoryStorage {
   constructor() {
     this.map = new Map();
     this.failWrites = false;
+    this.failNextWrite = false;
   }
   readText(key) { return this.map.has(key) ? this.map.get(key) : null; }
   writeText(key, value) {
+    if (this.failNextWrite) {
+      this.failNextWrite = false;
+      return false;
+    }
     if (this.failWrites) return false;
     this.map.set(key, value);
     return true;
@@ -260,7 +265,7 @@ describe('P2 #8: EncryptedBackupService (real PBKDF2-SHA256 + AES-256-GCM, secre
 
     const priorSettings = dstSettings.getSnapshot();
     const priorSplit = dstSplit.captureEditableSnapshot();
-    dstSplitStorage.failWrites = true;
+    dstSplitStorage.failNextWrite = true;
 
     const failedApply = BackupMod.EncryptedBackupService.applyRestoreAtomically(
       validPreview.payload,
@@ -271,9 +276,24 @@ describe('P2 #8: EncryptedBackupService (real PBKDF2-SHA256 + AES-256-GCM, secre
     );
     assert.equal(failedApply.ok, false);
     assert.equal(failedApply.rolledBack, true);
+    assert.equal(failedApply.rollbackPartialFailure, false);
     assert.equal(failedApply.errorCode, 'ERR_RESTORE_SPLIT_WRITE');
     // Settings MUST be rolled back to prior 'system' language!
     assert.equal(dstSettings.getSnapshot().languagePreference, 'system');
+
+    // Permanent write failure where rollback write itself fails -> must honestly report partial failure!
+    dstSplitStorage.failWrites = true;
+    const partialFailApply = BackupMod.EncryptedBackupService.applyRestoreAtomically(
+      validPreview.payload,
+      priorSettings,
+      priorSplit,
+      (s) => dstSettings.restoreSnapshot(s),
+      (splitSnap) => dstSplit.restoreEditableSnapshot(splitSnap)
+    );
+    assert.equal(partialFailApply.ok, false);
+    assert.equal(partialFailApply.rolledBack, false);
+    assert.equal(partialFailApply.rollbackPartialFailure, true);
+    assert.equal(partialFailApply.errorCode, 'ERR_RESTORE_ROLLBACK_PARTIAL_FAILURE');
   });
 });
 
