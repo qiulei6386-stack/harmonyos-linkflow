@@ -3,7 +3,9 @@ import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
+  ExtensionLifecycleState,
   SystemVpnActiveCheck,
+  VpnDestroyResult,
   createDefaultExtensionSnapshot,
   createDefaultUiControlState
 } from './ProbeModels';
@@ -273,7 +275,7 @@ export class ProbeBridge {
     }
   }
 
-  public saveExtensionSnapshot(snapshot: ExtensionRuntimeSnapshot): boolean {
+  public saveExtensionSnapshot(snapshot: ExtensionRuntimeSnapshot, forceWrite: boolean = false): boolean {
     const current: ExtensionRuntimeSnapshot = this.loadExtensionSnapshot();
     if (current.generation > snapshot.generation) {
       hilog.warn(
@@ -285,7 +287,26 @@ export class ProbeBridge {
       );
       return false;
     }
+    // Guard against late async same-generation ACTIVE/CREATED write-backs after terminal DESTROYED.
+    if (
+      current.generation === snapshot.generation &&
+      current.lifecycleState === ExtensionLifecycleState.DESTROYED &&
+      !current.extensionAlive &&
+      snapshot.lifecycleState !== ExtensionLifecycleState.DESTROYED &&
+      snapshot.destroyResult !== VpnDestroyResult.FAILED
+    ) {
+      hilog.warn(
+        LOG_DOMAIN,
+        LOG_TAG,
+        'Ignoring late non-terminal extension snapshot write over DESTROYED gen=%{public}d',
+        snapshot.generation
+      );
+      return false;
+    }
     const sig: string = EventLogBuffer.buildExtensionSnapshotSignature(snapshot);
+    if (forceWrite) {
+      this.logBuffer.invalidateSnapshotKey('ext_snapshot');
+    }
     if (!this.logBuffer.shouldWriteSnapshot('ext_snapshot', sig)) {
       return true;
     }

@@ -57,6 +57,8 @@ import type {
 } from './ProfileConfigManager';
 import { ReconnectPolicy } from './ReconnectPolicy';
 import type { PowerTuningRecommendation, RecoveryDirective } from './ReconnectPolicy';
+import { ReattachVerificationCoordinator } from './ReattachVerificationCoordinator';
+import type { ReattachCheckTickResult, ReattachTimeoutResult } from './ReattachVerificationCoordinator';
 import { RetryScheduler } from './RetryScheduler';
 import { RulePackManager } from './RulePackManager';
 import { StopVerificationCoordinator } from './StopVerificationCoordinator';
@@ -106,6 +108,7 @@ export class ConnectionController {
   private readonly retryScheduler: RetryScheduler;
   private readonly connectWatchdog: RetryScheduler;
   private readonly stopVerifier: StopVerificationCoordinator;
+  private readonly reattachVerifier: ReattachVerificationCoordinator;
   private readonly uiNetCoalescer: NetworkEventCoalescer;
   private readonly activeScopeTracker: ActiveScopeReceiptTracker;
   private trafficHistoryStore: TrafficHistoryStore | null = null;
@@ -147,6 +150,8 @@ export class ConnectionController {
   private cmdSeq: number = 0;
   private uiInstanceId: string = '';
   private reattachVerificationPending: boolean = false;
+  private reattachVerificationTimedOut: boolean = false;
+  private reattachTimeoutReasonCode: string = '';
   private reattachBaselineExtUpdatedAtMs: number = 0;
   private reattachVerificationNote: string = '';
   private lastSyncCmdMs: number = 0;
@@ -187,6 +192,7 @@ export class ConnectionController {
     this.retryScheduler = new RetryScheduler();
     this.connectWatchdog = new RetryScheduler();
     this.stopVerifier = new StopVerificationCoordinator();
+    this.reattachVerifier = new ReattachVerificationCoordinator();
     this.uiNetCoalescer = new NetworkEventCoalescer();
     this.activeScopeTracker = new ActiveScopeReceiptTracker();
 
@@ -265,17 +271,25 @@ export class ConnectionController {
   }
 
   public isReattachVerificationPending(): boolean {
-    return this.reattachVerificationPending;
+    return this.reattachVerificationPending === true;
+  }
+
+  public isReattachVerificationTimedOut(): boolean {
+    return this.reattachVerificationTimedOut === true;
+  }
+
+  public getReattachTimeoutReasonCode(): string {
+    return this.reattachTimeoutReasonCode !== undefined ? this.reattachTimeoutReasonCode : '';
   }
 
   public getReattachVerificationNote(): string {
-    return this.reattachVerificationNote;
+    return this.reattachVerificationNote !== undefined ? this.reattachVerificationNote : '';
   }
 
   /**
    * When UI returns from background or screen-off while holding a previously connected session,
-   * if the extension snapshot is stale (>15s), enter non-destructive verification ("正在核对连接")
-   * and immediately send a SYNC_METRICS probe so live extension ownership is re-corroborated with OS VPN state.
+   * if the extension snapshot is stale (>15s), enter non-destructive verification ("正在核对连接"),
+   * invalidate any stale cached OS VPN result, send a SYNC_METRICS probe, and arm bounded recheck.
    */
   public beginForegroundReverificationIfStale(maxFreshAgeMs: number = 15000): boolean {
     if (!this.activeStage2Mode || this.reattachVerificationPending) {
@@ -299,13 +313,21 @@ export class ConnectionController {
       return false;
     }
     this.reattachVerificationPending = true;
+    this.reattachVerificationTimedOut = false;
+    this.reattachTimeoutReasonCode = '';
     this.reattachBaselineExtUpdatedAtMs = extSnap.updatedAtMs;
     this.reattachVerificationNote = '正在核对后台连接状态…';
+    if (typeof this.probeService.invalidateOsVpnCheckCache === 'function') {
+      this.probeService.invalidateOsVpnCheckCache();
+    }
     if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
       this.activeScopeTracker.clear();
     }
     this.lastSyncCmdMs = 0;
-    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
+    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
+    if (typeof this.armBoundedReattachVerifierIfNeeded === 'function') {
+      this.armBoundedReattachVerifierIfNeeded();
+    }
     return true;
   }
 
@@ -626,7 +648,6 @@ export class ConnectionController {
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
     const vpnSnap: VpnProbeSnapshot = this.probeService.readSnapshot();
     this.syncObservedExtensionGeneration(vpnSnap.generation, extSnap.generation);
-    this.ingestExtensionMetrics(extSnap);
 
     const extRunningLive: boolean = extSnap.extensionAlive &&
       extSnap.coreRunning === true &&
@@ -641,6 +662,8 @@ export class ConnectionController {
       this.lastFormalMode = extSnap.requestId.startsWith('client_');
       this.lastDryRun = vpnSnap.connectionStateMirror === ConnectionState.DISCONNECTED;
       this.reattachVerificationPending = true;
+      this.reattachVerificationTimedOut = false;
+      this.reattachTimeoutReasonCode = '';
       this.reattachBaselineExtUpdatedAtMs = extSnap.updatedAtMs;
       this.reattachVerificationNote = '正在核对系统连接状态…';
       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
@@ -654,14 +677,50 @@ export class ConnectionController {
       this.activeCtrlGeneration = gen;
       this.reconnectPolicy.onUserStartRequested();
       // Only promote to CONNECTED if OS VPN active check ALREADY succeeded AND snapshot is fresh;
-      // otherwise stay in CONNECTING ("正在核对连接") and request a live SYNC_METRICS heartbeat.
+      // otherwise stay in CONNECTING ("正在核对连接"), send SYNC_METRICS, and arm bounded recheck.
       this.reconcileIntoStateMachine(vpnSnap, extSnap);
       if (this.reattachVerificationPending) {
         this.maybeRequestMetricsSync();
+        if (typeof this.armBoundedReattachVerifierIfNeeded === 'function') {
+          this.armBoundedReattachVerifierIfNeeded();
+        }
       } else {
         void this.pushNotificationUpdate();
       }
       return this.stateMachine.getSnapshot();
+    }
+
+    if (!extRunningLive && vpnSnap.osVpnCheck === SystemVpnActiveCheck.NO_VPN) {
+      if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
+        this.reattachVerifier.cancel();
+      }
+      this.reattachVerificationPending = false;
+      this.reattachVerificationTimedOut = false;
+      this.reattachTimeoutReasonCode = '';
+      this.reattachBaselineExtUpdatedAtMs = 0;
+      this.reattachVerificationNote = '';
+      this.activeStage2Mode = false;
+      this.activeRequestId = '';
+      this.hasConsumedCoreMetrics = false;
+      this.lastConsumedMetricsMs = 0;
+      this.lastConsumedCoreSessionId = 0;
+      this.lastCounterEpochChanged = false;
+      this.prevTunRxBytes = 0;
+      this.prevTunTxBytes = 0;
+      this.externalVerifyBaseline = null;
+      this.reconnectPolicy.onUserManualStop();
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
+      if (this.rateTracker !== undefined && this.rateTracker !== null) {
+        this.rateTracker.reset();
+      }
+      if (this.telemetry !== undefined && this.telemetry !== null && typeof this.telemetry.resetActiveSessionUptime === 'function') {
+        this.telemetry.resetActiveSessionUptime();
+      }
+      if (this.notificationService !== undefined && this.notificationService !== null) {
+        void this.notificationService.cancelCard();
+      }
     }
 
     // If Extension is in terminal L4 error or auth denied on cold start, reflect honestly WITHOUT starting retries
@@ -695,6 +754,112 @@ export class ConnectionController {
     }
 
     return this.stateMachine.getSnapshot();
+  }
+
+  public async triggerManualReverifyNow(): Promise<ConnectionStateSnapshot> {
+    if (this.disposed) {
+      return this.stateMachine.getSnapshot();
+    }
+    const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    const now: number = Date.now();
+    this.reattachVerificationTimedOut = false;
+    this.reattachTimeoutReasonCode = '';
+    if (typeof this.probeService.invalidateOsVpnCheckCache === 'function') {
+      this.probeService.invalidateOsVpnCheckCache();
+    }
+    if (extSnap.extensionAlive && extSnap.coreRunning === true && extSnap.tunFd >= 0 && extSnap.dataPlaneAttached) {
+      this.activeStage2Mode = true;
+      this.activeRequestId = extSnap.requestId;
+      this.reattachVerificationPending = true;
+      this.reattachBaselineExtUpdatedAtMs = extSnap.updatedAtMs;
+      this.reattachVerificationNote = '正在重新核对系统连接状态…';
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
+      if (this.stateMachine.getState() !== ConnectionState.CONNECTING) {
+        const gen: number = this.stateMachine.beginConnecting(
+          extSnap.requestId.length > 0 ? extSnap.requestId : `reverify_${now}`,
+          'user_manual_reverify',
+          now
+        );
+        this.activeCtrlGeneration = gen;
+      }
+      this.lastSyncCmdMs = 0;
+      this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
+    }
+    await this.probeService.refreshSnapshotWithSystemCheck();
+    const res: ConnectionStateSnapshot = this.syncStateFromRuntime();
+    if (this.reattachVerificationPending && typeof this.armBoundedReattachVerifierIfNeeded === 'function') {
+      this.armBoundedReattachVerifierIfNeeded();
+    }
+    return res;
+  }
+
+  /**
+   * Safely stops ONLY LinkFlow's own VPN extension and idempotently cleans LinkFlow's local
+   * persisted state, receipt, rate, uptime, and notification WITHOUT affecting any other VPN app
+   * or altering saved profiles / split-tunnel settings.
+   */
+  public safeResetUnverifiedSession(reason: string = 'user_safe_reset_unverified'): Promise<ConnectionStateSnapshot> {
+    return this.enqueueOp(async (): Promise<ConnectionStateSnapshot> => {
+      this.retryScheduler.cancel();
+      this.connectWatchdog.cancel();
+      if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
+        this.stopVerifier.cancel();
+      }
+      if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
+        this.reattachVerifier.cancel();
+      }
+      const now: number = Date.now();
+      const gen: number = this.stateMachine.getActiveGeneration();
+      this.reconnectPolicy.onUserManualStop();
+      this.activeStage2Mode = false;
+      this.activeRequestId = '';
+      this.reattachVerificationPending = false;
+      this.reattachVerificationTimedOut = false;
+      this.reattachTimeoutReasonCode = '';
+      this.reattachBaselineExtUpdatedAtMs = 0;
+      this.reattachVerificationNote = '';
+      this.pendingStopReason = '';
+      this.hasConsumedCoreMetrics = false;
+      this.lastConsumedMetricsMs = 0;
+      this.lastConsumedCoreSessionId = 0;
+      this.lastCounterEpochChanged = false;
+      this.prevTunRxBytes = 0;
+      this.prevTunTxBytes = 0;
+      this.outageStartedMs = 0;
+      this.recoveryInProgress = false;
+      this.externalVerifyBaseline = null;
+      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+        this.activeScopeTracker.clear();
+      }
+      if (this.rateTracker !== undefined && this.rateTracker !== null) {
+        this.rateTracker.reset();
+      }
+      if (this.telemetry !== undefined && this.telemetry !== null && typeof this.telemetry.resetActiveSessionUptime === 'function') {
+        this.telemetry.resetActiveSessionUptime();
+      }
+      if (this.trafficHistoryStore !== null) {
+        this.trafficHistoryStore.endActiveSession(now, reason);
+      }
+
+      const snap: VpnProbeSnapshot = typeof this.probeService.safeResetLocalSessionState === 'function'
+        ? await this.probeService.safeResetLocalSessionState(reason)
+        : await this.probeService.stopVpnProbe();
+      const doneNow: number = Date.now();
+      this.stateMachine.completeDisconnected(
+        gen,
+        snap.note.length > 0 ? snap.note : '已安全重置 LinkFlow 连接状态。',
+        doneNow
+      );
+      if (this.telemetry !== undefined && this.telemetry !== null && typeof this.telemetry.recordDisconnect === 'function') {
+        this.telemetry.recordDisconnect(reason, doneNow, false);
+      }
+      if (this.notificationService !== undefined && this.notificationService !== null) {
+        await this.notificationService.cancelCard();
+      }
+      return this.stateMachine.getSnapshot();
+    });
   }
 
   public stopSession(): Promise<ConnectionStateSnapshot> {
@@ -1031,7 +1196,9 @@ export class ConnectionController {
 
   public syncStateFromRuntime(): ConnectionStateSnapshot {
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
-    this.ingestExtensionMetrics(extSnap);
+    if (!this.reattachVerificationPending) {
+      this.ingestExtensionMetrics(extSnap);
+    }
     this.telemetry.updateIoStats(this.probeService.getBridge().getIoStats());
 
     if (!this.activeStage2Mode) {
@@ -1055,25 +1222,31 @@ export class ConnectionController {
           if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
             this.stopVerifier.cancel();
           }
+          if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
+            this.reattachVerifier.cancel();
+          }
           const stopReason: string = (this.pendingStopReason !== undefined && this.pendingStopReason.length > 0)
             ? this.pendingStopReason
             : 'delayed_stop_confirmed';
           this.stateMachine.completeDisconnected(gen, stopSnap.note, doneNow);
           this.telemetry.recordDisconnect(stopReason, doneNow, false);
+          if (typeof this.telemetry.resetActiveSessionUptime === 'function') {
+            this.telemetry.resetActiveSessionUptime();
+          }
           if (this.trafficHistoryStore !== null) {
             this.trafficHistoryStore.endActiveSession(doneNow, stopReason);
           }
           this.rateTracker.reset();
           if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
-        this.activeScopeTracker.clear();
-      }
+            this.activeScopeTracker.clear();
+          }
           void this.notificationService.cancelCard();
           this.pendingStopReason = '';
         }
       } else if (curState === ConnectionState.DISCONNECTED || curState === ConnectionState.FAILED || curState === ConnectionState.ACTION_REQUIRED) {
         if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
-        this.activeScopeTracker.clear();
-      }
+          this.activeScopeTracker.clear();
+        }
       }
       this.absorbSystemMarkers();
       return this.stateMachine.getSnapshot();
@@ -1129,16 +1302,25 @@ export class ConnectionController {
           }
         });
       }
-    } else if (
-      !this.allowBackgroundRun &&
-      this.activeStage2Mode &&
-      this.lastFormalMode &&
-      (this.stateMachine.getState() === ConnectionState.CONNECTED ||
-        this.stateMachine.getState() === ConnectionState.CONNECTING ||
-        this.stateMachine.getState() === ConnectionState.RETRYING)
-    ) {
-      this.telemetry.recordMarker('background_disallowed_graceful_stop');
-      void this.stopSession();
+      if (this.reattachVerificationPending && typeof this.armBoundedReattachVerifierIfNeeded === 'function') {
+        this.armBoundedReattachVerifierIfNeeded();
+      }
+    } else {
+      // Stop bounded foreground recheck timer immediately on hide/screen-off (ZERO background polling!).
+      if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
+        this.reattachVerifier.pauseForBackground();
+      }
+      if (
+        !this.allowBackgroundRun &&
+        this.activeStage2Mode &&
+        this.lastFormalMode &&
+        (this.stateMachine.getState() === ConnectionState.CONNECTED ||
+          this.stateMachine.getState() === ConnectionState.CONNECTING ||
+          this.stateMachine.getState() === ConnectionState.RETRYING)
+      ) {
+        this.telemetry.recordMarker('background_disallowed_graceful_stop');
+        void this.stopSession();
+      }
     }
     if (latestPower !== null) {
       this.isScreenActive = latestPower.isScreenActive;
@@ -1156,6 +1338,9 @@ export class ConnectionController {
   public onPowerSampled(powerSnap: PowerSnapshot, isUiVisible: boolean): PowerTuningRecommendation {
     this.uiVisible = isUiVisible;
     this.isScreenActive = powerSnap.isScreenActive;
+    if (!powerSnap.isScreenActive && this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
+      this.reattachVerifier.pauseForBackground();
+    }
     if (powerSnap.thermalLevel !== undefined) {
       this.lastThermalLevel = powerSnap.thermalLevel;
     }
@@ -1205,6 +1390,9 @@ export class ConnectionController {
     this.connectWatchdog.dispose();
     if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
       this.stopVerifier.dispose();
+    }
+    if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
+      this.reattachVerifier.dispose();
     }
     this.onStatePushHook = null;
     this.probeService.setNetworkEventHook(null);
@@ -1286,6 +1474,9 @@ export class ConnectionController {
     if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
       this.stopVerifier.cancel();
     }
+    if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
+      this.reattachVerifier.cancel();
+    }
     this.pendingStopReason = '';
     this.rearmExtensionCommonEvent();
     const now: number = Date.now();
@@ -1308,12 +1499,17 @@ export class ConnectionController {
     if (!isAutoRecovery) {
       this.activeRequestId = '';
       this.reattachVerificationPending = false;
+      this.reattachVerificationTimedOut = false;
+      this.reattachTimeoutReasonCode = '';
       this.reattachBaselineExtUpdatedAtMs = 0;
       this.reattachVerificationNote = '';
       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
         this.activeScopeTracker.clear();
       }
       this.rateTracker.reset();
+      if (typeof this.telemetry.resetActiveSessionUptime === 'function') {
+        this.telemetry.resetActiveSessionUptime();
+      }
       this.hasConsumedCoreMetrics = false;
       this.lastConsumedMetricsMs = 0;
       this.lastConsumedCoreSessionId = 0;
@@ -1525,6 +1721,9 @@ export class ConnectionController {
     if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
       this.stopVerifier.cancel();
     }
+    if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
+      this.reattachVerifier.cancel();
+    }
     this.externalVerifyBaseline = null;
     const now: number = Date.now();
     const gen: number = this.stateMachine.getActiveGeneration();
@@ -1534,6 +1733,8 @@ export class ConnectionController {
       this.activeStage2Mode = false;
       this.activeRequestId = '';
       this.reattachVerificationPending = false;
+      this.reattachVerificationTimedOut = false;
+      this.reattachTimeoutReasonCode = '';
       this.reattachBaselineExtUpdatedAtMs = 0;
       this.reattachVerificationNote = '';
       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
@@ -1543,6 +1744,8 @@ export class ConnectionController {
       this.lastConsumedMetricsMs = 0;
       this.lastConsumedCoreSessionId = 0;
       this.lastCounterEpochChanged = false;
+      this.prevTunRxBytes = 0;
+      this.prevTunTxBytes = 0;
       this.outageStartedMs = 0;
       this.recoveryInProgress = false;
       this.probeService.getBridge().clearRuntimeSingBoxConfig();
@@ -1570,6 +1773,9 @@ export class ConnectionController {
       }
       this.stateMachine.completeDisconnected(gen, vpnSnap.note, doneNow);
       this.telemetry.recordDisconnect(reason, doneNow, false);
+      if (typeof this.telemetry.resetActiveSessionUptime === 'function') {
+        this.telemetry.resetActiveSessionUptime();
+      }
       this.pendingStopReason = '';
       if (clearDesire) {
         this.rateTracker.reset();
@@ -1623,11 +1829,17 @@ export class ConnectionController {
       const note: string = outcome.snapshot !== null && outcome.snapshot.note.length > 0
         ? outcome.snapshot.note
         : '延迟复核确认系统 VPN 路由已撤销，断开完成。';
+      if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
+        this.reattachVerifier.cancel();
+      }
       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
         this.activeScopeTracker.clear();
       }
       this.stateMachine.completeDisconnected(curGen, note, now);
       this.telemetry.recordDisconnect(reason, now, false);
+      if (typeof this.telemetry.resetActiveSessionUptime === 'function') {
+        this.telemetry.resetActiveSessionUptime();
+      }
       this.pendingStopReason = '';
       if (clearDesire) {
         this.rateTracker.reset();
@@ -1869,7 +2081,7 @@ export class ConnectionController {
       return;
     }
     this.lastSyncCmdMs = now;
-    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true);
+    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
   }
 
   private sendRuntimeCommand(
@@ -2119,18 +2331,35 @@ export class ConnectionController {
     const verifyingReattach: boolean = this.reattachVerificationPending === true;
 
     // P0 Stale-Reattach Clearance: when OS confirms NO_VPN (or persisted extension is already ended)
-    // during cold-start/upgrade/foreground verification, clear stale connection, receipt, timer,
-    // and notification immediately WITHOUT auto-relaunching a dead past session.
+    // during cold-start/upgrade/foreground verification, idempotently clear stale connection, receipt,
+    // uptime, rate, timers, runtime config, and notification WITHOUT auto-relaunching a dead session.
     if (
       verifyingReattach &&
       (vpnSnap.osVpnCheck === SystemVpnActiveCheck.NO_VPN ||
         (vpnSnap.phase === Stage1ProbePhase.IDLE && !vpnSnap.extensionAlive))
     ) {
+      if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
+        this.reattachVerifier.cancel();
+      }
+      if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
+        this.stopVerifier.cancel();
+      }
       this.reattachVerificationPending = false;
+      this.reattachVerificationTimedOut = false;
+      this.reattachTimeoutReasonCode = '';
       this.reattachBaselineExtUpdatedAtMs = 0;
       this.reattachVerificationNote = '';
       this.activeStage2Mode = false;
       this.activeRequestId = '';
+      this.hasConsumedCoreMetrics = false;
+      this.lastConsumedMetricsMs = 0;
+      this.lastConsumedCoreSessionId = 0;
+      this.lastCounterEpochChanged = false;
+      this.prevTunRxBytes = 0;
+      this.prevTunTxBytes = 0;
+      this.outageStartedMs = 0;
+      this.recoveryInProgress = false;
+      this.externalVerifyBaseline = null;
       this.connectWatchdog.cancel();
       this.retryScheduler.cancel();
       this.reconnectPolicy.onUserManualStop();
@@ -2139,6 +2368,15 @@ export class ConnectionController {
       }
       if (this.rateTracker !== undefined && this.rateTracker !== null) {
         this.rateTracker.reset();
+      }
+      if (this.telemetry !== undefined && this.telemetry !== null && typeof this.telemetry.resetActiveSessionUptime === 'function') {
+        this.telemetry.resetActiveSessionUptime();
+      }
+      if (this.trafficHistoryStore !== undefined && this.trafficHistoryStore !== null) {
+        this.trafficHistoryStore.endActiveSession(now, 'stale_reattach_no_vpn');
+      }
+      if (typeof this.probeService.getBridge().clearRuntimeSingBoxConfig === 'function') {
+        this.probeService.getBridge().clearRuntimeSingBoxConfig();
       }
       this.stateMachine.completeDisconnected(
         gen,
@@ -2164,7 +2402,12 @@ export class ConnectionController {
       vpnSnap.tunFd >= 0 &&
       vpnSnap.connectionStateMirror === ConnectionState.DISCONNECTED
     ) {
+      if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
+        this.reattachVerifier.cancel();
+      }
       this.reattachVerificationPending = false;
+      this.reattachVerificationTimedOut = false;
+      this.reattachTimeoutReasonCode = '';
       this.reattachBaselineExtUpdatedAtMs = 0;
       this.reattachVerificationNote = '';
       this.connectWatchdog.cancel();
@@ -2189,13 +2432,19 @@ export class ConnectionController {
       if (verifyingReattach) {
         const osConfirmedActive: boolean = vpnSnap.osVpnCheck === SystemVpnActiveCheck.VPN_STILL_ACTIVE;
         const baseTs: number = this.reattachBaselineExtUpdatedAtMs !== undefined ? this.reattachBaselineExtUpdatedAtMs : 0;
+        const extMatchesGen: boolean = this.activeExtensionGeneration <= 0 || extSnap.generation >= this.activeExtensionGeneration;
+        const extMatchesReq: boolean = this.activeRequestId.length === 0 ||
+          extSnap.requestId.length === 0 ||
+          extSnap.requestId === this.activeRequestId;
         const extFreshOrResponded: boolean =
-          (baseTs > 0 && extSnap.updatedAtMs > baseTs) ||
-          (extSnap.updatedAtMs > 0 && now >= extSnap.updatedAtMs && (now - extSnap.updatedAtMs) <= 15000) ||
-          (extSnap.coreMetrics !== undefined &&
-            extSnap.coreMetrics.sampledAtMs > 0 &&
-            now >= extSnap.coreMetrics.sampledAtMs &&
-            (now - extSnap.coreMetrics.sampledAtMs) <= 15000);
+          extMatchesGen &&
+          extMatchesReq &&
+          ((baseTs > 0 && extSnap.updatedAtMs > baseTs) ||
+            (extSnap.updatedAtMs > 0 && now >= extSnap.updatedAtMs && (now - extSnap.updatedAtMs) <= 15000) ||
+            (extSnap.coreMetrics !== undefined &&
+              extSnap.coreMetrics.sampledAtMs > 0 &&
+              now >= extSnap.coreMetrics.sampledAtMs &&
+              (now - extSnap.coreMetrics.sampledAtMs) <= 15000));
         if (!osConfirmedActive || !extFreshOrResponded) {
           // Unknown OS state or uncorroborated VPN (could belong to another VPN app):
           // NEVER report CONNECTED and NEVER emit an active split-tunnel receipt.
@@ -2207,9 +2456,15 @@ export class ConnectionController {
           }
           return;
         }
+        if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
+          this.reattachVerifier.cancel();
+        }
         this.reattachVerificationPending = false;
+        this.reattachVerificationTimedOut = false;
+        this.reattachTimeoutReasonCode = '';
         this.reattachBaselineExtUpdatedAtMs = 0;
         this.reattachVerificationNote = '';
+        this.ingestExtensionMetrics(extSnap);
         this.stateMachine.attachTunDescriptor(gen, vpnSnap.tunFd, now);
       }
 
@@ -2243,15 +2498,38 @@ export class ConnectionController {
       return;
     }
 
-    // Silent OS VPN disappearance (revocation or external termination while extension did not write DESTROYED)
-    if (
+    const latestUiCtrl: UiVpnControlState = this.probeService.getBridge().loadUiControlState();
+    const externalNoVpnTermination: boolean =
       vpnSnap.osVpnCheck === SystemVpnActiveCheck.NO_VPN &&
       vpnSnap.phase === Stage1ProbePhase.IDLE &&
       !vpnSnap.extensionAlive &&
-      extSnap.lifecycleState !== ExtensionLifecycleState.DESTROYED
-    ) {
+      (extSnap.lifecycleState !== ExtensionLifecycleState.DESTROYED ||
+        latestUiCtrl.desiredAction !== DesiredVpnAction.START);
+
+    // Silent OS VPN disappearance (system revocation, abnormal exit, or NO_VPN cleared stale session)
+    if (externalNoVpnTermination) {
+      if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
+        this.reattachVerifier.cancel();
+      }
+      if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
+        this.stopVerifier.cancel();
+      }
+      this.reattachVerificationPending = false;
+      this.reattachVerificationTimedOut = false;
+      this.reattachTimeoutReasonCode = '';
+      this.reattachBaselineExtUpdatedAtMs = 0;
+      this.reattachVerificationNote = '';
       this.activeStage2Mode = false;
       this.activeRequestId = '';
+      this.hasConsumedCoreMetrics = false;
+      this.lastConsumedMetricsMs = 0;
+      this.lastConsumedCoreSessionId = 0;
+      this.lastCounterEpochChanged = false;
+      this.prevTunRxBytes = 0;
+      this.prevTunTxBytes = 0;
+      this.outageStartedMs = 0;
+      this.recoveryInProgress = false;
+      this.externalVerifyBaseline = null;
       this.connectWatchdog.cancel();
       this.retryScheduler.cancel();
       this.reconnectPolicy.onUserManualStop();
@@ -2260,6 +2538,15 @@ export class ConnectionController {
       }
       if (this.rateTracker !== undefined && this.rateTracker !== null) {
         this.rateTracker.reset();
+      }
+      if (this.telemetry !== undefined && this.telemetry !== null && typeof this.telemetry.resetActiveSessionUptime === 'function') {
+        this.telemetry.resetActiveSessionUptime();
+      }
+      if (this.trafficHistoryStore !== undefined && this.trafficHistoryStore !== null) {
+        this.trafficHistoryStore.endActiveSession(now, 'os_vpn_revoked_or_ended');
+      }
+      if (typeof this.probeService.getBridge().clearRuntimeSingBoxConfig === 'function') {
+        this.probeService.getBridge().clearRuntimeSingBoxConfig();
       }
       this.stateMachine.completeDisconnected(
         gen,
@@ -2276,6 +2563,7 @@ export class ConnectionController {
       vpnSnap.phase === Stage1ProbePhase.IDLE &&
       !vpnSnap.extensionAlive &&
       this.reconnectPolicy.isUserDesiringConnected() &&
+      latestUiCtrl.desiredAction === DesiredVpnAction.START &&
       extSnap.lifecycleState === ExtensionLifecycleState.DESTROYED
     ) {
       const reclaimStamp: string = `reclaim:${gen}:${extSnap.updatedAtMs}:${vpnSnap.updatedAtMs}`;
@@ -2303,6 +2591,149 @@ export class ConnectionController {
       } else if (reclaimDir.action === 'FAIL_EXHAUSTED') {
         this.stateMachine.enterFailed(gen, 'SERVICE_RECLAIMED', reclaimDir.reason, now);
       }
+    }
+  }
+
+  private armBoundedReattachVerifierIfNeeded(): void {
+    if (
+      this.disposed ||
+      !this.reattachVerificationPending ||
+      !this.uiVisible ||
+      this.reattachVerifier === undefined ||
+      this.reattachVerifier === null ||
+      this.reattachVerifier.isPending()
+    ) {
+      return;
+    }
+    const ctrlGen: number = this.activeCtrlGeneration;
+    const extGen: number = this.activeExtensionGeneration;
+    const reqId: string = this.activeRequestId;
+    this.reattachVerifier.beginVerification(ctrlGen, extGen, reqId, {
+      performRecheck: (expectedCtrlGen: number, expectedExtGen: number, expectedReqId: string): Promise<ReattachCheckTickResult> =>
+        this.performBoundedReattachRecheck(expectedCtrlGen, expectedExtGen, expectedReqId),
+      getCurrentCtrlGeneration: (): number => this.activeCtrlGeneration,
+      isUiVisible: (): boolean => this.uiVisible && this.isScreenActive && !this.disposed,
+      onSettled: (): void => {
+        if (!this.disposed && this.onStatePushHook !== null) {
+          this.onStatePushHook();
+        }
+      },
+      onTimeout: (timeoutRes: ReattachTimeoutResult): void => {
+        this.handleReattachVerifyTimeout(timeoutRes);
+      }
+    });
+  }
+
+  private async performBoundedReattachRecheck(
+    expectedCtrlGen: number,
+    expectedExtGen: number,
+    expectedReqId: string
+  ): Promise<ReattachCheckTickResult> {
+    if (
+      this.disposed ||
+      !this.reattachVerificationPending ||
+      expectedCtrlGen !== this.activeCtrlGeneration ||
+      (expectedReqId.length > 0 && this.activeRequestId.length > 0 && this.activeRequestId !== expectedReqId)
+    ) {
+      return {
+        outcome: 'superseded',
+        osVpnCheck: SystemVpnActiveCheck.UNAVAILABLE,
+        hasExtensionResponse: false,
+        note: ''
+      };
+    }
+
+    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
+    const refreshed: VpnProbeSnapshot = await this.probeService.refreshSnapshotWithSystemCheck();
+
+    if (
+      this.disposed ||
+      expectedCtrlGen !== this.activeCtrlGeneration ||
+      (expectedExtGen > 0 && this.activeExtensionGeneration > expectedExtGen && !this.reattachVerificationPending)
+    ) {
+      return {
+        outcome: 'superseded',
+        osVpnCheck: refreshed.osVpnCheck ?? SystemVpnActiveCheck.UNAVAILABLE,
+        hasExtensionResponse: false,
+        note: ''
+      };
+    }
+
+    const snap: ConnectionStateSnapshot = this.syncStateFromRuntime();
+    const extAfter: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    const baseTs: number = this.reattachBaselineExtUpdatedAtMs;
+    const now: number = Date.now();
+    const hasExtResp: boolean =
+      (baseTs > 0 && extAfter.updatedAtMs > baseTs) ||
+      (extAfter.updatedAtMs > 0 && now >= extAfter.updatedAtMs && (now - extAfter.updatedAtMs) <= 15000);
+
+    if (!this.reattachVerificationPending) {
+      if (snap.state === ConnectionState.CONNECTED) {
+        return {
+          outcome: 'verified_connected',
+          osVpnCheck: refreshed.osVpnCheck ?? SystemVpnActiveCheck.UNAVAILABLE,
+          hasExtensionResponse: true,
+          note: snap.reason
+        };
+      }
+      return {
+        outcome: 'confirmed_disconnected',
+        osVpnCheck: refreshed.osVpnCheck ?? SystemVpnActiveCheck.UNAVAILABLE,
+        hasExtensionResponse: hasExtResp,
+        note: snap.reason
+      };
+    }
+
+    return {
+      outcome: 'still_pending',
+      osVpnCheck: refreshed.osVpnCheck ?? SystemVpnActiveCheck.UNAVAILABLE,
+      hasExtensionResponse: hasExtResp,
+      note: this.reattachVerificationNote
+    };
+  }
+
+  private handleReattachVerifyTimeout(result: ReattachTimeoutResult): void {
+    if (
+      this.disposed ||
+      !this.reattachVerificationPending ||
+      result.ctrlGeneration !== this.activeCtrlGeneration
+    ) {
+      return;
+    }
+    const now: number = Date.now();
+    const gen: number = this.activeCtrlGeneration;
+    this.reattachVerificationPending = false;
+    this.reattachVerificationTimedOut = true;
+    this.activeStage2Mode = false;
+    this.connectWatchdog.cancel();
+    this.retryScheduler.cancel();
+    this.reconnectPolicy.onUserManualStop();
+    if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+      this.activeScopeTracker.clear();
+    }
+    if (this.rateTracker !== undefined && this.rateTracker !== null) {
+      this.rateTracker.reset();
+    }
+    if (this.telemetry !== undefined && this.telemetry !== null && typeof this.telemetry.resetActiveSessionUptime === 'function') {
+      this.telemetry.resetActiveSessionUptime();
+    }
+
+    const otherVpnSuspected: boolean =
+      result.lastOsVpnCheck === SystemVpnActiveCheck.VPN_STILL_ACTIVE && !result.hasExtensionResponse;
+    const errCode: string = otherVpnSuspected
+      ? 'ERR_REATTACH_OTHER_VPN_OR_NO_REPLY'
+      : 'ERR_REATTACH_OS_UNAVAILABLE';
+    const errMsg: string = otherVpnSuspected
+      ? '系统存在 VPN，但多次核对未收到 LinkFlow 回应（可能为其他 VPN）。暂未标记为已连接，可点击重新核对或安全断开重置。'
+      : '多次核对仍无法确认系统 VPN 状态，暂未标记为已连接。可点击重新核对或安全断开重置。';
+    this.reattachTimeoutReasonCode = errCode;
+    this.reattachVerificationNote = errMsg;
+    this.stateMachine.enterActionRequired(gen, errCode, errMsg, now);
+    if (this.notificationService !== undefined && this.notificationService !== null) {
+      void this.notificationService.cancelCard();
+    }
+    if (this.onStatePushHook !== null) {
+      this.onStatePushHook();
     }
   }
 

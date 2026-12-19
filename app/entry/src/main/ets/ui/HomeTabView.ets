@@ -15,11 +15,13 @@ export struct HomeTabView {
   @Prop @Watch('onUiVisibleChanged') uiVisible: boolean = true;
   @Prop @Watch('onConnectionStateChanged') connectionState: ConnectionState = ConnectionState.DISCONNECTED;
   @Prop @Watch('onConnectionStateChanged') isVerifyingConnection: boolean = false;
+  @Prop isReattachTimedOut: boolean = false;
   @Prop verifyingConnectionDetail: string = '';
   @Prop verificationStage: ConnectionVerificationStage = 'DISCONNECTED';
   @Prop feedbackMessage: string = '';
   @Prop feedbackIsError: boolean = false;
   @Prop feedbackActionLabel: string = '';
+  @Prop feedbackSecondaryActionLabel: string = '';
   @Prop hasProfiles: boolean = false;
   @Prop totalProfileCount: number = 0;
   @Prop selectedProfileId: string = '';
@@ -92,6 +94,7 @@ export struct HomeTabView {
   onOpenDiagnostics: () => void = () => {};
   onToggleLowPower: (enabled: boolean) => void = () => {};
   onFeedbackAction: () => void = () => {};
+  onFeedbackSecondaryAction: () => void = () => {};
   onDismissFeedback: () => void = () => {};
   onVerifyReachability: () => void = () => {};
 
@@ -465,7 +468,8 @@ export struct HomeTabView {
       this.isPhysicalOnline,
       this.isBusy,
       this.isStoppingBusy,
-      this.isVerifyingConnection
+      this.isVerifyingConnection,
+      this.isReattachTimedOut
     );
   }
 
@@ -634,6 +638,9 @@ export struct HomeTabView {
         : '当前无网络连接，已暂停重试等待恢复';
     }
     if (this.connectionState === ConnectionState.ACTION_REQUIRED) {
+      if (this.isReattachTimedOut) {
+        return '暂未确认系统连接状态，请重新核对或点击安全断开';
+      }
       return '需要完成系统 VPN 授权或确认分流范围（并非断流）';
     }
     if (this.connectionState === ConnectionState.FAILED) {
@@ -1066,17 +1073,35 @@ export struct HomeTabView {
                   .fontColor(this.palette().textSecondary)
                   .width('100%')
 
-                if (this.feedbackActionLabel.length > 0) {
-                  Button(this.feedbackActionLabel)
-                    .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
-                    .fontSize(12)
-                    .fontWeight(600)
-                    .fontColor(this.palette().textOnAccent)
-                    .backgroundColor(this.palette().buttonBlue)
-                    .borderRadius(ThemeMetrics.PILL_RADIUS)
-                    .onClick(() => {
-                      this.onFeedbackAction();
-                    })
+                if (this.feedbackActionLabel.length > 0 || this.feedbackSecondaryActionLabel.length > 0) {
+                  Row({ space: 10 }) {
+                    if (this.feedbackActionLabel.length > 0) {
+                      Button(this.feedbackActionLabel)
+                        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                        .fontSize(12)
+                        .fontWeight(600)
+                        .fontColor(this.palette().textOnAccent)
+                        .backgroundColor(this.palette().buttonBlue)
+                        .borderRadius(ThemeMetrics.PILL_RADIUS)
+                        .onClick(() => {
+                          this.onFeedbackAction();
+                        })
+                    }
+                    if (this.feedbackSecondaryActionLabel.length > 0) {
+                      Button(this.feedbackSecondaryActionLabel)
+                        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                        .fontSize(12)
+                        .fontWeight(600)
+                        .fontColor(this.palette().errorRed)
+                        .backgroundColor(this.palette().bgCard)
+                        .border({ width: 1, color: this.palette().errorBorder })
+                        .borderRadius(ThemeMetrics.PILL_RADIUS)
+                        .onClick(() => {
+                          this.onFeedbackSecondaryAction();
+                        })
+                    }
+                  }
+                  .width('100%')
                 }
               }
               .width('100%')

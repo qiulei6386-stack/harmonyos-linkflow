@@ -509,6 +509,13 @@ export struct SplitTunnelTabView {
 
     if (applied) {
       badges.push('重连后已应用');
+      if (entryStatus === 'entry_reachable') {
+        badges.push('检测到入口');
+      } else if (entryStatus === 'query_failed') {
+        badges.push('查询受限');
+      } else {
+        badges.push('未核实安装');
+      }
       badges.push('流量覆盖未验证');
     } else if (checked) {
       if (entryStatus === 'entry_reachable') {
@@ -550,6 +557,9 @@ export struct SplitTunnelTabView {
     }
     if (badge === '流量覆盖未验证' || badge === '查询受限') {
       return p.warnAmber;
+    }
+    if (badge === '未核实安装') {
+      return p.textSecondary;
     }
     return p.textMuted;
   }

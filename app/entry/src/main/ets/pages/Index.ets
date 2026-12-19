@@ -104,6 +104,7 @@ struct Index {
   // Connection & Runtime State (strictly bound to ConnectionController + VPN Extension)
   @State private connState: ConnectionState = ConnectionState.DISCONNECTED;
   @State private isVerifyingConnection: boolean = false;
+  @State private isReattachTimedOut: boolean = false;
   @State private verifyingConnectionDetail: string = '';
   @State private verificationStage: ConnectionVerificationStage = 'DISCONNECTED';
   @State private verificationDetail: string = '';
@@ -120,12 +121,15 @@ struct Index {
   @State private isDeletingBusy: boolean = false;
   @State private isFetchingSubscription: boolean = false;
   @State private isScanningQr: boolean = false;
+  private osCheckInFlight: boolean = false;
 
   // User Feedback Banner on Home
   @State private homeFeedbackMessage: string = '';
   @State private homeFeedbackIsError: boolean = false;
   @State private homeFeedbackActionLabel: string = '';
   private homeFeedbackActionKind: string = '';
+  @State private homeFeedbackSecondaryActionLabel: string = '';
+  private homeFeedbackSecondaryActionKind: string = '';
 
   // Profiles State (totalProfileCount & allSavedNodes are ALWAYS unfiltered so search never breaks Home or per-app node picker!)
   @State private profiles: Array<StoredProfileMeta> = [];
@@ -354,6 +358,7 @@ struct Index {
   private trafficStore: TrafficHistoryStore | null = null;
   private settingsStore: AppSettingsStore | null = null;
   @State private uiVisible: boolean = true;
+  @State private isScreenActiveUi: boolean = true;
   private fgTimerId: number = -1;
   private lastPowerSnap: PowerSnapshot | null = null;
 
@@ -411,12 +416,15 @@ struct Index {
     svc.startNetworkMonitor();
     svc.startPowerAndThermalMonitor((snap: PowerSnapshot) => {
       this.lastPowerSnap = snap;
+      this.isScreenActiveUi = snap.isScreenActive;
       this.powerModeStatusText = ClientFormatters.powerModeLabel(snap.powerMode);
       if (this.controller !== null) {
         this.controller.onPowerSampled(snap, this.uiVisible);
       }
+      this.ensureForegroundDisplayTimerState();
     });
     this.lastPowerSnap = svc.samplePowerAndDevice();
+    this.isScreenActiveUi = this.lastPowerSnap.isScreenActive;
     this.powerModeStatusText = ClientFormatters.powerModeLabel(this.lastPowerSnap.powerMode);
     ctrl.onPowerSampled(this.lastPowerSnap, true);
 
@@ -513,6 +521,7 @@ struct Index {
     }
     if (this.probeService !== null) {
       this.lastPowerSnap = this.probeService.samplePowerAndDevice();
+      this.isScreenActiveUi = this.lastPowerSnap.isScreenActive;
       this.powerModeStatusText = ClientFormatters.powerModeLabel(this.lastPowerSnap.powerMode);
     }
     this.refreshDeviceAppDiscovery(false);
@@ -572,6 +581,9 @@ struct Index {
 
   private shouldRunForegroundDisplayTimer(): boolean {
     if (!this.uiVisible) {
+      return false;
+    }
+    if (this.lastPowerSnap !== null && !this.lastPowerSnap.isScreenActive) {
       return false;
     }
     if (this.isVerifyingConnection || this.isBusy || this.isStoppingBusy) {
@@ -639,13 +651,21 @@ struct Index {
   }
 
   private async refreshWithOsCheck(): Promise<void> {
-    if (this.probeService !== null) {
-      await this.probeService.refreshSnapshotWithSystemCheck();
+    if (this.osCheckInFlight) {
+      return;
     }
-    if (this.controller !== null) {
-      await this.controller.reverifyPendingStopNow();
+    this.osCheckInFlight = true;
+    try {
+      if (this.probeService !== null) {
+        await this.probeService.refreshSnapshotWithSystemCheck();
+      }
+      if (this.controller !== null) {
+        await this.controller.reverifyPendingStopNow();
+      }
+      this.syncRuntimeAndRefreshUi();
+    } finally {
+      this.osCheckInFlight = false;
     }
-    this.syncRuntimeAndRefreshUi();
   }
 
   private syncRuntimeAndRefreshUi(): void {
@@ -660,8 +680,10 @@ struct Index {
     const notif = this.controller.getNotificationStatus();
 
     const verifyingReattach: boolean = this.controller.isReattachVerificationPending();
+    const reattachTimedOut: boolean = this.controller.isReattachVerificationTimedOut();
     this.connState = smSnap.state;
     this.isVerifyingConnection = verifyingReattach;
+    this.isReattachTimedOut = reattachTimedOut;
     this.verifyingConnectionDetail = this.controller.getReattachVerificationNote();
     this.verificationStage = verifyingReattach ? 'VERIFYING' : evidence.healthAssessment.verificationStage;
     this.verificationDetail = verifyingReattach
@@ -684,6 +706,9 @@ struct Index {
     if (verifyingReattach) {
       this.serviceStatusText = '正在核对连接';
       this.serviceStatusHealthy = true;
+    } else if (reattachTimedOut) {
+      this.serviceStatusText = '核对超时未确认';
+      this.serviceStatusHealthy = false;
     } else if (smSnap.state === ConnectionState.CONNECTED) {
       this.serviceStatusText = evidence.singBoxCore.running ? '运行中' : '状态同步中';
       this.serviceStatusHealthy = evidence.singBoxCore.running;
@@ -717,12 +742,28 @@ struct Index {
       this.notificationStatusText = '空闲未发布';
     }
 
-    // Surface clear user-facing feedback on auth denial, revocation, or failure (raw technical codes stay in diagnostics log)
-    if (smSnap.state === ConnectionState.ACTION_REQUIRED && smSnap.errorMessage.length > 0) {
+    // Surface clear user-facing feedback on auth denial, revocation, timeout, or failure (raw technical codes stay in diagnostics log)
+    if (reattachTimedOut && smSnap.state === ConnectionState.ACTION_REQUIRED) {
+      const timeoutMsg: string = smSnap.errorMessage.length > 0
+        ? smSnap.errorMessage
+        : '多次核对仍无法确认系统 VPN 状态，暂未标记为已连接。可点击重新核对或安全断开重置。';
+      this.setHomeFeedback(
+        timeoutMsg,
+        true,
+        '重新核对',
+        'reverify_connection',
+        '安全断开',
+        'safe_disconnect'
+      );
+    } else if (smSnap.state === ConnectionState.ACTION_REQUIRED && smSnap.errorMessage.length > 0) {
       this.setHomeFeedback(smSnap.errorMessage, true, smSnap.errorCode === 'ERR_SCOPE_CONFIRMATION_REQUIRED' ? '前往应用分流确认' : '重新连接', smSnap.errorCode === 'ERR_SCOPE_CONFIRMATION_REQUIRED' ? 'open_split' : 'retry_connect');
     } else if (smSnap.state === ConnectionState.FAILED && smSnap.errorMessage.length > 0) {
       this.setHomeFeedback(smSnap.errorMessage, true, '重新连接', 'retry_connect');
-    } else if (smSnap.state === ConnectionState.CONNECTED && this.homeFeedbackIsError) {
+    } else if (
+      (smSnap.state === ConnectionState.CONNECTED && this.homeFeedbackIsError) ||
+      (smSnap.state === ConnectionState.DISCONNECTED &&
+        (this.homeFeedbackActionKind === 'reverify_connection' || this.homeFeedbackSecondaryActionKind === 'safe_disconnect'))
+    ) {
       this.clearHomeFeedback();
     }
 
@@ -860,11 +901,20 @@ struct Index {
     );
   }
 
-  private setHomeFeedback(message: string, isError: boolean, actionLabel: string = '', actionKind: string = ''): void {
+  private setHomeFeedback(
+    message: string,
+    isError: boolean,
+    actionLabel: string = '',
+    actionKind: string = '',
+    secondaryActionLabel: string = '',
+    secondaryActionKind: string = ''
+  ): void {
     this.homeFeedbackMessage = message;
     this.homeFeedbackIsError = isError;
     this.homeFeedbackActionLabel = actionLabel;
     this.homeFeedbackActionKind = actionKind;
+    this.homeFeedbackSecondaryActionLabel = secondaryActionLabel;
+    this.homeFeedbackSecondaryActionKind = secondaryActionKind;
   }
 
   private clearHomeFeedback(): void {
@@ -872,6 +922,8 @@ struct Index {
     this.homeFeedbackIsError = false;
     this.homeFeedbackActionLabel = '';
     this.homeFeedbackActionKind = '';
+    this.homeFeedbackSecondaryActionLabel = '';
+    this.homeFeedbackSecondaryActionKind = '';
   }
 
   private refreshProfilesView(): void {
@@ -1146,6 +1198,20 @@ struct Index {
 
   private async handleToggleConnection(): Promise<void> {
     if (this.controller === null || this.profileStore === null || this.splitStore === null || this.probeService === null) {
+      return;
+    }
+    if (this.isVerifyingConnection || this.isReattachTimedOut) {
+      if (this.isStoppingBusy) {
+        return;
+      }
+      this.isStoppingBusy = true;
+      try {
+        this.clearHomeFeedback();
+        await this.controller.safeResetUnverifiedSession('user_safe_reset_from_home');
+        this.syncRuntimeAndRefreshUi();
+      } finally {
+        this.isStoppingBusy = false;
+      }
       return;
     }
     const isCancelOrStop: boolean = this.connState === ConnectionState.CONNECTED ||
@@ -1653,15 +1719,39 @@ struct Index {
   }
 
   private handleFeedbackAction(): void {
-    if (this.homeFeedbackActionKind === 'open_profiles') {
+    this.dispatchFeedbackActionKind(this.homeFeedbackActionKind);
+  }
+
+  private handleFeedbackSecondaryAction(): void {
+    this.dispatchFeedbackActionKind(this.homeFeedbackSecondaryActionKind);
+  }
+
+  private dispatchFeedbackActionKind(kind: string): void {
+    if (kind === 'open_profiles') {
       this.activeTab = 1;
       this.showImportModal = true;
       this.clearHomeFeedback();
-    } else if (this.homeFeedbackActionKind === 'open_split') {
+    } else if (kind === 'open_split') {
       this.activeTab = 2;
       this.clearHomeFeedback();
-    } else if (this.homeFeedbackActionKind === 'retry_connect') {
+    } else if (kind === 'retry_connect') {
       void this.handleToggleConnection();
+    } else if (kind === 'reverify_connection' && this.controller !== null) {
+      this.clearHomeFeedback();
+      void this.controller.triggerManualReverifyNow().then(() => {
+        this.syncRuntimeAndRefreshUi();
+      });
+    } else if (kind === 'safe_disconnect' && this.controller !== null) {
+      if (this.isStoppingBusy) {
+        return;
+      }
+      this.isStoppingBusy = true;
+      this.clearHomeFeedback();
+      void this.controller.safeResetUnverifiedSession('user_safe_reset_timeout').then(() => {
+        this.syncRuntimeAndRefreshUi();
+      }).finally(() => {
+        this.isStoppingBusy = false;
+      });
     }
   }
 
@@ -1804,14 +1894,16 @@ struct Index {
         } else if (this.activeTab === 0) {
           HomeTabView({
             themeMode: this.resolvedThemeMode(),
-            uiVisible: this.uiVisible && this.activeTab === 0 && this.subPage === 'none',
+            uiVisible: this.uiVisible && this.isScreenActiveUi && this.activeTab === 0 && this.subPage === 'none',
             connectionState: this.connState,
             isVerifyingConnection: this.isVerifyingConnection,
+            isReattachTimedOut: this.isReattachTimedOut,
             verifyingConnectionDetail: this.verifyingConnectionDetail,
             verificationStage: this.verificationStage,
             feedbackMessage: this.homeFeedbackMessage,
             feedbackIsError: this.homeFeedbackIsError,
             feedbackActionLabel: this.homeFeedbackActionLabel,
+            feedbackSecondaryActionLabel: this.homeFeedbackSecondaryActionLabel,
             hasProfiles: this.totalProfileCount > 0,
             totalProfileCount: this.totalProfileCount,
             selectedProfileId: this.selectedProfileId,
@@ -1882,6 +1974,9 @@ struct Index {
             },
             onFeedbackAction: () => {
               this.handleFeedbackAction();
+            },
+            onFeedbackSecondaryAction: () => {
+              this.handleFeedbackSecondaryAction();
             },
             onDismissFeedback: () => {
               this.clearHomeFeedback();

@@ -535,4 +535,87 @@ describe('Round 7 P0: Stale Reattach, Cold Start, Foreground Re-check, Concurren
     ext.handleUiRuntimeCommand();
     assert.equal(handled, 5, 'Late command from older UI instance must be rejected');
   });
+
+  it('P0 #1 same-session reattach race (600000 ms stale snapshot): forward & reverse order of OS VPN_STILL_ACTIVE vs extension heartbeat both converge to CONNECTED without losing OS cache', async () => {
+    const draft = {
+      candidateScopeFingerprint: 'fp_droitong_only',
+      mode: 'ALLOW_LIST',
+      routingPolicy: 'global_proxy',
+      valid: true,
+      requiresScopeConfirmation: false,
+      summaryText: '只管卓易通 · 全部用 VPN'
+    };
+
+    // Order A (forward): OS returns VPN_STILL_ACTIVE first, then same-session extension updates updatedAtMs
+    {
+      let resolveOs;
+      const h = createHarness({
+        ageMs: 600000,
+        generation: 12,
+        requestId: 'client_droitong_same_session',
+        osCheckFn: () => new Promise((resolve) => { resolveOs = resolve; })
+      });
+      h.setExt({
+        ...h.getExt(),
+        appliedScopeFingerprint: 'fp_droitong_only',
+        appliedScopeSummary: '只管卓易通 · 全部用 VPN',
+        appliedRoutingPolicy: 'global_proxy',
+        appliedTrustedApplications: ['com.droi.tong']
+      });
+      assert.equal(h.controller.reattachFromRuntimeIfActive().state, 'CONNECTING');
+      const pending = h.service.refreshSnapshotWithSystemCheck();
+      resolveOs('VPN_STILL_ACTIVE');
+      await pending;
+      assert.equal(h.service.getLastOsVpnCheck(), 'VPN_STILL_ACTIVE');
+
+      // Same session heartbeat updates updatedAtMs
+      h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
+      const snap = h.controller.syncStateFromRuntime();
+      assert.equal(snap.state, 'CONNECTED', 'Forward order must converge to CONNECTED');
+      assert.equal(h.controller.isReattachVerificationPending(), false);
+      assert.equal(h.controller.getScopeSyncStatus(draft, false).hasReceipt, true);
+    }
+
+    // Order B (reverse — real-device race): while refreshSnapshotWithSystemCheck() is awaiting OS,
+    // the live same-session extension responds to SYNC_METRICS and advances updatedAtMs BEFORE OS returns VPN_STILL_ACTIVE!
+    {
+      let resolveOs;
+      const h = createHarness({
+        ageMs: 600000,
+        generation: 12,
+        requestId: 'client_droitong_same_session',
+        osCheckFn: () => new Promise((resolve) => { resolveOs = resolve; })
+      });
+      h.setExt({
+        ...h.getExt(),
+        appliedScopeFingerprint: 'fp_droitong_only',
+        appliedScopeSummary: '只管卓易通 · 全部用 VPN',
+        appliedRoutingPolicy: 'global_proxy',
+        appliedTrustedApplications: ['com.droi.tong']
+      });
+      assert.equal(h.controller.reattachFromRuntimeIfActive().state, 'CONNECTING');
+      const pending = h.service.refreshSnapshotWithSystemCheck();
+
+      // Extension replies to SYNC_METRICS first (same generation=12, same requestId, only updatedAtMs advances)
+      h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
+      // Then OS returns VPN_STILL_ACTIVE
+      resolveOs('VPN_STILL_ACTIVE');
+      await pending;
+
+      assert.equal(
+        h.service.getLastOsVpnCheck(),
+        'VPN_STILL_ACTIVE',
+        'Same-session live heartbeat must NOT cause extSuperseded to discard VPN_STILL_ACTIVE into UNAVAILABLE'
+      );
+      let snap = h.controller.syncStateFromRuntime();
+      for (let i = 0; i < 9 && snap.state !== 'CONNECTED'; i++) {
+        snap = h.controller.syncStateFromRuntime();
+      }
+      assert.equal(snap.state, 'CONNECTED', 'Reverse order must converge to CONNECTED without staying stuck in CONNECTING across 10 syncs');
+      assert.equal(h.controller.isReattachVerificationPending(), false);
+      const scope = h.controller.getScopeSyncStatus(draft, false);
+      assert.equal(scope.hasReceipt, true, 'SplitTunnel receipt must be restored immediately after reverse-order confirmation');
+      assert.deepEqual(h.controller.activeScopeTracker.getReceipt().appliedTrustedApplications, ['com.droi.tong']);
+    }
+  });
 });

@@ -277,6 +277,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       activeSplitMode: this.activeSplitMode,
       appliedSplitCount: 0,
       appliedTrustedApplications: [],
+      appliedScopeFingerprint: '',
+      appliedScopeSummary: '',
       extensionAlive: false,
       destroyResult: conn !== null ? VpnDestroyResult.PENDING : VpnDestroyResult.SUCCEEDED,
       lastErrorCode: 0,
@@ -898,6 +900,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         protectProcessNetStatus: this.protectStatus,
         activeSplitMode: this.activeSplitMode,
         appliedSplitCount: 0,
+        appliedTrustedApplications: [],
+        appliedScopeFingerprint: '',
+        appliedScopeSummary: '',
         extensionAlive: false,
         destroyResult: VpnDestroyResult.FAILED,
         lastErrorCode: errCode,
@@ -1005,6 +1010,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       activeSplitMode: this.activeSplitMode,
       appliedSplitCount: 0,
       appliedTrustedApplications: [],
+      appliedScopeFingerprint: '',
+      appliedScopeSummary: '',
       extensionAlive: false,
       destroyResult: VpnDestroyResult.SUCCEEDED,
       lastErrorCode: 0,
@@ -1043,7 +1050,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
   private captureAndPersistCoreMetrics(
     triggerReason: string,
-    preSampledRaw?: CoreRuntimeMetricsSnapshot | null
+    preSampledRaw?: CoreRuntimeMetricsSnapshot | null,
+    forceSnapshotWrite: boolean = false
   ): void {
     if (!this.coreRunning || this.destroying || this.currentTunFd < 0) {
       return;
@@ -1274,7 +1282,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     snap.coreRunning = true;
     snap.coreMetrics = metrics;
     snap.note = triggerReason;
-    this.saveExtensionSnapshot(snap);
+    this.saveExtensionSnapshot(snap, forceSnapshotWrite);
   }
 
   private ensureRecoveryExecutor(): void {
@@ -1615,7 +1623,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
     if (cmd.action === 'SYNC_METRICS') {
-      this.captureAndPersistCoreMetrics('ui_sync_metrics');
+      if (cmd.uiVisible !== undefined) {
+        this.uiVisibleHint = cmd.uiVisible;
+      }
+      this.captureAndPersistCoreMetrics('ui_sync_metrics', undefined, true);
     }
   }
 
@@ -2221,9 +2232,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
   }
 
-  private saveExtensionSnapshot(snapshot: ExtensionRuntimeSnapshot): void {
+  private saveExtensionSnapshot(snapshot: ExtensionRuntimeSnapshot, forceWrite: boolean = false): void {
     if (this.bridge !== null) {
-      this.bridge.saveExtensionSnapshot(snapshot);
+      if (forceWrite) {
+        this.bridge.saveExtensionSnapshot(snapshot, true);
+      } else {
+        this.bridge.saveExtensionSnapshot(snapshot);
+      }
     }
   }
 

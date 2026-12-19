@@ -267,6 +267,15 @@ export class TelemetryMetrics {
     }
   }
 
+  public resetActiveSessionUptime(): void {
+    this.activeConnectedSinceMs = 0;
+    this.continuousTunnelSinceMs = 0;
+    this.continuousTunnelStopped = true;
+    this.lastCoreSessionId = 0;
+    this.lastMetricsSampledAtMs = 0;
+    this.latestCoreMetrics = null;
+  }
+
   public updateIoStats(stats: BridgeIoStats): void {
     this.latestIoStats = stats;
   }

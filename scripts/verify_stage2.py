@@ -313,6 +313,7 @@ def main() -> int:
     required_v1_core = (
         "TunnelRebuildGuard.ets",
         "StopVerificationCoordinator.ets",
+        "ReattachVerificationCoordinator.ets",
         "ActiveScopeReceiptTracker.ets",
         "ImportPreviewGuard.ets",
         "FileStorageBackend.ets",
@@ -516,6 +517,8 @@ def main() -> int:
         errors.append("SplitTunnelTabView.ets must use structured entryStatus instead of indexOf('检测到')")
     if "未装 · 仅网站" in split_ui_src:
         errors.append("SplitTunnelTabView.ets must not emit misleading label '未装 · 仅网站'")
+    if "candidateClueBundleName" in split_ui_src:
+        errors.append("SplitTunnelTabView.ets must use preset.thirdPartyClueBundleName (DevEco 26 fix cd80314)")
 
     for test_suite in (
         "stage2_core.test.mjs",
@@ -531,6 +534,7 @@ def main() -> int:
         "overseas_routing_coverage.test.mjs",
         "per_app_node_routing.test.mjs",
         "p0_stale_reattach_and_seq.test.mjs",
+        "p0_state_cleanup_and_reattach_race.test.mjs",
         "native_detection_allapps_orb.test.mjs",
         "container_routing_and_diag.test.mjs",
         "presets_integration.test.mjs",

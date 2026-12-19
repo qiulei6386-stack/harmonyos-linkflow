@@ -34,7 +34,8 @@ export class HomeConnectionUiPolicy {
     isPhysicalOnline: boolean,
     isBusy: boolean,
     isStoppingBusy: boolean = false,
-    isVerifyingReattach: boolean = false
+    isVerifyingReattach: boolean = false,
+    isReattachTimedOut: boolean = false
   ): HomePrimaryButtonState {
     const hasProfiles: boolean = totalProfileCount > 0;
     const active: boolean = HomeConnectionUiPolicy.isActiveOrTransitioning(connectionState);
@@ -46,7 +47,7 @@ export class HomeConnectionUiPolicy {
         isActiveSession: true,
         canTap: allowCancelVerify,
         action: allowCancelVerify ? 'disconnect' : 'noop_busy',
-        subtitleText: allowCancelVerify ? '正在核对系统连接 · 点击可重置' : '正在重置连接状态…'
+        subtitleText: allowCancelVerify ? '正在核对系统连接 · 点击安全断开' : '正在重置连接状态…'
       };
     }
 
@@ -90,6 +91,17 @@ export class HomeConnectionUiPolicy {
         canTap: allowDisconnect,
         action: allowDisconnect ? 'disconnect' : 'noop_busy',
         subtitleText: '点击断开连接'
+      };
+    }
+
+    if (isReattachTimedOut) {
+      const allowSafeReset: boolean = !isStoppingBusy;
+      return {
+        hasProfiles: hasProfiles,
+        isActiveSession: true,
+        canTap: allowSafeReset,
+        action: allowSafeReset ? 'disconnect' : 'noop_busy',
+        subtitleText: allowSafeReset ? '核对超时 · 点击安全断开' : '正在重置连接状态…'
       };
     }
 
