@@ -484,9 +484,17 @@ describe('4. Subscription Diff, Full Vault/Persist Rollback, Atomic Delete & Fav
     const availOnly = store.listProfiles('', 'latency', true);
     assert.equal(availOnly.length, 1);
     assert.equal(availOnly[0].profileId, p2Before.profileId);
-    assert.equal(availOnly[0].lastVerifiedLatencyMs, 88);
+    assert.equal(availOnly[0].lastTcpLatencyMs, 88, 'Default TCP check must record lastTcpLatencyMs');
+    assert.equal(availOnly[0].lastTcpReachable, true);
+    assert.equal(availOnly[0].lastVerifiedLatencyMs, -1, 'Raw TCP probe MUST NOT clobber tunnel-verified lastVerifiedLatencyMs');
+    assert.equal(store.getProfileMeta(p1Before.profileId).lastTcpLatencyMs, -1);
+    assert.equal(store.getProfileMeta(p1Before.profileId).lastTcpReachable, false);
     assert.equal(store.getProfileMeta(p1Before.profileId).lastVerifiedLatencyMs, -1);
-    assert.equal(store.getProfileMeta(p1Before.profileId).lastLatencyReachable, false);
+
+    // Explicit verified tunnel latency writes lastVerifiedLatencyMs without disturbing TCP fields
+    store.recordVerifiedLatency(p2Before.profileId, 112);
+    assert.equal(store.getProfileMeta(p2Before.profileId).lastVerifiedLatencyMs, 112);
+    assert.equal(store.getProfileMeta(p2Before.profileId).lastTcpLatencyMs, 88);
 
     assert.equal(store.clearAllLatencyHistory(), true);
     assert.equal(store.listProfiles('', 'latency', true).length, 0);

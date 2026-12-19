@@ -15,11 +15,30 @@ export interface StructuredNodeEntry {
 
 export type ClashRuleMappedAction = 'direct' | 'proxy' | 'reject' | 'unsupported';
 
+export type ClashGroupRemapChoice = 'skip' | 'follow_primary' | 'direct';
+
+export interface ClashGroupRemapEntry {
+  groupName: string;
+  remap: ClashGroupRemapChoice;
+}
+
+export interface ClashRuleCommitPayload {
+  directDomains: Array<string>;
+  proxyDomains: Array<string>;
+  directExactDomains: Array<string>;
+  proxyExactDomains: Array<string>;
+}
+
 export interface ClashGroupPreviewItem {
   name: string;
   groupType: string;
   memberCount: number;
+  /** True only when rules targeting this group can be migrated equivalently without user remapping. */
   importable: boolean;
+  /** True when user can explicitly remap rules targeting this group to follow_primary or direct (default: skip). */
+  requiresGroupRemap?: boolean;
+  defaultRemap?: ClashGroupRemapChoice;
+  appliedRemap?: ClashGroupRemapChoice;
   reason: string;
 }
 
@@ -40,6 +59,8 @@ export interface ClashCompatibilityPreview {
   hasRules: boolean;
   groups: Array<ClashGroupPreviewItem>;
   rules: Array<ClashRulePreviewItem>;
+  /** Sanitized raw rule lines preserved for live per-group remap & conflict re-evaluation. */
+  rawRuleLines?: Array<string>;
   /** DOMAIN-SUFFIX direct rules (matches domain and subdomains). */
   importableDirectDomains: Array<string>;
   /** DOMAIN-SUFFIX proxy rules (matches domain and subdomains). */
@@ -421,25 +442,113 @@ export class AirportSubscriptionParser {
     existingDirectDomains: Array<string> = [],
     existingProxyDomains: Array<string> = [],
     existingDirectExactDomains: Array<string> = [],
-    existingProxyExactDomains: Array<string> = []
+    existingProxyExactDomains: Array<string> = [],
+    groupRemapOverrides: Array<ClashGroupRemapEntry> = []
   ): ClashCompatibilityPreview {
     const lines: Array<string> = yamlText.replace(/^\uFEFF/, '').split(/\r?\n/);
     const groups: Array<ClashGroupPreviewItem> = AirportSubscriptionParser.parseClashProxyGroups(lines);
-    const importableGroupNamesUpper: Set<string> = new Set<string>();
-    const unsupportedGroupNamesUpper: Set<string> = new Set<string>();
-    for (let i = 0; i < groups.length; i++) {
-      const upperName: string = groups[i].name.trim().toUpperCase();
-      if (upperName.length === 0) {
-        continue;
+    const rawRules: Array<string> = AirportSubscriptionParser.extractClashRuleLines(lines);
+    return AirportSubscriptionParser.evaluateClashCompatibility(
+      groups,
+      rawRules,
+      existingDirectDomains,
+      existingProxyDomains,
+      existingDirectExactDomains,
+      existingProxyExactDomains,
+      groupRemapOverrides
+    );
+  }
+
+  /**
+   * Re-evaluates group remapping and conflict markers of a parsed ClashCompatibilityPreview
+   * against the user's live manual direct/proxy domains (both suffix and exact) and explicit
+   * per-group remap choices without re-parsing the full YAML document.
+   */
+  public static reconcileClashCompatibilityWithExisting(
+    preview: ClashCompatibilityPreview,
+    existingDirectDomains: Array<string>,
+    existingProxyDomains: Array<string>,
+    existingDirectExactDomains: Array<string> = [],
+    existingProxyExactDomains: Array<string> = [],
+    groupRemapOverrides: Array<ClashGroupRemapEntry> = []
+  ): ClashCompatibilityPreview {
+    const rawLines: Array<string> = [];
+    if (preview.rawRuleLines !== undefined && preview.rawRuleLines.length > 0) {
+      for (let i = 0; i < preview.rawRuleLines.length; i++) {
+        rawLines.push(preview.rawRuleLines[i]);
       }
-      if (groups[i].importable) {
-        importableGroupNamesUpper.add(upperName);
-      } else {
-        unsupportedGroupNamesUpper.add(upperName);
+    } else {
+      for (let i = 0; i < preview.rules.length; i++) {
+        const r: ClashRulePreviewItem = preview.rules[i];
+        if (r.rawLine.length > 0) {
+          rawLines.push(r.rawLine);
+        }
+      }
+    }
+    return AirportSubscriptionParser.evaluateClashCompatibility(
+      preview.groups,
+      rawLines,
+      existingDirectDomains,
+      existingProxyDomains,
+      existingDirectExactDomains,
+      existingProxyExactDomains,
+      groupRemapOverrides
+    );
+  }
+
+  private static evaluateClashCompatibility(
+    baseGroups: Array<ClashGroupPreviewItem>,
+    rawRules: Array<string>,
+    existingDirectDomains: Array<string>,
+    existingProxyDomains: Array<string>,
+    existingDirectExactDomains: Array<string>,
+    existingProxyExactDomains: Array<string>,
+    groupRemapOverrides: Array<ClashGroupRemapEntry>
+  ): ClashCompatibilityPreview {
+    const requestedRemapMap: Map<string, ClashGroupRemapChoice> = new Map<string, ClashGroupRemapChoice>();
+    for (let i = 0; i < groupRemapOverrides.length; i++) {
+      const entry: ClashGroupRemapEntry = groupRemapOverrides[i];
+      const upperKey: string = entry.groupName.trim().toUpperCase();
+      if (
+        upperKey.length > 0 &&
+        (entry.remap === 'skip' || entry.remap === 'follow_primary' || entry.remap === 'direct')
+      ) {
+        requestedRemapMap.set(upperKey, entry.remap);
       }
     }
 
-    const rawRules: Array<string> = AirportSubscriptionParser.extractClashRuleLines(lines);
+    const groups: Array<ClashGroupPreviewItem> = [];
+    const remappableGroupMap: Map<string, ClashGroupRemapChoice> = new Map<string, ClashGroupRemapChoice>();
+    const unsupportedGroupNamesUpper: Set<string> = new Set<string>();
+    let skippedRemappableGroupCount: number = 0;
+
+    for (let i = 0; i < baseGroups.length; i++) {
+      const g: ClashGroupPreviewItem = baseGroups[i];
+      const upperName: string = g.name.trim().toUpperCase();
+      const canRemap: boolean = g.requiresGroupRemap === true;
+      let applied: ClashGroupRemapChoice = 'skip';
+      if (canRemap && upperName.length > 0) {
+        const reqChoice: ClashGroupRemapChoice | undefined = requestedRemapMap.get(upperName);
+        applied = reqChoice !== undefined ? reqChoice : (g.defaultRemap !== undefined ? g.defaultRemap : 'skip');
+        remappableGroupMap.set(upperName, applied);
+        if (applied === 'skip') {
+          skippedRemappableGroupCount += 1;
+        }
+      } else if (upperName.length > 0) {
+        unsupportedGroupNamesUpper.add(upperName);
+      }
+      groups.push({
+        name: g.name,
+        groupType: g.groupType,
+        memberCount: g.memberCount,
+        importable: g.importable,
+        requiresGroupRemap: canRemap,
+        defaultRemap: g.defaultRemap !== undefined ? g.defaultRemap : 'skip',
+        appliedRemap: applied,
+        reason: g.reason
+      });
+    }
+
     const hasProxyGroups: boolean = groups.length > 0;
     const hasRules: boolean = rawRules.length > 0;
 
@@ -473,6 +582,7 @@ export class AirportSubscriptionParser {
     }
 
     const rules: Array<ClashRulePreviewItem> = [];
+    const preservedRawLines: Array<string> = [];
     const importableDirectDomains: Array<string> = [];
     const importableProxyDomains: Array<string> = [];
     const importableDirectExactDomains: Array<string> = [];
@@ -485,10 +595,14 @@ export class AirportSubscriptionParser {
     let skippedRuleCount: number = 0;
     let conflictCount: number = 0;
     const MAX_PREVIEW_RULES: number = 200;
+    const MAX_PRESERVED_RAW_RULES: number = 1200;
     const MAX_IMPORTABLE_DOMAINS: number = 200;
 
     for (let i = 0; i < rawRules.length; i++) {
       const raw: string = rawRules[i];
+      if (preservedRawLines.length < MAX_PRESERVED_RAW_RULES) {
+        preservedRawLines.push(Sanitizer.redactText(raw).substring(0, 160));
+      }
       const parts: Array<string> = raw.split(',').map((seg: string) => seg.trim());
       const ruleType: string = parts.length > 0 ? parts[0].toUpperCase() : '';
       const patternRaw: string = parts.length >= 2 ? parts[1] : '';
@@ -512,93 +626,103 @@ export class AirportSubscriptionParser {
           mappedAction = 'unsupported';
           importable = false;
           reason = '域名格式不规范或包含通配符，已跳过';
-        } else if (targetUpper === 'DIRECT') {
-          mappedAction = 'direct';
-          importable = true;
-          reason = isExact
-            ? '可导入到“手动直连网站（精确主机名，不含子域名）”'
-            : '可导入到“手动直连网站（含子域名后缀）”';
-          const existingProxyHit: boolean = isExact
-            ? (existingProxyExactSet.has(cleanDomain) || existingProxySet.has(cleanDomain))
-            : (existingProxySet.has(cleanDomain) || existingProxyExactSet.has(cleanDomain));
-          const sameFileProxyHit: boolean = isExact
-            ? seenProxyExact.has(cleanDomain)
-            : seenProxySuffix.has(cleanDomain);
-          if (existingProxyHit) {
-            conflictsWithExisting = true;
-            conflictDetail = '与现有手动代理域名冲突';
-          } else if (sameFileProxyHit) {
-            conflictsWithExisting = true;
-            conflictDetail = '与同文件前面已出现的代理规则冲突（按先命中优先保留前者）';
-            importable = false;
-          }
-          const targetBucket: Array<string> = isExact ? importableDirectExactDomains : importableDirectDomains;
-          const seenSet: Set<string> = isExact ? seenDirectExact : seenDirectSuffix;
-          const totalDirectCount: number = importableDirectDomains.length + importableDirectExactDomains.length;
-          if (importable && !seenSet.has(cleanDomain)) {
-            if (totalDirectCount < MAX_IMPORTABLE_DOMAINS) {
-              seenSet.add(cleanDomain);
-              targetBucket.push(cleanDomain);
-            } else {
-              importable = false;
-              reason = `直连域名超出单次导入上限 (${MAX_IMPORTABLE_DOMAINS})，已截断`;
-            }
-          }
-        } else if (targetUpper === 'REJECT' || targetUpper === 'REJECT-DROP' || targetUpper === 'PASS') {
-          mappedAction = 'reject';
-          importable = false;
-          reason = '暂不自动导入 REJECT/PASS 拦截规则，避免误阻断正常业务';
-        } else if (targetUpper === 'PROXY' || importableGroupNamesUpper.has(targetUpper)) {
-          mappedAction = 'proxy';
-          importable = true;
-          const matchKindText: string = isExact ? '精确主机名，不含子域名' : '含子域名后缀';
-          const targetDesc: string = targetUpper === 'PROXY'
-            ? '标准 PROXY 策略'
-            : `已解析的可兼容策略组「${targetRaw}」`;
-          reason = `可导入到“手动代理网站（${matchKindText}）”（${targetDesc}将沿用当前所选节点，不静默切换出口）`;
-          const existingDirectHit: boolean = isExact
-            ? (existingDirectExactSet.has(cleanDomain) || existingDirectSet.has(cleanDomain))
-            : (existingDirectSet.has(cleanDomain) || existingDirectExactSet.has(cleanDomain));
-          const sameFileDirectHit: boolean = isExact
-            ? seenDirectExact.has(cleanDomain)
-            : seenDirectSuffix.has(cleanDomain);
-          if (existingDirectHit) {
-            conflictsWithExisting = true;
-            conflictDetail = '与现有手动直连域名冲突';
-          } else if (sameFileDirectHit) {
-            conflictsWithExisting = true;
-            conflictDetail = '与同文件前面已出现的直连规则冲突（按先命中优先保留前者）';
-            importable = false;
-          }
-          const targetBucket: Array<string> = isExact ? importableProxyExactDomains : importableProxyDomains;
-          const seenSet: Set<string> = isExact ? seenProxyExact : seenProxySuffix;
-          const totalProxyCount: number = importableProxyDomains.length + importableProxyExactDomains.length;
-          if (importable && !seenSet.has(cleanDomain)) {
-            if (totalProxyCount < MAX_IMPORTABLE_DOMAINS) {
-              seenSet.add(cleanDomain);
-              targetBucket.push(cleanDomain);
-            } else {
-              importable = false;
-              reason = `代理域名超出单次导入上限 (${MAX_IMPORTABLE_DOMAINS})，已截断`;
-            }
-          }
-        } else if (unsupportedGroupNamesUpper.has(targetUpper)) {
-          mappedAction = 'unsupported';
-          importable = false;
-          reason = `目标策略组「${targetRaw}」属于暂不支持的组类型（如 relay），已拒绝映射为代理`;
-        } else if (targetRaw.length > 0) {
-          mappedAction = 'unsupported';
-          importable = false;
-          reason = `未识别的目标策略「${targetRaw}」（既非 DIRECT/PROXY，也不在已解析的可兼容策略组中），已跳过而非按代理导入`;
         } else {
-          mappedAction = 'unsupported';
-          importable = false;
-          reason = '缺少目标动作，已跳过';
+          const remapChoice: ClashGroupRemapChoice | undefined = remappableGroupMap.get(targetUpper);
+          const resolvedAsDirect: boolean = targetUpper === 'DIRECT' || remapChoice === 'direct';
+          const resolvedAsProxy: boolean = targetUpper === 'PROXY' || remapChoice === 'follow_primary';
+
+          if (resolvedAsDirect) {
+            mappedAction = 'direct';
+            importable = true;
+            const matchKindText: string = isExact ? '精确主机名，不含子域名' : '含子域名后缀';
+            reason = targetUpper === 'DIRECT'
+              ? `可导入到“手动直连网站（${matchKindText}）”`
+              : `已按显式重映射（策略组「${targetRaw}」→ 直连）导入到“手动直连网站（${matchKindText}）”`;
+            const existingProxyHit: boolean = isExact
+              ? (existingProxyExactSet.has(cleanDomain) || existingProxySet.has(cleanDomain))
+              : (existingProxySet.has(cleanDomain) || existingProxyExactSet.has(cleanDomain));
+            const sameFileProxyHit: boolean = isExact
+              ? seenProxyExact.has(cleanDomain)
+              : seenProxySuffix.has(cleanDomain);
+            if (existingProxyHit) {
+              conflictsWithExisting = true;
+              conflictDetail = '与现有手动代理域名冲突';
+            } else if (sameFileProxyHit) {
+              conflictsWithExisting = true;
+              conflictDetail = '与同文件前面已出现的代理规则冲突（按先命中优先保留前者）';
+              importable = false;
+            }
+            const targetBucket: Array<string> = isExact ? importableDirectExactDomains : importableDirectDomains;
+            const seenSet: Set<string> = isExact ? seenDirectExact : seenDirectSuffix;
+            const totalDirectCount: number = importableDirectDomains.length + importableDirectExactDomains.length;
+            if (importable && !seenSet.has(cleanDomain)) {
+              if (totalDirectCount < MAX_IMPORTABLE_DOMAINS) {
+                seenSet.add(cleanDomain);
+                targetBucket.push(cleanDomain);
+              } else {
+                importable = false;
+                reason = `直连域名超出单次导入上限 (${MAX_IMPORTABLE_DOMAINS})，已截断`;
+              }
+            }
+          } else if (targetUpper === 'REJECT' || targetUpper === 'REJECT-DROP' || targetUpper === 'PASS') {
+            mappedAction = 'reject';
+            importable = false;
+            reason = '暂不自动导入 REJECT/PASS 拦截规则，避免误阻断正常业务';
+          } else if (resolvedAsProxy) {
+            mappedAction = 'proxy';
+            importable = true;
+            const matchKindText: string = isExact ? '精确主机名，不含子域名' : '含子域名后缀';
+            reason = targetUpper === 'PROXY'
+              ? `可导入到“手动代理网站（${matchKindText}）”（标准 PROXY 策略将沿用当前所选节点，不静默切换出口）`
+              : `已按显式重映射（策略组「${targetRaw}」→ 跟随主节点）导入到“手动代理网站（${matchKindText}）”（不静默切换出口）`;
+            const existingDirectHit: boolean = isExact
+              ? (existingDirectExactSet.has(cleanDomain) || existingDirectSet.has(cleanDomain))
+              : (existingDirectSet.has(cleanDomain) || existingDirectExactSet.has(cleanDomain));
+            const sameFileDirectHit: boolean = isExact
+              ? seenDirectExact.has(cleanDomain)
+              : seenDirectSuffix.has(cleanDomain);
+            if (existingDirectHit) {
+              conflictsWithExisting = true;
+              conflictDetail = '与现有手动直连域名冲突';
+            } else if (sameFileDirectHit) {
+              conflictsWithExisting = true;
+              conflictDetail = '与同文件前面已出现的直连规则冲突（按先命中优先保留前者）';
+              importable = false;
+            }
+            const targetBucket: Array<string> = isExact ? importableProxyExactDomains : importableProxyDomains;
+            const seenSet: Set<string> = isExact ? seenProxyExact : seenProxySuffix;
+            const totalProxyCount: number = importableProxyDomains.length + importableProxyExactDomains.length;
+            if (importable && !seenSet.has(cleanDomain)) {
+              if (totalProxyCount < MAX_IMPORTABLE_DOMAINS) {
+                seenSet.add(cleanDomain);
+                targetBucket.push(cleanDomain);
+              } else {
+                importable = false;
+                reason = `代理域名超出单次导入上限 (${MAX_IMPORTABLE_DOMAINS})，已截断`;
+              }
+            }
+          } else if (remapChoice === 'skip') {
+            mappedAction = 'unsupported';
+            importable = false;
+            reason = `策略组「${targetRaw}」无法等效迁移，默认已跳过（如需导入请在预览中手动重映射为“跟随主节点”或“直连”）`;
+          } else if (unsupportedGroupNamesUpper.has(targetUpper)) {
+            mappedAction = 'unsupported';
+            importable = false;
+            reason = `目标策略组「${targetRaw}」属于暂不支持的组类型（如 relay），已拒绝映射`;
+          } else if (targetRaw.length > 0) {
+            mappedAction = 'unsupported';
+            importable = false;
+            reason = `未识别的目标策略「${targetRaw}」（既非 DIRECT/PROXY，也未显式重映射），已跳过`;
+          } else {
+            mappedAction = 'unsupported';
+            importable = false;
+            reason = '缺少目标动作，已跳过';
+          }
         }
       } else if (ruleType === 'MATCH' || ruleType === 'FINAL') {
         mappedAction = 'unsupported';
         importable = false;
-        reason = '暂不自动导入 MATCH/FINAL 兜底规则，防止静默改变默认出站策略';
+        reason = '暂不自动导入 MATCH/FINAL 默认规则，防止静默改变默认出站策略';
       } else if (ruleType === 'RULE-SET' || ruleType === 'SUB-RULE') {
         mappedAction = 'unsupported';
         importable = false;
@@ -654,6 +778,11 @@ export class AirportSubscriptionParser {
         break;
       }
     }
+    if (skippedRemappableGroupCount > 0) {
+      warnings.push(
+        `有 ${skippedRemappableGroupCount} 个 Clash 策略组因无法等效运行而默认跳过相关规则；可在下方按组显式选择“跟随主节点”或“直连”。`
+      );
+    }
     if (hasAutoProbeGroup) {
       warnings.push('检测到 Clash 自动测速/故障转移策略组：为保护续航，LinkFlow 不会自动启用后台定时测速或自动切换出口节点。');
     }
@@ -685,6 +814,7 @@ export class AirportSubscriptionParser {
       hasRules: hasRules,
       groups: groups,
       rules: rules,
+      rawRuleLines: preservedRawLines,
       importableDirectDomains: importableDirectDomains,
       importableProxyDomains: importableProxyDomains,
       importableDirectExactDomains: importableDirectExactDomains,
@@ -692,98 +822,6 @@ export class AirportSubscriptionParser {
       skippedRuleCount: skippedRuleCount,
       conflictCount: conflictCount,
       summaryZh: summaryParts.length > 0 ? summaryParts.join(' · ') : '未检测到 Clash 策略组或分流规则',
-      warnings: warnings
-    };
-  }
-
-  /**
-   * Re-evaluates conflict markers of a parsed ClashCompatibilityPreview against the user's
-   * live manual direct/proxy domains (both suffix and exact) without re-parsing the full YAML document.
-   */
-  public static reconcileClashCompatibilityWithExisting(
-    preview: ClashCompatibilityPreview,
-    existingDirectDomains: Array<string>,
-    existingProxyDomains: Array<string>,
-    existingDirectExactDomains: Array<string> = [],
-    existingProxyExactDomains: Array<string> = []
-  ): ClashCompatibilityPreview {
-    const existingDirectSet: Set<string> = new Set<string>();
-    for (let i = 0; i < existingDirectDomains.length; i++) {
-      const norm: string = existingDirectDomains[i].trim().toLowerCase().replace(/^\.+/, '');
-      if (norm.length > 0) {
-        existingDirectSet.add(norm);
-      }
-    }
-    for (let i = 0; i < existingDirectExactDomains.length; i++) {
-      const norm: string = existingDirectExactDomains[i].trim().toLowerCase().replace(/^\.+/, '');
-      if (norm.length > 0) {
-        existingDirectSet.add(norm);
-      }
-    }
-    const existingProxySet: Set<string> = new Set<string>();
-    for (let i = 0; i < existingProxyDomains.length; i++) {
-      const norm: string = existingProxyDomains[i].trim().toLowerCase().replace(/^\.+/, '');
-      if (norm.length > 0) {
-        existingProxySet.add(norm);
-      }
-    }
-    for (let i = 0; i < existingProxyExactDomains.length; i++) {
-      const norm: string = existingProxyExactDomains[i].trim().toLowerCase().replace(/^\.+/, '');
-      if (norm.length > 0) {
-        existingProxySet.add(norm);
-      }
-    }
-
-    const updatedRules: Array<ClashRulePreviewItem> = [];
-    let conflictCount: number = 0;
-    for (let i = 0; i < preview.rules.length; i++) {
-      const r: ClashRulePreviewItem = preview.rules[i];
-      let conflicts: boolean = r.conflictsWithExisting;
-      let detail: string = r.conflictDetail;
-      if (r.mappedAction === 'direct' && existingProxySet.has(r.pattern)) {
-        conflicts = true;
-        detail = '与您当前的手动代理域名冲突';
-      } else if (r.mappedAction === 'proxy' && existingDirectSet.has(r.pattern)) {
-        conflicts = true;
-        detail = '与您当前的手动直连域名冲突';
-      }
-      if (conflicts) {
-        conflictCount += 1;
-      }
-      updatedRules.push({
-        rawLine: r.rawLine,
-        ruleType: r.ruleType,
-        pattern: r.pattern,
-        target: r.target,
-        mappedAction: r.mappedAction,
-        importable: r.importable,
-        reason: r.reason,
-        conflictsWithExisting: conflicts,
-        conflictDetail: detail
-      });
-    }
-
-    const warnings: Array<string> = preview.warnings.slice();
-    if (conflictCount > 0 && preview.conflictCount === 0) {
-      warnings.push(`有 ${conflictCount} 条 Clash 域名规则与您现有的手动直连/代理域名存在冲突，请确认后再导入。`);
-    }
-
-    return {
-      hasProxyGroups: preview.hasProxyGroups,
-      hasRules: preview.hasRules,
-      groups: preview.groups.slice(),
-      rules: updatedRules,
-      importableDirectDomains: preview.importableDirectDomains.slice(),
-      importableProxyDomains: preview.importableProxyDomains.slice(),
-      importableDirectExactDomains: preview.importableDirectExactDomains !== undefined
-        ? preview.importableDirectExactDomains.slice()
-        : [],
-      importableProxyExactDomains: preview.importableProxyExactDomains !== undefined
-        ? preview.importableProxyExactDomains.slice()
-        : [],
-      skippedRuleCount: preview.skippedRuleCount,
-      conflictCount: conflictCount,
-      summaryZh: preview.summaryZh,
       warnings: warnings
     };
   }
@@ -815,26 +853,30 @@ export class AirportSubscriptionParser {
         return;
       }
       const lowerType: string = currentType.toLowerCase();
-      let importable: boolean = false;
+      const importable: boolean = false;
+      let requiresGroupRemap: boolean = false;
       let reason: string = '';
       if (lowerType === 'select') {
-        importable = true;
-        reason = '手动选择组：节点会导入到配置列表，不自动改变当前选中节点';
+        requiresGroupRemap = true;
+        reason = '策略组不会等效迁移（仅导入其中节点，默认跳过指向此组的规则）；如需导入请显式重映射';
       } else if (lowerType === 'url-test' || lowerType === 'fallback' || lowerType === 'load-balance') {
-        importable = true;
-        reason = `${lowerType} 策略组：节点可导入，但不自动开启后台周期测速以保护续航`;
+        requiresGroupRemap = true;
+        reason = `${lowerType} 策略组不会等效迁移（不开启后台自动测速/切换，默认跳过规则）；如需导入请显式重映射`;
       } else if (lowerType === 'relay') {
-        importable = false;
-        reason = '暂不支持链式转发策略组 (relay)，已跳过';
+        requiresGroupRemap = false;
+        reason = '暂不支持链式转发策略组 (relay)，不可重映射并已跳过';
       } else {
-        importable = false;
-        reason = `暂不支持 ${currentType.length > 0 ? currentType : '未知'} 策略组类型`;
+        requiresGroupRemap = false;
+        reason = `暂不支持 ${currentType.length > 0 ? currentType : '未知'} 策略组类型，已跳过`;
       }
       groups.push({
         name: Sanitizer.redactText(currentName).substring(0, 48),
         groupType: currentType.length > 0 ? currentType : 'unknown',
         memberCount: currentMembers,
         importable: importable,
+        requiresGroupRemap: requiresGroupRemap,
+        defaultRemap: 'skip',
+        appliedRemap: 'skip',
         reason: reason
       });
       currentName = '';

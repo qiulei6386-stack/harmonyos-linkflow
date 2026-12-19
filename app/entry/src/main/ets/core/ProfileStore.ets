@@ -47,11 +47,15 @@ export interface StoredProfileMeta {
   createdAtMs: number;
   updatedAtMs: number;
   lastUsedAtMs: number;
-  /** Latest real verified latency in ms, or -1 if never verified / unreachable. */
+  /** Latest real verified tunnel latency in ms, or -1 if never verified via real tunnel. */
   lastVerifiedLatencyMs: number;
   isFavorite?: boolean;
   lastLatencyCheckedAtMs?: number;
   lastLatencyReachable?: boolean | null;
+  /** Latest TCP port handshake latency in ms, or -1 if untested/unreachable. NEVER implies proxy/tunnel usability. */
+  lastTcpLatencyMs?: number;
+  lastTcpCheckedAtMs?: number;
+  lastTcpReachable?: boolean | null;
   transportType?: ProxyTransportType;
   wsMaxEarlyData?: number;
   wsEarlyDataHeaderName?: string;
@@ -80,6 +84,8 @@ export interface StoredSubscriptionMeta {
   hasSavedUrlInVault: boolean;
   lastUpdatedAtMs: number;
   nodeCount: number;
+  /** Monotonic revision incremented on every subscription commit or auto-refresh setting change. */
+  revision?: number;
   uploadBytes?: number;
   downloadBytes?: number;
   totalBytes?: number;
@@ -89,6 +95,21 @@ export interface StoredSubscriptionMeta {
   lastAutoRefreshAttemptAtMs?: number;
   /** Timestamp of the most recent successful foreground or manual refresh check (even when 0 nodes changed). */
   lastAutoRefreshCheckedAtMs?: number;
+}
+
+export interface SubscriptionRefreshValidation {
+  valid: boolean;
+  reasonCode: string;
+  reasonZh: string;
+  currentRevision: number;
+}
+
+export interface ProfileTransactionCheckpoint {
+  selectedProfileId: string;
+  profiles: Array<StoredProfileMeta>;
+  subscriptions: Array<StoredSubscriptionMeta>;
+  profileSecrets: Map<string, AuthorizedOutboundProfile>;
+  subscriptionUrls: Map<string, string>;
 }
 
 export interface SubscriptionRefreshDiff {
@@ -265,7 +286,8 @@ export class ProfileStore {
     const out: Array<StoredProfileMeta> = [];
     for (let i = 0; i < this.profiles.length; i++) {
       const p: StoredProfileMeta = this.profiles[i];
-      if (availableOnly && p.lastVerifiedLatencyMs <= 0) {
+      const tcpLat: number = p.lastTcpLatencyMs !== undefined ? p.lastTcpLatencyMs : -1;
+      if (availableOnly && p.lastVerifiedLatencyMs <= 0 && tcpLat <= 0) {
         continue;
       }
       if (normQuery.length > 0) {
@@ -296,8 +318,14 @@ export class ProfileStore {
         if (aFav !== bFav) {
           return bFav - aFav;
         }
-        const la: number = a.lastVerifiedLatencyMs > 0 ? a.lastVerifiedLatencyMs : 9999999;
-        const lb: number = b.lastVerifiedLatencyMs > 0 ? b.lastVerifiedLatencyMs : 9999999;
+        const aTcp: number = a.lastTcpLatencyMs !== undefined ? a.lastTcpLatencyMs : -1;
+        const bTcp: number = b.lastTcpLatencyMs !== undefined ? b.lastTcpLatencyMs : -1;
+        const la: number = a.lastVerifiedLatencyMs > 0
+          ? a.lastVerifiedLatencyMs
+          : (aTcp > 0 ? aTcp : 9999999);
+        const lb: number = b.lastVerifiedLatencyMs > 0
+          ? b.lastVerifiedLatencyMs
+          : (bTcp > 0 ? bTcp : 9999999);
         return la - lb;
       });
     } else {
@@ -494,6 +522,7 @@ export class ProfileStore {
         hasSavedUrlInVault: s.hasSavedUrlInVault,
         lastUpdatedAtMs: s.lastUpdatedAtMs,
         nodeCount: s.nodeCount,
+        revision: s.revision !== undefined && s.revision > 0 ? s.revision : 1,
         uploadBytes: s.uploadBytes,
         downloadBytes: s.downloadBytes,
         totalBytes: s.totalBytes,
@@ -517,6 +546,136 @@ export class ProfileStore {
       }
     }
     return null;
+  }
+
+  /**
+   * Re-verifies that a subscription source still exists, matches the expected revision & saved URL,
+   * and (for auto-refresh checks) still has auto-refresh enabled.
+   * Called right after async HTTPS fetch completes AND right before confirming a refresh commit
+   * so deleted/edited/disabled subscriptions never overwrite state or resurrect removed entries.
+   */
+  public verifySubscriptionForRefresh(
+    sourceId: string,
+    expectedRevision: number,
+    expectedUrl: string,
+    requireAutoRefreshEnabled: boolean
+  ): SubscriptionRefreshValidation {
+    const sub: StoredSubscriptionMeta | null = this.getSubscriptionMeta(sourceId);
+    if (sub === null) {
+      return {
+        valid: false,
+        reasonCode: 'ERR_SUBSCRIPTION_DELETED',
+        reasonZh: '该订阅已被删除，本次更新预览已作废，不会重建已删除配置。',
+        currentRevision: 0
+      };
+    }
+    const curRev: number = sub.revision !== undefined && sub.revision > 0 ? sub.revision : 1;
+    if (expectedRevision > 0 && curRev !== expectedRevision) {
+      return {
+        valid: false,
+        reasonCode: 'ERR_SUBSCRIPTION_REVISION_CHANGED',
+        reasonZh: '该订阅在拉取或确认期间已被修改，本次旧预览已失效，请重新检查更新。',
+        currentRevision: curRev
+      };
+    }
+    if (requireAutoRefreshEnabled && sub.autoRefreshEnabled !== true) {
+      return {
+        valid: false,
+        reasonCode: 'ERR_SUBSCRIPTION_AUTO_REFRESH_DISABLED',
+        reasonZh: '已关闭该订阅的前台自动检查更新，本次自动更新预览已取消。',
+        currentRevision: curRev
+      };
+    }
+    if (expectedUrl.length > 0) {
+      const currentUrl: string | null = this.loadSubscriptionUrlFromVault(sourceId);
+      if (currentUrl === null || currentUrl !== expectedUrl) {
+        return {
+          valid: false,
+          reasonCode: 'ERR_SUBSCRIPTION_URL_CHANGED',
+          reasonZh: '该订阅的更新地址已被更改或清除，本次旧预览已作废。',
+          currentRevision: curRev
+        };
+      }
+    }
+    return {
+      valid: true,
+      reasonCode: '',
+      reasonZh: '',
+      currentRevision: curRev
+    };
+  }
+
+  /**
+   * Captures a complete recoverable snapshot of profiles, subscriptions, selectedProfileId,
+   * and vault secrets/URLs so a multi-store import (e.g. nodes + Clash domain rules) can roll back
+   * 100% atomically if the secondary store write fails.
+   */
+  public captureTransactionCheckpoint(): ProfileTransactionCheckpoint {
+    const profilesSnap: Array<StoredProfileMeta> = [];
+    const secretsSnap: Map<string, AuthorizedOutboundProfile> = new Map<string, AuthorizedOutboundProfile>();
+    for (let i = 0; i < this.profiles.length; i++) {
+      const meta: StoredProfileMeta = this.profiles[i];
+      profilesSnap.push(this.cloneMeta(meta));
+      const resolved: ResolvedProfileResult = this.resolveProfileForConnect(meta.profileId);
+      if (resolved.ok && resolved.profile !== null) {
+        secretsSnap.set(meta.profileId, resolved.profile);
+      }
+    }
+    const subsSnap: Array<StoredSubscriptionMeta> = this.listSubscriptions();
+    const urlsSnap: Map<string, string> = new Map<string, string>();
+    for (let i = 0; i < subsSnap.length; i++) {
+      const sid: string = subsSnap[i].sourceId;
+      const savedUrl: string | null = this.loadSubscriptionUrlFromVault(sid);
+      if (savedUrl !== null && savedUrl.length > 0) {
+        urlsSnap.set(sid, savedUrl);
+      }
+    }
+    return {
+      selectedProfileId: this.selectedProfileId,
+      profiles: profilesSnap,
+      subscriptions: subsSnap,
+      profileSecrets: secretsSnap,
+      subscriptionUrls: urlsSnap
+    };
+  }
+
+  /**
+   * Restores metadata AND SecureCredentialVault secrets/URLs to a previously captured checkpoint.
+   * Deletes any newly created vault entries and restores all prior secrets and metadata atomically.
+   */
+  public rollbackTransactionCheckpoint(cp: ProfileTransactionCheckpoint): boolean {
+    const prevProfileIds: Set<string> = new Set<string>();
+    for (let i = 0; i < cp.profiles.length; i++) {
+      prevProfileIds.add(cp.profiles[i].profileId);
+    }
+    for (let i = 0; i < this.profiles.length; i++) {
+      const curId: string = this.profiles[i].profileId;
+      if (!prevProfileIds.has(curId)) {
+        this.vault.deleteProfileSecret(curId);
+      }
+    }
+    cp.profileSecrets.forEach((profile: AuthorizedOutboundProfile, pid: string) => {
+      this.vault.saveProfileSecret(pid, profile);
+    });
+
+    const prevSubIds: Set<string> = new Set<string>();
+    for (let i = 0; i < cp.subscriptions.length; i++) {
+      prevSubIds.add(cp.subscriptions[i].sourceId);
+    }
+    for (let i = 0; i < this.subscriptions.length; i++) {
+      const curSid: string = this.subscriptions[i].sourceId;
+      if (!prevSubIds.has(curSid)) {
+        this.vault.deleteSubscriptionUrl(curSid);
+      }
+    }
+    cp.subscriptionUrls.forEach((url: string, sid: string) => {
+      this.vault.saveSubscriptionUrl(sid, url);
+    });
+
+    this.profiles = cp.profiles.map((m: StoredProfileMeta) => this.cloneMeta(m));
+    this.subscriptions = cp.subscriptions.slice();
+    this.selectedProfileId = cp.selectedProfileId;
+    return this.persist();
   }
 
   public getExistingDedupHashes(): Set<string> {
@@ -661,7 +820,9 @@ export class ProfileStore {
     saveUrlForRefresh: boolean,
     candidates: Array<ParsedProfileCandidate>,
     existingSourceId: string = '',
-    quotaInfo?: SubscriptionQuotaInfo
+    quotaInfo?: SubscriptionQuotaInfo,
+    expectedRevision: number = 0,
+    requireExistingSource: boolean = false
   ): ProfileMutationResult {
     const urlCheck = ProfileImportParser.validateSubscriptionUrl(httpsUrl);
     if (!urlCheck.valid) {
@@ -701,6 +862,41 @@ export class ProfileStore {
     const now: number = Date.now();
     const sourceId: string = existingSourceId.length > 0 ? existingSourceId : this.nextSourceId(now);
     const isExistingSource: boolean = existingSourceId.length > 0;
+
+    let priorSubRecord: StoredSubscriptionMeta | null = null;
+    for (let i = 0; i < this.subscriptions.length; i++) {
+      if (this.subscriptions[i].sourceId === sourceId) {
+        priorSubRecord = this.subscriptions[i];
+        break;
+      }
+    }
+    if (requireExistingSource) {
+      if (!isExistingSource || priorSubRecord === null) {
+        return {
+          ok: false,
+          importedCount: 0,
+          updatedCount: 0,
+          skippedDuplicateCount: 0,
+          selectedProfileId: this.selectedProfileId,
+          errorCode: 'ERR_SUBSCRIPTION_DELETED',
+          errorMessage: '该订阅已被删除，已中止提交并避免重建已删除的订阅。'
+        };
+      }
+      const priorRev: number = priorSubRecord.revision !== undefined && priorSubRecord.revision > 0
+        ? priorSubRecord.revision
+        : 1;
+      if (expectedRevision > 0 && priorRev !== expectedRevision) {
+        return {
+          ok: false,
+          importedCount: 0,
+          updatedCount: 0,
+          skippedDuplicateCount: 0,
+          selectedProfileId: this.selectedProfileId,
+          errorCode: 'ERR_SUBSCRIPTION_REVISION_CHANGED',
+          errorMessage: '该订阅在预览期间已发生变化，请重新检查更新后再确认。'
+        };
+      }
+    }
 
     // 1. Back up prior subscription URL and ALL prior node secrets for this source BEFORE mutating vault
     const priorSubUrl: string | null = isExistingSource ? this.loadSubscriptionUrlFromVault(sourceId) : null;
@@ -809,6 +1005,9 @@ export class ProfileStore {
         refreshed.isFavorite = prior.isFavorite === true;
         refreshed.lastLatencyCheckedAtMs = prior.lastLatencyCheckedAtMs ?? 0;
         refreshed.lastLatencyReachable = prior.lastLatencyReachable ?? null;
+        refreshed.lastTcpLatencyMs = prior.lastTcpLatencyMs ?? -1;
+        refreshed.lastTcpCheckedAtMs = prior.lastTcpCheckedAtMs ?? 0;
+        refreshed.lastTcpReachable = prior.lastTcpReachable ?? null;
         nextProfiles.push(refreshed);
         updatedCount += 1;
       } else {
@@ -834,16 +1033,18 @@ export class ProfileStore {
     let priorAutoRefreshEnabled: boolean = false;
     let priorAutoRefreshIntervalHours: number = 24;
     let priorLastAutoRefreshAttemptAtMs: number = 0;
-    for (let i = 0; i < this.subscriptions.length; i++) {
-      if (this.subscriptions[i].sourceId === sourceId) {
-        priorAutoRefreshEnabled = this.subscriptions[i].autoRefreshEnabled === true;
-        priorAutoRefreshIntervalHours = this.subscriptions[i].autoRefreshIntervalHours !== undefined &&
-          this.subscriptions[i].autoRefreshIntervalHours > 0
-          ? this.subscriptions[i].autoRefreshIntervalHours
-          : 24;
-        priorLastAutoRefreshAttemptAtMs = this.subscriptions[i].lastAutoRefreshAttemptAtMs ?? 0;
-        break;
-      }
+    let nextRevision: number = 1;
+    if (priorSubRecord !== null) {
+      priorAutoRefreshEnabled = priorSubRecord.autoRefreshEnabled === true;
+      priorAutoRefreshIntervalHours = priorSubRecord.autoRefreshIntervalHours !== undefined &&
+        priorSubRecord.autoRefreshIntervalHours > 0
+        ? priorSubRecord.autoRefreshIntervalHours
+        : 24;
+      priorLastAutoRefreshAttemptAtMs = priorSubRecord.lastAutoRefreshAttemptAtMs ?? 0;
+      const curRev: number = priorSubRecord.revision !== undefined && priorSubRecord.revision > 0
+        ? priorSubRecord.revision
+        : 1;
+      nextRevision = curRev + 1;
     }
 
     const safeSubName: string = ProfileImportParser.sanitizeDisplayName(
@@ -857,6 +1058,7 @@ export class ProfileStore {
       hasSavedUrlInVault: saveUrlForRefresh,
       lastUpdatedAtMs: now,
       nodeCount: importedCount + updatedCount,
+      revision: nextRevision,
       autoRefreshEnabled: saveUrlForRefresh ? priorAutoRefreshEnabled : false,
       autoRefreshIntervalHours: priorAutoRefreshIntervalHours,
       lastAutoRefreshAttemptAtMs: priorLastAutoRefreshAttemptAtMs,
@@ -937,19 +1139,22 @@ export class ProfileStore {
     intervalHours?: number
   ): boolean {
     for (let i = 0; i < this.subscriptions.length; i++) {
-      if (this.subscriptions[i].sourceId === sourceId) {
-        if (enabled && !this.subscriptions[i].hasSavedUrlInVault) {
+      const subItem: StoredSubscriptionMeta = this.subscriptions[i];
+      if (subItem.sourceId === sourceId) {
+        if (enabled && !subItem.hasSavedUrlInVault) {
           return false;
         }
-        this.subscriptions[i].autoRefreshEnabled = enabled;
+        subItem.autoRefreshEnabled = enabled;
+        const curRev: number = subItem.revision !== undefined && subItem.revision > 0 ? subItem.revision : 1;
+        subItem.revision = curRev + 1;
         if (intervalHours !== undefined && Number.isFinite(intervalHours) && intervalHours >= 1) {
           const clamped: number = Math.min(168, Math.max(1, Math.floor(intervalHours)));
-          this.subscriptions[i].autoRefreshIntervalHours = clamped;
+          subItem.autoRefreshIntervalHours = clamped;
         } else if (
-          this.subscriptions[i].autoRefreshIntervalHours === undefined ||
-          (this.subscriptions[i].autoRefreshIntervalHours as number) < 1
+          subItem.autoRefreshIntervalHours === undefined ||
+          subItem.autoRefreshIntervalHours < 1
         ) {
-          this.subscriptions[i].autoRefreshIntervalHours = 24;
+          subItem.autoRefreshIntervalHours = 24;
         }
         return this.persist();
       }
@@ -1056,9 +1261,45 @@ export class ProfileStore {
   }
 
   /**
-   * Records an on-demand latency check result (reachable latencyMs > 0 OR unreachable/unknown latencyMs <= 0).
+   * Records a TCP port handshake probe result ONLY into the separate TCP latency fields
+   * (`lastTcpLatencyMs` / `lastTcpCheckedAtMs` / `lastTcpReachable`).
+   * NEVER writes `lastVerifiedLatencyMs`, preserving strict honesty between TCP port reachability
+   * and real end-to-end tunnel verification.
    */
-  public recordLatencyCheckResult(profileId: string, latencyMs: number, checkedAtMs: number = Date.now()): boolean {
+  public recordTcpLatencyCheckResult(
+    profileId: string,
+    latencyMs: number,
+    checkedAtMs: number = Date.now()
+  ): boolean {
+    const idx: number = this.findProfileIndex(profileId);
+    if (idx < 0) {
+      return false;
+    }
+    if (latencyMs > 0) {
+      this.profiles[idx].lastTcpLatencyMs = Math.round(latencyMs);
+      this.profiles[idx].lastTcpReachable = true;
+    } else {
+      this.profiles[idx].lastTcpLatencyMs = -1;
+      this.profiles[idx].lastTcpReachable = false;
+    }
+    this.profiles[idx].lastTcpCheckedAtMs = checkedAtMs;
+    this.profiles[idx].updatedAtMs = checkedAtMs;
+    return this.persist();
+  }
+
+  /**
+   * Records an on-demand latency check result. Defaults to `kind = 'tcp'` so raw TCP handshake
+   * probes NEVER overwrite real tunnel-verified `lastVerifiedLatencyMs`.
+   */
+  public recordLatencyCheckResult(
+    profileId: string,
+    latencyMs: number,
+    checkedAtMs: number = Date.now(),
+    kind: 'tcp' | 'tunnel_verified' = 'tcp'
+  ): boolean {
+    if (kind === 'tcp') {
+      return this.recordTcpLatencyCheckResult(profileId, latencyMs, checkedAtMs);
+    }
     const idx: number = this.findProfileIndex(profileId);
     if (idx < 0) {
       return false;
@@ -1078,14 +1319,21 @@ export class ProfileStore {
   public clearAllLatencyHistory(): boolean {
     let changed: boolean = false;
     for (let i = 0; i < this.profiles.length; i++) {
+      const p: StoredProfileMeta = this.profiles[i];
       if (
-        this.profiles[i].lastVerifiedLatencyMs !== -1 ||
-        (this.profiles[i].lastLatencyCheckedAtMs ?? 0) > 0 ||
-        this.profiles[i].lastLatencyReachable !== null
+        p.lastVerifiedLatencyMs !== -1 ||
+        (p.lastLatencyCheckedAtMs ?? 0) > 0 ||
+        p.lastLatencyReachable !== null ||
+        (p.lastTcpLatencyMs ?? -1) !== -1 ||
+        (p.lastTcpCheckedAtMs ?? 0) > 0 ||
+        (p.lastTcpReachable ?? null) !== null
       ) {
-        this.profiles[i].lastVerifiedLatencyMs = -1;
-        this.profiles[i].lastLatencyCheckedAtMs = 0;
-        this.profiles[i].lastLatencyReachable = null;
+        p.lastVerifiedLatencyMs = -1;
+        p.lastLatencyCheckedAtMs = 0;
+        p.lastLatencyReachable = null;
+        p.lastTcpLatencyMs = -1;
+        p.lastTcpCheckedAtMs = 0;
+        p.lastTcpReachable = null;
         changed = true;
       }
     }
@@ -1418,6 +1666,9 @@ export class ProfileStore {
       isFavorite: false,
       lastLatencyCheckedAtMs: 0,
       lastLatencyReachable: null,
+      lastTcpLatencyMs: -1,
+      lastTcpCheckedAtMs: 0,
+      lastTcpReachable: null,
       transportType: p.transport !== undefined ? p.transport.type : 'tcp',
       wsMaxEarlyData: p.transport !== undefined ? p.transport.maxEarlyData : undefined,
       wsEarlyDataHeaderName: p.transport !== undefined ? p.transport.earlyDataHeaderName : undefined,
@@ -1476,6 +1727,9 @@ export class ProfileStore {
       isFavorite: m.isFavorite === true,
       lastLatencyCheckedAtMs: m.lastLatencyCheckedAtMs ?? 0,
       lastLatencyReachable: m.lastLatencyReachable ?? null,
+      lastTcpLatencyMs: m.lastTcpLatencyMs ?? -1,
+      lastTcpCheckedAtMs: m.lastTcpCheckedAtMs ?? 0,
+      lastTcpReachable: m.lastTcpReachable ?? null,
       transportType: m.transportType,
       wsMaxEarlyData: m.wsMaxEarlyData,
       wsEarlyDataHeaderName: m.wsEarlyDataHeaderName,

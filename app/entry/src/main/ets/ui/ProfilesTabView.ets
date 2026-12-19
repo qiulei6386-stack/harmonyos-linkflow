@@ -1,6 +1,9 @@
 import type {
   ClashCompatibilityPreview,
   ClashGroupPreviewItem,
+  ClashGroupRemapChoice,
+  ClashGroupRemapEntry,
+  ClashRuleCommitPayload,
   ClashRulePreviewItem
 } from '../core/AirportSubscriptionParser';
 import type { AppThemeMode } from '../core/AppSettingsStore';
@@ -62,6 +65,8 @@ export struct ProfilesTabView {
   @Prop existingDedupHashes: Array<string> = [];
   @Prop existingDirectDomains: Array<string> = [];
   @Prop existingProxyDomains: Array<string> = [];
+  @Prop existingDirectExactDomains: Array<string> = [];
+  @Prop existingProxyExactDomains: Array<string> = [];
 
   onSearchChange: (q: string) => void = () => {};
   onCycleSortMode: () => void = () => {};
@@ -89,7 +94,11 @@ export struct ProfilesTabView {
   onRequestQrScan: (
     onResult: (ok: boolean, canceled: boolean, rawText: string, errMsg: string) => void
   ) => void = () => {};
-  onCommitParsedCandidates: (candidates: Array<ParsedProfileCandidate>, sourceKind: ImportSourceKind) => boolean = () => false;
+  onCommitParsedCandidates: (
+    candidates: Array<ParsedProfileCandidate>,
+    sourceKind: ImportSourceKind,
+    clashRules?: ClashRuleCommitPayload
+  ) => boolean = () => false;
   onFetchAndPreviewSubscription: (
     url: string,
     subName: string,
@@ -107,7 +116,8 @@ export struct ProfilesTabView {
     httpsUrl: string,
     saveUrlForRefresh: boolean,
     candidates: Array<ParsedProfileCandidate>,
-    quotaInfo?: SubscriptionQuotaInfo
+    quotaInfo?: SubscriptionQuotaInfo,
+    clashRules?: ClashRuleCommitPayload
   ) => boolean = () => false;
 
   // Request-versioned preview guard preventing A-slow B-fast cross-source contamination
@@ -121,6 +131,7 @@ export struct ProfilesTabView {
   @State private saveSubUrlInVault: boolean = false;
   // Default FALSE: never auto-import Clash domain rules unless user explicitly opts in
   @State private importClashRulesOptIn: boolean = false;
+  @State private clashGroupRemaps: Array<ClashGroupRemapEntry> = [];
   @State private pendingHttpsUrl: string = '';
   @State private pendingQuotaInfo: SubscriptionQuotaInfo | undefined = undefined;
   @State private resolvedSaveKind: ImportSourceKind = 'single_uri';
@@ -199,6 +210,7 @@ export struct ProfilesTabView {
     this.subNameInput = '';
     this.saveSubUrlInVault = false;
     this.importClashRulesOptIn = false;
+    this.clashGroupRemaps = [];
     this.pendingHttpsUrl = '';
     this.pendingQuotaInfo = undefined;
     this.resolvedSaveKind = 'single_uri';
@@ -317,6 +329,32 @@ export struct ProfilesTabView {
     return out;
   }
 
+  private setClashGroupRemap(groupName: string, remap: ClashGroupRemapChoice): void {
+    const keyUpper: string = groupName.trim().toUpperCase();
+    const next: Array<ClashGroupRemapEntry> = [];
+    let replaced: boolean = false;
+    for (let i = 0; i < this.clashGroupRemaps.length; i++) {
+      const item: ClashGroupRemapEntry = this.clashGroupRemaps[i];
+      if (item.groupName.trim().toUpperCase() === keyUpper) {
+        next.push({ groupName: groupName, remap: remap });
+        replaced = true;
+      } else {
+        next.push(item);
+      }
+    }
+    if (!replaced) {
+      next.push({ groupName: groupName, remap: remap });
+    }
+    this.clashGroupRemaps = next;
+  }
+
+  private getAppliedClashGroupRemap(grp: ClashGroupPreviewItem): ClashGroupRemapChoice {
+    if (grp.appliedRemap !== undefined) {
+      return grp.appliedRemap;
+    }
+    return grp.defaultRemap !== undefined ? grp.defaultRemap : 'skip';
+  }
+
   private getReconciledClashCompatibility(): ClashCompatibilityPreview | null {
     if (this.previewResult === null || this.previewResult.clashCompatibility === undefined) {
       return null;
@@ -328,7 +366,10 @@ export struct ProfilesTabView {
     return ProfileImportParser.reconcileClashCompatibilityWithExisting(
       compat,
       this.existingDirectDomains,
-      this.existingProxyDomains
+      this.existingProxyDomains,
+      this.existingDirectExactDomains,
+      this.existingProxyExactDomains,
+      this.clashGroupRemaps
     );
   }
 
@@ -426,11 +467,13 @@ export struct ProfilesTabView {
   }
 
   private signalBarCount(item: StoredProfileMeta): number {
-    if (item.lastVerifiedLatencyMs > 0) {
-      if (item.lastVerifiedLatencyMs <= 160) {
+    const tcpMs: number = item.lastTcpLatencyMs !== undefined ? item.lastTcpLatencyMs : -1;
+    const ms: number = item.lastVerifiedLatencyMs > 0 ? item.lastVerifiedLatencyMs : tcpMs;
+    if (ms > 0) {
+      if (ms <= 160) {
         return 3;
       }
-      if (item.lastVerifiedLatencyMs <= 360) {
+      if (ms <= 360) {
         return 2;
       }
       return 1;
@@ -446,10 +489,50 @@ export struct ProfilesTabView {
       }
       return p.warnAmber;
     }
-    if (item.lastLatencyReachable === false) {
+    const tcpMs: number = item.lastTcpLatencyMs !== undefined ? item.lastTcpLatencyMs : -1;
+    if (tcpMs > 0) {
+      return p.glowBlue;
+    }
+    if (item.lastTcpReachable === false || item.lastLatencyReachable === false) {
       return p.errorRed;
     }
     return p.borderSubtle;
+  }
+
+  private formatNodeLatencyPrimary(item: StoredProfileMeta): string {
+    if (this.checkingLatencyProfileId === item.profileId) {
+      return '检测中';
+    }
+    if (item.lastVerifiedLatencyMs > 0) {
+      return `已验证 ${item.lastVerifiedLatencyMs}ms`;
+    }
+    const tcpMs: number = item.lastTcpLatencyMs !== undefined ? item.lastTcpLatencyMs : -1;
+    if (tcpMs > 0) {
+      return `TCP ${tcpMs}ms`;
+    }
+    if (item.lastTcpReachable === false) {
+      return 'TCP 不可达';
+    }
+    if (item.lastLatencyReachable === false) {
+      return '不可达';
+    }
+    return '未知';
+  }
+
+  private formatNodeLatencySecondary(item: StoredProfileMeta): string {
+    const tcpMs: number = item.lastTcpLatencyMs !== undefined ? item.lastTcpLatencyMs : -1;
+    const tcpTs: number = item.lastTcpCheckedAtMs !== undefined ? item.lastTcpCheckedAtMs : 0;
+    const verTs: number = item.lastLatencyCheckedAtMs !== undefined ? item.lastLatencyCheckedAtMs : 0;
+    if (item.lastVerifiedLatencyMs > 0 && tcpMs > 0) {
+      return `TCP ${tcpMs}ms · ${this.formatLatencyCheckedTime(Math.max(verTs, tcpTs))}`;
+    }
+    if (item.lastVerifiedLatencyMs > 0) {
+      return `实测通道 · ${this.formatLatencyCheckedTime(verTs)}`;
+    }
+    if (tcpMs > 0) {
+      return `仅端口 · ${this.formatLatencyCheckedTime(tcpTs)}`;
+    }
+    return this.formatLatencyCheckedTime(tcpTs > verTs ? tcpTs : verTs);
   }
 
   private triggerQrScanFromPanel(): void {
@@ -536,6 +619,8 @@ export struct ProfilesTabView {
     this.pendingQuotaInfo = undefined;
     this.resolvedSaveKind = preview.sourceKind;
     this.pendingHttpsUrl = '';
+    this.clashGroupRemaps = [];
+    this.importClashRulesOptIn = false;
     this.previewResult = preview;
     if (preview.valid) {
       const fmtNote: string = preview.detectedFormatLabel !== undefined && preview.detectedFormatLabel.length > 0
@@ -555,6 +640,8 @@ export struct ProfilesTabView {
     const reqToken: ImportRequestToken = this.previewGuard.beginAsyncRequest();
     this.localFetchInFlight = true;
     this.pendingQuotaInfo = undefined;
+    this.clashGroupRemaps = [];
+    this.importClashRulesOptIn = false;
     this.importFeedback = `正在单次读取 ${maskedHost} 的 HTTPS 订阅（不跟随跳转）…`;
     this.importFeedbackError = false;
     this.previewResult = null;
@@ -590,6 +677,8 @@ export struct ProfilesTabView {
           'https_subscription',
           this.buildExistingHashSet()
         );
+        this.clashGroupRemaps = [];
+        this.importClashRulesOptIn = false;
         this.previewResult = preview;
         if (preview.valid) {
           const fmtNote: string = preview.detectedFormatLabel !== undefined && preview.detectedFormatLabel.length > 0
@@ -688,6 +777,19 @@ export struct ProfilesTabView {
     const shouldImportClashRules: boolean = this.importClashRulesOptIn &&
       clashCompat !== null &&
       (clashCompat.importableDirectDomains.length > 0 || clashCompat.importableProxyDomains.length > 0 || hasExactClash);
+    let clashPayload: ClashRuleCommitPayload | undefined = undefined;
+    if (shouldImportClashRules && clashCompat !== null) {
+      clashPayload = {
+        directDomains: clashCompat.importableDirectDomains.slice(),
+        proxyDomains: clashCompat.importableProxyDomains.slice(),
+        directExactDomains: clashCompat.importableDirectExactDomains !== undefined
+          ? clashCompat.importableDirectExactDomains.slice()
+          : [],
+        proxyExactDomains: clashCompat.importableProxyExactDomains !== undefined
+          ? clashCompat.importableProxyExactDomains.slice()
+          : []
+      };
+    }
     let ok: boolean = false;
     if (this.resolvedSaveKind === 'https_subscription' && this.pendingHttpsUrl.length > 0) {
       ok = this.onCommitSubscriptionCandidates(
@@ -695,22 +797,24 @@ export struct ProfilesTabView {
         this.pendingHttpsUrl,
         this.saveSubUrlInVault,
         this.previewResult.candidates,
-        this.pendingQuotaInfo
+        this.pendingQuotaInfo,
+        clashPayload
       );
     } else {
-      ok = this.onCommitParsedCandidates(this.previewResult.candidates, this.resolvedSaveKind);
+      ok = this.onCommitParsedCandidates(
+        this.previewResult.candidates,
+        this.resolvedSaveKind,
+        clashPayload
+      );
     }
     if (ok) {
-      if (shouldImportClashRules && clashCompat !== null) {
-        this.onImportClashCompatibleRules(
-          clashCompat.importableDirectDomains,
-          clashCompat.importableProxyDomains,
-          clashCompat.importableDirectExactDomains !== undefined ? clashCompat.importableDirectExactDomains : [],
-          clashCompat.importableProxyExactDomains !== undefined ? clashCompat.importableProxyExactDomains : []
-        );
-      }
       this.clearImportForm();
       this.onToggleImportModal(false);
+    } else {
+      this.importFeedback = clashPayload !== undefined
+        ? '保存节点或 Clash 网站规则失败，已完整回滚原配置，未留存部分导入数据。'
+        : '保存配置失败，已保留原配置。';
+      this.importFeedbackError = true;
     }
   }
 
@@ -745,7 +849,7 @@ export struct ProfilesTabView {
         .height(6)
         .borderRadius(1.5)
         .backgroundColor(
-          this.signalBarCount(item) >= 1 || item.lastLatencyReachable === false
+          this.signalBarCount(item) >= 1 || item.lastTcpReachable === false || item.lastLatencyReachable === false
             ? this.signalActiveColor(item)
             : this.palette().borderSubtle
         )
@@ -1249,12 +1353,70 @@ export struct ProfilesTabView {
                   .width('100%')
 
                 ForEach(this.getReconciledClashGroups(), (grp: ClashGroupPreviewItem, gIdx: number) => {
-                  Text(`• 分组「${grp.name}」(${grp.groupType}，${grp.memberCount} 项)：${grp.reason}`)
-                    .fontSize(10)
-                    .lineHeight(15)
-                    .fontColor(grp.importable ? this.palette().textSecondary : this.palette().warnAmber)
-                    .width('100%')
-                }, (grp: ClashGroupPreviewItem, gIdx: number) => `cgrp_${gIdx}_${grp.name}`)
+                  Column({ space: 4 }) {
+                    Text(`• 分组「${grp.name}」(${grp.groupType}，${grp.memberCount} 项)：${grp.reason}`)
+                      .fontSize(10)
+                      .lineHeight(15)
+                      .fontColor(grp.requiresGroupRemap === true && this.getAppliedClashGroupRemap(grp) !== 'skip'
+                        ? this.palette().glowBlue
+                        : this.palette().warnAmber)
+                      .width('100%')
+
+                    if (grp.requiresGroupRemap === true) {
+                      Row({ space: 6 }) {
+                        Button('跳过')
+                          .constraintSize({ minHeight: 32 })
+                          .fontSize(10)
+                          .fontWeight(this.getAppliedClashGroupRemap(grp) === 'skip' ? 600 : FontWeight.Normal)
+                          .fontColor(this.getAppliedClashGroupRemap(grp) === 'skip'
+                            ? this.palette().textOnAccent
+                            : this.palette().textSecondary)
+                          .backgroundColor(this.getAppliedClashGroupRemap(grp) === 'skip'
+                            ? this.palette().buttonBlue
+                            : this.palette().bgCardSubtle)
+                          .borderRadius(ThemeMetrics.PILL_RADIUS)
+                          .accessibilityText(`将策略组 ${grp.name} 设为跳过`)
+                          .onClick(() => {
+                            this.setClashGroupRemap(grp.name, 'skip');
+                          })
+
+                        Button('跟随主节点')
+                          .constraintSize({ minHeight: 32 })
+                          .fontSize(10)
+                          .fontWeight(this.getAppliedClashGroupRemap(grp) === 'follow_primary' ? 600 : FontWeight.Normal)
+                          .fontColor(this.getAppliedClashGroupRemap(grp) === 'follow_primary'
+                            ? this.palette().textOnAccent
+                            : this.palette().textSecondary)
+                          .backgroundColor(this.getAppliedClashGroupRemap(grp) === 'follow_primary'
+                            ? this.palette().buttonBlue
+                            : this.palette().bgCardSubtle)
+                          .borderRadius(ThemeMetrics.PILL_RADIUS)
+                          .accessibilityText(`将策略组 ${grp.name} 显式重映射为跟随主节点`)
+                          .onClick(() => {
+                            this.setClashGroupRemap(grp.name, 'follow_primary');
+                          })
+
+                        Button('直连')
+                          .constraintSize({ minHeight: 32 })
+                          .fontSize(10)
+                          .fontWeight(this.getAppliedClashGroupRemap(grp) === 'direct' ? 600 : FontWeight.Normal)
+                          .fontColor(this.getAppliedClashGroupRemap(grp) === 'direct'
+                            ? this.palette().textOnAccent
+                            : this.palette().textSecondary)
+                          .backgroundColor(this.getAppliedClashGroupRemap(grp) === 'direct'
+                            ? this.palette().buttonBlue
+                            : this.palette().bgCardSubtle)
+                          .borderRadius(ThemeMetrics.PILL_RADIUS)
+                          .accessibilityText(`将策略组 ${grp.name} 显式重映射为直连`)
+                          .onClick(() => {
+                            this.setClashGroupRemap(grp.name, 'direct');
+                          })
+                      }
+                      .width('100%')
+                    }
+                  }
+                  .width('100%')
+                }, (grp: ClashGroupPreviewItem, gIdx: number) => `cgrp_${gIdx}_${grp.name}_${this.getAppliedClashGroupRemap(grp)}`)
 
                 ForEach(this.getClashCompatWarnings(), (cw: string, cwIdx: number) => {
                   Text(`注意：${cw}`)
@@ -2005,20 +2167,20 @@ export struct ProfilesTabView {
                     Column({ space: 3 }) {
                       Row({ space: 5 }) {
                         this.buildSignalBars(item)
-                        Text(
-                          this.checkingLatencyProfileId === item.profileId
-                            ? '检测中'
-                            : (item.lastVerifiedLatencyMs > 0 ? `${item.lastVerifiedLatencyMs}ms` : '未知')
-                        )
+                        Text(this.formatNodeLatencyPrimary(item))
                           .fontSize(11)
                           .fontWeight(600)
-                          .fontColor(item.lastVerifiedLatencyMs > 0
-                            ? this.signalActiveColor(item)
-                            : (item.lastLatencyReachable === false ? this.palette().errorRed : this.palette().textHint))
+                          .fontColor(
+                            item.lastVerifiedLatencyMs > 0 || (item.lastTcpLatencyMs !== undefined && item.lastTcpLatencyMs > 0)
+                              ? this.signalActiveColor(item)
+                              : (item.lastTcpReachable === false || item.lastLatencyReachable === false
+                                ? this.palette().errorRed
+                                : this.palette().textHint)
+                          )
                       }
                       .alignItems(VerticalAlign.Bottom)
 
-                      Text(this.formatLatencyCheckedTime(item.lastLatencyCheckedAtMs))
+                      Text(this.formatNodeLatencySecondary(item))
                         .fontSize(10)
                         .fontColor(this.palette().textHint)
                     }
@@ -2032,7 +2194,7 @@ export struct ProfilesTabView {
                 .constraintSize({ minHeight: 54 })
                 .alignItems(VerticalAlign.Center)
                 .enabled(!this.isSwitchingProfile && !this.isDeletingBusy)
-                .accessibilityText(`${item.name}，${item.profileId === this.selectedProfileId ? '当前选中' : '点击切换'}，延迟${item.lastVerifiedLatencyMs > 0 ? `${item.lastVerifiedLatencyMs}毫秒` : '未知'}`)
+                .accessibilityText(`${item.name}，${item.profileId === this.selectedProfileId ? '当前选中' : '点击切换'}，${this.formatNodeLatencyPrimary(item)}`)
                 .onClick(() => {
                   this.onSelectProfile(item.profileId);
                 })

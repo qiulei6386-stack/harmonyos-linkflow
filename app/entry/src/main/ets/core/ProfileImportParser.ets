@@ -2,6 +2,7 @@ import { Sanitizer } from '../common/Sanitizer';
 import { AirportSubscriptionParser } from './AirportSubscriptionParser';
 import type {
   ClashCompatibilityPreview,
+  ClashGroupRemapEntry,
   ParsedWsPathResult,
   QrDeepLinkUnwrapResult,
   StructuredNodeEntry,
@@ -855,14 +856,16 @@ export class ProfileImportParser {
     existingDirectDomains: Array<string>,
     existingProxyDomains: Array<string>,
     existingDirectExactDomains: Array<string> = [],
-    existingProxyExactDomains: Array<string> = []
+    existingProxyExactDomains: Array<string> = [],
+    groupRemapOverrides: Array<ClashGroupRemapEntry> = []
   ): ClashCompatibilityPreview {
     return AirportSubscriptionParser.reconcileClashCompatibilityWithExisting(
       preview,
       existingDirectDomains,
       existingProxyDomains,
       existingDirectExactDomains,
-      existingProxyExactDomains
+      existingProxyExactDomains,
+      groupRemapOverrides
     );
   }
 

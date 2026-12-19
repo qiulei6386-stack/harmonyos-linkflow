@@ -32,6 +32,7 @@ import type { ConnectionVerificationStage, LayeredConnectionEvidence } from '../
 import type { ConnectionStateSnapshot } from '../core/ConnectionStateMachine';
 import { LocaleManager } from '../core/LocaleManager';
 import type { AppLanguagePreference, LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
+import type { ClashRuleCommitPayload } from '../core/AirportSubscriptionParser';
 import { ProfileConfigManager } from '../core/ProfileConfigManager';
 import { ProfileImportParser } from '../core/ProfileImportParser';
 import type { ImportSourceKind, ParsedProfileCandidate } from '../core/ProfileImportParser';
@@ -40,11 +41,13 @@ import type {
   ExtraProfilesResolutionResult,
   ProfileMutationResult,
   ProfileSortMode,
+  ProfileTransactionCheckpoint,
   ResolvedProfileResult,
   StoredProfileMeta,
   StoredSubscriptionMeta,
   SubscriptionQuotaInfo,
-  SubscriptionRefreshDiff
+  SubscriptionRefreshDiff,
+  SubscriptionRefreshValidation
 } from '../core/ProfileStore';
 import { ProfileSwitchCoordinator } from '../core/ProfileSwitchCoordinator';
 import type { ProfileConnectAttemptResult, ProfileValidationCheck } from '../core/ProfileSwitchCoordinator';
@@ -121,6 +124,8 @@ type ActiveSubPage = 'none' | 'traffic_stats' | 'diagnostics_log';
 
 interface PendingSubscriptionRefresh {
   sourceId: string;
+  sourceRevision: number;
+  requireAutoRefreshEnabled: boolean;
   subName: string;
   savedUrl: string;
   candidates: Array<ParsedProfileCandidate>;
@@ -187,6 +192,7 @@ struct Index {
   @State private batchLatencyRunning: boolean = false;
   @State private batchLatencyProgressText: string = '';
   private activeBatchLatencyUiToken: number = 0;
+  private activeSingleLatencyUiToken: number = 0;
   @State private showImportModal: boolean = false;
   @State private pendingRefreshDiff: SubscriptionRefreshDiff | null = null;
   @State private pendingRefreshAffectedApps: Array<string> = [];
@@ -197,6 +203,8 @@ struct Index {
   @State private existingDedupHashes: Array<string> = [];
   @State private existingDirectDomainsUi: Array<string> = [];
   @State private existingProxyDomainsUi: Array<string> = [];
+  @State private existingDirectExactDomainsUi: Array<string> = [];
+  @State private existingProxyExactDomainsUi: Array<string> = [];
   @State private quickSurfaceStatusText: string = '已就绪（桌面卡片/实况窗待真机验证，不可用时自动退回标准通知）';
   @State private backupBusy: boolean = false;
   @State private backupExportSummaryText: string = '';
@@ -1291,8 +1299,10 @@ struct Index {
       : [];
     this.splitAppExceptions = this.splitStore.getAppExceptions();
     this.splitPendingAppNotes = this.splitStore.getPendingAppNotes();
-    this.existingDirectDomainsUi = this.splitStore.getUserDirectDomains().concat(this.splitStore.getUserDirectExactDomains());
-    this.existingProxyDomainsUi = this.splitStore.getUserProxyDomains().concat(this.splitStore.getUserProxyExactDomains());
+    this.existingDirectDomainsUi = this.splitStore.getUserDirectDomains();
+    this.existingProxyDomainsUi = this.splitStore.getUserProxyDomains();
+    this.existingDirectExactDomainsUi = this.splitStore.getUserDirectExactDomains();
+    this.existingProxyExactDomainsUi = this.splitStore.getUserProxyExactDomains();
     this.preferredContainerHosts = this.splitStore.getPreferredContainerHosts();
     this.preferredContainerServiceIds = this.splitStore.getPreferredContainerServiceIds();
     this.splitResolution = this.splitStore.resolveEffectiveSplitConfig(this.probeService.getSelfBundleName());
@@ -1699,41 +1709,76 @@ struct Index {
     if (this.profileStore === null || this.checkingLatencyProfileId.length > 0 || this.batchLatencyRunning) {
       return;
     }
-    const resolved: ResolvedProfileResult = this.profileStore.resolveProfileForConnect(profileId);
+    const store: ProfileStore = this.profileStore;
+    const meta: StoredProfileMeta | null = store.getProfileMeta(profileId);
+    const resolved: ResolvedProfileResult = store.resolveProfileForConnect(profileId);
     if (!resolved.ok || resolved.profile === null) {
       this.profileBannerText = resolved.errorMessage.length > 0 ? resolved.errorMessage : '无法读取该节点参数，延迟未知。';
       this.profileBannerIsError = true;
       return;
     }
+    const targetName: string = meta !== null ? meta.name : (resolved.meta !== null ? resolved.meta.name : '节点');
+    const targetSourceId: string = meta !== null ? meta.sourceId : '';
+    const serverHost: string = resolved.profile.server;
+    const serverPort: number = resolved.profile.serverPort;
+    this.activeSingleLatencyUiToken += 1;
+    const mySingleToken: number = this.activeSingleLatencyUiToken;
     this.checkingLatencyProfileId = profileId;
     try {
-      const res = await ProfileLatencyService.probeTcpEndpoint(
-        resolved.profile.server,
-        resolved.profile.serverPort,
-        this.isPhysicalOnline,
-        3500
+      const item: BatchLatencyItemResult = await this.batchLatencyCoordinator.runSingle(
+        {
+          profileId: profileId,
+          label: targetName,
+          sourceId: targetSourceId
+        },
+        async (_pid: string, _runId: number, cancelToken?: LatencyCancelToken): Promise<BatchLatencyProbeOutput> => {
+          const probeRes = await ProfileLatencyService.probeTcpEndpoint(
+            serverHost,
+            serverPort,
+            this.isPhysicalOnline,
+            3500,
+            cancelToken
+          );
+          return {
+            reachable: probeRes.ok && probeRes.latencyMs > 0,
+            latencyMs: probeRes.latencyMs,
+            timedOut: !probeRes.ok && probeRes.detail.indexOf('超时') >= 0,
+            errorMessage: probeRes.detail
+          };
+        }
       );
-      this.profileStore.recordLatencyCheckResult(profileId, res.latencyMs, res.checkedAtMs);
+      if (mySingleToken !== this.activeSingleLatencyUiToken || item.status === 'cancelled') {
+        return;
+      }
+      store.recordTcpLatencyCheckResult(profileId, item.tcpLatencyMs, item.checkedAtMs);
       this.refreshProfilesView();
-      this.profileBannerText = res.ok
-        ? `TCP 连通检测完成：${resolved.meta !== null ? resolved.meta.name : '节点'} ${res.detail}（仅端口连通，不代表代理出口已验证）`
-        : `${resolved.meta !== null ? resolved.meta.name : '节点'}：${res.detail}`;
-      this.profileBannerIsError = !res.ok;
+      this.profileBannerText = item.status === 'tcp_reachable'
+        ? `TCP 端口检测完成：${targetName} ${item.tcpLatencyMs}ms（仅端口握手，不代表代理通道已验证）`
+        : `${targetName}：${item.errorMessage.length > 0 ? item.errorMessage : 'TCP 不可达'}`;
+      this.profileBannerIsError = item.status !== 'tcp_reachable';
     } finally {
-      this.checkingLatencyProfileId = '';
+      if (mySingleToken === this.activeSingleLatencyUiToken) {
+        this.checkingLatencyProfileId = '';
+      }
     }
   }
 
   private cancelActiveBatchLatencyTest(reason: string): void {
-    if (!this.batchLatencyRunning && !this.batchLatencyCoordinator.isRunning()) {
+    if (
+      !this.batchLatencyRunning &&
+      !this.batchLatencyCoordinator.isRunning() &&
+      this.checkingLatencyProfileId.length === 0
+    ) {
       return;
     }
     this.activeBatchLatencyUiToken += 1;
+    this.activeSingleLatencyUiToken += 1;
     this.batchLatencyCoordinator.cancel(reason);
     this.batchLatencyRunning = false;
     this.batchLatencyProgressText = '';
+    this.checkingLatencyProfileId = '';
     if (reason === 'user_cancelled') {
-      this.profileBannerText = '已取消批量 TCP 延迟检测，后续迟到结果将自动丢弃。';
+      this.profileBannerText = '已取消 TCP 延迟检测，后续迟到结果将自动丢弃。';
       this.profileBannerIsError = false;
     }
   }
@@ -1813,7 +1858,7 @@ struct Index {
         if (myUiToken !== this.activeBatchLatencyUiToken) {
           return;
         }
-        store.recordLatencyCheckResult(item.profileId, item.tcpLatencyMs, item.checkedAtMs);
+        store.recordTcpLatencyCheckResult(item.profileId, item.tcpLatencyMs, item.checkedAtMs);
         this.refreshProfilesView();
       }
     );
@@ -1916,20 +1961,62 @@ struct Index {
     }
   }
 
-  private handleCommitCandidates(candidates: Array<ParsedProfileCandidate>, sourceKind: ImportSourceKind): boolean {
+  private handleCommitCandidates(
+    candidates: Array<ParsedProfileCandidate>,
+    sourceKind: ImportSourceKind,
+    clashRules?: ClashRuleCommitPayload
+  ): boolean {
     if (this.profileStore === null) {
       return false;
     }
+    const checkpoint: ProfileTransactionCheckpoint | null = clashRules !== undefined
+      ? this.profileStore.captureTransactionCheckpoint()
+      : null;
     const res: ProfileMutationResult = this.profileStore.commitCandidates(candidates, sourceKind);
-    this.refreshProfilesView();
-    if (res.ok) {
-      this.profileBannerText = `已安全保存 ${res.importedCount} 个配置至平台密钥库${res.skippedDuplicateCount > 0 ? `（去重 ${res.skippedDuplicateCount} 条）` : ''}。`;
-      this.profileBannerIsError = false;
-      return true;
+    if (!res.ok) {
+      this.refreshProfilesView();
+      this.profileBannerText = res.errorMessage;
+      this.profileBannerIsError = true;
+      return false;
     }
-    this.profileBannerText = res.errorMessage;
-    this.profileBannerIsError = true;
-    return false;
+    let clashSuffix: string = '';
+    if (clashRules !== undefined) {
+      if (this.splitStore === null || this.probeService === null) {
+        if (checkpoint !== null) {
+          this.profileStore.rollbackTransactionCheckpoint(checkpoint);
+        }
+        this.refreshProfilesView();
+        this.profileBannerText = '分流存储尚未就绪，已完整回滚本次导入的节点与凭据。';
+        this.profileBannerIsError = true;
+        return false;
+      }
+      const ruleRes: ClashRuleImportBatchResult = this.splitStore.importClashDomainRulesAtomically(
+        clashRules.directDomains,
+        clashRules.proxyDomains,
+        clashRules.directExactDomains,
+        clashRules.proxyExactDomains,
+        this.probeService.getSelfBundleName()
+      );
+      this.refreshSplitView();
+      if (!ruleRes.ok) {
+        if (checkpoint !== null) {
+          this.profileStore.rollbackTransactionCheckpoint(checkpoint);
+        }
+        this.refreshProfilesView();
+        this.profileBannerText = `Clash 网站规则写入失败，已完整回滚本次导入的节点与凭据：${ruleRes.errorMessage}`;
+        this.profileBannerIsError = true;
+        return false;
+      }
+      const addedDirect: number = ruleRes.addedDirectSuffixCount + ruleRes.addedDirectExactCount;
+      const addedProxy: number = ruleRes.addedProxySuffixCount + ruleRes.addedProxyExactCount;
+      if (addedDirect + addedProxy > 0 || ruleRes.skippedConflictCount > 0) {
+        clashSuffix = ` 同时导入 Clash 网站规则（直连 +${addedDirect}，代理 +${addedProxy}${ruleRes.skippedConflictCount > 0 ? `，保留冲突原规则 ${ruleRes.skippedConflictCount} 条` : ''}）。`;
+      }
+    }
+    this.refreshProfilesView();
+    this.profileBannerText = `已安全保存 ${res.importedCount} 个配置至平台密钥库${res.skippedDuplicateCount > 0 ? `（去重 ${res.skippedDuplicateCount} 条）` : ''}。${clashSuffix}`;
+    this.profileBannerIsError = false;
+    return true;
   }
 
   private handleCommitSubscription(
@@ -1937,11 +2024,15 @@ struct Index {
     httpsUrl: string,
     saveUrl: boolean,
     candidates: Array<ParsedProfileCandidate>,
-    quotaInfo?: SubscriptionQuotaInfo
+    quotaInfo?: SubscriptionQuotaInfo,
+    clashRules?: ClashRuleCommitPayload
   ): boolean {
     if (this.profileStore === null) {
       return false;
     }
+    const checkpoint: ProfileTransactionCheckpoint | null = clashRules !== undefined
+      ? this.profileStore.captureTransactionCheckpoint()
+      : null;
     const res: ProfileMutationResult = this.profileStore.commitSubscriptionImport(
       subName,
       httpsUrl,
@@ -1950,15 +2041,50 @@ struct Index {
       undefined,
       quotaInfo
     );
-    this.refreshProfilesView();
-    if (res.ok) {
-      this.profileBannerText = `订阅导入完成：新增 ${res.importedCount} 条，更新 ${res.updatedCount} 条（凭据已受安全存储保护）。`;
-      this.profileBannerIsError = false;
-      return true;
+    if (!res.ok) {
+      this.refreshProfilesView();
+      this.profileBannerText = res.errorMessage;
+      this.profileBannerIsError = true;
+      return false;
     }
-    this.profileBannerText = res.errorMessage;
-    this.profileBannerIsError = true;
-    return false;
+    let clashSuffix: string = '';
+    if (clashRules !== undefined) {
+      if (this.splitStore === null || this.probeService === null) {
+        if (checkpoint !== null) {
+          this.profileStore.rollbackTransactionCheckpoint(checkpoint);
+        }
+        this.refreshProfilesView();
+        this.profileBannerText = '分流存储尚未就绪，已完整回滚本次订阅导入与凭据。';
+        this.profileBannerIsError = true;
+        return false;
+      }
+      const ruleRes: ClashRuleImportBatchResult = this.splitStore.importClashDomainRulesAtomically(
+        clashRules.directDomains,
+        clashRules.proxyDomains,
+        clashRules.directExactDomains,
+        clashRules.proxyExactDomains,
+        this.probeService.getSelfBundleName()
+      );
+      this.refreshSplitView();
+      if (!ruleRes.ok) {
+        if (checkpoint !== null) {
+          this.profileStore.rollbackTransactionCheckpoint(checkpoint);
+        }
+        this.refreshProfilesView();
+        this.profileBannerText = `Clash 网站规则写入失败，已完整回滚本次订阅节点与凭据：${ruleRes.errorMessage}`;
+        this.profileBannerIsError = true;
+        return false;
+      }
+      const addedDirect: number = ruleRes.addedDirectSuffixCount + ruleRes.addedDirectExactCount;
+      const addedProxy: number = ruleRes.addedProxySuffixCount + ruleRes.addedProxyExactCount;
+      if (addedDirect + addedProxy > 0 || ruleRes.skippedConflictCount > 0) {
+        clashSuffix = ` 同时导入 Clash 网站规则（直连 +${addedDirect}，代理 +${addedProxy}${ruleRes.skippedConflictCount > 0 ? `，保留冲突原规则 ${ruleRes.skippedConflictCount} 条` : ''}）。`;
+      }
+    }
+    this.refreshProfilesView();
+    this.profileBannerText = `订阅导入完成：新增 ${res.importedCount} 条，更新 ${res.updatedCount} 条（凭据已受安全存储保护）。${clashSuffix}`;
+    this.profileBannerIsError = false;
+    return true;
   }
 
   private async handleQrScanRequest(
@@ -1986,6 +2112,13 @@ struct Index {
     if (this.profileStore === null || this.isFetchingSubscription) {
       return;
     }
+    const metaBefore: StoredSubscriptionMeta | null = this.profileStore.getSubscriptionMeta(sourceId);
+    if (metaBefore === null) {
+      this.profileBannerText = '该订阅已不存在，无法刷新。';
+      this.profileBannerIsError = true;
+      return;
+    }
+    const expectedRev: number = metaBefore.revision !== undefined && metaBefore.revision > 0 ? metaBefore.revision : 1;
     const savedUrl: string | null = this.profileStore.loadSubscriptionUrlFromVault(sourceId);
     if (savedUrl === null) {
       this.profileBannerText = '该订阅未在安全存储中保留更新地址，请手动重新导入正文。';
@@ -2007,6 +2140,21 @@ struct Index {
     let succeeded: boolean = false;
     try {
       const fetched = await SubscriptionFetchService.fetchHttpsSubscription(savedUrl);
+      // Re-verify source existence, revision, and URL right after async fetch completes
+      if (this.profileStore === null) {
+        return;
+      }
+      const afterFetchCheck: SubscriptionRefreshValidation = this.profileStore.verifySubscriptionForRefresh(
+        sourceId,
+        expectedRev,
+        savedUrl,
+        false
+      );
+      if (!afterFetchCheck.valid) {
+        this.profileBannerText = afterFetchCheck.reasonZh;
+        this.profileBannerIsError = true;
+        return;
+      }
       if (!fetched.ok) {
         this.profileBannerText = fetched.errorMessage;
         this.profileBannerIsError = true;
@@ -2019,13 +2167,8 @@ struct Index {
         return;
       }
       succeeded = true;
-      let subName: string = '已保存订阅';
-      for (let i = 0; i < this.subscriptions.length; i++) {
-        if (this.subscriptions[i].sourceId === sourceId) {
-          subName = this.subscriptions[i].name;
-          break;
-        }
-      }
+      const latestMeta: StoredSubscriptionMeta | null = this.profileStore.getSubscriptionMeta(sourceId);
+      const subName: string = latestMeta !== null ? latestMeta.name : metaBefore.name;
       const diff: SubscriptionRefreshDiff = this.profileStore.computeSubscriptionRefreshDiff(
         sourceId,
         parsed.candidates
@@ -2045,6 +2188,8 @@ struct Index {
         : [];
       this.pendingRefreshPayload = {
         sourceId: sourceId,
+        sourceRevision: afterFetchCheck.currentRevision,
+        requireAutoRefreshEnabled: false,
         subName: subName,
         savedUrl: savedUrl,
         candidates: parsed.candidates,
@@ -2062,11 +2207,31 @@ struct Index {
     }
   }
 
+  private clearPendingSubscriptionRefresh(): void {
+    this.pendingRefreshPayload = null;
+    this.pendingRefreshDiff = null;
+    this.pendingRefreshAffectedApps = [];
+    this.pendingRefreshFromAutoCheck = false;
+  }
+
   private async handleConfirmSubscriptionRefresh(): Promise<void> {
     if (this.profileStore === null || this.pendingRefreshPayload === null) {
       return;
     }
     const pending: PendingSubscriptionRefresh = this.pendingRefreshPayload;
+    // Re-verify source, revision, URL, and auto-refresh flag BEFORE stopping session or committing
+    const preStopCheck: SubscriptionRefreshValidation = this.profileStore.verifySubscriptionForRefresh(
+      pending.sourceId,
+      pending.sourceRevision,
+      pending.savedUrl,
+      pending.requireAutoRefreshEnabled
+    );
+    if (!preStopCheck.valid) {
+      this.clearPendingSubscriptionRefresh();
+      this.profileBannerText = preStopCheck.reasonZh;
+      this.profileBannerIsError = true;
+      return;
+    }
     const removedIdsPlanned: Array<string> = pending.diff.removedProfileIds !== undefined
       ? pending.diff.removedProfileIds.slice()
       : [];
@@ -2084,6 +2249,23 @@ struct Index {
         this.profileBannerIsError = true;
         return;
       }
+      if (this.profileStore === null) {
+        this.clearPendingSubscriptionRefresh();
+        return;
+      }
+      // Re-verify again after awaiting async session stop
+      const postStopCheck: SubscriptionRefreshValidation = this.profileStore.verifySubscriptionForRefresh(
+        pending.sourceId,
+        pending.sourceRevision,
+        pending.savedUrl,
+        pending.requireAutoRefreshEnabled
+      );
+      if (!postStopCheck.valid) {
+        this.clearPendingSubscriptionRefresh();
+        this.profileBannerText = postStopCheck.reasonZh;
+        this.profileBannerIsError = true;
+        return;
+      }
     }
     const res: ProfileMutationResult = this.profileStore.commitSubscriptionImport(
       pending.subName,
@@ -2091,12 +2273,11 @@ struct Index {
       true,
       pending.candidates,
       pending.sourceId,
-      pending.quotaInfo
+      pending.quotaInfo,
+      pending.sourceRevision,
+      true
     );
-    this.pendingRefreshPayload = null;
-    this.pendingRefreshDiff = null;
-    this.pendingRefreshAffectedApps = [];
-    this.pendingRefreshFromAutoCheck = false;
+    this.clearPendingSubscriptionRefresh();
     let clearedNote: string = '';
     if (res.ok && this.splitStore !== null && this.probeService !== null && subIdsBefore.length > 0) {
       const subIdsAfter: Array<string> = this.collectSubscriptionProfileIds(pending.sourceId);
@@ -2125,14 +2306,19 @@ struct Index {
   private handleCancelSubscriptionRefresh(): void {
     const cancelledPayload: PendingSubscriptionRefresh | null = this.pendingRefreshPayload;
     const fromAuto: boolean = this.pendingRefreshFromAutoCheck;
-    this.pendingRefreshPayload = null;
-    this.pendingRefreshDiff = null;
-    this.pendingRefreshAffectedApps = [];
-    this.pendingRefreshFromAutoCheck = false;
+    this.clearPendingSubscriptionRefresh();
     if (fromAuto && cancelledPayload !== null && this.profileStore !== null) {
-      // Advance check timestamp so cancelling an auto-check preview does not loop-prompt or starve other sources.
-      this.profileStore.updateSubscriptionMetadataOnly(cancelledPayload.sourceId, undefined, Date.now());
-      this.refreshProfilesView();
+      const stillValid: SubscriptionRefreshValidation = this.profileStore.verifySubscriptionForRefresh(
+        cancelledPayload.sourceId,
+        cancelledPayload.sourceRevision,
+        cancelledPayload.savedUrl,
+        true
+      );
+      if (stillValid.valid) {
+        // Advance check timestamp so cancelling an auto-check preview does not loop-prompt or starve other sources.
+        this.profileStore.updateSubscriptionMetadataOnly(cancelledPayload.sourceId, undefined, Date.now());
+        this.refreshProfilesView();
+      }
     }
     this.profileBannerText = '已取消订阅更新，原配置与受保护凭据未受影响。';
     this.profileBannerIsError = false;
@@ -2143,6 +2329,15 @@ struct Index {
       return;
     }
     const ok: boolean = this.profileStore.setSubscriptionAutoRefresh(sourceId, enabled, 24);
+    if (
+      ok &&
+      !enabled &&
+      this.pendingRefreshFromAutoCheck &&
+      this.pendingRefreshPayload !== null &&
+      this.pendingRefreshPayload.sourceId === sourceId
+    ) {
+      this.clearPendingSubscriptionRefresh();
+    }
     this.refreshProfilesView();
     if (ok) {
       this.profileBannerText = enabled
@@ -2192,6 +2387,11 @@ struct Index {
           break;
         }
         const nextDue: AutoRefreshDueCandidate = dueList[idx];
+        const metaBefore: StoredSubscriptionMeta | null = this.profileStore.getSubscriptionMeta(nextDue.sourceId);
+        if (metaBefore === null || metaBefore.autoRefreshEnabled !== true) {
+          continue;
+        }
+        const expectedRev: number = metaBefore.revision !== undefined && metaBefore.revision > 0 ? metaBefore.revision : 1;
         const gen: number = this.autoRefreshCoordinator.tryBeginRefresh(nextDue.sourceId);
         if (gen < 0) {
           continue;
@@ -2203,9 +2403,20 @@ struct Index {
         }
         this.profileStore.markSubscriptionAutoRefreshAttempt(nextDue.sourceId, Date.now());
         const fetched = await SubscriptionFetchService.fetchHttpsSubscription(savedUrl);
-        if (!this.uiVisible || gen !== this.autoRefreshCoordinator.getGeneration()) {
+        if (this.profileStore === null || !this.uiVisible || gen !== this.autoRefreshCoordinator.getGeneration()) {
           this.autoRefreshCoordinator.markFailure(nextDue.sourceId, gen);
           break;
+        }
+        // Re-verify source existence, revision, URL, and auto-refresh flag right after async fetch completes
+        const afterFetchCheck: SubscriptionRefreshValidation = this.profileStore.verifySubscriptionForRefresh(
+          nextDue.sourceId,
+          expectedRev,
+          savedUrl,
+          true
+        );
+        if (!afterFetchCheck.valid) {
+          this.autoRefreshCoordinator.markFailure(nextDue.sourceId, gen);
+          continue;
         }
         if (!fetched.ok) {
           this.autoRefreshCoordinator.markFailure(nextDue.sourceId, gen);
@@ -2236,6 +2447,8 @@ struct Index {
         }
         this.pendingRefreshPayload = {
           sourceId: nextDue.sourceId,
+          sourceRevision: afterFetchCheck.currentRevision,
+          requireAutoRefreshEnabled: true,
           subName: nextDue.sourceName,
           savedUrl: savedUrl,
           candidates: parsed.candidates,
@@ -2858,6 +3071,8 @@ struct Index {
             existingDedupHashes: this.existingDedupHashes,
             existingDirectDomains: this.existingDirectDomainsUi,
             existingProxyDomains: this.existingProxyDomainsUi,
+            existingDirectExactDomains: this.existingDirectExactDomainsUi,
+            existingProxyExactDomains: this.existingProxyExactDomainsUi,
             onSearchChange: (q: string) => {
               this.profileSearchQuery = q;
               this.refreshProfilesView();
@@ -2941,8 +3156,12 @@ struct Index {
             ) => {
               void this.handleQrScanRequest(onResult);
             },
-            onCommitParsedCandidates: (candidates: Array<ParsedProfileCandidate>, sourceKind: ImportSourceKind): boolean => {
-              return this.handleCommitCandidates(candidates, sourceKind);
+            onCommitParsedCandidates: (
+              candidates: Array<ParsedProfileCandidate>,
+              sourceKind: ImportSourceKind,
+              clashRules?: ClashRuleCommitPayload
+            ): boolean => {
+              return this.handleCommitCandidates(candidates, sourceKind, clashRules);
             },
             onFetchAndPreviewSubscription: (
               url: string,
@@ -2967,9 +3186,10 @@ struct Index {
               httpsUrl: string,
               saveUrlForRefresh: boolean,
               candidates: Array<ParsedProfileCandidate>,
-              quotaInfo?: SubscriptionQuotaInfo
+              quotaInfo?: SubscriptionQuotaInfo,
+              clashRules?: ClashRuleCommitPayload
             ): boolean => {
-              return this.handleCommitSubscription(subName, httpsUrl, saveUrlForRefresh, candidates, quotaInfo);
+              return this.handleCommitSubscription(subName, httpsUrl, saveUrlForRefresh, candidates, quotaInfo, clashRules);
             }
           })
         } else if (this.activeTab === 2) {

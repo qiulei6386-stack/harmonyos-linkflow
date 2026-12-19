@@ -119,6 +119,7 @@ export class BatchLatencyTestCoordinator {
   private scopeLabel: string = '';
   private results: Array<BatchLatencyItemResult> = [];
   private activeCancelToken: LatencyCancelToken | null = null;
+  private readonly singleCancelTokens: Set<LatencyCancelToken> = new Set<LatencyCancelToken>();
   private activeInFlightCount: number = 0;
   private globalInFlightCount: number = 0;
   private peakConcurrencyObserved: number = 0;
@@ -199,13 +200,17 @@ export class BatchLatencyTestCoordinator {
   }
 
   public cancel(reason: string = 'user_cancelled'): void {
-    if (!this.running && this.activeRunId === 0) {
+    if (!this.running && this.activeRunId === 0 && this.singleCancelTokens.size === 0) {
       return;
     }
     if (this.activeCancelToken !== null) {
       this.activeCancelToken.cancel();
       this.activeCancelToken = null;
     }
+    this.singleCancelTokens.forEach((tok: LatencyCancelToken) => {
+      tok.cancel();
+    });
+    this.singleCancelTokens.clear();
     this.activeRunId += 1;
     this.running = false;
     this.cancelled = true;
@@ -217,6 +222,144 @@ export class BatchLatencyTestCoordinator {
       }
     }
     this.wakeSlotWaiters();
+  }
+
+  /**
+   * Executes a single-node TCP probe using the EXACT SAME global concurrency semaphore and
+   * shared cancellation mechanism as batch latency tests so single & batch checks never exceed
+   * maxConcurrency sockets and cancel cleanly on page leave or profile/subscription deletion.
+   */
+  public async runSingle(
+    target: BatchLatencyTarget,
+    probeFn: SingleNodeTcpProbeFn
+  ): Promise<BatchLatencyItemResult> {
+    const token: LatencyCancelToken = new LatencyCancelToken();
+    this.singleCancelTokens.add(token);
+    const myRunId: number = this.activeRunId;
+    const acquired: boolean = await this.acquireGlobalSlotForToken(token);
+    if (!acquired || token.isCancelled()) {
+      this.singleCancelTokens.delete(token);
+      return {
+        profileId: target.profileId,
+        label: target.label,
+        status: 'cancelled',
+        tcpLatencyMs: -1,
+        proxyVerified: false,
+        checkedAtMs: this.nowFn(),
+        errorMessage: '已取消检测'
+      };
+    }
+
+    let probeOut: BatchLatencyProbeOutput;
+    try {
+      probeOut = await probeFn(target.profileId, myRunId, token);
+    } catch (err) {
+      probeOut = {
+        reachable: false,
+        latencyMs: -1,
+        timedOut: false,
+        errorMessage: String(err)
+      };
+    } finally {
+      this.singleCancelTokens.delete(token);
+      this.releaseGlobalSlot();
+    }
+
+    const nowMs: number = this.nowFn();
+    if (token.isCancelled()) {
+      this.discardedLateResultsCount += 1;
+      return {
+        profileId: target.profileId,
+        label: target.label,
+        status: 'cancelled',
+        tcpLatencyMs: -1,
+        proxyVerified: false,
+        checkedAtMs: nowMs,
+        errorMessage: '已取消检测'
+      };
+    }
+    if (probeOut.reachable && probeOut.latencyMs > 0) {
+      return {
+        profileId: target.profileId,
+        label: target.label,
+        status: 'tcp_reachable',
+        tcpLatencyMs: Math.round(probeOut.latencyMs),
+        proxyVerified: false,
+        checkedAtMs: nowMs,
+        errorMessage: ''
+      };
+    }
+    if (probeOut.timedOut === true) {
+      return {
+        profileId: target.profileId,
+        label: target.label,
+        status: 'timeout',
+        tcpLatencyMs: -1,
+        proxyVerified: false,
+        checkedAtMs: nowMs,
+        errorMessage: probeOut.errorMessage !== undefined && probeOut.errorMessage.length > 0
+          ? probeOut.errorMessage
+          : 'TCP 握手超时'
+      };
+    }
+    return {
+      profileId: target.profileId,
+      label: target.label,
+      status: 'failed',
+      tcpLatencyMs: -1,
+      proxyVerified: false,
+      checkedAtMs: nowMs,
+      errorMessage: probeOut.errorMessage !== undefined && probeOut.errorMessage.length > 0
+        ? probeOut.errorMessage
+        : 'TCP 不可达'
+    };
+  }
+
+  private acquireGlobalSlotForToken(token: LatencyCancelToken): Promise<boolean> {
+    if (token.isCancelled()) {
+      return Promise.resolve(false);
+    }
+    if (this.globalInFlightCount < this.maxConcurrency) {
+      this.globalInFlightCount += 1;
+      if (this.globalInFlightCount > this.peakGlobalConcurrencyObserved) {
+        this.peakGlobalConcurrencyObserved = this.globalInFlightCount;
+      }
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve: (acquired: boolean) => void) => {
+      let settled: boolean = false;
+      const done = (ok: boolean): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        resolve(ok);
+      };
+      const unsubscribe: () => void = token.onCancel(() => {
+        done(false);
+      });
+      const tryClaim = (): void => {
+        if (settled) {
+          return;
+        }
+        if (token.isCancelled()) {
+          unsubscribe();
+          done(false);
+          return;
+        }
+        if (this.globalInFlightCount < this.maxConcurrency) {
+          this.globalInFlightCount += 1;
+          if (this.globalInFlightCount > this.peakGlobalConcurrencyObserved) {
+            this.peakGlobalConcurrencyObserved = this.globalInFlightCount;
+          }
+          unsubscribe();
+          done(true);
+          return;
+        }
+        this.slotWaiters.push(tryClaim);
+      };
+      this.slotWaiters.push(tryClaim);
+    });
   }
 
   private acquireGlobalSlot(myRunId: number): Promise<boolean> {

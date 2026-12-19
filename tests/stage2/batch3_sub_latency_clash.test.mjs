@@ -312,7 +312,27 @@ describe('Batch 3: Subscription Fairness, Accurate Diff, Batch Latency Race & St
       '  - MATCH,MyProxy'
     ].join('\n');
 
-    const compat = AirportParserMod.AirportSubscriptionParser.parseClashCompatibilityPreview(yaml);
+    const compatDefault = AirportParserMod.AirportSubscriptionParser.parseClashCompatibilityPreview(yaml);
+    assert.deepEqual(
+      compatDefault.importableProxyExactDomains,
+      [],
+      'Rules targeting Clash select proxy-group MyProxy must default to skipped until user explicitly remaps'
+    );
+    const myProxyGroup = compatDefault.groups.find((g) => g.name === 'MyProxy');
+    assert.ok(myProxyGroup && myProxyGroup.requiresGroupRemap === true && myProxyGroup.appliedRemap === 'skip');
+
+    // Explicit per-group remap unlocks MyProxy -> follow_primary while BadRelay remains rejected
+    const compat = AirportParserMod.AirportSubscriptionParser.reconcileClashCompatibilityWithExisting(
+      compatDefault,
+      [],
+      [],
+      [],
+      [],
+      [
+        { groupName: 'MyProxy', remap: 'follow_primary' },
+        { groupName: 'BadRelay', remap: 'follow_primary' }
+      ]
+    );
     assert.deepEqual(compat.importableProxyExactDomains, ['exact-only.example.org']);
     assert.deepEqual(compat.importableProxyDomains, ['suffix-wide.example.org']);
     assert.deepEqual(compat.importableDirectExactDomains, ['direct-host.example.cn']);
@@ -323,7 +343,7 @@ describe('Batch 3: Subscription Fairness, Accurate Diff, Batch Latency Race & St
     assert.equal(unknownRule.importable, false);
 
     const relayRule = compat.rules.find((r) => r.pattern === 'relay-target.example.net');
-    assert.equal(relayRule.mappedAction, 'unsupported', 'Unsupported relay group target must NOT be mapped to proxy');
+    assert.equal(relayRule.mappedAction, 'unsupported', 'Unsupported relay group target must NOT be mapped even if remap attempted');
     assert.equal(relayRule.importable, false);
 
     // Verify SmartRoutingRules & sing-box config distinguish exact DOMAIN vs DOMAIN-SUFFIX
