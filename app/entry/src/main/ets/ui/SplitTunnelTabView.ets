@@ -36,11 +36,15 @@ import type {
 import type {
   AppExceptionPolicy,
   AppExceptionRecord,
+  AppTargetNodeConflictPreview,
+  ContainerHostActionMode,
+  ContainerHostChangePreview,
   EffectiveSplitResolution,
   ManualPresetConfirmationPreview,
   PendingAppNoteRecord,
   PreSafePlanScopeSnapshot,
   SelectablePresetAppItem,
+  SharedServiceNodeConflictItem,
   SplitAppItem
 } from '../core/SplitTunnelStore';
 import { ThemeColors, ThemeMetrics } from './ThemeTokens';
@@ -232,6 +236,8 @@ export struct SplitTunnelTabView {
     warningLines: [],
     canOneClickRevert: false
   };
+  @Prop pendingContainerActionPreview: ContainerHostChangePreview | null = null;
+  @Prop pendingSharedNodeConflict: AppTargetNodeConflictPreview | null = null;
 
   onRecheckConnection: () => void = () => {};
   onRefreshAppDiscovery: () => void = () => {};
@@ -239,6 +245,15 @@ export struct SplitTunnelTabView {
   onToggleContainerServicePref: (serviceId: string) => void = () => {};
   onToggleContainerHostCheckbox: (hostId: ContainerHostId, checked: boolean) => void = () => {};
   onRequestContainerHostPlan: (hostId: ContainerHostId, routingMode: ContainerHostRoutingMode) => void = () => {};
+  onPreviewContainerHostAction: (
+    hostId: ContainerHostId,
+    actionMode: ContainerHostActionMode,
+    routingPolicy: 'global_proxy' | 'overseas_proxy' | null
+  ) => void = () => {};
+  onConfirmContainerHostAction: () => void = () => {};
+  onCancelContainerHostAction: () => void = () => {};
+  onConfirmSharedNodeConflict: () => void = () => {};
+  onCancelSharedNodeConflict: () => void = () => {};
   onToggleManualPresetApp: (stableId: string, selected: boolean) => void = () => {};
   onSetManualRoutingPolicy: (policy: 'global_proxy' | 'overseas_proxy') => void = () => {};
   onPresetPickerQueryChanged: (query: string) => void = () => {};
@@ -354,6 +369,19 @@ export struct SplitTunnelTabView {
   }
 
   private getAssignedNodeId(stableId: string): string {
+    const linkedIds: Array<string> = this.findLinkedServiceIdsForApp(stableId);
+    if (linkedIds.length > 0 && this.resolution.serviceNodeBindings.length > 0) {
+      for (let j = 0; j < linkedIds.length; j++) {
+        for (let b = 0; b < this.resolution.serviceNodeBindings.length; b++) {
+          if (
+            this.resolution.serviceNodeBindings[b].serviceId === linkedIds[j] &&
+            this.resolution.serviceNodeBindings[b].profileId.length > 0
+          ) {
+            return this.resolution.serviceNodeBindings[b].profileId;
+          }
+        }
+      }
+    }
     for (let i = 0; i < this.appExceptions.length; i++) {
       const ex: AppExceptionRecord = this.appExceptions[i];
       if (ex.stableId === stableId && ex.policy === 'force_vpn' && typeof ex.targetProfileId === 'string') {
@@ -361,6 +389,24 @@ export struct SplitTunnelTabView {
       }
     }
     return '';
+  }
+
+  private findLinkedServiceIdsForApp(stableId: string): Array<string> {
+    const pools: Array<Array<AppSearchResultItem>> = [
+      this.quickShortcuts,
+      this.moreCommonApps,
+      this.priorityApps,
+      this.catalogSearchResults
+    ];
+    for (let p = 0; p < pools.length; p++) {
+      const list: Array<AppSearchResultItem> = pools[p];
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].candidate.stableId === stableId) {
+          return list[i].candidate.linkedServiceIds;
+        }
+      }
+    }
+    return [];
   }
 
   private getAssignedNodeName(stableId: string): string {
@@ -2228,10 +2274,26 @@ export struct SplitTunnelTabView {
         .fontColor(this.palette().textSecondary)
         .width('100%')
 
-      Row({ space: 8 }) {
-        Button('所选应用都走 VPN')
-          .layoutWeight(1)
-          .constraintSize({ minHeight: 38 })
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+        Button(this.isContainerHostSelected(preset.id) ? '已在当前名单中' : '添加到当前名单')
+          .constraintSize({ minHeight: 40 })
+          .fontSize(11)
+          .fontWeight(600)
+          .fontColor(this.isContainerHostSelected(preset.id) ? this.palette().successGreen : this.palette().glowBlue)
+          .backgroundColor(this.isContainerHostSelected(preset.id) ? this.palette().successBg : this.palette().bgCard)
+          .border({
+            width: 1,
+            color: this.isContainerHostSelected(preset.id) ? this.palette().successGreen : this.palette().primaryBlue
+          })
+          .borderRadius(ThemeMetrics.INNER_RADIUS)
+          .margin({ right: 8, bottom: 6 })
+          .accessibilityText(`将 ${preset.displayName} 添加到当前应用名单并保留原有应用`)
+          .onClick(() => {
+            this.onPreviewContainerHostAction(preset.id, 'add_to_current', null);
+          })
+
+        Button('仅使用这个容器（全走节点）')
+          .constraintSize({ minHeight: 40 })
           .fontSize(11)
           .fontWeight(this.isContainerHostSelected(preset.id) && this.routingPolicy === 'global_proxy' ? 600 : FontWeight.Medium)
           .fontColor(this.isContainerHostSelected(preset.id) && this.routingPolicy === 'global_proxy'
@@ -2242,26 +2304,24 @@ export struct SplitTunnelTabView {
             : this.palette().bgCard)
           .border({ width: 1, color: this.palette().primaryBlue })
           .borderRadius(ThemeMetrics.INNER_RADIUS)
-          .accessibilityText(`选择 ${preset.displayName}，所选应用都走 VPN`)
+          .margin({ right: 8, bottom: 6 })
+          .accessibilityText(`仅使用 ${preset.displayName} 且全部走所选节点，会先预览原范围变化`)
           .onClick(() => {
-            this.onRequestContainerHostPlan(preset.id, 'host_all_to_node');
+            this.onPreviewContainerHostAction(preset.id, 'only_this_container', 'global_proxy');
           })
-        Button('按网站自动选择')
-          .layoutWeight(1)
-          .constraintSize({ minHeight: 38 })
+
+        Button('仅此容器按网站自动')
+          .constraintSize({ minHeight: 40 })
           .fontSize(11)
-          .fontWeight(this.isContainerHostSelected(preset.id) && this.routingPolicy === 'overseas_proxy' ? 600 : FontWeight.Medium)
-          .fontColor(this.isContainerHostSelected(preset.id) && this.routingPolicy === 'overseas_proxy'
-            ? this.palette().textOnAccent
-            : this.palette().glowBlue)
-          .backgroundColor(this.isContainerHostSelected(preset.id) && this.routingPolicy === 'overseas_proxy'
-            ? this.palette().buttonBlue
-            : this.palette().bgCard)
-          .border({ width: 1, color: this.palette().primaryBlue })
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().glowBlue)
+          .backgroundColor(this.palette().bgCard)
+          .border({ width: 1, color: this.palette().borderHairline })
           .borderRadius(ThemeMetrics.INNER_RADIUS)
-          .accessibilityText(`选择 ${preset.displayName}，按网站自动选择直连或 VPN`)
+          .margin({ bottom: 6 })
+          .accessibilityText(`仅使用 ${preset.displayName} 并按网站自动选择直连或 VPN`)
           .onClick(() => {
-            this.onRequestContainerHostPlan(preset.id, 'smart_by_service');
+            this.onPreviewContainerHostAction(preset.id, 'only_this_container', 'overseas_proxy');
           })
       }
       .width('100%')
@@ -2278,6 +2338,167 @@ export struct SplitTunnelTabView {
         : this.palette().borderHairline
     })
     .borderRadius(ThemeMetrics.INNER_RADIUS)
+  }
+
+  @Builder
+  private buildPendingContainerActionPreviewCard() {
+    if (this.pendingContainerActionPreview !== null) {
+      Column({ space: 8 }) {
+        Text(`确认容器范围调整 · ${this.pendingContainerActionPreview.hostDisplayName}`)
+          .fontSize(14)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().textPrimary)
+          .width('100%')
+
+        Text(this.pendingContainerActionPreview.summaryZh)
+          .fontSize(12)
+          .lineHeight(18)
+          .fontWeight(600)
+          .fontColor(this.palette().glowBlue)
+          .width('100%')
+
+        Text(`当前应用名单：${this.pendingContainerActionPreview.currentAppNames.length > 0 ? this.pendingContainerActionPreview.currentAppNames.join('、') : '未选择应用'}`)
+          .fontSize(11)
+          .lineHeight(16)
+          .fontColor(this.palette().textSecondary)
+          .width('100%')
+
+        Text(`调整后名单：${this.pendingContainerActionPreview.nextAppNames.join('、')}`)
+          .fontSize(11)
+          .lineHeight(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().textPrimary)
+          .width('100%')
+
+        if (this.pendingContainerActionPreview.removedAppNames.length > 0) {
+          Text(`将移出原名单：${this.pendingContainerActionPreview.removedAppNames.join('、')}（取消可完整保留原名单）`)
+            .fontSize(11)
+            .lineHeight(16)
+            .fontColor(this.palette().warnAmber)
+            .width('100%')
+        }
+
+        if (!this.pendingContainerActionPreview.canApply && this.pendingContainerActionPreview.blockedReasonZh.length > 0) {
+          Text(this.pendingContainerActionPreview.blockedReasonZh)
+            .fontSize(11)
+            .lineHeight(17)
+            .fontColor(this.palette().errorRed)
+            .width('100%')
+            .padding(8)
+            .backgroundColor(this.palette().errorBg)
+            .borderRadius(ThemeMetrics.PILL_RADIUS)
+        }
+
+        Text(this.pendingContainerActionPreview.caveatZh)
+          .fontSize(11)
+          .lineHeight(16)
+          .fontColor(this.palette().textMuted)
+          .width('100%')
+
+        Row({ space: 8 }) {
+          if (this.pendingContainerActionPreview.canApply) {
+            Button('确认应用调整')
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(this.palette().textOnAccent)
+              .backgroundColor(this.palette().buttonBlue)
+              .borderRadius(ThemeMetrics.PILL_RADIUS)
+              .layoutWeight(1)
+              .onClick(() => {
+                this.onConfirmContainerHostAction();
+              })
+          }
+
+          Button('取消保留原名单')
+            .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+            .fontSize(12)
+            .fontColor(this.palette().textSecondary)
+            .backgroundColor(this.palette().bgCardSubtle)
+            .border({ width: 1, color: this.palette().borderHairline })
+            .borderRadius(ThemeMetrics.PILL_RADIUS)
+            .layoutWeight(1)
+            .onClick(() => {
+              this.onCancelContainerHostAction();
+            })
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding(ThemeMetrics.CARD_PAD)
+      .backgroundColor(this.palette().bgCard)
+      .border({ width: 1.5, color: this.palette().primaryBlue })
+      .borderRadius(ThemeMetrics.CARD_RADIUS)
+      .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
+    }
+  }
+
+  @Builder
+  private buildPendingSharedNodeConflictCard() {
+    if (this.pendingSharedNodeConflict !== null) {
+      Column({ space: 8 }) {
+        Text('共用网站域名冲突确认')
+          .fontSize(14)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().warnAmber)
+          .width('100%')
+
+        Text(this.pendingSharedNodeConflict.summaryZh)
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor(this.palette().textPrimary)
+          .width('100%')
+
+        if (this.pendingSharedNodeConflict.cannotSeparateNoticeZh.length > 0) {
+          Text(this.pendingSharedNodeConflict.cannotSeparateNoticeZh)
+            .fontSize(11)
+            .lineHeight(16)
+            .fontColor(this.palette().textMuted)
+            .width('100%')
+        }
+
+        ForEach(this.pendingSharedNodeConflict.overlappingApps, (ov: SharedServiceNodeConflictItem, idx: number) => {
+          Text(`• 受影响应用：${ov.appName}（原设置：${ov.currentProfileName}，共用域名：${ov.sharedDomainsSample.join('、')}）`)
+            .fontSize(11)
+            .lineHeight(16)
+            .fontColor(this.palette().warnAmber)
+            .width('100%')
+        }, (ov: SharedServiceNodeConflictItem, idx: number) => `shov_${idx}_${ov.stableId}`)
+
+        Row({ space: 8 }) {
+          Button(`确认同步改用「${this.pendingSharedNodeConflict.targetProfileName}」`)
+            .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+            .fontSize(12)
+            .fontWeight(600)
+            .fontColor(this.palette().textOnAccent)
+            .backgroundColor(this.palette().buttonBlue)
+            .borderRadius(ThemeMetrics.PILL_RADIUS)
+            .layoutWeight(1)
+            .onClick(() => {
+              this.onConfirmSharedNodeConflict();
+            })
+
+          Button('取消保留原设置')
+            .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+            .fontSize(12)
+            .fontColor(this.palette().textSecondary)
+            .backgroundColor(this.palette().bgCardSubtle)
+            .border({ width: 1, color: this.palette().borderHairline })
+            .borderRadius(ThemeMetrics.PILL_RADIUS)
+            .layoutWeight(1)
+            .onClick(() => {
+              this.onCancelSharedNodeConflict();
+            })
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding(ThemeMetrics.CARD_PAD)
+      .backgroundColor(this.palette().bgCard)
+      .border({ width: 1.5, color: this.palette().warnAmber })
+      .borderRadius(ThemeMetrics.CARD_RADIUS)
+      .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
+    }
   }
 
   /**
@@ -2357,6 +2578,12 @@ export struct SplitTunnelTabView {
           Column({ space: ThemeMetrics.CARD_GAP }) {
             // Top Priority: Scope Expansion Confirmation or Blocked Config Banner
             this.buildPlainScopeConfirmationOrErrorBanner()
+
+            // Container Host Action Preview (添加到当前名单 vs 仅使用这个容器)
+            this.buildPendingContainerActionPreviewCard()
+
+            // Shared-Service / Shared-Domain Per-App Dedicated Node Conflict Confirmation
+            this.buildPendingSharedNodeConflictCard()
 
             // Pending Changes Diff Card (原状态 vs 改后影响 + 重新连接并生效 / 撤销修改)
             this.buildConnectedPendingChangesCard()

@@ -545,6 +545,7 @@ def main() -> int:
         "p0_reconnect_toggle_and_power_sched.test.mjs",
         "p1_everyday_features.test.mjs",
         "p2_backup_responsive_and_dist.test.mjs",
+        "p0_split_container_and_shared_node.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():

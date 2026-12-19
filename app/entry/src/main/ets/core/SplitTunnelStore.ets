@@ -244,6 +244,49 @@ export interface ManualPresetConfirmationPreview {
   canOneClickRevert: boolean;
 }
 
+export type ContainerHostActionMode = 'add_to_current' | 'only_this_container';
+
+export interface ContainerHostChangePreview {
+  hostId: ContainerHostId;
+  hostDisplayName: string;
+  actionMode: ContainerHostActionMode;
+  routingPolicy: 'global_proxy' | 'overseas_proxy' | null;
+  currentAppNames: Array<string>;
+  nextAppNames: Array<string>;
+  addedAppNames: Array<string>;
+  removedAppNames: Array<string>;
+  willReplaceExistingApps: boolean;
+  isMixedNonContainerScope: boolean;
+  canApply: boolean;
+  blockedReasonZh: string;
+  summaryZh: string;
+  caveatZh: string;
+}
+
+export interface SharedServiceNodeConflictItem {
+  stableId: string;
+  appName: string;
+  sharedServiceIds: Array<string>;
+  sharedDomainsSample: Array<string>;
+  currentPolicy: AppExceptionPolicy;
+  currentProfileId: string;
+  currentProfileName: string;
+}
+
+export interface AppTargetNodeConflictPreview {
+  stableId: string;
+  appName: string;
+  targetProfileId: string;
+  targetProfileName: string;
+  hasConflict: boolean;
+  overlappingApps: Array<SharedServiceNodeConflictItem>;
+  coSharingCatalogApps: Array<string>;
+  sharedServiceIds: Array<string>;
+  sharedDomainsSample: Array<string>;
+  summaryZh: string;
+  cannotSeparateNoticeZh: string;
+}
+
 interface StoredSplitTunnelDocument {
   schemaVersion: number;
   mode: SplitTunnelMode;
@@ -825,9 +868,147 @@ export class SplitTunnelStore {
     };
   }
 
+  public static isContainerHostBundle(bundleName: string): boolean {
+    const clean: string = bundleName.trim();
+    return clean === 'com.easy.hmos.abroad' || clean === 'com.droi.tong';
+  }
+
+  public isPureContainerHostScope(bundles?: Array<string>): boolean {
+    if (this.mode !== SplitTunnelMode.ALLOW_LIST) {
+      return false;
+    }
+    const target: Array<string> = bundles !== undefined ? bundles : this.selectedBundles;
+    if (target.length === 0) {
+      return false;
+    }
+    for (let i = 0; i < target.length; i++) {
+      if (!SplitTunnelStore.isContainerHostBundle(target[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Computes an exact before/after preview for container host actions WITHOUT mutating state.
+   * Explicitly distinguishes:
+   * - 'add_to_current': keeps existing apps (e.g. Huawei Browser) and adds this container host.
+   * - 'only_this_container': replaces current allow-list with ONLY this container host.
+   * Blocks host-exclusive `global_proxy` ("全部走所选节点") whenever the resulting scope contains
+   * any non-container app (mixed list), so normal apps like Huawei Browser never get silently switched.
+   */
+  public previewContainerHostAction(
+    hostId: ContainerHostId,
+    actionMode: ContainerHostActionMode,
+    routingPolicy: 'global_proxy' | 'overseas_proxy' | null = null,
+    selfBundleName: string = ''
+  ): ContainerHostChangePreview {
+    const stableId: string = hostId === 'easyabroad' ? 'cand_132_chujingyi' : 'cand_133_zhuoyitong';
+    const hostDisplayName: string = hostId === 'easyabroad' ? '出境易' : '卓易通';
+    const hostBundle: string = hostId === 'easyabroad' ? 'com.easy.hmos.abroad' : 'com.droi.tong';
+    const nameMap: Map<string, string> = this.getKnownBundleNameMap();
+    const trimmedSelf: string = selfBundleName.trim();
+
+    const currentBundles: Array<string> = this.mode === SplitTunnelMode.ALLOW_LIST
+      ? this.selectedBundles.filter((b: string) => b.length > 0 && b !== trimmedSelf)
+      : [];
+    const currentAppNames: Array<string> = [];
+    for (let i = 0; i < currentBundles.length; i++) {
+      currentAppNames.push(nameMap.get(currentBundles[i]) ?? currentBundles[i]);
+    }
+    if (this.mode === SplitTunnelMode.ALL_APPS) {
+      currentAppNames.push('手机上全部应用');
+    } else if (this.mode === SplitTunnelMode.BYPASS_LIST) {
+      currentAppNames.push(`除 ${this.selectedBundles.length} 个排除应用外的全部应用`);
+    }
+
+    const nextBundles: Array<string> = [];
+    if (actionMode === 'only_this_container') {
+      nextBundles.push(hostBundle);
+    } else {
+      for (let i = 0; i < currentBundles.length; i++) {
+        if (nextBundles.indexOf(currentBundles[i]) < 0) {
+          nextBundles.push(currentBundles[i]);
+        }
+      }
+      if (nextBundles.indexOf(hostBundle) < 0) {
+        nextBundles.push(hostBundle);
+      }
+    }
+
+    const nextAppNames: Array<string> = [];
+    for (let i = 0; i < nextBundles.length; i++) {
+      nextAppNames.push(nameMap.get(nextBundles[i]) ?? nextBundles[i]);
+    }
+
+    const addedAppNames: Array<string> = [];
+    for (let i = 0; i < nextBundles.length; i++) {
+      if (currentBundles.indexOf(nextBundles[i]) < 0) {
+        addedAppNames.push(nameMap.get(nextBundles[i]) ?? nextBundles[i]);
+      }
+    }
+
+    const removedAppNames: Array<string> = [];
+    for (let i = 0; i < currentBundles.length; i++) {
+      if (nextBundles.indexOf(currentBundles[i]) < 0) {
+        removedAppNames.push(nameMap.get(currentBundles[i]) ?? currentBundles[i]);
+      }
+    }
+
+    let hasNonContainerInNext: boolean = false;
+    for (let i = 0; i < nextBundles.length; i++) {
+      if (!SplitTunnelStore.isContainerHostBundle(nextBundles[i])) {
+        hasNonContainerInNext = true;
+        break;
+      }
+    }
+
+    const willReplaceExistingApps: boolean =
+      actionMode === 'only_this_container' &&
+      (removedAppNames.length > 0 || this.mode !== SplitTunnelMode.ALLOW_LIST);
+
+    let blockedReasonZh: string = '';
+    if (routingPolicy === 'global_proxy' && hasNonContainerInNext) {
+      blockedReasonZh = `当前名单包含非容器应用（${nextAppNames.filter((n: string) => n !== '出境易' && n !== '卓易通').join('、')}），不能套用「仅容器全部走节点」方案，避免把浏览器等其他应用整组强制走代理。请改选「仅使用这个容器」，或保持「按网站自动选择」。`;
+    }
+
+    const policyLabel: string = routingPolicy === 'global_proxy'
+      ? '仅此容器全部走所选节点'
+      : (routingPolicy === 'overseas_proxy' ? '按网站自动选择直连或 VPN' : '保持现有网站分流方式');
+
+    const summaryZh: string = actionMode === 'only_this_container'
+      ? `仅使用「${hostDisplayName}」（${policyLabel}）${removedAppNames.length > 0 ? `，将移出：${removedAppNames.join('、')}` : ''}`
+      : `将「${hostDisplayName}」添加到当前名单并保留原有应用（${policyLabel}）`;
+
+    const cand = this.searchEngine.getCandidateById(stableId);
+    const caveatZh: string = cand !== null
+      ? `容器包含自身后台请求；容器内独立进程、系统共享组件或部分 IPv6/UDP 流量不一定全部走当前通道，不能承诺容器内每个应用都走代理。`
+      : '容器内独立进程或部分流量不一定全部走当前通道。';
+
+    return {
+      hostId: hostId,
+      hostDisplayName: hostDisplayName,
+      actionMode: actionMode,
+      routingPolicy: routingPolicy,
+      currentAppNames: currentAppNames,
+      nextAppNames: nextAppNames,
+      addedAppNames: addedAppNames,
+      removedAppNames: removedAppNames,
+      willReplaceExistingApps: willReplaceExistingApps,
+      isMixedNonContainerScope: hasNonContainerInNext,
+      canApply: blockedReasonZh.length === 0,
+      blockedReasonZh: blockedReasonZh,
+      summaryZh: summaryZh,
+      caveatZh: caveatZh
+    };
+  }
+
   /**
    * Direct checkbox & routing mode action for 出境易 (com.easy.hmos.abroad) and 卓易通 (com.droi.tong).
-   * Supports selecting ONLY 出境易, ONLY 卓易通, or BOTH together without auto-attaching Huawei Browser.
+   * - Defaults to `replaceExistingScope = false` (preserves Huawei Browser & other selected apps).
+   * - Explicit `replaceExistingScope = true` ("仅使用这个容器") selects ONLY this container host.
+   * - Hard-blocks host-exclusive `global_proxy` when the resulting scope is a mixed list containing
+   *   any non-container app, leaving all existing state untouched on refusal.
    */
   public selectContainerHostPreset(
     hostId: ContainerHostId,
@@ -837,20 +1018,41 @@ export class SplitTunnelStore {
     selfBundleName: string = ''
   ): SplitMutationResult {
     const stableId: string = hostId === 'easyabroad' ? 'cand_132_chujingyi' : 'cand_133_zhuoyitong';
+    const trimmedSelf: string = selfBundleName.trim();
+
+    if (selected && routingPolicy === 'global_proxy') {
+      const actionMode: ContainerHostActionMode = replaceExistingScope ? 'only_this_container' : 'add_to_current';
+      const preview: ContainerHostChangePreview = this.previewContainerHostAction(
+        hostId,
+        actionMode,
+        'global_proxy',
+        trimmedSelf
+      );
+      if (!preview.canApply) {
+        return {
+          ok: false,
+          errorMessage: preview.blockedReasonZh,
+          affectedCount: 0,
+          skippedUnverifiedCount: 0,
+          requiresConfirmation: false
+        };
+      }
+    }
+
     const res: SplitMutationResult = this.toggleManualPresetApp(
       stableId,
       selected,
       replaceExistingScope,
-      selfBundleName
+      trimmedSelf
     );
     if (!res.ok) {
       return res;
     }
     if (selected && routingPolicy !== null) {
       this.routingPolicy = routingPolicy;
-      this.reconcileConfirmedBaselineAfterShrink(selfBundleName.trim());
+      this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
       this.persist();
-      const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName.trim());
+      const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(trimmedSelf);
       return {
         ok: true,
         errorMessage: '',
@@ -1523,24 +1725,217 @@ export class SplitTunnelStore {
     };
   }
 
+  private collectDomainsForServiceIds(serviceIds: Array<string>): Array<string> {
+    const out: Array<string> = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < serviceIds.length; i++) {
+      const item = SmartRoutingRules.findServiceItemById(this.serviceGroupsDoc, serviceIds[i]);
+      if (item === null) {
+        continue;
+      }
+      for (let d = 0; d < item.domains.length; d++) {
+        const dom: string = item.domains[d].trim().toLowerCase();
+        if (dom.length > 0 && !seen.has(dom)) {
+          seen.add(dom);
+          out.push(dom);
+        }
+      }
+      for (let s = 0; s < item.domainSuffixes.length; s++) {
+        const suf: string = item.domainSuffixes[s].trim().toLowerCase();
+        if (suf.length > 0 && !seen.has(suf)) {
+          seen.add(suf);
+          out.push(suf);
+        }
+      }
+    }
+    return out;
+  }
+
+  private static domainsOverlap(a: string, b: string): boolean {
+    if (a === b) {
+      return true;
+    }
+    return a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
+  }
+
+  /**
+   * Lists other catalog apps that share at least one serviceId with `stableId`
+   * (e.g. YouTube, YouTube Music, Google TV sharing `google_youtube`).
+   */
+  public getSharedServicePeersForApp(stableId: string): Array<string> {
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
+    if (cand === null || cand.linkedServiceIds.length === 0) {
+      return [];
+    }
+    const targetServices: Set<string> = new Set<string>(cand.linkedServiceIds);
+    const all: Array<AppCatalogCandidate> = this.searchEngine.getAllCandidates();
+    const peers: Array<string> = [];
+    for (let i = 0; i < all.length; i++) {
+      const other: AppCatalogCandidate = all[i];
+      if (other.stableId === stableId || other.linkedServiceIds.length === 0) {
+        continue;
+      }
+      for (let j = 0; j < other.linkedServiceIds.length; j++) {
+        if (targetServices.has(other.linkedServiceIds[j])) {
+          if (peers.indexOf(other.name) < 0) {
+            peers.push(other.name);
+          }
+          break;
+        }
+      }
+    }
+    return peers;
+  }
+
+  /**
+   * Checks real serviceId AND resolved domain overlap BEFORE changing an app's dedicated node.
+   * Prevents silent last-write-wins overwrites across shared services (e.g. YouTube / YouTube Music / Google TV).
+   */
+  public previewAppTargetNodeAssignment(
+    stableId: string,
+    rawProfileId: string,
+    rawProfileNameHint: string = ''
+  ): AppTargetNodeConflictPreview {
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
+    const cleanProfileId: string = rawProfileId.trim();
+    const cleanProfileName: string = cleanProfileId.length > 0
+      ? (rawProfileNameHint.trim().length > 0 ? rawProfileNameHint.trim() : cleanProfileId)
+      : '跟随当前主节点';
+
+    if (cand === null || cand.linkedServiceIds.length === 0) {
+      return {
+        stableId: stableId,
+        appName: cand !== null ? cand.name : stableId,
+        targetProfileId: cleanProfileId,
+        targetProfileName: cleanProfileName,
+        hasConflict: false,
+        overlappingApps: [],
+        coSharingCatalogApps: [],
+        sharedServiceIds: [],
+        sharedDomainsSample: [],
+        summaryZh: '',
+        cannotSeparateNoticeZh: ''
+      };
+    }
+
+    const candServiceSet: Set<string> = new Set<string>(cand.linkedServiceIds);
+    const candDomains: Array<string> = this.collectDomainsForServiceIds(cand.linkedServiceIds);
+    const coSharingCatalogApps: Array<string> = this.getSharedServicePeersForApp(stableId);
+    const overlappingApps: Array<SharedServiceNodeConflictItem> = [];
+    const allSharedServiceIds: Array<string> = [];
+    const allSharedDomains: Array<string> = [];
+
+    for (let i = 0; i < this.appExceptions.length; i++) {
+      const ex: AppExceptionRecord = this.appExceptions[i];
+      if (ex.stableId === stableId || ex.policy === 'auto') {
+        continue;
+      }
+      const otherCand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
+      if (otherCand === null || otherCand.linkedServiceIds.length === 0) {
+        continue;
+      }
+
+      const sharedSids: Array<string> = [];
+      for (let j = 0; j < otherCand.linkedServiceIds.length; j++) {
+        const sid: string = otherCand.linkedServiceIds[j];
+        if (candServiceSet.has(sid)) {
+          sharedSids.push(sid);
+          if (allSharedServiceIds.indexOf(sid) < 0) {
+            allSharedServiceIds.push(sid);
+          }
+        }
+      }
+
+      const otherDomains: Array<string> = this.collectDomainsForServiceIds(otherCand.linkedServiceIds);
+      const sharedDoms: Array<string> = [];
+      for (let a = 0; a < candDomains.length; a++) {
+        for (let b = 0; b < otherDomains.length; b++) {
+          if (SplitTunnelStore.domainsOverlap(candDomains[a], otherDomains[b])) {
+            const sample: string = candDomains[a];
+            if (sharedDoms.indexOf(sample) < 0) {
+              sharedDoms.push(sample);
+            }
+            if (allSharedDomains.indexOf(sample) < 0) {
+              allSharedDomains.push(sample);
+            }
+            break;
+          }
+        }
+      }
+
+      if (sharedSids.length === 0 && sharedDoms.length === 0) {
+        continue;
+      }
+
+      const effectiveOtherPid: string = ex.policy === 'force_vpn'
+        ? this.getAppTargetProfileId(ex.stableId)
+        : '';
+      const effectiveOtherName: string = ex.policy === 'force_vpn'
+        ? (effectiveOtherPid.length > 0 ? this.getAppTargetProfileName(ex.stableId) : '跟随当前主节点')
+        : '不用 VPN（直连）';
+
+      const differs: boolean = ex.policy === 'force_direct' || effectiveOtherPid !== cleanProfileId;
+      if (differs) {
+        overlappingApps.push({
+          stableId: otherCand.stableId,
+          appName: otherCand.name,
+          sharedServiceIds: sharedSids,
+          sharedDomainsSample: sharedDoms.slice(0, 4),
+          currentPolicy: ex.policy,
+          currentProfileId: effectiveOtherPid,
+          currentProfileName: effectiveOtherName
+        });
+      }
+    }
+
+    const sampleDomains: Array<string> = (allSharedDomains.length > 0 ? allSharedDomains : candDomains).slice(0, 4);
+    const cannotSeparateNoticeZh: string = coSharingCatalogApps.length > 0
+      ? `「${cand.name}」与 ${coSharingCatalogApps.join('、')} 共用相同网站域名（如 ${sampleDomains.join('、')}），受系统域名分流原理限制无法分别走不同节点，修改后会同步生效。`
+      : '';
+
+    let summaryZh: string = '';
+    if (overlappingApps.length > 0) {
+      const affectedDesc: Array<string> = [];
+      for (let i = 0; i < overlappingApps.length; i++) {
+        const item: SharedServiceNodeConflictItem = overlappingApps[i];
+        affectedDesc.push(`${item.appName}（当前：${item.currentProfileName}）`);
+      }
+      summaryZh = `将「${cand.name}」改为「${cleanProfileName}」会同时影响共用相同网站域名的应用：${affectedDesc.join('、')}。它们无法拆成不同节点，请确认是否同步改为「${cleanProfileName}」。`;
+    }
+
+    return {
+      stableId: stableId,
+      appName: cand.name,
+      targetProfileId: cleanProfileId,
+      targetProfileName: cleanProfileName,
+      hasConflict: overlappingApps.length > 0,
+      overlappingApps: overlappingApps,
+      coSharingCatalogApps: coSharingCatalogApps,
+      sharedServiceIds: allSharedServiceIds,
+      sharedDomainsSample: sampleDomains,
+      summaryZh: summaryZh,
+      cannotSeparateNoticeZh: cannotSeparateNoticeZh
+    };
+  }
+
   /**
    * Assigns a dedicated exit node (profileId) to an individual app's website rules
    * (e.g. LinkedIn -> US node, Google Photos -> Singapore node), or clears back to
    * "跟随当前主节点" when profileId is empty.
    *
-   * Honesty & safety invariants:
-   * - Only apps with real verified website service rules (`linkedServiceIds.length > 0`) can bind
-   *   independent sing-box outbounds on HarmonyOS TUN; unverified native-only apps or shared browser
-   *   containers return a clear honest error instead of faking per-node split routing.
-   * - Choosing a specific node activates `force_vpn` for that app automatically; clearing to empty
-   *   preserves `force_vpn` on the primary node without deleting the rule.
-   * - NEVER stores credentials, server IPs, or ports — only opaque profileId + sanitized display label hint.
+   * Shared-service & domain conflict protection:
+   * - If another configured app shares the same serviceId or overlapping domains (e.g. YouTube,
+   *   YouTube Music, Google TV sharing `google_youtube`) with a different node/policy, refuses
+   *   silent last-write-wins overwrite until `confirmSharedOverwrite === true`.
+   * - Upon confirmation, synchronizes all overlapping `force_vpn` records to the exact effective
+   *   node so UI and compiled sing-box routing NEVER diverge.
    */
   public setAppTargetNode(
     stableId: string,
     rawProfileId: string,
     rawProfileNameHint: string = '',
-    selfBundleName: string = ''
+    selfBundleName: string = '',
+    confirmSharedOverwrite: boolean = false
   ): SplitMutationResult {
     const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
     if (cand === null) {
@@ -1566,6 +1961,21 @@ export class SplitTunnelStore {
     const cleanNameHint: string = rawProfileNameHint.trim().replace(/[\r\n\t]+/g, ' ').substring(0, 48);
     const trimmedSelf: string = selfBundleName.trim();
 
+    const conflictPreview: AppTargetNodeConflictPreview = this.previewAppTargetNodeAssignment(
+      stableId,
+      cleanProfileId,
+      cleanNameHint
+    );
+    if (conflictPreview.hasConflict && !confirmSharedOverwrite) {
+      return {
+        ok: false,
+        errorMessage: conflictPreview.summaryZh,
+        affectedCount: conflictPreview.overlappingApps.length,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: true
+      };
+    }
+
     let existingIdx: number = -1;
     for (let i = 0; i < this.appExceptions.length; i++) {
       if (this.appExceptions[i].stableId === stableId) {
@@ -1574,12 +1984,31 @@ export class SplitTunnelStore {
       }
     }
 
+    const nowMs: number = Date.now();
+    const syncCoSharingIds: Set<string> = new Set<string>();
+    for (let i = 0; i < conflictPreview.overlappingApps.length; i++) {
+      syncCoSharingIds.add(conflictPreview.overlappingApps[i].stableId);
+    }
+
     if (cleanProfileId.length === 0) {
-      // Clear dedicated node back to primary default node while preserving existing policy
+      // Clear dedicated node back to primary default node while keeping co-sharing apps synchronized
+      let affected: number = 0;
       if (existingIdx >= 0) {
         this.appExceptions[existingIdx].targetProfileId = '';
         this.appExceptions[existingIdx].targetProfileNameHint = '';
-        this.appExceptions[existingIdx].updatedAtMs = Date.now();
+        this.appExceptions[existingIdx].updatedAtMs = nowMs;
+        affected += 1;
+      }
+      for (let i = 0; i < this.appExceptions.length; i++) {
+        const ex: AppExceptionRecord = this.appExceptions[i];
+        if (ex.stableId !== stableId && syncCoSharingIds.has(ex.stableId) && ex.policy === 'force_vpn') {
+          ex.targetProfileId = '';
+          ex.targetProfileNameHint = '';
+          ex.updatedAtMs = nowMs;
+          affected += 1;
+        }
+      }
+      if (affected > 0) {
         this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
         this.persist();
       }
@@ -1587,7 +2016,7 @@ export class SplitTunnelStore {
       return {
         ok: true,
         errorMessage: '',
-        affectedCount: existingIdx >= 0 ? 1 : 0,
+        affectedCount: affected,
         skippedUnverifiedCount: 0,
         requiresConfirmation: chk.requiresScopeConfirmation
       };
@@ -1601,12 +2030,23 @@ export class SplitTunnelStore {
       }
     }
 
+    let affectedCount: number = 0;
+    const effectiveName: string = cleanNameHint.length > 0 ? cleanNameHint : cleanProfileId;
     for (let i = 0; i < this.appExceptions.length; i++) {
-      if (this.appExceptions[i].stableId === stableId) {
-        this.appExceptions[i].targetProfileId = cleanProfileId;
-        this.appExceptions[i].targetProfileNameHint = cleanNameHint.length > 0 ? cleanNameHint : cleanProfileId;
-        this.appExceptions[i].updatedAtMs = Date.now();
-        break;
+      const ex: AppExceptionRecord = this.appExceptions[i];
+      if (ex.stableId === stableId) {
+        ex.targetProfileId = cleanProfileId;
+        ex.targetProfileNameHint = effectiveName;
+        ex.updatedAtMs = nowMs;
+        affectedCount += 1;
+      } else if (syncCoSharingIds.has(ex.stableId)) {
+        if (ex.policy === 'force_direct') {
+          ex.policy = 'force_vpn';
+        }
+        ex.targetProfileId = cleanProfileId;
+        ex.targetProfileNameHint = effectiveName;
+        ex.updatedAtMs = nowMs;
+        affectedCount += 1;
       }
     }
     this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
@@ -1615,13 +2055,29 @@ export class SplitTunnelStore {
     return {
       ok: true,
       errorMessage: '',
-      affectedCount: 1,
+      affectedCount: affectedCount,
       skippedUnverifiedCount: 0,
       requiresConfirmation: check.requiresScopeConfirmation
     };
   }
 
+  /**
+   * Returns the AUTHORITATIVE effective dedicated node ID for `stableId` matching actual compiled
+   * sing-box service bindings (so co-sharing apps NEVER display divergent nodes in UI vs routing!).
+   */
   public getAppTargetProfileId(stableId: string): string {
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
+    if (cand !== null && cand.linkedServiceIds.length > 0) {
+      const bindings: Array<AppServiceNodeBinding> = this.getServiceNodeBindings();
+      for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+        const sid: string = cand.linkedServiceIds[j];
+        for (let b = 0; b < bindings.length; b++) {
+          if (bindings[b].serviceId === sid && bindings[b].profileId.length > 0) {
+            return bindings[b].profileId;
+          }
+        }
+      }
+    }
     for (let i = 0; i < this.appExceptions.length; i++) {
       const ex: AppExceptionRecord = this.appExceptions[i];
       if (ex.stableId === stableId && ex.policy === 'force_vpn' && typeof ex.targetProfileId === 'string') {
@@ -1632,6 +2088,18 @@ export class SplitTunnelStore {
   }
 
   public getAppTargetProfileName(stableId: string): string {
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
+    if (cand !== null && cand.linkedServiceIds.length > 0) {
+      const bindings: Array<AppServiceNodeBinding> = this.getServiceNodeBindings();
+      for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+        const sid: string = cand.linkedServiceIds[j];
+        for (let b = 0; b < bindings.length; b++) {
+          if (bindings[b].serviceId === sid && bindings[b].profileId.length > 0) {
+            return bindings[b].profileName.length > 0 ? bindings[b].profileName : bindings[b].profileId;
+          }
+        }
+      }
+    }
     for (let i = 0; i < this.appExceptions.length; i++) {
       const ex: AppExceptionRecord = this.appExceptions[i];
       if (
