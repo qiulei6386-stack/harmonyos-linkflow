@@ -175,6 +175,16 @@ export interface ProfileMutationResult {
   selectedProfileId: string;
   errorCode: string;
   errorMessage: string;
+  partialRollbackFailure?: boolean;
+  vaultCleanupWarning?: string;
+}
+
+export interface ProfileDeleteResult {
+  ok: boolean;
+  metadataDeleted: boolean;
+  vaultCleanupOk: boolean;
+  failedVaultSteps: Array<string>;
+  errorMessage: string;
 }
 
 export interface ResolvedProfileResult {
@@ -755,6 +765,7 @@ export class ProfileStore {
    */
   public rollbackTransactionCheckpointDetailed(cp: ProfileTransactionCheckpoint): ProfileTransactionRollbackResult {
     const failedSteps: Array<string> = [];
+    let vaultFailedCount: number = 0;
     const prevProfileIds: Set<string> = new Set<string>();
     for (let i = 0; i < cp.profiles.length; i++) {
       prevProfileIds.add(cp.profiles[i].profileId);
@@ -762,14 +773,18 @@ export class ProfileStore {
     for (let i = 0; i < this.profiles.length; i++) {
       const curId: string = this.profiles[i].profileId;
       if (!prevProfileIds.has(curId)) {
-        if (!this.vault.deleteProfileSecret(curId)) {
-          failedSteps.push(`delete_profile_secret:${curId}`);
+        const delRes: VaultOpResult = this.vault.deleteProfileSecret(curId);
+        if (!delRes.ok) {
+          vaultFailedCount += 1;
+          failedSteps.push(`delete_profile_secret:${delRes.errorCode || 'ERR_VAULT'}`);
         }
       }
     }
     cp.profileSecrets.forEach((profile: AuthorizedOutboundProfile, pid: string) => {
-      if (!this.vault.saveProfileSecret(pid, profile)) {
-        failedSteps.push(`restore_profile_secret:${pid}`);
+      const saveRes: VaultOpResult = this.vault.saveProfileSecret(pid, profile);
+      if (!saveRes.ok) {
+        vaultFailedCount += 1;
+        failedSteps.push(`restore_profile_secret:${saveRes.errorCode || 'ERR_VAULT'}`);
       }
     });
 
@@ -780,14 +795,18 @@ export class ProfileStore {
     for (let i = 0; i < this.subscriptions.length; i++) {
       const curSid: string = this.subscriptions[i].sourceId;
       if (!prevSubIds.has(curSid)) {
-        if (!this.vault.deleteSubscriptionUrl(curSid)) {
-          failedSteps.push(`delete_sub_url:${curSid}`);
+        const delUrlRes: VaultOpResult = this.vault.deleteSubscriptionUrl(curSid);
+        if (!delUrlRes.ok) {
+          vaultFailedCount += 1;
+          failedSteps.push(`delete_sub_url:${delUrlRes.errorCode || 'ERR_VAULT'}`);
         }
       }
     }
     cp.subscriptionUrls.forEach((url: string, sid: string) => {
-      if (!this.vault.saveSubscriptionUrl(sid, url)) {
-        failedSteps.push(`restore_sub_url:${sid}`);
+      const saveUrlRes: VaultOpResult = this.vault.saveSubscriptionUrl(sid, url);
+      if (!saveUrlRes.ok) {
+        vaultFailedCount += 1;
+        failedSteps.push(`restore_sub_url:${saveUrlRes.errorCode || 'ERR_VAULT'}`);
       }
     });
 
@@ -798,7 +817,7 @@ export class ProfileStore {
     if (!metadataOk) {
       failedSteps.push('persist_metadata');
     }
-    const vaultOk: boolean = failedSteps.length === 0 || (failedSteps.length === 1 && !metadataOk);
+    const vaultOk: boolean = vaultFailedCount === 0;
     return {
       ok: vaultOk && metadataOk,
       vaultOk: vaultOk,
@@ -873,9 +892,13 @@ export class ProfileStore {
       const newId: string = this.nextProfileId(now);
       const vaultRes: VaultOpResult = this.vault.saveProfileSecret(newId, cand.profile);
       if (!vaultRes.ok) {
-        // Roll back any vault entries written earlier in this batch so partial state never lingers
+        // Roll back any vault entries written earlier in this batch and verify each VaultOpResult.ok!
+        let rbFailCount: number = 0;
         for (let r = 0; r < writtenNewIds.length; r++) {
-          this.vault.deleteProfileSecret(writtenNewIds[r]);
+          const rbRes: VaultOpResult = this.vault.deleteProfileSecret(writtenNewIds[r]);
+          if (!rbRes.ok) {
+            rbFailCount += 1;
+          }
         }
         return {
           ok: false,
@@ -883,8 +906,11 @@ export class ProfileStore {
           updatedCount: 0,
           skippedDuplicateCount: skippedDuplicateCount,
           selectedProfileId: this.selectedProfileId,
-          errorCode: vaultRes.errorCode,
-          errorMessage: vaultRes.errorMessage
+          errorCode: rbFailCount > 0 ? 'ERR_VAULT_ROLLBACK_PARTIAL' : vaultRes.errorCode,
+          errorMessage: rbFailCount > 0
+            ? `${vaultRes.errorMessage}（且回滚清理 ${rbFailCount} 条临时密钥库条目失败，请检查设备存储与密钥库状态）`
+            : vaultRes.errorMessage,
+          partialRollbackFailure: rbFailCount > 0
         };
       }
       writtenNewIds.push(newId);
@@ -916,11 +942,15 @@ export class ProfileStore {
     }
 
     if (!this.persist()) {
-      // Roll back both memory & vault entries on metadata write failure
+      // Roll back both memory & vault entries on metadata write failure, checking every VaultOpResult.ok!
       this.profiles = prevProfiles;
       this.selectedProfileId = prevSelected;
+      let rbFailCount: number = 0;
       for (let r = 0; r < writtenNewIds.length; r++) {
-        this.vault.deleteProfileSecret(writtenNewIds[r]);
+        const rbRes: VaultOpResult = this.vault.deleteProfileSecret(writtenNewIds[r]);
+        if (!rbRes.ok) {
+          rbFailCount += 1;
+        }
       }
       return {
         ok: false,
@@ -928,8 +958,11 @@ export class ProfileStore {
         updatedCount: 0,
         skippedDuplicateCount: skippedDuplicateCount,
         selectedProfileId: this.selectedProfileId,
-        errorCode: 'ERR_METADATA_PERSIST',
-        errorMessage: '写入配置元数据失败，已回滚本次导入。'
+        errorCode: rbFailCount > 0 ? 'ERR_METADATA_PERSIST_ROLLBACK_PARTIAL' : 'ERR_METADATA_PERSIST',
+        errorMessage: rbFailCount > 0
+          ? `写入配置元数据失败，且有 ${rbFailCount} 条临时密钥库条目未能自动清理，请检查存储空间并核对配置列表。`
+          : '写入配置元数据失败，已完整回滚本次导入的节点与密钥库条目。',
+        partialRollbackFailure: rbFailCount > 0
       };
     }
 
@@ -1058,24 +1091,38 @@ export class ProfileStore {
     const overwrittenPriorIds: Array<string> = [];
     let urlMutatedInVault: boolean = false;
 
-    const rollbackVaultMutations = (): void => {
+    const rollbackVaultMutations = (): Array<string> => {
+      const failed: Array<string> = [];
       for (let r = 0; r < writtenNewIds.length; r++) {
-        this.vault.deleteProfileSecret(writtenNewIds[r]);
+        const resDel: VaultOpResult = this.vault.deleteProfileSecret(writtenNewIds[r]);
+        if (!resDel.ok) {
+          failed.push(`delete_new_secret:${resDel.errorCode || 'ERR_VAULT'}`);
+        }
       }
       for (let r = 0; r < overwrittenPriorIds.length; r++) {
         const pid: string = overwrittenPriorIds[r];
         const orig: AuthorizedOutboundProfile | undefined = priorSecretsBackup.get(pid);
         if (orig !== undefined) {
-          this.vault.saveProfileSecret(pid, orig);
+          const resRestore: VaultOpResult = this.vault.saveProfileSecret(pid, orig);
+          if (!resRestore.ok) {
+            failed.push(`restore_prior_secret:${resRestore.errorCode || 'ERR_VAULT'}`);
+          }
         }
       }
       if (urlMutatedInVault) {
         if (priorSubUrl !== null && priorSubUrl.length > 0) {
-          this.vault.saveSubscriptionUrl(sourceId, priorSubUrl);
+          const resUrl: VaultOpResult = this.vault.saveSubscriptionUrl(sourceId, priorSubUrl);
+          if (!resUrl.ok) {
+            failed.push(`restore_sub_url:${resUrl.errorCode || 'ERR_VAULT'}`);
+          }
         } else {
-          this.vault.deleteSubscriptionUrl(sourceId);
+          const resUrlDel: VaultOpResult = this.vault.deleteSubscriptionUrl(sourceId);
+          if (!resUrlDel.ok) {
+            failed.push(`delete_new_sub_url:${resUrlDel.errorCode || 'ERR_VAULT'}`);
+          }
         }
       }
+      return failed;
     };
 
     if (saveUrlForRefresh) {
@@ -1112,15 +1159,18 @@ export class ProfileStore {
       const targetId: string = prior !== undefined ? prior.profileId : this.nextProfileId(now);
       const vRes: VaultOpResult = this.vault.saveProfileSecret(targetId, cand.profile);
       if (!vRes.ok) {
-        rollbackVaultMutations();
+        const rbFails: Array<string> = rollbackVaultMutations();
         return {
           ok: false,
           importedCount: 0,
           updatedCount: 0,
           skippedDuplicateCount: skippedDuplicateCount,
           selectedProfileId: this.selectedProfileId,
-          errorCode: vRes.errorCode,
-          errorMessage: vRes.errorMessage
+          errorCode: rbFails.length > 0 ? 'ERR_SUB_VAULT_ROLLBACK_PARTIAL' : vRes.errorCode,
+          errorMessage: rbFails.length > 0
+            ? `${vRes.errorMessage}（且回滚原订阅凭据有 ${rbFails.length} 步失败，请检查密钥库并重新核对订阅配置）`
+            : vRes.errorMessage,
+          partialRollbackFailure: rbFails.length > 0
         };
       }
 
@@ -1153,15 +1203,18 @@ export class ProfileStore {
     }
 
     if (importedCount === 0 && updatedCount === 0) {
-      rollbackVaultMutations();
+      const rbFails: Array<string> = rollbackVaultMutations();
       return {
         ok: false,
         importedCount: 0,
         updatedCount: 0,
         skippedDuplicateCount: skippedDuplicateCount,
         selectedProfileId: this.selectedProfileId,
-        errorCode: 'ERR_ALL_DUPLICATES',
-        errorMessage: '订阅中的节点均已存在于其他配置中。'
+        errorCode: rbFails.length > 0 ? 'ERR_ALL_DUPLICATES_ROLLBACK_PARTIAL' : 'ERR_ALL_DUPLICATES',
+        errorMessage: rbFails.length > 0
+          ? `订阅中的节点均已存在于其他配置中（回滚临时订阅地址记录有 ${rbFails.length} 步失败，请检查配置列表）。`
+          : '订阅中的节点均已存在于其他配置中。',
+        partialRollbackFailure: rbFails.length > 0
       };
     }
 
@@ -1235,26 +1288,36 @@ export class ProfileStore {
       this.profiles = prevProfiles;
       this.subscriptions = prevSubs;
       this.selectedProfileId = prevSel;
-      rollbackVaultMutations();
+      const rbFails: Array<string> = rollbackVaultMutations();
       return {
         ok: false,
         importedCount: 0,
         updatedCount: 0,
         skippedDuplicateCount: skippedDuplicateCount,
         selectedProfileId: this.selectedProfileId,
-        errorCode: 'ERR_METADATA_PERSIST',
-        errorMessage: '保存订阅元数据失败，已完整回滚原配置与受保护凭据。'
+        errorCode: rbFails.length > 0 ? 'ERR_METADATA_PERSIST_ROLLBACK_PARTIAL' : 'ERR_METADATA_PERSIST',
+        errorMessage: rbFails.length > 0
+          ? `保存订阅元数据失败，且密钥库回滚有 ${rbFails.length} 步未能恢复原凭据，请检查存储空间并重新核对订阅配置。`
+          : '保存订阅元数据失败，已完整回滚原配置与受保护凭据。',
+        partialRollbackFailure: rbFails.length > 0
       };
     }
 
     // 3. Only AFTER persist() succeeded: clean up stale removed nodes' vault secrets and remove URL if opt-out
+    let cleanupFailCount: number = 0;
     oldSourceByHash.forEach((oldMeta: StoredProfileMeta) => {
       if (!retainedIds.has(oldMeta.profileId)) {
-        this.vault.deleteProfileSecret(oldMeta.profileId);
+        const delRes: VaultOpResult = this.vault.deleteProfileSecret(oldMeta.profileId);
+        if (!delRes.ok) {
+          cleanupFailCount += 1;
+        }
       }
     });
     if (!saveUrlForRefresh && priorSubUrl !== null) {
-      this.vault.deleteSubscriptionUrl(sourceId);
+      const delUrlRes: VaultOpResult = this.vault.deleteSubscriptionUrl(sourceId);
+      if (!delUrlRes.ok) {
+        cleanupFailCount += 1;
+      }
     }
 
     return {
@@ -1264,7 +1327,10 @@ export class ProfileStore {
       skippedDuplicateCount: skippedDuplicateCount,
       selectedProfileId: this.selectedProfileId,
       errorCode: '',
-      errorMessage: ''
+      errorMessage: '',
+      vaultCleanupWarning: cleanupFailCount > 0
+        ? `（有 ${cleanupFailCount} 条旧密钥库残留条目未能自动清除，不影响当前使用，可在设置中重试清理）`
+        : ''
     };
   }
 
@@ -1475,10 +1541,16 @@ export class ProfileStore {
     return changed ? this.persist() : true;
   }
 
-  public deleteProfile(profileId: string): boolean {
+  public deleteProfileDetailed(profileId: string): ProfileDeleteResult {
     const idx: number = this.findProfileIndex(profileId);
     if (idx < 0) {
-      return false;
+      return {
+        ok: false,
+        metadataDeleted: false,
+        vaultCleanupOk: true,
+        failedVaultSteps: [],
+        errorMessage: '未找到要删除的节点配置。'
+      };
     }
     const prevProfiles: Array<StoredProfileMeta> = this.profiles.map((p: StoredProfileMeta) => this.cloneMeta(p));
     const prevSubs: Array<StoredSubscriptionMeta> = this.listSubscriptions();
@@ -1498,10 +1570,14 @@ export class ProfileStore {
       for (let j = this.subscriptions.length - 1; j >= 0; j--) {
         if (this.subscriptions[j].sourceId === target.sourceId) {
           if (remaining === 0) {
-            deleteEmptySubUrl = true;
+            deleteEmptySubUrl = this.subscriptions[j].hasSavedUrlInVault;
             this.subscriptions.splice(j, 1);
           } else {
             this.subscriptions[j].nodeCount = remaining;
+            const curRev: number = this.subscriptions[j].revision !== undefined && this.subscriptions[j].revision > 0
+              ? this.subscriptions[j].revision
+              : 1;
+            this.subscriptions[j].revision = curRev + 1;
           }
         }
       }
@@ -1516,22 +1592,48 @@ export class ProfileStore {
       this.profiles = prevProfiles;
       this.subscriptions = prevSubs;
       this.selectedProfileId = prevSel;
-      return false;
+      return {
+        ok: false,
+        metadataDeleted: false,
+        vaultCleanupOk: true,
+        failedVaultSteps: [],
+        errorMessage: '删除配置写入失败，已保留原配置与密钥库凭据。'
+      };
     }
 
-    this.vault.deleteProfileSecret(target.profileId);
-    if (deleteEmptySubUrl && target.sourceId.length > 0) {
-      this.vault.deleteSubscriptionUrl(target.sourceId);
+    const failedVaultSteps: Array<string> = [];
+    const secretDelRes: VaultOpResult = this.vault.deleteProfileSecret(target.profileId);
+    if (!secretDelRes.ok) {
+      failedVaultSteps.push(`delete_profile_secret:${secretDelRes.errorCode || 'ERR_VAULT'}`);
     }
-    return true;
+    if (deleteEmptySubUrl && target.sourceId.length > 0) {
+      const urlDelRes: VaultOpResult = this.vault.deleteSubscriptionUrl(target.sourceId);
+      if (!urlDelRes.ok) {
+        failedVaultSteps.push(`delete_sub_url:${urlDelRes.errorCode || 'ERR_VAULT'}`);
+      }
+    }
+    return {
+      ok: true,
+      metadataDeleted: true,
+      vaultCleanupOk: failedVaultSteps.length === 0,
+      failedVaultSteps: failedVaultSteps,
+      errorMessage: failedVaultSteps.length > 0
+        ? `节点元数据已删除，但系统密钥库清理有 ${failedVaultSteps.length} 项失败（${failedVaultSteps[0]}），请稍后重试清理。`
+        : ''
+    };
   }
 
-  public deleteSubscriptionSource(sourceId: string): boolean {
+  public deleteProfile(profileId: string): boolean {
+    return this.deleteProfileDetailed(profileId).ok;
+  }
+
+  public deleteSubscriptionSourceDetailed(sourceId: string): ProfileDeleteResult {
     const prevProfiles: Array<StoredProfileMeta> = this.profiles.map((p: StoredProfileMeta) => this.cloneMeta(p));
     const prevSubs: Array<StoredSubscriptionMeta> = this.listSubscriptions();
     const prevSel: string = this.selectedProfileId;
     const removedProfileIds: Array<string> = [];
     let removedAny: boolean = false;
+    let hadSavedUrlInVault: boolean = false;
 
     for (let i = this.profiles.length - 1; i >= 0; i--) {
       if (this.profiles[i].sourceId === sourceId) {
@@ -1542,12 +1644,21 @@ export class ProfileStore {
     }
     for (let j = this.subscriptions.length - 1; j >= 0; j--) {
       if (this.subscriptions[j].sourceId === sourceId) {
+        if (this.subscriptions[j].hasSavedUrlInVault) {
+          hadSavedUrlInVault = true;
+        }
         this.subscriptions.splice(j, 1);
         removedAny = true;
       }
     }
     if (!removedAny) {
-      return false;
+      return {
+        ok: false,
+        metadataDeleted: false,
+        vaultCleanupOk: true,
+        failedVaultSteps: [],
+        errorMessage: '未找到要删除的订阅源。'
+      };
     }
 
     if (this.findProfileIndex(this.selectedProfileId) < 0) {
@@ -1559,14 +1670,47 @@ export class ProfileStore {
       this.profiles = prevProfiles;
       this.subscriptions = prevSubs;
       this.selectedProfileId = prevSel;
-      return false;
+      return {
+        ok: false,
+        metadataDeleted: false,
+        vaultCleanupOk: true,
+        failedVaultSteps: [],
+        errorMessage: '删除订阅写入失败，已保留原订阅及节点凭据。'
+      };
     }
 
+    const failedVaultSteps: Array<string> = [];
     for (let i = 0; i < removedProfileIds.length; i++) {
-      this.vault.deleteProfileSecret(removedProfileIds[i]);
+      const delRes: VaultOpResult = this.vault.deleteProfileSecret(removedProfileIds[i]);
+      if (!delRes.ok) {
+        failedVaultSteps.push(`delete_profile_secret:${delRes.errorCode || 'ERR_VAULT'}`);
+      }
     }
-    this.vault.deleteSubscriptionUrl(sourceId);
-    return true;
+    if (hadSavedUrlInVault) {
+      const urlDelRes: VaultOpResult = this.vault.deleteSubscriptionUrl(sourceId);
+      if (!urlDelRes.ok) {
+        failedVaultSteps.push(`delete_sub_url:${urlDelRes.errorCode || 'ERR_VAULT'}`);
+      }
+    } else {
+      // Best-effort cleanup of any legacy orphan URL entry; only fail-warn if vault explicitly errors
+      const urlDelRes: VaultOpResult = this.vault.deleteSubscriptionUrl(sourceId);
+      if (!urlDelRes.ok) {
+        failedVaultSteps.push(`delete_sub_url:${urlDelRes.errorCode || 'ERR_VAULT'}`);
+      }
+    }
+    return {
+      ok: true,
+      metadataDeleted: true,
+      vaultCleanupOk: failedVaultSteps.length === 0,
+      failedVaultSteps: failedVaultSteps,
+      errorMessage: failedVaultSteps.length > 0
+        ? `订阅及节点元数据已删除，但系统密钥库清理有 ${failedVaultSteps.length} 项失败（${failedVaultSteps[0]}），请稍后检查。`
+        : ''
+    };
+  }
+
+  public deleteSubscriptionSource(sourceId: string): boolean {
+    return this.deleteSubscriptionSourceDetailed(sourceId).ok;
   }
 
   public resolveSelectedProfileForConnect(): ResolvedProfileResult {

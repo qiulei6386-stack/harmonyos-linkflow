@@ -252,12 +252,18 @@ export interface BackupConflictItem {
 export interface BackupRestorePreviewResult {
   ok: boolean;
   payload: LinkFlowBackupPayload | null;
+  /**
+   * Device-confirmation-stripped canonical copy of the original decrypted backup payload
+   * BEFORE missing-node stripping, enabling deterministic recomputation of missingNodeBindings
+   * when local profiles change between preview and confirm. Contains zero credentials/URLs/keys.
+   */
+  canonicalSourcePayload?: LinkFlowBackupPayload | null;
   conflicts: Array<BackupConflictItem>;
   missingNodeBindings: Array<BackupMissingNodeBinding>;
   requiresLocalScopeReconfirmation: boolean;
   requiresReentryItems: Array<string>;
   profileRefCount: number;
-  /** Deterministic snapshot hash of live settings+split captured at preview time for pre-confirm drift checks. */
+  /** Deterministic snapshot hash of live settings+split+localProfiles captured at preview time for pre-confirm drift checks. */
   liveBaselineHash?: string;
   summaryZh: string;
   errorCode: string;
@@ -945,8 +951,37 @@ export class EncryptedBackupService {
       return this.buildFailedPreview('ERR_BACKUP_CORRUPTED', '备份缺少必要配置段落，已拒绝恢复。');
     }
 
-    // ALWAYS strip old-device scope confirmation fingerprints & live receipts (including legacy v1 backups!)
-    const cleanedSplit: SplitEditableSnapshot = EncryptedBackupService.stripDeviceConfirmationsAndReceipts(payload.splitConfig);
+    const canonicalPayload: LinkFlowBackupPayload = {
+      schemaVersion: payload.schemaVersion,
+      exportedAtMs: payload.exportedAtMs,
+      settings: payload.settings,
+      splitConfig: EncryptedBackupService.stripDeviceConfirmationsAndReceipts(payload.splitConfig),
+      profileDirectoryRefs: Array.isArray(payload.profileDirectoryRefs) ? payload.profileDirectoryRefs.slice() : [],
+      excludedSensitiveItems: Array.isArray(payload.excludedSensitiveItems)
+        ? payload.excludedSensitiveItems.slice()
+        : DEFAULT_EXCLUDED_SENSITIVE_ITEMS.slice()
+    };
+
+    return EncryptedBackupService.buildPreviewFromCanonicalPayload(
+      canonicalPayload,
+      currentSettings,
+      currentSplit,
+      existingProfileIds,
+      false
+    );
+  }
+
+  private static buildPreviewFromCanonicalPayload(
+    canonicalPayload: LinkFlowBackupPayload,
+    currentSettings: AppSettingsDocument,
+    currentSplit: SplitEditableSnapshot,
+    existingProfileIds: Array<string>,
+    isRefresh: boolean
+  ): BackupRestorePreviewResult {
+    // ALWAYS work on a fresh stripped clone so canonicalSourcePayload stays immutable across refreshes!
+    const cleanedSplit: SplitEditableSnapshot = EncryptedBackupService.stripDeviceConfirmationsAndReceipts(
+      canonicalPayload.splitConfig
+    );
 
     // Inspect per-service (authoritative) and per-app dedicated node bindings against target device's
     // existing profiles. Always normalize via SplitTunnelStore so both canonical (`profileId`) and legacy
@@ -1032,14 +1067,12 @@ export class EncryptedBackupService {
     SplitTunnelStore.syncExceptionSummariesInRecords(cleanedSplit.appExceptions, cleanedSplit.serviceNodeOverrides);
 
     const cleanPayload: LinkFlowBackupPayload = {
-      schemaVersion: payload.schemaVersion,
-      exportedAtMs: payload.exportedAtMs,
-      settings: payload.settings,
+      schemaVersion: canonicalPayload.schemaVersion,
+      exportedAtMs: canonicalPayload.exportedAtMs,
+      settings: canonicalPayload.settings,
       splitConfig: cleanedSplit,
-      profileDirectoryRefs: Array.isArray(payload.profileDirectoryRefs) ? payload.profileDirectoryRefs : [],
-      excludedSensitiveItems: Array.isArray(payload.excludedSensitiveItems)
-        ? payload.excludedSensitiveItems
-        : DEFAULT_EXCLUDED_SENSITIVE_ITEMS.slice()
+      profileDirectoryRefs: canonicalPayload.profileDirectoryRefs.slice(),
+      excludedSensitiveItems: canonicalPayload.excludedSensitiveItems.slice()
     };
 
     const conflicts: Array<BackupConflictItem> = EncryptedBackupService.computeRestoreConflicts(
@@ -1066,10 +1099,12 @@ export class EncryptedBackupService {
       reentry.unshift(`本机缺少 ${missingNodeBindings.length} 项应用专用节点绑定，请在下方选择改绑本机节点、停用该规则或改为跟随主节点：${names.join('、')}`);
     }
 
-    const parts: Array<string> = [
-      `解密与完整性校验通过：检测到 ${conflicts.length} 项设置/分流差异`,
-      `附带 ${refCount} 条脱敏节点目录提示（不含凭据，需重新导入节点）`
-    ];
+    const parts: Array<string> = isRefresh
+      ? [`已按最新本机配置重新核对：检测到 ${conflicts.length} 项设置/分流差异`]
+      : [
+        `解密与完整性校验通过：检测到 ${conflicts.length} 项设置/分流差异`,
+        `附带 ${refCount} 条脱敏节点目录提示（不含凭据，需重新导入节点）`
+      ];
     if (missingNodeBindings.length > 0) {
       parts.push(`${missingNodeBindings.length} 项缺失节点绑定待选择处理方式`);
     }
@@ -1080,6 +1115,7 @@ export class EncryptedBackupService {
     return {
       ok: true,
       payload: cleanPayload,
+      canonicalSourcePayload: canonicalPayload,
       conflicts: conflicts,
       missingNodeBindings: missingNodeBindings,
       requiresLocalScopeReconfirmation: needsLocalConfirm,
@@ -1395,7 +1431,9 @@ export class EncryptedBackupService {
   }
 
   /**
-   * Recomputes conflicts and liveBaselineHash for an already-decrypted preview against fresh live config.
+   * Recomputes cleanPayload, missingNodeBindings, conflicts, and liveBaselineHash for an already-decrypted
+   * preview against fresh live config and current local profile IDs. If `canonicalSourcePayload` is missing
+   * (cannot safely recompute missing bindings), rejects with `ERR_BACKUP_REPREVIEW_REQUIRED`.
    */
   public static refreshPreviewAgainstLiveConfig(
     prev: BackupRestorePreviewResult,
@@ -1406,29 +1444,28 @@ export class EncryptedBackupService {
     if (!prev.ok || prev.payload === null) {
       return prev;
     }
-    const conflicts: Array<BackupConflictItem> = EncryptedBackupService.computeRestoreConflicts(
+    if (prev.canonicalSourcePayload === undefined || prev.canonicalSourcePayload === null) {
+      return {
+        ok: false,
+        payload: null,
+        canonicalSourcePayload: null,
+        conflicts: [],
+        missingNodeBindings: [],
+        requiresLocalScopeReconfirmation: false,
+        requiresReentryItems: DEFAULT_REENTRY_GUIDANCE.slice(),
+        profileRefCount: 0,
+        summaryZh: '',
+        errorCode: 'ERR_BACKUP_REPREVIEW_REQUIRED',
+        errorMessage: '原备份快照缺少可重算源数据，请重新解密并预览备份文件后再确认恢复。'
+      };
+    }
+    return EncryptedBackupService.buildPreviewFromCanonicalPayload(
+      prev.canonicalSourcePayload,
       currentSettings,
       currentSplit,
-      prev.payload
+      existingProfileIds,
+      true
     );
-    const liveBaselineHash: string = EncryptedBackupService.computeLiveBaselineHash(
-      currentSettings,
-      currentSplit,
-      existingProfileIds
-    );
-    return {
-      ok: prev.ok,
-      payload: prev.payload,
-      conflicts: conflicts,
-      missingNodeBindings: prev.missingNodeBindings.slice(),
-      requiresLocalScopeReconfirmation: prev.requiresLocalScopeReconfirmation,
-      requiresReentryItems: prev.requiresReentryItems.slice(),
-      profileRefCount: prev.profileRefCount,
-      liveBaselineHash: liveBaselineHash,
-      summaryZh: `已按最新本机配置重新核对：检测到 ${conflicts.length} 项差异，请确认后再应用。`,
-      errorCode: '',
-      errorMessage: ''
-    };
   }
 
   /**
@@ -1691,6 +1728,35 @@ export class EncryptedBackupService {
     });
 
     SplitTunnelStore.syncExceptionSummariesInRecords(finalExceptions, existingOverrides);
+
+    // Final safety gate BEFORE writing anything to Settings or SplitTunnelStore:
+    // verify that NO remaining service override or app exception still points to a missing/deleted local profile.
+    const unresolvedProfileIds: Array<string> = [];
+    for (let i = 0; i < existingOverrides.length; i++) {
+      const pid: string = existingOverrides[i].profileId.trim();
+      if (pid.length > 0 && !validProfileSet.has(pid) && unresolvedProfileIds.indexOf(pid) < 0) {
+        unresolvedProfileIds.push(pid);
+      }
+    }
+    for (let i = 0; i < finalExceptions.length; i++) {
+      const pid: string = typeof finalExceptions[i].targetProfileId === 'string'
+        ? finalExceptions[i].targetProfileId.trim()
+        : '';
+      if (pid.length > 0 && !validProfileSet.has(pid) && unresolvedProfileIds.indexOf(pid) < 0) {
+        unresolvedProfileIds.push(pid);
+      }
+    }
+    if (unresolvedProfileIds.length > 0) {
+      return {
+        ok: false,
+        rolledBack: false,
+        rollbackPartialFailure: false,
+        summaryZh: '',
+        errorCode: 'ERR_BACKUP_UNRESOLVED_MISSING_NODE',
+        errorMessage: `备份中仍有 ${unresolvedProfileIds.length} 项指向本机已不存在节点的专用绑定，已中止覆盖并为您刷新最新缺失节点清单，请处理后再确认。`
+      };
+    }
+
     safeSplit.selectedBundles = nextSelectedBundles;
     safeSplit.appExceptions = finalExceptions;
     safeSplit.enabledServiceIds = nextEnabledServices;

@@ -58,6 +58,7 @@ import type { ImportSourceKind, ParsedProfileCandidate } from '../core/ProfileIm
 import { ProfileStore } from '../core/ProfileStore';
 import type {
   ExtraProfilesResolutionResult,
+  ProfileDeleteResult,
   ProfileLatencyDisplayState,
   ProfileMutationResult,
   ProfileSortMode,
@@ -1917,8 +1918,10 @@ struct Index {
         }
       }
       const deletedMetaBefore: StoredProfileMeta | null = this.profileStore.getProfileMeta(profileId);
-      if (this.profileStore.deleteProfile(profileId)) {
+      const delRes: ProfileDeleteResult = this.profileStore.deleteProfileDetailed(profileId);
+      if (delRes.ok) {
         this.pendingSharedNodeConflict = null;
+        this.pendingSharedNodeTargetUpdatedAtMs = 0;
         if (
           this.pendingRefreshPayload !== null &&
           (
@@ -1950,15 +1953,23 @@ struct Index {
           }
         }
         this.refreshProfilesView();
+        const vaultWarn: string = !delRes.vaultCleanupOk && delRes.errorMessage.length > 0
+          ? `；${delRes.errorMessage}`
+          : '';
         if (cleanupFailed) {
-          this.profileBannerText = `节点已删除，但清理分流专用节点绑定写入失败：${cleanupErrMsg}`;
+          this.profileBannerText = `节点已删除，但清理分流专用节点绑定写入失败：${cleanupErrMsg}${vaultWarn}`;
+          this.profileBannerIsError = true;
+        } else if (!delRes.vaultCleanupOk) {
+          this.profileBannerText = `${delRes.errorMessage}${clearedNote}`;
           this.profileBannerIsError = true;
         } else {
           this.profileBannerText = `已安全删除配置并清除系统密钥库中的关联凭据${clearedNote}。`;
           this.profileBannerIsError = false;
         }
       } else {
-        this.profileBannerText = '删除配置写入失败，已保留原配置与密钥库凭据。';
+        this.profileBannerText = delRes.errorMessage.length > 0
+          ? delRes.errorMessage
+          : '删除配置写入失败，已保留原配置与密钥库凭据。';
         this.profileBannerIsError = true;
       }
     } finally {
@@ -2005,8 +2016,10 @@ struct Index {
       if (this.pendingRefreshPayload !== null && this.pendingRefreshPayload.sourceId === sourceId) {
         this.clearPendingSubscriptionRefresh();
       }
-      if (this.profileStore.deleteSubscriptionSource(sourceId)) {
+      const delRes: ProfileDeleteResult = this.profileStore.deleteSubscriptionSourceDetailed(sourceId);
+      if (delRes.ok) {
         this.pendingSharedNodeConflict = null;
+        this.pendingSharedNodeTargetUpdatedAtMs = 0;
         let clearedNote: string = '';
         let cleanupFailed: boolean = false;
         let cleanupErrMsg: string = '';
@@ -2029,15 +2042,23 @@ struct Index {
           }
         }
         this.refreshProfilesView();
+        const vaultWarn: string = !delRes.vaultCleanupOk && delRes.errorMessage.length > 0
+          ? `；${delRes.errorMessage}`
+          : '';
         if (cleanupFailed) {
-          this.profileBannerText = `订阅及旗下 ${affectedCount} 个节点已删除，但分流专用节点解绑保存失败：${cleanupErrMsg}`;
+          this.profileBannerText = `订阅及旗下 ${affectedCount} 个节点已删除，但分流专用节点解绑保存失败：${cleanupErrMsg}${vaultWarn}`;
+          this.profileBannerIsError = true;
+        } else if (!delRes.vaultCleanupOk) {
+          this.profileBannerText = `${delRes.errorMessage}${clearedNote}`;
           this.profileBannerIsError = true;
         } else {
           this.profileBannerText = `已安全删除订阅及其关联的 ${affectedCount} 个节点和密钥库条目${clearedNote}。`;
           this.profileBannerIsError = false;
         }
       } else {
-        this.profileBannerText = '删除订阅写入失败，已保留原订阅及节点凭据。';
+        this.profileBannerText = delRes.errorMessage.length > 0
+          ? delRes.errorMessage
+          : '删除订阅写入失败，已保留原订阅及节点凭据。';
         this.profileBannerIsError = true;
       }
     } finally {
@@ -2458,8 +2479,11 @@ struct Index {
       }
     }
     this.refreshProfilesView();
-    this.profileBannerText = `订阅导入完成：新增 ${res.importedCount} 条，更新 ${res.updatedCount} 条（凭据已受安全存储保护）。${clashSuffix}`;
-    this.profileBannerIsError = false;
+    const vaultWarn: string = res.vaultCleanupWarning !== undefined && res.vaultCleanupWarning.length > 0
+      ? res.vaultCleanupWarning
+      : '';
+    this.profileBannerText = `订阅导入完成：新增 ${res.importedCount} 条，更新 ${res.updatedCount} 条（凭据已受安全存储保护）。${clashSuffix}${vaultWarn}`;
+    this.profileBannerIsError = vaultWarn.length > 0;
     return true;
   }
 
@@ -2625,9 +2649,12 @@ struct Index {
       this.pendingRefreshPayload.previewToken !== pending.previewToken ||
       pending.previewToken !== this.subscriptionPreviewToken
     ) {
-      this.clearPendingSubscriptionRefresh();
-      this.profileBannerText = '订阅更新预览已取消或被新请求替换，已中止旧提交。';
-      this.profileBannerIsError = true;
+      // NEVER call clearPendingSubscriptionRefresh() here: a stale preview callback must NOT
+      // clear a newer active preview that already replaced it!
+      if (this.pendingRefreshPayload === null) {
+        this.profileBannerText = '订阅更新预览已取消或过期，已中止旧提交。';
+        this.profileBannerIsError = true;
+      }
       return false;
     }
     const sourceCheck: SubscriptionRefreshValidation = this.profileStore.verifySubscriptionForRefresh(
@@ -2737,9 +2764,12 @@ struct Index {
       pending.sourceRevision,
       true
     );
-    this.clearPendingSubscriptionRefresh();
+    if (this.pendingRefreshPayload !== null && this.pendingRefreshPayload.previewToken === pending.previewToken) {
+      this.clearPendingSubscriptionRefresh();
+    }
     if (res.ok) {
       this.pendingSharedNodeConflict = null;
+      this.pendingSharedNodeTargetUpdatedAtMs = 0;
     }
     let clearedNote: string = '';
     let cleanupWarning: string = '';
@@ -2771,8 +2801,11 @@ struct Index {
       }
     }
     this.refreshProfilesView();
-    if (res.ok && cleanupWarning.length > 0) {
-      this.profileBannerText = `订阅已更新：新增 ${res.importedCount} 条，保留更新 ${res.updatedCount} 条（移除 ${pending.diff.removedCount} 条）${cleanupWarning}`;
+    const vaultWarn: string = res.vaultCleanupWarning !== undefined && res.vaultCleanupWarning.length > 0
+      ? res.vaultCleanupWarning
+      : '';
+    if (res.ok && (cleanupWarning.length > 0 || vaultWarn.length > 0)) {
+      this.profileBannerText = `订阅已更新：新增 ${res.importedCount} 条，保留更新 ${res.updatedCount} 条（移除 ${pending.diff.removedCount} 条${clearedNote}）${cleanupWarning}${vaultWarn}`;
       this.profileBannerIsError = true;
     } else {
       this.profileBannerText = res.ok
@@ -3214,16 +3247,23 @@ struct Index {
       (nextSettings: AppSettingsDocument): boolean => settingsStore.restoreSnapshot(nextSettings),
       (nextSplit: SplitEditableSnapshot): boolean => splitStore.restoreEditableSnapshot(nextSplit)
     );
-    if (!res.ok && res.errorCode === 'ERR_BACKUP_PREVIEW_STALE') {
-      this.backupRestorePreview = EncryptedBackupService.refreshPreviewAgainstLiveConfig(
+    if (!res.ok && (res.errorCode === 'ERR_BACKUP_PREVIEW_STALE' || res.errorCode === 'ERR_BACKUP_UNRESOLVED_MISSING_NODE')) {
+      const refreshed: BackupRestorePreviewResult = EncryptedBackupService.refreshPreviewAgainstLiveConfig(
         preview,
         priorSettings,
         priorSplit,
         this.collectExistingProfileIds()
       );
-      this.backupStatusText = res.errorMessage;
+      if (refreshed.ok) {
+        this.backupRestorePreview = refreshed;
+        this.backupStatusText = res.errorMessage;
+        this.settingsFeedbackText = res.errorMessage;
+      } else {
+        this.backupRestorePreview = null;
+        this.backupStatusText = refreshed.errorMessage.length > 0 ? refreshed.errorMessage : res.errorMessage;
+        this.settingsFeedbackText = this.backupStatusText;
+      }
       this.backupStatusIsError = true;
-      this.settingsFeedbackText = res.errorMessage;
       return;
     }
     if (!res.ok && res.errorCode === 'ERR_BACKUP_REBIND_TARGET_INVALID') {
