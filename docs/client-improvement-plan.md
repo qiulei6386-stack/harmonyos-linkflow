@@ -78,11 +78,20 @@
   - 诚实订阅余量/临期/过期评估（缺失字段保持 `-1`/未知，绝不当 0 推算满额）与逐订阅可选前台自动检查（去重、退避、变更差异确认含受影响应用绑定）。
   - Clash `proxy-groups:` + `rules:` 兼容预览（安全子集可选导入、默认关闭、不支持项写明原因、冲突提示、取消不改配置）。
   - 简体中文 / 繁體中文 / English 本地化与桌面卡片/实况窗状态降级适配层（真机渲染待测）。
-- **P2（本批次）**：PBKDF2-SHA256 + AES-256-GCM 加密备份恢复（默认排除凭据/URL/密钥）、响应式断点与多形态能力矩阵、无签名 API 26 构建升级手册、10 轮切网与 2h/8h 四组拔线对照模板。
-- **明确待本机与真机验证项**：
-  - [ ] 本机 DevEco Studio 26 API 26 无签名 Debug / Release HAP 编译（云端环境无 DevEco SDK / `hvigorw` / `ohpm`）。
-  - [ ] `@kit.CryptoArchitectureKit` 实机加解密、多语言系统切换、桌面卡片/实况窗真机渲染、折叠屏/平板/横屏/1.5x 大字真机视觉。
-  - [ ] 容器宿主与 9 项重点应用实机四层路径核对（规则生效 / 入隧道 / 实际出口）。
+- **P2（`4af329e`）**：PBKDF2-SHA256 + AES-256-GCM 加密备份恢复（默认排除凭据/URL/密钥）、响应式断点与多形态能力矩阵、无签名 API 26 构建升级手册、10 轮切网与 2h/8h 四组拔线对照模板。
+- **本轮真实系统接入与边界修复（基于 `4af329e`，共 6 批 + 静态审阅修正；按指令本轮仅做开发与静态审阅，未运行任何自动化测试或真机测试，先前轮次结果不计为本轮通过）**：
+  1. **智能分流（`e48ca62`）**：容器勾选默认保留原有已选应用（如华为浏览器），明确区分「添加到当前名单」与「仅使用这个容器」并提供变更预览与无副作用取消；混合名单强制拒绝容器专属全走节点策略；对共享服务/域名应用（如 YouTube / YouTube Music 共用 `google_youtube`）增加冲突检测、显式确认与生效同步，消除 UI 与底层路由分叉。已补 [`p0_split_container_and_shared_node.test.mjs`](../tests/stage2/p0_split_container_and_shared_node.test.mjs)（待运行）。
+  2. **保活与省电（`a1cbe66`）**：冷启动、新会话、L2/L3 重建完整透传 `userLowPowerMode` / `autoReconnectEnabled` 等用户偏好（不再将热控临时档写回用户偏好）；`ProbeBridge` 拆分独立原子 `ui_runtime_prefs.json` 与命令文件，避免 `SYNC_METRICS` 覆盖偏好设置；扩展双监听偏好与命令文件、增加单会话去重与回执字段、写失败重试与静态子页停刷。已补 [`batch2_power_prefs_bridge.test.mjs`](../tests/stage2/batch2_power_prefs_bridge.test.mjs)（待运行）。
+  3. **订阅与测速（`b99570c`）**：前台订阅到期检查改为按源公平串行并独立持久化检查时间与流量余量（消除饿死与无变更重复刷）；`computeSubscriptionRefreshDiff` 按真实增删改与精确应用绑定计算影响；批量测速取消立即中止底层 TCP 套接字并按跨批次信号量限并发、隔离旧批次返回；Clash `DOMAIN` 与 `DOMAIN-SUFFIX` 严格区分，未知目标和 `relay` 组拒绝映射代理，导入失败 100% 原子回滚。已补 [`batch3_sub_latency_clash.test.mjs`](../tests/stage2/batch3_sub_latency_clash.test.mjs)（待运行）。
+  4. **加密备份文件读写（`f9effe7`）**：移除截断 420 字符密文展示，接入 `@kit.CoreFileKit` `picker.DocumentViewPicker(context).save/select` 与 `fileIo` 有界短读写（2 MiB 上限、空数组取消、`finally` 关闭 FD）及异步 `@kit.CryptoArchitectureKit`；导出、恢复及旧版 v1 备份统一剥离旧设备范围确认指纹与回执，清理缺失的节点绑定，如实校验双存储回滚结果。已补 [`batch4_backup_file_and_restore.test.mjs`](../tests/stage2/batch4_backup_file_and_restore.test.mjs)（待运行）。
+  5. **桌面卡片与实况窗（`782ab4a`）**：补齐 `module.json5` `LinkFlowFormAbility` 声明、`form_config.json`（`updateEnabled: false` 纯事件驱动）、[`LinkFlowFormAbility.ets`](../app/entry/src/main/ets/formability/LinkFlowFormAbility.ets) 与 [`LinkFlowWidgetCard.ets`](../app/entry/src/main/ets/widget/pages/LinkFlowWidgetCard.ets)（过期 > 90s 自动退回「正在核对连接」，断开清理，点击经 `EntryAbility` 走正规授权路径）；[`HarmonyQuickSurfaceService.ets`](../app/entry/src/main/ets/services/HarmonyQuickSurfaceService.ets) 真实探测 `SystemCapability.Ability.Form`、`SystemCapability.LiveView.LiveViewService` 与 `liveViewManager.isLiveViewEnabled()`。**平台准入边界**：HarmonyOS SDK 26.0.0.105 实况窗场景枚举未提供 VPN 专项场景，按规范不冒充外卖/打车/航班/计时器等无关场景，自动降级为标准通知与桌面卡片。已补 [`batch5_form_widget_and_liveview.test.mjs`](../tests/stage2/batch5_form_widget_and_liveview.test.mjs)（待运行）。
+  6. **多语言与多端适配（`a58eaf9`）**：新增 [`HarmonyLocaleService.ets`](../app/entry/src/main/ets/services/HarmonyLocaleService.ets) 接入 `@kit.LocalizationKit` `i18n.System.getSystemLanguage()`；`EntryAbility` 监听 `onConfigurationUpdate`（语言 + `fontSizeScale`）、`window.getWindowAvoidArea(TYPE_SYSTEM / TYPE_NAVIGATION_INDICATOR)`、`avoidAreaChange` 与 `windowSizeChange`（并在 `onWindowStageDestroy` 注销）；六界面、通知栏正文及动作按钮全量支持简/繁/英即时切换与响应式断行/大字/平板适配（单层安全区避让，不重复叠底距），`module.json5` 声明 `["phone", "tablet"]`。已补 [`batch6_i18n_and_device_adapt.test.mjs`](../tests/stage2/batch6_i18n_and_device_adapt.test.mjs)（待运行）。
+  7. **静态类型与闭环审阅修正（`f272a76`）**：全量静态审阅 84 个 `.ets` 源文件，修正 `AppExceptionRecord` 字段、`StoredProfileMeta.profileId`、`JsonStorageBackend` 导入、`LocalizedStringsBundle` 键名及各测试转译依赖闭环。
+- **明确待晚间本机与真机统一验收项（本轮均未执行）**：
+  - [ ] 运行全量自动化门禁：`python3 scripts/verify_stage1.py`、`python3 scripts/verify_stage2.py`、`node --test tests/stage2/*.test.mjs` 及 Go 核心竞态测试（含本轮新增 6 份回归）。
+  - [ ] 本机 DevEco Studio 26（SDK 26.0.0.105 / API 26）无签名 Debug / Release HAP 编译（含新增 `LinkFlowFormAbility`、`LinkFlowWidgetCard`、`@kit.CoreFileKit`、`@kit.FormKit`、`@kit.LiveViewKit`、`@kit.LocalizationKit` 编译通过核验）。
+  - [ ] 真机实测加密备份文件保存/打开与取消/大文件拒绝、桌面卡片添加/状态同步/过期退回核对/断开清理/移除、实况窗能力探测诚实降级、简繁英系统语言与 1.5x 大字/横屏/平板窗口避让区表现。
+  - [ ] 容器宿主（出境易/卓易通）混合名单与共享服务（YouTube/YouTube Music）真机交互核对，及 9 项重点应用四层路径核对。
   - [ ] 10 轮连续切网资源回落与 2 小时筛查 + 8 小时四组拔线锁屏对照（未实测前不做省电或保活领先结论）。
 
 ## 交付与真机验收
