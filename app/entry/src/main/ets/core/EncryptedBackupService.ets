@@ -2,13 +2,15 @@ import { SplitTunnelMode } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 import type { AppSettingsDocument } from './AppSettingsStore';
 import type { AppCatalogCandidate } from './AppSearchCatalogData';
+import { AppSearchEngine } from './AppSearchEngine';
 import type { StoredProfileMeta } from './ProfileStore';
 import { SmartRoutingRules } from './SmartRoutingRules';
-import type { ServiceGroupDefinition, ServiceGroupsDocument } from './SmartRoutingRules';
+import type { ServiceGroupDefinition, ServiceGroupsDocument, ServiceRuleItem } from './SmartRoutingRules';
 import { SplitTunnelStore } from './SplitTunnelStore';
 import type {
   AppExceptionRecord,
   LegacyCompatibleServiceNodeOverrideInput,
+  ManualPresetSelectionRecord,
   ServiceNodeOverrideRecord,
   SplitEditableSnapshot
 } from './SplitTunnelStore';
@@ -1045,7 +1047,11 @@ export class EncryptedBackupService {
       currentSplit,
       cleanPayload
     );
-    const liveBaselineHash: string = EncryptedBackupService.computeLiveBaselineHash(currentSettings, currentSplit);
+    const liveBaselineHash: string = EncryptedBackupService.computeLiveBaselineHash(
+      currentSettings,
+      currentSplit,
+      existingProfileIds
+    );
     const refCount: number = cleanPayload.profileDirectoryRefs.length;
     const needsLocalConfirm: boolean = EncryptedBackupService.requiresLocalScopeReconfirmation(cleanedSplit);
     const reentry: Array<string> = DEFAULT_REENTRY_GUIDANCE.slice();
@@ -1232,6 +1238,44 @@ export class EncryptedBackupService {
         incomingValue: `直连 ${incDirect.length + incDirectExact.length}（精确 ${incDirectExact.length}） / 代理 ${incProxy.length + incProxyExact.length}（精确 ${incProxyExact.length}）`
       });
     }
+    const curHosts: Array<string> = Array.isArray(currentSplit.preferredContainerHosts) ? currentSplit.preferredContainerHosts : [];
+    const incHosts: Array<string> = Array.isArray(incoming.splitConfig.preferredContainerHosts) ? incoming.splitConfig.preferredContainerHosts : [];
+    const curHostSvcs: Array<string> = Array.isArray(currentSplit.preferredContainerServiceIds) ? currentSplit.preferredContainerServiceIds : [];
+    const incHostSvcs: Array<string> = Array.isArray(incoming.splitConfig.preferredContainerServiceIds) ? incoming.splitConfig.preferredContainerServiceIds : [];
+    const curHostDerived: Array<string> = Array.isArray(currentSplit.containerDerivedServiceIds) ? currentSplit.containerDerivedServiceIds : [];
+    const incHostDerived: Array<string> = Array.isArray(incoming.splitConfig.containerDerivedServiceIds) ? incoming.splitConfig.containerDerivedServiceIds : [];
+    const curContainerKey: string = `${curHosts.slice().sort().join(',')}|${curHostSvcs.slice().sort().join(',')}|${curHostDerived.slice().sort().join(',')}`;
+    const incContainerKey: string = `${incHosts.slice().sort().join(',')}|${incHostSvcs.slice().sort().join(',')}|${incHostDerived.slice().sort().join(',')}`;
+    if (curContainerKey !== incContainerKey) {
+      conflicts.push({
+        field: 'containerPreferences',
+        labelZh: '兼容容器与常用服务',
+        currentValue: `容器 ${curHosts.length} · 常用服务 ${curHostSvcs.length}`,
+        incomingValue: `容器 ${incHosts.length} · 常用服务 ${incHostSvcs.length}`
+      });
+    }
+    const curManual: Array<ManualPresetSelectionRecord> = Array.isArray(currentSplit.manualPresetSelections)
+      ? currentSplit.manualPresetSelections
+      : [];
+    const incManual: Array<ManualPresetSelectionRecord> = Array.isArray(incoming.splitConfig.manualPresetSelections)
+      ? incoming.splitConfig.manualPresetSelections
+      : [];
+    const curManualKey: string = curManual
+      .map((m: ManualPresetSelectionRecord) => `${m.stableId}:${m.bundleName}`)
+      .sort()
+      .join(',');
+    const incManualKey: string = incManual
+      .map((m: ManualPresetSelectionRecord) => `${m.stableId}:${m.bundleName}`)
+      .sort()
+      .join(',');
+    if (curManualKey !== incManualKey) {
+      conflicts.push({
+        field: 'manualPresetSelections',
+        labelZh: '手动勾选预设应用',
+        currentValue: `${curManual.length} 款`,
+        incomingValue: `${incManual.length} 款`
+      });
+    }
     return conflicts;
   }
 
@@ -1243,8 +1287,14 @@ export class EncryptedBackupService {
     const doc: ServiceGroupsDocument = SmartRoutingRules.createBuiltinServiceGroups();
     for (let i = 0; i < doc.groups.length; i++) {
       const grp: ServiceGroupDefinition = doc.groups[i];
-      if (grp.id === trimmed) {
-        return grp.displayName;
+      for (let j = 0; j < grp.services.length; j++) {
+        const svc: ServiceRuleItem = grp.services[j];
+        if (svc.id === trimmed && svc.titleZh.trim().length > 0) {
+          return svc.titleZh.trim();
+        }
+      }
+      if (grp.id === trimmed && grp.titleZh.trim().length > 0) {
+        return grp.titleZh.trim();
       }
     }
     return trimmed;
@@ -1252,12 +1302,13 @@ export class EncryptedBackupService {
 
   /**
    * Computes a deterministic non-cryptographic snapshot hash of the user's current live
-   * settings and editable split configuration so confirmation can reject stale previews
-   * if live settings or split rules were edited after preview was generated.
+   * settings, editable split configuration (including container prefs & manual preset selections),
+   * and local profile IDs so confirmation rejects stale previews on ANY drift after preview.
    */
   public static computeLiveBaselineHash(
     settings: AppSettingsDocument,
-    split: SplitEditableSnapshot
+    split: SplitEditableSnapshot,
+    existingProfileIds: Array<string> = []
   ): string {
     const cleanSplit: SplitEditableSnapshot = EncryptedBackupService.stripDeviceConfirmationsAndReceipts(split);
     const directExact: Array<string> = cleanSplit.userDirectExactDomains !== undefined
@@ -1282,6 +1333,33 @@ export class EncryptedBackupService {
       svcOvList.push(`${o.serviceId}:${o.profileId}`);
     }
     svcOvList.sort();
+    const prefHosts: Array<string> = Array.isArray(cleanSplit.preferredContainerHosts)
+      ? cleanSplit.preferredContainerHosts.slice().sort()
+      : [];
+    const prefHostSvcs: Array<string> = Array.isArray(cleanSplit.preferredContainerServiceIds)
+      ? cleanSplit.preferredContainerServiceIds.slice().sort()
+      : [];
+    const derivedHostSvcs: Array<string> = Array.isArray(cleanSplit.containerDerivedServiceIds)
+      ? cleanSplit.containerDerivedServiceIds.slice().sort()
+      : [];
+    const manualPresetKeys: Array<string> = [];
+    if (Array.isArray(cleanSplit.manualPresetSelections)) {
+      for (let i = 0; i < cleanSplit.manualPresetSelections.length; i++) {
+        const m: ManualPresetSelectionRecord = cleanSplit.manualPresetSelections[i];
+        manualPresetKeys.push(`${m.stableId}:${m.bundleName}`);
+      }
+      manualPresetKeys.sort();
+    }
+    const localProfileSet: Set<string> = new Set<string>();
+    const localProfileList: Array<string> = [];
+    for (let i = 0; i < existingProfileIds.length; i++) {
+      const pid: string = existingProfileIds[i].trim();
+      if (pid.length > 0 && !localProfileSet.has(pid)) {
+        localProfileSet.add(pid);
+        localProfileList.push(pid);
+      }
+    }
+    localProfileList.sort();
     const parts: Array<string> = [
       `theme=${settings.themePreference}`,
       `lang=${settings.languagePreference}`,
@@ -1298,7 +1376,12 @@ export class EncryptedBackupService {
       `dde=${directExact.join(',')}`,
       `pde=${proxyExact.join(',')}`,
       `ex=${appExList.join(',')}`,
-      `ov=${svcOvList.join(',')}`
+      `ov=${svcOvList.join(',')}`,
+      `ch=${prefHosts.join(',')}`,
+      `cs=${prefHostSvcs.join(',')}`,
+      `cd=${derivedHostSvcs.join(',')}`,
+      `mp=${manualPresetKeys.join(',')}`,
+      `lpids=${localProfileList.join(',')}`
     ];
     const canonical: string = parts.join('|');
     let h1: number = 0x811c9dc5;
@@ -1317,7 +1400,8 @@ export class EncryptedBackupService {
   public static refreshPreviewAgainstLiveConfig(
     prev: BackupRestorePreviewResult,
     currentSettings: AppSettingsDocument,
-    currentSplit: SplitEditableSnapshot
+    currentSplit: SplitEditableSnapshot,
+    existingProfileIds: Array<string> = []
   ): BackupRestorePreviewResult {
     if (!prev.ok || prev.payload === null) {
       return prev;
@@ -1327,7 +1411,11 @@ export class EncryptedBackupService {
       currentSplit,
       prev.payload
     );
-    const liveBaselineHash: string = EncryptedBackupService.computeLiveBaselineHash(currentSettings, currentSplit);
+    const liveBaselineHash: string = EncryptedBackupService.computeLiveBaselineHash(
+      currentSettings,
+      currentSplit,
+      existingProfileIds
+    );
     return {
       ok: prev.ok,
       payload: prev.payload,
@@ -1359,7 +1447,11 @@ export class EncryptedBackupService {
     applySplitFn: (split: SplitEditableSnapshot) => boolean
   ): BackupRestoreApplyResult {
     if (expectedBaselineHash.trim().length > 0) {
-      const currentHash: string = EncryptedBackupService.computeLiveBaselineHash(priorSettings, priorSplit);
+      const currentHash: string = EncryptedBackupService.computeLiveBaselineHash(
+        priorSettings,
+        priorSplit,
+        validLocalProfileIds
+      );
       if (currentHash !== expectedBaselineHash.trim()) {
         return {
           ok: false,
@@ -1367,7 +1459,7 @@ export class EncryptedBackupService {
           rollbackPartialFailure: false,
           summaryZh: '',
           errorCode: 'ERR_BACKUP_PREVIEW_STALE',
-          errorMessage: '本机设置或分流配置在预览后已发生变化，已中止覆盖并为您刷新最新差异，请重新确认。'
+          errorMessage: '本机设置、分流配置或节点列表在预览后已发生变化，已中止覆盖并为您刷新最新差异，请重新确认。'
         };
       }
     }
@@ -1420,12 +1512,25 @@ export class EncryptedBackupService {
     };
 
     const disabledServiceIds: Set<string> = new Set<string>();
+    const disabledExceptionRecords: Array<AppExceptionRecord> = [];
     const nextEnabledServices: Array<string> = Array.isArray(safeSplit.enabledServiceIds)
       ? safeSplit.enabledServiceIds.slice()
       : [];
     const nextContainerDerivedServices: Array<string> = Array.isArray(safeSplit.containerDerivedServiceIds)
       ? safeSplit.containerDerivedServiceIds.slice()
       : [];
+    const nextSelectedBundles: Array<string> = Array.isArray(safeSplit.selectedBundles)
+      ? safeSplit.selectedBundles.slice()
+      : [];
+    const manualPresetBundleSet: Set<string> = new Set<string>();
+    if (Array.isArray(safeSplit.manualPresetSelections)) {
+      for (let i = 0; i < safeSplit.manualPresetSelections.length; i++) {
+        const b: string = safeSplit.manualPresetSelections[i].bundleName.trim();
+        if (b.length > 0) {
+          manualPresetBundleSet.add(b);
+        }
+      }
+    }
 
     const resolvedExceptions: Array<AppExceptionRecord> = [];
     for (let i = 0; i < safeSplit.appExceptions.length; i++) {
@@ -1437,6 +1542,7 @@ export class EncryptedBackupService {
         continue;
       }
       if (choice.action === 'disable_exception') {
+        disabledExceptionRecords.push(rec);
         if (cand !== null) {
           for (let j = 0; j < cand.linkedServiceIds.length; j++) {
             const sid: string = cand.linkedServiceIds[j];
@@ -1494,14 +1600,6 @@ export class EncryptedBackupService {
       upsertOverride(serviceId, '', '');
       if (choice.action === 'disable_exception') {
         disabledServiceIds.add(serviceId);
-        const sIdx: number = nextEnabledServices.indexOf(serviceId);
-        if (sIdx >= 0) {
-          nextEnabledServices.splice(sIdx, 1);
-        }
-        const cIdx: number = nextContainerDerivedServices.indexOf(serviceId);
-        if (cIdx >= 0) {
-          nextContainerDerivedServices.splice(cIdx, 1);
-        }
       } else if (choice.action === 'rebind' && choice.targetProfileId !== undefined && choice.targetProfileId.trim().length > 0) {
         const tid: string = choice.targetProfileId.trim();
         const tName: string = choice.targetProfileName !== undefined && choice.targetProfileName.trim().length > 0
@@ -1525,6 +1623,7 @@ export class EncryptedBackupService {
             }
           }
           if (allDisabled) {
+            disabledExceptionRecords.push(rec);
             continue;
           }
         }
@@ -1532,7 +1631,67 @@ export class EncryptedBackupService {
       finalExceptions.push(rec);
     }
 
+    // Surgical cleanup for `disable_exception`:
+    // 1. Collect bundles & services still needed by remaining active exceptions or user manual preset selections.
+    const keptExceptionBundles: Set<string> = new Set<string>();
+    const keptExceptionServices: Set<string> = new Set<string>();
+    for (let i = 0; i < finalExceptions.length; i++) {
+      const cand: AppCatalogCandidate | null = SplitTunnelStore.getSharedSearchEngine().getCandidateById(finalExceptions[i].stableId);
+      if (cand !== null) {
+        const b: string = AppSearchEngine.resolveSelectablePresetBundle(cand);
+        if (b.length > 0) {
+          keptExceptionBundles.add(b);
+        }
+        if (finalExceptions[i].policy === 'force_vpn') {
+          for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+            keptExceptionServices.add(cand.linkedServiceIds[j]);
+          }
+        }
+      }
+    }
+
+    // 2. Remove ONLY scope bundles that were auto-added strictly by a disabled exception
+    //    (NEVER touch manualPresetSelections, conservative default browser unless explicitly auto-added,
+    //    or bundles still used by another remaining exception!).
+    for (let i = 0; i < disabledExceptionRecords.length; i++) {
+      const rec: AppExceptionRecord = disabledExceptionRecords[i];
+      const autoAddedToCurrentMode: boolean =
+        (safeSplit.mode === SplitTunnelMode.ALLOW_LIST && rec.addedToAllowListByException === true) ||
+        (safeSplit.mode === SplitTunnelMode.BYPASS_LIST && rec.addedToBypassListByException === true);
+      if (!autoAddedToCurrentMode) {
+        continue;
+      }
+      const cand: AppCatalogCandidate | null = SplitTunnelStore.getSharedSearchEngine().getCandidateById(rec.stableId);
+      const bundleToRemove: string = cand !== null ? AppSearchEngine.resolveSelectablePresetBundle(cand) : '';
+      if (
+        bundleToRemove.length > 0 &&
+        !manualPresetBundleSet.has(bundleToRemove) &&
+        !keptExceptionBundles.has(bundleToRemove)
+      ) {
+        const bIdx: number = nextSelectedBundles.indexOf(bundleToRemove);
+        if (bIdx >= 0) {
+          nextSelectedBundles.splice(bIdx, 1);
+        }
+      }
+    }
+
+    // 3. Remove disabled service IDs from enabled/containerDerived ONLY when no remaining active exception needs them.
+    disabledServiceIds.forEach((serviceId: string) => {
+      if (keptExceptionServices.has(serviceId)) {
+        return;
+      }
+      const sIdx: number = nextEnabledServices.indexOf(serviceId);
+      if (sIdx >= 0) {
+        nextEnabledServices.splice(sIdx, 1);
+      }
+      const cIdx: number = nextContainerDerivedServices.indexOf(serviceId);
+      if (cIdx >= 0) {
+        nextContainerDerivedServices.splice(cIdx, 1);
+      }
+    });
+
     SplitTunnelStore.syncExceptionSummariesInRecords(finalExceptions, existingOverrides);
+    safeSplit.selectedBundles = nextSelectedBundles;
     safeSplit.appExceptions = finalExceptions;
     safeSplit.enabledServiceIds = nextEnabledServices;
     safeSplit.containerDerivedServiceIds = nextContainerDerivedServices;

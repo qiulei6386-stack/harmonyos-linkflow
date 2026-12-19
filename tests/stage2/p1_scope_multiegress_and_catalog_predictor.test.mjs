@@ -253,19 +253,24 @@ describe('P1 #5: Unified container/catalog web carriers, exact direct conflicts,
         {
           id: 'g_custom',
           titleZh: 'Test',
-          descriptionZh: 'Test',
-          items: [
+          subtitleZh: 'Test',
+          iconKey: 'svc_smart',
+          category: 'test',
+          requiresSharedContainerNotice: false,
+          sharedContainerNoticeZh: '',
+          services: [
             {
               id: 'svc_exact_only',
               groupId: 'g_custom',
               titleZh: 'ExactOnly',
+              subtitleZh: '',
               iconKey: 'svc_smart',
+              accessForm: 'web_or_shared_container',
               domains: ['sub.example.com'],
               domainSuffixes: [],
               ipCidrs: [],
-              requiredDependencies: [],
-              sharedCdnNoteZh: '',
-              defaultEnabled: false
+              dependencyServiceIds: [],
+              sharedCdnNoteZh: ''
             }
           ]
         }
@@ -441,19 +446,24 @@ describe('P1 #6: Catalog-derived LocalRoutePredictor, BYPASS_LIST browser honest
         {
           id: 'g1',
           titleZh: 'Live',
-          descriptionZh: '',
-          items: [
+          subtitleZh: '',
+          iconKey: 'svc_smart',
+          category: 'test',
+          requiresSharedContainerNotice: false,
+          sharedContainerNoticeZh: '',
+          services: [
             {
               id: 'svc_custom_live',
               groupId: 'g1',
               titleZh: 'LiveSvc',
+              subtitleZh: '',
               iconKey: 'svc_smart',
+              accessForm: 'web_or_shared_container',
               domains: [],
               domainSuffixes: ['active-only.example.org'],
               ipCidrs: [],
-              requiredDependencies: [],
-              sharedCdnNoteZh: '',
-              defaultEnabled: false
+              dependencyServiceIds: [],
+              sharedCdnNoteZh: ''
             }
           ]
         }
@@ -466,19 +476,24 @@ describe('P1 #6: Catalog-derived LocalRoutePredictor, BYPASS_LIST browser honest
         {
           id: 'g1',
           titleZh: 'Draft',
-          descriptionZh: '',
-          items: [
+          subtitleZh: '',
+          iconKey: 'svc_smart',
+          category: 'test',
+          requiresSharedContainerNotice: false,
+          sharedContainerNoticeZh: '',
+          services: [
             {
               id: 'svc_custom_live',
               groupId: 'g1',
               titleZh: 'DraftSvc',
+              subtitleZh: '',
               iconKey: 'svc_smart',
+              accessForm: 'web_or_shared_container',
               domains: [],
               domainSuffixes: ['draft-only.example.org'],
               ipCidrs: [],
-              requiredDependencies: [],
-              sharedCdnNoteZh: '',
-              defaultEnabled: false
+              dependencyServiceIds: [],
+              sharedCdnNoteZh: ''
             }
           ]
         }

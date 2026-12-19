@@ -520,14 +520,22 @@ export class AirportSubscriptionParser {
     const groups: Array<ClashGroupPreviewItem> = [];
     const remappableGroupMap: Map<string, ClashGroupRemapChoice> = new Map<string, ClashGroupRemapChoice>();
     const unsupportedGroupNamesUpper: Set<string> = new Set<string>();
+    const collidingBuiltinGroupNamesUpper: Set<string> = new Set<string>();
+    const RESERVED_BUILTINS: Array<string> = ['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS'];
     let skippedRemappableGroupCount: number = 0;
 
     for (let i = 0; i < baseGroups.length; i++) {
       const g: ClashGroupPreviewItem = baseGroups[i];
       const upperName: string = g.name.trim().toUpperCase();
-      const canRemap: boolean = g.requiresGroupRemap === true;
+      const collidesBuiltin: boolean = RESERVED_BUILTINS.indexOf(upperName) >= 0;
+      const canRemap: boolean = g.requiresGroupRemap === true && !collidesBuiltin;
       let applied: ClashGroupRemapChoice = 'skip';
-      if (canRemap && upperName.length > 0) {
+      let reason: string = g.reason;
+      if (collidesBuiltin && upperName.length > 0) {
+        collidingBuiltinGroupNamesUpper.add(upperName);
+        unsupportedGroupNamesUpper.add(upperName);
+        reason = `策略组名「${g.name}」与 Clash 内置关键字 ${upperName} 重名，存在歧义，已跳过且不会自动映射`;
+      } else if (canRemap && upperName.length > 0) {
         const reqChoice: ClashGroupRemapChoice | undefined = requestedRemapMap.get(upperName);
         applied = reqChoice !== undefined ? reqChoice : (g.defaultRemap !== undefined ? g.defaultRemap : 'skip');
         remappableGroupMap.set(upperName, applied);
@@ -541,11 +549,11 @@ export class AirportSubscriptionParser {
         name: g.name,
         groupType: g.groupType,
         memberCount: g.memberCount,
-        importable: g.importable,
+        importable: collidesBuiltin ? false : g.importable,
         requiresGroupRemap: canRemap,
-        defaultRemap: g.defaultRemap !== undefined ? g.defaultRemap : 'skip',
+        defaultRemap: collidesBuiltin ? 'skip' : (g.defaultRemap !== undefined ? g.defaultRemap : 'skip'),
         appliedRemap: applied,
-        reason: g.reason
+        reason: reason
       });
     }
 
@@ -592,6 +600,13 @@ export class AirportSubscriptionParser {
     const seenDirectExact: Set<string> = new Set<string>();
     const seenProxyExact: Set<string> = new Set<string>();
     const warnings: Array<string> = [];
+    if (collidingBuiltinGroupNamesUpper.size > 0) {
+      const collidedList: Array<string> = [];
+      collidingBuiltinGroupNamesUpper.forEach((n: string) => {
+        collidedList.push(n);
+      });
+      warnings.push(`检测到与内置策略关键字重名的自定义 proxy-groups（${collidedList.join('、')}），相关规则已保守跳过。`);
+    }
     let skippedRuleCount: number = 0;
     let conflictCount: number = 0;
     const MAX_PREVIEW_RULES: number = 200;
@@ -627,15 +642,35 @@ export class AirportSubscriptionParser {
           importable = false;
           reason = '域名格式不规范或包含通配符，已跳过';
         } else {
+          // Strict precedence:
+          // 1. Custom proxy-groups colliding with built-in DIRECT/REJECT/PASS -> fail closed (ambiguous).
+          // 2. Any defined proxy-group (including a custom group literally named PROXY / Proxy / proxy)
+          //    takes precedence over the generic PROXY keyword!
+          //    - Unsupported group (e.g. relay) -> ALWAYS rejected, NEVER treated as built-in PROXY.
+          //    - Remappable group -> strictly obeys remapChoice ('direct' / 'follow_primary' / 'skip').
+          // 3. Built-in keywords (case-insensitive): DIRECT, REJECT/REJECT-DROP/PASS, and generic PROXY
+          //    (only when NOT shadowed by a defined proxy-group).
+          const hasCollidingBuiltinGroup: boolean = collidingBuiltinGroupNamesUpper.has(targetUpper);
+          const hasUnsupportedDefinedGroup: boolean = unsupportedGroupNamesUpper.has(targetUpper);
           const remapChoice: ClashGroupRemapChoice | undefined = remappableGroupMap.get(targetUpper);
-          const resolvedAsDirect: boolean = targetUpper === 'DIRECT' || remapChoice === 'direct';
-          const resolvedAsProxy: boolean = targetUpper === 'PROXY' || remapChoice === 'follow_primary';
+          const hasRemappableDefinedGroup: boolean = remapChoice !== undefined;
 
-          if (resolvedAsDirect) {
+          if (hasCollidingBuiltinGroup) {
+            mappedAction = 'unsupported';
+            importable = false;
+            reason = `目标策略「${targetRaw}」同时存在同名自定义策略组与内置关键字，为避免歧义已保守跳过`;
+          } else if (hasUnsupportedDefinedGroup) {
+            mappedAction = 'unsupported';
+            importable = false;
+            reason = `目标策略组「${targetRaw}」属于暂不支持的组类型（如 relay），已拒绝映射`;
+          } else if (
+            (hasRemappableDefinedGroup && remapChoice === 'direct') ||
+            (!hasRemappableDefinedGroup && targetUpper === 'DIRECT')
+          ) {
             mappedAction = 'direct';
             importable = true;
             const matchKindText: string = isExact ? '精确主机名，不含子域名' : '含子域名后缀';
-            reason = targetUpper === 'DIRECT'
+            reason = !hasRemappableDefinedGroup && targetUpper === 'DIRECT'
               ? `可导入到“手动直连网站（${matchKindText}）”`
               : `已按显式重映射（策略组「${targetRaw}」→ 直连）导入到“手动直连网站（${matchKindText}）”`;
             const existingProxyHit: boolean = isExact
@@ -664,15 +699,18 @@ export class AirportSubscriptionParser {
                 reason = `直连域名超出单次导入上限 (${MAX_IMPORTABLE_DOMAINS})，已截断`;
               }
             }
-          } else if (targetUpper === 'REJECT' || targetUpper === 'REJECT-DROP' || targetUpper === 'PASS') {
+          } else if (!hasRemappableDefinedGroup && (targetUpper === 'REJECT' || targetUpper === 'REJECT-DROP' || targetUpper === 'PASS')) {
             mappedAction = 'reject';
             importable = false;
             reason = '暂不自动导入 REJECT/PASS 拦截规则，避免误阻断正常业务';
-          } else if (resolvedAsProxy) {
+          } else if (
+            (hasRemappableDefinedGroup && remapChoice === 'follow_primary') ||
+            (!hasRemappableDefinedGroup && targetUpper === 'PROXY')
+          ) {
             mappedAction = 'proxy';
             importable = true;
             const matchKindText: string = isExact ? '精确主机名，不含子域名' : '含子域名后缀';
-            reason = targetUpper === 'PROXY'
+            reason = !hasRemappableDefinedGroup && targetUpper === 'PROXY'
               ? `可导入到“手动代理网站（${matchKindText}）”（标准 PROXY 策略将沿用当前所选节点，不静默切换出口）`
               : `已按显式重映射（策略组「${targetRaw}」→ 跟随主节点）导入到“手动代理网站（${matchKindText}）”（不静默切换出口）`;
             const existingDirectHit: boolean = isExact
@@ -701,18 +739,14 @@ export class AirportSubscriptionParser {
                 reason = `代理域名超出单次导入上限 (${MAX_IMPORTABLE_DOMAINS})，已截断`;
               }
             }
-          } else if (remapChoice === 'skip') {
+          } else if (hasRemappableDefinedGroup && remapChoice === 'skip') {
             mappedAction = 'unsupported';
             importable = false;
-            reason = `策略组「${targetRaw}」无法等效迁移，默认已跳过（如需导入请在预览中手动重映射为“跟随主节点”或“直连”）`;
-          } else if (unsupportedGroupNamesUpper.has(targetUpper)) {
-            mappedAction = 'unsupported';
-            importable = false;
-            reason = `目标策略组「${targetRaw}」属于暂不支持的组类型（如 relay），已拒绝映射`;
+            reason = `策略组「${targetRaw}」默认已跳过（如需导入请在预览中手动重映射为“跟随主节点”或“直连”）`;
           } else if (targetRaw.length > 0) {
             mappedAction = 'unsupported';
             importable = false;
-            reason = `未识别的目标策略「${targetRaw}」（既非 DIRECT/PROXY，也未显式重映射），已跳过`;
+            reason = `未识别的目标策略「${targetRaw}」（既非内置 DIRECT/PROXY，也未在策略组中显式重映射），已跳过`;
           } else {
             mappedAction = 'unsupported';
             importable = false;

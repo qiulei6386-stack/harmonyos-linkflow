@@ -18,7 +18,9 @@ import type {
   ProfileImportPreview,
   UniversalInputKind
 } from '../core/ProfileImportParser';
+import { ProfileStore } from '../core/ProfileStore';
 import type {
+  ProfileLatencyDisplayState,
   ProfileSortMode,
   StoredProfileMeta,
   StoredSubscriptionMeta,
@@ -470,33 +472,29 @@ export struct ProfilesTabView {
   }
 
   private signalBarCount(item: StoredProfileMeta): number {
-    const tcpMs: number = item.lastTcpLatencyMs !== undefined ? item.lastTcpLatencyMs : -1;
-    const ms: number = item.lastVerifiedLatencyMs > 0 ? item.lastVerifiedLatencyMs : tcpMs;
-    if (ms > 0) {
-      if (ms <= 160) {
-        return 3;
-      }
-      if (ms <= 360) {
-        return 2;
-      }
-      return 1;
+    const state: ProfileLatencyDisplayState = ProfileStore.evaluateLatencyDisplayState(item);
+    if (!state.isCurrentlyAvailable || state.effectiveMs <= 0) {
+      return 0;
     }
-    return 0;
+    if (state.effectiveMs <= 160) {
+      return 3;
+    }
+    if (state.effectiveMs <= 360) {
+      return 2;
+    }
+    return 1;
   }
 
   private signalActiveColor(item: StoredProfileMeta): string {
     const p: ThemePalette = this.palette();
-    if (item.lastVerifiedLatencyMs > 0) {
-      if (item.lastVerifiedLatencyMs <= 220) {
-        return p.successGreen;
-      }
-      return p.warnAmber;
+    const state: ProfileLatencyDisplayState = ProfileStore.evaluateLatencyDisplayState(item);
+    if (state.effectiveStatus === 'verified_ok') {
+      return state.effectiveMs <= 220 ? p.successGreen : p.warnAmber;
     }
-    const tcpMs: number = item.lastTcpLatencyMs !== undefined ? item.lastTcpLatencyMs : -1;
-    if (tcpMs > 0) {
+    if (state.effectiveStatus === 'tcp_ok') {
       return p.glowBlue;
     }
-    if (item.lastTcpReachable === false || item.lastLatencyReachable === false) {
+    if (state.effectiveStatus === 'tcp_failed' || state.effectiveStatus === 'verified_failed') {
       return p.errorRed;
     }
     return p.borderSubtle;
@@ -506,36 +504,49 @@ export struct ProfilesTabView {
     if (this.checkingLatencyProfileId === item.profileId) {
       return this.t().profilesLatencyTesting;
     }
-    if (item.lastVerifiedLatencyMs > 0) {
-      return `${this.t().profilesLatencyVerifiedPrefix} ${item.lastVerifiedLatencyMs}ms`;
+    const state: ProfileLatencyDisplayState = ProfileStore.evaluateLatencyDisplayState(item);
+    if (state.effectiveStatus === 'verified_ok') {
+      return `${this.t().profilesLatencyVerifiedPrefix} ${state.effectiveMs}ms`;
     }
-    const tcpMs: number = item.lastTcpLatencyMs !== undefined ? item.lastTcpLatencyMs : -1;
-    if (tcpMs > 0) {
-      return `TCP ${tcpMs}ms`;
+    if (state.effectiveStatus === 'tcp_ok') {
+      return `TCP ${state.effectiveMs}ms`;
     }
-    if (item.lastTcpReachable === false) {
+    if (state.effectiveStatus === 'tcp_failed') {
       return this.t().profilesLatencyTcpUnreachable;
     }
-    if (item.lastLatencyReachable === false) {
+    if (state.effectiveStatus === 'verified_failed') {
       return this.t().profilesLatencyUnreachable;
     }
     return this.t().profilesLatencyUnknown;
   }
 
   private formatNodeLatencySecondary(item: StoredProfileMeta): string {
-    const tcpMs: number = item.lastTcpLatencyMs !== undefined ? item.lastTcpLatencyMs : -1;
-    const tcpTs: number = item.lastTcpCheckedAtMs !== undefined ? item.lastTcpCheckedAtMs : 0;
-    const verTs: number = item.lastLatencyCheckedAtMs !== undefined ? item.lastLatencyCheckedAtMs : 0;
-    if (item.lastVerifiedLatencyMs > 0 && tcpMs > 0) {
-      return `TCP ${tcpMs}ms · ${this.formatLatencyCheckedTime(Math.max(verTs, tcpTs))}`;
+    const state: ProfileLatencyDisplayState = ProfileStore.evaluateLatencyDisplayState(item);
+    if (state.effectiveStatus === 'tcp_failed') {
+      const timePart: string = this.formatLatencyCheckedTime(state.latestCheckedAtMs);
+      if (state.hasNewerTcpFailureOverVerified) {
+        return `${this.t().profilesLatencyNewerTcpFailedSub} · ${timePart}`;
+      }
+      return timePart;
     }
-    if (item.lastVerifiedLatencyMs > 0) {
-      return `实测通道 · ${this.formatLatencyCheckedTime(verTs)}`;
+    if (state.effectiveStatus === 'verified_failed') {
+      const timePart: string = this.formatLatencyCheckedTime(state.latestCheckedAtMs);
+      if (state.hasNewerVerifiedFailureOverTcp) {
+        return `${this.t().profilesLatencyNewerVerifiedFailedSub} · ${timePart}`;
+      }
+      return timePart;
     }
-    if (tcpMs > 0) {
-      return `仅端口 · ${this.formatLatencyCheckedTime(tcpTs)}`;
+    if (state.effectiveStatus === 'verified_ok') {
+      const timePart: string = this.formatLatencyCheckedTime(state.latestCheckedAtMs);
+      if (state.tcpMs > 0) {
+        return `TCP ${state.tcpMs}ms · ${timePart}`;
+      }
+      return `${this.t().profilesLatencyVerifiedSub} · ${timePart}`;
     }
-    return this.formatLatencyCheckedTime(tcpTs > verTs ? tcpTs : verTs);
+    if (state.effectiveStatus === 'tcp_ok') {
+      return `${this.t().profilesLatencyTcpOnlySub} · ${this.formatLatencyCheckedTime(state.latestCheckedAtMs)}`;
+    }
+    return this.formatLatencyCheckedTime(state.latestCheckedAtMs);
   }
 
   private triggerQrScanFromPanel(): void {
@@ -814,9 +825,7 @@ export struct ProfilesTabView {
       this.clearImportForm();
       this.onToggleImportModal(false);
     } else {
-      this.importFeedback = clashPayload !== undefined
-        ? '保存节点或 Clash 网站规则失败，已完整回滚原配置，未留存部分导入数据。'
-        : '保存配置失败，已保留原配置。';
+      this.importFeedback = this.t().profilesCommitFailedCheckBanner;
       this.importFeedbackError = true;
     }
   }
@@ -852,7 +861,9 @@ export struct ProfilesTabView {
         .height(6)
         .borderRadius(1.5)
         .backgroundColor(
-          this.signalBarCount(item) >= 1 || item.lastTcpReachable === false || item.lastLatencyReachable === false
+          this.signalBarCount(item) >= 1 ||
+          ProfileStore.evaluateLatencyDisplayState(item).effectiveStatus === 'tcp_failed' ||
+          ProfileStore.evaluateLatencyDisplayState(item).effectiveStatus === 'verified_failed'
             ? this.signalActiveColor(item)
             : this.palette().borderSubtle
         )
@@ -908,7 +919,7 @@ export struct ProfilesTabView {
       }
 
       if (this.pendingRefreshAffectedApps.length > 0) {
-        Text(`受影响的应用指定节点：${this.pendingRefreshAffectedApps.join('、')}（确认后若其节点被移除，将自动改回跟随主节点；取消则保留原绑定）`)
+        Text(`${this.t().profilesRefreshAffectedAppsNotePrefix}${this.pendingRefreshAffectedApps.join('、')}${this.t().profilesRefreshAffectedAppsNoteSuffix}`)
           .fontSize(11)
           .lineHeight(17)
           .fontColor(this.palette().warnAmber)
@@ -984,18 +995,18 @@ export struct ProfilesTabView {
   private buildImportPanel() {
     Column({ space: 12 }) {
       Row({ space: 8 }) {
-        Text('统一导入连接配置')
+        Text(this.t().profilesImportTitle)
           .fontSize(16)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette().textPrimary)
           .layoutWeight(1)
-        Button('取消')
+        Button(this.t().profilesCancelBtn)
           .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN, minWidth: 64 })
           .fontSize(12)
           .fontColor(this.palette().textMuted)
           .backgroundColor(this.palette().bgCardSubtle)
           .borderRadius(ThemeMetrics.PILL_RADIUS)
-          .accessibilityText('取消导入并清空敏感草稿')
+          .accessibilityText(this.t().profilesCancelImportA11y)
           .onClick(() => {
             this.clearImportForm();
             this.onToggleImportModal(false);
@@ -1011,7 +1022,7 @@ export struct ProfilesTabView {
           .objectFit(ImageFit.Contain)
           .fillColor(this.palette().glowBlue)
           .margin({ top: 2 })
-        Text('窗口已启用防截屏/任务切换隐私保护；绝不静默读剪贴板、不自动访问链接、不跟随跳转、退出自动清空输入草稿。')
+        Text(this.t().profilesPrivacyShieldNote)
           .fontSize(11)
           .lineHeight(16)
           .fontColor(this.palette().textMuted)
@@ -1031,7 +1042,7 @@ export struct ProfilesTabView {
             .height(18)
             .fillColor(this.palette().glowBlue)
             .objectFit(ImageFit.Contain)
-          Text(this.isScanningQr ? '正在调用系统扫码…' : '扫码识别二维码（相机 / 相册）')
+          Text(this.isScanningQr ? this.t().profilesQrScanningBtn : this.t().profilesQrScanBtn)
             .fontSize(13)
             .fontWeight(600)
             .fontColor(this.palette().glowBlue)
@@ -2182,11 +2193,9 @@ export struct ProfilesTabView {
                           .fontSize(11)
                           .fontWeight(600)
                           .fontColor(
-                            item.lastVerifiedLatencyMs > 0 || (item.lastTcpLatencyMs !== undefined && item.lastTcpLatencyMs > 0)
+                            ProfileStore.evaluateLatencyDisplayState(item).effectiveStatus !== 'unknown'
                               ? this.signalActiveColor(item)
-                              : (item.lastTcpReachable === false || item.lastLatencyReachable === false
-                                ? this.palette().errorRed
-                                : this.palette().textHint)
+                              : this.palette().textHint
                           )
                       }
                       .alignItems(VerticalAlign.Bottom)
@@ -2333,11 +2342,11 @@ export struct ProfilesTabView {
               })
               .borderRadius(ThemeMetrics.CARD_RADIUS)
               .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-            }, (item: StoredProfileMeta) => `${item.profileId}_${item.updatedAtMs}_${item.isFavorite === true}_${item.lastVerifiedLatencyMs}_${item.profileId === this.selectedProfileId}`)
+            }, (item: StoredProfileMeta) => `${item.profileId}_${item.updatedAtMs}_${item.isFavorite === true}_${item.lastVerifiedLatencyMs}_${item.lastTcpLatencyMs ?? -1}_${item.lastTcpReachable ?? 'n'}_${item.lastLatencyReachable ?? 'n'}_${item.profileId === this.selectedProfileId}`)
           }
 
           // Bottom Primary Add Button matching design
-          Button('+ 添加连接配置')
+          Button(`+ ${this.t().profilesAddButton}`)
             .width('100%')
             .constraintSize({ minHeight: 50 })
             .fontSize(14)

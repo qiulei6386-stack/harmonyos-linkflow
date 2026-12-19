@@ -57,9 +57,11 @@ import type { ImportSourceKind, ParsedProfileCandidate } from '../core/ProfileIm
 import { ProfileStore } from '../core/ProfileStore';
 import type {
   ExtraProfilesResolutionResult,
+  ProfileLatencyDisplayState,
   ProfileMutationResult,
   ProfileSortMode,
   ProfileTransactionCheckpoint,
+  ProfileTransactionRollbackResult,
   ResolvedProfileResult,
   StoredProfileMeta,
   StoredSubscriptionMeta,
@@ -142,11 +144,15 @@ import { TrafficStatsView } from '../ui/TrafficStatsView';
 type ActiveSubPage = 'none' | 'traffic_stats' | 'diagnostics_log';
 
 interface PendingSubscriptionRefresh {
+  previewToken: number;
   sourceId: string;
   sourceRevision: number;
   requireAutoRefreshEnabled: boolean;
   subName: string;
   savedUrl: string;
+  selectedProfileIdAtPreview: string;
+  profileIdsSnapshotHash: string;
+  diffSignature: string;
   candidates: Array<ParsedProfileCandidate>;
   diff: SubscriptionRefreshDiff;
   quotaInfo?: SubscriptionQuotaInfo;
@@ -216,6 +222,7 @@ struct Index {
   @State private pendingRefreshDiff: SubscriptionRefreshDiff | null = null;
   @State private pendingRefreshAffectedApps: Array<string> = [];
   private pendingRefreshPayload: PendingSubscriptionRefresh | null = null;
+  private subscriptionPreviewToken: number = 0;
   private pendingRefreshFromAutoCheck: boolean = false;
   @State private profileBannerText: string = '';
   @State private profileBannerIsError: boolean = false;
@@ -1392,7 +1399,17 @@ struct Index {
     const selMeta: StoredProfileMeta | null = this.profileStore.getSelectedProfileMeta();
     if (selMeta !== null) {
       this.activeProfileName = selMeta.name;
-      const latLabel: string = selMeta.lastVerifiedLatencyMs > 0 ? `${selMeta.lastVerifiedLatencyMs} ms` : '未知';
+      const latState: ProfileLatencyDisplayState = ProfileStore.evaluateLatencyDisplayState(selMeta);
+      let latLabel: string = this.getLocalizedBundle().profilesLatencyUnknown;
+      if (latState.effectiveStatus === 'verified_ok') {
+        latLabel = `${this.getLocalizedBundle().profilesLatencyVerifiedPrefix} ${latState.effectiveMs} ms`;
+      } else if (latState.effectiveStatus === 'tcp_ok') {
+        latLabel = `TCP ${latState.effectiveMs} ms`;
+      } else if (latState.effectiveStatus === 'tcp_failed') {
+        latLabel = this.getLocalizedBundle().profilesLatencyTcpUnreachable;
+      } else if (latState.effectiveStatus === 'verified_failed') {
+        latLabel = this.getLocalizedBundle().profilesLatencyUnreachable;
+      }
       this.activeProfileMetaLine = `${selMeta.protocol.toUpperCase()}${selMeta.hasReality ? ' REALITY' : ''} · ${selMeta.maskedServer}:${selMeta.serverPort} · ${latLabel}`;
     } else {
       this.activeProfileName = '';
@@ -1828,7 +1845,17 @@ struct Index {
           return;
         }
       }
+      const deletedMetaBefore: StoredProfileMeta | null = this.profileStore.getProfileMeta(profileId);
       if (this.profileStore.deleteProfile(profileId)) {
+        if (
+          this.pendingRefreshPayload !== null &&
+          (
+            (deletedMetaBefore !== null && deletedMetaBefore.sourceId === this.pendingRefreshPayload.sourceId) ||
+            this.pendingRefreshPayload.selectedProfileIdAtPreview === profileId
+          )
+        ) {
+          this.clearPendingSubscriptionRefresh();
+        }
         let clearedNote: string = '';
         let cleanupFailed: boolean = false;
         let cleanupErrMsg: string = '';
@@ -2184,6 +2211,12 @@ struct Index {
       this.syncRuntimeAndRefreshUi();
 
       if (outcome.ok && outcome.switched) {
+        if (
+          this.pendingRefreshPayload !== null &&
+          this.pendingRefreshPayload.selectedProfileIdAtPreview !== store.getSelectedProfileId()
+        ) {
+          this.clearPendingSubscriptionRefresh();
+        }
         const meta = store.getSelectedProfileMeta();
         this.profileBannerText = `已切换至：${meta !== null ? meta.name : '新配置'}`;
         this.profileBannerIsError = false;
@@ -2194,6 +2227,19 @@ struct Index {
     } finally {
       this.isSwitchingProfile = false;
     }
+  }
+
+  private formatCheckpointRollbackFailure(
+    rb: ProfileTransactionRollbackResult | null,
+    prefixReason: string
+  ): string {
+    if (rb !== null && rb.ok) {
+      return `${prefixReason}，已完整回滚本次导入的节点与凭据。`;
+    }
+    const detail: string = rb !== null && rb.failedSteps.length > 0
+      ? `（失败步骤：${rb.failedSteps.slice(0, 3).join('、')}）`
+      : '';
+    return `${prefixReason}，但自动回滚未能完整恢复原配置或凭据${detail}，请检查存储空间并核对配置列表。`;
   }
 
   private handleCommitCandidates(
@@ -2217,11 +2263,11 @@ struct Index {
     let clashSuffix: string = '';
     if (clashRules !== undefined) {
       if (this.splitStore === null || this.probeService === null) {
-        if (checkpoint !== null) {
-          this.profileStore.rollbackTransactionCheckpoint(checkpoint);
-        }
+        const rb: ProfileTransactionRollbackResult | null = checkpoint !== null
+          ? this.profileStore.rollbackTransactionCheckpointDetailed(checkpoint)
+          : null;
         this.refreshProfilesView();
-        this.profileBannerText = '分流存储尚未就绪，已完整回滚本次导入的节点与凭据。';
+        this.profileBannerText = this.formatCheckpointRollbackFailure(rb, '分流存储尚未就绪');
         this.profileBannerIsError = true;
         return false;
       }
@@ -2234,11 +2280,14 @@ struct Index {
       );
       this.refreshSplitView();
       if (!ruleRes.ok) {
-        if (checkpoint !== null) {
-          this.profileStore.rollbackTransactionCheckpoint(checkpoint);
-        }
+        const rb: ProfileTransactionRollbackResult | null = checkpoint !== null
+          ? this.profileStore.rollbackTransactionCheckpointDetailed(checkpoint)
+          : null;
         this.refreshProfilesView();
-        this.profileBannerText = `Clash 网站规则写入失败，已完整回滚本次导入的节点与凭据：${ruleRes.errorMessage}`;
+        this.profileBannerText = this.formatCheckpointRollbackFailure(
+          rb,
+          `Clash 网站规则写入失败（${ruleRes.errorMessage}）`
+        );
         this.profileBannerIsError = true;
         return false;
       }
@@ -2285,11 +2334,11 @@ struct Index {
     let clashSuffix: string = '';
     if (clashRules !== undefined) {
       if (this.splitStore === null || this.probeService === null) {
-        if (checkpoint !== null) {
-          this.profileStore.rollbackTransactionCheckpoint(checkpoint);
-        }
+        const rb: ProfileTransactionRollbackResult | null = checkpoint !== null
+          ? this.profileStore.rollbackTransactionCheckpointDetailed(checkpoint)
+          : null;
         this.refreshProfilesView();
-        this.profileBannerText = '分流存储尚未就绪，已完整回滚本次订阅导入与凭据。';
+        this.profileBannerText = this.formatCheckpointRollbackFailure(rb, '分流存储尚未就绪');
         this.profileBannerIsError = true;
         return false;
       }
@@ -2302,11 +2351,14 @@ struct Index {
       );
       this.refreshSplitView();
       if (!ruleRes.ok) {
-        if (checkpoint !== null) {
-          this.profileStore.rollbackTransactionCheckpoint(checkpoint);
-        }
+        const rb: ProfileTransactionRollbackResult | null = checkpoint !== null
+          ? this.profileStore.rollbackTransactionCheckpointDetailed(checkpoint)
+          : null;
         this.refreshProfilesView();
-        this.profileBannerText = `Clash 网站规则写入失败，已完整回滚本次订阅节点与凭据：${ruleRes.errorMessage}`;
+        this.profileBannerText = this.formatCheckpointRollbackFailure(
+          rb,
+          `Clash 网站规则写入失败（${ruleRes.errorMessage}）`
+        );
         this.profileBannerIsError = true;
         return false;
       }
@@ -2343,6 +2395,25 @@ struct Index {
     }
   }
 
+  private computeSubProfileIdsSnapshotHash(sourceId: string): string {
+    const ids: Array<string> = this.collectSubscriptionProfileIds(sourceId).slice().sort();
+    return ids.join(',');
+  }
+
+  private computeSubscriptionDiffSignature(
+    diff: SubscriptionRefreshDiff,
+    affectedApps: Array<string>
+  ): string {
+    const removed: Array<string> = diff.removedProfileIds !== undefined
+      ? diff.removedProfileIds.slice().sort()
+      : [];
+    const affected: Array<string> = diff.affectedProfileIds !== undefined
+      ? diff.affectedProfileIds.slice().sort()
+      : [];
+    const apps: Array<string> = affectedApps.slice().sort();
+    return `${diff.sourceId}|a=${diff.addedCount}|u=${diff.updatedCount}|r=${diff.removedCount}|selRem=${diff.selectedProfileWillBeRemoved ? '1' : '0'}|rem=${removed.join(',')}|aff=${affected.join(',')}|apps=${apps.join(',')}`;
+  }
+
   private async handleRefreshSubscription(sourceId: string): Promise<void> {
     if (this.profileStore === null || this.isFetchingSubscription) {
       return;
@@ -2366,17 +2437,15 @@ struct Index {
       return;
     }
     this.isFetchingSubscription = true;
-    this.pendingRefreshPayload = null;
-    this.pendingRefreshDiff = null;
-    this.pendingRefreshAffectedApps = [];
-    this.pendingRefreshFromAutoCheck = false;
+    this.clearPendingSubscriptionRefresh();
+    const fetchToken: number = this.subscriptionPreviewToken;
     this.profileBannerText = '正在拉取最新 HTTPS 订阅并计算变更差异…';
     this.profileBannerIsError = false;
     let succeeded: boolean = false;
     try {
       const fetched = await SubscriptionFetchService.fetchHttpsSubscription(savedUrl);
-      // Re-verify source existence, revision, and URL right after async fetch completes
-      if (this.profileStore === null) {
+      // Re-verify source existence, revision, token, and URL right after async fetch completes
+      if (this.profileStore === null || fetchToken !== this.subscriptionPreviewToken) {
         return;
       }
       const afterFetchCheck: SubscriptionRefreshValidation = this.profileStore.verifySubscriptionForRefresh(
@@ -2421,12 +2490,17 @@ struct Index {
       const affectedApps: Array<string> = this.splitStore !== null && diff.affectedProfileIds.length > 0
         ? this.splitStore.getAppsReferencingProfiles(diff.affectedProfileIds)
         : [];
+      this.subscriptionPreviewToken += 1;
       this.pendingRefreshPayload = {
+        previewToken: this.subscriptionPreviewToken,
         sourceId: sourceId,
         sourceRevision: afterFetchCheck.currentRevision,
         requireAutoRefreshEnabled: false,
         subName: subName,
         savedUrl: savedUrl,
+        selectedProfileIdAtPreview: this.profileStore.getSelectedProfileId(),
+        profileIdsSnapshotHash: this.computeSubProfileIdsSnapshotHash(sourceId),
+        diffSignature: this.computeSubscriptionDiffSignature(diff, affectedApps),
         candidates: parsed.candidates,
         diff: diff,
         quotaInfo: fetched.quotaInfo
@@ -2443,10 +2517,80 @@ struct Index {
   }
 
   private clearPendingSubscriptionRefresh(): void {
+    this.subscriptionPreviewToken += 1;
     this.pendingRefreshPayload = null;
     this.pendingRefreshDiff = null;
     this.pendingRefreshAffectedApps = [];
     this.pendingRefreshFromAutoCheck = false;
+  }
+
+  private revalidatePendingSubscriptionRefresh(
+    pending: PendingSubscriptionRefresh
+  ): boolean {
+    if (this.profileStore === null) {
+      this.clearPendingSubscriptionRefresh();
+      return false;
+    }
+    if (
+      this.pendingRefreshPayload === null ||
+      this.pendingRefreshPayload.previewToken !== pending.previewToken ||
+      pending.previewToken !== this.subscriptionPreviewToken
+    ) {
+      this.clearPendingSubscriptionRefresh();
+      this.profileBannerText = '订阅更新预览已取消或被新请求替换，已中止旧提交。';
+      this.profileBannerIsError = true;
+      return false;
+    }
+    const sourceCheck: SubscriptionRefreshValidation = this.profileStore.verifySubscriptionForRefresh(
+      pending.sourceId,
+      pending.sourceRevision,
+      pending.savedUrl,
+      pending.requireAutoRefreshEnabled
+    );
+    if (!sourceCheck.valid) {
+      this.clearPendingSubscriptionRefresh();
+      this.profileBannerText = sourceCheck.reasonZh;
+      this.profileBannerIsError = true;
+      return false;
+    }
+    const liveSelectedId: string = this.profileStore.getSelectedProfileId();
+    const liveProfileIdsHash: string = this.computeSubProfileIdsSnapshotHash(pending.sourceId);
+    const liveDiff: SubscriptionRefreshDiff = this.profileStore.computeSubscriptionRefreshDiff(
+      pending.sourceId,
+      pending.candidates
+    );
+    const liveAffectedApps: Array<string> = this.splitStore !== null && liveDiff.affectedProfileIds.length > 0
+      ? this.splitStore.getAppsReferencingProfiles(liveDiff.affectedProfileIds)
+      : [];
+    const liveDiffSig: string = this.computeSubscriptionDiffSignature(liveDiff, liveAffectedApps);
+    if (
+      liveSelectedId !== pending.selectedProfileIdAtPreview ||
+      liveProfileIdsHash !== pending.profileIdsSnapshotHash ||
+      liveDiffSig !== pending.diffSignature
+    ) {
+      // Refresh preview card honestly with latest diff & affected apps instead of applying stale preview!
+      this.subscriptionPreviewToken += 1;
+      this.pendingRefreshPayload = {
+        previewToken: this.subscriptionPreviewToken,
+        sourceId: pending.sourceId,
+        sourceRevision: sourceCheck.currentRevision,
+        requireAutoRefreshEnabled: pending.requireAutoRefreshEnabled,
+        subName: pending.subName,
+        savedUrl: pending.savedUrl,
+        selectedProfileIdAtPreview: liveSelectedId,
+        profileIdsSnapshotHash: liveProfileIdsHash,
+        diffSignature: liveDiffSig,
+        candidates: pending.candidates,
+        diff: liveDiff,
+        quotaInfo: pending.quotaInfo
+      };
+      this.pendingRefreshDiff = liveDiff;
+      this.pendingRefreshAffectedApps = liveAffectedApps;
+      this.profileBannerText = '当前活动节点、订阅成员或应用指定绑定在预览后已变化，已为您刷新最新差异预览，请重新核对后确认。';
+      this.profileBannerIsError = true;
+      return false;
+    }
+    return true;
   }
 
   private async handleConfirmSubscriptionRefresh(): Promise<void> {
@@ -2454,17 +2598,8 @@ struct Index {
       return;
     }
     const pending: PendingSubscriptionRefresh = this.pendingRefreshPayload;
-    // Re-verify source, revision, URL, and auto-refresh flag BEFORE stopping session or committing
-    const preStopCheck: SubscriptionRefreshValidation = this.profileStore.verifySubscriptionForRefresh(
-      pending.sourceId,
-      pending.sourceRevision,
-      pending.savedUrl,
-      pending.requireAutoRefreshEnabled
-    );
-    if (!preStopCheck.valid) {
-      this.clearPendingSubscriptionRefresh();
-      this.profileBannerText = preStopCheck.reasonZh;
-      this.profileBannerIsError = true;
+    // Re-verify source, previewToken, active selection, profile set, diff, and affected apps BEFORE stopping session
+    if (!this.revalidatePendingSubscriptionRefresh(pending)) {
       return;
     }
     const removedIdsPlanned: Array<string> = pending.diff.removedProfileIds !== undefined
@@ -2484,21 +2619,8 @@ struct Index {
         this.profileBannerIsError = true;
         return;
       }
-      if (this.profileStore === null) {
-        this.clearPendingSubscriptionRefresh();
-        return;
-      }
-      // Re-verify again after awaiting async session stop
-      const postStopCheck: SubscriptionRefreshValidation = this.profileStore.verifySubscriptionForRefresh(
-        pending.sourceId,
-        pending.sourceRevision,
-        pending.savedUrl,
-        pending.requireAutoRefreshEnabled
-      );
-      if (!postStopCheck.valid) {
-        this.clearPendingSubscriptionRefresh();
-        this.profileBannerText = postStopCheck.reasonZh;
-        this.profileBannerIsError = true;
+      // Re-verify ALL invariants AGAIN after awaiting async session stop
+      if (!this.revalidatePendingSubscriptionRefresh(pending)) {
         return;
       }
     }
@@ -2697,12 +2819,17 @@ struct Index {
           this.refreshProfilesView();
           continue;
         }
+        this.subscriptionPreviewToken += 1;
         this.pendingRefreshPayload = {
+          previewToken: this.subscriptionPreviewToken,
           sourceId: nextDue.sourceId,
           sourceRevision: afterFetchCheck.currentRevision,
           requireAutoRefreshEnabled: true,
           subName: nextDue.sourceName,
           savedUrl: savedUrl,
+          selectedProfileIdAtPreview: this.profileStore.getSelectedProfileId(),
+          profileIdsSnapshotHash: this.computeSubProfileIdsSnapshotHash(nextDue.sourceId),
+          diffSignature: this.computeSubscriptionDiffSignature(diff, affectedApps),
           candidates: parsed.candidates,
           diff: diff,
           quotaInfo: fetched.quotaInfo
@@ -2986,7 +3113,8 @@ struct Index {
       this.backupRestorePreview = EncryptedBackupService.refreshPreviewAgainstLiveConfig(
         preview,
         priorSettings,
-        priorSplit
+        priorSplit,
+        this.collectExistingProfileIds()
       );
       this.backupStatusText = res.errorMessage;
       this.backupStatusIsError = true;

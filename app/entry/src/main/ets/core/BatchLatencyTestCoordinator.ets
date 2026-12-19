@@ -237,7 +237,7 @@ export class BatchLatencyTestCoordinator {
     this.singleCancelTokens.add(token);
     const myRunId: number = this.activeRunId;
     const acquired: boolean = await this.acquireGlobalSlotForToken(token);
-    if (!acquired || token.isCancelled()) {
+    if (!acquired) {
       this.singleCancelTokens.delete(token);
       return {
         profileId: target.profileId,
@@ -252,6 +252,17 @@ export class BatchLatencyTestCoordinator {
 
     let probeOut: BatchLatencyProbeOutput;
     try {
+      if (token.isCancelled()) {
+        return {
+          profileId: target.profileId,
+          label: target.label,
+          status: 'cancelled',
+          tcpLatencyMs: -1,
+          proxyVerified: false,
+          checkedAtMs: this.nowFn(),
+          errorMessage: '已取消检测'
+        };
+      }
       probeOut = await probeFn(target.profileId, myRunId, token);
     } catch (err) {
       probeOut = {
@@ -451,12 +462,12 @@ export class BatchLatencyTestCoordinator {
     const workers: Array<Promise<void>> = [];
 
     const runWorker = async (): Promise<void> => {
-      while (myRunId === this.activeRunId && nextIdx < targets.length) {
+      while (myRunId === this.activeRunId && !myCancelToken.isCancelled() && nextIdx < targets.length) {
         const acquired: boolean = await this.acquireGlobalSlot(myRunId);
         if (!acquired) {
           break;
         }
-        if (myRunId !== this.activeRunId || nextIdx >= targets.length) {
+        if (myRunId !== this.activeRunId || myCancelToken.isCancelled() || nextIdx >= targets.length) {
           this.releaseGlobalSlot();
           break;
         }

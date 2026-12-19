@@ -554,7 +554,7 @@ export struct SplitTunnelTabView {
 
   private resolveServiceDisplayTitle(serviceId: string): string {
     for (let g = 0; g < this.serviceGroups.groups.length; g++) {
-      const items: Array<ServiceRuleItem> = this.serviceGroups.groups[g].items;
+      const items: Array<ServiceRuleItem> = this.serviceGroups.groups[g].services;
       for (let i = 0; i < items.length; i++) {
         if (items[i].id === serviceId && items[i].titleZh.trim().length > 0) {
           return items[i].titleZh.trim();
@@ -1135,12 +1135,12 @@ export struct SplitTunnelTabView {
 
   private policyExplanationAdvanced(): string {
     if (this.routingPolicy === 'designated_only') {
-      return '仅指定服务：仅您勾选的境外服务与自定义代理规则经代理转发，其余流量一律直连。';
+      return this.t().splitPolicyDesignatedDesc;
     }
     if (this.routingPolicy === 'overseas_proxy') {
-      return '自动选择（国内直连）：局域网、国内域名、国内 IPv4/IPv6 与直连规则直接打开，指定境外服务及未命中直连规则的海外流量经 VPN 与远端加密 DNS 转发。';
+      return this.t().splitPolicyOverseasDesc;
     }
-    return '所管应用全部用 VPN：除本地局域网与手动直连网站外，所管应用的其余联网全部走 VPN（扩大范围需重新确认）。';
+    return this.t().splitPolicyGlobalDesc;
   }
 
   @Builder
@@ -2104,9 +2104,7 @@ export struct SplitTunnelTabView {
 
       TextInput({
         text: this.routeCheckAppQuery,
-        placeholder: this.locale === 'en'
-          ? 'Filter app / browser / container locally...'
-          : (this.locale === 'zh-Hant' ? '本機篩選應用、瀏覽器或容器（不留存記錄）' : '本地筛选应用、浏览器或容器（不留存记录）')
+        placeholder: this.t().splitRouteFilterPlaceholder
       })
         .width('100%')
         .height(ThemeMetrics.TOUCH_MIN)
@@ -2147,13 +2145,7 @@ export struct SplitTunnelTabView {
 
       if (this.routeCheckSelectedAppWebsiteOnly) {
         Column({ space: 6 }) {
-          Text(
-            this.locale === 'en'
-              ? 'Select the browser or container app opening this website:'
-              : (this.locale === 'zh-Hant'
-                ? '選擇實際開啟該網站的瀏覽器或相容容器：'
-                : '选择实际打开该网站的浏览器或兼容容器：')
-          )
+          Text(this.t().splitRouteWebCarrierPrompt)
             .fontSize(11)
             .fontColor(this.palette().textSecondary)
             .width('100%')
@@ -2315,7 +2307,7 @@ export struct SplitTunnelTabView {
         .border({ width: 1, color: this.palette().borderHairline })
         .borderRadius(22)
         .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-        .accessibilityText('返回分流页')
+        .accessibilityText(this.t().splitAdvancedBackA11y)
         .onClick(() => {
           this.routeCheckDomainInput = '';
           this.routeCheckAppQuery = '';
@@ -2328,7 +2320,7 @@ export struct SplitTunnelTabView {
             .fontSize(20)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette().textPrimary)
-          Text('会走哪条线路、网站服务组、自定义域名与离线规则包')
+          Text(this.t().splitAdvancedSubtitle)
             .fontSize(11)
             .fontColor(this.palette().textMuted)
             .maxLines(1)

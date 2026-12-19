@@ -563,6 +563,7 @@ def main() -> int:
         "p0_node_cleanup_and_atomic_persist.test.mjs",
         "p0_receipt_queue_and_widget_order.test.mjs",
         "p1_scope_multiegress_and_catalog_predictor.test.mjs",
+        "p1_clash_rollback_latency_and_i18n.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():

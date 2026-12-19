@@ -104,6 +104,32 @@ export interface SubscriptionRefreshValidation {
   currentRevision: number;
 }
 
+export interface ProfileTransactionRollbackResult {
+  ok: boolean;
+  vaultOk: boolean;
+  metadataOk: boolean;
+  failedSteps: Array<string>;
+}
+
+export type EffectiveLatencyDisplayStatus =
+  | 'verified_ok'
+  | 'tcp_ok'
+  | 'tcp_failed'
+  | 'verified_failed'
+  | 'unknown';
+
+export interface ProfileLatencyDisplayState {
+  effectiveStatus: EffectiveLatencyDisplayStatus;
+  effectiveMs: number;
+  latestCheckedAtMs: number;
+  isCurrentlyAvailable: boolean;
+  hasNewerTcpFailureOverVerified: boolean;
+  hasNewerVerifiedFailureOverTcp: boolean;
+  olderVerifiedMs: number;
+  tcpMs: number;
+  verifiedMs: number;
+}
+
 export interface ProfileTransactionCheckpoint {
   selectedProfileId: string;
   profiles: Array<StoredProfileMeta>;
@@ -277,6 +303,94 @@ export class ProfileStore {
     return all.slice(0, cap);
   }
 
+  /**
+   * Evaluates authoritative node latency & reachability state strictly by timestamps,
+   * ensuring:
+   * - TCP port probes stay strictly separated from real tunnel-verified latency.
+   * - A NEWER TCP failure (`lastTcpCheckedAtMs > lastLatencyCheckedAtMs && lastTcpReachable === false`)
+   *   or NEWER tunnel failure (`lastLatencyCheckedAtMs >= lastTcpCheckedAtMs && lastLatencyReachable === false`)
+   *   is NEVER masked by an older successful latency record!
+   */
+  public static evaluateLatencyDisplayState(meta: StoredProfileMeta): ProfileLatencyDisplayState {
+    const verMs: number = meta.lastVerifiedLatencyMs > 0 ? meta.lastVerifiedLatencyMs : -1;
+    const verTs: number = meta.lastLatencyCheckedAtMs !== undefined ? meta.lastLatencyCheckedAtMs : 0;
+    const tcpMs: number = meta.lastTcpLatencyMs !== undefined && meta.lastTcpLatencyMs > 0
+      ? meta.lastTcpLatencyMs
+      : -1;
+    const tcpTs: number = meta.lastTcpCheckedAtMs !== undefined ? meta.lastTcpCheckedAtMs : 0;
+    const latestTs: number = tcpTs > verTs ? tcpTs : verTs;
+
+    const newerTcpFailed: boolean = meta.lastTcpReachable === false && (verMs <= 0 || tcpTs > verTs);
+    if (newerTcpFailed) {
+      return {
+        effectiveStatus: 'tcp_failed',
+        effectiveMs: -1,
+        latestCheckedAtMs: latestTs,
+        isCurrentlyAvailable: false,
+        hasNewerTcpFailureOverVerified: verMs > 0,
+        hasNewerVerifiedFailureOverTcp: false,
+        olderVerifiedMs: verMs,
+        tcpMs: -1,
+        verifiedMs: verMs
+      };
+    }
+
+    const newerVerifiedFailed: boolean = meta.lastLatencyReachable === false && (tcpMs <= 0 || verTs >= tcpTs);
+    if (newerVerifiedFailed) {
+      return {
+        effectiveStatus: 'verified_failed',
+        effectiveMs: -1,
+        latestCheckedAtMs: latestTs,
+        isCurrentlyAvailable: false,
+        hasNewerTcpFailureOverVerified: false,
+        hasNewerVerifiedFailureOverTcp: tcpMs > 0,
+        olderVerifiedMs: -1,
+        tcpMs: tcpMs,
+        verifiedMs: -1
+      };
+    }
+
+    if (verMs > 0) {
+      return {
+        effectiveStatus: 'verified_ok',
+        effectiveMs: verMs,
+        latestCheckedAtMs: latestTs,
+        isCurrentlyAvailable: true,
+        hasNewerTcpFailureOverVerified: false,
+        hasNewerVerifiedFailureOverTcp: false,
+        olderVerifiedMs: verMs,
+        tcpMs: tcpMs,
+        verifiedMs: verMs
+      };
+    }
+
+    if (tcpMs > 0) {
+      return {
+        effectiveStatus: 'tcp_ok',
+        effectiveMs: tcpMs,
+        latestCheckedAtMs: latestTs,
+        isCurrentlyAvailable: true,
+        hasNewerTcpFailureOverVerified: false,
+        hasNewerVerifiedFailureOverTcp: false,
+        olderVerifiedMs: -1,
+        tcpMs: tcpMs,
+        verifiedMs: -1
+      };
+    }
+
+    return {
+      effectiveStatus: 'unknown',
+      effectiveMs: -1,
+      latestCheckedAtMs: latestTs,
+      isCurrentlyAvailable: false,
+      hasNewerTcpFailureOverVerified: false,
+      hasNewerVerifiedFailureOverTcp: false,
+      olderVerifiedMs: -1,
+      tcpMs: -1,
+      verifiedMs: -1
+    };
+  }
+
   public listProfiles(
     query: string = '',
     sortMode: ProfileSortMode = 'recent',
@@ -286,8 +400,7 @@ export class ProfileStore {
     const out: Array<StoredProfileMeta> = [];
     for (let i = 0; i < this.profiles.length; i++) {
       const p: StoredProfileMeta = this.profiles[i];
-      const tcpLat: number = p.lastTcpLatencyMs !== undefined ? p.lastTcpLatencyMs : -1;
-      if (availableOnly && p.lastVerifiedLatencyMs <= 0 && tcpLat <= 0) {
+      if (availableOnly && !ProfileStore.evaluateLatencyDisplayState(p).isCurrentlyAvailable) {
         continue;
       }
       if (normQuery.length > 0) {
@@ -318,14 +431,10 @@ export class ProfileStore {
         if (aFav !== bFav) {
           return bFav - aFav;
         }
-        const aTcp: number = a.lastTcpLatencyMs !== undefined ? a.lastTcpLatencyMs : -1;
-        const bTcp: number = b.lastTcpLatencyMs !== undefined ? b.lastTcpLatencyMs : -1;
-        const la: number = a.lastVerifiedLatencyMs > 0
-          ? a.lastVerifiedLatencyMs
-          : (aTcp > 0 ? aTcp : 9999999);
-        const lb: number = b.lastVerifiedLatencyMs > 0
-          ? b.lastVerifiedLatencyMs
-          : (bTcp > 0 ? bTcp : 9999999);
+        const sa: ProfileLatencyDisplayState = ProfileStore.evaluateLatencyDisplayState(a);
+        const sb: ProfileLatencyDisplayState = ProfileStore.evaluateLatencyDisplayState(b);
+        const la: number = sa.isCurrentlyAvailable && sa.effectiveMs > 0 ? sa.effectiveMs : 9999999;
+        const lb: number = sb.isCurrentlyAvailable && sb.effectiveMs > 0 ? sb.effectiveMs : 9999999;
         return la - lb;
       });
     } else {
@@ -640,10 +749,12 @@ export class ProfileStore {
   }
 
   /**
-   * Restores metadata AND SecureCredentialVault secrets/URLs to a previously captured checkpoint.
-   * Deletes any newly created vault entries and restores all prior secrets and metadata atomically.
+   * Restores metadata AND SecureCredentialVault secrets/URLs to a previously captured checkpoint,
+   * verifying EVERY vault delete/save call and metadata persistence return value.
+   * Never reports full rollback when any credential or metadata write fails.
    */
-  public rollbackTransactionCheckpoint(cp: ProfileTransactionCheckpoint): boolean {
+  public rollbackTransactionCheckpointDetailed(cp: ProfileTransactionCheckpoint): ProfileTransactionRollbackResult {
+    const failedSteps: Array<string> = [];
     const prevProfileIds: Set<string> = new Set<string>();
     for (let i = 0; i < cp.profiles.length; i++) {
       prevProfileIds.add(cp.profiles[i].profileId);
@@ -651,11 +762,15 @@ export class ProfileStore {
     for (let i = 0; i < this.profiles.length; i++) {
       const curId: string = this.profiles[i].profileId;
       if (!prevProfileIds.has(curId)) {
-        this.vault.deleteProfileSecret(curId);
+        if (!this.vault.deleteProfileSecret(curId)) {
+          failedSteps.push(`delete_profile_secret:${curId}`);
+        }
       }
     }
     cp.profileSecrets.forEach((profile: AuthorizedOutboundProfile, pid: string) => {
-      this.vault.saveProfileSecret(pid, profile);
+      if (!this.vault.saveProfileSecret(pid, profile)) {
+        failedSteps.push(`restore_profile_secret:${pid}`);
+      }
     });
 
     const prevSubIds: Set<string> = new Set<string>();
@@ -665,17 +780,35 @@ export class ProfileStore {
     for (let i = 0; i < this.subscriptions.length; i++) {
       const curSid: string = this.subscriptions[i].sourceId;
       if (!prevSubIds.has(curSid)) {
-        this.vault.deleteSubscriptionUrl(curSid);
+        if (!this.vault.deleteSubscriptionUrl(curSid)) {
+          failedSteps.push(`delete_sub_url:${curSid}`);
+        }
       }
     }
     cp.subscriptionUrls.forEach((url: string, sid: string) => {
-      this.vault.saveSubscriptionUrl(sid, url);
+      if (!this.vault.saveSubscriptionUrl(sid, url)) {
+        failedSteps.push(`restore_sub_url:${sid}`);
+      }
     });
 
     this.profiles = cp.profiles.map((m: StoredProfileMeta) => this.cloneMeta(m));
     this.subscriptions = cp.subscriptions.slice();
     this.selectedProfileId = cp.selectedProfileId;
-    return this.persist();
+    const metadataOk: boolean = this.persist();
+    if (!metadataOk) {
+      failedSteps.push('persist_metadata');
+    }
+    const vaultOk: boolean = failedSteps.length === 0 || (failedSteps.length === 1 && !metadataOk);
+    return {
+      ok: vaultOk && metadataOk,
+      vaultOk: vaultOk,
+      metadataOk: metadataOk,
+      failedSteps: failedSteps
+    };
+  }
+
+  public rollbackTransactionCheckpoint(cp: ProfileTransactionCheckpoint): boolean {
+    return this.rollbackTransactionCheckpointDetailed(cp).ok;
   }
 
   public getExistingDedupHashes(): Set<string> {

@@ -804,17 +804,17 @@ export struct SettingsTabView {
 
               if (this.showPrivacyDetails) {
                 Column({ space: 6 }) {
-                  Text('• 联网权限（ohos.permission.INTERNET）：仅用于在您主动开启连接后转发所选应用的网络请求，以及在您点击「读取」时单次拉取订阅。')
+                  Text(this.t().settingsPermInternet)
                     .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
-                  Text('• 网络状态权限（ohos.permission.GET_NETWORK_INFO）：仅用于感知 Wi-Fi 与移动网络切换、核对系统 VPN 接口状态，实现断网暂停与复网恢复。')
+                  Text(this.t().settingsPermNetworkInfo)
                     .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
-                  Text('• 受限公开入口查询：仅按本机声明清单检测常用应用打开入口，不申请全机应用列表权限，不收集或上传应用清单与搜索词。')
+                  Text(this.t().settingsPermEntryQuery)
                     .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
-                  Text('• 系统 VPN 与通知授权：均通过系统弹窗由您逐项授权，随时可在系统设置中撤回；未授权或撤权后不会后台自拉起。')
+                  Text(this.t().settingsPermVpnNotif)
                     .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
-                  Text('• 本地存储与导出：所有节点凭据由系统安全存储加密保存；匿名诊断导出前会自动脱敏，不含账号、密码、UUID、服务器地址或订阅链接。')
+                  Text(this.t().settingsPermLocalStorage)
                     .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
-                  Text('隐私说明文档：https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/release-candidate-checklist.md')
+                  Text(`${this.t().settingsPrivacyDocLabel}https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/release-candidate-checklist.md`)
                     .fontSize(11).lineHeight(17).fontWeight(FontWeight.Medium).fontColor(this.palette().glowBlue).width('100%')
                 }
                 .width('100%')

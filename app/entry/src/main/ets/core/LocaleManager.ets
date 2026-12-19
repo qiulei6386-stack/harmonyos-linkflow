@@ -201,6 +201,33 @@ export interface LocalizedStringsBundle {
   statsNextDay: string;
   statsPrevWeek: string;
   statsNextWeek: string;
+  // Batch 5 P1 #8 remaining i18n keys (Profiles import/refresh/latency, Settings permissions, Split advanced)
+  profilesImportTitle: string;
+  profilesCancelBtn: string;
+  profilesCancelImportA11y: string;
+  profilesPrivacyShieldNote: string;
+  profilesQrScanBtn: string;
+  profilesQrScanningBtn: string;
+  profilesRefreshAffectedAppsNotePrefix: string;
+  profilesRefreshAffectedAppsNoteSuffix: string;
+  profilesCommitFailedCheckBanner: string;
+  profilesLatencyTcpOnlySub: string;
+  profilesLatencyVerifiedSub: string;
+  profilesLatencyNewerTcpFailedSub: string;
+  profilesLatencyNewerVerifiedFailedSub: string;
+  settingsPermInternet: string;
+  settingsPermNetworkInfo: string;
+  settingsPermEntryQuery: string;
+  settingsPermVpnNotif: string;
+  settingsPermLocalStorage: string;
+  settingsPrivacyDocLabel: string;
+  splitAdvancedBackA11y: string;
+  splitAdvancedSubtitle: string;
+  splitPolicyDesignatedDesc: string;
+  splitPolicyOverseasDesc: string;
+  splitPolicyGlobalDesc: string;
+  splitRouteFilterPlaceholder: string;
+  splitRouteWebCarrierPrompt: string;
 }
 
 const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
@@ -396,7 +423,33 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   statsPrevDay: '查看前一天',
   statsNextDay: '查看后一天',
   statsPrevWeek: '查看前一周',
-  statsNextWeek: '查看后一周'
+  statsNextWeek: '查看后一周',
+  profilesImportTitle: '统一导入连接配置',
+  profilesCancelBtn: '取消',
+  profilesCancelImportA11y: '取消导入并清空敏感草稿',
+  profilesPrivacyShieldNote: '窗口已启用防截屏/任务切换隐私保护；绝不静默读剪贴板、不自动访问链接、不跟随跳转、退出自动清空输入草稿。',
+  profilesQrScanBtn: '扫码识别二维码（相机 / 相册）',
+  profilesQrScanningBtn: '正在调用系统扫码…',
+  profilesRefreshAffectedAppsNotePrefix: '受影响的应用指定节点：',
+  profilesRefreshAffectedAppsNoteSuffix: '（确认后若其节点被移除，将自动改回跟随主节点；取消则保留原绑定）',
+  profilesCommitFailedCheckBanner: '保存失败，请查看页面顶部提示核对回滚与当前配置状态。',
+  profilesLatencyTcpOnlySub: '仅端口握手',
+  profilesLatencyVerifiedSub: '实测通道',
+  profilesLatencyNewerTcpFailedSub: '最近 TCP 不可达（较早通道记录已过期）',
+  profilesLatencyNewerVerifiedFailedSub: '最近通道校验失败（较早端口记录已过期）',
+  settingsPermInternet: '• 联网权限（ohos.permission.INTERNET）：仅用于在您主动开启连接后转发所选应用的网络请求，以及在您点击「读取」时单次拉取订阅。',
+  settingsPermNetworkInfo: '• 网络状态权限（ohos.permission.GET_NETWORK_INFO）：仅用于感知 Wi-Fi 与移动网络切换、核对系统 VPN 接口状态，实现断网暂停与复网恢复。',
+  settingsPermEntryQuery: '• 受限公开入口查询：仅按本机声明清单检测常用应用打开入口，不申请全机应用列表权限，不收集或上传应用清单与搜索词。',
+  settingsPermVpnNotif: '• 系统 VPN 与通知授权：均通过系统弹窗由您逐项授权，随时可在系统设置中撤回；未授权或撤权后不会后台自拉起。',
+  settingsPermLocalStorage: '• 本地存储与导出：所有节点凭据由系统安全存储加密保存；匿名诊断导出前会自动脱敏，不含账号、密码、UUID、服务器地址或订阅链接。',
+  settingsPrivacyDocLabel: '隐私说明文档：',
+  splitAdvancedBackA11y: '返回分流页',
+  splitAdvancedSubtitle: '会走哪条线路、网站服务组、自定义域名与离线规则包',
+  splitPolicyDesignatedDesc: '仅指定服务：仅您勾选的境外服务与自定义代理规则经代理转发，其余流量一律直连。',
+  splitPolicyOverseasDesc: '自动选择（国内直连）：局域网、国内域名、国内 IPv4/IPv6 与直连规则直接打开，指定境外服务及未命中直连规则的海外流量经 VPN 与远端加密 DNS 转发。',
+  splitPolicyGlobalDesc: '所管应用全部用 VPN：除本地局域网与手动直连网站外，所管应用的其余联网全部走 VPN（扩大范围需重新确认）。',
+  splitRouteFilterPlaceholder: '本地筛选应用、浏览器或容器（不留存记录）',
+  splitRouteWebCarrierPrompt: '选择实际打开该网站的浏览器或兼容容器：'
 };
 
 const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
@@ -592,7 +645,33 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   statsPrevDay: '檢視前一天',
   statsNextDay: '檢視後一天',
   statsPrevWeek: '檢視前一週',
-  statsNextWeek: '檢視後一週'
+  statsNextWeek: '檢視後一週',
+  profilesImportTitle: '統一匯入連線設定',
+  profilesCancelBtn: '取消',
+  profilesCancelImportA11y: '取消匯入並清空敏感草稿',
+  profilesPrivacyShieldNote: '視窗已啟用防截圖與工作切換隱私保護；絕不靜默讀取剪貼簿、不自動存取連結、不跟隨跳轉，離開即清空輸入草稿。',
+  profilesQrScanBtn: '掃碼識別 QR Code（相機 / 相簿）',
+  profilesQrScanningBtn: '正在呼叫系統掃碼…',
+  profilesRefreshAffectedAppsNotePrefix: '受影響的應用指定節點：',
+  profilesRefreshAffectedAppsNoteSuffix: '（確認後若其節點被移除，將自動改回跟隨主節點；取消則保留原綁定）',
+  profilesCommitFailedCheckBanner: '儲存失敗，請檢視頁面頂端提示核對回滾與目前設定狀態。',
+  profilesLatencyTcpOnlySub: '僅連接埠握手',
+  profilesLatencyVerifiedSub: '實測通道',
+  profilesLatencyNewerTcpFailedSub: '最近 TCP 不可達（較早通道記錄已過期）',
+  profilesLatencyNewerVerifiedFailedSub: '最近通道校驗失敗（較早連接埠記錄已過期）',
+  settingsPermInternet: '• 網路權限（ohos.permission.INTERNET）：僅用於在您主動開啟連線後轉發所選應用的網路請求，以及在您點擊「讀取」時單次拉取訂閱。',
+  settingsPermNetworkInfo: '• 網路狀態權限（ohos.permission.GET_NETWORK_INFO）：僅用於感知 Wi-Fi 與行動網路切換、核對系統 VPN 介面狀態，實現斷網暫停與復網恢復。',
+  settingsPermEntryQuery: '• 受限公開入口查詢：僅依本機宣告清單偵測常用應用開啟入口，不申請全機應用清單權限，不收集或上傳應用清單與搜尋詞。',
+  settingsPermVpnNotif: '• 系統 VPN 與通知授權：均透過系統視窗由您逐項授權，隨時可在系統設定中撤回；未授權或撤權後不會在背景自動重啟。',
+  settingsPermLocalStorage: '• 本機儲存與匯出：所有節點憑證由系統安全儲存加密保存；匿名診斷匯出前會自動去識別化，不含帳號、密碼、UUID、伺服器位址或訂閱連結。',
+  settingsPrivacyDocLabel: '隱私說明文件：',
+  splitAdvancedBackA11y: '返回分流頁',
+  splitAdvancedSubtitle: '會走哪條線路、網站服務組、自訂網域與離線規則包',
+  splitPolicyDesignatedDesc: '僅指定服務：僅您勾選的境外服務與自訂代理規則經代理轉發，其餘流量一律直連。',
+  splitPolicyOverseasDesc: '自動選擇（國內直連）：區域網路、國內網域、國內 IPv4/IPv6 與直連規則直接開啟，指定境外服務及未命中直連規則的海外流量經 VPN 與遠端加密 DNS 轉發。',
+  splitPolicyGlobalDesc: '所管應用全部用 VPN：除本機區域網路與手動直連網站外，所管應用的其餘連線全部走 VPN（擴大範圍需重新確認）。',
+  splitRouteFilterPlaceholder: '本機篩選應用、瀏覽器或容器（不留存記錄）',
+  splitRouteWebCarrierPrompt: '選擇實際開啟該網站的瀏覽器或相容容器：'
 };
 
 const EN_BUNDLE: LocalizedStringsBundle = {
@@ -788,7 +867,33 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   statsPrevDay: 'Previous day',
   statsNextDay: 'Next day',
   statsPrevWeek: 'Previous week',
-  statsNextWeek: 'Next week'
+  statsNextWeek: 'Next week',
+  profilesImportTitle: 'Import Connection Config',
+  profilesCancelBtn: 'Cancel',
+  profilesCancelImportA11y: 'Cancel import and clear sensitive draft',
+  profilesPrivacyShieldNote: 'Screenshot and task-switcher privacy protection enabled. Never reads clipboard silently, auto-fetches links, or follows redirects; drafts clear on exit.',
+  profilesQrScanBtn: 'Scan QR Code (Camera / Gallery)',
+  profilesQrScanningBtn: 'Launching system QR scanner...',
+  profilesRefreshAffectedAppsNotePrefix: 'Affected per-app node bindings: ',
+  profilesRefreshAffectedAppsNoteSuffix: ' (removed nodes revert to primary node after confirmation; cancel keeps current bindings)',
+  profilesCommitFailedCheckBanner: 'Save failed. Check the banner above to verify rollback and current configuration.',
+  profilesLatencyTcpOnlySub: 'TCP handshake only',
+  profilesLatencyVerifiedSub: 'Verified tunnel',
+  profilesLatencyNewerTcpFailedSub: 'Latest TCP probe failed (older tunnel result expired)',
+  profilesLatencyNewerVerifiedFailedSub: 'Latest tunnel check failed (older TCP result expired)',
+  settingsPermInternet: '• Network permission (ohos.permission.INTERNET): Used only to forward selected app traffic after you connect, and for single explicit subscription fetches.',
+  settingsPermNetworkInfo: '• Network state permission (ohos.permission.GET_NETWORK_INFO): Used only to detect Wi-Fi/cellular switches and verify system VPN interface state for pause/recovery.',
+  settingsPermEntryQuery: '• Limited public entry query: Checks only declared common app entry schemes locally; never requests full installed-app lists or uploads app lists or searches.',
+  settingsPermVpnNotif: '• System VPN and notification authorization: Requested explicitly via system prompts and revocable anytime in system settings; never self-restarts when revoked.',
+  settingsPermLocalStorage: '• Local storage and export: All node credentials stay encrypted in system secure storage; diagnostic exports are sanitized to strip secrets, UUIDs, hosts, and subscription URLs.',
+  settingsPrivacyDocLabel: 'Privacy documentation: ',
+  splitAdvancedBackA11y: 'Back to Routing',
+  splitAdvancedSubtitle: 'Route predictor, website service groups, custom domains, and offline rule packs',
+  splitPolicyDesignatedDesc: 'Selected sites only: only checked overseas services and custom VPN rules use VPN; all other traffic goes direct.',
+  splitPolicyOverseasDesc: 'Auto (China Direct): LAN, China domains/IPs, and direct rules go direct; overseas services and unmatched traffic use VPN and remote encrypted DNS.',
+  splitPolicyGlobalDesc: 'All managed apps via VPN: all traffic from managed apps uses VPN except LAN and manual direct websites (scope expansion requires confirmation).',
+  splitRouteFilterPlaceholder: 'Filter app / browser / container locally...',
+  splitRouteWebCarrierPrompt: 'Select the browser or container app opening this website:'
 };
 
 export class LocaleManager {

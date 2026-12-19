@@ -278,7 +278,8 @@ describe('P1 #7a: Encrypted backup missing-node resolution, canonical service bi
     const refreshed = BackupMod.EncryptedBackupService.refreshPreviewAgainstLiveConfig(
       preview,
       driftedSettings,
-      liveSplit
+      liveSplit,
+      localProfileIds
     );
     assert.equal(refreshed.ok, true);
     assert.notEqual(refreshed.liveBaselineHash, preview.liveBaselineHash);
@@ -297,12 +298,18 @@ describe('P1 #7a: Encrypted backup missing-node resolution, canonical service bi
     assert.equal(badRebind.ok, false);
     assert.equal(badRebind.errorCode, 'ERR_BACKUP_REBIND_TARGET_INVALID');
 
+    const emptyDevicePreview = BackupMod.EncryptedBackupService.refreshPreviewAgainstLiveConfig(
+      refreshed,
+      driftedSettings,
+      liveSplit,
+      []
+    );
     const emptyDeviceRebind = BackupMod.EncryptedBackupService.applyRestoreWithResolutions(
-      refreshed.payload,
+      emptyDevicePreview.payload,
       [{ stableId: '', serviceId: 'google_youtube', action: 'rebind', targetProfileId: 'local-us', targetProfileName: 'US' }],
       driftedSettings,
       liveSplit,
-      refreshed.liveBaselineHash,
+      emptyDevicePreview.liveBaselineHash,
       [],
       () => true,
       () => true
