@@ -484,6 +484,20 @@ export class ConnectionController {
     return this.lastProfile.profileId;
   }
 
+  public getActiveSessionExtraProfileIds(): Array<string> {
+    if (!this.activeStage2Mode || this.reattachVerificationPending || !Array.isArray(this.lastExtraOutbounds)) {
+      return [];
+    }
+    const ids: Array<string> = [];
+    for (let i = 0; i < this.lastExtraOutbounds.length; i++) {
+      const pid: string = this.lastExtraOutbounds[i].profile.profileId.trim();
+      if (pid.length > 0 && ids.indexOf(pid) < 0) {
+        ids.push(pid);
+      }
+    }
+    return ids;
+  }
+
   public getLayeredEvidence(): LayeredConnectionEvidence {
     const now: number = Date.now();
     const smSnap: ConnectionStateSnapshot = this.stateMachine.getSnapshot();

@@ -906,10 +906,12 @@ export class ProfileStore {
 
     const prevProfiles: Array<StoredProfileMeta> = this.profiles.slice();
     const prevSelected: string = this.selectedProfileId;
+    const hadValidSelection: boolean =
+      prevSelected.length > 0 && this.findProfileIndex(prevSelected) >= 0;
     for (let i = 0; i < stagedNewMetas.length; i++) {
       this.profiles.push(stagedNewMetas[i]);
     }
-    if (autoSelectFirst && (this.selectedProfileId.length === 0 || stagedNewMetas.length === 1)) {
+    if (autoSelectFirst && !hadValidSelection) {
       this.selectedProfileId = stagedNewMetas[0].profileId;
     }
 

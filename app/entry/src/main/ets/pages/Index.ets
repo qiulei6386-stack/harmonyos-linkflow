@@ -309,6 +309,7 @@ struct Index {
   };
   @State private pendingContainerActionPreview: ContainerHostChangePreview | null = null;
   @State private pendingSharedNodeConflict: AppTargetNodeConflictPreview | null = null;
+  private pendingSharedNodeTargetUpdatedAtMs: number = 0;
   @State private preSafePlanSnapshot: PreSafePlanScopeSnapshot | null = null;
   @State private preSafePlanPreview: PreSafePlanRestorePreview = {
     available: false,
@@ -1401,6 +1402,37 @@ struct Index {
     this.homeFeedbackSecondaryActionKind = '';
   }
 
+  private getRunningSessionPrimaryProfileId(): string {
+    if (
+      this.controller === null ||
+      !this.isConnectionStateBusyForProfileMutation(this.connState)
+    ) {
+      return '';
+    }
+    return this.controller.getActiveSessionProfileId();
+  }
+
+  private getRunningSessionProtectedProfileIds(): Array<string> {
+    if (
+      this.controller === null ||
+      !this.isConnectionStateBusyForProfileMutation(this.connState)
+    ) {
+      return [];
+    }
+    const ids: Array<string> = [];
+    const primaryId: string = this.controller.getActiveSessionProfileId();
+    if (primaryId.length > 0) {
+      ids.push(primaryId);
+    }
+    const extraIds: Array<string> = this.controller.getActiveSessionExtraProfileIds();
+    for (let i = 0; i < extraIds.length; i++) {
+      if (ids.indexOf(extraIds[i]) < 0) {
+        ids.push(extraIds[i]);
+      }
+    }
+    return ids;
+  }
+
   private refreshProfilesView(): void {
     if (this.profileStore === null) {
       return;
@@ -1422,9 +1454,14 @@ struct Index {
     this.existingDedupHashes = hashes;
 
     const selMeta: StoredProfileMeta | null = this.profileStore.getSelectedProfileMeta();
-    if (selMeta !== null) {
-      this.activeProfileName = selMeta.name;
-      const latState: ProfileLatencyDisplayState = ProfileStore.evaluateLatencyDisplayState(selMeta);
+    const runningPrimaryId: string = this.getRunningSessionPrimaryProfileId();
+    const runningMeta: StoredProfileMeta | null = runningPrimaryId.length > 0
+      ? this.profileStore.getProfileMeta(runningPrimaryId)
+      : null;
+    const displayMeta: StoredProfileMeta | null = runningMeta !== null ? runningMeta : selMeta;
+    if (displayMeta !== null) {
+      this.activeProfileName = displayMeta.name;
+      const latState: ProfileLatencyDisplayState = ProfileStore.evaluateLatencyDisplayState(displayMeta);
       let latLabel: string = this.getLocalizedBundle().profilesLatencyUnknown;
       if (latState.effectiveStatus === 'verified_ok') {
         latLabel = `${this.getLocalizedBundle().profilesLatencyVerifiedPrefix} ${latState.effectiveMs} ms`;
@@ -1435,7 +1472,12 @@ struct Index {
       } else if (latState.effectiveStatus === 'verified_failed') {
         latLabel = this.getLocalizedBundle().profilesLatencyUnreachable;
       }
-      this.activeProfileMetaLine = `${selMeta.protocol.toUpperCase()}${selMeta.hasReality ? ' REALITY' : ''} · ${selMeta.maskedServer}:${selMeta.serverPort} · ${latLabel}`;
+      const draftDivergenceSuffix: string = (
+        runningMeta !== null &&
+        selMeta !== null &&
+        selMeta.profileId !== runningMeta.profileId
+      ) ? ` · 待选：${selMeta.name}` : '';
+      this.activeProfileMetaLine = `${displayMeta.protocol.toUpperCase()}${displayMeta.hasReality ? ' REALITY' : ''} · ${displayMeta.maskedServer}:${displayMeta.serverPort} · ${latLabel}${draftDivergenceSuffix}`;
     } else {
       this.activeProfileName = '';
       this.activeProfileMetaLine = '';
@@ -1860,8 +1902,12 @@ struct Index {
       const referencedApps: Array<string> = this.splitStore !== null
         ? this.splitStore.getAppsReferencingProfiles([profileId])
         : [];
-      const affectsRunning: boolean = (profileId === this.selectedProfileId || referencedApps.length > 0) &&
-        this.isConnectionStateBusyForProfileMutation(this.connState);
+      const runningIds: Array<string> = this.getRunningSessionProtectedProfileIds();
+      const affectsRunning: boolean = (
+        profileId === this.selectedProfileId ||
+        runningIds.indexOf(profileId) >= 0 ||
+        referencedApps.length > 0
+      ) && this.isConnectionStateBusyForProfileMutation(this.connState);
       if (affectsRunning) {
         const stopped: boolean = await this.ensureSessionStoppedBeforeDelete();
         if (!stopped) {
@@ -1872,6 +1918,7 @@ struct Index {
       }
       const deletedMetaBefore: StoredProfileMeta | null = this.profileStore.getProfileMeta(profileId);
       if (this.profileStore.deleteProfile(profileId)) {
+        this.pendingSharedNodeConflict = null;
         if (
           this.pendingRefreshPayload !== null &&
           (
@@ -1884,17 +1931,14 @@ struct Index {
         let clearedNote: string = '';
         let cleanupFailed: boolean = false;
         let cleanupErrMsg: string = '';
-        if (
-          this.splitStore !== null &&
-          this.probeService !== null &&
-          (referencedApps.length > 0 || this.splitStore.hasAnyProfileReferences([profileId]))
-        ) {
+        if (this.splitStore !== null && this.probeService !== null) {
+          // Unconditionally scrub active, confirmed, undo (preManualPresetSnapshot), and appliedSplitSnapshot!
           const cleanupRes: DeletedProfileCleanupResult = this.splitStore.clearDeletedProfileAssignmentsDetailed(
             [profileId],
             this.probeService.getSelfBundleName()
           );
+          SplitTunnelStore.scrubDeletedProfilesInSnapshot(this.appliedSplitSnapshot, [profileId]);
           if (cleanupRes.ok) {
-            SplitTunnelStore.scrubDeletedProfilesInSnapshot(this.appliedSplitSnapshot, [profileId]);
             this.refreshSplitView();
             const names: Array<string> = cleanupRes.affectedApps.length > 0 ? cleanupRes.affectedApps : referencedApps;
             if (names.length > 0) {
@@ -1934,7 +1978,19 @@ struct Index {
       const referencedApps: Array<string> = this.splitStore !== null
         ? this.splitStore.getAppsReferencingProfiles(subProfileIds)
         : [];
+      const runningIds: Array<string> = this.getRunningSessionProtectedProfileIds();
+      let containsRunningSessionNode: boolean = false;
+      for (let i = 0; i < runningIds.length; i++) {
+        if (
+          subProfileIds.indexOf(runningIds[i]) >= 0 ||
+          this.profileStore.subscriptionContainsProfile(sourceId, runningIds[i])
+        ) {
+          containsRunningSessionNode = true;
+          break;
+        }
+      }
       const affectsRunning: boolean = (
+        containsRunningSessionNode ||
         this.profileStore.subscriptionContainsProfile(sourceId, this.selectedProfileId) ||
         referencedApps.length > 0
       ) && this.isConnectionStateBusyForProfileMutation(this.connState);
@@ -1950,20 +2006,18 @@ struct Index {
         this.clearPendingSubscriptionRefresh();
       }
       if (this.profileStore.deleteSubscriptionSource(sourceId)) {
+        this.pendingSharedNodeConflict = null;
         let clearedNote: string = '';
         let cleanupFailed: boolean = false;
         let cleanupErrMsg: string = '';
-        if (
-          this.splitStore !== null &&
-          this.probeService !== null &&
-          (referencedApps.length > 0 || this.splitStore.hasAnyProfileReferences(subProfileIds))
-        ) {
+        if (this.splitStore !== null && this.probeService !== null && subProfileIds.length > 0) {
+          // Unconditionally scrub active, confirmed, undo (preManualPresetSnapshot), and appliedSplitSnapshot!
           const cleanupRes: DeletedProfileCleanupResult = this.splitStore.clearDeletedProfileAssignmentsDetailed(
             subProfileIds,
             this.probeService.getSelfBundleName()
           );
+          SplitTunnelStore.scrubDeletedProfilesInSnapshot(this.appliedSplitSnapshot, subProfileIds);
           if (cleanupRes.ok) {
-            SplitTunnelStore.scrubDeletedProfilesInSnapshot(this.appliedSplitSnapshot, subProfileIds);
             this.refreshSplitView();
             const names: Array<string> = cleanupRes.affectedApps.length > 0 ? cleanupRes.affectedApps : referencedApps;
             if (names.length > 0) {
@@ -2278,13 +2332,20 @@ struct Index {
     const checkpoint: ProfileTransactionCheckpoint | null = clashRules !== undefined
       ? this.profileStore.captureTransactionCheckpoint()
       : null;
-    const res: ProfileMutationResult = this.profileStore.commitCandidates(candidates, sourceKind);
+    const sessionBusy: boolean = this.isConnectionStateBusyForProfileMutation(this.connState);
+    const res: ProfileMutationResult = this.profileStore.commitCandidates(
+      candidates,
+      sourceKind,
+      '',
+      !sessionBusy
+    );
     if (!res.ok) {
       this.refreshProfilesView();
       this.profileBannerText = res.errorMessage;
       this.profileBannerIsError = true;
       return false;
     }
+    this.pendingSharedNodeConflict = null;
     let clashSuffix: string = '';
     if (clashRules !== undefined) {
       if (this.splitStore === null || this.probeService === null) {
@@ -2323,7 +2384,8 @@ struct Index {
       }
     }
     this.refreshProfilesView();
-    this.profileBannerText = `已安全保存 ${res.importedCount} 个配置至平台密钥库${res.skippedDuplicateCount > 0 ? `（去重 ${res.skippedDuplicateCount} 条）` : ''}。${clashSuffix}`;
+    const keepRunningNote: string = sessionBusy ? '（当前连接继续使用原节点，如需切换请手动点选）' : '';
+    this.profileBannerText = `已安全保存 ${res.importedCount} 个配置至平台密钥库${res.skippedDuplicateCount > 0 ? `（去重 ${res.skippedDuplicateCount} 条）` : ''}${keepRunningNote}。${clashSuffix}`;
     this.profileBannerIsError = false;
     return true;
   }
@@ -2356,6 +2418,8 @@ struct Index {
       this.profileBannerIsError = true;
       return false;
     }
+    this.pendingSharedNodeConflict = null;
+    this.pendingSharedNodeTargetUpdatedAtMs = 0;
     let clashSuffix: string = '';
     if (clashRules !== undefined) {
       if (this.splitStore === null || this.probeService === null) {
@@ -2630,17 +2694,31 @@ struct Index {
     const removedIdsPlanned: Array<string> = pending.diff.removedProfileIds !== undefined
       ? pending.diff.removedProfileIds.slice()
       : [];
+    const affectedIdsPlanned: Array<string> = pending.diff.affectedProfileIds !== undefined
+      ? pending.diff.affectedProfileIds.slice()
+      : removedIdsPlanned;
     const pinnedRemovedBefore: Array<string> = this.splitStore !== null && removedIdsPlanned.length > 0
       ? this.splitStore.getAppsReferencingProfiles(removedIdsPlanned)
       : [];
+    const runningIds: Array<string> = this.getRunningSessionProtectedProfileIds();
+    let affectsRunningSessionNode: boolean = false;
+    for (let i = 0; i < runningIds.length; i++) {
+      if (
+        removedIdsPlanned.indexOf(runningIds[i]) >= 0 ||
+        affectedIdsPlanned.indexOf(runningIds[i]) >= 0
+      ) {
+        affectsRunningSessionNode = true;
+        break;
+      }
+    }
     const subIdsBefore: Array<string> = this.collectSubscriptionProfileIds(pending.sourceId);
     if (
-      (pending.diff.selectedProfileWillBeRemoved || pinnedRemovedBefore.length > 0) &&
+      (affectsRunningSessionNode || pending.diff.selectedProfileWillBeRemoved || pinnedRemovedBefore.length > 0) &&
       this.isConnectionStateBusyForProfileMutation(this.connState)
     ) {
       const stopped: boolean = await this.ensureSessionStoppedBeforeDelete();
       if (!stopped) {
-        this.profileBannerText = '当前活动节点或应用指定节点将被此次更新移除，但未能确认停止会话，已取消更新并保留原配置。';
+        this.profileBannerText = '当前活动节点或应用指定节点将被此次更新移除/改写，但未能确认停止会话，已取消更新并保留原配置。';
         this.profileBannerIsError = true;
         return;
       }
@@ -2660,6 +2738,9 @@ struct Index {
       true
     );
     this.clearPendingSubscriptionRefresh();
+    if (res.ok) {
+      this.pendingSharedNodeConflict = null;
+    }
     let clearedNote: string = '';
     let cleanupWarning: string = '';
     if (res.ok && this.splitStore !== null && this.probeService !== null && subIdsBefore.length > 0) {
@@ -2672,21 +2753,20 @@ struct Index {
       }
       if (removedIds.length > 0) {
         const affectedApps: Array<string> = this.splitStore.getAppsReferencingProfiles(removedIds);
-        if (affectedApps.length > 0 || this.splitStore.hasAnyProfileReferences(removedIds)) {
-          const cleanupRes: DeletedProfileCleanupResult = this.splitStore.clearDeletedProfileAssignmentsDetailed(
-            removedIds,
-            this.probeService.getSelfBundleName()
-          );
-          if (cleanupRes.ok) {
-            SplitTunnelStore.scrubDeletedProfilesInSnapshot(this.appliedSplitSnapshot, removedIds);
-            this.refreshSplitView();
-            const names: Array<string> = cleanupRes.affectedApps.length > 0 ? cleanupRes.affectedApps : affectedApps;
-            if (names.length > 0) {
-              clearedNote = `，并将 ${names.join('、')} 的已移除节点绑定改回跟随主节点`;
-            }
-          } else {
-            cleanupWarning = `（但分流专用节点解绑保存失败：${cleanupRes.errorMessage}）`;
+        // Unconditionally scrub active, confirmed, undo (preManualPresetSnapshot), and appliedSplitSnapshot!
+        const cleanupRes: DeletedProfileCleanupResult = this.splitStore.clearDeletedProfileAssignmentsDetailed(
+          removedIds,
+          this.probeService.getSelfBundleName()
+        );
+        SplitTunnelStore.scrubDeletedProfilesInSnapshot(this.appliedSplitSnapshot, removedIds);
+        if (cleanupRes.ok) {
+          this.refreshSplitView();
+          const names: Array<string> = cleanupRes.affectedApps.length > 0 ? cleanupRes.affectedApps : affectedApps;
+          if (names.length > 0) {
+            clearedNote = `，并将 ${names.join('、')} 的已移除节点绑定改回跟随主节点`;
           }
+        } else {
+          cleanupWarning = `（但分流专用节点解绑保存失败：${cleanupRes.errorMessage}）`;
         }
       }
     }
@@ -4008,11 +4088,46 @@ struct Index {
                 return;
               }
               const conflict: AppTargetNodeConflictPreview = this.pendingSharedNodeConflict;
+              const targetPid: string = conflict.targetProfileId.trim();
+              let verifiedName: string = conflict.targetProfileName;
+              if (targetPid.length > 0) {
+                if (this.profileStore === null) {
+                  this.pendingSharedNodeConflict = null;
+                  this.pendingSharedNodeTargetUpdatedAtMs = 0;
+                  this.splitFeedbackText = '配置存储尚未就绪，已取消本次专用节点变更。';
+                  this.splitFeedbackError = true;
+                  return;
+                }
+                const liveMeta: StoredProfileMeta | null = this.profileStore.getProfileMeta(targetPid);
+                const liveResolved: ResolvedProfileResult = this.profileStore.resolveProfileForConnect(targetPid);
+                if (liveMeta === null || !liveResolved.ok || liveResolved.profile === null) {
+                  this.pendingSharedNodeConflict = null;
+                  this.pendingSharedNodeTargetUpdatedAtMs = 0;
+                  this.splitFeedbackText = '待确认的专用节点已被删除或凭据不可用，已取消本次变更，请重新选择可用节点。';
+                  this.splitFeedbackError = true;
+                  return;
+                }
+                if (
+                  this.pendingSharedNodeTargetUpdatedAtMs > 0 &&
+                  liveMeta.updatedAtMs !== this.pendingSharedNodeTargetUpdatedAtMs
+                ) {
+                  this.pendingSharedNodeTargetUpdatedAtMs = liveMeta.updatedAtMs;
+                  this.pendingSharedNodeConflict = this.splitStore.previewAppTargetNodeAssignment(
+                    conflict.stableId,
+                    targetPid,
+                    liveMeta.name
+                  );
+                  this.splitFeedbackText = '所选专用节点在预览后已更新，已为您刷新最新影响预览，请重新核对后确认。';
+                  this.splitFeedbackError = true;
+                  return;
+                }
+                verifiedName = liveMeta.name;
+              }
               const selfBundle: string = this.probeService.getSelfBundleName();
               const res: SplitMutationResult = this.splitStore.setAppTargetNode(
                 conflict.stableId,
-                conflict.targetProfileId,
-                conflict.targetProfileName,
+                targetPid,
+                verifiedName,
                 selfBundle,
                 true,
                 conflict.conflictSnapshotHash ?? ''
@@ -4021,21 +4136,23 @@ struct Index {
                 // Live config changed before confirmation — refresh preview instead of blindly overwriting!
                 this.pendingSharedNodeConflict = this.splitStore.previewAppTargetNodeAssignment(
                   conflict.stableId,
-                  conflict.targetProfileId,
-                  conflict.targetProfileName
+                  targetPid,
+                  verifiedName
                 );
                 this.splitFeedbackText = res.errorMessage;
                 this.splitFeedbackError = true;
                 return;
               }
               this.pendingSharedNodeConflict = null;
-              const label: string = conflict.targetProfileId.length > 0
-                ? `已按服务更新专用节点：${conflict.targetProfileName}（未共用的其他服务保持原节点）`
+              this.pendingSharedNodeTargetUpdatedAtMs = 0;
+              const label: string = targetPid.length > 0
+                ? `已按服务更新专用节点：${verifiedName}（未共用的其他服务保持原节点）`
                 : '已将所选服务改回跟随当前主节点';
               this.handleApplySplitMutation(res, label);
             },
             onCancelSharedNodeConflict: () => {
               this.pendingSharedNodeConflict = null;
+              this.pendingSharedNodeTargetUpdatedAtMs = 0;
               this.splitFeedbackText = '已取消修改，保留原有专用节点设置。';
               this.splitFeedbackError = false;
             },
@@ -4302,11 +4419,17 @@ struct Index {
                 );
                 if (preview.hasConflict) {
                   this.pendingSharedNodeConflict = preview;
+                  const metaAtPreview: StoredProfileMeta | null =
+                    this.profileStore !== null && profileId.trim().length > 0
+                      ? this.profileStore.getProfileMeta(profileId.trim())
+                      : null;
+                  this.pendingSharedNodeTargetUpdatedAtMs = metaAtPreview !== null ? metaAtPreview.updatedAtMs : 0;
                   this.splitFeedbackText = preview.summaryZh;
                   this.splitFeedbackError = true;
                   return;
                 }
                 this.pendingSharedNodeConflict = null;
+                this.pendingSharedNodeTargetUpdatedAtMs = 0;
                 const res = this.splitStore.setAppTargetNode(
                   stableId,
                   profileId,

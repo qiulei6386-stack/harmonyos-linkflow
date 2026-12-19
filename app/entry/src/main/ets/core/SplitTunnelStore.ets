@@ -1658,7 +1658,18 @@ export class SplitTunnelStore {
     }
     const snap: SplitEditableSnapshot = this.preManualPresetSnapshot;
     this.preManualPresetSnapshot = null;
-    this.restoreEditableSnapshot(snap);
+    const restored: boolean = this.restoreEditableSnapshot(snap);
+    if (!restored) {
+      // Preserve undo snapshot so user keeps retry opportunity when storage write fails!
+      this.preManualPresetSnapshot = snap;
+      return {
+        ok: false,
+        errorMessage: '撤回分流更改写入失败，已保留当前设置与撤回记录，请稍后重试。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
     const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName.trim());
     return {
       ok: true,
@@ -3086,6 +3097,43 @@ export class SplitTunnelStore {
         : '';
       if (pid.length > 0 && targetSet.has(pid)) {
         return true;
+      }
+    }
+    if (this.preManualPresetSnapshot !== null) {
+      const snap: SplitEditableSnapshot = this.preManualPresetSnapshot;
+      if (Array.isArray(snap.serviceNodeOverrides)) {
+        for (let i = 0; i < snap.serviceNodeOverrides.length; i++) {
+          if (targetSet.has(snap.serviceNodeOverrides[i].profileId)) {
+            return true;
+          }
+        }
+      }
+      if (Array.isArray(snap.confirmedServiceNodeOverridesSnapshot)) {
+        for (let i = 0; i < snap.confirmedServiceNodeOverridesSnapshot.length; i++) {
+          if (targetSet.has(snap.confirmedServiceNodeOverridesSnapshot[i].profileId)) {
+            return true;
+          }
+        }
+      }
+      if (Array.isArray(snap.appExceptions)) {
+        for (let i = 0; i < snap.appExceptions.length; i++) {
+          const pid: string = typeof snap.appExceptions[i].targetProfileId === 'string'
+            ? snap.appExceptions[i].targetProfileId.trim()
+            : '';
+          if (pid.length > 0 && targetSet.has(pid)) {
+            return true;
+          }
+        }
+      }
+      if (Array.isArray(snap.confirmedAppExceptionsSnapshot)) {
+        for (let i = 0; i < snap.confirmedAppExceptionsSnapshot.length; i++) {
+          const pid: string = typeof snap.confirmedAppExceptionsSnapshot[i].targetProfileId === 'string'
+            ? snap.confirmedAppExceptionsSnapshot[i].targetProfileId.trim()
+            : '';
+          if (pid.length > 0 && targetSet.has(pid)) {
+            return true;
+          }
+        }
       }
     }
     return false;

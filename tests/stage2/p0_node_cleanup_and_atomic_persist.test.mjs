@@ -22,6 +22,50 @@ const SELF_BUNDLE = 'com.linkflow.client.demo';
 let tmpDir = '';
 let ProbeModels;
 let SplitTunnelStoreMod;
+let ProfileStoreMod;
+let SecureVaultMod;
+
+class MemoryVaultBackend {
+  constructor() {
+    this.available = true;
+    this.items = new Map();
+  }
+  isAvailable() { return this.available; }
+  putSecret(alias, secretUtf8) {
+    this.items.set(alias, secretUtf8);
+    return { ok: true, errorCode: '', errorMessage: '' };
+  }
+  getSecret(alias) {
+    if (!this.items.has(alias)) {
+      return { ok: true, found: false, secretUtf8: '', errorCode: '', errorMessage: '' };
+    }
+    return { ok: true, found: true, secretUtf8: this.items.get(alias), errorCode: '', errorMessage: '' };
+  }
+  removeSecret(alias) {
+    this.items.delete(alias);
+    return { ok: true, errorCode: '', errorMessage: '' };
+  }
+}
+
+function makeCand(label, server, port, uuid) {
+  return {
+    displayName: label,
+    regionTag: 'SG',
+    dedupHash: `${server}:${port}:${uuid.slice(0, 8)}`,
+    profile: {
+      profileId: '',
+      label,
+      protocol: 'vless',
+      server,
+      serverPort: port,
+      credential: uuid,
+      tlsEnabled: true,
+      serverName: 'edge.example.com',
+      cipherMethod: 'none',
+      alterId: 0
+    }
+  };
+}
 
 class CountingFailingStorage {
   constructor() {
@@ -70,8 +114,13 @@ before(async () => {
     'common/SplitScopeFingerprint.ets',
     'common/PresetCatalog.ets',
     'core/FileStorageBackend.ets',
+    'core/LocaleManager.ets',
     'core/HarmonyNativeAppProbeCatalog.ets',
     'core/ProfileConfigManager.ets',
+    'core/AirportSubscriptionParser.ets',
+    'core/ProfileImportParser.ets',
+    'core/SecureCredentialVault.ets',
+    'core/ProfileStore.ets',
     'core/ContainerHostPreset.ets',
     'core/AppSearchCatalogData.ets',
     'core/AppSearchEngine.ets',
@@ -84,6 +133,8 @@ before(async () => {
   }
   ProbeModels = await import(pathToFileURL(path.join(tmpDir, 'common/ProbeModels.mjs')).href);
   SplitTunnelStoreMod = await import(pathToFileURL(path.join(tmpDir, 'core/SplitTunnelStore.mjs')).href);
+  SecureVaultMod = await import(pathToFileURL(path.join(tmpDir, 'core/SecureCredentialVault.mjs')).href);
+  ProfileStoreMod = await import(pathToFileURL(path.join(tmpDir, 'core/ProfileStore.mjs')).href);
 });
 
 after(() => {
@@ -197,11 +248,84 @@ describe('P0 #3: Deleted-node service cleanup & single-persist atomic transactio
     assert.equal(store.getServiceNodeOverrides().find((o) => o.serviceId === 'google_photos')?.profileId, 'node-sg');
   });
 
-  it('static wiring verifies Index and ProfilesTabView preview affected apps and check detailed cleanup results', () => {
+  it('never silently switches selectedProfileId when importing single or deduped node B while node A is already selected', () => {
+    const storage = new CountingFailingStorage();
+    const vault = new SecureVaultMod.SecureCredentialVault(new MemoryVaultBackend());
+    const pStore = new ProfileStoreMod.ProfileStore(storage, vault);
+
+    const candA = makeCand('Node-A', '203.0.113.10', 443, '11111111-1111-4111-8111-111111111111');
+    const candB = makeCand('Node-B', '203.0.113.11', 443, '22222222-2222-4222-8222-222222222222');
+
+    // First import when no node is selected selects A
+    const rA = pStore.commitCandidates([candA], 'single_uri');
+    assert.equal(rA.ok, true);
+    const idA = pStore.getSelectedProfileId();
+    assert.ok(idA.length > 0);
+
+    // Single import of B (even with default autoSelectFirst=true) MUST NOT switch away from A!
+    const rB = pStore.commitCandidates([candB], 'single_uri');
+    assert.equal(rB.ok, true);
+    assert.equal(pStore.getSelectedProfileId(), idA, 'importing B must keep selectedProfileId pinned to A');
+
+    // Batch import containing duplicate A + new C (deduped to 1 new item) with autoSelectFirst=false also keeps A!
+    const candC = makeCand('Node-C', '203.0.113.12', 443, '33333333-3333-4333-8333-333333333333');
+    const rBatch = pStore.commitCandidates([candA, candC], 'offline_body', '', false);
+    assert.equal(rBatch.ok, true);
+    assert.equal(rBatch.importedCount, 1);
+    assert.equal(pStore.getSelectedProfileId(), idA, 'deduped batch import must keep selectedProfileId pinned to A');
+  });
+
+  it('detects and scrubs deleted profile references inside preManualPresetSnapshot and preserves undo snapshot if revert persist fails', () => {
+    const storage = new CountingFailingStorage();
+    const store = new SplitTunnelStoreMod.SplitTunnelStore(storage);
+
+    // 1. Bind YouTube to node-B, then make a manual preset edit so preManualPresetSnapshot captures node-B!
+    assert.equal(store.setAppTargetNode('cand_027_youtube', 'node-B', 'JP-B', SELF_BUNDLE, true).ok, true);
+    assert.equal(store.toggleManualPresetApp('cand_133_zhuoyitong', true, false, SELF_BUNDLE).ok, true);
+    assert.equal(store.hasManualPresetUndo(), true);
+
+    // 2. Rebind active YouTube to node-A -> active store no longer references node-B, ONLY preManualPresetSnapshot does!
+    assert.equal(store.setAppTargetNode('cand_027_youtube', 'node-A', 'SG-A', SELF_BUNDLE, true).ok, true);
+    assert.equal(store.getAppsReferencingProfiles(['node-B']).length, 0);
+    assert.equal(
+      store.hasAnyProfileReferences(['node-B']),
+      true,
+      'hasAnyProfileReferences MUST detect deleted profile references still stored in preManualPresetSnapshot'
+    );
+
+    // 3. Delete node-B -> clearDeletedProfileAssignmentsDetailed scrubs preManualPresetSnapshot too!
+    const cleanRes = store.clearDeletedProfileAssignmentsDetailed(['node-B'], SELF_BUNDLE);
+    assert.equal(cleanRes.ok, true);
+    assert.equal(store.hasAnyProfileReferences(['node-B']), false);
+
+    // 4. Fail storage write during 1-click undo -> MUST return ok=false AND keep preManualPresetSnapshot for retry!
+    storage.failWrites = true;
+    const failUndo = store.revertManualPresetChanges(SELF_BUNDLE);
+    assert.equal(failUndo.ok, false, 'revertManualPresetChanges MUST NOT claim ok=true on persist failure');
+    assert.equal(store.hasManualPresetUndo(), true, 'undo snapshot MUST be preserved for retry when persist fails');
+
+    // 5. Retry undo after storage recovers -> succeeds cleanly and NEVER resurrects deleted node-B!
+    storage.failWrites = false;
+    const okUndo = store.revertManualPresetChanges(SELF_BUNDLE);
+    assert.equal(okUndo.ok, true);
+    assert.equal(store.hasManualPresetUndo(), false);
+    const snapAfterUndo = store.captureEditableSnapshot();
+    assert.equal(
+      snapAfterUndo.serviceNodeOverrides.some((o) => o.profileId === 'node-B'),
+      false,
+      '1-click undo MUST NEVER resurrect deleted node-B binding'
+    );
+  });
+
+  it('static wiring verifies Index protects running session primary/extra nodes, separates Home display, unconditionally scrubs snapshots, and re-verifies shared-node candidates', () => {
     const indexSrc = fs.readFileSync(path.join(ETS_ROOT, 'pages', 'Index.ets'), 'utf8');
     const profilesSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'ProfilesTabView.ets'), 'utf8');
+    assert.ok(indexSrc.includes('getRunningSessionPrimaryProfileId()'));
+    assert.ok(indexSrc.includes('getRunningSessionProtectedProfileIds()'));
     assert.ok(indexSrc.includes('clearDeletedProfileAssignmentsDetailed('));
     assert.ok(indexSrc.includes('SplitTunnelStore.scrubDeletedProfilesInSnapshot(this.appliedSplitSnapshot'));
+    assert.ok(indexSrc.includes('this.profileStore.resolveProfileForConnect(targetPid)'));
+    assert.ok(indexSrc.includes('this.pendingSharedNodeTargetUpdatedAtMs'));
     assert.ok(indexSrc.includes('getProfileReferencedApps:'));
     assert.ok(indexSrc.includes('getSubscriptionReferencedApps:'));
     assert.ok(profilesSrc.includes('this.getProfileReferencedApps(item.profileId)'));
