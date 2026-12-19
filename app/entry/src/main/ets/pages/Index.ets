@@ -866,29 +866,53 @@ struct Index {
     }
 
     const ctrl: ConnectionController = this.controller;
+    let inReconnectRequestCall: boolean = true;
+    let deferredLaunchPending: boolean = false;
+    let launchedOnce: boolean = false;
+    const triggerReconnectLaunchOnce = (): void => {
+      if (launchedOnce) {
+        return;
+      }
+      this.syncRuntimeAndRefreshUi();
+      if (
+        this.isBusy ||
+        this.isStoppingBusy ||
+        ctrl.isManuallyStoppedOrRevoked() ||
+        (this.connState !== ConnectionState.DISCONNECTED &&
+          this.connState !== ConnectionState.FAILED &&
+          this.connState !== ConnectionState.ACTION_REQUIRED)
+      ) {
+        return;
+      }
+      launchedOnce = true;
+      void this.handleToggleConnection().then(() => {
+        this.updateQuickSurfaceStatusText(true);
+      });
+    };
+
     this.isStoppingBusy = true;
     try {
       await ctrl.requestExternalConfirmedReconnect('widget_reconnect', 'widget_reconnect', () => {
-        // Invoked AT MOST ONCE after old session stop is confirmed (either immediately or via delayed StopVerifier)
-        this.syncRuntimeAndRefreshUi();
-        if (
-          !this.isBusy &&
-          (this.connState === ConnectionState.DISCONNECTED ||
-            this.connState === ConnectionState.FAILED ||
-            this.connState === ConnectionState.ACTION_REQUIRED)
-        ) {
-          void this.handleToggleConnection().then(() => {
-            this.updateQuickSurfaceStatusText(true);
-          });
+        // Invoked AT MOST ONCE after old session stop is confirmed (immediately or via delayed StopVerifier).
+        // When invoked synchronously while isStoppingBusy=true, defer until after finally releases the guard.
+        if (inReconnectRequestCall) {
+          deferredLaunchPending = true;
+          return;
         }
+        triggerReconnectLaunchOnce();
       });
       this.syncRuntimeAndRefreshUi();
-      if (ctrl.hasPendingConfirmedRebuild()) {
+      if (!deferredLaunchPending && ctrl.hasPendingConfirmedRebuild()) {
         this.setHomeFeedback('正在等待旧隧道确认释放，释放完成后将自动重新连接（期间可点击断开取消）。', false);
       }
       this.updateQuickSurfaceStatusText(true);
     } finally {
+      inReconnectRequestCall = false;
       this.isStoppingBusy = false;
+    }
+
+    if (deferredLaunchPending) {
+      triggerReconnectLaunchOnce();
     }
   }
 
