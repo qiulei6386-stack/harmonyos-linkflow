@@ -17,7 +17,7 @@ export struct SettingsTabView {
   @Prop authStatusGranted: boolean = false;
   @Prop powerModeStatusText: string = '正常模式';
   @Prop notificationStatusText: string = '等待连接发布状态卡片';
-  @Prop appVersionDisplay: string = '1.0.0';
+  @Prop appVersionDisplay: string = '版本未获取';
   @Prop settingsFeedbackText: string = '';
   @Prop isDebugBuild: boolean = false;
 
@@ -33,6 +33,7 @@ export struct SettingsTabView {
   onOpenDebugProbe: () => void = () => {};
 
   @State private confirmClearKind: ClearConfirmKind = '';
+  @State private showPrivacyDetails: boolean = false;
   @State private showLicenseDetails: boolean = false;
 
   private palette(): ThemePalette {
@@ -463,6 +464,56 @@ export struct SettingsTabView {
                 .fontColor(this.palette().textMuted)
                 .width('100%')
 
+              Row({ space: 10 }) {
+                Column({ space: 2 }) {
+                  Text('隐私说明与权限用途')
+                    .fontSize(14)
+                    .fontWeight(600)
+                    .fontColor(this.palette().textPrimary)
+                  Text('查看数据边界、系统权限用途与隐私政策说明')
+                    .fontSize(11)
+                    .fontColor(this.palette().textMuted)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                Text(this.showPrivacyDetails ? '收起 ▴' : '查看 ▾')
+                  .fontSize(12)
+                  .fontWeight(600)
+                  .fontColor(this.palette().glowBlue)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .backgroundColor(this.palette().activeBlueBg)
+                  .borderRadius(999)
+              }
+              .width('100%')
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+              .alignItems(VerticalAlign.Center)
+              .accessibilityText('展开或收起隐私说明与系统权限用途')
+              .onClick(() => {
+                this.showPrivacyDetails = !this.showPrivacyDetails;
+              })
+
+              if (this.showPrivacyDetails) {
+                Column({ space: 6 }) {
+                  Text('• 联网权限（ohos.permission.INTERNET）：仅用于在您主动开启连接后转发所选应用的网络请求，以及在您点击「读取」时单次拉取订阅。')
+                    .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
+                  Text('• 网络状态权限（ohos.permission.GET_NETWORK_INFO）：仅用于感知 Wi-Fi 与移动网络切换、核对系统 VPN 接口状态，实现断网暂停与复网恢复。')
+                    .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
+                  Text('• 受限公开入口查询：仅按本机声明清单检测常用应用打开入口，不申请全机应用列表权限，不收集或上传应用清单与搜索词。')
+                    .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
+                  Text('• 系统 VPN 与通知授权：均通过系统弹窗由您逐项授权，随时可在系统设置中撤回；未授权或撤权后不会后台自拉起。')
+                    .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
+                  Text('• 本地存储与导出：所有节点凭据由系统安全存储加密保存；匿名诊断导出前会自动脱敏，不含账号、密码、UUID、服务器地址或订阅链接。')
+                    .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
+                  Text('隐私说明文档：https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/release-candidate-checklist.md')
+                    .fontSize(11).lineHeight(17).fontWeight(FontWeight.Medium).fontColor(this.palette().glowBlue).width('100%')
+                }
+                .width('100%')
+                .padding(12)
+                .backgroundColor(this.palette().bgCardSubtle)
+                .borderRadius(ThemeMetrics.INNER_RADIUS)
+              }
+
               Button('脱敏诊断导出并预览')
                 .width('100%')
                 .constraintSize({ minHeight: 46 })
@@ -615,14 +666,18 @@ export struct SettingsTabView {
 
               if (this.showLicenseDetails) {
                 Column({ space: 6 }) {
-                  Text('• LinkFlow HarmonyOS 客户端与内置 sing-box v1.14.9 核心依据 GNU GPL-3.0-or-later 许可发布。')
+                  Text('• LinkFlow HarmonyOS 客户端与内置 sing-box v1.14.9 核心依据 GNU GPL-3.0-or-later 许可发布（详见仓库根目录 LICENSE 与 THIRD_PARTY_NOTICES.md）。')
                     .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
-                  Text('• 离线国内直连与服务域名规则包依据 MIT 许可构建（详见仓库 third_party/ 与 LICENSES/）。')
+                  Text('• 离线国内直连与服务域名规则包依据 MIT 许可构建，许可证原文见仓库 third_party/licenses/（v2fly-domain-list-community-MIT.txt、gaoyifan-china-operator-ip-MIT.txt）。')
                     .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
-                  Text('• 工具链修复（ohos-go FD 释放补丁）及完整构建脚本均随对应源码公开。')
+                  Text('• 工具链锁定与补丁（ohos-go v1.26.5-beta1 FD 释放补丁）及构建脚本均随对应源码公开，见 third_party/sing-box-lock.json 与 third_party/patches/。')
                     .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
-                  Text('对应源码仓库：https://github.com/qiulei6386-stack/harmonyos-linkflow')
+                  Text('对应源码（LinkFlow）：https://github.com/qiulei6386-stack/harmonyos-linkflow')
                     .fontSize(11).lineHeight(17).fontWeight(FontWeight.Medium).fontColor(this.palette().glowBlue).width('100%')
+                  Text('核心对应版本（sing-box v1.14.9）：https://github.com/SagerNet/sing-box/tree/v1.14.9')
+                    .fontSize(11).lineHeight(17).fontColor(this.palette().glowBlue).width('100%')
+                  Text('工具链对应版本（ohos-go v1.26.5-beta1）：https://github.com/star4277/ohos-go/tree/v1.26.5-beta1')
+                    .fontSize(11).lineHeight(17).fontColor(this.palette().glowBlue).width('100%')
                 }
                 .width('100%')
                 .padding(12)

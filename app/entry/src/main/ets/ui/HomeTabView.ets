@@ -29,36 +29,40 @@ export struct HomeTabView {
   @Prop activeProfileMetaLine: string = '';
   @Prop quickSwitchProfiles: Array<StoredProfileMeta> = [];
   @Prop isSwitchingProfile: boolean = false;
-  @Prop splitScopeSummary: string = '只管华为浏览器 · 自动选择';
+  @Prop splitScopeSummary: string = '只管华为浏览器 · 按网站自动选择';
   @Prop scopeSyncStatus: ScopeSyncStatus = {
     isSessionActive: false,
     hasReceipt: false,
     hasPendingChanges: false,
-    activeSummaryText: '未连接（下次连接生效）',
-    draftSummaryText: '只管华为浏览器 · 自动选择',
+    activeSummaryText: '已选择，连接后生效',
+    draftSummaryText: '只管华为浏览器 · 按网站自动选择',
     activeFingerprint: '',
     draftFingerprint: '',
     canReconnectApply: false,
     canRevertDraft: false,
-    pendingStatusBadgeZh: '下次连接生效'
+    pendingStatusBadgeZh: '已选择，连接后生效'
   };
   @Prop activePlainSummary: PlainSplitSummary = {
     headline: '自动选择（推荐）',
-    compactTag: '只管华为浏览器 · 自动选择',
+    compactTag: '只管华为浏览器 · 按网站自动选择',
     managedAppsLine: '连接后只管华为浏览器，其他 App 照常上网。',
-    routingBehaviorLine: '国内网站直接打开，其他网站用 VPN。',
-    explanation: '连接后只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。',
-    lifecycleBadge: '下次连接生效',
+    routingBehaviorLine: '按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。',
+    explanation: '连接后只管华为浏览器。按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。其他 App 照常上网。',
+    lifecycleBadge: '已选择，连接后生效',
+    nextActionLine: '下一步：前往首页点击连接按钮即可生效；如需调整范围，可点下方「选择应用」。',
+    accessibilitySummary: '已选择，连接后生效。连接后只管华为浏览器。按网站自动选择直连或 VPN。',
     isPureConservativeDefault: true,
     isUnverifiable: false
   };
   @Prop draftPlainSummary: PlainSplitSummary = {
     headline: '自动选择（推荐）',
-    compactTag: '只管华为浏览器 · 自动选择',
+    compactTag: '只管华为浏览器 · 按网站自动选择',
     managedAppsLine: '连接后只管华为浏览器，其他 App 照常上网。',
-    routingBehaviorLine: '国内网站直接打开，其他网站用 VPN。',
-    explanation: '连接后只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。',
-    lifecycleBadge: '下次连接生效',
+    routingBehaviorLine: '按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。',
+    explanation: '连接后只管华为浏览器。按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。其他 App 照常上网。',
+    lifecycleBadge: '已选择，连接后生效',
+    nextActionLine: '下一步：前往首页点击连接按钮即可生效；如需调整范围，可点下方「选择应用」。',
+    accessibilitySummary: '已选择，连接后生效。连接后只管华为浏览器。按网站自动选择直连或 VPN。',
     isPureConservativeDefault: true,
     isUnverifiable: false
   };
@@ -1282,36 +1286,46 @@ export struct HomeTabView {
 
                     Column({ space: 4 }) {
                       Row({ space: 6 }) {
-                        Text(this.isConnectedOrActive()
-                          ? (this.scopeSyncStatus.hasReceipt ? '当前分流（正在生效）' : '当前分流（暂无法核实）')
-                          : (this.scopeNeedsConfirmation
-                            ? '分流设置（待确认范围）'
-                            : (this.connectionState === ConnectionState.FAILED || this.connectionState === ConnectionState.ACTION_REQUIRED
-                              ? '分流设置（连接未成功）'
-                              : (this.isConnectingLike()
-                                ? '分流设置（连接未完成）'
-                                : '分流设置（下次连接生效）'))))
+                        Text(this.pendingChangePreview.hasPendingChanges
+                          ? '已修改，重连后生效'
+                          : (this.isVerifyingConnection || this.isReattachTimedOut || this.isConnectedOrActive()
+                            ? this.activePlainSummary.lifecycleBadge
+                            : this.draftPlainSummary.lifecycleBadge))
+                          .fontSize(11)
+                          .fontWeight(600)
+                          .fontColor(this.pendingChangePreview.hasPendingChanges ||
+                            this.scopeNeedsConfirmation ||
+                            this.isReattachTimedOut ||
+                            (this.isConnectedOrActive() && !this.scopeSyncStatus.hasReceipt)
+                            ? this.palette().warnAmber
+                            : (this.isConnectedOrActive() && this.scopeSyncStatus.hasReceipt
+                              ? this.palette().successGreen
+                              : this.palette().glowBlue))
+                          .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+                          .backgroundColor(this.pendingChangePreview.hasPendingChanges ||
+                            this.scopeNeedsConfirmation ||
+                            this.isReattachTimedOut ||
+                            (this.isConnectedOrActive() && !this.scopeSyncStatus.hasReceipt)
+                            ? this.palette().warnBg
+                            : (this.isConnectedOrActive() && this.scopeSyncStatus.hasReceipt
+                              ? this.palette().successBg
+                              : this.palette().activeBlueBg))
+                          .borderRadius(999)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        Text(this.isVerifyingConnection || this.isReattachTimedOut || this.isConnectedOrActive()
+                          ? this.activePlainSummary.headline
+                          : this.draftPlainSummary.headline)
                           .fontSize(11)
                           .fontColor(this.palette().textMuted)
                           .layoutWeight(1)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        Text(this.isConnectedOrActive()
-                          ? this.activePlainSummary.headline
-                          : this.draftPlainSummary.headline)
-                          .fontSize(11)
-                          .fontWeight(600)
-                          .fontColor(this.scopeNeedsConfirmation ? this.palette().warnAmber : this.palette().glowBlue)
-                          .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-                          .backgroundColor(this.scopeNeedsConfirmation
-                            ? this.palette().warnBg
-                            : this.palette().activeBlueBg)
-                          .borderRadius(999)
                       }
                       .width('100%')
                       .alignItems(VerticalAlign.Center)
 
-                      Text(this.isConnectedOrActive()
+                      Text(this.isVerifyingConnection || this.isReattachTimedOut || this.isConnectedOrActive()
                         ? this.activePlainSummary.explanation
                         : this.draftPlainSummary.explanation)
                         .fontSize(12)
@@ -1333,7 +1347,10 @@ export struct HomeTabView {
                   .width('100%')
                   .constraintSize({ minHeight: 48 })
                   .alignItems(VerticalAlign.Center)
-                  .accessibilityText('查看或更改分流设置')
+                  .accessibilityText(this.isVerifyingConnection || this.isReattachTimedOut || this.isConnectedOrActive()
+                    ? `当前分流，${this.activePlainSummary.accessibilitySummary}`
+                    : `分流设置，${this.draftPlainSummary.accessibilitySummary}`)
+                  .accessibilityDescription('点击进入分流页面查看或调整应用分流')
                   .onClick(() => {
                     this.onOpenSplitTab();
                   })
@@ -1556,9 +1573,9 @@ export struct HomeTabView {
             .borderRadius(ThemeMetrics.CARD_RADIUS)
             .shadow({ radius: 12, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
 
-            // 6. Optional on-demand reachability verification when connected (never auto-polls in idle)
+            // 6. Optional on-demand connection check when connected (never auto-polls in idle)
             if (this.isConnectedOrActive()) {
-              Button('按需校验通道连通性')
+              Button('检查连接')
                 .width('100%')
                 .constraintSize({ minHeight: 46 })
                 .fontSize(13)
@@ -1567,7 +1584,7 @@ export struct HomeTabView {
                 .backgroundColor(this.palette().activeBlueBg)
                 .border({ width: 1, color: this.palette().primaryBlue })
                 .borderRadius(ThemeMetrics.INNER_RADIUS)
-                .accessibilityText('按需执行一次非缓存通道连通性校验')
+                .accessibilityText('检查当前连接是否可以正常打开网页')
                 .onClick(() => {
                   this.onVerifyReachability();
                 })

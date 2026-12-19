@@ -289,7 +289,7 @@ describe('1. End-to-End Manual Host & Multi-Host Selection (出境易 / 卓易�
     assert.equal(searchHits[0].stableId, 'cand_132_chujingyi');
     assert.equal(searchHits[0].bundleName, EASYABROAD_BUNDLE);
     assert.equal(searchHits[0].primaryStatusCode, 'preset');
-    assert.equal(searchHits[0].primaryStatusLabelZh, '预设');
+    assert.equal(searchHits[0].primaryStatusLabelZh, '未选择');
     assert.equal(searchHits[0].canManuallySelect, true);
 
     // Select ONLY 出境易 + 全部走所选节点 (replacing conservative browser default -> NO Huawei Browser attached!)
@@ -311,10 +311,11 @@ describe('1. End-to-End Manual Host & Multi-Host Selection (出境易 / 卓易�
     const beforeConnectItem = store.getSelectablePresetApps('出境易')[0];
     assert.equal(beforeConnectItem.selected, true);
     assert.equal(beforeConnectItem.primaryStatusCode, 'manual_selected_unverified_install');
-    assert.equal(beforeConnectItem.primaryStatusLabelZh, '手动选择（未核实安装）');
-    assert.ok(beforeConnectItem.statusBadges.includes('手动选择（未核实安装）'));
-    assert.ok(beforeConnectItem.statusBadges.includes('流量覆盖未验证'));
-    assert.equal(beforeConnectItem.statusBadges.includes('检测到入口'), false);
+    assert.equal(beforeConnectItem.primaryStatusLabelZh, '已选择，连接后生效');
+    assert.deepEqual(beforeConnectItem.statusBadges, ['已选择，连接后生效'], 'Must show ONE primary status pill, never stacked badges');
+    assert.match(beforeConnectItem.detailNoteZh, /系统暂不支持自动检测安装状态|系统可能查不到/);
+    assert.match(beforeConnectItem.detailNoteZh, /容器内部分应用或独立进程可能不走当前分流/);
+    assert.equal(beforeConnectItem.statusBadges.includes('已检测到入口'), false);
 
     // Pre-confirmation preview must disclose final list, replacement, background traffic, child-process/IPv6, LAN direct, reconnect, and zero jargon
     const preview = store.buildManualPresetConfirmationPreview(SELF_BUNDLE, false);
@@ -376,7 +377,7 @@ describe('1. End-to-End Manual Host & Multi-Host Selection (出境易 / 卓易�
     assert.equal(extRes.capturedVpnConfig.blockedApplications, undefined);
     assert.deepEqual(extRes.savedSnap.appliedTrustedApplications, [EASYABROAD_BUNDLE]);
 
-    // Reconcile receipt -> UI shows 「重连后已应用」 + 「流量覆盖未验证」 (still NOT device_verified!)
+    // Reconcile receipt -> UI shows ONE primary status 「已为出境易开启分流」 + honest detailNoteZh (still NOT device_verified!)
     const tracker = new ActiveScopeReceiptTracker();
     const receipt = tracker.reconcileFromRuntime(
       ConnectionState.CONNECTED,
@@ -391,9 +392,14 @@ describe('1. End-to-End Manual Host & Multi-Host Selection (出境易 / 卓易�
     const afterApplyItem = store.getSelectablePresetApps('出境易', new Map(), receipt.appliedTrustedApplications, true, true)[0];
     assert.equal(afterApplyItem.appliedInActiveSession, true);
     assert.equal(afterApplyItem.primaryStatusCode, 'applied_after_reconnect');
-    assert.equal(afterApplyItem.primaryStatusLabelZh, '重连后已应用');
-    assert.ok(afterApplyItem.statusBadges.includes('重连后已应用'));
-    assert.ok(afterApplyItem.statusBadges.includes('流量覆盖未验证'));
+    assert.equal(afterApplyItem.primaryStatusLabelZh, '已为出境易开启分流');
+    assert.deepEqual(afterApplyItem.statusBadges, ['已为出境易开启分流']);
+    assert.match(afterApplyItem.detailNoteZh, /实际流量覆盖尚未单独验证/);
+    assert.match(afterApplyItem.detailNoteZh, /容器内部分应用或独立进程可能不走当前分流/);
+    // Disconnecting immediately withdraws the active label
+    const afterDisconnectItem = store.getSelectablePresetApps('出境易', new Map(), [], false, false)[0];
+    assert.equal(afterDisconnectItem.primaryStatusLabelZh, '已选择，连接后生效');
+    assert.equal(afterDisconnectItem.appliedInActiveSession, false);
   });
 
   test('Only 卓易通 (com.droi.tong) with smart-by-service (overseas_proxy): exclusive trustedApplications without Huawei Browser', async () => {
@@ -492,7 +498,7 @@ describe('2. All 157 Presets Selectable Regardless of Probe Status, Exact Case, 
     // Verify entry_reachable vs preset badges before manual selection
     const qqItem = all157.find((x) => x.stableId === 'cand_001_qq');
     assert.equal(qqItem.primaryStatusCode, 'entry_reachable');
-    assert.equal(qqItem.primaryStatusLabelZh, '检测到入口');
+    assert.equal(qqItem.primaryStatusLabelZh, '已检测到入口');
 
     const ysItem = all157.find((x) => x.stableId === 'cand_116_yuanshen');
     assert.equal(ysItem.bundleName, 'com.miHoYo.Yuanshen');
@@ -772,9 +778,10 @@ describe('4. DevEco 26 ArkTS Strict Fix & Real End-to-End UI Wiring Verification
     assert.ok(indexSrc.includes('onRevertManualPresetChanges:'), 'Index.ets must wire 1-click revert');
 
     assert.ok(splitSrc.includes("Text('选择应用')"), 'SplitTunnelTabView must expose direct 选择应用 entry');
-    assert.ok(splitSrc.includes('手动选择（未核实安装）'), 'SplitTunnelTabView must display honest manual selection state');
-    assert.ok(splitSrc.includes('重连后已应用'), 'SplitTunnelTabView must display honest applied-after-reconnect state');
-    assert.ok(splitSrc.includes('流量覆盖未验证'), 'SplitTunnelTabView must display honest traffic-coverage-unverified state');
+    assert.ok(splitSrc.includes('containerHostCardStatus('), 'SplitTunnelTabView must render single primary status via containerHostCardStatus');
+    assert.equal(splitSrc.includes('重连后已应用'), false, 'SplitTunnelTabView must NOT stack 重连后已应用 pill');
+    assert.equal(splitSrc.includes('流量覆盖未验证'), false, 'SplitTunnelTabView must NOT stack 流量覆盖未验证 pill');
+    assert.ok(splitSrc.includes('pItem.detailNoteZh'), 'SplitTunnelTabView picker must display honest detailNoteZh');
     assert.ok(splitSrc.includes('一键撤回'), 'SplitTunnelTabView must expose 1-click revert');
   });
 });

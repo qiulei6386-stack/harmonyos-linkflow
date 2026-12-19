@@ -245,7 +245,7 @@ describe('Round 7 P0: Stale Reattach, Cold Start, Foreground Re-check, Concurren
     assert.equal(finalSnap.state, 'DISCONNECTED');
     assert.equal(h.controller.isReattachVerificationPending(), false);
     assert.equal(h.controller.getScopeSyncStatus(draft, false).hasReceipt, false);
-    assert.equal(h.controller.getScopeSyncStatus(draft, false).pendingStatusBadgeZh, '下次连接生效');
+    assert.equal(h.controller.getScopeSyncStatus(draft, false).pendingStatusBadgeZh, '已选择，连接后生效');
     assert.equal(h.getNotifCancelled(), 1);
     assert.equal(h.getRateReset(), 1);
     assert.equal(h.controller.reconnectPolicy.isUserDesiringConnected(), false, 'Must NOT auto-reconnect a dead past session');
@@ -293,7 +293,7 @@ describe('Round 7 P0: Stale Reattach, Cold Start, Foreground Re-check, Concurren
     assert.equal(h.controller.isReattachVerificationPending(), false);
     const scope = h.controller.getScopeSyncStatus(draft, false);
     assert.equal(scope.hasReceipt, true);
-    assert.equal(scope.pendingStatusBadgeZh, '正在生效');
+    assert.equal(scope.pendingStatusBadgeZh, '已开启分流');
   });
 
   it('Foreground return after background sleep enters non-destructive verification and clears immediately if system revoked VPN', async () => {

@@ -683,7 +683,7 @@ export class ContainerHostPreset {
       };
     }
 
-    let entryValueZh: string = '无探针';
+    let entryValueZh: string = '暂不可自动检测';
     if (input.entryStatus === 'entry_reachable') {
       entryValueZh = '入口可达';
     } else if (input.entryStatus === 'not_found') {

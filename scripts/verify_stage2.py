@@ -500,6 +500,8 @@ def main() -> int:
         errors.append("Missing docs/overseas-routing-coverage-matrix.md")
     if not (REPO_ROOT / "docs" / "container-host-acceptance-plan.md").is_file():
         errors.append("Missing docs/container-host-acceptance-plan.md")
+    if not (REPO_ROOT / "docs" / "release-candidate-checklist.md").is_file():
+        errors.append("Missing docs/release-candidate-checklist.md")
 
     # Guard against 74b5cec ArkTS compile regressions & clue-only promotion
     probe_cat_src = (REPO_ROOT / "app" / "entry" / "src" / "main" / "ets" / "core" / "HarmonyNativeAppProbeCatalog.ets").read_text(encoding="utf-8")
@@ -539,6 +541,7 @@ def main() -> int:
         "container_routing_and_diag.test.mjs",
         "presets_integration.test.mjs",
         "manual_preset_vpn_e2e.test.mjs",
+        "rc1_simplified_split_and_release_readiness.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():

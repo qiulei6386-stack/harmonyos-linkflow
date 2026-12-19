@@ -32,10 +32,19 @@ export class AppVisibilityRefreshCoordinator {
   private activeGeneration: number = 0;
   private inFlightPromise: Promise<VisibilityRefreshOutcome> | null = null;
   private inFlightGeneration: number = 0;
+  private lastCompletedAtMs: number = 0;
   private readonly batchSizeDefault: number;
+  private readonly minAutoRefreshIntervalMs: number;
+  private readonly nowFn: () => number;
 
-  public constructor(defaultBatchSize: number = 8) {
+  public constructor(
+    defaultBatchSize: number = 8,
+    minAutoRefreshIntervalMs: number = 15000,
+    nowFn: () => number = (): number => Date.now()
+  ) {
     this.batchSizeDefault = defaultBatchSize > 0 ? defaultBatchSize : 8;
+    this.minAutoRefreshIntervalMs = minAutoRefreshIntervalMs >= 0 ? minAutoRefreshIntervalMs : 15000;
+    this.nowFn = nowFn;
   }
 
   public getCachedResult(): HarmonyAppProbeResult | null {
@@ -44,6 +53,23 @@ export class AppVisibilityRefreshCoordinator {
 
   public setCachedResult(result: HarmonyAppProbeResult): void {
     this.cachedResult = result;
+    this.lastCompletedAtMs = this.nowFn();
+  }
+
+  /**
+   * Resets the automatic refresh cooldown (for example when returning from genuine backgrounding)
+   * without discarding the already rendered cached snapshot.
+   */
+  public invalidateAutoRefreshCooldown(): void {
+    this.lastCompletedAtMs = 0;
+  }
+
+  public canReuseFreshAutoResult(forceManual: boolean = false): boolean {
+    if (forceManual || this.cachedResult === null || this.lastCompletedAtMs <= 0 || this.minAutoRefreshIntervalMs <= 0) {
+      return false;
+    }
+    const elapsedMs: number = this.nowFn() - this.lastCompletedAtMs;
+    return elapsedMs >= 0 && elapsedMs < this.minAutoRefreshIntervalMs;
   }
 
   public cancelPending(): void {
@@ -68,6 +94,17 @@ export class AppVisibilityRefreshCoordinator {
           result: outcome.result,
           batchesExecuted: outcome.batchesExecuted
         };
+      });
+    }
+
+    if (this.canReuseFreshAutoResult(forceManual) && this.cachedResult !== null) {
+      return Promise.resolve({
+        completed: true,
+        cancelled: false,
+        deduplicated: true,
+        generation: this.activeGeneration,
+        result: this.cachedResult,
+        batchesExecuted: 0
       });
     }
 
@@ -159,6 +196,7 @@ export class AppVisibilityRefreshCoordinator {
     }
 
     this.cachedResult = acc;
+    this.lastCompletedAtMs = this.nowFn();
     if (this.inFlightGeneration === myGen) {
       this.inFlightPromise = null;
       this.inFlightGeneration = 0;

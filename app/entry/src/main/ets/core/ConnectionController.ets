@@ -135,7 +135,7 @@ export class ConnectionController {
   private allowBackgroundRun: boolean = true;
   private activeProfileLabel: string = '';
   private lastNativeProbe: Stage2NativeProbeSummary | null = null;
-  private lastConfigSummary: string = '尚未校验 Stage 2 配置';
+  private lastConfigSummary: string = '尚未校验连接配置';
   private lastPowerMode: PowerProfileMode = 'normal';
   private userBaseMemLimitMb: number = 40;
   private lastMemLimitMb: number = 40;
@@ -2485,6 +2485,10 @@ export class ConnectionController {
           }
           this.recoveryInProgress = false;
         }
+      }
+      if (this.stateMachine.getState() === ConnectionState.CONNECTED && typeof this.probeService.syncControlStateConnected === 'function') {
+        const syncGen: number = this.activeExtensionGeneration > 0 ? this.activeExtensionGeneration : vpnSnap.generation;
+        this.probeService.syncControlStateConnected(syncGen, this.activeRequestId, extSnap.activeSplitMode);
       }
       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
         this.activeScopeTracker.reconcileFromRuntime(

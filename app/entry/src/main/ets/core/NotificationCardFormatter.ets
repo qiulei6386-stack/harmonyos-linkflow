@@ -80,11 +80,11 @@ export class NotificationCardFormatter {
         break;
       case ConnectionState.CONNECTING:
         title = 'LinkFlow 连接中';
-        text = '正在建立系统 VPN 与网络核心';
+        text = '正在建立安全 VPN 连接';
         break;
       case ConnectionState.DISCONNECTING:
         title = 'LinkFlow 断开中';
-        text = '正在回收 TUN 与网络资源';
+        text = '正在断开连接并释放网络资源';
         break;
       case ConnectionState.RETRYING:
         title = 'LinkFlow 重试中';

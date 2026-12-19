@@ -103,9 +103,9 @@ describe('1. First-Time Browser Default Copy: Online, Offline, Unverifiable & No
     assert.equal(online.headline, '自动选择（推荐）');
     assert.equal(
       online.explanation,
-      '目前只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。'
+      '目前只管华为浏览器。按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。其他 App 照常上网。'
     );
-    assert.equal(online.lifecycleBadge, '正在生效');
+    assert.equal(online.lifecycleBadge, '已为华为浏览器开启分流');
     assert.equal(online.isPureConservativeDefault, true);
     assertNoForbiddenJargon(online.explanation, 'online default');
     assertNoForbiddenJargon(online.managedAppsLine, 'online managedAppsLine');
@@ -116,14 +116,15 @@ describe('1. First-Time Browser Default Copy: Online, Offline, Unverifiable & No
     assert.equal(offline.headline, '自动选择（推荐）');
     assert.equal(
       offline.explanation,
-      '连接后只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。'
+      '连接后只管华为浏览器。按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。其他 App 照常上网。'
     );
-    assert.equal(offline.lifecycleBadge, '下次连接生效');
+    assert.equal(offline.lifecycleBadge, '已选择，连接后生效');
     assertNoForbiddenJargon(offline.explanation, 'offline default');
 
     // Connected but receipt NOT yet verified
     const unverifiedLive = SplitPlainLanguagePresenter.buildPlainSummary(res, true, false, apps, map);
     assert.equal(unverifiedLive.isUnverifiable, true);
+    assert.equal(unverifiedLive.lifecycleBadge, '未能确认，请重新检查');
     assert.ok(unverifiedLive.explanation.includes('暂时无法核实'));
     assert.equal(unverifiedLive.explanation.includes('目前只管华为浏览器'), false);
     assertNoForbiddenJargon(unverifiedLive.explanation, 'unverified live');
@@ -153,13 +154,13 @@ describe('1. First-Time Browser Default Copy: Online, Offline, Unverifiable & No
     assert.ok(p2.explanation.includes('目前还没勾选指定网站'));
     assertNoForbiddenJargon(p2.explanation, 'designated_only empty');
 
-    // C. ALL_APPS + overseas_proxy -> accurately mentions all third-party apps
+    // C. ALL_APPS + overseas_proxy -> accurately mentions all third-party apps (全机)
     const s3 = new SplitTunnelStore(new MemoryStorage());
     s3.setMode(SplitTunnelMode.ALL_APPS, false, SELF_BUNDLE);
     s3.setScopeExpansionConfirmed(true, SELF_BUNDLE);
     const r3 = s3.resolveEffectiveSplitConfig(SELF_BUNDLE);
     const p3 = SplitPlainLanguagePresenter.buildPlainSummary(r3, true, true, s3.getAllApps(), s3.getKnownBundleNameMap());
-    assert.ok(p3.explanation.includes('目前管理手机上所有第三方应用'));
+    assert.ok(p3.explanation.includes('目前管理手机上全部第三方应用（全机）'));
     assertNoForbiddenJargon(p3.explanation, 'ALL_APPS summary');
 
     // D. Empty ALLOW_LIST -> blocked honestly, never pretends all apps
@@ -299,7 +300,7 @@ describe('2. Single-App Capability Gating: QQ (Unverified & CN-Conflict Safe Pla
     assert.equal(plan.options[0].enabled, true, '自动选择（推荐） must stay clickable');
     assert.equal(plan.options[1].enabled, false, 'Unverified QQ 总是用 VPN must NOT be clickable');
     assert.equal(plan.options[2].enabled, false, 'Unverified QQ 不用 VPN must NOT be clickable');
-    assert.match(plan.statusNotice, /本机安装状态未知/);
+    assert.match(plan.statusNotice, /系统暂未查到本机安装状态/);
     assert.match(plan.feasibleNextStep, /先使用已核对的标识/);
     assertNoForbiddenJargon(plan.statusNotice, 'QQ unverified statusNotice');
     assertNoForbiddenJargon(plan.feasibleNextStep, 'QQ unverified nextStep');
@@ -384,7 +385,7 @@ describe('2. Single-App Capability Gating: QQ (Unverified & CN-Conflict Safe Pla
     assert.ok(wx1, 'Search "wx" must find 微信');
     const p1 = SplitPlainLanguagePresenter.evaluateAppOptionPlan(wx1, 'auto', s1.resolveEffectiveSplitConfig(SELF_BUNDLE), s1.getAllApps());
     assert.equal(p1.options[2].enabled, false);
-    assert.match(p1.statusNotice, /本机安装状态未知/);
+    assert.match(p1.statusNotice, /系统暂未查到本机安装状态/);
     assert.match(p1.feasibleNextStep, /先使用已核对的标识/);
     assertNoForbiddenJargon(p1.feasibleNextStep, 'WeChat unverified nextStep');
 
@@ -438,7 +439,7 @@ describe('2. Single-App Capability Gating: QQ (Unverified & CN-Conflict Safe Pla
     assertNoForbiddenJargon(waPlan.options[1].effectLine, 'WhatsApp website effect');
     assertNoForbiddenJargon(waPlan.options[2].effectLine, 'WhatsApp direct effect');
 
-    // Enable WhatsApp website rule while offline -> row says 下次连接生效 (NOT 已生效!)
+    // Enable WhatsApp website rule while offline -> row says 已选择，连接后生效 (NOT 已生效!)
     store.setAppException('cand_007_whatsapp', 'force_vpn', SELF_BUNDLE);
     store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
     const afterWa = store.resolveEffectiveSplitConfig(SELF_BUNDLE);
@@ -446,17 +447,17 @@ describe('2. Single-App Capability Gating: QQ (Unverified & CN-Conflict Safe Pla
       isSessionActive: false,
       hasReceipt: false,
       hasPendingChanges: false,
-      activeSummaryText: '未连接（下次连接生效）',
+      activeSummaryText: '未连接（已选择，连接后生效）',
       draftSummaryText: afterWa.summaryText,
       activeFingerprint: '',
       draftFingerprint: afterWa.candidateScopeFingerprint,
       canReconnectApply: false,
       canRevertDraft: false,
-      pendingStatusBadgeZh: '下次连接生效'
+      pendingStatusBadgeZh: '已选择，连接后生效'
     };
     const rows = SplitPlainLanguagePresenter.buildPlainCustomRuleRows(afterWa, offlineSync);
     assert.equal(rows.length, 1);
-    assert.equal(rows[0].statusBadge, '仅浏览器网站 · 下次连接生效');
+    assert.equal(rows[0].statusBadge, '仅浏览器网站 · 已选择，连接后生效');
     assert.equal(rows[0].detailLine, '只影响浏览器里的 WhatsApp 网站，不影响 WhatsApp 应用。');
     assertNoForbiddenJargon(rows[0].detailLine, 'WhatsApp custom row');
 
@@ -466,7 +467,7 @@ describe('2. Single-App Capability Gating: QQ (Unverified & CN-Conflict Safe Pla
     assert.equal(reverted.twoLayerAudit.items.length, 0);
     const revertedPlain = SplitPlainLanguagePresenter.buildPlainSummary(reverted, false, false, store.getAllApps(), store.getKnownBundleNameMap());
     assert.equal(revertedPlain.isPureConservativeDefault, true);
-    assert.equal(revertedPlain.explanation, '连接后只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。');
+    assert.equal(revertedPlain.explanation, '连接后只管华为浏览器。按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。其他 App 照常上网。');
 
     // When Huawei Browser is bypassed -> WhatsApp website rule is disabled and offers includeBrowserAndEnableWebRule
     store.setMode(SplitTunnelMode.BYPASS_LIST, false, SELF_BUNDLE);
@@ -532,7 +533,7 @@ describe('3. Pending Edit Preview (原状态 vs 改后影响), Cancel Reconnect 
     );
 
     assert.equal(preview.hasPendingChanges, true);
-    assert.equal(preview.previousStateLine, '目前只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。');
+    assert.equal(preview.previousStateLine, '目前只管华为浏览器。按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。其他 App 照常上网。');
     assert.ok(preview.nextImpactLine.includes('1 项指定网站用 VPN'));
     assert.equal(preview.canReconnectApply, true);
     assert.equal(preview.canRevertDraft, true);
@@ -841,7 +842,7 @@ describe('4. Offline-Reproduced False-Effective Regressions (Bugs ①–⑤, Bun
       reloaded.getKnownBundleNameMap()
     );
     assert.ok(summary.managedAppsLine.includes('QQ'));
-    assert.ok(summary.headline.includes('全部用 VPN'));
+    assert.ok(summary.headline.includes('所选应用都走 VPN'));
     assertNoForbiddenJargon(summary.explanation, 'Bug 3 summary after auto');
 
     // Pre-safe-plan restore preview explicitly separates "移除单独设置" vs "恢复之前的上网方式"
@@ -854,7 +855,7 @@ describe('4. Offline-Reproduced False-Effective Regressions (Bugs ①–⑤, Bun
       reloaded.getKnownBundleNameMap()
     );
     assert.equal(restorePreview.available, true);
-    assert.ok(restorePreview.currentModeLine.includes('QQ') && restorePreview.currentModeLine.includes('全部用 VPN'));
+    assert.ok(restorePreview.currentModeLine.includes('QQ') && restorePreview.currentModeLine.includes('所选应用都走 VPN'));
     assert.ok(restorePreview.previousModeLine.includes('华为浏览器') && restorePreview.previousModeLine.includes('自动选择'));
     assert.ok(restorePreview.differenceSummary.includes('移除单独设置'));
     assertNoForbiddenJargon(restorePreview.differenceSummary, 'Bug 3 differenceSummary');
@@ -1069,7 +1070,7 @@ describe('4. Offline-Reproduced False-Effective Regressions (Bugs ①–⑤, Bun
       ConnectionState.CONNECTED
     );
     assert.equal(unconfirmedRows[0].isEffective, false);
-    assert.ok(unconfirmedRows[0].statusBadge.includes('待确认范围 · 还没生效'));
+    assert.ok(unconfirmedRows[0].statusBadge.includes('待确认范围'));
 
     // Confirm scope now
     sHonest.setScopeExpansionConfirmed(true, SELF_BUNDLE);
@@ -1082,7 +1083,7 @@ describe('4. Offline-Reproduced False-Effective Regressions (Bugs ①–⑤, Bun
       ConnectionState.CONNECTED
     );
     assert.equal(pendingRows[0].isEffective, false);
-    assert.ok(pendingRows[0].statusBadge.includes('重连后生效'));
+    assert.ok(pendingRows[0].statusBadge.includes('已修改，重连后生效'));
 
     // 3. Recovery failed / FAILED / ACTION_REQUIRED -> NEVER active
     const failedRows = SplitPlainLanguagePresenter.buildPlainCustomRuleRows(
@@ -1091,7 +1092,7 @@ describe('4. Offline-Reproduced False-Effective Regressions (Bugs ①–⑤, Bun
       ConnectionState.FAILED
     );
     assert.equal(failedRows[0].isEffective, false);
-    assert.ok(failedRows[0].statusBadge.includes('连接未成功 · 还没生效'));
+    assert.ok(failedRows[0].statusBadge.includes('连接未成功，请重试'));
     const failedSummary = SplitPlainLanguagePresenter.buildPlainSummary(
       confirmedRes,
       false,
@@ -1100,7 +1101,7 @@ describe('4. Offline-Reproduced False-Effective Regressions (Bugs ①–⑤, Bun
       sHonest.getKnownBundleNameMap(),
       ConnectionState.FAILED
     );
-    assert.equal(failedSummary.lifecycleBadge, '连接未成功 · 还没生效');
+    assert.equal(failedSummary.lifecycleBadge, '连接未成功，请重试');
     assertNoForbiddenJargon(failedSummary.lifecycleBadge, 'Bug 5 failed summary badge');
 
     // 4. Connected without verified receipt -> NEVER active
@@ -1110,7 +1111,7 @@ describe('4. Offline-Reproduced False-Effective Regressions (Bugs ①–⑤, Bun
       ConnectionState.CONNECTED
     );
     assert.equal(noReceiptRows[0].isEffective, false);
-    assert.ok(noReceiptRows[0].statusBadge.includes('暂无法核实是否生效'));
+    assert.ok(noReceiptRows[0].statusBadge.includes('未能确认，请重新检查'));
 
     // 5. ONLY when confirmed + CONNECTED + hasReceipt + !hasPendingChanges + audit ok -> isEffective === true!
     const liveRows = SplitPlainLanguagePresenter.buildPlainCustomRuleRows(
@@ -1119,7 +1120,7 @@ describe('4. Offline-Reproduced False-Effective Regressions (Bugs ①–⑤, Bun
       ConnectionState.CONNECTED
     );
     assert.equal(liveRows[0].isEffective, true);
-    assert.equal(liveRows[0].statusBadge, '仅浏览器网站 · 正在生效');
+    assert.equal(liveRows[0].statusBadge, '仅浏览器网站 · 已开启分流');
   });
 });
 

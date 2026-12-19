@@ -199,13 +199,13 @@ export class ActiveScopeReceiptTracker {
         isSessionActive: false,
         hasReceipt: false,
         hasPendingChanges: false,
-        activeSummaryText: isVerifyingConnection ? '正在核对连接状态…' : '未连接（下次连接生效）',
+        activeSummaryText: isVerifyingConnection ? '正在核对连接状态…' : '已选择，连接后生效',
         draftSummaryText: draftResolution.summaryText,
         activeFingerprint: '',
         draftFingerprint: draftFp,
         canReconnectApply: false,
         canRevertDraft: false,
-        pendingStatusBadgeZh: isVerifyingConnection ? '正在核对连接' : '下次连接生效'
+        pendingStatusBadgeZh: isVerifyingConnection ? '正在核对连接' : '已选择，连接后生效'
       };
     }
 
@@ -228,7 +228,7 @@ export class ActiveScopeReceiptTracker {
       draftFingerprint: draftFp,
       canReconnectApply: canReconnectApply,
       canRevertDraft: fingerprintDiffers && hasRevertSnapshot,
-      pendingStatusBadgeZh: fingerprintDiffers ? '已修改 · 重连后生效' : '正在生效'
+      pendingStatusBadgeZh: fingerprintDiffers ? '已修改，重连后生效' : '已开启分流'
     };
   }
 
@@ -238,11 +238,11 @@ export class ActiveScopeReceiptTracker {
     policy: RoutingFallbackPolicy
   ): string {
     const modeZh: string = mode === SplitTunnelMode.ALL_APPS
-      ? '手机上全部应用'
-      : (mode === SplitTunnelMode.BYPASS_LIST ? `排除 ${splitCount} 个应用` : (splitCount === 1 ? '只管 1 个应用' : `只管 ${splitCount} 个应用`));
+      ? '手机全部应用'
+      : (mode === SplitTunnelMode.BYPASS_LIST ? `绕过名单（排除 ${splitCount} 个应用）` : (splitCount === 1 ? '只管 1 个应用' : `只管 ${splitCount} 个应用`));
     const policyZh: string = policy === 'designated_only'
-      ? '只管指定网站'
-      : (policy === 'global_proxy' ? '全部用 VPN' : '自动选择');
+      ? '仅指定网站用 VPN'
+      : (policy === 'global_proxy' ? '所选应用都走 VPN' : '按网站自动选择直连或 VPN');
     return `${modeZh} · ${policyZh}`;
   }
 }

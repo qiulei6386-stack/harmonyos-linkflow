@@ -168,31 +168,35 @@ struct Index {
     isSessionActive: false,
     hasReceipt: false,
     hasPendingChanges: false,
-    activeSummaryText: '未连接（下次连接生效）',
-    draftSummaryText: '只管华为浏览器 · 自动选择',
+    activeSummaryText: '已选择，连接后生效',
+    draftSummaryText: '只管华为浏览器 · 按网站自动选择',
     activeFingerprint: '',
     draftFingerprint: '',
     canReconnectApply: false,
     canRevertDraft: false,
-    pendingStatusBadgeZh: '下次连接生效'
+    pendingStatusBadgeZh: '已选择，连接后生效'
   };
   @State private activePlainSummary: PlainSplitSummary = {
     headline: '自动选择（推荐）',
-    compactTag: '只管华为浏览器 · 自动选择',
+    compactTag: '只管华为浏览器 · 按网站自动选择',
     managedAppsLine: '连接后只管华为浏览器，其他 App 照常上网。',
-    routingBehaviorLine: '国内网站直接打开，其他网站用 VPN。',
-    explanation: '连接后只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。',
-    lifecycleBadge: '下次连接生效',
+    routingBehaviorLine: '按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。',
+    explanation: '连接后只管华为浏览器。按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。其他 App 照常上网。',
+    lifecycleBadge: '已选择，连接后生效',
+    nextActionLine: '下一步：前往首页点击连接按钮即可生效；如需调整范围，可点下方「选择应用」。',
+    accessibilitySummary: '已选择，连接后生效。连接后只管华为浏览器。按网站自动选择直连或 VPN。',
     isPureConservativeDefault: true,
     isUnverifiable: false
   };
   @State private draftPlainSummary: PlainSplitSummary = {
     headline: '自动选择（推荐）',
-    compactTag: '只管华为浏览器 · 自动选择',
+    compactTag: '只管华为浏览器 · 按网站自动选择',
     managedAppsLine: '连接后只管华为浏览器，其他 App 照常上网。',
-    routingBehaviorLine: '国内网站直接打开，其他网站用 VPN。',
-    explanation: '连接后只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。',
-    lifecycleBadge: '下次连接生效',
+    routingBehaviorLine: '按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。',
+    explanation: '连接后只管华为浏览器。按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。其他 App 照常上网。',
+    lifecycleBadge: '已选择，连接后生效',
+    nextActionLine: '下一步：前往首页点击连接按钮即可生效；如需调整范围，可点下方「选择应用」。',
+    accessibilitySummary: '已选择，连接后生效。连接后只管华为浏览器。按网站自动选择直连或 VPN。',
     isPureConservativeDefault: true,
     isUnverifiable: false
   };
@@ -260,9 +264,9 @@ struct Index {
     finalAppNames: [],
     finalBundleNames: [],
     willReplacePriorScope: false,
-    priorScopeSummaryZh: '只管华为浏览器 · 自动选择',
+    priorScopeSummaryZh: '只管华为浏览器 · 按网站自动选择',
     routingPolicy: 'overseas_proxy',
-    routingPolicyLabelZh: '按服务智能分流',
+    routingPolicyLabelZh: '按网站自动选择直连或 VPN',
     unifiedMultiAppNoticeZh: '',
     hostBackgroundTrafficNoteZh: '',
     lanDirectDisclosureZh: '',
@@ -343,7 +347,7 @@ struct Index {
   @State private powerModeStatusText: string = '正常模式';
   @State private notificationStatusText: string = '等待连接发布状态卡片';
   @State private isDebugBuild: boolean = false;
-  @State private appVersionDisplay: string = '1.0.0';
+  @State private appVersionDisplay: string = '版本未获取';
   @State private settingsFeedbackText: string = '';
   @State private logEvents: Array<ProbeEvent> = [];
   @State private exportedReportPath: string = '';
@@ -361,6 +365,9 @@ struct Index {
   @State private isScreenActiveUi: boolean = true;
   private fgTimerId: number = -1;
   private lastPowerSnap: PowerSnapshot | null = null;
+  private hasBackgroundedSinceDiscovery: boolean = false;
+  private lastOsCheckCompletedAtMs: number = 0;
+  private lastPresetSyncKey: string = '';
 
   aboutToAppear(): void {
     const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -516,6 +523,12 @@ struct Index {
 
   onPageShow(): void {
     this.uiVisible = true;
+    const returningFromBackground: boolean = this.hasBackgroundedSinceDiscovery;
+    this.hasBackgroundedSinceDiscovery = false;
+    if (returningFromBackground) {
+      HarmonyAppVisibilityService.invalidateAutoRefreshCooldown();
+      this.lastOsCheckCompletedAtMs = 0;
+    }
     if (!this.showImportModal) {
       EntryAbility.setWindowPrivacyMode(false);
     }
@@ -534,13 +547,14 @@ struct Index {
       this.controller.reattachFromRuntimeIfActive();
     }
     this.syncRuntimeAndRefreshUi();
-    void this.refreshWithOsCheck();
+    void this.refreshWithOsCheck(returningFromBackground);
     this.consumePendingNotificationAction();
     this.startForegroundDisplayTimer();
   }
 
   onPageHide(): void {
     this.uiVisible = false;
+    this.hasBackgroundedSinceDiscovery = true;
     this.stopForegroundDisplayTimer();
     HarmonyAppVisibilityService.cancelPendingRefresh();
     this.isRefreshingAppDiscovery = false;
@@ -650,8 +664,12 @@ struct Index {
     }
   }
 
-  private async refreshWithOsCheck(): Promise<void> {
+  private async refreshWithOsCheck(force: boolean = false): Promise<void> {
     if (this.osCheckInFlight) {
+      return;
+    }
+    const nowMs: number = Date.now();
+    if (!force && this.lastOsCheckCompletedAtMs > 0 && (nowMs - this.lastOsCheckCompletedAtMs) < 1200) {
       return;
     }
     this.osCheckInFlight = true;
@@ -662,6 +680,7 @@ struct Index {
       if (this.controller !== null) {
         await this.controller.reverifyPendingStopNow();
       }
+      this.lastOsCheckCompletedAtMs = Date.now();
       this.syncRuntimeAndRefreshUi();
     } finally {
       this.osCheckInFlight = false;
@@ -792,7 +811,11 @@ struct Index {
       this.appliedSplitSnapshot !== null
     );
     this.refreshPlainSplitPresentations();
-    this.refreshManualPresetPickerState();
+    const presetSyncKey: string = `${this.connState}|${this.isVerifyingConnection}|${this.isReattachTimedOut}|${this.scopeSyncStatus.hasReceipt}|${this.scopeSyncStatus.hasPendingChanges}|${this.scopeSyncStatus.activeFingerprint}|${this.splitResolution.candidateScopeFingerprint}`;
+    if (this.activeTab === 2 || presetSyncKey !== this.lastPresetSyncKey) {
+      this.lastPresetSyncKey = presetSyncKey;
+      this.refreshManualPresetPickerState();
+    }
 
     if (this.subPage === 'traffic_stats') {
       this.refreshTrafficStatsView();
@@ -813,19 +836,39 @@ struct Index {
       false,
       this.splitAllApps,
       knownMap,
-      this.connState === ConnectionState.CONNECTED ? ConnectionState.DISCONNECTED : this.connState
+      this.connState === ConnectionState.CONNECTED ? ConnectionState.DISCONNECTED : this.connState,
+      false
     );
 
     if (this.isVerifyingConnection) {
+      const verifyExp: string = '正在核对系统 VPN 连接状态，核对完成前不显示分流已生效。';
+      const verifyNext: string = '下一步：请稍候，核对完成后自动更新状态；也可点击安全断开。';
       this.activePlainSummary = {
         headline: '正在核对连接',
-        compactTag: '正在核对系统连接状态…',
+        compactTag: '正在核对连接',
         managedAppsLine: this.draftPlainSummary.managedAppsLine,
         routingBehaviorLine: this.verifyingConnectionDetail.length > 0
           ? this.verifyingConnectionDetail
           : '正在确认系统 VPN 是否运行，核对完成前不显示分流已生效。',
-        explanation: '正在核对系统 VPN 连接状态，核对完成前暂不按上次连接显示已生效。',
+        explanation: verifyExp,
         lifecycleBadge: '正在核对连接',
+        nextActionLine: verifyNext,
+        accessibilitySummary: `正在核对连接。${verifyExp}${verifyNext}`,
+        isPureConservativeDefault: false,
+        isUnverifiable: true
+      };
+    } else if (this.isReattachTimedOut) {
+      const timeoutExp: string = '多次核对仍未能确认系统 VPN 是否属于当前连接，暂未标记为已开启分流。';
+      const timeoutNext: string = '下一步：点击下方「重新检查连接状态」，或回首页点击「安全断开」重置。';
+      this.activePlainSummary = {
+        headline: '未能确认连接状态',
+        compactTag: '未能确认，请重新检查',
+        managedAppsLine: this.draftPlainSummary.managedAppsLine,
+        routingBehaviorLine: '系统查询受限或未收到核心回应，暂不能确认当前分流是否生效。',
+        explanation: timeoutExp,
+        lifecycleBadge: '未能确认，请重新检查',
+        nextActionLine: timeoutNext,
+        accessibilitySummary: `未能确认，请重新检查。${timeoutExp}${timeoutNext}`,
         isPureConservativeDefault: false,
         isUnverifiable: true
       };
@@ -837,7 +880,8 @@ struct Index {
           true,
           this.splitAllApps,
           knownMap,
-          ConnectionState.CONNECTED
+          ConnectionState.CONNECTED,
+          this.scopeSyncStatus.hasPendingChanges
         );
       } else if (this.scopeSyncStatus.hasReceipt && !this.scopeSyncStatus.hasPendingChanges) {
         this.activePlainSummary = SplitPlainLanguagePresenter.buildPlainSummary(
@@ -846,19 +890,24 @@ struct Index {
           true,
           this.splitAllApps,
           knownMap,
-          ConnectionState.CONNECTED
+          ConnectionState.CONNECTED,
+          false
         );
       } else if (this.scopeSyncStatus.hasReceipt) {
         const sanitizedActive: string = SplitPlainLanguagePresenter.sanitizeLegacySummary(
           this.scopeSyncStatus.activeSummaryText
         );
+        const pendingExp: string = `当前连接正按原设置运行：${sanitizedActive}。`;
+        const pendingNext: string = '下一步：点击上方「重新连接并生效」，或点「撤销修改」保持原状。';
         this.activePlainSummary = {
           headline: '正在按原设置运行',
           compactTag: sanitizedActive,
           managedAppsLine: sanitizedActive,
           routingBehaviorLine: '你已修改分流设置，重新连接后会按新设置运行。',
-          explanation: `当前连接正按原设置运行：${sanitizedActive}。`,
-          lifecycleBadge: '正在生效',
+          explanation: pendingExp,
+          lifecycleBadge: '已修改，重连后生效',
+          nextActionLine: pendingNext,
+          accessibilitySummary: `已修改，重连后生效。${pendingExp}${pendingNext}`,
           isPureConservativeDefault: false,
           isUnverifiable: false
         };
@@ -869,7 +918,8 @@ struct Index {
           false,
           this.splitAllApps,
           knownMap,
-          ConnectionState.CONNECTED
+          ConnectionState.CONNECTED,
+          false
         );
       }
     } else {
@@ -1064,16 +1114,32 @@ struct Index {
     const entryMap: Map<string, string> = this.buildEntryStatusMap();
 
     this.appliedTrustedApplications = appliedTrusted.slice();
+    const hasPending: boolean = this.scopeSyncStatus.hasPendingChanges;
+    const needsConfirm: boolean = this.splitResolution.requiresScopeConfirmation;
     this.selectablePresetApps = this.splitStore.getSelectablePresetApps(
       this.currentPresetPickerQuery,
       entryMap,
       appliedTrusted,
       isLiveConnected,
-      hasReceipt
+      hasReceipt,
+      hasPending,
+      needsConfirm,
+      this.isVerifyingConnection,
+      this.isReattachTimedOut
     );
     const allPresets: Array<SelectablePresetAppItem> = this.currentPresetPickerQuery.trim().length === 0
       ? this.selectablePresetApps
-      : this.splitStore.getSelectablePresetApps('', entryMap, appliedTrusted, isLiveConnected, hasReceipt);
+      : this.splitStore.getSelectablePresetApps(
+        '',
+        entryMap,
+        appliedTrusted,
+        isLiveConnected,
+        hasReceipt,
+        hasPending,
+        needsConfirm,
+        this.isVerifyingConnection,
+        this.isReattachTimedOut
+      );
     const selectedList: Array<SelectablePresetAppItem> = [];
     for (let i = 0; i < allPresets.length; i++) {
       if (allPresets[i].selected) {
@@ -2106,6 +2172,8 @@ struct Index {
             themeMode: this.resolvedThemeMode(),
             showAdvancedPage: this.splitShowAdvancedPage,
             connectionState: this.isVerifyingConnection ? ConnectionState.CONNECTING : this.connState,
+            isVerifyingConnection: this.isVerifyingConnection,
+            isReattachTimedOut: this.isReattachTimedOut,
             splitMode: this.splitMode,
             routingPolicy: this.splitRoutingPolicy,
             allApps: this.splitAllApps,
@@ -2147,10 +2215,19 @@ struct Index {
             hasManualRevertSnapshot: this.hasManualRevertSnapshot,
             appliedTrustedApplications: this.appliedTrustedApplications,
             manualConfirmationPreview: this.manualConfirmationPreview,
+            onRecheckConnection: () => {
+              if (this.controller !== null) {
+                void this.controller.triggerManualReverifyNow().then(() => {
+                  this.syncRuntimeAndRefreshUi();
+                });
+              } else {
+                void this.refreshWithOsCheck(true);
+              }
+            },
             onRefreshAppDiscovery: () => {
               this.refreshDeviceAppDiscovery(true);
               this.splitFeedbackError = false;
-              this.splitFeedbackText = '正在刷新本机公开入口状态（不会改动你的手动勾选）…';
+              this.splitFeedbackText = '正在刷新本机应用检测状态（不会改动你的手动勾选）…';
             },
             onToggleContainerHostPref: (hostId: ContainerHostId, enabled: boolean) => {
               if (this.splitStore !== null) {
@@ -2203,7 +2280,7 @@ struct Index {
               this.handleApplySplitMutation(
                 res,
                 checked
-                  ? `已手动勾选「${name}」（未核实安装），请在上方确认范围后连接或重连生效`
+                  ? `已选择「${name}」，确认范围后连接或重连生效`
                   : `已取消勾选「${name}」`
               );
             },
@@ -2224,10 +2301,10 @@ struct Index {
                 selfBundle
               );
               const name: string = hostId === 'easyabroad' ? '出境易' : '卓易通';
-              const modeLabel: string = policy === 'global_proxy' ? '全部走所选节点' : '按服务智能分流';
+              const modeLabel: string = policy === 'global_proxy' ? '所选应用都走 VPN' : '按网站自动选择直连或 VPN';
               this.handleApplySplitMutation(
                 res,
-                `已选择「${name} · ${modeLabel}」（手动选择，未核实安装），请在上方确认范围后连接或重连生效`
+                `已选择「${name} · ${modeLabel}」，确认范围后连接或重连生效`
               );
             },
             onToggleManualPresetApp: (stableId: string, selected: boolean) => {
@@ -2243,7 +2320,7 @@ struct Index {
               this.handleApplySplitMutation(
                 res,
                 selected
-                  ? '已手动勾选预设应用（未核实安装），确认范围并连接或重连后应用'
+                  ? '已勾选预设应用，确认范围后连接或重连生效'
                   : '已取消勾选该应用'
               );
             },
@@ -2256,8 +2333,8 @@ struct Index {
                 this.probeService.getSelfBundleName()
               );
               const label: string = policy === 'global_proxy'
-                ? '已设为所选应用全部走所选节点（需确认范围）'
-                : '已设为所选应用按服务智能分流';
+                ? '已设为「所选应用都走 VPN」（需确认范围）'
+                : '已设为「按网站自动选择直连或 VPN」';
               this.handleApplySplitMutation(res, label);
             },
             onPresetPickerQueryChanged: (query: string) => {

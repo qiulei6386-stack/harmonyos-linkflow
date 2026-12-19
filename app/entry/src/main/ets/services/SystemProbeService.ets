@@ -157,7 +157,7 @@ export class SystemProbeService {
 
   /**
    * Returns the real installed HAP versionName and versionCode read from HarmonyOS bundleManager.
-   * Never returns hardcoded beta strings.
+   * Never fabricates or hardcodes a formal release version when reading fails.
    */
   public getInstalledVersionDisplay(): string {
     try {
@@ -166,13 +166,19 @@ export class SystemProbeService {
       );
       const name: string = typeof info.versionName === 'string' && info.versionName.trim().length > 0
         ? info.versionName.trim()
-        : '1.0.0';
+        : '';
       const code: number = typeof info.versionCode === 'number' && info.versionCode > 0
         ? info.versionCode
         : 0;
-      return code > 0 ? `${name} (${code})` : name;
+      if (name.length > 0) {
+        return code > 0 ? `${name} (${code})` : name;
+      }
+      if (code > 0) {
+        return `Build ${code}`;
+      }
+      return '版本未获取';
     } catch (_err) {
-      return '1.0.0';
+      return '版本未获取';
     }
   }
 
@@ -201,11 +207,15 @@ export class SystemProbeService {
       extBefore.lifecycleState === ExtensionLifecycleState.TEARDOWN_STARTED ||
       extBefore.phase === Stage1ProbePhase.STOPPING ||
       extBefore.coreRunning === true;
+    const hasPersistedActiveUi: boolean =
+      uiControl.desiredAction === DesiredVpnAction.START &&
+      (uiControl.phase === Stage1ProbePhase.TUN_PROBE_ACTIVE ||
+        uiControl.connectionStateMirror === ConnectionState.CONNECTED);
     const needsOsCheck: boolean =
       current.phase === Stage1ProbePhase.STOPPING ||
       current.phase === Stage1ProbePhase.TUN_PROBE_ACTIVE ||
       (uiControl.desiredAction === DesiredVpnAction.STOP && uiControl.phase === Stage1ProbePhase.STOPPING) ||
-      (uiControl.desiredAction !== DesiredVpnAction.STOP && hasPersistedActiveExt);
+      (uiControl.desiredAction !== DesiredVpnAction.STOP && (hasPersistedActiveExt || hasPersistedActiveUi));
 
     if (needsOsCheck) {
       const checkGen: number = uiControl.generation;
@@ -383,7 +393,11 @@ export class SystemProbeService {
           latestExt.extensionAlive &&
           latestExt.updatedAtMs > 0 &&
           (Date.now() - latestExt.updatedAtMs) > 30000;
-        if ((claimsAlreadyActiveTunnel || staleAbandonedTeardown || staleAbandonedStartup) && !inActiveL3Rebuild) {
+        const staleAbandonedUiControl: boolean =
+          latestUi.desiredAction === DesiredVpnAction.START &&
+          (latestUi.phase === Stage1ProbePhase.TUN_PROBE_ACTIVE ||
+            latestUi.connectionStateMirror === ConnectionState.CONNECTED);
+        if ((claimsAlreadyActiveTunnel || staleAbandonedTeardown || staleAbandonedStartup || staleAbandonedUiControl) && !inActiveL3Rebuild) {
           const settledGen: number = Math.max(latestUi.generation, latestExt.generation);
           const prevFd: number = latestExt.previousTunFd >= 0
             ? latestExt.previousTunFd
@@ -442,6 +456,80 @@ export class SystemProbeService {
       }
     }
     return this.readSnapshot();
+  }
+
+  /**
+   * Synchronizes ui_vpn_control.json ONCE from REQUESTING_AUTH/CONNECTING to TUN_PROBE_ACTIVE/CONNECTED
+   * ONLY after the live same-session extension is genuinely ACTIVE and ConnectionController has verified
+   * the session. Keeps control file consistent with extension & UI without extra disk writes,
+   * without touching STOP/error/auth-denied states, and without replacing generation or requestId.
+   */
+  public syncControlStateConnected(
+    expectedGen: number,
+    expectedRequestId: string,
+    activeSplitMode: SplitTunnelMode
+  ): boolean {
+    const currentUi: UiVpnControlState = this.bridge.loadUiControlState();
+    const currentExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+    if (currentUi.desiredAction !== DesiredVpnAction.START) {
+      return false;
+    }
+    if (
+      currentUi.phase === Stage1ProbePhase.AUTH_DENIED ||
+      currentUi.phase === Stage1ProbePhase.ERROR ||
+      currentUi.lastErrorCode !== 0
+    ) {
+      return false;
+    }
+    if (expectedGen > 0 && currentUi.generation !== expectedGen) {
+      return false;
+    }
+    if (
+      expectedRequestId.length > 0 &&
+      currentUi.requestId.length > 0 &&
+      currentUi.requestId !== expectedRequestId
+    ) {
+      return false;
+    }
+    const extLiveActive: boolean =
+      currentExt.generation >= currentUi.generation &&
+      currentExt.extensionAlive &&
+      currentExt.lifecycleState === ExtensionLifecycleState.ACTIVE &&
+      currentExt.coreRunning === true &&
+      currentExt.dataPlaneAttached &&
+      currentExt.tunFd >= 0 &&
+      currentExt.lastErrorCode === 0;
+    if (!extLiveActive) {
+      return false;
+    }
+    // Zero redundant disk writes once already converged to CONNECTED
+    if (
+      currentUi.phase === Stage1ProbePhase.TUN_PROBE_ACTIVE &&
+      currentUi.connectionStateMirror === ConnectionState.CONNECTED &&
+      currentUi.authorizationGranted === true &&
+      currentUi.activeSplitMode === activeSplitMode
+    ) {
+      return false;
+    }
+    const syncedUi: UiVpnControlState = {
+      generation: currentUi.generation,
+      requestId: currentUi.requestId,
+      desiredAction: DesiredVpnAction.START,
+      phase: Stage1ProbePhase.TUN_PROBE_ACTIVE,
+      connectionStateMirror: ConnectionState.CONNECTED,
+      authorizationGranted: true,
+      activeSplitMode: activeSplitMode,
+      stopConfirmedBySystem: false,
+      lastErrorCode: 0,
+      lastErrorMessage: '',
+      updatedAtMs: Date.now(),
+      note: `Verified active VPN session synchronized (gen=${currentUi.generation}).`
+    };
+    try {
+      return this.bridge.saveUiControlState(syncedUi);
+    } catch (_syncErr) {
+      return false;
+    }
   }
 
   public async reconcilePendingStopWithSystemCheck(

@@ -52,7 +52,7 @@ export class HarmonyAppVisibilityService {
   public static readonly API26_BOUNDARY_DISCLOSURE_ZH: string =
     'HarmonyOS 7.0（API 26）将读取全机已安装应用列表限制为系统应用与企业设备管理能力，普通第三方应用依法无法枚举本机其他应用的真实应用标识与图标；' +
     'canOpenLink("https://...") 仅能确认系统存在可打开网页的处理器，并不能证明具体浏览器身份。' +
-    'LinkFlow 仅通过系统公开的受限链接查询能力（当前保守上限 50 项；更高上限待开发工具核实）识别公开入口，区分入口可达、未发现、查询失败与无探针，' +
+    'LinkFlow 仅通过系统公开的受限链接查询能力（当前保守上限 50 项；更高上限待开发工具核实）识别公开入口，区分入口可达、未发现、查询失败与暂不可自动检测，' +
     '不申请越权权限、不猜测其他平台包名、不虚构已安装状态、也不采集上传本机应用清单。' +
     '开启「让手机上全部 App 用 VPN」后，手机上所有已安装 App（含未开放公开查询及兼容容器内的海外 App）均会进入 VPN 并按智能分流规则路由。';
 
@@ -62,6 +62,10 @@ export class HarmonyAppVisibilityService {
 
   public static getCachedReport(): AppDiscoveryReport | null {
     return HarmonyAppVisibilityService.cachedReport;
+  }
+
+  public static invalidateAutoRefreshCooldown(): void {
+    HarmonyAppVisibilityService.coordinator.invalidateAutoRefreshCooldown();
   }
 
   public static cancelPendingRefresh(): void {
@@ -133,10 +137,19 @@ export class HarmonyAppVisibilityService {
   }
 
   /**
-   * Async batched visibility refresh: deduplicates overlapping calls, cancels stale runs,
-   * preserves query_failed separately from not_found, and never polls in background.
+   * Async batched visibility refresh: deduplicates overlapping calls, coalesces rapid automatic scans
+   * via freshness cooldown, cancels stale runs, preserves query_failed separately from not_found,
+   * and never polls in background.
    */
   public static async discoverLocalCapabilityAsync(forceManual: boolean = false): Promise<AppDiscoveryReport | null> {
+    if (
+      !forceManual &&
+      HarmonyAppVisibilityService.cachedReport !== null &&
+      HarmonyAppVisibilityService.coordinator.canReuseFreshAutoResult(false)
+    ) {
+      return HarmonyAppVisibilityService.cachedReport;
+    }
+
     const selfBundle: string = HarmonyAppVisibilityService.resolveSelfBundle();
     const httpsHandlerAvailable: boolean = HarmonyAppVisibilityService.safeCanOpenLink('https://example.com');
     const mailOk: boolean = HarmonyAppVisibilityService.safeCanOpenLink('mailto://');
@@ -153,6 +166,9 @@ export class HarmonyAppVisibilityService {
     );
     if (outcome.cancelled || !outcome.completed) {
       return null;
+    }
+    if (outcome.deduplicated && HarmonyAppVisibilityService.cachedReport !== null) {
+      return HarmonyAppVisibilityService.cachedReport;
     }
     const report: AppDiscoveryReport = HarmonyAppVisibilityService.buildReport(
       outcome.result,

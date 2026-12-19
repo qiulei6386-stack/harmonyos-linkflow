@@ -220,6 +220,8 @@ export interface SelectablePresetAppItem {
   appliedInActiveSession: boolean;
   primaryStatusCode: ManualPresetStatusCode;
   primaryStatusLabelZh: string;
+  detailNoteZh: string;
+  nextStepZh: string;
   statusBadges: Array<string>;
   canManuallySelect: boolean;
 }
@@ -582,20 +584,22 @@ export class SplitTunnelStore {
    * Lists ALL catalog apps that carry a real HarmonyOS preset bundleName (157 apps),
    * searchable locally by Chinese name, alias (e.g. 出镜易), English name, or pinyin.
    * - Never fabricates bundleNames for website-only apps or reuses Android IDs.
-   * - Every preset item stays manually selectable even when probe status is no_probe / not_found / query_failed.
-   * - Strictly distinguishes the 5 states:
-   *   1. 预设 (preset)
-   *   2. 检测到入口 (entry_reachable)
-   *   3. 手动选择（未核实安装） (manual_selected_unverified_install)
-   *   4. 重连后已应用 (applied_after_reconnect)
-   *   5. 流量覆盖未验证 (traffic_coverage_unverified)
+   * - Every preset item stays manually selectable even when entry status is no_probe / not_found / query_failed.
+   * - Emits ONE clear primary status (`已选择，连接后生效` / `已为X开启分流` / `已修改，重连后生效` /
+   *   `未能确认，请重新检查` / `待确认范围` / `已检测到入口` / `未选择`) instead of stacking 3 badges side-by-side,
+   *   clears active status immediately on disconnect, and keeps installation visibility, applied rule,
+   *   and unverified traffic coverage strictly separated in `detailNoteZh`.
    */
   public getSelectablePresetApps(
     rawQuery: string = '',
     entryStatusByStableId?: Map<string, string>,
     appliedTrustedApps: Array<string> = [],
     isConnected: boolean = false,
-    hasVerifiedReceipt: boolean = false
+    hasVerifiedReceipt: boolean = false,
+    hasPendingChanges: boolean = false,
+    requiresScopeConfirmation: boolean = false,
+    isVerifyingConnection: boolean = false,
+    isReattachTimedOut: boolean = false
   ): Array<SelectablePresetAppItem> {
     const trimmedQuery: string = rawQuery.trim();
     const candidates: Array<AppCatalogCandidate> = [];
@@ -641,6 +645,7 @@ export class SplitTunnelStore {
     }
 
     const out: Array<SelectablePresetAppItem> = [];
+    const liveVerified: boolean = isConnected && hasVerifiedReceipt && !isVerifyingConnection;
     for (let i = 0; i < candidates.length; i++) {
       const c: AppCatalogCandidate = candidates[i];
       const exactBundle: string = AppSearchEngine.resolveSelectablePresetBundle(c);
@@ -656,49 +661,79 @@ export class SplitTunnelStore {
           : 'no_probe';
       const selected: boolean = this.mode === SplitTunnelMode.ALLOW_LIST &&
         this.selectedBundles.indexOf(exactBundle) >= 0;
-      const appliedInActiveSession: boolean = isConnected &&
-        hasVerifiedReceipt &&
+      const appliedInActiveSession: boolean = liveVerified &&
         appliedTrustedApps.indexOf(exactBundle) >= 0;
       const isHost: boolean = c.stableId === 'cand_132_chujingyi' || c.stableId === 'cand_133_zhuoyitong';
-      const badges: Array<string> = [];
       let primaryCode: ManualPresetStatusCode = 'preset';
-      let primaryLabel: string = '预设';
+      let primaryLabel: string = '未选择';
+      let nextStepZh: string = '点击勾选即可加入分流';
 
-      if (appliedInActiveSession) {
+      if (isVerifyingConnection && (selected || appliedTrustedApps.indexOf(exactBundle) >= 0)) {
+        primaryCode = selected && entryStatus !== 'entry_reachable' && c.identityStatus !== 'device_verified'
+          ? 'manual_selected_unverified_install'
+          : 'preset';
+        primaryLabel = '正在核对连接';
+        nextStepZh = '核对完成后将自动更新当前状态';
+      } else if (
+        (isReattachTimedOut || (isConnected && !hasVerifiedReceipt && !isVerifyingConnection)) &&
+        selected
+      ) {
+        primaryCode = entryStatus !== 'entry_reachable' && c.identityStatus !== 'device_verified'
+          ? 'manual_selected_unverified_install'
+          : 'preset';
+        primaryLabel = '未能确认，请重新检查';
+        nextStepZh = '请点击「重新检查」，或安全断开后重新连接';
+      } else if (appliedInActiveSession && selected) {
         primaryCode = 'applied_after_reconnect';
-        primaryLabel = '重连后已应用';
-        badges.push('重连后已应用');
-        badges.push('流量覆盖未验证');
-        if (entryStatus === 'entry_reachable') {
-          badges.push('检测到入口');
-        } else if (c.identityStatus !== 'device_verified') {
-          badges.push('手动选择（未核实安装）');
-        }
-      } else if (selected) {
-        if (entryStatus === 'entry_reachable' || c.identityStatus === 'device_verified') {
-          primaryCode = 'entry_reachable';
-          primaryLabel = entryStatus === 'entry_reachable' ? '检测到入口' : '预设';
-          if (entryStatus === 'entry_reachable') {
-            badges.push('检测到入口');
-          } else {
-            badges.push('预设');
-          }
-          badges.push('待重连应用');
+        if (hasPendingChanges) {
+          primaryLabel = '已修改，重连后生效';
+          nextStepZh = '请点击上方「重新连接并生效」';
         } else {
-          primaryCode = 'manual_selected_unverified_install';
-          primaryLabel = '手动选择（未核实安装）';
-          badges.push('手动选择（未核实安装）');
-          badges.push('流量覆盖未验证');
+          primaryLabel = `已为${c.name}开启分流`;
+          nextStepZh = '点击可取消勾选，或调整分流方式';
         }
+      } else if (liveVerified && ((selected && !appliedInActiveSession) || (!selected && appliedInActiveSession))) {
+        primaryCode = entryStatus === 'entry_reachable' || c.identityStatus === 'device_verified'
+          ? 'entry_reachable'
+          : 'manual_selected_unverified_install';
+        primaryLabel = requiresScopeConfirmation && selected ? '待确认范围' : '已修改，重连后生效';
+        nextStepZh = requiresScopeConfirmation && selected
+          ? '请先在上方确认应用范围'
+          : '请点击上方「重新连接并生效」';
+      } else if (selected) {
+        primaryCode = entryStatus === 'entry_reachable' || c.identityStatus === 'device_verified'
+          ? 'entry_reachable'
+          : 'manual_selected_unverified_install';
+        primaryLabel = requiresScopeConfirmation ? '待确认范围' : '已选择，连接后生效';
+        nextStepZh = requiresScopeConfirmation ? '请先在上方确认应用范围' : '前往首页点击连接即可生效';
       } else if (entryStatus === 'entry_reachable') {
         primaryCode = 'entry_reachable';
-        primaryLabel = '检测到入口';
-        badges.push('预设');
-        badges.push('检测到入口');
+        primaryLabel = '已检测到入口';
+        nextStepZh = '点击勾选即可加入分流';
       } else {
         primaryCode = 'preset';
-        primaryLabel = '预设';
-        badges.push('预设');
+        primaryLabel = '未选择';
+        nextStepZh = '点击勾选即可加入分流';
+      }
+
+      let installNote: string = '系统可能查不到安装状态，仍可手动选择。';
+      if (entryStatus === 'entry_reachable') {
+        installNote = '已检测到本机打开入口。';
+      } else if (entryStatus === 'query_failed') {
+        installNote = '系统暂时无法查询安装状态，仍可手动选择。';
+      } else if (entryStatus === 'not_found') {
+        installNote = '系统暂未查到打开入口，仍可手动选择；如本机未安装，系统可能拒绝连接。';
+      }
+
+      let detailNoteZh: string = installNote;
+      if (isHost) {
+        detailNoteZh = appliedInActiveSession && selected && !hasPendingChanges
+          ? `${installNote}分流规则已应用，实际流量覆盖尚未单独验证；容器内部分应用或独立进程可能不走当前分流。`
+          : `${installNote}容器内部分应用或独立进程可能不走当前分流；不会影响未勾选的其他普通应用。`;
+      } else if (appliedInActiveSession && selected && !hasPendingChanges) {
+        detailNoteZh = `${installNote}分流规则已应用，实际流量是否走 VPN 尚未单独验证。`;
+      } else if (selected) {
+        detailNoteZh = `${installNote}连接或重连后才会应用此规则，实际流量覆盖需连网后核实。`;
       }
 
       out.push({
@@ -715,7 +750,9 @@ export class SplitTunnelStore {
         appliedInActiveSession: appliedInActiveSession,
         primaryStatusCode: primaryCode,
         primaryStatusLabelZh: primaryLabel,
-        statusBadges: badges,
+        detailNoteZh: detailNoteZh,
+        nextStepZh: nextStepZh,
+        statusBadges: [primaryLabel],
         canManuallySelect: true
       });
     }
@@ -974,8 +1011,8 @@ export class SplitTunnelStore {
     }
 
     const policyLabelZh: string = this.routingPolicy === 'global_proxy'
-      ? '全部走所选节点'
-      : (this.routingPolicy === 'overseas_proxy' ? '按服务智能分流' : '仅指定网站');
+      ? '所选应用都走 VPN'
+      : (this.routingPolicy === 'overseas_proxy' ? '按网站自动选择直连或 VPN' : '仅指定网站');
 
     const unifiedMultiAppNoticeZh: string = finalBundles.length > 1
       ? `当前同时勾选了 ${finalBundles.length} 个应用，系统单隧道下同一联网方式（${policyLabelZh}）会统一适用于全部已勾选项。`
@@ -984,16 +1021,16 @@ export class SplitTunnelStore {
     const hasHostOrContainer: boolean = finalBundles.indexOf('com.easy.hmos.abroad') >= 0 ||
       finalBundles.indexOf('com.droi.tong') >= 0;
     const hostBackgroundTrafficNoteZh: string = hasHostOrContainer
-      ? '所选兼容宿主包含其自身后台请求；若内部子应用运行在独立隔离进程或使用 IPv6，可能不会被覆盖，无法承诺全部覆盖。'
-      : '所选应用包含其自身后台请求；若应用使用独立隔离进程或 IPv6，可能不会被覆盖，连接后仍需自行核实实际流量覆盖。';
+      ? '所选兼容宿主包含其自身后台请求；容器内部分应用或独立进程（以及 IPv6 流量）可能不走当前分流，无法承诺全部覆盖。'
+      : '所选应用包含其自身后台请求；若应用使用独立隔离进程或 IPv6，可能不被覆盖，连接后仍需自行核实实际流量覆盖。';
 
     const lanDirectDisclosureZh: string = this.routingPolicy === 'global_proxy'
-      ? '公网 TCP、UDP、DNS 与未知目标均指向当前所选节点，节点失效时不会自动改走直连；仅局域网私网地址与本地域名保持必要直连。'
-      : '国内网站与局域网保持直接打开，海外与已选服务按智能分流规则转发；未勾选的其他应用保持照常上网。';
+      ? '所选应用都走 VPN：公网 TCP、UDP、DNS 与未知目标均指向当前所选节点，节点失效时不会自动改走直连；仅局域网私网地址与本地域名保持必要直连。'
+      : '按网站自动选择直连或 VPN：国内网站与局域网保持直接打开，海外与已选服务自动走 VPN；未勾选的其他应用保持照常上网。';
 
     const reconnectRequirementZh: string = isConnected
-      ? '确认后需要点击「重新连接并生效」才会下发到系统 VPN；若本机未安装某款手选应用，系统可能拒绝创建连接，届时会保持断开而不会自动改为全部应用。'
-      : '确认后将在下次连接时下发到系统 VPN；若本机未安装某款手选应用，系统可能拒绝创建连接，届时会保持断开而不会自动改为全部应用。';
+      ? '确认后需要点击「重新连接并生效」才会应用到当前连接；若本机未安装某款手选应用，系统可能拒绝创建连接，届时会保持断开而不会自动改为全部应用。'
+      : '确认后将在下次连接时应用；若本机未安装某款手选应用，系统可能拒绝创建连接，届时会保持断开而不会自动改为全部应用。';
 
     const warningLines: Array<string> = [];
     if (finalNames.length > 0) {

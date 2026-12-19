@@ -392,7 +392,7 @@ describe('1. Independent Container Presets (出境易/出镜易 & 卓易通) & C
     });
     assert.equal(on.chips.length, 6);
     assert.deepEqual(on.chips.map((c) => c.key), ['entry', 'confirmed', 'manageable', 'dispatched', 'service_hit', 'response']);
-    assert.equal(on.chips[0].valueZh, '无探针');
+    assert.equal(on.chips[0].valueZh, '暂不可自动检测');
 
     const adapter = new ContainerHostPresetMod.UnavailableVendorManifestAdapter();
     const manifest = adapter.queryAuthorizedManifest('easyabroad');

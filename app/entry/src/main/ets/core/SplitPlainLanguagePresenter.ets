@@ -52,8 +52,35 @@ export interface PlainSplitSummary {
   routingBehaviorLine: string;
   explanation: string;
   lifecycleBadge: string;
+  nextActionLine: string;
+  accessibilitySummary: string;
   isPureConservativeDefault: boolean;
   isUnverifiable: boolean;
+}
+
+export type PlainPresetStatusTone = 'active' | 'pending' | 'warn' | 'muted';
+
+export interface PlainPresetCardInput {
+  displayName: string;
+  selected: boolean;
+  appliedInActiveSession: boolean;
+  isConnected: boolean;
+  hasVerifiedReceipt: boolean;
+  hasPendingChanges: boolean;
+  requiresScopeConfirmation: boolean;
+  isVerifyingConnection: boolean;
+  isReattachTimedOut: boolean;
+  entryStatus: 'entry_reachable' | 'not_found' | 'query_failed' | 'no_probe';
+  isContainerHost: boolean;
+  connectionState: ConnectionState;
+}
+
+export interface PlainPresetCardStatus {
+  primaryStatusText: string;
+  tone: PlainPresetStatusTone;
+  detailNote: string;
+  nextStepText: string;
+  accessibilityLabel: string;
 }
 
 export interface PendingChangePreview {
@@ -304,13 +331,137 @@ export class SplitPlainLanguagePresenter {
   }
 
   /**
-   * Builds a completely honest, jargon-free plain-language summary answering:
-   * - 现在管哪些应用 (Q1)
-   * - 它们怎样联网 (Q2)
+   * Produces ONE clear, honest primary status for a selectable preset / container-host card
+   * based strictly on real config + current verified session receipt, plus separate honest detail copy.
    *
-   * Strictly emits "目前只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。"
-   * ONLY when connected with a verified receipt AND pure conservative browser-only auto mode;
-   * switches to "连接后…" when offline, and accurately reflects custom rules/services/scopes/unverifiable state.
+   * Guarantees:
+   * - Never stacks multiple badges side-by-side ("重连后已应用 / 未核实安装 / 流量覆盖未验证").
+   * - Immediately clears active status labels when disconnected.
+   * - Keeps selection, applied rule, installation visibility, and verified traffic strictly separate in details.
+   * - Zero forbidden normal-page jargon.
+   */
+  public static buildPresetAppCardStatus(input: PlainPresetCardInput): PlainPresetCardStatus {
+    const name: string = input.displayName.trim().length > 0 ? input.displayName.trim() : '该应用';
+    const liveVerified: boolean = input.isConnected && input.hasVerifiedReceipt && !input.isVerifyingConnection;
+
+    let primaryStatusText: string = '未选择';
+    let tone: PlainPresetStatusTone = 'muted';
+    let nextStepText: string = '点击勾选后即可加入分流';
+
+    if (input.isVerifyingConnection && (input.selected || input.appliedInActiveSession)) {
+      primaryStatusText = '正在核对连接';
+      tone = 'pending';
+      nextStepText = '核对完成后将自动更新当前状态';
+    } else if (
+      (input.isReattachTimedOut || (input.isConnected && !input.hasVerifiedReceipt && !input.isVerifyingConnection)) &&
+      (input.selected || input.appliedInActiveSession)
+    ) {
+      primaryStatusText = '未能确认，请重新检查';
+      tone = 'warn';
+      nextStepText = '请点击「重新检查」，或安全断开后重新连接';
+    } else if (liveVerified) {
+      if (input.appliedInActiveSession && input.selected) {
+        if (input.hasPendingChanges) {
+          primaryStatusText = '已修改，重连后生效';
+          tone = 'warn';
+          nextStepText = '请点击上方「重新连接并生效」';
+        } else {
+          primaryStatusText = `已为${name}开启分流`;
+          tone = 'active';
+          nextStepText = '可随时取消勾选，或切换下方分流方式';
+        }
+      } else if (input.selected && !input.appliedInActiveSession) {
+        if (input.requiresScopeConfirmation) {
+          primaryStatusText = '待确认范围';
+          tone = 'warn';
+          nextStepText = '请先在上方确认应用范围';
+        } else {
+          primaryStatusText = '已修改，重连后生效';
+          tone = 'warn';
+          nextStepText = '请点击上方「重新连接并生效」';
+        }
+      } else if (!input.selected && input.appliedInActiveSession) {
+        primaryStatusText = '已修改，重连后生效';
+        tone = 'warn';
+        nextStepText = '请点击上方「重新连接并生效」以移出该应用';
+      } else if (input.entryStatus === 'entry_reachable') {
+        primaryStatusText = '已检测到入口';
+        tone = 'active';
+        nextStepText = '点击勾选即可加入分流';
+      } else {
+        primaryStatusText = '未选择';
+        tone = 'muted';
+        nextStepText = '点击勾选即可加入分流';
+      }
+    } else if (input.selected) {
+      // Disconnected / transitioning / failed: NEVER retain active badges!
+      if (input.requiresScopeConfirmation) {
+        primaryStatusText = '待确认范围';
+        tone = 'warn';
+        nextStepText = '请先在上方确认应用范围';
+      } else if (input.connectionState === ConnectionState.DISCONNECTING) {
+        primaryStatusText = '正在断开';
+        tone = 'pending';
+        nextStepText = '正在结束当前连接';
+      } else if (
+        input.connectionState === ConnectionState.CONNECTING ||
+        input.connectionState === ConnectionState.RETRYING
+      ) {
+        primaryStatusText = '连接中，稍后生效';
+        tone = 'pending';
+        nextStepText = '连接建立完成后会自动生效';
+      } else {
+        primaryStatusText = '已选择，连接后生效';
+        tone = 'pending';
+        nextStepText = '前往首页点击连接即可生效';
+      }
+    } else if (input.entryStatus === 'entry_reachable') {
+      primaryStatusText = '已检测到入口';
+      tone = 'active';
+      nextStepText = '点击勾选即可加入分流';
+    }
+
+    let installNote: string = '系统可能查不到安装状态，仍可手动选择。';
+    if (input.entryStatus === 'entry_reachable') {
+      installNote = '已检测到本机打开入口。';
+    } else if (input.entryStatus === 'query_failed') {
+      installNote = '系统暂时无法查询安装状态，仍可手动选择。';
+    } else if (input.entryStatus === 'not_found') {
+      installNote = '系统暂未查到打开入口，仍可手动选择；如本机未安装，系统可能拒绝连接。';
+    }
+
+    let detailNote: string = installNote;
+    if (input.isContainerHost) {
+      if (liveVerified && input.appliedInActiveSession && input.selected && !input.hasPendingChanges) {
+        detailNote = `${installNote}分流规则已应用，实际流量覆盖尚未单独验证；容器内部分应用或独立进程可能不走当前分流。`;
+      } else {
+        detailNote = `${installNote}容器内部分应用或独立进程可能不走当前分流；不会影响未勾选的其他普通应用。`;
+      }
+    } else if (liveVerified && input.appliedInActiveSession && input.selected && !input.hasPendingChanges) {
+      detailNote = `${installNote}分流规则已应用，实际流量是否走 VPN 尚未单独验证。`;
+    } else if (input.selected) {
+      detailNote = `${installNote}连接或重连后才会应用此规则，实际流量覆盖需连网后核实。`;
+    }
+
+    return {
+      primaryStatusText: primaryStatusText,
+      tone: tone,
+      detailNote: detailNote,
+      nextStepText: nextStepText,
+      accessibilityLabel: `${name}，${primaryStatusText}。${nextStepText}`
+    };
+  }
+
+  /**
+   * Builds a completely honest, jargon-free plain-language summary answering:
+   * - 哪些应用走 VPN (Q1)
+   * - 它们怎样联网 (Q2)
+   * - 何时生效 + 下一步点哪里 (Q3)
+   *
+   * Strictly shows ONE primary status (`已选择，连接后生效` / `已为X开启分流` / `已修改，重连后生效` /
+   * `未能确认，请重新检查` / `待确认范围`), clears active badges immediately on disconnect,
+   * and clearly distinguishes auto mode ("按网站自动选择直连或 VPN"), selected-apps all-proxy
+   * ("所选应用都走 VPN"), all-device ("全机应用"), and bypass list ("绕过名单").
    */
   public static buildPlainSummary(
     resolution: EffectiveSplitResolution,
@@ -318,7 +469,8 @@ export class SplitPlainLanguagePresenter {
     hasVerifiedReceipt: boolean,
     allApps: Array<SplitAppItem> = [],
     knownNameMap?: Map<string, string>,
-    connectionState?: ConnectionState
+    connectionState?: ConnectionState,
+    hasPendingChanges: boolean = false
   ): PlainSplitSummary {
     const effectiveConnState: ConnectionState = connectionState !== undefined
       ? connectionState
@@ -332,13 +484,17 @@ export class SplitPlainLanguagePresenter {
     const liveConnected: boolean = isConnected && effectiveConnState === ConnectionState.CONNECTED;
 
     if (liveConnected && !hasVerifiedReceipt) {
+      const unverifiableExplanation: string = '已连接，但暂时无法核实当前生效的分流范围。';
+      const unverifiableNext: string = '下一步：点击「重新检查」核对当前连接，或安全断开后重新连接。';
       return {
-        headline: '暂无法核实当前范围',
-        compactTag: '暂无法核实当前范围',
+        headline: '未能确认当前范围',
+        compactTag: '未能确认，请重新检查',
         managedAppsLine: '已连接，但暂时无法核实当前正在管理哪些应用。',
-        routingBehaviorLine: '请稍候刷新，或重新连接后再核对。',
-        explanation: '已连接，但暂时无法核实当前生效的分流范围。',
-        lifecycleBadge: '暂无法核实',
+        routingBehaviorLine: '请重新检查连接状态，或重新连接后再核对。',
+        explanation: unverifiableExplanation,
+        lifecycleBadge: '未能确认，请重新检查',
+        nextActionLine: unverifiableNext,
+        accessibilitySummary: `未能确认，请重新检查。${unverifiableExplanation}${unverifiableNext}`,
         isPureConservativeDefault: false,
         isUnverifiable: true
       };
@@ -346,6 +502,10 @@ export class SplitPlainLanguagePresenter {
 
     if (!resolution.valid && !resolution.requiresScopeConfirmation) {
       const isEmptyAllow: boolean = resolution.errorCode === 'ERR_SPLIT_ALLOW_LIST_EMPTY';
+      const invalidExp: string = isEmptyAllow
+        ? '目前没有选择任何应用，已暂停连接。请先选择一个应用，或恢复默认只管华为浏览器。'
+        : '当前分流设置存在冲突，已暂停连接。请调整后再连接，或恢复默认只管华为浏览器。';
+      const invalidNext: string = '下一步：至少勾选 1 款应用，或点击「恢复默认（只管华为浏览器）」。';
       return {
         headline: isEmptyAllow ? '还没选要管理的应用' : '当前设置不可用',
         compactTag: isEmptyAllow ? '未选择应用' : '设置需调整',
@@ -353,29 +513,62 @@ export class SplitPlainLanguagePresenter {
           ? '目前没有选择任何应用，不会偷偷把全部应用都走 VPN。'
           : '当前选择存在冲突，已暂停连接以防误改联网方式。',
         routingBehaviorLine: '请先至少选一个应用，或恢复默认只管华为浏览器。',
-        explanation: isEmptyAllow
-          ? '目前没有选择任何应用，已暂停连接。请先选择一个应用，或恢复默认只管华为浏览器。'
-          : '当前分流设置存在冲突，已暂停连接。请调整后再连接，或恢复默认只管华为浏览器。',
+        explanation: invalidExp,
         lifecycleBadge: '需要调整',
+        nextActionLine: invalidNext,
+        accessibilitySummary: `需要调整。${invalidExp}${invalidNext}`,
         isPureConservativeDefault: false,
         isUnverifiable: false
       };
     }
 
     const timingPrefix: string = liveConnected && !resolution.requiresScopeConfirmation ? '目前' : '连接后';
-    let lifecycleBadge: string = '下次连接生效';
-    if (resolution.requiresScopeConfirmation) {
-      lifecycleBadge = '待确认范围';
-    } else if (isSessionFailed) {
-      lifecycleBadge = '连接未成功 · 还没生效';
-    } else if (isSessionInTransition) {
-      lifecycleBadge = effectiveConnState === ConnectionState.DISCONNECTING ? '正在断开' : '连接中 · 暂未生效';
-    } else if (liveConnected) {
-      lifecycleBadge = '正在生效';
-    }
-
     const isBrowserOnly: boolean = SplitPlainLanguagePresenter.isBrowserOnlyScope(resolution);
     const userBlockedApps: Array<string> = SplitPlainLanguagePresenter.filterUserBlockedApps(resolution.blockedApplications);
+
+    let activePrimaryBadge: string = '已开启分流';
+    if (resolution.mode === SplitTunnelMode.ALLOW_LIST) {
+      if (resolution.trustedApplications.length === 1) {
+        const singleName: string = SplitPlainLanguagePresenter.resolveBundleDisplayName(
+          resolution.trustedApplications[0],
+          allApps,
+          knownNameMap
+        );
+        activePrimaryBadge = `已为${singleName}开启分流`;
+      } else if (resolution.trustedApplications.length > 1) {
+        activePrimaryBadge = `已为 ${resolution.trustedApplications.length} 个应用开启分流`;
+      }
+    } else if (resolution.mode === SplitTunnelMode.BYPASS_LIST) {
+      activePrimaryBadge = '已按绕过名单开启分流';
+    } else {
+      activePrimaryBadge = '已为全机应用开启分流';
+    }
+
+    let lifecycleBadge: string = '已选择，连接后生效';
+    let nextActionLine: string = '下一步：前往首页点击连接按钮即可生效；如需调整范围，可点下方「选择应用」。';
+    if (resolution.requiresScopeConfirmation) {
+      lifecycleBadge = '待确认范围';
+      nextActionLine = '下一步：核对上方影响说明后，点击「确认应用范围」。';
+    } else if (isSessionFailed) {
+      lifecycleBadge = effectiveConnState === ConnectionState.ACTION_REQUIRED
+        ? '未能确认，请重新检查'
+        : '连接未成功，请重试';
+      nextActionLine = effectiveConnState === ConnectionState.ACTION_REQUIRED
+        ? '下一步：请完成授权或点击「重新检查」，也可安全断开后重试。'
+        : '下一步：前往首页检查节点配置并重新连接。';
+    } else if (isSessionInTransition) {
+      lifecycleBadge = effectiveConnState === ConnectionState.DISCONNECTING ? '正在断开' : '连接中，稍后生效';
+      nextActionLine = effectiveConnState === ConnectionState.DISCONNECTING
+        ? '下一步：正在结束当前连接，请稍候。'
+        : '下一步：连接建立完成后会自动生效，也可回首页取消。';
+    } else if (liveConnected && hasPendingChanges) {
+      lifecycleBadge = '已修改，重连后生效';
+      nextActionLine = '下一步：点击上方「重新连接并生效」，或点「撤销修改」保持原状。';
+    } else if (liveConnected) {
+      lifecycleBadge = activePrimaryBadge;
+      nextActionLine = '下一步：当前分流已开启；如需更改应用或切换方式，可点下方对应入口。';
+    }
+
     const extraServiceCount: number = resolution.enabledServiceIds.length;
     const manualDirectCount: number = resolution.userDirectDomains.length;
     const manualProxyCount: number = resolution.userProxyDomains.length;
@@ -391,13 +584,16 @@ export class SplitPlainLanguagePresenter {
       customAppCount === 0;
 
     if (isPureDefault) {
+      const pureExp: string = `${timingPrefix}只管华为浏览器。按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。其他 App 照常上网。`;
       return {
         headline: '自动选择（推荐）',
-        compactTag: '只管华为浏览器 · 自动选择',
+        compactTag: '只管华为浏览器 · 按网站自动选择',
         managedAppsLine: `${timingPrefix}只管华为浏览器，其他 App 照常上网。`,
-        routingBehaviorLine: '国内网站直接打开，其他网站用 VPN。',
-        explanation: `${timingPrefix}只管华为浏览器。国内网站直接打开，其他网站用 VPN。其他 App 照常上网。`,
+        routingBehaviorLine: '按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。',
+        explanation: pureExp,
         lifecycleBadge: lifecycleBadge,
+        nextActionLine: nextActionLine,
+        accessibilitySummary: `${lifecycleBadge}。${pureExp}${nextActionLine}`,
         isPureConservativeDefault: true,
         isUnverifiable: false
       };
@@ -420,7 +616,9 @@ export class SplitPlainLanguagePresenter {
         );
         managedPart = `${timingPrefix}只管 ${names}`;
         otherAppsPart = '其余 App 照常上网。';
-        compactScope = `只管 ${resolution.trustedApplications.length} 个应用`;
+        compactScope = resolution.trustedApplications.length === 1
+          ? `只管 ${names}`
+          : `只管 ${resolution.trustedApplications.length} 个应用`;
       }
     } else if (resolution.mode === SplitTunnelMode.BYPASS_LIST) {
       if (userBlockedApps.length > 0) {
@@ -429,18 +627,18 @@ export class SplitPlainLanguagePresenter {
           allApps,
           knownNameMap
         );
-        managedPart = `${timingPrefix}管理除 ${excludedNames} 之外的应用`;
+        managedPart = `${timingPrefix}使用绕过名单，管理除 ${excludedNames} 之外的应用`;
         otherAppsPart = `${excludedNames} 照常直接上网。`;
-        compactScope = `排除 ${userBlockedApps.length} 个应用`;
+        compactScope = `绕过名单（排除 ${userBlockedApps.length} 个应用）`;
       } else {
-        managedPart = `${timingPrefix}管理手机上除本应用外的所有应用`;
+        managedPart = `${timingPrefix}使用绕过名单（暂未排除应用），管理手机上除本应用外的所有应用`;
         otherAppsPart = '';
-        compactScope = '全部应用';
+        compactScope = '绕过名单（未排除）';
       }
     } else {
-      managedPart = `${timingPrefix}管理手机上所有第三方应用`;
+      managedPart = `${timingPrefix}管理手机上全部第三方应用（全机）`;
       otherAppsPart = '';
-      compactScope = '全部应用';
+      compactScope = '全机应用';
     }
 
     const extraNotes: Array<string> = [];
@@ -455,29 +653,29 @@ export class SplitPlainLanguagePresenter {
     }
     const pendingUnappliedCount: number = resolution.twoLayerAudit.unverifiedCount + resolution.twoLayerAudit.conflictCount;
 
-    let headline: string = '自动选择（推荐）';
-    let compactPolicy: string = '自动选择';
-    let routingPart: string = '国内网站直接打开，其他网站用 VPN。';
+    let headline: string = '按网站自动选择直连或 VPN';
+    let compactPolicy: string = '按网站自动选择';
+    let routingPart: string = '按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。';
 
     if (resolution.routingPolicy === 'overseas_proxy') {
       if (extraNotes.length > 0 || pendingUnappliedCount > 0) {
-        headline = '自动选择（含自定义规则）';
+        headline = '按网站自动选择（含自定义规则）';
       } else if (!isBrowserOnly) {
         headline = resolution.mode === SplitTunnelMode.ALL_APPS
-          ? '自动选择（全部应用）'
+          ? '全机应用 · 按网站自动选择'
           : (resolution.mode === SplitTunnelMode.BYPASS_LIST
-            ? `自动选择（已排除 ${userBlockedApps.length} 个应用）`
-            : `自动选择（只管 ${resolution.trustedApplications.length} 个应用）`);
+            ? `绕过名单（排除 ${userBlockedApps.length} 个）· 自动选择`
+            : `${compactScope} · 按网站自动选择`);
       }
-      compactPolicy = '自动选择';
+      compactPolicy = '按网站自动选择';
       if (extraNotes.length > 0) {
-        routingPart = `国内网站直接打开，已额外设置 ${extraNotes.join('、')}，其他海外网站用 VPN。`;
+        routingPart = `按网站自动选择直连或 VPN：国内网站直接打开，已额外设置 ${extraNotes.join('、')}，其他海外网站用 VPN。`;
       } else {
-        routingPart = '国内网站直接打开，其他网站用 VPN。';
+        routingPart = '按网站自动选择直连或 VPN（国内网站直接打开，其他网站用 VPN）。';
       }
     } else if (resolution.routingPolicy === 'designated_only') {
       headline = '只让指定网站用 VPN';
-      compactPolicy = '只管指定网站';
+      compactPolicy = '仅指定网站';
       const totalDesignated: number = extraServiceCount + manualProxyCount;
       if (totalDesignated > 0) {
         routingPart = `只有已选的 ${totalDesignated} 项指定网站用 VPN，其余网站都直接打开。`;
@@ -485,12 +683,24 @@ export class SplitPlainLanguagePresenter {
         routingPart = '目前还没勾选指定网站，所有网站都会直接打开。';
       }
     } else {
-      headline = '所管应用全部用 VPN';
-      compactPolicy = '全部用 VPN';
-      if (manualDirectCount > 0) {
-        routingPart = `除本地局域网和 ${manualDirectCount} 条手动直连网站外，其余联网全部用 VPN。`;
+      if (resolution.mode === SplitTunnelMode.ALL_APPS) {
+        headline = '全机应用都走 VPN';
+        compactPolicy = '全机都走 VPN';
+        routingPart = manualDirectCount > 0
+          ? `手机上全部应用都走 VPN（仅本地局域网和 ${manualDirectCount} 条手动直连网站保持直连）。`
+          : '手机上全部应用都走 VPN（仅本地局域网保持直连）。';
+      } else if (resolution.mode === SplitTunnelMode.BYPASS_LIST) {
+        headline = '除绕过名单外都走 VPN';
+        compactPolicy = '绕过名单外都走 VPN';
+        routingPart = manualDirectCount > 0
+          ? `除绕过名单外其余应用都走 VPN（本地局域网和 ${manualDirectCount} 条手动直连网站保持直连）。`
+          : '除绕过名单外其余应用都走 VPN（仅本地局域网保持直连）。';
       } else {
-        routingPart = '除本地局域网外，其余联网全部用 VPN。';
+        headline = '所选应用都走 VPN';
+        compactPolicy = '所选应用都走 VPN';
+        routingPart = manualDirectCount > 0
+          ? `所选应用都走 VPN（仅本地局域网和 ${manualDirectCount} 条手动直连网站保持直连）。`
+          : '所选应用都走 VPN（仅本地局域网保持直连）。';
       }
     }
 
@@ -508,6 +718,8 @@ export class SplitPlainLanguagePresenter {
       routingBehaviorLine: routingPart,
       explanation: explanation,
       lifecycleBadge: lifecycleBadge,
+      nextActionLine: nextActionLine,
+      accessibilitySummary: `${lifecycleBadge}。${explanation}${nextActionLine}`,
       isPureConservativeDefault: false,
       isUnverifiable: false
     };
@@ -528,7 +740,7 @@ export class SplitPlainLanguagePresenter {
 
     if (diff.modeExpanded) {
       if (resolution.mode === SplitTunnelMode.ALL_APPS) {
-        out.push('管理范围扩大为「手机上全部应用」：原本直接上网的其他 App 也会交给分流规则处理。');
+        out.push('管理范围扩大为「全机应用（手机上全部应用）」：原本直接上网的其他 App 也会交给分流规则处理。');
       } else if (resolution.mode === SplitTunnelMode.BYPASS_LIST) {
         const userBlocked: Array<string> = SplitPlainLanguagePresenter.filterUserBlockedApps(resolution.blockedApplications);
         if (userBlocked.length > 0) {
@@ -537,9 +749,9 @@ export class SplitPlainLanguagePresenter {
             allApps,
             knownNameMap
           );
-          out.push(`管理范围扩大为「排除所选应用」：除 ${exNames} 外，手机上其他 App 都会交给分流规则处理。`);
+          out.push(`管理范围扩大为「绕过名单（排除 ${exNames}）」：除 ${exNames} 外，手机上其他 App 都会交给分流规则处理。`);
         } else {
-          out.push('管理范围扩大为「排除所选应用」（目前未排除任何应用）：手机上其他 App 都会交给分流规则处理。');
+          out.push('管理范围扩大为「绕过名单（暂未排除应用）」：手机上其他 App 都会交给分流规则处理。');
         }
       }
     }
@@ -564,7 +776,11 @@ export class SplitPlainLanguagePresenter {
 
     if (diff.routingExpanded) {
       if (resolution.routingPolicy === 'global_proxy') {
-        out.push('联网方式扩大为「全部用 VPN」：所管应用里原本直接打开的国内网站也会改走 VPN。');
+        out.push(
+          resolution.mode === SplitTunnelMode.ALLOW_LIST
+            ? '联网方式扩大为「所选应用都走 VPN」：所选应用里原本直接打开的国内网站也会改走 VPN。'
+            : '联网方式扩大为「全部走 VPN」：所管应用里原本直接打开的国内网站也会改走 VPN。'
+        );
       } else if (resolution.routingPolicy === 'overseas_proxy') {
         out.push('联网方式扩大为「自动选择」：未命中直连规则的海外网站会改走 VPN。');
       }
@@ -734,7 +950,7 @@ export class SplitPlainLanguagePresenter {
         mode: SplitTunnelMode.ALLOW_LIST,
         presetKey: 'browser_default',
         title: '只管华为浏览器（默认，推荐）',
-        subtitle: '只管华为浏览器里的网页，微信、银行等其他 App 照常直接上网。',
+        subtitle: '只管华为浏览器里的网页，按网站自动选择直连或 VPN；微信、银行等其他 App 照常直接上网。',
         selected: isBrowserOnly
       },
       {
@@ -749,16 +965,16 @@ export class SplitPlainLanguagePresenter {
       {
         mode: SplitTunnelMode.BYPASS_LIST,
         presetKey: 'bypass_list',
-        title: '排除选中的应用（其余都管）',
+        title: '绕过名单（除排除应用外都走分流）',
         subtitle: bypassedCount > 0
           ? `已排除 ${bypassedCount} 个应用直接上网，手机上其余应用按分流规则处理。`
-          : '选出不用 VPN 的应用，手机上其余应用都会交给分流规则处理（需确认）。',
+          : '先选出不用 VPN 的应用，手机上其余应用都会交给分流规则处理（需确认）。',
         selected: resolution.mode === SplitTunnelMode.BYPASS_LIST
       },
       {
         mode: SplitTunnelMode.ALL_APPS,
         presetKey: 'all_apps',
-        title: '手机上全部应用',
+        title: '全机应用（手机上全部应用）',
         subtitle: '除本应用外，手机上所有第三方 App 都会交给分流规则处理（需确认）。',
         selected: resolution.mode === SplitTunnelMode.ALL_APPS
       }
@@ -775,19 +991,19 @@ export class SplitPlainLanguagePresenter {
     const userBundles: Array<string> = mode === SplitTunnelMode.BYPASS_LIST
       ? SplitPlainLanguagePresenter.filterUserBlockedApps(bundles)
       : bundles;
-    let scopePart: string = '手机上全部应用';
+    let scopePart: string = '全机应用（手机上全部应用）';
     if (mode === SplitTunnelMode.ALLOW_LIST) {
       scopePart = `只管 ${SplitPlainLanguagePresenter.formatAppNameList(userBundles, allApps, knownNameMap)}`;
     } else if (mode === SplitTunnelMode.BYPASS_LIST) {
       scopePart = userBundles.length > 0
-        ? `排除 ${SplitPlainLanguagePresenter.formatAppNameList(userBundles, allApps, knownNameMap)}`
-        : '排除所选应用（未排除任何应用）';
+        ? `绕过名单（排除 ${SplitPlainLanguagePresenter.formatAppNameList(userBundles, allApps, knownNameMap)}）`
+        : '绕过名单（暂未排除应用）';
     }
     const policyPart: string = routingPolicy === 'global_proxy'
-      ? '全部用 VPN'
+      ? (mode === SplitTunnelMode.ALLOW_LIST ? '所选应用都走 VPN' : '全部走 VPN')
       : (routingPolicy === 'designated_only'
         ? '只让指定网站用 VPN'
-        : '自动选择（国内网站直接打开，其他网站用 VPN）');
+        : '按网站自动选择直连或 VPN');
     return `${scopePart} · ${policyPart}`;
   }
 
@@ -965,7 +1181,7 @@ export class SplitPlainLanguagePresenter {
         statusNotice: isSharedContainerEntry
           ? '这是共享或兼容容器，纳入或排除会同时影响容器内多个应用；暂时无法识别这个应用，设置还没生效'
           : (hasReference
-            ? '已在测试机核对应用标识，本机安装状态未知。使用标识不会更改分流。'
+            ? '已收录核对过的应用标识，系统暂未查到本机安装状态。启用标识不会更改分流范围。'
             : '暂时无法识别这个应用，设置还没生效'),
         feasibleNextStep: hasReference
           ? (currentPolicy === 'auto' ? '可先检测本机是否安装，或先使用已核对的标识，再选择联网方式。' : '请先改回自动，避免激活旧规则。')
@@ -1351,25 +1567,27 @@ export class SplitPlainLanguagePresenter {
     const isConnectedUnverified: boolean =
       effectiveConnState === ConnectionState.CONNECTED && !scopeSync.hasReceipt;
 
-    let timingTag: string = '下次连接生效';
+    let timingTag: string = '已选择，连接后生效';
     let liveActiveNow: boolean = false;
     let readyNextConnect: boolean = false;
 
     if (resolution.requiresScopeConfirmation) {
-      timingTag = '待确认范围 · 还没生效';
+      timingTag = '待确认范围';
     } else if (isFailedSession) {
-      timingTag = '连接未成功 · 还没生效';
+      timingTag = effectiveConnState === ConnectionState.ACTION_REQUIRED
+        ? '未能确认，请重新检查'
+        : '连接未成功，请重试';
     } else if (isTransitionSession) {
-      timingTag = effectiveConnState === ConnectionState.DISCONNECTING ? '正在断开 · 暂未生效' : '连接未完成 · 暂未生效';
+      timingTag = effectiveConnState === ConnectionState.DISCONNECTING ? '正在断开' : '连接中，稍后生效';
     } else if (isConnectedUnverified) {
-      timingTag = '暂无法核实是否生效';
+      timingTag = '未能确认，请重新检查';
     } else if (scopeSync.isSessionActive && scopeSync.hasPendingChanges) {
-      timingTag = '重连后生效';
+      timingTag = '已修改，重连后生效';
     } else if (scopeSync.isSessionActive && scopeSync.hasReceipt && !scopeSync.hasPendingChanges) {
-      timingTag = '正在生效';
+      timingTag = '已开启分流';
       liveActiveNow = true;
     } else {
-      timingTag = '下次连接生效';
+      timingTag = '已选择，连接后生效';
       readyNextConnect = true;
     }
 
