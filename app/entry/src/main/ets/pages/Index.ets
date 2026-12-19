@@ -807,7 +807,9 @@ struct Index {
       return;
     }
 
-    // action === 'reconnect'
+    // action === 'reconnect': MUST go through the unified stop-confirmed rebuild gate!
+    // Never start a new session until the old session is confirmed disconnected for the same
+    // (stopGeneration, ctrlGeneration, requestId); stop failure/timeout/manual cancel aborts cleanly.
     if (this.isBusy || this.isStoppingBusy) {
       return;
     }
@@ -816,28 +818,44 @@ struct Index {
       try {
         await this.controller.safeResetUnverifiedSession('quick_surface_reconnect_reset');
         this.syncRuntimeAndRefreshUi();
+        if (this.connState !== ConnectionState.DISCONNECTED) {
+          this.setHomeFeedback('旧连接尚未确认断开，已取消快捷重连，请稍后手动重试。', true);
+          this.syncQuickSurfaceState(true);
+          return;
+        }
       } finally {
         this.isStoppingBusy = false;
       }
-    } else if (
-      this.connState === ConnectionState.CONNECTED ||
-      this.connState === ConnectionState.CONNECTING ||
-      this.connState === ConnectionState.RETRYING ||
-      this.connState === ConnectionState.DISCONNECTING
-    ) {
-      this.isStoppingBusy = true;
-      try {
-        await this.controller.stopSession();
-        this.syncRuntimeAndRefreshUi();
-      } finally {
-        this.isStoppingBusy = false;
-      }
+      await this.handleToggleConnection();
+      this.syncQuickSurfaceState(true);
+      return;
     }
 
-    // Always reuse the shared Home connect flow so persisted selected profile, latest confirmed
-    // split scope, dedicated extra outbounds, and actionable error guidance work on cold start too!
-    await this.handleToggleConnection();
-    this.syncQuickSurfaceState(true);
+    const ctrl: ConnectionController = this.controller;
+    this.isStoppingBusy = true;
+    try {
+      await ctrl.requestExternalConfirmedReconnect('widget_reconnect', 'widget_reconnect', () => {
+        // Invoked AT MOST ONCE after old session stop is confirmed (either immediately or via delayed StopVerifier)
+        this.syncRuntimeAndRefreshUi();
+        if (
+          !this.isBusy &&
+          (this.connState === ConnectionState.DISCONNECTED ||
+            this.connState === ConnectionState.FAILED ||
+            this.connState === ConnectionState.ACTION_REQUIRED)
+        ) {
+          void this.handleToggleConnection().then(() => {
+            this.syncQuickSurfaceState(true);
+          });
+        }
+      });
+      this.syncRuntimeAndRefreshUi();
+      if (ctrl.hasPendingConfirmedRebuild()) {
+        this.setHomeFeedback('正在等待旧隧道确认释放，释放完成后将自动重新连接（期间可点击断开取消）。', false);
+      }
+      this.syncQuickSurfaceState(true);
+    } finally {
+      this.isStoppingBusy = false;
+    }
   }
 
   private async refreshWithOsCheck(force: boolean = false): Promise<void> {
@@ -1915,6 +1933,7 @@ struct Index {
     const splitStore: SplitTunnelStore = this.splitStore;
     const ctrl: ConnectionController = this.controller;
     const selfBundle: string = this.probeService.getSelfBundleName();
+    ctrl.bumpConfigRevision();
 
     this.isSwitchingProfile = true;
     this.profileBannerText = '';
@@ -2838,6 +2857,9 @@ struct Index {
   }
 
   private handleApplySplitMutation(res: SplitMutationResult, successHint: string): void {
+    if (res.ok && this.controller !== null) {
+      this.controller.bumpConfigRevision();
+    }
     this.refreshSplitView();
     const timingSuffix: string = this.scopeSyncStatus.isSessionActive ? '重新连接后生效' : '下次连接生效';
     if (!res.ok) {

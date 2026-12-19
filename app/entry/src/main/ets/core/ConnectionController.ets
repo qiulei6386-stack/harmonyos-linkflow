@@ -59,6 +59,13 @@ import type {
 } from './ProfileConfigManager';
 import { ReconnectPolicy } from './ReconnectPolicy';
 import type { PowerTuningRecommendation, RecoveryDirective } from './ReconnectPolicy';
+import { RebuildGateCoordinator } from './RebuildGateCoordinator';
+import type {
+  ConfirmedRebuildSource,
+  PendingConfirmedRebuild,
+  RebuildGateDecision,
+  RebuildPreStartGuards
+} from './RebuildGateCoordinator';
 import { ReattachVerificationCoordinator } from './ReattachVerificationCoordinator';
 import type { ReattachCheckTickResult, ReattachTimeoutResult } from './ReattachVerificationCoordinator';
 import { RetryScheduler } from './RetryScheduler';
@@ -111,6 +118,7 @@ export class ConnectionController {
   private readonly connectWatchdog: RetryScheduler;
   private readonly stopVerifier: StopVerificationCoordinator;
   private readonly reattachVerifier: ReattachVerificationCoordinator;
+  private readonly rebuildGate: RebuildGateCoordinator;
   private readonly uiNetCoalescer: NetworkEventCoalescer;
   private readonly activeScopeTracker: ActiveScopeReceiptTracker;
   private trafficHistoryStore: TrafficHistoryStore | null = null;
@@ -123,6 +131,9 @@ export class ConnectionController {
   private activeExtensionGeneration: number = 0;
   private activeRequestId: string = '';
   private activeStage2Mode: boolean = false;
+  private configRevision: number = 1;
+  private manuallyStoppedOrRevoked: boolean = false;
+  private lastStopProbeSnapshot: VpnProbeSnapshot | null = null;
   private lastFormalMode: boolean = false;
   private lastScopeExpansionConfirmed: boolean = false;
   private lastConfirmedScopeFingerprint: string = '';
@@ -212,6 +223,7 @@ export class ConnectionController {
     this.connectWatchdog = new RetryScheduler();
     this.stopVerifier = new StopVerificationCoordinator();
     this.reattachVerifier = new ReattachVerificationCoordinator();
+    this.rebuildGate = new RebuildGateCoordinator();
     this.uiNetCoalescer = new NetworkEventCoalescer();
     this.activeScopeTracker = new ActiveScopeReceiptTracker();
 
@@ -533,8 +545,35 @@ export class ConnectionController {
 
   public setAutoReconnectEnabled(enabled: boolean): void {
     this.autoReconnectEnabled = enabled;
+    if (this.reconnectPolicy !== undefined && this.reconnectPolicy !== null && typeof this.reconnectPolicy.setAutoReconnectEnabled === 'function') {
+      this.reconnectPolicy.setAutoReconnectEnabled(enabled);
+    }
     if (!enabled) {
-      this.retryScheduler.cancel();
+      if (this.retryScheduler !== undefined && this.retryScheduler !== null) {
+        this.retryScheduler.cancel();
+      }
+      if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
+        this.rebuildGate.cancelAutoRecoveryOnly('auto_reconnect_disabled');
+      }
+      if (
+        this.stateMachine !== undefined &&
+        this.stateMachine !== null &&
+        this.stateMachine.getState() === ConnectionState.RETRYING
+      ) {
+        const now: number = Date.now();
+        this.stateMachine.enterFailed(
+          this.activeCtrlGeneration,
+          'AUTO_RECONNECT_DISABLED',
+          '自动重连已关闭，已停止自动恢复，请手动重新连接。',
+          now
+        );
+        this.recoveryInProgress = false;
+        this.outageStartedMs = 0;
+        void this.pushNotificationUpdate();
+        if (this.onStatePushHook !== null) {
+          this.onStatePushHook();
+        }
+      }
     }
     this.persistRuntimePreferencePatch({
       autoReconnectEnabled: enabled
@@ -559,6 +598,27 @@ export class ConnectionController {
         enabled
       );
     }
+  }
+
+  public bumpConfigRevision(): void {
+    this.configRevision += 1;
+    if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
+      this.rebuildGate.cancelPendingRebuild('config_revision_changed');
+    }
+  }
+
+  public hasPendingConfirmedRebuild(): boolean {
+    return this.rebuildGate !== undefined && this.rebuildGate !== null && this.rebuildGate.hasPendingRebuild();
+  }
+
+  public getLastRebuildAbortReason(): string {
+    return this.rebuildGate !== undefined && this.rebuildGate !== null ? this.rebuildGate.getLastAbortReason() : '';
+  }
+
+  public cancelPendingConfirmedRebuild(reason: string): boolean {
+    return this.rebuildGate !== undefined && this.rebuildGate !== null
+      ? this.rebuildGate.cancelPendingRebuild(reason)
+      : false;
   }
 
   public setAllowBackgroundRun(enabled: boolean): void {
@@ -600,6 +660,7 @@ export class ConnectionController {
     this.lowPowerModeEnabled = lowPowerMode;
     this.userBaseMemLimitMb = lowPowerMode ? 32 : 40;
     this.autoReconnectEnabled = autoReconnectEnabled;
+    this.reconnectPolicy.setAutoReconnectEnabled(autoReconnectEnabled);
     this.allowBackgroundRun = allowBackgroundRun;
 
     return this.enqueueOp(async (): Promise<ConnectionStateSnapshot> => {
@@ -851,6 +912,10 @@ export class ConnectionController {
    * or altering saved profiles / split-tunnel settings.
    */
   public safeResetUnverifiedSession(reason: string = 'user_safe_reset_unverified'): Promise<ConnectionStateSnapshot> {
+    this.manuallyStoppedOrRevoked = true;
+    if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
+      this.rebuildGate.cancelPendingRebuild(`safe_reset:${reason}`);
+    }
     return this.enqueueOp(async (): Promise<ConnectionStateSnapshot> => {
       this.retryScheduler.cancel();
       this.connectWatchdog.cancel();
@@ -913,6 +978,10 @@ export class ConnectionController {
   }
 
   public stopSession(): Promise<ConnectionStateSnapshot> {
+    this.manuallyStoppedOrRevoked = true;
+    if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
+      this.rebuildGate.cancelPendingRebuild('user_manual_stop');
+    }
     return this.enqueueOp(() => this.stopSessionInternal('user_manual_stop', true));
   }
 
@@ -920,41 +989,32 @@ export class ConnectionController {
     return this.lastProfile !== null && this.lastDnsPolicy !== null && this.lastTunConfig !== null;
   }
 
+  /**
+   * Unified stop-confirmed reconnect entry for desktop widget / cold-start notification callers
+   * that supply an external launcher (e.g. Index.handleToggleConnection) using fresh persisted
+   * profile + confirmed split scope. NEVER invokes onReadyToLaunch until the old session is
+   * genuinely confirmed disconnected for the same (stopGeneration, ctrlGeneration, requestId).
+   */
+  public requestExternalConfirmedReconnect(
+    source: ConfirmedRebuildSource,
+    reason: string,
+    onReadyToLaunch: () => void
+  ): Promise<ConnectionStateSnapshot> {
+    return this.requestConfirmedRebuild(source, reason, onReadyToLaunch);
+  }
+
   public handleNotificationAction(action: string): Promise<ConnectionStateSnapshot> {
     if (action === 'disconnect') {
       this.telemetry.recordManualIntervention('notification_disconnect');
+      this.manuallyStoppedOrRevoked = true;
+      if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
+        this.rebuildGate.cancelPendingRebuild('notification_disconnect');
+      }
       return this.enqueueOp(() => this.stopSessionInternal('notification_disconnect', true));
     }
     if (action === 'reconnect') {
       this.telemetry.recordManualIntervention('notification_reconnect');
-      return this.enqueueOp(async (): Promise<ConnectionStateSnapshot> => {
-        if (
-          this.lastProfile === null ||
-          this.lastDnsPolicy === null ||
-          this.lastTunConfig === null
-        ) {
-          this.telemetry.recordMarker('notification_reconnect_needs_persisted_profile');
-          return this.stateMachine.getSnapshot();
-        }
-        this.lastRestartReason = 'notification_reconnect';
-        await this.stopSessionInternal('notification_reconnect', false);
-        return await this.startStage2SessionInternal(
-          this.lastProfile,
-          this.lastDnsPolicy,
-          this.lastTunConfig,
-          this.lastDefaultRoute,
-          this.lastDryRun,
-          false,
-          this.lastFormalMode,
-          this.lastScopeExpansionConfirmed,
-          this.lastSmartRouting ?? undefined,
-          this.lastConfirmedScopeFingerprint,
-          this.lastRequestedScopeSummary,
-          this.lastExtraOutbounds,
-          this.lastServiceNodeBindings,
-          this.lastEnforceCatalogPresetBundlesOnly
-        );
-      });
+      return this.requestConfirmedRebuild('notification_reconnect', 'notification_reconnect');
     }
     return Promise.resolve(this.stateMachine.getSnapshot());
   }
@@ -1448,6 +1508,9 @@ export class ConnectionController {
     if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
       this.reattachVerifier.dispose();
     }
+    if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
+      this.rebuildGate.cancelPendingRebuild('controller_disposed');
+    }
     this.onStatePushHook = null;
     this.probeService.setNetworkEventHook(null);
     this.probeService.unsubscribeExtensionState();
@@ -1525,10 +1588,27 @@ export class ConnectionController {
     requestedScopeSummary: string = '',
     extraOutbounds: Array<ExtraOutboundProfileEntry> = [],
     serviceNodeBindings: Array<string> = [],
-    enforceCatalogPresetBundlesOnly: boolean = false
+    enforceCatalogPresetBundlesOnly: boolean = false,
+    isConfirmedRebuild: boolean = false
   ): Promise<ConnectionStateSnapshot> {
+    if (
+      isConfirmedRebuild &&
+      this.stopVerifier !== undefined &&
+      this.stopVerifier !== null &&
+      this.stopVerifier.isPending()
+    ) {
+      this.telemetry.recordMarker('rebuild_refused_stop_still_pending');
+      return this.stateMachine.getSnapshot();
+    }
     this.retryScheduler.cancel();
     this.connectWatchdog.cancel();
+    if (!isConfirmedRebuild) {
+      this.manuallyStoppedOrRevoked = false;
+      this.configRevision += 1;
+      if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
+        this.rebuildGate.cancelPendingRebuild('superseded_by_new_start');
+      }
+    }
     if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
       this.stopVerifier.cancel();
     }
@@ -1802,10 +1882,15 @@ export class ConnectionController {
       this.reattachVerifier.cancel();
     }
     this.externalVerifyBaseline = null;
+    this.lastStopProbeSnapshot = null;
     const now: number = Date.now();
     const gen: number = this.stateMachine.getActiveGeneration();
     this.pendingStopReason = reason;
     if (clearDesire) {
+      this.manuallyStoppedOrRevoked = true;
+      if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
+        this.rebuildGate.cancelPendingRebuild(`manual_stop:${reason}`);
+      }
       this.reconnectPolicy.onUserManualStop();
       this.activeStage2Mode = false;
       this.activeRequestId = '';
@@ -1831,12 +1916,16 @@ export class ConnectionController {
     await this.pushNotificationUpdate();
 
     const vpnSnap: VpnProbeSnapshot = await this.probeService.stopVpnProbe();
+    this.lastStopProbeSnapshot = vpnSnap;
     const doneNow: number = Date.now();
     if (clearDesire && this.trafficHistoryStore !== null) {
       this.trafficHistoryStore.endActiveSession(doneNow, reason);
     }
     if (vpnSnap.phase === Stage1ProbePhase.ERROR) {
       const codeStr: string = vpnSnap.coreErrorCode ?? `VPN_${vpnSnap.lastErrorCode}`;
+      if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
+        this.rebuildGate.cancelPendingRebuild(`stop_error:${codeStr}`);
+      }
       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
         this.activeScopeTracker.clear();
       }
@@ -1894,11 +1983,31 @@ export class ConnectionController {
     clearDesire: boolean,
     reason: string
   ): void {
-    if (this.disposed || outcome.outcome === 'superseded') {
+    if (this.disposed) {
+      return;
+    }
+    const pendingBefore: PendingConfirmedRebuild | null =
+      this.rebuildGate !== undefined && this.rebuildGate !== null
+        ? this.rebuildGate.getPendingRebuild()
+        : null;
+    if (outcome.outcome === 'superseded') {
+      if (this.rebuildGate !== undefined && this.rebuildGate !== null && pendingBefore !== null) {
+        const supDec: RebuildGateDecision = this.rebuildGate.onStopVerificationSettled(
+          'superseded',
+          outcome.stopGeneration,
+          outcome.ctrlGeneration,
+          outcome.requestId,
+          this.buildRebuildPreStartGuards(pendingBefore.onReadyToLaunch !== undefined)
+        );
+        if (supDec.kind === 'abort') {
+          this.telemetry.recordMarker(`rebuild_aborted:${supDec.reason}`);
+        }
+      }
       return;
     }
     const curGen: number = this.stateMachine.getActiveGeneration();
     if (curGen !== outcome.ctrlGeneration) {
+      // Stale/late receipt from an older session: MUST NEVER trigger or corrupt a newer session!
       return;
     }
     const now: number = Date.now();
@@ -1918,6 +2027,18 @@ export class ConnectionController {
         this.telemetry.resetActiveSessionUptime();
       }
       this.pendingStopReason = '';
+
+      let rebuildDecision: RebuildGateDecision | null = null;
+      if (this.rebuildGate !== undefined && this.rebuildGate !== null && pendingBefore !== null) {
+        rebuildDecision = this.rebuildGate.onStopVerificationSettled(
+          'confirmed_stopped',
+          outcome.stopGeneration,
+          outcome.ctrlGeneration,
+          outcome.requestId,
+          this.buildRebuildPreStartGuards(pendingBefore.onReadyToLaunch !== undefined)
+        );
+      }
+
       if (clearDesire) {
         this.rateTracker.reset();
         if (this.trafficHistoryStore !== null) {
@@ -1930,10 +2051,37 @@ export class ConnectionController {
       if (this.onStatePushHook !== null) {
         this.onStatePushHook();
       }
+
+      if (rebuildDecision !== null) {
+        if (rebuildDecision.kind === 'launch_once' && rebuildDecision.pending !== null) {
+          const toLaunch: PendingConfirmedRebuild = rebuildDecision.pending;
+          this.telemetry.recordMarker(`rebuild_launching_after_stop_confirm:${toLaunch.source}:id=${toLaunch.rebuildId}`);
+          if (toLaunch.onReadyToLaunch !== undefined) {
+            toLaunch.onReadyToLaunch();
+          } else {
+            void this.enqueueOp(() => this.launchConfirmedRebuildIfStillValid(toLaunch));
+          }
+        } else if (rebuildDecision.kind === 'abort') {
+          this.telemetry.recordMarker(`rebuild_aborted:${rebuildDecision.reason}`);
+          this.recoveryInProgress = false;
+        }
+      }
       return;
     }
 
     if (outcome.outcome === 'explicit_failure' || outcome.outcome === 'timeout') {
+      if (this.rebuildGate !== undefined && this.rebuildGate !== null && pendingBefore !== null) {
+        const failDec: RebuildGateDecision = this.rebuildGate.onStopVerificationSettled(
+          outcome.outcome,
+          outcome.stopGeneration,
+          outcome.ctrlGeneration,
+          outcome.requestId,
+          this.buildRebuildPreStartGuards(pendingBefore.onReadyToLaunch !== undefined)
+        );
+        if (failDec.kind === 'abort') {
+          this.telemetry.recordMarker(`rebuild_aborted:${failDec.reason}`);
+        }
+      }
       if (outcome.outcome === 'timeout') {
         this.probeService.recordStopVerifyTimeout(
           outcome.stopGeneration,
@@ -1944,6 +2092,7 @@ export class ConnectionController {
       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
         this.activeScopeTracker.clear();
       }
+      this.recoveryInProgress = false;
       this.stateMachine.enterFailed(curGen, outcome.errorCode, outcome.errorMessage, now);
       this.telemetry.recordDisconnect(`stop_${outcome.outcome}:${outcome.errorCode}`, now, false);
       this.pendingStopReason = '';
@@ -1954,40 +2103,207 @@ export class ConnectionController {
     }
   }
 
-  private executeAutoRecovery(reason: string): Promise<ConnectionStateSnapshot> {
+  private buildRebuildPreStartGuards(forExternalCaller: boolean = false): RebuildPreStartGuards {
+    const scopeValid: boolean = forExternalCaller
+      ? true
+      : (this.lastTunConfig !== null &&
+        (this.lastTunConfig.splitMode !== SplitTunnelMode.ALLOW_LIST ||
+          this.lastTunConfig.splitBundleNames.length > 0));
+    const isConservativeBrowserOnly: boolean = this.lastTunConfig !== null &&
+      this.lastTunConfig.splitMode === SplitTunnelMode.ALLOW_LIST &&
+      this.lastTunConfig.splitBundleNames.length === 1 &&
+      this.lastTunConfig.splitBundleNames[0] === 'com.huawei.hmos.browser';
+    const scopeConfirmed: boolean = forExternalCaller
+      ? true
+      : (!this.lastFormalMode || this.lastScopeExpansionConfirmed || isConservativeBrowserOnly);
+    const autoRecOn: boolean = this.autoReconnectEnabled !== false &&
+      (typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+        ? this.reconnectPolicy.isAutoReconnectEnabled()
+        : true);
+    return {
+      disposed: this.disposed,
+      networkAvailable: this.reconnectPolicy.isNetworkAvailable(),
+      userDesiresConnected: forExternalCaller
+        ? !this.manuallyStoppedOrRevoked
+        : this.reconnectPolicy.isUserDesiringConnected(),
+      autoReconnectEnabled: autoRecOn,
+      scopeValid: scopeValid,
+      scopeConfirmed: scopeConfirmed,
+      currentConfigRevision: this.configRevision,
+      manuallyStoppedOrRevoked: this.manuallyStoppedOrRevoked
+    };
+  }
+
+  private requestConfirmedRebuild(
+    source: ConfirmedRebuildSource,
+    reason: string,
+    onReadyToLaunch?: () => void
+  ): Promise<ConnectionStateSnapshot> {
     return this.enqueueOp(async (): Promise<ConnectionStateSnapshot> => {
-      if (
-        this.disposed ||
-        !this.activeStage2Mode ||
-        this.autoReconnectEnabled === false ||
-        !this.reconnectPolicy.isUserDesiringConnected() ||
-        !this.reconnectPolicy.isNetworkAvailable() ||
-        this.lastProfile === null ||
-        this.lastDnsPolicy === null ||
-        this.lastTunConfig === null
-      ) {
+      const isAuto: boolean = source === 'auto_recovery';
+      const forExternal: boolean = onReadyToLaunch !== undefined;
+      if (this.disposed) {
         return this.stateMachine.getSnapshot();
       }
+      if (isAuto) {
+        if (
+          !this.activeStage2Mode ||
+          this.autoReconnectEnabled === false ||
+          (typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function' &&
+            !this.reconnectPolicy.isAutoReconnectEnabled()) ||
+          !this.reconnectPolicy.isUserDesiringConnected() ||
+          this.manuallyStoppedOrRevoked ||
+          !this.reconnectPolicy.isNetworkAvailable() ||
+          this.lastProfile === null ||
+          this.lastDnsPolicy === null ||
+          this.lastTunConfig === null
+        ) {
+          this.telemetry.recordMarker(`rebuild_skipped_pre_stop:${reason}`);
+          return this.stateMachine.getSnapshot();
+        }
+      } else {
+        if (!forExternal && !this.hasActiveReconnectContext()) {
+          this.telemetry.recordMarker('notification_reconnect_needs_persisted_profile');
+          return this.stateMachine.getSnapshot();
+        }
+        // Explicit user-initiated reconnect from notification/widget clears prior manual-stop flag
+        this.manuallyStoppedOrRevoked = false;
+        if (!forExternal && !this.reconnectPolicy.isUserDesiringConnected()) {
+          this.reconnectPolicy.onUserStartRequested();
+        }
+      }
+
+      const expectedCfgRev: number = this.configRevision;
       this.lastRestartReason = reason;
-      this.telemetry.recordReconnectAttempt();
-      await this.stopSessionInternal(`recovery_preclean:${reason}`, false);
-      return await this.startStage2SessionInternal(
-        this.lastProfile,
-        this.lastDnsPolicy,
-        this.lastTunConfig,
-        this.lastDefaultRoute,
-        this.lastDryRun,
-        true,
-        this.lastFormalMode,
-        this.lastScopeExpansionConfirmed,
-        this.lastSmartRouting ?? undefined,
-        this.lastConfirmedScopeFingerprint ?? '',
-        this.lastRequestedScopeSummary ?? '',
-        this.lastExtraOutbounds,
-        this.lastServiceNodeBindings,
-        this.lastEnforceCatalogPresetBundlesOnly
-      );
+
+      // Check whether there is an active or stopping old session that MUST be confirmed stopped first
+      const curState: ConnectionState = this.stateMachine.getState();
+      const needsStopFirst: boolean =
+        curState === ConnectionState.CONNECTED ||
+        curState === ConnectionState.CONNECTING ||
+        curState === ConnectionState.RETRYING ||
+        curState === ConnectionState.DISCONNECTING ||
+        (this.stopVerifier !== undefined && this.stopVerifier !== null && this.stopVerifier.isPending());
+
+      if (!needsStopFirst) {
+        const preGuardErr: string = RebuildGateCoordinator.checkPreStartGuards(
+          isAuto,
+          expectedCfgRev,
+          this.buildRebuildPreStartGuards(forExternal)
+        );
+        if (preGuardErr.length > 0) {
+          this.telemetry.recordMarker(`rebuild_aborted_idle:${preGuardErr}`);
+          return this.stateMachine.getSnapshot();
+        }
+        if (isAuto) {
+          this.telemetry.recordReconnectAttempt();
+        }
+        if (onReadyToLaunch !== undefined) {
+          onReadyToLaunch();
+          return this.stateMachine.getSnapshot();
+        }
+        return await this.launchConfirmedRebuildInternal(isAuto);
+      }
+
+      // Count auto-recovery attempt ONCE at the unified gate (no duplicate counting on stop+start!)
+      if (isAuto) {
+        this.telemetry.recordReconnectAttempt();
+      }
+
+      const stopReason: string = isAuto ? `recovery_preclean:${reason}` : reason;
+      const stopCtrlGen: number = this.stateMachine.getActiveGeneration();
+      await this.stopSessionInternal(stopReason, false);
+      const stopSnap: VpnProbeSnapshot | null = this.lastStopProbeSnapshot;
+
+      if (stopSnap === null || stopSnap.phase === Stage1ProbePhase.ERROR) {
+        this.telemetry.recordMarker(`rebuild_aborted:stop_error:${source}`);
+        this.recoveryInProgress = false;
+        return this.stateMachine.getSnapshot();
+      }
+
+      if (stopSnap.phase === Stage1ProbePhase.IDLE) {
+        // Immediate OS confirmation -> re-verify ALL live guards before allowing ONE rebuild!
+        const postGuardErr: string = RebuildGateCoordinator.checkPreStartGuards(
+          isAuto,
+          expectedCfgRev,
+          this.buildRebuildPreStartGuards(forExternal)
+        );
+        if (postGuardErr.length > 0) {
+          this.telemetry.recordMarker(`rebuild_aborted_after_immediate_stop:${postGuardErr}`);
+          this.recoveryInProgress = false;
+          return this.stateMachine.getSnapshot();
+        }
+        if (onReadyToLaunch !== undefined) {
+          onReadyToLaunch();
+          return this.stateMachine.getSnapshot();
+        }
+        return await this.launchConfirmedRebuildInternal(isAuto);
+      }
+
+      // Delayed OS release (Stage1ProbePhase.STOPPING): arm non-blocking rebuild gate and RELEASE
+      // enqueueOp immediately so manual disconnect / cancel / revoke can preempt without deadlock!
+      if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
+        const pending: PendingConfirmedRebuild = this.rebuildGate.armPendingRebuild(
+          source,
+          reason,
+          stopSnap.generation,
+          stopCtrlGen,
+          stopSnap.requestId,
+          expectedCfgRev,
+          Date.now(),
+          onReadyToLaunch
+        );
+        this.telemetry.recordMarker(
+          `rebuild_waiting_stop_confirm:${source}:id=${pending.rebuildId}:stopGen=${stopSnap.generation}:req=${stopSnap.requestId}`
+        );
+      }
+      return this.stateMachine.getSnapshot();
     });
+  }
+
+  private async launchConfirmedRebuildIfStillValid(pending: PendingConfirmedRebuild): Promise<ConnectionStateSnapshot> {
+    const guardErr: string = RebuildGateCoordinator.checkPreStartGuards(
+      pending.requireAutoReconnectEnabled,
+      pending.configRevision,
+      this.buildRebuildPreStartGuards(false)
+    );
+    if (guardErr.length > 0) {
+      this.telemetry.recordMarker(`rebuild_aborted_before_launch:${guardErr}`);
+      this.recoveryInProgress = false;
+      return this.stateMachine.getSnapshot();
+    }
+    return await this.launchConfirmedRebuildInternal(pending.source === 'auto_recovery');
+  }
+
+  private async launchConfirmedRebuildInternal(isAutoRecovery: boolean): Promise<ConnectionStateSnapshot> {
+    if (
+      this.lastProfile === null ||
+      this.lastDnsPolicy === null ||
+      this.lastTunConfig === null
+    ) {
+      return this.stateMachine.getSnapshot();
+    }
+    return await this.startStage2SessionInternal(
+      this.lastProfile,
+      this.lastDnsPolicy,
+      this.lastTunConfig,
+      this.lastDefaultRoute,
+      this.lastDryRun,
+      isAutoRecovery,
+      this.lastFormalMode,
+      this.lastScopeExpansionConfirmed,
+      this.lastSmartRouting ?? undefined,
+      this.lastConfirmedScopeFingerprint ?? '',
+      this.lastRequestedScopeSummary ?? '',
+      this.lastExtraOutbounds,
+      this.lastServiceNodeBindings,
+      this.lastEnforceCatalogPresetBundlesOnly,
+      true
+    );
+  }
+
+  private executeAutoRecovery(reason: string): Promise<ConnectionStateSnapshot> {
+    return this.requestConfirmedRebuild('auto_recovery', reason);
   }
 
   private async handleSuspectedFakeConnection(summary: string, errStatus: string): Promise<void> {
@@ -1999,11 +2315,15 @@ export class ConnectionController {
 
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
     this.lastRestartReason = `fake_conn:${errStatus}`;
+    const autoRecEnabled: boolean = this.autoReconnectEnabled !== false &&
+      (typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+        ? this.reconnectPolicy.isAutoReconnectEnabled()
+        : true);
 
     // When VPN Extension is alive, delegate L1(outbound reset) -> L2(core restart) -> L3(TUN rebuild) to Extension!
     // CRITICAL: Inspect write result BEFORE transitioning to RETRYING so failed command delivery NEVER fakes recovery!
     if (extSnap.extensionAlive) {
-      if (!this.reconnectPolicy.isAutoReconnectEnabled()) {
+      if (!autoRecEnabled) {
         this.telemetry.recordMarker(`fake_conn_recovery_suppressed_auto_reconnect_off:${errStatus}`);
         return;
       }
@@ -2036,9 +2356,21 @@ export class ConnectionController {
       return;
     }
 
-    // Fallback when Extension is no longer alive: bounded UI-level relaunch under ReconnectPolicy budget
-    const directive: RecoveryDirective = this.reconnectPolicy.onCoreError(`FAKE_${errStatus}`, true);
+    // Fallback when Extension is no longer alive: NEVER enter RETRYING or count retries if auto-reconnect is OFF!
     const gen: number = this.activeCtrlGeneration;
+    if (!autoRecEnabled) {
+      this.retryScheduler.cancel();
+      this.telemetry.recordMarker(`fake_conn_manual_required_auto_reconnect_off:${errStatus}`);
+      this.stateMachine.enterFailed(
+        gen,
+        `FAKE_${errStatus}`,
+        '自动重连已关闭，连接已中断，请手动重新连接。',
+        now
+      );
+      await this.pushNotificationUpdate();
+      return;
+    }
+    const directive: RecoveryDirective = this.reconnectPolicy.onCoreError(`FAKE_${errStatus}`, true);
     if (directive.action === 'SCHEDULE_RETRY') {
       this.stateMachine.enterRetrying(gen, directive.reason, `FAKE_${errStatus}`, summary, now);
       this.scheduleBoundedRetry(directive.delayMs, `fake_connection_recovery:${errStatus}`);
@@ -2049,14 +2381,24 @@ export class ConnectionController {
   }
 
   private scheduleBoundedRetry(delayMs: number, reason: string): void {
-    if (delayMs < 0 || this.disposed || !this.reconnectPolicy.isNetworkAvailable()) {
+    const autoRecEnabled: boolean = this.autoReconnectEnabled !== false &&
+      (typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+        ? this.reconnectPolicy.isAutoReconnectEnabled()
+        : true);
+    if (delayMs < 0 || this.disposed || !autoRecEnabled || !this.reconnectPolicy.isNetworkAvailable()) {
       this.retryScheduler.cancel();
       return;
     }
     const expectedGen: number = this.activeCtrlGeneration;
     this.retryScheduler.schedule(expectedGen, delayMs, () => {
+      const stillAutoRec: boolean = this.autoReconnectEnabled !== false &&
+        (typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+          ? this.reconnectPolicy.isAutoReconnectEnabled()
+          : true);
       if (
         !this.disposed &&
+        stillAutoRec &&
+        !this.manuallyStoppedOrRevoked &&
         expectedGen === this.activeCtrlGeneration &&
         this.reconnectPolicy.isUserDesiringConnected() &&
         this.reconnectPolicy.isNetworkAvailable()
@@ -2415,6 +2757,10 @@ export class ConnectionController {
       }
       this.connectWatchdog.cancel();
       this.retryScheduler.cancel();
+      this.manuallyStoppedOrRevoked = true;
+      if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
+        this.rebuildGate.cancelPendingRebuild('auth_denied');
+      }
       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
         this.activeScopeTracker.clear();
       }
@@ -2461,25 +2807,49 @@ export class ConnectionController {
         errCode === 'ERR_ALLOW_LIST_EMPTY';
       const recoverable: boolean = !nonRecoverable;
 
-      const errMsg: string = vpnSnap.lastErrorMessage.length > 0
+      const baseErrMsg: string = vpnSnap.lastErrorMessage.length > 0
         ? vpnSnap.lastErrorMessage
         : (extSnap.lastErrorMessage.length > 0 ? extSnap.lastErrorMessage : '连接恢复已终止，需要人工检查后重新连接');
+
+      const autoRecEnabled: boolean = this.autoReconnectEnabled !== false &&
+        (typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+          ? this.reconnectPolicy.isAutoReconnectEnabled()
+          : true);
+
+      if (!autoRecEnabled) {
+        this.retryScheduler.cancel();
+        if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
+          this.rebuildGate.cancelAutoRecoveryOnly('auto_reconnect_disabled');
+        }
+        if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+          this.activeScopeTracker.clear();
+        }
+        this.telemetry.recordDisconnect(`error_manual_required:${errCode}`, now, false);
+        this.stateMachine.enterFailed(
+          gen,
+          errCode,
+          `${baseErrMsg}（自动重连已关闭，请手动重新连接）`,
+          now
+        );
+        return;
+      }
 
       const directive: RecoveryDirective = this.reconnectPolicy.onCoreError(errCode, recoverable);
       if (directive.action === 'SCHEDULE_RETRY') {
         if (this.outageStartedMs === 0) {
           this.outageStartedMs = now;
         }
-        this.telemetry.recordReconnectAttempt();
-        this.stateMachine.enterRetrying(gen, directive.reason, errCode, errMsg, now);
+        // NOTE: Do NOT call recordReconnectAttempt() here — requestConfirmedRebuild('auto_recovery')
+        // records it ONCE when the actual recovery attempt executes (eliminates double-counting!).
+        this.stateMachine.enterRetrying(gen, directive.reason, errCode, baseErrMsg, now);
         this.scheduleBoundedRetry(directive.delayMs, `core_error:${errCode}`);
       } else {
         this.retryScheduler.cancel();
         if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
-        this.activeScopeTracker.clear();
-      }
+          this.activeScopeTracker.clear();
+        }
         this.telemetry.recordDisconnect(`error:${errCode}`, now, recoverable);
-        this.stateMachine.enterFailed(gen, errCode, errMsg, now);
+        this.stateMachine.enterFailed(gen, errCode, baseErrMsg, now);
       }
       return;
     }
@@ -2668,6 +3038,10 @@ export class ConnectionController {
 
     // Silent OS VPN disappearance (system revocation, abnormal exit, or NO_VPN cleared stale session)
     if (externalNoVpnTermination) {
+      this.manuallyStoppedOrRevoked = true;
+      if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
+        this.rebuildGate.cancelPendingRebuild('os_vpn_revoked_or_ended');
+      }
       if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
         this.reattachVerifier.cancel();
       }
@@ -2741,6 +3115,23 @@ export class ConnectionController {
         this.outageStartedMs = now;
       }
       this.telemetry.recordServiceReclaim(now);
+      const autoRecEnabled: boolean = this.autoReconnectEnabled !== false &&
+        (typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+          ? this.reconnectPolicy.isAutoReconnectEnabled()
+          : true);
+      if (!autoRecEnabled) {
+        this.retryScheduler.cancel();
+        if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
+          this.rebuildGate.cancelAutoRecoveryOnly('auto_reconnect_disabled');
+        }
+        this.stateMachine.enterFailed(
+          gen,
+          'SERVICE_RECLAIMED',
+          '自动重连已关闭，系统回收后台服务后已断开，请手动重新连接。',
+          now
+        );
+        return;
+      }
       const reclaimDir: RecoveryDirective = this.reconnectPolicy.onServiceReclaimed();
       if (reclaimDir.action === 'PAUSE_OFFLINE') {
         this.retryScheduler.cancel();

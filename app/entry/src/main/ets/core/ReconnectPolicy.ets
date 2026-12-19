@@ -25,6 +25,7 @@ export interface PowerTuningRecommendation {
 
 export class ReconnectPolicy {
   private userDesiresConnected: boolean = false;
+  private autoReconnectEnabled: boolean = true;
   private networkAvailable: boolean = true;
   private currentBearer: string = 'UNKNOWN';
   private currentNetId: number = 0;
@@ -44,6 +45,18 @@ export class ReconnectPolicy {
     return this.userDesiresConnected;
   }
 
+  public isAutoReconnectEnabled(): boolean {
+    return this.autoReconnectEnabled;
+  }
+
+  public setAutoReconnectEnabled(enabled: boolean): void {
+    this.autoReconnectEnabled = enabled;
+    if (!enabled) {
+      this.waitingForNetwork = false;
+      this.attemptCount = 0;
+    }
+  }
+
   public isNetworkAvailable(): boolean {
     return this.networkAvailable;
   }
@@ -60,12 +73,14 @@ export class ReconnectPolicy {
     this.userDesiresConnected = true;
     this.attemptCount = 0;
     if (!this.networkAvailable) {
-      this.waitingForNetwork = true;
+      this.waitingForNetwork = this.autoReconnectEnabled;
       return {
         action: 'PAUSE_OFFLINE',
         delayMs: -1,
         attempt: 0,
-        reason: 'Offline now; suspending connection until system reports netAvailable (zero polling).'
+        reason: this.autoReconnectEnabled
+          ? 'Offline now; suspending connection until system reports netAvailable (zero polling).'
+          : 'Offline now and auto-reconnect is disabled; please reconnect manually once online.'
       };
     }
     this.waitingForNetwork = false;
@@ -119,6 +134,15 @@ export class ReconnectPolicy {
       };
     }
     if (!this.networkAvailable) {
+      if (!this.autoReconnectEnabled) {
+        this.waitingForNetwork = false;
+        return {
+          action: 'NONE',
+          delayMs: -1,
+          attempt: 0,
+          reason: 'Physical network lost while auto-reconnect is disabled; keeping existing session without entering RETRYING.'
+        };
+      }
       this.waitingForNetwork = true;
       return {
         action: 'PAUSE_OFFLINE',
@@ -153,6 +177,14 @@ export class ReconnectPolicy {
     if (this.waitingForNetwork) {
       this.waitingForNetwork = false;
       this.attemptCount = 0;
+      if (!this.autoReconnectEnabled) {
+        return {
+          action: 'NONE',
+          delayMs: -1,
+          attempt: 0,
+          reason: 'Network restored while auto-reconnect is disabled; waiting for manual user reconnect.'
+        };
+      }
       return {
         action: 'START_CONNECT',
         delayMs: 0,
@@ -207,6 +239,16 @@ export class ReconnectPolicy {
         reason: 'Error occurred while disconnected.'
       };
     }
+    if (!this.autoReconnectEnabled) {
+      this.waitingForNetwork = false;
+      this.attemptCount = 0;
+      return {
+        action: 'FAIL_EXHAUSTED',
+        delayMs: -1,
+        attempt: 0,
+        reason: '自动重连已关闭，连接已中断，请手动重新连接。'
+      };
+    }
     if (!recoverable ||
       errorCode === 'ERR_CORE_NOT_LINKED' ||
       errorCode === 'CORE_LIBRARY_UNAVAILABLE' ||
@@ -256,6 +298,16 @@ export class ReconnectPolicy {
         delayMs: -1,
         attempt: 0,
         reason: 'Extension reclaimed while disconnected.'
+      };
+    }
+    if (!this.autoReconnectEnabled) {
+      this.waitingForNetwork = false;
+      this.attemptCount = 0;
+      return {
+        action: 'FAIL_EXHAUSTED',
+        delayMs: -1,
+        attempt: 0,
+        reason: '自动重连已关闭，系统回收后台服务后已断开，请手动重新连接。'
       };
     }
     if (!this.networkAvailable) {
