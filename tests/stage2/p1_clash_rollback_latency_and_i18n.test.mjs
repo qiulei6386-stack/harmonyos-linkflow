@@ -714,9 +714,12 @@ describe('P1 #8b: Complete 3-Locale LocaleManager & 4-Locale string.json Parity 
     assert.deepEqual(keysEn, keysHans, 'en and zh-Hans must have identical keys');
 
     const cjkRegex = /[\u4e00-\u9fff]/;
+    const autonymKeys = new Set(['languageLabelZhHans', 'languageLabelZhHant']);
     for (const k of keysEn) {
       assert.ok(typeof en[k] === 'string' && en[k].trim().length > 0, `en.${k} must be non-empty`);
-      assert.equal(cjkRegex.test(en[k]), false, `en.${k} must not contain CJK characters: ${en[k]}`);
+      if (!autonymKeys.has(k)) {
+        assert.equal(cjkRegex.test(en[k]), false, `en.${k} must not contain CJK characters: ${en[k]}`);
+      }
     }
     for (const k of keysHant) {
       assert.ok(typeof zhHant[k] === 'string' && zhHant[k].trim().length > 0, `zh-Hant.${k} must be non-empty`);

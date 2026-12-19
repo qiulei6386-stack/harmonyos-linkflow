@@ -2971,7 +2971,7 @@ export class ConnectionController {
       ) {
         return this.stateMachine.getSnapshot();
       }
-      this.telemetry.recordReconnectAttempt(reason, Date.now());
+      this.telemetry.recordReconnectAttempt();
       await this.stopSessionInternal(`preclean_before_recovery:${reason}`, false);
       return await this.startStage2SessionInternal(
         this.lastProfile,
