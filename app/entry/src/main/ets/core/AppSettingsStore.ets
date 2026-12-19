@@ -223,8 +223,59 @@ export class AppSettingsStore {
     return true;
   }
 
+  public static analyzeRestoreRuntimeSync(
+    priorSettings: AppSettingsDocument,
+    nextSettings: AppSettingsDocument,
+    isSessionActive: boolean,
+    hasPendingSplitChanges: boolean,
+    requiresScopeConfirmation: boolean
+  ): RestoreRuntimeSyncPlan {
+    const immediateSyncFields: Array<string> = [
+      'allowBackgroundRun',
+      'lowPowerModeEnabled',
+      'autoReconnectOnNetworkSwitch',
+      'allowFreeOsMemoryOnDrop',
+      'themePreference',
+      'languagePreference'
+    ];
+    const deferredReconnectFields: Array<string> = [];
+    if (isSessionActive) {
+      if (priorSettings.mtu !== nextSettings.mtu) {
+        deferredReconnectFields.push('mtu');
+      }
+      if (hasPendingSplitChanges) {
+        deferredReconnectFields.push('split_scope');
+      }
+    }
+    const needsReconnectNotice: boolean = isSessionActive &&
+      (deferredReconnectFields.length > 0 || requiresScopeConfirmation);
+    let reconnectNoticeZh: string = '';
+    if (needsReconnectNotice && requiresScopeConfirmation) {
+      reconnectNoticeZh = '已同步可即时生效的设置（未自动断开当前连接）；恢复的分流范围或 MTU 需先确认范围并重新连接后生效，不会自动确认扩大范围。';
+    } else if (needsReconnectNotice) {
+      reconnectNoticeZh = '已同步可即时生效的设置（未自动断开当前连接）；分流范围或 MTU 改动需重新连接后生效。';
+    } else if (requiresScopeConfirmation) {
+      reconnectNoticeZh = '恢复的分流范围超出默认设置，请先前往分流页确认后再连接（不会自动确认扩大范围）。';
+    }
+    return {
+      immediateSyncFields: immediateSyncFields,
+      deferredReconnectFields: deferredReconnectFields,
+      needsReconnectNotice: needsReconnectNotice,
+      requiresScopeConfirmationNotice: requiresScopeConfirmation,
+      reconnectNoticeZh: reconnectNoticeZh
+    };
+  }
+
   private persist(): boolean {
     this.state.updatedAtMs = Date.now();
     return this.storage.writeTextAtomic(SETTINGS_STORAGE_KEY, JSON.stringify(this.state, null, 2));
   }
+}
+
+export interface RestoreRuntimeSyncPlan {
+  immediateSyncFields: Array<string>;
+  deferredReconnectFields: Array<string>;
+  needsReconnectNotice: boolean;
+  requiresScopeConfirmationNotice: boolean;
+  reconnectNoticeZh: string;
 }

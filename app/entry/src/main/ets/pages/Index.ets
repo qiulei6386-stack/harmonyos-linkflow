@@ -7,7 +7,12 @@ import {
 import type { Ipv6TunnelCoverageState, PowerSnapshot, ProbeEvent, VpnProbeSnapshot } from '../common/ProbeModels';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import { AppSettingsStore } from '../core/AppSettingsStore';
-import type { AppSettingsDocument, AppThemeMode, AppThemePreference } from '../core/AppSettingsStore';
+import type {
+  AppSettingsDocument,
+  AppThemeMode,
+  AppThemePreference,
+  RestoreRuntimeSyncPlan
+} from '../core/AppSettingsStore';
 import { BatchLatencyTestCoordinator, LatencyCancelToken } from '../core/BatchLatencyTestCoordinator';
 import type {
   BatchLatencyItemResult,
@@ -2797,6 +2802,25 @@ struct Index {
     }
   }
 
+  private applySettingsSnapshotToRuntime(
+    snap: AppSettingsDocument,
+    forceQuickSurface: boolean = true
+  ): void {
+    this.settingsSnap = snap;
+    EntryAbility.applyThemePreference(snap.themePreference, this.systemIsDarkMode);
+    if (this.controller !== null) {
+      this.controller.setAllowBackgroundRun(snap.allowBackgroundRun);
+      this.controller.setLowPowerMode(snap.lowPowerModeEnabled);
+      this.controller.setAutoReconnectEnabled(snap.autoReconnectOnNetworkSwitch);
+      this.controller.setAllowFreeOsMemoryOnDrop(snap.allowFreeOsMemoryOnDrop);
+      this.controller.setDisplayLocale(this.getResolvedLocale());
+    }
+    this.refreshSplitView();
+    this.syncRuntimeAndRefreshUi();
+    this.ensureForegroundDisplayTimerState();
+    this.updateQuickSurfaceStatusText(forceQuickSurface);
+  }
+
   private handleConfirmEncryptedRestore(choices: Array<BackupMissingNodeResolutionChoice>): void {
     if (
       this.backupBusy ||
@@ -2814,6 +2838,9 @@ struct Index {
     const priorSettings: AppSettingsDocument = settingsStore.getSnapshot();
     const priorSplit: SplitEditableSnapshot = splitStore.captureEditableSnapshot();
     const expectedHash: string = preview.liveBaselineHash !== undefined ? preview.liveBaselineHash : '';
+    const wasSessionActive: boolean = this.connState === ConnectionState.CONNECTED ||
+      this.connState === ConnectionState.CONNECTING ||
+      this.connState === ConnectionState.RETRYING;
     const res: BackupRestoreApplyResult = EncryptedBackupService.applyRestoreWithResolutions(
       preview.payload,
       choices,
@@ -2843,19 +2870,30 @@ struct Index {
     }
     this.backupRestorePreview = null;
     if (res.ok) {
-      this.settingsSnap = settingsStore.getSnapshot();
-      EntryAbility.applyThemePreference(this.settingsSnap.themePreference, this.systemIsDarkMode);
+      const restoredSettings: AppSettingsDocument = settingsStore.getSnapshot();
       if (this.controller !== null) {
-        this.controller.setDisplayLocale(this.getResolvedLocale());
+        this.controller.bumpConfigRevision();
       }
-      this.refreshSplitView();
-      this.syncRuntimeAndRefreshUi();
-      this.backupStatusText = res.summaryZh;
+      // Reapply all immediate runtime preferences (allowBackgroundRun, lowPower, autoReconnect,
+      // theme, locale, notification, desktop widgets) WITHOUT auto-disconnecting or auto-confirming scope.
+      this.applySettingsSnapshotToRuntime(restoredSettings, true);
+      const syncPlan: RestoreRuntimeSyncPlan = AppSettingsStore.analyzeRestoreRuntimeSync(
+        priorSettings,
+        restoredSettings,
+        wasSessionActive,
+        this.scopeSyncStatus.hasPendingChanges,
+        this.splitResolution.requiresScopeConfirmation
+      );
+      const finalSummary: string = syncPlan.reconnectNoticeZh.length > 0
+        ? `${res.summaryZh} ${syncPlan.reconnectNoticeZh}`
+        : res.summaryZh;
+      this.backupStatusText = finalSummary;
       this.backupStatusIsError = false;
-      this.settingsFeedbackText = res.summaryZh;
+      this.settingsFeedbackText = finalSummary;
     } else {
-      this.settingsSnap = settingsStore.getSnapshot();
-      this.refreshSplitView();
+      // Failure / rollback MUST also resync theme, locale, controller runtime prefs, notification & widgets!
+      const rolledBackSettings: AppSettingsDocument = settingsStore.getSnapshot();
+      this.applySettingsSnapshotToRuntime(rolledBackSettings, true);
       this.backupStatusText = res.rollbackPartialFailure
         ? `警告：${res.errorMessage}`
         : res.errorMessage;

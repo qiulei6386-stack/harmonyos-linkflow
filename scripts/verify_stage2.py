@@ -559,6 +559,7 @@ def main() -> int:
         "p0_stop_confirmed_rebuild_and_autoreconnect.test.mjs",
         "p1_route_pack_and_ipv6_truth.test.mjs",
         "p1_verify_connection_and_external_flow.test.mjs",
+        "p1_backup_restore_runtime_sync.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():
