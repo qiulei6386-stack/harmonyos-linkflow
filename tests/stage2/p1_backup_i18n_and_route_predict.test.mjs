@@ -37,12 +37,18 @@ class MemoryStorage {
     return this.map.has(key) ? this.map.get(key) : null;
   }
   writeText(key, value) {
+    return this.writeTextAtomic(key, value);
+  }
+  writeTextAtomic(key, value) {
     this.map.set(key, value);
     return true;
   }
-  remove(key) {
+  deleteKey(key) {
     this.map.delete(key);
     return true;
+  }
+  remove(key) {
+    return this.deleteKey(key);
   }
 }
 

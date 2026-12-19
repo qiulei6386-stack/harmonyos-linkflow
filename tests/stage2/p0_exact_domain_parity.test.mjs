@@ -369,11 +369,11 @@ describe('P0 #1: Typed exact-domain (DOMAIN) cross-process parity, editing, roll
 
     const settingsStore = new AppSettingsStoreMod.AppSettingsStore(new MemoryStorage());
     const backupSvc = new EncryptedBackupServiceMod.EncryptedBackupService(makeNodeCrypto());
-    const exp = backupSvc.exportEncryptedBackup('StrongPass!2026', settingsStore.getDocument(), store.captureEditableSnapshot(), [], 1000);
+    const exp = backupSvc.exportEncryptedBackup('StrongPass!2026', settingsStore.getSnapshot(), store.captureEditableSnapshot(), [], 1000);
     assert.equal(exp.ok, true);
 
     const freshSplit = new SplitTunnelStoreMod.SplitTunnelStore(new MemoryStorage());
-    const preview = backupSvc.previewEncryptedRestore(exp.envelopeJson, 'StrongPass!2026', settingsStore.getDocument(), freshSplit.captureEditableSnapshot(), []);
+    const preview = backupSvc.previewEncryptedRestore(exp.envelopeJson, 'StrongPass!2026', settingsStore.getSnapshot(), freshSplit.captureEditableSnapshot(), []);
     assert.equal(preview.ok, true);
     assert.equal(preview.requiresLocalScopeReconfirmation, true);
     assert.deepEqual(preview.payload.splitConfig.userProxyExactDomains, ['only-host.proxy.example']);

@@ -107,6 +107,7 @@ before(async () => {
     'core/ConnectionController.ets',
     [
       'enqueueOp',
+      'isAutoReconnectEnabled',
       'isManuallyStoppedOrRevoked',
       'clearControlledRebuildStop',
       'isMatchingControlledRebuildStop',
@@ -221,6 +222,10 @@ function createWiredController(opts = {}) {
   ctrl.rearmExtensionCommonEvent = () => {};
   ctrl.syncRuntimePreferencesToBridge = () => {};
   ctrl.ensureRuntimePreferencesSynced = () => {};
+  ctrl.ingestExtensionMetrics = () => {};
+  ctrl.reconcilePendingRecoveryReceipt = () => {};
+  ctrl.scheduleBoundedRetry = () => {};
+  ctrl.syncObservedExtensionGeneration = () => {};
 
   if (opts.startConnected) {
     const g = sm.beginConnecting('req_10', 'connect', 1000);

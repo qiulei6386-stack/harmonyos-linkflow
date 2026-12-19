@@ -77,6 +77,9 @@ class CountingFailingStorage {
     return this.map.has(key) ? this.map.get(key) : null;
   }
   writeText(key, value) {
+    return this.writeTextAtomic(key, value);
+  }
+  writeTextAtomic(key, value) {
     this.writeCount += 1;
     if (this.failWrites) {
       return false;
@@ -84,9 +87,12 @@ class CountingFailingStorage {
     this.map.set(key, value);
     return true;
   }
-  remove(key) {
+  deleteKey(key) {
     this.map.delete(key);
     return true;
+  }
+  remove(key) {
+    return this.deleteKey(key);
   }
 }
 
@@ -282,7 +288,7 @@ describe('P0 #3: Deleted-node service cleanup & single-persist atomic transactio
     // 1. Bind YouTube to node-B, then make a manual preset edit so preManualPresetSnapshot captures node-B!
     assert.equal(store.setAppTargetNode('cand_027_youtube', 'node-B', 'JP-B', SELF_BUNDLE, true).ok, true);
     assert.equal(store.toggleManualPresetApp('cand_133_zhuoyitong', true, false, SELF_BUNDLE).ok, true);
-    assert.equal(store.hasManualPresetUndo(), true);
+    assert.equal(store.hasPreManualPresetSnapshot(), true);
 
     // 2. Rebind active YouTube to node-A -> active store no longer references node-B, ONLY preManualPresetSnapshot does!
     assert.equal(store.setAppTargetNode('cand_027_youtube', 'node-A', 'SG-A', SELF_BUNDLE, true).ok, true);
@@ -302,13 +308,13 @@ describe('P0 #3: Deleted-node service cleanup & single-persist atomic transactio
     storage.failWrites = true;
     const failUndo = store.revertManualPresetChanges(SELF_BUNDLE);
     assert.equal(failUndo.ok, false, 'revertManualPresetChanges MUST NOT claim ok=true on persist failure');
-    assert.equal(store.hasManualPresetUndo(), true, 'undo snapshot MUST be preserved for retry when persist fails');
+    assert.equal(store.hasPreManualPresetSnapshot(), true, 'undo snapshot MUST be preserved for retry when persist fails');
 
     // 5. Retry undo after storage recovers -> succeeds cleanly and NEVER resurrects deleted node-B!
     storage.failWrites = false;
     const okUndo = store.revertManualPresetChanges(SELF_BUNDLE);
     assert.equal(okUndo.ok, true);
-    assert.equal(store.hasManualPresetUndo(), false);
+    assert.equal(store.hasPreManualPresetSnapshot(), false);
     const snapAfterUndo = store.captureEditableSnapshot();
     assert.equal(
       snapAfterUndo.serviceNodeOverrides.some((o) => o.profileId === 'node-B'),

@@ -39,12 +39,18 @@ class MemoryStorage {
     return this.map.has(key) ? this.map.get(key) : null;
   }
   writeText(key, value) {
+    return this.writeTextAtomic(key, value);
+  }
+  writeTextAtomic(key, value) {
     this.map.set(key, value);
     return true;
   }
-  remove(key) {
+  deleteKey(key) {
     this.map.delete(key);
     return true;
+  }
+  remove(key) {
+    return this.deleteKey(key);
   }
 }
 
@@ -193,6 +199,7 @@ before(async () => {
       VpnDestroyResult: ProbeModels.VpnDestroyResult,
       VPN_EVENT_CODE_RECOVERY: 3006,
       RuntimeCommandQueue: RuntimeQueueMod.RuntimeCommandQueue,
+      NativeCoreAdapter: { notifyNetworkChange: () => ({ ok: true }) },
       MAX_HANDLED_ONESHOT_KEYS: 64
     }
   );
@@ -269,6 +276,7 @@ function createRealExtensionInstance(bridge, gen, overrides = {}) {
     lastFailureReason: ''
   });
   ext.syncRuntimePreferencesFromBridge = () => false;
+  ext.reevaluateExtensionPowerPolicy = () => {};
   ext.recordEvent = () => {};
   ext.publishStateEvent = () => {};
   ext.saveExtensionSnapshot = (snap) => {
@@ -428,7 +436,7 @@ describe('P0 #1 & #4: Real Extension lastCommandReceipts serialization, UI singl
       const bridge = globalThis.__linkflowCreateRealDiskBridge();
       const sm = new StateMachineMod.ConnectionStateMachine();
       const gen = sm.beginConnecting('req_1', 'connect', 1000);
-      sm.markConnected(gen, 1010);
+      sm.confirmConnected(gen, 42, true, true, 'connected', 1010);
       const rp = new ReconnectPolicyMod.ReconnectPolicy();
       rp.onUserStartRequested();
       rp.onConnectedSucceeded();
@@ -453,6 +461,8 @@ describe('P0 #1 & #4: Real Extension lastCommandReceipts serialization, UI singl
         recordMarker: (m) => markers.push(m)
       };
       ctrl.pushNotificationUpdate = async () => {};
+      ctrl.scheduleBoundedRetry = () => {};
+      ctrl.stopSessionInternal = async () => {};
       ctrl.probeService = { getBridge: () => bridge };
 
       const ext = createRealExtensionInstance(bridge, 7, extOverrides);
@@ -527,8 +537,8 @@ describe('P0 #1 & #4: Real Extension lastCommandReceipts serialization, UI singl
 
   it('serializes multi-card async widget sync by version so out-of-order disconnect never reverts card back to connected', async () => {
     const reg = new WidgetAdapterMod.ActiveWidgetFormRegistry(new MemoryStorage());
-    reg.registerFormId('card-1');
-    reg.registerFormId('card-2');
+    reg.addFormId('card-1');
+    reg.addFormId('card-2');
     const coord = new WidgetAdapterMod.WidgetSyncCoordinator(reg);
 
     const makePayload = (isConnected, statusText) => ({
@@ -591,9 +601,9 @@ describe('P0 #1 & #4: Real Extension lastCommandReceipts serialization, UI singl
   it('static wiring confirms Index background push reads fresh controller snapshot instead of stale page @State', () => {
     const indexSrc = fs.readFileSync(path.join(ETS_ROOT, 'pages', 'Index.ets'), 'utf8');
     assert.ok(indexSrc.includes('syncBackgroundQuickSurfaceFromController('));
-    assert.ok(indexSrc.includes('this.controller.syncStateFromRuntime()'));
+    assert.ok(indexSrc.includes('this.controller.syncOrReadStateForUi(fromPushHook)'));
     assert.equal(
-      indexSrc.includes('if (this.uiVisible) {\n        this.syncRuntimeAndRefreshUi();\n      } else {\n        this.syncBackgroundQuickSurfaceFromController(false);'),
+      indexSrc.includes('if (this.uiVisible) {\n        this.syncRuntimeAndRefreshUi(true);\n      } else {\n        this.syncBackgroundQuickSurfaceFromController(false, true);'),
       true
     );
   });

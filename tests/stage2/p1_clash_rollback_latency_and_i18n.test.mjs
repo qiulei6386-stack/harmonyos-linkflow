@@ -438,13 +438,13 @@ describe('P1 #7c: EncryptedBackupService Service Display Name, Container/Profile
         selectedAtMs: 1700000000000
       }]
     });
-    const staleContainerRes = svc.applyRestoreWithResolutions(
+    const staleContainerRes = BackupMod.EncryptedBackupService.applyRestoreWithResolutions(
       preview.payload,
       [{ bindingKind: 'service', stableId: '', serviceId: 'google_youtube', action: 'follow_primary' }],
-      localIdsA,
       liveSettings,
       driftedContainerSplit,
       preview.liveBaselineHash,
+      localIdsA,
       () => true,
       () => true
     );
@@ -452,13 +452,13 @@ describe('P1 #7c: EncryptedBackupService Service Display Name, Container/Profile
     assert.equal(staleContainerRes.errorCode, 'ERR_BACKUP_PREVIEW_STALE');
 
     // Drift #2: local existingProfileIds changes after preview (e.g. a local node deleted) -> MUST abort with ERR_BACKUP_PREVIEW_STALE
-    const staleProfileRes = svc.applyRestoreWithResolutions(
+    const staleProfileRes = BackupMod.EncryptedBackupService.applyRestoreWithResolutions(
       preview.payload,
       [{ bindingKind: 'service', stableId: '', serviceId: 'google_youtube', action: 'follow_primary' }],
-      ['local-primary'],
       liveSettings,
       liveSplit,
       preview.liveBaselineHash,
+      ['local-primary'],
       () => true,
       () => true
     );
@@ -554,13 +554,13 @@ describe('P1 #7c: EncryptedBackupService Service Display Name, Container/Profile
     }));
 
     let appliedSplit = null;
-    const applyRes = svc.applyRestoreWithResolutions(
+    const applyRes = BackupMod.EncryptedBackupService.applyRestoreWithResolutions(
       preview.payload,
       resolutions,
-      localIds,
       liveSettings,
       liveSplit,
       preview.liveBaselineHash,
+      localIds,
       () => true,
       (sp) => {
         appliedSplit = sp;
@@ -769,9 +769,9 @@ describe('P1 #8a: BatchLatencyTestCoordinator Semaphore Safety & Newer-Failure L
 
 describe('P1 #8b: Complete 3-Locale LocaleManager & 4-Locale string.json Parity + UI Localization & Perf Wiring', () => {
   it('verifies zh-Hans, zh-Hant, and en LocaleManager bundles have exact key parity and zero CJK in English', () => {
-    const zhHans = LocaleMod.LocaleManager.getStrings('zh-Hans');
-    const zhHant = LocaleMod.LocaleManager.getStrings('zh-Hant');
-    const en = LocaleMod.LocaleManager.getStrings('en');
+    const zhHans = LocaleMod.LocaleManager.getBundle('zh-Hans');
+    const zhHant = LocaleMod.LocaleManager.getBundle('zh-Hant');
+    const en = LocaleMod.LocaleManager.getBundle('en');
 
     const keysHans = Object.keys(zhHans).sort();
     const keysHant = Object.keys(zhHant).sort();

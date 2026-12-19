@@ -39,6 +39,7 @@ import { SplitTunnelStore } from '../core/SplitTunnelStore';
 import type {
   AppExceptionPolicy,
   AppExceptionRecord,
+  AppServiceNodeBinding,
   AppTargetNodeConflictPreview,
   ContainerHostActionMode,
   ContainerHostChangePreview,

@@ -73,15 +73,21 @@ class ControllableStorage {
     return this.map.has(key) ? this.map.get(key) : null;
   }
   writeText(key, value) {
+    return this.writeTextAtomic(key, value);
+  }
+  writeTextAtomic(key, value) {
     if (this.failWrites) {
       return false;
     }
     this.map.set(key, value);
     return true;
   }
-  remove(key) {
+  deleteKey(key) {
     this.map.delete(key);
     return true;
+  }
+  remove(key) {
+    return this.deleteKey(key);
   }
 }
 
@@ -318,7 +324,7 @@ describe('P0 #4: VaultOpResult rollback checks, subscription revision, and backu
     const exportedSplit = splitStore.captureEditableSnapshot();
     const exportedSettings = settingsStore.getSnapshot();
 
-    const encRes = backupSvc.exportEncryptedBackup(exportedSettings, exportedSplit, [], 'StrongPass#2026', 1700000100000);
+    const encRes = backupSvc.exportEncryptedBackup('StrongPass#2026', exportedSettings, exportedSplit, [], 1700000100000);
     assert.equal(encRes.ok, true);
 
     // 1. Initial preview while both node-a and node-b exist locally
