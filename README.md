@@ -1,47 +1,57 @@
-# LinkFlow
+<p align="center">
+  <img src="docs/assets/icon.png" width="88" alt="LinkFlow">
+</p>
+<h1 align="center">LinkFlow</h1>
+<p align="center"><strong>鸿蒙 HarmonyOS 7.0 原生 VPN 客户端</strong></p>
+<p align="center">
+  简体中文 · <a href="README.en.md">English</a> · <a href="https://qiulei6386-stack.github.io/harmonyos-linkflow/">项目官网</a> · <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop">开发源码</a> · <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/releases/tag/v1.0.0-beta.1">版本说明</a>
+</p>
 
-**LinkFlow 是一款面向 HarmonyOS 7.0 的原生 VPN 客户端。** 设计目标是让你使用已有的授权配置，自主选择哪些应用走 VPN、哪些应用直连。项目不提供节点或订阅服务。
+LinkFlow 是开源的鸿蒙 VPN 客户端，采用 ArkTS、ArkUI 和 sing-box 网络核心。你可以先选哪些应用使用 VPN，再让网站规则决定哪些请求直连、哪些走节点。例如，只选华为浏览器时，可以在浏览器内按网站分流，其他应用继续使用原来的网络。
 
-我们希望手机锁屏一夜后，第二天打开浏览器，**第一个网页就能正常加载，无需手动重连**。因此，我们优先解决切换网络后断流、显示已连接却无法上网和后台频繁唤醒耗电的问题。
+**[v1.0.0-beta.1](https://github.com/qiulei6386-stack/harmonyos-linkflow/releases/tag/v1.0.0-beta.1) 是源码预发布版。** 当前需要自行编译和签名。项目不提供安装包、节点或订阅服务，请使用已获授权的配置。
 
-> **阶段二开发中** · 正在接入 sing-box 网络核心，暂未发布 HAP 安装包。
+## 真机界面
 
-[查看开发分支（develop）](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop) · [真机测试报告](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/stage1-device-test-report.md) · [开发路线图](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/requirements-baseline.md)
+<table>
+  <tr><th>首页</th><th>分流</th><th>设置</th></tr>
+  <tr>
+    <td align="center" width="33%"><img src="docs/assets/home.png" alt="LinkFlow 首页的连接状态"></td>
+    <td align="center" width="33%"><img src="docs/assets/routing.png" alt="LinkFlow 分流页的应用选择"></td>
+    <td align="center" width="33%"><img src="docs/assets/settings.png" alt="LinkFlow 设置页"></td>
+  </tr>
+</table>
 
-## 功能与特色（开发中）
+以上为 HarmonyOS 真机截图的局部裁剪。当前应用界面为简体中文。
 
-- **按应用分流**　例如让工作应用走 VPN，视频应用直连。计划提供应用搜索、分类选择和手动添加。
-- **切网后自动恢复**　从 Wi-Fi 切到蜂窝网络时重新检查连接。无网络时暂停重试，网络恢复后再尝试连接。
-- **识别“假连接”**　检查系统隧道和网络核心的运行状态，再用真实请求确认能否联网。出现故障时，提供脱敏诊断报告，帮助定位断流原因。
-- **降低待机耗电**　优先响应系统网络变化，减少定时轮询。离开界面后停止不必要的刷新。
-- **通知栏快捷控制**　计划在通知栏显示连接状态和实时速率，方便直接断开或重连。
+## 怎么用
 
-## 开发进度
+1. **导入配置。** 粘贴单条链接、离线订阅内容或 HTTPS 订阅地址，先看解析结果，再保存。
+2. **选择应用。** 按名称或别名搜索，也可手动勾选预设。可以只管理所选应用、让所选应用绕过 VPN，或确认后选择全部应用。
+3. **设置分流。** 在选定范围内按网站自动分流，也可让所选应用都走节点。网站规则只匹配相应服务，选中某个网站不会自动接管同名应用。
+4. **连接并查看流量。** 在首页确认范围后连接，查看连接时长和收发流量，在设置中调整低功耗模式和切网自动重连。
 
-| 阶段 | 进展 |
-| --- | --- |
-| 1 · 系统能力验证 | 已在 HarmonyOS 7.0 真机上完成 6 项测试，**4 项通过，2 项部分通过**。已验证 VPN 授权、测试隧道创建和网络切换事件。断开后界面状态未更新、邮件链接检测异常，相关[修复代码](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/stage1-fixes-verification.md)已提交，待真机复测。 |
-| **2 · 网络核心接入** | **进行中**。连接状态管理、重连策略和速率统计已通过逻辑测试。下一步编译完整的 ARM64 核心并打包，在真机上验证加载与流量转发。 |
-| 3 · 后台稳定性与功耗 | 计划分别测试锁屏待机和持续使用，时长从 2 小时逐步增加到 72 小时，对比断流次数、恢复时间和耗电量。 |
-| 4–6 · 分流、界面与交付 | 后续将完善按应用分流和六个主要界面，开展长时间真机回归测试并签名打包。 |
+## 已验证的范围
 
-阶段一锁屏 15 分钟后，进程和测试路由仍在。**整夜连接、实际分流和省电效果仍待真机验证。** 详见[脱敏测试数据](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage1/device_evidence.json)和[稳定性与功耗验收方案](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/stability-acceptance.md)。
+[真机复测与 97 条脱敏记录](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop/tests/stage2/2026-12-19-state-routing)显示，华为浏览器在开关 VPN 的对照中，国内测试网站的出口保持不变，境外测试网站的出口随开关切换。三次正常断开、两次强停后冷启动，首页均恢复为未连接。
 
-## 界面设计稿
+[出境易和卓易通的单独测试](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop/tests/stage2/2026-12-19-host-routing)观察到了宿主应用的代理流量。容器内每款应用的出口仍需分别验证。长时间锁屏稳定性和拔线耗电对照也在验证计划中。
 
-下图展示计划中的六个界面。图中的流量、时长和电量均为示例数据。
+## 从源码构建
 
-[![LinkFlow 六个界面的深色主题设计稿，包含连接首页、配置管理和应用分流等页面](https://raw.githubusercontent.com/qiulei6386-stack/harmonyos-linkflow/develop/design/LinkFlow_UI_%E5%85%AD%E7%95%8C%E9%9D%A2.png)](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/design/LinkFlow_UI_%E5%85%AD%E7%95%8C%E9%9D%A2.png)
+开发代码位于 [`develop`](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop)。构建目标为 HarmonyOS 7.0（API 26）、ARM64。
 
-## 源码与文档
+```sh
+git clone --branch develop https://github.com/qiulei6386-stack/harmonyos-linkflow.git
+cd harmonyos-linkflow
+```
 
-`main` 是项目首页，最新源码与测试记录在 [`develop` 分支](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop)。客户端使用 ArkTS 和 ArkUI，通过 HarmonyOS 7.0（API 26）的 `VpnExtensionAbility` 接入系统 VPN，网络核心采用 sing-box 内置 TUN。
+按[工具链说明](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/stage2-architecture-and-toolchain.md)准备指定版本的 ohos-go 和 OpenHarmony NDK。将 `OHOS_GO_BIN` 指向该工具链的 `bin/go`，将 `OHOS_NDK_HOME` 指向 NDK 的 `native` 目录，运行 `bash scripts/build_libsingbox_ohos.sh`。随后用 DevEco Studio 26.0.0 Release 打开 `app/`，参照[构建与验证手册](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/client-v1-build-and-verification.md)配置本地签名。
 
-[应用工程](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop/app) · [网络核心](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop/core/linkflow-singbox) · [架构与构建说明](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/stage2-architecture-and-toolchain.md) · [真机测试手册](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/stage2-device-test-runbook.md) · [GPL-3.0-or-later](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/LICENSE) · [第三方声明](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/THIRD_PARTY_NOTICES.md)
+## 参与项目
 
-## 联系开发者
+欢迎[提交问题](https://github.com/qiulei6386-stack/harmonyos-linkflow/issues)或向 `develop` 发起合并请求。反馈时请附系统版本、应用版本、复现步骤和预期结果。请勿上传订阅地址、节点凭据、证书、密钥、设备标识或原始日志。
 
-- 开发者 qiulei
-- 邮箱 [860332338@qq.com](mailto:860332338@qq.com)
+**开发者**　qiulei · [860332338@qq.com](mailto:860332338@qq.com)
 
-反馈问题时，请说明系统版本、复现步骤和遇到的现象。提交代码或分享截图、日志前，请移除账号密码、订阅链接、令牌、签名配置、证书、密钥和设备标识。
+**许可证**　[GPL-3.0-or-later](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/LICENSE) · [第三方组件声明](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/THIRD_PARTY_NOTICES.md)

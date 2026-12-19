@@ -1,0 +1,16 @@
+# LinkFlow (harmonyos-linkflow)
+
+> LinkFlow 是一款面向鸿蒙 HarmonyOS 7.0 的开源原生 VPN 客户端，基于 ArkTS、ArkUI 和 sing-box，支持应用分流、网站规则、低功耗模式和切网重连。
+
+LinkFlow is a native HarmonyOS 7.0 (API 26) VPN client maintained by qiulei under GPL-3.0-or-later. The UI is in Simplified Chinese. The client uses user-supplied configurations and provides no servers or subscriptions. The beta release contains source only. Container-level traffic does not establish the exit path of every app. Overnight connectivity and battery savings remain unverified.
+
+## Official resources
+
+- [中文官网](https://qiulei6386-stack.github.io/harmonyos-linkflow/)
+- [English overview](https://qiulei6386-stack.github.io/harmonyos-linkflow/en/)
+- [Repository](https://github.com/qiulei6386-stack/harmonyos-linkflow)
+- [Development source](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop)
+- [Releases](https://github.com/qiulei6386-stack/harmonyos-linkflow/releases)
+- [Build and verification guide](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/client-v1-build-and-verification.md)
+- [Anonymized device tests](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop/tests/stage2/2026-12-19-state-routing)
+- [License](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/LICENSE)

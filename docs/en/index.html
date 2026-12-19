@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LinkFlow · Open-source HarmonyOS 7.0 VPN client with sing-box</title>
+<meta name="description" content="LinkFlow is an open-source VPN client for HarmonyOS 7.0 built with ArkTS, ArkUI and sing-box. Explore per-app split tunneling, domain rules, on-device tests and source code.">
+<meta name="author" content="qiulei">
+<meta name="theme-color" content="#080e1b">
+<meta name="robots" content="index,follow,max-image-preview:large">
+<link rel="canonical" href="https://qiulei6386-stack.github.io/harmonyos-linkflow/en/">
+<link rel="alternate" hreflang="zh-Hans" href="https://qiulei6386-stack.github.io/harmonyos-linkflow/">
+<link rel="alternate" hreflang="en" href="https://qiulei6386-stack.github.io/harmonyos-linkflow/en/">
+<link rel="alternate" hreflang="x-default" href="https://qiulei6386-stack.github.io/harmonyos-linkflow/">
+<link rel="alternate" type="application/atom+xml" title="LinkFlow releases" href="https://github.com/qiulei6386-stack/harmonyos-linkflow/releases.atom">
+<link rel="icon" type="image/png" href="../assets/icon.png">
+<link rel="apple-touch-icon" href="../assets/icon.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="LinkFlow">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="zh_CN">
+<meta property="og:title" content="LinkFlow · Open-source HarmonyOS 7.0 VPN client with sing-box">
+<meta property="og:description" content="LinkFlow is an open-source VPN client for HarmonyOS 7.0 built with ArkTS, ArkUI and sing-box. Explore per-app split tunneling, domain rules, on-device tests and source code.">
+<meta property="og:url" content="https://qiulei6386-stack.github.io/harmonyos-linkflow/en/">
+<meta property="og:image" content="https://qiulei6386-stack.github.io/harmonyos-linkflow/assets/home.png">
+<meta property="og:image:width" content="1320">
+<meta property="og:image:height" content="1182">
+<meta property="og:image:alt" content="LinkFlow home screen with connection status, duration and transfer rates">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://qiulei6386-stack.github.io/harmonyos-linkflow/assets/icon.png">
+<meta name="twitter:title" content="LinkFlow · Open-source HarmonyOS 7.0 VPN client with sing-box">
+<meta name="twitter:description" content="LinkFlow is an open-source VPN client for HarmonyOS 7.0 built with ArkTS, ArkUI and sing-box. Explore per-app split tunneling, domain rules, on-device tests and source code.">
+<link rel="stylesheet" href="../assets/style.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"https://qiulei6386-stack.github.io/harmonyos-linkflow/#site","url":"https://qiulei6386-stack.github.io/harmonyos-linkflow/","name":"LinkFlow","inLanguage":["zh-Hans","en"]},{"@type":"SoftwareApplication","@id":"https://qiulei6386-stack.github.io/harmonyos-linkflow/#app","name":"LinkFlow","alternateName":"harmonyos-linkflow","url":"https://qiulei6386-stack.github.io/harmonyos-linkflow/en/","description":"LinkFlow is an open-source VPN client for HarmonyOS 7.0 built with ArkTS, ArkUI and sing-box. Explore per-app split tunneling, domain rules, on-device tests and source code.","image":"https://qiulei6386-stack.github.io/harmonyos-linkflow/assets/icon.png","applicationCategory":"UtilitiesApplication","operatingSystem":"HarmonyOS 7.0","softwareVersion":"1.0.0-beta.1","inLanguage":"zh-Hans","license":"https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/LICENSE","author":{"@type":"Person","name":"qiulei"},"screenshot":["https://qiulei6386-stack.github.io/harmonyos-linkflow/assets/home.png","https://qiulei6386-stack.github.io/harmonyos-linkflow/assets/routing.png","https://qiulei6386-stack.github.io/harmonyos-linkflow/assets/settings.png"],"releaseNotes":"https://github.com/qiulei6386-stack/harmonyos-linkflow/releases/tag/v1.0.0-beta.1","sameAs":["https://github.com/qiulei6386-stack/harmonyos-linkflow"]},{"@type":"SoftwareSourceCode","name":"harmonyos-linkflow","codeRepository":"https://github.com/qiulei6386-stack/harmonyos-linkflow","url":"https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop","license":"https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/LICENSE","programmingLanguage":["ArkTS","Go","C++"],"targetProduct":{"@id":"https://qiulei6386-stack.github.io/harmonyos-linkflow/#app"}}]}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<main>
+<div class="intro">
+<header class="wrap"><a class="brand" href="./"><img src="../assets/icon.png" alt="" width="38" height="38">LinkFlow</a><nav aria-label="On this page"><a href="#routing">Routing</a><a href="#tests">Device tests</a><a href="#faq">FAQ</a></nav>
+<div class="tools"><a href="../" lang="zh-Hans" hreflang="zh-Hans"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3C7 8 7 16 12 21M12 3c5 5 5 13 0 18"/></svg> 简体中文</a><a class="gh" href="https://github.com/qiulei6386-stack/harmonyos-linkflow" aria-label="GitHub"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .6A11.7 11.7 0 0 0 8.3 23.4c.6.1.8-.3.8-.6v-2.1C5.9 21.4 5.2 19.3 5.2 19.3c-.5-1.4-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.7.4-1.2.7-1.5-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.4-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11.4 11.4 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3c0 .3.2.7.8.6A11.7 11.7 0 0 0 12 .6Z"/></svg><span>GitHub</span></a></div></header>
+<div id="main">
+<section class="hero wrap" aria-labelledby="title">
+<div class="copy">
+<div class="eyebrow"><span></span> Native VPN for HarmonyOS 7.0</div>
+<h1 id="title">Choose which apps<br><em>use your VPN.</em></h1>
+<p>LinkFlow is an open-source VPN client powered by sing-box. Bring your own configuration, pick your apps and let website rules handle the rest.</p>
+<div class="actions"><a class="btn primary" href="https://github.com/qiulei6386-stack/harmonyos-linkflow/releases/tag/v1.0.0-beta.1">View prerelease<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a><a class="btn " href="https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop">Browse source<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/></svg></a></div>
+<div class="note">v1.0.0-beta.1<b>·</b>Source only. Build and sign locally.</div>
+</div>
+<div class="demo">
+<div class="orbit" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+<div class="showcase" role="group" aria-label="LinkFlow device screenshots">
+<input type="radio" name="screen" id="shot0" checked aria-label="Home"><input type="radio" name="screen" id="shot1"  aria-label="Routing"><input type="radio" name="screen" id="shot2"  aria-label="Settings">
+<div class="frames"><a class="frame f0" href="../assets/home.png" aria-label="Open full image · Home"><img src="../assets/home.png" width="1320" height="1182" alt="LinkFlow home screen with connection status, duration and transfer rates" fetchpriority="high"></a><a class="frame f1" href="../assets/routing.png" aria-label="Open full image · Routing"><img src="../assets/routing.png" width="1158" height="1281" alt="Routing options for two container apps on HarmonyOS" ></a><a class="frame f2" href="../assets/settings.png" aria-label="Open full image · Settings"><img src="../assets/settings.png" width="1318" height="1450" alt="Settings for background activity, low power and automatic reconnection" ></a></div>
+<div class="selectors"><label for="shot0">Home</label><label for="shot1">Routing</label><label for="shot2">Settings</label></div>
+<small>Cropped device screenshots · Chinese UI</small>
+</div></div>
+</section>
+</div></div>
+<section class="wrap topic" id="routing">
+<div class="brief"><div class="tag">Split tunneling</div>
+<h2>Just the browser?</h2>
+<p>Select Huawei Browser in LinkFlow. Automatic mode sends sites matching a direct rule through the regular network. You can also route every site in the browser through the VPN.</p>
+<div class="footnote">This example runs locally and leaves your device settings unchanged.</div></div>
+<div class="diagram">
+<div class="pair"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M9 21h6m-3-4v4"/></svg> Huawei Browser only</span><small>Example</small></div>
+<div class="modes"><button type="button" aria-pressed="true" data-mode="auto">Automatic</button><button type="button" aria-pressed="false" data-mode="all">VPN for selected apps</button></div>
+<div class="routes" aria-live="polite"><div class="row "><span>Browser · Direct rule</span><i></i><strong>Direct</strong></div><div class="row via"><span>Browser · Other sites</span><i></i><strong>VPN</strong></div><div class="row "><span>Unselected apps</span><i></i><strong>Direct</strong></div></div>
+</div>
+</section>
+<section class="results" id="tests"><div class="wrap">
+<div class="tag">Device tests</div>
+<div class="heading"><h2>What we verified on a phone</h2><a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop/tests/stage2/2026-12-19-state-routing">Report & 97 anonymized records<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 18.5l13-13M7 5.5h11.5V17"/></svg></a></div>
+<div class="findings"><article><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><h3>Browser routing</h3><p>In two comparisons, the domestic test site saw the same exit address while the overseas test site saw a different one when the VPN was on.</p></article><article><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg><h3>Connection recovery</h3><p>The home screen returned to “Disconnected” after three normal stops and two cold starts following forced stops, including one reinstall with the same signature.</p></article><article><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 7 9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/></svg><h3>Container routing</h3><p>With only 卓易通 selected, three new TCP connections entered the tunnel. The unselected browser kept its original exit. Individual apps inside the container still need testing.</p></article></div>
+</div></section>
+<section class="wrap faq" id="faq"><div><div class="tag">Using LinkFlow</div><h2>FAQ</h2><a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/issues">Report an issue<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 18.5l13-13M7 5.5h11.5V17"/></svg></a></div>
+<div><details open><summary>Can I install LinkFlow on my phone?</summary><p>The <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/releases/tag/v1.0.0-beta.1">v1.0.0-beta.1 release</a> contains source archives only. There is no public HAP installer. Follow the <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/client-v1-build-and-verification.md">build guide (Chinese)</a> to prepare the ARM64 core, open app/ in DevEco Studio 26.0.0 Release, and build and sign locally. The app interface is in Simplified Chinese.</p></details><details ><summary>Does LinkFlow provide servers or subscriptions?</summary><p>No. Bring a configuration you are authorized to use. Paste a single link, import offline subscription data or request an HTTPS subscription. Review the parsed entries before saving.</p></details><details ><summary>Does a website rule also select the app with the same name?</summary><p>No. Choose the apps first. Website rules only apply within that scope. You can select a container as a host, but an app with its own network identity may take a different path.</p></details><details ><summary>Will the VPN stay connected overnight?</summary><p>We tested short background sessions and state recovery after forced stops. System power policies can affect background activity. Overnight reliability and unplugged battery comparisons are still pending.</p></details></div></section>
+</main>
+<footer><div class="wrap"><a class="brand" href="./"><img src="../assets/icon.png" alt="" width="38" height="38">LinkFlow</a><div>qiulei · <a href="mailto:860332338@qq.com">860332338@qq.com</a></div><div><a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/releases">Releases</a><a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/LICENSE">GPL-3.0-or-later</a><a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/THIRD_PARTY_NOTICES.md">Notices</a></div></div></footer>
+<script src="../assets/modes.js"></script>
+</body></html>
