@@ -53,12 +53,15 @@ class MemoryStorage {
     this.failWrites = false;
   }
   readText(key) { return this.map.has(key) ? this.map.get(key) : null; }
-  writeTextAtomic(key, content) {
+  writeText(key, content) {
     if (this.failWrites) return false;
     this.map.set(key, content);
     return true;
   }
+  writeTextAtomic(key, content) { return this.writeText(key, content); }
+  deleteFile(key) { this.map.delete(key); return true; }
   deleteKey(key) { this.map.delete(key); }
+  exists(key) { return this.map.has(key); }
 }
 
 class MemoryVaultBackend {
@@ -103,14 +106,15 @@ before(async () => {
     'common/Sanitizer.ets',
     'common/SplitScopeFingerprint.ets',
     'common/VpnConfigRules.ets',
+    'common/PresetCatalog.ets',
+    'core/FileStorageBackend.ets',
     'core/AppSearchCatalogData.ets',
     'core/HarmonyNativeAppProbeCatalog.ets',
-    'core/PresetCatalog.ets',
     'core/PresetCardStatusFormatter.ets',
+    'core/ProfileConfigManager.ets',
     'core/ContainerHostPreset.ets',
     'core/AppSearchEngine.ets',
     'core/SmartRoutingRules.ets',
-    'core/ProfileConfigManager.ets',
     'core/AirportSubscriptionParser.ets',
     'core/ProfileImportParser.ets',
     'core/SecureCredentialVault.ets',

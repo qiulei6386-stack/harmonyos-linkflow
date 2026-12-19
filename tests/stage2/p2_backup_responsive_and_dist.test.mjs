@@ -108,6 +108,7 @@ before(async () => {
     'core/LocaleManager.ets',
     'core/AppSettingsStore.ets',
     'core/HarmonyNativeAppProbeCatalog.ets',
+    'core/ProfileConfigManager.ets',
     'core/ContainerHostPreset.ets',
     'core/AppSearchCatalogData.ets',
     'core/AppSearchEngine.ets',

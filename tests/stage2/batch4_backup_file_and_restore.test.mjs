@@ -120,6 +120,7 @@ before(async () => {
     'core/LocaleManager.ets',
     'core/AppSettingsStore.ets',
     'core/HarmonyNativeAppProbeCatalog.ets',
+    'core/ProfileConfigManager.ets',
     'core/ContainerHostPreset.ets',
     'core/AppSearchCatalogData.ets',
     'core/AppSearchEngine.ets',
@@ -332,23 +333,17 @@ describe('Batch 4: Strip device confirmations (including legacy v1) and clear mi
     const snap = sp.captureEditableSnapshot();
     snap.appExceptions = [
       {
-        candidateId: 'cand_linkedin',
-        displayName: '领英',
-        policy: 'proxy',
-        linkedServiceIds: ['linkedin_core'],
-        bundleName: '',
+        stableId: 'cand_linkedin',
+        policy: 'force_vpn',
         targetProfileId: 'prof_us_missing',
-        targetProfileName: '美国节点-旧',
+        targetProfileNameHint: '美国节点-旧',
         updatedAtMs: 1_700_000_000_000
       },
       {
-        candidateId: 'cand_photos',
-        displayName: 'Google 相册',
-        policy: 'proxy',
-        linkedServiceIds: ['google_photos'],
-        bundleName: '',
+        stableId: 'cand_photos',
+        policy: 'force_vpn',
         targetProfileId: 'prof_sg_present',
-        targetProfileName: '新加坡节点',
+        targetProfileNameHint: '新加坡节点',
         updatedAtMs: 1_700_000_000_000
       }
     ];
@@ -365,11 +360,12 @@ describe('Batch 4: Strip device confirmations (including legacy v1) and clear mi
     );
     assert.equal(preview.ok, true);
     assert.equal(preview.missingNodeBindings.length, 1);
-    assert.equal(preview.missingNodeBindings[0].appDisplayName, '领英');
+    assert.equal(preview.missingNodeBindings[0].appDisplayName, 'cand_linkedin');
     assert.equal(preview.missingNodeBindings[0].missingProfileId, 'prof_us_missing');
+    assert.equal(preview.missingNodeBindings[0].missingProfileName, '美国节点-旧');
 
-    const linkedinRec = preview.payload.splitConfig.appExceptions.find((r) => r.candidateId === 'cand_linkedin');
-    const photosRec = preview.payload.splitConfig.appExceptions.find((r) => r.candidateId === 'cand_photos');
+    const linkedinRec = preview.payload.splitConfig.appExceptions.find((r) => r.stableId === 'cand_linkedin');
+    const photosRec = preview.payload.splitConfig.appExceptions.find((r) => r.stableId === 'cand_photos');
     assert.equal(linkedinRec.targetProfileId, '', 'Missing profile binding MUST be cleared so device cannot misconnect');
     assert.equal(photosRec.targetProfileId, 'prof_sg_present', 'Present profile binding MUST be preserved');
   });

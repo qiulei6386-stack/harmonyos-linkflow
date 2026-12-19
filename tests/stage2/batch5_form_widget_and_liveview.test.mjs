@@ -45,6 +45,7 @@ class MemoryStorage {
   writeText(key, value) { this.map.set(key, value); return true; }
   writeTextAtomic(key, value) { return this.writeText(key, value); }
   deleteFile(key) { this.map.delete(key); return true; }
+  deleteKey(key) { this.map.delete(key); return true; }
   exists(key) { return this.map.has(key); }
 }
 

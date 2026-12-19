@@ -441,14 +441,13 @@ export class EncryptedBackupService {
       for (let i = 0; i < split.appExceptions.length; i++) {
         const rec: AppExceptionRecord = split.appExceptions[i];
         cleanExceptions.push({
-          candidateId: rec.candidateId,
-          displayName: rec.displayName,
+          stableId: rec.stableId,
           policy: rec.policy,
-          linkedServiceIds: Array.isArray(rec.linkedServiceIds) ? rec.linkedServiceIds.slice() : [],
-          bundleName: rec.bundleName,
+          updatedAtMs: rec.updatedAtMs,
+          addedToAllowListByException: rec.addedToAllowListByException,
+          addedToBypassListByException: rec.addedToBypassListByException,
           targetProfileId: rec.targetProfileId,
-          targetProfileName: rec.targetProfileName,
-          updatedAtMs: rec.updatedAtMs
+          targetProfileNameHint: rec.targetProfileNameHint
         });
       }
     }
@@ -897,22 +896,22 @@ export class EncryptedBackupService {
       const rec: AppExceptionRecord = cleanedSplit.appExceptions[i];
       const pid: string = typeof rec.targetProfileId === 'string' ? rec.targetProfileId.trim() : '';
       if (pid.length > 0 && !existingSet.has(pid)) {
+        const missingName: string = typeof rec.targetProfileNameHint === 'string' && rec.targetProfileNameHint.trim().length > 0
+          ? rec.targetProfileNameHint.trim()
+          : '原指定节点';
         missingNodeBindings.push({
-          appDisplayName: rec.displayName,
+          appDisplayName: rec.stableId,
           missingProfileId: pid,
-          missingProfileName: typeof rec.targetProfileName === 'string' && rec.targetProfileName.trim().length > 0
-            ? rec.targetProfileName.trim()
-            : '原指定节点'
+          missingProfileName: missingName
         });
         sanitizedExceptions.push({
-          candidateId: rec.candidateId,
-          displayName: rec.displayName,
+          stableId: rec.stableId,
           policy: rec.policy,
-          linkedServiceIds: rec.linkedServiceIds.slice(),
-          bundleName: rec.bundleName,
+          updatedAtMs: rec.updatedAtMs,
+          addedToAllowListByException: rec.addedToAllowListByException,
+          addedToBypassListByException: rec.addedToBypassListByException,
           targetProfileId: '',
-          targetProfileName: '',
-          updatedAtMs: rec.updatedAtMs
+          targetProfileNameHint: ''
         });
       } else {
         sanitizedExceptions.push(rec);

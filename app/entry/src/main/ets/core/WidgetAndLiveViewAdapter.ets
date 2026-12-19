@@ -4,7 +4,7 @@ import {
   Stage1ProbePhase
 } from '../common/ProbeModels';
 import type { ExtensionRuntimeSnapshot, VpnProbeSnapshot } from '../common/ProbeModels';
-import type { FileStorageBackend } from './FileStorageBackend';
+import type { JsonStorageBackend } from './FileStorageBackend';
 import { LocaleManager } from './LocaleManager';
 import type { LocalizedStringsBundle, ResolvedAppLocale } from './LocaleManager';
 
@@ -94,9 +94,9 @@ interface ActiveFormsStoreDoc {
  * on add/cast/update/remove without background polling.
  */
 export class ActiveWidgetFormRegistry {
-  private readonly storage: FileStorageBackend;
+  private readonly storage: JsonStorageBackend;
 
-  constructor(storage: FileStorageBackend) {
+  constructor(storage: JsonStorageBackend) {
     this.storage = storage;
   }
 
@@ -345,7 +345,7 @@ export class WidgetAndLiveViewAdapter {
         state: ConnectionState.DISCONNECTED,
         isVerifying: false,
         hasVerifiedReceipt: false,
-        scopeCompactTag: l.splitSelectedAfterConnect,
+        scopeCompactTag: l.splitSelectedPendingConnect,
         connectedDurationMs: 0,
         locale: locale,
         liveViewApiAvailable: false,

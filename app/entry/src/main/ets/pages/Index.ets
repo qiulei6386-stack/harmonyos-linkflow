@@ -2234,7 +2234,7 @@ struct Index {
     const list: Array<StoredProfileMeta> = this.profileStore.listProfiles('', 'recent', false);
     const ids: Array<string> = [];
     for (let i = 0; i < list.length; i++) {
-      ids.push(list[i].id);
+      ids.push(list[i].profileId);
     }
     return ids;
   }

@@ -56,6 +56,7 @@ before(async () => {
     'common/PresetCatalog.ets',
     'core/FileStorageBackend.ets',
     'core/HarmonyNativeAppProbeCatalog.ets',
+    'core/ProfileConfigManager.ets',
     'core/ContainerHostPreset.ets',
     'core/AppSearchCatalogData.ets',
     'core/AppSearchEngine.ets',
@@ -85,7 +86,7 @@ describe('Batch 1: Container Host Additive vs Replace-Only & Mixed-List Guard', 
     assert.deepEqual(store.getSelectedBundles(), ['com.huawei.hmos.browser']);
 
     // Preview additive add -> keeps Huawei Browser + adds 卓易通
-    const addPrev = store.previewContainerHostAction('droi_tong', 'add_to_current', null, selfBundle);
+    const addPrev = store.previewContainerHostAction('droitong', 'add_to_current', null, selfBundle);
     assert.equal(addPrev.canApply, true);
     assert.equal(addPrev.willReplaceExistingApps, false);
     assert.equal(addPrev.removedAppNames.length, 0);
@@ -93,23 +94,23 @@ describe('Batch 1: Container Host Additive vs Replace-Only & Mixed-List Guard', 
     assert.ok(addPrev.nextAppNames.includes('卓易通'));
 
     // Applying additive container selection preserves Huawei Browser
-    const addRes = store.selectContainerHostPreset('droi_tong', true, null, false, selfBundle);
+    const addRes = store.selectContainerHostPreset('droitong', true, null, false, selfBundle);
     assert.equal(addRes.ok, true);
     assert.ok(store.getSelectedBundles().includes('com.huawei.hmos.browser'));
     assert.ok(store.getSelectedBundles().includes('com.droi.tong'));
 
     // Mixed list MUST refuse host-exclusive global_proxy (cannot silently switch browser to global_proxy)
-    const mixedPrev = store.previewContainerHostAction('droi_tong', 'add_to_current', 'global_proxy', selfBundle);
+    const mixedPrev = store.previewContainerHostAction('droitong', 'add_to_current', 'global_proxy', selfBundle);
     assert.equal(mixedPrev.canApply, false);
     assert.equal(mixedPrev.isMixedNonContainerScope, true);
     assert.ok(mixedPrev.blockedReasonZh.includes('非容器应用'));
 
-    const mixedRes = store.selectContainerHostPreset('droi_tong', true, 'global_proxy', false, selfBundle);
+    const mixedRes = store.selectContainerHostPreset('droitong', true, 'global_proxy', false, selfBundle);
     assert.equal(mixedRes.ok, false);
     assert.equal(store.getRoutingPolicy(), 'overseas_proxy', 'Refused mixed-list global_proxy must not mutate routingPolicy');
 
     // Explicit 'only_this_container' previews removing Huawei Browser and allows host-exclusive global_proxy
-    const onlyPrev = store.previewContainerHostAction('droi_tong', 'only_this_container', 'global_proxy', selfBundle);
+    const onlyPrev = store.previewContainerHostAction('droitong', 'only_this_container', 'global_proxy', selfBundle);
     assert.equal(onlyPrev.canApply, true);
     assert.equal(onlyPrev.willReplaceExistingApps, true);
     assert.ok(onlyPrev.removedAppNames.includes('华为浏览器'));
@@ -119,7 +120,7 @@ describe('Batch 1: Container Host Additive vs Replace-Only & Mixed-List Guard', 
     assert.ok(store.getSelectedBundles().includes('com.huawei.hmos.browser'));
 
     // Explicit confirmed replace applies cleanly
-    const onlyRes = store.selectContainerHostPreset('droi_tong', true, 'global_proxy', true, selfBundle);
+    const onlyRes = store.selectContainerHostPreset('droitong', true, 'global_proxy', true, selfBundle);
     assert.equal(onlyRes.ok, true);
     assert.deepEqual(store.getSelectedBundles(), ['com.droi.tong']);
     assert.equal(store.getRoutingPolicy(), 'global_proxy');
@@ -132,30 +133,30 @@ describe('Batch 1: Shared-Service / Shared-Domain Per-App Node Conflict Detectio
     const selfBundle = 'com.linkflow.app';
 
     // 1. Set YouTube -> US Node A (no prior conflict)
-    const first = store.setAppTargetNode('cand_016_youtube', 'node_us', 'US-Node-A', selfBundle, false);
+    const first = store.setAppTargetNode('cand_027_youtube', 'node_us', 'US-Node-A', selfBundle, false);
     assert.equal(first.ok, true);
-    assert.equal(store.getAppTargetProfileId('cand_016_youtube'), 'node_us');
+    assert.equal(store.getAppTargetProfileId('cand_027_youtube'), 'node_us');
 
     // 2. Preview assigning YouTube Music -> SG Node B -> detects google_youtube & youtube.com overlap with YouTube!
-    const preview = store.previewAppTargetNodeAssignment('cand_017_youtube_music', 'node_sg', 'SG-Node-B');
+    const preview = store.previewAppTargetNodeAssignment('cand_028_youtubemusic', 'node_sg', 'SG-Node-B');
     assert.equal(preview.hasConflict, true);
-    assert.ok(preview.overlappingApps.some((o) => o.stableId === 'cand_016_youtube'));
+    assert.ok(preview.overlappingApps.some((o) => o.stableId === 'cand_027_youtube'));
     assert.ok(preview.sharedServiceIds.includes('google_youtube'));
     assert.ok(preview.cannotSeparateNoticeZh.includes('无法分别走不同节点'));
 
     // 3. Unconfirmed write MUST fail closed without overwriting YouTube!
-    const blocked = store.setAppTargetNode('cand_017_youtube_music', 'node_sg', 'SG-Node-B', selfBundle, false);
+    const blocked = store.setAppTargetNode('cand_028_youtubemusic', 'node_sg', 'SG-Node-B', selfBundle, false);
     assert.equal(blocked.ok, false);
     assert.equal(blocked.requiresConfirmation, true);
-    assert.equal(store.getAppTargetProfileId('cand_016_youtube'), 'node_us');
+    assert.equal(store.getAppTargetProfileId('cand_027_youtube'), 'node_us');
 
     // 4. Confirmed overwrite synchronizes BOTH YouTube and YouTube Music to SG Node B (zero UI/routing divergence!)
-    const confirmed = store.setAppTargetNode('cand_017_youtube_music', 'node_sg', 'SG-Node-B', selfBundle, true);
+    const confirmed = store.setAppTargetNode('cand_028_youtubemusic', 'node_sg', 'SG-Node-B', selfBundle, true);
     assert.equal(confirmed.ok, true);
-    assert.equal(store.getAppTargetProfileId('cand_016_youtube'), 'node_sg');
-    assert.equal(store.getAppTargetProfileId('cand_017_youtube_music'), 'node_sg');
-    assert.equal(store.getAppTargetProfileName('cand_016_youtube'), 'SG-Node-B');
-    assert.equal(store.getAppTargetProfileName('cand_017_youtube_music'), 'SG-Node-B');
+    assert.equal(store.getAppTargetProfileId('cand_027_youtube'), 'node_sg');
+    assert.equal(store.getAppTargetProfileId('cand_028_youtubemusic'), 'node_sg');
+    assert.equal(store.getAppTargetProfileName('cand_027_youtube'), 'SG-Node-B');
+    assert.equal(store.getAppTargetProfileName('cand_028_youtubemusic'), 'SG-Node-B');
 
     const bindings = store.getServiceNodeBindings();
     const ytBinding = bindings.find((b) => b.serviceId === 'google_youtube');
