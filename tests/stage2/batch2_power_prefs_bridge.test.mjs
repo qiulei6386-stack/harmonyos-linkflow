@@ -27,6 +27,7 @@ let ProbeModels;
 let EventLogBufferMod;
 let PowerPolicyMod;
 let PowerSchedulerMod;
+let RuntimeCommandQueueMod;
 let ExtHarnessClass;
 let CtrlPowerHarnessClass;
 let BridgeMergeHarnessClass;
@@ -62,11 +63,13 @@ before(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-batch2-'));
   const mModels = transpileRelFile('common/ProbeModels.ets', tmpDir);
   transpileRelFile('common/Sanitizer.ets', tmpDir);
+  const mQueue = transpileRelFile('common/RuntimeCommandQueue.ets', tmpDir);
   const mBuf = transpileRelFile('common/EventLogBuffer.ets', tmpDir);
   const mPower = transpileRelFile('core/PowerPolicyEngine.ets', tmpDir);
   const mSched = transpileRelFile('core/PowerDrivenRefreshScheduler.ets', tmpDir);
 
   ProbeModels = await import(pathToFileURL(mModels).href);
+  RuntimeCommandQueueMod = await import(pathToFileURL(mQueue).href);
   EventLogBufferMod = await import(pathToFileURL(mBuf).href);
   PowerPolicyMod = await import(pathToFileURL(mPower).href);
   PowerSchedulerMod = await import(pathToFileURL(mSched).href);
@@ -88,13 +91,16 @@ before(async () => {
       'resolveInitialUserPreferences',
       'syncRuntimePreferencesFromBridge',
       'handleRuntimePreferenceUpdate',
-      'hasHandledOneShotCommand',
       'recordOneShotCommandHandled',
+      'recordCommandReceipt',
+      'handleCriticalCommandQueue',
       'handleUiRuntimeCommand',
+      'processSingleUiRuntimeCommand',
       'reevaluateExtensionPowerPolicy'
     ],
     {
       MAX_HANDLED_ONESHOT_KEYS: 64,
+      RuntimeCommandQueue: RuntimeCommandQueueMod.RuntimeCommandQueue,
       PowerPolicyEngine: PowerPolicyMod.PowerPolicyEngine,
       NativeCoreAdapter: {
         getCoreMetrics: () => ({
@@ -169,6 +175,7 @@ function createInMemoryBridge(failWrites = false) {
     const raw = b._files.get('/mem/stage1_probe/ui_runtime_command.json');
     return raw ? JSON.parse(raw) : null;
   };
+  b.loadCriticalCommandQueue = () => ({ schemaVersion: 1, generation: 0, entries: [], updatedAtMs: 0 });
   b.setLogFlushIntervalMs = () => {};
   return b;
 }
@@ -192,6 +199,7 @@ function createExtInstance(bridge, gen = 1) {
   ext.lastHandledUiInstanceId = '';
   ext.lastHandledCmdUpdatedAtMs = 0;
   ext.handledOneShotCmdKeys = [];
+  ext.recentCommandReceipts = [];
   ext.lastPowerScenario = 'FOREGROUND_VISIBLE';
   ext.lastEffectivePowerCommand = 'normal';
   ext.lastThermalLevel = 0;

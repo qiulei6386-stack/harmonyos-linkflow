@@ -175,7 +175,7 @@ before(async () => {
     'getReattachVerificationNote', 'beginForegroundReverificationIfStale', 'getScopeSyncStatus',
     'syncObservedExtensionGeneration', 'reattachFromRuntimeIfActive', 'triggerManualReverifyNow',
     'safeResetUnverifiedSession', 'reconcileIntoStateMachine', 'reverifyPendingStopNow',
-    'syncStateFromRuntime', 'sendRuntimeCommand', 'onVisibilityChanged', 'onPowerSampled',
+    'syncStateFromRuntime', 'ensureUiInstanceId', 'sendRuntimeCommand', 'onVisibilityChanged', 'onPowerSampled',
     'stopSessionInternal', 'handleStopVerifyOutcome',
     'armBoundedReattachVerifierIfNeeded', 'performBoundedReattachRecheck', 'handleReattachVerifyTimeout',
     'ingestExtensionMetrics'

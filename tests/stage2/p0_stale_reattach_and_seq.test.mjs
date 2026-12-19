@@ -60,9 +60,11 @@ let ServiceClass;
 let ControllerClass;
 let SenderClass;
 let ReceiverClass;
+let RuntimeCommandQueue;
 
 before(async () => {
   models = await loadEts('common/ProbeModels');
+  ({ RuntimeCommandQueue } = await loadEts('common/RuntimeCommandQueue'));
   ({ VpnStateReconciler } = await loadEts('common/VpnStateReconciler'));
   ({ ActiveScopeReceiptTracker } = await loadEts('core/ActiveScopeReceiptTracker'));
   ({ ConnectionStateMachine } = await loadEts('core/ConnectionStateMachine'));
@@ -76,10 +78,16 @@ before(async () => {
   ControllerClass = extractMethods('core/ConnectionController', [
     'isReattachVerificationPending', 'getReattachVerificationNote', 'beginForegroundReverificationIfStale',
     'getScopeSyncStatus', 'syncObservedExtensionGeneration', 'reattachFromRuntimeIfActive',
-    'reconcileIntoStateMachine', 'reverifyPendingStopNow', 'syncStateFromRuntime', 'sendRuntimeCommand'
+    'reconcileIntoStateMachine', 'reverifyPendingStopNow', 'syncStateFromRuntime', 'ensureUiInstanceId', 'sendRuntimeCommand'
   ], models);
-  SenderClass = extractMethods('core/ConnectionController', ['sendRuntimeCommand'], models);
-  ReceiverClass = extractMethods('vpn/LinkFlowVpnExtensionAbility', ['handleUiRuntimeCommand'], models);
+  SenderClass = extractMethods('core/ConnectionController', ['ensureUiInstanceId', 'sendRuntimeCommand'], models);
+  ReceiverClass = extractMethods('vpn/LinkFlowVpnExtensionAbility', [
+    'handleUiRuntimeCommand',
+    'handleCriticalCommandQueue',
+    'processSingleUiRuntimeCommand',
+    'recordOneShotCommandHandled',
+    'recordCommandReceipt'
+  ], { ...models, RuntimeCommandQueue, MAX_HANDLED_ONESHOT_KEYS: 64 });
 });
 
 const noop = () => {};
@@ -474,7 +482,8 @@ describe('Round 7 P0: Stale Reattach, Cold Start, Foreground Re-check, Concurren
     let handled = 0;
     const bridge = {
       saveUiRuntimeCommand(c) { saved = { ...c }; return true; },
-      loadUiRuntimeCommand() { return saved; }
+      loadUiRuntimeCommand() { return saved; },
+      loadCriticalCommandQueue() { return { schemaVersion: 1, generation: 5, entries: [], updatedAtMs: 0 }; }
     };
     const ext = Object.assign(new ReceiverClass(), {
       bridge,
@@ -482,8 +491,12 @@ describe('Round 7 P0: Stale Reattach, Cold Start, Foreground Re-check, Concurren
       destroying: false,
       activeGeneration: 5,
       lastHandledCmdSeq: 0,
+      lastHandledCmdAction: '',
       lastHandledUiInstanceId: '',
       lastHandledCmdUpdatedAtMs: 0,
+      handledOneShotCmdKeys: [],
+      recentCommandReceipts: [],
+      syncRuntimePreferencesFromBridge() { return false; },
       captureAndPersistCoreMetrics() { handled++; }
     });
     const makeUi = (gen = 5) => Object.assign(new SenderClass(), {

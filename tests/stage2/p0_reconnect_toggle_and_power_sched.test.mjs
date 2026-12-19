@@ -153,6 +153,7 @@ before(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-p0-'));
   const probePath = transpileRelFile('common/ProbeModels.ets', tmpDir);
   transpileRelFile('common/Sanitizer.ets', tmpDir);
+  const queuePath = transpileRelFile('common/RuntimeCommandQueue.ets', tmpDir);
   transpileRelFile('common/PresetCatalog.ets', tmpDir);
   transpileRelFile('common/VpnConfigRules.ets', tmpDir);
   transpileRelFile('common/SplitScopeFingerprint.ets', tmpDir);
@@ -173,6 +174,7 @@ before(async () => {
   const cfgPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
 
   ProbeModels = await import(pathToFileURL(probePath).href);
+  const RuntimeCommandQueueMod = await import(pathToFileURL(queuePath).href);
   GradedRecoveryMod = await import(pathToFileURL(recPath).href);
   NetworkCoalescerMod = await import(pathToFileURL(netCoalPath).href);
   PowerPolicyMod = await import(pathToFileURL(pwrPath).href);
@@ -183,11 +185,33 @@ before(async () => {
   ProfileConfigManagerMod = await import(pathToFileURL(cfgPath).href);
 
   // Extract REAL production command handler from LinkFlowVpnExtensionAbility.ets
-  ExtCmdClass = extractMethods('vpn/LinkFlowVpnExtensionAbility.ets', ['handleUiRuntimeCommand'], {});
+  ExtCmdClass = extractMethods(
+    'vpn/LinkFlowVpnExtensionAbility.ets',
+    [
+      'handleUiRuntimeCommand',
+      'handleCriticalCommandQueue',
+      'processSingleUiRuntimeCommand',
+      'recordOneShotCommandHandled',
+      'recordCommandReceipt'
+    ],
+    {
+      MAX_HANDLED_ONESHOT_KEYS: 64,
+      RuntimeCommandQueue: RuntimeCommandQueueMod.RuntimeCommandQueue
+    }
+  );
   // Extract REAL production power policy & metrics sync methods from ConnectionController.ets
   CtrlPowerClass = extractMethods(
     'core/ConnectionController.ets',
-    ['setLowPowerMode', 'getActivePowerPolicyDecision', 'onPowerSampled', 'maybeRequestMetricsSync', 'evaluateAndNotifyPowerPolicy'],
+    [
+      'ensureUiInstanceId',
+      'getTargetExtensionGeneration',
+      'persistRuntimePreferencePatch',
+      'setLowPowerMode',
+      'getActivePowerPolicyDecision',
+      'onPowerSampled',
+      'maybeRequestMetricsSync',
+      'evaluateAndNotifyPowerPolicy'
+    ],
     {
       PowerPolicyEngine: PowerPolicyMod.PowerPolicyEngine
     }
@@ -228,12 +252,18 @@ function buildExtensionCommandHarness(initialAutoReconnect = true, handlerOverri
 
   const ext = new ExtCmdClass();
   let curCmd = null;
-  ext.bridge = { loadUiRuntimeCommand: () => curCmd };
+  ext.bridge = {
+    loadUiRuntimeCommand: () => curCmd,
+    loadCriticalCommandQueue: () => ({ schemaVersion: 1, generation: 1, entries: [], updatedAtMs: 0 })
+  };
   ext.destroying = false;
   ext.activeGeneration = 1;
   ext.lastHandledCmdSeq = 0;
+  ext.lastHandledCmdAction = '';
   ext.lastHandledUiInstanceId = '';
   ext.lastHandledCmdUpdatedAtMs = 0;
+  ext.handledOneShotCmdKeys = [];
+  ext.recentCommandReceipts = [];
   ext.autoReconnectEnabled = initialAutoReconnect;
   ext.userLowPowerHint = false;
   ext.activeMemLimitMb = 40;
@@ -243,6 +273,7 @@ function buildExtensionCommandHarness(initialAutoReconnect = true, handlerOverri
   ext.currentTunFd = 42;
   ext.isPhysicalNetAvailable = true;
   ext.recoveryExecutor = exec;
+  ext.syncRuntimePreferencesFromBridge = () => false;
   ext.recordEvent = () => {};
   ext.reevaluateExtensionPowerPolicy = () => { calls.powerReevals++; };
   ext.captureAndPersistCoreMetrics = () => {};
@@ -559,6 +590,8 @@ describe('P0 #3: PowerPolicyEngine-Driven Refresh Scheduler, IPC Sync & Orthogon
     ctrl.uiVisible = true;
     ctrl.isScreenActive = true;
     ctrl.activeStage2Mode = true;
+    ctrl.activeExtensionGeneration = 1;
+    ctrl.activeCtrlGeneration = 1;
     ctrl.reattachVerificationPending = false;
     ctrl.lastSyncCmdMs = 0;
     ctrl.lowPowerModeEnabled = false;
@@ -567,6 +600,9 @@ describe('P0 #3: PowerPolicyEngine-Driven Refresh Scheduler, IPC Sync & Orthogon
     ctrl.lastSystemPowerMode = 600;
     ctrl.lastThermalLevel = 0;
     ctrl.lastPowerCommandSent = '';
+    ctrl.lastPowerCommandSessionGen = 0;
+    ctrl.lastRuntimePrefWriteFailed = false;
+    ctrl.lastRuntimePrefWriteError = '';
     ctrl.lastPowerMode = 'normal';
     ctrl.lastMemLimitMb = 40;
     ctrl.rateTracker = { getLatest: () => ({ rxRateBps: 0, txRateBps: 0 }) };
@@ -576,6 +612,7 @@ describe('P0 #3: PowerPolicyEngine-Driven Refresh Scheduler, IPC Sync & Orthogon
     ctrl.sendRuntimeCommand = (action, powerMode, _nt, _nid, _na, _ec, _er, uiVis, allowFree, _v, _cs, _ep, _act, _bc, _ne, _ar, userLp, userBaseMb) => {
       if (action === 'SYNC_METRICS') syncCmdCount++;
       sentCommands.push({ action, powerMode, uiVisible: uiVis, allowFreeOsMemory: allowFree, userLowPowerMode: userLp, userBaseMemLimitMb: userBaseMb });
+      return true;
     };
 
     // 1. Normal mode: 1000ms ticks over 18s -> 6 SYNC_METRICS IPCs (every 3000ms)
