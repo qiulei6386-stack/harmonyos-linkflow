@@ -93,6 +93,17 @@
   - [ ] 真机实测加密备份文件保存/打开与取消/大文件拒绝、桌面卡片添加/状态同步/过期退回核对/断开清理/移除、实况窗能力探测诚实降级、简繁英系统语言与 1.5x 大字/横屏/平板窗口避让区表现。
   - [ ] 容器宿主（出境易/卓易通）混合名单与共享服务（YouTube/YouTube Music）真机交互核对，及 9 项重点应用四层路径核对。
   - [ ] 10 轮连续切网资源回落与 2 小时筛查 + 8 小时四组拔线锁屏对照（未实测前不做省电或保活领先结论）。
+- **本轮静态审阅 8 项 P0/P1 专项修复（基于 `da3502b`，按用户指令本轮仅做开发、编写回归与纯 Python 静态审阅，未运行任何自动化测试、编译或真机操作）**：
+  1. **P0 #1 精确域名跨进程统一（`363077f`）**：`SplitScopeFingerprint`、`ProbeModels`、`SystemProbeService`、`ConnectionController`、`LinkFlowVpnExtensionAbility`、`SplitTunnelStore`、`EncryptedBackupService` 与分流页统一传递并校验类型化的 `userProxyExactDomains` / `userDirectExactDomains`（保留扩展强校验，绝不跳过确认），补齐精确主机名展示/编辑/删除/回滚/备份恢复与旧记录兼容。已补 [`p0_exact_domain_parity.test.mjs`](../tests/stage2/p0_exact_domain_parity.test.mjs)（待运行）。
+  2. **P0 #2 & #3 容器模式保留、服务溯源与按服务拆分共享出口（`429ea06`）**：容器「添加」在 `ALL_APPS` 提示已覆盖、在 `BYPASS_LIST` 仅调整该宿主排除项并保留其余应用与原模式（仅明确选「仅使用这个容器」才替换）；移除给仅网站服务指定节点时静默加入华为浏览器的副作用；新增 `containerDerivedServiceIds` 精确区分手动与推荐来源；新增按服务级 `serviceNodeOverrides` 拆分共享出口（如 Google TV 共用 `google_play` + `google_youtube` 仅影响共用服务、不误改 `google_play`），失效专用节点继续阻断且绝不静默直连。已补 [`p0_container_and_service_split.test.mjs`](../tests/stage2/p0_container_and_service_split.test.mjs)（待运行）。
+  3. **P0 #4 & #5 偏好修订优先、有界关键命令队列、冷启动快捷重连与卡片缓存同步（`8b2925f`）**：新增 [`RuntimeCommandQueue.ets`](../app/entry/src/main/ets/common/RuntimeCommandQueue.ets)，修复扩展 `resolveInitialUserPreferences` 被旧启动参数覆盖问题；分离可合并 `SYNC_METRICS` 与 16 条有界 FIFO 关键命令队列（`ui_runtime_cmd_queue.json`）及受理/拒绝回执，修复 `ConnectionController` 写失败仍进入重连；卡片/通知冷启动快捷重连统一复用首页授权、配置检查与旧会话等待释放流程；移除卡片签名中的秒级时长并在 `WidgetSyncCoordinator` 缓存注册表且仅对失败卡片有限重试。已补 [`p0_prefs_queue_and_quick_surface.test.mjs`](../tests/stage2/p0_prefs_queue_and_quick_surface.test.mjs)（待运行）。
+  4. **P1 #6 订阅修订复核、TCP/通道测速分离、Clash 组显式映射与原子回滚（`7f49ecd`）**：订阅请求完成与确认前复核来源存在性、修订号、URL 与自动刷新开关；严格分离端口 TCP 延迟（`lastTcpLatencyMs`）与实测通道延迟（`lastVerifiedLatencyMs`），单节点与批量测速共享全局并发槽位与取消令牌；Clash `select`/`url-test`/`fallback`/`load-balance` 默认跳过并提供每组 3 态内联显式映射（`跳过` / `跟随主节点` / `直连`，`relay` 不可映射代理），节点与规则导入失败整批原子回滚。已补 [`p1_sub_latency_clash_atomic.test.mjs`](../tests/stage2/p1_sub_latency_clash_atomic.test.mjs) 并更新既有回归（待运行）。
+  5. **P1 #7 & #8 备份缺失节点处理与漂移复核、六界面三语补齐与纯本地线路预测（`4693876`）**：备份导入打开/取消文件选择器时立即清理旧预览，缺失应用/服务节点绑定支持逐项「改绑本机节点 / 停用该项规则 / 改为跟随主节点」，确认前比对 `liveBaselineHash`（漂移返回 `ERR_BACKUP_PREVIEW_STALE` 并刷新最新差异、不覆盖本机配置，仍剥离旧设备范围确认）；补齐六界面及弹层/空态/按钮的简/繁/英三语绑定；新增零联网、零落盘、零日志的纯本地 [`LocalRoutePredictor.ets`](../app/entry/src/main/ets/core/LocalRoutePredictor.ets)（「会走哪条线路」对比当前生效会话与草稿，离开页面即清空输入，明示仅为本地规则推算）。已补 [`p1_backup_i18n_and_route_predict.test.mjs`](../tests/stage2/p1_backup_i18n_and_route_predict.test.mjs)（待运行）。
+  6. **既有测试桩对齐（`d80fb8a`）**：纯 Python 静态审阅发现 4 份既有 `extractMethods` 回归需同步绑定 `RuntimeCommandQueue` 与控制器代次辅助函数，已一并修正；全仓 37 处改动通过纯 Python DevEco 26 严格 ArkTS、导入导出、UI 属性绑定、4 语言 `string.json` 与脱敏/禁语检查（0 错）。
+- **晚间本机与真机待验增补项（以上 6 批均待运行）**：
+  - [ ] 运行 `python3 scripts/verify_stage1.py`、`python3 scripts/verify_stage2.py`、`node --test tests/stage2/*.test.mjs`（含新增 5 份 `p0_*`/`p1_*` 回归与 4 份对齐桩）及 Go 竞态测试。
+  - [ ] 本机 DevEco Studio 26（API 26 / SDK 26.0.0.105）Debug & Release 无签名构建（核验 `RuntimeCommandQueue`、`LocalRoutePredictor`、新增备份选择与三语绑定编译零报错）。
+  - [ ] 真机核验精确域名导入建隧、容器添加不改 `ALL_APPS`/`BYPASS_LIST`、Google TV 与 Play 商店按服务拆节点、授权等待期切低功耗/自动重连、冷启动卡片快捷重连、订阅删源/切自动刷新防串写、Clash 组映射原子回滚、备份漂移复核与缺失节点改绑、三语全界面切换及「会走哪条线路」本地推算。
 
 ## 交付与真机验收
 
