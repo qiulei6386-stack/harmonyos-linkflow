@@ -574,6 +574,7 @@ type ohosPlatformAdapter struct {
 	myTunName      string
 	vpnFile        *harmonyVPNFile
 	myTunAddress   []netip.Addr
+	ownerDiag      *OwnerUidDiagTracker
 }
 
 func newOhosPlatformAdapter(tunFd int, initialBearer string, initialIface string, onTunFatal func(err error)) *ohosPlatformAdapter {
@@ -582,6 +583,8 @@ func newOhosPlatformAdapter(tunFd int, initialBearer string, initialIface string
 		initialBearer: initialBearer,
 		initialIface:  initialIface,
 		onTunFatal:    onTunFatal,
+		// Default OFF: API 23+ getConnectOwnerUid lookup is strictly diagnostic and never blocks forwarding.
+		ownerDiag: NewOwnerUidDiagTracker(DefaultOwnerUidDiagConfig(), nil),
 	}
 }
 

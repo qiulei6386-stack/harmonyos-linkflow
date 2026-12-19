@@ -4,7 +4,17 @@ import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import type { ScopeSyncStatus } from '../core/ActiveScopeReceiptTracker';
 import type { AppSearchResultItem } from '../core/AppSearchEngine';
 import type { AppThemeMode } from '../core/AppSettingsStore';
-import type { ProbedAppPresenceItem } from '../core/HarmonyNativeAppProbeCatalog';
+import {
+  CONTAINER_HOST_PRESETS,
+  CONTAINER_RECOMMENDED_SERVICES
+} from '../core/ContainerHostPreset';
+import type {
+  ContainerHostId,
+  ContainerHostPresetDef,
+  ContainerHostRoutingMode,
+  ContainerRecommendedServiceItem
+} from '../core/ContainerHostPreset';
+import type { ProbedAppPresenceItem, VisibilityEntryStatus } from '../core/HarmonyNativeAppProbeCatalog';
 import type { RulePackStatus } from '../core/RulePackManager';
 import type { StoredProfileMeta } from '../core/ProfileStore';
 import type { ServiceGroupDefinition, ServiceGroupsDocument, ServiceRuleItem } from '../core/SmartRoutingRules';
@@ -25,8 +35,10 @@ import type {
   AppExceptionPolicy,
   AppExceptionRecord,
   EffectiveSplitResolution,
+  ManualPresetConfirmationPreview,
   PendingAppNoteRecord,
   PreSafePlanScopeSnapshot,
+  SelectablePresetAppItem,
   SplitAppItem
 } from '../core/SplitTunnelStore';
 import { ThemeColors, ThemeMetrics } from './ThemeTokens';
@@ -186,7 +198,42 @@ export struct SplitTunnelTabView {
   @Prop feedbackMessage: string = '';
   @Prop feedbackIsError: boolean = false;
   @Prop isReconnectingApply: boolean = false;
+  @Prop preferredContainerHosts: Array<ContainerHostId> = [];
+  @Prop preferredContainerServiceIds: Array<string> = [];
+  @Prop isRefreshingAppDiscovery: boolean = false;
+  @Prop discoveryLastUpdatedAtMs: number = 0;
+  @Prop discoveryVendorManifestNoteZh: string = '';
+  @Prop selectablePresetApps: Array<SelectablePresetAppItem> = [];
+  @Prop selectedPresetApps: Array<SelectablePresetAppItem> = [];
+  @Prop easyAbroadChecked: boolean = false;
+  @Prop droiTongChecked: boolean = false;
+  @Prop hasManualRevertSnapshot: boolean = false;
+  @Prop appliedTrustedApplications: Array<string> = [];
+  @Prop manualConfirmationPreview: ManualPresetConfirmationPreview = {
+    hasManualPresetSelection: false,
+    finalAppNames: [],
+    finalBundleNames: [],
+    willReplacePriorScope: false,
+    priorScopeSummaryZh: '只管华为浏览器 · 自动选择',
+    routingPolicy: 'overseas_proxy',
+    routingPolicyLabelZh: '按服务智能分流',
+    unifiedMultiAppNoticeZh: '',
+    hostBackgroundTrafficNoteZh: '',
+    lanDirectDisclosureZh: '',
+    reconnectRequirementZh: '',
+    warningLines: [],
+    canOneClickRevert: false
+  };
 
+  onRefreshAppDiscovery: () => void = () => {};
+  onToggleContainerHostPref: (hostId: ContainerHostId, enabled: boolean) => void = () => {};
+  onToggleContainerServicePref: (serviceId: string) => void = () => {};
+  onToggleContainerHostCheckbox: (hostId: ContainerHostId, checked: boolean) => void = () => {};
+  onRequestContainerHostPlan: (hostId: ContainerHostId, routingMode: ContainerHostRoutingMode) => void = () => {};
+  onToggleManualPresetApp: (stableId: string, selected: boolean) => void = () => {};
+  onSetManualRoutingPolicy: (policy: 'global_proxy' | 'overseas_proxy') => void = () => {};
+  onPresetPickerQueryChanged: (query: string) => void = () => {};
+  onRevertManualPresetChanges: () => void = () => {};
   onToggleAdvancedPage: (open: boolean) => void = () => {};
   onReconnectApplyChanges: () => void = () => {};
   onRevertPendingDraft: () => void = () => {};
@@ -217,9 +264,12 @@ export struct SplitTunnelTabView {
   onRemovePendingAppNote: (noteId: string) => void = () => {};
   onBuildAnonymousSuggestion: (publicAppName: string) => void = () => {};
 
-  // Local UI state for collapsible "当前走代理的 App", "选择哪些应用使用 VPN", single-row search,
+  // Local UI state for collapsible "当前走代理的 App", "选择应用", "选择哪些应用使用 VPN", single-row search,
   // 3-way app picker, collapsible「更多应用」list, per-app target node selector, conflict inspection,
   // and pre-safe-plan restore preview.
+  @State private showPresetAppPicker: boolean = false;
+  @State private presetPickerQuery: string = '';
+  @State private showAllPresetPickerRows: boolean = false;
   @State private showProxiedAppsCard: boolean = true;
   @State private showUninstalledProbedApps: boolean = false;
   @State private showScopePicker: boolean = false;
@@ -376,25 +426,28 @@ export struct SplitTunnelTabView {
     return false;
   }
 
-  private isProbedInstalled(stableId: string): boolean {
+  private getProbedEntryStatus(stableId: string): VisibilityEntryStatus {
     for (let i = 0; i < this.probedPresenceItems.length; i++) {
       const item: ProbedAppPresenceItem = this.probedPresenceItems[i];
-      if (item.stableId === stableId && item.installedOnDevice) {
-        return true;
+      if (item.stableId === stableId) {
+        return item.entryStatus;
       }
     }
-    return false;
+    return 'no_probe';
+  }
+
+  private isProbedInstalled(stableId: string): boolean {
+    return this.getProbedEntryStatus(stableId) === 'entry_reachable';
   }
 
   private isEntryInstalledOnDevice(entry: AppSearchResultItem): boolean {
-    if (this.isProbedInstalled(entry.candidate.stableId)) {
-      return true;
-    }
-    return entry.effectiveIdentitySourceZh.indexOf('检测到') >= 0;
+    // Strictly derived from latest structured probe evidence; historical overrides NEVER fake live presence.
+    return this.getProbedEntryStatus(entry.candidate.stableId) === 'entry_reachable';
   }
 
   private isEntryUninstalledLocked(entry: AppSearchResultItem): boolean {
-    if (this.isEntryInstalledOnDevice(entry)) {
+    const status: VisibilityEntryStatus = this.getProbedEntryStatus(entry.candidate.stableId);
+    if (status !== 'not_found') {
       return false;
     }
     if (this.getExceptionPolicy(entry.candidate.stableId) !== 'auto') {
@@ -412,7 +465,8 @@ export struct SplitTunnelTabView {
   private uninstalledProbedApps(): Array<ProbedAppPresenceItem> {
     const out: Array<ProbedAppPresenceItem> = [];
     for (let i = 0; i < this.probedPresenceItems.length; i++) {
-      if (!this.probedPresenceItems[i].installedOnDevice) {
+      // Only explicit `not_found` goes here; `query_failed` and `no_probe` MUST NOT be falsely called uninstalled!
+      if (this.probedPresenceItems[i].entryStatus === 'not_found') {
         out.push(this.probedPresenceItems[i]);
       }
     }
@@ -422,26 +476,119 @@ export struct SplitTunnelTabView {
   private installedProbedCount(): number {
     let count: number = 0;
     for (let i = 0; i < this.probedPresenceItems.length; i++) {
-      if (this.probedPresenceItems[i].installedOnDevice) {
+      if (this.probedPresenceItems[i].entryStatus === 'entry_reachable') {
         count += 1;
       }
     }
     return count;
   }
 
+  private isContainerHostPreferred(hostId: ContainerHostId): boolean {
+    return this.preferredContainerHosts.indexOf(hostId) >= 0;
+  }
+
+  private isContainerHostSelected(hostId: ContainerHostId): boolean {
+    return hostId === 'easyabroad' ? this.easyAbroadChecked : this.droiTongChecked;
+  }
+
+  private isContainerHostApplied(preset: ContainerHostPresetDef): boolean {
+    const candidateBundle: string = preset.verifiedBundleName.trim().length > 0
+      ? preset.verifiedBundleName.trim()
+      : preset.thirdPartyClueBundleName.trim();
+    return this.connectionState === ConnectionState.CONNECTED &&
+      this.scopeSyncStatus.hasReceipt &&
+      candidateBundle.length > 0 &&
+      this.appliedTrustedApplications.indexOf(candidateBundle) >= 0;
+  }
+
+  private containerHostStatusBadges(preset: ContainerHostPresetDef): Array<string> {
+    const badges: Array<string> = [];
+    const entryStatus: VisibilityEntryStatus = this.getProbedEntryStatus(preset.stableId);
+    const checked: boolean = this.isContainerHostSelected(preset.id);
+    const applied: boolean = this.isContainerHostApplied(preset);
+
+    if (applied) {
+      badges.push('重连后已应用');
+      badges.push('流量覆盖未验证');
+    } else if (checked) {
+      if (entryStatus === 'entry_reachable') {
+        badges.push('检测到入口');
+      } else {
+        badges.push('手动选择（未核实安装）');
+      }
+      badges.push('流量覆盖未验证');
+    } else if (entryStatus === 'entry_reachable') {
+      badges.push('预设');
+      badges.push('检测到入口');
+    } else {
+      badges.push('预设');
+      if (entryStatus === 'query_failed') {
+        badges.push('查询受限');
+      } else if (entryStatus === 'not_found') {
+        badges.push('未发现入口');
+      } else {
+        badges.push('无公开入口探针');
+      }
+    }
+    return badges;
+  }
+
+  private displayedPresetPickerItems(): Array<SelectablePresetAppItem> {
+    if (this.presetPickerQuery.trim().length > 0 || this.showAllPresetPickerRows) {
+      return this.selectablePresetApps;
+    }
+    return this.selectablePresetApps.slice(0, 36);
+  }
+
+  private presetBadgeColor(badge: string): string {
+    const p: ThemePalette = this.palette();
+    if (badge === '重连后已应用' || badge === '检测到入口') {
+      return p.successGreen;
+    }
+    if (badge === '手动选择（未核实安装）' || badge === '待重连应用') {
+      return p.glowBlue;
+    }
+    if (badge === '流量覆盖未验证' || badge === '查询受限') {
+      return p.warnAmber;
+    }
+    return p.textMuted;
+  }
+
+  private presetBadgeBg(badge: string): string {
+    const p: ThemePalette = this.palette();
+    if (badge === '重连后已应用' || badge === '检测到入口') {
+      return p.successBg;
+    }
+    if (badge === '手动选择（未核实安装）' || badge === '待重连应用') {
+      return p.activeBlueBg;
+    }
+    if (badge === '流量覆盖未验证' || badge === '查询受限') {
+      return p.warnBg;
+    }
+    return p.bgCard;
+  }
+
+  private isContainerServicePreferred(serviceId: string): boolean {
+    return this.preferredContainerServiceIds.indexOf(serviceId) >= 0;
+  }
+
   private quickChipStatusLabel(entry: AppSearchResultItem): string {
     const policy: AppExceptionPolicy = this.getExceptionPolicy(entry.candidate.stableId);
     const assignedNode: string = this.getAssignedNodeName(entry.candidate.stableId);
-    const installed: boolean = this.isEntryInstalledOnDevice(entry);
+    const entryStatus: VisibilityEntryStatus = this.getProbedEntryStatus(entry.candidate.stableId);
+    const installed: boolean = entryStatus === 'entry_reachable';
+    if (entryStatus === 'query_failed') {
+      return '查询失败';
+    }
     if (this.isEntryUninstalledLocked(entry)) {
-      return '本机未安装';
+      return '未发现入口';
     }
     if (entry.candidate.variantType === 'shared_container' && entry.effectiveIdentityStatus !== 'device_verified') {
-      return '共享容器';
+      return entryStatus === 'no_probe' ? '容器 · 待核实' : '共享容器';
     }
     if (entry.candidate.referenceBundleName !== undefined) {
       if (installed) {
-        return policy === 'auto' ? '本机已安装' : '已设置规则';
+        return policy === 'auto' ? '入口可达' : '已设置规则';
       }
       if (entry.effectiveIdentityStatus !== 'device_verified') {
         return policy === 'auto' ? '标识已核对' : '旧规则待处理';
@@ -454,7 +601,7 @@ export struct SplitTunnelTabView {
       }
       if (entry.candidate.linkedServiceIds.length > 0 && entry.effectiveIdentityStatus !== 'device_verified') {
         return this.isBroadScopeMode()
-          ? (installed ? '已装 · 走代理' : 'App 规则')
+          ? (installed ? '入口可达 · 走代理' : 'App 规则')
           : '仅网站用 VPN';
       }
       return '总是用 VPN';
@@ -463,15 +610,15 @@ export struct SplitTunnelTabView {
       return '不用 VPN';
     }
     if (installed) {
-      return this.isBroadScopeMode() ? '已装 · 走代理' : '本机已安装';
+      return this.isBroadScopeMode() ? '入口可达 · 走代理' : '入口可达';
     }
     if (entry.effectiveIdentityStatus === 'device_verified') {
       return '已核实';
     }
     if (entry.candidate.linkedServiceIds.length > 0) {
-      return this.isBroadScopeMode() ? 'App 规则' : '未装 · 仅网站';
+      return this.isBroadScopeMode() ? 'App 规则' : '可配网站规则';
     }
-    return '暂无法识别';
+    return entryStatus === 'no_probe' ? '无探针' : '未发现入口';
   }
 
   private quickChipStatusColor(entry: AppSearchResultItem): string {
@@ -485,6 +632,9 @@ export struct SplitTunnelTabView {
     }
     if (policy === 'force_direct') {
       return p.successGreen;
+    }
+    if (this.getProbedEntryStatus(entry.candidate.stableId) === 'query_failed') {
+      return p.warnAmber;
     }
     if (this.isEntryInstalledOnDevice(entry) || entry.effectiveIdentityStatus === 'device_verified') {
       return p.successGreen;
@@ -661,34 +811,70 @@ export struct SplitTunnelTabView {
     })
   }
 
+  @Builder
+  private buildCheckboxIndicator(checked: boolean) {
+    Row() {
+      if (checked) {
+        Image($r('app.media.ic_check'))
+          .width(12)
+          .height(12)
+          .objectFit(ImageFit.Contain)
+          .fillColor(this.palette().textOnAccent)
+      }
+    }
+    .width(22)
+    .height(22)
+    .borderRadius(6)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(checked ? this.palette().primaryBlue : Color.Transparent)
+    .border({
+      width: checked ? 0 : 1.5,
+      color: this.palette().borderSubtle
+    })
+  }
+
   /**
    * Plain-language Scope Expansion Confirmation or Blocked Config Banner.
-   * Zero jargon; explicitly states WHICH apps are added and WHAT changes.
+   * Zero jargon; explicitly states final selected apps, whether replacing prior scope,
+   * host background traffic & isolated child process / IPv6 caveats, and reconnect requirement.
    */
   @Builder
   private buildPlainScopeConfirmationOrErrorBanner() {
     if (this.resolution.requiresScopeConfirmation) {
       Column({ space: 10 }) {
-        Text('范围已扩大，请确认后再使用')
+        Text(this.manualConfirmationPreview.hasManualPresetSelection
+          ? '请确认即将应用的应用范围'
+          : '范围已扩大，请确认后再使用')
           .fontSize(15)
           .fontWeight(600)
           .fontColor(this.palette().warnAmber)
           .width('100%')
 
-        Text('以下修改会扩大使用 VPN 的范围，确认后才会保存：')
+        Text('确认前请核对最终名单与影响范围，确认后才会保存并在连接/重连时应用：')
           .fontSize(12)
           .lineHeight(18)
           .fontColor(this.palette().textSecondary)
           .width('100%')
 
         Column({ space: 4 }) {
-          ForEach(this.expansionImpactLines, (line: string) => {
-            Text(`• ${line}`)
-              .fontSize(12)
-              .lineHeight(18)
-              .fontColor(this.palette().textPrimary)
-              .width('100%')
-          }, (line: string, idx: number) => `exp_${idx}_${line}`)
+          if (this.manualConfirmationPreview.hasManualPresetSelection && this.manualConfirmationPreview.warningLines.length > 0) {
+            ForEach(this.manualConfirmationPreview.warningLines, (line: string) => {
+              Text(`• ${line}`)
+                .fontSize(12)
+                .lineHeight(18)
+                .fontColor(this.palette().textPrimary)
+                .width('100%')
+            }, (line: string, idx: number) => `mprev_${idx}_${line}`)
+          } else {
+            ForEach(this.expansionImpactLines, (line: string) => {
+              Text(`• ${line}`)
+                .fontSize(12)
+                .lineHeight(18)
+                .fontColor(this.palette().textPrimary)
+                .width('100%')
+            }, (line: string, idx: number) => `exp_${idx}_${line}`)
+          }
         }
         .width('100%')
         .padding(10)
@@ -704,7 +890,7 @@ export struct SplitTunnelTabView {
             .backgroundColor(this.palette().buttonBlue)
             .borderRadius(ThemeMetrics.PILL_RADIUS)
             .layoutWeight(1)
-            .accessibilityText('确认扩大使用 VPN 的范围')
+            .accessibilityText('确认使用当前应用范围')
             .onClick(() => {
               this.onConfirmScopeExpansion();
             })
@@ -716,12 +902,27 @@ export struct SplitTunnelTabView {
             .border({ width: 1, color: this.palette().borderSubtle })
             .borderRadius(ThemeMetrics.PILL_RADIUS)
             .layoutWeight(1)
-            .accessibilityText('取消扩大范围并保持原设置')
+            .accessibilityText('取消修改并保持原设置')
             .onClick(() => {
               this.onCancelScopeExpansion();
             })
         }
         .width('100%')
+
+        if (this.hasManualRevertSnapshot) {
+          Button('一键撤回全部手动选择（无损恢复原节点与规则）')
+            .width('100%')
+            .constraintSize({ minHeight: 40 })
+            .fontSize(11)
+            .fontWeight(600)
+            .fontColor(this.palette().glowBlue)
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().primaryBlue })
+            .borderRadius(ThemeMetrics.PILL_RADIUS)
+            .onClick(() => {
+              this.onRevertManualPresetChanges();
+            })
+        }
       }
       .width('100%')
       .padding(ThemeMetrics.CARD_PAD)
@@ -735,22 +936,41 @@ export struct SplitTunnelTabView {
           .fontWeight(600)
           .fontColor(this.palette().errorRed)
           .width('100%')
-        Text(this.draftPlainSummary.explanation)
+        Text(this.resolution.errorCode === 'ERR_SPLIT_ALLOW_LIST_EMPTY'
+          ? '当前已选应用名单为空，已拒绝连接（绝不会自动改为全部应用）。请至少勾选 1 款应用，或点击下方恢复原设置。'
+          : this.draftPlainSummary.explanation)
           .fontSize(12)
           .lineHeight(18)
           .fontColor(this.palette().textSecondary)
           .width('100%')
-        Button('恢复默认（只管华为浏览器）')
-          .width('100%')
-          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
-          .fontSize(13)
-          .fontWeight(600)
-          .fontColor(this.palette().textOnAccent)
-          .backgroundColor(this.palette().buttonBlue)
-          .borderRadius(ThemeMetrics.PILL_RADIUS)
-          .onClick(() => {
-            this.onResetConservativeDefault();
-          })
+        Row({ space: 8 }) {
+          if (this.hasManualRevertSnapshot) {
+            Button('一键撤回原设置')
+              .layoutWeight(1)
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(this.palette().textOnAccent)
+              .backgroundColor(this.palette().buttonBlue)
+              .borderRadius(ThemeMetrics.PILL_RADIUS)
+              .onClick(() => {
+                this.onRevertManualPresetChanges();
+              })
+          }
+          Button('恢复默认（只管华为浏览器）')
+            .layoutWeight(1)
+            .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+            .fontSize(12)
+            .fontWeight(600)
+            .fontColor(this.hasManualRevertSnapshot ? this.palette().textSecondary : this.palette().textOnAccent)
+            .backgroundColor(this.hasManualRevertSnapshot ? this.palette().bgCard : this.palette().buttonBlue)
+            .border({ width: this.hasManualRevertSnapshot ? 1 : 0, color: this.palette().borderSubtle })
+            .borderRadius(ThemeMetrics.PILL_RADIUS)
+            .onClick(() => {
+              this.onResetConservativeDefault();
+            })
+        }
+        .width('100%')
       }
       .width('100%')
       .padding(ThemeMetrics.CARD_PAD)
@@ -1133,7 +1353,7 @@ export struct SplitTunnelTabView {
             this.onSetAppException(plan.stableId, opt.policy);
           }
         })
-      }, (opt: PlainAppOptionChoice) => `${plan.stableId}_${opt.policy}_${opt.enabled}_${opt.selected}_${plan.targetProfileId !== undefined ? plan.targetProfileId : ''}`)
+      }, (opt: PlainAppOptionChoice) => `${plan.stableId}_${opt.policy}_${opt.enabled}_${opt.selected}_${plan.targetProfileId ?? ''}`)
 
       // Optional per-app dedicated node picker (e.g. LinkedIn -> US node, Google Photos -> Singapore node)
       if (plan.canSelectTargetNode === true) {
@@ -2104,26 +2324,208 @@ export struct SplitTunnelTabView {
               .backgroundColor(this.palette().bgCardSubtle)
               .borderRadius(ThemeMetrics.INNER_RADIUS)
 
-              if (this.detectedNativeAppNames.length > 0) {
+              Row({ space: 8 }) {
+                Column()
+                  .width(7)
+                  .height(7)
+                  .borderRadius(4)
+                  .backgroundColor(this.detectedNativeAppNames.length > 0 ? this.palette().successGreen : this.palette().textMuted)
+                Text(
+                  this.detectedNativeAppNames.length > 0
+                    ? `入口可达 ${this.installedProbedCount() > 0 ? this.installedProbedCount() : this.detectedNativeAppNames.length} 款：${this.detectedNativeAppNames.slice(0, 5).join('、')}${this.detectedNativeAppNames.length > 5 ? ' 等' : ''}`
+                    : '暂无新增可达公开入口'
+                )
+                  .fontSize(11)
+                  .lineHeight(16)
+                  .fontColor(this.palette().textSecondary)
+                  .layoutWeight(1)
+                Button(this.isRefreshingAppDiscovery ? '刷新中…' : '刷新状态')
+                  .constraintSize({ minHeight: 32 })
+                  .fontSize(11)
+                  .fontWeight(600)
+                  .fontColor(this.palette().glowBlue)
+                  .backgroundColor(this.palette().bgCard)
+                  .border({ width: 1, color: this.palette().borderHairline })
+                  .borderRadius(ThemeMetrics.PILL_RADIUS)
+                  .enabled(!this.isRefreshingAppDiscovery)
+                  .onClick(() => {
+                    this.onRefreshAppDiscovery();
+                  })
+              }
+              .width('100%')
+              .padding({ left: 10, right: 8, top: 6, bottom: 6 })
+              .backgroundColor(this.palette().bgCardSubtle)
+              .border({ width: 1, color: this.palette().borderHairline })
+              .borderRadius(ThemeMetrics.PILL_RADIUS)
+              .alignItems(VerticalAlign.Center)
+
+              // Compatibility container presets: 出境易 (alias 出镜易) and 卓易通 (independent checkboxes, manual selection allowed!)
+              Column({ space: 10 }) {
                 Row({ space: 8 }) {
-                  Column()
-                    .width(7)
-                    .height(7)
-                    .borderRadius(4)
-                    .backgroundColor(this.palette().successGreen)
-                  Text(`本机已检测到 ${this.installedProbedCount() > 0 ? this.installedProbedCount() : this.detectedNativeAppNames.length} 款应用：${this.detectedNativeAppNames.slice(0, 5).join('、')}${this.detectedNativeAppNames.length > 5 ? ' 等' : ''}`)
-                    .fontSize(11)
-                    .lineHeight(16)
-                    .fontColor(this.palette().textSecondary)
+                  Text('兼容容器（出境易 / 卓易通）')
+                    .fontSize(13)
+                    .fontWeight(600)
+                    .fontColor(this.palette().textPrimary)
                     .layoutWeight(1)
+                  Text('可直接勾选 · 需确认')
+                    .fontSize(10)
+                    .fontWeight(600)
+                    .fontColor(this.palette().glowBlue)
                 }
                 .width('100%')
-                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                .backgroundColor(this.palette().successBg)
-                .border({ width: 1, color: this.palette().borderHairline })
-                .borderRadius(ThemeMetrics.PILL_RADIUS)
-                .alignItems(VerticalAlign.Center)
+
+                ForEach(CONTAINER_HOST_PRESETS, (preset: ContainerHostPresetDef) => {
+                  Column({ space: 8 }) {
+                    Row({ space: 10 }) {
+                      this.buildCheckboxIndicator(this.isContainerHostSelected(preset.id))
+
+                      Column({ space: 2 }) {
+                        Text(preset.id === 'easyabroad' ? '出境易（出镜易同义）' : '卓易通')
+                          .fontSize(13)
+                          .fontWeight(600)
+                          .fontColor(this.palette().textPrimary)
+                        Text(preset.id === 'easyabroad'
+                          ? '第三方线索预设 · 可直接手动勾选'
+                          : '华为公开文档收录 · 可直接手动勾选')
+                          .fontSize(10)
+                          .fontColor(this.palette().textMuted)
+                      }
+                      .alignItems(HorizontalAlign.Start)
+                      .layoutWeight(1)
+
+                      Text(this.isContainerHostSelected(preset.id) ? '已勾选' : '点击勾选')
+                        .fontSize(11)
+                        .fontWeight(600)
+                        .fontColor(this.isContainerHostSelected(preset.id) ? this.palette().glowBlue : this.palette().textSecondary)
+                    }
+                    .width('100%')
+                    .constraintSize({ minHeight: 44 })
+                    .alignItems(VerticalAlign.Center)
+                    .accessibilityText(`${preset.displayName}复选框，当前${this.isContainerHostSelected(preset.id) ? '已勾选' : '未勾选'}`)
+                    .onClick(() => {
+                      this.onToggleContainerHostCheckbox(preset.id, !this.isContainerHostSelected(preset.id));
+                    })
+
+                    // Honest 5-state badges: 预设 / 检测到入口 / 手动选择（未核实安装） / 重连后已应用 / 流量覆盖未验证
+                    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+                      ForEach(this.containerHostStatusBadges(preset), (badge: string) => {
+                        Text(badge)
+                          .fontSize(10)
+                          .fontWeight(600)
+                          .fontColor(this.presetBadgeColor(badge))
+                          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                          .backgroundColor(this.presetBadgeBg(badge))
+                          .border({ width: 1, color: this.palette().borderHairline })
+                          .borderRadius(999)
+                          .margin({ right: 5, bottom: 4 })
+                      }, (badge: string) => `${preset.id}_b_${badge}`)
+                    }
+                    .width('100%')
+
+                    Text('含宿主自身后台请求；若内部子应用运行在独立隔离进程或使用 IPv6，可能不被覆盖。系统拒绝时保持断开，绝不自动改为全部应用。')
+                      .fontSize(10)
+                      .lineHeight(15)
+                      .fontColor(this.palette().textMuted)
+                      .width('100%')
+
+                    Row({ space: 8 }) {
+                      Button('全部走所选节点')
+                        .layoutWeight(1)
+                        .constraintSize({ minHeight: 36 })
+                        .fontSize(11)
+                        .fontWeight(this.isContainerHostSelected(preset.id) && this.routingPolicy === 'global_proxy' ? 600 : FontWeight.Medium)
+                        .fontColor(this.isContainerHostSelected(preset.id) && this.routingPolicy === 'global_proxy'
+                          ? this.palette().textOnAccent
+                          : this.palette().textPrimary)
+                        .backgroundColor(this.isContainerHostSelected(preset.id) && this.routingPolicy === 'global_proxy'
+                          ? this.palette().buttonBlue
+                          : this.palette().bgCard)
+                        .border({ width: 1, color: this.palette().primaryBlue })
+                        .borderRadius(ThemeMetrics.INNER_RADIUS)
+                        .onClick(() => {
+                          this.onRequestContainerHostPlan(preset.id, 'host_all_to_node');
+                        })
+                      Button('按服务智能分流')
+                        .layoutWeight(1)
+                        .constraintSize({ minHeight: 36 })
+                        .fontSize(11)
+                        .fontWeight(this.isContainerHostSelected(preset.id) && this.routingPolicy === 'overseas_proxy' ? 600 : FontWeight.Medium)
+                        .fontColor(this.isContainerHostSelected(preset.id) && this.routingPolicy === 'overseas_proxy'
+                          ? this.palette().textOnAccent
+                          : this.palette().glowBlue)
+                        .backgroundColor(this.isContainerHostSelected(preset.id) && this.routingPolicy === 'overseas_proxy'
+                          ? this.palette().buttonBlue
+                          : this.palette().bgCard)
+                        .border({ width: 1, color: this.palette().primaryBlue })
+                        .borderRadius(ThemeMetrics.INNER_RADIUS)
+                        .onClick(() => {
+                          this.onRequestContainerHostPlan(preset.id, 'smart_by_service');
+                        })
+                    }
+                    .width('100%')
+                  }
+                  .width('100%')
+                  .padding(10)
+                  .backgroundColor(this.isContainerHostSelected(preset.id)
+                    ? this.palette().activeBlueBg
+                    : this.palette().bgCardSubtle)
+                  .border({
+                    width: this.isContainerHostSelected(preset.id) ? 1.5 : 1,
+                    color: this.isContainerHostSelected(preset.id)
+                      ? this.palette().primaryBlue
+                      : this.palette().borderHairline
+                  })
+                  .borderRadius(ThemeMetrics.INNER_RADIUS)
+                }, (preset: ContainerHostPresetDef) => `container_${preset.id}_${this.isContainerHostSelected(preset.id)}_${this.routingPolicy}_${this.isContainerHostApplied(preset)}_${this.getProbedEntryStatus(preset.stableId)}`)
+
+                if (this.selectedPresetApps.length > 1) {
+                  Text(`当前已多选 ${this.selectedPresetApps.length} 款应用，同一策略（${this.routingPolicy === 'global_proxy' ? '全部走所选节点' : '按服务智能分流'}）统一适用于全部勾选项。`)
+                    .fontSize(10)
+                    .lineHeight(15)
+                    .fontColor(this.palette().warnAmber)
+                    .width('100%')
+                }
+
+                if (this.preferredContainerHosts.length > 0 || this.easyAbroadChecked || this.droiTongChecked) {
+                  Column({ space: 6 }) {
+                    Text('常用海外服务规则（在已确认范围内自动匹配）')
+                      .fontSize(11)
+                      .fontWeight(600)
+                      .fontColor(this.palette().textSecondary)
+                      .width('100%')
+                    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+                      ForEach(CONTAINER_RECOMMENDED_SERVICES, (svc: ContainerRecommendedServiceItem) => {
+                        Button(svc.labelZh)
+                          .constraintSize({ minHeight: 30 })
+                          .fontSize(10)
+                          .fontColor(this.isContainerServicePreferred(svc.serviceId) ? this.palette().textOnAccent : this.palette().textSecondary)
+                          .backgroundColor(this.isContainerServicePreferred(svc.serviceId) ? this.palette().buttonBlue : this.palette().bgCardSubtle)
+                          .border({ width: 1, color: this.isContainerServicePreferred(svc.serviceId) ? this.palette().buttonBlue : this.palette().borderHairline })
+                          .borderRadius(999)
+                          .margin({ right: 6, bottom: 6 })
+                          .onClick(() => {
+                            this.onToggleContainerServicePref(svc.serviceId);
+                          })
+                      }, (svc: ContainerRecommendedServiceItem) => `csvc_${svc.serviceId}_${this.isContainerServicePreferred(svc.serviceId)}`)
+                    }
+                    .width('100%')
+                  }
+                  .width('100%')
+                }
+
+                if (this.discoveryVendorManifestNoteZh.length > 0) {
+                  Text(this.discoveryVendorManifestNoteZh)
+                    .fontSize(10)
+                    .lineHeight(14)
+                    .fontColor(this.palette().textHint)
+                    .width('100%')
+                }
               }
+              .width('100%')
+              .padding(10)
+              .backgroundColor(this.palette().bgCard)
+              .border({ width: 1, color: this.palette().borderHairline })
+              .borderRadius(ThemeMetrics.INNER_RADIUS)
 
               // Prominent 1-tap CTA to upgrade from browser-only to whole-device App VPN (still requires explicit confirmation!)
               if (SplitPlainLanguagePresenter.isBrowserOnlyScope(this.resolution)) {
@@ -2156,7 +2558,7 @@ export struct SplitTunnelTabView {
                     .height(13)
                     .objectFit(ImageFit.Contain)
                     .fillColor(this.palette().successGreen)
-                  Text('默认只管华为浏览器，可直接连接；想让手机上的 App 用 VPN 可点上方一键开启。')
+                  Text('默认只管华为浏览器，可直接连接；想指定出境易、卓易通或其他预设应用可直接勾选。')
                     .fontSize(11)
                     .lineHeight(16)
                     .fontColor(this.palette().successGreen)
@@ -2165,19 +2567,36 @@ export struct SplitTunnelTabView {
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
               } else {
-                Button('恢复默认（只管华为浏览器 · 自动选择）')
-                  .width('100%')
-                  .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
-                  .fontSize(12)
-                  .fontWeight(600)
-                  .fontColor(this.palette().glowBlue)
-                  .backgroundColor(this.palette().activeBlueBg)
-                  .border({ width: 1, color: this.palette().primaryBlue })
-                  .borderRadius(ThemeMetrics.INNER_RADIUS)
-                  .accessibilityText('恢复默认分流设置：只管华为浏览器并自动选择')
-                  .onClick(() => {
-                    this.onResetConservativeDefault();
-                  })
+                Row({ space: 8 }) {
+                  if (this.hasManualRevertSnapshot) {
+                    Button('一键撤回手动选择')
+                      .layoutWeight(1)
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                      .fontSize(12)
+                      .fontWeight(600)
+                      .fontColor(this.palette().warnAmber)
+                      .backgroundColor(this.palette().warnBg)
+                      .border({ width: 1, color: this.palette().warnBorder })
+                      .borderRadius(ThemeMetrics.INNER_RADIUS)
+                      .onClick(() => {
+                        this.onRevertManualPresetChanges();
+                      })
+                  }
+                  Button('恢复默认（只管华为浏览器）')
+                    .layoutWeight(1)
+                    .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                    .fontSize(12)
+                    .fontWeight(600)
+                    .fontColor(this.palette().glowBlue)
+                    .backgroundColor(this.palette().activeBlueBg)
+                    .border({ width: 1, color: this.palette().primaryBlue })
+                    .borderRadius(ThemeMetrics.INNER_RADIUS)
+                    .accessibilityText('恢复默认分流设置：只管华为浏览器并自动选择')
+                    .onClick(() => {
+                      this.onResetConservativeDefault();
+                    })
+                }
+                .width('100%')
               }
             }
             .width('100%')
@@ -2186,6 +2605,275 @@ export struct SplitTunnelTabView {
             .border({ width: 1.5, color: this.palette().primaryBlue })
             .borderRadius(ThemeMetrics.CARD_RADIUS)
             .shadow({ radius: 12, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
+
+            // CARD 1.2: Prominent 「选择应用」 Entry — search & multi-select ALL 157 HarmonyOS preset apps!
+            // Unprobed / not_found / query_failed presets remain 100% selectable (NEVER greyed out or hidden).
+            Column({ space: 10 }) {
+              Row({ space: 10 }) {
+                Row() {
+                  Image($r('app.media.ic_layers_node'))
+                    .width(19)
+                    .height(19)
+                    .objectFit(ImageFit.Contain)
+                    .fillColor(this.palette().primaryBlue)
+                }
+                .width(ThemeMetrics.ICON_WELL)
+                .height(ThemeMetrics.ICON_WELL)
+                .borderRadius(ThemeMetrics.ICON_WELL_RADIUS)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+                .backgroundColor(this.palette().iconWellBlueBg)
+
+                Column({ space: 2 }) {
+                  Row({ space: 6 }) {
+                    Text('选择应用')
+                      .fontSize(15)
+                      .fontWeight(600)
+                      .fontColor(this.palette().textPrimary)
+                    Text(`已选 ${this.selectedPresetApps.length} 款 · 共 ${this.selectablePresetApps.length} 款预设`)
+                      .fontSize(10)
+                      .fontWeight(600)
+                      .fontColor(this.palette().glowBlue)
+                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                      .backgroundColor(this.palette().activeBlueBg)
+                      .borderRadius(999)
+                  }
+                  Text('支持出境易、卓易通及 157 款鸿蒙常用预设直接勾选，无需等自动检测成功')
+                    .fontSize(11)
+                    .fontColor(this.palette().textMuted)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                Text(this.showPresetAppPicker ? '收起 ▴' : '展开 ▾')
+                  .fontSize(12)
+                  .fontWeight(600)
+                  .fontColor(this.palette().glowBlue)
+                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                  .backgroundColor(this.palette().activeBlueBg)
+                  .borderRadius(999)
+              }
+              .width('100%')
+              .constraintSize({ minHeight: 48 })
+              .alignItems(VerticalAlign.Center)
+              .accessibilityText(`选择应用，已选 ${this.selectedPresetApps.length} 款`)
+              .onClick(() => {
+                this.showPresetAppPicker = !this.showPresetAppPicker;
+              })
+
+              // Always show currently checked preset apps as removable chips right inside 选择应用
+              if (this.selectedPresetApps.length > 0) {
+                Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+                  ForEach(this.selectedPresetApps, (sel: SelectablePresetAppItem) => {
+                    Row({ space: 5 }) {
+                      Text(sel.displayName)
+                        .fontSize(11)
+                        .fontWeight(600)
+                        .fontColor(this.palette().textPrimary)
+                      Text(sel.primaryStatusLabelZh)
+                        .fontSize(9)
+                        .fontColor(this.presetBadgeColor(sel.primaryStatusLabelZh))
+                      Text('×')
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(this.palette().textMuted)
+                    }
+                    .padding({ left: 10, right: 8, top: 5, bottom: 5 })
+                    .backgroundColor(this.palette().bgElevated)
+                    .border({ width: 1, color: this.palette().primaryBlue })
+                    .borderRadius(999)
+                    .margin({ right: 6, bottom: 6 })
+                    .accessibilityText(`取消勾选 ${sel.displayName}`)
+                    .onClick(() => {
+                      this.onToggleManualPresetApp(sel.stableId, false);
+                    })
+                  }, (sel: SelectablePresetAppItem) => `selchip_${sel.stableId}_${sel.primaryStatusCode}_${sel.appliedInActiveSession}`)
+                }
+                .width('100%')
+              }
+
+              if (this.showPresetAppPicker) {
+                // Routing mode toggle strictly for the checked apps (never switches to ALL_APPS)
+                Row({ space: 8 }) {
+                  Button('全部走所选节点')
+                    .layoutWeight(1)
+                    .constraintSize({ minHeight: 38 })
+                    .fontSize(12)
+                    .fontWeight(this.routingPolicy === 'global_proxy' ? 600 : FontWeight.Medium)
+                    .fontColor(this.routingPolicy === 'global_proxy' ? this.palette().textOnAccent : this.palette().textPrimary)
+                    .backgroundColor(this.routingPolicy === 'global_proxy' ? this.palette().buttonBlue : this.palette().bgCardSubtle)
+                    .border({ width: 1, color: this.routingPolicy === 'global_proxy' ? this.palette().primaryBlue : this.palette().borderHairline })
+                    .borderRadius(ThemeMetrics.INNER_RADIUS)
+                    .onClick(() => {
+                      this.onSetManualRoutingPolicy('global_proxy');
+                    })
+                  Button('按服务智能分流')
+                    .layoutWeight(1)
+                    .constraintSize({ minHeight: 38 })
+                    .fontSize(12)
+                    .fontWeight(this.routingPolicy === 'overseas_proxy' ? 600 : FontWeight.Medium)
+                    .fontColor(this.routingPolicy === 'overseas_proxy' ? this.palette().textOnAccent : this.palette().glowBlue)
+                    .backgroundColor(this.routingPolicy === 'overseas_proxy' ? this.palette().buttonBlue : this.palette().bgCardSubtle)
+                    .border({ width: 1, color: this.routingPolicy === 'overseas_proxy' ? this.palette().primaryBlue : this.palette().borderHairline })
+                    .borderRadius(ThemeMetrics.INNER_RADIUS)
+                    .onClick(() => {
+                      this.onSetManualRoutingPolicy('overseas_proxy');
+                    })
+                }
+                .width('100%')
+
+                Text(this.routingPolicy === 'global_proxy'
+                  ? '仅对已勾选应用生效：公网 TCP、UDP、DNS 与未知目标均走所选节点（仅局域网与本地地址保持必要直连），节点故障不自动直连；未勾选的其他应用不受影响。'
+                  : '仅对已勾选应用生效：国内网站与局域网直连，海外及已选服务按智能分流转发；未勾选的其他应用不受影响。')
+                  .fontSize(10)
+                  .lineHeight(15)
+                  .fontColor(this.palette().textMuted)
+                  .width('100%')
+
+                Row({ space: 8 }) {
+                  Row({ space: 8 }) {
+                    Image($r('app.media.ic_search'))
+                      .width(15)
+                      .height(15)
+                      .objectFit(ImageFit.Contain)
+                      .fillColor(this.palette().textHint)
+                      .margin({ left: 10 })
+
+                    TextInput({
+                      placeholder: '按名称或别名搜索 157 款预设：出境易/出镜易、卓易通、原神、微信、铁路12306…',
+                      text: this.presetPickerQuery
+                    })
+                      .height(ThemeMetrics.TOUCH_MIN)
+                      .fontSize(12)
+                      .fontColor(this.palette().textPrimary)
+                      .placeholderColor(this.palette().textHint)
+                      .backgroundColor(Color.Transparent)
+                      .layoutWeight(1)
+                      .accessibilityText('搜索 157 款鸿蒙预设应用以手动勾选')
+                      .onChange((val: string) => {
+                        this.presetPickerQuery = val;
+                        this.onPresetPickerQueryChanged(val);
+                      })
+                  }
+                  .layoutWeight(1)
+                  .backgroundColor(this.palette().bgInput)
+                  .border({ width: 1, color: this.palette().borderHairline })
+                  .borderRadius(12)
+                  .alignItems(VerticalAlign.Center)
+
+                  if (this.presetPickerQuery.trim().length > 0) {
+                    Button('清空')
+                      .constraintSize({ minWidth: 52, minHeight: ThemeMetrics.TOUCH_MIN })
+                      .fontSize(12)
+                      .fontColor(this.palette().textMuted)
+                      .backgroundColor(this.palette().bgCardSubtle)
+                      .borderRadius(ThemeMetrics.INNER_RADIUS)
+                      .onClick(() => {
+                        this.presetPickerQuery = '';
+                        this.onPresetPickerQueryChanged('');
+                      })
+                  }
+                }
+                .width('100%')
+
+                if (this.selectablePresetApps.length === 0) {
+                  Text(`预设列表中暂未匹配到“${this.presetPickerQuery.trim()}”。仅有网站规则、未收录鸿蒙预设标识的海外应用请在下方「单独设置一个应用」中配置，本页不会编造或套用安卓标识。`)
+                    .fontSize(11)
+                    .lineHeight(17)
+                    .fontColor(this.palette().warnAmber)
+                    .width('100%')
+                    .padding(10)
+                    .backgroundColor(this.palette().warnBg)
+                    .borderRadius(ThemeMetrics.INNER_RADIUS)
+                } else {
+                  ForEach(this.displayedPresetPickerItems(), (pItem: SelectablePresetAppItem) => {
+                    Row({ space: 10 }) {
+                      this.buildCheckboxIndicator(pItem.selected)
+
+                      Image(this.resolveIconResource(pItem.iconKey))
+                        .width(30)
+                        .height(30)
+                        .borderRadius(8)
+                        .objectFit(ImageFit.Contain)
+                        .alt($r('app.media.ic_app_generic'))
+
+                      Column({ space: 3 }) {
+                        Row({ space: 6 }) {
+                          Text(pItem.displayName)
+                            .fontSize(13)
+                            .fontWeight(pItem.selected ? FontWeight.Bold : FontWeight.Medium)
+                            .fontColor(this.palette().textPrimary)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          Text(pItem.category)
+                            .fontSize(10)
+                            .fontColor(this.palette().textHint)
+                        }
+                        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+                          ForEach(pItem.statusBadges, (b: string) => {
+                            Text(b)
+                              .fontSize(9)
+                              .fontWeight(600)
+                              .fontColor(this.presetBadgeColor(b))
+                              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                              .backgroundColor(this.presetBadgeBg(b))
+                              .borderRadius(999)
+                              .margin({ right: 4, bottom: 2 })
+                          }, (b: string) => `${pItem.stableId}_pb_${b}`)
+                        }
+                        .width('100%')
+                      }
+                      .alignItems(HorizontalAlign.Start)
+                      .layoutWeight(1)
+                    }
+                    .width('100%')
+                    .constraintSize({ minHeight: 52 })
+                    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                    .backgroundColor(pItem.selected ? this.palette().activeBlueBg : this.palette().bgCardSubtle)
+                    .border({
+                      width: pItem.selected ? 1.5 : 1,
+                      color: pItem.selected ? this.palette().primaryBlue : this.palette().borderHairline
+                    })
+                    .borderRadius(ThemeMetrics.INNER_RADIUS)
+                    .opacity(1.0)
+                    .enabled(true)
+                    .accessibilityText(`${pItem.displayName}，${pItem.primaryStatusLabelZh}，${pItem.selected ? '已勾选' : '未勾选'}`)
+                    .onClick(() => {
+                      this.onToggleManualPresetApp(pItem.stableId, !pItem.selected);
+                    })
+                  }, (pItem: SelectablePresetAppItem) => `preset_${pItem.stableId}_${pItem.selected}_${pItem.primaryStatusCode}_${pItem.entryStatus}_${pItem.appliedInActiveSession}`)
+
+                  if (this.presetPickerQuery.trim().length === 0 && !this.showAllPresetPickerRows && this.selectablePresetApps.length > 36) {
+                    Button(`展开全部 ${this.selectablePresetApps.length} 款预设应用 ▾`)
+                      .width('100%')
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                      .fontSize(12)
+                      .fontWeight(600)
+                      .fontColor(this.palette().glowBlue)
+                      .backgroundColor(this.palette().bgCardSubtle)
+                      .border({ width: 1, color: this.palette().borderHairline })
+                      .borderRadius(ThemeMetrics.INNER_RADIUS)
+                      .onClick(() => {
+                        this.showAllPresetPickerRows = true;
+                      })
+                  }
+                }
+
+                Text('说明：此处展示的全部 157 款均具备目录收录的鸿蒙预设标识，即使未检测到公开入口或查询受限也可直接勾选；自动刷新仅作提示，绝不会覆盖你的手动选择。')
+                  .fontSize(10)
+                  .lineHeight(15)
+                  .fontColor(this.palette().textHint)
+                  .width('100%')
+              }
+            }
+            .width('100%')
+            .padding(ThemeMetrics.CARD_PAD)
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderHairline })
+            .borderRadius(ThemeMetrics.CARD_RADIUS)
+            .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
 
             // CARD 1.5: Dedicated 「当前走代理的 App」 — ONLY shows apps installed on THIS phone & currently proxied!
             Column({ space: 10 }) {
@@ -2607,11 +3295,11 @@ export struct SplitTunnelTabView {
                   .width('100%')
                 }
 
-                // Collapsible greyed-out & disabled section for probed apps NOT installed on this phone
+                // Collapsible greyed-out & disabled section for probed apps with explicit `not_found` (never query_failed or no_probe)
                 if (this.uninstalledProbedApps().length > 0) {
                   Column({ space: 6 }) {
                     Row() {
-                      Text(`本机未检测到的应用（${this.uninstalledProbedApps().length} 款 · 灰色不可操作）`)
+                      Text(`未发现公开入口的应用（${this.uninstalledProbedApps().length} 款 · 灰色不可操作）`)
                         .fontSize(11)
                         .fontColor(this.palette().textHint)
                         .layoutWeight(1)
@@ -2629,7 +3317,7 @@ export struct SplitTunnelTabView {
                     if (this.showUninstalledProbedApps) {
                       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
                         ForEach(this.uninstalledProbedApps(), (missing: ProbedAppPresenceItem) => {
-                          Button(`${missing.displayName} · 未安装`)
+                          Button(`${missing.displayName} · 未发现入口`)
                             .constraintSize({ minHeight: 34 })
                             .fontSize(11)
                             .fontColor(this.palette().textHint)
@@ -2663,7 +3351,7 @@ export struct SplitTunnelTabView {
                   .fontWeight(600)
                   .fontColor(this.palette().textPrimary)
                   .layoutWeight(1)
-                Text('已装加深 · 未装置灰')
+                Text('入口可达加深 · 未发现置灰')
                   .fontSize(10)
                   .fontColor(this.palette().textMuted)
               }
@@ -3512,7 +4200,7 @@ export struct SplitTunnelTabView {
                     })
                     .borderRadius(14)
                   },
-                  (row: PlainCustomRuleRow) => `${row.stableId}_${row.policy}_${row.statusBadge}_${row.targetProfileName !== undefined ? row.targetProfileName : ''}_${this.expandedNodePickerAppId === 'row_' + row.stableId}_${this.expandedConflictRowId === row.stableId}_${this.confirmingConflictRemovalId === row.stableId}`
+                  (row: PlainCustomRuleRow) => `${row.stableId}_${row.policy}_${row.statusBadge}_${row.targetProfileName ?? ''}_${this.expandedNodePickerAppId === 'row_' + row.stableId}_${this.expandedConflictRowId === row.stableId}_${this.confirmingConflictRemovalId === row.stableId}`
                 )
               }
             }

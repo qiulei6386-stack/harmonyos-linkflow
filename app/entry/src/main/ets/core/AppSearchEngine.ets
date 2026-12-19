@@ -85,7 +85,96 @@ export class AppSearchEngine {
         return this.baseCandidates[i];
       }
     }
+    for (let i = 0; i < this.baseCandidates.length; i++) {
+      if (this.baseCandidates[i].presetStableId === stableId) {
+        return this.baseCandidates[i];
+      }
+    }
     return null;
+  }
+
+  private static cachedKnownBundles: Set<string> | null = null;
+
+  /**
+   * Returns the exact-case Set of all HarmonyOS bundleNames present in the bundled 226-app catalog
+   * (presetBundleName / verifiedBundleName / referenceBundleName).
+   * Explicitly excludes marketAppId values and never normalizes case so HarmonyOS exact case is enforced.
+   */
+  public static getCatalogKnownBundleSet(): Set<string> {
+    if (AppSearchEngine.cachedKnownBundles !== null) {
+      return AppSearchEngine.cachedKnownBundles;
+    }
+    const set: Set<string> = new Set<string>();
+    const all: Array<AppCatalogCandidate> = createBuiltinAppCatalogCandidates();
+    for (let i = 0; i < all.length; i++) {
+      const c: AppCatalogCandidate = all[i];
+      const pb: string = (c.presetBundleName ?? '').trim();
+      const vb: string = c.verifiedBundleName.trim();
+      const rb: string = (c.referenceBundleName ?? '').trim();
+      if (pb.length > 0 && VpnConfigRules.isValidBundleName(pb)) {
+        set.add(pb);
+      }
+      if (vb.length > 0 && VpnConfigRules.isValidBundleName(vb)) {
+        set.add(vb);
+      }
+      if (rb.length > 0 && VpnConfigRules.isValidBundleName(rb)) {
+        set.add(rb);
+      }
+    }
+    AppSearchEngine.cachedKnownBundles = set;
+    return set;
+  }
+
+  public static isKnownCatalogBundleName(exactBundleName: string): boolean {
+    const trimmed: string = exactBundleName.trim();
+    if (trimmed.length === 0 || !VpnConfigRules.isValidBundleName(trimmed)) {
+      return false;
+    }
+    return AppSearchEngine.getCatalogKnownBundleSet().has(trimmed);
+  }
+
+  public static resolveSelectablePresetBundle(cand: AppCatalogCandidate): string {
+    const pb: string = (cand.presetBundleName ?? '').trim();
+    if (pb.length > 0 && VpnConfigRules.isValidBundleName(pb)) {
+      return pb;
+    }
+    const vb: string = cand.verifiedBundleName.trim();
+    if (vb.length > 0 && VpnConfigRules.isValidBundleName(vb)) {
+      return vb;
+    }
+    const rb: string = (cand.referenceBundleName ?? '').trim();
+    if (rb.length > 0 && VpnConfigRules.isValidBundleName(rb)) {
+      return rb;
+    }
+    return '';
+  }
+
+  public getCandidateByPresetBundleName(exactBundleName: string): AppCatalogCandidate | null {
+    const trimmed: string = exactBundleName.trim();
+    if (trimmed.length === 0) {
+      return null;
+    }
+    for (let i = 0; i < this.baseCandidates.length; i++) {
+      const c: AppCatalogCandidate = this.baseCandidates[i];
+      if (
+        c.presetBundleName === trimmed ||
+        c.verifiedBundleName === trimmed ||
+        c.referenceBundleName === trimmed
+      ) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  public getSelectablePresetCandidates(): Array<AppCatalogCandidate> {
+    const out: Array<AppCatalogCandidate> = [];
+    for (let i = 0; i < this.baseCandidates.length; i++) {
+      if (AppSearchEngine.resolveSelectablePresetBundle(this.baseCandidates[i]).length > 0) {
+        out.push(this.baseCandidates[i]);
+      }
+    }
+    return out;
   }
 
   public getCandidateByName(name: string): AppCatalogCandidate | null {

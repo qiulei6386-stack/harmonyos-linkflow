@@ -46,6 +46,7 @@ import type { CoalescedNetworkDecision } from '../core/NetworkEventCoalescer';
 import { PowerPolicyEngine } from '../core/PowerPolicyEngine';
 import type { PowerPolicyDecision, PowerScenario, TrafficActivityAssessment } from '../core/PowerPolicyEngine';
 import { ProfileConfigManager } from '../core/ProfileConfigManager';
+import { AppSearchEngine } from '../core/AppSearchEngine';
 import type { CoreRuntimeMetricsSnapshot } from '../core/TelemetryMetrics';
 
 const LOG_DOMAIN: number = 0xD001;
@@ -68,6 +69,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private currentTunFd: number = -1;
   private currentTunMtu: number = 1400;
   private appliedSplitCount: number = 0;
+  private appliedTrustedApplications: Array<string> = [];
   private appliedScopeFingerprint: string = '';
   private appliedRoutingPolicy: 'designated_only' | 'overseas_proxy' | 'global_proxy' = 'overseas_proxy';
   private appliedScopeSummary: string = '';
@@ -181,6 +183,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.activeMemLimitMb = request.memLimitMb !== undefined && request.memLimitMb > 0 ? request.memLimitMb : 40;
     this.autoReconnectEnabled = request.autoReconnectEnabled !== false;
     this.appliedSplitCount = 0;
+    this.appliedTrustedApplications = [];
     this.appliedScopeFingerprint = '';
     this.appliedRoutingPolicy = request.routingPolicy ?? 'overseas_proxy';
     this.appliedScopeSummary = '';
@@ -251,6 +254,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.lastCoreMetrics = null;
     this.activeSingBoxConfigJson = '';
     this.appliedSplitCount = 0;
+    this.appliedTrustedApplications = [];
     this.appliedScopeFingerprint = '';
     this.appliedScopeSummary = '';
     if (this.bridge !== null) {
@@ -272,6 +276,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       protectProcessNetStatus: this.protectStatus,
       activeSplitMode: this.activeSplitMode,
       appliedSplitCount: 0,
+      appliedTrustedApplications: [],
       extensionAlive: false,
       destroyResult: conn !== null ? VpnDestroyResult.PENDING : VpnDestroyResult.SUCCEEDED,
       lastErrorCode: 0,
@@ -365,6 +370,22 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       ) {
         descriptor.errors.push('仅所选应用白名单无效或包含应用自身，已拒绝连接（严禁静默转为全量模式）。');
         descriptor.valid = false;
+      }
+      if (request.enforceCatalogPresetBundlesOnly === true) {
+        for (let i = 0; i < descriptor.trustedApplications.length; i++) {
+          const b: string = descriptor.trustedApplications[i];
+          if (!AppSearchEngine.isKnownCatalogBundleName(b)) {
+            descriptor.errors.push(`发现非目录收录的应用标识（${b}），已拒绝下发至系统 VPN（严禁未知注入）。`);
+            descriptor.valid = false;
+          }
+        }
+        for (let i = 0; i < descriptor.blockedApplications.length; i++) {
+          const b: string = descriptor.blockedApplications[i];
+          if (b !== selfBundle && !AppSearchEngine.isKnownCatalogBundleName(b)) {
+            descriptor.errors.push(`发现非目录收录的排除应用标识（${b}），已拒绝下发至系统 VPN。`);
+            descriptor.valid = false;
+          }
+        }
       }
       const reqPolicy: RoutingFallbackPolicy = request.routingPolicy === 'designated_only' ||
         request.routingPolicy === 'overseas_proxy' ||
@@ -704,6 +725,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
 
       this.coreRunning = true;
+      this.appliedTrustedApplications = descriptor.trustedApplications.slice();
       this.appliedScopeFingerprint = typeof request.confirmedScopeFingerprint === 'string'
         ? request.confirmedScopeFingerprint.trim()
         : '';
@@ -729,6 +751,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       );
       stage2Snap.tunFd = tunFd;
       stage2Snap.appliedSplitCount = splitCount;
+      stage2Snap.appliedTrustedApplications = this.appliedTrustedApplications.slice();
       stage2Snap.appliedScopeFingerprint = this.appliedScopeFingerprint;
       stage2Snap.appliedRoutingPolicy = this.appliedRoutingPolicy;
       stage2Snap.appliedScopeSummary = this.appliedScopeSummary;
@@ -750,6 +773,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
       const error: BusinessError = err as BusinessError;
       const errCode: number = error.code ?? -1;
+      this.appliedTrustedApplications = [];
       const failSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
         ExtensionLifecycleState.ERROR,
         errCode === 2203001 ? Stage1ProbePhase.AUTH_DENIED : Stage1ProbePhase.ERROR,
@@ -757,10 +781,14 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         true
       );
       failSnap.tunFd = -1;
-      failSnap.appliedSplitCount = splitCount;
+      failSnap.appliedSplitCount = 0;
+      failSnap.appliedTrustedApplications = [];
       failSnap.lastErrorCode = errCode;
-      failSnap.lastErrorMessage = error.message ?? 'VpnConnection.create failed';
-      failSnap.note = this.explainVpnError(errCode);
+      const explainedNote: string = this.explainVpnError(errCode, request.splitMode === SplitTunnelMode.ALLOW_LIST);
+      failSnap.lastErrorMessage = errCode === 2200001 && request.splitMode === SplitTunnelMode.ALLOW_LIST
+        ? explainedNote
+        : (error.message ?? explainedNote);
+      failSnap.note = explainedNote;
       this.saveExtensionSnapshot(failSnap);
       this.publishStateEvent(VPN_EVENT_CODE_ERROR, failSnap.note);
       this.recordEvent('vpn', 'error', errCode, `VpnConnection.create() failed code=${errCode}: ${failSnap.lastErrorMessage}`);
@@ -934,6 +962,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       protectProcessNetStatus: this.protectStatus,
       activeSplitMode: this.activeSplitMode,
       appliedSplitCount: this.appliedSplitCount,
+      appliedTrustedApplications: lifecycle === ExtensionLifecycleState.ACTIVE && Array.isArray(this.appliedTrustedApplications)
+        ? this.appliedTrustedApplications.slice()
+        : [],
       appliedScopeFingerprint: lifecycle === ExtensionLifecycleState.ACTIVE ? this.appliedScopeFingerprint : '',
       appliedRoutingPolicy: lifecycle === ExtensionLifecycleState.ACTIVE ? this.appliedRoutingPolicy : undefined,
       appliedScopeSummary: lifecycle === ExtensionLifecycleState.ACTIVE ? this.appliedScopeSummary : '',
@@ -973,6 +1004,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       protectProcessNetStatus: this.protectStatus,
       activeSplitMode: this.activeSplitMode,
       appliedSplitCount: 0,
+      appliedTrustedApplications: [],
       extensionAlive: false,
       destroyResult: VpnDestroyResult.SUCCEEDED,
       lastErrorCode: 0,
@@ -2168,10 +2200,12 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     return fallback;
   }
 
-  private explainVpnError(code: number): string {
+  private explainVpnError(code: number, isAllowListScope: boolean = false): string {
     switch (code) {
       case 2200001:
-        return '2200001: Invalid parameter value in VpnConfig.';
+        return isAllowListScope
+          ? '2200001: 系统拒绝了当前应用分流配置（所选预设应用可能未在本机安装，或系统未接受该应用标识）。已保持断开，未自动退回全设备代理；可取消勾选对应应用或一键撤回。'
+          : '2200001: Invalid parameter value in VpnConfig.';
       case 2200002:
         return '2200002: Cannot connect to VPN system service.';
       case 2200003:
@@ -2181,7 +2215,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       case 2203002:
         return '2203002: Another VPN already exists; disconnect existing VPN first.';
       default:
-        return `VPN error code=${code}`;
+        return isAllowListScope
+          ? `VPN error code=${code}（系统未接受当前所选应用范围，未自动退回全设备代理）`
+          : `VPN error code=${code}`;
     }
   }
 

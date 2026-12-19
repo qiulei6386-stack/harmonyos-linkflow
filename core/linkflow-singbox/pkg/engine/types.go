@@ -150,6 +150,7 @@ type MetricsSnapshot struct {
 	EffectivePowerMode      string                      `json:"effectivePowerMode"`
 	BaseMemLimitMB          int         `json:"baseMemLimitMb"`
 	MemLimitMB              int         `json:"memLimitMb"`
-	EffectiveGoGC           int         `json:"effectiveGoGc"`
-	LastErrorCode           string      `json:"lastErrorCode"`
+	EffectiveGoGC           int                  `json:"effectiveGoGc"`
+	LastErrorCode           string               `json:"lastErrorCode"`
+	OwnerUidDiag            OwnerUidDiagSnapshot `json:"ownerUidDiag"`
 }

@@ -15,6 +15,7 @@ export interface ActiveRuntimeScopeReceipt {
   coreSessionId: number;
   appliedSplitMode: SplitTunnelMode;
   appliedSplitCount: number;
+  appliedTrustedApplications: Array<string>;
   appliedRoutingPolicy: RoutingFallbackPolicy;
   appliedScopeFingerprint: string;
   appliedScopeSummary: string;
@@ -55,6 +56,7 @@ export class ActiveScopeReceiptTracker {
       coreSessionId: 0,
       appliedSplitMode: SplitTunnelMode.ALLOW_LIST,
       appliedSplitCount: 0,
+      appliedTrustedApplications: [],
       appliedRoutingPolicy: 'overseas_proxy',
       appliedScopeFingerprint: '',
       appliedScopeSummary: '',
@@ -74,6 +76,7 @@ export class ActiveScopeReceiptTracker {
       coreSessionId: this.receipt.coreSessionId,
       appliedSplitMode: this.receipt.appliedSplitMode,
       appliedSplitCount: this.receipt.appliedSplitCount,
+      appliedTrustedApplications: this.receipt.appliedTrustedApplications.slice(),
       appliedRoutingPolicy: this.receipt.appliedRoutingPolicy,
       appliedScopeFingerprint: this.receipt.appliedScopeFingerprint,
       appliedScopeSummary: this.receipt.appliedScopeSummary,
@@ -151,6 +154,9 @@ export class ActiveScopeReceiptTracker {
     const appliedPolicy: RoutingFallbackPolicy = extSnap.appliedRoutingPolicy !== undefined
       ? extSnap.appliedRoutingPolicy
       : 'overseas_proxy';
+    const appliedTrusted: Array<string> = Array.isArray(extSnap.appliedTrustedApplications)
+      ? extSnap.appliedTrustedApplications.slice()
+      : [];
     const fallbackSummary: string = ActiveScopeReceiptTracker.buildFallbackSummary(
       extSnap.activeSplitMode,
       extSnap.appliedSplitCount,
@@ -167,6 +173,7 @@ export class ActiveScopeReceiptTracker {
       coreSessionId: coreSessId,
       appliedSplitMode: extSnap.activeSplitMode,
       appliedSplitCount: extSnap.appliedSplitCount,
+      appliedTrustedApplications: appliedTrusted,
       appliedRoutingPolicy: appliedPolicy,
       appliedScopeFingerprint: appliedFp,
       appliedScopeSummary: appliedSummary,

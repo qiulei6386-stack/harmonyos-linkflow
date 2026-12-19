@@ -34,6 +34,18 @@ import type {
 } from './AppSearchEngine';
 import type { AppCatalogCandidate, CatalogIdentityStatus } from './AppSearchCatalogData';
 
+export type ContainerHostId = 'easyabroad' | 'droitong';
+export const CONTAINER_RECOMMENDED_SERVICE_IDS: Array<string> = [
+  'google_translate',
+  'google_photos',
+  'google_search',
+  'google_maps',
+  'google_youtube',
+  'whatsapp_core',
+  'facebook_core',
+  'x_core'
+];
+
 export const SPLIT_TUNNEL_STORAGE_KEY: string = 'linkflow_split_tunnel_v1.json';
 export const DEFAULT_CONSERVATIVE_BUNDLE: string = CONSERVATIVE_BROWSER_BUNDLE;
 
@@ -179,6 +191,55 @@ export interface ManualAppRecord {
   addedAtMs: number;
 }
 
+export type ManualPresetStatusCode =
+  | 'preset'
+  | 'entry_reachable'
+  | 'manual_selected_unverified_install'
+  | 'applied_after_reconnect'
+  | 'traffic_coverage_unverified';
+
+export interface ManualPresetSelectionRecord {
+  stableId: string;
+  bundleName: string;
+  displayName: string;
+  evidenceLevel: string;
+  selectedAtMs: number;
+}
+
+export interface SelectablePresetAppItem {
+  stableId: string;
+  displayName: string;
+  bundleName: string;
+  category: string;
+  iconKey: string;
+  evidenceLevel: string;
+  isSharedContainer: boolean;
+  isContainerHost: boolean;
+  selected: boolean;
+  entryStatus: 'entry_reachable' | 'not_found' | 'query_failed' | 'no_probe';
+  appliedInActiveSession: boolean;
+  primaryStatusCode: ManualPresetStatusCode;
+  primaryStatusLabelZh: string;
+  statusBadges: Array<string>;
+  canManuallySelect: boolean;
+}
+
+export interface ManualPresetConfirmationPreview {
+  hasManualPresetSelection: boolean;
+  finalAppNames: Array<string>;
+  finalBundleNames: Array<string>;
+  willReplacePriorScope: boolean;
+  priorScopeSummaryZh: string;
+  routingPolicy: RoutingFallbackPolicy;
+  routingPolicyLabelZh: string;
+  unifiedMultiAppNoticeZh: string;
+  hostBackgroundTrafficNoteZh: string;
+  lanDirectDisclosureZh: string;
+  reconnectRequirementZh: string;
+  warningLines: Array<string>;
+  canOneClickRevert: boolean;
+}
+
 interface StoredSplitTunnelDocument {
   schemaVersion: number;
   mode: SplitTunnelMode;
@@ -202,6 +263,10 @@ interface StoredSplitTunnelDocument {
   confirmedAppExceptionsSnapshot?: Array<AppExceptionRecord>;
   preSafePlanScopeSnapshot?: PreSafePlanScopeSnapshot | null;
   confirmedPreSafePlanScopeSnapshot?: PreSafePlanScopeSnapshot | null;
+  preferredContainerHosts?: Array<ContainerHostId>;
+  preferredContainerServiceIds?: Array<string>;
+  manualPresetSelections?: Array<ManualPresetSelectionRecord>;
+  preManualPresetSnapshot?: SplitEditableSnapshot | null;
   updatedAtMs: number;
 }
 
@@ -219,6 +284,8 @@ export interface EffectiveSplitResolution {
   serviceNodeBindings?: Array<AppServiceNodeBinding>;
   /** Canonical sorted "serviceId=profileId" keys bound into SplitScopeFingerprint. */
   rawServiceNodeBindingKeys?: Array<string>;
+  /** True when user manually checked catalog preset bundle(s), enabling strict catalog-known validation in VPN Extension. */
+  manualPresetSelectionActive?: boolean;
   isExpandedBeyondConservativeDefault: boolean;
   scopeExpansionConfirmed: boolean;
   confirmedScopeFingerprint: string;
@@ -254,6 +321,9 @@ export interface SplitEditableSnapshot {
   confirmedAppExceptionsSnapshot: Array<AppExceptionRecord>;
   preSafePlanScopeSnapshot: PreSafePlanScopeSnapshot | null;
   confirmedPreSafePlanScopeSnapshot: PreSafePlanScopeSnapshot | null;
+  preferredContainerHosts?: Array<ContainerHostId>;
+  preferredContainerServiceIds?: Array<string>;
+  manualPresetSelections?: Array<ManualPresetSelectionRecord>;
 }
 
 /**
@@ -272,6 +342,8 @@ export interface SplitEditableSnapshot {
  * 4. Existing/new users stay at conservative browser-only default until explicitly confirmed.
  * 5. Two-Layer Route Audit checks BOTH OS VpnConfig capture AND final sing-box core rule priority:
  *    - Unverified native candidates NEVER enter VpnConfig and NEVER fake effect.
+ *    - Manual catalog preset selections stay strictly bounded to known HarmonyOS catalog presetBundleNames,
+ *      NEVER fabricate vendor attestation or device_verified status, and NEVER overwrite manual selections on auto-refresh.
  *    - BYPASS_LIST excluding browser accurately marks browser website rules as not captured.
  *    - Higher-priority userDirectDomains overriding service website domains report partial/full conflict honestly.
  *    - designated_only with zero proxy rules never reports a browser/app force_vpn rule as effective.
@@ -303,6 +375,10 @@ export class SplitTunnelStore {
   private confirmedAppExceptionsSnapshot: Array<AppExceptionRecord> = [];
   private preSafePlanScopeSnapshot: PreSafePlanScopeSnapshot | null = null;
   private confirmedPreSafePlanScopeSnapshot: PreSafePlanScopeSnapshot | null = null;
+  private preferredContainerHosts: Array<ContainerHostId> = [];
+  private preferredContainerServiceIds: Array<string> = [];
+  private manualPresetSelections: Array<ManualPresetSelectionRecord> = [];
+  private preManualPresetSnapshot: SplitEditableSnapshot | null = null;
   private manualSeq: number = 0;
 
   public constructor(storage: JsonStorageBackend, serviceGroupsDoc?: ServiceGroupsDocument) {
@@ -426,6 +502,18 @@ export class SplitTunnelStore {
       this.confirmedPreSafePlanScopeSnapshot = parsed.confirmedPreSafePlanScopeSnapshot !== undefined
         ? this.sanitizePreSafePlanSnapshot(parsed.confirmedPreSafePlanScopeSnapshot)
         : (this.confirmedScopeSnapshot !== null ? this.sanitizePreSafePlanSnapshot(parsed.preSafePlanScopeSnapshot) : null);
+      this.preferredContainerHosts = Array.isArray(parsed.preferredContainerHosts)
+        ? this.sanitizeContainerHosts(parsed.preferredContainerHosts)
+        : [];
+      this.preferredContainerServiceIds = Array.isArray(parsed.preferredContainerServiceIds)
+        ? SplitScopeFingerprint.normalizeSortedUnique(parsed.preferredContainerServiceIds, false)
+        : [];
+      this.manualPresetSelections = Array.isArray(parsed.manualPresetSelections)
+        ? this.sanitizeManualPresetSelections(parsed.manualPresetSelections)
+        : [];
+      this.preManualPresetSnapshot = parsed.preManualPresetSnapshot !== undefined && parsed.preManualPresetSnapshot !== null
+        ? this.sanitizeEditableSnapshot(parsed.preManualPresetSnapshot)
+        : null;
     } catch (_err) {
       this.resetToConservativeDefault(false);
     }
@@ -448,9 +536,574 @@ export class SplitTunnelStore {
     this.confirmedAppExceptionsSnapshot = [];
     this.preSafePlanScopeSnapshot = null;
     this.confirmedPreSafePlanScopeSnapshot = null;
+    this.preferredContainerHosts = [];
+    this.preferredContainerServiceIds = [];
+    this.manualPresetSelections = [];
+    this.preManualPresetSnapshot = null;
     if (persistNow) {
       this.persist();
     }
+  }
+
+  public getPreferredContainerHosts(): Array<ContainerHostId> {
+    return this.preferredContainerHosts.slice();
+  }
+
+  public getPreferredContainerServiceIds(): Array<string> {
+    return this.preferredContainerServiceIds.slice();
+  }
+
+  public getManualPresetSelections(): Array<ManualPresetSelectionRecord> {
+    return this.cloneManualPresetSelections(this.manualPresetSelections);
+  }
+
+  public hasPreManualPresetSnapshot(): boolean {
+    return this.preManualPresetSnapshot !== null;
+  }
+
+  public isPresetAppSelected(stableId: string): boolean {
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
+    if (cand === null) {
+      return false;
+    }
+    const exactBundle: string = AppSearchEngine.resolveSelectablePresetBundle(cand);
+    if (exactBundle.length === 0) {
+      return false;
+    }
+    return this.mode === SplitTunnelMode.ALLOW_LIST && this.selectedBundles.indexOf(exactBundle) >= 0;
+  }
+
+  public isContainerHostChecked(hostId: ContainerHostId): boolean {
+    const stableId: string = hostId === 'easyabroad' ? 'cand_132_chujingyi' : 'cand_133_zhuoyitong';
+    return this.isPresetAppSelected(stableId);
+  }
+
+  /**
+   * Lists ALL catalog apps that carry a real HarmonyOS preset bundleName (157 apps),
+   * searchable locally by Chinese name, alias (e.g. 出镜易), English name, or pinyin.
+   * - Never fabricates bundleNames for website-only apps or reuses Android IDs.
+   * - Every preset item stays manually selectable even when probe status is no_probe / not_found / query_failed.
+   * - Strictly distinguishes the 5 states:
+   *   1. 预设 (preset)
+   *   2. 检测到入口 (entry_reachable)
+   *   3. 手动选择（未核实安装） (manual_selected_unverified_install)
+   *   4. 重连后已应用 (applied_after_reconnect)
+   *   5. 流量覆盖未验证 (traffic_coverage_unverified)
+   */
+  public getSelectablePresetApps(
+    rawQuery: string = '',
+    entryStatusByStableId?: Map<string, string>,
+    appliedTrustedApps: Array<string> = [],
+    isConnected: boolean = false,
+    hasVerifiedReceipt: boolean = false
+  ): Array<SelectablePresetAppItem> {
+    const trimmedQuery: string = rawQuery.trim();
+    const candidates: Array<AppCatalogCandidate> = [];
+    if (trimmedQuery.length > 0) {
+      const searched: Array<AppSearchResultItem> = this.searchEngine.search(
+        trimmedQuery,
+        'all',
+        this.verifiedIdentityOverrides,
+        this.localUserAliases,
+        false
+      );
+      for (let i = 0; i < searched.length; i++) {
+        if (AppSearchEngine.resolveSelectablePresetBundle(searched[i].candidate).length > 0) {
+          candidates.push(searched[i].candidate);
+        }
+      }
+    } else {
+      const allPresets: Array<AppCatalogCandidate> = this.searchEngine.getSelectablePresetCandidates();
+      // Pin 出境易 & 卓易通 first, then currently selected presets, then remaining presets in catalog order
+      const pinnedIds: Array<string> = ['cand_132_chujingyi', 'cand_133_zhuoyitong'];
+      const added: Set<string> = new Set<string>();
+      for (let p = 0; p < pinnedIds.length; p++) {
+        const c: AppCatalogCandidate | null = this.searchEngine.getCandidateById(pinnedIds[p]);
+        if (c !== null && AppSearchEngine.resolveSelectablePresetBundle(c).length > 0) {
+          candidates.push(c);
+          added.add(c.stableId);
+        }
+      }
+      for (let i = 0; i < allPresets.length; i++) {
+        const c: AppCatalogCandidate = allPresets[i];
+        if (!added.has(c.stableId) && this.isPresetAppSelected(c.stableId)) {
+          candidates.push(c);
+          added.add(c.stableId);
+        }
+      }
+      for (let i = 0; i < allPresets.length; i++) {
+        const c: AppCatalogCandidate = allPresets[i];
+        if (!added.has(c.stableId)) {
+          candidates.push(c);
+          added.add(c.stableId);
+        }
+      }
+    }
+
+    const out: Array<SelectablePresetAppItem> = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const c: AppCatalogCandidate = candidates[i];
+      const exactBundle: string = AppSearchEngine.resolveSelectablePresetBundle(c);
+      if (exactBundle.length === 0) {
+        continue;
+      }
+      const rawEntry: string = entryStatusByStableId !== undefined
+        ? (entryStatusByStableId.get(c.stableId) ?? 'no_probe')
+        : 'no_probe';
+      const entryStatus: 'entry_reachable' | 'not_found' | 'query_failed' | 'no_probe' =
+        rawEntry === 'entry_reachable' || rawEntry === 'not_found' || rawEntry === 'query_failed'
+          ? rawEntry
+          : 'no_probe';
+      const selected: boolean = this.mode === SplitTunnelMode.ALLOW_LIST &&
+        this.selectedBundles.indexOf(exactBundle) >= 0;
+      const appliedInActiveSession: boolean = isConnected &&
+        hasVerifiedReceipt &&
+        appliedTrustedApps.indexOf(exactBundle) >= 0;
+      const isHost: boolean = c.stableId === 'cand_132_chujingyi' || c.stableId === 'cand_133_zhuoyitong';
+      const badges: Array<string> = [];
+      let primaryCode: ManualPresetStatusCode = 'preset';
+      let primaryLabel: string = '预设';
+
+      if (appliedInActiveSession) {
+        primaryCode = 'applied_after_reconnect';
+        primaryLabel = '重连后已应用';
+        badges.push('重连后已应用');
+        badges.push('流量覆盖未验证');
+        if (entryStatus === 'entry_reachable') {
+          badges.push('检测到入口');
+        } else if (c.identityStatus !== 'device_verified') {
+          badges.push('手动选择（未核实安装）');
+        }
+      } else if (selected) {
+        if (entryStatus === 'entry_reachable' || c.identityStatus === 'device_verified') {
+          primaryCode = 'entry_reachable';
+          primaryLabel = entryStatus === 'entry_reachable' ? '检测到入口' : '预设';
+          if (entryStatus === 'entry_reachable') {
+            badges.push('检测到入口');
+          } else {
+            badges.push('预设');
+          }
+          badges.push('待重连应用');
+        } else {
+          primaryCode = 'manual_selected_unverified_install';
+          primaryLabel = '手动选择（未核实安装）';
+          badges.push('手动选择（未核实安装）');
+          badges.push('流量覆盖未验证');
+        }
+      } else if (entryStatus === 'entry_reachable') {
+        primaryCode = 'entry_reachable';
+        primaryLabel = '检测到入口';
+        badges.push('预设');
+        badges.push('检测到入口');
+      } else {
+        primaryCode = 'preset';
+        primaryLabel = '预设';
+        badges.push('预设');
+      }
+
+      out.push({
+        stableId: c.stableId,
+        displayName: c.name,
+        bundleName: exactBundle,
+        category: c.category,
+        iconKey: c.iconKey,
+        evidenceLevel: c.evidenceLevel ?? '目录预设',
+        isSharedContainer: c.variantType === 'shared_container',
+        isContainerHost: isHost,
+        selected: selected,
+        entryStatus: entryStatus,
+        appliedInActiveSession: appliedInActiveSession,
+        primaryStatusCode: primaryCode,
+        primaryStatusLabelZh: primaryLabel,
+        statusBadges: badges,
+        canManuallySelect: true
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Manually checks or unchecks a catalog preset HarmonyOS app (including 出境易, 卓易通,
+   * and all 157 preset entries) WITHOUT requiring auto-detection success and WITHOUT writing
+   * into verifiedIdentityOverrides / device_verified!
+   *
+   * Strict safety bounds:
+   * - Accepts ONLY catalog-known exact presetBundleName (preserves case, deduplicates).
+   * - Rejects website-only items without a HarmonyOS presetBundleName (no fabricated IDs).
+   * - Rejects LinkFlow self bundle, unknown bundles, and marketAppId values.
+   * - Allows single-host exclusive selection WITHOUT auto-attaching Huawei Browser.
+   * - Never auto-confirms scope expansion and never auto-switches to ALL_APPS.
+   * - Snapshots prior user state before the first manual preset edit for lossless 1-click revert.
+   */
+  public toggleManualPresetApp(
+    stableId: string,
+    selected: boolean,
+    replaceExistingScope: boolean = false,
+    selfBundleName: string = ''
+  ): SplitMutationResult {
+    const trimmedSelf: string = selfBundleName.trim();
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
+    if (cand === null) {
+      return {
+        ok: false,
+        errorMessage: '未在本地预设目录中找到该应用，已拒绝未知项。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 1,
+        requiresConfirmation: false
+      };
+    }
+    const exactBundle: string = AppSearchEngine.resolveSelectablePresetBundle(cand);
+    if (exactBundle.length === 0 || !AppSearchEngine.isKnownCatalogBundleName(exactBundle)) {
+      return {
+        ok: false,
+        errorMessage: `「${cand.name}」仅支持网站分流，暂未收录可靠的鸿蒙应用标识（不会编造或套用安卓标识）。`,
+        affectedCount: 0,
+        skippedUnverifiedCount: 1,
+        requiresConfirmation: false
+      };
+    }
+    if (trimmedSelf.length > 0 && exactBundle === trimmedSelf) {
+      return {
+        ok: false,
+        errorMessage: '禁止将 LinkFlow 自身加入所选应用列表，避免流量回环。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
+
+    if (this.preManualPresetSnapshot === null) {
+      this.preManualPresetSnapshot = this.captureEditableSnapshot();
+    }
+
+    if (selected) {
+      if (this.mode !== SplitTunnelMode.ALLOW_LIST || replaceExistingScope) {
+        this.mode = SplitTunnelMode.ALLOW_LIST;
+        this.selectedBundles = [exactBundle];
+        this.manualPresetSelections = [{
+          stableId: cand.stableId,
+          bundleName: exactBundle,
+          displayName: cand.name,
+          evidenceLevel: cand.evidenceLevel ?? '目录预设',
+          selectedAtMs: Date.now()
+        }];
+      } else {
+        if (this.selectedBundles.indexOf(exactBundle) < 0) {
+          if (this.selectedBundles.length >= API26_MAX_SPLIT_APPS) {
+            return {
+              ok: false,
+              errorMessage: `当前系统单次最多选择 ${API26_MAX_SPLIT_APPS} 个应用，请先取消其他勾选项。`,
+              affectedCount: 0,
+              skippedUnverifiedCount: 0,
+              requiresConfirmation: false
+            };
+          }
+          this.selectedBundles.push(exactBundle);
+        }
+        this.upsertManualPresetSelectionRecord(cand, exactBundle);
+      }
+      if (cand.stableId === 'cand_132_chujingyi' && this.preferredContainerHosts.indexOf('easyabroad') < 0) {
+        this.preferredContainerHosts.push('easyabroad');
+      } else if (cand.stableId === 'cand_133_zhuoyitong' && this.preferredContainerHosts.indexOf('droitong') < 0) {
+        this.preferredContainerHosts.push('droitong');
+      }
+    } else {
+      if (this.mode === SplitTunnelMode.ALLOW_LIST) {
+        const idx: number = this.selectedBundles.indexOf(exactBundle);
+        if (idx >= 0) {
+          this.selectedBundles.splice(idx, 1);
+        }
+      }
+      this.removeManualPresetSelectionRecord(exactBundle);
+    }
+
+    // Deduplicate while preserving exact HarmonyOS case
+    this.selectedBundles = VpnConfigRules.normalizeBundleList(this.selectedBundles);
+    this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
+    this.persist();
+    const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(trimmedSelf);
+    return {
+      ok: true,
+      errorMessage: check.errorCode === 'ERR_SPLIT_ALLOW_LIST_EMPTY'
+        ? '当前已选应用列表为空；未选择有效应用时无法连接，也不会自动改为全部应用。'
+        : '',
+      affectedCount: this.selectedBundles.length,
+      skippedUnverifiedCount: 0,
+      requiresConfirmation: check.requiresScopeConfirmation
+    };
+  }
+
+  /**
+   * Direct checkbox & routing mode action for 出境易 (com.easy.hmos.abroad) and 卓易通 (com.droi.tong).
+   * Supports selecting ONLY 出境易, ONLY 卓易通, or BOTH together without auto-attaching Huawei Browser.
+   */
+  public selectContainerHostPreset(
+    hostId: ContainerHostId,
+    selected: boolean,
+    routingPolicy: 'global_proxy' | 'overseas_proxy' | null = null,
+    replaceExistingScope: boolean = false,
+    selfBundleName: string = ''
+  ): SplitMutationResult {
+    const stableId: string = hostId === 'easyabroad' ? 'cand_132_chujingyi' : 'cand_133_zhuoyitong';
+    const res: SplitMutationResult = this.toggleManualPresetApp(
+      stableId,
+      selected,
+      replaceExistingScope,
+      selfBundleName
+    );
+    if (!res.ok) {
+      return res;
+    }
+    if (selected && routingPolicy !== null) {
+      this.routingPolicy = routingPolicy;
+      this.reconcileConfirmedBaselineAfterShrink(selfBundleName.trim());
+      this.persist();
+      const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName.trim());
+      return {
+        ok: true,
+        errorMessage: '',
+        affectedCount: this.selectedBundles.length,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: check.requiresScopeConfirmation
+      };
+    }
+    return res;
+  }
+
+  /**
+   * Switches routing policy strictly for the currently selected apps between
+   * 「全部走所选节点」(global_proxy) and 「按服务智能分流」(overseas_proxy).
+   * NEVER widens to ALL_APPS and NEVER auto-confirms.
+   */
+  public setManualSelectedRoutingPolicy(
+    policy: 'global_proxy' | 'overseas_proxy',
+    selfBundleName: string = ''
+  ): SplitMutationResult {
+    if (this.preManualPresetSnapshot === null) {
+      this.preManualPresetSnapshot = this.captureEditableSnapshot();
+    }
+    this.routingPolicy = policy;
+    this.reconcileConfirmedBaselineAfterShrink(selfBundleName.trim());
+    this.persist();
+    const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName.trim());
+    return {
+      ok: true,
+      errorMessage: '',
+      affectedCount: this.selectedBundles.length,
+      skippedUnverifiedCount: 0,
+      requiresConfirmation: check.requiresScopeConfirmation
+    };
+  }
+
+  /**
+   * One-click lossless revert back to the exact state captured before manual preset edits:
+   * restores prior mode, prior selected apps, prior routingPolicy, enabled services, custom domains,
+   * per-app exceptions AND per-app dedicated target nodes, and prior confirmation state.
+   */
+  public revertManualPresetChanges(selfBundleName: string = ''): SplitMutationResult {
+    if (this.preManualPresetSnapshot === null) {
+      return {
+        ok: false,
+        errorMessage: '当前没有可撤回的更改记录。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
+    const snap: SplitEditableSnapshot = this.preManualPresetSnapshot;
+    this.preManualPresetSnapshot = null;
+    this.restoreEditableSnapshot(snap);
+    const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName.trim());
+    return {
+      ok: true,
+      errorMessage: '',
+      affectedCount: this.selectedBundles.length,
+      skippedUnverifiedCount: 0,
+      requiresConfirmation: check.requiresScopeConfirmation
+    };
+  }
+
+  /**
+   * Builds a transparent, plain-Chinese confirmation preview BEFORE applying manual preset selections:
+   * final app list, whether replacing prior scope, host background traffic & isolated child process/IPv6 caveats,
+   * unified multi-app routing policy notice, LAN direct disclosure, and reconnect requirement.
+   * Contains ZERO forbidden normal-page jargon.
+   */
+  public buildManualPresetConfirmationPreview(
+    selfBundleName: string = '',
+    isConnected: boolean = false
+  ): ManualPresetConfirmationPreview {
+    const res: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName.trim());
+    const nameMap: Map<string, string> = this.getKnownBundleNameMap();
+    const finalBundles: Array<string> = this.mode === SplitTunnelMode.ALLOW_LIST
+      ? this.selectedBundles.slice()
+      : res.trustedApplications.slice();
+    const finalNames: Array<string> = [];
+    for (let i = 0; i < finalBundles.length; i++) {
+      const b: string = finalBundles[i];
+      finalNames.push(nameMap.get(b) ?? b);
+    }
+
+    const priorSnap: SplitEditableSnapshot | null = this.preManualPresetSnapshot;
+    let willReplacePriorScope: boolean = false;
+    let priorSummaryZh: string = '只管华为浏览器 · 自动选择';
+    if (priorSnap !== null) {
+      if (priorSnap.mode === SplitTunnelMode.ALL_APPS) {
+        priorSummaryZh = '手机上全部应用';
+        willReplacePriorScope = this.mode !== SplitTunnelMode.ALL_APPS;
+      } else if (priorSnap.mode === SplitTunnelMode.BYPASS_LIST) {
+        priorSummaryZh = `排除 ${priorSnap.selectedBundles.length} 个应用`;
+        willReplacePriorScope = true;
+      } else {
+        const priorNames: Array<string> = [];
+        for (let i = 0; i < priorSnap.selectedBundles.length; i++) {
+          const pb: string = priorSnap.selectedBundles[i];
+          priorNames.push(nameMap.get(pb) ?? pb);
+          if (finalBundles.indexOf(pb) < 0) {
+            willReplacePriorScope = true;
+          }
+        }
+        priorSummaryZh = priorNames.length > 0 ? `只管 ${priorNames.join('、')}` : '原范围为空';
+      }
+    } else if (
+      this.mode === SplitTunnelMode.ALLOW_LIST &&
+      finalBundles.length > 0 &&
+      finalBundles.indexOf(DEFAULT_CONSERVATIVE_BUNDLE) < 0
+    ) {
+      willReplacePriorScope = true;
+    }
+
+    const policyLabelZh: string = this.routingPolicy === 'global_proxy'
+      ? '全部走所选节点'
+      : (this.routingPolicy === 'overseas_proxy' ? '按服务智能分流' : '仅指定网站');
+
+    const unifiedMultiAppNoticeZh: string = finalBundles.length > 1
+      ? `当前同时勾选了 ${finalBundles.length} 个应用，系统单隧道下同一联网方式（${policyLabelZh}）会统一适用于全部已勾选项。`
+      : '';
+
+    const hasHostOrContainer: boolean = finalBundles.indexOf('com.easy.hmos.abroad') >= 0 ||
+      finalBundles.indexOf('com.droi.tong') >= 0;
+    const hostBackgroundTrafficNoteZh: string = hasHostOrContainer
+      ? '所选兼容宿主包含其自身后台请求；若内部子应用运行在独立隔离进程或使用 IPv6，可能不会被覆盖，无法承诺全部覆盖。'
+      : '所选应用包含其自身后台请求；若应用使用独立隔离进程或 IPv6，可能不会被覆盖，连接后仍需自行核实实际流量覆盖。';
+
+    const lanDirectDisclosureZh: string = this.routingPolicy === 'global_proxy'
+      ? '公网 TCP、UDP、DNS 与未知目标均指向当前所选节点，节点失效时不会自动改走直连；仅局域网私网地址与本地域名保持必要直连。'
+      : '国内网站与局域网保持直接打开，海外与已选服务按智能分流规则转发；未勾选的其他应用保持照常上网。';
+
+    const reconnectRequirementZh: string = isConnected
+      ? '确认后需要点击「重新连接并生效」才会下发到系统 VPN；若本机未安装某款手选应用，系统可能拒绝创建连接，届时会保持断开而不会自动改为全部应用。'
+      : '确认后将在下次连接时下发到系统 VPN；若本机未安装某款手选应用，系统可能拒绝创建连接，届时会保持断开而不会自动改为全部应用。';
+
+    const warningLines: Array<string> = [];
+    if (finalNames.length > 0) {
+      warningLines.push(`最终勾选名单（${finalNames.length} 个）：${finalNames.join('、')}。`);
+    }
+    if (willReplacePriorScope) {
+      warningLines.push(`将替换原范围（原设置：${priorSummaryZh}），手机上其余未勾选的应用照常直接上网。`);
+    } else {
+      warningLines.push('手机上其余未勾选的应用照常直接上网，不会自动切换为全部应用。');
+    }
+    if (unifiedMultiAppNoticeZh.length > 0) {
+      warningLines.push(unifiedMultiAppNoticeZh);
+    }
+    warningLines.push(hostBackgroundTrafficNoteZh);
+    warningLines.push(lanDirectDisclosureZh);
+    warningLines.push(reconnectRequirementZh);
+
+    const hasManualPreset: boolean = this.mode === SplitTunnelMode.ALLOW_LIST &&
+      (this.manualPresetSelections.length > 0 ||
+        (finalBundles.length > 0 && !SplitScopeFingerprint.isConservativeBrowserDefault(this.buildCandidateScope(selfBundleName.trim()))));
+
+    return {
+      hasManualPresetSelection: hasManualPreset,
+      finalAppNames: finalNames,
+      finalBundleNames: finalBundles,
+      willReplacePriorScope: willReplacePriorScope,
+      priorScopeSummaryZh: priorSummaryZh,
+      routingPolicy: this.routingPolicy,
+      routingPolicyLabelZh: policyLabelZh,
+      unifiedMultiAppNoticeZh: unifiedMultiAppNoticeZh,
+      hostBackgroundTrafficNoteZh: hostBackgroundTrafficNoteZh,
+      lanDirectDisclosureZh: lanDirectDisclosureZh,
+      reconnectRequirementZh: reconnectRequirementZh,
+      warningLines: warningLines,
+      canOneClickRevert: this.preManualPresetSnapshot !== null
+    };
+  }
+
+  /**
+   * Saves the user's one-time declaration ("我用出境易" / "我用卓易通").
+   * Strictly stores preference ONLY — never reads internal installed app lists, never inserts
+   * third-party clue bundleNames into VpnConfig, and never silently expands the active scope.
+   */
+  public setPreferredContainerHost(hostId: ContainerHostId, enabled: boolean): boolean {
+    const idx: number = this.preferredContainerHosts.indexOf(hostId);
+    if (enabled && idx < 0) {
+      this.preferredContainerHosts.push(hostId);
+    } else if (!enabled && idx >= 0) {
+      this.preferredContainerHosts.splice(idx, 1);
+    }
+    return this.persist();
+  }
+
+  /**
+   * Saves the user's preferred common overseas services (e.g. Google 翻译, 相册, 搜索, 地图, YouTube,
+   * WhatsApp, Facebook, X) for automatic matching strictly within the user's authorized scope.
+   */
+  public setPreferredContainerServices(serviceIds: Array<string>, applyToSmartRules: boolean, selfBundleName: string = ''): SplitMutationResult {
+    const allowed: Set<string> = new Set<string>();
+    for (let i = 0; i < CONTAINER_RECOMMENDED_SERVICE_IDS.length; i++) {
+      allowed.add(CONTAINER_RECOMMENDED_SERVICE_IDS[i]);
+    }
+    const clean: Array<string> = [];
+    for (let i = 0; i < serviceIds.length; i++) {
+      const sid: string = serviceIds[i].trim();
+      if (allowed.has(sid) && clean.indexOf(sid) < 0) {
+        clean.push(sid);
+      }
+    }
+    clean.sort();
+    this.preferredContainerServiceIds = clean;
+    if (applyToSmartRules && clean.length > 0) {
+      const merged: Array<string> = this.enabledServiceIds.concat(clean);
+      this.enabledServiceIds = SplitScopeFingerprint.normalizeSortedUnique(merged, false);
+      this.reconcileConfirmedBaselineAfterShrink(selfBundleName);
+    }
+    this.persist();
+    const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
+    return {
+      ok: true,
+      errorMessage: '',
+      affectedCount: clean.length,
+      skippedUnverifiedCount: 0,
+      requiresConfirmation: check.requiresScopeConfirmation
+    };
+  }
+
+  /**
+   * Returns true if a historical verified identity override exists for this stableId.
+   * Callers MUST display this separately from fresh live probe evidence — historical overrides
+   * never prove an app is currently installed on the device.
+   */
+  public hasHistoricalIdentityOverride(stableId: string): boolean {
+    for (let i = 0; i < this.verifiedIdentityOverrides.length; i++) {
+      if (this.verifiedIdentityOverrides[i].stableId === stableId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private sanitizeContainerHosts(raw: Array<ContainerHostId>): Array<ContainerHostId> {
+    const out: Array<ContainerHostId> = [];
+    for (let i = 0; i < raw.length; i++) {
+      const v: string = String(raw[i]);
+      if ((v === 'easyabroad' || v === 'droitong') && out.indexOf(v as ContainerHostId) < 0) {
+        out.push(v as ContainerHostId);
+      }
+    }
+    return out;
   }
 
   public getCategories(): Array<PresetCategoryMeta> {
@@ -1637,6 +2290,13 @@ export class SplitTunnelStore {
   public getKnownBundleNameMap(): Map<string, string> {
     const map: Map<string, string> = new Map<string, string>();
     map.set(DEFAULT_CONSERVATIVE_BUNDLE, '华为浏览器');
+    const allCands: Array<AppCatalogCandidate> = this.searchEngine.getAllCandidates();
+    for (let i = 0; i < allCands.length; i++) {
+      const pb: string = AppSearchEngine.resolveSelectablePresetBundle(allCands[i]);
+      if (pb.length > 0 && !map.has(pb)) {
+        map.set(pb, allCands[i].name);
+      }
+    }
     for (let i = 0; i < this.verifiedIdentityOverrides.length; i++) {
       const ov: VerifiedAppIdentityRecord = this.verifiedIdentityOverrides[i];
       const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ov.stableId);
@@ -1784,6 +2444,10 @@ export class SplitTunnelStore {
     this.preSafePlanScopeSnapshot = hasConfirmed
       ? this.sanitizePreSafePlanSnapshot(this.confirmedPreSafePlanScopeSnapshot)
       : null;
+    this.syncManualPresetRecordsToSelectedBundles();
+    if (!hasConfirmed) {
+      this.preManualPresetSnapshot = null;
+    }
     this.persist();
     return true;
   }
@@ -3168,6 +3832,18 @@ export class SplitTunnelStore {
       };
     }
 
+    let allTrustedCatalogKnown: boolean = this.mode === SplitTunnelMode.ALLOW_LIST &&
+      validation.trustedApplications.length > 0;
+    if (allTrustedCatalogKnown) {
+      for (let i = 0; i < validation.trustedApplications.length; i++) {
+        if (!AppSearchEngine.isKnownCatalogBundleName(validation.trustedApplications[i])) {
+          allTrustedCatalogKnown = false;
+          break;
+        }
+      }
+    }
+    const manualPresetActive: boolean = allTrustedCatalogKnown && this.manualPresetSelections.length > 0;
+
     const needsConfirm: boolean = !isConservative && !exactConfirmed;
     if (needsConfirm) {
       const impactSummary: string = diff.impactLines.length > 0
@@ -3185,6 +3861,7 @@ export class SplitTunnelStore {
         userProxyDomains: this.userProxyDomains.slice(),
         serviceNodeBindings: serviceNodeBindings,
         rawServiceNodeBindingKeys: rawServiceNodeBindingKeys,
+        manualPresetSelectionActive: manualPresetActive,
         isExpandedBeyondConservativeDefault: true,
         scopeExpansionConfirmed: false,
         confirmedScopeFingerprint: this.confirmedScopeFingerprint,
@@ -3211,6 +3888,7 @@ export class SplitTunnelStore {
       userProxyDomains: this.userProxyDomains.slice(),
       serviceNodeBindings: serviceNodeBindings,
       rawServiceNodeBindingKeys: rawServiceNodeBindingKeys,
+      manualPresetSelectionActive: manualPresetActive,
       isExpandedBeyondConservativeDefault: !isConservative,
       scopeExpansionConfirmed: isConservative ? true : exactConfirmed,
       confirmedScopeFingerprint: isConservative ? candFp : this.confirmedScopeFingerprint,
@@ -3534,7 +4212,10 @@ export class SplitTunnelStore {
       confirmedManualEnabledServiceIds: this.confirmedManualEnabledServiceIds.slice(),
       confirmedAppExceptionsSnapshot: this.cloneAppExceptions(this.confirmedAppExceptionsSnapshot),
       preSafePlanScopeSnapshot: this.getPreSafePlanScopeSnapshot(),
-      confirmedPreSafePlanScopeSnapshot: this.sanitizePreSafePlanSnapshot(this.confirmedPreSafePlanScopeSnapshot)
+      confirmedPreSafePlanScopeSnapshot: this.sanitizePreSafePlanSnapshot(this.confirmedPreSafePlanScopeSnapshot),
+      preferredContainerHosts: this.preferredContainerHosts.slice(),
+      preferredContainerServiceIds: this.preferredContainerServiceIds.slice(),
+      manualPresetSelections: this.cloneManualPresetSelections(this.manualPresetSelections)
     };
   }
 
@@ -3558,7 +4239,160 @@ export class SplitTunnelStore {
     this.confirmedAppExceptionsSnapshot = this.cloneAppExceptions(snap.confirmedAppExceptionsSnapshot);
     this.preSafePlanScopeSnapshot = this.sanitizePreSafePlanSnapshot(snap.preSafePlanScopeSnapshot);
     this.confirmedPreSafePlanScopeSnapshot = this.sanitizePreSafePlanSnapshot(snap.confirmedPreSafePlanScopeSnapshot);
+    if (Array.isArray(snap.preferredContainerHosts)) {
+      this.preferredContainerHosts = this.sanitizeContainerHosts(snap.preferredContainerHosts);
+    }
+    if (Array.isArray(snap.preferredContainerServiceIds)) {
+      this.preferredContainerServiceIds = SplitScopeFingerprint.normalizeSortedUnique(snap.preferredContainerServiceIds, false);
+    }
+    if (Array.isArray(snap.manualPresetSelections)) {
+      this.manualPresetSelections = this.sanitizeManualPresetSelections(snap.manualPresetSelections);
+    } else {
+      this.syncManualPresetRecordsToSelectedBundles();
+    }
     return this.persist();
+  }
+
+  private upsertManualPresetSelectionRecord(cand: AppCatalogCandidate, exactBundle: string): void {
+    const now: number = Date.now();
+    for (let i = 0; i < this.manualPresetSelections.length; i++) {
+      if (this.manualPresetSelections[i].bundleName === exactBundle) {
+        this.manualPresetSelections[i] = {
+          stableId: cand.stableId,
+          bundleName: exactBundle,
+          displayName: cand.name,
+          evidenceLevel: cand.evidenceLevel ?? '目录预设',
+          selectedAtMs: now
+        };
+        return;
+      }
+    }
+    this.manualPresetSelections.push({
+      stableId: cand.stableId,
+      bundleName: exactBundle,
+      displayName: cand.name,
+      evidenceLevel: cand.evidenceLevel ?? '目录预设',
+      selectedAtMs: now
+    });
+  }
+
+  private removeManualPresetSelectionRecord(exactBundle: string): void {
+    for (let i = this.manualPresetSelections.length - 1; i >= 0; i--) {
+      if (this.manualPresetSelections[i].bundleName === exactBundle) {
+        this.manualPresetSelections.splice(i, 1);
+      }
+    }
+  }
+
+  private syncManualPresetRecordsToSelectedBundles(): void {
+    if (this.mode !== SplitTunnelMode.ALLOW_LIST) {
+      this.manualPresetSelections = [];
+      return;
+    }
+    const kept: Array<ManualPresetSelectionRecord> = [];
+    for (let i = 0; i < this.manualPresetSelections.length; i++) {
+      const rec: ManualPresetSelectionRecord = this.manualPresetSelections[i];
+      if (this.selectedBundles.indexOf(rec.bundleName) >= 0) {
+        kept.push({
+          stableId: rec.stableId,
+          bundleName: rec.bundleName,
+          displayName: rec.displayName,
+          evidenceLevel: rec.evidenceLevel,
+          selectedAtMs: rec.selectedAtMs
+        });
+      }
+    }
+    this.manualPresetSelections = kept;
+  }
+
+  private sanitizeManualPresetSelections(raw: Array<ManualPresetSelectionRecord>): Array<ManualPresetSelectionRecord> {
+    const out: Array<ManualPresetSelectionRecord> = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < raw.length; i++) {
+      const r: ManualPresetSelectionRecord = raw[i];
+      const exactBundle: string = typeof r.bundleName === 'string' ? r.bundleName.trim() : '';
+      if (exactBundle.length === 0 || seen.has(exactBundle) || !AppSearchEngine.isKnownCatalogBundleName(exactBundle)) {
+        continue;
+      }
+      const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateByPresetBundleName(exactBundle);
+      if (cand === null) {
+        continue;
+      }
+      seen.add(exactBundle);
+      out.push({
+        stableId: cand.stableId,
+        bundleName: exactBundle,
+        displayName: cand.name,
+        evidenceLevel: cand.evidenceLevel ?? '目录预设',
+        selectedAtMs: typeof r.selectedAtMs === 'number' ? r.selectedAtMs : Date.now()
+      });
+    }
+    return out;
+  }
+
+  private cloneManualPresetSelections(src: Array<ManualPresetSelectionRecord>): Array<ManualPresetSelectionRecord> {
+    const out: Array<ManualPresetSelectionRecord> = [];
+    for (let i = 0; i < src.length; i++) {
+      out.push({
+        stableId: src[i].stableId,
+        bundleName: src[i].bundleName,
+        displayName: src[i].displayName,
+        evidenceLevel: src[i].evidenceLevel,
+        selectedAtMs: src[i].selectedAtMs
+      });
+    }
+    return out;
+  }
+
+  private sanitizeEditableSnapshot(raw: SplitEditableSnapshot): SplitEditableSnapshot {
+    const mode: SplitTunnelMode = (
+      raw.mode === SplitTunnelMode.ALLOW_LIST ||
+      raw.mode === SplitTunnelMode.BYPASS_LIST ||
+      raw.mode === SplitTunnelMode.ALL_APPS
+    ) ? raw.mode : SplitTunnelMode.ALLOW_LIST;
+    const policy: RoutingFallbackPolicy = (
+      raw.routingPolicy === 'designated_only' ||
+      raw.routingPolicy === 'overseas_proxy' ||
+      raw.routingPolicy === 'global_proxy'
+    ) ? raw.routingPolicy : 'overseas_proxy';
+    return {
+      mode: mode,
+      selectedBundles: Array.isArray(raw.selectedBundles)
+        ? VpnConfigRules.normalizeBundleList(raw.selectedBundles)
+        : [DEFAULT_CONSERVATIVE_BUNDLE],
+      routingPolicy: policy,
+      enabledServiceIds: Array.isArray(raw.enabledServiceIds)
+        ? SplitScopeFingerprint.normalizeSortedUnique(raw.enabledServiceIds, false)
+        : [],
+      userDirectDomains: Array.isArray(raw.userDirectDomains)
+        ? SplitScopeFingerprint.normalizeSortedUnique(raw.userDirectDomains, true)
+        : [],
+      userProxyDomains: Array.isArray(raw.userProxyDomains)
+        ? SplitScopeFingerprint.normalizeSortedUnique(raw.userProxyDomains, true)
+        : [],
+      appExceptions: Array.isArray(raw.appExceptions) ? this.sanitizeAppExceptions(raw.appExceptions) : [],
+      confirmedScopeFingerprint: typeof raw.confirmedScopeFingerprint === 'string' ? raw.confirmedScopeFingerprint : '',
+      confirmedScopeSnapshot: raw.confirmedScopeSnapshot !== undefined && raw.confirmedScopeSnapshot !== null
+        ? this.cloneScope(raw.confirmedScopeSnapshot)
+        : null,
+      confirmedManualEnabledServiceIds: Array.isArray(raw.confirmedManualEnabledServiceIds)
+        ? SplitScopeFingerprint.normalizeSortedUnique(raw.confirmedManualEnabledServiceIds, false)
+        : [],
+      confirmedAppExceptionsSnapshot: Array.isArray(raw.confirmedAppExceptionsSnapshot)
+        ? this.sanitizeAppExceptions(raw.confirmedAppExceptionsSnapshot)
+        : [],
+      preSafePlanScopeSnapshot: this.sanitizePreSafePlanSnapshot(raw.preSafePlanScopeSnapshot),
+      confirmedPreSafePlanScopeSnapshot: this.sanitizePreSafePlanSnapshot(raw.confirmedPreSafePlanScopeSnapshot),
+      preferredContainerHosts: Array.isArray(raw.preferredContainerHosts)
+        ? this.sanitizeContainerHosts(raw.preferredContainerHosts)
+        : [],
+      preferredContainerServiceIds: Array.isArray(raw.preferredContainerServiceIds)
+        ? SplitScopeFingerprint.normalizeSortedUnique(raw.preferredContainerServiceIds, false)
+        : [],
+      manualPresetSelections: Array.isArray(raw.manualPresetSelections)
+        ? this.sanitizeManualPresetSelections(raw.manualPresetSelections)
+        : []
+    };
   }
 
   /**
@@ -3619,6 +4453,10 @@ export class SplitTunnelStore {
       confirmedAppExceptionsSnapshot: this.confirmedAppExceptionsSnapshot,
       preSafePlanScopeSnapshot: this.preSafePlanScopeSnapshot,
       confirmedPreSafePlanScopeSnapshot: this.confirmedPreSafePlanScopeSnapshot,
+      preferredContainerHosts: this.preferredContainerHosts,
+      preferredContainerServiceIds: this.preferredContainerServiceIds,
+      manualPresetSelections: this.manualPresetSelections,
+      preManualPresetSnapshot: this.preManualPresetSnapshot,
       updatedAtMs: Date.now()
     };
     return this.storage.writeTextAtomic(SPLIT_TUNNEL_STORAGE_KEY, JSON.stringify(doc, null, 2));

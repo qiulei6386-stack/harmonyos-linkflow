@@ -101,6 +101,8 @@ export interface VpnProbeRequest {
   autoReconnectEnabled?: boolean;
   /** Human-readable sanitized summary of the requested split scope echoed back by Extension only after real activation. */
   requestedScopeSummary?: string;
+  /** When true, VPN Extension strictly restricts trustedApplications/blockedApplications (excluding self) to catalog-known exact bundleNames. */
+  enforceCatalogPresetBundlesOnly?: boolean;
 }
 
 export interface VpnProbeSnapshot {
@@ -295,6 +297,7 @@ export interface ExtensionRuntimeSnapshot {
   protectProcessNetStatus: string;
   activeSplitMode: SplitTunnelMode;
   appliedSplitCount: number;
+  appliedTrustedApplications?: Array<string>;
   appliedScopeFingerprint?: string;
   appliedRoutingPolicy?: 'designated_only' | 'overseas_proxy' | 'global_proxy';
   appliedScopeSummary?: string;

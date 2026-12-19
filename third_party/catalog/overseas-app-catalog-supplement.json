@@ -157,6 +157,36 @@
       "developerZh": "Wikimedia · 自由百科全书",
       "linkedServiceIds": ["wikipedia_core"],
       "disambiguationNoteZh": "仅针对 Wikipedia 与 Wikimedia 姊妹百科及图库域名。"
+    },
+    {
+      "name": "出境易",
+      "category": "开发与工具",
+      "aliases": ["出镜易", "EasyAbroad", "easyabroad", "chujingyi", "cjy"],
+      "pinyinFull": "chujingyi",
+      "pinyinInitials": "cjy",
+      "priorityBatch": 1,
+      "iconKey": "app_generic",
+      "developerZh": "海外兼容容器 · 身份待核实",
+      "variantType": "shared_container",
+      "thirdPartyClueBundleName": "com.easy.hmos.abroad",
+      "clueSourceZh": "com.easy.hmos.abroad 仅来自第三方公开资料线索，尚未获厂商官方或授权真机核实，不可直接标为已安装、已验证或写入生效名单。",
+      "linkedServiceIds": [],
+      "disambiguationNoteZh": "兼容容器 preset（搜索“出境易”与“出镜易”同一入口）。选中该宿主后，出境易自身及同身份内部应用都可能受影响；若内部子应用使用其他身份，无法保证全部覆盖。目前标识仅为第三方线索，未核实前不启用独立管理。"
+    },
+    {
+      "name": "卓易通",
+      "category": "开发与工具",
+      "aliases": ["droitong", "zhuoyitong", "zyt", "zhuoyi"],
+      "pinyinFull": "zhuoyitong",
+      "pinyinInitials": "zyt",
+      "priorityBatch": 1,
+      "iconKey": "app_generic",
+      "developerZh": "兼容容器 · 独立适配（身份待核实）",
+      "variantType": "shared_container",
+      "thirdPartyClueBundleName": "com.droi.tong",
+      "clueSourceZh": "com.droi.tong 仅来自第三方公开资料线索，尚未获厂商官方或授权真机核实，不可直接标为已安装、已验证或写入生效名单。",
+      "linkedServiceIds": [],
+      "disambiguationNoteZh": "卓易通与出境易独立适配，不混用标识。选中该宿主后，卓易通自身及同身份内部应用都可能受影响；若内部子应用使用其他身份，无法保证全部覆盖。目前标识仅为第三方线索，未核实前不启用独立管理。"
     }
   ]
 }

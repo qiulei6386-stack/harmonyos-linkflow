@@ -284,6 +284,7 @@ export class SystemProbeService {
             protectProcessNetStatus: latestExt.protectProcessNetStatus,
             activeSplitMode: latestExt.activeSplitMode,
             appliedSplitCount: 0,
+            appliedTrustedApplications: [],
             appliedScopeFingerprint: '',
             appliedScopeSummary: '',
             extensionAlive: false,
@@ -438,6 +439,7 @@ export class SystemProbeService {
       protectProcessNetStatus: latestExt.protectProcessNetStatus,
       activeSplitMode: latestExt.activeSplitMode,
       appliedSplitCount: 0,
+      appliedTrustedApplications: [],
       extensionAlive: false,
       destroyResult: VpnDestroyResult.SUCCEEDED,
       lastErrorCode: 0,
@@ -557,7 +559,8 @@ export class SystemProbeService {
     userProxyDomains: Array<string> = [],
     userDirectDomains: Array<string> = [],
     requestedScopeSummary: string = '',
-    serviceNodeBindings: Array<string> = []
+    serviceNodeBindings: Array<string> = [],
+    enforceCatalogPresetBundlesOnly: boolean = false
   ): Promise<VpnProbeSnapshot> {
     return this.startVpnInternal(
       splitMode,
@@ -580,7 +583,8 @@ export class SystemProbeService {
       userProxyDomains,
       userDirectDomains,
       requestedScopeSummary,
-      serviceNodeBindings
+      serviceNodeBindings,
+      enforceCatalogPresetBundlesOnly
     );
   }
 
@@ -605,7 +609,8 @@ export class SystemProbeService {
     userProxyDomains: Array<string> = [],
     userDirectDomains: Array<string> = [],
     requestedScopeSummary: string = '',
-    serviceNodeBindings: Array<string> = []
+    serviceNodeBindings: Array<string> = [],
+    enforceCatalogPresetBundlesOnly: boolean = false
   ): Promise<VpnProbeSnapshot> {
     const myGen: number = ++this.sessionGeneration;
     this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
@@ -639,7 +644,8 @@ export class SystemProbeService {
       userProxyDomains: userProxyDomains.slice(),
       userDirectDomains: userDirectDomains.slice(),
       serviceNodeBindings: serviceNodeBindings.slice(),
-      autoReconnectEnabled: autoReconnectEnabled
+      autoReconnectEnabled: autoReconnectEnabled,
+      enforceCatalogPresetBundlesOnly: enforceCatalogPresetBundlesOnly
     };
 
     const validation = VpnConfigRules.buildProbeDescriptor(request, this.selfBundleName);

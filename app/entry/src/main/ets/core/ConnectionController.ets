@@ -125,6 +125,7 @@ export class ConnectionController {
   private lastSmartRouting: SmartRoutingSelection | null = null;
   private lastExtraOutbounds: Array<ExtraOutboundProfileEntry> = [];
   private lastServiceNodeBindings: Array<string> = [];
+  private lastEnforceCatalogPresetBundlesOnly: boolean = false;
   private pendingStopReason: string = '';
   private lowPowerModeEnabled: boolean = true;
   private autoReconnectEnabled: boolean = true;
@@ -611,7 +612,8 @@ export class ConnectionController {
         splitResolution.confirmedScopeFingerprint,
         splitResolution.summaryText,
         extraOutbounds,
-        rawNodeBindingKeys
+        rawNodeBindingKeys,
+        splitResolution.manualPresetSelectionActive === true
       );
     });
   }
@@ -729,7 +731,8 @@ export class ConnectionController {
           this.lastConfirmedScopeFingerprint,
           this.lastRequestedScopeSummary,
           this.lastExtraOutbounds,
-          this.lastServiceNodeBindings
+          this.lastServiceNodeBindings,
+          this.lastEnforceCatalogPresetBundlesOnly
         );
       });
     }
@@ -1275,7 +1278,8 @@ export class ConnectionController {
     confirmedScopeFingerprint: string = '',
     requestedScopeSummary: string = '',
     extraOutbounds: Array<ExtraOutboundProfileEntry> = [],
-    serviceNodeBindings: Array<string> = []
+    serviceNodeBindings: Array<string> = [],
+    enforceCatalogPresetBundlesOnly: boolean = false
   ): Promise<ConnectionStateSnapshot> {
     this.retryScheduler.cancel();
     this.connectWatchdog.cancel();
@@ -1298,6 +1302,7 @@ export class ConnectionController {
     this.lastSmartRouting = smartRouting !== undefined ? smartRouting : null;
     this.lastExtraOutbounds = extraOutbounds.slice();
     this.lastServiceNodeBindings = serviceNodeBindings.slice();
+    this.lastEnforceCatalogPresetBundlesOnly = enforceCatalogPresetBundlesOnly;
     this.activeProfileLabel = profile.label.length > 0 ? profile.label : '未命名节点';
 
     if (!isAutoRecovery) {
@@ -1477,7 +1482,8 @@ export class ConnectionController {
         reqProxyDom,
         reqDirectDom,
         requestedScopeSummary,
-        serviceNodeBindings
+        serviceNodeBindings,
+        enforceCatalogPresetBundlesOnly
       )
       : await this.probeService.startStage2VpnSession(
         tunConfig.splitMode,
@@ -1689,7 +1695,8 @@ export class ConnectionController {
         this.lastConfirmedScopeFingerprint ?? '',
         this.lastRequestedScopeSummary ?? '',
         this.lastExtraOutbounds,
-        this.lastServiceNodeBindings
+        this.lastServiceNodeBindings,
+        this.lastEnforceCatalogPresetBundlesOnly
       );
     });
   }

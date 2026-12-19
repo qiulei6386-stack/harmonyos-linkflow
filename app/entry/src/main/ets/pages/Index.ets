@@ -51,8 +51,10 @@ import type {
   AppExceptionRecord,
   AppServiceNodeBinding,
   EffectiveSplitResolution,
+  ManualPresetConfirmationPreview,
   PendingAppNoteRecord,
   PreSafePlanScopeSnapshot,
+  SelectablePresetAppItem,
   SplitAppItem,
   SplitEditableSnapshot,
   SplitMutationResult
@@ -60,6 +62,7 @@ import type {
 import { TrafficHistoryStore } from '../core/TrafficHistoryStore';
 import type { TrafficPeriodView } from '../core/TrafficHistoryStore';
 import type { TrafficRateSample } from '../core/TrafficRateTracker';
+import type { ContainerHostId, ContainerHostRoutingMode } from '../core/ContainerHostPreset';
 import type { ProbedAppPresenceItem, SingleAppProbeResult } from '../core/HarmonyNativeAppProbeCatalog';
 import { HarmonyAppVisibilityService } from '../services/HarmonyAppVisibilityService';
 import type { AppDiscoveryReport } from '../services/HarmonyAppVisibilityService';
@@ -236,6 +239,33 @@ struct Index {
   @State private splitDetectedNativeAppNames: Array<string> = [];
   @State private splitProbedPresenceItems: Array<ProbedAppPresenceItem> = [];
   @State private splitProxiedInstalledApps: Array<ProxiedInstalledAppRow> = [];
+  @State private preferredContainerHosts: Array<ContainerHostId> = [];
+  @State private preferredContainerServiceIds: Array<string> = [];
+  @State private isRefreshingAppDiscovery: boolean = false;
+  @State private discoveryLastUpdatedAtMs: number = 0;
+  @State private discoveryVendorManifestNoteZh: string = '';
+  @State private selectablePresetApps: Array<SelectablePresetAppItem> = [];
+  @State private selectedPresetApps: Array<SelectablePresetAppItem> = [];
+  @State private easyAbroadChecked: boolean = false;
+  @State private droiTongChecked: boolean = false;
+  @State private hasManualRevertSnapshot: boolean = false;
+  @State private appliedTrustedApplications: Array<string> = [];
+  private currentPresetPickerQuery: string = '';
+  @State private manualConfirmationPreview: ManualPresetConfirmationPreview = {
+    hasManualPresetSelection: false,
+    finalAppNames: [],
+    finalBundleNames: [],
+    willReplacePriorScope: false,
+    priorScopeSummaryZh: '只管华为浏览器 · 自动选择',
+    routingPolicy: 'overseas_proxy',
+    routingPolicyLabelZh: '按服务智能分流',
+    unifiedMultiAppNoticeZh: '',
+    hostBackgroundTrafficNoteZh: '',
+    lanDirectDisclosureZh: '',
+    reconnectRequirementZh: '',
+    warningLines: [],
+    canOneClickRevert: false
+  };
   @State private splitResolution: EffectiveSplitResolution = {
     valid: true,
     mode: SplitTunnelMode.ALLOW_LIST,
@@ -401,17 +431,46 @@ struct Index {
   }
 
   /**
-   * Lawfully detects installed official HarmonyOS NEXT native apps via declared module.json5 querySchemes
-   * and merges them WITHOUT clobbering user opt-ins or mutating active VPN scope.
+   * Lawfully refreshes local app-entry visibility via declared module.json5 querySchemes:
+   * shows cached snapshot first, runs asynchronously in batches, deduplicates overlapping calls,
+   * cancels stale results on hide/disappear, and NEVER polls in the background or launches other apps.
    */
-  private refreshDeviceAppDiscovery(): void {
+  private refreshDeviceAppDiscovery(forceManual: boolean = false): void {
     if (this.splitStore === null) {
       return;
     }
-    const discovery: AppDiscoveryReport = HarmonyAppVisibilityService.discoverLocalCapability();
+    const cached: AppDiscoveryReport | null = HarmonyAppVisibilityService.getCachedReport();
+    if (cached !== null && this.splitProbedPresenceItems.length === 0) {
+      this.applyDiscoveryReport(cached);
+    }
+    this.isRefreshingAppDiscovery = true;
+    void HarmonyAppVisibilityService.discoverLocalCapabilityAsync(forceManual).then(
+      (discovery: AppDiscoveryReport | null) => {
+        this.isRefreshingAppDiscovery = false;
+        if (discovery === null || this.splitStore === null) {
+          return;
+        }
+        this.applyDiscoveryReport(discovery);
+        if (this.activeTab === 2) {
+          this.refreshSplitView();
+        }
+      }
+    ).catch(() => {
+      this.isRefreshingAppDiscovery = false;
+    });
+  }
+
+  private applyDiscoveryReport(discovery: AppDiscoveryReport): void {
+    if (this.splitStore === null) {
+      return;
+    }
     this.api26DisclosureText = discovery.api26BoundaryDisclosureZh;
     this.splitDetectedNativeAppNames = discovery.detectedAppNames.slice();
     this.splitProbedPresenceItems = discovery.probedPresenceItems.slice();
+    this.discoveryLastUpdatedAtMs = discovery.probedAtMs;
+    this.discoveryVendorManifestNoteZh = typeof discovery.vendorManifestNoteZh === 'string'
+      ? discovery.vendorManifestNoteZh
+      : '';
     this.splitStore.setDiscoveredNativeApps(discovery.discoveredApps);
     const selfBundle: string = this.probeService !== null ? this.probeService.getSelfBundleName() : '';
     this.splitStore.mergeDetectedNativeIdentities(discovery.verifiedIdentities, selfBundle);
@@ -456,7 +515,7 @@ struct Index {
       this.lastPowerSnap = this.probeService.samplePowerAndDevice();
       this.powerModeStatusText = ClientFormatters.powerModeLabel(this.lastPowerSnap.powerMode);
     }
-    this.refreshDeviceAppDiscovery();
+    this.refreshDeviceAppDiscovery(false);
     if (this.activeTab === 2) {
       this.refreshSplitView();
     }
@@ -474,6 +533,8 @@ struct Index {
   onPageHide(): void {
     this.uiVisible = false;
     this.stopForegroundDisplayTimer();
+    HarmonyAppVisibilityService.cancelPendingRefresh();
+    this.isRefreshingAppDiscovery = false;
     if (this.showImportModal) {
       // Keep window privacy mode ON during backgrounding so task-switcher snapshot stays protected
       // while closing the modal immediately wipes sensitive draft inputs via @Watch.
@@ -493,6 +554,8 @@ struct Index {
   aboutToDisappear(): void {
     this.uiVisible = false;
     this.stopForegroundDisplayTimer();
+    HarmonyAppVisibilityService.cancelPendingRefresh();
+    this.isRefreshingAppDiscovery = false;
     EntryAbility.setWindowPrivacyMode(false);
     if (this.trafficStore !== null) {
       this.trafficStore.flush(Date.now());
@@ -688,6 +751,7 @@ struct Index {
       this.appliedSplitSnapshot !== null
     );
     this.refreshPlainSplitPresentations();
+    this.refreshManualPresetPickerState();
 
     if (this.subPage === 'traffic_stats') {
       this.refreshTrafficStatsView();
@@ -901,6 +965,8 @@ struct Index {
       : [];
     this.splitAppExceptions = this.splitStore.getAppExceptions();
     this.splitPendingAppNotes = this.splitStore.getPendingAppNotes();
+    this.preferredContainerHosts = this.splitStore.getPreferredContainerHosts();
+    this.preferredContainerServiceIds = this.splitStore.getPreferredContainerServiceIds();
     this.splitResolution = this.splitStore.resolveEffectiveSplitConfig(this.probeService.getSelfBundleName());
     const serviceLinkedStableIds: Array<string> = [];
     const allCandidates: Array<AppCatalogCandidate> = this.splitStore.getAppSearchEngine().getAllCandidates();
@@ -921,6 +987,52 @@ struct Index {
       );
     }
     this.refreshPlainSplitPresentations();
+    this.refreshManualPresetPickerState();
+  }
+
+  private buildEntryStatusMap(): Map<string, string> {
+    const map: Map<string, string> = new Map<string, string>();
+    for (let i = 0; i < this.splitProbedPresenceItems.length; i++) {
+      const item: ProbedAppPresenceItem = this.splitProbedPresenceItems[i];
+      map.set(item.stableId, item.entryStatus);
+    }
+    return map;
+  }
+
+  private refreshManualPresetPickerState(): void {
+    if (this.splitStore === null || this.probeService === null) {
+      return;
+    }
+    const selfBundle: string = this.probeService.getSelfBundleName();
+    const isLiveConnected: boolean = this.connState === ConnectionState.CONNECTED && !this.isVerifyingConnection;
+    const appliedTrusted: Array<string> = this.controller !== null
+      ? this.controller.getActiveScopeReceipt().appliedTrustedApplications
+      : [];
+    const hasReceipt: boolean = this.scopeSyncStatus.hasReceipt;
+    const entryMap: Map<string, string> = this.buildEntryStatusMap();
+
+    this.appliedTrustedApplications = appliedTrusted.slice();
+    this.selectablePresetApps = this.splitStore.getSelectablePresetApps(
+      this.currentPresetPickerQuery,
+      entryMap,
+      appliedTrusted,
+      isLiveConnected,
+      hasReceipt
+    );
+    const allPresets: Array<SelectablePresetAppItem> = this.currentPresetPickerQuery.trim().length === 0
+      ? this.selectablePresetApps
+      : this.splitStore.getSelectablePresetApps('', entryMap, appliedTrusted, isLiveConnected, hasReceipt);
+    const selectedList: Array<SelectablePresetAppItem> = [];
+    for (let i = 0; i < allPresets.length; i++) {
+      if (allPresets[i].selected) {
+        selectedList.push(allPresets[i]);
+      }
+    }
+    this.selectedPresetApps = selectedList;
+    this.easyAbroadChecked = this.splitStore.isContainerHostChecked('easyabroad');
+    this.droiTongChecked = this.splitStore.isContainerHostChecked('droitong');
+    this.hasManualRevertSnapshot = this.splitStore.hasPreManualPresetSnapshot();
+    this.manualConfirmationPreview = this.splitStore.buildManualPresetConfirmationPreview(selfBundle, isLiveConnected);
   }
 
   private async handleReconnectApplySplitChanges(): Promise<void> {
@@ -1928,6 +2040,144 @@ struct Index {
             feedbackMessage: this.splitFeedbackText,
             feedbackIsError: this.splitFeedbackError,
             isReconnectingApply: this.isReconnectingApply,
+            preferredContainerHosts: this.preferredContainerHosts,
+            preferredContainerServiceIds: this.preferredContainerServiceIds,
+            isRefreshingAppDiscovery: this.isRefreshingAppDiscovery,
+            discoveryLastUpdatedAtMs: this.discoveryLastUpdatedAtMs,
+            discoveryVendorManifestNoteZh: this.discoveryVendorManifestNoteZh,
+            selectablePresetApps: this.selectablePresetApps,
+            selectedPresetApps: this.selectedPresetApps,
+            easyAbroadChecked: this.easyAbroadChecked,
+            droiTongChecked: this.droiTongChecked,
+            hasManualRevertSnapshot: this.hasManualRevertSnapshot,
+            appliedTrustedApplications: this.appliedTrustedApplications,
+            manualConfirmationPreview: this.manualConfirmationPreview,
+            onRefreshAppDiscovery: () => {
+              this.refreshDeviceAppDiscovery(true);
+              this.splitFeedbackError = false;
+              this.splitFeedbackText = '正在刷新本机公开入口状态（不会改动你的手动勾选）…';
+            },
+            onToggleContainerHostPref: (hostId: ContainerHostId, enabled: boolean) => {
+              if (this.splitStore !== null) {
+                this.splitStore.setPreferredContainerHost(hostId, enabled);
+                this.refreshSplitView();
+                const name: string = hostId === 'easyabroad' ? '出境易' : '卓易通';
+                this.splitFeedbackError = false;
+                this.splitFeedbackText = enabled
+                  ? `已记录常用提示「${name}」，不会自动修改已选名单。`
+                  : `已取消「${name}」常用提示。`;
+              }
+            },
+            onToggleContainerServicePref: (serviceId: string) => {
+              if (this.splitStore !== null && this.probeService !== null) {
+                const current: Array<string> = this.splitStore.getPreferredContainerServiceIds();
+                const next: Array<string> = current.slice();
+                const idx: number = next.indexOf(serviceId);
+                const turningOn: boolean = idx < 0;
+                if (turningOn) {
+                  next.push(serviceId);
+                } else {
+                  next.splice(idx, 1);
+                }
+                const res = this.splitStore.setPreferredContainerServices(
+                  next,
+                  turningOn,
+                  this.probeService.getSelfBundleName()
+                );
+                this.handleApplySplitMutation(
+                  res,
+                  turningOn ? '已勾选该常用服务（仅在已确认范围内生效）' : '已移除该常用服务偏好'
+                );
+              }
+            },
+            onToggleContainerHostCheckbox: (hostId: ContainerHostId, checked: boolean) => {
+              if (this.splitStore === null || this.probeService === null) {
+                return;
+              }
+              const selfBundle: string = this.probeService.getSelfBundleName();
+              const replaceDefaultBrowser: boolean = checked &&
+                SplitPlainLanguagePresenter.isBrowserOnlyScope(this.splitResolution);
+              const res: SplitMutationResult = this.splitStore.selectContainerHostPreset(
+                hostId,
+                checked,
+                null,
+                replaceDefaultBrowser,
+                selfBundle
+              );
+              const name: string = hostId === 'easyabroad' ? '出境易' : '卓易通';
+              this.handleApplySplitMutation(
+                res,
+                checked
+                  ? `已手动勾选「${name}」（未核实安装），请在上方确认范围后连接或重连生效`
+                  : `已取消勾选「${name}」`
+              );
+            },
+            onRequestContainerHostPlan: (hostId: ContainerHostId, routingMode: ContainerHostRoutingMode) => {
+              if (this.splitStore === null || this.probeService === null) {
+                return;
+              }
+              const selfBundle: string = this.probeService.getSelfBundleName();
+              const policy: 'global_proxy' | 'overseas_proxy' = routingMode === 'host_all_to_node'
+                ? 'global_proxy'
+                : 'overseas_proxy';
+              const replaceDefaultBrowser: boolean = SplitPlainLanguagePresenter.isBrowserOnlyScope(this.splitResolution);
+              const res: SplitMutationResult = this.splitStore.selectContainerHostPreset(
+                hostId,
+                true,
+                policy,
+                replaceDefaultBrowser,
+                selfBundle
+              );
+              const name: string = hostId === 'easyabroad' ? '出境易' : '卓易通';
+              const modeLabel: string = policy === 'global_proxy' ? '全部走所选节点' : '按服务智能分流';
+              this.handleApplySplitMutation(
+                res,
+                `已选择「${name} · ${modeLabel}」（手动选择，未核实安装），请在上方确认范围后连接或重连生效`
+              );
+            },
+            onToggleManualPresetApp: (stableId: string, selected: boolean) => {
+              if (this.splitStore === null || this.probeService === null) {
+                return;
+              }
+              const res: SplitMutationResult = this.splitStore.toggleManualPresetApp(
+                stableId,
+                selected,
+                false,
+                this.probeService.getSelfBundleName()
+              );
+              this.handleApplySplitMutation(
+                res,
+                selected
+                  ? '已手动勾选预设应用（未核实安装），确认范围并连接或重连后应用'
+                  : '已取消勾选该应用'
+              );
+            },
+            onSetManualRoutingPolicy: (policy: 'global_proxy' | 'overseas_proxy') => {
+              if (this.splitStore === null || this.probeService === null) {
+                return;
+              }
+              const res: SplitMutationResult = this.splitStore.setManualSelectedRoutingPolicy(
+                policy,
+                this.probeService.getSelfBundleName()
+              );
+              const label: string = policy === 'global_proxy'
+                ? '已设为所选应用全部走所选节点（需确认范围）'
+                : '已设为所选应用按服务智能分流';
+              this.handleApplySplitMutation(res, label);
+            },
+            onPresetPickerQueryChanged: (query: string) => {
+              this.currentPresetPickerQuery = query;
+              this.refreshManualPresetPickerState();
+            },
+            onRevertManualPresetChanges: () => {
+              if (this.splitStore === null || this.probeService === null) {
+                return;
+              }
+              const res: SplitMutationResult = this.splitStore.revertManualPresetChanges(
+                this.probeService.getSelfBundleName()
+              );
+              this.handleApplySplitMutation(res, '已一键撤回手动选应用更改，原有名单、规则与指定节点已恢复');
+            },
             onToggleAdvancedPage: (open: boolean) => {
               this.splitShowAdvancedPage = open;
             },

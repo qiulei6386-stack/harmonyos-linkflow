@@ -899,5 +899,10 @@ func (c *Controller) Metrics() MetricsSnapshot {
 		MemLimitMB:              memLimitMB,
 		EffectiveGoGC:           effectiveGoGC,
 		LastErrorCode:           lastErrCode,
+		OwnerUidDiag: OwnerUidDiagSnapshot{
+			Enabled:            false,
+			UidIsNotBundleName: true,
+			AutoBindAllowed:    false,
+		},
 	}
 }

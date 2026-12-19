@@ -1,14 +1,16 @@
 {
   "schemaVersion": 1,
-  "catalogVersion": "2026.12.18-r3",
-  "sourceDoc": "docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json + NATIVE_REFERENCE_BUNDLES",
-  "sourceSha256": "12545af08c8001eaa8c9783b90dfef9f661ac5f1eca084a93ee7da5a9f6450fc",
+  "catalogVersion": "2026.12.18-r4",
+  "sourceDoc": "docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json + third_party/catalog/LinkFlow-HarmonyOS-presets.json + NATIVE_REFERENCE_BUNDLES",
+  "sourceSha256": "a4f7a029f9d90e880239f45810a4d193eadd9538272c482696d5d819b522d85d",
   "baseCandidateCount": 120,
   "baseAliasCount": 176,
-  "candidateCount": 131,
+  "candidateCount": 226,
   "categoryCount": 12,
-  "aliasCount": 292,
+  "aliasCount": 442,
   "linkedWebsiteServiceCount": 60,
+  "presetMergedCount": 64,
+  "presetAddedCount": 93,
   "categories": [
     "即时通讯",
     "社交与社区",
@@ -45,7 +47,19 @@
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
       "disambiguationNoteZh": "仅针对 QQ 主客户端；不联动 QQ音乐、QQ浏览器、QQ邮箱、TIM、微信或整个腾讯域。",
-      "referenceBundleName": "com.tencent.mqq"
+      "referenceBundleName": "com.tencent.mqq",
+      "presetStableId": "cand_001_qq",
+      "presetBundleName": "com.tencent.mqq",
+      "presetRole": "原生应用",
+      "presetCategory": "即时通讯",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "qqopenapi",
+        "mqq"
+      ]
     },
     {
       "stableId": "cand_002_weixin",
@@ -68,7 +82,19 @@
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
       "disambiguationNoteZh": "仅针对微信主客户端；不联动企业微信、微信读书或腾讯其他应用。",
-      "referenceBundleName": "com.tencent.wechat"
+      "referenceBundleName": "com.tencent.wechat",
+      "presetStableId": "cand_002_weixin",
+      "presetBundleName": "com.tencent.wechat",
+      "presetRole": "原生应用",
+      "presetCategory": "即时通讯",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "weixin",
+        "wxopensdk"
+      ]
     },
     {
       "stableId": "cand_003_qiyeweixin",
@@ -90,7 +116,19 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "独立于个人版微信；搜索“微信”不会自动勾选企业微信。"
+      "disambiguationNoteZh": "独立于个人版微信；搜索“微信”不会自动勾选企业微信。",
+      "presetStableId": "cand_003_qiyeweixin",
+      "presetBundleName": "com.tencent.wework.hmos",
+      "presetRole": "原生应用",
+      "presetCategory": "即时通讯",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.tencent.wework.hmos"
+      ],
+      "marketAppId": "C5765880207855743989",
+      "projectSchemesForReview": [
+        "wxwork"
+      ]
     },
     {
       "stableId": "cand_004_tim",
@@ -274,7 +312,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“微博”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“微博”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_011_weibo",
+      "presetBundleName": "com.sina.weibo.stage",
+      "presetRole": "原生应用",
+      "presetCategory": "社交与社区",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "sinaweibo"
+      ]
     },
     {
       "stableId": "cand_012_xiaohongshu",
@@ -296,7 +345,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“小红书”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“小红书”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_012_xiaohongshu",
+      "presetBundleName": "com.xingin.xhs_hos",
+      "presetRole": "原生应用",
+      "presetCategory": "社交与社区",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "xhsdiscover"
+      ]
     },
     {
       "stableId": "cand_013_zhihu",
@@ -316,7 +376,19 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“知乎”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“知乎”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_013_zhihu",
+      "presetBundleName": "com.zhihu.hmos",
+      "presetRole": "原生应用",
+      "presetCategory": "社交与社区",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.zhihu.hmos"
+      ],
+      "marketAppId": "C5765880207853190821",
+      "projectSchemesForReview": [
+        "zhihu"
+      ]
     },
     {
       "stableId": "cand_014_baidutieba",
@@ -337,7 +409,16 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“百度贴吧”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“百度贴吧”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_014_baidutieba",
+      "presetBundleName": "com.baidu.tiebaapp",
+      "presetRole": "原生应用",
+      "presetCategory": "社交与社区",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.baidu.tiebaapp"
+      ],
+      "marketAppId": "C6917573751208600902"
     },
     {
       "stableId": "cand_015_douban",
@@ -357,7 +438,16 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“豆瓣”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“豆瓣”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_015_douban",
+      "presetBundleName": "com.douban.frodo.hap",
+      "presetRole": "原生应用",
+      "presetCategory": "社交与社区",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.douban.frodo.hap"
+      ],
+      "marketAppId": "C5765880207853753491"
     },
     {
       "stableId": "cand_016_x",
@@ -510,7 +600,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“哔哩哔哩”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“哔哩哔哩”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_021_bilibili",
+      "presetBundleName": "yylx.danmaku.bili",
+      "presetRole": "原生应用",
+      "presetCategory": "影音与直播",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "bilibili"
+      ]
     },
     {
       "stableId": "cand_022_douyin",
@@ -531,7 +632,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“抖音”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“抖音”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_022_douyin",
+      "presetBundleName": "com.ss.hm.ugc.aweme",
+      "presetRole": "原生应用",
+      "presetCategory": "影音与直播",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "snssdk1128"
+      ]
     },
     {
       "stableId": "cand_023_kuaishou",
@@ -551,7 +663,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“快手”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“快手”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_023_kuaishou",
+      "presetBundleName": "com.kuaishou.hmapp",
+      "presetRole": "原生应用",
+      "presetCategory": "影音与直播",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "kwai"
+      ]
     },
     {
       "stableId": "cand_024_tengxunshipin",
@@ -571,7 +694,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“腾讯视频”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“腾讯视频”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_024_tengxunshipin",
+      "presetBundleName": "com.tencent.videohm",
+      "presetRole": "原生应用",
+      "presetCategory": "影音与直播",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "tenvideo"
+      ]
     },
     {
       "stableId": "cand_025_aiqiyi",
@@ -591,14 +725,26 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“爱奇艺”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“爱奇艺”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_025_aiqiyi",
+      "presetBundleName": "com.qiyi.video.hmy",
+      "presetRole": "原生应用",
+      "presetCategory": "影音与直播",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "iqiyi"
+      ]
     },
     {
       "stableId": "cand_026_youku",
       "name": "优酷",
       "category": "影音与直播",
       "aliases": [
-        "youku"
+        "youku",
+        "优酷视频"
       ],
       "pinyinFull": "youku",
       "pinyinInitials": "yk",
@@ -611,7 +757,15 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“优酷”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“优酷”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_026_youku",
+      "presetBundleName": "com.youku.next",
+      "presetRole": "原生应用",
+      "presetCategory": "影音与直播",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ]
     },
     {
       "stableId": "cand_027_youtube",
@@ -731,7 +885,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "独立于 QQ 主客户端，勾选 QQ 不会联动 QQ音乐。"
+      "disambiguationNoteZh": "独立于 QQ 主客户端，勾选 QQ 不会联动 QQ音乐。",
+      "presetStableId": "cand_031_qqyinyue",
+      "presetBundleName": "com.tencent.hm.qqmusic",
+      "presetRole": "原生应用",
+      "presetCategory": "音乐与阅读",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "qqmusic"
+      ]
     },
     {
       "stableId": "cand_032_wangyiyunyinyue",
@@ -752,7 +917,16 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“网易云音乐”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“网易云音乐”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_032_wangyiyunyinyue",
+      "presetBundleName": "com.netease.cloudmusic.hm",
+      "presetRole": "原生应用",
+      "presetCategory": "音乐与阅读",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.netease.cloudmusic.hm"
+      ],
+      "marketAppId": "C5765880207854644683"
     },
     {
       "stableId": "cand_033_kugouyinyue",
@@ -773,7 +947,15 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“酷狗音乐”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“酷狗音乐”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_033_kugouyinyue",
+      "presetBundleName": "com.kugou.hmmusic",
+      "presetRole": "原生应用",
+      "presetCategory": "音乐与阅读",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ]
     },
     {
       "stableId": "cand_034_kuwoyinyue",
@@ -794,7 +976,16 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“酷我音乐”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“酷我音乐”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_034_kuwoyinyue",
+      "presetBundleName": "com.hmkuwo.cn",
+      "presetRole": "原生应用",
+      "presetCategory": "音乐与阅读",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.hmkuwo.cn"
+      ],
+      "marketAppId": "C5765880207855914575"
     },
     {
       "stableId": "cand_035_spotify",
@@ -862,7 +1053,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“喜马拉雅”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“喜马拉雅”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_037_ximalaya",
+      "presetBundleName": "com.ximalaya.ting.xmharmony",
+      "presetRole": "原生应用",
+      "presetCategory": "音乐与阅读",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "ximalaya"
+      ]
     },
     {
       "stableId": "cand_038_weixindushu",
@@ -883,7 +1085,16 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "独立阅读客户端，勾选微信不会联动微信读书。"
+      "disambiguationNoteZh": "独立阅读客户端，勾选微信不会联动微信读书。",
+      "presetStableId": "cand_038_weixindushu",
+      "presetBundleName": "com.tencent.weread.hmos",
+      "presetRole": "原生应用",
+      "presetCategory": "音乐与阅读",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.tencent.weread.hmos"
+      ],
+      "marketAppId": "C5765880207855467807"
     },
     {
       "stableId": "cand_039_fanqiexiaoshuo",
@@ -903,7 +1114,15 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“番茄小说”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“番茄小说”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_039_fanqiexiaoshuo",
+      "presetBundleName": "com.dragon.read.next",
+      "presetRole": "原生应用",
+      "presetCategory": "音乐与阅读",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ]
     },
     {
       "stableId": "cand_040_qidiandushu",
@@ -923,7 +1142,15 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“起点读书”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“起点读书”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_040_qidiandushu",
+      "presetBundleName": "com.qidian.reader",
+      "presetRole": "原生应用",
+      "presetCategory": "音乐与阅读",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.qidian.reader"
+      ]
     },
     {
       "stableId": "cand_041_chatgpt",
@@ -1088,7 +1315,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“豆包”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“豆包”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_047_doubao",
+      "presetBundleName": "com.larus.nova.hm",
+      "presetRole": "原生应用",
+      "presetCategory": "AI 与搜索",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "doubao"
+      ]
     },
     {
       "stableId": "cand_048_kimi",
@@ -1108,7 +1346,16 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“Kimi”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“Kimi”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_048_kimi",
+      "presetBundleName": "com.hos.moonshot.kimichat",
+      "presetRole": "原生应用",
+      "presetCategory": "AI 与搜索",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.hos.moonshot.kimichat"
+      ],
+      "marketAppId": "C5765880207856026581"
     },
     {
       "stableId": "cand_049_qianwen",
@@ -1129,7 +1376,16 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“千问”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“千问”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_049_qianwen",
+      "presetBundleName": "com.aliyun.tongyi4ohos",
+      "presetRole": "原生应用",
+      "presetCategory": "AI 与搜索",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.aliyun.tongyi4ohos"
+      ],
+      "marketAppId": "C5765880207855716519"
     },
     {
       "stableId": "cand_050_googlesousuo",
@@ -1160,7 +1416,8 @@
       "category": "浏览器与邮箱",
       "aliases": [
         "华为系统浏览器",
-        "Huawei Browser"
+        "Huawei Browser",
+        "浏览器"
       ],
       "pinyinFull": "huaweiliulanqi",
       "pinyinInitials": "hwllq",
@@ -1173,7 +1430,16 @@
       "identitySourceZh": "HarmonyOS 7.0 API 26 第 1-5 轮真机实测核验",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": false,
-      "disambiguationNoteZh": "HarmonyOS 7.0 真机已验证原生浏览器（共享网页容器，容器内网页受服务规则与国内直连分流）。"
+      "disambiguationNoteZh": "HarmonyOS 7.0 真机已验证原生浏览器（共享网页容器，容器内网页受服务规则与国内直连分流）。",
+      "presetStableId": "cand_051_huaweiliulanqi",
+      "presetBundleName": "com.huawei.hmos.browser",
+      "presetRole": "浏览器",
+      "presetCategory": "浏览器与邮箱",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ]
     },
     {
       "stableId": "cand_052_chrome",
@@ -1257,7 +1523,15 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "独立浏览器宿主，勾选 QQ 不会联动 QQ浏览器。"
+      "disambiguationNoteZh": "独立浏览器宿主，勾选 QQ 不会联动 QQ浏览器。",
+      "presetStableId": "cand_055_qqliulanqi",
+      "presetBundleName": "com.tencent.mtthm",
+      "presetRole": "浏览器",
+      "presetCategory": "浏览器与邮箱",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ]
     },
     {
       "stableId": "cand_056_ucliulanqi",
@@ -1277,7 +1551,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“UC浏览器”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“UC浏览器”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_056_ucliulanqi",
+      "presetBundleName": "com.uc.mobile",
+      "presetRole": "浏览器",
+      "presetCategory": "浏览器与邮箱",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "ucbrowser"
+      ]
     },
     {
       "stableId": "cand_057_qqyouxiang",
@@ -1298,7 +1583,15 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "独立邮箱客户端，勾选 QQ 不会联动 QQ邮箱。"
+      "disambiguationNoteZh": "独立邮箱客户端，勾选 QQ 不会联动 QQ邮箱。",
+      "presetStableId": "cand_057_qqyouxiang",
+      "presetBundleName": "com.tencent.qqmail.hmos",
+      "presetRole": "原生应用",
+      "presetCategory": "浏览器与邮箱",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ]
     },
     {
       "stableId": "cand_058_gmail",
@@ -1367,7 +1660,16 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“网易邮箱大师”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“网易邮箱大师”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_060_wangyiyouxiangdashi",
+      "presetBundleName": "com.netease.ohmail",
+      "presetRole": "原生应用",
+      "presetCategory": "浏览器与邮箱",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.netease.ohmail"
+      ],
+      "marketAppId": "C5765880207854893245"
     },
     {
       "stableId": "cand_061_dingding",
@@ -1388,7 +1690,15 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“钉钉”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“钉钉”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_061_dingding",
+      "presetBundleName": "com.dingtalk.hmos",
+      "presetRole": "原生应用",
+      "presetCategory": "协作与会议",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ]
     },
     {
       "stableId": "cand_062_feishu",
@@ -1408,7 +1718,19 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“飞书”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“飞书”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_062_feishu",
+      "presetBundleName": "com.ss.feishu",
+      "presetRole": "原生应用",
+      "presetCategory": "协作与会议",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.ss.feishu"
+      ],
+      "marketAppId": "C5765880207853802505",
+      "projectSchemesForReview": [
+        "lark"
+      ]
     },
     {
       "stableId": "cand_063_tengxunhuiyi",
@@ -1428,7 +1750,15 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“腾讯会议”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“腾讯会议”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_063_tengxunhuiyi",
+      "presetBundleName": "com.tencent.meeting.app",
+      "presetRole": "原生应用",
+      "presetCategory": "协作与会议",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ]
     },
     {
       "stableId": "cand_064_tengxunwendang",
@@ -1448,7 +1778,15 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“腾讯文档”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“腾讯文档”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_064_tengxunwendang",
+      "presetBundleName": "com.tencent.docsohos",
+      "presetRole": "原生应用",
+      "presetCategory": "协作与会议",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.tencent.docsohos"
+      ]
     },
     {
       "stableId": "cand_065_wpsoffice",
@@ -1456,7 +1794,8 @@
       "category": "协作与会议",
       "aliases": [
         "WPS",
-        "金山文档办公套件"
+        "金山文档办公套件",
+        "WPS移动版"
       ],
       "pinyinFull": "wpsoffice",
       "pinyinInitials": "wps",
@@ -1469,7 +1808,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“WPS Office”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“WPS Office”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_065_wpsoffice",
+      "presetBundleName": "cn.wps.mobileoffice.hap",
+      "presetRole": "原生应用",
+      "presetCategory": "协作与会议",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "wpsoffice"
+      ]
     },
     {
       "stableId": "cand_066_microsoftteams",
@@ -1605,7 +1955,15 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“百度网盘”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“百度网盘”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_071_baiduwangpan",
+      "presetBundleName": "com.baidu.netdisk.hmos",
+      "presetRole": "原生应用",
+      "presetCategory": "文件与云服务",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ]
     },
     {
       "stableId": "cand_072_aliyunpan",
@@ -1632,7 +1990,8 @@
       "name": "夸克",
       "category": "文件与云服务",
       "aliases": [
-        "Quark"
+        "Quark",
+        "夸克浏览器"
       ],
       "pinyinFull": "kuake",
       "pinyinInitials": "kk",
@@ -1645,7 +2004,15 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“夸克”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“夸克”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_073_kuake",
+      "presetBundleName": "com.quark.ohosbrowser",
+      "presetRole": "浏览器",
+      "presetCategory": "文件与云服务",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ]
     },
     {
       "stableId": "cand_074_onedrive",
@@ -1825,7 +2192,20 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“高德地图”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“高德地图”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_081_gaodeditu",
+      "presetBundleName": "com.amap.hmapp",
+      "presetRole": "原生应用",
+      "presetCategory": "地图与出行",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "documentedProbeUrl": "amapuri://com.amap.hmapp/open",
+      "probeSource": "https://lbs.amap.com/api/amap-mobile/gettingstarted",
+      "projectSchemesForReview": [
+        "amapuri"
+      ]
     },
     {
       "stableId": "cand_082_baiduditu",
@@ -1845,7 +2225,20 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“百度地图”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“百度地图”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_082_baiduditu",
+      "presetBundleName": "com.baidu.hmmap",
+      "presetRole": "原生应用",
+      "presetCategory": "地图与出行",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "documentedProbeUrl": "baidumap://map/show",
+      "probeSource": "https://lbsyun.baidu.com/docs/webapi/mapadjustment/uri/harmony",
+      "projectSchemesForReview": [
+        "baidumap"
+      ]
     },
     {
       "stableId": "cand_083_tengxunditu",
@@ -1865,14 +2258,28 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“腾讯地图”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“腾讯地图”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_083_tengxunditu",
+      "presetBundleName": "com.tencent.mapohos",
+      "presetRole": "原生应用",
+      "presetCategory": "地图与出行",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.tencent.mapohos"
+      ],
+      "marketAppId": "C6917560021126113911",
+      "projectSchemesForReview": [
+        "qqmap"
+      ]
     },
     {
       "stableId": "cand_084_huabanditu",
       "name": "花瓣地图",
       "category": "地图与出行",
       "aliases": [
-        "Petal Maps"
+        "Petal Maps",
+        "地图",
+        "华为地图"
       ],
       "pinyinFull": "huabanditu",
       "pinyinInitials": "hbdt",
@@ -1885,7 +2292,21 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“花瓣地图”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“花瓣地图”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_084_huabanditu",
+      "presetBundleName": "com.huawei.hmos.maps.app",
+      "presetRole": "华为系统应用",
+      "presetCategory": "地图与出行",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/en/doc/harmonyos-guides-V14/map-petalmaps-V14/"
+      ],
+      "documentedProbeUrl": "maps://navigation",
+      "probeSource": "https://developer.huawei.com/consumer/cn/doc/harmonyos-faqs/faqs-ability-142/",
+      "projectSchemesForReview": [
+        "petalmaps"
+      ]
     },
     {
       "stableId": "cand_085_googlemaps",
@@ -1929,7 +2350,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“滴滴出行”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“滴滴出行”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_086_didichuxing",
+      "presetBundleName": "com.sdu.didi.hmos.psnger",
+      "presetRole": "原生应用",
+      "presetCategory": "地图与出行",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "diditaxi"
+      ]
     },
     {
       "stableId": "cand_087_tielu12306",
@@ -1950,7 +2382,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“铁路12306”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“铁路12306”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_087_tielu12306",
+      "presetBundleName": "com.chinarailway.ticketingHM",
+      "presetRole": "原生应用",
+      "presetCategory": "地图与出行",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "cn12306"
+      ]
     },
     {
       "stableId": "cand_088_xiechenglvxing",
@@ -1971,7 +2414,15 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“携程旅行”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“携程旅行”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_088_xiechenglvxing",
+      "presetBundleName": "com.ctrip.harmonynext",
+      "presetRole": "原生应用",
+      "presetCategory": "地图与出行",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ]
     },
     {
       "stableId": "cand_089_feizhulvxing",
@@ -1992,7 +2443,16 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“飞猪旅行”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“飞猪旅行”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_089_feizhulvxing",
+      "presetBundleName": "com.fliggy.hmos",
+      "presetRole": "原生应用",
+      "presetCategory": "地图与出行",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.fliggy.hmos"
+      ],
+      "marketAppId": "C5765880207854491503"
     },
     {
       "stableId": "cand_090_hanglvzongheng",
@@ -2012,7 +2472,16 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“航旅纵横”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“航旅纵横”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_090_hanglvzongheng",
+      "presetBundleName": "com.umetrip.hm.app",
+      "presetRole": "原生应用",
+      "presetCategory": "地图与出行",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.umetrip.hm.app"
+      ],
+      "marketAppId": "C5765880207854461023"
     },
     {
       "stableId": "cand_091_taobao",
@@ -2033,7 +2502,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“淘宝”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“淘宝”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_091_taobao",
+      "presetBundleName": "com.taobao.taobao4hmos",
+      "presetRole": "原生应用",
+      "presetCategory": "购物与生活",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "tbopen"
+      ]
     },
     {
       "stableId": "cand_092_jingdong",
@@ -2054,7 +2534,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“京东”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“京东”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_092_jingdong",
+      "presetBundleName": "com.jd.hm.mall",
+      "presetRole": "原生应用",
+      "presetCategory": "购物与生活",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "openapp.jdmobile"
+      ]
     },
     {
       "stableId": "cand_093_pinduoduo",
@@ -2075,7 +2566,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“拼多多”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“拼多多”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_093_pinduoduo",
+      "presetBundleName": "com.xunmeng.pinduoduo.hos",
+      "presetRole": "原生应用",
+      "presetCategory": "购物与生活",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "pinduoduo"
+      ]
     },
     {
       "stableId": "cand_094_tianmao",
@@ -2095,7 +2597,16 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“天猫”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“天猫”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_094_tianmao",
+      "presetBundleName": "com.tmall.tmall4hmos",
+      "presetRole": "原生应用",
+      "presetCategory": "购物与生活",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.tmall.tmall4hmos"
+      ],
+      "marketAppId": "C5765880207855081457"
     },
     {
       "stableId": "cand_095_xianyu",
@@ -2115,7 +2626,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“闲鱼”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“闲鱼”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_095_xianyu",
+      "presetBundleName": "com.taobao.idlefish4ohos",
+      "presetRole": "原生应用",
+      "presetCategory": "购物与生活",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "fleamarket"
+      ]
     },
     {
       "stableId": "cand_096_meituan",
@@ -2135,7 +2657,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“美团”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“美团”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_096_meituan",
+      "presetBundleName": "com.sankuai.hmeituan",
+      "presetRole": "原生应用",
+      "presetCategory": "购物与生活",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "imeituan"
+      ]
     },
     {
       "stableId": "cand_097_dazhongdianping",
@@ -2156,14 +2689,29 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“大众点评”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“大众点评”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_097_dazhongdianping",
+      "presetBundleName": "com.sankuai.dianping",
+      "presetRole": "原生应用",
+      "presetCategory": "购物与生活",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "dianping"
+      ]
     },
     {
       "stableId": "cand_098_eleme",
       "name": "饿了么",
       "category": "购物与生活",
       "aliases": [
-        "eleme"
+        "eleme",
+        "淘宝闪购",
+        "饿了么",
+        "饿了麼",
+        "饿了么外卖"
       ],
       "pinyinFull": "eleme",
       "pinyinInitials": "elm",
@@ -2176,7 +2724,16 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“饿了么”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "旧名“饿了么”与新名“淘宝闪购”共用 cand_098_eleme（me.ele.eleme），不联动淘宝主客户端。",
+      "presetStableId": "cand_098_eleme",
+      "presetBundleName": "me.ele.eleme",
+      "presetRole": "原生应用",
+      "presetCategory": "购物与生活",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/me.ele.eleme"
+      ],
+      "marketAppId": "C5765880207854642753"
     },
     {
       "stableId": "cand_099_zhifubao",
@@ -2197,7 +2754,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“支付宝”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“支付宝”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_099_zhifubao",
+      "presetBundleName": "com.alipay.mobile.client",
+      "presetRole": "原生应用",
+      "presetCategory": "购物与生活",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "alipays"
+      ]
     },
     {
       "stableId": "cand_100_yunshanfu",
@@ -2217,7 +2785,16 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“云闪付”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“云闪付”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_100_yunshanfu",
+      "presetBundleName": "com.unionpay.hmos.wallet",
+      "presetRole": "原生应用",
+      "presetCategory": "购物与生活",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.unionpay.hmos.wallet"
+      ],
+      "marketAppId": "C5765880207853843981"
     },
     {
       "stableId": "cand_101_github",
@@ -2532,7 +3109,15 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“王者荣耀”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“王者荣耀”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_114_wangzherongyao",
+      "presetBundleName": "com.tencent.tmgp.sgame.hw",
+      "presetRole": "原生应用",
+      "presetCategory": "游戏与资讯",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ]
     },
     {
       "stableId": "cand_115_hepingjingying",
@@ -2552,7 +3137,15 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“和平精英”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“和平精英”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_115_hepingjingying",
+      "presetBundleName": "com.tencent.tmgp.pubgmhd.hw",
+      "presetRole": "原生应用",
+      "presetCategory": "游戏与资讯",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ]
     },
     {
       "stableId": "cand_116_yuanshen",
@@ -2572,7 +3165,16 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“原神”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“原神”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_116_yuanshen",
+      "presetBundleName": "com.miHoYo.Yuanshen",
+      "presetRole": "原生应用",
+      "presetCategory": "游戏与资讯",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.miHoYo.Yuanshen"
+      ],
+      "marketAppId": "C5765880207854347801"
     },
     {
       "stableId": "cand_117_taptap",
@@ -2610,7 +3212,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“今日头条”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“今日头条”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_118_jinritoutiao",
+      "presetBundleName": "com.ss.hm.article.news",
+      "presetRole": "原生应用",
+      "presetCategory": "游戏与资讯",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "snssdk143"
+      ]
     },
     {
       "stableId": "cand_119_tengxunxinwen",
@@ -2630,7 +3243,16 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“腾讯新闻”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“腾讯新闻”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_119_tengxunxinwen",
+      "presetBundleName": "com.tencent.hm.news",
+      "presetRole": "原生应用",
+      "presetCategory": "游戏与资讯",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.tencent.hm.news"
+      ],
+      "marketAppId": "C5765880207854024827"
     },
     {
       "stableId": "cand_120_baidu",
@@ -2638,7 +3260,8 @@
       "category": "游戏与资讯",
       "aliases": [
         "百度搜索",
-        "Baidu"
+        "Baidu",
+        "手机百度"
       ],
       "pinyinFull": "baidu",
       "pinyinInitials": "bd",
@@ -2651,7 +3274,18 @@
       "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
       "linkedServiceIds": [],
       "hasCnOverlapRisk": true,
-      "disambiguationNoteZh": "仅针对“百度”单项；不自动联动同厂商其他应用或共享容器。"
+      "disambiguationNoteZh": "仅针对“百度”单项；不自动联动同厂商其他应用或共享容器。",
+      "presetStableId": "cand_120_baidu",
+      "presetBundleName": "com.baidu.baiduapp",
+      "presetRole": "原生应用",
+      "presetCategory": "游戏与资讯",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "projectSchemesForReview": [
+        "baiduboxapp"
+      ]
     },
     {
       "stableId": "cand_121_messenger",
@@ -2928,6 +3562,2780 @@
       ],
       "hasCnOverlapRisk": false,
       "disambiguationNoteZh": "仅针对 Wikipedia 与 Wikimedia 姊妹百科及图库域名。"
+    },
+    {
+      "stableId": "cand_132_chujingyi",
+      "name": "出境易",
+      "category": "开发与工具",
+      "aliases": [
+        "出镜易",
+        "EasyAbroad",
+        "chujingyi",
+        "cjy",
+        "出境易鸿蒙版",
+        "Easy Abroad"
+      ],
+      "pinyinFull": "chujingyi",
+      "pinyinInitials": "cjy",
+      "priorityBatch": 1,
+      "iconKey": "app_generic",
+      "developerZh": "海外兼容容器 · 身份待核实",
+      "variantType": "shared_container",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "identitySourceZh": "com.easy.hmos.abroad 仅来自第三方候选资料；本机安装、独立授权及子应用隔离仍需另行核实。",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "兼容平台宿主（含别名“出镜易”），排除同名元服务、安卓包与桌面快捷方式；识别宿主不能推定全部子应用均走代理。",
+      "thirdPartyClueBundleName": "com.easy.hmos.abroad",
+      "clueSourceZh": "com.easy.hmos.abroad 仅来自第三方公开资料线索，尚未获厂商官方或授权真机核实，不可直接标为已安装、已验证或写入生效名单。",
+      "presetStableId": "hmos_com_easy_hmos_abroad",
+      "presetBundleName": "com.easy.hmos.abroad",
+      "presetRole": "兼容平台宿主",
+      "presetCategory": "工具",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.easy.hmos.abroad",
+        "https://www.32r.com/app/106719.html"
+      ],
+      "marketAppId": "C5765880207855325039"
+    },
+    {
+      "stableId": "cand_133_zhuoyitong",
+      "name": "卓易通",
+      "category": "开发与工具",
+      "aliases": [
+        "droitong",
+        "zhuoyitong",
+        "zyt",
+        "zhuoyi",
+        "卓易通鸿蒙版",
+        "卓易通应用市场"
+      ],
+      "pinyinFull": "zhuoyitong",
+      "pinyinInitials": "zyt",
+      "priorityBatch": 1,
+      "iconKey": "app_generic",
+      "developerZh": "兼容容器 · 独立适配（身份待核实）",
+      "variantType": "shared_container",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "identitySourceZh": "华为公开系统图标文档已收录 com.droi.tong；本机安装、独立授权及子应用隔离仍需另行核实。",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "兼容平台宿主（独立适配，不与出境易混用），排除同名元服务、安卓包与桌面快捷方式；识别宿主不能推定全部子应用均走代理。",
+      "thirdPartyClueBundleName": "com.droi.tong",
+      "clueSourceZh": "com.droi.tong 仅来自第三方公开资料线索，尚未获厂商官方或授权真机核实，不可直接标为已安装、已验证或写入生效名单。",
+      "presetStableId": "hmos_com_droi_tong",
+      "presetBundleName": "com.droi.tong",
+      "presetRole": "兼容平台宿主",
+      "presetCategory": "兼容平台宿主",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://www.32r.com/app/128166.html",
+        "https://fangzhou.club/apps/com.droi.tong"
+      ]
+    },
+    {
+      "stableId": "hmos_com_bankabc_openharmonyapp_release",
+      "name": "中国农业银行",
+      "category": "开发与工具",
+      "aliases": [
+        "农行",
+        "ABC"
+      ],
+      "pinyinFull": "zhongguonongyeyinhang",
+      "pinyinInitials": "zgnyyh",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_bankabc_openharmonyapp_release",
+      "presetBundleName": "com.bankabc.openharmonyapp.release",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.bankabc.openharmonyapp.release）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“中国农业银行”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_ccb_mobilebank_hm",
+      "name": "中国建设银行",
+      "category": "开发与工具",
+      "aliases": [
+        "建行",
+        "CCB"
+      ],
+      "pinyinFull": "zhongguojiansheyinhang",
+      "pinyinInitials": "zgjsyh",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_ccb_mobilebank_hm",
+      "presetBundleName": "com.ccb.mobilebank.hm",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.ccb.mobilebank.hm）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“中国建设银行”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_ss_hm_article_video",
+      "name": "西瓜视频",
+      "category": "开发与工具",
+      "aliases": [
+        "西瓜",
+        "Xigua Video"
+      ],
+      "pinyinFull": "xiguashipin",
+      "pinyinInitials": "xgsp",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_ss_hm_article_video",
+      "presetBundleName": "com.ss.hm.article.video",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.ss.hm.article.video）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“西瓜视频”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_icbc_harmonyclient",
+      "name": "中国工商银行",
+      "category": "开发与工具",
+      "aliases": [
+        "工行",
+        "ICBC"
+      ],
+      "pinyinFull": "zhongguogongshangyinhang",
+      "pinyinInitials": "zggsyh",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_icbc_harmonyclient",
+      "presetBundleName": "com.icbc.harmonyclient",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.icbc.harmonyclient）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“中国工商银行”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_tmri_app_harmony12123",
+      "name": "交管12123",
+      "category": "开发与工具",
+      "aliases": [
+        "12123"
+      ],
+      "pinyinFull": "jiaoguan12123",
+      "pinyinInitials": "jg12123",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_tmri_app_harmony12123",
+      "presetBundleName": "com.tmri.app.harmony12123",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.tmri.app.harmony12123）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“交管12123”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_vip_hosapp",
+      "name": "唯品会",
+      "category": "开发与工具",
+      "aliases": [
+        "Vipshop"
+      ],
+      "pinyinFull": "weipinhui",
+      "pinyinInitials": "wph",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_vip_hosapp",
+      "presetBundleName": "com.vip.hosapp",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.vip.hosapp）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“唯品会”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_alibaba_wireless_hmos",
+      "name": "阿里巴巴",
+      "category": "开发与工具",
+      "aliases": [
+        "1688"
+      ],
+      "pinyinFull": "alibaba",
+      "pinyinInitials": "albb",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_alibaba_wireless_hmos",
+      "presetBundleName": "com.alibaba.wireless_hmos",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.alibaba.wireless_hmos）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“阿里巴巴”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_phoenix_read_next",
+      "name": "红果免费短剧",
+      "category": "开发与工具",
+      "aliases": [
+        "红果短剧"
+      ],
+      "pinyinFull": "hongguomianfeiduanju",
+      "pinyinInitials": "hgmfdj",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_phoenix_read_next",
+      "presetBundleName": "com.phoenix.read.next",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.phoenix.read.next）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“红果免费短剧”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_qunar_hos",
+      "name": "去哪儿旅行",
+      "category": "开发与工具",
+      "aliases": [
+        "去哪儿"
+      ],
+      "pinyinFull": "qunaerlvxing",
+      "pinyinInitials": "qnelx",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_qunar_hos",
+      "presetBundleName": "com.qunar.hos",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.qunar.hos）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“去哪儿旅行”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_boc_bocsoft_mbs_personal",
+      "name": "中国银行",
+      "category": "开发与工具",
+      "aliases": [
+        "中行",
+        "BOC"
+      ],
+      "pinyinFull": "zhongguoyinhang",
+      "pinyinInitials": "zgyh",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_boc_bocsoft_mbs_personal",
+      "presetBundleName": "com.boc.bocsoft.mbs.personal",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.boc.bocsoft.mbs.personal）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“中国银行”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_lemon_hm_lv",
+      "name": "剪映",
+      "category": "开发与工具",
+      "aliases": [
+        "Jianying"
+      ],
+      "pinyinFull": "jianying",
+      "pinyinInitials": "jy",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_lemon_hm_lv",
+      "presetBundleName": "com.lemon.hm.lv",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.lemon.hm.lv）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“剪映”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_dewu_hos",
+      "name": "得物",
+      "category": "开发与工具",
+      "aliases": [
+        "Dewu",
+        "Poizon"
+      ],
+      "pinyinFull": "dewu",
+      "pinyinInitials": "dw",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_dewu_hos",
+      "presetBundleName": "com.dewu.hos",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.dewu.hos）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“得物”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_happyelements_ohosanimal",
+      "name": "开心消消乐",
+      "category": "开发与工具",
+      "aliases": [
+        "消消乐"
+      ],
+      "pinyinFull": "kaixinxiaoxiaole",
+      "pinyinInitials": "kxxxl",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_happyelements_ohosanimal",
+      "presetBundleName": "com.happyelements.OhosAnimal",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.happyelements.OhosAnimal）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“开心消消乐”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_tencent_jkchess_huawei",
+      "name": "金铲铲之战",
+      "category": "开发与工具",
+      "aliases": [
+        "金铲铲"
+      ],
+      "pinyinFull": "jinchanchanzhizhan",
+      "pinyinInitials": "jcczz",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_tencent_jkchess_huawei",
+      "presetBundleName": "com.tencent.jkchess.huawei",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.tencent.jkchess.huawei）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“金铲铲之战”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_kiloo_subwaysurf_huaweihm",
+      "name": "地铁跑酷",
+      "category": "开发与工具",
+      "aliases": [
+        "Subway Surfers"
+      ],
+      "pinyinFull": "ditiepaoku",
+      "pinyinInitials": "dtpk",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_kiloo_subwaysurf_huaweihm",
+      "presetBundleName": "com.kiloo.subwaysurf.huaweihm",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.kiloo.subwaysurf.huaweihm）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“地铁跑酷”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_ailife",
+      "name": "智慧生活",
+      "category": "开发与工具",
+      "aliases": [
+        "华为智慧生活",
+        "AI Life"
+      ],
+      "pinyinFull": "zhihuishenghuo",
+      "pinyinInitials": "zhsh",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_ailife",
+      "presetBundleName": "com.huawei.hmos.ailife",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.ailife）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“智慧生活”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_calculator",
+      "name": "计算器",
+      "category": "开发与工具",
+      "aliases": [
+        "华为计算器"
+      ],
+      "pinyinFull": "jisuanqi",
+      "pinyinInitials": "jsq",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_calculator",
+      "presetBundleName": "com.huawei.hmos.calculator",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.calculator）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“计算器”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_calendar",
+      "name": "日历",
+      "category": "开发与工具",
+      "aliases": [
+        "华为日历"
+      ],
+      "pinyinFull": "rili",
+      "pinyinInitials": "rl",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_calendar",
+      "presetBundleName": "com.huawei.hmos.calendar",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.calendar）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“日历”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_camera",
+      "name": "相机",
+      "category": "开发与工具",
+      "aliases": [
+        "华为相机"
+      ],
+      "pinyinFull": "xiangji",
+      "pinyinInitials": "xj",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_camera",
+      "presetBundleName": "com.huawei.hmos.camera",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.camera）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“相机”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_clock",
+      "name": "时钟",
+      "category": "开发与工具",
+      "aliases": [
+        "华为时钟",
+        "闹钟"
+      ],
+      "pinyinFull": "shizhong",
+      "pinyinInitials": "sz",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_clock",
+      "presetBundleName": "com.huawei.hmos.clock",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.clock）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“时钟”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_clouddrive",
+      "name": "云空间",
+      "category": "开发与工具",
+      "aliases": [
+        "华为云空间",
+        "Huawei Cloud"
+      ],
+      "pinyinFull": "yunkongjian",
+      "pinyinInitials": "ykj",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_clouddrive",
+      "presetBundleName": "com.huawei.hmos.clouddrive",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.clouddrive）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“云空间”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_files",
+      "name": "文件管理",
+      "category": "开发与工具",
+      "aliases": [
+        "华为文件管理",
+        "文件管理器"
+      ],
+      "pinyinFull": "wenjianguanli",
+      "pinyinInitials": "wjgl",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_files",
+      "presetBundleName": "com.huawei.hmos.files",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-precautions-0000002504275099/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.files）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“文件管理”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_health",
+      "name": "运动健康",
+      "category": "开发与工具",
+      "aliases": [
+        "华为运动健康",
+        "Huawei Health"
+      ],
+      "pinyinFull": "yundongjiankang",
+      "pinyinInitials": "ydjk",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_health",
+      "presetBundleName": "com.huawei.hmos.health",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.health）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“运动健康”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_hiskytone",
+      "name": "天际通",
+      "category": "开发与工具",
+      "aliases": [
+        "华为天际通",
+        "SkyTone"
+      ],
+      "pinyinFull": "tianjitong",
+      "pinyinInitials": "tjt",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_hiskytone",
+      "presetBundleName": "com.huawei.hmos.hiskytone",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.hiskytone）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“天际通”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_meetime",
+      "name": "畅连",
+      "category": "开发与工具",
+      "aliases": [
+        "MeeTime"
+      ],
+      "pinyinFull": "changlian",
+      "pinyinInitials": "cl",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_meetime",
+      "presetBundleName": "com.huawei.hmos.meetime",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.meetime）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“畅连”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_notepad",
+      "name": "备忘录",
+      "category": "开发与工具",
+      "aliases": [
+        "华为备忘录"
+      ],
+      "pinyinFull": "beiwanglu",
+      "pinyinInitials": "bwl",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_notepad",
+      "presetBundleName": "com.huawei.hmos.notepad",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.notepad）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“备忘录”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_photos",
+      "name": "图库",
+      "category": "开发与工具",
+      "aliases": [
+        "华为图库"
+      ],
+      "pinyinFull": "tuku",
+      "pinyinInitials": "tk",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_photos",
+      "presetBundleName": "com.huawei.hmos.photos",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.photos）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“图库”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_tips",
+      "name": "玩机技巧",
+      "category": "开发与工具",
+      "aliases": [
+        "华为玩机技巧"
+      ],
+      "pinyinFull": "wanjijiqiao",
+      "pinyinInitials": "wjjq",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_tips",
+      "presetBundleName": "com.huawei.hmos.tips",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.tips）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“玩机技巧”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_vmall",
+      "name": "华为商城",
+      "category": "开发与工具",
+      "aliases": [
+        "VMall"
+      ],
+      "pinyinFull": "huaweishangcheng",
+      "pinyinInitials": "hwsc",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_vmall",
+      "presetBundleName": "com.huawei.hmos.vmall",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.vmall）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“华为商城”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_wallet",
+      "name": "华为钱包",
+      "category": "开发与工具",
+      "aliases": [
+        "Huawei Wallet"
+      ],
+      "pinyinFull": "huaweiqianbao",
+      "pinyinInitials": "hwqb",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_wallet",
+      "presetBundleName": "com.huawei.hmos.wallet",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.wallet）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“华为钱包”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmsapp_appgallery",
+      "name": "华为应用市场",
+      "category": "开发与工具",
+      "aliases": [
+        "应用市场",
+        "AppGallery",
+        "华为应用商店"
+      ],
+      "pinyinFull": "huaweiyingyongshichang",
+      "pinyinInitials": "hwyysc",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmsapp_appgallery",
+      "presetBundleName": "com.huawei.hmsapp.appgallery",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmsapp.appgallery）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“华为应用市场”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmsapp_books",
+      "name": "华为阅读",
+      "category": "开发与工具",
+      "aliases": [
+        "Huawei Books"
+      ],
+      "pinyinFull": "huaweiyuedu",
+      "pinyinInitials": "hwyd",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmsapp_books",
+      "presetBundleName": "com.huawei.hmsapp.books",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmsapp.books）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“华为阅读”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmsapp_compass",
+      "name": "指南针",
+      "category": "开发与工具",
+      "aliases": [
+        "华为指南针"
+      ],
+      "pinyinFull": "zhinanzhen",
+      "pinyinInitials": "znz",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmsapp_compass",
+      "presetBundleName": "com.huawei.hmsapp.compass",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmsapp.compass）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“指南针”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmsapp_gamecenter",
+      "name": "游戏中心",
+      "category": "开发与工具",
+      "aliases": [
+        "华为游戏中心",
+        "GameCenter"
+      ],
+      "pinyinFull": "youxizhongxin",
+      "pinyinInitials": "yxzx",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmsapp_gamecenter",
+      "presetBundleName": "com.huawei.hmsapp.gamecenter",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmsapp.gamecenter）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“游戏中心”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmsapp_himovie",
+      "name": "华为视频",
+      "category": "开发与工具",
+      "aliases": [
+        "Huawei Video"
+      ],
+      "pinyinFull": "huaweishipin",
+      "pinyinInitials": "hwsp",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmsapp_himovie",
+      "presetBundleName": "com.huawei.hmsapp.himovie",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmsapp.himovie）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“华为视频”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmsapp_music",
+      "name": "华为音乐",
+      "category": "开发与工具",
+      "aliases": [
+        "音乐"
+      ],
+      "pinyinFull": "huaweiyinyue",
+      "pinyinInitials": "hwyy",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmsapp_music",
+      "presetBundleName": "com.huawei.hmsapp.music",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmsapp.music）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“华为音乐”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmsapp_thememanager",
+      "name": "主题",
+      "category": "开发与工具",
+      "aliases": [
+        "华为主题"
+      ],
+      "pinyinFull": "zhuti",
+      "pinyinInitials": "zt",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmsapp_thememanager",
+      "presetBundleName": "com.huawei.hmsapp.thememanager",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmsapp.thememanager）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“主题”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmsapp_totemweather",
+      "name": "天气",
+      "category": "开发与工具",
+      "aliases": [
+        "华为天气"
+      ],
+      "pinyinFull": "tianqi",
+      "pinyinInitials": "tq",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmsapp_totemweather",
+      "presetBundleName": "com.huawei.hmsapp.totemweather",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmsapp.totemweather）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“天气”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_dataclone",
+      "name": "手机克隆",
+      "category": "开发与工具",
+      "aliases": [
+        "Phone Clone"
+      ],
+      "pinyinFull": "shoujikelong",
+      "pinyinInitials": "sjkl",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_dataclone",
+      "presetBundleName": "com.huawei.hmos.dataclone",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.dataclone）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“手机克隆”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_email",
+      "name": "电子邮件",
+      "category": "开发与工具",
+      "aliases": [
+        "华为邮箱",
+        "华为邮件"
+      ],
+      "pinyinFull": "dianziyoujian",
+      "pinyinInitials": "dzyj",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_email",
+      "presetBundleName": "com.huawei.hmos.email",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.email）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“电子邮件”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_myhuawei",
+      "name": "我的华为",
+      "category": "开发与工具",
+      "aliases": [
+        "My Huawei"
+      ],
+      "pinyinFull": "wodehuawei",
+      "pinyinInitials": "wdhw",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_myhuawei",
+      "presetBundleName": "com.huawei.hmos.myhuawei",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.myhuawei）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“我的华为”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_remotecontroller",
+      "name": "遥控器",
+      "category": "开发与工具",
+      "aliases": [
+        "华为遥控器"
+      ],
+      "pinyinFull": "yaokongqi",
+      "pinyinInitials": "ykq",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_remotecontroller",
+      "presetBundleName": "com.huawei.hmos.remotecontroller",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.remotecontroller）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“遥控器”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_soundrecorder",
+      "name": "录音机",
+      "category": "开发与工具",
+      "aliases": [
+        "华为录音机"
+      ],
+      "pinyinFull": "luyinji",
+      "pinyinInitials": "lyj",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_soundrecorder",
+      "presetBundleName": "com.huawei.hmos.soundrecorder",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.soundrecorder）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“录音机”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmsapp_litegames",
+      "name": "小游戏",
+      "category": "开发与工具",
+      "aliases": [
+        "华为小游戏"
+      ],
+      "pinyinFull": "xiaoyouxi",
+      "pinyinInitials": "xyx",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmsapp_litegames",
+      "presetBundleName": "com.huawei.hmsapp.litegames",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmsapp.litegames）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“小游戏”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_vassistant_launcher",
+      "name": "小艺",
+      "category": "开发与工具",
+      "aliases": [
+        "华为小艺",
+        "Celia"
+      ],
+      "pinyinFull": "xiaoyi",
+      "pinyinInitials": "xy",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_vassistant_launcher",
+      "presetBundleName": "com.huawei.hmos.vassistant.launcher",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.vassistant.launcher）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“小艺”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_hmos_hinote",
+      "name": "华为笔记",
+      "category": "开发与工具",
+      "aliases": [
+        "Huawei Notes"
+      ],
+      "pinyinFull": "huaweibiji",
+      "pinyinInitials": "hwbj",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "华为系统应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_hmos_hinote",
+      "presetBundleName": "com.huawei.hmos.hinote",
+      "presetRole": "华为系统应用",
+      "presetCategory": "华为系统应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.hmos.hinote）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“华为笔记”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_huawei_it_works",
+      "name": "WeLink",
+      "category": "开发与工具",
+      "aliases": [
+        "华为云WeLink"
+      ],
+      "pinyinFull": "welink",
+      "pinyinInitials": "wl",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 华为公开文档",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_huawei_it_works",
+      "presetBundleName": "com.huawei.it.works",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "华为公开文档",
+      "presetSources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "identitySourceZh": "华为公开文档已收录（com.huawei.it.works）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "仅针对“WeLink”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_coolapk_hmclient",
+      "name": "酷安",
+      "category": "开发与工具",
+      "aliases": [
+        "Coolapk"
+      ],
+      "pinyinFull": "kuan",
+      "pinyinInitials": "ka",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_coolapk_hmclient",
+      "presetBundleName": "com.coolapk.hmclient",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.coolapk.hmclient"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.coolapk.hmclient）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“酷安”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_luna_hm_music",
+      "name": "汽水音乐",
+      "category": "音乐与阅读",
+      "aliases": [
+        "汽水"
+      ],
+      "pinyinFull": "qishuiyinyue",
+      "pinyinInitials": "qsyy",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_luna_hm_music",
+      "presetBundleName": "com.luna.hm.music",
+      "presetRole": "原生应用",
+      "presetCategory": "音乐",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.luna.hm.music"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.luna.hm.music）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“汽水音乐”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207854902039"
+    },
+    {
+      "stableId": "hmos_com_intsig_camscanner_hap",
+      "name": "扫描全能王",
+      "category": "协作与会议",
+      "aliases": [
+        "CamScanner"
+      ],
+      "pinyinFull": "saomiaoquannengwang",
+      "pinyinInitials": "smqnw",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_intsig_camscanner_hap",
+      "presetBundleName": "com.intsig.camscanner.hap",
+      "presetRole": "原生应用",
+      "presetCategory": "办公软件",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.intsig.camscanner.hap"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.intsig.camscanner.hap）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“扫描全能王”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207853454905"
+    },
+    {
+      "stableId": "hmos_com_qcc_hm",
+      "name": "企查查",
+      "category": "开发与工具",
+      "aliases": [
+        "QCC"
+      ],
+      "pinyinFull": "qichacha",
+      "pinyinInitials": "qcc",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_qcc_hm",
+      "presetBundleName": "com.qcc.hm",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.qcc.hm"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.qcc.hm）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“企查查”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_qimao_novel",
+      "name": "七猫免费小说",
+      "category": "开发与工具",
+      "aliases": [
+        "七猫小说",
+        "七猫"
+      ],
+      "pinyinFull": "qimaomianfeixiaoshuo",
+      "pinyinInitials": "qmmfxs",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_qimao_novel",
+      "presetBundleName": "com.qimao.novel",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.qimao.novel"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.qimao.novel）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“七猫免费小说”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_max_hos_xiaoheihe",
+      "name": "小黑盒",
+      "category": "开发与工具",
+      "aliases": [
+        "HeyBox"
+      ],
+      "pinyinFull": "xiaoheihe",
+      "pinyinInitials": "xhh",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_max_hos_xiaoheihe",
+      "presetBundleName": "com.max.hos.xiaoheihe",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.max.hos.xiaoheihe"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.max.hos.xiaoheihe）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“小黑盒”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_cn_qwenwork_mobile_hmos",
+      "name": "千问办公",
+      "category": "开发与工具",
+      "aliases": [
+        "Qwen Work"
+      ],
+      "pinyinFull": "qianwenbangong",
+      "pinyinInitials": "qwbg",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_cn_qwenwork_mobile_hmos",
+      "presetBundleName": "cn.qwenwork.mobile.hmos",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/cn.qwenwork.mobile.hmos"
+      ],
+      "identitySourceZh": "第三方候选资料收录（cn.qwenwork.mobile.hmos）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“千问办公”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_tianyancha_skyeye_hm",
+      "name": "天眼查",
+      "category": "开发与工具",
+      "aliases": [
+        "Tianyancha"
+      ],
+      "pinyinFull": "tianyancha",
+      "pinyinInitials": "tyc",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_tianyancha_skyeye_hm",
+      "presetBundleName": "com.tianyancha.skyeye.hm",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.tianyancha.skyeye.hm"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.tianyancha.skyeye.hm）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“天眼查”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_hicorenational_antifraud_hmy",
+      "name": "国家反诈中心",
+      "category": "开发与工具",
+      "aliases": [
+        "国家反诈中心App"
+      ],
+      "pinyinFull": "guojiafanzhazhongxin",
+      "pinyinInitials": "gjfzzx",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_hicorenational_antifraud_hmy",
+      "presetBundleName": "com.hicorenational.antifraud.hmy",
+      "presetRole": "原生应用",
+      "presetCategory": "原生应用",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.hicorenational.antifraud.hmy"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.hicorenational.antifraud.hmy）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“国家反诈中心”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+    },
+    {
+      "stableId": "hmos_com_chinamobile_cmcc",
+      "name": "中国移动",
+      "category": "即时通讯",
+      "aliases": [
+        "移动营业厅",
+        "China Mobile"
+      ],
+      "pinyinFull": "zhongguoyidong",
+      "pinyinInitials": "zgyd",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_chinamobile_cmcc",
+      "presetBundleName": "com.chinamobile.cmcc",
+      "presetRole": "原生应用",
+      "presetCategory": "通讯",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.chinamobile.cmcc"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.chinamobile.cmcc）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“中国移动”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207853298313"
+    },
+    {
+      "stableId": "hmos_com_tongcheng_hmos",
+      "name": "同程旅行",
+      "category": "地图与出行",
+      "aliases": [
+        "同程",
+        "同程旅游"
+      ],
+      "pinyinFull": "tongchenglvxing",
+      "pinyinInitials": "tclx",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_tongcheng_hmos",
+      "presetBundleName": "com.tongcheng.hmos",
+      "presetRole": "原生应用",
+      "presetCategory": "旅游",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.tongcheng.hmos"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.tongcheng.hmos）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“同程旅行”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207853077543"
+    },
+    {
+      "stableId": "hmos_cn_gov_tax_its_hm",
+      "name": "个人所得税",
+      "category": "开发与工具",
+      "aliases": [
+        "个税"
+      ],
+      "pinyinFull": "gerensuodeshui",
+      "pinyinInitials": "grsds",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_cn_gov_tax_its_hm",
+      "presetBundleName": "cn.gov.tax.its.hm",
+      "presetRole": "原生应用",
+      "presetCategory": "工具",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/cn.gov.tax.its.hm"
+      ],
+      "identitySourceZh": "第三方候选资料收录（cn.gov.tax.its.hm）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“个人所得税”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207855037995"
+    },
+    {
+      "stableId": "hmos_com_wuba_life",
+      "name": "58同城",
+      "category": "购物与生活",
+      "aliases": [
+        "五八同城"
+      ],
+      "pinyinFull": "58tongcheng",
+      "pinyinInitials": "58tc",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_wuba_life",
+      "presetBundleName": "com.wuba.life",
+      "presetRole": "原生应用",
+      "presetCategory": "本地生活",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.wuba.life"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.wuba.life）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“58同城”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207853134833"
+    },
+    {
+      "stableId": "hmos_com_psbc_mbank_hm",
+      "name": "邮储银行",
+      "category": "购物与生活",
+      "aliases": [
+        "中国邮政储蓄银行",
+        "PSBC"
+      ],
+      "pinyinFull": "youchuyinhang",
+      "pinyinInitials": "ycyh",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_psbc_mbank_hm",
+      "presetBundleName": "com.psbc.mbank.hm",
+      "presetRole": "原生应用",
+      "presetCategory": "银行",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.psbc.mbank.hm"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.psbc.mbank.hm）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“邮储银行”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207854447009"
+    },
+    {
+      "stableId": "hmos_com_ct_client_hm",
+      "name": "中国电信",
+      "category": "即时通讯",
+      "aliases": [
+        "电信营业厅",
+        "China Telecom"
+      ],
+      "pinyinFull": "zhongguodianxin",
+      "pinyinInitials": "zgdx",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_ct_client_hm",
+      "presetBundleName": "com.ct.client.hm",
+      "presetRole": "原生应用",
+      "presetCategory": "通讯",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.ct.client.hm"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.ct.client.hm）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“中国电信”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207854042771"
+    },
+    {
+      "stableId": "hmos_com_meitu_meitupic",
+      "name": "美图秀秀",
+      "category": "影音与直播",
+      "aliases": [
+        "Meitu"
+      ],
+      "pinyinFull": "meituxiuxiu",
+      "pinyinInitials": "mtxx",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_meitu_meitupic",
+      "presetBundleName": "com.meitu.meitupic",
+      "presetRole": "原生应用",
+      "presetCategory": "图像美化",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.meitu.meitupic"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.meitu.meitupic）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“美图秀秀”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207854648703"
+    },
+    {
+      "stableId": "hmos_com_sinovatech_unicom_ha",
+      "name": "中国联通",
+      "category": "开发与工具",
+      "aliases": [
+        "联通营业厅",
+        "China Unicom"
+      ],
+      "pinyinFull": "zhongguoliantong",
+      "pinyinInitials": "zglt",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_sinovatech_unicom_ha",
+      "presetBundleName": "com.sinovatech.unicom.ha",
+      "presetRole": "原生应用",
+      "presetCategory": "工具",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.sinovatech.unicom.ha"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.sinovatech.unicom.ha）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“中国联通”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207853800893"
+    },
+    {
+      "stableId": "hmos_com_cmbchina_harmony",
+      "name": "招商银行",
+      "category": "购物与生活",
+      "aliases": [
+        "招行",
+        "CMB"
+      ],
+      "pinyinFull": "zhaoshangyinhang",
+      "pinyinInitials": "zsyh",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_cmbchina_harmony",
+      "presetBundleName": "com.cmbchina.harmony",
+      "presetRole": "原生应用",
+      "presetCategory": "银行",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.cmbchina.harmony"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.cmbchina.harmony）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“招商银行”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C747770673820085120"
+    },
+    {
+      "stableId": "hmos_com_xunlei_thunder",
+      "name": "迅雷",
+      "category": "开发与工具",
+      "aliases": [
+        "Xunlei"
+      ],
+      "pinyinFull": "xunlei",
+      "pinyinInitials": "xl",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_xunlei_thunder",
+      "presetBundleName": "com.xunlei.thunder",
+      "presetRole": "原生应用",
+      "presetCategory": "工具",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.xunlei.thunder"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.xunlei.thunder）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“迅雷”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207854526681"
+    },
+    {
+      "stableId": "hmos_com_ss_dcar_auto",
+      "name": "懂车帝",
+      "category": "游戏与资讯",
+      "aliases": [
+        "Dongchedi"
+      ],
+      "pinyinFull": "dongchedi",
+      "pinyinInitials": "dcd",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_ss_dcar_auto",
+      "presetBundleName": "com.ss.dcar.auto",
+      "presetRole": "原生应用",
+      "presetCategory": "汽车资讯",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.ss.dcar.auto"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.ss.dcar.auto）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“懂车帝”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207853853751"
+    },
+    {
+      "stableId": "hmos_com_ss_hm_ugc_aweme_lite",
+      "name": "抖音极速版",
+      "category": "影音与直播",
+      "aliases": [
+        "抖音极速"
+      ],
+      "pinyinFull": "douyinjisuban",
+      "pinyinInitials": "dyjsb",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_ss_hm_ugc_aweme_lite",
+      "presetBundleName": "com.ss.hm.ugc.aweme.lite",
+      "presetRole": "原生应用",
+      "presetCategory": "短视频",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.ss.hm.ugc.aweme.lite"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.ss.hm.ugc.aweme.lite）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "国内抖音极速版，严格区别于标准版抖音与海外版 TikTok，不自动联动。",
+      "marketAppId": "C6917596636395606401"
+    },
+    {
+      "stableId": "hmos_com_mgtv_phone",
+      "name": "芒果TV",
+      "category": "影音与直播",
+      "aliases": [
+        "芒果视频",
+        "MGTV"
+      ],
+      "pinyinFull": "mangguotv",
+      "pinyinInitials": "mgtv",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_mgtv_phone",
+      "presetBundleName": "com.mgtv.phone",
+      "presetRole": "原生应用",
+      "presetCategory": "视频",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.mgtv.phone"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.mgtv.phone）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“芒果TV”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207853220769"
+    },
+    {
+      "stableId": "hmos_cn_damai_hongmeng",
+      "name": "大麦",
+      "category": "购物与生活",
+      "aliases": [
+        "大麦网"
+      ],
+      "pinyinFull": "damai",
+      "pinyinInitials": "dm",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_cn_damai_hongmeng",
+      "presetBundleName": "cn.damai.hongmeng",
+      "presetRole": "原生应用",
+      "presetCategory": "电影票",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/cn.damai.hongmeng"
+      ],
+      "identitySourceZh": "第三方候选资料收录（cn.damai.hongmeng）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“大麦”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207854246155"
+    },
+    {
+      "stableId": "hmos_com_bzl_bosszhipin",
+      "name": "BOSS直聘",
+      "category": "协作与会议",
+      "aliases": [
+        "Boss",
+        "直聘"
+      ],
+      "pinyinFull": "bosszhipin",
+      "pinyinInitials": "bosszp",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_bzl_bosszhipin",
+      "presetBundleName": "com.bzl.bosszhipin",
+      "presetRole": "原生应用",
+      "presetCategory": "招聘",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.bzl.bosszhipin"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.bzl.bosszhipin）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“BOSS直聘”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207854664873"
+    },
+    {
+      "stableId": "hmos_com_meituan_takeaway",
+      "name": "美团外卖",
+      "category": "购物与生活",
+      "aliases": [
+        "Meituan Waimai"
+      ],
+      "pinyinFull": "meituanwaimai",
+      "pinyinInitials": "mtwm",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_meituan_takeaway",
+      "presetBundleName": "com.meituan.takeaway",
+      "presetRole": "原生应用",
+      "presetCategory": "外卖",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.meituan.takeaway"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.meituan.takeaway）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "独立外卖应用，区别于美团主客户端。",
+      "marketAppId": "C5765880207853978109"
+    },
+    {
+      "stableId": "hmos_com_cainiao_cainiao4hmos",
+      "name": "菜鸟",
+      "category": "开发与工具",
+      "aliases": [
+        "菜鸟裹裹",
+        "Cainiao"
+      ],
+      "pinyinFull": "cainiao",
+      "pinyinInitials": "cn",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_cainiao_cainiao4hmos",
+      "presetBundleName": "com.cainiao.cainiao4hmos",
+      "presetRole": "原生应用",
+      "presetCategory": "工具",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.cainiao.cainiao4hmos"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.cainiao.cainiao4hmos）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“菜鸟”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207854134599"
+    },
+    {
+      "stableId": "hmos_com_bankcomm_mobshos",
+      "name": "交通银行",
+      "category": "购物与生活",
+      "aliases": [
+        "交行",
+        "BoCom"
+      ],
+      "pinyinFull": "jiaotongyinhang",
+      "pinyinInitials": "jtyh",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_bankcomm_mobshos",
+      "presetBundleName": "com.bankcomm.mobshos",
+      "presetRole": "原生应用",
+      "presetCategory": "银行",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.bankcomm.mobshos"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.bankcomm.mobshos）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“交通银行”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207853063213"
+    },
+    {
+      "stableId": "hmos_com_cctv_yangshipin_app_harmonyp",
+      "name": "央视频",
+      "category": "影音与直播",
+      "aliases": [
+        "Yangshipin"
+      ],
+      "pinyinFull": "yangshipin",
+      "pinyinInitials": "ysp",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_cctv_yangshipin_app_harmonyp",
+      "presetBundleName": "com.cctv.yangshipin.app.harmonyp",
+      "presetRole": "原生应用",
+      "presetCategory": "视频",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.cctv.yangshipin.app.harmonyp"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.cctv.yangshipin.app.harmonyp）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“央视频”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207854007011"
+    },
+    {
+      "stableId": "hmos_com_hm_cat_readall",
+      "name": "悟空浏览器",
+      "category": "浏览器与邮箱",
+      "aliases": [
+        "悟空搜索"
+      ],
+      "pinyinFull": "wukongliulanqi",
+      "pinyinInitials": "wkllq",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "浏览器 · 第三方候选",
+      "variantType": "shared_container",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_hm_cat_readall",
+      "presetBundleName": "com.hm.cat.readall",
+      "presetRole": "浏览器",
+      "presetCategory": "浏览器",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.hm.cat.readall"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.hm.cat.readall）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“悟空浏览器”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207856201847"
+    },
+    {
+      "stableId": "hmos_com_cmcc_cmvideohm",
+      "name": "咪咕视频",
+      "category": "影音与直播",
+      "aliases": [
+        "Migu Video"
+      ],
+      "pinyinFull": "migushipin",
+      "pinyinInitials": "mgsp",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_cmcc_cmvideohm",
+      "presetBundleName": "com.cmcc.cmvideohm",
+      "presetRole": "原生应用",
+      "presetCategory": "直播",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.cmcc.cmvideohm"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.cmcc.cmvideohm）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“咪咕视频”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207853254737"
+    },
+    {
+      "stableId": "hmos_com_tencent_karaokehm",
+      "name": "全民K歌",
+      "category": "音乐与阅读",
+      "aliases": [
+        "全民卡拉OK"
+      ],
+      "pinyinFull": "quanminkge",
+      "pinyinInitials": "qmkg",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_tencent_karaokehm",
+      "presetBundleName": "com.tencent.karaokehm",
+      "presetRole": "原生应用",
+      "presetCategory": "K歌",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.tencent.karaokehm"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.tencent.karaokehm）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“全民K歌”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207855127195"
+    },
+    {
+      "stableId": "hmos_com_hellobike_app",
+      "name": "哈啰",
+      "category": "地图与出行",
+      "aliases": [
+        "哈啰出行",
+        "哈啰单车"
+      ],
+      "pinyinFull": "haluo",
+      "pinyinInitials": "hl",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_hellobike_app",
+      "presetBundleName": "com.hellobike.app",
+      "presetRole": "原生应用",
+      "presetCategory": "用车",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.hellobike.app"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.hellobike.app）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“哈啰”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207853755677"
+    },
+    {
+      "stableId": "hmos_com_sfexpress_mainlandapp",
+      "name": "顺丰速运",
+      "category": "购物与生活",
+      "aliases": [
+        "顺丰",
+        "SF Express"
+      ],
+      "pinyinFull": "shunfengsuyun",
+      "pinyinInitials": "sfsy",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_sfexpress_mainlandapp",
+      "presetBundleName": "com.sfexpress.mainlandapp",
+      "presetRole": "原生应用",
+      "presetCategory": "本地生活",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.sfexpress.mainlandapp"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.sfexpress.mainlandapp）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“顺丰速运”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207854333171"
+    },
+    {
+      "stableId": "hmos_com_gotokeep_hm_keep",
+      "name": "Keep",
+      "category": "购物与生活",
+      "aliases": [
+        "Keep健身",
+        "Keep运动"
+      ],
+      "pinyinFull": "keep",
+      "pinyinInitials": "keep",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_gotokeep_hm_keep",
+      "presetBundleName": "com.gotokeep.hm.keep",
+      "presetRole": "原生应用",
+      "presetCategory": "运动",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.gotokeep.hm.keep"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.gotokeep.hm.keep）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "国内健身应用 Keep（com.gotokeep.hm.keep），严格区别于 Google Keep 笔记，不自动联动。",
+      "marketAppId": "C5765880207854347631"
+    },
+    {
+      "stableId": "hmos_com_hm_youdao",
+      "name": "网易有道词典",
+      "category": "开发与工具",
+      "aliases": [
+        "有道词典"
+      ],
+      "pinyinFull": "wangyiyoudaocidian",
+      "pinyinInitials": "wyydcd",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_hm_youdao",
+      "presetBundleName": "com.hm.youdao",
+      "presetRole": "原生应用",
+      "presetCategory": "翻译",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.hm.youdao"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.hm.youdao）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“网易有道词典”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207853228647"
+    },
+    {
+      "stableId": "hmos_com_duowan_hyhos",
+      "name": "虎牙直播",
+      "category": "影音与直播",
+      "aliases": [
+        "虎牙",
+        "Huya"
+      ],
+      "pinyinFull": "huyazhibo",
+      "pinyinInitials": "hyzb",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_duowan_hyhos",
+      "presetBundleName": "com.duowan.hyhos",
+      "presetRole": "原生应用",
+      "presetCategory": "直播",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.duowan.hyhos"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.duowan.hyhos）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“虎牙直播”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207854894031"
+    },
+    {
+      "stableId": "hmos_com_tencent_workbuddyohos",
+      "name": "WorkBuddy",
+      "category": "开发与工具",
+      "aliases": [
+        "腾讯WorkBuddy"
+      ],
+      "pinyinFull": "workbuddy",
+      "pinyinInitials": "wb",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_tencent_workbuddyohos",
+      "presetBundleName": "com.tencent.workbuddyohos",
+      "presetRole": "原生应用",
+      "presetCategory": "工具",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.tencent.workbuddyohos"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.tencent.workbuddyohos）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "仅针对“WorkBuddy”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C6917607793987499321"
+    },
+    {
+      "stableId": "hmos_com_qihoo_hms_browser",
+      "name": "360浏览器",
+      "category": "浏览器与邮箱",
+      "aliases": [
+        "360手机浏览器"
+      ],
+      "pinyinFull": "360liulanqi",
+      "pinyinInitials": "360llq",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "浏览器 · 第三方候选",
+      "variantType": "shared_container",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_qihoo_hms_browser",
+      "presetBundleName": "com.qihoo.hms.browser",
+      "presetRole": "浏览器",
+      "presetCategory": "浏览器",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.qihoo.hms.browser"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.qihoo.hms.browser）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“360浏览器”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207853986953"
+    },
+    {
+      "stableId": "hmos_com_baidu_hmwenku",
+      "name": "百度文库",
+      "category": "开发与工具",
+      "aliases": [
+        "Baidu Wenku"
+      ],
+      "pinyinFull": "baiduwenku",
+      "pinyinInitials": "bdwk",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_baidu_hmwenku",
+      "presetBundleName": "com.baidu.hmwenku",
+      "presetRole": "原生应用",
+      "presetCategory": "工具",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.baidu.hmwenku"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.baidu.hmwenku）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“百度文库”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C6917579403398856870"
+    },
+    {
+      "stableId": "hmos_com_youdao_hm_translate",
+      "name": "有道翻译官",
+      "category": "开发与工具",
+      "aliases": [
+        "网易有道翻译官"
+      ],
+      "pinyinFull": "youdaofanyiguan",
+      "pinyinInitials": "ydfyg",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_youdao_hm_translate",
+      "presetBundleName": "com.youdao.hm.translate",
+      "presetRole": "原生应用",
+      "presetCategory": "翻译",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.youdao.hm.translate"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.youdao.hm.translate）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“有道翻译官”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207855100009"
+    },
+    {
+      "stableId": "hmos_com_tencent_tmgp_dfm_hw",
+      "name": "三角洲行动",
+      "category": "游戏与资讯",
+      "aliases": [
+        "三角洲",
+        "Delta Force"
+      ],
+      "pinyinFull": "sanjiaozhouxingdong",
+      "pinyinInitials": "sjzxd",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_tencent_tmgp_dfm_hw",
+      "presetBundleName": "com.tencent.tmgp.dfm.hw",
+      "presetRole": "原生应用",
+      "presetCategory": "射击",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.tencent.tmgp.dfm.hw"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.tencent.tmgp.dfm.hw）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“三角洲行动”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C6917567716390557991"
+    },
+    {
+      "stableId": "hmos_com_qqgame_hlddz_huawei",
+      "name": "欢乐斗地主",
+      "category": "游戏与资讯",
+      "aliases": [
+        "腾讯斗地主"
+      ],
+      "pinyinFull": "huanledoudizhu",
+      "pinyinInitials": "hlddz",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_qqgame_hlddz_huawei",
+      "presetBundleName": "com.qqgame.hlddz.huawei",
+      "presetRole": "原生应用",
+      "presetCategory": "斗地主",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.qqgame.hlddz.huawei"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.qqgame.hlddz.huawei）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“欢乐斗地主”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207856061917"
+    },
+    {
+      "stableId": "hmos_com_tencent_lolm_hw",
+      "name": "英雄联盟手游",
+      "category": "游戏与资讯",
+      "aliases": [
+        "LOL手游",
+        "Wild Rift"
+      ],
+      "pinyinFull": "yingxionglianmengshouyou",
+      "pinyinInitials": "yxlmsy",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_tencent_lolm_hw",
+      "presetBundleName": "com.tencent.lolm.hw",
+      "presetRole": "原生应用",
+      "presetCategory": "大小",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.tencent.lolm.hw"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.tencent.lolm.hw）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“英雄联盟手游”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C6917560360240524900"
+    },
+    {
+      "stableId": "hmos_com_tencent_tmgp_speedmobile_hw",
+      "name": "QQ飞车",
+      "category": "游戏与资讯",
+      "aliases": [
+        "QQ飞车手游"
+      ],
+      "pinyinFull": "qqfeiche",
+      "pinyinInitials": "qqfc",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_tencent_tmgp_speedmobile_hw",
+      "presetBundleName": "com.tencent.tmgp.speedmobile.hw",
+      "presetRole": "原生应用",
+      "presetCategory": "赛车",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.tencent.tmgp.speedmobile.hw"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.tencent.tmgp.speedmobile.hw）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "独立游戏客户端，不联动 QQ、QQ音乐、QQ浏览器 或 QQ邮箱。",
+      "marketAppId": "C6917559134045802769"
+    },
+    {
+      "stableId": "hmos_com_tripadvisor_daodao",
+      "name": "猫途鹰",
+      "category": "地图与出行",
+      "aliases": [
+        "Tripadvisor"
+      ],
+      "pinyinFull": "maotuying",
+      "pinyinInitials": "mty",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_tripadvisor_daodao",
+      "presetBundleName": "com.tripadvisor.daodao",
+      "presetRole": "原生应用",
+      "presetCategory": "旅游",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.tripadvisor.daodao"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.tripadvisor.daodao）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": false,
+      "disambiguationNoteZh": "仅针对“猫途鹰”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C6917582401846632532"
+    },
+    {
+      "stableId": "hmos_com_volcengine_corplink_hm",
+      "name": "飞连",
+      "category": "开发与工具",
+      "aliases": [
+        "Feilian"
+      ],
+      "pinyinFull": "feilian",
+      "pinyinInitials": "fl",
+      "priorityBatch": 2,
+      "iconKey": "app_generic",
+      "developerZh": "原生应用 · 第三方候选",
+      "variantType": "native_app",
+      "identityStatus": "unverified_candidate",
+      "verifiedBundleName": "",
+      "presetStableId": "hmos_com_volcengine_corplink_hm",
+      "presetBundleName": "com.volcengine.corplink_hm",
+      "presetRole": "原生应用",
+      "presetCategory": "工具",
+      "evidenceLevel": "第三方候选",
+      "presetSources": [
+        "https://fangzhou.club/apps/com.volcengine.corplink_hm"
+      ],
+      "identitySourceZh": "第三方候选资料收录（com.volcengine.corplink_hm）；本机安装状态与实际流量仍待核验",
+      "linkedServiceIds": [],
+      "hasCnOverlapRisk": true,
+      "disambiguationNoteZh": "仅针对“飞连”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。",
+      "marketAppId": "C5765880207855188011"
     }
   ],
   "exactMatchExamples": [

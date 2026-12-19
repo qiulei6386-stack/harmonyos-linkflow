@@ -126,13 +126,13 @@ describe('P1: Fixed Round 5 scope-check.mjs regression (ZERO confirmation reuse)
   });
 });
 
-describe('P1: Offline App Search Catalog (12 categories, 120 locked base + 11 overseas = 131 candidates, 292 aliases, 18/18 examples)', () => {
-  test('2. Catalog preserves all 120 locked base candidates, adds 11 overseas entries, and passes ALL 18 exactMatchExamples', () => {
+describe('P1: Offline App Search Catalog (12 categories, 120 locked base + 13 overseas/container + 93 new hmos_ = 226 candidates, 442 aliases, 18/18 examples)', () => {
+  test('2. Catalog preserves all 120 locked base candidates, integrates 157 HarmonyOS presets (226 total), and passes ALL 18 exactMatchExamples', () => {
     const doc = JSON.parse(fs.readFileSync(CANDIDATES_DOC_PATH, 'utf8'));
     const engine = new AppSearchEngineMod.AppSearchEngine();
 
     assert.equal(engine.getCategories().length, 12);
-    assert.equal(engine.getAllCandidates().length, 131);
+    assert.equal(engine.getAllCandidates().length, 226);
 
     // Every single locked Round 5 candidate name must still exist in the catalog
     const allNames = new Set(engine.getAllCandidates().map((c) => c.name));
@@ -156,7 +156,7 @@ describe('P1: Offline App Search Catalog (12 categories, 120 locked base + 11 ov
       assert.ok(!c.verifiedBundleName.includes('com.tencent.mobileqq'));
       assert.ok(!c.verifiedBundleName.includes('com.whatsapp'));
     }
-    assert.equal(aliasTotal, 292);
+    assert.equal(aliasTotal, 442);
     assert.equal(verifiedCount, 1);
 
     // Verify ALL 18/18 exactMatchExamples

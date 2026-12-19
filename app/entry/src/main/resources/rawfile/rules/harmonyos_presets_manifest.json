@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "catalogVersion": "2026.12.18-r4",
+  "presetSourceFile": "third_party/catalog/LinkFlow-HarmonyOS-presets.json",
+  "presetSourceSha256": "74e0f2b21cb8a327cb5adb9456240d58f1c8f240088f7aff530016a00a250ea0",
+  "totalRead": 157,
+  "uniqueBundleCount": 157,
+  "presetAliasCount": 246,
+  "mixedCaseBundleNames": [
+    "com.chinarailway.ticketingHM",
+    "com.happyelements.OhosAnimal",
+    "com.miHoYo.Yuanshen"
+  ],
+  "byEvidence": {
+    "华为公开文档": 89,
+    "第三方候选": 68
+  },
+  "mergedExistingCandIds": 62,
+  "mergedContainerOverlaps": 2,
+  "addedNewEntries": 93,
+  "marketAppIdMetadataOnlyCount": 59,
+  "defaultSelectedCount": 0,
+  "initialPresenceAllUnknown": true,
+  "documentedProbeUrlCount": 3,
+  "documentedProbeUrls": [
+    {
+      "stableId": "cand_081_gaodeditu",
+      "name": "高德地图",
+      "bundleName": "com.amap.hmapp",
+      "documentedProbeUrl": "amapuri://com.amap.hmapp/open",
+      "probeSource": "https://lbs.amap.com/api/amap-mobile/gettingstarted"
+    },
+    {
+      "stableId": "cand_082_baiduditu",
+      "name": "百度地图",
+      "bundleName": "com.baidu.hmmap",
+      "documentedProbeUrl": "baidumap://map/show",
+      "probeSource": "https://lbsyun.baidu.com/docs/webapi/mapadjustment/uri/harmony"
+    },
+    {
+      "stableId": "cand_084_huabanditu",
+      "name": "花瓣地图",
+      "bundleName": "com.huawei.hmos.maps.app",
+      "documentedProbeUrl": "maps://navigation",
+      "probeSource": "https://developer.huawei.com/consumer/cn/doc/harmonyos-faqs/faqs-ability-142/"
+    }
+  ],
+  "projectSchemesForReviewCount": 32,
+  "nonAutoDetectableCount": 125,
+  "noteZh": "presetBundleName 仅供搜索与身份参考，marketAppId 绝不用于 VPN；非空包名或单次布尔命中绝不自动升格为 device_verified。"
+}

@@ -1,0 +1,3347 @@
+{
+  "schemaVersion": 1,
+  "baseCatalogVersion": "2026.12.18-r3",
+  "summary": {
+    "total": 157,
+    "byRole": {
+      "原生应用": 117,
+      "浏览器": 6,
+      "华为系统应用": 32,
+      "兼容平台宿主": 2
+    },
+    "byEvidence": {
+      "华为公开文档": 89,
+      "第三方候选": 68
+    },
+    "existingIds": 62,
+    "existingProbes": 32,
+    "documentedProbeUrls": 3
+  },
+  "projectProbeSource": "https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/74b5cecca98e940ab6ea30eb538f66af689f8ca3/app/entry/src/main/ets/core/HarmonyNativeAppProbeCatalog.ets",
+  "scope": "仅供搜索和核对鸿蒙应用标识。包名、应用市场编号、链接可达性与设备安装、实际联网归属须分别验证。所有预设均不改变用户分流范围。宿主内的应用无法仅凭宿主包名逐个识别。项目已有 scheme 只作审查线索。",
+  "apps": [
+    {
+      "name": "微信",
+      "bundleName": "com.tencent.wechat",
+      "role": "原生应用",
+      "aliases": [
+        "weixin",
+        "wechat",
+        "wx"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "即时通讯",
+      "marketAppId": "",
+      "stableId": "cand_002_weixin",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "weixin",
+        "wxopensdk"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "抖音",
+      "bundleName": "com.ss.hm.ugc.aweme",
+      "role": "原生应用",
+      "aliases": [
+        "douyin",
+        "dy"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "影音与直播",
+      "marketAppId": "",
+      "stableId": "cand_022_douyin",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "snssdk1128"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "支付宝",
+      "bundleName": "com.alipay.mobile.client",
+      "role": "原生应用",
+      "aliases": [
+        "alipay",
+        "zhifubao"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "购物与生活",
+      "marketAppId": "",
+      "stableId": "cand_099_zhifubao",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "alipays"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "淘宝",
+      "bundleName": "com.taobao.taobao4hmos",
+      "role": "原生应用",
+      "aliases": [
+        "taobao",
+        "tb"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "购物与生活",
+      "marketAppId": "",
+      "stableId": "cand_091_taobao",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "tbopen"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "拼多多",
+      "bundleName": "com.xunmeng.pinduoduo.hos",
+      "role": "原生应用",
+      "aliases": [
+        "pinduoduo",
+        "pdd"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "购物与生活",
+      "marketAppId": "",
+      "stableId": "cand_093_pinduoduo",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "pinduoduo"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "百度",
+      "bundleName": "com.baidu.baiduapp",
+      "role": "原生应用",
+      "aliases": [
+        "百度搜索",
+        "Baidu",
+        "手机百度"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "游戏与资讯",
+      "marketAppId": "",
+      "stableId": "cand_120_baidu",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "baiduboxapp"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "QQ",
+      "bundleName": "com.tencent.mqq",
+      "role": "原生应用",
+      "aliases": [
+        "腾讯QQ",
+        "tencent qq",
+        "企鹅"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "即时通讯",
+      "marketAppId": "",
+      "stableId": "cand_001_qq",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "qqopenapi",
+        "mqq"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "高德地图",
+      "bundleName": "com.amap.hmapp",
+      "role": "原生应用",
+      "aliases": [
+        "高德",
+        "amap"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "地图与出行",
+      "marketAppId": "",
+      "stableId": "cand_081_gaodeditu",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "amapuri"
+      ],
+      "documentedProbeUrl": "amapuri://com.amap.hmapp/open",
+      "probeSource": "https://lbs.amap.com/api/amap-mobile/gettingstarted",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "快手",
+      "bundleName": "com.kuaishou.hmapp",
+      "role": "原生应用",
+      "aliases": [
+        "kuaishou"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "影音与直播",
+      "marketAppId": "",
+      "stableId": "cand_023_kuaishou",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "kwai"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "京东",
+      "bundleName": "com.jd.hm.mall",
+      "role": "原生应用",
+      "aliases": [
+        "jingdong",
+        "jd"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "购物与生活",
+      "marketAppId": "",
+      "stableId": "cand_092_jingdong",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "openapp.jdmobile"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "美团",
+      "bundleName": "com.sankuai.hmeituan",
+      "role": "原生应用",
+      "aliases": [
+        "meituan"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "购物与生活",
+      "marketAppId": "",
+      "stableId": "cand_096_meituan",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "imeituan"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "QQ浏览器",
+      "bundleName": "com.tencent.mtthm",
+      "role": "浏览器",
+      "aliases": [
+        "QQ Browser",
+        "qqliulanqi"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "浏览器与邮箱",
+      "marketAppId": "",
+      "stableId": "cand_055_qqliulanqi",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "今日头条",
+      "bundleName": "com.ss.hm.article.news",
+      "role": "原生应用",
+      "aliases": [
+        "头条"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "游戏与资讯",
+      "marketAppId": "",
+      "stableId": "cand_118_jinritoutiao",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "snssdk143"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "小红书",
+      "bundleName": "com.xingin.xhs_hos",
+      "role": "原生应用",
+      "aliases": [
+        "xiaohongshu",
+        "xhs",
+        "rednote"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "社交与社区",
+      "marketAppId": "",
+      "stableId": "cand_012_xiaohongshu",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "xhsdiscover"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "腾讯视频",
+      "bundleName": "com.tencent.videohm",
+      "role": "原生应用",
+      "aliases": [
+        "Tencent Video"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "影音与直播",
+      "marketAppId": "",
+      "stableId": "cand_024_tengxunshipin",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "tenvideo"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "百度地图",
+      "bundleName": "com.baidu.hmmap",
+      "role": "原生应用",
+      "aliases": [
+        "Baidu Maps"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "地图与出行",
+      "marketAppId": "",
+      "stableId": "cand_082_baiduditu",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "baidumap"
+      ],
+      "documentedProbeUrl": "baidumap://map/show",
+      "probeSource": "https://lbsyun.baidu.com/docs/webapi/mapadjustment/uri/harmony",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "酷狗音乐",
+      "bundleName": "com.kugou.hmmusic",
+      "role": "原生应用",
+      "aliases": [
+        "酷狗",
+        "kugou"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "音乐与阅读",
+      "marketAppId": "",
+      "stableId": "cand_033_kugouyinyue",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "微博",
+      "bundleName": "com.sina.weibo.stage",
+      "role": "原生应用",
+      "aliases": [
+        "新浪微博",
+        "weibo"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "社交与社区",
+      "marketAppId": "",
+      "stableId": "cand_011_weibo",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "sinaweibo"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "爱奇艺",
+      "bundleName": "com.qiyi.video.hmy",
+      "role": "原生应用",
+      "aliases": [
+        "iqiyi"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "影音与直播",
+      "marketAppId": "",
+      "stableId": "cand_025_aiqiyi",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "iqiyi"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "钉钉",
+      "bundleName": "com.dingtalk.hmos",
+      "role": "原生应用",
+      "aliases": [
+        "dingding",
+        "DingTalk"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "协作与会议",
+      "marketAppId": "",
+      "stableId": "cand_061_dingding",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "中国农业银行",
+      "bundleName": "com.bankabc.openharmonyapp.release",
+      "role": "原生应用",
+      "aliases": [
+        "农行",
+        "ABC"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_bankabc_openharmonyapp_release",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "哔哩哔哩",
+      "bundleName": "yylx.danmaku.bili",
+      "role": "原生应用",
+      "aliases": [
+        "b站",
+        "bilibili",
+        "哔站"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "影音与直播",
+      "marketAppId": "",
+      "stableId": "cand_021_bilibili",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "bilibili"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "番茄小说",
+      "bundleName": "com.dragon.read.next",
+      "role": "原生应用",
+      "aliases": [
+        "番茄免费小说"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "音乐与阅读",
+      "marketAppId": "",
+      "stableId": "cand_039_fanqiexiaoshuo",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "优酷",
+      "bundleName": "com.youku.next",
+      "role": "原生应用",
+      "aliases": [
+        "优酷视频",
+        "youku"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "影音与直播",
+      "marketAppId": "",
+      "stableId": "cand_026_youku",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "WPS Office",
+      "bundleName": "cn.wps.mobileoffice.hap",
+      "role": "原生应用",
+      "aliases": [
+        "WPS移动版",
+        "WPS",
+        "金山文档办公套件"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "协作与会议",
+      "marketAppId": "",
+      "stableId": "cand_065_wpsoffice",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "wpsoffice"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "中国建设银行",
+      "bundleName": "com.ccb.mobilebank.hm",
+      "role": "原生应用",
+      "aliases": [
+        "建行",
+        "CCB"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_ccb_mobilebank_hm",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "西瓜视频",
+      "bundleName": "com.ss.hm.article.video",
+      "role": "原生应用",
+      "aliases": [
+        "西瓜",
+        "Xigua Video"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_ss_hm_article_video",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "QQ音乐",
+      "bundleName": "com.tencent.hm.qqmusic",
+      "role": "原生应用",
+      "aliases": [
+        "QQ Music",
+        "qqyinyue"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "音乐与阅读",
+      "marketAppId": "",
+      "stableId": "cand_031_qqyinyue",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "qqmusic"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "中国工商银行",
+      "bundleName": "com.icbc.harmonyclient",
+      "role": "原生应用",
+      "aliases": [
+        "工行",
+        "ICBC"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_icbc_harmonyclient",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "王者荣耀",
+      "bundleName": "com.tencent.tmgp.sgame.hw",
+      "role": "原生应用",
+      "aliases": [
+        "王者",
+        "wzry"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "游戏与资讯",
+      "marketAppId": "",
+      "stableId": "cand_114_wangzherongyao",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "交管12123",
+      "bundleName": "com.tmri.app.harmony12123",
+      "role": "原生应用",
+      "aliases": [
+        "12123"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_tmri_app_harmony12123",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "闲鱼",
+      "bundleName": "com.taobao.idlefish4ohos",
+      "role": "原生应用",
+      "aliases": [
+        "xianyu"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "购物与生活",
+      "marketAppId": "",
+      "stableId": "cand_095_xianyu",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "fleamarket"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "喜马拉雅",
+      "bundleName": "com.ximalaya.ting.xmharmony",
+      "role": "原生应用",
+      "aliases": [
+        "ximalaya"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "音乐与阅读",
+      "marketAppId": "",
+      "stableId": "cand_037_ximalaya",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "ximalaya"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "铁路12306",
+      "bundleName": "com.chinarailway.ticketingHM",
+      "role": "原生应用",
+      "aliases": [
+        "12306",
+        "中国铁路"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "地图与出行",
+      "marketAppId": "",
+      "stableId": "cand_087_tielu12306",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "cn12306"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "唯品会",
+      "bundleName": "com.vip.hosapp",
+      "role": "原生应用",
+      "aliases": [
+        "Vipshop"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_vip_hosapp",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "携程旅行",
+      "bundleName": "com.ctrip.harmonynext",
+      "role": "原生应用",
+      "aliases": [
+        "携程",
+        "ctrip"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "地图与出行",
+      "marketAppId": "",
+      "stableId": "cand_088_xiechenglvxing",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "豆包",
+      "bundleName": "com.larus.nova.hm",
+      "role": "原生应用",
+      "aliases": [
+        "doubao"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "AI 与搜索",
+      "marketAppId": "",
+      "stableId": "cand_047_doubao",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "doubao"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "阿里巴巴",
+      "bundleName": "com.alibaba.wireless_hmos",
+      "role": "原生应用",
+      "aliases": [
+        "1688"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_alibaba_wireless_hmos",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "夸克",
+      "bundleName": "com.quark.ohosbrowser",
+      "role": "浏览器",
+      "aliases": [
+        "Quark",
+        "夸克浏览器"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "文件与云服务",
+      "marketAppId": "",
+      "stableId": "cand_073_kuake",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "大众点评",
+      "bundleName": "com.sankuai.dianping",
+      "role": "原生应用",
+      "aliases": [
+        "点评",
+        "dianping"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "购物与生活",
+      "marketAppId": "",
+      "stableId": "cand_097_dazhongdianping",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "dianping"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "红果免费短剧",
+      "bundleName": "com.phoenix.read.next",
+      "role": "原生应用",
+      "aliases": [
+        "红果短剧"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_phoenix_read_next",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "去哪儿旅行",
+      "bundleName": "com.qunar.hos",
+      "role": "原生应用",
+      "aliases": [
+        "去哪儿"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_qunar_hos",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "百度网盘",
+      "bundleName": "com.baidu.netdisk.hmos",
+      "role": "原生应用",
+      "aliases": [
+        "百度云盘"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "文件与云服务",
+      "marketAppId": "",
+      "stableId": "cand_071_baiduwangpan",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "中国银行",
+      "bundleName": "com.boc.bocsoft.mbs.personal",
+      "role": "原生应用",
+      "aliases": [
+        "中行",
+        "BOC"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_boc_bocsoft_mbs_personal",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "剪映",
+      "bundleName": "com.lemon.hm.lv",
+      "role": "原生应用",
+      "aliases": [
+        "Jianying"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_lemon_hm_lv",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "QQ邮箱",
+      "bundleName": "com.tencent.qqmail.hmos",
+      "role": "原生应用",
+      "aliases": [
+        "QQ Mail",
+        "qqyouxiang"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "浏览器与邮箱",
+      "marketAppId": "",
+      "stableId": "cand_057_qqyouxiang",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "滴滴出行",
+      "bundleName": "com.sdu.didi.hmos.psnger",
+      "role": "原生应用",
+      "aliases": [
+        "滴滴",
+        "didi"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "地图与出行",
+      "marketAppId": "",
+      "stableId": "cand_086_didichuxing",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "diditaxi"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "腾讯会议",
+      "bundleName": "com.tencent.meeting.app",
+      "role": "原生应用",
+      "aliases": [
+        "Tencent Meeting"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "协作与会议",
+      "marketAppId": "",
+      "stableId": "cand_063_tengxunhuiyi",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "UC浏览器",
+      "bundleName": "com.uc.mobile",
+      "role": "浏览器",
+      "aliases": [
+        "UC Browser"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "浏览器与邮箱",
+      "marketAppId": "",
+      "stableId": "cand_056_ucliulanqi",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "ucbrowser"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "得物",
+      "bundleName": "com.dewu.hos",
+      "role": "原生应用",
+      "aliases": [
+        "Dewu",
+        "Poizon"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_dewu_hos",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "开心消消乐",
+      "bundleName": "com.happyelements.OhosAnimal",
+      "role": "原生应用",
+      "aliases": [
+        "消消乐"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_happyelements_ohosanimal",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "和平精英",
+      "bundleName": "com.tencent.tmgp.pubgmhd.hw",
+      "role": "原生应用",
+      "aliases": [
+        "吃鸡手游"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "游戏与资讯",
+      "marketAppId": "",
+      "stableId": "cand_115_hepingjingying",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "金铲铲之战",
+      "bundleName": "com.tencent.jkchess.huawei",
+      "role": "原生应用",
+      "aliases": [
+        "金铲铲"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_tencent_jkchess_huawei",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "地铁跑酷",
+      "bundleName": "com.kiloo.subwaysurf.huaweihm",
+      "role": "原生应用",
+      "aliases": [
+        "Subway Surfers"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_thirdicons-0000002771946006"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_kiloo_subwaysurf_huaweihm",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "智慧生活",
+      "bundleName": "com.huawei.hmos.ailife",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为智慧生活",
+        "AI Life"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_ailife",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "华为浏览器",
+      "bundleName": "com.huawei.hmos.browser",
+      "role": "浏览器",
+      "aliases": [
+        "浏览器",
+        "华为系统浏览器",
+        "Huawei Browser"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "浏览器与邮箱",
+      "marketAppId": "",
+      "stableId": "cand_051_huaweiliulanqi",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "计算器",
+      "bundleName": "com.huawei.hmos.calculator",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为计算器"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_calculator",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "日历",
+      "bundleName": "com.huawei.hmos.calendar",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为日历"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_calendar",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "相机",
+      "bundleName": "com.huawei.hmos.camera",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为相机"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_camera",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "时钟",
+      "bundleName": "com.huawei.hmos.clock",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为时钟",
+        "闹钟"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_clock",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "云空间",
+      "bundleName": "com.huawei.hmos.clouddrive",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为云空间",
+        "Huawei Cloud"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_clouddrive",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "文件管理",
+      "bundleName": "com.huawei.hmos.files",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为文件管理",
+        "文件管理器"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-precautions-0000002504275099/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_files",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "运动健康",
+      "bundleName": "com.huawei.hmos.health",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为运动健康",
+        "Huawei Health"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_health",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "天际通",
+      "bundleName": "com.huawei.hmos.hiskytone",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为天际通",
+        "SkyTone"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_hiskytone",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "畅连",
+      "bundleName": "com.huawei.hmos.meetime",
+      "role": "华为系统应用",
+      "aliases": [
+        "MeeTime"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_meetime",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "备忘录",
+      "bundleName": "com.huawei.hmos.notepad",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为备忘录"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_notepad",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "图库",
+      "bundleName": "com.huawei.hmos.photos",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为图库"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_photos",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "玩机技巧",
+      "bundleName": "com.huawei.hmos.tips",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为玩机技巧"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_tips",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "华为商城",
+      "bundleName": "com.huawei.hmos.vmall",
+      "role": "华为系统应用",
+      "aliases": [
+        "VMall"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_vmall",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "华为钱包",
+      "bundleName": "com.huawei.hmos.wallet",
+      "role": "华为系统应用",
+      "aliases": [
+        "Huawei Wallet"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_wallet",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "华为应用市场",
+      "bundleName": "com.huawei.hmsapp.appgallery",
+      "role": "华为系统应用",
+      "aliases": [
+        "应用市场",
+        "AppGallery",
+        "华为应用商店"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmsapp_appgallery",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "华为阅读",
+      "bundleName": "com.huawei.hmsapp.books",
+      "role": "华为系统应用",
+      "aliases": [
+        "Huawei Books"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmsapp_books",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "指南针",
+      "bundleName": "com.huawei.hmsapp.compass",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为指南针"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmsapp_compass",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "游戏中心",
+      "bundleName": "com.huawei.hmsapp.gamecenter",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为游戏中心",
+        "GameCenter"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmsapp_gamecenter",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "华为视频",
+      "bundleName": "com.huawei.hmsapp.himovie",
+      "role": "华为系统应用",
+      "aliases": [
+        "Huawei Video"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmsapp_himovie",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "华为音乐",
+      "bundleName": "com.huawei.hmsapp.music",
+      "role": "华为系统应用",
+      "aliases": [
+        "音乐"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmsapp_music",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "主题",
+      "bundleName": "com.huawei.hmsapp.thememanager",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为主题"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmsapp_thememanager",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "天气",
+      "bundleName": "com.huawei.hmsapp.totemweather",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为天气"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmsapp_totemweather",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "手机克隆",
+      "bundleName": "com.huawei.hmos.dataclone",
+      "role": "华为系统应用",
+      "aliases": [
+        "Phone Clone"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_dataclone",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "电子邮件",
+      "bundleName": "com.huawei.hmos.email",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为邮箱",
+        "华为邮件"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_email",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "我的华为",
+      "bundleName": "com.huawei.hmos.myhuawei",
+      "role": "华为系统应用",
+      "aliases": [
+        "My Huawei"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_myhuawei",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "遥控器",
+      "bundleName": "com.huawei.hmos.remotecontroller",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为遥控器"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_remotecontroller",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "录音机",
+      "bundleName": "com.huawei.hmos.soundrecorder",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为录音机"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_soundrecorder",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "小游戏",
+      "bundleName": "com.huawei.hmsapp.litegames",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为小游戏"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmsapp_litegames",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "小艺",
+      "bundleName": "com.huawei.hmos.vassistant.launcher",
+      "role": "华为系统应用",
+      "aliases": [
+        "华为小艺",
+        "Celia"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_vassistant_launcher",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "卓易通",
+      "bundleName": "com.droi.tong",
+      "role": "兼容平台宿主",
+      "aliases": [
+        "卓易通鸿蒙版",
+        "卓易通应用市场",
+        "DroiTong",
+        "zhuoyitong",
+        "zyt"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://www.32r.com/app/128166.html",
+        "https://fangzhou.club/apps/com.droi.tong"
+      ],
+      "category": "兼容平台宿主",
+      "marketAppId": "",
+      "stableId": "hmos_com_droi_tong",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "花瓣地图",
+      "bundleName": "com.huawei.hmos.maps.app",
+      "role": "华为系统应用",
+      "aliases": [
+        "地图",
+        "Petal Maps",
+        "华为地图"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/",
+        "https://developer.huawei.com/consumer/en/doc/harmonyos-guides-V14/map-petalmaps-V14/"
+      ],
+      "category": "地图与出行",
+      "marketAppId": "",
+      "stableId": "cand_084_huabanditu",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [
+        "petalmaps"
+      ],
+      "documentedProbeUrl": "maps://navigation",
+      "probeSource": "https://developer.huawei.com/consumer/cn/doc/harmonyos-faqs/faqs-ability-142/",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "华为笔记",
+      "bundleName": "com.huawei.hmos.hinote",
+      "role": "华为系统应用",
+      "aliases": [
+        "Huawei Notes"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "华为系统应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_hmos_hinote",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "WeLink",
+      "bundleName": "com.huawei.it.works",
+      "role": "原生应用",
+      "aliases": [
+        "华为云WeLink"
+      ],
+      "sources": [
+        "https://developer.huawei.com/consumer/cn/doc/content/themes-engine-next-base-intentcommand-0000002471235064/"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_huawei_it_works",
+      "evidenceLevel": "华为公开文档",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "出境易",
+      "bundleName": "com.easy.hmos.abroad",
+      "role": "兼容平台宿主",
+      "aliases": [
+        "出镜易",
+        "出境易鸿蒙版",
+        "EasyAbroad",
+        "Easy Abroad",
+        "chujingyi",
+        "cjy"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.easy.hmos.abroad",
+        "https://www.32r.com/app/106719.html"
+      ],
+      "category": "工具",
+      "marketAppId": "C5765880207855325039",
+      "stableId": "hmos_com_easy_hmos_abroad",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "企业微信",
+      "bundleName": "com.tencent.wework.hmos",
+      "role": "原生应用",
+      "aliases": [
+        "wecom",
+        "qiyeweixin",
+        "企微"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.tencent.wework.hmos"
+      ],
+      "category": "即时通讯",
+      "marketAppId": "C5765880207855743989",
+      "stableId": "cand_003_qiyeweixin",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [
+        "wxwork"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "飞书",
+      "bundleName": "com.ss.feishu",
+      "role": "原生应用",
+      "aliases": [
+        "feishu"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.ss.feishu"
+      ],
+      "category": "协作与会议",
+      "marketAppId": "C5765880207853802505",
+      "stableId": "cand_062_feishu",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [
+        "lark"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "网易云音乐",
+      "bundleName": "com.netease.cloudmusic.hm",
+      "role": "原生应用",
+      "aliases": [
+        "网易云",
+        "云音乐"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.netease.cloudmusic.hm"
+      ],
+      "category": "音乐与阅读",
+      "marketAppId": "C5765880207854644683",
+      "stableId": "cand_032_wangyiyunyinyue",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "酷安",
+      "bundleName": "com.coolapk.hmclient",
+      "role": "原生应用",
+      "aliases": [
+        "Coolapk"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.coolapk.hmclient"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_coolapk_hmclient",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "豆瓣",
+      "bundleName": "com.douban.frodo.hap",
+      "role": "原生应用",
+      "aliases": [
+        "douban"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.douban.frodo.hap"
+      ],
+      "category": "社交与社区",
+      "marketAppId": "C5765880207853753491",
+      "stableId": "cand_015_douban",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "知乎",
+      "bundleName": "com.zhihu.hmos",
+      "role": "原生应用",
+      "aliases": [
+        "zhihu"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.zhihu.hmos"
+      ],
+      "category": "社交与社区",
+      "marketAppId": "C5765880207853190821",
+      "stableId": "cand_013_zhihu",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [
+        "zhihu"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "百度贴吧",
+      "bundleName": "com.baidu.tiebaapp",
+      "role": "原生应用",
+      "aliases": [
+        "贴吧",
+        "tieba"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.baidu.tiebaapp"
+      ],
+      "category": "社交与社区",
+      "marketAppId": "C6917573751208600902",
+      "stableId": "cand_014_baidutieba",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "微信读书",
+      "bundleName": "com.tencent.weread.hmos",
+      "role": "原生应用",
+      "aliases": [
+        "微信阅读",
+        "weread"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.tencent.weread.hmos"
+      ],
+      "category": "音乐与阅读",
+      "marketAppId": "C5765880207855467807",
+      "stableId": "cand_038_weixindushu",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "起点读书",
+      "bundleName": "com.qidian.reader",
+      "role": "原生应用",
+      "aliases": [
+        "起点中文网"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.qidian.reader"
+      ],
+      "category": "音乐与阅读",
+      "marketAppId": "",
+      "stableId": "cand_040_qidiandushu",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "汽水音乐",
+      "bundleName": "com.luna.hm.music",
+      "role": "原生应用",
+      "aliases": [
+        "汽水"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.luna.hm.music"
+      ],
+      "category": "音乐",
+      "marketAppId": "C5765880207854902039",
+      "stableId": "hmos_com_luna_hm_music",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "扫描全能王",
+      "bundleName": "com.intsig.camscanner.hap",
+      "role": "原生应用",
+      "aliases": [
+        "CamScanner"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.intsig.camscanner.hap"
+      ],
+      "category": "办公软件",
+      "marketAppId": "C5765880207853454905",
+      "stableId": "hmos_com_intsig_camscanner_hap",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "企查查",
+      "bundleName": "com.qcc.hm",
+      "role": "原生应用",
+      "aliases": [
+        "QCC"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.qcc.hm"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_qcc_hm",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "七猫免费小说",
+      "bundleName": "com.qimao.novel",
+      "role": "原生应用",
+      "aliases": [
+        "七猫小说",
+        "七猫"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.qimao.novel"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_qimao_novel",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "小黑盒",
+      "bundleName": "com.max.hos.xiaoheihe",
+      "role": "原生应用",
+      "aliases": [
+        "HeyBox"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.max.hos.xiaoheihe"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_max_hos_xiaoheihe",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "千问办公",
+      "bundleName": "cn.qwenwork.mobile.hmos",
+      "role": "原生应用",
+      "aliases": [
+        "Qwen Work"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/cn.qwenwork.mobile.hmos"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_cn_qwenwork_mobile_hmos",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "腾讯文档",
+      "bundleName": "com.tencent.docsohos",
+      "role": "原生应用",
+      "aliases": [
+        "Tencent Docs"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.tencent.docsohos"
+      ],
+      "category": "协作与会议",
+      "marketAppId": "",
+      "stableId": "cand_064_tengxunwendang",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "天眼查",
+      "bundleName": "com.tianyancha.skyeye.hm",
+      "role": "原生应用",
+      "aliases": [
+        "Tianyancha"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.tianyancha.skyeye.hm"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_tianyancha_skyeye_hm",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "国家反诈中心",
+      "bundleName": "com.hicorenational.antifraud.hmy",
+      "role": "原生应用",
+      "aliases": [
+        "国家反诈中心App"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.hicorenational.antifraud.hmy"
+      ],
+      "category": "原生应用",
+      "marketAppId": "",
+      "stableId": "hmos_com_hicorenational_antifraud_hmy",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "中国移动",
+      "bundleName": "com.chinamobile.cmcc",
+      "role": "原生应用",
+      "aliases": [
+        "移动营业厅",
+        "China Mobile"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.chinamobile.cmcc"
+      ],
+      "category": "通讯",
+      "marketAppId": "C5765880207853298313",
+      "stableId": "hmos_com_chinamobile_cmcc",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "云闪付",
+      "bundleName": "com.unionpay.hmos.wallet",
+      "role": "原生应用",
+      "aliases": [
+        "UnionPay"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.unionpay.hmos.wallet"
+      ],
+      "category": "购物与生活",
+      "marketAppId": "C5765880207853843981",
+      "stableId": "cand_100_yunshanfu",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "同程旅行",
+      "bundleName": "com.tongcheng.hmos",
+      "role": "原生应用",
+      "aliases": [
+        "同程",
+        "同程旅游"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.tongcheng.hmos"
+      ],
+      "category": "旅游",
+      "marketAppId": "C5765880207853077543",
+      "stableId": "hmos_com_tongcheng_hmos",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "个人所得税",
+      "bundleName": "cn.gov.tax.its.hm",
+      "role": "原生应用",
+      "aliases": [
+        "个税"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/cn.gov.tax.its.hm"
+      ],
+      "category": "工具",
+      "marketAppId": "C5765880207855037995",
+      "stableId": "hmos_cn_gov_tax_its_hm",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "千问",
+      "bundleName": "com.aliyun.tongyi4ohos",
+      "role": "原生应用",
+      "aliases": [
+        "通义千问",
+        "Qwen"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.aliyun.tongyi4ohos"
+      ],
+      "category": "AI 与搜索",
+      "marketAppId": "C5765880207855716519",
+      "stableId": "cand_049_qianwen",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "58同城",
+      "bundleName": "com.wuba.life",
+      "role": "原生应用",
+      "aliases": [
+        "五八同城"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.wuba.life"
+      ],
+      "category": "本地生活",
+      "marketAppId": "C5765880207853134833",
+      "stableId": "hmos_com_wuba_life",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "邮储银行",
+      "bundleName": "com.psbc.mbank.hm",
+      "role": "原生应用",
+      "aliases": [
+        "中国邮政储蓄银行",
+        "PSBC"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.psbc.mbank.hm"
+      ],
+      "category": "银行",
+      "marketAppId": "C5765880207854447009",
+      "stableId": "hmos_com_psbc_mbank_hm",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "中国电信",
+      "bundleName": "com.ct.client.hm",
+      "role": "原生应用",
+      "aliases": [
+        "电信营业厅",
+        "China Telecom"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.ct.client.hm"
+      ],
+      "category": "通讯",
+      "marketAppId": "C5765880207854042771",
+      "stableId": "hmos_com_ct_client_hm",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "美图秀秀",
+      "bundleName": "com.meitu.meitupic",
+      "role": "原生应用",
+      "aliases": [
+        "Meitu"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.meitu.meitupic"
+      ],
+      "category": "图像美化",
+      "marketAppId": "C5765880207854648703",
+      "stableId": "hmos_com_meitu_meitupic",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "中国联通",
+      "bundleName": "com.sinovatech.unicom.ha",
+      "role": "原生应用",
+      "aliases": [
+        "联通营业厅",
+        "China Unicom"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.sinovatech.unicom.ha"
+      ],
+      "category": "工具",
+      "marketAppId": "C5765880207853800893",
+      "stableId": "hmos_com_sinovatech_unicom_ha",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "招商银行",
+      "bundleName": "com.cmbchina.harmony",
+      "role": "原生应用",
+      "aliases": [
+        "招行",
+        "CMB"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.cmbchina.harmony"
+      ],
+      "category": "银行",
+      "marketAppId": "C747770673820085120",
+      "stableId": "hmos_com_cmbchina_harmony",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "迅雷",
+      "bundleName": "com.xunlei.thunder",
+      "role": "原生应用",
+      "aliases": [
+        "Xunlei"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.xunlei.thunder"
+      ],
+      "category": "工具",
+      "marketAppId": "C5765880207854526681",
+      "stableId": "hmos_com_xunlei_thunder",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "懂车帝",
+      "bundleName": "com.ss.dcar.auto",
+      "role": "原生应用",
+      "aliases": [
+        "Dongchedi"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.ss.dcar.auto"
+      ],
+      "category": "汽车资讯",
+      "marketAppId": "C5765880207853853751",
+      "stableId": "hmos_com_ss_dcar_auto",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "淘宝闪购",
+      "bundleName": "me.ele.eleme",
+      "role": "原生应用",
+      "aliases": [
+        "eleme",
+        "饿了么",
+        "饿了麼",
+        "饿了么外卖"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/me.ele.eleme"
+      ],
+      "category": "购物与生活",
+      "marketAppId": "C5765880207854642753",
+      "stableId": "cand_098_eleme",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "抖音极速版",
+      "bundleName": "com.ss.hm.ugc.aweme.lite",
+      "role": "原生应用",
+      "aliases": [
+        "抖音极速"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.ss.hm.ugc.aweme.lite"
+      ],
+      "category": "短视频",
+      "marketAppId": "C6917596636395606401",
+      "stableId": "hmos_com_ss_hm_ugc_aweme_lite",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "飞猪旅行",
+      "bundleName": "com.fliggy.hmos",
+      "role": "原生应用",
+      "aliases": [
+        "飞猪",
+        "fliggy"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.fliggy.hmos"
+      ],
+      "category": "地图与出行",
+      "marketAppId": "C5765880207854491503",
+      "stableId": "cand_089_feizhulvxing",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "航旅纵横",
+      "bundleName": "com.umetrip.hm.app",
+      "role": "原生应用",
+      "aliases": [
+        "Umetrip"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.umetrip.hm.app"
+      ],
+      "category": "地图与出行",
+      "marketAppId": "C5765880207854461023",
+      "stableId": "cand_090_hanglvzongheng",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "芒果TV",
+      "bundleName": "com.mgtv.phone",
+      "role": "原生应用",
+      "aliases": [
+        "芒果视频",
+        "MGTV"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.mgtv.phone"
+      ],
+      "category": "视频",
+      "marketAppId": "C5765880207853220769",
+      "stableId": "hmos_com_mgtv_phone",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "腾讯新闻",
+      "bundleName": "com.tencent.hm.news",
+      "role": "原生应用",
+      "aliases": [
+        "Tencent News"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.tencent.hm.news"
+      ],
+      "category": "游戏与资讯",
+      "marketAppId": "C5765880207854024827",
+      "stableId": "cand_119_tengxunxinwen",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "大麦",
+      "bundleName": "cn.damai.hongmeng",
+      "role": "原生应用",
+      "aliases": [
+        "大麦网"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/cn.damai.hongmeng"
+      ],
+      "category": "电影票",
+      "marketAppId": "C5765880207854246155",
+      "stableId": "hmos_cn_damai_hongmeng",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "BOSS直聘",
+      "bundleName": "com.bzl.bosszhipin",
+      "role": "原生应用",
+      "aliases": [
+        "Boss",
+        "直聘"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.bzl.bosszhipin"
+      ],
+      "category": "招聘",
+      "marketAppId": "C5765880207854664873",
+      "stableId": "hmos_com_bzl_bosszhipin",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "美团外卖",
+      "bundleName": "com.meituan.takeaway",
+      "role": "原生应用",
+      "aliases": [
+        "Meituan Waimai"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.meituan.takeaway"
+      ],
+      "category": "外卖",
+      "marketAppId": "C5765880207853978109",
+      "stableId": "hmos_com_meituan_takeaway",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "菜鸟",
+      "bundleName": "com.cainiao.cainiao4hmos",
+      "role": "原生应用",
+      "aliases": [
+        "菜鸟裹裹",
+        "Cainiao"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.cainiao.cainiao4hmos"
+      ],
+      "category": "工具",
+      "marketAppId": "C5765880207854134599",
+      "stableId": "hmos_com_cainiao_cainiao4hmos",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "交通银行",
+      "bundleName": "com.bankcomm.mobshos",
+      "role": "原生应用",
+      "aliases": [
+        "交行",
+        "BoCom"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.bankcomm.mobshos"
+      ],
+      "category": "银行",
+      "marketAppId": "C5765880207853063213",
+      "stableId": "hmos_com_bankcomm_mobshos",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "央视频",
+      "bundleName": "com.cctv.yangshipin.app.harmonyp",
+      "role": "原生应用",
+      "aliases": [
+        "Yangshipin"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.cctv.yangshipin.app.harmonyp"
+      ],
+      "category": "视频",
+      "marketAppId": "C5765880207854007011",
+      "stableId": "hmos_com_cctv_yangshipin_app_harmonyp",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "腾讯地图",
+      "bundleName": "com.tencent.mapohos",
+      "role": "原生应用",
+      "aliases": [
+        "Tencent Maps"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.tencent.mapohos"
+      ],
+      "category": "地图与出行",
+      "marketAppId": "C6917560021126113911",
+      "stableId": "cand_083_tengxunditu",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [
+        "qqmap"
+      ],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "天猫",
+      "bundleName": "com.tmall.tmall4hmos",
+      "role": "原生应用",
+      "aliases": [
+        "tmall"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.tmall.tmall4hmos"
+      ],
+      "category": "购物与生活",
+      "marketAppId": "C5765880207855081457",
+      "stableId": "cand_094_tianmao",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "悟空浏览器",
+      "bundleName": "com.hm.cat.readall",
+      "role": "浏览器",
+      "aliases": [
+        "悟空搜索"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.hm.cat.readall"
+      ],
+      "category": "浏览器",
+      "marketAppId": "C5765880207856201847",
+      "stableId": "hmos_com_hm_cat_readall",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "咪咕视频",
+      "bundleName": "com.cmcc.cmvideohm",
+      "role": "原生应用",
+      "aliases": [
+        "Migu Video"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.cmcc.cmvideohm"
+      ],
+      "category": "直播",
+      "marketAppId": "C5765880207853254737",
+      "stableId": "hmos_com_cmcc_cmvideohm",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "全民K歌",
+      "bundleName": "com.tencent.karaokehm",
+      "role": "原生应用",
+      "aliases": [
+        "全民卡拉OK"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.tencent.karaokehm"
+      ],
+      "category": "K歌",
+      "marketAppId": "C5765880207855127195",
+      "stableId": "hmos_com_tencent_karaokehm",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "哈啰",
+      "bundleName": "com.hellobike.app",
+      "role": "原生应用",
+      "aliases": [
+        "哈啰出行",
+        "哈啰单车"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.hellobike.app"
+      ],
+      "category": "用车",
+      "marketAppId": "C5765880207853755677",
+      "stableId": "hmos_com_hellobike_app",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "顺丰速运",
+      "bundleName": "com.sfexpress.mainlandapp",
+      "role": "原生应用",
+      "aliases": [
+        "顺丰",
+        "SF Express"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.sfexpress.mainlandapp"
+      ],
+      "category": "本地生活",
+      "marketAppId": "C5765880207854333171",
+      "stableId": "hmos_com_sfexpress_mainlandapp",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "Keep",
+      "bundleName": "com.gotokeep.hm.keep",
+      "role": "原生应用",
+      "aliases": [
+        "Keep健身",
+        "Keep运动"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.gotokeep.hm.keep"
+      ],
+      "category": "运动",
+      "marketAppId": "C5765880207854347631",
+      "stableId": "hmos_com_gotokeep_hm_keep",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "网易有道词典",
+      "bundleName": "com.hm.youdao",
+      "role": "原生应用",
+      "aliases": [
+        "有道词典"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.hm.youdao"
+      ],
+      "category": "翻译",
+      "marketAppId": "C5765880207853228647",
+      "stableId": "hmos_com_hm_youdao",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "Kimi",
+      "bundleName": "com.hos.moonshot.kimichat",
+      "role": "原生应用",
+      "aliases": [
+        "Kimi智能助手"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.hos.moonshot.kimichat"
+      ],
+      "category": "AI 与搜索",
+      "marketAppId": "C5765880207856026581",
+      "stableId": "cand_048_kimi",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "虎牙直播",
+      "bundleName": "com.duowan.hyhos",
+      "role": "原生应用",
+      "aliases": [
+        "虎牙",
+        "Huya"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.duowan.hyhos"
+      ],
+      "category": "直播",
+      "marketAppId": "C5765880207854894031",
+      "stableId": "hmos_com_duowan_hyhos",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "酷我音乐",
+      "bundleName": "com.hmkuwo.cn",
+      "role": "原生应用",
+      "aliases": [
+        "酷我",
+        "kuwo"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.hmkuwo.cn"
+      ],
+      "category": "音乐与阅读",
+      "marketAppId": "C5765880207855914575",
+      "stableId": "cand_034_kuwoyinyue",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "WorkBuddy",
+      "bundleName": "com.tencent.workbuddyohos",
+      "role": "原生应用",
+      "aliases": [
+        "腾讯WorkBuddy"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.tencent.workbuddyohos"
+      ],
+      "category": "工具",
+      "marketAppId": "C6917607793987499321",
+      "stableId": "hmos_com_tencent_workbuddyohos",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "360浏览器",
+      "bundleName": "com.qihoo.hms.browser",
+      "role": "浏览器",
+      "aliases": [
+        "360手机浏览器"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.qihoo.hms.browser"
+      ],
+      "category": "浏览器",
+      "marketAppId": "C5765880207853986953",
+      "stableId": "hmos_com_qihoo_hms_browser",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "网易邮箱大师",
+      "bundleName": "com.netease.ohmail",
+      "role": "原生应用",
+      "aliases": [
+        "邮箱大师"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.netease.ohmail"
+      ],
+      "category": "浏览器与邮箱",
+      "marketAppId": "C5765880207854893245",
+      "stableId": "cand_060_wangyiyouxiangdashi",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "百度文库",
+      "bundleName": "com.baidu.hmwenku",
+      "role": "原生应用",
+      "aliases": [
+        "Baidu Wenku"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.baidu.hmwenku"
+      ],
+      "category": "工具",
+      "marketAppId": "C6917579403398856870",
+      "stableId": "hmos_com_baidu_hmwenku",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "有道翻译官",
+      "bundleName": "com.youdao.hm.translate",
+      "role": "原生应用",
+      "aliases": [
+        "网易有道翻译官"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.youdao.hm.translate"
+      ],
+      "category": "翻译",
+      "marketAppId": "C5765880207855100009",
+      "stableId": "hmos_com_youdao_hm_translate",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "三角洲行动",
+      "bundleName": "com.tencent.tmgp.dfm.hw",
+      "role": "原生应用",
+      "aliases": [
+        "三角洲",
+        "Delta Force"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.tencent.tmgp.dfm.hw"
+      ],
+      "category": "射击",
+      "marketAppId": "C6917567716390557991",
+      "stableId": "hmos_com_tencent_tmgp_dfm_hw",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "欢乐斗地主",
+      "bundleName": "com.qqgame.hlddz.huawei",
+      "role": "原生应用",
+      "aliases": [
+        "腾讯斗地主"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.qqgame.hlddz.huawei"
+      ],
+      "category": "斗地主",
+      "marketAppId": "C5765880207856061917",
+      "stableId": "hmos_com_qqgame_hlddz_huawei",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "英雄联盟手游",
+      "bundleName": "com.tencent.lolm.hw",
+      "role": "原生应用",
+      "aliases": [
+        "LOL手游",
+        "Wild Rift"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.tencent.lolm.hw"
+      ],
+      "category": "大小",
+      "marketAppId": "C6917560360240524900",
+      "stableId": "hmos_com_tencent_lolm_hw",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "原神",
+      "bundleName": "com.miHoYo.Yuanshen",
+      "role": "原生应用",
+      "aliases": [
+        "Genshin Impact"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.miHoYo.Yuanshen"
+      ],
+      "category": "游戏与资讯",
+      "marketAppId": "C5765880207854347801",
+      "stableId": "cand_116_yuanshen",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "QQ飞车",
+      "bundleName": "com.tencent.tmgp.speedmobile.hw",
+      "role": "原生应用",
+      "aliases": [
+        "QQ飞车手游"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.tencent.tmgp.speedmobile.hw"
+      ],
+      "category": "赛车",
+      "marketAppId": "C6917559134045802769",
+      "stableId": "hmos_com_tencent_tmgp_speedmobile_hw",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "猫途鹰",
+      "bundleName": "com.tripadvisor.daodao",
+      "role": "原生应用",
+      "aliases": [
+        "Tripadvisor"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.tripadvisor.daodao"
+      ],
+      "category": "旅游",
+      "marketAppId": "C6917582401846632532",
+      "stableId": "hmos_com_tripadvisor_daodao",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    },
+    {
+      "name": "飞连",
+      "bundleName": "com.volcengine.corplink_hm",
+      "role": "原生应用",
+      "aliases": [
+        "Feilian"
+      ],
+      "sources": [
+        "https://fangzhou.club/apps/com.volcengine.corplink_hm"
+      ],
+      "category": "工具",
+      "marketAppId": "C5765880207855188011",
+      "stableId": "hmos_com_volcengine_corplink_hm",
+      "evidenceLevel": "第三方候选",
+      "projectSchemesForReview": [],
+      "documentedProbeUrl": "",
+      "probeSource": "",
+      "defaultSelected": false,
+      "initialPresence": "unknown"
+    }
+  ]
+}

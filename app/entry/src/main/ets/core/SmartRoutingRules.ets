@@ -77,6 +77,44 @@ export interface RoutingEvaluationResult {
   caveatZh: string;
 }
 
+export type CompiledRuleMatchKind = 'domain' | 'domain_suffix' | 'ip_cidr';
+
+export interface CompiledServiceMatchRule {
+  kind: CompiledRuleMatchKind;
+  pattern: string;
+  labelCount: number;
+  cidrPrefixLen: number;
+  isPinnedAssignment: boolean;
+  serviceId: string;
+  serviceTitleZh: string;
+  profileId: string;
+  profileName: string;
+  outboundTag: string;
+  dnsServerTag: string;
+  sharedCdnNoteZh: string;
+  conflictingServiceNotes: Array<string>;
+}
+
+export interface CompiledServiceRuleBucket {
+  kind: CompiledRuleMatchKind;
+  outboundTag: string;
+  dnsServerTag: string;
+  patterns: Array<string>;
+}
+
+export interface CompiledServiceRulePlan {
+  domainRules: Array<CompiledServiceMatchRule>;
+  ipRules: Array<CompiledServiceMatchRule>;
+  domainBuckets: Array<CompiledServiceRuleBucket>;
+  ipBuckets: Array<CompiledServiceRuleBucket>;
+  hasNonPrimaryOutbound: boolean;
+}
+
+export interface ResolvedOutboundTags {
+  outboundTag: string;
+  dnsServerTag: string;
+}
+
 export interface ServiceSelectionResolution {
   explicitIds: Array<string>;
   effectiveIds: Array<string>;
@@ -1385,6 +1423,271 @@ export class SmartRoutingRules {
     return ordered;
   }
 
+  public static countDomainLabels(raw: string): number {
+    const cleaned: string = raw.trim().toLowerCase().replace(/^\.+/, '').replace(/\.+$/, '');
+    if (cleaned.length === 0) {
+      return 0;
+    }
+    return cleaned.split('.').length;
+  }
+
+  public static extractCidrPrefixLength(cidr: string): number {
+    const slash: number = cidr.indexOf('/');
+    if (slash < 0) {
+      return cidr.indexOf(':') >= 0 ? 128 : 32;
+    }
+    const n: number = Number(cidr.substring(slash + 1));
+    return Number.isInteger(n) && n >= 0 ? n : 0;
+  }
+
+  public static sortDomainsBySpecificity(items: Array<string>): Array<string> {
+    const unique: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(items, true);
+    unique.sort((a: string, b: string): number => {
+      const la: number = SmartRoutingRules.countDomainLabels(a);
+      const lb: number = SmartRoutingRules.countDomainLabels(b);
+      if (la !== lb) {
+        return lb - la;
+      }
+      if (a.length !== b.length) {
+        return b.length - a.length;
+      }
+      return a < b ? -1 : (a > b ? 1 : 0);
+    });
+    return unique;
+  }
+
+  private static compareCompiledRules(a: CompiledServiceMatchRule, b: CompiledServiceMatchRule): number {
+    const rankOf = (k: CompiledRuleMatchKind): number => {
+      if (k === 'domain') {
+        return 0;
+      }
+      if (k === 'domain_suffix') {
+        return 1;
+      }
+      return 2;
+    };
+    const ra: number = rankOf(a.kind);
+    const rb: number = rankOf(b.kind);
+    if (ra !== rb) {
+      return ra - rb;
+    }
+    if (a.kind !== 'ip_cidr') {
+      if (a.labelCount !== b.labelCount) {
+        return b.labelCount - a.labelCount;
+      }
+      if (a.pattern.length !== b.pattern.length) {
+        return b.pattern.length - a.pattern.length;
+      }
+    } else {
+      if (a.cidrPrefixLen !== b.cidrPrefixLen) {
+        return b.cidrPrefixLen - a.cidrPrefixLen;
+      }
+      if (a.pattern.length !== b.pattern.length) {
+        return b.pattern.length - a.pattern.length;
+      }
+    }
+    // Equal specificity: explicit per-service pin beats unpinned default proxy rule.
+    if (a.isPinnedAssignment !== b.isPinnedAssignment) {
+      return a.isPinnedAssignment ? -1 : 1;
+    }
+    // Equal specificity & pin state: canonical serviceId ASC (e.g. facebook_core before messenger_core for shared CDN).
+    if (a.serviceId !== b.serviceId) {
+      return a.serviceId < b.serviceId ? -1 : 1;
+    }
+    return a.pattern < b.pattern ? -1 : (a.pattern > b.pattern ? 1 : 0);
+  }
+
+  private static buildContiguousBuckets(rules: Array<CompiledServiceMatchRule>): Array<CompiledServiceRuleBucket> {
+    const buckets: Array<CompiledServiceRuleBucket> = [];
+    for (let i = 0; i < rules.length; i++) {
+      const r: CompiledServiceMatchRule = rules[i];
+      const lastIdx: number = buckets.length - 1;
+      if (
+        lastIdx >= 0 &&
+        buckets[lastIdx].kind === r.kind &&
+        buckets[lastIdx].outboundTag === r.outboundTag &&
+        buckets[lastIdx].dnsServerTag === r.dnsServerTag
+      ) {
+        buckets[lastIdx].patterns.push(r.pattern);
+      } else {
+        buckets.push({
+          kind: r.kind,
+          outboundTag: r.outboundTag,
+          dnsServerTag: r.dnsServerTag,
+          patterns: [r.pattern]
+        });
+      }
+    }
+    return buckets;
+  }
+
+  /**
+   * Compiles ALL active Priority 4 service rules (both pinned dedicated nodes and remaining enabled
+   * primary-proxy services) into one unified, specificity-sorted order:
+   *   1. Exact domain (`domain`) ALWAYS precedes suffix (`domain_suffix`) within the same tier.
+   *   2. Suffixes are ordered by label count DESC, then length DESC — so `translate.google.com`,
+   *      `photos.google.com`, and `translate.googleapis.com` ALWAYS match before `google.com` / `googleapis.com`.
+   *   3. Identical specificity breaks ties by pinned-first, then canonical `serviceId` ASC.
+   *   4. Outbound grouping merges ONLY contiguous runs with identical (kind, outboundTag, dnsServerTag)
+   *      so rule-set merging can NEVER invert precedence across preview, sing-box route, and sing-box DNS.
+   */
+  public static compileServiceRulePlan(
+    serviceDoc: ServiceGroupsDocument,
+    enabledServiceIds: Array<string>,
+    assignments: Array<ServiceOutboundAssignment>,
+    primaryProfileId: string = '',
+    resolveExtraOutbound?: (profileId: string) => ResolvedOutboundTags | null
+  ): CompiledServiceRulePlan {
+    const orderedAssignments: Array<ServiceOutboundAssignment> = SmartRoutingRules.orderServiceOutboundAssignments(assignments);
+    const pinnedServiceIds: Set<string> = new Set<string>();
+    const rawDomainRules: Array<CompiledServiceMatchRule> = [];
+    const rawIpRules: Array<CompiledServiceMatchRule> = [];
+
+    const pushServiceRules = (
+      item: ServiceRuleItem,
+      isPinned: boolean,
+      profileId: string,
+      profileName: string,
+      outboundTag: string,
+      dnsServerTag: string
+    ): void => {
+      const doms: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(item.domains, true);
+      for (let d = 0; d < doms.length; d++) {
+        rawDomainRules.push({
+          kind: 'domain',
+          pattern: doms[d],
+          labelCount: SmartRoutingRules.countDomainLabels(doms[d]),
+          cidrPrefixLen: 0,
+          isPinnedAssignment: isPinned,
+          serviceId: item.id,
+          serviceTitleZh: item.titleZh,
+          profileId: profileId,
+          profileName: profileName,
+          outboundTag: outboundTag,
+          dnsServerTag: dnsServerTag,
+          sharedCdnNoteZh: item.sharedCdnNoteZh,
+          conflictingServiceNotes: []
+        });
+      }
+      const sufs: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(item.domainSuffixes, true);
+      for (let s = 0; s < sufs.length; s++) {
+        rawDomainRules.push({
+          kind: 'domain_suffix',
+          pattern: sufs[s],
+          labelCount: SmartRoutingRules.countDomainLabels(sufs[s]),
+          cidrPrefixLen: 0,
+          isPinnedAssignment: isPinned,
+          serviceId: item.id,
+          serviceTitleZh: item.titleZh,
+          profileId: profileId,
+          profileName: profileName,
+          outboundTag: outboundTag,
+          dnsServerTag: dnsServerTag,
+          sharedCdnNoteZh: item.sharedCdnNoteZh,
+          conflictingServiceNotes: []
+        });
+      }
+      const cidrs: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(item.ipCidrs, false);
+      for (let c = 0; c < cidrs.length; c++) {
+        rawIpRules.push({
+          kind: 'ip_cidr',
+          pattern: cidrs[c],
+          labelCount: 0,
+          cidrPrefixLen: SmartRoutingRules.extractCidrPrefixLength(cidrs[c]),
+          isPinnedAssignment: isPinned,
+          serviceId: item.id,
+          serviceTitleZh: item.titleZh,
+          profileId: profileId,
+          profileName: profileName,
+          outboundTag: outboundTag,
+          dnsServerTag: dnsServerTag,
+          sharedCdnNoteZh: item.sharedCdnNoteZh,
+          conflictingServiceNotes: []
+        });
+      }
+    };
+
+    let hasNonPrimary: boolean = false;
+    for (let i = 0; i < orderedAssignments.length; i++) {
+      const asg: ServiceOutboundAssignment = orderedAssignments[i];
+      const item: ServiceRuleItem | null = SmartRoutingRules.findServiceItemById(serviceDoc, asg.serviceId);
+      if (item === null) {
+        continue;
+      }
+      let outTag: string = asg.outboundTag;
+      let dnsTag: string = asg.dnsServerTag;
+      if (primaryProfileId.length > 0 && asg.profileId === primaryProfileId) {
+        outTag = 'proxy';
+        dnsTag = 'dns-remote';
+      } else if (resolveExtraOutbound !== undefined) {
+        const resolvedTags: ResolvedOutboundTags | null = resolveExtraOutbound(asg.profileId);
+        if (resolvedTags === null) {
+          continue;
+        }
+        outTag = resolvedTags.outboundTag;
+        dnsTag = resolvedTags.dnsServerTag;
+      }
+      if (outTag !== 'proxy' || dnsTag !== 'dns-remote') {
+        hasNonPrimary = true;
+      }
+      pinnedServiceIds.add(asg.serviceId);
+      pushServiceRules(item, true, asg.profileId, asg.profileName, outTag, dnsTag);
+    }
+
+    const resolvedDefault: ServiceSelectionResolution = SmartRoutingRules.resolveSelectedServices(
+      serviceDoc,
+      enabledServiceIds
+    );
+    for (let i = 0; i < resolvedDefault.effectiveIds.length; i++) {
+      const sid: string = resolvedDefault.effectiveIds[i];
+      if (pinnedServiceIds.has(sid)) {
+        continue;
+      }
+      const item: ServiceRuleItem | null = SmartRoutingRules.findServiceItemById(serviceDoc, sid);
+      if (item !== null) {
+        pushServiceRules(item, false, '', '', 'proxy', 'dns-remote');
+      }
+    }
+
+    const dedupSort = (src: Array<CompiledServiceMatchRule>): Array<CompiledServiceMatchRule> => {
+      src.sort((a: CompiledServiceMatchRule, b: CompiledServiceMatchRule): number =>
+        SmartRoutingRules.compareCompiledRules(a, b)
+      );
+      const winners: Array<CompiledServiceMatchRule> = [];
+      const byKey: Map<string, CompiledServiceMatchRule> = new Map<string, CompiledServiceMatchRule>();
+      for (let i = 0; i < src.length; i++) {
+        const r: CompiledServiceMatchRule = src[i];
+        const key: string = `${r.kind}\u0000${r.pattern}`;
+        const existing: CompiledServiceMatchRule | undefined = byKey.get(key);
+        if (existing === undefined) {
+          byKey.set(key, r);
+          winners.push(r);
+        } else if (
+          existing.outboundTag !== r.outboundTag ||
+          (existing.profileId.length > 0 && r.profileId.length > 0 && existing.profileId !== r.profileId)
+        ) {
+          const note: string = r.profileName.length > 0
+            ? `${r.serviceTitleZh}(${r.profileName})`
+            : r.serviceTitleZh;
+          if (existing.conflictingServiceNotes.indexOf(note) < 0) {
+            existing.conflictingServiceNotes.push(note);
+          }
+        }
+      }
+      return winners;
+    };
+
+    const domainRules: Array<CompiledServiceMatchRule> = dedupSort(rawDomainRules);
+    const ipRules: Array<CompiledServiceMatchRule> = dedupSort(rawIpRules);
+    return {
+      domainRules: domainRules,
+      ipRules: ipRules,
+      domainBuckets: SmartRoutingRules.buildContiguousBuckets(domainRules),
+      ipBuckets: SmartRoutingRules.buildContiguousBuckets(ipRules),
+      hasNonPrimaryOutbound: hasNonPrimary
+    };
+  }
+
   public static evaluateTarget(
     target: string,
     selection: SmartRoutingSelection,
@@ -1394,11 +1697,37 @@ export class SmartRoutingRules {
     cnIpCidrs: Array<string> = FALLBACK_CORE_CN_CIDRS
   ): RoutingEvaluationResult {
     const normTarget: string = target.trim().toLowerCase().replace(/\.+$/, '');
+    if (normTarget.length === 0) {
+      if (selection.routingPolicy === 'designated_only') {
+        return {
+          target: '',
+          outbound: 'direct',
+          outboundTag: 'direct',
+          dnsServer: 'dns-direct',
+          dnsServerTag: 'dns-direct',
+          priorityLayer: 'fallback_direct',
+          matchedDetail: '无域名/无目标地址：按“仅指定服务”默认策略直连',
+          caveatZh: '注：无域名且无目标 IP 时无法匹配服务规则，且域名命中不能推断流量来自具体 App。'
+        };
+      }
+      return {
+        target: '',
+        outbound: 'proxy',
+        outboundTag: 'proxy',
+        dnsServer: 'dns-remote',
+        dnsServerTag: 'dns-remote',
+        priorityLayer: 'fallback_proxy',
+        matchedDetail: '无域名/无目标地址：按当前默认策略走代理',
+        caveatZh: '注：无域名且无目标 IP 时无法匹配具体服务规则，且域名命中不能推断流量来自具体 App。'
+      };
+    }
+
     const isIp: boolean = SmartRoutingRules.parseIpv4ToUint32(normTarget) !== null ||
       SmartRoutingRules.expandIpv6ToWords(normTarget) !== null;
 
-    // 1. User direct exception (highest priority)
-    if (!isIp && SmartRoutingRules.matchesDomainOrSuffix(normTarget, [], selection.userDirectDomains)) {
+    // 1. User direct exception (highest priority; sorted longest-label-first)
+    const sortedDirect: Array<string> = SmartRoutingRules.sortDomainsBySpecificity(selection.userDirectDomains);
+    if (!isIp && SmartRoutingRules.matchesDomainOrSuffix(normTarget, [], sortedDirect)) {
       return {
         target: normTarget,
         outbound: 'direct',
@@ -1407,12 +1736,13 @@ export class SmartRoutingRules {
         dnsServerTag: 'dns-direct',
         priorityLayer: 'user_direct_exception',
         matchedDetail: '命中用户自定义直连例外',
-        caveatZh: ''
+        caveatZh: '注：域名命中仅代表目标规则匹配，不能推断流量来自具体 App。'
       };
     }
 
-    // 2. User proxy exception
-    if (!isIp && SmartRoutingRules.matchesDomainOrSuffix(normTarget, [], selection.userProxyDomains)) {
+    // 2. User proxy exception (sorted longest-label-first)
+    const sortedProxy: Array<string> = SmartRoutingRules.sortDomainsBySpecificity(selection.userProxyDomains);
+    if (!isIp && SmartRoutingRules.matchesDomainOrSuffix(normTarget, [], sortedProxy)) {
       return {
         target: normTarget,
         outbound: 'proxy',
@@ -1421,7 +1751,7 @@ export class SmartRoutingRules {
         dnsServerTag: 'dns-remote',
         priorityLayer: 'user_proxy_exception',
         matchedDetail: '命中用户自定义代理例外',
-        caveatZh: ''
+        caveatZh: '注：域名命中仅代表目标规则匹配，不能推断流量来自具体 App。'
       };
     }
 
@@ -1442,68 +1772,91 @@ export class SmartRoutingRules {
       };
     }
 
-    // 4A. Per-service dedicated node assignments (canonical sorted serviceId order — identical to buildSingBoxConfig!)
+    // 4. Unified specificity-ordered service rules (exact domain first, then longest-label suffix,
+    //    then longest length, pinned before unpinned, canonical serviceId ASC — identical to buildSingBoxConfig!)
     const rawAssignments: Array<ServiceOutboundAssignment> = selection.serviceOutboundAssignments !== undefined
       ? selection.serviceOutboundAssignments
       : [];
-    const assignments: Array<ServiceOutboundAssignment> = SmartRoutingRules.orderServiceOutboundAssignments(rawAssignments);
-    let winningAssignment: ServiceOutboundAssignment | null = null;
-    let winningService: ServiceRuleItem | null = null;
-    const conflictingServiceTitles: Array<string> = [];
-    for (let i = 0; i < assignments.length; i++) {
-      const asg: ServiceOutboundAssignment = assignments[i];
-      const svcItem: ServiceRuleItem | null = SmartRoutingRules.findServiceItemById(serviceDoc, asg.serviceId);
-      if (svcItem === null) {
-        continue;
-      }
-      const matchedOwn: boolean = (!isIp && SmartRoutingRules.matchesDomainOrSuffix(normTarget, svcItem.domains, svcItem.domainSuffixes)) ||
-        (isIp && SmartRoutingRules.matchesAnyCidr(normTarget, svcItem.ipCidrs));
-      if (matchedOwn) {
-        if (winningAssignment === null) {
-          winningAssignment = asg;
-          winningService = svcItem;
-        } else if (asg.profileId !== winningAssignment.profileId) {
-          conflictingServiceTitles.push(`${svcItem.titleZh}(${asg.profileName})`);
+    const rulePlan: CompiledServiceRulePlan = SmartRoutingRules.compileServiceRulePlan(
+      serviceDoc,
+      selection.enabledServiceIds,
+      rawAssignments
+    );
+    if (!isIp) {
+      for (let i = 0; i < rulePlan.domainRules.length; i++) {
+        const r: CompiledServiceMatchRule = rulePlan.domainRules[i];
+        const hit: boolean = r.kind === 'domain'
+          ? normTarget === r.pattern
+          : (normTarget === r.pattern || normTarget.endsWith(`.${r.pattern}`));
+        if (hit) {
+          const overlapNotes: Array<string> = r.conflictingServiceNotes.slice();
+          for (let j = i + 1; j < rulePlan.domainRules.length; j++) {
+            const lower: CompiledServiceMatchRule = rulePlan.domainRules[j];
+            if (lower.serviceId === r.serviceId) {
+              continue;
+            }
+            const lowerHit: boolean = lower.kind === 'domain'
+              ? normTarget === lower.pattern
+              : (normTarget === lower.pattern || normTarget.endsWith(`.${lower.pattern}`));
+            if (
+              lowerHit &&
+              (lower.outboundTag !== r.outboundTag ||
+                (lower.profileId.length > 0 && r.profileId.length > 0 && lower.profileId !== r.profileId))
+            ) {
+              const lowerNote: string = lower.profileName.length > 0
+                ? `${lower.serviceTitleZh}(${lower.profileName})`
+                : lower.serviceTitleZh;
+              if (overlapNotes.indexOf(lowerNote) < 0) {
+                overlapNotes.push(lowerNote);
+              }
+            }
+          }
+          const domainNote: string = '（注：域名命中不能推断流量来自具体 App）';
+          const caveatParts: Array<string> = [];
+          if (overlapNotes.length > 0) {
+            caveatParts.push(`共享资源域名（同时匹配 ${r.serviceTitleZh} 与 ${overlapNotes.join('、')}），按统一顺序优先走 ${r.serviceTitleZh} 对应节点，预览、路由与 DNS 保持一致。`);
+          } else if (r.sharedCdnNoteZh.length > 0) {
+            caveatParts.push(r.sharedCdnNoteZh);
+          }
+          caveatParts.push(domainNote);
+          const isPinned: boolean = r.isPinnedAssignment;
+          return {
+            target: normTarget,
+            outbound: 'proxy',
+            outboundTag: r.outboundTag,
+            dnsServer: 'dns-remote',
+            dnsServerTag: r.dnsServerTag,
+            assignedProfileId: isPinned ? r.profileId : undefined,
+            assignedProfileName: isPinned ? r.profileName : undefined,
+            priorityLayer: 'designated_service',
+            matchedDetail: isPinned
+              ? `命中指定节点服务规则（${r.serviceTitleZh} -> ${r.profileName}）`
+              : `命中已选境外服务规则（${r.serviceTitleZh}）`,
+            caveatZh: caveatParts.join(' ')
+          };
         }
       }
-    }
-    if (winningAssignment !== null && winningService !== null) {
-      const sharedConflictNote: string = conflictingServiceTitles.length > 0
-        ? `共享资源域名（同时匹配 ${winningService.titleZh} 与 ${conflictingServiceTitles.join('、')}），按统一顺序优先走 ${winningService.titleZh} 对应节点，预览、路由与 DNS 保持一致。`
-        : winningService.sharedCdnNoteZh;
-      return {
-        target: normTarget,
-        outbound: 'proxy',
-        outboundTag: winningAssignment.outboundTag,
-        dnsServer: 'dns-remote',
-        dnsServerTag: winningAssignment.dnsServerTag,
-        assignedProfileId: winningAssignment.profileId,
-        assignedProfileName: winningAssignment.profileName,
-        priorityLayer: 'designated_service',
-        matchedDetail: `命中指定节点服务规则（${winningService.titleZh} -> ${winningAssignment.profileName}）`,
-        caveatZh: sharedConflictNote
-      };
-    }
-
-    // 4B. Designated enabled overseas services (takes precedence over generic CN/CDN rules!)
-    const resolvedSvc: ServiceSelectionResolution = SmartRoutingRules.resolveSelectedServices(
-      serviceDoc,
-      selection.enabledServiceIds
-    );
-    if (
-      (!isIp && SmartRoutingRules.matchesDomainOrSuffix(normTarget, resolvedSvc.domains, resolvedSvc.domainSuffixes)) ||
-      (isIp && SmartRoutingRules.matchesAnyCidr(normTarget, resolvedSvc.ipCidrs))
-    ) {
-      return {
-        target: normTarget,
-        outbound: 'proxy',
-        outboundTag: 'proxy',
-        dnsServer: 'dns-remote',
-        dnsServerTag: 'dns-remote',
-        priorityLayer: 'designated_service',
-        matchedDetail: `命中已选境外服务规则（共 ${resolvedSvc.effectiveIds.length} 项）`,
-        caveatZh: resolvedSvc.sharedCdnNotes.length > 0 ? resolvedSvc.sharedCdnNotes[0] : ''
-      };
+    } else {
+      for (let i = 0; i < rulePlan.ipRules.length; i++) {
+        const r: CompiledServiceMatchRule = rulePlan.ipRules[i];
+        if (SmartRoutingRules.matchesCidr(normTarget, r.pattern)) {
+          const isPinned: boolean = r.isPinnedAssignment;
+          return {
+            target: normTarget,
+            outbound: 'proxy',
+            outboundTag: r.outboundTag,
+            dnsServer: 'dns-remote',
+            dnsServerTag: r.dnsServerTag,
+            assignedProfileId: isPinned ? r.profileId : undefined,
+            assignedProfileName: isPinned ? r.profileName : undefined,
+            priorityLayer: 'designated_service',
+            matchedDetail: isPinned
+              ? `命中指定节点服务 IP 段（${r.serviceTitleZh} -> ${r.profileName}）`
+              : `命中已选境外服务 IP 段（${r.serviceTitleZh}）`,
+            caveatZh: r.sharedCdnNoteZh
+          };
+        }
+      }
     }
 
     // 5. Domestic CN direct rules (active in overseas_proxy and designated_only; bypassed in global_proxy)
@@ -1558,7 +1911,7 @@ export class SmartRoutingRules {
       matchedDetail: selection.routingPolicy === 'overseas_proxy'
         ? '“智能分流（国内直连）”模式：未命中局域网或国内规则，境外/未识别流量默认走代理'
         : '“全部代理”模式：非局域网流量默认走代理',
-      caveatZh: '注：域名与 IP 规则无法 100% 精确判定第三方应用的注册归属国别；若命中共享 CDN 或未收录站点，将按默认兜底策略处理。'
+      caveatZh: '注：域名与 IP 规则无法 100% 精确判定第三方应用的注册归属国别，且域名命中不能推断流量来自具体 App。'
     };
   }
 

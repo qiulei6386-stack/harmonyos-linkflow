@@ -445,14 +445,26 @@ describe('1. Exact User Scenario: LinkedIn -> US Node, Google Photos -> Singapor
     assert.equal(simulateSingBoxRouteForHost(parsed, 'googlevideo.com'), usTag);
     assert.equal(simulateSingBoxRouteForHost(parsed, 'accounts.google.com'), 'proxy');
 
-    // Confirm neither per-node rule_set stole accounts.google.com
-    const perNodeSets = (parsed.route.rule_set || []).filter((rs) => rs.tag.startsWith('lf-svc-node-'));
-    assert.equal(perNodeSets.length, 2);
-    for (const rs of perNodeSets) {
+    // Confirm no dedicated-node rule_set stole accounts.google.com, and primary 'proxy' rule_set owns it
+    const routeRules = parsed.route.rules || [];
+    const rsByTag = new Map((parsed.route.rule_set || []).map((rs) => [rs.tag, rs]));
+    const dedicatedSets = [];
+    const primarySets = [];
+    for (const r of routeRules) {
+      if (!Array.isArray(r.rule_set) || r.rule_set.length === 0) continue;
+      for (const tag of r.rule_set) {
+        if (!tag.startsWith('lf-svc-')) continue;
+        const rs = rsByTag.get(tag);
+        if (!rs) continue;
+        if (r.outbound === 'proxy') primarySets.push(rs);
+        else if (r.outbound === sgTag || r.outbound === usTag) dedicatedSets.push(rs);
+      }
+    }
+    assert.ok(dedicatedSets.length >= 2, 'expected dedicated-node service rule_sets for SG and US');
+    for (const rs of dedicatedSets) {
       assert.equal(ruleSetContainsHost(rs, 'accounts.google.com'), false, `${rs.tag} must not steal shared dependency accounts.google.com`);
     }
-    const baseSvcSet = findInlineRuleSet(parsed, 'lf-services-proxy');
-    assert.ok(baseSvcSet && ruleSetContainsHost(baseSvcSet, 'accounts.google.com'));
+    assert.ok(primarySets.some((rs) => ruleSetContainsHost(rs, 'accounts.google.com')), 'primary proxy rule_set must contain accounts.google.com');
   });
 });
 

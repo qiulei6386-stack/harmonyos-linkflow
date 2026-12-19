@@ -486,11 +486,36 @@ def main() -> int:
                 errors.append(f"{ef}:{idx}: inline object type violates strict ArkTS (use a named interface)")
             if re.search(r"\b(const|let|var)\s*\{[^}]+\}\s*=", line) or re.search(r"\{\s*\.\.\.", line):
                 errors.append(f"{ef}:{idx}: object destructuring/spread violates strict ArkTS")
+            if re.search(r"\[[^\]]+\]\.[a-zA-Z0-9_]+\s*!==\s*undefined\s*\?", line):
+                errors.append(f"{ef}:{idx}: indexed-property !== undefined ternary fails strict DevEco 26 ArkTS narrowing; use ??")
 
     if not (REPO_ROOT / "third_party" / "catalog" / "overseas-app-catalog-supplement.json").is_file():
         errors.append("Missing third_party/catalog/overseas-app-catalog-supplement.json")
+    if not (REPO_ROOT / "third_party" / "catalog" / "LinkFlow-HarmonyOS-presets.json").is_file():
+        errors.append("Missing third_party/catalog/LinkFlow-HarmonyOS-presets.json")
+    if not (REPO_ROOT / "app" / "entry" / "src" / "main" / "resources" / "rawfile" / "rules" / "harmonyos_presets_manifest.json").is_file():
+        errors.append("Missing app/entry/src/main/resources/rawfile/rules/harmonyos_presets_manifest.json")
     if not (REPO_ROOT / "docs" / "overseas-routing-coverage-matrix.md").is_file():
         errors.append("Missing docs/overseas-routing-coverage-matrix.md")
+    if not (REPO_ROOT / "docs" / "container-host-acceptance-plan.md").is_file():
+        errors.append("Missing docs/container-host-acceptance-plan.md")
+
+    # Guard against 74b5cec ArkTS compile regressions & clue-only promotion
+    probe_cat_src = (REPO_ROOT / "app" / "entry" / "src" / "main" / "ets" / "core" / "HarmonyNativeAppProbeCatalog.ets").read_text(encoding="utf-8")
+    vis_svc_src = (REPO_ROOT / "app" / "entry" / "src" / "main" / "ets" / "services" / "HarmonyAppVisibilityService.ets").read_text(encoding="utf-8")
+    split_ui_src = (REPO_ROOT / "app" / "entry" / "src" / "main" / "ets" / "ui" / "SplitTunnelTabView.ets").read_text(encoding="utf-8")
+    if "google_suite" in probe_cat_src:
+        errors.append("HarmonyNativeAppProbeCatalog.ets must not use illegal category 'google_suite'")
+    if "from './AppSearchEngine'" not in probe_cat_src or "VerifiedAppIdentityRecord" not in probe_cat_src:
+        errors.append("HarmonyNativeAppProbeCatalog.ets must import VerifiedAppIdentityRecord from ./AppSearchEngine")
+    if "from '../core/AppSearchEngine'" not in vis_svc_src or "VerifiedAppIdentityRecord" not in vis_svc_src:
+        errors.append("HarmonyAppVisibilityService.ets must import VerifiedAppIdentityRecord from ../core/AppSearchEngine")
+    if probe_cat_src.count("verifiedDate:") < 1 or probe_cat_src.count("platformVersion:") < 1:
+        errors.append("HarmonyNativeAppProbeCatalog.ets VerifiedAppIdentityRecord literals must include verifiedDate and platformVersion")
+    if "indexOf('检测到')" in split_ui_src:
+        errors.append("SplitTunnelTabView.ets must use structured entryStatus instead of indexOf('检测到')")
+    if "未装 · 仅网站" in split_ui_src:
+        errors.append("SplitTunnelTabView.ets must not emit misleading label '未装 · 仅网站'")
 
     for test_suite in (
         "stage2_core.test.mjs",
@@ -507,6 +532,9 @@ def main() -> int:
         "per_app_node_routing.test.mjs",
         "p0_stale_reattach_and_seq.test.mjs",
         "native_detection_allapps_orb.test.mjs",
+        "container_routing_and_diag.test.mjs",
+        "presets_integration.test.mjs",
+        "manual_preset_vpn_e2e.test.mjs",
     ):
         t_path = REPO_ROOT / "tests" / "stage2" / test_suite
         if not t_path.is_file():
@@ -533,7 +561,7 @@ def main() -> int:
             print(f"  - {e}")
         return 1
 
-    print("STAGE 2 VERIFICATION PASSED: licenses, MIT offline rule pack (55 services), 131-app catalog (120 base + 11 overseas), lockfile, ohos-go overlay patch, C++ NAPI, Go core, strict API 26 ArkTS decoupling, zero-ID Smart Split & per-app node UI/vault checks, Round 1-7 evidence integrity, Round 3/4/7 repros, and all Stage 2 test suites verified.")
+    print("STAGE 2 VERIFICATION PASSED: licenses, MIT offline rule pack (55 services), 226-app catalog (120 base + 13 overseas/container + 93 new hmos_, 157 presets merged), lockfile, ohos-go overlay patch, C++ NAPI, Go core, strict API 26 ArkTS decoupling, 74b5cec compile guards, container presets, documentedProbeUrls, rule specificity ordering, owner-UID diag guard, Round 1-7 evidence integrity, Round 3/4/7 repros, and all Stage 2 test suites verified.")
     return 0
 
 

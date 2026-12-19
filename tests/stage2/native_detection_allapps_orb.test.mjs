@@ -485,12 +485,12 @@ describe('3. Unified Shared CDN Priority (static.xx.fbcdn.net) & Dedicated Node 
       profile: profileC
     };
 
-    // Case 1: Facebook=A (primary), Messenger=B (dedicated) -> canonical facebook_core wins across ALL 3 (preview, route, DNS)
-    checkPair(profileA, profileB, profileA, 'proxy', 'dns-remote', [extraB]);
-    // Case 2: Facebook=B (dedicated), Messenger=A (primary) -> canonical facebook_core wins across ALL 3
-    checkPair(profileB, profileA, profileB, tagB, dnsB, [extraB]);
-    // Case 3: Facebook=B, Messenger=C -> canonical facebook_core wins across ALL 3
-    checkPair(profileB, profileC, profileB, tagB, dnsB, [extraB, extraC]);
+    // Case 1: Facebook=A (suffix fbcdn.net), Messenger=B (exact static.xx.fbcdn.net) -> exact messenger_core wins across ALL 3 (preview, route, DNS)
+    checkPair(profileA, profileB, profileB, tagB, dnsB, [extraB]);
+    // Case 2: Facebook=B (suffix fbcdn.net), Messenger=A (exact static.xx.fbcdn.net) -> exact messenger_core wins across ALL 3
+    checkPair(profileB, profileA, profileA, 'proxy', 'dns-remote', [extraB]);
+    // Case 3: Facebook=B (suffix fbcdn.net), Messenger=C (exact static.xx.fbcdn.net) -> exact messenger_core wins across ALL 3
+    checkPair(profileB, profileC, profileC, tagC, dnsC, [extraB, extraC]);
   });
 
   test('A -> B -> A dedicated node switch and restore leaves zero stale outbounds or DNS servers', () => {
@@ -759,7 +759,7 @@ describe('5. App-First All-Apps Mode, Installed-Only Proxied List & Visual Contr
     assert.ok(splitPrimary.includes('开启全部 App 用 VPN（智能分流 · 需确认）'), 'Card 1 must offer prominent 1-tap All-App VPN CTA');
     assert.ok(splitPrimary.includes('当前走代理的 App（'), 'Must include dedicated installed-only proxied apps card');
     assert.ok(splitPrimary.includes('仅显示本机已安装'), 'Proxied apps card must declare installed-only guarantee');
-    assert.ok(splitPrimary.includes('本机未检测到的应用（'), 'Must render uninstalled apps clearly in grey disabled section');
+    assert.ok(splitPrimary.includes('未发现公开入口的应用（'), 'Must render not_found apps clearly in grey disabled section without claiming uninstalled');
     assert.ok(splitPrimary.includes('.opacity(0.42)'), 'Uninstalled apps must be greyed out visually');
     assert.ok(splitPrimary.includes('.enabled(false)') || splitPrimary.includes('.enabled(!this.isEntryUninstalledLocked(entry))'), 'Uninstalled apps must be non-operable');
     assert.ok(splitPrimary.includes('bgElevated'), 'Installed apps must use deepened high-contrast surface');

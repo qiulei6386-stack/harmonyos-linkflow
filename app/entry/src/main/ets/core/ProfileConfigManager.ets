@@ -9,10 +9,11 @@ import {
   SmartRoutingRules
 } from './SmartRoutingRules';
 import type {
+  CompiledServiceRuleBucket,
+  CompiledServiceRulePlan,
+  ResolvedOutboundTags,
   ServiceGroupsDocument,
   ServiceOutboundAssignment,
-  ServiceRuleItem,
-  ServiceSelectionResolution,
   SmartRoutingSelection
 } from './SmartRoutingRules';
 
@@ -691,27 +692,29 @@ export class ProfileConfigManager {
         ? serviceGroups
         : SmartRoutingRules.createBuiltinServiceGroups();
 
-      // Priority 1: User explicit direct domain exceptions -> direct + dns-direct
-      if (smartRouting.userDirectDomains.length > 0) {
+      // Priority 1: User explicit direct domain exceptions (sorted longest-label-first) -> direct + dns-direct
+      const sortedUserDirect: Array<string> = SmartRoutingRules.sortDomainsBySpecificity(smartRouting.userDirectDomains);
+      if (sortedUserDirect.length > 0) {
         routeRules.push({
-          domain_suffix: smartRouting.userDirectDomains.slice(),
+          domain_suffix: sortedUserDirect,
           outbound: 'direct'
         });
         dnsRules.push({
-          domain_suffix: smartRouting.userDirectDomains.slice(),
+          domain_suffix: sortedUserDirect,
           action: 'route',
           server: 'dns-direct'
         });
       }
 
-      // Priority 2: User explicit proxy domain exceptions -> proxy + dns-remote
-      if (smartRouting.userProxyDomains.length > 0) {
+      // Priority 2: User explicit proxy domain exceptions (sorted longest-label-first) -> proxy + dns-remote
+      const sortedUserProxy: Array<string> = SmartRoutingRules.sortDomainsBySpecificity(smartRouting.userProxyDomains);
+      if (sortedUserProxy.length > 0) {
         routeRules.push({
-          domain_suffix: smartRouting.userProxyDomains.slice(),
+          domain_suffix: sortedUserProxy,
           outbound: 'proxy'
         });
         dnsRules.push({
-          domain_suffix: smartRouting.userProxyDomains.slice(),
+          domain_suffix: sortedUserProxy,
           action: 'route',
           server: 'dns-remote'
         });
@@ -731,188 +734,115 @@ export class ProfileConfigManager {
         server: 'dns-direct'
       });
 
-      // Priority 4A: Per-service dedicated node assignments emitted in exact canonical order
-      // (identical to SmartRoutingRules.evaluateTarget!) so shared CDN hosts like static.xx.fbcdn.net
-      // resolve to the EXACT same node in preview, sing-box routing, and sing-box DNS — including when
-      // one service explicitly pins the primary node ('proxy'/'dns-remote') and another pins an extra node.
+      // Priority 4: Unified specificity-ordered service rules (exact domain first, longest-label suffix first,
+      // then length DESC, pinned before unpinned, canonical serviceId ASC) — IDENTICAL to
+      // SmartRoutingRules.evaluateTarget! Merging only contiguous same-(kind, outbound, dns) entries
+      // guarantees google.com can NEVER preempt translate.google.com, photos.google.com, or translate.googleapis.com.
       const rawAssignments: Array<ServiceOutboundAssignment> = smartRouting.serviceOutboundAssignments !== undefined
         ? smartRouting.serviceOutboundAssignments
         : [];
-      const orderedAssignments: Array<ServiceOutboundAssignment> = SmartRoutingRules.orderServiceOutboundAssignments(rawAssignments);
-      const customAssignedServiceIds: Set<string> = new Set<string>();
-      const orderedBucketOutboundTags: Array<string> = [];
-      const orderedBucketDnsTags: Array<string> = [];
-      const orderedBucketServiceIds: Array<Array<string>> = [];
-
-      for (let i = 0; i < orderedAssignments.length; i++) {
-        const asg: ServiceOutboundAssignment = orderedAssignments[i];
-        let effOutboundTag: string = '';
-        let effDnsTag: string = '';
-        if (asg.profileId === profile.profileId) {
-          // Reuse primary 'proxy' outbound & 'dns-remote' server (zero duplicate outbound/DNS creation)
-          // while preserving this explicit assignment's exact Priority 4A slot!
-          effOutboundTag = 'proxy';
-          effDnsTag = 'dns-remote';
-        } else {
-          const extraEntry: ExtraOutboundProfileEntry | undefined = extraByProfileId.get(asg.profileId);
+      const rulePlan: CompiledServiceRulePlan = SmartRoutingRules.compileServiceRulePlan(
+        svcDoc,
+        smartRouting.enabledServiceIds,
+        rawAssignments,
+        profile.profileId,
+        (pid: string): ResolvedOutboundTags | null => {
+          const extraEntry: ExtraOutboundProfileEntry | undefined = extraByProfileId.get(pid);
           if (extraEntry === undefined) {
-            continue;
+            return null;
           }
-          effOutboundTag = extraEntry.outboundTag;
-          effDnsTag = extraEntry.dnsServerTag;
+          return {
+            outboundTag: extraEntry.outboundTag,
+            dnsServerTag: extraEntry.dnsServerTag
+          };
         }
-        customAssignedServiceIds.add(asg.serviceId);
-        // Group ONLY contiguous entries targeting the same (outboundTag, dnsServerTag) so relative order never shifts!
-        const lastIdx: number = orderedBucketOutboundTags.length - 1;
-        if (
-          lastIdx >= 0 &&
-          orderedBucketOutboundTags[lastIdx] === effOutboundTag &&
-          orderedBucketDnsTags[lastIdx] === effDnsTag
-        ) {
-          orderedBucketServiceIds[lastIdx].push(asg.serviceId);
-        } else {
-          orderedBucketOutboundTags.push(effOutboundTag);
-          orderedBucketDnsTags.push(effDnsTag);
-          orderedBucketServiceIds.push([asg.serviceId]);
-        }
-      }
+      );
 
-      for (let g = 0; g < orderedBucketServiceIds.length; g++) {
-        const outTag: string = orderedBucketOutboundTags[g];
-        const dnsTag: string = orderedBucketDnsTags[g];
-        const sids: Array<string> = orderedBucketServiceIds[g];
-        if (sids.length === 0) {
-          continue;
-        }
-        const nodeDomains: Array<string> = [];
-        const nodeSuffixes: Array<string> = [];
-        const nodeCidrs: Array<string> = [];
-        for (let s = 0; s < sids.length; s++) {
-          const item: ServiceRuleItem | null = SmartRoutingRules.findServiceItemById(svcDoc, sids[s]);
-          if (item === null) {
-            continue;
-          }
-          for (let d = 0; d < item.domains.length; d++) {
-            nodeDomains.push(item.domains[d]);
-          }
-          for (let f = 0; f < item.domainSuffixes.length; f++) {
-            nodeSuffixes.push(item.domainSuffixes[f]);
-          }
-          for (let c = 0; c < item.ipCidrs.length; c++) {
-            nodeCidrs.push(item.ipCidrs[c]);
+      if (!rulePlan.hasNonPrimaryOutbound) {
+        // Fast path when all services share primary 'proxy' / 'dns-remote': emit stable
+        // `lf-services-proxy` (domains/suffixes) and `lf-services-proxy-ip` (CIDRs only; never referenced by DNS).
+        const defDomains: Array<string> = [];
+        const defSuffixes: Array<string> = [];
+        for (let i = 0; i < rulePlan.domainRules.length; i++) {
+          if (rulePlan.domainRules[i].kind === 'domain') {
+            defDomains.push(rulePlan.domainRules[i].pattern);
+          } else {
+            defSuffixes.push(rulePlan.domainRules[i].pattern);
           }
         }
-        const normNodeDomains: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(nodeDomains, true);
-        const normNodeSuffixes: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(nodeSuffixes, true);
-        const normNodeCidrs: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(nodeCidrs, false);
-
-        if (normNodeDomains.length > 0 || normNodeSuffixes.length > 0) {
-          const nodeDomEntry: SingBoxHeadlessRuleEntry = {};
-          if (normNodeDomains.length > 0) {
-            nodeDomEntry.domain = normNodeDomains;
+        const defCidrs: Array<string> = [];
+        for (let i = 0; i < rulePlan.ipRules.length; i++) {
+          defCidrs.push(rulePlan.ipRules[i].pattern);
+        }
+        if (defDomains.length > 0 || defSuffixes.length > 0) {
+          const svcDomainEntry: SingBoxHeadlessRuleEntry = {};
+          if (defDomains.length > 0) {
+            svcDomainEntry.domain = defDomains;
           }
-          if (normNodeSuffixes.length > 0) {
-            nodeDomEntry.domain_suffix = normNodeSuffixes;
+          if (defSuffixes.length > 0) {
+            svcDomainEntry.domain_suffix = defSuffixes;
           }
-          const rsTag: string = `lf-svc-node-${g}`;
+          ruleSets.push({
+            type: 'inline',
+            tag: 'lf-services-proxy',
+            rules: [svcDomainEntry]
+          });
+          routeRules.push({
+            rule_set: ['lf-services-proxy'],
+            outbound: 'proxy'
+          });
+          dnsRules.push({
+            rule_set: ['lf-services-proxy'],
+            action: 'route',
+            server: 'dns-remote'
+          });
+        }
+        if (defCidrs.length > 0) {
+          ruleSets.push({
+            type: 'inline',
+            tag: 'lf-services-proxy-ip',
+            rules: [{ ip_cidr: defCidrs }]
+          });
+          routeRules.push({
+            rule_set: ['lf-services-proxy-ip'],
+            outbound: 'proxy'
+          });
+        }
+      } else {
+        for (let g = 0; g < rulePlan.domainBuckets.length; g++) {
+          const bucket: CompiledServiceRuleBucket = rulePlan.domainBuckets[g];
+          const entry: SingBoxHeadlessRuleEntry = bucket.kind === 'domain'
+            ? { domain: bucket.patterns.slice() }
+            : { domain_suffix: bucket.patterns.slice() };
+          const rsTag: string = `lf-svc-dom-${g}`;
           ruleSets.push({
             type: 'inline',
             tag: rsTag,
-            rules: [nodeDomEntry]
+            rules: [entry]
           });
           routeRules.push({
             rule_set: [rsTag],
-            outbound: outTag
+            outbound: bucket.outboundTag
           });
           dnsRules.push({
             rule_set: [rsTag],
             action: 'route',
-            server: dnsTag
+            server: bucket.dnsServerTag
           });
         }
-        if (normNodeCidrs.length > 0) {
-          const rsIpTag: string = `lf-svc-node-${g}-ip`;
+        for (let g = 0; g < rulePlan.ipBuckets.length; g++) {
+          const ipBucket: CompiledServiceRuleBucket = rulePlan.ipBuckets[g];
+          const rsIpTag: string = `lf-svc-ip-${g}`;
           ruleSets.push({
             type: 'inline',
             tag: rsIpTag,
-            rules: [{ ip_cidr: normNodeCidrs }]
+            rules: [{ ip_cidr: ipBucket.patterns.slice() }]
           });
           routeRules.push({
             rule_set: [rsIpTag],
-            outbound: outTag
+            outbound: ipBucket.outboundTag
           });
         }
-      }
-
-      // Priority 4B: Remaining enabled overseas services & shared dependencies (e.g. google_account_assets) -> primary proxy + dns-remote
-      // Split domain rule-set (`lf-services-proxy`) and IP rule-set (`lf-services-proxy-ip`) strictly
-      // so sing-box v1.14.9 DNS rules NEVER reference an ip_cidr rule-set!
-      const svcResolvedFull: ServiceSelectionResolution = SmartRoutingRules.resolveSelectedServices(
-        svcDoc,
-        smartRouting.enabledServiceIds
-      );
-      const defaultOnlyServiceIds: Array<string> = [];
-      for (let i = 0; i < svcResolvedFull.effectiveIds.length; i++) {
-        const effId: string = svcResolvedFull.effectiveIds[i];
-        if (!customAssignedServiceIds.has(effId)) {
-          defaultOnlyServiceIds.push(effId);
-        }
-      }
-      const defDomains: Array<string> = [];
-      const defSuffixes: Array<string> = [];
-      const defCidrs: Array<string> = [];
-      for (let i = 0; i < defaultOnlyServiceIds.length; i++) {
-        const item: ServiceRuleItem | null = SmartRoutingRules.findServiceItemById(svcDoc, defaultOnlyServiceIds[i]);
-        if (item === null) {
-          continue;
-        }
-        for (let d = 0; d < item.domains.length; d++) {
-          defDomains.push(item.domains[d]);
-        }
-        for (let f = 0; f < item.domainSuffixes.length; f++) {
-          defSuffixes.push(item.domainSuffixes[f]);
-        }
-        for (let c = 0; c < item.ipCidrs.length; c++) {
-          defCidrs.push(item.ipCidrs[c]);
-        }
-      }
-      const normDefDomains: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(defDomains, true);
-      const normDefSuffixes: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(defSuffixes, true);
-      const normDefCidrs: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(defCidrs, false);
-
-      if (normDefDomains.length > 0 || normDefSuffixes.length > 0) {
-        const svcDomainEntry: SingBoxHeadlessRuleEntry = {};
-        if (normDefDomains.length > 0) {
-          svcDomainEntry.domain = normDefDomains;
-        }
-        if (normDefSuffixes.length > 0) {
-          svcDomainEntry.domain_suffix = normDefSuffixes;
-        }
-        ruleSets.push({
-          type: 'inline',
-          tag: 'lf-services-proxy',
-          rules: [svcDomainEntry]
-        });
-        routeRules.push({
-          rule_set: ['lf-services-proxy'],
-          outbound: 'proxy'
-        });
-        dnsRules.push({
-          rule_set: ['lf-services-proxy'],
-          action: 'route',
-          server: 'dns-remote'
-        });
-      }
-      if (normDefCidrs.length > 0) {
-        ruleSets.push({
-          type: 'inline',
-          tag: 'lf-services-proxy-ip',
-          rules: [{ ip_cidr: normDefCidrs }]
-        });
-        routeRules.push({
-          rule_set: ['lf-services-proxy-ip'],
-          outbound: 'proxy'
-        });
       }
 
       // Priority 5: Domestic CN domains & CN IPv4+IPv6 -> direct + dns-direct

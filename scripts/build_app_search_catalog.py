@@ -25,11 +25,13 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_CANDIDATES = REPO_ROOT / "docs" / "stage2-app-search-candidates.json"
 SRC_SUPPLEMENT = REPO_ROOT / "third_party" / "catalog" / "overseas-app-catalog-supplement.json"
+SRC_PRESETS = REPO_ROOT / "third_party" / "catalog" / "LinkFlow-HarmonyOS-presets.json"
 SRC_SERVICE_GROUPS = REPO_ROOT / "app" / "entry" / "src" / "main" / "resources" / "rawfile" / "rules" / "service_groups.json"
 OUT_RAWFILE = REPO_ROOT / "app" / "entry" / "src" / "main" / "resources" / "rawfile" / "rules" / "app_search_catalog.json"
+OUT_PRESETS_MANIFEST = REPO_ROOT / "app" / "entry" / "src" / "main" / "resources" / "rawfile" / "rules" / "harmonyos_presets_manifest.json"
 OUT_ETS = REPO_ROOT / "app" / "entry" / "src" / "main" / "ets" / "core" / "AppSearchCatalogData.ets"
 
-CATALOG_VERSION = "2026.12.18-r3"
+CATALOG_VERSION = "2026.12.18-r4"
 
 # Explicit pinyin full + initials for Chinese/mixed names so offline search works cleanly without external libraries.
 PINYIN_MAP: dict[str, tuple[str, str]] = {
@@ -466,7 +468,17 @@ def build_catalog() -> dict:
         linked = list(se.get("linkedServiceIds", []))
         for sid in linked:
             assert sid in valid_service_ids, f"Supplementary candidate '{name}' links unknown serviceId '{sid}'"
-        out_entries.append({
+        variant_override = se.get("variantType", "").strip() if isinstance(se.get("variantType"), str) else ""
+        if variant_override:
+            assert variant_override in ("native_app", "web_service", "shared_container"), (
+                f"Supplementary candidate '{name}' uses invalid variantType '{variant_override}'"
+            )
+            variant = variant_override
+        else:
+            variant = "web_service" if linked else "native_app"
+        clue_bundle = se.get("thirdPartyClueBundleName", "").strip() if isinstance(se.get("thirdPartyClueBundleName"), str) else ""
+        clue_source = se.get("clueSourceZh", "").strip() if isinstance(se.get("clueSourceZh"), str) else ""
+        entry_obj = {
             "stableId": make_stable_id(next_idx, name, py_full),
             "name": name,
             "category": cat,
@@ -476,31 +488,350 @@ def build_catalog() -> dict:
             "priorityBatch": int(se.get("priorityBatch", 2)),
             "iconKey": se.get("iconKey", "app_generic"),
             "developerZh": se.get("developerZh", cat),
-            "variantType": "web_service" if linked else "native_app",
+            "variantType": variant,
             "identityStatus": "unverified_candidate",
             "verifiedBundleName": "",
-            "identitySourceZh": "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
+            "identitySourceZh": clue_source if clue_source else "尚未在授权 HarmonyOS 7.0 真机核验真实 bundleName",
             "linkedServiceIds": linked,
             "hasCnOverlapRisk": False,
             "disambiguationNoteZh": se.get(
                 "disambiguationNoteZh",
                 f"仅针对“{name}”单项；不自动联动同厂商其他应用或共享容器。"
             ),
-        })
+        }
+        if clue_bundle:
+            entry_obj["thirdPartyClueBundleName"] = clue_bundle
+            entry_obj["clueSourceZh"] = clue_source if clue_source else "仅来自第三方线索，尚未获厂商或授权真机核实。"
+        out_entries.append(entry_obj)
         next_idx += 1
 
+    # Merge 157 versioned HarmonyOS phone presets (strictly data-only; NEVER auto-verifies or expands VPN scope!)
+    presets_doc = json.loads(SRC_PRESETS.read_text(encoding="utf-8"))
+    preset_apps: list[dict] = presets_doc["apps"]
+    assert len(preset_apps) == 157, f"Expected 157 preset apps, got {len(preset_apps)}"
+    exact_bundles = [p["bundleName"] for p in preset_apps]
+    assert len(set(exact_bundles)) == 157, "Preset bundleNames must be 157 unique exact strings"
+    preset_alias_total = sum(len(p.get("aliases", [])) for p in preset_apps)
+    assert preset_alias_total == 246, f"Expected 246 preset aliases, got {preset_alias_total}"
+    huawei_doc_count = sum(1 for p in preset_apps if p.get("evidenceLevel") == "华为公开文档")
+    third_party_count = sum(1 for p in preset_apps if p.get("evidenceLevel") == "第三方候选")
+    assert huawei_doc_count == 89, f"Expected 89 华为公开文档 records, got {huawei_doc_count}"
+    assert third_party_count == 68, f"Expected 68 第三方候选 records, got {third_party_count}"
+
+    PRESET_OVERLAP_MAP: dict[str, str] = {
+        "hmos_com_easy_hmos_abroad": "cand_132_chujingyi",
+        "hmos_com_droi_tong": "cand_133_zhuoyitong",
+    }
+    PRESET_CATEGORY_MAP: dict[str, str] = {
+        "即时通讯": "即时通讯",
+        "影音与直播": "影音与直播",
+        "购物与生活": "购物与生活",
+        "游戏与资讯": "游戏与资讯",
+        "地图与出行": "地图与出行",
+        "浏览器与邮箱": "浏览器与邮箱",
+        "社交与社区": "社交与社区",
+        "音乐与阅读": "音乐与阅读",
+        "协作与会议": "协作与会议",
+        "AI 与搜索": "AI 与搜索",
+        "文件与云服务": "文件与云服务",
+        "开发与工具": "开发与工具",
+        "原生应用": "开发与工具",
+        "华为系统应用": "开发与工具",
+        "兼容平台宿主": "开发与工具",
+        "工具": "开发与工具",
+        "音乐": "音乐与阅读",
+        "办公软件": "协作与会议",
+        "通讯": "即时通讯",
+        "旅游": "地图与出行",
+        "本地生活": "购物与生活",
+        "银行": "购物与生活",
+        "图像美化": "影音与直播",
+        "汽车资讯": "游戏与资讯",
+        "短视频": "影音与直播",
+        "视频": "影音与直播",
+        "电影票": "购物与生活",
+        "招聘": "协作与会议",
+        "外卖": "购物与生活",
+        "浏览器": "浏览器与邮箱",
+        "直播": "影音与直播",
+        "K歌": "音乐与阅读",
+        "用车": "地图与出行",
+        "运动": "购物与生活",
+        "翻译": "开发与工具",
+        "射击": "游戏与资讯",
+        "斗地主": "游戏与资讯",
+        "大小": "游戏与资讯",
+        "赛车": "游戏与资讯",
+    }
+    PRESET_PINYIN_MAP: dict[str, tuple[str, str]] = {
+        "中国农业银行": ("zhongguonongyeyinhang", "zgnyyh"),
+        "中国建设银行": ("zhongguojiansheyinhang", "zgjsyh"),
+        "西瓜视频": ("xiguashipin", "xgsp"),
+        "中国工商银行": ("zhongguogongshangyinhang", "zggsyh"),
+        "交管12123": ("jiaoguan12123", "jg12123"),
+        "唯品会": ("weipinhui", "wph"),
+        "阿里巴巴": ("alibaba", "albb"),
+        "红果免费短剧": ("hongguomianfeiduanju", "hgmfdj"),
+        "去哪儿旅行": ("qunaerlvxing", "qnelx"),
+        "中国银行": ("zhongguoyinhang", "zgyh"),
+        "剪映": ("jianying", "jy"),
+        "得物": ("dewu", "dw"),
+        "开心消消乐": ("kaixinxiaoxiaole", "kxxxl"),
+        "金铲铲之战": ("jinchanchanzhizhan", "jcczz"),
+        "地铁跑酷": ("ditiepaoku", "dtpk"),
+        "智慧生活": ("zhihuishenghuo", "zhsh"),
+        "计算器": ("jisuanqi", "jsq"),
+        "日历": ("rili", "rl"),
+        "相机": ("xiangji", "xj"),
+        "时钟": ("shizhong", "sz"),
+        "云空间": ("yunkongjian", "ykj"),
+        "文件管理": ("wenjianguanli", "wjgl"),
+        "运动健康": ("yundongjiankang", "ydjk"),
+        "天际通": ("tianjitong", "tjt"),
+        "畅连": ("changlian", "cl"),
+        "备忘录": ("beiwanglu", "bwl"),
+        "图库": ("tuku", "tk"),
+        "玩机技巧": ("wanjijiqiao", "wjjq"),
+        "华为商城": ("huaweishangcheng", "hwsc"),
+        "华为钱包": ("huaweiqianbao", "hwqb"),
+        "华为应用市场": ("huaweiyingyongshichang", "hwyysc"),
+        "华为阅读": ("huaweiyuedu", "hwyd"),
+        "指南针": ("zhinanzhen", "znz"),
+        "游戏中心": ("youxizhongxin", "yxzx"),
+        "华为视频": ("huaweishipin", "hwsp"),
+        "华为音乐": ("huaweiyinyue", "hwyy"),
+        "主题": ("zhuti", "zt"),
+        "天气": ("tianqi", "tq"),
+        "手机克隆": ("shoujikelong", "sjkl"),
+        "电子邮件": ("dianziyoujian", "dzyj"),
+        "我的华为": ("wodehuawei", "wdhw"),
+        "遥控器": ("yaokongqi", "ykq"),
+        "录音机": ("luyinji", "lyj"),
+        "小游戏": ("xiaoyouxi", "xyx"),
+        "小艺": ("xiaoyi", "xy"),
+        "华为笔记": ("huaweibiji", "hwbj"),
+        "WeLink": ("welink", "wl"),
+        "酷安": ("kuan", "ka"),
+        "汽水音乐": ("qishuiyinyue", "qsyy"),
+        "扫描全能王": ("saomiaoquannengwang", "smqnw"),
+        "企查查": ("qichacha", "qcc"),
+        "七猫免费小说": ("qimaomianfeixiaoshuo", "qmmfxs"),
+        "小黑盒": ("xiaoheihe", "xhh"),
+        "千问办公": ("qianwenbangong", "qwbg"),
+        "天眼查": ("tianyancha", "tyc"),
+        "国家反诈中心": ("guojiafanzhazhongxin", "gjfzzx"),
+        "中国移动": ("zhongguoyidong", "zgyd"),
+        "同程旅行": ("tongchenglvxing", "tclx"),
+        "个人所得税": ("gerensuodeshui", "grsds"),
+        "58同城": ("58tongcheng", "58tc"),
+        "邮储银行": ("youchuyinhang", "ycyh"),
+        "中国电信": ("zhongguodianxin", "zgdx"),
+        "美图秀秀": ("meituxiuxiu", "mtxx"),
+        "中国联通": ("zhongguoliantong", "zglt"),
+        "招商银行": ("zhaoshangyinhang", "zsyh"),
+        "迅雷": ("xunlei", "xl"),
+        "懂车帝": ("dongchedi", "dcd"),
+        "抖音极速版": ("douyinjisuban", "dyjsb"),
+        "芒果TV": ("mangguotv", "mgtv"),
+        "大麦": ("damai", "dm"),
+        "BOSS直聘": ("bosszhipin", "bosszp"),
+        "美团外卖": ("meituanwaimai", "mtwm"),
+        "菜鸟": ("cainiao", "cn"),
+        "交通银行": ("jiaotongyinhang", "jtyh"),
+        "央视频": ("yangshipin", "ysp"),
+        "悟空浏览器": ("wukongliulanqi", "wkllq"),
+        "咪咕视频": ("migushipin", "mgsp"),
+        "全民K歌": ("quanminkge", "qmkg"),
+        "哈啰": ("haluo", "hl"),
+        "顺丰速运": ("shunfengsuyun", "sfsy"),
+        "Keep": ("keep", "keep"),
+        "网易有道词典": ("wangyiyoudaocidian", "wyydcd"),
+        "虎牙直播": ("huyazhibo", "hyzb"),
+        "WorkBuddy": ("workbuddy", "wb"),
+        "360浏览器": ("360liulanqi", "360llq"),
+        "百度文库": ("baiduwenku", "bdwk"),
+        "有道翻译官": ("youdaofanyiguan", "ydfyg"),
+        "三角洲行动": ("sanjiaozhouxingdong", "sjzxd"),
+        "欢乐斗地主": ("huanledoudizhu", "hlddz"),
+        "英雄联盟手游": ("yingxionglianmengshouyou", "yxlmsy"),
+        "QQ飞车": ("qqfeiche", "qqfc"),
+        "猫途鹰": ("maotuying", "mty"),
+        "飞连": ("feilian", "fl"),
+    }
+    PRESET_DISAMBIGUATION: dict[str, str] = {
+        "Keep": "国内健身应用 Keep（com.gotokeep.hm.keep），严格区别于 Google Keep 笔记，不自动联动。",
+        "抖音极速版": "国内抖音极速版，严格区别于标准版抖音与海外版 TikTok，不自动联动。",
+        "QQ飞车": "独立游戏客户端，不联动 QQ、QQ音乐、QQ浏览器 或 QQ邮箱。",
+        "美团外卖": "独立外卖应用，区别于美团主客户端。",
+        "淘宝闪购": "与旧名“饿了么”共用 cand_098_eleme（me.ele.eleme），不联动淘宝主客户端。",
+        "出境易": "兼容平台宿主（含别名“出镜易”），排除同名元服务、安卓包与桌面快捷方式；识别宿主不能推定全部子应用均走代理。",
+        "卓易通": "兼容平台宿主（独立适配，不与出境易混用），排除同名元服务、安卓包与桌面快捷方式；识别宿主不能推定全部子应用均走代理。",
+    }
+
+    by_id: dict[str, dict] = {item["stableId"]: item for item in out_entries}
+    merged_cand_count = 0
+    merged_overlap_count = 0
+    added_preset_count = 0
+    documented_probe_entries: list[dict] = []
+    project_review_entries: list[dict] = []
+
+    for p in preset_apps:
+        p_sid = p["stableId"].strip()
+        p_bundle = p["bundleName"].strip()
+        p_name = p["name"].strip()
+        p_role = p.get("role", "原生应用").strip()
+        p_cat = p.get("category", "工具").strip()
+        p_evidence = p.get("evidenceLevel", "第三方候选").strip()
+        p_sources = list(p.get("sources", []))
+        p_market = p.get("marketAppId", "").strip()
+        p_doc_url = p.get("documentedProbeUrl", "").strip()
+        p_probe_src = p.get("probeSource", "").strip()
+        p_review_schemes = list(p.get("projectSchemesForReview", []))
+        p_aliases = list(p.get("aliases", []))
+
+        assert p.get("defaultSelected", False) is False, f"Preset must NEVER defaultSelected=True: {p_name}"
+        assert p.get("initialPresence", "unknown") == "unknown", f"Preset initialPresence must be unknown: {p_name}"
+        if p_market:
+            assert p_market != p_bundle, f"marketAppId must not equal bundleName for {p_name}"
+
+        if p_doc_url:
+            documented_probe_entries.append({
+                "stableId": PRESET_OVERLAP_MAP.get(p_sid, p_sid),
+                "name": p_name,
+                "bundleName": p_bundle,
+                "documentedProbeUrl": p_doc_url,
+                "probeSource": p_probe_src,
+            })
+        if p_review_schemes:
+            project_review_entries.append({
+                "stableId": PRESET_OVERLAP_MAP.get(p_sid, p_sid),
+                "name": p_name,
+                "bundleName": p_bundle,
+                "projectSchemesForReview": p_review_schemes,
+            })
+
+        target_id = p_sid if p_sid in by_id else PRESET_OVERLAP_MAP.get(p_sid, "")
+        if target_id and target_id in by_id:
+            existing = by_id[target_id]
+            extra_names = [p_name] if p_name.lower() != existing["name"].lower() else []
+            existing["aliases"] = merge_unique_aliases(existing["aliases"], extra_names + p_aliases)
+            existing["presetStableId"] = p_sid
+            existing["presetBundleName"] = p_bundle
+            existing["presetRole"] = p_role
+            existing["presetCategory"] = p_cat
+            existing["evidenceLevel"] = p_evidence
+            existing["presetSources"] = p_sources
+            if p_market:
+                existing["marketAppId"] = p_market
+            if p_doc_url:
+                existing["documentedProbeUrl"] = p_doc_url
+                existing["probeSource"] = p_probe_src
+            if p_review_schemes:
+                existing["projectSchemesForReview"] = p_review_schemes
+            if target_id == "cand_098_eleme":
+                existing["disambiguationNoteZh"] = "旧名“饿了么”与新名“淘宝闪购”共用 cand_098_eleme（me.ele.eleme），不联动淘宝主客户端。"
+            elif target_id == "cand_133_zhuoyitong":
+                existing["identitySourceZh"] = "华为公开系统图标文档已收录 com.droi.tong；本机安装、独立授权及子应用隔离仍需另行核实。"
+                existing["disambiguationNoteZh"] = PRESET_DISAMBIGUATION["卓易通"]
+            elif target_id == "cand_132_chujingyi":
+                existing["identitySourceZh"] = "com.easy.hmos.abroad 仅来自第三方候选资料；本机安装、独立授权及子应用隔离仍需另行核实。"
+                existing["disambiguationNoteZh"] = PRESET_DISAMBIGUATION["出境易"]
+            if p_sid in PRESET_OVERLAP_MAP:
+                merged_overlap_count += 1
+            else:
+                merged_cand_count += 1
+            continue
+
+        assert p_name in PRESET_PINYIN_MAP, f"Missing pinyin mapping for new preset '{p_name}'"
+        py_full, py_init = PRESET_PINYIN_MAP[p_name]
+        mapped_cat = PRESET_CATEGORY_MAP.get(p_cat, "开发与工具")
+        variant = "shared_container" if p_role in ("浏览器", "兼容平台宿主") else "native_app"
+        is_domestic = p_name not in ("WeLink", "WorkBuddy", "猫途鹰")
+        new_obj = {
+            "stableId": p_sid,
+            "name": p_name,
+            "category": mapped_cat,
+            "aliases": merge_unique_aliases(p_aliases, []),
+            "pinyinFull": py_full,
+            "pinyinInitials": py_init,
+            "priorityBatch": 2,
+            "iconKey": "app_generic",
+            "developerZh": f"{p_role} · {p_evidence}",
+            "variantType": variant,
+            "identityStatus": "unverified_candidate",
+            "verifiedBundleName": "",
+            "presetStableId": p_sid,
+            "presetBundleName": p_bundle,
+            "presetRole": p_role,
+            "presetCategory": p_cat,
+            "evidenceLevel": p_evidence,
+            "presetSources": p_sources,
+            "identitySourceZh": (
+                f"华为公开文档已收录（{p_bundle}）；本机安装状态与实际流量仍待核验"
+                if p_evidence == "华为公开文档"
+                else f"第三方候选资料收录（{p_bundle}）；本机安装状态与实际流量仍待核验"
+            ),
+            "linkedServiceIds": [],
+            "hasCnOverlapRisk": is_domestic,
+            "disambiguationNoteZh": PRESET_DISAMBIGUATION.get(
+                p_name,
+                f"仅针对“{p_name}”单项预设；不自动联动同厂商其他应用、元服务或桌面快捷方式。"
+            ),
+        }
+        if p_market:
+            new_obj["marketAppId"] = p_market
+        if p_doc_url:
+            new_obj["documentedProbeUrl"] = p_doc_url
+            new_obj["probeSource"] = p_probe_src
+        if p_review_schemes:
+            new_obj["projectSchemesForReview"] = p_review_schemes
+        out_entries.append(new_obj)
+        by_id[p_sid] = new_obj
+        added_preset_count += 1
+
+    assert merged_cand_count == 62, f"Expected 62 cand_ merges, got {merged_cand_count}"
+    assert merged_overlap_count == 2, f"Expected 2 container overlap merges, got {merged_overlap_count}"
+    assert added_preset_count == 93, f"Expected 93 new hmos_ additions, got {added_preset_count}"
     assert len(categories_ordered) == 12, f"Expected 12 categories, got {len(categories_ordered)}"
+
     combined_sha256 = hashlib.sha256(
         SRC_CANDIDATES.read_bytes() + b"\n" + SRC_SUPPLEMENT.read_bytes()
+        + b"\n" + SRC_PRESETS.read_bytes()
         + b"\n" + json.dumps(NATIVE_REFERENCE_BUNDLES, sort_keys=True).encode("utf-8")
     ).hexdigest()
     total_aliases = sum(len(item["aliases"]) for item in out_entries)
     linked_count = sum(1 for item in out_entries if len(item["linkedServiceIds"]) > 0)
 
+    manifest = {
+        "schemaVersion": 1,
+        "catalogVersion": CATALOG_VERSION,
+        "presetSourceFile": "third_party/catalog/LinkFlow-HarmonyOS-presets.json",
+        "presetSourceSha256": hashlib.sha256(SRC_PRESETS.read_bytes()).hexdigest(),
+        "totalRead": len(preset_apps),
+        "uniqueBundleCount": len(set(exact_bundles)),
+        "presetAliasCount": preset_alias_total,
+        "mixedCaseBundleNames": sorted([b for b in exact_bundles if b != b.lower()]),
+        "byEvidence": {
+            "华为公开文档": huawei_doc_count,
+            "第三方候选": third_party_count,
+        },
+        "mergedExistingCandIds": merged_cand_count,
+        "mergedContainerOverlaps": merged_overlap_count,
+        "addedNewEntries": added_preset_count,
+        "marketAppIdMetadataOnlyCount": sum(1 for p in preset_apps if p.get("marketAppId")),
+        "defaultSelectedCount": 0,
+        "initialPresenceAllUnknown": True,
+        "documentedProbeUrlCount": len(documented_probe_entries),
+        "documentedProbeUrls": documented_probe_entries,
+        "projectSchemesForReviewCount": len(project_review_entries),
+        "nonAutoDetectableCount": len(preset_apps) - len(project_review_entries),
+        "noteZh": "presetBundleName 仅供搜索与身份参考，marketAppId 绝不用于 VPN；非空包名或单次布尔命中绝不自动升格为 device_verified。",
+    }
+
     return {
         "schemaVersion": 1,
         "catalogVersion": CATALOG_VERSION,
-        "sourceDoc": "docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json + NATIVE_REFERENCE_BUNDLES",
+        "sourceDoc": "docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json + third_party/catalog/LinkFlow-HarmonyOS-presets.json + NATIVE_REFERENCE_BUNDLES",
         "sourceSha256": combined_sha256,
         "baseCandidateCount": 120,
         "baseAliasCount": base_alias_count,
@@ -508,15 +839,18 @@ def build_catalog() -> dict:
         "categoryCount": len(categories_ordered),
         "aliasCount": total_aliases,
         "linkedWebsiteServiceCount": linked_count,
+        "presetMergedCount": merged_cand_count + merged_overlap_count,
+        "presetAddedCount": added_preset_count,
         "categories": categories_ordered,
         "entries": out_entries,
         "exactMatchExamples": examples,
-    }
+    }, manifest
 
 
 def render_ets(doc: dict) -> str:
     lines: list[str] = [
-        "// AUTO-GENERATED from docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json + NATIVE_REFERENCE_BUNDLES",
+        "// AUTO-GENERATED from docs/stage2-app-search-candidates.json + third_party/catalog/overseas-app-catalog-supplement.json",
+        "// + third_party/catalog/LinkFlow-HarmonyOS-presets.json + NATIVE_REFERENCE_BUNDLES",
         "// by scripts/build_app_search_catalog.py. DO NOT EDIT BY HAND.",
         "",
         "export type CatalogVariantType = 'native_app' | 'web_service' | 'shared_container';",
@@ -536,6 +870,18 @@ def render_ets(doc: dict) -> str:
         "  identityStatus: CatalogIdentityStatus;",
         "  verifiedBundleName: string;",
         "  referenceBundleName?: string;",
+        "  thirdPartyClueBundleName?: string;",
+        "  clueSourceZh?: string;",
+        "  presetStableId?: string;",
+        "  presetBundleName?: string;",
+        "  presetRole?: string;",
+        "  presetCategory?: string;",
+        "  evidenceLevel?: string;",
+        "  presetSources?: Array<string>;",
+        "  marketAppId?: string;",
+        "  documentedProbeUrl?: string;",
+        "  probeSource?: string;",
+        "  projectSchemesForReview?: Array<string>;",
         "  identitySourceZh: string;",
         "  linkedServiceIds: Array<string>;",
         "  hasCnOverlapRisk: boolean;",
@@ -563,8 +909,23 @@ def render_ets(doc: dict) -> str:
         lines.append(f"      variantType: {json.dumps(item['variantType'], ensure_ascii=False)},")
         lines.append(f"      identityStatus: {json.dumps(item['identityStatus'], ensure_ascii=False)},")
         lines.append(f"      verifiedBundleName: {json.dumps(item['verifiedBundleName'], ensure_ascii=False)},")
-        if "referenceBundleName" in item:
-            lines.append(f"      referenceBundleName: {json.dumps(item['referenceBundleName'])},")
+        for opt_key in (
+            "referenceBundleName",
+            "thirdPartyClueBundleName",
+            "clueSourceZh",
+            "presetStableId",
+            "presetBundleName",
+            "presetRole",
+            "presetCategory",
+            "evidenceLevel",
+            "presetSources",
+            "marketAppId",
+            "documentedProbeUrl",
+            "probeSource",
+            "projectSchemesForReview",
+        ):
+            if opt_key in item:
+                lines.append(f"      {opt_key}: {json.dumps(item[opt_key], ensure_ascii=False)},")
         lines.append(f"      identitySourceZh: {json.dumps(item['identitySourceZh'], ensure_ascii=False)},")
         lines.append(f"      linkedServiceIds: {json.dumps(item['linkedServiceIds'], ensure_ascii=False)},")
         lines.append(f"      hasCnOverlapRisk: {'true' if item['hasCnOverlapRisk'] else 'false'},")
@@ -579,23 +940,26 @@ def render_ets(doc: dict) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build or verify LinkFlow offline App Search Catalog")
-    parser.add_argument("--verify", action="store_true", help="Verify generated catalog & ArkTS parity without overwriting")
+    parser.add_argument("--verify", action="store_true", help="Verify generated catalog, preset manifest & ArkTS parity without overwriting")
     args = parser.parse_args()
 
-    doc = build_catalog()
+    doc, manifest = build_catalog()
     expected_json = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
+    expected_manifest = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
     expected_ets = render_ets(doc)
 
     if args.verify:
         errors: list[str] = []
         if not OUT_RAWFILE.is_file() or OUT_RAWFILE.read_text(encoding="utf-8") != expected_json:
             errors.append(f"{OUT_RAWFILE} is missing or out of sync with catalog sources")
+        if not OUT_PRESETS_MANIFEST.is_file() or OUT_PRESETS_MANIFEST.read_text(encoding="utf-8") != expected_manifest:
+            errors.append(f"{OUT_PRESETS_MANIFEST} is missing or out of sync with preset source")
         if not OUT_ETS.is_file() or OUT_ETS.read_text(encoding="utf-8") != expected_ets:
             errors.append(f"{OUT_ETS} is missing or out of sync with catalog sources")
         references = {i["name"]: i["referenceBundleName"] for i in doc["entries"] if "referenceBundleName" in i}
         if references != NATIVE_REFERENCE_BUNDLES or len(set(references.values())) != len(references):
             errors.append("Missing or ambiguous native reference mapping")
-        # Guarantee ZERO guessed Android package names!
+        # Guarantee ZERO guessed Android packages, ZERO clue/preset auto-promotion to device_verified, and marketAppId isolation!
         for item in doc["entries"]:
             b = item["verifiedBundleName"]
             if item["identityStatus"] == "device_verified":
@@ -603,6 +967,10 @@ def main() -> int:
                     errors.append(f"Unexpected unverified bundle marked device_verified: {item['name']} -> {b}")
             elif b != "":
                 errors.append(f"Unverified candidate must have empty verifiedBundleName: {item['name']} -> {b}")
+            if item.get("thirdPartyClueBundleName") and (item["identityStatus"] == "device_verified" or b != "" or "referenceBundleName" in item):
+                errors.append(f"Clue-only entry must never be promoted to verified/reference: {item['name']}")
+            if item.get("marketAppId") and item.get("marketAppId") in (b, item.get("presetBundleName", ""), item.get("referenceBundleName", "")):
+                errors.append(f"marketAppId must never be used as bundleName: {item['name']}")
         if errors:
             print("APP SEARCH CATALOG VERIFICATION FAILED:")
             for e in errors:
@@ -610,19 +978,22 @@ def main() -> int:
             return 1
         print(
             f"APP SEARCH CATALOG VERIFIED: {doc['categoryCount']} categories, "
-            f"{doc['candidateCount']} candidates (120 base + {doc['candidateCount'] - 120} overseas), "
+            f"{doc['candidateCount']} candidates (120 base + 13 overseas/container + {manifest['addedNewEntries']} new hmos_), "
             f"{doc['aliasCount']} aliases, {doc['linkedWebsiteServiceCount']} website-linked, "
-            f"{len(doc['exactMatchExamples'])} examples, 1 device_verified bundle, {len(references)} opt-in native references, 0 guessed Android packages."
+            f"{manifest['totalRead']} presets merged ({manifest['mergedExistingCandIds']} cand_ + {manifest['mergedContainerOverlaps']} container + {manifest['addedNewEntries']} new), "
+            f"{manifest['documentedProbeUrlCount']} documentedProbeUrls, 1 device_verified bundle, {len(references)} opt-in native references, 0 guessed Android packages."
         )
         return 0
 
     OUT_RAWFILE.parent.mkdir(parents=True, exist_ok=True)
     OUT_RAWFILE.write_text(expected_json, encoding="utf-8")
+    OUT_PRESETS_MANIFEST.write_text(expected_manifest, encoding="utf-8")
     OUT_ETS.write_text(expected_ets, encoding="utf-8")
     print(
         f"GENERATED APP SEARCH CATALOG ({doc['catalogVersion']}): "
         f"{doc['categoryCount']} categories, {doc['candidateCount']} candidates, "
-        f"{doc['aliasCount']} aliases, {doc['linkedWebsiteServiceCount']} website-linked."
+        f"{doc['aliasCount']} aliases, {doc['linkedWebsiteServiceCount']} website-linked, "
+        f"{manifest['totalRead']} presets integrated."
     )
     return 0
 

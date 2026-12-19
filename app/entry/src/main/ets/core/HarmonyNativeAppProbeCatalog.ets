@@ -1,6 +1,15 @@
 import type { PresetCategoryId } from '../common/PresetCatalog';
-import type { DiscoveredNativeApp, VerifiedAppIdentityRecord } from './SplitTunnelStore';
+import type { VerifiedAppIdentityRecord } from './AppSearchEngine';
+import type { DiscoveredNativeApp } from './SplitTunnelStore';
 import { DEFAULT_CONSERVATIVE_BUNDLE } from './SplitTunnelStore';
+
+export type VisibilityEntryStatus = 'entry_reachable' | 'not_found' | 'query_failed' | 'no_probe';
+
+export type ProbeEvidenceKind =
+  | 'vendor_documented_url'
+  | 'vendor_documented_scheme'
+  | 'project_review_clue'
+  | 'none';
 
 export interface HarmonyAppProbeSpec {
   stableId: string;
@@ -8,7 +17,13 @@ export interface HarmonyAppProbeSpec {
   category: PresetCategoryId;
   bundleName: string;
   iconKey: string;
+  /** Vendor/Huawei documented full URLs tried verbatim BEFORE generic scheme:// checks. */
+  documentedProbeUrls?: Array<string>;
   probeSchemes: Array<string>;
+  probeEvidenceKind?: ProbeEvidenceKind;
+  probeSourceUrl?: string;
+  /** Only true for previously HDC/device-verified native references (never for raw preset/clue entries). */
+  trustedForOptInProbe?: boolean;
   isSharedContainer: boolean;
   sourceNoteZh: string;
 }
@@ -21,8 +36,20 @@ export interface ProbedAppPresenceItem {
   iconKey: string;
   installedOnDevice: boolean;
   hasVerifiedBundle: boolean;
+  canIndependentlySplit?: boolean;
   isSharedContainer: boolean;
+  entryStatus: VisibilityEntryStatus;
+  probeEvidenceKind?: ProbeEvidenceKind;
+  matchedProbeUrl?: string;
+  probeSourceUrl?: string;
   sourceNoteZh: string;
+}
+
+export interface SingleSpecProbeOutput {
+  presence: ProbedAppPresenceItem;
+  verifiedIdentity: VerifiedAppIdentityRecord | null;
+  discoveredApp: DiscoveredNativeApp | null;
+  probedSchemeCount: number;
 }
 
 export interface HarmonyAppProbeResult {
@@ -38,21 +65,26 @@ export interface HarmonyAppProbeResult {
  * Pure, testable HarmonyOS NEXT / HarmonyOS 7.0 (API 26) lawful app-visibility probe registry.
  *
  * Design & Compliance Guarantees:
- * - Uses ONLY public module.json5 `querySchemes` (total <= 50, well within API 26 limit) +
- *   `bundleManager.canOpenLink(scheme://)` — zero privileged permissions (`GET_BUNDLE_INFO_PRIVILEGED`,
- *   `GET_INSTALLED_BUNDLE_LIST`, `MANAGE_VPN` are strictly forbidden).
+ * - Uses ONLY public module.json5 `querySchemes` (active conservative cap 50; API 21+ doc ceiling 200 pending
+ *   DevEco Studio 26 SDK verification) + `bundleManager.canOpenLink(scheme://)` — zero privileged permissions
+ *   (`GET_BUNDLE_INFO_PRIVILEGED`, `GET_INSTALLED_BUNDLE_LIST`, `MANAGE_VPN` are strictly forbidden).
  * - Uses ONLY HarmonyOS NEXT official bundleNames cross-verified against official Tencent/Huawei SDK docs
  *   and real HarmonyOS NEXT device scans (NEVER guesses Android package names such as com.tencent.mm,
  *   com.tencent.mobileqq, com.whatsapp, or com.twitter.android).
- * - Overseas presence probes intentionally keep `bundleName: ''` so they detect on-device installation
- *   presence honestly (to highlight installed apps and populate "当前走代理的 App" in whole-device App mode)
- *   WITHOUT ever injecting guessed Android packages into HarmonyOS VpnConfig.
- * - NEVER fabricates installed status: an app is marked installed ONLY when the device's own
+ * - Compatibility container presets (出境易 / 卓易通) have empty `bundleName` and empty `probeSchemes`
+ *   so they report structured `no_probe` instead of relying on third-party clues or guessed schemes.
+ * - Overseas presence probes intentionally keep `bundleName: ''` so they detect on-device entry reachability
+ *   honestly WITHOUT ever injecting guessed Android packages into HarmonyOS VpnConfig.
+ * - NEVER fabricates installed status: an app is marked `entry_reachable` ONLY when the device's own
  *   `canOpenLink` returns `true` for that app's dedicated public scheme (plus verified system Huawei Browser).
+ * - Distinguishes `entry_reachable`, `not_found`, `query_failed`, and `no_probe` cleanly.
  * - NEVER treats generic `canOpenLink('https://...')` as proof of Huawei Browser identity.
  */
 export class HarmonyNativeAppProbeCatalog {
-  public static readonly MAX_QUERY_SCHEMES_LIMIT: number = 50;
+  public static readonly API20_QUERY_SCHEMES_LIMIT: number = 50;
+  /** Documented API 21+ ceiling; keep active cap conservative until verified against local DevEco 26 SDK docs. */
+  public static readonly API21_PLUS_DOC_QUERY_SCHEMES_LIMIT: number = 200;
+  public static readonly MAX_QUERY_SCHEMES_LIMIT: number = HarmonyNativeAppProbeCatalog.API20_QUERY_SCHEMES_LIMIT;
 
   public static createOfficialProbeSpecs(): Array<HarmonyAppProbeSpec> {
     return [
@@ -63,8 +95,11 @@ export class HarmonyNativeAppProbeCatalog {
         bundleName: 'com.tencent.wechat',
         iconKey: 'app_wechat',
         probeSchemes: ['weixin', 'wxopensdk'],
+        probeEvidenceKind: 'vendor_documented_scheme',
+        probeSourceUrl: 'https://developers.weixin.qq.com/doc/oplatform/Mobile_App/Access_Guide/ohos.html',
+        trustedForOptInProbe: true,
         isSharedContainer: false,
-        sourceNoteZh: '本机已通过微信公开协议检测到已安装（官方鸿蒙微信）'
+        sourceNoteZh: '本机已通过微信公开协议检测到打开入口（官方鸿蒙微信）'
       },
       {
         stableId: 'cand_001_qq',
@@ -73,8 +108,10 @@ export class HarmonyNativeAppProbeCatalog {
         bundleName: 'com.tencent.mqq',
         iconKey: 'app_qq',
         probeSchemes: ['qqopenapi', 'mqq'],
+        probeEvidenceKind: 'project_review_clue',
+        trustedForOptInProbe: true,
         isSharedContainer: false,
-        sourceNoteZh: '本机已通过 QQ 公开协议检测到已安装（官方鸿蒙 QQ）'
+        sourceNoteZh: '本机已通过 QQ 公开协议检测到打开入口（官方鸿蒙 QQ）'
       },
       {
         stableId: 'cand_003_qiyeweixin',
@@ -83,8 +120,9 @@ export class HarmonyNativeAppProbeCatalog {
         bundleName: 'com.tencent.wework.hmos',
         iconKey: 'app_wecom',
         probeSchemes: ['wxwork'],
+        probeEvidenceKind: 'project_review_clue',
         isSharedContainer: false,
-        sourceNoteZh: '本机已通过企业微信公开协议检测到已安装'
+        sourceNoteZh: '本机已通过企业微信项目复核链接检测到打开入口（未自动升格为已验证）'
       },
       {
         stableId: 'cand_099_zhifubao',
@@ -93,8 +131,10 @@ export class HarmonyNativeAppProbeCatalog {
         bundleName: 'com.alipay.mobile.client',
         iconKey: 'app_generic',
         probeSchemes: ['alipays'],
+        probeEvidenceKind: 'vendor_documented_scheme',
+        probeSourceUrl: 'https://developer.huawei.com/consumer/cn/blog/topic/03187482638660190',
         isSharedContainer: false,
-        sourceNoteZh: '本机已通过支付宝公开协议检测到已安装'
+        sourceNoteZh: '本机已通过支付宝公开协议检测到打开入口（未自动升格为已验证）'
       },
       {
         stableId: 'cand_091_taobao',
@@ -142,9 +182,12 @@ export class HarmonyNativeAppProbeCatalog {
         category: 'maps',
         bundleName: 'com.amap.hmapp',
         iconKey: 'app_generic',
+        documentedProbeUrls: ['amapuri://com.amap.hmapp/open'],
         probeSchemes: ['amapuri'],
+        probeEvidenceKind: 'vendor_documented_url',
+        probeSourceUrl: 'https://lbs.amap.com/api/amap-mobile/gettingstarted',
         isSharedContainer: false,
-        sourceNoteZh: '本机已通过高德地图公开协议检测到已安装'
+        sourceNoteZh: '本机已通过高德地图官方链接检测到打开入口（未自动升格为已验证）'
       },
       {
         stableId: 'cand_082_baiduditu',
@@ -152,9 +195,12 @@ export class HarmonyNativeAppProbeCatalog {
         category: 'maps',
         bundleName: 'com.baidu.hmmap',
         iconKey: 'app_generic',
+        documentedProbeUrls: ['baidumap://map/show'],
         probeSchemes: ['baidumap'],
+        probeEvidenceKind: 'vendor_documented_url',
+        probeSourceUrl: 'https://lbsyun.baidu.com/docs/webapi/mapadjustment/uri/harmony',
         isSharedContainer: false,
-        sourceNoteZh: '本机已通过百度地图公开协议检测到已安装'
+        sourceNoteZh: '本机已通过百度地图官方链接检测到打开入口（未自动升格为已验证）'
       },
       {
         stableId: 'cand_083_tengxunditu',
@@ -163,8 +209,9 @@ export class HarmonyNativeAppProbeCatalog {
         bundleName: 'com.tencent.mapohos',
         iconKey: 'app_generic',
         probeSchemes: ['qqmap'],
+        probeEvidenceKind: 'project_review_clue',
         isSharedContainer: false,
-        sourceNoteZh: '本机已通过腾讯地图公开协议检测到已安装'
+        sourceNoteZh: '本机已通过腾讯地图项目复核链接检测到打开入口（未自动升格为已验证）'
       },
       {
         stableId: 'cand_084_huabanditu',
@@ -172,9 +219,12 @@ export class HarmonyNativeAppProbeCatalog {
         category: 'maps',
         bundleName: 'com.huawei.hmos.maps.app',
         iconKey: 'app_generic',
-        probeSchemes: ['petalmaps'],
+        documentedProbeUrls: ['maps://navigation'],
+        probeSchemes: ['maps', 'petalmaps'],
+        probeEvidenceKind: 'vendor_documented_url',
+        probeSourceUrl: 'https://developer.huawei.com/consumer/cn/doc/harmonyos-faqs/faqs-ability-142/',
         isSharedContainer: false,
-        sourceNoteZh: '本机已通过花瓣地图公开协议检测到已安装'
+        sourceNoteZh: '本机已通过花瓣地图华为官方链接检测到打开入口（未自动升格为已验证）'
       },
       {
         stableId: 'cand_092_jingdong',
@@ -473,7 +523,7 @@ export class HarmonyNativeAppProbeCatalog {
       {
         stableId: 'cand_079_googlephotos',
         displayName: 'Google Photos',
-        category: 'google_suite',
+        category: 'video',
         bundleName: '',
         iconKey: 'svc_google_photos',
         probeSchemes: ['googlephotos'],
@@ -523,16 +573,60 @@ export class HarmonyNativeAppProbeCatalog {
     ];
   }
 
+  /**
+   * Compatibility container presets intentionally declare ZERO probeSchemes (no guessed schemes)
+   * and empty bundleName (third-party clues are never promoted to verified identities).
+   */
+  public static createContainerHostProbeSpecs(): Array<HarmonyAppProbeSpec> {
+    return [
+      {
+        stableId: 'cand_132_chujingyi',
+        displayName: '出境易',
+        category: 'browser',
+        bundleName: '',
+        iconKey: 'app_generic',
+        documentedProbeUrls: [],
+        probeSchemes: [],
+        probeEvidenceKind: 'none',
+        isSharedContainer: true,
+        sourceNoteZh: '已收录，暂不能自动确认（暂无可靠授权打开入口；识别宿主亦不能推定全部子应用均走代理）'
+      },
+      {
+        stableId: 'cand_133_zhuoyitong',
+        displayName: '卓易通',
+        category: 'browser',
+        bundleName: '',
+        iconKey: 'app_generic',
+        documentedProbeUrls: [],
+        probeSchemes: [],
+        probeEvidenceKind: 'none',
+        probeSourceUrl: 'https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/',
+        isSharedContainer: true,
+        sourceNoteZh: '已收录，暂不能自动确认（华为公开系统图标文档已收录 com.droi.tong，暂无可靠授权打开入口；识别宿主亦不能推定全部子应用均走代理）'
+      }
+    ];
+  }
+
   public static createAllProbeSpecs(): Array<HarmonyAppProbeSpec> {
-    return HarmonyNativeAppProbeCatalog.createOfficialProbeSpecs().concat(
-      HarmonyNativeAppProbeCatalog.createOverseasPresenceProbeSpecs()
-    );
+    return HarmonyNativeAppProbeCatalog.createOfficialProbeSpecs()
+      .concat(HarmonyNativeAppProbeCatalog.createOverseasPresenceProbeSpecs())
+      .concat(HarmonyNativeAppProbeCatalog.createContainerHostProbeSpecs());
   }
 
   public static getAllRequiredQuerySchemes(): Array<string> {
     const out: Array<string> = ['https', 'mailto'];
     const specs: Array<HarmonyAppProbeSpec> = HarmonyNativeAppProbeCatalog.createAllProbeSpecs();
     for (let i = 0; i < specs.length; i++) {
+      const docUrls: Array<string> = specs[i].documentedProbeUrls ?? [];
+      for (let d = 0; d < docUrls.length; d++) {
+        const sepIdx: number = docUrls[d].indexOf('://');
+        if (sepIdx > 0) {
+          const ds: string = docUrls[d].substring(0, sepIdx).trim().toLowerCase();
+          if (ds.length > 0 && out.indexOf(ds) < 0) {
+            out.push(ds);
+          }
+        }
+      }
       const schemes: Array<string> = specs[i].probeSchemes;
       for (let j = 0; j < schemes.length; j++) {
         const s: string = schemes[j].trim().toLowerCase();
@@ -545,131 +639,210 @@ export class HarmonyNativeAppProbeCatalog {
   }
 
   /**
-   * Probes official HarmonyOS NEXT native apps (with verified bundleName) AND top overseas
-   * presence-only apps (with bundleName='') using `canOpenLink`.
-   * Returns BOTH installed apps (deepened & interactive) and not-detected probed apps (greyed out).
+   * Builds the ordered probe URL candidates for a single spec:
+   * vendor/Huawei documentedProbeUrls verbatim FIRST, then scheme:// and scheme://open.
+   * Shared by both batch refresh and single-candidate refresh.
    */
-  public static probeInstalledApps(canOpenFn: (link: string) => boolean): HarmonyAppProbeResult {
-    const discoveredApps: Array<DiscoveredNativeApp> = [
-      {
-        id: 'verified_hmos_browser',
-        displayName: '华为浏览器',
-        subtitleZh: '真机已核验保守默认基线 · 共享网页容器（HTTPS 可达性不单独代表特定浏览器身份）',
-        category: 'browser',
-        bundleName: DEFAULT_CONSERVATIVE_BUNDLE,
-        iconKey: 'app_hmos_browser',
+  public static buildProbeUrls(spec: HarmonyAppProbeSpec): Array<string> {
+    const urls: Array<string> = [];
+    const docUrls: Array<string> = spec.documentedProbeUrls ?? [];
+    for (let i = 0; i < docUrls.length; i++) {
+      const u: string = docUrls[i].trim();
+      if (u.length > 0 && urls.indexOf(u) < 0) {
+        urls.push(u);
+      }
+    }
+    for (let j = 0; j < spec.probeSchemes.length; j++) {
+      const scheme: string = spec.probeSchemes[j].trim();
+      if (scheme.length === 0) {
+        continue;
+      }
+      const rootUrl: string = `${scheme}://`;
+      const openUrl: string = `${scheme}://open`;
+      if (urls.indexOf(rootUrl) < 0) {
+        urls.push(rootUrl);
+      }
+      if (urls.indexOf(openUrl) < 0) {
+        urls.push(openUrl);
+      }
+    }
+    return urls;
+  }
+
+  /**
+   * Evaluates a single HarmonyAppProbeSpec with structured entry status.
+   * NEVER auto-promotes non-empty preset bundleNames or a single boolean canOpenLink hit
+   * into device_verified unless the spec is explicitly marked `trustedForOptInProbe === true`
+   * (preserved strictly for previously HDC-verified native references QQ & WeChat).
+   */
+  public static probeSpec(
+    spec: HarmonyAppProbeSpec,
+    canOpenFn: (link: string) => boolean
+  ): SingleSpecProbeOutput {
+    const probeUrls: Array<string> = HarmonyNativeAppProbeCatalog.buildProbeUrls(spec);
+    let detected: boolean = false;
+    let hadQueryError: boolean = false;
+    let matchedProbeUrl: string = '';
+    const probedCount: number = probeUrls.length;
+
+    for (let i = 0; i < probeUrls.length; i++) {
+      const url: string = probeUrls[i];
+      let hit: boolean = false;
+      try {
+        hit = canOpenFn(url);
+      } catch (_err) {
+        hadQueryError = true;
+        hit = false;
+      }
+      if (hit) {
+        detected = true;
+        matchedProbeUrl = url;
+        break;
+      }
+    }
+
+    const evidenceKind: ProbeEvidenceKind = spec.probeEvidenceKind ?? (probeUrls.length > 0 ? 'project_review_clue' : 'none');
+    const canOptInVerified: boolean = spec.trustedForOptInProbe === true && spec.bundleName.trim().length > 0;
+    let entryStatus: VisibilityEntryStatus = 'not_found';
+    let sourceNoteZh: string = '未命中公开打开入口（未直接判为未安装）';
+    if (probeUrls.length === 0) {
+      entryStatus = 'no_probe';
+      sourceNoteZh = spec.sourceNoteZh.length > 0
+        ? spec.sourceNoteZh
+        : '已收录，暂不能自动确认（暂无可靠公开打开入口）';
+    } else if (detected) {
+      entryStatus = 'entry_reachable';
+      sourceNoteZh = spec.sourceNoteZh;
+    } else if (hadQueryError) {
+      entryStatus = 'query_failed';
+      sourceNoteZh = '查询受限或系统返回异常（状态未知，未判为未安装）';
+    }
+
+    const presence: ProbedAppPresenceItem = {
+      stableId: spec.stableId,
+      displayName: spec.displayName,
+      category: spec.category,
+      bundleName: spec.bundleName,
+      iconKey: spec.iconKey,
+      installedOnDevice: entryStatus === 'entry_reachable',
+      hasVerifiedBundle: canOptInVerified,
+      canIndependentlySplit: canOptInVerified && entryStatus === 'entry_reachable',
+      isSharedContainer: spec.isSharedContainer,
+      entryStatus: entryStatus,
+      probeEvidenceKind: evidenceKind,
+      matchedProbeUrl: matchedProbeUrl,
+      probeSourceUrl: spec.probeSourceUrl ?? '',
+      sourceNoteZh: sourceNoteZh
+    };
+
+    let verifiedIdentity: VerifiedAppIdentityRecord | null = null;
+    let discoveredApp: DiscoveredNativeApp | null = null;
+    if (entryStatus === 'entry_reachable' && canOptInVerified) {
+      verifiedIdentity = {
+        stableId: spec.stableId,
+        bundleName: spec.bundleName,
+        sourceZh: `${spec.sourceNoteZh}（实际流量仍待真机核验）`,
+        verifiedDate: '',
+        platformVersion: ''
+      };
+      discoveredApp = {
+        id: `detected_${spec.stableId}`,
+        displayName: spec.displayName,
+        subtitleZh: `${spec.sourceNoteZh}（实际流量仍待真机核验）`,
+        category: spec.category,
+        bundleName: spec.bundleName,
+        iconKey: spec.iconKey,
         verificationStatus: 'device_verified',
         availability: 'verified_selectable',
         unavailableReasonZh: '',
         linkedServiceIds: [],
-        isSharedContainer: true
-      }
-    ];
-    const verifiedIdentities: Array<VerifiedAppIdentityRecord> = [];
-    const detectedAppNames: Array<string> = [];
-    const detectedStableIds: Array<string> = ['cand_051_huaweiliulanqi'];
-    const probedPresenceItems: Array<ProbedAppPresenceItem> = [
-      {
-        stableId: 'cand_051_huaweiliulanqi',
-        displayName: '华为浏览器',
-        category: 'browser',
-        bundleName: DEFAULT_CONSERVATIVE_BUNDLE,
-        iconKey: 'app_hmos_browser',
-        installedOnDevice: true,
-        hasVerifiedBundle: true,
-        isSharedContainer: true,
-        sourceNoteZh: '系统内置华为浏览器（已核验）'
-      }
-    ];
-    let probedSchemeCount: number = 0;
-
-    const specs: Array<HarmonyAppProbeSpec> = HarmonyNativeAppProbeCatalog.createAllProbeSpecs();
-    for (let i = 0; i < specs.length; i++) {
-      const spec: HarmonyAppProbeSpec = specs[i];
-      let detected: boolean = false;
-      for (let j = 0; j < spec.probeSchemes.length; j++) {
-        const scheme: string = spec.probeSchemes[j].trim();
-        if (scheme.length === 0) {
-          continue;
-        }
-        probedSchemeCount += 1;
-        let hit: boolean = false;
-        try {
-          hit = canOpenFn(`${scheme}://`);
-        } catch (_err1) {
-          hit = false;
-        }
-        if (!hit) {
-          try {
-            hit = canOpenFn(`${scheme}://open`);
-          } catch (_err2) {
-            hit = false;
-          }
-        }
-        if (hit) {
-          detected = true;
-          break;
-        }
-      }
-
-      const hasVerifiedBundle: boolean = spec.bundleName.trim().length > 0;
-      probedPresenceItems.push({
-        stableId: spec.stableId,
-        displayName: spec.displayName,
-        category: spec.category,
-        bundleName: spec.bundleName,
-        iconKey: spec.iconKey,
-        installedOnDevice: detected,
-        hasVerifiedBundle: hasVerifiedBundle,
-        isSharedContainer: spec.isSharedContainer,
-        sourceNoteZh: detected
-          ? spec.sourceNoteZh
-          : '本机未检测到公开打开入口'
-      });
-
-      if (detected) {
-        if (detectedStableIds.indexOf(spec.stableId) < 0) {
-          detectedStableIds.push(spec.stableId);
-        }
-        if (detectedAppNames.indexOf(spec.displayName) < 0) {
-          detectedAppNames.push(spec.displayName);
-        }
-        if (hasVerifiedBundle) {
-          verifiedIdentities.push({
-            stableId: spec.stableId,
-            bundleName: spec.bundleName,
-            sourceZh: `${spec.sourceNoteZh}（实际流量仍待真机核验）`
-          });
-          discoveredApps.push({
-            id: `detected_${spec.stableId}`,
-            displayName: spec.displayName,
-            subtitleZh: `${spec.sourceNoteZh}（实际流量仍待真机核验）`,
-            category: spec.category,
-            bundleName: spec.bundleName,
-            iconKey: spec.iconKey,
-            verificationStatus: 'device_verified',
-            availability: 'verified_selectable',
-            unavailableReasonZh: '',
-            linkedServiceIds: [],
-            isSharedContainer: spec.isSharedContainer
-          });
-        }
-      }
+        isSharedContainer: spec.isSharedContainer
+      };
     }
 
     return {
-      discoveredApps: discoveredApps,
-      verifiedIdentities: verifiedIdentities,
-      detectedAppNames: detectedAppNames,
-      detectedStableIds: detectedStableIds,
-      probedPresenceItems: probedPresenceItems,
-      probedSchemeCount: probedSchemeCount
+      presence: presence,
+      verifiedIdentity: verifiedIdentity,
+      discoveredApp: discoveredApp,
+      probedSchemeCount: probedCount
+    };
+  }
+
+  public static createBaselineProbeResult(): HarmonyAppProbeResult {
+    return {
+      discoveredApps: [
+        {
+          id: 'verified_hmos_browser',
+          displayName: '华为浏览器',
+          subtitleZh: '真机已核验保守默认基线 · 共享网页容器（HTTPS 可达性不单独代表特定浏览器身份）',
+          category: 'browser',
+          bundleName: DEFAULT_CONSERVATIVE_BUNDLE,
+          iconKey: 'app_hmos_browser',
+          verificationStatus: 'device_verified',
+          availability: 'verified_selectable',
+          unavailableReasonZh: '',
+          linkedServiceIds: [],
+          isSharedContainer: true
+        }
+      ],
+      verifiedIdentities: [],
+      detectedAppNames: [],
+      detectedStableIds: ['cand_051_huaweiliulanqi'],
+      probedPresenceItems: [
+        {
+          stableId: 'cand_051_huaweiliulanqi',
+          displayName: '华为浏览器',
+          category: 'browser',
+          bundleName: DEFAULT_CONSERVATIVE_BUNDLE,
+          iconKey: 'app_hmos_browser',
+          installedOnDevice: true,
+          hasVerifiedBundle: true,
+          canIndependentlySplit: true,
+          isSharedContainer: true,
+          entryStatus: 'entry_reachable',
+          probeEvidenceKind: 'none',
+          matchedProbeUrl: '',
+          probeSourceUrl: 'https://developer.huawei.com/consumer/cn/doc/content/icons_designguide_scope_sysicons-0000002801345791/',
+          sourceNoteZh: '系统内置华为浏览器（真机已核验基线；不照搬到其他预设）'
+        }
+      ],
+      probedSchemeCount: 0
     };
   }
 
   /**
-   * On-demand single-candidate check using normal third-party canOpenLink permission.
-   * Never marks query failure or false as "not installed" — always keeps unknown honest.
+   * Probes official HarmonyOS NEXT native apps, overseas presence-only apps, and no-probe container
+   * presets using `canOpenLink`. Clearly separates `entry_reachable`, `not_found`, `query_failed`,
+   * `no_probe`, and `canIndependentlySplit`.
+   */
+  public static probeInstalledApps(canOpenFn: (link: string) => boolean): HarmonyAppProbeResult {
+    const result: HarmonyAppProbeResult = HarmonyNativeAppProbeCatalog.createBaselineProbeResult();
+    const specs: Array<HarmonyAppProbeSpec> = HarmonyNativeAppProbeCatalog.createAllProbeSpecs();
+    for (let i = 0; i < specs.length; i++) {
+      const one = HarmonyNativeAppProbeCatalog.probeSpec(specs[i], canOpenFn);
+      result.probedSchemeCount += one.probedSchemeCount;
+      result.probedPresenceItems.push(one.presence);
+      if (one.presence.entryStatus === 'entry_reachable') {
+        if (result.detectedStableIds.indexOf(one.presence.stableId) < 0) {
+          result.detectedStableIds.push(one.presence.stableId);
+        }
+        if (result.detectedAppNames.indexOf(one.presence.displayName) < 0) {
+          result.detectedAppNames.push(one.presence.displayName);
+        }
+        if (one.verifiedIdentity !== null) {
+          result.verifiedIdentities.push(one.verifiedIdentity);
+        }
+        if (one.discoveredApp !== null) {
+          result.discoveredApps.push(one.discoveredApp);
+        }
+      }
+    }
+    return result;
+  }
+
+  /**
+   * On-demand single-candidate check sharing the EXACT `probeSpec()` implementation with batch refresh.
+   * Never marks query failure or false as "not installed", and never auto-verifies raw preset bundles.
    */
   public static probeSingleCandidate(
     stableId: string,
@@ -683,88 +856,45 @@ export class HarmonyNativeAppProbeCatalog {
         break;
       }
     }
-    if (target === null) {
+    if (target === null || HarmonyNativeAppProbeCatalog.buildProbeUrls(target).length === 0) {
       return {
         stableId: stableId,
-        displayName: '',
+        displayName: target !== null ? target.displayName : '',
         status: 'unsupported_candidate',
         bundleName: '',
         identityRecord: null,
         discoveredApp: null,
-        messageZh: '该条目暂无可查询的鸿蒙公开链接协议，本机安装状态未知。'
+        messageZh: target !== null && target.sourceNoteZh.length > 0
+          ? target.sourceNoteZh
+          : '已收录，暂不能自动确认（暂无可靠公开打开入口，本机状态未知）。'
       };
     }
 
-    let hadQueryError: boolean = false;
-    let detected: boolean = false;
-    for (let j = 0; j < target.probeSchemes.length; j++) {
-      const scheme: string = target.probeSchemes[j].trim();
-      if (scheme.length === 0) {
-        continue;
-      }
-      let hit: boolean = false;
-      try {
-        hit = canOpenFn(`${scheme}://`);
-      } catch (_err1) {
-        hadQueryError = true;
-        hit = false;
-      }
-      if (!hit) {
-        try {
-          hit = canOpenFn(`${scheme}://open`);
-        } catch (_err2) {
-          hadQueryError = true;
-          hit = false;
-        }
-      }
-      if (hit) {
-        detected = true;
-        break;
-      }
-    }
-
-    if (detected) {
-      const hasBundle: boolean = target.bundleName.trim().length > 0;
-      const honestSource: string = `${target.sourceNoteZh}（实际流量仍待真机核验）`;
-      if (!hasBundle) {
+    const one: SingleSpecProbeOutput = HarmonyNativeAppProbeCatalog.probeSpec(target, canOpenFn);
+    if (one.presence.entryStatus === 'entry_reachable') {
+      if (one.verifiedIdentity !== null && one.discoveredApp !== null) {
         return {
           stableId: target.stableId,
           displayName: target.displayName,
-          status: 'detected_presence_only',
-          bundleName: '',
-          identityRecord: null,
-          discoveredApp: null,
-          messageZh: `已在本机检测到 ${target.displayName} 应用。请开启「让手机上全部 App 用 VPN」，该 App 即可自动按规则走代理（无需手填包名）。`
+          status: 'detected',
+          bundleName: target.bundleName,
+          identityRecord: one.verifiedIdentity,
+          discoveredApp: one.discoveredApp,
+          messageZh: `已在本机检测到 ${target.displayName}，分流范围未变。请另选联网方式并确认。`
         };
       }
       return {
         stableId: target.stableId,
         displayName: target.displayName,
-        status: 'detected',
-        bundleName: target.bundleName,
-        identityRecord: {
-          stableId: target.stableId,
-          bundleName: target.bundleName,
-          sourceZh: honestSource
-        },
-        discoveredApp: {
-          id: `detected_${target.stableId}`,
-          displayName: target.displayName,
-          subtitleZh: honestSource,
-          category: target.category,
-          bundleName: target.bundleName,
-          iconKey: target.iconKey,
-          verificationStatus: 'device_verified',
-          availability: 'verified_selectable',
-          unavailableReasonZh: '',
-          linkedServiceIds: [],
-          isSharedContainer: target.isSharedContainer
-        },
-        messageZh: `已在本机检测到 ${target.displayName}，分流范围未变。请另选联网方式并确认。`
+        status: 'detected_presence_only',
+        bundleName: '',
+        identityRecord: null,
+        discoveredApp: null,
+        messageZh: `已检测到 ${target.displayName} 的公开打开入口（${one.presence.matchedProbeUrl}）。单次链接命中不自动升格为已验证分流身份，分流范围未变；如需该应用走代理，请确认开启「全部 App 用 VPN」。`
       };
     }
 
-    if (hadQueryError) {
+    if (one.presence.entryStatus === 'query_failed') {
       return {
         stableId: target.stableId,
         displayName: target.displayName,
@@ -772,7 +902,7 @@ export class HarmonyNativeAppProbeCatalog {
         bundleName: '',
         identityRecord: null,
         discoveredApp: null,
-        messageZh: `查询 ${target.displayName} 时系统返回受限或异常，本机安装状态仍为未知。`
+        messageZh: `查询 ${target.displayName} 时系统返回受限或异常，本机状态仍为未知。`
       };
     }
 
