@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 1,
+  "templateName": "stage2_unplugged_2h_8h_four_group_power_comparison",
+  "sanitizationNotice": "STRICTLY SANITIZED TEMPLATE: Never paste real proxy credentials, server hosts, subscription URLs, device identifiers, or raw logs. Never claim battery/keep-alive superiority before real unplugged runs complete.",
+  "experimentalProtocol": {
+    "sameDeviceRequired": true,
+    "sameNetworkAndNodeRequired": true,
+    "sameManagedAppScopeRequired": true,
+    "usbDisconnectedMandatory": true,
+    "interleavedRunOrderRecommended": [
+      "no_vpn",
+      "clashbox",
+      "linkflow_normal",
+      "linkflow_low_power"
+    ],
+    "phases": {
+      "screening2h": {
+        "durationMinutes": 120,
+        "runsPerGroupMin": 1,
+        "purpose": "Fast screening for abnormal wakeups, idle drain spikes, or screen-off disconnects."
+      },
+      "overnight8h": {
+        "durationMinutes": 480,
+        "runsPerGroupMin": 3,
+        "purpose": "Formal unplugged overnight keep-alive & power comparison."
+      }
+    },
+    "wakeUpVerificationOrder": [
+      "1. Do NOT unlock and open the VPN client first.",
+      "2. Unlock phone and immediately issue an uncached request from a managed app (e.g., Huawei Browser / selected host app).",
+      "3. Record whether the first uncached request succeeded without manual reconnect and its latency.",
+      "4. Only AFTER step 3, open the client and record battery delta, temperature, FD/goroutine snapshot, and any missing sampling intervals as 'unknown'."
+    ],
+    "prohibitedPractices": [
+      "No USB charging or ADB tether during power measurement.",
+      "No frequent keep-alive probes or artificial traffic during idle test.",
+      "No silent direct fallback counted as VPN success.",
+      "Never infer zero drain or zero wakeups for unsampled intervals (mark as 'unknown')."
+    ]
+  },
+  "environment": {
+    "commitSha": "<git-rev-parse-short>",
+    "harmonyOsVersion": "7.0.0.x (API 26)",
+    "ambientTempC": null,
+    "networkType": "<Wi-Fi_only_or_5G_or_mixed>",
+    "clashBoxVersion": "<version>",
+    "linkFlowBuildMode": "<release_unsigned_local_signed>",
+    "managedAppScope": "<identical_across_vpn_groups>"
+  },
+  "groups": [
+    {
+      "groupId": "no_vpn",
+      "label": "对照组：无 VPN",
+      "phase": "screening_2h | overnight_8h",
+      "runIndex": 1,
+      "startBatteryPercent": null,
+      "endBatteryPercent": null,
+      "batteryDeltaPercent": null,
+      "drainPercentPerHour": null,
+      "startTempC": null,
+      "endTempC": null,
+      "wakeFirstUncachedRequestOk": null,
+      "wakeFirstUncachedRequestLatencyMs": null,
+      "manualReconnectRequired": false,
+      "unsampledIntervalsMarkedUnknown": true,
+      "notes": ""
+    },
+    {
+      "groupId": "clashbox",
+      "label": "对标组：ClashBox",
+      "phase": "screening_2h | overnight_8h",
+      "runIndex": 1,
+      "startBatteryPercent": null,
+      "endBatteryPercent": null,
+      "batteryDeltaPercent": null,
+      "drainPercentPerHour": null,
+      "startTempC": null,
+      "endTempC": null,
+      "wakeFirstUncachedRequestOk": null,
+      "wakeFirstUncachedRequestLatencyMs": null,
+      "manualReconnectRequired": null,
+      "unsampledIntervalsMarkedUnknown": true,
+      "notes": ""
+    },
+    {
+      "groupId": "linkflow_normal",
+      "label": "实验组 A：LinkFlow 普通档",
+      "phase": "screening_2h | overnight_8h",
+      "runIndex": 1,
+      "lowPowerModeEnabled": false,
+      "startBatteryPercent": null,
+      "endBatteryPercent": null,
+      "batteryDeltaPercent": null,
+      "drainPercentPerHour": null,
+      "startTempC": null,
+      "endTempC": null,
+      "wakeFirstUncachedRequestOk": null,
+      "wakeFirstUncachedRequestLatencyMs": null,
+      "manualReconnectRequired": null,
+      "postWakeFdCount": null,
+      "postWakeActiveConnections": null,
+      "unsampledIntervalsMarkedUnknown": true,
+      "notes": ""
+    },
+    {
+      "groupId": "linkflow_low_power",
+      "label": "实验组 B：LinkFlow 低功耗档",
+      "phase": "screening_2h | overnight_8h",
+      "runIndex": 1,
+      "lowPowerModeEnabled": true,
+      "startBatteryPercent": null,
+      "endBatteryPercent": null,
+      "batteryDeltaPercent": null,
+      "drainPercentPerHour": null,
+      "startTempC": null,
+      "endTempC": null,
+      "wakeFirstUncachedRequestOk": null,
+      "wakeFirstUncachedRequestLatencyMs": null,
+      "manualReconnectRequired": null,
+      "postWakeFdCount": null,
+      "postWakeActiveConnections": null,
+      "unsampledIntervalsMarkedUnknown": true,
+      "notes": ""
+    }
+  ],
+  "verdict": {
+    "status": "pending_unplugged_real_device_execution",
+    "powerClaimAllowed": false,
+    "summary": "Unplugged 2h/8h runs have not been executed yet; no battery or keep-alive superiority claim is made."
+  }
+}

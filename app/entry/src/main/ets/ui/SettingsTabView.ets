@@ -1,4 +1,9 @@
 import type { AppThemeMode, AppThemePreference } from '../core/AppSettingsStore';
+import type {
+  BackupConflictItem,
+  BackupExportResult,
+  BackupRestorePreviewResult
+} from '../core/EncryptedBackupService';
 import type { AppLanguagePreference } from '../core/LocaleManager';
 import { ThemeColors, ThemeMetrics } from './ThemeTokens';
 import type { ThemePalette } from './ThemeTokens';
@@ -23,12 +28,26 @@ export struct SettingsTabView {
   @Prop appVersionDisplay: string = '版本未获取';
   @Prop settingsFeedbackText: string = '';
   @Prop isDebugBuild: boolean = false;
+  @Prop backupExportPreviewJson: string = '';
+  @Prop backupExportSummaryText: string = '';
+  @Prop backupRestorePreview: BackupRestorePreviewResult | null = null;
 
   onToggleAllowBackground: (enabled: boolean) => void = () => {};
   onToggleLowPower: (enabled: boolean) => void = () => {};
   onToggleAutoReconnect: (enabled: boolean) => void = () => {};
   onSelectThemePreference: (pref: AppThemePreference) => void = () => {};
   onSelectLanguagePreference: (pref: AppLanguagePreference) => void = () => {};
+  onExportEncryptedBackup: (passphrase: string) => BackupExportResult = () => ({
+    ok: false,
+    envelopeJson: '',
+    envelopeSha256: '',
+    excludedSensitiveItems: [],
+    errorCode: 'ERR_UNBOUND',
+    errorMessage: '加密备份服务未初始化。'
+  });
+  onPreviewEncryptedRestore: (rawJson: string, passphrase: string) => void = () => {};
+  onConfirmEncryptedRestore: () => void = () => {};
+  onCancelEncryptedRestore: () => void = () => {};
   onOpenDiagnosticsLog: () => void = () => {};
   onExportAndPreviewDiagnostics: () => void = () => {};
   onClearTrafficHistory: () => void = () => {};
@@ -39,6 +58,28 @@ export struct SettingsTabView {
   @State private confirmClearKind: ClearConfirmKind = '';
   @State private showPrivacyDetails: boolean = false;
   @State private showLicenseDetails: boolean = false;
+  @State private showBackupPanel: boolean = false;
+  @State private backupPassphraseDraft: string = '';
+  @State private restoreInputDraft: string = '';
+  @State private backupLocalMessage: string = '';
+  @State private backupLocalIsError: boolean = false;
+
+  aboutToDisappear(): void {
+    this.backupPassphraseDraft = '';
+    this.restoreInputDraft = '';
+  }
+
+  private getBackupConflicts(): Array<BackupConflictItem> {
+    return this.backupRestorePreview !== null ? this.backupRestorePreview.conflicts : [];
+  }
+
+  private getBackupReentryItems(): Array<string> {
+    return this.backupRestorePreview !== null ? this.backupRestorePreview.requiresReentryItems : [];
+  }
+
+  private getBackupPreviewSummary(): string {
+    return this.backupRestorePreview !== null ? this.backupRestorePreview.summaryZh : '';
+  }
 
   private palette(): ThemePalette {
     return ThemeColors.getPalette(this.themeMode);
@@ -608,6 +649,223 @@ export struct SettingsTabView {
                   this.confirmClearKind = '';
                   this.onExportAndPreviewDiagnostics();
                 })
+
+              Divider().color(this.palette().dividerColor).strokeWidth(0.5)
+
+              Row({ space: 10 }) {
+                Column({ space: 2 }) {
+                  Text('加密备份与恢复（不含凭据）')
+                    .fontSize(14)
+                    .fontWeight(600)
+                    .fontColor(this.palette().textPrimary)
+                  Text('导出或恢复主题、语言与分流偏好，默认排除节点凭据、订阅地址与本机密钥')
+                    .fontSize(11)
+                    .lineHeight(16)
+                    .fontColor(this.palette().textMuted)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                Text(this.showBackupPanel ? '收起 ▴' : '打开 ▾')
+                  .fontSize(12)
+                  .fontWeight(600)
+                  .fontColor(this.palette().glowBlue)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .backgroundColor(this.palette().activeBlueBg)
+                  .borderRadius(999)
+              }
+              .width('100%')
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+              .alignItems(VerticalAlign.Center)
+              .accessibilityText('展开或收起加密备份与恢复面板')
+              .onClick(() => {
+                this.showBackupPanel = !this.showBackupPanel;
+                if (!this.showBackupPanel) {
+                  this.backupPassphraseDraft = '';
+                  this.restoreInputDraft = '';
+                  this.backupLocalMessage = '';
+                  this.onCancelEncryptedRestore();
+                }
+              })
+
+              if (this.showBackupPanel) {
+                Column({ space: 10 }) {
+                  Text('安全说明：使用系统加密能力（PBKDF2-SHA256 + AES-256-GCM）保护导出数据。默认不含节点密码、UUID、服务器地址、订阅链接与密钥库凭据；恢复后需按提示重新导入节点并完成系统授权。')
+                    .fontSize(11)
+                    .lineHeight(16)
+                    .fontColor(this.palette().textMuted)
+                    .width('100%')
+
+                  TextInput({ placeholder: '输入至少 8 位备份口令（用于加密导出或解密恢复）', text: this.backupPassphraseDraft })
+                    .type(InputType.Password)
+                    .height(ThemeMetrics.TOUCH_MIN)
+                    .fontSize(13)
+                    .fontColor(this.palette().textPrimary)
+                    .placeholderColor(this.palette().textHint)
+                    .backgroundColor(this.palette().bgInput)
+                    .border({ width: 1, color: this.palette().borderSubtle })
+                    .borderRadius(ThemeMetrics.PILL_RADIUS)
+                    .accessibilityText('备份加密或解密口令输入框')
+                    .onChange((val: string) => {
+                      this.backupPassphraseDraft = val;
+                    })
+
+                  Row({ space: 8 }) {
+                    Button('生成加密备份')
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                      .fontSize(12)
+                      .fontWeight(600)
+                      .fontColor(this.palette().textOnAccent)
+                      .backgroundColor(this.palette().buttonBlue)
+                      .borderRadius(ThemeMetrics.PILL_RADIUS)
+                      .layoutWeight(1)
+                      .onClick(() => {
+                        const res: BackupExportResult = this.onExportEncryptedBackup(this.backupPassphraseDraft);
+                        this.backupPassphraseDraft = '';
+                        this.backupLocalIsError = !res.ok;
+                        this.backupLocalMessage = res.ok
+                          ? '已生成加密备份（不含节点凭据与订阅地址），请妥善保存密文与口令。'
+                          : res.errorMessage;
+                      })
+
+                    Button('清空输入')
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                      .fontSize(12)
+                      .fontColor(this.palette().textMuted)
+                      .backgroundColor(this.palette().bgCard)
+                      .border({ width: 1, color: this.palette().borderHairline })
+                      .borderRadius(ThemeMetrics.PILL_RADIUS)
+                      .onClick(() => {
+                        this.backupPassphraseDraft = '';
+                        this.restoreInputDraft = '';
+                        this.backupLocalMessage = '';
+                        this.onCancelEncryptedRestore();
+                      })
+                  }
+                  .width('100%')
+
+                  if (this.backupLocalMessage.length > 0) {
+                    Text(this.backupLocalMessage)
+                      .fontSize(11)
+                      .lineHeight(16)
+                      .fontColor(this.backupLocalIsError ? this.palette().errorRed : this.palette().successGreen)
+                      .width('100%')
+                  }
+
+                  if (this.backupExportSummaryText.length > 0) {
+                    Column({ space: 4 }) {
+                      Text(this.backupExportSummaryText)
+                        .fontSize(11)
+                        .fontWeight(600)
+                        .fontColor(this.palette().glowBlue)
+                        .width('100%')
+                      Text(this.backupExportPreviewJson.substring(0, 420))
+                        .fontSize(10)
+                        .fontColor(this.palette().textMuted)
+                        .width('100%')
+                        .maxLines(6)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                    .width('100%')
+                    .padding(10)
+                    .backgroundColor(this.palette().bgCard)
+                    .border({ width: 1, color: this.palette().borderHairline })
+                    .borderRadius(ThemeMetrics.PILL_RADIUS)
+                  }
+
+                  Divider().color(this.palette().dividerColor).strokeWidth(0.5)
+
+                  TextArea({ placeholder: '恢复备份：粘贴完整加密备份文本，再点下方“校验并预览”', text: this.restoreInputDraft })
+                    .height(84)
+                    .fontSize(11)
+                    .fontColor(this.palette().textPrimary)
+                    .placeholderColor(this.palette().textHint)
+                    .backgroundColor(this.palette().bgInput)
+                    .border({ width: 1, color: this.palette().borderSubtle })
+                    .borderRadius(ThemeMetrics.PILL_RADIUS)
+                    .accessibilityText('加密备份密文输入框')
+                    .onChange((val: string) => {
+                      this.restoreInputDraft = val;
+                    })
+
+                  Button('校验并预览恢复差异')
+                    .width('100%')
+                    .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                    .fontSize(12)
+                    .fontWeight(600)
+                    .fontColor(this.palette().glowBlue)
+                    .backgroundColor(this.palette().activeBlueBg)
+                    .border({ width: 1, color: this.palette().primaryBlue })
+                    .borderRadius(ThemeMetrics.PILL_RADIUS)
+                    .onClick(() => {
+                      this.onPreviewEncryptedRestore(this.restoreInputDraft, this.backupPassphraseDraft);
+                      this.backupPassphraseDraft = '';
+                    })
+
+                  if (this.backupRestorePreview !== null) {
+                    Column({ space: 6 }) {
+                      Text(this.getBackupPreviewSummary())
+                        .fontSize(11)
+                        .fontWeight(600)
+                        .fontColor(this.palette().textPrimary)
+                        .width('100%')
+
+                      ForEach(this.getBackupConflicts(), (c: BackupConflictItem, idx: number) => {
+                        Text(`• ${c.labelZh}：当前「${c.currentValue}」→ 恢复为「${c.incomingValue}」`)
+                          .fontSize(10)
+                          .lineHeight(15)
+                          .fontColor(this.palette().warnAmber)
+                          .width('100%')
+                      }, (c: BackupConflictItem, idx: number) => `bconf_${idx}_${c.field}`)
+
+                      ForEach(this.getBackupReentryItems(), (tip: string, tIdx: number) => {
+                        Text(`• ${tip}`)
+                          .fontSize(10)
+                          .lineHeight(15)
+                          .fontColor(this.palette().textMuted)
+                          .width('100%')
+                      }, (tip: string, tIdx: number) => `btip_${tIdx}`)
+
+                      Row({ space: 8 }) {
+                        Button('确认恢复配置')
+                          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                          .fontSize(12)
+                          .fontWeight(600)
+                          .fontColor(this.palette().textOnAccent)
+                          .backgroundColor(this.palette().successGreen)
+                          .borderRadius(ThemeMetrics.PILL_RADIUS)
+                          .layoutWeight(1)
+                          .onClick(() => {
+                            this.restoreInputDraft = '';
+                            this.onConfirmEncryptedRestore();
+                          })
+
+                        Button('取消保留现状')
+                          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                          .fontSize(12)
+                          .fontColor(this.palette().textMuted)
+                          .backgroundColor(this.palette().bgCard)
+                          .border({ width: 1, color: this.palette().borderHairline })
+                          .borderRadius(ThemeMetrics.PILL_RADIUS)
+                          .layoutWeight(1)
+                          .onClick(() => {
+                            this.onCancelEncryptedRestore();
+                          })
+                      }
+                      .width('100%')
+                    }
+                    .width('100%')
+                    .padding(10)
+                    .backgroundColor(this.palette().bgCard)
+                    .border({ width: 1, color: this.palette().primaryBlue })
+                    .borderRadius(ThemeMetrics.PILL_RADIUS)
+                  }
+                }
+                .width('100%')
+                .padding(12)
+                .backgroundColor(this.palette().bgCardSubtle)
+                .borderRadius(ThemeMetrics.INNER_RADIUS)
+              }
 
               Divider().color(this.palette().dividerColor).strokeWidth(0.5)
 

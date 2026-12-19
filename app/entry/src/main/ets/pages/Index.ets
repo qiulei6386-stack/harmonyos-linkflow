@@ -20,6 +20,12 @@ import type { ScopeSyncStatus } from '../core/ActiveScopeReceiptTracker';
 import type { AppCatalogCandidate } from '../core/AppSearchCatalogData';
 import type { AnonymousAppSuggestionDraft, AppSearchResultItem } from '../core/AppSearchEngine';
 import { ConnectionController } from '../core/ConnectionController';
+import { EncryptedBackupService } from '../core/EncryptedBackupService';
+import type {
+  BackupExportResult,
+  BackupRestoreApplyResult,
+  BackupRestorePreviewResult
+} from '../core/EncryptedBackupService';
 import { PowerDrivenRefreshScheduler } from '../core/PowerDrivenRefreshScheduler';
 import type { AnonymousDiagnosticsExport } from '../core/ConnectionController';
 import type { ConnectionVerificationStage, LayeredConnectionEvidence } from '../core/ConnectionDiagnostics';
@@ -42,6 +48,8 @@ import type {
 } from '../core/ProfileStore';
 import { ProfileSwitchCoordinator } from '../core/ProfileSwitchCoordinator';
 import type { ProfileConnectAttemptResult, ProfileValidationCheck } from '../core/ProfileSwitchCoordinator';
+import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
+import type { ResponsiveLayoutMetrics } from '../core/ResponsiveLayoutPolicy';
 import { RulePackManager } from '../core/RulePackManager';
 import type { RulePackBundleInput, RulePackOpResult, RulePackStatus } from '../core/RulePackManager';
 import { SecureCredentialVault } from '../core/SecureCredentialVault';
@@ -81,6 +89,7 @@ import type { ProbedAppPresenceItem, SingleAppProbeResult } from '../core/Harmon
 import { HarmonyAppVisibilityService } from '../services/HarmonyAppVisibilityService';
 import type { AppDiscoveryReport } from '../services/HarmonyAppVisibilityService';
 import { HarmonyAssetVaultBackend } from '../services/HarmonyAssetVaultBackend';
+import { HarmonyCryptoBackupBackend } from '../services/HarmonyCryptoBackupBackend';
 import { ProfileLatencyService } from '../services/ProfileLatencyService';
 import { QrScanService } from '../services/QrScanService';
 import { HarmonySha256Hasher, RawfileRulePackLoader } from '../services/RawfileRulePackLoader';
@@ -170,8 +179,18 @@ struct Index {
   @State private existingDirectDomainsUi: Array<string> = [];
   @State private existingProxyDomainsUi: Array<string> = [];
   @State private quickSurfaceStatusText: string = '已就绪（桌面卡片/实况窗待真机验证，不可用时自动退回标准通知）';
+  @State private backupExportPreviewJson: string = '';
+  @State private backupExportSummaryText: string = '';
+  @State private backupRestorePreview: BackupRestorePreviewResult | null = null;
+  @State private layoutMetrics: ResponsiveLayoutMetrics = ResponsiveLayoutPolicy.compute({
+    windowWidthVp: 360,
+    windowHeightVp: 780,
+    fontScale: 1.0,
+    bottomSafeInsetVp: 0
+  });
   private readonly batchLatencyCoordinator: BatchLatencyTestCoordinator = new BatchLatencyTestCoordinator(3);
   private readonly autoRefreshCoordinator: SubscriptionAutoRefreshCoordinator = new SubscriptionAutoRefreshCoordinator();
+  private readonly backupService: EncryptedBackupService = new EncryptedBackupService(new HarmonyCryptoBackupBackend());
 
   // Split-Tunnel & Smart Routing State (no 6-category toggle cards; background-indexed search + exceptions)
   @State private splitShowAdvancedPage: boolean = false;
@@ -2064,6 +2083,92 @@ struct Index {
     }
   }
 
+  private handleExportEncryptedBackup(passphrase: string): BackupExportResult {
+    if (this.settingsStore === null || this.splitStore === null || this.profileStore === null) {
+      return {
+        ok: false,
+        envelopeJson: '',
+        envelopeSha256: '',
+        excludedSensitiveItems: EncryptedBackupService.getDefaultExcludedSensitiveItems(),
+        errorCode: 'ERR_STORE_UNAVAILABLE',
+        errorMessage: '本地存储尚未就绪，无法生成加密备份。'
+      };
+    }
+    const res: BackupExportResult = this.backupService.exportEncryptedBackup(
+      passphrase,
+      this.settingsStore.getSnapshot(),
+      this.splitStore.captureEditableSnapshot(),
+      this.profileStore.listProfiles('', 'recent', false)
+    );
+    if (res.ok) {
+      this.backupExportPreviewJson = res.envelopeJson;
+      this.backupExportSummaryText = `SHA-256 校验前缀：${res.envelopeSha256.substring(0, 16)}… · 已排除节点凭据、订阅地址与密钥库条目`;
+    } else {
+      this.backupExportPreviewJson = '';
+      this.backupExportSummaryText = '';
+    }
+    return res;
+  }
+
+  private handlePreviewEncryptedRestore(rawJson: string, passphrase: string): void {
+    if (this.settingsStore === null || this.splitStore === null) {
+      this.settingsFeedbackText = '本地存储尚未就绪，无法校验备份。';
+      return;
+    }
+    const preview: BackupRestorePreviewResult = this.backupService.previewEncryptedRestore(
+      rawJson,
+      passphrase,
+      this.settingsStore.getSnapshot(),
+      this.splitStore.captureEditableSnapshot()
+    );
+    if (!preview.ok) {
+      this.backupRestorePreview = null;
+      this.settingsFeedbackText = preview.errorMessage;
+      return;
+    }
+    this.backupRestorePreview = preview;
+    this.settingsFeedbackText = preview.summaryZh;
+  }
+
+  private handleConfirmEncryptedRestore(): void {
+    if (
+      this.settingsStore === null ||
+      this.splitStore === null ||
+      this.backupRestorePreview === null ||
+      !this.backupRestorePreview.ok ||
+      this.backupRestorePreview.payload === null
+    ) {
+      return;
+    }
+    const settingsStore: AppSettingsStore = this.settingsStore;
+    const splitStore: SplitTunnelStore = this.splitStore;
+    const priorSettings: AppSettingsDocument = settingsStore.getSnapshot();
+    const priorSplit: SplitEditableSnapshot = splitStore.captureEditableSnapshot();
+    const res: BackupRestoreApplyResult = EncryptedBackupService.applyRestoreAtomically(
+      this.backupRestorePreview.payload,
+      priorSettings,
+      priorSplit,
+      (nextSettings: AppSettingsDocument): boolean => settingsStore.restoreSnapshot(nextSettings),
+      (nextSplit: SplitEditableSnapshot): boolean => splitStore.restoreEditableSnapshot(nextSplit)
+    );
+    this.backupRestorePreview = null;
+    if (res.ok) {
+      this.settingsSnap = settingsStore.getSnapshot();
+      EntryAbility.applyThemePreference(this.settingsSnap.themePreference, this.systemIsDarkMode);
+      this.refreshSplitView();
+      this.syncRuntimeAndRefreshUi();
+      this.settingsFeedbackText = res.summaryZh;
+    } else {
+      this.settingsSnap = settingsStore.getSnapshot();
+      this.refreshSplitView();
+      this.settingsFeedbackText = res.errorMessage;
+    }
+  }
+
+  private handleCancelEncryptedRestore(): void {
+    this.backupRestorePreview = null;
+  }
+
   private async handleVerifyReachability(): Promise<void> {
     if (this.controller === null) {
       return;
@@ -2948,6 +3053,9 @@ struct Index {
             appVersionDisplay: this.appVersionDisplay,
             settingsFeedbackText: this.settingsFeedbackText,
             isDebugBuild: this.isDebugBuild,
+            backupExportPreviewJson: this.backupExportPreviewJson,
+            backupExportSummaryText: this.backupExportSummaryText,
+            backupRestorePreview: this.backupRestorePreview,
             onToggleAllowBackground: (enabled: boolean) => {
               if (this.settingsStore !== null) {
                 this.settingsSnap = this.settingsStore.setAllowBackgroundRun(enabled);
@@ -2988,6 +3096,18 @@ struct Index {
                 ? '繁體中文'
                 : (pref === 'en' ? 'English' : (pref === 'zh-Hans' ? '简体中文' : '跟随系统'));
               this.settingsFeedbackText = `显示语言已切换为「${label}」并已持久化保存。`;
+            },
+            onExportEncryptedBackup: (passphrase: string): BackupExportResult => {
+              return this.handleExportEncryptedBackup(passphrase);
+            },
+            onPreviewEncryptedRestore: (rawJson: string, passphrase: string) => {
+              this.handlePreviewEncryptedRestore(rawJson, passphrase);
+            },
+            onConfirmEncryptedRestore: () => {
+              this.handleConfirmEncryptedRestore();
+            },
+            onCancelEncryptedRestore: () => {
+              this.handleCancelEncryptedRestore();
             },
             onOpenDiagnosticsLog: () => {
               if (this.probeService !== null) {
@@ -3040,6 +3160,9 @@ struct Index {
         }
       }
       .width('100%')
+      .constraintSize({
+        maxWidth: this.layoutMetrics.contentMaxWidthVp > 0 ? this.layoutMetrics.contentMaxWidthVp : '100%'
+      })
       .layoutWeight(1)
 
       // Persistent 4-Tab Bottom Navigation Bar: interactive Row avoids gesture bar while wrapper
@@ -3052,16 +3175,33 @@ struct Index {
           this.buildBottomTabItem(3, $r('app.media.ic_tab_settings'), this.getLocalizedBundle().tabSettings)
         }
         .width('100%')
+        .constraintSize({
+          maxWidth: this.layoutMetrics.contentMaxWidthVp > 0 ? this.layoutMetrics.contentMaxWidthVp : '100%'
+        })
         .height(62)
       }
       .width('100%')
+      .alignItems(HorizontalAlign.Center)
       .backgroundColor(this.palette().tabBarBg)
       .border({ width: { top: 0.5 }, color: this.palette().borderHairline })
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     }
     .width('100%')
     .height('100%')
+    .alignItems(HorizontalAlign.Center)
     .backgroundColor(this.palette().bgCanvas)
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      const nextW: number = typeof newArea.width === 'number' ? newArea.width : Number(newArea.width);
+      const nextH: number = typeof newArea.height === 'number' ? newArea.height : Number(newArea.height);
+      if (Number.isFinite(nextW) && nextW > 0 && Number.isFinite(nextH) && nextH > 0) {
+        this.layoutMetrics = ResponsiveLayoutPolicy.compute({
+          windowWidthVp: nextW,
+          windowHeightVp: nextH,
+          fontScale: 1.0,
+          bottomSafeInsetVp: 0
+        });
+      }
+    })
   }
 }

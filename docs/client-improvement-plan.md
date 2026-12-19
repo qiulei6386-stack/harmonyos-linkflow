@@ -62,14 +62,33 @@
 
 ## P2 迁移、设备适配和分发准备
 
-- [ ] 提供用户发起的加密备份与恢复，使用成熟的平台能力。导入前校验格式、版本、完整性与冲突。验证错误口令、损坏文件、取消与回滚。默认排除凭据、订阅地址和本机密钥，说明哪些内容需要重新授权或补录。
-- [ ] 补平板、折叠屏、横屏、大字体和底部安全区回归。确认不同设备的可用系统接口和权限，未实测的机型保留待验标识。
-- [ ] 准备无签名 HAP 的可复现构建步骤、校验值生成、对应源码、第三方许可、升级与回退说明。发行、签名和市场提交单独处理，开发分支不放调试包或签名材料。
+- [x] （代码与离线实测加密回归已完成；`@kit.CryptoArchitectureKit` 真机实测待补）提供用户发起的加密备份与恢复（[`EncryptedBackupService.ets`](../app/entry/src/main/ets/core/EncryptedBackupService.ets) + [`HarmonyCryptoBackupBackend.ets`](../app/entry/src/main/ets/services/HarmonyCryptoBackupBackend.ets)），导入前校验格式、版本、完整性与冲突，覆盖错误口令、损坏密文、取消与原子回滚；默认排除节点凭据、订阅地址和本机密钥并明示需补录/重授权项。
+- [x] （策略与离线断点回归已完成；折叠屏/平板/横屏/大字体真机待测）补平板、折叠屏、横屏、大字体和底部安全区适配（[`ResponsiveLayoutPolicy.ets`](../app/entry/src/main/ets/core/ResponsiveLayoutPolicy.ets)），未实测机型显式保留 `pending_real_device_verification`。
+- [x] （构建与升级文档及模板已补齐；本机 DevEco 26 无签名构建待执行）准备无签名 HAP 的可复现构建步骤、校验值生成、对应源码、第三方许可、升级与回退说明（[`unsigned-hap-build-and-upgrade.md`](unsigned-hap-build-and-upgrade.md)），以及 10 轮切网与 2h/8h 四组拔线对照脱敏模板（[`tests/stage2/templates/`](../tests/stage2/templates/)）。
+
+## 实施进度摘要（云端离线回归与待真机项）
+
+- **RC1（`7ba3b5a`）**：分流单主状态收敛、控制状态与真实扩展一致、发现冷却与 RC 合规检查。
+- **P0（`a03b227`）**：
+  - 修复同一会话自动重连 `开→关→开` 失效（`UPDATE_AUTO_RECONNECT` 与 `GradedRecoveryExecutor.setAutoReconnectEnabled` 解耦 `userDesiresConnected`），生产路径假时钟回归通过（[`p0_reconnect_toggle_and_power_sched.test.mjs`](../tests/stage2/p0_reconnect_toggle_and_power_sched.test.mjs)）。
+  - 抽取单一状态拼接来源 [`PresetCardStatusFormatter.ets`](../app/entry/src/main/ets/core/PresetCardStatusFormatter.ets)，并在 [`ProfileConfigManager.ets`](../app/entry/src/main/ets/core/ProfileConfigManager.ets) 对失效专用节点显式拒连（`ERR_DEDICATED_NODE_INVALID`，禁止静默直连），9 个重点对象与边界离线回归通过。
+  - [`PowerDrivenRefreshScheduler.ets`](../app/entry/src/main/ets/core/PowerDrivenRefreshScheduler.ets) 与 `ConnectionController.maybeRequestMetricsSync` 接入 `PowerPolicyEngine`（低功耗前台 UI ≥ 5s、指标同步 ≥ 6s，静态页/后台/息屏为 0），用户低功耗偏好与系统临时热控分离。
+- **P1（`ff82853`）**：
+  - 按组/列表批量 TCP 延迟检测（限并发 3、取消与离页/删节点即停并丢弃迟到结果，严分 TCP 连通与代理可用）。
+  - 诚实订阅余量/临期/过期评估（缺失字段保持 `-1`/未知，绝不当 0 推算满额）与逐订阅可选前台自动检查（去重、退避、变更差异确认含受影响应用绑定）。
+  - Clash `proxy-groups:` + `rules:` 兼容预览（安全子集可选导入、默认关闭、不支持项写明原因、冲突提示、取消不改配置）。
+  - 简体中文 / 繁體中文 / English 本地化与桌面卡片/实况窗状态降级适配层（真机渲染待测）。
+- **P2（本批次）**：PBKDF2-SHA256 + AES-256-GCM 加密备份恢复（默认排除凭据/URL/密钥）、响应式断点与多形态能力矩阵、无签名 API 26 构建升级手册、10 轮切网与 2h/8h 四组拔线对照模板。
+- **明确待本机与真机验证项**：
+  - [ ] 本机 DevEco Studio 26 API 26 无签名 Debug / Release HAP 编译（云端环境无 DevEco SDK / `hvigorw` / `ohpm`）。
+  - [ ] `@kit.CryptoArchitectureKit` 实机加解密、多语言系统切换、桌面卡片/实况窗真机渲染、折叠屏/平板/横屏/1.5x 大字真机视觉。
+  - [ ] 容器宿主与 9 项重点应用实机四层路径核对（规则生效 / 入隧道 / 实际出口）。
+  - [ ] 10 轮连续切网资源回落与 2 小时筛查 + 8 小时四组拔线锁屏对照（未实测前不做省电或保活领先结论）。
 
 ## 交付与真机验收
 
-1. 每批用生产逻辑和可控时钟做行为测试，跑现有 stage1、stage2 校验和相关 Node 用例。改动网络核心时运行 Go 回归与竞态测试。按[客户端构建手册](client-v1-build-and-verification.md)做 API 26 无签名构建，明确工具缺失和未经验证项。
+1. 每批用生产逻辑和可控时钟做行为测试，跑现有 stage1、stage2 校验和相关 Node 用例。改动网络核心时运行 Go 回归与竞态测试。按[客户端构建手册](client-v1-build-and-verification.md)与[无签名构建与升级手册](unsigned-hap-build-and-upgrade.md)做 API 26 无签名构建，明确工具缺失和未经验证项。
 2. 参考[状态复测](../tests/stage2/2026-12-19-state-routing/README.md)与[宿主实测](../tests/stage2/2026-12-19-host-routing/README.md)。先准备脚本与脱敏模板。真机测试另行安排，区分模拟结果、规则已应用、实际入隧道与最终出口证据。
-3. 按[稳定性验收](stability-acceptance.md)做 10 轮切网。每轮在相同冷却时间记录文件描述符、活动流、恢复级别和首请求耗时。断开后核对释放，持续增长时保留复现条件。不同版本历史数值仅作参考。
-4. 同机、同节点、同网络、同应用范围，交错比较无 VPN、LinkFlow 普通档、低功耗档和 ClashBox。先做 2 小时筛查，再每组至少 3 次 8 小时拔线锁屏。唤醒后先从受管应用发出非缓存请求，再打开客户端。记录首请求、人工重连、温度、电量百分点和每小时消耗。无采样区间标为未知。长测前不宣称省电或保活领先。
+3. 按[稳定性验收](stability-acceptance.md)与 [`ten_round_switch_template.json`](../tests/stage2/templates/ten_round_switch_template.json) 做 10 轮切网。每轮在相同冷却时间记录文件描述符、活动流、恢复级别和首请求耗时。断开后核对释放，持续增长时保留复现条件。不同版本历史数值仅作参考。
+4. 同机、同节点、同网络、同应用范围，按 [`unplugged_2h_8h_power_template.json`](../tests/stage2/templates/unplugged_2h_8h_power_template.json) 交错比较无 VPN、LinkFlow 普通档、低功耗档和 ClashBox。先做 2 小时筛查，再每组至少 3 次 8 小时拔线锁屏。唤醒后先从受管应用发出非缓存请求，再打开客户端。记录首请求、人工重连、温度、电量百分点和每小时消耗。无采样区间标为未知。长测前不宣称省电或保活领先。
 5. 仅提交必要源码、测试和公开文档。禁止写入真实地址、节点凭据、订阅链接、设备标识、证书、签名配置、密钥或原始日志。保留原始历史证据，不覆盖其他人的在途修改。

@@ -184,12 +184,47 @@ export class AppSettingsStore {
       return false;
     }
     this.state.mtu = mtu;
-    this.persist();
+    return this.persist();
+  }
+
+  public restoreSnapshot(doc: AppSettingsDocument): boolean {
+    const prev: AppSettingsDocument = this.getSnapshot();
+    const nextPref: AppThemePreference =
+      doc.themePreference === 'light' || doc.themePreference === 'dark' || doc.themePreference === 'system'
+        ? doc.themePreference
+        : prev.themePreference;
+    const nextMode: AppThemeMode = doc.themeMode === 'light' ? 'light' : 'dark';
+    const nextLang: AppLanguagePreference = LocaleManager.normalizePreference(doc.languagePreference);
+    const nextMtu: number = Number.isInteger(doc.mtu) && doc.mtu >= 576 && doc.mtu <= 1500
+      ? doc.mtu
+      : prev.mtu;
+
+    this.state = {
+      schemaVersion: 1,
+      allowBackgroundRun: typeof doc.allowBackgroundRun === 'boolean' ? doc.allowBackgroundRun : prev.allowBackgroundRun,
+      lowPowerModeEnabled: typeof doc.lowPowerModeEnabled === 'boolean' ? doc.lowPowerModeEnabled : prev.lowPowerModeEnabled,
+      autoReconnectOnNetworkSwitch: typeof doc.autoReconnectOnNetworkSwitch === 'boolean'
+        ? doc.autoReconnectOnNetworkSwitch
+        : prev.autoReconnectOnNetworkSwitch,
+      allowFreeOsMemoryOnDrop: typeof doc.allowFreeOsMemoryOnDrop === 'boolean'
+        ? doc.allowFreeOsMemoryOnDrop
+        : prev.allowFreeOsMemoryOnDrop,
+      themePreference: nextPref,
+      themeMode: nextMode,
+      languagePreference: nextLang,
+      mtu: nextMtu,
+      updatedAtMs: Date.now()
+    };
+
+    if (!this.persist()) {
+      this.state = prev;
+      return false;
+    }
     return true;
   }
 
-  private persist(): void {
+  private persist(): boolean {
     this.state.updatedAtMs = Date.now();
-    this.storage.writeTextAtomic(SETTINGS_STORAGE_KEY, JSON.stringify(this.state, null, 2));
+    return this.storage.writeTextAtomic(SETTINGS_STORAGE_KEY, JSON.stringify(this.state, null, 2));
   }
 }

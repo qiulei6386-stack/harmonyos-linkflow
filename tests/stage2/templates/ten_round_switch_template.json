@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "templateName": "stage2_ten_round_network_switch_acceptance",
+  "sanitizationNotice": "STRICTLY SANITIZED TEMPLATE: Never paste real proxy addresses, UUIDs, passwords, subscription URLs, device serial numbers, IMEI, IP addresses, or raw unredacted logs.",
+  "protocolSummary": {
+    "targetDevice": "HarmonyOS 7.0 (API 26) real phone",
+    "roundsRequired": 10,
+    "cooldownSampleOffsetsSec": [30, 90, 180],
+    "postDisconnectSampleOffsetSec": 60,
+    "verificationRules": [
+      "Record identical cooldown offsets (30s / 90s / 180s) for every round under the same workload.",
+      "Do not mask leaks with timed core restart, forced GC, or hidden FD metrics.",
+      "Distinguish rule applied receipt, TUN bidirectional delta, and real end-to-end uncached response.",
+      "If FD, sockets, activeConnections, or goroutines show monotonic upward drift across rounds 4-10, mark FAIL and attach sanitized reproduction steps."
+    ]
+  },
+  "environment": {
+    "commitSha": "<git-rev-parse-short>",
+    "buildMode": "<debug_or_release_unsigned_local_signed>",
+    "harmonyOsVersion": "7.0.0.x (API 26)",
+    "singBoxVersion": "1.14.9",
+    "ohosGoPatchApplied": true,
+    "splitScopeSummary": "<e.g. single_browser_smart_auto_or_host_app>",
+    "lowPowerModeEnabled": true,
+    "autoReconnectEnabled": true
+  },
+  "baselineBeforeSwitch": {
+    "cooldownSec": 180,
+    "fdTotal": null,
+    "socketCount": null,
+    "regularFileFdCount": null,
+    "activeConnections": null,
+    "goroutines": null,
+    "rssMb": null,
+    "firstUncachedRequestOk": null,
+    "firstUncachedRequestLatencyMs": null
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "transition": "Wi-Fi -> Airplane(15s) -> Cellular -> Wi-Fi",
+      "rawNetworkCallbacks": null,
+      "effectiveSwitches": null,
+      "highestRecoveryTier": "NONE | L1 | L2 | L3 | L4",
+      "firstUncachedRequestOk": null,
+      "firstUncachedRequestLatencyMs": null,
+      "samples": {
+        "cooldown30s": { "fdTotal": null, "socketCount": null, "activeConnections": null, "goroutines": null, "rssMb": null },
+        "cooldown90s": { "fdTotal": null, "socketCount": null, "activeConnections": null, "goroutines": null, "rssMb": null },
+        "cooldown180s": { "fdTotal": null, "socketCount": null, "activeConnections": null, "goroutines": null, "rssMb": null }
+      }
+    }
+  ],
+  "postDisconnectRelease": {
+    "uiSettledToDisconnectedMs": null,
+    "systemVpnTunnelCleared": null,
+    "fdAfter60s": null,
+    "socketCountAfter60s": null,
+    "activeConnectionsAfter60s": null,
+    "goroutinesAfter60s": null,
+    "remainingResourceExplanation": ""
+  },
+  "verdict": {
+    "passed": null,
+    "monotonicDriftDetected": null,
+    "notes": "Pending real-device execution."
+  }
+}
