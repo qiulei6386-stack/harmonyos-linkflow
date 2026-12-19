@@ -140,7 +140,19 @@ export class ConnectionController {
   private userBaseMemLimitMb: number = 40;
   private lastMemLimitMb: number = 40;
   private allowFreeOsMemoryOnDrop: boolean = true;
+  private lastSystemPowerMode: number = 600;
   private lastThermalLevel: number = 0;
+  private lastPowerDecision: PowerPolicyDecision = PowerPolicyEngine.evaluate({
+    isUiVisible: true,
+    isScreenActive: true,
+    systemPowerMode: 600,
+    userLowPowerMode: true,
+    thermalLevel: 0,
+    hasActiveTraffic: false,
+    isPhysicalNetworkAvailable: true,
+    userBaseMemLimitMb: 40,
+    allowFreeOsMemoryOnDrop: true
+  });
   private lastPowerCommandSent: string = '';
   private hostAppState: HostAppLifecycleState = 'FOREGROUND';
   private hostTransitionMs: number = Date.now();
@@ -492,7 +504,11 @@ export class ConnectionController {
   public setLowPowerMode(enabled: boolean): PowerTuningRecommendation {
     this.lowPowerModeEnabled = enabled;
     this.userBaseMemLimitMb = enabled ? 32 : 40;
-    return this.evaluateAndNotifyPowerPolicy(enabled ? 601 : 600);
+    return this.evaluateAndNotifyPowerPolicy(this.lastSystemPowerMode);
+  }
+
+  public getActivePowerPolicyDecision(): PowerPolicyDecision {
+    return this.lastPowerDecision;
   }
 
   public setAutoReconnectEnabled(enabled: boolean): void {
@@ -1279,7 +1295,7 @@ export class ConnectionController {
 
   public setAllowFreeOsMemoryOnDrop(allow: boolean): void {
     this.allowFreeOsMemoryOnDrop = allow;
-    this.evaluateAndNotifyPowerPolicy(600);
+    this.evaluateAndNotifyPowerPolicy(this.lastSystemPowerMode);
   }
 
   public isAllowFreeOsMemoryOnDrop(): boolean {
@@ -1324,20 +1340,19 @@ export class ConnectionController {
     }
     if (latestPower !== null) {
       this.isScreenActive = latestPower.isScreenActive;
+      this.lastSystemPowerMode = latestPower.powerMode;
       if (latestPower.thermalLevel !== undefined) {
         this.lastThermalLevel = latestPower.thermalLevel;
       }
       this.telemetry.updatePowerSnapshot(latestPower);
     }
-    const sysMode: number = latestPower !== null
-      ? latestPower.powerMode
-      : (this.lowPowerModeEnabled ? 601 : 600);
-    return this.evaluateAndNotifyPowerPolicy(sysMode);
+    return this.evaluateAndNotifyPowerPolicy(this.lastSystemPowerMode);
   }
 
   public onPowerSampled(powerSnap: PowerSnapshot, isUiVisible: boolean): PowerTuningRecommendation {
     this.uiVisible = isUiVisible;
     this.isScreenActive = powerSnap.isScreenActive;
+    this.lastSystemPowerMode = powerSnap.powerMode;
     if (!powerSnap.isScreenActive && this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
       this.reattachVerifier.pauseForBackground();
     }
@@ -1345,10 +1360,7 @@ export class ConnectionController {
       this.lastThermalLevel = powerSnap.thermalLevel;
     }
     this.telemetry.updatePowerSnapshot(powerSnap);
-    const effectiveSysMode: number = this.lowPowerModeEnabled && powerSnap.powerMode === 600
-      ? 601
-      : powerSnap.powerMode;
-    return this.evaluateAndNotifyPowerPolicy(effectiveSysMode);
+    return this.evaluateAndNotifyPowerPolicy(this.lastSystemPowerMode);
   }
 
   public exportSanitizedStage2Report(): string | null {
@@ -2071,12 +2083,23 @@ export class ConnectionController {
     }
   }
 
-  private maybeRequestMetricsSync(): void {
-    const now: number = Date.now();
+  private maybeRequestMetricsSync(nowMs?: number): void {
+    const now: number = nowMs !== undefined ? nowMs : Date.now();
     if (!this.uiVisible || !this.isScreenActive || !this.activeStage2Mode) {
       return;
     }
-    const minIntervalMs: number = this.reattachVerificationPending ? 1500 : 3000;
+    let minIntervalMs: number = 3000;
+    if (this.reattachVerificationPending) {
+      minIntervalMs = 1500;
+    } else {
+      const policyIntervalMs: number = this.lastPowerDecision !== undefined
+        ? this.lastPowerDecision.metricsSyncIntervalMs
+        : 3000;
+      if (policyIntervalMs <= 0) {
+        return;
+      }
+      minIntervalMs = policyIntervalMs;
+    }
     if (now - this.lastSyncCmdMs < minIntervalMs) {
       return;
     }
@@ -2100,7 +2123,9 @@ export class ConnectionController {
     recoveryActionId?: number,
     baselineCapturedAtMs?: number,
     networkEpoch?: number,
-    autoReconnectEnabled?: boolean
+    autoReconnectEnabled?: boolean,
+    userLowPowerMode?: boolean,
+    userBaseMemLimitMb?: number
   ): void {
     if (this.uiInstanceId === undefined || this.uiInstanceId.length === 0) {
       const randSuffix: number = Math.floor(Math.random() * 1000000000);
@@ -2122,6 +2147,8 @@ export class ConnectionController {
       powerMode: powerMode.length > 0 ? powerMode : undefined,
       uiVisible: uiVisible,
       allowFreeOsMemory: allowFreeOsMemory,
+      userLowPowerMode: userLowPowerMode,
+      userBaseMemLimitMb: userBaseMemLimitMb,
       autoReconnectEnabled: autoReconnectEnabled,
       netType: netType.length > 0 ? netType : undefined,
       netId: netId,
@@ -2742,6 +2769,7 @@ export class ConnectionController {
   }
 
   private evaluateAndNotifyPowerPolicy(systemPowerMode: number): PowerTuningRecommendation {
+    this.lastSystemPowerMode = systemPowerMode;
     const rates: TrafficRateSample = this.rateTracker.getLatest();
     // Distinguish idle long-lived sockets from active byte transfer: only real byte rates mark active traffic.
     const hasActiveTraffic: boolean = rates.rxRateBps > 0 || rates.txRateBps > 0;
@@ -2749,6 +2777,7 @@ export class ConnectionController {
       isUiVisible: this.uiVisible,
       isScreenActive: this.isScreenActive,
       systemPowerMode: systemPowerMode,
+      userLowPowerMode: this.lowPowerModeEnabled,
       thermalLevel: this.lastThermalLevel,
       hasActiveTraffic: hasActiveTraffic,
       isPhysicalNetworkAvailable: this.reconnectPolicy.isNetworkAvailable(),
@@ -2756,8 +2785,9 @@ export class ConnectionController {
       allowFreeOsMemoryOnDrop: this.allowFreeOsMemoryOnDrop
     });
 
+    this.lastPowerDecision = decision;
     this.probeService.getBridge().setLogFlushIntervalMs(decision.logFlushIntervalMs);
-    const hintKey: string = `${decision.coreCommandMode}|ui=${this.uiVisible}|free=${this.allowFreeOsMemoryOnDrop}`;
+    const hintKey: string = `${decision.coreCommandMode}|ui=${this.uiVisible}|free=${this.allowFreeOsMemoryOnDrop}|userLp=${this.lowPowerModeEnabled}|base=${this.userBaseMemLimitMb}`;
     const changed: boolean = hintKey !== this.lastPowerCommandSent;
     this.lastPowerMode = decision.corePowerMode;
     this.lastMemLimitMb = decision.effectiveMemLimitMb;
@@ -2773,7 +2803,16 @@ export class ConnectionController {
         undefined,
         undefined,
         this.uiVisible,
-        this.allowFreeOsMemoryOnDrop
+        this.allowFreeOsMemoryOnDrop,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        this.lowPowerModeEnabled,
+        this.userBaseMemLimitMb
       );
       this.telemetry.recordMarker(
         `power_hint:${decision.scenario}:cmd=${decision.coreCommandMode}:base=${decision.userBaseMemLimitMb}MiB:eff=${decision.effectiveMemLimitMb}MiB`

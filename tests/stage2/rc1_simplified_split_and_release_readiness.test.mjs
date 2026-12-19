@@ -105,6 +105,7 @@ before(async () => {
   transpileRelFile('core/HarmonyNativeAppProbeCatalog.ets', tmpDir);
   const hostPath = transpileRelFile('core/ContainerHostPreset.ets', tmpDir);
   const trackerPath = transpileRelFile('core/ActiveScopeReceiptTracker.ets', tmpDir);
+  transpileRelFile('core/PresetCardStatusFormatter.ets', tmpDir);
   const splitPath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
   const plainPath = transpileRelFile('core/SplitPlainLanguagePresenter.ets', tmpDir);
   const profileCfgPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);

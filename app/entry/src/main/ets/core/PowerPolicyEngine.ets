@@ -17,6 +17,7 @@ export interface PowerPolicyInput {
   isPhysicalNetworkAvailable: boolean;
   userBaseMemLimitMb: number;
   allowFreeOsMemoryOnDrop: boolean;
+  userLowPowerMode?: boolean;
 }
 
 export interface PowerPolicyDecision {
@@ -234,6 +235,7 @@ export class PowerPolicyEngine {
     const inSystemPowerSave: boolean = input.systemPowerMode === OHOS_MODE_POWER_SAVE ||
       input.systemPowerMode === OHOS_MODE_EXTREME_POWER_SAVE;
     const isThermalElevated: boolean = input.thermalLevel >= THERMAL_THROTTLE_THRESHOLD;
+    const userLowPower: boolean = input.userLowPowerMode === true;
 
     // Scenario 5: Physical network offline -> pause invalid dials/retries and wait for netAvailable
     if (!input.isPhysicalNetworkAvailable) {
@@ -258,13 +260,18 @@ export class PowerPolicyEngine {
       };
     }
 
-    // Scenario 6: System power-save mode or elevated device temperature -> reduce non-essential work first
-    if (inSystemPowerSave || isThermalElevated) {
+    // Scenario 6: User low-power preference, system power-save mode, or elevated device temperature
+    if (userLowPower || inSystemPowerSave || isThermalElevated) {
       const isOffIdle: boolean = !input.isScreenActive && !input.hasActiveTraffic;
       const mode: PowerProfileMode = isOffIdle ? 'screen_off' : 'power_save';
       const capMb: number = isOffIdle ? SCREEN_OFF_CAP_MB : POWER_SAVE_CAP_MB;
       const effMb: number = Math.max(MIN_SAFE_MEM_LIMIT_MB, Math.min(baseMb, capMb));
       const goGc: number = isOffIdle ? 25 : 30;
+      const reasonText: string = isThermalElevated
+        ? `设备热等级升高 (thermal=${input.thermalLevel})：临时降低可选探测与刷新频率，热控解除后恢复原档位`
+        : (inSystemPowerSave
+          ? `系统处于省电模式 (mode=${input.systemPowerMode})：限制可选探测与高频统计，维持稳定连接`
+          : '用户已开启低功耗模式：前台刷新降至 5 秒、跨进程指标同步降至 6 秒，减少唤醒与写盘');
       return {
         scenario: 'POWER_SAVE_OR_THERMAL',
         corePowerMode: mode,
@@ -278,9 +285,7 @@ export class PowerPolicyEngine {
         allowDecorativeNotificationUpdates: false,
         pauseRetriesOffline: false,
         logFlushIntervalMs: isOffIdle ? 60000 : 30000,
-        reason: isThermalElevated
-          ? `设备热等级升高 (thermal=${input.thermalLevel})：降低可选探测与日志刷新，优先保障既有隧道稳定`
-          : `系统处于省电模式 (mode=${input.systemPowerMode})：限制可选探测与高频统计，维持稳定连接`
+        reason: reasonText
       };
     }
 

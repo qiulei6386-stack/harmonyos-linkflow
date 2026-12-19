@@ -49,6 +49,7 @@ before(async () => {
   const storagePath = transpileRelFile('core/FileStorageBackend.ets', tmpDir);
   const catalogDataPath = transpileRelFile('core/AppSearchCatalogData.ets', tmpDir);
   const searchEnginePath = transpileRelFile('core/AppSearchEngine.ets', tmpDir);
+  transpileRelFile('core/PresetCardStatusFormatter.ets', tmpDir);
   const splitStorePath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
   const cfgPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
 

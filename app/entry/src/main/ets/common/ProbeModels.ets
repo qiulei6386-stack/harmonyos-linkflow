@@ -249,6 +249,8 @@ export interface UiRuntimeCommand {
   powerMode?: string;
   uiVisible?: boolean;
   allowFreeOsMemory?: boolean;
+  userLowPowerMode?: boolean;
+  userBaseMemLimitMb?: number;
   autoReconnectEnabled?: boolean;
   netType?: string;
   netId?: number;

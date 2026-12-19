@@ -132,6 +132,7 @@ before(async () => {
   transpileRelFile('core/AppSearchEngine.ets', tmpDir);
   transpileRelFile('core/SmartRoutingRules.ets', tmpDir);
   transpileRelFile('core/FileStorageBackend.ets', tmpDir);
+  transpileRelFile('core/PresetCardStatusFormatter.ets', tmpDir);
   const stPath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
   const plPath = transpileRelFile('core/SplitPlainLanguagePresenter.ets', tmpDir);
   const pcPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
@@ -1138,11 +1139,12 @@ describe('P1: Smart Split-Tunnel Full Matrix (157 Presets, Hosts, Browser/QQ/WeC
     // Verify SplitTunnelTabView shows ONE primary status (no 3-badge stacking) while separating install/applied/traffic/container facts in details
     const splitSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'SplitTunnelTabView.ets'), 'utf8');
     const presenterSrc = fs.readFileSync(path.join(ETS_ROOT, 'core', 'SplitPlainLanguagePresenter.ets'), 'utf8');
+    const formatterSrc = fs.readFileSync(path.join(ETS_ROOT, 'core', 'PresetCardStatusFormatter.ets'), 'utf8');
     assert.ok(splitSrc.includes('containerHostCardStatus('), 'SplitTunnelTabView must render single primary status via containerHostCardStatus');
     assert.ok(splitSrc.includes('SplitPlainLanguagePresenter.buildPresetAppCardStatus('));
     assert.equal(splitSrc.includes('重连后已应用'), false, 'SplitTunnelTabView must NOT stack legacy 重连后已应用 badge');
     assert.equal(splitSrc.includes('流量覆盖未验证'), false, 'SplitTunnelTabView must NOT stack legacy 流量覆盖未验证 badge');
-    assert.ok(presenterSrc.includes('分流规则已应用，实际流量覆盖尚未单独验证；容器内部分应用或独立进程可能不走当前分流。'));
+    assert.ok(formatterSrc.includes('分流规则已应用，实际流量覆盖尚未单独验证；容器内部分应用或独立进程可能不走当前分流。'));
     assert.ok(presenterSrc.includes('不会偷偷把全部应用都走 VPN'));
 
     // Verify ZERO forbidden jargon in user-facing status & detail strings across HomeTabView, SplitPlainLanguagePresenter & Index

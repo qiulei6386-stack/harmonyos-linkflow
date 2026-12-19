@@ -1,4 +1,6 @@
 import { SplitTunnelMode } from '../common/ProbeModels';
+import { PresetCardStatusFormatter } from './PresetCardStatusFormatter';
+import type { PresetCardStatusOutput } from './PresetCardStatusFormatter';
 import { createInitialPresetCatalog, DEFAULT_PRESET_CATEGORIES } from '../common/PresetCatalog';
 import type { PresetAppEntry, PresetCategoryId, PresetCategoryMeta, VerificationStatus } from '../common/PresetCatalog';
 import {
@@ -664,76 +666,29 @@ export class SplitTunnelStore {
       const appliedInActiveSession: boolean = liveVerified &&
         appliedTrustedApps.indexOf(exactBundle) >= 0;
       const isHost: boolean = c.stableId === 'cand_132_chujingyi' || c.stableId === 'cand_133_zhuoyitong';
-      let primaryCode: ManualPresetStatusCode = 'preset';
-      let primaryLabel: string = '未选择';
-      let nextStepZh: string = '点击勾选即可加入分流';
+      const formatted: PresetCardStatusOutput = PresetCardStatusFormatter.format({
+        displayName: c.name,
+        selected: selected,
+        appliedInActiveSession: appliedInActiveSession,
+        entryStatus: entryStatus,
+        isConnected: isConnected,
+        hasVerifiedReceipt: hasVerifiedReceipt,
+        hasPendingChanges: hasPendingChanges,
+        requiresScopeConfirmation: requiresScopeConfirmation,
+        isVerifyingConnection: isVerifyingConnection,
+        isReattachTimedOut: isReattachTimedOut,
+        isContainerHost: isHost
+      });
 
-      if (isVerifyingConnection && (selected || appliedTrustedApps.indexOf(exactBundle) >= 0)) {
-        primaryCode = selected && entryStatus !== 'entry_reachable' && c.identityStatus !== 'device_verified'
-          ? 'manual_selected_unverified_install'
-          : 'preset';
-        primaryLabel = '正在核对连接';
-        nextStepZh = '核对完成后将自动更新当前状态';
-      } else if (
-        (isReattachTimedOut || (isConnected && !hasVerifiedReceipt && !isVerifyingConnection)) &&
-        selected
-      ) {
-        primaryCode = entryStatus !== 'entry_reachable' && c.identityStatus !== 'device_verified'
-          ? 'manual_selected_unverified_install'
-          : 'preset';
-        primaryLabel = '未能确认，请重新检查';
-        nextStepZh = '请点击「重新检查」，或安全断开后重新连接';
-      } else if (appliedInActiveSession && selected) {
+      let primaryCode: ManualPresetStatusCode = 'preset';
+      if (appliedInActiveSession && selected) {
         primaryCode = 'applied_after_reconnect';
-        if (hasPendingChanges) {
-          primaryLabel = '已修改，重连后生效';
-          nextStepZh = '请点击上方「重新连接并生效」';
-        } else {
-          primaryLabel = `已为${c.name}开启分流`;
-          nextStepZh = '点击可取消勾选，或调整分流方式';
-        }
-      } else if (liveVerified && ((selected && !appliedInActiveSession) || (!selected && appliedInActiveSession))) {
-        primaryCode = entryStatus === 'entry_reachable' || c.identityStatus === 'device_verified'
-          ? 'entry_reachable'
-          : 'manual_selected_unverified_install';
-        primaryLabel = requiresScopeConfirmation && selected ? '待确认范围' : '已修改，重连后生效';
-        nextStepZh = requiresScopeConfirmation && selected
-          ? '请先在上方确认应用范围'
-          : '请点击上方「重新连接并生效」';
       } else if (selected) {
         primaryCode = entryStatus === 'entry_reachable' || c.identityStatus === 'device_verified'
           ? 'entry_reachable'
           : 'manual_selected_unverified_install';
-        primaryLabel = requiresScopeConfirmation ? '待确认范围' : '已选择，连接后生效';
-        nextStepZh = requiresScopeConfirmation ? '请先在上方确认应用范围' : '前往首页点击连接即可生效';
       } else if (entryStatus === 'entry_reachable') {
         primaryCode = 'entry_reachable';
-        primaryLabel = '已检测到入口';
-        nextStepZh = '点击勾选即可加入分流';
-      } else {
-        primaryCode = 'preset';
-        primaryLabel = '未选择';
-        nextStepZh = '点击勾选即可加入分流';
-      }
-
-      let installNote: string = '系统可能查不到安装状态，仍可手动选择。';
-      if (entryStatus === 'entry_reachable') {
-        installNote = '已检测到本机打开入口。';
-      } else if (entryStatus === 'query_failed') {
-        installNote = '系统暂时无法查询安装状态，仍可手动选择。';
-      } else if (entryStatus === 'not_found') {
-        installNote = '系统暂未查到打开入口，仍可手动选择；如本机未安装，系统可能拒绝连接。';
-      }
-
-      let detailNoteZh: string = installNote;
-      if (isHost) {
-        detailNoteZh = appliedInActiveSession && selected && !hasPendingChanges
-          ? `${installNote}分流规则已应用，实际流量覆盖尚未单独验证；容器内部分应用或独立进程可能不走当前分流。`
-          : `${installNote}容器内部分应用或独立进程可能不走当前分流；不会影响未勾选的其他普通应用。`;
-      } else if (appliedInActiveSession && selected && !hasPendingChanges) {
-        detailNoteZh = `${installNote}分流规则已应用，实际流量是否走 VPN 尚未单独验证。`;
-      } else if (selected) {
-        detailNoteZh = `${installNote}连接或重连后才会应用此规则，实际流量覆盖需连网后核实。`;
       }
 
       out.push({
@@ -749,10 +704,10 @@ export class SplitTunnelStore {
         entryStatus: entryStatus,
         appliedInActiveSession: appliedInActiveSession,
         primaryStatusCode: primaryCode,
-        primaryStatusLabelZh: primaryLabel,
-        detailNoteZh: detailNoteZh,
-        nextStepZh: nextStepZh,
-        statusBadges: [primaryLabel],
+        primaryStatusLabelZh: formatted.primaryStatusText,
+        detailNoteZh: formatted.detailNote,
+        nextStepZh: formatted.nextStepText,
+        statusBadges: [formatted.primaryStatusText],
         canManuallySelect: true
       });
     }

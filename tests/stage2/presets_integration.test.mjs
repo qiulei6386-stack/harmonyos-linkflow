@@ -69,6 +69,7 @@ before(async () => {
     'core/SmartRoutingRules.ets',
     'core/ProfileConfigManager.ets',
     'core/ContainerHostPreset.ets',
+    'core/PresetCardStatusFormatter.ets',
     'core/SplitTunnelStore.ets',
     'core/HarmonyNativeAppProbeCatalog.ets',
     'core/AppVisibilityRefreshCoordinator.ets'

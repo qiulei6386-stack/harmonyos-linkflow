@@ -741,6 +741,25 @@ export class ProfileConfigManager {
       const rawAssignments: Array<ServiceOutboundAssignment> = smartRouting.serviceOutboundAssignments !== undefined
         ? smartRouting.serviceOutboundAssignments
         : [];
+      for (let i = 0; i < rawAssignments.length; i++) {
+        const a: ServiceOutboundAssignment = rawAssignments[i];
+        const boundPid: string = typeof a.profileId === 'string' ? a.profileId.trim() : '';
+        if (boundPid.length > 0 && boundPid !== profile.profileId && !extraByProfileId.has(boundPid)) {
+          const boundLabel: string = typeof a.profileName === 'string' && a.profileName.trim().length > 0
+            ? a.profileName.trim()
+            : boundPid;
+          return {
+            valid: false,
+            configJson: '',
+            sanitizedSummary: 'invalid-dedicated-node',
+            validation: {
+              valid: false,
+              errors: [`ERR_DEDICATED_NODE_INVALID: 指定分流节点「${boundLabel}」不可用或已删除，请重新选择有效节点或改为跟随主节点（已阻止静默直连）`],
+              warnings: []
+            }
+          };
+        }
+      }
       const rulePlan: CompiledServiceRulePlan = SmartRoutingRules.compileServiceRulePlan(
         svcDoc,
         smartRouting.enabledServiceIds,

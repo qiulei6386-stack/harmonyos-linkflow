@@ -289,6 +289,7 @@ before(async () => {
     'core/RulePackManager.ets',
     'core/AppSearchCatalogData.ets',
     'core/AppSearchEngine.ets',
+    'core/PresetCardStatusFormatter.ets',
     'core/SplitTunnelStore.ets',
     'core/ProfileConfigManager.ets',
     'core/ActiveScopeReceiptTracker.ets',

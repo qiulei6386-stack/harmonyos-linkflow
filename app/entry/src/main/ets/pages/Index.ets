@@ -13,6 +13,7 @@ import type { ScopeSyncStatus } from '../core/ActiveScopeReceiptTracker';
 import type { AppCatalogCandidate } from '../core/AppSearchCatalogData';
 import type { AnonymousAppSuggestionDraft, AppSearchResultItem } from '../core/AppSearchEngine';
 import { ConnectionController } from '../core/ConnectionController';
+import { PowerDrivenRefreshScheduler } from '../core/PowerDrivenRefreshScheduler';
 import type { AnonymousDiagnosticsExport } from '../core/ConnectionController';
 import type { ConnectionVerificationStage, LayeredConnectionEvidence } from '../core/ConnectionDiagnostics';
 import type { ConnectionStateSnapshot } from '../core/ConnectionStateMachine';
@@ -363,7 +364,7 @@ struct Index {
   private settingsStore: AppSettingsStore | null = null;
   @State private uiVisible: boolean = true;
   @State private isScreenActiveUi: boolean = true;
-  private fgTimerId: number = -1;
+  private readonly fgRefreshScheduler: PowerDrivenRefreshScheduler = new PowerDrivenRefreshScheduler();
   private lastPowerSnap: PowerSnapshot | null = null;
   private hasBackgroundedSinceDiscovery: boolean = false;
   private lastOsCheckCompletedAtMs: number = 0;
@@ -617,35 +618,35 @@ struct Index {
   }
 
   private ensureForegroundDisplayTimerState(): void {
-    if (this.shouldRunForegroundDisplayTimer()) {
-      if (this.fgTimerId < 0) {
-        this.startForegroundDisplayTimer();
+    const screenActive: boolean = this.lastPowerSnap === null || this.lastPowerSnap.isScreenActive;
+    const isLiveTelemetryScreen: boolean = this.activeTab === 0 || this.subPage === 'traffic_stats';
+    const policyUiIntervalMs: number = this.controller !== null
+      ? this.controller.getActivePowerPolicyDecision().uiRefreshIntervalMs
+      : (this.settingsSnap.lowPowerModeEnabled ? 5000 : 3000);
+    this.fgRefreshScheduler.reconcile(
+      {
+        uiVisible: this.uiVisible,
+        isScreenActive: screenActive,
+        isLiveTelemetryScreen: isLiveTelemetryScreen,
+        connectionState: this.connState,
+        isVerifyingConnection: this.isVerifyingConnection,
+        isBusy: this.isBusy,
+        isStoppingBusy: this.isStoppingBusy,
+        policyUiRefreshIntervalMs: policyUiIntervalMs
+      },
+      () => {
+        this.consumePendingNotificationAction();
+        this.syncRuntimeAndRefreshUi();
       }
-    } else {
-      this.stopForegroundDisplayTimer();
-    }
+    );
   }
 
   private startForegroundDisplayTimer(): void {
-    this.stopForegroundDisplayTimer();
-    if (!this.shouldRunForegroundDisplayTimer()) {
-      return;
-    }
-    this.fgTimerId = setInterval(() => {
-      if (!this.shouldRunForegroundDisplayTimer()) {
-        this.stopForegroundDisplayTimer();
-        return;
-      }
-      this.consumePendingNotificationAction();
-      this.syncRuntimeAndRefreshUi();
-    }, 1500);
+    this.ensureForegroundDisplayTimerState();
   }
 
   private stopForegroundDisplayTimer(): void {
-    if (this.fgTimerId >= 0) {
-      clearInterval(this.fgTimerId);
-      this.fgTimerId = -1;
-    }
+    this.fgRefreshScheduler.stop();
   }
 
   private consumePendingNotificationAction(): void {
@@ -2036,6 +2037,7 @@ struct Index {
               }
               if (this.controller !== null) {
                 this.controller.setLowPowerMode(enabled);
+                this.ensureForegroundDisplayTimerState();
               }
             },
             onFeedbackAction: () => {
@@ -2639,6 +2641,7 @@ struct Index {
               }
               if (this.controller !== null) {
                 this.controller.setLowPowerMode(enabled);
+                this.ensureForegroundDisplayTimerState();
               }
             },
             onToggleAutoReconnect: (enabled: boolean) => {

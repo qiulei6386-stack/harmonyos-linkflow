@@ -192,7 +192,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.ensureRecoveryExecutor();
     if (this.recoveryExecutor !== null) {
       const startEpoch: number = this.netCoalescer.getStats().networkEpoch;
-      this.recoveryExecutor.startSession(myGen, true, 0, startEpoch > 0 ? startEpoch : 1);
+      this.recoveryExecutor.startSession(
+        myGen,
+        true,
+        0,
+        startEpoch > 0 ? startEpoch : 1,
+        this.autoReconnectEnabled
+      );
     }
 
     const createdSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
@@ -1523,9 +1529,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     if (cmd.action === 'UPDATE_AUTO_RECONNECT') {
       if (cmd.autoReconnectEnabled !== undefined) {
         this.autoReconnectEnabled = cmd.autoReconnectEnabled;
-        if (!this.autoReconnectEnabled && this.recoveryExecutor !== null) {
-          this.recoveryExecutor.onUserManualStop();
+        if (this.recoveryExecutor !== null) {
+          this.recoveryExecutor.setAutoReconnectEnabled(this.autoReconnectEnabled);
         }
+        this.recordEvent(
+          'vpn',
+          'info',
+          0,
+          `[ext] UPDATE_AUTO_RECONNECT enabled=${this.autoReconnectEnabled} (gen=${this.activeGeneration}, seq=${cmd.seq})`
+        );
       }
       return;
     }
@@ -1589,15 +1601,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       if (cmd.allowFreeOsMemory !== undefined) {
         this.allowFreeOsMemoryOnDrop = cmd.allowFreeOsMemory;
       }
-      if (typeof cmd.powerMode === 'string' && cmd.powerMode.trim().length > 0) {
-        const cleanPm: string = cmd.powerMode.trim().toLowerCase().split(':')[0];
-        if (cleanPm === 'power_save') {
-          this.userLowPowerHint = true;
-          this.activeMemLimitMb = 32;
-        } else if (cleanPm === 'normal') {
-          this.userLowPowerHint = false;
-          this.activeMemLimitMb = 40;
+      if (cmd.userLowPowerMode !== undefined) {
+        this.userLowPowerHint = cmd.userLowPowerMode;
+        if (cmd.userBaseMemLimitMb !== undefined && cmd.userBaseMemLimitMb > 0) {
+          this.activeMemLimitMb = cmd.userBaseMemLimitMb;
+        } else {
+          this.activeMemLimitMb = this.userLowPowerHint ? 32 : 40;
         }
+      } else if (cmd.userBaseMemLimitMb !== undefined && cmd.userBaseMemLimitMb > 0) {
+        this.activeMemLimitMb = cmd.userBaseMemLimitMb;
       }
       const resumedForeground: boolean = !prevUiVisible && this.uiVisibleHint;
       this.reevaluateExtensionPowerPolicy(resumedForeground ? 'ui_foreground_resume' : 'ui_power_hint');
@@ -1823,11 +1835,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       this.cancelScreenOffIdleCooldown();
     }
 
-    const effectiveSysPowerMode: number = sysPowerMode === 600 && this.userLowPowerHint ? 601 : sysPowerMode;
     const decision: PowerPolicyDecision = PowerPolicyEngine.evaluate({
       isUiVisible: this.uiVisibleHint && isScreenActive,
       isScreenActive: isScreenActive,
-      systemPowerMode: effectiveSysPowerMode,
+      systemPowerMode: sysPowerMode,
+      userLowPowerMode: this.userLowPowerHint,
       thermalLevel: thermalLevel,
       hasActiveTraffic: hasActiveTraffic,
       isPhysicalNetworkAvailable: this.isPhysicalNetAvailable,

@@ -195,6 +195,7 @@ before(async () => {
   const rulePackPath = transpileRelFile('core/RulePackManager.ets', tmpDir);
   transpileRelFile('core/AppSearchCatalogData.ets', tmpDir);
   transpileRelFile('core/AppSearchEngine.ets', tmpDir);
+  transpileRelFile('core/PresetCardStatusFormatter.ets', tmpDir);
   const splitStorePath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
   const cfgPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
   const vaultPath = transpileRelFile('core/SecureCredentialVault.ets', tmpDir);

@@ -75,6 +75,7 @@ export interface GradedRecoveryOutcome {
 export interface GradedRecoveryStats {
   generation: number;
   userDesiresConnected: boolean;
+  autoReconnectEnabled: boolean;
   authorizationValid: boolean;
   networkAvailable: boolean;
   activeNetworkEpoch: number;
@@ -158,6 +159,7 @@ export class GradedRecoveryExecutor {
   private activeNetworkEpoch: number = 1;
   private lastRecoveryNetworkEpoch: number = 0;
   private userDesiresConnected: boolean = false;
+  private autoReconnectEnabled: boolean = true;
   private authorizationValid: boolean = true;
   private networkAvailable: boolean = true;
   private recoveryInFlight: boolean = false;
@@ -227,7 +229,8 @@ export class GradedRecoveryExecutor {
     generation: number,
     networkAvailable: boolean = true,
     coreSessionId: number = 0,
-    networkEpoch: number = 1
+    networkEpoch: number = 1,
+    autoReconnectEnabled: boolean = true
   ): void {
     this.cancelRebuildTimeout();
     this.activeGeneration = generation;
@@ -235,6 +238,7 @@ export class GradedRecoveryExecutor {
     this.activeNetworkEpoch = networkEpoch > 0 ? networkEpoch : 1;
     this.lastRecoveryNetworkEpoch = 0;
     this.userDesiresConnected = true;
+    this.autoReconnectEnabled = autoReconnectEnabled !== false;
     this.authorizationValid = true;
     this.networkAvailable = networkAvailable;
     this.recoveryInFlight = false;
@@ -259,6 +263,36 @@ export class GradedRecoveryExecutor {
     this.lastNetworkRestoredAtMs = 0;
     this.resetAttempts();
     this.scheduler.resetForGeneration(generation);
+  }
+
+  public isAutoReconnectEnabled(): boolean {
+    return this.autoReconnectEnabled;
+  }
+
+  /**
+   * Separates the user's auto-reconnect preference from userDesiresConnected, authorization,
+   * and terminal failure state:
+   * - Turning OFF cancels pending auto-recovery tasks WITHOUT clearing userDesiresConnected or
+   *   tearing down an already-healthy live tunnel.
+   * - Turning ON re-enables auto-recovery for future genuine faults in the SAME live session
+   *   WITHOUT triggering an unsolicited rebuild while healthy, and NEVER revives a manually
+   *   stopped, revoked, or TERMINAL_FAILURE session.
+   */
+  public setAutoReconnectEnabled(enabled: boolean): void {
+    this.autoReconnectEnabled = enabled;
+    if (!enabled) {
+      this.cancelRebuildTimeout();
+      this.scheduler.cancel();
+      this.pausedWaitingNetwork = false;
+      this.recoveryInFlight = false;
+      this.pendingRebuildOpId = 0;
+      this.pendingRebuildActionId = 0;
+      if (this.episodeStage !== 'TERMINAL_FAILURE') {
+        this.hasActiveFault = false;
+        this.episodeStage = 'IDLE';
+        this.currentTier = 'NONE';
+      }
+    }
   }
 
   public setCoreSessionId(coreSessionId: number): void {
@@ -458,6 +492,7 @@ export class GradedRecoveryExecutor {
     if (
       generation !== this.activeGeneration ||
       !this.userDesiresConnected ||
+      !this.autoReconnectEnabled ||
       !this.authorizationValid ||
       !this.hasActiveFault ||
       this.episodeStage === 'TERMINAL_FAILURE' ||
@@ -568,6 +603,7 @@ export class GradedRecoveryExecutor {
         this.hasActiveFault &&
         this.episodeStage === 'RECOVERY_SCHEDULED' &&
         this.userDesiresConnected &&
+        this.autoReconnectEnabled &&
         this.authorizationValid
       ) {
         this.pausedWaitingNetwork = true;
@@ -604,6 +640,7 @@ export class GradedRecoveryExecutor {
       this.pausedWaitingNetwork &&
       this.hasActiveFault &&
       this.userDesiresConnected &&
+      this.autoReconnectEnabled &&
       this.authorizationValid &&
       !this.scheduler.hasPending()
     ) {
@@ -670,6 +707,15 @@ export class GradedRecoveryExecutor {
         tier: 'LEVEL_4_USER_ACTION_REQUIRED',
         delayMs: -1,
         reason: 'Recovery already in terminal failure; awaiting explicit user action.'
+      };
+    }
+    if (!this.autoReconnectEnabled) {
+      this.scheduler.cancel();
+      return {
+        scheduled: false,
+        tier: 'NONE',
+        delayMs: -1,
+        reason: 'Skipped auto-recovery because auto-reconnect preference is disabled.'
       };
     }
     if (!this.scheduler.markErrorProcessed(errorStamp)) {
@@ -758,6 +804,7 @@ export class GradedRecoveryExecutor {
     return {
       generation: this.activeGeneration,
       userDesiresConnected: this.userDesiresConnected,
+      autoReconnectEnabled: this.autoReconnectEnabled,
       authorizationValid: this.authorizationValid,
       networkAvailable: this.networkAvailable,
       activeNetworkEpoch: this.activeNetworkEpoch,
@@ -834,6 +881,7 @@ export class GradedRecoveryExecutor {
     if (
       generation !== this.activeGeneration ||
       !this.userDesiresConnected ||
+      !this.autoReconnectEnabled ||
       !this.authorizationValid ||
       !this.hasActiveFault ||
       this.episodeStage === 'TERMINAL_FAILURE' ||
@@ -941,6 +989,7 @@ export class GradedRecoveryExecutor {
     if (
       generation !== this.activeGeneration ||
       !this.userDesiresConnected ||
+      !this.autoReconnectEnabled ||
       !this.authorizationValid ||
       this.episodeStage === 'TERMINAL_FAILURE'
     ) {
@@ -985,7 +1034,12 @@ export class GradedRecoveryExecutor {
         accepted = false;
       }
 
-      if (generation !== this.activeGeneration || !this.userDesiresConnected || !this.authorizationValid) {
+      if (
+        generation !== this.activeGeneration ||
+        !this.userDesiresConnected ||
+        !this.autoReconnectEnabled ||
+        !this.authorizationValid
+      ) {
         this.cancelRebuildTimeout();
         this.pendingRebuildOpId = 0;
         this.pendingRebuildActionId = 0;
@@ -1032,7 +1086,12 @@ export class GradedRecoveryExecutor {
       this.recoveryInFlight = false;
     }
 
-    if (generation !== this.activeGeneration || !this.userDesiresConnected || !this.authorizationValid) {
+    if (
+      generation !== this.activeGeneration ||
+      !this.userDesiresConnected ||
+      !this.autoReconnectEnabled ||
+      !this.authorizationValid
+    ) {
       return;
     }
 

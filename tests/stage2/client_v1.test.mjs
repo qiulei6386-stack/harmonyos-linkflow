@@ -69,6 +69,7 @@ before(async () => {
   const profileStorePath = transpileRelFile('core/ProfileStore.ets', tmpDir);
   transpileRelFile('core/AppSearchCatalogData.ets', tmpDir);
   transpileRelFile('core/AppSearchEngine.ets', tmpDir);
+  transpileRelFile('core/PresetCardStatusFormatter.ets', tmpDir);
   const splitStorePath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
   const trafficStorePath = transpileRelFile('core/TrafficHistoryStore.ets', tmpDir);
   const settingsStorePath = transpileRelFile('core/AppSettingsStore.ets', tmpDir);
