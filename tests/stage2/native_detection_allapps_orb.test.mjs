@@ -410,7 +410,17 @@ describe('3. Unified Shared CDN Priority (static.xx.fbcdn.net) & Dedicated Node 
       const fbId = store.searchCatalogApps('Facebook', 'all')[0].candidate.stableId;
       const msId = store.searchCatalogApps('Messenger', 'all')[0].candidate.stableId;
       assert.equal(store.setAppTargetNode(fbId, fbProfile.profileId, fbProfile.name, SELF_BUNDLE).ok, true);
-      assert.equal(store.setAppTargetNode(msId, msProfile.profileId, msProfile.name, SELF_BUNDLE).ok, true);
+      // Messenger and Facebook share a CDN domain. Reproduce the preview and explicit confirmation used by Index.
+      const conflict = store.previewAppTargetNodeAssignment(msId, msProfile.profileId, msProfile.name);
+      assert.equal(conflict.hasConflict, true);
+      assert.ok(conflict.overlappingApps.some((app) => app.stableId === fbId));
+      assert.ok(conflict.conflictSnapshotHash);
+      const blocked = store.setAppTargetNode(msId, msProfile.profileId, msProfile.name, SELF_BUNDLE);
+      assert.equal(blocked.ok, false);
+      assert.equal(blocked.requiresConfirmation, true);
+      assert.equal(store.setAppTargetNode(msId, msProfile.profileId, msProfile.name, SELF_BUNDLE, true, conflict.conflictSnapshotHash).ok, true);
+      assert.equal(store.getAppTargetProfileId(fbId), fbProfile.profileId);
+      assert.equal(store.getAppTargetProfileId(msId), msProfile.profileId);
       store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
 
       const eff = store.resolveEffectiveSplitConfig(SELF_BUNDLE);

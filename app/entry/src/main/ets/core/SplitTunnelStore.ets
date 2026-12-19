@@ -60,6 +60,8 @@ export type AppExceptionEffectiveStatus =
   | 'partial_web_carriers_excluded_in_bypass'
   | 'partial_overridden_by_user_direct'
   | 'blocked_overridden_by_user_direct'
+  | 'partial_node_overridden_by_user_proxy'
+  | 'blocked_node_overridden_by_user_proxy'
   | 'blocked_designated_only_no_proxy_rules'
   | 'partial_designated_only_scope'
   | 'blocked_cn_overlap_conflict'
@@ -98,6 +100,23 @@ export interface PreSafePlanScopeSnapshot {
   reasonAppStableId: string;
   reasonAppName: string;
   savedAtMs: number;
+}
+
+/**
+ * Last persisted narrowing-only choices made while the scope was still the conservative
+ * browser-only default (which never records a confirmed snapshot). Cancelling a pending
+ * expansion restores these instead of wiping the user's direct exceptions / website-only mode.
+ */
+export interface ConservativeScopeBaselineRecord {
+  routingPolicy: RoutingFallbackPolicy;
+  userDirectDomains: Array<string>;
+  userDirectExactDomains: Array<string>;
+}
+
+interface DedicatedNodeProxyOverride {
+  /** Reuses the direct-override shape: `conflictingDirectDomains` holds the conflicting manual PROXY rules here. */
+  analysis: ServiceDirectOverrideAnalysis;
+  nodeNames: Array<string>;
 }
 
 export interface PendingAppNoteRecord {
@@ -349,6 +368,7 @@ interface StoredSplitTunnelDocument {
   preferredContainerServiceIds?: Array<string>;
   manualPresetSelections?: Array<ManualPresetSelectionRecord>;
   preManualPresetSnapshot?: SplitEditableSnapshot | null;
+  conservativeScopeBaseline?: ConservativeScopeBaselineRecord | null;
   updatedAtMs: number;
 }
 
@@ -753,6 +773,7 @@ export class SplitTunnelStore {
   private preferredContainerServiceIds: Array<string> = [];
   private manualPresetSelections: Array<ManualPresetSelectionRecord> = [];
   private preManualPresetSnapshot: SplitEditableSnapshot | null = null;
+  private conservativeScopeBaseline: ConservativeScopeBaselineRecord | null = null;
   private manualSeq: number = 0;
 
   public constructor(storage: JsonStorageBackend, serviceGroupsDoc?: ServiceGroupsDocument) {
@@ -914,6 +935,10 @@ export class SplitTunnelStore {
       this.preManualPresetSnapshot = parsed.preManualPresetSnapshot !== undefined && parsed.preManualPresetSnapshot !== null
         ? this.sanitizeEditableSnapshot(parsed.preManualPresetSnapshot)
         : null;
+      const liveBaseline: ConservativeScopeBaselineRecord | null = this.computeConservativeScopeBaseline();
+      this.conservativeScopeBaseline = liveBaseline !== null
+        ? liveBaseline
+        : this.sanitizeConservativeScopeBaseline(parsed.conservativeScopeBaseline);
     } catch (_err) {
       this.resetToConservativeDefault(false);
     }
@@ -946,6 +971,7 @@ export class SplitTunnelStore {
     this.preferredContainerServiceIds = [];
     this.manualPresetSelections = [];
     this.preManualPresetSnapshot = null;
+    this.conservativeScopeBaseline = null;
     if (persistNow) {
       this.persist();
     }
@@ -2528,6 +2554,62 @@ export class SplitTunnelStore {
     }
   }
 
+  /**
+   * Detects manual "走 VPN" website rules (suffix or exact) that outrank the dedicated-node rules of
+   * `serviceIds`. Only services that actually carry a dedicated node are analysed; returns null when
+   * no dedicated node is bound or no manual proxy rule overlaps.
+   */
+  private analyzeDedicatedNodeProxyOverride(serviceIds: Array<string>): DedicatedNodeProxyOverride | null {
+    if (this.userProxyDomains.length === 0 && this.userProxyExactDomains.length === 0) {
+      return null;
+    }
+    const boundServiceIds: Array<string> = [];
+    const nodeNames: Array<string> = [];
+    for (let i = 0; i < serviceIds.length; i++) {
+      const ov: ServiceNodeOverrideRecord | null = this.getEffectiveServiceNodeOverride(serviceIds[i]);
+      if (ov === null) {
+        continue;
+      }
+      boundServiceIds.push(serviceIds[i]);
+      const label: string = ov.profileNameHint.trim().length > 0 ? ov.profileNameHint.trim() : ov.profileId;
+      if (nodeNames.indexOf(label) < 0) {
+        nodeNames.push(label);
+      }
+    }
+    if (boundServiceIds.length === 0) {
+      return null;
+    }
+    const analysis: ServiceDirectOverrideAnalysis = SmartRoutingRules.analyzeServiceDirectOverrides(
+      this.serviceGroupsDoc,
+      boundServiceIds,
+      this.userProxyDomains,
+      this.userProxyExactDomains
+    );
+    if (analysis.overrideSeverity === 'none') {
+      return null;
+    }
+    return {
+      analysis: analysis,
+      nodeNames: nodeNames
+    };
+  }
+
+  /**
+   * Explain a conflict immediately after a dedicated node is saved. This
+   * uses the same service bindings as the two-layer audit, including shared services.
+   */
+  public describeDedicatedNodeProxyConflictZh(stableId: string): string {
+    const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
+    if (cand === null || cand.linkedServiceIds.length === 0) {
+      return '';
+    }
+    const nodeOverride: DedicatedNodeProxyOverride | null = this.analyzeDedicatedNodeProxyOverride(cand.linkedServiceIds);
+    if (nodeOverride === null) {
+      return '';
+    }
+    return `已保存专用节点。你手动设为走 VPN 的网站（${nodeOverride.analysis.conflictingDirectDomains.join('、')}）仍走主节点。如需改走专用节点，请移除这些网站的手动规则。`;
+  }
+
   private syncDerivedExceptionSummaries(): void {
     SplitTunnelStore.syncExceptionSummariesInRecords(
       this.appExceptions,
@@ -2603,7 +2685,7 @@ export class SplitTunnelStore {
 
     for (let i = 0; i < this.appExceptions.length; i++) {
       const ex: AppExceptionRecord = this.appExceptions[i];
-      if (ex.stableId === stableId || ex.policy === 'auto') {
+      if (ex.stableId === stableId) {
         continue;
       }
       const otherCand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
@@ -3085,17 +3167,15 @@ export class SplitTunnelStore {
       }
     }
     for (let i = 0; i < this.appExceptions.length; i++) {
-      const pid: string = typeof this.appExceptions[i].targetProfileId === 'string'
-        ? this.appExceptions[i].targetProfileId.trim()
-        : '';
+      const targetId: string | undefined = this.appExceptions[i].targetProfileId;
+      const pid: string = typeof targetId === 'string' ? targetId.trim() : '';
       if (pid.length > 0 && targetSet.has(pid)) {
         return true;
       }
     }
     for (let i = 0; i < this.confirmedAppExceptionsSnapshot.length; i++) {
-      const pid: string = typeof this.confirmedAppExceptionsSnapshot[i].targetProfileId === 'string'
-        ? this.confirmedAppExceptionsSnapshot[i].targetProfileId.trim()
-        : '';
+      const targetId: string | undefined = this.confirmedAppExceptionsSnapshot[i].targetProfileId;
+      const pid: string = typeof targetId === 'string' ? targetId.trim() : '';
       if (pid.length > 0 && targetSet.has(pid)) {
         return true;
       }
@@ -3118,9 +3198,8 @@ export class SplitTunnelStore {
       }
       if (Array.isArray(snap.appExceptions)) {
         for (let i = 0; i < snap.appExceptions.length; i++) {
-          const pid: string = typeof snap.appExceptions[i].targetProfileId === 'string'
-            ? snap.appExceptions[i].targetProfileId.trim()
-            : '';
+          const targetId: string | undefined = snap.appExceptions[i].targetProfileId;
+          const pid: string = typeof targetId === 'string' ? targetId.trim() : '';
           if (pid.length > 0 && targetSet.has(pid)) {
             return true;
           }
@@ -3128,9 +3207,8 @@ export class SplitTunnelStore {
       }
       if (Array.isArray(snap.confirmedAppExceptionsSnapshot)) {
         for (let i = 0; i < snap.confirmedAppExceptionsSnapshot.length; i++) {
-          const pid: string = typeof snap.confirmedAppExceptionsSnapshot[i].targetProfileId === 'string'
-            ? snap.confirmedAppExceptionsSnapshot[i].targetProfileId.trim()
-            : '';
+          const targetId: string | undefined = snap.confirmedAppExceptionsSnapshot[i].targetProfileId;
+          const pid: string = typeof targetId === 'string' ? targetId.trim() : '';
           if (pid.length > 0 && targetSet.has(pid)) {
             return true;
           }
@@ -3662,12 +3740,25 @@ export class SplitTunnelStore {
    * and enforces explicit user confirmation (NEVER silently widens VPN scope).
    */
   public enableAllAppsSmartMode(selfBundleName: string = ''): SplitMutationResult {
+    const smartPrevSnap: SplitEditableSnapshot = this.captureEditableSnapshot();
+    const smartPrevPreSafe: PreSafePlanScopeSnapshot | null = this.preSafePlanScopeSnapshot;
     this.capturePreSafePlanIfUnset('all_apps_smart', '手机全部 App');
     this.mode = SplitTunnelMode.ALL_APPS;
-    if (this.routingPolicy === 'designated_only') {
-      this.routingPolicy = 'overseas_proxy';
+    // The one-tap promise is "国内直连、海外走 VPN" for every app. Keeping a prior `global_proxy`
+    // (or `designated_only`) would send domestic sites and their DNS through the proxy (or nothing
+    // through it), contradicting what the confirmation tells the user.
+    this.routingPolicy = 'overseas_proxy';
+    if (!this.persist()) {
+      this.applyEditableSnapshotInMemory(smartPrevSnap);
+      this.preSafePlanScopeSnapshot = smartPrevPreSafe;
+      return {
+        ok: false,
+        errorMessage: '保存全部应用智能分流设置失败，已恢复原配置。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
     }
-    this.persist();
     const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName);
     return {
       ok: true,
@@ -3974,6 +4065,26 @@ export class SplitTunnelStore {
     const target: CanonicalSplitScope = hasConfirmed && this.confirmedScopeSnapshot !== null
       ? this.cloneScope(this.confirmedScopeSnapshot)
       : SplitScopeFingerprint.createConservativeBaseline();
+    if (!hasConfirmed) {
+      // The conservative browser-only default never stores a confirmed snapshot, yet the user may
+      // already have narrowed it (manual direct sites, "only designated websites"). Cancelling a
+      // pending expansion must return to THAT state, never to a factory default that silently
+      // drops direct exceptions or widens website-only mode back to smart routing.
+      if (this.conservativeScopeBaseline !== null) {
+        target.routingPolicy = this.conservativeScopeBaseline.routingPolicy;
+        target.userDirectDomains = this.conservativeScopeBaseline.userDirectDomains.slice();
+        target.userDirectExactDomains = this.conservativeScopeBaseline.userDirectExactDomains.slice();
+      } else {
+        // Legacy documents without a recorded baseline: direct exceptions and website-only mode
+        // only ever narrow the tunnel, so keeping the live values can never widen scope.
+        target.routingPolicy = this.routingPolicy === 'designated_only' ? 'designated_only' : 'overseas_proxy';
+        target.userDirectDomains = this.userDirectDomains.slice();
+        target.userDirectExactDomains = this.userDirectExactDomains.slice();
+      }
+    }
+    const cancelPrevSnap: SplitEditableSnapshot = this.captureEditableSnapshot();
+    const cancelPrevPreManual: SplitEditableSnapshot | null = this.preManualPresetSnapshot;
+    const cancelPrevPreSafe: PreSafePlanScopeSnapshot | null = this.preSafePlanScopeSnapshot;
 
     this.mode = target.mode;
     if (target.mode === SplitTunnelMode.ALLOW_LIST) {
@@ -4007,11 +4118,23 @@ export class SplitTunnelStore {
     if (!hasConfirmed) {
       this.preManualPresetSnapshot = null;
     }
-    this.persist();
+    if (!this.persist()) {
+      this.applyEditableSnapshotInMemory(cancelPrevSnap);
+      this.preManualPresetSnapshot = cancelPrevPreManual;
+      this.preSafePlanScopeSnapshot = cancelPrevPreSafe;
+      return false;
+    }
     return true;
   }
 
   public setMode(newMode: SplitTunnelMode, explicitUserConfirmation: boolean = false, selfBundleName: string = ''): void {
+    if (this.mode === SplitTunnelMode.ALL_APPS && newMode === SplitTunnelMode.BYPASS_LIST) {
+      // ALL_APPS excludes nothing, and `selectedBundles` is unused while it is active, so whatever
+      // is left there is a stale allow-list from an earlier mode. Reusing it as the exclusion list
+      // would silently push those apps (typically Huawei Browser) OUT of the tunnel.
+      this.selectedBundles = [];
+      this.syncManualPresetRecordsToSelectedBundles();
+    }
     this.mode = newMode;
     if (explicitUserConfirmation) {
       this.setScopeExpansionConfirmed(true, selfBundleName);
@@ -5151,13 +5274,31 @@ export class SplitTunnelStore {
    * NEVER adds spillover rules for domestic apps like QQ or WeChat!
    */
   public getEffectiveExplicitServiceIds(): Array<string> {
-    const merged: Array<string> = this.enabledServiceIds.concat(this.containerDerivedServiceIds);
-    for (let i = 0; i < this.appExceptions.length; i++) {
-      const ex: AppExceptionRecord = this.appExceptions[i];
+    return SplitTunnelStore.collectExplicitServiceIds(
+      this.enabledServiceIds, this.containerDerivedServiceIds, this.appExceptions, this.searchEngine
+    );
+  }
+
+  /** Keep draft prediction, backup preview and the active routing scope in sync. */
+  public static explicitServicesFromSnapshot(snap: SplitEditableSnapshot): Array<string> {
+    return SplitTunnelStore.collectExplicitServiceIds(
+      Array.isArray(snap.enabledServiceIds) ? snap.enabledServiceIds : [],
+      Array.isArray(snap.containerDerivedServiceIds) ? snap.containerDerivedServiceIds : [],
+      Array.isArray(snap.appExceptions) ? snap.appExceptions : [],
+      SplitTunnelStore.getSharedSearchEngine()
+    );
+  }
+
+  private static collectExplicitServiceIds(
+    manual: Array<string>, derived: Array<string>, exceptions: Array<AppExceptionRecord>, engine: AppSearchEngine
+  ): Array<string> {
+    const merged: Array<string> = manual.concat(derived);
+    for (let i = 0; i < exceptions.length; i++) {
+      const ex: AppExceptionRecord = exceptions[i];
       if (ex.policy !== 'force_vpn') {
         continue;
       }
-      const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
+      const cand: AppCatalogCandidate | null = engine.getCandidateById(ex.stableId);
       if (cand === null || cand.linkedServiceIds.length === 0) {
         continue;
       }
@@ -5485,9 +5626,10 @@ export class SplitTunnelStore {
               // Partial web-carrier exclusion in BYPASS_LIST (e.g. Huawei Browser excluded while Quark/UC/QQ/DroiTong/EasyAbroad remain active):
               // NEVER claim Huawei Browser took effect, and honestly surface remaining unexcluded carriers!
               conflictCount += 1;
-              const nodeSuffixZh: string = itemTargetName.length > 0
-                ? `，并指定通过「${itemTargetName}」联网`
-                : '';
+              const nodeOverride: DedicatedNodeProxyOverride | null = this.analyzeDedicatedNodeProxyOverride(cand.linkedServiceIds);
+              const nodeSuffixZh: string = nodeOverride !== null
+                ? `。手动设为走 VPN 的网站（${nodeOverride.analysis.conflictingDirectDomains.join('、')}）仍走主节点，移除相应手动规则后才会使用专用节点`
+                : (itemTargetName.length > 0 ? `，并指定通过「${itemTargetName}」联网` : '');
               const excludedNames: string = webCarriers.excludedBrowserNames !== undefined &&
                 webCarriers.excludedBrowserNames.length > 0
                 ? webCarriers.excludedBrowserNames.join('、')
@@ -5508,11 +5650,11 @@ export class SplitTunnelStore {
                 effective: false,
                 partialEffective: true,
                 layer1Ok: true,
-                layer2Ok: true,
+                layer2Ok: nodeOverride === null,
                 linkedServiceIds: cand.linkedServiceIds.slice(),
-                conflictingDirectDomains: [],
-                overriddenRuleDomains: [],
-                remainingProxyDomains: [],
+                conflictingDirectDomains: nodeOverride !== null ? nodeOverride.analysis.conflictingDirectDomains.slice() : [],
+                overriddenRuleDomains: nodeOverride !== null ? nodeOverride.analysis.overriddenRuleDomains.slice() : [],
+                remainingProxyDomains: nodeOverride !== null ? nodeOverride.analysis.remainingProxyDomains.slice() : [],
                 reasonZh: `已将${excludedNames}排除在外（其中的 ${cand.name} 网站不会走 VPN），但其余未排除的浏览器或容器（如 ${remainingNames}）里的对应网站会按规则走 VPN${nodeSuffixZh}。`,
                 feasibleActionZh: !webCarriers.hasDefaultBrowser
                   ? '若你使用华为浏览器访问该网站，可将其移出排除列表；若使用未排除的浏览器或容器则可直接生效。'
@@ -5693,6 +5835,39 @@ export class SplitTunnelStore {
           });
         }
       }
+    }
+
+    // Manual "走 VPN" website rules (Priority 2) are compiled BEFORE per-service dedicated-node rules
+    // (Priority 4) for both route and DNS. A dedicated node that looks "生效" while e.g. linkedin.com
+    // is manually pinned to the primary node would be a lie, so downgrade it to an explicit conflict
+    // (precedence itself is intentionally preserved: the user's manual rule keeps winning).
+    for (let i = 0; i < items.length; i++) {
+      const it: AppExceptionAuditItem = items[i];
+      if (!it.effective || it.policy !== 'force_vpn' || it.linkedServiceIds.length === 0) {
+        continue;
+      }
+      const nodeOverride: DedicatedNodeProxyOverride | null = this.analyzeDedicatedNodeProxyOverride(it.linkedServiceIds);
+      if (nodeOverride === null) {
+        continue;
+      }
+      const isFullNodeOverride: boolean = nodeOverride.analysis.overrideSeverity === 'full';
+      const conflictZh: string = nodeOverride.analysis.conflictingDirectDomains.join('、');
+      const nodeZh: string = nodeOverride.nodeNames.join('、');
+      effectiveCount -= 1;
+      conflictCount += 1;
+      it.effective = false;
+      it.partialEffective = !isFullNodeOverride;
+      it.layer2Ok = false;
+      it.effectiveStatus = isFullNodeOverride
+        ? 'blocked_node_overridden_by_user_proxy'
+        : 'partial_node_overridden_by_user_proxy';
+      it.conflictingDirectDomains = nodeOverride.analysis.conflictingDirectDomains.slice();
+      it.overriddenRuleDomains = nodeOverride.analysis.overriddenRuleDomains.slice();
+      it.remainingProxyDomains = nodeOverride.analysis.remainingProxyDomains.slice();
+      it.reasonZh = isFullNodeOverride
+        ? `专用节点「${nodeZh}」尚未生效：你手动设为走 VPN 的 ${conflictZh} 优先级更高，${it.name} 对应网站及其域名解析仍走当前主节点。`
+        : `专用节点「${nodeZh}」只对部分网站生效：你手动设为走 VPN 的 ${conflictZh} 优先级更高，这些网站及其域名解析仍走当前主节点，其余（如 ${nodeOverride.analysis.remainingProxyDomains.slice(0, 2).join('、')}）才走专用节点。`;
+      it.feasibleActionZh = '可保留手动走 VPN 规则（继续使用主节点），或在「手动指定网站」里移除上述网站后让专用节点接管。';
     }
 
     const canOfferAllow: boolean = hasCnOverlapConflict && feasibleAllowSet.length > 0;
@@ -6558,7 +6733,47 @@ export class SplitTunnelStore {
     return this.searchEngine.getMoreCommonApps(this.verifiedIdentityOverrides);
   }
 
+  /**
+   * Returns the narrowing-only choices of the CURRENT scope when (and only when) it is the
+   * conservative browser-only default; otherwise null (a wider scope is pending or confirmed).
+   */
+  private computeConservativeScopeBaseline(): ConservativeScopeBaselineRecord | null {
+    const candidate: CanonicalSplitScope = this.buildCandidateScope('');
+    if (!SplitScopeFingerprint.isConservativeBrowserDefault(candidate)) {
+      return null;
+    }
+    return {
+      routingPolicy: candidate.routingPolicy === 'designated_only' ? 'designated_only' : 'overseas_proxy',
+      userDirectDomains: candidate.userDirectDomains.slice(),
+      userDirectExactDomains: candidate.userDirectExactDomains !== undefined
+        ? candidate.userDirectExactDomains.slice()
+        : []
+    };
+  }
+
+  private sanitizeConservativeScopeBaseline(
+    raw: ConservativeScopeBaselineRecord | null | undefined
+  ): ConservativeScopeBaselineRecord | null {
+    if (raw === undefined || raw === null) {
+      return null;
+    }
+    return {
+      // A conservative baseline can never be wider than smart routing inside the browser.
+      routingPolicy: raw.routingPolicy === 'designated_only' ? 'designated_only' : 'overseas_proxy',
+      userDirectDomains: Array.isArray(raw.userDirectDomains)
+        ? SplitScopeFingerprint.normalizeSortedUnique(raw.userDirectDomains, true)
+        : [],
+      userDirectExactDomains: Array.isArray(raw.userDirectExactDomains)
+        ? SplitScopeFingerprint.normalizeSortedUnique(raw.userDirectExactDomains, true)
+        : []
+    };
+  }
+
   private persist(): boolean {
+    const liveBaseline: ConservativeScopeBaselineRecord | null = this.computeConservativeScopeBaseline();
+    const nextBaseline: ConservativeScopeBaselineRecord | null = liveBaseline !== null
+      ? liveBaseline
+      : this.conservativeScopeBaseline;
     const doc: StoredSplitTunnelDocument = {
       schemaVersion: 2,
       mode: this.mode,
@@ -6590,8 +6805,13 @@ export class SplitTunnelStore {
       preferredContainerServiceIds: this.preferredContainerServiceIds,
       manualPresetSelections: this.manualPresetSelections,
       preManualPresetSnapshot: this.preManualPresetSnapshot,
+      conservativeScopeBaseline: nextBaseline,
       updatedAtMs: Date.now()
     };
-    return this.storage.writeTextAtomic(SPLIT_TUNNEL_STORAGE_KEY, JSON.stringify(doc, null, 2));
+    const written: boolean = this.storage.writeTextAtomic(SPLIT_TUNNEL_STORAGE_KEY, JSON.stringify(doc, null, 2));
+    if (written) {
+      this.conservativeScopeBaseline = nextBaseline;
+    }
+    return written;
   }
 }

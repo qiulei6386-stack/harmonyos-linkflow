@@ -42,7 +42,7 @@ export default class LinkFlowFormAbility extends FormExtensionAbility {
     const sysDark: boolean = this.context.config.colorMode !== ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
     const isDark: boolean = AppSettingsStore.resolveEffectiveTheme(settings.themePreference, sysDark) === 'dark';
     const sysLang: string = typeof this.context.config.language === 'string' ? this.context.config.language : '';
-    const locale: ResolvedAppLocale = LocaleManager.resolveLocale(settings.languagePreference, sysLang);
+    const locale: ResolvedAppLocale = LocaleManager.resolveLocale(settings.languagePreference ?? 'system', sysLang);
 
     const bridge: ProbeBridge = new ProbeBridge(filesDir, 'ui');
     const reconciled: VpnProbeSnapshot = bridge.loadReconciledSnapshot(SystemVpnActiveCheck.UNAVAILABLE);

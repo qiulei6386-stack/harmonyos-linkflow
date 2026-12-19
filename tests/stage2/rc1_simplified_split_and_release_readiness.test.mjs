@@ -10,6 +10,7 @@
 //             NO_VPN stale control cleanup, screen-off timer stop & idle allocation guards, and updated acceptance plan.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { assertLabel } from './localized_ui_assert.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,6 +23,7 @@ const ETS_ROOT = path.join(REPO_ROOT, 'app', 'entry', 'src', 'main', 'ets');
 
 let tmpDir = '';
 let ProbeModels;
+let VpnStateReconciler;
 let SplitTunnelStoreMod;
 let SplitPlainLanguagePresenterMod;
 let ActiveScopeReceiptTrackerMod;
@@ -97,7 +99,7 @@ before(async () => {
   transpileRelFile('common/PresetCatalog.ets', tmpDir);
   transpileRelFile('common/VpnConfigRules.ets', tmpDir);
   transpileRelFile('common/SplitScopeFingerprint.ets', tmpDir);
-  transpileRelFile('common/VpnStateReconciler.ets', tmpDir);
+  const reconcilerPath = transpileRelFile('common/VpnStateReconciler.ets', tmpDir);
   transpileRelFile('core/FileStorageBackend.ets', tmpDir);
   const smartPath = transpileRelFile('core/SmartRoutingRules.ets', tmpDir);
   transpileRelFile('core/AppSearchCatalogData.ets', tmpDir);
@@ -113,6 +115,7 @@ before(async () => {
   const notifFmtPath = transpileRelFile('core/NotificationCardFormatter.ets', tmpDir);
 
   ProbeModels = await import(pathToFileURL(probePath).href);
+  ({ VpnStateReconciler } = await import(pathToFileURL(reconcilerPath).href));
   SmartRoutingRulesMod = await import(pathToFileURL(smartPath).href);
   ContainerHostPresetMod = await import(pathToFileURL(hostPath).href);
   ActiveScopeReceiptTrackerMod = await import(pathToFileURL(trackerPath).href);
@@ -460,11 +463,26 @@ describe('Pillar 2: Smart Split-Tunnel Routing, Scan Coalescing, Specificity & R
     const transCand = store.searchCatalogApps('谷歌翻译', 'all').find((x) => x.candidate.linkedServiceIds.includes('google_translate'));
     assert.ok(searchCand && transCand, 'Google Search & Google Translate must be searchable by common names');
 
+    // Parent and subdomain rules overlap. Require explicit confirmation before
+    // exercising both priority orders and cross-checking their DNS rules.
+    const assignNode = (id, profile, expectOverlap) => {
+      const args = [id, profile.profileId, profile.label, SELF_BUNDLE];
+      const preview = store.previewAppTargetNodeAssignment(id, profile.profileId, profile.label);
+      assert.equal(preview.hasConflict, expectOverlap);
+      const first = store.setAppTargetNode(...args);
+      if (!expectOverlap) return assert.equal(first.ok, true);
+      assert.equal(first.ok, false);
+      assert.equal(first.requiresConfirmation, true);
+      assert.ok(preview.conflictSnapshotHash.length > 0);
+      const confirmed = store.setAppTargetNode(...args, true, preview.conflictSnapshotHash);
+      assert.equal(confirmed.ok, true, confirmed.errorMessage);
+    };
+
     // Assign Google Search -> Node A, Google Translate -> Node B
     assert.equal(store.setAppException(searchCand.candidate.stableId, 'force_vpn', SELF_BUNDLE).ok, true);
-    assert.equal(store.setAppTargetNode(searchCand.candidate.stableId, nodeA.profileId, nodeA.label, SELF_BUNDLE).ok, true);
+    assignNode(searchCand.candidate.stableId, nodeA, false);
     assert.equal(store.setAppException(transCand.candidate.stableId, 'force_vpn', SELF_BUNDLE).ok, true);
-    assert.equal(store.setAppTargetNode(transCand.candidate.stableId, nodeB.profileId, nodeB.label, SELF_BUNDLE).ok, true);
+    assignNode(transCand.candidate.stableId, nodeB, true);
     store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
 
     const buildCfg = (st) => {
@@ -581,8 +599,8 @@ describe('Pillar 2: Smart Split-Tunnel Routing, Scan Coalescing, Specificity & R
     );
 
     // Reverse assignment: Google Search -> Node B, Google Translate -> Node A
-    assert.equal(store.setAppTargetNode(searchCand.candidate.stableId, nodeB.profileId, nodeB.label, SELF_BUNDLE).ok, true);
-    assert.equal(store.setAppTargetNode(transCand.candidate.stableId, nodeA.profileId, nodeA.label, SELF_BUNDLE).ok, true);
+    assignNode(searchCand.candidate.stableId, nodeB, false);
+    assignNode(transCand.candidate.stableId, nodeA, true);
     store.setScopeExpansionConfirmed(true, SELF_BUNDLE);
     const { cfg: cfgBA } = buildCfg(store);
     assert.equal(findFirstDomainOutbound(cfgBA, 'translate.google.com'), tagA, 'Reversed Translate must hit Node A');
@@ -638,8 +656,8 @@ describe('Pillar 3: Formal UI Cleanup, Real Version Read, Privacy/License Paths 
 
     const homeSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'HomeTabView.ets'), 'utf8');
     const profilesSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'ProfilesTabView.ets'), 'utf8');
-    assert.ok(homeSrc.includes('检查连接'), 'HomeTabView must keep useful user action 检查连接');
-    assert.ok(profilesSrc.includes('测速') || profilesSrc.includes('检测延迟'), 'ProfilesTabView must keep useful speed/latency check');
+    assertLabel(homeSrc, 'homeVerifyAction', '检查连接', 'Button(this.t().homeVerifyAction)');
+    assertLabel(profilesSrc, 'profilesBatchTestAction', '批量测速', 'Button(this.batchLatencyRunning ? this.t().profilesBatchTestCancel : this.t().profilesBatchTestAction)');
 
     // NotificationCardFormatter uses formal copy (no raw "TUN" / "网络核心" jargon in connecting/disconnecting status)
     const connCard = NotificationCardFormatterMod.NotificationCardFormatter.format({
@@ -703,8 +721,9 @@ describe('Pillar 3: Formal UI Cleanup, Real Version Read, Privacy/License Paths 
 
   it('SettingsTabView exposes Privacy/Permission viewer, exact third_party/licenses/ paths, Debug-only ProbeDebugPage, untouched bundleName & RC checklist', () => {
     const settingsSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'SettingsTabView.ets'), 'utf8');
-    assert.ok(settingsSrc.includes('隐私说明与权限用途'), 'SettingsTabView must expose privacy policy & permission usage entry');
-    assert.ok(settingsSrc.includes('ohos.permission.INTERNET') && settingsSrc.includes('ohos.permission.GET_NETWORK_INFO'));
+    assertLabel(settingsSrc, 'settingsPrivacyPolicyTitle', '隐私说明与权限用途', 'Text(this.t().settingsPrivacyPolicyTitle)');
+    assertLabel(settingsSrc, 'settingsPermInternet', /ohos\.permission\.INTERNET\b/, 'Text(this.t().settingsPermInternet)');
+    assertLabel(settingsSrc, 'settingsPermNetworkInfo', /ohos\.permission\.GET_NETWORK_INFO\b/, 'Text(this.t().settingsPermNetworkInfo)');
     assert.equal(settingsSrc.includes('LICENSES/'), false, 'Broken legacy LICENSES/ path must be removed');
     assert.ok(settingsSrc.includes('third_party/licenses/'));
     assert.ok(settingsSrc.includes('v2fly-domain-list-community-MIT.txt'));
@@ -822,6 +841,7 @@ describe('Pillar 4: ui_vpn_control.json Consistency, NO_VPN Stale Cleanup & Powe
 
   it('NO_VPN cold-start check clears stale CONNECTED ui_vpn_control.json even when extension snapshot is already IDLE', async () => {
     const Extracted = extractMethods('services/SystemProbeService.ets', ['refreshSnapshotWithSystemCheck'], {
+      VpnStateReconciler,
       SystemVpnActiveCheck: ProbeModels.SystemVpnActiveCheck,
       ExtensionLifecycleState: ProbeModels.ExtensionLifecycleState,
       Stage1ProbePhase: ProbeModels.Stage1ProbePhase,

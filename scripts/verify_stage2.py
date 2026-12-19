@@ -301,11 +301,13 @@ def main() -> int:
         if repro_chk.returncode != 0:
             errors.append(f"Round 3 recovery-timing-repro.mjs --check failed:\n{repro_chk.stderr}\n{repro_chk.stdout}")
 
+    # Load new production dependencies in the archived VM fixtures without editing historical files.
+    repro_deps = "./tests/stage2/archived_repro_deps.mjs"
     r4_repro_path = REPO_ROOT / "tests" / "stage2" / "2026-12-18-round4" / "round4-repro" / "recovery-integration.mjs"
     if not r4_repro_path.is_file():
         errors.append(f"Missing Round 4 recovery integration repro script: {r4_repro_path}")
     else:
-        r4_chk = subprocess.run(["node", str(r4_repro_path), "--check"], cwd=REPO_ROOT, capture_output=True, text=True)
+        r4_chk = subprocess.run(["node", "--import", repro_deps, str(r4_repro_path), "--check"], cwd=REPO_ROOT, capture_output=True, text=True)
         if r4_chk.returncode != 0:
             errors.append(f"Round 4 recovery-integration.mjs --check failed:\n{r4_chk.stderr}\n{r4_chk.stdout}")
 
@@ -526,6 +528,7 @@ def main() -> int:
         "stage2_core.test.mjs",
         "client_v1.test.mjs",
         "smart_routing.test.mjs",
+        "split_scope_and_dedicated_regression.test.mjs",
         "p0_stop_reverify.test.mjs",
         "p1_scope_and_catalog.test.mjs",
         "p2_power_and_ux.test.mjs",
@@ -547,6 +550,8 @@ def main() -> int:
         "p2_backup_responsive_and_dist.test.mjs",
         "p0_split_container_and_shared_node.test.mjs",
         "batch2_power_prefs_bridge.test.mjs",
+        "screen_off_transfer.test.mjs",
+        "l3_handoff_race.test.mjs",
         "batch3_sub_latency_clash.test.mjs",
         "batch4_backup_file_and_restore.test.mjs",
         "batch5_form_widget_and_liveview.test.mjs",
@@ -561,6 +566,7 @@ def main() -> int:
         "p1_verify_connection_and_external_flow.test.mjs",
         "p1_backup_restore_runtime_sync.test.mjs",
         "p0_node_cleanup_and_atomic_persist.test.mjs",
+        "profile_route_roundtrip.test.mjs",
         "p0_receipt_queue_and_widget_order.test.mjs",
         "p1_scope_multiegress_and_catalog_predictor.test.mjs",
         "p1_clash_rollback_latency_and_i18n.test.mjs",
@@ -578,7 +584,7 @@ def main() -> int:
     r7_stale_repro = REPO_ROOT / "tests" / "stage2" / "2026-12-18-round7" / "stale-review" / "stale-reattach.mjs"
     if r7_stale_repro.is_file():
         r7_chk = subprocess.run(
-            ["node", "--disable-warning=ExperimentalWarning", str(r7_stale_repro), ".", "--verify"],
+            ["node", "--disable-warning=ExperimentalWarning", "--import", repro_deps, str(r7_stale_repro), ".", "--verify"],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,

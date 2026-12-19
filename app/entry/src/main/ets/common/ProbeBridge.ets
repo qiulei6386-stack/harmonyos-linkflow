@@ -29,6 +29,7 @@ import type {
 import { EventLogBuffer } from './EventLogBuffer';
 import type { BridgeIoStats, LogEnqueueResult } from './EventLogBuffer';
 import { RuntimeCommandQueue } from './RuntimeCommandQueue';
+import { RuntimeConfigHandoff } from './RuntimeConfigHandoff';
 import type { CriticalQueueEnqueueOutput } from './RuntimeCommandQueue';
 import { Sanitizer } from './Sanitizer';
 import { VpnStateReconciler } from './VpnStateReconciler';
@@ -111,7 +112,7 @@ export class ProbeBridge {
   }
 
   public getSingBoxConfigPath(): string {
-    return `${this.baseDir}/singbox_runtime_config.json`;
+    return `${this.baseDir}/${RuntimeConfigHandoff.fileName(this.loadSingBoxConfigToken())}`;
   }
 
   public getStage2TelemetryPath(): string {
@@ -132,11 +133,17 @@ export class ProbeBridge {
 
   public clearLocalProfileDraft(): void {
     this.removeSensitiveFile(this.getLocalProfileDraftPath());
-    this.removeSensitiveFile(this.getSingBoxConfigPath());
   }
 
-  public clearRuntimeSingBoxConfig(): void {
-    this.removeSensitiveFile(this.getSingBoxConfigPath());
+  public clearRuntimeSingBoxConfig(path?: string): void {
+    const target: string = path !== undefined ? path : this.getSingBoxConfigPath();
+    if (!RuntimeConfigHandoff.isConfigPath(this.baseDir, target)) {
+      return;
+    }
+    this.removeSensitiveFile(target);
+    if (target === this.getSingBoxConfigPath()) {
+      this.removeSensitiveFile(this.getSingBoxConfigTokenPath());
+    }
   }
 
   private removeSensitiveFile(target: string): void {
@@ -389,16 +396,46 @@ export class ProbeBridge {
   }
 
   public saveSingBoxConfig(configJson: string): string | null {
-    const target: string = this.getSingBoxConfigPath();
-    const ok: boolean = this.writeAtomicText(target, configJson);
-    return ok ? target : null;
+    const token: string = RuntimeConfigHandoff.buildToken(Date.now(), this.writerTag);
+    const target: string = `${this.baseDir}/${RuntimeConfigHandoff.fileName(token)}`;
+    const previous: string = this.getSingBoxConfigPath();
+    if (!this.writeAtomicText(this.getSingBoxConfigTokenPath(), token)) {
+      return null;
+    }
+    if (!this.writeAtomicText(target, configJson)) {
+      this.clearRuntimeSingBoxConfig(target);
+      this.removeSensitiveFile(previous);
+      return null;
+    }
+    if (target !== previous) {
+      this.removeSensitiveFile(previous);
+    }
+    return target;
+  }
+
+  public getSingBoxConfigTokenPath(): string {
+    return `${this.baseDir}/singbox_runtime_config.token`;
+  }
+
+  /** Token of the handoff file currently staged on disk ('' when absent or written by an older build). */
+  public loadSingBoxConfigToken(): string {
+    const raw: string | null = this.readTextSafe(this.getSingBoxConfigTokenPath());
+    return raw !== null && /^[a-zA-Z0-9_]+$/.test(raw.trim()) ? raw.trim() : '';
+  }
+
+  public hasRuntimeSingBoxConfig(): boolean {
+    try {
+      return fileIo.accessSync(this.getSingBoxConfigPath());
+    } catch (_err) {
+      return false;
+    }
   }
 
   public loadSingBoxConfig(customPath?: string): string | null {
     const pathToRead: string = customPath !== undefined && customPath.length > 0
       ? customPath
       : this.getSingBoxConfigPath();
-    return this.readTextSafe(pathToRead);
+    return RuntimeConfigHandoff.isConfigPath(this.baseDir, pathToRead) ? this.readTextSafe(pathToRead) : null;
   }
 
   public writeSanitizedStage2Report(payloadJson: string): string | null {

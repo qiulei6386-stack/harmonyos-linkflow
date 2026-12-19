@@ -198,6 +198,16 @@ after(() => {
 });
 
 describe('P1 #7a: Encrypted backup missing-node resolution, canonical service bindings & multi-egress round-trip', () => {
+  it('reports scope added by a host or app even without manual service selections', () => {
+    const needsConfirmation = BackupMod.EncryptedBackupService.requiresLocalScopeReconfirmation;
+    const exception = { stableId: 'cand_020_reddit', policy: 'force_vpn', updatedAtMs: 1 };
+    assert.equal(needsConfirmation(makeSplitSnapshot()), false);
+    assert.equal(needsConfirmation(makeSplitSnapshot({ appExceptions: [exception] })), true);
+    assert.equal(needsConfirmation(makeSplitSnapshot({ containerDerivedServiceIds: ['reddit_core'] })), true);
+    assert.equal(needsConfirmation(makeSplitSnapshot({ appExceptions: [{ ...exception, policy: 'force_direct' }] })), false);
+    assert.equal(needsConfirmation(makeSplitSnapshot({ preferredContainerServiceIds: ['reddit_core'] })), false);
+  });
+
   it('verifies full SplitTunnelStore save -> export -> missing-node rebind -> restore -> reload -> LocalRoutePredictor pipeline with multi-egress app', () => {
     const SELF_BUNDLE = 'com.linkflow.client.demo';
     const svc = new BackupMod.EncryptedBackupService(createNodeCryptoProvider());
@@ -362,7 +372,7 @@ describe('P1 #7a: Encrypted backup missing-node resolution, canonical service bi
       assert.ok(typeof b.appName === 'string' && b.appName.length > 0, `binding ${b.serviceId} must have real appName`);
     }
 
-    // Predict multi-egress routing (Google TV / Play Store -> local-sg, YouTube -> local-us, Photos -> local-sg, Reddit -> primary)
+    // Predict multi-egress routing and distinguish removing an exception from following the primary.
     const targetNodes = [
       makeNodeMeta('local-primary', 'HK Primary'),
       makeNodeMeta('local-sg', 'SG-Local'),
@@ -383,8 +393,29 @@ describe('P1 #7a: Encrypted backup missing-node resolution, canonical service bi
     assert.equal(photosPred.category, 'predicted_dedicated_node');
     assert.equal(photosPred.assignedProfileId, 'local-sg');
 
-    const redditPred = RoutePredictorMod.LocalRoutePredictor.predictSingle('www.reddit.com', browserApp, scopeInput, targetNodes, 'local-primary', svcDoc, 'zh-Hans');
+    // disable_exception leaves no fixed rule. The fallback consults the IP list after DNS.
+    const disabled = RoutePredictorMod.LocalRoutePredictor.predictSingle('www.reddit.com', browserApp, scopeInput, targetNodes, 'local-primary', svcDoc, 'zh-Hans');
+    assert.equal(disabled.category, 'depends_on_dns_resolution');
+    assert.equal(disabled.assignedProfileId, 'local-primary');
+    assert.equal(disabled.dnsServerTag, 'dns-remote');
+
+    // follow_primary keeps the explicit service and drops only the old dedicated node.
+    const followStorage = new MemoryStorage();
+    const followStore = new SplitTunnelStoreMod.SplitTunnelStore(followStorage);
+    const followed = BackupMod.EncryptedBackupService.applyRestoreWithResolutions(
+      refreshed.payload,
+      refreshed.missingNodeBindings.map(m => ({ stableId: '', serviceId: m.serviceId, action: 'follow_primary' })),
+      driftedSettings, liveSplit, refreshed.liveBaselineHash, localProfileIds,
+      () => true, sp => followStore.restoreEditableSnapshot(sp)
+    );
+    assert.equal(followed.ok, true);
+    const followSnap = new SplitTunnelStoreMod.SplitTunnelStore(followStorage).captureEditableSnapshot();
+    assert.equal(followSnap.appExceptions.find(e => e.stableId === 'cand_020_reddit')?.policy, 'force_vpn');
+    assert.equal(followSnap.serviceNodeOverrides.find(o => o.serviceId === 'reddit_core'), undefined);
+    const followScope = RoutePredictorMod.LocalRoutePredictor.fromEditableSnapshot(followSnap, SELF_BUNDLE);
+    const redditPred = RoutePredictorMod.LocalRoutePredictor.predictSingle('www.reddit.com', browserApp, followScope, targetNodes, 'local-primary', svcDoc, 'zh-Hans');
     assert.equal(redditPred.category, 'predicted_primary_vpn');
+    assert.equal(redditPred.assignedProfileId, 'local-primary');
   });
 
   it('normalizes historical legacy backups containing targetProfileId on serviceNodeOverrides without any/casts', () => {
@@ -514,7 +545,10 @@ describe('P1 #8: Pure local-only route predictor ("会走哪条线路")', () => 
     makeNodeMeta('node-sg', 'SG Dedicated'),
     makeNodeMeta('node-us', 'US Dedicated')
   ];
-  const serviceDoc = SmartRoutingMod.SmartRoutingRules.createBuiltinServiceGroups();
+  let serviceDoc;
+  before(() => {
+    serviceDoc = SmartRoutingMod.SmartRoutingRules.createBuiltinServiceGroups();
+  });
 
   it('normalizes URLs/ports/IPv6 cleanly and separates OS app-scope from domain routing', () => {
     assert.equal(RoutePredictorMod.LocalRoutePredictor.normalizeTargetInput('HTTPS://Translate.Google.COM:443/path?a=1#h'), 'translate.google.com');

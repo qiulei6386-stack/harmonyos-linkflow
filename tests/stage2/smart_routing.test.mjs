@@ -100,6 +100,7 @@ function buildExtensionEnforcementHarness() {
     'class ExtHarness {',
     extractMethod('initializeProbeTunnel'),
     extractMethod('buildBaseSnapshot'),
+    extractMethod('currentRebuildMarker'),
     extractMethod('saveExtensionSnapshot'),
     '}',
     'ExtHarness'
@@ -164,9 +165,10 @@ function buildExtensionEnforcementHarness() {
     ext.context = {};
     ext.netCoalescer = { getStats: () => ({ networkEpoch: 1 }) };
     ext.recoveryExecutor = null;
+    const stagedRequest = { ...request, singBoxConfigPath: '/mem/singbox_runtime_config_smart.json' };
     ext.bridge = {
-      loadSingBoxConfig: () => configJson,
-      clearRuntimeSingBoxConfig: () => {},
+      loadSingBoxConfig: path => path === stagedRequest.singBoxConfigPath ? configJson : null,
+      clearRuntimeSingBoxConfig: path => assert.equal(path, stagedRequest.singBoxConfigPath),
       saveExtensionSnapshot: (s) => { savedSnap = s; }
     };
     ext.recordEvent = (cat, lvl, code, msg) => events.push({ cat, lvl, code, msg });
@@ -178,7 +180,7 @@ function buildExtensionEnforcementHarness() {
     ext.buildRecoverySummary = () => undefined;
     ext.destroyAbandonedConnection = async () => {};
 
-    await ext.initializeProbeTunnel({ bundleName: SELF_BUNDLE }, request, ext.activeGeneration, 0);
+    await ext.initializeProbeTunnel({ bundleName: SELF_BUNDLE }, stagedRequest, ext.activeGeneration, 0);
     return { createCalls, coreStarts, savedSnap, events };
   };
 }

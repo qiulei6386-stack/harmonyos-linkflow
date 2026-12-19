@@ -142,7 +142,9 @@ describe('Batch 1: Shared-Service / Shared-Domain Per-App Node Conflict Detectio
     assert.equal(preview.hasConflict, true);
     assert.ok(preview.overlappingApps.some((o) => o.stableId === 'cand_027_youtube'));
     assert.ok(preview.sharedServiceIds.includes('google_youtube'));
-    assert.ok(preview.cannotSeparateNoticeZh.includes('无法分别走不同节点'));
+    assert.ok(preview.coSharingCatalogApps.includes('YouTube'));
+    assert.ok(preview.cannotSeparateNoticeZh.includes('共用服务会按服务粒度同步走同一节点'));
+    assert.ok(preview.cannotSeparateNoticeZh.includes('未共用的其他服务保持原出口不变'));
 
     // 3. Unconfirmed write MUST fail closed without overwriting YouTube!
     const blocked = store.setAppTargetNode('cand_028_youtubemusic', 'node_sg', 'SG-Node-B', selfBundle, false);
@@ -151,7 +153,8 @@ describe('Batch 1: Shared-Service / Shared-Domain Per-App Node Conflict Detectio
     assert.equal(store.getAppTargetProfileId('cand_027_youtube'), 'node_us');
 
     // 4. Confirmed overwrite synchronizes BOTH YouTube and YouTube Music to SG Node B (zero UI/routing divergence!)
-    const confirmed = store.setAppTargetNode('cand_028_youtubemusic', 'node_sg', 'SG-Node-B', selfBundle, true);
+    assert.ok(preview.conflictSnapshotHash);
+    const confirmed = store.setAppTargetNode('cand_028_youtubemusic', 'node_sg', 'SG-Node-B', selfBundle, true, preview.conflictSnapshotHash);
     assert.equal(confirmed.ok, true);
     assert.equal(store.getAppTargetProfileId('cand_027_youtube'), 'node_sg');
     assert.equal(store.getAppTargetProfileId('cand_028_youtubemusic'), 'node_sg');

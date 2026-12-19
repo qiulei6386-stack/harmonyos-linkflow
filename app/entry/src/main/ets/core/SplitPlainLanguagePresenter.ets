@@ -75,6 +75,8 @@ export interface PlainPresetCardInput {
   entryStatus: 'entry_reachable' | 'not_found' | 'query_failed' | 'no_probe';
   isContainerHost: boolean;
   connectionState: ConnectionState;
+  scopeMode?: SplitTunnelMode;
+  excludedInBypass?: boolean;
 }
 
 export interface PlainPresetCardStatus {
@@ -1685,11 +1687,6 @@ export class SplitPlainLanguagePresenter {
           rowCarriers.excludedBrowserNames.length > 0
           ? rowCarriers.excludedBrowserNames.join('、')
           : '华为浏览器';
-        const remainingShort: string = rowCarriers.capturedBrowserNames
-          .concat(rowCarriers.capturedContainerNames)
-          .slice(0, 4)
-          .join('、');
-        const nodeDetailPart: string = rowNodeName.length > 0 ? `（使用节点：${rowNodeName}）` : '';
         out.push({
           stableId: a.stableId,
           name: a.name,
@@ -1701,13 +1698,13 @@ export class SplitPlainLanguagePresenter {
           isPartialEffective: true,
           isWebsiteRuleOnly: true,
           canSelectTargetNode: true,
-          detailLine: `已将${excludedNames}排除在外（其中的 ${a.name} 网站不会走 VPN），但其余未排除的浏览器或容器（如 ${remainingShort}）里的对应网站会走 VPN${nodeDetailPart}。`,
+          detailLine: a.reasonZh,
           feasibleNextStep: !rowCarriers.hasDefaultBrowser
             ? '若你使用华为浏览器访问该网站，可点击下方将华为浏览器移出排除列表（需确认范围变化）；若使用未排除的浏览器或容器则可直接生效。'
             : '若你使用已排除的浏览器访问该网站，可将其移出排除列表。',
-          conflictingDomainsText: '',
-          overriddenDomainsText: '',
-          remainingProxyDomainsText: '',
+          conflictingDomainsText: conflictText,
+          overriddenDomainsText: overriddenText,
+          remainingProxyDomainsText: remainingText,
           needsSafePlanConfirmation: false,
           safePlanActionKind: !rowCarriers.hasDefaultBrowser ? 'include_browser_for_web' : 'none',
           safePlanButtonLabel: !rowCarriers.hasDefaultBrowser ? '移出华为浏览器排除并启用该网站规则' : '',
@@ -1759,6 +1756,34 @@ export class SplitPlainLanguagePresenter {
           safePlanActionKind: 'remove_conflicting_direct_domains',
           safePlanButtonLabel: '移除冲突的手动直连网站',
           safePlanImpactPreview: `确认后将移除手动直连网站：${conflictText}。移除后浏览器里的 ${a.name} 网站将改走 VPN（会扩大范围并需你确认；也可保留原手动直连）。`
+        });
+      } else if (
+        a.effectiveStatus === 'partial_node_overridden_by_user_proxy' ||
+        a.effectiveStatus === 'blocked_node_overridden_by_user_proxy'
+      ) {
+        // The site still uses VPN (primary node); what is NOT in effect is the dedicated node.
+        const nodeIsPartial: boolean = a.effectiveStatus === 'partial_node_overridden_by_user_proxy';
+        out.push({
+          stableId: a.stableId,
+          name: a.name,
+          policy: a.policy,
+          policyLabel: policyLabel,
+          statusBadge: nodeIsPartial ? '专用节点只对部分网站生效' : '专用节点被已有规则覆盖 · 还没生效',
+          isEffective: false,
+          isReadyForNextConnect: false,
+          isPartialEffective: nodeIsPartial,
+          isWebsiteRuleOnly: a.verifiedBundleName.length === 0,
+          canSelectTargetNode: true,
+          detailLine: a.reasonZh,
+          feasibleNextStep: a.feasibleActionZh,
+          conflictingDomainsText: conflictText,
+          overriddenDomainsText: overriddenText,
+          remainingProxyDomainsText: nodeIsPartial ? remainingText : '',
+          needsSafePlanConfirmation: false,
+          safePlanActionKind: 'none',
+          safePlanButtonLabel: '',
+          safePlanImpactPreview: '',
+          targetProfileName: rowNodeName
         });
       } else if (a.effectiveStatus === 'blocked_designated_only_no_proxy_rules') {
         out.push({

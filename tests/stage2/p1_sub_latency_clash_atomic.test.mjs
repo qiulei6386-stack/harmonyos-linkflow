@@ -72,9 +72,9 @@ class MemoryVaultBackend {
   }
   getSecret(alias) {
     if (!this.items.has(alias)) {
-      return { ok: true, found: false, secret: '', errorCode: '', errorMessage: '' };
+      return { ok: true, found: false, secretUtf8: '', errorCode: '', errorMessage: '' };
     }
-    return { ok: true, found: true, secret: this.items.get(alias), errorCode: '', errorMessage: '' };
+    return { ok: true, found: true, secretUtf8: this.items.get(alias), errorCode: '', errorMessage: '' };
   }
   removeSecret(alias) {
     this.items.delete(alias);

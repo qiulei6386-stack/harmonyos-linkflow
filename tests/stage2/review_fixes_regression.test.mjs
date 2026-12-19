@@ -1,5 +1,6 @@
 import test, { describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { assertLabel } from './localized_ui_assert.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -658,8 +659,10 @@ describe('7. Theme Coverage, Sole Stats Entry, Back Priority, Settings Privacy/L
     assert.equal(settingsSrc.includes('日周流量统计'), false, 'Settings must NOT duplicate Traffic Stats entry');
     assert.equal(settingsSrc.includes('1.0.0-beta.1'), false, 'Settings must NOT hardcode beta version');
     assert.ok(settingsSrc.includes('appVersionDisplay'), 'Settings must display real installed version');
-    assert.ok(settingsSrc.includes('隐私与数据控制'), 'Settings must include Privacy & Data Controls');
-    assert.ok(settingsSrc.includes('清除流量与会话') && settingsSrc.includes('清除诊断日志') && settingsSrc.includes('清除延迟记录'));
+    assertLabel(settingsSrc, 'settingsPrivacyTitle', '隐私与数据控制', 'Text(this.t().settingsPrivacyTitle)');
+    assertLabel(settingsSrc, 'settingsClearTrafficBtn', '清除流量与会话', 'Button(this.t().settingsClearTrafficBtn)');
+    assertLabel(settingsSrc, 'settingsClearLogsBtn', '清除诊断日志', 'Button(this.t().settingsClearLogsBtn)');
+    assertLabel(settingsSrc, 'settingsClearLatencyBtn', '清除延迟记录', 'Button(this.t().settingsClearLatencyBtn)');
     assert.ok(settingsSrc.includes('GPL-3.0-or-later') && settingsSrc.includes('https://github.com/qiulei6386-stack/harmonyos-linkflow'));
 
     assert.ok(indexSrc.includes('onBackPress(): boolean'), 'Index must implement prioritized onBackPress()');

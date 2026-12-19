@@ -17,12 +17,14 @@ import type {
   RuntimePreferencePatch,
   RuntimePreferenceWriteResult,
   UiRuntimeCommand,
+  UiRuntimeCommandAction,
   UiVpnControlState,
   VpnProbeSnapshot
 } from '../common/ProbeModels';
 import { RuntimeCommandQueue } from '../common/RuntimeCommandQueue';
 import { Sanitizer } from '../common/Sanitizer';
 import { VpnEventProtocol } from '../common/VpnEventProtocol';
+import { VpnStateReconciler } from '../common/VpnStateReconciler';
 import type { CrossProcessStatePayload } from '../common/VpnEventProtocol';
 import { SystemProbeService } from '../services/SystemProbeService';
 import { ActiveScopeReceiptTracker } from './ActiveScopeReceiptTracker';
@@ -142,7 +144,7 @@ export interface DetailedRuntimeCommandResult {
   generation: number;
   uiInstanceId: string;
   seq: number;
-  action: UiRuntimeCommand['action'];
+  action: UiRuntimeCommandAction;
 }
 
 const RECOVERY_RECEIPT_TIMEOUT_MS: number = 8000;
@@ -2871,14 +2873,14 @@ export class ConnectionController {
     this.telemetry.recordMarker(`reconnect_context_missing:${source}:${reason}`);
     const curState: ConnectionState = this.stateMachine.getState();
     let gen: number = this.stateMachine.getActiveGeneration();
-    if (curState === ConnectionState.IDLE || curState === ConnectionState.DISCONNECTED) {
+    if (curState === ConnectionState.DISCONNECTED) {
       gen = this.stateMachine.beginConnecting(`missing_ctx_${now}`, `${source}:${reason}`, now);
       this.activeCtrlGeneration = gen;
     }
     this.stateMachine.enterActionRequired(
       gen,
       'ERR_RECONNECT_CONTEXT_MISSING',
-      '冷启动重接后缺少当前节点或分流配置上下文，无法自动重建，请打开 LinkFlow 手动重新连接。',
+      '缺少上次连接的节点或分流信息。请先安全断开，再确认设置并重新连接。',
       now
     );
     void this.pushNotificationUpdate();
@@ -3805,7 +3807,7 @@ export class ConnectionController {
       cbType = 'netCapabilitiesChange';
     } else if (eventType === 'netLost') {
       cbType = 'netLost';
-    } else if (eventType === 'netUnavailable') {
+    } else if (eventType === 'netUnavailable' || (eventType === 'initial_default_net' && netId === 0)) {
       cbType = 'netUnavailable';
     } else {
       return;
@@ -3844,7 +3846,7 @@ export class ConnectionController {
 
     // Extension owns physical NetConnection callbacks directly; UI only records switch telemetry
     // and avoids echoing duplicate RESET_NETWORK commands that would reset the core twice.
-    if (cbType === 'netCapabilitiesChange') {
+    if (cbType === 'netCapabilitiesChange' && decision.changeKind !== 'RESTORED') {
       this.telemetry.recordNetworkSwitch();
       this.reconnectPolicy.onNetworkSwitched(primaryBearer, decision.effectiveNetId);
       return;
@@ -3911,6 +3913,24 @@ export class ConnectionController {
 
     const extEpisodeStage: string = extSnap.recoverySummary !== undefined ? extSnap.recoverySummary.episodeStage : '';
     const isExtTerminalL4: boolean = extSnap.lastErrorCode === -2005 || extEpisodeStage === 'TERMINAL_FAILURE';
+    // The extension uses ERROR/RETRYING with no error code for its bounded L3 marker.
+    // Keep the UI in recovery, but leave the only retry budget and timeout to the extension.
+    if (
+      !isExtTerminalL4 &&
+      vpnSnap.phase === Stage1ProbePhase.ERROR &&
+      vpnSnap.connectionStateMirror === ConnectionState.RETRYING &&
+      vpnSnap.lastErrorCode === 0 &&
+      extSnap.generation === vpnSnap.generation &&
+      extSnap.requestId === vpnSnap.requestId &&
+      VpnStateReconciler.isSameGenerationRebuildInFlight(extSnap, now)
+    ) {
+      this.retryScheduler.cancel();
+      this.connectWatchdog.cancel();
+      if (this.stateMachine.getState() !== ConnectionState.RETRYING) {
+        this.stateMachine.enterRetrying(gen, '正在重建 VPN 隧道', '', '', now);
+      }
+      return;
+    }
     if (vpnSnap.phase === Stage1ProbePhase.ERROR || isExtTerminalL4) {
       const errCode: string = vpnSnap.coreErrorCode !== undefined && vpnSnap.coreErrorCode.length > 0
         ? vpnSnap.coreErrorCode

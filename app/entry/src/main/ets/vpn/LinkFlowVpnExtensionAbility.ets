@@ -10,9 +10,11 @@ import {
   ExtensionLifecycleState,
   SplitTunnelMode,
   Stage1ProbePhase,
+  TUNNEL_REBUILD_MARKER_TTL_MS,
   VpnDestroyResult
 } from '../common/ProbeModels';
 import type {
+  TunnelRebuildMarker,
   CriticalCommandQueueDocument,
   ExtensionCoreMetrics,
   ExtensionRecoverySummary,
@@ -94,6 +96,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private coreEnabledForSession: boolean = false;
   private extEventSeq: number = 0;
   private lastHandledCmdSeq: number = 0;
+  private lastCriticalCmdSeq: number = 0;
+  private lastMetricsVisibilitySeq: number = 0;
   private lastHandledCmdAction: string = '';
   private lastHandledUiInstanceId: string = '';
   private lastHandledCmdUpdatedAtMs: number = 0;
@@ -113,12 +117,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private isPhysicalNetAvailable: boolean = true;
   private lastPowerScenario: PowerScenario = 'FOREGROUND_VISIBLE';
   private lastEffectivePowerCommand: string = 'normal';
+  private lastAppliedPowerBaseMb: number = 0;
   private lastThermalLevel: number = 0;
   private prevObservedCoreSessionId: number = 0;
   private prevObservedRxBytes: number = 0;
   private prevObservedTxBytes: number = 0;
   private lastTrafficActiveAtMs: number = 0;
   private screenOffIdleTimerId: number = -1;
+  private cooldownStartRxBytes: number = 0;
+  private cooldownStartTxBytes: number = 0;
   private screenOffCooldownStep: number = 0;
   private screenOffCooldownScheduledAtMs: number = 0;
   private screenOffCooldownPlannedDelayMs: number = 0;
@@ -136,26 +143,48 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private recoveryBaselineProtectFailure: number = 0;
   private readonly netCoalescer: NetworkEventCoalescer = new NetworkEventCoalescer();
   private recoveryExecutor: GradedRecoveryExecutor | null = null;
+  private activeRebuildMarker: TunnelRebuildMarker | null = null;
+  /** Once consumed, RAM rebuilds and delayed teardown must leave all later handoffs alone. */
+  private consumedConfigToken: string = '';
 
   onCreate(want: Want): void {
-    const now: number = Date.now();
+    // Check the callback before taking ownership of a staged file or changing any live session.
+    const bridge: ProbeBridge = new ProbeBridge(this.context.filesDir, 'ext');
+    bridge.ensureDir();
+    const request: VpnProbeRequest | null = bridge.loadRequest();
+    const uiState: UiVpnControlState = bridge.loadUiControlState();
+    if (request === null || !this.matchesStartWant(want, request) ||
+        uiState.desiredAction !== DesiredVpnAction.START ||
+        uiState.generation !== request.generation || uiState.requestId !== request.requestId) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'Ignored VPN creation without a matching current START request.');
+      return;
+    }
+
+    this.bridge = bridge;
+    const myGen: number = request.generation;
     this.destroying = false;
     this.rebuildingTunnel = false;
     this.activeRebuildOpId = 0;
+    this.activeRebuildMarker = null;
     this.coreRunning = false;
     this.lastHandledCmdSeq = 0;
+    this.lastCriticalCmdSeq = 0;
+    this.lastMetricsVisibilitySeq = 0;
     this.lastHandledCmdAction = '';
     this.lastHandledUiInstanceId = '';
     this.lastHandledCmdUpdatedAtMs = 0;
     this.appliedPrefsRevision = 0;
     this.handledOneShotCmdKeys.length = 0;
     this.recentCommandReceipts = [];
+    this.consumedConfigToken = '';
+    this.activeRequest = null;
     this.lastCoreMetrics = null;
     this.activeSingBoxConfigJson = '';
     this.prevObservedCoreSessionId = 0;
     this.prevObservedRxBytes = 0;
     this.prevObservedTxBytes = 0;
     this.lastTrafficActiveAtMs = 0;
+    this.lastAppliedPowerBaseMb = 0;
     this.screenOffCooldownStep = 0;
     this.screenOffCooldownScheduledAtMs = 0;
     this.screenOffCooldownPlannedDelayMs = 0;
@@ -167,31 +196,6 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.recoveryBaselineCapturedAtMs = 0;
     this.cancelScreenOffIdleCooldown();
     this.netCoalescer.reset();
-    this.bridge = new ProbeBridge(this.context.filesDir, 'ext');
-    this.bridge.ensureDir();
-
-    const loaded: VpnProbeRequest | null = this.bridge.loadRequest();
-    const request: VpnProbeRequest = loaded !== null ? loaded : this.buildFallbackRequest(now);
-    const paramGen: number = this.readGenerationFromWant(want);
-    const myGen: number = paramGen > request.generation ? paramGen : request.generation;
-
-    // Huawei parameter-less Want restart guard: never resurrect a tunnel if UI already recorded STOP!
-    const uiState: UiVpnControlState = this.bridge.loadUiControlState();
-    if (paramGen === 0 && uiState.desiredAction === DesiredVpnAction.STOP && uiState.generation >= myGen) {
-      this.activeGeneration = uiState.generation;
-      this.activeRequestId = request.requestId;
-      const stoppedSnap: ExtensionRuntimeSnapshot = this.buildDestroyedSnapshot(
-        uiState.generation,
-        request.requestId,
-        -1,
-        'Skipped parameter-less Want restart because user STOP intent is active.'
-      );
-      this.saveExtensionSnapshot(stoppedSnap);
-      this.publishStateEvent(VPN_EVENT_CODE_DISCONNECTED, stoppedSnap.note);
-      this.recordEvent('vpn', 'info', 0, stoppedSnap.note);
-      return;
-    }
-
     this.activeWant = want;
     this.activeRequest = request;
     this.activeGeneration = myGen;
@@ -237,7 +241,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       'vpn',
       'info',
       0,
-      `VpnExtensionAbility.onCreate invoked (bundle=${want.bundleName ?? 'self'}, gen=${myGen}, paramGen=${paramGen}, core=${this.coreEnabledForSession})`
+      `VpnExtensionAbility.onCreate invoked (bundle=${want.bundleName ?? 'self'}, gen=${myGen}, core=${this.coreEnabledForSession})`
     );
     this.registerNetworkObserver();
     this.registerCommandWatcher();
@@ -246,6 +250,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   onDestroy(): void {
+    // A rejected onCreate owns no connection, native core, handoff file or runtime snapshot.
+    if (this.activeRequest === null) {
+      return;
+    }
     const now: number = Date.now();
     this.destroying = true;
     this.cancelScreenOffIdleCooldown();
@@ -285,9 +293,14 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.appliedTrustedApplications = [];
     this.appliedScopeFingerprint = '';
     this.appliedScopeSummary = '';
-    if (this.bridge !== null) {
-      this.bridge.clearRuntimeSingBoxConfig();
+    // A late destroy cannot touch the next session. On a failed setup, erase
+    // only the file assigned to this request, never the current global path.
+    if (this.consumedConfigToken.length === 0 && this.bridge !== null &&
+        this.activeRequest !== null && this.activeRequest.generation === myGen &&
+        this.activeRequest.singBoxConfigPath !== undefined && this.activeRequest.singBoxConfigPath.length > 0) {
+      this.bridge.clearRuntimeSingBoxConfig(this.activeRequest.singBoxConfigPath);
     }
+    this.consumedConfigToken = '';
 
     // Synchronously persist teardown marker BEFORE any await or process termination.
     const teardownSnap: ExtensionRuntimeSnapshot = {
@@ -485,9 +498,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
     let singBoxConfigJson: string = '';
     if (request.enableSingBoxCore === true) {
-      const loadedConfig: string | null = (this.activeSingBoxConfigJson !== undefined && this.activeSingBoxConfigJson.length > 0)
-        ? this.activeSingBoxConfigJson
-        : (this.bridge !== null ? this.bridge.loadSingBoxConfig(request.singBoxConfigPath) : null);
+      const fromMemory: boolean = this.activeSingBoxConfigJson !== undefined && this.activeSingBoxConfigJson.length > 0;
+      const configPath: string = request.singBoxConfigPath ?? '';
+      const loadedConfig: string | null = fromMemory ? this.activeSingBoxConfigJson
+        : (this.bridge !== null && configPath.length > 0 ? this.bridge.loadSingBoxConfig(configPath) : null);
       if (loadedConfig === null || loadedConfig.trim().length === 0) {
         const cfgErrSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
           ExtensionLifecycleState.ERROR,
@@ -505,13 +519,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
       singBoxConfigJson = loadedConfig;
       this.activeSingBoxConfigJson = loadedConfig;
-      // Best-effort erase transient handoff config file once loaded into Extension RAM.
-      if (this.bridge !== null) {
-        try {
-          this.bridge.clearRuntimeSingBoxConfig();
-        } catch (_clearErr) {
-          // ignore if bridge stub omits transient cleanup
-        }
+      if (!fromMemory && configPath.length > 0 && this.bridge !== null) {
+        const match: RegExpExecArray | null = /\/singbox_runtime_config_([a-zA-Z0-9_]+)[.]json$/.exec(configPath);
+        this.consumedConfigToken = match !== null ? match[1] : '';
+        this.bridge.clearRuntimeSingBoxConfig(configPath);
       }
     }
 
@@ -669,7 +680,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
 
       // Step 4B: Enforce VpnConfig <-> sing-box TUN MTU parity (ClashBox #158 regression guard)
-      const mtuCheck = ProfileConfigManager.validateMtuAlignment(vpnConfig.mtu, singBoxConfigJson);
+      const mtuCheck = ProfileConfigManager.validateMtuAlignment(vpnConfig.mtu ?? descriptor.mtu, singBoxConfigJson);
       if (!mtuCheck.valid) {
         const mtuErr: string = mtuCheck.errors.join('; ');
         this.recordEvent('vpn', 'error', -2003, `MTU parity check failed [ERR_MTU_MISMATCH]: ${mtuErr}; releasing TUN fd=${tunFd}`);
@@ -1047,9 +1058,57 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       networkEpoch: effectiveNetEpoch,
       coreMetrics: this.lastCoreMetrics ?? undefined,
       recoverySummary: this.buildRecoverySummary(),
+      // Carried on every non-ACTIVE snapshot written while an L3 rebuild is in flight (CREATED /
+      // RETRYING steps of the recreate path), and dropped as soon as the tunnel is ACTIVE again.
+      rebuildMarker: lifecycle !== ExtensionLifecycleState.ACTIVE ? this.currentRebuildMarker() : undefined,
       updatedAtMs: Date.now(),
       note: ''
     };
+  }
+
+  private currentRebuildMarker(): TunnelRebuildMarker | undefined {
+    const marker: TunnelRebuildMarker | null | undefined = this.activeRebuildMarker;
+    if (marker === undefined || marker === null) {
+      return undefined;
+    }
+    if (marker.generation !== this.activeGeneration || marker.deadlineAtMs <= Date.now()) {
+      return undefined;
+    }
+    return {
+      generation: marker.generation,
+      operationId: marker.operationId,
+      startedAtMs: marker.startedAtMs,
+      deadlineAtMs: marker.deadlineAtMs
+    };
+  }
+
+  /**
+   * Durably records "generation `gen` is rebuilding its TUN (operation `operationId`)" BEFORE the
+   * old tunnel is torn down. Returns false when the marker could not be written, in which case the
+   * caller must not destroy the old tunnel under an unprotected window.
+   */
+  private persistRebuildMarkerBeforeTeardown(gen: number, operationId: number, reason: string): boolean {
+    const startedAt: number = Date.now();
+    this.activeRebuildMarker = {
+      generation: gen,
+      operationId: operationId,
+      startedAtMs: startedAt,
+      deadlineAtMs: startedAt + TUNNEL_REBUILD_MARKER_TTL_MS
+    };
+    const markerSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
+      ExtensionLifecycleState.ERROR,
+      Stage1ProbePhase.ERROR,
+      ConnectionState.RETRYING,
+      true
+    );
+    markerSnap.tunFd = this.currentTunFd;
+    markerSnap.previousTunFd = this.currentTunFd;
+    markerSnap.dataPlaneAttached = false;
+    markerSnap.note = `L3 TUN rebuild in flight (opId=${operationId}, gen=${gen}); old tunnel about to be replaced (${reason}).`;
+    if (this.bridge === null) {
+      return false;
+    }
+    return this.bridge.saveExtensionSnapshot(markerSnap, true);
   }
 
   private buildDestroyedSnapshot(
@@ -1487,6 +1546,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.activeRebuildOpId = operationId;
     let rebuiltOk: boolean = false;
     try {
+      // Marker FIRST, teardown second: `pendingRebuildOpId` used to live only in memory, so a
+      // foreground NO_VPN check landing between destroy() and the new create() callback pinned
+      // this very generation to DESTROYED and every later ACTIVE write-back was rejected.
+      if (!this.persistRebuildMarkerBeforeTeardown(gen, operationId, reason)) {
+        this.recordEvent('vpn', 'warn', 0, `[ext] L3 rebuild opId=${operationId} aborted: rebuild marker could not be persisted (old tunnel kept)`);
+        return;
+      }
       if (this.coreRunning) {
         NativeCoreAdapter.stopCore();
         this.coreRunning = false;
@@ -1524,6 +1590,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
       this.recordEvent('vpn', rebuiltOk ? 'info' : 'warn', 0, `[ext] GradedRecovery L3 TUN rebuild finished opId=${operationId} ok=${rebuiltOk} reason=${reason}`);
     } finally {
+      if (
+        this.activeRebuildMarker !== undefined &&
+        this.activeRebuildMarker !== null &&
+        this.activeRebuildMarker.operationId === operationId
+      ) {
+        this.activeRebuildMarker = null;
+      }
       if (this.activeRebuildOpId === operationId) {
         this.activeRebuildOpId = 0;
         this.rebuildingTunnel = false;
@@ -1719,8 +1792,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
     const snap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
-      this.currentTunFd >= 0 ? ExtensionLifecycleState.ACTIVE : ExtensionLifecycleState.STARTING,
-      this.currentTunFd >= 0 ? Stage1ProbePhase.TUN_PROBE_ACTIVE : Stage1ProbePhase.VPN_STARTING,
+      this.currentTunFd >= 0 ? ExtensionLifecycleState.ACTIVE : ExtensionLifecycleState.CREATED,
+      this.currentTunFd >= 0 ? Stage1ProbePhase.TUN_PROBE_ACTIVE : Stage1ProbePhase.REQUESTING_AUTH,
       ConnectionState.CONNECTING,
       true
     );
@@ -1774,8 +1847,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     if (this.bridge === null || this.destroying) {
       return;
     }
-    // Always merge any pending independent preference snapshot and critical queue first so a trailing
-    // SYNC_METRICS in ui_runtime_command.json can NEVER starve preferences or critical commands.
+    // Capture metrics before draining the FIFO. A write between these independent reads
+    // cannot make a newer metrics request jump ahead of an earlier queued command.
+    const cmd: UiRuntimeCommand | null = this.bridge.loadUiRuntimeCommand();
     if (typeof this.syncRuntimePreferencesFromBridge === 'function') {
       this.syncRuntimePreferencesFromBridge('cmd_piggyback', true);
     }
@@ -1783,7 +1857,6 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       this.handleCriticalCommandQueue();
     }
 
-    const cmd: UiRuntimeCommand | null = this.bridge.loadUiRuntimeCommand();
     if (cmd === null || cmd === undefined) {
       return;
     }
@@ -1828,28 +1901,52 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   private processSingleUiRuntimeCommand(cmd: UiRuntimeCommand, isCriticalQueue: boolean): boolean {
+    // The two files can arrive in either order, including after a transient read failure.
+    // Only another critical command can make a FIFO entry stale within the same UI.
+    const critical: boolean = cmd.action !== 'SYNC_METRICS';
+    const seqFloor: number = critical && this.lastHandledCmdAction === 'SYNC_METRICS'
+      ? (this.lastCriticalCmdSeq ?? 0) : this.lastHandledCmdSeq;
     const evalRes: CommandEvaluationOutcome = RuntimeCommandQueue.evaluateCommand(
       cmd,
       this.activeGeneration,
       this.lastHandledUiInstanceId,
-      this.lastHandledCmdSeq,
+      seqFloor,
       this.lastHandledCmdUpdatedAtMs,
       this.handledOneShotCmdKeys,
       this.destroying
     );
     if (!evalRes.accepted) {
-      if (isCriticalQueue && evalRes.reason !== 'rejected_duplicate_oneshot' && !evalRes.reason.startsWith('rejected_stale_seq:')) {
+      // The UI can reclaim a stale, out-of-order command only after receiving a terminal receipt.
+      // Never overwrite an earlier result or write the same rejection on every watcher event.
+      if (isCriticalQueue && evalRes.reason !== 'rejected_duplicate_oneshot' &&
+          RuntimeCommandQueue.findMatchingReceipt(this.recentCommandReceipts, cmd.generation,
+            cmd.uiInstanceId ?? '', cmd.seq, cmd.action) === null) {
         this.recordCommandReceipt(cmd, 'rejected', evalRes.reason);
       }
       return false;
     }
 
     this.recordOneShotCommandHandled(evalRes.oneShotKey);
-    this.lastHandledCmdSeq = evalRes.nextLastSeq;
-    this.lastHandledCmdAction = cmd.action;
+    const changedUi: boolean = evalRes.nextLastUiInstanceId !== this.lastHandledUiInstanceId;
+    if (changedUi) {
+      this.lastCriticalCmdSeq = 0;
+      this.lastMetricsVisibilitySeq = 0;
+    }
+    if (critical) {
+      this.lastCriticalCmdSeq = evalRes.nextLastSeq;
+    }
+    if (changedUi || evalRes.nextLastSeq > this.lastHandledCmdSeq) {
+      this.lastHandledCmdSeq = evalRes.nextLastSeq;
+      this.lastHandledCmdAction = cmd.action;
+    }
     this.lastHandledUiInstanceId = evalRes.nextLastUiInstanceId;
     this.lastHandledCmdUpdatedAtMs = evalRes.nextLastUpdatedAtMs;
 
+    if ((cmd.action === 'CONFIRM_BUSINESS_RECOVERY' || cmd.action === 'TRIGGER_GRADED_RECOVERY') &&
+        this.recoveryExecutor === null) {
+      this.recordCommandReceipt(cmd, 'rejected', 'recovery_executor_unavailable');
+      return true;
+    }
     if (cmd.action === 'UPDATE_AUTO_RECONNECT') {
       const appliedRev: number = typeof this.appliedPrefsRevision === 'number' ? this.appliedPrefsRevision : 0;
       const appliedTs: number = typeof this.appliedPrefsUpdatedAtMs === 'number' ? this.appliedPrefsUpdatedAtMs : 0;
@@ -1885,6 +1982,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         if (this.coreRunning) {
           this.captureAndPersistCoreMetrics('update_auto_reconnect', undefined, true);
         }
+      } else {
+        this.recordCommandReceipt(cmd, 'rejected', 'missing_auto_reconnect_value');
       }
       return true;
     }
@@ -1966,7 +2065,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         return true;
       }
       const prevUiVisible: boolean = this.uiVisibleHint;
-      if (cmd.uiVisible !== undefined) {
+      if (cmd.uiVisible !== undefined && cmd.seq > (this.lastMetricsVisibilitySeq ?? 0)) {
         this.uiVisibleHint = cmd.uiVisible;
       }
       if (cmd.allowFreeOsMemory !== undefined) {
@@ -2018,6 +2117,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
     if (cmd.action === 'SYNC_METRICS') {
       if (cmd.uiVisible !== undefined) {
+        this.lastMetricsVisibilitySeq = cmd.seq;
         this.uiVisibleHint = cmd.uiVisible;
       }
       this.captureAndPersistCoreMetrics('ui_sync_metrics', undefined, true);
@@ -2056,7 +2156,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
               const evName: string = data?.event ?? 'unknown';
               if (evName === commonEventManager.Support.COMMON_EVENT_SCREEN_OFF) {
                 this.uiVisibleHint = false;
-                this.screenOffCooldownStep = 0;
+                if (this.screenOffIdleTimerId < 0) {
+                  this.screenOffCooldownStep = 0;
+                }
               } else if (evName === commonEventManager.Support.COMMON_EVENT_SCREEN_ON) {
                 this.screenOffCooldownStep = 0;
                 this.cancelScreenOffIdleCooldown();
@@ -2118,6 +2220,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
     const expectedGen: number = this.activeGeneration;
     const scheduledAt: number = Date.now();
+    this.cooldownStartRxBytes = this.prevObservedRxBytes;
+    this.cooldownStartTxBytes = this.prevObservedTxBytes;
     this.screenOffCooldownScheduledAtMs = scheduledAt;
     this.screenOffCooldownPlannedDelayMs = delayMs;
     this.screenOffIdleTimerId = setTimeout(() => {
@@ -2191,31 +2295,42 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
     }
 
-    const baselineRx: number = epochChanged ? curRx : this.prevObservedRxBytes;
-    const baselineTx: number = epochChanged ? curTx : this.prevObservedTxBytes;
+    const isCoreBootReason: boolean = triggerReason === 'session_started' ||
+      triggerReason === 'tunnel_rebuilt' ||
+      triggerReason === 'core_restarted';
+    // Preferences, metrics and thermal events may arrive between the lock
+    // edge and the timer. Keep both the original deadline and the byte window.
+    const keepCooldown: boolean = !isScreenActive && this.coreRunning && !epochChanged &&
+      !isCoreBootReason && this.screenOffIdleTimerId >= 0;
+    const checkWindow: boolean = triggerReason === 'screen_off_idle_cooldown' && !epochChanged && !isScreenActive;
+    const baselineRx: number = epochChanged ? curRx : (checkWindow ? this.cooldownStartRxBytes : this.prevObservedRxBytes);
+    const baselineTx: number = epochChanged ? curTx : (checkWindow ? this.cooldownStartTxBytes : this.prevObservedTxBytes);
     const trafficEval: TrafficActivityAssessment = PowerPolicyEngine.evaluateTrafficActivity(
       curRx,
       curTx,
       baselineRx,
       baselineTx,
-      this.lastTrafficActiveAtMs,
+      checkWindow || epochChanged ? 0 : this.lastTrafficActiveAtMs,
       now,
       isScreenActive,
       this.coreRunning,
       this.screenOffCooldownStep,
       undefined,
-      isScreenOffEdge
+      isScreenOffEdge,
+      sampledRaw !== null && (sampledRaw.activeConnections ?? 0) > 0
     );
-    this.lastTrafficActiveAtMs = trafficEval.nextLastTrafficActiveAtMs;
-    this.screenOffCooldownStep = trafficEval.nextCooldownStep;
     this.prevObservedRxBytes = curRx;
     this.prevObservedTxBytes = curTx;
-    const hasActiveTraffic: boolean = trafficEval.hasActiveTraffic;
+    const hasActiveTraffic: boolean = keepCooldown || trafficEval.hasActiveTraffic;
 
-    if (trafficEval.shouldScheduleIdleCooldown) {
-      this.scheduleScreenOffIdleCooldown(trafficEval.idleCooldownDelayMs);
-    } else {
-      this.cancelScreenOffIdleCooldown();
+    if (!keepCooldown) {
+      this.lastTrafficActiveAtMs = trafficEval.nextLastTrafficActiveAtMs;
+      this.screenOffCooldownStep = trafficEval.nextCooldownStep;
+      if (trafficEval.shouldScheduleIdleCooldown) {
+        this.scheduleScreenOffIdleCooldown(trafficEval.idleCooldownDelayMs);
+      } else {
+        this.cancelScreenOffIdleCooldown();
+      }
     }
 
     const decision: PowerPolicyDecision = PowerPolicyEngine.evaluate({
@@ -2234,7 +2349,14 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       this.bridge.setLogFlushIntervalMs(decision.logFlushIntervalMs);
     }
 
-    const modeChanged: boolean = decision.coreCommandMode !== this.lastEffectivePowerCommand ||
+    // StartCore already receives the requested base. A later preference
+    // change needs an explicit base even if thermal throttling masks the mode.
+    if (isCoreBootReason) {
+      this.lastAppliedPowerBaseMb = this.activeMemLimitMb;
+    }
+    const baseChanged: boolean = this.lastAppliedPowerBaseMb > 0 &&
+      this.lastAppliedPowerBaseMb !== decision.userBaseMemLimitMb;
+    const modeChanged: boolean = baseChanged || decision.coreCommandMode !== this.lastEffectivePowerCommand ||
       decision.scenario !== this.lastPowerScenario;
     this.lastPowerScenario = decision.scenario;
 
@@ -2242,9 +2364,6 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       this.lastEffectivePowerCommand = decision.coreCommandMode;
       return;
     }
-    const isCoreBootReason: boolean = triggerReason === 'session_started' ||
-      triggerReason === 'tunnel_rebuilt' ||
-      triggerReason === 'core_restarted';
     if (!modeChanged && !isCoreBootReason && !isWakeEvent) {
       return;
     }
@@ -2252,9 +2371,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     let applyOk: boolean = true;
     const appliedPowerUpdate: boolean = modeChanged || isCoreBootReason;
     if (appliedPowerUpdate) {
-      const applyRes: NativeCoreActionResult = NativeCoreAdapter.updatePowerMode(decision.coreCommandMode);
+      const command: string = baseChanged
+        ? `${decision.coreCommandMode}:base=${decision.userBaseMemLimitMb}`
+        : decision.coreCommandMode;
+      const applyRes: NativeCoreActionResult = NativeCoreAdapter.updatePowerMode(command);
       applyOk = applyRes.ok;
       if (applyRes.ok) {
+        this.lastAppliedPowerBaseMb = decision.userBaseMemLimitMb;
         this.lastEffectivePowerCommand = decision.coreCommandMode;
       }
       const deferralNote: string = triggerReason === 'screen_off_idle_cooldown'
@@ -2288,18 +2411,22 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
   }
 
-  private readGenerationFromWant(want: Want): number {
-    try {
-      if (want.parameters !== undefined && want.parameters !== null) {
-        const raw: Object | undefined = want.parameters['probeGeneration'];
-        if (typeof raw === 'number' && Number.isFinite(raw)) {
-          return raw;
-        }
-      }
-    } catch (_err) {
-      // ignore missing parameters
+  private matchesStartWant(want: Want, request: VpnProbeRequest): boolean {
+    if (!Number.isInteger(request.generation) || request.generation <= 0 ||
+        typeof request.requestId !== 'string' || request.requestId.trim().length === 0) {
+      return false;
     }
-    return 0;
+    // HarmonyOS may restart the extension without either parameter. A UI start supplies both.
+    if (want.parameters === undefined || want.parameters === null) {
+      return true;
+    }
+    const generation: Object | undefined = want.parameters['probeGeneration'];
+    const requestId: Object | undefined = want.parameters['probeRequestId'];
+    if (generation === undefined && requestId === undefined) {
+      return true;
+    }
+    return typeof generation === 'number' && generation === request.generation &&
+      typeof requestId === 'string' && requestId === request.requestId;
   }
 
   private registerNetworkObserver(): void {
@@ -2588,25 +2715,6 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
     }
     return labels;
-  }
-
-  private buildFallbackRequest(now: number): VpnProbeRequest {
-    const fallback: VpnProbeRequest = {
-      requestId: `fallback_${now}`,
-      generation: now,
-      createdAtMs: now,
-      tunAddress: '10.88.0.2',
-      prefixLength: 24,
-      mtu: 1400,
-      dnsAddresses: ['223.5.5.5'],
-      splitMode: SplitTunnelMode.ALL_APPS,
-      splitBundleNames: [],
-      includeSelfInSplit: false,
-      isDefaultRoute: false,
-      acceptIpv4: true,
-      acceptIpv6: false
-    };
-    return fallback;
   }
 
   private explainVpnError(code: number, isAllowListScope: boolean = false): string {

@@ -773,6 +773,12 @@ describe('P1 #8b: Complete 3-Locale LocaleManager & 4-Locale string.json Parity 
     const zhHant = LocaleMod.LocaleManager.getBundle('zh-Hant');
     const en = LocaleMod.LocaleManager.getBundle('en');
 
+    // VPN and notification consent now share one localized disclosure.
+    for (const bundle of [zhHans, zhHant, en]) {
+      assert.match(bundle.settingsPermVpnNotif, /VPN/);
+      assert.match(bundle.settingsPermVpnNotif, /通知|notification/i);
+    }
+
     const keysHans = Object.keys(zhHans).sort();
     const keysHant = Object.keys(zhHant).sort();
     const keysEn = Object.keys(en).sort();
@@ -830,15 +836,15 @@ describe('P1 #8b: Complete 3-Locale LocaleManager & 4-Locale string.json Parity 
     assert.match(profSrc, /getTotalClashGroupCount\s*\(\)\s*>\s*6/);
     assert.match(profSrc, /ProfileStore\.evaluateLatencyDisplayState\s*\(/);
     assert.match(setSrc, /this\.t\(\)\.settingsPermInternet/);
-    assert.match(setSrc, /this\.t\(\)\.settingsPermVpn/);
+    assert.match(setSrc, /this\.t\(\)\.settingsPermVpnNotif/);
     assert.match(setSrc, /this\.t\(\)\.settingsPermNetworkInfo/);
-    assert.match(setSrc, /this\.t\(\)\.settingsPermNotification/);
-    assert.match(setSrc, /this\.t\(\)\.settingsPermAppLink/);
+    assert.match(setSrc, /this\.t\(\)\.settingsPermLocalStorage/);
+    assert.match(setSrc, /this\.t\(\)\.settingsPermEntryQuery/);
     assert.match(setSrc, /this\.t\(\)\.settingsBackupScopeReconfirmWarn/);
     assert.match(setSrc, /this\.t\(\)\.settingsBackupPreviewTextBtn/);
-    assert.match(splitSrc, /this\.t\(\)\.splitPolicyAutoSummary/);
-    assert.match(splitSrc, /this\.t\(\)\.splitAdvancedTitle/);
-    assert.match(splitSrc, /this\.t\(\)\.splitRoutePredictCheckBtn/);
+    assert.match(splitSrc, /this\.t\(\)\.splitPolicyOverseasDesc/);
+    assert.match(splitSrc, /this\.t\(\)\.splitAdvancedAction/);
+    assert.match(splitSrc, /this\.t\(\)\.splitRouteCheckBtn/);
     assert.match(splitSrc, /this\.t\(\)\.splitEmptyAppsTitle/);
     assert.match(splitSrc, /this\.t\(\)\.splitPendingReconnectTitle/);
     assert.match(splitSrc, /computeRouteContextSemanticKey\s*\(/);

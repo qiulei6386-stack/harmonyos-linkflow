@@ -109,8 +109,11 @@ describe('P0 #2: Container scope preservation, zero silent browser injection, an
 
     // 2. BYPASS_LIST excluding WeChat + Droitong -> add_to_current removes ONLY Droitong from exclusion list, keeps BYPASS_LIST & WeChat excluded!
     store.setMode(ProbeModels.SplitTunnelMode.BYPASS_LIST, false, SELF);
-    store.toggleAppSelection('com.tencent.wechat', SELF);
-    store.toggleAppSelection('com.droi.tong', SELF);
+    // ALL_APPS has no exclusions. Do not inherit a dormant allow-list as exclusions.
+    assert.deepEqual(store.getSelectedBundles(), []);
+    assert.equal(store.toggleAppSelection('com.tencent.wechat', SELF).ok, true);
+    assert.equal(store.toggleAppSelection('com.droi.tong', SELF).ok, true);
+    assert.deepEqual(store.getSelectedBundles(), ['com.tencent.wechat', 'com.droi.tong']);
     store.setScopeExpansionConfirmed(true, SELF);
 
     const bypassPrev = store.previewContainerHostAction('droitong', 'add_to_current', null, SELF);

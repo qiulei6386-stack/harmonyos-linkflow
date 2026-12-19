@@ -254,6 +254,59 @@ describe('P0 #3: Deleted-node service cleanup & single-persist atomic transactio
     assert.equal(store.getServiceNodeOverrides().find((o) => o.serviceId === 'google_photos')?.profileId, 'node-sg');
   });
 
+  for (const removeSource of [false, true]) {
+    it('does not silently pick an unrelated node after removing the selected ' +
+      (removeSource ? 'subscription' : 'node'), () => {
+      const storage = new CountingFailingStorage();
+      const vault = new SecureVaultMod.SecureCredentialVault(new MemoryVaultBackend());
+      const open = () => new ProfileStoreMod.ProfileStore(storage, vault);
+      const store = open();
+      const a = makeCand('A', '192.0.2.1', 443, '00000000-0000-4000-8000-000000000001');
+      const b = makeCand('B', '192.0.2.2', 443, '00000000-0000-4000-8000-000000000002');
+      assert.ok(store.commitSubscriptionImport('A', 'https://example.org/demo', false, [a]).ok);
+      const first = store.getSelectedProfileMeta();
+      assert.ok(first && first.sourceId);
+      assert.ok(store.commitCandidates([b], 'single_uri').ok);
+      const remove = () => removeSource ? store.deleteSubscriptionSourceDetailed(first.sourceId) :
+        store.deleteProfileDetailed(first.profileId);
+      storage.failWrites = true;
+      assert.equal(remove().ok, false);
+      assert.equal(store.getSelectedProfileId(), first.profileId);
+      storage.failWrites = false;
+      assert.equal(remove().ok, true);
+      for (const instance of [store, open()]) {
+        assert.equal(instance.getProfileCount(), 1);
+        assert.equal(instance.getSelectedProfileId(), '');
+        assert.equal(instance.resolveSelectedProfileForConnect().errorCode, 'ERR_NO_PROFILE_SELECTED');
+      }
+      const remaining = store.listProfiles('', 'recent', false)[0];
+      assert.ok(store.selectProfile(remaining.profileId));
+      assert.equal(open().getSelectedProfileId(), remaining.profileId);
+    });
+  }
+
+  it('keeps node A selected and leaves B unused when writing the selection fails', () => {
+    const storage = new CountingFailingStorage();
+    const vault = new SecureVaultMod.SecureCredentialVault(new MemoryVaultBackend());
+    const open = () => new ProfileStoreMod.ProfileStore(storage, vault);
+    const store = open();
+    for (const i of [1, 2]) {
+      const candidate = makeCand('Profile-' + i, '192.0.2.' + i, 443, '00000000-0000-4000-8000-00000000000' + i);
+      assert.ok(store.commitCandidates([candidate], 'single_uri').ok);
+    }
+    const before = store.getSelectedProfileId();
+    const target = store.listProfiles('', 'recent', false).find(meta => meta.profileId !== before);
+    assert.ok(before && target);
+    storage.failWrites = true;
+    assert.equal(store.selectProfile(target.profileId), false);
+    assert.equal(store.getSelectedProfileId(), before);
+    assert.equal(store.getProfileMeta(target.profileId).lastUsedAtMs, target.lastUsedAtMs);
+    assert.equal(open().getSelectedProfileId(), before);
+    storage.failWrites = false;
+    assert.ok(store.selectProfile(target.profileId));
+    assert.equal(open().getSelectedProfileId(), target.profileId);
+  });
+
   it('never silently switches selectedProfileId when importing single or deduped node B while node A is already selected', () => {
     const storage = new CountingFailingStorage();
     const vault = new SecureVaultMod.SecureCredentialVault(new MemoryVaultBackend());

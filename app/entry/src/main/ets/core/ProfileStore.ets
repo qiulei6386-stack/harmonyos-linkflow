@@ -238,11 +238,10 @@ export class ProfileStore {
       this.profiles = Array.isArray(parsed.profiles) ? parsed.profiles : [];
       this.subscriptions = Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [];
       const rawSel: string = typeof parsed.selectedProfileId === 'string' ? parsed.selectedProfileId : '';
-      if (rawSel.length > 0 && this.findProfileIndex(rawSel) >= 0) {
-        this.selectedProfileId = rawSel;
-      } else {
-        this.selectedProfileId = this.profiles.length > 0 ? this.profiles[0].profileId : '';
-      }
+      // The selection is the user's own choice of exit node. An empty or dangling one stays empty:
+      // falling back to profiles[0] here moved the exit to an unrelated node on the next launch
+      // after the selected node had been removed.
+      this.selectedProfileId = rawSel.length > 0 && this.findProfileIndex(rawSel) >= 0 ? rawSel : '';
     } catch (_err) {
       this.selectedProfileId = '';
       this.profiles = [];
@@ -1191,6 +1190,7 @@ export class ProfileStore {
     let importedCount: number = 0;
     let updatedCount: number = 0;
     let skippedDuplicateCount: number = 0;
+    let firstCommittedProfileId: string = '';
     const retainedIds: Set<string> = new Set<string>();
     const seenBatch: Set<string> = new Set<string>();
 
@@ -1204,6 +1204,9 @@ export class ProfileStore {
 
       const prior: StoredProfileMeta | undefined = oldSourceByHash.get(cand.dedupHash);
       const targetId: string = prior !== undefined ? prior.profileId : this.nextProfileId(now);
+      if (firstCommittedProfileId.length === 0) {
+        firstCommittedProfileId = targetId;
+      }
       const vRes: VaultOpResult = this.vault.saveProfileSecret(targetId, cand.profile);
       if (!vRes.ok) {
         const rbFails: Array<string> = rollbackVaultMutations();
@@ -1325,11 +1328,16 @@ export class ProfileStore {
     const prevProfiles: Array<StoredProfileMeta> = this.profiles;
     const prevSubs: Array<StoredSubscriptionMeta> = this.subscriptions;
     const prevSel: string = this.selectedProfileId;
+    const hadValidSelection: boolean = prevSel.length > 0 && this.findProfileIndex(prevSel) >= 0;
 
     this.profiles = nextProfiles;
     this.subscriptions = nextSubs;
     if (this.selectedProfileId.length === 0 || this.findProfileIndex(this.selectedProfileId) < 0) {
-      this.selectedProfileId = this.profiles.length > 0 ? this.profiles[0].profileId : '';
+      // Never fall back to profiles[0]: it is usually a node from ANOTHER source, so a refresh that
+      // removed the selected node silently moved the user's exit there. Clear the selection and let
+      // the user choose. Only the first import of a brand-new source with no prior valid selection
+      // still auto-selects, and then it selects that import's own first node.
+      this.selectedProfileId = !hadValidSelection && priorSubRecord === null ? firstCommittedProfileId : '';
     }
 
     // 2. Commit metadata atomically BEFORE deleting stale old vault secrets so failure restores 100% of old working state
@@ -1467,9 +1475,16 @@ export class ProfileStore {
     if (idx < 0) {
       return false;
     }
+    const previousId: string = this.selectedProfileId;
+    const previousUse: number = this.profiles[idx].lastUsedAtMs;
     this.selectedProfileId = profileId;
     this.profiles[idx].lastUsedAtMs = Date.now();
-    return this.persist();
+    if (!this.persist()) {
+      this.selectedProfileId = previousId;
+      this.profiles[idx].lastUsedAtMs = previousUse;
+      return false;
+    }
+    return true;
   }
 
   public renameProfile(profileId: string, newName: string): boolean {
@@ -1637,9 +1652,8 @@ export class ProfileStore {
             this.subscriptions.splice(j, 1);
           } else {
             this.subscriptions[j].nodeCount = remaining;
-            const curRev: number = this.subscriptions[j].revision !== undefined && this.subscriptions[j].revision > 0
-              ? this.subscriptions[j].revision
-              : 1;
+            const revision: number | undefined = this.subscriptions[j].revision;
+            const curRev: number = revision !== undefined && revision > 0 ? revision : 1;
             this.subscriptions[j].revision = curRev + 1;
           }
         }
@@ -1647,7 +1661,7 @@ export class ProfileStore {
     }
 
     if (this.selectedProfileId === profileId) {
-      this.selectedProfileId = this.profiles.length > 0 ? this.profiles[0].profileId : '';
+      this.selectedProfileId = '';
     }
 
     // Persist metadata FIRST so any storage failure keeps 100% of old profiles AND vault secrets intact!
@@ -1725,7 +1739,7 @@ export class ProfileStore {
     }
 
     if (this.findProfileIndex(this.selectedProfileId) < 0) {
-      this.selectedProfileId = this.profiles.length > 0 ? this.profiles[0].profileId : '';
+      this.selectedProfileId = '';
     }
 
     // Persist metadata FIRST so storage failure never destroys vault secrets!
@@ -1783,7 +1797,9 @@ export class ProfileStore {
         meta: null,
         profile: null,
         errorCode: 'ERR_NO_PROFILE_SELECTED',
-        errorMessage: '尚未添加连接配置，请先在“配置”页导入节点。'
+        errorMessage: this.profiles.length > 0
+          ? '当前未选择节点，请先在“配置”页选择一个节点后再连接。'
+          : '尚未添加连接配置，请先在“配置”页导入节点。'
       };
     }
     return this.resolveProfileForConnect(this.selectedProfileId);

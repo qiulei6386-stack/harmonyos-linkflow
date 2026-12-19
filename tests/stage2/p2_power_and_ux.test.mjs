@@ -135,8 +135,8 @@ describe('P2: Screen-Off Edge Idle Transition & Zero Background Polling', () => 
     assert.equal(edgeRecent.idleCooldownDelayMs, 8000);
     assert.equal(edgeRecent.nextCooldownStep, 0);
 
-    // Case 2a: 8s later, only a tiny 156B TCP ACK trickle occurred (< 2048 B) -> expires cleanly on next window or immediately if >20s
-    const tProbeIdle = tLock + 16_000; // >20s since tLock-5s
+    // Case 2a: The 8s probe must not inherit the 20s pre-lock window.
+    const tProbeIdle = tLock + 8_000;
     const afterQuiet = PowerPolicyEngine.evaluateTrafficActivity(
       250_156,
       40_000,

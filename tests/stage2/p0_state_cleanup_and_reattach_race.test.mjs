@@ -160,6 +160,7 @@ before(async () => {
   };
   const serviceBindings = {
     ...ProbeModels,
+    VpnStateReconciler: VpnStateReconcilerMod.VpnStateReconciler,
     vpnExtension: vpnExtStub,
     VPN_EXT_ABILITY_NAME: 'LinkFlowVpnExtensionAbility'
   };
@@ -174,7 +175,8 @@ before(async () => {
     'isReattachVerificationPending', 'isReattachVerificationTimedOut', 'getReattachTimeoutReasonCode',
     'getReattachVerificationNote', 'beginForegroundReverificationIfStale', 'getScopeSyncStatus',
     'syncObservedExtensionGeneration', 'reattachFromRuntimeIfActive', 'triggerManualReverifyNow',
-    'safeResetUnverifiedSession', 'reconcileIntoStateMachine', 'reverifyPendingStopNow',
+    'invalidateInFlightVerification', 'notifyMetricsWaiters',
+    'safeResetUnverifiedSession', 'clearControlledRebuildStop', 'reconcileIntoStateMachine', 'reverifyPendingStopNow',
     'syncStateFromRuntime', 'ensureUiInstanceId', 'sendRuntimeCommand', 'onVisibilityChanged', 'onPowerSampled',
     'stopSessionInternal', 'handleStopVerifyOutcome',
     'armBoundedReattachVerifierIfNeeded', 'performBoundedReattachRecheck', 'handleReattachVerifyTimeout',
@@ -962,17 +964,34 @@ describe('P0 #2: Complete Idempotent Stop & Stale State Residue Cleanup Across A
     assert.equal(persisted.destroyResult, 'FAILED');
   });
 
-  it('12. Active L3 TUN rebuild is protected from transient NO_VPN, while rapid disconnect + reconnect never lets old stop check clear new session', async () => {
+  it('12. Active L3 TUN rebuild is protected from transient NO_VPN, while rapid disconnect + reconnect never lets old stop check clear new session', async (t) => {
     // Part A: L3 rebuild protection
     {
+      t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
       const h = createIntegratedHarness({
         ageMs: 1000,
         inL3Rebuild: true,
         osCheckFn: async () => 'NO_VPN'
       });
+      const ext = h.getExt();
+      const deadlineAtMs = ext.updatedAtMs + ProbeModels.TUNNEL_REBUILD_MARKER_TTL_MS;
+      h.setExt({ ...ext, rebuildMarker: {
+        generation: ext.generation,
+        operationId: ext.recoverySummary.pendingRebuildOpId,
+        startedAtMs: ext.updatedAtMs,
+        deadlineAtMs
+      } });
       const res = await h.service.refreshSnapshotWithSystemCheck();
       assert.equal(res.tunFd, 31);
       assert.equal(h.getExt().extensionAlive, true, 'Transient NO_VPN during L3 rebuild must NOT clear live session');
+      // A fresh summary cannot extend the persisted operation's deadline.
+      t.mock.timers.tick(deadlineAtMs - Date.now() - 1);
+      h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
+      assert.equal((await h.service.refreshSnapshotWithSystemCheck()).tunFd, 31);
+      t.mock.timers.tick(1);
+      assert.equal((await h.service.refreshSnapshotWithSystemCheck()).tunFd, -1);
+      assert.equal(h.getExt().extensionAlive, false);
+      t.mock.timers.reset();
     }
 
     // Part B: Rapid disconnect + reconnect race

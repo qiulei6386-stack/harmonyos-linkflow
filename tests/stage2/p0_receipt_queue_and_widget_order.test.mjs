@@ -151,6 +151,7 @@ before(async () => {
       'reclaimAckedCriticalCommandsFromUi',
       'saveUiRuntimeCommandDetailed',
       'saveUiRuntimeCommand',
+      'loadUiRuntimeCommand',
       'loadExtensionSnapshot'
     ],
     {
@@ -188,6 +189,7 @@ before(async () => {
       'persistReceiptsSnapshotWhenNotRunning',
       'hydrateHandledCommandsForSameGeneration',
       'handleCriticalCommandQueue',
+      'handleUiRuntimeCommand',
       'processSingleUiRuntimeCommand',
       'recordOneShotCommandHandled',
       'recordCommandReceipt'
@@ -431,6 +433,101 @@ describe('P0 #1 & #4: Real Extension lastCommandReceipts serialization, UI singl
     assert.equal(loadedLegacy.lastCommandReceipts.length, rawSnapObj.lastCommandReceipts.length);
   });
 
+  it('handles a recovery and power change arriving while reading the metrics file', () => {
+    const bridge = globalThis.__linkflowCreateRealDiskBridge();
+    let calls = 0;
+    const ext = createRealExtensionInstance(bridge, 7, {
+      recoveryExecutor: {
+        getStats: () => ({ activeNetworkEpoch: 1 }),
+        reportFault: () => {
+          calls++;
+          return { scheduled: true, tier: 'LEVEL_1_OUTBOUND_RESET', delayMs: 0 };
+        }
+      }
+    });
+    const common = { generation: 7, uiInstanceId: 'ui' };
+    const original = bridge.loadUiRuntimeCommand.bind(bridge);
+    bridge.loadUiRuntimeCommand = () => {
+      bridge.loadUiRuntimeCommand = original;
+      const send = cmd => assert.ok(bridge.saveUiRuntimeCommandDetailed({ ...common, ...cmd }).ok);
+      send({ seq: 9, updatedAtMs: 900, action: 'UPDATE_POWER_MODE', uiVisible: false, userLowPowerMode: true });
+      send({ seq: 10, updatedAtMs: 1000, action: 'TRIGGER_GRADED_RECOVERY' });
+      send({ seq: 11, updatedAtMs: 1100, action: 'SYNC_METRICS', uiVisible: true });
+      return original();
+    };
+    ext.handleUiRuntimeCommand();
+    assert.equal(ext.lastHandledCmdSeq, 11);
+    assert.equal(ext.uiVisibleHint, true);
+    ext.handleCriticalCommandQueue();
+    ext.handleUiRuntimeCommand();
+    assert.equal(calls, 1);
+    assert.equal(ext.uiVisibleHint, true);
+    assert.equal(ext.userLowPowerHint, true);
+    assert.equal(ext.lastHandledCmdSeq, 11);
+    const first = bridge.loadExtensionSnapshot().lastCommandReceipts;
+    assert.deepEqual(first.map(r => [r.seq, r.outcome]), [[9, 'accepted'], [10, 'accepted']]);
+    assert.ok(bridge.reclaimAckedCriticalCommandsFromUi(7, first));
+    assert.equal(bridge.loadCriticalCommandQueue().entries.length, 0);
+  });
+
+  it('accepts delayed critical entries after a transient empty queue but keeps newer visibility and rejects truly stale entries', () => {
+    const bridge = globalThis.__linkflowCreateRealDiskBridge();
+    const ext = createRealExtensionInstance(bridge, 7);
+    const send = (seq, action, values) => assert.ok(bridge.saveUiRuntimeCommandDetailed({
+      generation: 7, uiInstanceId: 'ui', seq, action, updatedAtMs: 1000 + seq, ...values
+    }).ok);
+    send(10, 'UPDATE_POWER_MODE', { userLowPowerMode: true, uiVisible: false });
+    send(11, 'SYNC_METRICS', { uiVisible: true });
+    const readQueue = bridge.loadCriticalCommandQueue.bind(bridge);
+    bridge.loadCriticalCommandQueue = () => RuntimeQueueMod.RuntimeCommandQueue.createEmptyQueue(7);
+    ext.handleUiRuntimeCommand();
+    bridge.loadCriticalCommandQueue = readQueue;
+    assert.equal(ext.lastHandledCmdSeq, 11);
+    assert.equal(ext.userLowPowerHint, false);
+    ext.handleCriticalCommandQueue();
+    assert.equal(ext.userLowPowerHint, true);
+    assert.equal(ext.uiVisibleHint, true);
+    assert.equal(ext.lastHandledCmdSeq, 11);
+    send(9, 'UPDATE_AUTO_RECONNECT', { autoReconnectEnabled: false });
+    ext.handleCriticalCommandQueue();
+    assert.equal(ext.autoReconnectEnabled, true);
+    const receipts = bridge.loadExtensionSnapshot().lastCommandReceipts;
+    assert.deepEqual(receipts.map(r => [r.seq, r.outcome]), [[10, 'accepted'], [9, 'rejected']]);
+    assert.match(receipts[1].reason, /^rejected_stale_seq:/);
+  });
+
+  it('returns terminal receipts for missing recovery executor and missing toggle value', () => {
+    const bridge = globalThis.__linkflowCreateRealDiskBridge();
+    const ext = createRealExtensionInstance(bridge, 7);
+    const actions = ['TRIGGER_GRADED_RECOVERY', 'CONFIRM_BUSINESS_RECOVERY', 'UPDATE_AUTO_RECONNECT'];
+    actions.forEach((action, i) => assert.ok(bridge.saveUiRuntimeCommandDetailed({
+      generation: 7, uiInstanceId: 'ui', seq: i + 1, updatedAtMs: 1000 + i, action
+    }).ok));
+    ext.handleCriticalCommandQueue();
+    ext.handleCriticalCommandQueue();
+    const first = bridge.loadExtensionSnapshot().lastCommandReceipts;
+    assert.deepEqual(first.map(r => [r.action, r.outcome]), actions.map(a => [a, 'rejected']));
+    assert.ok(bridge.reclaimAckedCriticalCommandsFromUi(7, first));
+    assert.equal(bridge.loadCriticalCommandQueue().entries.length, 0);
+  });
+
+  it('returns one negative receipt for a critical command overtaken by a higher sequence', () => {
+    const bridge = globalThis.__linkflowCreateRealDiskBridge();
+    const ext = createRealExtensionInstance(bridge, 7, { lastHandledUiInstanceId: 'ui', lastHandledCmdSeq: 11 });
+    const stale = { seq: 10, generation: 7, uiInstanceId: 'ui', action: 'RESET_NETWORK', updatedAtMs: 1000 };
+    assert.ok(bridge.saveUiRuntimeCommandDetailed(stale).ok);
+    ext.handleCriticalCommandQueue();
+    const first = bridge.loadExtensionSnapshot().lastCommandReceipts;
+    assert.equal(first.length, 1);
+    assert.equal(first[0].outcome, 'rejected');
+    assert.match(first[0].reason, /^rejected_stale_seq:/);
+    const writes = bridge._writesByPath.get(bridge.getExtensionSnapshotPath());
+    ext.handleCriticalCommandQueue();
+    assert.equal(bridge._writesByPath.get(bridge.getExtensionSnapshotPath()), writes);
+    assert.ok(bridge.reclaimAckedCriticalCommandsFromUi(7, first));
+    assert.equal(bridge.loadCriticalCommandQueue().entries.length, 0);
+  });
+
   it('gates ConnectionController RETRYING on REAL Extension buildBaseSnapshot -> ProbeBridge -> Controller receipts (accepted, rejected, timeout, queue full)', async () => {
     const createWiredPair = (extOverrides = {}) => {
       const bridge = globalThis.__linkflowCreateRealDiskBridge();
@@ -466,6 +563,9 @@ describe('P0 #1 & #4: Real Extension lastCommandReceipts serialization, UI singl
       ctrl.probeService = { getBridge: () => bridge };
 
       const ext = createRealExtensionInstance(bridge, 7, extOverrides);
+      // The controller delegates recovery only after the first live extension snapshot is visible.
+      ext.captureAndPersistCoreMetrics('session_started');
+      assert.equal(bridge.loadExtensionSnapshot().extensionAlive, true);
       return { bridge, ctrl, ext, sm, markers };
     };
 

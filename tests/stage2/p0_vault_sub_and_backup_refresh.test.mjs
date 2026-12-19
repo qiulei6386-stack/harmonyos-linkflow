@@ -319,8 +319,8 @@ describe('P0 #4: VaultOpResult rollback checks, subscription revision, and backu
     const backupSvc = new BackupMod.EncryptedBackupService(createNodeCryptoProvider());
 
     // Configure real SplitTunnelStore with Google Translate -> node-a, Google Photos -> node-b
-    assert.equal(splitStore.setAppTargetNode('cand_060_googlefanyi', 'node-a', 'Node-A', SELF_BUNDLE, true).ok, true);
-    assert.equal(splitStore.setAppTargetNode('cand_037_googlephotos', 'node-b', 'Node-B', SELF_BUNDLE, true).ok, true);
+    assert.equal(splitStore.setAppTargetNode('cand_103_googlefanyi', 'node-a', 'Node-A', SELF_BUNDLE, true).ok, true);
+    assert.equal(splitStore.setAppTargetNode('cand_079_googlephotos', 'node-b', 'Node-B', SELF_BUNDLE, true).ok, true);
     const exportedSplit = splitStore.captureEditableSnapshot();
     const exportedSettings = settingsStore.getSnapshot();
 
@@ -406,6 +406,40 @@ describe('P0 #4: VaultOpResult rollback checks, subscription revision, and backu
     );
     assert.equal(failedRefresh.ok, false);
     assert.equal(failedRefresh.errorCode, 'ERR_BACKUP_REPREVIEW_REQUIRED');
+  });
+
+  it('distinguishes two affected bindings from one deleted local node and clears warnings when it returns', () => {
+    const store = new SplitTunnelStoreMod.SplitTunnelStore(new ControllableStorage());
+    const settings = new AppSettingsMod.AppSettingsStore(new ControllableStorage()).getSnapshot();
+    const svc = new BackupMod.EncryptedBackupService(createNodeCryptoProvider());
+    for (const id of ['cand_103_googlefanyi', 'cand_079_googlephotos']) {
+      assert.equal(store.setAppTargetNode(id, 'shared', 'Shared node', SELF_BUNDLE, true).ok, true);
+    }
+    const split = store.captureEditableSnapshot();
+    const backup = svc.exportEncryptedBackup('StrongPass#2026', settings, split, [], 1700000100000);
+    assert.equal(backup.ok, true);
+    const preview = svc.previewEncryptedRestore(backup.envelopeJson, 'StrongPass#2026', settings, split, ['shared']);
+    assert.equal(preview.ok, true);
+    const missing = BackupMod.EncryptedBackupService.refreshPreviewAgainstLiveConfig(preview, settings, split, []);
+    assert.equal(missing.ok, true);
+    assert.deepEqual(missing.missingNodeBindings.map(b => b.serviceId).sort(), ['google_photos', 'google_translate']);
+    assert.match(missing.summaryZh, /2 项缺失节点绑定/);
+    assert.match(missing.requiresReentryItems[0], /2 项.*绑定.*Shared node/);
+
+    const rejected = BackupMod.EncryptedBackupService.applyRestoreWithResolutions(
+      preview.payload, [], settings, split, '', [],
+      () => assert.fail('must not write settings'), () => assert.fail('must not write split rules')
+    );
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.errorCode, 'ERR_BACKUP_UNRESOLVED_MISSING_NODE');
+    assert.match(rejected.errorMessage, /1 个节点/);
+
+    const restored = BackupMod.EncryptedBackupService.refreshPreviewAgainstLiveConfig(missing, settings, split, ['shared']);
+    assert.equal(restored.ok, true);
+    assert.deepEqual(restored.missingNodeBindings, []);
+    assert.doesNotMatch(restored.summaryZh, /缺失节点绑定/);
+    assert.doesNotMatch(restored.requiresReentryItems.join(' '), /Shared node/);
+    assert.deepEqual(restored.payload.splitConfig.serviceNodeOverrides.map(o => o.profileId), ['shared', 'shared']);
   });
 
   it('Index.ets guards previewToken mismatch without wiping newer active subscription previews', () => {

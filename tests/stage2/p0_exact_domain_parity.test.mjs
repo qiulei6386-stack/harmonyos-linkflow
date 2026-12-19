@@ -217,7 +217,7 @@ describe('P0 #1: Typed exact-domain (DOMAIN) cross-process parity, editing, roll
       serviceNodeBindings: []
     };
     const legacyFp = SplitScopeFingerprintMod.SplitScopeFingerprint.computeLegacyExactPrefixFingerprint(legacySnap);
-    storage.writeText('split_tunnel_config_v1', JSON.stringify({
+    storage.writeTextAtomic(SplitTunnelStoreMod.SPLIT_TUNNEL_STORAGE_KEY, JSON.stringify({
       schemaVersion: 2,
       mode: ProbeModels.SplitTunnelMode.ALLOW_LIST,
       selectedBundles: ['com.huawei.hmos.browser'],
@@ -235,10 +235,13 @@ describe('P0 #1: Typed exact-domain (DOMAIN) cross-process parity, editing, roll
     const res = reloaded.resolveEffectiveSplitConfig(selfBundle);
     assert.equal(res.valid, true, 'Valid legacy exact:<host> confirmation MUST migrate cleanly');
     assert.equal(res.scopeExpansionConfirmed, true);
+    assert.deepEqual(res.userProxyExactDomains, ['api.legacy.example']);
+    assert.deepEqual(res.userDirectExactDomains, ['login.direct.example']);
+    assert.equal(res.confirmedScopeFingerprint, SplitScopeFingerprintMod.SplitScopeFingerprint.computeFingerprint(legacySnap));
 
     // Tampered hash MUST still be rejected
     const badStorage = new MemoryStorage();
-    badStorage.writeText('split_tunnel_config_v1', JSON.stringify({
+    badStorage.writeTextAtomic(SplitTunnelStoreMod.SPLIT_TUNNEL_STORAGE_KEY, JSON.stringify({
       schemaVersion: 2,
       mode: ProbeModels.SplitTunnelMode.ALLOW_LIST,
       selectedBundles: ['com.huawei.hmos.browser'],
@@ -246,7 +249,7 @@ describe('P0 #1: Typed exact-domain (DOMAIN) cross-process parity, editing, roll
       enabledServiceIds: [],
       userDirectDomains: [],
       userProxyDomains: ['suffix.legacy.example'],
-      userDirectExactDomains: [],
+      userDirectExactDomains: ['login.direct.example'],
       userProxyExactDomains: ['api.legacy.example'],
       confirmedScopeFingerprint: 'lfscope2_00000000deadbeef',
       confirmedScopeSnapshot: legacySnap
@@ -379,6 +382,9 @@ describe('P0 #1: Typed exact-domain (DOMAIN) cross-process parity, editing, roll
     assert.deepEqual(preview.payload.splitConfig.userProxyExactDomains, ['only-host.proxy.example']);
     assert.deepEqual(preview.payload.splitConfig.userDirectExactDomains, ['only-host.direct.example']);
     assert.equal(preview.payload.splitConfig.confirmedScopeFingerprint, '');
-    assert.ok(preview.conflicts.some((c) => c.key === 'split_user_domains'));
+    const conflict = preview.conflicts.find((c) => c.field === 'manualDomains');
+    assert.ok(conflict, 'Restore preview must report the manual website rule conflict');
+    assert.equal(conflict.currentValue, '直连 0（精确 0） / 代理 0（精确 0）');
+    assert.equal(conflict.incomingValue, '直连 1（精确 1） / 代理 1（精确 1）');
   });
 });

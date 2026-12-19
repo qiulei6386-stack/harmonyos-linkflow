@@ -545,7 +545,9 @@ export class EncryptedBackupService {
     if (bundles.length === 1 && bundles[0] !== CONSERVATIVE_DEFAULT_BROWSER) {
       return true;
     }
-    if (Array.isArray(split.enabledServiceIds) && split.enabledServiceIds.length > 0) {
+    // The editable snapshot stores only manual choices in enabledServiceIds.
+    // Container suggestions and app exceptions can add services on reload.
+    if (SplitTunnelStore.explicitServicesFromSnapshot(split).length > 0) {
       return true;
     }
     if (Array.isArray(split.userProxyDomains) && split.userProxyDomains.length > 0) {
@@ -1202,12 +1204,14 @@ export class EncryptedBackupService {
         incomingValue: incoming.settings.themePreference
       });
     }
-    if (currentSettings.languagePreference !== incoming.settings.languagePreference) {
+    const currentLanguage: string = currentSettings.languagePreference ?? 'system';
+    const incomingLanguage: string = incoming.settings.languagePreference ?? 'system';
+    if (currentLanguage !== incomingLanguage) {
       conflicts.push({
         field: 'languagePreference',
         labelZh: '界面语言',
-        currentValue: currentSettings.languagePreference,
-        incomingValue: incoming.settings.languagePreference
+        currentValue: currentLanguage,
+        incomingValue: incomingLanguage
       });
     }
     if (currentSettings.lowPowerModeEnabled !== incoming.settings.lowPowerModeEnabled) {
@@ -1739,9 +1743,8 @@ export class EncryptedBackupService {
       }
     }
     for (let i = 0; i < finalExceptions.length; i++) {
-      const pid: string = typeof finalExceptions[i].targetProfileId === 'string'
-        ? finalExceptions[i].targetProfileId.trim()
-        : '';
+      const targetId: string | undefined = finalExceptions[i].targetProfileId;
+      const pid: string = typeof targetId === 'string' ? targetId.trim() : '';
       if (pid.length > 0 && !validProfileSet.has(pid) && unresolvedProfileIds.indexOf(pid) < 0) {
         unresolvedProfileIds.push(pid);
       }
@@ -1753,7 +1756,7 @@ export class EncryptedBackupService {
         rollbackPartialFailure: false,
         summaryZh: '',
         errorCode: 'ERR_BACKUP_UNRESOLVED_MISSING_NODE',
-        errorMessage: `备份中仍有 ${unresolvedProfileIds.length} 项指向本机已不存在节点的专用绑定，已中止覆盖并为您刷新最新缺失节点清单，请处理后再确认。`
+        errorMessage: `本机缺少备份中指定的 ${unresolvedProfileIds.length} 个节点，已中止覆盖。请在预览中处理相关绑定后再确认。`
       };
     }
 

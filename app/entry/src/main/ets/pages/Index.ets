@@ -1039,6 +1039,8 @@ struct Index {
         '安全断开',
         'safe_disconnect'
       );
+    } else if (smSnap.state === ConnectionState.ACTION_REQUIRED && smSnap.errorCode === 'ERR_RECONNECT_CONTEXT_MISSING') {
+      this.setHomeFeedback(smSnap.errorMessage, true, '安全断开', 'safe_disconnect');
     } else if (smSnap.state === ConnectionState.ACTION_REQUIRED && smSnap.errorMessage.length > 0) {
       this.setHomeFeedback(smSnap.errorMessage, true, smSnap.errorCode === 'ERR_SCOPE_CONFIRMATION_REQUIRED' ? '前往应用分流确认' : '重新连接', smSnap.errorCode === 'ERR_SCOPE_CONFIRMATION_REQUIRED' ? 'open_split' : 'retry_connect');
     } else if (smSnap.state === ConnectionState.FAILED && smSnap.errorMessage.length > 0) {
@@ -1046,7 +1048,8 @@ struct Index {
     } else if (
       (smSnap.state === ConnectionState.CONNECTED && this.homeFeedbackIsError) ||
       (smSnap.state === ConnectionState.DISCONNECTED &&
-        (this.homeFeedbackActionKind === 'reverify_connection' || this.homeFeedbackSecondaryActionKind === 'safe_disconnect'))
+        (this.homeFeedbackActionKind === 'reverify_connection' || this.homeFeedbackActionKind === 'safe_disconnect' ||
+          this.homeFeedbackSecondaryActionKind === 'safe_disconnect'))
     ) {
       this.clearHomeFeedback();
     }
@@ -1138,11 +1141,14 @@ struct Index {
   }
 
   private getResolvedLocale(): ResolvedAppLocale {
+    if (this.settingsSnap.languagePreference === undefined) {
+      return LocaleManager.resolveLocale('system', this.systemLanguageTag);
+    }
     return LocaleManager.resolveLocale(this.settingsSnap.languagePreference, this.systemLanguageTag);
   }
 
   private getLocalizedBundle(): LocalizedStringsBundle {
-    return LocaleManager.getBundle(this.settingsSnap.languagePreference, this.systemLanguageTag);
+    return LocaleManager.getBundle(this.settingsSnap.languagePreference ?? 'system', this.systemLanguageTag);
   }
 
   private async refreshQuickSurfaceCapabilities(): Promise<void> {
@@ -1753,7 +1759,9 @@ struct Index {
     }
     const resolved: ResolvedProfileResult = this.profileStore.resolveSelectedProfileForConnect();
     if (!resolved.ok || resolved.profile === null) {
-      this.splitFeedbackText = resolved.errorMessage.length > 0 ? resolved.errorMessage : '请先在配置页选择有效节点。';
+      this.splitFeedbackText = resolved.errorCode === 'ERR_NO_PROFILE_SELECTED' && this.totalProfileCount > 0
+        ? this.getLocalizedBundle().profilesChooseBeforeConnecting
+        : (resolved.errorMessage.length > 0 ? resolved.errorMessage : '请先在配置页选择有效节点。');
       this.splitFeedbackError = true;
       return;
     }
@@ -1859,7 +1867,8 @@ struct Index {
     if (this.controller === null || this.profileStore === null || this.splitStore === null || this.probeService === null) {
       return;
     }
-    if (this.isVerifyingConnection || this.isReattachTimedOut) {
+    if (this.isVerifyingConnection || this.isReattachTimedOut ||
+      (this.connState === ConnectionState.ACTION_REQUIRED && this.homeFeedbackActionKind === 'safe_disconnect')) {
       if (this.isStoppingBusy) {
         return;
       }
@@ -1899,7 +1908,9 @@ struct Index {
     try {
       const resolved: ResolvedProfileResult = this.profileStore.resolveSelectedProfileForConnect();
       if (!resolved.ok || resolved.profile === null) {
-        this.setHomeFeedback(resolved.errorMessage, true, '前往配置页', 'open_profiles');
+        const prompt: string = resolved.errorCode === 'ERR_NO_PROFILE_SELECTED' && this.totalProfileCount > 0
+          ? this.getLocalizedBundle().profilesChooseBeforeConnecting : resolved.errorMessage;
+        this.setHomeFeedback(prompt, true, '前往配置页', 'open_profiles');
         return;
       }
 
@@ -1980,6 +1991,12 @@ struct Index {
     return settled.state === ConnectionState.DISCONNECTED;
   }
 
+  private showReselectionHintIfNeeded(): void {
+    if (this.totalProfileCount > 0 && this.selectedProfileId.length === 0) {
+      this.profileBannerText = this.getLocalizedBundle().profilesChooseBeforeConnecting + ' ' + this.profileBannerText;
+    }
+  }
+
   private async handleDeleteProfile(profileId: string): Promise<void> {
     if (this.profileStore === null || this.isDeletingBusy) {
       return;
@@ -2053,6 +2070,7 @@ struct Index {
           this.profileBannerText = `已安全删除配置并清除系统密钥库中的关联凭据${clearedNote}。`;
           this.profileBannerIsError = false;
         }
+        this.showReselectionHintIfNeeded();
       } else {
         this.profileBannerText = delRes.errorMessage.length > 0
           ? delRes.errorMessage
@@ -2142,6 +2160,7 @@ struct Index {
           this.profileBannerText = `已安全删除订阅及其关联的 ${affectedCount} 个节点和密钥库条目${clearedNote}。`;
           this.profileBannerIsError = false;
         }
+        this.showReselectionHintIfNeeded();
       } else {
         this.profileBannerText = delRes.errorMessage.length > 0
           ? delRes.errorMessage
@@ -2900,6 +2919,9 @@ struct Index {
         : res.errorMessage;
       this.profileBannerIsError = !res.ok;
     }
+    if (res.ok && pending.diff.selectedProfileWillBeRemoved) {
+      this.showReselectionHintIfNeeded();
+    }
   }
 
   private handleCancelSubscriptionRefresh(): void {
@@ -3305,17 +3327,17 @@ struct Index {
   }
 
   private handleConfirmEncryptedRestore(choices: Array<BackupMissingNodeResolutionChoice>): void {
+    const preview: BackupRestorePreviewResult | null = this.backupRestorePreview;
     if (
       this.backupBusy ||
       this.settingsStore === null ||
       this.splitStore === null ||
-      this.backupRestorePreview === null ||
-      !this.backupRestorePreview.ok ||
-      this.backupRestorePreview.payload === null
+      preview === null ||
+      !preview.ok ||
+      preview.payload === null
     ) {
       return;
     }
-    const preview: BackupRestorePreviewResult = this.backupRestorePreview;
     const settingsStore: AppSettingsStore = this.settingsStore;
     const splitStore: SplitTunnelStore = this.splitStore;
     const priorSettings: AppSettingsDocument = settingsStore.getSnapshot();
@@ -3566,6 +3588,17 @@ struct Index {
       }).finally(() => {
         this.isStoppingBusy = false;
       });
+    }
+  }
+
+  private handleSavedTargetNode(res: SplitMutationResult, stableId: string, profileId: string, hint: string): void {
+    this.handleApplySplitMutation(res, hint);
+    if (res.ok && profileId.trim().length > 0 && this.splitStore !== null) {
+      const warning: string = this.splitStore.describeDedicatedNodeProxyConflictZh(stableId);
+      if (warning.length > 0) {
+        this.splitFeedbackText = warning + (res.requiresConfirmation ? '请先在上方确认范围。' : '');
+        this.splitFeedbackError = true;
+      }
     }
   }
 
@@ -4275,7 +4308,7 @@ struct Index {
               const label: string = targetPid.length > 0
                 ? `已按服务更新专用节点：${verifiedName}（未共用的其他服务保持原节点）`
                 : '已将所选服务改回跟随当前主节点';
-              this.handleApplySplitMutation(res, label);
+              this.handleSavedTargetNode(res, conflict.stableId, conflict.targetProfileId, label);
             },
             onCancelSharedNodeConflict: () => {
               this.pendingSharedNodeConflict = null;
@@ -4567,7 +4600,7 @@ struct Index {
                 const label: string = profileId.trim().length > 0
                   ? `已指定节点：${profileName}${preview.cannotSeparateNoticeZh.length > 0 ? `（${preview.cannotSeparateNoticeZh}）` : ''}`
                   : '已改回跟随当前主节点';
-                this.handleApplySplitMutation(res, label);
+                this.handleSavedTargetNode(res, stableId, profileId, label);
               }
             },
             onApplySafePlanForApp: (stableId: string, actionKind: SafePlanActionKind) => {

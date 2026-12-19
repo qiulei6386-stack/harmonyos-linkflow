@@ -1,0 +1,56 @@
+// These archived repros extract a fixed list of production methods into a VM.
+// Extend just their dependency lists and in-memory platform doubles at load time.
+// Keep the original scenarios, assertions, exit codes and archives intact.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+
+const round4 = new URL('./2026-12-18-round4/round4-repro/recovery-integration.mjs', import.meta.url).href;
+const round7 = new URL('./2026-12-18-round7/stale-review/stale-reattach.mjs', import.meta.url).href;
+function inject(source, anchor, replacement) {
+  assert.equal(source.split(anchor).length, 2, 'Expected one fixture anchor: ' + anchor);
+  return source.replace(anchor, () => replacement);
+}
+
+registerHooks({
+  load(url, context, nextLoad) {
+    const result = nextLoad(url, context);
+    if (url !== round4 && url !== round7) return result;
+    let source = Buffer.from(result.source).toString('utf8');
+    if (url === round4) {
+      const models = readFileSync(new URL('../../app/entry/src/main/ets/common/ProbeModels.ets', import.meta.url), 'utf8');
+      const ttl = models.match(/^export const TUNNEL_REBUILD_MARKER_TTL_MS: number = (\d+);/m);
+      assert.ok(ttl, 'Missing production rebuild deadline');
+      source = inject(source, 'const ctx = {', 'const ctx = { TUNNEL_REBUILD_MARKER_TTL_MS: ' + ttl[1] + ',');
+      source = inject(source, "['reconcile']", "['isSameGenerationRebuildInFlight', 'reconcile']");
+      source = inject(source, "'buildBaseSnapshot',", "'currentRebuildMarker', 'persistRebuildMarkerBeforeTeardown', 'buildBaseSnapshot',");
+      source = inject(source, 'snap = structuredClone(s);', 'snap = structuredClone(s); return true;');
+      // The fixture starts connected. A live session now holds its consumed configuration in RAM.
+      source = inject(source, 'vpnConnection: oldHandle,', "activeSingBoxConfigJson: '{}', vpnConnection: oldHandle,");
+    } else {
+      // SYNC_METRICS now runs in processSingleUiRuntimeCommand. Wire the same
+      // real sender/receiver and replay guards as the current extension.
+      const extension = readFileSync(new URL('../../app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets', import.meta.url), 'utf8');
+      const limit = extension.match(/^const MAX_HANDLED_ONESHOT_KEYS: number = (\d+);/m);
+      assert.ok(limit, 'Missing production command history limit');
+      source = inject(source, 'function extract(file, names) {', `
+        const deps = { ...models, VpnStateReconciler, ...(await load('common/RuntimeCommandQueue')),
+                       MAX_HANDLED_ONESHOT_KEYS: ${limit[1]} }
+        function extract(file, names) {`);
+      source = inject(source, '...Object.keys(models)', '...Object.keys(deps)');
+      source = inject(source, '...Object.values(models)', '...Object.values(deps)');
+      source = inject(source, "['sendRuntimeCommand']", "['ensureUiInstanceId', 'sendRuntimeCommandDetailed', 'sendRuntimeCommand']");
+      source = inject(source, "['handleUiRuntimeCommand']", `[
+        'handleUiRuntimeCommand', 'handleCriticalCommandQueue', 'processSingleUiRuntimeCommand',
+        'recordOneShotCommandHandled', 'recordCommandReceipt']`);
+      source = inject(source, 'lastHandledCmdSeq: 0,', `lastHandledCmdSeq: 0,
+        lastHandledCmdAction: '', lastHandledUiInstanceId: '', lastHandledCmdUpdatedAtMs: 0,
+        handledOneShotCmdKeys: [], recentCommandReceipts: [],
+        syncRuntimePreferencesFromBridge() { return false },`);
+      source = inject(source, 'cmdSeq: 0, activeExtensionGeneration: 5,', "cmdSeq: 0, uiInstanceId: '', activeExtensionGeneration: 5,");
+      source = inject(source, 'loadUiRuntimeCommand() { return saved }', `loadUiRuntimeCommand() { return saved },
+        loadCriticalCommandQueue() { return { schemaVersion: 1, generation: 5, entries: [], updatedAtMs: 0 } }`);
+    }
+    return { ...result, source };
+  }
+});

@@ -50,7 +50,9 @@ function transpileRelFile(relPath, targetRoot) {
 function extractMethods(relPath, names, scopeBindings) {
   const lines = fs.readFileSync(path.join(ETS_ROOT, relPath), 'utf8').split('\n');
   const body = names.map((name) => {
-    const start = lines.findIndex((s) => /^  (public|private) (async )?/.test(s) && s.includes(' ' + name + '('));
+    // Controller methods may declare a generic return type parameter, e.g. enqueueOp<T>.
+    const declaration = new RegExp('^  (?:public|private) (?:async )?' + name + '(?:<[^>]+>)?\\(');
+    const start = lines.findIndex((s) => declaration.test(s));
     const end = lines.indexOf('  }', start + 1);
     assert.ok(start >= 0 && end > start, `Method not found: ${relPath}/${name}`);
     return lines.slice(start, end + 1).join('\n');
@@ -118,6 +120,8 @@ before(async () => {
     'core/ConnectionController.ets',
     [
       'enqueueOp',
+      'invalidateInFlightVerification',
+      'notifyMetricsWaiters',
       'bumpConfigRevision',
       'hasPendingConfirmedRebuild',
       'getLastRebuildAbortReason',
@@ -454,7 +458,7 @@ describe('P0 Addendum: Auto-Reconnect OFF Clean Paths (No RETRYING Stuck, No Fak
     assert.equal(h.stateMachine.getState(), ProbeModels.ConnectionState.FAILED);
     assert.equal(h.metrics.reconnectAttempts, 0);
     assert.equal(h.reconnectPolicy.getAttemptCount(), 0);
-    assert.ok(h.stateMachine.getSnapshot().lastErrorMessage.includes('手动重新连接'));
+    assert.ok(h.stateMachine.getSnapshot().errorMessage.includes('手动重新连接'));
 
     // SERVICE_RECLAIMED with autoReconnectEnabled=false
     const h2 = createControllerHarness({ autoReconnectEnabled: false });
@@ -482,7 +486,7 @@ describe('P0 Addendum: Auto-Reconnect OFF Clean Paths (No RETRYING Stuck, No Fak
     assert.equal(h2.stateMachine.getState(), ProbeModels.ConnectionState.FAILED);
     assert.equal(h2.metrics.reconnectAttempts, 0);
     assert.equal(h2.reconnectPolicy.getAttemptCount(), 0);
-    assert.ok(h2.stateMachine.getSnapshot().lastErrorMessage.includes('手动重新连接'));
+    assert.ok(h2.stateMachine.getSnapshot().errorMessage.includes('手动重新连接'));
   });
 
   it('toggling autoReconnectEnabled OFF keeps CONNECTED tunnel alive, but exits RETRYING immediately', () => {
@@ -496,6 +500,6 @@ describe('P0 Addendum: Auto-Reconnect OFF Clean Paths (No RETRYING Stuck, No Fak
     assert.equal(hRetry.stateMachine.getState(), ProbeModels.ConnectionState.RETRYING);
     hRetry.ctrl.setAutoReconnectEnabled(false);
     assert.equal(hRetry.stateMachine.getState(), ProbeModels.ConnectionState.FAILED, 'Must exit RETRYING immediately when auto-reconnect turned OFF');
-    assert.ok(hRetry.stateMachine.getSnapshot().lastErrorMessage.includes('手动重新连接'));
+    assert.ok(hRetry.stateMachine.getSnapshot().errorMessage.includes('手动重新连接'));
   });
 });

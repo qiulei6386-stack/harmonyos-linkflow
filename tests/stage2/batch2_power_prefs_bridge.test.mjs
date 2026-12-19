@@ -63,12 +63,14 @@ before(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-batch2-'));
   const mModels = transpileRelFile('common/ProbeModels.ets', tmpDir);
   transpileRelFile('common/Sanitizer.ets', tmpDir);
+  const mEvents = transpileRelFile('common/VpnEventProtocol.ets', tmpDir);
   const mQueue = transpileRelFile('common/RuntimeCommandQueue.ets', tmpDir);
   const mBuf = transpileRelFile('common/EventLogBuffer.ets', tmpDir);
   const mPower = transpileRelFile('core/PowerPolicyEngine.ets', tmpDir);
   const mSched = transpileRelFile('core/PowerDrivenRefreshScheduler.ets', tmpDir);
 
   ProbeModels = await import(pathToFileURL(mModels).href);
+  const { VPN_EVENT_CODE_POWER_APPLIED } = await import(pathToFileURL(mEvents).href);
   RuntimeCommandQueueMod = await import(pathToFileURL(mQueue).href);
   EventLogBufferMod = await import(pathToFileURL(mBuf).href);
   PowerPolicyMod = await import(pathToFileURL(mPower).href);
@@ -100,6 +102,7 @@ before(async () => {
     ],
     {
       MAX_HANDLED_ONESHOT_KEYS: 64,
+      VPN_EVENT_CODE_POWER_APPLIED,
       RuntimeCommandQueue: RuntimeCommandQueueMod.RuntimeCommandQueue,
       PowerPolicyEngine: PowerPolicyMod.PowerPolicyEngine,
       NativeCoreAdapter: {
@@ -210,6 +213,8 @@ function createExtInstance(bridge, gen = 1) {
   ext.screenOffCooldownStep = 0;
   ext.lastScreenOffTimerDeferralMs = 0;
   ext._events = [];
+  ext._stateEvents = [];
+  ext.publishStateEvent = (code, note) => { ext._stateEvents.push({ code, note }); };
   ext._metricSyncs = [];
   ext._autoReconnectCalls = [];
   ext.recoveryExecutor = {
@@ -223,6 +228,27 @@ function createExtInstance(bridge, gen = 1) {
 }
 
 describe('Batch 2: Power & Auto-Reconnect Mergeable Preference Persistence and Extension First-Tick Sync', () => {
+  it('updates the Go memory base once even when thermal throttling keeps the same power mode', () => {
+    const ext = createExtInstance(createInMemoryBridge(), 10);
+    ExtHarnessClass.__appliedModes = [];
+    ExtHarnessClass.__thermalLevel = 4;
+    try {
+      ext.activeMemLimitMb = 32;
+      ext.userLowPowerHint = true;
+      ext.reevaluateExtensionPowerPolicy('session_started');
+      ext.activeMemLimitMb = 40;
+      ext.userLowPowerHint = false;
+      ext.reevaluateExtensionPowerPolicy('ui_power_hint');
+      ext.reevaluateExtensionPowerPolicy('ui_power_hint');
+      assert.deepEqual(ExtHarnessClass.__appliedModes, ['power_save', 'power_save:base=40']);
+      ExtHarnessClass.__thermalLevel = 0;
+      ext.reevaluateExtensionPowerPolicy('thermal_cb:0');
+      assert.equal(ExtHarnessClass.__appliedModes.at(-1), 'normal');
+    } finally {
+      ExtHarnessClass.__thermalLevel = 0;
+    }
+  });
+
   it('startup, L2 restart, and L3 rebuild apply userLowPowerMode on tick 1 without folding thermal throttling into user preference', () => {
     ExtHarnessClass.__appliedModes = [];
     ExtHarnessClass.__thermalLevel = 0;
@@ -249,6 +275,7 @@ describe('Batch 2: Power & Auto-Reconnect Mergeable Preference Persistence and E
     ext.reevaluateExtensionPowerPolicy('tunnel_rebuilt');
     ext.reevaluateExtensionPowerPolicy('core_restarted');
     assert.equal(ExtHarnessClass.__appliedModes.length, countBeforeRebuild + 2);
+    assert.equal(ext._stateEvents.length, 3);
 
     // Case B: User has low-power OFF, temporary thermal spike throttles to power_save, then recovers to normal
     const extNormal = createExtInstance(createInMemoryBridge(), 11);

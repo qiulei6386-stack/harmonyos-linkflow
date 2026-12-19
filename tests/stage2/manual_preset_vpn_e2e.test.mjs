@@ -110,6 +110,7 @@ function buildRealExtensionHarness() {
     'class ExtE2EHarness {',
     extractMethod('initializeProbeTunnel'),
     extractMethod('buildBaseSnapshot'),
+    extractMethod('currentRebuildMarker'),
     extractMethod('explainVpnError'),
     extractMethod('saveExtensionSnapshot'),
     '}',
@@ -170,8 +171,10 @@ function buildRealExtensionHarness() {
       filesDir: '/tmp/lf_test_files',
       cacheDir: '/tmp/lf_test_cache'
     };
+    const stagedRequest = { ...request, singBoxConfigPath: '/mem/singbox_runtime_config_manual.json' };
     inst.bridge = {
-      loadSingBoxConfig: () => configJson,
+      loadSingBoxConfig: path => path === stagedRequest.singBoxConfigPath ? configJson : null,
+      clearRuntimeSingBoxConfig: path => assert.equal(path, stagedRequest.singBoxConfigPath),
       saveExtensionSnapshot: (s) => {
         savedSnap = JSON.parse(JSON.stringify(s));
       }
@@ -201,7 +204,7 @@ function buildRealExtensionHarness() {
     inst.captureAndPersistCoreMetrics = () => {};
     inst.destroyAbandonedConnection = async () => {};
 
-    await inst.initializeProbeTunnel({ bundleName: SELF_BUNDLE }, request, request.generation);
+    await inst.initializeProbeTunnel({ bundleName: SELF_BUNDLE }, stagedRequest, request.generation);
     return { createCalls, coreStarts, capturedVpnConfig, savedSnap, events };
   };
 }

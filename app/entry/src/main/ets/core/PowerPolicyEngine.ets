@@ -90,7 +90,7 @@ export class PowerPolicyEngine {
    * - On the exact COMMON_EVENT_SCREEN_OFF transition edge (isScreenOffTransitionEdge === true),
    *   bytes accumulated BEFORE locking while the screen was ON MUST NOT be counted as fresh
    *   screen-off active traffic!
-   *   * If no active transfer occurred inside the prior 20s window -> drop directly into
+   *   * If no recent transfer or evidence of an ongoing background download -> drop directly into
    *     SCREEN_OFF_IDLE at t=0ms with ZERO armed timers (zero OS timer deferral risk!).
    *   * If traffic was recently active before locking -> reset the post-lock byte baseline and
    *     arm ONE short pre-Doze edge check (8000ms) that fires before HarmonyOS background timer
@@ -109,7 +109,8 @@ export class PowerPolicyEngine {
     coreRunning: boolean,
     cooldownStep: number = 0,
     screenOffMinBytes: number = SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES,
-    isScreenOffTransitionEdge: boolean = false
+    isScreenOffTransitionEdge: boolean = false,
+    hasOpenConnections: boolean = false
   ): TrafficActivityAssessment {
     const rxDelta: number = curRxBytes > prevRxBytes ? curRxBytes - prevRxBytes : 0;
     const txDelta: number = curTxBytes > prevTxBytes ? curTxBytes - prevTxBytes : 0;
@@ -123,7 +124,10 @@ export class PowerPolicyEngine {
         ? nowMs - lastTrafficActiveAtMs
         : TRAFFIC_ACTIVE_WINDOW_MS;
       const recentlyActiveBeforeLock: boolean = lastTrafficActiveAtMs > 0 && priorElapsedMs < TRAFFIC_ACTIVE_WINDOW_MS;
-      if (!recentlyActiveBeforeLock) {
+      // A hidden UI may have stopped sampling. A live connection AND significant
+      // unsampled traffic warrant a single check, never an open-ended active window.
+      const possibleDownload: boolean = hasOpenConnections && deltaBytes >= threshold;
+      if (!recentlyActiveBeforeLock && !possibleDownload) {
         return {
           hasActiveTraffic: false,
           bytesMoved: false,
@@ -144,7 +148,7 @@ export class PowerPolicyEngine {
         deltaBytes: 0,
         trickleIgnored: false,
         edgeBaselineReset: true,
-        nextLastTrafficActiveAtMs: lastTrafficActiveAtMs,
+        nextLastTrafficActiveAtMs: 0,
         shouldScheduleIdleCooldown: true,
         idleCooldownDelayMs: SCREEN_OFF_EDGE_PROBE_MS,
         nextCooldownStep: 0

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -81,7 +82,7 @@ func ApplyPowerProfileTransitionWithBudget(
 	now time.Time,
 	cooldown time.Duration,
 ) (PowerProfileResult, bool) {
-	clean := strings.ToLower(strings.TrimSpace(rawMode))
+	clean, baseText, hasBase := strings.Cut(strings.ToLower(strings.TrimSpace(rawMode)), ":base=")
 	allowFree := defaultAllowFreeOS
 	if strings.HasSuffix(clean, ":nofree") {
 		allowFree = false
@@ -89,6 +90,17 @@ func ApplyPowerProfileTransitionWithBudget(
 	} else if strings.HasSuffix(clean, ":free") {
 		allowFree = true
 		clean = strings.TrimSuffix(clean, ":free")
+	}
+	// An optional final :base=<MiB> replaces the session baseline, not the
+	// effective cap. Older commands, including :nofree, retain custom limits.
+	if hasBase {
+		// LF_Start takes a signed int32. Parse unsigned decimal with 31 bits
+		// to enforce the same positive range and reject signs or extra suffixes.
+		base, err := strconv.ParseUint(baseText, 10, 31)
+		if clean == "" || err != nil || base < MinSafeMemLimitMB {
+			return PowerProfileResult{}, false
+		}
+		userBaseLimitMB = int(base)
 	}
 	if clean == "" {
 		clean = PowerModeNormal

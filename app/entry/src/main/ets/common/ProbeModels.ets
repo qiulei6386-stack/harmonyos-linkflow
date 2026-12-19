@@ -255,11 +255,13 @@ export interface ExtensionCoreMetrics {
   sampledAtMs: number;
 }
 
+export type UiRuntimeCommandAction = 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK' | 'TRIGGER_GRADED_RECOVERY' | 'CONFIRM_BUSINESS_RECOVERY' | 'UPDATE_AUTO_RECONNECT';
+
 export interface UiRuntimeCommand {
   seq: number;
   uiInstanceId?: string;
   generation: number;
-  action: 'SYNC_METRICS' | 'UPDATE_POWER_MODE' | 'RESET_NETWORK' | 'TRIGGER_GRADED_RECOVERY' | 'CONFIRM_BUSINESS_RECOVERY' | 'UPDATE_AUTO_RECONNECT';
+  action: UiRuntimeCommandAction;
   powerMode?: string;
   uiVisible?: boolean;
   allowFreeOsMemory?: boolean;
@@ -363,6 +365,21 @@ export type Ipv6TunnelCoverageState =
   | 'unsupported_by_device'
   | 'unknown';
 
+/**
+ * Persisted BEFORE an L3 recovery tears down the old TUN, so a foreground OS check that sees
+ * NO_VPN in the gap before the new create() callback can tell "same generation is rebuilding"
+ * apart from "tunnel vanished". Bounded by `deadlineAtMs`: an expired marker protects nothing.
+ */
+/** Upper bound for one L3 rebuild window: the executor's 45 s rebuild timeout plus write slack. */
+export const TUNNEL_REBUILD_MARKER_TTL_MS: number = 50000;
+
+export interface TunnelRebuildMarker {
+  generation: number;
+  operationId: number;
+  startedAtMs: number;
+  deadlineAtMs: number;
+}
+
 export interface ExtensionRuntimeSnapshot {
   generation: number;
   requestId: string;
@@ -407,6 +424,8 @@ export interface ExtensionRuntimeSnapshot {
   networkEpoch?: number;
   coreMetrics?: ExtensionCoreMetrics;
   recoverySummary?: ExtensionRecoverySummary;
+  /** Present only while a bounded same-generation L3 TUN rebuild is tearing down / recreating the tunnel. */
+  rebuildMarker?: TunnelRebuildMarker;
   updatedAtMs: number;
   note: string;
 }
@@ -495,6 +514,7 @@ export class StateTransitionGuard {
           toState === ConnectionState.DISCONNECTED;
       case ConnectionState.CONNECTED:
         return toState === ConnectionState.DISCONNECTING ||
+          toState === ConnectionState.ACTION_REQUIRED ||
           toState === ConnectionState.RETRYING ||
           toState === ConnectionState.FAILED ||
           toState === ConnectionState.DISCONNECTED;
@@ -509,8 +529,12 @@ export class StateTransitionGuard {
         return toState === ConnectionState.DISCONNECTED ||
           toState === ConnectionState.FAILED;
       case ConnectionState.FAILED:
+        return toState === ConnectionState.CONNECTING ||
+          toState === ConnectionState.ACTION_REQUIRED ||
+          toState === ConnectionState.DISCONNECTED;
       case ConnectionState.ACTION_REQUIRED:
         return toState === ConnectionState.CONNECTING ||
+          toState === ConnectionState.DISCONNECTING ||
           toState === ConnectionState.DISCONNECTED;
       default:
         return false;

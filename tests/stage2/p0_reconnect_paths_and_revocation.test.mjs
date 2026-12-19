@@ -25,6 +25,7 @@ let tmpDir = '';
 let ProbeModels;
 let StateMachineMod;
 let ReconnectPolicyMod;
+let RetrySchedulerMod;
 let RebuildGateMod;
 let StopVerifierMod;
 let ControllerClass;
@@ -91,6 +92,7 @@ before(async () => {
     'common/ProbeModels.ets',
     'core/ConnectionStateMachine.ets',
     'core/ReconnectPolicy.ets',
+    'core/RetryScheduler.ets',
     'core/RebuildGateCoordinator.ets',
     'core/StopVerificationCoordinator.ets'
   ];
@@ -100,6 +102,7 @@ before(async () => {
   ProbeModels = await import(pathToFileURL(path.join(tmpDir, 'common/ProbeModels.mjs')).href);
   StateMachineMod = await import(pathToFileURL(path.join(tmpDir, 'core/ConnectionStateMachine.mjs')).href);
   ReconnectPolicyMod = await import(pathToFileURL(path.join(tmpDir, 'core/ReconnectPolicy.mjs')).href);
+  RetrySchedulerMod = await import(pathToFileURL(path.join(tmpDir, 'core/RetryScheduler.mjs')).href);
   RebuildGateMod = await import(pathToFileURL(path.join(tmpDir, 'core/RebuildGateCoordinator.mjs')).href);
   StopVerifierMod = await import(pathToFileURL(path.join(tmpDir, 'core/StopVerificationCoordinator.mjs')).href);
 
@@ -177,8 +180,8 @@ function createWiredController(opts = {}) {
   ctrl.rateTracker = { reset: () => {} };
   ctrl.trafficHistoryStore = { endActiveSession: () => {} };
   ctrl.notificationService = { cancelCard: async () => {} };
-  ctrl.retryScheduler = { cancel: () => {}, markErrorProcessed: () => true, clearProcessedErrors: () => {} };
-  ctrl.connectWatchdog = { cancel: () => {}, arm: () => {} };
+  ctrl.retryScheduler = new RetrySchedulerMod.RetryScheduler();
+  ctrl.connectWatchdog = new RetrySchedulerMod.RetryScheduler();
   ctrl.telemetry = {
     recordMarker: (m) => markers.push(m),
     recordDisconnect: () => {},
@@ -403,7 +406,8 @@ describe('P0 #2: Reconnect busy-guard, controlled STOP+NO_VPN vs genuine revocat
     const h = createWiredController({ startConnected: false, stubStartLaunch: false });
     h.rp.setAutoReconnectEnabled(false);
     h.ctrl.autoReconnectEnabled = false;
-    h.rp.onNetworkAvailabilityChanged(false);
+    h.rp.onNetworkLost(0);
+    assert.equal(h.rp.isNetworkAvailable(), false);
 
     const snap = await h.ctrl.startStage2SessionInternal(
       h.ctrl.lastProfile,
@@ -417,6 +421,7 @@ describe('P0 #2: Reconnect busy-guard, controlled STOP+NO_VPN vs genuine revocat
     );
     assert.equal(snap.state, ProbeModels.ConnectionState.FAILED, 'offline manual connect with auto-reconnect OFF MUST NOT enter endless RETRYING');
     assert.equal(snap.errorCode, 'ERR_NETWORK_OFFLINE');
+    assert.equal(h.ctrl.connectWatchdog.hasPending(), false);
     assert.equal(h.rp.isUserDesiringConnected(), false);
   });
 
@@ -426,6 +431,7 @@ describe('P0 #2: Reconnect busy-guard, controlled STOP+NO_VPN vs genuine revocat
     assert.equal(snap.state, ProbeModels.ConnectionState.ACTION_REQUIRED);
     assert.equal(snap.errorCode, 'ERR_RECONNECT_CONTEXT_MISSING');
     assert.equal(h.getLaunchCount(), 0);
+    assert.equal(h.ctrl.stateMachine.beginDisconnecting(snap.generation, 'manual_stop', Date.now()), true);
   });
 
   it('executes idle, immediate-stop, delayed-stop, duplicate-callback, and manual-preemption through real requestExternalConfirmedReconnect with Index busy-guard semantics', async () => {

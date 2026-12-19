@@ -129,6 +129,7 @@ export interface LocalizedStringsBundle {
   profilesRefreshConfirmBtn: string;
   profilesRefreshCancelBtn: string;
   profilesRefreshSelectedRemovedWarn: string;
+  profilesChooseBeforeConnecting: string;
   profilesLatencyTesting: string;
   profilesLatencyUnknown: string;
   profilesLatencyVerifiedPrefix: string;
@@ -380,7 +381,8 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   profilesRefreshDiffTitle: '订阅更新差异预览',
   profilesRefreshConfirmBtn: '确认更新订阅',
   profilesRefreshCancelBtn: '取消保留原配置',
-  profilesRefreshSelectedRemovedWarn: '注意：当前选中的节点将被此次更新移除；若当前正在连接，确认前请先断开或切换节点。提交失败时将自动恢复原凭据与可用配置。',
+  profilesRefreshSelectedRemovedWarn: '这次更新会移除你选中的节点。更新前请先断开或换一个节点。更新后不会自动选择其他节点。',
+  profilesChooseBeforeConnecting: '请在「配置」里选择一个节点再连接。',
   profilesLatencyTesting: '检测中',
   profilesLatencyUnknown: '未知',
   profilesLatencyVerifiedPrefix: '已验证',
@@ -627,7 +629,8 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   profilesRefreshDiffTitle: '訂閱更新差異預覽',
   profilesRefreshConfirmBtn: '確認更新訂閱',
   profilesRefreshCancelBtn: '取消保留原設定',
-  profilesRefreshSelectedRemovedWarn: '注意：目前選中的節點將被此次更新移除；若正在連線，確認前請先中斷或切換節點。提交失敗時將自動還原原憑證與設定。',
+  profilesRefreshSelectedRemovedWarn: '這次更新會移除你選取的節點。更新前請先中斷連線或更換節點。更新後不會自動選取其他節點。',
+  profilesChooseBeforeConnecting: '請在「設定檔」中選取節點再連線。',
   profilesLatencyTesting: '檢測中',
   profilesLatencyUnknown: '未知',
   profilesLatencyVerifiedPrefix: '已驗證',
@@ -874,7 +877,8 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   profilesRefreshDiffTitle: 'Subscription Update Diff',
   profilesRefreshConfirmBtn: 'Confirm Update',
   profilesRefreshCancelBtn: 'Cancel & Keep Current',
-  profilesRefreshSelectedRemovedWarn: 'Note: The active node will be removed by this update. Disconnect or switch nodes first; failures roll back automatically.',
+  profilesRefreshSelectedRemovedWarn: 'This update removes your selected node. Disconnect or switch nodes first. LinkFlow will not choose a replacement automatically.',
+  profilesChooseBeforeConnecting: 'Choose a node in Profiles before connecting.',
   profilesLatencyTesting: 'Testing',
   profilesLatencyUnknown: 'Unknown',
   profilesLatencyVerifiedPrefix: 'Verified',

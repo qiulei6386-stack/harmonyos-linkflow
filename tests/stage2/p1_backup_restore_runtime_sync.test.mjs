@@ -232,7 +232,7 @@ describe('Addendum Item 4: Restored settings runtime synchronization and rollbac
       selectedBundles: ['com.huawei.hmos.browser', 'com.droi.tong'],
       confirmedScopeFingerprint: 'old-device-fp-must-strip'
     });
-    const exp = backupSvc.exportEncryptedBackup(exportedSettings, exportedSplit, [], passphrase, 1700000001000);
+    const exp = backupSvc.exportEncryptedBackup(passphrase, exportedSettings, exportedSplit, [], 1700000001000);
     assert.equal(exp.ok, true);
 
     function createHarnessInstance(failSplitWrite = false) {

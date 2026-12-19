@@ -399,10 +399,14 @@ rules:
     assert.equal(preview.candidates.length, 2);
     assert.ok(preview.clashCompatibility !== undefined);
 
+    // A select group remains inactive until the user explicitly chooses an exit.
+    assert.deepEqual(preview.clashCompatibility.importableProxyDomains, ['conflict.example.net']);
+    assert.equal(preview.clashCompatibility.groups.find((g) => g.name === 'Manual-Group').appliedRemap, 'skip');
     const compat = ProfileImportMod.ProfileImportParser.reconcileClashCompatibilityWithExisting(
       preview.clashCompatibility,
       ['conflict.example.net'], // existing manual direct rule conflicts with Clash PROXY rule!
-      []
+      [], [], [],
+      [{ groupName: 'Manual-Group', remap: 'follow_primary' }]
     );
     assert.equal(compat.hasProxyGroups, true);
     assert.equal(compat.hasRules, true);
@@ -410,7 +414,9 @@ rules:
     assert.equal(compat.groups.find((g) => g.name === 'Chain-Relay').importable, false);
     assert.ok(compat.warnings.some((w) => w.includes('后台定时测速')), 'Must warn that url-test will not enable background probing');
 
-    assert.deepEqual(compat.importableDirectDomains, ['corp.example.cn']);
+    assert.deepEqual(compat.importableDirectDomains, []);
+    assert.deepEqual(compat.importableDirectExactDomains, ['corp.example.cn']);
+    assert.deepEqual(compat.importableProxyExactDomains, []);
     assert.deepEqual(compat.importableProxyDomains, ['docs.example.org', 'conflict.example.net']);
     assert.equal(compat.skippedRuleCount, 7, 'REJECT, RULE-SET, GEOIP, IP-CIDR, PROCESS-NAME, DOMAIN-KEYWORD, MATCH must be skipped');
     assert.equal(compat.conflictCount, 1);

@@ -299,24 +299,12 @@ export class LocalRoutePredictor {
 
     const bindings: Array<AppServiceNodeBinding> = SplitTunnelStore.buildServiceNodeBindingsFromSnapshot(snap);
 
-    const mergedServices: Array<string> = [];
-    const addService = (sid: string): void => {
+    const mergedServices: Array<string> = SplitTunnelStore.explicitServicesFromSnapshot(snap);
+    for (let i = 0; i < bindings.length; i++) {
+      const sid: string = bindings[i].serviceId;
       if (sid.length > 0 && mergedServices.indexOf(sid) < 0) {
         mergedServices.push(sid);
       }
-    };
-    const manualSvcs: Array<string> = Array.isArray(snap.enabledServiceIds) ? snap.enabledServiceIds : [];
-    for (let i = 0; i < manualSvcs.length; i++) {
-      addService(manualSvcs[i]);
-    }
-    const derivedSvcs: Array<string> = Array.isArray(snap.containerDerivedServiceIds)
-      ? snap.containerDerivedServiceIds
-      : [];
-    for (let i = 0; i < derivedSvcs.length; i++) {
-      addService(derivedSvcs[i]);
-    }
-    for (let i = 0; i < bindings.length; i++) {
-      addService(bindings[i].serviceId);
     }
 
     const valid: boolean = snap.mode !== SplitTunnelMode.ALLOW_LIST || trusted.length > 0;

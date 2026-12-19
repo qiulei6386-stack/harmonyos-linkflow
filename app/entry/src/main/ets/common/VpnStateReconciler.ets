@@ -5,6 +5,7 @@ import {
   SplitTunnelMode,
   Stage1ProbePhase,
   SystemVpnActiveCheck,
+  TUNNEL_REBUILD_MARKER_TTL_MS,
   VpnDestroyResult,
   createIdleVpnSnapshot
 } from './ProbeModels';
@@ -49,10 +50,53 @@ export class VpnStateReconciler {
     return false;
   }
 
+  /**
+   * True while the SAME generation of the extension is inside a bounded L3 TUN rebuild.
+   * Accepts either the in-memory recovery summary mirrored into the snapshot or the persisted
+   * `rebuildMarker` (written before the old TUN is destroyed). The marker must name this
+   * snapshot's generation, carry a real operation id, and not be past its deadline.
+   */
+  public static isSameGenerationRebuildInFlight(extSnap: ExtensionRuntimeSnapshot, nowMs: number): boolean {
+    const marker = extSnap.rebuildMarker;
+    if (marker !== undefined && marker !== null) {
+      // A marker is authoritative: once it is expired, malformed, or names another generation, a
+      // lingering `pendingRebuildOpId > 0` in the mirrored summary must NOT keep the window open,
+      // otherwise an extension that crashed mid-rebuild would look "recovering" forever.
+      if (
+        typeof marker.operationId !== 'number' ||
+        marker.operationId <= 0 ||
+        marker.generation !== extSnap.generation ||
+        typeof marker.startedAtMs !== 'number' ||
+        typeof marker.deadlineAtMs !== 'number' ||
+        marker.startedAtMs <= 0 ||
+        marker.startedAtMs > nowMs ||
+        marker.deadlineAtMs <= nowMs
+      ) {
+        return false;
+      }
+      // Never trust a deadline further out than one bounded rebuild window.
+      return (nowMs - marker.startedAtMs) < TUNNEL_REBUILD_MARKER_TTL_MS;
+    }
+    // Snapshots written by builds that predate the marker: accept the mirrored summary only while
+    // the snapshot itself is recent, using the same bounded window.
+    const summaryInFlight: boolean = extSnap.recoverySummary !== undefined &&
+      extSnap.recoverySummary !== null &&
+      extSnap.recoverySummary.episodeStage === 'RECOVERY_IN_FLIGHT' &&
+      extSnap.recoverySummary.pendingRebuildOpId !== undefined &&
+      extSnap.recoverySummary.pendingRebuildOpId > 0;
+    if (!summaryInFlight) {
+      return false;
+    }
+    return extSnap.updatedAtMs > 0 &&
+      extSnap.updatedAtMs <= nowMs &&
+      (nowMs - extSnap.updatedAtMs) < TUNNEL_REBUILD_MARKER_TTL_MS;
+  }
+
   public static reconcile(
     uiControl: UiVpnControlState,
     extSnap: ExtensionRuntimeSnapshot,
-    osVpnCheck: SystemVpnActiveCheck
+    osVpnCheck: SystemVpnActiveCheck,
+    nowMs: number = Date.now()
   ): VpnProbeSnapshot {
     const extMatchesUi: boolean = extSnap.generation === uiControl.generation;
     const extStale: boolean = extSnap.generation < uiControl.generation;
@@ -134,9 +178,14 @@ export class VpnStateReconciler {
 
       // Case B: stopVpnExtensionAbility resolved cleanly AND either OS confirms no active BEARER_VPN
       // or OS net check is unavailable while extension synchronously marked teardown/exit
+      // stopVpnProbe ALWAYS bumps the generation, so `extStale` is true for every ordinary stop of a
+      // running session. Treating it as teardown evidence would report "已断开" the moment the OS
+      // check is unavailable even though the same session's extension is still alive and ACTIVE.
+      // A stale snapshot only counts when it belongs to a DIFFERENT (older, unrelated) session.
+      const unrelatedStaleExt: boolean = extStale && !extBelongsToStop;
       const confirmedBySystemAndNoActiveVpn: boolean = uiControl.stopConfirmedBySystem && (
         osVpnCheck === SystemVpnActiveCheck.NO_VPN ||
-        (osVpnCheck === SystemVpnActiveCheck.UNAVAILABLE && (extExitedOrDestroyed || extStale))
+        (osVpnCheck === SystemVpnActiveCheck.UNAVAILABLE && (extExitedOrDestroyed || unrelatedStaleExt))
       );
       if (confirmedBySystemAndNoActiveVpn) {
         const prevFd: number = extBelongsToStop && extSnap.previousTunFd >= 0
@@ -269,10 +318,7 @@ export class VpnStateReconciler {
       }
 
       if (extMatchesUi || extSnap.generation > uiControl.generation) {
-        const inActiveL3Rebuild: boolean = extSnap.recoverySummary !== undefined &&
-          extSnap.recoverySummary.episodeStage === 'RECOVERY_IN_FLIGHT' &&
-          extSnap.recoverySummary.pendingRebuildOpId !== undefined &&
-          extSnap.recoverySummary.pendingRebuildOpId > 0;
+        const inActiveL3Rebuild: boolean = VpnStateReconciler.isSameGenerationRebuildInFlight(extSnap, nowMs);
         const claimsAlreadyActiveTunnel: boolean = extSnap.lifecycleState === ExtensionLifecycleState.ACTIVE &&
           (extSnap.extensionAlive || extSnap.tunFd >= 0 || extSnap.dataPlaneAttached);
 

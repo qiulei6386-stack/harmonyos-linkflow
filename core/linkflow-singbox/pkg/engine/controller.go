@@ -579,7 +579,7 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 			SessionID:    c.sessionID,
 			TunFd:        c.tunFd,
 			ErrorCode:    ErrPowerModeInvalid,
-			ErrorMessage: fmt.Sprintf("Unsupported power mode %q (expected normal, power_save, screen_off_active, screen_off; optional :nofree/:free suffix)", mode),
+			ErrorMessage: fmt.Sprintf("Invalid power command %q (normal, power_save, screen_off_active or screen_off; optional :nofree/:free then :base=24..2147483647 MiB)", mode),
 		}
 		c.mu.Unlock()
 		return res

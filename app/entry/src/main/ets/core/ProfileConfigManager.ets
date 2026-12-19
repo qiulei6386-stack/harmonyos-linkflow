@@ -778,6 +778,7 @@ export class ProfileConfigManager {
             : boundPid;
           return {
             valid: false,
+            isDryRunOnly: false,
             configJson: '',
             sanitizedSummary: 'invalid-dedicated-node',
             validation: {

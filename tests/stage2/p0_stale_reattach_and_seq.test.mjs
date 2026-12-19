@@ -74,7 +74,7 @@ before(async () => {
 
   ServiceClass = extractMethods('services/SystemProbeService', [
     'getBridge', 'getLastOsVpnCheck', 'readSnapshot', 'refreshSnapshotWithSystemCheck'
-  ], models);
+  ], { ...models, VpnStateReconciler });
   ControllerClass = extractMethods('core/ConnectionController', [
     'isReattachVerificationPending', 'getReattachVerificationNote', 'beginForegroundReverificationIfStale',
     'getScopeSyncStatus', 'syncObservedExtensionGeneration', 'reattachFromRuntimeIfActive',
@@ -424,11 +424,18 @@ describe('Round 7 P0: Stale Reattach, Cold Start, Foreground Re-check, Concurren
     assert.equal(snap.osVpnCheck, 'UNAVAILABLE', 'Gen 5 NO_VPN cache must expire for Gen 6');
   });
 
-  it('Active L3 TUN rebuild is NOT falsely cleared by transient NO_VPN during teardown/create window', async () => {
+  it('Active L3 TUN rebuild is NOT falsely cleared by transient NO_VPN during teardown/create window', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
     const h = createHarness({ ageMs: 1000, inL3Rebuild: true, osCheckFn: async () => 'NO_VPN' });
     const snap = await h.service.refreshSnapshotWithSystemCheck();
     assert.equal(snap.tunFd, 29);
     assert.equal(h.getExt().extensionAlive, true, 'L3 rebuild in flight must not be treated as dead stale session');
+    // A legacy summary without a persisted marker protects only the bounded rebuild window.
+    t.mock.timers.tick(models.TUNNEL_REBUILD_MARKER_TTL_MS - 1000 - 1);
+    assert.equal((await h.service.refreshSnapshotWithSystemCheck()).tunFd, 29);
+    t.mock.timers.tick(1);
+    assert.equal((await h.service.refreshSnapshotWithSystemCheck()).tunFd, -1);
+    assert.equal(h.getExt().extensionAlive, false);
   });
 
   it('ActiveScopeReceiptTracker rejects stale generation, wrong requestId, and verifying replay', () => {

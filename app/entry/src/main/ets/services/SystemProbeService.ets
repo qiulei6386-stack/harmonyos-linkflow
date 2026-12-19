@@ -25,6 +25,7 @@ import type {
 } from '../common/ProbeModels';
 import { ProbeBridge } from '../common/ProbeBridge';
 import { VpnConfigRules } from '../common/VpnConfigRules';
+import { VpnStateReconciler } from '../common/VpnStateReconciler';
 import { AppVisibilityClassifier } from '../common/AppVisibilityClassifier';
 import { SystemDiagnosticsParser } from '../common/SystemDiagnosticsParser';
 import { VPN_STATE_COMMON_EVENT, VpnEventProtocol } from '../common/VpnEventProtocol';
@@ -291,6 +292,16 @@ export class SystemProbeService {
         return this.readSnapshot();
       }
 
+      // L3 replaces the TUN without changing generation. A negative sample taken between
+      // destroy and create cannot describe the replacement or authorize clearing its snapshot.
+      if (
+        osCheck === SystemVpnActiveCheck.NO_VPN &&
+        latestUi.desiredAction !== DesiredVpnAction.STOP &&
+        VpnStateReconciler.isSameGenerationRebuildInFlight(latestExt, Date.now())
+      ) {
+        osCheck = SystemVpnActiveCheck.UNAVAILABLE;
+      }
+
       // Same-session heartbeat with VPN_STILL_ACTIVE corroborates (never supersedes!) the OS result!
       this.lastOsVpnCheck = osCheck;
       this.lastOsVpnCheckGen = Math.max(latestUi.generation, latestExt.generation);
@@ -378,10 +389,6 @@ export class SystemProbeService {
         latestUi.desiredAction !== DesiredVpnAction.STOP &&
         osCheck === SystemVpnActiveCheck.NO_VPN
       ) {
-        const inActiveL3Rebuild: boolean = latestExt.recoverySummary !== undefined &&
-          latestExt.recoverySummary.episodeStage === 'RECOVERY_IN_FLIGHT' &&
-          latestExt.recoverySummary.pendingRebuildOpId !== undefined &&
-          latestExt.recoverySummary.pendingRebuildOpId > 0;
         const claimsAlreadyActiveTunnel: boolean = latestExt.lifecycleState === ExtensionLifecycleState.ACTIVE &&
           (latestExt.extensionAlive || latestExt.tunFd >= 0 || latestExt.dataPlaneAttached || latestExt.coreRunning === true);
         const staleAbandonedTeardown: boolean =
@@ -397,7 +404,7 @@ export class SystemProbeService {
           latestUi.desiredAction === DesiredVpnAction.START &&
           (latestUi.phase === Stage1ProbePhase.TUN_PROBE_ACTIVE ||
             latestUi.connectionStateMirror === ConnectionState.CONNECTED);
-        if ((claimsAlreadyActiveTunnel || staleAbandonedTeardown || staleAbandonedStartup || staleAbandonedUiControl) && !inActiveL3Rebuild) {
+        if (claimsAlreadyActiveTunnel || staleAbandonedTeardown || staleAbandonedStartup || staleAbandonedUiControl) {
           const settledGen: number = Math.max(latestUi.generation, latestExt.generation);
           const prevFd: number = latestExt.previousTunFd >= 0
             ? latestExt.previousTunFd
@@ -915,8 +922,14 @@ export class SystemProbeService {
       enforceCatalogPresetBundlesOnly: enforceCatalogPresetBundlesOnly
     };
 
+    const discardStaged = (): void => {
+      if (enableSingBoxCore && singBoxConfigPath.length > 0) {
+        this.bridge.clearRuntimeSingBoxConfig(singBoxConfigPath);
+      }
+    };
     const validation = VpnConfigRules.buildProbeDescriptor(request, this.selfBundleName);
     if (!validation.valid) {
+      discardStaged();
       const invalidUi: UiVpnControlState = {
         generation: myGen,
         requestId: request.requestId,
@@ -955,13 +968,33 @@ export class SystemProbeService {
         // Ignore if extension was already stopped
       }
       if (myGen !== this.sessionGeneration) {
+        discardStaged();
         this.appendUiEvent('vpn', 'warn', 0, `Superseded start gen=${myGen} during pre-start stop`);
         return this.readSnapshot();
       }
     }
 
     this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
-    this.bridge.saveRequest(request);
+    if (!this.bridge.saveRequest(request)) {
+      discardStaged();
+      const failed: UiVpnControlState = {
+        generation: myGen,
+        requestId: request.requestId,
+        desiredAction: DesiredVpnAction.START,
+        phase: Stage1ProbePhase.ERROR,
+        connectionStateMirror: ConnectionState.FAILED,
+        authorizationGranted: null,
+        activeSplitMode: splitMode,
+        stopConfirmedBySystem: false,
+        lastErrorCode: -2002,
+        lastErrorMessage: '无法保存启动请求，请检查可用存储空间后重试。',
+        updatedAtMs: Date.now(),
+        note: 'Could not persist VPN start request.'
+      };
+      this.bridge.saveUiControlState(failed);
+      this.appendUiEvent('vpn', 'error', failed.lastErrorCode, failed.lastErrorMessage);
+      return this.readSnapshot();
+    }
     const prefsRes = this.bridge.mergeRuntimePreferences(
       {
         generation: myGen,
@@ -992,17 +1025,32 @@ export class SystemProbeService {
       updatedAtMs: Date.now(),
       note: 'Requesting system VPN authorization / starting VpnExtensionAbility...'
     };
-    this.bridge.saveUiControlState(pendingUi);
+    if (!this.bridge.saveUiControlState(pendingUi)) {
+      // An extension can only claim a request with the same persisted START identity.
+      discardStaged();
+      if (this.bridge.loadUiControlState().generation > myGen) {
+        return this.readSnapshot();
+      }
+      pendingUi.phase = Stage1ProbePhase.ERROR;
+      pendingUi.connectionStateMirror = ConnectionState.FAILED;
+      pendingUi.lastErrorCode = -2002;
+      pendingUi.lastErrorMessage = '无法保存连接状态，请检查可用存储空间后重试。';
+      pendingUi.note = 'Could not persist VPN start intent.';
+      this.appendUiEvent('vpn', 'error', pendingUi.lastErrorCode, pendingUi.lastErrorMessage);
+      return VpnStateReconciler.reconcile(pendingUi, this.bridge.loadExtensionSnapshot(), SystemVpnActiveCheck.UNAVAILABLE);
+    }
     this.appendUiEvent('vpn', 'info', 0, `startVpnExtensionAbility requested (splitMode=${splitMode}, gen=${myGen})`);
 
     try {
       await vpnExtension.startVpnExtensionAbility(want);
       if (myGen !== this.sessionGeneration) {
+        discardStaged();
         this.appendUiEvent('vpn', 'warn', 0, `Ignored stale start completion gen=${myGen} < current=${this.sessionGeneration}`);
         return this.readSnapshot();
       }
       this.appendUiEvent('vpn', 'info', 0, `startVpnExtensionAbility Promise resolved (gen=${myGen})`);
     } catch (err) {
+      discardStaged();
       if (myGen !== this.sessionGeneration) {
         return this.readSnapshot();
       }
@@ -1051,6 +1099,8 @@ export class SystemProbeService {
       note: 'Calling vpnExtension.stopVpnExtensionAbility() and verifying teardown...'
     };
     this.bridge.saveUiControlState(stoppingUi);
+    // Discard the cancelled handoff synchronously. A later START may stage a new file during the OS call.
+    this.bridge.clearRuntimeSingBoxConfig();
     this.appendUiEvent('vpn', 'info', 0, `stopVpnExtensionAbility requested (gen=${stopGen})`);
 
     const want: Want = {
@@ -1060,7 +1110,6 @@ export class SystemProbeService {
 
     try {
       await vpnExtension.stopVpnExtensionAbility(want);
-      this.bridge.clearRuntimeSingBoxConfig();
       if (stopGen !== this.sessionGeneration) {
         this.appendUiEvent('vpn', 'warn', 0, `Superseded stop gen=${stopGen} by newer action gen=${this.sessionGeneration}`);
         return this.readSnapshot();
@@ -1144,12 +1193,13 @@ export class SystemProbeService {
       abilityName: VPN_EXT_ABILITY_NAME
     };
 
+    // The path may belong to a newer request by the time the stop promise resolves.
+    this.bridge.clearRuntimeSingBoxConfig();
     try {
       await vpnExtension.stopVpnExtensionAbility(want);
     } catch (_ignoreStopErr) {
       // Extension may already be stopped/reclaimed; safe reset only affects LinkFlow's own extension.
     }
-    this.bridge.clearRuntimeSingBoxConfig();
     if (resetGen !== this.sessionGeneration) {
       return this.readSnapshot();
     }

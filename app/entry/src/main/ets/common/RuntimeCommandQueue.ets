@@ -6,6 +6,7 @@ import type {
   RuntimeCommandReceipt,
   RuntimePreferenceSnapshot,
   UiRuntimeCommand,
+  UiRuntimeCommandAction,
   VpnProbeRequest
 } from './ProbeModels';
 
@@ -49,7 +50,7 @@ export interface CriticalQueueEnqueueOutput {
  *    emits bounded accept/reject receipts.
  */
 export class RuntimeCommandQueue {
-  public static isCriticalAction(action: UiRuntimeCommand['action']): boolean {
+  public static isCriticalAction(action: UiRuntimeCommandAction): boolean {
     return action !== 'SYNC_METRICS';
   }
 

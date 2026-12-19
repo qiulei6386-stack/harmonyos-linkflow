@@ -614,7 +614,11 @@ describe('3. Pending Edit Preview (原状态 vs 改后影响), Cancel Reconnect 
         }
         let m;
         while ((m = stringLiteralRe.exec(lines[i])) !== null) {
-          const literal = m[2];
+          // Internal keys may interpolate obj.bundleName. Do not mistake its
+          // property name for copy, but still scan static text and nested strings.
+          const literal = m[1] === '`'
+            ? m[2].replace(/\$\{[^{}'"`]*\}/g, expr => expr.replace(/\.bundleName\b/g, ''))
+            : m[2];
           for (const term of NORMAL_PAGE_FORBIDDEN_JARGON) {
             assert.equal(
               literal.includes(term),

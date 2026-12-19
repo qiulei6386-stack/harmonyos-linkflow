@@ -1,5 +1,6 @@
 import test, { describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { assertLabel } from './localized_ui_assert.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -263,9 +264,9 @@ describe('Feedback ②: Complete White Light Theme (Follow System / Light / Dark
     assert.equal(indexSrc.match(/ThemeColors\.[A-Z_]+/g), null, 'Index.ets must not use static ThemeColors constants');
 
     const settingsSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'SettingsTabView.ets'), 'utf8');
-    assert.ok(settingsSrc.includes("'跟随系统'"), 'SettingsTabView must provide Follow System theme option');
-    assert.ok(settingsSrc.includes("'浅色'"), 'SettingsTabView must provide Light theme option');
-    assert.ok(settingsSrc.includes("'深色'"), 'SettingsTabView must provide Dark theme option');
+    assertLabel(settingsSrc, 'settingsThemeSystem', '跟随系统', "this.buildThemeOptionPill(this.t().settingsThemeSystem, 'system')");
+    assertLabel(settingsSrc, 'settingsThemeLight', '白色浅色', "this.buildThemeOptionPill(this.t().settingsThemeLight, 'light')");
+    assertLabel(settingsSrc, 'settingsThemeDark', '深色石墨', "this.buildThemeOptionPill(this.t().settingsThemeDark, 'dark')");
 
     const statsSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'TrafficStatsView.ets'), 'utf8');
     assert.ok(statsSrc.includes("@Watch('onThemeModeChanged')"), 'TrafficStatsView must redraw Canvas when themeMode changes');

@@ -116,7 +116,7 @@ export class ProfileLatencyService {
         // ignore close failure
       }
     };
-    let unsubscribeCancel: (() => void) | null = null;
+    let unsubscribeCancel: () => void = (): void => {};
     const startedMs: number = Date.now();
     try {
       const targetAddr: socket.NetAddress = {
@@ -194,10 +194,7 @@ export class ProfileLatencyService {
       );
       return connectOutcome;
     } finally {
-      if (unsubscribeCancel !== null) {
-        unsubscribeCancel();
-        unsubscribeCancel = null;
-      }
+      unsubscribeCancel();
       closeSocketOnce();
     }
   }

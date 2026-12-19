@@ -122,7 +122,8 @@ export class ReconnectPolicy {
   }
 
   public onNetworkLost(lostNetId: number): RecoveryDirective {
-    if (this.currentNetId === 0 || this.currentNetId === lostNetId) {
+    // A global netUnavailable event carries 0, even after a physical network was selected.
+    if (lostNetId === 0 || this.currentNetId === 0 || this.currentNetId === lostNetId) {
       this.networkAvailable = false;
     }
     if (!this.userDesiresConnected) {
