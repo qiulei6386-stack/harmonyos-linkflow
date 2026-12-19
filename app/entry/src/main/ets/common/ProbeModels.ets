@@ -411,6 +411,15 @@ export interface ExtensionRuntimeSnapshot {
   note: string;
 }
 
+/**
+ * Typed read-only compatibility view for legacy extension_snapshot.json files that wrote
+ * `recentCommandReceipts` instead of canonical `lastCommandReceipts`.
+ * Writers MUST always populate canonical `lastCommandReceipts`.
+ */
+export interface LegacyExtensionSnapshotCompat extends ExtensionRuntimeSnapshot {
+  recentCommandReceipts?: Array<RuntimeCommandReceipt>;
+}
+
 export interface ProbeEvent {
   id: string;
   timestampMs: number;

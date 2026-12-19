@@ -1,6 +1,8 @@
 import type {
   CommandEnqueueResult,
   CriticalCommandQueueDocument,
+  ExtensionRuntimeSnapshot,
+  LegacyExtensionSnapshotCompat,
   RuntimeCommandReceipt,
   RuntimePreferenceSnapshot,
   UiRuntimeCommand,
@@ -8,7 +10,7 @@ import type {
 } from './ProbeModels';
 
 export const MAX_CRITICAL_COMMAND_QUEUE_LEN: number = 16;
-export const MAX_RUNTIME_COMMAND_RECEIPTS: number = 8;
+export const MAX_RUNTIME_COMMAND_RECEIPTS: number = 32;
 
 export interface InitialPreferencesResolution {
   userLowPowerMode: boolean;
@@ -36,8 +38,11 @@ export interface CriticalQueueEnqueueOutput {
 }
 
 /**
- * Pure, zero-kit helper shared by ProbeBridge, LinkFlowVpnExtensionAbility, and offline Node tests:
- * 1. Separates coalescable SYNC_METRICS from critical one-shot commands in a bounded FIFO queue.
+ * Pure, zero-kit helper shared by ProbeBridge, LinkFlowVpnExtensionAbility, ConnectionController,
+ * and offline Node tests:
+ * 1. Separates coalescable SYNC_METRICS from critical one-shot commands in a single-writer bounded FIFO queue
+ *    (UI process is the SOLE writer of ui_runtime_cmd_queue.json; Extension is the SOLE writer of
+ *    extension_snapshot.json and its canonical `lastCommandReceipts`).
  * 2. Resolves initial Extension user preferences so newer ui_runtime_prefs.json changes made during
  *    VPN authorization wait NEVER get overwritten by an older startup VpnProbeRequest.
  * 3. Deduplicates and validates critical commands by (generation, uiInstanceId, seq, action) and
@@ -55,6 +60,30 @@ export class RuntimeCommandQueue {
       entries: [],
       updatedAtMs: nowMs
     };
+  }
+
+  /**
+   * Reads persisted command receipts from an ExtensionRuntimeSnapshot, preferring canonical
+   * `lastCommandReceipts` and falling back strictly to legacy `recentCommandReceipts` only when
+   * canonical receipts are absent. Always returns a defensive copy.
+   */
+  public static extractReceiptsFromSnapshot(
+    extSnap: ExtensionRuntimeSnapshot | LegacyExtensionSnapshotCompat | null | undefined
+  ): Array<RuntimeCommandReceipt> {
+    if (extSnap === null || extSnap === undefined) {
+      return [];
+    }
+    if (Array.isArray(extSnap.lastCommandReceipts) && extSnap.lastCommandReceipts.length > 0) {
+      return extSnap.lastCommandReceipts.slice();
+    }
+    const legacy: LegacyExtensionSnapshotCompat = extSnap as LegacyExtensionSnapshotCompat;
+    if (Array.isArray(legacy.recentCommandReceipts) && legacy.recentCommandReceipts.length > 0) {
+      return legacy.recentCommandReceipts.slice();
+    }
+    if (Array.isArray(extSnap.lastCommandReceipts)) {
+      return [];
+    }
+    return [];
   }
 
   public static buildOneShotKey(cmd: UiRuntimeCommand): string {

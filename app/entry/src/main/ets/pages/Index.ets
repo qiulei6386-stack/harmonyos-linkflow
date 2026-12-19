@@ -42,6 +42,7 @@ import type {
   LayeredConnectionEvidence
 } from '../core/ConnectionDiagnostics';
 import type { ConnectionStateSnapshot } from '../core/ConnectionStateMachine';
+import type { StabilityTelemetrySnapshot } from '../core/TelemetryMetrics';
 import { LocaleManager } from '../core/LocaleManager';
 import type { AppLanguagePreference, LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
 import { LocalRoutePredictor } from '../core/LocalRoutePredictor';

@@ -14,6 +14,7 @@ import type {
   CommandEnqueueResult,
   CriticalCommandQueueDocument,
   ExtensionRuntimeSnapshot,
+  LegacyExtensionSnapshotCompat,
   ProbeEvent,
   RuntimeCommandReceipt,
   RuntimePreferencePatch,
@@ -277,14 +278,21 @@ export class ProbeBridge {
     }
   }
 
+  /**
+   * UI-process SOLE writer for ui_runtime_cmd_queue.json.
+   * Reclaims already-receipted entries using Extension's persisted `lastCommandReceipts`
+   * before checking bounded capacity and appending `cmd`. Because Extension NEVER writes
+   * ui_runtime_cmd_queue.json, concurrent UI enqueue and Extension drain cannot lose commands.
+   */
   public enqueueCriticalCommand(cmd: UiRuntimeCommand, nowMs: number = Date.now()): CommandEnqueueResult {
     const existing: CriticalCommandQueueDocument = this.loadCriticalCommandQueue();
     const extSnap: ExtensionRuntimeSnapshot = this.loadExtensionSnapshot();
+    const allReceipts: Array<RuntimeCommandReceipt> = RuntimeCommandQueue.extractReceiptsFromSnapshot(extSnap);
     const ackedReceipts: Array<RuntimeCommandReceipt> | undefined = (
       extSnap.generation > 0 &&
       (cmd.generation <= 0 || extSnap.generation === cmd.generation) &&
-      Array.isArray(extSnap.recentCommandReceipts)
-    ) ? extSnap.recentCommandReceipts : undefined;
+      allReceipts.length > 0
+    ) ? allReceipts : undefined;
     const out: CriticalQueueEnqueueOutput = RuntimeCommandQueue.enqueue(existing, cmd, nowMs, ackedReceipts);
     if (!out.result.ok) {
       return out.result;
@@ -306,12 +314,19 @@ export class ProbeBridge {
     return out.result;
   }
 
-  public pruneHandledCriticalCommands(
+  /**
+   * UI-process-ONLY single-writer reclamation of receipt-acknowledged commands from
+   * ui_runtime_cmd_queue.json. Extension MUST NEVER call this method (Extension only
+   * writes `lastCommandReceipts` to extension_snapshot.json).
+   */
+  public reclaimAckedCriticalCommandsFromUi(
     generation: number,
-    handledKeys: Array<string>,
     receipts: Array<RuntimeCommandReceipt>,
     nowMs: number = Date.now()
   ): boolean {
+    if (!Array.isArray(receipts) || receipts.length === 0) {
+      return true;
+    }
     const existing: CriticalCommandQueueDocument = this.loadCriticalCommandQueue();
     if (existing.entries.length === 0) {
       return true;
@@ -321,7 +336,7 @@ export class ProbeBridge {
     }
     const pruned: CriticalCommandQueueDocument = RuntimeCommandQueue.pruneHandledEntries(
       existing,
-      handledKeys,
+      [],
       receipts,
       nowMs
     );
@@ -545,7 +560,13 @@ export class ProbeBridge {
       return createDefaultExtensionSnapshot();
     }
     try {
-      return JSON.parse(raw) as ExtensionRuntimeSnapshot;
+      const parsed: LegacyExtensionSnapshotCompat = JSON.parse(raw) as LegacyExtensionSnapshotCompat;
+      if (parsed === null || parsed === undefined || typeof parsed !== 'object') {
+        return createDefaultExtensionSnapshot();
+      }
+      const normalizedReceipts: Array<RuntimeCommandReceipt> = RuntimeCommandQueue.extractReceiptsFromSnapshot(parsed);
+      parsed.lastCommandReceipts = normalizedReceipts;
+      return parsed;
     } catch (_err) {
       return createDefaultExtensionSnapshot();
     }

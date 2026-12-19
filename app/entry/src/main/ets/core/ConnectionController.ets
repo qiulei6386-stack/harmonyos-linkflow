@@ -20,6 +20,7 @@ import type {
   UiVpnControlState,
   VpnProbeSnapshot
 } from '../common/ProbeModels';
+import { RuntimeCommandQueue } from '../common/RuntimeCommandQueue';
 import { Sanitizer } from '../common/Sanitizer';
 import { VpnEventProtocol } from '../common/VpnEventProtocol';
 import type { CrossProcessStatePayload } from '../common/VpnEventProtocol';
@@ -3012,25 +3013,36 @@ export class ConnectionController {
     extSnap: ExtensionRuntimeSnapshot,
     track: PendingRecoveryCommandTrack
   ): RuntimeCommandReceipt | null {
-    const receipts: Array<RuntimeCommandReceipt> | undefined = extSnap.recentCommandReceipts;
-    if (!Array.isArray(receipts)) {
-      return null;
+    const receipts: Array<RuntimeCommandReceipt> = RuntimeCommandQueue.extractReceiptsFromSnapshot(extSnap);
+    return RuntimeCommandQueue.findMatchingReceipt(
+      receipts,
+      track.generation,
+      track.uiInstanceId,
+      track.seq,
+      track.action
+    );
+  }
+
+  private reclaimAckedCommandsFromSnapshot(extSnap: ExtensionRuntimeSnapshot, now: number): void {
+    if (extSnap.generation <= 0) {
+      return;
     }
-    for (let i = receipts.length - 1; i >= 0; i--) {
-      const r: RuntimeCommandReceipt = receipts[i];
-      if (
-        r.seq === track.seq &&
-        r.action === track.action &&
-        r.uiInstanceId === track.uiInstanceId &&
-        (track.generation <= 0 || r.generation === track.generation)
-      ) {
-        return r;
-      }
+    const receipts: Array<RuntimeCommandReceipt> = RuntimeCommandQueue.extractReceiptsFromSnapshot(extSnap);
+    if (receipts.length === 0) {
+      return;
     }
-    return null;
+    const bridge = this.probeService !== null && typeof this.probeService.getBridge === 'function'
+      ? this.probeService.getBridge()
+      : null;
+    if (bridge !== null && typeof bridge.reclaimAckedCriticalCommandsFromUi === 'function') {
+      bridge.reclaimAckedCriticalCommandsFromUi(extSnap.generation, receipts, now);
+    }
   }
 
   private reconcilePendingRecoveryReceipt(extSnap: ExtensionRuntimeSnapshot, now: number): boolean {
+    if (typeof this.reclaimAckedCommandsFromSnapshot === 'function') {
+      this.reclaimAckedCommandsFromSnapshot(extSnap, now);
+    }
     const track: PendingRecoveryCommandTrack | null = this.pendingRecoveryCmd;
     if (track === null) {
       return false;
@@ -3085,7 +3097,7 @@ export class ConnectionController {
       this.stateMachine.enterFailed(
         this.activeCtrlGeneration,
         'ERR_RECOVERY_CMD_REJECTED',
-        `VPN 扩展未受理恢复指令（${matched.reason}），请手动重新连接。`,
+        `VPN 扩展拒绝恢复指令（${matched.reason}），请手动重新连接。`,
         now
       );
     }

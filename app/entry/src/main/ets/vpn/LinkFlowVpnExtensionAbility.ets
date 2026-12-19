@@ -1082,6 +1082,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       appliedTrustedApplications: [],
       appliedScopeFingerprint: '',
       appliedScopeSummary: '',
+      lastHandledCmdSeq: this.lastHandledCmdSeq,
+      lastHandledCmdAction: this.lastHandledCmdAction,
+      lastCommandReceipts: Array.isArray(this.recentCommandReceipts) ? this.recentCommandReceipts.slice() : [],
       extensionAlive: false,
       destroyResult: VpnDestroyResult.SUCCEEDED,
       lastErrorCode: 0,
@@ -1539,9 +1542,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     if (existingSnap.generation !== myGen) {
       return;
     }
-    const priorReceipts: Array<RuntimeCommandReceipt> = Array.isArray(existingSnap.recentCommandReceipts)
-      ? existingSnap.recentCommandReceipts
-      : [];
+    const priorReceipts: Array<RuntimeCommandReceipt> = RuntimeCommandQueue.extractReceiptsFromSnapshot(existingSnap);
     if (priorReceipts.length === 0) {
       return;
     }
@@ -1552,9 +1553,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         this.recordOneShotCommandHandled(keys[i]);
       }
     }
-    if (typeof this.bridge.pruneHandledCriticalCommands === 'function') {
-      this.bridge.pruneHandledCriticalCommands(myGen, this.handledOneShotCmdKeys, this.recentCommandReceipts);
-    }
+    // Single-writer discipline: Extension NEVER writes ui_runtime_cmd_queue.json; UI reclaims
+    // receipt-confirmed slots from persisted `lastCommandReceipts`.
   }
 
   private resolveInitialUserPreferences(request: VpnProbeRequest, myGen: number): void {
@@ -1706,6 +1706,33 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.cmdWatcher = null;
   }
 
+  private buildReceiptFingerprint(): string {
+    if (!Array.isArray(this.recentCommandReceipts) || this.recentCommandReceipts.length === 0) {
+      return '0';
+    }
+    const last: RuntimeCommandReceipt = this.recentCommandReceipts[this.recentCommandReceipts.length - 1];
+    return `${this.recentCommandReceipts.length}:${last.generation}:${last.uiInstanceId}:${last.seq}:${last.action}:${last.outcome}:${last.handledAtMs}`;
+  }
+
+  private persistReceiptsSnapshotWhenNotRunning(reason: string): void {
+    if (this.bridge === null || this.destroying) {
+      return;
+    }
+    const snap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
+      this.currentTunFd >= 0 ? ExtensionLifecycleState.ACTIVE : ExtensionLifecycleState.STARTING,
+      this.currentTunFd >= 0 ? Stage1ProbePhase.TUN_PROBE_ACTIVE : Stage1ProbePhase.VPN_STARTING,
+      ConnectionState.CONNECTING,
+      true
+    );
+    snap.tunFd = this.currentTunFd;
+    snap.dataPlaneAttached = this.currentTunFd >= 0 && this.coreRunning;
+    snap.note = reason;
+    this.saveExtensionSnapshot(snap, true);
+    if (typeof this.publishStateEvent === 'function') {
+      this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, reason);
+    }
+  }
+
   private handleCriticalCommandQueue(): void {
     if (this.bridge === null) {
       return;
@@ -1715,21 +1742,31 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     if (queueDoc.entries.length === 0) {
       return;
     }
+    const receiptBefore: string = typeof this.buildReceiptFingerprint === 'function'
+      ? this.buildReceiptFingerprint()
+      : '';
     let processedAny: boolean = false;
     for (let i = 0; i < queueDoc.entries.length; i++) {
       if (this.processSingleUiRuntimeCommand(queueDoc.entries[i], true)) {
         processedAny = true;
       }
     }
-    if (typeof this.bridge.pruneHandledCriticalCommands === 'function') {
-      this.bridge.pruneHandledCriticalCommands(
-        this.activeGeneration,
-        this.handledOneShotCmdKeys,
-        this.recentCommandReceipts
-      );
-    }
-    if (processedAny && !this.destroying && this.coreRunning) {
-      this.captureAndPersistCoreMetrics('critical_queue_drained', undefined, true);
+    const receiptAfter: string = typeof this.buildReceiptFingerprint === 'function'
+      ? this.buildReceiptFingerprint()
+      : '';
+    const receiptsChanged: boolean = receiptAfter !== receiptBefore;
+    // Single-writer discipline: Extension NEVER writes ui_runtime_cmd_queue.json.
+    // Extension persists canonical `lastCommandReceipts` in extension_snapshot.json so the
+    // UI process (sole writer of ui_runtime_cmd_queue.json) can verify receipts & reclaim slots.
+    if ((processedAny || receiptsChanged) && !this.destroying) {
+      if (this.coreRunning) {
+        this.captureAndPersistCoreMetrics('critical_queue_drained', undefined, true);
+        if (receiptsChanged && typeof this.publishStateEvent === 'function') {
+          this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, 'critical_queue_receipts_updated');
+        }
+      } else if (receiptsChanged && typeof this.persistReceiptsSnapshotWhenNotRunning === 'function') {
+        this.persistReceiptsSnapshotWhenNotRunning('critical_queue_receipts_updated');
+      }
     }
   }
 

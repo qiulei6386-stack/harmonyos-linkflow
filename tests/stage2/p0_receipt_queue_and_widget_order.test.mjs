@@ -136,6 +136,23 @@ before(async () => {
   ReconnectPolicyMod = await import(pathToFileURL(path.join(tmpDir, 'core/ReconnectPolicy.mjs')).href);
   WidgetAdapterMod = await import(pathToFileURL(path.join(tmpDir, 'core/WidgetAndLiveViewAdapter.mjs')).href);
 
+  let BridgeClass;
+  BridgeClass = extractMethods(
+    'common/ProbeBridge.ets',
+    [
+      'loadCriticalCommandQueue',
+      'enqueueCriticalCommand',
+      'reclaimAckedCriticalCommandsFromUi',
+      'saveUiRuntimeCommandDetailed',
+      'saveUiRuntimeCommand',
+      'loadExtensionSnapshot'
+    ],
+    {
+      RuntimeCommandQueue: RuntimeQueueMod.RuntimeCommandQueue,
+      createDefaultExtensionSnapshot: ProbeModels.createDefaultExtensionSnapshot
+    }
+  );
+
   ControllerClass = extractMethods(
     'core/ConnectionController.ets',
     [
@@ -143,6 +160,7 @@ before(async () => {
       'hasPendingRecoveryReceipt',
       'clearPendingRecoveryCommand',
       'findReceiptInSnapshot',
+      'reclaimAckedCommandsFromSnapshot',
       'reconcilePendingRecoveryReceipt',
       'handleSuspectedFakeConnection',
       'sendRuntimeCommandDetailed',
@@ -151,6 +169,7 @@ before(async () => {
     {
       ConnectionState: ProbeModels.ConnectionState,
       Stage1ProbePhase: ProbeModels.Stage1ProbePhase,
+      RuntimeCommandQueue: RuntimeQueueMod.RuntimeCommandQueue,
       RECOVERY_RECEIPT_TIMEOUT_MS: 8000
     }
   );
@@ -158,6 +177,9 @@ before(async () => {
   ExtensionClass = extractMethods(
     'vpn/LinkFlowVpnExtensionAbility.ets',
     [
+      'buildBaseSnapshot',
+      'buildReceiptFingerprint',
+      'persistReceiptsSnapshotWhenNotRunning',
       'hydrateHandledCommandsForSameGeneration',
       'handleCriticalCommandQueue',
       'processSingleUiRuntimeCommand',
@@ -165,22 +187,118 @@ before(async () => {
       'recordCommandReceipt'
     ],
     {
+      ConnectionState: ProbeModels.ConnectionState,
+      ExtensionLifecycleState: ProbeModels.ExtensionLifecycleState,
+      Stage1ProbePhase: ProbeModels.Stage1ProbePhase,
+      VpnDestroyResult: ProbeModels.VpnDestroyResult,
+      VPN_EVENT_CODE_RECOVERY: 3006,
       RuntimeCommandQueue: RuntimeQueueMod.RuntimeCommandQueue,
       MAX_HANDLED_ONESHOT_KEYS: 64
     }
   );
+
+  function createRealDiskBridge() {
+    const files = new Map();
+    const writesByPath = new Map();
+    const b = new BridgeClass();
+    b.getCriticalCommandQueuePath = () => '/virtual/ui_runtime_cmd_queue.json';
+    b.getExtensionSnapshotPath = () => '/virtual/extension_snapshot.json';
+    b.getUiCommandPath = () => '/virtual/ui_runtime_command.json';
+    b.readTextSafe = (p) => (files.has(p) ? files.get(p) : null);
+    b.writeAtomicText = (p, text) => {
+      files.set(p, text);
+      writesByPath.set(p, (writesByPath.get(p) || 0) + 1);
+      return true;
+    };
+    b.saveExtensionSnapshot = (snap) => b.writeAtomicText(b.getExtensionSnapshotPath(), JSON.stringify(snap));
+    b._files = files;
+    b._writesByPath = writesByPath;
+    return b;
+  }
+
+  globalThis.__linkflowCreateRealDiskBridge = createRealDiskBridge;
 });
 
 after(() => {
+  delete globalThis.__linkflowCreateRealDiskBridge;
   if (tmpDir && fs.existsSync(tmpDir)) {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-describe('P0 #4: Bounded queue, same-gen non-replay, stale toggle guard, receipt-gated recovery, and serialized widgets', () => {
-  it('prunes handled entries after Extension drain, prevents same-gen restart replay, and blocks older toggles from overwriting newer prefsRevision', () => {
+function createRealExtensionInstance(bridge, gen, overrides = {}) {
+  const ext = new ExtensionClass();
+  ext.activeGeneration = gen;
+  ext.activeRequestId = `req_gen_${gen}`;
+  ext.destroying = false;
+  ext.coreRunning = true;
+  ext.currentTunFd = 42;
+  ext.currentTunMtu = 1400;
+  ext.appliedAcceptIpv6 = false;
+  ext.ipv6CoverageState = 'disabled_ipv4_only';
+  ext.metricsSampleSeq = 1;
+  ext.protectStatus = 'ok';
+  ext.activeSplitMode = ProbeModels.SplitTunnelMode.ALLOW_LIST;
+  ext.appliedSplitCount = 1;
+  ext.appliedTrustedApplications = ['com.huawei.hmos.browser'];
+  ext.appliedScopeFingerprint = 'fp_test';
+  ext.appliedRoutingPolicy = 'overseas_proxy';
+  ext.appliedScopeSummary = '华为浏览器';
+  ext.appliedPrefsRevision = 0;
+  ext.appliedPrefsUpdatedAtMs = 0;
+  ext.userLowPowerHint = false;
+  ext.autoReconnectEnabled = true;
+  ext.lastHandledUiInstanceId = '';
+  ext.lastHandledCmdSeq = 0;
+  ext.lastHandledCmdUpdatedAtMs = 0;
+  ext.lastHandledCmdAction = '';
+  ext.handledOneShotCmdKeys = [];
+  ext.recentCommandReceipts = [];
+  ext.lastCoreMetrics = null;
+  ext.recoveryExecutor = null;
+  ext.netCoalescer = { getStats: () => ({ networkEpoch: 1 }) };
+  ext.buildRecoverySummary = () => ({
+    episodeStage: 'IDLE',
+    activeEpisodeId: 0,
+    activeActionId: 0,
+    activeNetworkEpoch: 1,
+    totalFaults: 0,
+    totalRecoveries: 0,
+    rateLimitedCount: 0,
+    lastTriggerReason: '',
+    lastFailureReason: ''
+  });
+  ext.syncRuntimePreferencesFromBridge = () => false;
+  ext.recordEvent = () => {};
+  ext.publishStateEvent = () => {};
+  ext.saveExtensionSnapshot = (snap) => {
+    bridge.saveExtensionSnapshot(snap);
+  };
+  ext.captureAndPersistCoreMetrics = (reason) => {
+    // Uses REAL Extension.buildBaseSnapshot() -> JSON.stringify -> extension_snapshot.json!
+    const snap = ext.buildBaseSnapshot(
+      ProbeModels.ExtensionLifecycleState.ACTIVE,
+      ProbeModels.Stage1ProbePhase.TUN_PROBE_ACTIVE,
+      ProbeModels.ConnectionState.CONNECTED,
+      true
+    );
+    snap.tunFd = ext.currentTunFd;
+    snap.dataPlaneAttached = true;
+    snap.note = reason;
+    bridge.saveExtensionSnapshot(snap);
+  };
+  ext.bridge = bridge;
+  Object.assign(ext, overrides);
+  return ext;
+}
+
+describe('P0 #1 & #4: Real Extension lastCommandReceipts serialization, UI single-writer queue, same-gen non-replay, and serialized widgets', () => {
+  it('uses canonical lastCommandReceipts end-to-end, never lets Extension write ui_runtime_cmd_queue.json, handles interleaved enqueue without drops, and blocks same-gen restart replay', () => {
     const Q = RuntimeQueueMod.RuntimeCommandQueue;
-    let queueDoc = Q.createEmptyQueue(9, 1000);
+    const bridge = globalThis.__linkflowCreateRealDiskBridge();
+    const queuePath = bridge.getCriticalCommandQueuePath();
+
+    // UI enqueues cmd1 (stale prefsRevision=2) and cmd2 (TRIGGER_GRADED_RECOVERY)
     const cmd1 = {
       seq: 1,
       uiInstanceId: 'ui_1',
@@ -199,83 +317,115 @@ describe('P0 #4: Bounded queue, same-gen non-replay, stale toggle guard, receipt
       recoveryReason: 'stall',
       updatedAtMs: 1200
     };
-    queueDoc = Q.enqueue(queueDoc, cmd1, 1100).doc;
-    queueDoc = Q.enqueue(queueDoc, cmd2, 1200).doc;
+    assert.equal(bridge.saveUiRuntimeCommandDetailed(cmd1).ok, true);
+    assert.equal(bridge.saveUiRuntimeCommandDetailed(cmd2).ok, true);
+    const uiWritesBeforeExt = bridge._writesByPath.get(queuePath) || 0;
+    assert.equal(uiWritesBeforeExt, 2);
 
     let faultCalls = 0;
-    const ext = new ExtensionClass();
-    ext.activeGeneration = 9;
-    ext.destroying = false;
-    ext.coreRunning = true;
-    ext.autoReconnectEnabled = true;
-    ext.appliedPrefsRevision = 5; // Already at newer rev=5 (e.g. from ui_runtime_prefs.json!)
-    ext.appliedPrefsUpdatedAtMs = 1500;
-    ext.lastHandledUiInstanceId = '';
-    ext.lastHandledCmdSeq = 0;
-    ext.lastHandledCmdUpdatedAtMs = 0;
-    ext.handledOneShotCmdKeys = [];
-    ext.recentCommandReceipts = [];
-    ext.recoveryExecutor = {
+    const recoveryExecutor = {
       setAutoReconnectEnabled: () => {},
+      getStats: () => ({ activeNetworkEpoch: 1 }),
       reportFault: () => {
         faultCalls += 1;
         return { scheduled: true, tier: 'LEVEL_1_OUTBOUND_RESET', delayMs: 0 };
       }
     };
-    ext.syncRuntimePreferencesFromBridge = () => false;
-    ext.captureAndPersistCoreMetrics = () => {};
-    ext.recordEvent = () => {};
-    ext.bridge = {
-      loadCriticalCommandQueue: () => queueDoc,
-      pruneHandledCriticalCommands: (gen, keys, receipts) => {
-        queueDoc = Q.pruneHandledEntries(queueDoc, keys, receipts, 1600);
-        return true;
-      },
-      loadExtensionSnapshot: () => ({
-        generation: 9,
-        recentCommandReceipts: ext.recentCommandReceipts.slice()
-      })
+
+    const ext = createRealExtensionInstance(bridge, 9, {
+      appliedPrefsRevision: 5,
+      appliedPrefsUpdatedAtMs: 1500,
+      recoveryExecutor
+    });
+
+    // Interleave: while Extension is in the middle of draining cmd1..cmd2, UI enqueues cmd3!
+    const cmd3 = {
+      seq: 3,
+      uiInstanceId: 'ui_1',
+      generation: 9,
+      action: 'UPDATE_AUTO_RECONNECT',
+      autoReconnectEnabled: true,
+      prefsRevision: 6,
+      updatedAtMs: 1600
+    };
+    const origProcess = ext.processSingleUiRuntimeCommand.bind(ext);
+    let interleaved = false;
+    ext.processSingleUiRuntimeCommand = (cmd, isCrit) => {
+      const res = origProcess(cmd, isCrit);
+      if (!interleaved && cmd.seq === 1) {
+        interleaved = true;
+        // Concurrent UI write while Extension is processing queue!
+        assert.equal(bridge.saveUiRuntimeCommandDetailed(cmd3).ok, true);
+      }
+      return res;
     };
 
     ext.handleCriticalCommandQueue();
-    // Stale rev=2 UPDATE_AUTO_RECONNECT MUST NOT overwrite newer rev=5 autoReconnectEnabled=true!
+
+    // CRITICAL SINGLE-WRITER INVARIANT: Extension NEVER wrote ui_runtime_cmd_queue.json!
+    // Only UI wrote (2 initial + 1 interleaved = 3 total writes).
+    assert.equal(bridge._writesByPath.get(queuePath), 3, 'Extension MUST NOT write ui_runtime_cmd_queue.json');
+    // cmd3 MUST NOT be lost by any Extension rewrite!
+    const queueAfterExt = bridge.loadCriticalCommandQueue();
+    assert.equal(queueAfterExt.entries.some((e) => e.seq === 3), true, 'interleaved UI cmd3 must survive intact');
+
+    // Verify REAL serialized extension_snapshot.json uses canonical `lastCommandReceipts` (not `recentCommandReceipts`)
+    const rawSnapJson = bridge._files.get(bridge.getExtensionSnapshotPath());
+    assert.ok(rawSnapJson, 'Extension must have persisted real extension_snapshot.json');
+    const rawSnapObj = JSON.parse(rawSnapJson);
+    assert.equal(Array.isArray(rawSnapObj.lastCommandReceipts), true, 'persisted snapshot MUST write canonical lastCommandReceipts');
+    assert.equal('recentCommandReceipts' in rawSnapObj, false, 'persisted snapshot MUST NOT write legacy recentCommandReceipts');
+
+    // Stale rev=2 toggle was rejected and rev=5 preserved
     assert.equal(ext.autoReconnectEnabled, true);
-    const staleReceipt = Q.findMatchingReceipt(ext.recentCommandReceipts, 9, 'ui_1', 1, 'UPDATE_AUTO_RECONNECT');
+    const staleReceipt = Q.findMatchingReceipt(rawSnapObj.lastCommandReceipts, 9, 'ui_1', 1, 'UPDATE_AUTO_RECONNECT');
     assert.ok(staleReceipt);
     assert.equal(staleReceipt.outcome, 'rejected');
     assert.ok(staleReceipt.reason.includes('rejected_stale_prefs_revision'));
-
-    // TRIGGER_GRADED_RECOVERY (seq=2) accepted once and queue pruned cleanly to 0!
     assert.equal(faultCalls, 1);
-    assert.equal(queueDoc.entries.length, 0, 'handled critical commands must be pruned from queue');
 
-    // Simulate same-generation Extension restart even if cmd2 somehow remained in queue file!
-    queueDoc = Q.enqueue(Q.createEmptyQueue(9, 1700), cmd2, 1700).doc;
-    const restartedExt = new ExtensionClass();
-    restartedExt.activeGeneration = 9;
-    restartedExt.destroying = false;
-    restartedExt.coreRunning = true;
-    restartedExt.autoReconnectEnabled = true;
-    restartedExt.appliedPrefsRevision = 5;
-    restartedExt.appliedPrefsUpdatedAtMs = 1500;
-    restartedExt.lastHandledUiInstanceId = '';
-    restartedExt.lastHandledCmdSeq = 0;
-    restartedExt.lastHandledCmdUpdatedAtMs = 0;
-    restartedExt.handledOneShotCmdKeys = [];
-    restartedExt.recentCommandReceipts = [];
-    restartedExt.recoveryExecutor = ext.recoveryExecutor;
-    restartedExt.syncRuntimePreferencesFromBridge = () => false;
-    restartedExt.captureAndPersistCoreMetrics = () => {};
-    restartedExt.recordEvent = () => {};
-    restartedExt.bridge = ext.bridge;
+    // When UI enqueues cmd4, UI (sole writer) automatically reclaims receipted cmd1 & cmd2 while KEEPING unhandled cmd3!
+    const cmd4 = {
+      seq: 4,
+      uiInstanceId: 'ui_1',
+      generation: 9,
+      action: 'RESET_NETWORK',
+      updatedAtMs: 1700
+    };
+    assert.equal(bridge.saveUiRuntimeCommandDetailed(cmd4).ok, true);
+    const queueAfterUiReclaim = bridge.loadCriticalCommandQueue();
+    assert.deepEqual(
+      queueAfterUiReclaim.entries.map((e) => e.seq),
+      [3, 4],
+      'UI single-writer enqueue must reclaim receipted seq 1 & 2 while keeping unhandled seq 3 and new seq 4'
+    );
 
+    // Simulate same-generation Extension restart reading REAL serialized extension_snapshot.json:
+    // even if cmd2 is placed back in the queue, restarted Extension hydrates `lastCommandReceipts` and NEVER replays cmd2!
+    const restartedExt = createRealExtensionInstance(bridge, 9, {
+      appliedPrefsRevision: 5,
+      appliedPrefsUpdatedAtMs: 1500,
+      recoveryExecutor
+    });
     restartedExt.hydrateHandledCommandsForSameGeneration(9);
+    // Manually place cmd2 back into queue file to verify dedup guard
+    bridge._files.set(queuePath, JSON.stringify(Q.enqueue(Q.createEmptyQueue(9, 1800), cmd2, 1800).doc));
     restartedExt.handleCriticalCommandQueue();
     assert.equal(faultCalls, 1, 'same-generation restart MUST NOT replay already-handled TRIGGER_GRADED_RECOVERY');
+
+    // Legacy compatibility: older extension_snapshot.json with `recentCommandReceipts` is normalized to `lastCommandReceipts` on load
+    const legacySnap = Object.assign({}, rawSnapObj);
+    legacySnap.recentCommandReceipts = rawSnapObj.lastCommandReceipts;
+    delete legacySnap.lastCommandReceipts;
+    bridge._files.set(bridge.getExtensionSnapshotPath(), JSON.stringify(legacySnap));
+    const loadedLegacy = bridge.loadExtensionSnapshot();
+    assert.equal(Array.isArray(loadedLegacy.lastCommandReceipts), true);
+    assert.equal(loadedLegacy.lastCommandReceipts.length, rawSnapObj.lastCommandReceipts.length);
   });
 
-  it('gates ConnectionController RETRYING strictly on matching Extension receipt (accepted vs rejected vs timeout vs queue full)', async () => {
-    const createCtrl = (enqueueResult, initialReceipts = []) => {
+  it('gates ConnectionController RETRYING on REAL Extension buildBaseSnapshot -> ProbeBridge -> Controller receipts (accepted, rejected, timeout, queue full)', async () => {
+    const createWiredPair = (extOverrides = {}) => {
+      const bridge = globalThis.__linkflowCreateRealDiskBridge();
       const sm = new StateMachineMod.ConnectionStateMachine();
       const gen = sm.beginConnecting('req_1', 'connect', 1000);
       sm.markConnected(gen, 1010);
@@ -283,11 +433,6 @@ describe('P0 #4: Bounded queue, same-gen non-replay, stale toggle guard, receipt
       rp.onUserStartRequested();
       rp.onConnectedSucceeded();
 
-      let currentExtSnap = {
-        generation: 7,
-        extensionAlive: true,
-        recentCommandReceipts: initialReceipts
-      };
       const markers = [];
       const ctrl = new ControllerClass();
       ctrl.stateMachine = sm;
@@ -308,65 +453,76 @@ describe('P0 #4: Bounded queue, same-gen non-replay, stale toggle guard, receipt
         recordMarker: (m) => markers.push(m)
       };
       ctrl.pushNotificationUpdate = async () => {};
-      ctrl.probeService = {
-        getBridge: () => ({
-          loadExtensionSnapshot: () => currentExtSnap,
-          loadUiRuntimeCommand: () => null,
-          saveUiRuntimeCommandDetailed: () => enqueueResult,
-          saveUiRuntimeCommand: () => enqueueResult.ok
-        })
-      };
-      return {
-        ctrl,
-        sm,
-        markers,
-        setReceipts: (receipts) => {
-          currentExtSnap = { generation: 7, extensionAlive: true, recentCommandReceipts: receipts };
-        },
-        getExtSnap: () => currentExtSnap
-      };
+      ctrl.probeService = { getBridge: () => bridge };
+
+      const ext = createRealExtensionInstance(bridge, 7, extOverrides);
+      return { bridge, ctrl, ext, sm, markers };
     };
 
-    // 1. Write succeeds, NO receipt yet -> MUST NOT jump to RETRYING on write alone!
-    const hAcc = createCtrl({ ok: true, duplicate: false, droppedOldest: false, queueLength: 1, rejectedReason: '', errorMessage: '' });
+    // 1. Accepted path via REAL Extension -> JSON -> ProbeBridge.loadExtensionSnapshot -> Controller
+    const hAcc = createWiredPair({
+      recoveryExecutor: {
+        setAutoReconnectEnabled: () => {},
+        getStats: () => ({ activeNetworkEpoch: 1 }),
+        reportFault: () => ({ scheduled: true, tier: 'LEVEL_1_OUTBOUND_RESET', delayMs: 0 })
+      }
+    });
     await hAcc.ctrl.handleSuspectedFakeConnection('stall_no_rx', 'STALL');
     assert.equal(hAcc.sm.getState(), ProbeModels.ConnectionState.CONNECTED, 'must NOT enter RETRYING before Extension receipt');
     assert.equal(hAcc.ctrl.hasPendingRecoveryReceipt(), true);
 
-    // Mismatched seq/action receipt ignored
-    hAcc.setReceipts([{ seq: 99, uiInstanceId: 'ui_test_1', generation: 7, action: 'TRIGGER_GRADED_RECOVERY', outcome: 'accepted', reason: 'wrong_seq', handledAtMs: Date.now() }]);
-    assert.equal(hAcc.ctrl.reconcilePendingRecoveryReceipt(hAcc.getExtSnap(), Date.now()), false);
-    assert.equal(hAcc.sm.getState(), ProbeModels.ConnectionState.CONNECTED);
-
-    // Matching accepted receipt -> enters RETRYING cleanly!
-    hAcc.setReceipts([{ seq: 1, uiInstanceId: 'ui_test_1', generation: 7, action: 'TRIGGER_GRADED_RECOVERY', outcome: 'accepted', reason: 'tier=L1', handledAtMs: Date.now() }]);
-    assert.equal(hAcc.ctrl.reconcilePendingRecoveryReceipt(hAcc.getExtSnap(), Date.now()), true);
+    // Extension drains queue and persists REAL snapshot with canonical `lastCommandReceipts`
+    hAcc.ext.handleCriticalCommandQueue();
+    const loadedAccSnap = hAcc.bridge.loadExtensionSnapshot();
+    assert.equal(hAcc.ctrl.reconcilePendingRecoveryReceipt(loadedAccSnap, Date.now()), true);
     assert.equal(hAcc.sm.getState(), ProbeModels.ConnectionState.RETRYING);
     assert.equal(hAcc.ctrl.hasPendingRecoveryReceipt(), false);
-    hAcc.ctrl.clearPendingRecoveryCommand('cleanup');
+    // UI single-writer reclamation cleared the acked entry from ui_runtime_cmd_queue.json!
+    assert.equal(hAcc.bridge.loadCriticalCommandQueue().entries.length, 0);
 
-    // 2. Matching REJECTED receipt -> enters FAILED (ERR_RECOVERY_CMD_REJECTED), NEVER RETRYING!
-    const hRej = createCtrl({ ok: true, duplicate: false, droppedOldest: false, queueLength: 1, rejectedReason: '', errorMessage: '' });
+    // 2. Rejected path (Extension has autoReconnectEnabled=false -> persists REAL rejected receipt!)
+    const hRej = createWiredPair({
+      autoReconnectEnabled: false,
+      recoveryExecutor: {
+        setAutoReconnectEnabled: () => {},
+        getStats: () => ({ activeNetworkEpoch: 1 }),
+        reportFault: () => ({ scheduled: false, tier: 'NONE', delayMs: 0 })
+      }
+    });
     await hRej.ctrl.handleSuspectedFakeConnection('stall_rej', 'STALL');
-    hRej.setReceipts([{ seq: 1, uiInstanceId: 'ui_test_1', generation: 7, action: 'TRIGGER_GRADED_RECOVERY', outcome: 'rejected', reason: 'rate_limited', handledAtMs: Date.now() }]);
-    assert.equal(hRej.ctrl.reconcilePendingRecoveryReceipt(hRej.getExtSnap(), Date.now()), true);
+    hRej.ext.handleCriticalCommandQueue();
+    const loadedRejSnap = hRej.bridge.loadExtensionSnapshot();
+    assert.equal(hRej.ctrl.reconcilePendingRecoveryReceipt(loadedRejSnap, Date.now()), true);
     assert.equal(hRej.sm.getState(), ProbeModels.ConnectionState.FAILED);
     assert.equal(hRej.sm.getSnapshot().errorCode, 'ERR_RECOVERY_CMD_REJECTED');
 
-    // 3. Receipt timeout -> enters FAILED (ERR_RECOVERY_RECEIPT_TIMEOUT)
-    const hTo = createCtrl({ ok: true, duplicate: false, droppedOldest: false, queueLength: 1, rejectedReason: '', errorMessage: '' });
+    // 3. Timeout path (Extension never drains -> no matching receipt after 8000ms)
+    const hTo = createWiredPair();
     await hTo.ctrl.handleSuspectedFakeConnection('stall_to', 'STALL');
     const sentAt = hTo.ctrl.pendingRecoveryCmd.sentAtMs;
-    assert.equal(hTo.ctrl.reconcilePendingRecoveryReceipt(hTo.getExtSnap(), sentAt + 8001), true);
+    assert.equal(hTo.ctrl.reconcilePendingRecoveryReceipt(hTo.bridge.loadExtensionSnapshot(), sentAt + 8001), true);
     assert.equal(hTo.sm.getState(), ProbeModels.ConnectionState.FAILED);
     assert.equal(hTo.sm.getSnapshot().errorCode, 'ERR_RECOVERY_RECEIPT_TIMEOUT');
 
-    // 4. Queue full -> immediate FAILED (ERR_CMD_QUEUE_FULL), NEVER RETRYING!
-    const hFull = createCtrl({ ok: false, duplicate: false, droppedOldest: false, queueLength: 16, rejectedReason: 'ERR_CMD_QUEUE_FULL', errorMessage: 'queue_full' });
+    // 4. Queue full (16 unhandled entries in REAL queue file) -> immediate FAILED (ERR_CMD_QUEUE_FULL), NEVER drops oldest!
+    const hFull = createWiredPair();
+    for (let i = 1; i <= 16; i++) {
+      assert.equal(
+        hFull.bridge.saveUiRuntimeCommandDetailed({
+          seq: 100 + i,
+          uiInstanceId: 'ui_other',
+          generation: 7,
+          action: 'RESET_NETWORK',
+          updatedAtMs: 2000 + i
+        }).ok,
+        true
+      );
+    }
     await hFull.ctrl.handleSuspectedFakeConnection('stall_full', 'STALL');
     assert.equal(hFull.sm.getState(), ProbeModels.ConnectionState.FAILED);
     assert.equal(hFull.sm.getSnapshot().errorCode, 'ERR_CMD_QUEUE_FULL');
     assert.equal(hFull.ctrl.hasPendingRecoveryReceipt(), false);
+    assert.equal(hFull.bridge.loadCriticalCommandQueue().entries.length, 16, 'oldest unhandled entries must never be dropped');
   });
 
   it('serializes multi-card async widget sync by version so out-of-order disconnect never reverts card back to connected', async () => {

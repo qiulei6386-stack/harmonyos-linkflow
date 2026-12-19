@@ -1,4 +1,4 @@
-import { ConnectionState } from '../common/ProbeModels';
+import { ConnectionState, SplitTunnelMode } from '../common/ProbeModels';
 
 export type PresetCardStatusTone = 'active' | 'pending' | 'warn' | 'muted';
 
