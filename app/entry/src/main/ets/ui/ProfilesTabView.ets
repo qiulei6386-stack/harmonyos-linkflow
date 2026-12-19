@@ -78,11 +78,13 @@ export struct ProfilesTabView {
   onCancelBatchLatencyTest: () => void = () => {};
   onRenameProfile: (profileId: string, newName: string) => void = () => {};
   onDeleteProfile: (profileId: string) => void = () => {};
+  getProfileReferencedApps: (profileId: string) => Array<string> = () => [];
   onRefreshSubscription: (sourceId: string) => void = () => {};
   onToggleSubscriptionAutoRefresh: (sourceId: string, enabled: boolean) => void = () => {};
   onConfirmSubscriptionRefresh: () => void = () => {};
   onCancelSubscriptionRefresh: () => void = () => {};
   onDeleteSubscription: (sourceId: string) => void = () => {};
+  getSubscriptionReferencedApps: (sourceId: string) => Array<string> = () => [];
   onImportClashCompatibleRules: (
     directDomains: Array<string>,
     proxyDomains: Array<string>,
@@ -2019,6 +2021,14 @@ export struct ProfilesTabView {
                         .fontColor(this.palette().errorRed)
                         .width('100%')
 
+                      if (this.getSubscriptionReferencedApps(sub.sourceId).length > 0) {
+                        Text(`受影响的专用节点应用：${this.getSubscriptionReferencedApps(sub.sourceId).join('、')}。确认删除后，仅这些已移除节点的绑定会改回跟随主节点（不会擅自改为直连，其他未删节点绑定保持不变）。`)
+                          .fontSize(11)
+                          .lineHeight(16)
+                          .fontColor(this.palette().warnAmber)
+                          .width('100%')
+                      }
+
                       Row({ space: 8 }) {
                         Button(`确认删除（${sub.nodeCount} 节点）`)
                           .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
@@ -2237,6 +2247,10 @@ export struct ProfilesTabView {
                   Column({ space: 8 }) {
                     Text('确认删除此节点及密钥库凭据？若当前处于连接、连接中或重试状态，将先安全停止并核实断开，停止失败则保留原数据。')
                       .fontSize(11).lineHeight(17).fontColor(this.palette().errorRed).width('100%')
+                    if (this.getProfileReferencedApps(item.profileId).length > 0) {
+                      Text(`受影响的专用节点应用：${this.getProfileReferencedApps(item.profileId).join('、')}。确认删除后，仅这些绑定会改回跟随主节点（不会擅自改为直连，其他未删节点绑定保持不变）。`)
+                        .fontSize(11).lineHeight(16).fontColor(this.palette().warnAmber).width('100%')
+                    }
                     Row({ space: 8 }) {
                       Button('确认删除')
                         .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN }).fontSize(12).fontWeight(600).fontColor(this.palette().textOnAccent)

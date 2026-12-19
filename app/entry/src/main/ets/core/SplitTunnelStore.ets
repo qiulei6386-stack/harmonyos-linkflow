@@ -392,6 +392,14 @@ export interface ClashRuleImportBatchResult {
   errorMessage: string;
 }
 
+export interface DeletedProfileCleanupResult {
+  ok: boolean;
+  affectedApps: Array<string>;
+  clearedServiceIds: Array<string>;
+  persisted: boolean;
+  errorMessage: string;
+}
+
 export interface SplitEditableSnapshot {
   mode: SplitTunnelMode;
   selectedBundles: Array<string>;
@@ -628,6 +636,75 @@ export class SplitTunnelStore {
         ex.targetProfileNameHint = '';
       }
     }
+  }
+
+  /**
+   * Scrubs references to deleted profileIds from both active and confirmed records inside a
+   * `SplitEditableSnapshot` (in-place) so restart, revert-to-applied, or undo NEVER resurrects
+   * deleted node bindings while preserving unrelated service overrides and keeping apps on VPN.
+   */
+  public static scrubDeletedProfilesInSnapshot(
+    snap: SplitEditableSnapshot | null | undefined,
+    deletedProfileIds: Array<string>,
+    searchEngine?: AppSearchEngine
+  ): boolean {
+    if (snap === null || snap === undefined || deletedProfileIds.length === 0) {
+      return false;
+    }
+    const targetSet: Set<string> = new Set<string>();
+    for (let i = 0; i < deletedProfileIds.length; i++) {
+      const pid: string = deletedProfileIds[i].trim();
+      if (pid.length > 0) {
+        targetSet.add(pid);
+      }
+    }
+    if (targetSet.size === 0) {
+      return false;
+    }
+    let changed: boolean = false;
+    const scrubOverrides = (list: Array<ServiceNodeOverrideRecord> | undefined): Array<ServiceNodeOverrideRecord> => {
+      if (!Array.isArray(list)) {
+        return [];
+      }
+      const next: Array<ServiceNodeOverrideRecord> = [];
+      for (let i = 0; i < list.length; i++) {
+        const norm: ServiceNodeOverrideRecord | null = SplitTunnelStore.normalizeServiceNodeOverride(list[i]);
+        if (norm === null) {
+          continue;
+        }
+        if (targetSet.has(norm.profileId)) {
+          changed = true;
+          continue;
+        }
+        next.push(norm);
+      }
+      return next;
+    };
+    const scrubExceptions = (list: Array<AppExceptionRecord> | undefined): void => {
+      if (!Array.isArray(list)) {
+        return;
+      }
+      for (let i = 0; i < list.length; i++) {
+        const ex: AppExceptionRecord = list[i];
+        const pid: string = typeof ex.targetProfileId === 'string' ? ex.targetProfileId.trim() : '';
+        if (pid.length > 0 && targetSet.has(pid)) {
+          ex.targetProfileId = '';
+          ex.targetProfileNameHint = '';
+          changed = true;
+        }
+      }
+    };
+    snap.serviceNodeOverrides = scrubOverrides(snap.serviceNodeOverrides);
+    scrubExceptions(snap.appExceptions);
+    SplitTunnelStore.syncExceptionSummariesInRecords(snap.appExceptions, snap.serviceNodeOverrides, searchEngine);
+    snap.confirmedServiceNodeOverridesSnapshot = scrubOverrides(snap.confirmedServiceNodeOverridesSnapshot);
+    scrubExceptions(snap.confirmedAppExceptionsSnapshot);
+    SplitTunnelStore.syncExceptionSummariesInRecords(
+      snap.confirmedAppExceptionsSnapshot,
+      snap.confirmedServiceNodeOverridesSnapshot,
+      searchEngine
+    );
+    return changed;
   }
 
   private readonly storage: JsonStorageBackend;
@@ -1048,6 +1125,16 @@ export class SplitTunnelStore {
     replaceExistingScope: boolean = false,
     selfBundleName: string = ''
   ): SplitMutationResult {
+    return this.toggleManualPresetAppInternal(stableId, selected, replaceExistingScope, selfBundleName, false);
+  }
+
+  private toggleManualPresetAppInternal(
+    stableId: string,
+    selected: boolean,
+    replaceExistingScope: boolean,
+    selfBundleName: string,
+    skipPersist: boolean
+  ): SplitMutationResult {
     const trimmedSelf: string = selfBundleName.trim();
     const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
     if (cand === null) {
@@ -1079,8 +1166,15 @@ export class SplitTunnelStore {
       };
     }
 
+    const prevSnap: SplitEditableSnapshot = this.captureEditableSnapshot();
+    const prevPreManual: SplitEditableSnapshot | null = this.preManualPresetSnapshot;
+    const rollback = (): void => {
+      this.applyEditableSnapshotInMemory(prevSnap);
+      this.preManualPresetSnapshot = prevPreManual;
+    };
+
     if (this.preManualPresetSnapshot === null) {
-      this.preManualPresetSnapshot = this.captureEditableSnapshot();
+      this.preManualPresetSnapshot = prevSnap;
     }
 
     if (selected) {
@@ -1107,6 +1201,7 @@ export class SplitTunnelStore {
       } else {
         if (this.selectedBundles.indexOf(exactBundle) < 0) {
           if (this.selectedBundles.length >= API26_MAX_SPLIT_APPS) {
+            rollback();
             return {
               ok: false,
               errorMessage: `当前系统单次最多选择 ${API26_MAX_SPLIT_APPS} 个应用，请先取消其他勾选项。`,
@@ -1137,7 +1232,18 @@ export class SplitTunnelStore {
     // Deduplicate while preserving exact HarmonyOS case
     this.selectedBundles = VpnConfigRules.normalizeBundleList(this.selectedBundles);
     this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
-    this.persist();
+    if (!skipPersist) {
+      if (!this.persist()) {
+        rollback();
+        return {
+          ok: false,
+          errorMessage: '保存应用范围选择失败，已自动恢复原设置。',
+          affectedCount: 0,
+          skippedUnverifiedCount: 0,
+          requiresConfirmation: false
+        };
+      }
+    }
     const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(trimmedSelf);
     return {
       ok: true,
@@ -1346,6 +1452,7 @@ export class SplitTunnelStore {
    * - Explicit `replaceExistingScope = true` ("仅使用这个容器") selects ONLY this container host in ALLOW_LIST.
    * - Hard-blocks host-exclusive `global_proxy` when the resulting scope is a mixed list / ALL_APPS / BYPASS_LIST,
    *   leaving all existing state untouched on refusal.
+   * - Builds candidate state, validates, persists ONCE atomically, and rolls back completely if persist() fails.
    */
   public selectContainerHostPreset(
     hostId: ContainerHostId,
@@ -1376,46 +1483,77 @@ export class SplitTunnelStore {
       }
     }
 
-    const res: SplitMutationResult = this.toggleManualPresetApp(
+    const prevSnap: SplitEditableSnapshot = this.captureEditableSnapshot();
+    const prevPreManual: SplitEditableSnapshot | null = this.preManualPresetSnapshot;
+    const rollback = (): void => {
+      this.applyEditableSnapshotInMemory(prevSnap);
+      this.preManualPresetSnapshot = prevPreManual;
+    };
+
+    const res: SplitMutationResult = this.toggleManualPresetAppInternal(
       stableId,
       selected,
       replaceExistingScope,
-      trimmedSelf
+      trimmedSelf,
+      true
     );
     if (!res.ok) {
+      rollback();
       return res;
     }
     if (selected && routingPolicy !== null) {
       this.routingPolicy = routingPolicy;
       this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
-      this.persist();
-      const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(trimmedSelf);
+    }
+    if (!this.persist()) {
+      rollback();
       return {
-        ok: true,
-        errorMessage: '',
-        affectedCount: this.selectedBundles.length,
+        ok: false,
+        errorMessage: '保存兼容容器分流设置失败，已自动恢复原配置。',
+        affectedCount: 0,
         skippedUnverifiedCount: 0,
-        requiresConfirmation: check.requiresScopeConfirmation
+        requiresConfirmation: false
       };
     }
-    return res;
+    const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(trimmedSelf);
+    return {
+      ok: true,
+      errorMessage: check.errorCode === 'ERR_SPLIT_ALLOW_LIST_EMPTY'
+        ? '当前已选应用列表为空；未选择有效应用时无法连接，也不会自动改为全部应用。'
+        : '',
+      affectedCount: this.selectedBundles.length,
+      skippedUnverifiedCount: 0,
+      requiresConfirmation: check.requiresScopeConfirmation
+    };
   }
 
   /**
    * Switches routing policy strictly for the currently selected apps between
    * 「全部走所选节点」(global_proxy) and 「按服务智能分流」(overseas_proxy).
-   * NEVER widens to ALL_APPS and NEVER auto-confirms.
+   * NEVER widens to ALL_APPS and NEVER auto-confirms; rolls back completely if persist() fails.
    */
   public setManualSelectedRoutingPolicy(
     policy: 'global_proxy' | 'overseas_proxy',
     selfBundleName: string = ''
   ): SplitMutationResult {
+    const prevSnap: SplitEditableSnapshot = this.captureEditableSnapshot();
+    const prevPreManual: SplitEditableSnapshot | null = this.preManualPresetSnapshot;
     if (this.preManualPresetSnapshot === null) {
-      this.preManualPresetSnapshot = this.captureEditableSnapshot();
+      this.preManualPresetSnapshot = prevSnap;
     }
     this.routingPolicy = policy;
     this.reconcileConfirmedBaselineAfterShrink(selfBundleName.trim());
-    this.persist();
+    if (!this.persist()) {
+      this.applyEditableSnapshotInMemory(prevSnap);
+      this.preManualPresetSnapshot = prevPreManual;
+      return {
+        ok: false,
+        errorMessage: '保存所选应用分流方式失败，已自动恢复原配置。',
+        affectedCount: 0,
+        skippedUnverifiedCount: 0,
+        requiresConfirmation: false
+      };
+    }
     const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(selfBundleName.trim());
     return {
       ok: true,
@@ -1962,6 +2100,15 @@ export class SplitTunnelStore {
     policy: AppExceptionPolicy,
     selfBundleName: string = ''
   ): SplitMutationResult {
+    return this.setAppExceptionInternal(stableId, policy, selfBundleName, false);
+  }
+
+  private setAppExceptionInternal(
+    stableId: string,
+    policy: AppExceptionPolicy,
+    selfBundleName: string,
+    skipPersist: boolean
+  ): SplitMutationResult {
     const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(stableId);
     if (cand === null) {
       return {
@@ -1993,6 +2140,11 @@ export class SplitTunnelStore {
         requiresConfirmation: false
       };
     }
+
+    const prevSnap: SplitEditableSnapshot = this.captureEditableSnapshot();
+    const rollback = (): void => {
+      this.applyEditableSnapshotInMemory(prevSnap);
+    };
 
     // Remove existing entry for this stableId first (at most one active rule per app!)
     for (let i = this.appExceptions.length - 1; i >= 0; i--) {
@@ -2029,7 +2181,18 @@ export class SplitTunnelStore {
         this.pruneUnusedServiceNodeOverrides(cand.linkedServiceIds);
       }
       this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
-      this.persist();
+      if (!skipPersist) {
+        if (!this.persist()) {
+          rollback();
+          return {
+            ok: false,
+            errorMessage: '保存恢复自动分流设置失败，已自动恢复原配置。',
+            affectedCount: 0,
+            skippedUnverifiedCount: 0,
+            requiresConfirmation: false
+          };
+        }
+      }
       const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(trimmedSelf);
       return {
         ok: true,
@@ -2066,7 +2229,7 @@ export class SplitTunnelStore {
         if (this.mode === SplitTunnelMode.ALLOW_LIST) {
           if (this.selectedBundles.indexOf(verifiedBundle) < 0) {
             if (this.selectedBundles.length >= API26_MAX_SPLIT_APPS) {
-              this.appExceptions.pop();
+              rollback();
               return {
                 ok: false,
                 errorMessage: `分流列表已达 HarmonyOS API 26 的 ${API26_MAX_SPLIT_APPS} 应用上限。`,
@@ -2100,7 +2263,7 @@ export class SplitTunnelStore {
         } else if (this.mode === SplitTunnelMode.BYPASS_LIST) {
           if (this.selectedBundles.indexOf(verifiedBundle) < 0) {
             if (this.selectedBundles.length >= API26_MAX_SPLIT_APPS) {
-              this.appExceptions.pop();
+              rollback();
               return {
                 ok: false,
                 errorMessage: `绕过列表已达 HarmonyOS API 26 的 ${API26_MAX_SPLIT_APPS} 应用上限。`,
@@ -2117,7 +2280,18 @@ export class SplitTunnelStore {
     }
 
     this.reconcileConfirmedBaselineAfterShrink(trimmedSelf);
-    this.persist();
+    if (!skipPersist) {
+      if (!this.persist()) {
+        rollback();
+        return {
+          ok: false,
+          errorMessage: '保存应用分流设置失败，已自动恢复原配置。',
+          affectedCount: 0,
+          skippedUnverifiedCount: 0,
+          requiresConfirmation: false
+        };
+      }
+    }
     const check: EffectiveSplitResolution = this.resolveEffectiveSplitConfig(trimmedSelf);
     return {
       ok: true,
@@ -2547,30 +2721,11 @@ export class SplitTunnelStore {
     }
 
     // Full rollback snapshot in case persist() fails
-    const prevExceptions: Array<AppExceptionRecord> = this.cloneAppExceptions(this.appExceptions);
-    const prevOverrides: Array<ServiceNodeOverrideRecord> = this.cloneServiceNodeOverrides(this.serviceNodeOverrides);
-    const prevSelectedBundles: Array<string> = this.selectedBundles.slice();
-    const prevConfirmedFp: string = this.confirmedScopeFingerprint;
-    const prevConfirmedSnap: CanonicalSplitScope | null = this.confirmedScopeSnapshot !== null
-      ? this.cloneScope(this.confirmedScopeSnapshot)
-      : null;
-    const prevConfirmedManualSvcs: Array<string> = this.confirmedManualEnabledServiceIds.slice();
-    const prevConfirmedContainerSvcs: Array<string> = this.confirmedContainerDerivedServiceIds.slice();
-    const prevConfirmedExceptions: Array<AppExceptionRecord> = this.cloneAppExceptions(this.confirmedAppExceptionsSnapshot);
-    const prevConfirmedOverrides: Array<ServiceNodeOverrideRecord> = this.cloneServiceNodeOverrides(this.confirmedServiceNodeOverridesSnapshot);
-    const prevConfirmedPreSafe: PreSafePlanScopeSnapshot | null = this.sanitizePreSafePlanSnapshot(this.confirmedPreSafePlanScopeSnapshot);
-
+    const prevSnap: SplitEditableSnapshot = this.captureEditableSnapshot();
+    const prevPreManual: SplitEditableSnapshot | null = this.preManualPresetSnapshot;
     const rollbackAll = (): void => {
-      this.appExceptions = prevExceptions;
-      this.serviceNodeOverrides = prevOverrides;
-      this.selectedBundles = prevSelectedBundles;
-      this.confirmedScopeFingerprint = prevConfirmedFp;
-      this.confirmedScopeSnapshot = prevConfirmedSnap;
-      this.confirmedManualEnabledServiceIds = prevConfirmedManualSvcs;
-      this.confirmedContainerDerivedServiceIds = prevConfirmedContainerSvcs;
-      this.confirmedAppExceptionsSnapshot = prevConfirmedExceptions;
-      this.confirmedServiceNodeOverridesSnapshot = prevConfirmedOverrides;
-      this.confirmedPreSafePlanScopeSnapshot = prevConfirmedPreSafe;
+      this.applyEditableSnapshotInMemory(prevSnap);
+      this.preManualPresetSnapshot = prevPreManual;
     };
 
     let existingIdx: number = -1;
@@ -2613,9 +2768,9 @@ export class SplitTunnelStore {
       };
     }
 
-    // Ensure the app has an active `force_vpn` rule first (NEVER injecting Huawei Browser!)
+    // Ensure the app has an active `force_vpn` rule in memory first WITHOUT intermediate disk write!
     if (existingIdx < 0 || this.appExceptions[existingIdx].policy !== 'force_vpn') {
-      const baseRes: SplitMutationResult = this.setAppException(stableId, 'force_vpn', trimmedSelf);
+      const baseRes: SplitMutationResult = this.setAppExceptionInternal(stableId, 'force_vpn', trimmedSelf, true);
       if (!baseRes.ok) {
         rollbackAll();
         return baseRes;
@@ -2819,14 +2974,58 @@ export class SplitTunnelStore {
     return appNames;
   }
 
+  public hasAnyProfileReferences(profileIds: Array<string>): boolean {
+    const targetSet: Set<string> = new Set<string>();
+    for (let i = 0; i < profileIds.length; i++) {
+      const pid: string = profileIds[i].trim();
+      if (pid.length > 0) {
+        targetSet.add(pid);
+      }
+    }
+    if (targetSet.size === 0) {
+      return false;
+    }
+    for (let i = 0; i < this.serviceNodeOverrides.length; i++) {
+      if (targetSet.has(this.serviceNodeOverrides[i].profileId)) {
+        return true;
+      }
+    }
+    for (let i = 0; i < this.confirmedServiceNodeOverridesSnapshot.length; i++) {
+      if (targetSet.has(this.confirmedServiceNodeOverridesSnapshot[i].profileId)) {
+        return true;
+      }
+    }
+    for (let i = 0; i < this.appExceptions.length; i++) {
+      const pid: string = typeof this.appExceptions[i].targetProfileId === 'string'
+        ? this.appExceptions[i].targetProfileId.trim()
+        : '';
+      if (pid.length > 0 && targetSet.has(pid)) {
+        return true;
+      }
+    }
+    for (let i = 0; i < this.confirmedAppExceptionsSnapshot.length; i++) {
+      const pid: string = typeof this.confirmedAppExceptionsSnapshot[i].targetProfileId === 'string'
+        ? this.confirmedAppExceptionsSnapshot[i].targetProfileId.trim()
+        : '';
+      if (pid.length > 0 && targetSet.has(pid)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /**
-   * Cleans up per-app node assignments whose referenced profileId(s) were deleted,
-   * reverting those apps cleanly to "跟随当前主节点" without losing their VPN rule.
+   * Atomically cleans ALL references to deleted profileId(s) across:
+   * - authoritative `serviceNodeOverrides` (preserving unrelated services, e.g. Google Play on Node A!)
+   * - `appExceptions` (reverting only removed bindings to follow primary node, NEVER switching to direct!)
+   * - `confirmedServiceNodeOverridesSnapshot` & `confirmedAppExceptionsSnapshot` (preventing restart/revert resurrection!)
+   * - `preManualPresetSnapshot` (preventing 1-click undo resurrection!)
+   * Persists ONCE and rolls back completely if storage write fails.
    */
-  public clearDeletedProfileAssignments(
+  public clearDeletedProfileAssignmentsDetailed(
     deletedProfileIds: Array<string>,
     selfBundleName: string = ''
-  ): Array<string> {
+  ): DeletedProfileCleanupResult {
     const targetSet: Set<string> = new Set<string>();
     for (let i = 0; i < deletedProfileIds.length; i++) {
       const pid: string = deletedProfileIds[i].trim();
@@ -2835,28 +3034,145 @@ export class SplitTunnelStore {
       }
     }
     if (targetSet.size === 0) {
-      return [];
+      return {
+        ok: true,
+        affectedApps: [],
+        clearedServiceIds: [],
+        persisted: false,
+        errorMessage: ''
+      };
     }
-    const affectedApps: Array<string> = [];
+
+    const prevSnap: SplitEditableSnapshot = this.captureEditableSnapshot();
+    const prevPreManual: SplitEditableSnapshot | null = this.preManualPresetSnapshot !== null
+      ? this.sanitizeEditableSnapshot(this.preManualPresetSnapshot)
+      : null;
+
+    const affectedApps: Array<string> = this.getAppsReferencingProfiles(deletedProfileIds);
+    const clearedServiceIds: Array<string> = [];
+    const nowMs: number = Date.now();
+    let mutated: boolean = false;
+
+    const nextOverrides: Array<ServiceNodeOverrideRecord> = [];
+    for (let i = 0; i < this.serviceNodeOverrides.length; i++) {
+      const ov: ServiceNodeOverrideRecord = this.serviceNodeOverrides[i];
+      if (targetSet.has(ov.profileId.trim())) {
+        if (clearedServiceIds.indexOf(ov.serviceId) < 0) {
+          clearedServiceIds.push(ov.serviceId);
+        }
+        mutated = true;
+      } else {
+        nextOverrides.push(ov);
+      }
+    }
+    this.serviceNodeOverrides = nextOverrides;
+
+    const nextConfirmedOverrides: Array<ServiceNodeOverrideRecord> = [];
+    for (let i = 0; i < this.confirmedServiceNodeOverridesSnapshot.length; i++) {
+      const ov: ServiceNodeOverrideRecord = this.confirmedServiceNodeOverridesSnapshot[i];
+      if (targetSet.has(ov.profileId.trim())) {
+        mutated = true;
+      } else {
+        nextConfirmedOverrides.push(ov);
+      }
+    }
+    this.confirmedServiceNodeOverridesSnapshot = nextConfirmedOverrides;
+
+    const clearedServiceSet: Set<string> = new Set<string>(clearedServiceIds);
     for (let i = 0; i < this.appExceptions.length; i++) {
       const ex: AppExceptionRecord = this.appExceptions[i];
       const pid: string = typeof ex.targetProfileId === 'string' ? ex.targetProfileId.trim() : '';
+      let touched: boolean = false;
       if (pid.length > 0 && targetSet.has(pid)) {
         ex.targetProfileId = '';
         ex.targetProfileNameHint = '';
-        ex.updatedAtMs = Date.now();
-        const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
+        touched = true;
+      }
+      const cand: AppCatalogCandidate | null = this.searchEngine.getCandidateById(ex.stableId);
+      if (!touched && cand !== null) {
+        for (let j = 0; j < cand.linkedServiceIds.length; j++) {
+          if (clearedServiceSet.has(cand.linkedServiceIds[j])) {
+            touched = true;
+            break;
+          }
+        }
+      }
+      if (touched) {
+        ex.updatedAtMs = nowMs;
+        mutated = true;
         const name: string = cand !== null ? cand.name : ex.stableId;
         if (affectedApps.indexOf(name) < 0) {
           affectedApps.push(name);
         }
       }
     }
-    if (affectedApps.length > 0) {
-      this.reconcileConfirmedBaselineAfterShrink(selfBundleName.trim());
-      this.persist();
+
+    for (let i = 0; i < this.confirmedAppExceptionsSnapshot.length; i++) {
+      const ex: AppExceptionRecord = this.confirmedAppExceptionsSnapshot[i];
+      const pid: string = typeof ex.targetProfileId === 'string' ? ex.targetProfileId.trim() : '';
+      if (pid.length > 0 && targetSet.has(pid)) {
+        ex.targetProfileId = '';
+        ex.targetProfileNameHint = '';
+        ex.updatedAtMs = nowMs;
+        mutated = true;
+      }
     }
-    return affectedApps;
+
+    if (SplitTunnelStore.scrubDeletedProfilesInSnapshot(this.preManualPresetSnapshot, deletedProfileIds, this.searchEngine)) {
+      mutated = true;
+    }
+
+    if (!mutated) {
+      return {
+        ok: true,
+        affectedApps: affectedApps,
+        clearedServiceIds: clearedServiceIds,
+        persisted: false,
+        errorMessage: ''
+      };
+    }
+
+    this.syncDerivedExceptionSummaries();
+    SplitTunnelStore.syncExceptionSummariesInRecords(
+      this.confirmedAppExceptionsSnapshot,
+      this.confirmedServiceNodeOverridesSnapshot,
+      this.searchEngine
+    );
+    this.reconcileConfirmedBaselineAfterShrink(selfBundleName.trim());
+    if (!this.persist()) {
+      this.applyEditableSnapshotInMemory(prevSnap);
+      this.preManualPresetSnapshot = prevPreManual;
+      return {
+        ok: false,
+        affectedApps: [],
+        clearedServiceIds: [],
+        persisted: false,
+        errorMessage: '保存已删除节点的分流解绑结果失败，请检查分流页专用节点设置。'
+      };
+    }
+    return {
+      ok: true,
+      affectedApps: affectedApps,
+      clearedServiceIds: clearedServiceIds,
+      persisted: true,
+      errorMessage: ''
+    };
+  }
+
+  /**
+   * Cleans up per-app and per-service node assignments whose referenced profileId(s) were deleted,
+   * reverting ONLY those bindings cleanly to "跟随当前主节点" without losing their VPN rule or
+   * altering unrelated service bindings.
+   */
+  public clearDeletedProfileAssignments(
+    deletedProfileIds: Array<string>,
+    selfBundleName: string = ''
+  ): Array<string> {
+    const res: DeletedProfileCleanupResult = this.clearDeletedProfileAssignmentsDetailed(
+      deletedProfileIds,
+      selfBundleName
+    );
+    return res.ok ? res.affectedApps : [];
   }
 
   public removeAppException(stableId: string, selfBundleName: string = ''): SplitMutationResult {
@@ -5776,11 +6092,7 @@ export class SplitTunnelStore {
     };
   }
 
-  /**
-   * Restores editable split-tunnel settings from a previously captured running-session snapshot
-   * without losing confirmed authorization boundaries or altering unrelated metadata.
-   */
-  public restoreEditableSnapshot(snap: SplitEditableSnapshot): boolean {
+  private applyEditableSnapshotInMemory(snap: SplitEditableSnapshot): void {
     this.mode = snap.mode;
     this.selectedBundles = snap.selectedBundles.slice();
     this.routingPolicy = snap.routingPolicy;
@@ -5829,7 +6141,20 @@ export class SplitTunnelStore {
     } else {
       this.syncManualPresetRecordsToSelectedBundles();
     }
-    return this.persist();
+  }
+
+  /**
+   * Restores editable split-tunnel settings from a previously captured running-session snapshot
+   * without losing confirmed authorization boundaries or altering unrelated metadata.
+   */
+  public restoreEditableSnapshot(snap: SplitEditableSnapshot): boolean {
+    const prevSnap: SplitEditableSnapshot = this.captureEditableSnapshot();
+    this.applyEditableSnapshotInMemory(snap);
+    if (!this.persist()) {
+      this.applyEditableSnapshotInMemory(prevSnap);
+      return false;
+    }
+    return true;
   }
 
   private upsertManualPresetSelectionRecord(cand: AppCatalogCandidate, exactBundle: string): void {

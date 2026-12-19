@@ -93,6 +93,7 @@ import type {
   ClashRuleImportBatchResult,
   ContainerHostActionMode,
   ContainerHostChangePreview,
+  DeletedProfileCleanupResult,
   EffectiveSplitResolution,
   ManualPresetConfirmationPreview,
   PendingAppNoteRecord,
@@ -1760,14 +1761,37 @@ struct Index {
       }
       if (this.profileStore.deleteProfile(profileId)) {
         let clearedNote: string = '';
-        if (this.splitStore !== null && this.probeService !== null && referencedApps.length > 0) {
-          this.splitStore.clearDeletedProfileAssignments([profileId], this.probeService.getSelfBundleName());
-          this.refreshSplitView();
-          clearedNote = `（已将 ${referencedApps.join('、')} 改回跟随主节点）`;
+        let cleanupFailed: boolean = false;
+        let cleanupErrMsg: string = '';
+        if (
+          this.splitStore !== null &&
+          this.probeService !== null &&
+          (referencedApps.length > 0 || this.splitStore.hasAnyProfileReferences([profileId]))
+        ) {
+          const cleanupRes: DeletedProfileCleanupResult = this.splitStore.clearDeletedProfileAssignmentsDetailed(
+            [profileId],
+            this.probeService.getSelfBundleName()
+          );
+          if (cleanupRes.ok) {
+            SplitTunnelStore.scrubDeletedProfilesInSnapshot(this.appliedSplitSnapshot, [profileId]);
+            this.refreshSplitView();
+            const names: Array<string> = cleanupRes.affectedApps.length > 0 ? cleanupRes.affectedApps : referencedApps;
+            if (names.length > 0) {
+              clearedNote = `（已将 ${names.join('、')} 的已删节点绑定改回跟随主节点，其余应用绑定保持不变）`;
+            }
+          } else {
+            cleanupFailed = true;
+            cleanupErrMsg = cleanupRes.errorMessage;
+          }
         }
         this.refreshProfilesView();
-        this.profileBannerText = `已安全删除配置并清除系统密钥库中的关联凭据${clearedNote}。`;
-        this.profileBannerIsError = false;
+        if (cleanupFailed) {
+          this.profileBannerText = `节点已删除，但清理分流专用节点绑定写入失败：${cleanupErrMsg}`;
+          this.profileBannerIsError = true;
+        } else {
+          this.profileBannerText = `已安全删除配置并清除系统密钥库中的关联凭据${clearedNote}。`;
+          this.profileBannerIsError = false;
+        }
       } else {
         this.profileBannerText = '删除配置写入失败，已保留原配置与密钥库凭据。';
         this.profileBannerIsError = true;
@@ -1802,20 +1826,41 @@ struct Index {
         }
       }
       if (this.pendingRefreshPayload !== null && this.pendingRefreshPayload.sourceId === sourceId) {
-        this.pendingRefreshPayload = null;
-        this.pendingRefreshDiff = null;
-        this.pendingRefreshAffectedApps = [];
+        this.clearPendingSubscriptionRefresh();
       }
       if (this.profileStore.deleteSubscriptionSource(sourceId)) {
         let clearedNote: string = '';
-        if (this.splitStore !== null && this.probeService !== null && referencedApps.length > 0) {
-          this.splitStore.clearDeletedProfileAssignments(subProfileIds, this.probeService.getSelfBundleName());
-          this.refreshSplitView();
-          clearedNote = `，并将 ${referencedApps.join('、')} 改回跟随主节点`;
+        let cleanupFailed: boolean = false;
+        let cleanupErrMsg: string = '';
+        if (
+          this.splitStore !== null &&
+          this.probeService !== null &&
+          (referencedApps.length > 0 || this.splitStore.hasAnyProfileReferences(subProfileIds))
+        ) {
+          const cleanupRes: DeletedProfileCleanupResult = this.splitStore.clearDeletedProfileAssignmentsDetailed(
+            subProfileIds,
+            this.probeService.getSelfBundleName()
+          );
+          if (cleanupRes.ok) {
+            SplitTunnelStore.scrubDeletedProfilesInSnapshot(this.appliedSplitSnapshot, subProfileIds);
+            this.refreshSplitView();
+            const names: Array<string> = cleanupRes.affectedApps.length > 0 ? cleanupRes.affectedApps : referencedApps;
+            if (names.length > 0) {
+              clearedNote = `，并将 ${names.join('、')} 的已删节点绑定改回跟随主节点`;
+            }
+          } else {
+            cleanupFailed = true;
+            cleanupErrMsg = cleanupRes.errorMessage;
+          }
         }
         this.refreshProfilesView();
-        this.profileBannerText = `已安全删除订阅及其关联的 ${affectedCount} 个节点和密钥库条目${clearedNote}。`;
-        this.profileBannerIsError = false;
+        if (cleanupFailed) {
+          this.profileBannerText = `订阅及旗下 ${affectedCount} 个节点已删除，但分流专用节点解绑保存失败：${cleanupErrMsg}`;
+          this.profileBannerIsError = true;
+        } else {
+          this.profileBannerText = `已安全删除订阅及其关联的 ${affectedCount} 个节点和密钥库条目${clearedNote}。`;
+          this.profileBannerIsError = false;
+        }
       } else {
         this.profileBannerText = '删除订阅写入失败，已保留原订阅及节点凭据。';
         this.profileBannerIsError = true;
@@ -2400,6 +2445,7 @@ struct Index {
     );
     this.clearPendingSubscriptionRefresh();
     let clearedNote: string = '';
+    let cleanupWarning: string = '';
     if (res.ok && this.splitStore !== null && this.probeService !== null && subIdsBefore.length > 0) {
       const subIdsAfter: Array<string> = this.collectSubscriptionProfileIds(pending.sourceId);
       const removedIds: Array<string> = [];
@@ -2410,18 +2456,34 @@ struct Index {
       }
       if (removedIds.length > 0) {
         const affectedApps: Array<string> = this.splitStore.getAppsReferencingProfiles(removedIds);
-        if (affectedApps.length > 0) {
-          this.splitStore.clearDeletedProfileAssignments(removedIds, this.probeService.getSelfBundleName());
-          this.refreshSplitView();
-          clearedNote = `，并将 ${affectedApps.join('、')} 改回跟随主节点`;
+        if (affectedApps.length > 0 || this.splitStore.hasAnyProfileReferences(removedIds)) {
+          const cleanupRes: DeletedProfileCleanupResult = this.splitStore.clearDeletedProfileAssignmentsDetailed(
+            removedIds,
+            this.probeService.getSelfBundleName()
+          );
+          if (cleanupRes.ok) {
+            SplitTunnelStore.scrubDeletedProfilesInSnapshot(this.appliedSplitSnapshot, removedIds);
+            this.refreshSplitView();
+            const names: Array<string> = cleanupRes.affectedApps.length > 0 ? cleanupRes.affectedApps : affectedApps;
+            if (names.length > 0) {
+              clearedNote = `，并将 ${names.join('、')} 的已移除节点绑定改回跟随主节点`;
+            }
+          } else {
+            cleanupWarning = `（但分流专用节点解绑保存失败：${cleanupRes.errorMessage}）`;
+          }
         }
       }
     }
     this.refreshProfilesView();
-    this.profileBannerText = res.ok
-      ? `订阅已更新：新增 ${res.importedCount} 条，保留更新 ${res.updatedCount} 条（移除 ${pending.diff.removedCount} 条${clearedNote}）。`
-      : res.errorMessage;
-    this.profileBannerIsError = !res.ok;
+    if (res.ok && cleanupWarning.length > 0) {
+      this.profileBannerText = `订阅已更新：新增 ${res.importedCount} 条，保留更新 ${res.updatedCount} 条（移除 ${pending.diff.removedCount} 条）${cleanupWarning}`;
+      this.profileBannerIsError = true;
+    } else {
+      this.profileBannerText = res.ok
+        ? `订阅已更新：新增 ${res.importedCount} 条，保留更新 ${res.updatedCount} 条（移除 ${pending.diff.removedCount} 条${clearedNote}）。`
+        : res.errorMessage;
+      this.profileBannerIsError = !res.ok;
+    }
   }
 
   private handleCancelSubscriptionRefresh(): void {
@@ -3418,6 +3480,9 @@ struct Index {
             onDeleteProfile: (profileId: string) => {
               void this.handleDeleteProfile(profileId);
             },
+            getProfileReferencedApps: (profileId: string): Array<string> => {
+              return this.splitStore !== null ? this.splitStore.getAppsReferencingProfiles([profileId]) : [];
+            },
             onRefreshSubscription: (sourceId: string) => {
               void this.handleRefreshSubscription(sourceId);
             },
@@ -3432,6 +3497,11 @@ struct Index {
             },
             onDeleteSubscription: (sourceId: string) => {
               void this.handleDeleteSubscription(sourceId);
+            },
+            getSubscriptionReferencedApps: (sourceId: string): Array<string> => {
+              return this.splitStore !== null
+                ? this.splitStore.getAppsReferencingProfiles(this.collectSubscriptionProfileIds(sourceId))
+                : [];
             },
             onImportClashCompatibleRules: (
               directDomains: Array<string>,
