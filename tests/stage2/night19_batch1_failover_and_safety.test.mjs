@@ -1323,6 +1323,9 @@ describe('Batch 1E (Risk 4): Retained context cleanup, desktop card empty-select
     store.load();
 
     const inst = new IndexFailoverClass();
+    inst.nodeQualityStore = null;
+    inst.savedClashStore = null;
+    inst.refreshClashGroupRows = () => {};
     inst.nodeFailoverStore = store;
     inst.nodeFailoverPolicy = new FailoverMod.NodeFailoverPolicy((id) => id === 'node_a' || id === 'node_b');
     inst.allSavedNodes = [

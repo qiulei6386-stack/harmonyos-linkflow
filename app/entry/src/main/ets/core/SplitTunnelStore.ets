@@ -302,7 +302,7 @@ export interface ContainerHostChangePreview {
   caveatZh: string;
 }
 
-export interface ServiceNodeOverrideRecord {
+export interface ServiceNodeOverrideRecord extends LegacyCompatibleServiceNodeOverrideInput {
   serviceId: string;
   profileId: string;
   profileNameHint: string;

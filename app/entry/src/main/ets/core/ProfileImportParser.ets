@@ -2,6 +2,7 @@ import { Sanitizer } from '../common/Sanitizer';
 import { AirportSubscriptionParser } from './AirportSubscriptionParser';
 import type {
   ClashCompatibilityPreview,
+  ClashGroupModelResult,
   ClashGroupRemapEntry,
   ParsedWsPathResult,
   QrDeepLinkUnwrapResult,
@@ -55,6 +56,8 @@ export interface ProfileImportPreview {
   maskedSubscriptionHost?: string;
   suggestedSubName?: string;
   clashCompatibility?: ClashCompatibilityPreview;
+  /** Full proxy-group model of a Clash file (names only; no address inside it is kept). */
+  clashGroupModel?: ClashGroupModelResult;
 }
 
 export interface SubscriptionUrlValidation {
@@ -847,7 +850,8 @@ export class ProfileImportParser {
       errors: errors,
       warnings: warnings,
       failureReasons: failureReasons,
-      clashCompatibility: structured.clashCompatibility
+      clashCompatibility: structured.clashCompatibility,
+      clashGroupModel: structured.clashGroupModel
     };
   }
 

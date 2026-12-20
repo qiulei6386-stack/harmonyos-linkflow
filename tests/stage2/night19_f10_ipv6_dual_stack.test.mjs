@@ -158,7 +158,7 @@ describe('Item 10: Optional IPv6 Dual-Stack (default OFF, full layer parity & ho
     assert.ok(syncRes.deferredReconnectFields.includes('ipv6_dual_stack'));
   });
 
-  it('2. Aligns sing-box TUN addresses, DNS strategy (ipv4_only vs prefer_ipv4), VpnConfigRules ::/0 route, and parity validation', () => {
+  it('2. Aligns sing-box TUN addresses, DNS strategy (TUN-only AAAA guard vs prefer_ipv4), VpnConfigRules ::/0 route, and parity validation', () => {
     const dns = ProfileConfigMod.ProfileConfigManager.createDefaultDnsPolicy();
     const smart = {
       routingPolicy: 'overseas_proxy',
@@ -182,7 +182,10 @@ describe('Item 10: Optional IPv6 Dual-Stack (default OFF, full layer parity & ho
     assert.equal(builtV4.valid, true);
     const docV4 = JSON.parse(builtV4.configJson);
     assert.deepEqual(docV4.inbounds[0].address, ['10.88.0.2/24']);
-    assert.equal(docV4.dns.strategy, 'ipv4_only', 'IPv4-only TUN MUST use dns.strategy=ipv4_only to prevent AAAA rule bypass');
+    assert.equal(docV4.dns.strategy, undefined, 'do not block node bootstrap over IPv6-only networks');
+    assert.deepEqual(docV4.dns.rules[0], {
+      inbound: [docV4.inbounds[0].tag], query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR'
+    }, 'the AAAA guard must precede all TUN routing decisions');
     assert.equal(ProfileConfigMod.ProfileConfigManager.validateIpv6Alignment(false, builtV4.configJson).valid, true);
     assert.equal(ProfileConfigMod.ProfileConfigManager.validateIpv6Alignment(true, builtV4.configJson).valid, false);
 
@@ -344,7 +347,9 @@ ${extJs}`,
 
     // Case D: Controller treats ERR_IPV6_UNSUPPORTED as non-recoverable FAILED (0 auto-retries!)
     const ctrlSrc = readEts('core/ConnectionController.ets');
-    const ctrlJs = compileMethodsToClass(ctrlSrc, 'RealCtrlIpv6Harness', ['private reconcileIntoStateMachine(']);
+    const ctrlJs = compileMethodsToClass(ctrlSrc, 'RealCtrlIpv6Harness', [
+      'private reconcileIntoStateMachine(', 'public getRuntimeIpv6CoverageState('
+    ]);
     const pCtrl = path.join(tmpDir, `f10_ctrl_${Date.now()}.mjs`);
     fs.writeFileSync(
       pCtrl,
@@ -377,13 +382,24 @@ ${ctrlJs}`,
     );
     assert.equal(retriesScheduled, 0, 'ERR_IPV6_UNSUPPORTED must not spin in auto-retry loop');
     assert.equal(ctrl.stateMachine.getState(), ProbeModels.ConnectionState.FAILED);
+    let current = eUnsup.lastSnap;
+    ctrl.probeService = { getBridge: () => ({ loadExtensionSnapshot: () => current }) };
+    assert.equal(ctrl.getRuntimeIpv6CoverageState(), 'unsupported_by_device');
+    current = { ...eUnsup.lastSnap, generation: 0 };
+    assert.equal(ctrl.getRuntimeIpv6CoverageState(), 'unknown', 'older errors cannot reject a new session');
+    current = { ...eUnsup.lastSnap, lifecycleState: ProbeModels.ExtensionLifecycleState.DESTROYED };
+    assert.equal(ctrl.getRuntimeIpv6CoverageState(), 'unknown', 'a stopped extension cannot claim a capability');
+    current = { ...eOk.lastSnap, lifecycleState: ProbeModels.ExtensionLifecycleState.ACTIVE };
+    assert.equal(ctrl.getRuntimeIpv6CoverageState(), 'enabled_attached');
+    ctrl.reattachVerificationPending = true;
+    assert.equal(ctrl.getRuntimeIpv6CoverageState(), 'unknown', 'reattach must confirm coverage first');
   });
 
   it('4. Wires SystemProbeService, FailoverSessionBlueprint, SettingsTabView, Index, and 3-locale strings without breaking default-OFF safety', () => {
     const probeSrc = readEts('services/SystemProbeService.ets');
     const settingsSrc = readEts('ui/SettingsTabView.ets');
     const indexSrc = readEts('pages/Index.ets');
-    assert.ok(probeSrc.includes('if (!isProbeSession && acceptIpv6 === true)'));
+    assert.ok(probeSrc.includes('request.acceptIpv6 = acceptIpv6Requested === true && isDefaultRoute && !isProbeSession;'));
     assert.ok(settingsSrc.includes('onToggleIpv6DualStack') && settingsSrc.includes('ipv6DualStackRenderKeys'));
     assert.ok(indexSrc.includes('handleToggleIpv6DualStack') && indexSrc.includes('getActiveSessionAcceptIpv6'));
     for (const loc of ['zh-Hans', 'zh-Hant', 'en']) {

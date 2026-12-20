@@ -61,6 +61,7 @@ import type {
   ConfigValidationResult,
   DnsPolicyConfig,
   ExtraOutboundProfileEntry,
+  Ipv6SessionPlan,
   PowerProfileMode,
   TunRuntimeConfig
 } from './ProfileConfigManager';
@@ -502,6 +503,13 @@ export class ConnectionController {
       return 'unknown';
     }
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    if (this.activeExtensionGeneration > 0 && extSnap.generation !== this.activeExtensionGeneration) {
+      return 'unknown';
+    }
+    if (extSnap.lifecycleState === ExtensionLifecycleState.ERROR &&
+      extSnap.ipv6CoverageState === 'unsupported_by_device') {
+      return 'unsupported_by_device';
+    }
     if (extSnap.lifecycleState === ExtensionLifecycleState.ACTIVE) {
       if (extSnap.ipv6CoverageState !== undefined) {
         return extSnap.ipv6CoverageState;
@@ -529,6 +537,16 @@ export class ConnectionController {
       const pid: string = this.lastExtraOutbounds[i].profile.profileId.trim();
       if (pid.length > 0 && ids.indexOf(pid) < 0) {
         ids.push(pid);
+      }
+    }
+    // Group members can be active even when they are not the primary or an app override.
+    if (this.lastClashGroupPlan !== null && this.lastClashGroupPlan !== undefined) {
+      const leaves = this.lastClashGroupPlan.leafOutbounds;
+      for (let i = 0; i < leaves.length; i++) {
+        const pid: string = leaves[i].profileId.trim();
+        if (pid.length > 0 && ids.indexOf(pid) < 0) {
+          ids.push(pid);
+        }
       }
     }
     return ids;
@@ -596,6 +614,15 @@ export class ConnectionController {
       for (let i = 0; i < this.lastExtraOutbounds.length; i++) {
         const pid: string = this.lastExtraOutbounds[i].profile.profileId;
         if (deletedProfileIds.indexOf(pid) >= 0) {
+          matched = true;
+          break;
+        }
+      }
+    }
+    if (!matched && this.lastClashGroupPlan !== null && this.lastClashGroupPlan !== undefined) {
+      const leaves = this.lastClashGroupPlan.leafOutbounds;
+      for (let i = 0; i < leaves.length; i++) {
+        if (deletedProfileIds.indexOf(leaves[i].profileId) >= 0) {
           matched = true;
           break;
         }
@@ -935,10 +962,11 @@ export class ConnectionController {
         splitBundleNames: splitBundles,
         acceptIpv6: false
       };
-      const enableDualStackIpv6: boolean = acceptIpv6 === true;
-      if (enableDualStackIpv6) {
+      // IPv6 only when the user turned it on; fixed for this connection (auto-recovery reuses it).
+      const ipv6Plan: Ipv6SessionPlan = ProfileConfigManager.planIpv6Session(acceptIpv6);
+      if (ipv6Plan.acceptIpv6) {
         tunConfig.acceptIpv6 = true;
-        tunConfig.tunIpv6AddressCidr = 'fd88:1088::2/126';
+        tunConfig.tunIpv6AddressCidr = ipv6Plan.tunIpv6AddressCidr;
       }
       const serviceBindings: Array<AppServiceNodeBinding> = splitResolution.serviceNodeBindings !== undefined
         ? splitResolution.serviceNodeBindings
@@ -972,9 +1000,7 @@ export class ConnectionController {
         activeRuleSetDir: this.rulePackManager !== null ? this.rulePackManager.getStatus().activeDirPath : '',
         serviceOutboundAssignments: outboundAssignments
       };
-      if (enableDualStackIpv6) {
-        smartRouting.enableIpv6Rules = true;
-      }
+      smartRouting.enableIpv6Rules = tunConfig.acceptIpv6 === true;
       return await this.startStage2SessionInternal(
         profile,
         dnsPolicy,
@@ -1363,6 +1389,11 @@ export class ConnectionController {
     );
   }
 
+  /** Bumps on network events, session starts and stops, and config changes such as a node switch. */
+  public getVerifyEpoch(): number {
+    return this.verifyEpoch;
+  }
+
   public invalidateInFlightVerification(reason: string): void {
     this.verifyEpoch = (this.verifyEpoch ?? 0) + 1;
     this.externalVerifyBaseline = null;
@@ -1428,7 +1459,7 @@ export class ConnectionController {
     const bridge = this.probeService.getBridge();
     const immediate: ExtensionRuntimeSnapshot = bridge.loadExtensionSnapshot();
     if (this.disposed || this.verifyEpoch !== expectedVerifyEpoch) {
-      return Promise.resolve({
+      return Promise.resolve<FreshSnapshotWaitResult>({
         ok: false,
         invalidated: true,
         timedOut: false,
@@ -1436,7 +1467,7 @@ export class ConnectionController {
       });
     }
     if (this.isSnapshotFreshForVerify(immediate, minSampleSeq, minUpdatedAtMs, expectedExtGen, expectedNetEpoch)) {
-      return Promise.resolve({
+      return Promise.resolve<FreshSnapshotWaitResult>({
         ok: true,
         invalidated: false,
         timedOut: false,

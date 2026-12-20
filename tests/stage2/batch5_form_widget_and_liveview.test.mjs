@@ -210,8 +210,9 @@ describe('Batch 5: ActiveWidgetFormRegistry & stale-safe desktop card projection
     assert.equal(lv.vpnSceneApproved, false);
     assert.equal(lv.shouldDisplayLiveView, false);
     assert.equal(lv.fallbackToStandardNotification, true);
-    assert.ok(lv.disclosureNoteZh.includes('SDK 26.0.0.105'));
-    assert.ok(lv.disclosureNoteZh.includes('不冒充'));
+    assert.match(lv.disclosureNoteZh, /不支持 VPN/);
+    assert.match(lv.disclosureNoteZh, /标准通知/);
+    assert.doesNotMatch(lv.disclosureNoteZh, /SDK|真机|验证|调试/);
   });
 });
 

@@ -39,11 +39,10 @@ export struct SettingsTabView {
   @Prop authStatusGranted: boolean = false;
   @Prop powerModeStatusText: string = '正常模式';
   @Prop notificationStatusText: string = '等待连接发布状态卡片';
-  @Prop quickSurfaceStatusText: string = '已就绪（桌面卡片/实况窗待真机验证，不可用时自动退回标准通知）';
+  @Prop quickSurfaceStatusText: string = '可在通知栏查看连接状态';
   @Prop appVersionDisplay: string = '版本未获取';
   @Prop settingsFeedbackText: string = '';
   @Prop settingsFeedbackIsError: boolean = false;
-  @Prop isDebugBuild: boolean = false;
   @Prop availableNodes: Array<StoredProfileMeta> = [];
   // Node failover card: the saved switch, ordered backups, pin, and what happened last.
   @Prop failoverEnabled: boolean = false;
@@ -98,7 +97,6 @@ export struct SettingsTabView {
   onClearTrafficHistory: () => void = () => {};
   onClearDiagnosticsLogs: () => void = () => {};
   onClearLatencyHistory: () => void = () => {};
-  onOpenDebugProbe: () => void = () => {};
 
   @State private confirmClearKind: ClearConfirmKind = '';
   @State private showPrivacyDetails: boolean = false;
@@ -304,22 +302,14 @@ export struct SettingsTabView {
   }
 
   private languageSummarySubtitle(): string {
-    if (this.languagePreference === 'zh-Hant') {
-      return '已選擇繁體中文（已同步六介面、通知與桌面卡片；系統語言自動切換待真機核驗）';
-    }
-    if (this.languagePreference === 'en') {
-      return 'English selected (all 6 screens, notifications & widget synced; OS locale change pending device test)';
-    }
-    if (this.languagePreference === 'zh-Hans') {
-      return '已固定简体中文显示，支持简体中文、繁體中文与 English 即时切换';
-    }
+    const followSystem: boolean = this.languagePreference === 'system';
     if (this.locale === 'en') {
-      return `Following system language (resolved: ${this.locale}); instant switch across 简体中文 / 繁體中文 / English`;
+      return followSystem ? 'System language · English' : 'English';
     }
     if (this.locale === 'zh-Hant') {
-      return `跟隨系統語言（目前解析：${this.locale}），支援简体中文 / 繁體中文 / English 即時切換`;
+      return followSystem ? '跟隨系統 · 繁體中文' : '繁體中文';
     }
-    return `跟随系统语言（当前解析：${this.locale}），支持简体中文 / 繁體中文 / English 即时切换`;
+    return followSystem ? '跟随系统 · 简体中文' : '简体中文';
   }
 
   private confirmClearPrompt(kind: ClearConfirmKind): string {
@@ -982,7 +972,8 @@ export struct SettingsTabView {
                     .fontSize(11).lineHeight(16).fontColor(this.palette().textMuted)
                   if (this.ipv6CoverageNote.length > 0) {
                     Text(this.ipv6CoverageNote)
-                      .fontSize(10).lineHeight(15).fontColor(this.palette().textHint)
+                      .fontSize(12).lineHeight(18).fontColor(this.palette().textSecondary)
+                      .accessibilityText(this.ipv6CoverageNote)
                   }
                 }
                 .alignItems(HorizontalAlign.Start)
@@ -991,7 +982,7 @@ export struct SettingsTabView {
                 ForEach(this.ipv6DualStackRenderKeys(), (_v6Key: string) => {
                   Toggle({ type: ToggleType.Switch, isOn: this.ipv6DualStackEnabled })
                     .selectedColor(this.palette().primaryBlue)
-                    .accessibilityText(this.t().ipv6DualStackTitle)
+                    .accessibilityText(this.t().ipv6ToggleA11y)
                     .onChange((isOn: boolean) => {
                       if (isOn !== this.ipv6DualStackEnabled) {
                         this.onToggleIpv6DualStack(isOn);
@@ -1213,19 +1204,20 @@ export struct SettingsTabView {
               })
 
               if (this.showPrivacyDetails) {
-                Column({ space: 6 }) {
+                Column({ space: 12 }) {
                   Text(this.t().settingsPermInternet)
-                    .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
+                    .fontSize(13).lineHeight(20).fontColor(this.palette().textSecondary).width('100%')
                   Text(this.t().settingsPermNetworkInfo)
-                    .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
+                    .fontSize(13).lineHeight(20).fontColor(this.palette().textSecondary).width('100%')
                   Text(this.t().settingsPermEntryQuery)
-                    .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
+                    .fontSize(13).lineHeight(20).fontColor(this.palette().textSecondary).width('100%')
                   Text(this.t().settingsPermVpnNotif)
-                    .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
+                    .fontSize(13).lineHeight(20).fontColor(this.palette().textSecondary).width('100%')
                   Text(this.t().settingsPermLocalStorage)
-                    .fontSize(11).lineHeight(17).fontColor(this.palette().textSecondary).width('100%')
-                  Text(`${this.t().settingsPrivacyDocLabel}https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/release-candidate-checklist.md`)
-                    .fontSize(11).lineHeight(17).fontWeight(FontWeight.Medium).fontColor(this.palette().glowBlue).width('100%')
+                    .fontSize(13).lineHeight(20).fontColor(this.palette().textSecondary).width('100%')
+                  Text(this.t().settingsPrivacyDocLabel)
+                    .copyOption(CopyOptions.LocalDevice)
+                    .fontSize(13).lineHeight(20).fontWeight(FontWeight.Medium).fontColor(this.palette().textPrimary).width('100%')
                 }
                 .width('100%')
                 .padding(12)
@@ -1851,34 +1843,6 @@ export struct SettingsTabView {
           .backgroundColor(this.palette().bgCardSubtle)
           .border({ width: 1, color: this.palette().borderHairline })
           .borderRadius(14)
-
-          // Isolated Debug-Only Engineering Entry (STRICTLY hidden in Release builds; target page also fail-closed)
-          if (this.isDebugBuild) {
-            Row({ space: 10 }) {
-              Column({ space: 2 }) {
-                Text('开发者调试与底层验证面板（仅 Debug 构建）')
-                  .fontSize(13).fontWeight(600).fontColor(this.palette().textSecondary)
-                Text('隔离的底层隧道、Dry-Run 与资源诊断入口，保留系统浏览器白名单保护')
-                  .fontSize(11).lineHeight(16).fontColor(this.palette().textHint)
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-              Image($r('app.media.ic_chevron_right'))
-                .width(16)
-                .height(16)
-                .objectFit(ImageFit.Contain)
-                .fillColor(this.palette().textHint)
-            }
-            .width('100%')
-            .constraintSize({ minHeight: 56 })
-            .padding(ThemeMetrics.CARD_PAD_COMPACT)
-            .backgroundColor(this.palette().bgCard)
-            .border({ width: 1, color: this.palette().borderHairline })
-            .borderRadius(14)
-            .onClick(() => {
-              this.onOpenDebugProbe();
-            })
-          }
 
           // Real Installed Version Footer (read dynamically via bundleManager, NEVER hardcoded beta string)
           Column({ space: 3 }) {

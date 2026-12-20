@@ -73,7 +73,7 @@ export class HarmonyAppVisibilityService {
   }
 
   private static resolveSelfBundle(): string {
-    let selfBundle: string = 'com.linkflow.harmonyos.probe';
+    let selfBundle: string = 'com.qiulei.linkflow';
     try {
       const selfInfo: bundleManager.BundleInfo = bundleManager.getBundleInfoForSelfSync(
         bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION

@@ -1,6 +1,6 @@
 import { Sanitizer } from './Sanitizer';
 
-export const VPN_STATE_COMMON_EVENT: string = 'com.linkflow.harmonyos.probe.VPN_STATE';
+export const VPN_STATE_COMMON_EVENT: string = 'com.qiulei.linkflow.VPN_STATE';
 
 export const VPN_EVENT_CODE_CONNECTING: number = 1;
 export const VPN_EVENT_CODE_CORE_READY: number = 2;

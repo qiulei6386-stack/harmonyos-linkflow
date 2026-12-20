@@ -648,16 +648,15 @@ describe('7. Theme Coverage, Sole Stats Entry, Back Priority, Settings Privacy/L
     }
   });
 
-  test('Traffic Card is sole stats entry, Settings has privacy/GPL/real version, Index handles onBackPress, ProbeDebugPage is fail-closed, and bundleName preserved', () => {
+  test('Traffic Card is sole stats entry, Settings has privacy/GPL/real version, Index handles onBackPress, engineering page is absent, and Beta 2 identity verified', () => {
     const homeSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'HomeTabView.ets'), 'utf8');
     const settingsSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'SettingsTabView.ets'), 'utf8');
     const indexSrc = fs.readFileSync(path.join(ETS_ROOT, 'pages', 'Index.ets'), 'utf8');
-    const probeSrc = fs.readFileSync(path.join(ETS_ROOT, 'pages', 'ProbeDebugPage.ets'), 'utf8');
     const appJsonSrc = fs.readFileSync(path.join(APP_ROOT, 'AppScope', 'app.json5'), 'utf8');
 
     assert.equal(homeSrc.includes('查看流量趋势'), false, 'Home must NOT have duplicate bottom Traffic Stats button');
     assert.equal(settingsSrc.includes('日周流量统计'), false, 'Settings must NOT duplicate Traffic Stats entry');
-    assert.equal(settingsSrc.includes('1.0.0-beta.1'), false, 'Settings must NOT hardcode beta version');
+    assert.doesNotMatch(settingsSrc, /1\.0\.0-beta\.[12]/, 'Settings must NOT hardcode beta version');
     assert.ok(settingsSrc.includes('appVersionDisplay'), 'Settings must display real installed version');
     assertLabel(settingsSrc, 'settingsPrivacyTitle', '隐私与数据控制', 'Text(this.t().settingsPrivacyTitle)');
     assertLabel(settingsSrc, 'settingsClearTrafficBtn', '清除流量与会话', 'Button(this.t().settingsClearTrafficBtn)');
@@ -666,8 +665,9 @@ describe('7. Theme Coverage, Sole Stats Entry, Back Priority, Settings Privacy/L
     assert.ok(settingsSrc.includes('GPL-3.0-or-later') && settingsSrc.includes('https://github.com/qiulei6386-stack/harmonyos-linkflow'));
 
     assert.ok(indexSrc.includes('onBackPress(): boolean'), 'Index must implement prioritized onBackPress()');
-    assert.ok(probeSrc.includes('!svc.isDebugBuild()') && probeSrc.includes('!this.debugAccessAllowed'), 'ProbeDebugPage must fail closed on Release builds');
-    assert.ok(appJsonSrc.includes('"bundleName": "com.linkflow.harmonyos.probe"'), 'Must NOT prematurely alter bundleName');
+    assert.equal(fs.existsSync(path.join(ETS_ROOT, 'pages', 'ProbeDebugPage.ets')), false);
+    assert.doesNotMatch(indexSrc + settingsSrc, /ProbeDebugPage|onOpenDebugProbe|开发者调试与底层验证面板/);
+    assert.ok(appJsonSrc.includes('"bundleName": "com.qiulei.linkflow"'), 'Must match the registered distribution bundle');
     assert.equal(fs.existsSync(path.join(REPO_ROOT, 'docs', 'package-name-migration-plan.md')), true, 'Must provide package migration plan doc');
   });
 });

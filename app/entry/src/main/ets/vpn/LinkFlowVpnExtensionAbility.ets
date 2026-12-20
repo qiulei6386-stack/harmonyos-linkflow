@@ -399,7 +399,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
 
-    const selfBundle: string = want.bundleName ?? 'com.linkflow.harmonyos.probe';
+    const selfBundle: string = want.bundleName ?? 'com.qiulei.linkflow';
     const descriptor: ValidatedVpnDescriptor = VpnConfigRules.buildProbeDescriptor(request, selfBundle);
 
     const scopedToBrowser: boolean = descriptor.trustedApplications.length === 1 &&
@@ -3203,7 +3203,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
   private publishStateEvent(code: number, note: string): void {
     try {
-      const selfBundle: string = this.context.extensionAbilityInfo?.bundleName ?? 'com.linkflow.harmonyos.probe';
+      const selfBundle: string = this.context.extensionAbilityInfo?.bundleName ?? 'com.qiulei.linkflow';
       const data: string = VpnEventProtocol.serializePayload({
         epoch: this.activeGeneration,
         requestId: this.activeRequestId,

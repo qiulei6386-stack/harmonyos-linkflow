@@ -451,6 +451,7 @@ proxy-groups:
     const idxSrc = readEts('pages/Index.ets');
     const idxJs = compileMethodsToClass(idxSrc, 'RealIdxSourceScopeHarness', [
       'private syncClashGroupsFromYaml(',
+      'private saveClashGroupsFromCandidates(',
       'private handleCommitCandidates(',
       'private handleCommitSubscription('
     ]);

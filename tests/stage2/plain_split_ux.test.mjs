@@ -19,7 +19,9 @@ let SplitTunnelStoreMod;
 let SmartRoutingRulesMod;
 let SplitPlainLanguagePresenterMod;
 
-const SELF_BUNDLE = 'com.linkflow.harmonyos.probe';
+const SELF_BUNDLE = JSON.parse(
+  fs.readFileSync(path.join(REPO_ROOT, 'app', 'AppScope', 'app.json5'), 'utf8')
+).app.bundleName;
 
 function transpileRelFile(relPath, outRoot) {
   const srcPath = path.join(ETS_ROOT, relPath);

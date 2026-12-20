@@ -98,7 +98,7 @@ export class AppVisibilityRefreshCoordinator {
     }
 
     if (this.canReuseFreshAutoResult(forceManual) && this.cachedResult !== null) {
-      return Promise.resolve({
+      return Promise.resolve<VisibilityRefreshOutcome>({
         completed: true,
         cancelled: false,
         deduplicated: true,

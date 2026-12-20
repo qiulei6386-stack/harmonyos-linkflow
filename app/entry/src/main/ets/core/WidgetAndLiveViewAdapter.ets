@@ -474,13 +474,13 @@ export class WidgetAndLiveViewAdapter {
       input.liveViewPermissionGranted &&
       sceneApproved;
 
-    let disclosure: string = '系统支持实况窗服务，但 HarmonyOS SDK 26.0.0.105 未提供 VPN 专项场景，不冒充其他业务场景，已自动保留标准通知与桌面卡片。';
+    let disclosure: string = '实况窗暂不支持 VPN，可使用标准通知。';
     if (!input.liveViewApiAvailable) {
-      disclosure = '当前系统或设备未提供实况窗接口，已自动降级为标准通知栏卡片与桌面卡片。';
+      disclosure = '当前设备不支持实况窗，可使用标准通知。';
     } else if (!input.liveViewPermissionGranted) {
-      disclosure = '系统实况窗开关未开启或未授权，已自动保留标准通知、桌面卡片与应用内控制入口。';
+      disclosure = '实况窗未开启，可使用标准通知。';
     } else if (sceneApproved) {
-      disclosure = '实况窗已启用（需在真机验证实际展示与更新）。';
+      disclosure = '连接时可在实况窗查看状态。';
     }
 
     return {
@@ -503,8 +503,8 @@ export class WidgetAndLiveViewAdapter {
     cap: QuickSurfaceCapabilityState
   ): string {
     const formPart: string = cap.formKitAvailable
-      ? (cap.activeFormCount > 0 ? `桌面卡片已添加 ${cap.activeFormCount} 张（事件驱动同步）` : '桌面卡片已声明就绪（长按桌面添加）')
-      : '桌面卡片待真机支持验证';
+      ? (cap.activeFormCount > 0 ? `桌面卡片已添加 ${cap.activeFormCount} 张` : '长按桌面可添加卡片')
+      : '当前无法使用桌面卡片';
     return `${widget.statusText} · ${formPart} · ${liveView.disclosureNoteZh}`;
   }
 }

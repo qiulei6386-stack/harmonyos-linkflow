@@ -258,6 +258,26 @@ export class NodeFailoverSettingsStore {
     return this.commit(next);
   }
 
+  /**
+   * Replaces the backup list in the given order (e.g. a Clash fallback group), each node once, capped.
+   * The on/off switch is never turned on here; an empty list turns it off, as removing the last one does.
+   */
+  public replaceCandidates(profileIds: Array<string>): NodeFailoverSaveResult {
+    const clean: Array<string> = [];
+    for (let i = 0; i < profileIds.length && clean.length < FAILOVER_MAX_CANDIDATES; i++) {
+      const id: string = profileIds[i].trim();
+      if (id.length > 0 && clean.indexOf(id) < 0) {
+        clean.push(id);
+      }
+    }
+    const next: NodeFailoverSettings = NodeFailoverPolicy.copySettings(this.settings);
+    next.candidateProfileIds = clean;
+    if (clean.length === 0) {
+      next.enabled = false;
+    }
+    return this.commit(next);
+  }
+
   /** Drops backups whose node was deleted. Nothing is written when nothing changes. */
   public pruneMissing(existingProfileIds: Array<string>): NodeFailoverSaveResult {
     const kept: Array<string> = this.settings.candidateProfileIds.filter(

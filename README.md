@@ -1,16 +1,18 @@
-# harmonyos-linkflow (LinkFlow)
+# LinkFlow · HarmonyOS 原生网络连接客户端
 
-**LinkFlow** 是面向 **HarmonyOS 7.0（API 26）** 的原生 ArkTS/ArkUI Stage 网络连接客户端，采用 **路线 A（`sing-box v1.14.9` + 内置 gVisor TUN，GPL-3.0-or-later）** 与已验证的 `ohos-go`（`19667c7`）FD 泄漏补丁 overlay。
+LinkFlow 使用 ArkTS、ArkUI 和 `sing-box v1.14.9`，面向 HarmonyOS 7.0（API 26）手机。网络核心使用 gVisor TUN 和带有文件描述符（FD）释放修复的 `ohos-go` 工具链。
 
-应用已由阶段一/阶段二工程探针正式转向**可日常使用的第一版正式客户端**，保留深色石墨与科技蓝视觉体系、四标签导航（`首页` / `配置` / `分流` / `设置`）与六大真实功能界面，并将原有探针 / Dry-Run / FD 工程控制台隔离至仅 Debug 构建可见的 `pages/ProbeDebugPage`。
+**当前开发版为 `1.0.0-beta.2`（`1000101`），尚未公开发布。** 新包名 `com.qiulei.linkflow` 已登记。它可与原调试版 `com.linkflow.harmonyos.probe` 并排安装，不覆盖旧版，也不会自动继承节点、设置或 VPN 授权。桌面名称为 **LinkFlow**。需要保留旧配置时，使用与已安装应用包名和签名一致的本地升级包。仓库不提供节点或订阅。
 
-## 核心能力（v1.0.0-beta.1）
+[Beta 2 合并与验证记录](docs/beta2-integration-verification.md) · [隐私政策草稿](docs/privacy-policy-draft.md) · [两版并存与数据说明](docs/package-name-migration-plan.md) · [发布检查清单](docs/release-candidate-checklist.md)
 
-- **正式客户端主流程**：桌面名称 `LinkFlow`、正式深色石墨科技蓝图标与启动页、全中文界面、首次启动空态引导。
-- **多方式配置导入与密钥库保护**：支持单条 VLESS REALITY / VLESS TLS / Trojan / Shadowsocks / Hysteria2 链接、已下载的离线明文或 Base64 订阅正文、以及用户主动触发的 HTTPS 订阅地址（拒绝 HTTP / 内嵌账号密码 / 静默跳转）导入；支持校验预览、去重、重命名、搜索、排序、手动更新与删除；**节点凭据与可选保存的订阅地址仅存入 HarmonyOS `@kit.AssetStoreKit` 平台安全存储，失败时严格 fail-closed，绝不退回明文存储，不自动读取剪贴板、不内置节点**。
-- **六大原生界面**：首页（七态一键连接圆钮 + 真实连接时长 + 实时收发 + 低功耗开关）、连接配置、应用分流、日周流量统计（Canvas 双曲线趋势图 + 真实会话历史）、后台与省电、诊断日志（四类过滤 + 自动脱敏匿名导出）。
-- **独立 VPN 扩展与保守分流安全边界**：核心运行在独立 `LinkFlowVpnExtensionAbility` 进程；初始默认保守范围为“仅所选应用 · 华为系统浏览器”；支持仅所选 / 绕过所选 / 全量模式，扩大作用范围需用户明确确认与授权，白名单无效或为空时拒绝连接（严禁静默转全局）；切节点前预校验并在失败时自动回滚；隔离的工程探针继续保持仅系统浏览器保护。
-- **稳定性与低功耗保障**：内置第四轮边界修复（离线/切网/停核关闭归因精确统计、登记序号与清扫原子化防漏扫、异步 L3 重建超时后防过期回写 ACTIVE、L4 `-2005` 终止态禁在线重试、跨进程代次与物理网络代次绑定核验、锁屏持续传输停止后事件驱动降档至 `SCREEN_OFF_IDLE`）。
+## 主要功能
+
+- **智能分流**　打开后，出境易、卓易通和华为浏览器按网站规则选择直连或经节点转发。宿主内其他应用的后台请求也可能纳入处理。可在高级设置中调整应用范围、网站规则和指定节点。
+- **导入配置**　支持扫码、粘贴、文件和 HTTPS 订阅。可导入 VLESS REALITY、VLESS TLS、Trojan、Shadowsocks、Hysteria2 等配置。Clash 策略组的支持范围和限制见[功能进度](docs/daily-features-progress.md)。
+- **选择节点与恢复**　可主动测速、按组优选、设置备用节点。IPv6 双栈默认关闭。更改后请在下次连接时核对生效范围。
+- **状态与省电**　首页显示连接、流量和验证状态，设置中可调整低功耗模式、网络切换恢复及通知。保留连接检查和脱敏诊断，移除工程调试页。
+- **本机数据**　保存的凭据由 HarmonyOS Asset 保护。连接时私有目录会暂存运行配置，正常读取后清理。订阅地址默认不保存，自动检查需手动开启。
 
 ## 产品改进
 
@@ -20,13 +22,13 @@
 
 | 目录 / 文件 | 用途 |
 | --- | --- |
-| [app/](app/) | HarmonyOS 7.0 (API 26) 原生 ArkTS/ArkUI Stage 客户端工程（`pages/Index.ets` 为正式入口，`pages/ProbeDebugPage.ets` 为隔离调试页） |
+| [app/](app/) | HarmonyOS 7.0 (API 26) 原生 ArkTS/ArkUI Stage 客户端工程（`pages/Index.ets` 为正式入口） |
 | [core/linkflow-singbox/](core/linkflow-singbox/) | Go 网络核心封装层、C-ABI 导出接口、`sing-box v1.14.9` 集成与连接生命周期回收 |
 | [third_party/](third_party/) | 锁定版本清单（`sing-box-lock.json`）及 `ohos-go` 19667c7 FD 泄漏修复补丁 |
 | [scripts/](scripts/) | ARM64 `libsingbox.so` 交叉构建脚本、`ohos-go` overlay 校验、ELF TLSDESC 检查与阶段静态验证脚本 |
 | [design/](design/) | 深色石墨 + 科技蓝六界面设计稿与 UI Token 规范 |
-| [docs/](docs/) | 需求基线、后台保活与省电研究、稳定性验收标准、第一版客户端构建与真机验证手册 |
-| [tests/](tests/) | Node.js 单元测试、Go 竞态回归测试及第一/二/三轮脱敏真机归档证据 |
+| [docs/](docs/) | 需求基线、后台保活与省电研究、稳定性验收标准、客户端构建与真机验证手册 |
+| [tests/](tests/) | Node.js 单元测试、Go 竞态回归测试及历轮脱敏真机验证记录 |
 
 ## 构建与本地测试
 
@@ -37,28 +39,26 @@
 python3 scripts/verify_stage1.py
 python3 scripts/verify_stage2.py
 
-# Node.js 逻辑回归（阶段一、阶段二、Round 3/4 恢复时序、正式客户端数据与安全存储）
-node --test tests/stage1/stage1_logic.test.mjs
-node --test tests/stage2/stage2_core.test.mjs
-node --test tests/stage2/client_v1.test.mjs
+# Node.js 回归套件与第三轮恢复时序复现
+node --test tests/stage1/*.test.mjs tests/stage2/*.test.mjs
 node tests/stage2/2026-12-18-round3/recovery-timing-repro.mjs --check
 
 # Go 核心竞态回归（关闭归因、并发清扫、锁屏降档与资源回收）
-cd core/linkflow-singbox && go vet ./... && go test -count=1 -race ./...
+(cd core/linkflow-singbox && go vet ./... && go test -count=1 -race ./...)
 ```
 
 ### 2. HarmonyOS ARM64 `libsingbox.so` 构建与 DevEco Studio 编译
 
-详见 [docs/client-v1-build-and-verification.md](docs/client-v1-build-and-verification.md) 与 [docs/stage2-architecture-and-toolchain.md](docs/stage2-architecture-and-toolchain.md)：
+参考[构建与真机验证手册](docs/client-v1-build-and-verification.md)、[工具链说明](docs/stage2-architecture-and-toolchain.md)和[无签名构建与回退手册](docs/unsigned-hap-build-and-upgrade.md)。
 
-1. 使用已锁定的 `ohos-go` 补丁 overlay 运行 `scripts/build_libsingbox_ohos.sh` 生成 `arm64-v8a/libsingbox.so` 并通过 `scripts/verify_tlsdesc_elf.py` 校验。
-2. 在 **DevEco Studio 26.0.0 Release** 打开 `app/`，于本地配置签名（**严禁将签名配置、证书或密钥提交入库**；`app.json5` 保留 `bundleName: "com.linkflow.harmonyos.probe"` 以兼容现有本地调试签名）。
-3. 构建并安装到 HarmonyOS 7.0（API 26）真机，按 [docs/client-v1-build-and-verification.md](docs/client-v1-build-and-verification.md) 完成真机验收。
+1. 按锁定版本运行 `scripts/build_libsingbox_ohos.sh`，生成 ARM64 `libsingbox.so` 并通过 ELF 校验。
+2. 在 DevEco Studio 26.0.0 Release 打开 `app/`。真机调试时，使用与 `com.qiulei.linkflow` 和目标设备匹配的本机签名配置。
+3. 在应用详情中确认版本为 `1.0.0-beta.2`，按手册验证。历史真机数据仅供回归对照，不能代替当前版本测量。
 
 ## 分支与许可证
 
-- **开发分支**：所有日常开发与提交均在 `develop` 完成，不修改 `main`，不强制推送。
-- **开源许可证**：项目采用 [GPL-3.0-or-later](LICENSE)，第三方组件归属见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 日常开发在 `develop` 进行。`main` 提供项目介绍。
+- 项目采用 [GPL-3.0-or-later](LICENSE)，第三方组件归属见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 提交前安全卫生检查
 

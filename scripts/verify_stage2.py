@@ -465,8 +465,14 @@ def main() -> int:
         errors.append("module.json5 must NOT declare privileged/restricted bundle-list permissions")
 
     probe_debug_page = ENTRY_DIR / "src" / "main" / "ets" / "pages" / "ProbeDebugPage.ets"
-    if not probe_debug_page.is_file():
-        errors.append("Missing isolated debug-only ProbeDebugPage.ets")
+    if probe_debug_page.exists():
+        errors.append("Engineering page must not be included in the app source")
+    routes = ENTRY_DIR / "src" / "main" / "resources" / "base" / "profile" / "main_pages.json"
+    if "pages/ProbeDebugPage" in json.loads(routes.read_text(encoding="utf-8"))["src"]:
+        errors.append("Engineering page must not be registered")
+    for source in (ENTRY_DIR / "src" / "main" / "ets").rglob("*.ets"):
+        if re.search(r"ProbeDebugPage|onOpenDebugProbe|isDebugBuild", source.read_text(encoding="utf-8")):
+            errors.append(f"Obsolete engineering UI reference in {source.name}")
 
     app_strings = json.loads((APP_DIR / "AppScope" / "resources" / "base" / "element" / "string.json").read_text(encoding="utf-8"))
     app_name_entries = [s.get("value") for s in app_strings.get("string", []) if s.get("name") == "app_name"]

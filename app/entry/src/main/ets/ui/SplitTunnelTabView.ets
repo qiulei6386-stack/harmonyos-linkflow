@@ -19,6 +19,8 @@ import type {
 import type { ProbedAppPresenceItem, VisibilityEntryStatus } from '../core/HarmonyNativeAppProbeCatalog';
 import type { RulePackStatus } from '../core/RulePackManager';
 import type { RulePackDiffPreview } from '../core/RulePackUpdateCoordinator';
+import { RulePackUpdate } from '../core/RulePackUpdate';
+import type { RulePackPublisher } from '../core/RulePackUpdate';
 import { NodePickerModel, NODE_PICKER_ALL_SOURCES } from '../core/NodePickerModel';
 import type {
   NodePickerRow,
@@ -256,6 +258,20 @@ export struct SplitTunnelTabView {
   @Prop pendingRulePackPreview: RulePackDiffPreview | null = null;
   @Prop rulePackFeedbackText: string = '';
   @Prop rulePackFeedbackIsError: boolean = false;
+  @Prop rulePackPublishers: Array<RulePackPublisher> = [];
+  @Prop rulePackPreviewLines: Array<string> = [];
+  @Prop rulePackPreviewReady: boolean = false;
+  @Prop rulePackBusy: boolean = false;
+  @Prop rulePackUpdateMessage: string = '';
+  @Prop rulePackUpdateMessageIsError: boolean = false;
+  /** Rules are replaced only while no session runs. */
+  @Prop rulePackSessionActive: boolean = false;
+  @State private rpLegacyExpanded: boolean = false;
+  @State private rpAddExpanded: boolean = false;
+  @State private rpAddName: string = '';
+  @State private rpAddKey: string = '';
+  @State private rpAddUrl: string = '';
+  @State private rpAddAlgorithm: string = 'ed25519';
   @Prop api26DisclosureText: string = '';
   @Prop feedbackMessage: string = '';
   @Prop feedbackIsError: boolean = false;
@@ -347,6 +363,12 @@ export struct SplitTunnelTabView {
   onCancelRulePackPreview: () => void = () => {};
   onRollbackRulePack: () => void = () => {};
   onResetRulePackBaseline: () => void = () => {};
+  onImportRulePackFile: () => void = () => {};
+  onCheckRulePackUpdate: (keyId: string) => void = () => {};
+  onApplyRulePackPreview: () => void = () => {};
+  onDiscardRulePackPreview: () => void = () => {};
+  onAddRulePackPublisher: (name: string, algorithm: string, publicKeyBase64: string, updateUrl: string) => void = () => {};
+  onRemoveRulePackPublisher: (keyId: string) => void = () => {};
   onCatalogQueryChanged: (query: string, category: string) => void = () => {};
   onEnableReferenceIdentity: (stableId: string) => void = () => {};
   onProbeSingleNativeApp: (stableId: string) => void = () => {};
@@ -444,6 +466,11 @@ export struct SplitTunnelTabView {
   }
 
   aboutToDisappear(): void {
+    this.rpAddName = '';
+    this.rpAddKey = '';
+    this.rpAddUrl = '';
+    this.rpAddExpanded = false;
+    this.rpLegacyExpanded = false;
     this.routeCheckDomainInput = '';
     this.routeCheckAppQuery = '';
     this.routeCheckResult = null;
@@ -1989,6 +2016,271 @@ export struct SplitTunnelTabView {
     }
   }
 
+  private canStartRulePackOperation(): boolean {
+    return !this.rulePackBusy && !this.rulePackImporting && !this.rulePackPreviewReady &&
+      this.pendingRulePackPreview === null;
+  }
+
+  // Independent rule pack update: trusted publishers, import from a file, check a trusted address,
+  // preview, then apply while disconnected. Nothing here requests or imports anything without a tap.
+  @Builder
+  private buildRulePackUpdateSection() {
+    Column({ space: 8 }) {
+      Text(this.t().rulePackUpdateIntro)
+        .fontSize(11)
+        .lineHeight(16)
+        .fontColor(this.palette().textSecondary)
+        .width('100%')
+
+      Text(this.t().rulePackPublishersTitle)
+        .fontSize(12)
+        .fontWeight(600)
+        .fontColor(this.palette().textPrimary)
+        .width('100%')
+
+      if (this.rulePackPublishers.length === 0) {
+        Text(this.t().rulePackNoPublisher)
+          .fontSize(11)
+          .lineHeight(16)
+          .fontColor(this.palette().warnAmber)
+          .width('100%')
+      }
+
+      ForEach(this.rulePackPublishers, (p: RulePackPublisher) => {
+        Column({ space: 6 }) {
+          Text(LocaleManager.fillTemplate(
+            this.t().rulePackPublisherLine,
+            ['name', 'key', 'host'],
+            [p.name, p.keyId, p.updateUrl.length > 0 ? RulePackUpdate.maskUrlHost(p.updateUrl) : this.t().rulePackPublisherNoUrl]
+          ))
+            .fontSize(11)
+            .lineHeight(16)
+            .fontColor(this.palette().textSecondary)
+            .width('100%')
+          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End, alignItems: ItemAlign.Center }) {
+            if (p.updateUrl.length > 0) {
+              Button(this.t().rulePackCheckUpdate)
+                .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                .fontSize(11)
+                .fontColor(this.palette().glowBlue)
+                .backgroundColor(this.palette().activeBlueBg)
+                .borderRadius(ThemeMetrics.PILL_RADIUS)
+                .margin({ right: 8, bottom: 4 })
+                .enabled(this.canStartRulePackOperation())
+                .accessibilityText(LocaleManager.fillTemplate(
+                  this.t().rulePackCheckUpdateA11y,
+                  ['host'],
+                  [RulePackUpdate.maskUrlHost(p.updateUrl)]
+                ))
+                .onClick(() => {
+                  this.onCheckRulePackUpdate(p.keyId);
+                })
+            }
+            Button(this.t().rulePackRemovePublisher)
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+              .fontSize(11)
+              .fontColor(this.palette().errorRed)
+              .backgroundColor(this.palette().errorBg)
+              .borderRadius(ThemeMetrics.PILL_RADIUS)
+              .margin({ bottom: 4 })
+              .enabled(this.canStartRulePackOperation())
+              .accessibilityText(`${this.t().rulePackRemovePublisher} ${p.name}`)
+              .onClick(() => {
+                this.onRemoveRulePackPublisher(p.keyId);
+              })
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding(10)
+        .backgroundColor(this.palette().bgCardSubtle)
+        .borderRadius(ThemeMetrics.INNER_RADIUS)
+      }, (p: RulePackPublisher) => p.keyId)
+
+      Button(this.rpAddExpanded ? `${this.t().rulePackAddPublisher} ▴` : `${this.t().rulePackAddPublisher} ▾`)
+        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+        .width('100%')
+        .fontSize(11)
+        .fontColor(this.palette().textSecondary)
+        .backgroundColor(this.palette().bgElevated)
+        .borderRadius(ThemeMetrics.INNER_RADIUS)
+        .accessibilityText(this.t().rulePackAddPublisher)
+        .onClick(() => {
+          this.rpAddExpanded = !this.rpAddExpanded;
+        })
+
+      if (this.rpAddExpanded) {
+        Column({ space: 6 }) {
+          TextInput({ text: this.rpAddName, placeholder: this.t().rulePackAddName })
+            .width('100%')
+            .height(ThemeMetrics.TOUCH_MIN)
+            .fontSize(12)
+            .maxLength(40)
+            .fontColor(this.palette().textPrimary)
+            .placeholderColor(this.palette().textHint)
+            .backgroundColor(this.palette().bgInput)
+            .border({ width: 1, color: this.palette().borderSubtle })
+            .borderRadius(ThemeMetrics.INNER_RADIUS)
+            .accessibilityText(this.t().rulePackAddName)
+            .onChange((val: string) => {
+              this.rpAddName = val;
+            })
+          Row({ space: 8 }) {
+            Button(this.rpAddAlgorithm === 'ed25519' ? '✓ Ed25519' : 'Ed25519')
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+              .layoutWeight(1)
+              .fontSize(11)
+              .fontColor(this.rpAddAlgorithm === 'ed25519' ? this.palette().glowBlue : this.palette().textSecondary)
+              .backgroundColor(this.rpAddAlgorithm === 'ed25519' ? this.palette().activeBlueBg : this.palette().bgCard)
+              .borderRadius(ThemeMetrics.INNER_RADIUS)
+              .onClick(() => {
+                this.rpAddAlgorithm = 'ed25519';
+              })
+            Button(this.rpAddAlgorithm === 'ecdsa-p256-sha256' ? '✓ ECDSA P-256' : 'ECDSA P-256')
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+              .layoutWeight(1)
+              .fontSize(11)
+              .fontColor(this.rpAddAlgorithm === 'ecdsa-p256-sha256' ? this.palette().glowBlue : this.palette().textSecondary)
+              .backgroundColor(this.rpAddAlgorithm === 'ecdsa-p256-sha256' ? this.palette().activeBlueBg : this.palette().bgCard)
+              .borderRadius(ThemeMetrics.INNER_RADIUS)
+              .onClick(() => {
+                this.rpAddAlgorithm = 'ecdsa-p256-sha256';
+              })
+          }
+          .width('100%')
+          TextArea({ text: this.rpAddKey, placeholder: this.t().rulePackAddKey })
+            .width('100%')
+            .height(88)
+            .fontSize(11)
+            .fontColor(this.palette().textPrimary)
+            .placeholderColor(this.palette().textHint)
+            .backgroundColor(this.palette().bgInput)
+            .border({ width: 1, color: this.palette().borderSubtle })
+            .borderRadius(ThemeMetrics.INNER_RADIUS)
+            .accessibilityText(this.t().rulePackAddKey)
+            .onChange((val: string) => {
+              this.rpAddKey = val;
+            })
+          TextInput({ text: this.rpAddUrl, placeholder: this.t().rulePackAddUrl })
+            .width('100%')
+            .height(ThemeMetrics.TOUCH_MIN)
+            .fontSize(12)
+            .fontColor(this.palette().textPrimary)
+            .placeholderColor(this.palette().textHint)
+            .backgroundColor(this.palette().bgInput)
+            .border({ width: 1, color: this.palette().borderSubtle })
+            .borderRadius(ThemeMetrics.INNER_RADIUS)
+            .accessibilityText(this.t().rulePackAddUrl)
+            .onChange((val: string) => {
+              this.rpAddUrl = val;
+            })
+          Button(this.t().rulePackAddConfirm)
+            .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+            .width('100%')
+            .fontSize(12)
+            .fontWeight(600)
+            .fontColor(this.palette().glowBlue)
+            .backgroundColor(this.palette().activeBlueBg)
+            .borderRadius(ThemeMetrics.INNER_RADIUS)
+            .enabled(this.canStartRulePackOperation() && this.rpAddName.trim().length > 0 && this.rpAddKey.trim().length > 0)
+            .accessibilityText(this.t().rulePackAddConfirm)
+            .onClick(() => {
+              this.onAddRulePackPublisher(this.rpAddName, this.rpAddAlgorithm, this.rpAddKey, this.rpAddUrl);
+            })
+        }
+        .width('100%')
+      }
+
+      Button(this.t().rulePackImportFile)
+        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+        .width('100%')
+        .fontSize(12)
+        .fontWeight(600)
+        .fontColor(this.palette().glowBlue)
+        .backgroundColor(this.palette().activeBlueBg)
+        .borderRadius(ThemeMetrics.INNER_RADIUS)
+        .enabled(this.canStartRulePackOperation() && this.rulePackPublishers.length > 0)
+        .accessibilityText(`${this.t().rulePackImportFile}. ${this.t().rulePackImportHint}`)
+        .onClick(() => {
+          this.onImportRulePackFile();
+        })
+      Text(this.t().rulePackImportHint)
+        .fontSize(10)
+        .lineHeight(15)
+        .fontColor(this.palette().textHint)
+        .width('100%')
+
+      if (this.rulePackPreviewReady) {
+        Column({ space: 6 }) {
+          Text(this.t().rulePackPreviewTitle)
+            .fontSize(12)
+            .fontWeight(600)
+            .fontColor(this.palette().textPrimary)
+            .width('100%')
+          ForEach(this.rulePackPreviewLines, (line: string) => {
+            Text(line)
+              .fontSize(11)
+              .lineHeight(16)
+              .fontColor(this.palette().textSecondary)
+              .width('100%')
+          }, (line: string, idx: number) => `${idx}:${line}`)
+          if (this.rulePackSessionActive) {
+            Text(this.t().rulePackNeedDisconnect)
+              .fontSize(11)
+              .lineHeight(16)
+              .fontColor(this.palette().warnAmber)
+              .width('100%')
+          }
+          Row({ space: 8 }) {
+            Button(this.t().rulePackApply)
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+              .layoutWeight(1)
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(this.palette().successGreen)
+              .backgroundColor(this.palette().successBg)
+              .borderRadius(ThemeMetrics.INNER_RADIUS)
+              .enabled(!this.rulePackSessionActive && !this.rulePackBusy && !this.rulePackImporting &&
+                this.pendingRulePackPreview === null)
+              .accessibilityText(this.rulePackSessionActive
+                ? `${this.t().rulePackApply}. ${this.t().rulePackNeedDisconnect}`
+                : `${this.t().rulePackApply}. ${this.t().rulePackPreviewEffect}`)
+              .onClick(() => {
+                this.onApplyRulePackPreview();
+              })
+            Button(this.t().rulePackDiscard)
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+              .layoutWeight(1)
+              .fontSize(12)
+              .fontColor(this.palette().textSecondary)
+              .backgroundColor(this.palette().bgElevated)
+              .borderRadius(ThemeMetrics.INNER_RADIUS)
+              .accessibilityText(this.t().rulePackDiscard)
+              .onClick(() => {
+                this.onDiscardRulePackPreview();
+              })
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding(10)
+        .backgroundColor(this.palette().bgCardSubtle)
+        .border({ width: 1, color: this.palette().primaryBlue })
+        .borderRadius(ThemeMetrics.INNER_RADIUS)
+      }
+
+      if (this.rulePackUpdateMessage.length > 0) {
+        Text(this.rulePackUpdateMessage)
+          .fontSize(11)
+          .lineHeight(16)
+          .fontColor(this.rulePackUpdateMessageIsError ? this.palette().errorRed : this.palette().successGreen)
+          .width('100%')
+          .accessibilityText(this.rulePackUpdateMessage)
+      }
+    }
+    .width('100%')
+  }
+
   /**
    * Renders the capability-gated 3-option picker for a single app:
    * ONLY 「自动选择（推荐）」「总是用 VPN」「不用 VPN」 + 1 concrete effect line each.
@@ -3229,12 +3521,6 @@ export struct SplitTunnelTabView {
               .fontColor(this.palette().textHint)
               .width('100%')
 
-            Text(this.t().rulePackRemoteUnconfigured)
-              .fontSize(10)
-              .fontColor(this.palette().textMuted)
-              .lineHeight(15)
-              .width('100%')
-
             if (this.rulePackStatus.lastOperationNote.length > 0) {
               Text(this.rulePackStatus.lastOperationNote)
                 .fontSize(10)
@@ -3253,17 +3539,37 @@ export struct SplitTunnelTabView {
                 .borderRadius(8)
             }
 
-            Button(this.rulePackImporting ? this.t().rulePackImportingBtn : this.t().rulePackImportLocalBtn)
+            this.buildRulePackUpdateSection()
+
+            Button(this.rpLegacyExpanded ? `${this.t().rulePackLegacyTitle} ▴` : `${this.t().rulePackLegacyTitle} ▾`)
               .width('100%')
-              .constraintSize({ minHeight: 42 })
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
               .fontSize(12)
-              .fontWeight(600)
-              .fontColor(this.palette().glowBlue)
-              .backgroundColor(this.palette().activeBlueBg)
-              .border({ width: 1, color: this.palette().borderSubtle })
-              .borderRadius(10)
-              .enabled(!this.rulePackImporting)
-              .onClick(() => { this.onImportLocalRulePack(); })
+              .fontColor(this.palette().textSecondary)
+              .backgroundColor(this.palette().bgElevated)
+              .borderRadius(ThemeMetrics.INNER_RADIUS)
+              .accessibilityText(this.t().rulePackLegacyTitle)
+              .enabled(this.canStartRulePackOperation())
+              .onClick(() => { this.rpLegacyExpanded = !this.rpLegacyExpanded; })
+
+            if (this.rpLegacyExpanded || this.pendingRulePackPreview !== null || this.rulePackImporting) {
+              Text(this.t().rulePackRemoteUnconfigured)
+                .fontSize(12)
+                .fontColor(this.palette().warnAmber)
+                .lineHeight(18)
+                .width('100%')
+              Button(this.rulePackImporting ? this.t().rulePackImportingBtn : this.t().rulePackImportLocalBtn)
+                .width('100%')
+                .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                .fontSize(12)
+                .fontWeight(600)
+                .fontColor(this.palette().glowBlue)
+                .backgroundColor(this.palette().activeBlueBg)
+                .border({ width: 1, color: this.palette().borderSubtle })
+                .borderRadius(10)
+                .enabled(this.canStartRulePackOperation())
+                .onClick(() => { this.onImportLocalRulePack(); })
+            }
 
             if (this.pendingRulePackPreview !== null) {
               Column({ space: 6 }) {
@@ -3334,7 +3640,7 @@ export struct SplitTunnelTabView {
                     .fontColor(this.palette().warnAmber)
                     .width('100%')
                 }
-                if (this.pendingRulePackPreview.requiresReconnectToApply) {
+                if (this.rulePackSessionActive) {
                   Text(this.t().rulePackReconnectNeededNote)
                     .fontSize(10)
                     .fontColor(this.palette().glowBlue)
@@ -3358,6 +3664,8 @@ export struct SplitTunnelTabView {
                     .backgroundColor(this.palette().primaryBlue)
                     .borderRadius(8)
                     .layoutWeight(1)
+                    .enabled(!this.rulePackSessionActive && !this.rulePackImporting && !this.rulePackBusy &&
+                      !this.rulePackPreviewReady)
                     .onClick(() => { this.onConfirmRulePackUpdate(); })
                 }
                 .width('100%')
@@ -3369,16 +3677,25 @@ export struct SplitTunnelTabView {
               .borderRadius(10)
             }
 
+            if (this.rulePackSessionActive && !this.rulePackPreviewReady && this.pendingRulePackPreview === null) {
+              Text(this.t().rulePackNeedDisconnect)
+                .fontSize(11)
+                .fontColor(this.palette().warnAmber)
+                .lineHeight(16)
+                .width('100%')
+            }
             Row({ space: 8 }) {
               if (this.rulePackStatus.hasRollbackBackup) {
-                Button(`回退 v${this.rulePackStatus.backupVersion}`)
+                Button(this.t().rulePackRollback.replace('{ver}', this.rulePackStatus.backupVersion))
                   .constraintSize({ minHeight: 40 }).fontSize(11).fontColor(this.palette().warnAmber)
                   .backgroundColor(this.palette().warnBg).borderRadius(8).layoutWeight(1)
+                  .enabled(!this.rulePackSessionActive && this.canStartRulePackOperation())
                   .onClick(() => { this.onRollbackRulePack(); })
               }
-              Button('校验并恢复内置离线基线')
+              Button(this.t().rulePackRestoreBuiltin)
                 .constraintSize({ minHeight: 40 }).fontSize(11).fontColor(this.palette().textSecondary)
                 .backgroundColor(this.palette().bgElevated).borderRadius(8).layoutWeight(1)
+                .enabled(!this.rulePackSessionActive && this.canStartRulePackOperation())
                 .onClick(() => { this.onResetRulePackBaseline(); })
             }
             .width('100%')

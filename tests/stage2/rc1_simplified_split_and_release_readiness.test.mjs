@@ -3,9 +3,9 @@
 //             honest detail disclosures, clear mode phrasing, unified Home/SplitTunnel accessibility copy, zero jargon).
 // - Pillar 2: Smart split-tunnel routing (domains/DNS/IPv6/LAN/per-app dedicated nodes/specificity/rollback/restart),
 //             duplicate-scan coalescing (15s auto cooldown + genuine foreground invalidation), honest not_found wording.
-// - Pillar 3: Formal UI cleanup (zero dev/probe/beta tone), Debug-only ProbeDebugPage, real bundleManager version read
+// - Pillar 3: Formal UI cleanup (zero dev/probe/beta tone), no engineering page, real bundleManager version read
 //             with fail-safe '版本未获取' (never hardcoded '1.0.0'), Privacy/Permission disclosure matching module.json5,
-//             exact third_party/licenses/ paths, untouched bundleName/versionName, and RC checklist doc.
+//             exact third_party/licenses/ paths, verified test distribution bundleName/versionName, and RC checklist doc.
 // - Pillar 4: ui_vpn_control.json single-write sync to CONNECTED (zero redundant writes, refuses STOP/error/stale gen),
 //             NO_VPN stale control cleanup, screen-off timer stop & idle allocation guards, and updated acceptance plan.
 import { describe, it, before, after } from 'node:test';
@@ -657,7 +657,15 @@ describe('Pillar 3: Formal UI Cleanup, Real Version Read, Privacy/License Paths 
     const homeSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'HomeTabView.ets'), 'utf8');
     const profilesSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'ProfilesTabView.ets'), 'utf8');
     assertLabel(homeSrc, 'homeVerifyAction', '检查连接', 'Button(this.t().homeVerifyAction)');
-    assertLabel(profilesSrc, 'profilesBatchTestAction', '批量测速', 'Button(this.batchLatencyRunning ? this.t().profilesBatchTestCancel : this.t().profilesBatchTestAction)');
+    const batchToggle = 'Button(this.batchLatencyRunning && !this.smartPickRunning ? this.t().profilesBatchTestCancel : this.t().profilesBatchTestAction)';
+    assertLabel(profilesSrc, 'profilesBatchTestAction', '批量测速', batchToggle);
+    assertLabel(profilesSrc, 'profilesBatchTestCancel', '停止测速', batchToggle);
+    const batchButton = profilesSrc.slice(profilesSrc.indexOf(batchToggle), profilesSrc.indexOf('Button(this.smartPickRunning ?', profilesSrc.indexOf(batchToggle)));
+    assert.ok(batchButton.includes('.enabled(!this.smartPickRunning &&'), 'Speed checks must not interrupt smart selection');
+    assert.ok(batchButton.includes('this.onStartBatchLatencyTest(this.getCurrentVisibleProfileIds(), this.t().profilesTestFilteredScope)'));
+    assert.ok(batchButton.includes('this.onCancelBatchLatencyTest()'));
+    const localizedUi = fs.readFileSync(path.join(ETS_ROOT, 'core', 'LocaleManager.ets'), 'utf8');
+    assert.doesNotMatch(localizedUi, /待真机|待真機|pending device test|开发者调试|開發者調試/);
 
     // NotificationCardFormatter uses formal copy (no raw "TUN" / "网络核心" jargon in connecting/disconnecting status)
     const connCard = NotificationCardFormatterMod.NotificationCardFormatter.format({
@@ -719,7 +727,7 @@ describe('Pillar 3: Formal UI Cleanup, Real Version Read, Privacy/License Paths 
     assert.ok(indexSrc.includes("appVersionDisplay: string = '版本未获取'"));
   });
 
-  it('SettingsTabView exposes Privacy/Permission viewer, exact third_party/licenses/ paths, Debug-only ProbeDebugPage, untouched bundleName & RC checklist', () => {
+  it('SettingsTabView exposes Privacy/Permission viewer, exact third_party/licenses/ paths, no engineering page, verified test distribution bundleName & RC checklist', () => {
     const settingsSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'SettingsTabView.ets'), 'utf8');
     assertLabel(settingsSrc, 'settingsPrivacyPolicyTitle', '隐私说明与权限用途', 'Text(this.t().settingsPrivacyPolicyTitle)');
     assertLabel(settingsSrc, 'settingsPermInternet', /ohos\.permission\.INTERNET\b/, 'Text(this.t().settingsPermInternet)');
@@ -743,17 +751,41 @@ describe('Pillar 3: Formal UI Cleanup, Real Version Read, Privacy/License Paths 
       assert.equal(fs.existsSync(path.join(REPO_ROOT, rel)), true, `Referenced compliance file missing: ${rel}`);
     }
 
-    // Debug panel strictly gated behind isDebugBuild (in SettingsTabView, Index, and ProbeDebugPage fail-closed)
-    assert.ok(settingsSrc.includes('if (this.isDebugBuild)'), 'Debug tools entry must be strictly gated behind isDebugBuild');
+    const mainDir = path.dirname(ETS_ROOT);
+    const routes = JSON.parse(fs.readFileSync(path.join(mainDir, 'resources/base/profile/main_pages.json'), 'utf8'));
+    assert.ok(routes.src.includes('pages/Index'));
+    assert.ok(!routes.src.includes('pages/ProbeDebugPage'));
     const indexSrc = fs.readFileSync(path.join(ETS_ROOT, 'pages', 'Index.ets'), 'utf8');
-    const probePageSrc = fs.readFileSync(path.join(ETS_ROOT, 'pages', 'ProbeDebugPage.ets'), 'utf8');
-    assert.ok(indexSrc.includes('if (this.isDebugBuild) {'));
-    assert.ok(probePageSrc.includes('isDebugBuild()'));
+    const service = fs.readFileSync(path.join(ETS_ROOT, 'services', 'SystemProbeService.ets'), 'utf8');
+    assert.doesNotMatch(settingsSrc + indexSrc + service, /isDebugBuild|onOpenDebugProbe|ProbeDebugPage/);
+    assert.match(service, /getInstalledVersionDisplay/);
+    assert.match(settingsSrc, /settingsExportDiagBtn/);
+    assert.doesNotMatch(settingsSrc, /release-candidate-checklist\.md/);
+    assert.match(settingsSrc, /Text\(this\.t\(\)\.settingsPrivacyDocLabel\)/);
+    const strings = fs.readFileSync(path.join(ETS_ROOT, 'core', 'LocaleManager.ets'), 'utf8');
+    assert.doesNotMatch(strings, /窗口已启用防截屏|視窗已啟用防截圖|task-switcher privacy protection enabled/);
+    for (const [key, words] of [
+      ['settingsPrivacyDocLabel', ['860332338@qq.com']],
+      ['settingsPermInternet', ['DNS', 'www.gstatic.com']],
+      ['settingsPermLocalStorage', ['14', '30']]
+    ]) {
+      const rows = strings.split('\n').filter(line => line.trim().startsWith(key + ": '"));
+      assert.equal(rows.length, 3);
+      for (const row of rows) for (const word of words) assert.ok(row.includes(word), key + ' missing ' + word);
+    }
 
-    // app.json5 bundleName & versionName untouched (never faked)
+    // Validate this independent distribution build against its registered identity.
     const appJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'app', 'AppScope', 'app.json5'), 'utf8'));
-    assert.equal(appJson.app.bundleName, 'com.linkflow.harmonyos.probe');
-    assert.equal(appJson.app.versionName, '1.0.0-beta.1');
+    assert.equal(appJson.app.bundleName, 'com.qiulei.linkflow');
+    assert.equal(appJson.app.versionName, '1.0.0-beta.2');
+    assert.equal(appJson.app.versionCode, 1000101);
+    for (const name of ['common/VpnEventProtocol.ets', 'services/SystemProbeService.ets',
+      'services/HarmonyAppVisibilityService.ets', 'vpn/LinkFlowVpnExtensionAbility.ets',
+      'core/SplitPlainLanguagePresenter.ets']) {
+      const code = fs.readFileSync(path.join(ETS_ROOT, name), 'utf8');
+      assert.ok(code.includes(appJson.app.bundleName), name);
+      assert.ok(!code.includes('com.linkflow.harmonyos.probe'), name);
+    }
   });
 });
 

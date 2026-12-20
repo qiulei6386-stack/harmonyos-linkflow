@@ -1,11 +1,14 @@
 import type {
   ClashCompatibilityPreview,
+  ClashGroupModelResult,
   ClashGroupPreviewItem,
   ClashGroupRemapChoice,
   ClashGroupRemapEntry,
   ClashRuleCommitPayload,
   ClashRulePreviewItem
 } from '../core/AirportSubscriptionParser';
+import { ClashGroupRuntime } from '../core/ClashGroupRuntime';
+import type { ClashCompatMatrixRow, ClashGroupNodeOption, ClashGroupViewRow } from '../core/ClashGroupRuntime';
 import type { AppThemeMode } from '../core/AppSettingsStore';
 import type {
   ClashExecutableGroupRecord,
@@ -27,8 +30,7 @@ import { ProfileImportParser } from '../core/ProfileImportParser';
 import type {
   ImportSourceKind,
   ParsedProfileCandidate,
-  ProfileImportPreview,
-  UniversalInputKind
+  ProfileImportPreview
 } from '../core/ProfileImportParser';
 import { ProfileStore } from '../core/ProfileStore';
 import type {
@@ -107,6 +109,7 @@ export struct ProfilesTabView {
   onCancelBatchLatencyTest: () => void = () => {};
   onSmartPickFastestNode: () => void = () => {};
   onCancelSmartPickFastestNode: () => void = () => {};
+  onStartSmartPick: (profileIds: Array<string>, scopeLabel: string) => void = () => {};
   onRenameProfile: (profileId: string, newName: string) => void = () => {};
   onDeleteProfile: (profileId: string) => void = () => {};
   getProfileReferencedApps: (profileId: string) => Array<string> = () => [];
@@ -135,8 +138,18 @@ export struct ProfilesTabView {
     candidates: Array<ParsedProfileCandidate>,
     sourceKind: ImportSourceKind,
     clashRules?: ClashRuleCommitPayload,
-    clashYamlText?: string
+    clashYamlText?: string,
+    clashGroups?: ClashGroupModelResult
   ) => boolean = () => false;
+  // Clash proxy groups (rows prepared by the page; every action is a tap).
+  @Prop clashGroupRows: Array<ClashGroupViewRow> = [];
+  @State private savedClashGroupsExpanded: boolean = false;
+  @State private clashMatrixExpanded: boolean = false;
+  @State private clashPickKey: string = '';
+  onClashGroupPick: (sourceId: string, groupName: string, profileId: string) => void = () => {};
+  onClashGroupSmartPick: (sourceId: string, groupName: string) => void = () => {};
+  onClashGroupUseAsFailover: (sourceId: string, groupName: string) => void = () => {};
+  onClashGroupDecide: (sourceId: string, groupName: string, decision: string) => void = () => {};
   onFetchAndPreviewSubscription: (
     url: string,
     subName: string,
@@ -156,14 +169,15 @@ export struct ProfilesTabView {
     candidates: Array<ParsedProfileCandidate>,
     quotaInfo?: SubscriptionQuotaInfo,
     clashRules?: ClashRuleCommitPayload,
-    clashYamlText?: string
+    clashYamlText?: string,
+    clashGroups?: ClashGroupModelResult
   ) => boolean = () => false;
   onSelectClashGroupMember: (sourceId: string, groupId: string, memberKey: string) => void = () => {};
   onToggleActiveClashGroup: (sourceId: string, groupId: string) => void = () => {};
   onToggleAllowClashUrlTest: (enabled: boolean) => void = () => {};
 
   private pendingClashYamlRaw: string = '';
-  @State private savedClashGroupsExpanded: boolean = true;
+  @State private routeGroupsExpanded: boolean = false;
 
   // Request-versioned preview guard preventing A-slow B-fast cross-source contamination
   private readonly previewGuard: ImportPreviewGuard = new ImportPreviewGuard();
@@ -186,6 +200,12 @@ export struct ProfilesTabView {
   @State private isReadingImportFile: boolean = false;
   @State private importFeedback: string = '';
   @State private importFeedbackError: boolean = false;
+  @State private pendingMaskedHost: string = '';
+  @State private showImportOptions: boolean = false;
+  @State private showImportDetails: boolean = false;
+  @State private showProfileTools: boolean = false;
+  @State private expandedSubscription: string = '';
+  @State private expandedProfile: string = '';
 
   // Collapsed Advanced Fallback: Manual single-node form
   @State private showAdvancedManualFallback: boolean = false;
@@ -253,6 +273,10 @@ export struct ProfilesTabView {
 
   private clearImportForm(): void {
     this.previewGuard.onCancelledOrClosed();
+    this.pendingMaskedHost = '';
+    this.showImportOptions = false;
+    this.showImportDetails = false;
+    this.clashGroupsExpanded = false;
     this.universalInput = '';
     this.maskSensitiveInput = true;
     this.subNameInput = '';
@@ -277,36 +301,97 @@ export struct ProfilesTabView {
     this.manualShortId = '';
   }
 
-  private currentDetectedKind(): UniversalInputKind {
-    return ProfileImportParser.classifyUniversalInput(this.universalInput);
+  private label(zh: string, traditional: string, en: string): string {
+    return this.locale === 'en' ? en : (this.locale === 'zh-Hant' ? traditional : zh);
   }
 
-  private detectedKindHintLabel(): string {
-    const kind: UniversalInputKind = this.currentDetectedKind();
-    switch (kind) {
-      case 'https_subscription':
-        return '已识别：机场 HTTPS 订阅地址（支持普通链接与 sub/clash/sing-box 扫码链接，仅点击下方“读取订阅并预览”后单次拉取）';
-      case 'http_rejected':
-        return '安全拦截：拒绝明文 HTTP 链接，请使用加密 HTTPS 订阅地址';
-      case 'clash_yaml_subscription':
-        return '已识别：Clash / Mihomo YAML 机场订阅（纯本地解析，不发起网络请求）';
-      case 'singbox_json_subscription':
-        return '已识别：sing-box JSON 机场订阅（纯本地解析，不发起网络请求）';
-      case 'sip008_json_subscription':
-        return '已识别：Shadowsocks SIP008 订阅（纯本地解析，不发起网络请求）';
-      case 'single_uri':
-        return '已识别：单条节点链接（支持 VLESS / VMess / Trojan / SS / Hysteria2 / TUIC / AnyTLS）';
-      case 'base64_subscription':
-        return '已识别：Base64 机场订阅正文（纯本地解码校验，不发起网络请求）';
-      case 'plaintext_subscription':
-        return '已识别：明文多节点订阅正文（纯本地校验并自动去重）';
-      case 'mixed_multiline':
-        return '已识别：混合多行内容（将逐行识别协议、展开内嵌 Base64、校验并去重）';
-      default:
-        return '无需先选类型：直接粘贴或扫码导入机场订阅（Base64 / Clash YAML / sing-box JSON / HTTPS 链接）或单条节点';
+  // Local recognition only. The one network entry is the explicit subscription button.
+  private onImportTextChanged(value: string): void {
+    const bulkPaste: boolean = value.length > this.universalInput.length + 1;
+    this.clearImportForm();
+    this.universalInput = value;
+    this.maskSensitiveInput = bulkPaste || value.length === 0;
+    if (bulkPaste) {
+      this.runUniversalPreview();
     }
   }
 
+  private canAddWithoutReview(preview: ProfileImportPreview): boolean {
+    if (!preview.valid || preview.candidates.length === 0 || preview.invalidCount > 0 ||
+      preview.truncatedCount > 0 || preview.duplicateCount > 0 || preview.warnings.length > 0 ||
+      preview.errors.length > 0 || preview.requiresExplicitFetch === true) {
+      return false;
+    }
+    if (preview.clashCompatibility !== undefined &&
+      (preview.clashCompatibility.hasRules || preview.clashCompatibility.hasProxyGroups)) {
+      return false;
+    }
+    const model: ClashGroupModelResult | undefined = preview.clashGroupModel;
+    if (model !== undefined && (model.truncated || model.groups.length > 0 || model.ruleCount > 0 ||
+      model.providerNames.length > 0 || model.duplicateGroupNames.length > 0)) {
+      return false;
+    }
+    return !preview.candidates.some((node: ParsedProfileCandidate): boolean => node.profile.tlsInsecure === true);
+  }
+
+  private confirmImportAction(): void {
+    if (!this.showImportModal || this.localFetchInFlight || this.isScanningQr || this.isReadingImportFile) {
+      return;
+    }
+    if (this.previewResult !== null && this.previewResult.valid) {
+      this.confirmSavePreview();
+      return;
+    }
+    if (this.pendingHttpsUrl.length > 0) {
+      this.triggerHttpsSubscriptionPreview(this.pendingHttpsUrl, this.pendingMaskedHost, true);
+      return;
+    }
+    this.maskSensitiveInput = true;
+    this.runUniversalPreview();
+  }
+
+  private confirmImportLabel(): string {
+    if (this.localFetchInFlight) {
+      return this.label('正在读取…', '正在讀取…', 'Reading…');
+    }
+    if (this.previewResult !== null && this.previewResult.valid) {
+      return this.label('确认添加', '確認新增', 'Confirm');
+    }
+    if (this.pendingHttpsUrl.length > 0) {
+      return this.label('确认读取并添加', '確認讀取並新增', 'Fetch and add');
+    }
+    return this.label('识别内容', '辨識內容', 'Check input');
+  }
+
+
+  private needsImportReview(): boolean {
+    return this.previewResult !== null && this.previewResult.valid && !this.canAddWithoutReview(this.previewResult);
+  }
+
+  private importSummary(): string {
+    if (this.previewResult !== null && this.previewResult.valid && this.previewResult.candidates.length > 0) {
+      const count: number = this.previewResult.candidates.length;
+      return count === 1 ? this.previewResult.candidates[0].displayName :
+        count.toString() + this.label(' 个节点', ' 個節點', ' nodes');
+    }
+    return this.pendingMaskedHost;
+  }
+
+  private reviewNotice(): string {
+    if (this.previewResult !== null &&
+      this.previewResult.candidates.some((node: ParsedProfileCandidate): boolean => node.profile.tlsInsecure === true)) {
+      return this.label('有节点跳过证书校验，连接可能被窃听。', '有節點跳過憑證驗證，連線可能被竊聽。',
+        'Some nodes skip certificate checks. Connections may be intercepted.');
+    }
+    return this.label('请核对以下内容，再确认添加。', '請核對以下內容，再確認新增。', 'Review the details before adding.');
+  }
+
+  private editImportText(): void {
+    const input: string = this.universalInput;
+    this.clearImportForm();
+    this.universalInput = input;
+    this.maskSensitiveInput = false;
+  }
   private subscriptionSchedule(sub: StoredSubscriptionMeta): SubscriptionCheckScheduleView {
     return SubscriptionCheckSchedule.describe(
       sub,
@@ -666,11 +751,12 @@ export struct ProfilesTabView {
   }
 
   private triggerQrScanFromPanel(): void {
-    if (this.isScanningQr || this.localFetchInFlight) {
+    if (this.isScanningQr || this.isReadingImportFile || this.localFetchInFlight) {
       return;
     }
+    const scanVersion: number = this.previewGuard.getInputVersion();
     this.onRequestQrScan((ok: boolean, canceled: boolean, rawText: string, errMsg: string) => {
-      if (canceled) {
+      if (canceled || !this.showImportModal || scanVersion !== this.previewGuard.getInputVersion()) {
         return;
       }
       if (!ok) {
@@ -678,7 +764,7 @@ export struct ProfilesTabView {
         this.importFeedbackError = true;
         return;
       }
-      this.previewGuard.onInputEdited();
+      this.clearImportForm();
       this.universalInput = rawText;
       this.maskSensitiveInput = true;
       this.pendingQuotaInfo = undefined;
@@ -702,7 +788,8 @@ export struct ProfilesTabView {
         this.pendingHttpsUrl = preview.normalizedHttpsUrl;
         this.pendingClashYamlRaw = '';
         this.previewResult = null;
-        this.importFeedback = `已扫码识别机场订阅地址（${preview.maskedSubscriptionHost ?? ''}），请确认下方保存选项后点击“读取订阅并预览”。`;
+        this.pendingMaskedHost = preview.maskedSubscriptionHost ?? '';
+        this.importFeedback = '';
         this.importFeedbackError = false;
         return;
       }
@@ -713,16 +800,8 @@ export struct ProfilesTabView {
         ? rawText
         : '';
       this.previewResult = preview;
-      if (preview.valid) {
-        const fmtNote: string = preview.detectedFormatLabel !== undefined && preview.detectedFormatLabel.length > 0
-          ? `（${preview.detectedFormatLabel}）`
-          : '';
-        this.importFeedback = `扫码识别成功${fmtNote}：有效 ${preview.candidates.length} 条，请核对预览后确认保存。`;
-        this.importFeedbackError = false;
-      } else {
-        this.importFeedback = preview.errors.length > 0 ? preview.errors.join('；') : '二维码内容不是有效的订阅或节点配置。';
-        this.importFeedbackError = true;
-      }
+      this.importFeedbackError = !preview.valid;
+      this.importFeedback = preview.valid ? '' : (preview.duplicateCount > 0 ? '这些节点已经添加过。' : '未找到可用节点，请检查二维码。');
     });
   }
 
@@ -733,9 +812,10 @@ export struct ProfilesTabView {
       return;
     }
     this.isReadingImportFile = true;
+    const fileVersion: number = this.previewGuard.getInputVersion();
     this.onRequestImportFile((res: ProfileFileReadResult) => {
       this.isReadingImportFile = false;
-      if (!this.showImportModal) {
+      if (!this.showImportModal || fileVersion !== this.previewGuard.getInputVersion()) {
         // The panel was closed while the picker was open: drop the result instead of reviving it.
         return;
       }
@@ -748,12 +828,7 @@ export struct ProfilesTabView {
         this.importFeedbackError = true;
         return;
       }
-      // A late answer of an earlier subscription request must not overwrite this file's preview.
-      this.previewGuard.onModeSwitched();
-      this.localFetchInFlight = false;
-      this.pendingQuotaInfo = undefined;
-      this.clashGroupRemaps = [];
-      this.importClashRulesOptIn = false;
+      this.clearImportForm();
       // Keep the paste box light: a large file is previewed below, not echoed into the text field.
       this.universalInput = res.text.length <= 2000 ? res.text : '';
       this.maskSensitiveInput = true;
@@ -768,11 +843,8 @@ export struct ProfilesTabView {
         this.pendingHttpsUrl = plan.stagedHttpsUrl;
         this.pendingClashYamlRaw = '';
         this.previewResult = null;
-        this.importFeedback = LocaleManager.fillTemplate(
-          this.t().profilesImportFileNeedsFetch,
-          ['file', 'host'],
-          [res.displayFileName, plan.maskedHost]
-        );
+        this.pendingMaskedHost = plan.maskedHost;
+        this.importFeedback = '';
         this.importFeedbackError = false;
         return;
       }
@@ -786,26 +858,20 @@ export struct ProfilesTabView {
         ? res.text
         : '';
       this.previewResult = preview;
-      if (preview.valid) {
-        this.importFeedback = LocaleManager.fillTemplate(
-          this.t().profilesImportFileLoaded,
-          ['file', 'n'],
-          [res.displayFileName, String(preview.candidates.length)]
-        );
-        this.importFeedbackError = false;
-      } else {
-        const reason: string = preview.errors.length > 0 ? preview.errors.join('；') : this.t().profilesImportFileErrNotText;
-        this.importFeedback = `${LocaleManager.fillTemplate(
-          this.t().profilesImportFileInvalid,
-          ['file', 'reason'],
-          [res.displayFileName, reason]
-        )} ${this.t().profilesImportFileUnchanged}`;
-        this.importFeedbackError = true;
-      }
+      this.importFeedbackError = !preview.valid;
+      this.importFeedback = preview.valid ? '' : (preview.duplicateCount > 0 ? '这些节点已经添加过。' : this.t().profilesImportFileErrNotText);
     });
   }
 
   private runUniversalPreview(): void {
+    this.previewGuard.onModeSwitched();
+    this.pendingMaskedHost = '';
+    this.showImportDetails = false;
+    this.pendingQuotaInfo = undefined;
+    this.localFetchInFlight = false;
+    this.previewResult = null;
+    this.importClashRulesOptIn = false;
+    this.clashGroupRemaps = [];
     const preview: ProfileImportPreview = ProfileImportParser.parseUniversalInput(
       this.universalInput,
       this.buildExistingHashSet()
@@ -823,44 +889,35 @@ export struct ProfilesTabView {
       this.resolvedSaveKind = 'https_subscription';
       this.pendingHttpsUrl = preview.normalizedHttpsUrl;
       this.pendingClashYamlRaw = '';
-      this.triggerHttpsSubscriptionPreview(preview.normalizedHttpsUrl, preview.maskedSubscriptionHost ?? '');
+      this.pendingMaskedHost = preview.maskedSubscriptionHost ?? '';
+      this.importFeedback = '';
+      this.importFeedbackError = false;
       return;
     }
-
-    // Cancel any previous async HTTPS fetch so late responses cannot overwrite this local preview
-    this.previewGuard.onModeSwitched();
-    this.localFetchInFlight = false;
-    this.pendingQuotaInfo = undefined;
     this.resolvedSaveKind = preview.sourceKind;
     this.pendingHttpsUrl = '';
-    this.clashGroupRemaps = [];
-    this.importClashRulesOptIn = false;
     this.pendingClashYamlRaw = preview.clashCompatibility !== undefined && preview.clashCompatibility.hasProxyGroups
       ? this.universalInput
       : '';
     this.previewResult = preview;
-    if (preview.valid) {
-      const fmtNote: string = preview.detectedFormatLabel !== undefined && preview.detectedFormatLabel.length > 0
-        ? `（${preview.detectedFormatLabel}）`
-        : (preview.decodedFromBase64 ? '（已自动 Base64 解码）' : '');
-      const skipNote: string = preview.invalidCount > 0 ? `，失败/跳过 ${preview.invalidCount} 条` : '';
-      const dupNote: string = preview.duplicateCount > 0 ? `，去重 ${preview.duplicateCount} 条` : '';
-      this.importFeedback = `自动识别成功${fmtNote}：有效 ${preview.candidates.length} 条${dupNote}${skipNote}`;
-      this.importFeedbackError = false;
-    } else {
-      this.importFeedback = preview.errors.length > 0 ? preview.errors.join('；') : '未识别到可保存的有效节点。';
-      this.importFeedbackError = true;
-    }
+    this.importFeedbackError = !preview.valid;
+    this.importFeedback = preview.valid ? '' : (preview.duplicateCount > 0
+      ? '这些节点已经添加过。'
+      : (preview.detectedKind === 'http_rejected' ? '请使用 HTTPS 订阅地址。' : '未识别到有效配置，请检查粘贴内容。'));
   }
 
-  private triggerHttpsSubscriptionPreview(normalizedUrl: string, maskedHost: string): void {
+  private triggerHttpsSubscriptionPreview(normalizedUrl: string, maskedHost: string, quickAdd: boolean = false): void {
+    if (this.localFetchInFlight || !this.showImportModal) {
+      return;
+    }
     const reqToken: ImportRequestToken = this.previewGuard.beginAsyncRequest();
     this.localFetchInFlight = true;
     this.pendingQuotaInfo = undefined;
     this.clashGroupRemaps = [];
     this.importClashRulesOptIn = false;
     this.pendingClashYamlRaw = '';
-    this.importFeedback = `正在单次读取 ${maskedHost} 的 HTTPS 订阅（不跟随跳转）…`;
+    this.pendingMaskedHost = maskedHost;
+    this.importFeedback = '';
     this.importFeedbackError = false;
     this.previewResult = null;
     this.onFetchAndPreviewSubscription(
@@ -875,7 +932,8 @@ export struct ProfilesTabView {
         quotaInfo?: SubscriptionQuotaInfo
       ) => {
         // Strict A-slow B-fast guard: discard late response if input edited, cancelled, or newer request started
-        if (!this.previewGuard.tryAcceptResponse(reqToken)) {
+        if (!this.previewGuard.tryAcceptResponse(reqToken) || !this.showImportModal ||
+          (quickAdd && this.pendingHttpsUrl !== normalizedUrl)) {
           return;
         }
         this.localFetchInFlight = false;
@@ -883,7 +941,7 @@ export struct ProfilesTabView {
           this.previewResult = null;
           this.pendingQuotaInfo = undefined;
           this.pendingClashYamlRaw = '';
-          this.importFeedback = errMsg;
+          this.importFeedback = errMsg.length > 0 ? errMsg : '无法读取订阅，请重试。';
           this.importFeedbackError = true;
           return;
         }
@@ -902,15 +960,14 @@ export struct ProfilesTabView {
           ? body
           : '';
         this.previewResult = preview;
-        if (preview.valid) {
-          const fmtNote: string = preview.detectedFormatLabel !== undefined && preview.detectedFormatLabel.length > 0
-            ? `（${preview.detectedFormatLabel}）`
-            : '';
-          this.importFeedback = `读取并解析成功${fmtNote}：有效 ${preview.candidates.length} 条${preview.duplicateCount > 0 ? `，去重 ${preview.duplicateCount} 条` : ''}${preview.invalidCount > 0 ? `，跳过无效 ${preview.invalidCount} 条` : ''}，请确认后保存。`;
-          this.importFeedbackError = false;
-        } else {
-          this.importFeedback = preview.errors.join('；');
-          this.importFeedbackError = true;
+        this.importFeedbackError = !preview.valid;
+        if (!preview.valid) {
+          this.importFeedback = preview.duplicateCount > 0 ? '这些节点已经添加过。' : '订阅中没有可用节点，请检查链接。';
+          return;
+        }
+        this.importFeedback = '';
+        if (quickAdd && this.canAddWithoutReview(preview)) {
+          this.confirmSavePreview();
         }
       }
     );
@@ -985,12 +1042,14 @@ export struct ProfilesTabView {
       warnings: [],
       failureReasons: []
     };
-    this.importFeedback = '校验通过，请确认预览后保存至平台安全存储。';
+    this.importFeedback = '';
+    this.showAdvancedManualFallback = false;
     this.importFeedbackError = false;
   }
 
   private confirmSavePreview(): void {
-    if (this.previewResult === null || !this.previewResult.valid || this.previewResult.candidates.length === 0) {
+    if (!this.showImportModal || this.localFetchInFlight || this.isReadingImportFile || this.isScanningQr ||
+      this.previewResult === null || !this.previewResult.valid || this.previewResult.candidates.length === 0) {
       return;
     }
     const clashCompat: ClashCompatibilityPreview | null = this.getReconciledClashCompatibility();
@@ -1022,14 +1081,16 @@ export struct ProfilesTabView {
         this.previewResult.candidates,
         this.pendingQuotaInfo,
         clashPayload,
-        this.pendingClashYamlRaw.length > 0 ? this.pendingClashYamlRaw : undefined
+        this.pendingClashYamlRaw.length > 0 ? this.pendingClashYamlRaw : undefined,
+        this.previewResult.clashGroupModel
       );
     } else {
       ok = this.onCommitParsedCandidates(
         this.previewResult.candidates,
         this.resolvedSaveKind,
         clashPayload,
-        this.pendingClashYamlRaw.length > 0 ? this.pendingClashYamlRaw : undefined
+        this.pendingClashYamlRaw.length > 0 ? this.pendingClashYamlRaw : undefined,
+        this.previewResult.clashGroupModel
       );
     }
     if (ok) {
@@ -1039,6 +1100,395 @@ export struct ProfilesTabView {
       this.importFeedback = this.t().profilesCommitFailedCheckBanner;
       this.importFeedbackError = true;
     }
+  }
+
+  // A single entry combines on-demand choices and the advanced, explicit routing mode.
+  // An active routing group takes precedence over single-node and backup-list actions.
+  @Builder
+  private buildClashGroupsSection() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text(this.t().clashGroupsTitle)
+          .fontSize(12)
+          .fontWeight(600)
+          .fontColor(this.palette().textMuted)
+          .layoutWeight(1)
+        if (this.clashGroupsDoc.activeGroupId.length > 0) {
+          Text(this.t().clashGroupsActiveBadge)
+            .fontSize(11)
+            .fontColor(this.palette().successGreen)
+        }
+        Button(this.savedClashGroupsExpanded ? '▴' : '▾')
+          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN, minWidth: ThemeMetrics.TOUCH_MIN })
+          .fontSize(11)
+          .fontColor(this.palette().textSecondary)
+          .backgroundColor(this.palette().bgCardSubtle)
+          .borderRadius(ThemeMetrics.PILL_RADIUS)
+          .accessibilityText(this.t().clashGroupsTitle)
+          .onClick(() => {
+            this.savedClashGroupsExpanded = !this.savedClashGroupsExpanded;
+            this.routeGroupsExpanded = this.clashGroupsDoc.activeGroupId.length > 0 || this.clashGroupRows.length === 0;
+            this.clashPickKey = '';
+          })
+      }
+      .width('100%')
+
+      if (this.savedClashGroupsExpanded) {
+        Text(this.t().clashGroupsIntro)
+          .fontSize(11)
+          .lineHeight(16)
+          .fontColor(this.palette().textHint)
+          .width('100%')
+        Button(this.clashMatrixExpanded ? `${this.t().clashGroupsMatrixToggle} ▴` : `${this.t().clashGroupsMatrixToggle} ▾`)
+          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+          .fontSize(11)
+          .fontColor(this.palette().textSecondary)
+          .backgroundColor(this.palette().bgCardSubtle)
+          .borderRadius(ThemeMetrics.INNER_RADIUS)
+          .accessibilityText(this.t().clashGroupsMatrixToggle)
+          .onClick(() => {
+            this.clashMatrixExpanded = !this.clashMatrixExpanded;
+          })
+        if (this.clashMatrixExpanded) {
+          ForEach(ClashGroupRuntime.compatMatrix(), (row: ClashCompatMatrixRow) => {
+            Text(ClashGroupRuntime.describeMatrixRow(row, this.t()))
+              .fontSize(11)
+              .lineHeight(16)
+              .fontColor(this.palette().textSecondary)
+              .width('100%')
+          }, (row: ClashCompatMatrixRow) => row.topic)
+        }
+
+        if (this.clashGroupsDoc.sources.length > 0) {
+          this.buildRoutingGroupsSection()
+        }
+        if (this.clashGroupsDoc.activeGroupId.length === 0 && this.clashGroupRows.length > 0) {
+          ForEach(this.clashGroupRows, (row: ClashGroupViewRow) => {
+            Column({ space: 6 }) {
+              if (row.sourceNote.length > 0 || row.sourceLabel.length > 0) {
+                Text(row.sourceNote.length > 0 ? `${row.sourceLabel} · ${row.sourceNote}` : row.sourceLabel)
+                  .fontSize(11)
+                  .lineHeight(16)
+                  .fontColor(row.sourceNote.length > 0 ? this.palette().warnAmber : this.palette().textMuted)
+                  .width('100%')
+              }
+              Text(row.title)
+                .fontSize(13)
+                .fontWeight(600)
+                .fontColor(this.palette().textPrimary)
+                .width('100%')
+              Text(row.stateText)
+                .fontSize(11)
+                .lineHeight(16)
+                .fontColor(row.state === 'active_primary' || row.state === 'active_failover'
+                  ? this.palette().successGreen
+                  : (row.state === 'needs_decision' ? this.palette().warnAmber : this.palette().textSecondary))
+                .width('100%')
+                .accessibilityText(`${row.title}. ${row.stateText}`)
+              if (row.issuesText.length > 0) {
+                Text(row.issuesText)
+                  .fontSize(10)
+                  .lineHeight(15)
+                  .fontColor(this.palette().textHint)
+                  .width('100%')
+              }
+              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+                if (row.canPick) {
+                  Button(this.t().clashActionPick)
+                    .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                    .fontSize(11)
+                    .fontColor(this.palette().glowBlue)
+                    .backgroundColor(this.palette().activeBlueBg)
+                    .borderRadius(ThemeMetrics.PILL_RADIUS)
+                    .margin({ right: 8, bottom: 6 })
+                    .accessibilityText(LocaleManager.fillTemplate(this.t().clashActionGroupA11y, ['action', 'group'], [this.t().clashActionPick, row.groupName]))
+                    .onClick(() => {
+                      this.clashPickKey = this.clashPickKey === row.key ? '' : row.key;
+                    })
+                }
+                if (row.canSmartPick) {
+                  Button(this.t().clashActionSmartPick)
+                    .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                    .fontSize(11)
+                    .fontColor(this.palette().glowBlue)
+                    .backgroundColor(this.palette().activeBlueBg)
+                    .borderRadius(ThemeMetrics.PILL_RADIUS)
+                    .margin({ right: 8, bottom: 6 })
+                    .enabled(this.canStartSmartPick())
+                    .accessibilityText(LocaleManager.fillTemplate(this.t().clashActionGroupA11y, ['action', 'group'], [this.t().clashActionSmartPick, row.groupName]))
+                    .onClick(() => {
+                      this.onClashGroupSmartPick(row.sourceId, row.groupName);
+                    })
+                }
+                if (row.canUseAsFailover) {
+                  Button(this.t().clashActionUseAsFailover)
+                    .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                    .fontSize(11)
+                    .fontColor(this.palette().glowBlue)
+                    .backgroundColor(this.palette().activeBlueBg)
+                    .borderRadius(ThemeMetrics.PILL_RADIUS)
+                    .margin({ right: 8, bottom: 6 })
+                    .enabled(!this.isSwitchingProfile && !this.smartPickRunning && !this.isDeletingBusy)
+                    .accessibilityText(LocaleManager.fillTemplate(this.t().clashActionGroupA11y, ['action', 'group'], [this.t().clashActionUseAsFailover, row.groupName]))
+                    .onClick(() => {
+                      this.onClashGroupUseAsFailover(row.sourceId, row.groupName);
+                    })
+                }
+                if (row.isUserDecides) {
+                  Button(row.decision === 'as_select' ? `✓ ${this.t().clashActionTreatAsSelect}` : this.t().clashActionTreatAsSelect)
+                    .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                    .fontSize(11)
+                    .fontColor(this.palette().textSecondary)
+                    .backgroundColor(this.palette().bgCard)
+                    .borderRadius(ThemeMetrics.PILL_RADIUS)
+                    .margin({ right: 8, bottom: 6 })
+                    .accessibilityText(LocaleManager.fillTemplate(this.t().clashActionGroupA11y, ['action', 'group'], [this.t().clashActionTreatAsSelect, row.groupName]))
+                    .onClick(() => {
+                      this.onClashGroupDecide(row.sourceId, row.groupName, 'as_select');
+                    })
+                  Button(row.decision === 'skip' ? `✓ ${this.t().clashActionSkip}` : this.t().clashActionSkip)
+                    .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                    .fontSize(11)
+                    .fontColor(this.palette().textSecondary)
+                    .backgroundColor(this.palette().bgCard)
+                    .borderRadius(ThemeMetrics.PILL_RADIUS)
+                    .margin({ right: 8, bottom: 6 })
+                    .accessibilityText(LocaleManager.fillTemplate(this.t().clashActionGroupA11y, ['action', 'group'], [this.t().clashActionSkip, row.groupName]))
+                    .onClick(() => {
+                      this.onClashGroupDecide(row.sourceId, row.groupName, 'skip');
+                    })
+                }
+              }
+              .width('100%')
+              if (row.canPick && this.clashPickKey === row.key) {
+                Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+                  ForEach(row.options, (opt: ClashGroupNodeOption) => {
+                    Button(opt.selected ? `✓ ${opt.name}` : opt.name)
+                      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                      .fontSize(11)
+                      .fontColor(opt.selected ? this.palette().successGreen : this.palette().textPrimary)
+                      .backgroundColor(this.palette().bgCard)
+                      .borderRadius(ThemeMetrics.PILL_RADIUS)
+                      .margin({ right: 8, bottom: 6 })
+                      .enabled(!this.isSwitchingProfile && !this.smartPickRunning && !this.isDeletingBusy)
+                      .accessibilityText(LocaleManager.fillTemplate(this.t().clashActionPickA11y, ['group', 'name'], [row.groupName, opt.name]))
+                      .onClick(() => {
+                        this.clashPickKey = '';
+                        this.onClashGroupPick(row.sourceId, row.groupName, opt.profileId);
+                      })
+                  }, (opt: ClashGroupNodeOption) => opt.profileId)
+                }
+                .width('100%')
+              }
+            }
+            .width('100%')
+            .padding(10)
+            .backgroundColor(this.palette().bgCardSubtle)
+            .borderRadius(ThemeMetrics.INNER_RADIUS)
+          }, (row: ClashGroupViewRow) => JSON.stringify(row))
+        }
+      }
+    }
+    .width('100%')
+  }
+
+  private isActiveRoutingGroup(sourceId: string, groupId: string): boolean {
+    return this.clashGroupsDoc.activeSourceId === sourceId && this.clashGroupsDoc.activeGroupId === groupId;
+  }
+
+  @Builder
+  private buildRoutingGroupsSection() {
+    Column({ space: 8 }) {
+      Row() {
+        Text(`${this.t().clashGroupsSectionTitle}（${this.clashGroupsDoc.sources.length}）`)
+          .fontSize(12)
+          .fontWeight(600)
+          .fontColor(this.palette().textMuted)
+          .layoutWeight(1)
+        Button(this.routeGroupsExpanded ? '▴' : '▾')
+          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN, minWidth: ThemeMetrics.TOUCH_MIN })
+          .accessibilityText(this.t().clashGroupsSectionTitle)
+          .fontSize(11)
+          .fontColor(this.palette().textSecondary)
+          .backgroundColor(this.palette().bgCardSubtle)
+          .borderRadius(ThemeMetrics.PILL_RADIUS)
+          .onClick(() => { this.routeGroupsExpanded = !this.routeGroupsExpanded; })
+      }
+      .width('100%')
+      .padding({ left: 4, top: 2 })
+
+      if (this.routeGroupsExpanded) {
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text(this.t().clashProbeOptIn)
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(this.palette().textPrimary)
+            Text(this.t().clashProbeHint)
+              .fontSize(10)
+              .lineHeight(15)
+              .fontColor(this.palette().textMuted)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.clashGroupsDoc.allowUrlTestProbe === true })
+            .selectedColor(this.palette().primaryBlue)
+            .accessibilityText(this.t().clashProbeOptIn)
+            .onChange((isOn: boolean) => {
+              if (isOn !== (this.clashGroupsDoc.allowUrlTestProbe === true)) {
+                this.onToggleAllowClashUrlTest(isOn);
+              }
+            })
+        }
+        .width('100%')
+        .padding(10)
+        .backgroundColor(this.palette().bgCard)
+        .border({ width: 1, color: this.palette().borderHairline })
+        .borderRadius(12)
+
+        if (this.clashGroupDedicatedConflictNote.length > 0) {
+          Text(this.clashGroupDedicatedConflictNote)
+            .fontSize(11)
+            .lineHeight(16)
+            .fontColor(this.palette().warnAmber)
+            .width('100%')
+            .padding(10)
+            .backgroundColor(this.palette().warnBg)
+            .borderRadius(10)
+        }
+
+        ForEach(this.clashGroupsDoc.sources, (srcDoc: ClashSourceGroupsDocument) => {
+          Column({ space: 10 }) {
+            Text(srcDoc.sourceName.length > 0 ? srcDoc.sourceName : srcDoc.sourceId)
+              .fontSize(13)
+              .fontWeight(600)
+              .fontColor(this.palette().textPrimary)
+              .width('100%')
+
+            ForEach(srcDoc.executableGroups, (grp: ClashExecutableGroupRecord) => {
+              Column({ space: 6 }) {
+                Row({ space: 6 }) {
+                  Text(grp.name)
+                    .fontSize(13)
+                    .fontWeight(600)
+                    .fontColor(this.palette().textPrimary)
+                    .layoutWeight(1)
+                  Text(grp.groupType)
+                    .fontSize(10)
+                    .fontColor(this.palette().glowBlue)
+                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                    .backgroundColor(this.palette().activeBlueBg)
+                    .borderRadius(6)
+                  if (this.isActiveRoutingGroup(srcDoc.sourceId, grp.groupId)) {
+                    Text(this.t().clashGroupsActiveBadge)
+                      .fontSize(10)
+                      .fontWeight(600)
+                      .fontColor(this.palette().successGreen)
+                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                      .backgroundColor(this.palette().successBg)
+                      .borderRadius(6)
+                  }
+                }
+                .width('100%')
+
+                if (grp.groupType === 'select') {
+                  Flex({ wrap: FlexWrap.Wrap }) {
+                    ForEach(grp.members, (mem: ClashGroupMemberRef) => {
+                      Button(mem.executable ? mem.displayLabel : `${mem.displayLabel} (${mem.issueNote})`)
+                        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                        .fontSize(11)
+                        .fontWeight(grp.selectedMemberKey === mem.memberKey ? 600 : 400)
+                        .fontColor(
+                          !mem.executable
+                            ? this.palette().textHint
+                            : (grp.selectedMemberKey === mem.memberKey
+                              ? this.palette().textOnAccent
+                              : this.palette().textSecondary)
+                        )
+                        .backgroundColor(
+                          grp.selectedMemberKey === mem.memberKey
+                            ? this.palette().primaryBlue
+                            : this.palette().bgCardSubtle
+                        )
+                        .borderRadius(ThemeMetrics.PILL_RADIUS)
+                        .margin({ right: 6, bottom: 6 })
+                        .enabled(mem.executable && !this.smartPickRunning && !this.isSwitchingProfile && !this.isDeletingBusy)
+                        .onClick(() => {
+                          this.onSelectClashGroupMember(srcDoc.sourceId, grp.groupId, mem.memberKey);
+                        })
+                    }, (mem: ClashGroupMemberRef) => `${grp.groupId}_${mem.memberKey}_${mem.executable ? 1 : 0}`)
+                  }
+                  .width('100%')
+                } else {
+                  Text(`url-test · ${grp.urlTestIntervalSec}s · ±${grp.urlTestToleranceMs}ms`)
+                    .fontSize(11)
+                    .fontColor(this.palette().textMuted)
+                    .width('100%')
+                }
+
+                Button(
+                  this.isActiveRoutingGroup(srcDoc.sourceId, grp.groupId)
+                    ? this.t().clashGroupsDeactivateBtn
+                    : this.t().clashGroupsActivateBtn
+                )
+                  .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                  .fontSize(11)
+                  .fontWeight(600)
+                  .fontColor(
+                    this.isActiveRoutingGroup(srcDoc.sourceId, grp.groupId)
+                      ? this.palette().warnAmber
+                      : this.palette().glowBlue
+                  )
+                  .backgroundColor(
+                    this.isActiveRoutingGroup(srcDoc.sourceId, grp.groupId)
+                      ? this.palette().warnBg
+                      : this.palette().activeBlueBg
+                  )
+                  .borderRadius(8)
+                  .enabled(!this.smartPickRunning && !this.isSwitchingProfile && !this.isDeletingBusy)
+                  .onClick(() => {
+                    this.onToggleActiveClashGroup(
+                      srcDoc.sourceId,
+                      this.isActiveRoutingGroup(srcDoc.sourceId, grp.groupId) ? '' : grp.groupId
+                    );
+                  })
+              }
+              .width('100%')
+              .padding(10)
+              .backgroundColor(this.palette().bgCardSubtle)
+              .borderRadius(10)
+            }, (grp: ClashExecutableGroupRecord) => `${grp.groupId}_${grp.selectedMemberKey}_${this.isActiveRoutingGroup(srcDoc.sourceId, grp.groupId) ? 1 : 0}`)
+
+            if (srcDoc.unsupportedGroups.length > 0) {
+              Column({ space: 4 }) {
+                Text(this.t().clashGroupsUnsupportedTitle)
+                  .fontSize(11)
+                  .fontWeight(600)
+                  .fontColor(this.palette().warnAmber)
+                  .width('100%')
+                ForEach(srcDoc.unsupportedGroups, (ug: ClashUnsupportedGroupRecord) => {
+                  Text(`• ${ug.name} (${ug.rawType})：${ug.reasonMessage}`)
+                    .fontSize(10)
+                    .lineHeight(15)
+                    .fontColor(this.palette().textMuted)
+                    .width('100%')
+                }, (ug: ClashUnsupportedGroupRecord) => `${srcDoc.sourceId}_ug_${ug.name}_${ug.reasonCode}`)
+              }
+              .width('100%')
+              .padding(10)
+              .backgroundColor(this.palette().warnBg)
+              .borderRadius(10)
+            }
+          }
+          .width('100%')
+          .padding(ThemeMetrics.CARD_PAD)
+          .backgroundColor(this.palette().bgCard)
+          .border({ width: 1, color: this.palette().borderHairline })
+          .borderRadius(ThemeMetrics.CARD_RADIUS)
+        }, (srcDoc: ClashSourceGroupsDocument) => `${srcDoc.sourceId}_${srcDoc.updatedAtMs}_${this.clashGroupsDoc.activeGroupId}`)
+      }
+    }
+    .width('100%')
   }
 
   @Builder
@@ -1218,298 +1668,8 @@ export struct ProfilesTabView {
   }
 
   @Builder
-  private buildImportPanel() {
-    Column({ space: 12 }) {
-      Row({ space: 8 }) {
-        Text(this.t().profilesImportTitle)
-          .fontSize(16)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette().textPrimary)
-          .layoutWeight(1)
-        Button(this.t().profilesCancelBtn)
-          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN, minWidth: 64 })
-          .fontSize(12)
-          .fontColor(this.palette().textMuted)
-          .backgroundColor(this.palette().bgCardSubtle)
-          .borderRadius(ThemeMetrics.PILL_RADIUS)
-          .accessibilityText(this.t().profilesCancelImportA11y)
-          .onClick(() => {
-            this.clearImportForm();
-            this.onToggleImportModal(false);
-          })
-      }
-      .width('100%')
-
-      // Privacy Shield Callout
-      Row({ space: 8 }) {
-        Image($r('app.media.ic_lock_privacy'))
-          .width(15)
-          .height(15)
-          .objectFit(ImageFit.Contain)
-          .fillColor(this.palette().glowBlue)
-          .margin({ top: 2 })
-        Text(this.t().profilesPrivacyShieldNote)
-          .fontSize(11)
-          .lineHeight(16)
-          .fontColor(this.palette().textMuted)
-          .layoutWeight(1)
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Top)
-      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-      .backgroundColor(this.palette().bgCardSubtle)
-      .borderRadius(ThemeMetrics.PILL_RADIUS)
-
-      // Native ScanKit QR Import Button (supports live camera + photo gallery QR image, zero extra CAMERA permission)
-      Button() {
-        Row({ space: 8 }) {
-          Image($r('app.media.ic_qr_scan'))
-            .width(18)
-            .height(18)
-            .fillColor(this.palette().glowBlue)
-            .objectFit(ImageFit.Contain)
-          Text(this.isScanningQr ? this.t().profilesQrScanningBtn : this.t().profilesQrScanBtn)
-            .fontSize(13)
-            .fontWeight(600)
-            .fontColor(this.palette().glowBlue)
-        }
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-      }
-      .width('100%')
-      .constraintSize({ minHeight: 46 })
-      .backgroundColor(this.palette().activeBlueBg)
-      .border({ width: 1, color: this.palette().primaryBlue })
-      .borderRadius(ThemeMetrics.INNER_RADIUS)
-      .enabled(!this.isScanningQr && !this.localFetchInFlight)
-      .accessibilityText(this.t().profilesQrScanA11y)
-      .onClick(() => {
-        this.triggerQrScanFromPanel();
-      })
-
-      // Import from a file the user picks with the system picker (.txt / .yaml / .yml / .json).
-      // No storage permission, no automatic request for addresses inside the file.
-      Button(this.isReadingImportFile ? this.t().profilesImportFileReading : this.t().profilesImportFromFileBtn)
-        .width('100%')
-        .constraintSize({ minHeight: 46 })
-        .fontSize(13)
-        .fontWeight(600)
-        .fontColor(this.palette().glowBlue)
-        .backgroundColor(this.palette().bgCardSubtle)
-        .border({ width: 1, color: this.palette().borderHairline })
-        .borderRadius(ThemeMetrics.INNER_RADIUS)
-        .enabled(!this.isReadingImportFile && !this.isScanningQr && !this.localFetchInFlight)
-        .accessibilityText(`${this.t().profilesImportFromFileBtn}. ${this.t().profilesImportFileHint}`)
-        .onClick(() => {
-          this.triggerFileImportFromPanel();
-        })
-      Text(this.t().profilesImportFileHint)
-        .fontSize(11)
-        .lineHeight(16)
-        .fontColor(this.palette().textHint)
-        .width('100%')
-
-      // Live format detection chip (ZERO upfront type/category/protocol selector!)
-      Text(this.detectedKindHintLabel())
-        .fontSize(11)
-        .lineHeight(17)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.currentDetectedKind() === 'http_rejected' ? this.palette().errorRed : this.palette().glowBlue)
-        .width('100%')
-        .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-        .backgroundColor(this.currentDetectedKind() === 'http_rejected' ? this.palette().errorBg : this.palette().activeBlueBg)
-        .borderRadius(ThemeMetrics.PILL_RADIUS)
-
-      // Masked vs Visible Sensitive Input Control (protects pasted tokens/UUIDs/subscription URLs)
-      if (this.universalInput.length > 0 && this.maskSensitiveInput) {
-        Column({ space: 8 }) {
-          Text(`${this.t().profilesSensitiveMaskedPrefix}${this.universalInput.length}${this.t().profilesSensitiveMaskedSuffix}`)
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette().textPrimary)
-            .width('100%')
-          Text('••••••••••••••••••••••••••••••••')
-            .fontSize(12)
-            .fontColor(this.palette().textHint)
-            .width('100%')
-          Row({ space: 8 }) {
-            Button(this.t().profilesRevealInputBtn)
-              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
-              .fontSize(12)
-              .fontColor(this.palette().glowBlue)
-              .backgroundColor(this.palette().activeBlueBg)
-              .borderRadius(ThemeMetrics.PILL_RADIUS)
-              .layoutWeight(1)
-              .onClick(() => {
-                this.maskSensitiveInput = false;
-              })
-            Button(this.t().profilesClearRepasteBtn)
-              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
-              .fontSize(12)
-              .fontColor(this.palette().errorRed)
-              .backgroundColor(this.palette().errorBg)
-              .borderRadius(ThemeMetrics.PILL_RADIUS)
-              .layoutWeight(1)
-              .onClick(() => {
-                this.previewGuard.onInputEdited();
-                this.universalInput = '';
-                this.pendingHttpsUrl = '';
-                this.pendingClashYamlRaw = '';
-                this.pendingQuotaInfo = undefined;
-                this.previewResult = null;
-                this.clashGroupsExpanded = false;
-                this.localFetchInFlight = false;
-                this.importFeedback = '';
-              })
-          }
-          .width('100%')
-        }
-        .width('100%')
-        .padding(12)
-        .backgroundColor(this.palette().bgInput)
-        .border({ width: 1, color: this.palette().borderHairline })
-        .borderRadius(ThemeMetrics.INNER_RADIUS)
-      } else {
-        Column({ space: 6 }) {
-          TextArea({
-            placeholder: '直接粘贴机场订阅地址（https:// / sub:// / clash://）、Clash YAML、sing-box JSON、Base64 正文，或节点链接（vless / vmess / trojan / ss / hy2 / tuic / anytls）',
-            text: this.universalInput
-          })
-            .height(116)
-            .fontSize(12)
-            .fontColor(this.palette().textPrimary)
-            .placeholderColor(this.palette().textHint)
-            .backgroundColor(this.palette().bgInput)
-            .border({ width: 1, color: this.palette().borderSubtle })
-            .borderRadius(ThemeMetrics.INNER_RADIUS)
-            .copyOption(CopyOptions.None)
-            .enableAutoFill(false)
-            .width('100%')
-            .accessibilityText('统一导入配置输入框')
-            .onChange((val: string) => {
-              this.previewGuard.onInputEdited();
-              this.universalInput = val;
-              this.pendingHttpsUrl = '';
-              this.pendingClashYamlRaw = '';
-              this.previewResult = null;
-              this.localFetchInFlight = false;
-              this.importFeedback = '';
-            })
-
-          if (this.universalInput.length > 0) {
-            Row({ space: 8 }) {
-              Button('遮挡敏感内容')
-                .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
-                .fontSize(11)
-                .fontColor(this.palette().textSecondary)
-                .backgroundColor(this.palette().bgCardSubtle)
-                .borderRadius(ThemeMetrics.PILL_RADIUS)
-                .onClick(() => {
-                  this.maskSensitiveInput = true;
-                })
-              Button('清空')
-                .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
-                .fontSize(11)
-                .fontColor(this.palette().textMuted)
-                .backgroundColor(this.palette().bgCardSubtle)
-                .borderRadius(ThemeMetrics.PILL_RADIUS)
-                .onClick(() => {
-                  this.previewGuard.onInputEdited();
-                  this.universalInput = '';
-                  this.pendingHttpsUrl = '';
-                  this.pendingClashYamlRaw = '';
-                  this.previewResult = null;
-                  this.localFetchInFlight = false;
-                  this.importFeedback = '';
-                })
-            }
-            .width('100%')
-            .justifyContent(FlexAlign.End)
-          }
-        }
-        .width('100%')
-      }
-
-      // Optional HTTPS metadata controls appear prominently when HTTPS subscription URL is detected
-      // Explicit opt-in: "加密保存地址供更新" defaults to OFF (false)!
-      if (this.currentDetectedKind() === 'https_subscription') {
-        Column({ space: 8 }) {
-          TextInput({ placeholder: '订阅名称（可选，例如：主力订阅）', text: this.subNameInput })
-            .height(ThemeMetrics.TOUCH_MIN)
-            .fontSize(13)
-            .fontColor(this.palette().textPrimary)
-            .placeholderColor(this.palette().textHint)
-            .backgroundColor(this.palette().bgInput)
-            .border({ width: 1, color: this.palette().borderSubtle })
-            .borderRadius(ThemeMetrics.PILL_RADIUS)
-            .onChange((v: string) => {
-              this.subNameInput = v;
-            })
-
-          Row({ space: 10 }) {
-            Column({ space: 2 }) {
-              Text('加密保存地址供更新（默认关闭）')
-                .fontSize(12)
-                .fontWeight(600)
-                .fontColor(this.palette().textPrimary)
-              Text(this.saveSubUrlInVault
-                ? '已开启：订阅地址仅加密存入系统密钥库，便于日后手动检查更新。'
-                : '默认关闭：仅本次单次拉取节点，不留存订阅 URL，最大程度保护隐私。')
-                .fontSize(11)
-                .lineHeight(16)
-                .fontColor(this.palette().textMuted)
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-
-            Toggle({ type: ToggleType.Switch, isOn: this.saveSubUrlInVault })
-              .selectedColor(this.palette().primaryBlue)
-              .accessibilityText('加密保存订阅地址供更新开关')
-              .onChange((on: boolean) => {
-                this.saveSubUrlInVault = on;
-              })
-          }
-          .width('100%')
-          .padding(12)
-          .backgroundColor(this.palette().bgCardSubtle)
-          .border({ width: 1, color: this.palette().borderHairline })
-          .borderRadius(ThemeMetrics.INNER_RADIUS)
-        }
-        .width('100%')
-      }
-
-      // Single explicit trigger button (HTTPS only fetches after user explicitly taps here!)
-      Button(
-        this.localFetchInFlight
-          ? '正在单次读取订阅…'
-          : (this.currentDetectedKind() === 'https_subscription'
-            ? '读取订阅并预览'
-            : '自动识别并预览')
-      )
-        .width('100%')
-        .constraintSize({ minHeight: 46 })
-        .fontSize(14)
-        .fontWeight(600)
-        .fontColor(this.palette().textOnAccent)
-        .backgroundColor(this.palette().buttonBlue)
-        .borderRadius(ThemeMetrics.INNER_RADIUS)
-        .enabled(!this.localFetchInFlight)
-        .accessibilityText(this.currentDetectedKind() === 'https_subscription' ? '读取订阅并预览' : '自动识别并预览')
-        .onClick(() => {
-          if (this.universalInput.length > 0) {
-            this.maskSensitiveInput = true;
-          }
-          this.runUniversalPreview();
-        })
-
-      if (this.importFeedback.length > 0) {
-        Text(this.importFeedback)
-          .fontSize(12)
-          .lineHeight(18)
-          .fontColor(this.importFeedbackError ? this.palette().errorRed : this.palette().successGreen)
-          .width('100%')
-      }
-
+  private buildImportDetails() {
+    Column({ space: 8 }) {
       // Preview + Failure Reasons Card (always truthful: valid count, dedup count, invalid count & sanitized reasons)
       if (this.previewResult !== null) {
         Column({ space: 8 }) {
@@ -1761,20 +1921,6 @@ export struct ProfilesTabView {
               .border({ width: 1, color: this.palette().borderHairline })
               .borderRadius(ThemeMetrics.PILL_RADIUS)
             }
-
-            Button(`确认安全保存（${this.previewResult.candidates.length} 条）`)
-              .width('100%')
-              .constraintSize({ minHeight: 46 })
-              .fontSize(14)
-              .fontWeight(600)
-              .fontColor(this.palette().textOnAccent)
-              .backgroundColor(this.palette().successGreen)
-              .borderRadius(ThemeMetrics.INNER_RADIUS)
-              .margin({ top: 4 })
-              .accessibilityText(`确认安全保存 ${this.previewResult.candidates.length} 条节点`)
-              .onClick(() => {
-                this.confirmSavePreview();
-              })
           }
         }
         .width('100%')
@@ -1786,119 +1932,291 @@ export struct ProfilesTabView {
         })
         .borderRadius(ThemeMetrics.INNER_RADIUS)
       }
+    }
+    .width('100%')
+  }
 
-      // Collapsed Advanced Fallback: Manual single-node entry (hidden by default)
-      Divider().color(this.palette().dividerColor).strokeWidth(0.5)
-
-      Row() {
-        Text('高级回退：手动填写单个节点')
-          .fontSize(12)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette().textMuted)
+  @Builder
+  private buildImportPanel() {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Text(this.t().profilesImportTitle)
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().textPrimary)
           .layoutWeight(1)
-        Text(this.showAdvancedManualFallback ? '收起 ▴' : '展开 ▾')
+        Button(this.t().profilesCancelBtn)
+          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN, minWidth: 64 })
           .fontSize(12)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette().glowBlue)
+          .fontColor(this.palette().textMuted)
+          .backgroundColor(this.palette().bgCardSubtle)
+          .borderRadius(ThemeMetrics.PILL_RADIUS)
+          .accessibilityText(this.t().profilesCancelImportA11y)
+          .onClick(() => {
+            this.clearImportForm();
+            this.onToggleImportModal(false);
+          })
       }
       .width('100%')
-      .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
-      .alignItems(VerticalAlign.Center)
-      .onClick(() => {
-        this.previewGuard.onModeSwitched();
-        this.localFetchInFlight = false;
-        this.previewResult = null;
-        this.showAdvancedManualFallback = !this.showAdvancedManualFallback;
-      })
 
-      if (this.showAdvancedManualFallback) {
-        Column({ space: 8 }) {
-          Row({ space: 4 }) {
-            this.buildProtoPill('VLESS', 'vless')
-            this.buildProtoPill('VMess', 'vmess')
-            this.buildProtoPill('Trojan', 'trojan')
-            this.buildProtoPill('HY2', 'hysteria2')
-            this.buildProtoPill('SS', 'shadowsocks')
+      if (!this.showAdvancedManualFallback) {
+        if (this.pendingHttpsUrl.length > 0 && (this.previewResult === null || !this.previewResult.valid)) {
+          Text(this.pendingMaskedHost)
+            .fontSize(19).fontWeight(600).fontColor(this.palette().textPrimary)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.saveSubUrlInVault
+            ? this.label('确认后读取并加密保存地址。', '確認後讀取並加密儲存網址。', 'Fetch and store the link encrypted.')
+            : this.label('确认后读取一次，不保存地址。', '確認後讀取一次，不儲存網址。', 'Fetch once without saving the link.'))
+            .fontSize(13).fontColor(this.palette().textMuted)
+        } else if (this.previewResult !== null && this.previewResult.valid) {
+          Text(this.importSummary())
+            .fontSize(19).fontWeight(600).fontColor(this.palette().textPrimary)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.needsImportReview()) {
+            Text(this.reviewNotice()).fontSize(13).fontColor(this.palette().warnAmber)
           }
-          .width('100%')
-          .padding(3)
-          .backgroundColor(this.palette().segmentedTrackBg)
-          .borderRadius(ThemeMetrics.INNER_RADIUS)
+        } else if (this.universalInput.length === 0 || !this.maskSensitiveInput) {
+          TextArea({
+            placeholder: this.label('粘贴订阅链接、节点或配置内容', '貼上訂閱連結、節點或設定內容', 'Paste a subscription, node or configuration'),
+            text: this.universalInput
+          })
+            .height(98)
+            .fontSize(15)
+            .fontColor(this.palette().textPrimary)
+            .placeholderColor(this.palette().textHint)
+            .backgroundColor(this.palette().bgInput)
+            .border({ width: 1, color: this.palette().borderSubtle })
+            .borderRadius(ThemeMetrics.INNER_RADIUS)
+            .copyOption(CopyOptions.None)
+            .enableAutoFill(false)
+            .width('100%')
+            .onChange((value: string) => { this.onImportTextChanged(value); })
+          Text(this.t().profilesPrivacyShieldNote)
+            .fontSize(12).fontColor(this.palette().textMuted).width('100%')
+        }
+      }
 
-          TextInput({ placeholder: '显示名称（例如：新加坡 01）', text: this.manualName })
-            .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-            .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
-            .onChange((v: string) => { this.manualName = v; })
+      if (this.importFeedback.length > 0) {
+        Text(this.importFeedback)
+          .fontColor(this.importFeedbackError ? this.palette().errorRed : this.palette().textSecondary)
+          .fontSize(13).width('100%')
+      }
 
+      if (!this.showAdvancedManualFallback) {
+        if (this.needsImportReview() || this.showImportDetails) {
+          this.buildImportDetails()
+        }
+
+        if (this.pendingHttpsUrl.length > 0 || (this.previewResult !== null && this.previewResult.valid) ||
+          (this.universalInput.trim().length > 0 && !this.maskSensitiveInput)) {
+          Button(this.confirmImportLabel())
+            .width('100%').constraintSize({ minHeight: 50 }).fontSize(16).fontWeight(600)
+            .fontColor(this.palette().textOnAccent).backgroundColor(this.palette().buttonBlue)
+            .borderRadius(ThemeMetrics.INNER_RADIUS)
+            .enabled(!this.localFetchInFlight && !this.isScanningQr && !this.isReadingImportFile)
+            .onClick(() => { this.confirmImportAction(); })
+        }
+
+        if (this.universalInput.length > 0 || this.pendingHttpsUrl.length > 0 || this.previewResult !== null) {
           Row({ space: 8 }) {
-            TextInput({ placeholder: '服务器域名或 IP', text: this.manualServer })
-              .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-              .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
-              .enableAutoFill(false).copyOption(CopyOptions.None)
-              .layoutWeight(3)
-              .onChange((v: string) => { this.manualServer = v; })
-            TextInput({ placeholder: '端口', text: this.manualPort })
-              .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-              .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
-              .layoutWeight(1)
-              .onChange((v: string) => { this.manualPort = v; })
+            if (this.maskSensitiveInput && this.universalInput.length > 0) {
+              Button(this.t().profilesRevealInputBtn)
+                .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN }).fontSize(13)
+                .backgroundColor(this.palette().bgCardSubtle).fontColor(this.palette().textMuted)
+                .layoutWeight(1).onClick(() => { this.editImportText(); })
+            }
+            Button(this.t().profilesClearRepasteBtn)
+              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN }).fontSize(13)
+              .backgroundColor(this.palette().bgCardSubtle).fontColor(this.palette().glowBlue)
+              .layoutWeight(1).onClick(() => { this.clearImportForm(); })
           }
           .width('100%')
+        } else {
+          Button(this.isReadingImportFile ? this.t().profilesImportFileReading : this.t().profilesImportFromFileBtn)
+            .width('100%').constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+            .fontSize(14).fontColor(this.palette().glowBlue).backgroundColor(this.palette().activeBlueBg)
+            .borderRadius(ThemeMetrics.INNER_RADIUS)
+            .enabled(!this.isReadingImportFile && !this.isScanningQr && !this.localFetchInFlight)
+            .onClick(() => { this.triggerFileImportFromPanel(); })
+        }
 
-          TextInput({ placeholder: (this.manualProtocol === 'vless' || this.manualProtocol === 'vmess') ? 'UUID（已遮挡）' : '密码 / 凭据（已遮挡）', text: this.manualCredential })
-            .type(InputType.Password).showPasswordIcon(false).enableAutoFill(false).copyOption(CopyOptions.None)
-            .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-            .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
-            .onChange((v: string) => { this.manualCredential = v; })
+        Button(this.label('更多选项', '更多選項', 'More options') + (this.showImportOptions ? '  ▴' : '  ▾'))
+          .fontSize(13).fontColor(this.palette().textMuted).backgroundColor(this.palette().bgCard)
+          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+          .enabled(!this.localFetchInFlight)
+          .onClick(() => { this.showImportOptions = !this.showImportOptions; })
+      }
 
-          if (this.manualProtocol !== 'shadowsocks') {
-            TextInput({ placeholder: 'SNI 域名', text: this.manualSni })
-              .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-              .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
-              .onChange((v: string) => { this.manualSni = v; })
-          }
+      if (this.showImportOptions) {
+        if (this.pendingHttpsUrl.length > 0) {
+          Column({ space: 8 }) {
+            TextInput({ placeholder: '订阅名称（可选）', text: this.subNameInput })
+              .height(ThemeMetrics.TOUCH_MIN)
+              .fontSize(13)
+              .fontColor(this.palette().textPrimary)
+              .placeholderColor(this.palette().textHint)
+              .backgroundColor(this.palette().bgInput)
+              .border({ width: 1, color: this.palette().borderSubtle })
+              .borderRadius(ThemeMetrics.PILL_RADIUS)
+              .onChange((v: string) => {
+                this.subNameInput = v;
+              })
 
-          if (this.manualProtocol === 'vless') {
-            Row() {
-              Text('启用 REALITY')
-                .fontSize(13).fontColor(this.palette().textSecondary).layoutWeight(1)
-              Toggle({ type: ToggleType.Switch, isOn: this.manualRealityEnabled })
+            Row({ space: 10 }) {
+              Column({ space: 2 }) {
+                Text('加密保存地址供更新（默认关闭）')
+                  .fontSize(12)
+                  .fontWeight(600)
+                  .fontColor(this.palette().textPrimary)
+                Text(this.saveSubUrlInVault
+                  ? '已开启，可手动更新。'
+                  : '关闭后不保存地址。')
+                  .fontSize(11)
+                  .lineHeight(16)
+                  .fontColor(this.palette().textMuted)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              Toggle({ type: ToggleType.Switch, isOn: this.saveSubUrlInVault })
+                .enabled(!this.localFetchInFlight)
                 .selectedColor(this.palette().primaryBlue)
-                .onChange((on: boolean) => { this.manualRealityEnabled = on; })
+                .accessibilityText('加密保存订阅地址供更新开关')
+                .onChange((on: boolean) => {
+                  this.saveSubUrlInVault = on;
+                })
             }
             .width('100%')
-            .padding({ left: 2, right: 2 })
-
-            if (this.manualRealityEnabled) {
-              TextInput({ placeholder: 'REALITY 公钥 (43 位 Base64URL，已遮挡)', text: this.manualPublicKey })
-                .type(InputType.Password).showPasswordIcon(false).enableAutoFill(false).copyOption(CopyOptions.None)
-                .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-                .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
-                .onChange((v: string) => { this.manualPublicKey = v; })
-              Row({ space: 8 }) {
-                TextInput({ placeholder: 'Short ID (十六进制)', text: this.manualShortId })
-                  .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-                  .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
-                  .enableAutoFill(false).copyOption(CopyOptions.None)
-                  .layoutWeight(1)
-                  .onChange((v: string) => { this.manualShortId = v; })
-                TextInput({ placeholder: 'uTLS 模拟特征', text: this.manualFingerprint })
-                  .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
-                  .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
-                  .layoutWeight(1)
-                  .onChange((v: string) => { this.manualFingerprint = v; })
-              }
-              .width('100%')
-            }
+            .padding(12)
+            .backgroundColor(this.palette().bgCardSubtle)
+            .border({ width: 1, color: this.palette().borderHairline })
+            .borderRadius(ThemeMetrics.INNER_RADIUS)
           }
+          .width('100%')
+        }
 
-          Button('校验手动节点并预览')
-            .width('100%').constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN }).fontSize(13).fontWeight(600)
+        if (this.pendingHttpsUrl.length > 0 && (this.previewResult === null || !this.previewResult.valid)) {
+          Button(this.label('仅读取并预览', '僅讀取並預覽', 'Preview only'))
+            .width('100%').constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN }).fontSize(14)
             .fontColor(this.palette().glowBlue).backgroundColor(this.palette().activeBlueBg)
-            .border({ width: 1, color: this.palette().primaryBlue }).borderRadius(ThemeMetrics.PILL_RADIUS)
-            .onClick(() => { this.runManualFallbackPreview(); })
+            .enabled(!this.localFetchInFlight)
+            .onClick(() => { this.triggerHttpsSubscriptionPreview(this.pendingHttpsUrl, this.pendingMaskedHost); })
+        } else if (this.previewResult !== null && !this.needsImportReview()) {
+          Button(this.label('查看详情', '檢視詳情', 'Show details') + (this.showImportDetails ? '  ▴' : '  ▾'))
+            .width('100%').constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN }).fontSize(14)
+            .fontColor(this.palette().glowBlue).backgroundColor(this.palette().activeBlueBg)
+            .onClick(() => { this.showImportDetails = !this.showImportDetails; })
+        }
+        Row() {
+          Text('手动填写节点')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().textMuted)
+            .layoutWeight(1)
+          Text(this.showAdvancedManualFallback ? '收起 ▴' : '展开 ▾')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().glowBlue)
         }
         .width('100%')
+        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          const open: boolean = !this.showAdvancedManualFallback;
+          this.clearImportForm();
+          this.showImportOptions = true;
+          this.showAdvancedManualFallback = open;
+        })
+
+        if (this.showAdvancedManualFallback) {
+          Column({ space: 8 }) {
+            Row({ space: 4 }) {
+              this.buildProtoPill('VLESS', 'vless')
+              this.buildProtoPill('VMess', 'vmess')
+              this.buildProtoPill('Trojan', 'trojan')
+              this.buildProtoPill('HY2', 'hysteria2')
+              this.buildProtoPill('SS', 'shadowsocks')
+            }
+            .width('100%')
+            .padding(3)
+            .backgroundColor(this.palette().segmentedTrackBg)
+            .borderRadius(ThemeMetrics.INNER_RADIUS)
+
+            TextInput({ placeholder: '显示名称（例如：新加坡 01）', text: this.manualName })
+              .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+              .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
+              .onChange((v: string) => { this.manualName = v; })
+
+            Row({ space: 8 }) {
+              TextInput({ placeholder: '服务器域名或 IP', text: this.manualServer })
+                .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+                .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
+                .enableAutoFill(false).copyOption(CopyOptions.None)
+                .layoutWeight(3)
+                .onChange((v: string) => { this.manualServer = v; })
+              TextInput({ placeholder: '端口', text: this.manualPort })
+                .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+                .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
+                .layoutWeight(1)
+                .onChange((v: string) => { this.manualPort = v; })
+            }
+            .width('100%')
+
+            TextInput({ placeholder: (this.manualProtocol === 'vless' || this.manualProtocol === 'vmess') ? 'UUID（已遮挡）' : '密码 / 凭据（已遮挡）', text: this.manualCredential })
+              .type(InputType.Password).showPasswordIcon(false).enableAutoFill(false).copyOption(CopyOptions.None)
+              .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+              .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
+              .onChange((v: string) => { this.manualCredential = v; })
+
+            if (this.manualProtocol !== 'shadowsocks') {
+              TextInput({ placeholder: 'SNI 域名', text: this.manualSni })
+                .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+                .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
+                .onChange((v: string) => { this.manualSni = v; })
+            }
+
+            if (this.manualProtocol === 'vless') {
+              Row() {
+                Text('启用 REALITY')
+                  .fontSize(13).fontColor(this.palette().textSecondary).layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.manualRealityEnabled })
+                  .selectedColor(this.palette().primaryBlue)
+                  .onChange((on: boolean) => { this.manualRealityEnabled = on; })
+              }
+              .width('100%')
+              .padding({ left: 2, right: 2 })
+
+              if (this.manualRealityEnabled) {
+                TextInput({ placeholder: 'REALITY 公钥 (43 位 Base64URL，已遮挡)', text: this.manualPublicKey })
+                  .type(InputType.Password).showPasswordIcon(false).enableAutoFill(false).copyOption(CopyOptions.None)
+                  .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+                  .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
+                  .onChange((v: string) => { this.manualPublicKey = v; })
+                Row({ space: 8 }) {
+                  TextInput({ placeholder: 'Short ID (十六进制)', text: this.manualShortId })
+                    .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+                    .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
+                    .enableAutoFill(false).copyOption(CopyOptions.None)
+                    .layoutWeight(1)
+                    .onChange((v: string) => { this.manualShortId = v; })
+                  TextInput({ placeholder: 'uTLS 模拟特征', text: this.manualFingerprint })
+                    .height(ThemeMetrics.TOUCH_MIN).fontSize(12).fontColor(this.palette().textPrimary).placeholderColor(this.palette().textHint)
+                    .backgroundColor(this.palette().bgInput).border({ width: 1, color: this.palette().borderSubtle }).borderRadius(ThemeMetrics.PILL_RADIUS)
+                    .layoutWeight(1)
+                    .onChange((v: string) => { this.manualFingerprint = v; })
+                }
+                .width('100%')
+              }
+            }
+
+            Button('校验手动节点并预览')
+              .width('100%').constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN }).fontSize(13).fontWeight(600)
+              .fontColor(this.palette().glowBlue).backgroundColor(this.palette().activeBlueBg)
+              .border({ width: 1, color: this.palette().primaryBlue }).borderRadius(ThemeMetrics.PILL_RADIUS)
+              .onClick(() => { this.runManualFallbackPreview(); })
+          }
+          .width('100%')
+        }
       }
     }
     .width('100%')
@@ -1927,6 +2245,15 @@ export struct ProfilesTabView {
 
   private t(): LocalizedStringsBundle {
     return LocaleManager.getBundle(this.locale);
+  }
+
+  private canStartSmartPick(): boolean {
+    return !this.smartPickRunning && !this.batchLatencyRunning && !this.isDeletingBusy &&
+      !this.isSwitchingProfile && !this.failoverPinned && this.clashGroupsDoc.activeGroupId.length === 0;
+  }
+
+  private filteredPick(): boolean {
+    return this.availableOnly || this.searchQuery.trim().length > 0;
   }
 
   @Builder
@@ -1964,7 +2291,7 @@ export struct ProfilesTabView {
         this.onToggleAvailableOnly(!this.availableOnly);
       })
 
-    Button(this.batchLatencyRunning ? this.t().profilesBatchTestCancel : this.t().profilesBatchTestAction)
+    Button(this.batchLatencyRunning && !this.smartPickRunning ? this.t().profilesBatchTestCancel : this.t().profilesBatchTestAction)
       .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp, minWidth: 84 })
       .fontSize(12)
       .fontWeight(600)
@@ -1976,7 +2303,7 @@ export struct ProfilesTabView {
       })
       .borderRadius(ThemeMetrics.INNER_RADIUS)
       .margin({ bottom: this.layoutMetrics.shouldWrapActionRow ? 6 : 0 })
-      .enabled(this.batchLatencyRunning || (this.profiles.length > 0 && !this.isDeletingBusy))
+      .enabled(!this.smartPickRunning && (this.batchLatencyRunning || (this.profiles.length > 0 && !this.isDeletingBusy)))
       .accessibilityText(this.batchLatencyRunning
         ? this.t().profilesBatchTestCancel
         : `${this.filteredTestLabel()}. ${this.t().profilesTestFilteredHint}`)
@@ -1988,7 +2315,8 @@ export struct ProfilesTabView {
         }
       })
 
-    Button(this.smartPickRunning ? this.t().smartPickCancelBtn : this.t().smartPickFastestBtn)
+    Button(this.smartPickRunning ? this.t().smartPickCancelBtn
+      : (this.filteredPick() ? this.t().smartPickAction : this.t().smartPickFastestBtn))
       .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp, minWidth: 84 })
       .fontSize(12)
       .fontWeight(600)
@@ -2000,87 +2328,89 @@ export struct ProfilesTabView {
       })
       .borderRadius(ThemeMetrics.INNER_RADIUS)
       .margin({ bottom: this.layoutMetrics.shouldWrapActionRow ? 6 : 0 })
-      .enabled(this.smartPickRunning || (this.allSavedProfiles.length > 0 && !this.isDeletingBusy && !this.batchLatencyRunning))
+      .enabled(this.smartPickRunning || (this.canStartSmartPick() && this.profiles.length > 0))
       .accessibilityText(this.smartPickRunning
         ? this.t().smartPickCancelBtn
-        : (this.failoverPinned ? this.t().smartPickBlockedByPin : this.t().smartPickFastestBtn))
+        : (this.failoverPinned ? this.t().smartPickBlockedByPin
+          : (this.filteredPick()
+            ? LocaleManager.fillCount(this.t().smartPickFilteredAction, this.getCurrentVisibleProfileIds().length)
+            : this.t().smartPickFastestBtn)))
       .onClick(() => {
         if (this.smartPickRunning) {
-          this.onCancelSmartPickFastestNode();
+          if (this.batchLatencyRunning) {
+            this.onCancelBatchLatencyTest();
+          } else {
+            this.onCancelSmartPickFastestNode();
+          }
+        } else if (this.filteredPick()) {
+          this.onStartSmartPick(this.getCurrentVisibleProfileIds(), this.t().profilesTestFilteredScope);
         } else {
           this.onSmartPickFastestNode();
         }
       })
   }
 
-  build() {
-    Column() {
-      // Flagship Header with count pill, QR scan button, and '+' action button (all >=44x44)
+  @Builder
+  private buildProfileList() {
+    Row({ space: 8 }) {
       Row({ space: 8 }) {
-        Row({ space: 8 }) {
-          Text(this.t().profilesTitle)
-            .fontSize(22)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette().textPrimary)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (this.profiles.length > 0) {
-            Text(`${this.profiles.length}`)
-              .fontSize(11)
-              .fontWeight(600)
-              .fontColor(this.palette().glowBlue)
-              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-              .backgroundColor(this.palette().activeBlueBg)
-              .borderRadius(999)
-          }
-        }
-        .alignItems(VerticalAlign.Center)
-        .layoutWeight(1)
-
-        Button() {
-          Image($r('app.media.ic_qr_scan'))
-            .width(19)
-            .height(19)
-            .fillColor(this.palette().textPrimary)
-            .objectFit(ImageFit.Contain)
-        }
-        .width(this.layoutMetrics.minTouchTargetVp)
-        .height(this.layoutMetrics.minTouchTargetVp)
-        .backgroundColor(this.palette().bgCard)
-        .border({ width: 1, color: this.palette().borderHairline })
-        .borderRadius(22)
-        .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-        .enabled(!this.isScanningQr)
-        .accessibilityText('扫码导入机场订阅或节点')
-        .onClick(() => {
-          if (!this.showImportModal) {
-            this.onToggleImportModal(true);
-          }
-          this.triggerQrScanFromPanel();
-        })
-
-        Button('+')
-          .width(this.layoutMetrics.minTouchTargetVp)
-          .height(this.layoutMetrics.minTouchTargetVp)
+        Text(this.t().profilesTitle)
           .fontSize(22)
-          .fontColor(this.showImportModal ? this.palette().textOnAccent : this.palette().textPrimary)
-          .backgroundColor(this.showImportModal ? this.palette().buttonBlue : this.palette().bgCard)
-          .border({
-            width: this.showImportModal ? 0 : 1,
-            color: this.palette().borderHairline
-          })
-          .borderRadius(22)
-          .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-          .accessibilityText(this.t().profilesAddButton)
-          .onClick(() => {
-            this.onToggleImportModal(!this.showImportModal);
-          })
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().textPrimary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.profiles.length > 0) {
+          Text(`${this.profiles.length}`)
+            .fontSize(11)
+            .fontWeight(600)
+            .fontColor(this.palette().glowBlue)
+            .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+            .backgroundColor(this.palette().activeBlueBg)
+            .borderRadius(999)
+        }
       }
-      .width('100%')
-      .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, top: ThemeMetrics.HEADER_TOP, bottom: 8 })
+      .alignItems(VerticalAlign.Center)
+      .layoutWeight(1)
+      if (this.allSavedProfiles.length > 0 || this.subscriptions.length > 0 || this.clashGroupRows.length > 0 ||
+        this.clashGroupsDoc.sources.length > 0) {
+        Button(this.showProfileTools ? this.label('收起', '收起', 'Less') : this.label('更多', '更多', 'More'))
+          .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN, minWidth: 64 })
+          .fontSize(14).fontColor(this.palette().glowBlue).backgroundColor(this.palette().activeBlueBg)
+          .onClick(() => { this.showProfileTools = !this.showProfileTools; })
+      }
+    }
+    .width('100%')
+    .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, top: ThemeMetrics.HEADER_TOP, bottom: 8 })
 
-      // Refined Search Bar (with leading vector search icon) + Sort & Filter Chips
-      Column({ space: 8 }) {
+    Row({ space: 10 }) {
+      Button() {
+        Row({ space: 8 }) {
+          Image($r('app.media.ic_qr_scan'))
+            .width(20).height(20).objectFit(ImageFit.Contain).fillColor(this.palette().textOnAccent)
+          Text(this.t().profilesQrScanBtn)
+            .fontSize(16).fontWeight(600).fontColor(this.palette().textOnAccent)
+        }
+      }
+      .constraintSize({ minHeight: 52 }).layoutWeight(1)
+      .backgroundColor(this.palette().buttonBlue).borderRadius(ThemeMetrics.INNER_RADIUS)
+      .enabled(!this.isScanningQr && !this.isReadingImportFile)
+      .accessibilityText(this.t().profilesQrScanBtn)
+      .onClick(() => {
+        this.onToggleImportModal(true);
+        this.triggerQrScanFromPanel();
+      })
+      Button(this.t().profilesAddButton)
+        .constraintSize({ minHeight: 52 }).layoutWeight(1)
+        .fontSize(16).fontWeight(600).fontColor(this.palette().glowBlue)
+        .backgroundColor(this.palette().activeBlueBg).borderRadius(ThemeMetrics.INNER_RADIUS)
+        .enabled(!this.isScanningQr && !this.isReadingImportFile)
+        .onClick(() => { this.onToggleImportModal(true); })
+    }
+    .width('100%')
+    .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: 8 })
+    Column({ space: 8 }) {
+      if (this.showProfileTools || this.filteredPick()) {
         Row({ space: 8 }) {
           Image($r('app.media.ic_search'))
             .width(17)
@@ -2129,96 +2459,111 @@ export struct ProfilesTabView {
             .width('100%')
             .accessibilityText(`${this.filteredTestLabel()}. ${this.t().profilesTestFilteredHint}`)
         }
-
-        if (this.smartPickRunning && this.smartPickProgressText.length > 0) {
-          Row({ space: 8 }) {
-            Text(this.smartPickProgressText)
-              .fontSize(11)
-              .lineHeight(16)
-              .fontColor(this.palette().successGreen)
-              .layoutWeight(1)
-            Button(this.t().smartPickCancelBtn)
-              .constraintSize({ minHeight: 36 })
-              .fontSize(11)
-              .fontColor(this.palette().errorRed)
-              .backgroundColor(this.palette().errorBg)
-              .borderRadius(ThemeMetrics.PILL_RADIUS)
-              .accessibilityText(this.t().smartPickCancelBtn)
-              .onClick(() => {
-                this.onCancelSmartPickFastestNode();
-              })
-          }
-          .width('100%')
-          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-          .backgroundColor(this.palette().successBg)
-          .border({ width: 1, color: this.palette().successGreen })
-          .borderRadius(ThemeMetrics.INNER_RADIUS)
-          .alignItems(VerticalAlign.Center)
-        }
-
-        if (this.batchLatencyRunning && this.batchLatencyProgressText.length > 0) {
-          Row({ space: 8 }) {
-            Text(this.batchLatencyProgressText)
-              .fontSize(11)
-              .lineHeight(16)
-              .fontColor(this.palette().glowBlue)
-              .layoutWeight(1)
-            Button(this.t().profilesBatchTestCancel)
-              .constraintSize({ minHeight: 36 })
-              .fontSize(11)
-              .fontColor(this.palette().errorRed)
-              .backgroundColor(this.palette().errorBg)
-              .borderRadius(ThemeMetrics.PILL_RADIUS)
-              .onClick(() => {
-                this.onCancelBatchLatencyTest();
-              })
-          }
-          .width('100%')
-          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-          .backgroundColor(this.palette().activeBlueBg)
-          .border({ width: 1, color: this.palette().primaryBlue })
-          .borderRadius(ThemeMetrics.INNER_RADIUS)
-          .alignItems(VerticalAlign.Center)
-        }
       }
-      .width('100%')
-      .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: 10 })
+      if (this.smartPickRunning && !this.batchLatencyRunning && this.smartPickProgressText.length > 0) {
+        Row({ space: 8 }) {
+          Text(this.smartPickProgressText)
+            .fontSize(11)
+            .lineHeight(16)
+            .fontColor(this.palette().successGreen)
+            .layoutWeight(1)
+          Button(this.t().smartPickCancelBtn)
+            .constraintSize({ minHeight: 36 })
+            .fontSize(11)
+            .fontColor(this.palette().errorRed)
+            .backgroundColor(this.palette().errorBg)
+            .borderRadius(ThemeMetrics.PILL_RADIUS)
+            .accessibilityText(this.t().smartPickCancelBtn)
+            .onClick(() => {
+              this.onCancelSmartPickFastestNode();
+            })
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .backgroundColor(this.palette().successBg)
+        .border({ width: 1, color: this.palette().successGreen })
+        .borderRadius(ThemeMetrics.INNER_RADIUS)
+        .alignItems(VerticalAlign.Center)
+      }
 
-      Scroll() {
-        Column({ space: ThemeMetrics.CARD_GAP }) {
-          if (this.statusBannerText.length > 0) {
-            Text(this.statusBannerText)
+      if (this.batchLatencyRunning && this.batchLatencyProgressText.length > 0) {
+        Row({ space: 8 }) {
+          Text(this.batchLatencyProgressText)
+            .fontSize(11)
+            .lineHeight(16)
+            .fontColor(this.palette().glowBlue)
+            .layoutWeight(1)
+          Button(this.t().profilesBatchTestCancel)
+            .constraintSize({ minHeight: 36 })
+            .fontSize(11)
+            .fontColor(this.palette().errorRed)
+            .backgroundColor(this.palette().errorBg)
+            .borderRadius(ThemeMetrics.PILL_RADIUS)
+            .onClick(() => {
+              this.onCancelBatchLatencyTest();
+            })
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .backgroundColor(this.palette().activeBlueBg)
+        .border({ width: 1, color: this.palette().primaryBlue })
+        .borderRadius(ThemeMetrics.INNER_RADIUS)
+        .alignItems(VerticalAlign.Center)
+      }
+    }
+    .width('100%')
+    .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: 10 })
+
+    Scroll() {
+      Column({ space: ThemeMetrics.CARD_GAP }) {
+        if (this.statusBannerText.length > 0) {
+          Text(this.statusBannerText)
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor(this.statusBannerIsError ? this.palette().errorRed : this.palette().successGreen)
+            .width('100%')
+            .padding(12)
+            .backgroundColor(this.statusBannerIsError ? this.palette().errorBg : this.palette().successBg)
+            .border({ width: 1, color: this.statusBannerIsError ? this.palette().errorBorder : this.palette().successGreen })
+            .borderRadius(ThemeMetrics.INNER_RADIUS)
+        }
+
+        // Subscription Refresh Diff Confirmation Card (shown BEFORE committing refresh)
+        if (this.pendingRefreshDiff !== null) {
+          this.buildRefreshDiffPreviewCard(this.pendingRefreshDiff)
+        }
+        if ((this.showProfileTools || this.clashGroupsDoc.activeGroupId.length > 0) &&
+          (this.clashGroupRows.length > 0 || this.clashGroupsDoc.sources.length > 0)) {
+          this.buildClashGroupsSection()
+        }
+
+        if (this.subscriptions.length > 0) {
+          Column({ space: 8 }) {
+            Text(this.label('我的订阅', '我的訂閱', 'Subscriptions'))
               .fontSize(12)
-              .lineHeight(18)
-              .fontColor(this.statusBannerIsError ? this.palette().errorRed : this.palette().successGreen)
+              .fontWeight(600)
+              .fontColor(this.palette().textMuted)
+              .padding({ left: 4, top: 2 })
               .width('100%')
-              .padding(12)
-              .backgroundColor(this.statusBannerIsError ? this.palette().errorBg : this.palette().successBg)
-              .border({ width: 1, color: this.statusBannerIsError ? this.palette().errorBorder : this.palette().successGreen })
-              .borderRadius(ThemeMetrics.INNER_RADIUS)
-          }
 
-          // Subscription Refresh Diff Confirmation Card (shown BEFORE committing refresh)
-          if (this.pendingRefreshDiff !== null) {
-            this.buildRefreshDiffPreviewCard(this.pendingRefreshDiff)
-          }
+            ForEach(this.subscriptions, (sub: StoredSubscriptionMeta) => {
+              Column({ space: 10 }) {
+                Row({ space: 10 }) {
+                  Text(sub.name)
+                    .fontSize(16).fontWeight(600).fontColor(this.palette().textPrimary)
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                  Text(sub.nodeCount.toString() + this.label(' 个节点', ' 個節點', ' nodes'))
+                    .fontSize(13).fontColor(this.palette().textMuted)
+                  Text(this.expandedSubscription === sub.sourceId ? '▴' : '▾')
+                    .fontSize(16).fontColor(this.palette().glowBlue)
+                }
+                .width('100%').constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                .onClick(() => {
+                  this.confirmDeleteSubId = '';
+                  this.expandedSubscription = this.expandedSubscription === sub.sourceId ? '' : sub.sourceId;
+                })
 
-          if (this.showImportModal) {
-            this.buildImportPanel()
-          }
-
-          // Saved HTTPS Subscriptions Section (with honest quota remaining/expiry badges, per-group TCP test, opt-in auto-refresh & 2-step delete confirmation)
-          if (this.subscriptions.length > 0) {
-            Column({ space: 8 }) {
-              Text(`已保存订阅来源（${this.subscriptions.length}）`)
-                .fontSize(12)
-                .fontWeight(600)
-                .fontColor(this.palette().textMuted)
-                .padding({ left: 4, top: 2 })
-                .width('100%')
-
-              ForEach(this.subscriptions, (sub: StoredSubscriptionMeta) => {
-                Column({ space: 10 }) {
+                if (this.expandedSubscription === sub.sourceId) {
                   Row({ space: 8 }) {
                     Column({ space: 3 }) {
                       Text(sub.name)
@@ -2283,6 +2628,26 @@ export struct ProfilesTabView {
                       })
                   }
                   .width('100%')
+
+                  // Own row so the title row keeps its width on small screens.
+                  if (this.getProfileIdsForSubscription(sub.sourceId).length > 1) {
+                    Row() {
+                      Button(this.t().smartPickAction)
+                        .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN, minWidth: ThemeMetrics.TOUCH_MIN })
+                        .fontSize(11)
+                        .fontWeight(600)
+                        .fontColor(this.palette().glowBlue)
+                        .backgroundColor(this.palette().activeBlueBg)
+                        .borderRadius(ThemeMetrics.PILL_RADIUS)
+                        .enabled(this.canStartSmartPick())
+                        .accessibilityText(LocaleManager.fillTemplate(this.t().smartPickActionA11y, ['scope'], [sub.name]))
+                        .onClick(() => {
+                          this.onStartSmartPick(this.getProfileIdsForSubscription(sub.sourceId), sub.name);
+                        })
+                    }
+                    .width('100%')
+                    .justifyContent(FlexAlign.End)
+                  }
 
                   if (this.formatQuotaSummaryLine(sub.uploadBytes, sub.downloadBytes, sub.totalBytes, sub.expireAtSec).length > 0) {
                     Column({ space: 5 }) {
@@ -2464,252 +2829,83 @@ export struct ProfilesTabView {
                     .borderRadius(ThemeMetrics.PILL_RADIUS)
                   }
                 }
-                .width('100%')
-                .padding(ThemeMetrics.CARD_PAD)
-                .backgroundColor(this.palette().bgCard)
-                .border({ width: 1, color: this.palette().borderHairline })
-                .borderRadius(ThemeMetrics.CARD_RADIUS)
-                .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-              }, (sub: StoredSubscriptionMeta) => `${sub.sourceId}_${sub.nodeCount}_${sub.lastUpdatedAtMs}_${sub.autoRefreshEnabled === true ? 1 : 0}`)
-            }
-            .width('100%')
-          }
-
-          // Clash Proxy Groups Section (executable select / url-test + explicit unsupported disclosure)
-          if (this.clashGroupsDoc.sources.length > 0) {
-            Column({ space: 8 }) {
-              Row() {
-                Text(`${this.t().clashGroupsSectionTitle}（${this.clashGroupsDoc.sources.length}）`)
-                  .fontSize(12)
-                  .fontWeight(600)
-                  .fontColor(this.palette().textMuted)
-                  .layoutWeight(1)
-                Button(this.savedClashGroupsExpanded ? '收起' : '展开')
-                  .constraintSize({ minHeight: 32 })
-                  .fontSize(11)
-                  .fontColor(this.palette().textSecondary)
-                  .backgroundColor(this.palette().bgCardSubtle)
-                  .borderRadius(ThemeMetrics.PILL_RADIUS)
-                  .onClick(() => { this.savedClashGroupsExpanded = !this.savedClashGroupsExpanded; })
               }
               .width('100%')
-              .padding({ left: 4, top: 2 })
+              .padding(ThemeMetrics.CARD_PAD)
+              .backgroundColor(this.palette().bgCard)
+              .border({ width: 1, color: this.palette().borderHairline })
+              .borderRadius(ThemeMetrics.CARD_RADIUS)
+              .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
+            }, (sub: StoredSubscriptionMeta) => `${sub.sourceId}_${sub.nodeCount}_${sub.lastUpdatedAtMs}_${sub.autoRefreshEnabled === true ? 1 : 0}`)
+          }
+          .width('100%')
+        }
 
-              if (this.savedClashGroupsExpanded) {
+        // Empty State vs Flagship Node Radio Cards
+        if (this.profiles.length === 0) {
+          Column({ space: 10 }) {
+            Row() {
+              Image($r('app.media.ic_layers_node'))
+                .width(24)
+                .height(24)
+                .objectFit(ImageFit.Contain)
+                .fillColor(this.palette().glowBlue)
+            }
+            .width(48)
+            .height(48)
+            .borderRadius(14)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .backgroundColor(this.palette().iconWellBlueBg)
+            Text(this.filteredPick() ? this.label('没有匹配的节点', '沒有符合的節點', 'No matching nodes') : this.t().profilesEmptyTitle)
+              .fontSize(15).fontWeight(600).fontColor(this.palette().textPrimary)
+            Text(this.filteredPick() ? this.label('请调整筛选条件', '請調整篩選條件', 'Try a different filter') : this.t().profilesEmptySubtitle)
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor(this.palette().textMuted)
+              .textAlign(TextAlign.Center)
+          }
+          .width('100%')
+          .padding(28)
+          .backgroundColor(this.palette().bgCard)
+          .border({ width: 1, color: this.palette().borderHairline })
+          .borderRadius(ThemeMetrics.CARD_RADIUS)
+          .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
+          .alignItems(HorizontalAlign.Center)
+        } else {
+          ForEach(this.profiles, (item: StoredProfileMeta) => {
+            Column({ space: 10 }) {
+              Row({ space: 8 }) {
                 Row({ space: 10 }) {
+                  this.buildRadioIndicator(item.profileId === this.selectedProfileId)
                   Column({ space: 2 }) {
-                    Text('允许 Clash url-test 主动测速（默认关闭）')
-                      .fontSize(12)
-                      .fontWeight(600)
-                      .fontColor(this.palette().textPrimary)
-                    Text('开启后才允许包含 url-test 的策略组按有界间隔（≥300s）执行 sing-box 主动测速；关闭时仅执行纯手动 select 组，绝不私自联网测速。')
-                      .fontSize(10)
-                      .lineHeight(15)
-                      .fontColor(this.palette().textMuted)
-                  }
-                  .alignItems(HorizontalAlign.Start)
-                  .layoutWeight(1)
-                  Toggle({ type: ToggleType.Switch, isOn: this.clashGroupsDoc.allowUrlTestProbe === true })
-                    .selectedColor(this.palette().primaryBlue)
-                    .onChange((isOn: boolean) => {
-                      if (isOn !== (this.clashGroupsDoc.allowUrlTestProbe === true)) {
-                        this.onToggleAllowClashUrlTest(isOn);
-                      }
-                    })
-                }
-                .width('100%')
-                .padding(10)
-                .backgroundColor(this.palette().bgCard)
-                .border({ width: 1, color: this.palette().borderHairline })
-                .borderRadius(12)
-
-                if (this.clashGroupDedicatedConflictNote.length > 0) {
-                  Text(this.clashGroupDedicatedConflictNote)
-                    .fontSize(11)
-                    .lineHeight(16)
-                    .fontColor(this.palette().warnAmber)
-                    .width('100%')
-                    .padding(10)
-                    .backgroundColor(this.palette().warnBg)
-                    .borderRadius(10)
-                }
-
-                ForEach(this.clashGroupsDoc.sources, (srcDoc: ClashSourceGroupsDocument) => {
-                  Column({ space: 10 }) {
-                    Text(srcDoc.sourceName.length > 0 ? srcDoc.sourceName : srcDoc.sourceId)
-                      .fontSize(13)
-                      .fontWeight(600)
-                      .fontColor(this.palette().textPrimary)
-                      .width('100%')
-
-                    ForEach(srcDoc.executableGroups, (grp: ClashExecutableGroupRecord) => {
-                      Column({ space: 6 }) {
-                        Row({ space: 6 }) {
-                          Text(grp.name)
-                            .fontSize(13)
-                            .fontWeight(600)
-                            .fontColor(this.palette().textPrimary)
-                            .layoutWeight(1)
-                          Text(grp.groupType)
-                            .fontSize(10)
-                            .fontColor(this.palette().glowBlue)
-                            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                            .backgroundColor(this.palette().activeBlueBg)
-                            .borderRadius(6)
-                          if (this.clashGroupsDoc.activeGroupId === grp.groupId) {
-                            Text(this.t().clashGroupsActiveBadge)
-                              .fontSize(10)
-                              .fontWeight(600)
-                              .fontColor(this.palette().successGreen)
-                              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                              .backgroundColor(this.palette().successBg)
-                              .borderRadius(6)
-                          }
-                        }
-                        .width('100%')
-
-                        if (grp.groupType === 'select') {
-                          Flex({ wrap: FlexWrap.Wrap }) {
-                            ForEach(grp.members, (mem: ClashGroupMemberRef) => {
-                              Button(mem.executable ? mem.displayLabel : `${mem.displayLabel} (${mem.issueNote})`)
-                                .constraintSize({ minHeight: 34 })
-                                .fontSize(11)
-                                .fontWeight(grp.selectedMemberKey === mem.memberKey ? 600 : 400)
-                                .fontColor(
-                                  !mem.executable
-                                    ? this.palette().textHint
-                                    : (grp.selectedMemberKey === mem.memberKey
-                                      ? this.palette().textOnAccent
-                                      : this.palette().textSecondary)
-                                )
-                                .backgroundColor(
-                                  grp.selectedMemberKey === mem.memberKey
-                                    ? this.palette().primaryBlue
-                                    : this.palette().bgCardSubtle
-                                )
-                                .borderRadius(ThemeMetrics.PILL_RADIUS)
-                                .margin({ right: 6, bottom: 6 })
-                                .enabled(mem.executable)
-                                .onClick(() => {
-                                  this.onSelectClashGroupMember(srcDoc.sourceId, grp.groupId, mem.memberKey);
-                                })
-                            }, (mem: ClashGroupMemberRef) => `${grp.groupId}_${mem.memberKey}_${mem.executable ? 1 : 0}`)
-                          }
-                          .width('100%')
-                        } else {
-                          Text(`sing-box urltest · 间隔 ${grp.urlTestIntervalSec}s · 容差 ${grp.urlTestToleranceMs}ms · ${grp.members.length} 成员`)
-                            .fontSize(11)
-                            .fontColor(this.palette().textMuted)
-                            .width('100%')
-                        }
-
-                        Button(
-                          this.clashGroupsDoc.activeGroupId === grp.groupId
-                            ? this.t().clashGroupsDeactivateBtn
-                            : this.t().clashGroupsActivateBtn
-                        )
-                          .constraintSize({ minHeight: 36 })
-                          .fontSize(11)
-                          .fontWeight(600)
-                          .fontColor(
-                            this.clashGroupsDoc.activeGroupId === grp.groupId
-                              ? this.palette().warnAmber
-                              : this.palette().glowBlue
-                          )
-                          .backgroundColor(
-                            this.clashGroupsDoc.activeGroupId === grp.groupId
-                              ? this.palette().warnBg
-                              : this.palette().activeBlueBg
-                          )
-                          .borderRadius(8)
-                          .onClick(() => {
-                            this.onToggleActiveClashGroup(
-                              srcDoc.sourceId,
-                              this.clashGroupsDoc.activeGroupId === grp.groupId ? '' : grp.groupId
-                            );
-                          })
-                      }
-                      .width('100%')
-                      .padding(10)
-                      .backgroundColor(this.palette().bgCardSubtle)
-                      .borderRadius(10)
-                    }, (grp: ClashExecutableGroupRecord) => `${grp.groupId}_${grp.selectedMemberKey}_${this.clashGroupsDoc.activeGroupId === grp.groupId ? 1 : 0}`)
-
-                    if (srcDoc.unsupportedGroups.length > 0) {
-                      Column({ space: 4 }) {
-                        Text(this.t().clashGroupsUnsupportedTitle)
-                          .fontSize(11)
-                          .fontWeight(600)
-                          .fontColor(this.palette().warnAmber)
-                          .width('100%')
-                        ForEach(srcDoc.unsupportedGroups, (ug: ClashUnsupportedGroupRecord) => {
-                          Text(`• ${ug.name} (${ug.rawType})：${ug.reasonMessage}`)
-                            .fontSize(10)
-                            .lineHeight(15)
-                            .fontColor(this.palette().textMuted)
-                            .width('100%')
-                        }, (ug: ClashUnsupportedGroupRecord) => `${srcDoc.sourceId}_ug_${ug.name}_${ug.reasonCode}`)
-                      }
-                      .width('100%')
-                      .padding(10)
-                      .backgroundColor(this.palette().warnBg)
-                      .borderRadius(10)
+                    Text((item.isFavorite === true ? '★ ' : '') + item.name)
+                      .fontSize(15).fontWeight(600).fontColor(this.palette().textPrimary)
+                      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (item.tlsInsecure === true) {
+                      Text(this.label('跳过证书校验', '跳過憑證驗證', 'Certificate checks off'))
+                        .fontSize(12).fontColor(this.palette().warnAmber)
                     }
                   }
-                  .width('100%')
-                  .padding(ThemeMetrics.CARD_PAD)
-                  .backgroundColor(this.palette().bgCard)
-                  .border({ width: 1, color: this.palette().borderHairline })
-                  .borderRadius(ThemeMetrics.CARD_RADIUS)
-                }, (srcDoc: ClashSourceGroupsDocument) => `${srcDoc.sourceId}_${srcDoc.updatedAtMs}_${this.clashGroupsDoc.activeGroupId}`)
+                  .alignItems(HorizontalAlign.Start).layoutWeight(1)
+                }
+                .layoutWeight(1).constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
+                .enabled(!this.isSwitchingProfile && !this.isDeletingBusy)
+                .accessibilityText(item.name + (item.profileId === this.selectedProfileId
+                  ? this.label('，已选', '，已選', ', selected') : this.label('，点按选择', '，點按選擇', ', tap to select')))
+                .onClick(() => { this.onSelectProfile(item.profileId); })
+                Button(this.expandedProfile === item.profileId ? '▴' : '⋯')
+                  .width(ThemeMetrics.TOUCH_MIN).height(ThemeMetrics.TOUCH_MIN).fontSize(18)
+                  .fontColor(this.palette().glowBlue).backgroundColor(this.palette().bgCardSubtle)
+                  .accessibilityText(item.name + this.label('，更多操作', '，更多操作', ', more actions'))
+                  .onClick(() => {
+                    this.confirmDeleteId = '';
+                    this.renamingId = '';
+                    this.expandedProfile = this.expandedProfile === item.profileId ? '' : item.profileId;
+                  })
               }
-            }
-            .width('100%')
-          }
-
-          // Empty State vs Flagship Node Radio Cards
-          if (this.profiles.length === 0) {
-            Column({ space: 10 }) {
-              Row() {
-                Image($r('app.media.ic_layers_node'))
-                  .width(24)
-                  .height(24)
-                  .objectFit(ImageFit.Contain)
-                  .fillColor(this.palette().glowBlue)
-              }
-              .width(48)
-              .height(48)
-              .borderRadius(14)
-              .justifyContent(FlexAlign.Center)
-              .alignItems(VerticalAlign.Center)
-              .backgroundColor(this.palette().iconWellBlueBg)
-
-              Text(this.availableOnly
-                ? '暂无已测得可用的节点'
-                : (this.searchQuery.trim().length > 0 ? '未找到匹配的连接配置' : '暂无已保存的连接配置'))
-                .fontSize(15)
-                .fontWeight(600)
-                .fontColor(this.palette().textPrimary)
-              Text(this.availableOnly
-                ? '请关闭“仅看可用”筛选，并对节点按需点击“测延迟”获取最新可达性（不常驻后台轮询）。'
-                : (this.searchQuery.trim().length > 0
-                  ? '请尝试更换搜索关键词。'
-                  : '点击右上角扫码图标或下方“+ 添加连接配置”，支持机场订阅链接、Clash YAML、sing-box JSON、Base64 与二维码导入。'))
-                .fontSize(12)
-                .lineHeight(18)
-                .fontColor(this.palette().textMuted)
-                .textAlign(TextAlign.Center)
-            }
-            .width('100%')
-            .padding(28)
-            .backgroundColor(this.palette().bgCard)
-            .border({ width: 1, color: this.palette().borderHairline })
-            .borderRadius(ThemeMetrics.CARD_RADIUS)
-            .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-            .alignItems(HorizontalAlign.Center)
-          } else {
-            ForEach(this.profiles, (item: StoredProfileMeta) => {
-              Column({ space: 10 }) {
+              .width('100%').alignItems(VerticalAlign.Center)
+              if (this.expandedProfile === item.profileId) {
                 Row({ space: 12 }) {
                   // Left Rounded Protocol Badge Tile
                   Row() {
@@ -2916,39 +3112,44 @@ export struct ProfilesTabView {
                   .width('100%')
                 }
               }
-              .width('100%')
-              .padding({ left: ThemeMetrics.CARD_PAD, right: ThemeMetrics.CARD_PAD, top: 14, bottom: 6 })
-              .backgroundColor(item.profileId === this.selectedProfileId ? this.palette().activeBlueBg : this.palette().bgCard)
-              .border({
-                width: item.profileId === this.selectedProfileId ? 1.5 : 1,
-                color: item.profileId === this.selectedProfileId ? this.palette().primaryBlue : this.palette().borderHairline
-              })
-              .borderRadius(ThemeMetrics.CARD_RADIUS)
-              .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-            }, (item: StoredProfileMeta) => `${item.profileId}_${item.updatedAtMs}_${item.isFavorite === true}_${item.lastVerifiedLatencyMs}_${item.lastTcpLatencyMs ?? -1}_${item.lastTcpReachable ?? 'n'}_${item.lastLatencyReachable ?? 'n'}_${item.profileId === this.selectedProfileId}`)
-          }
-
-          // Bottom Primary Add Button matching design
-          Button(`+ ${this.t().profilesAddButton}`)
+            }
             .width('100%')
-            .constraintSize({ minHeight: 50 })
-            .fontSize(14)
-            .fontWeight(600)
-            .fontColor(this.palette().glowBlue)
-            .backgroundColor(this.palette().bgCard)
-            .border({ width: 1, color: this.palette().borderHairline })
-            .borderRadius(ThemeMetrics.CARD_RADIUS)
-            .shadow({ radius: 8, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
-            .accessibilityText('添加连接配置')
-            .onClick(() => {
-              this.onToggleImportModal(true);
+            .padding({ left: ThemeMetrics.CARD_PAD, right: ThemeMetrics.CARD_PAD, top: 10, bottom: 10 })
+            .backgroundColor(item.profileId === this.selectedProfileId ? this.palette().activeBlueBg : this.palette().bgCard)
+            .border({
+              width: item.profileId === this.selectedProfileId ? 1.5 : 1,
+              color: item.profileId === this.selectedProfileId ? this.palette().primaryBlue : this.palette().borderHairline
             })
+            .borderRadius(ThemeMetrics.CARD_RADIUS)
+            .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
+          }, (item: StoredProfileMeta) => `${item.profileId}_${item.updatedAtMs}_${item.isFavorite === true}_${item.lastVerifiedLatencyMs}_${item.lastTcpLatencyMs ?? -1}_${item.lastTcpReachable ?? 'n'}_${item.lastLatencyReachable ?? 'n'}_${item.profileId === this.selectedProfileId}`)
         }
-        .width('100%')
-        .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: ThemeMetrics.SCROLL_BOTTOM })
       }
-      .layoutWeight(1)
-      .scrollBar(BarState.Off)
+      .width('100%')
+      .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp, bottom: ThemeMetrics.SCROLL_BOTTOM })
+    }
+    .layoutWeight(1)
+    .scrollBar(BarState.Off)
+  }
+
+  build() {
+    Column() {
+      if (this.showImportModal) {
+        Scroll() {
+          Column({ space: ThemeMetrics.CARD_GAP }) {
+            this.buildImportPanel()
+            if (this.statusBannerIsError && this.statusBannerText.length > 0 && this.importFeedbackError) {
+              Text(this.statusBannerText).fontSize(13).fontColor(this.palette().errorRed).width('100%')
+            }
+          }
+          .width('100%')
+          .padding({ left: this.layoutMetrics.horizontalPaddingVp, right: this.layoutMetrics.horizontalPaddingVp,
+            top: ThemeMetrics.HEADER_TOP, bottom: ThemeMetrics.SCROLL_BOTTOM })
+        }
+        .layoutWeight(1).scrollBar(BarState.Off)
+      } else {
+        this.buildProfileList()
+      }
     }
     .width('100%')
     .height('100%')

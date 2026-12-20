@@ -447,8 +447,8 @@ describe('Feedback ③: Single-Input Universal Auto-Import Parser Boundaries & E
   test('6. ProfilesTabView removes upfront type-selection tabs, keeps manual entry collapsed, has zero clipboard reads, and protects saved profiles on failed import', () => {
     const profilesUiSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'ProfilesTabView.ets'), 'utf8');
     assert.ok(!profilesUiSrc.includes('buildModePill'), 'Upfront import mode/type selector tabs must be removed');
-    assert.ok(profilesUiSrc.includes('高级回退：手动填写单个节点'), 'Manual entry must be demoted to collapsed advanced fallback');
-    assert.ok(profilesUiSrc.includes('读取订阅并预览'), 'HTTPS fetch must require explicit user tap');
+    assert.ok(profilesUiSrc.includes('手动填写节点'), 'Manual entry must be demoted to collapsed advanced fallback');
+    assert.ok(profilesUiSrc.includes('确认读取并添加') && profilesUiSrc.includes('this.confirmImportAction()'), 'HTTPS fetch must require explicit user tap');
     assert.ok(!profilesUiSrc.includes('pasteboard') && !profilesUiSrc.includes('getSystemPasteboard'), 'Must NEVER silently read clipboard');
 
     // Protect existing saved profiles when a subsequent parse or vault write fails

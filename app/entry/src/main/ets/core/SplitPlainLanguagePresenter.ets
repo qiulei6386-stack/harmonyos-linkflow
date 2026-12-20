@@ -1,5 +1,6 @@
 import { ConnectionState, SplitTunnelMode } from '../common/ProbeModels';
 import { PresetCardStatusFormatter } from './PresetCardStatusFormatter';
+import type { PresetCardStatusInput, PresetCardStatusOutput, PresetCardStatusTone } from './PresetCardStatusFormatter';
 import { CONSERVATIVE_BROWSER_BUNDLE } from '../common/SplitScopeFingerprint';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import type { ScopeSyncStatus } from './ActiveScopeReceiptTracker';
@@ -60,32 +61,13 @@ export interface PlainSplitSummary {
   isUnverifiable: boolean;
 }
 
-export type PlainPresetStatusTone = 'active' | 'pending' | 'warn' | 'muted';
+export type PlainPresetStatusTone = PresetCardStatusTone;
 
-export interface PlainPresetCardInput {
-  displayName: string;
-  selected: boolean;
-  appliedInActiveSession: boolean;
-  isConnected: boolean;
-  hasVerifiedReceipt: boolean;
-  hasPendingChanges: boolean;
-  requiresScopeConfirmation: boolean;
-  isVerifyingConnection: boolean;
-  isReattachTimedOut: boolean;
-  entryStatus: 'entry_reachable' | 'not_found' | 'query_failed' | 'no_probe';
-  isContainerHost: boolean;
+export interface PlainPresetCardInput extends PresetCardStatusInput {
   connectionState: ConnectionState;
-  scopeMode?: SplitTunnelMode;
-  excludedInBypass?: boolean;
 }
 
-export interface PlainPresetCardStatus {
-  primaryStatusText: string;
-  tone: PlainPresetStatusTone;
-  detailNote: string;
-  nextStepText: string;
-  accessibilityLabel: string;
-}
+export type PlainPresetCardStatus = PresetCardStatusOutput;
 
 export interface PendingChangePreview {
   hasPendingChanges: boolean;
@@ -317,7 +299,7 @@ export class SplitPlainLanguagePresenter {
 
   public static filterUserBlockedApps(
     blockedApplications: Array<string>,
-    selfBundleName: string = 'com.linkflow.harmonyos.probe'
+    selfBundleName: string = 'com.qiulei.linkflow'
   ): Array<string> {
     const trimmedSelf: string = selfBundleName.trim();
     const out: Array<string> = [];

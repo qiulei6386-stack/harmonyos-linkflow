@@ -74,8 +74,9 @@ export class BackupBoundedStreamIo {
         };
       }
       const end: number = Math.min(data.byteLength, offset + BACKUP_IO_CHUNK_BYTES);
-      const sliceCopy: Uint8Array = data.slice(offset, end);
-      const written: number = writeChunkFn(sliceCopy.buffer);
+      const chunk: ArrayBuffer = new ArrayBuffer(end - offset);
+      new Uint8Array(chunk).set(data.subarray(offset, end));
+      const written: number = writeChunkFn(chunk);
       if (!Number.isFinite(written) || written <= 0) {
         return {
           ok: false,

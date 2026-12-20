@@ -51,7 +51,15 @@ import type {
   LocalRouteRulePackContext,
   RoutePredictionScopeInput
 } from '../core/LocalRoutePredictor';
-import type { ClashRuleCommitPayload } from '../core/AirportSubscriptionParser';
+import type { ClashGroupModelResult, ClashRuleCommitPayload } from '../core/AirportSubscriptionParser';
+import { ClashGroupRuntime, ClashGroupStore } from '../core/ClashGroupRuntime';
+import type {
+  ClashGroupDecision,
+  ClashGroupSaveResult,
+  ClashGroupViewRow,
+  ClashSavedGroup,
+  ClashSavedSource
+} from '../core/ClashGroupRuntime';
 import { ProfileConfigManager } from '../core/ProfileConfigManager';
 import type {
   AuthorizedOutboundProfile,
@@ -64,6 +72,7 @@ import type {
   ClashExecutableGroupRecord,
   ClashGroupRefreshDiff,
   ClashPriorSourceSnapshot,
+  ClashProfileResolver,
   ClashProxyGroupAnalysis,
   ClashRuntimeCompileResult,
   ClashSelectionSnapshotEntry
@@ -110,6 +119,17 @@ import type {
   NodeFailoverStatus,
   NodeFailoverSwitchEligibility
 } from '../core/NodeFailoverPolicy';
+import { FastestNodePicker, NodeQualityHistoryStore } from '../core/FastestNodePicker';
+import { Ipv6TunnelPolicy } from '../core/Ipv6TunnelPolicy';
+import type {
+  FastestPickAbortCode,
+  FastestPickCandidateInput,
+  FastestPickDecision,
+  FastestPickRunSnapshot,
+  FastestPickTestPlan,
+  NodeQualitySample,
+  VerifiedRecordLike
+} from '../core/FastestNodePicker';
 import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
 import type { ResponsiveLayoutMetrics } from '../core/ResponsiveLayoutPolicy';
 import { RulePackManager } from '../core/RulePackManager';
@@ -141,6 +161,7 @@ import type {
   AppFavoriteToggleResult,
   AppServiceNodeBinding,
   AppTargetNodeConflictPreview,
+  ServiceNodeOverrideRecord,
   ClashRuleImportBatchResult,
   ContainerHostActionMode,
   ContainerHostChangePreview,
@@ -188,6 +209,18 @@ import { HarmonyQuickSurfaceService } from '../services/HarmonyQuickSurfaceServi
 import { ProfileLatencyService } from '../services/ProfileLatencyService';
 import { QrScanService } from '../services/QrScanService';
 import { HarmonySha256Hasher, RawfileRulePackLoader } from '../services/RawfileRulePackLoader';
+import { RulePackTrustStore, RulePackUpdate } from '../core/RulePackUpdate';
+import type {
+  RulePackApplyResult,
+  RulePackPreview,
+  RulePackPublisher,
+  RulePackTrustSaveResult
+} from '../core/RulePackUpdate';
+import { RulePackFileService } from '../services/RulePackFileService';
+import type { RulePackFileReadResult as SignedRuleFileResult } from '../services/RulePackFileService';
+import { RulePackUpdateFetchService } from '../services/RulePackUpdateFetchService';
+import type { RulePackFetchResult } from '../services/RulePackUpdateFetchService';
+import { HarmonyRulePackSignatureVerifier } from '../services/RulePackSignatureService';
 import { SandboxFileStorageBackend } from '../services/SandboxFileStorageBackend';
 import { SubscriptionFetchService } from '../services/SubscriptionFetchService';
 import { SystemProbeService } from '../services/SystemProbeService';
@@ -220,6 +253,8 @@ interface PendingSubscriptionRefresh {
   candidates: Array<ParsedProfileCandidate>;
   diff: SubscriptionRefreshDiff;
   quotaInfo?: SubscriptionQuotaInfo;
+  /** Proxy groups of the fetched file, saved for this source once the update is applied. */
+  clashGroupModel?: ClashGroupModelResult;
   rawClashYaml?: string;
   clashGroupDiff?: ClashGroupRefreshDiff;
 }
@@ -255,6 +290,19 @@ interface ActiveSwitchExecution {
   preemptedActiveSwitch?: boolean;
   blueprint: FailoverSessionBlueprint | null;
   extraEntries: Array<ExtraOutboundProfileEntry>;
+}
+
+class StoredClashProfileResolver implements ClashProfileResolver {
+  private readonly store: ProfileStore;
+
+  constructor(store: ProfileStore) {
+    this.store = store;
+  }
+
+  resolveProfile(profileId: string): AuthorizedOutboundProfile | null {
+    const result: ResolvedProfileResult = this.store.resolveProfileForConnect(profileId);
+    return result.ok ? result.profile : null;
+  }
 }
 
 @Entry
@@ -331,7 +379,7 @@ struct Index {
   @State private existingProxyDomainsUi: Array<string> = [];
   @State private existingDirectExactDomainsUi: Array<string> = [];
   @State private existingProxyExactDomainsUi: Array<string> = [];
-  @State private quickSurfaceStatusText: string = '已就绪（桌面卡片/实况窗待真机验证，不可用时自动退回标准通知）';
+  @State private quickSurfaceStatusText: string = '连接后可在通知栏查看状态';
   @State private backupBusy: boolean = false;
   @State private backupExportSummaryText: string = '';
   @State private backupStatusText: string = '';
@@ -349,6 +397,14 @@ struct Index {
   // Node failover: the policy only decides; Index acts through the same switch path as a manual choice.
   private readonly nodeFailoverPolicy: NodeFailoverPolicy = new NodeFailoverPolicy();
   private nodeFailoverStore: NodeFailoverSettingsStore | null = null;
+  // Real-channel results per node for the on-demand smart pick (filled from existing checks only).
+  private nodeQualityStore: NodeQualityHistoryStore | null = null;
+  private activeSmartPickToken: number = 0;
+  // Optional IPv6 dual stack: off by default, read when a connection starts.
+  @State private ipv6TunnelCoverageText: string = '';
+  // Clash proxy groups per imported source, and the rows the profiles page shows.
+  private savedClashStore: ClashGroupStore | null = null;
+  @State private clashGroupRows: Array<ClashGroupViewRow> = [];
   private readonly backupService: EncryptedBackupService = new EncryptedBackupService(new HarmonyCryptoBackupBackend());
   private readonly quickSurfaceService: HarmonyQuickSurfaceService = new HarmonyQuickSurfaceService();
   private quickSurfaceCap: QuickSurfaceCapabilityState = WidgetAndLiveViewAdapter.createDefaultCapabilities();
@@ -468,6 +524,16 @@ struct Index {
   @State private rulePackFeedbackText: string = '';
   @State private rulePackFeedbackIsError: boolean = false;
   private rulePackHasher: HarmonySha256Hasher | null = null;
+  // Independent rule pack update: trusted publishers, the checked pack waiting for "apply", messages.
+  private rulePackTrustStore: RulePackTrustStore | null = null;
+  private rulePackPendingPreview: RulePackPreview | null = null;
+  private rulePackRequestToken: number = 0;
+  @State private rulePackPublishers: Array<RulePackPublisher> = [];
+  @State private rulePackPreviewLines: Array<string> = [];
+  @State private rulePackPreviewReady: boolean = false;
+  @State private rulePackBusy: boolean = false;
+  @State private rulePackUpdateMessage: string = '';
+  @State private rulePackUpdateMessageIsError: boolean = false;
   @State private api26DisclosureText: string = HarmonyAppVisibilityService.API26_BOUNDARY_DISCLOSURE_ZH;
   @State private splitDetectedNativeAppNames: Array<string> = [];
   @State private splitProbedPresenceItems: Array<ProbedAppPresenceItem> = [];
@@ -573,7 +639,6 @@ struct Index {
   @State private authStatusGranted: boolean = false;
   @State private powerModeStatusText: string = '正常模式';
   @State private notificationStatusText: string = '等待连接发布状态卡片';
-  @State private isDebugBuild: boolean = false;
   @State private appVersionDisplay: string = '版本未获取';
   @State private settingsFeedbackText: string = '';
   @State private settingsFeedbackIsError: boolean = false;
@@ -638,7 +703,6 @@ struct Index {
     const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const svc: SystemProbeService = new SystemProbeService(ctx);
     this.probeService = svc;
-    this.isDebugBuild = svc.isDebugBuild();
     this.appVersionDisplay = svc.getInstalledVersionDisplay();
 
     const fileBackend: SandboxFileStorageBackend = new SandboxFileStorageBackend(svc.getFilesDir());
@@ -656,6 +720,9 @@ struct Index {
     );
     this.rulePackStatus = this.rulePackManager.getStatus();
     this.serviceGroupsDoc = this.rulePackManager.getServiceGroups();
+    // Starts empty: no publisher key or update server is built in, and nothing is requested here.
+    this.rulePackTrustStore = new RulePackTrustStore(fileBackend, shaHasher);
+    this.rulePackPublishers = this.rulePackTrustStore.load();
 
     this.profileStore = new ProfileStore(fileBackend, vault);
     this.clashGroupStore = new ClashProxyGroupStore(fileBackend);
@@ -665,6 +732,10 @@ struct Index {
     this.failoverSettings = this.nodeFailoverStore.load();
     this.nodeFailoverPolicy.setAvailabilityCheck((id: string): boolean => this.isFailoverCandidateAvailable(id));
     this.nodeFailoverPolicy.updateSettings(this.failoverSettings);
+    this.nodeQualityStore = new NodeQualityHistoryStore(fileBackend);
+    this.nodeQualityStore.load();
+    this.savedClashStore = new ClashGroupStore(fileBackend);
+    this.savedClashStore.load();
     this.refreshDeviceAppDiscovery();
 
     this.trafficStore = new TrafficHistoryStore(fileBackend);
@@ -1157,6 +1228,8 @@ struct Index {
     }
     // Failover reads the state this sync already has: no extra probe, timer or wake-up.
     this.evaluateNodeFailover(smSnap, evidence);
+    this.recordNodeQualityFromEvidence(evidence);
+    this.refreshIpv6TunnelText();
     const isVerifiedConnected: boolean = !verifyingReattach && smSnap.state === ConnectionState.CONNECTED;
     this.connectedDurationMs = isVerifiedConnected
       ? tel.continuousTunnelUptimeMs
@@ -1320,6 +1393,223 @@ struct Index {
     this.lastSyncedConnStateForWidget = this.connState;
     this.updateQuickSurfaceStatusText(forceWidgetOnEnd);
     this.ensureForegroundDisplayTimerState();
+  }
+
+  // ---- Independent rule pack update (split page). Only a tap imports or requests anything. ----
+
+  private setRulePackMessage(text: string, isError: boolean): void {
+    this.rulePackUpdateMessage = text;
+    this.rulePackUpdateMessageIsError = isError;
+  }
+
+  private clearRulePackPreview(): void {
+    this.rulePackPendingPreview = null;
+    this.rulePackPreviewLines = [];
+    this.rulePackPreviewReady = false;
+  }
+
+  private async handleImportRulePackFile(): Promise<void> {
+    if (this.rulePackBusy || this.rulePackImporting || this.pendingRulePackPreview !== null) {
+      return;
+    }
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.rulePackBusy = true;
+    let picked: SignedRuleFileResult | null = null;
+    try {
+      picked = await RulePackFileService.pickAndReadRulePackFile(ctx);
+    } finally {
+      this.rulePackBusy = false;
+    }
+    if (picked === null || picked.cancelled) {
+      this.setRulePackMessage(bundle.rulePackCancelled, false);
+      return;
+    }
+    if (!picked.read.ok) {
+      this.setRulePackMessage(RulePackUpdate.describeError(picked.read.errorCode, '', [], 0, bundle), true);
+      return;
+    }
+    await this.checkAndPreviewRulePack(picked.read.text, picked.read.byteLength, picked.displayFileName);
+  }
+
+  private async handleCheckRulePackUpdate(keyId: string): Promise<void> {
+    if (this.rulePackBusy || this.rulePackImporting || this.pendingRulePackPreview !== null || this.rulePackTrustStore === null) {
+      return;
+    }
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    let publisher: RulePackPublisher | null = null;
+    const publishers: Array<RulePackPublisher> = this.rulePackTrustStore.getPublishers();
+    for (let i = 0; i < publishers.length; i++) {
+      if (publishers[i].keyId === keyId) {
+        publisher = publishers[i];
+      }
+    }
+    if (publisher === null || publisher.updateUrl.length === 0) {
+      this.setRulePackMessage(bundle.rulePackErrFetchUrl, true);
+      return;
+    }
+    if (!this.isPhysicalOnline) {
+      this.setRulePackMessage(bundle.rulePackOffline, true);
+      return;
+    }
+    this.rulePackBusy = true;
+    this.setRulePackMessage(bundle.rulePackChecking, false);
+    let fetched: RulePackFetchResult | null = null;
+    try {
+      // Exactly the address the user entered for this publisher, once, because the user tapped.
+      fetched = await RulePackUpdateFetchService.fetchRulePack(publisher.updateUrl);
+    } finally {
+      this.rulePackBusy = false;
+    }
+    if (fetched === null || !fetched.ok) {
+      this.setRulePackMessage(
+        RulePackUpdate.describeError(
+          fetched !== null ? fetched.errorCode : 'ERR_PACK_FETCH_NETWORK',
+          '',
+          [],
+          fetched !== null ? fetched.httpStatus : 0,
+          bundle
+        ),
+        true
+      );
+      return;
+    }
+    await this.checkAndPreviewRulePack(fetched.text, fetched.byteLength, fetched.maskedHost);
+  }
+
+  private async checkAndPreviewRulePack(text: string, byteLength: number, sourceLabel: string): Promise<void> {
+    if (this.rulePackManager === null || this.rulePackTrustStore === null || this.splitStore === null) {
+      return;
+    }
+    const manager: RulePackManager = this.rulePackManager;
+    const split: SplitTunnelStore = this.splitStore;
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    this.rulePackRequestToken += 1;
+    const myToken: number = this.rulePackRequestToken;
+    this.clearRulePackPreview();
+    this.rulePackBusy = true;
+    this.setRulePackMessage(bundle.rulePackChecking, false);
+    let preview: RulePackPreview | null = null;
+    try {
+      preview = await RulePackUpdate.checkPackText(text, byteLength, sourceLabel, {
+        publishers: this.rulePackTrustStore.getPublishers(),
+        verifier: new HarmonyRulePackSignatureVerifier(),
+        activeVersion: manager.getStatus().activeVersion,
+        activeCnFull: manager.getCnFullDomains(),
+        activeCnSuffixes: manager.getCnDomainSuffixes(),
+        activeCnCidrs: manager.getCnIpCidrs(),
+        activeServices: manager.getServiceGroups(),
+        protectedServiceIds: RulePackUpdate.collectProtectedServiceIds(
+          split.getEnabledServiceIds(),
+          split.getServiceNodeBindings().map((b: AppServiceNodeBinding): string => b.serviceId),
+          split.getServiceNodeOverrides().map((o: ServiceNodeOverrideRecord): string => o.serviceId)
+        ),
+        structureCheck: (b: RulePackBundleInput): RulePackOpResult => manager.validateBundle(b)
+      });
+    } finally {
+      if (myToken === this.rulePackRequestToken) {
+        this.rulePackBusy = false;
+      }
+    }
+    // A newer import or check, or "discard", owns the result.
+    if (myToken !== this.rulePackRequestToken || preview === null) {
+      return;
+    }
+    if (!preview.ok) {
+      this.setRulePackMessage(
+        RulePackUpdate.describeError(preview.errorCode, preview.detailCode, preview.removedProtectedServices, 0, bundle),
+        true
+      );
+      return;
+    }
+    this.rulePackPendingPreview = preview;
+    this.rulePackPreviewLines = RulePackUpdate.describePreview(preview, bundle);
+    this.rulePackPreviewReady = true;
+    this.setRulePackMessage('', false);
+  }
+
+  private handleApplyRulePackPreview(): void {
+    if (this.rulePackManager === null || this.rulePackBusy || this.rulePackImporting ||
+      this.pendingRulePackPreview !== null || this.rulePackTrustStore === null || this.splitStore === null) {
+      return;
+    }
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    const res: RulePackApplyResult = RulePackUpdate.applyPreview(
+      this.rulePackPendingPreview,
+      this.rulePackManager,
+      this.isConnectionStateBusyForProfileMutation(this.connState),
+      this.rulePackTrustStore.getPublishers(),
+      RulePackUpdate.collectProtectedServiceIds(
+        this.splitStore.getEnabledServiceIds(),
+        this.splitStore.getServiceNodeBindings().map((b: AppServiceNodeBinding): string => b.serviceId),
+        this.splitStore.getServiceNodeOverrides().map((o: ServiceNodeOverrideRecord): string => o.serviceId)
+      )
+    );
+    if (!res.ok) {
+      if (res.errorCode !== 'ERR_PACK_SESSION_ACTIVE') {
+        this.clearRulePackPreview();
+      }
+      this.refreshSplitView();
+      this.setRulePackMessage(RulePackUpdate.describeError(res.errorCode, '', [], 0, bundle), true);
+      return;
+    }
+    this.clearRulePackPreview();
+    this.serviceGroupsDoc = this.rulePackManager.getServiceGroups();
+    if (this.splitStore !== null) {
+      this.splitStore.setServiceGroupsDocument(this.serviceGroupsDoc);
+    }
+    this.cachedRulePackContextKey = '';
+    this.cachedRulePackContext = null;
+    // Loading chain: the split store's service groups and the route predictor switch to the new pack
+    // now; sing-box reads the verified rule files when the next session starts.
+    this.refreshSplitView();
+    this.syncRuntimeAndRefreshUi();
+    this.setRulePackMessage(LocaleManager.fillTemplate(bundle.rulePackApplied, ['to'], [res.activeVersion]), false);
+  }
+
+  private handleDiscardRulePackPreview(): void {
+    this.rulePackRequestToken += 1;
+    this.rulePackBusy = false;
+    this.clearRulePackPreview();
+    this.setRulePackMessage('', false);
+  }
+
+  private handleAddRulePackPublisher(name: string, algorithm: string, publicKeyBase64: string, updateUrl: string): void {
+    if (this.rulePackTrustStore === null) {
+      return;
+    }
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    const res: RulePackTrustSaveResult = this.rulePackTrustStore.addPublisher(
+      name,
+      algorithm,
+      publicKeyBase64,
+      updateUrl,
+      Date.now()
+    );
+    this.rulePackPublishers = res.publishers;
+    this.setRulePackMessage(
+      res.ok
+        ? LocaleManager.fillTemplate(bundle.rulePackPublisherAdded, ['name'], [name.trim()])
+        : RulePackUpdate.describeError(res.errorCode, '', [], 0, bundle),
+      !res.ok
+    );
+  }
+
+  private handleRemoveRulePackPublisher(keyId: string): void {
+    if (this.rulePackTrustStore === null) {
+      return;
+    }
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    const res: RulePackTrustSaveResult = this.rulePackTrustStore.removePublisher(keyId);
+    this.rulePackPublishers = res.publishers;
+    // A waiting preview signed by a publisher who is no longer trusted cannot be applied.
+    if (res.ok && this.rulePackPendingPreview !== null && this.rulePackPendingPreview.publisherKeyId === keyId) {
+      this.handleDiscardRulePackPreview();
+    }
+    this.setRulePackMessage(
+      res.ok ? bundle.rulePackPublisherRemoved : RulePackUpdate.describeError(res.errorCode, '', [], 0, bundle),
+      !res.ok
+    );
   }
 
   private buildCurrentRulePackContext(): LocalRouteRulePackContext | null {
@@ -1498,6 +1788,7 @@ struct Index {
       ? this.splitStore.getKnownBundleNameMap()
       : new Map<string, string>();
     this.ipv6CoverageState = liveIpv6State;
+    this.refreshIpv6TunnelText();
     this.ipv6CoverageNote = ConnectionDiagnostics.describeIpv6Boundary(liveIpv6State, resolvedLocale);
     if (this.rulePackContext !== nextRulePack) {
       this.rulePackContext = nextRulePack;
@@ -2626,6 +2917,9 @@ struct Index {
       if (delRes.ok) {
         this.pendingSharedNodeConflict = null;
         this.pendingSharedNodeTargetUpdatedAtMs = 0;
+        if (this.savedClashStore !== null) {
+          this.savedClashStore.removeSource(sourceId);
+        }
         let clearedNote: string = '';
         let cleanupFailed: boolean = false;
         let cleanupErrMsg: string = '';
@@ -2751,6 +3045,10 @@ struct Index {
     ) {
       return;
     }
+    // A smart pick runs on the same tester, so leaving the page or the tab stops it too.
+    const wasSmartPick: boolean = this.smartPickRunning;
+    this.activeSmartPickToken += 1;
+    this.smartPickRunning = false;
     this.activeBatchLatencyUiToken += 1;
     this.activeSingleLatencyUiToken += 1;
     this.batchLatencyCoordinator.cancel(reason);
@@ -2758,9 +3056,261 @@ struct Index {
     this.batchLatencyProgressText = '';
     this.checkingLatencyProfileId = '';
     if (reason === 'user_cancelled') {
-      this.profileBannerText = '已取消 TCP 延迟检测，后续迟到结果将自动丢弃。';
+      this.profileBannerText = wasSmartPick
+        ? this.getLocalizedBundle().smartPickCancelled
+        : '已取消 TCP 延迟检测，后续迟到结果将自动丢弃。';
       this.profileBannerIsError = false;
     }
+  }
+
+  // Keeps real end-to-end results (confirmed exit, or a tunnel/DNS failure while online) per node.
+  // Reads the evidence this sync already has; each check is stored once.
+  private recordNodeQualityFromEvidence(evidence: LayeredConnectionEvidence): void {
+    if (this.nodeQualityStore === null) {
+      return;
+    }
+    const e2e: EndToEndEvidence = evidence.endToEnd;
+    this.nodeQualityStore.recordFromEndToEnd({
+      boundProfileId: e2e.boundProfileId !== undefined ? e2e.boundProfileId : '',
+      status: `${e2e.status}`,
+      latencyMs: e2e.latencyMs,
+      checkedAtMs: e2e.checkedAtMs,
+      independentEgressConfirmed: e2e.independentEgressConfirmed === true,
+      physicalOnline: this.isPhysicalOnline
+    });
+  }
+
+  // Settings card text: what this connection covers and when a change applies. Uses the coverage the
+  // split sync already read (no extra file read here).
+  private refreshIpv6TunnelText(): void {
+    const live: Ipv6TunnelCoverageState = this.ipv6CoverageState;
+    const applied: boolean = live === 'enabled_attached' || live === 'unsupported_by_device';
+    this.ipv6TunnelCoverageText = Ipv6TunnelPolicy.describeCoverage(
+      this.settingsSnap.ipv6DualStackEnabled === true,
+      live,
+      this.isConnectionStateBusyForProfileMutation(this.connState),
+      applied,
+      this.getLocalizedBundle()
+    );
+  }
+
+  private realSamplesFor(profileId: string): Array<NodeQualitySample> {
+    const history: Array<NodeQualitySample> = this.nodeQualityStore !== null
+      ? this.nodeQualityStore.getSamples(profileId)
+      : [];
+    const meta: StoredProfileMeta | null = this.profileStore !== null ? this.profileStore.getProfileMeta(profileId) : null;
+    const record: VerifiedRecordLike | null = meta === null ? null : {
+      lastVerifiedLatencyMs: meta.lastVerifiedLatencyMs,
+      lastVerifiedCheckedAtMs: meta.lastVerifiedCheckedAtMs,
+      lastLatencyCheckedAtMs: meta.lastLatencyCheckedAtMs,
+      lastLatencySource: meta.lastLatencySource,
+      lastLatencyReachable: meta.lastLatencyReachable
+    };
+    return FastestNodePicker.mergeRealSamples(history, record);
+  }
+
+  // On-demand only (a button press): tests the chosen group with the shared tester (same concurrency
+  // cap, cancel and late-result guard), then keeps the current node unless another one is clearly
+  // better. Connected: switches through the same rollback path as a manual pick. Not connected: only
+  // changes the selection. Nothing runs again on its own.
+  private async handleStartSmartPick(groupIds: Array<string>, scopeLabel: string): Promise<void> {
+    if (this.hasActiveClashRoutingGroup()) {
+      this.profileBannerText = this.getLocalizedBundle().smartPickScopeBlocked;
+      this.profileBannerIsError = true;
+      return;
+    }
+    if (this.profileStore === null || this.splitStore === null || this.controller === null || this.probeService === null) {
+      return;
+    }
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    if (
+      this.batchLatencyRunning ||
+      this.smartPickRunning ||
+      this.checkingLatencyProfileId.length > 0 ||
+      this.isSwitchingProfile ||
+      this.isBusy ||
+      this.isStoppingBusy ||
+      this.isDeletingBusy
+    ) {
+      this.profileBannerText = bundle.smartPickBusy;
+      this.profileBannerIsError = false;
+      return;
+    }
+    if (!this.isPhysicalOnline) {
+      this.profileBannerText = bundle.smartPickOffline;
+      this.profileBannerIsError = true;
+      return;
+    }
+    const store: ProfileStore = this.profileStore;
+    const splitStore: SplitTunnelStore = this.splitStore;
+    const ctrl: ConnectionController = this.controller;
+    const selfBundle: string = this.probeService.getSelfBundleName();
+    const startedAt: number = Date.now();
+    const currentId: string = store.getSelectedProfileId();
+    const plan: FastestPickTestPlan = FastestNodePicker.planCandidates(
+      groupIds,
+      currentId,
+      (id: string): boolean => store.getProfileMeta(id) !== null,
+      (id: string): boolean => FastestNodePicker.hasFreshRealEvidence(this.realSamplesFor(id), startedAt),
+      (id: string): boolean => {
+        const m: StoredProfileMeta | null = store.getProfileMeta(id);
+        return m !== null && m.isFavorite === true;
+      },
+      this.settingsSnap.lowPowerModeEnabled
+    );
+    if (plan.ids.length === 0) {
+      this.profileBannerText = bundle.smartPickNoCandidates;
+      this.profileBannerIsError = false;
+      return;
+    }
+    const targets: Array<BatchLatencyTarget> = [];
+    for (let i = 0; i < plan.ids.length; i++) {
+      const meta: StoredProfileMeta | null = store.getProfileMeta(plan.ids[i]);
+      if (meta !== null) {
+        targets.push({ profileId: meta.profileId, label: meta.name, sourceId: meta.sourceId });
+      }
+    }
+    this.activeBatchLatencyUiToken += 1;
+    const myUiToken: number = this.activeBatchLatencyUiToken;
+    this.activeSmartPickToken += 1;
+    const myPickToken: number = this.activeSmartPickToken;
+    const start: FastestPickRunSnapshot = {
+      runToken: myUiToken,
+      selectedProfileId: currentId,
+      connectionEpoch: ctrl.getVerifyEpoch(),
+      physicalOnline: true
+    };
+    this.smartPickRunning = true;
+    this.batchLatencyRunning = true;
+    this.batchLatencyProgressText = LocaleManager.fillTemplate(
+      bundle.smartPickProgress,
+      ['scope', 'done', 'total'],
+      [scopeLabel, '0', String(targets.length)]
+    );
+    const progress: BatchLatencyProgress = await this.batchLatencyCoordinator.runBatch(
+      targets,
+      scopeLabel,
+      async (pid: string, _runId: number, cancelToken?: LatencyCancelToken): Promise<BatchLatencyProbeOutput> => {
+        const resolved: ResolvedProfileResult = store.resolveProfileForConnect(pid);
+        if ((cancelToken !== undefined && cancelToken.isCancelled()) || !resolved.ok || resolved.profile === null) {
+          return { reachable: false, latencyMs: -1, timedOut: false, errorMessage: resolved.errorMessage };
+        }
+        const probeRes = await ProfileLatencyService.probeTcpEndpoint(
+          resolved.profile.server,
+          resolved.profile.serverPort,
+          this.isPhysicalOnline,
+          3500,
+          cancelToken
+        );
+        return {
+          reachable: probeRes.ok && probeRes.latencyMs > 0,
+          latencyMs: probeRes.latencyMs,
+          timedOut: !probeRes.ok && probeRes.detail.indexOf('超时') >= 0,
+          errorMessage: probeRes.detail
+        };
+      },
+      (p: BatchLatencyProgress) => {
+        if (myUiToken === this.activeBatchLatencyUiToken && p.running) {
+          this.batchLatencyProgressText = LocaleManager.fillTemplate(
+            bundle.smartPickProgress,
+            ['scope', 'done', 'total'],
+            [p.scopeLabel, String(p.completedCount), String(p.totalCount)]
+          );
+        }
+      },
+      (item: BatchLatencyItemResult, _runId: number) => {
+        if (myUiToken !== this.activeBatchLatencyUiToken) {
+          return;
+        }
+        // Port results only ever go to the separate TCP fields, never to the verified ones.
+        store.recordTcpLatencyCheckResult(item.profileId, item.tcpLatencyMs, item.checkedAtMs);
+      }
+    );
+    // Cancelled, superseded, page left: whoever bumped the token owns the message.
+    if (myUiToken !== this.activeBatchLatencyUiToken) {
+      if (myPickToken === this.activeSmartPickToken) {
+        this.smartPickRunning = false;
+      }
+      return;
+    }
+    this.smartPickRunning = false;
+    this.batchLatencyRunning = false;
+    this.batchLatencyProgressText = '';
+    this.refreshProfilesView();
+    const now: FastestPickRunSnapshot = {
+      runToken: this.activeBatchLatencyUiToken,
+      selectedProfileId: store.getSelectedProfileId(),
+      connectionEpoch: ctrl.getVerifyEpoch(),
+      physicalOnline: ctrl.isPhysicalNetworkAvailable()
+    };
+    const abort: FastestPickAbortCode = FastestNodePicker.checkRunStillValid(start, now, progress.cancelled);
+    if (abort.length > 0) {
+      const abortText: string = FastestNodePicker.describeAbort(abort, bundle);
+      if (abortText.length > 0) {
+        this.profileBannerText = abortText;
+        this.profileBannerIsError = false;
+      }
+      return;
+    }
+    const inputs: Array<FastestPickCandidateInput> = progress.results.map(
+      (r: BatchLatencyItemResult): FastestPickCandidateInput => {
+        return {
+          profileId: r.profileId,
+          tcpStatus: r.status,
+          tcpLatencyMs: r.tcpLatencyMs,
+          realSamples: this.realSamplesFor(r.profileId)
+        };
+      }
+    );
+    const decision: FastestPickDecision = FastestNodePicker.decide(inputs, currentId, Date.now());
+    const capNote: string = FastestNodePicker.describePlanCap(plan, bundle);
+    const withCap = (text: string): string => capNote.length > 0 ? `${text} ${capNote}` : text;
+    const sessionActive: boolean = this.isConnectionStateBusyForProfileMutation(ctrl.getStateSnapshot().state);
+    if (decision.action !== 'switch') {
+      this.profileBannerText = withCap(
+        FastestNodePicker.describeDecision(decision, (id: string): string => this.profileNameOf(id), bundle, sessionActive)
+      );
+      this.profileBannerIsError = false;
+      return;
+    }
+    const targetId: string = decision.targetProfileId;
+    const targetName: string = this.profileNameOf(targetId);
+    if (sessionActive) {
+      // Same pre-checks as a manual connect, before the running session is touched.
+      const splitRes: EffectiveSplitResolution = splitStore.resolveEffectiveSplitConfig(selfBundle);
+      if (!splitRes.valid) {
+        this.profileBannerText = bundle.smartPickScopeBlocked;
+        this.profileBannerIsError = true;
+        return;
+      }
+      const extraRes: ExtraProfilesResolutionResult = this.resolveExtraOutboundsForSplit(splitRes, targetId);
+      if (!extraRes.ok) {
+        this.profileBannerText = LocaleManager.fillTemplate(bundle.smartPickDedicatedBlocked, ['name'], [targetName]);
+        this.profileBannerIsError = true;
+        return;
+      }
+    }
+    // The manual-pick path: reconnects with rollback when a session runs, only selects otherwise.
+    let ok: boolean = false;
+    this.isSwitchingProfile = true;
+    try {
+      const outcome: ProfileSwitchOutcome = await this.switchProfileWithRollback(targetId);
+      ok = outcome.ok && outcome.switched && outcome.activeProfileId === targetId &&
+        store.getSelectedProfileId() === targetId;
+    } finally {
+      this.isSwitchingProfile = false;
+    }
+    if (ok) {
+      // The user asked for this pick: failover counts afresh and does not switch it away.
+      this.nodeFailoverPolicy.onManualSelect(targetId, Date.now());
+    }
+    this.refreshProfilesView();
+    this.syncRuntimeAndRefreshUi();
+    this.refreshNodeFailoverView(Date.now());
+    this.profileBannerText = ok
+      ? withCap(FastestNodePicker.describeDecision(decision, (id: string): string => this.profileNameOf(id), bundle, sessionActive))
+      : LocaleManager.fillTemplate(bundle.smartPickSwitchFailed, ['name'], [targetName]);
+    this.profileBannerIsError = !ok;
   }
 
   private async handleStartBatchLatencyTest(profileIds: Array<string>, scopeLabel: string): Promise<void> {
@@ -2890,6 +3440,9 @@ struct Index {
   }
 
   private cancelActiveSmartNodeSelection(reason: string): void {
+    if (this.smartPickRunning && this.batchLatencyRunning) {
+      this.cancelActiveBatchLatencyTest(reason);
+    }
     const hasSmartSwitch: boolean = this.activeSwitchExec !== null && this.activeSwitchExec.kind === 'smart_pick';
     if (!this.smartPickRunning && !this.smartNodeCoordinator.isRunning() && !hasSmartSwitch) {
       return;
@@ -2932,6 +3485,7 @@ struct Index {
     const res = this.settingsStore.setIpv6DualStackEnabledDetailed(enabled);
     this.settingsSnap = res.snapshot;
     this.ipv6DualStackSyncRev += 1;
+    this.refreshIpv6TunnelText();
     const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
     if (!res.ok) {
       this.settingsFeedbackText = bundle.ipv6DualStackSaveFailed;
@@ -2946,7 +3500,7 @@ struct Index {
   }
 
   private async handleSmartPickFastestNode(): Promise<void> {
-    if (this.profileStore === null || this.isDeletingBusy || this.batchLatencyRunning) {
+    if (this.profileStore === null || this.isDeletingBusy || this.batchLatencyRunning || this.smartPickRunning) {
       return;
     }
     const b: LocalizedStringsBundle = this.getLocalizedBundle();
@@ -3631,6 +4185,12 @@ struct Index {
     }
     const currentPrimaryId: string = this.profileStore !== null ? this.profileStore.getSelectedProfileId() : '';
     const allIds: Array<string> = this.allSavedNodes.map((m: StoredProfileMeta): string => m.profileId);
+    if (this.nodeQualityStore !== null) {
+      this.nodeQualityStore.pruneMissing(allIds);
+    }
+    if (this.savedClashStore !== null) {
+      this.savedClashStore.pruneMissing(allIds);
+    }
     const reconciled: NodeFailoverSaveResult = this.nodeFailoverStore.reconcileWithAvailableProfiles(
       allIds,
       currentPrimaryId
@@ -3672,6 +4232,175 @@ struct Index {
     // candidates (SettingsTabView provides search & pagination so node #31+ are selectable).
     this.failoverAddableNodes = this.allSavedNodes
       .filter((m: StoredProfileMeta): boolean => ids.indexOf(m.profileId) < 0 && m.profileId !== currentPrimaryId);
+    this.refreshClashGroupRows();
+  }
+
+  // ---- Clash proxy groups: saved per source, shown with their real state, used only on a tap. ----
+
+  private refreshClashGroupRows(): void {
+    if (this.savedClashStore === null || this.profileStore === null) {
+      this.clashGroupRows = [];
+      return;
+    }
+    const store: ProfileStore = this.profileStore;
+    this.clashGroupRows = ClashGroupRuntime.buildViewRows(
+      this.savedClashStore.getSources(),
+      (sourceId: string): string => {
+        const sub: StoredSubscriptionMeta | null = store.getSubscriptionMeta(sourceId);
+        return sub !== null ? sub.name : sourceId;
+      },
+      (profileId: string): string => this.profileNameOf(profileId),
+      store.getSelectedProfileId(),
+      this.failoverSettings.enabled,
+      this.failoverSettings.candidateProfileIds,
+      this.getLocalizedBundle()
+    );
+  }
+
+  /**
+   * Saves a file's proxy groups for the source its nodes were saved under. Group members are matched to
+   * saved nodes by the same name cleaning the import uses, then by the node's content hash.
+   */
+  private saveClashGroupsFromCandidates(
+    model: ClashGroupModelResult | undefined,
+    candidates: Array<ParsedProfileCandidate>,
+    sourceIdHint: string
+  ): void {
+    if (model === undefined || this.savedClashStore === null || model.groups.length === 0) {
+      return;
+    }
+    const hashByName: Map<string, string> = new Map<string, string>();
+    for (let i = 0; i < candidates.length; i++) {
+      if (!hashByName.has(candidates[i].displayName)) {
+        hashByName.set(candidates[i].displayName, candidates[i].dedupHash);
+      }
+    }
+    // Import and refresh return the source they committed. Never infer a different
+    // subscription from duplicate nodes shared across providers.
+    const sourceId: string = sourceIdHint;
+    if (sourceId.length === 0) {
+      return;
+    }
+    const idByHash: Map<string, string> = new Map<string, string>();
+    for (let i = 0; i < this.allSavedNodes.length; i++) {
+      const m: StoredProfileMeta = this.allSavedNodes[i];
+      if (m.sourceId === sourceId && !idByHash.has(m.dedupHash)) {
+        idByHash.set(m.dedupHash, m.profileId);
+      }
+    }
+    const res: ClashGroupSaveResult = this.savedClashStore.saveForSource(
+      sourceId,
+      model,
+      (rawName: string): string => {
+        const hash: string | undefined = hashByName.get(ProfileImportParser.sanitizeDisplayName(rawName, ''));
+        return hash !== undefined ? (idByHash.get(hash) ?? '') : '';
+      },
+      Date.now()
+    );
+    if (!res.ok) {
+      // Nodes are saved; only the groups could not be written. Keep the import message and add this.
+      const failed: string = this.getLocalizedBundle().clashGroupSaveFailed;
+      this.profileBannerText = this.profileBannerText.length > 0 ? `${this.profileBannerText} ${failed}` : failed;
+      this.profileBannerIsError = true;
+    }
+    this.refreshClashGroupRows();
+  }
+
+  private findClashGroup(sourceId: string, groupName: string): ClashSavedGroup | null {
+    if (this.savedClashStore === null) {
+      return null;
+    }
+    const src: ClashSavedSource | null = this.savedClashStore.getSource(sourceId);
+    if (src === null) {
+      return null;
+    }
+    for (let i = 0; i < src.groups.length; i++) {
+      if (src.groups[i].name === groupName) {
+        return src.groups[i];
+      }
+    }
+    return null;
+  }
+
+  // "Choose in group": the same switch as a manual pick (rollback when connected); the group remembers it.
+  private async handleClashGroupPick(sourceId: string, groupName: string, profileId: string): Promise<void> {
+    if (this.hasActiveClashRoutingGroup()) {
+      this.profileBannerText = this.getLocalizedBundle().smartPickScopeBlocked;
+      this.profileBannerIsError = true;
+      return;
+    }
+    if (this.savedClashStore === null || this.profileStore === null) {
+      return;
+    }
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    const group: ClashSavedGroup | null = this.findClashGroup(sourceId, groupName);
+    if (group === null || group.leafProfileIds.indexOf(profileId) < 0) {
+      this.profileBannerText = bundle.clashGroupNotMember;
+      this.profileBannerIsError = true;
+      return;
+    }
+    await this.handleSelectProfile(profileId);
+    if (this.profileStore.getSelectedProfileId() === profileId) {
+      const res: ClashGroupSaveResult = this.savedClashStore.setSelected(sourceId, groupName, profileId);
+      if (!res.ok) {
+        this.profileBannerText = bundle.clashGroupSaveFailed;
+        this.profileBannerIsError = true;
+      }
+    }
+    this.refreshClashGroupRows();
+  }
+
+  // url-test: the on-demand pick inside the group's nodes (item 8), never a background test.
+  private handleClashGroupSmartPick(sourceId: string, groupName: string): void {
+    const group: ClashSavedGroup | null = this.findClashGroup(sourceId, groupName);
+    if (group === null || group.leafProfileIds.length === 0) {
+      this.profileBannerText = this.getLocalizedBundle().clashGroupNoNodes;
+      this.profileBannerIsError = true;
+      return;
+    }
+    void this.handleStartSmartPick(group.leafProfileIds, groupName);
+  }
+
+  // fallback: the group's nodes, in order, become the failover backup list (item 7). The on/off switch
+  // stays as the user set it.
+  private handleClashGroupUseAsFailover(sourceId: string, groupName: string): void {
+    if (this.hasActiveClashRoutingGroup()) {
+      this.profileBannerText = this.getLocalizedBundle().smartPickScopeBlocked;
+      this.profileBannerIsError = true;
+      return;
+    }
+    if (this.nodeFailoverStore === null) {
+      return;
+    }
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    const group: ClashSavedGroup | null = this.findClashGroup(sourceId, groupName);
+    const ids: Array<string> = group !== null ? ClashGroupRuntime.failoverCandidatesFor(group) : [];
+    if (ids.length === 0) {
+      this.profileBannerText = bundle.clashGroupNoNodes;
+      this.profileBannerIsError = true;
+      return;
+    }
+    const res: NodeFailoverSaveResult = this.nodeFailoverStore.replaceCandidates(ids);
+    this.applyNodeFailoverSave(res);
+    this.profileBannerText = res.ok
+      ? LocaleManager.fillTemplate(bundle.clashFailoverReplaced, ['name', 'n'], [groupName, String(res.settings.candidateProfileIds.length)])
+      : bundle.failoverSaveFailed;
+    this.profileBannerIsError = !res.ok;
+    this.refreshClashGroupRows();
+  }
+
+  // load-balance has no equivalent: the user treats it as a manual choice or skips it.
+  private handleClashGroupDecide(sourceId: string, groupName: string, decision: string): void {
+    if (this.savedClashStore === null) {
+      return;
+    }
+    const d: ClashGroupDecision = decision === 'as_select' ? 'as_select' : (decision === 'skip' ? 'skip' : '');
+    const res: ClashGroupSaveResult = this.savedClashStore.setDecision(sourceId, groupName, d);
+    if (!res.ok) {
+      this.profileBannerText = this.getLocalizedBundle().clashGroupSaveFailed;
+      this.profileBannerIsError = true;
+    }
+    this.refreshClashGroupRows();
   }
 
   private refreshNodeFailoverView(nowMs: number): void {
@@ -4148,7 +4877,8 @@ struct Index {
     candidates: Array<ParsedProfileCandidate>,
     sourceKind: ImportSourceKind,
     clashRules?: ClashRuleCommitPayload,
-    clashYamlText?: string
+    clashYamlText?: string,
+    clashGroups?: ClashGroupModelResult
   ): boolean {
     if (this.profileStore === null) {
       return false;
@@ -4157,7 +4887,8 @@ struct Index {
       ? this.profileStore.captureTransactionCheckpoint()
       : null;
     const sessionBusy: boolean = this.isConnectionStateBusyForProfileMutation(this.connState);
-    const hasLocalClashGroups: boolean = clashYamlText !== undefined && clashYamlText.trim().length > 0;
+    const hasLocalClashGroups: boolean = (clashYamlText !== undefined && clashYamlText.trim().length > 0) ||
+      (clashGroups !== undefined && clashGroups.groups.length > 0);
     const localImportSourceId: string = hasLocalClashGroups
       ? `local_clash_${Date.now()}_${++this.localClashImportSeq}`
       : '';
@@ -4222,9 +4953,10 @@ struct Index {
       clashGroupNote = localSync.note;
       groupSaveFailed = !localSync.ok;
     }
-    const keepRunningNote: string = sessionBusy ? '（当前连接继续使用原节点，如需切换请手动点选）' : '';
-    this.profileBannerText = `已安全保存 ${res.importedCount} 个配置至平台密钥库${res.skippedDuplicateCount > 0 ? `（去重 ${res.skippedDuplicateCount} 条）` : ''}${keepRunningNote}。${clashSuffix}${clashGroupNote}`;
+    const keepRunningNote: string = sessionBusy ? '（当前连接不变）' : '';
+    this.profileBannerText = `已添加 ${res.importedCount} 个节点${res.skippedDuplicateCount > 0 ? `（去重 ${res.skippedDuplicateCount} 条）` : ''}${keepRunningNote}。${clashSuffix}${clashGroupNote}`;
     this.profileBannerIsError = groupSaveFailed;
+    this.saveClashGroupsFromCandidates(clashGroups, candidates, committedLocalSourceId);
     return true;
   }
 
@@ -4235,7 +4967,8 @@ struct Index {
     candidates: Array<ParsedProfileCandidate>,
     quotaInfo?: SubscriptionQuotaInfo,
     clashRules?: ClashRuleCommitPayload,
-    clashYamlText?: string
+    clashYamlText?: string,
+    clashGroups?: ClashGroupModelResult
   ): boolean {
     if (this.profileStore === null) {
       return false;
@@ -4311,8 +5044,9 @@ struct Index {
     const vaultWarn: string = res.vaultCleanupWarning !== undefined && res.vaultCleanupWarning.length > 0
       ? res.vaultCleanupWarning
       : '';
-    this.profileBannerText = `订阅导入完成：新增 ${res.importedCount} 条，更新 ${res.updatedCount} 条（凭据已受安全存储保护）。${clashSuffix}${vaultWarn}`;
+    this.profileBannerText = `已添加 ${res.importedCount} 个节点${res.updatedCount > 0 ? `，更新 ${res.updatedCount} 个` : ''}。${clashSuffix}${vaultWarn}`;
     this.profileBannerIsError = groupSaveFailed || vaultWarn.length > 0;
+    this.saveClashGroupsFromCandidates(clashGroups, candidates, committedSubSourceId);
     return true;
   }
 
@@ -4485,12 +5219,7 @@ struct Index {
     const compiled: ClashRuntimeCompileResult = ClashProxyGroupManager.compileGroupForSingBox(
       this.clashGroupsDoc.activeGroupId,
       srcDoc.executableGroups,
-      {
-        resolveProfile: (pid: string): AuthorizedOutboundProfile | null => {
-          const r: ResolvedProfileResult = store.resolveProfileForConnect(pid);
-          return r.ok ? r.profile : null;
-        }
-      },
+      new StoredClashProfileResolver(store),
       bindings,
       allIds,
       this.clashGroupsDoc.allowUrlTestProbe === true
@@ -4506,7 +5235,7 @@ struct Index {
   // Opens the system document picker for ONE local rule-pack file, validates source/format/version/SHA-256,
   // and presents an explicit diff preview before touching active rules. Zero network access.
   private async handleImportLocalRulePack(): Promise<void> {
-    if (this.rulePackImporting || this.rulePackManager === null || this.rulePackHasher === null) {
+    if (this.rulePackImporting || this.rulePackBusy || this.rulePackPendingPreview !== null || this.rulePackManager === null || this.rulePackHasher === null) {
       return;
     }
     const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
@@ -4570,6 +5299,12 @@ struct Index {
   }
 
   private handleConfirmRulePackUpdate(): void {
+    if (this.rulePackBusy || this.rulePackImporting ||
+      RulePackUpdate.gateRuleReplacement(this.isConnectionStateBusyForProfileMutation(this.connState)).length > 0) {
+      this.rulePackFeedbackText = this.getLocalizedBundle().rulePackNeedDisconnect;
+      this.rulePackFeedbackIsError = true;
+      return;
+    }
     if (this.rulePackManager === null || this.pendingRulePackPreview === null) {
       return;
     }
@@ -4579,6 +5314,12 @@ struct Index {
   }
 
   private handleApplyRulePackMutation(kind: 'rollback' | 'baseline'): void {
+    if (this.rulePackBusy || this.rulePackImporting ||
+      RulePackUpdate.gateRuleReplacement(this.isConnectionStateBusyForProfileMutation(this.connState)).length > 0) {
+      this.rulePackFeedbackText = this.getLocalizedBundle().rulePackNeedDisconnect;
+      this.rulePackFeedbackIsError = true;
+      return;
+    }
     if (this.rulePackManager === null) {
       return;
     }
@@ -4592,6 +5333,7 @@ struct Index {
     const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
     if (op.ok && this.rulePackManager !== null) {
       this.pendingRulePackPreview = null;
+      this.clearRulePackPreview();
       this.serviceGroupsDoc = this.rulePackManager.getServiceGroups();
       if (this.splitStore !== null) {
         this.splitStore.setServiceGroupsDocument(this.serviceGroupsDoc);
@@ -4901,6 +5643,8 @@ struct Index {
       if (!hasNodeDelta && !groupDiff.hasGroupDelta) {
         this.profileStore.updateSubscriptionMetadataOnly(sourceId, fetched.quotaInfo, Date.now());
         this.refreshProfilesView();
+        // Same nodes, but the groups in the file may have changed.
+        this.saveClashGroupsFromCandidates(parsed.clashGroupModel, parsed.candidates, sourceId);
         this.profileBannerText = fetched.quotaInfo !== undefined
           ? `订阅「${subName}」节点与策略组均无变化，已独立更新有效流量与到期信息。`
           : `订阅「${subName}」已是最新，无需改动节点或策略组配置。`;
@@ -4925,7 +5669,8 @@ struct Index {
         diff: diff,
         quotaInfo: fetched.quotaInfo,
         rawClashYaml: fetched.bodyText,
-        clashGroupDiff: groupDiff
+        clashGroupDiff: groupDiff,
+        clashGroupModel: parsed.clashGroupModel
       };
       this.pendingRefreshDiff = diff;
       this.pendingRefreshAffectedApps = affectedApps;
@@ -5022,7 +5767,8 @@ struct Index {
         diff: liveDiff,
         quotaInfo: pending.quotaInfo,
         rawClashYaml: pending.rawClashYaml,
-        clashGroupDiff: liveGroupDiff
+        clashGroupDiff: liveGroupDiff,
+        clashGroupModel: pending.clashGroupModel
       };
       this.pendingRefreshDiff = liveDiff;
       this.pendingRefreshAffectedApps = liveAffectedApps;
@@ -5120,6 +5866,9 @@ struct Index {
     if (res.ok) {
       this.pendingSharedNodeConflict = null;
       this.pendingSharedNodeTargetUpdatedAtMs = 0;
+      // Subscription update: group members follow the new nodes; picks and decisions that still fit stay.
+      this.refreshProfilesView();
+      this.saveClashGroupsFromCandidates(pending.clashGroupModel, pending.candidates, pending.sourceId);
     }
     let clearedNote: string = '';
     let cleanupWarning: string = '';
@@ -5130,6 +5879,9 @@ struct Index {
         if (subIdsAfter.indexOf(subIdsBefore[i]) < 0) {
           removedIds.push(subIdsBefore[i]);
         }
+      }
+      if (removedIds.length > 0 && this.controller !== null) {
+        this.controller.clearRetainedSessionContextForDeletedProfiles(removedIds, false);
       }
       if (removedIds.length > 0) {
         const affectedApps: Array<string> = this.splitStore.getAppsReferencingProfiles(removedIds);
@@ -5376,6 +6128,7 @@ struct Index {
           // unchanged source will NOT repeat on the next foreground check or starve other sources!
           this.profileStore.updateSubscriptionMetadataOnly(nextDue.sourceId, fetched.quotaInfo, Date.now());
           this.refreshProfilesView();
+          this.saveClashGroupsFromCandidates(parsed.clashGroupModel, parsed.candidates, nextDue.sourceId);
           continue;
         }
         this.subscriptionPreviewToken += 1;
@@ -5393,7 +6146,8 @@ struct Index {
           diff: diff,
           quotaInfo: fetched.quotaInfo,
           rawClashYaml: fetched.bodyText,
-          clashGroupDiff: autoGroupDiff
+          clashGroupDiff: autoGroupDiff,
+          clashGroupModel: parsed.clashGroupModel
         };
         this.pendingRefreshDiff = diff;
         this.pendingRefreshAffectedApps = affectedApps;
@@ -6302,6 +7056,9 @@ struct Index {
             onCancelSmartPickFastestNode: () => {
               this.cancelActiveSmartNodeSelection('user_cancelled');
             },
+            onStartSmartPick: (profileIds: Array<string>, scopeLabel: string) => {
+              void this.handleStartSmartPick(profileIds, scopeLabel);
+            },
             onRenameProfile: (profileId: string, newName: string) => {
               if (this.profileStore !== null && this.profileStore.renameProfile(profileId, newName)) {
                 this.refreshProfilesView();
@@ -6370,9 +7127,23 @@ struct Index {
               candidates: Array<ParsedProfileCandidate>,
               sourceKind: ImportSourceKind,
               clashRules?: ClashRuleCommitPayload,
-              clashYamlText?: string
+              clashYamlText?: string,
+              clashGroups?: ClashGroupModelResult
             ): boolean => {
-              return this.handleCommitCandidates(candidates, sourceKind, clashRules, clashYamlText);
+              return this.handleCommitCandidates(candidates, sourceKind, clashRules, clashYamlText, clashGroups);
+            },
+            clashGroupRows: this.clashGroupRows,
+            onClashGroupPick: (sourceId: string, groupName: string, profileId: string) => {
+              void this.handleClashGroupPick(sourceId, groupName, profileId);
+            },
+            onClashGroupSmartPick: (sourceId: string, groupName: string) => {
+              this.handleClashGroupSmartPick(sourceId, groupName);
+            },
+            onClashGroupUseAsFailover: (sourceId: string, groupName: string) => {
+              this.handleClashGroupUseAsFailover(sourceId, groupName);
+            },
+            onClashGroupDecide: (sourceId: string, groupName: string, decision: string) => {
+              this.handleClashGroupDecide(sourceId, groupName, decision);
             },
             onFetchAndPreviewSubscription: (
               url: string,
@@ -6399,9 +7170,10 @@ struct Index {
               candidates: Array<ParsedProfileCandidate>,
               quotaInfo?: SubscriptionQuotaInfo,
               clashRules?: ClashRuleCommitPayload,
-              clashYamlText?: string
+              clashYamlText?: string,
+              clashGroups?: ClashGroupModelResult
             ): boolean => {
-              return this.handleCommitSubscription(subName, httpsUrl, saveUrlForRefresh, candidates, quotaInfo, clashRules, clashYamlText);
+              return this.handleCommitSubscription(subName, httpsUrl, saveUrlForRefresh, candidates, quotaInfo, clashRules, clashYamlText, clashGroups);
             },
             onSelectClashGroupMember: (sourceId: string, groupId: string, memberKey: string) => {
               this.handleSelectClashGroupMember(sourceId, groupId, memberKey);
@@ -6458,6 +7230,13 @@ struct Index {
             pendingRulePackPreview: this.pendingRulePackPreview,
             rulePackFeedbackText: this.rulePackFeedbackText,
             rulePackFeedbackIsError: this.rulePackFeedbackIsError,
+            rulePackPublishers: this.rulePackPublishers,
+            rulePackPreviewLines: this.rulePackPreviewLines,
+            rulePackPreviewReady: this.rulePackPreviewReady,
+            rulePackBusy: this.rulePackBusy,
+            rulePackUpdateMessage: this.rulePackUpdateMessage,
+            rulePackUpdateMessageIsError: this.rulePackUpdateMessageIsError,
+            rulePackSessionActive: this.isConnectionStateBusyForProfileMutation(this.connState),
             api26DisclosureText: this.api26DisclosureText,
             feedbackMessage: this.splitFeedbackText,
             feedbackIsError: this.splitFeedbackError,
@@ -6923,6 +7702,24 @@ struct Index {
             onResetRulePackBaseline: () => {
               this.handleApplyRulePackMutation('baseline');
             },
+            onImportRulePackFile: () => {
+              void this.handleImportRulePackFile();
+            },
+            onCheckRulePackUpdate: (keyId: string) => {
+              void this.handleCheckRulePackUpdate(keyId);
+            },
+            onApplyRulePackPreview: () => {
+              this.handleApplyRulePackPreview();
+            },
+            onDiscardRulePackPreview: () => {
+              this.handleDiscardRulePackPreview();
+            },
+            onAddRulePackPublisher: (name: string, algorithm: string, publicKeyBase64: string, updateUrl: string) => {
+              this.handleAddRulePackPublisher(name, algorithm, publicKeyBase64, updateUrl);
+            },
+            onRemoveRulePackPublisher: (keyId: string) => {
+              this.handleRemoveRulePackPublisher(keyId);
+            },
             onCatalogQueryChanged: (query: string, category: string) => {
               this.currentCatalogQuery = query;
               this.splitSuggestionDraftPreview = '';
@@ -7099,7 +7896,6 @@ struct Index {
             appVersionDisplay: this.appVersionDisplay,
             settingsFeedbackText: this.settingsFeedbackText,
             settingsFeedbackIsError: this.settingsFeedbackIsError,
-            isDebugBuild: this.isDebugBuild,
             backupBusy: this.backupBusy,
             backupExportSummaryText: this.backupExportSummaryText,
             backupStatusText: this.backupStatusText,
@@ -7118,7 +7914,7 @@ struct Index {
             smartFastestSyncRev: this.smartFastestSyncRev,
             ipv6DualStackEnabled: this.settingsSnap.ipv6DualStackEnabled === true,
             ipv6DualStackSyncRev: this.ipv6DualStackSyncRev,
-            ipv6CoverageNote: this.ipv6CoverageNote,
+            ipv6CoverageNote: this.ipv6TunnelCoverageText,
             failoverFeedbackText: this.failoverFeedbackText,
             failoverFeedbackIsError: this.failoverFeedbackIsError,
             failoverCandidateNodes: this.failoverCandidateNodes,
@@ -7272,13 +8068,6 @@ struct Index {
                 this.refreshProfilesView();
                 this.settingsFeedbackText = '已清除全部节点的延迟检测记录（节点与密钥库凭据未受影响）。';
                 this.settingsFeedbackIsError = false;
-              }
-            },
-            onOpenDebugProbe: () => {
-              if (this.isDebugBuild) {
-                this.getUIContext().getRouter().pushUrl({ url: 'pages/ProbeDebugPage' }).catch(() => {
-                  // ignore router errors if route unavailable
-                });
               }
             }
           })

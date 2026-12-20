@@ -28,6 +28,22 @@ export type AuthorizedProxyProtocol =
 
 export type PowerProfileMode = 'normal' | 'power_save' | 'screen_off';
 
+/** Same IPv6 address the VPN extension gives the system VpnConfig when IPv6 is accepted. */
+export const IPV6_TUN_ADDRESS_CIDR: string = 'fd88:1088::2/126';
+
+/**
+ * IPv4/IPv6 coverage of one connection, fixed when it starts (auto-recovery keeps it).
+ * - IPv4 only: the tunnel DNS filters AAAA responses for app queries. Literal addresses and
+ *   app-specific encrypted DNS remain outside this guard.
+ * - Dual stack: IPv6 TUN address and ::/0 route, A and AAAA answered, IPv6 rule entries used.
+ */
+export interface Ipv6SessionPlan {
+  acceptIpv6: boolean;
+  enableIpv6Rules: boolean;
+  dropTunnelAaaa: boolean;
+  tunIpv6AddressCidr: string;
+}
+
 export type ProxyTransportType = 'tcp' | 'ws' | 'grpc' | 'httpupgrade' | 'http';
 
 export interface TransportProfile {
@@ -170,12 +186,15 @@ export interface SingBoxDnsServerConfig {
 }
 
 export interface SingBoxDnsRuleConfig {
+  inbound?: Array<string>;
+  query_type?: Array<string>;
   domain?: Array<string>;
   domain_suffix?: Array<string>;
   rule_set?: Array<string>;
   match_response?: boolean;
   action: string;
   server?: string;
+  rcode?: string;
 }
 
 export interface SingBoxDnsConfig {
@@ -315,6 +334,14 @@ export interface SingBoxDocumentConfig {
 }
 
 export class ProfileConfigManager {
+  /** IPv4 only unless the user explicitly turned the IPv6 tunnel on. */
+  public static planIpv6Session(optIn: boolean): Ipv6SessionPlan {
+    if (optIn === true) {
+      return { acceptIpv6: true, enableIpv6Rules: true, dropTunnelAaaa: false, tunIpv6AddressCidr: IPV6_TUN_ADDRESS_CIDR };
+    }
+    return { acceptIpv6: false, enableIpv6Rules: false, dropTunnelAaaa: true, tunIpv6AddressCidr: '' };
+  }
+
   public static createEmptyTemplateProfile(): AuthorizedOutboundProfile {
     return {
       profileId: 'user_profile_default',
@@ -1096,11 +1123,25 @@ export class ProfileConfigManager {
       }
     }
 
+    // IPv4-only tunnel: answer intercepted AAAA queries with an empty response. The inbound
+    // restriction keeps this rule away from the node's bootstrap address lookup.
+    if (tunConfig.acceptIpv6 !== true) {
+      dnsRules.unshift({
+        inbound: ['tun-in'],
+        query_type: ['AAAA'],
+        action: 'predefined',
+        rcode: 'NOERROR'
+      });
+    }
+
     const dnsBlock: SingBoxDnsConfig = {
       servers: dnsServers,
-      final: dnsFinal,
-      strategy: tunConfig.acceptIpv6 === true ? 'prefer_ipv4' : 'ipv4_only'
+      final: dnsFinal
     };
+    // A global ipv4_only strategy would also limit bootstrap lookups on IPv6-only networks.
+    if (tunConfig.acceptIpv6 === true) {
+      dnsBlock.strategy = 'prefer_ipv4';
+    }
     if (dnsRules.length > 0) {
       dnsBlock.rules = dnsRules;
     }

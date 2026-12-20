@@ -47,7 +47,7 @@ export class SystemProbeService {
   private powerSubSeq: number = 0;
   private thermalCallbackRegistered: boolean = false;
   private disposed: boolean = false;
-  private selfBundleName: string = 'com.linkflow.harmonyos.probe';
+  private selfBundleName: string = 'com.qiulei.linkflow';
   private networkEvents: Array<NetworkEventRecord> = [];
   private appVisibilityChecks: Array<AppVisibilityItem> = [];
   private lastPowerSnapshot: PowerSnapshot | null = null;
@@ -150,21 +150,6 @@ export class SystemProbeService {
 
   public getFilesDir(): string {
     return this.context.filesDir;
-  }
-
-  /**
-   * Checks whether this HAP was built in debug mode via official HarmonyOS bundleManager API.
-   * Fails closed to false so engineering probe tools NEVER appear in release builds.
-   */
-  public isDebugBuild(): boolean {
-    try {
-      const info: bundleManager.BundleInfo = bundleManager.getBundleInfoForSelfSync(
-        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION
-      );
-      return info.appInfo !== undefined && info.appInfo.debug === true;
-    } catch (_err) {
-      return false;
-    }
   }
 
   /**
@@ -831,7 +816,7 @@ export class SystemProbeService {
     allowBackgroundRun: boolean = true,
     userProxyExactDomains: Array<string> = [],
     userDirectExactDomains: Array<string> = [],
-    acceptIpv6: boolean = false
+    acceptIpv6Requested: boolean = false
   ): Promise<VpnProbeSnapshot> {
     return this.startVpnInternal(
       splitMode,
@@ -861,7 +846,7 @@ export class SystemProbeService {
       allowBackgroundRun,
       userProxyExactDomains,
       userDirectExactDomains,
-      acceptIpv6
+      acceptIpv6Requested
     );
   }
 
@@ -893,7 +878,7 @@ export class SystemProbeService {
     allowBackgroundRun: boolean = true,
     userProxyExactDomains: Array<string> = [],
     userDirectExactDomains: Array<string> = [],
-    acceptIpv6: boolean = false
+    acceptIpv6Requested: boolean = false
   ): Promise<VpnProbeSnapshot> {
     const myGen: number = ++this.sessionGeneration;
     this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
@@ -943,9 +928,8 @@ export class SystemProbeService {
       autoReconnectEnabled: autoReconnectEnabled,
       enforceCatalogPresetBundlesOnly: enforceCatalogPresetBundlesOnly
     };
-    if (!isProbeSession && acceptIpv6 === true) {
-      request.acceptIpv6 = true;
-    }
+    // IPv6 is asked of the system only for a formal default-route session whose plan accepted it.
+    request.acceptIpv6 = acceptIpv6Requested === true && isDefaultRoute && !isProbeSession;
 
     const discardStaged = (): void => {
       if (enableSingBoxCore && singBoxConfigPath.length > 0) {
