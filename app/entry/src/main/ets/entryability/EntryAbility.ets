@@ -2,6 +2,8 @@ import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want 
 import { BusinessError } from '@kit.BasicServicesKit';
 import { display, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { hiAppEvent, hilog } from '@kit.PerformanceAnalysisKit';
+import { PrivacyConsent } from '../common/PrivacyConsent';
+import { HarmonyQuickSurfaceService } from '../services/HarmonyQuickSurfaceService';
 import { ProbeBridge } from '../common/ProbeBridge';
 import type { ProbeEvent } from '../common/ProbeModels';
 import { SystemDiagnosticsParser } from '../common/SystemDiagnosticsParser';
@@ -21,6 +23,7 @@ const LOG_DOMAIN: number = 0xD001;
 const LOG_TAG: string = 'LinkFlowEntry';
 
 export default class EntryAbility extends UIAbility {
+  private static activeEntry: EntryAbility | null = null;
   private static activeMainWindow: window.Window | null = null;
   private static activePreference: AppThemePreference = 'system';
   private static systemIsDark: boolean = true;
@@ -201,11 +204,46 @@ export default class EntryAbility extends UIAbility {
     EntryAbility.systemIsDark = sysDark;
     AppStorage.setOrCreate<boolean>('systemIsDarkMode', sysDark);
     this.publishSystemConfigToAppStorage(this.context.config.language, this.context.config.fontSizeScale);
-    this.sysBridge = new ProbeBridge(this.context.filesDir, 'sys');
-    this.forwardNotificationAction(want);
-    this.recordLastExitDiagnostic(launchParam);
-    this.registerSystemDiagnosticWatcher();
+    EntryAbility.activeEntry = this;
+    if (PrivacyConsent.isAccepted(this.context)) {
+      this.sysBridge = new ProbeBridge(this.context.filesDir, 'sys');
+      this.forwardNotificationAction(want);
+      this.recordLastExitDiagnostic(launchParam);
+      this.registerSystemDiagnosticWatcher();
+    } else {
+      this.clearPendingActions();
+    }
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onCreate');
+  }
+
+  private clearPendingActions(): void {
+    AppStorage.setOrCreate<string>('linkflowPendingNotificationAction', '');
+    AppStorage.setOrCreate<string>('linkflowPendingWidgetAction', '');
+    AppStorage.setOrCreate<string>('linkflowLastExitSummary', '');
+  }
+
+  /** The page calls this immediately after persisting a privacy choice. */
+  public static refreshPrivacyConsent(): void {
+    const entry: EntryAbility | null = EntryAbility.activeEntry;
+    if (entry === null) {
+      return;
+    }
+    entry.clearPendingActions();
+    if (PrivacyConsent.isAccepted(entry.context)) {
+      if (entry.sysBridge === null) {
+        entry.sysBridge = new ProbeBridge(entry.context.filesDir, 'sys');
+      }
+      if (!entry.watcherRegistered) {
+        entry.registerSystemDiagnosticWatcher();
+      }
+    } else {
+      const wasActive: boolean = entry.sysBridge !== null;
+      entry.stopDiagnosticWatcher();
+      if (wasActive) {
+        // Replace any previously displayed connection info without reading a profile.
+        HarmonyQuickSurfaceService.redactDesktopWidgets(entry.context.filesDir);
+      }
+    }
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
@@ -223,6 +261,10 @@ export default class EntryAbility extends UIAbility {
   }
 
   private forwardNotificationAction(want: Want): void {
+    if (!PrivacyConsent.isAccepted(this.context)) {
+      this.clearPendingActions();
+      return;
+    }
     try {
       if (want.parameters !== undefined && want.parameters !== null) {
         const raw: Object | undefined = want.parameters['linkflowNotificationAction'];
@@ -292,6 +334,18 @@ export default class EntryAbility extends UIAbility {
   onDestroy(): void {
     this.detachWindowAdaptationListeners();
     EntryAbility.activeMainWindow = null;
+    if (EntryAbility.activeEntry === this) {
+      EntryAbility.activeEntry = null;
+    }
+    if (this.sysBridge !== null && PrivacyConsent.isAccepted(this.context)) {
+      this.sysBridge.flushPendingEvents();
+    }
+    this.stopDiagnosticWatcher();
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onDestroy');
+  }
+
+  private stopDiagnosticWatcher(): void {
+    this.sysBridge = null;
     if (this.watcherRegistered) {
       try {
         hiAppEvent.removeWatcher({ name: 'LinkFlowStage1Watcher' });
@@ -300,10 +354,6 @@ export default class EntryAbility extends UIAbility {
       }
       this.watcherRegistered = false;
     }
-    if (this.sysBridge !== null) {
-      this.sysBridge.flushPendingEvents();
-    }
-    hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onDestroy');
   }
 
   private loadSavedThemePreference(): AppThemePreference {
@@ -317,7 +367,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
-    const savedPref: AppThemePreference = this.loadSavedThemePreference();
+    const savedPref: AppThemePreference = PrivacyConsent.isAccepted(this.context) ? this.loadSavedThemePreference() : 'system';
     const sysDark: boolean = EntryAbility.isSystemDarkMode(this.context.config.colorMode);
     EntryAbility.systemIsDark = sysDark;
     AppStorage.setOrCreate<boolean>('systemIsDarkMode', sysDark);
@@ -394,6 +444,9 @@ export default class EntryAbility extends UIAbility {
           }
         ],
         onReceive: (_domain: string, appEventGroups: Array<hiAppEvent.AppEventGroup>) => {
+          if (this.sysBridge !== bridge || !PrivacyConsent.isAccepted(this.context)) {
+            return;
+          }
           const receivedAtMs: number = Date.now();
           for (let i = 0; i < appEventGroups.length; i++) {
             const group: hiAppEvent.AppEventGroup = appEventGroups[i];

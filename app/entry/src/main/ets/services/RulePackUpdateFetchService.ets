@@ -17,12 +17,26 @@ export interface RulePackFetchResult {
  * no cache, no retries. Addresses found inside a pack are never requested.
  */
 export class RulePackUpdateFetchService {
+  private static readonly requests: Set<http.HttpRequest> = new Set<http.HttpRequest>();
+
+  public static cancelForPrivacy(): void {
+    RulePackUpdateFetchService.requests.forEach((request: http.HttpRequest) => {
+      try {
+        request.destroy();
+      } catch (_err) {
+        // A completed request may already have released its transport.
+      }
+    });
+    RulePackUpdateFetchService.requests.clear();
+  }
+
   public static async fetchRulePack(updateUrl: string, timeoutMs: number = 15000): Promise<RulePackFetchResult> {
     const maskedHost: string = RulePackUpdate.maskUrlHost(updateUrl);
     if (!RulePackUpdate.validateUpdateUrl(updateUrl)) {
       return RulePackUpdateFetchService.fail('ERR_PACK_FETCH_URL', 0, maskedHost);
     }
     const client: http.HttpRequest = http.createHttp();
+    RulePackUpdateFetchService.requests.add(client);
     try {
       const resp: http.HttpResponse = await client.request(updateUrl.trim(), {
         method: http.RequestMethod.GET,
@@ -37,6 +51,9 @@ export class RulePackUpdateFetchService {
           'Cache-Control': 'no-cache, no-store'
         }
       });
+      if (!RulePackUpdateFetchService.requests.has(client)) {
+        throw new Error('cancelled');
+      }
       const status: number = resp.responseCode;
       if (status >= 300 && status < 400) {
         return RulePackUpdateFetchService.fail('ERR_PACK_FETCH_REDIRECT', status, maskedHost);
@@ -57,7 +74,9 @@ export class RulePackUpdateFetchService {
       return RulePackUpdateFetchService.fail('ERR_PACK_FETCH_NETWORK', 0, maskedHost);
     } finally {
       try {
-        client.destroy();
+        if (RulePackUpdateFetchService.requests.delete(client)) {
+          client.destroy();
+        }
       } catch (_destroyErr) {
         // nothing else to release
       }

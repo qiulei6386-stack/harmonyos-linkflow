@@ -141,6 +141,7 @@ function buildRealExtensionHarness() {
       VPN_EVENT_CODE_CORE_READY: 'core_ready',
       VPN_EVENT_CODE_RUNNING: 'running',
       VPN_EVENT_CODE_ERROR: 'error',
+      PrivacyConsent: { isCurrent: () => true },
       vpnExtension: {
         createVpnConnection: () => ({
           protectProcessNet: async () => {},

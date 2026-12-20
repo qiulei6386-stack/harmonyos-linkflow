@@ -60,6 +60,7 @@ interface NodeQualityEntry {
 }
 
 interface NodeQualityFile {
+  clearedThroughMs?: number;
   version: number;
   entries: Array<NodeQualityEntry>;
 }
@@ -71,6 +72,7 @@ interface NodeQualityFile {
  */
 export class NodeQualityHistoryStore {
   private readonly storage: JsonStorageBackend;
+  private clearedThroughMs: number = 0;
   // Least recently updated first.
   private entries: Array<NodeQualityEntry> = [];
 
@@ -93,6 +95,8 @@ export class NodeQualityHistoryStore {
     if (parsed === null || typeof parsed !== 'object' || !Array.isArray(parsed.entries)) {
       return 0;
     }
+    this.clearedThroughMs = parsed.clearedThroughMs !== undefined && Number.isFinite(parsed.clearedThroughMs)
+      ? parsed.clearedThroughMs : 0;
     const seen: Set<string> = new Set<string>();
     for (let i = 0; i < parsed.entries.length; i++) {
       const entry: NodeQualityEntry = parsed.entries[i];
@@ -106,7 +110,7 @@ export class NodeQualityHistoryStore {
       const samples: Array<NodeQualitySample> = [];
       for (let j = 0; j < entry.samples.length; j++) {
         const s: NodeQualitySample | null = NodeQualityHistoryStore.cleanSample(entry.samples[j]);
-        if (s !== null && !NodeQualityHistoryStore.hasSampleAt(samples, s.atMs)) {
+        if (s !== null && s.atMs > this.clearedThroughMs && !NodeQualityHistoryStore.hasSampleAt(samples, s.atMs)) {
           samples.push(s);
         }
       }
@@ -121,6 +125,17 @@ export class NodeQualityHistoryStore {
       this.entries = this.entries.slice(this.entries.length - NODE_QUALITY_MAX_NODES);
     }
     return this.entries.length;
+  }
+
+  // The UI can see the last verification on every state refresh, including after clearing.
+  public clearHistory(nowMs: number = Date.now()): boolean {
+    const file: NodeQualityFile = { version: NODE_QUALITY_FILE_VERSION, entries: [], clearedThroughMs: nowMs };
+    if (!this.storage.writeTextAtomic(NODE_QUALITY_STORAGE_KEY, JSON.stringify(file))) {
+      return false;
+    }
+    this.entries = [];
+    this.clearedThroughMs = nowMs;
+    return true;
   }
 
   public getTrackedCount(): number {
@@ -140,7 +155,7 @@ export class NodeQualityHistoryStore {
   public recordSample(profileId: string, sample: NodeQualitySample): boolean {
     const id: string = profileId.trim();
     const clean: NodeQualitySample | null = NodeQualityHistoryStore.cleanSample(sample);
-    if (id.length === 0 || clean === null) {
+    if (id.length === 0 || clean === null || clean.atMs <= this.clearedThroughMs) {
       return false;
     }
     let entry: NodeQualityEntry | null = this.findEntry(id);
@@ -209,7 +224,7 @@ export class NodeQualityHistoryStore {
   }
 
   private persist(): boolean {
-    const file: NodeQualityFile = { version: NODE_QUALITY_FILE_VERSION, entries: this.entries };
+    const file: NodeQualityFile = { version: NODE_QUALITY_FILE_VERSION, entries: this.entries, clearedThroughMs: this.clearedThroughMs };
     return this.storage.writeTextAtomic(NODE_QUALITY_STORAGE_KEY, JSON.stringify(file));
   }
 

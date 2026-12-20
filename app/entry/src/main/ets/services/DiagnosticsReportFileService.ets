@@ -16,7 +16,8 @@ export class DiagnosticsReportFileService {
   public static async saveReportFile(
     context: common.UIAbilityContext,
     fullJson: string,
-    suggestedFileName: string
+    suggestedFileName: string,
+    canSave: () => boolean
   ): Promise<DiagnosticsFileSaveResult> {
     const bytes: Uint8Array = EncryptedBackupService.encodeUtf8(fullJson);
     const pre: DiagnosticsFileSaveResult | null = DiagnosticsReportExport.checkPayloadBeforeSave(
@@ -37,7 +38,7 @@ export class DiagnosticsReportFileService {
     } catch (_pickerErr) {
       return DiagnosticsReportExport.failedSave(suggestedFileName, bytes.byteLength, 'ERR_DIAG_PICKER');
     }
-    if (!Array.isArray(uris) || uris.length === 0 || uris[0].trim().length === 0) {
+    if (!canSave() || !Array.isArray(uris) || uris.length === 0 || uris[0].trim().length === 0) {
       return DiagnosticsReportExport.cancelledSave(suggestedFileName, bytes.byteLength);
     }
 

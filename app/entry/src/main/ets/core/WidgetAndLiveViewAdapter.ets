@@ -261,6 +261,22 @@ export class WidgetAndLiveViewAdapter {
     }
   }
 
+  /** Deliberately independent of any persisted settings or connection history. */
+  public static privacyPlaceholder(): FormBindingPayload {
+    return {
+      title: 'LinkFlow',
+      statusText: '隐私设置',
+      scopeSummary: '打开应用查看隐私政策',
+      durationText: '',
+      primaryAction: 'open_app',
+      primaryActionLabel: '打开',
+      isConnected: false,
+      isVerifying: false,
+      isDark: false,
+      updatedAtMs: Date.now()
+    };
+  }
+
   public static buildDesktopWidgetData(input: QuickSurfaceInput, nowMs: number = Date.now()): DesktopWidgetCardData {
     const l: LocalizedStringsBundle = LocaleManager.getBundle(input.locale);
     const isLiveConnected: boolean = !input.isVerifying && input.state === ConnectionState.CONNECTED;

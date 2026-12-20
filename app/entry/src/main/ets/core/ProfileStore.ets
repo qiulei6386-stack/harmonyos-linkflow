@@ -1721,6 +1721,9 @@ export class ProfileStore {
   }
 
   public clearAllLatencyHistory(): boolean {
+    // A failed write must leave the old values visible and retryable.
+    const previous: Array<StoredProfileMeta> = this.profiles;
+    this.profiles = previous.map((m: StoredProfileMeta): StoredProfileMeta => this.cloneMeta(m));
     let changed: boolean = false;
     for (let i = 0; i < this.profiles.length; i++) {
       const p: StoredProfileMeta = this.profiles[i];
@@ -1732,7 +1735,8 @@ export class ProfileStore {
         p.lastLatencySource !== undefined ||
         (p.lastTcpLatencyMs ?? -1) !== -1 ||
         (p.lastTcpCheckedAtMs ?? 0) > 0 ||
-        (p.lastTcpReachable ?? null) !== null
+        (p.lastTcpReachable ?? null) !== null ||
+        p.lastTcpTimedOut === true
       ) {
         p.lastVerifiedLatencyMs = -1;
         p.lastVerifiedCheckedAtMs = 0;
@@ -1746,7 +1750,11 @@ export class ProfileStore {
         changed = true;
       }
     }
-    return changed ? this.persist() : true;
+    if (!changed || !this.persist()) {
+      this.profiles = previous;
+      return !changed;
+    }
+    return true;
   }
 
   public deleteProfileDetailed(profileId: string): ProfileDeleteResult {
@@ -2222,6 +2230,7 @@ export class ProfileStore {
       lastTcpLatencyMs: m.lastTcpLatencyMs ?? -1,
       lastTcpCheckedAtMs: m.lastTcpCheckedAtMs ?? 0,
       lastTcpReachable: m.lastTcpReachable ?? null,
+      lastTcpTimedOut: m.lastTcpTimedOut,
       transportType: m.transportType,
       wsMaxEarlyData: m.wsMaxEarlyData,
       wsEarlyDataHeaderName: m.wsEarlyDataHeaderName,

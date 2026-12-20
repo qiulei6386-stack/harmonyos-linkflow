@@ -10,7 +10,9 @@ import {
   SplitTunnelMode,
   Stage1ProbePhase,
   SystemVpnActiveCheck,
-  VpnDestroyResult
+  VpnDestroyResult,
+  createDefaultExtensionSnapshot,
+  createDefaultUiControlState
 } from '../common/ProbeModels';
 import type {
   AppVisibilityItem,
@@ -18,11 +20,11 @@ import type {
   NetworkEventRecord,
   PowerSnapshot,
   ProbeEvent,
-  Stage1Report,
   UiVpnControlState,
   VpnProbeRequest,
   VpnProbeSnapshot
 } from '../common/ProbeModels';
+import { PrivacyConsent } from '../common/PrivacyConsent';
 import { ProbeBridge } from '../common/ProbeBridge';
 import { VpnConfigRules } from '../common/VpnConfigRules';
 import { VpnStateReconciler } from '../common/VpnStateReconciler';
@@ -36,6 +38,7 @@ const LOG_TAG: string = 'LinkFlowProbeSvc';
 const VPN_EXT_ABILITY_NAME: string = 'LinkFlowVpnExtensionAbility';
 
 export class SystemProbeService {
+  private readonly privacyGrant: string;
   private readonly context: common.UIAbilityContext;
   private readonly bridge: ProbeBridge;
   private vpnObserver: vpnExtension.VpnObserver | null = null;
@@ -64,6 +67,10 @@ export class SystemProbeService {
     this.bridge = new ProbeBridge(context.filesDir, 'ui');
     this.selfBundleName = context.abilityInfo.bundleName;
 
+    this.privacyGrant = PrivacyConsent.grant(context);
+    if (this.privacyGrant.length === 0) {
+      return;
+    }
     const prevUi: UiVpnControlState = this.bridge.loadUiControlState();
     const prevExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
     this.sessionGeneration = Math.max(prevUi.generation, prevExt.generation);
@@ -179,8 +186,10 @@ export class SystemProbeService {
     }
   }
 
-  public clearEvents(): void {
-    this.bridge.clearEvents();
+  public clearEvents(): boolean {
+    this.networkEvents = [];
+    this.appVisibilityChecks = [];
+    return this.bridge.clearEvents();
   }
 
   public readSnapshot(): VpnProbeSnapshot {
@@ -880,6 +889,16 @@ export class SystemProbeService {
     userDirectExactDomains: Array<string> = [],
     acceptIpv6Requested: boolean = false
   ): Promise<VpnProbeSnapshot> {
+    const denyStart = (): VpnProbeSnapshot => {
+      if (enableSingBoxCore && singBoxConfigPath.length > 0) {
+        this.bridge.clearRuntimeSingBoxConfig(singBoxConfigPath);
+      }
+      return VpnStateReconciler.reconcile(createDefaultUiControlState(), createDefaultExtensionSnapshot(),
+        SystemVpnActiveCheck.UNAVAILABLE);
+    };
+    if (this.disposed || !PrivacyConsent.isCurrent(this.context, this.privacyGrant)) {
+      return denyStart();
+    }
     const myGen: number = ++this.sessionGeneration;
     this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
     this.lastOsVpnCheckGen = 0;
@@ -891,6 +910,7 @@ export class SystemProbeService {
     const currentPersistedPrefs = this.bridge.loadRuntimePreferences();
     const requestPrefsRevision: number = currentPersistedPrefs !== null ? currentPersistedPrefs.prefsRevision : 0;
     const request: VpnProbeRequest = {
+      privacyGrant: this.privacyGrant,
       requestId: `${isProbeSession ? 'probe' : 'client'}_${now}_${myGen}`,
       generation: myGen,
       createdAtMs: now,
@@ -984,6 +1004,9 @@ export class SystemProbeService {
     }
 
     this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
+    if (this.disposed || !PrivacyConsent.isCurrent(this.context, this.privacyGrant)) {
+      return denyStart();
+    }
     if (!this.bridge.saveRequest(request)) {
       discardStaged();
       const failed: UiVpnControlState = {
@@ -1052,6 +1075,9 @@ export class SystemProbeService {
 
     try {
       await vpnExtension.startVpnExtensionAbility(want);
+      if (this.disposed || !PrivacyConsent.isCurrent(this.context, this.privacyGrant)) {
+        return denyStart();
+      }
       if (myGen !== this.sessionGeneration) {
         discardStaged();
         this.appendUiEvent('vpn', 'warn', 0, `Ignored stale start completion gen=${myGen} < current=${this.sessionGeneration}`);
@@ -1059,6 +1085,9 @@ export class SystemProbeService {
       }
       this.appendUiEvent('vpn', 'info', 0, `startVpnExtensionAbility Promise resolved (gen=${myGen})`);
     } catch (err) {
+      if (this.disposed || !PrivacyConsent.isCurrent(this.context, this.privacyGrant)) {
+        return denyStart();
+      }
       discardStaged();
       if (myGen !== this.sessionGeneration) {
         return this.readSnapshot();
@@ -1519,28 +1548,6 @@ export class SystemProbeService {
     return snap;
   }
 
-  public exportSanitizedReport(): string | null {
-    const powerSnap: PowerSnapshot = this.lastPowerSnapshot !== null
-      ? this.lastPowerSnapshot
-      : this.samplePowerAndDevice();
-    const report: Stage1Report = {
-      reportVersion: '1.1.0-stage1-fix',
-      generatedAtMs: Date.now(),
-      disclaimer: 'Stage 1 HarmonyOS 7.0 API & capability probe report. TUN creation is not end-to-end proxy connectivity.',
-      selfBundleName: this.selfBundleName,
-      vpnSnapshot: this.readSnapshot(),
-      powerSnapshot: powerSnap,
-      appVisibilityChecks: this.appVisibilityChecks,
-      networkEvents: this.networkEvents,
-      events: this.bridge.loadEvents()
-    };
-    const path: string | null = this.bridge.writeSanitizedReport(report);
-    if (path !== null) {
-      this.appendUiEvent('system', 'info', 0, `Sanitized Stage 1 report exported to ${path}`);
-    }
-    return path;
-  }
-
   public dispose(): void {
     this.disposed = true;
     this.onNetworkEventHook = null;
@@ -1565,6 +1572,9 @@ export class SystemProbeService {
       }
       if (!this.authCallbackRegistered) {
         this.vpnObserver.onAuthorizationResult((granted: boolean) => {
+          if (this.disposed || !PrivacyConsent.isCurrent(this.context, this.privacyGrant)) {
+            return;
+          }
           const currentUi: UiVpnControlState = this.bridge.loadUiControlState();
           // Do not let an old auth callback overwrite a newer STOP request or idle state.
           if (currentUi.desiredAction !== DesiredVpnAction.START) {

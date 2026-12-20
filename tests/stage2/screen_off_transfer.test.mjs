@@ -58,6 +58,7 @@ function createSession({lowPower = true, age = 5000, stream = false, visible = f
       return sequence;
     },
     clearTimeout:id=>timers.delete(id),
+    PrivacyConsent:{FILE_NAME:'privacy_consent'},
     VpnExtensionAbility:class {},
     NetworkEventCoalescer:class {getStats(){return {networkEpoch:1};}},
     VpnDestroyResult:{NONE:'NONE'}, ExtensionLifecycleState:{ACTIVE:'ACTIVE'},

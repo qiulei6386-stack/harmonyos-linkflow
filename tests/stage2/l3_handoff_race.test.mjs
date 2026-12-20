@@ -8,7 +8,7 @@ import { Script } from 'node:vm';
 import { setImmediate as drain } from 'node:timers/promises';
 
 const source = [
-  'common/ProbeModels', 'common/VpnStateReconciler', 'common/Sanitizer', 'common/RuntimeConfigHandoff',
+  'common/PrivacyConsent', 'common/ProbeModels', 'common/VpnStateReconciler', 'common/Sanitizer', 'common/RuntimeConfigHandoff',
   'common/VpnConfigRules', 'common/SplitScopeFingerprint', 'common/VpnEventProtocol',
   'common/ProbeBridge', 'common/RuntimeCommandQueue', 'core/NetworkEventCoalescer', 'core/ConnectionStateMachine', 'core/ReconnectPolicy',
   'core/RetryScheduler', 'core/GradedRecoveryExecutor', 'core/RebuildGateCoordinator',
@@ -19,7 +19,7 @@ const source = [
   .replace(/^export (?:default )?/gm, '')
 ).join('\n');
 const runtime = new Script(stripTypeScriptTypes(source, { mode: 'transform' }) + `
-  ;({ ProbeBridge, SystemProbeService, ConnectionController, ConnectionStateMachine, ReconnectPolicy,
+  ;({ PrivacyConsent, ProbeBridge, SystemProbeService, ConnectionController, ConnectionStateMachine, ReconnectPolicy,
       RetryScheduler, RebuildGateCoordinator, LinkFlowVpnExtensionAbility, SystemVpnActiveCheck, NetworkEventCoalescer,
       createDefaultUiControlState, createDefaultExtensionSnapshot })`, { filename: 'l3-runtime.js' });
 
@@ -44,7 +44,8 @@ function fixture(warm) {
     clearTimeout(id) { jobs.delete(id); },
     LOG_DOMAIN: 0, LOG_TAG: 'test', hilog: { info: noop, warn: noop, error: noop, debug: noop },
     VpnExtensionAbility: class {}, VPN_EXT_ABILITY_NAME: 'test', vpnExtension, util: { TextDecoder: { create: () => ({}) } },
-    fileIo: { accessSync: key => files.has(key), unlinkSync: key => files.delete(key) },
+    fileIo: { accessSync: key => files.has(key), unlinkSync: key => files.delete(key),
+      readTextSync: key => files.get(key) ?? '' },
     EventLogBuffer: class {
       static buildExtensionSnapshotSignature() { return ''; }
       static buildUiControlSignature() { return ''; }
@@ -69,6 +70,9 @@ function fixture(warm) {
     loadRuntimePreferences: () => null, mergeRuntimePreferences: () => ({ ok: true })
   });
   const context = { filesDir: 'memory', cacheDir: 'cache', abilityInfo: { bundleName: 'test' } };
+  const marker = context.filesDir + '/stage1_probe/' + app.PrivacyConsent.FILE_NAME;
+  const initialGrant = app.PrivacyConsent.VERSION + '/00112233-4455-4677-8899-aabbccddeeff';
+  files.set(marker, initialGrant);
   const svc = Object.assign(new app.SystemProbeService(context), {
     appendUiEvent: noop, ensureAuthObserver: noop,
     async checkSystemVpnActive() { probes++; return osCheck ?? OS.UNAVAILABLE; }
@@ -77,7 +81,7 @@ function fixture(warm) {
   const identity = { generation: 7, requestId: 'test_7' };
   // This fixture seeds storage after constructing the service, so align its startup counter as well.
   svc.sessionGeneration = identity.generation;
-  const req = { ...identity, enableSingBoxCore: true, isProbeSession: false, isDryRunOnly: false,
+  const req = { ...identity, privacyGrant: initialGrant, enableSingBoxCore: true, isProbeSession: false, isDryRunOnly: false,
     splitMode: 'ALLOW_LIST', splitBundleNames: ['com.huawei.hmos.browser'], mtu: 1400, isDefaultRoute: true,
     tunAddress: '10.88.0.2', prefixLength: 24, dnsAddresses: [], acceptIpv4: true, acceptIpv6: false,
     singBoxConfigPath: bridge.getSingBoxConfigPath() };
@@ -138,6 +142,8 @@ function fixture(warm) {
     now = until;
   }
   return { ctrl, svc, bridge, ext, recovery, fd, events, jobs, advance, vpnExtension, coreCalls,
+    revoke() { assert.equal(app.PrivacyConsent.setAccepted(context, false), true); },
+    grantAgain() { files.set(marker, app.PrivacyConsent.VERSION + '/aabbccdd-4455-4677-8899-00112233eeff'); },
     freshExtension() {
       return Object.assign(new app.LinkFlowVpnExtensionAbility(), {
         context, recordEvent: noop, publishStateEvent: noop, reevaluateExtensionPowerPolicy: noop,
@@ -404,4 +410,58 @@ test('a parameterless restart adopts the saved START identity and consumes its o
   assert.equal(bridge.loadSingBoxConfig(path), null);
   assert.deepEqual(events, ['create']);
   assert.deepEqual(coreCalls, [12]);
+});
+
+test('privacy withdrawal blocks an outstanding Want, including after consent is given again', async () => {
+  const h = await stagedStart();
+  const original = h.bridge.loadRequest();
+  assert.ok(original.privacyGrant);
+  h.revoke();
+  assert.equal(h.bridge.loadRequest(), null, 'withdrawal must also clear the handoff copy');
+  h.bridge.saveRequest(original); // Simulate a delayed write from an old UI.
+  h.freshExtension().onCreate(h.want);
+  h.grantAgain();
+  h.freshExtension().onCreate(h.want);
+  await drain();
+  assert.deepEqual(h.events, []);
+  assert.deepEqual(h.coreCalls, []);
+  const next = h.bridge.saveSingBoxConfig('{"tag":"unclaimed"}');
+  await h.svc.startVpnInternal('ALLOW_LIST', ['com.huawei.hmos.browser'], true, true, next, 40, false,
+    'normal', 1400, '10.88.0.2', 24, false, false, true);
+  assert.equal(h.bridge.loadSingBoxConfig(next), null, 'old service must discard its own staged file');
+  assert.deepEqual(h.bridge.loadRequest(), original, 'old service cannot initiate another start');
+});
+
+test('consent withdrawn during TUN creation releases the late descriptor without starting the core', async () => {
+  const h = await stagedStart();
+  const pending = Promise.withResolvers();
+  let destroyed = 0;
+  h.vpnExtension.createVpnConnection = () => ({
+    protectProcessNet: async () => {},
+    create: async () => { h.events.push('create'); return pending.promise; },
+    destroy: async () => { destroyed++; }
+  });
+  const ext = h.freshExtension();
+  ext.onCreate(h.want);
+  await drain();
+  assert.deepEqual(h.events, ['create']);
+  h.revoke();
+  pending.resolve(19);
+  await drain();
+  assert.equal(destroyed, 1);
+  assert.deepEqual(h.coreCalls, []);
+  assert.notEqual(h.bridge.loadExtensionSnapshot().lifecycleState, 'ACTIVE');
+});
+
+test('privacy marker removal stops the live tunnel once and suppresses recovery', async () => {
+  const h = fixture(true);
+  h.revoke();
+  assert.equal(h.ext.stopOnRevocation(), true);
+  h.ext.onDestroy();
+  await h.advance(120000);
+  assert.deepEqual(h.coreCalls, ['stop']);
+  assert.deepEqual(h.events, ['destroy old']);
+  assert.equal(h.ext.coreRunning, false);
+  assert.equal(h.ext.currentTunFd, -1);
+  assert.equal(h.ext.activeSingBoxConfigJson, '');
 });

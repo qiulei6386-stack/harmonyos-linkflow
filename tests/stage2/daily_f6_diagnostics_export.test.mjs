@@ -1,6 +1,6 @@
 // Daily feature 6: one export path for the diagnostics page and the settings page.
 // - The report still comes from ConnectionController.exportAnonymousDiagnosticsReport()
-//   (Stage2DiagnosticReport -> Sanitizer.redactText -> ProbeBridge.writeSanitizedStage2Report).
+//   (Stage2DiagnosticReport -> Sanitizer.redactText in memory, no private report copy).
 // - An allowlist rebuilds it from known-safe fields only: no addresses, credentials, device
 //   identifiers, personal app lists or visited content. Nothing is uploaded.
 // - The user saves the COMPLETE report with the system save dialog; truncation is only for the page.

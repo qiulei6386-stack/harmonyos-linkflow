@@ -497,7 +497,9 @@ describe('Daily feature 8: on-demand smart pick of the best node', () => {
     assert.equal(index.split('this.handleStartSmartPick(').length - 1, 2, 'started only from tap handlers');
     assert.ok(sliceBetween(index, 'private handleClashGroupSmartPick(', '\n  private ').includes('this.handleStartSmartPick('));
     assert.ok(index.includes('onStartSmartPick: (profileIds: Array<string>, scopeLabel: string) => {'));
-    assert.ok(/onPageHide\(\): void \{[\s\S]*?this\.cancelActiveBatchLatencyTest\('page_hidden'\);/.test(index));
+    assert.ok(index.includes('this.lifecycle.hide = () => this.clientHide();'));
+    assert.ok(/onPageHide\(\): void \{[^]*?this\.lifecycle\.hide\(\);/.test(index));
+    assert.ok(/private clientHide\(\): void \{[\s\S]*?this\.cancelActiveBatchLatencyTest\('page_hidden'\);/.test(index));
     const sync = sliceBetween(index, 'private syncRuntimeAndRefreshUi(', '\n  private ');
     assert.ok(sync.includes('this.recordNodeQualityFromEvidence(evidence);'));
     const cancel = sliceBetween(index, 'private cancelActiveBatchLatencyTest(', '\n  private ');

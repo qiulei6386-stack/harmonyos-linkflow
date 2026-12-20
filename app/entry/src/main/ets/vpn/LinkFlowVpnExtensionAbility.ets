@@ -26,6 +26,7 @@ import type {
   UiVpnControlState,
   VpnProbeRequest
 } from '../common/ProbeModels';
+import { PrivacyConsent } from '../common/PrivacyConsent';
 import { ProbeBridge } from '../common/ProbeBridge';
 import { RuntimeCommandQueue } from '../common/RuntimeCommandQueue';
 import type { CommandEvaluationOutcome, InitialPreferencesResolution } from '../common/RuntimeCommandQueue';
@@ -170,12 +171,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private consumedConfigToken: string = '';
 
   onCreate(want: Want): void {
+    if (!PrivacyConsent.isAccepted(this.context)) {
+      return;
+    }
     // Check the callback before taking ownership of a staged file or changing any live session.
     const bridge: ProbeBridge = new ProbeBridge(this.context.filesDir, 'ext');
     bridge.ensureDir();
     const request: VpnProbeRequest | null = bridge.loadRequest();
     const uiState: UiVpnControlState = bridge.loadUiControlState();
-    if (request === null || !this.matchesStartWant(want, request) ||
+    if (request === null || !PrivacyConsent.isCurrent(this.context, request.privacyGrant) ||
+        !this.matchesStartWant(want, request) ||
         uiState.desiredAction !== DesiredVpnAction.START ||
         uiState.generation !== request.generation || uiState.requestId !== request.requestId) {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'Ignored VPN creation without a matching current START request.');
@@ -267,6 +272,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     );
     this.registerNetworkObserver();
     this.registerCommandWatcher();
+    if (this.stopOnRevocation()) {
+      return;
+    }
     this.registerPowerAndThermalObservers();
     void this.initializeProbeTunnel(want, request, myGen);
   }
@@ -374,6 +382,14 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
   }
 
+  private stopOnRevocation(): boolean {
+    if (PrivacyConsent.isCurrent(this.context, this.activeRequest?.privacyGrant)) {
+      return false;
+    }
+    this.onDestroy();
+    return true;
+  }
+
   private async initializeProbeTunnel(
     want: Want,
     request: VpnProbeRequest,
@@ -381,7 +397,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     rebuildOpId: number = 0
   ): Promise<void> {
     const stillValid = (): boolean => {
-      if (this.destroying || this.activeGeneration !== myGen) {
+      if (this.destroying || this.activeGeneration !== myGen ||
+          !PrivacyConsent.isCurrent(this.context, request.privacyGrant)) {
         return false;
       }
       if (rebuildOpId > 0) {
@@ -1723,7 +1740,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
     this.recoveryExecutor = new GradedRecoveryExecutor({
       resetOutbound: (reason: string, gen: number): boolean => {
-        if (this.destroying || gen !== this.activeGeneration || !this.coreRunning) {
+        if (this.destroying || gen !== this.activeGeneration || !this.coreRunning ||
+            !PrivacyConsent.isCurrent(this.context, this.activeRequest?.privacyGrant)) {
           return false;
         }
         const activeNetId: number = this.netCoalescer.getStats().activePhysicalNetId;
@@ -1742,6 +1760,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       restartCore: (reason: string, gen: number): boolean => {
         if (
           this.destroying ||
+          !PrivacyConsent.isCurrent(this.context, this.activeRequest?.privacyGrant) ||
           gen !== this.activeGeneration ||
           this.currentTunFd < 0 ||
           this.activeSingBoxConfigJson.length === 0
@@ -1778,6 +1797,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       rebuildTunnel: (reason: string, gen: number, operationId?: number): boolean => {
         if (
           this.destroying ||
+          !PrivacyConsent.isCurrent(this.context, this.activeRequest?.privacyGrant) ||
           this.rebuildingTunnel ||
           gen !== this.activeGeneration ||
           this.activeWant === null ||
@@ -2051,9 +2071,14 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     try {
       const watcher: fileIo.Watcher = fileIo.createWatcher(
         this.bridge.getBaseDir(),
-        0x80 | 0x08 | 0x02,
+        0x80 | 0x08 | 0x02 | 0x200, // MOVED_TO, CLOSE_WRITE, MODIFY and DELETE
         (ev: WatchEvent) => {
           if (ev.fileName === undefined) {
+            return;
+          }
+          if (ev.fileName.endsWith(PrivacyConsent.FILE_NAME)) {
+            // Reuse the existing watcher. No timer or per-packet disk I/O.
+            this.stopOnRevocation();
             return;
           }
           if (ev.fileName.indexOf('ui_runtime_prefs.json') >= 0) {

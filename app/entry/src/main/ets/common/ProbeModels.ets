@@ -63,6 +63,8 @@ export enum AppVisibilityOutcome {
 }
 
 export interface VpnProbeRequest {
+  /** Local-only grant binding. Never include this field in diagnostic exports. */
+  privacyGrant?: string;
   requestId: string;
   generation: number;
   createdAtMs: number;

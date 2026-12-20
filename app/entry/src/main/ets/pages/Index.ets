@@ -1,5 +1,9 @@
+import { PrivacyConsent } from '../common/PrivacyConsent';
+import { PrivacyNotice, PrivacyDocument, privacyLabel } from '../ui/PrivacyViews';
+import type { PrivacyPage } from '../ui/PrivacyViews';
 import { common } from '@kit.AbilityKit';
 import {
+  SystemVpnActiveCheck,
   ConnectionState,
   SplitTunnelMode,
   Stage1ProbePhase
@@ -305,9 +309,26 @@ class StoredClashProfileResolver implements ClashProfileResolver {
   }
 }
 
-@Entry
+// The page owns consent. A client and its stores exist only for one accepted session.
+class ClientLifecycle {
+  visible: boolean = false;
+  show: () => void = () => {};
+  hide: () => void = () => {};
+  back: () => boolean = () => false;
+
+  detach(): void {
+    this.show = () => {};
+    this.hide = () => {};
+    this.back = () => false;
+  }
+}
+
 @Component
-struct Index {
+struct LinkFlowClient {
+  lifecycle: ClientLifecycle = new ClientLifecycle();
+  onRevoked: (stopped: boolean) => void = () => {};
+  @State private withdrawing: boolean = false;
+  @State private documentPage: PrivacyPage = 'none';
   // Navigation state: 0=首页, 1=配置, 2=分流, 3=设置
   @State private activeTab: number = 0;
   @State private subPage: ActiveSubPage = 'none';
@@ -701,6 +722,13 @@ struct Index {
 
   aboutToAppear(): void {
     const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    if (!PrivacyConsent.isAccepted(ctx)) {
+      this.onRevoked(false);
+      return;
+    }
+    this.lifecycle.back = (): boolean => this.clientBack();
+    this.lifecycle.show = () => this.clientShow();
+    this.lifecycle.hide = () => this.clientHide();
     const svc: SystemProbeService = new SystemProbeService(ctx);
     this.probeService = svc;
     this.appVersionDisplay = svc.getInstalledVersionDisplay();
@@ -769,6 +797,9 @@ struct Index {
 
     svc.startNetworkMonitor();
     svc.startPowerAndThermalMonitor((snap: PowerSnapshot) => {
+      if (this.withdrawing) {
+        return;
+      }
       const wasScreenActive: boolean = this.isScreenActiveUi;
       this.lastPowerSnap = snap;
       this.isScreenActiveUi = snap.isScreenActive;
@@ -796,6 +827,9 @@ struct Index {
     void this.refreshWithOsCheck();
     void this.refreshQuickSurfaceCapabilities();
     this.consumePendingNotificationAction();
+    if (this.lifecycle.visible) {
+      this.clientShow();
+    }
   }
 
   /**
@@ -848,7 +882,14 @@ struct Index {
    * Hardware/gesture back handling: prioritizes closing open modals & secondary subpages
    * before returning to the Home tab or letting the system exit the page.
    */
-  onBackPress(): boolean {
+  private clientBack(): boolean {
+    if (this.withdrawing) {
+      return true;
+    }
+    if (this.documentPage !== 'none') {
+      this.documentPage = 'none';
+      return true;
+    }
     if (this.showImportModal) {
       this.showImportModal = false;
       EntryAbility.setWindowPrivacyMode(false);
@@ -877,7 +918,10 @@ struct Index {
     return false;
   }
 
-  onPageShow(): void {
+  private clientShow(): void {
+    if (this.withdrawing) {
+      return;
+    }
     this.uiVisible = true;
     const returningFromBackground: boolean = this.hasBackgroundedSinceDiscovery;
     this.hasBackgroundedSinceDiscovery = false;
@@ -911,7 +955,10 @@ struct Index {
     void this.checkDueSubscriptionsInForeground();
   }
 
-  onPageHide(): void {
+  private clientHide(): void {
+    if (this.withdrawing) {
+      return;
+    }
     this.uiVisible = false;
     this.hasBackgroundedSinceDiscovery = true;
     this.stopForegroundDisplayTimer();
@@ -938,6 +985,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.lifecycle.detach();
     this.uiVisible = false;
     this.stopForegroundDisplayTimer();
     this.cancelActiveBatchLatencyTest('page_disappear');
@@ -960,7 +1008,7 @@ struct Index {
   }
 
   private shouldRunForegroundDisplayTimer(): boolean {
-    if (!this.uiVisible) {
+    if (this.withdrawing || !this.uiVisible) {
       return false;
     }
     if (this.lastPowerSnap !== null && !this.lastPowerSnap.isScreenActive) {
@@ -1191,6 +1239,9 @@ struct Index {
   }
 
   private syncRuntimeAndRefreshUi(fromPushHook: boolean = false): void {
+    if (this.withdrawing) {
+      return;
+    }
     if (this.controller === null || this.probeService === null) {
       return;
     }
@@ -1699,6 +1750,9 @@ struct Index {
   }
 
   private updateQuickSurfaceStatusText(forceWidgetSync: boolean = false): void {
+    if (this.withdrawing) {
+      return;
+    }
     const scopeCompact: string = this.activePlainSummary.managedAppsLine.length > 0
       ? this.activePlainSummary.managedAppsLine
       : this.draftPlainSummary.managedAppsLine;
@@ -2570,6 +2624,9 @@ struct Index {
   }
 
   private async handleToggleConnection(): Promise<void> {
+    if (this.withdrawing) {
+      return;
+    }
     if (this.controller === null || this.profileStore === null || this.splitStore === null || this.probeService === null) {
       return;
     }
@@ -5387,24 +5444,46 @@ struct Index {
     onResult(res);
   }
 
+  private diagnosticExportGeneration: number = 0;
+
+  private clearDiagnosticPreview(): void {
+    this.diagnosticExportGeneration += 1;
+    this.diagExportStatus = 'idle';
+    this.diagExportMessage = '';
+    this.exportedPreviewJson = '';
+    this.diagExportPreviewTruncated = false;
+  }
+
+  private historyClearFeedback(ok: boolean, zh: string, hant: string, en: string): void {
+    const locale = this.getResolvedLocale();
+    this.settingsFeedbackIsError = !ok;
+    if (ok) {
+      this.settingsFeedbackText = locale === 'en' ? en : (locale === 'zh-Hant' ? hant : zh);
+      return;
+    }
+    this.settingsFeedbackText = locale === 'en' ? 'Some records could not be cleared. Please try again.'
+      : (locale === 'zh-Hant' ? '部分記錄未能清除，請重試。' : '部分记录未能清除，请重试。');
+  }
+
   // The ONE export path for the diagnostics page and the settings page. The controller assembles and
-  // redacts the report (and keeps its sandbox copy), the allowlist rebuilds it from known-safe fields,
+  // redacts the report in memory, the allowlist rebuilds it from known-safe fields,
   // and the user picks where the COMPLETE report is saved. Nothing is uploaded; the page only shows a
   // truncated preview. A second tap while the save dialog is open does nothing.
   private async exportDiagnosticsReport(): Promise<void> {
     if (this.diagExportStatus === 'saving') {
       return;
     }
+    this.exportedPreviewJson = '';
+    this.diagExportPreviewTruncated = false;
     const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
     if (this.controller === null) {
       this.diagExportStatus = 'failed';
       this.diagExportMessage = DiagnosticsReportExport.describeBuildError('ERR_DIAG_EMPTY', bundle);
       return;
     }
+    const generation: number = this.diagnosticExportGeneration;
     const exp: AnonymousDiagnosticsExport = this.controller.exportAnonymousDiagnosticsReport();
     const built: DiagnosticsReportBuildResult = DiagnosticsReportExport.buildFromSanitizedJson(exp.previewJson, Date.now());
-    this.exportedPreviewJson = built.previewText;
-    this.diagExportPreviewTruncated = built.previewTruncated;
     if (!built.ok) {
       this.diagExportStatus = built.errorCode === 'ERR_DIAG_FORBIDDEN_CONTENT' ? 'blocked' : 'failed';
       this.diagExportMessage = DiagnosticsReportExport.describeBuildError(built.errorCode, bundle);
@@ -5427,11 +5506,22 @@ struct Index {
       const saved: DiagnosticsFileSaveResult = await DiagnosticsReportFileService.saveReportFile(
         ctx,
         built.fullJson,
-        DiagnosticsReportExport.buildDefaultFileName(Date.now())
+        DiagnosticsReportExport.buildDefaultFileName(Date.now()),
+        (): boolean => generation === this.diagnosticExportGeneration
       );
+      if (generation !== this.diagnosticExportGeneration) {
+        return;
+      }
+      if (saved.status === 'saved') {
+        this.exportedPreviewJson = built.previewText;
+        this.diagExportPreviewTruncated = built.previewTruncated;
+      }
       this.diagExportStatus = saved.status;
       this.diagExportMessage = DiagnosticsReportExport.describeSaveResult(saved, this.getLocalizedBundle());
     } catch (_saveErr) {
+      if (generation !== this.diagnosticExportGeneration) {
+        return;
+      }
       const failedRes: DiagnosticsFileSaveResult = DiagnosticsReportExport.failedSave(
         DiagnosticsReportExport.buildDefaultFileName(Date.now()),
         built.byteLength,
@@ -6025,6 +6115,9 @@ struct Index {
   }
 
   private async checkDueSubscriptionsInForeground(): Promise<void> {
+    if (this.withdrawing) {
+      return;
+    }
     if (
       this.profileStore === null ||
       !this.uiVisible ||
@@ -6554,6 +6647,7 @@ struct Index {
       return;
     }
 
+    const verifyEpoch: number = this.controller.getVerifyEpoch();
     const ev: EndToEndEvidence = await this.controller.runAuthorizedEndToEndVerify(
       'https://www.gstatic.com/generate_204',
       true,
@@ -6561,6 +6655,7 @@ struct Index {
       false
     );
     if (
+      this.controller !== null && verifyEpoch === this.controller.getVerifyEpoch() &&
       ev.status === 'VERIFIED_EXPECTED_CHANNEL' &&
       ev.independentEgressConfirmed === true &&
       ev.boundProfileId === targetProfileId &&
@@ -6825,7 +6920,92 @@ struct Index {
     })
   }
 
+  private confirmWithdrawal(): void {
+    const lang: ResolvedAppLocale = this.getResolvedLocale();
+    this.getUIContext().showAlertDialog({
+      title: privacyLabel(lang, '撤回同意？', '撤回同意？', 'Withdraw consent?'),
+      message: privacyLabel(lang, '将断开 LinkFlow，停止应用匹配和自动任务。已保存的节点、订阅、设置和记录将保留。再次同意后才能继续使用。',
+        '將中斷 LinkFlow，停止應用程式比對及自動工作。已儲存的節點、訂閱、設定和記錄會保留。再次同意後才能繼續使用。',
+        'Disconnect LinkFlow and stop app matching and automatic tasks. Saved profiles, subscriptions, settings and history will remain on this device.'),
+      autoCancel: true,
+      primaryButton: { value: privacyLabel(lang, '取消', '取消', 'Cancel'), action: () => {} },
+      secondaryButton: {
+        value: privacyLabel(lang, '撤回同意', '撤回同意', 'Withdraw consent'),
+        action: () => { void this.withdrawConsent(); }
+      }
+    });
+  }
+
+  private async withdrawConsent(): Promise<void> {
+    if (this.withdrawing) {
+      return;
+    }
+    const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    if (!PrivacyConsent.setAccepted(ctx, false)) {
+      this.getUIContext().showAlertDialog({
+        message: privacyLabel(this.getResolvedLocale(), '未能保存撤回操作，请重试或在系统设置中清除应用数据。清除会删除节点。',
+          '撤回失敗，請重試。清除應用程式資料會刪除節點。', 'Withdrawal failed. Please try again. Clearing app data erases saved nodes.'),
+        confirm: { value: 'OK', action: () => {} }
+      });
+      return;
+    }
+    this.withdrawing = true;
+    this.uiVisible = false;
+    this.stopForegroundDisplayTimer();
+    this.autoRefreshCoordinator.cancelAll();
+    SubscriptionFetchService.cancelForPrivacy();
+    RulePackUpdateFetchService.cancelForPrivacy();
+    HarmonyAppVisibilityService.cancelPendingRefresh();
+    this.cancelActiveBatchLatencyTest('privacy_revoked');
+    this.cancelAnyInFlightSwitch('privacy_revoked');
+    this.nodeFailoverPolicy.onUserStopped(Date.now());
+    this.clearDiagnosticPreview();
+    EntryAbility.refreshPrivacyConsent();
+    const ctrl: ConnectionController | null = this.controller;
+    const svc: SystemProbeService | null = this.probeService;
+    let confirmed: boolean = false;
+    if (ctrl !== null && svc !== null) {
+      ctrl.setOnStatePushHook(null);
+      ctrl.setAutoReconnectEnabled(false);
+      let timer: number = -1;
+      try {
+        const limit = new Promise<ConnectionStateSnapshot>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('stop_timeout')), 8000);
+        });
+        await Promise.race([ctrl.safeResetUnverifiedSession('privacy_revoked'), limit]);
+        confirmed = svc.getLastOsVpnCheck() === SystemVpnActiveCheck.NO_VPN;
+      } catch (_err) {
+        confirmed = false;
+      } finally {
+        if (timer >= 0) {
+          clearTimeout(timer);
+        }
+      }
+    }
+    this.onRevoked(confirmed);
+  }
+
   build() {
+    Stack() {
+      Column() {
+        this.clientContent()
+      }.width('100%').height('100%').visibility(
+        this.withdrawing || this.documentPage !== 'none' ? Visibility.Hidden : Visibility.Visible)
+      if (this.withdrawing) {
+        Text(privacyLabel(this.getResolvedLocale(), '正在断开连接…', '正在中斷連線…', 'Disconnecting…'))
+          .width('100%').height('100%').textAlign(TextAlign.Center).hitTestBehavior(HitTestMode.Block)
+          .backgroundColor(this.palette().bgCanvas).fontColor(this.palette().textPrimary)
+      } else if (this.documentPage !== 'none') {
+        PrivacyDocument({
+          page: this.documentPage, themeMode: this.resolvedThemeMode(), locale: this.getResolvedLocale(),
+          onClose: () => { this.documentPage = 'none'; }
+        })
+      }
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  private clientContent() {
     Column() {
       // Main Content Area (6 Real Screens: 4 primary tabs + 2 subpages)
       Column() {
@@ -7878,6 +8058,8 @@ struct Index {
           })
         } else {
           SettingsTabView({
+            onReadPrivacy: (page: PrivacyPage) => { this.documentPage = page; },
+            onWithdrawConsent: () => this.confirmWithdrawal(),
             allowBackgroundRun: this.settingsSnap.allowBackgroundRun,
             lowPowerModeEnabled: this.settingsSnap.lowPowerModeEnabled,
             autoReconnectOnNetworkSwitch: this.settingsSnap.autoReconnectOnNetworkSwitch,
@@ -8040,35 +8222,27 @@ struct Index {
               void this.exportDiagnosticsReport();
             },
             onClearTrafficHistory: () => {
-              if (this.trafficStore !== null) {
-                this.trafficStore.clearHistory();
-                this.refreshTrafficStatsView();
-                this.settingsFeedbackText = '已清除本地流量统计与历史会话记录（节点与分流规则未受影响）。';
-                this.settingsFeedbackIsError = false;
-              }
+              const ok: boolean = this.trafficStore !== null && this.trafficStore.clearHistory();
+              this.refreshTrafficStatsView();
+              this.historyClearFeedback(ok, '已清除流量与会话记录。', '已清除流量與連線記錄。', 'Traffic and session history cleared.');
             },
             onClearDiagnosticsLogs: () => {
-              if (this.probeService !== null) {
-                this.probeService.clearEvents();
-                this.logEvents = [];
-                // A save dialog that is still open keeps its own result; otherwise clear the old one.
-                if (this.diagExportStatus !== 'saving') {
-                  this.diagExportStatus = 'idle';
-                  this.diagExportMessage = '';
-                  this.exportedPreviewJson = '';
-                  this.diagExportPreviewTruncated = false;
-                }
-                this.settingsFeedbackText = '已清除本地脱敏诊断日志。';
-                this.settingsFeedbackIsError = false;
-              }
+              this.clearDiagnosticPreview();
+              this.logEvents = [];
+              const ok: boolean = this.probeService !== null && this.probeService.clearEvents();
+              this.historyClearFeedback(ok, '已清除诊断日志和旧版报告副本。', '已清除診斷日誌和舊版報告副本。',
+                'Diagnostic logs and legacy report copies cleared.');
             },
             onClearLatencyHistory: () => {
-              if (this.profileStore !== null) {
-                this.profileStore.clearAllLatencyHistory();
-                this.refreshProfilesView();
-                this.settingsFeedbackText = '已清除全部节点的延迟检测记录（节点与密钥库凭据未受影响）。';
-                this.settingsFeedbackIsError = false;
-              }
+              this.cancelActiveSmartNodeSelection('history_cleared');
+              this.cancelActiveBatchLatencyTest('history_cleared');
+              this.controller?.invalidateInFlightVerification('history_cleared');
+              const ok: boolean = this.profileStore !== null && this.profileStore.clearAllLatencyHistory();
+              const qualityOk: boolean = this.nodeQualityStore !== null && this.nodeQualityStore.clearHistory();
+              this.profileBannerText = '';
+              this.refreshProfilesView();
+              this.historyClearFeedback(ok && qualityOk, '已清除延迟记录和智能优选样本。', '已清除延遲記錄和智能優選樣本。',
+                'Latency and smart selection history cleared.');
             }
           })
         }
@@ -8117,5 +8291,103 @@ struct Index {
         });
       }
     })
+  }
+}
+
+// Gate the entire component tree, including constructors and all page lifecycle callbacks.
+@Entry
+@Component
+struct Index {
+  private readonly lifecycle: ClientLifecycle = new ClientLifecycle();
+  @State private accepted: boolean = false;
+  @State private page: PrivacyPage = 'none';
+  @State private warning: string = '';
+  @StorageProp('systemIsDarkMode') private darkMode: boolean = true;
+  @StorageProp('linkflowSystemLanguageTag') private language: string = 'zh-Hans-CN';
+
+  private ctx(): common.UIAbilityContext {
+    return this.getUIContext().getHostContext() as common.UIAbilityContext;
+  }
+
+  private locale(): ResolvedAppLocale {
+    return LocaleManager.resolveLocale('system', this.language);
+  }
+
+  aboutToAppear(): void {
+    this.accepted = PrivacyConsent.isAccepted(this.ctx());
+  }
+
+  onPageShow(): void {
+    this.lifecycle.visible = true;
+    if (this.accepted && PrivacyConsent.isAccepted(this.ctx())) {
+      this.lifecycle.show();
+    } else if (this.accepted) {
+      this.returnToNotice(false);
+    }
+  }
+
+  onPageHide(): void {
+    this.lifecycle.visible = false;
+    if (this.accepted) {
+      this.lifecycle.hide();
+    }
+  }
+
+  onBackPress(): boolean {
+    if (this.page !== 'none') {
+      this.page = 'none';
+      return true;
+    }
+    return this.accepted && this.lifecycle.back();
+  }
+
+  private agree(): void {
+    if (this.accepted || this.page !== 'none') {
+      return;
+    }
+    if (!PrivacyConsent.setAccepted(this.ctx(), true)) {
+      this.warning = privacyLabel(this.locale(), '无法保存选择，请检查存储空间后重试。', '無法儲存選擇，請檢查儲存空間後重試。',
+        'Could not save your choice. Check storage and try again.');
+      return;
+    }
+    this.warning = '';
+    EntryAbility.refreshPrivacyConsent();
+    this.accepted = true;
+  }
+
+  private returnToNotice(stopped: boolean): void {
+    this.lifecycle.detach();
+    EntryAbility.applyThemePreference('system', this.darkMode);
+    this.accepted = false;
+    this.page = 'none';
+    this.warning = stopped ? '' : privacyLabel(this.locale(),
+      '请在系统设置中确认 LinkFlow 已断开，再重新连接。', '請在系統設定中確認 LinkFlow 已中斷，再重新連接。',
+      'Check in system settings that LinkFlow has disconnected before reconnecting.');
+  }
+
+  build() {
+    Stack() {
+      if (this.accepted) {
+        LinkFlowClient({
+          lifecycle: this.lifecycle,
+          onRevoked: (stopped: boolean) => this.returnToNotice(stopped)
+        })
+      } else {
+        PrivacyNotice({
+          themeMode: this.darkMode ? 'dark' : 'light',
+          locale: this.locale(),
+          warning: this.warning,
+          onRead: (page: PrivacyPage) => { this.page = page; },
+          onAccept: () => this.agree(),
+          onExit: () => { void this.ctx().terminateSelf(); }
+        }).visibility(this.page === 'none' ? Visibility.Visible : Visibility.Hidden)
+        if (this.page !== 'none') {
+          PrivacyDocument({
+            page: this.page, themeMode: this.darkMode ? 'dark' : 'light', locale: this.locale(),
+            onClose: () => { this.page = 'none'; }
+          })
+        }
+      }
+    }.width('100%').height('100%')
   }
 }

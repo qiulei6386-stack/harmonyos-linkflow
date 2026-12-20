@@ -25,6 +25,10 @@ registerHooks({
       source = inject(source, "['reconcile']", "['isSameGenerationRebuildInFlight', 'reconcile']");
       source = inject(source, "'buildBaseSnapshot',", "'currentRebuildMarker', 'persistRebuildMarkerBeforeTeardown', 'buildBaseSnapshot',");
       source = inject(source, 'snap = structuredClone(s);', 'snap = structuredClone(s); return true;');
+      // Round 4 models a pre-authorized live session. Bind its mock request to this grant only.
+      source = inject(source, 'const ctx = {', `const ctx = {
+        PrivacyConsent: { isCurrent: (_context, grant) => grant === 'round4-consent' },`);
+      source = inject(source, 'activeRequest: {enableSingBoxCore:', "activeRequest: {privacyGrant: 'round4-consent', enableSingBoxCore:");
       // The fixture starts connected. A live session now holds its consumed configuration in RAM.
       source = inject(source, 'vpnConnection: oldHandle,', "activeSingBoxConfigJson: '{}', vpnConnection: oldHandle,");
     } else {

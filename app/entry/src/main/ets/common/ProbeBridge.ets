@@ -20,7 +20,6 @@ import type {
   RuntimePreferencePatch,
   RuntimePreferenceSnapshot,
   RuntimePreferenceWriteResult,
-  Stage1Report,
   UiRuntimeCommand,
   UiVpnControlState,
   VpnProbeRequest,
@@ -438,14 +437,6 @@ export class ProbeBridge {
     return RuntimeConfigHandoff.isConfigPath(this.baseDir, pathToRead) ? this.readTextSafe(pathToRead) : null;
   }
 
-  public writeSanitizedStage2Report(payloadJson: string): string | null {
-    this.flushPendingEvents();
-    const target: string = this.getStage2TelemetryPath();
-    const cleanJson: string = Sanitizer.redactText(payloadJson);
-    const ok: boolean = this.writeAtomicText(target, cleanJson);
-    return ok ? target : null;
-  }
-
   public ensureDir(): void {
     try {
       if (!fileIo.accessSync(this.baseDir)) {
@@ -646,36 +637,108 @@ export class ProbeBridge {
     return VpnStateReconciler.mergeEventStreams([uiEvents, extEvents, sysEvents], MAX_MERGED_EVENTS);
   }
 
-  public clearEvents(): void {
-    this.logBuffer.clearBuffers();
-    this.streamCursors.clear();
-    this.writeAtomicText(this.getUiEventsPath(), '');
-    this.writeAtomicText(this.getExtensionEventsPath(), '');
-    this.writeAtomicText(this.getSystemEventsPath(), '');
+  // A non-blocking, cross-process lock covers flush + compaction. A clear must never
+  // race a rewrite, and a busy log file must never delay the VPN data plane.
+  private lockEventFiles(exclusive: boolean): fileIo.File | null {
+    this.ensureDir();
+    let guard: fileIo.File | null = null;
+    try {
+      guard = fileIo.openSync(`${this.baseDir}/events.lock`, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);
+      guard.tryLock(exclusive);
+      return guard;
+    } catch (_busy) {
+      if (guard !== null) {
+        try {
+          fileIo.closeSync(guard.fd);
+        } catch (_closeErr) {}
+      }
+      return null;
+    }
   }
 
-  public writeSanitizedReport(report: Stage1Report): string | null {
-    this.flushPendingEvents();
-    const sanitized: Stage1Report = Sanitizer.sanitizeReport(report);
-    const ok: boolean = this.writeAtomicText(
-      this.getReportPath(),
-      JSON.stringify(sanitized, null, 2)
-    );
-    return ok ? this.getReportPath() : null;
+  private unlockEventFiles(guard: fileIo.File): void {
+    try {
+      guard.unlock();
+    } catch (_unlockErr) {}
+    try {
+      fileIo.closeSync(guard.fd);
+    } catch (_closeErr) {}
+  }
+
+  // Clean up private reports and interrupted writes from earlier versions only.
+  // Never follow a URI returned by the system document picker.
+  private clearLegacyReportsAndTemps(): boolean {
+    let ok: boolean = true;
+    const paths: Array<string> = [this.getReportPath(), this.getStage2TelemetryPath()];
+    try {
+      const names: Array<string> = fileIo.listFileSync(this.baseDir);
+      for (let i = 0; i < names.length; i++) {
+        if (/^(stage1_report_sanitized[.]json|stage2_telemetry_sanitized[.]json|(ui|ext|sys)_events[.]jsonl)[.](ui|ext|sys)[.][0-9]+[.][0-9]+[.]tmp$/.test(names[i])) {
+          paths.push(`${this.baseDir}/${names[i]}`);
+        }
+      }
+    } catch (_listErr) {
+      ok = false;
+    }
+    for (let i = 0; i < paths.length; i++) {
+      try {
+        if (fileIo.accessSync(paths[i])) {
+          fileIo.unlinkSync(paths[i]);
+        }
+      } catch (_deleteErr) {
+        ok = false;
+      }
+    }
+    return ok;
+  }
+
+  public clearEvents(): boolean {
+    this.logBuffer.clearBuffers();
+    this.streamCursors.clear();
+    const guard: fileIo.File | null = this.lockEventFiles(true);
+    if (guard === null) {
+      return false;
+    }
+    try {
+      const cutoff: boolean = this.writeAtomicText(`${this.baseDir}/events.cleared`, String(Date.now()));
+      const ui: boolean = this.writeAtomicText(this.getUiEventsPath(), '');
+      const ext: boolean = this.writeAtomicText(this.getExtensionEventsPath(), '');
+      const sys: boolean = this.writeAtomicText(this.getSystemEventsPath(), '');
+      const reports: boolean = this.clearLegacyReportsAndTemps();
+      return cutoff && ui && ext && sys && reports;
+    } finally {
+      this.unlockEventFiles(guard);
+    }
   }
 
   private flushStream(source: 'ui' | 'extension' | 'system', nowMs: number): void {
-    const batch: Array<ProbeEvent> = this.logBuffer.drainStream(source, nowMs);
-    if (batch.length === 0) {
+    if (this.logBuffer.pendingCount(source) === 0) {
       return;
     }
-    const streamPath: string = this.selectEventStreamPath(source);
-    const lines: Array<string> = [];
-    for (let i = 0; i < batch.length; i++) {
-      lines.push(JSON.stringify(batch[i]));
+    const guard: fileIo.File | null = this.lockEventFiles(false);
+    if (guard === null) {
+      return;
     }
-    const chunk: string = `${lines.join('\n')}\n`;
-    this.appendChunkAndCompactIfNeeded(streamPath, chunk);
+    try {
+      // Other processes may still have a pending batch from before the clear.
+      const marker: string = `${this.baseDir}/events.cleared`;
+      const cutoff: number = fileIo.accessSync(marker) ? Number(fileIo.readTextSync(marker)) : 0;
+      const batch: Array<ProbeEvent> = this.logBuffer.drainStream(source, nowMs);
+      const lines: Array<string> = [];
+      for (let i = 0; i < batch.length; i++) {
+        const event: ProbeEvent = batch[i];
+        if (event.timestampMs > cutoff && (event.occurredAtMs === undefined || event.occurredAtMs <= 0 || event.occurredAtMs > cutoff)) {
+          lines.push(JSON.stringify(event));
+        }
+      }
+      if (lines.length > 0) {
+        this.appendChunkAndCompactIfNeeded(this.selectEventStreamPath(source), `${lines.join('\n')}\n`);
+      }
+    } catch (_markerErr) {
+      // Skip this flush if the cutoff cannot be verified.
+    } finally {
+      this.unlockEventFiles(guard);
+    }
   }
 
   private appendChunkAndCompactIfNeeded(streamPath: string, chunk: string): void {

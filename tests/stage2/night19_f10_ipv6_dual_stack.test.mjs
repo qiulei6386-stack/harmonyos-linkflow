@@ -238,6 +238,7 @@ const LOG_DOMAIN = 0; const LOG_TAG = 't'; const API26_MAX_SPLIT_APPS = 256;
 const VPN_EVENT_CODE_DISCONNECTED = 2; const VPN_EVENT_CODE_ERROR = 3; const VPN_EVENT_CODE_RUNNING = 4; const VPN_EVENT_CODE_CORE_READY = 5;
 const hilog = { info: () => {}, warn: () => {} };
 export const env = { createConnFn: null, startCoreCalls: 0, startCoreFn: () => ({ ok: true, running: true, sessionId: 1, errorCode: '', errorMessage: '' }) };
+const PrivacyConsent = { isCurrent: () => true };
 const vpnExtension = { createVpnConnection: () => env.createConnFn() };
 const NativeCoreAdapter = { startCore: (...a) => { env.startCoreCalls += 1; return env.startCoreFn(...a); }, stopCore: () => ({ ok: true, detail: '', errorCode: '' }) };
 ${extJs}`,

@@ -1,3 +1,5 @@
+import { privacyLabel } from './PrivacyViews';
+import type { PrivacyPage } from './PrivacyViews';
 import type { AppThemeMode, AppThemePreference } from '../core/AppSettingsStore';
 import type {
   BackupConflictItem,
@@ -94,6 +96,8 @@ export struct SettingsTabView {
   onCancelEncryptedRestore: () => void = () => {};
   onOpenDiagnosticsLog: () => void = () => {};
   onExportAndPreviewDiagnostics: () => void = () => {};
+  onReadPrivacy: (page: PrivacyPage) => void = () => {};
+  onWithdrawConsent: () => void = () => {};
   onClearTrafficHistory: () => void = () => {};
   onClearDiagnosticsLogs: () => void = () => {};
   onClearLatencyHistory: () => void = () => {};
@@ -318,10 +322,10 @@ export struct SettingsTabView {
         return 'Clear all local daily/weekly traffic stats and session history? (Saved nodes and routing rules stay intact.)';
       }
       if (kind === 'logs') {
-        return 'Clear all local sanitized diagnostic logs? (Active connection and profiles are unaffected.)';
+        return 'Clear local diagnostic logs and internal report copies? Delete files you saved separately yourself.';
       }
       if (kind === 'latency') {
-        return 'Clear latency history for all nodes? (All nodes and credentials stay intact.)';
+        return 'Clear latency history and smart selection samples? Saved nodes and credentials will be kept.';
       }
       return '';
     }
@@ -330,10 +334,10 @@ export struct SettingsTabView {
         return '確認清除全部本機日/週流量統計與連線歷史？（不會刪除節點與分流規則）';
       }
       if (kind === 'logs') {
-        return '確認清除全部本機去識別診斷日誌？（不影響目前連線與設定）';
+        return '清除本機診斷日誌與舊版報告副本？已另存的檔案需自行刪除。';
       }
       if (kind === 'latency') {
-        return '確認清除全部節點的延遲檢測記錄？（節點與憑證均保留）';
+        return '清除全部節點的延遲記錄與智慧優選樣本？節點與憑證會保留。';
       }
       return '';
     }
@@ -341,10 +345,10 @@ export struct SettingsTabView {
       return '确认清除全部本地日/周流量统计与历史会话记录？（不会删除节点与分流规则）';
     }
     if (kind === 'logs') {
-      return '确认清除全部本地脱敏运行诊断日志？（不会影响当前连接与配置）';
+      return '清除本机诊断日志和旧版报告副本？已另存的文件需自行删除。';
     }
     if (kind === 'latency') {
-      return '确认清除全部节点的历史延迟检测记录与检测时间？（节点与凭据均保留）';
+      return '清除所有节点的延迟记录与智能优选样本？节点和凭据将保留。';
     }
     return '';
   }
@@ -1224,6 +1228,19 @@ export struct SettingsTabView {
                 .backgroundColor(this.palette().bgCardSubtle)
                 .borderRadius(ThemeMetrics.INNER_RADIUS)
               }
+
+              Button(privacyLabel(this.locale, '隐私政策', '隱私政策（簡體中文）', 'Privacy policy (Chinese)'))
+                .width('100%').constraintSize({ minHeight: 46 }).fontSize(14)
+                .backgroundColor(this.palette().activeBlueBg).fontColor(this.palette().primaryBlue)
+                .onClick(() => this.onReadPrivacy('privacy'))
+              Button(privacyLabel(this.locale, '个人信息权利与数据管理', '個人資訊權利與資料管理（簡體中文）', 'Your data rights (Chinese)'))
+                .width('100%').constraintSize({ minHeight: 46 }).fontSize(14)
+                .backgroundColor(this.palette().activeBlueBg).fontColor(this.palette().primaryBlue)
+                .onClick(() => this.onReadPrivacy('rights'))
+              Button(privacyLabel(this.locale, '撤回同意', '撤回同意', 'Withdraw consent'))
+                .width('100%').constraintSize({ minHeight: 46 }).fontSize(14)
+                .backgroundColor(this.palette().bgCardSubtle).fontColor(this.palette().errorRed)
+                .onClick(() => this.onWithdrawConsent())
 
               Button(this.t().settingsExportDiagBtn)
                 .width('100%')

@@ -110,7 +110,6 @@ export interface Stage2DiagnosticReport {
 }
 
 export interface AnonymousDiagnosticsExport {
-  path: string | null;
   previewJson: string;
 }
 
@@ -2389,10 +2388,6 @@ export class ConnectionController {
     return this.evaluateAndNotifyPowerPolicy(this.lastSystemPowerMode);
   }
 
-  public exportSanitizedStage2Report(): string | null {
-    return this.exportAnonymousDiagnosticsReport().path;
-  }
-
   public exportAnonymousDiagnosticsReport(): AnonymousDiagnosticsExport {
     this.probeService.getBridge().flushPendingEvents();
     if (this.trafficHistoryStore !== null) {
@@ -2412,14 +2407,8 @@ export class ConnectionController {
       lastConfigSummary: Sanitizer.redactText(this.lastConfigSummary)
     };
     const sanitizedJson: string = Sanitizer.redactText(JSON.stringify(payload, null, 2));
-    const path: string | null = this.probeService.getBridge().writeSanitizedStage2Report(sanitizedJson);
-    if (path !== null) {
-      this.telemetry.recordMarker(`exported_anonymous_diagnostics:${path}`);
-    }
-    return {
-      path: path,
-      previewJson: sanitizedJson
-    };
+    // In memory only. The picker owns the sole destination, after the user chooses it.
+    return { previewJson: sanitizedJson };
   }
 
   public dispose(): void {
@@ -3732,7 +3721,8 @@ export class ConnectionController {
             em.sampledAtMs,
             updatedRate.rxDeltaBytes,
             updatedRate.txDeltaBytes,
-            this.activeProfileLabel
+            this.activeProfileLabel,
+            prevRate.sampledAtMs
           );
         }
       }

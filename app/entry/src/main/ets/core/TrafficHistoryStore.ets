@@ -28,6 +28,7 @@ export interface TrafficSessionRecord {
 }
 
 interface StoredTrafficHistoryDocument {
+  clearedThroughMs?: number;
   schemaVersion: number;
   days: Array<DailyTrafficRecord>;
   sessions: Array<TrafficSessionRecord>;
@@ -59,6 +60,7 @@ export class TrafficHistoryStore {
   private activeSessionId: string = '';
   private dirtySincePersist: boolean = false;
   private lastPersistAtMs: number = 0;
+  private clearedThroughMs: number = 0;
 
   public constructor(storage: JsonStorageBackend) {
     this.storage = storage;
@@ -75,6 +77,8 @@ export class TrafficHistoryStore {
     }
     try {
       const parsed: StoredTrafficHistoryDocument = JSON.parse(raw) as StoredTrafficHistoryDocument;
+      this.clearedThroughMs = parsed.clearedThroughMs !== undefined && Number.isFinite(parsed.clearedThroughMs)
+        ? parsed.clearedThroughMs : 0;
       this.days = Array.isArray(parsed.days) ? parsed.days : [];
       this.sessions = Array.isArray(parsed.sessions) ? parsed.sessions : [];
       this.activeSessionId = '';
@@ -155,8 +159,14 @@ export class TrafficHistoryStore {
     nowMs: number,
     rxDeltaBytes: number,
     txDeltaBytes: number,
-    profileName: string
+    profileName: string,
+    intervalStartMs: number = nowMs
   ): void {
+    // A late snapshot or a fresh UI reading an existing tunnel's cumulative counters
+    // must not rebuild the part of a session that the user just cleared.
+    if (this.clearedThroughMs > 0 && (nowMs <= this.clearedThroughMs || intervalStartMs < this.clearedThroughMs)) {
+      return;
+    }
     const safeRx: number = rxDeltaBytes > 0 ? Math.floor(rxDeltaBytes) : 0;
     const safeTx: number = txDeltaBytes > 0 ? Math.floor(txDeltaBytes) : 0;
     if (safeRx === 0 && safeTx === 0) {
@@ -344,11 +354,20 @@ export class TrafficHistoryStore {
     return s.startedAtMs + (s.durationMs > 0 ? s.durationMs : 0);
   }
 
-  public clearHistory(): void {
+  public clearHistory(nowMs: number = Date.now()): boolean {
+    const empty: StoredTrafficHistoryDocument = {
+      schemaVersion: 1, days: [], sessions: [], updatedAtMs: nowMs, clearedThroughMs: nowMs
+    };
+    if (!this.storage.writeTextAtomic(TRAFFIC_HISTORY_STORAGE_KEY, JSON.stringify(empty))) {
+      return false;
+    }
     this.days = [];
     this.sessions = [];
     this.activeSessionId = '';
-    this.persistNow(Date.now());
+    this.clearedThroughMs = nowMs;
+    this.lastPersistAtMs = nowMs;
+    this.dirtySincePersist = false;
+    return true;
   }
 
   private findDayRecord(dayKey: string): DailyTrafficRecord | null {
@@ -393,6 +412,7 @@ export class TrafficHistoryStore {
   private persistNow(nowMs: number): void {
     const doc: StoredTrafficHistoryDocument = {
       schemaVersion: 1,
+      clearedThroughMs: this.clearedThroughMs,
       days: this.days,
       sessions: this.sessions,
       updatedAtMs: nowMs

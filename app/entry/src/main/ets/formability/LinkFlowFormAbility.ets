@@ -2,6 +2,7 @@ import { FormExtensionAbility, formBindingData, formInfo, formProvider } from '@
 import { ConfigurationConstant, Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { PrivacyConsent } from '../common/PrivacyConsent';
 import { ProbeBridge } from '../common/ProbeBridge';
 import { SystemVpnActiveCheck } from '../common/ProbeModels';
 import type { ExtensionRuntimeSnapshot, VpnProbeSnapshot } from '../common/ProbeModels';
@@ -35,6 +36,9 @@ interface WidgetEventMessage {
  */
 export default class LinkFlowFormAbility extends FormExtensionAbility {
   private buildCurrentPayload(): FormBindingPayload {
+    if (!PrivacyConsent.isAccepted(this.context)) {
+      return WidgetAndLiveViewAdapter.privacyPlaceholder();
+    }
     const filesDir: string = this.context.filesDir;
     const storage: SandboxFileStorageBackend = new SandboxFileStorageBackend(filesDir);
     const settingsStore: AppSettingsStore = new AppSettingsStore(storage);
@@ -74,7 +78,7 @@ export default class LinkFlowFormAbility extends FormExtensionAbility {
 
   onAddForm(want: Want): formBindingData.FormBindingData {
     const formId: string = this.extractFormId(want);
-    if (formId.length > 0) {
+    if (formId.length > 0 && PrivacyConsent.isAccepted(this.context)) {
       try {
         const reg: ActiveWidgetFormRegistry = new ActiveWidgetFormRegistry(
           new SandboxFileStorageBackend(this.context.filesDir)
@@ -90,7 +94,7 @@ export default class LinkFlowFormAbility extends FormExtensionAbility {
   }
 
   onCastToNormalForm(formId: string): void {
-    if (formId.trim().length > 0) {
+    if (formId.trim().length > 0 && PrivacyConsent.isAccepted(this.context)) {
       try {
         const reg: ActiveWidgetFormRegistry = new ActiveWidgetFormRegistry(
           new SandboxFileStorageBackend(this.context.filesDir)
@@ -106,6 +110,8 @@ export default class LinkFlowFormAbility extends FormExtensionAbility {
     if (formId.trim().length === 0) {
       return;
     }
+    // A widget added before consent can enroll on its next explicit refresh.
+    this.onCastToNormalForm(formId);
     const payload: FormBindingPayload = this.buildCurrentPayload();
     const binding: formBindingData.FormBindingData = formBindingData.createFormBindingData(payload);
     formProvider.updateForm(formId, binding).catch((err: BusinessError) => {

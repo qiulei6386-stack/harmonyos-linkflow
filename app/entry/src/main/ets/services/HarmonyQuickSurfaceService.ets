@@ -29,6 +29,14 @@ import { SandboxFileStorageBackend } from './SandboxFileStorageBackend';
  *    and LinkFlow NEVER calls `startLiveView` with an unrelated business scene (taxi/delivery/flight/timer).
  */
 export class HarmonyQuickSurfaceService {
+  public static redactDesktopWidgets(filesDir: string): void {
+    const service: HarmonyQuickSurfaceService = new HarmonyQuickSurfaceService();
+    service.syncDesktopWidgetFormsAsync(filesDir, WidgetAndLiveViewAdapter.privacyPlaceholder(), true)
+      .catch((_error: BusinessError) => {
+        // The next OS refresh independently checks consent before any snapshot read.
+      });
+  }
+
   private cachedFilesDir: string = '';
   private syncCoordinator: WidgetSyncCoordinator | null = null;
 

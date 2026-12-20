@@ -1211,12 +1211,14 @@ ${expJs}`,
     // 1. User cancels save dialog -> clear localized cancelled status & message
     await h.exportDiagnosticsReport();
     assert.equal(h.diagExportStatus, 'cancelled');
+    assert.equal(h.exportedPreviewJson, '');
     assert.ok(h.diagExportMessage.includes('取消'));
 
     // 2. Unexpected exception during saveReportFile -> never gets stuck in 'saving', recovers to 'failed'
     expMod.svcMocks.saveImpl = async () => { throw new Error('disk_io_boom'); };
     await h.exportDiagnosticsReport();
     assert.equal(h.diagExportStatus, 'failed');
+    assert.equal(h.exportedPreviewJson, '');
     assert.ok(h.diagExportMessage.length > 0);
 
     // 3. Unexpected exception during file import picker -> cleanly delivers ERR_FILE_IMPORT_READ to callback

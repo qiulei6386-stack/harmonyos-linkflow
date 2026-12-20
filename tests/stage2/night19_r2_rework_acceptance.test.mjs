@@ -1835,6 +1835,7 @@ export const env = {
   startCoreFn: () => ({ ok: true, running: true, sessionId: 1, errorCode: '', errorMessage: '' }),
   stopCoreFn: () => ({ ok: true, detail: 'ok', errorCode: '' })
 };
+const PrivacyConsent = { isCurrent: () => true };
 const vpnExtension = { createVpnConnection: () => env.createConnFn() };
 const NativeCoreAdapter = {
   startCore: (...a) => env.startCoreFn(...a),

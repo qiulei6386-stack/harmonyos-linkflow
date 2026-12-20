@@ -24,6 +24,19 @@ export interface SubscriptionFetchResult {
  *   `Profile-Title`, and `Content-Disposition` metadata without logging raw URLs or bodies.
  */
 export class SubscriptionFetchService {
+  private static readonly requests: Set<http.HttpRequest> = new Set<http.HttpRequest>();
+
+  public static cancelForPrivacy(): void {
+    SubscriptionFetchService.requests.forEach((request: http.HttpRequest) => {
+      try {
+        request.destroy();
+      } catch (_err) {
+        // A completed request may already have released its transport.
+      }
+    });
+    SubscriptionFetchService.requests.clear();
+  }
+
   public static async fetchHttpsSubscription(
     rawUrl: string,
     timeoutMs: number = 15000
@@ -41,6 +54,7 @@ export class SubscriptionFetchService {
     }
 
     const client: http.HttpRequest = http.createHttp();
+    SubscriptionFetchService.requests.add(client);
     try {
       const resp: http.HttpResponse = await client.request(check.normalizedUrl, {
         method: http.RequestMethod.GET,
@@ -57,6 +71,9 @@ export class SubscriptionFetchService {
         }
       });
 
+      if (!SubscriptionFetchService.requests.has(client)) {
+        throw new Error('cancelled');
+      }
       const status: number = resp.responseCode;
       if (status >= 300 && status < 400) {
         return {
@@ -160,7 +177,9 @@ export class SubscriptionFetchService {
       };
     } finally {
       try {
-        client.destroy();
+        if (SubscriptionFetchService.requests.delete(client)) {
+          client.destroy();
+        }
       } catch (_destroyErr) {
         // ignore cleanup failure
       }
