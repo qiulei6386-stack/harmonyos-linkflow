@@ -1,17 +1,25 @@
 <p align="center">
   <img src="docs/assets/icon.png" width="88" alt="LinkFlow">
 </p>
-<h1 align="center">LinkFlow</h1>
-<p align="center"><strong>鸿蒙 HarmonyOS 7.0 原生 VPN 客户端</strong></p>
+<h1 align="center">LinkFlow · 开源鸿蒙 VPN 客户端</h1>
+<p align="center">Native HarmonyOS VPN client powered by sing-box</p>
 <p align="center">
-  简体中文 · <a href="README.en.md">English</a> · <a href="https://qiulei6386-stack.github.io/harmonyos-linkflow/">项目官网</a> · <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop">开发源码</a> · <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/releases/tag/v1.0.0-beta.1">版本说明</a>
+  简体中文 · <a href="README.en.md">English</a> · <a href="https://qiulei6386-stack.github.io/harmonyos-linkflow/">项目官网</a> · <a href="https://qiulei6386-stack.github.io/harmonyos-linkflow/guide/">使用指南</a> · <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop">开发源码</a> · <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/releases">版本发布</a>
 </p>
 
-LinkFlow 是开源的鸿蒙 VPN 客户端，使用 ArkTS、ArkUI 和 sing-box。打开**智能分流**并连接后，出境易、卓易通和华为浏览器会按网站规则自动选择直连或代理，其他应用沿用原来的网络。无需手填应用名或包名。
+LinkFlow 是为 HarmonyOS 7.0（API 26）手机开发的原生 VPN 客户端，使用 ArkTS 和 ArkUI 构建界面，由 sing-box 处理网络转发。
 
-**[查看简化版源码](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop)** · [三应用真机报告](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/README.md) · [拔电测试报告](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/linkflow-unplugged-20261219.md)
+打开**智能分流**并连接后，出境易、卓易通和华为浏览器会按网站规则自动选择直连或代理。其他应用沿用原来的网络。无需输入应用名或包名。
 
-智能分流的单开关界面已合入 `develop`。[v1.0.0-beta.1](https://github.com/qiulei6386-stack/harmonyos-linkflow/releases/tag/v1.0.0-beta.1) 是较早的源码预发布版。体验最新功能请从 `develop` 自行编译和签名。项目不提供安装包、节点或订阅服务。
+**目前尚未上架，也没有公开安装包。** 要试用最新功能，请从 [`develop` 分支](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop)自行[编译和签名](#从源码构建)。请自备有权使用的连接配置。项目不提供节点或订阅服务。
+
+## 版本与验证进度
+
+| 版本 | 进度与证据 |
+| --- | --- |
+| Beta 2 开发版 [`2c74f2f`](https://github.com/qiulei6386-stack/harmonyos-linkflow/commit/2c74f2f82340beed7797a4e3a64dcc64e60c521e) | 可一键开启智能分流，首次启动可离线阅读隐私说明，之后可撤回同意、清除记录。[641 项离线测试](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/beta2-privacy-validation.md)全部通过。新增隐私流程待真机复核。 |
+| 智能分流实测版 [`91f12eb`](https://github.com/qiulei6386-stack/harmonyos-linkflow/commit/91f12eb61bbc93e70cbb9a287b5f0e4092322619) | [三应用真机报告](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/README.md)记录了同时进入隧道的连接。[拔电测试](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/linkflow-unplugged-20261219.md)使用更早的构建。 |
+| GitHub 预发布版 [v1.0.0-beta.1](https://github.com/qiulei6386-stack/harmonyos-linkflow/releases/tag/v1.0.0-beta.1) | 仅提供较早的源码快照。 |
 
 ## 真机界面
 
@@ -19,24 +27,30 @@ LinkFlow 是开源的鸿蒙 VPN 客户端，使用 ArkTS、ArkUI 和 sing-box。
   <tr><th>首页</th><th>分流（早期界面）</th><th>设置</th></tr>
   <tr>
     <td align="center" width="33%"><img src="docs/assets/home.png" alt="LinkFlow 首页的连接状态"></td>
-    <td align="center" width="33%"><img src="docs/assets/routing.png" alt="早期版本的应用选择界面"></td>
-    <td align="center" width="33%"><img src="docs/assets/settings.png" alt="LinkFlow 设置页"></td>
+    <td align="center" width="33%"><img src="docs/assets/routing.png" alt="早期分流页中选择参与 VPN 的应用"></td>
+    <td align="center" width="33%"><img src="docs/assets/settings.png" alt="LinkFlow 后台运行、低功耗与自动重连设置"></td>
   </tr>
 </table>
 
 这些截图裁自早期 HarmonyOS 真机。新版把应用选择和网站规则移到了右上角的「高级设置」。
 
-## 开启智能分流
+## 如何在鸿蒙手机上按应用分流？
 
-1. 在「配置」导入有权使用的节点或订阅，核对解析结果并选择节点。
+1. 打开「配置」，点「扫码添加」或「粘贴导入」，核对解析结果并选择节点。
 2. 进入「分流」，打开「智能分流」，核对三款应用。出境易和卓易通里的后台请求也可能参与分流。
-3. 未连接时，点「确认开启」，再回「首页」连接。已连接时，直接点「重新连接并生效」。
+3. 未连接时，点「确认开启」，再回「首页」连接，首次连接时按系统提示授权 VPN。已连接时，直接点「重新连接并生效」。
 
 想只选浏览器或自定义网站规则，点「分流」右上角的齿轮。关闭智能分流时先核对将要恢复的范围。要断开 VPN，请回到「首页」操作。
 
+**为什么选了应用，部分网站仍然直连？** 系统 VPN 决定哪些应用进入隧道，sing-box 再按网站规则决定每次请求的去向。详见[配置导入、应用分流与问题排查指南](https://qiulei6386-stack.github.io/harmonyos-linkflow/guide/)。
+
+## 隐私与数据管理
+
+Beta 2 首次启动时可离线阅读[隐私政策](https://qiulei6386-stack.github.io/harmonyos-linkflow/privacy.html)和[个人信息权利说明](https://qiulei6386-stack.github.io/harmonyos-linkflow/rights.html)。同意后可在「设置 → 隐私与数据控制」清除记录或撤回同意。撤回会停止 LinkFlow 的 VPN，保留已保存的配置和记录。系统 VPN 授权需单独管理。
+
 ## 真机实测 · 2026 年 12 月 20 日
 
-测试使用[简化版 `91f12eb`](https://github.com/qiulei6386-stack/harmonyos-linkflow/commit/91f12eb61bbc93e70cbb9a287b5f0e4092322619)，网络为 Wi-Fi / IPv4。[579 项离线测试](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/verification.md)全部通过。以下为真机结果。
+本次使用[简化版 `91f12eb`](https://github.com/qiulei6386-stack/harmonyos-linkflow/commit/91f12eb61bbc93e70cbb9a287b5f0e4092322619)，网络为 Wi-Fi / IPv4。该构建另通过了 [579 项离线测试](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/verification.md)。
 
 | 检查项 | 观察结果 |
 | --- | --- |
@@ -45,13 +59,13 @@ LinkFlow 是开源的鸿蒙 VPN 客户端，使用 ArkTS、ArkUI 和 sing-box。
 | 直连与代理 | 微信刷新时 Wi-Fi 连接峰值为 32，隧道连接为 0。浏览器连接、断开、重连时，国内测试站的出口保持不变，境外测试站的出口在断开时改变，重连后恢复。 |
 | 断开与重连 | 一次正常断开约 1.9 秒后，系统隧道和 VPN 扩展进程均已退出，首页显示未连接。重连后应用名单与原配置一致。 |
 
-浏览器出口对照只覆盖两个测试站，无法完全排除缓存影响。容器内每款应用的最终出口仍需分别核实。QQ 本次没有足够样本。
+三款应用发起请求的时间不同，不能用 3 次重叠样本计算成功率。浏览器出口对照只覆盖两个测试站，无法完全排除缓存影响。容器内每款应用的最终出口仍需分别核实。QQ 本次没有足够样本。
 
 [详细真机报告](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/README.md) · [36 次同步采样](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/tri-overlap.csv) · [82 个观察窗口](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/tri-summary.csv) · [18 次网页检查](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/tri-pages.csv)
 
 ## 拔电过夜与锁屏观察
 
-**更新前的手机在 8 小时 30 分内，整机电量从 71% 降到 68%，下降 3 个百分点。** 记录时间为 12 月 19 日 22:39 至次日 07:09（北京时间）。早晨浏览器显示了当天的新结果。两张电池页中的 4% 是 LinkFlow 在各自统计时段内的耗电占比。缺少关闭 VPN 的对照和整夜日志，无法据此推算 LinkFlow 的额外耗电、评价简化版续航或确认整夜不断线。
+**在更早的构建上，整机电量在 8 小时 30 分内从 71% 降到 68%，下降 3 个百分点。** 记录时间为 12 月 19 日 22:39 至次日 07:09（北京时间）。早晨浏览器显示了当天的新结果。两张电池页中的 4% 是 LinkFlow 在各自统计时段内的耗电占比。缺少关闭 VPN 的对照和整夜日志，无法据此推算 LinkFlow 的额外耗电或确认整夜不断线。简化版和 Beta 2 的续航需单独测试。
 
 另一台 USB 供电的手机在约 8 小时的 8 次锁屏采样中，均能观察到 VPN 进程和系统隧道。两台设备的数据分开记录。
 

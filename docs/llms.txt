@@ -1,12 +1,21 @@
-# LinkFlow (harmonyos-linkflow)
+# LinkFlow · Open-source HarmonyOS VPN client (harmonyos-linkflow)
 
 > LinkFlow 是基于 ArkTS、ArkUI 和 sing-box 的开源鸿蒙 HarmonyOS 7.0 原生 VPN 客户端。开发版的智能分流开关可让出境易、卓易通和华为浏览器按网站规则选择直连或代理。其他应用沿用原网络。
 
-LinkFlow is a native HarmonyOS 7.0 (API 26) VPN client maintained by qiulei under GPL-3.0-or-later. Build and sign the develop branch to try Smart Routing. The earlier v1.0.0-beta.1 release contains source only. Users supply their own authorized connection profiles.
+LinkFlow is a native HarmonyOS 7.0 (API 26) VPN client maintained by qiulei under GPL-3.0-or-later. Its native ArkTS and ArkUI interface manages the HarmonyOS VPN extension. The embedded sing-box core routes traffic within the selected app scope. LinkFlow does not supply servers or subscriptions. The earlier v1.0.0-beta.1 release contains source only. Users supply their own authorized connection profiles.
+
+## Source, versions and setup
+
+- [鸿蒙 VPN 使用指南](https://qiulei6386-stack.github.io/harmonyos-linkflow/guide/) · 导入配置、应用选择、按网站分流及连接排查。当前开发版为 Beta 2，暂无公开安装包。
+- [HarmonyOS VPN guide](https://qiulei6386-stack.github.io/harmonyos-linkflow/en/guide/) · Import profiles, choose apps, check how split tunneling works and diagnose connectivity.
+- [Beta 2 privacy and verification notes](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/beta2-privacy-validation.md) · Source build 2c74f2f for HarmonyOS 7.0 (API 26), bundle com.qiulei.linkflow, version 1.0.0-beta.2. All 641 offline tests passed. The updated consent flow still needs device testing. Build and sign develop locally. There is no public installer.
+- [Pinned network core](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/third_party/sing-box-lock.json) · sing-box v1.14.9. The system selects apps, then the core selects direct or proxy routes for their traffic.
+- [Privacy policy in Chinese](https://qiulei6386-stack.github.io/harmonyos-linkflow/privacy.html)
+- [Data rights and withdrawal in Chinese](https://qiulei6386-stack.github.io/harmonyos-linkflow/rights.html)
 
 ## Smart Routing and device evidence
 
-- [Smart Routing device report](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/README.md) · On December 20, 2026, three consecutive samples showed EasyAbroad, DroiTong and Huawei Browser in the VPN tunnel together. Website rules determine the final path. Individual exits for every app inside a container remain unverified.
+- [Smart Routing device report](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/README.md) · On December 20, 2026, samples 12–14 of 36 from build 91f12eb showed EasyAbroad, DroiTong and Huawei Browser in the VPN tunnel together. Website rules determine the final path. Individual exits for every app inside a container remain unverified.
 - [Simultaneous samples](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/tri-overlap.csv) · [Browser checks](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/tri-pages.csv) · The tester confirmed YouTube playback and a new ChatGPT reply. A fresh Google search matched the test term. Observed WeChat connections used Wi-Fi directly.
 - [Earlier build, unplugged battery report](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/linkflow-unplugged-20261219.md) · Whole-device charge went from 71% to 68% in 8 h 30 min. No VPN-off control was available. The readings cannot establish LinkFlow's additional power use or battery life on the newer build.
 - [Separate USB-powered screen-off test](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-19-wifi-overnight/README.md) · The VPN process and tunnel were present at eight checks over about eight hours. Continuous connectivity between checks remains unverified.

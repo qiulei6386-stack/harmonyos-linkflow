@@ -187,3 +187,12 @@ footer .brand{font-size:20px}footer img{width:33px;height:33px}
   .hero h1:lang(zh-Hans){font-size:4.6vw}
   .battery figcaption span,.readings span{font-size:12px}
 }
+
+/* Site navigation and setup guide */
+.guide-link{display:inline-flex;align-items:center;gap:8px;margin-top:20px;font-weight:600;color:#7ebaff}
+.guide-link:hover{color:#fff}
+:lang(en) .copy h1{font-size:clamp(35px,4.24vw,56px)}
+@media(max-width:1100px){header nav{font-size:14px;gap:16px}}
+@media(max-width:920px){header nav{display:none}}
+@media(max-width:800px){:lang(en) .copy h1{font-size:clamp(30px,9.5vw,54px)}}
+@media(max-width:380px){.actions{flex-wrap:wrap}.note{display:block}}

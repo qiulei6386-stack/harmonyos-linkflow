@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>鸿蒙 VPN 使用指南 · LinkFlow 配置导入、智能分流与连接排查</title>
+<meta name="description" content="在 HarmonyOS 7.0 上使用 LinkFlow，扫码导入授权配置，为华为浏览器、出境易和卓易通设置分流。用实例了解 sing-box 如何选线路，排查连接成功但应用打不开的问题。">
+<meta name="author" content="qiulei">
+<meta name="theme-color" content="#080e1b">
+<meta name="robots" content="index,follow,max-image-preview:large">
+<link rel="sitemap" type="application/xml" href="https://qiulei6386-stack.github.io/harmonyos-linkflow/sitemap.xml">
+<link rel="canonical" href="https://qiulei6386-stack.github.io/harmonyos-linkflow/guide/">
+<link rel="alternate" hreflang="zh-Hans" href="https://qiulei6386-stack.github.io/harmonyos-linkflow/guide/">
+<link rel="alternate" hreflang="en" href="https://qiulei6386-stack.github.io/harmonyos-linkflow/en/guide/">
+<link rel="alternate" hreflang="x-default" href="https://qiulei6386-stack.github.io/harmonyos-linkflow/guide/">
+<link rel="alternate" type="application/atom+xml" title="LinkFlow releases" href="https://github.com/qiulei6386-stack/harmonyos-linkflow/releases.atom">
+<link rel="icon" type="image/png" href="../assets/icon.png">
+<link rel="apple-touch-icon" href="../assets/icon.png">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="LinkFlow">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:title" content="鸿蒙 VPN 使用指南 · LinkFlow 配置导入、智能分流与连接排查">
+<meta property="og:description" content="在 HarmonyOS 7.0 上使用 LinkFlow，扫码导入授权配置，为华为浏览器、出境易和卓易通设置分流。用实例了解 sing-box 如何选线路，排查连接成功但应用打不开的问题。">
+<meta property="og:url" content="https://qiulei6386-stack.github.io/harmonyos-linkflow/guide/">
+<meta property="og:image" content="https://qiulei6386-stack.github.io/harmonyos-linkflow/assets/home.png">
+<meta property="og:image:width" content="1320">
+<meta property="og:image:height" content="1182">
+<meta property="og:image:alt" content="LinkFlow 首页显示连接状态、时长与实时速率">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://qiulei6386-stack.github.io/harmonyos-linkflow/assets/home.png">
+<meta name="twitter:title" content="鸿蒙 VPN 使用指南 · LinkFlow 配置导入、智能分流与连接排查">
+<meta name="twitter:description" content="在 HarmonyOS 7.0 上使用 LinkFlow，扫码导入授权配置，为华为浏览器、出境易和卓易通设置分流。用实例了解 sing-box 如何选线路，排查连接成功但应用打不开的问题。">
+<link rel="stylesheet" href="../assets/style.css?v=20261220b">
+<link rel="stylesheet" href="../assets/guide.css?v=20261220b">
+<script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://qiulei6386-stack.github.io/harmonyos-linkflow/#site",
+      "url": "https://qiulei6386-stack.github.io/harmonyos-linkflow/",
+      "name": "LinkFlow",
+      "inLanguage": [
+        "zh-Hans",
+        "en"
+      ]
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://qiulei6386-stack.github.io/harmonyos-linkflow/#app",
+      "name": "LinkFlow",
+      "alternateName": "harmonyos-linkflow",
+      "url": "https://qiulei6386-stack.github.io/harmonyos-linkflow/",
+      "applicationCategory": "UtilitiesApplication",
+      "operatingSystem": "HarmonyOS 7.0",
+      "softwareVersion": "1.0.0-beta.2",
+      "author": {
+        "@type": "Person",
+        "name": "qiulei"
+      },
+      "sameAs": [
+        "https://github.com/qiulei6386-stack/harmonyos-linkflow"
+      ]
+    },
+    {
+      "@type": "TechArticle",
+      "@id": "https://qiulei6386-stack.github.io/harmonyos-linkflow/guide/#guide",
+      "url": "https://qiulei6386-stack.github.io/harmonyos-linkflow/guide/",
+      "headline": "LinkFlow 鸿蒙 VPN 使用指南",
+      "description": "在 HarmonyOS 7.0 上使用 LinkFlow，扫码导入授权配置，为华为浏览器、出境易和卓易通设置分流。用实例了解 sing-box 如何选线路，排查连接成功但应用打不开的问题。",
+      "image": "https://qiulei6386-stack.github.io/harmonyos-linkflow/assets/home.png",
+      "datePublished": "2026-12-20",
+      "dateModified": "2026-12-20",
+      "inLanguage": "zh-Hans",
+      "author": {
+        "@type": "Person",
+        "name": "qiulei",
+        "url": "https://github.com/qiulei6386-stack/harmonyos-linkflow"
+      },
+      "articleSection": [
+        "安装与导入",
+        "应用与网站",
+        "连接排查",
+        "源码与证据"
+      ],
+      "isPartOf": {
+        "@id": "https://qiulei6386-stack.github.io/harmonyos-linkflow/#site"
+      },
+      "about": {
+        "@id": "https://qiulei6386-stack.github.io/harmonyos-linkflow/#app"
+      },
+      "citation": [
+        "https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/client-v1-build-and-verification.md",
+        "https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/third_party/sing-box-lock.json",
+        "https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/README.md",
+        "https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/app/entry/src/main/ets/core/ProfileConfigManager.ets",
+        "https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/app/entry/src/main/ets/core/LocalRoutePredictor.ets",
+        "https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/beta2-privacy-validation.md"
+      ]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "LinkFlow",
+          "item": "https://qiulei6386-stack.github.io/harmonyos-linkflow/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "使用指南",
+          "item": "https://qiulei6386-stack.github.io/harmonyos-linkflow/guide/"
+        }
+      ]
+    }
+  ]
+}</script>
+</head>
+<body class="manual">
+<a class="skip" href="#setup">跳到步骤</a>
+<div class="intro">
+<header class="wrap"><a class="brand" href="../"><img src="../assets/icon.png" alt="" width="38" height="38">LinkFlow</a><nav aria-label="网站导航"><a href="../">项目首页</a><a href="../#tests">真机实测</a><a href="../#faq">常见问题</a></nav>
+<div class="tools"><a href="../en/guide/" lang="en" hreflang="en"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3C7 8 7 16 12 21M12 3c5 5 5 13 0 18"/></svg> English</a><a class="gh" href="https://github.com/qiulei6386-stack/harmonyos-linkflow" aria-label="GitHub"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .6A11.7 11.7 0 0 0 8.3 23.4c.6.1.8-.3.8-.6v-2.1C5.9 21.4 5.2 19.3 5.2 19.3c-.5-1.4-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.7.4-1.2.7-1.5-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.4-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11.4 11.4 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3c0 .3.2.7.8.6A11.7 11.7 0 0 0 12 .6Z"/></svg><span>GitHub</span></a></div></header>
+<div class="cover wrap">
+<div class="trail"><a href="../">LinkFlow</a><span aria-hidden="true">/</span>使用指南</div>
+<h1>LinkFlow 鸿蒙 VPN 使用指南</h1>
+<p>先选应用，再看网站。以华为浏览器和出境易为例，了解同一台手机上的两个请求为什么会走不同的线路。</p>
+<div class="meta">qiulei <span>·</span> <time datetime="2026-12-20">2026 年 12 月 20 日</time><span>·</span> Beta 2</div>
+</div>
+</div>
+<main class="wrap chapters">
+<nav class="contents" aria-label="本页目录"><a href="#setup"><span>01</span>安装与导入</a><a href="#routing"><span>02</span>应用与网站</a><a href="#checks"><span>03</span>连接排查</a><a href="#evidence"><span>04</span>源码与证据</a></nav>
+<article>
+<section id="setup">
+<div class="tag">01　安装与导入</div>
+<h2>鸿蒙手机上怎么用 LinkFlow？</h2>
+<p>LinkFlow 是为 HarmonyOS 7.0（API 26）手机开发的开源 VPN 客户端。使用前需要两样东西，一份在本机签名的应用，以及你有权使用的节点或订阅。</p>
+<aside><strong>目前如何安装</strong><p>Beta 2 暂无公开安装包。请从 <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop">GitHub 的 develop 分支</a> 获取源码，按<a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/client-v1-build-and-verification.md">构建手册</a>准备 ARM64 核心，用 DevEco Studio 26.0.0 Release 打开 <code>app/</code> 编译并签名。<a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/releases">Releases</a> 中的 Beta 1 压缩包仅含早期源码。</p></aside>
+<h3>扫码、粘贴或从文件导入</h3>
+<ol>
+<li>首次启动可离线阅读<a href="../privacy.html">隐私政策</a>和<a href="../rights.html">个人信息权利说明</a>。选择「同意并继续」后进入首页。</li>
+<li>打开「配置」，扫码或粘贴单条节点链接。核对预览后点「确认添加」。如果输入的是 HTTPS 订阅，先确认来源，再点「确认读取并添加」。默认只读取一次，不保存地址。</li>
+<li>选中一个可用节点。进入「分流」，打开「智能分流」并核对应用范围。未连接时点「确认开启」，再回首页连接，按提示授权系统 VPN。已连接时点「重新连接并生效」。</li>
+</ol>
+<p>导入文件时请使用不超过 2 MiB 的 UTF-8 文本，支持 <code>.txt</code>、<code>.yaml</code>、<code>.yml</code> 和 <code>.json</code>。LinkFlow 可识别部分 Clash YAML 和 sing-box JSON 中的节点。请按预览核对识别结果，原配置的策略组和规则可能无法完整迁移。<a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/app/entry/src/main/ets/core/ProfileFileImport.ets">查看文件限制</a>。</p>
+</section>
+<section id="routing">
+<div class="tag">02　应用与网站</div>
+<h2>同一部手机，哪些请求会经过代理？</h2>
+<p>HarmonyOS 先按应用决定流量是否进入 LinkFlow 的 VPN 隧道。进入后，<strong>sing-box</strong> 再按网站或地址规则决定直连还是经过节点。开关默认选择华为浏览器、出境易和卓易通。容器内共用网络身份的其他应用和后台请求也可能进入隧道。</p>
+<figure class="examples">
+<figcaption>智能分流开启时的三个例子</figcaption>
+<div><b>华为浏览器</b><span>网站命中手动直连规则</span><strong>直连</strong></div>
+<div><b>出境易</b><span>网站命中代理规则，无直连例外</span><strong class="via">经节点</strong></div>
+<div><b>原生微信</b><span>未加入应用范围</span><strong>原网络</strong></div>
+</figure>
+<h3>只想让浏览器参与分流</h3>
+<p>在「分流」点右上角齿轮，进入「应用与节点」，只保留华为浏览器。按提示重新连接。此时即使某个网站设为走代理，用未选中的原生应用访问它也不会由 LinkFlow 转发。</p>
+<h3>怎样预判某个网站走哪条线路？</h3>
+<p>在「高级设置 → 网站与规则 → 会走哪条线路（本地查询）」输入域名，选择实际打开网站的应用，对照当前规则与待生效规则。默认自动模式下，手动直连规则优先于手动代理规则。局域网、已启用的网站服务、国内域名和地址规则随后参与判断，其余请求走主线路。</p>
+<p>本地查询不会发请求或解析域名。如果最终判断取决于解析后的 IP，仍需联网验证。<a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/app/entry/src/main/ets/core/ProfileConfigManager.ets">查看分流规则</a> · <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/app/entry/src/main/ets/core/LocalRoutePredictor.ets">查看本地查询逻辑</a></p>
+</section>
+<section id="checks">
+<div class="tag">03　连接排查</div>
+<h2>浏览器能用，其他应用打不开怎么办？</h2>
+<h3>先看应用从哪里启动</h3>
+<p>例如，从出境易打开 YouTube，先确认出境易在应用范围内。如果实际从卓易通启动，就检查卓易通。只添加网站规则，无法改变系统对应用的选择。容器里的应用也可能有独立的网络身份。</p>
+<h3>用一次新请求验证</h3>
+<p>在首页点「检查连接」。若提示需要在所选应用操作，打开一个未访问过的公开网页，返回后点「查看检查结果」。流量增加只能说明有数据传输。要核实指定节点的出口，还需对照你有权查看的测试服务端记录。</p>
+<h3>切换网络后仍未恢复</h3>
+<p>先确认手机本身已联网，再检查当前节点。需要自动切换时，先添加一个不同的备用节点，再启用「节点故障自动切换」。系统断网、固定当前节点或主动断开时，应用不会靠切换节点恢复。</p>
+<aside><strong>要停止 VPN，请回首页点断开</strong><p>关闭智能分流会尝试恢复之前的应用范围，其中可能包括全部应用。先核对确认页。没有有效备份时，界面会提示仅选华为浏览器。</p></aside>
+</section>
+<section id="evidence">
+<div class="tag">04　源码与证据</div>
+<h2>哪些功能已经实测？</h2>
+<p><a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/README.md">三应用真机报告</a>对应简化版 <code>91f12eb</code>。36 次同步采样中，第 12 至 14 次连续观察到三个应用同时进入隧道。测试者确认 YouTube 能播放，ChatGPT 收到新回复。该结果无法证明每个内部应用的最终出口。</p>
+<p>开发版 <code>2c74f2f</code> 新增隐私同意、撤回和记录清理，<a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/docs/beta2-privacy-validation.md">641 项离线测试通过</a>。这些新增流程仍需真机复核。项目用 ArkTS 和 ArkUI 构建界面，网络核心版本见 <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/third_party/sing-box-lock.json">sing-box 依赖记录</a>。</p>
+<p><a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/issues">反馈问题</a>时请写明应用版本、系统版本和复现步骤。请勿附上节点、订阅链接、二维码、密钥或原始日志。</p>
+</section>
+
+<div class="return"><a href="../">← 返回 LinkFlow 首页</a><a href="../#tests">查看真机数据 →</a></div>
+</article>
+</main>
+<footer><div class="wrap"><a class="brand" href="../"><img src="../assets/icon.png" alt="" width="38" height="38">LinkFlow</a><div>qiulei · <a href="mailto:860332338@qq.com">860332338@qq.com</a></div><div><a href="../privacy.html">隐私政策</a><a href="../rights.html">个人信息权利</a></div><div><a href="../#routing">智能分流</a><a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/releases">Releases</a><a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/LICENSE">GPL-3.0-or-later</a><a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/THIRD_PARTY_NOTICES.md">第三方声明</a></div></div></footer>
+</body>
+</html>
