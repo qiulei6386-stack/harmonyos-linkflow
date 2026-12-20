@@ -7,8 +7,9 @@
 | [拔电过夜](./linkflow-unplugged-20261219.md) · 更新前的手机 | 8 小时 30 分内整机电量从 71% 降到 68%，早晨 Google 返回的新结果日期已更新。缺少应用耗电终值及关闭 VPN 的对照。 | [5 条读数](./linkflow-unplugged-20261219.csv) |
 | [出境易内播放 YouTube](./youtube.md) · 早晨集成版 `36763e8` | 仅选出境易，用户确认可以播放。63.58 秒内隧道接收增量约 22.24 MB。随后正常断开并恢复原设置。 | [14 条事件与采样](./youtube-session.csv) |
 | [单开关简化版](./verification.md) · `91f12eb` | 579 项离线测试全部通过。同签名覆盖安装成功，分流文件与安装前逐字节一致。安装结束时 VPN 已断开。 | [验证记录](./verification.json) · [完整源码补丁](./LinkFlow-20261220-smart-routing.patch) |
+| [简化版三应用同测](./three-apps/README.md) · 07:53–08:09 | 三个应用在 3 次连续采样中同时进入 VPN。YouTube 播放、Google 搜索和 ChatGPT 新回复均得到确认，微信刷新时观察到 Wi-Fi 直连。 | [同步计数](./three-apps/tri-overlap.csv) · [82 个窗口](./three-apps/tri-summary.csv) · [网页对照](./three-apps/tri-pages.csv) · [状态核对](./three-apps/tri-verification.json) |
 
-**简化版的三应用组合尚未做真机联网验收。** 上一版的播放结果不能证明三款应用同时接管时的实际出口。拔电观察也不能用于估计简化版的额外耗电。
+三应用同测确认了同时接管和浏览器出口差异。宿主内各应用的独立出口及简化版额外耗电仍需单独验证。
 
 ## 简化版改动
 

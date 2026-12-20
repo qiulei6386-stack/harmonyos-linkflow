@@ -1,6 +1,10 @@
 # LinkFlow 测试
 
-**[真机测试历程与 FD 对照表](../docs/device-test-history.md)** 汇总阶段一 6 项探针和阶段二 4 轮实测。阶段二跨版本切网 10 次。最新被测版 `4904a19` 只做了连续 3 次，尚无整夜保活和拔线续航结论。
+**[简化版三应用真机报告](stage2/2026-12-20-smart-routing/three-apps/README.md)** · 2026 年 12 月 20 日 · [36 次同步采样](stage2/2026-12-20-smart-routing/three-apps/tri-overlap.csv) · [浏览器出口对照](stage2/2026-12-20-smart-routing/three-apps/tri-pages.csv)
+
+[当日测试汇总](stage2/2026-12-20-smart-routing/README.md)还收录了更新前的拔电观察、单宿主 YouTube 测试和简化版安装记录。各阶段使用的版本不同，请按报告中的提交编号核对。
+
+[早期真机测试历程与 FD 对照表](../docs/device-test-history.md)汇总阶段一 6 项探针和阶段二前 4 轮实测。前 4 轮跨版本切网 10 次，其中 `4904a19` 连续测试 3 次。
 
 | 要核对的内容 | 报告与证据 |
 | --- | --- |
