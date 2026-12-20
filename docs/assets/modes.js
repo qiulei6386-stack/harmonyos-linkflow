@@ -1,12 +1,17 @@
-const options = document.querySelectorAll('[data-mode]')
-const [first, second] = document.querySelectorAll('.row')
-const vpn = second.querySelector('strong').textContent
-const direct = first.querySelector('strong').textContent
-for (const button of options) {
-  button.addEventListener('click', () => {
-    const all = button.dataset.mode === 'all'
-    for (const item of options) item.setAttribute('aria-pressed', String(item === button))
-    first.classList.toggle('via', all)
-    first.querySelector('strong').textContent = all ? vpn : direct
-  })
-}
+// This example starts with a saved browser-only selection.
+const toggle = document.getElementById('smart-toggle')
+const routes = document.getElementById('routes')
+const message = document.getElementById('demo-status')
+const enabledText = message.textContent
+
+toggle.addEventListener('click', () => {
+  const enabled = toggle.getAttribute('aria-checked') !== 'true'
+  toggle.setAttribute('aria-checked', String(enabled))
+  for (const row of routes.querySelectorAll('[data-container]')) {
+    row.classList.toggle('via', enabled)
+    row.querySelector('strong').textContent = enabled ? routes.dataset.smart : routes.dataset.direct
+  }
+  message.textContent = enabled ? enabledText : message.dataset.off
+})
+toggle.hidden = false
+document.getElementById('demo-hint').hidden = false

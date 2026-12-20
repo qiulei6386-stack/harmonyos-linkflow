@@ -7,35 +7,57 @@
   <a href="README.md">简体中文</a> · English · <a href="https://qiulei6386-stack.github.io/harmonyos-linkflow/en/">Website</a> · <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop">Source</a> · <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/releases/tag/v1.0.0-beta.1">Release notes</a>
 </p>
 
-LinkFlow is an open-source HarmonyOS VPN client combining a native ArkTS and ArkUI interface with the sing-box networking core. Choose which apps use the VPN, then let website rules decide which requests go directly to their destination and which use your proxy. For example, you can enable split tunneling in Huawei Browser while leaving other apps on their usual network.
+LinkFlow is an open-source HarmonyOS VPN client built with ArkTS, ArkUI and sing-box. Turn on **Smart Routing** and connect. LinkFlow automatically chooses a direct connection or a proxy for each website in EasyAbroad (出境易), DroiTong (卓易通) and Huawei Browser. Other apps keep their usual network path. No package names are required.
 
-**[v1.0.0-beta.1](https://github.com/qiulei6386-stack/harmonyos-linkflow/releases/tag/v1.0.0-beta.1) is a source-only prerelease.** Build and sign the app locally. LinkFlow includes no installer, servers or subscription service. Bring a configuration you have permission to use.
+**[Latest source](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop)** · [Three-app device report](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/README.md) · [Unplugged battery report](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/linkflow-unplugged-20261219.md) · Reports in Chinese
+
+The single-switch interface is available on `develop`. The [v1.0.0-beta.1 prerelease](https://github.com/qiulei6386-stack/harmonyos-linkflow/releases/tag/v1.0.0-beta.1) is an earlier source snapshot. Build and sign `develop` locally to try the latest features. LinkFlow provides no installer, proxy servers or subscriptions.
 
 ## On a HarmonyOS device
 
 <table>
-  <tr><th>Home</th><th>Split tunneling</th><th>Settings</th></tr>
+  <tr><th>Home</th><th>Routing (earlier build)</th><th>Settings</th></tr>
   <tr>
     <td align="center" width="33%"><img src="docs/assets/home.png" alt="Connection status on the LinkFlow home screen"></td>
-    <td align="center" width="33%"><img src="docs/assets/routing.png" alt="App selection on the split tunneling screen"></td>
+    <td align="center" width="33%"><img src="docs/assets/routing.png" alt="App selection on an earlier routing screen"></td>
     <td align="center" width="33%"><img src="docs/assets/settings.png" alt="LinkFlow settings"></td>
   </tr>
 </table>
 
-These are cropped screenshots from a physical HarmonyOS device. The app currently uses Simplified Chinese.
+These cropped screenshots show an earlier build on a HarmonyOS phone. The current build places app selection and website rules under the gear icon in **Routing**.
 
-## Using LinkFlow
+## Turn on Smart Routing
 
-1. **Import a profile.** Paste a single link, offline subscription data or an HTTPS subscription URL. Review the parsed entries before saving.
-2. **Choose apps.** Search by name or alias, or select a preset manually. Include only selected apps, exclude them, or confirm that the VPN should cover all apps.
-3. **Set routing rules.** Use automatic website rules within that scope or send all selected apps through your proxy. A website rule alone does not select the native app with the same name.
-4. **Connect and monitor.** Check the scope on the home screen before connecting. View session time and traffic totals, then adjust low-power mode and automatic reconnection in Settings.
+1. In **Profiles**, import a configuration or subscription you have permission to use. Review the entries and select a server.
+2. Open **Routing**, enable **Smart Routing**, and review the three apps. Background requests from apps inside either container may also be routed.
+3. If disconnected, tap **Turn On** and connect from **Home**. If already connected, tap **Reconnect & Apply**.
 
-## What we tested
+To select only the browser or edit website rules, open **Advanced** using the gear icon in Routing. When turning Smart Routing off, review which apps will be restored. To disconnect the VPN, use Home.
 
-In [device tests with 97 anonymized records](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop/tests/stage2/2026-12-19-state-routing), the domestic test site saw the same exit address in Huawei Browser as we toggled the VPN. The overseas test site's exit changed with the toggle. The home screen correctly showed a disconnected state after three normal disconnects and two cold starts following forced stops.
+## Device tests · December 20, 2026
 
-[Separate tests of 出境易 and 卓易通](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop/tests/stage2/2026-12-19-host-routing) confirmed proxy traffic from both container hosts. The exit path of each app inside a container still needs individual verification. Extended screen-off and unplugged battery comparisons are pending.
+We tested [build `91f12eb`](https://github.com/qiulei6386-stack/harmonyos-linkflow/commit/91f12eb61bbc93e70cbb9a287b5f0e4092322619) on a HarmonyOS phone over Wi-Fi and IPv4. [All 579 offline tests](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/verification.md) also passed. The table covers the device run.
+
+| Check | What we observed |
+| --- | --- |
+| Three apps at once | In a series of 36 synchronized samples, all three apps had connections in the tunnel in samples 12–14. Sample 12 showed 1 for EasyAbroad, 4 for DroiTong and 19 for Huawei Browser. |
+| YouTube, Google and ChatGPT | The tester confirmed YouTube playback in EasyAbroad and a new ChatGPT reply. Google results in Huawei Browser matched a fresh search term. |
+| Direct and proxied traffic | During a WeChat refresh, Wi-Fi connections peaked at 32 with zero in the tunnel. In Huawei Browser, PConline saw the same exit throughout. The exit seen by httpbin changed on disconnect and reverted on reconnect. |
+| Disconnect and reconnect | In one normal disconnect, the tunnel and VPN extension process were gone after about 1.9 seconds. Home showed the disconnected state. The same three apps were in scope after reconnecting. |
+
+The browser comparison covered two sites. We could not rule out cached responses. Individual apps inside each container still need separate exit checks. There was too little QQ traffic to assess its route.
+
+[Full device report](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/README.md) · [36 synchronized samples](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/tri-overlap.csv) · [82 observation windows](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/tri-summary.csv) · [18 browser checks](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/three-apps/tri-pages.csv)
+
+## Unplugged battery and screen-off observations
+
+**On an earlier build, the phone's battery level fell from 71% to 68% over 8 h 30 min, a drop of 3 percentage points.** We recorded the readings at 22:39 on December 19 and 07:09 on December 20 (UTC+8). The browser showed updated results in the morning. The 4% shown for LinkFlow on each battery screen represents its share of usage in that reporting period. Without a VPN-off comparison or a continuous log, the readings cannot establish the app's extra power use, battery life on the new build or uninterrupted connectivity.
+
+A separate USB-powered phone showed the VPN process and system tunnel in all eight screen-off checks over roughly eight hours. We kept those observations separate from the battery readings.
+
+[Unplugged report](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/linkflow-unplugged-20261219.md) · [Anonymized readings](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/linkflow-unplugged-20261219.csv) · [USB screen-off log](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-19-wifi-overnight/README.md) · [Build and test index](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-20-smart-routing/README.md)
+
+Earlier reports cover [disconnects and forced stops](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-19-state-routing/README.md) and [separate tests of both containers](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/develop/tests/stage2/2026-12-19-host-routing/README.md). The detailed reports are in Chinese.
 
 ## Build from source
 
