@@ -54,7 +54,95 @@ function setup() {
     captureAndPersistCoreMetrics: reason=>samples.push(reason),
     reevaluateExtensionPowerPolicy: reason=>reads.push(reason)
   });
-  return {ext,logs,network,samples,transitions,listeners,commands,thermal,reads};
+  return {ext,logs,network,samples,transitions,listeners,commands,thermal,reads,system:scope.connection};
+}
+
+test('handoff where the new network arrived before becoming default never stalls offline',()=>{
+  const {ext,system,network,transitions,listeners}=setup();
+  let reads=0, active={netId:8,name:'wlan0',bearers:['WIFI']};
+  system.getDefaultNetSync=()=>{reads++;return active;};
+  delete ext.isDefaultPhysicalNet;
+  ext.registerNetworkObserver();
+  const [monitor]=listeners;
+  monitor.netAvailable(active);
+  const next={netId:9,name:'rmnet0',bearers:['CELLULAR']};
+  monitor.netAvailable(next);
+  assert.equal(network.length,1);
+  active=next;
+  monitor.netLost({netId:8});
+  assert.equal(ext.isPhysicalNetAvailable,true);
+  assert.equal(ext.netCoalescer.getStats().activePhysicalNetId,9);
+  const before=reads;
+  for(let i=0;i<500;i++) monitor.netLost({netId:8});
+  assert.equal(reads,before);
+  monitor.netAvailable(next);
+  assert.deepEqual(network,[['WIFI|wlan0|#',8,true],['CELLULAR|rmnet0|#',9,true]]);
+  assert.deepEqual(transitions,[true,true]);
+});
+
+test('VPN, missing and ambiguous defaults never count as physical replacements on loss',()=>{
+  for(const bearer of [['VPN'],['VPN','WIFI'],[],['UNKNOWN'],null]) {
+    const {ext,system,network,listeners}=setup();
+    system.getDefaultNetSync=()=>{
+      if (!bearer) throw Error('no OS answer');
+      return {netId:9,bearers:bearer};
+    };
+    ext.registerNetworkObserver();
+    listeners[0].netAvailable({netId:8});
+    listeners[0].netLost({netId:8});
+    assert.equal(ext.isPhysicalNetAvailable,false);
+    assert.equal(network.at(-1)[2],false);
+  }
+});
+
+test('metadata for a lost link is not a return when the current default is a VPN',()=>{
+  const {ext,system,network,listeners}=setup();
+  let primary={netId:12,bearers:['VPN']};
+  delete ext.isDefaultPhysicalNet;
+  system.getDefaultNetSync=()=>primary;
+  ext.extractSafePropsDigest=()=>({interfaceName:'wlan0',dnsSignature:'',routeSignature:''});
+  ext.registerNetworkObserver();
+  const sub=listeners[0];
+  const h={netId:8};
+  sub.netAvailable(h);
+  sub.netLost(h);
+  sub.netCapabilitiesChange({netHandle:h,netCap:{bearerTypes:['WIFI']}});
+  sub.netConnectionPropertiesChange({netHandle:h,connectionProperties:{interfaceName:'wlan0'}});
+  assert.equal(ext.isPhysicalNetAvailable,false);
+  assert.equal(network.length,2);
+  primary=h;
+  sub.netCapabilitiesChange({netHandle:h,netCap:{bearerTypes:['WIFI']}});
+  assert.equal(ext.isPhysicalNetAvailable,true);
+  assert.equal(network.length,3);
+  sub.netLost(h);
+  primary={netId:12,bearers:['VPN']};
+  sub.netAvailable(h);
+  assert.equal(ext.isPhysicalNetAvailable,true);
+  assert.equal(network.length,5);
+});
+
+for(const kind of ['VPN','WIFI','offline','replaced','known-network','newer-subscription']) {
+  test('unknown bearer uses one confirmation, no speculative resume: '+kind, async()=>{
+    const {ext,system,network,listeners}=setup();
+    const pending=Promise.withResolvers();
+    let calls=0;
+    system.getNetCapabilities=()=>{calls++;return pending.promise;};
+    ext.registerNetworkObserver();
+    const n=listeners[0];
+    n.netUnavailable();
+    for(let i=0;i<200;i++) n.netAvailable({netId:9,bearers:[]});
+    assert.equal(ext.isPhysicalNetAvailable,false);
+    assert.equal(calls,1);
+    if(kind==='offline') n.netUnavailable();
+    if(kind==='replaced') n.netLost({netId:9});
+    if(kind==='known-network') n.netAvailable({netId:13,bearers:['WIFI']});
+    if(kind==='newer-subscription') ext.registerNetworkObserver();
+    pending.resolve({bearerTypes:[kind==='VPN'?'VPN':'WIFI']});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(ext.isPhysicalNetAvailable,kind==='WIFI'||kind==='known-network');
+    assert.equal(ext.netCoalescer.getStats().activePhysicalNetId,kind==='WIFI'?9:kind==='known-network'?13:0);
+    assert.equal(network.length,ext.isPhysicalNetAvailable?2:1);
+  });
 }
 
 test('a queued callback from an old subscription cannot take a live replacement offline', () => {

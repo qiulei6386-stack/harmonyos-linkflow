@@ -22,6 +22,8 @@ const NODE_HEALTHY_E2E: Array<string> = ['VERIFIED_EXPECTED_CHANNEL', 'TRAFFIC_O
 const SAME_NODE_RECOVERY_EXHAUSTED_CODES: Array<string> = ['ERR_RECOVERY_TERMINAL_L4'];
 // Only the user can resolve these; nothing may restart on its own afterwards.
 const NEEDS_USER_CODES: Array<string> = ['AUTH_DENIED', 'USER_CANCELLED'];
+// An end-to-end "offline" result older than this no longer outweighs a live "online" network state.
+const OFFLINE_EVIDENCE_MAX_AGE_MS: number = 2 * 60 * 1000;
 
 export interface NodeFailoverSettings {
   enabled: boolean;
@@ -89,6 +91,8 @@ export interface NodeFailoverSample {
   /** An `EndToEndStatus` value. */
   endToEndStatus: string;
   endToEndCheckedAtMs: number;
+  /** The node the end-to-end result was taken on, when known; a result about another node is ignored. */
+  endToEndBoundProfileId?: string;
 }
 
 export interface NodeFailoverDecision {
@@ -368,6 +372,9 @@ export class NodeFailoverPolicy {
   private consecutiveFailures: number = 0;
   private lastCountedCheckAtMs: number = 0;
   private lastOnline: boolean = true;
+  // The live physical network state seen last, and when it was last seen coming back.
+  private lastPhysicalOnline: boolean = true;
+  private onlineSinceMs: number = 0;
   private stopped: boolean = false;
   // True only once a session has really run in this app run (or the user connected). A failure left
   // over from before the app started is shown, never acted on.
@@ -506,7 +513,20 @@ export class NodeFailoverPolicy {
   }
 
   public evaluate(sample: NodeFailoverSample, nowMs: number): NodeFailoverDecision {
-    const online: boolean = sample.physicalOnline && sample.endToEndStatus !== 'OFFLINE_PHYSICAL';
+    if (sample.physicalOnline && !this.lastPhysicalOnline) {
+      this.onlineSinceMs = nowMs;
+    }
+    this.lastPhysicalOnline = sample.physicalOnline;
+    // A result taken on another node (the one just left) says nothing about this one.
+    const boundTo: string = sample.endToEndBoundProfileId !== undefined ? sample.endToEndBoundProfileId : '';
+    const e2eStatus: string = boundTo.length > 0 && boundTo !== sample.activeProfileId ? 'UNTESTED' : sample.endToEndStatus;
+    // "Offline" from an end-to-end check counts only while it is not older than the network's return and
+    // not stale: after recovery gave up no new check runs, and an old one must never keep a network that
+    // is back from being used.
+    const e2eOffline: boolean = e2eStatus === 'OFFLINE_PHYSICAL' &&
+      sample.endToEndCheckedAtMs >= this.onlineSinceMs &&
+      nowMs - sample.endToEndCheckedAtMs <= OFFLINE_EVIDENCE_MAX_AGE_MS;
+    const online: boolean = sample.physicalOnline && !e2eOffline;
     if (online && !this.lastOnline) {
       // Back online: judge the node afresh, and never count a result seen before the outage again.
       this.consecutiveFailures = 0;
@@ -565,7 +585,7 @@ export class NodeFailoverPolicy {
       }
       recoveryExhausted = true;
     } else if (state === 'CONNECTED') {
-      if (NODE_HEALTHY_E2E.indexOf(sample.endToEndStatus) >= 0) {
+      if (NODE_HEALTHY_E2E.indexOf(e2eStatus) >= 0) {
         this.consecutiveFailures = 0;
         if (sample.endToEndCheckedAtMs > this.lastCountedCheckAtMs) {
           this.lastCountedCheckAtMs = sample.endToEndCheckedAtMs;
@@ -573,7 +593,7 @@ export class NodeFailoverPolicy {
         return this.none('HEALTHY');
       }
       if (
-        NODE_FAILURE_E2E.indexOf(sample.endToEndStatus) >= 0 &&
+        NODE_FAILURE_E2E.indexOf(e2eStatus) >= 0 &&
         sample.endToEndCheckedAtMs > this.lastCountedCheckAtMs
       ) {
         this.consecutiveFailures += 1;
@@ -657,6 +677,8 @@ export class NodeFailoverPolicy {
       this.markFailed(done.toProfileId, nowMs);
     }
     this.consecutiveFailures = 0;
+    // Checks taken before the switch finished were about the node that was left.
+    this.ignoreChecksBefore(nowMs);
     this.lastSwitch = {
       atMs: nowMs,
       fromProfileId: done.fromProfileId,
@@ -671,22 +693,31 @@ export class NodeFailoverPolicy {
   }
 
   /** The user picked a node: their choice is not switched away at once, and an automatic stop ends. */
-  public onManualSelect(_profileId: string, _nowMs: number): void {
+  public onManualSelect(_profileId: string, nowMs: number): void {
     this.pending = null;
     this.consecutiveFailures = 0;
     this.autoStopped = false;
     this.pausedReason = 'EXHAUSTED';
     this.nextSwitchAllowedAtMs = 0;
     this.switchTimesMs = [];
+    this.ignoreChecksBefore(nowMs);
   }
 
-  public onUserStarted(_nowMs: number): void {
+  public onUserStarted(nowMs: number): void {
     this.pending = null;
     this.stopped = false;
     this.armed = true;
     this.autoStopped = false;
     this.pausedReason = 'EXHAUSTED';
     this.consecutiveFailures = 0;
+    // A result from before this session (still the newest one shown) never counts in it.
+    this.ignoreChecksBefore(nowMs);
+  }
+
+  private ignoreChecksBefore(nowMs: number): void {
+    if (nowMs > this.lastCountedCheckAtMs) {
+      this.lastCountedCheckAtMs = nowMs;
+    }
   }
 
   /** Manual disconnect: stop everything, and make a switch still running unable to report back. */

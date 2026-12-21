@@ -68,6 +68,8 @@ export interface Sha256Hasher {
 }
 
 interface PlainRuleEntry {
+  type?: string;
+  invert?: boolean;
   domain?: Array<string>;
   domain_suffix?: Array<string>;
   ip_cidr?: Array<string>;
@@ -474,7 +476,7 @@ export class RulePackManager {
    * fabricates success!
    */
   public applyVerifiedUpdate(candidate: RulePackBundleInput): RulePackOpResult {
-    const check: RulePackOpResult = this.validateBundle(candidate);
+    const check: RulePackOpResult = this.validateBundle(candidate, true);
     if (!check.ok) {
       this.lastNote = `规则更新校验未通过（已保留当前版本 ${this.getActiveVersionLabel()}）：${check.message}`;
       return {
@@ -616,7 +618,32 @@ export class RulePackManager {
     return this.applyVerifiedUpdate(this.bundledBaseline);
   }
 
-  public validateBundle(bundle: RulePackBundleInput): RulePackOpResult {
+  // New imports must only contain conditions the offline preview can represent.
+  // Keep the existing disk, migration, backup and rollback validation unchanged.
+  public static isPreviewableCnEntry(raw: Object, domains: boolean): boolean {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      return false;
+    }
+    const row: PlainRuleEntry = raw as PlainRuleEntry;
+    if ((row.type !== undefined && row.type !== 'default') ||
+      (row.invert !== undefined && row.invert !== false) ||
+      (domains && row.domain !== undefined && !Array.isArray(row.domain))) {
+      return false;
+    }
+    const names: Array<string> = Object.keys(row);
+    for (let i = 0; i < names.length; i++) {
+      const field: string = names[i];
+      if (field === 'type' || field === 'invert') {
+        continue;
+      }
+      if (domains ? (field !== 'domain' && field !== 'domain_suffix') : field !== 'ip_cidr') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  public validateBundle(bundle: RulePackBundleInput, forImport: boolean = false): RulePackOpResult {
     let manifest: RulePackManifest | null = null;
     try {
       manifest = JSON.parse(bundle.manifestJson) as RulePackManifest;
@@ -721,6 +748,18 @@ export class RulePackManager {
           activeVersion: '',
           errorCode: 'ERR_CN_IP_INVALID',
           message: 'cn_ip.json 不符合 sing-box PlainRuleSet v3 或地址段为空。'
+        };
+      }
+
+      if (forImport && (cnDomDoc.rules.length !== 1 || cnIpDoc.rules.length !== 1 ||
+        !RulePackManager.isPreviewableCnEntry(cnDomDoc.rules[0], true) ||
+        !RulePackManager.isPreviewableCnEntry(cnIpDoc.rules[0], false))) {
+        return {
+          ok: false,
+          rolledBack: false,
+          activeVersion: '',
+          errorCode: 'ERR_RULE_LAYOUT',
+          message: '规则包包含无法预览的条件。国内域名和 IP 文件各只支持一条普通规则，已保留当前规则。'
         };
       }
 

@@ -255,6 +255,10 @@ export class ConnectionController {
   private lastDefaultRoute: boolean = false;
   private lastDryRun: boolean = true;
   private lastRestartReason: string = '';
+  // The UI-side relaunch that is queued or running, if any (see executeAutoRecovery).
+  // Refuse work queued before an explicit cancellation, even if the switch has since been re-enabled.
+  private autoRecoveryRevision: number = 0;
+  private pendingAutoRecovery: Promise<ConnectionStateSnapshot> | null = null;
 
   private lastEndToEnd: EndToEndEvidence = {
     status: 'UNTESTED',
@@ -805,6 +809,8 @@ export class ConnectionController {
       this.reconnectPolicy.setAutoReconnectEnabled(enabled);
     }
     if (!enabled) {
+      this.autoRecoveryRevision = (this.autoRecoveryRevision ?? 0) + 1;
+      this.pendingAutoRecovery = null;
       if (this.retryScheduler !== undefined && this.retryScheduler !== null) {
         this.retryScheduler.cancel();
       }
@@ -860,6 +866,8 @@ export class ConnectionController {
   }
 
   public bumpConfigRevision(): void {
+    this.autoRecoveryRevision = (this.autoRecoveryRevision ?? 0) + 1;
+    this.pendingAutoRecovery = null;
     this.configRevision += 1;
     if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
       this.rebuildGate.cancelPendingRebuild('config_revision_changed');
@@ -1120,7 +1128,7 @@ export class ConnectionController {
       this.activeCtrlGeneration = gen;
       this.stateMachine.enterFailed(
         gen,
-        extSnap.coreErrorCode ?? 'ERR_RECOVERY_TERMINAL_L4',
+        VpnStateReconciler.terminalRecoveryCode(vpnSnap, extSnap),
         extSnap.lastErrorMessage.length > 0 ? extSnap.lastErrorMessage : '上次后台恢复已达到上限，请检查网络与配置后手动重连。',
         now
       );
@@ -1295,6 +1303,8 @@ export class ConnectionController {
 
   public stopSession(): Promise<ConnectionStateSnapshot> {
     this.manuallyStoppedOrRevoked = true;
+    this.autoRecoveryRevision = (this.autoRecoveryRevision ?? 0) + 1;
+    this.pendingAutoRecovery = null;
     this.clearControlledRebuildStop('user_manual_stop');
     if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
       this.rebuildGate.cancelPendingRebuild('user_manual_stop');
@@ -1308,6 +1318,8 @@ export class ConnectionController {
    * STOPPING->DISCONNECTED push hook NEVER cancels the very switch that initiated the stop.
    */
   public stopForControlledSwitch(reason: string = 'controlled_profile_switch'): Promise<ConnectionStateSnapshot> {
+    this.autoRecoveryRevision = (this.autoRecoveryRevision ?? 0) + 1;
+    this.pendingAutoRecovery = null;
     if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
       this.rebuildGate.cancelPendingRebuild(reason);
     }
@@ -1358,6 +1370,8 @@ export class ConnectionController {
   public handleNotificationAction(action: string): Promise<ConnectionStateSnapshot> {
     if (action === 'disconnect') {
       this.telemetry.recordManualIntervention('notification_disconnect');
+      this.autoRecoveryRevision = (this.autoRecoveryRevision ?? 0) + 1;
+      this.pendingAutoRecovery = null;
       this.manuallyStoppedOrRevoked = true;
       this.clearControlledRebuildStop('notification_disconnect');
       if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
@@ -2543,6 +2557,8 @@ export class ConnectionController {
       this.clearControlledRebuildStop(isConfirmedRebuild ? 'confirmed_rebuild_started' : 'new_session_start');
     }
     if (!isConfirmedRebuild) {
+      this.autoRecoveryRevision = (this.autoRecoveryRevision ?? 0) + 1;
+      this.pendingAutoRecovery = null;
       this.manuallyStoppedOrRevoked = false;
       this.configRevision += 1;
       if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
@@ -2656,7 +2672,23 @@ export class ConnectionController {
         this.onStatePushHook();
       }
     });
+    const recoveryRevision: number = this.autoRecoveryRevision;
     await this.pushNotificationUpdate();
+
+    // A system notification may await permission or IPC. Do not stage the config or
+    // call startVpn after a user cancellation while the notification was pending.
+    if (isAutoRecovery && (this.disposed || gen !== this.activeCtrlGeneration ||
+        this.manuallyStoppedOrRevoked || this.autoRecoveryRevision !== recoveryRevision ||
+        !this.isAutoReconnectEnabled() || !this.reconnectPolicy.isUserDesiringConnected())) {
+      if (!this.disposed && gen === this.activeCtrlGeneration) {
+        this.connectWatchdog.cancel();
+        this.recoveryInProgress = false;
+        this.outageStartedMs = 0;
+        this.stateMachine.enterFailed(gen, 'AUTO_RECOVERY_CANCELLED', '自动恢复已取消，请按需手动连接。', Date.now());
+        void this.pushNotificationUpdate();
+      }
+      return this.stateMachine.getSnapshot();
+    }
 
     if (!this.reconnectPolicy.isNetworkAvailable() || directive.action === 'PAUSE_OFFLINE') {
       this.connectWatchdog.cancel();
@@ -3016,6 +3048,7 @@ export class ConnectionController {
       }
       this.pendingStopReason = '';
 
+      const verifiedRevision: number = this.autoRecoveryRevision;
       let rebuildDecision: RebuildGateDecision | null = null;
       if (this.rebuildGate !== undefined && this.rebuildGate !== null && pendingBefore !== null) {
         rebuildDecision = this.rebuildGate.onStopVerificationSettled(
@@ -3047,7 +3080,13 @@ export class ConnectionController {
           if (toLaunch.onReadyToLaunch !== undefined) {
             toLaunch.onReadyToLaunch();
           } else {
-            void this.enqueueOp(() => this.launchConfirmedRebuildIfStillValid(toLaunch));
+            void this.enqueueOp(() => {
+              if (toLaunch.requireAutoReconnectEnabled &&
+                  (verifiedRevision !== this.autoRecoveryRevision || curGen !== this.activeCtrlGeneration)) {
+                return Promise.resolve(this.stateMachine.getSnapshot());
+              }
+              return this.launchConfirmedRebuildIfStillValid(toLaunch);
+            });
           }
         } else if (rebuildDecision.kind === 'abort') {
           if (typeof this.clearControlledRebuildStop === 'function') {
@@ -3162,6 +3201,8 @@ export class ConnectionController {
     reason: string,
     onReadyToLaunch?: () => void
   ): Promise<ConnectionStateSnapshot> {
+    const requestedGen: number = this.activeCtrlGeneration;
+    const requestedRevision: number = this.autoRecoveryRevision;
     return this.enqueueOp(async (): Promise<ConnectionStateSnapshot> => {
       const isAuto: boolean = source === 'auto_recovery';
       const forExternal: boolean = onReadyToLaunch !== undefined;
@@ -3173,6 +3214,8 @@ export class ConnectionController {
           ? this.reconnectPolicy.isAutoReconnectEnabled()
           : this.autoReconnectEnabled !== false;
         if (
+          requestedGen !== this.activeCtrlGeneration ||
+          requestedRevision !== this.autoRecoveryRevision ||
           !this.activeStage2Mode ||
           !autoRecOn ||
           !this.reconnectPolicy.isUserDesiringConnected() ||
@@ -3241,6 +3284,14 @@ export class ConnectionController {
       this.controlledRebuildStopGen = this.activeExtensionGeneration;
       this.controlledRebuildStopReqId = this.activeRequestId;
       await this.stopSessionInternal(stopReason, false);
+      if (isAuto && (requestedGen !== this.activeCtrlGeneration ||
+          requestedRevision !== this.autoRecoveryRevision)) {
+        if (requestedGen === this.activeCtrlGeneration) {
+          this.clearControlledRebuildStop('auto_recovery_superseded');
+          this.recoveryInProgress = false;
+        }
+        return this.stateMachine.getSnapshot();
+      }
       const stopSnap: VpnProbeSnapshot | null = this.lastStopProbeSnapshot;
 
       if (stopSnap === null || stopSnap.phase === Stage1ProbePhase.ERROR) {
@@ -3347,6 +3398,26 @@ export class ConnectionController {
   }
 
   private executeAutoRecovery(reason: string): Promise<ConnectionStateSnapshot> {
+    // A network that flaps while a relaunch is still queued or running gets that same relaunch, never a
+    // second one queued behind it that would stop the session the first one is bringing up.
+    if (this.pendingAutoRecovery !== undefined && this.pendingAutoRecovery !== null) {
+      if (this.telemetry !== undefined && this.telemetry !== null) {
+        this.telemetry.recordMarker(`auto_recovery_coalesced:${reason}`);
+      }
+      return this.pendingAutoRecovery;
+    }
+    const run: Promise<ConnectionStateSnapshot> = this.executeAutoRecoveryOnce(reason);
+    this.pendingAutoRecovery = run;
+    const release = (): void => {
+      if (this.pendingAutoRecovery === run) {
+        this.pendingAutoRecovery = null;
+      }
+    };
+    run.then(release, release);
+    return run;
+  }
+
+  private executeAutoRecoveryOnce(reason: string): Promise<ConnectionStateSnapshot> {
     if (typeof this.requestConfirmedRebuild === 'function') {
       return this.requestConfirmedRebuild('auto_recovery', reason);
     }
@@ -4046,7 +4117,7 @@ export class ConnectionController {
 
   private handleNetworkEvent(eventType: string, netId: number, bearers: Array<string>): void {
     let cbType: NetworkCallbackType;
-    if (eventType === 'netAvailable') {
+    if (eventType === 'netAvailable' || (eventType === 'initial_default_net' && netId > 0)) {
       cbType = 'netAvailable';
     } else if (eventType === 'netCapabilitiesChange') {
       cbType = 'netCapabilitiesChange';
@@ -4064,6 +4135,14 @@ export class ConnectionController {
     }
 
     this.invalidateInFlightVerification(`network_event:${cbType}:${decision.changeKind}`);
+    // This observation necessarily predates this RESTORED callback, even if
+    // both fall in the same clock tick. Never claim verified connectivity.
+    if (decision.changeKind === 'RESTORED' && this.lastEndToEnd?.status === 'OFFLINE_PHYSICAL') {
+      this.lastEndToEnd = {
+        status: 'UNTESTED', checkedAtMs: 0, latencyMs: 0, usedDirectFallback: false,
+        detail: '网络已恢复，通道待验证。'
+      };
+    }
     const now: number = Date.now();
     const primaryBearer: string = decision.effectiveBearer;
     if (cbType === 'netLost' || cbType === 'netUnavailable') {
@@ -4086,6 +4165,11 @@ export class ConnectionController {
           void this.pushNotificationUpdate();
         }
       }
+      // The page (foreground or background) sees the outage begin: a failover that has to wait for the
+      // network knows it is waiting. One call per real change, never on a timer.
+      if (decision.changeKind === 'OFFLINE' && !this.disposed && this.onStatePushHook !== null) {
+        this.onStatePushHook();
+      }
       return;
     }
 
@@ -4103,12 +4187,22 @@ export class ConnectionController {
       : this.autoReconnectEnabled !== false;
     if (directive.action === 'START_CONNECT' && this.activeStage2Mode && autoRecForNet) {
       const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+      // A start that is still coming up (the new extension has not reported in yet) serves this return
+      // too: relaunching now would stop it and start over on every flap of the network.
+      const startUnderway: boolean = this.stateMachine.getState() === ConnectionState.CONNECTING;
       // Only relaunch Extension from UI if Extension is no longer alive; otherwise Extension recovers autonomously.
-      if (!extSnap.extensionAlive) {
+      if (!extSnap.extensionAlive && !startUnderway) {
         this.lastRestartReason = `network_restored:${primaryBearer}`;
         this.telemetry.recordMarker(`network_restored:${primaryBearer}:${decision.effectiveNetId}`);
         void this.executeAutoRecovery(this.lastRestartReason);
       }
+    }
+    // The network is back (the stale offline result was already discarded above): the page decides
+    // again on the live state by itself (for example the one backup switch that waited after same-node
+    // recovery gave up), with no extension push or wake-up needed. One call per real return
+    // (duplicates are coalesced above), never on a timer.
+    if (decision.changeKind === 'RESTORED' && !this.disposed && this.onStatePushHook !== null) {
+      this.onStatePushHook();
     }
   }
 
@@ -4209,11 +4303,13 @@ export class ConnectionController {
       vpnSnap.osVpnCheck === SystemVpnActiveCheck.NO_VPN &&
       !VpnStateReconciler.isSameGenerationRebuildInFlight(extSnap, now);
     if (!staleRebuildMarkerNoVpn && (vpnSnap.phase === Stage1ProbePhase.ERROR || isExtTerminalL4)) {
-      const errCode: string = vpnSnap.coreErrorCode !== undefined && vpnSnap.coreErrorCode.length > 0
-        ? vpnSnap.coreErrorCode
-        : (extSnap.coreErrorCode !== undefined && extSnap.coreErrorCode.length > 0
-          ? extSnap.coreErrorCode
-          : (isExtTerminalL4 ? 'ERR_RECOVERY_TERMINAL_L4' : `VPN_${vpnSnap.lastErrorCode}`));
+      const errCode: string = isExtTerminalL4
+        ? VpnStateReconciler.terminalRecoveryCode(vpnSnap, extSnap)
+        : (vpnSnap.coreErrorCode !== undefined && vpnSnap.coreErrorCode.length > 0
+          ? vpnSnap.coreErrorCode
+          : (extSnap.coreErrorCode !== undefined && extSnap.coreErrorCode.length > 0
+            ? extSnap.coreErrorCode
+            : `VPN_${vpnSnap.lastErrorCode}`));
       const stampTs: number = vpnSnap.updatedAtMs >= extSnap.updatedAtMs ? vpnSnap.updatedAtMs : extSnap.updatedAtMs;
       const errorStamp: string = `err:${gen}:${stampTs}:${errCode}`;
       if (!this.retryScheduler.markErrorProcessed(errorStamp)) {

@@ -141,6 +141,7 @@ before(async () => {
       'launchConfirmedRebuildIfStillValid',
       'launchConfirmedRebuildInternal',
       'executeAutoRecovery',
+      'executeAutoRecoveryOnce',
       'scheduleBoundedRetry',
       'reconcileIntoStateMachine'
     ],

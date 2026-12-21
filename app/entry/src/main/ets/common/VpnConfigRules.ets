@@ -141,6 +141,11 @@ export class VpnConfigRules {
       };
     }
 
+    // JSON handoffs can come from another build. Only an explicit ALL_APPS
+    // instruction may produce a valid descriptor with neither application list.
+    if (mode !== SplitTunnelMode.ALL_APPS) {
+      errors.push('无法识别应用范围，请重新选择分流模式。');
+    }
     return {
       valid: errors.length === 0,
       mode: SplitTunnelMode.ALL_APPS,

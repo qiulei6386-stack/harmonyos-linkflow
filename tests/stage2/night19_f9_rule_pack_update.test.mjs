@@ -405,4 +405,74 @@ describe('Item 9: Standalone Routing Rule Pack Update (local verified import, di
     assert.ok(splitUi.includes('onImportLocalRulePack') && splitUi.includes('pendingRulePackPreview'));
     assert.ok(idxSrc.includes('handleImportLocalRulePack') && idxSrc.includes('handleConfirmRulePackUpdate') && idxSrc.includes('setServiceGroupsDocument'));
   });
+
+  function withCnChange(field, edit) {
+    const candidate = loadBundledBaseline();
+    const doc = JSON.parse(candidate[field]);
+    edit(doc.rules);
+    candidate[field] = JSON.stringify(doc);
+    const manifest = JSON.parse(candidate.manifestJson);
+    manifest.packVersion = '2030.01.01-r1';
+    const entry = manifest.files.find(f => f.name === (field === 'cnIpJson' ? 'cn_ip.json' : 'cn_domains.json'));
+    entry.sizeBytes = Buffer.byteLength(candidate[field]);
+    entry.sha256 = nodeHasher.sha256Hex(candidate[field]);
+    candidate.manifestJson = JSON.stringify(manifest);
+    return candidate;
+  }
+
+  for (const [label, field, edit] of [
+    ['second domain row', 'cnDomainsJson', rows => rows.push({ domain: ['extra.example'] })],
+    ['second IP row', 'cnIpJson', rows => rows.push({ ip_cidr: ['192.0.2.0/24'] })],
+    ['unpreviewed wildcard', 'cnDomainsJson', rows => { rows[0].domain_keyword = ['extra']; }],
+    ['inverted IP selector', 'cnIpJson', rows => { rows[0].invert = true; }],
+    ['non-array exact hosts', 'cnDomainsJson', rows => { rows[0].domain = 'extra.example'; }]
+  ]) {
+    it('local imports must refuse conditions absent from preview before writing — ' + label, () => {
+      const storage = createMemStorage();
+      const mgr = new RulePackMod.RulePackManager(storage, nodeHasher, '/memory', loadBundledBaseline());
+      const before = mgr.getStatus().activeVersion;
+      const writes = storage.getWriteCount();
+      const candidate = withCnChange(field, edit);
+      const pkg = UpdateCoordMod.RulePackUpdateCoordinator.buildPackageJson(candidate, 'local_verified_release', nodeHasher);
+      const check = UpdateCoordMod.RulePackUpdateCoordinator.inspectAndPreviewLocalPackage(
+        pkg, 'rules.lfrules', Buffer.byteLength(pkg), mgr, nodeHasher, [], false);
+      assert.equal(check.ok, false);
+      assert.equal(check.errorCode, 'ERR_RULE_LAYOUT');
+      assert.equal(mgr.applyVerifiedUpdate(candidate).ok, false);
+      assert.equal(storage.getWriteCount(), writes);
+      assert.equal(mgr.getStatus().activeVersion, before);
+    });
+  }
+
+  it('explicit default type and non-inverted lists remain valid for preview and import', () => {
+    const mgr = new RulePackMod.RulePackManager(createMemStorage(), nodeHasher, '/memory', loadBundledBaseline());
+    const candidate = withCnChange('cnDomainsJson', rows => {
+      rows[0].type = 'default';
+      rows[0].invert = false;
+      rows[0].domain.push('extra.example');
+    });
+    const pkg = UpdateCoordMod.RulePackUpdateCoordinator.buildPackageJson(candidate, 'local_verified_release', nodeHasher);
+    const check = UpdateCoordMod.RulePackUpdateCoordinator.inspectAndPreviewLocalPackage(
+      pkg, 'rules.lfrules', Buffer.byteLength(pkg), mgr, nodeHasher, [], false);
+    assert.equal(check.ok, true);
+    assert.equal(check.preview.diff.cnDomainFullAdded, 1);
+    assert.equal(UpdateCoordMod.RulePackUpdateCoordinator.applyConfirmedPreview(mgr, check.preview).ok, true);
+    assert.ok(mgr.getCnFullDomains().includes('extra.example'));
+  });
+
+  it('a previously activated pack remains readable and can be replaced then rolled back', () => {
+    const storage = createMemStorage();
+    const legacy = withCnChange('cnIpJson', rows => rows.push({ ip_cidr: ['192.0.2.0/24'] }));
+    storage.map.set('rules_active_manifest.json', legacy.manifestJson);
+    storage.map.set('rules_active_cn_domains.json', legacy.cnDomainsJson);
+    storage.map.set('rules_active_cn_ip.json', legacy.cnIpJson);
+    storage.map.set('rules_active_service_groups.json', legacy.serviceGroupsJson);
+    const open = () => new RulePackMod.RulePackManager(storage, nodeHasher, '/memory', loadBundledBaseline());
+    assert.equal(open().getStatus().activeVersion, '2030.01.01-r1');
+    const mgr = open();
+    assert.equal(mgr.getStatus().activeVersion, '2030.01.01-r1');
+    assert.equal(mgr.applyVerifiedUpdate(loadBundledBaseline()).ok, true);
+    assert.equal(mgr.rollbackToPrevious().ok, true);
+    assert.equal(open().getStatus().activeVersion, '2030.01.01-r1');
+  });
 });

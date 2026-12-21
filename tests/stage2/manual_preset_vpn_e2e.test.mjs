@@ -790,3 +790,78 @@ describe('4. DevEco 26 ArkTS Strict Fix & Real End-to-End UI Wiring Verification
     assert.ok(splitSrc.includes('一键撤回'), 'SplitTunnelTabView must expose 1-click revert');
   });
 });
+
+describe('Simple smart switch across storage, rule compilation, VPN descriptor and receipt', () => {
+  const trio = ['com.easy.hmos.abroad', 'com.droi.tong', 'com.huawei.hmos.browser'];
+  function pickThree() {
+    const db = new MemoryStorage();
+    const store = new SplitTunnelStoreMod.SplitTunnelStore(db);
+    assert.equal(store.applySimpleSmartChoice(true, SELF_BUNDLE).ok,true);
+    const reloaded = new SplitTunnelStoreMod.SplitTunnelStore(db);
+    const split = reloaded.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.equal(split.valid,true);
+    assert.deepEqual(split.trustedApplications.slice().sort(),trio.slice().sort());
+    return {reloaded,split,req:buildRequestFromResolution(split,42)};
+  }
+
+  test('one tap preserves exactly the two hosts plus browser, CN direct and proxy fallback', async () => {
+    const {reloaded,split,req}=pickThree();
+    const config = ProfileConfigManagerMod.ProfileConfigManager.buildSingBoxConfig(makeSampleProfile(),
+      makeDefaultDnsPolicy(),{tunAddressCidr:'10.88.0.2/24',mtu:1400,stack:'gvisor',
+        splitMode:split.mode,splitBundleNames:split.trustedApplications},
+      reloaded.getSmartRoutingSelection(),reloaded.getServiceGroupsDocument());
+    assert.equal(config.valid,true);
+    const {route,dns}=JSON.parse(config.configJson);
+    assert.equal(route.final,'proxy');
+    assert.equal(dns.final,'dns-remote');
+    for (const tag of ['lf-cn-domains','lf-cn-ip']) {
+      assert.ok(route.rules.some(r=>r.rule_set?.includes(tag) && r.outbound==='direct'),tag);
+    }
+    assert.ok(dns.rules.some(r=>r.rule_set?.includes('lf-cn-domains') && r.server==='dns-direct'));
+    const result = await buildRealExtensionHarness()(req,{configJson:config.configJson});
+    assert.equal(result.createCalls,1);
+    assert.equal(result.coreStarts,1);
+    assert.equal(result.capturedVpnConfig.blockedApplications,undefined);
+    assert.deepEqual(result.capturedVpnConfig.trustedApplications.slice().sort(),trio.slice().sort());
+    assert.deepEqual(result.savedSnap.appliedTrustedApplications.slice().sort(),trio.slice().sort());
+    assert.equal(result.savedSnap.appliedSplitCount,3);
+    assert.equal(result.savedSnap.appliedScopeFingerprint,split.candidateScopeFingerprint);
+  });
+
+  test('losing the two hosts cannot masquerade as an authorized browser-only fallback', async () => {
+    const {req}=pickThree();
+    const run=buildRealExtensionHarness();
+    for(const names of [[trio[2]],trio.slice(0,2),[...trio,'com.example.other'],[]]){
+      const broken=await run({...req,splitBundleNames:names});
+      assert.equal(broken.createCalls,0,JSON.stringify(names));
+      assert.equal(broken.coreStarts,0);
+    }
+    const browser=new SplitTunnelStoreMod.SplitTunnelStore(new MemoryStorage()).resolveEffectiveSplitConfig(SELF_BUNDLE);
+    const legacy=await run({...buildRequestFromResolution(browser,43),confirmedScopeFingerprint:''});
+    assert.equal(legacy.createCalls,1);
+  });
+
+  test('receipt consistency requires exact membership even with the expected fingerprint', async () => {
+    const {split,req}=pickThree();
+    const {savedSnap}=await buildRealExtensionHarness()(req);
+    const tracker=new ActiveScopeReceiptTrackerMod.ActiveScopeReceiptTracker();
+    function compare(fields) {
+      tracker.reconcileFromRuntime(ProbeModels.ConnectionState.CONNECTED,42,req.requestId,
+        {...savedSnap,...fields},{phase:ProbeModels.Stage1ProbePhase.TUN_PROBE_ACTIVE});
+      return tracker.compareWithDraft(ProbeModels.ConnectionState.CONNECTED,split,true);
+    }
+    assert.equal(compare({appliedTrustedApplications:trio.slice().reverse()}).hasPendingChanges,false);
+    for (const mutation of [
+      {appliedSplitCount:1},{appliedTrustedApplications:[]},{appliedTrustedApplications:[trio[0],trio[0],trio[2]]},
+      {appliedTrustedApplications:[trio[0],'com.example.other',trio[2]]},
+      {activeSplitMode:'ALL_APPS'},{appliedRoutingPolicy:'global_proxy'},{appliedScopeFingerprint:''}
+    ]) assert.equal(compare(mutation).hasPendingChanges,true,JSON.stringify(mutation));
+  });
+
+  test('unknown mode in the runtime handoff never degrades into a valid all-apps descriptor',()=>{
+    const {req}=pickThree();
+    for (const splitMode of [undefined,'ALLOW','']) {
+      assert.equal(VpnConfigRulesMod.VpnConfigRules.buildProbeDescriptor({...req,splitMode},SELF_BUNDLE).valid,false);
+    }
+  });
+});

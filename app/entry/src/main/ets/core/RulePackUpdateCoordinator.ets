@@ -333,7 +333,7 @@ export class RulePackUpdateCoordinator {
       }
     }
 
-    const baseCheck: RulePackOpResult = manager.validateBundle(candidateBundle);
+    const baseCheck: RulePackOpResult = manager.validateBundle(candidateBundle, true);
     if (!baseCheck.ok) {
       return RulePackUpdateCoordinator.failPreview(baseCheck.errorCode, baseCheck.message);
     }

@@ -265,10 +265,13 @@ export class NodeQualityHistoryStore {
 /**
  * - verified: the newest fresh real-channel result succeeded and at least half of them did;
  * - port_only: no fresh real-channel result; only this run's TCP port check is known;
- * - recent_failure: the port answers, but the real channel failed recently;
+ * - unverified: a UDP (QUIC) node, which a TCP port check cannot judge, with no fresh real-channel
+ *   result: nothing is known either way, so it is never scored and never chosen on a guess;
+ * - recent_failure: the port answers (or, for UDP nodes, no port is checked), but the real channel
+ *   failed recently;
  * - unreachable: the port did not answer in this run (failed, timed out or not tested).
  */
-export type FastestPickTier = 'verified' | 'port_only' | 'recent_failure' | 'unreachable';
+export type FastestPickTier = 'verified' | 'port_only' | 'unverified' | 'recent_failure' | 'unreachable';
 
 export interface FastestPickCandidateInput {
   profileId: string;
@@ -294,6 +297,7 @@ export interface FastestPickScore {
 export type FastestPickReasonCode =
   | 'PICK_NO_CANDIDATES'
   | 'PICK_NO_REACHABLE'
+  | 'PICK_NO_EVIDENCE'
   | 'PICK_ALREADY_BEST'
   | 'PICK_KEEP_CLOSE'
   | 'PICK_KEEP_NO_BETTER'
@@ -353,10 +357,18 @@ function tierRank(tier: FastestPickTier): number {
   if (tier === 'port_only') {
     return 1;
   }
-  if (tier === 'recent_failure') {
+  if (tier === 'unverified') {
     return 2;
   }
-  return 3;
+  if (tier === 'recent_failure') {
+    return 3;
+  }
+  return 4;
+}
+
+/** Within one tier, a node without a score (-1) sorts after every scored one. */
+function comparableScore(scoreMs: number): number {
+  return scoreMs >= 0 ? scoreMs : Number.MAX_SAFE_INTEGER;
 }
 
 /**
@@ -407,6 +419,8 @@ export class FastestNodePicker {
 
   public static scoreCandidate(input: FastestPickCandidateInput, nowMs: number): FastestPickScore {
     const tcpOk: boolean = input.tcpStatus === 'tcp_reachable' && input.tcpLatencyMs > 0;
+    // UDP (QUIC) nodes are not port-checked: only real-channel results can say anything about them.
+    const portNotApplicable: boolean = input.tcpStatus === 'not_applicable';
     const tcpMs: number = tcpOk ? Math.round(input.tcpLatencyMs) : -1;
     const fresh: Array<NodeQualitySample> = FastestNodePicker.freshSamples(input.realSamples, nowMs);
     const okLatencies: Array<number> = [];
@@ -433,10 +447,15 @@ export class FastestNodePicker {
       sampleCount: fresh.length,
       newestRealSampleAtMs: fresh.length > 0 ? fresh[0].atMs : 0
     };
-    if (!tcpOk) {
+    if (!tcpOk && !portNotApplicable) {
       return base;
     }
     if (fresh.length === 0) {
+      if (portNotApplicable) {
+        // Nothing is known either way: no tier above "unknown", no score.
+        base.tier = 'unverified';
+        return base;
+      }
       base.tier = 'port_only';
       base.scoreMs = tcpMs;
       return base;
@@ -471,8 +490,10 @@ export class FastestNodePicker {
       if (t !== 0) {
         return t;
       }
-      if (a.scoreMs !== b.scoreMs) {
-        return a.scoreMs - b.scoreMs;
+      const sa: number = comparableScore(a.scoreMs);
+      const sb: number = comparableScore(b.scoreMs);
+      if (sa !== sb) {
+        return sa - sb;
       }
       const ta: number = a.tcpLatencyMs > 0 ? a.tcpLatencyMs : Number.MAX_SAFE_INTEGER;
       const tb: number = b.tcpLatencyMs > 0 ? b.tcpLatencyMs : Number.MAX_SAFE_INTEGER;
@@ -492,7 +513,8 @@ export class FastestNodePicker {
     const ranked: Array<FastestPickScore> = FastestNodePicker.rank(inputs, nowMs);
     let reachable: number = 0;
     for (let i = 0; i < ranked.length; i++) {
-      if (ranked[i].tier !== 'unreachable') {
+      // A UDP node counts only on real-channel success; it had no port to answer.
+      if (ranked[i].tier === 'verified' || ranked[i].tcpLatencyMs > 0) {
         reachable += 1;
       }
     }
@@ -517,6 +539,12 @@ export class FastestNodePicker {
       out.reasonCode = 'PICK_NO_REACHABLE';
       return out;
     }
+    if (best.tier === 'unverified') {
+      // Only nodes nothing is known about (UDP without a real-channel result) or nodes that failed:
+      // choosing among them would be a guess.
+      out.reasonCode = 'PICK_NO_EVIDENCE';
+      return out;
+    }
     out.bestScoreMs = best.scoreMs;
     let cur: FastestPickScore | null = null;
     for (let i = 0; i < ranked.length; i++) {
@@ -532,6 +560,16 @@ export class FastestNodePicker {
     if (best.profileId === cur.profileId) {
       out.action = 'keep';
       out.reasonCode = 'PICK_ALREADY_BEST';
+      return out;
+    }
+    if (cur.tier === 'unverified') {
+      // Nothing speaks against the current UDP node; an open port elsewhere is no reason to leave it,
+      // only real-channel evidence is.
+      if (best.tier === 'verified') {
+        return FastestNodePicker.toSwitch(out, best, 'PICK_SWITCH_VERIFIED');
+      }
+      out.action = 'keep';
+      out.reasonCode = 'PICK_KEEP_NO_BETTER';
       return out;
     }
     if (cur.tier === 'unreachable' || cur.tier === 'recent_failure') {
@@ -664,6 +702,9 @@ export class FastestNodePicker {
       return n.length > 0 ? n : '—';
     };
     if (decision.action === 'none') {
+      if (decision.reasonCode === 'PICK_NO_EVIDENCE') {
+        return bundle.smartPickNoEvidence;
+      }
       return decision.reasonCode === 'PICK_NO_REACHABLE' ? bundle.smartPickNoReachable : bundle.smartPickNoCandidates;
     }
     if (decision.action === 'keep') {

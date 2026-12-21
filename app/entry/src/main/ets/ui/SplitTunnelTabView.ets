@@ -5894,16 +5894,28 @@ export struct SplitTunnelTabView {
   }
 
   private smartSwitchOn(): boolean {
-    // The switch represents the selected scope, never connectivity or a successful web request.
-    if (this.resolution.requiresScopeConfirmation || !this.resolution.valid ||
-      (this.scopeSyncStatus.isSessionActive && (!this.scopeSyncStatus.hasReceipt ||
-        this.scopeSyncStatus.hasPendingChanges ||
-        this.scopeSyncStatus.activeFingerprint !== this.resolution.candidateScopeFingerprint))) {
-      return this.scopeSyncStatus.hasReceipt && this.activeRouteScope !== null &&
+    if (this.isVerifyingConnection || this.isReattachTimedOut) {
+      return false;
+    }
+    if (this.connectionState === ConnectionState.CONNECTED || this.scopeSyncStatus.isSessionActive) {
+      if (!this.scopeSyncStatus.hasReceipt) {
+        return false;
+      }
+      // A cold reattach can verify the running application list even when the
+      // previous node and rule-pack context for route prediction are unknown.
+      const live = this.scopeSyncStatus.activeReceipt;
+      if (live !== undefined) {
+        return live.active && live.appliedScopeFingerprint.length > 0 &&
+          live.appliedSplitCount === live.appliedTrustedApplications.length &&
+          SplitTunnelStore.isSimpleSmartScope(live.appliedSplitMode, live.appliedRoutingPolicy,
+            live.appliedTrustedApplications);
+      }
+      return this.activeRouteScope !== null &&
         SplitTunnelStore.isSimpleSmartScope(this.activeRouteScope.mode, this.activeRouteScope.routingPolicy,
           this.activeRouteScope.trustedApplications);
     }
-    return SplitTunnelStore.isSimpleSmartScope(this.splitMode, this.routingPolicy, this.resolution.trustedApplications);
+    return this.resolution.valid && !this.resolution.requiresScopeConfirmation &&
+      SplitTunnelStore.isSimpleSmartScope(this.splitMode, this.routingPolicy, this.resolution.trustedApplications);
   }
 
   private smartSwitchKeys(): Array<string> {

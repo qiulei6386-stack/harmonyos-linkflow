@@ -56,20 +56,24 @@ export class RetryScheduler {
   }
 
   public schedule(generation: number, delayMs: number, onFire: () => void): boolean {
-    this.cancel();
-    if (this.disposed || delayMs < 0 || generation !== this.activeGeneration) {
+    // A rejected request does not own the current generation's pending retry.
+    if (this.disposed || !Number.isFinite(delayMs) || delayMs < 0 || generation !== this.activeGeneration) {
       return false;
     }
-    this.activeTimerToken += 1;
+    this.cancel();
     this.scheduledCount += 1;
     const expectedToken: number = this.activeTimerToken;
     const expectedGen: number = generation;
 
     this.pendingTimerId = this.scheduleFn(() => {
-      this.pendingTimerId = -1;
+      // Ownership first: a callback that is no longer the current timer (cancelled too late, replaced,
+      // or from an older generation) returns without touching the current timer's handle, so a later
+      // stop or revoke can still cancel that timer instead of being woken by it once for nothing.
       if (this.disposed || expectedToken !== this.activeTimerToken || expectedGen !== this.activeGeneration) {
         return;
       }
+      this.activeTimerToken += 1;
+      this.pendingTimerId = -1;
       this.executedCount += 1;
       onFire();
     }, delayMs);

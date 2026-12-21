@@ -4504,6 +4504,47 @@ export class SplitTunnelStore {
     };
   }
 
+  // User-direct suffixes win before both exact and suffix proxy rules in route and DNS.
+  // Walk whole labels so google.com covers mail.google.com, never notgoogle.com.
+  private static coveredBySuffix(domain: string, suffixes: Set<string>): boolean {
+    let candidate: string = domain;
+    while (candidate.length > 0) {
+      if (suffixes.has(candidate)) {
+        return true;
+      }
+      const dot: number = candidate.indexOf('.');
+      if (dot < 0) {
+        break;
+      }
+      candidate = candidate.substring(dot + 1);
+    }
+    return false;
+  }
+
+  private checkProxyDomainConflict(
+    domain: string,
+    matchMode: 'suffix' | 'exact',
+    removedDirectSuffix: string = ''
+  ): SplitMutationResult | null {
+    // Evaluate the resulting rule set before editing any settings or confirmation state.
+    // A same-kind replacement removes the old rule. An exact direct rule cannot mask a whole suffix.
+    const remaining: Set<string> = new Set<string>(this.userDirectDomains);
+    remaining.delete(removedDirectSuffix);
+    if (matchMode === 'suffix') {
+      remaining.delete(domain);
+    }
+    if (!SplitTunnelStore.coveredBySuffix(domain, remaining)) {
+      return null;
+    }
+    return {
+      ok: false,
+      errorMessage: '这个网站已被直连规则覆盖。请先修改或移除对应的直连规则，再设置用 VPN。',
+      affectedCount: 0,
+      skippedUnverifiedCount: 0,
+      requiresConfirmation: false
+    };
+  }
+
   public addUserDomainException(
     domain: string,
     target: 'direct' | 'proxy',
@@ -4519,6 +4560,12 @@ export class SplitTunnelStore {
         skippedUnverifiedCount: 0,
         requiresConfirmation: false
       };
+    }
+    if (target === 'proxy') {
+      const conflict: SplitMutationResult | null = this.checkProxyDomainConflict(norm, matchMode);
+      if (conflict !== null) {
+        return conflict;
+      }
     }
     const prevDirectSuffix: Array<string> = this.userDirectDomains.slice();
     const prevProxySuffix: Array<string> = this.userProxyDomains.slice();
@@ -4690,6 +4737,13 @@ export class SplitTunnelStore {
       };
     }
 
+    if (newTarget === 'proxy') {
+      const removed: string = oldTarget === 'direct' && oldMatchMode === 'suffix' ? oldNorm : '';
+      const conflict: SplitMutationResult | null = this.checkProxyDomainConflict(newNorm, newMatchMode, removed);
+      if (conflict !== null) {
+        return conflict;
+      }
+    }
     const prevDirectSuffix: Array<string> = this.userDirectDomains.slice();
     const prevProxySuffix: Array<string> = this.userProxyDomains.slice();
     const prevDirectExact: Array<string> = this.userDirectExactDomains.slice();
@@ -4840,6 +4894,19 @@ export class SplitTunnelStore {
       existingProxyAll.add(prevProxyExact[i]);
     }
 
+    // Preserve previously saved proxy hosts even when an imported direct suffix is a parent.
+    const incomingDirect: Set<string> = new Set<string>(cleanDirectSuffix);
+    const blockedDirect: Set<string> = new Set<string>();
+    existingProxyAll.forEach((host: string): void => {
+      let parent: string = host;
+      while (parent.indexOf('.') >= 0) {
+        parent = parent.substring(parent.indexOf('.') + 1);
+        if (incomingDirect.has(parent)) {
+          blockedDirect.add(parent);
+        }
+      }
+    });
+
     const nextDirectSuffix: Array<string> = prevDirectSuffix.slice();
     const nextProxySuffix: Array<string> = prevProxySuffix.slice();
     const nextDirectExact: Array<string> = prevDirectExact.slice();
@@ -4856,7 +4923,7 @@ export class SplitTunnelStore {
       if (nextDirectSuffix.indexOf(dom) >= 0) {
         continue;
       }
-      if (existingProxyAll.has(dom)) {
+      if (existingProxyAll.has(dom) || blockedDirect.has(dom)) {
         skippedConflicts += 1;
         continue;
       }
@@ -4877,12 +4944,13 @@ export class SplitTunnelStore {
       existingDirectAll.add(dom);
       addedDirectExact += 1;
     }
+    const directSuffixSet: Set<string> = new Set<string>(nextDirectSuffix);
     for (let i = 0; i < cleanProxySuffix.length; i++) {
       const dom: string = cleanProxySuffix[i];
       if (nextProxySuffix.indexOf(dom) >= 0) {
         continue;
       }
-      if (existingDirectAll.has(dom)) {
+      if (existingDirectAll.has(dom) || SplitTunnelStore.coveredBySuffix(dom, directSuffixSet)) {
         skippedConflicts += 1;
         continue;
       }
@@ -4895,7 +4963,7 @@ export class SplitTunnelStore {
       if (nextProxyExact.indexOf(dom) >= 0) {
         continue;
       }
-      if (existingDirectAll.has(dom)) {
+      if (existingDirectAll.has(dom) || SplitTunnelStore.coveredBySuffix(dom, directSuffixSet)) {
         skippedConflicts += 1;
         continue;
       }

@@ -113,7 +113,12 @@ export class PowerDrivenRefreshScheduler {
     this.activeMode = plan.mode;
     this.activeIntervalMs = plan.intervalMs;
     this.rearmCount += 1;
+    const generation: number = this.rearmCount;
     this.timerId = this.setIntervalFn(() => {
+      // A tick may already be queued on hide. The OS may also reuse its timer id on resume.
+      if (this.timerId < 0 || generation !== this.rearmCount) {
+        return;
+      }
       this.tickCount += 1;
       onTick();
     }, plan.intervalMs);

@@ -56,6 +56,57 @@ function sliceBetween(src, startNeedle, endNeedle) {
   return src.slice(start, end);
 }
 
+// Same method extraction the night19 acceptance suites use: real Index method bodies in a harness class.
+function extractBalancedMethod(src, signaturePrefix) {
+  const idx = src.indexOf(signaturePrefix);
+  assert.ok(idx >= 0, `Method signature not found: ${signaturePrefix}`);
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let parenDepth = 0;
+  let seenParen = false;
+  let bodyStart = -1;
+  let depth = 0;
+  for (let i = idx; i < src.length; i++) {
+    const ch = src[i];
+    const next = i + 1 < src.length ? src[i + 1] : '';
+    if (inLineComment) { if (ch === '\n') inLineComment = false; continue; }
+    if (inBlockComment) { if (ch === '*' && next === '/') { inBlockComment = false; i += 1; } continue; }
+    if (inSingle) { if (ch === '\\') i += 1; else if (ch === "'") inSingle = false; continue; }
+    if (inDouble) { if (ch === '\\') i += 1; else if (ch === '"') inDouble = false; continue; }
+    if (inTemplate) { if (ch === '\\') i += 1; else if (ch === '`') inTemplate = false; continue; }
+    if (ch === '/' && next === '/') { inLineComment = true; i += 1; continue; }
+    if (ch === '/' && next === '*') { inBlockComment = true; i += 1; continue; }
+    if (ch === "'") { inSingle = true; continue; }
+    if (ch === '"') { inDouble = true; continue; }
+    if (ch === '`') { inTemplate = true; continue; }
+    if (bodyStart < 0) {
+      if (ch === '(') { parenDepth += 1; seenParen = true; } else if (ch === ')') { parenDepth -= 1; } else if (ch === '{' && seenParen && parenDepth === 0) { bodyStart = i; depth = 1; }
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return src.slice(idx, i + 1);
+      }
+    }
+  }
+  throw new Error(`Unclosed method for ${signaturePrefix}`);
+}
+
+function compileMethodsToClass(src, className, prefixes) {
+  const methods = prefixes.map((p) => extractBalancedMethod(src, p)).join('\n\n');
+  return stripTypeScriptTypes(`export class ${className} {\n${methods}\n}`, { mode: 'transform' });
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((res) => { resolve = res; });
+  return { promise, resolve };
+}
+
 class MemoryStorage {
   constructor() {
     this.map = new Map();
@@ -479,8 +530,10 @@ describe('Daily feature 8: on-demand smart pick of the best node', () => {
       'ctrl.getVerifyEpoch()',
       'FastestNodePicker.checkRunStillValid(',
       'FastestNodePicker.decide(',
-      'splitRes.valid',
-      'this.resolveExtraOutboundsForSplit(',
+      // Scope, per-app nodes, DNS and MTU come from the verified running session (risk 1), the same
+      // check the global pick and failover use; it covers the split validity and dedicated nodes.
+      'this.verifyFailoverPreservedBlueprint(',
+      "kind: 'smart_pick'",
       'this.switchProfileWithRollback(',
       'this.nodeFailoverPolicy.onManualSelect(',
       'store.recordTcpLatencyCheckResult('
@@ -489,8 +542,9 @@ describe('Daily feature 8: on-demand smart pick of the best node', () => {
     }
     // Scope and per-app node checks run before a running session is touched; port results never
     // reach the verified fields; a superseded run leaves a newer pick's flag alone.
-    assert.ok(pick.indexOf('if (sessionActive) {') < pick.indexOf('splitRes.valid'));
-    assert.ok(pick.indexOf('splitRes.valid') < pick.indexOf('this.switchProfileWithRollback('));
+    assert.ok(pick.indexOf('if (sessionActive) {') < pick.indexOf('this.verifyFailoverPreservedBlueprint('));
+    assert.ok(pick.indexOf('this.verifyFailoverPreservedBlueprint(') < pick.indexOf('this.switchProfileWithRollback('));
+    assert.ok(!pick.includes('splitStore.resolveEffectiveSplitConfig('), 'the pending split draft is never read for a pick');
     assert.ok(!pick.includes('recordVerifiedLatency') && !pick.includes("'tunnel_verified'"));
     assert.ok(pick.includes('if (myPickToken === this.activeSmartPickToken) {'));
     // Started only by a tap: the profiles-page buttons and the Clash url-test group action.
@@ -517,5 +571,310 @@ describe('Daily feature 8: on-demand smart pick of the best node', () => {
     assert.ok(subPick.includes('ThemeMetrics.TOUCH_MIN'));
     assert.ok(view.includes('this.onStartSmartPick(this.getProfileIdsForSubscription(sub.sourceId), sub.name);'));
     assert.ok(view.includes('this.onStartSmartPick(this.getCurrentVisibleProfileIds(), this.t().profilesTestFilteredScope);'));
+  });
+});
+
+// Risk 1: the group / filter pick and the global pick are the same automated recommendation. While a
+// session runs A (dedicated node X, MTU 1400, active scope), a pending split/DNS draft B (node Y, MTU
+// 1320) must never ride along: not on the switch, not on the rollback; pin and leaving the page cancel
+// a switch that is still stopping the old session.
+describe('Daily feature 8 (behaviour): group pick shares the running snapshot and the cancellable switch', () => {
+  let ProbeModels;
+  let HarnessMod;
+
+  before(async () => {
+    const done = new Set();
+    for (const rel of [
+      'common/ProbeModels.ets',
+      'core/ProfileSwitchCoordinator.ets',
+      'core/ProfileConfigManager.ets',
+      'core/FastestNodePicker.ets',
+      'core/LocaleManager.ets'
+    ]) {
+      transpileClosure(rel, tmpDir, done);
+    }
+    ProbeModels = await import(pathToFileURL(path.join(tmpDir, 'common/ProbeModels.mjs')).href);
+    const idxJs = compileMethodsToClass(readEts('pages/Index.ets'), 'GroupPickHarness', [
+      'private async handleStartSmartPick(',
+      'private cancelActiveBatchLatencyTest(',
+      'private cancelActiveSmartNodeSelection(',
+      'private cancelActiveFailoverSwitch(',
+      'private cancelAnyInFlightSwitch(',
+      'private verifyFailoverPreservedBlueprint(',
+      'private async cleanupUnfinishedSwitchAttempt(',
+      'private async switchProfileWithRollback(',
+      'private applyNodeFailoverSave(',
+      'private hasActiveClashRoutingGroup(',
+      'private getActiveClashRoutingGroupRecord(',
+      'private getActiveClashRoutingGroupName(',
+      'private isConnectionStateBusyForProfileMutation(',
+      'private realSamplesFor(',
+      'private profileNameOf('
+    ]);
+    const modPath = path.join(tmpDir, `group_pick_harness_${Date.now()}.mjs`);
+    fs.writeFileSync(modPath, `import { ConnectionState, SplitTunnelMode } from './common/ProbeModels.mjs';
+import { ProfileSwitchCoordinator } from './core/ProfileSwitchCoordinator.mjs';
+import { ProfileConfigManager } from './core/ProfileConfigManager.mjs';
+import { FastestNodePicker } from './core/FastestNodePicker.mjs';
+import { LocaleManager } from './core/LocaleManager.mjs';
+const FAILOVER_MAX_CANDIDATES = 8;
+const ProfileLatencyService = { probeTcpEndpoint: async () => { throw new Error('the harness never probes'); } };
+${idxJs}`, 'utf8');
+    HarnessMod = await import(pathToFileURL(modPath).href);
+  });
+
+  function wire({ slowStop = true, verifiedReceipt = true, failTarget = false, pinned = false } = {}) {
+    const S = ProbeModels.ConnectionState;
+    const activeX = {
+      mode: ProbeModels.SplitTunnelMode.ALLOW_LIST,
+      allowedApplications: ['com.huawei.hmos.browser'],
+      blockedApplications: [],
+      routingPolicy: 'overseas_proxy',
+      enabledServiceIds: ['google_translate'],
+      userDirectDomains: [],
+      userProxyDomains: ['active-x.example'],
+      userDirectExactDomains: [],
+      userProxyExactDomains: [],
+      serviceNodeBindings: [{ serviceId: 'google_translate', profileId: 'node_x', outboundTag: 'out-svc-x', dnsServerTag: 'dns-svc-x' }],
+      valid: true,
+      requiresScopeConfirmation: false,
+      scopeExpansionConfirmed: true,
+      candidateScopeFingerprint: 'fp_active_x',
+      summaryText: 'Active X'
+    };
+    const draftY = {
+      ...activeX,
+      userProxyDomains: ['draft-y.example'],
+      serviceNodeBindings: [{ serviceId: 'google_translate', profileId: 'node_y', outboundTag: 'out-svc-y', dnsServerTag: 'dns-svc-y' }],
+      candidateScopeFingerprint: 'fp_draft_y',
+      summaryText: 'Draft Y'
+    };
+    const activeDns = { bootstrapServerIp: '223.5.5.5', remoteDnsServer: '1.1.1.1', remoteDnsType: 'tls', bypassPrivateCidrs: true };
+    let selectedId = 'node_a';
+    let state = S.CONNECTED;
+    let ctrlGen = 10;
+    const stopDeferred = deferred();
+    const started = [];
+    const metas = new Map([
+      ['node_a', { profileId: 'node_a', name: 'Node A', sourceId: 'src', isFavorite: false, lastVerifiedLatencyMs: -1 }],
+      ['node_b', { profileId: 'node_b', name: 'Node B', sourceId: 'src', isFavorite: false, lastVerifiedLatencyMs: -1 }]
+    ]);
+
+    const idx = new HarnessMod.GroupPickHarness();
+    Object.assign(idx, {
+      connState: state,
+      isDeletingBusy: false,
+      batchLatencyRunning: false,
+      batchLatencyProgressText: '',
+      checkingLatencyProfileId: '',
+      isSwitchingProfile: false,
+      isBusy: false,
+      isStoppingBusy: false,
+      smartPickRunning: false,
+      smartPickProgressText: '',
+      activeBatchLatencyUiToken: 0,
+      activeSingleLatencyUiToken: 0,
+      activeSmartPickToken: 0,
+      activeSmartPickUiToken: 0,
+      activeSwitchExec: null,
+      switchExecSeq: 0,
+      isPhysicalOnline: true,
+      profileBannerText: '',
+      profileBannerIsError: false,
+      failoverFeedbackText: '',
+      failoverFeedbackIsError: false,
+      settingsFeedbackText: '',
+      settingsFeedbackIsError: false,
+      failoverSwitchSyncRev: 0,
+      failoverPinSyncRev: 0,
+      clashGroupsDoc: { schemaVersion: 1, activeSourceId: '', activeGroupId: '', sources: [] },
+      failoverSettings: { enabled: false, pinned, candidateProfileIds: [] },
+      settingsSnap: { mtu: 1320, lowPowerModeEnabled: false, autoReconnectOnNetworkSwitch: true, allowBackgroundRun: true, ipv6DualStackEnabled: false },
+      appliedSplitSnapshot: { tag: 'active_x' },
+      appliedSplitResolution: activeX,
+      activePrimaryProfileId: 'node_a',
+      serviceGroupsDoc: { packVersion: 'v1', groups: [] },
+      rulePackManager: { getStatus: () => ({ activeVersion: 'v1' }) },
+      nodeQualityStore: null,
+      lastFailoverBlueprint: verifiedReceipt
+        ? {
+            receiptVerified: true,
+            appliedScopeFingerprint: 'fp_active_x',
+            splitResolution: activeX,
+            appliedSplitSnapshot: { tag: 'active_x' },
+            dnsPolicy: activeDns,
+            mtu: 1400,
+            acceptIpv6: false,
+            rulePackVersion: 'v1',
+            serviceGroupsVersion: 'v1',
+            dedicatedProfileIds: ['node_x']
+          }
+        : null
+    });
+    idx.smartNodeCoordinator = { isRunning: () => false, cancel: () => {} };
+    idx.nodeFailoverPolicy = { cancelPendingSwitch: () => {}, updateSettings: () => {}, onManualSelect: () => {} };
+    idx.batchLatencyCoordinator = {
+      isRunning: () => false,
+      cancel: () => {},
+      // Fake tester: port answers only (no real-channel record), B is much faster than A.
+      runBatch: async (targets, scopeLabel, _probe, _onProgress, onItem) => {
+        const results = targets.map((t) => ({
+          profileId: t.profileId,
+          label: t.label,
+          status: 'tcp_reachable',
+          tcpLatencyMs: t.profileId === 'node_b' ? 40 : 300,
+          proxyVerified: false,
+          checkedAtMs: Date.now(),
+          errorMessage: ''
+        }));
+        for (const r of results) {
+          onItem(r, 1);
+        }
+        return { runId: 1, running: false, cancelled: false, cancelReason: '', scopeLabel, totalCount: results.length, completedCount: results.length, reachableCount: results.length, timeoutCount: 0, failedCount: 0, results };
+      }
+    };
+    idx.probeService = { getSelfBundleName: () => 'com.linkflow.self' };
+    idx.splitStore = { resolveEffectiveSplitConfig: () => draftY };
+    idx.profileStore = {
+      getSelectedProfileId: () => selectedId,
+      selectProfile: (id) => { selectedId = id; return true; },
+      getProfileMeta: (id) => metas.get(id) ?? null,
+      recordTcpLatencyCheckResult: () => true,
+      resolveProfileForConnect: (id) => ({
+        ok: true,
+        profile: { profileId: id, label: id, protocol: 'vless', server: '203.0.113.1', serverPort: 443 },
+        errorCode: '',
+        errorMessage: ''
+      })
+    };
+    idx.controller = {
+      bumpConfigRevision: () => {},
+      getVerifyEpoch: () => 7,
+      isPhysicalNetworkAvailable: () => true,
+      getStateSnapshot: () => ({ state, generation: ctrlGen, errorCode: '', errorMessage: '' }),
+      getActiveScopeReceipt: () => ({
+        active: verifiedReceipt,
+        appliedScopeFingerprint: 'fp_active_x',
+        appliedSplitMode: activeX.mode,
+        appliedRoutingPolicy: activeX.routingPolicy
+      }),
+      getActiveSessionDnsPolicy: () => activeDns,
+      getActiveSessionMtu: () => 1400,
+      stopForControlledSwitch: async () => {
+        state = slowStop ? S.DISCONNECTING : S.DISCONNECTED;
+        idx.connState = state;
+        return { state, generation: ctrlGen, errorCode: '', errorMessage: '' };
+      },
+      awaitSessionSettlement: async () => {
+        if (state === S.DISCONNECTING) {
+          await stopDeferred.promise;
+          state = S.DISCONNECTED;
+          idx.connState = state;
+        }
+        return { state, generation: ctrlGen, errorCode: '', errorMessage: '' };
+      },
+      startFormalClientSession: async (profile, splitRes, dnsPolicy, mtu, _lp, _ar, _bg, extraEntries) => {
+        ctrlGen += 1;
+        state = failTarget && profile.profileId === 'node_b' ? S.FAILED : S.CONNECTED;
+        idx.connState = state;
+        started.push({ profileId: profile.profileId, splitRes, dnsPolicy, mtu, extraEntries });
+        return { state, generation: ctrlGen, errorCode: state === S.FAILED ? 'ERR_SYNTHETIC' : '', errorMessage: '' };
+      },
+      stopSessionIfGenerationMatches: async () => {
+        state = S.DISCONNECTED;
+        idx.connState = state;
+        return { state, generation: ctrlGen };
+      }
+    };
+    idx.resolveExtraOutboundsForSplit = (splitRes, primaryId) => ({
+      ok: true,
+      entries: (splitRes.serviceNodeBindings || [])
+        .filter((b) => b.profileId !== primaryId)
+        .map((b) => ({ profileId: b.profileId, outboundTag: b.outboundTag, dnsServerTag: b.dnsServerTag, profile: { profileId: b.profileId } })),
+      errorCode: '',
+      errorMessage: ''
+    });
+    idx.collectDedicatedBindingProfileIds = () => ['node_y'];
+    idx.getLocalizedBundle = () => LocaleMod.LocaleManager.getBundle('zh-Hans');
+    for (const noop of ['refreshProfilesView', 'refreshNodeFailoverLists', 'refreshNodeFailoverView', 'syncRuntimeAndRefreshUi', 'updateQuickSurfaceStatusText']) {
+      idx[noop] = () => {};
+    }
+    return { idx, stopDeferred, started, getSelectedId: () => selectedId };
+  }
+
+  it('connected: switches with the running A (X, MTU 1400, active scope and DNS), never the draft B', async () => {
+    const c = wire({ slowStop: true });
+    const run = c.idx.handleStartSmartPick(['node_a', 'node_b'], 'Group');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(c.idx.activeSwitchExec?.kind, 'smart_pick', 'a group pick runs as the cancellable smart-pick switch');
+    assert.ok(c.idx.activeSwitchExec?.blueprint, 'it carries the verified running blueprint');
+    c.stopDeferred.resolve();
+    await run;
+    assert.equal(c.started.length, 1);
+    assert.equal(c.started[0].profileId, 'node_b');
+    assert.equal(c.started[0].mtu, 1400, 'running MTU, not the draft 1320');
+    assert.deepEqual(c.started[0].extraEntries.map((e) => e.profileId), ['node_x'], 'running dedicated node X, not draft Y');
+    assert.deepEqual(c.started[0].splitRes.userProxyDomains, ['active-x.example']);
+    assert.equal(c.started[0].dnsPolicy.remoteDnsServer, '1.1.1.1', 'running DNS, not the default draft');
+    assert.equal(c.getSelectedId(), 'node_b');
+    assert.equal(c.idx.activeSwitchExec, null);
+    assert.equal(c.idx.isSwitchingProfile, false);
+  });
+
+  it('pinning while A is still stopping cancels the switch: B never starts, and the stopped session is explained', async () => {
+    const c = wire({ slowStop: true });
+    const run = c.idx.handleStartSmartPick(['node_a', 'node_b'], 'Group');
+    await new Promise((r) => setImmediate(r));
+    c.idx.applyNodeFailoverSave({ ok: true, errorCode: '', settings: { enabled: false, pinned: true, candidateProfileIds: [] } }, 'pin');
+    c.stopDeferred.resolve();
+    await run;
+    assert.equal(c.started.some((s) => s.profileId === 'node_b'), false, 'pin: B must not start');
+    assert.equal(c.getSelectedId(), 'node_a', 'pin: selection stays A');
+    assert.equal(c.idx.smartPickRunning, false);
+    const zh = LocaleMod.LocaleManager.getBundle('zh-Hans');
+    assert.equal(c.idx.profileBannerText, zh.smartPickPinnedStopped, 'A was already stopped: say so and how to resume');
+    assert.equal(c.idx.profileBannerIsError, true);
+  });
+
+  it('leaving the tab or locking the screen while A is stopping does not strand the user: the switch finishes on B', async () => {
+    for (const reason of ['left_profiles_tab', 'page_hidden']) {
+      const c = wire({ slowStop: true });
+      const run = c.idx.handleStartSmartPick(['node_a', 'node_b'], 'Group');
+      await new Promise((r) => setImmediate(r));
+      c.idx.cancelActiveSmartNodeSelection(reason);
+      c.stopDeferred.resolve();
+      await run;
+      assert.equal(c.started.length, 1, `${reason}: exactly one start, no half-done switch`);
+      assert.equal(c.started[0].profileId, 'node_b', reason);
+      assert.equal(c.started[0].mtu, 1400, `${reason}: still the running snapshot`);
+      assert.deepEqual(c.started[0].extraEntries.map((e) => e.profileId), ['node_x'], reason);
+      assert.equal(c.getSelectedId(), 'node_b', reason);
+      assert.equal(c.idx.activeSwitchExec, null, reason);
+      assert.equal(c.idx.isSwitchingProfile, false, reason);
+    }
+  });
+
+  it('a failed target rolls back to A with the same running snapshot, never the draft', async () => {
+    const c = wire({ slowStop: false, failTarget: true });
+    await c.idx.handleStartSmartPick(['node_a', 'node_b'], 'Group');
+    const rollback = c.started.find((s) => s.profileId === 'node_a');
+    assert.ok(rollback !== undefined, 'A is reconnected after B fails');
+    assert.equal(rollback.mtu, 1400);
+    assert.deepEqual(rollback.extraEntries.map((e) => e.profileId), ['node_x']);
+    assert.deepEqual(rollback.splitRes.userProxyDomains, ['active-x.example']);
+    assert.equal(c.getSelectedId(), 'node_a');
+  });
+
+  it('an unverified running context pauses the pick; pinned blocks it; nothing starts', async () => {
+    const unverified = wire({ slowStop: false, verifiedReceipt: false });
+    await unverified.idx.handleStartSmartPick(['node_a', 'node_b'], 'Group');
+    assert.equal(unverified.started.length, 0);
+    assert.equal(unverified.getSelectedId(), 'node_a');
+    assert.equal(unverified.idx.profileBannerIsError, true);
+
+    const pinned = wire({ slowStop: false, pinned: true });
+    await pinned.idx.handleStartSmartPick(['node_a', 'node_b'], 'Group');
+    assert.equal(pinned.started.length, 0);
+    assert.equal(pinned.getSelectedId(), 'node_a', 'the pinned node is never replaced by a pick');
   });
 });

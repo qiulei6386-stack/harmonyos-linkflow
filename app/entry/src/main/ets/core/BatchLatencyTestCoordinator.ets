@@ -6,7 +6,9 @@ export type BatchLatencyItemStatus =
   | 'tcp_reachable'
   | 'timeout'
   | 'failed'
-  | 'cancelled';
+  | 'cancelled'
+  /** UDP (QUIC) node: a TCP port check says nothing, so none was made. Neither reachable nor failed. */
+  | 'not_applicable';
 
 export interface BatchLatencyTarget {
   profileId: string;
@@ -19,6 +21,8 @@ export interface BatchLatencyProbeOutput {
   latencyMs: number;
   timedOut?: boolean;
   errorMessage?: string;
+  /** Set when no TCP check was made because it cannot judge this node (UDP protocols). */
+  notApplicable?: boolean;
 }
 
 export interface BatchLatencyItemResult {
@@ -45,6 +49,8 @@ export interface BatchLatencyProgress {
   timeoutCount: number;
   failedCount: number;
   results: Array<BatchLatencyItemResult>;
+  /** UDP nodes skipped by the TCP tester (counted as done, never as failed). */
+  notApplicableCount?: number;
 }
 
 /**
@@ -206,6 +212,7 @@ export class BatchLatencyTestCoordinator {
     let reachable: number = 0;
     let timedOut: number = 0;
     let failed: number = 0;
+    let notApplicable: number = 0;
     const copied: Array<BatchLatencyItemResult> = [];
     for (let i = 0; i < this.results.length; i++) {
       const r: BatchLatencyItemResult = this.results[i];
@@ -227,6 +234,9 @@ export class BatchLatencyTestCoordinator {
       } else if (r.status === 'failed') {
         completed += 1;
         failed += 1;
+      } else if (r.status === 'not_applicable') {
+        completed += 1;
+        notApplicable += 1;
       }
     }
     return {
@@ -240,7 +250,8 @@ export class BatchLatencyTestCoordinator {
       reachableCount: reachable,
       timeoutCount: timedOut,
       failedCount: failed,
-      results: copied
+      results: copied,
+      notApplicableCount: notApplicable
     };
   }
 
@@ -332,6 +343,17 @@ export class BatchLatencyTestCoordinator {
         proxyVerified: false,
         checkedAtMs: nowMs,
         errorMessage: '已取消检测'
+      };
+    }
+    if (probeOut.notApplicable === true) {
+      return {
+        profileId: target.profileId,
+        label: target.label,
+        status: 'not_applicable',
+        tcpLatencyMs: -1,
+        proxyVerified: false,
+        checkedAtMs: nowMs,
+        errorMessage: ''
       };
     }
     if (probeOut.reachable && probeOut.latencyMs > 0) {
@@ -553,7 +575,11 @@ export class BatchLatencyTestCoordinator {
         const item: BatchLatencyItemResult = this.results[myIdx];
         item.checkedAtMs = nowMs;
         item.proxyVerified = false;
-        if (probeOut.reachable && probeOut.latencyMs > 0) {
+        if (probeOut.notApplicable === true) {
+          item.status = 'not_applicable';
+          item.tcpLatencyMs = -1;
+          item.errorMessage = '';
+        } else if (probeOut.reachable && probeOut.latencyMs > 0) {
           item.status = 'tcp_reachable';
           item.tcpLatencyMs = Math.round(probeOut.latencyMs);
           item.errorMessage = '';

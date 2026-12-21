@@ -1350,6 +1350,11 @@ struct LinkFlowClient {
       this.setHomeFeedback(smSnap.errorMessage, true, '安全断开', 'safe_disconnect');
     } else if (smSnap.state === ConnectionState.ACTION_REQUIRED && smSnap.errorMessage.length > 0) {
       this.setHomeFeedback(smSnap.errorMessage, true, smSnap.errorCode === 'ERR_SCOPE_CONFIRMATION_REQUIRED' ? '前往应用分流确认' : '重新连接', smSnap.errorCode === 'ERR_SCOPE_CONFIRMATION_REQUIRED' ? 'open_split' : 'retry_connect');
+    } else if (smSnap.state === ConnectionState.FAILED && smSnap.errorCode === 'ERR_RECOVERY_TERMINAL_L4') {
+      // Same-node recovery gave up (also what a cold start finds after the app was closed): plain words
+      // and one action instead of the extension's technical reason.
+      const l4Bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+      this.setHomeFeedback(l4Bundle.homeRecoveryExhausted, true, l4Bundle.homeRetryConnectAction, 'retry_connect');
     } else if (smSnap.state === ConnectionState.FAILED && smSnap.errorMessage.length > 0) {
       this.setHomeFeedback(smSnap.errorMessage, true, '重新连接', 'retry_connect');
     } else if (
@@ -1723,6 +1728,8 @@ struct LinkFlowClient {
       this.connectedDurationMs = (!verifying && snap.state === ConnectionState.CONNECTED)
         ? telSnap.continuousTunnelUptimeMs
         : 0;
+      // Same failover decision as the foreground sync (risk 2), before the applied state is cleared.
+      this.evaluateNodeFailoverInBackground(snap);
       if (
         snap.state === ConnectionState.DISCONNECTED ||
         snap.state === ConnectionState.FAILED ||
@@ -3052,6 +3059,8 @@ struct LinkFlowClient {
     const targetSourceId: string = meta !== null ? meta.sourceId : '';
     const serverHost: string = resolved.profile.server;
     const serverPort: number = resolved.profile.serverPort;
+    // UDP (QUIC) nodes: a TCP handshake cannot tell whether they work, so none is made for them.
+    const portCheckable: boolean = ProfileStore.isTcpPortCheckMeaningful(resolved.profile.protocol);
     this.activeSingleLatencyUiToken += 1;
     const mySingleToken: number = this.activeSingleLatencyUiToken;
     this.checkingLatencyProfileId = profileId;
@@ -3063,6 +3072,9 @@ struct LinkFlowClient {
           sourceId: targetSourceId
         },
         async (_pid: string, _runId: number, cancelToken?: LatencyCancelToken): Promise<BatchLatencyProbeOutput> => {
+          if (!portCheckable) {
+            return { reachable: false, latencyMs: -1, timedOut: false, errorMessage: '', notApplicable: true };
+          }
           const probeRes = await ProfileLatencyService.probeTcpEndpoint(
             serverHost,
             serverPort,
@@ -3079,6 +3091,12 @@ struct LinkFlowClient {
         }
       );
       if (mySingleToken !== this.activeSingleLatencyUiToken || item.status === 'cancelled') {
+        return;
+      }
+      if (item.status === 'not_applicable') {
+        // Nothing is stored: neither "port down" nor "available" would be true for this node.
+        this.profileBannerText = LocaleManager.fillTemplate(this.getLocalizedBundle().latencyUdpNeedsConnect, ['name'], [targetName]);
+        this.profileBannerIsError = false;
         return;
       }
       store.recordTcpLatencyCheckResult(profileId, item.tcpLatencyMs, item.checkedAtMs);
@@ -3198,10 +3216,14 @@ struct LinkFlowClient {
       this.profileBannerIsError = true;
       return;
     }
+    // A pinned node is never replaced by a pick, so the group is not even tested.
+    if (this.failoverSettings.pinned && this.profileStore.getSelectedProfileId().length > 0) {
+      this.profileBannerText = bundle.smartPickBlockedByPin;
+      this.profileBannerIsError = false;
+      return;
+    }
     const store: ProfileStore = this.profileStore;
-    const splitStore: SplitTunnelStore = this.splitStore;
     const ctrl: ConnectionController = this.controller;
-    const selfBundle: string = this.probeService.getSelfBundleName();
     const startedAt: number = Date.now();
     const currentId: string = store.getSelectedProfileId();
     const plan: FastestPickTestPlan = FastestNodePicker.planCandidates(
@@ -3252,6 +3274,10 @@ struct LinkFlowClient {
         if ((cancelToken !== undefined && cancelToken.isCancelled()) || !resolved.ok || resolved.profile === null) {
           return { reachable: false, latencyMs: -1, timedOut: false, errorMessage: resolved.errorMessage };
         }
+        // UDP (QUIC) nodes: ranked on real-channel results only, never on a TCP handshake.
+        if (!ProfileStore.isTcpPortCheckMeaningful(resolved.profile.protocol)) {
+          return { reachable: false, latencyMs: -1, timedOut: false, errorMessage: '', notApplicable: true };
+        }
         const probeRes = await ProfileLatencyService.probeTcpEndpoint(
           resolved.profile.server,
           resolved.profile.serverPort,
@@ -3276,7 +3302,7 @@ struct LinkFlowClient {
         }
       },
       (item: BatchLatencyItemResult, _runId: number) => {
-        if (myUiToken !== this.activeBatchLatencyUiToken) {
+        if (myUiToken !== this.activeBatchLatencyUiToken || item.status === 'not_applicable') {
           return;
         }
         // Port results only ever go to the separate TCP fields, never to the verified ones.
@@ -3332,38 +3358,102 @@ struct LinkFlowClient {
     }
     const targetId: string = decision.targetProfileId;
     const targetName: string = this.profileNameOf(targetId);
-    if (sessionActive) {
-      // Same pre-checks as a manual connect, before the running session is touched.
-      const splitRes: EffectiveSplitResolution = splitStore.resolveEffectiveSplitConfig(selfBundle);
-      if (!splitRes.valid) {
-        this.profileBannerText = bundle.smartPickScopeBlocked;
-        this.profileBannerIsError = true;
-        return;
-      }
-      const extraRes: ExtraProfilesResolutionResult = this.resolveExtraOutboundsForSplit(splitRes, targetId);
-      if (!extraRes.ok) {
-        this.profileBannerText = LocaleManager.fillTemplate(bundle.smartPickDedicatedBlocked, ['name'], [targetName]);
-        this.profileBannerIsError = true;
-        return;
-      }
+    // Pinned or a Clash group took over while the group was being tested: a pick overrides neither.
+    if (this.failoverSettings.pinned) {
+      this.profileBannerText = bundle.smartPickBlockedByPin;
+      this.profileBannerIsError = false;
+      return;
     }
-    // The manual-pick path: reconnects with rollback when a session runs, only selects otherwise.
+    if (this.hasActiveClashRoutingGroup()) {
+      this.profileBannerText = bundle.smartPickScopeBlocked;
+      this.profileBannerIsError = true;
+      return;
+    }
+    let pickExec: ActiveSwitchExecution | null = null;
+    let runningBlueprint: FailoverSessionBlueprint | null = null;
+    if (sessionActive) {
+      if (this.isSwitchingProfile || this.isBusy || this.isStoppingBusy) {
+        this.profileBannerText = bundle.smartPickBusy;
+        this.profileBannerIsError = false;
+        return;
+      }
+      // The same automated recommendation as the global pick: the switch and any rollback keep the
+      // verified running session (scope, per-app nodes, DNS, MTU, IPv6); a pending split or DNS draft
+      // never rides along. Checked before the running session is touched.
+      const verifiedBp: FailoverBlueprintCheckResult = this.verifyFailoverPreservedBlueprint(targetId);
+      if (!verifiedBp.ok || verifiedBp.blueprint === null || verifiedBp.extraRes === null) {
+        if (verifiedBp.errorCode === 'ERR_FAILOVER_DEDICATED_CONFLICT') {
+          this.profileBannerText = LocaleManager.fillTemplate(bundle.smartPickDedicatedBlocked, ['name'], [targetName]);
+        } else if (verifiedBp.errorCode === 'ERR_FAILOVER_SCOPE_UNCONFIRMED' || verifiedBp.errorCode === 'ERR_FAILOVER_CLASH_GROUP_ACTIVE') {
+          this.profileBannerText = bundle.smartPickScopeBlocked;
+        } else {
+          this.profileBannerText = bundle.failoverContextUnverifiedPaused;
+        }
+        this.profileBannerIsError = true;
+        return;
+      }
+      runningBlueprint = verifiedBp.blueprint;
+      this.switchExecSeq = (this.switchExecSeq ?? 0) + 1;
+      pickExec = {
+        opId: this.switchExecSeq,
+        kind: 'smart_pick',
+        targetProfileId: targetId,
+        cancelled: false,
+        cancelReason: '',
+        attemptCtrlGen: 0,
+        blueprint: verifiedBp.blueprint,
+        extraEntries: verifiedBp.extraRes.entries
+      };
+      // Pinning, leaving the page, a manual choice or a new session cancel it like the global pick.
+      this.activeSwitchExec = pickExec;
+    }
+    // Connected: stop and reconnect with rollback. Not connected: only the selection changes.
     let ok: boolean = false;
+    let cancelled: boolean = false;
+    let outcome: ProfileSwitchOutcome | null = null;
     this.isSwitchingProfile = true;
     try {
-      const outcome: ProfileSwitchOutcome = await this.switchProfileWithRollback(targetId);
-      ok = outcome.ok && outcome.switched && outcome.activeProfileId === targetId &&
+      outcome = await this.switchProfileWithRollback(targetId);
+      cancelled = outcome.cancelled === true || (pickExec !== null && pickExec.cancelled);
+      ok = !cancelled && outcome.ok && outcome.switched && outcome.activeProfileId === targetId &&
         store.getSelectedProfileId() === targetId;
     } finally {
-      this.isSwitchingProfile = false;
+      if (pickExec === null) {
+        this.isSwitchingProfile = false;
+      } else if (this.activeSwitchExec === pickExec) {
+        this.activeSwitchExec = null;
+        this.isSwitchingProfile = false;
+      }
     }
     if (ok) {
       // The user asked for this pick: failover counts afresh and does not switch it away.
       this.nodeFailoverPolicy.onManualSelect(targetId, Date.now());
+      if (runningBlueprint !== null) {
+        // The session still runs the scope it was verified with; only the primary node changed.
+        this.appliedSplitSnapshot = runningBlueprint.appliedSplitSnapshot;
+        this.appliedSplitResolution = runningBlueprint.splitResolution;
+        this.activePrimaryProfileId = targetId;
+      }
     }
     this.refreshProfilesView();
     this.syncRuntimeAndRefreshUi();
     this.refreshNodeFailoverView(Date.now());
+    if (cancelled) {
+      // Whoever cancelled (pin, a newer choice, a stop) owns the message; a failed restore of the old
+      // selection is still reported, and so is a pin that came after the old session was stopped.
+      if (outcome !== null && outcome.rollbackSelectFailed === true && outcome.errorMessage.length > 0) {
+        this.profileBannerText = outcome.errorMessage;
+        this.profileBannerIsError = true;
+      } else if (
+        pickExec !== null &&
+        pickExec.cancelReason === 'pinned_current_node' &&
+        ctrl.getStateSnapshot().state === ConnectionState.DISCONNECTED
+      ) {
+        this.profileBannerText = bundle.smartPickPinnedStopped;
+        this.profileBannerIsError = true;
+      }
+      return;
+    }
     this.profileBannerText = ok
       ? withCap(FastestNodePicker.describeDecision(decision, (id: string): string => this.profileNameOf(id), bundle, sessionActive))
       : LocaleManager.fillTemplate(bundle.smartPickSwitchFailed, ['name'], [targetName]);
@@ -3423,6 +3513,10 @@ struct LinkFlowClient {
             errorMessage: resolved.errorMessage.length > 0 ? resolved.errorMessage : '节点参数不可读'
           };
         }
+        // UDP (QUIC) nodes are not port-checked: the result would mean nothing either way.
+        if (!ProfileStore.isTcpPortCheckMeaningful(resolved.profile.protocol)) {
+          return { reachable: false, latencyMs: -1, timedOut: false, errorMessage: '', notApplicable: true };
+        }
         const probeRes = await ProfileLatencyService.probeTcpEndpoint(
           resolved.profile.server,
           resolved.profile.serverPort,
@@ -3450,7 +3544,7 @@ struct LinkFlowClient {
         }
       },
       (item: BatchLatencyItemResult, _runId: number) => {
-        if (myUiToken !== this.activeBatchLatencyUiToken) {
+        if (myUiToken !== this.activeBatchLatencyUiToken || item.status === 'not_applicable') {
           return;
         }
         store.recordTcpLatencyCheckResult(item.profileId, item.tcpLatencyMs, item.checkedAtMs, item.status === 'timeout');
@@ -3465,18 +3559,25 @@ struct LinkFlowClient {
     this.batchLatencyRunning = false;
     this.batchLatencyProgressText = '';
     if (!progress.cancelled) {
-      this.profileBannerText = LocaleManager.fillTemplate(
+      // Skipped UDP nodes are reported apart: they are neither in "answered" nor in "failed".
+      const skippedUdp: number = progress.notApplicableCount !== undefined ? progress.notApplicableCount : 0;
+      const portChecked: number = progress.totalCount - skippedUdp;
+      const doneText: string = LocaleManager.fillTemplate(
         this.getLocalizedBundle().profilesBatchDone,
         ['scope', 'ok', 'total', 'timeout', 'failed'],
         [
           progress.scopeLabel,
           String(progress.reachableCount),
-          String(progress.totalCount),
+          String(portChecked),
           String(progress.timeoutCount),
           String(progress.failedCount)
         ]
       );
-      this.profileBannerIsError = progress.reachableCount === 0 && progress.totalCount > 0;
+      const udpNote: string = skippedUdp > 0
+        ? LocaleManager.fillTemplate(this.getLocalizedBundle().profilesBatchUdpNote, ['n'], [String(skippedUdp)])
+        : '';
+      this.profileBannerText = udpNote.length > 0 ? `${doneText} ${udpNote}` : doneText;
+      this.profileBannerIsError = progress.reachableCount === 0 && portChecked > 0;
     }
   }
 
@@ -3502,6 +3603,12 @@ struct LinkFlowClient {
     }
     const hasSmartSwitch: boolean = this.activeSwitchExec !== null && this.activeSwitchExec.kind === 'smart_pick';
     if (!this.smartPickRunning && !this.smartNodeCoordinator.isRunning() && !hasSmartSwitch) {
+      return;
+    }
+    // Leaving the tab or locking the screen stops a pick that is still testing (done above), but not a
+    // switch it already started: the old session may already be stopped, and cancelling now would leave
+    // the user disconnected. Pin, a manual choice, a new session, a stop or a revoke still cancel it.
+    if (hasSmartSwitch && (reason === 'left_profiles_tab' || reason === 'page_hidden')) {
       return;
     }
     this.activeSmartPickUiToken += 1;
@@ -3754,6 +3861,14 @@ struct LinkFlowClient {
         if (myUiToken !== this.activeSmartPickUiToken || swOutcome.cancelled === true || smartExec.cancelled) {
           if (swOutcome.rollbackSelectFailed === true && swOutcome.errorMessage.length > 0) {
             this.profileBannerText = swOutcome.errorMessage;
+            this.profileBannerIsError = true;
+          } else if (
+            smartExec.cancelReason === 'pinned_current_node' &&
+            this.controller !== null &&
+            this.controller.getStateSnapshot().state === ConnectionState.DISCONNECTED
+          ) {
+            // Pinned while the old session was already stopped: say so, with the one action that helps.
+            this.profileBannerText = loc.smartPickPinnedStopped;
             this.profileBannerIsError = true;
           }
           return;
@@ -4529,27 +4644,65 @@ struct LinkFlowClient {
   }
 
   // Runs on every existing state sync. While a manual connect, stop or switch is running, the user's
-  // action owns the session and nothing is decided.
+  // action owns the session and nothing is decided. After a privacy withdrawal nothing is decided.
   private evaluateNodeFailover(smSnap: ConnectionStateSnapshot, evidence: LayeredConnectionEvidence): void {
-    if (this.profileStore === null) {
+    if (this.profileStore === null || this.withdrawing) {
       return;
     }
     const now: number = Date.now();
-    if (!this.isSwitchingProfile && !this.isBusy && !this.isStoppingBusy) {
-      const sample: NodeFailoverSample = {
-        activeProfileId: this.profileStore.getSelectedProfileId(),
-        connectionState: `${smSnap.state}`,
-        errorCode: smSnap.errorCode,
-        physicalOnline: this.isPhysicalOnline,
-        endToEndStatus: evidence.endToEnd.status,
-        endToEndCheckedAtMs: evidence.endToEnd.checkedAtMs
-      };
-      const decision: NodeFailoverDecision = this.nodeFailoverPolicy.evaluate(sample, now);
-      if (decision.action === 'switch') {
-        void this.runAutomaticFailover(decision.targetProfileId, decision.reasonCode);
-      }
-    }
+    this.decideNodeFailover(smSnap, evidence.endToEnd, now);
     this.refreshNodeFailoverView(now);
+  }
+
+  // Page hidden, UI process alive: the extension's state push lands in the background sync instead of
+  // the foreground one (for example, same-node recovery exhausted while the screen is locked). Same
+  // policy and guards, from what this push already read: no timer, probe or wake-up of its own. The
+  // policy's in-flight claim and cooldown keep later pushes and the wake-up sync from switching again.
+  // A fully exited UI process decides nothing: the extension keeps its own state (see the progress doc).
+  private evaluateNodeFailoverInBackground(snap: ConnectionStateSnapshot): void {
+    if (this.controller === null || this.profileStore === null || this.withdrawing) {
+      return;
+    }
+    if (
+      snap.state === ConnectionState.ACTION_REQUIRED ||
+      snap.errorCode === 'AUTH_DENIED' ||
+      this.controller.isManuallyStoppedOrRevoked()
+    ) {
+      // A disconnect or a revoked authorisation outranks any switch, including one still running.
+      this.cancelAnyInFlightSwitch(snap.errorCode === 'AUTH_DENIED' ? 'auth_revoked' : 'manual_stop_or_revoked');
+      this.lastFailoverBlueprint = null;
+    }
+    if (this.settingsSnap.allowBackgroundRun !== true) {
+      // The user did not allow background work: the next foreground sync decides instead.
+      return;
+    }
+    this.isPhysicalOnline = this.controller.isPhysicalNetworkAvailable();
+    this.decideNodeFailover(snap, this.controller.getLastEndToEndEvidence(), Date.now());
+  }
+
+  private decideNodeFailover(smSnap: ConnectionStateSnapshot, e2e: EndToEndEvidence, now: number): void {
+    if (this.profileStore === null || this.isSwitchingProfile || this.isBusy || this.isStoppingBusy) {
+      return;
+    }
+    // Stopped by the user (also from the notification card, which the page's policy is not told about)
+    // or revoked: a late FAILED/L4 never even starts a switch, in the foreground or the background. Not
+    // recorded in the policy, so a new start (which clears the flag) is protected again at once.
+    if (this.controller !== null && this.controller.isManuallyStoppedOrRevoked()) {
+      return;
+    }
+    const sample: NodeFailoverSample = {
+      activeProfileId: this.profileStore.getSelectedProfileId(),
+      connectionState: `${smSnap.state}`,
+      errorCode: smSnap.errorCode,
+      physicalOnline: this.isPhysicalOnline,
+      endToEndStatus: e2e.status,
+      endToEndCheckedAtMs: e2e.checkedAtMs,
+      endToEndBoundProfileId: e2e.boundProfileId !== undefined ? e2e.boundProfileId : ''
+    };
+    const decision: NodeFailoverDecision = this.nodeFailoverPolicy.evaluate(sample, now);
+    if (decision.action === 'switch') {
+      void this.runAutomaticFailover(decision.targetProfileId, decision.reasonCode);
+    }
   }
 
   // Switches the primary node to one of the user's backups. Verifies and preserves the active running

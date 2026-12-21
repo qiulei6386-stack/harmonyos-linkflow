@@ -680,6 +680,24 @@ describe('NetworkEventCoalescer.ets (ClashBox #158 Anti-Storm & DNS Switch Coale
 });
 
 describe('RetryScheduler.ets (Deterministic Fake-Clock Idempotency & Single-Timer Guard)', () => {
+  it('refusing an old generation cannot cancel the live retry, and its tick only runs once', () => {
+    const { RetryScheduler } = RetrySchedulerMod;
+    const cancelled = [];
+    const queued = [];
+    let fires = 0;
+    const clock = new RetryScheduler(fn => queued.push(fn), id => cancelled.push(id));
+    clock.resetForGeneration(9);
+    assert.equal(clock.schedule(9, 1500, () => fires++), true);
+    assert.equal(clock.schedule(8, 5, () => assert.fail('stale retry')), false);
+    assert.equal(clock.hasPending(), true);
+    assert.deepEqual(cancelled, []);
+    queued[0]();
+    queued[0]();
+    assert.equal(fires, 1);
+    assert.equal(clock.getExecutedCount(), 1);
+    assert.equal(clock.hasPending(), false);
+  });
+
   it('deduplicates polled error snapshots, enforces max 1 active timer, and blocks stale generations or disposed fires', () => {
     const { RetryScheduler } = RetrySchedulerMod;
     let nextTimerId = 1;

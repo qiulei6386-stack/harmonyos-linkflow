@@ -22,7 +22,12 @@ registerHooks({
       const ttl = models.match(/^export const TUNNEL_REBUILD_MARKER_TTL_MS: number = (\d+);/m);
       assert.ok(ttl, 'Missing production rebuild deadline');
       source = inject(source, 'const ctx = {', 'const ctx = { TUNNEL_REBUILD_MARKER_TTL_MS: ' + ttl[1] + ',');
-      source = inject(source, "['reconcile']", "['isSameGenerationRebuildInFlight', 'reconcile']");
+      source = inject(source, "['reconcile']", "['isPausedOfflineRebuild', 'isSameGenerationRebuildInFlight', 'terminalRecoveryCode', 'reconcile']");
+      // The extension reads the durable session intent before each recovery action.
+      source = inject(source, "'ensureRecoveryExecutor',", "'recoveryIntentMatches', 'persistPausedRebuild', 'ensureRecoveryExecutor',");
+      source = inject(source, "'executeAutoRecovery'", "'executeAutoRecovery', 'executeAutoRecoveryOnce'");
+      source = inject(source, 'const bridge = {', `const bridge = {
+        loadUiControlState: () => ({ generation: extGen, requestId: 'test', desiredAction: 'START', authorizationGranted: true }),`);
       source = inject(source, "'buildBaseSnapshot',", "'currentRebuildMarker', 'persistRebuildMarkerBeforeTeardown', 'buildBaseSnapshot',");
       source = inject(source, 'snap = structuredClone(s);', 'snap = structuredClone(s); return true;');
       // Round 4 models a pre-authorized live session. Bind its mock request to this grant only.

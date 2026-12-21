@@ -262,3 +262,99 @@ for (const [kind, pattern] of [['suffix', 'linkedin.com'], ['exact', host]]) {
     t.diagnostic(warned ? '事前已提示冲突' : inactive ? '专用节点标为未生效或部分生效' : '已明确提示手动代理优先');
   });
 }
+
+test('智能分流的常用网站同时校验首条生效的路由和 DNS，手动精确例外不影响子域', () => {
+  const open = fixture();
+  const store = open();
+  applied(store.applySimpleSmartChoice(true, self));
+  const cfg = compiled(confirmIfNeeded(store));
+  for (const site of ['www.google.com', 'accounts.google.com', 'www.youtube.com', 'youtubei.googleapis.com',
+    'i.ytimg.com', 'rr1.example.googlevideo.com', 'chatgpt.com', 'auth.openai.com', 'cdn.oaistatic.com']) {
+    assert.deepEqual(target(cfg, site), primary, site);
+  }
+  for (const site of ['www.baidu.com', 'mp.weixin.qq.com', 'www.jd.com', 'www.taobao.com', 'www.alipay.com']) {
+    assert.deepEqual(target(cfg, site), direct, site);
+  }
+  applied(store.addUserDomainException('accounts.google.com', 'direct', self, 'exact'));
+  applied(store.addUserDomainException('www.baidu.com', 'proxy', self, 'exact'));
+  confirmIfNeeded(store);
+  const updated = compiled(resolution(open()));
+  assert.deepEqual(target(updated, 'accounts.google.com'), direct);
+  assert.deepEqual(target(updated, 'sub.accounts.google.com'), primary);
+  assert.deepEqual(target(updated, 'www.baidu.com'), primary);
+  assert.deepEqual(target(updated, 'sub.www.baidu.com'), direct);
+});
+
+for (const kind of ['exact', 'suffix']) {
+  test('拒绝被直连父域完全覆盖的手动代理，保留旧规则与确认状态 — ' + kind, () => {
+    const open = fixture();
+    const store = open();
+    applied(store.addUserDomainException('Google.COM.', 'direct', self));
+    const before = confirmIfNeeded(store);
+    assert.deepEqual(target(compiled(before), 'translate.google.com'), direct);
+    const bad = store.addUserDomainException('Translate.GOOGLE.com.', 'proxy', self, kind);
+    assert.equal(bad.ok, false);
+    assert.match(bad.errorMessage, /直连|直接打开/);
+    assert.equal(bad.affectedCount, 0);
+    assert.equal(resolution(open()).confirmedScopeFingerprint, before.confirmedScopeFingerprint);
+    assert.deepEqual(store.getUserProxyExactDomains(), []);
+    assert.deepEqual(store.getUserProxyDomains(), []);
+    applied(store.addUserDomainException('notgoogle.com', 'proxy', self, kind));
+  });
+}
+
+test('编辑冲突时保留原代理，改写或移除唯一的父域直连时允许保存', () => {
+  const open = fixture();
+  const store = open();
+  applied(store.addUserDomainException('google.com', 'direct', self));
+  applied(store.addUserDomainException('www.baidu.com', 'proxy', self, 'exact'));
+  confirmIfNeeded(store);
+  const edit = store.updateUserDomainException('www.baidu.com', 'proxy', 'exact',
+    'mail.google.com', 'proxy', 'suffix', self);
+  assert.equal(edit.ok, false);
+  assert.match(edit.errorMessage, /直连|直接打开/);
+  assert.deepEqual(open().getUserProxyExactDomains(), ['www.baidu.com']);
+  assert.deepEqual(target(compiled(resolution(open())), 'www.baidu.com'), primary);
+  applied(store.updateUserDomainException('google.com', 'direct', 'suffix',
+    'mail.google.com', 'proxy', 'exact', self));
+  confirmIfNeeded(store);
+  assert.deepEqual(open().getUserDirectDomains(), []);
+  assert.deepEqual(open().getUserProxyExactDomains(), ['mail.google.com', 'www.baidu.com']);
+});
+
+test('同层改写与精确直连例外仍可用，不把只覆盖一个主机的例外误判为整条冲突', () => {
+  const store = fixture()();
+  applied(store.addUserDomainException('google.com', 'direct', self));
+  assert.equal(store.addUserDomainException('google.com', 'proxy', self, 'exact').ok, false);
+  applied(store.addUserDomainException('google.com', 'proxy', self));
+  applied(store.addUserDomainException('google.com', 'direct', self, 'exact'));
+  applied(store.addUserDomainException('google.com', 'proxy', self));
+  const cfg = compiled(confirmIfNeeded(store));
+  assert.deepEqual(target(cfg, 'google.com'), direct);
+  assert.deepEqual(target(cfg, 'mail.google.com'), primary);
+  applied(store.addUserDomainException('google.com', 'proxy', self, 'exact'));
+  assert.deepEqual(store.getUserDirectExactDomains(), []);
+});
+
+test('Clash 导入不能用父域直连吞掉已有手动代理，也不能导入毫无效果的代理子域', () => {
+  const open = fixture();
+  const store = open();
+  applied(store.addUserDomainException('accounts.google.com', 'proxy', self, 'exact'));
+  applied(store.addUserDomainException('youtube.com', 'direct', self));
+  confirmIfNeeded(store);
+  const batch = store.importClashDomainRulesAtomically(['google.com', 'chatgpt.com'],
+    ['api.chatgpt.com', 'notyoutube.com'], [], ['music.youtube.com', 'www.baidu.com'], self);
+  assert.equal(batch.ok, true);
+  assert.equal(batch.skippedConflictCount, 3);
+  assert.equal(batch.addedProxySuffixCount, 1);
+  assert.equal(batch.addedProxyExactCount, 1);
+  assert.equal(batch.addedDirectSuffixCount, 1);
+  confirmIfNeeded(store);
+  const fresh = open();
+  assert.deepEqual(fresh.getUserDirectDomains(), ['chatgpt.com', 'youtube.com']);
+  const cfg = compiled(resolution(fresh));
+  assert.deepEqual(target(cfg, 'accounts.google.com'), primary);
+  assert.deepEqual(target(cfg, 'music.youtube.com'), direct);
+  assert.deepEqual(target(cfg, 'api.chatgpt.com'), direct);
+  assert.deepEqual(target(cfg, 'www.baidu.com'), primary);
+});

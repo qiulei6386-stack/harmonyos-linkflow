@@ -93,7 +93,7 @@ export struct HomeTabView {
   @Prop txBytes: number = 0;
   @Prop rxRateBps: number = 0;
   @Prop txRateBps: number = 0;
-  @Prop lowPowerModeEnabled: boolean = true;
+  @Prop @Watch('onLowPowerModeChanged') lowPowerModeEnabled: boolean = true;
   @Prop isPhysicalOnline: boolean = true;
   @Prop isBusy: boolean = false;
   @Prop isStoppingBusy: boolean = false;
@@ -134,6 +134,7 @@ export struct HomeTabView {
 
   private prevConnState: ConnectionState = ConnectionState.DISCONNECTED;
   private prevVerifying: boolean = false;
+  private orbGeneration: number = 0;
   private orbCycleTimerId: number = -1;
   private orbStaggerTimerId: number = -1;
   private orbSubTimerIds: Array<number> = [];
@@ -153,6 +154,12 @@ export struct HomeTabView {
     if (!this.uiVisible) {
       this.stopAllOrbAnimations();
     } else {
+      this.syncOrbAnimations(false);
+    }
+  }
+
+  private onLowPowerModeChanged(): void {
+    if (this.uiVisible && this.isConnectedOrActive()) {
       this.syncOrbAnimations(false);
     }
   }
@@ -190,7 +197,11 @@ export struct HomeTabView {
   }
 
   private scheduleSubTimer(delayMs: number, task: () => void): void {
+    const generation: number = this.orbGeneration;
     const tid: number = setTimeout(() => {
+      if (generation !== this.orbGeneration) {
+        return;
+      }
       const idx: number = this.orbSubTimerIds.indexOf(tid);
       if (idx >= 0) {
         this.orbSubTimerIds.splice(idx, 1);
@@ -203,6 +214,7 @@ export struct HomeTabView {
   }
 
   private clearOrbTimers(): void {
+    this.orbGeneration += 1;
     if (this.orbCycleTimerId >= 0) {
       clearInterval(this.orbCycleTimerId);
       this.orbCycleTimerId = -1;
@@ -237,6 +249,7 @@ export struct HomeTabView {
 
   private syncOrbAnimations(playConnectedBurst: boolean): void {
     this.clearOrbTimers();
+    const generation: number = this.orbGeneration;
     if (!this.uiVisible) {
       this.stopAllOrbAnimations();
       return;
@@ -252,6 +265,9 @@ export struct HomeTabView {
       this.haloBreathOpacity = 0.78;
       this.fireConnectingPulseCycle();
       this.orbCycleTimerId = setInterval(() => {
+        if (generation !== this.orbGeneration) {
+          return;
+        }
         if (!this.uiVisible) {
           this.stopAllOrbAnimations();
           return;
@@ -266,6 +282,9 @@ export struct HomeTabView {
       this.burstOpacity = 0.0;
       this.fireDisconnectingCycle();
       this.orbCycleTimerId = setInterval(() => {
+        if (generation !== this.orbGeneration) {
+          return;
+        }
         if (!this.uiVisible) {
           this.stopAllOrbAnimations();
           return;
@@ -276,6 +295,12 @@ export struct HomeTabView {
     }
 
     if (this.connectionState === ConnectionState.CONNECTED) {
+      // A stable low-power connection needs no decorative animation loop.
+      // Verification and connecting/disconnecting still have visible progress.
+      if (this.lowPowerModeEnabled) {
+        this.stopAllOrbAnimations();
+        return;
+      }
       this.wave1Opacity = 0.0;
       this.wave2Opacity = 0.0;
       this.orbShakeX = 0;
@@ -291,6 +316,9 @@ export struct HomeTabView {
       this.breathExpanded = false;
       this.toggleConnectedBreath();
       this.orbCycleTimerId = setInterval(() => {
+        if (generation !== this.orbGeneration) {
+          return;
+        }
         if (!this.uiVisible) {
           this.stopAllOrbAnimations();
           return;
@@ -344,7 +372,11 @@ export struct HomeTabView {
     if (this.orbStaggerTimerId >= 0) {
       clearTimeout(this.orbStaggerTimerId);
     }
+    const generation: number = this.orbGeneration;
     this.orbStaggerTimerId = setTimeout(() => {
+      if (generation !== this.orbGeneration) {
+        return;
+      }
       this.orbStaggerTimerId = -1;
       if (
         !this.uiVisible ||

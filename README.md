@@ -6,6 +6,8 @@ LinkFlow 使用 ArkTS、ArkUI 和 `sing-box v1.14.9`，面向 HarmonyOS 7.0（AP
 
 [Beta 2 合并与验证记录](docs/beta2-integration-verification.md) · [隐私政策草稿](docs/privacy-policy-draft.md) · [两版并存与数据说明](docs/package-name-migration-plan.md) · [发布检查清单](docs/release-candidate-checklist.md)
 
+12 月 21 日离线验证 · [锁屏与切网优化](tests/stage2/2026-12-21-reliability/README.md) · [智能分流、自动恢复与省电回归报告及完整补丁](tests/stage2/2026-12-21-smart-routing-power/README.md)。本轮实际续航和夜间保活仍待真机对照。
+
 ## 主要功能
 
 - **智能分流**　打开后，出境易、卓易通和华为浏览器按网站规则选择直连或经节点转发。宿主内其他应用的后台请求也可能纳入处理。可在高级设置中调整应用范围、网站规则和指定节点。

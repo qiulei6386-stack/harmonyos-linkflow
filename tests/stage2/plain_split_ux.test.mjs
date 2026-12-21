@@ -532,6 +532,8 @@ describe('3. Pending Edit Preview (原状态 vs 改后影响), Cancel Reconnect 
     ext.coreRunning = true;
     ext.dataPlaneAttached = true;
     ext.tunFd = 33;
+    ext.activeSplitMode = initialRes.mode;
+    ext.appliedTrustedApplications = initialRes.trustedApplications.slice();
     ext.appliedSplitCount = 1;
     ext.appliedScopeFingerprint = initialRes.candidateScopeFingerprint;
     ext.appliedRoutingPolicy = initialRes.routingPolicy;

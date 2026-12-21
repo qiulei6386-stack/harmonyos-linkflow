@@ -43,6 +43,8 @@ export interface LocalizedStringsBundle {
   homeSplitScopeLabel: string;
   homeTrafficCardTitle: string;
   homeVerifyAction: string;
+  homeRetryConnectAction: string;
+  homeRecoveryExhausted: string;
   homeLowPowerLabel: string;
   homeDurationLabel: string;
   homeDownloadLabel: string;
@@ -291,6 +293,9 @@ export interface LocalizedStringsBundle {
   /** `{total}` = nodes in the group, `{n}` = nodes tested. */
   smartPickCapped: string;
   smartPickNoReachable: string;
+  smartPickNoEvidence: string;
+  latencyUdpNeedsConnect: string;
+  profilesBatchUdpNote: string;
   /** `{name}` = current node. */
   smartPickAlreadyBest: string;
   /** `{name}`, `{cur}` / `{best}` = scores in ms. */
@@ -499,6 +504,8 @@ export interface LocalizedStringsBundle {
   profilesChooseBeforeConnecting: string;
   profilesLatencyTesting: string;
   profilesLatencyUnknown: string;
+  profilesLatencyNotVerified: string;
+  profilesLatencyNeedsConnectSub: string;
   profilesLatencyVerifiedPrefix: string;
   profilesLatencyTcpUnreachable: string;
   profilesLatencyUnreachable: string;
@@ -626,6 +633,7 @@ export interface LocalizedStringsBundle {
   smartPickCancelBtn: string;
   smartPickRunning: string;
   smartPickBlockedByPin: string;
+  smartPickPinnedStopped: string;
   smartPickResultVerified: string;
   smartPickResultTcpOnly: string;
   smartPickResultAlreadyOptimal: string;
@@ -710,6 +718,8 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   homeSplitScopeLabel: '应用分流',
   homeTrafficCardTitle: '流量统计',
   homeVerifyAction: '检查连接',
+  homeRetryConnectAction: '重新连接',
+  homeRecoveryExhausted: '当前节点自动恢复没有成功，连接已停止。可以点「重新连接」，或换一个节点。',
   homeLowPowerLabel: '低功耗省电模式',
   homeDurationLabel: '本次时长',
   homeDownloadLabel: '下行',
@@ -918,6 +928,9 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   smartPickNoCandidates: '这组没有可测的节点，没有更换。',
   smartPickCapped: '这组有 {total} 个节点，这次只测了 {n} 个（先测当前、近期验证过和收藏的节点）。',
   smartPickNoReachable: '这次测的节点端口都连不上，保持原来的节点。',
+  smartPickNoEvidence: '这组里暂时没有能确认可用的节点，所以没有更换。有些节点只能连上后点「检查连接」确认。',
+  latencyUdpNeedsConnect: '「{name}」这类节点没法靠端口检测判断能不能用，没有记录结果。连上后点「检查连接」确认。',
+  profilesBatchUdpNote: '另有 {n} 个节点没法靠端口检测判断，没有计入，连上后点「检查连接」确认。',
   smartPickAlreadyBest: '当前节点「{name}」已经是这组里最合适的，没有更换。',
   smartPickKeepClose: '别的节点只比当前「{name}」快一点（{cur} ms 对 {best} ms），差别不大，保持当前节点。',
   smartPickKeepNoBetter: '这组里没有比当前「{name}」更可靠的节点，保持当前节点。',
@@ -1100,6 +1113,8 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   profilesChooseBeforeConnecting: '请在「配置」里选择一个节点再连接。',
   profilesLatencyTesting: '检测中',
   profilesLatencyUnknown: '未知',
+  profilesLatencyNotVerified: '未验证',
+  profilesLatencyNeedsConnectSub: '连上后点「检查连接」确认',
   profilesLatencyVerifiedPrefix: '已验证',
   profilesLatencyTcpUnreachable: 'TCP 不可达',
   profilesLatencyUnreachable: '不可达',
@@ -1222,6 +1237,7 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   smartPickCancelBtn: '取消优选',
   smartPickRunning: '正在智能优选 {done}/{total} · 端口可连 {ok} 个…',
   smartPickBlockedByPin: '已开启“固定当前节点”，未执行智能优选覆盖。',
+  smartPickPinnedStopped: '已固定当前节点，换节点已取消。切换时原连接已经断开，点「连接」即可恢复。',
   smartPickResultVerified: '已按新鲜端到端验证记录优选「{name}」({ms}ms)。',
   smartPickResultTcpOnly: '已优选「{name}」(TCP {ms}ms，仅端口可达，未验证端到端代理可用性)。',
   smartPickResultAlreadyOptimal: '当前节点「{name}」已是优选结果 ({ms}ms)，保持不变。',
@@ -1303,6 +1319,8 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   homeSplitScopeLabel: '應用分流',
   homeTrafficCardTitle: '流量統計',
   homeVerifyAction: '檢查連線',
+  homeRetryConnectAction: '重新連線',
+  homeRecoveryExhausted: '目前節點自動恢復沒有成功，連線已停止。可以點「重新連線」，或換一個節點。',
   homeLowPowerLabel: '低功耗省電模式',
   homeDurationLabel: '本次時長',
   homeDownloadLabel: '下行',
@@ -1511,6 +1529,9 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   smartPickNoCandidates: '這組沒有可測的節點，沒有更換。',
   smartPickCapped: '這組有 {total} 個節點，這次只測了 {n} 個（先測目前、近期驗證過和收藏的節點）。',
   smartPickNoReachable: '這次測的節點連接埠都連不上，保持原來的節點。',
+  smartPickNoEvidence: '這組裡暫時沒有能確認可用的節點，所以沒有更換。有些節點只能連上後點「檢查連線」確認。',
+  latencyUdpNeedsConnect: '「{name}」這類節點沒辦法靠連接埠檢測判斷能不能用，沒有記錄結果。連上後點「檢查連線」確認。',
+  profilesBatchUdpNote: '另有 {n} 個節點沒辦法靠連接埠檢測判斷，沒有計入，連上後點「檢查連線」確認。',
   smartPickAlreadyBest: '目前節點「{name}」已經是這組裡最合適的，沒有更換。',
   smartPickKeepClose: '別的節點只比目前「{name}」快一點（{cur} ms 對 {best} ms），差別不大，保持目前節點。',
   smartPickKeepNoBetter: '這組裡沒有比目前「{name}」更可靠的節點，保持目前節點。',
@@ -1693,6 +1714,8 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   profilesChooseBeforeConnecting: '請在「設定檔」中選取節點再連線。',
   profilesLatencyTesting: '檢測中',
   profilesLatencyUnknown: '未知',
+  profilesLatencyNotVerified: '未驗證',
+  profilesLatencyNeedsConnectSub: '連上後點「檢查連線」確認',
   profilesLatencyVerifiedPrefix: '已驗證',
   profilesLatencyTcpUnreachable: 'TCP 無法連線',
   profilesLatencyUnreachable: '無法連線',
@@ -1815,6 +1838,7 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   smartPickCancelBtn: '取消優選',
   smartPickRunning: '正在智慧優選 {done}/{total} · 連接埠可連 {ok} 個…',
   smartPickBlockedByPin: '已開啟「固定目前節點」，未執行智慧優選覆蓋。',
+  smartPickPinnedStopped: '已固定目前節點，換節點已取消。切換時原連線已經中斷，點「連線」即可恢復。',
   smartPickResultVerified: '已依新鮮端到端驗證紀錄優選「{name}」({ms}ms)。',
   smartPickResultTcpOnly: '已優選「{name}」(TCP {ms}ms，僅連接埠可達，未驗證端到端代理可用性)。',
   smartPickResultAlreadyOptimal: '目前節點「{name}」已是優選結果 ({ms}ms)，保持不變。',
@@ -1896,6 +1920,8 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   homeSplitScopeLabel: 'App Routing',
   homeTrafficCardTitle: 'Traffic Stats',
   homeVerifyAction: 'Verify Link',
+  homeRetryConnectAction: 'Reconnect',
+  homeRecoveryExhausted: 'Automatic recovery on this node did not work, so the connection stopped. Tap Reconnect, or choose another node.',
   homeLowPowerLabel: 'Low-Power Mode',
   homeDurationLabel: 'Duration',
   homeDownloadLabel: 'Down',
@@ -2104,6 +2130,9 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   smartPickNoCandidates: 'This group has no nodes to check. Nothing changed.',
   smartPickCapped: 'This group has {total} nodes; only {n} were checked (current, recently verified and favourite nodes first).',
   smartPickNoReachable: 'None of the checked nodes responded. The current node stays.',
+  smartPickNoEvidence: 'No node in this group could be confirmed as working, so nothing changed. Some nodes can only be confirmed after connecting, with "Check connection".',
+  latencyUdpNeedsConnect: 'A port check cannot tell whether "{name}" works, so no result was saved. Connect, then tap "Check connection" to confirm.',
+  profilesBatchUdpNote: '{n} more node(s) cannot be judged by a port check and were not counted. Connect, then tap "Check connection" to confirm.',
   smartPickAlreadyBest: 'The current node "{name}" is already the best of this group. Nothing changed.',
   smartPickKeepClose: 'Other nodes are only slightly faster than "{name}" ({cur} ms vs {best} ms), so the current node stays.',
   smartPickKeepNoBetter: 'No node in this group is more reliable than "{name}", so the current node stays.',
@@ -2286,6 +2315,8 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   profilesChooseBeforeConnecting: 'Choose a node in Profiles before connecting.',
   profilesLatencyTesting: 'Checking',
   profilesLatencyUnknown: 'Unknown',
+  profilesLatencyNotVerified: 'Not verified',
+  profilesLatencyNeedsConnectSub: 'Connect, then tap "Check connection" to confirm',
   profilesLatencyVerifiedPrefix: 'Verified',
   profilesLatencyTcpUnreachable: 'TCP Failed',
   profilesLatencyUnreachable: 'Unreachable',
@@ -2408,6 +2439,7 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   smartPickCancelBtn: 'Cancel Pick',
   smartPickRunning: 'Smart picking {done}/{total} · {ok} port reachable…',
   smartPickBlockedByPin: 'Current node is pinned; smart selection skipped.',
+  smartPickPinnedStopped: 'Current node pinned, so the switch was cancelled. The previous connection had already stopped; tap Connect to resume.',
   smartPickResultVerified: 'Selected "{name}" ({ms}ms) from fresh end-to-end verified record.',
   smartPickResultTcpOnly: 'Selected "{name}" (TCP {ms}ms, port reachable only; end-to-end proxy not yet verified).',
   smartPickResultAlreadyOptimal: 'Current node "{name}" is already optimal ({ms}ms).',

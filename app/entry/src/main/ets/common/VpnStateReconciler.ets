@@ -50,8 +50,19 @@ export class VpnStateReconciler {
     return false;
   }
 
+  public static isPausedOfflineRebuild(extSnap: ExtensionRuntimeSnapshot): boolean {
+    const r = extSnap.recoverySummary;
+    return extSnap.generation > 0 && typeof extSnap.requestId === 'string' && extSnap.requestId.length > 0 &&
+      extSnap.extensionAlive === true && extSnap.lifecycleState === ExtensionLifecycleState.ERROR &&
+      extSnap.phase === Stage1ProbePhase.ERROR && extSnap.connectionStateMirror === ConnectionState.RETRYING &&
+      extSnap.lastErrorCode === 0 && !extSnap.coreErrorCode && extSnap.tunFd === -1 &&
+      extSnap.dataPlaneAttached === false && extSnap.coreRunning === false && extSnap.appliedAutoReconnectEnabled === true &&
+      !extSnap.rebuildMarker && r !== undefined && r.episodeStage === 'OFFLINE_PAUSED' && r.hasActiveFault &&
+      typeof r.pausedRebuildOperationId === 'number' && r.pausedRebuildOperationId > 0;
+  }
+
   /**
-   * True while the SAME generation of the extension is inside a bounded L3 TUN rebuild.
+   * True while the SAME generation of the extension owns a bounded L3 TUN rebuild.
    * Accepts either the in-memory recovery summary mirrored into the snapshot or the persisted
    * `rebuildMarker` (written before the old TUN is destroyed). The marker must name this
    * snapshot's generation, carry a real operation id, and not be past its deadline.
@@ -77,6 +88,12 @@ export class VpnStateReconciler {
       // Never trust a deadline further out than one bounded rebuild window.
       return (nowMs - marker.startedAtMs) < TUNNEL_REBUILD_MARKER_TTL_MS;
     }
+    // A paused extension has no TUN. Its receipt must be fresh, just like a rebuild
+    // marker. Never let an old pause record stand in for a running extension forever.
+    if (VpnStateReconciler.isPausedOfflineRebuild(extSnap)) {
+      return extSnap.updatedAtMs > 0 && extSnap.updatedAtMs <= nowMs &&
+        (nowMs - extSnap.updatedAtMs) < TUNNEL_REBUILD_MARKER_TTL_MS;
+    }
     // Snapshots written by builds that predate the marker: accept the mirrored summary only while
     // the snapshot itself is recent, using the same bounded window.
     const summaryInFlight: boolean = extSnap.recoverySummary !== undefined &&
@@ -90,6 +107,36 @@ export class VpnStateReconciler {
     return extSnap.updatedAtMs > 0 &&
       extSnap.updatedAtMs <= nowMs &&
       (nowMs - extSnap.updatedAtMs) < TUNNEL_REBUILD_MARKER_TTL_MS;
+  }
+
+  // -2005 marks every terminal recovery outcome, including revoked consent, local configuration
+  // and rate limits. Only the known transport faults can trigger a backup. Preserve every other
+  // cause, even if a previous fault in this session used the entire recovery budget.
+  public static terminalRecoveryCode(vpn: VpnProbeSnapshot, ext: ExtensionRuntimeSnapshot): string {
+    if (vpn.phase === Stage1ProbePhase.AUTH_DENIED || vpn.lastErrorCode === 2203001) {
+      return 'AUTH_DENIED';
+    }
+    const raw: string = vpn.coreErrorCode !== undefined && vpn.coreErrorCode.length > 0
+      ? vpn.coreErrorCode
+      : (ext.coreErrorCode ?? '');
+    const code: number = vpn.lastErrorCode !== 0 ? vpn.lastErrorCode : ext.lastErrorCode;
+    if (raw.length === 0) {
+      return code !== 0 ? `VPN_${code}` : 'ERR_RECOVERY_CAUSE_UNKNOWN';
+    }
+    switch (raw) {
+      case 'ERR_RECOVERY_TERMINAL_L4':
+      case 'FAKE_CONNECTION':
+      case 'FAKE_TUNNEL_FAILURE':
+      case 'FAKE_DNS_ERROR':
+      case 'FAKE_VERIFY_SAMPLE_TIMEOUT':
+      case 'ERR_TUN_IO_EXITED':
+      case 'ERR_CORE_NOT_RUNNING':
+      case 'ERR_NET_NOTIFY':
+        // An explicit system error outranks a stale transport failure.
+        return code === -2005 || code === 0 ? 'ERR_RECOVERY_TERMINAL_L4' : `VPN_${code}`;
+      default:
+        return raw;
+    }
   }
 
   public static reconcile(

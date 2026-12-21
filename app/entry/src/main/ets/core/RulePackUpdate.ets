@@ -851,7 +851,9 @@ export class RulePackUpdate {
   ): ContentIssue | null {
     // One rule entry per file: the route predictor and sing-box then read exactly the same lists.
     if (!Array.isArray(domainsDoc.rules) || domainsDoc.rules.length !== 1 ||
-      !Array.isArray(ipDoc.rules) || ipDoc.rules.length !== 1) {
+      !Array.isArray(ipDoc.rules) || ipDoc.rules.length !== 1 ||
+      !RulePackManager.isPreviewableCnEntry(domainsDoc.rules[0], true) ||
+      !RulePackManager.isPreviewableCnEntry(ipDoc.rules[0], false)) {
       return { errorCode: 'ERR_PACK_CONTENT', detailCode: 'rules_layout' };
     }
     const dom: PlainRuleEntryLike = domainsDoc.rules[0];

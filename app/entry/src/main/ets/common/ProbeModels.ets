@@ -344,6 +344,8 @@ export interface RuntimeCommandReceipt {
 
 export interface ExtensionRecoverySummary {
   episodeId: number;
+  /** Last L3 released or timed out offline. This is not a live TUN or an in-flight operation. */
+  pausedRebuildOperationId?: number;
   actionId?: number;
   lastRecoveryCompletedAtMs?: number;
   lastRecoveryNetworkEpoch?: number;

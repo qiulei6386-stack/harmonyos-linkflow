@@ -1,0 +1,120 @@
+// Count native metrics calls and actual snapshot writes past ProbeBridge's
+// signature filter. All I/O is memory-backed and no node or network is used.
+import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { createContext, runInContext } from 'node:vm';
+import assert from 'node:assert/strict';
+
+const load = file => {
+  const src = readFileSync(new URL('../../app/entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8');
+  return stripTypeScriptTypes(src, {mode:'strip'}).replace(/^import\s+[^;]+;/gm,'')
+    .replace(/^export\s+(?:default\s+)?/gm,'');
+};
+const modules = ['core/PowerPolicyEngine', 'common/RuntimeCommandQueue', 'common/EventLogBuffer',
+  'common/ProbeBridge', 'vpn/LinkFlowVpnExtensionAbility'].map(f=>[f.split('/').at(-1),load(f)]);
+function session() {
+  const prefs = {generation:1, prefsRevision:1, uiVisible:false, userLowPowerMode:true,
+    userBaseMemLimitMb:32, autoReconnectEnabled:true, allowBackgroundRun:true, allowFreeOsMemoryOnDrop:true};
+  const io = {reads:0, writes:0, failWrite:false, missRead:0, screen:true, badQuery:false};
+  let mode = 'normal', disk = {generation:0};
+  const scope = createContext({
+    VpnExtensionAbility:class {}, NetworkEventCoalescer:class {getStats(){return {networkEpoch:1};}},
+    SplitTunnelMode:{ALL_APPS:'ALL_APPS'}, VpnDestroyResult:{NONE:'NONE'},
+    ExtensionLifecycleState:{ACTIVE:'ACTIVE',DESTROYED:'DESTROYED'},
+    Stage1ProbePhase:{TUN_PROBE_ACTIVE:'ACTIVE'},ConnectionState:{CONNECTED:'CONNECTED'},
+    VPN_EVENT_CODE_POWER_APPLIED:7, VPN_EVENT_CODE_RUNNING:8,
+    power:{isActive(){if(io.badQuery) throw Error('system');return io.screen;}, getPowerMode:()=>600},
+    commonEventManager:{Support:{COMMON_EVENT_SCREEN_ON:'ON',COMMON_EVENT_SCREEN_OFF:'OFF'}},
+    thermal:{getLevel:()=>0},
+    PrivacyConsent:{isCurrent:()=>true}, VPN_EVENT_CODE_CORE_READY:6,
+    VpnConfigRules:{buildProbeDescriptor:()=>({valid:true,routes:[],mtu:1400,dnsAddresses:[],
+      trustedApplications:['com.huawei.hmos.browser'],blockedApplications:[]})},
+    vpnExtension:{createVpnConnection:()=>({async protectProcessNet(){},async create(){return 9;}})},
+    ProfileConfigManager:{validateMtuAlignment:()=>({valid:true})},
+    NativeCoreAdapter:{
+      startCore:()=>({ok:true,running:true,sessionId:2}),
+      getCoreMetrics(){
+        if(++io.reads === io.missRead) return null;
+        return {sessionId:2,running:true,tunChannelAlive:true,tunRxBytes:0,tunTxBytes:0,
+          activeConnections:0,effectivePowerMode:mode};
+      },
+      updatePowerMode(command){mode=command.split(':')[0];return {ok:true};}
+    }
+  });
+  for (const [name,js] of modules) {
+    scope[name]=runInContext('(()=>{\n'+js+'\nreturn '+name+';})()',scope);
+  }
+  const bridge = Object.assign(Object.create(scope.ProbeBridge.prototype), {
+    logBuffer:new scope.EventLogBuffer(), baseDir:'mem',
+    loadRuntimePreferences:()=>({...prefs}), loadExtensionSnapshot:()=>disk, flushPendingEvents(){},
+    writeAtomicText(key, text){
+      assert.equal(key, this.getExtensionSnapshotPath());
+      io.writes++;
+      if(io.failWrite) { io.failWrite=false;return false; }
+      disk=JSON.parse(text);
+      return true;
+    }
+  });
+  const ext=Object.assign(new scope.LinkFlowVpnExtensionAbility(),{bridge,activeGeneration:1,
+    currentTunFd:9,coreRunning:true,userLowPowerHint:true,activeMemLimitMb:32,uiVisibleHint:false,
+    appliedPrefsRevision:1,recordEvent(){},publishStateEvent(){}});
+  ext.reevaluateExtensionPowerPolicy('session_started');
+  io.reads=io.writes=0;
+  return {io, ext, snapshot:()=>disk,
+    update(values){Object.assign(prefs,values);prefs.prefsRevision++;ext.handleRuntimePreferenceUpdate();}};
+}
+
+test('100 low-power hide/resume pairs persist every revision once without redundant native reads', () => {
+  const s=session();
+  for(let n=0;n<100;n++) {
+    s.update({uiVisible:true});
+    s.update({uiVisible:false});
+  }
+  assert.equal(s.snapshot().appliedPrefsRevision,201);
+  assert.deepEqual([s.io.reads,s.io.writes],[200,200]);
+  s.ext.handleRuntimePreferenceUpdate();
+  assert.deepEqual([s.io.reads,s.io.writes],[200,200], 'duplicate watcher does no more work');
+});
+
+test('a changed power profile samples after applying the new mode and writes exactly once', () => {
+  const s=session();
+  s.update({uiVisible:true,userLowPowerMode:false,userBaseMemLimitMb:40});
+  assert.equal(s.snapshot().coreMetrics.effectivePowerMode,'normal');
+  assert.equal(s.snapshot().appliedPrefsRevision,2);
+  assert.deepEqual([s.io.reads,s.io.writes],[2,1]);
+});
+
+test('transient native failure still produces a fresh revision, failed writes get one immediate fallback', () => {
+  const s=session();
+  s.io.missRead=2;
+  s.update({uiVisible:true,userLowPowerMode:false,userBaseMemLimitMb:40});
+  assert.equal(s.snapshot().appliedPrefsRevision,2);
+  assert.equal(s.snapshot().coreMetrics.effectivePowerMode,'normal');
+  s.io.failWrite=true;
+  s.update({uiVisible:false});
+  assert.equal(s.snapshot().appliedPrefsRevision,3);
+  assert.equal(s.io.writes,3);
+});
+
+test('screen-query failure after locking cannot promote idle mode, and screen-on restores power profile', () => {
+  const s=session();
+  s.ext.reevaluateExtensionPowerPolicy('sys_event:OFF');
+  assert.equal(s.snapshot().coreMetrics.effectivePowerMode,'screen_off');
+  s.io.badQuery=true;
+  s.ext.reevaluateExtensionPowerPolicy('thermal_cb:0');
+  assert.equal(s.snapshot().coreMetrics.effectivePowerMode,'screen_off');
+  s.ext.reevaluateExtensionPowerPolicy('sys_event:ON');
+  assert.equal(s.snapshot().coreMetrics.effectivePowerMode,'power_save');
+});
+
+test('dry-run tunnel startup preserves the ready note and only samples before and after the power command', async () => {
+  const s=session();
+  Object.assign(s.ext,{activeSingBoxConfigJson:'{}',context:{filesDir:'mem',cacheDir:'mem'},coreRunning:false,currentTunFd:-1});
+  await s.ext.initializeProbeTunnel({}, {enableSingBoxCore:true,isDryRunOnly:true,isDefaultRoute:false},1);
+  const disk=s.snapshot();
+  assert.equal(disk.coreRunning,true);
+  assert.match(disk.note,/Dry-run local TUN/);
+  assert.equal(disk.coreMetrics.effectivePowerMode,'power_save');
+  assert.deepEqual([s.io.reads,s.io.writes],[2,2]);
+});

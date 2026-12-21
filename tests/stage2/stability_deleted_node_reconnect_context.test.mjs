@@ -168,7 +168,8 @@ describe('Stability: a deleted node never comes back through automatic recovery'
 
   it('wiring: every rebuild path needs lastProfile, and every delete path tells the controller', () => {
     const ctrl = readEts('core/ConnectionController.ets');
-    for (const name of ['private requestConfirmedRebuild(', 'private async launchConfirmedRebuildInternal(', 'private executeAutoRecovery(']) {
+    assert.match(sliceBetween(ctrl, 'private executeAutoRecovery(', '\n  private '), /this\.executeAutoRecoveryOnce\(reason\)/);
+    for (const name of ['private requestConfirmedRebuild(', 'private async launchConfirmedRebuildInternal(', 'private executeAutoRecoveryOnce(']) {
       const body = sliceBetween(ctrl, name, '\n  private ');
       assert.ok(body.includes('this.lastProfile === null'), name);
     }

@@ -47,6 +47,12 @@ export interface GradedRecoveryHandlers {
   rebuildTunnel: (reason: string, generation: number, operationId?: number) => boolean;
   onTerminalFailure: (errorCode: string, reason: string, generation: number) => void;
   onRecoveryActionCompleted?: (tier: RecoveryTier, actionId: number, generation: number) => void;
+  /**
+   * Called once, right after an L3 rebuild that failed or timed out while the physical network was
+   * gone put the episode into OFFLINE_PAUSED. `operationId` is that rebuild's id, so the extension can
+   * record the paused state for exactly that operation (the rebuild itself may still be unwinding).
+   */
+  onRebuildPausedOffline?: (generation: number, operationId: number) => void;
 }
 
 export interface GradedRecoveryConfig {
@@ -102,12 +108,19 @@ export interface GradedRecoveryStats {
   duplicateErrorSkippedCount: number;
   rejectedConfirmCount: number;
   staleCallbackIgnoredCount: number;
+  /** Steps that failed only because the network was gone and were given back (at most one per episode). */
+  offlineRetryRefundCount: number;
+  /** L3 starts held back until an abandoned rebuild had left the extension. */
+  deferredRebuildCount: number;
   currentTier: RecoveryTier;
   lastTriggerReason: string;
   lastFailureReason: string;
 }
 
 const DEFAULT_RATE_LIMIT_WINDOW_MS: number = 300000;
+// A step that failed while the physical network was gone is given back once per episode: the network's
+// return then runs that step one more time. A second offline failure is counted normally (bounded).
+const MAX_OFFLINE_REFUNDS_PER_EPISODE: number = 1;
 const DEFAULT_MAX_EXECUTIONS_PER_WINDOW: number = 6;
 const DEFAULT_INTER_EPISODE_COOLDOWN_MS: number = 3000;
 const DEFAULT_TUNNEL_REBUILD_TIMEOUT_MS: number = 45000;
@@ -182,6 +195,18 @@ export class GradedRecoveryExecutor {
   private pendingRebuildOpId: number = 0;
   private pendingRebuildActionId: number = 0;
   private rebuildTimeoutTimerId: number = -1;
+  // Bumped on every cancel and arm: a timeout callback that was already queued checks it before acting.
+  private rebuildTimeoutSeq: number = 0;
+  // A rebuild this executor gave up on (timed out) that may still be unwinding in the extension. The
+  // next L3 waits for its exit report (bounded), so two rebuilds never overlap and a refusal caused by
+  // the old one is never mistaken for a failure of the node.
+  private drainingRebuildOpId: number = 0;
+  private hasDeferredRebuild: boolean = false;
+  private deferredRebuildErrorCode: string = '';
+  private deferredRebuildReason: string = '';
+  private deferredRebuildCount: number = 0;
+  private offlineRefundsInEpisode: number = 0;
+  private offlineRetryRefundCount: number = 0;
 
   private level1Attempts: number = 0;
   private level2Attempts: number = 0;
@@ -252,6 +277,8 @@ export class GradedRecoveryExecutor {
     this.pendingErrorCode = '';
     this.pendingRebuildOpId = 0;
     this.pendingRebuildActionId = 0;
+    this.drainingRebuildOpId = 0;
+    this.hasDeferredRebuild = false;
     this.currentTier = 'NONE';
     this.lastTriggerReason = '';
     this.lastFailureReason = '';
@@ -283,6 +310,7 @@ export class GradedRecoveryExecutor {
     if (!enabled) {
       this.cancelRebuildTimeout();
       this.scheduler.cancel();
+      this.hasDeferredRebuild = false;
       this.pausedWaitingNetwork = false;
       this.recoveryInFlight = false;
       this.pendingRebuildOpId = 0;
@@ -490,6 +518,19 @@ export class GradedRecoveryExecutor {
     operationId?: number
   ): boolean {
     if (
+      operationId !== undefined &&
+      operationId > 0 &&
+      operationId === this.drainingRebuildOpId &&
+      generation === this.activeGeneration
+    ) {
+      // A rebuild this executor already gave up on has now left the extension. Its result counts for
+      // nothing (and touches nothing of a newer rebuild), but an L3 held back for it may run now.
+      this.drainingRebuildOpId = 0;
+      this.staleCallbackIgnoredCount += 1;
+      this.releaseDeferredRebuild();
+      return false;
+    }
+    if (
       generation !== this.activeGeneration ||
       !this.userDesiresConnected ||
       !this.autoReconnectEnabled ||
@@ -508,6 +549,7 @@ export class GradedRecoveryExecutor {
 
     this.cancelRebuildTimeout();
     const completedActionId: number = this.pendingRebuildActionId;
+    const finishedOpId: number = this.pendingRebuildOpId;
     this.pendingRebuildOpId = 0;
     this.pendingRebuildActionId = 0;
     this.recoveryInFlight = false;
@@ -525,12 +567,13 @@ export class GradedRecoveryExecutor {
     }
 
     const code: string = this.pendingErrorCode.length > 0 ? this.pendingErrorCode : 'ERR_TUN_REBUILD_FAILED';
-    this.handleRecoveryActionFailure(code, `${reason}->L3_rebuild_failed`);
+    this.handleRecoveryActionFailure(code, `${reason}->L3_rebuild_failed`, 'LEVEL_3_TUN_REBUILD', finishedOpId);
     return true;
   }
 
   public onUserManualStop(): void {
     this.cancelRebuildTimeout();
+    this.hasDeferredRebuild = false;
     this.userDesiresConnected = false;
     this.pausedWaitingNetwork = false;
     this.recoveryInFlight = false;
@@ -543,6 +586,7 @@ export class GradedRecoveryExecutor {
 
   public onAuthorizationRevoked(): void {
     this.cancelRebuildTimeout();
+    this.hasDeferredRebuild = false;
     this.userDesiresConnected = false;
     this.authorizationValid = false;
     this.pausedWaitingNetwork = false;
@@ -556,6 +600,7 @@ export class GradedRecoveryExecutor {
 
   public onUserForceStop(): void {
     this.cancelRebuildTimeout();
+    this.hasDeferredRebuild = false;
     this.userDesiresConnected = false;
     this.pausedWaitingNetwork = false;
     this.recoveryInFlight = false;
@@ -831,6 +876,8 @@ export class GradedRecoveryExecutor {
       duplicateErrorSkippedCount: this.duplicateErrorSkippedCount,
       rejectedConfirmCount: this.rejectedConfirmCount,
       staleCallbackIgnoredCount: this.staleCallbackIgnoredCount,
+      offlineRetryRefundCount: this.offlineRetryRefundCount,
+      deferredRebuildCount: this.deferredRebuildCount,
       currentTier: this.currentTier,
       lastTriggerReason: this.lastTriggerReason,
       lastFailureReason: this.lastFailureReason
@@ -862,6 +909,8 @@ export class GradedRecoveryExecutor {
   }
 
   private cancelRebuildTimeout(): void {
+    // Also invalidates a timeout callback the platform had already queued.
+    this.rebuildTimeoutSeq += 1;
     if (this.rebuildTimeoutTimerId !== -1) {
       this.cancelTimerFn(this.rebuildTimeoutTimerId);
       this.rebuildTimeoutTimerId = -1;
@@ -871,7 +920,13 @@ export class GradedRecoveryExecutor {
   private armRebuildTimeout(expectedGen: number, opId: number, errorCode: string, reason: string): void {
     this.cancelRebuildTimeout();
     const timeoutMs: number = this.getTunnelRebuildTimeoutMs();
+    const mySeq: number = this.rebuildTimeoutSeq;
     this.rebuildTimeoutTimerId = this.scheduleTimerFn(() => {
+      // Ownership first: an older timeout neither acts nor clears the current rebuild's timer handle
+      // (which a stop or revoke must still be able to cancel).
+      if (mySeq !== this.rebuildTimeoutSeq) {
+        return;
+      }
       this.rebuildTimeoutTimerId = -1;
       this.onTunnelRebuildTimeout(expectedGen, opId, errorCode, reason);
     }, timeoutMs);
@@ -892,18 +947,85 @@ export class GradedRecoveryExecutor {
     this.pendingRebuildOpId = 0;
     this.pendingRebuildActionId = 0;
     this.recoveryInFlight = false;
+    // Given up here, but the extension may still be unwinding it: the next rebuild waits for its exit.
+    this.drainingRebuildOpId = opId;
     const code: string = errorCode.length > 0 ? errorCode : 'ERR_TUN_REBUILD_TIMEOUT';
-    this.handleRecoveryActionFailure(code, `${reason}->L3_rebuild_timeout`);
+    this.handleRecoveryActionFailure(code, `${reason}->L3_rebuild_timeout`, 'LEVEL_3_TUN_REBUILD', opId);
   }
 
-  private handleRecoveryActionFailure(errorCode: string, detailReason: string): void {
-    if (!this.networkAvailable && this.selectNextTier() !== 'LEVEL_4_USER_ACTION_REQUIRED') {
+  private handleRecoveryActionFailure(
+    errorCode: string,
+    detailReason: string,
+    failedTier: RecoveryTier = 'NONE',
+    failedRebuildOpId: number = 0
+  ): void {
+    if (!this.networkAvailable) {
+      // The step failed (or timed out) while the physical network was gone, which says nothing about
+      // the node. "User action required" is never declared offline: the step is given back once per
+      // episode, so the network's return runs it one more time, and the episode waits with no timer
+      // and no dial. A second offline failure is not given back (bounded); the return then ends it.
+      if (failedTier !== 'NONE' && this.offlineRefundsInEpisode < MAX_OFFLINE_REFUNDS_PER_EPISODE) {
+        this.offlineRefundsInEpisode += 1;
+        this.offlineRetryRefundCount += 1;
+        this.refundAttempt(failedTier);
+      }
+      this.scheduler.cancel();
       this.pausedWaitingNetwork = true;
       this.episodeStage = 'OFFLINE_PAUSED';
       this.offlinePausedCount += 1;
+      if (
+        failedTier === 'LEVEL_3_TUN_REBUILD' &&
+        failedRebuildOpId > 0 &&
+        this.handlers.onRebuildPausedOffline !== undefined
+      ) {
+        this.handlers.onRebuildPausedOffline(this.activeGeneration, failedRebuildOpId);
+      }
       return;
     }
     this.scheduleNextTier(errorCode, detailReason, -1);
+  }
+
+  private refundAttempt(tier: RecoveryTier): void {
+    if (tier === 'LEVEL_1_OUTBOUND_RESET' && this.level1Attempts > 0) {
+      this.level1Attempts -= 1;
+    } else if (tier === 'LEVEL_2_CORE_RESTART' && this.level2Attempts > 0) {
+      this.level2Attempts -= 1;
+    } else if (tier === 'LEVEL_3_TUN_REBUILD' && this.level3Attempts > 0) {
+      this.level3Attempts -= 1;
+    }
+  }
+
+  // An L3 is due while an abandoned rebuild has not reported its exit yet. Starting now would either be
+  // refused by the extension (and wrongly end the episode) or overlap the old one, so it waits for the
+  // exit report; bounded by one rebuild window, after which it is tried once anyway (a refusal then is
+  // a real failure). Not counted as an execution until it actually runs.
+  private deferRebuildUntilDrained(generation: number, errorCode: string, reason: string): void {
+    this.deferredRebuildCount += 1;
+    this.hasDeferredRebuild = true;
+    this.deferredRebuildErrorCode = errorCode;
+    this.deferredRebuildReason = reason;
+    this.currentTier = 'LEVEL_3_TUN_REBUILD';
+    this.episodeStage = 'RECOVERY_SCHEDULED';
+    this.scheduler.schedule(generation, this.getTunnelRebuildTimeoutMs(), () => {
+      this.drainingRebuildOpId = 0;
+      this.hasDeferredRebuild = false;
+      this.executeTier(generation, 'LEVEL_3_TUN_REBUILD', errorCode, reason);
+    });
+  }
+
+  private releaseDeferredRebuild(): void {
+    const waiting: boolean = this.hasDeferredRebuild;
+    this.hasDeferredRebuild = false;
+    if (!waiting || this.episodeStage !== 'RECOVERY_SCHEDULED') {
+      // Nothing held back, or the episode moved on (paused offline, stopped): the next resume decides.
+      return;
+    }
+    const gen: number = this.activeGeneration;
+    const code: string = this.deferredRebuildErrorCode;
+    const why: string = this.deferredRebuildReason;
+    this.scheduler.schedule(gen, 0, () => {
+      this.executeTier(gen, 'LEVEL_3_TUN_REBUILD', code, why);
+    });
   }
 
   private pruneRateLimitWindow(nowMs: number): void {
@@ -1004,6 +1126,10 @@ export class GradedRecoveryExecutor {
     if (this.recoveryInFlight || this.pendingRebuildOpId > 0) {
       return;
     }
+    if (tier === 'LEVEL_3_TUN_REBUILD' && this.drainingRebuildOpId > 0) {
+      this.deferRebuildUntilDrained(generation, errorCode, reason);
+      return;
+    }
 
     const nowMs: number = this.nowFn();
     if (this.isGloballyRateLimited(nowMs)) {
@@ -1065,7 +1191,7 @@ export class GradedRecoveryExecutor {
       this.pendingRebuildOpId = 0;
       this.pendingRebuildActionId = 0;
       this.recoveryInFlight = false;
-      this.handleRecoveryActionFailure(errorCode, `${reason}->${tier}_failed`);
+      this.handleRecoveryActionFailure(errorCode, `${reason}->${tier}_failed`, tier);
       return;
     }
 
@@ -1110,7 +1236,7 @@ export class GradedRecoveryExecutor {
     }
 
     // Current tier did not resolve the fault: escalate sequentially within the same episode
-    this.handleRecoveryActionFailure(errorCode, `${reason}->${tier}_failed`);
+    this.handleRecoveryActionFailure(errorCode, `${reason}->${tier}_failed`, tier);
   }
 
   private selectNextTier(): RecoveryTier {
@@ -1137,5 +1263,6 @@ export class GradedRecoveryExecutor {
     this.level2Attempts = 0;
     this.level3Attempts = 0;
     this.totalBackoffStep = 0;
+    this.offlineRefundsInEpisode = 0;
   }
 }

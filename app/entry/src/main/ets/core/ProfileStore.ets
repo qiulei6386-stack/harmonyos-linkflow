@@ -161,7 +161,15 @@ export interface ProfileLatencyDisplayState {
   olderVerifiedMs: number;
   tcpMs: number;
   verifiedMs: number;
+  /** True for UDP (QUIC) protocols: TCP port checks say nothing about them and are ignored. */
+  tcpNotApplicable?: boolean;
 }
+
+/**
+ * Protocols that run over UDP (QUIC). A TCP handshake to their port neither proves nor disproves that
+ * the node works, so port checks are skipped and their old TCP records are ignored.
+ */
+export const TCP_PORT_CHECK_NOT_APPLICABLE_PROTOCOLS: Array<string> = ['hysteria2', 'hysteria', 'tuic', 'wireguard'];
 
 export interface ProfileTransactionCheckpoint {
   selectedProfileId: string;
@@ -361,7 +369,18 @@ export class ProfileStore {
    *   or NEWER tunnel failure (`lastLatencyCheckedAtMs >= lastTcpCheckedAtMs && lastLatencyReachable === false`)
    *   is NEVER masked by an older successful latency record!
    */
+  public static isTcpPortCheckMeaningful(protocol: string): boolean {
+    return TCP_PORT_CHECK_NOT_APPLICABLE_PROTOCOLS.indexOf(`${protocol}`.trim().toLowerCase()) < 0;
+  }
+
   public static evaluateLatencyDisplayState(meta: StoredProfileMeta): ProfileLatencyDisplayState {
+    const tcpApplies: boolean = ProfileStore.isTcpPortCheckMeaningful(meta.protocol);
+    const res: ProfileLatencyDisplayState = ProfileStore.evaluateLatencyDisplayStateCore(meta, tcpApplies);
+    res.tcpNotApplicable = !tcpApplies;
+    return res;
+  }
+
+  private static evaluateLatencyDisplayStateCore(meta: StoredProfileMeta, tcpApplies: boolean): ProfileLatencyDisplayState {
     const verMsRaw: number = meta.lastVerifiedLatencyMs > 0 ? meta.lastVerifiedLatencyMs : -1;
     const explicitVerTs: number = meta.lastVerifiedCheckedAtMs !== undefined ? meta.lastVerifiedCheckedAtMs : 0;
     const legacySharedTs: number = meta.lastLatencyCheckedAtMs !== undefined ? meta.lastLatencyCheckedAtMs : 0;
@@ -369,13 +388,14 @@ export class ProfileStore {
     const isLegacyUnknown: boolean = verMsRaw > 0 && !isVerifiedSourceKnown;
     const verMs: number = isLegacyUnknown ? -1 : verMsRaw;
     const verTs: number = explicitVerTs > 0 ? explicitVerTs : (isVerifiedSourceKnown ? legacySharedTs : 0);
-    const tcpMs: number = meta.lastTcpLatencyMs !== undefined && meta.lastTcpLatencyMs > 0
+    // UDP (QUIC) nodes: TCP records are not evidence either way.
+    const tcpMs: number = tcpApplies && meta.lastTcpLatencyMs !== undefined && meta.lastTcpLatencyMs > 0
       ? meta.lastTcpLatencyMs
       : -1;
-    const tcpTs: number = meta.lastTcpCheckedAtMs !== undefined ? meta.lastTcpCheckedAtMs : 0;
+    const tcpTs: number = tcpApplies && meta.lastTcpCheckedAtMs !== undefined ? meta.lastTcpCheckedAtMs : 0;
     const latestTs: number = Math.max(tcpTs, verTs, legacySharedTs);
 
-    const newerTcpFailed: boolean = meta.lastTcpReachable === false && (verMs <= 0 || tcpTs > verTs);
+    const newerTcpFailed: boolean = tcpApplies && meta.lastTcpReachable === false && (verMs <= 0 || tcpTs > verTs);
     if (newerTcpFailed) {
       return {
         effectiveStatus: 'tcp_failed',
@@ -1667,6 +1687,10 @@ export class ProfileStore {
   ): boolean {
     const idx: number = this.findProfileIndex(profileId);
     if (idx < 0) {
+      return false;
+    }
+    // A TCP handshake result is never stored on a UDP (QUIC) node: it would read as "down" or "up".
+    if (!ProfileStore.isTcpPortCheckMeaningful(this.profiles[idx].protocol)) {
       return false;
     }
     if (latencyMs > 0) {

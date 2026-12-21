@@ -279,22 +279,32 @@ export class SmartNodeSelector {
         probeSt
       );
       evals.push(ev);
+      // A TCP port check says nothing about UDP (QUIC) nodes, so they are never listed for one.
+      const portCheckable: boolean = ProfileStore.isTcpPortCheckMeaningful(meta.protocol);
       if (ev.tier === 'fresh_verified') {
         counts.freshVerifiedCount += 1;
       } else if (ev.tier === 'fresh_tcp_only') {
         counts.freshTcpOnlyCount += 1;
       } else if (ev.tier === 'stale_verified' || ev.tier === 'stale_tcp_only') {
         counts.staleCount += 1;
-        needsProbeIds.push(ev.profileId);
+        if (portCheckable) {
+          needsProbeIds.push(ev.profileId);
+        }
       } else if (ev.tier === 'timeout') {
         counts.timeoutCount += 1;
-        needsProbeIds.push(ev.profileId);
+        if (portCheckable) {
+          needsProbeIds.push(ev.profileId);
+        }
       } else if (ev.tier === 'failed') {
         counts.failedCount += 1;
-        needsProbeIds.push(ev.profileId);
+        if (portCheckable) {
+          needsProbeIds.push(ev.profileId);
+        }
       } else {
         counts.untestedCount += 1;
-        needsProbeIds.push(ev.profileId);
+        if (portCheckable) {
+          needsProbeIds.push(ev.profileId);
+        }
       }
     }
 
@@ -546,7 +556,8 @@ export class SmartNodeSelectionCoordinator {
         continue;
       }
       const meta: StoredProfileMeta | undefined = req.candidates[i];
-      if (meta !== undefined) {
+      // UDP (QUIC) nodes: a TCP handshake can neither fail nor pass them; only a real check can.
+      if (meta !== undefined && ProfileStore.isTcpPortCheckMeaningful(meta.protocol)) {
         toProbeTargets.push({
           profileId: meta.profileId,
           label: meta.name,

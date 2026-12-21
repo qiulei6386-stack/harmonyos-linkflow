@@ -23,6 +23,8 @@ export interface ActiveRuntimeScopeReceipt {
 }
 
 export interface ScopeSyncStatus {
+  /** Scope evidence is available independently of the route predictor after a cold reattach. */
+  activeReceipt?: ActiveRuntimeScopeReceipt;
   isSessionActive: boolean;
   hasReceipt: boolean;
   hasPendingChanges: boolean;
@@ -209,16 +211,33 @@ export class ActiveScopeReceiptTracker {
       };
     }
 
-    const fingerprintDiffers: boolean = activeFp.length > 0 && draftFp.length > 0
-      ? activeFp !== draftFp
-      : (this.receipt.appliedSplitMode !== draftResolution.mode ||
-        this.receipt.appliedRoutingPolicy !== draftResolution.routingPolicy);
+    // The fingerprint binds the user's intent. Check the actual application list
+    // separately so a partial handoff cannot be mistaken for a matching receipt.
+    const expected: Array<string> = Array.isArray(draftResolution.trustedApplications)
+      ? draftResolution.trustedApplications : [];
+    const applied: Array<string> = this.receipt.appliedTrustedApplications;
+    const multiApp: boolean = draftResolution.mode === SplitTunnelMode.ALLOW_LIST && expected.length > 1;
+    let membershipDiffers: boolean = false;
+    if (draftResolution.mode === SplitTunnelMode.ALLOW_LIST && expected.length > 0 && (multiApp || applied.length > 0)) {
+      const names: Set<string> = new Set<string>();
+      for (let i = 0; i < applied.length; i++) {
+        names.add(applied[i]);
+      }
+      membershipDiffers = this.receipt.appliedSplitCount !== expected.length || applied.length !== expected.length ||
+        names.size !== expected.length || !expected.every((name: string): boolean => names.has(name));
+    }
+    const fingerprintDiffers: boolean = membershipDiffers ||
+      this.receipt.appliedSplitMode !== draftResolution.mode ||
+      this.receipt.appliedRoutingPolicy !== draftResolution.routingPolicy ||
+      (multiApp && (activeFp.length === 0 || draftFp.length === 0)) ||
+      (activeFp.length > 0 && draftFp.length > 0 && activeFp !== draftFp);
 
     const canReconnectApply: boolean = fingerprintDiffers &&
       draftResolution.valid &&
       !draftResolution.requiresScopeConfirmation;
 
     return {
+      activeReceipt: this.getReceipt(),
       isSessionActive: true,
       hasReceipt: true,
       hasPendingChanges: fingerprintDiffers,

@@ -110,6 +110,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private destroying: boolean = false;
   private rebuildingTunnel: boolean = false;
   private activeRebuildOpId: number = 0;
+  private pausedOfflineRebuildId: number = 0;
   private coreRunning: boolean = false;
   private coreEnabledForSession: boolean = false;
   private extEventSeq: number = 0;
@@ -133,6 +134,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private autoReconnectEnabled: boolean = true;
   private allowBackgroundRun: boolean = true;
   private isPhysicalNetAvailable: boolean = true;
+  private lastScreenActive: boolean = true;
   private lastPowerScenario: PowerScenario = 'FOREGROUND_VISIBLE';
   private lastEffectivePowerCommand: string = 'normal';
   private lastAppliedPowerBaseMb: number = 0;
@@ -195,6 +197,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.destroying = false;
     this.rebuildingTunnel = false;
     this.activeRebuildOpId = 0;
+    this.pausedOfflineRebuildId = 0;
     this.activeRebuildMarker = null;
     this.coreRunning = false;
     this.lastHandledCmdSeq = 0;
@@ -215,6 +218,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.prevObservedTxBytes = 0;
     this.lastTrafficActiveAtMs = 0;
     this.lastAppliedPowerBaseMb = 0;
+    this.lastScreenActive = true;
     this.screenOffCooldownStep = 0;
     this.screenOffCooldownScheduledAtMs = 0;
     this.screenOffCooldownPlannedDelayMs = 0;
@@ -511,6 +515,12 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       const providedFp: string = typeof request.confirmedScopeFingerprint === 'string'
         ? request.confirmedScopeFingerprint.trim()
         : '';
+      // Legacy browser-only requests may omit a fingerprint. If one was supplied
+      // it must describe the actual list, even after a partial browser-only handoff.
+      if (isConservativeScope && providedFp.length > 0 && providedFp !== expectedFp) {
+        descriptor.errors.push('实际应用名单与已确认的范围不符，请重新确认分流设置。');
+        descriptor.valid = false;
+      }
       if (!isConservativeScope) {
         if (request.scopeExpansionConfirmed !== true) {
           descriptor.errors.push('扩大分流范围超出默认系统浏览器保护范围，必须先经用户明确确认与授权。');
@@ -801,6 +811,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         this.syncRuntimePreferencesFromBridge(rebuildOpId > 0 ? 'before_rebuild_start_core' : 'before_start_core', false);
       }
 
+      // create() awaited OS IPC. Preference sync can invalidate this L3 operation.
+      // A user-initiated connection has no rebuild operation and stays available.
+      if (rebuildOpId > 0 && (this.autoReconnectEnabled === false || !stillValid() || !this.recoveryIntentMatches(myGen))) {
+        await this.destroyAbandonedConnection(localConn, tunFd, myGen, 'after rebuild preference sync', rebuildOpId);
+        return;
+      }
+
       // Step 4C: Stage 2 Mode -> Attach real sing-box core via NAPI + dlopen("libsingbox.so")
       const workDir: string = `${this.context.filesDir}/singbox_work`;
       const cacheDir: string = `${this.context.cacheDir}/singbox_cache`;
@@ -909,8 +926,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       stage2Snap.coreRunning = true;
       stage2Snap.note = readyNote;
       this.saveExtensionSnapshot(stage2Snap);
-      this.reevaluateExtensionPowerPolicy(rebuildOpId > 0 ? 'tunnel_rebuilt' : 'session_started');
-      this.captureAndPersistCoreMetrics(readyNote);
+      const bootReason: string = rebuildOpId > 0 ? 'tunnel_rebuilt' : 'session_started';
+      if (!this.reevaluateExtensionPowerPolicy(bootReason, 0, readyNote)) {
+        this.captureAndPersistCoreMetrics(readyNote, undefined, true);
+      }
       this.publishStateEvent(
         isDryRun ? VPN_EVENT_CODE_CORE_READY : VPN_EVENT_CODE_RUNNING,
         readyNote
@@ -966,6 +985,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       this.appliedTrustedApplications = [];
       this.appliedAcceptIpv6 = false;
       this.ipv6CoverageState = isConfirmedIpv6Unsup ? 'unsupported_by_device' : 'unknown';
+      if (rebuildOpId > 0 && this.recoveryExecutor !== null) {
+        if (errCode === 2203001) {
+          this.recoveryExecutor.onAuthorizationRevoked();
+        } else if (this.isPhysicalNetAvailable === false && destroyOutcome.ok && !isConfirmedIpv6Unsup &&
+                   errCode !== 2200001 && errCode !== 2203002) {
+          // The executor publishes the single OFFLINE_PAUSED decision from the
+          // finally block of the rebuild. A transient FAILED push would start a UI retry.
+          return;
+        }
+      }
       const failSnap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
         ExtensionLifecycleState.ERROR,
         errCode === 2203001 ? Stage1ProbePhase.AUTH_DENIED : Stage1ProbePhase.ERROR,
@@ -1296,6 +1325,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const st: GradedRecoveryStats = this.recoveryExecutor.getStats();
     return {
       episodeId: st.episodeId,
+      pausedRebuildOperationId: st.episodeStage === 'OFFLINE_PAUSED' && this.pausedOfflineRebuildId > 0
+        ? this.pausedOfflineRebuildId : undefined,
       actionId: st.lastCompletedActionId,
       lastRecoveryCompletedAtMs: st.lastRecoveryCompletedAtMs,
       lastRecoveryNetworkEpoch: st.lastRecoveryNetworkEpoch,
@@ -1490,15 +1521,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     triggerReason: string,
     preSampledRaw?: CoreRuntimeMetricsSnapshot | null,
     forceSnapshotWrite: boolean = false
-  ): void {
+  ): boolean {
     if (!this.coreRunning || this.destroying || this.currentTunFd < 0) {
-      return;
+      return false;
     }
     const raw: CoreRuntimeMetricsSnapshot | null = preSampledRaw !== undefined && preSampledRaw !== null
       ? preSampledRaw
       : NativeCoreAdapter.getCoreMetrics();
     if (raw === null) {
-      return;
+      return false;
     }
     const now: number = Date.now();
     const curRx: number = raw.tunRxBytes ?? 0;
@@ -1707,7 +1738,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           'LEVEL_2_CORE_RESTART'
         );
       }
-      return;
+      return false;
     }
 
     // Never let a metrics sync overwrite an active L4 TERMINAL_FAILURE snapshot with ACTIVE / CONNECTED!
@@ -1717,7 +1748,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       if (typeof this.persistReceiptsSnapshotWhenNotRunning === 'function') {
         this.persistReceiptsSnapshotWhenNotRunning(triggerReason);
       }
-      return;
+      return false;
     }
 
     const snap: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
@@ -1731,9 +1762,83 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     snap.coreRunning = true;
     snap.coreMetrics = metrics;
     snap.note = triggerReason;
-    this.saveExtensionSnapshot(snap, forceSnapshotWrite);
+    const saved: boolean = this.saveExtensionSnapshot(snap, forceSnapshotWrite);
     if (triggerReason === 'ui_sync_metrics') {
       this.publishStateEvent(VPN_EVENT_CODE_RUNNING, `metrics_synced:${this.metricsSampleSeq}`);
+    }
+    return saved;
+  }
+
+  // UI STOP is durable before onDestroy is delivered. Read it only at a
+  // recovery boundary. An old extension must never act on a new request.
+  private recoveryIntentMatches(gen: number): boolean {
+    if (gen !== this.activeGeneration || this.destroying || this.bridge === null) {
+      return false;
+    }
+    const ui: UiVpnControlState = this.bridge.loadUiControlState();
+    if (ui.generation === gen && ui.requestId === this.activeRequestId &&
+        ui.desiredAction === DesiredVpnAction.START && ui.authorizationGranted !== false) {
+      return true;
+    }
+    if (this.recoveryExecutor !== null) {
+      if (ui.authorizationGranted === false) {
+        this.recoveryExecutor.onAuthorizationRevoked();
+      } else {
+        this.recoveryExecutor.onUserManualStop();
+      }
+    }
+    return false;
+  }
+
+  // Called once on transition, or on an explicit foreground status request.
+  // Do not keep a periodic timer, refresh old metrics or claim a working tunnel.
+  private persistPausedRebuild(gen: number, operationId: number, notify: boolean): void {
+    if (operationId <= 0 || gen !== this.activeGeneration || this.destroying || this.currentTunFd >= 0 ||
+        this.coreRunning || !this.autoReconnectEnabled || this.bridge === null || this.recoveryExecutor === null ||
+        !PrivacyConsent.isCurrent(this.context, this.activeRequest?.privacyGrant)) {
+      return;
+    }
+    const stats: GradedRecoveryStats = this.recoveryExecutor.getStats();
+    const draining: boolean = !notify && stats.episodeStage === 'RECOVERY_SCHEDULED' &&
+      stats.networkAvailable && this.rebuildingTunnel && this.activeRebuildOpId === operationId;
+    if (stats.generation !== gen || !stats.userDesiresConnected || !stats.authorizationValid ||
+        (stats.episodeStage !== 'OFFLINE_PAUSED' && !draining) || !stats.hasActiveFault || !stats.autoReconnectEnabled) {
+      return;
+    }
+    if (!this.recoveryIntentMatches(gen)) {
+      return;
+    }
+    const prev: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+    if (prev.generation !== gen || prev.requestId !== this.activeRequestId || !prev.extensionAlive ||
+        prev.lifecycleState !== ExtensionLifecycleState.ERROR || prev.lastErrorCode !== 0 ||
+        prev.connectionStateMirror !== ConnectionState.RETRYING ||
+        (prev.rebuildMarker?.operationId !== operationId &&
+         prev.recoverySummary?.pausedRebuildOperationId !== operationId)) {
+      return;
+    }
+    this.pausedOfflineRebuildId = operationId;
+    const paused: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
+      ExtensionLifecycleState.ERROR, Stage1ProbePhase.ERROR, ConnectionState.RETRYING, true);
+    paused.coreMetrics = undefined;
+    paused.rebuildMarker = undefined;
+    paused.previousTunFd = prev.previousTunFd;
+    if (draining) {
+      // The network returned before the expired OS call left. The executor
+      // bounds this wait. Only the original pause may issue the marker once.
+      if (prev.recoverySummary?.pausedRebuildOperationId !== operationId || prev.rebuildMarker !== undefined) {
+        return;
+      }
+      const startedAt: number = Date.now();
+      paused.rebuildMarker = {
+        generation: gen, operationId: operationId, startedAtMs: startedAt,
+        deadlineAtMs: startedAt + TUNNEL_REBUILD_MARKER_TTL_MS
+      };
+      paused.note = '网络已恢复，正在等待旧隧道释放。';
+    } else {
+      paused.note = '网络不可用，等待恢复。';
+    }
+    if (this.bridge.saveExtensionSnapshot(paused, true) && notify) {
+      this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, paused.note);
     }
   }
 
@@ -1745,6 +1850,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       resetOutbound: (reason: string, gen: number): boolean => {
         if (this.destroying || gen !== this.activeGeneration || !this.coreRunning ||
             !PrivacyConsent.isCurrent(this.context, this.activeRequest?.privacyGrant)) {
+          return false;
+        }
+        // A scheduled recovery reset must respect a disabled preference even if the watcher is late.
+        if (typeof this.syncRuntimePreferencesFromBridge === 'function') {
+          this.syncRuntimePreferencesFromBridge('before_l1_outbound_reset', false);
+        }
+        if (this.autoReconnectEnabled === false || !this.recoveryIntentMatches(gen)) {
           return false;
         }
         const activeNetId: number = this.netCoalescer.getStats().activePhysicalNetId;
@@ -1770,11 +1882,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         ) {
           return false;
         }
-        NativeCoreAdapter.stopCore();
-        this.coreRunning = false;
+        // A newer preference may have reached disk during backoff before the watcher fires.
         if (typeof this.syncRuntimePreferencesFromBridge === 'function') {
           this.syncRuntimePreferencesFromBridge('before_l2_core_restart', false);
         }
+        if (this.autoReconnectEnabled === false || !this.recoveryIntentMatches(gen)) {
+          return false;
+        }
+        NativeCoreAdapter.stopCore();
+        this.coreRunning = false;
         const workDir: string = `${this.context.filesDir}/singbox_work`;
         const cacheDir: string = `${this.context.cacheDir}/singbox_cache`;
         const startRes: NativeCoreActionResult = NativeCoreAdapter.startCore(
@@ -1808,11 +1924,23 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         ) {
           return false;
         }
+        // Recheck before persisting an L3 marker or tearing down the running tunnel.
+        if (typeof this.syncRuntimePreferencesFromBridge === 'function') {
+          this.syncRuntimePreferencesFromBridge('before_l3_tunnel_rebuild', false);
+        }
+        if (this.autoReconnectEnabled === false || !this.recoveryIntentMatches(gen)) {
+          return false;
+        }
         const opId: number = operationId ?? 0;
         this.recordEvent('vpn', 'warn', 0, `[ext] GradedRecovery L3 bounded TUN rebuild started opId=${opId} reason=${reason}`);
         this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, `L3 bounded TUN rebuild (${reason})`);
         void this.rebuildTunnelForRecovery(reason, gen, opId);
         return true;
+      },
+      onRebuildPausedOffline: (gen: number, operationId: number): void => {
+        if (this.bridge !== null) {
+          this.persistPausedRebuild(gen, operationId, true);
+        }
       },
       onRecoveryActionCompleted: (tier: string, actionId: number, gen: number): void => {
         if (this.destroying || gen !== this.activeGeneration || !this.coreRunning) {
@@ -1862,6 +1990,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
     this.rebuildingTunnel = true;
+    this.pausedOfflineRebuildId = 0;
     this.activeRebuildOpId = operationId;
     let rebuiltOk: boolean = false;
     try {
@@ -1905,7 +2034,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         this.activeRebuildOpId === operationId &&
         this.recoveryExecutor !== null &&
         this.recoveryExecutor.isTunnelRebuildOperationActive(gen, operationId);
-      if (!stillActiveAfterDestroy) {
+      if (!stillActiveAfterDestroy || !this.recoveryIntentMatches(gen)) {
         this.recordEvent('vpn', 'warn', 0, `[ext] Expired L3 rebuild opId=${operationId} aborted after oldConn.destroy (gen=${gen})`);
         return;
       }
@@ -1931,6 +2060,26 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       if (this.activeRebuildOpId === operationId) {
         this.activeRebuildOpId = 0;
         this.rebuildingTunnel = false;
+        // The bridge marker can outlive cancellation after teardown. Only replace
+        // our own pending marker, never a newer session, teardown or real error.
+        if (!rebuiltOk && !this.destroying && this.activeGeneration === gen &&
+            !this.autoReconnectEnabled && !this.coreRunning && this.currentTunFd < 0 &&
+            this.bridge !== null && this.recoveryExecutor !== null &&
+            this.recoveryExecutor.getStats().userDesiresConnected &&
+            PrivacyConsent.isCurrent(this.context, this.activeRequest?.privacyGrant)) {
+          const prev: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+          if (prev.generation === gen && prev.requestId === this.activeRequestId &&
+              prev.rebuildMarker?.operationId === operationId &&
+              prev.connectionStateMirror === ConnectionState.RETRYING && prev.lastErrorCode === 0) {
+            const cancelled: ExtensionRuntimeSnapshot = this.buildBaseSnapshot(
+              ExtensionLifecycleState.ERROR, Stage1ProbePhase.ERROR, ConnectionState.FAILED, true);
+            cancelled.coreErrorCode = 'ERR_TUN_REBUILD_FAILED';
+            cancelled.lastErrorMessage = '自动重连已关闭，隧道重建已取消。';
+            cancelled.note = cancelled.lastErrorMessage;
+            this.saveExtensionSnapshot(cancelled, true);
+            this.publishStateEvent(VPN_EVENT_CODE_ERROR, cancelled.note);
+          }
+        }
       }
       if (this.recoveryExecutor !== null) {
         this.recoveryExecutor.onTunnelRebuildOutcome(gen, rebuiltOk, reason, operationId);
@@ -2035,9 +2184,14 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
     if (reevaluateAndPersist) {
       const resumedForeground: boolean = !prevUiVisible && this.uiVisibleHint;
-      this.reevaluateExtensionPowerPolicy(resumedForeground ? 'ui_foreground_resume' : triggerReason);
-      if (this.coreRunning) {
-        this.captureAndPersistCoreMetrics(`prefs_applied:rev=${prefs.prefsRevision}`, undefined, true);
+      // The synchronous power sample can acknowledge this revision itself. Keep one
+      // immediate fallback on transient native sampling or file-write failures.
+      const prefsNote: string = `prefs_applied:rev=${prefs.prefsRevision}`;
+      const saved: boolean = this.reevaluateExtensionPowerPolicy(
+        resumedForeground ? 'ui_foreground_resume' : triggerReason, 0, prefsNote
+      );
+      if (this.coreRunning && !saved) {
+        this.captureAndPersistCoreMetrics(prefsNote, undefined, true);
       }
     }
     return true;
@@ -2256,7 +2410,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     snap.dataPlaneAttached = false;
     if (isTerminalL4) {
       snap.lastErrorCode = -2005;
-      snap.coreErrorCode = 'ERR_RECOVERY_TERMINAL_L4';
+      // No original failure snapshot survived. A receipt alone cannot justify starting a backup.
+      snap.coreErrorCode = 'ERR_RECOVERY_CAUSE_UNKNOWN';
       snap.lastErrorMessage = summary !== undefined && summary.lastFailureReason.length > 0
         ? summary.lastFailureReason
         : reason;
@@ -2584,7 +2739,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
 
     if (!this.coreRunning) {
-      if (isCriticalQueue) {
+      if (cmd.action === 'SYNC_METRICS' && this.pausedOfflineRebuildId > 0) {
+        this.persistPausedRebuild(this.activeGeneration, this.pausedOfflineRebuildId, false);
+      } else if (isCriticalQueue) {
         this.recordCommandReceipt(cmd, 'rejected', 'core_not_running');
       }
       return true;
@@ -2742,10 +2899,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.screenOffCooldownPlannedDelayMs = 0;
   }
 
-  private reevaluateExtensionPowerPolicy(triggerReason: string, observationWindowMs: number = 0): void {
+  // True only after a running snapshot was persisted. Callers that need an
+  // acknowledgement can then skip a duplicate native sample and atomic write.
+  private reevaluateExtensionPowerPolicy(
+    triggerReason: string,
+    observationWindowMs: number = 0,
+    snapshotNote: string = ''
+  ): boolean {
     if (this.destroying) {
       this.cancelScreenOffIdleCooldown();
-      return;
+      return false;
     }
     let isScreenActive: boolean = true;
     let sysPowerMode: number = 600;
@@ -2753,7 +2916,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     try {
       isScreenActive = power.isActive();
     } catch (_err) {
-      isScreenActive = true;
+      isScreenActive = this.lastScreenActive;
     }
     try {
       sysPowerMode = Number(power.getPowerMode());
@@ -2773,7 +2936,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       triggerReason === 'ui_foreground_resume';
     if (isScreenOffEdge) {
       isScreenActive = false;
+    } else if (triggerReason === `sys_event:${commonEventManager.Support.COMMON_EVENT_SCREEN_ON}`) {
+      isScreenActive = true;
     }
+    this.lastScreenActive = isScreenActive;
 
     let curRx: number = this.prevObservedRxBytes;
     let curTx: number = this.prevObservedTxBytes;
@@ -2861,10 +3027,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
     if (!this.coreRunning) {
       this.lastEffectivePowerCommand = decision.coreCommandMode;
-      return;
+      return false;
     }
-    if (!modeChanged && !isCoreBootReason && !isWakeEvent) {
-      return;
+    if (!modeChanged && !isCoreBootReason && !isWakeEvent && snapshotNote.length === 0) {
+      return false;
     }
 
     let applyOk: boolean = true;
@@ -2897,9 +3063,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     // Refresh metrics snapshot immediately on state transitions, SCREEN_ON wake, and foreground resume
     // (eliminates 240s post-sleep snapshot staleness while keeping ZERO background polling during sleep!).
     // Reuse sampledRaw when power mode did not change to avoid redundant /proc/self/fd + /proc/net/* scans.
-    this.captureAndPersistCoreMetrics(
-      `power:${decision.scenario}:${decision.coreCommandMode}:${triggerReason}`,
-      appliedPowerUpdate ? null : sampledRaw
+    const saved: boolean = this.captureAndPersistCoreMetrics(
+      snapshotNote.length > 0 ? snapshotNote : `power:${decision.scenario}:${decision.coreCommandMode}:${triggerReason}`,
+      appliedPowerUpdate ? null : sampledRaw,
+      snapshotNote.length > 0
     );
     if (appliedPowerUpdate) {
       this.publishStateEvent(VPN_EVENT_CODE_POWER_APPLIED, `${decision.scenario} (${decision.coreCommandMode})`);
@@ -2908,6 +3075,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     if (decision.scenario === 'SCREEN_OFF_IDLE' && modeChanged && this.bridge !== null) {
       this.bridge.flushPendingEvents();
     }
+    return saved;
   }
 
   private matchesStartWant(want: Want, request: VpnProbeRequest): boolean {
@@ -2932,21 +3100,26 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.unregisterNetworkObserver();
     const seq: number = this.networkObserverSeq;
     const generation: number = this.activeGeneration;
+    let lastLostId: number = 0;
+    let pendingId: number = 0;
+    let pendingSeq: number = 0;
     // unregister is asynchronous. Reject stale events before they can change
     // the shared network epoch, log a fault or touch the replacement tunnel.
     const isCurrent = (): boolean => !this.destroying &&
       seq === this.networkObserverSeq && generation === this.activeGeneration;
     try {
       const conn: connection.NetConnection = connection.createNetConnection();
-      conn.on('netAvailable', (netHandle: connection.NetHandle) => {
-        if (!isCurrent()) {
+      const available = (netHandle: connection.NetHandle, bearers: Array<string>): void => {
+        if (!isCurrent() || bearers.length === 0) {
           return;
         }
-        const bearers: Array<string> = this.readSafeNetBearers(netHandle);
         const digest: SafePropsDigest = bearers.indexOf('VPN') >= 0
           ? { interfaceName: '', dnsSignature: '', routeSignature: '' }
           : this.readSafeNetDigest(netHandle);
         const isDefPhysical: boolean = this.isDefaultPhysicalNet(netHandle.netId);
+        if (netHandle.netId === lastLostId && isDefPhysical && bearers.indexOf('VPN') < 0) {
+          lastLostId = 0;
+        }
         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate(
           'netAvailable',
           netHandle.netId,
@@ -2956,17 +3129,59 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           digest.routeSignature,
           isDefPhysical
         );
+        if (decision.shouldNotifyCore || pendingId === netHandle.netId) {
+          pendingId = 0;
+        }
         this.applyCoalescedNetworkDecision('netAvailable', netHandle.netId, decision);
+      };
+      conn.on('netAvailable', (netHandle: connection.NetHandle) => {
+        if (!isCurrent() || netHandle.netId <= 0) {
+          return;
+        }
+        const bearers: Array<string> = this.readSafeNetBearers(netHandle);
+        if (bearers.length > 0) {
+          available(netHandle, bearers);
+          return;
+        }
+        // A newly created VPN may announce itself before capabilities are ready.
+        // Coalesce this one-shot query. A loss or a superseding event wins.
+        const id: number = netHandle.netId;
+        if (pendingId === id || id === this.netCoalescer.getStats().activePhysicalNetId) {
+          return;
+        }
+        const query: number = ++pendingSeq;
+        pendingId = id;
+        try {
+          connection.getNetCapabilities(netHandle).then((caps: connection.NetCapabilities) => {
+            if (!isCurrent() || pendingSeq !== query || pendingId !== id) {
+              return;
+            }
+            pendingId = 0;
+            available(netHandle, this.mapBearers(caps.bearerTypes));
+          }).catch(() => {
+            if (pendingSeq === query) {
+              pendingId = 0;
+            }
+          });
+        } catch (_err) {
+          pendingId = 0;
+        }
       });
       conn.on('netCapabilitiesChange', (data: connection.NetCapabilityInfo) => {
         if (!isCurrent()) {
           return;
         }
         const bearers: Array<string> = this.mapBearers(data.netCap.bearerTypes);
+        if (bearers.length === 0) {
+          return;
+        }
         const digest: SafePropsDigest = bearers.indexOf('VPN') >= 0
           ? { interfaceName: '', dnsSignature: '', routeSignature: '' }
           : this.readSafeNetDigest(data.netHandle);
-        const isDefPhysical: boolean = this.isDefaultPhysicalNet(data.netHandle.netId);
+        const isDefPhysical: boolean = this.isDefaultPhysicalNet(data.netHandle.netId, data.netHandle.netId === lastLostId);
+        if (isDefPhysical && data.netHandle.netId === lastLostId && bearers.indexOf('VPN') < 0) {
+          lastLostId = 0;
+        }
         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate(
           'netCapabilitiesChange',
           data.netHandle.netId,
@@ -2976,6 +3191,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           digest.routeSignature,
           isDefPhysical
         );
+        if (decision.shouldNotifyCore || pendingId === data.netHandle.netId) {
+          pendingId = 0;
+        }
         this.applyCoalescedNetworkDecision('netCapabilitiesChange', data.netHandle.netId, decision);
       });
       try {
@@ -2988,11 +3206,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
             return;
           }
           const bearers: Array<string> = this.readSafeNetBearers(data.netHandle);
-          if (bearers.indexOf('VPN') >= 0) {
+          if (bearers.indexOf('VPN') >= 0 ||
+              (bearers.length === 0 && data.netHandle.netId !== this.netCoalescer.getStats().activePhysicalNetId)) {
             return;
           }
           const digest: SafePropsDigest = this.extractSafePropsDigest(data.connectionProperties);
-          const isDefPhysical: boolean = this.isDefaultPhysicalNet(data.netHandle.netId);
+          const isDefPhysical: boolean = this.isDefaultPhysicalNet(data.netHandle.netId, data.netHandle.netId === lastLostId);
+          if (isDefPhysical && data.netHandle.netId === lastLostId) {
+            lastLostId = 0;
+          }
           const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate(
             'netConnectionPropertiesChange',
             data.netHandle.netId,
@@ -3002,6 +3224,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
             digest.routeSignature,
             isDefPhysical
           );
+          if (decision.shouldNotifyCore || pendingId === data.netHandle.netId) {
+            pendingId = 0;
+          }
           this.applyCoalescedNetworkDecision('netConnectionPropertiesChange', data.netHandle.netId, decision);
         });
       } catch (_err) {
@@ -3011,6 +3236,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         if (!isCurrent()) {
           return;
         }
+        // An earlier netAvailable can have been correctly filtered as secondary.
+        // If it is now the default, hand off directly even if no more events arrive.
+        lastLostId = netHandle.netId;
+        if (pendingId === lastLostId) {
+          pendingId = 0;
+        }
+        if (this.adoptNewPhysicalDefault(netHandle.netId)) {
+          pendingId = 0;
+          return;
+        }
         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate('netLost', netHandle.netId, [], '', '', '');
         this.applyCoalescedNetworkDecision('netLost', netHandle.netId, decision);
       });
@@ -3018,6 +3253,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         if (!isCurrent()) {
           return;
         }
+        pendingId = 0;
         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate('netUnavailable', 0, [], '', '', '');
         this.applyCoalescedNetworkDecision('netUnavailable', 0, decision);
       });
@@ -3035,22 +3271,63 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
   }
 
-  private isDefaultPhysicalNet(candidateNetId: number): boolean {
+  private adoptNewPhysicalDefault(lostId: number): boolean {
+    if (lostId <= 0 || !this.isPhysicalNetAvailable) {
+      return false;
+    }
+    const activeId: number = this.netCoalescer.getStats().activePhysicalNetId;
+    if (activeId > 0 && activeId !== lostId) {
+      return false;
+    }
+    let handle: connection.NetHandle;
+    try {
+      handle = connection.getDefaultNetSync();
+    } catch (_err) {
+      return false;
+    }
+    if (handle.netId <= 0 || handle.netId === lostId) {
+      return false;
+    }
+    const bearers: Array<string> = this.readSafeNetBearers(handle);
+    if (bearers.indexOf('VPN') >= 0 ||
+        (bearers.indexOf('WIFI') < 0 && bearers.indexOf('CELLULAR') < 0 && bearers.indexOf('ETHERNET') < 0)) {
+      return false;
+    }
+    const digest: SafePropsDigest = this.readSafeNetDigest(handle);
+    const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate(
+      'netAvailable', handle.netId, bearers, digest.dnsSignature, digest.interfaceName, digest.routeSignature, true
+    );
+    if (!decision.shouldNotifyCore || !decision.effectiveAvailable) {
+      return false;
+    }
+    this.applyCoalescedNetworkDecision('netAvailable', handle.netId, decision);
+    return true;
+  }
+
+  private isDefaultPhysicalNet(candidateNetId: number, lostMetadata: boolean = false): boolean {
     if (candidateNetId <= 0) {
       return false;
     }
     try {
       const defNet: connection.NetHandle = connection.getDefaultNetSync();
+      // Late properties for a lost network require fresh proof. A new
+      // netAvailable is sufficient even when the system default is the VPN.
+      if (lostMetadata) {
+        return defNet.netId === candidateNetId;
+      }
       if (defNet.netId <= 0) {
+        return true;
+      }
+      if (defNet.netId === candidateNetId) {
         return true;
       }
       const defBearers: Array<string> = this.readSafeNetBearers(defNet);
       if (defBearers.indexOf('VPN') >= 0) {
         return true;
       }
-      return defNet.netId === candidateNetId;
+      return false;
     } catch (_err) {
-      return true;
+      return !lostMetadata;
     }
   }
 
@@ -3075,7 +3352,12 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     if (decision.changeKind === 'OFFLINE') {
       this.isPhysicalNetAvailable = false;
       if (this.recoveryExecutor !== null) {
+        const rePause: boolean = this.pausedOfflineRebuildId > 0 &&
+          this.recoveryExecutor.getStats().episodeStage === 'RECOVERY_SCHEDULED';
         this.recoveryExecutor.setNetworkAvailable(false, decision.networkEpoch);
+        if (rePause) {
+          this.persistPausedRebuild(this.activeGeneration, this.pausedOfflineRebuildId, true);
+        }
       }
     } else if (decision.changeKind === 'RESTORED' || decision.changeKind === 'HARD_SWITCH') {
       this.isPhysicalNetAvailable = true;
@@ -3266,14 +3548,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
   }
 
-  private saveExtensionSnapshot(snapshot: ExtensionRuntimeSnapshot, forceWrite: boolean = false): void {
-    if (this.bridge !== null) {
-      if (forceWrite) {
-        this.bridge.saveExtensionSnapshot(snapshot, true);
-      } else {
-        this.bridge.saveExtensionSnapshot(snapshot);
-      }
+  private saveExtensionSnapshot(snapshot: ExtensionRuntimeSnapshot, forceWrite: boolean = false): boolean {
+    if (this.bridge === null) {
+      return false;
     }
+    return forceWrite ? this.bridge.saveExtensionSnapshot(snapshot, true) : this.bridge.saveExtensionSnapshot(snapshot);
   }
 
   private publishStateEvent(code: number, note: string): void {

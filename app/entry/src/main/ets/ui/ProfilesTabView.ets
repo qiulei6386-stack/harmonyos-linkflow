@@ -711,7 +711,8 @@ export struct ProfilesTabView {
     if (state.effectiveStatus === 'verified_failed') {
       return this.t().profilesLatencyUnreachable;
     }
-    return this.t().profilesLatencyUnknown;
+    // UDP nodes have no port result to show; without a real-channel result they are simply not verified.
+    return state.tcpNotApplicable === true ? this.t().profilesLatencyNotVerified : this.t().profilesLatencyUnknown;
   }
 
   private formatNodeLatencySecondary(item: StoredProfileMeta): string {
@@ -746,6 +747,9 @@ export struct ProfilesTabView {
       return state.latestCheckedAtMs > 0
         ? `${this.t().profilesLatencyLegacyReviewSub} · ${this.formatLatencyCheckedTime(state.latestCheckedAtMs)}`
         : this.t().profilesLatencyLegacyReviewSub;
+    }
+    if (state.tcpNotApplicable === true) {
+      return this.t().profilesLatencyNeedsConnectSub;
     }
     return this.formatLatencyCheckedTime(state.latestCheckedAtMs);
   }

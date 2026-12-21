@@ -20,6 +20,7 @@ import type {
   NetworkEventRecord,
   PowerSnapshot,
   ProbeEvent,
+  UiRuntimeCommand,
   UiVpnControlState,
   VpnProbeRequest,
   VpnProbeSnapshot
@@ -44,6 +45,7 @@ export class SystemProbeService {
   private vpnObserver: vpnExtension.VpnObserver | null = null;
   private authCallbackRegistered: boolean = false;
   private netConn: connection.NetConnection | null = null;
+  private networkMonitorSeq: number = 0;
   private extEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
   private extSubSeq: number = 0;
   private powerEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
@@ -59,6 +61,8 @@ export class SystemProbeService {
   private lastOsVpnCheckGen: number = 0;
   private inFlightOsCheckKey: string = '';
   private inFlightOsCheckPromise: Promise<SystemVpnActiveCheck> | null = null;
+  private pauseCheckKey: string = '';
+  private pauseCheckPromise: Promise<number> | null = null;
   private uiEventSeq: number = 0;
   private onNetworkEventHook: ((eventType: string, netId: number, bearers: Array<string>) => void) | null = null;
 
@@ -203,6 +207,68 @@ export class SystemProbeService {
     return this.bridge.loadReconciledSnapshot(effectiveOsCheck);
   }
 
+  private currentPauseSession(ui: UiVpnControlState, ext: ExtensionRuntimeSnapshot): boolean {
+    return !this.disposed && ui.desiredAction === DesiredVpnAction.START && !ui.stopConfirmedBySystem &&
+      ui.phase !== Stage1ProbePhase.AUTH_DENIED && ui.phase !== Stage1ProbePhase.STOPPING &&
+      ui.phase !== Stage1ProbePhase.ERROR && ui.generation === ext.generation && ui.requestId === ext.requestId &&
+      this.sessionGeneration <= ui.generation && PrivacyConsent.isCurrent(this.context, this.privacyGrant);
+  }
+
+  private authorizedPause(ui: UiVpnControlState): boolean {
+    const prefs = this.bridge.loadRuntimePreferences();
+    return ui.authorizationGranted === true && (prefs === null || prefs.generation < ui.generation ||
+      (prefs.generation === ui.generation && prefs.autoReconnectEnabled));
+  }
+
+  // One foreground challenge, never a heartbeat. A metrics command lives outside the critical
+  // FIFO. Keep the current UI identity and any pending visibility hint when coalescing it.
+  private async checkPausedExtension(ext: ExtensionRuntimeSnapshot): Promise<number> {
+    const key: string = `${ext.generation}|${ext.requestId}|${ext.recoverySummary?.pausedRebuildOperationId}`;
+    if (this.pauseCheckPromise !== null && this.pauseCheckKey === key) {
+      return this.pauseCheckPromise;
+    }
+    const previous: UiRuntimeCommand | null = this.bridge.loadUiRuntimeCommand();
+    const queue = this.bridge.loadCriticalCommandQueue();
+    if (queue.generation > ext.generation || (previous !== null && previous.generation > ext.generation)) {
+      return -1;
+    }
+    if (previous !== null && previous.action !== 'SYNC_METRICS') {
+      return 0;
+    }
+    const handled: number = ext.lastHandledCmdSeq ?? 0;
+    let floor: number = Math.max(handled, previous?.seq ?? 0);
+    let pendingVisibility: boolean | undefined = previous !== null && previous.generation === ext.generation &&
+      previous.seq > handled ? previous.uiVisible : undefined;
+    for (let i = 0; i < queue.entries.length; i++) {
+      const queued: UiRuntimeCommand = queue.entries[i];
+      floor = Math.max(floor, queued.seq);
+      if (queued.generation === ext.generation && queued.action === 'UPDATE_POWER_MODE' &&
+        queued.uiVisible !== undefined && queued.seq > (previous?.seq ?? 0)) {
+        pendingVisibility = undefined;
+      }
+    }
+    const command: UiRuntimeCommand = {
+      generation: ext.generation, seq: floor + 1, action: 'SYNC_METRICS', updatedAtMs: Date.now(),
+      uiVisible: pendingVisibility
+    };
+    if (!this.bridge.saveUiRuntimeCommandDetailed(command).ok) {
+      return 0;
+    }
+    const wait: Promise<number> = new Promise<number>((resolve: (value: number) => void) => {
+      setTimeout(() => { resolve(command.seq); }, 750);
+    });
+    this.pauseCheckKey = key;
+    this.pauseCheckPromise = wait;
+    try {
+      return await wait;
+    } finally {
+      if (this.pauseCheckPromise === wait) {
+        this.pauseCheckPromise = null;
+        this.pauseCheckKey = '';
+      }
+    }
+  }
+
   public async refreshSnapshotWithSystemCheck(): Promise<VpnProbeSnapshot> {
     const current: VpnProbeSnapshot = this.readSnapshot();
     const uiControl: UiVpnControlState = this.bridge.loadUiControlState();
@@ -254,8 +320,8 @@ export class SystemProbeService {
         }
       }
 
-      const latestUi: UiVpnControlState = this.bridge.loadUiControlState();
-      const latestExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+      let latestUi: UiVpnControlState = this.bridge.loadUiControlState();
+      let latestExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
       const uiSessionReplaced: boolean =
         latestUi.generation !== checkGen ||
         latestUi.desiredAction !== checkAction ||
@@ -297,10 +363,42 @@ export class SystemProbeService {
         return this.readSnapshot();
       }
 
-      // L3 replaces the TUN without changing generation. A negative sample taken between
-      // destroy and create cannot describe the replacement or authorize clearing its snapshot.
-      if (
+      // NO_VPN is expected while an offline L3 waits with no TUN. A stale disk record alone
+      // cannot earn another window: require a new, same-operation metrics receipt.
+      let abandonedPause: boolean = false;
+      const paused: boolean = latestExt.recoverySummary?.episodeStage === 'OFFLINE_PAUSED' &&
+        VpnStateReconciler.isPausedOfflineRebuild(latestExt);
+      if (osCheck === SystemVpnActiveCheck.NO_VPN && paused && latestUi.desiredAction === DesiredVpnAction.START) {
+        if (!this.currentPauseSession(latestUi, latestExt)) {
+          return this.readSnapshot();
+        }
+        const now: number = Date.now();
+        let live: boolean = this.authorizedPause(latestUi);
+        if (live && !VpnStateReconciler.isSameGenerationRebuildInFlight(latestExt, now)) {
+          const opId: number = latestExt.recoverySummary?.pausedRebuildOperationId ?? 0;
+          const uiStamp: number = latestUi.updatedAtMs;
+          const expected: number = await this.checkPausedExtension(latestExt);
+          latestUi = this.bridge.loadUiControlState();
+          latestExt = this.bridge.loadExtensionSnapshot();
+          if (expected < 0 || latestUi.generation !== checkGen || latestUi.requestId !== checkReqId ||
+            latestUi.updatedAtMs !== uiStamp || !this.currentPauseSession(latestUi, latestExt) ||
+            !this.authorizedPause(latestUi) ||
+            !VpnStateReconciler.isPausedOfflineRebuild(latestExt) ||
+            latestExt.recoverySummary?.pausedRebuildOperationId !== opId) {
+            return this.readSnapshot();
+          }
+          live = expected > 0 && latestExt.updatedAtMs >= now &&
+            latestExt.lastHandledCmdAction === 'SYNC_METRICS' && (latestExt.lastHandledCmdSeq ?? 0) >= expected &&
+            VpnStateReconciler.isSameGenerationRebuildInFlight(latestExt, Date.now());
+        }
+        if (live) {
+          osCheck = SystemVpnActiveCheck.UNAVAILABLE;
+        } else {
+          abandonedPause = true;
+        }
+      } else if (
         osCheck === SystemVpnActiveCheck.NO_VPN &&
+        !paused &&
         latestUi.desiredAction !== DesiredVpnAction.STOP &&
         VpnStateReconciler.isSameGenerationRebuildInFlight(latestExt, Date.now())
       ) {
@@ -417,7 +515,7 @@ export class SystemProbeService {
           latestUi.desiredAction === DesiredVpnAction.START &&
           (latestUi.phase === Stage1ProbePhase.TUN_PROBE_ACTIVE ||
             latestUi.connectionStateMirror === ConnectionState.CONNECTED);
-        if (!sameSessionConfigMissingReclaim && (claimsAlreadyActiveTunnel || staleAbandonedTeardown || staleAbandonedStartup || staleAbandonedUiControl)) {
+        if (!sameSessionConfigMissingReclaim && (abandonedPause || claimsAlreadyActiveTunnel || staleAbandonedTeardown || staleAbandonedStartup || staleAbandonedUiControl)) {
           const settledGen: number = Math.max(latestUi.generation, latestExt.generation);
           const prevFd: number = latestExt.previousTunFd >= 0
             ? latestExt.previousTunFd
@@ -1361,12 +1459,57 @@ export class SystemProbeService {
   }
 
   public startNetworkMonitor(): void {
-    if (this.netConn !== null) {
+    if (this.disposed || this.netConn !== null) {
       return;
     }
+    const seq: number = ++this.networkMonitorSeq;
+    let observed: boolean = false;
+    let activeId: number = 0;
+    let lastLostId: number = 0;
+    let pendingId: number = 0;
+    let pendingSeq: number = 0;
+    const current = (): boolean => !this.disposed && seq === this.networkMonitorSeq;
+    const acceptPhysical = (id: number, bearers: Array<string>, capabilitiesOnly: boolean): boolean => {
+      if (id === pendingId && bearers.length > 0) {
+        pendingId = 0;
+      }
+      if (id <= 0 || bearers.length === 0 || bearers.indexOf('VPN') >= 0) {
+        return false;
+      }
+      // A secondary network may report capabilities while the default is unchanged.
+      // Only query the system for a different candidate, never for a repeated signal.
+      if (id !== activeId) {
+        try {
+          const primary: connection.NetHandle = connection.getDefaultNetSync();
+          // After an explicit netLost, delayed metadata alone is not proof that
+          // this network exists again when only a VPN (or no default) is visible.
+          if (capabilitiesOnly && id === lastLostId && primary.netId !== id) {
+            return false;
+          }
+          if (primary.netId > 0 && primary.netId !== id) {
+            const types: Array<string> = this.mapBearers(connection.getNetCapabilitiesSync(primary).bearerTypes);
+            if (types.indexOf('VPN') < 0) {
+              return false;
+            }
+          }
+        } catch (_err) {
+          // A default may be unavailable during handoff. Follow the live callback.
+        }
+      }
+      observed = true;
+      pendingId = 0;
+      activeId = id;
+      if (id === lastLostId) {
+        lastLostId = 0;
+      }
+      return true;
+    };
     try {
       const conn: connection.NetConnection = connection.createNetConnection();
       conn.on('netAvailable', (netHandle: connection.NetHandle) => {
+        if (!current()) {
+          return;
+        }
         let bearers: Array<string> = [];
         try {
           const caps: connection.NetCapabilities = connection.getNetCapabilitiesSync(netHandle);
@@ -1374,37 +1517,119 @@ export class SystemProbeService {
         } catch (_err) {
           bearers = [];
         }
-        const detail: string = bearers.length > 0
-          ? `bearers=${bearers.join(',')}`
-          : 'Default physical/active net available';
-        this.recordUiNetworkEvent('netAvailable', netHandle.netId, bearers, detail);
+        if (bearers.length === 0) {
+          // An unknown default may be our VPN. Never resume retries just from
+          // its ID. Try once, ignoring results superseded by a newer event.
+          const id: number = netHandle.netId;
+          if (id <= 0 || id === pendingId || id === activeId) {
+            return;
+          }
+          pendingId = id;
+          const query: number = ++pendingSeq;
+          try {
+            connection.getNetCapabilities(netHandle).then((caps: connection.NetCapabilities) => {
+              if (!current() || query !== pendingSeq || id !== pendingId) {
+                return;
+              }
+              pendingId = 0;
+              const types: Array<string> = this.mapBearers(caps.bearerTypes);
+              if (acceptPhysical(id, types, false)) {
+                this.recordUiNetworkEvent('netAvailable', id, types, `bearers=${types.join(',')}`);
+              }
+            }).catch(() => {
+              if (query === pendingSeq) {
+                pendingId = 0;
+              }
+            });
+          } catch (_err) {
+            pendingId = 0;
+          }
+          return;
+        }
+        if (!acceptPhysical(netHandle.netId, bearers, false)) {
+          return;
+        }
+        this.recordUiNetworkEvent('netAvailable', netHandle.netId, bearers, `bearers=${bearers.join(',')}`);
       });
       conn.on('netCapabilitiesChange', (info: connection.NetCapabilityInfo) => {
+        if (!current()) {
+          return;
+        }
         const bearers: Array<string> = this.mapBearers(info.netCap.bearerTypes);
+        if (!acceptPhysical(info.netHandle.netId, bearers, true)) {
+          return;
+        }
         this.recordUiNetworkEvent('netCapabilitiesChange', info.netHandle.netId, bearers, `bearers=${bearers.join(',')}`);
       });
       conn.on('netLost', (netHandle: connection.NetHandle) => {
+        if (netHandle.netId === pendingId) {
+          pendingId = 0;
+        }
+        if (!current() || (activeId > 0 && netHandle.netId > 0 && netHandle.netId !== activeId)) {
+          return;
+        }
+        // Available(B) can precede promotion of B to default. The system may
+        // report only lost(A) afterwards. Adopt a confirmed physical successor
+        // before announcing an outage, including while the initial read is pending.
+        lastLostId = netHandle.netId;
+        if (netHandle.netId > 0) {
+          try {
+            const primary: connection.NetHandle = connection.getDefaultNetSync();
+            if (primary.netId > 0 && primary.netId !== netHandle.netId) {
+              const types: Array<string> = this.mapBearers(connection.getNetCapabilitiesSync(primary).bearerTypes);
+              if (types.indexOf('VPN') < 0 &&
+                  (types.indexOf('WIFI') >= 0 || types.indexOf('CELLULAR') >= 0 || types.indexOf('ETHERNET') >= 0)) {
+                observed = true;
+                pendingId = 0;
+                activeId = primary.netId;
+                this.recordUiNetworkEvent('netAvailable', activeId, types, `bearers=${types.join(',')}`);
+                return;
+              }
+            }
+          } catch (_err) {
+            // Never infer a replacement from an unavailable or unknown default.
+          }
+        }
+        observed = true;
+        activeId = 0;
         this.recordUiNetworkEvent('netLost', netHandle.netId, [], 'Network lost');
       });
       conn.on('netUnavailable', () => {
+        if (!current()) {
+          return;
+        }
+        observed = true;
+        activeId = 0;
+        pendingId = 0;
         this.recordUiNetworkEvent('netUnavailable', 0, [], 'Network unavailable');
       });
+      this.netConn = conn;
       conn.register((err: BusinessError) => {
+        if (!current()) {
+          return;
+        }
         if (err) {
+          this.stopNetworkMonitor();
           this.appendUiEvent('network', 'warn', err.code ?? -1, `UI NetConnection.register failed code=${err.code}`);
         } else {
           this.appendUiEvent('network', 'info', 0, 'UI NetConnection registered');
         }
       });
-      this.netConn = conn;
-      this.sampleCurrentDefaultNet();
+      if (current() && !observed) {
+        this.sampleCurrentDefaultNet((): boolean => current() && !observed);
+      }
     } catch (err) {
+      if (!current()) {
+        return;
+      }
+      this.stopNetworkMonitor();
       const error: BusinessError = err as BusinessError;
       this.appendUiEvent('network', 'error', error.code ?? -1, `startNetworkMonitor error: ${error.message ?? ''}`);
     }
   }
 
   public stopNetworkMonitor(): void {
+    this.networkMonitorSeq += 1;
     if (this.netConn === null) {
       return;
     }
@@ -1444,6 +1669,12 @@ export class SystemProbeService {
           }
           const evName: string = data?.event ?? 'unknown';
           const snap: PowerSnapshot = this.samplePowerAndDevice();
+          // The synchronous query can lag the screen event. Honor both edges even on query failure.
+          if (evName === commonEventManager.Support.COMMON_EVENT_SCREEN_OFF) {
+            snap.isScreenActive = false;
+          } else if (evName === commonEventManager.Support.COMMON_EVENT_SCREEN_ON) {
+            snap.isScreenActive = true;
+          }
           this.appendUiEvent('power', 'info', 0, `[ui] system power/thermal event=${evName} mode=${snap.powerModeLabel} thermal=${SystemDiagnosticsParser.labelThermalLevel(snap.thermalLevel ?? -1)}`);
           onPowerChange(snap);
         });
@@ -1457,7 +1688,7 @@ export class SystemProbeService {
 
     try {
       thermal.registerThermalLevelCallback((level: thermal.ThermalLevel) => {
-        if (this.disposed) {
+        if (this.disposed || mySeq !== this.powerSubSeq) {
           return;
         }
         const snap: PowerSnapshot = this.samplePowerAndDevice();
@@ -1514,10 +1745,16 @@ export class SystemProbeService {
 
     try {
       pMode = power.getPowerMode();
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      this.appendUiEvent('power', 'warn', error.code ?? -1, 'power.getPowerMode failed');
+    }
+    try {
       active = power.isActive();
     } catch (err) {
       const error: BusinessError = err as BusinessError;
-      this.appendUiEvent('power', 'warn', error.code ?? -1, 'power.getPowerMode/isActive failed');
+      active = this.lastPowerSnapshot === null ? true : this.lastPowerSnapshot.isScreenActive;
+      this.appendUiEvent('power', 'warn', error.code ?? -1, 'power.isActive failed');
     }
 
     try {
@@ -1602,7 +1839,7 @@ export class SystemProbeService {
     }
   }
 
-  private sampleCurrentDefaultNet(): void {
+  private sampleCurrentDefaultNet(isCurrent: () => boolean): void {
     try {
       const handle: connection.NetHandle = connection.getDefaultNetSync();
       if (handle.netId === 0) {
@@ -1610,9 +1847,15 @@ export class SystemProbeService {
         return;
       }
       connection.getNetCapabilities(handle).then((caps: connection.NetCapabilities) => {
+        if (!isCurrent()) {
+          return;
+        }
         const bearers: Array<string> = this.mapBearers(caps.bearerTypes);
         this.recordUiNetworkEvent('initial_default_net', handle.netId, bearers, `Initial default bearers=${bearers.join(',')}`);
       }).catch((err: BusinessError) => {
+        if (!isCurrent()) {
+          return;
+        }
         this.appendUiEvent('network', 'warn', err.code ?? -1, `getNetCapabilities err=${err.code ?? -1}`);
       });
     } catch (err) {
@@ -1627,6 +1870,15 @@ export class SystemProbeService {
     bearers: Array<string>,
     detail: string
   ): void {
+    // Keep forwarding to the coalescer so that a new observer or a fresh controller
+    // still sees the first edge. Only suppress duplicate diagnostic I/O.
+    const last: NetworkEventRecord | undefined = this.networkEvents[this.networkEvents.length - 1];
+    if (last !== undefined && last.netId === netId && last.eventType === eventType && last.detail === detail) {
+      if (this.onNetworkEventHook !== null) {
+        this.onNetworkEventHook(eventType, netId, bearers);
+      }
+      return;
+    }
     const rec: NetworkEventRecord = {
       timestampMs: Date.now(),
       source: 'ui',

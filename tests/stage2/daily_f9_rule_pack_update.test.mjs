@@ -350,6 +350,8 @@ describe('Daily feature 9: independent rule pack update', () => {
       ['duplicate_service', filesWith({ serviceGroupsJson: withServices((d) => { d.groups[1].services.push({ ...d.groups[0].services[0] }); }) })],
       ['broad_suffix', filesWith({ serviceGroupsJson: withServices((d) => { d.groups[0].services[0].domainSuffixes.push('net'); }) })],
       // A second rule entry would be read by sing-box but not by the route predictor.
+      ['rules_layout', filesWith({ cnDomainsJson: withDomains((d) => { d.rules[0].domain_keyword = ['extra']; }) })],
+      ['rules_layout', filesWith({ cnIpJson: withIps((d) => { d.rules[0].invert = true; }) })],
       ['rules_layout', filesWith({ cnIpJson: withIps((d) => { d.rules.push({ ip_cidr: ['1.0.1.0/24'] }); }) })]
     ];
     for (const [detail, files] of cases) {

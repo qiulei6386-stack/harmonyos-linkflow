@@ -162,3 +162,27 @@ test('a running session with unapplied edits shows the verified scope, not the s
   x.scopeSyncStatus.hasReceipt=false;
   assert.equal(x.smartSwitchOn(),false);
 });
+
+test('cold reattach shows the received application scope without relying on the node predictor',()=>{
+  const {x,draft}=fixture(true);
+  x.connectionState=state.CONNECTED;
+  const live={active:true,appliedSplitMode:modes.ALLOW_LIST, appliedRoutingPolicy:'overseas_proxy',
+    appliedTrustedApplications:three.slice().reverse(),appliedSplitCount:3,appliedScopeFingerprint:'running'};
+  x.scopeSyncStatus={isSessionActive:true,hasReceipt:true,hasPendingChanges:true,activeFingerprint:'running',activeReceipt:live};
+  x.activeRouteScope=null;
+  assert.equal(x.smartSwitchOn(),true);
+  x.activeRouteScope={mode:modes.ALLOW_LIST,routingPolicy:'overseas_proxy',trustedApplications:three};
+  for(const change of [{appliedSplitCount:1},{appliedTrustedApplications:three.slice(0,1)},
+    {appliedRoutingPolicy:'global_proxy'}, {appliedSplitMode:modes.ALL_APPS}, {active:false}]) {
+    x.scopeSyncStatus.activeReceipt={...live,...change};
+    assert.equal(x.smartSwitchOn(),false,JSON.stringify(change));
+  }
+  x.splitMode=modes.ALLOW_LIST;
+  draft.trustedApplications=three;
+  x.scopeSyncStatus={isSessionActive:false,hasReceipt:false,hasPendingChanges:false};
+  assert.equal(x.smartSwitchOn(),false,'a connected session with no receipt cannot use the draft');
+  x.connectionState=state.DISCONNECTED;
+  assert.equal(x.smartSwitchOn(),true,'when disconnected the saved choice remains visible');
+  x.isVerifyingConnection=true;
+  assert.equal(x.smartSwitchOn(),false);
+});
