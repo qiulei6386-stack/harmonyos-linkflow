@@ -1,0 +1,123 @@
+{
+  "build": "c886b0ee32380d89c4cc8ff75a0dccb4afffe3a5",
+  "screen_off_active": {
+    "sing": [
+      {
+        "core": "sing",
+        "elapsed_ms": 10000,
+        "armed": true,
+        "generation_delta": 0,
+        "mode": "screen_off_active",
+        "same_tun": true,
+        "protect_calls": 0
+      },
+      {
+        "core": "sing",
+        "elapsed_ms": 22002,
+        "armed": false,
+        "generation_delta": 1,
+        "mode": "screen_off",
+        "same_tun": true,
+        "protect_calls": 0
+      },
+      {
+        "core": "sing",
+        "elapsed_ms": 42002,
+        "armed": false,
+        "generation_delta": 1,
+        "mode": "screen_off",
+        "same_tun": true,
+        "protect_calls": 0
+      }
+    ],
+    "mini": [
+      {
+        "core": "mini",
+        "elapsed_ms": 10001,
+        "armed": true,
+        "generation_delta": 0,
+        "mode": "screen_off_active",
+        "same_tun": true,
+        "protect_calls": 0
+      },
+      {
+        "core": "mini",
+        "elapsed_ms": 22000,
+        "armed": false,
+        "generation_delta": 1,
+        "mode": "screen_off",
+        "same_tun": true,
+        "protect_calls": 0
+      },
+      {
+        "core": "mini",
+        "elapsed_ms": 42001,
+        "armed": false,
+        "generation_delta": 1,
+        "mode": "screen_off",
+        "same_tun": true,
+        "protect_calls": 0
+      }
+    ]
+  },
+  "power_save": {
+    "sing": [
+      {
+        "core": "sing",
+        "elapsed_ms": 10000,
+        "armed": false,
+        "generation_delta": 0,
+        "mode": "power_save",
+        "same_tun": true,
+        "protect_calls": 0
+      },
+      {
+        "core": "sing",
+        "elapsed_ms": 22001,
+        "armed": false,
+        "generation_delta": 0,
+        "mode": "power_save",
+        "same_tun": true,
+        "protect_calls": 0
+      },
+      {
+        "core": "sing",
+        "elapsed_ms": 42000,
+        "armed": false,
+        "generation_delta": 0,
+        "mode": "power_save",
+        "same_tun": true,
+        "protect_calls": 0
+      }
+    ],
+    "mini": [
+      {
+        "core": "mini",
+        "elapsed_ms": 10002,
+        "armed": false,
+        "generation_delta": 0,
+        "mode": "power_save",
+        "same_tun": true,
+        "protect_calls": 0
+      },
+      {
+        "core": "mini",
+        "elapsed_ms": 22001,
+        "armed": false,
+        "generation_delta": 0,
+        "mode": "power_save",
+        "same_tun": true,
+        "protect_calls": 0
+      },
+      {
+        "core": "mini",
+        "elapsed_ms": 42000,
+        "armed": false,
+        "generation_delta": 0,
+        "mode": "power_save",
+        "same_tun": true,
+        "protect_calls": 0
+      }
+    ]
+  }
+}

@@ -16,7 +16,11 @@ LinkFlow 使用 ArkTS、ArkUI 和 `sing-box v1.14.9`，面向 HarmonyOS 7.0（AP
 
 **12 月 21 日双内核真机对照** · [实测报告](tests/stage2/2026-12-21-dual-core/Report.md) · [367 条脱敏记录、完整补丁与复算方法](tests/stage2/2026-12-21-dual-core/README.md) · [后续离线验证](tests/stage2/2026-12-21-dual-core/Followup.md)
 
-仅接管华为浏览器，两个内核各 6 次 Wi-Fi 恢复均成功。候选 mini-box 锁屏后扩展和隧道消失，保活未通过。尚缺同条件 sing-box 锁屏对照和拔电数据，默认内核仍为 sing-box。
+仅接管华为浏览器，两个内核各 6 次 Wi-Fi 恢复均成功。候选 mini-box 锁屏后扩展和隧道消失，保活未通过。当晚缺少同条件的 sing-box 锁屏样本。
+
+**12 月 22 日双内核锁屏复测** · [真机报告](tests/stage2/2026-12-22-dual-core/Report.md) · [95 条脱敏记录及完整源码补丁](tests/stage2/2026-12-22-dual-core/README.md) · [验证记录](tests/stage2/2026-12-22-dual-core/Validation.md)
+
+本次 sing-box 锁屏 300 秒，唤醒后首个请求成功。mini-box 到第 248 秒仍有原进程和隧道，未复现前一晚的退出。mini-box 唤醒联网、长时保活和拔电耗电仍待验证。默认内核仍为 sing-box。
 
 ## 主要功能
 

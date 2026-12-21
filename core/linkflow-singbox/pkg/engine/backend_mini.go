@@ -484,7 +484,9 @@ func (m *miniInstance) emit(plane *miniPlane, packet []byte) error {
 		if !m.alive.Load() || plane != m.stack.Load() {
 			return nil
 		}
-		if IsTransientTunError(err) {
+		// A packet rejected for its size says nothing about the health of
+		// the TUN. Drop only that packet, without retrying or bypassing policy.
+		if errors.Is(err, syscall.EMSGSIZE) || IsTransientTunError(err) {
 			m.rxDrops.Add(1)
 			return nil
 		}

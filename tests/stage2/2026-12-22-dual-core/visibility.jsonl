@@ -1,0 +1,6 @@
+{"state":"CONNECTED","allowBackgroundRun":true,"stops":0,"commands":["UPDATE_POWER_MODE","UPDATE_POWER_MODE","UPDATE_POWER_MODE"],"decision":{"powerMode":"screen_off","memLimitMb":28,"uiPollingEnabled":false}}
+{"state":"RETRYING","allowBackgroundRun":true,"stops":0,"commands":["UPDATE_POWER_MODE","UPDATE_POWER_MODE","UPDATE_POWER_MODE"],"decision":{"powerMode":"screen_off","memLimitMb":28,"uiPollingEnabled":false}}
+{"state":"CONNECTING","allowBackgroundRun":true,"stops":0,"commands":["UPDATE_POWER_MODE","UPDATE_POWER_MODE","UPDATE_POWER_MODE"],"decision":{"powerMode":"screen_off","memLimitMb":28,"uiPollingEnabled":false}}
+{"state":"CONNECTED","allowBackgroundRun":false,"stops":1,"commands":["UPDATE_POWER_MODE","UPDATE_POWER_MODE","UPDATE_POWER_MODE"],"decision":{"powerMode":"screen_off","memLimitMb":28,"uiPollingEnabled":false}}
+{"state":"RETRYING","allowBackgroundRun":false,"stops":1,"commands":["UPDATE_POWER_MODE","UPDATE_POWER_MODE","UPDATE_POWER_MODE"],"decision":{"powerMode":"screen_off","memLimitMb":28,"uiPollingEnabled":false}}
+{"state":"CONNECTING","allowBackgroundRun":false,"stops":1,"commands":["UPDATE_POWER_MODE","UPDATE_POWER_MODE","UPDATE_POWER_MODE"],"decision":{"powerMode":"screen_off","memLimitMb":28,"uiPollingEnabled":false}}

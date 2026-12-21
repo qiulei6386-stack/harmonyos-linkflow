@@ -1,0 +1,1211 @@
+{
+  "steady": {
+    "normal": {
+      "original": {
+        "first": 568500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 11,
+        "snapshots": 4,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "normal"
+          ],
+          [
+            0,
+            "screen_off_active:nofree"
+          ],
+          [
+            568500,
+            "screen_off:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 568500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 11,
+        "snapshots": 4,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "normal"
+          ],
+          [
+            0,
+            "screen_off_active:nofree"
+          ],
+          [
+            568500,
+            "screen_off:nofree"
+          ]
+        ]
+      }
+    },
+    "preference": {
+      "original": {
+        "first": 568500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 10,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            568500,
+            "screen_off:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ]
+        ]
+      }
+    },
+    "system": {
+      "original": {
+        "first": 568500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 10,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            568500,
+            "screen_off:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ]
+        ]
+      }
+    },
+    "extreme": {
+      "original": {
+        "first": 568500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 10,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            568500,
+            "screen_off:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ]
+        ]
+      }
+    },
+    "hot": {
+      "original": {
+        "first": 568500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 10,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            568500,
+            "screen_off:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ]
+        ]
+      }
+    },
+    "veryHot": {
+      "original": {
+        "first": 568500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 10,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            568500,
+            "screen_off:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ]
+        ]
+      }
+    }
+  },
+  "events": {
+    "boundary": {
+      "original": {
+        "first": 568500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 10,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            568500,
+            "screen_off:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ]
+        ]
+      }
+    },
+    "restartAt269000": {
+      "original": {
+        "first": null,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 9,
+        "snapshots": 2,
+        "mode": "power_save",
+        "pending": [
+          868500
+        ],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ]
+        ]
+      }
+    },
+    "restartAt275000": {
+      "original": {
+        "first": null,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 9,
+        "snapshots": 2,
+        "mode": "power_save",
+        "pending": [
+          868500
+        ],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ]
+        ]
+      }
+    },
+    "restartAt330000": {
+      "original": {
+        "first": null,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 9,
+        "snapshots": 2,
+        "mode": "power_save",
+        "pending": [
+          868500
+        ],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ]
+        ]
+      }
+    },
+    "restartAt500000": {
+      "original": {
+        "first": null,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 9,
+        "snapshots": 2,
+        "mode": "power_save",
+        "pending": [
+          868500
+        ],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ]
+        ]
+      }
+    },
+    "restartAt568489": {
+      "original": {
+        "first": null,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 9,
+        "snapshots": 2,
+        "mode": "power_save",
+        "pending": [
+          868500
+        ],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ]
+        ]
+      }
+    },
+    "restartAt568490": {
+      "original": {
+        "first": null,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 9,
+        "snapshots": 2,
+        "mode": "power_save",
+        "pending": [
+          868500
+        ],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ]
+        ]
+      }
+    },
+    "restartAt568491": {
+      "original": {
+        "first": 568500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 10,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            568500,
+            "screen_off:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ]
+        ]
+      }
+    },
+    "restartAt568499": {
+      "original": {
+        "first": 568500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 10,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            568500,
+            "screen_off:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "screen_off",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ]
+        ]
+      }
+    },
+    "wakeAt269000": {
+      "original": {
+        "first": null,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "power_save",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 11,
+        "snapshots": 4,
+        "mode": "power_save",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ],
+          [
+            269000,
+            "power_save:nofree"
+          ]
+        ]
+      }
+    },
+    "wakeAt300000": {
+      "original": {
+        "first": null,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "power_save",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 11,
+        "snapshots": 4,
+        "mode": "power_save",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ],
+          [
+            300000,
+            "power_save:nofree"
+          ]
+        ]
+      }
+    },
+    "wakeAt568499": {
+      "original": {
+        "first": null,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 9,
+        "snapshots": 3,
+        "mode": "power_save",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 11,
+        "snapshots": 4,
+        "mode": "power_save",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ],
+          [
+            568499,
+            "power_save:nofree"
+          ]
+        ]
+      }
+    },
+    "wakeAt568501": {
+      "original": {
+        "first": 568500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 12,
+        "snapshots": 4,
+        "mode": "power_save",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            568500,
+            "screen_off:nofree"
+          ],
+          [
+            568501,
+            "power_save:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 11,
+        "snapshots": 4,
+        "mode": "power_save",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ],
+          [
+            568501,
+            "power_save:nofree"
+          ]
+        ]
+      }
+    },
+    "wakeAt780000": {
+      "original": {
+        "first": 568500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500,
+          568500
+        ],
+        "reads": 12,
+        "snapshots": 4,
+        "mode": "power_save",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            568500,
+            "screen_off:nofree"
+          ],
+          [
+            780000,
+            "power_save:nofree"
+          ]
+        ]
+      },
+      "candidate": {
+        "first": 268500,
+        "fired": [
+          8000,
+          28500,
+          88500,
+          268500
+        ],
+        "reads": 11,
+        "snapshots": 4,
+        "mode": "power_save",
+        "pending": [],
+        "commands": [
+          [
+            -5000,
+            "power_save:nofree"
+          ],
+          [
+            268500,
+            "screen_off:nofree"
+          ],
+          [
+            780000,
+            "power_save:nofree"
+          ]
+        ]
+      }
+    }
+  },
+  "tests": {
+    "quietBeforeLock": {
+      "unchanged": true,
+      "first": 0,
+      "checks": 0
+    },
+    "recentBeforeLock": {
+      "unchanged": true,
+      "first": 8000,
+      "checks": 1
+    },
+    "stillTransferring": {
+      "unchanged": true,
+      "first": null,
+      "checks": 99
+    },
+    "longSmallTransfer": {
+      "unchanged": true,
+      "first": null,
+      "checks": 99
+    },
+    "trickle": {
+      "unchanged": true,
+      "first": 568500,
+      "checks": 5
+    },
+    "untrackedTailBytes": {
+      "unchanged": true,
+      "first": 568500,
+      "checks": 5
+    },
+    "lateQuiet": {
+      "unchanged": true,
+      "first": 568500,
+      "checks": 5
+    },
+    "earlyClose": {
+      "unchanged": true,
+      "first": 28500,
+      "checks": 2
+    },
+    "restartBeforeCheck": {
+      "unchanged": true,
+      "first": null,
+      "checks": 5
+    },
+    "wakeBeforeCheck": {
+      "unchanged": true,
+      "first": null,
+      "checks": 3
+    },
+    "wakeAndRelock": {
+      "unchanged": true,
+      "first": null,
+      "checks": 7
+    },
+    "missing": {
+      "unchanged": true,
+      "first": 568500,
+      "checks": 5
+    },
+    "abnormal": {
+      "unchanged": true,
+      "first": 568500,
+      "checks": 5
+    },
+    "wrongType": {
+      "unchanged": true,
+      "first": 568500,
+      "checks": 5
+    },
+    "busy": {
+      "unchanged": true,
+      "first": 568500,
+      "checks": 5
+    },
+    "busyTop": {
+      "unchanged": true,
+      "first": 568500,
+      "checks": 5
+    }
+  },
+  "sweep": {
+    "5000": {
+      "initialDelay": 23500,
+      "proposedDelay": 23500,
+      "savedReads": 0
+    },
+    "7900": {
+      "initialDelay": 20600,
+      "proposedDelay": 20600,
+      "savedReads": 0
+    },
+    "15000": {
+      "initialDelay": 73500,
+      "proposedDelay": 73500,
+      "savedReads": 0
+    },
+    "28499": {
+      "initialDelay": 60001,
+      "proposedDelay": 60001,
+      "savedReads": 0
+    },
+    "28500": {
+      "initialDelay": 60000,
+      "proposedDelay": 60000,
+      "savedReads": 0
+    },
+    "50000": {
+      "initialDelay": 218500,
+      "proposedDelay": 38500,
+      "savedReads": 1
+    },
+    "68000": {
+      "initialDelay": 200500,
+      "proposedDelay": 20500,
+      "savedReads": 1
+    },
+    "68500": {
+      "initialDelay": 200000,
+      "proposedDelay": 20000,
+      "savedReads": 1
+    },
+    "68501": {
+      "initialDelay": 199999,
+      "proposedDelay": 199999,
+      "savedReads": 0
+    },
+    "88500": {
+      "initialDelay": 180000,
+      "proposedDelay": 180000,
+      "savedReads": 0
+    },
+    "90000": {
+      "initialDelay": 478500,
+      "proposedDelay": 178500,
+      "savedReads": 1
+    },
+    "180000": {
+      "initialDelay": 388500,
+      "proposedDelay": 88500,
+      "savedReads": 1
+    },
+    "240000": {
+      "initialDelay": 328500,
+      "proposedDelay": 28500,
+      "savedReads": 1
+    },
+    "248499": {
+      "initialDelay": 320001,
+      "proposedDelay": 20001,
+      "savedReads": 1
+    },
+    "248500": {
+      "initialDelay": 320000,
+      "proposedDelay": 20000,
+      "savedReads": 1
+    },
+    "248501": {
+      "initialDelay": 319999,
+      "proposedDelay": 319999,
+      "savedReads": 0
+    },
+    "268500": {
+      "initialDelay": 300000,
+      "proposedDelay": 300000,
+      "savedReads": 0
+    },
+    "270000": {
+      "initialDelay": 598500,
+      "proposedDelay": 298500,
+      "savedReads": 1
+    },
+    "350000": {
+      "initialDelay": 518500,
+      "proposedDelay": 218500,
+      "savedReads": 1
+    },
+    "500000": {
+      "initialDelay": 368500,
+      "proposedDelay": 68500,
+      "savedReads": 1
+    },
+    "548499": {
+      "initialDelay": 320001,
+      "proposedDelay": 20001,
+      "savedReads": 1
+    },
+    "548500": {
+      "initialDelay": 320000,
+      "proposedDelay": 20000,
+      "savedReads": 1
+    },
+    "548501": {
+      "initialDelay": 319999,
+      "proposedDelay": 319999,
+      "savedReads": 0
+    },
+    "568500": {
+      "initialDelay": 300000,
+      "proposedDelay": 300000,
+      "savedReads": 0
+    },
+    "577000": {
+      "initialDelay": 591500,
+      "proposedDelay": 291500,
+      "savedReads": 1
+    },
+    "658500": {
+      "initialDelay": 510000,
+      "proposedDelay": 210000,
+      "savedReads": 1
+    }
+  },
+  "staticInputChecks": 18432
+}

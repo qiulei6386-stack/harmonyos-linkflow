@@ -1,0 +1,17 @@
+﻿seq,elapsed_s,version,core,event,site,outcome,usable,launched,host,body,error,challenge,nonce,seconds,rx,tx,requestSeq,responseMatchedAndTraffic
+7,142,e856ef9-local,sing,lit-before,bodycheck,body_nonce_unseen,True,True,True,True,False,False,False,7.04,1584071,69176,,
+8,142,e856ef9-local,sing,decoded-body,bodycheck,,,,,,,,,,,,7,True
+16,472,e856ef9-local,sing,lit-wake,bodycheck,body_nonce_unseen,True,True,True,True,False,False,False,6.22,29828,16515,,
+17,472,e856ef9-local,sing,decoded-body,bodycheck,,,,,,,,,,,,16,True
+25,560,e856ef9-local,mini,lit-before,bodycheck,body_nonce_unseen,True,True,True,True,False,False,False,7.09,23530,15440,,
+26,560,e856ef9-local,mini,decoded-body,bodycheck,,,,,,,,,,,,25,True
+34,890,e856ef9-local,mini,lit-wake,bodycheck,body_nonce_unseen,True,True,True,True,False,False,False,5.98,26206,17631,,
+35,890,e856ef9-local,mini,decoded-body,bodycheck,,,,,,,,,,,,34,True
+43,980,e856ef9-local,sing,before-sleep,bodycheck,body_nonce_unseen,True,True,True,True,False,False,False,7.19,21917,15096,,
+44,980,e856ef9-local,sing,decoded-body,bodycheck,,,,,,,,,,,,43,True
+52,1183,e856ef9-local,sing,before-sleep,bodycheck,body_nonce_unseen,True,True,True,True,False,False,False,6.4,34105,18856,,
+53,1183,e856ef9-local,sing,decoded-body,bodycheck,,,,,,,,,,,,52,True
+68,1683,e856ef9-local,sing,wake-first,bodycheck,body_nonce_unseen,True,True,True,True,False,False,False,5.44,31232,19740,,
+69,1683,e856ef9-local,sing,decoded-body,bodycheck,,,,,,,,,,,,68,True
+77,1763,e856ef9-local,mini,before-sleep,bodycheck,body_nonce_unseen,True,True,True,True,False,False,False,5.53,23914,15663,,
+78,1763,e856ef9-local,mini,decoded-body,bodycheck,,,,,,,,,,,,77,True

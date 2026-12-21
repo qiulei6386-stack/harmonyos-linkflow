@@ -1,0 +1,318 @@
+{
+  "source": "c886b0ee32380d89c4cc8ff75a0dccb4afffe3a5",
+  "scope": "offline macOS arm64, synthetic traffic, no phone, no battery measurements",
+  "costPerTrace": {
+    "mini": [
+      {
+        "active": 1,
+        "beforeWake": "power_save",
+        "core": "mini",
+        "early": false,
+        "forcedFree": 0,
+        "freeAllowed": false,
+        "readsInWindow": 2,
+        "timer": false
+      },
+      {
+        "active": 1,
+        "beforeWake": "power_save",
+        "core": "mini",
+        "early": false,
+        "forcedFree": 1,
+        "freeAllowed": true,
+        "readsInWindow": 2,
+        "timer": false
+      },
+      {
+        "active": 1,
+        "beforeWake": "screen_off",
+        "core": "mini",
+        "early": true,
+        "forcedFree": 0,
+        "freeAllowed": false,
+        "readsInWindow": 4,
+        "timer": false
+      },
+      {
+        "active": 1,
+        "beforeWake": "screen_off",
+        "core": "mini",
+        "early": true,
+        "forcedFree": 2,
+        "freeAllowed": true,
+        "readsInWindow": 4,
+        "timer": false
+      }
+    ],
+    "sing": [
+      {
+        "active": 1,
+        "beforeWake": "power_save",
+        "core": "sing",
+        "early": false,
+        "forcedFree": 0,
+        "freeAllowed": false,
+        "readsInWindow": 2,
+        "timer": false
+      },
+      {
+        "active": 1,
+        "beforeWake": "power_save",
+        "core": "sing",
+        "early": false,
+        "forcedFree": 1,
+        "freeAllowed": true,
+        "readsInWindow": 2,
+        "timer": false
+      },
+      {
+        "active": 1,
+        "beforeWake": "screen_off",
+        "core": "sing",
+        "early": true,
+        "forcedFree": 0,
+        "freeAllowed": false,
+        "readsInWindow": 4,
+        "timer": false
+      },
+      {
+        "active": 1,
+        "beforeWake": "screen_off",
+        "core": "sing",
+        "early": true,
+        "forcedFree": 2,
+        "freeAllowed": true,
+        "readsInWindow": 4,
+        "timer": false
+      }
+    ]
+  },
+  "manualQuietTimer": {
+    "mini": [
+      {
+        "afterQuiet": 0,
+        "atStart": 0,
+        "command": "power_save",
+        "timer": false
+      },
+      {
+        "afterQuiet": 2,
+        "atStart": 1,
+        "command": "screen_off_active",
+        "timer": true
+      }
+    ],
+    "sing": [
+      {
+        "afterQuiet": 0,
+        "atStart": 0,
+        "command": "power_save",
+        "timer": false
+      },
+      {
+        "afterQuiet": 2,
+        "atStart": 1,
+        "command": "screen_off_active",
+        "timer": true
+      }
+    ]
+  },
+  "idleClock": {
+    "mini": {
+      "baseline": [
+        {
+          "core": "mini",
+          "variant": "baseline",
+          "at": 8000,
+          "elapsed": 8003,
+          "quietEvidence": false,
+          "mode": "power_save",
+          "statsCalls": 1,
+          "sessionIntact": true
+        },
+        {
+          "core": "mini",
+          "variant": "baseline",
+          "at": 28500,
+          "elapsed": 28501,
+          "quietEvidence": false,
+          "mode": "power_save",
+          "statsCalls": 2,
+          "sessionIntact": true
+        },
+        {
+          "core": "mini",
+          "variant": "baseline",
+          "at": 88500,
+          "elapsed": 88501,
+          "quietEvidence": false,
+          "mode": "power_save",
+          "statsCalls": 3,
+          "sessionIntact": true
+        },
+        {
+          "core": "mini",
+          "variant": "baseline",
+          "at": 268500,
+          "elapsed": 268502,
+          "quietEvidence": false,
+          "mode": "power_save",
+          "statsCalls": 4,
+          "sessionIntact": true
+        },
+        {
+          "core": "mini",
+          "variant": "baseline",
+          "at": 568500,
+          "elapsed": 568500,
+          "quietEvidence": false,
+          "mode": "screen_off",
+          "statsCalls": 6,
+          "sessionIntact": true
+        }
+      ],
+      "candidate": [
+        {
+          "core": "mini",
+          "variant": "candidate",
+          "at": 8000,
+          "elapsed": 8002,
+          "quietEvidence": false,
+          "mode": "power_save",
+          "statsCalls": 1,
+          "sessionIntact": true
+        },
+        {
+          "core": "mini",
+          "variant": "candidate",
+          "at": 28500,
+          "elapsed": 28501,
+          "quietEvidence": false,
+          "mode": "power_save",
+          "statsCalls": 2,
+          "sessionIntact": true
+        },
+        {
+          "core": "mini",
+          "variant": "candidate",
+          "at": 88500,
+          "elapsed": 88501,
+          "quietEvidence": false,
+          "mode": "power_save",
+          "statsCalls": 3,
+          "sessionIntact": true
+        },
+        {
+          "core": "mini",
+          "variant": "candidate",
+          "at": 268500,
+          "elapsed": 268502,
+          "quietEvidence": true,
+          "mode": "screen_off",
+          "statsCalls": 5,
+          "sessionIntact": true
+        }
+      ]
+    },
+    "sing": {
+      "baseline": [
+        {
+          "core": "sing",
+          "variant": "baseline",
+          "at": 8000,
+          "elapsed": 8001,
+          "quietEvidence": false,
+          "mode": "power_save",
+          "statsCalls": 1,
+          "sessionIntact": true
+        },
+        {
+          "core": "sing",
+          "variant": "baseline",
+          "at": 28500,
+          "elapsed": 28500,
+          "quietEvidence": false,
+          "mode": "power_save",
+          "statsCalls": 2,
+          "sessionIntact": true
+        },
+        {
+          "core": "sing",
+          "variant": "baseline",
+          "at": 88500,
+          "elapsed": 88501,
+          "quietEvidence": false,
+          "mode": "power_save",
+          "statsCalls": 3,
+          "sessionIntact": true
+        },
+        {
+          "core": "sing",
+          "variant": "baseline",
+          "at": 268500,
+          "elapsed": 268500,
+          "quietEvidence": false,
+          "mode": "power_save",
+          "statsCalls": 4,
+          "sessionIntact": true
+        },
+        {
+          "core": "sing",
+          "variant": "baseline",
+          "at": 568500,
+          "elapsed": 568500,
+          "quietEvidence": false,
+          "mode": "screen_off",
+          "statsCalls": 6,
+          "sessionIntact": true
+        }
+      ],
+      "candidate": [
+        {
+          "core": "sing",
+          "variant": "candidate",
+          "at": 8000,
+          "elapsed": 8001,
+          "quietEvidence": false,
+          "mode": "power_save",
+          "statsCalls": 1,
+          "sessionIntact": true
+        },
+        {
+          "core": "sing",
+          "variant": "candidate",
+          "at": 28500,
+          "elapsed": 28500,
+          "quietEvidence": false,
+          "mode": "power_save",
+          "statsCalls": 2,
+          "sessionIntact": true
+        },
+        {
+          "core": "sing",
+          "variant": "candidate",
+          "at": 88500,
+          "elapsed": 88501,
+          "quietEvidence": false,
+          "mode": "power_save",
+          "statsCalls": 3,
+          "sessionIntact": true
+        },
+        {
+          "core": "sing",
+          "variant": "candidate",
+          "at": 268500,
+          "elapsed": 268501,
+          "quietEvidence": true,
+          "mode": "screen_off",
+          "statsCalls": 5,
+          "sessionIntact": true
+        }
+      ]
+    }
+  },
+  "screenOffTransferRegression": 44,
+  "nativeRegression": 10,
+  "gateRuns": 20,
+  "commandRuns": 10
+}
