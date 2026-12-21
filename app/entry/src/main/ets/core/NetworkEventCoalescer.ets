@@ -15,6 +15,8 @@ export type NetworkChangeKind =
 export interface CoalescedNetworkDecision {
   shouldNotifyCore: boolean;
   changeKind: NetworkChangeKind;
+  /** Same live netId, but two known bearer or interface values differ. The core may have missed the initial enrichment. */
+  physicalIdentityChanged?: boolean;
   effectiveAvailable: boolean;
   effectiveBearer: string;
   effectiveNetId: number;
@@ -143,6 +145,7 @@ export class NetworkEventCoalescer {
       this.networkAvailable = false;
       this.networkEpoch += 1;
       this.activePhysicalNetId = 0;
+      this.activeBearer = '';
       this.activeInterface = '';
       this.lastDnsSignature = '';
       this.lastRouteSignature = '';
@@ -179,6 +182,7 @@ export class NetworkEventCoalescer {
       this.networkAvailable = false;
       this.networkEpoch += 1;
       this.activePhysicalNetId = 0;
+      this.activeBearer = '';
       this.activeInterface = '';
       this.lastDnsSignature = '';
       this.lastRouteSignature = '';
@@ -219,14 +223,9 @@ export class NetworkEventCoalescer {
       };
     }
 
-    // During Wi-Fi <-> Cellular handover, do not bounce activePhysicalNetId on non-default secondary callbacks.
-    if (
-      !isDefaultPhysical &&
-      this.networkAvailable &&
-      this.activePhysicalNetId > 0 &&
-      netId > 0 &&
-      netId !== this.activePhysicalNetId
-    ) {
+    // A delayed callback for a known non-default network must not end an offline
+    // wait, even while the active ID is empty. Loss callbacks were handled above.
+    if (!isDefaultPhysical) {
       this.ignoredSecondaryNetCount += 1;
       return {
         shouldNotifyCore: false,
@@ -241,18 +240,22 @@ export class NetworkEventCoalescer {
       };
     }
 
-    const primaryBearer: string = bearers.length > 0
+    // A new network's properties can arrive after netAvailable. Reusing the old
+    // interface here would turn that first enrichment into a second hard reset.
+    const restoredFromOffline: boolean = !this.networkAvailable;
+    const sameNetwork: boolean = !restoredFromOffline && this.activePhysicalNetId === netId &&
+      this.activeBearer.length > 0;
+    const primaryBearer: string = bearers.length > 0 && bearers[0].length > 0 && bearers[0] !== 'UNKNOWN'
       ? bearers[0]
-      : (this.activeBearer.length > 0 ? this.activeBearer : 'UNKNOWN');
-    const resolvedIface: string = interfaceName.length > 0 ? interfaceName : this.activeInterface;
+      : (sameNetwork ? this.activeBearer : 'UNKNOWN');
+    const bearerChanged: boolean = sameNetwork && this.activeBearer !== 'UNKNOWN' &&
+      this.activeBearer !== primaryBearer;
+    const interfaceChanged: boolean = sameNetwork && interfaceName.length > 0 &&
+      this.activeInterface.length > 0 && this.activeInterface !== interfaceName;
+    const physicalChanged: boolean = !sameNetwork || bearerChanged || interfaceChanged;
+    const resolvedIface: string = physicalChanged || interfaceName.length > 0 ? interfaceName : this.activeInterface;
     const resolvedDns: string = dnsSignature.length > 0 ? dnsSignature : this.lastDnsSignature;
     const resolvedRoute: string = routeSignature.length > 0 ? routeSignature : this.lastRouteSignature;
-
-    const restoredFromOffline: boolean = !this.networkAvailable;
-    const physicalChanged: boolean = restoredFromOffline ||
-      this.activePhysicalNetId !== netId ||
-      this.activeBearer !== primaryBearer ||
-      (interfaceName.length > 0 && this.activeInterface.length > 0 && this.activeInterface !== interfaceName);
 
     // Only treat DNS / default-route signature changes as real shifts when a prior signature
     // was already established; initial empty -> populated metadata enrichment on the same netId
@@ -267,16 +270,11 @@ export class NetworkEventCoalescer {
       this.lastRouteSignature !== routeSignature;
 
     if (!physicalChanged && !dnsChanged && !routeChanged) {
-      // Absorb initial interface / DNS / default-route metadata enrichment without resetting core
-      if (interfaceName.length > 0 && this.activeInterface.length === 0) {
-        this.activeInterface = interfaceName;
-      }
-      if (dnsSignature.length > 0 && this.lastDnsSignature.length === 0) {
-        this.lastDnsSignature = dnsSignature;
-      }
-      if (routeSignature.length > 0 && this.lastRouteSignature.length === 0) {
-        this.lastRouteSignature = routeSignature;
-      }
+      // Remember the first known values, so a later genuine change is detectable.
+      this.activeBearer = primaryBearer;
+      this.activeInterface = resolvedIface;
+      this.lastDnsSignature = resolvedDns;
+      this.lastRouteSignature = resolvedRoute;
       this.ignoredDuplicateCount += 1;
       return {
         shouldNotifyCore: false,
@@ -329,7 +327,7 @@ export class NetworkEventCoalescer {
     this.hardInterfaceResetCount += 1;
     const kind: NetworkChangeKind = restoredFromOffline ? 'RESTORED' : 'HARD_SWITCH';
     const prefix: string = restoredFromOffline ? 'restored' : 'effective';
-    return {
+    const decision: CoalescedNetworkDecision = {
       shouldNotifyCore: true,
       changeKind: kind,
       effectiveAvailable: true,
@@ -340,6 +338,10 @@ export class NetworkEventCoalescer {
       networkEpoch: this.networkEpoch,
       reason: `${prefix}_${eventType}(netId=${netId}, bearer=${primaryBearer}, iface=${this.activeInterface})`
     };
+    if (netId > 0 && (bearerChanged || interfaceChanged)) {
+      decision.physicalIdentityChanged = true;
+    }
+    return decision;
   }
 
   public getStats(): NetworkCoalescerStats {

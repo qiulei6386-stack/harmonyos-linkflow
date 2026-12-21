@@ -1,0 +1,40 @@
+{
+  "base": {
+    "events": 1001,
+    "hardResetDecisions": 501,
+    "falseRestores": 100,
+    "normal": {
+      "timerCallbacks": 96,
+      "coreReads": 96,
+      "snapshots": 0,
+      "pending": 1,
+      "mode": "screen_off_active"
+    },
+    "lowPower": {
+      "timerCallbacks": 96,
+      "coreReads": 96,
+      "snapshots": 0,
+      "pending": 1,
+      "mode": "power_save"
+    }
+  },
+  "patched": {
+    "events": 1001,
+    "hardResetDecisions": 301,
+    "falseRestores": 0,
+    "normal": {
+      "timerCallbacks": 1,
+      "coreReads": 2,
+      "snapshots": 1,
+      "pending": 0,
+      "mode": "screen_off"
+    },
+    "lowPower": {
+      "timerCallbacks": 1,
+      "coreReads": 2,
+      "snapshots": 1,
+      "pending": 0,
+      "mode": "screen_off"
+    }
+  }
+}

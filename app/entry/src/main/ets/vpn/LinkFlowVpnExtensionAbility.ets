@@ -84,7 +84,9 @@ interface DestroyClaimEntry {
 export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private vpnConnection: vpnExtension.VpnConnection | null = null;
   private netConn: connection.NetConnection | null = null;
+  private networkObserverSeq: number = 0;
   private cmdWatcher: fileIo.Watcher | null = null;
+  private commandWatcherSeq: number = 0;
   private powerEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
   private powerSubSeq: number = 0;
   private thermalCallbackRegistered: boolean = false;
@@ -140,6 +142,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private prevObservedTxBytes: number = 0;
   private lastTrafficActiveAtMs: number = 0;
   private screenOffIdleTimerId: number = -1;
+  private screenOffTimerSeq: number = 0;
   private cooldownStartRxBytes: number = 0;
   private cooldownStartTxBytes: number = 0;
   private screenOffCooldownStep: number = 0;
@@ -2068,12 +2071,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     if (this.bridge === null) {
       return;
     }
+    const seq: number = this.commandWatcherSeq;
+    const generation: number = this.activeGeneration;
     try {
       const watcher: fileIo.Watcher = fileIo.createWatcher(
         this.bridge.getBaseDir(),
         0x80 | 0x08 | 0x02 | 0x200, // MOVED_TO, CLOSE_WRITE, MODIFY and DELETE
         (ev: WatchEvent) => {
-          if (ev.fileName === undefined) {
+          if (this.destroying || seq !== this.commandWatcherSeq ||
+            generation !== this.activeGeneration || ev.fileName === undefined) {
             return;
           }
           if (ev.fileName.endsWith(PrivacyConsent.FILE_NAME)) {
@@ -2090,17 +2096,25 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           }
         }
       );
-      watcher.start();
       this.cmdWatcher = watcher;
-      // Drain any critical commands queued while watcher was initializing
-      this.handleCriticalCommandQueue();
+      watcher.start();
     } catch (err) {
+      this.unregisterCommandWatcher();
       const error: BusinessError = err as BusinessError;
       this.recordEvent('vpn', 'warn', error.code ?? -1, '[ext] registerCommandWatcher failed');
+      return;
+    }
+    // A transient initial read failure must leave the watcher alive for
+    // subsequent commands and privacy revocation events.
+    try {
+      this.handleCriticalCommandQueue();
+    } catch (_err) {
+      this.recordEvent('vpn', 'warn', -1, '[ext] initial command queue read failed');
     }
   }
 
   private unregisterCommandWatcher(): void {
+    this.commandWatcherSeq += 1;
     if (this.cmdWatcher === null) {
       return;
     }
@@ -2653,7 +2667,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     try {
       this.lastThermalLevel = Number(thermal.getLevel());
       const cb = (level: thermal.ThermalLevel): void => {
-        if (this.destroying) {
+        if (this.destroying || mySubSeq !== this.powerSubSeq) {
           return;
         }
         this.lastThermalLevel = Number(level);
@@ -2697,23 +2711,29 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
     const expectedGen: number = this.activeGeneration;
+    const timerSeq: number = this.screenOffTimerSeq;
     const scheduledAt: number = Date.now();
     this.cooldownStartRxBytes = this.prevObservedRxBytes;
     this.cooldownStartTxBytes = this.prevObservedTxBytes;
     this.screenOffCooldownScheduledAtMs = scheduledAt;
     this.screenOffCooldownPlannedDelayMs = delayMs;
     this.screenOffIdleTimerId = setTimeout(() => {
+      // A cancelled callback can already be queued when we unlock and lock
+      // again within one VPN session. It must not clear the new timer handle.
+      if (timerSeq !== this.screenOffTimerSeq || this.destroying ||
+        expectedGen !== this.activeGeneration || !this.coreRunning) {
+        return;
+      }
+      this.screenOffTimerSeq += 1;
       this.screenOffIdleTimerId = -1;
       const actualElapsed: number = Date.now() - scheduledAt;
       this.lastScreenOffTimerDeferralMs = actualElapsed > delayMs ? actualElapsed - delayMs : 0;
-      if (this.destroying || expectedGen !== this.activeGeneration || !this.coreRunning) {
-        return;
-      }
-      this.reevaluateExtensionPowerPolicy('screen_off_idle_cooldown');
+      this.reevaluateExtensionPowerPolicy('screen_off_idle_cooldown', actualElapsed);
     }, delayMs);
   }
 
   private cancelScreenOffIdleCooldown(): void {
+    this.screenOffTimerSeq += 1;
     if (this.screenOffIdleTimerId !== -1) {
       clearTimeout(this.screenOffIdleTimerId);
       this.screenOffIdleTimerId = -1;
@@ -2722,7 +2742,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.screenOffCooldownPlannedDelayMs = 0;
   }
 
-  private reevaluateExtensionPowerPolicy(triggerReason: string): void {
+  private reevaluateExtensionPowerPolicy(triggerReason: string, observationWindowMs: number = 0): void {
     if (this.destroying) {
       this.cancelScreenOffIdleCooldown();
       return;
@@ -2795,7 +2815,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       this.screenOffCooldownStep,
       undefined,
       isScreenOffEdge,
-      sampledRaw !== null && (sampledRaw.activeConnections ?? 0) > 0
+      sampledRaw !== null && (sampledRaw.activeConnections ?? 0) > 0,
+      checkWindow ? observationWindowMs : 0
     );
     this.prevObservedRxBytes = curRx;
     this.prevObservedTxBytes = curTx;
@@ -2909,9 +2930,18 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
   private registerNetworkObserver(): void {
     this.unregisterNetworkObserver();
+    const seq: number = this.networkObserverSeq;
+    const generation: number = this.activeGeneration;
+    // unregister is asynchronous. Reject stale events before they can change
+    // the shared network epoch, log a fault or touch the replacement tunnel.
+    const isCurrent = (): boolean => !this.destroying &&
+      seq === this.networkObserverSeq && generation === this.activeGeneration;
     try {
       const conn: connection.NetConnection = connection.createNetConnection();
       conn.on('netAvailable', (netHandle: connection.NetHandle) => {
+        if (!isCurrent()) {
+          return;
+        }
         const bearers: Array<string> = this.readSafeNetBearers(netHandle);
         const digest: SafePropsDigest = bearers.indexOf('VPN') >= 0
           ? { interfaceName: '', dnsSignature: '', routeSignature: '' }
@@ -2929,6 +2959,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         this.applyCoalescedNetworkDecision('netAvailable', netHandle.netId, decision);
       });
       conn.on('netCapabilitiesChange', (data: connection.NetCapabilityInfo) => {
+        if (!isCurrent()) {
+          return;
+        }
         const bearers: Array<string> = this.mapBearers(data.netCap.bearerTypes);
         const digest: SafePropsDigest = bearers.indexOf('VPN') >= 0
           ? { interfaceName: '', dnsSignature: '', routeSignature: '' }
@@ -2947,6 +2980,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       });
       try {
         conn.on('netConnectionPropertiesChange', (data: connection.NetConnectionPropertyInfo) => {
+          if (!isCurrent()) {
+            return;
+          }
           const ifName: string = (data.connectionProperties?.interfaceName ?? '').toLowerCase();
           if (ifName.indexOf('vpn') >= 0 || ifName.indexOf('tun') >= 0) {
             return;
@@ -2972,20 +3008,28 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         this.recordEvent('network', 'info', 0, '[ext] netConnectionPropertiesChange subscription skipped');
       }
       conn.on('netLost', (netHandle: connection.NetHandle) => {
+        if (!isCurrent()) {
+          return;
+        }
         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate('netLost', netHandle.netId, [], '', '', '');
         this.applyCoalescedNetworkDecision('netLost', netHandle.netId, decision);
       });
       conn.on('netUnavailable', () => {
+        if (!isCurrent()) {
+          return;
+        }
         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate('netUnavailable', 0, [], '', '', '');
         this.applyCoalescedNetworkDecision('netUnavailable', 0, decision);
       });
+      this.netConn = conn;
       conn.register((err: BusinessError) => {
-        if (err) {
+        if (err && isCurrent()) {
+          this.unregisterNetworkObserver();
           this.recordEvent('network', 'warn', err.code ?? -1, `[ext] NetConnection.register err=${err.code}`);
         }
       });
-      this.netConn = conn;
     } catch (err) {
+      this.unregisterNetworkObserver();
       const error: BusinessError = err as BusinessError;
       this.recordEvent('network', 'warn', error.code ?? -1, '[ext] registerNetworkObserver exception');
     }
@@ -3015,6 +3059,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     rawNetId: number,
     decision: CoalescedNetworkDecision
   ): void {
+    // Duplicate callbacks are counted by the coalescer. Avoid a log and a
+    // bridge write per ignored event when network properties are noisy.
+    if (this.destroying || decision.changeKind === 'NONE') {
+      return;
+    }
     const level: 'info' | 'warn' = decision.changeKind === 'OFFLINE' ? 'warn' : 'info';
     this.recordEvent(
       'network',
@@ -3070,7 +3119,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       ? decision.coreNetPayload
       : decision.effectiveBearer;
     const res: NativeCoreActionResult = NativeCoreAdapter.notifyNetworkChange(
-      payload,
+      decision.physicalIdentityChanged === true ? `${payload}|physical` : payload,
       decision.effectiveNetId,
       decision.effectiveAvailable
     );
@@ -3163,6 +3212,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   private unregisterNetworkObserver(): void {
+    this.networkObserverSeq += 1;
     if (this.netConn === null) {
       return;
     }

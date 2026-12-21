@@ -1,0 +1,1082 @@
+diff --git a/app/entry/src/main/ets/core/NetworkEventCoalescer.ets b/app/entry/src/main/ets/core/NetworkEventCoalescer.ets
+index 16a1bad0c8ae585d2007a3e6475a2aa8c3adcf17..273d9f0897c7e32baab1ff3cd884361257cdaf6c 100644
+--- a/app/entry/src/main/ets/core/NetworkEventCoalescer.ets
++++ b/app/entry/src/main/ets/core/NetworkEventCoalescer.ets
+@@ -15,6 +15,8 @@ export type NetworkChangeKind =
+ export interface CoalescedNetworkDecision {
+   shouldNotifyCore: boolean;
+   changeKind: NetworkChangeKind;
++  /** Same live netId, but two known bearer or interface values differ. The core may have missed the initial enrichment. */
++  physicalIdentityChanged?: boolean;
+   effectiveAvailable: boolean;
+   effectiveBearer: string;
+   effectiveNetId: number;
+@@ -143,6 +145,7 @@ export class NetworkEventCoalescer {
+       this.networkAvailable = false;
+       this.networkEpoch += 1;
+       this.activePhysicalNetId = 0;
++      this.activeBearer = '';
+       this.activeInterface = '';
+       this.lastDnsSignature = '';
+       this.lastRouteSignature = '';
+@@ -179,6 +182,7 @@ export class NetworkEventCoalescer {
+       this.networkAvailable = false;
+       this.networkEpoch += 1;
+       this.activePhysicalNetId = 0;
++      this.activeBearer = '';
+       this.activeInterface = '';
+       this.lastDnsSignature = '';
+       this.lastRouteSignature = '';
+@@ -219,14 +223,9 @@ export class NetworkEventCoalescer {
+       };
+     }
+ 
+-    // During Wi-Fi <-> Cellular handover, do not bounce activePhysicalNetId on non-default secondary callbacks.
+-    if (
+-      !isDefaultPhysical &&
+-      this.networkAvailable &&
+-      this.activePhysicalNetId > 0 &&
+-      netId > 0 &&
+-      netId !== this.activePhysicalNetId
+-    ) {
++    // A delayed callback for a known non-default network must not end an offline
++    // wait, even while the active ID is empty. Loss callbacks were handled above.
++    if (!isDefaultPhysical) {
+       this.ignoredSecondaryNetCount += 1;
+       return {
+         shouldNotifyCore: false,
+@@ -241,19 +240,23 @@ export class NetworkEventCoalescer {
+       };
+     }
+ 
+-    const primaryBearer: string = bearers.length > 0
++    // A new network's properties can arrive after netAvailable. Reusing the old
++    // interface here would turn that first enrichment into a second hard reset.
++    const restoredFromOffline: boolean = !this.networkAvailable;
++    const sameNetwork: boolean = !restoredFromOffline && this.activePhysicalNetId === netId &&
++      this.activeBearer.length > 0;
++    const primaryBearer: string = bearers.length > 0 && bearers[0].length > 0 && bearers[0] !== 'UNKNOWN'
+       ? bearers[0]
+-      : (this.activeBearer.length > 0 ? this.activeBearer : 'UNKNOWN');
+-    const resolvedIface: string = interfaceName.length > 0 ? interfaceName : this.activeInterface;
++      : (sameNetwork ? this.activeBearer : 'UNKNOWN');
++    const bearerChanged: boolean = sameNetwork && this.activeBearer !== 'UNKNOWN' &&
++      this.activeBearer !== primaryBearer;
++    const interfaceChanged: boolean = sameNetwork && interfaceName.length > 0 &&
++      this.activeInterface.length > 0 && this.activeInterface !== interfaceName;
++    const physicalChanged: boolean = !sameNetwork || bearerChanged || interfaceChanged;
++    const resolvedIface: string = physicalChanged || interfaceName.length > 0 ? interfaceName : this.activeInterface;
+     const resolvedDns: string = dnsSignature.length > 0 ? dnsSignature : this.lastDnsSignature;
+     const resolvedRoute: string = routeSignature.length > 0 ? routeSignature : this.lastRouteSignature;
+ 
+-    const restoredFromOffline: boolean = !this.networkAvailable;
+-    const physicalChanged: boolean = restoredFromOffline ||
+-      this.activePhysicalNetId !== netId ||
+-      this.activeBearer !== primaryBearer ||
+-      (interfaceName.length > 0 && this.activeInterface.length > 0 && this.activeInterface !== interfaceName);
+-
+     // Only treat DNS / default-route signature changes as real shifts when a prior signature
+     // was already established; initial empty -> populated metadata enrichment on the same netId
+     // right after netAvailable is absorbed without firing a redundant second reset.
+@@ -267,16 +270,11 @@ export class NetworkEventCoalescer {
+       this.lastRouteSignature !== routeSignature;
+ 
+     if (!physicalChanged && !dnsChanged && !routeChanged) {
+-      // Absorb initial interface / DNS / default-route metadata enrichment without resetting core
+-      if (interfaceName.length > 0 && this.activeInterface.length === 0) {
+-        this.activeInterface = interfaceName;
+-      }
+-      if (dnsSignature.length > 0 && this.lastDnsSignature.length === 0) {
+-        this.lastDnsSignature = dnsSignature;
+-      }
+-      if (routeSignature.length > 0 && this.lastRouteSignature.length === 0) {
+-        this.lastRouteSignature = routeSignature;
+-      }
++      // Remember the first known values, so a later genuine change is detectable.
++      this.activeBearer = primaryBearer;
++      this.activeInterface = resolvedIface;
++      this.lastDnsSignature = resolvedDns;
++      this.lastRouteSignature = resolvedRoute;
+       this.ignoredDuplicateCount += 1;
+       return {
+         shouldNotifyCore: false,
+@@ -329,7 +327,7 @@ export class NetworkEventCoalescer {
+     this.hardInterfaceResetCount += 1;
+     const kind: NetworkChangeKind = restoredFromOffline ? 'RESTORED' : 'HARD_SWITCH';
+     const prefix: string = restoredFromOffline ? 'restored' : 'effective';
+-    return {
++    const decision: CoalescedNetworkDecision = {
+       shouldNotifyCore: true,
+       changeKind: kind,
+       effectiveAvailable: true,
+@@ -340,6 +338,10 @@ export class NetworkEventCoalescer {
+       networkEpoch: this.networkEpoch,
+       reason: `${prefix}_${eventType}(netId=${netId}, bearer=${primaryBearer}, iface=${this.activeInterface})`
+     };
++    if (netId > 0 && (bearerChanged || interfaceChanged)) {
++      decision.physicalIdentityChanged = true;
++    }
++    return decision;
+   }
+ 
+   public getStats(): NetworkCoalescerStats {
+diff --git a/app/entry/src/main/ets/core/PowerPolicyEngine.ets b/app/entry/src/main/ets/core/PowerPolicyEngine.ets
+index b64093ee839f25cc868981cc56fdfde6a2ca452b..19672ba8a338263175f80b0e7448e27c8d8c2774 100644
+--- a/app/entry/src/main/ets/core/PowerPolicyEngine.ets
++++ b/app/entry/src/main/ets/core/PowerPolicyEngine.ets
+@@ -57,9 +57,11 @@ const IDLE_COOLDOWN_GUARD_MS: number = 500;
+ // Short pre-Doze edge quiescence check armed ONLY when traffic was active right before locking,
+ // so idle locks settle into SCREEN_OFF_IDLE before HarmonyOS background timer coalescing (~60s deferral).
+ const SCREEN_OFF_EDGE_PROBE_MS: number = 8000;
+-// While screen is off, small protocol keepalives (e.g. 52B TCP ACKs, HTTP/2 PINGs)
+-// under 2 KiB per sample window must NOT trap the core permanently in SCREEN_OFF_ACTIVE_TRAFFIC.
++// Keep the short-window byte floor. After 64s a fixed 2 KiB alone would count
++// a trickle of keepalives as a transfer. Match the Go controller's rate floor.
+ const SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES: number = 2048;
++const SCREEN_OFF_ACTIVE_MIN_BYTES_PER_SECOND: number = 32;
++const MAX_OBSERVATION_WINDOW_MS: number = 24 * 60 * 60 * 1000;
+ // Bounded exponential backoff delays for screen-off cooldown checks: 20.5s -> 60s -> 180s -> 300s ceiling.
+ // Avoids 20s polling during sustained screen-off transfers while still catching eventual traffic stop
+ // (and cancelling all timers immediately once deltaBytes < threshold enters SCREEN_OFF_IDLE).
+@@ -95,8 +97,8 @@ export class PowerPolicyEngine {
+    *   * If traffic was recently active before locking -> reset the post-lock byte baseline and
+    *     arm ONE short pre-Doze edge check (8000ms) that fires before HarmonyOS background timer
+    *     coalescing; if < 2 KiB transfers post-lock, drop cleanly to SCREEN_OFF_IDLE at ~8s!
+-   * - During sustained post-lock transfers (>= 2048 B), cooldown backs off exponentially
+-   *   (20.5s -> 60s -> 180s -> 300s ceiling) with ZERO high-frequency polling.
++   * - During sustained post-lock transfers, cooldown backs off to 300s. Use the
++   *   elapsed time between byte samples, including any OS deferral of the timer.
+    */
+   public static evaluateTrafficActivity(
+     curRxBytes: number,
+@@ -110,13 +112,20 @@ export class PowerPolicyEngine {
+     cooldownStep: number = 0,
+     screenOffMinBytes: number = SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES,
+     isScreenOffTransitionEdge: boolean = false,
+-    hasOpenConnections: boolean = false
++    hasOpenConnections: boolean = false,
++    observationWindowMs: number = 0
+   ): TrafficActivityAssessment {
+     const rxDelta: number = curRxBytes > prevRxBytes ? curRxBytes - prevRxBytes : 0;
+     const txDelta: number = curTxBytes > prevTxBytes ? curTxBytes - prevTxBytes : 0;
+     const deltaBytes: number = rxDelta + txDelta;
+     const rawMoved: boolean = deltaBytes > 0;
+-    const threshold: number = isScreenActive ? 1 : (screenOffMinBytes > 0 ? screenOffMinBytes : SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES);
++    const minBytes: number = screenOffMinBytes > 0 ? screenOffMinBytes : SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES;
++    // A missing or reversed clock keeps the byte floor. Bound forward clock jumps.
++    const windowMs: number = Number.isFinite(observationWindowMs) && observationWindowMs > 0
++      ? Math.min(observationWindowMs, MAX_OBSERVATION_WINDOW_MS)
++      : 0;
++    const threshold: number = isScreenActive ? 1 :
++      Math.max(minBytes, Math.ceil(SCREEN_OFF_ACTIVE_MIN_BYTES_PER_SECOND * windowMs / 1000));
+ 
+     // On exact ON->OFF transition edge, historical pre-lock delta MUST NOT refresh post-lock active window!
+     if (isScreenOffTransitionEdge && !isScreenActive && coreRunning) {
+diff --git a/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets b/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets
+index 5fce1a8f08289d26136f43988debf98aadc458b0..128ef22b4201c82afdcd870d24718694cd95e986 100644
+--- a/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets
++++ b/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets
+@@ -84,7 +84,9 @@ interface DestroyClaimEntry {
+ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+   private vpnConnection: vpnExtension.VpnConnection | null = null;
+   private netConn: connection.NetConnection | null = null;
++  private networkObserverSeq: number = 0;
+   private cmdWatcher: fileIo.Watcher | null = null;
++  private commandWatcherSeq: number = 0;
+   private powerEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
+   private powerSubSeq: number = 0;
+   private thermalCallbackRegistered: boolean = false;
+@@ -140,6 +142,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+   private prevObservedTxBytes: number = 0;
+   private lastTrafficActiveAtMs: number = 0;
+   private screenOffIdleTimerId: number = -1;
++  private screenOffTimerSeq: number = 0;
+   private cooldownStartRxBytes: number = 0;
+   private cooldownStartTxBytes: number = 0;
+   private screenOffCooldownStep: number = 0;
+@@ -2068,12 +2071,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+     if (this.bridge === null) {
+       return;
+     }
++    const seq: number = this.commandWatcherSeq;
++    const generation: number = this.activeGeneration;
+     try {
+       const watcher: fileIo.Watcher = fileIo.createWatcher(
+         this.bridge.getBaseDir(),
+         0x80 | 0x08 | 0x02 | 0x200, // MOVED_TO, CLOSE_WRITE, MODIFY and DELETE
+         (ev: WatchEvent) => {
+-          if (ev.fileName === undefined) {
++          if (this.destroying || seq !== this.commandWatcherSeq ||
++            generation !== this.activeGeneration || ev.fileName === undefined) {
+             return;
+           }
+           if (ev.fileName.endsWith(PrivacyConsent.FILE_NAME)) {
+@@ -2090,17 +2096,25 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+           }
+         }
+       );
+-      watcher.start();
+       this.cmdWatcher = watcher;
+-      // Drain any critical commands queued while watcher was initializing
+-      this.handleCriticalCommandQueue();
++      watcher.start();
+     } catch (err) {
++      this.unregisterCommandWatcher();
+       const error: BusinessError = err as BusinessError;
+       this.recordEvent('vpn', 'warn', error.code ?? -1, '[ext] registerCommandWatcher failed');
++      return;
++    }
++    // A transient initial read failure must leave the watcher alive for
++    // subsequent commands and privacy revocation events.
++    try {
++      this.handleCriticalCommandQueue();
++    } catch (_err) {
++      this.recordEvent('vpn', 'warn', -1, '[ext] initial command queue read failed');
+     }
+   }
+ 
+   private unregisterCommandWatcher(): void {
++    this.commandWatcherSeq += 1;
+     if (this.cmdWatcher === null) {
+       return;
+     }
+@@ -2653,7 +2667,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+     try {
+       this.lastThermalLevel = Number(thermal.getLevel());
+       const cb = (level: thermal.ThermalLevel): void => {
+-        if (this.destroying) {
++        if (this.destroying || mySubSeq !== this.powerSubSeq) {
+           return;
+         }
+         this.lastThermalLevel = Number(level);
+@@ -2697,23 +2711,29 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+       return;
+     }
+     const expectedGen: number = this.activeGeneration;
++    const timerSeq: number = this.screenOffTimerSeq;
+     const scheduledAt: number = Date.now();
+     this.cooldownStartRxBytes = this.prevObservedRxBytes;
+     this.cooldownStartTxBytes = this.prevObservedTxBytes;
+     this.screenOffCooldownScheduledAtMs = scheduledAt;
+     this.screenOffCooldownPlannedDelayMs = delayMs;
+     this.screenOffIdleTimerId = setTimeout(() => {
++      // A cancelled callback can already be queued when we unlock and lock
++      // again within one VPN session. It must not clear the new timer handle.
++      if (timerSeq !== this.screenOffTimerSeq || this.destroying ||
++        expectedGen !== this.activeGeneration || !this.coreRunning) {
++        return;
++      }
++      this.screenOffTimerSeq += 1;
+       this.screenOffIdleTimerId = -1;
+       const actualElapsed: number = Date.now() - scheduledAt;
+       this.lastScreenOffTimerDeferralMs = actualElapsed > delayMs ? actualElapsed - delayMs : 0;
+-      if (this.destroying || expectedGen !== this.activeGeneration || !this.coreRunning) {
+-        return;
+-      }
+-      this.reevaluateExtensionPowerPolicy('screen_off_idle_cooldown');
++      this.reevaluateExtensionPowerPolicy('screen_off_idle_cooldown', actualElapsed);
+     }, delayMs);
+   }
+ 
+   private cancelScreenOffIdleCooldown(): void {
++    this.screenOffTimerSeq += 1;
+     if (this.screenOffIdleTimerId !== -1) {
+       clearTimeout(this.screenOffIdleTimerId);
+       this.screenOffIdleTimerId = -1;
+@@ -2722,7 +2742,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+     this.screenOffCooldownPlannedDelayMs = 0;
+   }
+ 
+-  private reevaluateExtensionPowerPolicy(triggerReason: string): void {
++  private reevaluateExtensionPowerPolicy(triggerReason: string, observationWindowMs: number = 0): void {
+     if (this.destroying) {
+       this.cancelScreenOffIdleCooldown();
+       return;
+@@ -2795,7 +2815,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+       this.screenOffCooldownStep,
+       undefined,
+       isScreenOffEdge,
+-      sampledRaw !== null && (sampledRaw.activeConnections ?? 0) > 0
++      sampledRaw !== null && (sampledRaw.activeConnections ?? 0) > 0,
++      checkWindow ? observationWindowMs : 0
+     );
+     this.prevObservedRxBytes = curRx;
+     this.prevObservedTxBytes = curTx;
+@@ -2909,9 +2930,18 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+ 
+   private registerNetworkObserver(): void {
+     this.unregisterNetworkObserver();
++    const seq: number = this.networkObserverSeq;
++    const generation: number = this.activeGeneration;
++    // unregister is asynchronous. Reject stale events before they can change
++    // the shared network epoch, log a fault or touch the replacement tunnel.
++    const isCurrent = (): boolean => !this.destroying &&
++      seq === this.networkObserverSeq && generation === this.activeGeneration;
+     try {
+       const conn: connection.NetConnection = connection.createNetConnection();
+       conn.on('netAvailable', (netHandle: connection.NetHandle) => {
++        if (!isCurrent()) {
++          return;
++        }
+         const bearers: Array<string> = this.readSafeNetBearers(netHandle);
+         const digest: SafePropsDigest = bearers.indexOf('VPN') >= 0
+           ? { interfaceName: '', dnsSignature: '', routeSignature: '' }
+@@ -2929,6 +2959,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+         this.applyCoalescedNetworkDecision('netAvailable', netHandle.netId, decision);
+       });
+       conn.on('netCapabilitiesChange', (data: connection.NetCapabilityInfo) => {
++        if (!isCurrent()) {
++          return;
++        }
+         const bearers: Array<string> = this.mapBearers(data.netCap.bearerTypes);
+         const digest: SafePropsDigest = bearers.indexOf('VPN') >= 0
+           ? { interfaceName: '', dnsSignature: '', routeSignature: '' }
+@@ -2947,6 +2980,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+       });
+       try {
+         conn.on('netConnectionPropertiesChange', (data: connection.NetConnectionPropertyInfo) => {
++          if (!isCurrent()) {
++            return;
++          }
+           const ifName: string = (data.connectionProperties?.interfaceName ?? '').toLowerCase();
+           if (ifName.indexOf('vpn') >= 0 || ifName.indexOf('tun') >= 0) {
+             return;
+@@ -2972,20 +3008,28 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+         this.recordEvent('network', 'info', 0, '[ext] netConnectionPropertiesChange subscription skipped');
+       }
+       conn.on('netLost', (netHandle: connection.NetHandle) => {
++        if (!isCurrent()) {
++          return;
++        }
+         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate('netLost', netHandle.netId, [], '', '', '');
+         this.applyCoalescedNetworkDecision('netLost', netHandle.netId, decision);
+       });
+       conn.on('netUnavailable', () => {
++        if (!isCurrent()) {
++          return;
++        }
+         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate('netUnavailable', 0, [], '', '', '');
+         this.applyCoalescedNetworkDecision('netUnavailable', 0, decision);
+       });
++      this.netConn = conn;
+       conn.register((err: BusinessError) => {
+-        if (err) {
++        if (err && isCurrent()) {
++          this.unregisterNetworkObserver();
+           this.recordEvent('network', 'warn', err.code ?? -1, `[ext] NetConnection.register err=${err.code}`);
+         }
+       });
+-      this.netConn = conn;
+     } catch (err) {
++      this.unregisterNetworkObserver();
+       const error: BusinessError = err as BusinessError;
+       this.recordEvent('network', 'warn', error.code ?? -1, '[ext] registerNetworkObserver exception');
+     }
+@@ -3015,6 +3059,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+     rawNetId: number,
+     decision: CoalescedNetworkDecision
+   ): void {
++    // Duplicate callbacks are counted by the coalescer. Avoid a log and a
++    // bridge write per ignored event when network properties are noisy.
++    if (this.destroying || decision.changeKind === 'NONE') {
++      return;
++    }
+     const level: 'info' | 'warn' = decision.changeKind === 'OFFLINE' ? 'warn' : 'info';
+     this.recordEvent(
+       'network',
+@@ -3070,7 +3119,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+       ? decision.coreNetPayload
+       : decision.effectiveBearer;
+     const res: NativeCoreActionResult = NativeCoreAdapter.notifyNetworkChange(
+-      payload,
++      decision.physicalIdentityChanged === true ? `${payload}|physical` : payload,
+       decision.effectiveNetId,
+       decision.effectiveAvailable
+     );
+@@ -3163,6 +3212,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+   }
+ 
+   private unregisterNetworkObserver(): void {
++    this.networkObserverSeq += 1;
+     if (this.netConn === null) {
+       return;
+     }
+diff --git a/core/linkflow-singbox/pkg/engine/codex_sleep_handover_test.go b/core/linkflow-singbox/pkg/engine/codex_sleep_handover_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..742f776218ce69750f49e6c64ce75f5f8463da12
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/codex_sleep_handover_test.go
+@@ -0,0 +1,111 @@
++package engine
++
++import (
++	"runtime/debug"
++	"testing"
++	"time"
++)
++
++// Feed the same callback sequence as the extension without opening a socket.
++func TestSparseHandoverDoesNotCarryOldInterface(t *testing.T) {
++	b := &fakeBackend{}
++	c := NewController(b)
++	c.instance = &fakeInstance{owner: b}
++	c.running = true
++	send := func(event string, id int) {
++		t.Helper()
++		if r := c.NotifyNetworkChange(event, id, true); !r.OK {
++			t.Fatal(r)
++		}
++	}
++	send("WIFI|wlan0|r1#d1", 101)
++	send("CELLULAR||#", 102)
++	if len(b.netUpdates) != 2 || b.netUpdates[1].IfaceName != "" {
++		t.Fatalf("carried old interface: %+v", b.netUpdates)
++	}
++	// The first metadata enrichment stays in ArkTS. A genuine DNS change
++	// later supplies the interface for the first time to the native layer.
++	send("CELLULAR|rmnet0|r2#d3", 102)
++	if len(b.netUpdates) != 3 || !b.netUpdates[2].SoftResetOnly {
++		t.Fatalf("unexpected hard reset: %+v", b.netUpdates)
++	}
++	send("CELLULAR||r2#d4", 102)
++	if len(b.netUpdates) != 4 || b.netUpdates[3].IfaceName != "rmnet0" || !b.netUpdates[3].SoftResetOnly {
++		t.Fatal("lost interface on same network")
++	}
++	send("WIFI||#", 102)
++	if len(b.netUpdates) != 5 || b.netUpdates[4].IfaceName != "" || b.netUpdates[4].SoftResetOnly {
++		t.Fatal("old bearer contaminated a new bearer")
++	}
++}
++
++func TestSparseHandoverLearnsWithoutDroppingStreams(t *testing.T) {
++	b := &fakeBackend{}
++	c := NewController(b)
++	c.instance = &fakeInstance{owner: b}
++	c.running = true
++	c.NotifyNetworkChange("UNKNOWN||#", 101, true)
++	c.NotifyNetworkChange("WIFI|wlan0|r1#d2", 101, true)
++	if len(b.netUpdates) != 2 || !b.netUpdates[1].SoftResetOnly {
++		t.Fatalf("first known bearer became a second hard reset: %+v", b.netUpdates)
++	}
++	c.NotifyNetworkChange("CELLULAR||#", 102, true)
++	// ArkTS saw an intervening, initial rmnet0 without forwarding a duplicate.
++	c.NotifyNetworkChange("CELLULAR|rmnet1|r2#d2|physical", 102, true)
++	c.NotifyNetworkChange("CELLULAR|rmnet1|r2#d2|physical", 102, true)
++	if len(b.netUpdates) != 4 || b.netUpdates[3].SoftResetOnly || b.netUpdates[3].IfaceName != "rmnet1" {
++		t.Fatalf("missed or repeated confirmed physical change: %+v", b.netUpdates)
++	}
++	c.NotifyNetworkChange("WIFI||#", 103, true)
++	c.NotifyNetworkChange("WIFI|wlan0|#", 103, true)
++	c.NotifyNetworkChange("WIFI|wlan1|#", 103, true)
++	if len(b.netUpdates) != 6 || b.netUpdates[5].IfaceName != "wlan1" || b.netUpdates[5].SoftResetOnly {
++		t.Fatalf("failed to learn the initial interface: %+v", b.netUpdates)
++	}
++}
++
++func TestScreenOffTrickleUsesActualWindow(t *testing.T) {
++	oldGC := debug.SetGCPercent(100)
++	defer debug.SetGCPercent(oldGC)
++	defer debug.SetMemoryLimit(debug.SetMemoryLimit(-1))
++	for _, test := range []struct {
++		name    string
++		elapsed time.Duration
++		bytes   uint64
++		active  bool
++	}{
++		{"quiet", 300 * time.Second, 3600, false},
++		{"below", 300 * time.Second, 9599, false},
++		{"boundary", 300 * time.Second, 9600, true},
++		{"audio", 300 * time.Second, 300 * 1024, true},
++		{"short", 8 * time.Second, 2048, true},
++		{"rewind", -time.Second, 2047, false},
++		{"deferred", time.Hour, 12 * 3600, false},
++		{"maximum", 48 * time.Hour, 32 * 86400, true},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			b := &fakeBackend{}
++			c := NewController(b)
++			c.instance = &fakeInstance{owner: b}
++			c.running = true
++			c.sessionID = 1
++			now := time.Unix(1700000000, 0)
++			c.nowFn = func() time.Time { return now }
++			if r := c.UpdatePowerMode("screen_off_active:nofree"); !r.OK {
++				t.Fatal(r)
++			}
++			defer func() { c.mu.Lock(); c.cancelScreenOffQuietTimerLocked(); c.mu.Unlock() }()
++			c.screenOffQuietTimer.Stop()
++			gen := c.screenOffTimerGen
++			b.stats.RxBytes = test.bytes
++			now = now.Add(test.elapsed)
++			c.onScreenOffQuietTimerFired(1, gen)
++			if (c.powerMode == PowerModeScreenOffActive) != test.active || (c.screenOffQuietTimer != nil) != test.active {
++				t.Fatalf("mode=%s, timer active=%t", c.powerMode, c.screenOffQuietTimer != nil)
++			}
++			if !c.running || c.instance == nil {
++				t.Fatal("power mode change stopped the tunnel")
++			}
++		})
++	}
++}
+diff --git a/core/linkflow-singbox/pkg/engine/controller.go b/core/linkflow-singbox/pkg/engine/controller.go
+index 708bbb9a8cfe3d0fea94fe02a4d2c2c6df6412e8..299aa8e0d9a6b5b7a0426d29afd8d576121441c3 100644
+--- a/core/linkflow-singbox/pkg/engine/controller.go
++++ b/core/linkflow-singbox/pkg/engine/controller.go
+@@ -48,6 +48,7 @@ type Controller struct {
+ 	screenOffAllowFree   bool
+ 	screenOffQuietStep   int
+ 	screenOffBaseBytes   uint64
++	screenOffSampleAt    time.Time
+ 	screenOffTimerGen    uint64
+ 	screenOffQuietTimer  *time.Timer
+ 	startedAtUnixMs      int64
+@@ -94,7 +95,7 @@ func NewController(backend Backend) *Controller {
+ 	}
+ }
+ 
+-func parseNetworkPayload(rawNetType string) (bearer string, ifaceName string, routeDnsSig string) {
++func parseNetworkPayload(rawNetType string) (bearer string, ifaceName string, routeDnsSig string, physicalChange bool) {
+ 	parts := strings.Split(strings.TrimSpace(rawNetType), "|")
+ 	if len(parts) > 0 {
+ 		bearer = strings.ToUpper(strings.TrimSpace(parts[0]))
+@@ -108,7 +109,9 @@ func parseNetworkPayload(rawNetType string) (bearer string, ifaceName string, ro
+ 	if len(parts) > 2 {
+ 		routeDnsSig = strings.TrimSpace(parts[2])
+ 	}
+-	return bearer, ifaceName, routeDnsSig
++	// The optional fourth field distinguishes a confirmed identity change
++	// from the first complete metadata received for the same network.
++	return bearer, ifaceName, routeDnsSig, len(parts) == 4 && parts[3] == "physical"
+ }
+ 
+ func (c *Controller) CheckConfig(configJSON string) ConfigValidationReport {
+@@ -341,7 +344,7 @@ func (c *Controller) Stop() ActionResult {
+ }
+ 
+ func (c *Controller) NotifyNetworkChange(netType string, netID int, available bool) ActionResult {
+-	bearer, ifaceName, routeDnsSig := parseNetworkPayload(netType)
++	bearer, ifaceName, routeDnsSig, physicalChange := parseNetworkPayload(netType)
+ 
+ 	c.opMu.Lock()
+ 	defer c.opMu.Unlock()
+@@ -474,18 +477,25 @@ func (c *Controller) NotifyNetworkChange(netType string, netID int, available bo
+ 	}
+ 
+ 	// Online transition or update: distinguish identical duplicate, soft DNS/route change, and hard physical switch.
++	sameNetwork := c.networkAvailable && c.activeNetID == netID
++	if sameNetwork && bearer == "UNKNOWN" {
++		bearer = c.activeNetwork
++	}
++	// ArkTS absorbs initial metadata enrichment. A *later* change can be
++	// the first time the core sees a name. Replayed identical events stay cheap.
++	bearerChanged := bearer != c.activeNetwork && (c.activeNetwork != "UNKNOWN" || physicalChange)
++	ifaceChanged := ifaceName != "" && ifaceName != c.activeInterface && (c.activeInterface != "" || physicalChange)
++	physChanged := !sameNetwork || bearerChanged || ifaceChanged
+ 	effectiveIface := ifaceName
+-	if effectiveIface == "" {
++	if effectiveIface == "" && !physChanged {
+ 		effectiveIface = c.activeInterface
+ 	}
+-	physChanged := (!c.networkAvailable) ||
+-		(c.activeNetwork != bearer) ||
+-		(c.activeNetID != netID) ||
+-		(ifaceName != "" && c.activeInterface != "" && c.activeInterface != ifaceName)
+ 
+ 	dnsRouteChanged := !physChanged && routeDnsSig != "" && c.activeRouteDnsSig != routeDnsSig
+ 
+ 	if !physChanged && !dnsRouteChanged {
++		c.activeNetwork = bearer
++		c.activeInterface = effectiveIface
+ 		c.mu.Unlock()
+ 		return ActionResult{
+ 			OK:        true,
+@@ -557,12 +567,16 @@ func (c *Controller) NotifyNetworkChange(netType string, netID int, available bo
+ 	}
+ }
+ 
+-func (c *Controller) UpdatePowerMode(mode string) ActionResult {
+-	c.mu.Lock()
+-	now := time.Now()
++func (c *Controller) powerNowLocked() time.Time {
+ 	if c.nowFn != nil {
+-		now = c.nowFn()
++		return c.nowFn()
+ 	}
++	return time.Now()
++}
++
++func (c *Controller) UpdatePowerMode(mode string) ActionResult {
++	c.mu.Lock()
++	now := c.powerNowLocked()
+ 	prof, ok := ApplyPowerProfileTransitionWithBudget(
+ 		mode,
+ 		c.baseMemLimitMB,
+@@ -623,6 +637,7 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
+ func (c *Controller) cancelScreenOffQuietTimerLocked() {
+ 	c.screenOffTimerGen++
+ 	c.screenOffQuietStep = 0
++	c.screenOffSampleAt = time.Time{}
+ 	if c.screenOffQuietTimer != nil {
+ 		c.screenOffQuietTimer.Stop()
+ 		c.screenOffQuietTimer = nil
+@@ -673,6 +688,7 @@ func (c *Controller) armScreenOffQuietCheck(sessionID uint64, inst Instance, res
+ 	}
+ 	delay := c.computeScreenOffQuietDelayLocked(c.screenOffQuietStep)
+ 	c.screenOffBaseBytes = baseBytes
++	c.screenOffSampleAt = c.powerNowLocked()
+ 	c.screenOffTimerGen++
+ 	gen := c.screenOffTimerGen
+ 	if c.screenOffQuietTimer != nil {
+@@ -698,6 +714,13 @@ func (c *Controller) onConnectionClosed(sessionID uint64, activeTotal int64) {
+ 	}
+ }
+ 
++// Match PowerPolicyEngine: keep the short-window 2 KiB floor and allow
++// 32 bytes/s of protocol chatter in longer or OS-deferred sample windows.
++func screenOffActivityThreshold(elapsed time.Duration) uint64 {
++	ms := min(max(elapsed.Milliseconds(), 0), int64(86400000))
++	return max(ScreenOffSignificantBytes, uint64((32*ms+999)/1000))
++}
++
+ func (c *Controller) onScreenOffQuietTimerFired(sessionID uint64, timerGen uint64) {
+ 	c.mu.Lock()
+ 	if !c.running || c.sessionID != sessionID || c.screenOffTimerGen != timerGen || c.powerMode != PowerModeScreenOffActive || c.instance == nil {
+@@ -721,13 +744,9 @@ func (c *Controller) onScreenOffQuietTimerFired(sessionID uint64, timerGen uint6
+ 		return
+ 	}
+ 
+-	if delta < ScreenOffSignificantBytes {
+-		// Sustained transfer has stopped (only zero or sub-2KiB protocol keepalives):
+-		// drop cleanly to screen_off (28 MiB / GOGC 25) and stop all timers permanently!
+-		now := time.Now()
+-		if c.nowFn != nil {
+-			now = c.nowFn()
+-		}
++	now := c.powerNowLocked()
++	if delta < screenOffActivityThreshold(now.Sub(c.screenOffSampleAt)) {
++		// A quiet window changes only the runtime profile, never the tunnel.
+ 		targetMode := PowerModeScreenOff
+ 		if !c.screenOffAllowFree {
+ 			targetMode = PowerModeScreenOff + ":nofree"
+@@ -763,6 +782,7 @@ func (c *Controller) onScreenOffQuietTimerFired(sessionID uint64, timerGen uint6
+ 	c.screenOffQuietStep++
+ 	delay := c.computeScreenOffQuietDelayLocked(c.screenOffQuietStep)
+ 	c.screenOffBaseBytes = curBytes
++	c.screenOffSampleAt = now
+ 	c.screenOffTimerGen++
+ 	nextGen := c.screenOffTimerGen
+ 	c.screenOffQuietTimer = time.AfterFunc(delay, func() {
+diff --git a/tests/stage2/codex_extension_observers.test.mjs b/tests/stage2/codex_extension_observers.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d27135bddfa806e8020d9c420cde43177ea6d4c3
+--- /dev/null
++++ b/tests/stage2/codex_extension_observers.test.mjs
+@@ -0,0 +1,151 @@
++// Replay late platform events against the actual VPN extension and coalescer.
++// The core, device notification APIs and preferences are in-memory fakes.
++import { strict as assert } from 'node:assert';
++import { readFileSync } from 'node:fs';
++import { stripTypeScriptTypes } from 'node:module';
++import { test } from 'node:test';
++import { createContext, runInContext } from 'node:vm';
++
++function load(scope, path) {
++  const source = readFileSync(new URL('../../app/entry/src/main/ets/' + path + '.ets', import.meta.url), 'utf8');
++  const code = stripTypeScriptTypes(source, { mode: 'strip' })
++    .replace(/^import\s+[^;]+;/gm, '').replace(/^export\s+(?:default\s+)?/gm, '');
++  const name = path.split('/').at(-1);
++  scope[name] = runInContext('(() => { "use strict";\n' + code + '\nreturn ' + name + '; })()', scope);
++}
++
++function setup() {
++  const logs = [], samples = [], network = [], transitions = [], reads = [], listeners = [], commands = [], thermal = [];
++  const noop = () => {};
++  const scope = createContext({
++    VpnExtensionAbility: class {}, SplitTunnelMode: { ALL_APPS:'ALL_APPS' },
++    PrivacyConsent: { FILE_NAME:'consent' },
++    fileIo: {createWatcher(_dir, _flags, fn) { commands.push(fn); return {start:noop, stop:noop}; }},
++    thermal: { getLevel:()=>0, registerThermalLevelCallback: fn=>thermal.push(fn), unregisterThermalLevelCallback:noop },
++    commonEventManager: { Support:{},createSubscriber:noop },
++    connection: {
++      createNetConnection() {
++        const callbacks = {};
++        listeners.push(callbacks);
++        return {
++          on: (name, cb) => { callbacks[name]=cb; },
++          register: cb => { callbacks.registered=cb; },
++          unregister: noop
++        };
++      }
++    },
++    NativeCoreAdapter:{notifyNetworkChange(...args) { network.push(args);return {ok:true}; }}
++  });
++  load(scope,'core/NetworkEventCoalescer');
++  load(scope,'vpn/LinkFlowVpnExtensionAbility');
++  const ext = Object.assign(new scope.LinkFlowVpnExtensionAbility(),{
++    activeGeneration:1, coreRunning:true,
++    bridge:{getBaseDir:()=> 'mem'},
++    handleCriticalCommandQueue:noop,
++    handleUiRuntimeCommand:()=> reads.push('command'),
++    handleRuntimePreferenceUpdate:()=> reads.push('preferences'),
++    stopOnRevocation:()=> reads.push('consent'),
++    recoveryExecutor:{setNetworkAvailable:on=>transitions.push(on),onNetworkEpochChanged:noop},
++    recordEvent:(...args)=>logs.push(args),
++    readSafeNetBearers: h => h.bearers ?? ['WIFI'],
++    readSafeNetDigest: h=>({interfaceName:h.name ?? '',dnsSignature:'',routeSignature:''}),
++    mapBearers:types => types,
++    isDefaultPhysicalNet: id=>id!==999,
++    captureAndPersistCoreMetrics: reason=>samples.push(reason),
++    reevaluateExtensionPowerPolicy: reason=>reads.push(reason)
++  });
++  return {ext,logs,network,samples,transitions,listeners,commands,thermal,reads};
++}
++
++test('a queued callback from an old subscription cannot take a live replacement offline', () => {
++  const {ext,listeners,network,logs,samples,transitions}=setup();
++  ext.registerNetworkObserver();
++  ext.registerNetworkObserver(); // same generation, new registration
++  const [old,now]=listeners;
++  now.netAvailable({netId:101,name:'wlan0'});
++  const before = ext.netCoalescer.getStats();
++  old.netUnavailable();
++  old.netAvailable({netId:102});
++  old.netLost({netId:101});
++  old.netCapabilitiesChange({netHandle:{netId:103},netCap:{bearerTypes:['CELLULAR']}});
++  old.netConnectionPropertiesChange({netHandle:{netId:101},connectionProperties:{interfaceName:'wlan1'}});
++  old.registered({code:1});
++  assert.deepEqual(ext.netCoalescer.getStats(),before);
++  assert.equal(ext.isPhysicalNetAvailable,true);
++  assert.deepEqual(transitions,[true]);
++  assert.deepEqual([network.length,samples.length,logs.length],[1,1,1]);
++  now.netLost({netId:101});
++  now.netAvailable({netId:999});
++  assert.equal(ext.isPhysicalNetAvailable,false);
++  now.netAvailable({netId:102});
++  assert.deepEqual(transitions,[true,false,true]);
++  ext.unregisterNetworkObserver();
++  now.netUnavailable();
++  assert.equal(ext.isPhysicalNetAvailable,true);
++});
++
++test('ignored network bursts stay in coalescer counters without per-event logs or snapshots', () => {
++  const {ext,listeners,network,logs,samples}=setup();
++  ext.registerNetworkObserver();
++  const [net]=listeners;
++  for (let i=0;i<500;i++) net.netAvailable({netId:101,name:'wlan0'});
++  assert.equal(ext.netCoalescer.getStats().ignoredDuplicateCount,499);
++  assert.deepEqual([network.length,samples.length,logs.length],[1,1,1]);
++});
++
++test('confirmed interface change reaches Go despite initial metadata being absorbed', () => {
++  const {ext,listeners,network}=setup();
++  ext.registerNetworkObserver();
++  const [net]=listeners;
++  net.netAvailable({netId:101});
++  net.netAvailable({netId:101,name:'wlan0'});
++  net.netAvailable({netId:101,name:'wlan1'});
++  assert.deepEqual(network,[['WIFI||#',101,true],['WIFI|wlan1|#|physical',101,true]]);
++});
++
++test('a replaced watcher ignores queued preferences and thermal events, current consent checks stay live',()=>{
++  const {ext,reads,commands,thermal}=setup();
++  for(let i=0;i<2;i++){
++    ext.registerPowerAndThermalObservers();
++    ext.registerCommandWatcher();
++  }
++  thermal[0](3);
++  commands[0]({fileName:'ui_runtime_prefs.json'});
++  commands[0]({fileName:'ui_runtime_command.json'});
++  commands[0]({fileName:'consent'});
++  assert.deepEqual(reads,[]);
++  thermal[1](3);
++  commands[1]({fileName:'consent'});
++  ext.unregisterCommandWatcher();
++  commands[1]({fileName:'ui_runtime_command.json'});
++  assert.deepEqual(reads,['thermal_cb:3','consent']);
++});
++
++test('one failed initial queue read cannot disable later stop or consent notifications', () => {
++  const {ext,commands,reads}=setup();
++  let calls=0;
++  ext.handleCriticalCommandQueue=()=>{
++    if (++calls===1) throw new Error('transient snapshot read failure');
++  };
++  ext.registerCommandWatcher();
++  commands[0]({fileName:'ui_runtime_cmd_queue.json'});
++  commands[0]({fileName:'consent'});
++  assert.equal(calls,2);
++  assert.deepEqual(reads,['consent']);
++});
++
++test('failed or superseded network registration is inert while a replacement still works', () => {
++  const {ext,listeners,network}=setup();
++  ext.registerNetworkObserver();
++  listeners[0].registered({code:1});
++  listeners[0].netAvailable({netId:100});
++  ext.registerNetworkObserver();
++  ext.activeGeneration++;
++  listeners[1].netAvailable({netId:101});
++  ext.registerNetworkObserver();
++  listeners[2].netAvailable({netId:102});
++  ext.destroying=true;
++  listeners[2].netLost({netId:102});
++  assert.equal(ext.netCoalescer.getStats().rawCallbackCount,1);
++  assert.deepEqual(network,[['WIFI||#',102,true]]);
++});
+diff --git a/tests/stage2/codex_network_coalescer.test.mjs b/tests/stage2/codex_network_coalescer.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..302b5186fbbce579838065a0852ba4120a4faf44
+--- /dev/null
++++ b/tests/stage2/codex_network_coalescer.test.mjs
+@@ -0,0 +1,137 @@
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import { stripTypeScriptTypes } from 'node:module';
++import { test } from 'node:test';
++
++const source = new URL('../../app/entry/src/main/ets/core/NetworkEventCoalescer.ets', import.meta.url);
++const js = stripTypeScriptTypes(readFileSync(source, 'utf8'), { mode: 'transform' });
++const { NetworkEventCoalescer } = await import('data:text/javascript,' + encodeURIComponent(js));
++
++function wifi(c, id) {
++  return c.evaluate('netAvailable', id, ['WIFI'], 'd1', 'wlan0', 'r1', true);
++}
++
++function assertQuiet(event, epoch, available = true) {
++  assert.equal(event.changeKind, 'NONE');
++  assert.equal(event.shouldNotifyCore, false);
++  assert.equal(event.physicalIdentityChanged, undefined);
++  assert.equal(event.networkEpoch, epoch);
++  assert.equal(event.effectiveAvailable, available);
++}
++
++test('new network does not borrow a previous interface while its properties are pending', () => {
++  const c = new NetworkEventCoalescer();
++  wifi(c, 101);
++  const switched = c.evaluate('netAvailable', 102, ['CELLULAR']);
++  assert.equal(switched.changeKind, 'HARD_SWITCH');
++  assert.equal(switched.physicalIdentityChanged, undefined);
++  assert.equal(switched.coreNetPayload, 'CELLULAR||#');
++  const filled = c.evaluate('netConnectionPropertiesChange', 102, ['CELLULAR'], 'd2', 'rmnet0', 'r2');
++  assertQuiet(filled, switched.networkEpoch);
++  assert.equal(c.getStats().activeInterface, 'rmnet0');
++  assert.equal(c.getStats().hardInterfaceResetCount, 2);
++  assertQuiet(c.evaluate('netCapabilitiesChange', 102, []), switched.networkEpoch);
++  assert.equal(c.getStats().activeInterface, 'rmnet0');
++  assert.equal(c.getStats().activeBearer, 'CELLULAR');
++});
++
++test('missing bearer and interface can be enriched independently, even after offline', () => {
++  const c = new NetworkEventCoalescer();
++  wifi(c, 101);
++  const switched = c.evaluate('netAvailable', 102, []);
++  assert.equal(switched.coreNetPayload, 'UNKNOWN||#');
++  assertQuiet(c.evaluate('netCapabilitiesChange', 102, ['CELLULAR']), switched.networkEpoch);
++  assertQuiet(c.evaluate('netConnectionPropertiesChange', 102, [], 'd2', 'rmnet0', 'r2'), switched.networkEpoch);
++  assert.equal(c.getStats().activeBearer, 'CELLULAR');
++  assert.equal(c.getStats().activeInterface, 'rmnet0');
++  c.evaluate('netUnavailable', 0, []);
++  const restored = c.evaluate('netAvailable', 102, []);
++  assert.equal(restored.changeKind, 'RESTORED');
++  assert.equal(restored.coreNetPayload, 'UNKNOWN||#');
++  assertQuiet(c.evaluate('netCapabilitiesChange', 102, ['WIFI'], 'd1', 'wlan0', 'r1'), restored.networkEpoch);
++  assert.equal(c.getStats().activeBearer, 'WIFI');
++});
++
++test('non-default callbacks cannot select an initial network or prematurely resume offline recovery', () => {
++  const c = new NetworkEventCoalescer();
++  const firstEpoch = c.getNetworkEpoch();
++  assertQuiet(c.evaluate('netAvailable', 103, ['CELLULAR'], '', 'rmnet1', '', false), firstEpoch);
++  assert.equal(c.getStats().activePhysicalNetId, 0);
++  const first = wifi(c, 101);
++  assertQuiet(c.evaluate('netCapabilitiesChange', 101, ['WIFI'], 'stale', 'wlan1', '', false), first.networkEpoch);
++  assert.equal(c.evaluate('netLost', 101, []).changeKind, 'OFFLINE');
++  const epoch = c.getNetworkEpoch();
++  for (const name of ['netConnectionPropertiesChange', 'netCapabilitiesChange', 'netAvailable']) {
++    assertQuiet(c.evaluate(name, 101, ['WIFI'], 'd1', 'wlan0', 'r1', false), epoch, false);
++  }
++  assert.equal(c.getStats().activePhysicalNetId, 0);
++  const restored = c.evaluate('netCapabilitiesChange', 102, ['CELLULAR'], 'd2', 'rmnet0', 'r2', true);
++  assert.equal(restored.changeKind, 'RESTORED');
++  assert.equal(restored.physicalIdentityChanged, undefined);
++  assert.equal(restored.networkEpoch, epoch + 1);
++  assertQuiet(c.evaluate('netLost', 101, []), restored.networkEpoch);
++});
++
++test('true DNS, route, interface and bearer changes still take effect after enrichment', () => {
++  const c = new NetworkEventCoalescer();
++  const first = c.evaluate('netAvailable', 101, ['WIFI']);
++  assertQuiet(c.evaluate('netConnectionPropertiesChange', 101, ['WIFI'], 'd1', 'wlan0', 'r1'), first.networkEpoch);
++  const dns = c.evaluate('netConnectionPropertiesChange', 101, [], 'd2');
++  assert.equal(dns.changeKind, 'SOFT_DNS_ROUTE');
++  assert.equal(dns.physicalIdentityChanged, undefined);
++  assert.equal(dns.coreNetPayload, 'WIFI|wlan0|r1#d2');
++  const route = c.evaluate('netConnectionPropertiesChange', 101, [], '', '', 'r2');
++  assert.equal(route.changeKind, 'SOFT_DNS_ROUTE');
++  assert.equal(route.coreNetPayload, 'WIFI|wlan0|r2#d2');
++  const iface = c.evaluate('netConnectionPropertiesChange', 101, [], '', 'wlan1');
++  assert.equal(iface.changeKind, 'HARD_SWITCH');
++  assert.equal(iface.physicalIdentityChanged, true);
++  assert.equal(iface.coreNetPayload, 'WIFI|wlan1|#');
++  const bearer = c.evaluate('netCapabilitiesChange', 101, ['CELLULAR']);
++  assert.equal(bearer.changeKind, 'HARD_SWITCH');
++  assert.equal(bearer.physicalIdentityChanged, true);
++  assert.equal(bearer.coreNetPayload, 'CELLULAR||#');
++  assert.equal(c.getStats().softDnsRouteResetCount, 2);
++  assert.equal(c.getStats().hardInterfaceResetCount, 3);
++});
++
++test('the first same-netId notification after late metadata flags only a real physical change', () => {
++  const c = new NetworkEventCoalescer();
++  const joined = c.evaluate('netAvailable', 101, []);
++  assertQuiet(c.evaluate('netCapabilitiesChange', 101, ['WIFI'], 'd1', 'wlan0', 'r1'), joined.networkEpoch);
++  const changed = c.evaluate('netCapabilitiesChange', 101, ['WIFI'], 'd1', 'wlan1', 'r1');
++  assert.equal(changed.physicalIdentityChanged, true);
++  assert.equal(changed.changeKind, 'HARD_SWITCH');
++  assert.equal(changed.networkEpoch, joined.networkEpoch + 1);
++  assert.equal(changed.coreNetPayload, 'WIFI|wlan1|r1#d1');
++  assertQuiet(c.evaluate('netAvailable', 101, ['WIFI'], 'd1', 'wlan1', 'r1'), changed.networkEpoch);
++});
++
++test('100 cycles of late properties, stale echoes and duplicate restores produce no extra resets', () => {
++  const c = new NetworkEventCoalescer();
++  wifi(c, 1);
++  for (let i = 0; i < 100; i++) {
++    const id = 2 + 2 * i;
++    const next = c.evaluate('netAvailable', id, ['CELLULAR']);
++    assert.equal(next.changeKind, 'HARD_SWITCH');
++    assertQuiet(c.evaluate('netConnectionPropertiesChange', id, ['CELLULAR'], 'd2', 'rmnet0', 'r2'), next.networkEpoch);
++    assertQuiet(c.evaluate('netLost', id - 1, []), next.networkEpoch);
++    const lost = c.evaluate('netLost', id, []);
++    assert.equal(lost.changeKind, 'OFFLINE');
++    assertQuiet(c.evaluate('netUnavailable', 0, []), lost.networkEpoch, false);
++    assertQuiet(c.evaluate('netConnectionPropertiesChange', id, ['CELLULAR'], 'd2', 'rmnet0', 'r2', false), lost.networkEpoch, false);
++    assertQuiet(c.evaluate('netAvailable', 999, ['VPN']), lost.networkEpoch, false);
++    const back = wifi(c, id + 1);
++    assert.equal(back.changeKind, 'RESTORED');
++    assertQuiet(wifi(c, id + 1), back.networkEpoch);
++    assertQuiet(wifi(c, id + 1), back.networkEpoch);
++  }
++  const stats = c.getStats();
++  assert.equal(stats.rawCallbackCount, 1001);
++  assert.equal(stats.networkEpoch, 302);
++  assert.equal(stats.hardInterfaceResetCount, 301);
++  assert.equal(stats.softDnsRouteResetCount, 0);
++  assert.equal(stats.ignoredStaleLostCount, 100);
++  assert.equal(stats.ignoredSecondaryNetCount, 100);
++  assert.equal(stats.ignoredVpnCount, 100);
++});
+diff --git a/tests/stage2/screen_off_transfer.test.mjs b/tests/stage2/screen_off_transfer.test.mjs
+index b47d9194eb624abefa3a77c44310f1f684182cbc..0365c2521c7212b72a326b7019d36a33a1b94c04 100644
+--- a/tests/stage2/screen_off_transfer.test.mjs
++++ b/tests/stage2/screen_off_transfer.test.mjs
+@@ -29,6 +29,7 @@ const noop = ()=>{};
+ function createSession({lowPower = true, age = 5000, stream = false, visible = false, keepalive = 0}={}) {
+   let time = -age, sequence = 0, isOn=true, mode='normal', observer, watcher;
+   let bytes=64000, streaming=false, snapshots=0, reads=0;
++  let bytesPerSecond = MiB;
+   const timers = new Map(), files = new Map(), updates=[], fired=[];
+   const baseMb = lowPower ? 32 : 40;
+   function advance(target) {
+@@ -37,7 +38,7 @@ function createSession({lowPower = true, age = 5000, stream = false, visible = f
+       if(limit > 1000) throw Error('单次推进超过 1000 次定时回调');
+       const first=[...timers].sort((a,b)=>a[1].due-b[1].due)[0];
+       const end = first && first[1].due <= target ? first[1].due : target;
+-      if(streaming) bytes += (end-time) * MiB / 1000;
++      if(streaming) bytes += (end-time) * bytesPerSecond / 1000;
+       time=end;
+       if(!first || first[1].due > target) return;
+       timers.delete(first[0]);
+@@ -142,9 +143,14 @@ function createSession({lowPower = true, age = 5000, stream = false, visible = f
+   return {
+     advance,hints,updates,fired,
+     metrics(){ ext.captureAndPersistCoreMetrics('ui_sync_metrics'); },
+-    screenOffAgain(){ observer(null,{event:'OFF'}); },
++    screenOffAgain(){isOn=false; observer(null,{event:'OFF'});},
+     wake(){isOn=true; observer(null,{event:'ON'});},
+     stop(){streaming=false;},
++    setRate(rate){bytesPerSecond=rate;},
++    pendingCheck(){
++      assert.equal(timers.size,1);
++      return timers.values().next().value;
++    },
+     state(){return {at:time,mode,due:[...timers.values()].map(x=>x.due),fired:[...fired],reads,snapshots};},
+     idle(){
+       const before=this.state();
+@@ -214,3 +220,76 @@ test('一次锁屏的首个窗口不受中途采样和重复事件影响', () =>
+   s.advance(28500);
+   s.idle();
+ });
++
++for (const lowPower of [false, true]) {
++  test(`${lowPower ? '省电' : '普通'}模式，退避至五分钟后仅余 12 B/s 保活，降档后八小时没有继续采样`, () => {
++    const s = createSession({lowPower, stream:true});
++    s.advance(268500);
++    assert.equal(s.pendingCheck().due,568500);
++    s.setRate(12); // 3,600 B in five minutes, above a fixed 2 KiB threshold.
++    s.advance(568500);
++    assert.deepEqual(s.state().fired,[8000,28500,88500,268500,568500]);
++    s.idle();
++  });
++}
++
++test('锁屏后保持低速音频传输，停传时降档', () => {
++  const s = createSession({lowPower:false,stream:true});
++  s.setRate(1024); // 8 kbit/s, including the short first window.
++  s.advance(268500+3*300000);
++  assert.equal(s.state().mode,'screen_off_active');
++  assert.equal(s.state().fired.length,7);
++  assert.equal(s.pendingCheck().due,268500+4*300000);
++  s.stop();
++  s.advance(268500+4*300000);
++  s.idle();
++});
++
++test('系统延迟首次锁屏复核，按实际经过时间识别微流量', () => {
++  const s = createSession({lowPower:false,stream:true});
++  s.setRate(12);
++  const pending = s.pendingCheck();
++  assert.equal(pending.due,8000);
++  pending.due=300000;
++  s.advance(300000);
++  s.idle();
++});
++
++test('观察窗口异常、短窗口、临界速率和 24 小时上限', () => {
++  const policy = runInContext(sources.find(([file])=>file==='core/PowerPolicyEngine')[1],createContext({}));
++  const sample = (bytes, ms, screenOn=false) => policy.evaluateTrafficActivity(
++    bytes,0,0,0,0,T,screenOn,true,3,undefined,false,true,ms
++  );
++  for (const ms of [undefined,-500,NaN,Infinity,8000,64000]) {
++    assert.equal(sample(2047,ms).trickleIgnored,true);
++    assert.equal(sample(2048,ms).hasActiveTraffic,true);
++  }
++  assert.equal(sample(2048,64001).hasActiveTraffic,false);
++  assert.equal(sample(2049,64001).hasActiveTraffic,true);
++  assert.equal(sample(9599,300000).hasActiveTraffic,false);
++  assert.equal(sample(9600,300000).hasActiveTraffic,true);
++  assert.equal(sample(1,300000,true).hasActiveTraffic,true);
++  assert.equal(sample(86400 * 32 - 1,Number.MAX_VALUE).hasActiveTraffic,false);
++  assert.equal(sample(86400 * 32,Number.MAX_VALUE).hasActiveTraffic,true);
++});
++
++test('同一会话再次锁屏后，旧的已取消回调不能覆盖新计时器', () => {
++  const s = createSession({lowPower:false,stream:true});
++  const oldCheck = s.pendingCheck().fn;
++  s.advance(3000);
++  s.wake();
++  s.advance(4000);
++  s.screenOffAgain();
++  assert.equal(s.pendingCheck().due,12000);
++  s.advance(8000);
++  const before = s.state();
++  oldCheck(); // Simulate a callback already queued when clearTimeout ran.
++  assert.deepEqual(s.state(),before);
++  s.advance(9000);
++  s.wake();
++  const awake = s.state();
++  assert.equal(awake.mode,'normal');
++  assert.deepEqual(awake.due,[]);
++  s.advance(60000);
++  assert.deepEqual(s.state(),{...awake,at:60000});
++});

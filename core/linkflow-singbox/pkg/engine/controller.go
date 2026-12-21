@@ -48,6 +48,7 @@ type Controller struct {
 	screenOffAllowFree   bool
 	screenOffQuietStep   int
 	screenOffBaseBytes   uint64
+	screenOffSampleAt    time.Time
 	screenOffTimerGen    uint64
 	screenOffQuietTimer  *time.Timer
 	startedAtUnixMs      int64
@@ -94,7 +95,7 @@ func NewController(backend Backend) *Controller {
 	}
 }
 
-func parseNetworkPayload(rawNetType string) (bearer string, ifaceName string, routeDnsSig string) {
+func parseNetworkPayload(rawNetType string) (bearer string, ifaceName string, routeDnsSig string, physicalChange bool) {
 	parts := strings.Split(strings.TrimSpace(rawNetType), "|")
 	if len(parts) > 0 {
 		bearer = strings.ToUpper(strings.TrimSpace(parts[0]))
@@ -108,7 +109,9 @@ func parseNetworkPayload(rawNetType string) (bearer string, ifaceName string, ro
 	if len(parts) > 2 {
 		routeDnsSig = strings.TrimSpace(parts[2])
 	}
-	return bearer, ifaceName, routeDnsSig
+	// The optional fourth field distinguishes a confirmed identity change
+	// from the first complete metadata received for the same network.
+	return bearer, ifaceName, routeDnsSig, len(parts) == 4 && parts[3] == "physical"
 }
 
 func (c *Controller) CheckConfig(configJSON string) ConfigValidationReport {
@@ -341,7 +344,7 @@ func (c *Controller) Stop() ActionResult {
 }
 
 func (c *Controller) NotifyNetworkChange(netType string, netID int, available bool) ActionResult {
-	bearer, ifaceName, routeDnsSig := parseNetworkPayload(netType)
+	bearer, ifaceName, routeDnsSig, physicalChange := parseNetworkPayload(netType)
 
 	c.opMu.Lock()
 	defer c.opMu.Unlock()
@@ -474,18 +477,25 @@ func (c *Controller) NotifyNetworkChange(netType string, netID int, available bo
 	}
 
 	// Online transition or update: distinguish identical duplicate, soft DNS/route change, and hard physical switch.
+	sameNetwork := c.networkAvailable && c.activeNetID == netID
+	if sameNetwork && bearer == "UNKNOWN" {
+		bearer = c.activeNetwork
+	}
+	// ArkTS absorbs initial metadata enrichment. A *later* change can be
+	// the first time the core sees a name. Replayed identical events stay cheap.
+	bearerChanged := bearer != c.activeNetwork && (c.activeNetwork != "UNKNOWN" || physicalChange)
+	ifaceChanged := ifaceName != "" && ifaceName != c.activeInterface && (c.activeInterface != "" || physicalChange)
+	physChanged := !sameNetwork || bearerChanged || ifaceChanged
 	effectiveIface := ifaceName
-	if effectiveIface == "" {
+	if effectiveIface == "" && !physChanged {
 		effectiveIface = c.activeInterface
 	}
-	physChanged := (!c.networkAvailable) ||
-		(c.activeNetwork != bearer) ||
-		(c.activeNetID != netID) ||
-		(ifaceName != "" && c.activeInterface != "" && c.activeInterface != ifaceName)
 
 	dnsRouteChanged := !physChanged && routeDnsSig != "" && c.activeRouteDnsSig != routeDnsSig
 
 	if !physChanged && !dnsRouteChanged {
+		c.activeNetwork = bearer
+		c.activeInterface = effectiveIface
 		c.mu.Unlock()
 		return ActionResult{
 			OK:        true,
@@ -557,12 +567,16 @@ func (c *Controller) NotifyNetworkChange(netType string, netID int, available bo
 	}
 }
 
+func (c *Controller) powerNowLocked() time.Time {
+	if c.nowFn != nil {
+		return c.nowFn()
+	}
+	return time.Now()
+}
+
 func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 	c.mu.Lock()
-	now := time.Now()
-	if c.nowFn != nil {
-		now = c.nowFn()
-	}
+	now := c.powerNowLocked()
 	prof, ok := ApplyPowerProfileTransitionWithBudget(
 		mode,
 		c.baseMemLimitMB,
@@ -623,6 +637,7 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 func (c *Controller) cancelScreenOffQuietTimerLocked() {
 	c.screenOffTimerGen++
 	c.screenOffQuietStep = 0
+	c.screenOffSampleAt = time.Time{}
 	if c.screenOffQuietTimer != nil {
 		c.screenOffQuietTimer.Stop()
 		c.screenOffQuietTimer = nil
@@ -673,6 +688,7 @@ func (c *Controller) armScreenOffQuietCheck(sessionID uint64, inst Instance, res
 	}
 	delay := c.computeScreenOffQuietDelayLocked(c.screenOffQuietStep)
 	c.screenOffBaseBytes = baseBytes
+	c.screenOffSampleAt = c.powerNowLocked()
 	c.screenOffTimerGen++
 	gen := c.screenOffTimerGen
 	if c.screenOffQuietTimer != nil {
@@ -698,6 +714,13 @@ func (c *Controller) onConnectionClosed(sessionID uint64, activeTotal int64) {
 	}
 }
 
+// Match PowerPolicyEngine: keep the short-window 2 KiB floor and allow
+// 32 bytes/s of protocol chatter in longer or OS-deferred sample windows.
+func screenOffActivityThreshold(elapsed time.Duration) uint64 {
+	ms := min(max(elapsed.Milliseconds(), 0), int64(86400000))
+	return max(ScreenOffSignificantBytes, uint64((32*ms+999)/1000))
+}
+
 func (c *Controller) onScreenOffQuietTimerFired(sessionID uint64, timerGen uint64) {
 	c.mu.Lock()
 	if !c.running || c.sessionID != sessionID || c.screenOffTimerGen != timerGen || c.powerMode != PowerModeScreenOffActive || c.instance == nil {
@@ -721,13 +744,9 @@ func (c *Controller) onScreenOffQuietTimerFired(sessionID uint64, timerGen uint6
 		return
 	}
 
-	if delta < ScreenOffSignificantBytes {
-		// Sustained transfer has stopped (only zero or sub-2KiB protocol keepalives):
-		// drop cleanly to screen_off (28 MiB / GOGC 25) and stop all timers permanently!
-		now := time.Now()
-		if c.nowFn != nil {
-			now = c.nowFn()
-		}
+	now := c.powerNowLocked()
+	if delta < screenOffActivityThreshold(now.Sub(c.screenOffSampleAt)) {
+		// A quiet window changes only the runtime profile, never the tunnel.
 		targetMode := PowerModeScreenOff
 		if !c.screenOffAllowFree {
 			targetMode = PowerModeScreenOff + ":nofree"
@@ -763,6 +782,7 @@ func (c *Controller) onScreenOffQuietTimerFired(sessionID uint64, timerGen uint6
 	c.screenOffQuietStep++
 	delay := c.computeScreenOffQuietDelayLocked(c.screenOffQuietStep)
 	c.screenOffBaseBytes = curBytes
+	c.screenOffSampleAt = now
 	c.screenOffTimerGen++
 	nextGen := c.screenOffTimerGen
 	c.screenOffQuietTimer = time.AfterFunc(delay, func() {

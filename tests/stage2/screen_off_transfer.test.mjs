@@ -29,6 +29,7 @@ const noop = ()=>{};
 function createSession({lowPower = true, age = 5000, stream = false, visible = false, keepalive = 0}={}) {
   let time = -age, sequence = 0, isOn=true, mode='normal', observer, watcher;
   let bytes=64000, streaming=false, snapshots=0, reads=0;
+  let bytesPerSecond = MiB;
   const timers = new Map(), files = new Map(), updates=[], fired=[];
   const baseMb = lowPower ? 32 : 40;
   function advance(target) {
@@ -37,7 +38,7 @@ function createSession({lowPower = true, age = 5000, stream = false, visible = f
       if(limit > 1000) throw Error('单次推进超过 1000 次定时回调');
       const first=[...timers].sort((a,b)=>a[1].due-b[1].due)[0];
       const end = first && first[1].due <= target ? first[1].due : target;
-      if(streaming) bytes += (end-time) * MiB / 1000;
+      if(streaming) bytes += (end-time) * bytesPerSecond / 1000;
       time=end;
       if(!first || first[1].due > target) return;
       timers.delete(first[0]);
@@ -142,9 +143,14 @@ function createSession({lowPower = true, age = 5000, stream = false, visible = f
   return {
     advance,hints,updates,fired,
     metrics(){ ext.captureAndPersistCoreMetrics('ui_sync_metrics'); },
-    screenOffAgain(){ observer(null,{event:'OFF'}); },
+    screenOffAgain(){isOn=false; observer(null,{event:'OFF'});},
     wake(){isOn=true; observer(null,{event:'ON'});},
     stop(){streaming=false;},
+    setRate(rate){bytesPerSecond=rate;},
+    pendingCheck(){
+      assert.equal(timers.size,1);
+      return timers.values().next().value;
+    },
     state(){return {at:time,mode,due:[...timers.values()].map(x=>x.due),fired:[...fired],reads,snapshots};},
     idle(){
       const before=this.state();
@@ -213,4 +219,77 @@ test('一次锁屏的首个窗口不受中途采样和重复事件影响', () =>
   assert.deepEqual(s.state().due,[28500]);
   s.advance(28500);
   s.idle();
+});
+
+for (const lowPower of [false, true]) {
+  test(`${lowPower ? '省电' : '普通'}模式，退避至五分钟后仅余 12 B/s 保活，降档后八小时没有继续采样`, () => {
+    const s = createSession({lowPower, stream:true});
+    s.advance(268500);
+    assert.equal(s.pendingCheck().due,568500);
+    s.setRate(12); // 3,600 B in five minutes, above a fixed 2 KiB threshold.
+    s.advance(568500);
+    assert.deepEqual(s.state().fired,[8000,28500,88500,268500,568500]);
+    s.idle();
+  });
+}
+
+test('锁屏后保持低速音频传输，停传时降档', () => {
+  const s = createSession({lowPower:false,stream:true});
+  s.setRate(1024); // 8 kbit/s, including the short first window.
+  s.advance(268500+3*300000);
+  assert.equal(s.state().mode,'screen_off_active');
+  assert.equal(s.state().fired.length,7);
+  assert.equal(s.pendingCheck().due,268500+4*300000);
+  s.stop();
+  s.advance(268500+4*300000);
+  s.idle();
+});
+
+test('系统延迟首次锁屏复核，按实际经过时间识别微流量', () => {
+  const s = createSession({lowPower:false,stream:true});
+  s.setRate(12);
+  const pending = s.pendingCheck();
+  assert.equal(pending.due,8000);
+  pending.due=300000;
+  s.advance(300000);
+  s.idle();
+});
+
+test('观察窗口异常、短窗口、临界速率和 24 小时上限', () => {
+  const policy = runInContext(sources.find(([file])=>file==='core/PowerPolicyEngine')[1],createContext({}));
+  const sample = (bytes, ms, screenOn=false) => policy.evaluateTrafficActivity(
+    bytes,0,0,0,0,T,screenOn,true,3,undefined,false,true,ms
+  );
+  for (const ms of [undefined,-500,NaN,Infinity,8000,64000]) {
+    assert.equal(sample(2047,ms).trickleIgnored,true);
+    assert.equal(sample(2048,ms).hasActiveTraffic,true);
+  }
+  assert.equal(sample(2048,64001).hasActiveTraffic,false);
+  assert.equal(sample(2049,64001).hasActiveTraffic,true);
+  assert.equal(sample(9599,300000).hasActiveTraffic,false);
+  assert.equal(sample(9600,300000).hasActiveTraffic,true);
+  assert.equal(sample(1,300000,true).hasActiveTraffic,true);
+  assert.equal(sample(86400 * 32 - 1,Number.MAX_VALUE).hasActiveTraffic,false);
+  assert.equal(sample(86400 * 32,Number.MAX_VALUE).hasActiveTraffic,true);
+});
+
+test('同一会话再次锁屏后，旧的已取消回调不能覆盖新计时器', () => {
+  const s = createSession({lowPower:false,stream:true});
+  const oldCheck = s.pendingCheck().fn;
+  s.advance(3000);
+  s.wake();
+  s.advance(4000);
+  s.screenOffAgain();
+  assert.equal(s.pendingCheck().due,12000);
+  s.advance(8000);
+  const before = s.state();
+  oldCheck(); // Simulate a callback already queued when clearTimeout ran.
+  assert.deepEqual(s.state(),before);
+  s.advance(9000);
+  s.wake();
+  const awake = s.state();
+  assert.equal(awake.mode,'normal');
+  assert.deepEqual(awake.due,[]);
+  s.advance(60000);
+  assert.deepEqual(s.state(),{...awake,at:60000});
 });

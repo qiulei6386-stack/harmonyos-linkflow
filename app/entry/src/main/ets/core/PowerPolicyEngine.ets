@@ -57,9 +57,11 @@ const IDLE_COOLDOWN_GUARD_MS: number = 500;
 // Short pre-Doze edge quiescence check armed ONLY when traffic was active right before locking,
 // so idle locks settle into SCREEN_OFF_IDLE before HarmonyOS background timer coalescing (~60s deferral).
 const SCREEN_OFF_EDGE_PROBE_MS: number = 8000;
-// While screen is off, small protocol keepalives (e.g. 52B TCP ACKs, HTTP/2 PINGs)
-// under 2 KiB per sample window must NOT trap the core permanently in SCREEN_OFF_ACTIVE_TRAFFIC.
+// Keep the short-window byte floor. After 64s a fixed 2 KiB alone would count
+// a trickle of keepalives as a transfer. Match the Go controller's rate floor.
 const SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES: number = 2048;
+const SCREEN_OFF_ACTIVE_MIN_BYTES_PER_SECOND: number = 32;
+const MAX_OBSERVATION_WINDOW_MS: number = 24 * 60 * 60 * 1000;
 // Bounded exponential backoff delays for screen-off cooldown checks: 20.5s -> 60s -> 180s -> 300s ceiling.
 // Avoids 20s polling during sustained screen-off transfers while still catching eventual traffic stop
 // (and cancelling all timers immediately once deltaBytes < threshold enters SCREEN_OFF_IDLE).
@@ -95,8 +97,8 @@ export class PowerPolicyEngine {
    *   * If traffic was recently active before locking -> reset the post-lock byte baseline and
    *     arm ONE short pre-Doze edge check (8000ms) that fires before HarmonyOS background timer
    *     coalescing; if < 2 KiB transfers post-lock, drop cleanly to SCREEN_OFF_IDLE at ~8s!
-   * - During sustained post-lock transfers (>= 2048 B), cooldown backs off exponentially
-   *   (20.5s -> 60s -> 180s -> 300s ceiling) with ZERO high-frequency polling.
+   * - During sustained post-lock transfers, cooldown backs off to 300s. Use the
+   *   elapsed time between byte samples, including any OS deferral of the timer.
    */
   public static evaluateTrafficActivity(
     curRxBytes: number,
@@ -110,13 +112,20 @@ export class PowerPolicyEngine {
     cooldownStep: number = 0,
     screenOffMinBytes: number = SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES,
     isScreenOffTransitionEdge: boolean = false,
-    hasOpenConnections: boolean = false
+    hasOpenConnections: boolean = false,
+    observationWindowMs: number = 0
   ): TrafficActivityAssessment {
     const rxDelta: number = curRxBytes > prevRxBytes ? curRxBytes - prevRxBytes : 0;
     const txDelta: number = curTxBytes > prevTxBytes ? curTxBytes - prevTxBytes : 0;
     const deltaBytes: number = rxDelta + txDelta;
     const rawMoved: boolean = deltaBytes > 0;
-    const threshold: number = isScreenActive ? 1 : (screenOffMinBytes > 0 ? screenOffMinBytes : SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES);
+    const minBytes: number = screenOffMinBytes > 0 ? screenOffMinBytes : SCREEN_OFF_ACTIVE_TRANSFER_MIN_BYTES;
+    // A missing or reversed clock keeps the byte floor. Bound forward clock jumps.
+    const windowMs: number = Number.isFinite(observationWindowMs) && observationWindowMs > 0
+      ? Math.min(observationWindowMs, MAX_OBSERVATION_WINDOW_MS)
+      : 0;
+    const threshold: number = isScreenActive ? 1 :
+      Math.max(minBytes, Math.ceil(SCREEN_OFF_ACTIVE_MIN_BYTES_PER_SECOND * windowMs / 1000));
 
     // On exact ON->OFF transition edge, historical pre-lock delta MUST NOT refresh post-lock active window!
     if (isScreenOffTransitionEdge && !isScreenActive && coreRunning) {
