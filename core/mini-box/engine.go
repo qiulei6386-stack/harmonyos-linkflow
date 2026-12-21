@@ -1,0 +1,374 @@
+// Package minibox provides a platform-independent, event-driven flow engine.
+// It never installs routes, looks up applications or opens a default Internet path.
+package minibox
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"linkflow.local/mini-box/policy"
+)
+
+var (
+	ErrConfig     = errors.New("mini-box: invalid configuration")
+	ErrAddress    = errors.New("mini-box: invalid target")
+	ErrBlocked    = errors.New("mini-box: blocked by rule")
+	ErrOutbound   = errors.New("mini-box: outbound unavailable")
+	ErrOffline    = errors.New("mini-box: no network")
+	ErrChanged    = errors.New("mini-box: network changed")
+	ErrBusy       = errors.New("mini-box: flow limit reached")
+	ErrRouteLimit = errors.New("mini-box: DNS address route limit reached")
+	ErrClosed     = errors.New("mini-box: engine closed")
+)
+
+type DialFunc func(context.Context, string, string) (net.Conn, error)
+
+// The host owns socket protection and the supported proxy protocols. Only supply
+// sockets which the platform has excluded from this tunnel. No implicit fallback.
+type Outbounds struct {
+	Direct DialFunc
+	Proxy  DialFunc
+	// Other proxy exits by tag, for rules that name one (policy.Rule.Outbound). A rule naming an exit that
+	// is missing here refuses the configuration: nothing falls back to the primary node or to direct.
+	Extra map[string]DialFunc
+}
+
+type Config struct {
+	Default        policy.Action
+	Rules          []policy.Rule
+	MaxConnections int
+	DialTimeout    time.Duration
+	// Optional literal resolvers. No system DNS fallback for explicit DNS queries.
+	DirectDNS   netip.AddrPort
+	ProxyDNS    netip.AddrPort
+	ProxyDNSTLS bool
+	// Optional immutable platform trust anchors. Nil uses the OS trust store.
+	Roots    *x509.CertPool
+	IPv4Only bool
+	// Optional: reports DialFlow and literal DialContext decisions on the dialing goroutine.
+	// It must not block. Decisions are not confirmations of a successful connection.
+	Observe func(Decision)
+	// Refuse a QUIC flow (UDP 443) that names nothing when only its address would send it direct, so
+	// the client falls back to a stream whose name is visible. Flows kept by a DNS answer are not
+	// affected.
+	BlockUnnamedDirectQUIC bool
+	// Re-resolve an unlisted name only if the complete answer matches direct,
+	// public address ranges. Port or transport dependent policies disable this
+	// optimisation. The direct resolver must meet the same conditions.
+	RequeryDomesticAnswers bool
+}
+
+type Stats struct {
+	Generation, Opened, Rejected, Failed, Sent, Received uint64
+	Active, Pending                                      int
+	Closed, Online                                       bool
+}
+
+type Engine struct {
+	mu                    sync.Mutex
+	table                 *policy.Table
+	out                   Outbounds
+	directDNS, proxyDNS   netip.AddrPort
+	proxyDNSTLS, ipv4Only bool
+	roots                 *x509.CertPool
+	limit                 int
+	timeout               time.Duration
+	flows                 map[*flow]struct{}
+	dnsBatch              map[string]*dnsPending
+	network               string
+	state                 Stats
+	sent, received        atomic.Uint64
+	routes                addrRoutes
+	trackDNS              bool
+	namedExits            bool
+	observe               func(Decision)
+	blockQUIC             bool
+	requeryDomestic       bool
+	transportIndependent  bool // No transport or port constraints on destination rules.
+
+	// DNS work (dns_cache.go): answers kept for repeated queries, and what was asked and opened.
+	answers                            dnsAnswerCache
+	dnsQueries, dnsCached, dnsUpstream atomic.Uint64
+}
+
+type flow struct {
+	net.Conn
+	engine   *Engine
+	cancel   context.CancelFunc
+	once     sync.Once
+	closeErr error
+}
+
+func Open(c Config, out Outbounds) (*Engine, error) {
+	if c.MaxConnections < 0 || c.DialTimeout < 0 {
+		return nil, ErrConfig
+	}
+	if c.MaxConnections == 0 {
+		c.MaxConnections = 512
+	}
+	if c.DialTimeout == 0 {
+		c.DialTimeout = 10 * time.Second
+	}
+	for _, a := range []netip.AddrPort{c.DirectDNS, c.ProxyDNS} {
+		if a != (netip.AddrPort{}) && (!a.IsValid() || a.Port() == 0 || a.Addr().Zone() != "" || a.Addr().IsUnspecified() || a.Addr().IsMulticast()) {
+			return nil, ErrConfig
+		}
+	}
+	table, err := policy.Compile(c.Rules, c.Default)
+	if err != nil {
+		return nil, ErrConfig
+	}
+	// Keep a private snapshot of the referenced exits. Changes to a caller's
+	// draft must not affect a session that has already passed validation.
+	exits := table.Outbounds()
+	var selected map[string]DialFunc
+	if len(exits) > 0 {
+		selected = make(map[string]DialFunc, len(exits))
+	}
+	for _, exit := range exits {
+		dial := out.Extra[exit]
+		if dial == nil {
+			return nil, ErrConfig
+		}
+		selected[exit] = dial
+	}
+	out.Extra = selected
+	// DNS cannot predict the transport and port of future application traffic.
+	transportIndependent := true
+	for _, r := range c.Rules {
+		if r.Network != "" || len(r.Ports) != 0 {
+			transportIndependent = false
+			break
+		}
+	}
+	return &Engine{table: table, out: out, limit: c.MaxConnections, timeout: c.DialTimeout,
+		proxyDNSTLS: c.ProxyDNSTLS, ipv4Only: c.IPv4Only, roots: c.Roots,
+		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
+		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC, trackDNS: mayDirectIP(c) || len(exits) > 0, namedExits: len(exits) > 0,
+		transportIndependent: transportIndependent,
+		requeryDomestic:      transportIndependent && c.RequeryDomesticAnswers && c.DirectDNS.IsValid() && c.ProxyDNS.IsValid()}, nil
+}
+
+func (e *Engine) Stats() Stats {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.state
+	s.Sent = e.sent.Load()
+	s.Received = e.received.Load()
+	return s
+}
+
+// UpdateNetwork retires the old interface's flows once, including dials still
+// waiting for a socket. Use an opaque interface token, never a Wi-Fi password.
+func (e *Engine) UpdateNetwork(token string, online bool) error {
+	return e.transition(token, online, false)
+}
+
+func (e *Engine) Close() error { return e.transition("", false, true) }
+
+func (e *Engine) transition(token string, online, stop bool) error {
+	e.mu.Lock()
+	if e.state.Closed {
+		e.mu.Unlock()
+		if stop {
+			return nil
+		}
+		return ErrClosed
+	}
+	if !stop && e.network == token && e.state.Online == online {
+		e.mu.Unlock()
+		return nil
+	}
+	e.network = token
+	e.state.Online = online
+	e.state.Closed = stop
+	e.state.Generation++
+	for key, p := range e.dnsBatch {
+		delete(e.dnsBatch, key)
+		p.cancel()
+	}
+	var retire []*flow
+	for f := range e.flows {
+		if f.Conn == nil {
+			f.cancel()
+		} else {
+			retire = append(retire, f)
+		}
+	}
+	e.mu.Unlock()
+	var result error
+	for _, f := range retire {
+		if err := f.abort(); err != nil && !errors.Is(err, net.ErrClosed) && result == nil {
+			result = err
+		}
+	}
+	return result
+}
+
+// DialContext admits one TCP stream or connected UDP socket. Only the selected
+// adapter may resolve domain targets. Failed proxy dials never try direct.
+func (e *Engine) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	host, rawPort, err := net.SplitHostPort(address)
+	if err != nil || host == "" || (network != "tcp" && network != "udp") || strings.ContainsAny(host, "%/@\\?# \r\n\t\x00") {
+		return nil, ErrAddress
+	}
+	p, err := strconv.ParseUint(rawPort, 10, 16)
+	if err != nil || p == 0 {
+		return nil, ErrAddress
+	}
+	if parsed, err := netip.ParseAddr(host); err == nil {
+		return e.DialFlow(ctx, network, netip.AddrPortFrom(parsed, uint16(p)), "")
+	} else if strings.Contains(host, ":") || strings.Trim(host, ".0123456789") == "" {
+		return nil, ErrAddress
+	}
+	route, _ := e.table.DecideRoute(host, netip.Addr{}, network, uint16(p))
+	return e.connectRoute(ctx, network, address, route, 0)
+}
+
+// connect dials through the primary exit of action.
+func (e *Engine) connect(ctx context.Context, network, address string, action policy.Action, expected uint64) (net.Conn, error) {
+	return e.connectRoute(ctx, network, address, policy.Route{Action: action}, expected)
+}
+
+// connectRoute dials through the exit route names: direct, the primary node, or another exit by its tag.
+func (e *Engine) connectRoute(ctx context.Context, network, address string, route policy.Route, expected uint64) (net.Conn, error) {
+	action := route.Action
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	if e.state.Closed {
+		e.mu.Unlock()
+		return nil, ErrClosed
+	}
+	if !e.state.Online {
+		e.mu.Unlock()
+		return nil, ErrOffline
+	}
+	if expected != 0 && expected != e.state.Generation {
+		e.mu.Unlock()
+		return nil, ErrChanged
+	}
+	var dial DialFunc
+	switch action {
+	case policy.Direct:
+		dial = e.out.Direct
+	case policy.Proxy:
+		dial = e.out.Proxy
+		if route.Outbound != "" {
+			// Another exit: missing means refused, never the primary node instead.
+			dial = e.out.Extra[route.Outbound]
+		}
+	default:
+		e.state.Rejected++
+		e.mu.Unlock()
+		return nil, ErrBlocked
+	}
+	if dial == nil {
+		e.state.Rejected++
+		e.mu.Unlock()
+		return nil, ErrOutbound
+	}
+	if len(e.flows) >= e.limit {
+		e.state.Rejected++
+		e.mu.Unlock()
+		return nil, ErrBusy
+	}
+	generation := e.state.Generation
+	dctx, cancel := context.WithTimeout(ctx, e.timeout)
+	f := &flow{engine: e, cancel: cancel}
+	e.flows[f] = struct{}{}
+	e.state.Pending++
+	e.mu.Unlock()
+
+	conn, err := dial(dctx, network, address)
+	e.mu.Lock()
+	e.state.Pending--
+	switch {
+	case e.state.Closed:
+		err = ErrClosed
+	case generation != e.state.Generation:
+		err = ErrChanged
+	case dctx.Err() != nil:
+		err = dctx.Err()
+	case err == nil && conn == nil:
+		err = ErrOutbound
+	}
+	cancel()
+	f.cancel = nil
+	if err != nil {
+		delete(e.flows, f)
+		e.state.Failed++
+		e.mu.Unlock()
+		if conn != nil {
+			if a, ok := conn.(interface{ Abort() error }); ok {
+				_ = a.Abort()
+			} else {
+				_ = conn.Close()
+			}
+		}
+		return nil, err
+	}
+	f.Conn = conn
+	e.state.Active++
+	e.state.Opened++
+	e.mu.Unlock()
+	return f, nil
+}
+
+func (f *flow) Read(p []byte) (int, error) {
+	n, err := f.Conn.Read(p)
+	if n > 0 {
+		f.engine.received.Add(uint64(n))
+	}
+	return n, err
+}
+
+func (f *flow) Write(p []byte) (int, error) {
+	n, err := f.Conn.Write(p)
+	if n > 0 {
+		f.engine.sent.Add(uint64(n))
+	}
+	return n, err
+}
+
+// CloseWrite allows a stream relay to finish uploading while it drains a reply.
+func (f *flow) CloseWrite() error {
+	if c, ok := f.Conn.(interface{ CloseWrite() error }); ok {
+		return c.CloseWrite()
+	}
+	return errors.ErrUnsupported
+}
+
+// A retired physical path cannot deliver a TLS shutdown alert. Force its
+// transport closed even when another goroutine is already in graceful Close.
+func (f *flow) abort() error {
+	if a, ok := f.Conn.(interface{ Abort() error }); ok {
+		err := a.Abort()
+		f.once.Do(func() { f.release(err) })
+		return err
+	}
+	return f.Close()
+}
+
+func (f *flow) release(err error) {
+	f.closeErr = err
+	e := f.engine
+	e.mu.Lock()
+	delete(e.flows, f)
+	e.state.Active--
+	e.mu.Unlock()
+}
+
+func (f *flow) Close() error {
+	f.once.Do(func() { f.release(f.Conn.Close()) })
+	return f.closeErr
+}

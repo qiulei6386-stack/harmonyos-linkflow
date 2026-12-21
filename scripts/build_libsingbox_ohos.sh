@@ -120,6 +120,8 @@ cp -R "${CORE_DIR}/include" "${BUILD_MOD_DIR}/"
 cp -R "${CORE_DIR}/pkg" "${BUILD_MOD_DIR}/"
 cp -R "${CORE_DIR}/cmd" "${BUILD_MOD_DIR}/"
 cp "${CORE_DIR}/go.singbox.mod" "${BUILD_MOD_DIR}/go.mod"
+cp -R "${CORE_DIR}/../mini-box" "${BUILD_MOD_DIR}/mini-box"
+(cd "${BUILD_MOD_DIR}" && GOTOOLCHAIN=local "${OHOS_GO_BIN}" mod edit -replace=linkflow.local/mini-box=./mini-box)
 
 if [[ -n "${SING_BOX_SRC_DIR:-}" && -d "${SING_BOX_SRC_DIR}" ]]; then
   actual_sha="$(git -C "${SING_BOX_SRC_DIR}" rev-parse HEAD 2>/dev/null || true)"

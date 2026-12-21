@@ -1,0 +1,284 @@
+// Package policy evaluates ordered destination rules without doing DNS or I/O.
+package policy
+
+import (
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+)
+
+// Action is the explicit disposition of a flow.
+type Action string
+
+const (
+	Direct Action = "direct"
+	Proxy  Action = "proxy"
+	Block  Action = "block"
+)
+
+func (a Action) valid() bool { return a == Direct || a == Proxy || a == Block }
+
+// Rule matches any listed exact name, suffix (including its apex), or prefix.
+// Network and Ports further restrict the match. A transport-only rule applies
+// to every destination. Use the fallback for an unconditional action.
+// Outbound names the proxy exit a Proxy rule uses; "" is the primary node.
+type Rule struct {
+	Action   Action   `json:"action"`
+	Outbound string   `json:"outbound,omitempty"`
+	Domains  []string `json:"domains,omitempty"`
+	Suffixes []string `json:"suffixes,omitempty"`
+	CIDRs    []string `json:"cidrs,omitempty"`
+	Network  string   `json:"network,omitempty"`
+	Ports    []uint16 `json:"ports,omitempty"`
+}
+
+// Route is a decision with the proxy exit it uses: Outbound is set only for Proxy, and "" there is the
+// primary node. The fallback always uses the primary node.
+type Route struct {
+	Action   Action
+	Outbound string
+}
+
+// ValidOutbound reports whether tag can name a proxy exit: 1 to 32 lower-case ASCII letters, digits or
+// hyphens, starting with a letter, other than an action name.
+func ValidOutbound(tag string) bool {
+	if len(tag) == 0 || len(tag) > 32 || tag[0] < 'a' || tag[0] > 'z' || Action(tag).valid() {
+		return false
+	}
+	for i := 0; i < len(tag); i++ {
+		c := tag[i]
+		if !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+type filter struct {
+	action   Action
+	outbound string
+	network  string
+	ports    []uint16
+}
+
+// Table is immutable after Compile and safe for concurrent decisions.
+// Index entries are rule numbers sorted in declaration order.
+type Table struct {
+	fallback       Action
+	filters        []filter
+	outbounds      []string // the exits the rules name, each once, in order of first use
+	anyHost        []int
+	exact, suffix  map[string][]int
+	prefixes       map[netip.Prefix][]int
+	v4Bits, v6Bits []int
+}
+
+// Compile requires an explicit fallback and validates even shadowed rules.
+func Compile(rules []Rule, fallback Action) (*Table, error) {
+	if !fallback.valid() {
+		return nil, fmt.Errorf("invalid fallback %q", fallback)
+	}
+	t := &Table{
+		fallback: fallback,
+		filters:  make([]filter, len(rules)),
+		exact:    make(map[string][]int),
+		suffix:   make(map[string][]int),
+		prefixes: make(map[netip.Prefix][]int),
+	}
+	var v4 [33]bool
+	var v6 [129]bool
+	for i, r := range rules {
+		if !r.Action.valid() {
+			return nil, fmt.Errorf("rules[%d]: invalid action %q", i, r.Action)
+		}
+		if r.Network != "" && r.Network != "tcp" && r.Network != "udp" {
+			return nil, fmt.Errorf("rules[%d]: invalid network %q", i, r.Network)
+		}
+		if slices.Contains(r.Ports, 0) {
+			return nil, fmt.Errorf("rules[%d]: invalid port 0", i)
+		}
+		if r.Outbound != "" {
+			if r.Action != Proxy || !ValidOutbound(r.Outbound) {
+				return nil, fmt.Errorf("rules[%d]: an exit belongs to a proxy rule and needs a valid tag", i)
+			}
+			if !slices.Contains(t.outbounds, r.Outbound) {
+				t.outbounds = append(t.outbounds, r.Outbound)
+			}
+		}
+		ports := slices.Clone(r.Ports)
+		slices.Sort(ports)
+		t.filters[i] = filter{r.Action, r.Outbound, r.Network, slices.Compact(ports)}
+		if len(r.Domains)+len(r.Suffixes)+len(r.CIDRs) == 0 {
+			if r.Network == "" && len(ports) == 0 {
+				return nil, fmt.Errorf("rules[%d]: missing match conditions", i)
+			}
+			t.anyHost = append(t.anyHost, i)
+			continue
+		}
+		for j, s := range r.Domains {
+			name, ok := domain(s)
+			if !ok {
+				return nil, fmt.Errorf("rules[%d].domains[%d]: invalid domain", i, j)
+			}
+			t.exact[name] = append(t.exact[name], i)
+		}
+		for j, s := range r.Suffixes {
+			name, ok := domain(strings.TrimPrefix(s, "."))
+			if !ok {
+				return nil, fmt.Errorf("rules[%d].suffixes[%d]: invalid suffix", i, j)
+			}
+			t.suffix[name] = append(t.suffix[name], i)
+		}
+		for j, s := range r.CIDRs {
+			p, err := netip.ParsePrefix(s)
+			if err != nil || p != p.Masked() {
+				return nil, fmt.Errorf("rules[%d].cidrs[%d]: expected a network prefix", i, j)
+			}
+			if p.Addr().Is4In6() {
+				// A masked IPv4-mapped prefix necessarily includes all 96 marker bits.
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			}
+			t.prefixes[p] = append(t.prefixes[p], i)
+			if p.Addr().Is4() {
+				v4[p.Bits()] = true
+			} else {
+				v6[p.Bits()] = true
+			}
+		}
+	}
+	for bits, used := range v4 {
+		if used {
+			t.v4Bits = append(t.v4Bits, bits)
+		}
+	}
+	for bits, used := range v6 {
+		if used {
+			t.v6Bits = append(t.v6Bits, bits)
+		}
+	}
+	return t, nil
+}
+
+// domain accepts ASCII host names (including IDNA A-labels), with an optional
+// root dot. Validate before folding case so Unicode cannot become an ASCII alias.
+func domain(s string) (string, bool) {
+	s = strings.TrimSuffix(s, ".")
+	if len(s) == 0 || len(s) > 253 {
+		return "", false
+	}
+	numeric := true
+	for label := range strings.SplitSeq(s, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return "", false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if c >= '0' && c <= '9' {
+				continue
+			}
+			if c != '-' && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') {
+				return "", false
+			}
+			numeric = false
+		}
+	}
+	if numeric {
+		return "", false
+	}
+	return strings.ToLower(s), true
+}
+
+// Decide uses the first matching rule across all indexes. A host may be
+// omitted if ip is known. A missing table or malformed flow is blocked.
+func (t *Table) Decide(host string, ip netip.Addr, network string, port uint16) Action {
+	route, _ := t.decide(host, ip, network, port)
+	return route.Action
+}
+
+// DecideFallback is Decide that also reports whether no rule matched and the fallback decided. DNS uses it
+// to tell a name a rule lists from a name only the fallback sends somewhere.
+func (t *Table) DecideFallback(host string, ip netip.Addr, network string, port uint16) (Action, bool) {
+	route, fallback := t.decide(host, ip, network, port)
+	return route.Action, fallback
+}
+
+// DecideRoute is DecideFallback with the proxy exit of the matching rule.
+func (t *Table) DecideRoute(host string, ip netip.Addr, network string, port uint16) (Route, bool) {
+	return t.decide(host, ip, network, port)
+}
+
+// Outbounds lists the proxy exits the rules name, each once, in order of first use. The engine refuses a
+// table whose exits it was not given.
+func (t *Table) Outbounds() []string {
+	if t == nil {
+		return nil
+	}
+	return slices.Clone(t.outbounds)
+}
+
+func (t *Table) decide(host string, ip netip.Addr, network string, port uint16) (Route, bool) {
+	if t == nil || !t.fallback.valid() || (network != "tcp" && network != "udp") || port == 0 || ip.Zone() != "" {
+		return Route{Action: Block}, false
+	}
+	ip = ip.Unmap()
+	if host != "" {
+		name, ok := domain(host)
+		if !ok {
+			addr, err := netip.ParseAddr(host)
+			if err != nil || addr.Zone() != "" || (ip.IsValid() && ip != addr.Unmap()) {
+				return Route{Action: Block}, false
+			}
+			ip = addr.Unmap()
+		}
+		host = name
+	} else if !ip.IsValid() {
+		return Route{Action: Block}, false
+	}
+
+	best := len(t.filters)
+	consider := func(ids []int) {
+		for _, id := range ids {
+			if id >= best {
+				break
+			}
+			f := t.filters[id]
+			if f.network != "" && f.network != network {
+				continue
+			}
+			if len(f.ports) > 0 {
+				if _, ok := slices.BinarySearch(f.ports, port); !ok {
+					continue
+				}
+			}
+			best = id
+			break
+		}
+	}
+	consider(t.anyHost)
+	if host != "" {
+		consider(t.exact[host])
+		for host != "" && best > 0 {
+			consider(t.suffix[host])
+			_, host, _ = strings.Cut(host, ".")
+		}
+	}
+	if ip.IsValid() && best > 0 {
+		// Probe only configured prefix lengths, independent of the number of CIDRs.
+		bits := t.v6Bits
+		if ip.Is4() {
+			bits = t.v4Bits
+		}
+		for _, n := range bits {
+			consider(t.prefixes[netip.PrefixFrom(ip, n).Masked()])
+			if best == 0 {
+				break
+			}
+		}
+	}
+	if best == len(t.filters) {
+		return Route{Action: t.fallback}, true
+	}
+	f := t.filters[best]
+	return Route{Action: f.action, Outbound: f.outbound}, false
+}

@@ -60,6 +60,7 @@ before(async () => {
   transpileRelFile('common/SplitScopeFingerprint.ets', tmpDir);
   transpileRelFile('common/PresetCatalog.ets', tmpDir);
   transpileRelFile('core/SmartRoutingRules.ets', tmpDir);
+  transpileRelFile('core/MiniBoxRoutingCompiler.ets', tmpDir);
   transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
 
   const storagePath = transpileRelFile('core/FileStorageBackend.ets', tmpDir);
@@ -70,6 +71,7 @@ before(async () => {
   transpileRelFile('core/AppSearchCatalogData.ets', tmpDir);
   transpileRelFile('core/AppSearchEngine.ets', tmpDir);
   transpileRelFile('core/PresetCardStatusFormatter.ets', tmpDir);
+  transpileRelFile('core/SplitServiceNodeRules.ets', tmpDir);
   const splitStorePath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
   const trafficStorePath = transpileRelFile('core/TrafficHistoryStore.ets', tmpDir);
   transpileRelFile('core/LocaleManager.ets', tmpDir);

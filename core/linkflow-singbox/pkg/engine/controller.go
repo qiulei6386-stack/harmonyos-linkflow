@@ -21,20 +21,21 @@ type Instance interface {
 }
 
 type Controller struct {
-	opMu                sync.Mutex
-	mu                  sync.Mutex
-	backend             Backend
-	instance            Instance
-	running             bool
-	tunChannelAlive     bool
-	sessionID           uint64
-	tunFd               int
-	activeNetwork       string
-	activeNetID         int
-	activeInterface     string
-	activeRouteDnsSig   string
-	networkAvailable    bool
-	powerMode           string
+	opMu                 sync.Mutex
+	mu                   sync.Mutex
+	backend              Backend
+	instance             Instance
+	running              bool
+	tunChannelAlive      bool
+	sessionID            uint64
+	startAttempt         uint64
+	tunFd                int
+	activeNetwork        string
+	activeNetID          int
+	activeInterface      string
+	activeRouteDnsSig    string
+	networkAvailable     bool
+	powerMode            string
 	baseMemLimitMB       int
 	memLimitMB           int
 	effectiveGoGC        int
@@ -50,6 +51,8 @@ type Controller struct {
 	screenOffBaseBytes   uint64
 	screenOffSampleAt    time.Time
 	screenOffTimerGen    uint64
+	screenOffArming      bool
+	screenOffLastClose   bool
 	screenOffQuietTimer  *time.Timer
 	startedAtUnixMs      int64
 	startCount           uint64
@@ -114,8 +117,24 @@ func parseNetworkPayload(rawNetType string) (bearer string, ifaceName string, ro
 	return bearer, ifaceName, routeDnsSig, len(parts) == 4 && parts[3] == "physical"
 }
 
+// Both preflight and startup must check the linked adapter, even when a
+// syntactically valid saved profile comes from a different build.
+func runtimeConfig(text string) (ConfigValidationReport, *miniSpec) {
+	report, spec := selectedConfig(text)
+	if report.Valid && spec != nil && spec.Protocol == "vless" {
+		if !miniRealityLinked {
+			return ConfigValidationReport{Errors: []string{"mini-box VLESS REALITY requires with_utls"}}, nil
+		}
+		if spec.VLESS.Flow == miniVisionFlow && !miniVisionLinked {
+			return ConfigValidationReport{Errors: []string{"mini-box Vision is unavailable in a race build"}}, nil
+		}
+	}
+	return report, spec
+}
+
 func (c *Controller) CheckConfig(configJSON string) ConfigValidationReport {
-	return ValidateSingBoxConfig(configJSON)
+	report, _ := runtimeConfig(configJSON)
+	return report
 }
 
 func (c *Controller) Start(params StartParams) ActionResult {
@@ -161,7 +180,7 @@ func (c *Controller) Start(params StartParams) ActionResult {
 		}
 	}
 
-	valReport := ValidateSingBoxConfig(params.ConfigJSON)
+	valReport, selectedMini := runtimeConfig(params.ConfigJSON)
 	if !valReport.Valid {
 		c.startFailureCount++
 		c.lastErrorCode = ErrConfigInvalid
@@ -195,7 +214,9 @@ func (c *Controller) Start(params StartParams) ActionResult {
 	} else {
 		params.MemLimitMB = c.baseMemLimitMB
 	}
-	prof, _ := ApplyPowerProfileTransition(c.powerMode, c.baseMemLimitMB, "", true)
+	// Reapplying the existing profile at startup isn't a downward transition.
+	// In particular a restart while locked must respect the user's nofree budget.
+	prof, _ := ApplyPowerProfileTransition(c.powerMode, c.baseMemLimitMB, c.powerMode, c.screenOffAllowFree)
 	c.baseMemLimitMB = prof.BaseMemLimitMB
 	c.memLimitMB = prof.EffectiveLimitMB
 	c.effectiveGoGC = prof.EffectiveGoGC
@@ -203,7 +224,10 @@ func (c *Controller) Start(params StartParams) ActionResult {
 		c.forcedFreeOsCount++
 	}
 	params.MemLimitMB = prof.EffectiveLimitMB
-	nextSessionID := c.sessionID + 1
+	// A failed backend can still deliver a delayed fatal or close callback.
+	// Never recycle its callback ID for the next successful instance.
+	c.startAttempt = max(c.startAttempt, c.sessionID) + 1
+	nextSessionID := c.startAttempt
 	if params.InitialBearer == "" {
 		params.InitialBearer = c.activeNetwork
 	}
@@ -218,7 +242,13 @@ func (c *Controller) Start(params StartParams) ActionResult {
 	}
 	SetNetworkAvailable(c.networkAvailable)
 
-	inst, err := c.backend.Start(params)
+	var inst Instance
+	var err error
+	if selectedMini != nil {
+		inst, err = startMiniBackend(params, *selectedMini)
+	} else {
+		inst, err = c.backend.Start(params)
+	}
 	if err != nil {
 		c.startFailureCount++
 		c.lastErrorCode = ErrStartFailed
@@ -254,6 +284,11 @@ func (c *Controller) Start(params StartParams) ActionResult {
 	c.memLimitMB = prof.EffectiveLimitMB
 	c.startedAtUnixMs = time.Now().UnixMilli()
 	c.startCount++
+	if c.powerMode == PowerModeScreenOffActive {
+		// A freshly started tunnel has session-local byte counters. Do not wait
+		// for a connection to close or for a duplicate power event to arm it.
+		c.scheduleQuietLocked(c.powerNowLocked(), 0, 0)
+	}
 	c.lastErrorCode = ErrNone
 	c.lastErrorMessage = ""
 
@@ -271,18 +306,75 @@ func (c *Controller) Start(params StartParams) ActionResult {
 func (c *Controller) ReportTunFatal(sessionID uint64, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.reportTunFatalLocked(sessionID, err)
+}
+
+func (c *Controller) reportTunFatalLocked(sessionID uint64, err error) {
 	if !c.running || c.sessionID != sessionID {
 		return
 	}
 	c.cancelScreenOffQuietTimerLocked()
 	c.tunChannelAlive = false
 	c.running = false
+	c.tunFd = -1
+	c.startedAtUnixMs = 0
 	c.lastErrorCode = ErrTunIoExited
 	if err != nil {
 		c.lastErrorMessage = RedactText(fmt.Sprintf("TUN packet channel exited unexpectedly: %v", err))
 	} else {
 		c.lastErrorMessage = "TUN packet channel exited unexpectedly (EOF)"
 	}
+	// A reader may have called us. Never wait for that reader from its callback.
+	go c.reapExitedSession(sessionID)
+}
+
+// Start, Stop and the reaper claim the defunct backend under the same
+// operation lock. Only the winner closes it, outside the controller lock.
+func (c *Controller) reapExitedSession(id uint64) {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+	c.mu.Lock()
+	if c.running || c.sessionID != id || c.instance == nil {
+		c.mu.Unlock()
+		return
+	}
+	inst := c.instance
+	c.instance = nil
+	c.mu.Unlock()
+	if err := inst.Stop(); err != nil {
+		c.mu.Lock()
+		c.lastErrorMessage += " (backend cleanup failed)"
+		c.mu.Unlock()
+	}
+}
+
+// Some backends mark the TUN permanently dead as soon as rebuilding fails,
+// but can notify the controller only after cleaning up their workers.
+// tunExited must be a lock-free observation. Losing the network alone is
+// recoverable and must never be treated as losing the TUN.
+func (c *Controller) checkTunExitLocked() {
+	if c.running {
+		if live, ok := c.instance.(interface{ tunExited() bool }); ok && live.tunExited() {
+			c.reportTunFatalLocked(c.sessionID, fmt.Errorf("TUN backend terminated"))
+		}
+	}
+}
+
+func (c *Controller) reconcileAction(r ActionResult) ActionResult {
+	if !r.Running {
+		return r
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.checkTunExitLocked()
+	if c.sessionID == r.SessionID && !c.running && c.lastErrorCode == ErrTunIoExited {
+		return ActionResult{SessionID: r.SessionID, TunFd: -1, ErrorCode: c.lastErrorCode, ErrorMessage: c.lastErrorMessage}
+	}
+	if c.sessionID != r.SessionID || !c.running {
+		r.Running = false
+		r.TunFd = -1
+	}
+	return r
 }
 
 func (c *Controller) Stop() ActionResult {
@@ -343,13 +435,16 @@ func (c *Controller) Stop() ActionResult {
 	}
 }
 
-func (c *Controller) NotifyNetworkChange(netType string, netID int, available bool) ActionResult {
+func (c *Controller) NotifyNetworkChange(netType string, netID int, available bool) (result ActionResult) {
 	bearer, ifaceName, routeDnsSig, physicalChange := parseNetworkPayload(netType)
 
 	c.opMu.Lock()
 	defer c.opMu.Unlock()
 
 	c.mu.Lock()
+	// opMu serializes Start and Stop but cannot prevent the TUN reader
+	// from reporting an exit while ApplyNetworkUpdate is in progress.
+	defer func() { result = c.reconcileAction(result) }()
 	c.rawNetworkEvents++
 	inst := c.instance
 	running := c.running
@@ -610,10 +705,10 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 		c.freeOsDebouncedCount++
 	}
 
-	needArmQuiet := prof.Mode == PowerModeScreenOffActive && c.running && c.instance != nil
-	inst := c.instance
+	canArmQuiet := prof.Mode == PowerModeScreenOffActive && c.running && c.instance != nil
+	needArmQuiet := canArmQuiet && c.screenOffQuietTimer == nil && !c.screenOffArming
 	sessID := c.sessionID
-	if !needArmQuiet {
+	if !canArmQuiet {
 		c.cancelScreenOffQuietTimerLocked()
 	}
 	res := ActionResult{
@@ -629,7 +724,8 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 	c.mu.Unlock()
 
 	if needArmQuiet {
-		c.armScreenOffQuietCheck(sessID, inst, true)
+		c.armScreenOffQuietCheck(sessID, false)
+		return c.reconcileAction(res)
 	}
 	return res
 }
@@ -637,6 +733,9 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 func (c *Controller) cancelScreenOffQuietTimerLocked() {
 	c.screenOffTimerGen++
 	c.screenOffQuietStep = 0
+	c.screenOffLastClose = false
+	c.screenOffArming = false
+	c.screenOffBaseBytes = 0
 	c.screenOffSampleAt = time.Time{}
 	if c.screenOffQuietTimer != nil {
 		c.screenOffQuietTimer.Stop()
@@ -671,46 +770,72 @@ func (c *Controller) computeScreenOffQuietDelayLocked(step int) time.Duration {
 	return d
 }
 
-func (c *Controller) armScreenOffQuietCheck(sessionID uint64, inst Instance, resetBackoff bool) {
-	if inst == nil {
-		return
+// Keep an existing deadline unless the last flow closed and a fresh
+// short check would actually run earlier. Never extend the current window.
+func (c *Controller) keepQuietDeadlineLocked(lastClose bool, now time.Time) bool {
+	if c.screenOffQuietTimer == nil {
+		return false
 	}
-	st := inst.Stats()
-	baseBytes := st.RxBytes + st.TxBytes
+	if !lastClose || c.screenOffQuietStep == 0 {
+		return true
+	}
+	due := c.screenOffSampleAt.Add(c.computeScreenOffQuietDelayLocked(c.screenOffQuietStep))
+	return !due.After(now.Add(c.computeScreenOffQuietDelayLocked(0)))
+}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.running || c.sessionID != sessionID || c.powerMode != PowerModeScreenOffActive || c.instance != inst {
-		return
-	}
-	if resetBackoff {
-		c.screenOffQuietStep = 0
-	}
-	delay := c.computeScreenOffQuietDelayLocked(c.screenOffQuietStep)
+func (c *Controller) scheduleQuietLocked(now time.Time, baseBytes uint64, step int) {
+	c.screenOffArming = false
+	c.screenOffQuietStep = step
+	c.screenOffLastClose = false
 	c.screenOffBaseBytes = baseBytes
-	c.screenOffSampleAt = c.powerNowLocked()
+	c.screenOffSampleAt = now
 	c.screenOffTimerGen++
-	gen := c.screenOffTimerGen
+	gen, session := c.screenOffTimerGen, c.sessionID
 	if c.screenOffQuietTimer != nil {
 		c.screenOffQuietTimer.Stop()
 	}
-	c.screenOffQuietTimer = time.AfterFunc(delay, func() {
-		c.onScreenOffQuietTimerFired(sessionID, gen)
+	c.screenOffQuietTimer = time.AfterFunc(c.computeScreenOffQuietDelayLocked(step), func() {
+		c.onScreenOffQuietTimerFired(session, gen)
 	})
 }
 
-func (c *Controller) onConnectionClosed(sessionID uint64, activeTotal int64) {
-	if activeTotal > 0 {
+func (c *Controller) armScreenOffQuietCheck(sessionID uint64, lastClose bool) {
+	c.mu.Lock()
+	if !c.running || c.sessionID != sessionID || c.powerMode != PowerModeScreenOffActive ||
+		c.instance == nil {
+		c.mu.Unlock()
 		return
 	}
-	c.mu.Lock()
-	shouldReArm := c.running && c.sessionID == sessionID && c.powerMode == PowerModeScreenOffActive && c.instance != nil
-	inst := c.instance
+	if lastClose {
+		c.screenOffLastClose = true
+	}
+	if c.screenOffArming || c.keepQuietDeadlineLocked(lastClose, c.powerNowLocked()) {
+		c.mu.Unlock()
+		return
+	}
+	// At most one baseline scan may be in flight per timer generation.
+	c.screenOffArming = true
+	inst, gen := c.instance, c.screenOffTimerGen
 	c.mu.Unlock()
-	if shouldReArm {
-		// All tracked connections finished while screen is off: schedule a single prompt quiet check
-		// so sustained transfers drop cleanly to screen_off without waiting for the 5-minute ceiling.
-		c.armScreenOffQuietCheck(sessionID, inst, true)
+
+	st := inst.Stats()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.screenOffTimerGen != gen {
+		return // cancelled or superseded while Stats was collecting
+	}
+	c.screenOffArming = false
+	now := c.powerNowLocked()
+	if !c.running || c.sessionID != sessionID || c.powerMode != PowerModeScreenOffActive ||
+		c.instance != inst || c.keepQuietDeadlineLocked(lastClose, now) {
+		return
+	}
+	c.scheduleQuietLocked(now, st.RxBytes+st.TxBytes, 0)
+}
+
+func (c *Controller) onConnectionClosed(sessionID uint64, activeTotal int64) {
+	if activeTotal == 0 {
+		c.armScreenOffQuietCheck(sessionID, true)
 	}
 }
 
@@ -779,20 +904,19 @@ func (c *Controller) onScreenOffQuietTimerFired(sessionID uint64, timerGen uint6
 
 	// Genuine transfer is still ongoing: back off exponentially up to screenOffMaxDelay (5 min)
 	// so we never wake at high frequency, while still catching eventual traffic stop.
-	c.screenOffQuietStep++
-	delay := c.computeScreenOffQuietDelayLocked(c.screenOffQuietStep)
-	c.screenOffBaseBytes = curBytes
-	c.screenOffSampleAt = now
-	c.screenOffTimerGen++
-	nextGen := c.screenOffTimerGen
-	c.screenOffQuietTimer = time.AfterFunc(delay, func() {
-		c.onScreenOffQuietTimerFired(sessionID, nextGen)
-	})
+	step := c.screenOffQuietStep + 1
+	// A flow ended near the deadline: its final bytes are not proof of
+	// ongoing transfer. Use a short follow-up if no new flow is active.
+	if c.screenOffLastClose && st.ActiveConnections == 0 && st.ConnectionLifecycle.ActiveTotal == 0 {
+		step = 0
+	}
+	c.scheduleQuietLocked(now, curBytes, step)
 	c.mu.Unlock()
 }
 
 func (c *Controller) Status() StatusSnapshot {
 	c.mu.Lock()
+	c.checkTunExitLocked()
 	defer c.mu.Unlock()
 
 	linked := c.backend != nil && c.backend.IsLinked()
@@ -825,8 +949,25 @@ func (c *Controller) Metrics() MetricsSnapshot {
 	protOk, protFail := ProtectorStats()
 	offlineAborts := ProtectorOfflineAborts()
 
+	fdBreakdown := CollectFdBreakdown()
+	rss := ReadProcessRssBytes()
+
+	// Stats may block. Sample outside the lock, then take controller state
+	// and traffic from the same live generation. A replacement gets one
+	// fresh sample; further churn drops old traffic instead of polling.
+	var traffic RuntimeTrafficStats
 	c.mu.Lock()
-	inst := c.instance
+	for attempt := 0; attempt < 2 && c.running && c.instance != nil; attempt++ {
+		inst, session := c.instance, c.sessionID
+		c.mu.Unlock()
+		sampled := inst.Stats()
+		c.mu.Lock()
+		c.checkTunExitLocked()
+		if c.running && c.sessionID == session && c.instance == inst {
+			traffic = sampled
+			break
+		}
+	}
 	sessionID := c.sessionID
 	running := c.running
 	tunAlive := c.tunChannelAlive
@@ -848,15 +989,8 @@ func (c *Controller) Metrics() MetricsSnapshot {
 	lastErrCode := c.lastErrorCode
 	c.mu.Unlock()
 
-	var traffic RuntimeTrafficStats
-	if inst != nil {
-		traffic = inst.Stats()
-		if !traffic.TunChannelAlive && running {
-			// If backend explicitly tracks liveness and reports dead, keep Metrics truthful.
-			if traffic.TunInterface == "linkflow-fd" {
-				tunAlive = false
-			}
-		}
+	if running && traffic.TunInterface == "linkflow-fd" && !traffic.TunChannelAlive {
+		tunAlive = false
 	}
 
 	var uptimeMs int64
@@ -866,8 +1000,6 @@ func (c *Controller) Metrics() MetricsSnapshot {
 			uptimeMs = 0
 		}
 	}
-
-	fdBreakdown := CollectFdBreakdown()
 
 	return MetricsSnapshot{
 		SessionID:               sessionID,
@@ -906,7 +1038,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 		OfflineDialAborts:       offlineAborts,
 		HeapAllocBytes:          memStats.HeapAlloc,
 		HeapSysBytes:            memStats.HeapSys,
-		ProcessRssBytes:         ReadProcessRssBytes(),
+		ProcessRssBytes:         rss,
 		NumGoroutine:            runtime.NumGoroutine(),
 		NumGC:                   memStats.NumGC,
 		NumForcedGC:             memStats.NumForcedGC,
@@ -919,6 +1051,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 		MemLimitMB:              memLimitMB,
 		EffectiveGoGC:           effectiveGoGC,
 		LastErrorCode:           lastErrCode,
+		RoutingDecisions:        traffic.Routing,
 		OwnerUidDiag: OwnerUidDiagSnapshot{
 			Enabled:            false,
 			UidIsNotBundleName: true,

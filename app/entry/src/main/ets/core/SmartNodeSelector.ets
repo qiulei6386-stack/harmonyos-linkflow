@@ -1,5 +1,6 @@
 import type { BatchLatencyItemStatus, BatchLatencyProbeOutput, BatchLatencyTarget, LatencyCancelToken } from './BatchLatencyTestCoordinator';
 import { BatchLatencyTestCoordinator } from './BatchLatencyTestCoordinator';
+import { ProfileConfigManager } from './ProfileConfigManager';
 import { ProfileStore } from './ProfileStore';
 import type { ProfileLatencyDisplayState, StoredProfileMeta } from './ProfileStore';
 
@@ -8,6 +9,36 @@ export const SMART_FRESH_TCP_TTL_MS: number = 10 * 60 * 1000;
 export const SMART_SELECTION_DEBOUNCE_MS: number = 3000;
 export const SMART_HYSTERESIS_MS: number = 15;
 export const SMART_MAX_CONCURRENCY: number = 3;
+/**
+ * Candidates one selection checks on demand (each check reads that node's saved parameters once). After
+ * this many refusals the current choice stays: never a sweep through every saved credential.
+ */
+export const SMART_MAX_RUNNABLE_CHECKS: number = 8;
+
+/** Filled in by a runnable check. */
+export interface SmartRunnableVerdict {
+  /**
+   * The refusal concerns the connection plan (routing settings, DNS, MTU, rule pack, other exits), not the
+   * node: no other node passes either, so the selection stops.
+   */
+  planRefused: boolean;
+  /**
+   * Set with a refusal of this candidate alone when the check knows exactly which candidates may still pass
+   * (mini-box: one other exit over its limit, which only an assigned node as the primary avoids). Every other
+   * candidate would be refused the same way: the selection checks none of them, port-tests none of them and
+   * spends no more of its budget on them. The candidates themselves, the pin and the bindings are unchanged.
+   */
+  onlyAmong?: Array<string>;
+}
+
+/** Checks one candidate when its turn comes; returns '' when it can run, else the reason to show. */
+export type SmartRunnableCheck = (profileId: string, verdict: SmartRunnableVerdict) => string;
+
+/** What a core can run: metadata first (no parameter read), then the full check one candidate at a time. */
+export interface SmartRunnableGate {
+  metaFits: (meta: StoredProfileMeta) => boolean;
+  check: SmartRunnableCheck;
+}
 
 export type SmartNodeEvidenceTier =
   | 'fresh_verified'
@@ -25,7 +56,11 @@ export type SmartNodeBlockedReason =
   | 'ALL_FAILED_OR_TIMEOUT'
   | 'DEBOUNCED'
   | 'CANCELLED'
-  | 'OFFLINE';
+  | 'OFFLINE'
+  /** The connection plan itself was refused: no node can run with it (see refusalReason). */
+  | 'PLAN_REFUSED'
+  /** Every candidate was ruled out by metadata or refused when checked (or the check cap was reached). */
+  | 'NONE_RUNNABLE';
 
 export interface SmartNodeCandidateEval {
   profileId: string;
@@ -64,6 +99,14 @@ export interface SmartNodeSelectionDecision {
   preservedDedicatedBindingCount: number;
   summaryCounts: SmartNodeSummaryCounts;
   evaluations: Array<SmartNodeCandidateEval>;
+  /** With a runnable gate: the candidates checked on demand, in the order they were tried. */
+  checkedProfileIds?: Array<string>;
+  /** With a runnable gate: candidates the metadata ruled out before any check or port test. */
+  ruledOutByMetaCount?: number;
+  /** PLAN_REFUSED / NONE_RUNNABLE: the last refusal, for the page (names no credential). */
+  refusalReason?: string;
+  /** With a runnable gate: the only candidates a check of this pick left able to pass (SmartRunnableVerdict). */
+  onlyAmong?: Array<string>;
 }
 
 export interface SmartNodeProbeRequest {
@@ -73,6 +116,10 @@ export interface SmartNodeProbeRequest {
   dedicatedBindingProfileIds: Array<string>;
   isPhysicalOnline: boolean;
   probeIfNoFreshRecord: boolean;
+  /** Ordinary smart pick can reuse verified results. An explicit measurement still runs its probes. */
+  preferVerifiedOnPick?: boolean;
+  /** The core's runnable gate (mini-box): misfits are neither port-tested nor chosen. */
+  gate?: SmartRunnableGate;
 }
 
 export type SmartNodeTcpProbeFn = (
@@ -191,37 +238,41 @@ export class SmartNodeSelector {
       };
     }
 
-    if (disp.effectiveStatus === 'verified_ok' && disp.verifiedMs > 0) {
-      const checkedTs: number = disp.verifiedCheckedAtMs > 0 ? disp.verifiedCheckedAtMs : disp.latestCheckedAtMs;
-      const ageMs: number = checkedTs > 0 && nowMs >= checkedTs ? nowMs - checkedTs : freshVerifiedTtlMs + 1;
-      const isFresh: boolean = checkedTs > 0 && ageMs <= freshVerifiedTtlMs;
+    // A timestamp belongs to the measurement that produced it. In particular a new TCP
+    // handshake cannot refresh a tunnel result. ProfileStore has already handled legacy dates.
+    const verifiedTs: number = disp.verifiedCheckedAtMs;
+    const tcpTs: number = disp.tcpCheckedAtMs;
+    const verifiedAge: number = verifiedTs > 0 && nowMs >= verifiedTs
+      ? nowMs - verifiedTs : freshVerifiedTtlMs + 1;
+    const tcpAge: number = tcpTs > 0 && nowMs >= tcpTs ? nowMs - tcpTs : freshTcpTtlMs + 1;
+    const tcpCurrent: boolean = disp.tcpMs > 0 && meta.lastTcpReachable !== false && tcpAge <= freshTcpTtlMs;
+    if (disp.effectiveStatus === 'verified_ok' && disp.verifiedMs > 0 &&
+      (verifiedAge <= freshVerifiedTtlMs || !tcpCurrent)) {
+      const isFresh: boolean = verifiedAge <= freshVerifiedTtlMs;
       return {
         profileId: meta.profileId,
         name: meta.name,
         tier: isFresh ? 'fresh_verified' : 'stale_verified',
         latencyMs: disp.verifiedMs,
-        checkedAtMs: checkedTs,
-        ageMs: ageMs,
-        endToEndVerified: true,
-        selectable: true,
+        checkedAtMs: verifiedTs,
+        ageMs: verifiedAge,
+        endToEndVerified: isFresh,
+        selectable: isFresh,
         reasonCode: isFresh ? 'fresh_tunnel_verified' : 'stale_tunnel_verified'
       };
     }
 
-    if (disp.effectiveStatus === 'tcp_ok' && disp.tcpMs > 0) {
-      const checkedTs: number = disp.tcpCheckedAtMs > 0 ? disp.tcpCheckedAtMs : disp.latestCheckedAtMs;
-      const ageMs: number = checkedTs > 0 && nowMs >= checkedTs ? nowMs - checkedTs : freshTcpTtlMs + 1;
-      const isFresh: boolean = checkedTs > 0 && ageMs <= freshTcpTtlMs;
+    if (tcpCurrent || (disp.effectiveStatus === 'tcp_ok' && disp.tcpMs > 0)) {
       return {
         profileId: meta.profileId,
         name: meta.name,
-        tier: isFresh ? 'fresh_tcp_only' : 'stale_tcp_only',
+        tier: tcpCurrent ? 'fresh_tcp_only' : 'stale_tcp_only',
         latencyMs: disp.tcpMs,
-        checkedAtMs: checkedTs,
-        ageMs: ageMs,
+        checkedAtMs: tcpTs,
+        ageMs: tcpAge,
         endToEndVerified: false,
-        selectable: true,
-        reasonCode: isFresh ? 'fresh_tcp_port_only' : 'stale_tcp_port_only'
+        selectable: tcpCurrent,
+        reasonCode: tcpCurrent ? 'fresh_tcp_port_only' : 'stale_tcp_port_only'
       };
     }
 
@@ -418,6 +469,145 @@ export class SmartNodeSelector {
       evaluations: evals
     };
   }
+
+  /** mini-box: protocol and transport metadata first, then `check` (the real planner) one node at a time. */
+  public static miniBoxGate(check: SmartRunnableCheck): SmartRunnableGate {
+    return {
+      metaFits: (meta: StoredProfileMeta): boolean => ProfileConfigManager.miniBoxMetaCompatible(meta),
+      check: check
+    };
+  }
+
+  /** The candidates a gate's metadata check lets through, in order (all of them without a gate). */
+  public static metaFitting(candidates: Array<StoredProfileMeta>, gate: SmartRunnableGate | null): Array<StoredProfileMeta> {
+    const out: Array<StoredProfileMeta> = [];
+    for (let i = 0; i < candidates.length; i++) {
+      if (gate === null || gate.metaFits(candidates[i])) {
+        out.push(candidates[i]);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * selectBestNode for a core that cannot run every node (mini-box). Without a gate it is selectBestNode.
+   * With one:
+   * - metadata rules out clear misfits first: no parameter is read and no port is tested for them;
+   * - the rest keep the usual order (evidence tier, then latency; the 15 ms hysteresis for the current node,
+   *   the pin and dedicated bindings as before) and only the node that would be chosen is checked. A node
+   *   refused on its own is dropped and the ranking runs again, so the fastest runnable node wins;
+   * - a refusal of the plan itself stops at once (PLAN_REFUSED), and so does running out of candidates or
+   *   reaching SMART_MAX_RUNNABLE_CHECKS (NONE_RUNNABLE): the caller keeps the current choice;
+   * - `freshVerifiedOnly`: a winner the caller would not take (no fresh tunnel-verified record) is returned
+   *   unchecked, so nothing is read for it;
+   * - a refusal that names the only candidates still able to pass (SmartRunnableVerdict.onlyAmong) drops every
+   *   other one before the next ranking, so a node further down (9th, 15th) is reached within the budget;
+   *   `onlyAmong` carries what an earlier phase of the same pick established (decision.onlyAmong).
+   */
+  public static selectBestRunnableNode(
+    candidates: Array<StoredProfileMeta>,
+    currentSelectedId: string,
+    pinnedCurrentNode: boolean,
+    dedicatedBindingProfileIds: Array<string>,
+    nowMs: number,
+    gate: SmartRunnableGate | null,
+    freshVerifiedOnly: boolean = false,
+    probeStatuses?: Map<string, BatchLatencyItemStatus>,
+    alreadyRejected: Array<string> = [],
+    onlyAmong?: Array<string>
+  ): SmartNodeSelectionDecision {
+    if (gate === null) {
+      return SmartNodeSelector.selectBestNode(candidates, currentSelectedId, pinnedCurrentNode,
+        dedicatedBindingProfileIds, nowMs, probeStatuses);
+    }
+    let pool: Array<StoredProfileMeta> = SmartNodeSelector.metaFitting(candidates, gate);
+    const ruledOut: number = candidates.length - pool.length;
+    // A cached candidate rejected before the TCP batch still counts towards this pick's limit.
+    // Never reuse a successful decision across a probe or a change to the session.
+    const checked: Array<string> = alreadyRejected.slice();
+    if (checked.length > 0) {
+      pool = pool.filter((m: StoredProfileMeta): boolean => checked.indexOf(m.profileId) < 0);
+    }
+    let allowed: Array<string> | undefined = undefined;
+    if (onlyAmong !== undefined) {
+      const carried: Array<string> = onlyAmong.slice();
+      allowed = carried;
+      pool = pool.filter((m: StoredProfileMeta): boolean => carried.indexOf(m.profileId) >= 0);
+    }
+    let lastRefusal: string = '';
+    while (true) {
+      const d: SmartNodeSelectionDecision = SmartNodeSelector.selectBestNode(pool, currentSelectedId,
+        pinnedCurrentNode, dedicatedBindingProfileIds, nowMs, probeStatuses);
+      d.checkedProfileIds = checked.slice();
+      d.ruledOutByMetaCount = ruledOut;
+      if (allowed !== undefined) {
+        d.onlyAmong = allowed.slice();
+      }
+      if (!d.ok) {
+        if (!d.blockedByPin && (checked.length > 0 || (pool.length === 0 && candidates.length > 0))) {
+          return SmartNodeSelector.refused(d, 'NONE_RUNNABLE', lastRefusal);
+        }
+        return d;
+      }
+      if (checked.length >= SMART_MAX_RUNNABLE_CHECKS) {
+        return SmartNodeSelector.refused(d, 'NONE_RUNNABLE', lastRefusal);
+      }
+      if (freshVerifiedOnly && d.recommendedTier !== 'fresh_verified') {
+        return d;
+      }
+      const id: string = d.recommendedProfileId;
+      const verdict: SmartRunnableVerdict = { planRefused: false };
+      checked.push(id);
+      const reason: string = gate.check(id, verdict);
+      d.checkedProfileIds = checked.slice();
+      if (reason.length === 0) {
+        return d;
+      }
+      if (verdict.planRefused) {
+        return SmartNodeSelector.refused(d, 'PLAN_REFUSED', reason);
+      }
+      lastRefusal = reason;
+      pool = pool.filter((m: StoredProfileMeta): boolean => m.profileId !== id);
+      const only: Array<string> | undefined = verdict.onlyAmong;
+      if (only !== undefined) {
+        // The others would be refused the same way: none of them is ranked, checked or kept any more.
+        const named: Array<string> = only.slice();
+        const kept: Array<string> = allowed === undefined ? named
+          : allowed.filter((x: string): boolean => named.indexOf(x) >= 0);
+        allowed = kept;
+        pool = pool.filter((m: StoredProfileMeta): boolean => kept.indexOf(m.profileId) >= 0);
+      }
+    }
+  }
+
+  private static refused(
+    base: SmartNodeSelectionDecision,
+    code: SmartNodeBlockedReason,
+    reason: string
+  ): SmartNodeSelectionDecision {
+    const out: SmartNodeSelectionDecision = {
+      ok: false,
+      blockedByPin: false,
+      blockedReasonCode: code,
+      recommendedProfileId: '',
+      recommendedProfileName: '',
+      recommendedTier: 'untested',
+      recommendedLatencyMs: -1,
+      endToEndVerified: false,
+      alreadyOptimal: false,
+      needsTcpProbeIds: [],
+      preservedDedicatedBindingCount: base.preservedDedicatedBindingCount,
+      summaryCounts: base.summaryCounts,
+      evaluations: base.evaluations,
+      checkedProfileIds: base.checkedProfileIds,
+      ruledOutByMetaCount: base.ruledOutByMetaCount,
+      refusalReason: reason
+    };
+    if (base.onlyAmong !== undefined) {
+      out.onlyAmong = base.onlyAmong;
+    }
+    return out;
+  }
 }
 
 /**
@@ -480,6 +670,13 @@ export class SmartNodeSelectionCoordinator {
     if (req.candidates.length === 0) {
       return SmartNodeSelector.selectBestNode([], req.currentSelectedId, false, req.dedicatedBindingProfileIds, now);
     }
+    const gate: SmartRunnableGate | null = req.gate !== undefined ? req.gate : null;
+    // A node the core cannot run is neither port-tested nor read: it could never be chosen.
+    const pool: Array<StoredProfileMeta> = SmartNodeSelector.metaFitting(req.candidates, gate);
+    if (pool.length === 0) {
+      return SmartNodeSelector.selectBestRunnableNode(req.candidates, req.currentSelectedId, false,
+        req.dedicatedBindingProfileIds, now, gate);
+    }
 
     // Debounce rapid repeated invocations unless the prior run was explicitly cancelled.
     if (
@@ -487,7 +684,7 @@ export class SmartNodeSelectionCoordinator {
       (!this.lastCancelled && this.lastStartAtMs > 0 && now >= this.lastStartAtMs && (now - this.lastStartAtMs) < this.debounceMs)
     ) {
       const base: SmartNodeSelectionDecision = SmartNodeSelector.selectBestNode(
-        req.candidates,
+        pool,
         req.currentSelectedId,
         false,
         req.dedicatedBindingProfileIds,
@@ -511,25 +708,41 @@ export class SmartNodeSelectionCoordinator {
     }
 
     const initialDecision: SmartNodeSelectionDecision = SmartNodeSelector.selectBestNode(
-      req.candidates,
+      pool,
       req.currentSelectedId,
       false,
       req.dedicatedBindingProfileIds,
       now
     );
 
-    // If we already have fresh trustworthy verified records AND caller does not demand re-probing,
-    // return immediately without wasting sockets or battery!
-    if (initialDecision.ok && initialDecision.recommendedTier === 'fresh_verified' && !req.probeIfNoFreshRecord) {
-      this.lastStartAtMs = now;
-      this.lastCancelled = false;
-      return initialDecision;
+    // A TCP measurement cannot displace an end-to-end verified winner. Validate the cached
+    // candidates first. A node-only refusal can still leave untested candidates worth probing.
+    let rejected: Array<string> = [];
+    // What those checks established about the rest (SmartRunnableVerdict.onlyAmong): kept for this pick only.
+    let onlyAmong: Array<string> | undefined = undefined;
+    if (initialDecision.ok && initialDecision.recommendedTier === 'fresh_verified' &&
+      ((req.preferVerifiedOnPick === true && req.isPhysicalOnline) || !req.probeIfNoFreshRecord)) {
+      const cached: SmartNodeSelectionDecision = SmartNodeSelector.selectBestRunnableNode(
+        pool, req.currentSelectedId, false, req.dedicatedBindingProfileIds, now, gate, req.probeIfNoFreshRecord);
+      rejected = cached.checkedProfileIds ?? [];
+      onlyAmong = cached.onlyAmong;
+      if (!req.probeIfNoFreshRecord || (cached.ok && cached.recommendedTier === 'fresh_verified') ||
+        cached.blockedReasonCode === 'PLAN_REFUSED' || rejected.length >= SMART_MAX_RUNNABLE_CHECKS) {
+        this.lastStartAtMs = now;
+        this.lastCancelled = false;
+        return cached;
+      }
     }
 
     if (!req.isPhysicalOnline) {
       // Offline: NEVER perform futile TCP dials; still return fresh verified cache if available, else OFFLINE.
       if (initialDecision.ok && initialDecision.recommendedTier === 'fresh_verified') {
-        return initialDecision;
+        const offlinePick: SmartNodeSelectionDecision = SmartNodeSelector.selectBestRunnableNode(pool,
+          req.currentSelectedId, false, req.dedicatedBindingProfileIds, now, gate);
+        if (offlinePick.blockedReasonCode === 'PLAN_REFUSED' || offlinePick.blockedReasonCode === 'NONE_RUNNABLE' ||
+          (offlinePick.ok && offlinePick.recommendedTier === 'fresh_verified')) {
+          return offlinePick;
+        }
       }
       return {
         ok: false,
@@ -555,7 +768,11 @@ export class SmartNodeSelectionCoordinator {
       if (ev.tier === 'fresh_verified') {
         continue;
       }
-      const meta: StoredProfileMeta | undefined = req.candidates[i];
+      // A candidate a check already showed cannot pass is not port-tested: no socket for a node never chosen.
+      if (onlyAmong !== undefined && onlyAmong.indexOf(ev.profileId) < 0) {
+        continue;
+      }
+      const meta: StoredProfileMeta | undefined = pool[i];
       // UDP (QUIC) nodes: a TCP handshake can neither fail nor pass them; only a real check can.
       if (meta !== undefined && ProfileStore.isTcpPortCheckMeaningful(meta.protocol)) {
         toProbeTargets.push({
@@ -569,7 +786,8 @@ export class SmartNodeSelectionCoordinator {
     if (toProbeTargets.length === 0) {
       this.lastStartAtMs = now;
       this.lastCancelled = false;
-      return initialDecision;
+      return SmartNodeSelector.selectBestRunnableNode(pool, req.currentSelectedId, false,
+        req.dedicatedBindingProfileIds, now, gate, false, undefined, rejected, onlyAmong);
     }
 
     this.runSeq += 1;
@@ -580,8 +798,8 @@ export class SmartNodeSelectionCoordinator {
 
     const probeStatusMap: Map<string, BatchLatencyItemStatus> = new Map<string, BatchLatencyItemStatus>();
     const updatedMetas: Array<StoredProfileMeta> = [];
-    for (let i = 0; i < req.candidates.length; i++) {
-      const m: StoredProfileMeta = req.candidates[i];
+    for (let i = 0; i < pool.length; i++) {
+      const m: StoredProfileMeta = pool[i];
       updatedMetas.push({
         profileId: m.profileId,
         name: m.name,
@@ -684,13 +902,19 @@ export class SmartNodeSelectionCoordinator {
     }
 
     this.running = false;
-    return SmartNodeSelector.selectBestNode(
+    // The runnable checks (if any) run here, after the last await: nothing can change between a check
+    // and the caller acting on its result.
+    return SmartNodeSelector.selectBestRunnableNode(
       updatedMetas,
       req.currentSelectedId,
       false,
       req.dedicatedBindingProfileIds,
       this.nowFn(),
-      probeStatusMap
+      gate,
+      false,
+      probeStatusMap,
+      rejected,
+      onlyAmong
     );
   }
 }

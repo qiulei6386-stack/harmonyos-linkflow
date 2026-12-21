@@ -3,6 +3,18 @@ import type { ConnectionLifecycleSnapshot, FdBreakdownSnapshot, PowerSnapshot } 
 import { Sanitizer } from '../common/Sanitizer';
 import type { AppKilledDiagnosticRecord } from '../common/SystemDiagnosticsParser';
 
+/**
+ * What a mini-box instance that routes each flow by name based its decisions on (Go RoutingDecisionCounts):
+ * the request's own name, a DNS answer keeping a nameless flow on the node, the address alone (requests
+ * that cannot be identified, counted apart), or a refused nameless QUIC flow.
+ */
+export interface CoreRoutingDecisionCounts {
+  named: number;
+  dnsKept: number;
+  undetermined: number;
+  refusedQuic: number;
+}
+
 export interface CoreRuntimeMetricsSnapshot {
   sessionId: number;
   toolchainPatchId?: string;
@@ -55,6 +67,8 @@ export interface CoreRuntimeMetricsSnapshot {
   powerScenario?: string;
   thermalLevel?: number;
   lastErrorCode?: string;
+  /** Present only for a mini-box instance that routes by name; mini-box smart routing is not offered yet. */
+  routingDecisions?: CoreRoutingDecisionCounts;
 }
 
 export interface OverheadAttributionSnapshot {
@@ -242,8 +256,39 @@ export class TelemetryMetrics {
     this.latestPowerSnapshot = snap;
   }
 
+  /**
+   * Keeps routing decision counts from the core only when all four are non-negative safe integers, as a
+   * copy with exactly those four; anything else is dropped rather than shown.
+   */
+  public static normalizeRoutingDecisions(
+    raw: CoreRoutingDecisionCounts | null | undefined
+  ): CoreRoutingDecisionCounts | undefined {
+    if (raw === undefined || raw === null || typeof raw !== 'object') {
+      return undefined;
+    }
+    const counts: Array<number> = [raw.named, raw.dnsKept, raw.undetermined, raw.refusedQuic];
+    for (let i = 0; i < counts.length; i++) {
+      if (!Number.isSafeInteger(counts[i]) || counts[i] < 0) {
+        return undefined;
+      }
+    }
+    return {
+      named: raw.named,
+      dnsKept: raw.dnsKept,
+      undetermined: raw.undetermined,
+      refusedQuic: raw.refusedQuic
+    };
+  }
+
   public updateCoreMetrics(metrics: CoreRuntimeMetricsSnapshot, sampledAtMs: number = Date.now()): void {
     const prevSessionId: number = this.lastCoreSessionId;
+    if (metrics.tunChannelAlive === false) {
+      metrics.running = false;
+    }
+    if (metrics.routingDecisions !== undefined) {
+      metrics.routingDecisions = metrics.running
+        ? TelemetryMetrics.normalizeRoutingDecisions(metrics.routingDecisions) : undefined;
+    }
     this.latestCoreMetrics = metrics;
     this.lastMetricsSampledAtMs = sampledAtMs > 0 ? sampledAtMs : Date.now();
     if (metrics.running) {
@@ -262,8 +307,8 @@ export class TelemetryMetrics {
         this.lastCoreSessionId = metrics.sessionId;
       }
     } else {
-      this.continuousTunnelSinceMs = 0;
-      this.continuousTunnelStopped = true;
+      // Do not keep accumulating active time until a later UI disconnect.
+      this.closeActiveUptime(this.lastMetricsSampledAtMs, false);
     }
   }
 

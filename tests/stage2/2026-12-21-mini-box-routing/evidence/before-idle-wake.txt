@@ -1,0 +1,54 @@
+=== RUN   TestReviewIdleWake
+=== RUN   TestReviewIdleWake/same
+    zz_review_idle_wake_test.go:72: tcp recovered under wrong exit
+    zz_review_idle_wake_test.go:72: udp recovered under wrong exit
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+=== RUN   TestReviewIdleWake/handover
+    zz_review_idle_wake_test.go:72: tcp recovered under wrong exit
+    zz_review_idle_wake_test.go:72: udp recovered under wrong exit
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+=== RUN   TestReviewIdleWake/offline
+    zz_review_idle_wake_test.go:72: tcp recovered under wrong exit
+    zz_review_idle_wake_test.go:72: udp recovered under wrong exit
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+--- FAIL: TestReviewIdleWake (0.00s)
+    --- FAIL: TestReviewIdleWake/same (0.00s)
+    --- FAIL: TestReviewIdleWake/handover (0.00s)
+    --- FAIL: TestReviewIdleWake/offline (0.00s)
+=== RUN   TestReviewIdleWake
+=== RUN   TestReviewIdleWake/same
+    zz_review_idle_wake_test.go:72: tcp recovered under wrong exit
+    zz_review_idle_wake_test.go:72: udp recovered under wrong exit
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+=== RUN   TestReviewIdleWake/handover
+    zz_review_idle_wake_test.go:72: tcp recovered under wrong exit
+    zz_review_idle_wake_test.go:72: udp recovered under wrong exit
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+=== RUN   TestReviewIdleWake/offline
+    zz_review_idle_wake_test.go:72: tcp recovered under wrong exit
+    zz_review_idle_wake_test.go:72: udp recovered under wrong exit
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+--- FAIL: TestReviewIdleWake (0.00s)
+    --- FAIL: TestReviewIdleWake/same (0.00s)
+    --- FAIL: TestReviewIdleWake/handover (0.00s)
+    --- FAIL: TestReviewIdleWake/offline (0.00s)
+=== RUN   TestReviewIdleWake
+=== RUN   TestReviewIdleWake/same
+    zz_review_idle_wake_test.go:72: tcp recovered under wrong exit
+    zz_review_idle_wake_test.go:72: udp recovered under wrong exit
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+=== RUN   TestReviewIdleWake/handover
+    zz_review_idle_wake_test.go:72: tcp recovered under wrong exit
+    zz_review_idle_wake_test.go:72: udp recovered under wrong exit
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+=== RUN   TestReviewIdleWake/offline
+    zz_review_idle_wake_test.go:72: tcp recovered under wrong exit
+    zz_review_idle_wake_test.go:72: udp recovered under wrong exit
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+--- FAIL: TestReviewIdleWake (0.00s)
+    --- FAIL: TestReviewIdleWake/same (0.00s)
+    --- FAIL: TestReviewIdleWake/handover (0.00s)
+    --- FAIL: TestReviewIdleWake/offline (0.00s)
+FAIL
+FAIL	linkflow.local/mini-box	0.874s
+FAIL

@@ -97,6 +97,7 @@ before(async () => {
     'common/SplitScopeFingerprint.ets',
     'core/FileStorageBackend.ets',
     'core/SmartRoutingRules.ets',
+    'core/MiniBoxRoutingCompiler.ets',
     'core/ProfileConfigManager.ets',
     'core/AirportSubscriptionParser.ets',
     'core/ProfileImportParser.ets',

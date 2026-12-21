@@ -100,6 +100,7 @@ before(async () => {
   for (const rel of [
     'common/ProbeModels.ets',
     'core/ProfileSwitchCoordinator.ets',
+    'core/MiniBoxRoutingCompiler.ets',
     'core/ProfileConfigManager.ets',
     'core/LocaleManager.ets',
     'core/NodeFailoverPolicy.ets'

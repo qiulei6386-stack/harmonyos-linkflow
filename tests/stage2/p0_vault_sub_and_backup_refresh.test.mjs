@@ -165,6 +165,7 @@ before(async () => {
     'core/FileStorageBackend.ets',
     'core/LocaleManager.ets',
     'core/HarmonyNativeAppProbeCatalog.ets',
+    'core/MiniBoxRoutingCompiler.ets',
     'core/ProfileConfigManager.ets',
     'core/AirportSubscriptionParser.ets',
     'core/ProfileImportParser.ets',
@@ -175,6 +176,7 @@ before(async () => {
     'core/AppSearchEngine.ets',
     'core/SmartRoutingRules.ets',
     'core/PresetCardStatusFormatter.ets',
+    'core/SplitServiceNodeRules.ets',
     'core/SplitTunnelStore.ets',
     'core/AppSettingsStore.ets',
     'core/EncryptedBackupService.ets'

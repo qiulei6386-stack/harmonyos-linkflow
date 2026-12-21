@@ -106,6 +106,15 @@ export class ActiveScopeReceiptTracker {
       return this.getReceipt();
     }
 
+    // A late teardown from another attempt may reuse the same generation.
+    // Preserve only the known current receipt, never a superseded session.
+    if (this.receipt.active && this.receipt.generation === extSnap.generation &&
+      this.receipt.generation >= expectedMinExtGen && expectedRequestId.length > 0 &&
+      this.receipt.requestId === expectedRequestId && extSnap.requestId.length > 0 &&
+      extSnap.requestId !== expectedRequestId &&
+      vpnSnap.phase !== Stage1ProbePhase.ERROR && vpnSnap.phase !== Stage1ProbePhase.AUTH_DENIED) {
+      return this.getReceipt();
+    }
     if (
       extSnap.lifecycleState === ExtensionLifecycleState.DESTROYED ||
       extSnap.lifecycleState === ExtensionLifecycleState.ERROR ||
@@ -225,6 +234,17 @@ export class ActiveScopeReceiptTracker {
       }
       membershipDiffers = this.receipt.appliedSplitCount !== expected.length || applied.length !== expected.length ||
         names.size !== expected.length || !expected.every((name: string): boolean => names.has(name));
+    } else if (draftResolution.mode === SplitTunnelMode.BYPASS_LIST) {
+      // Blocked names stay in the app. The extension proves only count + scope.
+      const exclusions: Array<string> = draftResolution.blockedApplications ?? [];
+      membershipDiffers = activeFp.length === 0 || draftFp.length === 0 ||
+        this.receipt.appliedSplitCount !== exclusions.length || applied.length !== 0 ||
+        new Set<string>(exclusions).size !== exclusions.length;
+    } else if (draftResolution.mode === SplitTunnelMode.ALL_APPS) {
+      membershipDiffers = this.receipt.appliedSplitCount !== 0 || applied.length !== 0;
+    } else if (draftResolution.mode === SplitTunnelMode.ALLOW_LIST && expected.length === 1) {
+      // Legacy single-browser receipts may omit names but must still match the count.
+      membershipDiffers = this.receipt.appliedSplitCount !== 1;
     }
     const fingerprintDiffers: boolean = membershipDiffers ||
       this.receipt.appliedSplitMode !== draftResolution.mode ||

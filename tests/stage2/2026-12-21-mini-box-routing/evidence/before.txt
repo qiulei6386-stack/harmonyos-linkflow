@@ -1,0 +1,14 @@
+TestExitCacheOrder/AAA_tcp pass 10
+TestExitCacheOrder/AAA_udp pass 10
+TestExitCacheOrder/ABA_tcp fail 10
+TestExitCacheOrder/ABA_udp fail 10
+TestExitCacheOrder/BAB_tcp fail 10
+TestExitCacheOrder/BAB_udp fail 10
+TestExitCacheOrder/BBB_tcp pass 10
+TestExitCacheOrder/BBB_udp pass 10
+TestCacheTransitionObserved/cancel fail 5
+TestCacheTransitionObserved/close fail 5
+TestCacheTransitionObserved/control pass 5
+TestCacheTransitionObserved/switch fail 5
+TestObserveCachedCapacity pass 5
+Go regression failures found

@@ -1,0 +1,123 @@
+{
+  "source_tree": "b1ba7b5a403c588c2987a37b1f5e9544b34c2226",
+  "app": {
+    "all-app": {
+      "tests": 1144,
+      "pass": 1144,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "long-idle": {
+      "tests": 4,
+      "pass": 4,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "rebuild-acceptance": {
+      "tests": 14,
+      "pass": 14,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "failover.integration.test": {
+      "tests": 13,
+      "pass": 13,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "timing.integration": {
+      "tests": 16,
+      "pass": 16,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    },
+    "mapping.integration": {
+      "tests": 21,
+      "pass": 21,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0
+    }
+  },
+  "status": {
+    "check1": 0,
+    "long-idle": 0,
+    "failover.integration.test": 0,
+    "generation-validate.py": 0,
+    "wide.py": 0,
+    "probe.py": 0,
+    "selection-guard": 0,
+    "all-app": 0,
+    "idle_wake.py": 0,
+    "timing.integration": 0,
+    "handover.py": 0,
+    "check2": 0,
+    "rebuild-acceptance": 0,
+    "mapping.integration": 0,
+    "exits-validate.py": 0,
+    "verify_cases.py": 0,
+    "soak": 0
+  },
+  "Go": {
+    "normal-go": {
+      "distinct_top_level": 117,
+      "executions": {
+        "pass": 117
+      },
+      "not_passed": [],
+      "xudp": {
+        "raw": 1,
+        "vision": 1
+      }
+    },
+    "default-go": {
+      "distinct_top_level": 58,
+      "executions": {
+        "pass": 174
+      },
+      "not_passed": []
+    },
+    "reduced-go": {
+      "distinct_top_level": 108,
+      "executions": {
+        "pass": 324
+      },
+      "not_passed": []
+    },
+    "full-go": {
+      "distinct_top_level": 117,
+      "executions": {
+        "pass": 351
+      },
+      "not_passed": [],
+      "xudp": {
+        "raw": 3,
+        "vision": 0
+      }
+    },
+    "standalone-go": {
+      "distinct_top_level": 137,
+      "executions": {
+        "pass": 411
+      },
+      "not_passed": []
+    }
+  },
+  "reality": {
+    "raw": 10,
+    "vision": 10
+  },
+  "build": {
+    "unsigned": true,
+    "hap_bytes": 58129991,
+    "hap_sha256": "f210e34710f3c12e3520c53179ee00ec9f35626d4f2f7d3d8d5525929012bf03",
+    "arm64_sections": 28,
+    "ifaddrs_and_tlsdesc": true,
+    "ark_warning_locations": 72
+  }
+}

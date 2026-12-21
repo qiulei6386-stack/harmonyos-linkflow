@@ -1,0 +1,26 @@
+=== RUN   TestReviewWideRebind
+    zz_review_wide_test.go:41: records=1 toggles=4
+    zz_review_wide_test.go:41: records=4 toggles=4
+    zz_review_wide_test.go:41: records=5 toggles=4
+    zz_review_wide_test.go:41: records=9 toggles=4
+    zz_review_wide_test.go:41: records=32 toggles=4
+    zz_review_wide_test.go:41: records=65 toggles=4
+--- PASS: TestReviewWideRebind (0.00s)
+=== RUN   TestReviewWideRebind
+    zz_review_wide_test.go:41: records=1 toggles=4
+    zz_review_wide_test.go:41: records=4 toggles=4
+    zz_review_wide_test.go:41: records=5 toggles=4
+    zz_review_wide_test.go:41: records=9 toggles=4
+    zz_review_wide_test.go:41: records=32 toggles=4
+    zz_review_wide_test.go:41: records=65 toggles=4
+--- PASS: TestReviewWideRebind (0.00s)
+=== RUN   TestReviewWideRebind
+    zz_review_wide_test.go:41: records=1 toggles=4
+    zz_review_wide_test.go:41: records=4 toggles=4
+    zz_review_wide_test.go:41: records=5 toggles=4
+    zz_review_wide_test.go:41: records=9 toggles=4
+    zz_review_wide_test.go:41: records=32 toggles=4
+    zz_review_wide_test.go:41: records=65 toggles=4
+--- PASS: TestReviewWideRebind (0.00s)
+PASS
+ok  	linkflow.local/mini-box	1.337s

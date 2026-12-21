@@ -11,6 +11,10 @@ function load(scope, path) {
   const code = stripTypeScriptTypes(source, { mode: 'strip' })
     .replace(/^import\s+[^;]+;/gm, '').replace(/^export\s+(?:default\s+)?/gm, '');
   const name = path.split('/').at(-1);
+  if (name === 'NetworkEventCoalescer') {
+    Object.assign(scope,runInContext('(() => { "use strict";\n'+code+'\nreturn {NetworkEventCoalescer,NetworkLossHistory}; })()',scope));
+    return;
+  }
   scope[name] = runInContext('(() => { "use strict";\n' + code + '\nreturn ' + name + '; })()', scope);
 }
 
@@ -237,3 +241,69 @@ test('failed or superseded network registration is inert while a replacement sti
   assert.equal(ext.netCoalescer.getStats().rawCallbackCount,1);
   assert.deepEqual(network,[['WIFI||#',102,true]]);
 });
+
+for (const source of ['capability','property']) {
+  for (const loss of ['two losses','secondary first','replacement','lookup error','burst']) {
+    test('extension rejects late metadata without resuming: '+source+' / '+loss, () => {
+      const {ext,system,network,transitions,listeners,reads,samples}=setup();
+      delete ext.isDefaultPhysicalNet;
+      let primary={netId:12,bearers:['VPN']};
+      system.getDefaultNetSync=()=>{if(!primary) throw Error('temporarily unavailable'); return primary;};
+      ext.extractSafePropsDigest=()=>({interfaceName:'wlan0',dnsSignature:'',routeSignature:''});
+      ext.registerNetworkObserver();
+      const [sub]=listeners, h={netId:8}, other={netId:9};
+      sub.netAvailable(h);
+      if(loss==='secondary first') sub.netAvailable(other);
+      sub.netLost(h);
+      if(loss==='replacement') sub.netAvailable(other);
+      if(loss==='lookup error') primary=null;
+      else if(loss==='burst') {
+        for(let i=20;i<1020;i++) sub.netLost({netId:i});
+      } else if(loss!=='replacement') sub.netLost(other);
+      const state=()=>[network.length,reads.length,samples.length,transitions.length,
+        ext.netCoalescer.getStats().activePhysicalNetId,ext.netCoalescer.getNetworkEpoch()];
+      const before=state();
+      const metadata=()=>source==='capability'
+        ? sub.netCapabilitiesChange({netHandle:h,netCap:{bearerTypes:['WIFI']}})
+        : sub.netConnectionPropertiesChange({netHandle:h,connectionProperties:{interfaceName:'wlan0'}});
+      for(let i=0;i<50;i++) metadata();
+      assert.deepEqual(state(),before);
+      primary=h;
+      if(loss==='replacement'||loss==='lookup error') sub.netAvailable(h);
+      else metadata();
+      assert.equal(ext.netCoalescer.getStats().activePhysicalNetId,8);
+      assert.equal(network.length,before[0]+1);
+    });
+  }
+  for (const result of ['physical','lost','vpn','replaced','unavailable','stopped']) {
+    test('extension preserves live return across stale metadata: '+source+' / '+result, async()=>{
+      const {ext,system,network,listeners}=setup();
+      delete ext.isDefaultPhysicalNet;
+      const gate=Promise.withResolvers();
+      let requests=0;
+      system.getDefaultNetSync=()=>({netId:12,bearers:['VPN']});
+      system.getNetCapabilities=()=>{requests++;return gate.promise;};
+      ext.extractSafePropsDigest=()=>({interfaceName:'wlan0',dnsSignature:'',routeSignature:''});
+      ext.registerNetworkObserver();
+      const [sub]=listeners, h={netId:8};
+      sub.netAvailable(h);
+      sub.netLost(h);
+      for(let i=0;i<100;i++) {
+        sub.netAvailable({netId:8,bearers:[]});
+        if(source==='capability') sub.netCapabilitiesChange({netHandle:h,netCap:{bearerTypes:['WIFI']}});
+        else sub.netConnectionPropertiesChange({netHandle:h,connectionProperties:{interfaceName:'wlan0'}});
+      }
+      assert.equal(ext.isPhysicalNetAvailable,false);
+      if(result==='lost') sub.netLost(h);
+      if(result==='vpn') sub.netCapabilitiesChange({netHandle:h,netCap:{bearerTypes:['VPN']}});
+      if(result==='replaced') sub.netAvailable({netId:9});
+      if(result==='unavailable') sub.netUnavailable();
+      if(result==='stopped') ext.unregisterNetworkObserver();
+      gate.resolve({bearerTypes:['WIFI']});
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(ext.netCoalescer.getStats().activePhysicalNetId,result==='physical'?8:result==='replaced'?9:0);
+      assert.equal(network.length,['physical','replaced'].includes(result)?3:2);
+      assert.equal(requests,1);
+    });
+  }
+}

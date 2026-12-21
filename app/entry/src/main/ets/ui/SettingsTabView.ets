@@ -22,6 +22,9 @@ type ClearConfirmKind = '' | 'traffic' | 'logs' | 'latency';
 
 @Component
 export struct SettingsTabView {
+  @Prop useMiniBox: boolean = false;
+  @Prop coreSelectionHint: string = '';
+  onCoreChoice: (mini: boolean) => void = () => {};
   @Prop allowBackgroundRun: boolean = true;
   @Prop lowPowerModeEnabled: boolean = true;
   @Prop autoReconnectOnNetworkSwitch: boolean = true;
@@ -381,6 +384,20 @@ export struct SettingsTabView {
   }
 
   @Builder
+  private engineOption(label: string, mini: boolean) {
+    Button(label)
+      .fontSize(14)
+      .fontWeight(this.useMiniBox === mini ? 600 : FontWeight.Normal)
+      .fontColor(this.useMiniBox === mini ? this.palette().textOnAccent : this.palette().textMuted)
+      .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp })
+      .backgroundColor(this.useMiniBox === mini ? this.palette().segmentedActiveBg : Color.Transparent)
+      .borderRadius(ThemeMetrics.PILL_RADIUS)
+      .layoutWeight(1)
+      .accessibilityText(this.useMiniBox === mini ? label + (this.locale === 'en' ? ', selected' : '，已选') : label)
+      .onClick(() => this.onCoreChoice(mini))
+  }
+
+  @Builder
   private buildThemeOptionPill(label: string, target: AppThemePreference) {
     Text(label)
       .fontSize(13)
@@ -541,6 +558,27 @@ export struct SettingsTabView {
             .borderRadius(ThemeMetrics.CARD_RADIUS)
             .shadow({ radius: 10, color: this.palette().cardShadow, offsetX: 0, offsetY: 2 })
           }
+          .width('100%')
+
+          Column({ space: 8 }) {
+            this.buildSectionEyebrow(this.locale === 'en' ? 'Network engine' :
+              (this.locale === 'zh-Hant' ? '網路核心' : '网络内核'))
+            Row({ space: 4 }) {
+              this.engineOption('sing-box', false)
+              this.engineOption('mini-box', true)
+            }
+            .width('100%')
+            .backgroundColor(this.palette().bgCard)
+            .borderRadius(ThemeMetrics.PILL_RADIUS)
+            .padding(4)
+            if (this.coreSelectionHint.length > 0) {
+              Text(this.coreSelectionHint)
+                .fontSize(13)
+                .fontColor(this.palette().textMuted)
+                .width('100%')
+            }
+          }
+          .alignItems(HorizontalAlign.Start)
           .width('100%')
 
           // Section 2: Background & Power Switches (with tinted icon wells & inset hairline dividers)

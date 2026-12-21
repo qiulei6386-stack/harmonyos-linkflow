@@ -1,0 +1,37 @@
+=== RUN   TestIndependentDNSGeneration
+=== RUN   TestIndependentDNSGeneration/snapshot
+    zz_independent_dns_test.go:113: id=1 answer=.1 ttl=4 pipe-dials=1
+    zz_independent_dns_test.go:119: id=2 answer=.2 ttl=4 pipe-dials=2
+    zz_independent_dns_test.go:120: id=3 answer=.2 ttl=4 pipe-dials=2
+    zz_independent_dns_test.go:122: old caller result: mini-box: network changed
+    zz_independent_dns_test.go:126: id=4 answer=.3 ttl=4 pipe-dials=3
+    zz_independent_dns_test.go:126: want id=4 IP=.2 ttl=4 and 2 resolver opens, got id=4 IP=.3 ttl=4 opens=3
+=== RUN   TestIndependentDNSGeneration/delivery
+    zz_independent_dns_test.go:119: id=2 answer=.2 ttl=4 pipe-dials=2
+    zz_independent_dns_test.go:120: id=3 answer=.2 ttl=4 pipe-dials=2
+    zz_independent_dns_test.go:122: old caller result: <nil>
+    zz_independent_dns_test.go:126: id=4 answer=.3 ttl=4 pipe-dials=3
+    zz_independent_dns_test.go:126: want id=4 IP=.2 ttl=4 and 2 resolver opens, got id=4 IP=.3 ttl=4 opens=3
+--- FAIL: TestIndependentDNSGeneration (0.00s)
+    --- FAIL: TestIndependentDNSGeneration/snapshot (0.00s)
+    --- FAIL: TestIndependentDNSGeneration/delivery (0.00s)
+=== RUN   TestIndependentDNSExpiry
+    zz_independent_dns_test.go:135: id=1 answer=.1 ttl=4 pipe-dials=1
+    zz_independent_dns_test.go:138: id=2 answer=.1 ttl=3 pipe-dials=1
+    zz_independent_dns_test.go:138: id=3 answer=.1 ttl=2 pipe-dials=1
+    zz_independent_dns_test.go:138: id=4 answer=.1 ttl=1 pipe-dials=1
+    zz_independent_dns_test.go:141: id=5 answer=.2 ttl=4 pipe-dials=2
+--- PASS: TestIndependentDNSExpiry (0.00s)
+=== RUN   TestIndependentDNSDelayedWaiter
+    zz_independent_dns_test.go:153: id=2 answer=.2 ttl=4 pipe-dials=2
+    zz_independent_dns_test.go:153: want id=2 IP=.1 ttl=1 and 1 resolver opens, got id=2 IP=.2 ttl=4 opens=2
+    zz_independent_dns_test.go:158: id=3 answer=.1 ttl=3 pipe-dials=2
+    zz_independent_dns_test.go:158: want id=3 IP=.2 ttl=4 and 2 resolver opens, got id=3 IP=.1 ttl=3 opens=2
+--- FAIL: TestIndependentDNSDelayedWaiter (0.00s)
+=== RUN   TestIndependentDNSAddressRetention
+    zz_independent_dns_test.go:165: id=1 answer=.1 ttl=4 pipe-dials=1
+    zz_independent_dns_test.go:167: id=2 answer=.1 ttl=1 pipe-dials=1
+--- PASS: TestIndependentDNSAddressRetention (0.00s)
+FAIL
+FAIL	linkflow.local/mini-box	0.319s
+FAIL

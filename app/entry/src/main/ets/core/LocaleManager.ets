@@ -629,6 +629,13 @@ export interface LocalizedStringsBundle {
   settingsBackupPreviewTextBtn: string;
   settingsBackupScopeReconfirmWarn: string;
   diagIpv6CoverageTitle: string;
+  diagRoutingTitle: string;
+  diagRoutingNamed: string;
+  diagRoutingDnsKept: string;
+  diagRoutingRefusedQuic: string;
+  diagRoutingUndetermined: string;
+  diagRoutingUndeterminedNote: string;
+  diagRoutingSampledAt: string;
   smartPickFastestBtn: string;
   smartPickCancelBtn: string;
   smartPickRunning: string;
@@ -1233,6 +1240,13 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   settingsBackupPreviewTextBtn: '校验并预览文本恢复差异',
   settingsBackupScopeReconfirmWarn: '注意：此备份包含扩大范围或全应用模式。恢复不会沿用旧设备授权，连接前必须在本机重新确认应用范围。',
   diagIpv6CoverageTitle: 'IPv6 覆盖说明',
+  diagRoutingTitle: '分流判定依据',
+  diagRoutingNamed: '按请求域名判定：{n} 个',
+  diagRoutingDnsKept: '无域名，按 DNS 记录走代理：{n} 个',
+  diagRoutingRefusedQuic: '无域名的 QUIC 已拒绝：{n} 个',
+  diagRoutingUndetermined: '无法确定，仅按 IP 规则：{n} 个',
+  diagRoutingUndeterminedNote: '这些请求既没有可识别的域名，也没有对应的 DNS 记录，只能按 IP 规则处理，因此单独统计。',
+  diagRoutingSampledAt: '本次运行累计，采样于 {time}',
   smartPickFastestBtn: '智能优选',
   smartPickCancelBtn: '取消优选',
   smartPickRunning: '正在智能优选 {done}/{total} · 端口可连 {ok} 个…',
@@ -1834,6 +1848,13 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   settingsBackupPreviewTextBtn: '校驗並預覽文字還原差異',
   settingsBackupScopeReconfirmWarn: '注意：此備份包含擴大範圍或全應用模式。還原不會沿用舊裝置授權，連線前必須在本機重新確認應用範圍。',
   diagIpv6CoverageTitle: 'IPv6 覆蓋說明',
+  diagRoutingTitle: '分流判定依據',
+  diagRoutingNamed: '依請求網域判定：{n} 個',
+  diagRoutingDnsKept: '無網域，依 DNS 記錄走代理：{n} 個',
+  diagRoutingRefusedQuic: '無網域的 QUIC 已拒絕：{n} 個',
+  diagRoutingUndetermined: '無法確定，僅依 IP 規則：{n} 個',
+  diagRoutingUndeterminedNote: '這些請求既沒有可辨識的網域，也沒有對應的 DNS 記錄，只能依 IP 規則處理，因此單獨統計。',
+  diagRoutingSampledAt: '本次執行累計，取樣於 {time}',
   smartPickFastestBtn: '智慧優選',
   smartPickCancelBtn: '取消優選',
   smartPickRunning: '正在智慧優選 {done}/{total} · 連接埠可連 {ok} 個…',
@@ -2435,6 +2456,13 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   settingsBackupPreviewTextBtn: 'Verify & Preview Text Restore Diff',
   settingsBackupScopeReconfirmWarn: 'Notice: this backup includes expanded app scope or All Apps mode. Old device confirmations are never imported; you must reconfirm scope locally before connecting.',
   diagIpv6CoverageTitle: 'IPv6 Coverage Scope',
+  diagRoutingTitle: 'Routing decision basis',
+  diagRoutingNamed: 'By request name: {n}',
+  diagRoutingDnsKept: 'No name, kept on proxy by DNS record: {n}',
+  diagRoutingRefusedQuic: 'Unnamed QUIC refused: {n}',
+  diagRoutingUndetermined: 'Undetermined, IP rules only: {n}',
+  diagRoutingUndeterminedNote: 'These requests had no recognizable name and no matching DNS record, so only the IP rules could decide. They are counted separately.',
+  diagRoutingSampledAt: 'Totals for this run, sampled at {time}',
   smartPickFastestBtn: 'Smart Pick',
   smartPickCancelBtn: 'Cancel Pick',
   smartPickRunning: 'Smart picking {done}/{total} · {ok} port reachable…',

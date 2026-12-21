@@ -240,6 +240,7 @@ before(async () => {
     'core/FileStorageBackend.ets',
     'core/SecureCredentialVault.ets',
     'core/SmartRoutingRules.ets',
+    'core/MiniBoxRoutingCompiler.ets',
     'core/ProfileConfigManager.ets',
     'core/AirportSubscriptionParser.ets',
     'core/ImportPreviewGuard.ets',
@@ -836,6 +837,7 @@ describe('R2-F (P0): Smart-pick cancellation token survives through switch, canc
   async function buildSmartPickHarness() {
     const idxSrc = readEts('pages/Index.ets');
     const idxJs = compileMethodsToClass(idxSrc, 'RealIdxSmartPickHarness', [
+      'private miniRunnableGate(',
       'private cancelActiveSmartNodeSelection(',
       'private async handleSmartPickFastestNode(',
       'private cancelActiveFailoverSwitch(',
@@ -966,6 +968,8 @@ ${idxJs}`,
       })
     };
     idx.controller = {
+      getVerifyEpoch: () => 10,
+      isPhysicalNetworkAvailable: () => true,
       bumpConfigRevision: () => {},
       getStateSnapshot: () => ({ state, generation: ctrlGen, errorCode: '', errorMessage: '' }),
       getActiveScopeReceipt: () => ({
@@ -1020,6 +1024,70 @@ ${idxJs}`,
       getState: () => state
     };
   }
+
+  for (const event of ['stable', 'epoch', 'offline', 'controller', 'manual', 'superseded']) {
+    it('global pick ignores late measurements and selections after ' + event, async () => {
+      const mod = await buildSmartPickHarness();
+      const { idx, getSelectedId } = wireSmartPickCase(mod, { slowStop: false });
+      idx.connState = ProbeModels.ConnectionState.DISCONNECTED;
+      let writes = 0;
+      let resolutions = 0;
+      let postChangeProbes = 0;
+      const barrier = deferred();
+      const original = idx.profileStore.resolveProfileForConnect;
+      idx.profileStore.resolveProfileForConnect = (id) => {
+        resolutions++;
+        return original(id);
+      };
+      idx.profileStore.recordTcpLatencyCheckResult = () => { writes++; };
+      idx.smartNodeCoordinator = {
+        cancel() {},
+        async runSmartSelection(req, probe, item) {
+          await barrier.promise;
+          item('node_b', 32, false, Date.now());
+          if (event !== 'stable') {
+            // Unavailable in this harness: a stale callback must stop before reading the selected profile.
+            try { await probe('node_b', 1); } catch { postChangeProbes++; }
+          }
+          return { ok: true, alreadyOptimal: false, recommendedProfileId: 'node_b',
+            recommendedProfileName: 'Node B', recommendedLatencyMs: 32, endToEndVerified: false,
+            preservedDedicatedBindingCount: 0, blockedReasonCode: '' };
+        }
+      };
+      const run = idx.handleSmartPickFastestNode();
+      if (event === 'epoch') idx.controller.getVerifyEpoch = () => 11;
+      if (event === 'offline') idx.controller.isPhysicalNetworkAvailable = () => false;
+      if (event === 'controller') idx.controller = { ...idx.controller };
+      if (event === 'manual') idx.profileStore.selectProfile('node_c');
+      if (event === 'superseded') idx.activeSmartPickUiToken++;
+      barrier.resolve();
+      await run;
+      assert.deepEqual([writes, getSelectedId(), resolutions, postChangeProbes],
+        [event === 'stable' ? 1 : 0, event === 'stable' ? 'node_b' : event === 'manual' ? 'node_c' : 'node_a', 0, 0]);
+      if (event !== 'superseded') assert.equal(idx.smartPickRunning, false);
+    });
+  }
+
+  it('a late connected pick cannot stop the current session after network replacement', async () => {
+    const mod = await buildSmartPickHarness();
+    const { idx, startedSessions, getSelectedId } = wireSmartPickCase(mod, { slowStop: false });
+    const run = idx.handleSmartPickFastestNode();
+    idx.controller.getVerifyEpoch = () => 11;
+    await run;
+    assert.deepEqual([startedSessions.length, getSelectedId(), idx.smartPickRunning], [0, 'node_a', false]);
+  });
+
+  it('a live session never attempts a controlled switch on a cached winner while offline', async () => {
+    const mod = await buildSmartPickHarness();
+    const { idx, startedSessions, getSelectedId } = wireSmartPickCase(mod, { slowStop: false });
+    idx.controller.isPhysicalNetworkAvailable = () => false;
+    let starts = 0;
+    const run = idx.smartNodeCoordinator.runSmartSelection.bind(idx.smartNodeCoordinator);
+    idx.smartNodeCoordinator.runSmartSelection = (...args) => { starts++; return run(...args); };
+    await idx.handleSmartPickFastestNode();
+    assert.deepEqual([starts, startedSessions.length, getSelectedId(), idx.smartPickRunning], [0, 0, 'node_a', false]);
+    assert.equal(idx.profileBannerText, idx.getLocalizedBundle().smartPickOffline);
+  });
 
   it('5. Exact repro: leaving Profiles tab or enabling "固定当前节点" while A is STOPPING cancels smart-pick cleanly (0 starts for B, no draft Y, no false banner)', async () => {
     const mod = await buildSmartPickHarness();
@@ -1657,7 +1725,7 @@ describe('R2-C (P0): RulePackManager atomic versioned staging, zero mixed-versio
       prof,
       ProfileConfigMod.ProfileConfigManager.createDefaultDnsPolicy(),
       { tunAddressCidr: '10.88.0.2/24', mtu: 1400, stack: 'gvisor', splitMode: ProbeModels.SplitTunnelMode.ALLOW_LIST, splitBundleNames: ['com.huawei.hmos.browser'], acceptIpv6: false },
-      { routingPolicy: 'overseas_proxy', enabledServiceIds: ['openai_chatgpt'], userDirectDomains: [], userProxyDomains: [], userDirectExactDomains: [], userProxyExactDomains: [], enableIpv6Rules: false, activeRuleSetDir: '/sandbox/rules' },
+      { routingPolicy: 'overseas_proxy', enabledServiceIds: ['openai_chatgpt_web'], userDirectDomains: [], userProxyDomains: [], userDirectExactDomains: [], userProxyExactDomains: [], enableIpv6Rules: false, activeRuleSetDir: '/sandbox/rules' },
       mgr.getServiceGroups(),
       mgr.getActiveCnDomainsPath(),
       mgr.getActiveCnIpPath()

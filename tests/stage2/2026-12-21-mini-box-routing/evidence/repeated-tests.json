@@ -1,0 +1,13 @@
+{
+  "TestCacheHitKeepsTheOriginalLifetime": 10,
+  "TestCacheTimeIsReadWhereItIsUsed": 10,
+  "TestCacheHitAtFullCapacityIsAllOrNone": 10,
+  "TestCacheHitIsDeliveredOnlyWhileLive": 10,
+  "TestStaleCacheCallersLeaveTheNewGenerationAlone": 10,
+  "TestLateDeliveryDoesNotReviveAnAnswer": 10,
+  "TestBatchWritesTheCacheOnce": 10,
+  "TestRouteGuardSharedCapacity": 10,
+  "TestRepeatedResolutionsRebindASharedAddress": 10,
+  "TestConcurrentResolutionsOfASharedAddressPickOneProxyExit": 10,
+  "TestRepeatedLocalAnswersStayLocal": 10
+}

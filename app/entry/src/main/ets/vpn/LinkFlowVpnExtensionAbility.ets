@@ -49,7 +49,7 @@ import { NativeCoreAdapter } from '../core/NativeCoreAdapter';
 import type { NativeCoreActionResult } from '../core/NativeCoreAdapter';
 import { GradedRecoveryExecutor } from '../core/GradedRecoveryExecutor';
 import type { GradedRecoveryStats } from '../core/GradedRecoveryExecutor';
-import { NetworkEventCoalescer } from '../core/NetworkEventCoalescer';
+import { NetworkEventCoalescer, NetworkLossHistory } from '../core/NetworkEventCoalescer';
 import type { CoalescedNetworkDecision } from '../core/NetworkEventCoalescer';
 import { PowerPolicyEngine } from '../core/PowerPolicyEngine';
 import type { PowerPolicyDecision, PowerScenario, TrafficActivityAssessment } from '../core/PowerPolicyEngine';
@@ -1828,12 +1828,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       lastErrorCode: raw.lastErrorCode,
       sampledAtMs: now
     };
+    if (coreActuallyRunning && raw.routingDecisions !== undefined) {
+      metrics.routingDecisions = raw.routingDecisions;
+    }
     this.lastCoreMetrics = metrics;
     this.metricsSampleSeq = (this.metricsSampleSeq ?? 0) + 1;
 
     if (!coreActuallyRunning) {
       if (this.screenOffIdleTimerId >= 0) {
-        this.cancelScreenOffIdleCooldown();
+        this.cancelScreenOffIdleCooldown(true);
       }
       this.coreRunning = false;
       const errCode: string = raw.lastErrorCode !== undefined && raw.lastErrorCode.length > 0
@@ -2026,7 +2029,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           return false;
         }
         if (this.screenOffIdleTimerId >= 0) {
-          this.cancelScreenOffIdleCooldown();
+          this.cancelScreenOffIdleCooldown(true);
         }
         NativeCoreAdapter.stopCore();
         this.coreRunning = false;
@@ -2175,7 +2178,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         return;
       }
       if (this.screenOffIdleTimerId >= 0) {
-        this.cancelScreenOffIdleCooldown();
+        this.cancelScreenOffIdleCooldown(true);
       }
       if (this.coreRunning) {
         NativeCoreAdapter.stopCore();
@@ -3130,7 +3133,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }, delayMs);
   }
 
-  private cancelScreenOffIdleCooldown(): void {
+  private cancelScreenOffIdleCooldown(forRecovery: boolean = false): void {
+    if (forRecovery && this.screenOffIdleTimerId >= 0 && this.screenOffCooldownStep > 0 &&
+        this.isPhysicalNetAvailable && !this.lastScreenActive) {
+      // Remember a measured transfer for one bounded post-restart check.
+      // No byte counters or timer callbacks cross the restart.
+      this.suspendedTransferAtMs = Date.now();
+    }
     this.screenOffTimerSeq += 1;
     if (this.screenOffIdleTimerId !== -1) {
       clearTimeout(this.screenOffIdleTimerId);
@@ -3190,9 +3199,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const isScreenOnEdge: boolean = triggerReason === `sys_event:${commonEventManager.Support.COMMON_EVENT_SCREEN_ON}`;
     const isScreenEvent: boolean = isScreenOffEdge || isScreenOnEdge;
     const isWakeEvent: boolean = isScreenOnEdge || triggerReason === 'ui_foreground_resume';
+    const freshForeground: boolean = triggerReason === 'ui_foreground_resume' && this.uiVisibleHint &&
+      isScreenActive && this.appliedPrefsUpdatedAtMs > this.screenEventAtMs && this.appliedPrefsUpdatedAtMs <= now;
     if (isScreenEvent) {
       isScreenActive = isScreenOnEdge;
-    } else if (this.screenEventAtMs >= 0 && now >= this.screenEventAtMs && now - this.screenEventAtMs < 1000) {
+    } else if (!freshForeground && this.screenEventAtMs >= 0 && now >= this.screenEventAtMs && now - this.screenEventAtMs < 1000) {
       isScreenActive = this.lastScreenActive;
     }
     // Reuse a successful read for identical system notifications in a fixed window.
@@ -3250,11 +3261,24 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     // edge and the timer. Keep both the original deadline and the byte window.
     const restored: boolean = triggerReason === 'net:RESTORED' || triggerReason === 'net:HARD_SWITCH';
     const freshWindow: boolean = epochChanged || this.isPhysicalNetAvailable === false || restored;
-    // Credit only a previously measured active transfer. Reuse the engine's bounded
-    // post-lock check and its 20-second recency limit without carrying old counters.
-    const resumeCheck: boolean = restored && this.suspendedTransferAtMs > 0 &&
-      !epochChanged && this.coreRunning && !isScreenActive;
-    const recentActivity: number = resumeCheck ? this.suspendedTransferAtMs :
+    // The last scheduled traffic sample may predate this handoff by five
+    // minutes. Reuse the existing edge sample to detect an ongoing transfer,
+    // but never credit bytes queued during the outage or from another core.
+    if ((triggerReason === 'net:HARD_SWITCH' || triggerReason === 'net:OFFLINE') &&
+        !isScreenActive && this.screenOffIdleTimerId >= 0 && this.coreRunning && !epochChanged &&
+        sampledRaw !== null && (sampledRaw.activeConnections ?? 0) > 0 &&
+        PowerPolicyEngine.evaluateTrafficActivity(curRx, curTx, this.cooldownStartRxBytes,
+          this.cooldownStartTxBytes, 0, now, false, true, 0, undefined, false, true,
+          now - this.screenOffCooldownScheduledAtMs).bytesMoved) {
+      this.suspendedTransferAtMs = now;
+    }
+    // A restarted core can have live flows before the first byte sample. Give
+    // these flows one short check, without reusing the dead session's totals.
+    const restarting: boolean = triggerReason === 'core_restarted' || triggerReason === 'tunnel_rebuilt';
+    const restartedFlow: boolean = restarting && sampledRaw !== null && (sampledRaw.activeConnections ?? 0) > 0;
+    const resumeCheck: boolean = !isScreenActive && this.coreRunning && this.isPhysicalNetAvailable &&
+      (restartedFlow || (this.suspendedTransferAtMs > 0 && (restarting || (restored && !epochChanged))));
+    const recentActivity: number = resumeCheck ? (restartedFlow ? now : this.suspendedTransferAtMs) :
       (freshWindow ? 0 : this.lastTrafficActiveAtMs);
     if (restored || epochChanged || isScreenActive || isCoreBootReason) {
       this.suspendedTransferAtMs = 0;
@@ -3405,7 +3429,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.unregisterNetworkObserver();
     const seq: number = this.networkObserverSeq;
     const generation: number = this.activeGeneration;
-    let lastLostId: number = 0;
+    const losses: NetworkLossHistory = new NetworkLossHistory();
     let pendingId: number = 0;
     let pendingSeq: number = 0;
     // unregister is asynchronous. Reject stale events before they can change
@@ -3422,9 +3446,6 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           ? { interfaceName: '', dnsSignature: '', routeSignature: '' }
           : this.readSafeNetDigest(netHandle);
         const isDefPhysical: boolean = this.isDefaultPhysicalNet(netHandle.netId);
-        if (netHandle.netId === lastLostId && isDefPhysical && bearers.indexOf('VPN') < 0) {
-          lastLostId = 0;
-        }
         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate(
           'netAvailable',
           netHandle.netId,
@@ -3434,6 +3455,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           digest.routeSignature,
           isDefPhysical
         );
+        if (decision.shouldNotifyCore) {
+          losses.confirm(netHandle.netId);
+        }
         if (decision.shouldNotifyCore || pendingId === netHandle.netId) {
           pendingId = 0;
         }
@@ -3480,13 +3504,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         if (bearers.length === 0) {
           return;
         }
-        const digest: SafePropsDigest = bearers.indexOf('VPN') >= 0
+        const isVpn: boolean = bearers.indexOf('VPN') >= 0;
+        const needsProof: boolean = losses.needsProof(data.netHandle.netId);
+        const isDefPhysical: boolean = this.isDefaultPhysicalNet(data.netHandle.netId, needsProof);
+        // A stale positive report must not consume a newer netAvailable lookup.
+        if (!isVpn && needsProof && !isDefPhysical) {
+          return;
+        }
+        const digest: SafePropsDigest = isVpn
           ? { interfaceName: '', dnsSignature: '', routeSignature: '' }
           : this.readSafeNetDigest(data.netHandle);
-        const isDefPhysical: boolean = this.isDefaultPhysicalNet(data.netHandle.netId, data.netHandle.netId === lastLostId);
-        if (isDefPhysical && data.netHandle.netId === lastLostId && bearers.indexOf('VPN') < 0) {
-          lastLostId = 0;
-        }
         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate(
           'netCapabilitiesChange',
           data.netHandle.netId,
@@ -3496,7 +3523,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           digest.routeSignature,
           isDefPhysical
         );
-        if (decision.shouldNotifyCore || pendingId === data.netHandle.netId) {
+        if (decision.shouldNotifyCore) {
+          losses.confirm(data.netHandle.netId);
+        }
+        if (decision.shouldNotifyCore || (isVpn && pendingId === data.netHandle.netId)) {
           pendingId = 0;
         }
         this.applyCoalescedNetworkDecision('netCapabilitiesChange', data.netHandle.netId, decision);
@@ -3515,11 +3545,12 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
               (bearers.length === 0 && data.netHandle.netId !== this.netCoalescer.getStats().activePhysicalNetId)) {
             return;
           }
-          const digest: SafePropsDigest = this.extractSafePropsDigest(data.connectionProperties);
-          const isDefPhysical: boolean = this.isDefaultPhysicalNet(data.netHandle.netId, data.netHandle.netId === lastLostId);
-          if (isDefPhysical && data.netHandle.netId === lastLostId) {
-            lastLostId = 0;
+          const needsProof: boolean = losses.needsProof(data.netHandle.netId);
+          const isDefPhysical: boolean = this.isDefaultPhysicalNet(data.netHandle.netId, needsProof);
+          if (needsProof && !isDefPhysical) {
+            return;
           }
+          const digest: SafePropsDigest = this.extractSafePropsDigest(data.connectionProperties);
           const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate(
             'netConnectionPropertiesChange',
             data.netHandle.netId,
@@ -3529,7 +3560,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
             digest.routeSignature,
             isDefPhysical
           );
-          if (decision.shouldNotifyCore || pendingId === data.netHandle.netId) {
+          if (decision.shouldNotifyCore) {
+            losses.confirm(data.netHandle.netId);
             pendingId = 0;
           }
           this.applyCoalescedNetworkDecision('netConnectionPropertiesChange', data.netHandle.netId, decision);
@@ -3543,11 +3575,12 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         }
         // An earlier netAvailable can have been correctly filtered as secondary.
         // If it is now the default, hand off directly even if no more events arrive.
-        lastLostId = netHandle.netId;
-        if (pendingId === lastLostId) {
+        losses.record(netHandle.netId);
+        if (pendingId === netHandle.netId) {
           pendingId = 0;
         }
         if (this.adoptNewPhysicalDefault(netHandle.netId)) {
+          losses.confirm(this.netCoalescer.getStats().activePhysicalNetId);
           pendingId = 0;
           return;
         }

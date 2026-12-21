@@ -2,6 +2,9 @@ import { SplitTunnelMode } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 import { SplitScopeFingerprint } from '../common/SplitScopeFingerprint';
 import { VpnConfigRules } from '../common/VpnConfigRules';
+import { MiniBoxRoutingCompiler } from './MiniBoxRoutingCompiler';
+import type { MiniRoutingCompileResult, MiniRoutingExit, MiniRoutingPlan, MiniRoutingRefusal } from './MiniBoxRoutingCompiler';
+import type { StoredProfileMeta } from './ProfileStore';
 import {
   BUILTIN_LAN_DOMAIN_SUFFIXES,
   FALLBACK_CORE_CN_CIDRS,
@@ -30,6 +33,12 @@ export type PowerProfileMode = 'normal' | 'power_save' | 'screen_off';
 
 /** Same IPv6 address the VPN extension gives the system VpnConfig when IPv6 is accepted. */
 export const IPV6_TUN_ADDRESS_CIDR: string = 'fd88:1088::2/126';
+
+/**
+ * The most other exits (nodes services are assigned to, besides the primary node) one mini-box document may
+ * carry. Must match Go maxMiniExits (core/linkflow-singbox/pkg/engine/mini_select.go).
+ */
+export const MINI_MAX_EXITS: number = 8;
 
 /**
  * IPv4/IPv6 coverage of one connection, fixed when it starts (auto-recovery keeps it).
@@ -126,6 +135,95 @@ export interface ConfigValidationResult {
   valid: boolean;
   errors: Array<string>;
   warnings: Array<string>;
+}
+
+interface MiniInbound {
+  type: string;
+  mtu: number;
+  address: Array<string>;
+}
+
+interface MiniRequest {
+  linkflow_core: string;
+  protocol: string;
+  policy: string;
+  server: string;
+  server_port: number;
+  server_name: string;
+  password?: string;
+  uuid?: string;
+  flow?: string;
+  reality_public_key?: string;
+  reality_short_id?: string;
+  utls_fingerprint?: string;
+  dns_ip: string;
+  local_dns_ip: string;
+  bypass_private: boolean;
+  inbounds: Array<MiniInbound>;
+  routing?: MiniRoutingPlan;
+  outbounds?: Array<MiniExitRequest>;
+}
+
+/** Another node of a smart-routing document, under the exit tag its plan's rules use (Go miniExitRequest). */
+interface MiniExitRequest {
+  tag: string;
+  protocol: string;
+  server: string;
+  server_port: number;
+  server_name: string;
+  password?: string;
+  uuid?: string;
+  flow?: string;
+  reality_public_key?: string;
+  reality_short_id?: string;
+  utls_fingerprint?: string;
+}
+
+/**
+ * What one mini-box session runs on: the inputs buildSingBoxConfig gets for the same connection. The node,
+ * DNS, TUN, the smart-routing selection with its node assignments, the rule pack's service table and its
+ * fixed-version rule files, and whether other nodes or Clash groups would be needed.
+ */
+export interface MiniBoxRunInput {
+  profile: AuthorizedOutboundProfile;
+  dns: DnsPolicyConfig;
+  tun: TunRuntimeConfig;
+  selection: SmartRoutingSelection;
+  serviceGroups: ServiceGroupsDocument | undefined;
+  cnDomainsPath: string;
+  cnIpPath: string;
+  /** Other nodes the session needs (extra outbounds for app or service bindings). */
+  hasExtraNodes: boolean;
+  usesClashGroups: boolean;
+  /**
+   * Those other nodes with their parameters, as the connect path gives them to sing-box. With them, a smart
+   * policy may send a service through its assigned node (several exits); without them, as before, any other
+   * node refuses the plan.
+   */
+  extraNodes?: Array<ExtraOutboundProfileEntry>;
+}
+
+/**
+ * Why mini-box cannot run a session. Never a reason to switch core, drop a rule or go direct.
+ * exit_limit: one other exit more than MINI_MAX_EXITS with this candidate as the primary, while an assigned node
+ * as the primary would need one fewer (the candidate's alone). too_many_exits: more than MINI_MAX_EXITS for any
+ * primary node.
+ */
+export type MiniBoxRefusal = 'node' | 'dns' | 'mtu' | 'custom_rules' | 'service_groups' | 'binding_mismatch' |
+  'missing_service' | 'exit_node' | 'exit_limit' | 'too_many_exits' | MiniRoutingRefusal;
+
+export interface MiniBoxRunPlan {
+  /** The document Go parseMini reads; '' whenever refusals is not empty. */
+  configJson: string;
+  refusals: Array<MiniBoxRefusal>;
+  /** Names or address ranges mini-box cannot express, for the prompt. */
+  rejectedPatterns: Array<string>;
+  /**
+   * Set with exit_limit: the assigned nodes (profile IDs) this plan's rules use as other exits, as the compiler
+   * resolved them (valid, distinct, really used). Only one of them as the primary node needs one exit fewer;
+   * any other candidate is refused the same way, so a node selection need not check it.
+   */
+  exitLimitNodes?: Array<string>;
 }
 
 export interface BuiltSingBoxConfig {
@@ -355,6 +453,367 @@ export class ProfileConfigManager {
       cipherMethod: 'aes-128-gcm',
       alterId: 0
     };
+  }
+
+  public static miniBoxCompatible(profile: AuthorizedOutboundProfile, policy: string, mtu: number,
+    hasCustomRules: boolean): boolean {
+    return ProfileConfigManager.miniBoxNodeCompatible(profile) &&
+      policy === 'global_proxy' && mtu >= 1280 && mtu <= 1500 && !hasCustomRules;
+  }
+
+  /**
+   * The nodes mini-box's adapters run, each over a TCP stream with full verification: Trojan over TLS (TCP,
+   * and UDP as Trojan's own UDP frames), or VLESS over REALITY (TCP/RAW, optionally xtls-rprx-vision; UDP as
+   * XUDP, the encoding the App's sing-box documents get by default, one session per flow), with the same
+   * checks validateProfile applies. Other transports and flows, other UDP encodings, VLESS over plain TLS,
+   * ALPN overrides and skipped certificate checks stay with sing-box. Must match Go parseMini / checkMiniVLESS.
+   */
+  public static miniBoxNodeCompatible(profile: AuthorizedOutboundProfile): boolean {
+    if (!VpnConfigRules.isValidIpv4Address(profile.server.trim()) || !ProfileConfigManager.isDomain(profile.serverName.trim()) ||
+      !Number.isInteger(profile.serverPort) || profile.serverPort < 1 || profile.serverPort > 65535 ||
+      profile.credential.trim().length === 0 ||
+      (profile.transport !== undefined && profile.transport.type !== 'tcp') || (profile.alpn ?? []).length > 0 ||
+      profile.tlsInsecure === true || !profile.tlsEnabled) {
+      return false;
+    }
+    if (profile.protocol === 'trojan') {
+      return profile.reality === undefined && (profile.utlsFingerprint ?? '').length === 0 &&
+        (profile.flow ?? '').length === 0;
+    }
+    const reality: RealityProfile | undefined = profile.reality;
+    if (profile.protocol !== 'vless' || reality === undefined) {
+      return false;
+    }
+    const sni: string = profile.serverName.trim();
+    const topLevelFingerprint: string = (profile.utlsFingerprint ?? '').trim().toLowerCase();
+    const topLevelFlow: string = (profile.flow ?? '').trim();
+    return ProfileConfigManager.isUuid(profile.credential) &&
+      !/^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(profile.credential.trim()) &&
+      ProfileConfigManager.isDomain(sni) && !/^[0-9.]+$/.test(sni) &&
+      /^[A-Za-z0-9_-]{43}$/.test(reality.publicKey) && /^([0-9a-f]{2}){0,8}$/i.test(reality.shortId) &&
+      (reality.flow === '' || reality.flow === 'xtls-rprx-vision') &&
+      (topLevelFlow.length === 0 || topLevelFlow === reality.flow) &&
+      ProfileConfigManager.VALID_UTLS_FINGERPRINTS.indexOf(reality.fingerprint) >= 0 &&
+      (topLevelFingerprint.length === 0 || topLevelFingerprint === reality.fingerprint);
+  }
+
+  /**
+   * What a saved node record (non-sensitive metadata only, nothing read from the vault) already rules out
+   * for mini-box: another protocol, TLS off, a transport other than TCP, ALPN overrides, skipped certificate
+   * checks, Trojan with REALITY, uTLS or a flow, VLESS without REALITY or with a flow or fingerprint mini-box
+   * does not run. A field the record does not carry rules out nothing, and a record that passes still gets
+   * the full miniBoxNodeCompatible check (address, server name, keys) when its turn comes. Selections use it
+   * to skip clear misfits before any parameter is read or any port is tested.
+   */
+  public static miniBoxMetaCompatible(meta: StoredProfileMeta): boolean {
+    const port: number = meta.serverPort;
+    if (meta.tlsEnabled !== true || !Number.isInteger(port) || port < 1 || port > 65535 ||
+      (meta.transportType !== undefined && meta.transportType !== 'tcp') ||
+      (meta.alpn !== undefined && meta.alpn.length > 0) || meta.tlsInsecure === true) {
+      return false;
+    }
+    // ProfileStore.resolveProfileForConnect rebuilds the node from these same fields: REALITY takes its flow
+    // and fingerprint (empty: chrome) from them, Trojan carries them as its own. Compared exactly as
+    // miniBoxNodeCompatible compares the rebuilt node, so no runnable node is ever ruled out here.
+    const flow: string = typeof meta.flow === 'string' ? meta.flow : '';
+    const fingerprint: string = typeof meta.utlsFingerprint === 'string' ? meta.utlsFingerprint : '';
+    if (meta.protocol === 'trojan') {
+      return meta.hasReality !== true && flow.length === 0 && fingerprint.length === 0;
+    }
+    return meta.protocol === 'vless' && meta.hasReality === true &&
+      (flow.length === 0 || flow === 'xtls-rprx-vision') &&
+      (fingerprint.length === 0 || ProfileConfigManager.VALID_UTLS_FINGERPRINTS.indexOf(fingerprint) >= 0);
+  }
+
+  /**
+   * The global-proxy document only (no service table or rule files given): smart routing is refused here.
+   * Connections and pre-checks use planMiniBoxRun, which also compiles smart routing.
+   */
+  public static buildMiniBoxConfig(profile: AuthorizedOutboundProfile, dns: DnsPolicyConfig, tun: TunRuntimeConfig,
+    selection: SmartRoutingSelection | undefined, hasExtraNodes: boolean): string {
+    if (selection === undefined) {
+      return '';
+    }
+    return ProfileConfigManager.planMiniBoxRun({
+      profile: profile, dns: dns, tun: tun, selection: selection, serviceGroups: undefined, cnDomainsPath: '',
+      cnIpPath: '', hasExtraNodes: hasExtraNodes, usesClashGroups: false
+    }).configJson;
+  }
+
+  /**
+   * The one mini-box planner: the controller's connect, recovery and rebuild paths and Index's pre-checks
+   * (core choice, switch, failover, smart pick) all build the document here, so they agree.
+   * - Global proxy runs without a plan, as before: other nodes, Clash groups and custom rules are refused.
+   * - The two smart policies compile the selection with MiniBoxRoutingCompiler against the rule pack's
+   *   service table and fixed-version rule files; services may be assigned to the primary node only.
+   * Anything mini-box cannot run is refused with its reasons; nothing is approximated.
+   */
+  public static planMiniBoxRun(input: MiniBoxRunInput): MiniBoxRunPlan {
+    const refusals: Array<MiniBoxRefusal> = [];
+    let rejected: Array<string> = [];
+    const refuse = (code: MiniBoxRefusal): void => {
+      if (refusals.indexOf(code) < 0) {
+        refusals.push(code);
+      }
+    };
+    const profile: AuthorizedOutboundProfile = input.profile;
+    const selection: SmartRoutingSelection = input.selection;
+    if (!ProfileConfigManager.miniBoxNodeCompatible(profile)) {
+      refuse('node');
+    }
+    if (input.dns.remoteDnsType !== 'tls' || !VpnConfigRules.isValidIpv4Address(input.dns.remoteDnsServer.trim())) {
+      refuse('dns');
+    }
+    if (input.tun.mtu < 1280 || input.tun.mtu > 1500) {
+      refuse('mtu');
+    }
+    let routing: MiniRoutingPlan | null = null;
+    const exits: Array<MiniExitRequest> = [];
+    let exitLimitNodes: Array<string> | undefined = undefined;
+    if (selection.routingPolicy === 'global_proxy') {
+      if (input.hasExtraNodes) {
+        refuse('extra_nodes');
+      }
+      if (input.usesClashGroups) {
+        refuse('clash_groups');
+      }
+      if ((selection.serviceOutboundAssignments ?? []).length > 0 || selection.userDirectDomains.length > 0 ||
+        selection.userProxyDomains.length > 0 || (selection.userDirectExactDomains ?? []).length > 0 ||
+        (selection.userProxyExactDomains ?? []).length > 0) {
+        refuse('custom_rules');
+      }
+    } else if (input.serviceGroups === undefined) {
+      refuse('service_groups');
+    } else if (!SmartRoutingRules.coversRequestedServices(input.serviceGroups, selection)) {
+      refuse('missing_service');
+    } else {
+      // Other nodes: each one mini-box runs (the same check as the primary node) may carry the services
+      // assigned to it; one it cannot run refuses the session, never moving its services elsewhere.
+      const extras: Array<ExtraOutboundProfileEntry> | undefined = input.extraNodes;
+      let exitIds: Array<string> | undefined = undefined;
+      if (extras !== undefined) {
+        exitIds = [];
+        for (let i = 0; i < extras.length; i++) {
+          if (extras[i].profileId === profile.profileId) {
+            continue;
+          }
+          if (!ProfileConfigManager.miniBoxNodeCompatible(extras[i].profile)) {
+            refuse('exit_node');
+            continue;
+          }
+          exitIds.push(extras[i].profileId);
+        }
+      }
+      const compiled: MiniRoutingCompileResult = MiniBoxRoutingCompiler.compile({
+        selection: selection, serviceGroups: input.serviceGroups, primaryProfileId: profile.profileId,
+        bypassPrivateCidrs: input.dns.bypassPrivateCidrs, cnDomainsPath: input.cnDomainsPath, cnIpPath: input.cnIpPath,
+        hasExtraNodes: input.hasExtraNodes, usesClashGroups: input.usesClashGroups, exitProfileIds: exitIds
+      });
+      for (let i = 0; i < compiled.refusals.length; i++) {
+        refuse(compiled.refusals[i]);
+      }
+      rejected = compiled.rejectedPatterns.slice();
+      routing = compiled.plan;
+      const used: Array<MiniRoutingExit> = compiled.exits ?? [];
+      for (let i = 0; i < used.length; i++) {
+        const usedId: string = used[i].profileId;
+        const entry: ExtraOutboundProfileEntry | undefined = extras !== undefined
+          ? extras.find((e: ExtraOutboundProfileEntry): boolean => e.profileId === usedId) : undefined;
+        if (entry === undefined) {
+          refuse('designated_node');
+        } else {
+          exits.push(ProfileConfigManager.miniExitJson(used[i].tag, entry.profile));
+        }
+      }
+      if (used.length > MINI_MAX_EXITS) {
+        // Go parseMini takes at most MINI_MAX_EXITS other nodes, and a node the services are assigned to needs
+        // no exit when it is the primary itself. One too many while this candidate carries none of the assigned
+        // services: one of the assigned nodes, as the primary, needs one fewer and may pass (the candidate's
+        // refusal alone). More, or one too many while this candidate is already one of them: every primary.
+        // Assignments are taken as the compiler takes them (one per service, the first).
+        const primaryId: string = profile.profileId.trim();
+        const carries: boolean = SmartRoutingRules.orderServiceOutboundAssignments(selection.serviceOutboundAssignments ?? [])
+          .some((a: ServiceOutboundAssignment): boolean => a.profileId === primaryId);
+        if (used.length === MINI_MAX_EXITS + 1 && !carries) {
+          refuse('exit_limit');
+          // Exactly these nodes can be the primary within the limit: a selection checks no other candidate.
+          exitLimitNodes = used.map((u: MiniRoutingExit): string => u.profileId);
+        } else {
+          refuse('too_many_exits');
+        }
+      }
+    }
+    if (refusals.length > 0) {
+      const refusedPlan: MiniBoxRunPlan = { configJson: '', refusals: refusals, rejectedPatterns: rejected };
+      if (exitLimitNodes !== undefined) {
+        refusedPlan.exitLimitNodes = exitLimitNodes;
+      }
+      return refusedPlan;
+    }
+    return {
+      configJson: ProfileConfigManager.miniRequestJson(profile, input.dns, input.tun, selection, routing, exits),
+      refusals: [],
+      rejectedPatterns: []
+    };
+  }
+
+  /** One other node of a smart-routing document, with the same fields Go reads for the primary node. */
+  private static miniExitJson(tag: string, p: AuthorizedOutboundProfile): MiniExitRequest {
+    const reality: RealityProfile | undefined = p.reality;
+    if (p.protocol === 'vless' && reality !== undefined) {
+      return {
+        tag: tag, protocol: 'vless', server: p.server.trim(), server_port: p.serverPort, server_name: p.serverName.trim(),
+        uuid: p.credential.trim(), flow: reality.flow, reality_public_key: reality.publicKey,
+        reality_short_id: reality.shortId, utls_fingerprint: reality.fingerprint
+      };
+    }
+    return {
+      tag: tag, protocol: 'trojan', server: p.server.trim(), server_port: p.serverPort, server_name: p.serverName.trim(),
+      password: p.credential.trim()
+    };
+  }
+
+  /** The reasons of a refused plan, for the page and the connection error. Names no credential or address. */
+  public static describeMiniBoxRun(plan: MiniBoxRunPlan, locale: 'zh-Hans' | 'zh-Hant' | 'en'): string {
+    if (plan.refusals.indexOf('missing_service') >= 0 || plan.refusals.indexOf('binding_mismatch') >= 0) {
+      if (locale === 'en') {
+        return 'mini-box: Review the assigned nodes or restore rules for the selected services before connecting.';
+      }
+      return locale === 'zh-Hant' ? 'mini-box：請先確認指定節點，或還原所選服務的規則。' :
+        'mini-box：请先核对指定节点，或恢复所选服务的规则。';
+    }
+    const parts: Array<string> = [];
+    for (let i = 0; i < plan.refusals.length; i++) {
+      parts.push(ProfileConfigManager.miniBoxRefusalText(plan.refusals[i], locale));
+    }
+    let patterns: string = '';
+    if (plan.rejectedPatterns.length > 0) {
+      const shown: Array<string> = plan.rejectedPatterns.slice(0, 3);
+      patterns = `${locale === 'en' ? ': ' : '：'}${shown.join(', ')}${plan.rejectedPatterns.length > 3 ? ' …' : ''}`;
+    }
+    if (locale === 'en') {
+      return `mini-box cannot run this connection (${parts.join('; ')})${patterns}. Switch to sing-box in Settings to use it.`;
+    }
+    if (locale === 'zh-Hant') {
+      return `mini-box 暫不支援目前連線（${parts.join('；')}）${patterns}。如需使用，請在設定中切換至 sing-box。`;
+    }
+    return `mini-box 暂不支持当前连接（${parts.join('；')}）${patterns}。如需使用，请在设置中切换到 sing-box。`;
+  }
+
+  /**
+   * True when the plan was refused for this candidate alone: another node may pass. That is the node itself,
+   * or one exit over mini-box's limit that an assigned node as the primary would not need (exit_limit). Any
+   * other reason (DNS, MTU, routing, rule pack, other exits' nodes, too many exits for any primary, Clash
+   * groups) holds for every node, so a selection stops there instead of reading one candidate after another.
+   */
+  public static miniBoxRefusesOnlyTheNode(plan: MiniBoxRunPlan): boolean {
+    return plan.refusals.length > 0 &&
+      plan.refusals.every((code: MiniBoxRefusal): boolean => code === 'node' || code === 'exit_limit');
+  }
+
+  /** A selection that found no candidate mini-box can run. Counts only; names no node or address. */
+  public static describeMiniBoxNoRunnable(ruledOut: number, checked: number, locale: 'zh-Hans' | 'zh-Hant' | 'en'): string {
+    if (locale === 'en') {
+      return `No candidate can run on mini-box (${ruledOut} ruled out by protocol or transport, ${checked} checked one by one). ` +
+        'Choose a Trojan or VLESS REALITY node yourself, or switch to sing-box in Settings.';
+    }
+    if (locale === 'zh-Hant') {
+      return `沒有可由 mini-box 執行的候選節點（依協定或傳輸方式排除 ${ruledOut} 個，逐一檢查 ${checked} 個）。` +
+        '請自行選擇 Trojan 或 VLESS REALITY 節點，或在設定中切換至 sing-box。';
+    }
+    return `没有可由 mini-box 运行的候选节点（按协议或传输方式排除 ${ruledOut} 个，逐个检查 ${checked} 个）。` +
+      '请自行选择 Trojan 或 VLESS REALITY 节点，或在设置中切换到 sing-box。';
+  }
+
+  private static miniBoxRefusalText(code: MiniBoxRefusal, locale: 'zh-Hans' | 'zh-Hant' | 'en'): string {
+    const pick = (zh: string, hant: string, en: string): string => locale === 'en' ? en : (locale === 'zh-Hant' ? hant : zh);
+    switch (code) {
+      case 'node':
+        return pick('节点需为 Trojan TCP/TLS 或 VLESS REALITY（TCP/RAW、Vision），且为 IPv4 地址并带服务器名',
+          '節點需為 Trojan TCP/TLS 或 VLESS REALITY（TCP/RAW、Vision），且為 IPv4 位址並帶伺服器名稱',
+          'the node must be Trojan over TCP/TLS or VLESS REALITY (TCP/RAW, Vision) with an IPv4 address and server name');
+      case 'dns':
+        return pick('远端 DNS 需为 IPv4 的加密 DNS', '遠端 DNS 需為 IPv4 的加密 DNS', 'remote DNS must be encrypted DNS on an IPv4 address');
+      case 'mtu':
+        return pick('MTU 需在 1280–1500', 'MTU 需在 1280–1500', 'MTU must be 1280–1500');
+      case 'custom_rules':
+        return pick('全局代理下不能带自定义网站规则或服务指定节点', '全域代理下不能帶自訂網站規則或服務指定節點',
+          'global proxy cannot carry custom site rules or service node assignments');
+      case 'missing_service':
+        return pick('规则包缺少已选服务或依赖', '規則包缺少已選服務或相依項目', 'a selected service or dependency is missing');
+      case 'binding_mismatch':
+        return pick('请重新确认服务的指定节点', '請重新確認服務的指定節點', 'review the assigned nodes');
+      case 'service_groups':
+        return pick('规则包服务表未就绪', '規則包服務表未就緒', 'the rule pack service table is not ready');
+      case 'clash_groups':
+        return pick('Clash 策略组', 'Clash 策略群組', 'Clash proxy groups');
+      case 'extra_nodes':
+        return pick('全局代理下不能另指定节点，多出口需开启智能分流', '全域代理下不能另指定節點，多出口需開啟智慧分流',
+          'global proxy cannot use other nodes; several exits need smart routing');
+      case 'designated_node':
+        return pick('有服务指定的节点不在本次连接中，请重新确认指定节点', '有服務指定的節點不在本次連線中，請重新確認指定節點',
+          'a service is assigned to a node this connection does not have; review the assignment');
+      case 'exit_node':
+        return pick('服务指定的其他节点需为 Trojan TCP/TLS 或 VLESS REALITY，且为 IPv4 地址并带服务器名',
+          '服務指定的其他節點需為 Trojan TCP/TLS 或 VLESS REALITY，且為 IPv4 位址並帶伺服器名稱',
+          'a node assigned to a service must be Trojan over TCP/TLS or VLESS REALITY with an IPv4 address and server name');
+      case 'exit_limit':
+        return pick(`服务指定的其他节点超过 ${MINI_MAX_EXITS} 个出口上限；以其中一个指定节点为主节点可少用一个出口`,
+          `服務指定的其他節點超過 ${MINI_MAX_EXITS} 個出口上限；以其中一個指定節點為主節點可少用一個出口`,
+          `services are assigned to more than ${MINI_MAX_EXITS} other nodes; with one of them as the primary node, one fewer exit is needed`);
+      case 'too_many_exits':
+        return pick(`服务指定的节点过多：任何主节点都需要超过 ${MINI_MAX_EXITS} 个其他出口，请减少服务指定的节点`,
+          `服務指定的節點過多：任何主節點都需要超過 ${MINI_MAX_EXITS} 個其他出口，請減少服務指定的節點`,
+          `Choose fewer nodes for services. Every primary node would require more than ${MINI_MAX_EXITS} additional exits.`);
+      case 'invalid_domain':
+        return pick('有 mini-box 无法表达的网站规则', '有 mini-box 無法表達的網站規則', 'some site rules cannot be expressed by mini-box');
+      case 'invalid_cidr':
+        return pick('有 mini-box 无法表达的地址段', '有 mini-box 無法表達的位址段', 'some address ranges cannot be expressed by mini-box');
+      default:
+        return code;
+    }
+  }
+
+  private static miniRequestJson(profile: AuthorizedOutboundProfile, dns: DnsPolicyConfig, tun: TunRuntimeConfig,
+    selection: SmartRoutingSelection, routing: MiniRoutingPlan | null, exits: Array<MiniExitRequest> = []): string {
+    const addresses: Array<string> = [tun.tunAddressCidr];
+    if (tun.acceptIpv6 === true) {
+      addresses.push(tun.tunIpv6AddressCidr ?? IPV6_TUN_ADDRESS_CIDR);
+    }
+    const inbound: MiniInbound = { type: 'tun', mtu: tun.mtu, address: addresses };
+    const reality: RealityProfile | undefined = profile.reality;
+    if (profile.protocol === 'vless' && reality !== undefined) {
+      // VLESS over REALITY: the node's UUID and REALITY keys replace the Trojan password (Go parseMini).
+      const vless: MiniRequest = {
+        linkflow_core: 'mini-box', protocol: 'vless', policy: selection.routingPolicy,
+        server: profile.server.trim(), server_port: profile.serverPort, server_name: profile.serverName.trim(),
+        uuid: profile.credential.trim(), flow: reality.flow, reality_public_key: reality.publicKey,
+        reality_short_id: reality.shortId, utls_fingerprint: reality.fingerprint, dns_ip: dns.remoteDnsServer.trim(),
+        local_dns_ip: dns.directDnsServerIp || dns.bootstrapServerIp, bypass_private: dns.bypassPrivateCidrs,
+        inbounds: [inbound]
+      };
+      if (routing !== null) {
+        vless.routing = routing;
+      }
+      if (exits.length > 0) {
+        vless.outbounds = exits;
+      }
+      return JSON.stringify(vless);
+    }
+    const config: MiniRequest = {
+      linkflow_core: 'mini-box', protocol: 'trojan', policy: selection.routingPolicy,
+      server: profile.server.trim(), server_port: profile.serverPort, server_name: profile.serverName.trim(),
+      password: profile.credential.trim(), dns_ip: dns.remoteDnsServer.trim(),
+      local_dns_ip: dns.directDnsServerIp || dns.bootstrapServerIp, bypass_private: dns.bypassPrivateCidrs,
+      inbounds: [inbound]
+    };
+    if (routing !== null) {
+      config.routing = routing;
+    }
+    if (exits.length > 0) {
+      config.outbounds = exits;
+    }
+    return JSON.stringify(config);
   }
 
   public static createDefaultDnsPolicy(): DnsPolicyConfig {
@@ -653,6 +1112,13 @@ export class ProfileConfigManager {
     const combinedErrors: Array<string> = pVal.errors.concat(dtVal.errors);
     const combinedWarnings: Array<string> = pVal.warnings.concat(dtVal.warnings);
 
+    const resolvedServiceDoc: ServiceGroupsDocument | undefined = smartRouting !== undefined
+      ? (serviceGroups ?? SmartRoutingRules.createBuiltinServiceGroups()) : undefined;
+    if (smartRouting !== undefined && resolvedServiceDoc !== undefined &&
+      !SmartRoutingRules.coversRequestedServices(resolvedServiceDoc, smartRouting)) {
+      combinedErrors.push('ERR_SERVICE_RULES_MISSING: 规则包缺少已选服务或依赖，请恢复规则或重新选择服务。');
+    }
+
     // Validate compiled Clash group outbounds when active
     const validatedClashLeaves: Array<ClashCompiledLeafOutbound> = [];
     const seenClashTags: Set<string> = new Set<string>();
@@ -828,16 +1294,14 @@ export class ProfileConfigManager {
       });
     }
 
-    if (smartRouting === undefined) {
+    if (smartRouting === undefined || resolvedServiceDoc === undefined) {
       // Legacy Stage 2 / probe direct-pass behavior (preserved for backward compatibility)
       if (dnsPolicy.bypassPrivateCidrs) {
         routeRules.push({ ip_is_private: true, outbound: 'direct' });
       }
     } else {
       dnsServers.splice(1, 0, directDnsServer);
-      const svcDoc: ServiceGroupsDocument = serviceGroups !== undefined
-        ? serviceGroups
-        : SmartRoutingRules.createBuiltinServiceGroups();
+      const svcDoc: ServiceGroupsDocument = resolvedServiceDoc;
 
       // Priority 1: User explicit direct domain exceptions (exact DOMAIN first, then longest-label DOMAIN-SUFFIX) -> direct + dns-direct
       const sortedUserDirectExact: Array<string> = smartRouting.userDirectExactDomains !== undefined

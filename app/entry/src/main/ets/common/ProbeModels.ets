@@ -1,3 +1,5 @@
+import type { CoreRoutingDecisionCounts } from '../core/TelemetryMetrics';
+
 export enum ConnectionState {
   DISCONNECTED = 'DISCONNECTED',
   CONNECTING = 'CONNECTING',
@@ -219,6 +221,7 @@ export interface ExtensionCoreMetrics {
   tunTxDrops: number;
   activeConnections: number;
   connectionLifecycle?: ConnectionLifecycleSnapshot;
+  routingDecisions?: CoreRoutingDecisionCounts;
   startCount?: number;
   startFailureCount?: number;
   stopCount?: number;

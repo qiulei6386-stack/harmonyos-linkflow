@@ -10,6 +10,9 @@ const (
 var ToolchainPatchID = "unverified"
 
 func VersionBanner() string {
+	if miniLinked {
+		return VersionString + " [mini-box/1] [toolchain-patch=" + ToolchainPatchID + "]"
+	}
 	return VersionString + " [toolchain-patch=" + ToolchainPatchID + "]"
 }
 
@@ -100,6 +103,18 @@ type RuntimeTrafficStats struct {
 	InterfaceAddrQueryCount uint64
 	InterfaceRefreshSkipped uint64
 	LastInterfaceCount      int
+	Routing                 *RoutingDecisionCounts // nil unless the engine routes each flow by name
+}
+
+// RoutingDecisionCounts says what a routed mini-box instance's routing decisions rested on: the request's
+// own name (TLS server_name, HTTP Host), its DNS answer keeping a nameless flow on the node, the address
+// alone (requests that cannot be identified, counted apart), or a nameless QUIC flow refused so the client
+// falls back to a stream whose name is visible.
+type RoutingDecisionCounts struct {
+	Named        uint64 `json:"named"`
+	DNSKept      uint64 `json:"dnsKept"`
+	Undetermined uint64 `json:"undetermined"`
+	RefusedQUIC  uint64 `json:"refusedQuic"`
 }
 
 type MetricsSnapshot struct {
@@ -121,36 +136,37 @@ type MetricsSnapshot struct {
 	ConnectionLifecycle     ConnectionLifecycleSnapshot `json:"connectionLifecycle"`
 	OpenFdCount             int                         `json:"openFdCount"`
 	FdBreakdown             FdBreakdown                 `json:"fdBreakdown"`
-	StartCount              uint64      `json:"startCount"`
-	StartFailureCount       uint64      `json:"startFailureCount"`
-	StopCount               uint64      `json:"stopCount"`
-	RawNetworkEvents        uint64      `json:"rawNetworkEvents"`
-	NetworkSwitches         uint64      `json:"networkSwitches"`
-	CoreResetCount          uint64      `json:"coreResetCount"`
-	RouterResetCount        uint64      `json:"routerResetCount"`
-	InterfaceResetCount     uint64      `json:"interfaceResetCount"`
-	InterfaceRefreshCount   uint64      `json:"interfaceRefreshCount"`
-	InterfaceEnumCount      uint64      `json:"interfaceEnumCount"`
-	InterfaceAddrQueryCount uint64      `json:"interfaceAddrQueryCount"`
-	InterfaceRefreshSkipped uint64      `json:"interfaceRefreshSkipped"`
-	LastInterfaceCount      int         `json:"lastInterfaceCount"`
-	ProtectSuccess          uint64      `json:"protectSuccess"`
-	ProtectFailure          uint64      `json:"protectFailure"`
-	OfflineDialAborts       uint64      `json:"offlineDialAborts"`
-	HeapAllocBytes          uint64      `json:"heapAllocBytes"`
-	HeapSysBytes            uint64      `json:"heapSysBytes"`
-	ProcessRssBytes         uint64      `json:"processRssBytes"`
-	NumGoroutine            int         `json:"numGoroutine"`
-	NumGC                   uint32      `json:"numGc"`
-	NumForcedGC             uint32      `json:"numForcedGc"`
-	GcPauseTotalNs          uint64      `json:"gcPauseTotalNs"`
-	GcCpuFraction           float64     `json:"gcCpuFraction"`
+	StartCount              uint64                      `json:"startCount"`
+	StartFailureCount       uint64                      `json:"startFailureCount"`
+	StopCount               uint64                      `json:"stopCount"`
+	RawNetworkEvents        uint64                      `json:"rawNetworkEvents"`
+	NetworkSwitches         uint64                      `json:"networkSwitches"`
+	CoreResetCount          uint64                      `json:"coreResetCount"`
+	RouterResetCount        uint64                      `json:"routerResetCount"`
+	InterfaceResetCount     uint64                      `json:"interfaceResetCount"`
+	InterfaceRefreshCount   uint64                      `json:"interfaceRefreshCount"`
+	InterfaceEnumCount      uint64                      `json:"interfaceEnumCount"`
+	InterfaceAddrQueryCount uint64                      `json:"interfaceAddrQueryCount"`
+	InterfaceRefreshSkipped uint64                      `json:"interfaceRefreshSkipped"`
+	LastInterfaceCount      int                         `json:"lastInterfaceCount"`
+	ProtectSuccess          uint64                      `json:"protectSuccess"`
+	ProtectFailure          uint64                      `json:"protectFailure"`
+	OfflineDialAborts       uint64                      `json:"offlineDialAborts"`
+	HeapAllocBytes          uint64                      `json:"heapAllocBytes"`
+	HeapSysBytes            uint64                      `json:"heapSysBytes"`
+	ProcessRssBytes         uint64                      `json:"processRssBytes"`
+	NumGoroutine            int                         `json:"numGoroutine"`
+	NumGC                   uint32                      `json:"numGc"`
+	NumForcedGC             uint32                      `json:"numForcedGc"`
+	GcPauseTotalNs          uint64                      `json:"gcPauseTotalNs"`
+	GcCpuFraction           float64                     `json:"gcCpuFraction"`
 	ForcedFreeOsCount       uint64                      `json:"forcedFreeOsCount"`
 	FreeOsDebouncedCount    uint64                      `json:"freeOsDebouncedCount"`
 	EffectivePowerMode      string                      `json:"effectivePowerMode"`
-	BaseMemLimitMB          int         `json:"baseMemLimitMb"`
-	MemLimitMB              int         `json:"memLimitMb"`
-	EffectiveGoGC           int                  `json:"effectiveGoGc"`
-	LastErrorCode           string               `json:"lastErrorCode"`
-	OwnerUidDiag            OwnerUidDiagSnapshot `json:"ownerUidDiag"`
+	BaseMemLimitMB          int                         `json:"baseMemLimitMb"`
+	MemLimitMB              int                         `json:"memLimitMb"`
+	EffectiveGoGC           int                         `json:"effectiveGoGc"`
+	LastErrorCode           string                      `json:"lastErrorCode"`
+	RoutingDecisions        *RoutingDecisionCounts      `json:"routingDecisions,omitempty"`
+	OwnerUidDiag            OwnerUidDiagSnapshot        `json:"ownerUidDiag"`
 }

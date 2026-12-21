@@ -44,6 +44,7 @@ before(async () => {
   transpileRelFile('common/EventLogBuffer.ets', tmpDir);
   transpileRelFile('common/SystemDiagnosticsParser.ets', tmpDir);
   transpileRelFile('core/SmartRoutingRules.ets', tmpDir);
+  transpileRelFile('core/MiniBoxRoutingCompiler.ets', tmpDir);
   transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
 
   const storagePath = transpileRelFile('core/FileStorageBackend.ets', tmpDir);

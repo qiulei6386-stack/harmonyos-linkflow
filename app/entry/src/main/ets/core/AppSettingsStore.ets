@@ -26,6 +26,7 @@ export interface AppSettingsDocument {
   smartFastestAutoOnManualConnect?: boolean;
   /** Daily Feature 10: strictly opt-in (default false) IPv6 dual-stack tunnel mode. */
   ipv6DualStackEnabled?: boolean;
+  useMiniBox?: boolean;
   updatedAtMs: number;
 }
 
@@ -52,6 +53,7 @@ export class AppSettingsStore {
       languagePreference: 'system',
       smartFastestAutoOnManualConnect: false,
       ipv6DualStackEnabled: false,
+      useMiniBox: false,
       updatedAtMs: 0
     };
   }
@@ -119,6 +121,7 @@ export class AppSettingsStore {
         languagePreference: langPref,
         smartFastestAutoOnManualConnect: parsed.smartFastestAutoOnManualConnect === true,
         ipv6DualStackEnabled: parsed.ipv6DualStackEnabled === true,
+        useMiniBox: parsed.useMiniBox === true,
         updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : 0
       };
     } catch (_err) {
@@ -140,6 +143,7 @@ export class AppSettingsStore {
       languagePreference: this.state.languagePreference ?? 'system',
       smartFastestAutoOnManualConnect: this.state.smartFastestAutoOnManualConnect === true,
       ipv6DualStackEnabled: this.state.ipv6DualStackEnabled === true,
+      useMiniBox: this.state.useMiniBox === true,
       updatedAtMs: this.state.updatedAtMs
     };
   }
@@ -233,6 +237,16 @@ export class AppSettingsStore {
     return { ok: true, snapshot: this.getSnapshot() };
   }
 
+  public selectMiniBox(enabled: boolean): SettingsToggleWriteResult {
+    const prev: AppSettingsDocument = this.getSnapshot();
+    this.state.useMiniBox = enabled;
+    if (!this.persist()) {
+      this.state = prev;
+      return { ok: false, snapshot: this.getSnapshot() };
+    }
+    return { ok: true, snapshot: this.getSnapshot() };
+  }
+
   public restoreSnapshot(doc: AppSettingsDocument): boolean {
     const prev: AppSettingsDocument = this.getSnapshot();
     const nextPref: AppThemePreference =
@@ -262,6 +276,8 @@ export class AppSettingsStore {
       smartFastestAutoOnManualConnect: typeof doc.smartFastestAutoOnManualConnect === 'boolean'
         ? doc.smartFastestAutoOnManualConnect
         : (prev.smartFastestAutoOnManualConnect === true),
+      // Engine choice is local and must never be enabled by importing a backup.
+      useMiniBox: prev.useMiniBox === true,
       ipv6DualStackEnabled: typeof doc.ipv6DualStackEnabled === 'boolean'
         ? doc.ipv6DualStackEnabled
         : (prev.ipv6DualStackEnabled === true),

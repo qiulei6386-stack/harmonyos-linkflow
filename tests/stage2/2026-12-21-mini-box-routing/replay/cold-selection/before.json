@@ -1,0 +1,154 @@
+[
+  {
+    "scenario": "cold",
+    "size": 30,
+    "rank": 15,
+    "n": 9,
+    "probes": 30,
+    "wasted": 21,
+    "checked": [
+      "N01",
+      "N15"
+    ],
+    "selected": "N15",
+    "code": "",
+    "group": {
+      "normal": {
+        "planned": 30,
+        "eligible": 9,
+        "oraclePlanned": 9,
+        "matchesOracle": false
+      },
+      "powerSave": {
+        "planned": 12,
+        "eligible": 0,
+        "oraclePlanned": 9,
+        "matchesOracle": false
+      }
+    },
+    "pass": false
+  },
+  {
+    "scenario": "cold",
+    "size": 100,
+    "rank": 41,
+    "n": 9,
+    "probes": 100,
+    "wasted": 91,
+    "checked": [
+      "N01",
+      "N41"
+    ],
+    "selected": "N41",
+    "code": "",
+    "group": {
+      "normal": {
+        "planned": 40,
+        "eligible": 0,
+        "oraclePlanned": 9,
+        "matchesOracle": false
+      },
+      "powerSave": {
+        "planned": 12,
+        "eligible": 0,
+        "oraclePlanned": 9,
+        "matchesOracle": false
+      }
+    },
+    "pass": false
+  },
+  {
+    "scenario": "cold",
+    "size": 100,
+    "rank": 41,
+    "n": 10,
+    "probes": 100,
+    "wasted": 100,
+    "checked": [
+      "N01"
+    ],
+    "selected": "",
+    "code": "PLAN_REFUSED",
+    "group": {
+      "normal": {
+        "planned": 40,
+        "eligible": 0,
+        "oraclePlanned": 0,
+        "matchesOracle": false
+      },
+      "powerSave": {
+        "planned": 12,
+        "eligible": 0,
+        "oraclePlanned": 0,
+        "matchesOracle": false
+      }
+    },
+    "pass": false
+  },
+  {
+    "scenario": "cold",
+    "size": 100,
+    "rank": 41,
+    "n": 8,
+    "probes": 100,
+    "wasted": 0,
+    "checked": [
+      "N01"
+    ],
+    "selected": "N01",
+    "code": "",
+    "group": {
+      "normal": {
+        "planned": 40,
+        "eligible": 40,
+        "oraclePlanned": 40,
+        "matchesOracle": true
+      },
+      "powerSave": {
+        "planned": 12,
+        "eligible": 12,
+        "oraclePlanned": 12,
+        "matchesOracle": true
+      }
+    },
+    "pass": true
+  },
+  {
+    "scenario": "shadow",
+    "role": "outside",
+    "refusals": [
+      "exit_limit"
+    ],
+    "eligible": [
+      "N01",
+      "N02",
+      "N03",
+      "N04",
+      "N05",
+      "N06",
+      "N07",
+      "N08",
+      "N09"
+    ],
+    "extras": null,
+    "pass": true
+  },
+  {
+    "scenario": "shadow",
+    "role": "shadowed",
+    "refusals": [
+      "too_many_exits"
+    ],
+    "eligible": [],
+    "extras": null,
+    "pass": false
+  },
+  {
+    "scenario": "shadow",
+    "role": "winner",
+    "refusals": [],
+    "eligible": [],
+    "extras": 8,
+    "pass": true
+  }
+]

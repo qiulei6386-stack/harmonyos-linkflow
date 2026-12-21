@@ -28,6 +28,7 @@ let ActiveScopeReceiptTrackerMod;
 let SplitTunnelStoreMod;
 let SplitPlainLanguagePresenterMod;
 let ProfileConfigManagerMod;
+let HomeRuntimePresenterMod;
 let SmartRoutingRulesMod;
 
 function transpileRelFile(relPath, outRoot) {
@@ -258,9 +259,12 @@ before(async () => {
   transpileRelFile('core/FileStorageBackend.ets', tmpDir);
   const receiptPath = transpileRelFile('core/ActiveScopeReceiptTracker.ets', tmpDir);
   transpileRelFile('core/PresetCardStatusFormatter.ets', tmpDir);
+  transpileRelFile('core/SplitServiceNodeRules.ets', tmpDir);
   const splitPath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
   const presenterPath = transpileRelFile('core/SplitPlainLanguagePresenter.ets', tmpDir);
+  transpileRelFile('core/MiniBoxRoutingCompiler.ets', tmpDir);
   const cfgPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
+  const homePresenterPath = transpileRelFile('core/HomeRuntimePresenter.ets', tmpDir);
 
   ProbeModels = await import(pathToFileURL(probePath).href);
   VpnConfigRulesMod = await import(pathToFileURL(rulesPath).href);
@@ -271,6 +275,7 @@ before(async () => {
   SplitPlainLanguagePresenterMod = await import(pathToFileURL(presenterPath).href);
   ProfileConfigManagerMod = await import(pathToFileURL(cfgPath).href);
   SmartRoutingRulesMod = await import(pathToFileURL(smartPath).href);
+  HomeRuntimePresenterMod = await import(pathToFileURL(homePresenterPath).href);
 });
 
 after(() => {
@@ -883,7 +888,8 @@ describe('Simple smart switch across storage, rule compilation, VPN descriptor a
       return vm.runInNewContext(stripTypeScriptTypes('class Harness {\n'+body+'\n}\nnew Harness()', {mode:'transform'}), {
         ConnectionState, Stage1ProbePhase:ProbeModels.Stage1ProbePhase, SplitTunnelStore:SplitTunnelStoreMod.SplitTunnelStore,
         ProfileConfigManager:ProfileConfigManagerMod.ProfileConfigManager,
-        ActiveScopeReceiptTracker:ActiveScopeReceiptTrackerMod.ActiveScopeReceiptTracker
+        ActiveScopeReceiptTracker:ActiveScopeReceiptTrackerMod.ActiveScopeReceiptTracker,
+        HomeRuntimePresenter:HomeRuntimePresenterMod.HomeRuntimePresenter
       });
     }
     receive({appliedTrustedApplications:trio.slice().reverse()});
@@ -1005,4 +1011,30 @@ describe('Simple smart switch across storage, rule compilation, VPN descriptor a
       assert.equal(VpnConfigRulesMod.VpnConfigRules.buildProbeDescriptor({...req,splitMode},SELF_BUNDLE).valid,false);
     }
   });
+});
+
+test('real extension descriptor and cold scope receipt agree for exclusions including self and for all apps', async()=>{
+  const run=buildRealExtensionHarness();
+  for(const mode of [ProbeModels.SplitTunnelMode.BYPASS_LIST,ProbeModels.SplitTunnelMode.ALL_APPS]){
+    const mem=new MemoryStorage(),store=new SplitTunnelStoreMod.SplitTunnelStore(mem);
+    store.setMode(mode,false,SELF_BUNDLE);
+    if(store.resolveEffectiveSplitConfig(SELF_BUNDLE).requiresScopeConfirmation)store.setScopeExpansionConfirmed(true,SELF_BUNDLE);
+    const split=new SplitTunnelStoreMod.SplitTunnelStore(mem).resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.ok(split.valid);
+    assert.equal(split.mode,mode);
+    const req=buildRequestFromResolution(split,63);
+    const {savedSnap,createCalls,capturedVpnConfig}=await run(req);
+    assert.equal(createCalls,1,mode);
+    const excluded=capturedVpnConfig.blockedApplications??[];
+    assert.deepEqual(excluded,split.blockedApplications);
+    assert.equal(excluded.filter(b=>b===SELF_BUNDLE).length,mode===ProbeModels.SplitTunnelMode.BYPASS_LIST?1:0);
+    assert.equal(savedSnap.appliedSplitCount,excluded.length);
+    assert.deepEqual(savedSnap.appliedTrustedApplications,[]);
+    const tracker=new ActiveScopeReceiptTrackerMod.ActiveScopeReceiptTracker();
+    tracker.reconcileFromRuntime(ProbeModels.ConnectionState.CONNECTED,63,req.requestId,savedSnap,
+      {phase:ProbeModels.Stage1ProbePhase.TUN_PROBE_ACTIVE});
+    const sync=tracker.compareWithDraft(ProbeModels.ConnectionState.CONNECTED,split,false);
+    assert.equal(sync.hasReceipt,true);
+    assert.equal(sync.hasPendingChanges,false);
+  }
 });

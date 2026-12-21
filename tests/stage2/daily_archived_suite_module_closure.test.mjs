@@ -4,10 +4,9 @@
 // refresh coordinator (for example airport_and_qr, batch3_sub_latency_clash, p1_everyday_features).
 // When either module gains a value import of a NEW file, those suites stop loading with
 // ERR_MODULE_NOT_FOUND and every test in them is cancelled, although nothing they check changed.
-// Shared helpers used by these two modules must therefore live in modules the archived suites
-// already load.
+// A new runtime dependency must also be included in every affected suite.
 //
-// The allowed sets are the value-import closures at baseline ace6189. Type-only imports are erased
+// The allowed sets are the value-import closures at baseline ace6189 plus the routing compiler. Type-only imports are erased
 // by the transpile step and do not count.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -27,6 +26,7 @@ const PROFILE_STORE_ARCHIVED_CLOSURE = [
   'common/SplitScopeFingerprint.ets',
   'common/VpnConfigRules.ets',
   'core/AirportSubscriptionParser.ets',
+  'core/MiniBoxRoutingCompiler.ets',
   'core/ProfileConfigManager.ets',
   'core/ProfileImportParser.ets',
   'core/ProfileStore.ets',

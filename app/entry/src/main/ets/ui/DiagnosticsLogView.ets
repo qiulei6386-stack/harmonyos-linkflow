@@ -7,6 +7,8 @@ import { LocaleManager } from '../core/LocaleManager';
 import type { LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
 import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
 import type { ResponsiveLayoutMetrics } from '../core/ResponsiveLayoutPolicy';
+import { RoutingDecisionPresenter } from '../core/RoutingDecisionPresenter';
+import type { RoutingDecisionLine, RoutingDecisionView } from '../core/RoutingDecisionPresenter';
 import { ClientFormatters, ThemeColors, ThemeMetrics } from './ThemeTokens';
 import type { ThemePalette } from './ThemeTokens';
 
@@ -30,6 +32,8 @@ export struct DiagnosticsLogView {
   @Prop exportedPreviewJson: string = '';
   @Prop exportPreviewTruncated: boolean = false;
   @Prop ipv6CoverageNote: string = '';
+  // Routing decision counts of a mini-box instance that routes each flow by name; empty for any other core.
+  @Prop routingDecisions: RoutingDecisionView = RoutingDecisionPresenter.empty();
 
   onBack: () => void = () => {};
   onExportAnonymous: () => void = () => {};
@@ -375,6 +379,51 @@ export struct DiagnosticsLogView {
                 .lineHeight(17)
                 .fontColor(this.palette().textSecondary)
                 .width('100%')
+            }
+            .width('100%')
+            .padding(ThemeMetrics.CARD_PAD_COMPACT)
+            .backgroundColor(this.palette().bgCard)
+            .border({ width: 1, color: this.palette().borderHairline })
+            .borderRadius(ThemeMetrics.CARD_RADIUS)
+          }
+
+          if (this.routingDecisions.lines.length > 0) {
+            Column({ space: 4 }) {
+              Text(this.t().diagRoutingTitle)
+                .fontSize(12)
+                .fontWeight(600)
+                .fontColor(this.palette().textPrimary)
+                .width('100%')
+              ForEach(this.routingDecisions.lines, (line: RoutingDecisionLine) => {
+                // Undetermined requests sit below a hairline with their explanation, apart from the decided ones.
+                Column({ space: 2 }) {
+                  Text(line.text)
+                    .fontSize(11)
+                    .fontWeight(line.undetermined ? 600 : FontWeight.Normal)
+                    .lineHeight(17)
+                    .fontColor(line.undetermined && line.count > 0 ? this.palette().warnAmber : this.palette().textSecondary)
+                    .width('100%')
+                  if (line.undetermined) {
+                    Text(this.t().diagRoutingUndeterminedNote)
+                      .fontSize(10)
+                      .lineHeight(15)
+                      .fontColor(this.palette().textMuted)
+                      .width('100%')
+                  }
+                }
+                .width('100%')
+                .padding({ top: line.undetermined ? 6 : 0 })
+                .margin({ top: line.undetermined ? 2 : 0 })
+                .border({ width: { top: line.undetermined ? 0.5 : 0 }, color: this.palette().borderHairline })
+              }, (line: RoutingDecisionLine) => `${line.key}:${line.text}`)
+              if (this.routingDecisions.sampledAtMs > 0) {
+                Text(LocaleManager.fillTemplate(this.t().diagRoutingSampledAt, ['time'],
+                  [ClientFormatters.formatClockTime(this.routingDecisions.sampledAtMs)]))
+                  .fontSize(10)
+                  .lineHeight(15)
+                  .fontColor(this.palette().textHint)
+                  .width('100%')
+              }
             }
             .width('100%')
             .padding(ThemeMetrics.CARD_PAD_COMPACT)

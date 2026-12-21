@@ -151,8 +151,10 @@ before(async () => {
   const rpmPath = transpileRelFile('core/RulePackManager.ets', tmpDir);
   transpileRelFile('core/ActiveScopeReceiptTracker.ets', tmpDir);
   transpileRelFile('core/PresetCardStatusFormatter.ets', tmpDir);
+  transpileRelFile('core/SplitServiceNodeRules.ets', tmpDir);
   const splitPath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
   const presenterPath = transpileRelFile('core/SplitPlainLanguagePresenter.ets', tmpDir);
+  transpileRelFile('core/MiniBoxRoutingCompiler.ets', tmpDir);
   const pcmPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
 
   ProbeModelsMod = await import(pathToFileURL(probePath).href);

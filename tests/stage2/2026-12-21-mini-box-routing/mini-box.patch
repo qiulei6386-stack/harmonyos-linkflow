@@ -1,0 +1,1916 @@
+diff --git a/app/entry/src/main/ets/core/FastestNodePicker.ets b/app/entry/src/main/ets/core/FastestNodePicker.ets
+index 601120f..43a2e71 100644
+--- a/app/entry/src/main/ets/core/FastestNodePicker.ets
++++ b/app/entry/src/main/ets/core/FastestNodePicker.ets
+@@ -612,7 +612,9 @@ export class FastestNodePicker {
+    * decide() for a core that cannot run every node. The node a decision ends on (the switch target, or the
+    * current node it keeps) is checked when it comes up, never the whole group: one refused on its own is
+    * dropped and the group decided again, with the same tiers and keep margins, so the best runnable node
+-   * wins; a refusal of the plan itself stops at once. At most `maxChecks` checks.
++   * wins; a refusal of the plan itself stops at once. At most `maxChecks` checks. A refusal that names the
++   * only nodes still able to pass (SmartRunnableVerdict.onlyAmong) drops the rest of the group at once; the
++   * current node among them counts as refused.
+    */
+   public static decideRunnable(
+     inputs: Array<FastestPickCandidateInput>,
+@@ -661,6 +663,16 @@ export class FastestNodePicker {
+         currentRefused = true;
+       }
+       pool = pool.filter((c: FastestPickCandidateInput): boolean => c.profileId !== endId);
++      const only: Array<string> | undefined = verdict.onlyAmong;
++      if (only !== undefined) {
++        // The others would be refused the same way: they are not decided on or checked any more.
++        const kept: Array<string> = only.slice();
++        if (kept.indexOf(currentProfileId) < 0 &&
++          pool.some((c: FastestPickCandidateInput): boolean => c.profileId === currentProfileId)) {
++          currentRefused = true;
++        }
++        pool = pool.filter((c: FastestPickCandidateInput): boolean => kept.indexOf(c.profileId) >= 0);
++      }
+     }
+   }
+ 
+diff --git a/app/entry/src/main/ets/core/ProfileConfigManager.ets b/app/entry/src/main/ets/core/ProfileConfigManager.ets
+index 42b23a6..c5fee69 100644
+--- a/app/entry/src/main/ets/core/ProfileConfigManager.ets
++++ b/app/entry/src/main/ets/core/ProfileConfigManager.ets
+@@ -34,6 +34,12 @@ export type PowerProfileMode = 'normal' | 'power_save' | 'screen_off';
+ /** Same IPv6 address the VPN extension gives the system VpnConfig when IPv6 is accepted. */
+ export const IPV6_TUN_ADDRESS_CIDR: string = 'fd88:1088::2/126';
+ 
++/**
++ * The most other exits (nodes services are assigned to, besides the primary node) one mini-box document may
++ * carry. Must match Go maxMiniExits (core/linkflow-singbox/pkg/engine/mini_select.go).
++ */
++export const MINI_MAX_EXITS: number = 8;
++
+ /**
+  * IPv4/IPv6 coverage of one connection, fixed when it starts (auto-recovery keeps it).
+  * - IPv4 only: the tunnel DNS filters AAAA responses for app queries. Literal addresses and
+@@ -197,9 +203,14 @@ export interface MiniBoxRunInput {
+   extraNodes?: Array<ExtraOutboundProfileEntry>;
+ }
+ 
+-/** Why mini-box cannot run a session. Never a reason to switch core, drop a rule or go direct. */
++/**
++ * Why mini-box cannot run a session. Never a reason to switch core, drop a rule or go direct.
++ * exit_limit: one other exit more than MINI_MAX_EXITS with this candidate as the primary, while an assigned node
++ * as the primary would need one fewer (the candidate's alone). too_many_exits: more than MINI_MAX_EXITS for any
++ * primary node.
++ */
+ export type MiniBoxRefusal = 'node' | 'dns' | 'mtu' | 'custom_rules' | 'service_groups' | 'binding_mismatch' |
+-  'missing_service' | 'exit_node' | MiniRoutingRefusal;
++  'missing_service' | 'exit_node' | 'exit_limit' | 'too_many_exits' | MiniRoutingRefusal;
+ 
+ export interface MiniBoxRunPlan {
+   /** The document Go parseMini reads; '' whenever refusals is not empty. */
+@@ -207,6 +218,12 @@ export interface MiniBoxRunPlan {
+   refusals: Array<MiniBoxRefusal>;
+   /** Names or address ranges mini-box cannot express, for the prompt. */
+   rejectedPatterns: Array<string>;
++  /**
++   * Set with exit_limit: the assigned nodes (profile IDs) this plan's rules use as other exits, as the compiler
++   * resolved them (valid, distinct, really used). Only one of them as the primary node needs one exit fewer;
++   * any other candidate is refused the same way, so a node selection need not check it.
++   */
++  exitLimitNodes?: Array<string>;
+ }
+ 
+ export interface BuiltSingBoxConfig {
+@@ -552,6 +569,7 @@ export class ProfileConfigManager {
+     }
+     let routing: MiniRoutingPlan | null = null;
+     const exits: Array<MiniExitRequest> = [];
++    let exitLimitNodes: Array<string> | undefined = undefined;
+     if (selection.routingPolicy === 'global_proxy') {
+       if (input.hasExtraNodes) {
+         refuse('extra_nodes');
+@@ -607,9 +625,30 @@ export class ProfileConfigManager {
+           exits.push(ProfileConfigManager.miniExitJson(used[i].tag, entry.profile));
+         }
+       }
++      if (used.length > MINI_MAX_EXITS) {
++        // Go parseMini takes at most MINI_MAX_EXITS other nodes, and a node the services are assigned to needs
++        // no exit when it is the primary itself. One too many while this candidate carries none of the assigned
++        // services: one of the assigned nodes, as the primary, needs one fewer and may pass (the candidate's
++        // refusal alone). More, or one too many while this candidate is already one of them: every primary.
++        // Assignments are taken as the compiler takes them (one per service, the first).
++        const primaryId: string = profile.profileId.trim();
++        const carries: boolean = SmartRoutingRules.orderServiceOutboundAssignments(selection.serviceOutboundAssignments ?? [])
++          .some((a: ServiceOutboundAssignment): boolean => a.profileId === primaryId);
++        if (used.length === MINI_MAX_EXITS + 1 && !carries) {
++          refuse('exit_limit');
++          // Exactly these nodes can be the primary within the limit: a selection checks no other candidate.
++          exitLimitNodes = used.map((u: MiniRoutingExit): string => u.profileId);
++        } else {
++          refuse('too_many_exits');
++        }
++      }
+     }
+     if (refusals.length > 0) {
+-      return { configJson: '', refusals: refusals, rejectedPatterns: rejected };
++      const refusedPlan: MiniBoxRunPlan = { configJson: '', refusals: refusals, rejectedPatterns: rejected };
++      if (exitLimitNodes !== undefined) {
++        refusedPlan.exitLimitNodes = exitLimitNodes;
++      }
++      return refusedPlan;
+     }
+     return {
+       configJson: ProfileConfigManager.miniRequestJson(profile, input.dns, input.tun, selection, routing, exits),
+@@ -662,12 +701,14 @@ export class ProfileConfigManager {
+   }
+ 
+   /**
+-   * True when the plan was refused for the node alone: another node may pass. Any other reason (DNS, MTU,
+-   * routing, rule pack, other exits, Clash groups) holds for every node, so a selection stops there instead
+-   * of reading one candidate after another.
++   * True when the plan was refused for this candidate alone: another node may pass. That is the node itself,
++   * or one exit over mini-box's limit that an assigned node as the primary would not need (exit_limit). Any
++   * other reason (DNS, MTU, routing, rule pack, other exits' nodes, too many exits for any primary, Clash
++   * groups) holds for every node, so a selection stops there instead of reading one candidate after another.
+    */
+   public static miniBoxRefusesOnlyTheNode(plan: MiniBoxRunPlan): boolean {
+-    return plan.refusals.length === 1 && plan.refusals[0] === 'node';
++    return plan.refusals.length > 0 &&
++      plan.refusals.every((code: MiniBoxRefusal): boolean => code === 'node' || code === 'exit_limit');
+   }
+ 
+   /** A selection that found no candidate mini-box can run. Counts only; names no node or address. */
+@@ -716,6 +757,14 @@ export class ProfileConfigManager {
+         return pick('服务指定的其他节点需为 Trojan TCP/TLS 或 VLESS REALITY，且为 IPv4 地址并带服务器名',
+           '服務指定的其他節點需為 Trojan TCP/TLS 或 VLESS REALITY，且為 IPv4 位址並帶伺服器名稱',
+           'a node assigned to a service must be Trojan over TCP/TLS or VLESS REALITY with an IPv4 address and server name');
++      case 'exit_limit':
++        return pick(`服务指定的其他节点超过 ${MINI_MAX_EXITS} 个出口上限；以其中一个指定节点为主节点可少用一个出口`,
++          `服務指定的其他節點超過 ${MINI_MAX_EXITS} 個出口上限；以其中一個指定節點為主節點可少用一個出口`,
++          `services are assigned to more than ${MINI_MAX_EXITS} other nodes; with one of them as the primary node, one fewer exit is needed`);
++      case 'too_many_exits':
++        return pick(`服务指定的节点过多：任何主节点都需要超过 ${MINI_MAX_EXITS} 个其他出口，请减少服务指定的节点`,
++          `服務指定的節點過多：任何主節點都需要超過 ${MINI_MAX_EXITS} 個其他出口，請減少服務指定的節點`,
++          `Choose fewer nodes for services. Every primary node would require more than ${MINI_MAX_EXITS} additional exits.`);
+       case 'invalid_domain':
+         return pick('有 mini-box 无法表达的网站规则', '有 mini-box 無法表達的網站規則', 'some site rules cannot be expressed by mini-box');
+       case 'invalid_cidr':
+diff --git a/app/entry/src/main/ets/core/SmartNodeSelector.ets b/app/entry/src/main/ets/core/SmartNodeSelector.ets
+index bf1a542..7b674b2 100644
+--- a/app/entry/src/main/ets/core/SmartNodeSelector.ets
++++ b/app/entry/src/main/ets/core/SmartNodeSelector.ets
+@@ -22,6 +22,13 @@ export interface SmartRunnableVerdict {
+    * node: no other node passes either, so the selection stops.
+    */
+   planRefused: boolean;
++  /**
++   * Set with a refusal of this candidate alone when the check knows exactly which candidates may still pass
++   * (mini-box: one other exit over its limit, which only an assigned node as the primary avoids). Every other
++   * candidate would be refused the same way: the selection checks none of them, port-tests none of them and
++   * spends no more of its budget on them. The candidates themselves, the pin and the bindings are unchanged.
++   */
++  onlyAmong?: Array<string>;
+ }
+ 
+ /** Checks one candidate when its turn comes; returns '' when it can run, else the reason to show. */
+@@ -98,6 +105,8 @@ export interface SmartNodeSelectionDecision {
+   ruledOutByMetaCount?: number;
+   /** PLAN_REFUSED / NONE_RUNNABLE: the last refusal, for the page (names no credential). */
+   refusalReason?: string;
++  /** With a runnable gate: the only candidates a check of this pick left able to pass (SmartRunnableVerdict). */
++  onlyAmong?: Array<string>;
+ }
+ 
+ export interface SmartNodeProbeRequest {
+@@ -490,7 +499,10 @@ export class SmartNodeSelector {
+    * - a refusal of the plan itself stops at once (PLAN_REFUSED), and so does running out of candidates or
+    *   reaching SMART_MAX_RUNNABLE_CHECKS (NONE_RUNNABLE): the caller keeps the current choice;
+    * - `freshVerifiedOnly`: a winner the caller would not take (no fresh tunnel-verified record) is returned
+-   *   unchecked, so nothing is read for it.
++   *   unchecked, so nothing is read for it;
++   * - a refusal that names the only candidates still able to pass (SmartRunnableVerdict.onlyAmong) drops every
++   *   other one before the next ranking, so a node further down (9th, 15th) is reached within the budget;
++   *   `onlyAmong` carries what an earlier phase of the same pick established (decision.onlyAmong).
+    */
+   public static selectBestRunnableNode(
+     candidates: Array<StoredProfileMeta>,
+@@ -501,7 +513,8 @@ export class SmartNodeSelector {
+     gate: SmartRunnableGate | null,
+     freshVerifiedOnly: boolean = false,
+     probeStatuses?: Map<string, BatchLatencyItemStatus>,
+-    alreadyRejected: Array<string> = []
++    alreadyRejected: Array<string> = [],
++    onlyAmong?: Array<string>
+   ): SmartNodeSelectionDecision {
+     if (gate === null) {
+       return SmartNodeSelector.selectBestNode(candidates, currentSelectedId, pinnedCurrentNode,
+@@ -515,12 +528,21 @@ export class SmartNodeSelector {
+     if (checked.length > 0) {
+       pool = pool.filter((m: StoredProfileMeta): boolean => checked.indexOf(m.profileId) < 0);
+     }
++    let allowed: Array<string> | undefined = undefined;
++    if (onlyAmong !== undefined) {
++      const carried: Array<string> = onlyAmong.slice();
++      allowed = carried;
++      pool = pool.filter((m: StoredProfileMeta): boolean => carried.indexOf(m.profileId) >= 0);
++    }
+     let lastRefusal: string = '';
+     while (true) {
+       const d: SmartNodeSelectionDecision = SmartNodeSelector.selectBestNode(pool, currentSelectedId,
+         pinnedCurrentNode, dedicatedBindingProfileIds, nowMs, probeStatuses);
+       d.checkedProfileIds = checked.slice();
+       d.ruledOutByMetaCount = ruledOut;
++      if (allowed !== undefined) {
++        d.onlyAmong = allowed.slice();
++      }
+       if (!d.ok) {
+         if (!d.blockedByPin && (checked.length > 0 || (pool.length === 0 && candidates.length > 0))) {
+           return SmartNodeSelector.refused(d, 'NONE_RUNNABLE', lastRefusal);
+@@ -546,6 +568,15 @@ export class SmartNodeSelector {
+       }
+       lastRefusal = reason;
+       pool = pool.filter((m: StoredProfileMeta): boolean => m.profileId !== id);
++      const only: Array<string> | undefined = verdict.onlyAmong;
++      if (only !== undefined) {
++        // The others would be refused the same way: none of them is ranked, checked or kept any more.
++        const named: Array<string> = only.slice();
++        const kept: Array<string> = allowed === undefined ? named
++          : allowed.filter((x: string): boolean => named.indexOf(x) >= 0);
++        allowed = kept;
++        pool = pool.filter((m: StoredProfileMeta): boolean => kept.indexOf(m.profileId) >= 0);
++      }
+     }
+   }
+ 
+@@ -554,7 +585,7 @@ export class SmartNodeSelector {
+     code: SmartNodeBlockedReason,
+     reason: string
+   ): SmartNodeSelectionDecision {
+-    return {
++    const out: SmartNodeSelectionDecision = {
+       ok: false,
+       blockedByPin: false,
+       blockedReasonCode: code,
+@@ -572,6 +603,10 @@ export class SmartNodeSelector {
+       ruledOutByMetaCount: base.ruledOutByMetaCount,
+       refusalReason: reason
+     };
++    if (base.onlyAmong !== undefined) {
++      out.onlyAmong = base.onlyAmong;
++    }
++    return out;
+   }
+ }
+ 
+@@ -683,11 +718,14 @@ export class SmartNodeSelectionCoordinator {
+     // A TCP measurement cannot displace an end-to-end verified winner. Validate the cached
+     // candidates first. A node-only refusal can still leave untested candidates worth probing.
+     let rejected: Array<string> = [];
++    // What those checks established about the rest (SmartRunnableVerdict.onlyAmong): kept for this pick only.
++    let onlyAmong: Array<string> | undefined = undefined;
+     if (initialDecision.ok && initialDecision.recommendedTier === 'fresh_verified' &&
+       ((req.preferVerifiedOnPick === true && req.isPhysicalOnline) || !req.probeIfNoFreshRecord)) {
+       const cached: SmartNodeSelectionDecision = SmartNodeSelector.selectBestRunnableNode(
+         pool, req.currentSelectedId, false, req.dedicatedBindingProfileIds, now, gate, req.probeIfNoFreshRecord);
+       rejected = cached.checkedProfileIds ?? [];
++      onlyAmong = cached.onlyAmong;
+       if (!req.probeIfNoFreshRecord || (cached.ok && cached.recommendedTier === 'fresh_verified') ||
+         cached.blockedReasonCode === 'PLAN_REFUSED' || rejected.length >= SMART_MAX_RUNNABLE_CHECKS) {
+         this.lastStartAtMs = now;
+@@ -730,6 +768,10 @@ export class SmartNodeSelectionCoordinator {
+       if (ev.tier === 'fresh_verified') {
+         continue;
+       }
++      // A candidate a check already showed cannot pass is not port-tested: no socket for a node never chosen.
++      if (onlyAmong !== undefined && onlyAmong.indexOf(ev.profileId) < 0) {
++        continue;
++      }
+       const meta: StoredProfileMeta | undefined = pool[i];
+       // UDP (QUIC) nodes: a TCP handshake can neither fail nor pass them; only a real check can.
+       if (meta !== undefined && ProfileStore.isTcpPortCheckMeaningful(meta.protocol)) {
+@@ -745,7 +787,7 @@ export class SmartNodeSelectionCoordinator {
+       this.lastStartAtMs = now;
+       this.lastCancelled = false;
+       return SmartNodeSelector.selectBestRunnableNode(pool, req.currentSelectedId, false,
+-        req.dedicatedBindingProfileIds, now, gate, false, undefined, rejected);
++        req.dedicatedBindingProfileIds, now, gate, false, undefined, rejected, onlyAmong);
+     }
+ 
+     this.runSeq += 1;
+@@ -871,7 +913,8 @@ export class SmartNodeSelectionCoordinator {
+       gate,
+       false,
+       probeStatusMap,
+-      rejected
++      rejected,
++      onlyAmong
+     );
+   }
+ }
+diff --git a/app/entry/src/main/ets/pages/Index.ets b/app/entry/src/main/ets/pages/Index.ets
+index 47a3413..bca1d38 100644
+--- a/app/entry/src/main/ets/pages/Index.ets
++++ b/app/entry/src/main/ets/pages/Index.ets
+@@ -2290,7 +2290,11 @@ struct LinkFlowClient {
+   // connect path), so a core choice, a switch, a failover, a smart pick, a reconnect and the connect that
+   // follows accept or refuse the same node and routing, with the same reasons.
+   // `verdict` (selections): planRefused is set when the reason holds for every node (routing settings, build,
+-  // other exits, DNS, MTU, rules, rule files), so a selection stops instead of reading candidate after candidate.
++  // other exits' nodes or too many exits for any primary, DNS, MTU, rules, rule files), so a selection stops
++  // instead of reading candidate after candidate. The node itself, or one exit over mini-box's limit that an
++  // assigned node as the primary would not need, is the candidate's alone (miniBoxRefusesOnlyTheNode): the
++  // selection goes on within its budget. The planner applies Go's exit limit before checkConfig, so a native
++  // refusal below is never the limit.
+   private miniCandidateError(node: ResolvedProfileResult, split: EffectiveSplitResolution,
+     preserved: FailoverSessionBlueprint | null = null, verdict?: SmartRunnableVerdict): string {
+     const locale: ResolvedAppLocale = this.getResolvedLocale();
+@@ -2327,6 +2331,12 @@ struct LinkFlowClient {
+     );
+     if (plan.configJson.length === 0) {
+       const refusal: string = ProfileConfigManager.describeMiniBoxRun(plan, locale);
++      const onlyAmong: Array<string> | undefined = plan.exitLimitNodes;
++      if (verdict !== undefined && onlyAmong !== undefined) {
++        // One exit over the limit: only the assigned nodes the plan uses can be the primary within it. The
++        // selection checks and port-tests no other candidate (same scope, bindings, pin and budget).
++        verdict.onlyAmong = onlyAmong.slice();
++      }
+       return ProfileConfigManager.miniBoxRefusesOnlyTheNode(plan) ? refusal : forEveryNode(refusal);
+     }
+     return NativeCoreAdapter.checkConfig(plan.configJson).valid ? '' :
+diff --git a/core/mini-box/cache_settle_test.go b/core/mini-box/cache_settle_test.go
+new file mode 100644
+index 0000000..aba5c6b
+--- /dev/null
++++ b/core/mini-box/cache_settle_test.go
+@@ -0,0 +1,298 @@
++package minibox
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net/netip"
++	"sync"
++	"testing"
++	"time"
++
++	"linkflow.local/mini-box/policy"
++)
++
++// A remembered DNS answer is delivered and settled exactly as a fresh one (settleCached): only while the
++// request and its network generation are live and the engine is open, re-binding its addresses to the exit
++// the name was resolved through (the last valid resolution decides an address-only flow), within the
++// lifetime the original answer gave them, all or none. Stale readers and writers of the cache leave a newer
++// generation's entries alone; a batch writes the cache once, stamped when it settled. Synthetic names and
++// addresses on in-memory pipes (dcResolver, dns_cache_test.go).
++
++// expireAnswers ends every remembered answer's lifetime now, as time passing would.
++func expireAnswers(e *Engine) {
++	e.answers.mu.Lock()
++	defer e.answers.mu.Unlock()
++	now := time.Now()
++	for k, a := range e.answers.entries {
++		a.expires = now
++		e.answers.entries[k] = a
++	}
++}
++
++func TestCacheHitKeepsTheOriginalLifetime(t *testing.T) {
++	e, _ := guardedEngine(t, guardConfig())
++	ip := netip.MustParseAddr("203.0.113.9")
++	now := time.Now()
++	gen := e.Stats().Generation
++	// Answered five minutes ago with a 30 s TTL: the address memory keeps it ten minutes from then.
++	hit := cachedAnswer{reply: routeReply(0, routeRecord(1, 30, ip.AsSlice())), generation: gen,
++		stored: now.Add(-5 * time.Minute), expires: now.Add(time.Minute), keep: true}
++	at := func() time.Time { return now }
++	if _, live, err := e.settleCached(context.Background(), testQuery(), hit, gen, at); err != nil || !live {
++		t.Fatal(err)
++	}
++	if got := e.routes.until[ip]; !got.Equal(hit.stored.Add(minProxiedTTL)) {
++		t.Fatalf("a cache hit moved the address lifetime to %v, want %v", got, hit.stored.Add(minProxiedTTL))
++	}
++	// A later, longer answer already on record is never shortened by an older one served again.
++	later := now.Add(50 * time.Minute)
++	e.routes.until[ip] = later
++	if _, _, err := e.settleCached(context.Background(), testQuery(), hit, gen, at); err != nil || !e.routes.until[ip].Equal(later) {
++		t.Fatalf("a longer lifetime was shortened: %v", err)
++	}
++}
++
++// The time is read when it matters: a reader that waited for the cache lock (or was suspended) is charged the
++// wait; one that arrives after expiry gets nothing and deletes nothing newer; an answer that expires between
++// the lookup and the commit is not delivered and changes nothing.
++func TestCacheTimeIsReadWhereItIsUsed(t *testing.T) {
++	t0 := time.Unix(1_800_000_000, 0)
++	q := dcQuery(1, "www.example.test", 1)
++	key := dnsCacheKey(q, policy.Route{Action: policy.Proxy}, false)
++	answer := func(last byte, ttl uint32) []byte {
++		return dcReply(q, 0, false, dcRecord(1, ttl, []byte{198, 51, 100, last}))
++	}
++	var c dnsAnswerCache
++	c.putSettled(key, 1, answer(1, 4), false, "", t0)
++	// Started at t0, got the lock three seconds later: one second is left.
++	got, at, ok := c.lookup(key, 1, func() time.Time { return t0.Add(3 * time.Second) })
++	if !ok || answerAge(got, at) != 3 {
++		t.Fatal("the wait for the lock was not charged")
++	}
++	if ttl := dcTTLs(t, agedAnswer(got.reply, q, answerAge(got, at)))[0]; ttl != 1 {
++		t.Fatalf("remaining lifetime %d, want 1", ttl)
++	}
++	// Five seconds: expired, removed, nothing served.
++	if _, _, ok := c.lookup(key, 1, func() time.Time { return t0.Add(5 * time.Second) }); ok || c.size() != 0 {
++		t.Fatal("an expired answer was served or kept")
++	}
++	// Another request stored a newer answer meanwhile; a reader whose clock reading is a moment older
++	// still gets it, with no time charged, and removes nothing.
++	c.putSettled(key, 1, answer(2, 4), false, "", t0.Add(5*time.Second))
++	got, at, ok = c.lookup(key, 1, func() time.Time { return t0.Add(4900 * time.Millisecond) })
++	if !ok || got.reply[len(got.reply)-1] != 2 || answerAge(got, at) != 0 || c.size() != 1 {
++		t.Fatal("a newer answer of the same generation was missed or deleted")
++	}
++
++	e, _ := guardedEngine(t, guardConfig())
++	ip := netip.MustParseAddr("203.0.113.9")
++	now := time.Now()
++	gen := e.Stats().Generation
++	late := cachedAnswer{reply: routeReply(0, routeRecord(1, 4, ip.AsSlice())), generation: gen,
++		stored: now.Add(-4 * time.Second), expires: now.Add(-time.Millisecond), keep: true}
++	reply, live, err := e.settleCached(context.Background(), testQuery(), late, gen, func() time.Time { return now })
++	if err != nil || live || reply != nil || len(e.routes.until) != 0 {
++		t.Fatalf("an answer that expired before delivery was handed out or re-bound: live=%v err=%v", live, err)
++	}
++}
++
++func TestCacheHitAtFullCapacityIsAllOrNone(t *testing.T) {
++	e, _ := guardedEngine(t, guardConfig())
++	now := time.Now()
++	fillGuard(&e.routes, maxProxiedAddrs-1, now.Add(time.Hour))
++	a, b := netip.MustParseAddr("203.0.113.7"), netip.MustParseAddr("203.0.113.8")
++	gen := e.Stats().Generation
++	hit := cachedAnswer{reply: routeReply(0, routeRecord(1, 600, a.AsSlice()), routeRecord(1, 600, b.AsSlice())),
++		generation: gen, stored: now, expires: now.Add(time.Minute), keep: true}
++	reply, _, err := e.settleCached(context.Background(), testQuery(), hit, gen, func() time.Time { return now })
++	if !errors.Is(err, ErrRouteLimit) || reply != nil {
++		t.Fatalf("partial remembered answer: %v", err)
++	}
++	if len(e.routes.until) != maxProxiedAddrs-1 || e.routes.proxied(a, now) || e.routes.proxied(b, now) {
++		t.Fatal("a refused hit changed the table")
++	}
++}
++
++// settleExitsEngine: a.test through the primary node (A), b.test through exit x1 (B), everything else direct;
++// every resolver answers 203.0.113.71.
++func settleExitsEngine(t *testing.T, r *dcResolver) *Engine {
++	t.Helper()
++	return newTest(t, Config{
++		Default: policy.Direct, ProxyDNS: netip.MustParseAddrPort("192.0.2.53:53"),
++		Rules: []policy.Rule{
++			{Action: policy.Proxy, Suffixes: []string{"a.test"}},
++			{Action: policy.Proxy, Outbound: "x1", Suffixes: []string{"b.test"}},
++		},
++	}, Outbounds{Proxy: r.dial("A"), Direct: r.dial("direct"), Extra: map[string]DialFunc{"x1": r.dial("B")}})
++}
++
++func TestCacheHitIsDeliveredOnlyWhileLive(t *testing.T) {
++	names := map[byte]string{'A': "www.a.test", 'B': "www.b.test"}
++	shared := netip.MustParseAddrPort("203.0.113.71:443")
++	for _, op := range []string{"switch", "close", "cancel", "control"} {
++		for _, order := range []string{"AB", "BA"} {
++			for _, network := range []string{"tcp", "udp"} {
++				t.Run(op+"_"+order+"_"+network, func(t *testing.T) {
++					r := &dcResolver{conns: map[string]int{}, answerFor: func(string) netip.Addr { return shared.Addr() }}
++					e := settleExitsEngine(t, r)
++					ctx, cancel := context.WithCancel(context.Background())
++					defer cancel()
++					last, first := order[0], order[1]
++					// Resolve last, then first: the address follows first until last is asked again.
++					for i, who := range []byte{last, first} {
++						if _, err := e.ExchangeDNS(ctx, dcQuery(uint16(i+1), names[who], 1)); err != nil {
++							t.Fatal(err)
++						}
++					}
++					e.answers.mu.Lock()
++					done := make(chan error, 1)
++					go func() {
++						_, err := e.ExchangeDNS(ctx, dcQuery(3, names[last], 1))
++						done <- err
++					}()
++					until := time.Now().Add(time.Second)
++					for e.DNSCounters().Queries < 3 {
++						if time.Now().After(until) {
++							e.answers.mu.Unlock()
++							t.Fatal("the repeat never reached the cache")
++						}
++						time.Sleep(time.Millisecond)
++					}
++					switch op {
++					case "switch":
++						_ = e.UpdateNetwork("2/CELLULAR/rmnet0", true)
++					case "close":
++						_ = e.Close()
++					case "cancel":
++						cancel()
++					}
++					e.answers.mu.Unlock()
++					var err error
++					select {
++					case err = <-done:
++					case <-time.After(2 * time.Second):
++						t.Fatal("the cache read did not return")
++					}
++					expect := first // a refused hit re-binds nothing
++					if op == "control" {
++						if err != nil {
++							t.Fatalf("live repeat: %v", err)
++						}
++						expect = last
++					} else if err == nil {
++						t.Fatalf("a remembered answer was delivered after %s", op)
++					}
++					if op == "close" {
++						return
++					}
++					exit := map[byte]string{'A': "A", 'B': "B"}[expect]
++					before, directBefore := r.count(exit), r.count("direct")
++					c, err := e.DialFlow(context.Background(), network, shared, "")
++					if err != nil {
++						t.Fatal(err)
++					}
++					_ = c.Close()
++					if r.count(exit) != before+1 || r.count("direct") != directBefore {
++						t.Fatalf("an address-only flow left through the wrong exit, want %s", exit)
++					}
++				})
++			}
++		}
++	}
++}
++
++func TestStaleCacheCallersLeaveTheNewGenerationAlone(t *testing.T) {
++	now := time.Unix(1_800_000_000, 0)
++	proxy := policy.Route{Action: policy.Proxy}
++	q := dcQuery(1, "www.example.test", 1)
++	key := dnsCacheKey(q, proxy, false)
++	oldReply := dcReply(q, 0, false, dcRecord(1, 300, []byte{198, 51, 100, 1}))
++	newReply := dcReply(q, 0, false, dcRecord(1, 300, []byte{198, 51, 100, 2}))
++	var c dnsAnswerCache
++	c.put(key, 5, oldReply, now)
++	c.put(key, 6, newReply, now.Add(time.Second))
++	// A read that waited across the change finds nothing and removes nothing.
++	if c.get(key, 5, q, now.Add(2*time.Second)) != nil || c.size() != 1 {
++		t.Fatal("a stale read was served or removed the new entry")
++	}
++	// A write that waited across the change neither overwrites nor evicts.
++	c.put(key, 5, oldReply, now.Add(2*time.Second))
++	if got := c.get(key, 6, q, now.Add(2*time.Second)); got == nil || got[len(got)-1] != 2 {
++		t.Fatal("a stale write replaced the new generation's answer")
++	}
++	var full dnsAnswerCache
++	for i := 0; i < maxCachedAnswers; i++ {
++		qi := dcQuery(1, fmt.Sprintf("n%d.example.test", i), 1)
++		full.put(dnsCacheKey(qi, proxy, false), 6, dcReply(qi, 0, false, dcRecord(1, 300, []byte{198, 51, 100, 7})), now)
++	}
++	stale := dcQuery(1, "stale.example.test", 1)
++	full.put(dnsCacheKey(stale, proxy, false), 5, dcReply(stale, 0, false, dcRecord(1, 300, []byte{198, 51, 100, 8})), now)
++	first := dcQuery(1, "n0.example.test", 1)
++	if full.size() != maxCachedAnswers || full.get(dnsCacheKey(first, proxy, false), 6, first, now) == nil {
++		t.Fatal("a stale writer evicted a new entry")
++	}
++}
++
++func TestLateDeliveryDoesNotReviveAnAnswer(t *testing.T) {
++	now := time.Unix(1_800_000_000, 0)
++	q := dcQuery(1, "www.example.test", 1)
++	key := dnsCacheKey(q, policy.Route{Action: policy.Proxy}, false)
++	var c dnsAnswerCache
++	// Four seconds to live, settled three seconds ago, written only now: one second is left, never four.
++	c.putSettled(key, 1, dcReply(q, 0, false, dcRecord(1, 4, []byte{198, 51, 100, 7})), false, "", now.Add(-3*time.Second))
++	if c.get(key, 1, q, now) == nil {
++		t.Fatal("a live answer was not kept")
++	}
++	if c.get(key, 1, q, now.Add(time.Second)) != nil || c.size() != 0 {
++		t.Fatal("a late write revived an answer past its lifetime")
++	}
++}
++
++func TestBatchWritesTheCacheOnce(t *testing.T) {
++	r := &dcResolver{conns: map[string]int{}, answerFor: func(string) netip.Addr { return netip.MustParseAddr("198.51.100.7") }}
++	e := dcEngine(t, r)
++	ctx := context.Background()
++	for round, clients := range []int{1, 8, 32, 100} {
++		name := fmt.Sprintf("round%d.example.test", round)
++		before := e.DNSCounters()
++		r.hold = make(chan struct{})
++		var wg sync.WaitGroup
++		for i := 0; i < clients; i++ {
++			wg.Add(1)
++			go func(i int) {
++				defer wg.Done()
++				if _, err := e.ExchangeDNS(ctx, dcQuery(uint16(i+1), name, 1)); err != nil {
++					t.Errorf("client %d: %v", i, err)
++				}
++			}(i)
++		}
++		until := time.Now().Add(3 * time.Second)
++		for e.DNSCounters().Queries < before.Queries+uint64(clients) {
++			if time.Now().After(until) {
++				t.Fatal("clients did not arrive")
++			}
++			time.Sleep(time.Millisecond)
++		}
++		time.Sleep(20 * time.Millisecond)
++		close(r.hold)
++		wg.Wait()
++		r.hold = nil
++		after := e.DNSCounters()
++		if after.Upstream != before.Upstream+1 || after.Stored != before.Stored+1 {
++			t.Fatalf("%d clients: %d resolver connections, %d cache writes", clients,
++				after.Upstream-before.Upstream, after.Stored-before.Stored)
++		}
++	}
++	before := e.DNSCounters()
++	for i := 0; i < 128; i++ {
++		if _, err := e.ExchangeDNS(ctx, dcQuery(uint16(1000+i), fmt.Sprintf("round%d.example.test", i%4), 1)); err != nil {
++			t.Fatal(err)
++		}
++	}
++	after := e.DNSCounters()
++	if after.Upstream != before.Upstream || after.Cached != before.Cached+128 || after.Stored != before.Stored ||
++		e.Stats().Active != 0 || e.Stats().Pending != 0 {
++		t.Fatalf("128 repeats: %+v -> %+v, %+v", before, after, e.Stats())
++	}
++}
+diff --git a/core/mini-box/dns.go b/core/mini-box/dns.go
+index 039b749..82de18b 100644
+--- a/core/mini-box/dns.go
++++ b/core/mini-box/dns.go
+@@ -54,23 +54,41 @@ func (e *Engine) ExchangeDNS(ctx context.Context, query []byte) ([]byte, error)
+ 	// Only a name no rule lists can be a domestic site missing from the name list.
+ 	requery := unlisted && action == policy.Proxy && e.requeryDomestic
+ 	e.dnsQueries.Add(1)
+-	// A repeat within the answer's lifetime, on this network and this route, opens no connection at all.
++	// A repeat within the answer's lifetime, on this network and this route, opens no connection at all. It is
++	// delivered only as a fresh answer would be (settleCached): while this request and network generation are
++	// live, re-binding its addresses to the exit it was resolved through.
+ 	key := dnsCacheKey(query, route, requery)
+-	if reply := e.answers.get(key, s.Generation, query, time.Now()); reply != nil {
+-		e.dnsCached.Add(1)
+-		return reply, nil
++	// Times are read where they matter, never carried from here: the cache judges an entry when it holds its
++	// lock, settleCached when it commits and delivers (a reader may wait or be suspended in between).
++	if hit, _, ok := e.answers.lookup(key, s.Generation, time.Now); ok {
++		reply, live, err := e.settleCached(ctx, query, hit, s.Generation, time.Now)
++		if err != nil {
++			return nil, err
++		}
++		if live {
++			e.dnsCached.Add(1)
++			return reply, nil
++		}
++		// It expired before it could be delivered: resolved afresh below, like any other miss.
+ 	}
+-	reply, err := e.batchDNS(ctx, query, s.Generation, func(shared context.Context, packet []byte) ([]byte, error) {
++	return e.batchDNS(ctx, query, s.Generation, func(shared context.Context, packet []byte) ([]byte, error) {
++		var answer []byte
++		var err error
++		keep := action == policy.Proxy && e.trackDNS
+ 		if requery {
+-			return e.resolveUnlisted(shared, packet, s.Generation)
++			answer, keep, err = e.resolveUnlistedKept(shared, packet, s.Generation)
++		} else {
++			answer, err = e.resolveRoute(shared, packet, s.Generation, route, resolver, exchange)
++		}
++		if err == nil {
++			// Once per shared exchange, stamped with when it was settled: however many waiters share it and
++			// however late one of them is handed the answer, it is written once and its lifetime is not
++			// restarted. A settle on an older generation already failed; one overtaken since is refused by
++			// the cache.
++			e.answers.putSettled(key, s.Generation, answer, keep, route.Outbound, time.Now())
+ 		}
+-		return e.resolveRoute(shared, packet, s.Generation, route, resolver, exchange)
++		return answer, err
+ 	})
+-	if err == nil {
+-		// A late answer from an older network never got here: settle refused it.
+-		e.answers.put(key, s.Generation, reply, time.Now())
+-	}
+-	return reply, err
+ }
+ 
+ // A domestic re-query gets at most this long; the node's answer is used when it runs out.
+@@ -92,17 +110,27 @@ func (e *Engine) resolveRoute(ctx context.Context, query []byte, epoch uint64, r
+ // eligible for the domestic optimisation. A mixed remote answer never triggers
+ // a second query. Preserve the proxy guard for ambiguous, unlisted answers.
+ func (e *Engine) resolveUnlisted(ctx context.Context, query []byte, epoch uint64) ([]byte, error) {
++	reply, _, err := e.resolveUnlistedKept(ctx, query, epoch)
++	return reply, err
++}
++
++// resolveUnlistedKept is resolveUnlisted that also reports whether the delivered answer's addresses were kept
++// as proxied routes, so a remembered copy is settled the same way.
++func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch uint64) ([]byte, bool, error) {
+ 	remote, err := e.exchangeVia(ctx, query, epoch, policy.Proxy, e.proxyDNS, dnswire.ExchangeTCP)
+ 	if err != nil || !e.domesticAnswer(remote) {
+-		return e.settle(ctx, remote, err, epoch, e.trackDNS)
++		reply, err := e.settle(ctx, remote, err, epoch, e.trackDNS)
++		return reply, e.trackDNS, err
+ 	}
+ 	requeryCtx, cancel := context.WithTimeout(ctx, domesticRequeryTimeout)
+ 	direct, err := e.exchangeVia(requeryCtx, query, epoch, policy.Direct, e.directDNS, dnswire.Exchange)
+ 	cancel()
+ 	if err == nil && e.domesticAnswer(direct) {
+-		return e.settle(ctx, direct, nil, epoch, false)
++		reply, err := e.settle(ctx, direct, nil, epoch, false)
++		return reply, false, err
+ 	}
+-	return e.settle(ctx, remote, nil, epoch, false)
++	reply, err := e.settle(ctx, remote, nil, epoch, false)
++	return reply, false, err
+ }
+ 
+ // This path is enabled only for transport-independent plans. A listed
+@@ -149,35 +177,88 @@ func (e *Engine) settle(ctx context.Context, reply []byte, err error, epoch uint
+ 	return e.settleExit(ctx, reply, err, epoch, keep, "")
+ }
+ 
+-// settleExit is settle with the exit ("" the primary node) the kept addresses belong to.
+-func (e *Engine) settleExit(ctx context.Context, reply []byte, err error, epoch uint64, keep bool, exit string) ([]byte, error) {
+-	// Process a shared reply once, before any waiter is allowed to use it.
+-	var records map[netip.Addr]uint32
+-	var release []netip.Addr
+-	if err == nil && keep {
+-		records = make(map[netip.Addr]uint32)
+-		collectAnswerAddrs(reply, records)
+-		// A public address can otherwise fall through to either direct or
+-		// the primary proxy. Only a secondary needs a slot in the latter
+-		// case. A newer primary answer releases any previous assignment.
+-		if e.transportIndependent {
+-			for ip := range records {
+-				if !ip.IsPrivate() && ip.IsGlobalUnicast() {
+-					route, fallback := e.table.DecideRoute("", ip, "tcp", 443)
+-					if route.Action == policy.Direct {
++// keptAddresses is what settling reply changes in the address memory: the addresses kept for exit (left in
++// records) and those a primary-node answer releases from another exit (appended to release, returned). Nothing
++// unless keep. Shared by fresh answers (settleExit) and remembered ones (settleCached), so a cache hit settles
++// exactly as the resolution it repeats. Both buffers are the caller's own, per call: an empty map that does not
++// outlive the call and a small array that append outgrows like any slice when an answer has more addresses. No
++// buffer is shared between calls.
++func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map[netip.Addr]uint32, release []netip.Addr) []netip.Addr {
++	if !keep {
++		return nil
++	}
++	collectAnswerAddrs(reply, records)
++	// A public address can otherwise fall through to either direct or
++	// the primary proxy. Only a secondary needs a slot in the latter
++	// case. A newer primary answer releases any previous assignment.
++	if e.transportIndependent {
++		for ip := range records {
++			if !ip.IsPrivate() && ip.IsGlobalUnicast() {
++				route, fallback := e.table.DecideRoute("", ip, "tcp", 443)
++				if route.Action == policy.Direct {
++					continue
++				}
++				if e.namedExits && fallback && route.Action == policy.Proxy {
++					if exit != "" {
+ 						continue
+ 					}
+-					if e.namedExits && fallback && route.Action == policy.Proxy {
+-						if exit != "" {
+-							continue
+-						}
+-						release = append(release, ip)
+-					}
++					release = append(release, ip)
+ 				}
+-				delete(records, ip)
+ 			}
++			delete(records, ip)
+ 		}
+ 	}
++	return release
++}
++
++// settleCached hands out a remembered answer the way settleExit hands out a fresh one, checked under the same
++// locks after the cache was read: not once the engine is closed, the network generation has changed or the
++// request was cancelled (whatever happened while it waited for the cache). The address memory is settled again
++// as the resolution it repeats settled it (kept for the exit it was resolved through, or released by a
++// primary-node answer): the last valid resolution decides an address-only flow, as on a fresh lookup. Each
++// address keeps no more than the lifetime the original answer gave it, and the table admits all or none.
++// The time is read here, once these locks are held: it decides whether the answer is still live (false: it
++// expired on the way, nothing changed, the caller resolves afresh), what lifetime the copy carries, and what
++// the address memory keeps.
++func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswer, epoch uint64, clock func() time.Time) ([]byte, bool, error) {
++	records := make(map[netip.Addr]uint32)
++	var local [4]netip.Addr
++	release := e.keptAddresses(hit.reply, hit.keep, hit.exit, records, local[:0])
++	if len(records) != 0 || len(release) > 0 {
++		e.routes.mu.Lock()
++		defer e.routes.mu.Unlock()
++	}
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	switch {
++	case e.state.Closed:
++		return nil, false, ErrClosed
++	case e.state.Generation != epoch:
++		return nil, false, ErrChanged
++	case ctx.Err() != nil:
++		return nil, false, ctx.Err()
++	}
++	now := clock()
++	if !now.Before(hit.expires) {
++		return nil, false, nil
++	}
++	if len(records) != 0 && !e.routes.storeExitLockedFrom(records, hit.exit, hit.stored, now) {
++		// A partial answer would let unnamed flows use the direct fallback.
++		return nil, false, ErrRouteLimit
++	}
++	for _, ip := range release {
++		delete(e.routes.until, ip)
++		delete(e.routes.exits, ip)
++	}
++	return agedAnswer(hit.reply, query, answerAge(hit, now)), true, nil
++}
++
++// settleExit is settle with the exit ("" the primary node) the kept addresses belong to.
++func (e *Engine) settleExit(ctx context.Context, reply []byte, err error, epoch uint64, keep bool, exit string) ([]byte, error) {
++	// Process a shared reply once, before any waiter is allowed to use it.
++	records := make(map[netip.Addr]uint32)
++	var local [4]netip.Addr
++	release := e.keptAddresses(reply, err == nil && keep, exit, records, local[:0])
+ 	if len(records) != 0 || len(release) > 0 {
+ 		// Lock routes first so a busy route lookup cannot stall a handover.
+ 		e.routes.mu.Lock()
+diff --git a/core/mini-box/dns_cache.go b/core/mini-box/dns_cache.go
+index 49c8bf0..8734eea 100644
+--- a/core/mini-box/dns_cache.go
++++ b/core/mini-box/dns_cache.go
+@@ -5,6 +5,7 @@ import (
+ 	"math"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"linkflow.local/mini-box/policy"
+@@ -25,28 +26,52 @@ const (
+ 	maxCachedAnswerTTL  = minProxiedTTL
+ )
+ 
+-// DNSCounters counts an engine's DNS work since it opened: queries asked, those answered from memory, and the
++// DNSCounters counts an engine's DNS work since it opened: queries asked, those answered from memory, the
+ // resolver connections opened for the rest (each a TCP connection or UDP socket, and through the node also a
+-// TLS handshake). Concurrent identical queries that shared one exchange are Queries - Cached - Upstream when
+-// each exchange needed one connection.
++// TLS handshake), and the answers written to memory (once per shared exchange, never once per waiter).
++// Concurrent identical queries that shared one exchange are Queries - Cached - Upstream when each exchange
++// needed one connection.
+ type DNSCounters struct {
+-	Queries, Cached, Upstream uint64
++	Queries, Cached, Upstream, Stored uint64
+ }
+ 
+ func (e *Engine) DNSCounters() DNSCounters {
+-	return DNSCounters{Queries: e.dnsQueries.Load(), Cached: e.dnsCached.Load(), Upstream: e.dnsUpstream.Load()}
++	return DNSCounters{Queries: e.dnsQueries.Load(), Cached: e.dnsCached.Load(), Upstream: e.dnsUpstream.Load(),
++		Stored: e.answers.stored.Load()}
+ }
+ 
+ type cachedAnswer struct {
+ 	reply           []byte
+ 	generation      uint64
+ 	stored, expires time.Time
++	// How the answer was settled when it was resolved: whether its addresses were kept as proxied routes,
++	// and for which exit ("" the primary node). A hit settles them again the same way (settleCached).
++	keep bool
++	exit string
+ }
+ 
+-// dnsAnswerCache is usable as its zero value.
++// dnsAnswerCache is usable as its zero value. gen is the newest network generation any caller has used:
++// entries of older generations are dropped as soon as a newer one is seen, and a caller still on an older
++// generation (a read or write delayed across a network change, even one waiting for this lock) is refused
++// without touching anything: it can neither read, delete nor overwrite what the newer generation stored.
+ type dnsAnswerCache struct {
+ 	mu      sync.Mutex
+ 	entries map[string]cachedAnswer
++	gen     uint64
++	stored  atomic.Uint64
++}
++
++// currentLocked admits a caller on generation: false for an older one; a newer one first drops every entry,
++// which all belong to older generations.
++func (c *dnsAnswerCache) currentLocked(generation uint64) bool {
++	if generation < c.gen {
++		return false
++	}
++	if generation > c.gen {
++		c.gen = generation
++		clear(c.entries)
++	}
++	return true
+ }
+ 
+ // dnsCacheKey identifies what an answer may be reused for: the route, whether the domestic re-query applied,
+@@ -143,38 +168,75 @@ func agedAnswer(reply, query []byte, elapsed uint32) []byte {
+ 	return out
+ }
+ 
+-func (c *dnsAnswerCache) get(key string, generation uint64, query []byte, now time.Time) []byte {
++// lookup returns the live entry for key on generation, judged at the time clock gives once this lock is held
++// (not when the caller started: a reader may have waited for the lock or been suspended), and that time.
++// Only an entry that has expired by then is removed. A caller on an older generation finds nothing and
++// removes nothing, and an entry stored after the caller's clock reading (another request refreshed it
++// meanwhile) is live, never deleted.
++func (c *dnsAnswerCache) lookup(key string, generation uint64, clock func() time.Time) (cachedAnswer, time.Time, bool) {
+ 	if key == "" {
+-		return nil
++		return cachedAnswer{}, time.Time{}, false
+ 	}
+ 	c.mu.Lock()
+ 	defer c.mu.Unlock()
++	now := clock()
++	if !c.currentLocked(generation) {
++		return cachedAnswer{}, now, false
++	}
+ 	a, ok := c.entries[key]
+-	if !ok {
+-		return nil
++	if !ok || a.generation != generation {
++		return cachedAnswer{}, now, false
+ 	}
+-	if a.generation != generation || !now.Before(a.expires) || now.Before(a.stored) {
++	if !now.Before(a.expires) {
+ 		delete(c.entries, key)
++		return cachedAnswer{}, now, false
++	}
++	return a, now, true
++}
++
++// answerAge is how long ago a was stored, at now; never negative.
++func answerAge(a cachedAnswer, now time.Time) uint32 {
++	if now.Before(a.stored) {
++		return 0
++	}
++	return uint32(now.Sub(a.stored) / time.Second)
++}
++
++// get is lookup at a fixed time, with the served copy (the query's ID and the remaining lifetimes).
++func (c *dnsAnswerCache) get(key string, generation uint64, query []byte, now time.Time) []byte {
++	a, at, ok := c.lookup(key, generation, func() time.Time { return now })
++	if !ok {
+ 		return nil
+ 	}
+-	return agedAnswer(a.reply, query, uint32(now.Sub(a.stored)/time.Second))
++	return agedAnswer(a.reply, query, answerAge(a, at))
+ }
+ 
++// put is putSettled for an answer whose addresses were not kept.
+ func (c *dnsAnswerCache) put(key string, generation uint64, reply []byte, now time.Time) {
++	c.putSettled(key, generation, reply, false, "", now)
++}
++
++// putSettled stores reply as settled at now (when it was received, never when a slow waiter got it: a late
++// write cannot restart a lifetime), with how it was settled. A write on an older generation is refused: it
++// can neither overwrite nor evict what a newer generation stored.
++func (c *dnsAnswerCache) putSettled(key string, generation uint64, reply []byte, keep bool, exit string, now time.Time) {
+ 	life := answerLifetime(reply)
+ 	if key == "" || life <= 0 {
+ 		return
+ 	}
+ 	c.mu.Lock()
+ 	defer c.mu.Unlock()
++	if !c.currentLocked(generation) {
++		return
++	}
+ 	if c.entries == nil {
+ 		c.entries = make(map[string]cachedAnswer)
+ 	}
+ 	if _, known := c.entries[key]; !known && len(c.entries) >= maxCachedAnswers {
+-		// Full: drop what expired or belongs to an older network; if nothing did, the entry expiring first.
++		// Full: drop what expired; if nothing did, the entry expiring first.
+ 		oldest, oldestAt := "", time.Time{}
+ 		for k, a := range c.entries {
+-			if a.generation != generation || !now.Before(a.expires) {
++			if !now.Before(a.expires) {
+ 				delete(c.entries, k)
+ 			} else if oldest == "" || a.expires.Before(oldestAt) {
+ 				oldest, oldestAt = k, a.expires
+@@ -184,7 +246,9 @@ func (c *dnsAnswerCache) put(key string, generation uint64, reply []byte, now ti
+ 			delete(c.entries, oldest)
+ 		}
+ 	}
+-	c.entries[key] = cachedAnswer{reply: append([]byte(nil), reply...), generation: generation, stored: now, expires: now.Add(life)}
++	c.entries[key] = cachedAnswer{reply: append([]byte(nil), reply...), generation: generation, stored: now,
++		expires: now.Add(life), keep: keep, exit: exit}
++	c.stored.Add(1)
+ }
+ 
+ func (c *dnsAnswerCache) size() int {
+diff --git a/core/mini-box/dns_power_test.go b/core/mini-box/dns_power_test.go
+new file mode 100644
+index 0000000..f3194f2
+--- /dev/null
++++ b/core/mini-box/dns_power_test.go
+@@ -0,0 +1,175 @@
++package minibox
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net/netip"
++	"os"
++	"strings"
++	"testing"
++	"time"
++)
++
++// Power and recovery around the DNS answer cache (12-21 17:45 task, item 4). The cache and the engine do
++// nothing on their own: no timer, no goroutine, no reconnect, no refresh. Offline, a query or flow fails at
++// once, without reading the cache or opening anything. When the network returns nothing is resolved until
++// something asks; the first answer is fetched afresh (the old network's are never served) and its repeats
++// come from memory again. What the old network left is reclaimed by that first use or by the change itself,
++// never by a sweep. Synthetic names and addresses on in-memory pipes (dcResolver); no device, real network or
++// timing claim.
++
++func powerResolver() *dcResolver {
++	return &dcResolver{conns: map[string]int{}, answerFor: func(string) netip.Addr { return netip.MustParseAddr("198.51.100.7") }}
++}
++
++func (r *dcResolver) total() int {
++	return r.count("A") + r.count("B") + r.count("direct")
++}
++
++func TestOfflineQueriesAndFlowsOpenNothing(t *testing.T) {
++	r := powerResolver()
++	e := dcEngine(t, r)
++	ctx := context.Background()
++	for i := 0; i < 3; i++ {
++		if _, err := e.ExchangeDNS(ctx, dcQuery(uint16(1+i), fmt.Sprintf("warm%d.example.test", i), 1)); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if err := e.UpdateNetwork("1/WIFI/wlan0", false); err != nil {
++		t.Fatal(err)
++	}
++	before, dials := e.DNSCounters(), r.total()
++	for i := 0; i < 100; i++ {
++		// A remembered name, an unknown one and another exit's alike: no cache read, no resolver, no flow.
++		for _, name := range []string{"warm0.example.test", "cold.example.test", "www.youtube.com"} {
++			if _, err := e.ExchangeDNS(ctx, dcQuery(uint16(100+i), name, 1)); !errors.Is(err, ErrOffline) {
++				t.Fatalf("%s offline: %v", name, err)
++			}
++		}
++		if c, err := e.DialFlow(ctx, "tcp", netip.MustParseAddrPort("198.51.100.7:443"), ""); !errors.Is(err, ErrOffline) {
++			if c != nil {
++				_ = c.Close()
++			}
++			t.Fatalf("a flow offline: %v", err)
++		}
++	}
++	if got := e.DNSCounters(); got != before {
++		t.Fatalf("offline queries were counted or touched the cache: %+v -> %+v", before, got)
++	}
++	if got := r.total(); got != dials {
++		t.Fatalf("offline: %d connections opened", got-dials)
++	}
++	if s := e.Stats(); s.Active != 0 || s.Pending != 0 {
++		t.Fatalf("offline: %+v", s)
++	}
++}
++
++func TestNetworkReturnResolvesOnDemand(t *testing.T) {
++	r := powerResolver()
++	e := dcEngine(t, r)
++	ctx := context.Background()
++	names := []string{"a.example.test", "b.example.test", "c.example.test", "d.example.test"}
++	for i, name := range names {
++		if _, err := e.ExchangeDNS(ctx, dcQuery(uint16(1+i), name, 1)); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if e.answers.size() != len(names) || r.count("A") != len(names) {
++		t.Fatalf("%d answers kept, %d connections", e.answers.size(), r.count("A"))
++	}
++	if err := e.UpdateNetwork("1/WIFI/wlan0", false); err != nil {
++		t.Fatal(err)
++	}
++	if err := e.UpdateNetwork("2/CELLULAR/rmnet0", true); err != nil {
++		t.Fatal(err)
++	}
++	// Back online: nothing is resolved, refreshed or dialed until something asks.
++	quiet := e.DNSCounters()
++	time.Sleep(30 * time.Millisecond)
++	if got := e.DNSCounters(); got != quiet || r.total() != len(names) {
++		t.Fatalf("the engine worked on its own after the network returned: %+v -> %+v, %d connections", quiet, got, r.total())
++	}
++	// The first query goes upstream once (the old network's answer is not served); its repeats do not.
++	for i := 0; i < 10; i++ {
++		if _, err := e.ExchangeDNS(ctx, dcQuery(uint16(100+i), names[0], 1)); err != nil {
++			t.Fatal(err)
++		}
++	}
++	got := e.DNSCounters()
++	if got.Upstream != quiet.Upstream+1 || got.Cached != quiet.Cached+9 || got.Stored != quiet.Stored+1 ||
++		r.count("A") != len(names)+1 {
++		t.Fatalf("after the network returned: %+v -> %+v, %d connections", quiet, got, r.count("A"))
++	}
++	// What the old network left was dropped by that first use, without a sweep.
++	if e.answers.size() != 1 {
++		t.Fatalf("%d answers kept, want only the new network's", e.answers.size())
++	}
++	if s := e.Stats(); s.Active != 0 || s.Pending != 0 {
++		t.Fatalf("%+v", s)
++	}
++}
++
++func TestAQueryInFlightIsReclaimedWithItsNetwork(t *testing.T) {
++	r := powerResolver()
++	e := dcEngine(t, r)
++	r.hold = make(chan struct{})
++	defer close(r.hold) // lets the synthetic resolver's goroutine end with the test
++	done := make(chan error, 1)
++	go func() {
++		_, err := e.ExchangeDNS(context.Background(), dcQuery(1, "slow.example.test", 1))
++		done <- err
++	}()
++	deadline := time.Now().Add(2 * time.Second)
++	for r.count("A") == 0 || e.Stats().Active == 0 {
++		if time.Now().After(deadline) {
++			t.Fatal("the query never reached the resolver")
++		}
++		time.Sleep(time.Millisecond)
++	}
++	before := e.DNSCounters()
++	if err := e.UpdateNetwork("1/WIFI/wlan0", false); err != nil {
++		t.Fatal(err)
++	}
++	select {
++	case err := <-done:
++		if err == nil {
++			t.Fatal("a query begun on the old network was answered")
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("the query in flight was not released by the change")
++	}
++	e.mu.Lock()
++	batches := len(e.dnsBatch)
++	e.mu.Unlock()
++	if got := e.DNSCounters(); got.Stored != before.Stored || e.answers.size() != 0 {
++		t.Fatalf("the old network's query wrote the cache: %+v -> %+v", before, got)
++	}
++	if s := e.Stats(); s.Active != 0 || s.Pending != 0 || batches != 0 {
++		t.Fatalf("left behind: %+v, %d batches", s, batches)
++	}
++}
++
++// The cache is passive: it holds no timer and starts nothing. Expiry is judged when an entry is read, and the
++// table is swept only when a write finds it full.
++func TestDNSCacheRunsNothingByItself(t *testing.T) {
++	cache, err := os.ReadFile("dns_cache.go")
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, banned := range []string{"time.AfterFunc", "time.NewTimer", "time.NewTicker", "time.Tick(", "time.Sleep", "go func"} {
++		if strings.Contains(string(cache), banned) {
++			t.Errorf("dns_cache.go uses %s", banned)
++		}
++	}
++	// Nor do the query paths around it poll: their only timer is the domestic re-query's bounded timeout.
++	dns, err := os.ReadFile("dns.go")
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, banned := range []string{"time.NewTicker", "time.Tick(", "time.Sleep", "go func"} {
++		if strings.Contains(string(dns), banned) {
++			t.Errorf("dns.go uses %s", banned)
++		}
++	}
++}
+diff --git a/core/mini-box/exits_repeat_test.go b/core/mini-box/exits_repeat_test.go
+new file mode 100644
+index 0000000..77da278
+--- /dev/null
++++ b/core/mini-box/exits_repeat_test.go
+@@ -0,0 +1,128 @@
++package minibox_test
++
++import (
++	"context"
++	"net/netip"
++	"strings"
++	"sync"
++	"testing"
++
++	minibox "linkflow.local/mini-box"
++)
++
++// One address, two services on two exits (exits_test.go: www.google.com through the primary node A,
++// rr1.googlevideo.com through proxy-x1, node B). A flow that names nothing follows the last valid resolution
++// of the address, whether the resolver or the DNS cache answered it: a repeat re-binds the address to its own
++// exit (a primary-node answer takes it back from B), exactly as a fresh lookup would. Synthetic names and
++// addresses; in-memory pipes only.
++
++var repeatNames = map[byte]string{'A': "www.google.com", 'B': "rr1.googlevideo.com"}
++
++// repeatEngine is exitsEngine where both names resolve to addr, with dial: the exit one address-only flow
++// left through ("" when it failed or left through more than one).
++func repeatEngine(t *testing.T, addr netip.Addr) (*minibox.Engine, func(network string, dst netip.AddrPort) string) {
++	t.Helper()
++	r := newExitsRecorder()
++	for _, name := range repeatNames {
++		r.answers[name] = addr
++	}
++	e := exitsEngine(t, r, nil)
++	dial := func(network string, dst netip.AddrPort) string {
++		before := map[string]int{"A": len(r.seen("A")), "B": len(r.seen("B")), "direct": len(r.seen("direct"))}
++		c, err := e.DialFlow(context.Background(), network, dst, "")
++		if err != nil {
++			t.Fatalf("%s %s: %v", network, dst, err)
++		}
++		_ = c.Close()
++		used := ""
++		for exit, n := range before {
++			if len(r.seen(exit)) == n+1 {
++				if used != "" {
++					return ""
++				}
++				used = exit
++			}
++		}
++		return used
++	}
++	return e, dial
++}
++
++func TestRepeatedResolutionsRebindASharedAddress(t *testing.T) {
++	dest := netip.MustParseAddrPort("203.0.113.72:443")
++	for _, order := range []string{"ABA", "BAB", "AAA", "BBB", "AB", "BA", "ABAB", "BABA"} {
++		for _, network := range []string{"tcp", "udp"} {
++			t.Run(order+"_"+network, func(t *testing.T) {
++				distinct := uint64(0)
++				for _, who := range "AB" {
++					if strings.ContainsRune(order, who) {
++						distinct++
++					}
++				}
++				for round := 0; round < 10; round++ {
++					e, dial := repeatEngine(t, dest.Addr())
++					for i := range len(order) {
++						if _, err := e.ExchangeDNS(context.Background(), exitsQuery(uint16(1+i), repeatNames[order[i]])); err != nil {
++							t.Fatal(err)
++						}
++					}
++					// Every repeat was answered from memory: no resolver connection beyond one per name.
++					if c := e.DNSCounters(); c.Upstream != distinct || c.Cached != uint64(len(order))-distinct {
++						t.Fatalf("round %d: %+v", round, c)
++					}
++					want := string(order[len(order)-1])
++					if got := dial(network, dest); got != want {
++						t.Fatalf("round %d: the last resolution was %s, the flow left through %q", round, want, got)
++					}
++					if s := e.Stats(); s.Active != 0 || s.Pending != 0 {
++						t.Fatalf("round %d: %+v", round, s)
++					}
++				}
++			})
++		}
++	}
++}
++
++// Without a name, two services resolved to one shared address at the same moment cannot be told apart: the
++// answer that settles last decides, both transports then follow it, and the flow never goes direct. Which one
++// wins is not specified; that it is one of the two proxy exits, the same for TCP and UDP, is.
++func TestConcurrentResolutionsOfASharedAddressPickOneProxyExit(t *testing.T) {
++	dest := netip.MustParseAddrPort("203.0.113.73:443")
++	for round := 0; round < 20; round++ {
++		e, dial := repeatEngine(t, dest.Addr())
++		var wg sync.WaitGroup
++		for i, who := range []byte{'A', 'B'} {
++			wg.Add(1)
++			go func(id uint16, name string) {
++				defer wg.Done()
++				if _, err := e.ExchangeDNS(context.Background(), exitsQuery(id, name)); err != nil {
++					t.Error(err)
++				}
++			}(uint16(round*2+i+1), repeatNames[who])
++		}
++		wg.Wait()
++		tcp, udp := dial("tcp", dest), dial("udp", dest)
++		if (tcp != "A" && tcp != "B") || tcp != udp {
++			t.Fatalf("round %d: tcp left through %q, udp through %q", round, tcp, udp)
++		}
++	}
++}
++
++// A local answer is never bound to a proxy exit, fresh or repeated from the cache: the flow stays direct.
++func TestRepeatedLocalAnswersStayLocal(t *testing.T) {
++	local := netip.MustParseAddrPort("192.168.1.20:443")
++	e, dial := repeatEngine(t, local.Addr())
++	for i := 0; i < 3; i++ {
++		if _, err := e.ExchangeDNS(context.Background(), exitsQuery(uint16(1+i), repeatNames['B'])); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if c := e.DNSCounters(); c.Upstream != 1 || c.Cached != 2 {
++		t.Fatalf("%+v", c)
++	}
++	for _, network := range []string{"tcp", "udp"} {
++		if got := dial(network, local); got != "direct" {
++			t.Fatalf("a local address left through %q over %s", got, network)
++		}
++	}
++}
+diff --git a/core/mini-box/route.go b/core/mini-box/route.go
+index ba915fe..239901a 100644
+--- a/core/mini-box/route.go
++++ b/core/mini-box/route.go
+@@ -144,7 +144,14 @@ type addrRoutes struct {
+ 
+ // storeExitLocked is storeLocked for the answer of a name routed through exit ("" the primary node).
+ func (r *addrRoutes) storeExitLocked(records map[netip.Addr]uint32, exit string, now time.Time) bool {
+-	if !r.storeLocked(records, now) {
++	return r.storeExitLockedFrom(records, exit, now, now)
++}
++
++// storeExitLockedFrom is storeExitLocked for an answer received at answered: each address keeps what that
++// answer gave it, counted from then, so serving the answer again later (a cache hit) re-binds the exit
++// without extending any lifetime. now is the present, for expiry and sweeping.
++func (r *addrRoutes) storeExitLockedFrom(records map[netip.Addr]uint32, exit string, answered, now time.Time) bool {
++	if !r.storeLockedFrom(records, answered, now) {
+ 		return false
+ 	}
+ 	for a := range records {
+@@ -179,9 +186,20 @@ func (r *addrRoutes) proxiedExit(a netip.Addr, now time.Time) (string, bool) {
+ // storeLocked admits all distinct addresses or none. A full table of live
+ // entries must not trigger a 16K scan on every DNS answer.
+ func (r *addrRoutes) storeLocked(records map[netip.Addr]uint32, now time.Time) bool {
++	return r.storeLockedFrom(records, now, now)
++}
++
++// storeLockedFrom is storeLocked with each lifetime counted from answered (when the answer was received)
++// rather than from now. An address whose lifetime has already run out is not stored.
++func (r *addrRoutes) storeLockedFrom(records map[netip.Addr]uint32, answered, now time.Time) bool {
+ 	if len(records) == 0 {
+ 		return true
+ 	}
++	for a, ttl := range records {
++		if !now.Before(answered.Add(min(max(time.Duration(ttl)*time.Second, minProxiedTTL), maxProxiedTTL))) {
++			delete(records, a)
++		}
++	}
+ 	if len(r.until)+len(records) > maxProxiedAddrs {
+ 		if !now.Before(r.earliest) {
+ 			r.earliest = time.Time{}
+@@ -209,7 +227,7 @@ func (r *addrRoutes) storeLocked(records map[netip.Addr]uint32, now time.Time) b
+ 	}
+ 	for a, ttl := range records {
+ 		keep := min(max(time.Duration(ttl)*time.Second, minProxiedTTL), maxProxiedTTL)
+-		if expiry := now.Add(keep); expiry.After(r.until[a]) {
++		if expiry := answered.Add(keep); expiry.After(r.until[a]) {
+ 			r.until[a] = expiry
+ 			if r.earliest.IsZero() || expiry.Before(r.earliest) {
+ 				r.earliest = expiry
+diff --git a/core/mini-box/route_matrix_test.go b/core/mini-box/route_matrix_test.go
+index a5168dc..b406287 100644
+--- a/core/mini-box/route_matrix_test.go
++++ b/core/mini-box/route_matrix_test.go
+@@ -81,9 +81,24 @@ func TestRouteGuardSharedCapacity(t *testing.T) {
+ 			t.Error("missing retained address")
+ 		}
+ 	}
+-	// A known answer can be refreshed without evicting anything.
++	// A known answer can be refreshed without evicting anything: within its lifetime from memory (every
++	// client answered, no resolver call, the full table re-bound in place), and once it has expired from the
++	// resolver again.
++	for i := range count {
++		q := testQuery()
++		q[1] = byte(i + 1)
++		packet, err := e.ExchangeDNS(context.Background(), q)
++		if err != nil || len(packet) < 2 || packet[1] != byte(i+1) {
++			t.Fatalf("remembered reply %d: %v", i, err)
++		}
++	}
++	if calls.Load() != 2 || e.DNSCounters().Cached != count || len(e.routes.until) != maxProxiedAddrs ||
++		e.Stats().Pending != 0 || e.Stats().Active != 0 {
++		t.Error("cache hits on a full table did DNS work or changed the table")
++	}
++	expireAnswers(e)
+ 	run(false)
+-	if calls.Load() != 3 || e.Stats().Pending != 0 || e.Stats().Active != 0 {
++	if calls.Load() != 3 || len(e.routes.until) != maxProxiedAddrs || e.Stats().Pending != 0 || e.Stats().Active != 0 {
+ 		t.Error("unexpected extra DNS work")
+ 	}
+ }
+diff --git a/tests/stage2/mini_box_switch.test.mjs b/tests/stage2/mini_box_switch.test.mjs
+index b1c5dc5..cb6a853 100644
+--- a/tests/stage2/mini_box_switch.test.mjs
++++ b/tests/stage2/mini_box_switch.test.mjs
+@@ -196,7 +196,41 @@ test('a real three-app smart scope and a service on the primary reach native pre
+   assert.ok(h.checked[0].routing.rules.some(rule=>rule.action==='proxy' && rule.suffixes?.includes('youtube.com')));
+   assert.deepEqual(draft,original);
+ });
+-test('multi-exit and stale bindings cannot displace the live session or widen its scope',async()=>{
++// The node a service is bound to ('other'), as the vault would resolve it; null: it no longer resolves, in
++// the shape ProfileStore.resolveProfileForConnect gives a missing node (no profile, no saved record).
++function otherNode(changes={}) {
++  return {...node,profileId:'other',label:'other',server:'192.0.2.2',...changes};
++}
++function resolveWith(u,other) {
++  u.profileStore.resolveProfileForConnect=id=>id==='other'
++    ? (other===null ? {profile:null,meta:null,ok:false,errorCode:'ERR_PROFILE_NOT_FOUND',errorMessage:'synthetic: node removed'}
++      : {profile:other,ok:true,errorMessage:''})
++    : {profile:node,ok:true,errorMessage:''};
++}
++// 12-21 17:45: mini-box now runs several exits, so a legal binding to another node it can run is accepted
++// (the old expectation refused it). The protections stay, each on its own: stale bindings, missing nodes and
++// nodes mini-box cannot run are refused before a running session is touched, and a running session takes a
++// legal binding only through the controlled reconnect, with the scope it confirmed.
++test('a legal binding to another node mini-box can run reaches native preflight with its own exit',()=>{
++  const h=ui(),u=h.instance;
++  u.chooseNetworkCore(true);
++  useSmartRules(u);
++  resolveWith(u,otherNode());
++  const draft={...policy,valid:true,routingPolicy:'overseas_proxy',...assignment('other')};
++  const before=structuredClone(draft);
++  u.splitStore.resolveEffectiveSplitConfig=()=>draft;
++  for (const state of [ConnectionState.DISCONNECTED,ConnectionState.CONNECTED]){
++    h.setState(state);
++    assert.equal(u.miniPickError('fast'),'',state);
++    const doc=h.checked.at(-1);
++    assert.deepEqual(doc.outbounds.map(o=>[o.tag,o.server]),[['x1','192.0.2.2']]);
++    assert.ok(doc.routing.rules.some(rule=>rule.action==='proxy' && rule.outbound==='x1' && rule.suffixes?.includes('youtube.com')));
++    assert.equal(JSON.stringify(doc).includes('com.huawei.hmos.browser'),false,'the core document carries no app list');
++  }
++  assert.deepEqual(draft,before);
++  assert.deepEqual(h.called,[true]);
++});
++test('stale bindings and missing or unrunnable nodes are refused before the running session is touched',async()=>{
+   const h=ui(),u=h.instance;
+   u.chooseNetworkCore(true);
+   useSmartRules(u);
+@@ -204,21 +238,70 @@ test('multi-exit and stale bindings cannot displace the live session or widen it
+   u.resolveActiveClashGroupPlanForConnect=()=>null;
+   let stops=0;
+   u.controller.stopSession=async()=>{stops++};
+-  for(const binding of [assignment('other'),{...assignment(node.profileId),rawServiceNodeBindingKeys:['google_youtube=other']},
+-      {rawServiceNodeBindingKeys:['google_youtube=other']}]){
++  const cases=[
++    ['stale: resolved to the primary, saved for another node',otherNode(),
++      {...assignment(node.profileId),rawServiceNodeBindingKeys:['google_youtube=other']},true],
++    ['missing: only the saved key is left',otherNode(),{rawServiceNodeBindingKeys:['google_youtube=other']},true],
++    // The reason may come from resolving the node (its own message) or from the planner (mini-box's).
++    ['missing: the bound node no longer resolves',null,assignment('other'),false],
++    ['a bound node mini-box cannot run',otherNode({protocol:'vmess'}),assignment('other'),true]
++  ];
++  for (const [label,other,binding,miniText] of cases){
++    resolveWith(u,other);
+     const draft={...policy,valid:true,routingPolicy:'overseas_proxy',...binding};
+     const before=structuredClone(draft);
+     u.splitStore.resolveEffectiveSplitConfig=()=>draft;
+-    assert.match(u.miniPickError('fast'),/mini-box/);
++    assert.match(u.miniPickError('fast'),/mini-box/,label);
+     u.splitFeedbackText='';
+     await u.handleReconnectApplySplitChanges();
+-    assert.match(u.splitFeedbackText,/mini-box/);
+-    assert.equal(u.splitFeedbackError,true);
+-    assert.deepEqual(draft,before);
+-    assert.equal(stops,0);
++    if (miniText) assert.match(u.splitFeedbackText,/mini-box/,label);
++    else assert.ok(u.splitFeedbackText.length>0,label);
++    assert.equal(u.splitFeedbackError,true,label);
++    assert.deepEqual(draft,before,label);
++    assert.equal(stops,0,label);
+   }
+   assert.deepEqual(h.called,[true]);
+-  assert.equal(h.checked.length,1);
++  assert.equal(h.checked.length,1,'no refused draft reaches native preflight');
++});
++test('a running session takes a legal binding only through the controlled reconnect, with the same scope',async()=>{
++  const h=ui(),u=h.instance;
++  u.chooseNetworkCore(true);
++  useSmartRules(u);
++  resolveWith(u,otherNode());
++  h.setState(ConnectionState.CONNECTED);
++  u.resolveActiveClashGroupPlanForConnect=()=>null;
++  const draft={...policy,valid:true,routingPolicy:'overseas_proxy',candidateScopeFingerprint:'scope-1',...assignment('other')};
++  const before=structuredClone(draft);
++  u.splitStore.resolveEffectiveSplitConfig=()=>draft;
++  u.splitStore.captureEditableSnapshot=()=>({synthetic:true});
++  const events=[],starts=[];
++  const settle=[ConnectionState.DISCONNECTED,ConnectionState.CONNECTED];
++  Object.assign(u,{
++    cancelActiveSmartNodeSelection:()=>events.push('cancel pick'),
++    cancelActiveFailoverSwitch:()=>events.push('cancel failover'),
++    buildCurrentRulePackContext:()=>null,captureFailoverBlueprintIfVerified:()=>{},
++    syncRuntimeAndRefreshUi:()=>{},refreshSplitView:()=>{}
++  });
++  Object.assign(u.controller,{
++    stopSession:async()=>{events.push('stop')},
++    awaitSessionSettlement:async()=>({state:settle.shift(),errorMessage:''}),
++    startFormalClientSession:async(profile,splitRes,_dns,_mtu,_low,_auto,_bg,extras)=>{
++      events.push('start');
++      starts.push({profile,splitRes,extras});
++    },
++    getActiveScopeReceipt:splitRes=>({active:true,appliedScopeFingerprint:splitRes.candidateScopeFingerprint,
++      appliedSplitMode:splitRes.mode,appliedRoutingPolicy:splitRes.routingPolicy})
++  });
++  await u.handleReconnectApplySplitChanges();
++  assert.equal(u.splitFeedbackError,false,u.splitFeedbackText);
++  assert.deepEqual(events,['cancel pick','cancel failover','stop','start']);
++  assert.equal(starts.length,1);
++  assert.equal(starts[0].profile.profileId,node.profileId,'the primary node is unchanged');
++  assert.equal(starts[0].splitRes,draft,'the confirmed scope, as it is');
++  assert.deepEqual(starts[0].splitRes.trustedApplications,['com.huawei.hmos.browser'],'no application added');
++  assert.deepEqual(starts[0].extras.map(e=>e.profileId),['other']);
++  assert.deepEqual(draft,before);
++  assert.deepEqual(h.called,[true]);
+ });
+ test('mixed subscription, failed native preflight and stale recovery candidate preserve the working node', async()=>{
+   const h=ui(),u=h.instance;
+diff --git a/tests/stage2/minibox_multi_exit.test.mjs b/tests/stage2/minibox_multi_exit.test.mjs
+index cd0e97b..8f9d200 100644
+--- a/tests/stage2/minibox_multi_exit.test.mjs
++++ b/tests/stage2/minibox_multi_exit.test.mjs
+@@ -5,6 +5,12 @@
+ // parseMini reads the same keys. Nothing moves to another node, goes direct, widens the scope or switches core:
+ // a node mini-box cannot run, an assignment to a node the session lacks, Clash groups and global proxy with
+ // other nodes are refused with reasons. Synthetic values only.
++//
++// 12-21 17:45 round: the profile IDs here hold underscores, which a TLS server name may not; the synthetic
++// server names are now built from the ID's letters and digits only, and a name with an underscore is kept as
++// a negative case. Go parseMini takes at most 8 other exits (maxMiniExits): one exit too many is the
++// candidate's refusal alone when an assigned node as the primary would need one fewer (exit_limit, a node
++// selection goes on within its budget); more is every candidate's (too_many_exits, the selection stops).
+ import { describe, it, before, after } from 'node:test';
+ import assert from 'node:assert/strict';
+ import fs from 'node:fs';
+@@ -21,6 +27,12 @@ const GO_ENGINE = path.join(REPO_ROOT, 'core', 'linkflow-singbox', 'pkg', 'engin
+ let tmpDir = '';
+ let PCM;
+ let SRR;
++let MBRC;
++let SNS;
++let SMART_MAX_RUNNABLE_CHECKS;
++let MINI_MAX_EXITS;
++let Coordinator;
++let FNP;
+ let ProbeModels;
+ let services;
+ 
+@@ -69,10 +81,14 @@ const KEY = Buffer.from(Array.from({ length: 32 }, (_v, i) => i + 1)).toString('
+ const DNS = { bootstrapServerIp: '223.5.5.5', remoteDnsServer: '1.1.1.1', remoteDnsType: 'tls', bypassPrivateCidrs: true };
+ const ENABLED = ['google_search', 'google_youtube', 'openai_chatgpt_web', 'openai_api_core'];
+ 
++// A synthetic Trojan node. Its TLS server name uses the ID's letters and digits only: IDs may hold
++// underscores, host names may not (ProfileConfigManager.isDomain).
+ function trojan(id, server) {
+   return {
+     profileId: id, label: 'synthetic', protocol: 'trojan', server, serverPort: 443,
+-    credential: `synthetic-${id}`, tlsEnabled: true, serverName: `${id}.example.test`, cipherMethod: '', alterId: 0
++    credential: `synthetic-${id}`, tlsEnabled: true,
++    serverName: `${id.replace(/[^A-Za-z0-9]/g, '').toLowerCase()}.example.test`,
++    cipherMethod: '', alterId: 0
+   };
+ }
+ 
+@@ -106,6 +122,106 @@ function input(policy, assignments, extraNodes, extra = {}) {
+   };
+ }
+ 
++// Rule-pack services that need no dependency and whose names no other service has (as an exact name or a
++// suffix alike), written as mini-box can express them: pinned each to its own node, each brings its own exit
++// into the compiled rules, and its own first name is decided by its own rule.
++function ownPatternServices(n) {
++  const all = services.groups.flatMap((g) => g.services);
++  const norm = (p) => p.trim().toLowerCase().replace(/^\.+/, '').replace(/\.+$/, '');
++  const namesOf = (s) => [...s.domains, ...s.domainSuffixes].map(norm);
++  const holders = new Map();
++  for (const s of all) {
++    for (const p of new Set(namesOf(s))) holders.set(p, (holders.get(p) ?? 0) + 1);
++  }
++  const out = all.filter((s) => !ENABLED.includes(s.id) && (s.dependencyServiceIds ?? []).length === 0 &&
++    s.ipCidrs.length === 0 && namesOf(s).length > 0 && namesOf(s).every((p) => holders.get(p) === 1) &&
++    s.domains.every((d) => MBRC.miniName(d, false).length > 0) &&
++    s.domainSuffixes.every((d) => MBRC.miniName(d, true).length > 0)).map((s) => s.id);
++  assert.ok(out.length >= n, `only ${out.length} rule-pack services have names of their own`);
++  return out.slice(0, n);
++}
++
++// Each service's first name, decided over the compiled plan, leaves through the node nodeOf(i) gives (null:
++// the primary node), whatever tag the exit got.
++function assertServicesLeaveThrough(doc, serviceIds, nodeOf) {
++  const all = services.groups.flatMap((g) => g.services);
++  serviceIds.forEach((id, i) => {
++    const s = all.find((x) => x.id === id);
++    const name = MBRC.miniName([...s.domains, ...s.domainSuffixes][0], s.domains.length === 0);
++    const got = decide(doc.routing, name);
++    assert.equal(got.action, 'proxy', `${id} (${name})`);
++    const want = nodeOf(i);
++    if (want === null) {
++      assert.equal(got.outbound, '', `${id} stays on the primary node`);
++      return;
++    }
++    const exit = (doc.outbounds ?? []).find((o) => o.tag === got.outbound);
++    assert.ok(exit !== undefined, `${id} leaves through a listed exit, not ${got.outbound || 'the primary'}`);
++    assert.equal(exit.server, want.server, `${id} leaves through its own node`);
++  });
++}
++
++// The i-th assigned node.
++function nodeAt(i) {
++  return trojan(`p_exit_${i}`, `198.51.100.${20 + i}`);
++}
++
++// n services, service i assigned to node i; the session's other nodes are every assigned node (the planner
++// skips the candidate itself). edit may change the assignments.
++function boundary(n, candidate, edit = (list) => list) {
++  const ids = ownPatternServices(n);
++  const nodes = ids.map((_s, i) => nodeAt(i));
++  const assignments = edit(ids.map((s, i) => assignment(s, nodes[i], i + 1)));
++  return PCM.planMiniBoxRun(input('overseas_proxy', assignments, nodes.map((p, i) => entry(p, i + 1)), { profile: candidate }));
++}
++
++// Saved metadata of a node with a tunnel-verified latency (SmartNodeSelector's evidence), ageMs old.
++const NOW = 1_770_000_000_000;
++function meta(id, ms, ageMs = 2000) {
++  return {
++    profileId: id, name: id, regionTag: 'HK', protocol: 'trojan', maskedServer: '198.51.x.x', serverPort: 443,
++    tlsEnabled: true, hasReality: false, utlsFingerprint: '', flow: '', cipherMethod: '', alterId: 0,
++    dedupHash: `h_${id}`, sourceId: 'sub_1', sourceKind: 'https_subscription', createdAtMs: 1000, updatedAtMs: 1000,
++    lastUsedAtMs: 1000, lastVerifiedLatencyMs: ms, lastVerifiedCheckedAtMs: NOW - ageMs, lastLatencyCheckedAtMs: NOW - ageMs,
++    lastLatencyReachable: true, lastLatencySource: 'tunnel_verified', lastTcpLatencyMs: -1, lastTcpCheckedAtMs: 0,
++    lastTcpReachable: null, lastTcpTimedOut: false
++  };
++}
++
++// A node selection's check as Index.miniCandidateError makes it: the real planner with the candidate as the
++// primary node and the session's assigned nodes as its other nodes; a refusal for every node stops the pick,
++// and one exit over the limit names the only candidates left (plan.exitLimitNodes → verdict.onlyAmong).
++function plannerGate(profiles, assignments) {
++  const byId = new Map(profiles.map((p) => [p.profileId, p]));
++  const assigned = profiles.filter((p) => assignments.some((a) => a.profileId === p.profileId));
++  const checked = [];
++  const check = (id, verdict) => {
++    checked.push(id);
++    const plan = PCM.planMiniBoxRun(input('overseas_proxy', assignments, assigned.map((p, i) => entry(p, i + 1)),
++      { profile: byId.get(id) }));
++    if (plan.configJson.length > 0) return '';
++    const refusal = PCM.describeMiniBoxRun(plan, 'en');
++    if (verdict !== undefined && plan.exitLimitNodes !== undefined) verdict.onlyAmong = plan.exitLimitNodes.slice();
++    if (!PCM.miniBoxRefusesOnlyTheNode(plan)) verdict.planRefused = true;
++    return refusal;
++  };
++  return { gate: SNS.miniBoxGate(check), check, checked };
++}
++
++// Codex's binding pool (extra-acceptance/binding-pool.md): `size` saved Trojan nodes N01.., latency rising
++// with the rank; `bindings` services each assigned to its own node, the fastest of them ranked `rank`, the
++// others right after it; the current node is the last one. ageMs: how old every record is, except N01's.
++function bindingPool(size, rank, bindings = 9, ageMs = 2000) {
++  const ids = ownPatternServices(bindings);
++  const name = (i) => `N${String(i).padStart(2, '0')}`;
++  const profiles = Array.from({ length: size }, (_v, i) => trojan(name(i + 1), `198.51.100.${i + 1}`));
++  const assigned = profiles.slice(rank - 1, rank - 1 + bindings);
++  assert.equal(assigned.length, bindings);
++  const assignments = ids.map((s, i) => assignment(s, assigned[i], i + 1));
++  const metas = profiles.map((p, i) => meta(p.profileId, 20 + 5 * i, i === 0 ? 2000 : ageMs));
++  return { profiles, assigned: assigned.map((p) => p.profileId), assignments, metas, current: name(size) };
++}
++
+ // mini-box's first-match decision over a compiled plan: { action, outbound } for a name.
+ function decide(plan, name) {
+   for (const rule of plan.rules) {
+@@ -122,12 +238,21 @@ describe('mini-box several exits in one connection', () => {
+   before(async () => {
+     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-minibox-exits-'));
+     const done = new Set();
+-    for (const e of ['core/ProfileConfigManager.ets', 'common/ProbeModels.ets']) {
++    for (const e of ['core/ProfileConfigManager.ets', 'common/ProbeModels.ets', 'core/SmartNodeSelector.ets',
++      'core/FastestNodePicker.ets']) {
+       transpileClosure(e, tmpDir, done);
+     }
+     const load = (rel) => import(pathToFileURL(path.join(tmpDir, rel)).href);
+-    PCM = (await load('core/ProfileConfigManager.mjs')).ProfileConfigManager;
++    const pcmModule = await load('core/ProfileConfigManager.mjs');
++    PCM = pcmModule.ProfileConfigManager;
++    MINI_MAX_EXITS = pcmModule.MINI_MAX_EXITS;
+     SRR = (await load('core/SmartRoutingRules.mjs')).SmartRoutingRules;
++    MBRC = (await load('core/MiniBoxRoutingCompiler.mjs')).MiniBoxRoutingCompiler;
++    const selector = await load('core/SmartNodeSelector.mjs');
++    SNS = selector.SmartNodeSelector;
++    SMART_MAX_RUNNABLE_CHECKS = selector.SMART_MAX_RUNNABLE_CHECKS;
++    Coordinator = selector.SmartNodeSelectionCoordinator;
++    FNP = (await load('core/FastestNodePicker.mjs')).FastestNodePicker;
+     ProbeModels = await load('common/ProbeModels.mjs');
+     services = SRR.createBuiltinServiceGroups();
+   });
+@@ -207,6 +332,210 @@ describe('mini-box several exits in one connection', () => {
+       'an unrunnable other node stops a node selection: it holds for every primary');
+   });
+ 
++  it('keeps the host-name check: an underscore in a server name is refused, never fixed up', () => {
++    const other = trojan('p_other', '198.51.100.5');
++    const primary = { ...trojan('p_primary', '203.0.113.5'), serverName: 'p_primary.example.test' };
++    const bad = PCM.planMiniBoxRun(input('overseas_proxy', [], [], { profile: primary }));
++    assert.deepEqual(bad.refusals, ['node']);
++    assert.equal(bad.configJson, '');
++    const exit = { ...other, serverName: 'p_other.example.test' };
++    const badExit = PCM.planMiniBoxRun(input('overseas_proxy', [assignment('google_youtube', exit, 1)], [entry(exit, 1)]));
++    assert.ok(badExit.refusals.includes('exit_node'), `${badExit.refusals}`);
++    assert.equal(badExit.configJson, '');
++    assert.equal(PCM.miniBoxRefusesOnlyTheNode(badExit), false);
++    // The same nodes with host names run.
++    assert.deepEqual(PCM.planMiniBoxRun(input('overseas_proxy', [assignment('google_youtube', other, 1)], [entry(other, 1)])).refusals, []);
++  });
++
++  it("takes at most 8 other exits: one more is the candidate's refusal alone, any more every candidate's", () => {
++    assert.equal(MINI_MAX_EXITS, 8);
++    assert.match(fs.readFileSync(path.join(GO_ENGINE, 'mini_select.go'), 'utf8'), /const maxMiniExits = 8\b/, 'the limit Go applies');
++    const outside = trojan('p_primary', '203.0.113.5');
++    const eight = boundary(8, outside);
++    assert.deepEqual(eight.refusals, []);
++    // Tags follow the order the rules first use them (by specificity), not the assignments'; Go matches by tag.
++    const eightDoc = JSON.parse(eight.configJson);
++    assert.deepEqual(eightDoc.outbounds.map((o) => o.tag).sort(), ['x1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7', 'x8']);
++    assertServicesLeaveThrough(eightDoc, ownPatternServices(8), (i) => nodeAt(i));
++
++    // Nine assigned nodes and a candidate outside them: only an assigned node as the primary needs 8.
++    const nine = boundary(9, outside);
++    assert.deepEqual(nine.refusals, ['exit_limit']);
++    assert.equal(nine.configJson, '');
++    assert.equal(PCM.miniBoxRefusesOnlyTheNode(nine), true, 'another candidate may pass: a selection goes on');
++    assert.deepEqual([...nine.exitLimitNodes].sort(), Array.from({ length: 9 }, (_v, i) => nodeAt(i).profileId).sort(),
++      'exactly the assigned nodes the rules use');
++    const inside = boundary(9, nodeAt(0));
++    assert.deepEqual(inside.refusals, []);
++    const doc = JSON.parse(inside.configJson);
++    assert.equal(doc.outbounds.length, 8);
++    assert.equal(doc.outbounds.some((o) => o.server === nodeAt(0).server), false, 'the primary is not also an exit');
++    // Service 0 stays on the primary node; every other service leaves through its own node.
++    assertServicesLeaveThrough(doc, ownPatternServices(9), (i) => (i === 0 ? null : nodeAt(i)));
++
++    // Ten: at least nine other exits for any primary.
++    for (const candidate of [outside, nodeAt(0)]) {
++      const ten = boundary(10, candidate);
++      assert.deepEqual(ten.refusals, ['too_many_exits'], candidate.profileId);
++      assert.equal(ten.exitLimitNodes, undefined);
++      assert.equal(PCM.miniBoxRefusesOnlyTheNode(ten), false, 'no candidate fits: a selection stops');
++    }
++
++    // The candidate's own node refused as well: still the candidate's alone. A reason for every node is not.
++    const both = boundary(9, { ...outside, serverName: 'p_primary.example.test' });
++    assert.deepEqual(both.refusals, ['node', 'exit_limit']);
++    assert.equal(PCM.miniBoxRefusesOnlyTheNode(both), true);
++    for (const refusals of [['exit_limit', 'dns'], ['node', 'too_many_exits'], []]) {
++      assert.equal(PCM.miniBoxRefusesOnlyTheNode({ configJson: '', refusals, rejectedPatterns: [] }), false, `${refusals}`);
++    }
++    for (const plan of [nine, boundary(10, outside)]) {
++      for (const locale of ['zh-Hans', 'zh-Hant', 'en']) {
++        const text = PCM.describeMiniBoxRun(plan, locale);
++        assert.match(text, /8/, locale);
++        assert.match(text, /sing-box/, locale);
++        assert.equal(text.includes('synthetic-') || text.includes('198.51.100.'), false, `${locale}: no credential or address`);
++      }
++    }
++  });
++
++  it('counts each node once and each service once, as the compiler does', () => {
++    const outside = trojan('p_primary', '203.0.113.5');
++    // Nine services on eight nodes: eight exits.
++    const shared = boundary(9, outside, (list) => list.map((a, i) => (i === 8 ? { ...a, profileId: list[7].profileId } : a)));
++    assert.deepEqual(shared.refusals, []);
++    assert.equal(JSON.parse(shared.configJson).outbounds.length, 8);
++    // One node listed twice among the session's other nodes: one exit.
++    const ids8 = ownPatternServices(8);
++    const nodes8 = ids8.map((_s, i) => nodeAt(i));
++    const twice = PCM.planMiniBoxRun(input('overseas_proxy', ids8.map((s, i) => assignment(s, nodes8[i], i + 1)),
++      [...nodes8, nodes8[0]].map((p, i) => entry(p, i + 1))));
++    assert.deepEqual(twice.refusals, []);
++    assert.equal(JSON.parse(twice.configJson).outbounds.length, 8);
++    // A later assignment of a service already assigned is not the one used: nine nodes, not ten; and a
++    // candidate holding only such an assignment carries no service.
++    const ids9 = ownPatternServices(9);
++    const nodes9 = ids9.map((_s, i) => nodeAt(i));
++    const late = nodeAt(20);
++    const lateList = [...ids9.map((s, i) => assignment(s, nodes9[i], i + 1)), assignment(ids9[0], late, 21)];
++    const lateExtras = [...nodes9, late].map((p, i) => entry(p, i + 1));
++    const lateOutside = PCM.planMiniBoxRun(input('overseas_proxy', lateList, lateExtras, { profile: outside }));
++    assert.deepEqual(lateOutside.refusals, ['exit_limit']);
++    assert.equal(lateOutside.exitLimitNodes.includes(late.profileId), false);
++    const lateCandidate = PCM.planMiniBoxRun(input('overseas_proxy', lateList, lateExtras, { profile: late }));
++    assert.deepEqual(lateCandidate.refusals, ['exit_limit']);
++  });
++
++  it('never drops a stale binding to fit the limit, and refuses bindings it cannot use', () => {
++    const ids = ownPatternServices(9);
++    const nodes = ids.map((_s, i) => nodeAt(i));
++    const assignments = ids.map((s, i) => assignment(s, nodes[i], i + 1));
++    // The ninth node is gone from the session: refused for every candidate, never counted as eight.
++    const gone = PCM.planMiniBoxRun(input('overseas_proxy', assignments, nodes.slice(0, 8).map((p, i) => entry(p, i + 1))));
++    assert.deepEqual(gone.refusals, ['designated_node']);
++    assert.equal(gone.exitLimitNodes, undefined);
++    assert.equal(PCM.miniBoxRefusesOnlyTheNode(gone), false);
++    // A binding without a node, or for a service the rule pack lacks.
++    for (const stale of [{ ...assignments[0], profileId: '  ' }, { ...assignments[0], serviceId: 'no_such_service' }]) {
++      const plan = PCM.planMiniBoxRun(input('overseas_proxy', [stale, ...assignments.slice(1)], nodes.map((p, i) => entry(p, i + 1))));
++      assert.deepEqual(plan.refusals, ['missing_service']);
++      assert.equal(PCM.miniBoxRefusesOnlyTheNode(plan), false);
++    }
++    // A binding to a node mini-box cannot run.
++    const vmess = { ...nodeAt(8), protocol: 'vmess', credential: UUID };
++    const unrunnable = PCM.planMiniBoxRun(input('overseas_proxy',
++      assignments.map((a, i) => (i === 8 ? assignment(a.serviceId, vmess, 9) : a)), [...nodes.slice(0, 8), vmess].map((p, i) => entry(p, i + 1))));
++    assert.ok(unrunnable.refusals.includes('exit_node'), `${unrunnable.refusals}`);
++    assert.equal(PCM.miniBoxRefusesOnlyTheNode(unrunnable), false);
++  });
++
++  it('a node selection skips the candidates that must exceed the limit (binding pool of 30 and 100 nodes)', () => {
++    for (const size of [30, 100]) {
++      for (const rank of [1, 2, 8, 9, 15]) {
++        const label = `${size} nodes, the first assigned node ranked ${rank}`;
++        const pool = bindingPool(size, rank);
++        const before = JSON.stringify(pool.assignments);
++        const g = plannerGate(pool.profiles, pool.assignments);
++        const d = SNS.selectBestRunnableNode(pool.metas, pool.current, false, [], NOW, g.gate);
++        assert.equal(d.ok, true, label);
++        assert.equal(d.recommendedProfileId, pool.assigned[0], label);
++        assert.deepEqual(g.checked, rank === 1 ? ['N01'] : ['N01', pool.assigned[0]], `${label}: one check spent on N01 at most`);
++        if (rank > 1) {
++          assert.deepEqual([...d.onlyAmong].sort(), [...pool.assigned].sort(), label);
++        }
++        assert.equal(JSON.stringify(pool.assignments), before, `${label}: the bindings are untouched`);
++      }
++    }
++
++    // Ten assigned nodes: no primary fits, the pick stops after one check.
++    const ten = bindingPool(30, 9, 10);
++    const tg = plannerGate(ten.profiles, ten.assignments);
++    const td = SNS.selectBestRunnableNode(ten.metas, ten.current, false, [], NOW, tg.gate);
++    assert.equal(td.blockedReasonCode, 'PLAN_REFUSED');
++    assert.deepEqual(tg.checked, ['N01']);
++
++    // No assigned node among the candidates: one check, then nothing left to read or test.
++    const nine = bindingPool(30, 9);
++    const outsiders = nine.metas.filter((m) => !nine.assigned.includes(m.profileId));
++    const og = plannerGate(nine.profiles, nine.assignments);
++    const od = SNS.selectBestRunnableNode(outsiders, nine.current, false, [], NOW, og.gate);
++    assert.equal(od.blockedReasonCode, 'NONE_RUNNABLE');
++    assert.deepEqual(og.checked, ['N01']);
++    assert.match(od.refusalReason, /8/);
++
++    // The pin keeps the current node and nothing is read; sing-box (no gate) is unchanged.
++    const pg = plannerGate(nine.profiles, nine.assignments);
++    const pd = SNS.selectBestRunnableNode(nine.metas, nine.current, true, [], NOW, pg.gate);
++    assert.equal(pd.blockedByPin, true);
++    assert.deepEqual(pg.checked, []);
++    assert.deepEqual(SNS.selectBestRunnableNode(nine.metas, nine.current, false, [], NOW, null),
++      SNS.selectBestNode(nine.metas, nine.current, false, [], NOW));
++
++    // The real check passes the plan's node set on (Index.miniCandidateError), and keeps its other verdicts.
++    const index = fs.readFileSync(path.join(ETS_ROOT, 'pages', 'Index.ets'), 'utf8');
++    const candidate = blockAfter(index, 'private miniCandidateError(');
++    assert.match(candidate, /const onlyAmong: Array<string> \| undefined = plan\.exitLimitNodes;/);
++    assert.match(candidate, /verdict\.onlyAmong = onlyAmong\.slice\(\);/);
++    assert.match(candidate, /ProfileConfigManager\.miniBoxRefusesOnlyTheNode\(plan\) \? refusal : forEveryNode\(refusal\)/);
++  });
++
++  it('global smart pick: what a check established holds after the port tests, which skip the other candidates', async () => {
++    for (const size of [30, 100]) {
++      for (const rank of [9, 15]) {
++        // Only N01 has a fresh tunnel-verified record; every other one is two hours old and needs a port test.
++        const pool = bindingPool(size, rank, 9, 2 * 3600_000);
++        const g = plannerGate(pool.profiles, pool.assignments);
++        const probed = [];
++        const res = await new Coordinator(undefined, () => NOW, 0).runSmartSelection({
++          candidates: pool.metas, currentSelectedId: pool.current, pinnedCurrentNode: false, dedicatedBindingProfileIds: [],
++          isPhysicalOnline: true, probeIfNoFreshRecord: true, preferVerifiedOnPick: true, gate: g.gate
++        }, async (pid) => {
++          probed.push(pid);
++          return { reachable: true, latencyMs: 30 + Number(pid.slice(1)) };
++        });
++        const label = `${size} nodes, rank ${rank}`;
++        assert.equal(res.ok, true, label);
++        assert.equal(res.recommendedProfileId, pool.assigned[0], label);
++        assert.deepEqual(g.checked, ['N01', pool.assigned[0]], label);
++        assert.deepEqual([...probed].sort(), [...pool.assigned].sort(), `${label}: only the assigned nodes are port-tested`);
++      }
++    }
++  });
++
++  it('group pick: a refusal naming the only nodes left ends on the first assigned node', () => {
++    const pool = bindingPool(30, 9);
++    const g = plannerGate(pool.profiles, pool.assignments);
++    const inputs = pool.metas.map((m) => ({
++      profileId: m.profileId, tcpStatus: 'tcp_reachable', tcpLatencyMs: m.lastVerifiedLatencyMs,
++      realSamples: [{ atMs: NOW - 1000, ok: true, latencyMs: m.lastVerifiedLatencyMs }]
++    }));
++    const d = FNP.decideRunnable(inputs, pool.current, NOW, g.check, SMART_MAX_RUNNABLE_CHECKS);
++    assert.equal(d.planRefused, false);
++    assert.equal(d.decision.action, 'switch');
++    assert.equal(d.decision.targetProfileId, 'N09');
++    assert.equal(d.decision.reasonCode, 'PICK_SWITCH_CURRENT_DOWN', 'the current node cannot run with this plan either');
++    assert.deepEqual(g.checked, ['N01', 'N09']);
++  });
++
+   it('writes only keys Go reads, and every path passes the session nodes', () => {
+     const other = vless('p_other');
+     const doc = JSON.parse(PCM.planMiniBoxRun(input('overseas_proxy', [assignment('google_youtube', other, 1)], [entry(other, 1)])).configJson);

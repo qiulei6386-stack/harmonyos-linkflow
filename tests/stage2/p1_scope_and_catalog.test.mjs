@@ -50,7 +50,9 @@ before(async () => {
   const catalogDataPath = transpileRelFile('core/AppSearchCatalogData.ets', tmpDir);
   const searchEnginePath = transpileRelFile('core/AppSearchEngine.ets', tmpDir);
   transpileRelFile('core/PresetCardStatusFormatter.ets', tmpDir);
+  transpileRelFile('core/SplitServiceNodeRules.ets', tmpDir);
   const splitStorePath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
+  transpileRelFile('core/MiniBoxRoutingCompiler.ets', tmpDir);
   const cfgPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
 
   ProbeModels = await import(pathToFileURL(modelsPath).href);

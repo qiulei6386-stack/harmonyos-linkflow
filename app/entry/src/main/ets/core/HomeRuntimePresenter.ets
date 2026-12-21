@@ -1,0 +1,181 @@
+import { ConnectionState, Stage1ProbePhase } from '../common/ProbeModels';
+import type { LocalizedStringsBundle } from './LocaleManager';
+
+/** What the runtime sync already read, for the diagnostics summary. */
+export interface HomeDiagnosticsInput {
+  state: ConnectionState;
+  errorCode: string;
+  verifyingReattach: boolean;
+  reattachTimedOut: boolean;
+  coreRunning: boolean;
+  probePhase: Stage1ProbePhase;
+  authorizationGranted: boolean;
+  notificationActive: boolean;
+  notificationPermissionGranted: boolean;
+}
+
+export interface HomeDiagnosticsView {
+  serviceStatusText: string;
+  serviceStatusHealthy: boolean;
+  authStatusText: string;
+  authStatusGranted: boolean;
+  notificationStatusText: string;
+}
+
+/** The runtime state plus the home feedback currently shown. */
+export interface HomeFeedbackInput {
+  state: ConnectionState;
+  errorCode: string;
+  errorMessage: string;
+  reattachTimedOut: boolean;
+  shownIsError: boolean;
+  shownActionKind: string;
+  shownSecondaryActionKind: string;
+}
+
+export type HomeFeedbackDirectiveKind = 'set' | 'clear' | 'keep';
+
+export interface HomeFeedbackDirective {
+  kind: HomeFeedbackDirectiveKind;
+  message: string;
+  isError: boolean;
+  actionLabel: string;
+  actionKind: string;
+  secondaryActionLabel: string;
+  secondaryActionKind: string;
+}
+
+/**
+ * Pure state-to-presentation mapping for the home screen's runtime feedback and the diagnostics summary.
+ * It decides texts, flags and actions only; the page applies them. No storage, no timers, no connection
+ * calls, so wording changes here cannot change connection, recovery or power behaviour.
+ */
+export class HomeRuntimePresenter {
+  public static diagnostics(input: HomeDiagnosticsInput): HomeDiagnosticsView {
+    let serviceText: string;
+    let serviceHealthy: boolean;
+    if (input.verifyingReattach) {
+      serviceText = '正在核对连接';
+      serviceHealthy = true;
+    } else if (input.reattachTimedOut) {
+      serviceText = '核对超时未确认';
+      serviceHealthy = false;
+    } else if (input.state === ConnectionState.CONNECTED) {
+      serviceText = input.coreRunning ? '运行中' : '状态同步中';
+      serviceHealthy = input.coreRunning;
+    } else if (input.state === ConnectionState.CONNECTING || input.state === ConnectionState.RETRYING) {
+      serviceText = '建立/恢复中';
+      serviceHealthy = true;
+    } else if (input.state === ConnectionState.FAILED || input.state === ConnectionState.ACTION_REQUIRED) {
+      serviceText = '异常需检查';
+      serviceHealthy = false;
+    } else {
+      serviceText = '空闲待命';
+      serviceHealthy = true;
+    }
+
+    let authText: string;
+    let authGranted: boolean;
+    if (input.probePhase === Stage1ProbePhase.AUTH_DENIED || input.errorCode === 'AUTH_DENIED') {
+      authText = '已拒绝授权';
+      authGranted = false;
+    } else if (input.authorizationGranted || input.state === ConnectionState.CONNECTED) {
+      authText = '已授权';
+      authGranted = true;
+    } else {
+      authText = '待首次授权';
+      authGranted = false;
+    }
+
+    let notificationText: string;
+    if (input.notificationActive) {
+      notificationText = '已发布（支持断开/重连）';
+    } else if (!input.notificationPermissionGranted) {
+      notificationText = '未授通知权限（已降级）';
+    } else {
+      notificationText = '空闲未发布';
+    }
+
+    return {
+      serviceStatusText: serviceText,
+      serviceStatusHealthy: serviceHealthy,
+      authStatusText: authText,
+      authStatusGranted: authGranted,
+      notificationStatusText: notificationText
+    };
+  }
+
+  /**
+   * Clear user-facing feedback on revocation, timeout or failure (raw codes stay in the diagnostics log).
+   * `bundle` is read only for the message that needs a localized text.
+   */
+  public static feedback(input: HomeFeedbackInput, bundle: () => LocalizedStringsBundle): HomeFeedbackDirective {
+    if (input.reattachTimedOut && input.state === ConnectionState.ACTION_REQUIRED) {
+      const timeoutMsg: string = input.errorMessage.length > 0
+        ? input.errorMessage
+        : '多次核对仍无法确认系统 VPN 状态，暂未标记为已连接。可点击重新核对或安全断开重置。';
+      return HomeRuntimePresenter.set(timeoutMsg, '重新核对', 'reverify_connection', '安全断开', 'safe_disconnect');
+    }
+    if (input.state === ConnectionState.ACTION_REQUIRED && input.errorCode === 'ERR_RECONNECT_CONTEXT_MISSING') {
+      return HomeRuntimePresenter.set(input.errorMessage, '安全断开', 'safe_disconnect', '', '');
+    }
+    if (input.state === ConnectionState.ACTION_REQUIRED && input.errorMessage.length > 0) {
+      const toSplit: boolean = input.errorCode === 'ERR_SCOPE_CONFIRMATION_REQUIRED';
+      return HomeRuntimePresenter.set(
+        input.errorMessage,
+        toSplit ? '前往应用分流确认' : '重新连接',
+        toSplit ? 'open_split' : 'retry_connect',
+        '',
+        ''
+      );
+    }
+    if (input.state === ConnectionState.FAILED && input.errorCode === 'ERR_RECOVERY_TERMINAL_L4') {
+      // Same-node recovery gave up (also what a cold start finds after the app was closed): plain words
+      // and one action instead of the extension's technical reason.
+      const texts: LocalizedStringsBundle = bundle();
+      return HomeRuntimePresenter.set(texts.homeRecoveryExhausted, texts.homeRetryConnectAction, 'retry_connect', '', '');
+    }
+    if (input.state === ConnectionState.FAILED && input.errorMessage.length > 0) {
+      return HomeRuntimePresenter.set(input.errorMessage, '重新连接', 'retry_connect', '', '');
+    }
+    if (
+      (input.state === ConnectionState.CONNECTED && input.shownIsError) ||
+      (input.state === ConnectionState.DISCONNECTED &&
+        (input.shownActionKind === 'reverify_connection' || input.shownActionKind === 'safe_disconnect' ||
+          input.shownSecondaryActionKind === 'safe_disconnect'))
+    ) {
+      return HomeRuntimePresenter.directive('clear', '', false, '', '', '', '');
+    }
+    return HomeRuntimePresenter.directive('keep', '', false, '', '', '', '');
+  }
+
+  private static set(
+    message: string,
+    actionLabel: string,
+    actionKind: string,
+    secondaryActionLabel: string,
+    secondaryActionKind: string
+  ): HomeFeedbackDirective {
+    return HomeRuntimePresenter.directive('set', message, true, actionLabel, actionKind, secondaryActionLabel, secondaryActionKind);
+  }
+
+  private static directive(
+    kind: HomeFeedbackDirectiveKind,
+    message: string,
+    isError: boolean,
+    actionLabel: string,
+    actionKind: string,
+    secondaryActionLabel: string,
+    secondaryActionKind: string
+  ): HomeFeedbackDirective {
+    return {
+      kind: kind,
+      message: message,
+      isError: isError,
+      actionLabel: actionLabel,
+      actionKind: actionKind,
+      secondaryActionLabel: secondaryActionLabel,
+      secondaryActionKind: secondaryActionKind
+    };
+  }
+}

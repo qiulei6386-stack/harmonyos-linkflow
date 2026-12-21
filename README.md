@@ -8,7 +8,11 @@ LinkFlow 使用 ArkTS、ArkUI 和 `sing-box v1.14.9`，面向 HarmonyOS 7.0（AP
 
 12 月 21 日离线验证 · [锁屏与切网优化](tests/stage2/2026-12-21-reliability/README.md) · [智能分流、自动恢复与省电回归报告及完整补丁](tests/stage2/2026-12-21-smart-routing-power/README.md)。
 
-[最新离线验证 · 901 项通过](tests/stage2/2026-12-21-session-recovery-power/README.md) · [源码补丁](tests/stage2/2026-12-21-session-recovery-power/LinkFlow-20261221-1033.patch) · [复现与对照数据](tests/stage2/2026-12-21-session-recovery-power/data)。本轮实际续航和夜间保活仍待真机对照。
+[会话恢复回归 · 901 项通过](tests/stage2/2026-12-21-session-recovery-power/README.md) · [源码补丁](tests/stage2/2026-12-21-session-recovery-power/LinkFlow-20261221-1033.patch) · [复现与对照数据](tests/stage2/2026-12-21-session-recovery-power/data)。本轮实际续航和夜间保活仍待真机对照。
+
+**mini-box 双内核开发版** · [离线验证报告 · 1,144 项应用测试通过](tests/stage2/2026-12-21-mini-box-routing/README.md) · [累计源码补丁](tests/stage2/2026-12-21-mini-box-routing/LinkFlow-mini-box-full.patch) · [复现源码](tests/stage2/2026-12-21-mini-box-routing/replay) · [对照数据](tests/stage2/2026-12-21-mini-box-routing/evidence)
+
+默认使用 sing-box，兼容的配置可手动选择 mini-box。本轮修复共享 IP 时的节点选择及切网后的旧缓存问题。模拟待机结果不能代替真机耗电对照。
 
 ## 主要功能
 

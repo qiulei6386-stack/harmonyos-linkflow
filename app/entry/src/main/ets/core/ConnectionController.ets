@@ -62,6 +62,7 @@ import type {
   DnsPolicyConfig,
   ExtraOutboundProfileEntry,
   Ipv6SessionPlan,
+  MiniBoxRunPlan,
   PowerProfileMode,
   TunRuntimeConfig
 } from './ProfileConfigManager';
@@ -148,6 +149,14 @@ export interface DetailedRuntimeCommandResult {
   action: UiRuntimeCommandAction;
 }
 
+// The rule pack generation a session was built from: its service table and fixed-version rule files.
+interface SessionRuleSource {
+  generation: number;
+  serviceGroups: ServiceGroupsDocument | undefined;
+  cnDomainsPath: string;
+  cnIpPath: string;
+}
+
 const RECOVERY_RECEIPT_TIMEOUT_MS: number = 8000;
 
 export class ConnectionController {
@@ -194,6 +203,10 @@ export class ConnectionController {
   private lastSmartRouting: SmartRoutingSelection | null = null;
   private lastExtraOutbounds: Array<ExtraOutboundProfileEntry> = [];
   private lastClashGroupPlan: ClashCompiledGroupPlan | null = null;
+  // The rule pack generation the current session was built from; its recovery and rebuilds read the same.
+  private sessionRuleSource: SessionRuleSource | null = null;
+  // The core the current session runs on, fixed when it starts; its recovery and rebuilds keep it.
+  private sessionUsesMiniBox: boolean = false;
   // A same-node rebuild gets a new controller generation, but keeps its original routing plan.
   private sessionPlanGeneration: number = 0;
   private lastServiceNodeBindings: Array<string> = [];
@@ -260,6 +273,8 @@ export class ConnectionController {
   // The UI-side relaunch that is queued or running, if any (see executeAutoRecovery).
   // Refuse work queued before an explicit cancellation, even if the switch has since been re-enabled.
   private autoRecoveryRevision: number = 0;
+  // Stop also cancels queued manual starts. Disabling automatic recovery alone does not.
+  private startCancellationRevision: number = 0;
   private pendingAutoRecovery: Promise<ConnectionStateSnapshot> | null = null;
 
   private lastEndToEnd: EndToEndEvidence = {
@@ -327,6 +342,18 @@ export class ConnectionController {
 
   public clearAuthorizedProfileDraft(): void {
     this.probeService.getBridge().clearLocalProfileDraft();
+  }
+
+  private miniBoxChoice: boolean = false;
+
+  public setMiniBoxChoice(enabled: boolean): void {
+    const changed: boolean = this.miniBoxChoice !== enabled;
+    this.miniBoxChoice = enabled;
+    if (changed && !this.holdsSessionRuleFiles()) {
+      // The user chose another core with nothing running: a later start that would repair the old session
+      // (failover from idle keeps its blueprint) takes the new core, the one every pre-check used.
+      this.sessionRuleSource = null;
+    }
   }
 
   public getStateSnapshot(): ConnectionStateSnapshot {
@@ -618,7 +645,11 @@ export class ConnectionController {
     return this.lastConfirmedScopeFingerprint ?? '';
   }
 
-  private clearRetainedSessionContext(reason: string = ''): void {
+  private clearRetainedSessionContext(reason: string = '', retainRoutingForSwitch: boolean = false): void {
+    if (!retainRoutingForSwitch) {
+      this.sessionRuleSource = null;
+      this.sessionUsesMiniBox = false;
+    }
     this.lastProfile = null;
     this.lastDnsPolicy = null;
     this.lastTunConfig = null;
@@ -943,9 +974,13 @@ export class ConnectionController {
     isDefaultRoute: boolean,
     useDryRun: boolean
   ): Promise<ConnectionStateSnapshot> {
-    return this.enqueueOp(() =>
-      this.startStage2SessionInternal(profile, dnsPolicy, tunConfig, isDefaultRoute, useDryRun, false, false, false)
-    );
+    const revision: number = this.startCancellationRevision;
+    return this.enqueueOp(async (): Promise<ConnectionStateSnapshot> => {
+      if (this.disposed || revision !== this.startCancellationRevision) {
+        return this.stateMachine.getSnapshot();
+      }
+      return await this.startStage2SessionInternal(profile, dnsPolicy, tunConfig, isDefaultRoute, useDryRun, false, false, false);
+    });
   }
 
   /**
@@ -965,7 +1000,8 @@ export class ConnectionController {
     allowBackgroundRun: boolean,
     extraOutbounds: Array<ExtraOutboundProfileEntry> = [],
     acceptIpv6: boolean = false,
-    clashGroupPlan: ClashCompiledGroupPlan | null = null
+    clashGroupPlan: ClashCompiledGroupPlan | null = null,
+    preserveRouting: boolean = false
   ): Promise<ConnectionStateSnapshot> {
     this.lowPowerModeEnabled = lowPowerMode;
     this.userBaseMemLimitMb = lowPowerMode ? 32 : 40;
@@ -973,8 +1009,12 @@ export class ConnectionController {
     this.reconnectPolicy.setAutoReconnectEnabled(autoReconnectEnabled);
     this.allowBackgroundRun = allowBackgroundRun;
 
+    const revision: number = this.startCancellationRevision;
     return this.enqueueOp(async (): Promise<ConnectionStateSnapshot> => {
-      if (!splitResolution.valid) {
+      if (this.disposed || revision !== this.startCancellationRevision) {
+        return this.stateMachine.getSnapshot();
+      }
+      if (!splitResolution.valid || splitResolution.requiresScopeConfirmation) {
         const now: number = Date.now();
         const gen: number = this.stateMachine.beginConnecting(`formal_reject_${now}`, splitResolution.errorCode, now);
         this.activeCtrlGeneration = gen;
@@ -998,56 +1038,11 @@ export class ConnectionController {
         return this.stateMachine.getSnapshot();
       }
 
-      const splitBundles: Array<string> = splitResolution.mode === SplitTunnelMode.ALLOW_LIST
-        ? splitResolution.trustedApplications
-        : (splitResolution.mode === SplitTunnelMode.BYPASS_LIST ? splitResolution.blockedApplications : []);
-      const tunConfig: TunRuntimeConfig = {
-        tunAddressCidr: '10.88.0.2/24',
-        mtu: tunMtu,
-        stack: 'gvisor',
-        splitMode: splitResolution.mode,
-        splitBundleNames: splitBundles,
-        acceptIpv6: false
-      };
-      // IPv6 only when the user turned it on; fixed for this connection (auto-recovery reuses it).
-      const ipv6Plan: Ipv6SessionPlan = ProfileConfigManager.planIpv6Session(acceptIpv6);
-      if (ipv6Plan.acceptIpv6) {
-        tunConfig.acceptIpv6 = true;
-        tunConfig.tunIpv6AddressCidr = ipv6Plan.tunIpv6AddressCidr;
-      }
-      const serviceBindings: Array<AppServiceNodeBinding> = splitResolution.serviceNodeBindings !== undefined
-        ? splitResolution.serviceNodeBindings
-        : [];
-      const outboundAssignments: Array<ServiceOutboundAssignment> = [];
-      for (let i = 0; i < serviceBindings.length; i++) {
-        const b: AppServiceNodeBinding = serviceBindings[i];
-        outboundAssignments.push({
-          serviceId: b.serviceId,
-          profileId: b.profileId,
-          profileName: b.profileName,
-          outboundTag: b.outboundTag,
-          dnsServerTag: b.dnsServerTag
-        });
-      }
+      const tunConfig: TunRuntimeConfig = this.buildFormalTunConfig(splitResolution, tunMtu, acceptIpv6);
       const rawNodeBindingKeys: Array<string> = splitResolution.rawServiceNodeBindingKeys !== undefined
         ? splitResolution.rawServiceNodeBindingKeys.slice()
         : [];
-      const smartRouting: SmartRoutingSelection = {
-        routingPolicy: splitResolution.routingPolicy,
-        enabledServiceIds: splitResolution.enabledServiceIds.slice(),
-        userDirectDomains: splitResolution.userDirectDomains.slice(),
-        userProxyDomains: splitResolution.userProxyDomains.slice(),
-        userDirectExactDomains: splitResolution.userDirectExactDomains !== undefined
-          ? splitResolution.userDirectExactDomains.slice()
-          : [],
-        userProxyExactDomains: splitResolution.userProxyExactDomains !== undefined
-          ? splitResolution.userProxyExactDomains.slice()
-          : [],
-        enableIpv6Rules: false,
-        activeRuleSetDir: this.rulePackManager !== null ? this.rulePackManager.getStatus().activeDirPath : '',
-        serviceOutboundAssignments: outboundAssignments
-      };
-      smartRouting.enableIpv6Rules = tunConfig.acceptIpv6 === true;
+      const smartRouting: SmartRoutingSelection = this.buildSmartRoutingSelection(splitResolution, tunConfig.acceptIpv6 === true);
       return await this.startStage2SessionInternal(
         profile,
         dnsPolicy,
@@ -1064,9 +1059,174 @@ export class ConnectionController {
         rawNodeBindingKeys,
         splitResolution.manualPresetSelectionActive === true,
         false,
-        clashGroupPlan
+        clashGroupPlan,
+        preserveRouting
       );
     });
+  }
+
+  // One TUN shape for every formal session and for its mini-box preview.
+  private buildFormalTunConfig(splitResolution: EffectiveSplitResolution, tunMtu: number, acceptIpv6: boolean): TunRuntimeConfig {
+    const splitBundles: Array<string> = splitResolution.mode === SplitTunnelMode.ALLOW_LIST
+      ? splitResolution.trustedApplications
+      : (splitResolution.mode === SplitTunnelMode.BYPASS_LIST ? splitResolution.blockedApplications : []);
+    const tunConfig: TunRuntimeConfig = {
+      tunAddressCidr: '10.88.0.2/24',
+      mtu: tunMtu,
+      stack: 'gvisor',
+      splitMode: splitResolution.mode,
+      // A draft may be edited while notification IPC is outstanding. Keep the confirmed list.
+      splitBundleNames: splitBundles.slice(),
+      acceptIpv6: false
+    };
+    // IPv6 only when the user turned it on; fixed for this connection (auto-recovery reuses it).
+    const ipv6Plan: Ipv6SessionPlan = ProfileConfigManager.planIpv6Session(acceptIpv6);
+    if (ipv6Plan.acceptIpv6) {
+      tunConfig.acceptIpv6 = true;
+      tunConfig.tunIpv6AddressCidr = ipv6Plan.tunIpv6AddressCidr;
+    }
+    return tunConfig;
+  }
+
+  // The smart-routing selection a formal session runs with, built in one place for the connect path and the
+  // mini-box preview: the same services, exceptions, node assignments and rule directory.
+  private buildSmartRoutingSelection(splitResolution: EffectiveSplitResolution, acceptIpv6: boolean): SmartRoutingSelection {
+    const serviceBindings: Array<AppServiceNodeBinding> = splitResolution.serviceNodeBindings !== undefined
+      ? splitResolution.serviceNodeBindings
+      : [];
+    const outboundAssignments: Array<ServiceOutboundAssignment> = [];
+    for (let i = 0; i < serviceBindings.length; i++) {
+      const b: AppServiceNodeBinding = serviceBindings[i];
+      outboundAssignments.push({
+        serviceId: b.serviceId,
+        profileId: b.profileId,
+        profileName: b.profileName,
+        outboundTag: b.outboundTag,
+        dnsServerTag: b.dnsServerTag
+      });
+    }
+    return {
+      routingPolicy: splitResolution.routingPolicy,
+      enabledServiceIds: splitResolution.enabledServiceIds.slice(),
+      userDirectDomains: splitResolution.userDirectDomains.slice(),
+      userProxyDomains: splitResolution.userProxyDomains.slice(),
+      userDirectExactDomains: splitResolution.userDirectExactDomains !== undefined
+        ? splitResolution.userDirectExactDomains.slice()
+        : [],
+      userProxyExactDomains: splitResolution.userProxyExactDomains !== undefined
+        ? splitResolution.userProxyExactDomains.slice()
+        : [],
+      enableIpv6Rules: acceptIpv6,
+      activeRuleSetDir: this.rulePackManager !== null ? this.rulePackManager.getStatus().activeDirPath : '',
+      serviceOutboundAssignments: outboundAssignments
+    };
+  }
+
+  // The exact assignments used to build the route must match the service=node pairs sent to
+  // the extension for scope verification. Neither side may silently lose a service.
+  private bindingsMatch(selection: SmartRoutingSelection, keys: Array<string>): boolean {
+    const assignments: Array<ServiceOutboundAssignment> = selection.serviceOutboundAssignments ?? [];
+    if (assignments.length !== keys.length) {
+      return false;
+    }
+    const expected: Set<string> = new Set<string>(keys);
+    const services: Set<string> = new Set<string>();
+    for (let i = 0; i < assignments.length; i++) {
+      const item: ServiceOutboundAssignment = assignments[i];
+      if (typeof item.serviceId !== 'string' || item.serviceId.trim().length === 0 ||
+        typeof item.profileId !== 'string' || item.profileId.trim().length === 0 ||
+        services.has(item.serviceId) || !expected.has(item.serviceId + '=' + item.profileId)) {
+        return false;
+      }
+      services.add(item.serviceId);
+    }
+    return true;
+  }
+
+  // The rule pack generation a new session is built from. Reading the paths pins that generation, so the
+  // rule pack keeps its files while the session, its recovery or a rebuild may read them.
+  private currentRuleSource(pinForSession: boolean = true): SessionRuleSource {
+    const rpm: RulePackManager | null = this.rulePackManager;
+    if (rpm === null) {
+      return { generation: 0, serviceGroups: undefined, cnDomainsPath: '', cnIpPath: '' };
+    }
+    return {
+      generation: rpm.getActiveSlotGeneration(),
+      serviceGroups: rpm.getServiceGroups(),
+      cnDomainsPath: rpm.getActiveCnDomainsPath(pinForSession),
+      cnIpPath: rpm.getActiveCnIpPath(pinForSession)
+    };
+  }
+
+  // A new session takes the active generation and the chosen core. An automatic recovery or a confirmed
+  // rebuild of the same session keeps the generation it started with (pinned again) and its core, so a rule
+  // update or a core choice made meanwhile only reaches the next session and the rebuilt session runs
+  // exactly the configuration it had.
+  private resolveSessionRuleSource(sameSession: boolean): SessionRuleSource {
+    const kept: SessionRuleSource | null = this.sessionRuleSource;
+    if (sameSession && kept !== null) {
+      if (this.rulePackManager !== null && kept.generation > 0) {
+        this.rulePackManager.pinGenerationForRunningSession(kept.generation);
+      }
+      return kept;
+    }
+    const fresh: SessionRuleSource = this.currentRuleSource();
+    this.sessionRuleSource = fresh;
+    this.sessionUsesMiniBox = this.miniBoxChoice;
+    return fresh;
+  }
+
+  /**
+   * The mini-box document a formal session would run, planned exactly as the connect path plans it: the same
+   * TUN, selection, node assignments and rule pack. When `forRunningSession` (a failover keeping the running
+   * blueprint) the running session's rule generation is used. Starts nothing. Index's pre-checks use it
+   * before a core choice, a switch, a failover, a smart pick or a reconnect.
+   */
+  public previewMiniBoxRun(
+    profile: AuthorizedOutboundProfile,
+    splitResolution: EffectiveSplitResolution,
+    dnsPolicy: DnsPolicyConfig,
+    tunMtu: number,
+    acceptIpv6: boolean,
+    extraOutbounds: Array<ExtraOutboundProfileEntry>,
+    usesClashGroups: boolean,
+    forRunningSession: boolean
+  ): MiniBoxRunPlan {
+    const tunConfig: TunRuntimeConfig = this.buildFormalTunConfig(splitResolution, tunMtu, acceptIpv6);
+    const selection: SmartRoutingSelection = this.buildSmartRoutingSelection(splitResolution, tunConfig.acceptIpv6 === true);
+    if (!this.bindingsMatch(selection, splitResolution.rawServiceNodeBindingKeys ?? [])) {
+      return { configJson: '', refusals: ['binding_mismatch'], rejectedPatterns: [] };
+    }
+    const kept: SessionRuleSource | null = this.sessionRuleSource;
+    const source: SessionRuleSource = forRunningSession && kept !== null ? kept : this.currentRuleSource(false);
+    return ProfileConfigManager.planMiniBoxRun({
+      profile: profile,
+      dns: dnsPolicy,
+      tun: tunConfig,
+      selection: selection,
+      serviceGroups: source.serviceGroups,
+      cnDomainsPath: source.cnDomainsPath,
+      cnIpPath: source.cnIpPath,
+      hasExtraNodes: extraOutbounds.length > 0,
+      extraNodes: extraOutbounds,
+      usesClashGroups: usesClashGroups
+    });
+  }
+
+  /**
+   * True while this session, its automatic recovery or a confirmed rebuild may still read the rule files it
+   * started with: the extension restarts its core from the same document. Replacing the rule pack waits.
+   */
+  public holdsSessionRuleFiles(): boolean {
+    const state: ConnectionState = this.stateMachine.getState();
+    // A failed or refused start that left nothing running does not hold anything.
+    const sessionLive: boolean = this.activeStage2Mode && state !== ConnectionState.DISCONNECTED &&
+      state !== ConnectionState.FAILED && state !== ConnectionState.ACTION_REQUIRED;
+    if (sessionLive || this.recoveryInProgress || this.pendingAutoRecovery !== null ||
+      this.controlledRebuildStopActive || this.hasPendingConfirmedRebuild()) {
+      return true;
+    }
+    return this.probeService.getBridge().loadExtensionSnapshot().extensionAlive;
   }
 
   /**
@@ -1189,20 +1349,31 @@ export class ConnectionController {
   }
 
   public async triggerManualReverifyNow(): Promise<ConnectionStateSnapshot> {
-    if (this.disposed) {
+    if (this.disposed || !this.uiVisible || !this.isScreenActive) {
       return this.stateMachine.getSnapshot();
     }
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    const sameOwner: boolean = this.activeRequestId === extSnap.requestId &&
+      this.activeExtensionGeneration === extSnap.generation;
+    const intent: UiVpnControlState = this.probeService.getBridge().loadUiControlState();
+    const matchesStart: boolean = intent.desiredAction === DesiredVpnAction.START &&
+      intent.generation === extSnap.generation && (!intent.requestId || !extSnap.requestId || intent.requestId === extSnap.requestId);
+    if (matchesStart && extSnap.generation < this.activeExtensionGeneration) {
+      return this.stateMachine.getSnapshot();
+    }
+    if (matchesStart && sameOwner && this.reattachVerificationPending && this.reattachVerifier.isPending()) {
+      // Another tap must not reset the deadline or consume a backoff attempt.
+      return this.stateMachine.getSnapshot();
+    }
     const now: number = Date.now();
     this.reattachVerificationTimedOut = false;
     this.reattachTimeoutReasonCode = '';
     if (typeof this.probeService.invalidateOsVpnCheckCache === 'function') {
       this.probeService.invalidateOsVpnCheckCache();
     }
-    const intent: UiVpnControlState = this.probeService.getBridge().loadUiControlState();
-    const matchesStart: boolean = intent.desiredAction === DesiredVpnAction.START &&
-      intent.generation === extSnap.generation && (!intent.requestId || !extSnap.requestId || intent.requestId === extSnap.requestId);
     if (matchesStart && extSnap.extensionAlive && extSnap.coreRunning === true && extSnap.tunFd >= 0 && extSnap.dataPlaneAttached) {
+      this.reattachVerifier.cancel();
+      this.syncObservedExtensionGeneration(intent.generation, extSnap.generation);
       this.activeStage2Mode = true;
       this.activeRequestId = extSnap.requestId;
       this.reattachVerificationPending = true;
@@ -1211,7 +1382,7 @@ export class ConnectionController {
       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
         this.activeScopeTracker.clear();
       }
-      if (this.stateMachine.getState() !== ConnectionState.CONNECTING) {
+      if (!sameOwner || this.stateMachine.getState() !== ConnectionState.CONNECTING) {
         const gen: number = this.stateMachine.beginConnecting(
           extSnap.requestId.length > 0 ? extSnap.requestId : `reverify_${now}`,
           'user_manual_reverify',
@@ -1220,7 +1391,10 @@ export class ConnectionController {
         this.activeCtrlGeneration = gen;
       }
       this.lastSyncCmdMs = 0;
-      this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
+      // The first manual request needs the same deadline as all subsequent retries.
+      this.armBoundedReattachVerifierIfNeeded();
+      await this.reattachVerifier.triggerImmediateRecheck();
+      return this.stateMachine.getSnapshot();
     }
     await this.probeService.refreshSnapshotWithSystemCheck();
     const res: ConnectionStateSnapshot = this.syncStateFromRuntime();
@@ -1347,6 +1521,7 @@ export class ConnectionController {
 
   public stopSession(): Promise<ConnectionStateSnapshot> {
     this.manuallyStoppedOrRevoked = true;
+    this.startCancellationRevision = (this.startCancellationRevision ?? 0) + 1;
     this.autoRecoveryRevision = (this.autoRecoveryRevision ?? 0) + 1;
     this.pendingAutoRecovery = null;
     this.clearControlledRebuildStop('user_manual_stop');
@@ -1362,6 +1537,7 @@ export class ConnectionController {
    * STOPPING->DISCONNECTED push hook NEVER cancels the very switch that initiated the stop.
    */
   public stopForControlledSwitch(reason: string = 'controlled_profile_switch'): Promise<ConnectionStateSnapshot> {
+    this.startCancellationRevision = (this.startCancellationRevision ?? 0) + 1;
     this.autoRecoveryRevision = (this.autoRecoveryRevision ?? 0) + 1;
     this.pendingAutoRecovery = null;
     if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
@@ -2586,7 +2762,8 @@ export class ConnectionController {
     serviceNodeBindings: Array<string> = [],
     enforceCatalogPresetBundlesOnly: boolean = false,
     isConfirmedRebuild: boolean = false,
-    clashGroupPlan: ClashCompiledGroupPlan | null = null
+    clashGroupPlan: ClashCompiledGroupPlan | null = null,
+    preserveRouting: boolean = false
   ): Promise<ConnectionStateSnapshot> {
     if (
       isConfirmedRebuild &&
@@ -2731,7 +2908,11 @@ export class ConnectionController {
         this.onStatePushHook();
       }
     });
+    // Capture the new intent before notification IPC and before pausing offline. Its first resume
+    // must not inherit a previous session or read a later choice made while waiting for the network.
+    const ruleSource: SessionRuleSource = this.resolveSessionRuleSource(isAutoRecovery || isConfirmedRebuild || preserveRouting);
     const recoveryRevision: number = this.autoRecoveryRevision;
+    const startRevision: number = this.startCancellationRevision;
     await this.pushNotificationUpdate();
 
     // A system notification may await permission or IPC. Do not stage the config or
@@ -2749,7 +2930,20 @@ export class ConnectionController {
       return this.stateMachine.getSnapshot();
     }
 
-    if (!this.reconnectPolicy.isNetworkAvailable() || directive.action === 'PAUSE_OFFLINE') {
+    // A late notification must not undo a stop/revocation, relaunch after the watchdog,
+    // or touch timers owned by a different generation.
+    if (this.disposed || gen !== this.activeCtrlGeneration || this.stateMachine.getState() !== ConnectionState.CONNECTING) {
+      return this.stateMachine.getSnapshot();
+    }
+    if (this.manuallyStoppedOrRevoked || this.startCancellationRevision !== startRevision) {
+      this.connectWatchdog.cancel();
+      this.recoveryInProgress = false;
+      return this.stateMachine.getSnapshot();
+    }
+
+    // A RESTORED event during notification IPC deliberately leaves this start in charge. Recheck
+    // the current network, not the PAUSE_OFFLINE decision taken before that event.
+    if (!this.reconnectPolicy.isNetworkAvailable()) {
       this.connectWatchdog.cancel();
       const autoRecOn: boolean = typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
         ? this.reconnectPolicy.isAutoReconnectEnabled()
@@ -2788,15 +2982,16 @@ export class ConnectionController {
       return this.stateMachine.getSnapshot();
     }
 
-    const svcDoc: ServiceGroupsDocument | undefined = this.rulePackManager !== null
-      ? this.rulePackManager.getServiceGroups()
-      : undefined;
-    const cnDomainsPath: string = this.rulePackManager !== null
-      ? this.rulePackManager.getActiveCnDomainsPath()
-      : '';
-    const cnIpPath: string = this.rulePackManager !== null
-      ? this.rulePackManager.getActiveCnIpPath()
-      : '';
+    if (isFormalClient && smartRouting !== undefined && !this.bindingsMatch(smartRouting, serviceNodeBindings)) {
+      this.connectWatchdog.cancel();
+      this.reconnectPolicy.onCoreError('ERR_CONFIG_INVALID', false);
+      this.stateMachine.enterFailed(gen, 'ERR_CONFIG_INVALID', '指定节点与已确认的分流不一致，请重新选择。', Date.now());
+      await this.pushNotificationUpdate();
+      return this.stateMachine.getSnapshot();
+    }
+    const svcDoc: ServiceGroupsDocument | undefined = ruleSource.serviceGroups;
+    const cnDomainsPath: string = ruleSource.cnDomainsPath;
+    const cnIpPath: string = ruleSource.cnIpPath;
     const built: BuiltSingBoxConfig = useDryRun
       ? ProfileConfigManager.buildDryRunTunDiagnosticConfig(dnsPolicy, tunConfig)
       : (isFormalClient && smartRouting !== undefined
@@ -2829,7 +3024,39 @@ export class ConnectionController {
       return this.stateMachine.getSnapshot();
     }
 
-    const savedConfigPath: string | null = this.probeService.getBridge().saveSingBoxConfig(built.configJson);
+    let runtimeJson: string = built.configJson;
+    if (isFormalClient && this.sessionUsesMiniBox === true) {
+      // The same planner as Index's pre-checks, on this session's rule source and core. A refusal names its reasons and
+      // fails the start: never sing-box in mini-box's name, never a dropped rule, never a direct fallback.
+      let miniPlan: MiniBoxRunPlan = { configJson: '', refusals: ['node'], rejectedPatterns: [] };
+      if (smartRouting !== undefined) {
+        miniPlan = ProfileConfigManager.planMiniBoxRun({
+          profile: profile,
+          dns: dnsPolicy,
+          tun: tunConfig,
+          selection: smartRouting,
+          serviceGroups: svcDoc,
+          cnDomainsPath: cnDomainsPath,
+          cnIpPath: cnIpPath,
+          hasExtraNodes: extraOutbounds.length > 0,
+          // The same other nodes sing-box would get for the services assigned to them (several exits).
+          extraNodes: extraOutbounds,
+          usesClashGroups: clashGroupPlan !== null
+        });
+      }
+      const miniJson: string = miniPlan.configJson;
+      if (miniJson.length === 0 || !NativeCoreAdapter.checkConfig(miniJson).valid) {
+        this.connectWatchdog.cancel();
+        this.reconnectPolicy.onCoreError('ERR_CONFIG_INVALID', false);
+        this.stateMachine.enterFailed(gen, 'ERR_CONFIG_INVALID', miniJson.length === 0
+          ? ProfileConfigManager.describeMiniBoxRun(miniPlan, this.displayLocale)
+          : 'mini-box 未能读取本次配置或规则文件，未启动。请重试，或在设置中切换到 sing-box。', Date.now());
+        await this.pushNotificationUpdate();
+        return this.stateMachine.getSnapshot();
+      }
+      runtimeJson = miniJson;
+    }
+    const savedConfigPath: string | null = this.probeService.getBridge().saveSingBoxConfig(runtimeJson);
     if (savedConfigPath === null) {
       this.connectWatchdog.cancel();
       this.reconnectPolicy.onCoreError('ERR_CONFIG_PERSIST', false);
@@ -2984,7 +3211,7 @@ export class ConnectionController {
       this.outageStartedMs = 0;
       this.recoveryInProgress = false;
       if (typeof this.clearRetainedSessionContext === 'function') {
-        this.clearRetainedSessionContext(`stop:${reason}`);
+        this.clearRetainedSessionContext(`stop:${reason}`, !markManualStop);
       } else {
         this.lastProfile = null;
         this.lastDnsPolicy = null;
@@ -3821,6 +4048,9 @@ export class ConnectionController {
       thermalLevel: em.thermalLevel ?? this.lastThermalLevel,
       lastErrorCode: em.lastErrorCode
     };
+    if (em.routingDecisions !== undefined) {
+      snap.routingDecisions = em.routingDecisions;
+    }
     const metricsAnchorMs: number = em.sampledAtMs > 0
       ? em.sampledAtMs
       : (extSnap.updatedAtMs > 0 ? extSnap.updatedAtMs : Date.now());
@@ -4881,8 +5111,10 @@ export class ConnectionController {
 
     if (
       this.disposed ||
+      !this.reattachVerificationPending ||
       expectedCtrlGen !== this.activeCtrlGeneration ||
-      (expectedExtGen > 0 && this.activeExtensionGeneration > expectedExtGen && !this.reattachVerificationPending)
+      expectedReqId !== this.activeRequestId ||
+      (expectedExtGen > 0 && this.activeExtensionGeneration !== expectedExtGen)
     ) {
       return {
         outcome: 'superseded',
@@ -4938,6 +5170,9 @@ export class ConnectionController {
     // has a genuine unexpired L3 TUN rebuild marker in flight (up to 45s) and has NOT been stopped/revoked.
     const latestExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
     const latestUi: UiVpnControlState = this.probeService.getBridge().loadUiControlState();
+    if (typeof this.probeService.retireTimedOutStartCheck === 'function') {
+      this.probeService.retireTimedOutStartCheck(result.extGeneration, result.requestId, latestUi);
+    }
     const rebuildMarker = latestExt.rebuildMarker;
     const validSameGenRebuildMarker: boolean =
       rebuildMarker !== undefined &&

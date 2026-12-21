@@ -199,7 +199,9 @@ before(async () => {
   transpileRelFile('core/AppSearchCatalogData.ets', tmpDir);
   transpileRelFile('core/AppSearchEngine.ets', tmpDir);
   transpileRelFile('core/PresetCardStatusFormatter.ets', tmpDir);
+  transpileRelFile('core/SplitServiceNodeRules.ets', tmpDir);
   const splitStorePath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
+  transpileRelFile('core/MiniBoxRoutingCompiler.ets', tmpDir);
   const cfgPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
   const vaultPath = transpileRelFile('core/SecureCredentialVault.ets', tmpDir);
   transpileRelFile('core/AirportSubscriptionParser.ets', tmpDir);

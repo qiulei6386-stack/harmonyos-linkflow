@@ -42,6 +42,39 @@ export interface NetworkCoalescerStats {
   networkEpoch: number;
 }
 
+// One subscription can see A lost, B lost and then delayed metadata for A.
+// Remember both, including losses that did not change the active physical net.
+// Once full, require a live availability or a matching default for any new ID.
+// No timers, no eviction that could turn old metadata into a positive signal.
+export class NetworkLossHistory {
+  private readonly lost: Set<number> = new Set<number>();
+  private saturated: boolean = false;
+  private confirmedId: number = 0;
+
+  public record(id: number): void {
+    if (id <= 0) {
+      return;
+    }
+    if (id === this.confirmedId) {
+      this.confirmedId = 0;
+    }
+    if (this.lost.size < 32) {
+      this.lost.add(id);
+    } else if (!this.lost.has(id)) {
+      this.saturated = true;
+    }
+  }
+
+  public confirm(id: number): void {
+    this.lost.delete(id);
+    this.confirmedId = id;
+  }
+
+  public needsProof(id: number): boolean {
+    return this.lost.has(id) || (this.saturated && this.confirmedId !== id);
+  }
+}
+
 export class NetworkEventCoalescer {
   private activePhysicalNetId: number = 0;
   private activeBearer: string = '';

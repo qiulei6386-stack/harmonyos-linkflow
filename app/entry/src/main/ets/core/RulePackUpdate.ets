@@ -3,7 +3,7 @@ import { EncryptedBackupService } from './EncryptedBackupService';
 import { LocaleManager } from './LocaleManager';
 import type { LocalizedStringsBundle } from './LocaleManager';
 import { RulePackManager } from './RulePackManager';
-import type { RulePackBundleInput, RulePackOpResult, Sha256Hasher } from './RulePackManager';
+import type { PlainRuleEntry, PlainRuleSetDoc, RuleImportIssue, RulePackBundleInput, RulePackOpResult, Sha256Hasher } from './RulePackManager';
 import type { ServiceGroupDefinition, ServiceGroupsDocument, ServiceRuleItem } from './SmartRoutingRules';
 
 /** Single-file pack the user imports or a trusted update source serves. */
@@ -15,11 +15,11 @@ export const RULE_PACK_SIGNED_PREFIX: string = 'linkflow-rule-pack-v1\n';
 export const RULE_PACK_PUBLISHER_ID_PREFIX: string = 'linkflow-rule-publisher:';
 export const RULE_PACK_MAX_BYTES: number = 2 * 1024 * 1024;
 export const RULE_PACK_MAX_FILE_BYTES: number = 1024 * 1024;
-export const RULE_PACK_MAX_DOMAIN_RULES: number = 60000;
-export const RULE_PACK_MAX_CIDR_RULES: number = 40000;
-export const RULE_PACK_MAX_SERVICE_GROUPS: number = 64;
-export const RULE_PACK_MAX_SERVICES: number = 2000;
-export const RULE_PACK_MAX_SERVICE_RULES: number = 20000;
+export const RULE_PACK_MAX_DOMAIN_RULES: number = RulePackManager.RULE_PACK_MAX_DOMAIN_RULES;
+export const RULE_PACK_MAX_CIDR_RULES: number = RulePackManager.RULE_PACK_MAX_CIDR_RULES;
+export const RULE_PACK_MAX_SERVICE_GROUPS: number = RulePackManager.RULE_PACK_MAX_SERVICE_GROUPS;
+export const RULE_PACK_MAX_SERVICES: number = RulePackManager.RULE_PACK_MAX_SERVICES;
+export const RULE_PACK_MAX_SERVICE_RULES: number = RulePackManager.RULE_PACK_MAX_SERVICE_RULES;
 /** Rule features this app understands; a pack may ask for a newer engine and is then refused. */
 export const RULE_ENGINE_VERSION: number = 1;
 export const RULE_PACK_TRUST_STORAGE_KEY: string = 'linkflow_rule_pack_trust_v1.json';
@@ -27,20 +27,11 @@ export const RULE_PACK_MAX_PUBLISHERS: number = 4;
 export const RULE_PACK_FILE_SUFFIXES: Array<string> = ['.json'];
 export const RULE_PACK_MAX_URL_CHARS: number = 512;
 
-// Rules broader than these would send (almost) everything direct or through one service rule.
-const RULE_PACK_MIN_IPV4_PREFIX: number = 8;
-const RULE_PACK_MIN_IPV6_PREFIX: number = 16;
-const BROAD_SUFFIXES: Array<string> = [
-  'com', 'net', 'org', 'info', 'biz', 'io', 'co', 'app', 'dev', 'me', 'xyz', 'top', 'cc', 'tv', 'ai',
-  'us', 'uk', 'jp', 'kr', 'hk', 'tw', 'sg', 'de', 'fr', 'ru', 'edu', 'gov', 'mil', 'int', 'arpa',
-  'local', 'localhost', 'lan', 'home', 'internal', 'onion'
-];
 const REQUIRED_FILES: Array<string> = ['cn_domains.json', 'cn_ip.json', 'service_groups.json'];
 const ED25519_SPKI_PREFIX: string = 'MCowBQYDK2VwAyEA';
 const ED25519_SPKI_B64_CHARS: number = 60;
 const P256_SPKI_PREFIX: string = 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE';
 const P256_SPKI_B64_CHARS: number = 124;
-const DOMAIN_RE: RegExp = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const BASE64_RE: RegExp = /^[A-Za-z0-9+/]+={0,2}$/;
 
 export type RulePackSignatureAlgorithm = 'ed25519' | 'ecdsa-p256-sha256';
@@ -198,25 +189,9 @@ interface ManifestCompat {
   builtAtUtc?: string;
 }
 
-interface PlainRuleEntryLike {
-  domain?: Array<string>;
-  domain_suffix?: Array<string>;
-  ip_cidr?: Array<string>;
-}
-
-interface PlainRuleSetLike {
-  version?: number;
-  rules?: Array<PlainRuleEntryLike>;
-}
-
 interface RulePackTrustFile {
   version: number;
   publishers: Array<RulePackPublisher>;
-}
-
-interface ContentIssue {
-  errorCode: RulePackCheckErrorCode;
-  detailCode: string;
 }
 
 /**
@@ -605,17 +580,17 @@ export class RulePackUpdate {
       return RulePackUpdate.failure('ERR_PACK_INTEGRITY', structure.errorCode, sourceLabel, ctx.activeVersion);
     }
 
-    let domainsDoc: PlainRuleSetLike;
-    let ipDoc: PlainRuleSetLike;
+    let domainsDoc: PlainRuleSetDoc;
+    let ipDoc: PlainRuleSetDoc;
     let svcDoc: ServiceGroupsDocument;
     try {
-      domainsDoc = JSON.parse(bundle.cnDomainsJson) as PlainRuleSetLike;
-      ipDoc = JSON.parse(bundle.cnIpJson) as PlainRuleSetLike;
+      domainsDoc = JSON.parse(bundle.cnDomainsJson) as PlainRuleSetDoc;
+      ipDoc = JSON.parse(bundle.cnIpJson) as PlainRuleSetDoc;
       svcDoc = JSON.parse(bundle.serviceGroupsJson) as ServiceGroupsDocument;
     } catch (_docErr) {
       return RulePackUpdate.failure('ERR_PACK_INTEGRITY', 'ERR_RULE_JSON_PARSE', sourceLabel, ctx.activeVersion);
     }
-    const issue: ContentIssue | null = RulePackUpdate.checkContent(domainsDoc, ipDoc, svcDoc);
+    const issue: RuleImportIssue | null = RulePackUpdate.checkContent(domainsDoc, ipDoc, svcDoc);
     if (issue !== null) {
       return RulePackUpdate.failure(issue.errorCode, issue.detailCode, sourceLabel, ctx.activeVersion);
     }
@@ -845,189 +820,17 @@ export class RulePackUpdate {
   }
 
   private static checkContent(
-    domainsDoc: PlainRuleSetLike,
-    ipDoc: PlainRuleSetLike,
+    domainsDoc: PlainRuleSetDoc,
+    ipDoc: PlainRuleSetDoc,
     svcDoc: ServiceGroupsDocument
-  ): ContentIssue | null {
-    // One rule entry per file: the route predictor and sing-box then read exactly the same lists.
-    if (!Array.isArray(domainsDoc.rules) || domainsDoc.rules.length !== 1 ||
-      !Array.isArray(ipDoc.rules) || ipDoc.rules.length !== 1 ||
-      !RulePackManager.isPreviewableCnEntry(domainsDoc.rules[0], true) ||
-      !RulePackManager.isPreviewableCnEntry(ipDoc.rules[0], false)) {
-      return { errorCode: 'ERR_PACK_CONTENT', detailCode: 'rules_layout' };
-    }
-    const dom: PlainRuleEntryLike = domainsDoc.rules[0];
-    const full: Array<string> = Array.isArray(dom.domain) ? dom.domain : [];
-    const suffixes: Array<string> = Array.isArray(dom.domain_suffix) ? dom.domain_suffix : [];
-    if (full.length + suffixes.length > RULE_PACK_MAX_DOMAIN_RULES) {
-      return { errorCode: 'ERR_PACK_TOO_MANY_RULES', detailCode: 'domains' };
-    }
-    const fullIssue: string = RulePackUpdate.checkDomainList(full, false);
-    if (fullIssue.length > 0) {
-      return { errorCode: 'ERR_PACK_CONTENT', detailCode: fullIssue };
-    }
-    const suffixIssue: string = RulePackUpdate.checkDomainList(suffixes, true);
-    if (suffixIssue.length > 0) {
-      return { errorCode: 'ERR_PACK_CONTENT', detailCode: suffixIssue };
-    }
-    const cidrs: Array<string> = Array.isArray(ipDoc.rules[0].ip_cidr) ? ipDoc.rules[0].ip_cidr : [];
-    if (cidrs.length > RULE_PACK_MAX_CIDR_RULES) {
-      return { errorCode: 'ERR_PACK_TOO_MANY_RULES', detailCode: 'cidrs' };
-    }
-    const cidrIssue: string = RulePackUpdate.checkCidrList(cidrs);
-    if (cidrIssue.length > 0) {
-      return { errorCode: 'ERR_PACK_CONTENT', detailCode: cidrIssue };
-    }
-    if (!Array.isArray(svcDoc.groups) || svcDoc.groups.length > RULE_PACK_MAX_SERVICE_GROUPS) {
-      return { errorCode: 'ERR_PACK_TOO_MANY_RULES', detailCode: 'groups' };
-    }
-    const ids: Set<string> = new Set<string>();
-    let serviceCount: number = 0;
-    let serviceRules: number = 0;
-    for (let g = 0; g < svcDoc.groups.length; g++) {
-      const group: ServiceGroupDefinition = svcDoc.groups[g];
-      if (group === null || typeof group !== 'object' || !Array.isArray(group.services)) {
-        return { errorCode: 'ERR_PACK_CONTENT', detailCode: 'bad_service' };
-      }
-      for (let s = 0; s < group.services.length; s++) {
-        const item: ServiceRuleItem = group.services[s];
-        serviceCount += 1;
-        if (serviceCount > RULE_PACK_MAX_SERVICES) {
-          return { errorCode: 'ERR_PACK_TOO_MANY_RULES', detailCode: 'services' };
-        }
-        if (item === null || typeof item !== 'object' || typeof item.id !== 'string' || item.id.trim().length === 0 ||
-          !Array.isArray(item.domains) || !Array.isArray(item.domainSuffixes) || !Array.isArray(item.ipCidrs)) {
-          return { errorCode: 'ERR_PACK_CONTENT', detailCode: 'bad_service' };
-        }
-        if (ids.has(item.id)) {
-          return { errorCode: 'ERR_PACK_CONTENT', detailCode: 'duplicate_service' };
-        }
-        ids.add(item.id);
-        serviceRules += item.domains.length + item.domainSuffixes.length + item.ipCidrs.length;
-        if (serviceRules > RULE_PACK_MAX_SERVICE_RULES) {
-          return { errorCode: 'ERR_PACK_TOO_MANY_RULES', detailCode: 'service_rules' };
-        }
-        const itemIssues: Array<string> = [
-          RulePackUpdate.checkDomainList(item.domains, false),
-          RulePackUpdate.checkDomainList(item.domainSuffixes, true),
-          RulePackUpdate.checkCidrList(item.ipCidrs)
-        ];
-        for (let k = 0; k < itemIssues.length; k++) {
-          if (itemIssues[k].length > 0) {
-            return { errorCode: 'ERR_PACK_CONTENT', detailCode: itemIssues[k] };
-          }
-        }
-      }
-    }
-    return null;
-  }
-
-  /** '' when every entry is a plain lower-case host name; suffix lists must not hold a generic TLD. */
-  private static checkDomainList(list: Array<string>, isSuffix: boolean): string {
-    for (let i = 0; i < list.length; i++) {
-      const d: string = list[i];
-      if (typeof d !== 'string' || d.length === 0 || d.length > 253 || !DOMAIN_RE.test(d)) {
-        return 'bad_domain';
-      }
-      if (isSuffix && BROAD_SUFFIXES.indexOf(d) >= 0) {
-        return 'broad_suffix';
-      }
-    }
-    return '';
-  }
-
-  private static checkCidrList(list: Array<string>): string {
-    for (let i = 0; i < list.length; i++) {
-      const c: string = list[i];
-      if (typeof c !== 'string') {
-        return 'bad_cidr';
-      }
-      const slash: number = c.indexOf('/');
-      if (slash <= 0 || slash !== c.lastIndexOf('/')) {
-        return 'bad_cidr';
-      }
-      const addr: string = c.substring(0, slash);
-      const prefixText: string = c.substring(slash + 1);
-      if (!/^[0-9]{1,3}$/.test(prefixText)) {
-        return 'bad_cidr';
-      }
-      const prefix: number = parseInt(prefixText, 10);
-      if (addr.indexOf(':') >= 0) {
-        if (prefix > 128 || !RulePackUpdate.isIpv6(addr)) {
-          return 'bad_cidr';
-        }
-        if (prefix < RULE_PACK_MIN_IPV6_PREFIX) {
-          return 'broad_cidr';
-        }
-      } else {
-        if (prefix > 32 || !RulePackUpdate.isIpv4(addr)) {
-          return 'bad_cidr';
-        }
-        if (prefix < RULE_PACK_MIN_IPV4_PREFIX) {
-          return 'broad_cidr';
-        }
-      }
-    }
-    return '';
-  }
-
-  private static isIpv4(addr: string): boolean {
-    const parts: Array<string> = addr.split('.');
-    if (parts.length !== 4) {
-      return false;
-    }
-    for (let i = 0; i < parts.length; i++) {
-      if (!/^[0-9]{1,3}$/.test(parts[i]) || parseInt(parts[i], 10) > 255) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  private static isIpv6(addr: string): boolean {
-    if (addr.length < 2 || addr.length > 39) {
-      return false;
-    }
-    const doubleAt: number = addr.indexOf('::');
-    if (doubleAt >= 0 && addr.indexOf('::', doubleAt + 1) >= 0) {
-      return false;
-    }
-    const groups: Array<string> = [];
-    if (doubleAt >= 0) {
-      const head: string = addr.substring(0, doubleAt);
-      const tail: string = addr.substring(doubleAt + 2);
-      const headParts: Array<string> = head.length > 0 ? head.split(':') : [];
-      const tailParts: Array<string> = tail.length > 0 ? tail.split(':') : [];
-      if (headParts.length + tailParts.length > 7) {
-        return false;
-      }
-      for (let i = 0; i < headParts.length; i++) {
-        groups.push(headParts[i]);
-      }
-      for (let i = 0; i < tailParts.length; i++) {
-        groups.push(tailParts[i]);
-      }
-    } else {
-      const parts: Array<string> = addr.split(':');
-      if (parts.length !== 8) {
-        return false;
-      }
-      for (let i = 0; i < parts.length; i++) {
-        groups.push(parts[i]);
-      }
-    }
-    for (let i = 0; i < groups.length; i++) {
-      if (!/^[0-9a-fA-F]{1,4}$/.test(groups[i])) {
-        return false;
-      }
-    }
-    return true;
+  ): RuleImportIssue | null {
+    return RulePackManager.checkImportContent(domainsDoc, ipDoc, svcDoc);
   }
 
   private static computeDiff(
     ctx: RulePackCheckContext,
-    domainsDoc: PlainRuleSetLike,
-    ipDoc: PlainRuleSetLike,
+    domainsDoc: PlainRuleSetDoc,
+    ipDoc: PlainRuleSetDoc,
     svcDoc: ServiceGroupsDocument
   ): RulePackDiff {
     const before: Set<string> = new Set<string>();
@@ -1038,7 +841,7 @@ export class RulePackUpdate {
       before.add(`s:${ctx.activeCnSuffixes[i]}`);
     }
     const after: Set<string> = new Set<string>();
-    const dom: PlainRuleEntryLike = domainsDoc.rules !== undefined ? domainsDoc.rules[0] : {};
+    const dom: PlainRuleEntry = domainsDoc.rules !== undefined ? domainsDoc.rules[0] : {};
     const full: Array<string> = Array.isArray(dom.domain) ? dom.domain : [];
     const suffixes: Array<string> = Array.isArray(dom.domain_suffix) ? dom.domain_suffix : [];
     for (let i = 0; i < full.length; i++) {
@@ -1048,7 +851,7 @@ export class RulePackUpdate {
       after.add(`s:${suffixes[i]}`);
     }
     const cidrBefore: Set<string> = new Set<string>(ctx.activeCnCidrs);
-    const ipEntry: PlainRuleEntryLike = ipDoc.rules !== undefined ? ipDoc.rules[0] : {};
+    const ipEntry: PlainRuleEntry = ipDoc.rules !== undefined ? ipDoc.rules[0] : {};
     const cidrAfter: Set<string> = new Set<string>(Array.isArray(ipEntry.ip_cidr) ? ipEntry.ip_cidr : []);
 
     const oldIds: Set<string> = new Set<string>();

@@ -154,6 +154,9 @@ export class EventLogBuffer {
           em.tunRxDrops,
           em.tunTxDrops,
           em.activeConnections,
+          em.routingDecisions !== undefined && em.routingDecisions !== null && typeof em.routingDecisions === 'object'
+            ? `${em.routingDecisions.named}:${em.routingDecisions.dnsKept}:${em.routingDecisions.undetermined}:${em.routingDecisions.refusedQuic}`
+            : '',
           em.rawNetworkEvents ?? 0,
           em.networkSwitches ?? 0,
           em.coreResetCount ?? 0,

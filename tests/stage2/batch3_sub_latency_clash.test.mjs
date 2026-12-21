@@ -111,6 +111,7 @@ before(async () => {
     'core/AppSearchCatalogData.ets',
     'core/HarmonyNativeAppProbeCatalog.ets',
     'core/PresetCardStatusFormatter.ets',
+    'core/MiniBoxRoutingCompiler.ets',
     'core/ProfileConfigManager.ets',
     'core/ContainerHostPreset.ets',
     'core/AppSearchEngine.ets',
@@ -121,6 +122,7 @@ before(async () => {
     'core/ProfileStore.ets',
     'core/SubscriptionAutoRefreshCoordinator.ets',
     'core/BatchLatencyTestCoordinator.ets',
+    'core/SplitServiceNodeRules.ets',
     'core/SplitTunnelStore.ets'
   ];
   const mods = {};

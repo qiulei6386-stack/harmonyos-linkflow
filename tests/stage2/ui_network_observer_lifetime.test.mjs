@@ -25,13 +25,13 @@ function lab(seed=0) {
       return {on:(k,v)=>sub[k]=v,register:cb=>{sub.registered=cb;},
         unregister:()=>sub.unregisterCalls=(sub.unregisterCalls??0)+1};
     },
-    getDefaultNetSync() {env.reads++; return {netId:env.current};},
+    getDefaultNetSync() {env.reads++; if(env.failDefault) throw Error('no default'); return {netId:env.current};},
     getNetCapabilitiesSync(handle) {
       queries.push(handle.netId);
       if (env.failCaps===handle.netId) throw new Error('capabilities unavailable');
       return {bearerTypes:env.bearers.get(handle.netId)??[1]};
     },
-    getNetCapabilities:()=>pending.promise
+    getNetCapabilities:()=>{env.asyncReads=(env.asyncReads??0)+1;return pending.promise;}
   };
   const M = runInNewContext(compiled,{connection,ConnectionState:{CONNECTED:'connected'}});
   const svc=Object.assign(Object.create(M.SystemProbeService.prototype),{
@@ -235,3 +235,57 @@ test('a late fallback cannot reverse an explicit loss',async()=>{
   assert.equal(ctrl.isPhysicalNetworkAvailable(),false);
   assert.deepEqual(notices,[false]);
 });
+
+for(const loss of ['two losses','secondary first','replacement','lookup error','burst']) {
+  test('UI ignores delayed metadata without resuming retries: '+loss,()=>{
+    const {ctrl,env,subs,notices,effects,writes}=lab();
+    const [sub]=subs, h={netId:8}, other={netId:9};
+    env.current=12;
+    env.bearers.set(12,[3]);
+    sub.netAvailable(h);
+    if(loss==='secondary first') sub.netAvailable(other);
+    sub.netLost(h);
+    if(loss==='replacement') sub.netAvailable(other);
+    if(loss==='lookup error') env.failDefault=true;
+    else if(loss==='burst') {
+      for(let i=20;i<1020;i++) sub.netLost({netId:i});
+    } else if(loss!=='replacement') sub.netLost(other);
+    const state=()=>[notices.length,writes.length,effects.length,
+      ctrl.uiNetCoalescer.getStats().activePhysicalNetId,ctrl.uiNetCoalescer.getNetworkEpoch()];
+    const before=state();
+    const metadata=()=>sub.netCapabilitiesChange({netHandle:h,netCap:{bearerTypes:[1]}});
+    for(let i=0;i<50;i++) metadata();
+    assert.deepEqual(state(),before);
+    env.failDefault=false;
+    env.current=8;
+    metadata();
+    assert.equal(ctrl.uiNetCoalescer.getStats().activePhysicalNetId,8);
+    assert.equal(ctrl.isPhysicalNetworkAvailable(),true);
+  });
+}
+for(const result of ['physical','lost','vpn','replaced','unavailable','stopped']) {
+  test('UI preserves live return across stale metadata: '+result,async()=>{
+    const {ctrl,env,subs,notices,svc,pending}=lab();
+    const [sub]=subs, h={netId:8};
+    env.current=12;
+    env.bearers.set(12,[3]);
+    sub.netAvailable(h);
+    sub.netLost(h);
+    env.failCaps=8;
+    for(let i=0;i<100;i++) {
+      sub.netAvailable(h);
+      sub.netCapabilitiesChange({netHandle:h,netCap:{bearerTypes:[1]}});
+    }
+    assert.equal(ctrl.isPhysicalNetworkAvailable(),false);
+    if(result==='lost') sub.netLost(h);
+    if(result==='vpn') sub.netCapabilitiesChange({netHandle:h,netCap:{bearerTypes:[3]}});
+    if(result==='replaced') sub.netAvailable({netId:9});
+    if(result==='unavailable') sub.netUnavailable();
+    if(result==='stopped') svc.stopNetworkMonitor();
+    pending.resolve({bearerTypes:[1]});
+    await flush();
+    assert.equal(ctrl.uiNetCoalescer.getStats().activePhysicalNetId,result==='physical'?8:result==='replaced'?9:0);
+    assert.equal(notices.length,['physical','replaced'].includes(result)?4:3);
+    assert.equal(env.asyncReads,1);
+  });
+}

@@ -108,8 +108,10 @@ before(async () => {
   const hostPath = transpileRelFile('core/ContainerHostPreset.ets', tmpDir);
   const trackerPath = transpileRelFile('core/ActiveScopeReceiptTracker.ets', tmpDir);
   transpileRelFile('core/PresetCardStatusFormatter.ets', tmpDir);
+  transpileRelFile('core/SplitServiceNodeRules.ets', tmpDir);
   const splitPath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
   const plainPath = transpileRelFile('core/SplitPlainLanguagePresenter.ets', tmpDir);
+  transpileRelFile('core/MiniBoxRoutingCompiler.ets', tmpDir);
   const profileCfgPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
   const visCoordPath = transpileRelFile('core/AppVisibilityRefreshCoordinator.ets', tmpDir);
   const notifFmtPath = transpileRelFile('core/NotificationCardFormatter.ets', tmpDir);

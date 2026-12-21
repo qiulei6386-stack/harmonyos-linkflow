@@ -1,0 +1,183 @@
+// Package trojan implements the standard Trojan TCP and UDP protocols over TLS.
+// Protocol reference: https://trojan-gfw.github.io/trojan/protocol
+package trojan
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"time"
+)
+
+type dialFunc = func(context.Context, string, string) (net.Conn, error)
+
+var (
+	errConfig = errors.New("trojan: invalid configuration")
+	errTarget = errors.New("trojan: invalid destination")
+	errDial   = errors.New("trojan: server connection failed")
+	errTLS    = errors.New("trojan: TLS handshake failed")
+	errIO     = errors.New("trojan: transport failure")
+	errFrame  = errors.New("trojan: invalid UDP frame")
+)
+
+type client struct {
+	endpoint string
+	dial     dialFunc
+	config   *tls.Config
+	auth     [56]byte
+}
+
+// New builds a protected TCP/UDP dialer. dial must honor ctx and is called
+// only for a TCP connection to endpoint. The system roots and serverName
+// verify the server. The protocol does not acknowledge authentication.
+func New(endpoint netip.AddrPort, serverName, password string, dial func(context.Context, string, string) (net.Conn, error)) (func(context.Context, string, string) (net.Conn, error), error) {
+	return NewWithRoots(endpoint, serverName, password, dial, nil)
+}
+
+// NewWithRoots shares the host's trusted public CA pool with the DNS client.
+func NewWithRoots(endpoint netip.AddrPort, serverName, password string, dial func(context.Context, string, string) (net.Conn, error), roots *x509.CertPool) (func(context.Context, string, string) (net.Conn, error), error) {
+	c, err := newClient(endpoint, serverName, password, dial)
+	if err != nil {
+		return nil, err
+	}
+	c.config.RootCAs = roots
+	return c.connect, nil
+}
+
+func newClient(endpoint netip.AddrPort, serverName, password string, dial dialFunc) (*client, error) {
+	if !validIP(endpoint.Addr()) || endpoint.Port() == 0 || password == "" || dial == nil {
+		return nil, errConfig
+	}
+	if ip, err := netip.ParseAddr(serverName); err == nil {
+		if !validIP(ip) {
+			return nil, errConfig
+		}
+	} else if !validName(serverName) {
+		return nil, errConfig
+	}
+	c := &client{
+		endpoint: endpoint.String(),
+		dial:     dial,
+		config:   &tls.Config{ServerName: serverName, MinVersion: tls.VersionTLS12},
+	}
+	sum := sha256.Sum224([]byte(password))
+	hex.Encode(c.auth[:], sum[:])
+	return c, nil
+}
+
+func (c *client) connect(ctx context.Context, network, address string) (net.Conn, error) {
+	dst, err := parseTarget(address)
+	if err != nil || network != "tcp" && network != "udp" {
+		return nil, errTarget
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := c.dial(ctx, "tcp", c.endpoint)
+	if raw == nil || err != nil {
+		if raw != nil {
+			raw.Close()
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errDial
+	}
+	deadline, _ := ctx.Deadline()
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	t := tls.Client(raw, c.config)
+	failure := errTLS
+	if err = raw.SetDeadline(deadline); err == nil {
+		err = t.HandshakeContext(ctx)
+	}
+	if err == nil {
+		failure = errIO
+		cmd := byte(1)
+		if network == "udp" {
+			cmd = 3
+		}
+		// Reserve enough space to avoid leaving intermediate copies of auth.
+		header := make([]byte, 0, len(c.auth)+len(dst.name)+24)
+		header = append(header, c.auth[:]...)
+		header = append(header, '\r', '\n', cmd)
+		header = dst.appendTo(header)
+		header = append(header, '\r', '\n')
+		// Flush the request even when the target speaks first.
+		var n int
+		n, err = t.Write(header)
+		if err == nil && n != len(header) {
+			err = io.ErrShortWrite
+		}
+		clear(header)
+	}
+	if err == nil {
+		err = raw.SetDeadline(time.Time{})
+	}
+	if !stop() {
+		return nil, ctx.Err()
+	}
+	if err != nil || ctx.Err() != nil {
+		raw.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !time.Now().Before(deadline) {
+			return nil, context.DeadlineExceeded
+		}
+		return nil, failure
+	}
+	s := &stream{Conn: t, raw: raw}
+	if network == "udp" {
+		return &datagram{stream: s, dst: dst}, nil
+	}
+	return s, nil
+}
+
+// Never propagate endpoint names, credentials or provider error strings.
+func clean(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, io.EOF):
+		return io.EOF
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return io.ErrUnexpectedEOF
+	case errors.Is(err, net.ErrClosed):
+		return net.ErrClosed
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return os.ErrDeadlineExceeded
+	default:
+		return errIO
+	}
+}
+
+type stream struct {
+	net.Conn
+	raw net.Conn
+}
+
+// Abort is only used when this physical path has gone away or the engine stops.
+func (s *stream) Abort() error { return s.raw.Close() }
+
+func (s *stream) CloseWrite() error {
+	if c, ok := s.Conn.(interface{ CloseWrite() error }); ok {
+		return clean(c.CloseWrite())
+	}
+	return errors.ErrUnsupported
+}
+
+func (s *stream) Read(p []byte) (int, error)         { n, err := s.Conn.Read(p); return n, clean(err) }
+func (s *stream) Write(p []byte) (int, error)        { n, err := s.Conn.Write(p); return n, clean(err) }
+func (s *stream) Close() error                       { return clean(s.Conn.Close()) }
+func (s *stream) SetDeadline(t time.Time) error      { return clean(s.Conn.SetDeadline(t)) }
+func (s *stream) SetReadDeadline(t time.Time) error  { return clean(s.Conn.SetReadDeadline(t)) }
+func (s *stream) SetWriteDeadline(t time.Time) error { return clean(s.Conn.SetWriteDeadline(t)) }

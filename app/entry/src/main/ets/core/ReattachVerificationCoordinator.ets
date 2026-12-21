@@ -44,6 +44,7 @@ interface VerificationRun {
   readonly handlers: ReattachVerifyHandlers;
   active: boolean;
   inFlight: boolean;
+  releaseManualWait?: () => void;
   attemptCount: number;
   timerId: number;
   deadlineTimerId: number;
@@ -156,7 +157,13 @@ export class ReattachVerificationCoordinator {
       return null;
     }
     this.clearRunTimer(run);
-    return await this.runSingleTick(run);
+    // A platform query can outlive its deadline. Release the caller also on cancel or pause.
+    return new Promise<ReattachCheckTickResult | null>((resolve, reject) => {
+      run.releaseManualWait = (): void => { resolve(null); };
+      this.runSingleTick(run).then((tick: ReattachCheckTickResult | null): void => {
+        resolve(tick);
+      }, reject);
+    });
   }
 
   /**
@@ -186,6 +193,10 @@ export class ReattachVerificationCoordinator {
 
   private stopRun(run: VerificationRun): void {
     run.active = false;
+    if (run.releaseManualWait !== undefined) {
+      run.releaseManualWait();
+      run.releaseManualWait = undefined;
+    }
     run.inFlight = false;
     this.clearRunTimer(run);
     this.clearRunDeadlineTimer(run);
@@ -318,6 +329,7 @@ export class ReattachVerificationCoordinator {
       // NEVER touches any newer run's deadlineTimerId, timerId, or inFlight state!
       this.clearRunDeadlineTimer(run);
       run.inFlight = false;
+      run.releaseManualWait = undefined;
     }
 
     // Re-check ownership, visibility, and session generation AFTER async await

@@ -11,6 +11,7 @@ import {
 import type { Ipv6TunnelCoverageState, PowerSnapshot, ProbeEvent, VpnProbeSnapshot } from '../common/ProbeModels';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import { AppSettingsStore } from '../core/AppSettingsStore';
+import { NativeCoreAdapter } from '../core/NativeCoreAdapter';
 import type {
   AppSettingsDocument,
   AppThemeMode,
@@ -69,7 +70,8 @@ import type {
   AuthorizedOutboundProfile,
   ClashCompiledGroupPlan,
   DnsPolicyConfig,
-  ExtraOutboundProfileEntry
+  ExtraOutboundProfileEntry,
+  MiniBoxRunPlan
 } from '../core/ProfileConfigManager';
 import { ClashProxyGroupManager } from '../core/ClashProxyGroupManager';
 import type {
@@ -124,6 +126,8 @@ import type {
   NodeFailoverSwitchEligibility
 } from '../core/NodeFailoverPolicy';
 import { FastestNodePicker, NodeQualityHistoryStore } from '../core/FastestNodePicker';
+import { HomeRuntimePresenter } from '../core/HomeRuntimePresenter';
+import type { HomeDiagnosticsView, HomeFeedbackDirective } from '../core/HomeRuntimePresenter';
 import { Ipv6TunnelPolicy } from '../core/Ipv6TunnelPolicy';
 import type {
   FastestPickAbortCode,
@@ -131,11 +135,14 @@ import type {
   FastestPickDecision,
   FastestPickRunSnapshot,
   FastestPickTestPlan,
+  FastestRunnableDecision,
   NodeQualitySample,
   VerifiedRecordLike
 } from '../core/FastestNodePicker';
 import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
 import type { ResponsiveLayoutMetrics } from '../core/ResponsiveLayoutPolicy';
+import { RoutingDecisionPresenter } from '../core/RoutingDecisionPresenter';
+import type { RoutingDecisionView } from '../core/RoutingDecisionPresenter';
 import { RulePackManager } from '../core/RulePackManager';
 import type { RulePackBundleInput, RulePackOpResult, RulePackStatus } from '../core/RulePackManager';
 import { RulePackUpdateCoordinator } from '../core/RulePackUpdateCoordinator';
@@ -146,8 +153,13 @@ import type {
 } from '../core/RulePackUpdateCoordinator';
 import { RulePackImportFileService } from '../services/RulePackImportFileService';
 import { SecureCredentialVault } from '../core/SecureCredentialVault';
-import { SmartNodeSelectionCoordinator, SmartNodeSelector } from '../core/SmartNodeSelector';
-import type { SmartNodeSelectionDecision, SmartNodeSelectionProgress } from '../core/SmartNodeSelector';
+import { SMART_MAX_RUNNABLE_CHECKS, SmartNodeSelectionCoordinator, SmartNodeSelector } from '../core/SmartNodeSelector';
+import type {
+  SmartNodeSelectionDecision,
+  SmartNodeSelectionProgress,
+  SmartRunnableGate,
+  SmartRunnableVerdict
+} from '../core/SmartNodeSelector';
 import { SmartRoutingRules } from '../core/SmartRoutingRules';
 import type { ServiceGroupsDocument } from '../core/SmartRoutingRules';
 import { SplitPlainLanguagePresenter } from '../core/SplitPlainLanguagePresenter';
@@ -573,6 +585,7 @@ struct LinkFlowClient {
   @State private appliedTrustedApplications: Array<string> = [];
   @State private appliedSplitMode: SplitTunnelMode = SplitTunnelMode.ALLOW_LIST;
   @State private appliedBlockedApplications: Array<string> = [];
+  @State private presetMembershipVerified: boolean = false;
   private currentPresetPickerQuery: string = '';
   @State private manualConfirmationPreview: ManualPresetConfirmationPreview = {
     hasManualPresetSelection: false,
@@ -655,6 +668,7 @@ struct LinkFlowClient {
 
   // Settings & Diagnostics State (Screens 5 & 6)
   @State private settingsSnap: AppSettingsDocument = AppSettingsStore.createDefaults();
+  @State private coreSelectionHint: string = '';
   @State private serviceStatusText: string = '空闲待命';
   @State private serviceStatusHealthy: boolean = true;
   @State private authStatusText: string = '待首次授权';
@@ -672,6 +686,8 @@ struct LinkFlowClient {
   @State private diagExportMessage: string = '';
   @State private exportedPreviewJson: string = '';
   @State private diagExportPreviewTruncated: boolean = false;
+  // Routing decision counts for the diagnostics page (see refreshDiagRoutingDecisions).
+  @State private diagRoutingDecisions: RoutingDecisionView = RoutingDecisionPresenter.empty();
   @State private failoverSettings: NodeFailoverSettings = NodeFailoverPolicy.defaultSettings();
   @State private failoverCanEnable: boolean = false;
   @State private failoverDisabledReasonCode: NodeFailoverDisabledReasonCode = 'NO_BACKUP_CANDIDATE';
@@ -773,6 +789,7 @@ struct LinkFlowClient {
     EntryAbility.applyThemePreference(this.settingsSnap.themePreference, this.systemIsDarkMode);
 
     const ctrl: ConnectionController = new ConnectionController(svc);
+    ctrl.setMiniBoxChoice(this.settingsSnap.useMiniBox === true);
     this.controller = ctrl;
     ctrl.attachTrafficHistoryStore(this.trafficStore);
     ctrl.attachRulePackManager(this.rulePackManager);
@@ -1294,76 +1311,47 @@ struct LinkFlowClient {
     this.rxRateBps = isVerifiedConnected ? rates.rxRateBps : 0;
     this.txRateBps = isVerifiedConnected ? rates.txRateBps : 0;
 
-    // Update truthful diagnostic summary for Screen 5
-    if (verifyingReattach) {
-      this.serviceStatusText = '正在核对连接';
-      this.serviceStatusHealthy = true;
-    } else if (reattachTimedOut) {
-      this.serviceStatusText = '核对超时未确认';
-      this.serviceStatusHealthy = false;
-    } else if (smSnap.state === ConnectionState.CONNECTED) {
-      this.serviceStatusText = evidence.singBoxCore.running ? '运行中' : '状态同步中';
-      this.serviceStatusHealthy = evidence.singBoxCore.running;
-    } else if (smSnap.state === ConnectionState.CONNECTING || smSnap.state === ConnectionState.RETRYING) {
-      this.serviceStatusText = '建立/恢复中';
-      this.serviceStatusHealthy = true;
-    } else if (smSnap.state === ConnectionState.FAILED || smSnap.state === ConnectionState.ACTION_REQUIRED) {
-      this.serviceStatusText = '异常需检查';
-      this.serviceStatusHealthy = false;
-    } else {
-      this.serviceStatusText = '空闲待命';
-      this.serviceStatusHealthy = true;
-    }
+    // Diagnostics summary (Screen 5) and home feedback: pure mappings in HomeRuntimePresenter, applied
+    // here. Wording lives there; this sync keeps only the connection and recovery logic.
+    const diag: HomeDiagnosticsView = HomeRuntimePresenter.diagnostics({
+      state: smSnap.state,
+      errorCode: smSnap.errorCode,
+      verifyingReattach: verifyingReattach,
+      reattachTimedOut: reattachTimedOut,
+      coreRunning: evidence.singBoxCore.running,
+      probePhase: vpnSnap.phase,
+      authorizationGranted: vpnSnap.authorizationGranted === true,
+      notificationActive: notif.active,
+      notificationPermissionGranted: notif.permissionGranted
+    });
+    this.serviceStatusText = diag.serviceStatusText;
+    this.serviceStatusHealthy = diag.serviceStatusHealthy;
+    this.authStatusText = diag.authStatusText;
+    this.authStatusGranted = diag.authStatusGranted;
+    this.notificationStatusText = diag.notificationStatusText;
 
-    if (vpnSnap.phase === Stage1ProbePhase.AUTH_DENIED || smSnap.errorCode === 'AUTH_DENIED') {
-      this.authStatusText = '已拒绝授权';
-      this.authStatusGranted = false;
-    } else if (vpnSnap.authorizationGranted === true || smSnap.state === ConnectionState.CONNECTED) {
-      this.authStatusText = '已授权';
-      this.authStatusGranted = true;
-    } else {
-      this.authStatusText = '待首次授权';
-      this.authStatusGranted = false;
-    }
-
-    if (notif.active) {
-      this.notificationStatusText = '已发布（支持断开/重连）';
-    } else if (!notif.permissionGranted) {
-      this.notificationStatusText = '未授通知权限（已降级）';
-    } else {
-      this.notificationStatusText = '空闲未发布';
-    }
-
-    // Surface clear user-facing feedback on auth denial, revocation, timeout, or failure (raw technical codes stay in diagnostics log)
-    if (reattachTimedOut && smSnap.state === ConnectionState.ACTION_REQUIRED) {
-      const timeoutMsg: string = smSnap.errorMessage.length > 0
-        ? smSnap.errorMessage
-        : '多次核对仍无法确认系统 VPN 状态，暂未标记为已连接。可点击重新核对或安全断开重置。';
+    const feedback: HomeFeedbackDirective = HomeRuntimePresenter.feedback(
+      {
+        state: smSnap.state,
+        errorCode: smSnap.errorCode,
+        errorMessage: smSnap.errorMessage,
+        reattachTimedOut: reattachTimedOut,
+        shownIsError: this.homeFeedbackIsError,
+        shownActionKind: this.homeFeedbackActionKind,
+        shownSecondaryActionKind: this.homeFeedbackSecondaryActionKind
+      },
+      (): LocalizedStringsBundle => this.getLocalizedBundle()
+    );
+    if (feedback.kind === 'set') {
       this.setHomeFeedback(
-        timeoutMsg,
-        true,
-        '重新核对',
-        'reverify_connection',
-        '安全断开',
-        'safe_disconnect'
+        feedback.message,
+        feedback.isError,
+        feedback.actionLabel,
+        feedback.actionKind,
+        feedback.secondaryActionLabel,
+        feedback.secondaryActionKind
       );
-    } else if (smSnap.state === ConnectionState.ACTION_REQUIRED && smSnap.errorCode === 'ERR_RECONNECT_CONTEXT_MISSING') {
-      this.setHomeFeedback(smSnap.errorMessage, true, '安全断开', 'safe_disconnect');
-    } else if (smSnap.state === ConnectionState.ACTION_REQUIRED && smSnap.errorMessage.length > 0) {
-      this.setHomeFeedback(smSnap.errorMessage, true, smSnap.errorCode === 'ERR_SCOPE_CONFIRMATION_REQUIRED' ? '前往应用分流确认' : '重新连接', smSnap.errorCode === 'ERR_SCOPE_CONFIRMATION_REQUIRED' ? 'open_split' : 'retry_connect');
-    } else if (smSnap.state === ConnectionState.FAILED && smSnap.errorCode === 'ERR_RECOVERY_TERMINAL_L4') {
-      // Same-node recovery gave up (also what a cold start finds after the app was closed): plain words
-      // and one action instead of the extension's technical reason.
-      const l4Bundle: LocalizedStringsBundle = this.getLocalizedBundle();
-      this.setHomeFeedback(l4Bundle.homeRecoveryExhausted, true, l4Bundle.homeRetryConnectAction, 'retry_connect');
-    } else if (smSnap.state === ConnectionState.FAILED && smSnap.errorMessage.length > 0) {
-      this.setHomeFeedback(smSnap.errorMessage, true, '重新连接', 'retry_connect');
-    } else if (
-      (smSnap.state === ConnectionState.CONNECTED && this.homeFeedbackIsError) ||
-      (smSnap.state === ConnectionState.DISCONNECTED &&
-        (this.homeFeedbackActionKind === 'reverify_connection' || this.homeFeedbackActionKind === 'safe_disconnect' ||
-          this.homeFeedbackSecondaryActionKind === 'safe_disconnect'))
-    ) {
+    } else if (feedback.kind === 'clear') {
       this.clearHomeFeedback();
     }
 
@@ -1444,8 +1432,16 @@ struct LinkFlowClient {
     );
     this.refreshPlainSplitPresentations();
     const presetSyncKey: string = `${this.connState}|${this.isVerifyingConnection}|${this.isReattachTimedOut}|${this.scopeSyncStatus.hasReceipt}|${this.scopeSyncStatus.hasPendingChanges}|${this.scopeSyncStatus.activeFingerprint}|${this.splitResolution.candidateScopeFingerprint}`;
-    if (this.activeTab === 2 || presetSyncKey !== this.lastPresetSyncKey) {
-      this.lastPresetSyncKey = presetSyncKey;
+    // Traffic samples and screen timers do not change application membership.
+    // User edits, discovery results and searches also refresh the picker directly.
+    const current = this.scopeSyncStatus.activeReceipt;
+    const receiptKey: string = current === undefined ? '' :
+      `${current.generation}|${current.requestId}|${current.appliedSplitMode}|${current.appliedSplitCount}|${current.appliedRoutingPolicy}|${current.appliedTrustedApplications.join(',')}`;
+    const pickerKey: string = presetSyncKey + '|' + receiptKey + '|' +
+      (this.appliedSplitResolution?.candidateScopeFingerprint ?? '') + '|' +
+      (this.splitResolution.requiresScopeConfirmation ? 'confirm' : 'ready');
+    if (pickerKey !== this.lastPresetSyncKey) {
+      this.lastPresetSyncKey = pickerKey;
       this.refreshManualPresetPickerState();
     }
 
@@ -1606,7 +1602,7 @@ struct LinkFlowClient {
     const res: RulePackApplyResult = RulePackUpdate.applyPreview(
       this.rulePackPendingPreview,
       this.rulePackManager,
-      this.isConnectionStateBusyForProfileMutation(this.connState),
+      this.isRulePackHeldBySession(),
       this.rulePackTrustStore.getPublishers(),
       RulePackUpdate.collectProtectedServiceIds(
         this.splitStore.getEnabledServiceIds(),
@@ -1622,6 +1618,8 @@ struct LinkFlowClient {
       this.setRulePackMessage(RulePackUpdate.describeError(res.errorCode, '', [], 0, bundle), true);
       return;
     }
+    // A successful apply has already passed the live-session gate. Keep active and backup on disk.
+    this.rulePackManager.releasePinnedGenerationsExcept(0);
     this.clearRulePackPreview();
     this.serviceGroupsDoc = this.rulePackManager.getServiceGroups();
     if (this.splitStore !== null) {
@@ -2236,7 +2234,13 @@ struct LinkFlowClient {
       : [];
     const targetIds: Array<string> = [];
     for (let i = 0; i < bindings.length; i++) {
-      const pid: string = bindings[i].profileId.trim();
+      const pid: string = typeof bindings[i].profileId === 'string' ? bindings[i].profileId.trim() : '';
+      if (pid.length === 0 || typeof bindings[i].serviceId !== 'string' || bindings[i].serviceId.trim().length === 0) {
+        return {
+          ok: false, entries: [], missingProfileIds: [], errorCode: 'ERR_DEDICATED_NODE_INVALID',
+          errorMessage: '指定节点信息不完整，请在分流中重新选择。'
+        };
+      }
       if (pid.length > 0 && targetIds.indexOf(pid) < 0) {
         targetIds.push(pid);
       }
@@ -2244,6 +2248,125 @@ struct LinkFlowClient {
     // When an active Clash group owns 'proxy', NEVER skip a dedicated node that happens to match
     // the saved single-node selection — keep its own dedicated outbound and DNS!
     return this.profileStore.resolveExtraProfilesForRouting(targetIds, clashGroupActive ? '' : primaryProfileId);
+  }
+
+  private chooseNetworkCore(mini: boolean): void {
+    const en: boolean = this.getResolvedLocale() === 'en';
+    this.coreSelectionHint = '';
+    if (this.controller === null || this.settingsStore === null || this.probeService === null ||
+      this.isBusy || this.isStoppingBusy || this.isVerifyingConnection || this.withdrawing ||
+      (this.controller.getStateSnapshot().state !== ConnectionState.DISCONNECTED &&
+       this.controller.getStateSnapshot().state !== ConnectionState.FAILED) ||
+      this.controller.hasPendingConfirmedRebuild() ||
+      (this.activeSwitchExec !== undefined && this.activeSwitchExec !== null) ||
+      this.probeService.getBridge().loadExtensionSnapshot().extensionAlive) {
+      // A confirmed rebuild briefly shows DISCONNECTED before it relaunches the session on its own core.
+      this.coreSelectionHint = en ? 'Disconnect before switching.' : '请先断开连接，再切换内核。';
+      return;
+    }
+    if (mini) {
+      if (this.profileStore === null || this.splitStore === null || this.selectedProfileId.length === 0) {
+        this.coreSelectionHint = en ? 'Select a node first.' : '请先选择节点。';
+        return;
+      }
+      const node: ResolvedProfileResult = this.profileStore.resolveSelectedProfileForConnect();
+      const split: EffectiveSplitResolution = this.splitStore.resolveEffectiveSplitConfig(this.probeService.getSelfBundleName());
+      this.coreSelectionHint = this.miniCandidateError(node, split);
+      if (this.coreSelectionHint.length > 0) {
+        return;
+      }
+    }
+    const saved = this.settingsStore.selectMiniBox(mini);
+    if (!saved.ok) {
+      this.coreSelectionHint = en ? 'Could not save this choice.' : '未能保存，已保留原内核。';
+      return;
+    }
+    this.settingsSnap = saved.snapshot;
+    this.controller.setMiniBoxChoice(mini);
+  }
+
+  // Only resolve the chosen candidate. Never enumerate credentials on refresh. Plans with the controller's
+  // own mini-box planner (previewMiniBoxRun: same TUN, selection, node assignments and rule pack as the
+  // connect path), so a core choice, a switch, a failover, a smart pick, a reconnect and the connect that
+  // follows accept or refuse the same node and routing, with the same reasons.
+  // `verdict` (selections): planRefused is set when the reason holds for every node (routing settings, build,
+  // other exits' nodes or too many exits for any primary, DNS, MTU, rules, rule files), so a selection stops
+  // instead of reading candidate after candidate. The node itself, or one exit over mini-box's limit that an
+  // assigned node as the primary would not need, is the candidate's alone (miniBoxRefusesOnlyTheNode): the
+  // selection goes on within its budget. The planner applies Go's exit limit before checkConfig, so a native
+  // refusal below is never the limit.
+  private miniCandidateError(node: ResolvedProfileResult, split: EffectiveSplitResolution,
+    preserved: FailoverSessionBlueprint | null = null, verdict?: SmartRunnableVerdict): string {
+    const locale: ResolvedAppLocale = this.getResolvedLocale();
+    const en: boolean = locale === 'en';
+    if (!node.ok || node.profile === null) {
+      return node.errorMessage.length > 0 ? node.errorMessage : (en ? 'Node unavailable.' : '节点暂不可用。');
+    }
+    const forEveryNode = (reason: string): string => {
+      if (verdict !== undefined) {
+        verdict.planRefused = true;
+      }
+      return reason;
+    };
+    if (!split.valid || split.requiresScopeConfirmation || this.controller === null) {
+      return forEveryNode(en ? 'Finish the routing settings first.' : '请先完成分流设置。');
+    }
+    if (NativeCoreAdapter.probeCoreLibrary().version.indexOf('[mini-box/1]') < 0) {
+      return forEveryNode(en ? 'This build does not include mini-box.' : '当前安装包未包含 mini-box。');
+    }
+    const clashActive: boolean = this.hasActiveClashRoutingGroup();
+    const extraRes: ExtraProfilesResolutionResult = this.resolveExtraOutboundsForSplit(split, node.profile.profileId, clashActive);
+    if (!extraRes.ok) {
+      return forEveryNode('mini-box · ' + extraRes.errorMessage);
+    }
+    const plan: MiniBoxRunPlan = this.controller.previewMiniBoxRun(
+      node.profile,
+      split,
+      preserved !== null ? preserved.dnsPolicy : ProfileConfigManager.createDefaultDnsPolicy(),
+      preserved !== null ? preserved.mtu : this.settingsSnap.mtu,
+      preserved !== null ? preserved.acceptIpv6 === true : this.settingsSnap.ipv6DualStackEnabled === true,
+      extraRes.entries,
+      clashActive,
+      preserved !== null
+    );
+    if (plan.configJson.length === 0) {
+      const refusal: string = ProfileConfigManager.describeMiniBoxRun(plan, locale);
+      const onlyAmong: Array<string> | undefined = plan.exitLimitNodes;
+      if (verdict !== undefined && onlyAmong !== undefined) {
+        // One exit over the limit: only the assigned nodes the plan uses can be the primary within it. The
+        // selection checks and port-tests no other candidate (same scope, bindings, pin and budget).
+        verdict.onlyAmong = onlyAmong.slice();
+      }
+      return ProfileConfigManager.miniBoxRefusesOnlyTheNode(plan) ? refusal : forEveryNode(refusal);
+    }
+    return NativeCoreAdapter.checkConfig(plan.configJson).valid ? '' :
+      forEveryNode(en ? 'mini-box could not read this configuration or its rule files.' : 'mini-box 未能读取该配置或规则文件。');
+  }
+
+  // One candidate of a selection, checked when its turn comes. `preserved`: a running session's verified
+  // blueprint (its scope, DNS, MTU and IPv6), so a switch while connected is checked against what runs.
+  private miniPickError(id: string, verdict?: SmartRunnableVerdict,
+    preserved: FailoverSessionBlueprint | null = null): string {
+    if (this.profileStore === null || this.splitStore === null || this.probeService === null) {
+      if (verdict !== undefined) {
+        verdict.planRefused = true;
+      }
+      return this.getResolvedLocale() === 'en' ? 'Node unavailable.' : '节点暂不可用。';
+    }
+    return this.miniCandidateError(this.profileStore.resolveProfileForConnect(id),
+      preserved !== null ? preserved.splitResolution
+        : this.splitStore.resolveEffectiveSplitConfig(this.probeService.getSelfBundleName()),
+      preserved, verdict);
+  }
+
+  // mini-box selections (smart pick, group pick, pick before connect): protocol and transport metadata
+  // first, then this check one candidate at a time. Null for sing-box, which runs every saved node.
+  private miniRunnableGate(preserved: FailoverSessionBlueprint | null): SmartRunnableGate | null {
+    if (this.settingsSnap?.useMiniBox !== true) {
+      return null;
+    }
+    return SmartNodeSelector.miniBoxGate((id: string, verdict: SmartRunnableVerdict): string =>
+      this.miniPickError(id, verdict, preserved));
   }
 
   private hasActiveClashRoutingGroup(): boolean {
@@ -2366,10 +2489,36 @@ struct LinkFlowClient {
     const appliedMode: SplitTunnelMode = activeReceipt !== null
       ? activeReceipt.appliedSplitMode
       : SplitTunnelMode.ALLOW_LIST;
-    const appliedBlocked: Array<string> = this.appliedSplitResolution !== null
-      ? this.appliedSplitResolution.blockedApplications
-      : [];
-    const hasReceipt: boolean = this.scopeSyncStatus.hasReceipt;
+    // The extension returns the count but not the names of excluded apps.
+    // A saved draft is evidence only if it exactly identifies the live scope.
+    let appliedBlocked: Array<string> = [];
+    const synced = this.scopeSyncStatus.activeReceipt;
+    let hasReceipt: boolean = this.scopeSyncStatus.hasReceipt && activeReceipt !== null &&
+      activeReceipt.active && synced !== undefined && synced.generation === activeReceipt.generation &&
+      synced.requestId === activeReceipt.requestId &&
+      activeReceipt.appliedScopeFingerprint === this.scopeSyncStatus.activeFingerprint;
+    if (hasReceipt && activeReceipt !== null) {
+      if (appliedMode === SplitTunnelMode.BYPASS_LIST) {
+        const source: EffectiveSplitResolution = this.appliedSplitResolution ?? this.splitResolution;
+        hasReceipt = source.valid && source.mode === appliedMode &&
+          source.candidateScopeFingerprint.length > 0 &&
+          source.candidateScopeFingerprint === activeReceipt.appliedScopeFingerprint &&
+          source.routingPolicy === activeReceipt.appliedRoutingPolicy &&
+          source.blockedApplications.length === activeReceipt.appliedSplitCount &&
+          appliedTrusted.length === 0 && source.blockedApplications.length > 0 &&
+          new Set<string>(source.blockedApplications).size === source.blockedApplications.length;
+        if (hasReceipt) {
+          appliedBlocked = source.blockedApplications;
+        }
+      } else if (appliedMode === SplitTunnelMode.ALLOW_LIST) {
+        hasReceipt = appliedTrusted.length > 0 && appliedTrusted.length === activeReceipt.appliedSplitCount &&
+          new Set<string>(appliedTrusted).size === appliedTrusted.length;
+      } else {
+        hasReceipt = appliedMode === SplitTunnelMode.ALL_APPS &&
+          appliedTrusted.length === 0 && activeReceipt.appliedSplitCount === 0;
+      }
+    }
+    this.presetMembershipVerified = hasReceipt;
     const entryMap: Map<string, string> = this.buildEntryStatusMap();
 
     this.appliedTrustedApplications = appliedTrusted.slice();
@@ -2465,8 +2614,35 @@ struct LinkFlowClient {
     return key + '|' + this.connState + '|' + this.splitStore.getSimpleSmartOffTarget() + '|' + restoreKey;
   }
 
+  // Smart routing runs on mini-box too (ProfileConfigManager.planMiniBoxRun). Only a node mini-box cannot run
+  // at all is stopped here; the routing itself is checked with the real plan on connect, with its reasons.
+  private rejectUnsupportedSmartChoice(enable: boolean, bundle: LocalizedStringsBundle): boolean {
+    if (!enable || this.settingsSnap?.useMiniBox !== true) {
+      return false;
+    }
+    const node: ResolvedProfileResult | null = this.profileStore !== null
+      ? this.profileStore.resolveSelectedProfileForConnect() : null;
+    if (node !== null && node.ok && node.profile !== null && ProfileConfigManager.miniBoxNodeCompatible(node.profile)) {
+      return false;
+    }
+    const english: boolean = bundle.locale === 'en';
+    const traditional: boolean = bundle.locale === 'zh-Hant';
+    this.getUIContext().showAlertDialog({
+      message: english ?
+        'The selected node cannot run on mini-box. Choose a Trojan or VLESS REALITY node, or switch to sing-box in Settings. Your current settings are unchanged.' :
+        (traditional ? '目前節點無法用 mini-box 執行。請選擇 Trojan 或 VLESS REALITY 節點，或在設定中切換至 sing-box。原設定已保留。' :
+          '当前节点无法用 mini-box 运行。请选择 Trojan 或 VLESS REALITY 节点，或在设置中切换到 sing-box。原设置已保留。'),
+      autoCancel: true,
+      confirm: { value: english ? 'OK' : '知道了', action: () => {} }
+    });
+    return true;
+  }
+
   private requestSimpleSmart(enable: boolean): void {
     const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    if (this.rejectUnsupportedSmartChoice(enable, bundle)) {
+      return;
+    }
     const guard: string = this.smartChoiceGuard(enable);
     if (guard.length === 0 || this.splitStore === null) {
       this.openSplitReview(this.isReattachTimedOut ? bundle.simpleSmartUnverified : bundle.simpleSmartReview);
@@ -2504,6 +2680,9 @@ struct LinkFlowClient {
     if (this.splitStore === null || this.probeService === null || guard.length === 0 ||
       guard !== this.smartChoiceGuard(enable) || reconnect !== (this.connState === ConnectionState.CONNECTED)) {
       this.openSplitReview(bundle.simpleSmartNoChange);
+      return;
+    }
+    if (this.rejectUnsupportedSmartChoice(enable, bundle)) {
       return;
     }
     const result: SplitMutationResult = this.splitStore.applySimpleSmartChoice(enable, this.probeService.getSelfBundleName());
@@ -2571,6 +2750,14 @@ struct LinkFlowClient {
       return;
     }
 
+    if (this.settingsSnap?.useMiniBox === true) {
+      const reason: string = this.miniCandidateError(resolved, splitRes);
+      if (reason.length > 0) {
+        this.splitFeedbackText = reason;
+        this.splitFeedbackError = true;
+        return;
+      }
+    }
     this.isReconnectingApply = true;
     this.isBusy = true;
     this.cancelActiveSmartNodeSelection('reconnect_apply_split');
@@ -2742,12 +2929,19 @@ struct LinkFlowClient {
         const allNodes: Array<StoredProfileMeta> = this.profileStore.listProfiles('', 'recent', false);
         const curSelId: string = this.profileStore.getSelectedProfileId();
         const dedIds: Array<string> = this.collectDedicatedBindingProfileIds();
-        const prePick: SmartNodeSelectionDecision = SmartNodeSelector.selectBestNode(
+        // mini-box: nodes it cannot run are skipped by protocol first, then the fastest fresh candidates are
+        // checked one at a time, so an incompatible first place hands over to the next runnable node. A plan
+        // refused for every node stops the pick; the connect below then reports it.
+        const prePick: SmartNodeSelectionDecision = SmartNodeSelector.selectBestRunnableNode(
           allNodes,
           curSelId,
           false,
           dedIds,
-          Date.now()
+          Date.now(),
+          this.settingsSnap.useMiniBox === true
+            ? SmartNodeSelector.miniBoxGate((id: string, verdict: SmartRunnableVerdict): string => this.miniPickError(id, verdict))
+            : null,
+          true
         );
         if (
           prePick.ok &&
@@ -2851,6 +3045,14 @@ struct LinkFlowClient {
     } finally {
       this.isBusy = false;
     }
+  }
+
+  // A rule pack is replaced only when no session, automatic recovery or confirmed rebuild still reads the
+  // rule files it started with: a rebuild briefly shows DISCONNECTED before it relaunches the same plan.
+  private isRulePackHeldBySession(): boolean {
+    return this.isConnectionStateBusyForProfileMutation(this.connState) ||
+      (this.activeSwitchExec !== undefined && this.activeSwitchExec !== null) ||
+      (this.controller !== null && this.controller.holdsSessionRuleFiles());
   }
 
   private isConnectionStateBusyForProfileMutation(state: ConnectionState): boolean {
@@ -3252,7 +3454,7 @@ struct LinkFlowClient {
       this.profileBannerIsError = false;
       return;
     }
-    if (!this.isPhysicalOnline) {
+    if (!this.isPhysicalOnline || !this.controller.isPhysicalNetworkAvailable()) {
       this.profileBannerText = bundle.smartPickOffline;
       this.profileBannerIsError = true;
       return;
@@ -3267,10 +3469,20 @@ struct LinkFlowClient {
     const ctrl: ConnectionController = this.controller;
     const startedAt: number = Date.now();
     const currentId: string = store.getSelectedProfileId();
+    // mini-box: a node its protocol or transport rules out is neither port-tested nor read.
+    const groupGate: SmartRunnableGate | null = this.miniRunnableGate(null);
+    let ruledOutInGroup: number = 0;
     const plan: FastestPickTestPlan = FastestNodePicker.planCandidates(
       groupIds,
       currentId,
-      (id: string): boolean => store.getProfileMeta(id) !== null,
+      (id: string): boolean => {
+        const m: StoredProfileMeta | null = store.getProfileMeta(id);
+        if (m !== null && groupGate !== null && !groupGate.metaFits(m)) {
+          ruledOutInGroup += 1;
+          return false;
+        }
+        return m !== null;
+      },
       (id: string): boolean => FastestNodePicker.hasFreshRealEvidence(this.realSamplesFor(id), startedAt),
       (id: string): boolean => {
         const m: StoredProfileMeta | null = store.getProfileMeta(id);
@@ -3279,8 +3491,10 @@ struct LinkFlowClient {
       this.settingsSnap.lowPowerModeEnabled
     );
     if (plan.ids.length === 0) {
-      this.profileBannerText = bundle.smartPickNoCandidates;
-      this.profileBannerIsError = false;
+      this.profileBannerText = ruledOutInGroup > 0
+        ? ProfileConfigManager.describeMiniBoxNoRunnable(ruledOutInGroup, 0, this.getResolvedLocale())
+        : bundle.smartPickNoCandidates;
+      this.profileBannerIsError = ruledOutInGroup > 0;
       return;
     }
     const targets: Array<BatchLatencyTarget> = [];
@@ -3300,6 +3514,13 @@ struct LinkFlowClient {
       connectionEpoch: ctrl.getVerifyEpoch(),
       physicalOnline: true
     };
+    // Discard results at the point of use as well as at the end of the batch. An old
+    // network's measurement must not be present when the next session ranks its nodes.
+    const groupStillCurrent = (): boolean => {
+      return myUiToken === this.activeBatchLatencyUiToken && myPickToken === this.activeSmartPickToken &&
+        this.controller === ctrl && this.profileStore === store && ctrl.getVerifyEpoch() === start.connectionEpoch &&
+        ctrl.isPhysicalNetworkAvailable() && store.getSelectedProfileId() === currentId;
+    };
     this.smartPickRunning = true;
     this.batchLatencyRunning = true;
     this.batchLatencyProgressText = LocaleManager.fillTemplate(
@@ -3311,6 +3532,12 @@ struct LinkFlowClient {
       targets,
       scopeLabel,
       async (pid: string, _runId: number, cancelToken?: LatencyCancelToken): Promise<BatchLatencyProbeOutput> => {
+        if (!groupStillCurrent() || cancelToken?.isCancelled() === true) {
+          if (myUiToken === this.activeBatchLatencyUiToken && myPickToken === this.activeSmartPickToken) {
+            this.batchLatencyCoordinator.cancel('pick_context_changed');
+          }
+          return { reachable: false, latencyMs: -1, timedOut: false, errorMessage: '' };
+        }
         const resolved: ResolvedProfileResult = store.resolveProfileForConnect(pid);
         if ((cancelToken !== undefined && cancelToken.isCancelled()) || !resolved.ok || resolved.profile === null) {
           return { reachable: false, latencyMs: -1, timedOut: false, errorMessage: resolved.errorMessage };
@@ -3334,7 +3561,7 @@ struct LinkFlowClient {
         };
       },
       (p: BatchLatencyProgress) => {
-        if (myUiToken === this.activeBatchLatencyUiToken && p.running) {
+        if (p.running && groupStillCurrent()) {
           this.batchLatencyProgressText = LocaleManager.fillTemplate(
             bundle.smartPickProgress,
             ['scope', 'done', 'total'],
@@ -3343,7 +3570,7 @@ struct LinkFlowClient {
         }
       },
       (item: BatchLatencyItemResult, _runId: number) => {
-        if (myUiToken !== this.activeBatchLatencyUiToken || item.status === 'not_applicable') {
+        if (!groupStillCurrent() || item.status === 'not_applicable') {
           return;
         }
         // Port results only ever go to the separate TCP fields, never to the verified ones.
@@ -3361,6 +3588,11 @@ struct LinkFlowClient {
     this.batchLatencyRunning = false;
     this.batchLatencyProgressText = '';
     this.refreshProfilesView();
+    if (this.controller !== ctrl || this.profileStore !== store) {
+      this.profileBannerText = bundle.smartPickAbortNetwork;
+      this.profileBannerIsError = false;
+      return;
+    }
     const now: FastestPickRunSnapshot = {
       runToken: this.activeBatchLatencyUiToken,
       selectedProfileId: store.getSelectedProfileId(),
@@ -3386,10 +3618,32 @@ struct LinkFlowClient {
         };
       }
     );
-    const decision: FastestPickDecision = FastestNodePicker.decide(inputs, currentId, Date.now());
+    const sessionActive: boolean = this.isConnectionStateBusyForProfileMutation(ctrl.getStateSnapshot().state);
+    let decision: FastestPickDecision;
+    if (groupGate === null) {
+      decision = FastestNodePicker.decide(inputs, currentId, Date.now());
+    } else {
+      // Only the node the decision ends on is checked, one at a time, after the last await; while a
+      // session runs, against its verified blueprint (the one the switch below keeps).
+      const running: FailoverSessionBlueprint | null = sessionActive ? this.lastFailoverBlueprint : null;
+      const runnable: FastestRunnableDecision = FastestNodePicker.decideRunnable(inputs, currentId, Date.now(),
+        (id: string, verdict: SmartRunnableVerdict): string => this.miniPickError(id, verdict, running),
+        SMART_MAX_RUNNABLE_CHECKS);
+      if (runnable.planRefused) {
+        this.profileBannerText = runnable.refusalReason;
+        this.profileBannerIsError = true;
+        return;
+      }
+      if (runnable.noneRunnable) {
+        this.profileBannerText = ProfileConfigManager.describeMiniBoxNoRunnable(ruledOutInGroup,
+          runnable.checkedProfileIds.length, this.getResolvedLocale());
+        this.profileBannerIsError = true;
+        return;
+      }
+      decision = runnable.decision;
+    }
     const capNote: string = FastestNodePicker.describePlanCap(plan, bundle);
     const withCap = (text: string): string => capNote.length > 0 ? `${text} ${capNote}` : text;
-    const sessionActive: boolean = this.isConnectionStateBusyForProfileMutation(ctrl.getStateSnapshot().state);
     if (decision.action !== 'switch') {
       this.profileBannerText = withCap(
         FastestNodePicker.describeDecision(decision, (id: string): string => this.profileNameOf(id), bundle, sessionActive)
@@ -3705,7 +3959,7 @@ struct LinkFlowClient {
   }
 
   private async handleSmartPickFastestNode(): Promise<void> {
-    if (this.profileStore === null || this.isDeletingBusy || this.batchLatencyRunning || this.smartPickRunning) {
+    if (this.controller === null || this.profileStore === null || this.isDeletingBusy || this.batchLatencyRunning || this.smartPickRunning) {
       return;
     }
     const b: LocalizedStringsBundle = this.getLocalizedBundle();
@@ -3729,14 +3983,36 @@ struct LinkFlowClient {
       return;
     }
 
+    const ctrl: ConnectionController = this.controller;
+    const startEpoch: number = ctrl.getVerifyEpoch();
+    const startOnline: boolean = ctrl.isPhysicalNetworkAvailable();
+    const runningForPick: boolean = this.connState === ConnectionState.CONNECTED ||
+      this.connState === ConnectionState.CONNECTING || this.connState === ConnectionState.RETRYING;
+    // Offline ranking may still display cached results while idle, but must never tear down
+    // an existing tunnel to switch to a node that cannot be reached on this network.
+    if (runningForPick && !startOnline) {
+      this.profileBannerText = b.smartPickOffline;
+      this.profileBannerIsError = true;
+      return;
+    }
     this.activeSmartPickUiToken += 1;
     const myUiToken: number = this.activeSmartPickUiToken;
+    // This guard applies to ranking only. A successful controlled switch changes its own epoch.
+    const pickStillCurrent = (): boolean => {
+      return myUiToken === this.activeSmartPickUiToken && this.controller === ctrl && this.profileStore === store &&
+        startEpoch === ctrl.getVerifyEpoch() && startOnline === ctrl.isPhysicalNetworkAvailable() &&
+        currentId === store.getSelectedProfileId();
+    };
     this.smartPickRunning = true;
     this.smartPickProgressText = LocaleManager.fillTemplate(
       b.smartPickRunning,
       ['done', 'total', 'ok'],
       ['0', String(allNodes.length), '0']
     );
+
+    // While a session runs, candidates are checked against its verified blueprint (scope, DNS, MTU, IPv6),
+    // the same one the switch below keeps; idle, against the settings the next connect would use.
+    const pickGate: SmartRunnableGate | null = this.miniRunnableGate(runningForPick ? this.lastFailoverBlueprint : null);
 
     try {
       const decision: SmartNodeSelectionDecision = await this.smartNodeCoordinator.runSmartSelection(
@@ -3745,11 +4021,17 @@ struct LinkFlowClient {
           currentSelectedId: currentId,
           pinnedCurrentNode: this.failoverSettings.pinned,
           dedicatedBindingProfileIds: dedicatedIds,
-          isPhysicalOnline: this.isPhysicalOnline,
-          probeIfNoFreshRecord: true
+          isPhysicalOnline: startOnline,
+          probeIfNoFreshRecord: true,
+          preferVerifiedOnPick: true,
+          gate: pickGate !== null ? pickGate : undefined
         },
         async (pid: string, _runId: number, cancelToken?: LatencyCancelToken): Promise<BatchLatencyProbeOutput> => {
-          if (cancelToken !== undefined && cancelToken.isCancelled()) {
+          const current: boolean = pickStillCurrent();
+          if (!current || !startOnline || cancelToken?.isCancelled() === true) {
+            if (myUiToken === this.activeSmartPickUiToken && !current) {
+              this.smartNodeCoordinator.cancel('pick_context_changed');
+            }
             return { reachable: false, latencyMs: -1, timedOut: false, errorMessage: '已取消检测' };
           }
           const resolved: ResolvedProfileResult = store.resolveProfileForConnect(pid);
@@ -3764,7 +4046,7 @@ struct LinkFlowClient {
           const probeRes = await ProfileLatencyService.probeTcpEndpoint(
             resolved.profile.server,
             resolved.profile.serverPort,
-            this.isPhysicalOnline,
+            startOnline,
             3500,
             cancelToken
           );
@@ -3776,14 +4058,17 @@ struct LinkFlowClient {
           };
         },
         (pid: string, latencyMs: number, timedOut: boolean, checkedAtMs: number) => {
-          if (myUiToken !== this.activeSmartPickUiToken) {
+          if (!pickStillCurrent() || !startOnline) {
+            if (myUiToken === this.activeSmartPickUiToken) {
+              this.smartNodeCoordinator.cancel('pick_context_changed');
+            }
             return;
           }
           store.recordTcpLatencyCheckResult(pid, latencyMs, checkedAtMs, timedOut);
           this.refreshProfilesView();
         },
         (progress: SmartNodeSelectionProgress) => {
-          if (myUiToken !== this.activeSmartPickUiToken) {
+          if (!pickStillCurrent()) {
             return;
           }
           if (progress.running) {
@@ -3800,6 +4085,13 @@ struct LinkFlowClient {
         return;
       }
       const loc: LocalizedStringsBundle = this.getLocalizedBundle();
+      if (!pickStillCurrent()) {
+        this.profileBannerText = this.profileStore === store && currentId !== store.getSelectedProfileId()
+          ? loc.smartPickAbortManual : (this.controller === ctrl && !ctrl.isPhysicalNetworkAvailable()
+            ? loc.smartPickAbortOffline : loc.smartPickAbortNetwork);
+        this.profileBannerIsError = false;
+        return;
+      }
 
       if (decision.blockedReasonCode === 'CANCELLED') {
         return;
@@ -3823,6 +4115,18 @@ struct LinkFlowClient {
       if (decision.blockedReasonCode === 'DEBOUNCED') {
         this.profileBannerText = loc.smartPickDebounced;
         this.profileBannerIsError = false;
+        return;
+      }
+      if (decision.blockedReasonCode === 'PLAN_REFUSED') {
+        // The routing plan, not a node, is what mini-box refuses: the reason says what to change.
+        this.profileBannerText = decision.refusalReason ?? '';
+        this.profileBannerIsError = true;
+        return;
+      }
+      if (decision.blockedReasonCode === 'NONE_RUNNABLE') {
+        this.profileBannerText = ProfileConfigManager.describeMiniBoxNoRunnable(decision.ruledOutByMetaCount ?? 0,
+          (decision.checkedProfileIds ?? []).length, this.getResolvedLocale());
+        this.profileBannerIsError = true;
         return;
       }
       if (!decision.ok || decision.recommendedProfileId.length === 0) {
@@ -3928,6 +4232,7 @@ struct LinkFlowClient {
         if (myUiToken !== this.activeSmartPickUiToken || this.failoverSettings.pinned || this.hasActiveClashRoutingGroup()) {
           return;
         }
+        // mini-box: the selection already checked this node after its last await (pickGate).
         const selOk: boolean = store.selectProfile(decision.recommendedProfileId);
         if (!selOk) {
           this.profileBannerText = loc.smartPickSaveFailed;
@@ -4306,6 +4611,13 @@ struct LinkFlowClient {
         getSelectedProfileId: (): string => store.getSelectedProfileId(),
         validateCandidateProfile: (id: string): ProfileValidationCheck => {
           const r: ResolvedProfileResult = store.resolveProfileForConnect(id);
+          if (this.settingsSnap?.useMiniBox === true) {
+            const bp: FailoverSessionBlueprint | null = preserveActiveBlueprint && boundExec !== null
+              ? boundExec.blueprint : null;
+            const reason: string = this.miniCandidateError(r, bp !== null
+              ? bp.splitResolution : splitStore.resolveEffectiveSplitConfig(selfBundle), bp);
+            return { ok: reason.length === 0, errorMessage: reason };
+          }
           return { ok: r.ok && r.profile !== null, errorMessage: r.errorMessage };
         },
         selectProfile: (id: string): boolean => store.selectProfile(id),
@@ -4364,7 +4676,8 @@ struct LinkFlowClient {
             this.settingsSnap.allowBackgroundRun,
             extraRes.entries,
             sessionAcceptIpv6,
-            null
+            null,
+            preservedBp !== null
           );
           attemptCtrlGen = snap.generation;
           if (boundExec !== null) {
@@ -4395,8 +4708,15 @@ struct LinkFlowClient {
       });
   }
 
+  // A backup mini-box cannot run (its saved protocol or transport) is never tried on a mini-box session:
+  // the attempt would spend a switch and its cooldown on a certain refusal. The full check still runs in
+  // the switch itself (validateCandidateProfile / startFailoverTargetFromIdle) before anything is stopped.
   private isFailoverCandidateAvailable(profileId: string): boolean {
-    return this.profileStore !== null && this.profileStore.getProfileMeta(profileId) !== null;
+    if (this.profileStore === null) {
+      return false;
+    }
+    const meta: StoredProfileMeta | null = this.profileStore.getProfileMeta(profileId);
+    return meta !== null && (this.settingsSnap?.useMiniBox !== true || ProfileConfigManager.miniBoxMetaCompatible(meta));
   }
 
   private profileNameOf(profileId: string): string {
@@ -5024,6 +5344,16 @@ struct LinkFlowClient {
     if (isCancelledNow()) {
       return cancelledOutcome();
     }
+    if (this.settingsSnap?.useMiniBox === true) {
+      const reason: string = this.miniCandidateError(resolved, splitRes,
+        boundExec !== null ? boundExec.blueprint : null);
+      if (reason.length > 0) {
+        return {
+          ok: false, switched: false, rolledBack: false, activeProfileId: store.getSelectedProfileId(),
+          finalState: ctrl.getStateSnapshot().state, errorCode: 'ERR_TARGET_PROFILE_INVALID', errorMessage: reason
+        };
+      }
+    }
     if (!store.selectProfile(targetProfileId)) {
       return {
         ok: false,
@@ -5063,7 +5393,8 @@ struct LinkFlowClient {
       this.settingsSnap.allowBackgroundRun,
       extraRes.entries,
       sessionAcceptIpv6,
-      null
+      null,
+      preservedBp !== null
     );
     const attemptCtrlGen: number = snap.generation;
     if (boundExec !== null) {
@@ -5574,7 +5905,7 @@ struct LinkFlowClient {
 
   private handleConfirmRulePackUpdate(): void {
     if (this.rulePackBusy || this.rulePackImporting ||
-      RulePackUpdate.gateRuleReplacement(this.isConnectionStateBusyForProfileMutation(this.connState)).length > 0) {
+      RulePackUpdate.gateRuleReplacement(this.isRulePackHeldBySession()).length > 0) {
       this.rulePackFeedbackText = this.getLocalizedBundle().rulePackNeedDisconnect;
       this.rulePackFeedbackIsError = true;
       return;
@@ -5583,13 +5914,14 @@ struct LinkFlowClient {
       return;
     }
     const preview: RulePackDiffPreview = this.pendingRulePackPreview;
+    this.rulePackManager.releasePinnedGenerationsExcept(0);
     const op: RulePackOpResult = RulePackUpdateCoordinator.applyConfirmedPreview(this.rulePackManager, preview);
     this.finalizeRulePackMutation(op);
   }
 
   private handleApplyRulePackMutation(kind: 'rollback' | 'baseline'): void {
     if (this.rulePackBusy || this.rulePackImporting ||
-      RulePackUpdate.gateRuleReplacement(this.isConnectionStateBusyForProfileMutation(this.connState)).length > 0) {
+      RulePackUpdate.gateRuleReplacement(this.isRulePackHeldBySession()).length > 0) {
       this.rulePackFeedbackText = this.getLocalizedBundle().rulePackNeedDisconnect;
       this.rulePackFeedbackIsError = true;
       return;
@@ -5597,6 +5929,7 @@ struct LinkFlowClient {
     if (this.rulePackManager === null) {
       return;
     }
+    this.rulePackManager.releasePinnedGenerationsExcept(0);
     const op: RulePackOpResult = kind === 'rollback'
       ? this.rulePackManager.rollbackToPrevious()
       : this.rulePackManager.resetToBundledBaseline();
@@ -7202,6 +7535,16 @@ struct LinkFlowClient {
     this.onRevoked(confirmed);
   }
 
+  // The diagnostics page's routing card, read from the latest core metrics only when the page opens or is
+  // refreshed: no timer, and no extra sample requested from the extension. Empty unless the core routes
+  // each flow by name (mini-box smart routing, which is not offered yet).
+  private refreshDiagRoutingDecisions(): void {
+    this.diagRoutingDecisions = RoutingDecisionPresenter.fromTelemetry(
+      this.controller !== null ? this.controller.getTelemetrySnapshot() : null,
+      this.getLocalizedBundle()
+    );
+  }
+
   build() {
     Stack() {
       Column() {
@@ -7260,6 +7603,7 @@ struct LinkFlowClient {
             exportedPreviewJson: this.exportedPreviewJson,
             exportPreviewTruncated: this.diagExportPreviewTruncated,
             ipv6CoverageNote: this.ipv6CoverageNote,
+            routingDecisions: this.diagRoutingDecisions,
             onBack: () => {
               this.subPage = 'none';
             },
@@ -7267,6 +7611,7 @@ struct LinkFlowClient {
               if (this.probeService !== null) {
                 this.logEvents = this.probeService.readEvents();
               }
+              this.refreshDiagRoutingDecisions();
             },
             onExportAnonymous: () => {
               void this.exportDiagnosticsReport();
@@ -7348,6 +7693,7 @@ struct LinkFlowClient {
               if (this.probeService !== null) {
                 this.logEvents = this.probeService.readEvents();
               }
+              this.refreshDiagRoutingDecisions();
               this.subPage = 'diagnostics_log';
             },
             onToggleLowPower: (enabled: boolean) => {
@@ -7653,6 +7999,7 @@ struct LinkFlowClient {
             appliedTrustedApplications: this.appliedTrustedApplications,
             appliedSplitMode: this.appliedSplitMode,
             appliedBlockedApplications: this.appliedBlockedApplications,
+            presetMembershipVerified: this.presetMembershipVerified,
             manualConfirmationPreview: this.manualConfirmationPreview,
             pendingContainerActionPreview: this.pendingContainerActionPreview,
             pendingSharedNodeConflict: this.pendingSharedNodeConflict,
@@ -8277,6 +8624,9 @@ struct LinkFlowClient {
           })
         } else {
           SettingsTabView({
+            useMiniBox: this.settingsSnap.useMiniBox === true,
+            coreSelectionHint: this.coreSelectionHint,
+            onCoreChoice: (mini: boolean) => this.chooseNetworkCore(mini),
             onReadPrivacy: (page: PrivacyPage) => { this.documentPage = page; },
             onWithdrawConsent: () => this.confirmWithdrawal(),
             allowBackgroundRun: this.settingsSnap.allowBackgroundRun,
@@ -8430,12 +8780,14 @@ struct LinkFlowClient {
               if (this.probeService !== null) {
                 this.logEvents = this.probeService.readEvents();
               }
+              this.refreshDiagRoutingDecisions();
               this.subPage = 'diagnostics_log';
             },
             onExportAndPreviewDiagnostics: () => {
               if (this.probeService !== null) {
                 this.logEvents = this.probeService.readEvents();
               }
+              this.refreshDiagRoutingDecisions();
               // Same export as the diagnostics page; open that page first so the result is visible there.
               this.subPage = 'diagnostics_log';
               void this.exportDiagnosticsReport();

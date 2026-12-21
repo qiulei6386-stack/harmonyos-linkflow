@@ -46,6 +46,8 @@ import type {
   SafePlanActionKind
 } from '../core/SplitPlainLanguagePresenter';
 import { SplitTunnelStore } from '../core/SplitTunnelStore';
+import { SplitAppNodeAssignmentModel } from '../core/SplitAppNodeAssignmentModel';
+import type { SplitAppNodeAssignmentInputs } from '../core/SplitAppNodeAssignmentModel';
 import type {
   AppExceptionPolicy,
   AppExceptionRecord,
@@ -76,6 +78,7 @@ import { ResponsiveLayoutPolicy } from '../core/ResponsiveLayoutPolicy';
 import type { ResponsiveLayoutMetrics } from '../core/ResponsiveLayoutPolicy';
 import { ThemeColors, ThemeMetrics } from './ThemeTokens';
 import type { ThemePalette } from './ThemeTokens';
+import { SplitPendingChangesCard } from './split/SplitPendingChangesCard';
 
 interface EnabledServicePreviewItem {
   id: string;
@@ -291,6 +294,7 @@ export struct SplitTunnelTabView {
   @Prop appliedTrustedApplications: Array<string> = [];
   @Prop appliedSplitMode: SplitTunnelMode = SplitTunnelMode.ALLOW_LIST;
   @Prop appliedBlockedApplications: Array<string> = [];
+  @Prop presetMembershipVerified: boolean = false;
   @Prop manualConfirmationPreview: ManualPresetConfirmationPreview = {
     hasManualPresetSelection: false,
     finalAppNames: [],
@@ -649,162 +653,53 @@ export struct SplitTunnelTabView {
     }
   }
 
+  // An app's exit node as this page shows it: SplitAppNodeAssignmentModel (pure) fed with the page's
+  // current props on every call, so there is no second copy of the state.
+  private nodeAssignmentInputs(): SplitAppNodeAssignmentInputs {
+    return {
+      appExceptions: this.appExceptions,
+      serviceGroups: this.serviceGroups,
+      availableNodes: this.availableNodes,
+      serviceNodeBindings: this.resolution.serviceNodeBindings !== undefined ? this.resolution.serviceNodeBindings : [],
+      candidatePools: [this.quickShortcutApps, this.moreCommonApps, this.priorityApps, this.catalogSearchResults],
+      catalog: SplitTunnelStore.getSharedSearchEngine()
+    };
+  }
+
   private getExceptionPolicy(stableId: string): AppExceptionPolicy {
-    for (let i = 0; i < this.appExceptions.length; i++) {
-      if (this.appExceptions[i].stableId === stableId) {
-        return this.appExceptions[i].policy;
-      }
-    }
-    return 'auto';
+    return SplitAppNodeAssignmentModel.exceptionPolicy(this.nodeAssignmentInputs(), stableId);
   }
 
   private resolveServiceDisplayTitle(serviceId: string): string {
-    for (let g = 0; g < this.serviceGroups.groups.length; g++) {
-      const items: Array<ServiceRuleItem> = this.serviceGroups.groups[g].services;
-      for (let i = 0; i < items.length; i++) {
-        if (items[i].id === serviceId && items[i].titleZh.trim().length > 0) {
-          return items[i].titleZh.trim();
-        }
-      }
-    }
-    return serviceId;
+    return SplitAppNodeAssignmentModel.serviceDisplayTitle(this.nodeAssignmentInputs(), serviceId);
   }
 
   private resolveNodeDisplayNameById(profileId: string, fallbackHint: string = ''): string {
-    const cleanId: string = profileId.trim();
-    if (cleanId.length === 0) {
-      return '跟随当前主节点';
-    }
-    for (let i = 0; i < this.availableNodes.length; i++) {
-      if (this.availableNodes[i].profileId === cleanId && this.availableNodes[i].name.trim().length > 0) {
-        return this.availableNodes[i].name.trim();
-      }
-    }
-    if (fallbackHint.trim().length > 0) {
-      return fallbackHint.trim();
-    }
-    return cleanId;
+    return SplitAppNodeAssignmentModel.nodeDisplayName(this.nodeAssignmentInputs(), profileId, fallbackHint);
   }
 
   private getDistinctLinkedServiceProfileIds(stableId: string): Array<string> {
-    const linkedIds: Array<string> = this.findLinkedServiceIdsForApp(stableId);
-    if (linkedIds.length === 0) {
-      return [];
-    }
-    const bindings = this.resolution.serviceNodeBindings !== undefined ? this.resolution.serviceNodeBindings : [];
-    const distinctPids: Array<string> = [];
-    for (let j = 0; j < linkedIds.length; j++) {
-      const sid: string = linkedIds[j];
-      let matchedPid: string = '';
-      for (let b = 0; b < bindings.length; b++) {
-        if (bindings[b].serviceId === sid && bindings[b].profileId.trim().length > 0) {
-          matchedPid = bindings[b].profileId.trim();
-          break;
-        }
-      }
-      if (distinctPids.indexOf(matchedPid) < 0) {
-        distinctPids.push(matchedPid);
-      }
-    }
-    return distinctPids;
+    return SplitAppNodeAssignmentModel.distinctLinkedServiceProfileIds(this.nodeAssignmentInputs(), stableId);
   }
 
   private isMultiServiceSplitExit(stableId: string): boolean {
-    return this.getDistinctLinkedServiceProfileIds(stableId).length > 1;
+    return SplitAppNodeAssignmentModel.isMultiServiceSplitExit(this.nodeAssignmentInputs(), stableId);
   }
 
   private getPerServiceNodeBreakdownText(stableId: string): string {
-    const linkedIds: Array<string> = this.findLinkedServiceIdsForApp(stableId);
-    if (linkedIds.length === 0) {
-      return '';
-    }
-    const bindings = this.resolution.serviceNodeBindings !== undefined ? this.resolution.serviceNodeBindings : [];
-    const parts: Array<string> = [];
-    for (let j = 0; j < linkedIds.length; j++) {
-      const sid: string = linkedIds[j];
-      let matchedPid: string = '';
-      let matchedHint: string = '';
-      for (let b = 0; b < bindings.length; b++) {
-        if (bindings[b].serviceId === sid && bindings[b].profileId.trim().length > 0) {
-          matchedPid = bindings[b].profileId.trim();
-          matchedHint = bindings[b].profileName;
-          break;
-        }
-      }
-      const nodeLabel: string = this.resolveNodeDisplayNameById(matchedPid, matchedHint);
-      parts.push(`${this.resolveServiceDisplayTitle(sid)}：${nodeLabel}`);
-    }
-    return parts.join('；');
+    return SplitAppNodeAssignmentModel.perServiceNodeBreakdownText(this.nodeAssignmentInputs(), stableId);
   }
 
   private getAssignedNodeId(stableId: string): string {
-    const linkedIds: Array<string> = this.findLinkedServiceIdsForApp(stableId);
-    if (linkedIds.length > 0) {
-      const distinctPids: Array<string> = this.getDistinctLinkedServiceProfileIds(stableId);
-      // Multi-service app split across different nodes (e.g. Google TV: google_play -> A, google_youtube -> B):
-      // NEVER pretend the first binding is the single whole-app node!
-      if (distinctPids.length === 1) {
-        return distinctPids[0];
-      }
-      return '';
-    }
-    for (let i = 0; i < this.appExceptions.length; i++) {
-      const ex: AppExceptionRecord = this.appExceptions[i];
-      if (ex.stableId === stableId && ex.policy === 'force_vpn' && typeof ex.targetProfileId === 'string') {
-        return ex.targetProfileId.trim();
-      }
-    }
-    return '';
+    return SplitAppNodeAssignmentModel.assignedNodeId(this.nodeAssignmentInputs(), stableId);
   }
 
   private findLinkedServiceIdsForApp(stableId: string): Array<string> {
-    const pools: Array<Array<AppSearchResultItem>> = [
-      this.quickShortcutApps,
-      this.moreCommonApps,
-      this.priorityApps,
-      this.catalogSearchResults
-    ];
-    for (let p = 0; p < pools.length; p++) {
-      const list: Array<AppSearchResultItem> = pools[p];
-      for (let i = 0; i < list.length; i++) {
-        if (list[i].candidate.stableId === stableId) {
-          return list[i].candidate.linkedServiceIds;
-        }
-      }
-    }
-    const cand = SplitTunnelStore.getSharedSearchEngine().getCandidateById(stableId);
-    if (cand !== null) {
-      return cand.linkedServiceIds;
-    }
-    return [];
+    return SplitAppNodeAssignmentModel.linkedServiceIds(this.nodeAssignmentInputs(), stableId);
   }
 
   private getAssignedNodeName(stableId: string): string {
-    if (this.isMultiServiceSplitExit(stableId)) {
-      return `分服务出口（${this.getPerServiceNodeBreakdownText(stableId)}）`;
-    }
-    const pid: string = this.getAssignedNodeId(stableId);
-    if (pid.length === 0) {
-      return '';
-    }
-    for (let i = 0; i < this.availableNodes.length; i++) {
-      if (this.availableNodes[i].profileId === pid) {
-        return this.availableNodes[i].name;
-      }
-    }
-    const bindings = this.resolution.serviceNodeBindings !== undefined ? this.resolution.serviceNodeBindings : [];
-    for (let b = 0; b < bindings.length; b++) {
-      if (bindings[b].profileId === pid && bindings[b].profileName.trim().length > 0) {
-        return bindings[b].profileName.trim();
-      }
-    }
-    for (let i = 0; i < this.appExceptions.length; i++) {
-      const ex: AppExceptionRecord = this.appExceptions[i];
-      if (ex.stableId === stableId && typeof ex.targetProfileNameHint === 'string' && ex.targetProfileNameHint.trim().length > 0) {
-        return ex.targetProfileNameHint.trim();
-      }
-    }
-    return pid;
+    return SplitAppNodeAssignmentModel.assignedNodeName(this.nodeAssignmentInputs(), stableId);
   }
 
   // One node picker is open at a time; every opening starts unfiltered so a leftover search from
@@ -964,6 +859,7 @@ export struct SplitTunnelTabView {
       this.isVerifyingConnection ||
       this.connectionState !== ConnectionState.CONNECTED ||
       !this.scopeSyncStatus.hasReceipt ||
+      !this.presetMembershipVerified ||
       candidateBundle.length === 0
     ) {
       return false;
@@ -984,7 +880,7 @@ export struct SplitTunnelTabView {
       selected: selected,
       appliedInActiveSession: this.isContainerHostApplied(preset),
       isConnected: this.connectionState === ConnectionState.CONNECTED,
-      hasVerifiedReceipt: this.scopeSyncStatus.hasReceipt,
+      hasVerifiedReceipt: this.scopeSyncStatus.hasReceipt && this.presetMembershipVerified,
       hasPendingChanges: this.pendingChangePreview.hasPendingChanges,
       requiresScopeConfirmation: this.resolution.requiresScopeConfirmation,
       isVerifyingConnection: this.isVerifyingConnection,
@@ -1845,85 +1741,28 @@ export struct SplitTunnelTabView {
   @Builder
   private buildConnectedPendingChangesCard() {
     if (this.pendingChangePreview.hasPendingChanges) {
-      Column({ space: 10 }) {
-        Text(this.t().splitPendingReconnectTitle)
-          .fontSize(14)
-          .fontWeight(600)
-          .fontColor(this.palette().warnAmber)
-          .width('100%')
-
-        Column({ space: 4 }) {
-          Text(this.t().splitPendingPrevStateLabel)
-            .fontSize(11)
-            .fontWeight(600)
-            .fontColor(this.palette().textMuted)
-            .width('100%')
-          Text(this.pendingChangePreview.previousStateLine)
-            .fontSize(12)
-            .lineHeight(18)
-            .fontColor(this.palette().textSecondary)
-            .width('100%')
+      // Layout lives in SplitPendingChangesCard; the texts, conditions and actions stay here.
+      SplitPendingChangesCard({
+        themeMode: this.themeMode,
+        title: this.t().splitPendingReconnectTitle,
+        previousStateLabel: this.t().splitPendingPrevStateLabel,
+        previousStateLine: this.pendingChangePreview.previousStateLine,
+        nextImpactLabel: '改后影响（重连后按此运行）',
+        nextImpactLine: this.pendingChangePreview.nextImpactLine,
+        reconnectLabel: this.isReconnectingApply ? '正在重新连接…' : '重新连接并生效',
+        reconnectA11y: '重新连接并让新的分流设置生效',
+        canReconnectApply: this.pendingChangePreview.canReconnectApply,
+        isReconnectingApply: this.isReconnectingApply,
+        canRevertDraft: this.pendingChangePreview.canRevertDraft,
+        revertLabel: '撤销修改',
+        revertA11y: '撤销刚才的修改并保持当前生效设置',
+        onReconnectApply: () => {
+          this.onReconnectApplyChanges();
+        },
+        onRevertDraft: () => {
+          this.onRevertPendingDraft();
         }
-        .width('100%')
-        .padding(10)
-        .backgroundColor(this.palette().bgCard)
-        .borderRadius(ThemeMetrics.PILL_RADIUS)
-
-        Column({ space: 4 }) {
-          Text('改后影响（重连后按此运行）')
-            .fontSize(11)
-            .fontWeight(600)
-            .fontColor(this.palette().glowBlue)
-            .width('100%')
-          Text(this.pendingChangePreview.nextImpactLine)
-            .fontSize(12)
-            .lineHeight(18)
-            .fontColor(this.palette().textPrimary)
-            .width('100%')
-        }
-        .width('100%')
-        .padding(10)
-        .backgroundColor(this.palette().bgCard)
-        .borderRadius(ThemeMetrics.PILL_RADIUS)
-
-        Row({ space: 8 }) {
-          Button(this.isReconnectingApply ? '正在重新连接…' : '重新连接并生效')
-            .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
-            .fontSize(12)
-            .fontWeight(600)
-            .fontColor(this.palette().textOnAccent)
-            .backgroundColor(this.palette().buttonBlue)
-            .borderRadius(ThemeMetrics.PILL_RADIUS)
-            .layoutWeight(1)
-            .enabled(this.pendingChangePreview.canReconnectApply && !this.isReconnectingApply)
-            .accessibilityText('重新连接并让新的分流设置生效')
-            .onClick(() => {
-              this.onReconnectApplyChanges();
-            })
-
-          if (this.pendingChangePreview.canRevertDraft) {
-            Button('撤销修改')
-              .constraintSize({ minHeight: ThemeMetrics.TOUCH_MIN })
-              .fontSize(12)
-              .fontColor(this.palette().textSecondary)
-              .backgroundColor(this.palette().bgCard)
-              .border({ width: 1, color: this.palette().borderSubtle })
-              .borderRadius(ThemeMetrics.PILL_RADIUS)
-              .layoutWeight(1)
-              .enabled(!this.isReconnectingApply)
-              .accessibilityText('撤销刚才的修改并保持当前生效设置')
-              .onClick(() => {
-                this.onRevertPendingDraft();
-              })
-          }
-        }
-        .width('100%')
-      }
-      .width('100%')
-      .padding(ThemeMetrics.CARD_PAD)
-      .backgroundColor(this.palette().warnBg)
-      .border({ width: 1, color: this.palette().warnBorder })
-      .borderRadius(ThemeMetrics.CARD_RADIUS)
+      })
     }
   }
 

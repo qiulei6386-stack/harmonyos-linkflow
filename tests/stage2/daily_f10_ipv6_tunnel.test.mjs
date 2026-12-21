@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -336,13 +337,63 @@ describe('Daily feature 10: optional IPv6 tunnel', () => {
     assert.match(zh.ipv6StateUnsupported, /关闭/, 'a refusing device tells the user what to do');
   });
 
-  it('wiring: default literals kept, opt-in threaded to the system request, no silent fallback, no reconnect on toggle', () => {
+  it('formal connect passes one opt-in to both TUN and rules without expanding the app scope', async () => {
+    const src = readEts('core/ConnectionController.ets');
+    const methods = ['public startFormalClientSession(', 'private buildFormalTunConfig(', 'private buildSmartRoutingSelection(']
+      .map((name) => sliceBetween(src, name, '\n  }') + '\n  }').join('\n');
+    const { ProfileConfigManager } = PcmMod;
+    const { SplitTunnelMode } = ProbeModels;
+    const Controller = runInNewContext(stripTypeScriptTypes(`(class {\n${methods}\n})`, { mode: 'transform' }),
+      { ProfileConfigManager, SplitTunnelMode });
+    const ctrl = Object.assign(new Controller(), {
+      reconnectPolicy: { setAutoReconnectEnabled() {} },
+      rulePackManager: null,
+      enqueueOp: (task) => task(),
+      startStage2SessionInternal: (_node, _dns, tun, _default, _dry, _recover, _formal, _confirmed, selection) =>
+        ({ tun, selection })
+    });
+    const trusted = Object.freeze(['com.huawei.hmos.browser']);
+    const blocked = Object.freeze(['com.example.excluded']);
+    const profile = { ...sampleProfile(), server: '192.0.2.8' };
+    const dns = ProfileConfigManager.createDefaultDnsPolicy();
+    const pack = rulePack();
+    for (const mode of [SplitTunnelMode.ALLOW_LIST, SplitTunnelMode.BYPASS_LIST]) {
+      const scope = {
+        valid: true, mode, trustedApplications: trusted, blockedApplications: blocked,
+        routingPolicy: 'overseas_proxy', enabledServiceIds: ['openai_chatgpt_web'],
+        userDirectDomains: [], userProxyDomains: []
+      };
+      // Omit the argument again after a dual-stack session to catch a sticky preference.
+      for (const args of [[], [true], [], [false]]) {
+        const { tun, selection } = await ctrl.startFormalClientSession(profile, scope, dns, 1400, true, true, true, [], ...args);
+        const enabled = args[0] === true;
+        assert.equal(tun.acceptIpv6, enabled);
+        assert.equal(selection.enableIpv6Rules, enabled);
+        assert.equal(tun.tunIpv6AddressCidr, enabled ? 'fd88:1088::2/126' : undefined);
+        assert.equal(tun.splitMode, mode);
+        assert.deepEqual(tun.splitBundleNames, mode === SplitTunnelMode.ALLOW_LIST ? trusted : blocked);
+        assert.deepEqual(selection.enabledServiceIds, scope.enabledServiceIds);
+        const mini = ProfileConfigManager.planMiniBoxRun({
+          profile, dns, tun, selection, serviceGroups: pack.getServiceGroups(),
+          cnDomainsPath: pack.getActiveCnDomainsPath(), cnIpPath: pack.getActiveCnIpPath(),
+          hasExtraNodes: false, usesClashGroups: false
+        });
+        assert.deepEqual(mini.refusals, []);
+        assert.equal(ProfileConfigManager.validateIpv6Alignment(enabled, mini.configJson).valid, true);
+        const doc = JSON.parse(mini.configJson);
+        assert.equal(doc.policy, scope.routingPolicy);
+        assert.deepEqual(doc.inbounds[0].address, enabled
+          ? ['10.88.0.2/24', 'fd88:1088::2/126'] : ['10.88.0.2/24']);
+      }
+    }
+  });
+
+  it('wiring: IPv4 default, opt-in threaded to the system request, no silent fallback, no reconnect on toggle', () => {
     const ctrl = readEts('core/ConnectionController.ets');
     const formal = sliceBetween(ctrl, 'public startFormalClientSession(', '\n  public ');
     assert.ok(formal.includes('acceptIpv6: false'), 'default stays IPv4 only');
-    assert.ok(formal.includes('enableIpv6Rules: false'));
     assert.ok(formal.includes('ProfileConfigManager.planIpv6Session(acceptIpv6)'));
-    assert.ok(formal.includes('smartRouting.enableIpv6Rules = tunConfig.acceptIpv6 === true;'));
+    assert.ok(formal.includes('this.buildSmartRoutingSelection(splitResolution, tunConfig.acceptIpv6 === true)'));
     assert.ok(formal.includes('acceptIpv6: boolean = false'));
     assert.ok(!ctrl.includes('this.ipv6TunnelOptIn'), 'the plan uses a captured per-session preference');
     // Older suites load the controller with a fixed module list: no new file may be imported here.

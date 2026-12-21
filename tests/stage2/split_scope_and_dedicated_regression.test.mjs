@@ -29,9 +29,12 @@ const { SplitTunnelStore } = await import(ets + 'core/SplitTunnelStore.ets');
 const { SplitPlainLanguagePresenter } = await import(ets + 'core/SplitPlainLanguagePresenter.ets');
 const { ProfileConfigManager } = await import(ets + 'core/ProfileConfigManager.ets');
 const { LocalRoutePredictor } = await import(ets + 'core/LocalRoutePredictor.ets');
+const { SmartRoutingRules } = await import(ets + 'core/SmartRoutingRules.ets');
 const { RulePackManager } = await import(ets + 'core/RulePackManager.ets');
 const { InMemoryStorageBackend } = await import(ets + 'core/FileStorageBackend.ets');
 const { SplitTunnelMode } = await import(ets + 'common/ProbeModels.ets');
+const {ActiveScopeReceiptTracker}=await import(ets+"core/ActiveScopeReceiptTracker.ets");
+const {ConnectionState,ExtensionLifecycleState,Stage1ProbePhase}=await import(ets+"common/ProbeModels.ets");
 hooks.deregister();
 
 const self = 'com.linkflow.test.offline';
@@ -204,6 +207,87 @@ function groupCase() {
     null,'available','node_a',null,pack.getServiceGroups());
   return {active,single,compare,nodes,res,doc:JSON.parse(cfg.configJson),snapshot:store.captureEditableSnapshot()};
 }
+
+test('粘贴带跳转地址的网址只预览首个主机，专用出口和 DNS 对齐生成配置', () => {
+  const {compare,doc} = groupCase();
+  for (const [input,expected] of [
+    ['www.linkedin.com/a?next=https://example.net',host],
+    ['www.linkedin.com?next=https://example.net',host],
+    ['www.linkedin.com#next=https://example.net',host],
+    ['example.net/#next=https://www.linkedin.com','example.net'],
+    ['https://www.linkedin.com/a?next=https://example.net',host],
+    ['//www.linkedin.com:443/a',host],
+    ['https://example.net@www.linkedin.com:443/a',host],
+    ['https://name:placeholder@www.linkedin.com/',host],
+    ['https://www.linkedin.com@foo@example.net/','example.net'],
+    ['https://name@www.linkedin.com/a?from=example.net',host],
+    ['https://www.linkedin.com:443/',host],
+    ['https://example.net:443/#https://www.linkedin.com','example.net'],
+    ['HTTPS://WWW.LinkedIn.CoM.:443/a',host],
+    ['www.linkedin.com/@example.net',host]
+  ]) {
+    const clean=LocalRoutePredictor.normalizeTargetInput(input);
+    assert.equal(clean,expected,input);
+    const live=compare(clean).activeResult;
+    assert.equal(live.normalizedTarget,expected);
+    assert.deepEqual([live.outboundTag,live.dnsServerTag],target(doc,expected),input);
+  }
+});
+
+test('IPv6 地址按数值判断回环、本地和映射地址，保持隧道覆盖限制', () => {
+  const {compare,active} = groupCase();
+  const dual={...active,ipv6CoverageState:'enabled_attached'};
+  for (const host of ['::1','::0001','0::1','0:0:0:0:0:0:0:1','::','::ffff:127.0.0.1',
+    '::ffff:c0a8:101','::ffff:192.168.1.1','fc00::1','fdff::1','febf::2']) {
+    const input='https://['+host+']:443/';
+    assert.equal(compare(input,dual).activeResult.priorityLayer,'lan_private',host);
+    const ipv4Only = compare(input).activeResult;
+    if (host.startsWith('::ffff:')) {
+      assert.equal(ipv4Only.priorityLayer,'lan_private',host);
+      assert.equal(ipv4Only.outboundTag,'direct',host);
+    } else {
+      assert.equal(ipv4Only.category,'ipv6_not_captured',host);
+    }
+  }
+  for (const host of ['fc::1','fd::1','fe8::1','feb::1','fec0::1','::ffff:8.8.8.8','2001:db8::1']) {
+    assert.equal(SmartRoutingRules.isPrivateIp(host),false,host);
+  }
+  for (const host of ['::1tail','2001:db8::12345','0:1:2:3:4:5:6::7','::ffff:192.168.1.999']) {
+    assert.equal(SmartRoutingRules.expandIpv6ToWords(host),null,host);
+  }
+  assert.equal(SmartRoutingRules.matchesCidr('::ffff:192.168.1.1','::ffff:c0a8:0/112'),true);
+});
+
+test('混合地址表仅解析目标一次，跳过其他地址族，保留匹配顺序', () => {
+  const cidrs=JSON.parse(bundle.cnIpJson).rules.flatMap(r=>r.ip_cidr);
+  assert.ok(cidrs.length>0);
+  const v4=SmartRoutingRules.parseIpv4ToUint32, v6=SmartRoutingRules.expandIpv6ToWords;
+  try {
+    for (const ip of ['192.0.2.222','2001:db8::9999','1.1.8.1','2400:3200::1']) {
+      const ipv6=ip.includes(':');
+      let reads=0,other=0;
+      SmartRoutingRules.parseIpv4ToUint32=s=>{ if(s===ip) reads++; if(ipv6) other++; return v4(s); };
+      SmartRoutingRules.expandIpv6ToWords=s=>{ if(s===ip) reads++; if(!ipv6) other++; return v6(s); };
+      const actual=SmartRoutingRules.matchesAnyCidr(ip,cidrs);
+      assert.equal(reads,1,ip);
+      assert.equal(other,0,ip);
+      assert.equal(actual,cidrs.some(c=>SmartRoutingRules.matchesCidr(ip,c)),ip);
+    }
+  } finally {
+    SmartRoutingRules.parseIpv4ToUint32=v4;
+    SmartRoutingRules.expandIpv6ToWords=v6;
+  }
+  for (const [ip,prefix,expected] of [
+    ['192.0.2.33','192.0.2.32/31',true], ['192.0.2.34','192.0.2.32/31',false],
+    ['2001:db8::3','2001:db8::2/127',true], ['2001:db8::4','2001:db8::2/127',false],
+    ['192.0.2.1','0.0.0.0/',false], ['2001:db8::1','::/',false],
+    ['192.0.2.1','0.0.0.0/0',true], ['2001:db8::1','::/0',true],
+    ['192.0.2.1','::/0',false], ['2001:db8::1','0.0.0.0/0',false]
+  ]) {
+    assert.equal(SmartRoutingRules.matchesCidr(ip,prefix),expected);
+    assert.equal(SmartRoutingRules.matchesAnyCidr(ip,[prefix]),expected);
+  }
+});
 
 test('策略组占用主路由时，指定给已选单节点的网站仍显示专用出口和 DNS', () => {
   const {compare,doc,active,single,snapshot} = groupCase();
@@ -474,4 +558,63 @@ test('Clash 导入不能用父域直连吞掉已有手动代理，也不能导�
   assert.deepEqual(target(cfg, 'music.youtube.com'), direct);
   assert.deepEqual(target(cfg, 'api.chatgpt.com'), direct);
   assert.deepEqual(target(cfg, 'www.baidu.com'), primary);
+});
+
+test('local IP previews follow the two core private-address boundaries under global proxy',()=>{
+  const {active,compare}=groupCase();
+  const all={...active,routingPolicy:'global_proxy',ipv6CoverageState:'enabled_attached'};
+  const direct=['0.0.0.0','10.0.0.1','169.254.0.1','127.0.0.1','172.16.0.1','192.168.0.1','224.0.0.1',
+    '239.255.255.255','ff02::1','fffb::5','::ffff:224.0.0.1','fd88::1','fe80::a'];
+  const other=['0.1.2.3','100.63.255.255','100.64.0.1','100.127.255.254','100.128.0.1','223.255.255.255',
+    '240.0.0.1','::ffff:100.64.0.1','::ffff:0.1.2.3','feb::2','fec0::2'];
+  const mismatch=[];
+  for(const addr of direct.concat(other)){
+    const predicted=compare(addr.includes(':')?'['+addr+']':addr,all,all).activeResult;
+    if((predicted.priorityLayer==='lan_private')!==direct.includes(addr))mismatch.push(addr);
+  }
+  assert.deepEqual(mismatch,[]);
+});
+
+function liveScopeFixture(mode,exclusions){
+  const tracker=new ActiveScopeReceiptTracker();
+  const conn=ConnectionState.CONNECTED, generation=8, requestId='scope-current';
+  const draft={valid:true,mode,blockedApplications:exclusions,trustedApplications:[],routingPolicy:'global_proxy',
+    candidateScopeFingerprint:'exact-scope',requiresScopeConfirmation:false,summaryText:'synthetic'};
+  const receipt={requestId,generation,extensionAlive:true,coreRunning:true,dataPlaneAttached:true,tunFd:21,
+    lastErrorCode:0,lifecycleState:ExtensionLifecycleState.ACTIVE,phase:Stage1ProbePhase.TUN_PROBE_ACTIVE,
+    activeSplitMode:mode,appliedScopeFingerprint:draft.candidateScopeFingerprint,appliedTrustedApplications:[],
+    appliedSplitCount:exclusions.length,appliedRoutingPolicy:draft.routingPolicy};
+  const reconcile=overrides=>tracker.reconcileFromRuntime(conn,generation,requestId,{...receipt,...overrides},
+    {phase:Stage1ProbePhase.TUN_PROBE_ACTIVE});
+  const compare=()=>tracker.compareWithDraft(conn,draft,true);
+  return {reconcile,compare};
+}
+test('bypass exclusions require matching counts, fingerprints and no contradictory allow-list',()=>{
+  const {reconcile,compare}=liveScopeFixture(SplitTunnelMode.BYPASS_LIST,['example.one','example.two']);
+  for (const change of [{appliedSplitCount:0},{appliedSplitCount:1},{appliedSplitCount:3},
+    {appliedScopeFingerprint:''},{appliedTrustedApplications:['example.one']}]){
+    reconcile(change);
+    assert.equal(compare().hasPendingChanges,true,JSON.stringify(change));
+    reconcile({});
+    assert.equal(compare().hasPendingChanges,false);
+  }
+});
+test('all-app receipt with nonzero list or allow-list names cannot be verified as all apps',()=>{
+  const {reconcile,compare}=liveScopeFixture(SplitTunnelMode.ALL_APPS,[]);
+  for(const change of [{appliedSplitCount:1},{appliedTrustedApplications:['example.one']}]){
+    reconcile(change);
+    assert.equal(compare().hasPendingChanges,true,JSON.stringify(change));
+  }
+  reconcile({});
+  assert.equal(compare().hasPendingChanges,false);
+});
+test('a late terminal callback for a different operation cannot erase a verified current scope',()=>{
+  const {reconcile,compare}=liveScopeFixture(SplitTunnelMode.BYPASS_LIST,['example.one']);
+  for(const lifecycleState of [ExtensionLifecycleState.ERROR,ExtensionLifecycleState.TEARDOWN_STARTED,ExtensionLifecycleState.DESTROYED]){
+    reconcile({});
+    reconcile({requestId:'older-attempt',lifecycleState});
+    assert.equal(compare().hasReceipt,true,lifecycleState);
+    reconcile({lifecycleState});
+    assert.equal(compare().hasReceipt,false);
+  }
 });

@@ -639,3 +639,112 @@ test('a wall-clock rollback cannot shorten a scheduled five-minute traffic windo
     }
   }
 });
+
+for (const kind of ['HARD_SWITCH', 'RESTORED']) {
+  test(kind + ' samples a live transfer across both the first and five-minute cooldown windows', () => {
+    for (const lowPower of [false, true]) {
+      for (const at of [3000, 450000]) {
+        const s = start({lowPower});
+        s.advance(at);
+        const stale = s.pendingCheck().fn;
+        if (kind === 'RESTORED') {
+          s.net(false);
+          assert.deepEqual(s.state().due, []);
+          s.advance(at + 500);
+        }
+        s.net(true, kind);
+        const cutoff = s.state().at + 8000;
+        assert.deepEqual(s.state().due, [cutoff]);
+        const valid = s.state();
+        stale();
+        assert.deepEqual(s.state(), valid);
+        s.advance(cutoff);
+        assert.equal(s.state().mode, lowPower ? 'power_save' : 'screen_off_active');
+        s.stop();
+        s.advance(cutoff + 20500);
+        s.idle();
+      }
+    }
+  });
+}
+
+test('offline bytes and a trickle before a physical switch do not extend idle observation', () => {
+  for (const kind of ['HARD_SWITCH', 'RESTORED']) {
+    const s = start();
+    s.advance(268500);
+    s.setRate(12);
+    s.advance(550000);
+    if (kind === 'RESTORED') {
+      s.net(false);
+      s.setRate(32768);
+      s.advance(550500);
+      s.setRate(12);
+    }
+    s.net(true, kind);
+    s.idle();
+  }
+});
+
+for (const reason of ['core_restarted', 'tunnel_rebuilt']) {
+  test(reason + ' retains one recent transfer check without carrying counters or reviving expired idle work', () => {
+    for (const variant of ['live', 'pending', 'stopped', 'expired', 'idle']) {
+      const s = start({stream:variant !== 'idle'});
+      s.advance(450000);
+      const stale = variant === 'idle' ? undefined : s.pendingCheck().fn;
+      if (stale) s.ext.cancelScreenOffIdleCooldown(true);
+      if (variant === 'expired') s.advance(470000);
+      const api = s.scope.NativeCoreAdapter;
+      const read = api.getCoreMetrics;
+      const baseline = read().tunRxBytes;
+      let opened = variant === 'live';
+      api.getCoreMetrics = () => {
+        const raw = read();
+        return {...raw, sessionId:12, activeConnections:opened ? 1 : 0, tunRxBytes:raw.tunRxBytes - baseline};
+      };
+      s.ext.expectedCoreSessionId = 12;
+      s.ext.reevaluateExtensionPowerPolicy(reason);
+      const valid = s.state();
+      stale?.();
+      assert.deepEqual(s.state(), valid);
+      if (variant === 'expired' || variant === 'idle') {
+        s.idle();
+        continue;
+      }
+      const cutoff = s.state().at + 8000;
+      assert.deepEqual(s.state().due, [cutoff]);
+      if (variant === 'stopped') s.stop();
+      else opened = true;
+      s.advance(cutoff);
+      if (variant !== 'stopped') {
+        assert.equal(s.state().mode, 'screen_off_active');
+        s.stop();
+        s.advance(cutoff + 20500);
+      }
+      s.idle();
+    }
+  });
+}
+
+test('a newer foreground hint plus an awake screen recovers a missed wake broadcast within one second', () => {
+  for (const lowPower of [false, true]) {
+    for (const event of ['fresh', 'stale', 'unknown', 'missing', 'future', 'stillOff']) {
+      const s = start({stream:false, lowPower, age:30000});
+      const prefs = s.ext.bridge.loadRuntimePreferences();
+      s.advance(300);
+      s.scope.power.isActive = () => {
+        if (event === 'unknown') throw Error('transient');
+        return event !== 'stillOff';
+      };
+      const now = s.scope.Date.now();
+      const updatedAtMs = event === 'stale' ? now - 2000 : event === 'missing' ? 0 : event === 'future' ? now + 1000 : now;
+      s.ext.bridge.loadRuntimePreferences = () => ({...prefs, prefsRevision:2, updatedAtMs, uiVisible:true});
+      s.ext.handleRuntimePreferenceUpdate();
+      const expected = event === 'fresh' ? (lowPower ? 'power_save' : 'normal') : 'screen_off';
+      assert.equal(s.state().mode, expected);
+      s.advance(5300);
+      s.metrics();
+      assert.equal(s.state().mode, expected);
+      assert.deepEqual(s.state().due, []);
+    }
+  }
+});

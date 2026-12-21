@@ -169,8 +169,10 @@ before(async () => {
   transpileRelFile('core/AppSearchEngine.ets', tmpDir);
   transpileRelFile('core/ContainerHostPreset.ets', tmpDir);
   transpileRelFile('core/ActiveScopeReceiptTracker.ets', tmpDir);
+  transpileRelFile('core/SplitServiceNodeRules.ets', tmpDir);
   const splitPath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
   const plainPath = transpileRelFile('core/SplitPlainLanguagePresenter.ets', tmpDir);
+  transpileRelFile('core/MiniBoxRoutingCompiler.ets', tmpDir);
   const cfgPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
 
   ProbeModels = await import(pathToFileURL(probePath).href);

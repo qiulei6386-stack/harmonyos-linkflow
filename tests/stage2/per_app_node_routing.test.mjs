@@ -290,7 +290,9 @@ before(async () => {
     'core/AppSearchCatalogData.ets',
     'core/AppSearchEngine.ets',
     'core/PresetCardStatusFormatter.ets',
+    'core/SplitServiceNodeRules.ets',
     'core/SplitTunnelStore.ets',
+    'core/MiniBoxRoutingCompiler.ets',
     'core/ProfileConfigManager.ets',
     'core/ActiveScopeReceiptTracker.ets',
     'core/SplitPlainLanguagePresenter.ets'

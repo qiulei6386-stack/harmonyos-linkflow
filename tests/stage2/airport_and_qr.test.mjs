@@ -43,6 +43,7 @@ describe('Airport Subscriptions (Clash YAML / sing-box JSON / SIP008 / Base64 / 
     transpileRelFile('common/VpnConfigRules.ets', tmpDir);
     transpileRelFile('common/SplitScopeFingerprint.ets', tmpDir);
     transpileRelFile('core/SmartRoutingRules.ets', tmpDir);
+    transpileRelFile('core/MiniBoxRoutingCompiler.ets', tmpDir);
     const cfgPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
     const airportPath = transpileRelFile('core/AirportSubscriptionParser.ets', tmpDir);
     const importPath = transpileRelFile('core/ProfileImportParser.ets', tmpDir);

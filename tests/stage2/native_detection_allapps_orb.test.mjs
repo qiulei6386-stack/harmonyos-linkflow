@@ -145,10 +145,12 @@ before(async () => {
   const catalogDataPath = transpileRelFile('core/AppSearchCatalogData.ets', tmpDir);
   transpileRelFile('core/AppSearchEngine.ets', tmpDir);
   const rulesPath = transpileRelFile('core/SmartRoutingRules.ets', tmpDir);
+  transpileRelFile('core/MiniBoxRoutingCompiler.ets', tmpDir);
   const pcmPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
   transpileRelFile('core/FileStorageBackend.ets', tmpDir);
   transpileRelFile('core/ActiveScopeReceiptTracker.ets', tmpDir);
   transpileRelFile('core/PresetCardStatusFormatter.ets', tmpDir);
+  transpileRelFile('core/SplitServiceNodeRules.ets', tmpDir);
   const splitPath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
   const presenterPath = transpileRelFile('core/SplitPlainLanguagePresenter.ets', tmpDir);
   const nativeProbePath = transpileRelFile('core/HarmonyNativeAppProbeCatalog.ets', tmpDir);

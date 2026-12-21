@@ -217,6 +217,12 @@ export const FALLBACK_CORE_CN_CIDRS: Array<string> = [
   '240e::/18', '240c::/28'
 ];
 
+// One effective family per destination. Both members are null for a non-IP.
+interface RouteAddress {
+  v4: number | null;
+  v6: Array<number> | null;
+}
+
 export class SmartRoutingRules {
   // BEGIN_GENERATED_BUILTIN_SERVICE_GROUPS
   public static createBuiltinServiceGroups(): ServiceGroupsDocument {
@@ -1079,6 +1085,48 @@ export class SmartRoutingRules {
     return [];
   }
 
+  // A rule-pack rollback can remove a service without removing the saved selection. The preview
+  // resolver is permissive for editing, but a runtime document must not silently lose a service.
+  public static coversRequestedServices(doc: ServiceGroupsDocument, selection: SmartRoutingSelection): boolean {
+    const bindings: Array<ServiceOutboundAssignment> = selection.serviceOutboundAssignments ?? [];
+    const requested: Set<string> = new Set<string>(selection.enabledServiceIds);
+    for (let i = 0; i < bindings.length; i++) {
+      const binding: ServiceOutboundAssignment = bindings[i];
+      if (typeof binding.profileId !== 'string' || binding.profileId.trim().length === 0) {
+        return false;
+      }
+      requested.add(binding.serviceId);
+    }
+    if (requested.size === 0) {
+      return true;
+    }
+    const byId: Map<string, ServiceRuleItem> = new Map<string, ServiceRuleItem>();
+    for (let g = 0; g < doc.groups.length; g++) {
+      const items: Array<ServiceRuleItem> = doc.groups[g].services;
+      for (let j = 0; j < items.length; j++) {
+        byId.set(items[j].id, items[j]);
+      }
+    }
+    const hasRules = (item: ServiceRuleItem): boolean =>
+      item.domains.length + item.domainSuffixes.length + item.ipCidrs.length > 0;
+    const ids: Array<string> = Array.from(requested);
+    for (let i = 0; i < ids.length; i++) {
+      const item: ServiceRuleItem | undefined = byId.get(ids[i]);
+      if (item === undefined || !hasRules(item)) {
+        return false;
+      }
+      // Match the one level of dependencies expanded by resolveSelectedServices.
+      const deps: Array<string> = item.dependencyServiceIds ?? [];
+      for (let j = 0; j < deps.length; j++) {
+        const dep: ServiceRuleItem | undefined = byId.get(deps[j]);
+        if (dep === undefined || !hasRules(dep)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   public static resolveSelectedServices(
     doc: ServiceGroupsDocument,
     explicitServiceIds: Array<string>
@@ -1111,8 +1159,9 @@ export class SmartRoutingRules {
       if (svc === undefined) {
         continue;
       }
-      for (let k = 0; k < svc.dependencyServiceIds.length; k++) {
-        const depId: string = svc.dependencyServiceIds[k];
+      const dependencies: Array<string> = svc.dependencyServiceIds ?? [];
+      for (let k = 0; k < dependencies.length; k++) {
+        const depId: string = dependencies[k];
         if (itemById.has(depId) && !effectiveSet.has(depId)) {
           effectiveSet.add(depId);
           autoDepSet.add(depId);
@@ -1196,51 +1245,69 @@ export class SmartRoutingRules {
     return false;
   }
 
+  private static parseRouteAddress(ip: string): RouteAddress {
+    if (ip.indexOf(':') < 0) {
+      return { v4: SmartRoutingRules.parseIpv4ToUint32(ip), v6: null };
+    }
+    // Only the exact 80 zero bits + ffff marker maps to IPv4. Keep NAT64
+    // and IPv4-compatible addresses in the native IPv6 coverage check.
+    const words: Array<number> | null = SmartRoutingRules.expandIpv6ToWords(ip);
+    if (words !== null && words[0] === 0 && words[1] === 0 && words[2] === 0 &&
+      words[3] === 0 && words[4] === 0 && words[5] === 0xffff) {
+      return { v4: ((words[6] << 16) | words[7]) >>> 0, v6: null };
+    }
+    return { v4: null, v6: words };
+  }
+
+  private static formatIpv4(ip: number): string {
+    return [ip >>> 24, (ip >>> 16) & 255, (ip >>> 8) & 255, ip & 255].join('.');
+  }
+
+  public static unmapIpv4Target(ip: string): string {
+    if (!/^[0:]+ffff:/i.test(ip)) {
+      return ip;
+    }
+    const v4: number | null = SmartRoutingRules.parseRouteAddress(ip).v4;
+    return v4 === null ? ip : SmartRoutingRules.formatIpv4(v4);
+  }
+
   public static isPrivateIp(target: string): boolean {
-    const t: string = target.trim().toLowerCase();
-    // IPv4 private / loopback / CGNAT / link-local
-    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(t)) {
-      const parts: Array<string> = t.split('.');
-      const a: number = Number(parts[0]);
-      const b: number = Number(parts[1]);
-      if (a === 10 || a === 127 || a === 0) {
-        return true;
-      }
-      if (a === 172 && b >= 16 && b <= 31) {
-        return true;
-      }
-      if (a === 192 && b === 168) {
-        return true;
-      }
-      if (a === 169 && b === 254) {
-        return true;
-      }
-      if (a === 100 && b >= 64 && b <= 127) {
-        return true;
-      }
+    return SmartRoutingRules.isPrivateAddress(SmartRoutingRules.parseRouteAddress(target.trim()));
+  }
+
+  private static isPrivateAddress(ip: RouteAddress): boolean {
+    // Match the two cores' private and multicast exceptions. CGNAT stays public.
+    if (ip.v4 !== null) {
+      const a: number = ip.v4 >>> 24;
+      const b: number = (ip.v4 >>> 16) & 255;
+      return a === 10 || a === 127 || ip.v4 === 0 || (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168) || (a === 169 && b === 254) || (a >= 224 && a <= 239);
+    }
+    const words: Array<number> | null = ip.v6;
+    if (words === null) {
       return false;
     }
-    // IPv6 loopback / ULA (fc00::/7) / link-local (fe80::/10)
-    if (t.indexOf(':') >= 0) {
-      return t === '::1' ||
-        t.startsWith('fc') ||
-        t.startsWith('fd') ||
-        t.startsWith('fe8') ||
-        t.startsWith('fe9') ||
-        t.startsWith('fea') ||
-        t.startsWith('feb');
+    if ((words[0] & 0xfe00) === 0xfc00 || (words[0] & 0xffc0) === 0xfe80 || (words[0] & 0xff00) === 0xff00) {
+      return true;
     }
-    return false;
+    for (let i = 0; i < 7; i++) {
+      if (words[i] !== 0) {
+        return false;
+      }
+    }
+    return words[7] <= 1;
   }
 
   public static parseIpv4ToUint32(ip: string): number | null {
-    const parts: Array<string> = ip.trim().split('.');
+    // Parse a literal, not a user input field. Trimming here could silently
+    // accept whitespace inside a mapped IPv6 address or before a CIDR slash.
+    const parts: Array<string> = ip.split('.');
     if (parts.length !== 4) {
       return null;
     }
     let val: number = 0;
     for (let i = 0; i < 4; i++) {
-      if (!/^\d{1,3}$/.test(parts[i])) {
+      if (!/^(0|[1-9][0-9]{0,2})$/.test(parts[i])) {
         return null;
       }
       const n: number = Number(parts[i]);
@@ -1253,9 +1320,17 @@ export class SmartRoutingRules {
   }
 
   public static expandIpv6ToWords(ip: string): Array<number> | null {
-    const cleaned: string = ip.trim().toLowerCase();
-    if (cleaned.indexOf(':') < 0) {
+    let cleaned: string = ip.toLowerCase();
+    const lastColon: number = cleaned.lastIndexOf(':');
+    if (lastColon < 0) {
       return null;
+    }
+    if (cleaned.indexOf('.') >= 0) {
+      const ipv4: number | null = SmartRoutingRules.parseIpv4ToUint32(cleaned.substring(lastColon + 1));
+      if (ipv4 === null) {
+        return null;
+      }
+      cleaned = cleaned.substring(0, lastColon + 1) + (ipv4 >>> 16).toString(16) + ':' + (ipv4 & 0xffff).toString(16);
     }
     const halves: Array<string> = cleaned.split('::');
     if (halves.length > 2) {
@@ -1267,44 +1342,75 @@ export class SmartRoutingRules {
       return null;
     }
     const missing: number = 8 - left.length - right.length;
-    if (missing < 0) {
+    if (missing < 0 || (halves.length === 2 && missing === 0)) {
       return null;
     }
     const words: Array<number> = [];
     for (let i = 0; i < left.length; i++) {
-      const v: number = parseInt(left[i], 16);
-      if (isNaN(v) || v < 0 || v > 0xffff) {
+      if (!/^[0-9a-f]{1,4}$/.test(left[i])) {
         return null;
       }
-      words.push(v);
+      words.push(parseInt(left[i], 16));
     }
     for (let m = 0; m < missing; m++) {
       words.push(0);
     }
     for (let j = 0; j < right.length; j++) {
-      const v: number = parseInt(right[j], 16);
-      if (isNaN(v) || v < 0 || v > 0xffff) {
+      if (!/^[0-9a-f]{1,4}$/.test(right[j])) {
         return null;
       }
-      words.push(v);
+      words.push(parseInt(right[j], 16));
     }
     return words.length === 8 ? words : null;
   }
 
-  public static matchesCidr(ip: string, cidr: string): boolean {
-    const slash: number = cidr.indexOf('/');
-    if (slash < 0) {
-      return ip.trim().toLowerCase() === cidr.trim().toLowerCase();
+  // Only a prefix that includes all 96 marker bits can become an IPv4
+  // network. Convert it BEFORE ordering service rules and emitting buckets.
+  private static unmapCidr(raw: string): string {
+    if (!/^[0:]+ffff:/i.test(raw)) {
+      return raw;
     }
-    const netPart: string = cidr.substring(0, slash);
-    const prefixLen: number = Number(cidr.substring(slash + 1));
-    if (!Number.isInteger(prefixLen) || prefixLen < 0) {
+    const slash: number = raw.indexOf('/');
+    const prefix: string = slash < 0 ? '128' : raw.substring(slash + 1);
+    if (!/^[1-9][0-9]{1,2}$/.test(prefix)) {
+      return raw;
+    }
+    const bits: number = Number(prefix) - 96;
+    if (bits < 0 || bits > 32) {
+      return raw;
+    }
+    const ip: string = slash < 0 ? raw : raw.substring(0, slash);
+    const v4: number | null = SmartRoutingRules.parseRouteAddress(ip).v4;
+    if (v4 === null) {
+      return raw;
+    }
+    const mask: number = bits === 0 ? 0 : 0xffffffff << (32 - bits);
+    return SmartRoutingRules.formatIpv4((v4 & mask) >>> 0) + '/' + bits.toString();
+  }
+
+  public static matchesCidr(ip: string, cidr: string): boolean {
+    return SmartRoutingRules.matchesParsedCidr(SmartRoutingRules.parseRouteAddress(ip.trim()), cidr);
+  }
+
+  private static matchesParsedCidr(ip: RouteAddress, raw: string): boolean {
+    const clean: string = raw.trim();
+    const cidr: string = clean.indexOf(':') < 0 ? clean : SmartRoutingRules.unmapCidr(clean);
+    const v6: boolean = cidr.indexOf(':') >= 0;
+    if (v6 ? ip.v6 === null : ip.v4 === null) {
       return false;
     }
-    const ipV4: number | null = SmartRoutingRules.parseIpv4ToUint32(ip);
-    const netV4: number | null = SmartRoutingRules.parseIpv4ToUint32(netPart);
-    if (ipV4 !== null && netV4 !== null) {
-      if (prefixLen > 32) {
+    const slash: number = cidr.indexOf('/');
+    const netPart: string = slash < 0 ? cidr : cidr.substring(0, slash);
+    const rawPrefix: string = slash < 0 ? (v6 ? '128' : '32') : cidr.substring(slash + 1);
+    if (!/^(0|[1-9][0-9]{0,2})$/.test(rawPrefix)) {
+      return false;
+    }
+    const prefixLen: number = Number(rawPrefix);
+    const ipV4: number | null = ip.v4;
+    const ipV6: Array<number> | null = ip.v6;
+    if (ipV4 !== null) {
+      const netV4: number | null = SmartRoutingRules.parseIpv4ToUint32(netPart);
+      if (netV4 === null || prefixLen > 32) {
         return false;
       }
       if (prefixLen === 0) {
@@ -1314,7 +1420,6 @@ export class SmartRoutingRules {
       return ((ipV4 & mask) >>> 0) === ((netV4 & mask) >>> 0);
     }
 
-    const ipV6: Array<number> | null = SmartRoutingRules.expandIpv6ToWords(ip);
     const netV6: Array<number> | null = SmartRoutingRules.expandIpv6ToWords(netPart);
     if (ipV6 !== null && netV6 !== null && prefixLen <= 128) {
       let rem: number = prefixLen;
@@ -1335,8 +1440,14 @@ export class SmartRoutingRules {
   }
 
   public static matchesAnyCidr(ip: string, cidrs: Array<string>): boolean {
+    // A preview can scan thousands of mixed-family rules. Parse this address
+    // only once per scan without retaining it across requests.
+    return SmartRoutingRules.matchesParsedAny(SmartRoutingRules.parseRouteAddress(ip.trim()), cidrs);
+  }
+
+  private static matchesParsedAny(ip: RouteAddress, cidrs: Array<string>): boolean {
     for (let i = 0; i < cidrs.length; i++) {
-      if (SmartRoutingRules.matchesCidr(ip, cidrs[i])) {
+      if (SmartRoutingRules.matchesParsedCidr(ip, cidrs[i])) {
         return true;
       }
     }
@@ -1437,7 +1548,8 @@ export class SmartRoutingRules {
     return cleaned.split('.').length;
   }
 
-  public static extractCidrPrefixLength(cidr: string): number {
+  public static extractCidrPrefixLength(raw: string): number {
+    const cidr: string = SmartRoutingRules.unmapCidr(raw);
     const slash: number = cidr.indexOf('/');
     if (slash < 0) {
       return cidr.indexOf(':') >= 0 ? 128 : 32;
@@ -1484,13 +1596,9 @@ export class SmartRoutingRules {
       if (a.pattern.length !== b.pattern.length) {
         return b.pattern.length - a.pattern.length;
       }
-    } else {
-      if (a.cidrPrefixLen !== b.cidrPrefixLen) {
-        return b.cidrPrefixLen - a.cidrPrefixLen;
-      }
-      if (a.pattern.length !== b.pattern.length) {
-        return b.pattern.length - a.pattern.length;
-      }
+    } else if (a.cidrPrefixLen !== b.cidrPrefixLen) {
+      // CIDR text length depends on compression and host bits, not specificity.
+      return b.cidrPrefixLen - a.cidrPrefixLen;
     }
     // Equal specificity: explicit per-service pin beats unpinned default proxy rule.
     if (a.isPinnedAssignment !== b.isPinnedAssignment) {
@@ -1595,11 +1703,12 @@ export class SmartRoutingRules {
       }
       const cidrs: Array<string> = SplitScopeFingerprint.normalizeSortedUnique(item.ipCidrs, false);
       for (let c = 0; c < cidrs.length; c++) {
+        const prefix: string = SmartRoutingRules.unmapCidr(cidrs[c]);
         rawIpRules.push({
           kind: 'ip_cidr',
-          pattern: cidrs[c],
+          pattern: prefix,
           labelCount: 0,
-          cidrPrefixLen: SmartRoutingRules.extractCidrPrefixLength(cidrs[c]),
+          cidrPrefixLen: SmartRoutingRules.extractCidrPrefixLength(prefix),
           isPinnedAssignment: isPinned,
           serviceId: item.id,
           serviceTitleZh: item.titleZh,
@@ -1728,8 +1837,8 @@ export class SmartRoutingRules {
       };
     }
 
-    const isIp: boolean = SmartRoutingRules.parseIpv4ToUint32(normTarget) !== null ||
-      SmartRoutingRules.expandIpv6ToWords(normTarget) !== null;
+    const address: RouteAddress = SmartRoutingRules.parseRouteAddress(normTarget);
+    const isIp: boolean = address.v4 !== null || address.v6 !== null;
 
     // 1. User direct exception (highest priority; exact DOMAIN first, then longest-label DOMAIN-SUFFIX)
     const sortedDirectExact: Array<string> = selection.userDirectExactDomains !== undefined
@@ -1769,7 +1878,7 @@ export class SmartRoutingRules {
 
     // 3. LAN / Private IPv4 & IPv6 & .local
     if (
-      (isIp && SmartRoutingRules.isPrivateIp(normTarget)) ||
+      (isIp && SmartRoutingRules.isPrivateAddress(address)) ||
       (!isIp && SmartRoutingRules.matchesDomainOrSuffix(normTarget, [], BUILTIN_LAN_DOMAIN_SUFFIXES))
     ) {
       return {
@@ -1851,7 +1960,7 @@ export class SmartRoutingRules {
     } else {
       for (let i = 0; i < rulePlan.ipRules.length; i++) {
         const r: CompiledServiceMatchRule = rulePlan.ipRules[i];
-        if (SmartRoutingRules.matchesCidr(normTarget, r.pattern)) {
+        if (SmartRoutingRules.matchesParsedCidr(address, r.pattern)) {
           const isPinned: boolean = r.isPinnedAssignment;
           return {
             target: normTarget,
@@ -1885,7 +1994,7 @@ export class SmartRoutingRules {
           caveatZh: '注：仅按域名规则直连，域名不代表应用国别；若开启独立 DoH/ECH 或共享 CDN，可能退化为按目标 IP 判断。'
         };
       }
-      if (isIp && SmartRoutingRules.matchesAnyCidr(normTarget, cnIpCidrs)) {
+      if (isIp && SmartRoutingRules.matchesParsedAny(address, cnIpCidrs)) {
         return {
           target: normTarget,
           outbound: 'direct',

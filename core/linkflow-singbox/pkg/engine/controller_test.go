@@ -2,6 +2,9 @@ package engine
 
 import (
 	"errors"
+	"os"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -233,7 +236,7 @@ func TestControllerLifecycleProtectorNetworkSwitchAndPower(t *testing.T) {
 		t.Fatalf("unexpected base metrics: %+v", m)
 	}
 	if m.TunInterface != "vpn-tun" || m.TunRxBytes != 123456 || m.TunTxBytes != 65432 ||
-		m.TunTxDrops != 1 || m.ActiveConnections != 4 || m.OpenFdCount <= 0 {
+		m.TunTxDrops != 1 || m.ActiveConnections != 4 || liveTestFDCount(t, m.OpenFdCount) <= 0 {
 		t.Fatalf("expected populated TUN & FD metrics, got %+v", m)
 	}
 
@@ -315,6 +318,45 @@ func TestNetworkDeduplicationSoftDnsResetAndOfflineAbort(t *testing.T) {
 	}
 }
 
+// On Darwin the production procfs probe must report unavailable. Measure
+// the test process separately there, so two -1 values cannot hide a leak.
+// Linux/OpenHarmony retain the live procfs checks and classification totals.
+func liveTestFDCount(t *testing.T, procCount int) int {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		if procCount <= 0 {
+			t.Fatalf("missing live procfs descriptors: %d", procCount)
+		}
+		return procCount
+	}
+	if procCount != -1 {
+		t.Fatalf("unexpected procfs descriptor count on Darwin: %d", procCount)
+	}
+	dir, err := os.Open("/dev/fd")
+	if err != nil {
+		t.Fatalf("cannot count test descriptors: %v", err)
+	}
+	defer dir.Close()
+	// Darwin lists slots too. Only count live descriptors of this process,
+	// excluding the directory opened for measurement. Never read their targets.
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, name := range names {
+		fd, parseErr := strconv.Atoi(name)
+		var stat syscall.Stat_t
+		if parseErr == nil && fd != int(dir.Fd()) && syscall.Fstat(fd, &stat) == nil {
+			count++
+		}
+	}
+	if count == 0 {
+		t.Fatal("no open descriptors observed")
+	}
+	return count
+}
+
 func TestParseProcNetDevAndOpenFdCount(t *testing.T) {
 	sample := `Inter-|   Receive                                                |  Transmit
  face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
@@ -332,8 +374,18 @@ vpn-tun: 9876543   4321    2    5    0     0          0         0  1234567    12
 	if _, missingOk := ParseProcNetDev(sample, "wlan0"); missingOk {
 		t.Fatalf("expected missing interface to return ok=false")
 	}
-	if fds := CountOpenFds(); fds <= 0 {
-		t.Fatalf("expected positive open FD count in Linux procfs, got %d", fds)
+	before := liveTestFDCount(t, CountOpenFds())
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	during := liveTestFDCount(t, CountOpenFds())
+	syscall.Close(pair[0])
+	syscall.Close(pair[1])
+	after := liveTestFDCount(t, CountOpenFds())
+	t.Logf("synthetic socket pair: before=%d open=%d closed=%d", before, during, after)
+	if during < before+2 || after > during-2 {
+		t.Fatal("live FD measurement did not see both endpoints open and close")
 	}
 }
 
@@ -448,7 +500,11 @@ func TestPowerModeTransitionsAndGcFreeOsMemoryAB(t *testing.T) {
 	if rss := ParseProcStatusVmRss(sampleStatus); rss != 24576*1024 {
 		t.Fatalf("expected VmRSS=25165824, got rss=%d", rss)
 	}
-	if m4 := ctrl.Metrics(); m4.ProcessRssBytes == 0 {
+	if m4 := ctrl.Metrics(); runtime.GOOS == "darwin" {
+		if m4.ProcessRssBytes != 0 {
+			t.Fatal("unexpected procfs RSS on Darwin")
+		}
+	} else if m4.ProcessRssBytes == 0 {
 		t.Fatalf("expected real ProcessRssBytes > 0 on Linux procfs, got 0")
 	}
 }
@@ -466,7 +522,7 @@ func TestManagedTunFdDupCloseSafety(t *testing.T) {
 		_ = syscall.Close(kernelPeerFd)
 	}()
 
-	baselineFds := CountOpenFds()
+	baselineFds := liveTestFDCount(t, CountOpenFds())
 
 	// 5 rounds of dup -> bidirectional L3 packet I/O -> repeated idempotent Close()
 	for round := 0; round < 5; round++ {
@@ -521,7 +577,7 @@ func TestManagedTunFdDupCloseSafety(t *testing.T) {
 	}
 
 	// FD count must return cleanly to baseline with zero leaked dup fds
-	afterFds := CountOpenFds()
+	afterFds := liveTestFDCount(t, CountOpenFds())
 	if afterFds > baselineFds+2 {
 		t.Fatalf("expected FD count after 5 ManagedTunFd cycles (%d) to stay at baseline (%d)", afterFds, baselineFds)
 	}
@@ -571,6 +627,12 @@ func TestFdBreakdownSanitizedClassification(t *testing.T) {
 	}
 
 	live := CollectFdBreakdown()
+	if runtime.GOOS == "darwin" {
+		if live != (FdBreakdown{Total: -1}) {
+			t.Fatal("unavailable procfs yielded invented categories")
+		}
+		return
+	}
 	if live.Total <= 0 {
 		t.Fatalf("expected positive live FdBreakdown.Total on Linux, got %+v", live)
 	}
@@ -598,7 +660,7 @@ func TestMultiRoundNetworkSwitchNoSwitchControlAndFatalTunExit(t *testing.T) {
 	if res := controlCtrl.Start(StartParams{TunFd: 40, ConfigJSON: validTestConfig, MemLimitMB: 40}); !res.OK {
 		t.Fatalf("control start failed: %+v", res)
 	}
-	if m := controlCtrl.Metrics(); m.NetworkSwitches != 0 || m.CoreResetCount != 0 || !m.TunChannelAlive || m.FdBreakdown.Total <= 0 {
+	if m := controlCtrl.Metrics(); m.NetworkSwitches != 0 || m.CoreResetCount != 0 || !m.TunChannelAlive || liveTestFDCount(t, m.FdBreakdown.Total) <= 0 {
 		t.Fatalf("unexpected no-switch control metrics: %+v", m)
 	}
 	controlCtrl.Stop()
@@ -609,7 +671,7 @@ func TestMultiRoundNetworkSwitchNoSwitchControlAndFatalTunExit(t *testing.T) {
 	if res := ctrl.Start(StartParams{TunFd: 41, ConfigJSON: validTestConfig, MemLimitMB: 40}); !res.OK {
 		t.Fatalf("switch-test start failed: %+v", res)
 	}
-	preSwitchFds := ctrl.Metrics().OpenFdCount
+	preSwitchFds := liveTestFDCount(t, ctrl.Metrics().OpenFdCount)
 
 	netID := 200
 	for round := 0; round < 3; round++ {
@@ -645,8 +707,10 @@ func TestMultiRoundNetworkSwitchNoSwitchControlAndFatalTunExit(t *testing.T) {
 	if m.OfflineDialAborts < 3 {
 		t.Fatalf("expected >= 3 OfflineDialAborts across 3 offline rounds, got %d", m.OfflineDialAborts)
 	}
-	if m.OpenFdCount > preSwitchFds+4 {
-		t.Fatalf("expected FD baseline not to grow across 3 switch rounds: pre=%d post=%d", preSwitchFds, m.OpenFdCount)
+	postSwitchFds := liveTestFDCount(t, m.OpenFdCount)
+	t.Logf("three simulated transitions: before=%d after=%d", preSwitchFds, postSwitchFds)
+	if postSwitchFds > preSwitchFds+4 {
+		t.Fatalf("expected FD baseline not to grow across 3 switch rounds: pre=%d post=%d", preSwitchFds, postSwitchFds)
 	}
 
 	// 3. Fatal TUN channel goroutine exit MUST flip Running=false, TunChannelAlive=false, ERR_TUN_IO_EXITED
@@ -946,5 +1010,3 @@ func TestConfigValidationDnsEvaluateMatchResponse(t *testing.T) {
 		t.Fatalf("expected match_response/respond without preceding evaluate to be rejected")
 	}
 }
-
-

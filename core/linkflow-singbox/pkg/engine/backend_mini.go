@@ -1,0 +1,514 @@
+//go:build singbox
+
+package engine
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/sagernet/sing-box/common/certificate"
+	"github.com/sagernet/sing-box/option"
+
+	"linkflow.local/core/pkg/minitun"
+	minibox "linkflow.local/mini-box"
+	"linkflow.local/mini-box/policy"
+	"linkflow.local/mini-box/trojan"
+)
+
+// Both direct destinations and the outer proxy socket go through this path.
+// Reject names before net.Dialer can perform a system DNS lookup.
+func miniProtectedDial(ctx context.Context, network, address string) (net.Conn, error) {
+	dst, err := netip.ParseAddrPort(address)
+	if err != nil || dst.Port() == 0 || dst.Addr().Zone() != "" || (network != "tcp" && network != "udp") {
+		return nil, minibox.ErrAddress
+	}
+	if !IsNetworkAvailable() {
+		return nil, minibox.ErrOffline
+	}
+	d := net.Dialer{Control: miniProtect}
+	return d.DialContext(ctx, network, dst.String())
+}
+
+func miniProtect(_, _ string, raw syscall.RawConn) error {
+	var bindErr error
+	if err := raw.Control(func(fd uintptr) { bindErr = ProtectSocket(int(fd)) }); err != nil {
+		return err
+	}
+	return bindErr
+}
+
+const miniLinked = true
+
+func miniConfig(spec miniSpec) minibox.Config {
+	cfg := minibox.Config{Default: policy.Proxy, ProxyDNS: spec.DNS, ProxyDNSTLS: true, IPv4Only: !spec.IPv6}
+	if r := spec.Routing; r != nil {
+		// The plan carries the whole rule order, its private and LAN rules included
+		// (MiniBoxRoutingCompiler.ets); names it sends direct resolve through the direct resolver.
+		cfg.Default = policy.Action(r.Fallback)
+		cfg.Rules = r.policyRules()
+		cfg.DirectDNS = spec.LocalDNS
+		cfg.BlockUnnamedDirectQUIC = r.BlockUnnamedDirectQUIC
+		// sing-box's evaluate / match_response / respond for unlisted names (ProfileConfigManager): a domestic
+		// answer from the node's resolver is asked again through the direct resolver.
+		cfg.RequeryDomesticAnswers = r.Policy == "overseas_proxy"
+		return cfg
+	}
+	if spec.BypassPrivate {
+		// Keep parity with the profile's ip_is_private rule for literal IPs.
+		cfg.Rules = []policy.Rule{{Action: policy.Direct, CIDRs: []string{
+			"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16",
+			"224.0.0.0/4", "0.0.0.0/32", "fc00::/7", "fe80::/10", "ff00::/8", "::1/128", "::/128",
+		}}}
+	}
+	if spec.LocalDNS.IsValid() {
+		cfg.DirectDNS = spec.LocalDNS
+		cfg.Rules = append(cfg.Rules, policy.Rule{Action: policy.Direct, Suffixes: []string{"local", "lan", "home.arpa", "localhost", "internal", "localdomain"}})
+	}
+	return cfg
+}
+
+func checkMiniSpec(spec miniSpec) error {
+	if !spec.DNS.IsValid() || spec.DNS.Port() != 853 || spec.MTU < 1280 || spec.MTU > 65535 {
+		return minibox.ErrConfig
+	}
+	if spec.Routing != nil && !spec.LocalDNS.IsValid() {
+		// Domestic and excepted names resolve through the direct resolver; without one they would fail.
+		return minibox.ErrConfig
+	}
+	return nil
+}
+
+func startMiniBackend(params StartParams, spec miniSpec) (Instance, error) {
+	if !HasSocketProtector() {
+		return nil, fmt.Errorf("%s: register a socket protector before starting mini-box", ErrProtectorMissing)
+	}
+	if err := checkMiniSpec(spec); err != nil {
+		return nil, err
+	}
+	// Use the same bundled public Mozilla roots as LinkFlow on devices where
+	// the platform CA directory is unavailable. Never disable verification.
+	trust, err := certificate.NewStore(context.Background(), nil, option.CertificateOptions{Store: "mozilla"})
+	if err != nil || trust.Pool() == nil {
+		return nil, minibox.ErrConfig
+	}
+	proxy, err := miniProxyOutbound(spec, trust.Pool())
+	if err != nil {
+		return nil, err
+	}
+	// Services assigned to another node leave through that node's own adapter, built the same way.
+	extra := make(map[string]minibox.DialFunc, len(spec.Exits))
+	for _, x := range spec.Exits {
+		dial, err := miniNodeOutbound(x, trust.Pool())
+		if err != nil {
+			return nil, err
+		}
+		extra[x.Tag] = dial
+	}
+	return startMiniInstance(params, spec, minibox.Outbounds{Proxy: proxy, Direct: miniProtectedDial, Extra: extra}, trust.Pool())
+}
+
+// miniProxyOutbound builds the primary node's adapter, on the protected dialer. VLESS uses sing-box's
+// REALITY client and sing-vmess's VLESS client (mini_vless_singbox.go). Nothing falls back to another
+// protocol, to plain TLS or to direct.
+func miniProxyOutbound(spec miniSpec, roots *x509.CertPool) (minibox.DialFunc, error) {
+	return miniNodeOutbound(miniExit{Protocol: spec.Protocol, Endpoint: spec.Endpoint, ServerName: spec.ServerName,
+		Password: spec.Password, VLESS: spec.VLESS}, roots)
+}
+
+// miniNodeOutbound builds the adapter of one node, the primary or another exit.
+func miniNodeOutbound(x miniExit, roots *x509.CertPool) (minibox.DialFunc, error) {
+	switch x.Protocol {
+	case "", "trojan":
+		return trojan.NewWithRoots(x.Endpoint, x.ServerName, x.Password, miniProtectedDial, roots)
+	case "vless":
+		return newMiniVLESSOutbound(x.VLESS, miniProtectedDial)
+	}
+	return nil, minibox.ErrConfig
+}
+
+// startMiniInstance runs an instance on the given outbounds: startMiniBackend gives it the protected
+// Trojan and direct dialers, the backend's tests give it synthetic ones. A routed spec gets the plan's
+// rules and the named stack (minitun.NewNamed with Engine.DialFlow) on every network generation; without
+// a plan the instance is the one global proxy mode always had.
+func startMiniInstance(params StartParams, spec miniSpec, out minibox.Outbounds, roots *x509.CertPool) (Instance, error) {
+	if err := checkMiniSpec(spec); err != nil {
+		return nil, err
+	}
+	m := &miniInstance{
+		registry:   NewConnectionRegistry(DefaultHalfCloseLinger),
+		onFatal:    params.OnTunFatal,
+		stopped:    make(chan struct{}),
+		readerDone: make(chan struct{}),
+		ipv6:       spec.IPv6,
+		mtu:        spec.MTU,
+		named:      spec.Routing != nil,
+		online:     IsNetworkAvailable(),
+		token:      miniNetworkToken(params.InitialBearer, params.InitialIface, 0),
+	}
+	m.registry.SetOnEntryClosed(params.OnConnectionClosed)
+	cfg := miniConfig(spec)
+	cfg.Roots = roots
+	if m.named {
+		cfg.Observe = m.observe
+	}
+	var err error
+	var extra map[string]minibox.DialFunc
+	if len(out.Extra) != 0 {
+		extra = make(map[string]minibox.DialFunc, len(out.Extra))
+		for tag, dial := range out.Extra {
+			// Every exit's connections count in the same lifecycle registry and retire with the network.
+			extra[tag] = m.track(dial)
+		}
+	}
+	m.engine, err = minibox.Open(cfg, minibox.Outbounds{
+		Proxy: m.track(out.Proxy), Direct: m.track(out.Direct), Extra: extra,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err = m.engine.UpdateNetwork(m.token, m.online); err != nil {
+		_ = m.engine.Close()
+		return nil, err
+	}
+	m.tun, err = OpenManagedTunFd(params.TunFd, "linkflow-mini")
+	if err != nil {
+		_ = m.engine.Close()
+		return nil, err
+	}
+	if m.online {
+		err = m.publishStack()
+	}
+	if err != nil {
+		_ = m.tun.Close()
+		_ = m.engine.Close()
+		return nil, err
+	}
+	m.alive.Store(true)
+	go m.readPackets()
+	return m, nil
+}
+
+type miniInstance struct {
+	tun                                    *ManagedTunFd
+	stack                                  atomic.Pointer[miniPlane]
+	mtu                                    int
+	engine                                 *minibox.Engine
+	registry                               *ConnectionRegistry
+	onFatal                                func(error)
+	ipv6                                   bool
+	named                                  bool // a routed plan: streams are dialed by their own name
+	alive                                  atomic.Bool
+	stopped, readerDone                    chan struct{}
+	stopOnce                               sync.Once
+	stopErr                                error
+	networkMu                              sync.Mutex
+	token                                  string
+	online                                 bool
+	txBytes, rxBytes, txPackets, rxPackets atomic.Uint64
+	txErrors, rxErrors, txDrops, rxDrops   atomic.Uint64
+	// Routing decisions by what they rest on; undetermined requests are counted apart (observe).
+	routeNamed, routeKept, routeUndetermined, routeRefused atomic.Uint64
+}
+
+// observe counts one routing decision of a routed instance: the request's own name, this engine's DNS
+// answer keeping a nameless flow on the node, the address alone (an undetermined request), or a refused
+// nameless QUIC flow. It runs on the dialing goroutine and only increments a counter.
+func (m *miniInstance) observe(d minibox.Decision) {
+	switch {
+	case d.Refused:
+		m.routeRefused.Add(1)
+	case d.Origin == minibox.OriginRequest:
+		m.routeNamed.Add(1)
+	case d.Origin == minibox.OriginDNS:
+		m.routeKept.Add(1)
+	default:
+		m.routeUndetermined.Add(1)
+	}
+}
+
+// Track the actual adapter connection so engine-initiated closes (also DNS
+// transports and interrupted handovers) reach the same lifecycle accounting.
+type miniTrackedConn struct {
+	net.Conn
+	entry  *TrackedEntry
+	tx, rx atomic.Int64
+	closed sync.Once
+}
+
+func (m *miniInstance) track(dial minibox.DialFunc) minibox.DialFunc {
+	if dial == nil {
+		return nil // the engine refuses a missing outbound; never call through nil
+	}
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		raw, err := dial(ctx, network, address)
+		if err != nil || raw == nil {
+			return raw, err
+		}
+		c := &miniTrackedConn{Conn: raw}
+		kind := ConnKindStream
+		if network == "udp" {
+			kind = ConnKindPacket
+		}
+		c.entry = m.registry.RegisterWithCounters(kind, &c.tx, &c.rx, nil)
+		return c, nil
+	}
+}
+
+func (c *miniTrackedConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.rx.Add(int64(n))
+	return n, err
+}
+
+func (c *miniTrackedConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.tx.Add(int64(n))
+	return n, err
+}
+
+func (c *miniTrackedConn) CloseWrite() error {
+	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return half.CloseWrite()
+	}
+	return errors.ErrUnsupported
+}
+
+func (c *miniTrackedConn) Close() error {
+	err := c.Conn.Close()
+	c.closed.Do(func() { c.entry.RecordClosed(CloseReasonNormal) })
+	return err
+}
+
+// Abort passes the engine's forced close (a retired network, an engine stop) on to the adapter, so a TLS
+// or REALITY stream drops its socket without writing a close alert on a path that is gone. Without it the
+// wrapper would hide the adapter's Abort and the engine would fall back to a graceful Close. An adapter
+// without Abort is closed normally. The closure is recorded once either way.
+func (c *miniTrackedConn) Abort() error {
+	var err error
+	if a, ok := c.Conn.(interface{ Abort() error }); ok {
+		err = a.Abort()
+	} else {
+		err = c.Conn.Close()
+	}
+	c.closed.Do(func() { c.entry.RecordClosed(CloseReasonNormal) })
+	return err
+}
+
+func miniNetworkToken(bearer, iface string, id int) string {
+	return fmt.Sprintf("%d/%s/%s", id, bearer, iface)
+}
+
+// miniPlane identifies one generation of TCP handshakes and UDP associations.
+// A distinct pointer also disambiguates callbacks completing during retirement.
+type miniPlane struct{ *minitun.Stack }
+
+// Called during startup or while holding networkMu, after the prior stack joined. A routed instance
+// gets the named stack for every generation, so a network switch never falls back to address-only routing.
+func (m *miniInstance) publishStack() error {
+	plane := &miniPlane{}
+	emit := func(packet []byte) error { return m.emit(plane, packet) }
+	var stack *minitun.Stack
+	var err error
+	if m.named {
+		stack, err = minitun.NewNamed(m.mtu, m.engine.DialFlow, m.engine.ExchangeDNS, emit)
+	} else {
+		stack, err = minitun.New(m.mtu, m.engine.DialContext, m.engine.ExchangeDNS, emit)
+	}
+	if err != nil {
+		return err
+	}
+	plane.Stack = stack
+	m.stack.Store(plane)
+	return nil
+}
+
+func (m *miniInstance) ApplyNetworkUpdate(u NetworkUpdate) (bool, bool, error) {
+	m.networkMu.Lock()
+	defer m.networkMu.Unlock()
+	// No resolver cache or idle-pool entries exist to flush on a soft event.
+	if !m.alive.Load() || u.SoftResetOnly {
+		return false, false, nil
+	}
+	token := miniNetworkToken(u.Bearer, u.IfaceName, u.NetID)
+	if m.online == u.Available && (!u.Available || token == m.token) {
+		return false, false, nil
+	}
+	reason := CloseReasonNetworkReset
+	if !u.Available {
+		reason = CloseReasonOffline
+	}
+	// Detach before stopping sockets. An old stack may still have client-side
+	// handshakes or DNS requests that have not yet obtained an engine flow.
+	// Keep admission offline until every such worker has exited.
+	old := m.stack.Swap(nil)
+	m.registry.BeginSweep(reason)
+	if old != nil && m.tun != nil {
+		// Interrupt only a backpressured writer. The reader keeps owning the
+		// same TUN descriptor across the handover.
+		_ = m.tun.file.SetWriteDeadline(time.Now())
+	}
+	var err error
+	if old != nil || !u.Available {
+		err = m.engine.UpdateNetwork(token, false)
+	}
+	if old != nil {
+		_ = old.Close()
+		if m.tun != nil {
+			_ = m.tun.file.SetWriteDeadline(time.Time{})
+		}
+	}
+	if !m.alive.Load() {
+		return false, false, nil
+	}
+	m.token, m.online = token, u.Available
+	if u.Available {
+		if onlineErr := m.engine.UpdateNetwork(token, true); onlineErr != nil {
+			m.fail(onlineErr)
+			return true, true, errors.Join(err, onlineErr)
+		}
+		if buildErr := m.publishStack(); buildErr != nil {
+			m.fail(buildErr)
+			return true, true, errors.Join(err, buildErr)
+		}
+	}
+	return true, true, err
+}
+
+func (m *miniInstance) Stop() error {
+	m.stopOnce.Do(func() {
+		m.alive.Store(false)
+		close(m.stopped)
+		// Unblock the poller first, including any write from the stack's emit callback.
+		tunErr := m.tun.Close()
+		m.networkMu.Lock()
+		old := m.stack.Swap(nil)
+		m.registry.BeginSweep(CloseReasonCoreStop)
+		engineErr := m.engine.Close()
+		m.networkMu.Unlock()
+		<-m.readerDone
+		var stackErr error
+		if old != nil {
+			stackErr = old.Close()
+		}
+		m.stopErr = errors.Join(tunErr, engineErr, stackErr)
+	})
+	return m.stopErr
+}
+
+func (m *miniInstance) tunExited() bool { return !m.alive.Load() }
+
+func (m *miniInstance) fail(err error) {
+	if !m.alive.CompareAndSwap(true, false) {
+		return
+	}
+	// The reader and stack callbacks cannot wait for their own shutdown.
+	go func() {
+		_ = m.Stop()
+		if m.onFatal != nil {
+			m.onFatal(err)
+		}
+	}()
+}
+
+func (m *miniInstance) readPackets() {
+	defer close(m.readerDone)
+	packet := make([]byte, 65535)
+	for m.alive.Load() {
+		n, err := m.tun.Read(packet)
+		if !m.alive.Load() {
+			return
+		}
+		if IsTransientTunError(err) {
+			// ManagedTunFd normally sleeps in netpoll. Back off on ENOBUFS
+			// and on platforms that surface a temporary EAGAIN to the caller.
+			select {
+			case <-m.stopped:
+				return
+			case <-time.After(10 * time.Millisecond):
+				continue
+			}
+		}
+		if err != nil || n == 0 {
+			if err == nil {
+				err = io.EOF
+			}
+			m.txErrors.Add(1)
+			m.fail(err)
+			return
+		}
+		m.txBytes.Add(uint64(n))
+		m.txPackets.Add(1)
+		plane := m.stack.Load()
+		if plane == nil || !IsNetworkAvailable() || (!m.ipv6 && packet[0]>>4 == 6) {
+			m.txDrops.Add(1)
+			continue
+		}
+		if err = plane.Inject(packet[:n]); err != nil {
+			if plane != m.stack.Load() || errors.Is(err, minitun.ErrPacket) {
+				m.txDrops.Add(1)
+				continue
+			}
+			if m.alive.Load() {
+				m.txErrors.Add(1)
+				m.fail(err)
+			}
+			return
+		}
+	}
+}
+
+func (m *miniInstance) emit(plane *miniPlane, packet []byte) error {
+	if !m.alive.Load() || plane != m.stack.Load() {
+		// Stack.Close joins the output worker. A final queued packet during
+		// intentional shutdown must not be reported as a failed write.
+		return nil
+	}
+	n, err := m.tun.Write(packet)
+	if err == nil && n != len(packet) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		if !m.alive.Load() || plane != m.stack.Load() {
+			return nil
+		}
+		if IsTransientTunError(err) {
+			m.rxDrops.Add(1)
+			return nil
+		}
+		m.rxErrors.Add(1)
+		m.fail(err)
+		return err
+	}
+	m.rxBytes.Add(uint64(n))
+	m.rxPackets.Add(1)
+	return nil
+}
+
+func (m *miniInstance) Stats() RuntimeTrafficStats {
+	snapshot := m.registry.Snapshot()
+	var routing *RoutingDecisionCounts
+	if m.named {
+		routing = &RoutingDecisionCounts{
+			Named: m.routeNamed.Load(), DNSKept: m.routeKept.Load(),
+			Undetermined: m.routeUndetermined.Load(), RefusedQUIC: m.routeRefused.Load(),
+		}
+	}
+	return RuntimeTrafficStats{
+		TunInterface: "linkflow-fd", TunChannelAlive: m.alive.Load() && !m.tun.IsClosed(),
+		ActiveConnections: snapshot.ActiveTotal, ConnectionLifecycle: snapshot,
+		TxBytes: m.txBytes.Load(), RxBytes: m.rxBytes.Load(),
+		TxPackets: m.txPackets.Load(), RxPackets: m.rxPackets.Load(),
+		TxErrors: m.txErrors.Load(), RxErrors: m.rxErrors.Load(),
+		TxDrops: m.txDrops.Load(), RxDrops: m.rxDrops.Load(),
+		Routing: routing,
+	}
+}

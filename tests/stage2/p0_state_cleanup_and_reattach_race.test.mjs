@@ -133,8 +133,10 @@ before(async () => {
   transpileRelFile('core/SmartRoutingRules.ets', tmpDir);
   transpileRelFile('core/FileStorageBackend.ets', tmpDir);
   transpileRelFile('core/PresetCardStatusFormatter.ets', tmpDir);
+  transpileRelFile('core/SplitServiceNodeRules.ets', tmpDir);
   const stPath = transpileRelFile('core/SplitTunnelStore.ets', tmpDir);
   const plPath = transpileRelFile('core/SplitPlainLanguagePresenter.ets', tmpDir);
+  transpileRelFile('core/MiniBoxRoutingCompiler.ets', tmpDir);
   const pcPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
 
   ProbeModels = await import(pathToFileURL(probePath).href);
@@ -165,7 +167,7 @@ before(async () => {
     VPN_EXT_ABILITY_NAME: 'LinkFlowVpnExtensionAbility'
   };
   ServiceClass = extractMethods('services/SystemProbeService.ets', [
-    'getBridge', 'getLastOsVpnCheck', 'invalidateOsVpnCheckCache', 'readSnapshot',
+    'getBridge', 'getLastOsVpnCheck', 'invalidateOsVpnCheckCache', 'retireTimedOutStartCheck', 'readSnapshot',
     'refreshSnapshotWithSystemCheck', 'finalizeExtensionSnapshotAfterOsStop',
     'reconcilePendingStopWithSystemCheck', 'stopVpnProbe', 'safeResetLocalSessionState'
   ], serviceBindings);
@@ -438,6 +440,118 @@ function createIntegratedHarness({
 }
 
 describe('P0 #1: Reattach Race, Foreground Re-check, Incomplete OS Query, Idle Heartbeat & Bounded Timeout', () => {
+  it('manual recheck bounds the first OS query and coalesces repeated taps without extending the deadline', async () => {
+    const gate = Promise.withResolvers();
+    const h = createIntegratedHarness({ osCheckFn: () => gate.promise });
+    let settled = false;
+    const first = h.controller.triggerManualReverifyNow().then(() => { settled = true; });
+    await h.clock.advanceBy(11000);
+    for (let i = 0; i < 10; ++i) void h.controller.triggerManualReverifyNow();
+    await h.clock.advanceBy(1100);
+    assert.equal(h.controller.isReattachVerificationPending(), false);
+    assert.equal(h.controller.isReattachVerificationTimedOut(), true);
+    assert.equal(h.controller.stateMachine.getState(), 'ACTION_REQUIRED');
+    assert.equal(h.getOsCalls(), 1);
+    assert.equal(h.clock.activeCount(), 0);
+    assert.equal(settled, true);
+    gate.resolve('VPN_STILL_ACTIVE');
+    await first;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.controller.stateMachine.getState(), 'ACTION_REQUIRED');
+  });
+
+  it('manual retry after deadline uses a fresh OS query even for the same extension, old negative cannot undo it', async () => {
+    const gate = Promise.withResolvers();
+    const h = createIntegratedHarness({ osCheckFn: call => call === 1 ? gate.promise : 'VPN_STILL_ACTIVE' });
+    void h.controller.triggerManualReverifyNow();
+    await h.clock.advanceBy(12001);
+    const retry = h.controller.triggerManualReverifyNow();
+    assert.equal(h.getOsCalls(), 2);
+    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
+    await retry;
+    assert.equal(h.controller.stateMachine.getState(), 'CONNECTED');
+    gate.resolve('NO_VPN');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.service.getLastOsVpnCheck(), 'VPN_STILL_ACTIVE');
+    assert.equal(h.controller.stateMachine.getState(), 'CONNECTED');
+    assert.equal(h.getConfigCleared(), 0);
+    assert.equal(h.clock.activeCount(), 0);
+  });
+
+  it('manual verification switches to the new session and drops the old deadline and result', async () => {
+    const gates = [Promise.withResolvers(), Promise.withResolvers()];
+    const h = createIntegratedHarness({ osCheckFn: call => gates[call - 1].promise });
+    void h.controller.triggerManualReverifyNow();
+    await h.clock.advanceBy(10000);
+    const next = { generation: 13, requestId: 'replacement' };
+    h.setUi({ ...h.getUi(), ...next });
+    h.setExt({ ...h.getExt(), ...next });
+    const action = h.controller.triggerManualReverifyNow();
+    assert.equal(h.controller.activeExtensionGeneration, 13);
+    await h.clock.advanceBy(2200);
+    assert.equal(h.controller.isReattachVerificationPending(), true);
+    assert.equal(h.controller.isReattachVerificationTimedOut(), false);
+    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
+    gates[1].resolve('VPN_STILL_ACTIVE');
+    await action;
+    gates[0].resolve('NO_VPN');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.controller.stateMachine.getState(), 'CONNECTED');
+    assert.equal(h.getConfigCleared(), 0);
+    assert.equal(h.clock.activeCount(), 0);
+  });
+
+  it('a paused manual check releases the waiting UI without background retries or fresh requests', async () => {
+    const gate = Promise.withResolvers();
+    const h = createIntegratedHarness({ osCheckFn: () => gate.promise });
+    let released = false;
+    void h.controller.triggerManualReverifyNow().then(() => { released = true; });
+    h.controller.uiVisible = false;
+    h.reattachVerifier.pauseForBackground();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(released, true);
+    await h.controller.triggerManualReverifyNow();
+    await h.clock.advanceBy(60000);
+    assert.equal(h.clock.activeCount(), 0);
+    assert.equal(h.getOsCalls(), 1);
+    assert.equal(h.controller.isReattachVerificationTimedOut(), false);
+    gate.resolve('UNAVAILABLE');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.clock.activeCount(), 0);
+  });
+
+  it('an older persisted snapshot cannot steal a newer pending check, even with an identical request id', async () => {
+    const gate = Promise.withResolvers();
+    const h = createIntegratedHarness({ osCheckFn: () => gate.promise });
+    void h.controller.triggerManualReverifyNow();
+    const ctrlGen = h.controller.activeCtrlGeneration;
+    h.setUi({ ...h.getUi(), generation: 11 });
+    h.setExt({ ...h.getExt(), generation: 11 });
+    void h.controller.triggerManualReverifyNow();
+    assert.equal(h.getOsCalls(), 1);
+    assert.equal(h.controller.activeCtrlGeneration, ctrlGen);
+    assert.equal(h.controller.activeExtensionGeneration, 12);
+    h.reattachVerifier.cancel();
+    gate.resolve('UNAVAILABLE');
+  });
+
+  it('manual retry retires only the timed-out START check when one side lacks a legacy request id', async () => {
+    for (const missing of ['ui', 'ext']) {
+      const gate = Promise.withResolvers();
+      const h = createIntegratedHarness({ osCheckFn: call => call === 1 ? gate.promise : 'UNAVAILABLE' });
+      if (missing === 'ui') h.setUi({ ...h.getUi(), requestId: '' });
+      else h.setExt({ ...h.getExt(), requestId: '' });
+      void h.controller.triggerManualReverifyNow();
+      await h.clock.advanceBy(12001);
+      void h.controller.triggerManualReverifyNow();
+      assert.equal(h.getOsCalls(), 2, missing);
+      h.reattachVerifier.cancel();
+      gate.resolve('NO_VPN');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(h.getConfigCleared(), 0);
+    }
+  });
+
   it('1. Foreground return from DroiTong: invalidates stale OS cache, handles reverse-order heartbeat + VPN_STILL_ACTIVE, restores CONNECTED & appliedTrustedApplications', async () => {
     const draft = {
       candidateScopeFingerprint: 'fp_droitong_only',

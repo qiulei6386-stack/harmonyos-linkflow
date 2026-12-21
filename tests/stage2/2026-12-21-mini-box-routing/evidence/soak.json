@@ -1,0 +1,27 @@
+[
+  {
+    "event": "start",
+    "at": "2026-12-21T10:28:42.522Z",
+    "seed": 20261221
+  },
+  {
+    "event": "pass",
+    "at": "2026-12-21T10:28:42.618Z",
+    "elapsedSeconds": 0,
+    "nextSeed": 537150649,
+    "windows": 1,
+    "lockCycles": 8,
+    "networkEvents": 800,
+    "routePairs": 48,
+    "fired": 1
+  },
+  {
+    "event": "end",
+    "at": "2026-12-21T10:28:42.618Z",
+    "windows": 1,
+    "lockCycles": 8,
+    "networkEvents": 800,
+    "routePairs": 48,
+    "fired": 1
+  }
+]

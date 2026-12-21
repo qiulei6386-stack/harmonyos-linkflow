@@ -129,6 +129,8 @@ before(async () => {
       'launchConfirmedRebuildIfStillValid',
       'launchConfirmedRebuildInternal',
       'reconcileIntoStateMachine',
+      'currentRuleSource',
+      'resolveSessionRuleSource',
       'startStage2SessionInternal'
     ],
     {
@@ -194,6 +196,8 @@ function createWiredController(opts = {}) {
     recordSessionAttempt: () => {},
     resetActiveSessionUptime: () => {}
   };
+  ctrl.rulePackManager = null;
+  ctrl.sessionRuleSource = null;
   ctrl.activeStage2Mode = true;
   ctrl.activeCtrlGeneration = 0;
   ctrl.activeExtensionGeneration = 10;

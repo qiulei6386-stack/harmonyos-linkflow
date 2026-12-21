@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -27,6 +28,7 @@ let tmpDir = '';
 let UpdMod;
 let RpmMod;
 let LocaleMod;
+let ProbeModels;
 let bundled;
 
 function transpileClosure(entryRel, outRoot, done) {
@@ -233,10 +235,12 @@ before(async () => {
   transpileClosure('core/RulePackUpdate.ets', tmpDir, done);
   transpileClosure('core/RulePackManager.ets', tmpDir, done);
   transpileClosure('core/LocaleManager.ets', tmpDir, done);
+  transpileClosure('common/ProbeModels.ets', tmpDir, done);
   const load = (rel) => import(pathToFileURL(path.join(tmpDir, rel)).href);
   UpdMod = await load('core/RulePackUpdate.mjs');
   RpmMod = await load('core/RulePackManager.mjs');
   LocaleMod = await load('core/LocaleManager.mjs');
+  ProbeModels = await load('common/ProbeModels.mjs');
   bundled = {
     manifestJson: fs.readFileSync(path.join(RULES_DIR, 'manifest.json'), 'utf8'),
     cnDomainsJson: fs.readFileSync(path.join(RULES_DIR, 'cn_domains.json'), 'utf8'),
@@ -617,6 +621,72 @@ describe('Daily feature 9: independent rule pack update', () => {
     assert.match(zh.rulePackNoPublisher, /没有/);
   });
 
+  it('a recovery gap cannot replace rule files via signed preview, local confirm, rollback or reset', async () => {
+    const { ConnectionState: S } = ProbeModels;
+    const { RulePackUpdate } = UpdMod;
+    function loadMethods(file, names) {
+      const src = readEts(file);
+      const methods = names.map((name) => sliceBetween(src, name, '\n  }') + '\n  }').join('\n');
+      return runInNewContext(stripTypeScriptTypes(`(class {\n${methods}\n})`, { mode: 'transform' }),
+        { ConnectionState: S, RulePackUpdate });
+    }
+    const Controller = loadMethods('core/ConnectionController.ets', [
+      'public hasPendingConfirmedRebuild(', 'public holdsSessionRuleFiles('
+    ]);
+    const Page = loadMethods('pages/Index.ets', [
+      'private isConnectionStateBusyForProfileMutation(', 'private isRulePackHeldBySession(',
+      'private handleConfirmRulePackUpdate(', 'private handleApplyRulePackMutation(',
+      'private handleApplyRulePackPreview('
+    ]);
+    const { mgr, storage } = freshManager();
+    const keys = makeKeys();
+    const pubs = [publisherFor(keys)];
+    const preview = await check(mgr, buildEnvelope({ keys }), pubs);
+    assert.equal(preview.ok, true);
+    const locale = LocaleMod.LocaleManager.getBundle('zh-Hans');
+    for (const scenario of [
+      { page: S.CONNECTING }, { page: S.CONNECTED }, { page: S.RETRYING }, { page: S.DISCONNECTING },
+      { state: S.CONNECTED }, { state: S.RETRYING }, { recovery: true }, { pending: true },
+      { stopping: true }, { rebuild: true }, { extension: true }, { state: S.FAILED, extension: true },
+      { state: S.FAILED, free: true }, { state: S.ACTION_REQUIRED, free: true }, { free: true }
+    ]) {
+      const controller = Object.assign(new Controller(), {
+        stateMachine: { getState: () => scenario.state ?? S.DISCONNECTED },
+        activeStage2Mode: true, recoveryInProgress: !!scenario.recovery,
+        pendingAutoRecovery: scenario.pending ? Promise.resolve() : null,
+        controlledRebuildStopActive: !!scenario.stopping,
+        rebuildGate: { hasPendingRebuild: () => !!scenario.rebuild },
+        probeService: { getBridge: () => ({ loadExtensionSnapshot: () => ({ extensionAlive: !!scenario.extension }) }) }
+      });
+      const page = Object.assign(new Page(), {
+        controller, connState: scenario.page ?? S.DISCONNECTED,
+        rulePackManager: mgr, rulePackBusy: false, rulePackImporting: false,
+        pendingRulePackPreview: null, rulePackPendingPreview: preview,
+        rulePackTrustStore: { getPublishers: () => pubs },
+        splitStore: { getEnabledServiceIds: () => [], getServiceNodeBindings: () => [], getServiceNodeOverrides: () => [] },
+        getLocalizedBundle: () => locale, refreshSplitView() {},
+        setRulePackMessage(text, error) { this.rulePackFeedbackText = text; this.rulePackFeedbackIsError = error; }
+      });
+      const label = JSON.stringify(scenario);
+      assert.equal(page.isRulePackHeldBySession(), !scenario.free, label);
+      if (scenario.free) continue;
+      for (const op of [
+        () => page.handleApplyRulePackPreview(),
+        () => { page.pendingRulePackPreview = {}; page.handleConfirmRulePackUpdate(); },
+        () => page.handleApplyRulePackMutation('rollback'),
+        () => page.handleApplyRulePackMutation('baseline')
+      ]) {
+        page.rulePackFeedbackText = '';
+        page.rulePackFeedbackIsError = false;
+        op();
+        assert.equal(page.rulePackFeedbackIsError, true, label);
+        assert.equal(page.rulePackFeedbackText, locale.rulePackNeedDisconnect, label);
+        assert.equal(page.rulePackPendingPreview, preview, 'a temporary hold preserves the checked preview');
+        assert.deepEqual(storage.writes, [], label);
+      }
+    }
+  });
+
   it('wiring: split page check/preview/apply/rollback, real loading chain, requests only on tap', () => {
     const index = readEts('pages/Index.ets');
     const appear = sliceBetween(index, 'aboutToAppear(): void {', '\n  private ');
@@ -641,7 +711,7 @@ describe('Daily feature 9: independent rule pack update', () => {
     }
     const apply = sliceBetween(index, 'private handleApplyRulePackPreview(', '\n  private ');
     assert.ok(apply.includes('RulePackUpdate.applyPreview('));
-    assert.ok(apply.includes('this.isConnectionStateBusyForProfileMutation('));
+    assert.ok(apply.includes('this.isRulePackHeldBySession()'));
     assert.ok(apply.includes('this.refreshSplitView();'), 'service groups reach the split store');
     const rollback = sliceBetween(index, 'onRollbackRulePack: () => {', 'onResetRulePackBaseline: () => {');
     assert.ok(rollback.includes("this.handleApplyRulePackMutation('rollback')"));
@@ -655,7 +725,7 @@ describe('Daily feature 9: independent rule pack update', () => {
       ['handleConfirmRulePackUpdate', 'RulePackUpdateCoordinator.applyConfirmedPreview(']
     ]) {
       const body = sliceBetween(index, `private ${handler}(`, '\n  private ');
-      const gate = body.indexOf('RulePackUpdate.gateRuleReplacement(this.isConnectionStateBusyForProfileMutation(this.connState))');
+      const gate = body.indexOf('RulePackUpdate.gateRuleReplacement(this.isRulePackHeldBySession())');
       const stop = body.indexOf('return;', gate);
       assert.ok(gate >= 0 && stop > gate && body.indexOf(op) > stop, op);
     }

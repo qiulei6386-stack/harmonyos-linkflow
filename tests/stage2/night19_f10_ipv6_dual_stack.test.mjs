@@ -107,6 +107,7 @@ before(async () => {
     'core/FileStorageBackend.ets',
     'core/LocaleManager.ets',
     'core/SmartRoutingRules.ets',
+    'core/MiniBoxRoutingCompiler.ets',
     'core/ProfileConfigManager.ets',
     'core/AppSettingsStore.ets',
     'core/ConnectionStateMachine.ets'

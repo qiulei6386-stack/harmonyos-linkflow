@@ -1,0 +1,94 @@
+{
+  "policy": "designated_only",
+  "fallback": "direct",
+  "rules": [
+    {
+      "action": "direct",
+      "domains": [
+        "translate.google.com"
+      ]
+    },
+    {
+      "action": "direct",
+      "suffixes": [
+        "bank.example",
+        "shop.example"
+      ]
+    },
+    {
+      "action": "proxy",
+      "domains": [
+        "forced.bilibili.com"
+      ]
+    },
+    {
+      "action": "proxy",
+      "suffixes": [
+        "overseas.qq.com"
+      ]
+    },
+    {
+      "action": "direct",
+      "cidrs": [
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "224.0.0.0/4",
+        "0.0.0.0/32",
+        "fc00::/7",
+        "fe80::/10",
+        "ff00::/8",
+        "::1/128",
+        "::/128"
+      ]
+    },
+    {
+      "action": "direct",
+      "suffixes": [
+        "local",
+        "lan",
+        "home.arpa",
+        "localhost",
+        "internal",
+        "localdomain"
+      ]
+    },
+    {
+      "action": "proxy",
+      "domains": [
+        "yt3.googleusercontent.com",
+        "chatgpt.com"
+      ],
+      "suffixes": [
+        "googlevideo.com",
+        "googleapis.com",
+        "oaistatic.com",
+        "gstatic.com",
+        "youtube.com",
+        "google.com",
+        "openai.com",
+        "ytimg.com"
+      ]
+    },
+    {
+      "action": "proxy",
+      "cidrs": [
+        "2001:4860:4860::8888/128",
+        "8.8.8.8/32"
+      ]
+    },
+    {
+      "action": "direct",
+      "rule_set": "cn_domains"
+    },
+    {
+      "action": "direct",
+      "rule_set": "cn_ip"
+    }
+  ],
+  "cn_domains_file": "/data/storage/el2/base/files/rules/cn_domains.json",
+  "cn_ip_file": "/data/storage/el2/base/files/rules/cn_ip.json",
+  "block_unnamed_direct_quic": true
+}

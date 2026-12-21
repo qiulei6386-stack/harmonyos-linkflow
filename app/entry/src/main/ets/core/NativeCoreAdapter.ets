@@ -1,6 +1,7 @@
 import linkflowNapi from 'liblinkflow_napi.so';
 import { Sanitizer } from '../common/Sanitizer';
 import type { CoreRuntimeMetricsSnapshot } from './TelemetryMetrics';
+import { TelemetryMetrics } from './TelemetryMetrics';
 
 export interface NativeCoreActionResult {
   ok: boolean;
@@ -239,6 +240,10 @@ export class NativeCoreAdapter {
           typeof parsed.running !== 'boolean' ||
           (parsed.tunChannelAlive !== undefined && typeof parsed.tunChannelAlive !== 'boolean')) {
         return null;
+      }
+      if (parsed.routingDecisions !== undefined) {
+        parsed.routingDecisions = parsed.running && parsed.tunChannelAlive !== false
+          ? TelemetryMetrics.normalizeRoutingDecisions(parsed.routingDecisions) : undefined;
       }
       return parsed;
     } catch (_err) {

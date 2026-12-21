@@ -1,0 +1,8 @@
+{
+  "unsigned": true,
+  "hap_bytes": 58129991,
+  "hap_sha256": "f210e34710f3c12e3520c53179ee00ec9f35626d4f2f7d3d8d5525929012bf03",
+  "arm64_sections": 28,
+  "ifaddrs_and_tlsdesc": true,
+  "ark_warning_locations": 72
+}

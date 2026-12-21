@@ -1,0 +1,11 @@
+=== RUN   TestReviewRecoveryCycles
+    zz_review_handover_test.go:69: cycles=100 offline_attempts=1000 upstream_offline=0 upstream_after_restore=200 hits=1800 active=0 pending=0
+--- PASS: TestReviewRecoveryCycles (0.03s)
+=== RUN   TestReviewRecoveryCycles
+    zz_review_handover_test.go:69: cycles=100 offline_attempts=1000 upstream_offline=0 upstream_after_restore=200 hits=1800 active=0 pending=0
+--- PASS: TestReviewRecoveryCycles (0.03s)
+=== RUN   TestReviewRecoveryCycles
+    zz_review_handover_test.go:69: cycles=100 offline_attempts=1000 upstream_offline=0 upstream_after_restore=200 hits=1800 active=0 pending=0
+--- PASS: TestReviewRecoveryCycles (0.02s)
+PASS
+ok  	linkflow.local/mini-box	1.954s

@@ -220,28 +220,22 @@ export class LocalRoutePredictor {
     if (text.length === 0) {
       return '';
     }
-    const schemeIdx: number = text.indexOf('://');
-    if (schemeIdx >= 0) {
-      text = text.substring(schemeIdx + 3);
+    // Only the leading scheme belongs to the target. A nested URL in a path,
+    // query or fragment is never the first host contacted by the browser.
+    text = text.replace(/^(?:[a-z][a-z0-9+.-]*:)?\/\//, '');
+    const end: number = text.search(/[\/?#\\]/);
+    if (end >= 0) {
+      text = text.substring(0, end);
     }
-    const slashIdx: number = text.indexOf('/');
-    if (slashIdx >= 0) {
-      text = text.substring(0, slashIdx);
-    }
-    const qIdx: number = text.indexOf('?');
-    if (qIdx >= 0) {
-      text = text.substring(0, qIdx);
-    }
-    const hashIdx: number = text.indexOf('#');
-    if (hashIdx >= 0) {
-      text = text.substring(0, hashIdx);
-    }
+    // Drop user info before parsing a port. Never copy it to the preview.
+    text = text.substring(text.lastIndexOf('@') + 1);
     // Strip IPv4/domain port while keeping bracketed IPv6 intact
     if (text.startsWith('[')) {
       const closeBracket: number = text.indexOf(']');
-      if (closeBracket > 1) {
-        text = text.substring(1, closeBracket);
+      if (closeBracket <= 1 || !/^(?::\d{1,5})?$/.test(text.substring(closeBracket + 1))) {
+        return '';
       }
+      text = text.substring(1, closeBracket);
     } else {
       const firstColon: number = text.indexOf(':');
       const lastColon: number = text.lastIndexOf(':');
@@ -249,7 +243,7 @@ export class LocalRoutePredictor {
         text = text.substring(0, firstColon);
       }
     }
-    return text.replace(/^\.+/, '').replace(/\.+$/, '').trim();
+    return SmartRoutingRules.unmapIpv4Target(text.replace(/^\.+/, '').replace(/\.+$/, '').trim());
   }
 
   public static fromEffectiveResolution(

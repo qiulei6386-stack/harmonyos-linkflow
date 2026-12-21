@@ -587,6 +587,7 @@ describe('Daily feature 8 (behaviour): group pick shares the running snapshot an
     for (const rel of [
       'common/ProbeModels.ets',
       'core/ProfileSwitchCoordinator.ets',
+      'core/MiniBoxRoutingCompiler.ets',
       'core/ProfileConfigManager.ets',
       'core/FastestNodePicker.ets',
       'core/LocaleManager.ets'
@@ -597,6 +598,7 @@ describe('Daily feature 8 (behaviour): group pick shares the running snapshot an
     const idxJs = compileMethodsToClass(readEts('pages/Index.ets'), 'GroupPickHarness', [
       'private async handleStartSmartPick(',
       'private cancelActiveBatchLatencyTest(',
+      'private miniRunnableGate(',
       'private cancelActiveSmartNodeSelection(',
       'private cancelActiveFailoverSwitch(',
       'private cancelAnyInFlightSwitch(',
@@ -801,6 +803,41 @@ ${idxJs}`, 'utf8');
     }
     return { idx, stopDeferred, started, getSelectedId: () => selectedId };
   }
+
+  for (const event of ['epoch', 'offline', 'controller', 'manual']) {
+    it('group pick never records a delayed result after ' + event, async () => {
+      const { idx, started, getSelectedId } = wire({ slowStop: false });
+      let writes = 0;
+      let resolutions = 0;
+      idx.profileStore.recordTcpLatencyCheckResult = () => { writes++; };
+      const resolve = idx.profileStore.resolveProfileForConnect;
+      idx.profileStore.resolveProfileForConnect = (id) => { resolutions++; return resolve(id); };
+      const runBatch = idx.batchLatencyCoordinator.runBatch;
+      idx.batchLatencyCoordinator.runBatch = async (...args) => {
+        await Promise.resolve();
+        if (event === 'epoch') idx.controller.getVerifyEpoch = () => 8;
+        if (event === 'offline') idx.controller.isPhysicalNetworkAvailable = () => false;
+        if (event === 'controller') idx.controller = { ...idx.controller };
+        if (event === 'manual') idx.profileStore.selectProfile('node_c');
+        try { await args[2]('node_b', 1); } catch { /* stale probe would reach the harness stub */ }
+        return runBatch(...args);
+      };
+      await idx.handleStartSmartPick(['node_a', 'node_b'], 'Group');
+      assert.deepEqual([writes, started.length, getSelectedId(), resolutions], [0, 0, event === 'manual' ? 'node_c' : 'node_a', 0]);
+      assert.equal(idx.smartPickRunning, false);
+      assert.equal(idx.batchLatencyRunning, false);
+    });
+  }
+
+  it('group pick observes controller offline before the next UI refresh and opens no batch', async () => {
+    const { idx, started, getSelectedId } = wire({ slowStop: false });
+    idx.controller.isPhysicalNetworkAvailable = () => false;
+    let batches = 0;
+    const runBatch = idx.batchLatencyCoordinator.runBatch;
+    idx.batchLatencyCoordinator.runBatch = (...args) => { batches++; return runBatch(...args); };
+    await idx.handleStartSmartPick(['node_a', 'node_b'], 'Group');
+    assert.deepEqual([batches, started.length, getSelectedId(), idx.smartPickRunning], [0, 0, 'node_a', false]);
+  });
 
   it('connected: switches with the running A (X, MTU 1400, active scope and DNS), never the draft B', async () => {
     const c = wire({ slowStop: true });

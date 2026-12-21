@@ -1,0 +1,35 @@
+=== RUN   TestReviewIdleWake
+=== RUN   TestReviewIdleWake/same
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+=== RUN   TestReviewIdleWake/handover
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+=== RUN   TestReviewIdleWake/offline
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+--- PASS: TestReviewIdleWake (0.00s)
+    --- PASS: TestReviewIdleWake/same (0.00s)
+    --- PASS: TestReviewIdleWake/handover (0.00s)
+    --- PASS: TestReviewIdleWake/offline (0.00s)
+=== RUN   TestReviewIdleWake
+=== RUN   TestReviewIdleWake/same
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+=== RUN   TestReviewIdleWake/handover
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+=== RUN   TestReviewIdleWake/offline
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+--- PASS: TestReviewIdleWake (0.00s)
+    --- PASS: TestReviewIdleWake/same (0.00s)
+    --- PASS: TestReviewIdleWake/handover (0.00s)
+    --- PASS: TestReviewIdleWake/offline (0.00s)
+=== RUN   TestReviewIdleWake
+=== RUN   TestReviewIdleWake/same
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+=== RUN   TestReviewIdleWake/handover
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+=== RUN   TestReviewIdleWake/offline
+    zz_review_idle_wake_test.go:80: virtual_hours=12 duplicate_events=50 idle_upstream=0 wake_dns=2 wake_hits=1 active=0 pending=0
+--- PASS: TestReviewIdleWake (0.00s)
+    --- PASS: TestReviewIdleWake/same (0.00s)
+    --- PASS: TestReviewIdleWake/handover (0.00s)
+    --- PASS: TestReviewIdleWake/offline (0.00s)
+PASS
+ok  	linkflow.local/mini-box	1.301s

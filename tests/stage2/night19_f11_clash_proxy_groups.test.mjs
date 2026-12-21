@@ -95,6 +95,7 @@ before(async () => {
     'core/FileStorageBackend.ets',
     'core/LocaleManager.ets',
     'core/SmartRoutingRules.ets',
+    'core/MiniBoxRoutingCompiler.ets',
     'core/ProfileConfigManager.ets',
     'core/ClashProxyGroupManager.ets',
     'core/ClashProxyGroupStore.ets'

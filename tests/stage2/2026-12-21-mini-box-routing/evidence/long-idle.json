@@ -1,0 +1,28 @@
+[
+  {
+    "elapsedHours": 12,
+    "checks": 1,
+    "metrics": 2,
+    "snapshots": 1,
+    "pending": 0,
+    "mode": "screen_off"
+  },
+  {
+    "cycles": 500,
+    "lateCallbacks": 1000,
+    "pending": 0
+  },
+  {
+    "elapsedHours": 12,
+    "checks": 1,
+    "metrics": 2,
+    "snapshots": 1,
+    "pending": 0,
+    "mode": "screen_off"
+  },
+  {
+    "cycles": 500,
+    "lateCallbacks": 1000,
+    "pending": 0
+  }
+]

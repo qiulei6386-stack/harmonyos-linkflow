@@ -56,6 +56,7 @@ before(async () => {
 
   transpileRelFile('core/SmartRoutingRules.ets', tmpDir);
   const smPath = transpileRelFile('core/ConnectionStateMachine.ets', tmpDir);
+  transpileRelFile('core/MiniBoxRoutingCompiler.ets', tmpDir);
   const cfgPath = transpileRelFile('core/ProfileConfigManager.ets', tmpDir);
   const recPath = transpileRelFile('core/ReconnectPolicy.ets', tmpDir);
   const powerPath = transpileRelFile('core/PowerPolicyEngine.ets', tmpDir);

@@ -1,6 +1,21 @@
 import type { JsonStorageBackend } from './FileStorageBackend';
 import { SmartRoutingRules } from './SmartRoutingRules';
-import type { ServiceGroupsDocument } from './SmartRoutingRules';
+import type { ServiceGroupDefinition, ServiceGroupsDocument, ServiceRuleItem } from './SmartRoutingRules';
+
+// Rules broader than these would send (almost) everything direct or through one service rule.
+const RULE_PACK_MIN_IPV4_PREFIX: number = 8;
+const RULE_PACK_MIN_IPV6_PREFIX: number = 16;
+const BROAD_SUFFIXES: Array<string> = [
+  'com', 'net', 'org', 'info', 'biz', 'io', 'co', 'app', 'dev', 'me', 'xyz', 'top', 'cc', 'tv', 'ai',
+  'us', 'uk', 'jp', 'kr', 'hk', 'tw', 'sg', 'de', 'fr', 'ru', 'edu', 'gov', 'mil', 'int', 'arpa',
+  'local', 'localhost', 'lan', 'home', 'internal', 'onion'
+];
+const DOMAIN_RE: RegExp = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+export interface RuleImportIssue {
+  errorCode: 'ERR_PACK_CONTENT' | 'ERR_PACK_TOO_MANY_RULES';
+  detailCode: string;
+}
 
 export interface RulePackUpstreamMeta {
   name: string;
@@ -67,7 +82,7 @@ export interface Sha256Hasher {
   sha256Hex(contentUtf8: string): string;
 }
 
-interface PlainRuleEntry {
+export interface PlainRuleEntry {
   type?: string;
   invert?: boolean;
   domain?: Array<string>;
@@ -75,7 +90,7 @@ interface PlainRuleEntry {
   ip_cidr?: Array<string>;
 }
 
-interface PlainRuleSetDoc {
+export interface PlainRuleSetDoc {
   version?: number;
   rules?: Array<PlainRuleEntry>;
 }
@@ -129,6 +144,12 @@ const LEGACY_BACKUP_SERVICES_KEY: string = 'rules_backup_service_groups.json';
  * - Zero background polling or periodic timers; updates occur ONLY on explicit user invocation.
  */
 export class RulePackManager {
+  public static readonly RULE_PACK_MAX_DOMAIN_RULES: number = 60000;
+  public static readonly RULE_PACK_MAX_CIDR_RULES: number = 40000;
+  public static readonly RULE_PACK_MAX_SERVICE_GROUPS: number = 64;
+  public static readonly RULE_PACK_MAX_SERVICES: number = 2000;
+  public static readonly RULE_PACK_MAX_SERVICE_RULES: number = 20000;
+
   private readonly storage: JsonStorageBackend;
   private readonly hasher: Sha256Hasher;
   private readonly activeDirPath: string;
@@ -447,20 +468,24 @@ export class RulePackManager {
     return this.cachedCnCidrs;
   }
 
-  public getActiveCnDomainsPath(): string {
+  public getActiveCnDomainsPath(pinForSession: boolean = true): string {
     if (this.activeDirPath.length === 0 || !this.verifiedSha256 || this.activeGen <= 0) {
       return '';
     }
-    this.pinnedSessionGens.add(this.activeGen);
+    if (pinForSession) {
+      this.pinnedSessionGens.add(this.activeGen);
+    }
     const keys: RulePackSlotKeys = RulePackManager.buildSlotKeys(this.activeGen);
     return `${this.activeDirPath}/${keys.cnDomainsKey}`;
   }
 
-  public getActiveCnIpPath(): string {
+  public getActiveCnIpPath(pinForSession: boolean = true): string {
     if (this.activeDirPath.length === 0 || !this.verifiedSha256 || this.activeGen <= 0) {
       return '';
     }
-    this.pinnedSessionGens.add(this.activeGen);
+    if (pinForSession) {
+      this.pinnedSessionGens.add(this.activeGen);
+    }
     const keys: RulePackSlotKeys = RulePackManager.buildSlotKeys(this.activeGen);
     return `${this.activeDirPath}/${keys.cnIpKey}`;
   }
@@ -643,6 +668,197 @@ export class RulePackManager {
     return true;
   }
 
+  public static checkImportContent(
+    domainsDoc: PlainRuleSetDoc,
+    ipDoc: PlainRuleSetDoc,
+    svcDoc: ServiceGroupsDocument
+  ): RuleImportIssue | null {
+    // One rule entry per file: the route predictor and sing-box then read exactly the same lists.
+    if (!Array.isArray(domainsDoc.rules) || domainsDoc.rules.length !== 1 ||
+      !Array.isArray(ipDoc.rules) || ipDoc.rules.length !== 1 ||
+      !RulePackManager.isPreviewableCnEntry(domainsDoc.rules[0], true) ||
+      !RulePackManager.isPreviewableCnEntry(ipDoc.rules[0], false)) {
+      return { errorCode: 'ERR_PACK_CONTENT', detailCode: 'rules_layout' };
+    }
+    const dom: PlainRuleEntry = domainsDoc.rules[0];
+    const full: Array<string> = Array.isArray(dom.domain) ? dom.domain : [];
+    const suffixes: Array<string> = Array.isArray(dom.domain_suffix) ? dom.domain_suffix : [];
+    if (full.length + suffixes.length > RulePackManager.RULE_PACK_MAX_DOMAIN_RULES) {
+      return { errorCode: 'ERR_PACK_TOO_MANY_RULES', detailCode: 'domains' };
+    }
+    const fullIssue: string = RulePackManager.checkDomainList(full, false);
+    if (fullIssue.length > 0) {
+      return { errorCode: 'ERR_PACK_CONTENT', detailCode: fullIssue };
+    }
+    const suffixIssue: string = RulePackManager.checkDomainList(suffixes, true);
+    if (suffixIssue.length > 0) {
+      return { errorCode: 'ERR_PACK_CONTENT', detailCode: suffixIssue };
+    }
+    const cidrs: Array<string> = Array.isArray(ipDoc.rules[0].ip_cidr) ? ipDoc.rules[0].ip_cidr : [];
+    if (cidrs.length > RulePackManager.RULE_PACK_MAX_CIDR_RULES) {
+      return { errorCode: 'ERR_PACK_TOO_MANY_RULES', detailCode: 'cidrs' };
+    }
+    const cidrIssue: string = RulePackManager.checkCidrList(cidrs, true);
+    if (cidrIssue.length > 0) {
+      return { errorCode: 'ERR_PACK_CONTENT', detailCode: cidrIssue };
+    }
+    if (!Array.isArray(svcDoc.groups) || svcDoc.groups.length > RulePackManager.RULE_PACK_MAX_SERVICE_GROUPS) {
+      return { errorCode: 'ERR_PACK_TOO_MANY_RULES', detailCode: 'groups' };
+    }
+    const ids: Set<string> = new Set<string>();
+    let serviceCount: number = 0;
+    let serviceRules: number = 0;
+    for (let g = 0; g < svcDoc.groups.length; g++) {
+      const group: ServiceGroupDefinition = svcDoc.groups[g];
+      if (group === null || typeof group !== 'object' || !Array.isArray(group.services)) {
+        return { errorCode: 'ERR_PACK_CONTENT', detailCode: 'bad_service' };
+      }
+      for (let s = 0; s < group.services.length; s++) {
+        const item: ServiceRuleItem = group.services[s];
+        serviceCount += 1;
+        if (serviceCount > RulePackManager.RULE_PACK_MAX_SERVICES) {
+          return { errorCode: 'ERR_PACK_TOO_MANY_RULES', detailCode: 'services' };
+        }
+        if (item === null || typeof item !== 'object' || typeof item.id !== 'string' || item.id.trim().length === 0 ||
+          !Array.isArray(item.domains) || !Array.isArray(item.domainSuffixes) || !Array.isArray(item.ipCidrs)) {
+          return { errorCode: 'ERR_PACK_CONTENT', detailCode: 'bad_service' };
+        }
+        if (ids.has(item.id)) {
+          return { errorCode: 'ERR_PACK_CONTENT', detailCode: 'duplicate_service' };
+        }
+        if ((item.sharedCdnNoteZh !== undefined && typeof item.sharedCdnNoteZh !== 'string') ||
+          (item.dependencyServiceIds !== undefined && !Array.isArray(item.dependencyServiceIds))) {
+          return { errorCode: 'ERR_PACK_CONTENT', detailCode: 'bad_service' };
+        }
+        const deps: Array<string> = item.dependencyServiceIds ?? [];
+        for (let k = 0; k < deps.length; k++) {
+          if (typeof deps[k] !== 'string' || deps[k].trim().length === 0) {
+            return { errorCode: 'ERR_PACK_CONTENT', detailCode: 'bad_service' };
+          }
+        }
+        ids.add(item.id);
+        serviceRules += item.domains.length + item.domainSuffixes.length + item.ipCidrs.length;
+        if (serviceRules > RulePackManager.RULE_PACK_MAX_SERVICE_RULES) {
+          return { errorCode: 'ERR_PACK_TOO_MANY_RULES', detailCode: 'service_rules' };
+        }
+        const itemIssues: Array<string> = [
+          RulePackManager.checkDomainList(item.domains, false),
+          RulePackManager.checkDomainList(item.domainSuffixes, true),
+          RulePackManager.checkCidrList(item.ipCidrs, false)
+        ];
+        for (let k = 0; k < itemIssues.length; k++) {
+          if (itemIssues[k].length > 0) {
+            return { errorCode: 'ERR_PACK_CONTENT', detailCode: itemIssues[k] };
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  /** '' when every entry is a plain lower-case host name; suffix lists must not hold a generic TLD. */
+  private static checkDomainList(list: Array<string>, isSuffix: boolean): string {
+    for (let i = 0; i < list.length; i++) {
+      const d: string = list[i];
+      if (typeof d !== 'string' || d.length === 0 || d.length > 253 || !DOMAIN_RE.test(d) || /^[0-9.]+$/.test(d)) {
+        return 'bad_domain';
+      }
+      if (isSuffix && BROAD_SUFFIXES.indexOf(d) >= 0) {
+        return 'broad_suffix';
+      }
+    }
+    return '';
+  }
+
+  // Raw cn_ip files reach sing-box unchanged. Service CIDRs are normalized
+  // by SmartRoutingRules before sorting and publishing the individual rules.
+  private static checkCidrList(list: Array<string>, rawFile: boolean): string {
+    for (let i = 0; i < list.length; i++) {
+      const c: string = list[i];
+      if (typeof c !== 'string' || c.length > 49) {
+        return 'bad_cidr';
+      }
+      const slash: number = c.indexOf('/');
+      if (slash <= 0 || !/^(0|[1-9][0-9]{0,2})$/.test(c.substring(slash + 1))) {
+        return 'bad_cidr';
+      }
+      const addr: string = c.substring(0, slash);
+      const prefix: number = Number(c.substring(slash + 1));
+      if (addr.indexOf(':') < 0) {
+        const ip: number | null = SmartRoutingRules.parseIpv4ToUint32(addr);
+        if (ip === null || prefix > 32) {
+          return 'bad_cidr';
+        }
+        if (prefix < RULE_PACK_MIN_IPV4_PREFIX) {
+          return 'broad_cidr';
+        }
+        if (prefix < 32 && (ip & (0xffffffff >>> prefix)) !== 0) {
+          return 'bad_cidr';
+        }
+        continue;
+      }
+
+      const words: Array<number> | null = SmartRoutingRules.expandIpv6ToWords(addr);
+      if (words === null || prefix > 128) {
+        return 'bad_cidr';
+      }
+      if (prefix < RULE_PACK_MIN_IPV6_PREFIX) {
+        return 'broad_cidr';
+      }
+      if (SmartRoutingRules.unmapIpv4Target(addr) !== addr) {
+        // The first 96 bits are the IPv4 marker, not part of the IPv4 mask.
+        if (prefix < 96 + RULE_PACK_MIN_IPV4_PREFIX) {
+          return 'broad_cidr';
+        }
+        if (rawFile) {
+          return 'bad_cidr';
+        }
+      }
+      for (let k = Math.floor(prefix / 16); k < 8; k++) {
+        const bits: number = Math.max(0, prefix - k * 16);
+        if ((words[k] & (0xffff >>> bits)) !== 0) {
+          return 'bad_cidr';
+        }
+      }
+    }
+    return '';
+  }
+
+  // Complete the optional fields on the parsed copy only. Older local packs
+  // supplied exact domains but omitted the empty lists used by the selector.
+  private static completeLegacyServices(doc: ServiceGroupsDocument): void {
+    for (let g = 0; g < doc.groups.length; g++) {
+      const group: ServiceGroupDefinition = doc.groups[g];
+      if (!group || !Array.isArray(group.services)) {
+        continue;
+      }
+      for (let i = 0; i < group.services.length; i++) {
+        const item: ServiceRuleItem = group.services[i];
+        if (!item || typeof item !== 'object') {
+          continue;
+        }
+        if (item.domainSuffixes === undefined) {
+          item.domainSuffixes = [];
+        }
+        if (item.ipCidrs === undefined) {
+          item.ipCidrs = [];
+        }
+        if (item.dependencyServiceIds === undefined) {
+          item.dependencyServiceIds = [];
+        }
+        if (item.sharedCdnNoteZh === undefined) {
+          item.sharedCdnNoteZh = '';
+        }
+        if (item.groupId === undefined) {
+          item.groupId = group.id;
+        }
+        if (item.titleZh === undefined) {
+          item.titleZh = item.id;
+        }
+      }
+    }
+  }
+
   public validateBundle(bundle: RulePackBundleInput, forImport: boolean = false): RulePackOpResult {
     let manifest: RulePackManifest | null = null;
     try {
@@ -772,6 +988,19 @@ export class RulePackManager {
           errorCode: 'ERR_SERVICE_GROUPS_INVALID',
           message: 'service_groups.json 结构无效或服务组为空。'
         };
+      }
+      if (forImport) {
+        RulePackManager.completeLegacyServices(svcDoc);
+        const issue: RuleImportIssue | null = RulePackManager.checkImportContent(cnDomDoc, cnIpDoc, svcDoc);
+        if (issue !== null) {
+          return {
+            ok: false,
+            rolledBack: false,
+            activeVersion: '',
+            errorCode: issue.errorCode,
+            message: '规则包包含不支持的域名、地址范围或服务条目，已保留当前规则。'
+          };
+        }
       }
     } catch (_err) {
       return {
@@ -1063,6 +1292,7 @@ export class RulePackManager {
       const cnDomDoc: PlainRuleSetDoc = JSON.parse(bundle.cnDomainsJson) as PlainRuleSetDoc;
       const cnIpDoc: PlainRuleSetDoc = JSON.parse(bundle.cnIpJson) as PlainRuleSetDoc;
       const services: ServiceGroupsDocument = JSON.parse(bundle.serviceGroupsJson) as ServiceGroupsDocument;
+      RulePackManager.completeLegacyServices(services);
       const firstDom: PlainRuleEntry = cnDomDoc.rules![0];
       return {
         manifest: manifest,

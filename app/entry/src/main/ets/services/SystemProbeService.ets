@@ -1,4 +1,5 @@
 import { vpnExtension, connection } from '@kit.NetworkKit';
+import { NetworkLossHistory } from '../core/NetworkEventCoalescer';
 import { Want, bundleManager, common } from '@kit.AbilityKit';
 import { BusinessError, batteryInfo, commonEventManager, deviceInfo, power, thermal } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -67,6 +68,7 @@ export class SystemProbeService {
   private lastOsVpnCheckRequestId: string = '';
   private inFlightOsCheckKey: string = '';
   private inFlightOsCheckPromise: Promise<SystemVpnActiveCheck> | null = null;
+  private retiredStartCheckEpoch: number = 0;
   private pauseCheckKey: string = '';
   private pauseCheckPromise: Promise<number> | null = null;
   private uiEventSeq: number = 0;
@@ -98,6 +100,20 @@ export class SystemProbeService {
     this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
     this.lastOsVpnCheckGen = 0;
     this.lastOsVpnCheckRequestId = '';
+  }
+
+  public retireTimedOutStartCheck(generation: number, requestId: string, ui: UiVpnControlState): void {
+    // Only detach the expired START. Never discard a newer check or an active STOP.
+    if (ui.desiredAction !== DesiredVpnAction.START || ui.generation !== generation ||
+      (ui.requestId.length > 0 && requestId.length > 0 && ui.requestId !== requestId)) {
+      return;
+    }
+    const key: string = `${generation}|${ui.requestId}|${DesiredVpnAction.START}|${generation}|${requestId}`;
+    if (this.inFlightOsCheckPromise && this.inFlightOsCheckKey === key) {
+      this.retiredStartCheckEpoch = (this.retiredStartCheckEpoch ?? 0) + 1;
+      this.inFlightOsCheckPromise = null;
+      this.inFlightOsCheckKey = '';
+    }
   }
 
   public setNetworkEventHook(
@@ -311,6 +327,7 @@ export class SystemProbeService {
       const checkExtLifecycle: ExtensionLifecycleState = extBefore.lifecycleState;
       const checkExtUpdatedAtMs: number = extBefore.updatedAtMs;
       const checkKey: string = `${checkGen}|${checkReqId}|${checkAction}|${checkExtGen}|${checkExtReqId}`;
+      const checkEpoch: number = this.retiredStartCheckEpoch ?? 0;
 
       let osCheck: SystemVpnActiveCheck;
       if (
@@ -333,6 +350,9 @@ export class SystemProbeService {
         }
       }
 
+      if (checkAction === DesiredVpnAction.START && checkEpoch !== (this.retiredStartCheckEpoch ?? 0)) {
+        return this.readSnapshot();
+      }
       let latestUi: UiVpnControlState = this.bridge.loadUiControlState();
       let latestExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
       const uiSessionReplaced: boolean =
@@ -1496,12 +1516,12 @@ export class SystemProbeService {
     const seq: number = ++this.networkMonitorSeq;
     let observed: boolean = false;
     let activeId: number = 0;
-    let lastLostId: number = 0;
+    const losses: NetworkLossHistory = new NetworkLossHistory();
     let pendingId: number = 0;
     let pendingSeq: number = 0;
     const current = (): boolean => !this.disposed && seq === this.networkMonitorSeq;
     const acceptPhysical = (id: number, bearers: Array<string>, capabilitiesOnly: boolean): boolean => {
-      if (id === pendingId && bearers.length > 0) {
+      if (id === pendingId && bearers.indexOf('VPN') >= 0) {
         pendingId = 0;
       }
       if (id <= 0 || bearers.length === 0 || bearers.indexOf('VPN') >= 0) {
@@ -1510,11 +1530,12 @@ export class SystemProbeService {
       // A secondary network may report capabilities while the default is unchanged.
       // Only query the system for a different candidate, never for a repeated signal.
       if (id !== activeId) {
+        const needsProof: boolean = capabilitiesOnly && losses.needsProof(id);
         try {
           const primary: connection.NetHandle = connection.getDefaultNetSync();
           // After an explicit netLost, delayed metadata alone is not proof that
           // this network exists again when only a VPN (or no default) is visible.
-          if (capabilitiesOnly && id === lastLostId && primary.netId !== id) {
+          if (needsProof && primary.netId !== id) {
             return false;
           }
           if (primary.netId > 0 && primary.netId !== id) {
@@ -1524,15 +1545,17 @@ export class SystemProbeService {
             }
           }
         } catch (_err) {
-          // A default may be unavailable during handoff. Follow the live callback.
+          // Fresh availability can arrive before a default. Late metadata cannot
+          // prove a return and must not cancel an outstanding availability query.
+          if (needsProof) {
+            return false;
+          }
         }
       }
       observed = true;
       pendingId = 0;
       activeId = id;
-      if (id === lastLostId) {
-        lastLostId = 0;
-      }
+      losses.confirm(id);
       return true;
     };
     try {
@@ -1593,16 +1616,19 @@ export class SystemProbeService {
         this.recordUiNetworkEvent('netCapabilitiesChange', info.netHandle.netId, bearers, `bearers=${bearers.join(',')}`);
       });
       conn.on('netLost', (netHandle: connection.NetHandle) => {
+        if (!current()) {
+          return;
+        }
+        losses.record(netHandle.netId);
         if (netHandle.netId === pendingId) {
           pendingId = 0;
         }
-        if (!current() || (activeId > 0 && netHandle.netId > 0 && netHandle.netId !== activeId)) {
+        if (activeId > 0 && netHandle.netId > 0 && netHandle.netId !== activeId) {
           return;
         }
         // Available(B) can precede promotion of B to default. The system may
         // report only lost(A) afterwards. Adopt a confirmed physical successor
         // before announcing an outage, including while the initial read is pending.
-        lastLostId = netHandle.netId;
         if (netHandle.netId > 0) {
           try {
             const primary: connection.NetHandle = connection.getDefaultNetSync();
@@ -1613,6 +1639,7 @@ export class SystemProbeService {
                 observed = true;
                 pendingId = 0;
                 activeId = primary.netId;
+                losses.confirm(activeId);
                 this.recordUiNetworkEvent('netAvailable', activeId, types, `bearers=${types.join(',')}`);
                 return;
               }

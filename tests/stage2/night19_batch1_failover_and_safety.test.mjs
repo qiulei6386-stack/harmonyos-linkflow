@@ -221,6 +221,7 @@ before(async () => {
     'core/WidgetAndLiveViewAdapter.ets',
     'core/AppSettingsStore.ets',
     'core/EncryptedBackupService.ets',
+    'core/MiniBoxRoutingCompiler.ets',
     'core/ProfileConfigManager.ets'
   ]) {
     transpileClosure(rel, tmpDir, done);

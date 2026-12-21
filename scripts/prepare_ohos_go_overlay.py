@@ -96,8 +96,15 @@ def _apply_patch_in_workdir(workdir: pathlib.Path, patch_path: pathlib.Path) -> 
     # Prefer `git apply` (works even outside a git repo and validates context strictly);
     # fall back to POSIX `patch -p1` only if `git` is unavailable.
     if shutil.which("git"):
+        # In a checkout, git apply skips paths outside its current subdirectory.
+        # Treat the isolated staging tree as the patch root for both invocations.
+        env = os.environ.copy()
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+            env.pop(name, None)
+        env["GIT_CEILING_DIRECTORIES"] = str(workdir.resolve().parent)
         check = subprocess.run(
-            ["git", "apply", "--check", "--unsafe-paths", str(patch_path)],
+            ["git", "apply", "--check", str(patch_path)],
+            env=env,
             cwd=str(workdir),
             capture_output=True,
             text=True,
@@ -105,7 +112,8 @@ def _apply_patch_in_workdir(workdir: pathlib.Path, patch_path: pathlib.Path) -> 
         if check.returncode != 0:
             raise RuntimeError(f"git apply --check failed for {patch_path.name}: {check.stderr.strip()}")
         apply = subprocess.run(
-            ["git", "apply", "--unsafe-paths", str(patch_path)],
+            ["git", "apply", str(patch_path)],
+            env=env,
             cwd=str(workdir),
             capture_output=True,
             text=True,
@@ -338,7 +346,8 @@ def run_self_test(repo_root: pathlib.Path) -> int:
         fake_lock.write_text(json.dumps(lock_obj, indent=2), encoding="utf-8")
 
         # Case 1: Clean base GOROOT -> overlay generated & GOROOT untouched
-        res1 = prepare_overlay(fake_repo, fake_lock, str(fake_goroot), tmp / "work1", "go version go1.26.5 linux/amd64")
+        subprocess.run(["git", "init", "-q"], cwd=fake_repo, check=True)
+        res1 = prepare_overlay(fake_repo, fake_lock, str(fake_goroot), fake_repo / "build" / "work1", "go version go1.26.5 linux/amd64")
         assert res1["modes"] == ["overlay_generated"]
         assert res1["replaceCount"] >= 2
         assert (fake_goroot / "src" / "net" / "a.go").read_text(encoding="utf-8") == base_a

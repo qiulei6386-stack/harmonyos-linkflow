@@ -1,6 +1,7 @@
 import type { JsonStorageBackend } from './FileStorageBackend';
 import { LocaleManager } from './LocaleManager';
 import type { LocalizedStringsBundle } from './LocaleManager';
+import type { SmartRunnableCheck, SmartRunnableVerdict } from './SmartNodeSelector';
 
 export const NODE_QUALITY_STORAGE_KEY: string = 'linkflow_node_quality_v1.json';
 /** Real-channel results kept per node (newest first). */
@@ -325,6 +326,20 @@ export interface FastestPickDecision {
   ranked: Array<FastestPickScore>;
 }
 
+/** decide() for a core that cannot run every node (mini-box). */
+export interface FastestRunnableDecision {
+  /** Action 'none' when the plan was refused or nothing runnable was left. */
+  decision: FastestPickDecision;
+  /** Nodes checked on demand, in the order they came up. */
+  checkedProfileIds: Array<string>;
+  /** The connection plan itself was refused: no node of the group can run with it. */
+  planRefused: boolean;
+  /** Every node the decision could end on was refused, or the check cap was reached. */
+  noneRunnable: boolean;
+  /** The plan refusal, or the last node refusal. */
+  refusalReason: string;
+}
+
 export interface FastestPickTestPlan {
   /** Nodes to test, likely winners first. */
   ids: Array<string>;
@@ -591,6 +606,90 @@ export class FastestNodePicker {
     out.action = 'keep';
     out.reasonCode = 'PICK_KEEP_CLOSE';
     return out;
+  }
+
+  /**
+   * decide() for a core that cannot run every node. The node a decision ends on (the switch target, or the
+   * current node it keeps) is checked when it comes up, never the whole group: one refused on its own is
+   * dropped and the group decided again, with the same tiers and keep margins, so the best runnable node
+   * wins; a refusal of the plan itself stops at once. At most `maxChecks` checks. A refusal that names the
+   * only nodes still able to pass (SmartRunnableVerdict.onlyAmong) drops the rest of the group at once; the
+   * current node among them counts as refused.
+   */
+  public static decideRunnable(
+    inputs: Array<FastestPickCandidateInput>,
+    currentProfileId: string,
+    nowMs: number,
+    check: SmartRunnableCheck,
+    maxChecks: number
+  ): FastestRunnableDecision {
+    let pool: Array<FastestPickCandidateInput> = inputs.slice();
+    const checked: Array<string> = [];
+    let lastRefusal: string = '';
+    let currentRefused: boolean = false;
+    while (true) {
+      const d: FastestPickDecision = FastestNodePicker.decide(pool, currentProfileId, nowMs);
+      const endId: string = d.action === 'switch' ? d.targetProfileId : (d.action === 'keep' ? d.currentProfileId : '');
+      if (endId.length === 0) {
+        return {
+          decision: d, checkedProfileIds: checked, planRefused: false, noneRunnable: checked.length > 0,
+          refusalReason: lastRefusal
+        };
+      }
+      if (checked.length >= maxChecks) {
+        return {
+          decision: FastestNodePicker.noneOf(d), checkedProfileIds: checked, planRefused: false, noneRunnable: true,
+          refusalReason: lastRefusal
+        };
+      }
+      const verdict: SmartRunnableVerdict = { planRefused: false };
+      checked.push(endId);
+      const reason: string = check(endId, verdict);
+      if (reason.length === 0) {
+        if (currentRefused && d.action === 'switch' && d.reasonCode === 'PICK_SWITCH_OUTSIDE_GROUP') {
+          // The current node is in the group but cannot run: say so, not "outside the group".
+          d.reasonCode = 'PICK_SWITCH_CURRENT_DOWN';
+        }
+        return { decision: d, checkedProfileIds: checked, planRefused: false, noneRunnable: false, refusalReason: '' };
+      }
+      if (verdict.planRefused) {
+        return {
+          decision: FastestNodePicker.noneOf(d), checkedProfileIds: checked, planRefused: true, noneRunnable: false,
+          refusalReason: reason
+        };
+      }
+      lastRefusal = reason;
+      if (endId === currentProfileId) {
+        currentRefused = true;
+      }
+      pool = pool.filter((c: FastestPickCandidateInput): boolean => c.profileId !== endId);
+      const only: Array<string> | undefined = verdict.onlyAmong;
+      if (only !== undefined) {
+        // The others would be refused the same way: they are not decided on or checked any more.
+        const kept: Array<string> = only.slice();
+        if (kept.indexOf(currentProfileId) < 0 &&
+          pool.some((c: FastestPickCandidateInput): boolean => c.profileId === currentProfileId)) {
+          currentRefused = true;
+        }
+        pool = pool.filter((c: FastestPickCandidateInput): boolean => kept.indexOf(c.profileId) >= 0);
+      }
+    }
+  }
+
+  private static noneOf(d: FastestPickDecision): FastestPickDecision {
+    return {
+      action: 'none',
+      targetProfileId: '',
+      currentProfileId: d.currentProfileId,
+      reasonCode: 'PICK_NO_CANDIDATES',
+      targetVerified: false,
+      targetScoreMs: -1,
+      currentScoreMs: d.currentScoreMs,
+      bestScoreMs: d.bestScoreMs,
+      testedCount: d.testedCount,
+      reachableCount: d.reachableCount,
+      ranked: d.ranked
+    };
   }
 
   /**

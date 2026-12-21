@@ -1,0 +1,85 @@
+[
+  {
+    "mode": "mini_mixed",
+    "count": 30,
+    "checked": [
+      "N02"
+    ],
+    "selected": "N02",
+    "syntheticLatencyMs": 45
+  },
+  {
+    "mode": "mini_compatible_control",
+    "count": 29,
+    "checked": [
+      "N02"
+    ],
+    "selected": "N02",
+    "syntheticLatencyMs": 45
+  },
+  {
+    "mode": "sing_mixed_control",
+    "count": 30,
+    "checked": [],
+    "selected": "N01",
+    "syntheticLatencyMs": 20
+  },
+  {
+    "mode": "mini_pinned_control",
+    "count": 30,
+    "checked": [],
+    "selected": "N30",
+    "syntheticLatencyMs": 180
+  },
+  {
+    "mode": "mini_refusal",
+    "count": 30,
+    "checked": [
+      "N02",
+      "N03"
+    ],
+    "selected": "N03",
+    "syntheticLatencyMs": 62
+  },
+  {
+    "mode": "mini_plan",
+    "count": 30,
+    "checked": [
+      "N02"
+    ],
+    "selected": "N30",
+    "syntheticLatencyMs": 180
+  },
+  {
+    "mode": "mini_limit",
+    "count": 30,
+    "checked": [
+      "N02",
+      "N03",
+      "N04",
+      "N05",
+      "N06",
+      "N07",
+      "N08",
+      "N09"
+    ],
+    "selected": "N30",
+    "syntheticLatencyMs": 180
+  },
+  {
+    "mode": "mini_dedicated",
+    "count": 30,
+    "checked": [
+      "N02"
+    ],
+    "selected": "N02",
+    "syntheticLatencyMs": 45
+  },
+  {
+    "mode": "mini_stale",
+    "count": 30,
+    "checked": [],
+    "selected": "N30",
+    "syntheticLatencyMs": 180
+  }
+]

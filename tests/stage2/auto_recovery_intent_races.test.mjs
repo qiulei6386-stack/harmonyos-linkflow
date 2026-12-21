@@ -34,7 +34,7 @@ function fixture() {
     retryScheduler:{cancel:noop,resetForGeneration:noop}, connectWatchdog:{cancel:noop,resetForGeneration:noop,schedule:noop},
     rebuildGate:new RebuildGateCoordinator(),clearControlledRebuildStop:noop,clearPendingRecoveryCommand:noop,
     invalidateInFlightVerification:noop,rearmExtensionCommonEvent:noop,persistRuntimePreferencePatch:noop,sendRuntimeCommand:noop,
-    pushNotificationUpdate:async()=>{},rulePackManager:null,trafficHistoryStore:null,rateTracker:{reset:noop},
+    pushNotificationUpdate:async()=>{},sessionRuleSource:null,miniBoxChoice:false,sessionUsesMiniBox:false,rulePackManager:null,trafficHistoryStore:null,rateTracker:{reset:noop},
     probeService:{getBridge:()=>({saveSingBoxConfig(){counts.write++;return 'memory';},loadExtensionSnapshot:()=>({})}),
       async startFormalVpnSession(){counts.start++;return {generation:2,requestId:'new'};}},
     syncObservedExtensionGeneration:noop,ingestExtensionMetrics:noop,reconcileIntoStateMachine:noop

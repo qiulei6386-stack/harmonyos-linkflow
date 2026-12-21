@@ -3,7 +3,7 @@
 //           aligns primary/dedicated outbound & DNS tags with ProfileConfigManager, reports "暂不能连接" when
 //           primary or dedicated node is deleted/unavailable, marks unmatched smart-routing domains as
 //           "取决于解析结果" without network/DNS/storage, and reports "当前生效配置未知" instead of substituting draft.
-// - Item 2: IPv6 runtime coverage truth aligned across ConnectionController (enableIpv6Rules: false),
+// - Item 2: IPv6 runtime coverage truth aligned across ConnectionController (IPv4 by default),
 //           SystemProbeService (acceptIpv6: false), LinkFlowVpnExtensionAbility (appliedAcceptIpv6 / ipv6CoverageState),
 //           ConnectionDiagnostics, LocalRoutePredictor, SplitTunnelTabView, HomeTabView, and DiagnosticsLogView.
 import { describe, it, before, after } from 'node:test';
@@ -108,9 +108,11 @@ before(async () => {
     'core/AppSearchCatalogData.ets',
     'core/AppSearchEngine.ets',
     'core/SmartRoutingRules.ets',
+    'core/MiniBoxRoutingCompiler.ets',
     'core/ProfileConfigManager.ets',
     'core/ContainerHostPreset.ets',
     'core/PresetCardStatusFormatter.ets',
+    'core/SplitServiceNodeRules.ets',
     'core/SplitTunnelStore.ets',
     'core/ConnectionDiagnostics.ets',
     'core/LocalRoutePredictor.ets'
@@ -432,7 +434,10 @@ describe('Addendum Item 2: IPv6 runtime coverage truth across controller, extens
     const diagSrc = fs.readFileSync(path.join(ETS_ROOT, 'ui', 'DiagnosticsLogView.ets'), 'utf8');
 
     assert.ok(probeSrc.includes('acceptIpv6: false'), 'SystemProbeService must keep acceptIpv6: false (no silent IPv6 expansion)');
-    assert.ok(ctrlSrc.includes('enableIpv6Rules: false'), 'ConnectionController formal session must align enableIpv6Rules: false with acceptIpv6: false');
+    assert.match(ctrlSrc, /public startFormalClientSession\([^)]*acceptIpv6: boolean = false/);
+    assert.match(ctrlSrc, /this\.buildSmartRoutingSelection\(splitResolution, tunConfig\.acceptIpv6 === true\)/);
+    assert.match(ctrlSrc, /private buildSmartRoutingSelection\([\s\S]*?enableIpv6Rules: acceptIpv6,/,
+      'IPv6 routing must be derived from the actual session TUN opt-in');
     assert.ok(ctrlSrc.includes('getRuntimeIpv6CoverageState()'), 'ConnectionController must expose getRuntimeIpv6CoverageState()');
     assert.ok(extSrc.includes('appliedAcceptIpv6') && extSrc.includes('ipv6CoverageState'), 'VPN extension must persist real IPv6 tunnel coverage');
     assert.ok(indexSrc.includes("activeScopeAvailability = 'unavailable_unknown'"), 'Index.ets must report unavailable_unknown instead of substituting draft');

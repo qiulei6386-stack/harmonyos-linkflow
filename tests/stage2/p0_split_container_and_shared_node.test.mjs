@@ -56,12 +56,14 @@ before(async () => {
     'common/PresetCatalog.ets',
     'core/FileStorageBackend.ets',
     'core/HarmonyNativeAppProbeCatalog.ets',
+    'core/MiniBoxRoutingCompiler.ets',
     'core/ProfileConfigManager.ets',
     'core/ContainerHostPreset.ets',
     'core/AppSearchCatalogData.ets',
     'core/AppSearchEngine.ets',
     'core/SmartRoutingRules.ets',
     'core/PresetCardStatusFormatter.ets',
+    'core/SplitServiceNodeRules.ets',
     'core/SplitTunnelStore.ets'
   ];
   for (const rel of files) {

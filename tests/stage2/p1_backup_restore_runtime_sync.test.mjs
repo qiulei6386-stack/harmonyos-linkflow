@@ -137,9 +137,11 @@ before(async () => {
     'core/AppSearchCatalogData.ets',
     'core/AppSearchEngine.ets',
     'core/SmartRoutingRules.ets',
+    'core/MiniBoxRoutingCompiler.ets',
     'core/ProfileConfigManager.ets',
     'core/ContainerHostPreset.ets',
     'core/PresetCardStatusFormatter.ets',
+    'core/SplitServiceNodeRules.ets',
     'core/SplitTunnelStore.ets',
     'core/EncryptedBackupService.ets'
   ];

@@ -1,0 +1,5 @@
+
+5 clients=1 upstream=1 writes=1 hits=128 active=0 pending=0
+5 clients=8 upstream=1 writes=1 hits=128 active=0 pending=0
+5 clients=32 upstream=1 writes=1 hits=128 active=0 pending=0
+5 clients=100 upstream=1 writes=1 hits=128 active=0 pending=0

@@ -2,18 +2,12 @@
 
 package engine
 
-import "fmt"
+const miniLinked = false
 
-type failClosedBackend struct{}
+func startMiniBackend(params StartParams, _ miniSpec) (Instance, error) {
+	return (&failClosedBackend{}).Start(params)
+}
 
 func newPlatformBackend() Backend {
 	return &failClosedBackend{}
-}
-
-func (b *failClosedBackend) IsLinked() bool {
-	return false
-}
-
-func (b *failClosedBackend) Start(_ StartParams) (Instance, error) {
-	return nil, fmt.Errorf("%s: upstream sing-box not compiled in (!singbox build)", ErrCoreNotLinked)
 }
