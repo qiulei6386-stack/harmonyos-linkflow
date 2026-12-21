@@ -6,7 +6,7 @@ import (
 )
 
 // The table belongs to one engine with one immutable routing policy. It holds
-// only outstanding requests. It is emptied on network change, never by polling.
+// only outstanding requests. It is emptied on a DNS reset or network change, never by polling.
 type dnsPending struct {
 	done    chan struct{}
 	cancel  context.CancelFunc
@@ -25,7 +25,7 @@ func (e *Engine) batchDNS(ctx context.Context, q []byte, epoch uint64,
 	// and EDNS options. Question() has already checked the header.
 	key := string(q[2:])
 	e.mu.Lock()
-	if epoch != e.state.Generation {
+	if epoch != e.dnsEpoch {
 		e.mu.Unlock()
 		return nil, ErrChanged
 	}
@@ -68,7 +68,7 @@ func (e *Engine) batchDNS(ctx context.Context, q []byte, epoch uint64,
 		delete(e.dnsBatch, key)
 		p.cancel()
 	}
-	stale := epoch != e.state.Generation
+	stale := epoch != e.dnsEpoch
 	e.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err

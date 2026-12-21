@@ -62,6 +62,9 @@ const LOG_DOMAIN: number = 0xD001;
 const LOG_TAG: string = 'LinkFlowVpnExt';
 const MAX_HANDLED_ONESHOT_KEYS: number = 64;
 const MAX_SETTLED_DESTROY_CLAIMS: number = 8;
+// A network observer whose registration failed is tried again at most this many times per session, and only from
+// a wake this session already handles (screen on, UI foreground): never from a timer or a poll.
+const NETWORK_OBSERVER_MAX_REARMS: number = 3;
 
 interface SafePropsDigest {
   interfaceName: string;
@@ -85,6 +88,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private vpnConnection: vpnExtension.VpnConnection | null = null;
   private netConn: connection.NetConnection | null = null;
   private networkObserverSeq: number = 0;
+  // Set only when a registration failed (an intentional unregister clears it); counted per session generation.
+  private networkObserverFailed: boolean = false;
+  private networkObserverRearms: number = 0;
+  private networkObserverRearmGeneration: number = 0;
   private cmdWatcher: fileIo.Watcher | null = null;
   private commandWatcherSeq: number = 0;
   private powerEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
@@ -311,6 +318,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
     const now: number = Date.now();
     this.destroying = true;
+    // The final snapshot is written after native shutdown. Record that
+    // destruction began even if execution never gets that far.
+    try {
+      if (this.bridge !== null && PrivacyConsent.isCurrent(this.context, this.activeRequest.privacyGrant)) {
+        this.recordEvent('vpn', 'info', 0, 'vpn_teardown_entered gen=' + this.activeGeneration);
+        this.bridge.flushPendingEvents();
+      }
+    } catch (_err) {
+      // Recording a diagnostic must never prevent resource release.
+    }
     this.pendingTerminalCleanup = null;
     this.cancelScreenOffIdleCooldown();
     if (this.recoveryExecutor !== null) {
@@ -1052,7 +1069,12 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       failSnap.appliedTrustedApplications = [];
       failSnap.destroyResult = destroyOutcome.ok ? VpnDestroyResult.SUCCEEDED : VpnDestroyResult.FAILED;
       failSnap.lastErrorCode = errCode;
-      const explainedNote: string = this.explainVpnError(errCode, request.splitMode === SplitTunnelMode.ALLOW_LIST);
+      // A creation conflict gets one bounded look at this process's own earlier destroy() results; nothing is asked
+      // of the system and no connection other than localConn (already cleaned up above) is touched.
+      const ownReleaseUnconfirmed: boolean = errCode === 2203002 &&
+        typeof this.hadUnconfirmedOwnRelease === 'function' && this.hadUnconfirmedOwnRelease(localConn);
+      const explainedNote: string = this.explainVpnError(
+        errCode, request.splitMode === SplitTunnelMode.ALLOW_LIST, ownReleaseUnconfirmed);
       if (isConfirmedIpv6Unsup) {
         failSnap.ipv6CoverageState = 'unsupported_by_device';
         failSnap.coreErrorCode = 'ERR_IPV6_UNSUPPORTED';
@@ -1166,6 +1188,21 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     };
     void runDestroy();
     return promised;
+  }
+
+  // Whether an earlier LinkFlow handle of this process had its destroy() rejected (at most MAX_SETTLED_DESTROY_CLAIMS
+  // settled results are kept, so this is bounded). Evidence for a 2203002 explanation only: it never closes anything.
+  private hadUnconfirmedOwnRelease(except: vpnExtension.VpnConnection): boolean {
+    if (this.destroyClaims === undefined || this.destroyClaims === null) {
+      return false;
+    }
+    let found: boolean = false;
+    this.destroyClaims.forEach((entry: DestroyClaimEntry, key: vpnExtension.VpnConnection) => {
+      if (key !== except && entry.settled && entry.outcome !== null && !entry.outcome.ok) {
+        found = true;
+      }
+    });
+    return found;
   }
 
   private pruneSettledDestroyClaims(keepConn?: vpnExtension.VpnConnection): void {
@@ -1902,7 +1939,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     snap.coreMetrics = metrics;
     snap.note = triggerReason;
     const saved: boolean = this.saveExtensionSnapshot(snap, forceSnapshotWrite);
-    if (triggerReason === 'ui_sync_metrics') {
+    if (saved && triggerReason === 'ui_sync_metrics') {
       this.publishStateEvent(VPN_EVENT_CODE_RUNNING, `metrics_synced:${this.metricsSampleSeq}`);
     }
     return saved;
@@ -3161,6 +3198,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       this.cancelScreenOffIdleCooldown();
       return false;
     }
+    if (this.networkObserverFailed === true && (triggerReason === 'ui_foreground_resume' ||
+      triggerReason === `sys_event:${commonEventManager.Support.COMMON_EVENT_SCREEN_ON}`)) {
+      // The only moments a failed network observer is tried again (bounded): wakes this session already handles.
+      this.rearmNetworkObserverIfFailed(triggerReason);
+    }
     let isScreenActive: boolean = true;
     const now: number = Date.now();
     const previousThermal: number = this.lastThermalLevel;
@@ -3436,6 +3478,19 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     // the shared network epoch, log a fault or touch the replacement tunnel.
     const isCurrent = (): boolean => !this.destroying &&
       seq === this.networkObserverSeq && generation === this.activeGeneration;
+    // Whether this observer already holds usable information about the default physical network, and whether the
+    // subscriptions are in place (the bounded check below needs both; the SDK delivers the register callback
+    // asynchronously).
+    let observed: boolean = false;
+    let subscribed: boolean = false;
+    // Only a decision that changed this observer's view of the default physical network (available, switched,
+    // restored or really lost) counts. This VPN, a secondary network, empty capabilities, properties, a pending
+    // lookup, a duplicate or a stale loss are noise: they leave the one bounded check of the registration in place.
+    const noteDefault = (decision: CoalescedNetworkDecision): void => {
+      if (decision.changeKind !== 'NONE') {
+        observed = true;
+      }
+    };
     try {
       const conn: connection.NetConnection = connection.createNetConnection();
       const available = (netHandle: connection.NetHandle, bearers: Array<string>): void => {
@@ -3455,6 +3510,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           digest.routeSignature,
           isDefPhysical
         );
+        noteDefault(decision);
         if (decision.shouldNotifyCore) {
           losses.confirm(netHandle.netId);
         }
@@ -3463,6 +3519,24 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         }
         this.applyCoalescedNetworkDecision('netAvailable', netHandle.netId, decision);
       };
+      // SDK 26 (@ohos.net.connection, NetConnection): register first, then subscribe. Both happen in this one
+      // synchronous turn, so no callback can run in between; an event the system raised before the subscriptions
+      // took hold is covered by one bounded check once the registration succeeds (reconcileDefaultPhysicalNet).
+      this.netConn = conn;
+      conn.register((err: BusinessError) => {
+        if (!isCurrent()) {
+          return;
+        }
+        if (err) {
+          this.unregisterNetworkObserver();
+          this.networkObserverFailed = true;
+          this.recordEvent('network', 'warn', err.code ?? -1, `[ext] NetConnection.register err=${err.code}`);
+          return;
+        }
+        if (subscribed && !observed) {
+          this.reconcileDefaultPhysicalNet(available);
+        }
+      });
       conn.on('netAvailable', (netHandle: connection.NetHandle) => {
         if (!isCurrent() || netHandle.netId <= 0) {
           return;
@@ -3523,6 +3597,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           digest.routeSignature,
           isDefPhysical
         );
+        noteDefault(decision);
         if (decision.shouldNotifyCore) {
           losses.confirm(data.netHandle.netId);
         }
@@ -3580,11 +3655,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           pendingId = 0;
         }
         if (this.adoptNewPhysicalDefault(netHandle.netId)) {
+          observed = true;
           losses.confirm(this.netCoalescer.getStats().activePhysicalNetId);
           pendingId = 0;
           return;
         }
+        // A real loss is information (no check may bring that network back afterwards); the loss of a secondary
+        // network, or a repeat while already offline, is not.
         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate('netLost', netHandle.netId, [], '', '', '');
+        noteDefault(decision);
         this.applyCoalescedNetworkDecision('netLost', netHandle.netId, decision);
       });
       conn.on('netUnavailable', () => {
@@ -3593,20 +3672,65 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         }
         pendingId = 0;
         const decision: CoalescedNetworkDecision = this.netCoalescer.evaluate('netUnavailable', 0, [], '', '', '');
+        noteDefault(decision);
         this.applyCoalescedNetworkDecision('netUnavailable', 0, decision);
       });
-      this.netConn = conn;
-      conn.register((err: BusinessError) => {
-        if (err && isCurrent()) {
-          this.unregisterNetworkObserver();
-          this.recordEvent('network', 'warn', err.code ?? -1, `[ext] NetConnection.register err=${err.code}`);
-        }
-      });
+      subscribed = true;
     } catch (err) {
+      // A synchronous failure (creation, register or a subscription): nothing stays registered, and the failure
+      // is kept for a bounded retry from a later wake (rearmNetworkObserverIfFailed).
+      const stillCurrent: boolean = isCurrent();
       this.unregisterNetworkObserver();
+      if (stillCurrent) {
+        this.networkObserverFailed = true;
+      }
       const error: BusinessError = err as BusinessError;
       this.recordEvent('network', 'warn', error.code ?? -1, '[ext] registerNetworkObserver exception');
     }
+  }
+
+  // One bounded look at the default network, once per registration and only while nothing usable about the default
+  // physical network has arrived (noise such as this VPN or a secondary network does not count): a physical default
+  // (Wi-Fi, cellular, Ethernet; never this VPN) takes the same path a netAvailable takes, which ignores a network it
+  // already knows and restores one after an offline spell. None, the VPN itself or a failed query change nothing:
+  // a loss is only ever taken from netLost or netUnavailable, which keep their own meaning, and after a real loss
+  // this check does not run, so a lagging read cannot bring the lost network back.
+  private reconcileDefaultPhysicalNet(available: (netHandle: connection.NetHandle, bearers: Array<string>) => void): void {
+    let handle: connection.NetHandle;
+    try {
+      handle = connection.getDefaultNetSync();
+    } catch (_err) {
+      return;
+    }
+    if (handle.netId <= 0) {
+      return;
+    }
+    const bearers: Array<string> = this.readSafeNetBearers(handle);
+    if (bearers.indexOf('VPN') >= 0 ||
+      (bearers.indexOf('WIFI') < 0 && bearers.indexOf('CELLULAR') < 0 && bearers.indexOf('ETHERNET') < 0)) {
+      return;
+    }
+    available(handle, bearers);
+  }
+
+  // Tries a failed network observer again from a wake this session already handles, at most
+  // NETWORK_OBSERVER_MAX_REARMS times per session generation. Nothing after a stop, a revocation or a destroy.
+  private rearmNetworkObserverIfFailed(reason: string): void {
+    if (!this.networkObserverFailed || this.netConn !== null || this.destroying || this.activeGeneration <= 0 ||
+      this.activeRequest === null) {
+      return;
+    }
+    if (this.networkObserverRearmGeneration !== this.activeGeneration) {
+      this.networkObserverRearmGeneration = this.activeGeneration;
+      this.networkObserverRearms = 0;
+    }
+    if (this.networkObserverRearms >= NETWORK_OBSERVER_MAX_REARMS) {
+      return;
+    }
+    this.networkObserverRearms += 1;
+    this.recordEvent('network', 'info', 0,
+      `[ext] network observer re-armed on ${reason} (${this.networkObserverRearms}/${NETWORK_OBSERVER_MAX_REARMS})`);
+    this.registerNetworkObserver();
   }
 
   private adoptNewPhysicalDefault(lostId: number): boolean {
@@ -3839,6 +3963,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
   private unregisterNetworkObserver(): void {
     this.networkObserverSeq += 1;
+    // An intentional unregister (stop, destroy, a new registration) is not a failure to retry.
+    this.networkObserverFailed = false;
     if (this.netConn === null) {
       return;
     }
@@ -3871,7 +3997,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     return labels;
   }
 
-  private explainVpnError(code: number, isAllowListScope: boolean = false): string {
+  // `ownReleaseUnconfirmed`: this process saw an earlier LinkFlow handle's destroy() rejected (hadUnconfirmedOwnRelease).
+  private explainVpnError(code: number, isAllowListScope: boolean = false, ownReleaseUnconfirmed: boolean = false): string {
     switch (code) {
       case 2200001:
         return isAllowListScope
@@ -3880,11 +4007,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       case 2200002:
         return '2200002: Cannot connect to VPN system service.';
       case 2200003:
-        return '2200003: System internal error (verify ohos.permission.INTERNET).';
+        // A system internal error. It alone proves neither a leftover session nor missing IPv6 support.
+        return '2200003: The VPN system service reported an internal error; the code alone does not show the cause.';
       case 2203001:
         return '2203001: VPN creation denied (check device user type / non-GUEST).';
       case 2203002:
-        return '2203002: Another VPN already exists; disconnect existing VPN first.';
+        // The system already holds a VPN: an earlier session it has not released, or another app's. Only this
+        // process's own destroy() results can tell the first apart, and no other connection is ever closed.
+        return ownReleaseUnconfirmed
+          ? '2203002: The system already holds a VPN. An earlier LinkFlow release was not confirmed by the system, so it may still be held; another VPN app is also possible. No existing VPN was closed.'
+          : '2203002: The system already holds a VPN: an earlier LinkFlow session not yet released, or another VPN app. No existing VPN was closed.';
       default:
         return isAllowListScope
           ? `VPN error code=${code}（系统未接受当前所选应用范围，未自动退回全设备代理）`

@@ -530,7 +530,16 @@ export class ProbeBridge {
     if (!this.logBuffer.shouldWriteSnapshot('ui_control', sig)) {
       return true;
     }
-    return this.writeAtomicText(this.getUiControlPath(), JSON.stringify(state));
+    // shouldWriteSnapshot reserves the signature before serialization and I/O.
+    let written: boolean = false;
+    try {
+      written = this.writeAtomicText(this.getUiControlPath(), JSON.stringify(state));
+      return written;
+    } finally {
+      if (!written) {
+        this.logBuffer.invalidateSnapshotKey('ui_control');
+      }
+    }
   }
 
   public loadUiControlState(): UiVpnControlState {
@@ -594,7 +603,16 @@ export class ProbeBridge {
     if (!this.logBuffer.shouldWriteSnapshot('ext_snapshot', sig)) {
       return true;
     }
-    return this.writeAtomicText(this.getExtensionSnapshotPath(), JSON.stringify(snapshot));
+    // Leave retry to the next ordinary event, including one with the same signature.
+    let written: boolean = false;
+    try {
+      written = this.writeAtomicText(this.getExtensionSnapshotPath(), JSON.stringify(snapshot));
+      return written;
+    } finally {
+      if (!written) {
+        this.logBuffer.invalidateSnapshotKey('ext_snapshot');
+      }
+    }
   }
 
   public loadExtensionSnapshot(): ExtensionRuntimeSnapshot {

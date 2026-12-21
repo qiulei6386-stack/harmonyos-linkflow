@@ -10,11 +10,11 @@ let reply, reads = 0;
 const counts = { named: 5, dnsKept: 7, undetermined: 2, refusedQuic: 1 };
 const ctx = createContext({
   linkflowNapi: { getCoreMetrics() { reads++; return JSON.stringify(reply); } },
-  VpnExtensionAbility: class {}, VPN_EVENT_CODE_ERROR: 0,
+  VpnExtensionAbility: class {}, VPN_EVENT_CODE_ERROR: 0, VPN_EVENT_CODE_RUNNING: 1,
   ExtensionLifecycleState: {}, Stage1ProbePhase: {}, ConnectionState: {}
 });
 for (const file of ['core/TelemetryMetrics', 'core/NativeCoreAdapter', 'common/EventLogBuffer',
-  'vpn/LinkFlowVpnExtensionAbility', 'core/ConnectionController']) {
+  'common/ProbeBridge', 'vpn/LinkFlowVpnExtensionAbility', 'core/ConnectionController']) {
   const name = file.split('/')[1];
   const source = readFileSync(new URL('../../app/entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8');
   const code = stripTypeScriptTypes(source, {mode:'strip'}).replace(/^import\s+[^;]+;/gm, '')
@@ -82,6 +82,49 @@ test('changed counts alone invalidate deduplication while identical counts stay 
   for (const key of Object.keys(counts)) {
     assert.notEqual(sig({...counts, [key]: counts[key]+1}), good);
   }
+});
+for (const save of ['saveUiControlState', 'saveExtensionSnapshot']) {
+  test(save + ' retries a failed write and deduplicates only after success', () => {
+    let disk = { generation: 1, lifecycleState: 'ACTIVE', note: 'old' };
+    let writes = 0;
+    const bridge = Object.assign(Object.create(ctx.ProbeBridge.prototype), {
+      logBuffer: new ctx.EventLogBuffer(), loadExtensionSnapshot: () => disk, loadUiControlState: () => disk,
+      writeAtomicText(_path, json) {
+        if (++writes === 1) return false;
+        disk = JSON.parse(json);
+        return true;
+      }
+    });
+    const next = { ...disk, note: 'new', updatedAtMs: 100 };
+    assert.equal(bridge[save](next), false);
+    assert.equal(disk.note, 'old');
+    assert.equal(writes, 1, 'no automatic retry');
+    assert.equal(bridge[save](next), true);
+    assert.equal(disk.note, 'new');
+    assert.equal(bridge[save]({ ...next, updatedAtMs: 200 }), true);
+    assert.equal(writes, 2, 'timestamp-only change stays quiet');
+    assert.equal(disk.updatedAtMs, 100);
+    const last = { ...next, note: 'last' };
+    assert.throws(() => bridge[save]({ ...last, toJSON() { throw Error('serialization'); } }), /serialization/);
+    assert.equal(bridge[save](last), true);
+    assert.equal(disk.note, 'last');
+    assert.equal(writes, 3);
+  });
+}
+test('explicit metrics sync announces only a successfully saved sample', () => {
+  const events = [];
+  let writes = 0;
+  const ext = Object.assign(Object.create(ctx.LinkFlowVpnExtensionAbility.prototype), {
+    coreRunning: true, currentTunFd: 9, expectedCoreSessionId: 3, recoveryExecutor: null, metricsSampleSeq: 0,
+    netCoalescer: { getStats: () => ({ networkEpoch: 1 }) },
+    buildBaseSnapshot: () => ({}), publishStateEvent: (code, note) => events.push([code, note]),
+    saveExtensionSnapshot(_snapshot, force) { assert.equal(force, true); return ++writes === 2; }
+  });
+  assert.equal(ext.captureAndPersistCoreMetrics('ui_sync_metrics', metrics(), true), false);
+  assert.deepEqual(events, []);
+  assert.equal(ext.captureAndPersistCoreMetrics('ui_sync_metrics', metrics(), true), true);
+  assert.deepEqual(events, [[ctx.VPN_EVENT_CODE_RUNNING, 'metrics_synced:2']]);
+  assert.equal(writes, 2);
 });
 test('a dead tunnel ends elapsed time once and cannot keep an old routing snapshot alive', () => {
   const t = new ctx.TelemetryMetrics();

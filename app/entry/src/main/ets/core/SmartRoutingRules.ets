@@ -1803,6 +1803,28 @@ export class SmartRoutingRules {
     };
   }
 
+  /**
+   * The nodes a compiled plan's assignments really use: each distinct, non-empty node ID of a pinned rule that
+   * won its name or address after priority (domainRules, then ipRules), in that order. A node whose services
+   * are all shadowed by higher-priority rules does not appear; one serving several services appears once; a
+   * later assignment of an already assigned service never produced a rule. The winners do not depend on which
+   * node is the primary (priority looks at the pattern, the pin and the service, never at the exit).
+   */
+  public static winningAssignedProfileIds(plan: CompiledServiceRulePlan): Array<string> {
+    const ids: Array<string> = [];
+    const collect = (rules: Array<CompiledServiceMatchRule>): void => {
+      for (let i = 0; i < rules.length; i++) {
+        const pid: string = rules[i].profileId.trim();
+        if (rules[i].isPinnedAssignment && pid.length > 0 && ids.indexOf(pid) < 0) {
+          ids.push(pid);
+        }
+      }
+    };
+    collect(plan.domainRules);
+    collect(plan.ipRules);
+    return ids;
+  }
+
   public static evaluateTarget(
     target: string,
     selection: SmartRoutingSelection,

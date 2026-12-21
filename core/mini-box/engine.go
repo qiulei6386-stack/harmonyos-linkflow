@@ -83,6 +83,7 @@ type Engine struct {
 	timeout               time.Duration
 	flows                 map[*flow]struct{}
 	dnsBatch              map[string]*dnsPending
+	dnsEpoch              uint64 // advances on both network changes and same-network DNS resets
 	network               string
 	state                 Stats
 	sent, received        atomic.Uint64
@@ -97,6 +98,9 @@ type Engine struct {
 	// DNS work (dns_cache.go): answers kept for repeated queries, and what was asked and opened.
 	answers                            dnsAnswerCache
 	dnsQueries, dnsCached, dnsUpstream atomic.Uint64
+
+	// Flow decisions (route.go, RouteCounters): by name, by address alone, and on a shared address.
+	namedFlows, unnamedFlows, sharedFlows atomic.Uint64
 }
 
 type flow struct {
@@ -152,7 +156,8 @@ func Open(c Config, out Outbounds) (*Engine, error) {
 	return &Engine{table: table, out: out, limit: c.MaxConnections, timeout: c.DialTimeout,
 		proxyDNSTLS: c.ProxyDNSTLS, ipv4Only: c.IPv4Only, roots: c.Roots,
 		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
-		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC, trackDNS: mayDirectIP(c) || len(exits) > 0, namedExits: len(exits) > 0,
+		dnsEpoch: 1,
+		observe:  c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC, trackDNS: mayDirectIP(c) || len(exits) > 0, namedExits: len(exits) > 0,
 		transportIndependent: transportIndependent,
 		requeryDomestic:      transportIndependent && c.RequeryDomesticAnswers && c.DirectDNS.IsValid() && c.ProxyDNS.IsValid()}, nil
 }
@@ -164,6 +169,33 @@ func (e *Engine) Stats() Stats {
 	s.Sent = e.sent.Load()
 	s.Received = e.received.Load()
 	return s
+}
+
+// ResetDNS invalidates answers and in-flight lookups on the same network.
+// Keep client flows and the route guards for addresses clients may still use.
+func (e *Engine) ResetDNS() {
+	e.mu.Lock()
+	if e.state.Closed {
+		e.mu.Unlock()
+		return
+	}
+	e.advanceDNSLocked()
+	epoch := e.dnsEpoch
+	e.mu.Unlock()
+
+	// An answer settled before the reset may still be waiting to be cached.
+	// Advance the cache fence before returning, without nesting the locks.
+	e.answers.mu.Lock()
+	e.answers.currentLocked(epoch)
+	e.answers.mu.Unlock()
+}
+
+func (e *Engine) advanceDNSLocked() {
+	e.dnsEpoch++
+	for key, p := range e.dnsBatch {
+		delete(e.dnsBatch, key)
+		p.cancel()
+	}
 }
 
 // UpdateNetwork retires the old interface's flows once, including dials still
@@ -191,10 +223,7 @@ func (e *Engine) transition(token string, online, stop bool) error {
 	e.state.Online = online
 	e.state.Closed = stop
 	e.state.Generation++
-	for key, p := range e.dnsBatch {
-		delete(e.dnsBatch, key)
-		p.cancel()
-	}
+	e.advanceDNSLocked()
 	var retire []*flow
 	for f := range e.flows {
 		if f.Conn == nil {
@@ -240,6 +269,11 @@ func (e *Engine) connect(ctx context.Context, network, address string, action po
 
 // connectRoute dials through the exit route names: direct, the primary node, or another exit by its tag.
 func (e *Engine) connectRoute(ctx context.Context, network, address string, route policy.Route, expected uint64) (net.Conn, error) {
+	return e.connectChecked(ctx, network, address, route, expected, 0)
+}
+
+// A resolver dial belongs to a DNS epoch. Ordinary dials only follow the network.
+func (e *Engine) connectChecked(ctx context.Context, network, address string, route policy.Route, expected, dnsEpoch uint64) (net.Conn, error) {
 	action := route.Action
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -253,7 +287,7 @@ func (e *Engine) connectRoute(ctx context.Context, network, address string, rout
 		e.mu.Unlock()
 		return nil, ErrOffline
 	}
-	if expected != 0 && expected != e.state.Generation {
+	if (expected != 0 && expected != e.state.Generation) || (dnsEpoch != 0 && dnsEpoch != e.dnsEpoch) {
 		e.mu.Unlock()
 		return nil, ErrChanged
 	}
@@ -295,7 +329,7 @@ func (e *Engine) connectRoute(ctx context.Context, network, address string, rout
 	switch {
 	case e.state.Closed:
 		err = ErrClosed
-	case generation != e.state.Generation:
+	case generation != e.state.Generation || (dnsEpoch != 0 && dnsEpoch != e.dnsEpoch):
 		err = ErrChanged
 	case dctx.Err() != nil:
 		err = dctx.Err()

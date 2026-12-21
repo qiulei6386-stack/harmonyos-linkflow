@@ -590,7 +590,9 @@ describe('Daily feature 8 (behaviour): group pick shares the running snapshot an
       'core/MiniBoxRoutingCompiler.ets',
       'core/ProfileConfigManager.ets',
       'core/FastestNodePicker.ets',
-      'core/LocaleManager.ets'
+      'core/LocaleManager.ets',
+      // Index imports the real selector for its mini-box gate (miniRunnableGate, the group pick's scope).
+      'core/SmartNodeSelector.ets'
     ]) {
       transpileClosure(rel, tmpDir, done);
     }
@@ -599,6 +601,7 @@ describe('Daily feature 8 (behaviour): group pick shares the running snapshot an
       'private async handleStartSmartPick(',
       'private cancelActiveBatchLatencyTest(',
       'private miniRunnableGate(',
+      'private miniPickScope(',
       'private cancelActiveSmartNodeSelection(',
       'private cancelActiveFailoverSwitch(',
       'private cancelAnyInFlightSwitch(',
@@ -619,6 +622,7 @@ import { ProfileSwitchCoordinator } from './core/ProfileSwitchCoordinator.mjs';
 import { ProfileConfigManager } from './core/ProfileConfigManager.mjs';
 import { FastestNodePicker } from './core/FastestNodePicker.mjs';
 import { LocaleManager } from './core/LocaleManager.mjs';
+import { SmartNodeSelector, SMART_MAX_RUNNABLE_CHECKS } from './core/SmartNodeSelector.mjs';
 const FAILOVER_MAX_CANDIDATES = 8;
 const ProfileLatencyService = { probeTcpEndpoint: async () => { throw new Error('the harness never probes'); } };
 ${idxJs}`, 'utf8');

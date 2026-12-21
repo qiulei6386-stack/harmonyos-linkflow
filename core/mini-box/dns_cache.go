@@ -13,12 +13,11 @@ import (
 
 // A repeated query within its answer's lifetime is answered from memory instead of opening another resolver
 // connection (for the node: a TCP connection and a TLS handshake through it, every time). The cache is
-// bounded, swept only when full and never by a timer, and isolated the way the answers are: per network
-// generation (a change invalidates every entry, so an answer from the old path is never served on the new
-// one), per exit (the route the name took: direct, the primary node or another node) and per engine (a rule
-// pack or core change builds a new engine). Only complete positive answers are kept, for the shortest
-// lifetime among their records and at most as long as the address memory keeps them; a served copy carries
-// the asker's ID and the remaining lifetimes. Concurrent identical queries are still coalesced by batchDNS.
+// bounded, swept only when full and never by a timer, and isolated the way the answers are: per DNS
+// epoch (invalidated on both network changes and same-network DNS resets), per exit (direct, the primary
+// node or another node) and per engine (a rule pack or core change builds a new engine). Only complete
+// positive answers are kept, for the shortest record lifetime capped by the address memory. Served copies
+// carry the asker's ID and remaining lifetimes. Concurrent identical queries are coalesced by batchDNS.
 
 const (
 	maxCachedAnswers    = 128
@@ -50,7 +49,7 @@ type cachedAnswer struct {
 	exit string
 }
 
-// dnsAnswerCache is usable as its zero value. gen is the newest network generation any caller has used:
+// dnsAnswerCache is usable as its zero value. gen is the newest DNS epoch any caller has used:
 // entries of older generations are dropped as soon as a newer one is seen, and a caller still on an older
 // generation (a read or write delayed across a network change, even one waiting for this lock) is refused
 // without touching anything: it can neither read, delete nor overwrite what the newer generation stored.

@@ -39,6 +39,21 @@ type Decision struct {
 	// A QUIC flow without a name that only its address would have sent direct was refused, so the
 	// client falls back to a stream whose name is visible (Config.BlockUnnamedDirectQUIC).
 	Refused bool
+	// The flow named nothing and went to an address another exit's DNS answer also held at the time (two
+	// services on one shared address). Which service it belongs to cannot be told from the address: the last
+	// answer decided, through a proxy exit, never direct. Evidence only; it changes no decision.
+	Shared bool
+}
+
+// RouteCounters counts an engine's flow decisions since it opened, without any address or name: those decided
+// by the name the flow carried (TLS server_name or HTTP Host), those decided by the address alone, and of
+// these the Shared ones (Decision.Shared). A UDP flow never carries a name here: QUIC is not decrypted.
+type RouteCounters struct {
+	Named, AddressOnly, Shared uint64
+}
+
+func (e *Engine) RouteCounters() RouteCounters {
+	return RouteCounters{Named: e.namedFlows.Load(), AddressOnly: e.unnamedFlows.Load(), Shared: e.sharedFlows.Load()}
 }
 
 // DialFlow admits one tunnel flow to its literal destination. name is what the flow's first bytes named
@@ -66,10 +81,13 @@ func (e *Engine) DialFlow(ctx context.Context, network string, dst netip.AddrPor
 	}
 	d := Decision{Network: network, Addr: netip.AddrPortFrom(ip, dst.Port()), Origin: OriginAddress}
 	if host := sniff.Hostname(name); host != "" {
+		// The flow's own name decides, by the rules, for the whole connection: no DNS association can move it.
 		d.Name, d.Origin = host, OriginRequest
 		route, _ := e.table.DecideRoute(host, ip, network, dst.Port())
 		d.Action, d.Outbound = route.Action, route.Outbound
+		e.namedFlows.Add(1)
 	} else {
+		e.unnamedFlows.Add(1)
 		route, fallback := e.table.DecideRoute("", ip, network, dst.Port())
 		d.Action, d.Outbound = route.Action, route.Outbound
 		// Local destinations keep their direct route: a split-horizon name may resolve to one, and
@@ -78,11 +96,18 @@ func (e *Engine) DialFlow(ctx context.Context, network string, dst netip.AddrPor
 		// A policy fallback to the primary proxy must not steal a named
 		// exit. Explicit IP blocks and explicit proxy rules still win.
 		if !local && (d.Action == policy.Direct || (fallback && d.Action == policy.Proxy && e.namedExits)) {
-			// The exit is the one of the name this engine last resolved to the address.
-			if exit, kept := e.routes.proxiedExit(ip, time.Now()); kept {
+			// The exit is the one of the name this engine last resolved to the address. When another exit's
+			// answer also holds it, the service cannot be told from the address: the same deterministic choice
+			// (the last answer, through a proxy, never direct), marked and counted, never guessed.
+			exit, kept, shared := e.routes.addressExit(ip, time.Now(), state.Generation)
+			if kept {
 				d.Action, d.Outbound, d.Origin, d.Kept = policy.Proxy, exit, OriginDNS, true
 			} else if d.Action == policy.Direct && network == "udp" && dst.Port() == 443 && e.blockQUIC {
 				d.Action, d.Refused = policy.Block, true
+			}
+			if shared && d.Action == policy.Proxy {
+				d.Shared = true
+				e.sharedFlows.Add(1)
 			}
 		}
 	}
@@ -140,6 +165,131 @@ type addrRoutes struct {
 	// resolved to that address (several services on one shared address cannot be told apart by it).
 	exits    map[netip.Addr]string
 	earliest time.Time
+	// Addresses two different exits' answers held at the same time, for counting the address-only flows that
+	// cannot be told apart (Decision.Shared). Evidence only, never consulted to choose an exit; bounded by
+	// maxSharedAddrs, valid on the network generation that saw it and until the earlier of the two answers ends.
+	shared map[netip.Addr]sharedAddr
+}
+
+// sharedAddr: until when two exits' answers both held an address, seen on which network generation.
+type sharedAddr struct {
+	until      time.Time
+	generation uint64
+}
+
+// At most this many shared addresses are remembered (some 25 KB); the oldest give way first.
+const maxSharedAddrs = 512
+
+// addrKeep is how long the address memory keeps an answer's address with TTL ttl.
+func addrKeep(ttl uint32) time.Duration {
+	return min(max(time.Duration(ttl)*time.Second, minProxiedTTL), maxProxiedTTL)
+}
+
+// addressExit is proxiedExit, and whether another exit's answer also holds the address now, on generation.
+// A mark of another generation or one that is over is dropped here, when it is read.
+func (r *addrRoutes) addressExit(a netip.Addr, now time.Time, generation uint64) (string, bool, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	shared := false
+	if s, ok := r.shared[a]; ok {
+		if s.generation == generation && now.Before(s.until) {
+			shared = true
+		} else {
+			delete(r.shared, a)
+		}
+	}
+	t, ok := r.until[a]
+	if ok && !now.Before(t) {
+		delete(r.until, a)
+		delete(r.exits, a)
+		return "", false, shared
+	}
+	if !ok {
+		return "", false, shared
+	}
+	return r.exits[a], true, shared
+}
+
+// sharedNote is one address an answer is about to take from another exit's live answer, and until when both hold.
+type sharedNote struct {
+	addr  netip.Addr
+	until time.Time
+}
+
+// storeExitNotingLocked is storeExitLockedFrom that also marks each address another exit's answer still held
+// when this one took it (markSharedLocked), on generation. All or none like the store: a refused store marks
+// nothing, and an address the store drops (its lifetime already over) is not marked.
+func (r *addrRoutes) storeExitNotingLocked(records map[netip.Addr]uint32, exit string, answered, now time.Time,
+	generation uint64) bool {
+	var buf [4]sharedNote
+	notes := buf[:0]
+	for a, ttl := range records {
+		held, ok := r.until[a]
+		if !ok || !now.Before(held) || r.exits[a] == exit {
+			continue
+		}
+		end := answered.Add(addrKeep(ttl))
+		if held.Before(end) {
+			end = held
+		}
+		notes = append(notes, sharedNote{addr: a, until: end})
+	}
+	if !r.storeExitLockedFrom(records, exit, answered, now) {
+		return false
+	}
+	for _, n := range notes {
+		if _, stored := records[n.addr]; stored {
+			r.markSharedLocked(n.addr, n.until, now, generation)
+		}
+	}
+	return true
+}
+
+// releaseNotingLocked forgets the addresses a primary-node answer takes back from another exit, first marking
+// each one that exit's answer still held as shared with the primary answer (for at least minProxiedTTL, the
+// least the primary answer lasts), on generation.
+func (r *addrRoutes) releaseNotingLocked(release []netip.Addr, answered, now time.Time, generation uint64) {
+	for _, a := range release {
+		if held, ok := r.until[a]; ok && now.Before(held) && r.exits[a] != "" {
+			end := answered.Add(minProxiedTTL)
+			if held.Before(end) {
+				end = held
+			}
+			r.markSharedLocked(a, end, now, generation)
+		}
+		delete(r.until, a)
+		delete(r.exits, a)
+	}
+}
+
+// markSharedLocked notes that two exits' answers share a until then, on generation; a later end already noted
+// on the same generation is kept. Bounded: when full, marks of another generation or already over go first,
+// then the one ending first.
+func (r *addrRoutes) markSharedLocked(a netip.Addr, until, now time.Time, generation uint64) {
+	if !now.Before(until) {
+		return
+	}
+	if old, ok := r.shared[a]; ok && old.generation == generation && old.until.After(until) {
+		return
+	}
+	if r.shared == nil {
+		r.shared = make(map[netip.Addr]sharedAddr)
+	}
+	if _, known := r.shared[a]; !known && len(r.shared) >= maxSharedAddrs {
+		var victim netip.Addr
+		var victimEnd time.Time
+		for k, s := range r.shared {
+			if s.generation != generation || !now.Before(s.until) {
+				delete(r.shared, k)
+			} else if !victim.IsValid() || s.until.Before(victimEnd) {
+				victim, victimEnd = k, s.until
+			}
+		}
+		if len(r.shared) >= maxSharedAddrs {
+			delete(r.shared, victim)
+		}
+	}
+	r.shared[a] = sharedAddr{until: until, generation: generation}
 }
 
 // storeExitLocked is storeLocked for the answer of a name routed through exit ("" the primary node).

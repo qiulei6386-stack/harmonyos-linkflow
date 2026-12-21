@@ -458,7 +458,8 @@ export default class EntryAbility extends UIAbility {
               const parsed: ParsedSystemDiagnosticEvent = SystemDiagnosticsParser.parseAppEvent(
                 info.name,
                 rawJson,
-                receivedAtMs
+                receivedAtMs,
+                this.context.abilityInfo.bundleName
               );
               this.sysEventSeq += 1;
               const event: ProbeEvent = {

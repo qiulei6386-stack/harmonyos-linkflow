@@ -388,12 +388,19 @@ describe('mini-box several exits in one connection', () => {
     for (const refusals of [['exit_limit', 'dns'], ['node', 'too_many_exits'], []]) {
       assert.equal(PCM.miniBoxRefusesOnlyTheNode({ configJson: '', refusals, rejectedPatterns: [] }), false, `${refusals}`);
     }
-    for (const plan of [nine, boundary(10, outside)]) {
+    // 19:12 round: plain next steps instead of exit counts (one candidate over: use an assigned node; every
+    // candidate over: assign fewer different nodes), in three languages, naming no node, address or credential.
+    const hints = {
+      exit_limit: { 'zh-Hans': /请改用已指定给服务的节点/, 'zh-Hant': /請改用已指定給服務的節點/, en: /use a node already assigned to a service/ },
+      too_many_exits: { 'zh-Hans': /请减少为不同服务指定的节点/, 'zh-Hant': /請減少為不同服務指定的節點/, en: /assign fewer different nodes to services/ }
+    };
+    for (const [kind, plan] of [['exit_limit', nine], ['too_many_exits', boundary(10, outside)]]) {
       for (const locale of ['zh-Hans', 'zh-Hant', 'en']) {
         const text = PCM.describeMiniBoxRun(plan, locale);
-        assert.match(text, /8/, locale);
+        assert.match(text, hints[kind][locale], `${kind} ${locale}`);
         assert.match(text, /sing-box/, locale);
-        assert.equal(text.includes('synthetic-') || text.includes('198.51.100.'), false, `${locale}: no credential or address`);
+        assert.equal(text.includes('synthetic-') || text.includes('198.51.100.') || text.includes('p_exit_'), false,
+          `${locale}: no credential, address or ID`);
       }
     }
   });
@@ -480,7 +487,7 @@ describe('mini-box several exits in one connection', () => {
     const od = SNS.selectBestRunnableNode(outsiders, nine.current, false, [], NOW, og.gate);
     assert.equal(od.blockedReasonCode, 'NONE_RUNNABLE');
     assert.deepEqual(og.checked, ['N01']);
-    assert.match(od.refusalReason, /8/);
+    assert.match(od.refusalReason, /use a node already assigned to a service/);
 
     // The pin keeps the current node and nothing is read; sing-box (no gate) is unchanged.
     const pg = plannerGate(nine.profiles, nine.assignments);

@@ -334,8 +334,12 @@ func (m *miniInstance) publishStack() error {
 func (m *miniInstance) ApplyNetworkUpdate(u NetworkUpdate) (bool, bool, error) {
 	m.networkMu.Lock()
 	defer m.networkMu.Unlock()
-	// No resolver cache or idle-pool entries exist to flush on a soft event.
-	if !m.alive.Load() || u.SoftResetOnly {
+	if !m.alive.Load() {
+		return false, false, nil
+	}
+	if u.SoftResetOnly {
+		// Refresh DNS only. Neither the interface nor the router was rebuilt.
+		m.engine.ResetDNS()
 		return false, false, nil
 	}
 	token := miniNetworkToken(u.Bearer, u.IfaceName, u.NetID)

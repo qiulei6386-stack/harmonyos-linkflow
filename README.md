@@ -14,6 +14,10 @@ LinkFlow 使用 ArkTS、ArkUI 和 `sing-box v1.14.9`，面向 HarmonyOS 7.0（AP
 
 默认使用 sing-box，兼容的配置可手动选择 mini-box。本轮修复共享 IP 时的节点选择及切网后的旧缓存问题。模拟待机结果不能代替真机耗电对照。
 
+**12 月 21 日双内核真机对照** · [实测报告](tests/stage2/2026-12-21-dual-core/Report.md) · [367 条脱敏记录、完整补丁与复算方法](tests/stage2/2026-12-21-dual-core/README.md) · [后续离线验证](tests/stage2/2026-12-21-dual-core/Followup.md)
+
+仅接管华为浏览器，两个内核各 6 次 Wi-Fi 恢复均成功。候选 mini-box 锁屏后扩展和隧道消失，保活未通过。尚缺同条件 sing-box 锁屏对照和拔电数据，默认内核仍为 sing-box。
+
 ## 主要功能
 
 - **智能分流**　打开后，出境易、卓易通和华为浏览器按网站规则选择直连或经节点转发。宿主内其他应用的后台请求也可能纳入处理。可在高级设置中调整应用范围、网站规则和指定节点。

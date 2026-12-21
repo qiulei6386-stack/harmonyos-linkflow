@@ -207,10 +207,11 @@ export interface MiniBoxRunInput {
  * Why mini-box cannot run a session. Never a reason to switch core, drop a rule or go direct.
  * exit_limit: one other exit more than MINI_MAX_EXITS with this candidate as the primary, while an assigned node
  * as the primary would need one fewer (the candidate's alone). too_many_exits: more than MINI_MAX_EXITS for any
- * primary node.
+ * primary node. assigned_missing: a node a service is assigned to cannot be read any more (deleted, or the
+ * assignment is incomplete); the page names neither the node nor the reason the store gave.
  */
 export type MiniBoxRefusal = 'node' | 'dns' | 'mtu' | 'custom_rules' | 'service_groups' | 'binding_mismatch' |
-  'missing_service' | 'exit_node' | 'exit_limit' | 'too_many_exits' | MiniRoutingRefusal;
+  'missing_service' | 'exit_node' | 'exit_limit' | 'too_many_exits' | 'assigned_missing' | MiniRoutingRefusal;
 
 export interface MiniBoxRunPlan {
   /** The document Go parseMini reads; '' whenever refusals is not empty. */
@@ -225,6 +226,25 @@ export interface MiniBoxRunPlan {
    */
   exitLimitNodes?: Array<string>;
 }
+
+/**
+ * What a node selection can know about every candidate before reading or port-testing any of them: the nodes
+ * the services' assignments really need (miniBoxNeededNodes), and what that means for the exit limit. Built
+ * from the same selection and rule pack the per-candidate check plans with, so it never excludes a candidate
+ * that check would accept. Not known (nothing excluded) when the selection or the rule pack cannot tell.
+ */
+export interface MiniBoxCandidateScope {
+  known: boolean;
+  /** The needed nodes, each once, in the order their winning rules name them. */
+  needed: Array<string>;
+  /** Only these candidates can keep within MINI_MAX_EXITS other exits; null when any candidate can. */
+  onlyAmong: Array<string> | null;
+  /** No candidate can: more than MINI_MAX_EXITS + 1 different nodes are needed. */
+  refusedForEvery: boolean;
+}
+
+/** Why a node selection found nothing mini-box can run, for a plain prompt (describeMiniBoxNoRunnable). */
+export type MiniBoxNoRunnableKind = 'node' | 'exit_limit' | 'too_many_exits' | 'assigned_missing';
 
 export interface BuiltSingBoxConfig {
   valid: boolean;
@@ -630,10 +650,11 @@ export class ProfileConfigManager {
         // no exit when it is the primary itself. One too many while this candidate carries none of the assigned
         // services: one of the assigned nodes, as the primary, needs one fewer and may pass (the candidate's
         // refusal alone). More, or one too many while this candidate is already one of them: every primary.
-        // Assignments are taken as the compiler takes them (one per service, the first).
+        // Whether the candidate carries one is read from the rules that won (miniBoxNeededNodes, the winners the
+        // compiler emits), never from the raw assignment list: a node whose services are all shadowed by
+        // higher-priority rules needs no exit and saves none as the primary.
         const primaryId: string = profile.profileId.trim();
-        const carries: boolean = SmartRoutingRules.orderServiceOutboundAssignments(selection.serviceOutboundAssignments ?? [])
-          .some((a: ServiceOutboundAssignment): boolean => a.profileId === primaryId);
+        const carries: boolean = ProfileConfigManager.miniBoxNeededNodes(selection, input.serviceGroups).indexOf(primaryId) >= 0;
         if (used.length === MINI_MAX_EXITS + 1 && !carries) {
           refuse('exit_limit');
           // Exactly these nodes can be the primary within the limit: a selection checks no other candidate.
@@ -657,6 +678,65 @@ export class ProfileConfigManager {
     };
   }
 
+  /**
+   * The nodes a smart-routing selection's service assignments really need: each node whose assigned service
+   * wins at least one name or address rule under the rule pack's priority (the winners MiniBoxRoutingCompiler
+   * emits), each once. A node serving several services counts once; a node whose services are all shadowed by
+   * higher-priority rules, a later duplicate assignment of a service, an assignment without a node and a
+   * service the pack lacks count for nothing. The same for every candidate primary node. Pure: reads no node.
+   */
+  public static miniBoxNeededNodes(selection: SmartRoutingSelection, serviceGroups: ServiceGroupsDocument): Array<string> {
+    return SmartRoutingRules.winningAssignedProfileIds(SmartRoutingRules.compileServiceRulePlan(serviceGroups,
+      selection.enabledServiceIds, selection.serviceOutboundAssignments ?? []));
+  }
+
+  /**
+   * What every candidate of a node selection shares under this selection and rule pack (the inputs planMiniBoxRun
+   * gets), known before any candidate is read or port-tested:
+   * - with up to MINI_MAX_EXITS needed nodes every candidate keeps within the exit limit (onlyAmong null);
+   * - with MINI_MAX_EXITS + 1, only a needed node as the primary does (onlyAmong lists them);
+   * - with more, no candidate does (refusedForEvery).
+   * Not known (no candidate excluded) for global proxy, without a service table, or when a requested service or
+   * an assignment cannot be read: those are refused for every candidate by the check itself, with its reason.
+   */
+  public static miniBoxCandidateScope(selection: SmartRoutingSelection | undefined,
+    serviceGroups: ServiceGroupsDocument | undefined): MiniBoxCandidateScope {
+    if (selection === undefined || serviceGroups === undefined || selection.routingPolicy === 'global_proxy' ||
+      !SmartRoutingRules.coversRequestedServices(serviceGroups, selection)) {
+      return { known: false, needed: [], onlyAmong: null, refusedForEvery: false };
+    }
+    const needed: Array<string> = ProfileConfigManager.miniBoxNeededNodes(selection, serviceGroups);
+    if (needed.length > MINI_MAX_EXITS + 1) {
+      return { known: true, needed: needed, onlyAmong: [], refusedForEvery: true };
+    }
+    return {
+      known: true,
+      needed: needed,
+      onlyAmong: needed.length === MINI_MAX_EXITS + 1 ? needed.slice() : null,
+      refusedForEvery: false
+    };
+  }
+
+  /** Whether a candidate can keep within the exit limit under scope (always when the scope is not known). */
+  public static miniBoxScopeAdmits(scope: MiniBoxCandidateScope, profileId: string): boolean {
+    if (!scope.known) {
+      return true;
+    }
+    if (scope.refusedForEvery) {
+      return false;
+    }
+    const only: Array<string> | null = scope.onlyAmong;
+    return only === null || only.indexOf(profileId.trim()) >= 0;
+  }
+
+  /** The reason no candidate can run under scope ('' when some can or the scope is not known), for the page. */
+  public static describeMiniBoxScope(scope: MiniBoxCandidateScope, locale: 'zh-Hans' | 'zh-Hant' | 'en'): string {
+    if (!scope.known || !scope.refusedForEvery) {
+      return '';
+    }
+    return ProfileConfigManager.describeMiniBoxRun({ configJson: '', refusals: ['too_many_exits'], rejectedPatterns: [] }, locale);
+  }
+
   /** One other node of a smart-routing document, with the same fields Go reads for the primary node. */
   private static miniExitJson(tag: string, p: AuthorizedOutboundProfile): MiniExitRequest {
     const reality: RealityProfile | undefined = p.reality;
@@ -675,6 +755,14 @@ export class ProfileConfigManager {
 
   /** The reasons of a refused plan, for the page and the connection error. Names no credential or address. */
   public static describeMiniBoxRun(plan: MiniBoxRunPlan, locale: 'zh-Hans' | 'zh-Hant' | 'en'): string {
+    if (plan.refusals.indexOf('assigned_missing') >= 0) {
+      // Neither the node, its name nor the store's own message: what to do is the same whatever it was.
+      if (locale === 'en') {
+        return 'mini-box: A node assigned to a service is no longer available. Choose another node for that service on the Split page.';
+      }
+      return locale === 'zh-Hant' ? 'mini-box：有服務指定的節點已無法使用。請在分流頁為該服務重新選擇節點。' :
+        'mini-box：有服务指定的节点已不可用。请在分流页为该服务重新选择节点。';
+    }
     if (plan.refusals.indexOf('missing_service') >= 0 || plan.refusals.indexOf('binding_mismatch') >= 0) {
       if (locale === 'en') {
         return 'mini-box: Review the assigned nodes or restore rules for the selected services before connecting.';
@@ -711,8 +799,35 @@ export class ProfileConfigManager {
       plan.refusals.every((code: MiniBoxRefusal): boolean => code === 'node' || code === 'exit_limit');
   }
 
-  /** A selection that found no candidate mini-box can run. Counts only; names no node or address. */
-  public static describeMiniBoxNoRunnable(ruledOut: number, checked: number, locale: 'zh-Hans' | 'zh-Hant' | 'en'): string {
+  /**
+   * A selection that found nothing mini-box can run, as one plain prompt by kind, with the next step. Names no
+   * node, address, rule or ID, and repeats no underlying error.
+   * - node: no candidate is a node mini-box runs (protocol, transport or address); the counts stay as before.
+   * - exit_limit: the candidates cannot work together with all the nodes assigned to services, while one of
+   *   those assigned nodes could (use one of them).
+   * - too_many_exits: no node can, too many different nodes are assigned to services (assign fewer).
+   * - assigned_missing: a node assigned to a service cannot be read any more (choose another for it).
+   */
+  public static describeMiniBoxNoRunnable(ruledOut: number, checked: number, locale: 'zh-Hans' | 'zh-Hant' | 'en',
+    kind: MiniBoxNoRunnableKind = 'node'): string {
+    const pick = (zh: string, hant: string, en: string): string => locale === 'en' ? en : (locale === 'zh-Hant' ? hant : zh);
+    if (kind === 'exit_limit') {
+      return pick('这些节点都无法与服务指定的全部节点同时使用。请改用已指定给服务的节点，或在设置中切换到 sing-box。',
+        '這些節點都無法與服務指定的全部節點同時使用。請改用已指定給服務的節點，或在設定中切換至 sing-box。',
+        'None of these nodes can work together with all the nodes assigned to services. ' +
+          'Use a node already assigned to a service, or switch to sing-box in Settings.');
+    }
+    if (kind === 'too_many_exits') {
+      return pick('为不同服务指定的节点太多，任何节点都无法与它们同时使用。请减少为不同服务指定的节点，或在设置中切换到 sing-box。',
+        '為不同服務指定的節點太多，任何節點都無法與它們同時使用。請減少為不同服務指定的節點，或在設定中切換至 sing-box。',
+        'Too many different nodes are assigned to services for one node to work with them all. ' +
+          'Assign fewer different nodes to services, or switch to sing-box in Settings.');
+    }
+    if (kind === 'assigned_missing') {
+      return pick('有服务指定的节点已不可用。请在分流页为该服务重新选择节点。',
+        '有服務指定的節點已無法使用。請在分流頁為該服務重新選擇節點。',
+        'A node assigned to a service is no longer available. Choose another node for that service on the Split page.');
+    }
     if (locale === 'en') {
       return `No candidate can run on mini-box (${ruledOut} ruled out by protocol or transport, ${checked} checked one by one). ` +
         'Choose a Trojan or VLESS REALITY node yourself, or switch to sing-box in Settings.';
@@ -758,13 +873,17 @@ export class ProfileConfigManager {
           '服務指定的其他節點需為 Trojan TCP/TLS 或 VLESS REALITY，且為 IPv4 位址並帶伺服器名稱',
           'a node assigned to a service must be Trojan over TCP/TLS or VLESS REALITY with an IPv4 address and server name');
       case 'exit_limit':
-        return pick(`服务指定的其他节点超过 ${MINI_MAX_EXITS} 个出口上限；以其中一个指定节点为主节点可少用一个出口`,
-          `服務指定的其他節點超過 ${MINI_MAX_EXITS} 個出口上限；以其中一個指定節點為主節點可少用一個出口`,
-          `services are assigned to more than ${MINI_MAX_EXITS} other nodes; with one of them as the primary node, one fewer exit is needed`);
+        return pick('该节点无法与服务指定的全部节点同时使用，请改用已指定给服务的节点',
+          '該節點無法與服務指定的全部節點同時使用，請改用已指定給服務的節點',
+          'this node cannot work together with all the nodes assigned to services; use a node already assigned to a service');
       case 'too_many_exits':
-        return pick(`服务指定的节点过多：任何主节点都需要超过 ${MINI_MAX_EXITS} 个其他出口，请减少服务指定的节点`,
-          `服務指定的節點過多：任何主節點都需要超過 ${MINI_MAX_EXITS} 個其他出口，請減少服務指定的節點`,
-          `Choose fewer nodes for services. Every primary node would require more than ${MINI_MAX_EXITS} additional exits.`);
+        return pick('为不同服务指定的节点太多，请减少为不同服务指定的节点',
+          '為不同服務指定的節點太多，請減少為不同服務指定的節點',
+          'too many different nodes are assigned to services; assign fewer different nodes to services');
+      case 'assigned_missing':
+        return pick('有服务指定的节点已不可用，请在分流页为该服务重新选择节点',
+          '有服務指定的節點已無法使用，請在分流頁為該服務重新選擇節點',
+          'a node assigned to a service is no longer available; choose another node for that service on the Split page');
       case 'invalid_domain':
         return pick('有 mini-box 无法表达的网站规则', '有 mini-box 無法表達的網站規則', 'some site rules cannot be expressed by mini-box');
       case 'invalid_cidr':

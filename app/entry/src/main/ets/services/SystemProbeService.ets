@@ -38,6 +38,9 @@ import type { CrossProcessStatePayload } from '../common/VpnEventProtocol';
 const LOG_DOMAIN: number = 0xD001;
 const LOG_TAG: string = 'LinkFlowProbeSvc';
 const VPN_EXT_ABILITY_NAME: string = 'LinkFlowVpnExtensionAbility';
+// A network monitor whose registration failed is started again at most this many times per service, and only from
+// a wake the UI already handles (screen on, foreground): never from a timer or a poll.
+const NETWORK_MONITOR_MAX_REARMS: number = 3;
 
 export class SystemProbeService {
   private readonly privacyGrant: string;
@@ -47,6 +50,9 @@ export class SystemProbeService {
   private authCallbackRegistered: boolean = false;
   private netConn: connection.NetConnection | null = null;
   private networkMonitorSeq: number = 0;
+  // Set only when a registration failed (an intentional stop clears it).
+  private networkMonitorFailed: boolean = false;
+  private networkMonitorRearms: number = 0;
   private extEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
   private extSubSeq: number = 0;
   private powerEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
@@ -96,7 +102,12 @@ export class SystemProbeService {
     return this.lastOsVpnCheck;
   }
 
-  public invalidateOsVpnCheckCache(): void {
+  public invalidateOsVpnCheckCache(baseline?: ExtensionRuntimeSnapshot): void {
+    // A pre-hide NO_VPN must not be shared by a post-wake check with a newer
+    // baseline: that caller could otherwise erase the newer ACTIVE snapshot.
+    if (baseline !== undefined && this.inFlightOsCheckPromise) {
+      this.retireTimedOutStartCheck(baseline.generation, baseline.requestId, this.bridge.loadUiControlState());
+    }
     this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
     this.lastOsVpnCheckGen = 0;
     this.lastOsVpnCheckRequestId = '';
@@ -132,6 +143,10 @@ export class SystemProbeService {
     this.unsubscribeExtensionState();
     if (this.disposed) {
       return;
+    }
+    // Connect and foreground resume are also the UI's own chance to restore a network monitor whose registration failed.
+    if (this.networkMonitorFailed === true) {
+      this.rearmNetworkMonitorIfFailed('resume');
     }
     const mySeq: number = ++this.extSubSeq;
     try {
@@ -1514,7 +1529,11 @@ export class SystemProbeService {
       return;
     }
     const seq: number = ++this.networkMonitorSeq;
+    this.networkMonitorFailed = false;
     let observed: boolean = false;
+    // Set once the four subscriptions are in place; the default network the start-up read found (-1: read failed).
+    let subscribed: boolean = false;
+    let sampledId: number = -1;
     let activeId: number = 0;
     const losses: NetworkLossHistory = new NetworkLossHistory();
     let pendingId: number = 0;
@@ -1560,6 +1579,35 @@ export class SystemProbeService {
     };
     try {
       const conn: connection.NetConnection = connection.createNetConnection();
+      // SDK 26 (@ohos.net.connection, NetConnection): register first, then subscribe, both in this one synchronous
+      // turn. The start-up read below covers the state at start; a default that changed before the subscriptions
+      // took hold is covered by one bounded check once the registration succeeds (reconcileDefaultPhysicalNet).
+      this.netConn = conn;
+      conn.register((err: BusinessError) => {
+        if (!current()) {
+          return;
+        }
+        if (err) {
+          this.stopNetworkMonitor();
+          this.networkMonitorFailed = true;
+          this.appendUiEvent('network', 'warn', err.code ?? -1, `UI NetConnection.register failed code=${err.code}`);
+          return;
+        }
+        this.appendUiEvent('network', 'info', 0, 'UI NetConnection registered');
+        if (!subscribed || observed) {
+          return;
+        }
+        const seenId: number = this.reconcileDefaultPhysicalNet(sampledId, acceptPhysical);
+        if (seenId === 0 && sampledId !== 0) {
+          // An explicit "no default network" (a successful read: a failed read or a VPN default is not this) makes
+          // the start-up read stale, still pending or already reported, and any capability lookup still running.
+          // Drop them and report the offline start once; a start-up read of 0 has already reported it.
+          observed = true;
+          activeId = 0;
+          pendingId = 0;
+          this.recordUiNetworkEvent('initial_default_net', 0, [], 'No active default network at registration');
+        }
+      });
       conn.on('netAvailable', (netHandle: connection.NetHandle) => {
         if (!current()) {
           return;
@@ -1661,33 +1709,72 @@ export class SystemProbeService {
         pendingId = 0;
         this.recordUiNetworkEvent('netUnavailable', 0, [], 'Network unavailable');
       });
-      this.netConn = conn;
-      conn.register((err: BusinessError) => {
-        if (!current()) {
-          return;
-        }
-        if (err) {
-          this.stopNetworkMonitor();
-          this.appendUiEvent('network', 'warn', err.code ?? -1, `UI NetConnection.register failed code=${err.code}`);
-        } else {
-          this.appendUiEvent('network', 'info', 0, 'UI NetConnection registered');
-        }
-      });
+      subscribed = true;
       if (current() && !observed) {
-        this.sampleCurrentDefaultNet((): boolean => current() && !observed);
+        sampledId = this.sampleCurrentDefaultNet((): boolean => current() && !observed);
       }
     } catch (err) {
       if (!current()) {
         return;
       }
+      // A synchronous failure (creation, register or a subscription): nothing stays registered, and the failure
+      // is kept for a bounded retry from a later wake (rearmNetworkMonitorIfFailed).
       this.stopNetworkMonitor();
+      this.networkMonitorFailed = true;
       const error: BusinessError = err as BusinessError;
       this.appendUiEvent('network', 'error', error.code ?? -1, `startNetworkMonitor error: ${error.message ?? ''}`);
     }
   }
 
+  // One bounded look at the default network, after a registration nothing usable has followed yet. A physical default
+  // (Wi-Fi, cellular, Ethernet; never a VPN) that is no longer the one the start-up read found (its event was raised
+  // before the subscriptions took hold) takes the netAvailable path; a VPN or a failed query change nothing.
+  // Returns the default network ID read (0: explicitly none, which the caller reports), or -1 when the read failed.
+  private reconcileDefaultPhysicalNet(
+    sampledId: number,
+    accept: (id: number, bearers: Array<string>, capabilitiesOnly: boolean) => boolean
+  ): number {
+    let handle: connection.NetHandle;
+    let bearers: Array<string> = [];
+    try {
+      handle = connection.getDefaultNetSync();
+      if (handle.netId < 0) {
+        return -1;
+      }
+      if (handle.netId === 0 || handle.netId === sampledId) {
+        return handle.netId;
+      }
+      bearers = this.mapBearers(connection.getNetCapabilitiesSync(handle).bearerTypes);
+    } catch (_err) {
+      return -1;
+    }
+    if (bearers.indexOf('VPN') >= 0 ||
+      (bearers.indexOf('WIFI') < 0 && bearers.indexOf('CELLULAR') < 0 && bearers.indexOf('ETHERNET') < 0)) {
+      return handle.netId;
+    }
+    if (accept(handle.netId, bearers, false)) {
+      this.recordUiNetworkEvent('netAvailable', handle.netId, bearers, `bearers=${bearers.join(',')}`);
+    }
+    return handle.netId;
+  }
+
+  // Tries a failed monitor again from a wake the UI already handles (screen on, foreground), at most
+  // NETWORK_MONITOR_MAX_REARMS times for this service: never from a timer, a poll or after dispose.
+  private rearmNetworkMonitorIfFailed(reason: string): void {
+    if (this.networkMonitorFailed !== true || this.disposed || this.netConn !== null ||
+      this.networkMonitorRearms >= NETWORK_MONITOR_MAX_REARMS) {
+      return;
+    }
+    this.networkMonitorRearms += 1;
+    this.appendUiEvent('network', 'info', 0,
+      `[ui] network monitor re-armed on ${reason} (${this.networkMonitorRearms}/${NETWORK_MONITOR_MAX_REARMS})`);
+    this.startNetworkMonitor();
+  }
+
   public stopNetworkMonitor(): void {
     this.networkMonitorSeq += 1;
+    // An intentional stop (dispose, a new start) is not a failure to retry.
+    this.networkMonitorFailed = false;
     if (this.netConn === null) {
       return;
     }
@@ -1738,6 +1825,9 @@ export class SystemProbeService {
           } else if (evName === commonEventManager.Support.COMMON_EVENT_SCREEN_ON) {
             snap.isScreenActive = true;
             this.screenEventAtMs = snap.sampledAtMs;
+            if (this.networkMonitorFailed === true) {
+              this.rearmNetworkMonitorIfFailed('screen_on');
+            }
           }
           this.appendUiEvent('power', 'info', 0, `[ui] system power/thermal event=${evName} mode=${snap.powerModeLabel} thermal=${SystemDiagnosticsParser.labelThermalLevel(snap.thermalLevel ?? -1)}`);
           onPowerChange(snap);
@@ -1949,12 +2039,13 @@ export class SystemProbeService {
     }
   }
 
-  private sampleCurrentDefaultNet(isCurrent: () => boolean): void {
+  // Returns the default network ID it read (0: none), or -1 when the read failed.
+  private sampleCurrentDefaultNet(isCurrent: () => boolean): number {
     try {
       const handle: connection.NetHandle = connection.getDefaultNetSync();
       if (handle.netId === 0) {
         this.recordUiNetworkEvent('initial_default_net', 0, [], 'No active default network');
-        return;
+        return 0;
       }
       connection.getNetCapabilities(handle).then((caps: connection.NetCapabilities) => {
         if (!isCurrent()) {
@@ -1968,9 +2059,11 @@ export class SystemProbeService {
         }
         this.appendUiEvent('network', 'warn', err.code ?? -1, `getNetCapabilities err=${err.code ?? -1}`);
       });
+      return handle.netId;
     } catch (err) {
       const error: BusinessError = err as BusinessError;
       this.appendUiEvent('network', 'warn', error.code ?? -1, `getDefaultNetSync err=${error.code ?? -1}`);
+      return -1;
     }
   }
 

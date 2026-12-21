@@ -1,6 +1,7 @@
 import type { BatchLatencyItemStatus, BatchLatencyProbeOutput, BatchLatencyTarget, LatencyCancelToken } from './BatchLatencyTestCoordinator';
 import { BatchLatencyTestCoordinator } from './BatchLatencyTestCoordinator';
 import { ProfileConfigManager } from './ProfileConfigManager';
+import type { MiniBoxCandidateScope } from './ProfileConfigManager';
 import { ProfileStore } from './ProfileStore';
 import type { ProfileLatencyDisplayState, StoredProfileMeta } from './ProfileStore';
 
@@ -38,6 +39,14 @@ export type SmartRunnableCheck = (profileId: string, verdict: SmartRunnableVerdi
 export interface SmartRunnableGate {
   metaFits: (meta: StoredProfileMeta) => boolean;
   check: SmartRunnableCheck;
+  /**
+   * Optional, known before any candidate is read or port-tested (mini-box: the exit limit under the session's
+   * own service assignments, ProfileConfigManager.miniBoxCandidateScope). A candidate it does not admit is
+   * neither ranked, port-tested, planned into a group's tested share nor checked.
+   */
+  admits?: (profileId: string) => boolean;
+  /** Optional: non-empty when no candidate can run whatever node is chosen; the pick stops with this reason. */
+  planRefusal?: string;
 }
 
 export type SmartNodeEvidenceTier =
@@ -107,6 +116,8 @@ export interface SmartNodeSelectionDecision {
   refusalReason?: string;
   /** With a runnable gate: the only candidates a check of this pick left able to pass (SmartRunnableVerdict). */
   onlyAmong?: Array<string>;
+  /** With a runnable gate: candidates its scope (admits) left out before any check or port test. */
+  outsideLimitCount?: number;
 }
 
 export interface SmartNodeProbeRequest {
@@ -470,23 +481,50 @@ export class SmartNodeSelector {
     };
   }
 
-  /** mini-box: protocol and transport metadata first, then `check` (the real planner) one node at a time. */
-  public static miniBoxGate(check: SmartRunnableCheck): SmartRunnableGate {
-    return {
+  /**
+   * mini-box: protocol and transport metadata first, then `check` (the real planner) one node at a time. With a
+   * scope (ProfileConfigManager.miniBoxCandidateScope over the same selection and rule pack `check` plans with),
+   * a candidate that must exceed the exit limit is left out before anything is read or port-tested, and a scope
+   * no candidate can meet stops the pick at once with its reason. Without one, as before.
+   */
+  public static miniBoxGate(check: SmartRunnableCheck, scope?: MiniBoxCandidateScope,
+    locale: 'zh-Hans' | 'zh-Hant' | 'en' = 'en'): SmartRunnableGate {
+    const gate: SmartRunnableGate = {
       metaFits: (meta: StoredProfileMeta): boolean => ProfileConfigManager.miniBoxMetaCompatible(meta),
       check: check
     };
+    if (scope !== undefined && scope.known) {
+      const known: MiniBoxCandidateScope = scope;
+      gate.admits = (profileId: string): boolean => ProfileConfigManager.miniBoxScopeAdmits(known, profileId);
+      gate.planRefusal = ProfileConfigManager.describeMiniBoxScope(known, locale);
+    }
+    return gate;
   }
 
-  /** The candidates a gate's metadata check lets through, in order (all of them without a gate). */
+  /**
+   * The candidates a gate lets through before anything is read, in order (all of them without a gate): its
+   * metadata check and its scope (admits).
+   */
   public static metaFitting(candidates: Array<StoredProfileMeta>, gate: SmartRunnableGate | null): Array<StoredProfileMeta> {
     const out: Array<StoredProfileMeta> = [];
     for (let i = 0; i < candidates.length; i++) {
-      if (gate === null || gate.metaFits(candidates[i])) {
+      if (gate === null || (gate.metaFits(candidates[i]) && SmartNodeSelector.gateAdmits(gate, candidates[i].profileId))) {
         out.push(candidates[i]);
       }
     }
     return out;
+  }
+
+  /**
+   * Whether a gate's scope admits a candidate, by ID alone (true without a gate or a scope). The global pick,
+   * the group pick's plan (before its tested share is cut) and the selection all ask this one predicate.
+   */
+  public static gateAdmits(gate: SmartRunnableGate | null, profileId: string): boolean {
+    if (gate === null) {
+      return true;
+    }
+    const admits: ((id: string) => boolean) | undefined = gate.admits;
+    return admits === undefined || admits(profileId);
   }
 
   /**
@@ -520,8 +558,26 @@ export class SmartNodeSelector {
       return SmartNodeSelector.selectBestNode(candidates, currentSelectedId, pinnedCurrentNode,
         dedicatedBindingProfileIds, nowMs, probeStatuses);
     }
-    let pool: Array<StoredProfileMeta> = SmartNodeSelector.metaFitting(candidates, gate);
-    const ruledOut: number = candidates.length - pool.length;
+    const g: SmartRunnableGate = gate;
+    // Known before anything is read: no candidate can run. Nothing is ranked, checked or tested; a pin still
+    // answers first, as it always does.
+    const planRefusal: string = g.planRefusal ?? '';
+    if (planRefusal.length > 0) {
+      const none: SmartNodeSelectionDecision = SmartNodeSelector.selectBestNode([], currentSelectedId, pinnedCurrentNode,
+        dedicatedBindingProfileIds, nowMs, probeStatuses);
+      if (none.blockedByPin) {
+        return none;
+      }
+      none.checkedProfileIds = alreadyRejected.slice();
+      none.ruledOutByMetaCount = 0;
+      return SmartNodeSelector.refused(none, 'PLAN_REFUSED', planRefusal);
+    }
+    const fitting: Array<StoredProfileMeta> = candidates.filter((m: StoredProfileMeta): boolean => g.metaFits(m));
+    let pool: Array<StoredProfileMeta> = fitting.filter(
+      (m: StoredProfileMeta): boolean => SmartNodeSelector.gateAdmits(g, m.profileId));
+    const ruledOut: number = candidates.length - fitting.length;
+    // Left out by the scope (they must exceed the exit limit), not by their protocol: told apart on the page.
+    const outsideLimit: number = fitting.length - pool.length;
     // A cached candidate rejected before the TCP batch still counts towards this pick's limit.
     // Never reuse a successful decision across a probe or a change to the session.
     const checked: Array<string> = alreadyRejected.slice();
@@ -540,6 +596,9 @@ export class SmartNodeSelector {
         pinnedCurrentNode, dedicatedBindingProfileIds, nowMs, probeStatuses);
       d.checkedProfileIds = checked.slice();
       d.ruledOutByMetaCount = ruledOut;
+      if (outsideLimit > 0) {
+        d.outsideLimitCount = outsideLimit;
+      }
       if (allowed !== undefined) {
         d.onlyAmong = allowed.slice();
       }
@@ -606,6 +665,9 @@ export class SmartNodeSelector {
     if (base.onlyAmong !== undefined) {
       out.onlyAmong = base.onlyAmong;
     }
+    if (base.outsideLimitCount !== undefined) {
+      out.outsideLimitCount = base.outsideLimitCount;
+    }
     return out;
   }
 }
@@ -671,7 +733,9 @@ export class SmartNodeSelectionCoordinator {
       return SmartNodeSelector.selectBestNode([], req.currentSelectedId, false, req.dedicatedBindingProfileIds, now);
     }
     const gate: SmartRunnableGate | null = req.gate !== undefined ? req.gate : null;
-    // A node the core cannot run is neither port-tested nor read: it could never be chosen.
+    // A node the core cannot run is neither port-tested nor read: it could never be chosen. That covers its
+    // protocol or transport and, with a scope, a node that must exceed the exit limit; a scope no node meets
+    // leaves the pool empty and the selection below stops with the plan's reason, before any port test.
     const pool: Array<StoredProfileMeta> = SmartNodeSelector.metaFitting(req.candidates, gate);
     if (pool.length === 0) {
       return SmartNodeSelector.selectBestRunnableNode(req.candidates, req.currentSelectedId, false,

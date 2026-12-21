@@ -73,7 +73,7 @@ before(async () => {
   ({ ClientFormatters } = await loadEts('ui/ThemeTokens'));
 
   ServiceClass = extractMethods('services/SystemProbeService', [
-    'getBridge', 'getLastOsVpnCheck', 'readSnapshot', 'refreshSnapshotWithSystemCheck'
+    'getBridge', 'getLastOsVpnCheck', 'invalidateOsVpnCheckCache', 'readSnapshot', 'refreshSnapshotWithSystemCheck'
   ], { ...models, VpnStateReconciler });
   ControllerClass = extractMethods('core/ConnectionController', [
     'isReattachVerificationPending', 'getReattachVerificationNote', 'beginForegroundReverificationIfStale',
@@ -311,6 +311,7 @@ describe('Round 7 P0: Stale Reattach, Cold Start, Foreground Re-check, Concurren
 
     // Establish verified live connection
     h.controller.reattachFromRuntimeIfActive();
+    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() }); // live extension answers after the baseline
     await h.service.refreshSnapshotWithSystemCheck();
     assert.equal(h.controller.syncStateFromRuntime().state, 'CONNECTED');
     assert.equal(h.controller.getScopeSyncStatus(draft, false).hasReceipt, true);

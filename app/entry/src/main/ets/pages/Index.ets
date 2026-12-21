@@ -71,6 +71,8 @@ import type {
   ClashCompiledGroupPlan,
   DnsPolicyConfig,
   ExtraOutboundProfileEntry,
+  MiniBoxCandidateScope,
+  MiniBoxNoRunnableKind,
   MiniBoxRunPlan
 } from '../core/ProfileConfigManager';
 import { ClashProxyGroupManager } from '../core/ClashProxyGroupManager';
@@ -2317,7 +2319,10 @@ struct LinkFlowClient {
     const clashActive: boolean = this.hasActiveClashRoutingGroup();
     const extraRes: ExtraProfilesResolutionResult = this.resolveExtraOutboundsForSplit(split, node.profile.profileId, clashActive);
     if (!extraRes.ok) {
-      return forEveryNode('mini-box · ' + extraRes.errorMessage);
+      // A node assigned to a service cannot be read (deleted, or the assignment is incomplete). Say what to do;
+      // never repeat the store's own message, which names the node.
+      return forEveryNode(ProfileConfigManager.describeMiniBoxRun({ configJson: '', refusals: ['assigned_missing'],
+        rejectedPatterns: [] }, locale));
     }
     const plan: MiniBoxRunPlan = this.controller.previewMiniBoxRun(
       node.profile,
@@ -2359,14 +2364,28 @@ struct LinkFlowClient {
       preserved, verdict);
   }
 
-  // mini-box selections (smart pick, group pick, pick before connect): protocol and transport metadata
-  // first, then this check one candidate at a time. Null for sing-box, which runs every saved node.
+  // mini-box selections (smart pick, group pick): protocol and transport metadata first, and the scope the
+  // session's own service assignments set (miniPickScope), both before any node is read or port-tested; then
+  // this check one candidate at a time. Null for sing-box, which runs every saved node.
   private miniRunnableGate(preserved: FailoverSessionBlueprint | null): SmartRunnableGate | null {
     if (this.settingsSnap?.useMiniBox !== true) {
       return null;
     }
     return SmartNodeSelector.miniBoxGate((id: string, verdict: SmartRunnableVerdict): string =>
-      this.miniPickError(id, verdict, preserved));
+      this.miniPickError(id, verdict, preserved), this.miniPickScope(preserved), this.getResolvedLocale());
+  }
+
+  // What every candidate of a pick shares: the nodes the service assignments really need, under the split and
+  // rule pack the checks above use (the running session's blueprint when preserved). Nothing is read for it.
+  // Not known, so nothing is left out, whenever the split, the store or the controller cannot tell.
+  private miniPickScope(preserved: FailoverSessionBlueprint | null): MiniBoxCandidateScope {
+    if (this.controller === null || this.splitStore === null || this.probeService === null ||
+      this.hasActiveClashRoutingGroup()) {
+      return ProfileConfigManager.miniBoxCandidateScope(undefined, undefined);
+    }
+    const split: EffectiveSplitResolution = preserved !== null ? preserved.splitResolution
+      : this.splitStore.resolveEffectiveSplitConfig(this.probeService.getSelfBundleName());
+    return this.controller.previewMiniBoxCandidateScope(split, preserved !== null);
   }
 
   private hasActiveClashRoutingGroup(): boolean {
@@ -3469,9 +3488,21 @@ struct LinkFlowClient {
     const ctrl: ConnectionController = this.controller;
     const startedAt: number = Date.now();
     const currentId: string = store.getSelectedProfileId();
-    // mini-box: a node its protocol or transport rules out is neither port-tested nor read.
-    const groupGate: SmartRunnableGate | null = this.miniRunnableGate(null);
+    // mini-box: a node its protocol or transport rules out, or one that must exceed the exit limit under the
+    // service assignments the checks below use (the running session's while one runs), is neither planned into
+    // the tested share, port-tested nor read. Both are applied before the share is cut to 40 (12 power saving).
+    const runningAtStart: FailoverSessionBlueprint | null =
+      this.isConnectionStateBusyForProfileMutation(ctrl.getStateSnapshot().state) ? this.lastFailoverBlueprint : null;
+    const groupGate: SmartRunnableGate | null = this.miniRunnableGate(runningAtStart);
+    if (groupGate !== null && (groupGate.planRefusal ?? '').length > 0) {
+      // No node of any group can run with these assignments: say what to change, test nothing.
+      this.profileBannerText = groupGate.planRefusal ?? '';
+      this.profileBannerIsError = true;
+      return;
+    }
     let ruledOutInGroup: number = 0;
+    let outsideLimitInGroup: number = 0;
+    let currentOutsideLimit: boolean = false;
     const plan: FastestPickTestPlan = FastestNodePicker.planCandidates(
       groupIds,
       currentId,
@@ -3479,6 +3510,12 @@ struct LinkFlowClient {
         const m: StoredProfileMeta | null = store.getProfileMeta(id);
         if (m !== null && groupGate !== null && !groupGate.metaFits(m)) {
           ruledOutInGroup += 1;
+          return false;
+        }
+        // sing-box (no gate) plans exactly as before: the exit limit is a mini-box matter only.
+        if (m !== null && groupGate !== null && !SmartNodeSelector.gateAdmits(groupGate, id)) {
+          outsideLimitInGroup += 1;
+          currentOutsideLimit = currentOutsideLimit || id === currentId;
           return false;
         }
         return m !== null;
@@ -3491,10 +3528,11 @@ struct LinkFlowClient {
       this.settingsSnap.lowPowerModeEnabled
     );
     if (plan.ids.length === 0) {
-      this.profileBannerText = ruledOutInGroup > 0
-        ? ProfileConfigManager.describeMiniBoxNoRunnable(ruledOutInGroup, 0, this.getResolvedLocale())
+      const emptyKind: MiniBoxNoRunnableKind = outsideLimitInGroup > 0 ? 'exit_limit' : 'node';
+      this.profileBannerText = ruledOutInGroup + outsideLimitInGroup > 0
+        ? ProfileConfigManager.describeMiniBoxNoRunnable(ruledOutInGroup, 0, this.getResolvedLocale(), emptyKind)
         : bundle.smartPickNoCandidates;
-      this.profileBannerIsError = ruledOutInGroup > 0;
+      this.profileBannerIsError = ruledOutInGroup + outsideLimitInGroup > 0;
       return;
     }
     const targets: Array<BatchLatencyTarget> = [];
@@ -3635,12 +3673,18 @@ struct LinkFlowClient {
         return;
       }
       if (runnable.noneRunnable) {
+        const noneKind: MiniBoxNoRunnableKind = runnable.onlyAmong !== undefined || outsideLimitInGroup > 0
+          ? 'exit_limit' : 'node';
         this.profileBannerText = ProfileConfigManager.describeMiniBoxNoRunnable(ruledOutInGroup,
-          runnable.checkedProfileIds.length, this.getResolvedLocale());
+          runnable.checkedProfileIds.length, this.getResolvedLocale(), noneKind);
         this.profileBannerIsError = true;
         return;
       }
       decision = runnable.decision;
+      if (currentOutsideLimit && decision.action === 'switch' && decision.reasonCode === 'PICK_SWITCH_OUTSIDE_GROUP') {
+        // The current node is in the group but cannot run with these assignments: say so.
+        decision.reasonCode = 'PICK_SWITCH_CURRENT_DOWN';
+      }
     }
     const capNote: string = FastestNodePicker.describePlanCap(plan, bundle);
     const withCap = (text: string): string => capNote.length > 0 ? `${text} ${capNote}` : text;
@@ -4124,8 +4168,11 @@ struct LinkFlowClient {
         return;
       }
       if (decision.blockedReasonCode === 'NONE_RUNNABLE') {
+        // Say why, not only how many: candidates left out by the exit limit point to the assigned nodes.
+        const noneKind: MiniBoxNoRunnableKind = decision.onlyAmong !== undefined || (decision.outsideLimitCount ?? 0) > 0
+          ? 'exit_limit' : 'node';
         this.profileBannerText = ProfileConfigManager.describeMiniBoxNoRunnable(decision.ruledOutByMetaCount ?? 0,
-          (decision.checkedProfileIds ?? []).length, this.getResolvedLocale());
+          (decision.checkedProfileIds ?? []).length, this.getResolvedLocale(), noneKind);
         this.profileBannerIsError = true;
         return;
       }
@@ -4715,8 +4762,24 @@ struct LinkFlowClient {
     if (this.profileStore === null) {
       return false;
     }
+    if (this.settingsSnap?.useMiniBox === true &&
+      typeof this.isFailoverBackupWithinExitLimit === 'function' && !this.isFailoverBackupWithinExitLimit(profileId)) {
+      return false;
+    }
     const meta: StoredProfileMeta | null = this.profileStore.getProfileMeta(profileId);
     return meta !== null && (this.settingsSnap?.useMiniBox !== true || ProfileConfigManager.miniBoxMetaCompatible(meta));
+  }
+
+  // A mini-box backup that must exceed the exit limit under the running session's own service assignments (its
+  // verified blueprint, the one the switch keeps) would be refused by the switch's full check: it is never tried,
+  // so it spends no switch, no cooldown and never touches the running tunnel. Without a verified blueprint nothing
+  // is known and no backup is left out. Reads no node and opens nothing; asked only when a switch is due.
+  private isFailoverBackupWithinExitLimit(profileId: string): boolean {
+    const running: FailoverSessionBlueprint | null = this.lastFailoverBlueprint;
+    if (running === null) {
+      return true;
+    }
+    return ProfileConfigManager.miniBoxScopeAdmits(this.miniPickScope(running), profileId);
   }
 
   private profileNameOf(profileId: string): string {

@@ -338,6 +338,8 @@ export interface FastestRunnableDecision {
   noneRunnable: boolean;
   /** The plan refusal, or the last node refusal. */
   refusalReason: string;
+  /** Set when a check named the only nodes still able to pass (SmartRunnableVerdict.onlyAmong). */
+  onlyAmong?: Array<string>;
 }
 
 export interface FastestPickTestPlan {
@@ -627,20 +629,27 @@ export class FastestNodePicker {
     const checked: Array<string> = [];
     let lastRefusal: string = '';
     let currentRefused: boolean = false;
+    let narrowed: Array<string> | undefined = undefined;
+    const finish = (r: FastestRunnableDecision): FastestRunnableDecision => {
+      if (narrowed !== undefined) {
+        r.onlyAmong = narrowed.slice();
+      }
+      return r;
+    };
     while (true) {
       const d: FastestPickDecision = FastestNodePicker.decide(pool, currentProfileId, nowMs);
       const endId: string = d.action === 'switch' ? d.targetProfileId : (d.action === 'keep' ? d.currentProfileId : '');
       if (endId.length === 0) {
-        return {
+        return finish({
           decision: d, checkedProfileIds: checked, planRefused: false, noneRunnable: checked.length > 0,
           refusalReason: lastRefusal
-        };
+        });
       }
       if (checked.length >= maxChecks) {
-        return {
+        return finish({
           decision: FastestNodePicker.noneOf(d), checkedProfileIds: checked, planRefused: false, noneRunnable: true,
           refusalReason: lastRefusal
-        };
+        });
       }
       const verdict: SmartRunnableVerdict = { planRefused: false };
       checked.push(endId);
@@ -650,13 +659,13 @@ export class FastestNodePicker {
           // The current node is in the group but cannot run: say so, not "outside the group".
           d.reasonCode = 'PICK_SWITCH_CURRENT_DOWN';
         }
-        return { decision: d, checkedProfileIds: checked, planRefused: false, noneRunnable: false, refusalReason: '' };
+        return finish({ decision: d, checkedProfileIds: checked, planRefused: false, noneRunnable: false, refusalReason: '' });
       }
       if (verdict.planRefused) {
-        return {
+        return finish({
           decision: FastestNodePicker.noneOf(d), checkedProfileIds: checked, planRefused: true, noneRunnable: false,
           refusalReason: reason
-        };
+        });
       }
       lastRefusal = reason;
       if (endId === currentProfileId) {
@@ -667,6 +676,7 @@ export class FastestNodePicker {
       if (only !== undefined) {
         // The others would be refused the same way: they are not decided on or checked any more.
         const kept: Array<string> = only.slice();
+        narrowed = kept;
         if (kept.indexOf(currentProfileId) < 0 &&
           pool.some((c: FastestPickCandidateInput): boolean => c.profileId === currentProfileId)) {
           currentRefused = true;

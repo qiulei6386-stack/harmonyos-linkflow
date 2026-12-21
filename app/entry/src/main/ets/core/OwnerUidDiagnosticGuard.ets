@@ -1,7 +1,16 @@
 /**
- * Default-OFF source-owner UID diagnostic guard for evaluating HarmonyOS API 23+
- * `NetworkKit.connection.getConnectOwnerUid` (requires `ohos.permission.GET_NETWORK_INFO`,
- * already declared by LinkFlow).
+ * Default-OFF source-owner UID diagnostic guard around HarmonyOS `connection.getConnectOwnerUid`
+ * (`@ohos.net.connection`, provided since API 23; it needs `ohos.permission.GET_NETWORK_INFO`, which
+ * LinkFlow already declares, so the guard adds no permission).
+ *
+ * What the SDK 26 reference and the vendor reply settle (this replaces the earlier "signature pending" note):
+ * - The API exists from API 23. This guard never calls it and stays OFF by default, so no on-device call has
+ *   exercised it; `sdkSignatureVerificationPending` in the counters therefore stays true.
+ * - A UDP lookup can match weakly (no connection state): it always lands in the unknown counter and is never bound.
+ * - A UID is not an app identity: apps, or a container host and the apps it runs, can share one UID, so a shared
+ *   UID never names the app inside a container. No reverse lookup and no per-package UID query exist.
+ * - Mutual exclusion with third-party VPN apps can only use package names already known to the app (an explicit
+ *   allow list); a normal app cannot read the installed-app list, and this code never tries.
  *
  * Strict privacy & engineering boundaries:
  * - Default OFF (`enabled = false`); forwarding is NEVER blocked.
@@ -10,8 +19,7 @@
  * - UID != bundleName on personal third-party editions (no privileged reverse lookup).
  * - Stores ONLY anonymous session counters (`same`, `different`, `unknown`, etc.).
  *   NEVER stores raw UIDs, IP addresses, ports, domains, or traffic logs.
- * - Exact API 23+ `connection.getConnectOwnerUid` SDK signature verification is pending
- *   local DevEco Studio 26 SDK confirmation.
+ * - No new permission, no upload, no packet capture and no added background traffic or polling.
  */
 export interface OwnerUidDiagOptions {
   enabled: boolean;

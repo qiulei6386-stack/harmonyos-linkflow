@@ -682,6 +682,10 @@ export interface LocalizedStringsBundle {
   clashGroupsUnsupportedTitle: string;
   clashGroupsPendingReconnectNote: string;
   clashGroupsDedicatedPriorityNote: string;
+  /** The system refused a new VPN because it already holds one (2203002). Whose it is cannot be known; nothing was closed. */
+  homeVpnAlreadyActive: string;
+  /** The system VPN service reported an internal error (2200003); the code alone proves no cause. */
+  homeVpnSystemError: string;
 }
 
 const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
@@ -1289,7 +1293,9 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   clashGroupsDeactivateBtn: '改回单节点模式',
   clashGroupsUnsupportedTitle: '以下组不支持作为主路由策略',
   clashGroupsPendingReconnectNote: '策略组选择已保存，重新连接后将按新策略路由。',
-  clashGroupsDedicatedPriorityNote: '已配置的应用专用节点仍保持最高优先级，不被主策略组覆盖。'
+  clashGroupsDedicatedPriorityNote: '已配置的应用专用节点仍保持最高优先级，不被主策略组覆盖。',
+  homeVpnAlreadyActive: '系统中已有 VPN 在运行，可能是上次的连接还没被系统释放，也可能是其他 VPN 应用。LinkFlow 没有关闭它。请稍后重试，或先断开那个 VPN。',
+  homeVpnSystemError: '系统 VPN 服务报告内部错误（2200003），仅凭这个错误无法判断原因。请稍后重新连接，反复出现时可导出诊断信息。'
 };
 
 const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
@@ -1897,7 +1903,9 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   clashGroupsDeactivateBtn: '改回單節點模式',
   clashGroupsUnsupportedTitle: '以下群組無法用作主要路由策略',
   clashGroupsPendingReconnectNote: '策略組選擇已儲存，重新連線後將依新策略路由。',
-  clashGroupsDedicatedPriorityNote: '已設定的應用專用節點仍保持最高優先順序，不被主策略組覆蓋。'
+  clashGroupsDedicatedPriorityNote: '已設定的應用專用節點仍保持最高優先順序，不被主策略組覆蓋。',
+  homeVpnAlreadyActive: '系統中已有 VPN 在執行，可能是上次的連線還沒被系統釋放，也可能是其他 VPN 應用程式。LinkFlow 沒有關閉它。請稍後重試，或先中斷那個 VPN。',
+  homeVpnSystemError: '系統 VPN 服務回報內部錯誤（2200003），僅憑這個錯誤無法判斷原因。請稍後重新連線，反覆出現時可匯出診斷資訊。'
 };
 
 const EN_BUNDLE: LocalizedStringsBundle = {
@@ -2505,7 +2513,9 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   clashGroupsDeactivateBtn: 'Back to Single Node',
   clashGroupsUnsupportedTitle: 'These groups cannot serve as the primary routing policy',
   clashGroupsPendingReconnectNote: 'Proxy group selection saved; reconnect to apply.',
-  clashGroupsDedicatedPriorityNote: 'Per-app dedicated node bindings always keep priority over the primary Clash group.'
+  clashGroupsDedicatedPriorityNote: 'Per-app dedicated node bindings always keep priority over the primary Clash group.',
+  homeVpnAlreadyActive: 'A VPN is already active on this device. It may be an earlier LinkFlow connection the system has not released yet, or another VPN app. LinkFlow did not close it. Try again shortly, or disconnect that VPN first.',
+  homeVpnSystemError: 'The system VPN service reported an internal error (2200003). This code alone does not show the cause. Try connecting again; if it keeps happening, export diagnostics.'
 };
 
 export class LocaleManager {

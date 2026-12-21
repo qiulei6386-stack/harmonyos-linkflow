@@ -135,6 +135,19 @@ export class HomeRuntimePresenter {
       const texts: LocalizedStringsBundle = bundle();
       return HomeRuntimePresenter.set(texts.homeRecoveryExhausted, texts.homeRetryConnectAction, 'retry_connect', '', '');
     }
+    const systemCode: number = input.state === ConnectionState.FAILED
+      ? HomeRuntimePresenter.systemVpnErrorCode(input.errorCode)
+      : 0;
+    if (systemCode !== 0) {
+      // 2203002: the system already holds a VPN, an earlier session it has not released or another app's; which one
+      // cannot be known here, and nothing was closed. 2200003: an internal system error that alone proves neither a
+      // leftover session nor missing IPv6 support. Plain words in the UI language; the raw reason stays in the log.
+      const texts: LocalizedStringsBundle = bundle();
+      return HomeRuntimePresenter.set(
+        systemCode === 2203002 ? texts.homeVpnAlreadyActive : texts.homeVpnSystemError,
+        texts.homeRetryConnectAction, 'retry_connect', '', ''
+      );
+    }
     if (input.state === ConnectionState.FAILED && input.errorMessage.length > 0) {
       return HomeRuntimePresenter.set(input.errorMessage, '重新连接', 'retry_connect', '', '');
     }
@@ -147,6 +160,15 @@ export class HomeRuntimePresenter {
       return HomeRuntimePresenter.directive('clear', '', false, '', '', '', '');
     }
     return HomeRuntimePresenter.directive('keep', '', false, '', '', '', '');
+  }
+
+  /**
+   * The system VPN error behind a failed start, from the controller's code (`VPN_<code>` when the extension named no
+   * core error), or 0. Only the two codes with their own wording are recognized.
+   */
+  public static systemVpnErrorCode(errorCode: string): number {
+    const match: RegExpExecArray | null = /^(?:VPN_)?(2203002|2200003)$/.exec(errorCode.trim());
+    return match !== null ? Number(match[1]) : 0;
   }
 
   private static set(

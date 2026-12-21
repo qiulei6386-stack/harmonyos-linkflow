@@ -49,6 +49,12 @@ registerHooks({
         function extract(file, names) {`);
       source = inject(source, '...Object.keys(models)', '...Object.keys(deps)');
       source = inject(source, '...Object.values(models)', '...Object.values(deps)');
+      source = inject(source, "'getBridge', 'readSnapshot',", "'getBridge', 'invalidateOsVpnCheckCache', 'readSnapshot',");
+      // The live fixture now needs the same extension to respond to the UI.
+      // All stale fixtures stay silent. Silent recent records are covered in p0.
+      source = inject(source, 'maybeRequestMetricsSync: noop', `maybeRequestMetricsSync() {
+        if (scenario === 'recent-start-vpn-visible') ext.updatedAtMs = Date.now()
+      }`);
       source = inject(source, "['sendRuntimeCommand']", "['ensureUiInstanceId', 'sendRuntimeCommandDetailed', 'sendRuntimeCommand']");
       source = inject(source, "['handleUiRuntimeCommand']", `[
         'handleUiRuntimeCommand', 'handleCriticalCommandQueue', 'processSingleUiRuntimeCommand',

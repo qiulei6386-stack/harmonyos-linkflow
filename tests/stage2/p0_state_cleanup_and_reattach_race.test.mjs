@@ -574,6 +574,7 @@ describe('P0 #1: Reattach Race, Foreground Re-check, Incomplete OS Query, Idle H
 
     // Establish initial live DroiTong session
     h.controller.reattachFromRuntimeIfActive();
+    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() }); // live extension answers after the baseline
     await h.service.refreshSnapshotWithSystemCheck();
     assert.equal(h.controller.syncStateFromRuntime().state, 'CONNECTED');
     assert.equal(h.controller.getScopeSyncStatus(draft, false).hasReceipt, true);
@@ -890,6 +891,7 @@ describe('P0 #2: Complete Idempotent Stop & Stale State Residue Cleanup Across A
 
     // Establish active verified session
     h.controller.reattachFromRuntimeIfActive();
+    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() }); // live extension answers after the baseline
     await h.service.refreshSnapshotWithSystemCheck();
     assert.equal(h.controller.syncStateFromRuntime().state, 'CONNECTED');
     assert.ok(h.telemetry.getSnapshot(Date.now()).continuousTunnelUptimeMs > 0);
@@ -932,6 +934,7 @@ describe('P0 #2: Complete Idempotent Stop & Stale State Residue Cleanup Across A
 
     // Establish live session
     h.controller.reattachFromRuntimeIfActive();
+    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() }); // live extension answers after the baseline
     await h.service.refreshSnapshotWithSystemCheck();
     assert.equal(h.controller.syncStateFromRuntime().state, 'CONNECTED');
 
@@ -1300,4 +1303,222 @@ describe('P1: Smart Split-Tunnel Full Matrix (157 Presets, Hosts, Browser/QQ/WeC
       }
     }
   });
+});
+
+describe('Foreground VPN ownership after abrupt extension exit without STOP', () => {
+  const awake = { isScreenActive: true, powerMode: 600, thermalLevel: 0 };
+  const off = { ...awake, isScreenActive: false };
+
+  async function connectedBeforeSleep(wakeOs, ageMs = 5000) {
+    const h = createIntegratedHarness({ ageMs: ageMs + 500,
+      osCheckFn: n => n === 1 ? 'VPN_STILL_ACTIVE' : wakeOs });
+    const c = h.controller;
+    // Use real SYNC_METRICS throttling when asserting command counts.
+    c.maybeRequestMetricsSync = extractMethods('core/ConnectionController.ets',
+      ['maybeRequestMetricsSync'], {}).prototype.maybeRequestMetricsSync;
+    c.reattachFromRuntimeIfActive();
+    const stamp = Date.now() - ageMs;
+    h.setExt({ ...h.getExt(), updatedAtMs: stamp,
+      coreMetrics: { ...h.getExt().coreMetrics, sampledAtMs: stamp } });
+    await h.service.refreshSnapshotWithSystemCheck();
+    assert.equal(c.syncStateFromRuntime().state, 'CONNECTED');
+    assert.equal(c.activeScopeTracker.getReceipt().active, true);
+    c.onPowerSampled(off, true);
+    c.onVisibilityChanged(false, off);
+    const seq = c.cmdSeq;
+    await h.clock.advanceBy(ageMs);
+    c.onPowerSampled(awake, false);
+    assert.equal(c.cmdSeq, seq);
+    assert.equal(h.getOsCalls(), 1);
+    assert.equal(h.clock.activeCount(), 0);
+    assert.equal(h.getUi().desiredAction, 'START');
+    assert.equal(h.getExt().lifecycleState, 'ACTIVE');
+    assert.equal(h.getExt().connectionStateMirror, 'CONNECTED');
+    c.onVisibilityChanged(true, awake);
+    assert.equal(c.beginForegroundReverificationIfStale(), true);
+    c.reattachFromRuntimeIfActive();
+    c.syncStateFromRuntime();
+    assert.equal(c.cmdSeq, seq + 1);
+    assert.equal(c.isReattachVerificationPending(), true);
+    assert.equal(c.activeScopeTracker.getReceipt().active, false);
+    return h;
+  }
+
+  for (const status of ['VPN_STILL_ACTIVE', 'UNAVAILABLE']) {
+    it('5s-old record, silent extension, ' + status + ' never restores the receipt', async () => {
+      const h = await connectedBeforeSleep(status);
+      const c = h.controller;
+      await h.service.refreshSnapshotWithSystemCheck();
+      const seq = c.cmdSeq;
+      for (let i = 0; i < 8; i++) {
+        c.beginForegroundReverificationIfStale();
+        c.syncStateFromRuntime();
+      }
+      assert.equal(c.cmdSeq, seq);
+      assert.equal(c.isReattachVerificationPending(), true);
+      assert.equal(c.activeScopeTracker.getReceipt().active, false);
+      await h.clock.advanceBy(14000);
+      assert.equal(c.stateMachine.getState(), 'ACTION_REQUIRED');
+      assert.equal(c.getReattachTimeoutReasonCode(), status === 'VPN_STILL_ACTIVE'
+        ? 'ERR_REATTACH_OTHER_VPN_OR_NO_REPLY' : 'ERR_REATTACH_OS_UNAVAILABLE');
+      assert.equal(h.clock.activeCount(), 0);
+      assert.equal(h.getConfigCleared(), 0);
+      assert.equal(h.getUi().desiredAction, 'START');
+      assert.equal(h.getExt().lifecycleState, 'ACTIVE');
+      assert.equal(c.reconnectPolicy.isUserDesiringConnected(), false);
+    });
+  }
+
+  it('125s asleep, no STOP, NO_VPN settles once and never relaunches', async () => {
+    const h = await connectedBeforeSleep('NO_VPN', 125000);
+    await h.service.refreshSnapshotWithSystemCheck();
+    assert.equal(h.controller.syncStateFromRuntime().state, 'DISCONNECTED');
+    assert.equal(h.getUi().desiredAction, 'NONE');
+    assert.equal(h.getExt().tunFd, -1);
+    assert.equal(h.getExt().lifecycleState, 'DESTROYED');
+    assert.equal(h.getHistoryEnds(), 1);
+    assert.equal(h.controller.reconnectPolicy.isUserDesiringConnected(), false);
+    assert.equal(h.clock.activeCount(), 0);
+  });
+
+  it('same-session post-wake response settles once without a second metrics request', async () => {
+    const h = await connectedBeforeSleep('VPN_STILL_ACTIVE');
+    const c = h.controller;
+    const seq = c.cmdSeq;
+    await h.service.refreshSnapshotWithSystemCheck();
+    c.syncStateFromRuntime();
+    assert.equal(c.isReattachVerificationPending(), true);
+    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
+    assert.equal(c.syncStateFromRuntime().state, 'CONNECTED');
+    assert.equal(c.isReattachVerificationPending(), false);
+    assert.equal(c.activeScopeTracker.getReceipt().active, true);
+    assert.equal(h.clock.activeCount(), 0);
+    assert.equal(c.cmdSeq, seq);
+    assert.equal(h.getConfigCleared(), 0);
+  });
+
+  it('a reply before the second wake cannot satisfy its new check', async () => {
+    const h = await connectedBeforeSleep('VPN_STILL_ACTIVE');
+    const c = h.controller;
+    c.onPowerSampled(off, true);
+    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() - 250 });
+    assert.equal(h.clock.activeCount(), 0);
+    c.onPowerSampled(awake, true);
+    await h.service.refreshSnapshotWithSystemCheck();
+    c.syncStateFromRuntime();
+    assert.equal(c.isReattachVerificationPending(), true);
+    assert.equal(c.activeScopeTracker.getReceipt().active, false);
+    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
+    assert.equal(c.syncStateFromRuntime().state, 'CONNECTED');
+    assert.equal(c.isReattachVerificationPending(), false);
+    assert.equal(h.clock.activeCount(), 0);
+  });
+
+  it('a network loss during sleep cannot promote a silent ACTIVE snapshot from RETRYING', async () => {
+    const h = await connectedBeforeSleep('VPN_STILL_ACTIVE');
+    const c = h.controller;
+    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() - 1000 });
+    await h.service.refreshSnapshotWithSystemCheck();
+    assert.equal(c.syncStateFromRuntime().state, 'CONNECTED');
+    c.onVisibilityChanged(false, off);
+    assert.equal(c.stateMachine.enterRetrying(c.activeCtrlGeneration, 'offline', 'NETWORK_LOST', 'offline', Date.now()), true);
+    h.service.checkSystemVpnActive = async () => 'UNAVAILABLE';
+    c.onVisibilityChanged(true, awake);
+    c.beginForegroundReverificationIfStale();
+    c.reattachFromRuntimeIfActive();
+    await h.service.refreshSnapshotWithSystemCheck();
+    assert.equal(c.syncStateFromRuntime().state, 'RETRYING');
+    assert.equal(c.isReattachVerificationPending(), true);
+    assert.equal(c.activeScopeTracker.getReceipt().active, false);
+    h.service.checkSystemVpnActive = async () => 'VPN_STILL_ACTIVE';
+    await h.service.refreshSnapshotWithSystemCheck();
+    assert.equal(c.syncStateFromRuntime().state, 'RETRYING');
+    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
+    assert.equal(c.syncStateFromRuntime().state, 'CONNECTED');
+    assert.equal(c.activeScopeTracker.getReceipt().active, true);
+    assert.equal(h.clock.activeCount(), 0);
+    assert.equal(h.getConfigCleared(), 0);
+  });
+
+  it('second wake never reuses the previous pending NO_VPN against a newer extension baseline', async () => {
+    const gate = Promise.withResolvers();
+    const h = await connectedBeforeSleep('VPN_STILL_ACTIVE');
+    const c = h.controller;
+    let checks = 0;
+    h.service.checkSystemVpnActive = async () => ++checks === 1 ? gate.promise : 'VPN_STILL_ACTIVE';
+    const oldCheck = h.service.refreshSnapshotWithSystemCheck();
+    c.onVisibilityChanged(false, off);
+    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() - 250 });
+    c.onVisibilityChanged(true, awake);
+    c.beginForegroundReverificationIfStale();
+    c.reattachFromRuntimeIfActive();
+    await h.clock.advanceBy(1500); // first foreground tick while the earlier UI query is pending
+    gate.resolve('NO_VPN');
+    await oldCheck;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.getExt().lifecycleState, 'ACTIVE');
+    assert.equal(h.getUi().desiredAction, 'START');
+    assert.equal(h.getConfigCleared(), 0);
+    assert.equal(checks, 2);
+    assert.equal(c.isReattachVerificationPending(), true);
+    assert.equal(c.activeScopeTracker.getReceipt().active, false);
+    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
+    assert.equal(c.syncStateFromRuntime().state, 'CONNECTED');
+    assert.equal(c.isReattachVerificationPending(), false);
+    assert.equal(h.clock.activeCount(), 0);
+  });
+
+  it('a foreground cache reset preserves an outstanding STOP check', async () => {
+    const gate = Promise.withResolvers();
+    const h = createIntegratedHarness({ desiredAction: 'STOP', uiPhase: 'STOPPING',
+      osCheckFn: () => gate.promise });
+    const first = h.service.refreshSnapshotWithSystemCheck();
+    h.service.invalidateOsVpnCheckCache(h.getExt());
+    const second = h.service.refreshSnapshotWithSystemCheck();
+    gate.resolve('NO_VPN');
+    await Promise.all([first, second]);
+    assert.equal(h.getOsCalls(), 1);
+    assert.equal(h.getUi().phase, 'IDLE');
+    assert.equal(h.getExt().lifecycleState, 'DESTROYED');
+  });
+
+  it('retrying during a live L3 rebuild or a controlled STOP does not open another ownership check', async () => {
+    const h = await connectedBeforeSleep('VPN_STILL_ACTIVE');
+    const c = h.controller;
+    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
+    await h.service.refreshSnapshotWithSystemCheck();
+    assert.equal(c.syncStateFromRuntime().state, 'CONNECTED');
+    c.onVisibilityChanged(false, off);
+    c.stateMachine.enterRetrying(c.activeCtrlGeneration, 'rebuilding', '', '', Date.now());
+    const seq = c.cmdSeq;
+    const ext = h.getExt();
+    h.setExt({ ...ext, rebuildMarker: { generation: ext.generation, operationId: 1,
+      startedAtMs: Date.now() - 1000, deadlineAtMs: Date.now() + 30000 } });
+    c.onVisibilityChanged(true, awake);
+    assert.equal(c.beginForegroundReverificationIfStale(), false);
+    h.setExt(ext);
+    h.setUi({ ...h.getUi(), desiredAction: 'STOP', phase: 'STOPPING' });
+    assert.equal(c.beginForegroundReverificationIfStale(), false);
+    assert.equal(c.cmdSeq, seq);
+    assert.equal(h.clock.activeCount(), 0);
+    assert.equal(h.getConfigCleared(), 0);
+  });
+
+  for (const mode of ['manual', 'cold']) {
+    it(mode + ' verification rejects a recent orphaned record even with another VPN', async () => {
+      const h = createIntegratedHarness({ ageMs: 5000 });
+      if (mode === 'manual') {
+        await h.controller.triggerManualReverifyNow();
+      } else {
+        h.controller.reattachFromRuntimeIfActive();
+        await h.service.refreshSnapshotWithSystemCheck();
+        h.controller.syncStateFromRuntime();
+      }
+      assert.equal(h.controller.isReattachVerificationPending(), true);
+      assert.equal(h.controller.activeScopeTracker.getReceipt().active, false);
+      await h.clock.advanceBy(14000);
+      assert.equal(h.controller.stateMachine.getState(), 'ACTION_REQUIRED');
+      assert.equal(h.clock.activeCount(), 0);
+    });
+  }
 });

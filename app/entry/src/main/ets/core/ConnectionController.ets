@@ -62,6 +62,7 @@ import type {
   DnsPolicyConfig,
   ExtraOutboundProfileEntry,
   Ipv6SessionPlan,
+  MiniBoxCandidateScope,
   MiniBoxRunPlan,
   PowerProfileMode,
   TunRuntimeConfig
@@ -251,6 +252,7 @@ export class ConnectionController {
   private reattachVerificationTimedOut: boolean = false;
   private reattachTimeoutReasonCode: string = '';
   private reattachBaselineExtUpdatedAtMs: number = 0;
+  private reattachBaselineGeneration: number = 0;
   private reattachVerificationNote: string = '';
   private lastSyncCmdMs: number = 0;
   private displayLocale: 'zh-Hans' | 'zh-Hant' | 'en' = 'zh-Hans';
@@ -423,56 +425,52 @@ export class ConnectionController {
   }
 
   /**
-   * When UI returns from background or screen-off while holding a previously connected session,
-   * if the extension snapshot is stale (>15s), enter non-destructive verification ("正在核对连接"),
-   * invalidate any stale cached OS VPN result, send a SYNC_METRICS probe, and arm bounded recheck.
+   * Called on foreground/wake edges only. Even a recent snapshot can outlive its VPN.
+   * Reuse a running check, but take a new baseline when resuming a paused check.
    */
-  public beginForegroundReverificationIfStale(maxFreshAgeMs: number = 15000): boolean {
-    if (!this.activeStage2Mode) {
+  public beginForegroundReverificationIfStale(): boolean {
+    if (this.disposed || !this.uiVisible || !this.isScreenActive || !this.activeStage2Mode) {
       return false;
     }
-    if (this.reattachVerificationPending) {
-      if (
-        this.uiVisible &&
-        this.isScreenActive &&
-        this.reattachVerifier !== undefined &&
-        this.reattachVerifier !== null &&
-        !this.reattachVerifier.isPending() &&
-        typeof this.armBoundedReattachVerifierIfNeeded === 'function'
-      ) {
-        this.armBoundedReattachVerifierIfNeeded();
-      }
+    if (this.reattachVerificationPending && this.reattachVerifier?.isPending()) {
       return true;
     }
-    const curState: ConnectionState = this.stateMachine.getSnapshot().state;
-    if (curState !== ConnectionState.CONNECTED) {
+    const state: ConnectionState = this.stateMachine.getSnapshot().state;
+    if (!this.reattachVerificationPending && state !== ConnectionState.CONNECTED && state !== ConnectionState.RETRYING) {
       return false;
     }
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
-    const now: number = Date.now();
-    const isFresh: boolean = extSnap.extensionAlive &&
-      extSnap.coreRunning === true &&
-      extSnap.tunFd >= 0 &&
-      ((extSnap.updatedAtMs > 0 && now >= extSnap.updatedAtMs && (now - extSnap.updatedAtMs) <= maxFreshAgeMs) ||
-        (extSnap.coreMetrics !== undefined &&
-          extSnap.coreMetrics.sampledAtMs > 0 &&
-          now >= extSnap.coreMetrics.sampledAtMs &&
-          (now - extSnap.coreMetrics.sampledAtMs) <= maxFreshAgeMs));
-    if (isFresh) {
-      return false;
+    if (!this.reattachVerificationPending && state === ConnectionState.RETRYING) {
+      // A physical handoff can put an established session into RETRYING while disk still
+      // says ACTIVE. Only recheck a record that could promote this same session. Leave
+      // offline startup, a controlled STOP and the extension's L3 window untouched.
+      if (!this.sessionEstablishedInCurrentCtrlGen || this.manuallyStoppedOrRevoked ||
+        extSnap.generation !== this.activeExtensionGeneration || extSnap.requestId !== this.activeRequestId ||
+        extSnap.lifecycleState !== ExtensionLifecycleState.ACTIVE || !extSnap.extensionAlive ||
+        !extSnap.coreRunning || !extSnap.dataPlaneAttached || extSnap.tunFd < 0 ||
+        extSnap.connectionStateMirror !== ConnectionState.CONNECTED ||
+        VpnStateReconciler.isSameGenerationRebuildInFlight(extSnap, Date.now())) {
+        return false;
+      }
+      const ui: UiVpnControlState = this.probeService.getBridge().loadUiControlState();
+      if (ui.desiredAction !== DesiredVpnAction.START || ui.generation !== extSnap.generation ||
+        ui.requestId !== extSnap.requestId) {
+        return false;
+      }
     }
     this.reattachVerificationPending = true;
     this.reattachVerificationTimedOut = false;
     this.reattachTimeoutReasonCode = '';
     this.reattachBaselineExtUpdatedAtMs = extSnap.updatedAtMs;
+    this.reattachBaselineGeneration = extSnap.generation;
     this.reattachVerificationNote = '正在核对后台连接状态…';
     if (typeof this.probeService.invalidateOsVpnCheckCache === 'function') {
-      this.probeService.invalidateOsVpnCheckCache();
+      this.probeService.invalidateOsVpnCheckCache(extSnap);
     }
     if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
       this.activeScopeTracker.clear();
     }
-    this.lastSyncCmdMs = 0;
+    this.lastSyncCmdMs = Date.now();
     this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
     if (typeof this.armBoundedReattachVerifierIfNeeded === 'function') {
       this.armBoundedReattachVerifierIfNeeded();
@@ -1214,6 +1212,26 @@ export class ConnectionController {
   }
 
   /**
+   * What a node selection may know about every candidate before reading or port-testing any of them, from the
+   * same selection and rule pack previewMiniBoxRun plans each candidate with (ProfileConfigManager
+   * .miniBoxCandidateScope: the nodes the service assignments really need, and the exit limit). Not known, so
+   * nothing is left out, when the split is not confirmed or its assignments do not match what was saved: every
+   * candidate's own check then refuses with that reason. Reads no node, opens nothing, pins no rule files.
+   */
+  public previewMiniBoxCandidateScope(splitResolution: EffectiveSplitResolution, forRunningSession: boolean): MiniBoxCandidateScope {
+    if (!splitResolution.valid || splitResolution.requiresScopeConfirmation) {
+      return ProfileConfigManager.miniBoxCandidateScope(undefined, undefined);
+    }
+    const selection: SmartRoutingSelection = this.buildSmartRoutingSelection(splitResolution, false);
+    if (!this.bindingsMatch(selection, splitResolution.rawServiceNodeBindingKeys ?? [])) {
+      return ProfileConfigManager.miniBoxCandidateScope(undefined, undefined);
+    }
+    const kept: SessionRuleSource | null = this.sessionRuleSource;
+    const source: SessionRuleSource = forRunningSession && kept !== null ? kept : this.currentRuleSource(false);
+    return ProfileConfigManager.miniBoxCandidateScope(selection, source.serviceGroups);
+  }
+
+  /**
    * True while this session, its automatic recovery or a confirmed rebuild may still read the rule files it
    * started with: the extension restarts its core from the same document. Replacing the rule pack waits.
    */
@@ -1257,6 +1275,7 @@ export class ConnectionController {
       this.reattachVerificationTimedOut = false;
       this.reattachTimeoutReasonCode = '';
       this.reattachBaselineExtUpdatedAtMs = extSnap.updatedAtMs;
+      this.reattachBaselineGeneration = extSnap.generation;
       this.reattachVerificationNote = '正在核对系统连接状态…';
       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
         this.activeScopeTracker.clear();
@@ -1268,8 +1287,8 @@ export class ConnectionController {
       );
       this.activeCtrlGeneration = gen;
       this.reconnectPolicy.onUserStartRequested();
-      // Only promote to CONNECTED if OS VPN active check ALREADY succeeded AND snapshot is fresh;
-      // otherwise stay in CONNECTING ("正在核对连接"), send SYNC_METRICS, and arm bounded recheck.
+      // Reattach requires an OS check and a new same-session extension snapshot.
+      this.probeService.invalidateOsVpnCheckCache(extSnap);
       this.reconcileIntoStateMachine(vpnSnap, extSnap);
       if (this.reattachVerificationPending) {
         this.maybeRequestMetricsSync();
@@ -1369,7 +1388,7 @@ export class ConnectionController {
     this.reattachVerificationTimedOut = false;
     this.reattachTimeoutReasonCode = '';
     if (typeof this.probeService.invalidateOsVpnCheckCache === 'function') {
-      this.probeService.invalidateOsVpnCheckCache();
+      this.probeService.invalidateOsVpnCheckCache(extSnap);
     }
     if (matchesStart && extSnap.extensionAlive && extSnap.coreRunning === true && extSnap.tunFd >= 0 && extSnap.dataPlaneAttached) {
       this.reattachVerifier.cancel();
@@ -1378,6 +1397,7 @@ export class ConnectionController {
       this.activeRequestId = extSnap.requestId;
       this.reattachVerificationPending = true;
       this.reattachBaselineExtUpdatedAtMs = extSnap.updatedAtMs;
+      this.reattachBaselineGeneration = extSnap.generation;
       this.reattachVerificationNote = '正在重新核对系统连接状态…';
       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
         this.activeScopeTracker.clear();
@@ -2578,8 +2598,8 @@ export class ConnectionController {
           }
         });
       }
-      if (this.reattachVerificationPending && this.isScreenActive && typeof this.armBoundedReattachVerifierIfNeeded === 'function') {
-        this.armBoundedReattachVerifierIfNeeded();
+      if (this.reattachVerificationPending && this.isScreenActive) {
+        this.beginForegroundReverificationIfStale();
       }
     } else {
       // Stop bounded foreground recheck timer immediately on hide/screen-off (ZERO background polling!).
@@ -2614,13 +2634,7 @@ export class ConnectionController {
     }
     this.telemetry.updatePowerSnapshot(powerSnap);
     if (!wasScreenActive && powerSnap.isScreenActive && isUiVisible) {
-      if (this.reattachVerificationPending) {
-        if (typeof this.armBoundedReattachVerifierIfNeeded === 'function') {
-          this.armBoundedReattachVerifierIfNeeded();
-        }
-      } else if (typeof this.beginForegroundReverificationIfStale === 'function') {
-        this.beginForegroundReverificationIfStale();
-      }
+      this.beginForegroundReverificationIfStale();
     }
     return this.evaluateAndNotifyPowerPolicy(this.lastSystemPowerMode);
   }
@@ -4816,21 +4830,14 @@ export class ConnectionController {
     ) {
       if (verifyingReattach) {
         const osConfirmedActive: boolean = vpnSnap.osVpnCheck === SystemVpnActiveCheck.VPN_STILL_ACTIVE;
-        const baseTs: number = this.reattachBaselineExtUpdatedAtMs !== undefined ? this.reattachBaselineExtUpdatedAtMs : 0;
-        const extMatchesGen: boolean = this.activeExtensionGeneration <= 0 || extSnap.generation >= this.activeExtensionGeneration;
-        const extMatchesReq: boolean = this.activeRequestId.length === 0 ||
-          extSnap.requestId.length === 0 ||
-          extSnap.requestId === this.activeRequestId;
-        const extFreshOrResponded: boolean =
-          extMatchesGen &&
-          extMatchesReq &&
-          ((baseTs > 0 && extSnap.updatedAtMs > baseTs) ||
-            (extSnap.updatedAtMs > 0 && now >= extSnap.updatedAtMs && (now - extSnap.updatedAtMs) <= 15000) ||
-            (extSnap.coreMetrics !== undefined &&
-              extSnap.coreMetrics.sampledAtMs > 0 &&
-              now >= extSnap.coreMetrics.sampledAtMs &&
-              (now - extSnap.coreMetrics.sampledAtMs) <= 15000));
-        if (!osConfirmedActive || !extFreshOrResponded) {
+        // OS presence alone does not identify the VPN owner. A pre-wake sample, even if
+        // only a few milliseconds old, cannot stand in for a new LinkFlow response.
+        const hasResponse: boolean = !differentOwner && extSnap.extensionAlive &&
+          extSnap.generation === this.reattachBaselineGeneration &&
+          extSnap.generation === this.activeExtensionGeneration &&
+          extSnap.requestId === this.activeRequestId &&
+          extSnap.updatedAtMs > this.reattachBaselineExtUpdatedAtMs;
+        if (!osConfirmedActive || !hasResponse) {
           // Unknown OS state or uncorroborated VPN (could belong to another VPN app):
           // NEVER report CONNECTED and NEVER emit an active split-tunnel receipt.
           this.reattachVerificationNote = osConfirmedActive
@@ -5062,6 +5069,7 @@ export class ConnectionController {
       this.disposed ||
       !this.reattachVerificationPending ||
       !this.uiVisible ||
+      !this.isScreenActive ||
       this.reattachVerifier === undefined ||
       this.reattachVerifier === null ||
       this.reattachVerifier.isPending()
@@ -5106,6 +5114,7 @@ export class ConnectionController {
       };
     }
 
+    this.lastSyncCmdMs = Date.now();
     this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
     const refreshed: VpnProbeSnapshot = await this.probeService.refreshSnapshotWithSystemCheck();
 
@@ -5126,11 +5135,8 @@ export class ConnectionController {
 
     const snap: ConnectionStateSnapshot = this.syncStateFromRuntime();
     const extAfter: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
-    const baseTs: number = this.reattachBaselineExtUpdatedAtMs;
-    const now: number = Date.now();
-    const hasExtResp: boolean =
-      (baseTs > 0 && extAfter.updatedAtMs > baseTs) ||
-      (extAfter.updatedAtMs > 0 && now >= extAfter.updatedAtMs && (now - extAfter.updatedAtMs) <= 15000);
+    const hasExtResp: boolean = extAfter.extensionAlive && extAfter.generation === expectedExtGen &&
+      extAfter.requestId === expectedReqId && extAfter.updatedAtMs > this.reattachBaselineExtUpdatedAtMs;
 
     if (!this.reattachVerificationPending) {
       if (snap.state === ConnectionState.CONNECTED) {

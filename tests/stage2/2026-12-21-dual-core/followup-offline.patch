@@ -1,0 +1,1274 @@
+diff --git a/app/entry/src/main/ets/common/ProbeBridge.ets b/app/entry/src/main/ets/common/ProbeBridge.ets
+index ecb182ebbd1031844d708bfce56e9a4a1087f158..c08c8bf4ed1d97bdd6a10a63f353a9557344c7dd 100644
+--- a/app/entry/src/main/ets/common/ProbeBridge.ets
++++ b/app/entry/src/main/ets/common/ProbeBridge.ets
+@@ -530,7 +530,16 @@ export class ProbeBridge {
+     if (!this.logBuffer.shouldWriteSnapshot('ui_control', sig)) {
+       return true;
+     }
+-    return this.writeAtomicText(this.getUiControlPath(), JSON.stringify(state));
++    // shouldWriteSnapshot reserves the signature before serialization and I/O.
++    let written: boolean = false;
++    try {
++      written = this.writeAtomicText(this.getUiControlPath(), JSON.stringify(state));
++      return written;
++    } finally {
++      if (!written) {
++        this.logBuffer.invalidateSnapshotKey('ui_control');
++      }
++    }
+   }
+ 
+   public loadUiControlState(): UiVpnControlState {
+@@ -594,7 +603,16 @@ export class ProbeBridge {
+     if (!this.logBuffer.shouldWriteSnapshot('ext_snapshot', sig)) {
+       return true;
+     }
+-    return this.writeAtomicText(this.getExtensionSnapshotPath(), JSON.stringify(snapshot));
++    // Leave retry to the next ordinary event, including one with the same signature.
++    let written: boolean = false;
++    try {
++      written = this.writeAtomicText(this.getExtensionSnapshotPath(), JSON.stringify(snapshot));
++      return written;
++    } finally {
++      if (!written) {
++        this.logBuffer.invalidateSnapshotKey('ext_snapshot');
++      }
++    }
+   }
+ 
+   public loadExtensionSnapshot(): ExtensionRuntimeSnapshot {
+diff --git a/app/entry/src/main/ets/common/SystemDiagnosticsParser.ets b/app/entry/src/main/ets/common/SystemDiagnosticsParser.ets
+index a34ce4f2437f947e14323feb4b837429f700d698..823a259cf10db142c3e2a0e013bfed19fd995f21 100644
+--- a/app/entry/src/main/ets/common/SystemDiagnosticsParser.ets
++++ b/app/entry/src/main/ets/common/SystemDiagnosticsParser.ets
+@@ -1,6 +1,11 @@
+ import { Sanitizer } from './Sanitizer';
+ 
++interface TerminatedProcessDetail {
++  process_name?: string;
++}
++
+ export interface SafeAppEventParamView {
++  last_exit_detail_info?: string | TerminatedProcessDetail;
+   time?: number | string;
+   reason?: string;
+   foreground?: boolean;
+@@ -134,10 +139,32 @@ export class SystemDiagnosticsParser {
+     }
+   }
+ 
++  // API 26 APP_KILLED may arrive on a later launch. Retain only the
++  // role of an exact match, never the OS detail, process name or PID.
++  private static exitRole(raw: string | TerminatedProcessDetail | undefined, bundle: string): string {
++    if (!bundle || !raw) {
++      return 'unknown';
++    }
++    try {
++      if (typeof raw === 'string' && raw.length > 4096) {
++        return 'unknown';
++      }
++      const data: TerminatedProcessDetail = typeof raw === 'string' ?
++        JSON.parse(raw) as TerminatedProcessDetail : raw;
++      if (data?.process_name === bundle + ':vpn') {
++        return 'vpn';
++      }
++      return data?.process_name === bundle ? 'ui' : 'unknown';
++    } catch (_err) {
++      return 'unknown';
++    }
++  }
++
+   public static parseAppEvent(
+     eventName: string,
+     rawParamsJson: string,
+-    receivedAtMs: number
++    receivedAtMs: number,
++    ownBundle: string = ''
+   ): ParsedSystemDiagnosticEvent {
+     const safeName: string = Sanitizer.redactText(eventName.trim());
+     try {
+@@ -154,6 +181,9 @@ export class SystemDiagnosticsParser {
+       if (delayMs >= 0) {
+         parts.push(`delayMs=${delayMs}`);
+       }
++      if (safeName === 'APP_KILLED') {
++        parts.push('processRole=' + SystemDiagnosticsParser.exitRole(parsed.last_exit_detail_info, ownBundle));
++      }
+       SystemDiagnosticsParser.appendSafeField(parts, 'reason', parsed.reason);
+       SystemDiagnosticsParser.appendSafeField(parts, 'foreground', parsed.foreground);
+       SystemDiagnosticsParser.appendSafeField(parts, 'bundle_version', parsed.bundle_version);
+diff --git a/app/entry/src/main/ets/core/ConnectionController.ets b/app/entry/src/main/ets/core/ConnectionController.ets
+index 7cf67f691907676cbde6b9a6b52405160121dcaa..80a00c51134072fbe346322db58ba9302724f6d1 100644
+--- a/app/entry/src/main/ets/core/ConnectionController.ets
++++ b/app/entry/src/main/ets/core/ConnectionController.ets
+@@ -252,6 +252,7 @@ export class ConnectionController {
+   private reattachVerificationTimedOut: boolean = false;
+   private reattachTimeoutReasonCode: string = '';
+   private reattachBaselineExtUpdatedAtMs: number = 0;
++  private reattachBaselineGeneration: number = 0;
+   private reattachVerificationNote: string = '';
+   private lastSyncCmdMs: number = 0;
+   private displayLocale: 'zh-Hans' | 'zh-Hant' | 'en' = 'zh-Hans';
+@@ -424,56 +425,52 @@ export class ConnectionController {
+   }
+ 
+   /**
+-   * When UI returns from background or screen-off while holding a previously connected session,
+-   * if the extension snapshot is stale (>15s), enter non-destructive verification ("正在核对连接"),
+-   * invalidate any stale cached OS VPN result, send a SYNC_METRICS probe, and arm bounded recheck.
++   * Called on foreground/wake edges only. Even a recent snapshot can outlive its VPN.
++   * Reuse a running check, but take a new baseline when resuming a paused check.
+    */
+-  public beginForegroundReverificationIfStale(maxFreshAgeMs: number = 15000): boolean {
+-    if (!this.activeStage2Mode) {
++  public beginForegroundReverificationIfStale(): boolean {
++    if (this.disposed || !this.uiVisible || !this.isScreenActive || !this.activeStage2Mode) {
+       return false;
+     }
+-    if (this.reattachVerificationPending) {
+-      if (
+-        this.uiVisible &&
+-        this.isScreenActive &&
+-        this.reattachVerifier !== undefined &&
+-        this.reattachVerifier !== null &&
+-        !this.reattachVerifier.isPending() &&
+-        typeof this.armBoundedReattachVerifierIfNeeded === 'function'
+-      ) {
+-        this.armBoundedReattachVerifierIfNeeded();
+-      }
++    if (this.reattachVerificationPending && this.reattachVerifier?.isPending()) {
+       return true;
+     }
+-    const curState: ConnectionState = this.stateMachine.getSnapshot().state;
+-    if (curState !== ConnectionState.CONNECTED) {
++    const state: ConnectionState = this.stateMachine.getSnapshot().state;
++    if (!this.reattachVerificationPending && state !== ConnectionState.CONNECTED && state !== ConnectionState.RETRYING) {
+       return false;
+     }
+     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+-    const now: number = Date.now();
+-    const isFresh: boolean = extSnap.extensionAlive &&
+-      extSnap.coreRunning === true &&
+-      extSnap.tunFd >= 0 &&
+-      ((extSnap.updatedAtMs > 0 && now >= extSnap.updatedAtMs && (now - extSnap.updatedAtMs) <= maxFreshAgeMs) ||
+-        (extSnap.coreMetrics !== undefined &&
+-          extSnap.coreMetrics.sampledAtMs > 0 &&
+-          now >= extSnap.coreMetrics.sampledAtMs &&
+-          (now - extSnap.coreMetrics.sampledAtMs) <= maxFreshAgeMs));
+-    if (isFresh) {
+-      return false;
++    if (!this.reattachVerificationPending && state === ConnectionState.RETRYING) {
++      // A physical handoff can put an established session into RETRYING while disk still
++      // says ACTIVE. Only recheck a record that could promote this same session. Leave
++      // offline startup, a controlled STOP and the extension's L3 window untouched.
++      if (!this.sessionEstablishedInCurrentCtrlGen || this.manuallyStoppedOrRevoked ||
++        extSnap.generation !== this.activeExtensionGeneration || extSnap.requestId !== this.activeRequestId ||
++        extSnap.lifecycleState !== ExtensionLifecycleState.ACTIVE || !extSnap.extensionAlive ||
++        !extSnap.coreRunning || !extSnap.dataPlaneAttached || extSnap.tunFd < 0 ||
++        extSnap.connectionStateMirror !== ConnectionState.CONNECTED ||
++        VpnStateReconciler.isSameGenerationRebuildInFlight(extSnap, Date.now())) {
++        return false;
++      }
++      const ui: UiVpnControlState = this.probeService.getBridge().loadUiControlState();
++      if (ui.desiredAction !== DesiredVpnAction.START || ui.generation !== extSnap.generation ||
++        ui.requestId !== extSnap.requestId) {
++        return false;
++      }
+     }
+     this.reattachVerificationPending = true;
+     this.reattachVerificationTimedOut = false;
+     this.reattachTimeoutReasonCode = '';
+     this.reattachBaselineExtUpdatedAtMs = extSnap.updatedAtMs;
++    this.reattachBaselineGeneration = extSnap.generation;
+     this.reattachVerificationNote = '正在核对后台连接状态…';
+     if (typeof this.probeService.invalidateOsVpnCheckCache === 'function') {
+-      this.probeService.invalidateOsVpnCheckCache();
++      this.probeService.invalidateOsVpnCheckCache(extSnap);
+     }
+     if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+       this.activeScopeTracker.clear();
+     }
+-    this.lastSyncCmdMs = 0;
++    this.lastSyncCmdMs = Date.now();
+     this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
+     if (typeof this.armBoundedReattachVerifierIfNeeded === 'function') {
+       this.armBoundedReattachVerifierIfNeeded();
+@@ -1278,6 +1275,7 @@ export class ConnectionController {
+       this.reattachVerificationTimedOut = false;
+       this.reattachTimeoutReasonCode = '';
+       this.reattachBaselineExtUpdatedAtMs = extSnap.updatedAtMs;
++      this.reattachBaselineGeneration = extSnap.generation;
+       this.reattachVerificationNote = '正在核对系统连接状态…';
+       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+         this.activeScopeTracker.clear();
+@@ -1289,8 +1287,8 @@ export class ConnectionController {
+       );
+       this.activeCtrlGeneration = gen;
+       this.reconnectPolicy.onUserStartRequested();
+-      // Only promote to CONNECTED if OS VPN active check ALREADY succeeded AND snapshot is fresh;
+-      // otherwise stay in CONNECTING ("正在核对连接"), send SYNC_METRICS, and arm bounded recheck.
++      // Reattach requires an OS check and a new same-session extension snapshot.
++      this.probeService.invalidateOsVpnCheckCache(extSnap);
+       this.reconcileIntoStateMachine(vpnSnap, extSnap);
+       if (this.reattachVerificationPending) {
+         this.maybeRequestMetricsSync();
+@@ -1390,7 +1388,7 @@ export class ConnectionController {
+     this.reattachVerificationTimedOut = false;
+     this.reattachTimeoutReasonCode = '';
+     if (typeof this.probeService.invalidateOsVpnCheckCache === 'function') {
+-      this.probeService.invalidateOsVpnCheckCache();
++      this.probeService.invalidateOsVpnCheckCache(extSnap);
+     }
+     if (matchesStart && extSnap.extensionAlive && extSnap.coreRunning === true && extSnap.tunFd >= 0 && extSnap.dataPlaneAttached) {
+       this.reattachVerifier.cancel();
+@@ -1399,6 +1397,7 @@ export class ConnectionController {
+       this.activeRequestId = extSnap.requestId;
+       this.reattachVerificationPending = true;
+       this.reattachBaselineExtUpdatedAtMs = extSnap.updatedAtMs;
++      this.reattachBaselineGeneration = extSnap.generation;
+       this.reattachVerificationNote = '正在重新核对系统连接状态…';
+       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
+         this.activeScopeTracker.clear();
+@@ -2599,8 +2598,8 @@ export class ConnectionController {
+           }
+         });
+       }
+-      if (this.reattachVerificationPending && this.isScreenActive && typeof this.armBoundedReattachVerifierIfNeeded === 'function') {
+-        this.armBoundedReattachVerifierIfNeeded();
++      if (this.reattachVerificationPending && this.isScreenActive) {
++        this.beginForegroundReverificationIfStale();
+       }
+     } else {
+       // Stop bounded foreground recheck timer immediately on hide/screen-off (ZERO background polling!).
+@@ -2635,13 +2634,7 @@ export class ConnectionController {
+     }
+     this.telemetry.updatePowerSnapshot(powerSnap);
+     if (!wasScreenActive && powerSnap.isScreenActive && isUiVisible) {
+-      if (this.reattachVerificationPending) {
+-        if (typeof this.armBoundedReattachVerifierIfNeeded === 'function') {
+-          this.armBoundedReattachVerifierIfNeeded();
+-        }
+-      } else if (typeof this.beginForegroundReverificationIfStale === 'function') {
+-        this.beginForegroundReverificationIfStale();
+-      }
++      this.beginForegroundReverificationIfStale();
+     }
+     return this.evaluateAndNotifyPowerPolicy(this.lastSystemPowerMode);
+   }
+@@ -4837,21 +4830,14 @@ export class ConnectionController {
+     ) {
+       if (verifyingReattach) {
+         const osConfirmedActive: boolean = vpnSnap.osVpnCheck === SystemVpnActiveCheck.VPN_STILL_ACTIVE;
+-        const baseTs: number = this.reattachBaselineExtUpdatedAtMs !== undefined ? this.reattachBaselineExtUpdatedAtMs : 0;
+-        const extMatchesGen: boolean = this.activeExtensionGeneration <= 0 || extSnap.generation >= this.activeExtensionGeneration;
+-        const extMatchesReq: boolean = this.activeRequestId.length === 0 ||
+-          extSnap.requestId.length === 0 ||
+-          extSnap.requestId === this.activeRequestId;
+-        const extFreshOrResponded: boolean =
+-          extMatchesGen &&
+-          extMatchesReq &&
+-          ((baseTs > 0 && extSnap.updatedAtMs > baseTs) ||
+-            (extSnap.updatedAtMs > 0 && now >= extSnap.updatedAtMs && (now - extSnap.updatedAtMs) <= 15000) ||
+-            (extSnap.coreMetrics !== undefined &&
+-              extSnap.coreMetrics.sampledAtMs > 0 &&
+-              now >= extSnap.coreMetrics.sampledAtMs &&
+-              (now - extSnap.coreMetrics.sampledAtMs) <= 15000));
+-        if (!osConfirmedActive || !extFreshOrResponded) {
++        // OS presence alone does not identify the VPN owner. A pre-wake sample, even if
++        // only a few milliseconds old, cannot stand in for a new LinkFlow response.
++        const hasResponse: boolean = !differentOwner && extSnap.extensionAlive &&
++          extSnap.generation === this.reattachBaselineGeneration &&
++          extSnap.generation === this.activeExtensionGeneration &&
++          extSnap.requestId === this.activeRequestId &&
++          extSnap.updatedAtMs > this.reattachBaselineExtUpdatedAtMs;
++        if (!osConfirmedActive || !hasResponse) {
+           // Unknown OS state or uncorroborated VPN (could belong to another VPN app):
+           // NEVER report CONNECTED and NEVER emit an active split-tunnel receipt.
+           this.reattachVerificationNote = osConfirmedActive
+@@ -5083,6 +5069,7 @@ export class ConnectionController {
+       this.disposed ||
+       !this.reattachVerificationPending ||
+       !this.uiVisible ||
++      !this.isScreenActive ||
+       this.reattachVerifier === undefined ||
+       this.reattachVerifier === null ||
+       this.reattachVerifier.isPending()
+@@ -5127,6 +5114,7 @@ export class ConnectionController {
+       };
+     }
+ 
++    this.lastSyncCmdMs = Date.now();
+     this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
+     const refreshed: VpnProbeSnapshot = await this.probeService.refreshSnapshotWithSystemCheck();
+ 
+@@ -5147,11 +5135,8 @@ export class ConnectionController {
+ 
+     const snap: ConnectionStateSnapshot = this.syncStateFromRuntime();
+     const extAfter: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+-    const baseTs: number = this.reattachBaselineExtUpdatedAtMs;
+-    const now: number = Date.now();
+-    const hasExtResp: boolean =
+-      (baseTs > 0 && extAfter.updatedAtMs > baseTs) ||
+-      (extAfter.updatedAtMs > 0 && now >= extAfter.updatedAtMs && (now - extAfter.updatedAtMs) <= 15000);
++    const hasExtResp: boolean = extAfter.extensionAlive && extAfter.generation === expectedExtGen &&
++      extAfter.requestId === expectedReqId && extAfter.updatedAtMs > this.reattachBaselineExtUpdatedAtMs;
+ 
+     if (!this.reattachVerificationPending) {
+       if (snap.state === ConnectionState.CONNECTED) {
+diff --git a/app/entry/src/main/ets/entryability/EntryAbility.ets b/app/entry/src/main/ets/entryability/EntryAbility.ets
+index dc87e9e817104a56afd73917029c652feed213fc..bc3300fba2724860baa6936acb99c33c0ce0c296 100644
+--- a/app/entry/src/main/ets/entryability/EntryAbility.ets
++++ b/app/entry/src/main/ets/entryability/EntryAbility.ets
+@@ -458,7 +458,8 @@ export default class EntryAbility extends UIAbility {
+               const parsed: ParsedSystemDiagnosticEvent = SystemDiagnosticsParser.parseAppEvent(
+                 info.name,
+                 rawJson,
+-                receivedAtMs
++                receivedAtMs,
++                this.context.abilityInfo.bundleName
+               );
+               this.sysEventSeq += 1;
+               const event: ProbeEvent = {
+diff --git a/app/entry/src/main/ets/services/SystemProbeService.ets b/app/entry/src/main/ets/services/SystemProbeService.ets
+index d34f58a1803e73897efa61f8317170e0b70c38c3..a972fda8e6802c74f7226661762d35c7bb333161 100644
+--- a/app/entry/src/main/ets/services/SystemProbeService.ets
++++ b/app/entry/src/main/ets/services/SystemProbeService.ets
+@@ -102,7 +102,12 @@ export class SystemProbeService {
+     return this.lastOsVpnCheck;
+   }
+ 
+-  public invalidateOsVpnCheckCache(): void {
++  public invalidateOsVpnCheckCache(baseline?: ExtensionRuntimeSnapshot): void {
++    // A pre-hide NO_VPN must not be shared by a post-wake check with a newer
++    // baseline: that caller could otherwise erase the newer ACTIVE snapshot.
++    if (baseline !== undefined && this.inFlightOsCheckPromise) {
++      this.retireTimedOutStartCheck(baseline.generation, baseline.requestId, this.bridge.loadUiControlState());
++    }
+     this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
+     this.lastOsVpnCheckGen = 0;
+     this.lastOsVpnCheckRequestId = '';
+diff --git a/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets b/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets
+index b749e92701903096f28f3a2b4d74c620a1f730f8..8c66cb76213cb99a72d3d6aa12b02d2854c569d4 100644
+--- a/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets
++++ b/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets
+@@ -318,6 +318,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+     }
+     const now: number = Date.now();
+     this.destroying = true;
++    // The final snapshot is written after native shutdown. Record that
++    // destruction began even if execution never gets that far.
++    try {
++      if (this.bridge !== null && PrivacyConsent.isCurrent(this.context, this.activeRequest.privacyGrant)) {
++        this.recordEvent('vpn', 'info', 0, 'vpn_teardown_entered gen=' + this.activeGeneration);
++        this.bridge.flushPendingEvents();
++      }
++    } catch (_err) {
++      // Recording a diagnostic must never prevent resource release.
++    }
+     this.pendingTerminalCleanup = null;
+     this.cancelScreenOffIdleCooldown();
+     if (this.recoveryExecutor !== null) {
+@@ -1929,7 +1939,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+     snap.coreMetrics = metrics;
+     snap.note = triggerReason;
+     const saved: boolean = this.saveExtensionSnapshot(snap, forceSnapshotWrite);
+-    if (triggerReason === 'ui_sync_metrics') {
++    if (saved && triggerReason === 'ui_sync_metrics') {
+       this.publishStateEvent(VPN_EVENT_CODE_RUNNING, `metrics_synced:${this.metricsSampleSeq}`);
+     }
+     return saved;
+diff --git a/core/linkflow-singbox/pkg/engine/backend_mini.go b/core/linkflow-singbox/pkg/engine/backend_mini.go
+index 1688ee6c9e3243a33488939af764ab171861c0f7..e489421ebe03175b518c5cdadbd8a20c68de7e08 100644
+--- a/core/linkflow-singbox/pkg/engine/backend_mini.go
++++ b/core/linkflow-singbox/pkg/engine/backend_mini.go
+@@ -334,8 +334,12 @@ func (m *miniInstance) publishStack() error {
+ func (m *miniInstance) ApplyNetworkUpdate(u NetworkUpdate) (bool, bool, error) {
+ 	m.networkMu.Lock()
+ 	defer m.networkMu.Unlock()
+-	// No resolver cache or idle-pool entries exist to flush on a soft event.
+-	if !m.alive.Load() || u.SoftResetOnly {
++	if !m.alive.Load() {
++		return false, false, nil
++	}
++	if u.SoftResetOnly {
++		// Refresh DNS only. Neither the interface nor the router was rebuilt.
++		m.engine.ResetDNS()
+ 		return false, false, nil
+ 	}
+ 	token := miniNetworkToken(u.Bearer, u.IfaceName, u.NetID)
+diff --git a/core/linkflow-singbox/pkg/engine/mini_soft_dns_test.go b/core/linkflow-singbox/pkg/engine/mini_soft_dns_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..412aa900141889241821fdfb08f8a306b767195f
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/mini_soft_dns_test.go
+@@ -0,0 +1,62 @@
++//go:build singbox
++
++package engine
++
++import (
++	"context"
++	"net/netip"
++	"testing"
++)
++
++func TestMiniSoftResetRefreshesDNSWithoutRetiringFlows(t *testing.T) {
++	e, rec, m := routedFixture(t, "overseas_inline.json")
++	m.engine = e
++	m.alive.Store(true)
++	ctx := context.Background()
++	ask := func(want netip.Addr) {
++		t.Helper()
++		packet, err := e.ExchangeDNS(ctx, routedQuery("chatgpt.com"))
++		if err != nil || len(packet) < 4 || string(packet[len(packet)-4:]) != string(want.AsSlice()) {
++			t.Fatalf("expected refreshed answer %v, got %x, err %v, DNS counts %+v", want, packet, err, e.DNSCounters())
++		}
++	}
++	a, b := rec.answer, netip.MustParseAddr("114.114.114.115")
++	ask(a)
++	ask(a)
++	if rec.count() != 1 {
++		t.Fatal("fixture did not exercise a cache hit")
++	}
++	held, err := e.DialFlow(ctx, "tcp", netip.AddrPortFrom(a, 443), "")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer held.Close()
++	before := e.Stats()
++	rec.mu.Lock()
++	rec.answer = b
++	rec.mu.Unlock()
++	if iface, router, err := m.ApplyNetworkUpdate(NetworkUpdate{SoftResetOnly: true}); iface || router || err != nil {
++		t.Fatalf("reset: %v %v %v", iface, router, err)
++	}
++	if after := e.Stats(); after.Generation != before.Generation || after.Active != 1 || rec.count() != 2 {
++		t.Fatalf("soft event disrupted active flow or dialed: %+v", after)
++	}
++	ask(b)
++	ask(b)
++	if rec.count() != 3 {
++		t.Fatalf("wanted exactly one new resolver connection, got %d dials", rec.count())
++	}
++	for _, ip := range []netip.Addr{a, b} {
++		conn, err := e.DialFlow(ctx, "tcp", netip.AddrPortFrom(ip, 443), "")
++		if err != nil {
++			t.Fatal(err)
++		}
++		_ = conn.Close()
++		if got := rec.last(t); got.via != "proxy" {
++			t.Fatalf("lost DNS guard for %v", ip)
++		}
++	}
++	if m.routeKept.Load() != 3 {
++		t.Fatalf("expected all three nameless flows protected, got %d", m.routeKept.Load())
++	}
++}
+diff --git a/core/mini-box/dns.go b/core/mini-box/dns.go
+index 5994e3f274ef5300c24e51f1360d7cffdda9680d..2779c428129ace9ccf666aabf1de094ff646c01c 100644
+--- a/core/mini-box/dns.go
++++ b/core/mini-box/dns.go
+@@ -22,11 +22,13 @@ func (e *Engine) ExchangeDNS(ctx context.Context, query []byte) ([]byte, error)
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+-	s := e.Stats()
+-	if s.Closed {
++	e.mu.Lock()
++	closed, online, epoch := e.state.Closed, e.state.Online, e.dnsEpoch
++	e.mu.Unlock()
++	if closed {
+ 		return nil, ErrClosed
+ 	}
+-	if !s.Online {
++	if !online {
+ 		return nil, ErrOffline
+ 	}
+ 	if e.ipv4Only {
+@@ -55,13 +57,13 @@ func (e *Engine) ExchangeDNS(ctx context.Context, query []byte) ([]byte, error)
+ 	requery := unlisted && action == policy.Proxy && e.requeryDomestic
+ 	e.dnsQueries.Add(1)
+ 	// A repeat within the answer's lifetime, on this network and this route, opens no connection at all. It is
+-	// delivered only as a fresh answer would be (settleCached): while this request and network generation are
++	// delivered only as a fresh answer would be (settleCached): while this request and DNS epoch are
+ 	// live, re-binding its addresses to the exit it was resolved through.
+ 	key := dnsCacheKey(query, route, requery)
+ 	// Times are read where they matter, never carried from here: the cache judges an entry when it holds its
+ 	// lock, settleCached when it commits and delivers (a reader may wait or be suspended in between).
+-	if hit, _, ok := e.answers.lookup(key, s.Generation, time.Now); ok {
+-		reply, live, err := e.settleCached(ctx, query, hit, s.Generation, time.Now)
++	if hit, _, ok := e.answers.lookup(key, epoch, time.Now); ok {
++		reply, live, err := e.settleCached(ctx, query, hit, epoch, time.Now)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+@@ -71,21 +73,21 @@ func (e *Engine) ExchangeDNS(ctx context.Context, query []byte) ([]byte, error)
+ 		}
+ 		// It expired before it could be delivered: resolved afresh below, like any other miss.
+ 	}
+-	return e.batchDNS(ctx, query, s.Generation, func(shared context.Context, packet []byte) ([]byte, error) {
++	return e.batchDNS(ctx, query, epoch, func(shared context.Context, packet []byte) ([]byte, error) {
+ 		var answer []byte
+ 		var err error
+ 		keep := action == policy.Proxy && e.trackDNS
+ 		if requery {
+-			answer, keep, err = e.resolveUnlistedKept(shared, packet, s.Generation)
++			answer, keep, err = e.resolveUnlistedKept(shared, packet, epoch)
+ 		} else {
+-			answer, err = e.resolveRoute(shared, packet, s.Generation, route, resolver, exchange)
++			answer, err = e.resolveRoute(shared, packet, epoch, route, resolver, exchange)
+ 		}
+ 		if err == nil {
+ 			// Once per shared exchange, stamped with when it was settled: however many waiters share it and
+ 			// however late one of them is handed the answer, it is written once and its lifetime is not
+ 			// restarted. A settle on an older generation already failed; one overtaken since is refused by
+ 			// the cache.
+-			e.answers.putSettled(key, s.Generation, answer, keep, route.Outbound, time.Now())
++			e.answers.putSettled(key, epoch, answer, keep, route.Outbound, time.Now())
+ 		}
+ 		return answer, err
+ 	})
+@@ -146,7 +148,7 @@ func (e *Engine) directPublicIP(ip netip.Addr) bool {
+ 	return !ip.IsPrivate() && ip.IsGlobalUnicast() && e.table.Decide("", ip, "tcp", 443) == policy.Direct
+ }
+ 
+-// exchangeVia sends one query to resolver through the outbound of action, on the network generation epoch.
++// exchangeVia sends one query to resolver through the outbound of action, on the DNS epoch.
+ func (e *Engine) exchangeVia(ctx context.Context, query []byte, epoch uint64, action policy.Action, resolver netip.AddrPort,
+ 	exchange func(context.Context, []byte, func(context.Context, string) (net.Conn, error)) ([]byte, error)) ([]byte, error) {
+ 	return e.exchangeRoute(ctx, query, epoch, policy.Route{Action: action}, resolver, exchange)
+@@ -158,7 +160,7 @@ func (e *Engine) exchangeRoute(ctx context.Context, query []byte, epoch uint64,
+ 	action := route.Action
+ 	return exchange(ctx, query, func(ctx context.Context, network string) (net.Conn, error) {
+ 		e.dnsUpstream.Add(1)
+-		conn, err := e.connectRoute(ctx, network, resolver.String(), route, epoch)
++		conn, err := e.connectChecked(ctx, network, resolver.String(), route, 0, epoch)
+ 		if err != nil || action != policy.Proxy || !e.proxyDNSTLS {
+ 			return conn, err
+ 		}
+@@ -171,7 +173,7 @@ func (e *Engine) exchangeRoute(ctx context.Context, query []byte, epoch uint64,
+ 	})
+ }
+ 
+-// settle hands a reply to its waiters: only on the network generation it was asked on, and with its
++// settle hands a reply to its waiters: only on the DNS epoch it was asked on, and with its
+ // addresses kept as proxied routes when keep is set.
+ func (e *Engine) settle(ctx context.Context, reply []byte, err error, epoch uint64, keep bool) ([]byte, error) {
+ 	return e.settleExit(ctx, reply, err, epoch, keep, "")
+@@ -212,7 +214,7 @@ func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map
+ }
+ 
+ // settleCached hands out a remembered answer the way settleExit hands out a fresh one, checked under the same
+-// locks after the cache was read: not once the engine is closed, the network generation has changed or the
++// locks after the cache was read: not once the engine is closed, the DNS epoch has changed or the
+ // request was cancelled (whatever happened while it waited for the cache). The address memory is settled again
+ // as the resolution it repeats settled it (kept for the exit it was resolved through, or released by a
+ // primary-node answer): the last valid resolution decides an address-only flow, as on a fresh lookup. Each
+@@ -233,7 +235,7 @@ func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswe
+ 	switch {
+ 	case e.state.Closed:
+ 		return nil, false, ErrClosed
+-	case e.state.Generation != epoch:
++	case e.dnsEpoch != epoch:
+ 		return nil, false, ErrChanged
+ 	case ctx.Err() != nil:
+ 		return nil, false, ctx.Err()
+@@ -242,11 +244,11 @@ func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswe
+ 	if !now.Before(hit.expires) {
+ 		return nil, false, nil
+ 	}
+-	if len(records) != 0 && !e.routes.storeExitNotingLocked(records, hit.exit, hit.stored, now, epoch) {
++	if len(records) != 0 && !e.routes.storeExitNotingLocked(records, hit.exit, hit.stored, now, e.state.Generation) {
+ 		// A partial answer would let unnamed flows use the direct fallback.
+ 		return nil, false, ErrRouteLimit
+ 	}
+-	e.routes.releaseNotingLocked(release, hit.stored, now, epoch)
++	e.routes.releaseNotingLocked(release, hit.stored, now, e.state.Generation)
+ 	return agedAnswer(hit.reply, query, answerAge(hit, now)), true, nil
+ }
+ 
+@@ -263,7 +265,7 @@ func (e *Engine) settleExit(ctx context.Context, reply []byte, err error, epoch
+ 	}
+ 	e.mu.Lock()
+ 	defer e.mu.Unlock()
+-	if e.state.Generation != epoch {
++	if e.dnsEpoch != epoch {
+ 		return nil, ErrChanged
+ 	}
+ 	if ctx.Err() != nil {
+@@ -271,10 +273,10 @@ func (e *Engine) settleExit(ctx context.Context, reply []byte, err error, epoch
+ 	}
+ 	// The same time for the store and the shared-address marks it may leave.
+ 	now := time.Now()
+-	if len(records) != 0 && !e.routes.storeExitNotingLocked(records, exit, now, now, epoch) {
++	if len(records) != 0 && !e.routes.storeExitNotingLocked(records, exit, now, now, e.state.Generation) {
+ 		// A partial answer would let unnamed flows use the direct fallback.
+ 		return nil, ErrRouteLimit
+ 	}
+-	e.routes.releaseNotingLocked(release, now, now, epoch)
++	e.routes.releaseNotingLocked(release, now, now, e.state.Generation)
+ 	return reply, err
+ }
+diff --git a/core/mini-box/dns_batch.go b/core/mini-box/dns_batch.go
+index 7c0f3654510a248ca486120dd17a0d09d351eec5..3e8bbf8154ab3e4db6c0c79d30e82885487b4063 100644
+--- a/core/mini-box/dns_batch.go
++++ b/core/mini-box/dns_batch.go
+@@ -6,7 +6,7 @@ import (
+ )
+ 
+ // The table belongs to one engine with one immutable routing policy. It holds
+-// only outstanding requests. It is emptied on network change, never by polling.
++// only outstanding requests. It is emptied on a DNS reset or network change, never by polling.
+ type dnsPending struct {
+ 	done    chan struct{}
+ 	cancel  context.CancelFunc
+@@ -25,7 +25,7 @@ func (e *Engine) batchDNS(ctx context.Context, q []byte, epoch uint64,
+ 	// and EDNS options. Question() has already checked the header.
+ 	key := string(q[2:])
+ 	e.mu.Lock()
+-	if epoch != e.state.Generation {
++	if epoch != e.dnsEpoch {
+ 		e.mu.Unlock()
+ 		return nil, ErrChanged
+ 	}
+@@ -68,7 +68,7 @@ func (e *Engine) batchDNS(ctx context.Context, q []byte, epoch uint64,
+ 		delete(e.dnsBatch, key)
+ 		p.cancel()
+ 	}
+-	stale := epoch != e.state.Generation
++	stale := epoch != e.dnsEpoch
+ 	e.mu.Unlock()
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+diff --git a/core/mini-box/dns_cache.go b/core/mini-box/dns_cache.go
+index 8734eeac9afd02e3d017fd66dc7bbbe4c3de5027..75cb0226ee5aef6a42f3d0352dfa30974b8a8dd5 100644
+--- a/core/mini-box/dns_cache.go
++++ b/core/mini-box/dns_cache.go
+@@ -13,12 +13,11 @@ import (
+ 
+ // A repeated query within its answer's lifetime is answered from memory instead of opening another resolver
+ // connection (for the node: a TCP connection and a TLS handshake through it, every time). The cache is
+-// bounded, swept only when full and never by a timer, and isolated the way the answers are: per network
+-// generation (a change invalidates every entry, so an answer from the old path is never served on the new
+-// one), per exit (the route the name took: direct, the primary node or another node) and per engine (a rule
+-// pack or core change builds a new engine). Only complete positive answers are kept, for the shortest
+-// lifetime among their records and at most as long as the address memory keeps them; a served copy carries
+-// the asker's ID and the remaining lifetimes. Concurrent identical queries are still coalesced by batchDNS.
++// bounded, swept only when full and never by a timer, and isolated the way the answers are: per DNS
++// epoch (invalidated on both network changes and same-network DNS resets), per exit (direct, the primary
++// node or another node) and per engine (a rule pack or core change builds a new engine). Only complete
++// positive answers are kept, for the shortest record lifetime capped by the address memory. Served copies
++// carry the asker's ID and remaining lifetimes. Concurrent identical queries are coalesced by batchDNS.
+ 
+ const (
+ 	maxCachedAnswers    = 128
+@@ -50,7 +49,7 @@ type cachedAnswer struct {
+ 	exit string
+ }
+ 
+-// dnsAnswerCache is usable as its zero value. gen is the newest network generation any caller has used:
++// dnsAnswerCache is usable as its zero value. gen is the newest DNS epoch any caller has used:
+ // entries of older generations are dropped as soon as a newer one is seen, and a caller still on an older
+ // generation (a read or write delayed across a network change, even one waiting for this lock) is refused
+ // without touching anything: it can neither read, delete nor overwrite what the newer generation stored.
+diff --git a/core/mini-box/dns_reset_test.go b/core/mini-box/dns_reset_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..c615da0c824fb69155860dbc22e33a631ece56d3
+--- /dev/null
++++ b/core/mini-box/dns_reset_test.go
+@@ -0,0 +1,70 @@
++package minibox
++
++import (
++	"bytes"
++	"errors"
++	"testing"
++	"time"
++
++	"linkflow.local/mini-box/policy"
++)
++
++func TestResetDNSSeparatesInFlightLookups(t *testing.T) {
++	e, peers := batchEngine(t)
++	q := testQuery()
++	first := batchAsk(t.Context(), e, q)
++	batchRead(t, peers) // hold the old upstream reply
++	second := batchAsk(t.Context(), e, q)
++	batchWait(t, e, 2)
++	e.ResetDNS()
++	next := batchAsk(t.Context(), e, q)
++	fresh := batchRead(t, peers)
++	for _, old := range []<-chan batchResult{first, second} {
++		if r := batchNext(t, old); !errors.Is(r.err, ErrChanged) || r.packet != nil {
++			t.Fatalf("old waiter: %+v", r)
++		}
++	}
++	fresh.reply(t)
++	batchCheck(t, next, q)
++	batchWait(t, e, 0)
++	if s := e.Stats(); s.Opened != 2 || s.Active != 0 || s.Pending != 0 {
++		t.Fatalf("resolver connections: %+v", s)
++	}
++}
++
++func TestResetDNSRejectsLateCacheWork(t *testing.T) {
++	e, peers := batchEngine(t)
++	q := dcQuery(33, "update.example.test", 1)
++	key := dnsCacheKey(q, policy.Route{Action: policy.Direct}, false)
++	old := dcReply(q, 0, false, dcRecord(1, 60, []byte{192, 0, 2, 1}))
++	fresh := dcReply(q, 0, false, dcRecord(1, 60, []byte{192, 0, 2, 2}))
++	epoch := e.dnsEpoch
++	e.answers.put(key, epoch, old, time.Now())
++	hit, _, ok := e.answers.lookup(key, epoch, time.Now)
++	if !ok {
++		t.Fatal("fixture cache miss")
++	}
++	e.ResetDNS()
++	if _, live, err := e.settleCached(t.Context(), q, hit, epoch, time.Now); live || !errors.Is(err, ErrChanged) {
++		t.Fatalf("stale reader: %v, %v", live, err)
++	}
++	if _, err := e.settle(t.Context(), old, nil, epoch, true); !errors.Is(err, ErrChanged) {
++		t.Fatalf("stale resolver: %v", err)
++	}
++	// A producer may have settled its answer before reset but reached the cache later.
++	e.answers.put(key, epoch, old, time.Now())
++	if e.answers.size() != 0 || e.DNSCounters().Stored != 1 {
++		t.Fatal("a delayed write repopulated the empty cache")
++	}
++	e.answers.put(key, e.dnsEpoch, fresh, time.Now())
++	e.answers.put(key, epoch, old, time.Now())
++	if got, err := e.ExchangeDNS(t.Context(), q); err != nil || !bytes.HasSuffix(got, []byte{192, 0, 2, 2}) {
++		t.Fatalf("fresh answer overwritten: %v, %x", err, got)
++	}
++	if err := e.UpdateNetwork("next", true); err != nil {
++		t.Fatal(err)
++	}
++	next := batchAsk(t.Context(), e, q)
++	batchRead(t, peers).reply(t)
++	batchCheck(t, next, q)
++}
+diff --git a/core/mini-box/engine.go b/core/mini-box/engine.go
+index 4ed3863d92b2477a022c203b8ea23a49dc18c7ae..281658aa478b9d19e8fa6ce36e695ea5f291145d 100644
+--- a/core/mini-box/engine.go
++++ b/core/mini-box/engine.go
+@@ -83,6 +83,7 @@ type Engine struct {
+ 	timeout               time.Duration
+ 	flows                 map[*flow]struct{}
+ 	dnsBatch              map[string]*dnsPending
++	dnsEpoch              uint64 // advances on both network changes and same-network DNS resets
+ 	network               string
+ 	state                 Stats
+ 	sent, received        atomic.Uint64
+@@ -155,7 +156,8 @@ func Open(c Config, out Outbounds) (*Engine, error) {
+ 	return &Engine{table: table, out: out, limit: c.MaxConnections, timeout: c.DialTimeout,
+ 		proxyDNSTLS: c.ProxyDNSTLS, ipv4Only: c.IPv4Only, roots: c.Roots,
+ 		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
+-		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC, trackDNS: mayDirectIP(c) || len(exits) > 0, namedExits: len(exits) > 0,
++		dnsEpoch: 1,
++		observe:  c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC, trackDNS: mayDirectIP(c) || len(exits) > 0, namedExits: len(exits) > 0,
+ 		transportIndependent: transportIndependent,
+ 		requeryDomestic:      transportIndependent && c.RequeryDomesticAnswers && c.DirectDNS.IsValid() && c.ProxyDNS.IsValid()}, nil
+ }
+@@ -169,6 +171,33 @@ func (e *Engine) Stats() Stats {
+ 	return s
+ }
+ 
++// ResetDNS invalidates answers and in-flight lookups on the same network.
++// Keep client flows and the route guards for addresses clients may still use.
++func (e *Engine) ResetDNS() {
++	e.mu.Lock()
++	if e.state.Closed {
++		e.mu.Unlock()
++		return
++	}
++	e.advanceDNSLocked()
++	epoch := e.dnsEpoch
++	e.mu.Unlock()
++
++	// An answer settled before the reset may still be waiting to be cached.
++	// Advance the cache fence before returning, without nesting the locks.
++	e.answers.mu.Lock()
++	e.answers.currentLocked(epoch)
++	e.answers.mu.Unlock()
++}
++
++func (e *Engine) advanceDNSLocked() {
++	e.dnsEpoch++
++	for key, p := range e.dnsBatch {
++		delete(e.dnsBatch, key)
++		p.cancel()
++	}
++}
++
+ // UpdateNetwork retires the old interface's flows once, including dials still
+ // waiting for a socket. Use an opaque interface token, never a Wi-Fi password.
+ func (e *Engine) UpdateNetwork(token string, online bool) error {
+@@ -194,10 +223,7 @@ func (e *Engine) transition(token string, online, stop bool) error {
+ 	e.state.Online = online
+ 	e.state.Closed = stop
+ 	e.state.Generation++
+-	for key, p := range e.dnsBatch {
+-		delete(e.dnsBatch, key)
+-		p.cancel()
+-	}
++	e.advanceDNSLocked()
+ 	var retire []*flow
+ 	for f := range e.flows {
+ 		if f.Conn == nil {
+@@ -243,6 +269,11 @@ func (e *Engine) connect(ctx context.Context, network, address string, action po
+ 
+ // connectRoute dials through the exit route names: direct, the primary node, or another exit by its tag.
+ func (e *Engine) connectRoute(ctx context.Context, network, address string, route policy.Route, expected uint64) (net.Conn, error) {
++	return e.connectChecked(ctx, network, address, route, expected, 0)
++}
++
++// A resolver dial belongs to a DNS epoch. Ordinary dials only follow the network.
++func (e *Engine) connectChecked(ctx context.Context, network, address string, route policy.Route, expected, dnsEpoch uint64) (net.Conn, error) {
+ 	action := route.Action
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+@@ -256,7 +287,7 @@ func (e *Engine) connectRoute(ctx context.Context, network, address string, rout
+ 		e.mu.Unlock()
+ 		return nil, ErrOffline
+ 	}
+-	if expected != 0 && expected != e.state.Generation {
++	if (expected != 0 && expected != e.state.Generation) || (dnsEpoch != 0 && dnsEpoch != e.dnsEpoch) {
+ 		e.mu.Unlock()
+ 		return nil, ErrChanged
+ 	}
+@@ -298,7 +329,7 @@ func (e *Engine) connectRoute(ctx context.Context, network, address string, rout
+ 	switch {
+ 	case e.state.Closed:
+ 		err = ErrClosed
+-	case generation != e.state.Generation:
++	case generation != e.state.Generation || (dnsEpoch != 0 && dnsEpoch != e.dnsEpoch):
+ 		err = ErrChanged
+ 	case dctx.Err() != nil:
+ 		err = dctx.Err()
+diff --git a/tests/stage2/archived_repro_deps.mjs b/tests/stage2/archived_repro_deps.mjs
+index bc5b7a96e4f4057576d056ec121e3970164c5389..bb1d7331258d63ff980f29f395e08dc72a2ffc1e 100644
+--- a/tests/stage2/archived_repro_deps.mjs
++++ b/tests/stage2/archived_repro_deps.mjs
+@@ -49,6 +49,12 @@ registerHooks({
+         function extract(file, names) {`);
+       source = inject(source, '...Object.keys(models)', '...Object.keys(deps)');
+       source = inject(source, '...Object.values(models)', '...Object.values(deps)');
++      source = inject(source, "'getBridge', 'readSnapshot',", "'getBridge', 'invalidateOsVpnCheckCache', 'readSnapshot',");
++      // The live fixture now needs the same extension to respond to the UI.
++      // All stale fixtures stay silent. Silent recent records are covered in p0.
++      source = inject(source, 'maybeRequestMetricsSync: noop', `maybeRequestMetricsSync() {
++        if (scenario === 'recent-start-vpn-visible') ext.updatedAtMs = Date.now()
++      }`);
+       source = inject(source, "['sendRuntimeCommand']", "['ensureUiInstanceId', 'sendRuntimeCommandDetailed', 'sendRuntimeCommand']");
+       source = inject(source, "['handleUiRuntimeCommand']", `[
+         'handleUiRuntimeCommand', 'handleCriticalCommandQueue', 'processSingleUiRuntimeCommand',
+diff --git a/tests/stage2/exit_role_teardown.test.mjs b/tests/stage2/exit_role_teardown.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..76d9c1755b92210cd1ad29592c085f8cec240eb7
+--- /dev/null
++++ b/tests/stage2/exit_role_teardown.test.mjs
+@@ -0,0 +1,64 @@
++// Replay OS notifications with synthetic fields and no log files or network requests.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import { stripTypeScriptTypes } from 'node:module';
++import { createContext, runInContext } from 'node:vm';
++
++function load(file, name, stubs) {
++  const root = new URL('../../app/entry/src/main/ets/', import.meta.url);
++  const raw = readFileSync(new URL(file + '.ets', root), 'utf8');
++  const body = stripTypeScriptTypes(raw, { mode: 'strip' })
++    .replace(/^import\s+[^;]+;/gm, '').replace(/^export\s+(?:default\s+)?/gm, '');
++  return runInContext('(()=>{\n' + body + '\nreturn ' + name + ';})()', createContext(stubs));
++}
++const parser = load('common/SystemDiagnosticsParser', 'SystemDiagnosticsParser',
++  {Sanitizer: {redactText: v => v}});
++const app = 'test.fixture.client';
++const when = 1700000000000;
++function event(row, name = 'APP_KILLED', bundle = app) {
++  return parser.parseAppEvent(name, JSON.stringify({
++    time: when, reason: 'RssThresholdKiller', last_exit_detail_info: row
++  }), when + 38000, bundle);
++}
++test('APP_KILLED keeps occurrence time and role without storing process identifiers', () => {
++  for (const [proc, role] of [[app, 'ui'], [app + ':vpn', 'vpn'], ['test.fixture.other:vpn','unknown'],
++      [app + ':vpn2','unknown'], [app + ':extension','unknown']]) {
++    const fields = { process_name: proc, exit_msg: 'hiddenNote', pid: '456891', uid: '654321', timestamp: '1' };
++    for (const detail of [fields, JSON.stringify(fields)]) {
++      const r = event(detail);
++      assert.equal(r.occurredAtMs, when);
++      assert.equal(r.deliveryDelayMs, 38000);
++      assert.equal(r.appKilledRecord.reason, 'RssThresholdKiller');
++      assert.ok(r.sanitizedSummary.includes('processRole=' + role));
++      assert.doesNotMatch(JSON.stringify(r), /test[.]fixture|hiddenNote|456891|654321/);
++    }
++  }
++});
++test('missing or malformed OS detail is not evidence of an extension death', () => {
++  for (const x of [undefined, null, 0, '{{', '{}', 'null', {process_name:1}, 'X'.repeat(10000)]) {
++    assert.match(event(x).sanitizedSummary,/processRole=unknown/);
++  }
++  assert.match(event({process_name: ':vpn'}, 'APP_KILLED', '').sanitizedSummary,/processRole=unknown/);
++  assert.doesNotMatch(event({process_name: app + ':vpn'}, 'BATTERY_USAGE').sanitizedSummary,/processRole/);
++});
++test('teardown marker is emitted before core stop once, with no activity after revoked consent', () => {
++  for (const mode of ['normal','revoked','writeFailed']) {
++    const calls = [];
++    const nativeStop = new Error('native boundary');
++    const Ext = load('vpn/LinkFlowVpnExtensionAbility','LinkFlowVpnExtensionAbility', {
++      VpnExtensionAbility:class {}, hilog:{info(){},warn(){}},
++      PrivacyConsent:{isCurrent:()=>mode!=='revoked'},
++      NativeCoreAdapter:{stopCore(){ calls.push('native');throw nativeStop; }}
++    });
++    const ext = Object.assign(Object.create(Ext.prototype), {
++      activeGeneration:8, activeRequest:{privacyGrant:'sample'}, destroying:false, coreRunning:true,
++      bridge:{flushPendingEvents(){ calls.push('flush');if(mode==='writeFailed')throw new Error('io'); }},
++      cancelScreenOffIdleCooldown(){},recoveryExecutor:null,unregisterPowerAndThermalObservers(){},
++      unregisterCommandWatcher(){},unregisterNetworkObserver(){},recordEvent(a,b,c,msg){calls.push(msg);}
++    });
++    assert.throws(()=>ext.onDestroy(), e=>e===nativeStop);
++    ext.onDestroy();
++    assert.deepEqual(calls, mode==='revoked'?['native']:['vpn_teardown_entered gen=8','flush','native']);
++  }
++});
+diff --git a/tests/stage2/p0_stale_reattach_and_seq.test.mjs b/tests/stage2/p0_stale_reattach_and_seq.test.mjs
+index f719eccbfa654b20479a290f7d4c91eb8f375ec0..0c127b6a6d6d54f5d4e369d0218bc2d3706b4163 100644
+--- a/tests/stage2/p0_stale_reattach_and_seq.test.mjs
++++ b/tests/stage2/p0_stale_reattach_and_seq.test.mjs
+@@ -73,7 +73,7 @@ before(async () => {
+   ({ ClientFormatters } = await loadEts('ui/ThemeTokens'));
+ 
+   ServiceClass = extractMethods('services/SystemProbeService', [
+-    'getBridge', 'getLastOsVpnCheck', 'readSnapshot', 'refreshSnapshotWithSystemCheck'
++    'getBridge', 'getLastOsVpnCheck', 'invalidateOsVpnCheckCache', 'readSnapshot', 'refreshSnapshotWithSystemCheck'
+   ], { ...models, VpnStateReconciler });
+   ControllerClass = extractMethods('core/ConnectionController', [
+     'isReattachVerificationPending', 'getReattachVerificationNote', 'beginForegroundReverificationIfStale',
+@@ -311,6 +311,7 @@ describe('Round 7 P0: Stale Reattach, Cold Start, Foreground Re-check, Concurren
+ 
+     // Establish verified live connection
+     h.controller.reattachFromRuntimeIfActive();
++    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() }); // live extension answers after the baseline
+     await h.service.refreshSnapshotWithSystemCheck();
+     assert.equal(h.controller.syncStateFromRuntime().state, 'CONNECTED');
+     assert.equal(h.controller.getScopeSyncStatus(draft, false).hasReceipt, true);
+diff --git a/tests/stage2/p0_state_cleanup_and_reattach_race.test.mjs b/tests/stage2/p0_state_cleanup_and_reattach_race.test.mjs
+index eaaec3e20a0c9dca1b3abbbffb9a9d16e787d6a7..b8fc8b7cf7d6108f47594be38f2ed4e807c37f4b 100644
+--- a/tests/stage2/p0_state_cleanup_and_reattach_race.test.mjs
++++ b/tests/stage2/p0_state_cleanup_and_reattach_race.test.mjs
+@@ -574,6 +574,7 @@ describe('P0 #1: Reattach Race, Foreground Re-check, Incomplete OS Query, Idle H
+ 
+     // Establish initial live DroiTong session
+     h.controller.reattachFromRuntimeIfActive();
++    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() }); // live extension answers after the baseline
+     await h.service.refreshSnapshotWithSystemCheck();
+     assert.equal(h.controller.syncStateFromRuntime().state, 'CONNECTED');
+     assert.equal(h.controller.getScopeSyncStatus(draft, false).hasReceipt, true);
+@@ -890,6 +891,7 @@ describe('P0 #2: Complete Idempotent Stop & Stale State Residue Cleanup Across A
+ 
+     // Establish active verified session
+     h.controller.reattachFromRuntimeIfActive();
++    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() }); // live extension answers after the baseline
+     await h.service.refreshSnapshotWithSystemCheck();
+     assert.equal(h.controller.syncStateFromRuntime().state, 'CONNECTED');
+     assert.ok(h.telemetry.getSnapshot(Date.now()).continuousTunnelUptimeMs > 0);
+@@ -932,6 +934,7 @@ describe('P0 #2: Complete Idempotent Stop & Stale State Residue Cleanup Across A
+ 
+     // Establish live session
+     h.controller.reattachFromRuntimeIfActive();
++    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() }); // live extension answers after the baseline
+     await h.service.refreshSnapshotWithSystemCheck();
+     assert.equal(h.controller.syncStateFromRuntime().state, 'CONNECTED');
+ 
+@@ -1301,3 +1304,221 @@ describe('P1: Smart Split-Tunnel Full Matrix (157 Presets, Hosts, Browser/QQ/WeC
+     }
+   });
+ });
++
++describe('Foreground VPN ownership after abrupt extension exit without STOP', () => {
++  const awake = { isScreenActive: true, powerMode: 600, thermalLevel: 0 };
++  const off = { ...awake, isScreenActive: false };
++
++  async function connectedBeforeSleep(wakeOs, ageMs = 5000) {
++    const h = createIntegratedHarness({ ageMs: ageMs + 500,
++      osCheckFn: n => n === 1 ? 'VPN_STILL_ACTIVE' : wakeOs });
++    const c = h.controller;
++    // Use real SYNC_METRICS throttling when asserting command counts.
++    c.maybeRequestMetricsSync = extractMethods('core/ConnectionController.ets',
++      ['maybeRequestMetricsSync'], {}).prototype.maybeRequestMetricsSync;
++    c.reattachFromRuntimeIfActive();
++    const stamp = Date.now() - ageMs;
++    h.setExt({ ...h.getExt(), updatedAtMs: stamp,
++      coreMetrics: { ...h.getExt().coreMetrics, sampledAtMs: stamp } });
++    await h.service.refreshSnapshotWithSystemCheck();
++    assert.equal(c.syncStateFromRuntime().state, 'CONNECTED');
++    assert.equal(c.activeScopeTracker.getReceipt().active, true);
++    c.onPowerSampled(off, true);
++    c.onVisibilityChanged(false, off);
++    const seq = c.cmdSeq;
++    await h.clock.advanceBy(ageMs);
++    c.onPowerSampled(awake, false);
++    assert.equal(c.cmdSeq, seq);
++    assert.equal(h.getOsCalls(), 1);
++    assert.equal(h.clock.activeCount(), 0);
++    assert.equal(h.getUi().desiredAction, 'START');
++    assert.equal(h.getExt().lifecycleState, 'ACTIVE');
++    assert.equal(h.getExt().connectionStateMirror, 'CONNECTED');
++    c.onVisibilityChanged(true, awake);
++    assert.equal(c.beginForegroundReverificationIfStale(), true);
++    c.reattachFromRuntimeIfActive();
++    c.syncStateFromRuntime();
++    assert.equal(c.cmdSeq, seq + 1);
++    assert.equal(c.isReattachVerificationPending(), true);
++    assert.equal(c.activeScopeTracker.getReceipt().active, false);
++    return h;
++  }
++
++  for (const status of ['VPN_STILL_ACTIVE', 'UNAVAILABLE']) {
++    it('5s-old record, silent extension, ' + status + ' never restores the receipt', async () => {
++      const h = await connectedBeforeSleep(status);
++      const c = h.controller;
++      await h.service.refreshSnapshotWithSystemCheck();
++      const seq = c.cmdSeq;
++      for (let i = 0; i < 8; i++) {
++        c.beginForegroundReverificationIfStale();
++        c.syncStateFromRuntime();
++      }
++      assert.equal(c.cmdSeq, seq);
++      assert.equal(c.isReattachVerificationPending(), true);
++      assert.equal(c.activeScopeTracker.getReceipt().active, false);
++      await h.clock.advanceBy(14000);
++      assert.equal(c.stateMachine.getState(), 'ACTION_REQUIRED');
++      assert.equal(c.getReattachTimeoutReasonCode(), status === 'VPN_STILL_ACTIVE'
++        ? 'ERR_REATTACH_OTHER_VPN_OR_NO_REPLY' : 'ERR_REATTACH_OS_UNAVAILABLE');
++      assert.equal(h.clock.activeCount(), 0);
++      assert.equal(h.getConfigCleared(), 0);
++      assert.equal(h.getUi().desiredAction, 'START');
++      assert.equal(h.getExt().lifecycleState, 'ACTIVE');
++      assert.equal(c.reconnectPolicy.isUserDesiringConnected(), false);
++    });
++  }
++
++  it('125s asleep, no STOP, NO_VPN settles once and never relaunches', async () => {
++    const h = await connectedBeforeSleep('NO_VPN', 125000);
++    await h.service.refreshSnapshotWithSystemCheck();
++    assert.equal(h.controller.syncStateFromRuntime().state, 'DISCONNECTED');
++    assert.equal(h.getUi().desiredAction, 'NONE');
++    assert.equal(h.getExt().tunFd, -1);
++    assert.equal(h.getExt().lifecycleState, 'DESTROYED');
++    assert.equal(h.getHistoryEnds(), 1);
++    assert.equal(h.controller.reconnectPolicy.isUserDesiringConnected(), false);
++    assert.equal(h.clock.activeCount(), 0);
++  });
++
++  it('same-session post-wake response settles once without a second metrics request', async () => {
++    const h = await connectedBeforeSleep('VPN_STILL_ACTIVE');
++    const c = h.controller;
++    const seq = c.cmdSeq;
++    await h.service.refreshSnapshotWithSystemCheck();
++    c.syncStateFromRuntime();
++    assert.equal(c.isReattachVerificationPending(), true);
++    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
++    assert.equal(c.syncStateFromRuntime().state, 'CONNECTED');
++    assert.equal(c.isReattachVerificationPending(), false);
++    assert.equal(c.activeScopeTracker.getReceipt().active, true);
++    assert.equal(h.clock.activeCount(), 0);
++    assert.equal(c.cmdSeq, seq);
++    assert.equal(h.getConfigCleared(), 0);
++  });
++
++  it('a reply before the second wake cannot satisfy its new check', async () => {
++    const h = await connectedBeforeSleep('VPN_STILL_ACTIVE');
++    const c = h.controller;
++    c.onPowerSampled(off, true);
++    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() - 250 });
++    assert.equal(h.clock.activeCount(), 0);
++    c.onPowerSampled(awake, true);
++    await h.service.refreshSnapshotWithSystemCheck();
++    c.syncStateFromRuntime();
++    assert.equal(c.isReattachVerificationPending(), true);
++    assert.equal(c.activeScopeTracker.getReceipt().active, false);
++    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
++    assert.equal(c.syncStateFromRuntime().state, 'CONNECTED');
++    assert.equal(c.isReattachVerificationPending(), false);
++    assert.equal(h.clock.activeCount(), 0);
++  });
++
++  it('a network loss during sleep cannot promote a silent ACTIVE snapshot from RETRYING', async () => {
++    const h = await connectedBeforeSleep('VPN_STILL_ACTIVE');
++    const c = h.controller;
++    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() - 1000 });
++    await h.service.refreshSnapshotWithSystemCheck();
++    assert.equal(c.syncStateFromRuntime().state, 'CONNECTED');
++    c.onVisibilityChanged(false, off);
++    assert.equal(c.stateMachine.enterRetrying(c.activeCtrlGeneration, 'offline', 'NETWORK_LOST', 'offline', Date.now()), true);
++    h.service.checkSystemVpnActive = async () => 'UNAVAILABLE';
++    c.onVisibilityChanged(true, awake);
++    c.beginForegroundReverificationIfStale();
++    c.reattachFromRuntimeIfActive();
++    await h.service.refreshSnapshotWithSystemCheck();
++    assert.equal(c.syncStateFromRuntime().state, 'RETRYING');
++    assert.equal(c.isReattachVerificationPending(), true);
++    assert.equal(c.activeScopeTracker.getReceipt().active, false);
++    h.service.checkSystemVpnActive = async () => 'VPN_STILL_ACTIVE';
++    await h.service.refreshSnapshotWithSystemCheck();
++    assert.equal(c.syncStateFromRuntime().state, 'RETRYING');
++    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
++    assert.equal(c.syncStateFromRuntime().state, 'CONNECTED');
++    assert.equal(c.activeScopeTracker.getReceipt().active, true);
++    assert.equal(h.clock.activeCount(), 0);
++    assert.equal(h.getConfigCleared(), 0);
++  });
++
++  it('second wake never reuses the previous pending NO_VPN against a newer extension baseline', async () => {
++    const gate = Promise.withResolvers();
++    const h = await connectedBeforeSleep('VPN_STILL_ACTIVE');
++    const c = h.controller;
++    let checks = 0;
++    h.service.checkSystemVpnActive = async () => ++checks === 1 ? gate.promise : 'VPN_STILL_ACTIVE';
++    const oldCheck = h.service.refreshSnapshotWithSystemCheck();
++    c.onVisibilityChanged(false, off);
++    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() - 250 });
++    c.onVisibilityChanged(true, awake);
++    c.beginForegroundReverificationIfStale();
++    c.reattachFromRuntimeIfActive();
++    await h.clock.advanceBy(1500); // first foreground tick while the earlier UI query is pending
++    gate.resolve('NO_VPN');
++    await oldCheck;
++    await new Promise(resolve => setImmediate(resolve));
++    assert.equal(h.getExt().lifecycleState, 'ACTIVE');
++    assert.equal(h.getUi().desiredAction, 'START');
++    assert.equal(h.getConfigCleared(), 0);
++    assert.equal(checks, 2);
++    assert.equal(c.isReattachVerificationPending(), true);
++    assert.equal(c.activeScopeTracker.getReceipt().active, false);
++    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
++    assert.equal(c.syncStateFromRuntime().state, 'CONNECTED');
++    assert.equal(c.isReattachVerificationPending(), false);
++    assert.equal(h.clock.activeCount(), 0);
++  });
++
++  it('a foreground cache reset preserves an outstanding STOP check', async () => {
++    const gate = Promise.withResolvers();
++    const h = createIntegratedHarness({ desiredAction: 'STOP', uiPhase: 'STOPPING',
++      osCheckFn: () => gate.promise });
++    const first = h.service.refreshSnapshotWithSystemCheck();
++    h.service.invalidateOsVpnCheckCache(h.getExt());
++    const second = h.service.refreshSnapshotWithSystemCheck();
++    gate.resolve('NO_VPN');
++    await Promise.all([first, second]);
++    assert.equal(h.getOsCalls(), 1);
++    assert.equal(h.getUi().phase, 'IDLE');
++    assert.equal(h.getExt().lifecycleState, 'DESTROYED');
++  });
++
++  it('retrying during a live L3 rebuild or a controlled STOP does not open another ownership check', async () => {
++    const h = await connectedBeforeSleep('VPN_STILL_ACTIVE');
++    const c = h.controller;
++    h.setExt({ ...h.getExt(), updatedAtMs: Date.now() });
++    await h.service.refreshSnapshotWithSystemCheck();
++    assert.equal(c.syncStateFromRuntime().state, 'CONNECTED');
++    c.onVisibilityChanged(false, off);
++    c.stateMachine.enterRetrying(c.activeCtrlGeneration, 'rebuilding', '', '', Date.now());
++    const seq = c.cmdSeq;
++    const ext = h.getExt();
++    h.setExt({ ...ext, rebuildMarker: { generation: ext.generation, operationId: 1,
++      startedAtMs: Date.now() - 1000, deadlineAtMs: Date.now() + 30000 } });
++    c.onVisibilityChanged(true, awake);
++    assert.equal(c.beginForegroundReverificationIfStale(), false);
++    h.setExt(ext);
++    h.setUi({ ...h.getUi(), desiredAction: 'STOP', phase: 'STOPPING' });
++    assert.equal(c.beginForegroundReverificationIfStale(), false);
++    assert.equal(c.cmdSeq, seq);
++    assert.equal(h.clock.activeCount(), 0);
++    assert.equal(h.getConfigCleared(), 0);
++  });
++
++  for (const mode of ['manual', 'cold']) {
++    it(mode + ' verification rejects a recent orphaned record even with another VPN', async () => {
++      const h = createIntegratedHarness({ ageMs: 5000 });
++      if (mode === 'manual') {
++        await h.controller.triggerManualReverifyNow();
++      } else {
++        h.controller.reattachFromRuntimeIfActive();
++        await h.service.refreshSnapshotWithSystemCheck();
++        h.controller.syncStateFromRuntime();
++      }
++      assert.equal(h.controller.isReattachVerificationPending(), true);
++      assert.equal(h.controller.activeScopeTracker.getReceipt().active, false);
++      await h.clock.advanceBy(14000);
++      assert.equal(h.controller.stateMachine.getState(), 'ACTION_REQUIRED');
++      assert.equal(h.clock.activeCount(), 0);
++    });
++  }
++});
+diff --git a/tests/stage2/tun_metrics_boundary.test.mjs b/tests/stage2/tun_metrics_boundary.test.mjs
+index f5ee23544766b55c892647b29713a4051e1dea9f..bf86557ad9da359589a2a5ba273c1ee2a3a4703b 100644
+--- a/tests/stage2/tun_metrics_boundary.test.mjs
++++ b/tests/stage2/tun_metrics_boundary.test.mjs
+@@ -10,11 +10,11 @@ let reply, reads = 0;
+ const counts = { named: 5, dnsKept: 7, undetermined: 2, refusedQuic: 1 };
+ const ctx = createContext({
+   linkflowNapi: { getCoreMetrics() { reads++; return JSON.stringify(reply); } },
+-  VpnExtensionAbility: class {}, VPN_EVENT_CODE_ERROR: 0,
++  VpnExtensionAbility: class {}, VPN_EVENT_CODE_ERROR: 0, VPN_EVENT_CODE_RUNNING: 1,
+   ExtensionLifecycleState: {}, Stage1ProbePhase: {}, ConnectionState: {}
+ });
+ for (const file of ['core/TelemetryMetrics', 'core/NativeCoreAdapter', 'common/EventLogBuffer',
+-  'vpn/LinkFlowVpnExtensionAbility', 'core/ConnectionController']) {
++  'common/ProbeBridge', 'vpn/LinkFlowVpnExtensionAbility', 'core/ConnectionController']) {
+   const name = file.split('/')[1];
+   const source = readFileSync(new URL('../../app/entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8');
+   const code = stripTypeScriptTypes(source, {mode:'strip'}).replace(/^import\s+[^;]+;/gm, '')
+@@ -83,6 +83,49 @@ test('changed counts alone invalidate deduplication while identical counts stay
+     assert.notEqual(sig({...counts, [key]: counts[key]+1}), good);
+   }
+ });
++for (const save of ['saveUiControlState', 'saveExtensionSnapshot']) {
++  test(save + ' retries a failed write and deduplicates only after success', () => {
++    let disk = { generation: 1, lifecycleState: 'ACTIVE', note: 'old' };
++    let writes = 0;
++    const bridge = Object.assign(Object.create(ctx.ProbeBridge.prototype), {
++      logBuffer: new ctx.EventLogBuffer(), loadExtensionSnapshot: () => disk, loadUiControlState: () => disk,
++      writeAtomicText(_path, json) {
++        if (++writes === 1) return false;
++        disk = JSON.parse(json);
++        return true;
++      }
++    });
++    const next = { ...disk, note: 'new', updatedAtMs: 100 };
++    assert.equal(bridge[save](next), false);
++    assert.equal(disk.note, 'old');
++    assert.equal(writes, 1, 'no automatic retry');
++    assert.equal(bridge[save](next), true);
++    assert.equal(disk.note, 'new');
++    assert.equal(bridge[save]({ ...next, updatedAtMs: 200 }), true);
++    assert.equal(writes, 2, 'timestamp-only change stays quiet');
++    assert.equal(disk.updatedAtMs, 100);
++    const last = { ...next, note: 'last' };
++    assert.throws(() => bridge[save]({ ...last, toJSON() { throw Error('serialization'); } }), /serialization/);
++    assert.equal(bridge[save](last), true);
++    assert.equal(disk.note, 'last');
++    assert.equal(writes, 3);
++  });
++}
++test('explicit metrics sync announces only a successfully saved sample', () => {
++  const events = [];
++  let writes = 0;
++  const ext = Object.assign(Object.create(ctx.LinkFlowVpnExtensionAbility.prototype), {
++    coreRunning: true, currentTunFd: 9, expectedCoreSessionId: 3, recoveryExecutor: null, metricsSampleSeq: 0,
++    netCoalescer: { getStats: () => ({ networkEpoch: 1 }) },
++    buildBaseSnapshot: () => ({}), publishStateEvent: (code, note) => events.push([code, note]),
++    saveExtensionSnapshot(_snapshot, force) { assert.equal(force, true); return ++writes === 2; }
++  });
++  assert.equal(ext.captureAndPersistCoreMetrics('ui_sync_metrics', metrics(), true), false);
++  assert.deepEqual(events, []);
++  assert.equal(ext.captureAndPersistCoreMetrics('ui_sync_metrics', metrics(), true), true);
++  assert.deepEqual(events, [[ctx.VPN_EVENT_CODE_RUNNING, 'metrics_synced:2']]);
++  assert.equal(writes, 2);
++});
+ test('a dead tunnel ends elapsed time once and cannot keep an old routing snapshot alive', () => {
+   const t = new ctx.TelemetryMetrics();
+   t.recordConnected(1000, false);

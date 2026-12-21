@@ -1,6 +1,11 @@
 import { Sanitizer } from './Sanitizer';
 
+interface TerminatedProcessDetail {
+  process_name?: string;
+}
+
 export interface SafeAppEventParamView {
+  last_exit_detail_info?: string | TerminatedProcessDetail;
   time?: number | string;
   reason?: string;
   foreground?: boolean;
@@ -134,10 +139,32 @@ export class SystemDiagnosticsParser {
     }
   }
 
+  // API 26 APP_KILLED may arrive on a later launch. Retain only the
+  // role of an exact match, never the OS detail, process name or PID.
+  private static exitRole(raw: string | TerminatedProcessDetail | undefined, bundle: string): string {
+    if (!bundle || !raw) {
+      return 'unknown';
+    }
+    try {
+      if (typeof raw === 'string' && raw.length > 4096) {
+        return 'unknown';
+      }
+      const data: TerminatedProcessDetail = typeof raw === 'string' ?
+        JSON.parse(raw) as TerminatedProcessDetail : raw;
+      if (data?.process_name === bundle + ':vpn') {
+        return 'vpn';
+      }
+      return data?.process_name === bundle ? 'ui' : 'unknown';
+    } catch (_err) {
+      return 'unknown';
+    }
+  }
+
   public static parseAppEvent(
     eventName: string,
     rawParamsJson: string,
-    receivedAtMs: number
+    receivedAtMs: number,
+    ownBundle: string = ''
   ): ParsedSystemDiagnosticEvent {
     const safeName: string = Sanitizer.redactText(eventName.trim());
     try {
@@ -153,6 +180,9 @@ export class SystemDiagnosticsParser {
       parts.push(`receivedMs=${receivedAtMs}`);
       if (delayMs >= 0) {
         parts.push(`delayMs=${delayMs}`);
+      }
+      if (safeName === 'APP_KILLED') {
+        parts.push('processRole=' + SystemDiagnosticsParser.exitRole(parsed.last_exit_detail_info, ownBundle));
       }
       SystemDiagnosticsParser.appendSafeField(parts, 'reason', parsed.reason);
       SystemDiagnosticsParser.appendSafeField(parts, 'foreground', parsed.foreground);

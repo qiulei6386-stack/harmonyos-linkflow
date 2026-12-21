@@ -79,7 +79,7 @@ function methods(file,names,env) {
   return new Function(...Object.keys(env), cls + '\nreturn new Wrapper();')(...Object.values(env));
 }
 const controller = methods('core/ConnectionController', [
-  'buildFormalTunConfig','buildSmartRoutingSelection','bindingsMatch','previewMiniBoxRun'
+  'buildFormalTunConfig','buildSmartRoutingSelection','bindingsMatch','previewMiniBoxCandidateScope','previewMiniBoxRun'
 ], {ProfileConfigManager,SplitTunnelMode});
 controller.rulePackManager = null;
 controller.currentRuleSource = () => ({serviceGroups:services,cnDomainsPath:'',cnIpPath:''});
@@ -91,7 +91,7 @@ controller.previewMiniBoxRun = (...args) => {
   return plan;
 };
 const page = methods('pages/Index', [
-  'resolveExtraOutboundsForSplit','miniCandidateError','miniPickError','miniRunnableGate'
+  'resolveExtraOutboundsForSplit','miniCandidateError','miniPickError','miniPickScope','miniRunnableGate'
 ], {SmartNodeSelector,ProfileConfigManager,NativeCoreAdapter});
 page.controller = controller;
 page.getResolvedLocale = () => 'zh-Hans';

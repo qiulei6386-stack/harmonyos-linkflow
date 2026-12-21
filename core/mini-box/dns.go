@@ -22,11 +22,13 @@ func (e *Engine) ExchangeDNS(ctx context.Context, query []byte) ([]byte, error) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	s := e.Stats()
-	if s.Closed {
+	e.mu.Lock()
+	closed, online, epoch := e.state.Closed, e.state.Online, e.dnsEpoch
+	e.mu.Unlock()
+	if closed {
 		return nil, ErrClosed
 	}
-	if !s.Online {
+	if !online {
 		return nil, ErrOffline
 	}
 	if e.ipv4Only {
@@ -55,13 +57,13 @@ func (e *Engine) ExchangeDNS(ctx context.Context, query []byte) ([]byte, error) 
 	requery := unlisted && action == policy.Proxy && e.requeryDomestic
 	e.dnsQueries.Add(1)
 	// A repeat within the answer's lifetime, on this network and this route, opens no connection at all. It is
-	// delivered only as a fresh answer would be (settleCached): while this request and network generation are
+	// delivered only as a fresh answer would be (settleCached): while this request and DNS epoch are
 	// live, re-binding its addresses to the exit it was resolved through.
 	key := dnsCacheKey(query, route, requery)
 	// Times are read where they matter, never carried from here: the cache judges an entry when it holds its
 	// lock, settleCached when it commits and delivers (a reader may wait or be suspended in between).
-	if hit, _, ok := e.answers.lookup(key, s.Generation, time.Now); ok {
-		reply, live, err := e.settleCached(ctx, query, hit, s.Generation, time.Now)
+	if hit, _, ok := e.answers.lookup(key, epoch, time.Now); ok {
+		reply, live, err := e.settleCached(ctx, query, hit, epoch, time.Now)
 		if err != nil {
 			return nil, err
 		}
@@ -71,21 +73,21 @@ func (e *Engine) ExchangeDNS(ctx context.Context, query []byte) ([]byte, error) 
 		}
 		// It expired before it could be delivered: resolved afresh below, like any other miss.
 	}
-	return e.batchDNS(ctx, query, s.Generation, func(shared context.Context, packet []byte) ([]byte, error) {
+	return e.batchDNS(ctx, query, epoch, func(shared context.Context, packet []byte) ([]byte, error) {
 		var answer []byte
 		var err error
 		keep := action == policy.Proxy && e.trackDNS
 		if requery {
-			answer, keep, err = e.resolveUnlistedKept(shared, packet, s.Generation)
+			answer, keep, err = e.resolveUnlistedKept(shared, packet, epoch)
 		} else {
-			answer, err = e.resolveRoute(shared, packet, s.Generation, route, resolver, exchange)
+			answer, err = e.resolveRoute(shared, packet, epoch, route, resolver, exchange)
 		}
 		if err == nil {
 			// Once per shared exchange, stamped with when it was settled: however many waiters share it and
 			// however late one of them is handed the answer, it is written once and its lifetime is not
 			// restarted. A settle on an older generation already failed; one overtaken since is refused by
 			// the cache.
-			e.answers.putSettled(key, s.Generation, answer, keep, route.Outbound, time.Now())
+			e.answers.putSettled(key, epoch, answer, keep, route.Outbound, time.Now())
 		}
 		return answer, err
 	})
@@ -146,7 +148,7 @@ func (e *Engine) directPublicIP(ip netip.Addr) bool {
 	return !ip.IsPrivate() && ip.IsGlobalUnicast() && e.table.Decide("", ip, "tcp", 443) == policy.Direct
 }
 
-// exchangeVia sends one query to resolver through the outbound of action, on the network generation epoch.
+// exchangeVia sends one query to resolver through the outbound of action, on the DNS epoch.
 func (e *Engine) exchangeVia(ctx context.Context, query []byte, epoch uint64, action policy.Action, resolver netip.AddrPort,
 	exchange func(context.Context, []byte, func(context.Context, string) (net.Conn, error)) ([]byte, error)) ([]byte, error) {
 	return e.exchangeRoute(ctx, query, epoch, policy.Route{Action: action}, resolver, exchange)
@@ -158,7 +160,7 @@ func (e *Engine) exchangeRoute(ctx context.Context, query []byte, epoch uint64, 
 	action := route.Action
 	return exchange(ctx, query, func(ctx context.Context, network string) (net.Conn, error) {
 		e.dnsUpstream.Add(1)
-		conn, err := e.connectRoute(ctx, network, resolver.String(), route, epoch)
+		conn, err := e.connectChecked(ctx, network, resolver.String(), route, 0, epoch)
 		if err != nil || action != policy.Proxy || !e.proxyDNSTLS {
 			return conn, err
 		}
@@ -171,7 +173,7 @@ func (e *Engine) exchangeRoute(ctx context.Context, query []byte, epoch uint64, 
 	})
 }
 
-// settle hands a reply to its waiters: only on the network generation it was asked on, and with its
+// settle hands a reply to its waiters: only on the DNS epoch it was asked on, and with its
 // addresses kept as proxied routes when keep is set.
 func (e *Engine) settle(ctx context.Context, reply []byte, err error, epoch uint64, keep bool) ([]byte, error) {
 	return e.settleExit(ctx, reply, err, epoch, keep, "")
@@ -212,7 +214,7 @@ func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map
 }
 
 // settleCached hands out a remembered answer the way settleExit hands out a fresh one, checked under the same
-// locks after the cache was read: not once the engine is closed, the network generation has changed or the
+// locks after the cache was read: not once the engine is closed, the DNS epoch has changed or the
 // request was cancelled (whatever happened while it waited for the cache). The address memory is settled again
 // as the resolution it repeats settled it (kept for the exit it was resolved through, or released by a
 // primary-node answer): the last valid resolution decides an address-only flow, as on a fresh lookup. Each
@@ -233,7 +235,7 @@ func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswe
 	switch {
 	case e.state.Closed:
 		return nil, false, ErrClosed
-	case e.state.Generation != epoch:
+	case e.dnsEpoch != epoch:
 		return nil, false, ErrChanged
 	case ctx.Err() != nil:
 		return nil, false, ctx.Err()
@@ -242,14 +244,11 @@ func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswe
 	if !now.Before(hit.expires) {
 		return nil, false, nil
 	}
-	if len(records) != 0 && !e.routes.storeExitLockedFrom(records, hit.exit, hit.stored, now) {
+	if len(records) != 0 && !e.routes.storeExitNotingLocked(records, hit.exit, hit.stored, now, e.state.Generation) {
 		// A partial answer would let unnamed flows use the direct fallback.
 		return nil, false, ErrRouteLimit
 	}
-	for _, ip := range release {
-		delete(e.routes.until, ip)
-		delete(e.routes.exits, ip)
-	}
+	e.routes.releaseNotingLocked(release, hit.stored, now, e.state.Generation)
 	return agedAnswer(hit.reply, query, answerAge(hit, now)), true, nil
 }
 
@@ -266,19 +265,18 @@ func (e *Engine) settleExit(ctx context.Context, reply []byte, err error, epoch 
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.state.Generation != epoch {
+	if e.dnsEpoch != epoch {
 		return nil, ErrChanged
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if len(records) != 0 && !e.routes.storeExitLocked(records, exit, time.Now()) {
+	// The same time for the store and the shared-address marks it may leave.
+	now := time.Now()
+	if len(records) != 0 && !e.routes.storeExitNotingLocked(records, exit, now, now, e.state.Generation) {
 		// A partial answer would let unnamed flows use the direct fallback.
 		return nil, ErrRouteLimit
 	}
-	for _, ip := range release {
-		delete(e.routes.until, ip)
-		delete(e.routes.exits, ip)
-	}
+	e.routes.releaseNotingLocked(release, now, now, e.state.Generation)
 	return reply, err
 }
