@@ -1,0 +1,60 @@
+{
+  "tests_pass_fail": [
+    [
+      "all",
+      901,
+      0
+    ],
+    [
+      "connection",
+      13,
+      0
+    ],
+    [
+      "rebuild",
+      14,
+      0
+    ],
+    [
+      "timing",
+      3,
+      0
+    ],
+    [
+      "mapping",
+      8,
+      0
+    ],
+    [
+      "power",
+      4,
+      0
+    ]
+  ],
+  "stage1": true,
+  "stage2": true,
+  "stress": [
+    {
+      "seed": 104927,
+      "event": "end",
+      "at": "2026-12-21T02:48:21.299Z",
+      "windows": 128,
+      "lockCycles": 1024,
+      "networkEvents": 102400,
+      "routePairs": 6144,
+      "fired": 128
+    },
+    {
+      "seed": 20261221,
+      "event": "end",
+      "at": "2026-12-21T02:48:32.174Z",
+      "windows": 128,
+      "lockCycles": 1024,
+      "networkEvents": 102400,
+      "routePairs": 6144,
+      "fired": 128
+    }
+  ],
+  "build": "ARM64 debug unsigned offline",
+  "device": false
+}

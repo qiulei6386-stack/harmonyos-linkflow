@@ -181,7 +181,7 @@ before(async () => {
     'stopSessionInternal', 'handleStopVerifyOutcome',
     'armBoundedReattachVerifierIfNeeded', 'performBoundedReattachRecheck', 'handleReattachVerifyTimeout',
     'ingestExtensionMetrics'
-  ], { ...ProbeModels });
+  ], { ...ProbeModels, VpnStateReconciler: VpnStateReconcilerMod.VpnStateReconciler });
 
   ProbeBridgeSaveClass = extractMethods('common/ProbeBridge.ets', [
     'saveExtensionSnapshot'

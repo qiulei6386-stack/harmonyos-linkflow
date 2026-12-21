@@ -56,9 +56,15 @@ export class SystemProbeService {
   private networkEvents: Array<NetworkEventRecord> = [];
   private appVisibilityChecks: Array<AppVisibilityItem> = [];
   private lastPowerSnapshot: PowerSnapshot | null = null;
+  private screenEventAtMs: number = -1;
+  private thermalEventAtMs: number = -1;
+  private thermalSampleAtMs: number = -1;
+  private lastThermalLevel: number = -1;
+  private lastSystemPowerMode: number = -1;
   private sessionGeneration: number = 0;
   private lastOsVpnCheck: SystemVpnActiveCheck = SystemVpnActiveCheck.UNAVAILABLE;
   private lastOsVpnCheckGen: number = 0;
+  private lastOsVpnCheckRequestId: string = '';
   private inFlightOsCheckKey: string = '';
   private inFlightOsCheckPromise: Promise<SystemVpnActiveCheck> | null = null;
   private pauseCheckKey: string = '';
@@ -91,6 +97,7 @@ export class SystemProbeService {
   public invalidateOsVpnCheckCache(): void {
     this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
     this.lastOsVpnCheckGen = 0;
+    this.lastOsVpnCheckRequestId = '';
   }
 
   public setNetworkEventHook(
@@ -131,6 +138,9 @@ export class SystemProbeService {
           }
         });
       }).catch((err: BusinessError) => {
+        if (this.disposed || mySeq !== this.extSubSeq) {
+          return;
+        }
         this.appendUiEvent('vpn', 'warn', err.code ?? -1, '[ui] CommonEvent createSubscriber failed');
       });
     } catch (err) {
@@ -200,8 +210,11 @@ export class SystemProbeService {
     const uiCtrl: UiVpnControlState = this.bridge.loadUiControlState();
     const extSnap: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
     const latestGen: number = Math.max(uiCtrl.generation, extSnap.generation);
+    const ownerChanged: boolean = this.lastOsVpnCheckGen === uiCtrl.generation &&
+      (this.lastOsVpnCheckRequestId ?? '').length > 0 && (uiCtrl.requestId ?? '').length > 0 &&
+      this.lastOsVpnCheckRequestId !== uiCtrl.requestId;
     const effectiveOsCheck: SystemVpnActiveCheck =
-      (this.lastOsVpnCheckGen !== undefined && this.lastOsVpnCheckGen > 0 && latestGen > this.lastOsVpnCheckGen)
+      ownerChanged || (this.lastOsVpnCheckGen !== undefined && this.lastOsVpnCheckGen > 0 && latestGen > this.lastOsVpnCheckGen)
         ? SystemVpnActiveCheck.UNAVAILABLE
         : this.lastOsVpnCheck;
     return this.bridge.loadReconciledSnapshot(effectiveOsCheck);
@@ -297,7 +310,7 @@ export class SystemProbeService {
       const checkExtReqId: string = extBefore.requestId;
       const checkExtLifecycle: ExtensionLifecycleState = extBefore.lifecycleState;
       const checkExtUpdatedAtMs: number = extBefore.updatedAtMs;
-      const checkKey: string = `${checkGen}|${checkReqId}|${checkAction}|${checkExtGen}`;
+      const checkKey: string = `${checkGen}|${checkReqId}|${checkAction}|${checkExtGen}|${checkExtReqId}`;
 
       let osCheck: SystemVpnActiveCheck;
       if (
@@ -356,7 +369,14 @@ export class SystemProbeService {
         return this.readSnapshot();
       }
 
-      if ((sameSessionHeartbeat || sameSessionActivated) && osCheck === SystemVpnActiveCheck.NO_VPN) {
+      // Do not retire a fresh start, clear its staged configuration or
+      // consume another request's teardown result on a generation collision.
+      const differentOwner: boolean = VpnStateReconciler.hasOwnerConflict(latestUi.generation, latestUi.requestId, latestExt);
+      if (differentOwner && latestUi.desiredAction === DesiredVpnAction.START) {
+        return this.readSnapshot();
+      }
+
+      if (!differentOwner && (sameSessionHeartbeat || sameSessionActivated) && osCheck === SystemVpnActiveCheck.NO_VPN) {
         // Ambiguous race: OS returned NO_VPN while the exact same live extension just activated or
         // emitted a fresh ACTIVE heartbeat. Do NOT destructively wipe disk or poison cache with NO_VPN;
         // leave UNAVAILABLE so a bounded follow-up OS check confirms cleanly.
@@ -408,6 +428,7 @@ export class SystemProbeService {
       // Same-session heartbeat with VPN_STILL_ACTIVE corroborates (never supersedes!) the OS result!
       this.lastOsVpnCheck = osCheck;
       this.lastOsVpnCheckGen = Math.max(latestUi.generation, latestExt.generation);
+      this.lastOsVpnCheckRequestId = latestUi.requestId;
 
       if (
         latestUi.desiredAction === DesiredVpnAction.STOP &&
@@ -415,7 +436,7 @@ export class SystemProbeService {
         (checkReqId.length === 0 || latestUi.requestId === checkReqId) &&
         osCheck === SystemVpnActiveCheck.NO_VPN
       ) {
-        const staleAbandonedStop: boolean =
+        const staleAbandonedStop: boolean = !differentOwner &&
           !latestUi.stopConfirmedBySystem &&
           latestUi.lastErrorCode === 0 &&
           latestExt.destroyResult !== VpnDestroyResult.FAILED &&
@@ -461,7 +482,7 @@ export class SystemProbeService {
             }
           }
           const postStopExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
-          if (postStopExt.destroyResult !== VpnDestroyResult.FAILED) {
+          if (differentOwner || postStopExt.destroyResult !== VpnDestroyResult.FAILED) {
             const settledUi: UiVpnControlState = {
               generation: latestUi.generation,
               requestId: latestUi.requestId,
@@ -611,6 +632,8 @@ export class SystemProbeService {
     }
     const extLiveActive: boolean =
       currentExt.generation >= currentUi.generation &&
+      (currentExt.generation !== currentUi.generation || (currentUi.requestId ?? '').length === 0 ||
+        (currentExt.requestId ?? '').length === 0 || currentExt.requestId === currentUi.requestId) &&
       currentExt.extensionAlive &&
       currentExt.lifecycleState === ExtensionLifecycleState.ACTIVE &&
       currentExt.coreRunning === true &&
@@ -674,10 +697,12 @@ export class SystemProbeService {
     }
     this.lastOsVpnCheck = osCheck;
     this.lastOsVpnCheckGen = Math.max(afterUi.generation, this.bridge.loadExtensionSnapshot().generation);
+    this.lastOsVpnCheckRequestId = afterUi.requestId;
     if (afterUi.stopConfirmedBySystem && osCheck === SystemVpnActiveCheck.NO_VPN) {
       this.finalizeExtensionSnapshotAfterOsStop(afterUi.generation, afterUi.requestId);
       const latestExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
-      if (latestExt.destroyResult !== VpnDestroyResult.FAILED) {
+      const unrelatedFailure: boolean = VpnStateReconciler.hasOwnerConflict(afterUi.generation, afterUi.requestId, latestExt);
+      if (unrelatedFailure || latestExt.destroyResult !== VpnDestroyResult.FAILED) {
         const settledUi: UiVpnControlState = {
           generation: afterUi.generation,
           requestId: afterUi.requestId,
@@ -737,7 +762,9 @@ export class SystemProbeService {
       return;
     }
     // Guard against clobbering a newer session started after this stop generation.
-    if (latestExt.generation > stopGen) {
+    if (latestExt.generation > stopGen ||
+        (latestExt.generation === stopGen && reqId.length > 0 && (latestExt.requestId ?? '').length > 0 &&
+          latestExt.requestId !== reqId)) {
       return;
     }
     const needsTerminalSync: boolean = latestExt.extensionAlive ||
@@ -1000,6 +1027,7 @@ export class SystemProbeService {
     const myGen: number = ++this.sessionGeneration;
     this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
     this.lastOsVpnCheckGen = 0;
+    this.lastOsVpnCheckRequestId = '';
     const now: number = Date.now();
     const resolvedUserLowPower: boolean = userLowPowerMode !== undefined
       ? userLowPowerMode
@@ -1256,6 +1284,7 @@ export class SystemProbeService {
       }
       this.lastOsVpnCheck = osCheck;
       this.lastOsVpnCheckGen = Math.max(stopGen, this.bridge.loadExtensionSnapshot().generation);
+      this.lastOsVpnCheckRequestId = reqId;
 
       if (osCheck === SystemVpnActiveCheck.NO_VPN) {
         this.finalizeExtensionSnapshotAfterOsStop(stopGen, reqId);
@@ -1292,6 +1321,7 @@ export class SystemProbeService {
       }
       this.lastOsVpnCheck = osCheck;
       this.lastOsVpnCheckGen = Math.max(stopGen, this.bridge.loadExtensionSnapshot().generation);
+      this.lastOsVpnCheckRequestId = reqId;
 
       const failedStopUi: UiVpnControlState = {
         generation: stopGen,
@@ -1346,6 +1376,7 @@ export class SystemProbeService {
     }
     this.lastOsVpnCheck = osCheck;
     this.lastOsVpnCheckGen = resetGen;
+    this.lastOsVpnCheckRequestId = reqId;
 
     const now: number = Date.now();
     const prevFd: number = prevExt.previousTunFd >= 0
@@ -1668,17 +1699,26 @@ export class SystemProbeService {
             return;
           }
           const evName: string = data?.event ?? 'unknown';
+          if (evName === commonEventManager.Support.COMMON_EVENT_THERMAL_LEVEL_CHANGED) {
+            this.notifyThermalSample(onPowerChange);
+            return;
+          }
           const snap: PowerSnapshot = this.samplePowerAndDevice();
           // The synchronous query can lag the screen event. Honor both edges even on query failure.
           if (evName === commonEventManager.Support.COMMON_EVENT_SCREEN_OFF) {
             snap.isScreenActive = false;
+            this.screenEventAtMs = snap.sampledAtMs;
           } else if (evName === commonEventManager.Support.COMMON_EVENT_SCREEN_ON) {
             snap.isScreenActive = true;
+            this.screenEventAtMs = snap.sampledAtMs;
           }
           this.appendUiEvent('power', 'info', 0, `[ui] system power/thermal event=${evName} mode=${snap.powerModeLabel} thermal=${SystemDiagnosticsParser.labelThermalLevel(snap.thermalLevel ?? -1)}`);
           onPowerChange(snap);
         });
       }).catch((err: BusinessError) => {
+        if (this.disposed || mySeq !== this.powerSubSeq) {
+          return;
+        }
         this.appendUiEvent('power', 'warn', err.code ?? -1, '[ui] power/thermal CommonEvent createSubscriber failed');
       });
     } catch (err) {
@@ -1691,11 +1731,13 @@ export class SystemProbeService {
         if (this.disposed || mySeq !== this.powerSubSeq) {
           return;
         }
-        const snap: PowerSnapshot = this.samplePowerAndDevice();
-        snap.thermalLevel = Number(level);
-        this.lastPowerSnapshot = snap;
-        this.appendUiEvent('power', 'info', 0, `[ui] thermal callback level=${SystemDiagnosticsParser.labelThermalLevel(Number(level))}`);
-        onPowerChange(snap);
+        const reported: number = Number(level);
+        if (!Number.isInteger(reported) || reported < 0 || reported > 7) {
+          return;
+        }
+        this.thermalEventAtMs = Date.now();
+        this.lastThermalLevel = reported;
+        this.notifyThermalSample(onPowerChange);
       });
       this.thermalCallbackRegistered = true;
     } catch (_thermalErr) {
@@ -1705,6 +1747,9 @@ export class SystemProbeService {
 
   public stopPowerAndThermalMonitor(): void {
     this.powerSubSeq += 1;
+    this.screenEventAtMs = -1;
+    this.thermalEventAtMs = -1;
+    this.thermalSampleAtMs = -1;
     const sub: commonEventManager.CommonEventSubscriber | null = this.powerEventSubscriber;
     this.powerEventSubscriber = null;
     if (sub !== null) {
@@ -1727,6 +1772,18 @@ export class SystemProbeService {
   }
 
   public samplePowerAndDevice(): PowerSnapshot {
+    return this.readPowerSnapshot(false);
+  }
+
+  private notifyThermalSample(onPowerChange: (snap: PowerSnapshot) => void): void {
+    const previous: PowerSnapshot | null = this.lastPowerSnapshot;
+    const snap: PowerSnapshot = this.readPowerSnapshot(true);
+    if (snap !== previous) {
+      onPowerChange(snap);
+    }
+  }
+
+  private readPowerSnapshot(thermalOnly: boolean): PowerSnapshot {
     let soc: number = -1;
     let tempC: number = -1;
     let charging: number = -1;
@@ -1735,17 +1792,10 @@ export class SystemProbeService {
     let thermalLvl: number = -1;
 
     try {
-      soc = batteryInfo.batterySOC;
-      tempC = Math.round((batteryInfo.batteryTemperature / 10) * 10) / 10;
-      charging = batteryInfo.chargingStatus;
-    } catch (err) {
-      const error: BusinessError = err as BusinessError;
-      this.appendUiEvent('power', 'warn', error.code ?? -1, 'batteryInfo read failed');
-    }
-
-    try {
       pMode = power.getPowerMode();
+      this.lastSystemPowerMode = pMode;
     } catch (err) {
+      pMode = this.lastSystemPowerMode ?? -1;
       const error: BusinessError = err as BusinessError;
       this.appendUiEvent('power', 'warn', error.code ?? -1, 'power.getPowerMode failed');
     }
@@ -1757,14 +1807,47 @@ export class SystemProbeService {
       this.appendUiEvent('power', 'warn', error.code ?? -1, 'power.isActive failed');
     }
 
-    try {
-      thermalLvl = Number(thermal.getLevel());
-    } catch (_thermalErr) {
-      thermalLvl = -1;
+    const thermalAgeMs: number = Date.now() - this.thermalEventAtMs;
+    if (!(this.thermalEventAtMs >= 0 && thermalAgeMs >= 0 && thermalAgeMs < 100)) {
+      try {
+        const reported: number = Number(thermal.getLevel());
+        if (Number.isInteger(reported) && reported >= 0 && reported <= 7) {
+          this.lastThermalLevel = reported;
+        }
+      } catch (_thermalErr) {
+        // A failed query must not override a known thermal limit.
+      }
     }
+    thermalLvl = this.lastThermalLevel ?? -1;
 
+    // A temperature or power event can follow the screen event before isActive catches up.
+    const sampledAtMs: number = Date.now();
+    const edgeAgeMs: number = sampledAtMs - this.screenEventAtMs;
+    if (this.screenEventAtMs >= 0 && edgeAgeMs >= 0 && edgeAgeMs < 1000 && this.lastPowerSnapshot !== null) {
+      active = this.lastPowerSnapshot.isScreenActive;
+    }
+    // A thermal callback and a common event may describe the same change.
+    // Reuse only within a fixed window. Screen/power broadcasts and direct reads
+    // always collect a fresh sample, even while the UI is hidden.
+    const previous: PowerSnapshot | null = this.lastPowerSnapshot;
+    const ageMs: number = sampledAtMs - this.thermalSampleAtMs;
+    if (thermalOnly && this.thermalSampleAtMs >= 0 && ageMs >= 0 && ageMs < 100 &&
+      previous !== null && previous.isScreenActive === active &&
+      previous.powerMode === pMode && previous.thermalLevel === thermalLvl) {
+      return previous;
+    }
+    this.thermalSampleAtMs = thermalOnly ? sampledAtMs : -1;
+    try {
+      soc = batteryInfo.batterySOC;
+      tempC = Math.round((batteryInfo.batteryTemperature / 10) * 10) / 10;
+      charging = batteryInfo.chargingStatus;
+    } catch (err) {
+      this.thermalSampleAtMs = -1;
+      const error: BusinessError = err as BusinessError;
+      this.appendUiEvent('power', 'warn', error.code ?? -1, 'batteryInfo read failed');
+    }
     const snap: PowerSnapshot = {
-      sampledAtMs: Date.now(),
+      sampledAtMs: sampledAtMs,
       batterySOC: soc,
       batteryTemperatureC: tempC,
       chargingStatus: charging,

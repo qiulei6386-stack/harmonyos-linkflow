@@ -1,0 +1,12 @@
+{"lowPower":true,"event":"POWER","reads":1,"snapshots":0,"commands":0,"mode":"screen_off","due":[]}
+{"lowPower":true,"event":"OFF","reads":1,"snapshots":0,"commands":0,"mode":"screen_off","due":[]}
+{"lowPower":true,"event":"ON","reads":2,"snapshots":1,"commands":1,"mode":"power_save","due":[]}
+{"lowPower":true,"event":"THERMAL","reads":1,"snapshots":0,"commands":0,"mode":"screen_off","due":[]}
+{"lowPower":true,"event":"pair","reads":1,"snapshots":0,"commands":0,"mode":"screen_off","due":[]}
+{"lowPower":true,"event":"mixed","reads":3,"snapshots":0,"commands":0,"mode":"screen_off","due":[]}
+{"lowPower":false,"event":"POWER","reads":1,"snapshots":0,"commands":0,"mode":"screen_off","due":[]}
+{"lowPower":false,"event":"OFF","reads":1,"snapshots":0,"commands":0,"mode":"screen_off","due":[]}
+{"lowPower":false,"event":"ON","reads":2,"snapshots":1,"commands":1,"mode":"normal","due":[]}
+{"lowPower":false,"event":"THERMAL","reads":1,"snapshots":0,"commands":0,"mode":"screen_off","due":[]}
+{"lowPower":false,"event":"pair","reads":2,"snapshots":1,"commands":1,"mode":"screen_off","due":[]}
+{"lowPower":false,"event":"mixed","reads":4,"snapshots":1,"commands":1,"mode":"screen_off","due":[]}

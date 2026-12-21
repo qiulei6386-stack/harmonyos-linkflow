@@ -19,6 +19,13 @@ import type {
 export class VpnStateReconciler {
   public static readonly REATTACH_FRESHNESS_WINDOW_MS: number = 15000;
 
+  // STOP can advance the generation while retaining the previous request.
+  // This predicate addresses collisions within one generation only.
+  public static hasOwnerConflict(gen: number, requestId: string, ext: ExtensionRuntimeSnapshot): boolean {
+    return gen === ext.generation && (requestId ?? '').length > 0 &&
+      (ext.requestId ?? '').length > 0 && requestId !== ext.requestId;
+  }
+
   /**
    * Returns true ONLY when the extension runtime snapshot is provably fresh (within maxFreshAgeMs)
    * or has demonstrably advanced past the pre-check baseline (proving the live LinkFlow extension
@@ -145,13 +152,16 @@ export class VpnStateReconciler {
     osVpnCheck: SystemVpnActiveCheck,
     nowMs: number = Date.now()
   ): VpnProbeSnapshot {
-    const extMatchesUi: boolean = extSnap.generation === uiControl.generation;
+    // A reused generation cannot transfer a live tunnel, failure or teardown
+    // receipt between two named requests. Legacy snapshots may lack an ID.
+    const differentOwner: boolean = VpnStateReconciler.hasOwnerConflict(uiControl.generation, uiControl.requestId, extSnap);
+    const extMatchesUi: boolean = extSnap.generation === uiControl.generation && !differentOwner;
     const extStale: boolean = extSnap.generation < uiControl.generation;
 
     // 1. Handle STOP intent (authoritative reconciliation without fixed-delay guessing)
     if (uiControl.desiredAction === DesiredVpnAction.STOP) {
       // stopVpnProbe bumps uiControl.generation (startGen + 1) while sharing the same requestId.
-      const extBelongsToStop: boolean = !extStale ||
+      const extBelongsToStop: boolean = (!extStale && !differentOwner) ||
         (uiControl.requestId.length > 0 && extSnap.requestId === uiControl.requestId);
 
       // Explicit destroy() failure reported by extension for this stopped session
@@ -297,8 +307,8 @@ export class VpnStateReconciler {
         return uiBlocked;
       }
 
-      // If extension snapshot is strictly from an older generation, ignore stale extension data!
-      if (extStale) {
+      // Neither an older generation nor another request can acknowledge this START.
+      if (extStale || differentOwner) {
         const pendingSnap: VpnProbeSnapshot = createIdleVpnSnapshot();
         pendingSnap.phase = Stage1ProbePhase.REQUESTING_AUTH;
         pendingSnap.connectionStateMirror = ConnectionState.CONNECTING;

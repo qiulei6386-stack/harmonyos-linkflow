@@ -24,6 +24,7 @@ export type LocalRouteCategory =
   | 'outside_app_scope'
   | 'predicted_direct'
   | 'predicted_primary_vpn'
+  | 'predicted_group'
   | 'predicted_dedicated_node'
   | 'depends_on_dns_resolution'
   | 'ipv6_not_captured'
@@ -53,6 +54,8 @@ export interface RoutePredictionAppInput {
 
 export interface RoutePredictionScopeInput {
   valid: boolean;
+  clashGroupId?: string;
+  clashGroupName?: string;
   mode: SplitTunnelMode;
   trustedApplications: Array<string>;
   blockedApplications: Array<string>;
@@ -70,6 +73,7 @@ export interface RoutePredictionScopeInput {
 
 export interface LocalRoutePredictionResult {
   category: LocalRouteCategory;
+  assignedGroupId?: string;
   normalizedTarget: string;
   outboundLabel: string;
   outboundTag: string;
@@ -250,10 +254,14 @@ export class LocalRoutePredictor {
 
   public static fromEffectiveResolution(
     res: EffectiveSplitResolution,
-    ipv6CoverageState: Ipv6TunnelCoverageState = 'disabled_ipv4_only'
+    ipv6CoverageState: Ipv6TunnelCoverageState = 'disabled_ipv4_only',
+    clashGroupId: string = '',
+    clashGroupName: string = ''
   ): RoutePredictionScopeInput {
     return {
       valid: res.valid,
+      clashGroupId: clashGroupId,
+      clashGroupName: clashGroupName,
       mode: res.mode,
       trustedApplications: res.trustedApplications.slice(),
       blockedApplications: res.blockedApplications.slice(),
@@ -273,7 +281,9 @@ export class LocalRoutePredictor {
   public static fromEditableSnapshot(
     snap: SplitEditableSnapshot,
     selfBundleName: string,
-    ipv6CoverageState: Ipv6TunnelCoverageState = 'disabled_ipv4_only'
+    ipv6CoverageState: Ipv6TunnelCoverageState = 'disabled_ipv4_only',
+    clashGroupId: string = '',
+    clashGroupName: string = ''
   ): RoutePredictionScopeInput {
     const trusted: Array<string> = [];
     const blocked: Array<string> = [];
@@ -310,6 +320,8 @@ export class LocalRoutePredictor {
     const valid: boolean = snap.mode !== SplitTunnelMode.ALLOW_LIST || trusted.length > 0;
     return {
       valid: valid,
+      clashGroupId: clashGroupId,
+      clashGroupName: clashGroupName,
       mode: snap.mode,
       trustedApplications: trusted,
       blockedApplications: blocked,
@@ -364,6 +376,10 @@ export class LocalRoutePredictor {
     };
   }
 
+  private static incompleteGroup(scope: RoutePredictionScopeInput): boolean {
+    return ((scope.clashGroupId ?? '').trim().length > 0) !== ((scope.clashGroupName ?? '').trim().length > 0);
+  }
+
   public static predictSingle(
     rawTarget: string,
     appInput: RoutePredictionAppInput,
@@ -381,9 +397,17 @@ export class LocalRoutePredictor {
     }
     const trimmedPrimaryId: string = primaryProfileId.trim();
     const hasValidPrimary: boolean = trimmedPrimaryId.length > 0 && nodeNameMap.has(trimmedPrimaryId);
-    const primaryName: string = hasValidPrimary
+    const nodeName: string = hasValidPrimary
       ? (nodeNameMap.get(trimmedPrimaryId) as string)
       : (locale === 'en' ? 'Primary Node' : (locale === 'zh-Hant' ? '目前主節點' : '当前主节点'));
+    // A group owns 'proxy'. The saved single node can still be a separate dedicated outbound.
+    const groupId: string = (scope.clashGroupId ?? '').trim();
+    const groupName: string = (scope.clashGroupName ?? '').trim();
+    const grouped: boolean = groupId.length > 0;
+    const aliasProfileId: string = grouped ? '' : trimmedPrimaryId;
+    const primaryName: string = grouped
+      ? (locale === 'en' ? `Group “${groupName}”` : (locale === 'zh-Hant' ? `策略組「${groupName}」` : `策略组「${groupName}」`))
+      : nodeName;
 
     const hasFullPackData: boolean = rulePack !== null &&
       (rulePack.cnFullDomains.length > 0 || rulePack.cnDomainSuffixes.length > 0 || rulePack.cnIpCidrs.length > 0);
@@ -395,6 +419,18 @@ export class LocalRoutePredictor {
       ? scope.ipv6CoverageState
       : 'disabled_ipv4_only';
 
+    if (LocalRoutePredictor.incompleteGroup(scope)) {
+      return {
+        category: 'blocked_invalid_scope',
+        normalizedTarget: target,
+        outboundLabel: locale === 'en' ? 'Group unverified' : (locale === 'zh-Hant' ? '策略組未核實' : '策略组未核实'),
+        outboundTag: '', dnsServerTag: '', rulePackVersion: rulePackVersion, usingFullRulePack: usingFullRulePack,
+        reasonSummary: locale === 'en' ? 'Select an available group to check this route.'
+          : (locale === 'zh-Hant' ? '請重新選擇可用的策略組後再查看。' : '请重新选择可用的策略组后再查看。'),
+        dnsSummary: '', caveatSummary: '', assignedProfileId: '', assignedProfileName: '',
+        priorityLayer: 'unverified_group'
+      };
+    }
     if (!scope.valid) {
       return {
         category: 'blocked_invalid_scope',
@@ -545,7 +581,7 @@ export class LocalRoutePredictor {
       if (pid.length === 0) {
         continue;
       }
-      const isPrimaryBinding: boolean = pid === trimmedPrimaryId;
+      const isPrimaryBinding: boolean = pid === aliasProfileId;
       if (!isPrimaryBinding && !nodeNameMap.has(pid) && firstMissingDedicatedId.length === 0) {
         firstMissingDedicatedId = pid;
         firstMissingDedicatedName = b.profileName.trim().length > 0 ? b.profileName.trim() : pid;
@@ -619,7 +655,7 @@ export class LocalRoutePredictor {
     }
 
     const assignedId: string = evalRes.assignedProfileId !== undefined ? evalRes.assignedProfileId.trim() : '';
-    if (assignedId.length > 0 && assignedId !== trimmedPrimaryId && !nodeNameMap.has(assignedId)) {
+    if (assignedId.length > 0 && assignedId !== aliasProfileId && !nodeNameMap.has(assignedId)) {
       const missingName: string = evalRes.assignedProfileName !== undefined && evalRes.assignedProfileName.length > 0
         ? evalRes.assignedProfileName
         : assignedId;
@@ -675,7 +711,7 @@ export class LocalRoutePredictor {
     }
 
     const isDedicatedMatch: boolean = assignedId.length > 0 &&
-      assignedId !== trimmedPrimaryId &&
+      assignedId !== aliasProfileId &&
       nodeNameMap.has(assignedId);
     const alignedOutboundTag: string = evalRes.outbound === 'direct'
       ? 'direct'
@@ -689,13 +725,25 @@ export class LocalRoutePredictor {
       !isIp &&
       target.length > 0;
 
-    const reasonText: string = isDnsDependentSmartDomain
+    const groupRoute: boolean = grouped && alignedOutboundTag === 'proxy';
+    if (groupRoute) {
+      caveats.push(locale === 'en' ? 'The actual member and exit are unverified.'
+        : (locale === 'zh-Hant' ? '組內實際使用的成員和出口尚未核實。' : '组内实际使用的成员和出口尚未核实。'));
+    }
+    let reasonText: string = isDnsDependentSmartDomain
       ? (locale === 'en'
         ? 'Not matched in the local domain table; at runtime sing-box checks the resolved IP against the China IP list (China IP goes direct, overseas IP uses primary node). No network or DNS query was sent.'
         : (locale === 'zh-Hant'
           ? '未命中本機固定網域名單；實際連線時會依解析出的 IP 判斷（國內 IP 直連，境外 IP 走主節點），目前僅本機推算，未發起任何網路或 DNS 請求。'
           : '未命中本地固定域名表；实际连接时会按解析出的 IP 判断（国内 IP 直连，境外 IP 走主节点），当前仅本地推算，未发起任何网络或 DNS 请求。'))
       : LocalRoutePredictor.formatLayerReason(evalRes, locale);
+    if (groupRoute && evalRes.priorityLayer === 'fallback_proxy') {
+      reasonText = isDnsDependentSmartDomain
+        ? (locale === 'en' ? 'China IPs go direct. Other addresses use the group.'
+          : (locale === 'zh-Hant' ? '解析為國內 IP 時直連，其餘由策略組處理。' : '解析为国内 IP 时直连，其余由策略组处理。'))
+        : (locale === 'en' ? 'The group handles unmatched destinations.'
+          : (locale === 'zh-Hant' ? '未命中的目標由策略組處理。' : '未命中的目标由策略组处理。'));
+    }
 
     const dnsText: string = isDnsDependentSmartDomain
       ? (locale === 'en'
@@ -721,6 +769,7 @@ export class LocalRoutePredictor {
             : primaryName));
       return {
         category: 'blocked_unconfirmed_scope',
+        assignedGroupId: groupRoute ? groupId : '',
         normalizedTarget: target,
         outboundLabel: locale === 'en'
           ? `Needs confirmation · Would use ${previewDest}`
@@ -743,6 +792,7 @@ export class LocalRoutePredictor {
     if (isDnsDependentSmartDomain) {
       return {
         category: 'depends_on_dns_resolution',
+        assignedGroupId: groupId,
         normalizedTarget: target,
         outboundLabel: locale === 'en'
           ? `Depends on DNS resolution (Direct for CN IP / ${primaryName} otherwise)`
@@ -756,8 +806,8 @@ export class LocalRoutePredictor {
         reasonSummary: reasonText,
         dnsSummary: dnsText,
         caveatSummary: caveats.join(' '),
-        assignedProfileId: trimmedPrimaryId,
-        assignedProfileName: primaryName,
+        assignedProfileId: aliasProfileId,
+        assignedProfileName: grouped ? '' : primaryName,
         priorityLayer: 'depends_on_dns_resolution'
       };
     }
@@ -802,9 +852,10 @@ export class LocalRoutePredictor {
     }
 
     return {
-      category: 'predicted_primary_vpn',
+      category: grouped ? 'predicted_group' : 'predicted_primary_vpn',
+      assignedGroupId: groupId,
       normalizedTarget: target,
-      outboundLabel: locale === 'en'
+      outboundLabel: grouped ? primaryName : locale === 'en'
         ? `Primary VPN · ${primaryName}`
         : (locale === 'zh-Hant' ? `主節點 VPN · ${primaryName}` : `主节点 VPN · ${primaryName}`),
       outboundTag: 'proxy',
@@ -814,8 +865,8 @@ export class LocalRoutePredictor {
       reasonSummary: reasonText,
       dnsSummary: dnsText,
       caveatSummary: caveats.join(' '),
-      assignedProfileId: trimmedPrimaryId,
-      assignedProfileName: primaryName,
+      assignedProfileId: aliasProfileId,
+      assignedProfileName: grouped ? '' : primaryName,
       priorityLayer: evalRes.priorityLayer
     };
   }
@@ -850,7 +901,9 @@ export class LocalRoutePredictor {
     );
     let effectiveAvailability: ActiveScopeAvailability = resolvedAvailability;
     let activeResult: LocalRoutePredictionResult | null = null;
-    if (resolvedAvailability === 'unavailable_unknown') {
+    if (resolvedAvailability === 'unavailable_unknown' ||
+      (resolvedAvailability === 'available' && (activeScope === null || LocalRoutePredictor.incompleteGroup(activeScope)))) {
+      effectiveAvailability = 'unavailable_unknown';
       const activeVer: string = activeRulePack !== undefined && activeRulePack !== null
         ? activeRulePack.packVersion
         : '';
@@ -908,6 +961,7 @@ export class LocalRoutePredictor {
     const differsFromActive: boolean = activeResult !== null && (
       activeResult.category === 'active_snapshot_unavailable' ||
       activeResult.category !== draftResult.category ||
+      (activeResult.assignedGroupId ?? '') !== (draftResult.assignedGroupId ?? '') ||
       activeResult.assignedProfileId !== draftResult.assignedProfileId ||
       activeResult.outboundTag !== draftResult.outboundTag ||
       activeResult.dnsServerTag !== draftResult.dnsServerTag ||

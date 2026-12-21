@@ -79,7 +79,7 @@ before(async () => {
     'isReattachVerificationPending', 'getReattachVerificationNote', 'beginForegroundReverificationIfStale',
     'getScopeSyncStatus', 'syncObservedExtensionGeneration', 'reattachFromRuntimeIfActive',
     'reconcileIntoStateMachine', 'reverifyPendingStopNow', 'syncStateFromRuntime', 'ensureUiInstanceId', 'sendRuntimeCommand'
-  ], models);
+  ], { ...models, VpnStateReconciler });
   SenderClass = extractMethods('core/ConnectionController', ['ensureUiInstanceId', 'sendRuntimeCommand'], models);
   ReceiverClass = extractMethods('vpn/LinkFlowVpnExtensionAbility', [
     'handleUiRuntimeCommand',

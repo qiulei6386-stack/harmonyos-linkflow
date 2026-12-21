@@ -119,6 +119,8 @@ export struct SplitTunnelTabView {
   /** Saved subscriptions, used only to filter and label nodes in the shared node picker. */
   @Prop nodeSubscriptions: Array<StoredSubscriptionMeta> = [];
   @Prop @Watch('onRouteContextChanged') primaryProfileId: string = '';
+  @Prop @Watch('onRouteContextChanged') draftClashGroupId: string = '';
+  @Prop @Watch('onRouteContextChanged') draftClashGroupName: string = '';
   @Prop appExceptions: Array<AppExceptionRecord> = [];
   @Prop pendingAppNotes: Array<PendingAppNoteRecord> = [];
   @Prop suggestionDraftPreview: string = '';
@@ -444,6 +446,10 @@ export struct SplitTunnelTabView {
       this.resolution.valid ? '1' : '0',
       this.primaryProfileId,
       this.activePrimaryProfileId,
+      this.draftClashGroupId,
+      this.draftClashGroupName,
+      this.activeRouteScope?.clashGroupId ?? '',
+      this.activeRouteScope?.clashGroupName ?? '',
       this.activeScopeAvailability,
       this.ipv6CoverageState,
       this.locale,
@@ -558,7 +564,9 @@ export struct SplitTunnelTabView {
     }
     const draftScope: RoutePredictionScopeInput = LocalRoutePredictor.fromEffectiveResolution(
       this.resolution,
-      this.ipv6CoverageState
+      this.ipv6CoverageState,
+      this.draftClashGroupId,
+      this.draftClashGroupName
     );
     this.lastRouteContextKey = this.computeRouteContextSemanticKey();
     this.routeCheckResult = LocalRoutePredictor.compareActiveAndDraft(

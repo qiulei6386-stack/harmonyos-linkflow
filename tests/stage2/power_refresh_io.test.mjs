@@ -21,8 +21,9 @@ function session() {
   const scope = createContext({
     VpnExtensionAbility:class {}, NetworkEventCoalescer:class {getStats(){return {networkEpoch:1};}},
     SplitTunnelMode:{ALL_APPS:'ALL_APPS'}, VpnDestroyResult:{NONE:'NONE'},
-    ExtensionLifecycleState:{ACTIVE:'ACTIVE',DESTROYED:'DESTROYED'},
-    Stage1ProbePhase:{TUN_PROBE_ACTIVE:'ACTIVE'},ConnectionState:{CONNECTED:'CONNECTED'},
+    ExtensionLifecycleState:{CREATED:'CREATED',ACTIVE:'ACTIVE',ERROR:'ERROR',DESTROYED:'DESTROYED'},
+    Stage1ProbePhase:{TUN_PROBE_ACTIVE:'ACTIVE',ERROR:'ERROR'},ConnectionState:{CONNECTED:'CONNECTED',CONNECTING:'CONNECTING',RETRYING:'RETRYING'},
+    VPN_EVENT_CODE_ERROR:9, DesiredVpnAction:{START:'START'},
     VPN_EVENT_CODE_POWER_APPLIED:7, VPN_EVENT_CODE_RUNNING:8,
     power:{isActive(){if(io.badQuery) throw Error('system');return io.screen;}, getPowerMode:()=>600},
     commonEventManager:{Support:{COMMON_EVENT_SCREEN_ON:'ON',COMMON_EVENT_SCREEN_OFF:'OFF'}},
@@ -36,7 +37,7 @@ function session() {
       startCore:()=>({ok:true,running:true,sessionId:2}),
       getCoreMetrics(){
         if(++io.reads === io.missRead) return null;
-        return {sessionId:2,running:true,tunChannelAlive:true,tunRxBytes:0,tunTxBytes:0,
+        return {sessionId:2,running:true,tunChannelAlive:io.reads !== io.deadAt,tunRxBytes:0,tunTxBytes:0,
           activeConnections:0,effectivePowerMode:mode};
       },
       updatePowerMode(command){mode=command.split(':')[0];return {ok:true};}
@@ -47,16 +48,18 @@ function session() {
   }
   const bridge = Object.assign(Object.create(scope.ProbeBridge.prototype), {
     logBuffer:new scope.EventLogBuffer(), baseDir:'mem',
+    loadUiControlState:()=>({generation:1,requestId:'test_power',desiredAction:'START',authorizationGranted:null}),
     loadRuntimePreferences:()=>({...prefs}), loadExtensionSnapshot:()=>disk, flushPendingEvents(){},
     writeAtomicText(key, text){
       assert.equal(key, this.getExtensionSnapshotPath());
       io.writes++;
       if(io.failWrite) { io.failWrite=false;return false; }
       disk=JSON.parse(text);
+      if(io.history) io.history.push(disk);
       return true;
     }
   });
-  const ext=Object.assign(new scope.LinkFlowVpnExtensionAbility(),{bridge,activeGeneration:1,
+  const ext=Object.assign(new scope.LinkFlowVpnExtensionAbility(),{bridge,activeGeneration:1,activeRequestId:'test_power',
     currentTunFd:9,coreRunning:true,userLowPowerHint:true,activeMemLimitMb:32,uiVisibleHint:false,
     appliedPrefsRevision:1,recordEvent(){},publishStateEvent(){}});
   ext.reevaluateExtensionPowerPolicy('session_started');
@@ -117,4 +120,34 @@ test('dry-run tunnel startup preserves the ready note and only samples before an
   assert.match(disk.note,/Dry-run local TUN/);
   assert.equal(disk.coreMetrics.effectivePowerMode,'power_save');
   assert.deepEqual([s.io.reads,s.io.writes],[2,2]);
+});
+
+for (const deadAt of [1,2]) {
+  test('TUN exit on startup sample '+deadAt+' never announces ready or a successful power change',async()=>{
+    const s=session(), events=[];
+    Object.assign(s.io,{deadAt,history:[]});
+    Object.assign(s.ext,{activeSingBoxConfigJson:'{}',context:{filesDir:'mem',cacheDir:'mem'},coreRunning:false,
+      currentTunFd:-1,publishStateEvent:code=>events.push(code)});
+    await s.ext.initializeProbeTunnel({}, {enableSingBoxCore:true,isDryRunOnly:true,isDefaultRoute:false},1);
+    assert.deepEqual(events,[9]);
+    assert.deepEqual(s.io.history.map(d=>d.lifecycleState),['CREATED','ERROR']);
+    assert.equal(s.snapshot().coreRunning,false);
+    assert.equal(s.io.history.some(d=>d.dataPlaneAttached || d.coreRunning),false);
+    assert.equal(s.snapshot().coreErrorCode,'ERR_TUN_IO_EXITED');
+  });
+}
+
+test('native metrics are decoded once, malformed replies cannot confirm a new core',()=>{
+  const code=load('core/NativeCoreAdapter');
+  let data='', parses=0;
+  const adapter=runInContext(code+'\nNativeCoreAdapter', createContext({
+    linkflowNapi:{getCoreMetrics:()=>data}, JSON:{parse(s){parses++;return JSON.parse(s);}}
+  }));
+  data=JSON.stringify({sessionId:9,running:true,tunChannelAlive:true,tunRxBytes:123});
+  for(let i=0;i<1000;i++) assert.equal(adapter.getCoreMetrics().tunRxBytes,123);
+  assert.equal(parses,1000);
+  for (data of ['null','[]','{}','{"ok":false}','invalid',
+    '{"running":true,"sessionId":-1}', '{"running":true,"sessionId":1,"tunChannelAlive":"false"}']) {
+    assert.equal(adapter.getCoreMetrics(),null);
+  }
 });

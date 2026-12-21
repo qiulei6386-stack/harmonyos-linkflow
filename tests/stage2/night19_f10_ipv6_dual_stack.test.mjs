@@ -278,7 +278,7 @@ ${extJs}`,
       e.explainVpnError = (c) => `vpn_err_${c}`;
       e.syncRuntimePreferencesFromBridge = () => false;
       e.reevaluateExtensionPowerPolicy = () => {};
-      e.captureAndPersistCoreMetrics = () => {};
+      e.captureAndPersistCoreMetrics = () => { return e.currentTunFd >= 0 && e.coreRunning; };
       e.ensureRecoveryExecutor = () => {};
       e.recoveryExecutor = { onSessionActivated: () => {}, startSession: () => {}, markHealthy: () => {} };
       return e;

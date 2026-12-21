@@ -64,7 +64,7 @@ function createSession({lowPower = true, age = 5000, stream = false, visible = f
     NetworkEventCoalescer:class {getStats(){return {networkEpoch:1};}},
     VpnDestroyResult:{NONE:'NONE'}, ExtensionLifecycleState:{ACTIVE:'ACTIVE'},
     Stage1ProbePhase:{TUN_PROBE_ACTIVE:'TUN_PROBE_ACTIVE'}, ConnectionState:{CONNECTED:'CONNECTED'},
-    SplitTunnelMode:{ALL_APPS:'ALL_APPS'}, VPN_EVENT_CODE_POWER_APPLIED:7, VPN_EVENT_CODE_RUNNING:8,
+    SplitTunnelMode:{ALL_APPS:'ALL_APPS'}, VPN_EVENT_CODE_ERROR:9,VPN_EVENT_CODE_POWER_APPLIED:7, VPN_EVENT_CODE_RUNNING:8,
     VPN_EVENT_CODE_RECOVERY:3006,
     createDefaultRuntimePreferenceSnapshot:()=>({...defaults}),
     createDefaultExtensionSnapshot:()=>({generation:0}),
@@ -75,7 +75,7 @@ function createSession({lowPower = true, age = 5000, stream = false, visible = f
       createSubscriber:(info,cb)=>cb(null,info), subscribe:(_,cb)=>{observer=cb;}, unsubscribe:noop
     },
     power:{isActive:()=>isOn, getPowerMode:()=>600},
-    thermal:{getLevel:()=>0,registerThermalLevelCallback:noop,unregisterThermalLevelCallback:noop},
+    thermal:{getLevel:()=>0,registerThermalLevelCallback(cb){this.send=cb;},unregisterThermalLevelCallback:noop},
     fileIo:{createWatcher(_dir,_mask,cb) {watcher=cb;return {start:noop,stop:noop};}},
     NativeCoreAdapter:{
       getCoreMetrics(){
@@ -141,7 +141,7 @@ function createSession({lowPower = true, age = 5000, stream = false, visible = f
     assert.equal(sender.loadCriticalCommandQueue().entries.length,0);
   }
   return {
-    advance,hints,updates,fired,
+    advance,hints,updates,fired,observer,scope,ext,
     metrics(){ ext.captureAndPersistCoreMetrics('ui_sync_metrics'); },
     screenOffAgain(){isOn=false; observer(null,{event:'OFF'});},
     wake(){isOn=true; observer(null,{event:'ON'});},
@@ -292,4 +292,350 @@ test('同一会话再次锁屏后，旧的已取消回调不能覆盖新计时�
   assert.deepEqual(awake.due,[]);
   s.advance(60000);
   assert.deepEqual(s.state(),{...awake,at:60000});
+});
+
+// Exercise power and network callbacks through the production extension.
+function start(args={}) {
+  const s=createSession({lowPower:false, age:5000,stream:true,...args});
+  s.ext.recordEvent=()=>{};
+  s.ext.publishStateEvent=()=>{};
+  s.power=(value=601)=>{ s.scope.power.getPowerMode=()=>value;s.observer(null,{event:'POWER'}); };
+  s.temp=(value=3)=>{ s.scope.thermal.getLevel=()=>value;s.scope.thermal.send(value); };
+  s.net=(up,kind=up?'RESTORED':'OFFLINE')=>{
+    s.scope.NativeCoreAdapter.notifyNetworkChange=()=>({ok:true});
+    s.ext.applyCoalescedNetworkDecision(up?'netAvailable':'netUnavailable',1,{
+      changeKind:kind,networkEpoch:up?3:2,shouldNotifyCore:true,
+      coreNetPayload:'',effectiveBearer:'WIFI', effectiveNetId:1,effectiveAvailable:up
+    });
+  };
+  s.dead=()=>{
+    const read=s.scope.NativeCoreAdapter.getCoreMetrics;
+    s.scope.NativeCoreAdapter.getCoreMetrics=()=>({...read(),running:false,tunChannelAlive:false});
+  };
+  return s;
+}
+test('extension keeps edge cooldown across a delayed screen read and a thermal callback',()=>{
+  const s=start();
+  s.advance(50);
+  const query=s.scope.power.isActive;
+  s.scope.power.isActive=()=>true;
+  s.temp();
+  s.scope.power.isActive=query;
+  assert.deepEqual(s.state().due,[8000]);
+  s.advance(8000);
+  assert.deepEqual(s.state().due,[28500]);
+  s.wake();
+  assert.deepEqual(s.state().due,[]);
+});
+test('observed dead tunnel during unchanged policy handled immediately once',()=>{
+  const s=start();
+  s.advance(268500);
+  let faults=0;
+  s.ext.recoveryExecutor={getStats:()=>({activeNetworkEpoch:1}),setCoreSessionId(){},reportFault(){faults++;}};
+  s.dead();
+  s.temp(1);
+  s.temp(1);
+  assert.equal(s.ext.coreRunning,false);
+  assert.equal(faults,1);
+  assert.deepEqual(s.state().due,[]);
+});
+test('unexpected core exit immediately disarms five-minute screen timer',()=>{
+  const s=start();
+  s.advance(268500);
+  assert.deepEqual(s.state().due,[568500]);
+  s.dead();
+  s.metrics();
+  assert.equal(s.ext.coreRunning,false);
+  assert.deepEqual(s.state().due,[]);
+});
+test('offline during long screen-off transfer does not wake for dead-network sampling',()=>{
+  const s=start();
+  s.advance(268500);
+  assert.deepEqual(s.state().due,[568500]);
+  s.stop();
+  s.net(false);
+  assert.equal(s.state().mode,'screen_off');
+  assert.deepEqual(s.state().due,[]);
+});
+for(const event of ['temp','power'])test(event+' event after 10 minutes of 12 B/s keepalives does not wake a sleeping tunnel',()=>{
+  const s=start();
+  s.setRate(12);
+  s.advance(8000);
+  assert.deepEqual(s.state().due,[]);
+  s.advance(608000);
+  s[event]();
+  assert.equal(s.state().mode,'screen_off');
+  assert.deepEqual(s.state().due,[]);
+});
+test('genuine long screen-off transfer remains eligible after power-save release',()=>{
+  const s=start();
+  s.advance(268500);
+  s.power(601);
+  assert.equal(s.state().mode,'power_save');
+  s.temp(3);
+  s.power(600);
+  assert.equal(s.state().mode,'power_save');
+  s.temp(0);
+  assert.equal(s.state().mode,'screen_off_active');
+  assert.deepEqual(s.state().due,[568500]);
+  s.stop();
+  s.advance(568500);
+  s.idle();
+});
+test('a single tiny post-idle packet noted by a metrics sync cannot re-arm thermal polling',()=>{
+  const s=start();
+  s.setRate(12);
+  s.advance(8000);
+  assert.deepEqual(s.state().due,[]);
+  s.advance(9000);
+  s.metrics();
+  s.advance(9100);
+  s.temp(3);
+  assert.deepEqual(s.state().due,[]);
+  assert.equal(s.state().mode,'screen_off');
+});
+test('extension trusts HOT callback even if synchronous level still reports normal',()=>{
+  const s=start();
+  s.wake();
+  assert.equal(s.state().mode,'normal');
+  s.scope.thermal.send(3);
+  assert.equal(s.state().mode,'power_save');
+  s.scope.thermal.send(0);
+  assert.equal(s.state().mode,'normal');
+});
+test('failed system power lookup does not override a known extreme power-save mode',()=>{
+  const s=start();
+  s.wake();
+  s.power(603);
+  assert.equal(s.state().mode,'power_save');
+  s.scope.power.getPowerMode=()=>{throw Error('transient');};
+  s.temp(1);
+  assert.equal(s.state().mode,'power_save');
+  s.power(600);
+  assert.equal(s.state().mode,'normal');
+});
+test('after a timer was dropped offline, recovery can still observe a fresh transfer',()=>{
+  const s=start();
+  s.advance(280000);
+  s.net(false);
+  s.setRate(0);
+  s.advance(880000);
+  assert.equal(s.state().mode,'screen_off');
+  s.net(true);
+  s.setRate(32768);
+  s.advance(890000);
+  s.temp(0);
+  assert.equal(s.state().mode,'screen_off_active');
+  assert.equal(s.state().due.length,1);
+  s.wake();
+  assert.deepEqual(s.state().due,[]);
+});
+
+test('identical thermal callbacks coalesce without delaying a real change, wake or expiry', () => {
+  const s=start();
+  s.stop();
+  s.advance(8000);
+  const before=s.state();
+  for(let i=0;i<1000;i++) {
+    s.temp(1);
+    s.observer(null,{event:'THERMAL'});
+  }
+  assert.equal(s.state().reads-before.reads,1);
+  assert.deepEqual(s.state().due,[]);
+  s.advance(8100);
+  s.temp(1);
+  assert.equal(s.state().reads-before.reads,2);
+  s.wake();
+  assert.equal(s.state().mode,'normal');
+  s.temp(3);
+  assert.equal(s.state().mode,'power_save');
+  s.temp(0);
+  assert.equal(s.state().mode,'normal');
+});
+
+test('eight hours offline with queued outgoing traffic do not re-arm a sleeping tunnel', () => {
+  for(const lowPower of [false,true]) {
+    const s=start({lowPower});
+    s.advance(268500);
+    const cancelled=s.pendingCheck().fn;
+    s.net(false);
+    s.setRate(1024);
+    s.idle();
+    s.net(true);
+    assert.deepEqual(s.state().due,[]);
+    s.advance(s.state().at+3000);
+    s.temp(0);
+    assert.equal(s.state().due.length,1);
+    const valid=s.state();
+    cancelled();
+    assert.deepEqual(s.state(),valid);
+  }
+});
+
+test('an old screen event does not block later screen reads if the next broadcast is missed', () => {
+  const s=start();
+  s.scope.power.isActive=()=>true;
+  s.advance(50);
+  s.temp(1);
+  assert.deepEqual(s.state().due,[8000]);
+  s.advance(1200);
+  s.temp(1);
+  assert.deepEqual(s.state().due,[]);
+  assert.equal(s.state().mode,'normal');
+});
+
+test('a stale thermal query cannot undo either a HOT or a COOL callback',()=>{
+  const s=start();
+  s.wake();
+  for (const [reported,stale,expected] of [[3,0,'power_save'],[0,3,'normal']]){
+    s.scope.thermal.getLevel=()=>stale;
+    s.scope.thermal.send(reported);
+    s.observer(null,{event:'THERMAL'});
+    assert.equal(s.state().mode,expected);
+  }
+});
+
+test('a failed initial temperature query does not prevent subscribing or invalidate a later callback',()=>{
+  const s=start();
+  s.wake();
+  const old=s.scope.thermal.send;
+  s.scope.thermal.getLevel=()=>{ throw Error('temperature temporarily unavailable'); };
+  s.ext.registerPowerAndThermalObservers();
+  assert.notEqual(s.scope.thermal.send,old);
+  s.scope.thermal.send(4);
+  assert.equal(s.state().mode,'power_save');
+  old(0);
+  assert.equal(s.state().mode,'power_save');
+  s.scope.thermal.send(0);
+  assert.equal(s.state().mode,'normal');
+});
+
+for (const kind of ['RESTORED','HARD_SWITCH']) {
+  test(kind+' resets the pre-switch counters and observes continued downloading once',()=>{
+    const s=start();
+    s.advance(268500);
+    const stale=s.pendingCheck().fn;
+    if(kind==='RESTORED') s.net(false);
+    s.advance(270000);
+    s.net(true,kind);
+    assert.deepEqual(s.state().due,[278000]);
+    stale();
+    s.advance(278000);
+    assert.equal(s.state().mode,'screen_off_active');
+    assert.deepEqual(s.state().due,[298500]);
+    s.stop();
+    s.advance(298500);
+    s.idle();
+  });
+}
+
+test('system power, thermal and repeated screen bursts use one bounded window without polling',()=>{
+  for (const lowPower of [true,false]) {
+    const s=start({stream:false,lowPower});
+    s.advance(8000);
+    const idle=s.state();
+    for(let i=0;i<1000;i++) s.power(600);
+    assert.equal(s.state().reads-idle.reads,1);
+    const off=s.state();
+    for(let i=0;i<1000;i++) s.screenOffAgain();
+    assert.equal(s.state().reads-off.reads,1);
+    s.advance(8100);
+    const before=s.state();
+    for(let i=0;i<1000;i++){
+      s.screenOffAgain();
+      s.power(601);
+      s.temp(0);
+    }
+    assert.ok(s.state().reads-before.reads<=4);
+    assert.deepEqual(s.state().due,[]);
+    const wake=s.state();
+    for(let i=0;i<1000;i++) s.wake();
+    assert.equal(s.state().reads-wake.reads,2);
+    assert.equal(s.state().snapshots-wake.snapshots,1);
+    assert.equal(s.state().mode,'power_save');
+    s.screenOffAgain();
+    assert.equal(s.state().mode,'screen_off');
+    s.idle();
+  }
+});
+
+test('a power sample expires at 100 ms, after clock rollback, on genuine changes and on resume',()=>{
+  const s=start({stream:false});
+  s.advance(8000);
+  s.wake();
+  s.power(601);
+  assert.equal(s.state().mode,'power_save');
+  s.power(600);
+  assert.equal(s.state().mode,'normal');
+  const before=s.state();
+  s.advance(8099);
+  s.power(600);
+  assert.equal(s.state().reads,before.reads);
+  s.advance(8100);
+  s.power(600);
+  assert.equal(s.state().reads,before.reads+1);
+  s.scope.Date=class extends Date {static now(){return T+8000;}};
+  s.power(600);
+  assert.equal(s.state().reads,before.reads+2);
+  s.ext.reevaluateExtensionPowerPolicy('ui_foreground_resume');
+  assert.equal(s.state().snapshots,before.snapshots+1);
+  s.wake();
+  assert.equal(s.state().snapshots,before.snapshots+2);
+});
+
+test('failed power reads, updates and wake snapshots never suppress an immediate retry',()=>{
+  const s=start({stream:false});
+  s.advance(8000);
+  const api=s.scope.NativeCoreAdapter;
+  const read=api.getCoreMetrics;
+  api.getCoreMetrics=()=>null;
+  s.power(600);
+  api.getCoreMetrics=read;
+  const before=s.state();
+  s.power(600);
+  assert.equal(s.state().reads,before.reads+1);
+  s.wake();
+  const update=api.updatePowerMode;
+  api.updatePowerMode=()=>({ok:false});
+  s.power(601);
+  api.updatePowerMode=update;
+  s.power(601);
+  assert.equal(s.state().mode,'power_save');
+  s.advance(8100);
+  const capture=s.ext.captureAndPersistCoreMetrics;
+  s.ext.captureAndPersistCoreMetrics=()=>false;
+  s.wake();
+  s.ext.captureAndPersistCoreMetrics=capture;
+  const after=s.state();
+  s.wake();
+  assert.equal(s.state().snapshots,after.snapshots+1);
+});
+
+test('late power observer creation failures do not log into a different session',()=>{
+  const s=start();
+  let late;
+  s.scope.commonEventManager.createSubscriber=(_info,cb)=>{late=cb;};
+  s.ext.registerPowerAndThermalObservers();
+  s.ext.unregisterPowerAndThermalObservers();
+  let events=0;
+  s.ext.recordEvent=()=>events++;
+  late({code:1},null);
+  assert.equal(events,0);
+});
+
+test('a wall-clock rollback cannot shorten a scheduled five-minute traffic window',()=>{
+  for(const shiftMs of [240000,3600000]){
+    for(const rate of [12,32]){
+      const s=createSession({lowPower:false,stream:true});
+      s.advance(268500);
+      assert.equal(s.pendingCheck().due,568500);
+      const clock=s.scope.Date;
+      s.scope.Date=class extends Date {static now(){return clock.now()-shiftMs;}};
+      s.setRate(rate);
+      s.advance(568500);
+      assert.equal(s.ext.lastScreenOffTimerDeferralMs,0);
+      if (rate===12) s.idle();
+      else assert.equal(s.state().mode,'screen_off_active');
+    }
+  }
 });

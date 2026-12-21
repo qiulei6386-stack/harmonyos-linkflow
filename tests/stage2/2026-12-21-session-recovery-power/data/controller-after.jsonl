@@ -1,0 +1,12 @@
+{"cold":false,"set":"old","entry":"active","state":"ACTION_REQUIRED","code":"ERR_SESSION_CHANGED","ingested":0,"sync":0}
+{"cold":false,"set":"new","entry":"active","state":"CONNECTING","code":"","ingested":0,"sync":0}
+{"cold":false,"set":"old","entry":"terminal","state":"ACTION_REQUIRED","code":"ERR_SESSION_CHANGED","ingested":0,"sync":0}
+{"cold":false,"set":"new","entry":"terminal","state":"CONNECTING","code":"","ingested":0,"sync":0}
+{"cold":false,"set":"old","entry":"created","state":"ACTION_REQUIRED","code":"ERR_SESSION_CHANGED","ingested":0,"sync":0}
+{"cold":false,"set":"new","entry":"created","state":"CONNECTING","code":"","ingested":0,"sync":0}
+{"cold":true,"set":"old","entry":"active","state":"DISCONNECTED","code":"","ingested":0,"sync":0}
+{"cold":true,"set":"new","entry":"active","state":"DISCONNECTED","code":"","ingested":0,"sync":0}
+{"cold":true,"set":"old","entry":"terminal","state":"DISCONNECTED","code":"","ingested":0,"sync":0}
+{"cold":true,"set":"new","entry":"terminal","state":"DISCONNECTED","code":"","ingested":0,"sync":0}
+{"cold":true,"set":"old","entry":"created","state":"DISCONNECTED","code":"","ingested":0,"sync":0}
+{"cold":true,"set":"new","entry":"created","state":"DISCONNECTED","code":"","ingested":0,"sync":0}

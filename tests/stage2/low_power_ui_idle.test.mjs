@@ -35,24 +35,36 @@ test('queued telemetry cannot refresh on a hidden page or steal the first refres
 
 async function monitor() {
   const events = [], thermal = [], intervals = new Set();
-  const env = {active:true, badMode:false, badActive:false};
+  const env = {active:true, badMode:false, badActive:false, time:10_000, batteryReads:0, deliveries:0, logs:0};
+  const clock = class extends Date {static now() {return env.time;}};
+  const Sanitizer = load(read('common/Sanitizer'), 'Sanitizer');
+  const Log = load(read('common/EventLogBuffer'), 'EventLogBuffer', {Sanitizer});
+  const Bridge = load(read('common/ProbeBridge'), 'ProbeBridge', {Date:clock});
+  const bridge = Object.assign(Object.create(Bridge.prototype), {
+    logBuffer:new Log(8,60000),
+    // Count the production buffer's requests to write. Do not touch a device or disk.
+    flushStream(source,now) {this.logBuffer.drainStream(source,now);}
+  });
   const Service = load(read('services/SystemProbeService'), 'SystemProbeService', {
+    Date:clock, hilog:{info(){env.logs++;}},
     commonEventManager: {
       Support:{COMMON_EVENT_SCREEN_OFF:'off', COMMON_EVENT_SCREEN_ON:'on',
         COMMON_EVENT_POWER_SAVE_MODE_CHANGED:'save', COMMON_EVENT_THERMAL_LEVEL_CHANGED:'heat'},
       createSubscriber:async info => info, subscribe:(_sub, cb) => events.push(cb), unsubscribe() {}
     },
-    thermal:{registerThermalLevelCallback:cb=>thermal.push(cb), unregisterThermalLevelCallback(){}, getLevel:()=>0},
-    power:{getPowerMode(){if(env.badMode) throw Error('mode');return 600;},
+    thermal:{registerThermalLevelCallback:cb=>thermal.push(cb), unregisterThermalLevelCallback(){}, getLevel:()=>env.level??0},
+    power:{getPowerMode(){if(env.badMode) throw Error('mode');return env.mode??600;},
            isActive(){if(env.badActive) throw Error('state');return env.active;}},
-    batteryInfo:{}, deviceInfo:{}, SystemDiagnosticsParser:{labelThermalLevel:()=>''}
+    batteryInfo:{get batterySOC(){env.batteryReads++;return 67;},batteryTemperature:280,chargingStatus:0},
+    deviceInfo:{}, SystemDiagnosticsParser:{labelThermalLevel:()=>''}
   });
   const svc = Object.assign(Object.create(Service.prototype), {disposed:false, powerSubSeq:0,
     powerEventSubscriber:null, thermalCallbackRegistered:false, lastPowerSnapshot:null,
-    appendUiEvent(){}, labelPowerMode(){return '';}});
+    bridge, uiEventSeq:0, labelPowerMode(){return '';}});
   const scheduler = new Scheduler((_cb,ms) => {intervals.add(ms);return ms;}, ms => intervals.delete(ms));
   const start = async () => {
     svc.startPowerAndThermalMonitor(snap => {
+      env.deliveries++;
       scheduler.reconcile({...visible, isScreenActive:snap.isScreenActive}, () => {});
     });
     await Promise.resolve();
@@ -60,6 +72,88 @@ async function monitor() {
   await start();
   return {env, svc, start, intervals, thermal, emit:event => events.at(-1)(null, {event})};
 }
+
+test('screen-off thermal callback and matching broadcast share one sample and no extra log flush', async () => {
+  const m=await monitor();
+  m.env.active=false;
+  m.emit('off');
+  const counters=()=>[m.env.deliveries,m.env.batteryReads,m.env.logs,m.svc.bridge.getIoStats().logBatchFlushes];
+  const before=counters();
+  for(let i=0;i<1000;i++) {
+    m.thermal[0](3);
+    m.emit('heat');
+  }
+  const cost=counters().map((n,i)=>n-before[i]);
+  assert.deepEqual(cost,[1,1,1,0]);
+  assert.equal(m.intervals.size,0);
+  assert.equal(m.svc.getLastPowerSnapshot().thermalLevel,3);
+  m.env.time+=99;
+  m.thermal[0](3);
+  assert.equal(m.env.deliveries-before[0],1);
+  m.env.time+=1;
+  m.thermal[0](3);
+  assert.equal(m.env.deliveries-before[0],2,'repeated callbacks must not extend a fixed window');
+});
+
+test('thermal suppression never swallows screen, power, direct sample, restart or real temperature changes', async () => {
+  const m=await monitor();
+  m.thermal[0](1);
+  m.env.mode=603;
+  m.thermal[0](1);
+  assert.equal(m.svc.getLastPowerSnapshot().powerMode,603);
+  m.env.active=false;
+  m.thermal[0](1);
+  assert.equal(m.intervals.size,0);
+  m.thermal[0](3);
+  m.thermal[0](0);
+  assert.equal(m.env.deliveries,5);
+  m.emit('on');
+  assert.equal(m.intervals.size,1);
+  m.emit('save');
+  m.thermal[0](0);
+  assert.equal(m.env.deliveries,8);
+  const before=m.env.batteryReads;
+  m.svc.samplePowerAndDevice();
+  assert.equal(m.env.batteryReads,before+1);
+  m.thermal[0](0);
+  await m.start();
+  m.thermal[1](0);
+  assert.equal(m.env.deliveries,10);
+  m.env.time-=1;
+  m.thermal[1](0);
+  assert.equal(m.env.deliveries,11);
+});
+
+test('late subscription failures do not write to the log after teardown', async () => {
+  const pending=[], messages=[];
+  const Service=load(read('services/SystemProbeService'),'SystemProbeService',{
+    VPN_STATE_COMMON_EVENT:'extension',
+    commonEventManager:{Support:{},createSubscriber(){return new Promise((_,reject)=>pending.push(reject));}},
+    thermal:{registerThermalLevelCallback(){},unregisterThermalLevelCallback(){}}
+  });
+  const svc=Object.assign(Object.create(Service.prototype),{
+    disposed:false,powerSubSeq:0,extSubSeq:0,powerEventSubscriber:null,extEventSubscriber:null,
+    thermalCallbackRegistered:false,appendUiEvent(...args){messages.push(args);}
+  });
+  const watch=()=>{
+    svc.startPowerAndThermalMonitor(()=>{});
+    svc.rearmExtensionStateSubscription(()=>{});
+  };
+  watch();watch();
+  const rejectPair=async()=>{
+    pending.shift()({code:1});pending.shift()({code:1});
+    await Promise.resolve();await Promise.resolve();
+  };
+  await rejectPair();
+  assert.equal(messages.length,0,'ignore replaced subscription');
+  await rejectPair();
+  assert.equal(messages.length,2,'live warnings still reach the log');
+  watch();
+  svc.stopPowerAndThermalMonitor();
+  svc.unsubscribeExtensionState();
+  await rejectPair();
+  assert.equal(messages.length,2,'ignore stopped subscription');
+});
 
 test('screen-off immediately stops telemetry even if the system query lags, wake restores it', async () => {
   const m = await monitor();
@@ -159,4 +253,40 @@ test('keep connection progress in low power, but queued callbacks do nothing aft
   for (const item of old) item.cb();
   assert.equal(loops.size + pending.size, 0);
   assert.equal(animations.length, before);
+});
+
+test('screen off, delayed isActive() and a thermal callback do not resume UI polling before page hide',async()=>{
+  const ui=await monitor();
+  ui.emit('on');
+  ui.emit('off');
+  assert.equal(ui.intervals.size,0);
+  ui.thermal[0](3);
+  assert.equal(ui.intervals.size,0);
+  ui.emit('on');
+  assert.equal(ui.intervals.size,1);
+});
+
+test('temporary power API failure preserves a valid extreme power-saving setting', async () => {
+  const m = await monitor();
+  m.env.mode = 603;
+  m.emit('save');
+  m.env.badMode = true;
+  m.emit('save');
+  assert.equal(m.svc.getLastPowerSnapshot().powerMode,603);
+  m.env.badMode = false;
+  m.env.mode = 600;
+  m.emit('save');
+  assert.equal(m.svc.getLastPowerSnapshot().powerMode,600);
+});
+
+test('thermal notifications survive a simultaneous stale broadcast in either direction', async () => {
+  const m=await monitor();
+  for(const [reported,stale] of [[3,0],[0,3]]){
+    m.env.level=stale;
+    m.thermal[0](reported);
+    m.emit('heat');
+    assert.equal(m.svc.getLastPowerSnapshot().thermalLevel,reported);
+  }
+  m.thermal[0](NaN);
+  assert.equal(m.svc.getLastPowerSnapshot().thermalLevel,0);
 });

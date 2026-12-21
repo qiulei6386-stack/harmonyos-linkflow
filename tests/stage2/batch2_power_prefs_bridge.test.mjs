@@ -223,7 +223,7 @@ function createExtInstance(bridge, gen = 1) {
   ext.recordEvent = (_cat, _lvl, _code, msg) => { ext._events.push(msg); };
   ext.cancelScreenOffIdleCooldown = () => {};
   ext.scheduleScreenOffIdleCooldown = () => {};
-  ext.captureAndPersistCoreMetrics = (reason) => { ext._metricSyncs.push(reason); };
+  ext.captureAndPersistCoreMetrics = (reason) => { ext._metricSyncs.push(reason); return true; };
   return ext;
 }
 

@@ -28,6 +28,7 @@ const hooks = registerHooks({
 const { SplitTunnelStore } = await import(ets + 'core/SplitTunnelStore.ets');
 const { SplitPlainLanguagePresenter } = await import(ets + 'core/SplitPlainLanguagePresenter.ets');
 const { ProfileConfigManager } = await import(ets + 'core/ProfileConfigManager.ets');
+const { LocalRoutePredictor } = await import(ets + 'core/LocalRoutePredictor.ets');
 const { RulePackManager } = await import(ets + 'core/RulePackManager.ets');
 const { InMemoryStorageBackend } = await import(ets + 'core/FileStorageBackend.ets');
 const { SplitTunnelMode } = await import(ets + 'common/ProbeModels.ets');
@@ -172,6 +173,122 @@ test('浏览器仅指定网站，改选卓易通后取消，未命中目标仍�
 const linkedIn = 'cand_123_linkedin';
 const host = 'www.linkedin.com';
 const assignment = [linkedIn, 'dedicated', '专用节点'];
+
+// Saved single node A is also the designated service node. The group that owns proxy
+// may pick B or DIRECT. Only the group identity is known to the offline route preview.
+function groupCase() {
+  const open = fixture();
+  const store = open();
+  applied(store.setAppTargetNode(linkedIn,'node_a','Saved A',self));
+  applied(store.addUserDomainException('example.org','proxy',self,'exact'));
+  applied(store.addUserDomainException('example.net','direct',self,'exact'));
+  confirmIfNeeded(store);
+  const res = resolution(open());
+  const bindings = res.serviceNodeBindings;
+  const group = {
+    rootGroupId:'g1', rootGroupName:'Travel', rootGroupType:'select',
+    groupOutbounds:[{type:'selector',tag:'proxy',outbounds:['member_b','direct'],defaultTag:'member_b'}],
+    leafOutbounds:[{profileId:'node_b',outboundTag:'member_b',profile:profile('node_b')}]
+  };
+  const cfg = ProfileConfigManager.buildSingBoxConfig(
+    profile('node_a'),ProfileConfigManager.createDefaultDnsPolicy(),
+    {...ProfileConfigManager.createDefaultTunRuntimeConfig(),splitMode:res.mode,splitBundleNames:res.trustedApplications,acceptIpv6:false},
+    {...res,enableIpv6Rules:false,serviceOutboundAssignments:bindings},pack.getServiceGroups(),
+    pack.getActiveCnDomainsPath(),pack.getActiveCnIpPath(),bindings.map(b=>({...b,profile:profile(b.profileId)})),group);
+  assert.ok(cfg.valid,cfg.validation.errors.join(', '));
+  const nodes = [{name:'Saved A',profileId:'node_a'},{name:'Member B',profileId:'node_b'}];
+  const single = LocalRoutePredictor.fromEffectiveResolution(res);
+  const active = LocalRoutePredictor.fromEffectiveResolution(res,'disabled_ipv4_only',group.rootGroupId,group.rootGroupName);
+  const compare = (domain,live=active,draft=single,locale='zh-Hans') => LocalRoutePredictor.compareActiveAndDraft(
+    domain,{label:'Browser',bundleName:browser},live,draft,nodes,'node_a',pack.getServiceGroups(),locale,
+    null,'available','node_a',null,pack.getServiceGroups());
+  return {active,single,compare,nodes,res,doc:JSON.parse(cfg.configJson),snapshot:store.captureEditableSnapshot()};
+}
+
+test('策略组占用主路由时，指定给已选单节点的网站仍显示专用出口和 DNS', () => {
+  const {compare,doc,active,single,snapshot} = groupCase();
+  const pair = target(doc,host);
+  assert.notDeepEqual(pair,primary);
+  assert.equal(doc.outbounds.find(o=>o.tag===pair[0]).server,'node_a.example.invalid');
+  assert.equal(doc.dns.servers.find(s=>s.tag===pair[1]).detour,pair[0]);
+  const restored = LocalRoutePredictor.fromEditableSnapshot(snapshot,self,'disabled_ipv4_only','g1','Travel');
+  for (const src of [active,restored]) {
+    const {activeResult:live,draftResult:draft,differsFromActive} = compare(host,src,single);
+    assert.deepEqual([live.outboundTag,live.dnsServerTag],pair);
+    assert.equal(live.category,'predicted_dedicated_node');
+    assert.equal(live.assignedProfileId,'node_a');
+    assert.equal(draft.category,'predicted_primary_vpn');
+    assert.deepEqual([draft.outboundTag,draft.dnsServerTag],primary);
+    assert.ok(differsFromActive);
+  }
+  const reversed = compare(host,single,active);
+  assert.equal(reversed.activeResult.category,'predicted_primary_vpn');
+  assert.equal(reversed.draftResult.category,'predicted_dedicated_node');
+});
+
+test('普通代理与待解析目标显示策略组，不把保存的节点或默认成员当成已核实出口', () => {
+  const {compare,doc,active} = groupCase();
+  assert.equal(doc.outbounds.find(o=>o.tag==='proxy').default,'member_b');
+  for (const [locale,note] of [['zh-Hans',/未核实/],['zh-Hant',/未核實/],['en',/unverified/]]) {
+    for (const domain of ['example.org','outside.example.invalid']) {
+      const {activeResult:live,differsFromActive} = compare(domain,active,{...active,clashGroupId:'g2'},locale);
+      assert.deepEqual([live.outboundTag,live.dnsServerTag],target(doc,domain));
+      assert.equal(live.category,domain==='example.org'?'predicted_group':'depends_on_dns_resolution');
+      assert.equal(live.assignedGroupId,'g1');
+      assert.deepEqual([live.assignedProfileId,live.assignedProfileName],['','']);
+      assert.match(live.outboundLabel,/Travel/);
+      assert.match(live.caveatSummary,note);
+      assert.doesNotMatch(live.outboundLabel+live.reasonSummary,/Member B|Saved A|主节点|主節點|primary node/i);
+      assert.ok(differsFromActive,'different group IDs with the same name are not interchangeable');
+    }
+  }
+  const directResult = compare('example.net');
+  assert.deepEqual([directResult.activeResult.outboundTag,directResult.activeResult.dnsServerTag],direct);
+  assert.equal(directResult.differsFromActive,false);
+  assert.equal(compare('example.org',active,active).differsFromActive,false);
+});
+
+test('策略组信息缺失时标明未核实，避免借用另一份设置', () => {
+  const {compare,active} = groupCase();
+  for (const incomplete of [{...active,clashGroupId:''},{...active,clashGroupName:''}]) {
+    const actual = compare(host,incomplete,active);
+    assert.equal(actual.activeAvailability,'unavailable_unknown');
+    assert.equal(actual.activeResult.category,'active_snapshot_unavailable');
+    assert.equal(actual.activeResult.outboundTag,'');
+    const draft = compare(host,active,incomplete);
+    assert.equal(draft.draftResult.category,'blocked_invalid_scope');
+    assert.match(draft.draftResult.outboundLabel,/未核实/);
+    assert.equal(draft.draftResult.assignedProfileId,'');
+  }
+  assert.equal(compare(host,null,active).activeAvailability,'unavailable_unknown');
+});
+
+test('分流页分别读取当前和下次连接的策略组，更新设置后清空旧预览', () => {
+  const {active,res,nodes} = groupCase();
+  const view = readFileSync(new URL('ui/SplitTunnelTabView.ets',ets),'utf8');
+  const fragment = (start,end) => view.slice(view.indexOf('  private '+start+'('),view.indexOf('  '+end+'('));
+  const methods = fragment('computeRouteContextSemanticKey','aboutToDisappear') +
+    fragment('runLocalRoutePrediction','private routeCategoryColor');
+  const Page = Function('LocalRoutePredictor',stripTypeScriptTypes('class Page {\n'+methods+'\n}',{mode:'transform'})+'\nreturn Page;')(LocalRoutePredictor);
+  const page = Object.assign(new Page(),{
+    activeRouteScope:active, resolution:res, availableNodes:nodes, serviceGroups:pack.getServiceGroups(),
+    activeServiceGroupsDoc:pack.getServiceGroups(), activePrimaryProfileId:'node_a',primaryProfileId:'node_a',
+    routeCheckDomainInput:'example.org',routeCheckSelectedAppLabel:'Browser',routeCheckSelectedAppBundle:browser,
+    ipv6CoverageState:'disabled_ipv4_only',locale:'zh-Hans',activeScopeAvailability:'available',
+    rulePackContext:null,activeRulePackContext:null,draftClashGroupId:'g2',draftClashGroupName:'Upcoming'
+  });
+  page.runLocalRoutePrediction();
+  assert.equal(page.routeCheckResult.activeResult.assignedGroupId,'g1');
+  assert.equal(page.routeCheckResult.draftResult.assignedGroupId,'g2');
+  page.draftClashGroupId = 'g3';
+  page.onRouteContextChanged();
+  assert.equal(page.routeCheckResult,null);
+  page.runLocalRoutePrediction();
+  page.activeRouteScope = {...active,clashGroupId:'g4'};
+  page.onRouteContextChanged();
+  assert.equal(page.routeCheckResult,null);
+});
+
 function checkDedicated(config, pair) {
   const [outbound, dns] = pair;
   assert.equal(config.outbounds.find(o => o.tag === outbound)?.server, 'dedicated.example.invalid');

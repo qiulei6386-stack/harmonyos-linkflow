@@ -265,6 +265,7 @@ interface PendingSubscriptionRefresh {
 
 interface FailoverSessionBlueprint {
   receiptVerified: boolean;
+  planGeneration?: number;
   appliedScopeFingerprint: string;
   splitResolution: EffectiveSplitResolution;
   appliedSplitSnapshot: SplitEditableSnapshot | null;
@@ -1367,7 +1368,17 @@ struct LinkFlowClient {
     }
 
     if (smSnap.state === ConnectionState.CONNECTED) {
-      const receipt = this.controller.getActiveScopeReceipt();
+      // Draft edits are allowed while connected. Only a changed live receipt invalidates
+      // the applied snapshot; a cold attach may adopt the saved scope after a full match.
+      const receipt = this.controller.getActiveScopeReceipt(this.appliedSplitResolution ?? this.splitResolution);
+      if (!verifyingReattach && !receipt.active) {
+        this.appliedSplitSnapshot = null;
+        this.appliedSplitResolution = null;
+        this.activeRulePackContext = null;
+        this.activeServiceGroupsDoc = null;
+        this.activePrimaryProfileId = '';
+        this.lastFailoverBlueprint = null;
+      }
       if (
         receipt.active &&
         this.appliedSplitSnapshot === null &&
@@ -1400,7 +1411,9 @@ struct LinkFlowClient {
         this.captureFailoverBlueprintIfVerified();
       }
     } else if (
-      smSnap.state === ConnectionState.DISCONNECTED ||
+      (smSnap.state === ConnectionState.DISCONNECTED &&
+        !(typeof this.controller.isRetainingRebuildPlan === 'function' &&
+          this.controller.isRetainingRebuildPlan(this.lastFailoverBlueprint?.planGeneration ?? 0))) ||
       smSnap.state === ConnectionState.FAILED ||
       smSnap.state === ConnectionState.ACTION_REQUIRED
     ) {
@@ -1728,10 +1741,18 @@ struct LinkFlowClient {
       this.connectedDurationMs = (!verifying && snap.state === ConnectionState.CONNECTED)
         ? telSnap.continuousTunnelUptimeMs
         : 0;
+      // A partial receipt seen only in the background must not survive into L4 recovery.
+      if (!verifying && snap.state === ConnectionState.CONNECTED &&
+        this.lastFailoverBlueprint?.splitResolution !== undefined &&
+        !this.controller.getActiveScopeReceipt(this.lastFailoverBlueprint.splitResolution).active) {
+        this.lastFailoverBlueprint = null;
+      }
       // Same failover decision as the foreground sync (risk 2), before the applied state is cleared.
       this.evaluateNodeFailoverInBackground(snap);
       if (
-        snap.state === ConnectionState.DISCONNECTED ||
+        (snap.state === ConnectionState.DISCONNECTED &&
+          !(typeof this.controller.isRetainingRebuildPlan === 'function' &&
+            this.controller.isRetainingRebuildPlan(this.lastFailoverBlueprint?.planGeneration ?? 0))) ||
         snap.state === ConnectionState.FAILED ||
         snap.state === ConnectionState.ACTION_REQUIRED
       ) {
@@ -1742,6 +1763,10 @@ struct LinkFlowClient {
         this.activePrimaryProfileId = '';
         this.activeRunningClashGroupName = '';
         this.activeRunningClashGroupSummary = '';
+        // Only a terminal same-node recovery needs the verified plan when connectivity returns.
+        if (snap.state !== ConnectionState.FAILED || snap.errorCode !== 'ERR_RECOVERY_TERMINAL_L4') {
+          this.lastFailoverBlueprint = null;
+        }
       }
       this.scopeSyncStatus = this.controller.getScopeSyncStatus(
         this.splitResolution,
@@ -1821,6 +1846,10 @@ struct LinkFlowClient {
     const appliedFp: string = this.appliedSplitResolution !== null
       ? this.appliedSplitResolution.candidateScopeFingerprint
       : (this.appliedSplitSnapshot !== null ? 'snap' : 'null');
+    const liveGroup: boolean = this.controller !== null && this.controller.isActiveSessionClashGroup();
+    const liveGroupId: string = liveGroup && this.controller !== null ? this.controller.getActiveSessionClashGroupId() : '';
+    const liveGroupName: string = liveGroup && this.controller !== null ? this.controller.getActiveSessionClashGroupName() : '';
+    const liveGroupKey: string = liveGroup ? `group:${liveGroupId}:${liveGroupName}` : 'single';
     const plainSyncKey: string = [
       this.connState,
       this.isVerifyingConnection ? '1' : '0',
@@ -1832,6 +1861,7 @@ struct LinkFlowClient {
       this.splitResolution.candidateScopeFingerprint,
       appliedFp,
       this.activePrimaryProfileId,
+      liveGroupKey,
       liveIpv6State,
       resolvedLocale,
       draftPackKey,
@@ -1969,14 +1999,17 @@ struct LinkFlowClient {
       this.scopeSyncStatus.hasReceipt
     ) {
       const hasVerifiedActiveContext: boolean = this.activePrimaryProfileId.trim().length > 0 &&
+        (!liveGroup || (liveGroupId.length > 0 && liveGroupName.length > 0)) &&
         this.activeServiceGroupsDoc !== null &&
         (this.rulePackContext === null || this.activeRulePackContext !== null);
-      const nextActiveScopeKey: string = `${appliedFp}|${liveIpv6State}|${this.activePrimaryProfileId}|${activePackKey}`;
+      const nextActiveScopeKey: string = `${appliedFp}|${liveIpv6State}|${this.activePrimaryProfileId}|${activePackKey}|${liveGroupKey}`;
       if (hasVerifiedActiveContext && this.appliedSplitResolution !== null) {
         if (this.activeRouteScope === null || this.lastActiveRouteScopeKey !== nextActiveScopeKey) {
           this.activeRouteScope = LocalRoutePredictor.fromEffectiveResolution(
             this.appliedSplitResolution,
-            liveIpv6State
+            liveIpv6State,
+            liveGroupId,
+            liveGroupName
           );
           this.lastActiveRouteScopeKey = nextActiveScopeKey;
         }
@@ -1986,7 +2019,9 @@ struct LinkFlowClient {
           this.activeRouteScope = LocalRoutePredictor.fromEditableSnapshot(
             this.appliedSplitSnapshot,
             this.probeService.getSelfBundleName(),
-            liveIpv6State
+            liveIpv6State,
+            liveGroupId,
+            liveGroupName
           );
           this.lastActiveRouteScopeKey = nextActiveScopeKey;
         }
@@ -2415,7 +2450,7 @@ struct LinkFlowClient {
       draft.candidateScopeFingerprint !== this.splitResolution.candidateScopeFingerprint || alreadySmart === enable) {
       return '';
     }
-    const receipt = this.controller.getActiveScopeReceipt();
+    const receipt = this.controller.getActiveScopeReceipt(this.connState === ConnectionState.CONNECTED ? draft : undefined);
     let key: string = draft.candidateScopeFingerprint;
     if (this.connState === ConnectionState.CONNECTED) {
       if (!receipt.active || receipt.appliedScopeFingerprint !== draft.candidateScopeFingerprint ||
@@ -2563,7 +2598,7 @@ struct LinkFlowClient {
         clashPlanRes !== null ? clashPlanRes.plan : null
       );
       const settledSnap: ConnectionStateSnapshot = await this.controller.awaitSessionSettlement(15000);
-      const activeReceipt = this.controller.getActiveScopeReceipt();
+      const activeReceipt = this.controller.getActiveScopeReceipt(splitRes);
       if (settledSnap.state === ConnectionState.CONNECTED && activeReceipt.active &&
         splitRes.candidateScopeFingerprint.length > 0 &&
         activeReceipt.appliedScopeFingerprint === splitRes.candidateScopeFingerprint &&
@@ -2582,6 +2617,7 @@ struct LinkFlowClient {
         this.splitFeedbackText = '已重新连接，新分流设置已生效（尚未核实网页是否能正常打开）。';
         this.splitFeedbackError = false;
       } else {
+        this.lastFailoverBlueprint = null;
         this.appliedSplitSnapshot = null;
         this.appliedSplitResolution = null;
         this.activeRulePackContext = null;
@@ -2589,9 +2625,13 @@ struct LinkFlowClient {
         this.activePrimaryProfileId = '';
         this.activeRunningClashGroupName = '';
         this.activeRunningClashGroupSummary = '';
-        this.splitFeedbackText = settledSnap.errorMessage.length > 0
-          ? `重新连接未完成，新设置尚未生效：${settledSnap.errorMessage}`
-          : '重新连接尚未完成，新分流设置尚未生效，请查看首页连接状态。';
+        if (settledSnap.state === ConnectionState.CONNECTED) {
+          this.splitFeedbackText = '已连接，但无法确认新分流设置已生效。请检查应用范围后重新连接。';
+        } else {
+          this.splitFeedbackText = settledSnap.errorMessage.length > 0
+            ? `重新连接未完成，新设置尚未生效：${settledSnap.errorMessage}`
+            : '重新连接尚未完成，新分流设置尚未生效，请查看首页连接状态。';
+        }
         this.splitFeedbackError = true;
       }
       this.syncRuntimeAndRefreshUi();
@@ -2689,6 +2729,7 @@ struct LinkFlowClient {
     // The user asked to connect: cancel any stale failover/smart-pick and arm automatic failover for this session.
     this.cancelActiveSmartNodeSelection('new_session_started');
     this.cancelActiveFailoverSwitch('new_session_started');
+    this.lastFailoverBlueprint = null;
     this.pendingRestoreReconnectNotice = '';
     this.nodeFailoverPolicy.onUserStarted(Date.now());
     try {
@@ -2785,7 +2826,7 @@ struct LinkFlowClient {
         this.settingsSnap.ipv6DualStackEnabled === true,
         clashPlanRes !== null ? clashPlanRes.plan : null
       );
-      if (startSnap.state === ConnectionState.CONNECTED && this.controller.getActiveScopeReceipt().active) {
+      if (startSnap.state === ConnectionState.CONNECTED && this.controller.getActiveScopeReceipt(splitRes).active) {
         this.appliedSplitSnapshot = pendingAppliedSnapshot;
         this.appliedSplitResolution = splitRes;
         this.activeRulePackContext = pendingRulePack;
@@ -3953,11 +3994,17 @@ struct LinkFlowClient {
     if (this.controller === null || this.appliedSplitResolution === null) {
       return;
     }
-    const receipt = this.controller.getActiveScopeReceipt();
-    if (!receipt.active || receipt.appliedScopeFingerprint.trim().length === 0) {
+    const receipt = this.controller.getActiveScopeReceipt(this.appliedSplitResolution);
+    if (!receipt.active || receipt.appliedScopeFingerprint.trim().length === 0 ||
+      receipt.appliedScopeFingerprint !== this.appliedSplitResolution.candidateScopeFingerprint) {
+      this.lastFailoverBlueprint = null;
       return;
     }
-    if (receipt.appliedScopeFingerprint !== this.appliedSplitResolution.candidateScopeFingerprint) {
+    const planGeneration: number | undefined = typeof this.controller.getActiveSessionPlanGeneration === 'function'
+      ? this.controller.getActiveSessionPlanGeneration()
+      : undefined;
+    if (planGeneration === 0) {
+      this.lastFailoverBlueprint = null;
       return;
     }
     const activeDns: DnsPolicyConfig | null = typeof this.controller.getActiveSessionDnsPolicy === 'function'
@@ -3990,6 +4037,7 @@ struct LinkFlowClient {
       : this.serviceGroupsDoc.packVersion;
     this.lastFailoverBlueprint = {
       receiptVerified: true,
+      planGeneration: planGeneration,
       appliedScopeFingerprint: receipt.appliedScopeFingerprint,
       splitResolution: this.appliedSplitResolution,
       appliedSplitSnapshot: this.appliedSplitSnapshot,
@@ -3999,12 +4047,17 @@ struct LinkFlowClient {
       rulePackVersion: rpVer,
       serviceGroupsVersion: sgVer,
       dedicatedProfileIds: dedIds,
-      clashGroupActive: this.hasActiveClashRoutingGroup()
+      // Editing the saved group takes effect on reconnect. Freeze the running plan independently.
+      clashGroupActive: typeof this.controller.isActiveSessionClashGroup === 'function'
+        ? this.controller.isActiveSessionClashGroup()
+        : (this.activeRunningClashGroupName ?? '').length > 0
     };
   }
 
   private verifyFailoverPreservedBlueprint(targetProfileId: string): FailoverBlueprintCheckResult {
-    if (this.hasActiveClashRoutingGroup()) {
+    if (this.hasActiveClashRoutingGroup() ||
+      (this.controller !== null && typeof this.controller.isActiveSessionClashGroup === 'function' &&
+        this.controller.isActiveSessionClashGroup())) {
       return { ok: false, errorCode: 'ERR_FAILOVER_CLASH_GROUP_ACTIVE', blueprint: null, extraRes: null };
     }
     const bp: FailoverSessionBlueprint | null = this.lastFailoverBlueprint;
@@ -4012,6 +4065,11 @@ struct LinkFlowClient {
       return { ok: false, errorCode: 'ERR_FAILOVER_CLASH_GROUP_ACTIVE', blueprint: null, extraRes: null };
     }
     if (bp === null || !bp.receiptVerified || bp.appliedScopeFingerprint.trim().length === 0 || this.controller === null) {
+      return { ok: false, errorCode: 'ERR_FAILOVER_CONTEXT_UNVERIFIED', blueprint: null, extraRes: null };
+    }
+    if (typeof this.controller.getActiveSessionPlanGeneration === 'function' &&
+      (bp.planGeneration === undefined || bp.planGeneration <= 0 ||
+        bp.planGeneration !== this.controller.getActiveSessionPlanGeneration())) {
       return { ok: false, errorCode: 'ERR_FAILOVER_CONTEXT_UNVERIFIED', blueprint: null, extraRes: null };
     }
     const splitRes: EffectiveSplitResolution = bp.splitResolution;
@@ -4023,7 +4081,7 @@ struct LinkFlowClient {
     }
     const liveState: ConnectionState = this.controller.getStateSnapshot().state;
     if (liveState === ConnectionState.CONNECTED) {
-      const receipt = this.controller.getActiveScopeReceipt();
+      const receipt = this.controller.getActiveScopeReceipt(splitRes);
       if (
         !receipt.active ||
         receipt.appliedScopeFingerprint !== bp.appliedScopeFingerprint ||
@@ -4690,6 +4748,12 @@ struct LinkFlowClient {
     if (this.controller !== null && this.controller.isManuallyStoppedOrRevoked()) {
       return;
     }
+    // Failures reported while a group owns the route say nothing about the saved single node.
+    if ((this.controller !== null && typeof this.controller.isActiveSessionClashGroup === 'function' &&
+      this.controller.isActiveSessionClashGroup()) || this.lastFailoverBlueprint?.clashGroupActive === true ||
+      (typeof this.hasActiveClashRoutingGroup === 'function' && this.hasActiveClashRoutingGroup())) {
+      return;
+    }
     const sample: NodeFailoverSample = {
       activeProfileId: this.profileStore.getSelectedProfileId(),
       connectionState: `${smSnap.state}`,
@@ -5017,7 +5081,7 @@ struct LinkFlowClient {
       return cancelledOutcome();
     }
     if (snap.state === ConnectionState.CONNECTED) {
-      if (ctrl.getActiveScopeReceipt().active) {
+      if (ctrl.getActiveScopeReceipt(splitRes).active) {
         this.appliedSplitSnapshot = pendingAppliedSnapshot;
         this.appliedSplitResolution = splitRes;
         this.activeRulePackContext = pendingRulePack;
@@ -7546,6 +7610,8 @@ struct LinkFlowClient {
             availableNodes: this.allSavedNodes,
             nodeSubscriptions: this.subscriptions,
             primaryProfileId: this.selectedProfileId,
+            draftClashGroupId: this.clashGroupsDoc.activeGroupId,
+            draftClashGroupName: this.getActiveClashRoutingGroupRecord()?.name ?? '',
             appExceptions: this.splitAppExceptions,
             pendingAppNotes: this.splitPendingAppNotes,
             suggestionDraftPreview: this.splitSuggestionDraftPreview,

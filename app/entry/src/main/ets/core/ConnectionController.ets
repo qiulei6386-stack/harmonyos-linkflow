@@ -194,6 +194,8 @@ export class ConnectionController {
   private lastSmartRouting: SmartRoutingSelection | null = null;
   private lastExtraOutbounds: Array<ExtraOutboundProfileEntry> = [];
   private lastClashGroupPlan: ClashCompiledGroupPlan | null = null;
+  // A same-node rebuild gets a new controller generation, but keeps its original routing plan.
+  private sessionPlanGeneration: number = 0;
   private lastServiceNodeBindings: Array<string> = [];
   private lastEnforceCatalogPresetBundlesOnly: boolean = false;
   private pendingStopReason: string = '';
@@ -451,8 +453,18 @@ export class ConnectionController {
     return true;
   }
 
-  public getActiveScopeReceipt(): ActiveRuntimeScopeReceipt {
-    return this.activeScopeTracker.getReceipt();
+  // The raw receipt is for displaying the actual membership. Before adopting a scope or
+  // reusing it for a switch, require the same membership check as the pending-change UI.
+  public getActiveScopeReceipt(expected?: EffectiveSplitResolution): ActiveRuntimeScopeReceipt {
+    if (expected === undefined) {
+      return this.activeScopeTracker.getReceipt();
+    }
+    const status: ScopeSyncStatus = this.getScopeSyncStatus(expected, false);
+    if (status.activeReceipt === undefined || status.hasPendingChanges ||
+      status.activeFingerprint.length === 0 || status.activeFingerprint !== expected.candidateScopeFingerprint) {
+      return ActiveScopeReceiptTracker.createEmptyReceipt();
+    }
+    return status.activeReceipt;
   }
 
   public getScopeSyncStatus(
@@ -531,6 +543,33 @@ export class ConnectionController {
     return this.lastProfile.profileId;
   }
 
+  public getActiveSessionPlanGeneration(): number {
+    return this.activeStage2Mode && !this.reattachVerificationPending && this.lastProfile !== null
+      ? this.sessionPlanGeneration
+      : 0;
+  }
+
+  public isActiveSessionClashGroup(): boolean {
+    return this.activeStage2Mode && this.lastClashGroupPlan !== null && this.lastClashGroupPlan !== undefined;
+  }
+
+  // The preview may identify the compiled group. Its members, credentials and runtime selection
+  // are deliberately not exposed. A group edit in the UI affects the next connection only.
+  public getActiveSessionClashGroupId(): string {
+    return this.getActiveSessionPlanGeneration() > 0 ? (this.lastClashGroupPlan?.rootGroupId ?? '').trim() : '';
+  }
+
+  public getActiveSessionClashGroupName(): string {
+    return this.getActiveSessionPlanGeneration() > 0 ? (this.lastClashGroupPlan?.rootGroupName ?? '').trim() : '';
+  }
+
+  // The stop verifier can synchronously publish DISCONNECTED just before it launches the
+  // same plan. A manual stop or a profile switch clears the retained plan before that push.
+  public isRetainingRebuildPlan(generation: number): boolean {
+    return generation > 0 && this.controlledRebuildStopActive && !this.manuallyStoppedOrRevoked &&
+      this.getActiveSessionPlanGeneration() === generation;
+  }
+
   public getActiveSessionExtraProfileIds(): Array<string> {
     if (!this.activeStage2Mode || this.reattachVerificationPending || !Array.isArray(this.lastExtraOutbounds)) {
       return [];
@@ -588,6 +627,7 @@ export class ConnectionController {
     this.lastRequestedScopeSummary = '';
     this.lastExtraOutbounds = [];
     this.lastClashGroupPlan = null;
+    this.sessionPlanGeneration = 0;
     this.lastServiceNodeBindings = [];
     this.activeProfileLabel = '';
     if (reason.length > 0 && this.telemetry !== undefined && this.telemetry !== null && typeof this.telemetry.recordMarker === 'function') {
@@ -1037,8 +1077,9 @@ export class ConnectionController {
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
     const vpnSnap: VpnProbeSnapshot = this.probeService.readSnapshot();
     this.syncObservedExtensionGeneration(vpnSnap.generation, extSnap.generation);
+    const differentOwner: boolean = VpnStateReconciler.hasOwnerConflict(vpnSnap.generation, vpnSnap.requestId, extSnap);
 
-    const extRunningLive: boolean = extSnap.extensionAlive &&
+    const extRunningLive: boolean = !differentOwner && extSnap.extensionAlive &&
       extSnap.coreRunning === true &&
       vpnSnap.tunFd >= 0 &&
       vpnSnap.dataPlaneAttached &&
@@ -1116,7 +1157,7 @@ export class ConnectionController {
 
     // If Extension is in terminal L4 error or auth denied on cold start, reflect honestly WITHOUT starting retries
     const extStage: string = extSnap.recoverySummary !== undefined ? extSnap.recoverySummary.episodeStage : '';
-    if (!extRunningLive && (extSnap.lastErrorCode === -2005 || extStage === 'TERMINAL_FAILURE')) {
+    if (!differentOwner && !extRunningLive && (extSnap.lastErrorCode === -2005 || extStage === 'TERMINAL_FAILURE')) {
       this.activeStage2Mode = false;
       this.activeRequestId = '';
       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
@@ -1158,7 +1199,10 @@ export class ConnectionController {
     if (typeof this.probeService.invalidateOsVpnCheckCache === 'function') {
       this.probeService.invalidateOsVpnCheckCache();
     }
-    if (extSnap.extensionAlive && extSnap.coreRunning === true && extSnap.tunFd >= 0 && extSnap.dataPlaneAttached) {
+    const intent: UiVpnControlState = this.probeService.getBridge().loadUiControlState();
+    const matchesStart: boolean = intent.desiredAction === DesiredVpnAction.START &&
+      intent.generation === extSnap.generation && (!intent.requestId || !extSnap.requestId || intent.requestId === extSnap.requestId);
+    if (matchesStart && extSnap.extensionAlive && extSnap.coreRunning === true && extSnap.tunFd >= 0 && extSnap.dataPlaneAttached) {
       this.activeStage2Mode = true;
       this.activeRequestId = extSnap.requestId;
       this.reattachVerificationPending = true;
@@ -2239,9 +2283,6 @@ export class ConnectionController {
 
   public syncStateFromRuntime(): ConnectionStateSnapshot {
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
-    if (!this.reattachVerificationPending) {
-      this.ingestExtensionMetrics(extSnap);
-    }
     this.telemetry.updateIoStats(this.probeService.getBridge().getIoStats());
 
     if (!this.activeStage2Mode) {
@@ -2296,8 +2337,14 @@ export class ConnectionController {
     }
 
     const vpnSnap: VpnProbeSnapshot = this.probeService.readSnapshot();
+    const differentOwner: boolean = VpnStateReconciler.hasOwnerConflict(vpnSnap.generation, vpnSnap.requestId, extSnap);
+    if (!this.reattachVerificationPending && !differentOwner) {
+      this.ingestExtensionMetrics(extSnap);
+    }
     this.reconcileIntoStateMachine(vpnSnap, extSnap);
-    this.maybeRequestMetricsSync();
+    if (!differentOwner) {
+      this.maybeRequestMetricsSync();
+    }
     this.absorbSystemMarkers();
     void this.pushNotificationUpdate();
     return this.stateMachine.getSnapshot();
@@ -2635,6 +2682,9 @@ export class ConnectionController {
 
     const gen: number = this.stateMachine.beginConnecting(`${isFormalClient ? 'client' : 'stage2'}_${now}`, directive.reason, now);
     this.activeCtrlGeneration = gen;
+    if (!isConfirmedRebuild) {
+      this.sessionPlanGeneration = gen;
+    }
     this.sessionEstablishedInCurrentCtrlGen = false;
     this.retryScheduler.resetForGeneration(gen);
     this.connectWatchdog.resetForGeneration(gen);
@@ -2650,6 +2700,15 @@ export class ConnectionController {
       // never kill a session (Dry-Run or real) whose core & TUN are already running!
       const latestExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
       const latestVpn: VpnProbeSnapshot = this.probeService.readSnapshot();
+      if (VpnStateReconciler.hasOwnerConflict(latestVpn.generation, latestVpn.requestId, latestExt)) {
+        // A stale watchdog must never stop the OS tunnel of another request.
+        this.stateMachine.enterActionRequired(gen, 'ERR_SESSION_CHANGED', '连接记录已变化，请重新核对连接。', Date.now());
+        void this.pushNotificationUpdate();
+        if (this.onStatePushHook !== null) {
+          this.onStatePushHook();
+        }
+        return;
+      }
       this.ingestExtensionMetrics(latestExt);
       if (latestExt.coreRunning === true && latestVpn.tunFd >= 0 && latestVpn.dataPlaneAttached) {
         this.reconcileIntoStateMachine(latestVpn, latestExt);
@@ -2849,7 +2908,9 @@ export class ConnectionController {
     this.activeRequestId = vpnSnap.requestId;
     this.syncObservedExtensionGeneration(vpnSnap.generation, 0);
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
-    this.ingestExtensionMetrics(extSnap);
+    if (!VpnStateReconciler.hasOwnerConflict(vpnSnap.generation, vpnSnap.requestId, extSnap)) {
+      this.ingestExtensionMetrics(extSnap);
+    }
     this.reconcileIntoStateMachine(vpnSnap, extSnap);
     if (
       !isAutoRecovery &&
@@ -4254,12 +4315,29 @@ export class ConnectionController {
       return;
     }
 
-    if (typeof this.reconcilePendingRecoveryReceipt === 'function') {
+    const differentOwner: boolean = VpnStateReconciler.hasOwnerConflict(vpnSnap.generation, vpnSnap.requestId, extSnap);
+    if (differentOwner && vpnSnap.phase === Stage1ProbePhase.REQUESTING_AUTH) {
+      // Preserve the watchdog for a new START. An already connected controller
+      // belongs to the previous request and must relinquish its retry context.
+      const prior: ConnectionState = this.stateMachine.getState();
+      if (prior === ConnectionState.CONNECTED || prior === ConnectionState.RETRYING) {
+        this.retryScheduler.cancel();
+        this.reconnectPolicy.onUserManualStop();
+        this.activeScopeTracker?.clear();
+        this.clearRetainedSessionContext('request_replaced');
+        this.activeStage2Mode = false;
+        this.activeRequestId = '';
+        this.stateMachine.enterActionRequired(gen, 'ERR_SESSION_CHANGED', '连接记录已变化，请重新核对连接。', now);
+      }
+      return;
+    }
+    if (!differentOwner && typeof this.reconcilePendingRecoveryReceipt === 'function') {
       this.reconcilePendingRecoveryReceipt(extSnap, now);
     }
 
     const extEpisodeStage: string = extSnap.recoverySummary !== undefined ? extSnap.recoverySummary.episodeStage : '';
-    const isExtTerminalL4: boolean = extSnap.lastErrorCode === -2005 || extEpisodeStage === 'TERMINAL_FAILURE';
+    const isExtTerminalL4: boolean = !differentOwner &&
+      (extSnap.lastErrorCode === -2005 || extEpisodeStage === 'TERMINAL_FAILURE');
     // The extension uses ERROR/RETRYING with no error code for its bounded L3 marker.
     // Keep the UI in recovery, hand off cleanly from foreground reattach verification if pending
     // (so a ~9.5s reattach timeout NEVER wipes a valid same-gen 45s L3 rebuild!), and leave the
@@ -4341,6 +4419,8 @@ export class ConnectionController {
         errCode === 'ERR_IPV6_UNSUPPORTED' ||
         errCode === 'ERR_IPV6_MISMATCH' ||
         errCode === 'ERR_CONFIG_MISSING' ||
+        errCode === 'ERR_CORE_STATUS_UNAVAILABLE' ||
+        errCode === 'ERR_VPN_DESTROY_FAILED' ||
         errCode === 'ERR_RECOVERY_RATE_LIMITED' ||
         errCode === 'ERR_RECOVERY_TERMINAL_L4' ||
         errCode === 'ERR_TUN_REBUILD_TIMEOUT' ||

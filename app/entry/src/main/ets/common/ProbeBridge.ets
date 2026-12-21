@@ -3,6 +3,7 @@ import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
+  DesiredVpnAction,
   ExtensionLifecycleState,
   SystemVpnActiveCheck,
   VpnDestroyResult,
@@ -556,9 +557,23 @@ export class ProbeBridge {
       );
       return false;
     }
+    // In a generation collision only an explicit, currently authorized UI
+    // start can establish a new extension owner. Check disk only on conflict.
+    let freshOwner: boolean = false;
+    if (this.writerTag === 'ext' && current.generation === snapshot.generation &&
+        (current.requestId ?? '').length > 0 && (snapshot.requestId ?? '').length > 0 &&
+        current.requestId !== snapshot.requestId) {
+      const ui: UiVpnControlState = this.loadUiControlState();
+      if (snapshot.lifecycleState !== ExtensionLifecycleState.CREATED ||
+          ui.generation !== snapshot.generation || ui.requestId !== snapshot.requestId ||
+          ui.desiredAction !== DesiredVpnAction.START || ui.authorizationGranted === false) {
+        return false;
+      }
+      freshOwner = true;
+    }
     // Guard against late async same-generation ACTIVE/CREATED write-backs after terminal DESTROYED.
     if (
-      current.generation === snapshot.generation &&
+      !freshOwner && current.generation === snapshot.generation &&
       current.lifecycleState === ExtensionLifecycleState.DESTROYED &&
       !current.extensionAlive &&
       snapshot.lifecycleState !== ExtensionLifecycleState.DESTROYED &&
@@ -573,7 +588,7 @@ export class ProbeBridge {
       return false;
     }
     const sig: string = EventLogBuffer.buildExtensionSnapshotSignature(snapshot);
-    if (forceWrite) {
+    if (forceWrite || freshOwner) {
       this.logBuffer.invalidateSnapshotKey('ext_snapshot');
     }
     if (!this.logBuffer.shouldWriteSnapshot('ext_snapshot', sig)) {

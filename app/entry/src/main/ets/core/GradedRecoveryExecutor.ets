@@ -712,6 +712,8 @@ export class GradedRecoveryExecutor {
       errorCode === 'VPN_2203002' ||
       errorCode === 'ERR_CONFIG_INVALID' ||
       errorCode === 'ERR_CONFIG_MISSING' ||
+      errorCode === 'ERR_CORE_STATUS_UNAVAILABLE' ||
+      errorCode === 'ERR_VPN_DESTROY_FAILED' ||
       errorCode === 'ERR_MTU_MISMATCH' ||
       errorCode === 'ERR_PROFILE_UNCONFIGURED' ||
       errorCode === 'CORE_LIBRARY_UNAVAILABLE' ||
@@ -754,7 +756,9 @@ export class GradedRecoveryExecutor {
         reason: 'Recovery already in terminal failure; awaiting explicit user action.'
       };
     }
-    if (!this.autoReconnectEnabled) {
+    // Failed teardown must be reported even when retry was just disabled.
+    // It is terminal and must never enqueue more work.
+    if (!this.autoReconnectEnabled && errorCode !== 'ERR_VPN_DESTROY_FAILED') {
       this.scheduler.cancel();
       return {
         scheduled: false,
@@ -1209,7 +1213,9 @@ export class GradedRecoveryExecutor {
     } catch (_err) {
       succeeded = false;
     } finally {
-      this.recoveryInFlight = false;
+      if (this.activeGeneration === generation && this.actionSeq === thisActionId) {
+        this.recoveryInFlight = false;
+      }
     }
 
     if (
@@ -1221,6 +1227,11 @@ export class GradedRecoveryExecutor {
       return;
     }
 
+    // The native handler can synchronously deliver a terminal fault, a stop
+    // or a replacement session. That decision owns the state from now on.
+    if (this.episodeStage !== 'RECOVERY_IN_FLIGHT' || this.actionSeq !== thisActionId) {
+      return;
+    }
     if (succeeded) {
       // Recovery action executed, but fault episode stays open in AWAITING_VERIFICATION
       // until fresh online business evidence (with verifiedAtMs >= lastRecoveryCompletedAtMs) confirms recovery!

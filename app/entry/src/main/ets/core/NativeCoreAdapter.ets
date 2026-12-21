@@ -62,6 +62,10 @@ interface RawNapiStatus {
   coreLinked?: boolean;
 }
 
+interface NativeMetricsPayload extends CoreRuntimeMetricsSnapshot {
+  ok?: boolean;
+}
+
 export class NativeCoreAdapter {
   public static probeCoreLibrary(): NativeLibraryProbeResult {
     try {
@@ -230,11 +234,13 @@ export class NativeCoreAdapter {
   public static getCoreMetrics(): CoreRuntimeMetricsSnapshot | null {
     try {
       const raw: string = linkflowNapi.getCoreMetrics();
-      const parsed: RawNapiPayload = JSON.parse(raw) as RawNapiPayload;
-      if (parsed.ok === false && parsed.errorCode !== undefined) {
+      const parsed: NativeMetricsPayload = JSON.parse(raw) as NativeMetricsPayload;
+      if (parsed.ok === false || !Number.isSafeInteger(parsed.sessionId) || parsed.sessionId < 0 ||
+          typeof parsed.running !== 'boolean' ||
+          (parsed.tunChannelAlive !== undefined && typeof parsed.tunChannelAlive !== 'boolean')) {
         return null;
       }
-      return JSON.parse(raw) as CoreRuntimeMetricsSnapshot;
+      return parsed;
     } catch (_err) {
       return null;
     }

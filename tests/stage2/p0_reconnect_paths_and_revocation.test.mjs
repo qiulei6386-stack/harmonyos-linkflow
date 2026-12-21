@@ -90,6 +90,7 @@ before(async () => {
   const rels = [
     'common/Sanitizer.ets',
     'common/ProbeModels.ets',
+    'common/VpnStateReconciler.ets',
     'core/ConnectionStateMachine.ets',
     'core/ReconnectPolicy.ets',
     'core/RetryScheduler.ets',
@@ -100,6 +101,7 @@ before(async () => {
     transpileRelFile(r, tmpDir);
   }
   ProbeModels = await import(pathToFileURL(path.join(tmpDir, 'common/ProbeModels.mjs')).href);
+  const { VpnStateReconciler } = await import(pathToFileURL(path.join(tmpDir, 'common/VpnStateReconciler.mjs')).href);
   StateMachineMod = await import(pathToFileURL(path.join(tmpDir, 'core/ConnectionStateMachine.mjs')).href);
   ReconnectPolicyMod = await import(pathToFileURL(path.join(tmpDir, 'core/ReconnectPolicy.mjs')).href);
   RetrySchedulerMod = await import(pathToFileURL(path.join(tmpDir, 'core/RetryScheduler.mjs')).href);
@@ -130,6 +132,7 @@ before(async () => {
       'startStage2SessionInternal'
     ],
     {
+      VpnStateReconciler,
       ConnectionState: ProbeModels.ConnectionState,
       DesiredVpnAction: ProbeModels.DesiredVpnAction,
       ExtensionLifecycleState: ProbeModels.ExtensionLifecycleState,

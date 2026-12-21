@@ -6,7 +6,9 @@ LinkFlow 使用 ArkTS、ArkUI 和 `sing-box v1.14.9`，面向 HarmonyOS 7.0（AP
 
 [Beta 2 合并与验证记录](docs/beta2-integration-verification.md) · [隐私政策草稿](docs/privacy-policy-draft.md) · [两版并存与数据说明](docs/package-name-migration-plan.md) · [发布检查清单](docs/release-candidate-checklist.md)
 
-12 月 21 日离线验证 · [锁屏与切网优化](tests/stage2/2026-12-21-reliability/README.md) · [智能分流、自动恢复与省电回归报告及完整补丁](tests/stage2/2026-12-21-smart-routing-power/README.md)。本轮实际续航和夜间保活仍待真机对照。
+12 月 21 日离线验证 · [锁屏与切网优化](tests/stage2/2026-12-21-reliability/README.md) · [智能分流、自动恢复与省电回归报告及完整补丁](tests/stage2/2026-12-21-smart-routing-power/README.md)。
+
+[最新离线验证 · 901 项通过](tests/stage2/2026-12-21-session-recovery-power/README.md) · [源码补丁](tests/stage2/2026-12-21-session-recovery-power/LinkFlow-20261221-1033.patch) · [复现与对照数据](tests/stage2/2026-12-21-session-recovery-power/data)。本轮实际续航和夜间保活仍待真机对照。
 
 ## 主要功能
 

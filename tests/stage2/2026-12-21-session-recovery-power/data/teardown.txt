@@ -1,0 +1,23 @@
+PASS synthetic coverage
+PASS L3 cannot create after previous handle rejected teardown
+PASS L3 must still resume after successful teardown
+PASS L2 only one destroy even on synchronous stop
+PASS L2 no unhandled cleanup rejections
+PASS L2 stop joins a pending destroy
+PASS L2 stop after cleanup rejection keeps failure
+PASS L2 late failed destroy leaves new generation alone
+PASS L2 no silent cleanup rejection while running
+PASS L3 only one destroy even on synchronous stop
+PASS L3 no unhandled cleanup rejections
+PASS L3 stop joins a pending destroy
+PASS L3 stop after cleanup rejection keeps failure
+PASS L3 late failed destroy leaves new generation alone
+PASS L3 no silent cleanup rejection while running
+PASS late result preserves the replacement same_gen
+PASS late result preserves the replacement new_gen
+PASS late result preserves the replacement same_gen_disk_only
+PASS late result preserves the replacement new_gen_disk_only
+PASS L3 stop during new creation must not report success early
+PASS L3 expired creator never starts a new core
+PASS L3 cleanup failure after invalid core read is recorded
+{"passed":22,"failed":0}

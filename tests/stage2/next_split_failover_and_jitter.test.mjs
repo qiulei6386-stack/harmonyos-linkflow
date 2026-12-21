@@ -112,6 +112,8 @@ before(async () => {
   LocaleMod = await load('core/LocaleManager.mjs');
   const index = readEts('pages/Index.ets');
   const switchJs = compileClass(index, 'SplitFailoverHarness', [
+    'private captureFailoverBlueprintIfVerified(',
+    'private handleToggleActiveClashGroup(',
     'private async runAutomaticFailover(',
     'private async startFailoverTargetFromIdle(',
     'private verifyFailoverPreservedBlueprint(',
@@ -576,6 +578,155 @@ function fixture() {
   return { app, ctrl, bridge, ext, recovery, page, policy, creates, switches, published, extNet, advance, attachPage,
     now: () => now, hookCalls: () => hookCalls };
 }
+
+// A saved group selection affects the next connection. The extension continues running its
+// original plan until then. Exercise both directions with the controller's real plan accessors.
+describe('Clash and single-node recovery stay with the running plan', () => {
+  function session(group) {
+    const {ctrl} = fixture();
+    const c = wireFailover({state:'CONNECTED'});
+    const idx = c.idx;
+    ctrl.lastProfile = {profileId:'node_a'};
+    ctrl.lastClashGroupPlan = group ? {leafOutbounds:[{profileId:'node_z'}]} : null;
+    ctrl.sessionPlanGeneration = 40;
+    idx.controller.getActiveSessionPlanGeneration = () => ctrl.getActiveSessionPlanGeneration();
+    idx.controller.isActiveSessionClashGroup = () => ctrl.isActiveSessionClashGroup();
+    idx.clashGroupStore = {
+      setActiveRoutingGroupDetailed: (activeSourceId,activeGroupId) => ({
+        ok:true, snapshot:{activeSourceId,activeGroupId,sources:[]}
+      })
+    };
+    idx.cancelActiveFailoverSwitch = () => {};
+    idx.cancelActiveSmartNodeSelection = () => {};
+    idx.splitResolution = idx.appliedSplitResolution;
+    const edit = enabled => {
+      idx.handleToggleActiveClashGroup(enabled ? 'source' : '', enabled ? 'group' : '');
+      idx.captureFailoverBlueprintIfVerified();
+    };
+    edit(group);
+    return {...c,ctrl,edit};
+  }
+
+  test('saving single-node mode while a group runs cannot stop the tunnel or start a single backup', async () => {
+    const {idx,edit,started,getSelectedId} = session(true);
+    edit(false);
+    assert.equal(idx.clashGroupsDoc.activeGroupId, '');
+    let stops = 0;
+    const stop = idx.controller.stopForControlledSwitch;
+    idx.controller.stopForControlledSwitch = async () => { stops++; return stop(); };
+    await idx.runAutomaticFailover('node_b','SWITCH_REPEATED_FAILURES');
+    assert.deepEqual([stops,started.length,getSelectedId()],[0,0,'node_a']);
+    assert.equal(idx.lastFailoverBlueprint.clashGroupActive,true);
+  });
+
+  test('terminal failure retains group ownership after live labels and runtime handles disappear', async () => {
+    const {idx,edit,ctrl,started,getSelectedId} = session(true);
+    edit(false);
+    idx.activeRunningClashGroupName = '';
+    ctrl.lastClashGroupPlan = null;
+    idx.controller.getStateSnapshot = () => ({state:ProbeModels.ConnectionState.FAILED,errorCode:'ERR_RECOVERY_TERMINAL_L4'});
+    assert.equal(idx.verifyFailoverPreservedBlueprint('node_b').errorCode,'ERR_FAILOVER_CLASH_GROUP_ACTIVE');
+    await idx.runAutomaticFailover('node_b','SWITCH_RECOVERY_EXHAUSTED');
+    assert.deepEqual([started.length,getSelectedId()],[0,'node_a']);
+  });
+
+  test('pending group pauses single-node switching without changing the live plan; cancelling re-enables it', async () => {
+    const {idx,edit,started} = session(false);
+    edit(true);
+    assert.equal(idx.lastFailoverBlueprint.clashGroupActive,false);
+    assert.equal(idx.verifyFailoverPreservedBlueprint('node_b').errorCode,'ERR_FAILOVER_CLASH_GROUP_ACTIVE');
+    edit(false);
+    await idx.runAutomaticFailover('node_b','SWITCH_REPEATED_FAILURES');
+    assert.equal(started.length,1);
+    assert.deepEqual(started[0].extraEntries.map(e=>e.profileId),['node_x']);
+  });
+
+  test('a live group overrides an older single-node snapshot, even before the next receipt', () => {
+    const {idx,ctrl} = session(false);
+    ctrl.lastClashGroupPlan = {leafOutbounds:[{profileId:'node_z'}]};
+    assert.equal(idx.verifyFailoverPreservedBlueprint('node_b').errorCode,'ERR_FAILOVER_CLASH_GROUP_ACTIVE');
+  });
+
+  test('identical app lists cannot reuse a previous plan after reconnect, reattach or reset', () => {
+    const {idx,ctrl} = session(false);
+    assert.ok(idx.verifyFailoverPreservedBlueprint('node_b').ok);
+    ctrl.sessionPlanGeneration++;
+    assert.equal(idx.verifyFailoverPreservedBlueprint('node_b').errorCode,'ERR_FAILOVER_CONTEXT_UNVERIFIED');
+    idx.captureFailoverBlueprintIfVerified();
+    assert.ok(idx.verifyFailoverPreservedBlueprint('node_b').ok);
+    ctrl.reattachVerificationPending = true;
+    assert.equal(idx.verifyFailoverPreservedBlueprint('node_b').ok,false);
+    ctrl.reattachVerificationPending = false;
+    ctrl.clearRetainedSessionContext('synthetic_reset');
+    idx.captureFailoverBlueprintIfVerified();
+    assert.equal(ctrl.getActiveSessionPlanGeneration(),0);
+    assert.equal(idx.lastFailoverBlueprint,null);
+  });
+
+  test('same-node rebuild retains the original plan generation, a new request replaces it', async () => {
+    const {ctrl} = fixture();
+    // Offline stops the real start path before any platform request.
+    ctrl.reconnectPolicy.isNetworkAvailable = () => false;
+    const start = (rebuild,plan) => ctrl.startStage2SessionInternal(
+      {profileId:'node_a',label:'A'}, {}, ctrl.lastTunConfig, true,false,rebuild,true,false,undefined,
+      '', '', [], [], false, rebuild, plan);
+    const group = {leafOutbounds:[{profileId:'node_z'}]};
+    await start(false,group);
+    const first = ctrl.getActiveSessionPlanGeneration();
+    assert.ok(first > 0);
+    await start(true,group);
+    assert.ok(ctrl.activeCtrlGeneration > first);
+    assert.equal(ctrl.getActiveSessionPlanGeneration(),first);
+    assert.equal(ctrl.isActiveSessionClashGroup(),true);
+    await start(false,null);
+    assert.ok(ctrl.getActiveSessionPlanGeneration() > first);
+    assert.equal(ctrl.isActiveSessionClashGroup(),false);
+  });
+
+  test('route preview exposes only the running group identity after a draft edit, never on unverified reattach', () => {
+    const {ctrl,edit} = session(true);
+    ctrl.lastClashGroupPlan = {rootGroupId:'live',rootGroupName:'Travel',leafOutbounds:[{profileId:'member_b'}]};
+    const identity = () => [ctrl.getActiveSessionClashGroupId(),ctrl.getActiveSessionClashGroupName()];
+    edit(false);
+    assert.deepEqual(identity(),['live','Travel']);
+    ctrl.reattachVerificationPending = true;
+    assert.deepEqual(identity(),['','']);
+    ctrl.reattachVerificationPending = false;
+    ctrl.clearRetainedSessionContext('synthetic_reset');
+    assert.deepEqual(identity(),['','']);
+  });
+
+  test('the background stop receipt keeps only a matching rebuild, never a manual stop or another plan', () => {
+    for (const [rebuilding,stopped,epoch,keep] of [
+      [true,false,40,true], [false,false,40,false], [true,true,40,false], [true,false,42,false]
+    ]) {
+      const {page,ctrl} = fixture();
+      ctrl.controlledRebuildStopActive = rebuilding;
+      ctrl.manuallyStoppedOrRevoked = stopped;
+      ctrl.sessionPlanGeneration = 40;
+      ctrl.lastClashGroupPlan = {leafOutbounds:[{profileId:'node_z'}]};
+      page.lastFailoverBlueprint = {planGeneration:epoch,clashGroupActive:true};
+      ctrl.syncOrReadStateForUi = () => ({state:'DISCONNECTED',errorCode:''});
+      page.syncBackgroundQuickSurfaceFromController(false,true);
+      assert.equal(page.lastFailoverBlueprint !== null,keep);
+      assert.equal(page.appliedSplitResolution !== null,keep);
+      assert.equal(page.connectedDurationMs,0);
+    }
+  });
+
+  test('a background terminal group failure stays paused after a late wake-up push, then clears on disconnect', () => {
+    const {page,ctrl,switches} = fixture();
+    page.lastFailoverBlueprint = {planGeneration:40,clashGroupActive:true};
+    ctrl.syncOrReadStateForUi = () => ({state:'FAILED',errorCode:'ERR_RECOVERY_TERMINAL_L4'});
+    page.syncBackgroundQuickSurfaceFromController(false,true);
+    assert.equal(page.lastFailoverBlueprint.clashGroupActive,true);
+    page.syncBackgroundQuickSurfaceFromController(true,false);
+    assert.equal(switches.length,0);
+    ctrl.syncOrReadStateForUi = () => ({state:'DISCONNECTED',errorCode:''});
+    page.syncBackgroundQuickSurfaceFromController(false,true);
+    assert.equal(page.lastFailoverBlueprint,null);
+  });
+});
 
 describe('B. A flapping network does not stack reconnects or start speed tests', () => {
   test('extension gone: one UI relaunch per outage; flaps while it is queued or still starting are served by it', async () => {

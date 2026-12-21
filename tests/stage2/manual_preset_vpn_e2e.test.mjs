@@ -109,6 +109,7 @@ function buildRealExtensionHarness() {
   const code = [
     'class ExtE2EHarness {',
     extractMethod('initializeProbeTunnel'),
+    extractMethod('captureAndPersistCoreMetrics'),
     extractMethod('buildBaseSnapshot'),
     extractMethod('currentRebuildMarker'),
     extractMethod('explainVpnError'),
@@ -157,6 +158,7 @@ function buildRealExtensionHarness() {
         })
       },
       NativeCoreAdapter: {
+        getCoreMetrics: () => ({running:true, tunChannelAlive:true, sessionId:99, tunRxBytes:0, tunTxBytes:0}),
         startCore: () => {
           coreStarts += 1;
           return { ok: true, running: true, sessionId: 99, errorCode: '', errorMessage: '', detail: 'ok' };
@@ -178,6 +180,7 @@ function buildRealExtensionHarness() {
       clearRuntimeSingBoxConfig: path => assert.equal(path, stagedRequest.singBoxConfigPath),
       saveExtensionSnapshot: (s) => {
         savedSnap = JSON.parse(JSON.stringify(s));
+        return true;
       }
     };
     inst.activeGeneration = request.generation;
@@ -201,8 +204,8 @@ function buildRealExtensionHarness() {
     inst.buildRecoverySummary = () => undefined;
     inst.recordEvent = (_cat, _lvl, code, msg) => events.push({ code, msg });
     inst.publishStateEvent = () => {};
-    inst.reevaluateExtensionPowerPolicy = () => {};
-    inst.captureAndPersistCoreMetrics = () => {};
+    // Exercise the real first metrics read and persistence, including its exact application receipt.
+    inst.reevaluateExtensionPowerPolicy = () => false;
     inst.destroyAbandonedConnection = async () => {};
 
     await inst.initializeProbeTunnel({ bundleName: SELF_BUNDLE }, stagedRequest, request.generation);
@@ -856,6 +859,144 @@ describe('Simple smart switch across storage, rule compilation, VPN descriptor a
       {appliedTrustedApplications:[trio[0],'com.example.other',trio[2]]},
       {activeSplitMode:'ALL_APPS'},{appliedRoutingPolicy:'global_proxy'},{appliedScopeFingerprint:''}
     ]) assert.equal(compare(mutation).hasPendingChanges,true,JSON.stringify(mutation));
+  });
+
+  // Exercise the production receipt through the controller and the page's actual decision points.
+  // Only the system connection and profile I/O are simulated, not the success checks.
+  async function liveSmartPage() {
+    const {reloaded, split, req} = pickThree();
+    const {savedSnap} = await buildRealExtensionHarness()(req);
+    const tracker = new ActiveScopeReceiptTrackerMod.ActiveScopeReceiptTracker();
+    const {ConnectionState} = ProbeModels;
+    function receive(fields = {}) {
+      tracker.reconcileFromRuntime(ConnectionState.CONNECTED,42,req.requestId,
+        {...savedSnap,...fields},{phase:ProbeModels.Stage1ProbePhase.TUN_PROBE_ACTIVE});
+    }
+    function methods(file, names) {
+      const src = fs.readFileSync(path.join(ETS_ROOT,file),'utf8');
+      const body = names.map((name) => {
+        const start = src.search(new RegExp('^  (?:private|public) (?:async )?' + name + '\\(', 'm'));
+        const end = src.indexOf('\n  }',start);
+        assert.ok(start >= 0 && end > start, name);
+        return src.slice(start,end+4);
+      }).join('\n');
+      return vm.runInNewContext(stripTypeScriptTypes('class Harness {\n'+body+'\n}\nnew Harness()', {mode:'transform'}), {
+        ConnectionState, Stage1ProbePhase:ProbeModels.Stage1ProbePhase, SplitTunnelStore:SplitTunnelStoreMod.SplitTunnelStore,
+        ProfileConfigManager:ProfileConfigManagerMod.ProfileConfigManager,
+        ActiveScopeReceiptTracker:ActiveScopeReceiptTrackerMod.ActiveScopeReceiptTracker
+      });
+    }
+    receive({appliedTrustedApplications:trio.slice().reverse()});
+    const controller = Object.assign(methods('core/ConnectionController.ets',['getActiveScopeReceipt','getScopeSyncStatus']), {
+      stateMachine:{getState:()=>ConnectionState.CONNECTED}, reattachVerificationPending:false,
+      syncOrReadStateForUi:()=>({state:ConnectionState.CONNECTED}), getTelemetrySnapshot:()=>({latestCoreMetrics:null}),
+      getLayeredEvidence:()=>({singBoxCore:{running:true},healthAssessment:{}}), getLatestTrafficRate:()=>({}),
+      getNotificationStatus:()=>({}), isReattachVerificationPending:()=>false, isReattachVerificationTimedOut:()=>false,
+      getReattachVerificationNote:()=>'', isPhysicalNetworkAvailable:()=>true, isManuallyStoppedOrRevoked:()=>false,
+      getActiveSessionProfileId:()=>makeSampleProfile().profileId,
+      activeScopeTracker:tracker, getStateSnapshot:()=>({state:ConnectionState.CONNECTED}),
+      getActiveSessionDnsPolicy:makeDefaultDnsPolicy, getActiveSessionMtu:()=>1400,
+      getActiveSessionAcceptIpv6:()=>false, getActiveSessionPlanGeneration:()=>1,
+      isActiveSessionClashGroup:()=>false, stopSession:async()=>{}, startFormalClientSession:async()=>{},
+      awaitSessionSettlement:async ms=>({state:ms===8000?ConnectionState.DISCONNECTED:ConnectionState.CONNECTED,errorMessage:''})
+    });
+    const page = Object.assign(methods('pages/Index.ets',[
+      'smartChoiceGuard','isSimpleRoutingBusy','captureFailoverBlueprintIfVerified',
+      'verifyFailoverPreservedBlueprint','handleReconnectApplySplitChanges',
+      'syncRuntimeAndRefreshUi','syncBackgroundQuickSurfaceFromController'
+    ]), {
+      controller, connState:ConnectionState.CONNECTED, splitStore:reloaded,
+      probeService:{getSelfBundleName:()=>SELF_BUNDLE,readSnapshot:()=>({})},
+      activeTab:2, splitShowAdvancedPage:false, pendingContainerActionPreview:null, pendingSharedNodeConflict:null,
+      pendingChangePreview:{hasPendingChanges:false}, splitResolution:split, appliedSplitResolution:split,
+      appliedSplitSnapshot:reloaded.captureEditableSnapshot(), settingsSnap:{mtu:1400}, activeRulePackContext:null,
+      activeServiceGroupsDoc:null, serviceGroupsDoc:reloaded.getServiceGroupsDocument(), rulePackManager:null,
+      hasActiveClashRoutingGroup:()=>false, resolveExtraOutboundsForSplit:()=>({ok:true,entries:[]}),
+      profileStore:{resolveSelectedProfileForConnect:()=>({ok:true,profile:makeSampleProfile()})},
+      resolveActiveClashGroupPlanForConnect:()=>null, cancelActiveSmartNodeSelection:()=>{},
+      cancelActiveFailoverSwitch:()=>{}, refreshSplitView:()=>{}, buildCurrentRulePackContext:()=>null,
+      evaluateNodeFailover:()=>{}, evaluateNodeFailoverInBackground:()=>{}, recordNodeQualityFromEvidence:()=>{},
+      refreshIpv6TunnelText:()=>{}, refreshPlainSplitPresentations:()=>{}, refreshManualPresetPickerState:()=>{},
+      updateQuickSurfaceStatusText:()=>{},ensureForegroundDisplayTimerState:()=>{},lastFailoverBlueprint:null
+    });
+    return {page, receive, split};
+  }
+
+  const partial = {appliedSplitCount:1,appliedTrustedApplications:[HUAWEI_BROWSER]};
+
+  test('cold foreground sync must not adopt a partial trio as the saved configuration',async()=>{
+    const {page,receive} = await liveSmartPage();
+    page.appliedSplitSnapshot = null;
+    page.appliedSplitResolution = null;
+    receive(partial);
+    page.syncRuntimeAndRefreshUi();
+    assert.equal(page.scopeSyncStatus.hasPendingChanges,true);
+    assert.equal(page.appliedSplitSnapshot,null);
+    assert.equal(page.lastFailoverBlueprint,null);
+    receive();
+    page.syncRuntimeAndRefreshUi();
+    assert.equal(page.verifyFailoverPreservedBlueprint('node_b').ok,true);
+    receive(partial);
+    page.syncRuntimeAndRefreshUi();
+    assert.equal(page.appliedSplitResolution,null);
+    assert.equal(page.lastFailoverBlueprint,null);
+  });
+
+  test('a background receipt becoming partial invalidates the previously verified failover plan',async()=>{
+    const {page,receive} = await liveSmartPage();
+    page.captureFailoverBlueprintIfVerified();
+    page.syncBackgroundQuickSurfaceFromController();
+    assert.ok(page.lastFailoverBlueprint);
+    receive(partial);
+    page.syncBackgroundQuickSurfaceFromController();
+    assert.equal(page.lastFailoverBlueprint,null);
+  });
+
+  test('a partial trio receipt cannot advertise successful reconnect, even with the same fingerprint', async()=>{
+    const {page,receive} = await liveSmartPage();
+    await page.handleReconnectApplySplitChanges();
+    assert.equal(page.splitFeedbackError,false);
+    receive(partial);
+    await page.handleReconnectApplySplitChanges();
+    assert.equal(page.splitFeedbackError,true);
+    assert.match(page.splitFeedbackText,/已连接，但无法确认/);
+    assert.equal(page.appliedSplitResolution,null);
+    assert.equal(page.lastFailoverBlueprint,null);
+    assert.deepEqual(page.controller.getActiveScopeReceipt().appliedTrustedApplications,[HUAWEI_BROWSER]);
+  });
+
+  test('a changed receipt defeats a smart switch confirmation even before the next presentation refresh', async()=>{
+    const {page,receive} = await liveSmartPage();
+    assert.notEqual(page.smartChoiceGuard(false),'');
+    receive(partial);
+    assert.equal(page.smartChoiceGuard(false),'');
+  });
+
+  test('a partial trio receipt blocks failover and invalidates the old plan before terminal recovery', async()=>{
+    const {page, receive} = await liveSmartPage();
+    for (const mutation of [partial, {appliedSplitCount:2}, {appliedTrustedApplications:[]},
+      {appliedTrustedApplications:[trio[0],trio[0],trio[2]]},
+      {appliedTrustedApplications:[trio[0],'com.example.other',trio[2]]}]) {
+      receive({appliedTrustedApplications:trio.slice().reverse()});
+      page.captureFailoverBlueprintIfVerified();
+      assert.equal(page.verifyFailoverPreservedBlueprint('node_b').ok,true);
+      receive(mutation);
+      assert.equal(page.verifyFailoverPreservedBlueprint('node_b').ok,false,JSON.stringify(mutation));
+      page.captureFailoverBlueprintIfVerified();
+      assert.equal(page.lastFailoverBlueprint,null);
+    }
+  });
+
+  test('editing a draft domain cannot invalidate a matching live trio or leak the draft into failover', async()=>{
+    const {page,split} = await liveSmartPage();
+    assert.equal(page.splitStore.addUserDomainException('example.org','direct',SELF_BUNDLE).ok,true);
+    page.splitResolution = page.splitStore.resolveEffectiveSplitConfig(SELF_BUNDLE);
+    assert.notEqual(page.splitResolution.candidateScopeFingerprint,split.candidateScopeFingerprint);
+    page.captureFailoverBlueprintIfVerified();
+    const result = page.verifyFailoverPreservedBlueprint('node_b');
+    assert.equal(result.ok,true);
+    assert.equal(result.blueprint.appliedScopeFingerprint,split.candidateScopeFingerprint);
+    assert.equal(page.smartChoiceGuard(false),'');
   });
 
   test('unknown mode in the runtime handoff never degrades into a valid all-apps descriptor',()=>{

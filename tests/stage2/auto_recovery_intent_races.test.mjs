@@ -4,14 +4,15 @@ import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import {runInNewContext} from 'node:vm';
 
-function read(name, env = {}) {
-  const code = readFileSync(new URL('../../app/entry/src/main/ets/core/'+name+'.ets', import.meta.url),'utf8');
+function read(name, env = {}, dir = 'core') {
+  const code = readFileSync(new URL('../../app/entry/src/main/ets/'+dir+'/'+name+'.ets', import.meta.url),'utf8');
   const js = stripTypeScriptTypes(code,{mode:'strip'}).replace(/^import\s+[^;]+;/gm,'').replace(/^export\s+/gm,'');
   return runInNewContext(js+'\n'+name,env);
 }
 const RebuildGateCoordinator=read('RebuildGateCoordinator');
+const VpnStateReconciler=read('VpnStateReconciler',{},'common');
 const ConnectionState = Object.fromEntries(['FAILED','DISCONNECTED','CONNECTING','CONNECTED','RETRYING','DISCONNECTING'].map(k=>[k,k]));
-const Controller=read('ConnectionController',{RebuildGateCoordinator, ConnectionState, SplitTunnelMode:{ALLOW_LIST:'list'},
+const Controller=read('ConnectionController',{RebuildGateCoordinator, VpnStateReconciler, ConnectionState, SplitTunnelMode:{ALLOW_LIST:'list'},
   Stage1ProbePhase:{IDLE:'idle',ERROR:'err',STOPPING:'stopping'}, CONNECT_WATCHDOG_TIMEOUT_MS:45000,
   ProfileConfigManager:{isProfileConfigured:()=>true,buildSingBoxConfig:()=>({valid:true,configJson:'{}'}),validateMtuAlignment:()=>({valid:true})}
 });
