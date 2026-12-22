@@ -179,20 +179,21 @@ func (e *Engine) settle(ctx context.Context, reply []byte, err error, epoch uint
 	return e.settleExit(ctx, reply, err, epoch, keep, "")
 }
 
-// keptAddresses is what settling reply changes in the address memory: the addresses kept for exit (left in
-// records) and those a primary-node answer releases from another exit (appended to release, returned). Nothing
-// unless keep. Shared by fresh answers (settleExit) and remembered ones (settleCached), so a cache hit settles
-// exactly as the resolution it repeats. Both buffers are the caller's own, per call: an empty map that does not
-// outlive the call and a small array that append outgrows like any slice when an answer has more addresses. No
-// buffer is shared between calls.
-func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map[netip.Addr]uint32, release []netip.Addr) []netip.Addr {
+type primaryAnswer struct {
+	addr netip.Addr
+	ttl  uint32
+}
+
+// Keep mandatory guards separate from addresses which would already use the
+// primary proxy. Both paths use the original answer's lifetime.
+func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map[netip.Addr]uint32, primary []primaryAnswer) []primaryAnswer {
 	if !keep {
 		return nil
 	}
 	collectAnswerAddrs(reply, records)
 	// A public address can otherwise fall through to either direct or
 	// the primary proxy. Only a secondary needs a slot in the latter
-	// case. A newer primary answer releases any previous assignment.
+	// case. Track primary-only answers separately for collision detection.
 	if e.transportIndependent {
 		for ip := range records {
 			if !ip.IsPrivate() && ip.IsGlobalUnicast() {
@@ -204,19 +205,33 @@ func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map
 					if exit != "" {
 						continue
 					}
-					release = append(release, ip)
+					primary = append(primary, primaryAnswer{ip, records[ip]})
 				}
 			}
 			delete(records, ip)
 		}
 	}
-	return release
+	return primary
+}
+
+// Caller holds the engine lock and, if there are addresses, the routes lock.
+// Zero generation keeps the single-exit case free of per-exit allocations.
+func (e *Engine) bindAnswersLocked(records map[netip.Addr]uint32, primary []primaryAnswer, exit string, answered, now time.Time) bool {
+	var generation uint64
+	if e.namedExits {
+		generation = e.state.Generation
+	}
+	if len(records) != 0 && !e.routes.storeExitNotingLocked(records, exit, answered, now, generation) {
+		return false
+	}
+	e.routes.rememberPrimaryLocked(primary, answered, now, generation)
+	return true
 }
 
 // settleCached hands out a remembered answer the way settleExit hands out a fresh one, checked under the same
 // locks after the cache was read: not once the engine is closed, the DNS epoch has changed or the
 // request was cancelled (whatever happened while it waited for the cache). The address memory is settled again
-// as the resolution it repeats settled it (kept for the exit it was resolved through, or released by a
+// as the resolution it repeats settled it (kept for the exit it was resolved through, or rebound by a
 // primary-node answer): the last valid resolution decides an address-only flow, as on a fresh lookup. Each
 // address keeps no more than the lifetime the original answer gave it, and the table admits all or none.
 // The time is read here, once these locks are held: it decides whether the answer is still live (false: it
@@ -224,9 +239,9 @@ func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map
 // the address memory keeps.
 func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswer, epoch uint64, clock func() time.Time) ([]byte, bool, error) {
 	records := make(map[netip.Addr]uint32)
-	var local [4]netip.Addr
-	release := e.keptAddresses(hit.reply, hit.keep, hit.exit, records, local[:0])
-	if len(records) != 0 || len(release) > 0 {
+	var local [4]primaryAnswer
+	primary := e.keptAddresses(hit.reply, hit.keep, hit.exit, records, local[:0])
+	if len(records) != 0 || len(primary) > 0 {
 		e.routes.mu.Lock()
 		defer e.routes.mu.Unlock()
 	}
@@ -244,11 +259,10 @@ func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswe
 	if !now.Before(hit.expires) {
 		return nil, false, nil
 	}
-	if len(records) != 0 && !e.routes.storeExitNotingLocked(records, hit.exit, hit.stored, now, e.state.Generation) {
+	if !e.bindAnswersLocked(records, primary, hit.exit, hit.stored, now) {
 		// A partial answer would let unnamed flows use the direct fallback.
 		return nil, false, ErrRouteLimit
 	}
-	e.routes.releaseNotingLocked(release, hit.stored, now, e.state.Generation)
 	return agedAnswer(hit.reply, query, answerAge(hit, now)), true, nil
 }
 
@@ -256,9 +270,9 @@ func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswe
 func (e *Engine) settleExit(ctx context.Context, reply []byte, err error, epoch uint64, keep bool, exit string) ([]byte, error) {
 	// Process a shared reply once, before any waiter is allowed to use it.
 	records := make(map[netip.Addr]uint32)
-	var local [4]netip.Addr
-	release := e.keptAddresses(reply, err == nil && keep, exit, records, local[:0])
-	if len(records) != 0 || len(release) > 0 {
+	var local [4]primaryAnswer
+	primary := e.keptAddresses(reply, err == nil && keep, exit, records, local[:0])
+	if len(records) != 0 || len(primary) > 0 {
 		// Lock routes first so a busy route lookup cannot stall a handover.
 		e.routes.mu.Lock()
 		defer e.routes.mu.Unlock()
@@ -273,10 +287,9 @@ func (e *Engine) settleExit(ctx context.Context, reply []byte, err error, epoch 
 	}
 	// The same time for the store and the shared-address marks it may leave.
 	now := time.Now()
-	if len(records) != 0 && !e.routes.storeExitNotingLocked(records, exit, now, now, e.state.Generation) {
+	if !e.bindAnswersLocked(records, primary, exit, now, now) {
 		// A partial answer would let unnamed flows use the direct fallback.
 		return nil, ErrRouteLimit
 	}
-	e.routes.releaseNotingLocked(release, now, now, e.state.Generation)
 	return reply, err
 }

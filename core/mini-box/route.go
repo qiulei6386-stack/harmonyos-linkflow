@@ -100,7 +100,7 @@ func (e *Engine) DialFlow(ctx context.Context, network string, dst netip.AddrPor
 			// answer also holds it, the service cannot be told from the address: the same deterministic choice
 			// (the last answer, through a proxy, never direct), marked and counted, never guessed.
 			exit, kept, shared := e.routes.addressExit(ip, time.Now(), state.Generation)
-			if kept {
+			if kept && (d.Action != policy.Proxy || exit != "") {
 				d.Action, d.Outbound, d.Origin, d.Kept = policy.Proxy, exit, OriginDNS, true
 			} else if d.Action == policy.Direct && network == "udp" && dst.Port() == 443 && e.blockQUIC {
 				d.Action, d.Refused = policy.Block, true
@@ -160,10 +160,13 @@ const (
 type addrRoutes struct {
 	mu    sync.Mutex
 	until map[netip.Addr]time.Time
-	// The proxy exit of the name that resolved to an address, when it is not the primary node's; always a
-	// subset of until. The newest answer decides: a nameless flow follows the last name this engine
-	// resolved to that address (several services on one shared address cannot be told apart by it).
-	exits    map[netip.Addr]string
+	// On a collision, keep the live exits in resolution order, newest last.
+	// Each address has at most one lease per configured exit (including the
+	// primary). Single-exit plans use only until. See bindLocked.
+	exits map[netip.Addr][]exitLease
+	// Primary-only answers in default proxy mode need no route guard.
+	// Remember a bounded sample in case a secondary later shares the address.
+	primary  map[netip.Addr]sharedAddr
 	earliest time.Time
 	// Addresses two different exits' answers held at the same time, for counting the address-only flows that
 	// cannot be told apart (Decision.Shared). Evidence only, never consulted to choose an exit; bounded by
@@ -198,67 +201,114 @@ func (r *addrRoutes) addressExit(a netip.Addr, now time.Time, generation uint64)
 			delete(r.shared, a)
 		}
 	}
-	t, ok := r.until[a]
-	if ok && !now.Before(t) {
+	exit, kept := r.liveExitLocked(a, now)
+	return exit, kept, shared
+}
+
+type exitLease struct {
+	tag        string
+	until      time.Time
+	generation uint64
+}
+
+func (r *addrRoutes) liveExitLocked(a netip.Addr, now time.Time) (string, bool) {
+	end, ok := r.until[a]
+	if !ok {
+		return "", false
+	}
+	if !now.Before(end) {
 		delete(r.until, a)
 		delete(r.exits, a)
-		return "", false, shared
+		return "", false
 	}
-	if !ok {
-		return "", false, shared
+	leases := r.exits[a]
+	for i := len(leases) - 1; i >= 0; i-- {
+		if now.Before(leases[i].until) {
+			return leases[i].tag, true
+		}
 	}
-	return r.exits[a], true, shared
+	return "", true
 }
 
-// sharedNote is one address an answer is about to take from another exit's live answer, and until when both hold.
-type sharedNote struct {
-	addr  netip.Addr
-	until time.Time
+// bindLocked admits one address after the whole answer passed the capacity
+// check. Cache hits can reorder exits, but never restart their lifetimes.
+func (r *addrRoutes) bindLocked(a netip.Addr, tag string, end, now time.Time, generation uint64) {
+	held := r.until[a]
+	leases := r.exits[a]
+	if prev, ok := r.primary[a]; ok {
+		delete(r.primary, a)
+		if now.Before(prev.until) {
+			held = prev.until
+			leases = append(leases, exitLease{"", prev.until, prev.generation})
+		}
+	}
+	if held.After(now) && len(leases) == 0 && tag != "" {
+		leases = append(leases, exitLease{"", held, generation})
+	}
+	if generation != 0 || tag != "" || len(leases) > 0 {
+		kept := leases[:0]
+		var other time.Time
+		for _, lease := range leases {
+			if !now.Before(lease.until) {
+				continue
+			}
+			if lease.tag == tag {
+				if lease.until.After(end) {
+					end = lease.until
+				}
+				continue
+			}
+			if lease.generation == generation && lease.until.After(other) {
+				other = lease.until
+			}
+			kept = append(kept, lease)
+		}
+		if r.exits == nil {
+			r.exits = make(map[netip.Addr][]exitLease)
+		}
+		r.exits[a] = append(kept, exitLease{tag, end, generation})
+		if !other.IsZero() {
+			if other.After(end) {
+				other = end
+			}
+			r.markSharedLocked(a, other, now, generation)
+		}
+	}
+	if held.After(end) {
+		end = held
+	}
+	r.until[a] = end
+	if r.earliest.IsZero() || end.Before(r.earliest) {
+		r.earliest = end
+	}
 }
 
-// storeExitNotingLocked is storeExitLockedFrom that also marks each address another exit's answer still held
-// when this one took it (markSharedLocked), on generation. All or none like the store: a refused store marks
-// nothing, and an address the store drops (its lifetime already over) is not marked.
-func (r *addrRoutes) storeExitNotingLocked(records map[netip.Addr]uint32, exit string, answered, now time.Time,
-	generation uint64) bool {
-	var buf [4]sharedNote
-	notes := buf[:0]
-	for a, ttl := range records {
-		held, ok := r.until[a]
-		if !ok || !now.Before(held) || r.exits[a] == exit {
+// A primary-only answer never consumes capacity needed for mandatory guards.
+// If the address already has a secondary, keep both until their own expiry.
+func (r *addrRoutes) rememberPrimaryLocked(records []primaryAnswer, answered, now time.Time, generation uint64) {
+	for _, item := range records {
+		a, end := item.addr, answered.Add(addrKeep(item.ttl))
+		if !now.Before(end) {
 			continue
 		}
-		end := answered.Add(addrKeep(ttl))
-		if held.Before(end) {
-			end = held
+		if _, ok := r.liveExitLocked(a, now); ok {
+			r.bindLocked(a, "", end, now, generation)
+			continue
 		}
-		notes = append(notes, sharedNote{addr: a, until: end})
-	}
-	if !r.storeExitLockedFrom(records, exit, answered, now) {
-		return false
-	}
-	for _, n := range notes {
-		if _, stored := records[n.addr]; stored {
-			r.markSharedLocked(n.addr, n.until, now, generation)
+		if r.primary == nil {
+			r.primary = make(map[netip.Addr]sharedAddr)
 		}
-	}
-	return true
-}
-
-// releaseNotingLocked forgets the addresses a primary-node answer takes back from another exit, first marking
-// each one that exit's answer still held as shared with the primary answer (for at least minProxiedTTL, the
-// least the primary answer lasts), on generation.
-func (r *addrRoutes) releaseNotingLocked(release []netip.Addr, answered, now time.Time, generation uint64) {
-	for _, a := range release {
-		if held, ok := r.until[a]; ok && now.Before(held) && r.exits[a] != "" {
-			end := answered.Add(minProxiedTTL)
-			if held.Before(end) {
-				end = held
+		old, seen := r.primary[a]
+		if !seen && len(r.primary) >= maxSharedAddrs {
+			for victim := range r.primary {
+				delete(r.primary, victim)
+				break
 			}
-			r.markSharedLocked(a, end, now, generation)
 		}
-		delete(r.until, a)
-		delete(r.exits, a)
+		if old.until.After(end) {
+			end = old.until
+		}
+		r.primary[a] = sharedAddr{end, generation}
 	}
 }
 
@@ -292,61 +342,24 @@ func (r *addrRoutes) markSharedLocked(a netip.Addr, until, now time.Time, genera
 	r.shared[a] = sharedAddr{until: until, generation: generation}
 }
 
-// storeExitLocked is storeLocked for the answer of a name routed through exit ("" the primary node).
-func (r *addrRoutes) storeExitLocked(records map[netip.Addr]uint32, exit string, now time.Time) bool {
-	return r.storeExitLockedFrom(records, exit, now, now)
-}
-
-// storeExitLockedFrom is storeExitLocked for an answer received at answered: each address keeps what that
-// answer gave it, counted from then, so serving the answer again later (a cache hit) re-binds the exit
-// without extending any lifetime. now is the present, for expiry and sweeping.
-func (r *addrRoutes) storeExitLockedFrom(records map[netip.Addr]uint32, exit string, answered, now time.Time) bool {
-	if !r.storeLockedFrom(records, answered, now) {
-		return false
-	}
-	for a := range records {
-		if exit == "" {
-			delete(r.exits, a)
-			continue
-		}
-		if r.exits == nil {
-			r.exits = make(map[netip.Addr]string)
-		}
-		r.exits[a] = exit
-	}
-	return true
-}
-
-// proxiedExit is proxied with the exit the address was learned for.
 func (r *addrRoutes) proxiedExit(a netip.Addr, now time.Time) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	t, ok := r.until[a]
-	if ok && !now.Before(t) {
-		delete(r.until, a)
-		delete(r.exits, a)
-		return "", false
-	}
-	if !ok {
-		return "", false
-	}
-	return r.exits[a], true
+	return r.liveExitLocked(a, now)
 }
 
-// storeLocked admits all distinct addresses or none. A full table of live
-// entries must not trigger a 16K scan on every DNS answer.
 func (r *addrRoutes) storeLocked(records map[netip.Addr]uint32, now time.Time) bool {
-	return r.storeLockedFrom(records, now, now)
+	return r.storeExitNotingLocked(records, "", now, now, 0)
 }
 
-// storeLockedFrom is storeLocked with each lifetime counted from answered (when the answer was received)
-// rather than from now. An address whose lifetime has already run out is not stored.
-func (r *addrRoutes) storeLockedFrom(records map[netip.Addr]uint32, answered, now time.Time) bool {
+// Admit the complete answer or none. A full table of live entries must not
+// trigger a 16K scan on every DNS answer.
+func (r *addrRoutes) storeExitNotingLocked(records map[netip.Addr]uint32, exit string, answered, now time.Time, generation uint64) bool {
 	if len(records) == 0 {
 		return true
 	}
 	for a, ttl := range records {
-		if !now.Before(answered.Add(min(max(time.Duration(ttl)*time.Second, minProxiedTTL), maxProxiedTTL))) {
+		if !now.Before(answered.Add(addrKeep(ttl))) {
 			delete(records, a)
 		}
 	}
@@ -376,27 +389,14 @@ func (r *addrRoutes) storeLockedFrom(records map[netip.Addr]uint32, answered, no
 		r.until = make(map[netip.Addr]time.Time)
 	}
 	for a, ttl := range records {
-		keep := min(max(time.Duration(ttl)*time.Second, minProxiedTTL), maxProxiedTTL)
-		if expiry := answered.Add(keep); expiry.After(r.until[a]) {
-			r.until[a] = expiry
-			if r.earliest.IsZero() || expiry.Before(r.earliest) {
-				r.earliest = expiry
-			}
-		}
+		r.bindLocked(a, exit, answered.Add(addrKeep(ttl)), now, generation)
 	}
 	return true
 }
 
 func (r *addrRoutes) proxied(a netip.Addr, now time.Time) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	t, ok := r.until[a]
-	if ok && !now.Before(t) {
-		delete(r.until, a)
-		delete(r.exits, a)
-		return false
-	}
-	return ok
+	_, kept := r.proxiedExit(a, now)
+	return kept
 }
 
 // collectAnswerAddrs stores one lifetime per distinct IN A or AAAA address.

@@ -423,8 +423,37 @@ func (m *miniInstance) fail(err error) {
 	}()
 }
 
+// Only the TUN reader owns this timer. Normal reads still block in netpoll.
+// On a sustained temporary error, cap the delay to bound recovery latency.
+type miniReadRetry struct {
+	delay time.Duration
+	timer *time.Timer
+}
+
+func (r *miniReadRetry) wait(stopped <-chan struct{}) bool {
+	if r.delay == 0 {
+		r.delay = 10 * time.Millisecond
+	} else {
+		r.delay = min(2*r.delay, 80*time.Millisecond)
+	}
+	if r.timer == nil {
+		r.timer = time.NewTimer(r.delay)
+	} else {
+		// The previous wait consumed the tick. Stop exits the reader.
+		r.timer.Reset(r.delay)
+	}
+	select {
+	case <-stopped:
+		r.timer.Stop()
+		return false
+	case <-r.timer.C:
+		return true
+	}
+}
+
 func (m *miniInstance) readPackets() {
 	defer close(m.readerDone)
+	var retry miniReadRetry
 	packet := make([]byte, 65535)
 	for m.alive.Load() {
 		n, err := m.tun.Read(packet)
@@ -432,15 +461,12 @@ func (m *miniInstance) readPackets() {
 			return
 		}
 		if IsTransientTunError(err) {
-			// ManagedTunFd normally sleeps in netpoll. Back off on ENOBUFS
-			// and on platforms that surface a temporary EAGAIN to the caller.
-			select {
-			case <-m.stopped:
+			if !retry.wait(m.stopped) {
 				return
-			case <-time.After(10 * time.Millisecond):
-				continue
 			}
+			continue
 		}
+		retry.delay = 0
 		if err != nil || n == 0 {
 			if err == nil {
 				err = io.EOF

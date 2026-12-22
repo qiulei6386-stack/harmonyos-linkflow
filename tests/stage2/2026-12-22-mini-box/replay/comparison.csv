@@ -1,0 +1,11 @@
+test,before_pass,before_fail,after_pass,after_fail
+TestOfflineExitLifetimePublic/cache-hit,0,10,10,0
+TestOfflineExitLifetimePublic/dns-reset,0,10,10,0
+TestOfflineExitLifetimePublic/fresh,0,10,10,0
+TestOfflineExitLifetimePublic/network-change,0,10,10,0
+TestOfflineResetUnbatchedDNS/normal,10,0,10,0
+TestOfflineResetUnbatchedDNS/padded,0,10,10,0
+TestOfflineResetUnbatchedDNS/padded-network-change,10,0,10,0
+TestOfflineSharedExitExpiry,0,10,10,0
+TestOfflineSharedSymmetry/AB,0,10,10,0
+TestOfflineSharedSymmetry/BA,10,0,10,0

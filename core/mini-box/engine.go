@@ -108,6 +108,7 @@ type flow struct {
 	engine   *Engine
 	cancel   context.CancelFunc
 	once     sync.Once
+	resolver bool // Explicit engine lookup, never inferred from the destination port.
 	closeErr error
 }
 
@@ -181,7 +182,11 @@ func (e *Engine) ResetDNS() {
 	}
 	e.advanceDNSLocked()
 	epoch := e.dnsEpoch
+	// Large queries and overflow queries skip dnsBatch. Retire their resolver
+	// sockets too, using the same bounded flow table as a network change.
+	retire := e.retireLocked(true)
 	e.mu.Unlock()
+	_ = abortRetired(retire)
 
 	// An answer settled before the reset may still be waiting to be cached.
 	// Advance the cache fence before returning, without nesting the locks.
@@ -224,15 +229,29 @@ func (e *Engine) transition(token string, online, stop bool) error {
 	e.state.Closed = stop
 	e.state.Generation++
 	e.advanceDNSLocked()
+	retire := e.retireLocked(false)
+	e.mu.Unlock()
+	return abortRetired(retire)
+}
+
+// Cancel pending dials under e.mu, but close established transports after
+// releasing it. No new dial can enter the old DNS epoch or generation.
+func (e *Engine) retireLocked(resolversOnly bool) []*flow {
 	var retire []*flow
 	for f := range e.flows {
+		if resolversOnly && !f.resolver {
+			continue
+		}
 		if f.Conn == nil {
 			f.cancel()
 		} else {
 			retire = append(retire, f)
 		}
 	}
-	e.mu.Unlock()
+	return retire
+}
+
+func abortRetired(retire []*flow) error {
 	var result error
 	for _, f := range retire {
 		if err := f.abort(); err != nil && !errors.Is(err, net.ErrClosed) && result == nil {
@@ -318,7 +337,7 @@ func (e *Engine) connectChecked(ctx context.Context, network, address string, ro
 	}
 	generation := e.state.Generation
 	dctx, cancel := context.WithTimeout(ctx, e.timeout)
-	f := &flow{engine: e, cancel: cancel}
+	f := &flow{engine: e, cancel: cancel, resolver: dnsEpoch != 0}
 	e.flows[f] = struct{}{}
 	e.state.Pending++
 	e.mu.Unlock()
