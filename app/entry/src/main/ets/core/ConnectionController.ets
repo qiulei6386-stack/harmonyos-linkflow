@@ -5349,10 +5349,9 @@ export class ConnectionController {
             reason: ev.message,
             foreground: null
           });
-          // Delayed next-launch APP_KILLED from an older run must NOT falsely mark the new live session as crashed.
-          if (occurredAtMs === 0 || (this.sessionStartedAtMs > 0 && occurredAtMs >= this.sessionStartedAtMs)) {
-            this.hostAppState = 'CRASH_DETECTED';
-          } else {
+          // A kill may concern the UI, the extension or an earlier session.
+          // Keep it as evidence, never infer a crash or a need to reconnect.
+          if (occurredAtMs > 0 && this.sessionStartedAtMs > 0 && occurredAtMs < this.sessionStartedAtMs) {
             this.telemetry.recordMarker(`historical_app_killed:occurred=${occurredAtMs}:received=${receivedAtMs}`);
           }
         } else if (ev.message.indexOf('BATTERY_USAGE') >= 0) {

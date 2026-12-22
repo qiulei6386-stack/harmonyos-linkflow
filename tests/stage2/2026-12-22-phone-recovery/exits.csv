@@ -1,0 +1,5 @@
+date_local,occurred_local_estimate,delivered_local,next_extension_request_local,event,reason,foreground,process_role
+2026-12-22,08:24:52,08:25:28,08:25:31,APP_KILLED,LowMemoryKill,false,unknown
+2026-12-22,16:37:43,16:37:58,16:37:59,APP_KILLED,LowMemoryKill,false,unknown
+2026-12-22,18:43:40,20:21:00,20:21:01,APP_KILLED,LowMemoryKill,false,unknown
+2026-12-22,21:04:45,21:06:05,21:06:53,APP_KILLED,LowMemoryKill,false,unknown

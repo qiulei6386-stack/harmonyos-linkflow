@@ -40,17 +40,7 @@ const (
 
 type anyTLSService struct{ *nodeService }
 
-// anyTLSLibrary skips a test that runs the library's flows in a race build. The library sets a flow's error without a
-// lock when the connection ends, while a write may be reading it; sing-box has the same. The regression runs these
-// tests in a race build by themselves, with LINKFLOW_ANYTLS_RACE set, and accepts only reports whose two ends are both
-// inside the library.
-func anyTLSLibrary(t *testing.T) {
-	t.Helper()
-	if raceBuild := miniRealityLinked && !miniVisionLinked; raceBuild && os.Getenv("LINKFLOW_ANYTLS_RACE") == "" {
-		t.Skip("the AnyTLS library is not free of races")
-	}
-}
-
+// Race runs should use the same isolated sing-anytls patch as the phone build.
 func (s anyTLSService) NewConnectionEx(_ context.Context, c net.Conn, _, dst M.Socksaddr, _ N.CloseHandlerFunc) {
 	if c.(*session.Stream).HandshakeSuccess() != nil {
 		return
@@ -226,7 +216,6 @@ func anyTLSVariants() map[string]anyTLSVariant {
 }
 
 func TestMiniAnyTLSStreams(t *testing.T) {
-	anyTLSLibrary(t)
 	for name, v := range anyTLSVariants() {
 		t.Run(name, func(t *testing.T) {
 			n := startAnyTLSNode(t, anyTLSOptions(v.change), v.scheme, nil)
@@ -312,7 +301,6 @@ func TestMiniAnyTLSStreams(t *testing.T) {
 }
 
 func TestMiniAnyTLSDatagrams(t *testing.T) {
-	anyTLSLibrary(t)
 	n := startAnyTLSNode(t, anyTLSOptions(nil), padding.DefaultPaddingScheme, nil)
 	c := n.flowTo(t, "udp", "198.51.100.8:9")
 	buf := make([]byte, 65535)
@@ -335,7 +323,6 @@ func TestMiniAnyTLSDatagrams(t *testing.T) {
 }
 
 func TestMiniAnyTLSRefusals(t *testing.T) {
-	anyTLSLibrary(t)
 	fingerprints := []string{""}
 	if miniRealityLinked {
 		fingerprints = append(fingerprints, "chrome")
@@ -380,7 +367,6 @@ func TestMiniAnyTLSRefusals(t *testing.T) {
 
 // The node sees the client hello it was meant to see: a browser's when the node asks for one, Go's otherwise.
 func TestMiniAnyTLSClientHello(t *testing.T) {
-	anyTLSLibrary(t)
 	grease := func(h *tls.ClientHelloInfo) bool {
 		return slices.ContainsFunc(h.CipherSuites, func(c uint16) bool { return c&0x0f0f == 0x0a0a })
 	}
@@ -436,7 +422,6 @@ func anyTLSBubble(t *testing.T, run func(t *testing.T, n *anyTLSNode, wire *pipe
 }
 
 func TestMiniAnyTLSIsSilentWithoutTraffic(t *testing.T) {
-	anyTLSLibrary(t)
 	anyTLSBubble(t, func(t *testing.T, n *anyTLSNode, wire *pipeWire) {
 		c := n.flowTo(t, "tcp", echoTarget)
 		n.echo(t, c, "hello")
@@ -466,7 +451,6 @@ func TestMiniAnyTLSIsSilentWithoutTraffic(t *testing.T) {
 }
 
 func TestMiniAnyTLSFirstRequestAfterAGap(t *testing.T) {
-	anyTLSLibrary(t)
 	anyTLSBubble(t, func(t *testing.T, n *anyTLSNode, _ *pipeWire) {
 		next := func(what string, sockets int32) {
 			t.Helper()
@@ -493,7 +477,6 @@ func TestMiniAnyTLSFirstRequestAfterAGap(t *testing.T) {
 // Neither AnyTLS nor QUIC streams can tell the node that the client has finished sending. A reply still arrives in
 // full, however slowly, and a flow with nothing more to come gives its connection back soon.
 func TestMiniAnyTLSAfterTheClientFinished(t *testing.T) {
-	anyTLSLibrary(t)
 	anyTLSBubble(t, func(t *testing.T, n *anyTLSNode, _ *pipeWire) {
 		finish := func(target string) net.Conn {
 			t.Helper()

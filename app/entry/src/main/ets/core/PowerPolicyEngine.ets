@@ -288,7 +288,11 @@ export class PowerPolicyEngine {
       return {
         scenario: 'POWER_SAVE_OR_THERMAL',
         corePowerMode: mode,
-        coreCommandMode: PowerPolicyEngine.formatCommandMode(mode, input.allowFreeOsMemoryOnDrop),
+        // Same 32 MiB / GOGC 30 cap as power_save. Only a locked transfer needs
+        // the native quiet check when the system defers the ArkTS timer.
+        coreCommandMode: !input.isScreenActive && input.hasActiveTraffic
+          ? PowerPolicyEngine.formatCommandModeString('screen_off_active', input.allowFreeOsMemoryOnDrop)
+          : PowerPolicyEngine.formatCommandMode(mode, input.allowFreeOsMemoryOnDrop),
         userBaseMemLimitMb: baseMb,
         effectiveMemLimitMb: effMb,
         effectiveGoGc: goGc,

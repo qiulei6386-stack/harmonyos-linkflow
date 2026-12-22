@@ -149,3 +149,62 @@ type pumpBackend struct{ p *pumpInstance }
 func startFunc2(p *pumpInstance) Backend                  { return pumpBackend{p} }
 func (pumpBackend) IsLinked() bool                        { return true }
 func (b pumpBackend) Start(StartParams) (Instance, error) { return b.p, nil }
+
+// The screen turns off while power saving or thermal throttling is already
+// active. No ArkTS callback is delivered for the rest of the locked interval.
+func TestPowerSaveTransferQuietBudget(t *testing.T) {
+	restorePowerAfter(t)
+	for _, suffix := range []string{"", ":nofree"} {
+		t.Run("power_save"+suffix, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := &pumpInstance{}
+				c := NewController(startFunc2(p))
+				start := c.Start(StartParams{TunFd: 7, ConfigJSON: validTestConfig, MemLimitMB: 40})
+				if !start.OK {
+					t.Fatal(start.ErrorCode)
+				}
+				defer c.Stop()
+				check := func(want string, limit, gc int, free, debounced uint64) {
+					t.Helper()
+					synctest.Wait()
+					s := c.Status()
+					if !s.Running || !s.TunChannelAlive || s.TunFd != 7 || s.SessionID != start.SessionID ||
+						s.PowerMode != want || s.EffectiveGoGC != gc || s.MemLimitMB != limit || s.BaseMemLimitMB != 40 {
+						t.Fatalf("unexpected session or profile: %+v", s)
+					}
+					if suffix == ":nofree" {
+						free, debounced = 0, 0
+					}
+					c.mu.Lock()
+					defer c.mu.Unlock()
+					if c.forcedFreeOsCount != free || c.freeOsDebouncedCount != debounced {
+						t.Fatalf("free=%d deferred=%d want %d/%d", c.forcedFreeOsCount, c.freeOsDebouncedCount, free, debounced)
+					}
+				}
+				c.UpdatePowerMode(PowerModePowerSave + suffix)
+				check(PowerModePowerSave, 32, 30, 1, 0)
+				c.UpdatePowerMode(PowerModeScreenOffActive + suffix)
+				p.move(trafficWakeBytes)
+				time.Sleep(21 * time.Second)
+				check(PowerModeScreenOffActive, 32, 30, 1, 0)
+				// The second sample sees only a keepalive on the still open flow.
+				p.move(156)
+				time.Sleep(time.Minute)
+				check(PowerModeScreenOff, 28, 25, 2, 0)
+				p.move(trafficWakeBytes)
+				check(PowerModeScreenOffActive, 32, 30, 2, 0)
+				time.Sleep(21 * time.Second)
+				check(PowerModeScreenOff, 28, 25, 2, 1)
+				samples := p.samples
+				time.Sleep(8 * time.Hour)
+				synctest.Wait()
+				if p.samples != samples || c.screenOffQuietTimer != nil {
+					t.Fatal("idle session kept waking to sample")
+				}
+				c.UpdatePowerMode(PowerModePowerSave + suffix)
+				time.Sleep(time.Minute)
+				check(PowerModePowerSave, 32, 30, 2, 1)
+			})
+		})
+	}
+}

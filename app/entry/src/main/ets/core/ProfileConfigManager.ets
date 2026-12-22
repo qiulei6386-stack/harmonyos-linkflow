@@ -835,6 +835,8 @@ export class ProfileConfigManager {
       }
       const compiled: MiniRoutingCompileResult = MiniBoxRoutingCompiler.compile({
         selection: selection, serviceGroups: input.serviceGroups, primaryProfileId: profile.profileId,
+        simpleSmartScope: SmartRoutingRules.isSimpleSmartScope(input.tun.splitMode, selection.routingPolicy,
+          input.tun.splitBundleNames),
         bypassPrivateCidrs: input.dns.bypassPrivateCidrs, cnDomainsPath: input.cnDomainsPath, cnIpPath: input.cnIpPath,
         hasExtraNodes: input.hasExtraNodes, usesClashGroups: input.usesClashGroups, exitProfileIds: exitIds
       });
@@ -1963,14 +1965,21 @@ export class ProfileConfigManager {
           rule_set: ['lf-cn-domains'],
           outbound: 'direct'
         });
-        routeRules.push({
-          rule_set: ['lf-cn-ip'],
-          outbound: 'direct'
-        });
         dnsRules.push({
           rule_set: ['lf-cn-domains'],
           action: 'route',
           server: 'dns-direct'
+        });
+        // Known service names stay on the node even if remote DNS returns
+        // a domestic CDN address. Never promote the address itself.
+        if (SmartRoutingRules.isSimpleSmartScope(tunConfig.splitMode, smartRouting.routingPolicy, tunConfig.splitBundleNames)) {
+          const suffixes: Array<string> = SmartRoutingRules.simpleSmartDomainSuffixes();
+          routeRules.push({ domain_suffix: suffixes, outbound: 'proxy' });
+          dnsRules.push({ domain_suffix: suffixes, action: 'route', server: 'dns-remote' });
+        }
+        routeRules.push({
+          rule_set: ['lf-cn-ip'],
+          outbound: 'direct'
         });
 
         // For unlisted long-tail domestic websites in `overseas_proxy` mode:

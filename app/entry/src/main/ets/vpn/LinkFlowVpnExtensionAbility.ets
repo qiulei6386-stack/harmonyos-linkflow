@@ -1875,12 +1875,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
     }
 
-    // Sync Extension power state if Go core already performed event-driven quiescence downshift to screen_off.
-    if (
-      raw.effectivePowerMode === 'screen_off' &&
-      this.lastPowerScenario === 'SCREEN_OFF_ACTIVE_TRAFFIC'
-    ) {
-      this.lastPowerScenario = 'SCREEN_OFF_IDLE';
+    // Only an acknowledged locked-transfer command may finish the current
+    // cooldown. Power-save and thermal constraints remain in force while idle.
+    if (coreActuallyRunning && !this.lastScreenActive && raw.effectivePowerMode === 'screen_off' &&
+      (this.lastEffectivePowerCommand === 'screen_off_active' || this.lastEffectivePowerCommand === 'screen_off_active:nofree')) {
+      if (this.lastPowerScenario === 'SCREEN_OFF_ACTIVE_TRAFFIC') {
+        this.lastPowerScenario = 'SCREEN_OFF_IDLE';
+      }
+      // A deferred sample can include bytes from before the native quiet window.
+      this.lastTrafficActiveAtMs = 0;
+      this.screenOffCooldownStep = 0;
       this.lastEffectivePowerCommand = this.allowFreeOsMemoryOnDrop ? 'screen_off' : 'screen_off:nofree';
       this.cancelScreenOffIdleCooldown();
       if (this.bridge !== null) {

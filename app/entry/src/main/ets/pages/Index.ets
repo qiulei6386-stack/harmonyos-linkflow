@@ -348,6 +348,7 @@ struct LinkFlowClient {
   @State private activeTab: number = 0;
   @State private subPage: ActiveSubPage = 'none';
   @StorageProp('systemIsDarkMode') @Watch('onSystemThemeChanged') private systemIsDarkMode: boolean = true;
+  @StorageProp('linkflowUiTrimRevision') @Watch('trimUiCaches') private uiTrimRevision: number = 0;
   @StorageProp('linkflowSystemLanguageTag') @Watch('onSystemConfigChanged') private systemLanguageTag: string = 'zh-Hans-CN';
   @StorageProp('linkflowSystemFontScale') @Watch('onSystemConfigChanged') private systemFontScale: number = 1.0;
   @StorageProp('linkflowBottomAvoidVp') @Watch('onWindowMetricsChanged') private bottomAvoidVp: number = 0;
@@ -973,6 +974,29 @@ struct LinkFlowClient {
     this.consumePendingNotificationAction();
     this.startForegroundDisplayTimer();
     void this.checkDueSubscriptionsInForeground();
+  }
+
+  // Release only derived off-tab lists. Do not dismantle ArkUI components,
+  // alter an in-progress import, or lose the session's pinned rule generation.
+  private trimUiCaches(): void {
+    if (this.withdrawing) {
+      return;
+    }
+    if (this.subPage !== 'diagnostics_log' && this.logEvents.length > 0) {
+      this.logEvents = [];
+    }
+    if (this.activeTab === 2) {
+      return;
+    }
+    this.splitPriorityApps = [];
+    this.splitQuickShortcuts = [];
+    this.splitMoreCommonApps = [];
+    this.splitCatalogSearchResults = [];
+    this.splitFavoriteApps = [];
+    this.splitProxiedInstalledApps = [];
+    this.rulePackContext = null;
+    this.cachedRulePackContext = null;
+    this.cachedRulePackContextKey = '';
   }
 
   private clientHide(): void {
@@ -1696,9 +1720,12 @@ struct LinkFlowClient {
       packVersion: status.activeVersion,
       source: status.source,
       verifiedSha256: status.verifiedSha256,
-      cnFullDomains: this.rulePackManager.getCnFullDomains().slice(),
-      cnDomainSuffixes: this.rulePackManager.getCnDomainSuffixes().slice(),
-      cnIpCidrs: this.rulePackManager.getCnIpCidrs().slice()
+      // RulePackManager replaces these arrays on activation and rollback.
+      // LocalRoutePredictor only reads them. A running session can keep its
+      // original generation without cloning three additional arrays.
+      cnFullDomains: this.rulePackManager.getCnFullDomains(),
+      cnDomainSuffixes: this.rulePackManager.getCnDomainSuffixes(),
+      cnIpCidrs: this.rulePackManager.getCnIpCidrs()
     };
     this.cachedRulePackContextKey = cacheKey;
     this.cachedRulePackContext = built;
@@ -1836,7 +1863,11 @@ struct LinkFlowClient {
       ? this.controller.getRuntimeIpv6CoverageState()
       : 'disabled_ipv4_only';
     const resolvedLocale: ResolvedAppLocale = this.getResolvedLocale();
-    const nextRulePack: LocalRouteRulePackContext | null = this.buildCurrentRulePackContext();
+    // The preview is used only by the split page. Normal home status refreshes
+    // must not rebuild its domain lists immediately after a memory warning.
+    const nextRulePack: LocalRouteRulePackContext | null = this.activeTab === 2
+      ? this.buildCurrentRulePackContext()
+      : null;
     const draftPackKey: string = nextRulePack !== null
       ? `${nextRulePack.packVersion}:${nextRulePack.source}:${nextRulePack.verifiedSha256 ? '1' : '0'}`
       : 'null';
@@ -2001,7 +2032,7 @@ struct LinkFlowClient {
       const hasVerifiedActiveContext: boolean = this.activePrimaryProfileId.trim().length > 0 &&
         (!liveGroup || (liveGroupId.length > 0 && liveGroupName.length > 0)) &&
         this.activeServiceGroupsDoc !== null &&
-        (this.rulePackContext === null || this.activeRulePackContext !== null);
+        (this.rulePackManager === null || this.activeRulePackContext !== null);
       const nextActiveScopeKey: string = `${appliedFp}|${liveIpv6State}|${this.activePrimaryProfileId}|${activePackKey}|${liveGroupKey}`;
       if (hasVerifiedActiveContext && this.appliedSplitResolution !== null) {
         if (this.activeRouteScope === null || this.lastActiveRouteScopeKey !== nextActiveScopeKey) {
@@ -2445,14 +2476,16 @@ struct LinkFlowClient {
     this.splitMode = this.splitStore.getMode();
     this.splitRoutingPolicy = this.splitStore.getRoutingPolicy();
     this.splitAllApps = this.splitStore.getAllApps();
-    this.splitPriorityApps = this.splitStore.getPriorityVerificationApps();
-    this.splitQuickShortcuts = this.splitStore.getPrimaryQuickShortcuts();
-    this.splitMoreCommonApps = this.splitStore.getMoreCommonApps();
-    this.splitCatalogSearchResults = this.currentCatalogQuery.trim().length > 0
-      ? this.splitStore.searchCatalogApps(this.currentCatalogQuery, 'all')
-      : [];
-    this.splitFavoriteAppIds = this.splitStore.getFavoriteAppIds();
-    this.splitFavoriteApps = this.splitStore.getFavoriteCatalogApps();
+    if (this.activeTab === 2) {
+      this.splitPriorityApps = this.splitStore.getPriorityVerificationApps();
+      this.splitQuickShortcuts = this.splitStore.getPrimaryQuickShortcuts();
+      this.splitMoreCommonApps = this.splitStore.getMoreCommonApps();
+      this.splitCatalogSearchResults = this.currentCatalogQuery.trim().length > 0
+        ? this.splitStore.searchCatalogApps(this.currentCatalogQuery, 'all')
+        : [];
+      this.splitFavoriteAppIds = this.splitStore.getFavoriteAppIds();
+      this.splitFavoriteApps = this.splitStore.getFavoriteCatalogApps();
+    }
     this.splitAppExceptions = this.splitStore.getAppExceptions();
     this.splitPendingAppNotes = this.splitStore.getPendingAppNotes();
     this.existingDirectDomainsUi = this.splitStore.getUserDirectDomains();
@@ -2462,18 +2495,20 @@ struct LinkFlowClient {
     this.preferredContainerHosts = this.splitStore.getPreferredContainerHosts();
     this.preferredContainerServiceIds = this.splitStore.getPreferredContainerServiceIds();
     this.splitResolution = this.splitStore.resolveEffectiveSplitConfig(this.probeService.getSelfBundleName());
-    const serviceLinkedStableIds: Array<string> = [];
-    const allCandidates: Array<AppCatalogCandidate> = this.splitStore.getAppSearchEngine().getAllCandidates();
-    for (let i = 0; i < allCandidates.length; i++) {
-      if (allCandidates[i].linkedServiceIds.length > 0) {
-        serviceLinkedStableIds.push(allCandidates[i].stableId);
+    if (this.activeTab === 2) {
+      const serviceLinkedStableIds: Array<string> = [];
+      const allCandidates: Array<AppCatalogCandidate> = this.splitStore.getAppSearchEngine().getAllCandidates();
+      for (let i = 0; i < allCandidates.length; i++) {
+        if (allCandidates[i].linkedServiceIds.length > 0) {
+          serviceLinkedStableIds.push(allCandidates[i].stableId);
+        }
       }
+      this.splitProxiedInstalledApps = SplitPlainLanguagePresenter.buildProxiedInstalledApps(
+        this.splitProbedPresenceItems,
+        this.splitResolution,
+        serviceLinkedStableIds
+      );
     }
-    this.splitProxiedInstalledApps = SplitPlainLanguagePresenter.buildProxiedInstalledApps(
-      this.splitProbedPresenceItems,
-      this.splitResolution,
-      serviceLinkedStableIds
-    );
     if (this.controller !== null) {
       this.scopeSyncStatus = this.controller.getScopeSyncStatus(
         this.splitResolution,
@@ -7370,6 +7405,7 @@ struct LinkFlowClient {
     } else if (kind === 'open_split') {
       this.splitShowAdvancedPage = true;
       this.activeTab = 2;
+      this.refreshSplitView();
       this.clearHomeFeedback();
     } else if (kind === 'retry_connect') {
       void this.handleToggleConnection();

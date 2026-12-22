@@ -100,29 +100,31 @@ export class SystemDiagnosticsParser {
   }
 
   public static labelLastExitReason(code: number): string {
+    // AbilityConstant.LastExitReason retains the deprecated value 1.
+    // Do not renumber the remaining values when adding a new label.
     switch (code) {
       case 0:
         return 'UNKNOWN';
       case 1:
-        return 'NORMAL';
-      case 2:
-        return 'CPP_CRASH';
-      case 3:
-        return 'JS_ERROR';
-      case 4:
-        return 'APP_FREEZE';
-      case 5:
-        return 'PERFORMANCE_CONTROL';
-      case 6:
-        return 'RESOURCE_CONTROL';
-      case 7:
-        return 'UPGRADE';
-      case 8:
-        return 'USER_REQUEST';
-      case 9:
-        return 'SIGNAL';
-      case 10:
         return 'ABILITY_NOT_RESPONDING';
+      case 2:
+        return 'NORMAL';
+      case 3:
+        return 'CPP_CRASH';
+      case 4:
+        return 'JS_ERROR';
+      case 5:
+        return 'APP_FREEZE';
+      case 6:
+        return 'PERFORMANCE_CONTROL';
+      case 7:
+        return 'RESOURCE_CONTROL';
+      case 8:
+        return 'UPGRADE';
+      case 9:
+        return 'USER_REQUEST';
+      case 10:
+        return 'SIGNAL';
       default:
         return `REASON_${code}`;
     }

@@ -1,0 +1,12 @@
+phase,attributed_uid_label,foreground_target,tcp_samples,new_established_tun_tcp,peak_established_tun_tcp,shared_tun_rx_delta_bytes,shared_tun_tx_delta_bytes,browser_public_page_marker
+smart_initial,Browser,Google,11,48,46,5477798,412624,unverified
+smart_initial,EasyAbroad,EasyAbroad,11,2,1,352121,57006,n/a
+smart_initial,DroiTong,DroiTong,11,1,1,214059,48673,n/a
+trio_proxy,EasyAbroad,EasyAbroad,12,9,4,77648,22346,n/a
+trio_proxy,DroiTong,DroiTong,12,1,1,14490,18801,n/a
+trio_proxy,Browser,Google,12,7,7,127215,120112,body_visible_nonce_unconfirmed
+smart_restored,EasyAbroad,EasyAbroad,12,2,1,94762,28093,n/a
+smart_restored,DroiTong,DroiTong,12,1,1,13228,12031,n/a
+smart_restored,Browser,Google,12,7,7,40942,50933,body_visible_nonce_unconfirmed
+smart_restored,Browser,YouTube,12,2,9,18773,8444,body_visible_nonce_unconfirmed
+smart_restored,Browser,ChatGPT,12,1,10,8352,6095,body_visible_nonce_unconfirmed

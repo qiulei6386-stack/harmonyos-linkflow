@@ -1,0 +1,122 @@
+--- a/session/stream.go
++++ b/session/stream.go
+@@ -23 +23 @@
+-	dieOnce sync.Once
++	stateMu sync.Mutex
+@@ -43,2 +43,4 @@
+-	if n == 0 && s.dieErr != nil {
+-		err = s.dieErr
++	if n == 0 {
++		if closed := s.closedError(); closed != nil {
++			err = closed
++		}
+@@ -56,2 +58,2 @@
+-	if s.dieErr != nil {
+-		return 0, s.dieErr
++	if closed := s.closedError(); closed != nil {
++		return 0, closed
+@@ -68 +70,37 @@
+-// closeLocally only closes Stream and don't notify remote peer
++// stateMu only protects publication. Never hold it across socket I/O,
++// pipe closure or a callback into the client's session pool.
++func (s *Stream) closedError() error {
++	s.stateMu.Lock()
++	defer s.stateMu.Unlock()
++	return s.dieErr
++}
++
++// The peer can close a stream before CreateStream installs its return hook.
++func (s *Stream) onDie(hook func()) {
++	s.stateMu.Lock()
++	if s.dieErr == nil {
++		s.dieHook = hook
++		s.stateMu.Unlock()
++		return
++	}
++	s.stateMu.Unlock()
++	hook()
++}
++
++func (s *Stream) finish(err error) error {
++	s.stateMu.Lock()
++	if prev := s.dieErr; prev != nil {
++		s.stateMu.Unlock()
++		return prev
++	}
++	s.dieErr = err
++	hook := s.dieHook
++	s.dieHook = nil
++	s.stateMu.Unlock()
++	s.pipeR.Close()
++	if hook != nil {
++		hook()
++	}
++	return nil
++}
++
+@@ -70,12 +108 @@
+-	var once bool
+-	s.dieOnce.Do(func() {
+-		s.dieErr = net.ErrClosed
+-		s.pipeR.Close()
+-		once = true
+-	})
+-	if once {
+-		if s.dieHook != nil {
+-			s.dieHook()
+-			s.dieHook = nil
+-		}
+-	}
++	_ = s.finish(net.ErrClosed)
+@@ -85,14 +112,2 @@
+-	var once bool
+-	s.dieOnce.Do(func() {
+-		s.dieErr = err
+-		s.pipeR.Close()
+-		once = true
+-	})
+-	if once {
+-		if s.dieHook != nil {
+-			s.dieHook()
+-			s.dieHook = nil
+-		}
+-		return s.sess.streamClosed(s.id)
+-	} else {
+-		return s.dieErr
++	if prev := s.finish(err); prev != nil {
++		return prev
+@@ -99,0 +115 @@
++	return s.sess.streamClosed(s.id)
+@@ -142 +158 @@
+-	if once && err != nil && s.sess.peerVersion >= 2 {
++	if once && err != nil && s.sess.peerVersion.Load() >= 2 {
+@@ -158 +174 @@
+-	if once && s.sess.peerVersion >= 2 {
++	if once && s.sess.peerVersion.Load() >= 2 {
+--- a/session/client.go
++++ b/session/client.go
+@@ -98 +98 @@
+-	stream.dieHook = func() {
++	stream.onDie(func() {
+@@ -112 +112 @@
+-	}
++	})
+--- a/session/session.go
++++ b/session/session.go
+@@ -42 +42 @@
+-	peerVersion byte
++	peerVersion atomic.Uint32
+@@ -142 +142 @@
+-	if sid >= 2 && s.peerVersion >= 2 {
++	if sid >= 2 && s.peerVersion.Load() >= 2 {
+@@ -157 +157,3 @@
+-	s.buffering = false // proxy Write it's SocksAddr to flush the buffer
++	s.connLock.Lock()
++	s.buffering = false // first write flushes the buffer
++	s.connLock.Unlock()
+@@ -286 +288 @@
+-							s.peerVersion = byte(v)
++							s.peerVersion.Store(uint32(byte(v)))
+@@ -347 +349 @@
+-							s.peerVersion = byte(v)
++							s.peerVersion.Store(uint32(byte(v)))

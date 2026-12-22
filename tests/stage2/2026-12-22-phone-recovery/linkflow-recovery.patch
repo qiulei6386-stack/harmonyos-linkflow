@@ -1,0 +1,1415 @@
+diff --git a/app/entry/src/main/ets/common/Sanitizer.ets b/app/entry/src/main/ets/common/Sanitizer.ets
+index 978600860041760549e0ed2ec1a6515de7298eef..a08a283e138343d39a6f526420a7bfc137274bc9 100644
+--- a/app/entry/src/main/ets/common/Sanitizer.ets
++++ b/app/entry/src/main/ets/common/Sanitizer.ets
+@@ -79,6 +79,18 @@ export class Sanitizer {
+       code: event.code,
+       message: Sanitizer.redactText(event.message)
+     };
++    // System reports may arrive on the next launch. Only retain finite epoch
++    // milliseconds and the explicit 0 sentinel, never arbitrary payload fields.
++    if (event.source === 'system') {
++      const occurred: number | undefined = event.occurredAtMs;
++      const received: number | undefined = event.receivedAtMs;
++      if (typeof occurred === 'number' && Number.isSafeInteger(occurred) && occurred >= 0) {
++        sanitized.occurredAtMs = occurred;
++      }
++      if (typeof received === 'number' && Number.isSafeInteger(received) && received >= 0) {
++        sanitized.receivedAtMs = received;
++      }
++    }
+     return sanitized;
+   }
+ 
+diff --git a/app/entry/src/main/ets/common/SystemDiagnosticsParser.ets b/app/entry/src/main/ets/common/SystemDiagnosticsParser.ets
+index d170339ed0fb5b0262342ba15d1500453f3f4076..87b7f14d616f358b8b77d9f999a85d055fc2f886 100644
+--- a/app/entry/src/main/ets/common/SystemDiagnosticsParser.ets
++++ b/app/entry/src/main/ets/common/SystemDiagnosticsParser.ets
+@@ -100,29 +100,31 @@ export class SystemDiagnosticsParser {
+   }
+ 
+   public static labelLastExitReason(code: number): string {
++    // AbilityConstant.LastExitReason retains the deprecated value 1.
++    // Do not renumber the remaining values when adding a new label.
+     switch (code) {
+       case 0:
+         return 'UNKNOWN';
+       case 1:
+-        return 'NORMAL';
++        return 'ABILITY_NOT_RESPONDING';
+       case 2:
+-        return 'CPP_CRASH';
++        return 'NORMAL';
+       case 3:
+-        return 'JS_ERROR';
++        return 'CPP_CRASH';
+       case 4:
+-        return 'APP_FREEZE';
++        return 'JS_ERROR';
+       case 5:
+-        return 'PERFORMANCE_CONTROL';
++        return 'APP_FREEZE';
+       case 6:
+-        return 'RESOURCE_CONTROL';
++        return 'PERFORMANCE_CONTROL';
+       case 7:
+-        return 'UPGRADE';
++        return 'RESOURCE_CONTROL';
+       case 8:
+-        return 'USER_REQUEST';
++        return 'UPGRADE';
+       case 9:
+-        return 'SIGNAL';
++        return 'USER_REQUEST';
+       case 10:
+-        return 'ABILITY_NOT_RESPONDING';
++        return 'SIGNAL';
+       default:
+         return `REASON_${code}`;
+     }
+diff --git a/app/entry/src/main/ets/core/ConnectionController.ets b/app/entry/src/main/ets/core/ConnectionController.ets
+index 695f15787197d7cd8a6e420e352a23005af70e29..1561cfaeee18921eabc886b58903791d3d9ed2dc 100644
+--- a/app/entry/src/main/ets/core/ConnectionController.ets
++++ b/app/entry/src/main/ets/core/ConnectionController.ets
+@@ -5349,10 +5349,9 @@ export class ConnectionController {
+             reason: ev.message,
+             foreground: null
+           });
+-          // Delayed next-launch APP_KILLED from an older run must NOT falsely mark the new live session as crashed.
+-          if (occurredAtMs === 0 || (this.sessionStartedAtMs > 0 && occurredAtMs >= this.sessionStartedAtMs)) {
+-            this.hostAppState = 'CRASH_DETECTED';
+-          } else {
++          // A kill may concern the UI, the extension or an earlier session.
++          // Keep it as evidence, never infer a crash or a need to reconnect.
++          if (occurredAtMs > 0 && this.sessionStartedAtMs > 0 && occurredAtMs < this.sessionStartedAtMs) {
+             this.telemetry.recordMarker(`historical_app_killed:occurred=${occurredAtMs}:received=${receivedAtMs}`);
+           }
+         } else if (ev.message.indexOf('BATTERY_USAGE') >= 0) {
+diff --git a/app/entry/src/main/ets/core/LocalRoutePredictor.ets b/app/entry/src/main/ets/core/LocalRoutePredictor.ets
+index a3baeab5648067af0bc03e7d40034b44a2ce81d2..1d232db606cd7c54aa256aebe4835e1265c9a50f 100644
+--- a/app/entry/src/main/ets/core/LocalRoutePredictor.ets
++++ b/app/entry/src/main/ets/core/LocalRoutePredictor.ets
+@@ -601,6 +601,8 @@ export class LocalRoutePredictor {
+       serviceOutboundAssignments: assignments
+     };
+ 
++    const simpleSmartScope: boolean = !scope.requiresScopeConfirmation &&
++      SplitTunnelStore.isSimpleSmartScope(scope.mode, scope.routingPolicy, scope.trustedApplications);
+     const evalRes: RoutingEvaluationResult = hasFullPackData && rulePack !== null
+       ? SmartRoutingRules.evaluateTarget(
+         target,
+@@ -608,9 +610,10 @@ export class LocalRoutePredictor {
+         serviceDoc,
+         rulePack.cnFullDomains,
+         rulePack.cnDomainSuffixes,
+-        rulePack.cnIpCidrs
++        rulePack.cnIpCidrs,
++        simpleSmartScope
+       )
+-      : SmartRoutingRules.evaluateTarget(target, selection, serviceDoc);
++      : SmartRoutingRules.evaluateTarget(target, selection, serviceDoc, [], undefined, undefined, simpleSmartScope);
+ 
+     const caveats: Array<string> = [];
+     if (appInput.isContainerHost === true) {
+@@ -1015,6 +1018,8 @@ export class LocalRoutePredictor {
+           return 'Local / private network address (always direct)';
+         case 'designated_service':
+           return 'Matched configured service routing rule';
++        case 'simple_smart_domain':
++          return 'Smart routing recognizes this website and uses the VPN';
+         case 'cn_direct_domain':
+         case 'cn_direct_ip':
+           return 'Matched local China direct rule pack';
+@@ -1034,6 +1039,8 @@ export class LocalRoutePredictor {
+           return '區域網路或私有位址，預設直連';
+         case 'designated_service':
+           return '命中已開啟的常用服務分流規則';
++        case 'simple_smart_domain':
++          return '智慧分流已識別此網站，優先依網域使用 VPN';
+         case 'cn_direct_domain':
+         case 'cn_direct_ip':
+           return '命中本機國內直連規則包';
+@@ -1052,6 +1059,8 @@ export class LocalRoutePredictor {
+         return '局域网或本地地址，默认直连';
+       case 'designated_service':
+         return '命中已开启的常用服务分流规则';
++      case 'simple_smart_domain':
++        return '智能分流已识别该网站，优先按域名走 VPN';
+       case 'cn_direct_domain':
+       case 'cn_direct_ip':
+         return '命中本地国内直连规则包';
+diff --git a/app/entry/src/main/ets/core/MiniBoxRoutingCompiler.ets b/app/entry/src/main/ets/core/MiniBoxRoutingCompiler.ets
+index d5a1bd3c87aa61d775ed7c379ca23800e69f91a2..d47249712bd0448822544388c6b9dc558a6fbd02 100644
+--- a/app/entry/src/main/ets/core/MiniBoxRoutingCompiler.ets
++++ b/app/entry/src/main/ets/core/MiniBoxRoutingCompiler.ets
+@@ -76,6 +76,8 @@ export interface MiniRoutingInput {
+    * other node may be used (hasExtraNodes then refuses, as before several exits were supported).
+    */
+   exitProfileIds?: Array<string>;
++  /** Derived from the TUN allow-list by ProfileConfigManager, not stored with user rules. */
++  simpleSmartScope?: boolean;
+ }
+ 
+ /** One other node a plan's rules name, under mini-box's own exit tag (x1, x2, ... in order of first use). */
+@@ -280,6 +282,10 @@ export class MiniBoxRoutingCompiler {
+       } else {
+         add('direct', [], names(FALLBACK_CORE_CN_SUFFIXES.slice(), true), []);
+       }
++      // A matched proxy name bypasses mini-box's domestic DNS re-query.
++      if (input.simpleSmartScope === true && sel.routingPolicy === 'overseas_proxy') {
++        add('proxy', [], names(SmartRoutingRules.simpleSmartDomainSuffixes(), true), []);
++      }
+       if (cnIpFile.length > 0) {
+         rules.push({ action: 'direct', rule_set: 'cn_ip' });
+       } else {
+diff --git a/app/entry/src/main/ets/core/PowerPolicyEngine.ets b/app/entry/src/main/ets/core/PowerPolicyEngine.ets
+index 19672ba8a338263175f80b0e7448e27c8d8c2774..06aa0e90b134994b9428de002ec25f790566692d 100644
+--- a/app/entry/src/main/ets/core/PowerPolicyEngine.ets
++++ b/app/entry/src/main/ets/core/PowerPolicyEngine.ets
+@@ -288,7 +288,11 @@ export class PowerPolicyEngine {
+       return {
+         scenario: 'POWER_SAVE_OR_THERMAL',
+         corePowerMode: mode,
+-        coreCommandMode: PowerPolicyEngine.formatCommandMode(mode, input.allowFreeOsMemoryOnDrop),
++        // Same 32 MiB / GOGC 30 cap as power_save. Only a locked transfer needs
++        // the native quiet check when the system defers the ArkTS timer.
++        coreCommandMode: !input.isScreenActive && input.hasActiveTraffic
++          ? PowerPolicyEngine.formatCommandModeString('screen_off_active', input.allowFreeOsMemoryOnDrop)
++          : PowerPolicyEngine.formatCommandMode(mode, input.allowFreeOsMemoryOnDrop),
+         userBaseMemLimitMb: baseMb,
+         effectiveMemLimitMb: effMb,
+         effectiveGoGc: goGc,
+diff --git a/app/entry/src/main/ets/core/ProfileConfigManager.ets b/app/entry/src/main/ets/core/ProfileConfigManager.ets
+index 979562715b80598b85a5cd402a3ad4865fb910b0..6bec49641b215f37273bd1b5f71c8b9cd504f2b6 100644
+--- a/app/entry/src/main/ets/core/ProfileConfigManager.ets
++++ b/app/entry/src/main/ets/core/ProfileConfigManager.ets
+@@ -835,6 +835,8 @@ export class ProfileConfigManager {
+       }
+       const compiled: MiniRoutingCompileResult = MiniBoxRoutingCompiler.compile({
+         selection: selection, serviceGroups: input.serviceGroups, primaryProfileId: profile.profileId,
++        simpleSmartScope: SmartRoutingRules.isSimpleSmartScope(input.tun.splitMode, selection.routingPolicy,
++          input.tun.splitBundleNames),
+         bypassPrivateCidrs: input.dns.bypassPrivateCidrs, cnDomainsPath: input.cnDomainsPath, cnIpPath: input.cnIpPath,
+         hasExtraNodes: input.hasExtraNodes, usesClashGroups: input.usesClashGroups, exitProfileIds: exitIds
+       });
+@@ -1963,15 +1965,22 @@ export class ProfileConfigManager {
+           rule_set: ['lf-cn-domains'],
+           outbound: 'direct'
+         });
+-        routeRules.push({
+-          rule_set: ['lf-cn-ip'],
+-          outbound: 'direct'
+-        });
+         dnsRules.push({
+           rule_set: ['lf-cn-domains'],
+           action: 'route',
+           server: 'dns-direct'
+         });
++        // Known service names stay on the node even if remote DNS returns
++        // a domestic CDN address. Never promote the address itself.
++        if (SmartRoutingRules.isSimpleSmartScope(tunConfig.splitMode, smartRouting.routingPolicy, tunConfig.splitBundleNames)) {
++          const suffixes: Array<string> = SmartRoutingRules.simpleSmartDomainSuffixes();
++          routeRules.push({ domain_suffix: suffixes, outbound: 'proxy' });
++          dnsRules.push({ domain_suffix: suffixes, action: 'route', server: 'dns-remote' });
++        }
++        routeRules.push({
++          rule_set: ['lf-cn-ip'],
++          outbound: 'direct'
++        });
+ 
+         // For unlisted long-tail domestic websites in `overseas_proxy` mode:
+         // Use sing-box v1.14.9 official response-matching (`evaluate` -> `match_response` -> `respond`):
+diff --git a/app/entry/src/main/ets/core/SmartRoutingRules.ets b/app/entry/src/main/ets/core/SmartRoutingRules.ets
+index 17e608044d88960bbfd9fa13938206489de2457f..b0b1019678c08fb680d11b69492cd5eacc3e4750 100644
+--- a/app/entry/src/main/ets/core/SmartRoutingRules.ets
++++ b/app/entry/src/main/ets/core/SmartRoutingRules.ets
+@@ -1,5 +1,6 @@
+ import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
+-import { SplitScopeFingerprint } from '../common/SplitScopeFingerprint';
++import { CONSERVATIVE_BROWSER_BUNDLE, SplitScopeFingerprint } from '../common/SplitScopeFingerprint';
++import { SplitTunnelMode } from '../common/ProbeModels';
+ 
+ export type ServiceAccessForm = 'web_or_shared_container' | 'native_verified' | 'native_unverified';
+ 
+@@ -73,6 +74,7 @@ export interface RoutingEvaluationResult {
+     | 'user_proxy_exception'
+     | 'lan_private'
+     | 'designated_service'
++    | 'simple_smart_domain'
+     | 'cn_direct_domain'
+     | 'cn_direct_ip'
+     | 'fallback_direct'
+@@ -224,6 +226,30 @@ interface RouteAddress {
+ }
+ 
+ export class SmartRoutingRules {
++  // The same exact set governs the switch, previews and both TUN configuration builders.
++  public static simpleSmartBundles(): Array<string> {
++    return ['com.easy.hmos.abroad', 'com.droi.tong', CONSERVATIVE_BROWSER_BUNDLE];
++  }
++
++  public static isSimpleSmartScope(mode: SplitTunnelMode, policy: RoutingFallbackPolicy, trusted: Array<string>): boolean {
++    if (mode !== SplitTunnelMode.ALLOW_LIST || policy !== 'overseas_proxy' || !Array.isArray(trusted)) {
++      return false;
++    }
++    const apps: Array<string> = SmartRoutingRules.simpleSmartBundles();
++    return trusted.length === apps.length && apps.every((name: string): boolean => trusted.indexOf(name) >= 0);
++  }
++
++  // Name-only matches before IP-based DNS re-evaluation. Never claim a shared IP,
++  // a whole API/CDN provider or a user's service toggle. Explicit rules win first.
++  public static simpleSmartDomainSuffixes(): Array<string> {
++    return [
++      'google.com', 'oauth2.googleapis.com', 'translate.googleapis.com', 'translate-pa.googleapis.com',
++      'photos.googleapis.com', 'photosdata-pa.googleapis.com', 'www.gstatic.com', 'ssl.gstatic.com',
++      'youtube.com', 'youtu.be', 'youtube-nocookie.com', 'youtubei.googleapis.com', 'youtube.googleapis.com',
++      'ytimg.com', 'googlevideo.com', 'chatgpt.com', 'openai.com', 'oaistatic.com', 'oaiusercontent.com'
++    ];
++  }
++
+   // BEGIN_GENERATED_BUILTIN_SERVICE_GROUPS
+   public static createBuiltinServiceGroups(): ServiceGroupsDocument {
+     return {
+@@ -1831,7 +1857,8 @@ export class SmartRoutingRules {
+     serviceDoc: ServiceGroupsDocument,
+     cnFullDomains: Array<string> = [],
+     cnDomainSuffixes: Array<string> = FALLBACK_CORE_CN_SUFFIXES,
+-    cnIpCidrs: Array<string> = FALLBACK_CORE_CN_CIDRS
++    cnIpCidrs: Array<string> = FALLBACK_CORE_CN_CIDRS,
++    simpleSmartScope: boolean = false
+   ): RoutingEvaluationResult {
+     const normTarget: string = target.trim().toLowerCase().replace(/\.+$/, '');
+     if (normTarget.length === 0) {
+@@ -2016,6 +2043,19 @@ export class SmartRoutingRules {
+           caveatZh: '注：仅按域名规则直连，域名不代表应用国别；若开启独立 DoH/ECH 或共享 CDN，可能退化为按目标 IP 判断。'
+         };
+       }
++      if (simpleSmartScope && selection.routingPolicy === 'overseas_proxy' && !isIp &&
++        SmartRoutingRules.matchesDomainOrSuffix(normTarget, [], SmartRoutingRules.simpleSmartDomainSuffixes())) {
++        return {
++          target: normTarget,
++          outbound: 'proxy',
++          outboundTag: 'proxy',
++          dnsServer: 'dns-remote',
++          dnsServerTag: 'dns-remote',
++          priorityLayer: 'simple_smart_domain',
++          matchedDetail: '智能分流已识别该网站，优先按域名走 VPN',
++          caveatZh: '仅适用于可识别域名的请求，无法推断共享地址上的其他连接。'
++        };
++      }
+       if (isIp && SmartRoutingRules.matchesParsedAny(address, cnIpCidrs)) {
+         return {
+           target: normTarget,
+diff --git a/app/entry/src/main/ets/core/SplitTunnelStore.ets b/app/entry/src/main/ets/core/SplitTunnelStore.ets
+index 4e967dbfee1612dd41c16a7d9f514df7b04e32a6..fd355e978f2c82f1c13400171b88868121a92ec8 100644
+--- a/app/entry/src/main/ets/core/SplitTunnelStore.ets
++++ b/app/entry/src/main/ets/core/SplitTunnelStore.ets
+@@ -52,7 +52,7 @@ export const CONTAINER_RECOMMENDED_SERVICE_IDS: Array<string> = [
+ 
+ export const SPLIT_TUNNEL_STORAGE_KEY: string = 'linkflow_split_tunnel_v1.json';
+ export const DEFAULT_CONSERVATIVE_BUNDLE: string = CONSERVATIVE_BROWSER_BUNDLE;
+-const SIMPLE_SMART_BUNDLES: Array<string> = ['com.easy.hmos.abroad', 'com.droi.tong', DEFAULT_CONSERVATIVE_BUNDLE];
++const SIMPLE_SMART_BUNDLES: Array<string> = SmartRoutingRules.simpleSmartBundles();
+ 
+ export type AppExceptionPolicy = 'auto' | 'force_vpn' | 'force_direct';
+ 
+@@ -3556,9 +3556,7 @@ export class SplitTunnelStore {
+   }
+ 
+   public static isSimpleSmartScope(mode: SplitTunnelMode, policy: RoutingFallbackPolicy, trusted: Array<string>): boolean {
+-    return mode === SplitTunnelMode.ALLOW_LIST && policy === 'overseas_proxy' &&
+-      trusted.length === SIMPLE_SMART_BUNDLES.length &&
+-      SIMPLE_SMART_BUNDLES.every((name: string): boolean => trusted.indexOf(name) >= 0);
++    return SmartRoutingRules.isSimpleSmartScope(mode, policy, trusted);
+   }
+ 
+   private hasConfirmedSmartScope(): boolean {
+diff --git a/app/entry/src/main/ets/entryability/EntryAbility.ets b/app/entry/src/main/ets/entryability/EntryAbility.ets
+index ff516bcf119ed710308d45e0cabd92c6f9c6d43a..867f3320b12430d6bf3ed32910c544ff6c5d0d6c 100644
+--- a/app/entry/src/main/ets/entryability/EntryAbility.ets
++++ b/app/entry/src/main/ets/entryability/EntryAbility.ets
+@@ -28,6 +28,8 @@ export default class EntryAbility extends UIAbility {
+   private static activePreference: AppThemePreference = 'system';
+   private static systemIsDark: boolean = true;
+   private watcherRegistered: boolean = false;
++  private lastUiTrimAtMs: number = -1;
++  private lastUiTrimUrgent: boolean = false;
+   private sysBridge: ProbeBridge | null = null;
+   private sysEventSeq: number = 0;
+   private observedWindow: window.Window | null = null;
+@@ -422,9 +424,41 @@ export default class EntryAbility extends UIAbility {
+ 
+   onBackground(): void {
+     AppStorage.setOrCreate<boolean>('isUiForeground', false);
++    this.requestUiCacheTrim(false);
+     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onBackground -> UI polling paused');
+   }
+ 
++  onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
++    switch (level) {
++      case AbilityConstant.MemoryLevel.MEMORY_LEVEL_UI_HIDDEN:
++      case AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_MODERATE:
++        this.requestUiCacheTrim(false);
++        break;
++      case AbilityConstant.MemoryLevel.MEMORY_LEVEL_LOW:
++      case AbilityConstant.MemoryLevel.MEMORY_LEVEL_CRITICAL:
++      case AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_LOW:
++      case AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_CRITICAL:
++        this.requestUiCacheTrim(true);
++        break;
++      default:
++        break;
++    }
++  }
++
++  // The OS can report both background and UI_HIDDEN for one transition.
++  // Coalesce those events but allow pressure to escalate during the cooldown.
++  private requestUiCacheTrim(urgent: boolean): void {
++    const now: number = Date.now();
++    const elapsed: number = now - this.lastUiTrimAtMs;
++    if (this.lastUiTrimAtMs >= 0 && elapsed >= 0 && elapsed < 30000 && (!urgent || this.lastUiTrimUrgent)) {
++      return;
++    }
++    this.lastUiTrimAtMs = now;
++    this.lastUiTrimUrgent = urgent;
++    const revision: number = AppStorage.get<number>('linkflowUiTrimRevision') ?? 0;
++    AppStorage.setOrCreate<number>('linkflowUiTrimRevision', revision + 1);
++  }
++
+   private registerSystemDiagnosticWatcher(): void {
+     try {
+       const bridge: ProbeBridge = this.sysBridge !== null
+diff --git a/app/entry/src/main/ets/pages/Index.ets b/app/entry/src/main/ets/pages/Index.ets
+index 38c8fc84757fa4d1d300a490c90ead21a114bd25..bd2fd7fd65a65bbcd3d3c6e6348df5c31f77636a 100644
+--- a/app/entry/src/main/ets/pages/Index.ets
++++ b/app/entry/src/main/ets/pages/Index.ets
+@@ -348,6 +348,7 @@ struct LinkFlowClient {
+   @State private activeTab: number = 0;
+   @State private subPage: ActiveSubPage = 'none';
+   @StorageProp('systemIsDarkMode') @Watch('onSystemThemeChanged') private systemIsDarkMode: boolean = true;
++  @StorageProp('linkflowUiTrimRevision') @Watch('trimUiCaches') private uiTrimRevision: number = 0;
+   @StorageProp('linkflowSystemLanguageTag') @Watch('onSystemConfigChanged') private systemLanguageTag: string = 'zh-Hans-CN';
+   @StorageProp('linkflowSystemFontScale') @Watch('onSystemConfigChanged') private systemFontScale: number = 1.0;
+   @StorageProp('linkflowBottomAvoidVp') @Watch('onWindowMetricsChanged') private bottomAvoidVp: number = 0;
+@@ -975,6 +976,29 @@ struct LinkFlowClient {
+     void this.checkDueSubscriptionsInForeground();
+   }
+ 
++  // Release only derived off-tab lists. Do not dismantle ArkUI components,
++  // alter an in-progress import, or lose the session's pinned rule generation.
++  private trimUiCaches(): void {
++    if (this.withdrawing) {
++      return;
++    }
++    if (this.subPage !== 'diagnostics_log' && this.logEvents.length > 0) {
++      this.logEvents = [];
++    }
++    if (this.activeTab === 2) {
++      return;
++    }
++    this.splitPriorityApps = [];
++    this.splitQuickShortcuts = [];
++    this.splitMoreCommonApps = [];
++    this.splitCatalogSearchResults = [];
++    this.splitFavoriteApps = [];
++    this.splitProxiedInstalledApps = [];
++    this.rulePackContext = null;
++    this.cachedRulePackContext = null;
++    this.cachedRulePackContextKey = '';
++  }
++
+   private clientHide(): void {
+     if (this.withdrawing) {
+       return;
+@@ -1696,9 +1720,12 @@ struct LinkFlowClient {
+       packVersion: status.activeVersion,
+       source: status.source,
+       verifiedSha256: status.verifiedSha256,
+-      cnFullDomains: this.rulePackManager.getCnFullDomains().slice(),
+-      cnDomainSuffixes: this.rulePackManager.getCnDomainSuffixes().slice(),
+-      cnIpCidrs: this.rulePackManager.getCnIpCidrs().slice()
++      // RulePackManager replaces these arrays on activation and rollback.
++      // LocalRoutePredictor only reads them. A running session can keep its
++      // original generation without cloning three additional arrays.
++      cnFullDomains: this.rulePackManager.getCnFullDomains(),
++      cnDomainSuffixes: this.rulePackManager.getCnDomainSuffixes(),
++      cnIpCidrs: this.rulePackManager.getCnIpCidrs()
+     };
+     this.cachedRulePackContextKey = cacheKey;
+     this.cachedRulePackContext = built;
+@@ -1836,7 +1863,11 @@ struct LinkFlowClient {
+       ? this.controller.getRuntimeIpv6CoverageState()
+       : 'disabled_ipv4_only';
+     const resolvedLocale: ResolvedAppLocale = this.getResolvedLocale();
+-    const nextRulePack: LocalRouteRulePackContext | null = this.buildCurrentRulePackContext();
++    // The preview is used only by the split page. Normal home status refreshes
++    // must not rebuild its domain lists immediately after a memory warning.
++    const nextRulePack: LocalRouteRulePackContext | null = this.activeTab === 2
++      ? this.buildCurrentRulePackContext()
++      : null;
+     const draftPackKey: string = nextRulePack !== null
+       ? `${nextRulePack.packVersion}:${nextRulePack.source}:${nextRulePack.verifiedSha256 ? '1' : '0'}`
+       : 'null';
+@@ -2001,7 +2032,7 @@ struct LinkFlowClient {
+       const hasVerifiedActiveContext: boolean = this.activePrimaryProfileId.trim().length > 0 &&
+         (!liveGroup || (liveGroupId.length > 0 && liveGroupName.length > 0)) &&
+         this.activeServiceGroupsDoc !== null &&
+-        (this.rulePackContext === null || this.activeRulePackContext !== null);
++        (this.rulePackManager === null || this.activeRulePackContext !== null);
+       const nextActiveScopeKey: string = `${appliedFp}|${liveIpv6State}|${this.activePrimaryProfileId}|${activePackKey}|${liveGroupKey}`;
+       if (hasVerifiedActiveContext && this.appliedSplitResolution !== null) {
+         if (this.activeRouteScope === null || this.lastActiveRouteScopeKey !== nextActiveScopeKey) {
+@@ -2445,14 +2476,16 @@ struct LinkFlowClient {
+     this.splitMode = this.splitStore.getMode();
+     this.splitRoutingPolicy = this.splitStore.getRoutingPolicy();
+     this.splitAllApps = this.splitStore.getAllApps();
+-    this.splitPriorityApps = this.splitStore.getPriorityVerificationApps();
+-    this.splitQuickShortcuts = this.splitStore.getPrimaryQuickShortcuts();
+-    this.splitMoreCommonApps = this.splitStore.getMoreCommonApps();
+-    this.splitCatalogSearchResults = this.currentCatalogQuery.trim().length > 0
+-      ? this.splitStore.searchCatalogApps(this.currentCatalogQuery, 'all')
+-      : [];
+-    this.splitFavoriteAppIds = this.splitStore.getFavoriteAppIds();
+-    this.splitFavoriteApps = this.splitStore.getFavoriteCatalogApps();
++    if (this.activeTab === 2) {
++      this.splitPriorityApps = this.splitStore.getPriorityVerificationApps();
++      this.splitQuickShortcuts = this.splitStore.getPrimaryQuickShortcuts();
++      this.splitMoreCommonApps = this.splitStore.getMoreCommonApps();
++      this.splitCatalogSearchResults = this.currentCatalogQuery.trim().length > 0
++        ? this.splitStore.searchCatalogApps(this.currentCatalogQuery, 'all')
++        : [];
++      this.splitFavoriteAppIds = this.splitStore.getFavoriteAppIds();
++      this.splitFavoriteApps = this.splitStore.getFavoriteCatalogApps();
++    }
+     this.splitAppExceptions = this.splitStore.getAppExceptions();
+     this.splitPendingAppNotes = this.splitStore.getPendingAppNotes();
+     this.existingDirectDomainsUi = this.splitStore.getUserDirectDomains();
+@@ -2462,18 +2495,20 @@ struct LinkFlowClient {
+     this.preferredContainerHosts = this.splitStore.getPreferredContainerHosts();
+     this.preferredContainerServiceIds = this.splitStore.getPreferredContainerServiceIds();
+     this.splitResolution = this.splitStore.resolveEffectiveSplitConfig(this.probeService.getSelfBundleName());
+-    const serviceLinkedStableIds: Array<string> = [];
+-    const allCandidates: Array<AppCatalogCandidate> = this.splitStore.getAppSearchEngine().getAllCandidates();
+-    for (let i = 0; i < allCandidates.length; i++) {
+-      if (allCandidates[i].linkedServiceIds.length > 0) {
+-        serviceLinkedStableIds.push(allCandidates[i].stableId);
++    if (this.activeTab === 2) {
++      const serviceLinkedStableIds: Array<string> = [];
++      const allCandidates: Array<AppCatalogCandidate> = this.splitStore.getAppSearchEngine().getAllCandidates();
++      for (let i = 0; i < allCandidates.length; i++) {
++        if (allCandidates[i].linkedServiceIds.length > 0) {
++          serviceLinkedStableIds.push(allCandidates[i].stableId);
++        }
+       }
++      this.splitProxiedInstalledApps = SplitPlainLanguagePresenter.buildProxiedInstalledApps(
++        this.splitProbedPresenceItems,
++        this.splitResolution,
++        serviceLinkedStableIds
++      );
+     }
+-    this.splitProxiedInstalledApps = SplitPlainLanguagePresenter.buildProxiedInstalledApps(
+-      this.splitProbedPresenceItems,
+-      this.splitResolution,
+-      serviceLinkedStableIds
+-    );
+     if (this.controller !== null) {
+       this.scopeSyncStatus = this.controller.getScopeSyncStatus(
+         this.splitResolution,
+@@ -7370,6 +7405,7 @@ struct LinkFlowClient {
+     } else if (kind === 'open_split') {
+       this.splitShowAdvancedPage = true;
+       this.activeTab = 2;
++      this.refreshSplitView();
+       this.clearHomeFeedback();
+     } else if (kind === 'retry_connect') {
+       void this.handleToggleConnection();
+diff --git a/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets b/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets
+index 646e52321b1e612ca457ae4c842d5e15f3bbd634..2d3e15947ffc8ac48f5ad94e2fac5cc9be50053b 100644
+--- a/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets
++++ b/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets
+@@ -1875,12 +1875,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+       }
+     }
+ 
+-    // Sync Extension power state if Go core already performed event-driven quiescence downshift to screen_off.
+-    if (
+-      raw.effectivePowerMode === 'screen_off' &&
+-      this.lastPowerScenario === 'SCREEN_OFF_ACTIVE_TRAFFIC'
+-    ) {
+-      this.lastPowerScenario = 'SCREEN_OFF_IDLE';
++    // Only an acknowledged locked-transfer command may finish the current
++    // cooldown. Power-save and thermal constraints remain in force while idle.
++    if (coreActuallyRunning && !this.lastScreenActive && raw.effectivePowerMode === 'screen_off' &&
++      (this.lastEffectivePowerCommand === 'screen_off_active' || this.lastEffectivePowerCommand === 'screen_off_active:nofree')) {
++      if (this.lastPowerScenario === 'SCREEN_OFF_ACTIVE_TRAFFIC') {
++        this.lastPowerScenario = 'SCREEN_OFF_IDLE';
++      }
++      // A deferred sample can include bytes from before the native quiet window.
++      this.lastTrafficActiveAtMs = 0;
++      this.screenOffCooldownStep = 0;
+       this.lastEffectivePowerCommand = this.allowFreeOsMemoryOnDrop ? 'screen_off' : 'screen_off:nofree';
+       this.cancelScreenOffIdleCooldown();
+       if (this.bridge !== null) {
+diff --git a/core/linkflow-singbox/pkg/engine/mini_anytls_interop_test.go b/core/linkflow-singbox/pkg/engine/mini_anytls_interop_test.go
+index 45323b19fab04e449d723615c447f2564b5f3ab8..1e3a882a306fadb21a3869727b508f04e4710a36 100644
+--- a/core/linkflow-singbox/pkg/engine/mini_anytls_interop_test.go
++++ b/core/linkflow-singbox/pkg/engine/mini_anytls_interop_test.go
+@@ -40,17 +40,7 @@ const (
+ 
+ type anyTLSService struct{ *nodeService }
+ 
+-// anyTLSLibrary skips a test that runs the library's flows in a race build. The library sets a flow's error without a
+-// lock when the connection ends, while a write may be reading it; sing-box has the same. The regression runs these
+-// tests in a race build by themselves, with LINKFLOW_ANYTLS_RACE set, and accepts only reports whose two ends are both
+-// inside the library.
+-func anyTLSLibrary(t *testing.T) {
+-	t.Helper()
+-	if raceBuild := miniRealityLinked && !miniVisionLinked; raceBuild && os.Getenv("LINKFLOW_ANYTLS_RACE") == "" {
+-		t.Skip("the AnyTLS library is not free of races")
+-	}
+-}
+-
++// Race runs should use the same isolated sing-anytls patch as the phone build.
+ func (s anyTLSService) NewConnectionEx(_ context.Context, c net.Conn, _, dst M.Socksaddr, _ N.CloseHandlerFunc) {
+ 	if c.(*session.Stream).HandshakeSuccess() != nil {
+ 		return
+@@ -226,7 +216,6 @@ func anyTLSVariants() map[string]anyTLSVariant {
+ }
+ 
+ func TestMiniAnyTLSStreams(t *testing.T) {
+-	anyTLSLibrary(t)
+ 	for name, v := range anyTLSVariants() {
+ 		t.Run(name, func(t *testing.T) {
+ 			n := startAnyTLSNode(t, anyTLSOptions(v.change), v.scheme, nil)
+@@ -312,7 +301,6 @@ func TestMiniAnyTLSStreams(t *testing.T) {
+ }
+ 
+ func TestMiniAnyTLSDatagrams(t *testing.T) {
+-	anyTLSLibrary(t)
+ 	n := startAnyTLSNode(t, anyTLSOptions(nil), padding.DefaultPaddingScheme, nil)
+ 	c := n.flowTo(t, "udp", "198.51.100.8:9")
+ 	buf := make([]byte, 65535)
+@@ -335,7 +323,6 @@ func TestMiniAnyTLSDatagrams(t *testing.T) {
+ }
+ 
+ func TestMiniAnyTLSRefusals(t *testing.T) {
+-	anyTLSLibrary(t)
+ 	fingerprints := []string{""}
+ 	if miniRealityLinked {
+ 		fingerprints = append(fingerprints, "chrome")
+@@ -380,7 +367,6 @@ func TestMiniAnyTLSRefusals(t *testing.T) {
+ 
+ // The node sees the client hello it was meant to see: a browser's when the node asks for one, Go's otherwise.
+ func TestMiniAnyTLSClientHello(t *testing.T) {
+-	anyTLSLibrary(t)
+ 	grease := func(h *tls.ClientHelloInfo) bool {
+ 		return slices.ContainsFunc(h.CipherSuites, func(c uint16) bool { return c&0x0f0f == 0x0a0a })
+ 	}
+@@ -436,7 +422,6 @@ func anyTLSBubble(t *testing.T, run func(t *testing.T, n *anyTLSNode, wire *pipe
+ }
+ 
+ func TestMiniAnyTLSIsSilentWithoutTraffic(t *testing.T) {
+-	anyTLSLibrary(t)
+ 	anyTLSBubble(t, func(t *testing.T, n *anyTLSNode, wire *pipeWire) {
+ 		c := n.flowTo(t, "tcp", echoTarget)
+ 		n.echo(t, c, "hello")
+@@ -466,7 +451,6 @@ func TestMiniAnyTLSIsSilentWithoutTraffic(t *testing.T) {
+ }
+ 
+ func TestMiniAnyTLSFirstRequestAfterAGap(t *testing.T) {
+-	anyTLSLibrary(t)
+ 	anyTLSBubble(t, func(t *testing.T, n *anyTLSNode, _ *pipeWire) {
+ 		next := func(what string, sockets int32) {
+ 			t.Helper()
+@@ -493,7 +477,6 @@ func TestMiniAnyTLSFirstRequestAfterAGap(t *testing.T) {
+ // Neither AnyTLS nor QUIC streams can tell the node that the client has finished sending. A reply still arrives in
+ // full, however slowly, and a flow with nothing more to come gives its connection back soon.
+ func TestMiniAnyTLSAfterTheClientFinished(t *testing.T) {
+-	anyTLSLibrary(t)
+ 	anyTLSBubble(t, func(t *testing.T, n *anyTLSNode, _ *pipeWire) {
+ 		finish := func(target string) net.Conn {
+ 			t.Helper()
+diff --git a/core/linkflow-singbox/pkg/engine/real_tun_anytls_linux_test.go b/core/linkflow-singbox/pkg/engine/real_tun_anytls_linux_test.go
+index a76c9c4cec709e5c2cbe9451274f8d29ac5c0fe4..b73ada9447369eaecc0c2c8f6ddd0551aafe04ff 100644
+--- a/core/linkflow-singbox/pkg/engine/real_tun_anytls_linux_test.go
++++ b/core/linkflow-singbox/pkg/engine/real_tun_anytls_linux_test.go
+@@ -22,7 +22,6 @@ import (
+ // a network change ends them, and none is left when the session stops.
+ func TestRealTunThroughNamedAnyTLSNode(t *testing.T) {
+ 	requireRealTun(t)
+-	anyTLSLibrary(t)
+ 	miniTestProtector(t, func(int) int32 { return 0 })
+ 	fd, ip := realTun(t)
+ 	ip("link", "set", "lo", "up")
+diff --git a/core/linkflow-singbox/pkg/engine/sleep_workload_test.go b/core/linkflow-singbox/pkg/engine/sleep_workload_test.go
+index 224153acfcdb6932ec7d768efc4b03a1ab75a7df..f4abc59333c320976b0f818ebaca9be225a73303 100644
+--- a/core/linkflow-singbox/pkg/engine/sleep_workload_test.go
++++ b/core/linkflow-singbox/pkg/engine/sleep_workload_test.go
+@@ -149,3 +149,62 @@ type pumpBackend struct{ p *pumpInstance }
+ func startFunc2(p *pumpInstance) Backend                  { return pumpBackend{p} }
+ func (pumpBackend) IsLinked() bool                        { return true }
+ func (b pumpBackend) Start(StartParams) (Instance, error) { return b.p, nil }
++
++// The screen turns off while power saving or thermal throttling is already
++// active. No ArkTS callback is delivered for the rest of the locked interval.
++func TestPowerSaveTransferQuietBudget(t *testing.T) {
++	restorePowerAfter(t)
++	for _, suffix := range []string{"", ":nofree"} {
++		t.Run("power_save"+suffix, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				p := &pumpInstance{}
++				c := NewController(startFunc2(p))
++				start := c.Start(StartParams{TunFd: 7, ConfigJSON: validTestConfig, MemLimitMB: 40})
++				if !start.OK {
++					t.Fatal(start.ErrorCode)
++				}
++				defer c.Stop()
++				check := func(want string, limit, gc int, free, debounced uint64) {
++					t.Helper()
++					synctest.Wait()
++					s := c.Status()
++					if !s.Running || !s.TunChannelAlive || s.TunFd != 7 || s.SessionID != start.SessionID ||
++						s.PowerMode != want || s.EffectiveGoGC != gc || s.MemLimitMB != limit || s.BaseMemLimitMB != 40 {
++						t.Fatalf("unexpected session or profile: %+v", s)
++					}
++					if suffix == ":nofree" {
++						free, debounced = 0, 0
++					}
++					c.mu.Lock()
++					defer c.mu.Unlock()
++					if c.forcedFreeOsCount != free || c.freeOsDebouncedCount != debounced {
++						t.Fatalf("free=%d deferred=%d want %d/%d", c.forcedFreeOsCount, c.freeOsDebouncedCount, free, debounced)
++					}
++				}
++				c.UpdatePowerMode(PowerModePowerSave + suffix)
++				check(PowerModePowerSave, 32, 30, 1, 0)
++				c.UpdatePowerMode(PowerModeScreenOffActive + suffix)
++				p.move(trafficWakeBytes)
++				time.Sleep(21 * time.Second)
++				check(PowerModeScreenOffActive, 32, 30, 1, 0)
++				// The second sample sees only a keepalive on the still open flow.
++				p.move(156)
++				time.Sleep(time.Minute)
++				check(PowerModeScreenOff, 28, 25, 2, 0)
++				p.move(trafficWakeBytes)
++				check(PowerModeScreenOffActive, 32, 30, 2, 0)
++				time.Sleep(21 * time.Second)
++				check(PowerModeScreenOff, 28, 25, 2, 1)
++				samples := p.samples
++				time.Sleep(8 * time.Hour)
++				synctest.Wait()
++				if p.samples != samples || c.screenOffQuietTimer != nil {
++					t.Fatal("idle session kept waking to sample")
++				}
++				c.UpdatePowerMode(PowerModePowerSave + suffix)
++				time.Sleep(time.Minute)
++				check(PowerModePowerSave, 32, 30, 2, 1)
++			})
++		})
++	}
++}
+diff --git a/scripts/build_libsingbox_ohos.sh b/scripts/build_libsingbox_ohos.sh
+index 5fd13e512043f1803baf669c9000182aba531eb0..3635f6765f58eba72f756d27ee457d2c63d65165 100755
+--- a/scripts/build_libsingbox_ohos.sh
++++ b/scripts/build_libsingbox_ohos.sh
+@@ -135,6 +135,10 @@ log "Resolving sing-box ${PINNED_SINGBOX_TAG} dependencies via ${OHOS_GO_BIN}...
+ (
+   cd "${BUILD_MOD_DIR}"
+   GOTOOLCHAIN=local "${OHOS_GO_BIN}" mod tidy
++  # Both engines use the same module. Keep the verified patched copy in this
++  # disposable build directory, never in the shared module cache.
++  python3 "${SCRIPT_DIR}/prepare_anytls.py" --go "${OHOS_GO_BIN}" \
++    --modfile "${BUILD_MOD_DIR}/go.mod" --dest "${BUILD_MOD_DIR}/sing-anytls"
+ )
+ 
+ # 5. Cross-compile c-shared library targeting HarmonyOS ARM64 with TLSDESC and verified ohos-go patch
+diff --git a/scripts/prepare_anytls.py b/scripts/prepare_anytls.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e083d878d6d59a024466260bd7595ae12b9973ee
+--- /dev/null
++++ b/scripts/prepare_anytls.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python3
++"""Apply the pinned stream concurrency fix to a private copy. No module-cache writes."""
++from pathlib import Path
++import argparse
++import hashlib
++import json
++import shutil
++import subprocess
++import tempfile
++
++MODULE = "github.com/anytls/sing-anytls"
++VERSION = "v0.0.11"
++SUM = "h1:w8e9Uj1oP3m4zxkyZDewPk0EcQbvVxb7Nn+rapEx4fc="
++FILES = {'client.go': ['6ece60c575b6b654ae29dada879f4d273dc4befa7b88ae07bdf204d1e8a9d740',
++               '5186ca91754c3271ba6ff7181edd36ab7339f1275edec6ae4de9eb6c93bc6817'],
++ 'session.go': ['14e27f2cca6118a3025b1875ffe8963d2fe840f5554bd2ff4464dd0a5f162fb8',
++                'fc4e1d4003ed1abd9d366965ad43ac8d267a17b6ed860adaa84ab46f8285f298'],
++ 'stream.go': ['1f7ebfeb99ab5b0857d007dfedf664a667ef513aa3c95637ee58e86569a972d3',
++               '21f3b08121f2b8c2d659c83cd5287e596bfcabde024f9d495350383b50447e20']}
++PATCH = Path(__file__).resolve().parents[1] / "third_party/patches/0002-sing-anytls-0.0.11-stream-lifetime.patch"
++
++
++def validate(directory, index):
++    for name, ids in FILES.items():
++        data = (directory / 'session' / name).read_bytes()
++        if hashlib.sha256(data).hexdigest() != ids[index]:
++            raise SystemExit(f"Unexpected sing-anytls {name} in isolated build")
++
++
++def main():
++    p = argparse.ArgumentParser()
++    p.add_argument('--go', default='go')
++    p.add_argument('--modfile', required=True, type=Path)
++    p.add_argument('--dest', required=True, type=Path)
++    args = p.parse_args()
++    mod = str(args.modfile.resolve())
++    info = json.loads(subprocess.check_output(
++        [args.go, 'list', '-modfile=' + mod, '-m', '-json', MODULE]))
++    if (info.get('Version') != VERSION or info.get('Sum') != SUM or
++            info.get('Replace') or not info.get('Dir')):
++        raise SystemExit('Unexpected sing-anytls dependency, refusing to patch')
++    src = Path(info['Dir'])
++    validate(src, 0)
++    dest = args.dest.resolve()
++    if dest.exists() or src.resolve() in dest.parents:
++        raise SystemExit('Provide an unused directory outside the module cache')
++    dest.parent.mkdir(parents=True, exist_ok=True)
++    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
++        work = Path(tmp) / 'sing-anytls'
++        shutil.copytree(src, work, copy_function=shutil.copyfile)
++        for d in [work, work / 'session']:
++            d.chmod(0o700)
++        subprocess.run(['git', 'apply', '--no-index', '--unidiff-zero', '--whitespace=error', str(PATCH)],
++                       cwd=work, check=True)
++        validate(work, 1)
++        work.rename(dest)
++    subprocess.run([args.go, 'mod', 'edit', '-modfile=' + mod,
++                    '-replace=' + MODULE + '=' + str(dest)], check=True)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/tests/stage2/exit_role_teardown.test.mjs b/tests/stage2/exit_role_teardown.test.mjs
+index 9c867281b72340f62b1403eab1cb1f030ccec68f..72e427699da038392714bc99ac0e7feda40c909e 100644
+--- a/tests/stage2/exit_role_teardown.test.mjs
++++ b/tests/stage2/exit_role_teardown.test.mjs
+@@ -79,3 +79,66 @@ test('a crash or a freeze keeps its class and process role, never its stack, mes
+     assert.doesNotMatch(JSON.stringify(r), /hiddenNote|203\.0|456891|654321|test[.]fixture/);
+   }
+ });
++
++const sanitizer = load('common/Sanitizer', 'Sanitizer', {});
++const BufferClass = load('common/EventLogBuffer', 'EventLogBuffer', { Sanitizer: sanitizer });
++const Controller = load('core/ConnectionController', 'ConnectionController', {});
++
++test('LastExitReason matches the local API 26 AbilityConstant numeric values', () => {
++  const labels = ['UNKNOWN', 'ABILITY_NOT_RESPONDING', 'NORMAL', 'CPP_CRASH', 'JS_ERROR',
++    'APP_FREEZE', 'PERFORMANCE_CONTROL', 'RESOURCE_CONTROL', 'UPGRADE', 'USER_REQUEST', 'SIGNAL'];
++  for (const [code, name] of labels.entries()) {
++    assert.equal(parser.formatLastExitSummary(code, '', undefined, when).exitReasonLabel, name);
++  }
++  assert.equal(parser.labelLastExitReason(98), 'REASON_98');
++});
++
++function osEvent(name = 'APP_KILLED', age = 80347) {
++  const row = parser.parseAppEvent(name, JSON.stringify({
++    time: when, reason: 'LowMemoryKill', foreground: false, process_name: app,
++    last_exit_detail_info: {process_name: app + ':vpn', pid: 98989, exit_msg: 'hiddenNote'}
++  }), when + age, app);
++  return {id:'fixture', timestampMs:row.receivedAtMs, occurredAtMs:row.occurredAtMs,
++    receivedAtMs:row.receivedAtMs, category:'system', source:'system', level:'warn',
++    code:0, message:row.sanitizedSummary, extra:'hiddenNote'};
++}
++test('both system times survive enqueue, serialization and a sanitized log read', () => {
++  const buffer = new BufferClass();
++  const item = osEvent();
++  buffer.enqueue(item, item.timestampMs);
++  const saved = JSON.stringify(buffer.drainStream('system', item.timestampMs));
++  const other = sanitizer.sanitizeEvent(JSON.parse(saved)[0]);
++  assert.doesNotMatch(saved, /hiddenNote|test[.]fixture|98989/);
++  assert.equal(other.occurredAtMs, when);
++  assert.equal(other.receivedAtMs, when + 80347);
++  assert.equal(other.timestampMs, other.receivedAtMs);
++  assert.match(other.message, /processRole=vpn/);
++});
++test('optional times reject arbitrary data and legacy events retain unknown dates', () => {
++  for (const value of ['hiddenNote', Infinity, NaN, -1, null, {}, undefined, 1.5, 1e22]) {
++    const row = sanitizer.sanitizeEvent({...osEvent(), occurredAtMs:value, receivedAtMs:value});
++    assert.equal(row.occurredAtMs, undefined);
++    assert.equal(row.receivedAtMs, undefined);
++  }
++  assert.equal(sanitizer.sanitizeEvent({...osEvent(), occurredAtMs:0}).occurredAtMs, 0);
++});
++function absorb(ev, start = when - 5000) {
++  const events = [], markers = [];
++  const ctrl = Object.assign(Object.create(Controller.prototype), {
++    probeService: { readEvents: () => [ev] }, seenSysEventIds:new Set(),
++    sessionStartedAtMs:start, hostAppState:'FOREGROUND',
++    telemetry:{recordAppKilled:r=>events.push(r), recordMarker:m=>markers.push(m)}
++  });
++  ctrl.absorbSystemMarkers();
++  ctrl.absorbSystemMarkers();
++  return {state:ctrl.hostAppState,events,markers};
++}
++test('a background kill is not proof of a crash, including older and undated records', () => {
++  for (const t of [when, when - 120000, undefined, 0]) {
++    const row = absorb({...osEvent(), occurredAtMs:t});
++    assert.equal(row.state, 'FOREGROUND');
++    assert.equal(row.events.length, 1);
++    if (t === when) assert.equal(row.events[0].deliveryDelayMs, 80347);
++    if (t === when - 120000) assert.ok(row.markers.some(m=>m.startsWith('historical_app_killed:')));
++  }
++});
+diff --git a/tests/stage2/screen_off_transfer.test.mjs b/tests/stage2/screen_off_transfer.test.mjs
+index 53f1b09d67c7bee00e832f6ff7ab178c8a2be68e..ba4dfb98aa1522daca0c02ea4ddf2eb676a5fa37 100644
+--- a/tests/stage2/screen_off_transfer.test.mjs
++++ b/tests/stage2/screen_off_transfer.test.mjs
+@@ -142,6 +142,7 @@ function createSession({lowPower = true, age = 5000, stream = false, visible = f
+   }
+   return {
+     advance,hints,updates,fired,observer,scope,ext,
++    nativeSleep(){ mode="screen_off"; },
+     metrics(){ ext.captureAndPersistCoreMetrics('ui_sync_metrics'); },
+     screenOffAgain(){isOn=false; observer(null,{event:'OFF'});},
+     wake(){isOn=true; observer(null,{event:'ON'});},
+@@ -183,7 +184,7 @@ function download(opts) {
+   const state=s.state();
+   const detail=JSON.stringify({start,state});
+   assert(!s.updates.some(u=>u.at>=0 && u.mode==='screen_off'),'持续下载时误入深度空闲 '+detail);
+-  assert.equal(state.mode,opts.lowPower?'power_save':'screen_off_active',detail);
++  assert.equal(state.mode,'screen_off_active',detail);
+   assert(state.fired.length>0 && state.fired.length<=5 && state.due.length===1,'回调丢失、重复或过密 '+detail);
+   s.stop();
+   // Two 5 minute windows allow one final sample to include bytes sent before stopping.
+@@ -371,10 +372,10 @@ test('genuine long screen-off transfer remains eligible after power-save release
+   const s=start();
+   s.advance(268500);
+   s.power(601);
+-  assert.equal(s.state().mode,'power_save');
++  assert.equal(s.state().mode,'screen_off_active');
+   s.temp(3);
+   s.power(600);
+-  assert.equal(s.state().mode,'power_save');
++  assert.equal(s.state().mode,'screen_off_active');
+   s.temp(0);
+   assert.equal(s.state().mode,'screen_off_active');
+   assert.deepEqual(s.state().due,[568500]);
+@@ -659,7 +660,7 @@ for (const kind of ['HARD_SWITCH', 'RESTORED']) {
+         stale();
+         assert.deepEqual(s.state(), valid);
+         s.advance(cutoff);
+-        assert.equal(s.state().mode, lowPower ? 'power_save' : 'screen_off_active');
++        assert.equal(s.state().mode, 'screen_off_active');
+         s.stop();
+         s.advance(cutoff + 20500);
+         s.idle();
+@@ -748,3 +749,71 @@ test('a newer foreground hint plus an awake screen recovers a missed wake broadc
+     }
+   }
+ });
++
++test('locked transfers keep the same caps but arm native downshift under power and thermal constraints', () => {
++  const policy = runInContext(sources.find(([file])=>file==='core/PowerPolicyEngine')[1],createContext({}));
++  for (const constraint of [{userLowPowerMode:true}, {systemPowerMode:601}, {systemPowerMode:603}, {thermalLevel:3}]) {
++    for (const base of [24, 28, 32, 48]) {
++      for (const free of [true, false]) {
++        const suffix = free ? '' : ':nofree';
++        const decide = (isScreenActive, hasActiveTraffic, isPhysicalNetworkAvailable = true) => policy.evaluate({
++          isUiVisible:false, systemPowerMode:600,thermalLevel:0, userBaseMemLimitMb:base,
++          isScreenActive, hasActiveTraffic, isPhysicalNetworkAvailable, allowFreeOsMemoryOnDrop:free, ...constraint
++        });
++        const locked = decide(false,true);
++        assert.equal(locked.scenario, 'POWER_SAVE_OR_THERMAL');
++        assert.equal(locked.corePowerMode, 'power_save');
++        assert.equal(locked.coreCommandMode, 'screen_off_active'+suffix);
++        assert.equal(locked.effectiveMemLimitMb, Math.min(base, 32));
++        assert.equal(locked.effectiveGoGc, 30);
++        assert.equal(locked.allowOptionalProbes, false);
++        assert.equal(locked.metricsSyncIntervalMs, 0);
++        assert.equal(locked.uiRefreshIntervalMs, 0);
++        for (const traffic of [true,false]) {
++          const awake = decide(true,traffic);
++          assert.equal(awake.coreCommandMode, 'power_save'+suffix);
++          assert.equal(awake.effectiveMemLimitMb, locked.effectiveMemLimitMb);
++          assert.equal(awake.effectiveGoGc, locked.effectiveGoGc);
++        }
++        for (const idle of [decide(false,false),decide(false,true,false)]) {
++          assert.equal(idle.coreCommandMode, 'screen_off'+suffix);
++          assert.equal(idle.effectiveMemLimitMb, Math.min(base, 28));
++          assert.equal(idle.effectiveGoGc, 25);
++        }
++      }
++    }
++  }
++});
++
++test('a native downshift cancels a deferred ArkTS check without rearming on a second thermal event', () => {
++  for (const constraint of ['user','system','extreme','thermal']) {
++    const s=start({lowPower:constraint==='user'});
++    if (constraint==='system') s.power(601);
++    if (constraint==='extreme') s.power(603);
++    if (constraint==='thermal') s.temp(3);
++    s.advance(8000);
++    assert.equal(s.ext.lastPowerScenario,'POWER_SAVE_OR_THERMAL');
++    const stale=s.pendingCheck();
++    stale.due=300000;
++    s.advance(12000);
++    s.stop();
++    // The transfer stops between two ArkTS samples. The Go timer has independently
++    // confirmed a quiet window and changed the effective mode by the next read.
++    s.advance(81000);
++    s.nativeSleep();
++    const count=s.updates.length;
++    s.metrics();
++    assert.equal(s.ext.lastEffectivePowerCommand,'screen_off');
++    assert.equal(s.ext.lastPowerScenario,'POWER_SAVE_OR_THERMAL');
++    assert.deepEqual(s.state().due,[]);
++    const sampled=s.state();
++    stale.fn();
++    assert.deepEqual(s.state(),sampled);
++    s.temp(4);
++    assert.equal(s.updates.length,count);
++    s.idle();
++    s.wake();
++    assert.equal(s.state().mode,'power_save');
++    assert.deepEqual(s.state().due,[]);
++  }
++});
+diff --git a/tests/stage2/simple_smart_domain_priority.test.mjs b/tests/stage2/simple_smart_domain_priority.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b26e29d4c95a9dfb5215be3ceb8edb28402b5b17
+--- /dev/null
++++ b/tests/stage2/simple_smart_domain_priority.test.mjs
+@@ -0,0 +1,134 @@
++// Node 24, no sockets. Execute the same ArkTS helpers that produce the preview and rule plans.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import { registerHooks, stripTypeScriptTypes } from 'node:module';
++const ets = new URL('../../app/entry/src/main/ets/', import.meta.url).href;
++const hooks = registerHooks({
++  resolve(spec, ctx, next) {
++    if (!ctx.parentURL?.startsWith(ets) || !spec.startsWith('.')) return next(spec, ctx);
++    const url = new URL(spec, ctx.parentURL);
++    if (!url.pathname.endsWith('.ets')) url.pathname += '.ets';
++    return { url: url.href, shortCircuit: true };
++  },
++  load(url, ctx, next) {
++    if (!url.startsWith(ets) || !url.endsWith('.ets')) return next(url, ctx);
++    const source = stripTypeScriptTypes(readFileSync(new URL(url), 'utf8'), { mode: 'transform' });
++    return { source, format: 'module', shortCircuit: true };
++  }
++});
++const { SmartRoutingRules: S } = await import(ets + 'core/SmartRoutingRules.ets');
++const { ProfileConfigManager: Config } = await import(ets + 'core/ProfileConfigManager.ets');
++const { SplitTunnelStore } = await import(ets + 'core/SplitTunnelStore.ets');
++const { InMemoryStorageBackend } = await import(ets + 'core/FileStorageBackend.ets');
++const { LocalRoutePredictor } = await import(ets + 'core/LocalRoutePredictor.ets');
++hooks.deregister();
++
++const self = 'test.linkflow.fixture';
++const store = new SplitTunnelStore(new InMemoryStorageBackend());
++assert.equal(store.applySimpleSmartChoice(true, self).ok, true);
++const active = store.resolveEffectiveSplitConfig(self);
++const apps = active.trustedApplications;
++assert.equal(active.valid, true);
++assert.equal(active.requiresScopeConfirmation, false);
++assert.deepEqual(active.enabledServiceIds, []);
++const services = S.createBuiltinServiceGroups();
++const profile = { profileId:'main', label:'synthetic', protocol:'trojan', server:'192.0.2.1', serverPort:443,
++  credential:'placeholder', tlsEnabled:true, serverName:'node.example.invalid', cipherMethod:'', alterId:0 };
++const dns = Config.createDefaultDnsPolicy();
++const tun = { ...Config.createDefaultTunRuntimeConfig(), splitMode:active.mode, splitBundleNames:apps.slice().reverse() };
++const base = store.getSmartRoutingSelection();
++const domains = ['www.google.com','translate.googleapis.com','photosdata-pa.googleapis.com',
++  'youtubei.googleapis.com','r1.googlevideo.com','www.youtube.com',
++  'i.ytimg.com','chatgpt.com','auth.openai.com','cdn.oaistatic.com','files.oaiusercontent.com'];
++function build(scope=tun, selection=base, extraNodes=[]) {
++  const sing = Config.buildSingBoxConfig(profile, dns, scope, selection, services, '/cn.domains', '/cn.ip', extraNodes);
++  assert.equal(sing.valid, true, sing.validation.errors.join(', '));
++  const mini = Config.planMiniBoxRun({ profile, dns, tun:scope, selection, serviceGroups:services,
++    cnDomainsPath:'/cn.domains', cnIpPath:'/cn.ip', hasExtraNodes:extraNodes.length>0, extraNodes, usesClashGroups:false });
++  assert.deepEqual(mini.refusals, []);
++  return { sing:JSON.parse(sing.configJson), mini:JSON.parse(mini.configJson).routing };
++}
++// Replay a public destination for which the resolved IP matches the domestic IP list.
++// A rule before that IP or DNS check must name the host explicitly to take precedence.
++function singAnswer(doc, host, dns=false) {
++  const rules = dns ? doc.dns.rules : doc.route.rules;
++  for (const rule of rules) {
++    if (rule.rule_set?.includes('lf-cn-ip')) return dns ? rule.server : rule.outbound;
++    const entries = rule.rule_set ? doc.route.rule_set.find(x=>x.tag===rule.rule_set[0])?.rules ?? [] : [rule];
++    if (entries.some(r => S.matchesDomainOrSuffix(host, r.domain ?? [], r.domain_suffix ?? []))) {
++      return dns ? rule.server : rule.outbound;
++    }
++  }
++  return dns ? doc.dns.final : doc.route.final;
++}
++function miniAnswer(plan, host) {
++  for (const rule of plan.rules) {
++    if (rule.rule_set === 'cn_ip' || S.matchesDomainOrSuffix(host, rule.domains ?? [], rule.suffixes ?? [])) {
++      return rule.outbound ?? rule.action;
++    }
++  }
++  return plan.fallback;
++}
++test('three confirmed apps, empty manual services: core traffic and DNS keep recognized sites on the node',()=>{
++  const {sing, mini} = build();
++  const pack=JSON.parse(readFileSync(new URL('../resources/rawfile/rules/cn_domains.json',ets),'utf8'));
++  const cnNames = pack.rules.flatMap(r=>r.domain ?? []);
++  const cnSuffixes = pack.rules.flatMap(r=>r.domain_suffix ?? []);
++  sing.route.rule_set.find(x=>x.tag==='lf-cn-domains').rules=pack.rules;
++  Object.assign(mini.rules.find(x=>x.rule_set==='cn_domains'), {domains:cnNames,suffixes:cnSuffixes});
++  for (const host of domains) {
++    assert.equal(singAnswer(sing,host), 'proxy', host);
++    assert.equal(singAnswer(sing,host,true), 'dns-remote', host);
++    assert.equal(miniAnswer(mini,host), 'proxy',host);
++  }
++  assert.deepEqual(store.resolveEffectiveSplitConfig(self),active);
++  assert.deepEqual(base.enabledServiceIds,[]);
++  for (const host of ['notgoogle.com','youtube.com.example','other.googleapis.com','www.baidu.com','203.0.113.45']) {
++    assert.equal(singAnswer(sing,host),'direct', host);
++    assert.equal(singAnswer(sing,host,true),'dns-direct',host);
++    assert.equal(miniAnswer(mini,host),'direct',host);
++  }
++});
++test('other app lists, bypass, all-app and selected-sites plans keep their own fallback',()=>{
++  for (const scope of [{...tun,splitBundleNames:[apps[0]]},{...tun,splitBundleNames:[...apps,'other.test']},
++    {...tun,splitBundleNames:[apps[0],apps[1],apps[1]]},{...tun,splitMode:'ALL_APPS'},{...tun,splitMode:'BYPASS_LIST'}]) {
++    const {sing,mini}=build(scope);
++    assert.equal(singAnswer(sing,'chatgpt.com',true),'dns-direct');
++    assert.equal(miniAnswer(mini,'chatgpt.com'),'direct');
++  }
++  const {sing, mini}=build(tun,{...base,routingPolicy:'designated_only'});
++  assert.equal(singAnswer(sing,'chatgpt.com'),'direct');
++  assert.equal(miniAnswer(mini,'chatgpt.com'),'direct');
++});
++test('manual direct, dedicated exits and the domestic domain list keep precedence',()=>{
++  const pin={serviceId:'google_youtube',profileId:'backup',profileName:'Other',outboundTag:'proxy-alt',dnsServerTag:'dns-alt'};
++  const {sing, mini}=build(tun,{...base,userDirectDomains:['openai.com'],userDirectExactDomains:['i.ytimg.com'],
++    enabledServiceIds:['google_youtube'],serviceOutboundAssignments:[pin]},
++    [{...pin,profile:{...profile,profileId:'backup',server:'192.0.2.2'}}]);
++  for (const host of ['auth.openai.com','i.ytimg.com']) {
++    assert.equal(singAnswer(sing,host),'direct');
++    assert.equal(singAnswer(sing,host,true),'dns-direct');
++    assert.equal(miniAnswer(mini,host),'direct');
++  }
++  assert.equal(singAnswer(sing,'music.youtube.com'),'proxy-alt');
++  assert.equal(singAnswer(sing,'music.youtube.com',true),'dns-alt');
++  assert.equal(miniAnswer(mini,'music.youtube.com'),'x1');
++  const cn=sing.route.rule_set.find(x=>x.tag==='lf-cn-domains');
++  cn.rules=[{domain_suffix:['cnfixture.google.com']}];
++  mini.rules.find(x=>x.rule_set==='cn_domains').suffixes=['cnfixture.google.com'];
++  assert.equal(singAnswer(sing,'cnfixture.google.com'),'direct');
++  assert.equal(singAnswer(sing,'cnfixture.google.com',true),'dns-direct');
++  assert.equal(miniAnswer(mini,'cnfixture.google.com'),'direct');
++});
++test('prediction distinguishes known sites, ordinary names and unselected apps',()=>{
++  const scope=LocalRoutePredictor.fromEffectiveResolution(active);
++  const predict=(host, bundleName=apps[0])=>LocalRoutePredictor.predictSingle(host,{bundleName,label:'Test'},scope,
++    [{profileId:'main',name:'Primary'}],'main',services);
++  for (const app of apps) assert.equal(predict('chatgpt.com',app).category,'predicted_primary_vpn');
++  assert.equal(predict('other.example').category,'depends_on_dns_resolution');
++  assert.equal(predict('chatgpt.com','test.other').category,'outside_app_scope');
++  const pending = LocalRoutePredictor.predictSingle('chatgpt.com',{bundleName:apps[0],label:'Test'},
++    {...scope,requiresScopeConfirmation:true},[{profileId:'main',name:'Primary'}],'main',services);
++  assert.equal(pending.category,'blocked_unconfirmed_scope');
++});
+diff --git a/tests/stage2/stage2_core.test.mjs b/tests/stage2/stage2_core.test.mjs
+index eed62eeb909d3caa6f7228661d0a0928d64ab24f..1e8b453a962b0f461205cb0a816073b95a429998 100644
+--- a/tests/stage2/stage2_core.test.mjs
++++ b/tests/stage2/stage2_core.test.mjs
+@@ -1216,7 +1216,7 @@ describe('SystemDiagnosticsParser.ets (APP_KILLED Dual Timestamps, BATTERY_USAGE
+ 
+     // LaunchParam LastExitReason + LastExitDetailInfo
+     const exitSummary = SystemDiagnosticsParser.formatLastExitSummary(
+-      6,
++      7,
+       'killed with Bearer topSecretABC',
+       { exitSubReason: 12, killReason: 'RESOURCE_OVERLIMIT', rss: 34000, pss: 28000, timestamp: occurredSec },
+       receivedMs
+diff --git a/tests/stage2/ui_memory_pressure.test.mjs b/tests/stage2/ui_memory_pressure.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1d124610850cba260e468928772d51c080dbf132
+--- /dev/null
++++ b/tests/stage2/ui_memory_pressure.test.mjs
+@@ -0,0 +1,149 @@
++// Run the actual UI methods with a fake ability, clock and stores. No device or timer.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import { stripTypeScriptTypes } from 'node:module';
++import { runInNewContext } from 'node:vm';
++
++const read = name => readFileSync(new URL('../../app/entry/src/main/ets/' + name + '.ets', import.meta.url), 'utf8');
++const fail = () => assert.fail('unexpected timer or connection work');
++function methods(source, names, globals = {}) {
++  const lines = source.split('\n');
++  const body = names.map(name => {
++    const from = lines.findIndex(line => new RegExp('^  (?:(?:private|public) )?' + name + '[(]').test(line));
++    const to = lines.indexOf('  }', from);
++    assert.ok(from >= 0 && to > from, name);
++    return lines.slice(from, to + 1).join('\n');
++  });
++  return runInNewContext(stripTypeScriptTypes('class Fixture {\n'+body.join('\n')+'\n}')+'\nFixture',
++    {setTimeout:fail, setInterval:fail, ...globals});
++}
++const index = read('pages/Index');
++const Page = methods(index, ['trimUiCaches', 'refreshSplitView', 'dispatchFeedbackActionKind',
++  'buildCurrentRulePackContext'], {
++  SplitPlainLanguagePresenter: {buildProxiedInstalledApps: (_a,_b,linked) => linked}
++});
++const keys = ['splitPriorityApps', 'splitQuickShortcuts', 'splitMoreCommonApps',
++  'splitCatalogSearchResults', 'splitFavoriteApps', 'splitProxiedInstalledApps'];
++function page() {
++  const target = Object.assign(new Page(), {
++    activeTab:0, subPage:'none', logEvents:['record'], currentCatalogQuery:'demo',
++    pendingRefreshPayload:{text:'draft'}, pendingRulePackPreview:{version:2}, showImportModal:true,
++    appliedSplitSnapshot:{rev:1}, activeRulePackContext:{packVersion:'pinned'},
++    cachedRulePackContext:{packVersion:'preview'}, cachedRulePackContextKey:'preview',
++    rulePackContext:{packVersion:'preview'}, controller:{stopSession:fail, startSession:fail}
++  });
++  for (const key of keys) target[key] = ['old'];
++  return target;
++}
++
++test('background and API 26 level events coalesce, with one urgent escalation and no timer', () => {
++  const pageState = page();
++  const storage = new Map();
++  const updates = [];
++  let now = 100;
++  const MemoryLevel = {
++    MEMORY_LEVEL_MODERATE:0, MEMORY_LEVEL_LOW:1, MEMORY_LEVEL_CRITICAL:2,
++    MEMORY_LEVEL_UI_HIDDEN:3, MEMORY_LEVEL_BACKGROUND_MODERATE:4,
++    MEMORY_LEVEL_BACKGROUND_LOW:5, MEMORY_LEVEL_BACKGROUND_CRITICAL:6
++  };
++  const Ability = methods(read('entryability/EntryAbility'), ['onBackground','onMemoryLevel','requestUiCacheTrim'], {
++    AbilityConstant:{MemoryLevel}, Date:{now:()=>now}, hilog:{info(){}}, LOG_DOMAIN:0, LOG_TAG:'',
++    AppStorage:{
++      get:key=>storage.get(key),
++      setOrCreate(key,value) {
++        storage.set(key,value);
++        if (key === 'linkflowUiTrimRevision') {
++          updates.push(value);
++          pageState.trimUiCaches();
++        }
++      }
++    }
++  });
++  assert.match(index, /@StorageProp\('linkflowUiTrimRevision'\) @Watch\('trimUiCaches'\)/);
++  const ability = Object.assign(new Ability(),{lastUiTrimAtMs:-1,lastUiTrimUrgent:false});
++  ability.onMemoryLevel(0);
++  ability.onMemoryLevel(77);
++  assert.deepEqual(updates,[]);
++  ability.onBackground();
++  assert.equal(storage.get('isUiForeground'),false);
++  ability.onMemoryLevel(3);
++  ability.onMemoryLevel(4);
++  assert.deepEqual(updates,[1]);
++  now += 10;
++  for(let i=0; i<40; i++) ability.onMemoryLevel([1,2,5,6][i%4]);
++  assert.deepEqual(updates,[1,2]);
++  now+=30000;
++  ability.onMemoryLevel(6);
++  assert.deepEqual(updates,[1,2,3]);
++  now=10; // Clock rollback must not block later pressure signals.
++  ability.onMemoryLevel(1);
++  assert.deepEqual(updates,[1,2,3,4]);
++});
++
++test('only off-tab render lists are released, while visible views and current edits survive', () => {
++  const p = page();
++  const preserved = ['pendingRefreshPayload','pendingRulePackPreview','appliedSplitSnapshot',
++    'activeRulePackContext','currentCatalogQuery','showImportModal'];
++  const before = preserved.map(k=>p[k]);
++  p.trimUiCaches();
++  assert.equal(p.logEvents.length,0);
++  for (const k of keys) assert.equal(p[k].length,0,k);
++  assert.equal(p.cachedRulePackContext,null);
++  assert.equal(p.rulePackContext,null);
++  preserved.forEach((k,i)=>assert.equal(p[k],before[i],k));
++  const live = page();
++  live.activeTab = 2;
++  live.trimUiCaches();
++  for (const k of keys) assert.deepEqual(live[k],['old'],k);
++  assert.equal(live.rulePackContext.packVersion,'preview');
++  live.subPage='diagnostics_log';
++  live.logEvents=['shown'];
++  live.trimUiCaches();
++  assert.deepEqual(live.logEvents,['shown']);
++});
++
++test('off-tab refresh skips view-only work, returning from home reloads the same search', () => {
++  const p = page();
++  let catalogRuns = 0;
++  const store = new Proxy({
++    getAppSearchEngine() {
++      catalogRuns++;
++      return {getAllCandidates:()=>[{stableId:'picked',linkedServiceIds:['s']}]};
++    },
++    searchCatalogApps:(text,kind)=>[text,kind]
++  }, {get:(obj,key)=>obj[key]??(()=>['loaded'])});
++  Object.assign(p,{controller:null, splitStore:store, probeService:{getSelfBundleName:()=>''},
++    rulePackManager:null, refreshPlainSplitPresentations(){}, refreshManualPresetPickerState(){},
++    clearHomeFeedback(){}});
++  p.trimUiCaches();
++  p.refreshSplitView();
++  assert.equal(catalogRuns,0);
++  p.dispatchFeedbackActionKind('open_split');
++  assert.equal(p.activeTab,2);
++  assert.equal(catalogRuns,1);
++  for (const k of keys) assert.ok(p[k].length>0,k);
++  assert.deepEqual(p.splitCatalogSearchResults,['demo','all']);
++  assert.equal(p.splitProxiedInstalledApps[0],'picked');
++});
++
++test('UI previews reuse read-only pack arrays and a swap does not change the pinned generation', () => {
++  const Manager = methods(read('core/RulePackManager'), ['applySnapshotInMemory','getCnFullDomains',
++    'getCnDomainSuffixes','getCnIpCidrs','getActiveVersionLabel']);
++  const manager = new Manager();
++  manager.getStatus = () => ({activeVersion:manager.getActiveVersionLabel(), source:manager.source,
++    verifiedSha256:manager.verifiedSha256});
++  const snapshot = v => ({manifest:{packVersion:v},services:{},
++    cnFull:Object.freeze([v]),cnSuffixes:Object.freeze([v]),cnCidrs:Object.freeze([v])});
++  const p=page(), first=snapshot('first'), next=snapshot('next');
++  p.rulePackManager = manager;
++  manager.applySnapshotInMemory(first,1,0,2,'active_sandbox','');
++  p.activeRulePackContext=p.buildCurrentRulePackContext();
++  assert.equal(p.activeRulePackContext.cnFullDomains,first.cnFull);
++  assert.equal(p.activeRulePackContext.cnDomainSuffixes,first.cnSuffixes);
++  assert.equal(p.activeRulePackContext.cnIpCidrs,first.cnCidrs);
++  p.trimUiCaches();
++  manager.applySnapshotInMemory(next,2,1,3,'active_sandbox','');
++  assert.equal(p.buildCurrentRulePackContext().cnFullDomains,next.cnFull);
++  assert.equal(p.activeRulePackContext.cnFullDomains,first.cnFull);
++});
+diff --git a/third_party/patches/0002-sing-anytls-0.0.11-stream-lifetime.patch b/third_party/patches/0002-sing-anytls-0.0.11-stream-lifetime.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..e525810b7e5fd45ed4daa48ab4e358634cf8c728
+--- /dev/null
++++ b/third_party/patches/0002-sing-anytls-0.0.11-stream-lifetime.patch
+@@ -0,0 +1,122 @@
++--- a/session/stream.go
+++++ b/session/stream.go
++@@ -23 +23 @@
++-	dieOnce sync.Once
+++	stateMu sync.Mutex
++@@ -43,2 +43,4 @@
++-	if n == 0 && s.dieErr != nil {
++-		err = s.dieErr
+++	if n == 0 {
+++		if closed := s.closedError(); closed != nil {
+++			err = closed
+++		}
++@@ -56,2 +58,2 @@
++-	if s.dieErr != nil {
++-		return 0, s.dieErr
+++	if closed := s.closedError(); closed != nil {
+++		return 0, closed
++@@ -68 +70,37 @@
++-// closeLocally only closes Stream and don't notify remote peer
+++// stateMu only protects publication. Never hold it across socket I/O,
+++// pipe closure or a callback into the client's session pool.
+++func (s *Stream) closedError() error {
+++	s.stateMu.Lock()
+++	defer s.stateMu.Unlock()
+++	return s.dieErr
+++}
+++
+++// The peer can close a stream before CreateStream installs its return hook.
+++func (s *Stream) onDie(hook func()) {
+++	s.stateMu.Lock()
+++	if s.dieErr == nil {
+++		s.dieHook = hook
+++		s.stateMu.Unlock()
+++		return
+++	}
+++	s.stateMu.Unlock()
+++	hook()
+++}
+++
+++func (s *Stream) finish(err error) error {
+++	s.stateMu.Lock()
+++	if prev := s.dieErr; prev != nil {
+++		s.stateMu.Unlock()
+++		return prev
+++	}
+++	s.dieErr = err
+++	hook := s.dieHook
+++	s.dieHook = nil
+++	s.stateMu.Unlock()
+++	s.pipeR.Close()
+++	if hook != nil {
+++		hook()
+++	}
+++	return nil
+++}
+++
++@@ -70,12 +108 @@
++-	var once bool
++-	s.dieOnce.Do(func() {
++-		s.dieErr = net.ErrClosed
++-		s.pipeR.Close()
++-		once = true
++-	})
++-	if once {
++-		if s.dieHook != nil {
++-			s.dieHook()
++-			s.dieHook = nil
++-		}
++-	}
+++	_ = s.finish(net.ErrClosed)
++@@ -85,14 +112,2 @@
++-	var once bool
++-	s.dieOnce.Do(func() {
++-		s.dieErr = err
++-		s.pipeR.Close()
++-		once = true
++-	})
++-	if once {
++-		if s.dieHook != nil {
++-			s.dieHook()
++-			s.dieHook = nil
++-		}
++-		return s.sess.streamClosed(s.id)
++-	} else {
++-		return s.dieErr
+++	if prev := s.finish(err); prev != nil {
+++		return prev
++@@ -99,0 +115 @@
+++	return s.sess.streamClosed(s.id)
++@@ -142 +158 @@
++-	if once && err != nil && s.sess.peerVersion >= 2 {
+++	if once && err != nil && s.sess.peerVersion.Load() >= 2 {
++@@ -158 +174 @@
++-	if once && s.sess.peerVersion >= 2 {
+++	if once && s.sess.peerVersion.Load() >= 2 {
++--- a/session/client.go
+++++ b/session/client.go
++@@ -98 +98 @@
++-	stream.dieHook = func() {
+++	stream.onDie(func() {
++@@ -112 +112 @@
++-	}
+++	})
++--- a/session/session.go
+++++ b/session/session.go
++@@ -42 +42 @@
++-	peerVersion byte
+++	peerVersion atomic.Uint32
++@@ -142 +142 @@
++-	if sid >= 2 && s.peerVersion >= 2 {
+++	if sid >= 2 && s.peerVersion.Load() >= 2 {
++@@ -157 +157,3 @@
++-	s.buffering = false // proxy Write it's SocksAddr to flush the buffer
+++	s.connLock.Lock()
+++	s.buffering = false // first write flushes the buffer
+++	s.connLock.Unlock()
++@@ -286 +288 @@
++-							s.peerVersion = byte(v)
+++							s.peerVersion.Store(uint32(byte(v)))
++@@ -347 +349 @@
++-							s.peerVersion = byte(v)
+++							s.peerVersion.Store(uint32(byte(v)))

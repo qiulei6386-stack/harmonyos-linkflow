@@ -135,6 +135,10 @@ log "Resolving sing-box ${PINNED_SINGBOX_TAG} dependencies via ${OHOS_GO_BIN}...
 (
   cd "${BUILD_MOD_DIR}"
   GOTOOLCHAIN=local "${OHOS_GO_BIN}" mod tidy
+  # Both engines use the same module. Keep the verified patched copy in this
+  # disposable build directory, never in the shared module cache.
+  python3 "${SCRIPT_DIR}/prepare_anytls.py" --go "${OHOS_GO_BIN}" \
+    --modfile "${BUILD_MOD_DIR}/go.mod" --dest "${BUILD_MOD_DIR}/sing-anytls"
 )
 
 # 5. Cross-compile c-shared library targeting HarmonyOS ARM64 with TLSDESC and verified ohos-go patch

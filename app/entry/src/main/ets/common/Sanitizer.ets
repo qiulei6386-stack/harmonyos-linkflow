@@ -79,6 +79,18 @@ export class Sanitizer {
       code: event.code,
       message: Sanitizer.redactText(event.message)
     };
+    // System reports may arrive on the next launch. Only retain finite epoch
+    // milliseconds and the explicit 0 sentinel, never arbitrary payload fields.
+    if (event.source === 'system') {
+      const occurred: number | undefined = event.occurredAtMs;
+      const received: number | undefined = event.receivedAtMs;
+      if (typeof occurred === 'number' && Number.isSafeInteger(occurred) && occurred >= 0) {
+        sanitized.occurredAtMs = occurred;
+      }
+      if (typeof received === 'number' && Number.isSafeInteger(received) && received >= 0) {
+        sanitized.receivedAtMs = received;
+      }
+    }
     return sanitized;
   }
 

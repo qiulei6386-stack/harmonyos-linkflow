@@ -142,6 +142,7 @@ function createSession({lowPower = true, age = 5000, stream = false, visible = f
   }
   return {
     advance,hints,updates,fired,observer,scope,ext,
+    nativeSleep(){ mode="screen_off"; },
     metrics(){ ext.captureAndPersistCoreMetrics('ui_sync_metrics'); },
     screenOffAgain(){isOn=false; observer(null,{event:'OFF'});},
     wake(){isOn=true; observer(null,{event:'ON'});},
@@ -183,7 +184,7 @@ function download(opts) {
   const state=s.state();
   const detail=JSON.stringify({start,state});
   assert(!s.updates.some(u=>u.at>=0 && u.mode==='screen_off'),'持续下载时误入深度空闲 '+detail);
-  assert.equal(state.mode,opts.lowPower?'power_save':'screen_off_active',detail);
+  assert.equal(state.mode,'screen_off_active',detail);
   assert(state.fired.length>0 && state.fired.length<=5 && state.due.length===1,'回调丢失、重复或过密 '+detail);
   s.stop();
   // Two 5 minute windows allow one final sample to include bytes sent before stopping.
@@ -371,10 +372,10 @@ test('genuine long screen-off transfer remains eligible after power-save release
   const s=start();
   s.advance(268500);
   s.power(601);
-  assert.equal(s.state().mode,'power_save');
+  assert.equal(s.state().mode,'screen_off_active');
   s.temp(3);
   s.power(600);
-  assert.equal(s.state().mode,'power_save');
+  assert.equal(s.state().mode,'screen_off_active');
   s.temp(0);
   assert.equal(s.state().mode,'screen_off_active');
   assert.deepEqual(s.state().due,[568500]);
@@ -659,7 +660,7 @@ for (const kind of ['HARD_SWITCH', 'RESTORED']) {
         stale();
         assert.deepEqual(s.state(), valid);
         s.advance(cutoff);
-        assert.equal(s.state().mode, lowPower ? 'power_save' : 'screen_off_active');
+        assert.equal(s.state().mode, 'screen_off_active');
         s.stop();
         s.advance(cutoff + 20500);
         s.idle();
@@ -746,5 +747,73 @@ test('a newer foreground hint plus an awake screen recovers a missed wake broadc
       assert.equal(s.state().mode, expected);
       assert.deepEqual(s.state().due, []);
     }
+  }
+});
+
+test('locked transfers keep the same caps but arm native downshift under power and thermal constraints', () => {
+  const policy = runInContext(sources.find(([file])=>file==='core/PowerPolicyEngine')[1],createContext({}));
+  for (const constraint of [{userLowPowerMode:true}, {systemPowerMode:601}, {systemPowerMode:603}, {thermalLevel:3}]) {
+    for (const base of [24, 28, 32, 48]) {
+      for (const free of [true, false]) {
+        const suffix = free ? '' : ':nofree';
+        const decide = (isScreenActive, hasActiveTraffic, isPhysicalNetworkAvailable = true) => policy.evaluate({
+          isUiVisible:false, systemPowerMode:600,thermalLevel:0, userBaseMemLimitMb:base,
+          isScreenActive, hasActiveTraffic, isPhysicalNetworkAvailable, allowFreeOsMemoryOnDrop:free, ...constraint
+        });
+        const locked = decide(false,true);
+        assert.equal(locked.scenario, 'POWER_SAVE_OR_THERMAL');
+        assert.equal(locked.corePowerMode, 'power_save');
+        assert.equal(locked.coreCommandMode, 'screen_off_active'+suffix);
+        assert.equal(locked.effectiveMemLimitMb, Math.min(base, 32));
+        assert.equal(locked.effectiveGoGc, 30);
+        assert.equal(locked.allowOptionalProbes, false);
+        assert.equal(locked.metricsSyncIntervalMs, 0);
+        assert.equal(locked.uiRefreshIntervalMs, 0);
+        for (const traffic of [true,false]) {
+          const awake = decide(true,traffic);
+          assert.equal(awake.coreCommandMode, 'power_save'+suffix);
+          assert.equal(awake.effectiveMemLimitMb, locked.effectiveMemLimitMb);
+          assert.equal(awake.effectiveGoGc, locked.effectiveGoGc);
+        }
+        for (const idle of [decide(false,false),decide(false,true,false)]) {
+          assert.equal(idle.coreCommandMode, 'screen_off'+suffix);
+          assert.equal(idle.effectiveMemLimitMb, Math.min(base, 28));
+          assert.equal(idle.effectiveGoGc, 25);
+        }
+      }
+    }
+  }
+});
+
+test('a native downshift cancels a deferred ArkTS check without rearming on a second thermal event', () => {
+  for (const constraint of ['user','system','extreme','thermal']) {
+    const s=start({lowPower:constraint==='user'});
+    if (constraint==='system') s.power(601);
+    if (constraint==='extreme') s.power(603);
+    if (constraint==='thermal') s.temp(3);
+    s.advance(8000);
+    assert.equal(s.ext.lastPowerScenario,'POWER_SAVE_OR_THERMAL');
+    const stale=s.pendingCheck();
+    stale.due=300000;
+    s.advance(12000);
+    s.stop();
+    // The transfer stops between two ArkTS samples. The Go timer has independently
+    // confirmed a quiet window and changed the effective mode by the next read.
+    s.advance(81000);
+    s.nativeSleep();
+    const count=s.updates.length;
+    s.metrics();
+    assert.equal(s.ext.lastEffectivePowerCommand,'screen_off');
+    assert.equal(s.ext.lastPowerScenario,'POWER_SAVE_OR_THERMAL');
+    assert.deepEqual(s.state().due,[]);
+    const sampled=s.state();
+    stale.fn();
+    assert.deepEqual(s.state(),sampled);
+    s.temp(4);
+    assert.equal(s.updates.length,count);
+    s.idle();
+    s.wake();
+    assert.equal(s.state().mode,'power_save');
+    assert.deepEqual(s.state().due,[]);
   }
 });

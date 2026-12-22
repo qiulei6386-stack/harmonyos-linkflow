@@ -52,7 +52,7 @@ export const CONTAINER_RECOMMENDED_SERVICE_IDS: Array<string> = [
 
 export const SPLIT_TUNNEL_STORAGE_KEY: string = 'linkflow_split_tunnel_v1.json';
 export const DEFAULT_CONSERVATIVE_BUNDLE: string = CONSERVATIVE_BROWSER_BUNDLE;
-const SIMPLE_SMART_BUNDLES: Array<string> = ['com.easy.hmos.abroad', 'com.droi.tong', DEFAULT_CONSERVATIVE_BUNDLE];
+const SIMPLE_SMART_BUNDLES: Array<string> = SmartRoutingRules.simpleSmartBundles();
 
 export type AppExceptionPolicy = 'auto' | 'force_vpn' | 'force_direct';
 
@@ -3556,9 +3556,7 @@ export class SplitTunnelStore {
   }
 
   public static isSimpleSmartScope(mode: SplitTunnelMode, policy: RoutingFallbackPolicy, trusted: Array<string>): boolean {
-    return mode === SplitTunnelMode.ALLOW_LIST && policy === 'overseas_proxy' &&
-      trusted.length === SIMPLE_SMART_BUNDLES.length &&
-      SIMPLE_SMART_BUNDLES.every((name: string): boolean => trusted.indexOf(name) >= 0);
+    return SmartRoutingRules.isSimpleSmartScope(mode, policy, trusted);
   }
 
   private hasConfirmedSmartScope(): boolean {

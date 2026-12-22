@@ -1,5 +1,6 @@
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
-import { SplitScopeFingerprint } from '../common/SplitScopeFingerprint';
+import { CONSERVATIVE_BROWSER_BUNDLE, SplitScopeFingerprint } from '../common/SplitScopeFingerprint';
+import { SplitTunnelMode } from '../common/ProbeModels';
 
 export type ServiceAccessForm = 'web_or_shared_container' | 'native_verified' | 'native_unverified';
 
@@ -73,6 +74,7 @@ export interface RoutingEvaluationResult {
     | 'user_proxy_exception'
     | 'lan_private'
     | 'designated_service'
+    | 'simple_smart_domain'
     | 'cn_direct_domain'
     | 'cn_direct_ip'
     | 'fallback_direct'
@@ -224,6 +226,30 @@ interface RouteAddress {
 }
 
 export class SmartRoutingRules {
+  // The same exact set governs the switch, previews and both TUN configuration builders.
+  public static simpleSmartBundles(): Array<string> {
+    return ['com.easy.hmos.abroad', 'com.droi.tong', CONSERVATIVE_BROWSER_BUNDLE];
+  }
+
+  public static isSimpleSmartScope(mode: SplitTunnelMode, policy: RoutingFallbackPolicy, trusted: Array<string>): boolean {
+    if (mode !== SplitTunnelMode.ALLOW_LIST || policy !== 'overseas_proxy' || !Array.isArray(trusted)) {
+      return false;
+    }
+    const apps: Array<string> = SmartRoutingRules.simpleSmartBundles();
+    return trusted.length === apps.length && apps.every((name: string): boolean => trusted.indexOf(name) >= 0);
+  }
+
+  // Name-only matches before IP-based DNS re-evaluation. Never claim a shared IP,
+  // a whole API/CDN provider or a user's service toggle. Explicit rules win first.
+  public static simpleSmartDomainSuffixes(): Array<string> {
+    return [
+      'google.com', 'oauth2.googleapis.com', 'translate.googleapis.com', 'translate-pa.googleapis.com',
+      'photos.googleapis.com', 'photosdata-pa.googleapis.com', 'www.gstatic.com', 'ssl.gstatic.com',
+      'youtube.com', 'youtu.be', 'youtube-nocookie.com', 'youtubei.googleapis.com', 'youtube.googleapis.com',
+      'ytimg.com', 'googlevideo.com', 'chatgpt.com', 'openai.com', 'oaistatic.com', 'oaiusercontent.com'
+    ];
+  }
+
   // BEGIN_GENERATED_BUILTIN_SERVICE_GROUPS
   public static createBuiltinServiceGroups(): ServiceGroupsDocument {
     return {
@@ -1831,7 +1857,8 @@ export class SmartRoutingRules {
     serviceDoc: ServiceGroupsDocument,
     cnFullDomains: Array<string> = [],
     cnDomainSuffixes: Array<string> = FALLBACK_CORE_CN_SUFFIXES,
-    cnIpCidrs: Array<string> = FALLBACK_CORE_CN_CIDRS
+    cnIpCidrs: Array<string> = FALLBACK_CORE_CN_CIDRS,
+    simpleSmartScope: boolean = false
   ): RoutingEvaluationResult {
     const normTarget: string = target.trim().toLowerCase().replace(/\.+$/, '');
     if (normTarget.length === 0) {
@@ -2014,6 +2041,19 @@ export class SmartRoutingRules {
           priorityLayer: 'cn_direct_domain',
           matchedDetail: '命中本地版本化国内直连域名规则（MIT v2fly）',
           caveatZh: '注：仅按域名规则直连，域名不代表应用国别；若开启独立 DoH/ECH 或共享 CDN，可能退化为按目标 IP 判断。'
+        };
+      }
+      if (simpleSmartScope && selection.routingPolicy === 'overseas_proxy' && !isIp &&
+        SmartRoutingRules.matchesDomainOrSuffix(normTarget, [], SmartRoutingRules.simpleSmartDomainSuffixes())) {
+        return {
+          target: normTarget,
+          outbound: 'proxy',
+          outboundTag: 'proxy',
+          dnsServer: 'dns-remote',
+          dnsServerTag: 'dns-remote',
+          priorityLayer: 'simple_smart_domain',
+          matchedDetail: '智能分流已识别该网站，优先按域名走 VPN',
+          caveatZh: '仅适用于可识别域名的请求，无法推断共享地址上的其他连接。'
         };
       }
       if (isIp && SmartRoutingRules.matchesParsedAny(address, cnIpCidrs)) {

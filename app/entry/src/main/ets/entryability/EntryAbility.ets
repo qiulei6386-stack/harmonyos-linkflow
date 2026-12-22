@@ -28,6 +28,8 @@ export default class EntryAbility extends UIAbility {
   private static activePreference: AppThemePreference = 'system';
   private static systemIsDark: boolean = true;
   private watcherRegistered: boolean = false;
+  private lastUiTrimAtMs: number = -1;
+  private lastUiTrimUrgent: boolean = false;
   private sysBridge: ProbeBridge | null = null;
   private sysEventSeq: number = 0;
   private observedWindow: window.Window | null = null;
@@ -422,7 +424,39 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     AppStorage.setOrCreate<boolean>('isUiForeground', false);
+    this.requestUiCacheTrim(false);
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onBackground -> UI polling paused');
+  }
+
+  onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    switch (level) {
+      case AbilityConstant.MemoryLevel.MEMORY_LEVEL_UI_HIDDEN:
+      case AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_MODERATE:
+        this.requestUiCacheTrim(false);
+        break;
+      case AbilityConstant.MemoryLevel.MEMORY_LEVEL_LOW:
+      case AbilityConstant.MemoryLevel.MEMORY_LEVEL_CRITICAL:
+      case AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_LOW:
+      case AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_CRITICAL:
+        this.requestUiCacheTrim(true);
+        break;
+      default:
+        break;
+    }
+  }
+
+  // The OS can report both background and UI_HIDDEN for one transition.
+  // Coalesce those events but allow pressure to escalate during the cooldown.
+  private requestUiCacheTrim(urgent: boolean): void {
+    const now: number = Date.now();
+    const elapsed: number = now - this.lastUiTrimAtMs;
+    if (this.lastUiTrimAtMs >= 0 && elapsed >= 0 && elapsed < 30000 && (!urgent || this.lastUiTrimUrgent)) {
+      return;
+    }
+    this.lastUiTrimAtMs = now;
+    this.lastUiTrimUrgent = urgent;
+    const revision: number = AppStorage.get<number>('linkflowUiTrimRevision') ?? 0;
+    AppStorage.setOrCreate<number>('linkflowUiTrimRevision', revision + 1);
   }
 
   private registerSystemDiagnosticWatcher(): void {

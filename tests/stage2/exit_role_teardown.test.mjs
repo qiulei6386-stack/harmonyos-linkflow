@@ -79,3 +79,66 @@ test('a crash or a freeze keeps its class and process role, never its stack, mes
     assert.doesNotMatch(JSON.stringify(r), /hiddenNote|203\.0|456891|654321|test[.]fixture/);
   }
 });
+
+const sanitizer = load('common/Sanitizer', 'Sanitizer', {});
+const BufferClass = load('common/EventLogBuffer', 'EventLogBuffer', { Sanitizer: sanitizer });
+const Controller = load('core/ConnectionController', 'ConnectionController', {});
+
+test('LastExitReason matches the local API 26 AbilityConstant numeric values', () => {
+  const labels = ['UNKNOWN', 'ABILITY_NOT_RESPONDING', 'NORMAL', 'CPP_CRASH', 'JS_ERROR',
+    'APP_FREEZE', 'PERFORMANCE_CONTROL', 'RESOURCE_CONTROL', 'UPGRADE', 'USER_REQUEST', 'SIGNAL'];
+  for (const [code, name] of labels.entries()) {
+    assert.equal(parser.formatLastExitSummary(code, '', undefined, when).exitReasonLabel, name);
+  }
+  assert.equal(parser.labelLastExitReason(98), 'REASON_98');
+});
+
+function osEvent(name = 'APP_KILLED', age = 80347) {
+  const row = parser.parseAppEvent(name, JSON.stringify({
+    time: when, reason: 'LowMemoryKill', foreground: false, process_name: app,
+    last_exit_detail_info: {process_name: app + ':vpn', pid: 98989, exit_msg: 'hiddenNote'}
+  }), when + age, app);
+  return {id:'fixture', timestampMs:row.receivedAtMs, occurredAtMs:row.occurredAtMs,
+    receivedAtMs:row.receivedAtMs, category:'system', source:'system', level:'warn',
+    code:0, message:row.sanitizedSummary, extra:'hiddenNote'};
+}
+test('both system times survive enqueue, serialization and a sanitized log read', () => {
+  const buffer = new BufferClass();
+  const item = osEvent();
+  buffer.enqueue(item, item.timestampMs);
+  const saved = JSON.stringify(buffer.drainStream('system', item.timestampMs));
+  const other = sanitizer.sanitizeEvent(JSON.parse(saved)[0]);
+  assert.doesNotMatch(saved, /hiddenNote|test[.]fixture|98989/);
+  assert.equal(other.occurredAtMs, when);
+  assert.equal(other.receivedAtMs, when + 80347);
+  assert.equal(other.timestampMs, other.receivedAtMs);
+  assert.match(other.message, /processRole=vpn/);
+});
+test('optional times reject arbitrary data and legacy events retain unknown dates', () => {
+  for (const value of ['hiddenNote', Infinity, NaN, -1, null, {}, undefined, 1.5, 1e22]) {
+    const row = sanitizer.sanitizeEvent({...osEvent(), occurredAtMs:value, receivedAtMs:value});
+    assert.equal(row.occurredAtMs, undefined);
+    assert.equal(row.receivedAtMs, undefined);
+  }
+  assert.equal(sanitizer.sanitizeEvent({...osEvent(), occurredAtMs:0}).occurredAtMs, 0);
+});
+function absorb(ev, start = when - 5000) {
+  const events = [], markers = [];
+  const ctrl = Object.assign(Object.create(Controller.prototype), {
+    probeService: { readEvents: () => [ev] }, seenSysEventIds:new Set(),
+    sessionStartedAtMs:start, hostAppState:'FOREGROUND',
+    telemetry:{recordAppKilled:r=>events.push(r), recordMarker:m=>markers.push(m)}
+  });
+  ctrl.absorbSystemMarkers();
+  ctrl.absorbSystemMarkers();
+  return {state:ctrl.hostAppState,events,markers};
+}
+test('a background kill is not proof of a crash, including older and undated records', () => {
+  for (const t of [when, when - 120000, undefined, 0]) {
+    const row = absorb({...osEvent(), occurredAtMs:t});
+    assert.equal(row.state, 'FOREGROUND');
+    assert.equal(row.events.length, 1);
+    if (t === when) assert.equal(row.events[0].deliveryDelayMs, 80347);
+    if (t === when - 120000) assert.ok(row.markers.some(m=>m.startsWith('historical_app_killed:')));
+  }
+});

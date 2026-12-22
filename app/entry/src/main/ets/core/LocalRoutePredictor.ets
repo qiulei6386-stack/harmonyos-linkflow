@@ -601,6 +601,8 @@ export class LocalRoutePredictor {
       serviceOutboundAssignments: assignments
     };
 
+    const simpleSmartScope: boolean = !scope.requiresScopeConfirmation &&
+      SplitTunnelStore.isSimpleSmartScope(scope.mode, scope.routingPolicy, scope.trustedApplications);
     const evalRes: RoutingEvaluationResult = hasFullPackData && rulePack !== null
       ? SmartRoutingRules.evaluateTarget(
         target,
@@ -608,9 +610,10 @@ export class LocalRoutePredictor {
         serviceDoc,
         rulePack.cnFullDomains,
         rulePack.cnDomainSuffixes,
-        rulePack.cnIpCidrs
+        rulePack.cnIpCidrs,
+        simpleSmartScope
       )
-      : SmartRoutingRules.evaluateTarget(target, selection, serviceDoc);
+      : SmartRoutingRules.evaluateTarget(target, selection, serviceDoc, [], undefined, undefined, simpleSmartScope);
 
     const caveats: Array<string> = [];
     if (appInput.isContainerHost === true) {
@@ -1015,6 +1018,8 @@ export class LocalRoutePredictor {
           return 'Local / private network address (always direct)';
         case 'designated_service':
           return 'Matched configured service routing rule';
+        case 'simple_smart_domain':
+          return 'Smart routing recognizes this website and uses the VPN';
         case 'cn_direct_domain':
         case 'cn_direct_ip':
           return 'Matched local China direct rule pack';
@@ -1034,6 +1039,8 @@ export class LocalRoutePredictor {
           return '區域網路或私有位址，預設直連';
         case 'designated_service':
           return '命中已開啟的常用服務分流規則';
+        case 'simple_smart_domain':
+          return '智慧分流已識別此網站，優先依網域使用 VPN';
         case 'cn_direct_domain':
         case 'cn_direct_ip':
           return '命中本機國內直連規則包';
@@ -1052,6 +1059,8 @@ export class LocalRoutePredictor {
         return '局域网或本地地址，默认直连';
       case 'designated_service':
         return '命中已开启的常用服务分流规则';
+      case 'simple_smart_domain':
+        return '智能分流已识别该网站，优先按域名走 VPN';
       case 'cn_direct_domain':
       case 'cn_direct_ip':
         return '命中本地国内直连规则包';

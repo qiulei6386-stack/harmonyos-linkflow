@@ -22,7 +22,6 @@ import (
 // a network change ends them, and none is left when the session stops.
 func TestRealTunThroughNamedAnyTLSNode(t *testing.T) {
 	requireRealTun(t)
-	anyTLSLibrary(t)
 	miniTestProtector(t, func(int) int32 { return 0 })
 	fd, ip := realTun(t)
 	ip("link", "set", "lo", "up")

@@ -1216,7 +1216,7 @@ describe('SystemDiagnosticsParser.ets (APP_KILLED Dual Timestamps, BATTERY_USAGE
 
     // LaunchParam LastExitReason + LastExitDetailInfo
     const exitSummary = SystemDiagnosticsParser.formatLastExitSummary(
-      6,
+      7,
       'killed with Bearer topSecretABC',
       { exitSubReason: 12, killReason: 'RESOURCE_OVERLIMIT', rss: 34000, pss: 28000, timestamp: occurredSec },
       receivedMs

@@ -76,6 +76,8 @@ export interface MiniRoutingInput {
    * other node may be used (hasExtraNodes then refuses, as before several exits were supported).
    */
   exitProfileIds?: Array<string>;
+  /** Derived from the TUN allow-list by ProfileConfigManager, not stored with user rules. */
+  simpleSmartScope?: boolean;
 }
 
 /** One other node a plan's rules name, under mini-box's own exit tag (x1, x2, ... in order of first use). */
@@ -279,6 +281,10 @@ export class MiniBoxRoutingCompiler {
         rules.push({ action: 'direct', rule_set: 'cn_domains' });
       } else {
         add('direct', [], names(FALLBACK_CORE_CN_SUFFIXES.slice(), true), []);
+      }
+      // A matched proxy name bypasses mini-box's domestic DNS re-query.
+      if (input.simpleSmartScope === true && sel.routingPolicy === 'overseas_proxy') {
+        add('proxy', [], names(SmartRoutingRules.simpleSmartDomainSuffixes(), true), []);
       }
       if (cnIpFile.length > 0) {
         rules.push({ action: 'direct', rule_set: 'cn_ip' });
