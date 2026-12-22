@@ -425,10 +425,11 @@ export class ConnectionController {
   }
 
   /**
-   * Called on foreground/wake edges only. Even a recent snapshot can outlive its VPN.
+   * Recheck on foreground/wake or after a foreground metrics request goes unanswered.
+   * Even a recent snapshot can outlive its VPN.
    * Reuse a running check, but take a new baseline when resuming a paused check.
    */
-  public beginForegroundReverificationIfStale(): boolean {
+  public beginForegroundReverificationIfStale(silentSnapshotAtMs?: number): boolean {
     if (this.disposed || !this.uiVisible || !this.isScreenActive || !this.activeStage2Mode) {
       return false;
     }
@@ -440,7 +441,12 @@ export class ConnectionController {
       return false;
     }
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
-    if (!this.reattachVerificationPending && state === ConnectionState.RETRYING) {
+    if (silentSnapshotAtMs !== undefined &&
+      (state !== ConnectionState.CONNECTED || extSnap.updatedAtMs !== silentSnapshotAtMs ||
+        extSnap.recoverySummary?.hasActiveFault === true || this.controlledRebuildStopActive)) {
+      return false;
+    }
+    if (!this.reattachVerificationPending && (state === ConnectionState.RETRYING || silentSnapshotAtMs !== undefined)) {
       // A physical handoff can put an established session into RETRYING while disk still
       // says ACTIVE. Only recheck a record that could promote this same session. Leave
       // offline startup, a controlled STOP and the extension's L3 window untouched.
@@ -2539,7 +2545,7 @@ export class ConnectionController {
     }
     this.reconcileIntoStateMachine(vpnSnap, extSnap);
     if (!differentOwner) {
-      this.maybeRequestMetricsSync();
+      this.maybeRequestMetricsSync(undefined, extSnap);
     }
     this.absorbSystemMarkers();
     void this.pushNotificationUpdate();
@@ -4105,7 +4111,7 @@ export class ConnectionController {
     }
   }
 
-  private maybeRequestMetricsSync(nowMs?: number): void {
+  private maybeRequestMetricsSync(nowMs?: number, snapshot?: ExtensionRuntimeSnapshot): void {
     const now: number = nowMs !== undefined ? nowMs : Date.now();
     if (!this.uiVisible || !this.isScreenActive || !this.activeStage2Mode) {
       return;
@@ -4129,6 +4135,20 @@ export class ConnectionController {
     }
     if (now - this.lastSyncCmdMs < minIntervalMs) {
       return;
+    }
+    // An abrupt extension exit cannot post a teardown. The live dashboard may stay open
+    // indefinitely without a foreground edge. Reuse its next scheduled metrics request to
+    // verify ownership after two stale windows and an unanswered request. Idle
+    // traffic is normal: SYNC_METRICS forces a fresh snapshot even with zero byte deltas.
+    if (snapshot !== undefined && !this.reattachVerificationPending && snapshot.updatedAtMs > 0 &&
+      this.lastSyncCmdMs > snapshot.updatedAtMs &&
+      now - snapshot.updatedAtMs >= 2 * VpnStateReconciler.REATTACH_FRESHNESS_WINDOW_MS) {
+      const previous: UiRuntimeCommand | null = this.probeService.getBridge().loadUiRuntimeCommand();
+      if (previous !== null && previous.action === 'SYNC_METRICS' &&
+        previous.generation === this.activeExtensionGeneration && previous.uiInstanceId === this.uiInstanceId &&
+        previous.updatedAtMs > snapshot.updatedAtMs && this.beginForegroundReverificationIfStale(snapshot.updatedAtMs)) {
+        return;
+      }
     }
     this.lastSyncCmdMs = now;
     this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);

@@ -43,6 +43,7 @@ type Controller struct {
 	freeOsDebouncedCount uint64
 	freeOsCooldown       time.Duration
 	lastFreeOsTime       time.Time
+	pressureWorker       bool
 	nowFn                func() time.Time
 	screenOffQuietWindow time.Duration
 	screenOffMaxDelay    time.Duration
@@ -252,11 +253,34 @@ func (c *Controller) Start(params StartParams) ActionResult {
 	if params.InitialIface == "" {
 		params.InitialIface = c.activeInterface
 	}
+	// Start owns c.mu. A backend can report a TUN failure or synchronously
+	// close its final flow before returning, including on its error path.
+	// Never let these callbacks wait for the lock held by their own caller.
+	var callbackMu sync.Mutex
+	var published bool
+	var earlyExit string
 	params.OnTunFatal = func(fatalErr error) {
-		c.ReportTunFatal(nextSessionID, fatalErr)
+		callbackMu.Lock()
+		live := published
+		if !live && earlyExit == "" {
+			earlyExit = tunExitCause(fatalErr)
+		}
+		callbackMu.Unlock()
+		if live {
+			c.ReportTunFatal(nextSessionID, fatalErr)
+		}
 	}
 	params.OnConnectionClosed = func(activeTotal int64) {
-		c.onConnectionClosed(nextSessionID, activeTotal)
+		if activeTotal != 0 {
+			return
+		}
+		callbackMu.Lock()
+		live := published
+		callbackMu.Unlock()
+		// A successful start already arms its own quiet check below.
+		if live {
+			c.onConnectionClosed(nextSessionID, activeTotal)
+		}
 	}
 	SetNetworkAvailable(c.networkAvailable)
 
@@ -266,6 +290,31 @@ func (c *Controller) Start(params StartParams) ActionResult {
 		inst, err = startMiniBackend(params, *selectedMini)
 	} else {
 		inst, err = c.backend.Start(params)
+	}
+	callbackMu.Lock()
+	cause := earlyExit
+	published = cause == "" && err == nil && inst != nil
+	callbackMu.Unlock()
+
+	// Keep opMu until cleanup is complete. No callback from an unpublished
+	// backend can affect the session that a later attempt starts.
+	if inst != nil && (cause != "" || err != nil) {
+		c.mu.Unlock()
+		_ = inst.Stop()
+		c.mu.Lock()
+	}
+	if cause != "" {
+		c.startFailureCount++
+		c.sessionID = nextSessionID
+		c.lastExitCause = cause
+		c.lastErrorCode = ErrTunIoExited
+		c.lastErrorMessage = "TUN exited during startup: " + cause
+		return ActionResult{
+			SessionID:    nextSessionID,
+			TunFd:        -1,
+			ErrorCode:    c.lastErrorCode,
+			ErrorMessage: c.lastErrorMessage,
+		}
 	}
 	if err != nil {
 		c.startFailureCount++

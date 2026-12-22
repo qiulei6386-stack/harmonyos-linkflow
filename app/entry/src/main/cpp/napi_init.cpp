@@ -84,6 +84,20 @@ napi_value NotifyNetworkChange(napi_env env, napi_callback_info info) {
   return CreateStringResult(env, linkflow::NotifyNetworkChangeJson(netType, netId, available));
 }
 
+napi_value RequestMemoryRelief(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg = nullptr;
+  int64_t id = 0;
+  double exact = 0;
+  bool accepted = napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) == napi_ok && argc == 1 &&
+                  napi_get_value_double(env, arg, &exact) == napi_ok && exact > 0 && exact <= 9007199254740991.0 &&
+                  napi_get_value_int64(env, arg, &id) == napi_ok && static_cast<double>(id) == exact &&
+                  linkflow::RequestMemoryRelief(id);
+  napi_value result = nullptr;
+  napi_get_boolean(env, accepted, &result);
+  return result;
+}
+
 napi_value UpdatePowerMode(napi_env env, napi_callback_info info) {
   size_t argc = 1;
   napi_value args[1] = {nullptr};
@@ -176,6 +190,7 @@ static napi_value Init(napi_env env, napi_value exports) {
       {"startCore", nullptr, StartCore, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"stopCore", nullptr, StopCore, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"notifyNetworkChange", nullptr, NotifyNetworkChange, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"requestMemoryRelief", nullptr, RequestMemoryRelief, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"updatePowerMode", nullptr, UpdatePowerMode, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"getCoreStatus", nullptr, GetCoreStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"getCoreMetrics", nullptr, GetCoreMetrics, nullptr, nullptr, nullptr, napi_default, nullptr},

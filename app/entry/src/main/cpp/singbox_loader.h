@@ -17,6 +17,7 @@ std::string StartCoreJson(
 );
 std::string StopCoreJson();
 std::string NotifyNetworkChangeJson(const std::string& netType, int32_t netId, bool available);
+bool RequestMemoryRelief(int64_t sessionId);
 std::string UpdatePowerModeJson(const std::string& powerMode);
 std::string GetCoreStatusJson();
 std::string GetCoreMetricsJson();

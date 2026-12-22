@@ -83,7 +83,8 @@ func (o *miniAnyTLSOutbound) take() (miniAnyTLSLink, uint64, error) {
 	var found miniAnyTLSLink
 	for now := o.clock(); found == nil && len(o.waiting) > 0; {
 		last := o.waiting[len(o.waiting)-1]
-		o.waiting = o.waiting[:len(o.waiting)-1]
+		// Clear the removed slot too: the pool outlives every TLS session it held.
+		o.waiting = slices.Delete(o.waiting, len(o.waiting)-1, len(o.waiting))
 		if !last.expired(now, miniAnyTLSIdle) && last.alive() {
 			found = last.miniAnyTLSLink
 		} else {

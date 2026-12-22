@@ -40,6 +40,7 @@ struct CoreSymbols {
   FnStop stop = nullptr;
   FnNotifyNet notifyNet = nullptr;
   FnUpdatePower updatePower = nullptr;
+  decltype(&LF_RequestMemoryRelief) requestRelief = nullptr;
   FnGetJson getStatus = nullptr;
   FnGetJson getMetrics = nullptr;
   FnFreeString freeString = nullptr;
@@ -139,6 +140,7 @@ void EnsureLoadedLocked() {
     return;
   }
 
+  g_core.requestRelief = reinterpret_cast<decltype(g_core.requestRelief)>(resolve("LF_RequestMemoryRelief"));
   g_core.handle = handle;
   g_core.loaded = true;
   g_core.loadError.clear();
@@ -240,6 +242,12 @@ std::string NotifyNetworkChangeJson(const std::string& netType, int32_t netId, b
     return BuildUnavailableJson("CORE_LIBRARY_UNAVAILABLE", g_core.loadError);
   }
   return ConsumeOwnedJson(g_core.notifyNet(netType.c_str(), netId, available ? 1 : 0));
+}
+
+bool RequestMemoryRelief(int64_t sessionId) {
+  std::unique_lock<std::mutex> lock(g_loaderMutex, std::try_to_lock);
+  return lock.owns_lock() && g_core.loaded && g_core.requestRelief &&
+         sessionId > 0 && g_core.requestRelief(sessionId) == 1;
 }
 
 std::string UpdatePowerModeJson(const std::string& powerMode) {

@@ -125,6 +125,14 @@ func LF_NotifyNetworkChange(netType *C.char, netID C.int32_t, available C.int32_
 	return toCJSON(res)
 }
 
+//export LF_RequestMemoryRelief
+func LF_RequestMemoryRelief(sessionID C.int64_t) C.int32_t {
+	if sessionID > 0 && engine.DefaultController().RequestMemoryRelief(uint64(sessionID)) {
+		return 1
+	}
+	return 0
+}
+
 //export LF_UpdatePowerMode
 func LF_UpdatePowerMode(powerMode *C.char) *C.char {
 	pm := ""

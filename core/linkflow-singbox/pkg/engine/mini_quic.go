@@ -120,6 +120,10 @@ func (o *miniQUICOutbound) acquire() (*miniQUICSession, error) {
 	if o.closed {
 		return nil, net.ErrClosed
 	}
+	if o.linger != nil {
+		o.linger.Stop()
+		o.linger = nil
+	}
 	if s := o.current; s != nil && s.path.dead(o.now()) {
 		o.retire(s)
 	}
@@ -139,10 +143,6 @@ func (o *miniQUICOutbound) acquire() (*miniQUICSession, error) {
 		}
 		s.client, o.current = client, s
 		o.sessions[s] = struct{}{}
-	}
-	if o.linger != nil {
-		o.linger.Stop()
-		o.linger = nil
 	}
 	o.current.flows++
 	return o.current, nil
@@ -175,13 +175,25 @@ func (o *miniQUICOutbound) release(s *miniQUICSession) {
 		o.drop(s)
 		return
 	}
-	o.linger = time.AfterFunc(miniQUICLinger, func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(miniQUICLinger, func() {
 		o.mu.Lock()
 		defer o.mu.Unlock()
-		if o.current == s && s.flows == 0 {
-			o.retire(s)
-		}
+		o.expireLingerLocked(s, timer)
 	})
+	o.linger = timer
+}
+
+// A callback already waiting for mu can outlive Stop and a complete reuse of
+// the same session. Only the current timer may end its idle period.
+func (o *miniQUICOutbound) expireLingerLocked(s *miniQUICSession, timer *time.Timer) {
+	if o.linger != timer {
+		return
+	}
+	o.linger = nil // the callback captures the session, even after it fires
+	if o.current == s && s.flows == 0 {
+		o.retire(s)
+	}
 }
 
 // moved gives up every connection: they belong to a network that is gone. The next flow starts a new one.

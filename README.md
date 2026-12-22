@@ -6,6 +6,10 @@ LinkFlow 使用 ArkTS、ArkUI 和 `sing-box v1.14.9`，面向 HarmonyOS 7.0（AP
 
 [Beta 2 合并与验证记录](docs/beta2-integration-verification.md) · [隐私政策草稿](docs/privacy-policy-draft.md) · [两版并存与数据说明](docs/package-name-migration-plan.md) · [发布检查清单](docs/release-candidate-checklist.md)
 
+**12 月 23 日 · 锁屏断联排查** · [故障报告](tests/stage2/2026-12-23-overnight-retention/README.md) · [两次回收记录](tests/stage2/2026-12-23-overnight-retention/events.csv) · [完整源码补丁](tests/stage2/2026-12-23-overnight-retention/linkflow-retention.patch) · [验证记录](tests/stage2/2026-12-23-overnight-retention/Validation.md) · [测试统计](tests/stage2/2026-12-23-overnight-retention/results.csv)
+
+22 日晚升级后，系统因低内存两次回收 VPN 进程。第二次回收到下次成功建隧间隔 7 小时 9 分 50 秒。23 日的修复已通过离线回归和编译，整夜锁屏、唤醒首请求和拔电耗电仍待真机验证。
+
 **12 月 22 日晚 · 三应用分流与后台退出** · [故障排查报告](tests/stage2/2026-12-22-phone-recovery/README.md) · [回收时间线](tests/stage2/2026-12-22-phone-recovery/exits.csv) · [三应用采样](tests/stage2/2026-12-22-phone-recovery/trio.csv) · [完整源码补丁](tests/stage2/2026-12-22-phone-recovery/linkflow-recovery.patch) · [验证记录](tests/stage2/2026-12-22-phone-recovery/Validation.md)
 
 旧版有 4 条后台低内存回收记录。修复版已原地安装，1,263 项应用测试及 20 轮共 140 项 AnyTLS 竞态回归通过。新版的唤醒联网、宿主内应用和拔电耗电仍待实测。

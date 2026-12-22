@@ -10,6 +10,7 @@ export const startCore: (
 ) => string;
 export const stopCore: () => string;
 export const notifyNetworkChange: (netType: string, netId: number, available: boolean) => string;
+export const requestMemoryRelief: (sessionId: number) => boolean;
 export const updatePowerMode: (powerMode: string) => string;
 export const getCoreStatus: () => string;
 export const getCoreMetrics: () => string;

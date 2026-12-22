@@ -56,6 +56,9 @@ char* LF_NotifyNetworkChange(const char* net_type, int32_t net_id, int32_t avail
 /** Updates Go GC / GOMEMLIMIT power profile ("normal" | "power_save" | "screen_off"). Caller frees returned JSON. */
 char* LF_UpdatePowerMode(const char* power_mode);
 
+/** Optional. Returns 1 when an asynchronous idle memory check was scheduled. */
+int32_t LF_RequestMemoryRelief(int64_t session_id);
+
 /** Returns sanitized JSON status snapshot. Caller frees returned string via LF_FreeString. */
 char* LF_GetStatusJSON(void);
 

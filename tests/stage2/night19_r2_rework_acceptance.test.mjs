@@ -1909,7 +1909,8 @@ const NativeCoreAdapter = {
   startCore: (...a) => env.startCoreFn(...a),
   stopCore: () => env.stopCoreFn()
 };
-${extJs}`,
+${extJs}
+const LinkFlowVpnExtensionAbility = RealExtR2EHarness;`,
       'utf8'
     );
     return await import(pathToFileURL(pExt).href);

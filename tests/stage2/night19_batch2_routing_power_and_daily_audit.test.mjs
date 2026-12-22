@@ -806,7 +806,8 @@ const NativeCoreAdapter = {
   stopCore: () => { hooks.onStopCore(); return { ok: true, detail: 'stopped', errorCode: '' }; }
 };
 const clearTimeout = (id) => hooks.onClearTimeout(id);
-${extJs}`,
+${extJs}
+const LinkFlowVpnExtensionAbility = ExtCleanupHarness;`,
       'utf8'
     );
     const extMod = await import(pathToFileURL(extModPath).href);
@@ -818,6 +819,7 @@ ${extJs}`,
     extMod.hooks.onClearTimeout = () => { clearedTimers += 1; };
 
     const ext = new extMod.ExtCleanupHarness();
+    extMod.ExtCleanupHarness.liveInstance = ext;
     ext.activeRequest = { generation: 7, requestId: 'req_7', singBoxConfigPath: '' };
     ext.activeGeneration = 7;
     ext.activeRequestId = 'req_7';
@@ -849,6 +851,7 @@ ${extJs}`,
     ext.registerPowerAndThermalObservers();
     ext.onDestroy();
     ext.onDestroy(); // Repeated stop MUST be completely idempotent!
+    assert.equal(extMod.ExtCleanupHarness.liveInstance, null, 'teardown releases its process owner');
 
     // Now the late createSubscriber callback fires after onDestroy -> MUST NOT subscribe or leak!
     assert.ok(typeof pendingPowerCb === 'function');

@@ -1,0 +1,1349 @@
+diff --git a/app/entry/src/main/cpp/include/linkflow_singbox.h b/app/entry/src/main/cpp/include/linkflow_singbox.h
+index e8255be0b7189fca04d44ce128573def118e5b1c..898157d488931e85122d14a68f3900c3c698f9a6 100644
+--- a/app/entry/src/main/cpp/include/linkflow_singbox.h
++++ b/app/entry/src/main/cpp/include/linkflow_singbox.h
+@@ -56,6 +56,9 @@ char* LF_NotifyNetworkChange(const char* net_type, int32_t net_id, int32_t avail
+ /** Updates Go GC / GOMEMLIMIT power profile ("normal" | "power_save" | "screen_off"). Caller frees returned JSON. */
+ char* LF_UpdatePowerMode(const char* power_mode);
+ 
++/** Optional. Returns 1 when an asynchronous idle memory check was scheduled. */
++int32_t LF_RequestMemoryRelief(int64_t session_id);
++
+ /** Returns sanitized JSON status snapshot. Caller frees returned string via LF_FreeString. */
+ char* LF_GetStatusJSON(void);
+ 
+diff --git a/app/entry/src/main/cpp/napi_init.cpp b/app/entry/src/main/cpp/napi_init.cpp
+index 2f3f55e6a4525a059fe7a1fb1f5eaaf6b2e60a46..b4c1f2f05d64efe75785aaf588cd56a257d1078b 100644
+--- a/app/entry/src/main/cpp/napi_init.cpp
++++ b/app/entry/src/main/cpp/napi_init.cpp
+@@ -84,6 +84,20 @@ napi_value NotifyNetworkChange(napi_env env, napi_callback_info info) {
+   return CreateStringResult(env, linkflow::NotifyNetworkChangeJson(netType, netId, available));
+ }
+ 
++napi_value RequestMemoryRelief(napi_env env, napi_callback_info info) {
++  size_t argc = 1;
++  napi_value arg = nullptr;
++  int64_t id = 0;
++  double exact = 0;
++  bool accepted = napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) == napi_ok && argc == 1 &&
++                  napi_get_value_double(env, arg, &exact) == napi_ok && exact > 0 && exact <= 9007199254740991.0 &&
++                  napi_get_value_int64(env, arg, &id) == napi_ok && static_cast<double>(id) == exact &&
++                  linkflow::RequestMemoryRelief(id);
++  napi_value result = nullptr;
++  napi_get_boolean(env, accepted, &result);
++  return result;
++}
++
+ napi_value UpdatePowerMode(napi_env env, napi_callback_info info) {
+   size_t argc = 1;
+   napi_value args[1] = {nullptr};
+@@ -176,6 +190,7 @@ static napi_value Init(napi_env env, napi_value exports) {
+       {"startCore", nullptr, StartCore, nullptr, nullptr, nullptr, napi_default, nullptr},
+       {"stopCore", nullptr, StopCore, nullptr, nullptr, nullptr, napi_default, nullptr},
+       {"notifyNetworkChange", nullptr, NotifyNetworkChange, nullptr, nullptr, nullptr, napi_default, nullptr},
++      {"requestMemoryRelief", nullptr, RequestMemoryRelief, nullptr, nullptr, nullptr, napi_default, nullptr},
+       {"updatePowerMode", nullptr, UpdatePowerMode, nullptr, nullptr, nullptr, napi_default, nullptr},
+       {"getCoreStatus", nullptr, GetCoreStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
+       {"getCoreMetrics", nullptr, GetCoreMetrics, nullptr, nullptr, nullptr, napi_default, nullptr},
+diff --git a/app/entry/src/main/cpp/singbox_loader.cpp b/app/entry/src/main/cpp/singbox_loader.cpp
+index 4d2d5e1088a1ecd8d60dfc3a6c4e680626ea3b41..e81c6c3b2db2b95ec036c205eeeb9566f351db65 100644
+--- a/app/entry/src/main/cpp/singbox_loader.cpp
++++ b/app/entry/src/main/cpp/singbox_loader.cpp
+@@ -40,6 +40,7 @@ struct CoreSymbols {
+   FnStop stop = nullptr;
+   FnNotifyNet notifyNet = nullptr;
+   FnUpdatePower updatePower = nullptr;
++  decltype(&LF_RequestMemoryRelief) requestRelief = nullptr;
+   FnGetJson getStatus = nullptr;
+   FnGetJson getMetrics = nullptr;
+   FnFreeString freeString = nullptr;
+@@ -139,6 +140,7 @@ void EnsureLoadedLocked() {
+     return;
+   }
+ 
++  g_core.requestRelief = reinterpret_cast<decltype(g_core.requestRelief)>(resolve("LF_RequestMemoryRelief"));
+   g_core.handle = handle;
+   g_core.loaded = true;
+   g_core.loadError.clear();
+@@ -242,6 +244,12 @@ std::string NotifyNetworkChangeJson(const std::string& netType, int32_t netId, b
+   return ConsumeOwnedJson(g_core.notifyNet(netType.c_str(), netId, available ? 1 : 0));
+ }
+ 
++bool RequestMemoryRelief(int64_t sessionId) {
++  std::unique_lock<std::mutex> lock(g_loaderMutex, std::try_to_lock);
++  return lock.owns_lock() && g_core.loaded && g_core.requestRelief &&
++         sessionId > 0 && g_core.requestRelief(sessionId) == 1;
++}
++
+ std::string UpdatePowerModeJson(const std::string& powerMode) {
+   std::lock_guard<std::mutex> lock(g_loaderMutex);
+   if (!g_core.loaded) {
+diff --git a/app/entry/src/main/cpp/singbox_loader.h b/app/entry/src/main/cpp/singbox_loader.h
+index fb043c3bee9836c1e6f7711c3aa41123f22d4203..84cd08f55aa5c76d30f382cd2995f604e17e75a0 100644
+--- a/app/entry/src/main/cpp/singbox_loader.h
++++ b/app/entry/src/main/cpp/singbox_loader.h
+@@ -17,6 +17,7 @@ std::string StartCoreJson(
+ );
+ std::string StopCoreJson();
+ std::string NotifyNetworkChangeJson(const std::string& netType, int32_t netId, bool available);
++bool RequestMemoryRelief(int64_t sessionId);
+ std::string UpdatePowerModeJson(const std::string& powerMode);
+ std::string GetCoreStatusJson();
+ std::string GetCoreMetricsJson();
+diff --git a/app/entry/src/main/cpp/types/liblinkflow_napi/index.d.ts b/app/entry/src/main/cpp/types/liblinkflow_napi/index.d.ts
+index 5ae3e685b2a09d617c1b0b8ed9671da469e93ba8..b5e2b6e8dbd8e0129523e119e69cad1b58b4c01d 100644
+--- a/app/entry/src/main/cpp/types/liblinkflow_napi/index.d.ts
++++ b/app/entry/src/main/cpp/types/liblinkflow_napi/index.d.ts
+@@ -10,6 +10,7 @@ export const startCore: (
+ ) => string;
+ export const stopCore: () => string;
+ export const notifyNetworkChange: (netType: string, netId: number, available: boolean) => string;
++export const requestMemoryRelief: (sessionId: number) => boolean;
+ export const updatePowerMode: (powerMode: string) => string;
+ export const getCoreStatus: () => string;
+ export const getCoreMetrics: () => string;
+diff --git a/app/entry/src/main/ets/core/ConnectionController.ets b/app/entry/src/main/ets/core/ConnectionController.ets
+index 1561cfaeee18921eabc886b58903791d3d9ed2dc..785a4acbe0f2815abde5696f0aa2704100260ab5 100644
+--- a/app/entry/src/main/ets/core/ConnectionController.ets
++++ b/app/entry/src/main/ets/core/ConnectionController.ets
+@@ -425,10 +425,11 @@ export class ConnectionController {
+   }
+ 
+   /**
+-   * Called on foreground/wake edges only. Even a recent snapshot can outlive its VPN.
++   * Recheck on foreground/wake or after a foreground metrics request goes unanswered.
++   * Even a recent snapshot can outlive its VPN.
+    * Reuse a running check, but take a new baseline when resuming a paused check.
+    */
+-  public beginForegroundReverificationIfStale(): boolean {
++  public beginForegroundReverificationIfStale(silentSnapshotAtMs?: number): boolean {
+     if (this.disposed || !this.uiVisible || !this.isScreenActive || !this.activeStage2Mode) {
+       return false;
+     }
+@@ -440,7 +441,12 @@ export class ConnectionController {
+       return false;
+     }
+     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+-    if (!this.reattachVerificationPending && state === ConnectionState.RETRYING) {
++    if (silentSnapshotAtMs !== undefined &&
++      (state !== ConnectionState.CONNECTED || extSnap.updatedAtMs !== silentSnapshotAtMs ||
++        extSnap.recoverySummary?.hasActiveFault === true || this.controlledRebuildStopActive)) {
++      return false;
++    }
++    if (!this.reattachVerificationPending && (state === ConnectionState.RETRYING || silentSnapshotAtMs !== undefined)) {
+       // A physical handoff can put an established session into RETRYING while disk still
+       // says ACTIVE. Only recheck a record that could promote this same session. Leave
+       // offline startup, a controlled STOP and the extension's L3 window untouched.
+@@ -2539,7 +2545,7 @@ export class ConnectionController {
+     }
+     this.reconcileIntoStateMachine(vpnSnap, extSnap);
+     if (!differentOwner) {
+-      this.maybeRequestMetricsSync();
++      this.maybeRequestMetricsSync(undefined, extSnap);
+     }
+     this.absorbSystemMarkers();
+     void this.pushNotificationUpdate();
+@@ -4105,7 +4111,7 @@ export class ConnectionController {
+     }
+   }
+ 
+-  private maybeRequestMetricsSync(nowMs?: number): void {
++  private maybeRequestMetricsSync(nowMs?: number, snapshot?: ExtensionRuntimeSnapshot): void {
+     const now: number = nowMs !== undefined ? nowMs : Date.now();
+     if (!this.uiVisible || !this.isScreenActive || !this.activeStage2Mode) {
+       return;
+@@ -4130,6 +4136,20 @@ export class ConnectionController {
+     if (now - this.lastSyncCmdMs < minIntervalMs) {
+       return;
+     }
++    // An abrupt extension exit cannot post a teardown. The live dashboard may stay open
++    // indefinitely without a foreground edge. Reuse its next scheduled metrics request to
++    // verify ownership after two stale windows and an unanswered request. Idle
++    // traffic is normal: SYNC_METRICS forces a fresh snapshot even with zero byte deltas.
++    if (snapshot !== undefined && !this.reattachVerificationPending && snapshot.updatedAtMs > 0 &&
++      this.lastSyncCmdMs > snapshot.updatedAtMs &&
++      now - snapshot.updatedAtMs >= 2 * VpnStateReconciler.REATTACH_FRESHNESS_WINDOW_MS) {
++      const previous: UiRuntimeCommand | null = this.probeService.getBridge().loadUiRuntimeCommand();
++      if (previous !== null && previous.action === 'SYNC_METRICS' &&
++        previous.generation === this.activeExtensionGeneration && previous.uiInstanceId === this.uiInstanceId &&
++        previous.updatedAtMs > snapshot.updatedAtMs && this.beginForegroundReverificationIfStale(snapshot.updatedAtMs)) {
++        return;
++      }
++    }
+     this.lastSyncCmdMs = now;
+     this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
+   }
+diff --git a/app/entry/src/main/ets/core/NativeCoreAdapter.ets b/app/entry/src/main/ets/core/NativeCoreAdapter.ets
+index 957c3a00d812467fe7398dd8b5592a56560ead2a..1f297ea95f605a295e42b442a3c6fa87bebbc206 100644
+--- a/app/entry/src/main/ets/core/NativeCoreAdapter.ets
++++ b/app/entry/src/main/ets/core/NativeCoreAdapter.ets
+@@ -213,6 +213,14 @@ export class NativeCoreAdapter {
+     }
+   }
+ 
++  public static requestMemoryRelief(sessionId: number): boolean {
++    try {
++      return linkflowNapi.requestMemoryRelief(sessionId);
++    } catch (_err) {
++      return false;
++    }
++  }
++
+   public static updatePowerMode(powerMode: string): NativeCoreActionResult {
+     try {
+       const raw: string = linkflowNapi.updatePowerMode(powerMode);
+diff --git a/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets b/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets
+index 2d3e15947ffc8ac48f5ad94e2fac5cc9be50053b..14e5f3546ca51ba604152053ddc7bb83865cbfc2 100644
+--- a/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets
++++ b/app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets
+@@ -1,5 +1,5 @@
+ import { vpnExtension, VpnExtensionAbility, connection } from '@kit.NetworkKit';
+-import { Want } from '@kit.AbilityKit';
++import { AbilityConstant, Configuration, EnvironmentCallback, Want } from '@kit.AbilityKit';
+ import { BusinessError, commonEventManager, power, thermal } from '@kit.BasicServicesKit';
+ import { fileIo } from '@kit.CoreFileKit';
+ import type { WatchEvent } from '@kit.CoreFileKit';
+@@ -105,6 +105,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+   private commandWatcherSeq: number = 0;
+   private powerEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
+   private powerSubSeq: number = 0;
++  private pressureListenerId: number = -1;
++  private lastPressureAtMs: number = -1;
+   private thermalCallbackRegistered: boolean = false;
+   private thermalCallback: ((level: thermal.ThermalLevel) => void) | null = null;
+   private bridge: ProbeBridge | null = null;
+@@ -371,6 +373,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+     }
+     const now: number = Date.now();
+     this.destroying = true;
++    if (LinkFlowVpnExtensionAbility.liveInstance === this) {
++      LinkFlowVpnExtensionAbility.liveInstance = null;
++    }
+     // The final snapshot is written after native shutdown. Record that
+     // destruction began even if execution never gets that far.
+     try {
+@@ -3131,6 +3136,38 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+   private registerPowerAndThermalObservers(): void {
+     this.unregisterPowerAndThermalObservers();
+     const mySubSeq: number = ++this.powerSubSeq;
++    // The UI runs in a different process. Listen here for this extension's own lifetime.
++    const pressureGen: number = this.activeGeneration;
++    try {
++      const callback: EnvironmentCallback = {
++        onConfigurationUpdated: (_config: Configuration): void => {},
++        onMemoryLevel: (level: AbilityConstant.MemoryLevel): void => {
++          if (mySubSeq !== this.powerSubSeq || pressureGen !== this.activeGeneration ||
++              LinkFlowVpnExtensionAbility.liveInstance !== this || this.destroying ||
++              this.rebuildingTunnel || !this.coreRunning || this.lastScreenActive ||
++              !this.allowFreeOsMemoryOnDrop || this.lastAppliedPowerBaseMb <= 0 || this.expectedCoreSessionId <= 0) {
++            return;
++          }
++          if (level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_LOW &&
++              level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_CRITICAL &&
++              level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_LOW &&
++              level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_CRITICAL) {
++            return;
++          }
++          const now: number = Date.now();
++          if (this.lastPressureAtMs >= 0 && now >= this.lastPressureAtMs && now - this.lastPressureAtMs < 60000) {
++            return;
++          }
++          this.lastPressureAtMs = now;
++          // No timers, file reads or snapshot writes on the warning path. The core rechecks
++          // the session, active flows, available pages and its shared release budget.
++          NativeCoreAdapter.requestMemoryRelief(this.expectedCoreSessionId);
++        }
++      };
++      this.pressureListenerId = this.context.getApplicationContext().on('environment', callback);
++    } catch (_err) {
++      this.pressureListenerId = -1;
++    }
+     try {
+       const subInfo: commonEventManager.CommonEventSubscribeInfo = {
+         events: [
+@@ -3206,6 +3243,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+ 
+   private unregisterPowerAndThermalObservers(): void {
+     this.powerSubSeq += 1;
++    const pressureId: number = this.pressureListenerId;
++    this.pressureListenerId = -1;
++    if (pressureId >= 0) {
++      try {
++        this.context.getApplicationContext().off('environment', pressureId).catch((_err: BusinessError) => {});
++      } catch (_err) {
++        // Any late callback is already invalidated by the observer sequence.
++      }
++    }
+     this.lastPowerEventSampleAtMs = -1;
+     this.thermalEventAtMs = -1;
+     if (this.powerEventSubscriber !== null) {
+diff --git a/core/linkflow-singbox/cmd/libsingbox/main.go b/core/linkflow-singbox/cmd/libsingbox/main.go
+index acb48f3ad7c2e2f41dae581db9606c8fbaada365..175117ab6c336cd1148d1e4dfde124ec366d78fa 100644
+--- a/core/linkflow-singbox/cmd/libsingbox/main.go
++++ b/core/linkflow-singbox/cmd/libsingbox/main.go
+@@ -125,6 +125,14 @@ func LF_NotifyNetworkChange(netType *C.char, netID C.int32_t, available C.int32_
+ 	return toCJSON(res)
+ }
+ 
++//export LF_RequestMemoryRelief
++func LF_RequestMemoryRelief(sessionID C.int64_t) C.int32_t {
++	if sessionID > 0 && engine.DefaultController().RequestMemoryRelief(uint64(sessionID)) {
++		return 1
++	}
++	return 0
++}
++
+ //export LF_UpdatePowerMode
+ func LF_UpdatePowerMode(powerMode *C.char) *C.char {
+ 	pm := ""
+diff --git a/core/linkflow-singbox/include/linkflow_singbox.h b/core/linkflow-singbox/include/linkflow_singbox.h
+index e8255be0b7189fca04d44ce128573def118e5b1c..898157d488931e85122d14a68f3900c3c698f9a6 100644
+--- a/core/linkflow-singbox/include/linkflow_singbox.h
++++ b/core/linkflow-singbox/include/linkflow_singbox.h
+@@ -56,6 +56,9 @@ char* LF_NotifyNetworkChange(const char* net_type, int32_t net_id, int32_t avail
+ /** Updates Go GC / GOMEMLIMIT power profile ("normal" | "power_save" | "screen_off"). Caller frees returned JSON. */
+ char* LF_UpdatePowerMode(const char* power_mode);
+ 
++/** Optional. Returns 1 when an asynchronous idle memory check was scheduled. */
++int32_t LF_RequestMemoryRelief(int64_t session_id);
++
+ /** Returns sanitized JSON status snapshot. Caller frees returned string via LF_FreeString. */
+ char* LF_GetStatusJSON(void);
+ 
+diff --git a/core/linkflow-singbox/pkg/engine/controller.go b/core/linkflow-singbox/pkg/engine/controller.go
+index 3121341607d941a7082cc4d9f2173f1a889e3a2e..7e421eafeddaf8ff14322ba15f2a660c2bf5a83f 100644
+--- a/core/linkflow-singbox/pkg/engine/controller.go
++++ b/core/linkflow-singbox/pkg/engine/controller.go
+@@ -43,6 +43,7 @@ type Controller struct {
+ 	freeOsDebouncedCount uint64
+ 	freeOsCooldown       time.Duration
+ 	lastFreeOsTime       time.Time
++	pressureWorker       bool
+ 	nowFn                func() time.Time
+ 	screenOffQuietWindow time.Duration
+ 	screenOffMaxDelay    time.Duration
+@@ -252,11 +253,34 @@ func (c *Controller) Start(params StartParams) ActionResult {
+ 	if params.InitialIface == "" {
+ 		params.InitialIface = c.activeInterface
+ 	}
++	// Start owns c.mu. A backend can report a TUN failure or synchronously
++	// close its final flow before returning, including on its error path.
++	// Never let these callbacks wait for the lock held by their own caller.
++	var callbackMu sync.Mutex
++	var published bool
++	var earlyExit string
+ 	params.OnTunFatal = func(fatalErr error) {
+-		c.ReportTunFatal(nextSessionID, fatalErr)
++		callbackMu.Lock()
++		live := published
++		if !live && earlyExit == "" {
++			earlyExit = tunExitCause(fatalErr)
++		}
++		callbackMu.Unlock()
++		if live {
++			c.ReportTunFatal(nextSessionID, fatalErr)
++		}
+ 	}
+ 	params.OnConnectionClosed = func(activeTotal int64) {
+-		c.onConnectionClosed(nextSessionID, activeTotal)
++		if activeTotal != 0 {
++			return
++		}
++		callbackMu.Lock()
++		live := published
++		callbackMu.Unlock()
++		// A successful start already arms its own quiet check below.
++		if live {
++			c.onConnectionClosed(nextSessionID, activeTotal)
++		}
+ 	}
+ 	SetNetworkAvailable(c.networkAvailable)
+ 
+@@ -267,6 +291,31 @@ func (c *Controller) Start(params StartParams) ActionResult {
+ 	} else {
+ 		inst, err = c.backend.Start(params)
+ 	}
++	callbackMu.Lock()
++	cause := earlyExit
++	published = cause == "" && err == nil && inst != nil
++	callbackMu.Unlock()
++
++	// Keep opMu until cleanup is complete. No callback from an unpublished
++	// backend can affect the session that a later attempt starts.
++	if inst != nil && (cause != "" || err != nil) {
++		c.mu.Unlock()
++		_ = inst.Stop()
++		c.mu.Lock()
++	}
++	if cause != "" {
++		c.startFailureCount++
++		c.sessionID = nextSessionID
++		c.lastExitCause = cause
++		c.lastErrorCode = ErrTunIoExited
++		c.lastErrorMessage = "TUN exited during startup: " + cause
++		return ActionResult{
++			SessionID:    nextSessionID,
++			TunFd:        -1,
++			ErrorCode:    c.lastErrorCode,
++			ErrorMessage: c.lastErrorMessage,
++		}
++	}
+ 	if err != nil {
+ 		c.startFailureCount++
+ 		c.lastErrorCode = ErrStartFailed
+diff --git a/core/linkflow-singbox/pkg/engine/idle_retention_test.go b/core/linkflow-singbox/pkg/engine/idle_retention_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..6efa82442658eeab41cbafe86327bf2e8bb32ddc
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/idle_retention_test.go
+@@ -0,0 +1,106 @@
++//go:build go1.25
++
++package engine
++
++import (
++	"testing"
++	"testing/synctest"
++	"time"
++)
++
++func TestIdleAnyTLSDoesNotPinDiscardedLinks(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		f := &fakeAnyTLS{}
++		o := f.outbound()
++		defer o.close()
++		var links [miniAnyTLSMaxIdle]*fakeAnyTLSLink
++		for i := range links {
++			// Supply independent, already used links without a network connection.
++			link := &fakeAnyTLSLink{gone: make(chan struct{})}
++			links[i] = link
++			o.release(link, 0)
++		}
++		// Reuse only the oldest link. The others have already closed.
++		for i := 1; i < len(links); i++ {
++			links[i].abort()
++		}
++		link, _, err := o.take()
++		synctest.Wait()
++		if err != nil || link != links[0] || !link.alive() {
++			t.Fatal("a reusable link was lost")
++		}
++		defer link.abort()
++		o.mu.Lock()
++		defer o.mu.Unlock()
++		if len(o.waiting) != 0 || o.timer != nil {
++			t.Fatal("empty pool still waiting")
++		}
++		held := 0
++		for _, slot := range o.waiting[:cap(o.waiting)] {
++			if slot.miniAnyTLSLink != nil {
++				held++
++			}
++		}
++		if held != 0 {
++			t.Fatalf("idle pool still holds %d links after removal", held)
++		}
++	})
++}
++
++func TestIdleQUICDropsExpiredTimer(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		f := newFakeQUIC()
++		o := f.outbound(t, "203.0.113.1")
++		defer o.close()
++		c, err := o.connect(t.Context(), "udp", "198.51.100.8:443")
++		if err != nil {
++			t.Fatal(err)
++		}
++		_ = c.Close()
++		time.Sleep(miniQUICLinger)
++		synctest.Wait()
++		o.mu.Lock()
++		defer o.mu.Unlock()
++		if len(o.sessions) != 0 || o.current != nil || f.clients()[0].closed.Load() != 1 {
++			t.Fatal("idle session not retired exactly once")
++		}
++		if o.linger != nil {
++			t.Fatal("outbound still holds the expired timer and its session")
++		}
++	})
++}
++
++func TestIdleQUICLateCallbackCannotRetireReusedSession(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		f := newFakeQUIC()
++		o := f.outbound(t, "203.0.113.1")
++		defer o.close()
++		burst := func() {
++			t.Helper()
++			c, err := o.connect(t.Context(), "tcp", "198.51.100.8:443")
++			if err != nil {
++				t.Fatal(err)
++			}
++			_ = c.Close()
++		}
++		burst()
++		o.mu.Lock()
++		session, stale := o.current, o.linger
++		o.mu.Unlock()
++		time.Sleep(miniQUICLinger - time.Millisecond)
++		burst()
++		// Model the first callback acquiring the lock after the second flow ended.
++		o.mu.Lock()
++		o.expireLingerLocked(session, stale)
++		reused := session != nil && o.current == session && o.linger != nil && o.linger != stale
++		o.mu.Unlock()
++		if !reused {
++			t.Fatal("old timer ended a new idle window")
++		}
++		time.Sleep(miniQUICLinger)
++		synctest.Wait()
++		if all := f.clients(); len(all) != 1 || all[0].closed.Load() != 1 {
++			t.Fatal("expected exactly one session and one final close")
++		}
++	})
++}
+diff --git a/core/linkflow-singbox/pkg/engine/memory_pressure.go b/core/linkflow-singbox/pkg/engine/memory_pressure.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..b1937438120b69c70f4f4ba24bc10f4a0ac58339
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/memory_pressure.go
+@@ -0,0 +1,86 @@
++package engine
++
++import (
++	"runtime/debug"
++	"runtime/metrics"
++)
++
++// Only completely unused pages still backed by the OS count. HeapSys also
++// includes live objects and pages the scavenger has already returned.
++const minPressureFreeBytes = 2 << 20
++
++func unusedHeapBytes() uint64 {
++	s := []metrics.Sample{{Name: "/memory/classes/heap/free:bytes"}}
++	metrics.Read(s)
++	if s[0].Value.Kind() != metrics.KindUint64 {
++		return 0
++	}
++	return s[0].Value.Uint64()
++}
++
++// The system callback must not wait on a start, a network reset or GC. Never
++// start a second worker. A skipped event schedules no timer and no retry.
++func (c *Controller) RequestMemoryRelief(id uint64) bool {
++	return c.requestMemoryRelief(id, unusedHeapBytes, debug.FreeOSMemory)
++}
++
++func (c *Controller) pressureEligibleLocked(id uint64) bool {
++	if id == 0 || !c.running || !c.tunChannelAlive || c.sessionID != id || c.instance == nil ||
++		!c.screenOffAllowFree || (c.powerMode != PowerModeScreenOff && c.powerMode != PowerModePowerSave) {
++		return false
++	}
++	// Share the cooldown with the ordinary downward transitions.
++	return c.lastFreeOsTime.IsZero() || c.powerNowLocked().Sub(c.lastFreeOsTime) >= max(c.freeOsCooldown, DefaultFreeOSMemoryCooldown)
++}
++
++func (c *Controller) requestMemoryRelief(id uint64, freeBytes func() uint64, release func()) bool {
++	if !c.mu.TryLock() {
++		return false
++	}
++	if c.pressureWorker || !c.pressureEligibleLocked(id) {
++		c.mu.Unlock()
++		return false
++	}
++	c.pressureWorker = true
++	c.mu.Unlock()
++	go func() {
++		defer func() { c.mu.Lock(); c.pressureWorker = false; c.mu.Unlock() }()
++		// Stats can block. As in Metrics, only pin the identity, not the
++		// lifecycle lock. A stop or handoff must not wait for this sample.
++		if !c.opMu.TryLock() {
++			return
++		}
++		c.mu.Lock()
++		eligible := c.pressureEligibleLocked(id)
++		inst := c.instance
++		c.mu.Unlock()
++		c.opMu.Unlock()
++		if !eligible {
++			return
++		}
++		if freeBytes() < minPressureFreeBytes {
++			return
++		}
++		stats := inst.Stats()
++		if stats.ActiveConnections != 0 || stats.ConnectionLifecycle.ActiveTotal != 0 || !stats.TunChannelAlive {
++			return
++		}
++		// A late sample must not reserve the next session's release budget.
++		if !c.opMu.TryLock() {
++			return
++		}
++		c.mu.Lock()
++		eligible = c.pressureEligibleLocked(id) && inst == c.instance
++		if eligible {
++			c.lastFreeOsTime = c.powerNowLocked()
++			c.forcedFreeOsCount++
++		}
++		c.mu.Unlock()
++		c.opMu.Unlock()
++		// This is process-level reclamation. It never touches session resources.
++		if eligible {
++			release()
++		}
++	}()
++	return true
++}
+diff --git a/core/linkflow-singbox/pkg/engine/memory_pressure_test.go b/core/linkflow-singbox/pkg/engine/memory_pressure_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..621f4820ff9fe5d6997f1c93abfa2eff180b52ca
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/memory_pressure_test.go
+@@ -0,0 +1,177 @@
++package engine
++
++import (
++	"runtime"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++func pressureFixture() (*Controller, *fakeBackend) {
++	b := &fakeBackend{stats: RuntimeTrafficStats{TunChannelAlive: true}}
++	c := NewController(b)
++	c.running, c.tunChannelAlive, c.sessionID, c.instance, c.powerMode = true, true, 31, &fakeInstance{owner: b}, PowerModeScreenOff
++	c.nowFn = func() time.Time { return time.Unix(2000, 0) }
++	return c, b
++}
++func awaitPressure(t *testing.T, c *Controller) {
++	t.Helper()
++	end := time.Now().Add(2 * time.Second)
++	for {
++		c.mu.Lock()
++		running := c.pressureWorker
++		c.mu.Unlock()
++		if !running {
++			return
++		}
++		if time.Now().After(end) {
++			t.Fatal("memory worker did not finish")
++		}
++		runtime.Gosched()
++	}
++}
++func TestPressureMatchesIdleLiveSessionOnly(t *testing.T) {
++	for _, tc := range []string{"active", "lifecycle", "stale", "off", "dead", "stop", "inflight", "normal", "budget", "too small", "retired", "clock reversal", "idle", "save"} {
++		t.Run(tc, func(t *testing.T) {
++			c, b := pressureFixture()
++			n := uint64(minPressureFreeBytes)
++			switch tc {
++			case "active":
++				b.stats.ActiveConnections = 3
++			case "lifecycle":
++				b.stats.ConnectionLifecycle.ActiveTotal = 1
++			case "stale":
++				c.sessionID++
++			case "off":
++				c.screenOffAllowFree = false
++			case "dead":
++				b.stats.TunChannelAlive = false
++			case "stop":
++				c.running = false
++			case "inflight":
++				c.powerMode = PowerModeScreenOffActive
++			case "normal":
++				c.powerMode = PowerModeNormal
++			case "budget":
++				c.lastFreeOsTime = time.Unix(1999, 0)
++			case "clock reversal":
++				c.lastFreeOsTime = time.Unix(2001, 0)
++			case "too small":
++				n--
++			case "save":
++				c.powerMode = PowerModePowerSave
++			}
++			var count atomic.Int32
++			mode := c.powerMode
++			c.requestMemoryRelief(31, func() uint64 {
++				if tc == "retired" {
++					c.mu.Lock()
++					c.running = false
++					c.mu.Unlock()
++				}
++				return n
++			}, func() { count.Add(1) })
++			awaitPressure(t, c)
++			want := int32(0)
++			if tc == "idle" || tc == "save" {
++				want = 1
++			}
++			if count.Load() != want || c.forcedFreeOsCount != uint64(want) || c.powerMode != mode {
++				t.Fatalf("released=%d count=%d power=%s", count.Load(), c.forcedFreeOsCount, c.powerMode)
++			}
++		})
++	}
++}
++func TestPressureCoalescesAndSharesCooldown(t *testing.T) {
++	c, _ := pressureFixture()
++	entered, finish := make(chan struct{}), make(chan struct{})
++	free := func() uint64 { return minPressureFreeBytes }
++	var count atomic.Int32
++	if !c.requestMemoryRelief(31, free, func() { count.Add(1); close(entered); <-finish }) {
++		t.Fatal("not scheduled")
++	}
++	select {
++	case <-entered:
++	case <-time.After(2 * time.Second):
++		t.Fatal("release not reached")
++	}
++	for i := 0; i < 500; i++ {
++		if c.requestMemoryRelief(31, free, func() { count.Add(1) }) {
++			t.Fatal("concurrent worker")
++		}
++	}
++	close(finish)
++	awaitPressure(t, c)
++	if c.requestMemoryRelief(31, free, func() { count.Add(1) }) {
++		t.Fatal("cooldown lost")
++	}
++	c.nowFn = func() time.Time { return time.Unix(2061, 0) }
++	if !c.requestMemoryRelief(31, free, func() { count.Add(1) }) {
++		t.Fatal("cooldown never ended")
++	}
++	awaitPressure(t, c)
++	if count.Load() != 2 {
++		t.Fatal(count.Load())
++	}
++}
++func TestPressureDoesNotBlockDuringStartup(t *testing.T) {
++	c, _ := pressureFixture()
++	c.mu.Lock()
++	if c.RequestMemoryRelief(31) {
++		t.Fatal("busy controller accepted pressure work")
++	}
++	c.mu.Unlock()
++	c.opMu.Lock()
++	defer c.opMu.Unlock()
++	c.requestMemoryRelief(31, func() uint64 { return minPressureFreeBytes }, func() { t.Error("worker must yield to lifecycle") })
++	awaitPressure(t, c)
++	if c.forcedFreeOsCount != 0 {
++		t.Fatal(c.forcedFreeOsCount)
++	}
++}
++
++func TestPressureNeverBlocksStop(t *testing.T) {
++	for _, stage := range []string{"stats", "release"} {
++		t.Run(stage, func(t *testing.T) {
++			c, b := pressureFixture()
++			restorePowerAfter(t)
++			entered, unblock := make(chan struct{}), make(chan struct{})
++			if stage == "stats" {
++				c.instance = &gatedSample{fakeInstance: &fakeInstance{owner: b}, entered: entered, release: unblock}
++			}
++			var releases atomic.Int32
++			if !c.requestMemoryRelief(31, func() uint64 { return minPressureFreeBytes }, func() {
++				releases.Add(1)
++				if stage == "release" {
++					close(entered)
++					<-unblock
++				}
++			}) {
++				t.Fatal("not scheduled")
++			}
++			select {
++			case <-entered:
++			case <-time.After(time.Second):
++				close(unblock)
++				t.Fatal("worker did not reach barrier")
++			}
++			done := make(chan ActionResult, 1)
++			go func() { done <- c.Stop() }()
++			select {
++			case r := <-done:
++				close(unblock)
++				if !r.OK || r.Running {
++					t.Fatal("could not stop")
++				}
++			case <-time.After(time.Second):
++				close(unblock)
++				<-done
++				t.Fatal("Stop blocked by independent memory work")
++			}
++			awaitPressure(t, c)
++			if stage == "stats" && releases.Load() != 0 {
++				t.Fatal("retired sample scheduled a release")
++			}
++		})
++	}
++}
+diff --git a/core/linkflow-singbox/pkg/engine/mini_anytls.go b/core/linkflow-singbox/pkg/engine/mini_anytls.go
+index 9bc64bafb8a013d95f4500a6915089ba2382803a..46ae0bc3eb058e547974df557ee1a78649170571 100644
+--- a/core/linkflow-singbox/pkg/engine/mini_anytls.go
++++ b/core/linkflow-singbox/pkg/engine/mini_anytls.go
+@@ -83,7 +83,8 @@ func (o *miniAnyTLSOutbound) take() (miniAnyTLSLink, uint64, error) {
+ 	var found miniAnyTLSLink
+ 	for now := o.clock(); found == nil && len(o.waiting) > 0; {
+ 		last := o.waiting[len(o.waiting)-1]
+-		o.waiting = o.waiting[:len(o.waiting)-1]
++		// Clear the removed slot too: the pool outlives every TLS session it held.
++		o.waiting = slices.Delete(o.waiting, len(o.waiting)-1, len(o.waiting))
+ 		if !last.expired(now, miniAnyTLSIdle) && last.alive() {
+ 			found = last.miniAnyTLSLink
+ 		} else {
+diff --git a/core/linkflow-singbox/pkg/engine/mini_quic.go b/core/linkflow-singbox/pkg/engine/mini_quic.go
+index 1d4d6a745449e6f148d46e543f5bc29b0d0ce185..2dc2e8c03677cba9f3257d34cd235c15341711b6 100644
+--- a/core/linkflow-singbox/pkg/engine/mini_quic.go
++++ b/core/linkflow-singbox/pkg/engine/mini_quic.go
+@@ -120,6 +120,10 @@ func (o *miniQUICOutbound) acquire() (*miniQUICSession, error) {
+ 	if o.closed {
+ 		return nil, net.ErrClosed
+ 	}
++	if o.linger != nil {
++		o.linger.Stop()
++		o.linger = nil
++	}
+ 	if s := o.current; s != nil && s.path.dead(o.now()) {
+ 		o.retire(s)
+ 	}
+@@ -140,10 +144,6 @@ func (o *miniQUICOutbound) acquire() (*miniQUICSession, error) {
+ 		s.client, o.current = client, s
+ 		o.sessions[s] = struct{}{}
+ 	}
+-	if o.linger != nil {
+-		o.linger.Stop()
+-		o.linger = nil
+-	}
+ 	o.current.flows++
+ 	return o.current, nil
+ }
+@@ -175,13 +175,25 @@ func (o *miniQUICOutbound) release(s *miniQUICSession) {
+ 		o.drop(s)
+ 		return
+ 	}
+-	o.linger = time.AfterFunc(miniQUICLinger, func() {
++	var timer *time.Timer
++	timer = time.AfterFunc(miniQUICLinger, func() {
+ 		o.mu.Lock()
+ 		defer o.mu.Unlock()
+-		if o.current == s && s.flows == 0 {
+-			o.retire(s)
+-		}
++		o.expireLingerLocked(s, timer)
+ 	})
++	o.linger = timer
++}
++
++// A callback already waiting for mu can outlive Stop and a complete reuse of
++// the same session. Only the current timer may end its idle period.
++func (o *miniQUICOutbound) expireLingerLocked(s *miniQUICSession, timer *time.Timer) {
++	if o.linger != timer {
++		return
++	}
++	o.linger = nil // the callback captures the session, even after it fires
++	if o.current == s && s.flows == 0 {
++		o.retire(s)
++	}
+ }
+ 
+ // moved gives up every connection: they belong to a network that is gone. The next flow starts a new one.
+diff --git a/core/linkflow-singbox/pkg/engine/startup_recovery_test.go b/core/linkflow-singbox/pkg/engine/startup_recovery_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..199adc29caf346044692bcbfce45193d122cd1c9
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/startup_recovery_test.go
+@@ -0,0 +1,89 @@
++package engine
++
++import (
++	"errors"
++	"io"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"time"
++)
++
++// A backend may close its last flow synchronously while unwinding a failed
++// start. The TUN pump may also discover a dead descriptor before Start returns.
++type startupCallbackBackend struct {
++	mode  string
++	last  StartParams
++	stops atomic.Int32
++}
++
++func (b *startupCallbackBackend) IsLinked() bool { return true }
++func (b *startupCallbackBackend) Start(params StartParams) (Instance, error) {
++	b.last = params
++	instance := &startupCallbackInstance{fakeInstance: &fakeInstance{owner: &fakeBackend{}}, backend: b, params: params}
++	switch b.mode {
++	case "close":
++		params.OnConnectionClosed(0)
++		return nil, errors.New("synthetic startup error")
++	case "fatal":
++		params.OnTunFatal(syscall.EBADF)
++		params.OnTunFatal(io.EOF)
++	case "partial":
++		return instance, errors.New("synthetic partial start")
++	}
++	return instance, nil
++}
++
++type startupCallbackInstance struct {
++	*fakeInstance
++	backend *startupCallbackBackend
++	params  StartParams
++}
++
++func (i *startupCallbackInstance) Stop() error {
++	i.backend.stops.Add(1)
++	i.params.OnConnectionClosed(0)
++	return nil
++}
++
++func TestStartupCallbacksReleaseAndAllowRecovery(t *testing.T) {
++	for _, mode := range []string{"close", "fatal", "partial"} {
++		t.Run(mode, func(t *testing.T) {
++			restorePowerAfter(t)
++			b := &startupCallbackBackend{mode: mode}
++			c := NewController(b)
++			args := StartParams{TunFd: 83, ConfigJSON: validTestConfig}
++			done := make(chan ActionResult, 1)
++			go func() { done <- c.Start(args) }()
++			var result ActionResult
++			select {
++			case result = <-done:
++			case <-time.After(time.Second):
++				t.Fatal("Start blocked on its own backend callback")
++			}
++			if result.OK || result.Running || result.TunFd != -1 || c.Status().Running {
++				t.Fatal("unusable start was published as running")
++			}
++			m := c.Metrics()
++			if m.StartFailureCount != 1 || m.StartCount != 0 {
++				t.Fatal("failed attempt counted as a successful session")
++			}
++			if mode == "fatal" && (result.ErrorCode != ErrTunIoExited || m.LastExitCause != TunExitDescriptor) {
++				t.Fatal("first startup exit was lost")
++			}
++			if mode != "close" && b.stops.Load() != 1 {
++				t.Fatal("partial backend has not been stopped exactly once")
++			}
++
++			stale := b.last
++			b.mode = ""
++			r := c.Start(args)
++			defer c.Stop()
++			stale.OnConnectionClosed(0)
++			stale.OnTunFatal(io.EOF)
++			if !r.OK || !c.Status().Running || r.SessionID != 2 || c.Metrics().LastExitCause != "" {
++				t.Fatal("failed attempt affected the new session")
++			}
++		})
++	}
++}
+diff --git a/scripts/prepare_anytls.py b/scripts/prepare_anytls.py
+index e083d878d6d59a024466260bd7595ae12b9973ee..3ef46a3d3620975c17f5d084fd22ef5d52e9cd83 100644
+--- a/scripts/prepare_anytls.py
++++ b/scripts/prepare_anytls.py
+@@ -48,8 +48,12 @@ def main():
+     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+         work = Path(tmp) / 'sing-anytls'
+         shutil.copytree(src, work, copy_function=shutil.copyfile)
+-        for d in [work, work / 'session']:
+-            d.chmod(0o700)
++        # copytree preserves read-only directory modes from the module cache.
++        # Keep the private copy removable on the next incremental build.
++        work.chmod(0o700)
++        for d in work.rglob('*'):
++            if not d.is_symlink() and d.is_dir():
++                d.chmod(0o700)
+         subprocess.run(['git', 'apply', '--no-index', '--unidiff-zero', '--whitespace=error', str(PATCH)],
+                        cwd=work, check=True)
+         validate(work, 1)
+diff --git a/tests/stage2/foreground_silent_extension.test.mjs b/tests/stage2/foreground_silent_extension.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..67eace8c410619fb00c56c2a038b9615ecf96021
+--- /dev/null
++++ b/tests/stage2/foreground_silent_extension.test.mjs
+@@ -0,0 +1,238 @@
++// A killed VPN extension cannot post a terminal event. Exercise the live dashboard
++// without a page transition. Time, the platform's VPN result and disk are synthetic.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import { stripTypeScriptTypes } from 'node:module';
++
++const root = new URL('../../app/entry/src/main/ets/', import.meta.url);
++const read = file => readFileSync(new URL(file + '.ets', root), 'utf8');
++const compile = src => stripTypeScriptTypes(src, { mode: 'transform' });
++const moduleUrl = source => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
++const models = moduleUrl(compile(read('common/ProbeModels')));
++const sanitize = moduleUrl(compile(read('common/Sanitizer')));
++const load = file => import(moduleUrl(compile(read(file))
++  .replace(/from ['"](?:\.\.\/common|\.)\/ProbeModels['"]/g, 'from "' + models + '"')
++  .replace(/from ['"]\.\.\/common\/Sanitizer['"]/g, 'from "' + sanitize + '"')));
++const M = await import(models);
++const { VpnStateReconciler } = await load('common/VpnStateReconciler');
++const { ReattachVerificationCoordinator } = await load('core/ReattachVerificationCoordinator');
++const { ConnectionStateMachine } = await load('core/ConnectionStateMachine');
++const { ReconnectPolicy } = await load('core/ReconnectPolicy');
++const { ActiveScopeReceiptTracker } = await load('core/ActiveScopeReceiptTracker');
++
++function controllerClass() {
++  const src = read('core/ConnectionController').split('\n');
++  const methods = [
++    'syncStateFromRuntime', 'maybeRequestMetricsSync', 'beginForegroundReverificationIfStale',
++    'armBoundedReattachVerifierIfNeeded', 'performBoundedReattachRecheck', 'handleReattachVerifyTimeout',
++    'reconcileIntoStateMachine', 'onVisibilityChanged', 'absorbSystemMarkers'
++  ].map(name => {
++    const i = src.findIndex(line => /^  (private|public) /.test(line) && line.includes(' ' + name + '('));
++    const end = src.indexOf('  }', i);
++    assert.ok(i >= 0 && end > i, name);
++    return src.slice(i, end + 1).join('\n');
++  }).join('\n');
++  const deps = { ...M, VpnStateReconciler };
++  return Function(...Object.keys(deps), compile('class Controller {\n' + methods + '\n}') + '\nreturn Controller;')(...Object.values(deps));
++}
++const Controller = controllerClass();
++
++function fixture(t, os = 'NO_VPN') {
++  t.mock.timers.enable({ apis: ['Date'], now: 50000000 });
++  const now = Date.now();
++  const stats = { calls: 0, sends: 0, ends: 0, cleared: 0, kills: 0 };
++  const key = { generation: 12, requestId: 'client_fixture' };
++  const active = { ...key, updatedAtMs: now, phase: 'TUN_PROBE_ACTIVE', connectionStateMirror: 'CONNECTED' };
++  const ui = { ...M.createDefaultUiControlState(), ...active, authorizationGranted: true, desiredAction: 'START' };
++  const ext = { ...M.createDefaultExtensionSnapshot(), ...active, lifecycleState: 'ACTIVE', coreRunning: true,
++    extensionAlive: true, tunFd: 41, dataPlaneAttached: true, appliedTrustedApplications: ['fixture.demo'],
++    appliedSplitCount: 1, appliedScopeSummary: 'fixture', appliedScopeFingerprint: 'fixture' };
++  let check = 'VPN_STILL_ACTIVE';
++  let command = null;
++  const events = [];
++  const bridge = {
++    loadUiControlState: () => ui, loadExtensionSnapshot: () => ({ ...ext }),
++    loadUiRuntimeCommand: () => command, getIoStats: () => null,
++    clearRuntimeSingBoxConfig() { stats.cleared++; }
++  };
++  const service = {
++    getBridge: () => bridge, readEvents: () => events,
++    readSnapshot: () => VpnStateReconciler.reconcile(ui, ext, check),
++    invalidateOsVpnCheckCache() { check = 'UNAVAILABLE'; },
++    async refreshSnapshotWithSystemCheck() {
++      stats.calls++;
++      check = os;
++      return this.readSnapshot();
++    }
++  };
++  const sm = new ConnectionStateMachine();
++  const gen = sm.beginConnecting(key.requestId, 'start', now);
++  assert.ok(sm.confirmConnected(gen, 41, true, true, 'test', now));
++  const policy = new ReconnectPolicy(5, 1500, 60000);
++  policy.onUserStartRequested();
++  policy.onConnectedSucceeded();
++  const noop = () => {};
++  const c = Object.assign(new Controller(), {
++    probeService: service, stateMachine: sm, activeCtrlGeneration: gen,
++    activeExtensionGeneration: key.generation, activeRequestId: key.requestId, sessionStartedAtMs: now,
++    activeStage2Mode: true, sessionEstablishedInCurrentCtrlGen: true, manuallyStoppedOrRevoked: false,
++    uiVisible: true, isScreenActive: true, allowBackgroundRun: true, lastSyncCmdMs: now,
++    reattachVerificationPending: false, lastPowerDecision: { metricsSyncIntervalMs: 6000 },
++    reattachVerifier: new ReattachVerificationCoordinator(), onStatePushHook: null, reconnectPolicy: policy,
++    activeScopeTracker: new ActiveScopeReceiptTracker(), seenSysEventIds: new Set(),
++    telemetry: { updateIoStats: noop, recordMarker: noop, recordAppKilled() { stats.kills++; } },
++    trafficHistoryStore: { endActiveSession() { stats.ends++; } },
++    retryScheduler: { cancel: noop }, connectWatchdog: { cancel: noop }, uiInstanceId: 'ui1',
++    ingestExtensionMetrics: noop, evaluateAndNotifyPowerPolicy: noop, rearmExtensionCommonEvent: noop,
++    pushNotificationUpdate: noop,
++    sendRuntimeCommand(action) {
++      assert.equal(action, 'SYNC_METRICS');
++      command = { action, generation: 12, seq: ++stats.sends, updatedAtMs: Date.now(), uiInstanceId: 'ui1' };
++      return true;
++    }
++  });
++  t.after(() => c.reattachVerifier.dispose());
++  const tick = ms => { t.mock.timers.tick(ms); return c.syncStateFromRuntime(); };
++  assert.equal(tick(0).state, 'CONNECTED');
++  assert.ok(c.activeScopeTracker.getReceipt().active);
++  return { c, tick, ui, ext, stats, events };
++}
++
++// Replay the two observed lifetimes and *delivery* delays. The real failures
++// happened with the screen off. Also model a dashboard left open throughout.
++const traces = [[1232, 3751243], [146, 25788946]];
++for (const [run, delay] of traces) {
++  test('sleep for delayed VPN reclaim after ' + run + 's: no polling or blind relaunch', async t => {
++    const { c, tick, ext, stats, events } = fixture(t);
++    c.onVisibilityChanged(false, null);
++    t.mock.timers.tick(run * 1000);
++    ext.updatedAtMs = Date.now();
++    t.mock.timers.tick(delay);
++    assert.equal(stats.calls, 0);
++    assert.equal(stats.sends, 0);
++    assert.equal(c.reattachVerifier.hasArmedTimer(), false);
++    events.push({ id: 'wake', source: 'system', occurredAtMs: ext.updatedAtMs,
++      receivedAtMs: Date.now(), message: 'APP_KILLED processRole=vpn reason=LowMemoryKill' });
++    c.onVisibilityChanged(true, null);
++    c.beginForegroundReverificationIfStale();
++    tick(0);
++    assert.equal(stats.kills, 1);
++    assert.equal(stats.ends, 0, 'the delayed event alone does not determine liveness');
++    await c.reattachVerifier.triggerImmediateRecheck();
++    assert.equal(c.stateMachine.getState(), 'DISCONNECTED');
++    assert.equal(stats.ends, 1);
++    assert.equal(stats.calls, 1);
++    assert.equal(c.reattachVerifier.hasArmedTimer(), false);
++    assert.equal(c.reconnectPolicy.isUserDesiringConnected(), false);
++  });
++
++  test('foreground cannot trust orphaned ACTIVE after ' + run + 's, event delayed ' + delay + 'ms', async t => {
++    const { c, tick, ext, stats, events } = fixture(t);
++    t.mock.timers.tick(run * 1000);
++    ext.updatedAtMs = Date.now();
++    for (let i = 0; i < 5; i++) tick(6000);
++    assert.equal(c.reattachVerifier.isPending(), true);
++    assert.equal(c.activeScopeTracker.getReceipt().active, false);
++    for (let i = 0; i < 4; i++) tick(100);
++    assert.equal(stats.sends, 5);
++    await c.reattachVerifier.triggerImmediateRecheck();
++    assert.equal(c.stateMachine.getState(), 'DISCONNECTED');
++    assert.equal(c.reconnectPolicy.isUserDesiringConnected(), false);
++    assert.equal(stats.calls, 1);
++    assert.equal(stats.ends, 1);
++    events.push({ id: 'delayed', source: 'system', occurredAtMs: ext.updatedAtMs,
++      receivedAtMs: ext.updatedAtMs + delay, message: 'APP_KILLED processRole=vpn reason=LowMemoryKill' });
++    assert.equal(tick(delay - (Date.now() - ext.updatedAtMs)).state, 'DISCONNECTED');
++    assert.equal(stats.kills, 1);
++    assert.equal(stats.sends, 6);
++    assert.equal(stats.ends, 1);
++  });
++}
++
++test('a fresh same-owner response and OS confirmation restore the receipt without a rebuild', async t => {
++  const { c, tick, ext, stats } = fixture(t, 'VPN_STILL_ACTIVE');
++  tick(6000);
++  tick(24000);
++  assert.equal(c.reattachVerifier.isPending(), true);
++  ext.updatedAtMs = Date.now();
++  await c.reattachVerifier.triggerImmediateRecheck();
++  assert.equal(c.reattachVerificationPending, false);
++  assert.equal(c.activeScopeTracker.getReceipt().active, true);
++  assert.equal(stats.cleared, 0);
++  assert.equal(stats.ends, 0);
++});
++
++test('empty traffic and timely receipts never ask the system for extra checks', t => {
++  const { c, tick, ext, stats } = fixture(t);
++  for (let i = 0; i < 100; i++) {
++    tick(6000);
++    ext.updatedAtMs = Date.now();
++  }
++  assert.equal(c.reattachVerifier.isPending(), false);
++  assert.equal(stats.calls, 0);
++  assert.equal(stats.sends, 100);
++});
++
++test('no checks on static time alone, paused sync policy, background or screen off', t => {
++  const { c, tick, stats } = fixture(t);
++  tick(60000);
++  assert.equal(c.reattachVerifier.isPending(), false);
++  c.lastPowerDecision.metricsSyncIntervalMs = 0;
++  tick(60000);
++  c.lastPowerDecision.metricsSyncIntervalMs = 6000;
++  c.isScreenActive = false;
++  tick(60000);
++  c.uiVisible = false;
++  c.isScreenActive = true;
++  tick(60000);
++  assert.equal(c.reattachVerifier.isPending(), false);
++  assert.equal(stats.sends, 1);
++  assert.equal(stats.calls, 0);
++});
++
++
++test('a fresh command from a different UI is not evidence of a missing response', t => {
++  const { c, tick, stats } = fixture(t);
++  tick(6000);
++  c.uiInstanceId = 'next_ui';
++  tick(24000);
++  assert.equal(c.reattachVerifier.isPending(), false);
++  assert.equal(stats.calls, 0);
++});
++
++test('no extra ownership check during a TUN rebuild, manual stop or authority loss', t => {
++  const { c, tick, ext, stats } = fixture(t);
++  tick(6000);
++  ext.rebuildMarker = { operationId: 1, generation: ext.generation, startedAtMs: Date.now(),
++    deadlineAtMs: Date.now() + 45000 };
++  tick(24000);
++  assert.equal(c.reattachVerifier.isPending(), false);
++  delete ext.rebuildMarker;
++  c.manuallyStoppedOrRevoked = true;
++  tick(6000);
++  assert.equal(c.reattachVerifier.isPending(), false);
++  assert.equal(stats.calls, 0);
++});
++
++test('late notification from the previous generation cannot invalidate a live connection', t => {
++  const { c, tick, events, stats } = fixture(t);
++  events.push({ id: 'late', source: 'system', occurredAtMs: Date.now() - traces[1][1],
++    receivedAtMs: Date.now(), message: 'APP_KILLED processRole=vpn reason=LowMemoryKill' });
++  assert.equal(tick(10).state, 'CONNECTED');
++  assert.equal(c.activeScopeTracker.getReceipt().active, true);
++  assert.equal(stats.kills, 1);
++  assert.equal(stats.sends, 0);
++  assert.equal(stats.calls, 0);
++});
++
++test('a snapshot refreshed between the dashboard read and the challenge wins', t => {
++  const { c, tick, ext, stats } = fixture(t);
++  tick(6000);
++  t.mock.timers.tick(24000);
++  const stale = { ...ext };
++  ext.updatedAtMs = Date.now();
++  c.maybeRequestMetricsSync(Date.now(), stale);
++  assert.equal(c.reattachVerifier.isPending(), false);
++  assert.equal(stats.calls, 0);
++});
+diff --git a/tests/stage2/night19_batch2_routing_power_and_daily_audit.test.mjs b/tests/stage2/night19_batch2_routing_power_and_daily_audit.test.mjs
+index c8effb19a1b554073c7908fc5f55989cb2703a1f..eb94fdda197bdfaa82b09bb70852838924c125f4 100644
+--- a/tests/stage2/night19_batch2_routing_power_and_daily_audit.test.mjs
++++ b/tests/stage2/night19_batch2_routing_power_and_daily_audit.test.mjs
+@@ -806,7 +806,8 @@ const NativeCoreAdapter = {
+   stopCore: () => { hooks.onStopCore(); return { ok: true, detail: 'stopped', errorCode: '' }; }
+ };
+ const clearTimeout = (id) => hooks.onClearTimeout(id);
+-${extJs}`,
++${extJs}
++const LinkFlowVpnExtensionAbility = ExtCleanupHarness;`,
+       'utf8'
+     );
+     const extMod = await import(pathToFileURL(extModPath).href);
+@@ -818,6 +819,7 @@ ${extJs}`,
+     extMod.hooks.onClearTimeout = () => { clearedTimers += 1; };
+ 
+     const ext = new extMod.ExtCleanupHarness();
++    extMod.ExtCleanupHarness.liveInstance = ext;
+     ext.activeRequest = { generation: 7, requestId: 'req_7', singBoxConfigPath: '' };
+     ext.activeGeneration = 7;
+     ext.activeRequestId = 'req_7';
+@@ -849,6 +851,7 @@ ${extJs}`,
+     ext.registerPowerAndThermalObservers();
+     ext.onDestroy();
+     ext.onDestroy(); // Repeated stop MUST be completely idempotent!
++    assert.equal(extMod.ExtCleanupHarness.liveInstance, null, 'teardown releases its process owner');
+ 
+     // Now the late createSubscriber callback fires after onDestroy -> MUST NOT subscribe or leak!
+     assert.ok(typeof pendingPowerCb === 'function');
+diff --git a/tests/stage2/night19_r1_cross_module_races.test.mjs b/tests/stage2/night19_r1_cross_module_races.test.mjs
+index 06c790c89fbb76454acbc12603df30219939f406..c50bc0b71659ce6b7b5982cd612932cf2e28c2ef 100644
+--- a/tests/stage2/night19_r1_cross_module_races.test.mjs
++++ b/tests/stage2/night19_r1_cross_module_races.test.mjs
+@@ -1186,7 +1186,8 @@ const NativeCoreAdapter = {
+   startCore: (...a) => env.startCoreFn(...a),
+   stopCore: () => env.stopCoreFn()
+ };
+-${extJs}`,
++${extJs}
++const LinkFlowVpnExtensionAbility = RealExtConnHarness;`,
+       'utf8'
+     );
+     const mod = await import(pathToFileURL(p).href);
+diff --git a/tests/stage2/night19_r2_rework_acceptance.test.mjs b/tests/stage2/night19_r2_rework_acceptance.test.mjs
+index 2e9502ff662f512fa1848fece16265565917ae92..14da1ef88c98456fdcc0b56877bdf020deb0490f 100644
+--- a/tests/stage2/night19_r2_rework_acceptance.test.mjs
++++ b/tests/stage2/night19_r2_rework_acceptance.test.mjs
+@@ -1909,7 +1909,8 @@ const NativeCoreAdapter = {
+   startCore: (...a) => env.startCoreFn(...a),
+   stopCore: () => env.stopCoreFn()
+ };
+-${extJs}`,
++${extJs}
++const LinkFlowVpnExtensionAbility = RealExtR2EHarness;`,
+       'utf8'
+     );
+     return await import(pathToFileURL(pExt).href);
+diff --git a/tests/stage2/vpn_pressure.test.mjs b/tests/stage2/vpn_pressure.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec45d29e8c650747c52c22bc7cc9b1c10f438031
+--- /dev/null
++++ b/tests/stage2/vpn_pressure.test.mjs
+@@ -0,0 +1,77 @@
++// Replay system pressure notifications on the real extension without a device or network.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import { stripTypeScriptTypes } from 'node:module';
++import {createContext, runInContext} from 'node:vm';
++const src=readFileSync(new URL('../../app/entry/src/main/ets/vpn/LinkFlowVpnExtensionAbility.ets',import.meta.url),'utf8');
++const code=stripTypeScriptTypes(src).replace(/^import\s+[^;]+;/gm,'').replace(/^export\s+(?:default\s+)?/gm,'');
++const MemoryLevel={MEMORY_LEVEL_MODERATE:0,MEMORY_LEVEL_LOW:1,MEMORY_LEVEL_CRITICAL:2,MEMORY_LEVEL_UI_HIDDEN:3,
++  MEMORY_LEVEL_BACKGROUND_MODERATE:4,MEMORY_LEVEL_BACKGROUND_LOW:5,MEMORY_LEVEL_BACKGROUND_CRITICAL:6};
++function simulate(){
++ const calls=[],callbacks=[],off=[];
++ let now=100000;
++ const app={on(event,cb){assert.equal(event,'environment');callbacks.push(cb);return callbacks.length-1;},
++  off(event,id){assert.equal(event,'environment');off.push(id);return Promise.resolve();}};
++ const fail=()=>assert.fail('no polling or lifecycle changes during pressure');
++ const scope=createContext({VpnExtensionAbility:class{},SplitTunnelMode:{ALL_APPS:'ALL_APPS'},Date:{now:()=>now},
++  NetworkEventCoalescer:class{},NetworkLossHistory:class{},AbilityConstant:{MemoryLevel},
++  NativeCoreAdapter:{requestMemoryRelief:id=>{calls.push(id);return true;},stopCore:fail,startCore:fail},
++  setTimeout:fail,setInterval:fail,PrivacyConsent:{isCurrent:()=>true},thermal:{registerThermalLevelCallback(){},unregisterThermalLevelCallback(){}},
++  commonEventManager:{Support:{},createSubscriber(){}}});
++ const Ext=runInContext(code+'\nLinkFlowVpnExtensionAbility',scope);
++ const ext=Object.assign(new Ext(),{activeGeneration:42,expectedCoreSessionId:9,coreRunning:true,lastScreenActive:false,
++  context:{getApplicationContext:()=>app},allowFreeOsMemoryOnDrop:true,activeRequest:{generation:42},
++  recordEvent:()=>{},lastAppliedPowerBaseMb:32,recoveryIntentMatches:()=>true});
++ Ext.liveInstance=ext;
++ return {ext,Ext,app,calls,callbacks,off,tick:ms=>now+=ms};
++}
++test('VPN listens for real low levels only and does not poll or repeatedly wake the core',()=>{
++ const {ext,callbacks,calls,tick}=simulate();
++ ext.registerPowerAndThermalObservers();
++ assert.equal(callbacks.length,1);
++ callbacks[0].onConfigurationUpdated({});
++ for(const n of [0,3,4,100,-1])callbacks[0].onMemoryLevel(n);
++ assert.deepEqual(calls,[]);
++ for(let i=0;i<500;i++)callbacks[0].onMemoryLevel([1,2,5,6][i%4]);
++ assert.deepEqual(calls,[9]);
++ for(const n of [1,2,5,6]){tick(60001);callbacks[0].onMemoryLevel(n);}
++ assert.deepEqual(calls,[9,9,9,9,9]);
++});
++test('registration ID zero, late callback, re-registration, asynchronous unsubscribe failure',async()=>{
++ const {ext,callbacks,calls,off,app}=simulate();
++ ext.registerPowerAndThermalObservers();
++ ext.registerPowerAndThermalObservers();
++ assert.deepEqual(off,[0]);
++ callbacks[0].onMemoryLevel(6);
++ assert.deepEqual(calls,[]);
++ callbacks[1].onMemoryLevel(5);
++ assert.deepEqual(calls,[9]);
++ app.off=()=>Promise.reject(new Error('OS closed the observer'));
++ ext.unregisterPowerAndThermalObservers();
++ ext.unregisterPowerAndThermalObservers();
++ await Promise.resolve();
++ callbacks[1].onMemoryLevel(2);
++ assert.deepEqual(calls,[9]);
++});
++test('no action on foreground, stopped, replaced or rebuilding sessions, nofree or failed start',()=>{
++ for(const change of [{destroying:true},{lastScreenActive:true},{activeGeneration:43},{coreRunning:false},
++   {allowFreeOsMemoryOnDrop:false},{expectedCoreSessionId:0},{rebuildingTunnel:true},{lastAppliedPowerBaseMb:0}]){
++  const {ext,callbacks,calls}=simulate();
++  ext.registerPowerAndThermalObservers(); Object.assign(ext,change);
++  callbacks[0].onMemoryLevel(6);assert.deepEqual(calls,[],JSON.stringify(change));
++ }
++ const {ext,callbacks,calls,Ext}=simulate();
++ ext.registerPowerAndThermalObservers();Ext.liveInstance=null;callbacks[0].onMemoryLevel(1);
++ assert.deepEqual(calls,[]);
++});
++test('environment registration failure and synchronous off failure do not stop VPN, failed off invalidates observer',()=>{
++ const {ext,app,callbacks,calls}=simulate();
++ const register=app.on;
++ app.on=()=>{throw Error('unsupported')};
++ ext.registerPowerAndThermalObservers();
++ app.on=register;ext.registerPowerAndThermalObservers();
++ app.off=()=>{throw Error('already closed')};
++ ext.unregisterPowerAndThermalObservers();callbacks[0].onMemoryLevel(2);
++ assert.deepEqual(calls,[]);
++});

@@ -48,8 +48,12 @@ def main():
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         work = Path(tmp) / 'sing-anytls'
         shutil.copytree(src, work, copy_function=shutil.copyfile)
-        for d in [work, work / 'session']:
-            d.chmod(0o700)
+        # copytree preserves read-only directory modes from the module cache.
+        # Keep the private copy removable on the next incremental build.
+        work.chmod(0o700)
+        for d in work.rglob('*'):
+            if not d.is_symlink() and d.is_dir():
+                d.chmod(0o700)
         subprocess.run(['git', 'apply', '--no-index', '--unidiff-zero', '--whitespace=error', str(PATCH)],
                        cwd=work, check=True)
         validate(work, 1)

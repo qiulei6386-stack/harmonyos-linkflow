@@ -213,6 +213,14 @@ export class NativeCoreAdapter {
     }
   }
 
+  public static requestMemoryRelief(sessionId: number): boolean {
+    try {
+      return linkflowNapi.requestMemoryRelief(sessionId);
+    } catch (_err) {
+      return false;
+    }
+  }
+
   public static updatePowerMode(powerMode: string): NativeCoreActionResult {
     try {
       const raw: string = linkflowNapi.updatePowerMode(powerMode);

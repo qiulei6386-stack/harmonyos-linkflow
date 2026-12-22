@@ -1,5 +1,5 @@
 import { vpnExtension, VpnExtensionAbility, connection } from '@kit.NetworkKit';
-import { Want } from '@kit.AbilityKit';
+import { AbilityConstant, Configuration, EnvironmentCallback, Want } from '@kit.AbilityKit';
 import { BusinessError, commonEventManager, power, thermal } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import type { WatchEvent } from '@kit.CoreFileKit';
@@ -105,6 +105,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private commandWatcherSeq: number = 0;
   private powerEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
   private powerSubSeq: number = 0;
+  private pressureListenerId: number = -1;
+  private lastPressureAtMs: number = -1;
   private thermalCallbackRegistered: boolean = false;
   private thermalCallback: ((level: thermal.ThermalLevel) => void) | null = null;
   private bridge: ProbeBridge | null = null;
@@ -371,6 +373,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
     const now: number = Date.now();
     this.destroying = true;
+    if (LinkFlowVpnExtensionAbility.liveInstance === this) {
+      LinkFlowVpnExtensionAbility.liveInstance = null;
+    }
     // The final snapshot is written after native shutdown. Record that
     // destruction began even if execution never gets that far.
     try {
@@ -3131,6 +3136,38 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private registerPowerAndThermalObservers(): void {
     this.unregisterPowerAndThermalObservers();
     const mySubSeq: number = ++this.powerSubSeq;
+    // The UI runs in a different process. Listen here for this extension's own lifetime.
+    const pressureGen: number = this.activeGeneration;
+    try {
+      const callback: EnvironmentCallback = {
+        onConfigurationUpdated: (_config: Configuration): void => {},
+        onMemoryLevel: (level: AbilityConstant.MemoryLevel): void => {
+          if (mySubSeq !== this.powerSubSeq || pressureGen !== this.activeGeneration ||
+              LinkFlowVpnExtensionAbility.liveInstance !== this || this.destroying ||
+              this.rebuildingTunnel || !this.coreRunning || this.lastScreenActive ||
+              !this.allowFreeOsMemoryOnDrop || this.lastAppliedPowerBaseMb <= 0 || this.expectedCoreSessionId <= 0) {
+            return;
+          }
+          if (level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_LOW &&
+              level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_CRITICAL &&
+              level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_LOW &&
+              level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_CRITICAL) {
+            return;
+          }
+          const now: number = Date.now();
+          if (this.lastPressureAtMs >= 0 && now >= this.lastPressureAtMs && now - this.lastPressureAtMs < 60000) {
+            return;
+          }
+          this.lastPressureAtMs = now;
+          // No timers, file reads or snapshot writes on the warning path. The core rechecks
+          // the session, active flows, available pages and its shared release budget.
+          NativeCoreAdapter.requestMemoryRelief(this.expectedCoreSessionId);
+        }
+      };
+      this.pressureListenerId = this.context.getApplicationContext().on('environment', callback);
+    } catch (_err) {
+      this.pressureListenerId = -1;
+    }
     try {
       const subInfo: commonEventManager.CommonEventSubscribeInfo = {
         events: [
@@ -3206,6 +3243,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
 
   private unregisterPowerAndThermalObservers(): void {
     this.powerSubSeq += 1;
+    const pressureId: number = this.pressureListenerId;
+    this.pressureListenerId = -1;
+    if (pressureId >= 0) {
+      try {
+        this.context.getApplicationContext().off('environment', pressureId).catch((_err: BusinessError) => {});
+      } catch (_err) {
+        // Any late callback is already invalidated by the observer sequence.
+      }
+    }
     this.lastPowerEventSampleAtMs = -1;
     this.thermalEventAtMs = -1;
     if (this.powerEventSubscriber !== null) {
