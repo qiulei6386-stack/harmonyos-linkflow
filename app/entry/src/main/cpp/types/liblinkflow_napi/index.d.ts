@@ -13,3 +13,4 @@ export const notifyNetworkChange: (netType: string, netId: number, available: bo
 export const updatePowerMode: (powerMode: string) => string;
 export const getCoreStatus: () => string;
 export const getCoreMetrics: () => string;
+export const setCoreExitListener: (listener: ((sessionId: number) => void) | null) => boolean;

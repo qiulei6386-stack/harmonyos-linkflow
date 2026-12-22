@@ -41,7 +41,7 @@ func TestMiniRequeryRejectsInconsistentExit(t *testing.T) {
 						t.Fatalf("wrong recorded route for %q: %+v", tc.name, got)
 					}
 				}
-				if stats := e.Stats(); stats.Active != 0 || stats.Pending != 0 {
+				if stats := e.Stats(); stats.Active != stats.SharedDNS || stats.SharedDNS > 1 || stats.Pending != 0 {
 					t.Fatal("connections not released")
 				}
 			}

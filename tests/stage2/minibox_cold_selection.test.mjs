@@ -365,7 +365,7 @@ describe('mini-box selection before port tests and plain prompts', () => {
       exit_limit: { 'zh-Hans': '请改用已指定给服务的节点', 'zh-Hant': '請改用已指定給服務的節點', en: 'Use a node already assigned to a service' },
       too_many_exits: { 'zh-Hans': '请减少为不同服务指定的节点', 'zh-Hant': '請減少為不同服務指定的節點', en: 'Assign fewer different nodes to services' },
       assigned_missing: { 'zh-Hans': '重新选择节点', 'zh-Hant': '重新選擇節點', en: 'Choose another node for that service' },
-      node: { 'zh-Hans': 'Trojan 或 VLESS REALITY', 'zh-Hant': 'Trojan 或 VLESS REALITY', en: 'Trojan or VLESS REALITY' }
+      node: { 'zh-Hans': 'Shadowsocks、VMess、Hysteria2、TUIC 或 AnyTLS', 'zh-Hant': 'Shadowsocks、VMess、Hysteria2、TUIC 或 AnyTLS', en: 'Shadowsocks, VMess, Hysteria2, TUIC or AnyTLS' }
     };
     const banned = [/N\d\d/, /198\.51\.100\./, /example\.test/, /synthetic/, /proxy_node_/, /:\s*any\b/, /\bas\s+any\b/,
       /:\s*unknown\b/, /\bas\s+unknown\b/];

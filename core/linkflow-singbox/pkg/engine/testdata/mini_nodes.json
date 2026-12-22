@@ -1,0 +1,1658 @@
+{
+ "document": {
+  "linkflow_core": "mini-box",
+  "policy": "global_proxy",
+  "dns_ip": "1.1.1.1",
+  "local_dns_ip": "223.5.5.5",
+  "bypass_private": true,
+  "inbounds": [
+   {
+    "type": "tun",
+    "mtu": 1400,
+    "address": [
+     "10.88.0.2/24"
+    ]
+   }
+  ]
+ },
+ "cases": [
+  {
+   "name": "trojan by address",
+   "verdict": "runs",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "trojan by name",
+   "verdict": "runs",
+   "node": {
+    "protocol": "trojan",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "trojan by name, no server name of its own",
+   "verdict": "runs",
+   "node": {
+    "protocol": "trojan",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "node.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "trojan by an upper-case name",
+   "verdict": "runs",
+   "node": {
+    "protocol": "trojan",
+    "server": "Node.Example.TEST",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "trojan by a name with digits",
+   "verdict": "runs",
+   "node": {
+    "protocol": "trojan",
+    "server": "1.node-2.example.t3st",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "vless by name",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vless",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "reality.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "flow": "xtls-rprx-vision",
+    "reality_public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "reality_short_id": "0123456789abcdef",
+    "utls_fingerprint": "chrome"
+   }
+  },
+  {
+   "name": "vless raw by name",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vless",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "reality.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "flow": "",
+    "reality_public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "reality_short_id": "0123456789abcdef",
+    "utls_fingerprint": "chrome"
+   }
+  },
+  {
+   "name": "shadowsocks aes-128-gcm",
+   "verdict": "runs",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "aes-128-gcm",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "shadowsocks aes-192-gcm",
+   "verdict": "runs",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "aes-192-gcm",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "shadowsocks aes-256-gcm by name",
+   "verdict": "runs",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "node.example.test",
+    "server_port": 8388,
+    "method": "aes-256-gcm",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "shadowsocks chacha20",
+   "verdict": "runs",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "chacha20-ietf-poly1305",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "shadowsocks xchacha20",
+   "verdict": "runs",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "xchacha20-ietf-poly1305",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "shadowsocks password with a colon and non-ASCII letters",
+   "verdict": "runs",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "aes-256-gcm",
+    "password": "pä:ss 词"
+   }
+  },
+  {
+   "name": "shadowsocks with a leftover server name",
+   "verdict": "runs",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "aes-256-gcm",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "shadowsocks 2022 aes-128",
+   "verdict": "runs",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "2022-blake3-aes-128-gcm",
+    "password": "AAECAwQFBgcICQoLDA0ODw=="
+   }
+  },
+  {
+   "name": "shadowsocks 2022 aes-128, relay and user key",
+   "verdict": "runs",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "2022-blake3-aes-128-gcm",
+    "password": "AAECAwQFBgcICQoLDA0ODw==:AAECAwQFBgcICQoLDA0ODw=="
+   }
+  },
+  {
+   "name": "shadowsocks 2022 aes-256",
+   "verdict": "runs",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "2022-blake3-aes-256-gcm",
+    "password": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+   }
+  },
+  {
+   "name": "shadowsocks 2022 chacha20",
+   "verdict": "runs",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "2022-blake3-chacha20-poly1305",
+    "password": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+   }
+  },
+  {
+   "name": "vmess, cipher left empty",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto"
+   }
+  },
+  {
+   "name": "vmess auto by name",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vmess",
+    "server": "node.example.test",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto"
+   }
+  },
+  {
+   "name": "vmess aes-128-gcm",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "aes-128-gcm"
+   }
+  },
+  {
+   "name": "vmess chacha20-poly1305",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "chacha20-poly1305"
+   }
+  },
+  {
+   "name": "vmess with a leftover server name, TLS off",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto"
+   }
+  },
+  {
+   "name": "vmess tls",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "server_name": "tls.example.test"
+   }
+  },
+  {
+   "name": "vmess tls by name, no server name of its own",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vmess",
+    "server": "node.example.test",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "server_name": "node.example.test"
+   }
+  },
+  {
+   "name": "vmess tls, cipher none",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "none",
+    "tls": true,
+    "server_name": "tls.example.test"
+   }
+  },
+  {
+   "name": "vmess tls, cipher zero",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "zero",
+    "tls": true,
+    "server_name": "tls.example.test"
+   }
+  },
+  {
+   "name": "hysteria2",
+   "verdict": "runs",
+   "node": {
+    "protocol": "hysteria2",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "hysteria2 by name, no server name of its own",
+   "verdict": "runs",
+   "node": {
+    "protocol": "hysteria2",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "node.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "hysteria2 salamander with bandwidth",
+   "verdict": "runs",
+   "node": {
+    "protocol": "hysteria2",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "obfs_password": "synthetic obfs",
+    "up_mbps": 50,
+    "down_mbps": 300
+   }
+  },
+  {
+   "name": "hysteria2 with empty options",
+   "verdict": "runs",
+   "node": {
+    "protocol": "hysteria2",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "tuic",
+   "verdict": "runs",
+   "node": {
+    "protocol": "tuic",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "password": "synthetic-tuic",
+    "alpn": "h3",
+    "congestion_control": "bbr",
+    "udp_relay_mode": "native"
+   }
+  },
+  {
+   "name": "tuic by name, options left empty",
+   "verdict": "runs",
+   "node": {
+    "protocol": "tuic",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "node.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "alpn": "h3",
+    "congestion_control": "bbr",
+    "udp_relay_mode": "native"
+   }
+  },
+  {
+   "name": "tuic cubic over streams",
+   "verdict": "runs",
+   "node": {
+    "protocol": "tuic",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "password": "synthetic-tuic",
+    "alpn": "h3,spdy/3.1",
+    "congestion_control": "cubic",
+    "udp_relay_mode": "quic"
+   }
+  },
+  {
+   "name": "tuic new_reno with 0-RTT allowed",
+   "verdict": "runs",
+   "node": {
+    "protocol": "tuic",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "password": "synthetic-tuic",
+    "alpn": "h3",
+    "congestion_control": "new_reno",
+    "udp_relay_mode": "native"
+   }
+  },
+  {
+   "name": "anytls",
+   "verdict": "runs",
+   "node": {
+    "protocol": "anytls",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "anytls by name, no server name of its own",
+   "verdict": "runs",
+   "node": {
+    "protocol": "anytls",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "node.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "anytls as subscriptions write it",
+   "verdict": "runs",
+   "node": {
+    "protocol": "anytls",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "utls_fingerprint": "chrome",
+    "alpn": "h2,http/1.1"
+   }
+  },
+  {
+   "name": "anytls with a firefox fingerprint",
+   "verdict": "runs",
+   "node": {
+    "protocol": "anytls",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "utls_fingerprint": "firefox"
+   }
+  },
+  {
+   "name": "anytls with an ALPN list only",
+   "verdict": "runs",
+   "node": {
+    "protocol": "anytls",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "alpn": "h2"
+   }
+  },
+  {
+   "name": "trojan with a browser fingerprint",
+   "verdict": "runs",
+   "node": {
+    "protocol": "trojan",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "utls_fingerprint": "chrome"
+   }
+  },
+  {
+   "name": "trojan as subscriptions write it",
+   "verdict": "runs",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "utls_fingerprint": "firefox",
+    "alpn": "h2,http/1.1"
+   }
+  },
+  {
+   "name": "trojan with an ALPN list only",
+   "verdict": "runs",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "alpn": "http/1.1"
+   }
+  },
+  {
+   "name": "trojan over ws",
+   "verdict": "runs",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "ws_path": "/"
+   }
+  },
+  {
+   "name": "trojan over ws, everything set",
+   "verdict": "runs",
+   "node": {
+    "protocol": "trojan",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "node.example.test",
+    "password": "synthetic-password",
+    "utls_fingerprint": "chrome",
+    "ws_path": "/a%20b/ws",
+    "ws_host": "front.example.test",
+    "ws_early_data": 2048,
+    "ws_early_data_header": "X-Early"
+   }
+  },
+  {
+   "name": "trojan over ws, path without a slash",
+   "verdict": "runs",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "ws_path": "/ws"
+   }
+  },
+  {
+   "name": "vmess with an ALPN override",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "server_name": "tls.example.test",
+    "alpn": "h2"
+   }
+  },
+  {
+   "name": "vmess with a browser fingerprint",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "server_name": "tls.example.test",
+    "utls_fingerprint": "chrome"
+   }
+  },
+  {
+   "name": "vmess over ws",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "ws_path": "/",
+    "ws_host": "front.example.test:8080"
+   }
+  },
+  {
+   "name": "vmess over ws with early data",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vmess",
+    "server": "node.example.test",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "ws_path": "/ws?a=b",
+    "ws_early_data": 2560,
+    "ws_early_data_header": "Sec-WebSocket-Protocol"
+   }
+  },
+  {
+   "name": "vmess over ws, leftovers of TLS",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "ws_path": "/"
+   }
+  },
+  {
+   "name": "vmess over ws and tls",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "none",
+    "tls": true,
+    "server_name": "tls.example.test",
+    "utls_fingerprint": "safari",
+    "ws_path": "/ws",
+    "ws_host": "front.example.test"
+   }
+  },
+  {
+   "name": "server with one label",
+   "verdict": "refused",
+   "node": {
+    "protocol": "trojan",
+    "server": "localhost",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "server with a numeric last label",
+   "verdict": "refused",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.300",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "server with a trailing dot",
+   "verdict": "refused",
+   "node": {
+    "protocol": "trojan",
+    "server": "node.example.test.",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "server with an underscore",
+   "verdict": "refused",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "my_node.example.test",
+    "server_port": 8388,
+    "method": "aes-256-gcm",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "server in another script",
+   "verdict": "refused",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "节点.example.test",
+    "server_port": 8388,
+    "method": "aes-256-gcm",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "port 0",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 0,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto"
+   }
+  },
+  {
+   "name": "trojan by address without a server name",
+   "verdict": "refused",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "vless by name with an address as server name",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "203.0.113.7",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "flow": "xtls-rprx-vision",
+    "reality_public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "reality_short_id": "0123456789abcdef",
+    "utls_fingerprint": "chrome"
+   }
+  },
+  {
+   "name": "shadowsocks without a cipher",
+   "verdict": "refused",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "shadowsocks none",
+   "verdict": "refused",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "none",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "shadowsocks stream cipher",
+   "verdict": "refused",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "aes-256-cfb",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "shadowsocks cipher in upper case",
+   "verdict": "refused",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "AES-256-GCM",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "shadowsocks without a password",
+   "verdict": "refused",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "aes-256-gcm",
+    "password": ""
+   }
+  },
+  {
+   "name": "shadowsocks 2022 with a password",
+   "verdict": "refused",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "2022-blake3-aes-128-gcm",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "shadowsocks 2022 with a key of the wrong size",
+   "verdict": "refused",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "2022-blake3-aes-256-gcm",
+    "password": "AAECAwQFBgcICQoLDA0ODw=="
+   }
+  },
+  {
+   "name": "shadowsocks 2022 chacha20 with two keys",
+   "verdict": "refused",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "2022-blake3-chacha20-poly1305",
+    "password": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+   }
+  },
+  {
+   "name": "shadowsocks 2022 with nine keys",
+   "verdict": "refused",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "2022-blake3-aes-128-gcm",
+    "password": "AAECAwQFBgcICQoLDA0ODw==:AAECAwQFBgcICQoLDA0ODw==:AAECAwQFBgcICQoLDA0ODw==:AAECAwQFBgcICQoLDA0ODw==:AAECAwQFBgcICQoLDA0ODw==:AAECAwQFBgcICQoLDA0ODw==:AAECAwQFBgcICQoLDA0ODw==:AAECAwQFBgcICQoLDA0ODw==:AAECAwQFBgcICQoLDA0ODw=="
+   }
+  },
+  {
+   "name": "vmess with a name for a UUID",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "user",
+    "security": "auto"
+   }
+  },
+  {
+   "name": "vmess with the nil UUID",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "00000000-0000-0000-0000-000000000000",
+    "security": "auto"
+   }
+  },
+  {
+   "name": "vmess none without TLS",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "none"
+   }
+  },
+  {
+   "name": "vmess zero without TLS",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "zero"
+   }
+  },
+  {
+   "name": "vmess legacy cipher",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "aes-128-cfb",
+    "tls": true,
+    "server_name": "tls.example.test"
+   }
+  },
+  {
+   "name": "vmess tls by address without a server name",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "server_name": ""
+   }
+  },
+  {
+   "name": "vmess tls with an address as server name",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "server_name": "203.0.113.7"
+   }
+  },
+  {
+   "name": "hysteria2 by address without a server name",
+   "verdict": "refused",
+   "node": {
+    "protocol": "hysteria2",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "hysteria2 with an address as server name",
+   "verdict": "refused",
+   "node": {
+    "protocol": "hysteria2",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "203.0.113.7",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "hysteria2 with an impossible bandwidth",
+   "verdict": "refused",
+   "node": {
+    "protocol": "hysteria2",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "up_mbps": 200000
+   }
+  },
+  {
+   "name": "hysteria2 with a fraction of bandwidth",
+   "verdict": "refused",
+   "node": {
+    "protocol": "hysteria2",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "down_mbps": 1.5
+   }
+  },
+  {
+   "name": "tuic with a name for a UUID",
+   "verdict": "refused",
+   "node": {
+    "protocol": "tuic",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "user",
+    "password": "synthetic-tuic",
+    "alpn": "h3",
+    "congestion_control": "bbr",
+    "udp_relay_mode": "native"
+   }
+  },
+  {
+   "name": "tuic with the nil UUID",
+   "verdict": "refused",
+   "node": {
+    "protocol": "tuic",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "00000000-0000-0000-0000-000000000000",
+    "password": "synthetic-tuic",
+    "alpn": "h3",
+    "congestion_control": "bbr",
+    "udp_relay_mode": "native"
+   }
+  },
+  {
+   "name": "tuic by address without a server name",
+   "verdict": "refused",
+   "node": {
+    "protocol": "tuic",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "password": "synthetic-tuic",
+    "alpn": "h3",
+    "congestion_control": "bbr",
+    "udp_relay_mode": "native"
+   }
+  },
+  {
+   "name": "tuic with an unknown congestion control",
+   "verdict": "refused",
+   "node": {
+    "protocol": "tuic",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "password": "synthetic-tuic",
+    "alpn": "h3",
+    "congestion_control": "vegas",
+    "udp_relay_mode": "native"
+   }
+  },
+  {
+   "name": "tuic with an unknown relay mode",
+   "verdict": "refused",
+   "node": {
+    "protocol": "tuic",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "password": "synthetic-tuic",
+    "alpn": "h3",
+    "congestion_control": "bbr",
+    "udp_relay_mode": "udp"
+   }
+  },
+  {
+   "name": "tuic with an unusable ALPN",
+   "verdict": "refused",
+   "node": {
+    "protocol": "tuic",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "password": "synthetic-tuic",
+    "alpn": "h 3",
+    "congestion_control": "bbr",
+    "udp_relay_mode": "native"
+   }
+  },
+  {
+   "name": "tuic with five ALPN names",
+   "verdict": "refused",
+   "node": {
+    "protocol": "tuic",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "password": "synthetic-tuic",
+    "alpn": "a,b,c,d,h3",
+    "congestion_control": "bbr",
+    "udp_relay_mode": "native"
+   }
+  },
+  {
+   "name": "anytls by address without a server name",
+   "verdict": "refused",
+   "node": {
+    "protocol": "anytls",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "anytls with an address as server name",
+   "verdict": "refused",
+   "node": {
+    "protocol": "anytls",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "203.0.113.7",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "anytls with an unknown fingerprint",
+   "verdict": "refused",
+   "node": {
+    "protocol": "anytls",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "utls_fingerprint": "golang"
+   }
+  },
+  {
+   "name": "anytls with an unusable ALPN",
+   "verdict": "refused",
+   "node": {
+    "protocol": "anytls",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "alpn": "h 2"
+   }
+  },
+  {
+   "name": "anytls without a password",
+   "verdict": "refused",
+   "node": {
+    "protocol": "anytls",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": ""
+   }
+  },
+  {
+   "name": "an unknown protocol",
+   "verdict": "refused",
+   "node": {
+    "protocol": "wireguard",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "trojan with an unknown fingerprint",
+   "verdict": "refused",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "utls_fingerprint": "golang"
+   }
+  },
+  {
+   "name": "trojan with an unusable ALPN",
+   "verdict": "refused",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "alpn": "h 2"
+   }
+  },
+  {
+   "name": "trojan with a fingerprint and an address as server name",
+   "verdict": "refused",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "203.0.113.7",
+    "password": "synthetic-password",
+    "utls_fingerprint": "chrome"
+   }
+  },
+  {
+   "name": "trojan over ws, a space in the path",
+   "verdict": "refused",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "ws_path": "/a b"
+   }
+  },
+  {
+   "name": "trojan over ws, a broken escape in the path",
+   "verdict": "refused",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "ws_path": "/%zz"
+   }
+  },
+  {
+   "name": "trojan over ws, a path in another script",
+   "verdict": "refused",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "ws_path": "/路径"
+   }
+  },
+  {
+   "name": "trojan over ws, a path of 1025 characters",
+   "verdict": "refused",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "ws_path": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   }
+  },
+  {
+   "name": "trojan over ws, a path in the Host",
+   "verdict": "refused",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "ws_path": "/",
+    "ws_host": "front.example.test/x"
+   }
+  },
+  {
+   "name": "vmess over ws, too much early data",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "ws_path": "/",
+    "ws_early_data": 70000,
+    "ws_early_data_header": "Sec-WebSocket-Protocol"
+   }
+  },
+  {
+   "name": "vmess over ws, a fraction of early data",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "ws_path": "/",
+    "ws_early_data": 1.5,
+    "ws_early_data_header": "Sec-WebSocket-Protocol"
+   }
+  },
+  {
+   "name": "vmess over ws, early data in an unusable header",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "ws_path": "/",
+    "ws_early_data": 64,
+    "ws_early_data_header": "X Early"
+   }
+  },
+  {
+   "name": "vmess over ws in the clear",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "none",
+    "ws_path": "/"
+   }
+  },
+  {
+   "name": "vmess tls with an unknown fingerprint",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "server_name": "tls.example.test",
+    "utls_fingerprint": "golang"
+   }
+  },
+  {
+   "name": "vmess tls with five ALPN names",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "server_name": "tls.example.test",
+    "alpn": "a,b,c,d,h2"
+   }
+  },
+  {
+   "name": "IPv6 server",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "2001:db8::1",
+    "server_port": 8388,
+    "method": "aes-256-gcm",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "shadowsocks plugin",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "aes-256-gcm",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "shadowsocks over ws",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "shadowsocks",
+    "server": "203.0.113.7",
+    "server_port": 8388,
+    "method": "aes-256-gcm",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "vmess alterId 1",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto"
+   }
+  },
+  {
+   "name": "vmess over grpc",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "server_name": "tls.example.test"
+   }
+  },
+  {
+   "name": "vmess over ws with skipped verification",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "server_name": "tls.example.test",
+    "ws_path": "/"
+   }
+  },
+  {
+   "name": "trojan over grpc",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "trojan over httpupgrade",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "trojan with a flow",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "trojan",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "vless over ws",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "reality.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "flow": "xtls-rprx-vision",
+    "reality_public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "reality_short_id": "0123456789abcdef",
+    "utls_fingerprint": "chrome"
+   }
+  },
+  {
+   "name": "vmess with skipped verification",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "server_name": "tls.example.test"
+   }
+  },
+  {
+   "name": "vmess with REALITY",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "vmess",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "server_name": "tls.example.test"
+   }
+  },
+  {
+   "name": "trojan by name with skipped verification",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "trojan",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "vless by name without a server name",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "vless",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "node.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "flow": "xtls-rprx-vision",
+    "reality_public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "reality_short_id": "0123456789abcdef",
+    "utls_fingerprint": "chrome"
+   }
+  },
+  {
+   "name": "hysteria2 gecko",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "hysteria2",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "obfs_password": "synthetic obfs"
+   }
+  },
+  {
+   "name": "hysteria2 salamander without its password",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "hysteria2",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password",
+    "obfs_password": ""
+   }
+  },
+  {
+   "name": "hysteria2 without h3",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "hysteria2",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "hysteria2 with skipped verification",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "hysteria2",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "hysteria2 with a browser fingerprint",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "hysteria2",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "tuic with skipped verification",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "tuic",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "password": "synthetic-tuic",
+    "alpn": "h3",
+    "congestion_control": "bbr",
+    "udp_relay_mode": "native"
+   }
+  },
+  {
+   "name": "tuic with a browser fingerprint",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "tuic",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "password": "synthetic-tuic",
+    "alpn": "h3",
+    "congestion_control": "bbr",
+    "udp_relay_mode": "native"
+   }
+  },
+  {
+   "name": "tuic with TLS off",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "tuic",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "password": "synthetic-tuic",
+    "alpn": "h3",
+    "congestion_control": "bbr",
+    "udp_relay_mode": "native"
+   }
+  },
+  {
+   "name": "anytls with skipped verification",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "anytls",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "anytls with TLS off",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "anytls",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "anytls over ws",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "anytls",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "anytls with REALITY",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "anytls",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  },
+  {
+   "name": "anytls with a flow",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "anytls",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
+   }
+  }
+ ]
+}

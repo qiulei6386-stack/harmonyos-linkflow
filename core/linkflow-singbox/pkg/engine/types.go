@@ -167,6 +167,8 @@ type MetricsSnapshot struct {
 	MemLimitMB              int                         `json:"memLimitMb"`
 	EffectiveGoGC           int                         `json:"effectiveGoGc"`
 	LastErrorCode           string                      `json:"lastErrorCode"`
+	LastExitCause           string                      `json:"lastExitCause,omitempty"`
+	PreviousCrash           string                      `json:"previousCrash,omitempty"`
 	RoutingDecisions        *RoutingDecisionCounts      `json:"routingDecisions,omitempty"`
 	OwnerUidDiag            OwnerUidDiagSnapshot        `json:"ownerUidDiag"`
 }

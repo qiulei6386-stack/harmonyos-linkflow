@@ -26,10 +26,9 @@ const (
 )
 
 // DNSCounters counts an engine's DNS work since it opened: queries asked, those answered from memory, the
-// resolver connections opened for the rest (each a TCP connection or UDP socket, and through the node also a
-// TLS handshake), and the answers written to memory (once per shared exchange, never once per waiter).
-// Concurrent identical queries that shared one exchange are Queries - Cached - Upstream when each exchange
-// needed one connection.
+// resolver connections opened for the rest (a UDP socket each, or through a node one connection that many
+// lookups share, dns_share.go), and the answers written to memory (once per shared exchange, never once per
+// waiter).
 type DNSCounters struct {
 	Queries, Cached, Upstream, Stored uint64
 }

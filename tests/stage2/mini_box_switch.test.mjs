@@ -71,8 +71,8 @@ test('mini-box builds a distinct envelope while preserving tunnel MTU and IPv6 p
   }
 });
 test('unsupported nodes, rules and options never degrade to a different route',()=>{
-  for(const changes of [{protocol:'vless'},{protocol:'vmess'},{protocol:'tuic'},{tlsEnabled:false},{reality:{}},
-    {transport:{type:'ws'}},{alpn:['h2']},{tlsInsecure:true},{server:'service.invalid'},{serverName:''}]){
+  for(const changes of [{protocol:'vless'},{protocol:'vmess'},{protocol:'shadowsocks'},{protocol:'wireguard'},{protocol:'tuic'},{tlsEnabled:false},{reality:{}},
+    {transport:{type:'grpc'}},{alpn:['h 2']},{tlsInsecure:true},{server:'2001:db8::1'},{server:'localhost'},{serverName:''}]){
     assert.equal(P.buildMiniBoxConfig({...node,...changes},dns,tun,policy,false),'');
   }
   for(const changes of [{routingPolicy:'overseas_proxy'},{routingPolicy:'designated_only'},
@@ -244,7 +244,7 @@ test('stale bindings and missing or unrunnable nodes are refused before the runn
     ['missing: only the saved key is left',otherNode(),{rawServiceNodeBindingKeys:['google_youtube=other']},true],
     // The reason may come from resolving the node (its own message) or from the planner (mini-box's).
     ['missing: the bound node no longer resolves',null,assignment('other'),false],
-    ['a bound node mini-box cannot run',otherNode({protocol:'vmess'}),assignment('other'),true]
+    ['a bound node mini-box cannot run',otherNode({transport:{type:'grpc'}}),assignment('other'),true]
   ];
   for (const [label,other,binding,miniText] of cases){
     resolveWith(u,other);

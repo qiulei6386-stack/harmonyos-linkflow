@@ -65,6 +65,13 @@ const MAX_SETTLED_DESTROY_CLAIMS: number = 8;
 // A network observer whose registration failed is tried again at most this many times per session, and only from
 // a wake this session already handles (screen on, UI foreground): never from a timer or a poll.
 const NETWORK_OBSERVER_MAX_REARMS: number = 3;
+// The only exit classes written to the event log. Any other text is replaced by the word unknown.
+const CORE_EXIT_CAUSES: Array<string> = ['eof', 'descriptor', 'device', 'backend', 'other'];
+// The system itself took the tunnel away: the user turned the VPN off in system settings, another VPN took over
+// or a policy removed it. The extension cannot tell which, so it never brings the VPN back by itself.
+const TUN_REMOVED_CAUSES: Array<string> = ['eof', 'descriptor'];
+// Function names and a fixed class only; the core never passes on a crash message.
+const PREVIOUS_CRASH_FORMAT: RegExp = /^[a-z_]{1,40}( at [A-Za-z0-9_.()*\[\]<, -]{1,240})?$/;
 
 interface SafePropsDigest {
   interfaceName: string;
@@ -85,6 +92,8 @@ interface DestroyClaimEntry {
 }
 
 export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
+  // The native core and its exit listener belong to the process, not to one ability instance.
+  private static liveInstance: LinkFlowVpnExtensionAbility | null = null;
   private vpnConnection: vpnExtension.VpnConnection | null = null;
   private netConn: connection.NetConnection | null = null;
   private networkObserverSeq: number = 0;
@@ -133,6 +142,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private recentCommandReceipts: Array<RuntimeCommandReceipt> = [];
   private lastCoreMetrics: ExtensionCoreMetrics | null = null;
   private expectedCoreSessionId: number = 0;
+  private previousCrashReported: boolean = false;
   private activeWant: Want | null = null;
   private activeRequest: VpnProbeRequest | null = null;
   private activeSingBoxConfigJson: string = '';
@@ -207,6 +217,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'Ignored VPN creation without a matching current START request.');
       return;
     }
+
+    this.takeOverProcess();
 
     this.bridge = bridge;
     const myGen: number = request.generation;
@@ -307,7 +319,48 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
     this.registerPowerAndThermalObservers();
+    this.watchCoreExit(myGen);
     void this.initializeProbeTunnel(want, request, myGen);
+  }
+
+  // A locked, idle session samples nothing. A packet loop that ended by itself would stay unseen until the
+  // next unlock, with every app still routed into a tunnel nobody reads. The core announces that once.
+  private watchCoreExit(gen: number): void {
+    if (typeof NativeCoreAdapter.setCoreExitListener !== 'function') {
+      return;
+    }
+    const watching: boolean = NativeCoreAdapter.setCoreExitListener((sessionId: number): void => {
+      this.onCoreExitAnnounced(gen, sessionId);
+    });
+    if (!watching) {
+      this.recordEvent('vpn', 'warn', 0, '[ext] core exit event unavailable; exits are seen on the next sample only');
+    }
+  }
+
+  private onCoreExitAnnounced(gen: number, sessionId: number): void {
+    if (this.destroying || gen !== this.activeGeneration || !this.coreRunning ||
+        sessionId !== this.expectedCoreSessionId ||
+        !PrivacyConsent.isCurrent(this.context, this.activeRequest?.privacyGrant)) {
+      return;
+    }
+    // The announcement is only a reason to look. The sample every other check uses decides.
+    const raw: CoreRuntimeMetricsSnapshot | null = NativeCoreAdapter.getCoreMetrics();
+    const reported: string = raw !== null && raw.lastExitCause !== undefined ? raw.lastExitCause : '';
+    const cause: string = CORE_EXIT_CAUSES.indexOf(reported) >= 0 ? reported : 'unknown';
+    this.recordEvent('vpn', 'warn', 0,
+      `[ext] core_exit_announced cause=${cause} screen=${this.lastScreenActive} scenario=${this.lastPowerScenario}`);
+    // The user's stop may already be on disk while onDestroy is still on its way: nothing to recover then.
+    if (this.recoveryIntentMatches(gen)) {
+      if (raw === null) {
+        // Told that the core ended and unable to read it: a connection must not be claimed on old data.
+        this.rejectUnconfirmedCoreStart(gen);
+      } else {
+        this.captureAndPersistCoreMetrics('core_exit_announced', raw);
+      }
+    }
+    if (this.bridge !== null) {
+      this.bridge.flushPendingEvents();
+    }
   }
 
   onDestroy(): void {
@@ -339,6 +392,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.unregisterPowerAndThermalObservers();
     this.unregisterCommandWatcher();
     this.unregisterNetworkObserver();
+
+    if (typeof NativeCoreAdapter.setCoreExitListener === 'function') {
+      NativeCoreAdapter.setCoreExitListener(null);
+    }
 
     // Stop sing-box engine BEFORE closing or destroying TUN fd so goroutines unwind cleanly.
     if (this.coreRunning || this.coreEnabledForSession) {
@@ -421,6 +478,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
     if (this.bridge !== null) {
       this.bridge.flushPendingEvents();
+    }
+  }
+
+  // If the system starts a successor before it delivers the old instance's destroy callback, finish the old
+  // session now and in order. Its own late callback then finds nothing left to do and cannot stop this core.
+  private takeOverProcess(): void {
+    const previous: LinkFlowVpnExtensionAbility | null = LinkFlowVpnExtensionAbility.liveInstance;
+    LinkFlowVpnExtensionAbility.liveInstance = this;
+    if (previous !== null && previous !== this) {
+      previous.onDestroy();
     }
   }
 
@@ -1613,14 +1680,18 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   // With a valid identity, try one more read before rejecting a missing snapshot.
   // Local telemetry trouble is not evidence against a remote node.
   private rejectUnconfirmedCoreStart(gen: number): void {
+    this.endSessionForUser(gen, 'ERR_CORE_STATUS_UNAVAILABLE', '无法确认本次连接状态，已停止连接。请重新连接。');
+  }
+
+  // Ends the session for good: the core is stopped, our own VPN handle is released once and only the user can
+  // connect again. Neither the core nor the tunnel is restarted from here.
+  private endSessionForUser(gen: number, code: string, note: string): void {
     if (this.destroying || gen !== this.activeGeneration || !this.coreRunning) {
       return;
     }
     const conn: vpnExtension.VpnConnection | null = this.vpnConnection;
-    const code: string = 'ERR_CORE_STATUS_UNAVAILABLE';
     const requestId: string = this.activeRequestId;
     const prevFd: number = this.currentTunFd;
-    const note: string = '无法确认本次连接状态，已停止连接。请重新连接。';
     this.cancelScreenOffIdleCooldown();
     NativeCoreAdapter.stopCore();
     this.coreRunning = false;
@@ -1695,6 +1766,12 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     if (this.expectedCoreSessionId > 0 && raw.running !== false && raw.tunChannelAlive !== false &&
         (raw.running !== true || raw.tunChannelAlive !== true)) {
       return false;
+    }
+    if (raw.previousCrash !== undefined && this.previousCrashReported !== true) {
+      this.previousCrashReported = true;
+      if (PREVIOUS_CRASH_FORMAT.test(raw.previousCrash)) {
+        this.recordEvent('vpn', 'error', 0, `[ext] the previous VPN process ended in a core crash: ${raw.previousCrash}`);
+      }
     }
     const now: number = Date.now();
     const curRx: number = raw.tunRxBytes ?? 0;
@@ -1871,6 +1948,13 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.lastCoreMetrics = metrics;
     this.metricsSampleSeq = (this.metricsSampleSeq ?? 0) + 1;
 
+    if (!coreActuallyRunning && raw.lastExitCause !== undefined &&
+        TUN_REMOVED_CAUSES.indexOf(raw.lastExitCause) >= 0) {
+      this.recordEvent('vpn', 'error', -2006, `[ext] tunnel removed by the system (cause=${raw.lastExitCause})`);
+      this.endSessionForUser(this.activeGeneration, 'ERR_TUN_REMOVED',
+        '系统已收回 VPN 隧道，LinkFlow 没有自动重连。请确认后重新连接。');
+      return false;
+    }
     if (!coreActuallyRunning) {
       if (this.screenOffIdleTimerId >= 0) {
         this.cancelScreenOffIdleCooldown(true);
@@ -2176,7 +2260,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         failSnap.coreErrorCode = errorCode;
         if (errorCode === 'ERR_VPN_DESTROY_FAILED') {
           failSnap.destroyResult = VpnDestroyResult.FAILED;
-        } else if ((errorCode === 'ERR_CORE_STATUS_UNAVAILABLE' || pendingRebuildHandle) && this.vpnConnection !== null) {
+        } else if ((errorCode === 'ERR_CORE_STATUS_UNAVAILABLE' || errorCode === 'ERR_TUN_REMOVED' || pendingRebuildHandle) &&
+                   this.vpnConnection !== null) {
           this.pendingTerminalCleanup = this.vpnConnection;
           failSnap.destroyResult = VpnDestroyResult.PENDING;
         }
@@ -3537,8 +3622,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           this.reconcileDefaultPhysicalNet(available);
         }
       });
+      // An error that escapes a system callback ends this process and the VPN with it, so events that arrive
+      // without the data they are about are skipped in each handler below.
       conn.on('netAvailable', (netHandle: connection.NetHandle) => {
-        if (!isCurrent() || netHandle.netId <= 0) {
+        if (!isCurrent() || !netHandle || netHandle.netId <= 0) {
           return;
         }
         const bearers: Array<string> = this.readSafeNetBearers(netHandle);
@@ -3571,7 +3658,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         }
       });
       conn.on('netCapabilitiesChange', (data: connection.NetCapabilityInfo) => {
-        if (!isCurrent()) {
+        if (!isCurrent() || !data || !data.netHandle || !data.netCap || !data.netCap.bearerTypes) {
           return;
         }
         const bearers: Array<string> = this.mapBearers(data.netCap.bearerTypes);
@@ -3608,7 +3695,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       });
       try {
         conn.on('netConnectionPropertiesChange', (data: connection.NetConnectionPropertyInfo) => {
-          if (!isCurrent()) {
+          if (!isCurrent() || !data || !data.netHandle) {
             return;
           }
           const ifName: string = (data.connectionProperties?.interfaceName ?? '').toLowerCase();
@@ -3645,7 +3732,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         this.recordEvent('network', 'info', 0, '[ext] netConnectionPropertiesChange subscription skipped');
       }
       conn.on('netLost', (netHandle: connection.NetHandle) => {
-        if (!isCurrent()) {
+        if (!isCurrent() || !netHandle) {
           return;
         }
         // An earlier netAvailable can have been correctly filtered as secondary.
@@ -3912,7 +3999,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const dnsList: Array<string> = [];
     if (props.dnses !== undefined && props.dnses !== null) {
       for (let i = 0; i < props.dnses.length; i++) {
-        const addr: string = (props.dnses[i].address ?? '').trim();
+        const addr: string = (props.dnses[i]?.address ?? '').trim();
         if (addr.length > 0 && !dnsSeen.has(addr)) {
           dnsSeen.add(addr);
           dnsList.push(addr);
@@ -3928,7 +4015,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     if (props.routes !== undefined && props.routes !== null) {
       for (let i = 0; i < props.routes.length; i++) {
         const r = props.routes[i];
-        if (!r.isDefaultRoute) {
+        if (!r || !r.isDefaultRoute) {
           continue;
         }
         const dst: string = r.destination?.address?.address ?? '';

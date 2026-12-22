@@ -251,6 +251,18 @@ export class NativeCoreAdapter {
     }
   }
 
+  /**
+   * Installs (null clears) the one listener told when a running core session ends by itself, never for
+   * stopCore(). Event-driven: it adds no timer, polling or traffic. False when the bridge cannot do it.
+   */
+  public static setCoreExitListener(listener: ((sessionId: number) => void) | null): boolean {
+    try {
+      return linkflowNapi.setCoreExitListener(listener) === true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
   private static parseActionResult(raw: string): NativeCoreActionResult {
     const parsed: RawNapiPayload = JSON.parse(raw) as RawNapiPayload;
     const errCodeStr: string = parsed.errorCode !== undefined ? String(parsed.errorCode) : '';

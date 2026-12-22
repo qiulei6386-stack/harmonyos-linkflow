@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <hilog/log.h>
 
+#include <atomic>
 #include <mutex>
 #include <sstream>
 
@@ -17,6 +18,7 @@ constexpr const char* kLogTag = "LinkFlowNapiCore";
 
 using FnVersion = const char* (*)();
 using FnRegisterProtector = void (*)(LF_ProtectSocketFn);
+using FnRegisterExit = void (*)(LF_CoreExitFn);
 using FnCheckConfig = char* (*)(const char*);
 using FnStart = char* (*)(int32_t, const char*, const char*, const char*, int32_t);
 using FnStop = char* (*)();
@@ -45,6 +47,15 @@ struct CoreSymbols {
 
 std::mutex g_loaderMutex;
 CoreSymbols g_core;
+std::atomic<CoreExitHandler> g_exitHandler{nullptr};
+
+// Runs on a core thread. Never takes g_loaderMutex: the ArkTS thread may hold it while waiting for the core.
+void OnCoreExit(int64_t sessionId) {
+  CoreExitHandler handler = g_exitHandler.load(std::memory_order_acquire);
+  if (handler != nullptr) {
+    handler(sessionId);
+  }
+}
 
 std::string EscapeJson(const std::string& input) {
   std::ostringstream out;
@@ -132,6 +143,11 @@ void EnsureLoadedLocked() {
   g_core.loaded = true;
   g_core.loadError.clear();
   g_core.registerProtector(LinkFlowProtectSocketCallback);
+  // Optional: a core built before this symbol existed still runs, only without the exit event.
+  auto registerExit = reinterpret_cast<FnRegisterExit>(resolve("LF_RegisterExitCallback"));
+  if (registerExit != nullptr) {
+    registerExit(OnCoreExit);
+  }
   OH_LOG_Print(LOG_APP, LOG_INFO, kLogDomain, kLogTag,
                "libsingbox.so dlopen + TLSDESC verification OK: %{public}s",
                g_core.version());
@@ -149,6 +165,10 @@ std::string ConsumeOwnedJson(char* raw) {
 }
 
 }  // namespace
+
+void SetCoreExitHandler(CoreExitHandler handler) {
+  g_exitHandler.store(handler, std::memory_order_release);
+}
 
 std::string ProbeCoreLibraryJson() {
   std::lock_guard<std::mutex> lock(g_loaderMutex);

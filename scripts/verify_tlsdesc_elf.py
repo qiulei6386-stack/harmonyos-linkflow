@@ -28,6 +28,7 @@ R_AARCH64_TLSDESC = 1031      # dynamic TLSDESC relocation (safe on HarmonyOS mu
 REQUIRED_EXPORTS = (
     "LF_Version",
     "LF_RegisterProtector",
+    "LF_RegisterExitCallback",
     "LF_CheckConfig",
     "LF_Start",
     "LF_Stop",

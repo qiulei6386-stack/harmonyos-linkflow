@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strconv"
 	"time"
 )
 
@@ -51,8 +52,29 @@ func NewWithRoots(endpoint netip.AddrPort, serverName, password string, dial fun
 	return c.connect, nil
 }
 
+// NewNamed is NewWithRoots for a server configured by host name. dial receives "host:port" and resolves the
+// name itself (package nodedial). serverName is still what the certificate must match.
+func NewNamed(host string, port uint16, serverName, password string, dial func(context.Context, string, string) (net.Conn, error), roots *x509.CertPool) (func(context.Context, string, string) (net.Conn, error), error) {
+	if !validName(host) || port == 0 {
+		return nil, errConfig
+	}
+	c, err := newClientAt(net.JoinHostPort(host, strconv.Itoa(int(port))), serverName, password, dial)
+	if err != nil {
+		return nil, err
+	}
+	c.config.RootCAs = roots
+	return c.connect, nil
+}
+
 func newClient(endpoint netip.AddrPort, serverName, password string, dial dialFunc) (*client, error) {
-	if !validIP(endpoint.Addr()) || endpoint.Port() == 0 || password == "" || dial == nil {
+	if !validIP(endpoint.Addr()) || endpoint.Port() == 0 {
+		return nil, errConfig
+	}
+	return newClientAt(endpoint.String(), serverName, password, dial)
+}
+
+func newClientAt(endpoint, serverName, password string, dial dialFunc) (*client, error) {
+	if password == "" || dial == nil {
 		return nil, errConfig
 	}
 	if ip, err := netip.ParseAddr(serverName); err == nil {
@@ -63,7 +85,7 @@ func newClient(endpoint netip.AddrPort, serverName, password string, dial dialFu
 		return nil, errConfig
 	}
 	c := &client{
-		endpoint: endpoint.String(),
+		endpoint: endpoint,
 		dial:     dial,
 		config:   &tls.Config{ServerName: serverName, MinVersion: tls.VersionTLS12},
 	}

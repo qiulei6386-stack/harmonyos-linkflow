@@ -60,21 +60,27 @@ func (r *domesticResolvers) outbound(via, resolver string) DialFunc {
 }
 
 func (r *domesticResolvers) serve(via, network string, conn net.Conn) {
+	for r.answerOne(via, network, conn) {
+	}
+}
+
+// answerOne reports whether the connection takes another query, as one over TCP does.
+func (r *domesticResolvers) answerOne(via, network string, conn net.Conn) bool {
 	var query []byte
 	if network == "tcp" {
 		var size [2]byte
 		if _, err := io.ReadFull(conn, size[:]); err != nil {
-			return
+			return false
 		}
 		query = make([]byte, binary.BigEndian.Uint16(size[:]))
 		if _, err := io.ReadFull(conn, query); err != nil {
-			return
+			return false
 		}
 	} else {
 		buf := make([]byte, 1500)
 		n, err := conn.Read(buf)
 		if err != nil {
-			return
+			return false
 		}
 		query = buf[:n]
 	}
@@ -90,7 +96,7 @@ func (r *domesticResolvers) serve(via, network string, conn net.Conn) {
 	r.mu.Unlock()
 	if hang {
 		_, _ = io.Copy(io.Discard, conn) // until the asking side gives up
-		return
+		return false
 	}
 	reply := domesticReply(query, 2)
 	if ok {
@@ -104,7 +110,8 @@ func (r *domesticResolvers) serve(via, network string, conn net.Conn) {
 		binary.BigEndian.PutUint16(size[:], uint16(len(reply)))
 		reply = append(size[:], reply...)
 	}
-	_, _ = conn.Write(reply)
+	_, err := conn.Write(reply)
+	return err == nil && network == "tcp"
 }
 
 func (r *domesticResolvers) askedNow() []string {

@@ -74,7 +74,7 @@ func TestRepeatedResolutionsRebindASharedAddress(t *testing.T) {
 					if got := dial(network, dest); got != want {
 						t.Fatalf("round %d: the last resolution was %s, the flow left through %q", round, want, got)
 					}
-					if s := e.Stats(); s.Active != 0 || s.Pending != 0 {
+					if s := e.Stats(); s.Active != s.SharedDNS || s.SharedDNS > int(distinct) || s.Pending != 0 {
 						t.Fatalf("round %d: %+v", round, s)
 					}
 				}

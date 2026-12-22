@@ -292,7 +292,7 @@ func TestBatchWritesTheCacheOnce(t *testing.T) {
 	}
 	after := e.DNSCounters()
 	if after.Upstream != before.Upstream || after.Cached != before.Cached+128 || after.Stored != before.Stored ||
-		e.Stats().Active != 0 || e.Stats().Pending != 0 {
+		dnsLeftover(e) {
 		t.Fatalf("128 repeats: %+v -> %+v, %+v", before, after, e.Stats())
 	}
 }

@@ -68,7 +68,7 @@ func TestRequeryRequiresConsistentRoutes(t *testing.T) {
 			if tc.retry && exitOf(t, e, r, want[0].String()) != "direct" {
 				t.Fatal("domestic flow changed outbound")
 			}
-			if stats := e.Stats(); stats.Active != 0 || stats.Pending != 0 {
+			if dnsLeftover(e) {
 				t.Fatal("leftover work")
 			}
 		})
@@ -312,10 +312,15 @@ func TestRequerySingleFlightOnWake(t *testing.T) {
 				}
 			}
 			batchNext(t, pending.done)
+			// A cancelled lookup's connection is closed on a goroutine of its own, which may still be counting it
+			// off. One that is never released fails below.
+			for limit := time.Now().Add(time.Second); dnsLeftover(e) && time.Now().Before(limit); {
+				time.Sleep(time.Millisecond)
+			}
 			if got := r.askedNow(); !slices.Equal(got, []string{"proxy:same.example", "direct:same.example"}) {
 				t.Fatalf("unexpected duplicate work: %v", got)
 			}
-			if s := e.Stats(); s.Active != 0 || s.Pending != 0 || s.Opened != 2 {
+			if s := e.Stats(); dnsLeftover(e) || wantErr == ErrChanged && s.Active != 0 || s.Opened != 2 {
 				t.Fatalf("connections: %+v", s)
 			}
 			e.mu.Lock()

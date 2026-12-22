@@ -105,8 +105,8 @@ func TestNetworkReturnResolvesOnDemand(t *testing.T) {
 	if e.answers.size() != 1 {
 		t.Fatalf("%d answers kept, want only the new network's", e.answers.size())
 	}
-	if s := e.Stats(); s.Active != 0 || s.Pending != 0 {
-		t.Fatalf("%+v", s)
+	if dnsLeftover(e) {
+		t.Fatalf("%+v", e.Stats())
 	}
 }
 

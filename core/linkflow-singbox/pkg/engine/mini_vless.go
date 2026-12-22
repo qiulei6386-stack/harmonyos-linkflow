@@ -58,6 +58,7 @@ type miniVLESSDialFunc = func(context.Context, string, string) (net.Conn, error)
 
 // miniVLESSOptions is one VLESS REALITY node as the App stores it (ProfileConfigManager.validateProfile).
 type miniVLESSOptions struct {
+	Host        string // the server's name, when it has one; Endpoint then holds only the port
 	Endpoint    netip.AddrPort
 	UUID        string
 	Flow        string // "" or xtls-rprx-vision
@@ -75,9 +76,8 @@ func (e *miniVLESSOptionError) Unwrap() error { return errMiniVLESSConfig }
 
 func checkMiniVLESS(o miniVLESSOptions) error {
 	bad := func(option string) error { return &miniVLESSOptionError{option: option} }
-	ip := o.Endpoint.Addr()
 	switch {
-	case !o.Endpoint.IsValid() || o.Endpoint.Port() == 0 || ip.Zone() != "" || ip.Is4In6() || !ip.IsGlobalUnicast():
+	case !(miniServer{Host: o.Host, Endpoint: o.Endpoint}).valid():
 		return bad("server")
 	case !miniVLESSUUID(o.UUID):
 		return bad("uuid")
@@ -192,7 +192,8 @@ func miniRealityTLSDocument(o miniVLESSOptions) miniRealityTLS {
 // handshake on the protected socket; request writes the VLESS request for a TCP destination and returns the
 // stream. The request is flushed before connect returns, so a protocol whose server speaks first is not
 // stalled waiting for client data. packet opens the XUDP session of one UDP destination on the secured
-// stream (its request goes out with the first datagram); without it UDP is refused.
+// stream (its request goes out with the first datagram); without it UDP is refused. tail marks a transport that
+// cannot pass on the end of an upload. Trojan, VMess and Shadowsocks use the same dialer with their own hooks.
 type miniVLESSDialer struct {
 	endpoint string
 	dial     miniVLESSDialFunc
@@ -200,6 +201,7 @@ type miniVLESSDialer struct {
 	request  func(net.Conn, string) (net.Conn, error)
 	packet   func(net.Conn, string) (net.Conn, error)
 	timeout  time.Duration
+	tail     bool
 }
 
 func newMiniVLESSDialer(o miniVLESSOptions, dial miniVLESSDialFunc, secure func(context.Context, net.Conn) (net.Conn, error),
@@ -210,7 +212,7 @@ func newMiniVLESSDialer(o miniVLESSOptions, dial miniVLESSDialFunc, secure func(
 	if dial == nil || secure == nil || request == nil {
 		return nil, errMiniVLESSConfig
 	}
-	return &miniVLESSDialer{endpoint: o.Endpoint.String(), dial: dial, secure: secure, request: request, timeout: miniVLESSDialTimeout}, nil
+	return &miniVLESSDialer{endpoint: miniServer{Host: o.Host, Endpoint: o.Endpoint}.String(), dial: dial, secure: secure, request: request, timeout: miniVLESSDialTimeout}, nil
 }
 
 // connect is the mini-box proxy DialFunc. Every failure closes the socket it opened; nothing falls back to
@@ -283,7 +285,11 @@ func (d *miniVLESSDialer) connect(ctx context.Context, network, address string) 
 	if network == "udp" {
 		return newMiniVLESSDatagram(stream, raw, target), nil
 	}
-	return &miniVLESSStream{Conn: stream, raw: raw}, nil
+	s := &miniVLESSStream{Conn: stream, raw: raw}
+	if d.tail {
+		return &miniTailStream{miniVLESSStream: s}, nil
+	}
+	return s, nil
 }
 
 // miniVLESSTarget checks the destination the engine asks for: a literal address, or a host name the engine
@@ -325,8 +331,14 @@ func (s *miniVLESSStream) CloseWrite() error {
 	return errors.ErrUnsupported
 }
 
-func (s *miniVLESSStream) Read(p []byte) (int, error)  { n, err := s.Conn.Read(p); return n, miniVLESSClean(err) }
-func (s *miniVLESSStream) Write(p []byte) (int, error) { n, err := s.Conn.Write(p); return n, miniVLESSClean(err) }
+func (s *miniVLESSStream) Read(p []byte) (int, error) {
+	n, err := s.Conn.Read(p)
+	return n, miniVLESSClean(err)
+}
+func (s *miniVLESSStream) Write(p []byte) (int, error) {
+	n, err := s.Conn.Write(p)
+	return n, miniVLESSClean(err)
+}
 
 // Close ends the stream and makes sure the socket under it is closed too.
 func (s *miniVLESSStream) Close() error {
@@ -452,6 +464,8 @@ func (d *miniVLESSDatagram) Write(p []byte) (int, error) {
 // Abort drops the protected socket without a close alert: the network the flow ran on is gone.
 func (d *miniVLESSDatagram) Abort() error {
 	if d.failed.Swap(true) {
+		// A Close under way may be waiting to say goodbye on a path that is gone. This frees it.
+		_ = d.raw.Close()
 		return nil
 	}
 	return d.raw.Close()
@@ -496,6 +510,8 @@ func miniVLESSClean(err error) error {
 		return net.ErrClosed
 	case errors.Is(err, os.ErrDeadlineExceeded):
 		return os.ErrDeadlineExceeded
+	case errors.Is(err, errors.ErrUnsupported):
+		return errors.ErrUnsupported // not a failure: the relay lets the reply finish (minitun forward)
 	default:
 		return errMiniVLESSIO
 	}

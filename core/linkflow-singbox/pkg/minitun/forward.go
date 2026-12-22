@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sagernet/gvisor/pkg/tcpip"
 	"github.com/sagernet/gvisor/pkg/tcpip/adapters/gonet"
 	"github.com/sagernet/gvisor/pkg/tcpip/stack"
 	"github.com/sagernet/gvisor/pkg/tcpip/transport/tcp"
@@ -115,17 +116,25 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
 		local.Close()
 		return
 	}
-	ip, _ := netip.AddrFromSlice(id.LocalAddress.AsSlice())
-	addr := netip.AddrPortFrom(ip, id.LocalPort)
-	var first []byte
-	name := ""
-	if s.flow != nil && network == "tcp" {
-		// A stack can retire before this stream has an engine flow. Stop the
+	addr := addrPort(id.LocalAddress, id.LocalPort)
+	var first []byte  // of a stream
+	var held [][]byte // of a datagram flow, one by one
+	var request sniff.Result
+	if s.flow != nil {
+		// A stack can retire before this flow has an engine flow. Stop the
 		// pending local read as well, without starting a per-flow worker.
 		closeLocal := sync.OnceFunc(func() { local.Close() })
 		stopRead := context.AfterFunc(s.ctx, closeLocal)
 		var ready bool
-		first, name, ready = sniffStream(local)
+		if network == "tcp" {
+			first, request, ready = sniffStream(local)
+		} else {
+			who := flowID{client: addrPort(id.RemoteAddress, id.RemotePort), server: addr}
+			held, request, ready = s.sniffDatagrams(local, who)
+			if request.Protocol != "" {
+				defer func() { s.recall.keep(who, request) }()
+			}
+		}
 		if !stopRead() || !ready || s.ctx.Err() != nil {
 			closeLocal()
 			return
@@ -134,10 +143,15 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
 	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
 	var remote net.Conn
 	var err error
-	if s.flow != nil {
-		remote, err = s.flow(ctx, network, addr, name)
-	} else {
+	switch {
+	case s.flow == nil:
 		remote, err = s.dial(ctx, network, addr.String())
+	case !request.ECH:
+		remote, err = s.flow(ctx, network, addr, request.Name)
+	case s.outer != nil:
+		remote, err = s.outer(ctx, network, addr, request.Name)
+	default:
+		remote, err = s.flow(ctx, network, addr, "")
 	}
 	cancel()
 	if err != nil || remote == nil || s.ctx.Err() != nil {
@@ -167,6 +181,12 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
 		// read on either side keeps even a one-way stream active.
 		idle := time.AfterFunc(time.Minute, shutdown)
 		defer idle.Stop()
+		for _, b := range held {
+			if n, err := remote.Write(b); err != nil || n != len(b) {
+				return
+			}
+		}
+		held = nil
 		copyPacket := func(dst, src net.Conn, capacity int) {
 			defer shutdown()
 			b := make([]byte, capacity)
@@ -222,15 +242,56 @@ const (
 	// Once the client has begun a recognizable prefix, allow fragmentation.
 	// This absolute bound is never extended by subsequent segments.
 	prefixLimit = 2 * time.Second
+	// A flow's datagrams kept while its ClientHello is incomplete. The longest one that is read takes seven.
+	heldLimit = 10
 )
 
+func addrPort(a tcpip.Address, port uint16) netip.AddrPort {
+	ip, _ := netip.AddrFromSlice(a.AsSlice())
+	return netip.AddrPortFrom(ip, port)
+}
+
+// sniffDatagrams reads a datagram flow's first packets for the name in a QUIC ClientHello and returns them one
+// by one, for replay. Only the rest of a ClientHello is waited for, up to prefixLimit: a client sends its pieces
+// back to back. Any other flow goes on with its first datagram, which was queued with the flow, and loses no
+// time. A flow that does not begin with a whole ClientHello may be a connection that named its server before.
+func (s *Stack) sniffDatagrams(local net.Conn, who flowID) (held [][]byte, request sniff.Result, ready bool) {
+	if local.SetReadDeadline(time.Now().Add(prefixLimit)) != nil {
+		return nil, sniff.Result{}, false
+	}
+	defer func() {
+		if local.SetReadDeadline(time.Time{}) != nil {
+			ready = false
+		}
+	}()
+	var hello sniff.QUIC
+	for state := sniff.NeedMore; state == sniff.NeedMore && len(held) < heldLimit; {
+		b := make([]byte, s.mtu)
+		n, err := local.Read(b)
+		if err != nil {
+			var timeout net.Error
+			if len(held) == 0 || !errors.As(err, &timeout) || !timeout.Timeout() {
+				return nil, sniff.Result{}, false
+			}
+			break
+		}
+		held = append(held, b[:n])
+		if request, state = hello.Add(b[:n]); state == sniff.Done && request.Protocol != "" {
+			return held, request, true
+		}
+	}
+	if known := s.recall.find(who); known.Name != "" {
+		request = known
+	}
+	return held, request, true
+}
+
 // sniffStream reads a stream's first client bytes for the name of the request (package sniff). The
-// bytes are returned for replay; nothing beyond them is consumed. An ECH ClientHello names only its
-// outer server, so it yields no name.
-func sniffStream(local net.Conn) (first []byte, name string, ready bool) {
+// bytes are returned for replay; nothing beyond them is consumed.
+func sniffStream(local net.Conn) (first []byte, request sniff.Result, ready bool) {
 	start := time.Now()
 	if local.SetReadDeadline(start.Add(sniffWait)) != nil {
-		return nil, "", false
+		return nil, sniff.Result{}, false
 	}
 	defer func() {
 		if local.SetReadDeadline(time.Time{}) != nil {
@@ -250,26 +311,23 @@ func sniffStream(local net.Conn) (first []byte, name string, ready bool) {
 			// address fallback. A partial request must not turn into a direct
 			// dial because the second segment was late.
 			var timeout net.Error
-			return nil, "", len(buf) == 0 && errors.As(err, &timeout) && timeout.Timeout()
+			return nil, sniff.Result{}, len(buf) == 0 && errors.As(err, &timeout) && timeout.Timeout()
 		}
 		if res, st := sniff.Parse(buf); st == sniff.Done {
 			if res.Limited {
-				return nil, "", false
+				return nil, sniff.Result{}, false
 			}
-			if res.ECH {
-				return buf, "", true
-			}
-			return buf, res.Name, true
+			return buf, res, true
 		}
 		if err != nil {
-			return nil, "", false
+			return nil, sniff.Result{}, false
 		}
 		if !extended {
 			if local.SetReadDeadline(start.Add(prefixLimit)) != nil {
-				return nil, "", false
+				return nil, sniff.Result{}, false
 			}
 			extended = true
 		}
 	}
-	return nil, "", false
+	return nil, sniff.Result{}, false
 }

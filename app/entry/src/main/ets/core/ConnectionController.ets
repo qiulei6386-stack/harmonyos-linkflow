@@ -4664,6 +4664,7 @@ export class ConnectionController {
         errCode === 'ERR_IPV6_MISMATCH' ||
         errCode === 'ERR_CONFIG_MISSING' ||
         errCode === 'ERR_CORE_STATUS_UNAVAILABLE' ||
+        errCode === 'ERR_TUN_REMOVED' ||
         errCode === 'ERR_VPN_DESTROY_FAILED' ||
         errCode === 'ERR_RECOVERY_RATE_LIMITED' ||
         errCode === 'ERR_RECOVERY_TERMINAL_L4' ||

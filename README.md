@@ -6,6 +6,10 @@ LinkFlow 使用 ArkTS、ArkUI 和 `sing-box v1.14.9`，面向 HarmonyOS 7.0（AP
 
 [Beta 2 合并与验证记录](docs/beta2-integration-verification.md) · [隐私政策草稿](docs/privacy-policy-draft.md) · [两版并存与数据说明](docs/package-name-migration-plan.md) · [发布检查清单](docs/release-candidate-checklist.md)
 
+**12 月 22 日双内核合并复核** · [三项修复、复现源码与验证报告](tests/stage2/2026-12-22-mini-box-review/README.md) · [脱敏统计](tests/stage2/2026-12-22-mini-box-review/results.csv)
+
+应用层 1,249 项通过。额外开启的 AnyTLS 竞态检测仍有一次失败。mini-box 锁屏退出原因和实际耗电待真机复核。
+
 12 月 21 日离线验证 · [锁屏与切网优化](tests/stage2/2026-12-21-reliability/README.md) · [智能分流、自动恢复与省电回归报告及完整补丁](tests/stage2/2026-12-21-smart-routing-power/README.md)。
 
 [会话恢复回归 · 901 项通过](tests/stage2/2026-12-21-session-recovery-power/README.md) · [源码补丁](tests/stage2/2026-12-21-session-recovery-power/LinkFlow-20261221-1033.patch) · [复现与对照数据](tests/stage2/2026-12-21-session-recovery-power/data)。本轮实际续航和夜间保活仍待真机对照。

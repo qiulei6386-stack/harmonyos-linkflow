@@ -268,6 +268,12 @@ func (s *singBoxInstance) ApplyNetworkUpdate(update NetworkUpdate) (bool, bool, 
 	return routerReset, false, nil
 }
 
+func (s *singBoxInstance) setTrafficWake(fn func()) {
+	if s.platform != nil && s.platform.vpnFile != nil {
+		s.platform.vpnFile.wake.set(fn)
+	}
+}
+
 func (s *singBoxInstance) Stats() RuntimeTrafficStats {
 	s.mu.Lock()
 	p := s.platform
@@ -624,6 +630,7 @@ func (p *ohosPlatformAdapter) OpenInterface(options *tun.Options, _ option.TunPl
 		managed: managed,
 		mtu:     options.MTU,
 		onFatal: p.onTunFatal,
+		stopped: make(chan struct{}),
 	}
 	vpnFile.alive.Store(true)
 	p.vpnFile = vpnFile
@@ -639,9 +646,12 @@ type harmonyVPNFile struct {
 	ep                                                              *channel.Endpoint
 	onFatal                                                         func(err error)
 	alive                                                           atomic.Bool
+	stopped                                                         chan struct{} // ends a read retry early
+	stopOnce                                                        sync.Once
 	closeOnce                                                       sync.Once
 	fatalOnce                                                       sync.Once
 	txBytes, rxBytes, txPackets, rxPackets, readErrors, writeErrors atomic.Uint64
+	wake                                                            trafficWake
 }
 
 var _ tun.GVisorTun = (*harmonyVPNFile)(nil)
@@ -664,10 +674,19 @@ func (t *harmonyVPNFile) Start() error {
 	return nil
 }
 
+func (t *harmonyVPNFile) halt() {
+	t.alive.Store(false)
+	t.stopOnce.Do(func() {
+		if t.stopped != nil {
+			close(t.stopped)
+		}
+	})
+}
+
 func (t *harmonyVPNFile) Close() error {
 	var err error
 	t.closeOnce.Do(func() {
-		t.alive.Store(false)
+		t.halt()
 		if t.ep != nil {
 			t.ep.Close()
 		}
@@ -679,7 +698,7 @@ func (t *harmonyVPNFile) Close() error {
 }
 
 func (t *harmonyVPNFile) reportUnexpectedExit(err error) {
-	t.alive.Store(false)
+	t.halt()
 	if t.managed != nil && t.managed.IsClosed() {
 		return
 	}
@@ -710,6 +729,7 @@ func (t *harmonyVPNFile) WritePacket(pkt *stack.PacketBuffer) (int, error) {
 	if err == nil && n > 0 {
 		t.rxBytes.Add(uint64(n))
 		t.rxPackets.Add(1)
+		t.wake.note(n)
 	} else {
 		t.writeErrors.Add(1)
 	}
@@ -723,6 +743,7 @@ func (t *harmonyVPNFile) NewEndpoint() (stack.LinkEndpoint, stack.NICOptions, er
 
 func (t *harmonyVPNFile) readPackets() {
 	buf := make([]byte, 65535)
+	var retry tunReadRetry
 	for {
 		n, err := t.Read(buf)
 		if err != nil {
@@ -730,6 +751,10 @@ func (t *harmonyVPNFile) readPackets() {
 				return
 			}
 			if IsTransientTunError(err) {
+				// Without a wait, a descriptor that keeps failing for now would hold a CPU core.
+				if !retry.wait(t.stopped) {
+					return
+				}
 				continue
 			}
 			t.readErrors.Add(1)
@@ -744,6 +769,7 @@ func (t *harmonyVPNFile) readPackets() {
 			t.reportUnexpectedExit(E.New("TUN read returned EOF"))
 			return
 		}
+		retry.delay = 0
 		proto := header.IPv4ProtocolNumber
 		if buf[0]>>4 == 6 {
 			proto = header.IPv6ProtocolNumber
@@ -753,6 +779,7 @@ func (t *harmonyVPNFile) readPackets() {
 		}
 		t.txBytes.Add(uint64(n))
 		t.txPackets.Add(1)
+		t.wake.note(n)
 		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(buf[:n])})
 		t.ep.InjectInbound(proto, pkt)
 		pkt.DecRef()
@@ -761,6 +788,7 @@ func (t *harmonyVPNFile) readPackets() {
 
 func (t *harmonyVPNFile) writePackets() {
 	consecutiveErrs := 0
+	var fault tunWriteFault
 	for {
 		pkt := t.ep.ReadContext(context.Background())
 		if pkt == nil {
@@ -770,10 +798,16 @@ func (t *harmonyVPNFile) writePackets() {
 		pkt.DecRef()
 		if err == nil {
 			consecutiveErrs = 0
+			fault.ok()
 			continue
 		}
 		if t.managed.IsClosed() {
 			return
+		}
+		if fault.drop(err, time.Now()) {
+			// Only this packet is lost (WritePacket counted it). A burst that finds the system short of
+			// buffers fails many times within microseconds and says nothing about the descriptor.
+			continue
 		}
 		if IsFatalTunError(err) || E.IsClosed(err) {
 			t.reportUnexpectedExit(err)

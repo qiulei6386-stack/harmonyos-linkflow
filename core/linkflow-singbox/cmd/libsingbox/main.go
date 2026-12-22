@@ -5,12 +5,19 @@ package main
 #include <stdlib.h>
 
 typedef int32_t (*LF_ProtectSocketFn)(int32_t sock_fd);
+typedef void (*LF_CoreExitFn)(int64_t session_id);
 
 static int32_t lf_invoke_protector(LF_ProtectSocketFn fn, int32_t fd) {
     if (fn == NULL) {
         return -1;
     }
     return fn(fd);
+}
+
+static void lf_invoke_exit(LF_CoreExitFn fn, int64_t session_id) {
+    if (fn != NULL) {
+        fn(session_id);
+    }
 }
 */
 import "C"
@@ -48,6 +55,18 @@ func LF_RegisterProtector(fn C.LF_ProtectSocketFn) {
 	captured := fn
 	engine.SetSocketProtector(func(fd int) int32 {
 		return int32(C.lf_invoke_protector(captured, C.int32_t(fd)))
+	})
+}
+
+//export LF_RegisterExitCallback
+func LF_RegisterExitCallback(fn C.LF_CoreExitFn) {
+	if fn == nil {
+		engine.DefaultController().SetSessionExitObserver(nil)
+		return
+	}
+	captured := fn
+	engine.DefaultController().SetSessionExitObserver(func(sessionID uint64) {
+		C.lf_invoke_exit(captured, C.int64_t(sessionID))
 	})
 }
 

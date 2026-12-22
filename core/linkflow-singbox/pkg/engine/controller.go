@@ -65,6 +65,8 @@ type Controller struct {
 	interfaceResetCount  uint64
 	lastErrorCode        string
 	lastErrorMessage     string
+	lastExitCause        string
+	onSessionExit        func(sessionID uint64)
 }
 
 const (
@@ -98,6 +100,15 @@ func NewController(backend Backend) *Controller {
 	}
 }
 
+// SetSessionExitObserver registers fn (nil clears it) to be told once when a running session's packet loop
+// ends by itself. A locked, idle host samples nothing, so without this it would keep a tunnel nobody reads.
+// fn runs on its own goroutine, outside every controller lock. Stop never triggers it.
+func (c *Controller) SetSessionExitObserver(fn func(sessionID uint64)) {
+	c.mu.Lock()
+	c.onSessionExit = fn
+	c.mu.Unlock()
+}
+
 func parseNetworkPayload(rawNetType string) (bearer string, ifaceName string, routeDnsSig string, physicalChange bool) {
 	parts := strings.Split(strings.TrimSpace(rawNetType), "|")
 	if len(parts) > 0 {
@@ -128,6 +139,12 @@ func runtimeConfig(text string) (ConfigValidationReport, *miniSpec) {
 		if spec.VLESS.Flow == miniVisionFlow && !miniVisionLinked {
 			return ConfigValidationReport{Errors: []string{"mini-box Vision is unavailable in a race build"}}, nil
 		}
+	}
+	if report.Valid && spec != nil && !miniQUICLinked && spec.usesQUIC() {
+		return ConfigValidationReport{Errors: []string{"mini-box Hysteria2 and TUIC require with_quic"}}, nil
+	}
+	if report.Valid && spec != nil && !miniRealityLinked && spec.wantsBrowserTLS() {
+		return ConfigValidationReport{Errors: []string{"mini-box AnyTLS, Trojan and VMess with a browser fingerprint require with_utls"}}, nil
 	}
 	return report, spec
 }
@@ -180,6 +197,7 @@ func (c *Controller) Start(params StartParams) ActionResult {
 		}
 	}
 
+	keepCrashReport(params.WorkDir)
 	valReport, selectedMini := runtimeConfig(params.ConfigJSON)
 	if !valReport.Valid {
 		c.startFailureCount++
@@ -289,8 +307,10 @@ func (c *Controller) Start(params StartParams) ActionResult {
 		// for a connection to close or for a duplicate power event to arm it.
 		c.scheduleQuietLocked(c.powerNowLocked(), 0, 0)
 	}
+	c.syncTrafficWakeLocked()
 	c.lastErrorCode = ErrNone
 	c.lastErrorMessage = ""
+	c.lastExitCause = ""
 
 	return ActionResult{
 		OK:        true,
@@ -319,6 +339,7 @@ func (c *Controller) reportTunFatalLocked(sessionID uint64, err error) {
 	c.tunFd = -1
 	c.startedAtUnixMs = 0
 	c.lastErrorCode = ErrTunIoExited
+	c.lastExitCause = tunExitCause(err)
 	if err != nil {
 		c.lastErrorMessage = RedactText(fmt.Sprintf("TUN packet channel exited unexpectedly: %v", err))
 	} else {
@@ -326,6 +347,9 @@ func (c *Controller) reportTunFatalLocked(sessionID uint64, err error) {
 	}
 	// A reader may have called us. Never wait for that reader from its callback.
 	go c.reapExitedSession(sessionID)
+	if c.onSessionExit != nil {
+		go c.onSessionExit(sessionID)
+	}
 }
 
 // Start, Stop and the reaper claim the defunct backend under the same
@@ -350,12 +374,14 @@ func (c *Controller) reapExitedSession(id uint64) {
 
 // Some backends mark the TUN permanently dead as soon as rebuilding fails,
 // but can notify the controller only after cleaning up their workers.
-// tunExited must be a lock-free observation. Losing the network alone is
+// tunExit must be a lock-free observation. Losing the network alone is
 // recoverable and must never be treated as losing the TUN.
 func (c *Controller) checkTunExitLocked() {
 	if c.running {
-		if live, ok := c.instance.(interface{ tunExited() bool }); ok && live.tunExited() {
-			c.reportTunFatalLocked(c.sessionID, fmt.Errorf("TUN backend terminated"))
+		if live, ok := c.instance.(interface{ tunExit() (error, bool) }); ok {
+			if reason, exited := live.tunExit(); exited {
+				c.reportTunFatalLocked(c.sessionID, reason)
+			}
 		}
 	}
 }
@@ -711,6 +737,7 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 	if !canArmQuiet {
 		c.cancelScreenOffQuietTimerLocked()
 	}
+	c.syncTrafficWakeLocked()
 	res := ActionResult{
 		OK:        true,
 		Running:   c.running,
@@ -897,6 +924,7 @@ func (c *Controller) onScreenOffQuietTimerFired(sessionID uint64, timerGen uint6
 			} else if prof.FreeOSMemoryDebounced {
 				c.freeOsDebouncedCount++
 			}
+			c.syncTrafficWakeLocked()
 		}
 		c.mu.Unlock()
 		return
@@ -987,6 +1015,8 @@ func (c *Controller) Metrics() MetricsSnapshot {
 	forcedFreeOsCount := c.forcedFreeOsCount
 	freeOsDebouncedCount := c.freeOsDebouncedCount
 	lastErrCode := c.lastErrorCode
+	lastExitCause := c.lastExitCause
+	crashBefore := previousCrash // written by Start, under the same lock
 	c.mu.Unlock()
 
 	if running && traffic.TunInterface == "linkflow-fd" && !traffic.TunChannelAlive {
@@ -1051,6 +1081,8 @@ func (c *Controller) Metrics() MetricsSnapshot {
 		MemLimitMB:              memLimitMB,
 		EffectiveGoGC:           effectiveGoGC,
 		LastErrorCode:           lastErrCode,
+		LastExitCause:           lastExitCause,
+		PreviousCrash:           crashBefore,
 		RoutingDecisions:        traffic.Routing,
 		OwnerUidDiag: OwnerUidDiagSnapshot{
 			Enabled:            false,

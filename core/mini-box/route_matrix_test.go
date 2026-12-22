@@ -93,12 +93,12 @@ func TestRouteGuardSharedCapacity(t *testing.T) {
 		}
 	}
 	if calls.Load() != 2 || e.DNSCounters().Cached != count || len(e.routes.until) != maxProxiedAddrs ||
-		e.Stats().Pending != 0 || e.Stats().Active != 0 {
+		dnsLeftover(e) {
 		t.Error("cache hits on a full table did DNS work or changed the table")
 	}
 	expireAnswers(e)
 	run(false)
-	if calls.Load() != 3 || len(e.routes.until) != maxProxiedAddrs || e.Stats().Pending != 0 || e.Stats().Active != 0 {
+	if calls.Load() != 3 || len(e.routes.until) != maxProxiedAddrs || dnsLeftover(e) {
 		t.Error("unexpected extra DNS work")
 	}
 }

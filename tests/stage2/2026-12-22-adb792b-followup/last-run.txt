@@ -1,0 +1,41 @@
+Linux development runs. Machine-specific storage and paths omitted. One separately enabled AnyTLS race run failed.
+ok   cause confirmed: the client sends the escaped path correctly, the library's server answers 404
+nodes accepted, old: {"RUNS":[40,52],"REFUSED":[0,55],"APP_ONLY":[0,27]}
+nodes accepted, head: {"RUNS":[1,52],"REFUSED":[0,55],"APP_ONLY":[0,27]}
+nodes accepted, new: {"RUNS":[52,52],"REFUSED":[0,55],"APP_ONLY":[0,27]}
+ok   Node: {'tests': 1248, 'pass': 1248, 'fail': 0}
+ok   scripts/verify_stage1.py
+ok   scripts/verify_stage2.py
+ok   vet plain
+ok   vet no-quic
+ok   vet quic
+ok   vet mini-box
+ok   new: pass 17, fail 0, skip 0, races 0
+ok   newrace: pass 51, fail 0, skip 0, races 0
+ok   newload1: pass 85, fail 0, skip 0, races 0
+ok   newload2: pass 85, fail 0, skip 0, races 0
+ok   newload3: pass 85, fail 0, skip 0, races 0
+ok   newload4: pass 85, fail 0, skip 0, races 0
+ok   newload5: pass 85, fail 0, skip 0, races 0
+ok   newload6: pass 85, fail 0, skip 0, races 0
+ok   race: pass 149, fail 0, skip 15, races 0
+ok   tunrace: pass 29, fail 0, skip 0, races 0
+ok   anytlsrace: pass 49, fail 1, skip 0, races 0, 1 of 1 race reports lie wholly in the library
+ok   engine: pass 156, fail 0, skip 8, races 0
+ok   noquic: pass 145, fail 0, skip 6, races 0
+ok   minitun: pass 29, fail 0, skip 0, races 0
+ok   load1: pass 156, fail 0, skip 8, races 0
+ok   load2: pass 156, fail 0, skip 8, races 0
+ok   load3: pass 156, fail 0, skip 8, races 0
+ok   load4: pass 156, fail 0, skip 8, races 0
+ok   load5: pass 156, fail 0, skip 8, races 0
+ok   tun1: pass 7, fail 0, skip 0, races 0
+ok   tun2: pass 7, fail 0, skip 0, races 0
+ok   tun3: pass 7, fail 0, skip 0, races 0
+ok   stub: pass 78, fail 0, skip 1, races 0
+ok   minirace: pass 182, fail 0, skip 0, races 0
+ok   mini: pass 182, fail 0, skip 0, races 0
+App texts that mention WebSocket outside the planner:
+ok   nothing staged
+changed files: 119
+The subsequent macOS merged-tree results are in ../2026-12-22-mini-box-review/README.md.

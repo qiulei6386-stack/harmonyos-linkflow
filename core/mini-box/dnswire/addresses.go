@@ -94,6 +94,29 @@ func MatchAddressAnswer(p []byte, allowIP func(netip.Addr) bool, allowAlias func
 	return found && off == len(p)
 }
 
+// EachAddress calls use for every IN A and AAAA record in the answer section of a reply that Exchange returned,
+// aliases included: the resolver has already followed them. A malformed packet yields what precedes the fault.
+func EachAddress(p []byte, use func(netip.Addr, uint32)) {
+	_, off, ok := readQuestion(p)
+	if !ok {
+		return
+	}
+	for range int(be.Uint16(p[6:])) {
+		if off = skipName(p, off); off < 0 || off+10 > len(p) {
+			return
+		}
+		typ, class, ttl := be.Uint16(p[off:]), be.Uint16(p[off+2:]), be.Uint32(p[off+4:])
+		data := off + 10
+		if off = data + int(be.Uint16(p[off+8:])); off > len(p) {
+			return
+		}
+		if class == 1 && (typ == 1 && off-data == 4 || typ == 28 && off-data == 16) {
+			ip, _ := netip.AddrFromSlice(p[data:off])
+			use(ip.Unmap(), ttl)
+		}
+	}
+}
+
 // Decode a name only after skipName has checked its boundaries and pointers.
 // A pointer back to the question is common. Do not match an embedded dot in
 // a wire label as a separator between two labels.

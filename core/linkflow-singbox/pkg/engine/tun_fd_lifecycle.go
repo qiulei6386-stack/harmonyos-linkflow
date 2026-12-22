@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 )
 
 // ManagedTunFd owns a duplicated, CLOEXEC, nonblocking copy of the OS-provided
@@ -125,9 +128,99 @@ func IsFatalTunError(err error) bool {
 	return errors.Is(err, io.EOF) ||
 		errors.Is(err, os.ErrClosed) ||
 		errors.Is(err, syscall.EBADF) ||
+		isTunDetached(err) ||
 		errors.Is(err, syscall.ENODEV) ||
 		errors.Is(err, syscall.EIO) ||
 		errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.ESHUTDOWN)
+}
+
+// Fixed, content-free classes for why a session's packet loop ended by itself (MetricsSnapshot.LastExitCause).
+const (
+	TunExitEOF        = "eof"        // the system closed the tunnel's other end
+	TunExitDescriptor = "descriptor" // the interface behind the descriptor was removed, or the descriptor closed
+	TunExitDevice     = "device"     // the device or its transport failed
+	TunExitBackend    = "backend"    // the backend stopped first; no descriptor error was seen
+	TunExitOther      = "other"
+)
+
+var errBackendTerminated = errors.New("TUN backend terminated")
+
+// isTunDetached reports the errors that follow the system deleting the interface. Reads and writes fail with
+// EBADFD, which is 77 on Linux kernels and unnamed elsewhere (77 is an unrelated error on Darwin test hosts).
+// A reader that was waiting may learn it from the poller first: the kernel raises only the error event on a
+// TUN whose interface is gone, and Go turns that into internal/poll.ErrNotPollable, known by its text alone.
+func isTunDetached(err error) bool {
+	if err == nil {
+		return false
+	}
+	return runtime.GOOS != "darwin" && errors.Is(err, syscall.Errno(77)) || strings.HasSuffix(err.Error(), "not pollable")
+}
+
+// tunWriteFault decides when a failing TUN write ends the session. A write to an interface that is down for
+// the moment fails with EIO while the descriptor stays valid, and works again once it is up; the blocked
+// reader learns at once if the interface is really gone. So EIO costs only its packet unless writes have kept
+// failing for tunWriteGrace. It is judged when a packet fails: no timer, no probe. One writer owns it.
+type tunWriteFault struct{ since time.Time }
+
+const tunWriteGrace = 30 * time.Second
+
+// drop reports whether err costs only this packet. Call ok after every successful write.
+func (f *tunWriteFault) drop(err error, now time.Time) bool {
+	if IsTransientTunError(err) || errors.Is(err, syscall.EMSGSIZE) {
+		return true
+	}
+	if !errors.Is(err, syscall.EIO) {
+		return false
+	}
+	if f.since.IsZero() {
+		f.since = now
+	}
+	return now.Sub(f.since) < tunWriteGrace
+}
+
+func (f *tunWriteFault) ok() { f.since = time.Time{} }
+
+func tunExitCause(err error) string {
+	switch {
+	case err == nil, errors.Is(err, io.EOF):
+		return TunExitEOF
+	case errors.Is(err, syscall.EBADF), errors.Is(err, os.ErrClosed), isTunDetached(err):
+		return TunExitDescriptor
+	case errors.Is(err, errBackendTerminated):
+		return TunExitBackend
+	case IsFatalTunError(err):
+		return TunExitDevice
+	}
+	return TunExitOther
+}
+
+// tunReadRetry paces a TUN reader through temporary read errors. Only the reader owns it. Normal reads still
+// block in netpoll; on a sustained temporary error the delay is capped to bound recovery latency.
+type tunReadRetry struct {
+	delay time.Duration
+	timer *time.Timer
+}
+
+// wait returns false as soon as stopped closes. Set delay to 0 after a successful read.
+func (r *tunReadRetry) wait(stopped <-chan struct{}) bool {
+	if r.delay == 0 {
+		r.delay = 10 * time.Millisecond
+	} else {
+		r.delay = min(2*r.delay, 80*time.Millisecond)
+	}
+	if r.timer == nil {
+		r.timer = time.NewTimer(r.delay)
+	} else {
+		// The previous wait consumed the tick. Stop exits the reader.
+		r.timer.Reset(r.delay)
+	}
+	select {
+	case <-stopped:
+		r.timer.Stop()
+		return false
+	case <-r.timer.C:
+		return true
+	}
 }

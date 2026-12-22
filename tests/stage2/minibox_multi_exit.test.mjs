@@ -73,7 +73,9 @@ function goJsonTags(structName) {
   const src = fs.readFileSync(path.join(GO_ENGINE, 'mini_select.go'), 'utf8');
   const body = new RegExp(`type ${structName} struct \\{([\\s\\S]*?)\\n\\}`).exec(src);
   assert.ok(body, structName);
-  return [...body[1].matchAll(/json:"([a-z_]+)"/g)].map((m) => m[1]);
+  // An embedded struct (a line holding only a type name) lends its fields to the document.
+  const embedded = [...body[1].matchAll(/^\t([A-Za-z]\w*)$/gm)].flatMap((m) => goJsonTags(m[1]));
+  return [...[...body[1].matchAll(/json:"([a-z_]+)"/g)].map((m) => m[1]), ...embedded];
 }
 
 const UUID = '6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182';
@@ -308,11 +310,32 @@ describe('mini-box several exits in one connection', () => {
     assert.equal(Object.hasOwn(JSON.parse(unused.configJson), 'outbounds'), false);
   });
 
+  it('rejects only a used private secondary exit and still considers it as the primary', () => {
+    for (const server of ['192.168.1.5', '10.1.2.3', '172.16.0.8', '172.31.1.2']) {
+      const other = trojan('p_local', server);
+      const entries = [entry(other, 1)];
+      const rules = [assignment('google_youtube', other, 1)];
+      const secondary = PCM.planMiniBoxRun(input('overseas_proxy', rules, entries));
+      assert.deepEqual(secondary.refusals, ['exit_private']);
+      assert.equal(secondary.configJson, '');
+      assert.equal(PCM.miniBoxRefusesOnlyTheNode(secondary), true);
+      const asPrimary = PCM.planMiniBoxRun(input('overseas_proxy', rules, entries, { profile: other }));
+      assert.deepEqual(asPrimary.refusals, []);
+      assert.deepEqual(PCM.planMiniBoxRun(input('overseas_proxy', [], entries)).refusals, []);
+    }
+    for (const server of ['172.15.255.9', '172.32.0.1', '198.51.100.5', 'other.example.test']) {
+      const other = trojan('p_other', server);
+      const plan = PCM.planMiniBoxRun(input('overseas_proxy', [assignment('google_youtube', other, 1)], [entry(other, 1)]));
+      assert.deepEqual(plan.refusals, []);
+      assert.equal(JSON.parse(plan.configJson).outbounds[0].server, server);
+    }
+  });
+
   it('refuses what it cannot run, with reasons, and never moves a service', () => {
     const other = trojan('p_other', '198.51.100.5');
-    const vmess = { ...trojan('p_vmess', '198.51.100.6'), protocol: 'vmess', credential: UUID };
+    const overGrpc = { ...trojan('p_grpc', '198.51.100.6'), transport: { type: 'grpc', path: '', host: '', serviceName: 'svc' } };
     const cases = [
-      ['assigned node mini-box cannot run', input('overseas_proxy', [assignment('google_youtube', vmess, 1)], [entry(vmess, 1)]), 'exit_node'],
+      ['assigned node mini-box cannot run', input('overseas_proxy', [assignment('google_youtube', overGrpc, 1)], [entry(overGrpc, 1)]), 'exit_node'],
       ['assigned node the session lacks', input('overseas_proxy', [assignment('google_youtube', other, 1)], []), 'designated_node'],
       ['Clash groups', input('overseas_proxy', [assignment('google_youtube', other, 1)], [entry(other, 1)], { usesClashGroups: true }), 'clash_groups'],
       ['global proxy with other nodes', input('global_proxy', [], [entry(other, 1)]), 'extra_nodes'],
@@ -448,9 +471,9 @@ describe('mini-box several exits in one connection', () => {
       assert.equal(PCM.miniBoxRefusesOnlyTheNode(plan), false);
     }
     // A binding to a node mini-box cannot run.
-    const vmess = { ...nodeAt(8), protocol: 'vmess', credential: UUID };
+    const overGrpc = { ...nodeAt(8), transport: { type: 'grpc', path: '', host: '', serviceName: 'svc' } };
     const unrunnable = PCM.planMiniBoxRun(input('overseas_proxy',
-      assignments.map((a, i) => (i === 8 ? assignment(a.serviceId, vmess, 9) : a)), [...nodes.slice(0, 8), vmess].map((p, i) => entry(p, i + 1))));
+      assignments.map((a, i) => (i === 8 ? assignment(a.serviceId, overGrpc, 9) : a)), [...nodes.slice(0, 8), overGrpc].map((p, i) => entry(p, i + 1))));
     assert.ok(unrunnable.refusals.includes('exit_node'), `${unrunnable.refusals}`);
     assert.equal(PCM.miniBoxRefusesOnlyTheNode(unrunnable), false);
   });

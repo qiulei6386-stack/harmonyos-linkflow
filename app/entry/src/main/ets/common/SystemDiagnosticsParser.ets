@@ -4,8 +4,20 @@ interface TerminatedProcessDetail {
   process_name?: string;
 }
 
+interface FaultSignalView {
+  signo?: number;
+}
+
+interface FaultExceptionView {
+  name?: string;
+  signal?: FaultSignalView;
+}
+
 export interface SafeAppEventParamView {
   last_exit_detail_info?: string | TerminatedProcessDetail;
+  process_name?: string;
+  crash_type?: string;
+  exception?: FaultExceptionView;
   time?: number | string;
   reason?: string;
   foreground?: boolean;
@@ -160,6 +172,26 @@ export class SystemDiagnosticsParser {
     }
   }
 
+  // APP_CRASH and APP_FREEZE carry stacks, messages and logs. Keep only which of our processes it was and the
+  // system's own name for the fault (NativeCrash, SIGABRT's number, TypeError, THREAD_BLOCK_6S and the like).
+  private static appendFaultClass(parts: Array<string>, params: SafeAppEventParamView, bundle: string): void {
+    const named: TerminatedProcessDetail = { process_name: params.process_name };
+    parts.push('processRole=' + SystemDiagnosticsParser.exitRole(
+      params.process_name !== undefined ? named : params.last_exit_detail_info, bundle));
+    const identifier: RegExp = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
+    if (typeof params.crash_type === 'string' && identifier.test(params.crash_type)) {
+      parts.push('type=' + params.crash_type);
+    }
+    const signo: number | undefined = params.exception?.signal?.signo;
+    if (typeof signo === 'number' && Number.isInteger(signo) && signo > 0 && signo < 65) {
+      parts.push(`signal=${signo}`);
+    }
+    const fault: string | undefined = params.exception?.name;
+    if (typeof fault === 'string' && identifier.test(fault)) {
+      parts.push('fault=' + fault);
+    }
+  }
+
   public static parseAppEvent(
     eventName: string,
     rawParamsJson: string,
@@ -183,6 +215,8 @@ export class SystemDiagnosticsParser {
       }
       if (safeName === 'APP_KILLED') {
         parts.push('processRole=' + SystemDiagnosticsParser.exitRole(parsed.last_exit_detail_info, ownBundle));
+      } else if (safeName === 'APP_CRASH' || safeName === 'APP_FREEZE') {
+        SystemDiagnosticsParser.appendFaultClass(parts, parsed, ownBundle);
       }
       SystemDiagnosticsParser.appendSafeField(parts, 'reason', parsed.reason);
       SystemDiagnosticsParser.appendSafeField(parts, 'foreground', parsed.foreground);

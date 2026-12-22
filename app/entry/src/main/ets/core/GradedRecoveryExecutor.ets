@@ -713,6 +713,7 @@ export class GradedRecoveryExecutor {
       errorCode === 'ERR_CONFIG_INVALID' ||
       errorCode === 'ERR_CONFIG_MISSING' ||
       errorCode === 'ERR_CORE_STATUS_UNAVAILABLE' ||
+      errorCode === 'ERR_TUN_REMOVED' ||
       errorCode === 'ERR_VPN_DESTROY_FAILED' ||
       errorCode === 'ERR_MTU_MISMATCH' ||
       errorCode === 'ERR_PROFILE_UNCONFIGURED' ||

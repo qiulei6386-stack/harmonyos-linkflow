@@ -1,6 +1,8 @@
 #include <napi/native_api.h>
 
 #include <cstdint>
+#include <mutex>
+#include <new>
 #include <string>
 
 #include "net_protector.h"
@@ -100,10 +102,73 @@ napi_value GetCoreMetrics(napi_env env, napi_callback_info /*info*/) {
   return CreateStringResult(env, linkflow::GetCoreMetricsJson());
 }
 
+// The one ArkTS listener for a session that ended by itself. The core reports on its own thread; the
+// thread-safe function carries only the session number to the ArkTS thread that registered it.
+std::mutex g_exitMutex;
+napi_threadsafe_function g_exitListener = nullptr;
+
+void ForwardCoreExit(int64_t sessionId) {
+  std::lock_guard<std::mutex> lock(g_exitMutex);
+  if (g_exitListener == nullptr) {
+    return;
+  }
+  auto* payload = new (std::nothrow) int64_t(sessionId);
+  if (payload != nullptr &&
+      napi_call_threadsafe_function(g_exitListener, payload, napi_tsfn_nonblocking) != napi_ok) {
+    delete payload;
+  }
+}
+
+void CallCoreExitListener(napi_env env, napi_value listener, void* /*context*/, void* data) {
+  auto* payload = static_cast<int64_t*>(data);
+  if (env != nullptr && listener != nullptr && payload != nullptr) {
+    napi_value self = nullptr;
+    napi_value arg = nullptr;
+    if (napi_get_undefined(env, &self) == napi_ok && napi_create_int64(env, *payload, &arg) == napi_ok) {
+      napi_call_function(env, self, listener, 1, &arg, nullptr);
+    }
+  }
+  delete payload;
+}
+
+// setCoreExitListener(listener | null): replaces the listener. Returns whether one is installed.
+napi_value SetCoreExitListener(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  napi_valuetype type = napi_undefined;
+  if (argc >= 1) {
+    napi_typeof(env, args[0], &type);
+  }
+  napi_threadsafe_function next = nullptr;
+  if (type == napi_function) {
+    napi_value name = nullptr;
+    napi_create_string_utf8(env, "linkflow_core_exit", NAPI_AUTO_LENGTH, &name);
+    if (napi_create_threadsafe_function(env, args[0], nullptr, name, 0, 1, nullptr, nullptr, nullptr,
+                                        CallCoreExitListener, &next) != napi_ok) {
+      next = nullptr;
+    }
+  }
+  napi_threadsafe_function previous = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_exitMutex);
+    previous = g_exitListener;
+    g_exitListener = next;
+  }
+  if (previous != nullptr) {
+    // Events still queued for the old listener are dropped with it.
+    napi_release_threadsafe_function(previous, napi_tsfn_abort);
+  }
+  napi_value result = nullptr;
+  napi_get_boolean(env, next != nullptr, &result);
+  return result;
+}
+
 }  // namespace
 
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports) {
+  linkflow::SetCoreExitHandler(ForwardCoreExit);
   napi_property_descriptor desc[] = {
       {"probeCoreLibrary", nullptr, ProbeCoreLibrary, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"probePhysicalNet", nullptr, ProbePhysicalNet, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -114,6 +179,7 @@ static napi_value Init(napi_env env, napi_value exports) {
       {"updatePowerMode", nullptr, UpdatePowerMode, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"getCoreStatus", nullptr, GetCoreStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"getCoreMetrics", nullptr, GetCoreMetrics, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"setCoreExitListener", nullptr, SetCoreExitListener, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
   napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
   return exports;

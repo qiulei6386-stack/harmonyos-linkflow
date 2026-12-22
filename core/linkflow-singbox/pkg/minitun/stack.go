@@ -33,8 +33,8 @@ const (
 type Dial func(context.Context, string, string) (net.Conn, error)
 type DNS func(context.Context, []byte) ([]byte, error)
 
-// FlowDial dials one flow to its literal destination; name is what the stream's first client bytes
-// named ("" for datagrams, silent streams and streams that named nothing usable).
+// FlowDial dials one flow to its literal destination; name is what the flow's first client bytes
+// named ("" for silent streams and for flows that named nothing usable).
 type FlowDial func(ctx context.Context, network string, dst netip.AddrPort, name string) (net.Conn, error)
 
 // ErrPacket means the caller should drop one malformed or unsupported packet.
@@ -46,7 +46,9 @@ type Stack struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	dial      Dial
-	flow      FlowDial // set by NewNamed: streams are sniffed for their name first
+	flow      FlowDial // set by NewNamed and NewRouted: flows are sniffed for their name first
+	outer     FlowDial
+	recall    *Recall
 	dns       DNS
 	mtu       int
 	ingress   sync.Mutex
@@ -61,14 +63,31 @@ type Stack struct {
 // emit runs serially and borrows the packet for the duration of the call.
 // It must return promptly and must not synchronously call Close.
 func New(mtu int, dial Dial, dns DNS, emit func([]byte) error) (*Stack, error) {
-	return newStack(mtu, dial, nil, dns, emit)
+	return newStack(mtu, dial, Routes{}, dns, emit)
 }
 
 // NewNamed is New for an engine that routes by the request's own name. Each TCP stream's first
 // client bytes are read for a TLS server_name or HTTP Host, then replayed unchanged.
 // A silent stream waits sniffWait. A fragmented prefix gets up to prefixLimit
-// from the first read. Datagrams and silent streams are dialed without a name.
+// from the first read. Silent streams are dialed without a name. The first datagrams
+// of a UDP flow are read for a QUIC server_name; anything else goes on at once.
 func NewNamed(mtu int, flow FlowDial, dns DNS, emit func([]byte) error) (*Stack, error) {
+	return NewRouted(mtu, Routes{Flow: flow}, dns, emit)
+}
+
+// Routes is how a stack that reads names dials its flows.
+type Routes struct {
+	Flow FlowDial
+	// Outer dials a request whose visible name may stand for another one (encrypted_client_hello). Without it
+	// such a request is dialed as one without a name.
+	Outer FlowDial
+	// Recall carries the names of QUIC connections over to the stack of the next network.
+	Recall *Recall
+}
+
+// NewRouted is NewNamed with everything an engine can offer.
+func NewRouted(mtu int, routes Routes, dns DNS, emit func([]byte) error) (*Stack, error) {
+	flow := routes.Flow
 	if flow == nil {
 		return nil, errors.New("minitun: invalid MTU or callback")
 	}
@@ -79,15 +98,15 @@ func NewNamed(mtu int, flow FlowDial, dns DNS, emit func([]byte) error) (*Stack,
 		}
 		return flow(ctx, network, dst, "")
 	}
-	return newStack(mtu, dial, flow, dns, emit)
+	return newStack(mtu, dial, routes, dns, emit)
 }
 
-func newStack(mtu int, dial Dial, flow FlowDial, dns DNS, emit func([]byte) error) (*Stack, error) {
+func newStack(mtu int, dial Dial, routes Routes, dns DNS, emit func([]byte) error) (*Stack, error) {
 	if mtu < 1280 || mtu > 65535 || dial == nil || dns == nil || emit == nil {
 		return nil, errors.New("minitun: invalid MTU or callback")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Stack{mtu: mtu, ctx: ctx, cancel: cancel, dial: dial, flow: flow, dns: dns, link: channel.New(256, uint32(mtu), "")}
+	s := &Stack{mtu: mtu, ctx: ctx, cancel: cancel, dial: dial, flow: routes.Flow, outer: routes.Outer, recall: routes.Recall, dns: dns, link: channel.New(256, uint32(mtu), "")}
 	s.ns = stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},

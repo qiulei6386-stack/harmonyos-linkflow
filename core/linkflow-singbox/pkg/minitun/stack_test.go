@@ -442,7 +442,7 @@ func TestNamedSilentStreamIsDialedWithoutAName(t *testing.T) {
 	}
 }
 
-func TestNamedDatagramIsNotSniffed(t *testing.T) {
+func TestNamedOpaqueDatagramHasNoName(t *testing.T) {
 	dns := func(context.Context, []byte) ([]byte, error) { return nil, net.ErrClosed }
 	if _, err := NewNamed(1500, nil, dns, func([]byte) error { return nil }); err == nil {
 		t.Fatal("accepted a named stack without a dialer")

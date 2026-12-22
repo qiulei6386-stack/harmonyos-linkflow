@@ -15,7 +15,7 @@ import (
 type Origin string
 
 const (
-	// The flow's own first bytes named its destination (TLS server_name or HTTP Host).
+	// The flow's own first bytes named its destination (server_name in TLS or QUIC, or HTTP Host).
 	OriginRequest Origin = "request"
 	// The flow named nothing, but this engine resolved a proxied name to its address: it stays on the
 	// proxy.
@@ -46,8 +46,8 @@ type Decision struct {
 }
 
 // RouteCounters counts an engine's flow decisions since it opened, without any address or name: those decided
-// by the name the flow carried (TLS server_name or HTTP Host), those decided by the address alone, and of
-// these the Shared ones (Decision.Shared). A UDP flow never carries a name here: QUIC is not decrypted.
+// by the name the flow carried (server_name in TLS or QUIC, or HTTP Host), those decided by the address alone,
+// and of these the Shared ones (Decision.Shared).
 type RouteCounters struct {
 	Named, AddressOnly, Shared uint64
 }
@@ -57,13 +57,36 @@ func (e *Engine) RouteCounters() RouteCounters {
 }
 
 // DialFlow admits one tunnel flow to its literal destination. name is what the flow's first bytes named
-// (package sniff); pass "" when they named nothing or when the name is not the real destination (ECH).
+// (package sniff); pass "" when they named nothing. A name that may not be the real one goes to DialOuter.
 // The flow is dialed to the original address: the name only decides the route.
 //
 // A request that must use the proxy never goes direct because of its address. With a name, the rules
 // see the name first. Without one, an address this engine resolved for a proxied name keeps the proxy.
 // DNS answers only ever keep a flow on the proxy; they never send one direct.
 func (e *Engine) DialFlow(ctx context.Context, network string, dst netip.AddrPort, name string) (net.Conn, error) {
+	return e.dialFlow(ctx, network, dst, name, false)
+}
+
+// DialOuter is DialFlow for a ClientHello with encrypted_client_hello (sniff.Result.ECH). Its visible name is
+// the real one in nearly every case, but it can stand for a server that is hidden. It decides only where that
+// cannot take a request for a proxied service off the proxy: a rule has to list the name, and when it leads
+// direct, this engine must not have resolved a proxied name to the address. Any other name is as good as none.
+// Its QUIC flow is not refused for that, though: over a stream the client would show the same name again.
+func (e *Engine) DialOuter(ctx context.Context, network string, dst netip.AddrPort, name string) (net.Conn, error) {
+	return e.dialFlow(ctx, network, dst, name, true)
+}
+
+func (e *Engine) outerDecides(host string, ip netip.Addr, network string, port uint16) bool {
+	if _, unlisted := e.table.DecideRoute(host, netip.Addr{}, network, port); unlisted {
+		return false
+	}
+	if route, _ := e.table.DecideRoute(host, ip, network, port); route.Action != policy.Direct {
+		return true
+	}
+	return !e.routes.proxied(ip, time.Now())
+}
+
+func (e *Engine) dialFlow(ctx context.Context, network string, dst netip.AddrPort, name string, outer bool) (net.Conn, error) {
 	ip := dst.Addr().Unmap()
 	if !ip.IsValid() || dst.Addr().Zone() != "" || dst.Port() == 0 || (network != "tcp" && network != "udp") {
 		return nil, ErrAddress
@@ -80,7 +103,12 @@ func (e *Engine) DialFlow(ctx context.Context, network string, dst netip.AddrPor
 		return nil, ErrOffline
 	}
 	d := Decision{Network: network, Addr: netip.AddrPortFrom(ip, dst.Port()), Origin: OriginAddress}
-	if host := sniff.Hostname(name); host != "" {
+	host := sniff.Hostname(name)
+	visible := host != ""
+	if visible && outer && !e.outerDecides(host, ip, network, dst.Port()) {
+		host = ""
+	}
+	if host != "" {
 		// The flow's own name decides, by the rules, for the whole connection: no DNS association can move it.
 		d.Name, d.Origin = host, OriginRequest
 		route, _ := e.table.DecideRoute(host, ip, network, dst.Port())
@@ -102,7 +130,7 @@ func (e *Engine) DialFlow(ctx context.Context, network string, dst netip.AddrPor
 			exit, kept, shared := e.routes.addressExit(ip, time.Now(), state.Generation)
 			if kept && (d.Action != policy.Proxy || exit != "") {
 				d.Action, d.Outbound, d.Origin, d.Kept = policy.Proxy, exit, OriginDNS, true
-			} else if d.Action == policy.Direct && network == "udp" && dst.Port() == 443 && e.blockQUIC {
+			} else if d.Action == policy.Direct && network == "udp" && dst.Port() == 443 && e.blockQUIC && !visible {
 				d.Action, d.Refused = policy.Block, true
 			}
 			if shared && d.Action == policy.Proxy {
@@ -205,10 +233,13 @@ func (r *addrRoutes) addressExit(a netip.Addr, now time.Time, generation uint64)
 	return exit, kept, shared
 }
 
+// until is the guard: the longest answer for this exit, whichever network gave it. live is the longest answer
+// on generation alone. Only live can show that two exits share an address now (Decision.Shared): a guard
+// carried over a network change still protects its flows but says nothing about the network in use.
 type exitLease struct {
-	tag        string
-	until      time.Time
-	generation uint64
+	tag         string
+	until, live time.Time
+	generation  uint64
 }
 
 func (r *addrRoutes) liveExitLocked(a netip.Addr, now time.Time) (string, bool) {
@@ -235,15 +266,16 @@ func (r *addrRoutes) liveExitLocked(a netip.Addr, now time.Time) (string, bool) 
 func (r *addrRoutes) bindLocked(a netip.Addr, tag string, end, now time.Time, generation uint64) {
 	held := r.until[a]
 	leases := r.exits[a]
+	live := end
 	if prev, ok := r.primary[a]; ok {
 		delete(r.primary, a)
 		if now.Before(prev.until) {
 			held = prev.until
-			leases = append(leases, exitLease{"", prev.until, prev.generation})
+			leases = append(leases, exitLease{"", prev.until, prev.until, prev.generation})
 		}
 	}
 	if held.After(now) && len(leases) == 0 && tag != "" {
-		leases = append(leases, exitLease{"", held, generation})
+		leases = append(leases, exitLease{"", held, held, generation})
 	}
 	if generation != 0 || tag != "" || len(leases) > 0 {
 		kept := leases[:0]
@@ -256,20 +288,23 @@ func (r *addrRoutes) bindLocked(a netip.Addr, tag string, end, now time.Time, ge
 				if lease.until.After(end) {
 					end = lease.until
 				}
+				if lease.generation == generation && lease.live.After(live) {
+					live = lease.live
+				}
 				continue
 			}
-			if lease.generation == generation && lease.until.After(other) {
-				other = lease.until
+			if lease.generation == generation && lease.live.After(other) {
+				other = lease.live
 			}
 			kept = append(kept, lease)
 		}
 		if r.exits == nil {
 			r.exits = make(map[netip.Addr][]exitLease)
 		}
-		r.exits[a] = append(kept, exitLease{tag, end, generation})
+		r.exits[a] = append(kept, exitLease{tag, end, live, generation})
 		if !other.IsZero() {
-			if other.After(end) {
-				other = end
+			if other.After(live) {
+				other = live
 			}
 			r.markSharedLocked(a, other, now, generation)
 		}
@@ -305,7 +340,8 @@ func (r *addrRoutes) rememberPrimaryLocked(records []primaryAnswer, answered, no
 				break
 			}
 		}
-		if old.until.After(end) {
+		// Primary flows need no guard here, so an earlier network's longer lifetime is simply dropped.
+		if old.generation == generation && old.until.After(end) {
 			end = old.until
 		}
 		r.primary[a] = sharedAddr{end, generation}

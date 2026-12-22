@@ -240,8 +240,8 @@ function coreChoice(connected,mini,profile) {
 }
 test('mini-box blocks incompatible smart scope before saving even when disconnected',()=>{
   for(const connected of [true,false]){
-    for(const unsupported of [null,{...trojan,protocol:'vmess'},{...trojan,serverName:''},
-        {...trojan,server:'name.example.invalid'},{...vision,transport:{type:'ws'}}]){
+    for(const unsupported of [null,{...trojan,transport:{type:'grpc'}},{...trojan,serverName:''},
+        {...trojan,server:'2001:db8::1'},{...vision,transport:{type:'ws'}}]){
       const {x,events,dialog,initial,reload,db}=coreChoice(connected,true,unsupported);
       const writes=db.writeCount;
       x.requestSimpleSmart(true);
@@ -287,7 +287,7 @@ test('smart scope confirmation rechecks the core, selected node and availability
   for(const connected of [true,false]){
     for(const change of ['core','node','store']){
       const {x,events,dialog,initial,reload,db}=coreChoice(connected,change!=='core',
-        change==='core'?{...trojan,protocol:'vmess'}:trojan);
+        change==='core'?{...trojan,transport:{type:'grpc'}}:trojan);
       const writes=db.writeCount;
       x.requestSimpleSmart(true);
       const confirm=dialog().secondaryButton.action;

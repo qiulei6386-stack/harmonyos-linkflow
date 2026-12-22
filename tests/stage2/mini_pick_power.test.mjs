@@ -26,7 +26,7 @@ try {
   const {SmartNodeSelectionCoordinator}=await load('SmartNodeSelector');
   assert.match(fs.readFileSync(path.join(ETS_ROOT,'pages/Index.ets'),'utf8'),/preferVerifiedOnPick: true/);
   const now=1770000000000;
-  const records=Array.from({length:30},(_,i)=>mkMeta('N'+String(i+1).padStart(2,'0'),'node',{protocol:i===0?'vmess':'trojan',utlsFingerprint:'',...(i===1?{lastVerifiedLatencyMs:45,lastVerifiedCheckedAtMs:now-1000,lastLatencyCheckedAtMs:now-1000,lastLatencyReachable:true,lastLatencySource:'tunnel_verified'}:{})}));
+  const records=Array.from({length:30},(_,i)=>mkMeta('N'+String(i+1).padStart(2,'0'),'node',{protocol:'trojan',transportType:i===0?'grpc':undefined,utlsFingerprint:'',...(i===1?{lastVerifiedLatencyMs:45,lastVerifiedCheckedAtMs:now-1000,lastLatencyCheckedAtMs:now-1000,lastLatencyReachable:true,lastLatencySource:'tunnel_verified'}:{})}));
   async function run(mode,online,probe,refuse='',pinned=false,noCache=false) {
     const values=noCache?records.slice(2):records;
     const checked=[],tcp=[];

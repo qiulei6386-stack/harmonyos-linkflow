@@ -10,11 +10,19 @@ import (
 // A mini-box document has no sing-box outbounds. Legacy bridges cannot
 // accidentally start it as a sing-box profile.
 type miniSpec struct {
-	// "trojan" (Password) or "vless" (VLESS: REALITY over TCP, optional Vision). Empty means Trojan.
+	// "trojan" (Password), "vless" (VLESS: REALITY over TCP, optional Vision), "shadowsocks", "vmess",
+	// "hysteria2", "tuic" or "anytls". Empty means Trojan.
 	Protocol             string
+	Host                 string // the server's name, when it has one; Endpoint then holds only the port
 	Endpoint             netip.AddrPort
 	ServerName, Password string
 	VLESS                miniVLESSOptions
+	Shadowsocks          miniShadowsocksOptions
+	VMess                miniVMessOptions
+	Hysteria2            miniHysteria2Options
+	TUIC                 miniTUICOptions
+	AnyTLS               miniAnyTLSOptions
+	Trojan               miniTrojanOptions // set only when the node asks for more than a plain Trojan has
 	DNS, LocalDNS        netip.AddrPort
 	MTU                  int
 	BypassPrivate, IPv6  bool
@@ -30,32 +38,25 @@ type miniSpec struct {
 type miniExit struct {
 	Tag                  string
 	Protocol             string
+	Host                 string
 	Endpoint             netip.AddrPort
 	ServerName, Password string
 	VLESS                miniVLESSOptions
+	Shadowsocks          miniShadowsocksOptions
+	VMess                miniVMessOptions
+	Hysteria2            miniHysteria2Options
+	TUIC                 miniTUICOptions
+	AnyTLS               miniAnyTLSOptions
+	Trojan               miniTrojanOptions
 }
 
 // At most this many other exits in one document.
 const maxMiniExits = 8
 
-type miniExitRequest struct {
-	Tag         string `json:"tag"`
-	Protocol    string `json:"protocol"`
-	Server      string `json:"server"`
-	Port        uint16 `json:"server_port"`
-	Name        string `json:"server_name"`
-	Password    string `json:"password"`
-	UUID        string `json:"uuid"`
-	Flow        string `json:"flow"`
-	PublicKey   string `json:"reality_public_key"`
-	ShortID     string `json:"reality_short_id"`
-	Fingerprint string `json:"utls_fingerprint"`
-}
-
-type miniRequest struct {
-	Engine        string `json:"linkflow_core"`
+// miniNodeRequest is one node as the App writes it. Each protocol has its own fields; a document that sets
+// another protocol's field is refused (miniNode).
+type miniNodeRequest struct {
 	Protocol      string `json:"protocol"`
-	Policy        string `json:"policy"`
 	Server        string `json:"server"`
 	Port          uint16 `json:"server_port"`
 	Name          string `json:"server_name"`
@@ -65,6 +66,27 @@ type miniRequest struct {
 	PublicKey     string `json:"reality_public_key"`
 	ShortID       string `json:"reality_short_id"`
 	Fingerprint   string `json:"utls_fingerprint"`
+	Method        string `json:"method"`             // shadowsocks
+	Security      string `json:"security"`           // vmess
+	TLS           bool   `json:"tls"`                // vmess; the other protocols are always or never inside TLS
+	Obfs          string `json:"obfs_password"`      // hysteria2
+	Up            int    `json:"up_mbps"`            // hysteria2
+	Down          int    `json:"down_mbps"`          // hysteria2
+	ALPN          string `json:"alpn"`               // tuic, anytls, trojan, vmess
+	Congestion    string `json:"congestion_control"` // tuic
+	UDPRelay      string `json:"udp_relay_mode"`     // tuic
+	miniWebsocket        // trojan, vmess
+}
+
+type miniExitRequest struct {
+	Tag string `json:"tag"`
+	miniNodeRequest
+}
+
+type miniRequest struct {
+	Engine string `json:"linkflow_core"`
+	Policy string `json:"policy"`
+	miniNodeRequest
 	DNS           string `json:"dns_ip"`
 	LocalDNS      string `json:"local_dns_ip"`
 	BypassPrivate bool   `json:"bypass_private"`
@@ -91,7 +113,11 @@ func parseMini(text string) (miniSpec, bool) {
 	var r miniRequest
 	d := json.NewDecoder(strings.NewReader(text))
 	d.DisallowUnknownFields()
-	if !json.Valid([]byte(text)) || d.Decode(&r) != nil || r.Engine != "mini-box" || !miniPolicyFits(r) || !miniCredentialsFit(r) || r.Name == "" || strings.ContainsAny(r.Name, " /@?#\r\n\t\x00") || len(r.Inbounds) != 1 {
+	if !json.Valid([]byte(text)) || d.Decode(&r) != nil || r.Engine != "mini-box" || !miniPolicyFits(r) || len(r.Inbounds) != 1 {
+		return miniSpec{}, false
+	}
+	node, ok := miniNode(r.miniNodeRequest)
+	if !ok {
 		return miniSpec{}, false
 	}
 	tun := r.Inbounds[0]
@@ -104,15 +130,10 @@ func parseMini(text string) (miniSpec, bool) {
 			return miniSpec{}, false
 		}
 	}
-	spec := miniSpec{Protocol: r.Protocol, Endpoint: miniAddr(r.Server, r.Port), ServerName: r.Name, Password: r.Password, DNS: miniAddr(r.DNS, 853),
+	spec := miniSpec{Protocol: node.Protocol, Host: node.Host, Endpoint: node.Endpoint, ServerName: node.ServerName, Password: node.Password,
+		VLESS: node.VLESS, Shadowsocks: node.Shadowsocks, VMess: node.VMess, Hysteria2: node.Hysteria2, TUIC: node.TUIC, AnyTLS: node.AnyTLS, Trojan: node.Trojan,
+		DNS:      miniAddr(r.DNS, 853),
 		LocalDNS: miniAddr(r.LocalDNS, 53), MTU: tun.MTU, BypassPrivate: r.BypassPrivate, IPv6: len(tun.Address) == 2}
-	if r.Protocol == "vless" {
-		spec.VLESS = miniVLESSOptions{Endpoint: spec.Endpoint, UUID: r.UUID, Flow: r.Flow, ServerName: r.Name,
-			PublicKey: r.PublicKey, ShortID: r.ShortID, Fingerprint: r.Fingerprint}
-		if checkMiniVLESS(spec.VLESS) != nil {
-			return miniSpec{}, false
-		}
-	}
 	if len(r.Routing) != 0 {
 		// The rule-set files are read now, from the fixed-version paths the plan names (8 MiB each).
 		plan, err := parseMiniRouting(r.Routing, readMiniRuleFile)
@@ -131,7 +152,7 @@ func parseMini(text string) (miniSpec, bool) {
 		}
 		spec.Exits = exits
 	}
-	return spec, spec.Endpoint.IsValid() && spec.DNS.IsValid() && spec.LocalDNS.IsValid()
+	return spec, spec.DNS.IsValid() && spec.LocalDNS.IsValid()
 }
 
 // parseMiniExits checks the document's other exits against the tags the plan's rules name: each named tag
@@ -148,24 +169,13 @@ func parseMiniExits(list []miniExitRequest, named []string) ([]miniExit, bool) {
 			return nil, false
 		}
 		seen[e.Tag] = true
-		credentials := miniRequest{Protocol: e.Protocol, Password: e.Password, UUID: e.UUID, Flow: e.Flow,
-			PublicKey: e.PublicKey, ShortID: e.ShortID, Fingerprint: e.Fingerprint}
-		if !miniCredentialsFit(credentials) || e.Name == "" || strings.ContainsAny(e.Name, " /@?#\r\n\t\x00") {
-			return nil, false
-		}
-		x := miniExit{Tag: e.Tag, Protocol: e.Protocol, Endpoint: miniAddr(e.Server, e.Port), ServerName: e.Name, Password: e.Password}
+		x, ok := miniNode(e.miniNodeRequest)
 		// Named secondary exits must be public. miniAddr also serves local DNS,
-		// where private addresses can be intentional.
-		if !x.Endpoint.IsValid() || x.Endpoint.Addr().IsPrivate() {
+		// where private addresses can be intentional. A name resolves to public addresses only (nodedial).
+		if !ok || x.Endpoint.Addr().IsPrivate() {
 			return nil, false
 		}
-		if e.Protocol == "vless" {
-			x.VLESS = miniVLESSOptions{Endpoint: x.Endpoint, UUID: e.UUID, Flow: e.Flow, ServerName: e.Name,
-				PublicKey: e.PublicKey, ShortID: e.ShortID, Fingerprint: e.Fingerprint}
-			if checkMiniVLESS(x.VLESS) != nil {
-				return nil, false
-			}
-		}
+		x.Tag = e.Tag
 		exits = append(exits, x)
 	}
 	return exits, true
@@ -182,17 +192,73 @@ func miniPolicyFits(r miniRequest) bool {
 	return false
 }
 
-// miniCredentialsFit keeps each protocol to its own credentials: a Trojan password, or a VLESS UUID with its
-// REALITY keys (checked by checkMiniVLESS). A document mixing them, or naming another protocol, is refused.
-func miniCredentialsFit(r miniRequest) bool {
-	vless := r.UUID != "" || r.Flow != "" || r.PublicKey != "" || r.ShortID != "" || r.Fingerprint != ""
-	switch r.Protocol {
-	case "trojan":
-		return r.Password != "" && strings.TrimSpace(r.Password) == r.Password && !vless
-	case "vless":
-		return r.Password == ""
+// miniNode checks one node of a document, the primary or another exit, and keeps each protocol to its own
+// fields: anything a protocol does not use, or a protocol mini-box does not run, refuses the document.
+func miniNode(q miniNodeRequest) (miniExit, bool) {
+	server, ok := parseMiniServer(q.Server, q.Port)
+	if !ok {
+		return miniExit{}, false
 	}
-	return false
+	x := miniExit{Protocol: q.Protocol, Host: server.Host, Endpoint: server.Endpoint, ServerName: q.Name}
+	named := q.Name != "" && !strings.ContainsAny(q.Name, " /@?#\r\n\t\x00")
+	used := miniNodeRequest{Protocol: q.Protocol, Server: q.Server, Port: q.Port, Name: q.Name}
+	switch q.Protocol {
+	case "trojan":
+		used.Password, used.ALPN, used.Fingerprint, used.miniWebsocket = q.Password, q.ALPN, q.Fingerprint, q.miniWebsocket
+		x.Password = q.Password
+		ok = named && q.Password != "" && strings.TrimSpace(q.Password) == q.Password
+		if q.ALPN != "" || q.Fingerprint != "" || q.miniWebsocket != (miniWebsocket{}) {
+			x.Trojan = miniTrojanOptions{Server: server, ServerName: q.Name, Password: q.Password, ALPN: q.ALPN, Fingerprint: q.Fingerprint, WS: q.miniWebsocket}
+			ok = ok && x.Trojan.valid()
+		}
+	case "vless":
+		used.UUID, used.Flow, used.PublicKey, used.ShortID, used.Fingerprint = q.UUID, q.Flow, q.PublicKey, q.ShortID, q.Fingerprint
+		x.VLESS = miniVLESSOptions{Host: server.Host, Endpoint: server.Endpoint, UUID: q.UUID, Flow: q.Flow, ServerName: q.Name,
+			PublicKey: q.PublicKey, ShortID: q.ShortID, Fingerprint: q.Fingerprint}
+		ok = named && checkMiniVLESS(x.VLESS) == nil
+	case "shadowsocks":
+		used.Method, used.Password = q.Method, q.Password
+		x.Shadowsocks = miniShadowsocksOptions{Server: server, Method: q.Method, Password: q.Password}
+		ok = q.Name == "" && x.Shadowsocks.valid()
+	case "vmess":
+		used.UUID, used.Security, used.TLS = q.UUID, q.Security, q.TLS
+		used.ALPN, used.Fingerprint, used.miniWebsocket = q.ALPN, q.Fingerprint, q.miniWebsocket
+		x.VMess = miniVMessOptions{Server: server, UUID: q.UUID, Security: q.Security, TLS: q.TLS, ServerName: q.Name,
+			ALPN: q.ALPN, Fingerprint: q.Fingerprint, WS: q.miniWebsocket}
+		ok = x.VMess.valid()
+	case "hysteria2":
+		used.Password, used.Obfs, used.Up, used.Down = q.Password, q.Obfs, q.Up, q.Down
+		x.Hysteria2 = miniHysteria2Options{Server: server, ServerName: q.Name, Password: q.Password, ObfsPassword: q.Obfs,
+			UpMbps: q.Up, DownMbps: q.Down}
+		ok = x.Hysteria2.valid()
+	case "tuic":
+		used.UUID, used.Password, used.ALPN, used.Congestion, used.UDPRelay = q.UUID, q.Password, q.ALPN, q.Congestion, q.UDPRelay
+		x.TUIC = miniTUICOptions{Server: server, ServerName: q.Name, UUID: q.UUID, Password: q.Password, ALPN: q.ALPN,
+			Congestion: q.Congestion, UDPRelay: q.UDPRelay}
+		ok = x.TUIC.valid()
+	case "anytls":
+		used.Password, used.ALPN, used.Fingerprint = q.Password, q.ALPN, q.Fingerprint
+		x.AnyTLS = miniAnyTLSOptions{Server: server, ServerName: q.Name, Password: q.Password, ALPN: q.ALPN, Fingerprint: q.Fingerprint}
+		ok = x.AnyTLS.valid()
+	default:
+		ok = false
+	}
+	return x, ok && used == q
+}
+
+// usesQUIC reports whether any node of the document runs over QUIC.
+func (s *miniSpec) usesQUIC() bool {
+	quic := func(protocol string) bool { return protocol == "hysteria2" || protocol == "tuic" }
+	return quic(s.Protocol) || slices.ContainsFunc(s.Exits, func(x miniExit) bool { return quic(x.Protocol) })
+}
+
+// wantsBrowserTLS reports whether any AnyTLS, Trojan or VMess node of the document names a browser's TLS fingerprint.
+func (s *miniSpec) wantsBrowserTLS() bool {
+	named := func(a miniAnyTLSOptions, t miniTrojanOptions, v miniVMessOptions) bool {
+		return a.Fingerprint != "" || t.Fingerprint != "" || v.Fingerprint != ""
+	}
+	return named(s.AnyTLS, s.Trojan, s.VMess) ||
+		slices.ContainsFunc(s.Exits, func(x miniExit) bool { return named(x.AnyTLS, x.Trojan, x.VMess) })
 }
 
 func selectedConfig(text string) (ConfigValidationReport, *miniSpec) {

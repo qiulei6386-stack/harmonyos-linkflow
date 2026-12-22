@@ -21,6 +21,12 @@ std::string UpdatePowerModeJson(const std::string& powerMode);
 std::string GetCoreStatusJson();
 std::string GetCoreMetricsJson();
 
+/** Called on a core thread when a running session's packet loop ended by itself. Must not call the core. */
+using CoreExitHandler = void (*)(int64_t sessionId);
+
+/** Set once at module load, before the core library is loaded. */
+void SetCoreExitHandler(CoreExitHandler handler);
+
 }  // namespace linkflow
 
 #endif  // LINKFLOW_SINGBOX_LOADER_H

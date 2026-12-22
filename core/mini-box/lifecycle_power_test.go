@@ -31,7 +31,7 @@ func TestRepeatedNetworkNoticeChangesNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if s := e.Stats(); s.Generation != generation || s.Active != 1 {
+	if s := e.Stats(); s.Generation != generation || s.Active-s.SharedDNS != 1 || s.SharedDNS > 1 {
 		t.Fatalf("a repeated notice for the same network retired something: %+v (generation was %d)", s, generation)
 	}
 	before := e.DNSCounters()
@@ -116,7 +116,7 @@ func TestFirstRequestAfterALongIdleResolvesOnce(t *testing.T) {
 	if got.Upstream != before.Upstream+1 || got.Cached != before.Cached+4 || got.Stored != before.Stored+1 {
 		t.Fatalf("after the idle: %+v -> %+v", before, got)
 	}
-	if s := e.Stats(); s.Active != 0 || s.Pending != 0 {
-		t.Fatalf("%+v", s)
+	if dnsLeftover(e) {
+		t.Fatalf("%+v", e.Stats())
 	}
 }

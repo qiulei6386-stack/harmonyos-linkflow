@@ -16,11 +16,20 @@ extern "C" {
  */
 typedef int32_t (*LF_ProtectSocketFn)(int32_t sock_fd);
 
+/**
+ * Told once, on a core thread, when a running session's packet loop ended by itself (never for LF_Stop).
+ * Must return promptly and must not call back into LF_* functions.
+ */
+typedef void (*LF_CoreExitFn)(int64_t session_id);
+
 /** Static version & license identifier string (do NOT pass to LF_FreeString). */
 const char* LF_Version(void);
 
 /** Registers or clears (NULL) the platform socket-protection callback. */
 void LF_RegisterProtector(LF_ProtectSocketFn fn);
+
+/** Registers or clears (NULL) the session-exit callback. Optional: older cores do not export it. */
+void LF_RegisterExitCallback(LF_CoreExitFn fn);
 
 /** Validates sing-box JSON config & anti-loopback DNS/TUN invariants. Caller frees result via LF_FreeString. */
 char* LF_CheckConfig(const char* config_json);

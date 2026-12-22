@@ -437,6 +437,9 @@ export default class EntryAbility extends UIAbility {
             domain: hiAppEvent.domain.OS,
             names: [
               hiAppEvent.event.APP_KILLED,
+              // A native crash, an uncaught ArkTS error or a blocked main thread ends a process without APP_KILLED.
+              hiAppEvent.event.APP_CRASH,
+              hiAppEvent.event.APP_FREEZE,
               hiAppEvent.event.CPU_USAGE_HIGH,
               hiAppEvent.event.RESOURCE_OVERLIMIT,
               hiAppEvent.event.BATTERY_USAGE

@@ -69,6 +69,7 @@ type Config struct {
 type Stats struct {
 	Generation, Opened, Rejected, Failed, Sent, Received uint64
 	Active, Pending                                      int
+	SharedDNS                                            int // of the active ones, those that lookups through a node share
 	Closed, Online                                       bool
 }
 
@@ -83,7 +84,9 @@ type Engine struct {
 	timeout               time.Duration
 	flows                 map[*flow]struct{}
 	dnsBatch              map[string]*dnsPending
-	dnsEpoch              uint64 // advances on both network changes and same-network DNS resets
+	dnsEpoch              uint64               // advances on both network changes and same-network DNS resets
+	dnsShares             map[string]*dnsShare // by exit, of this epoch (dns_share.go)
+	dnsRefusals           map[string]int       // shared connections the resolver ended at work, by exit
 	network               string
 	state                 Stats
 	sent, received        atomic.Uint64
@@ -109,6 +112,7 @@ type flow struct {
 	cancel   context.CancelFunc
 	once     sync.Once
 	resolver bool // Explicit engine lookup, never inferred from the destination port.
+	shared   bool // A resolver connection of many lookups (dns_share.go), counted in Stats.
 	closeErr error
 }
 
@@ -197,6 +201,7 @@ func (e *Engine) ResetDNS() {
 
 func (e *Engine) advanceDNSLocked() {
 	e.dnsEpoch++
+	e.dnsShares, e.dnsRefusals = nil, nil // their connections end as the epoch's resolver flows
 	for key, p := range e.dnsBatch {
 		delete(e.dnsBatch, key)
 		p.cancel()
@@ -418,6 +423,9 @@ func (f *flow) release(err error) {
 	e.mu.Lock()
 	delete(e.flows, f)
 	e.state.Active--
+	if f.shared {
+		e.state.SharedDNS--
+	}
 	e.mu.Unlock()
 }
 

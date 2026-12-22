@@ -1,5 +1,5 @@
-// Package sniff reads the name a client put in its first bytes: the TLS ClientHello server_name or the
-// HTTP/1.x Host header. It only parses what the caller hands it. It never reads from a connection,
+// Package sniff reads the name a client put in its first bytes: the server_name of a TLS or QUIC ClientHello or
+// the HTTP/1.x Host header. It only parses what the caller hands it. It never reads from a connection,
 // resolves a name or guesses one from an address.
 package sniff
 
@@ -25,9 +25,10 @@ const (
 // Result is what the first bytes say.
 type Result struct {
 	Name     string // lower-case host name, no port, no trailing dot; "" when the bytes name none
-	Protocol string // "tls", "http" or ""
-	// The ClientHello carries encrypted_client_hello: Name is the outer public name, not the server the
-	// client really wants. Treat the request as one without a known name.
+	Protocol string // "tls", "http", "quic" or ""
+	// The ClientHello carries encrypted_client_hello. Browsers add a meaningless one for every server, and then
+	// Name is the real name. In a real one Name is a public name that stands for the server the client wants.
+	// The two are made to look alike: nothing here can tell them apart.
 	ECH bool
 	// Limited means the name could not be determined within MaxPrefix.
 	// This is distinct from a complete request carrying no name.

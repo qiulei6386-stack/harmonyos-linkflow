@@ -62,3 +62,20 @@ test('teardown marker is emitted before core stop once, with no activity after r
     assert.deepEqual(calls, mode==='revoked'?['native']:['vpn_teardown_entered gen=8','flush','native']);
   }
 });
+test('a crash or a freeze keeps its class and process role, never its stack, message or log', () => {
+  const secret = { message: 'dial 203.0.113.9 hiddenNote', stack: 'at hiddenNote (entry.ts:1)' };
+  for (const [name, extra, want] of [
+    ['APP_CRASH', { crash_type: 'NativeCrash', process_name: app + ':vpn', exception: { ...secret, signal: { signo: 6, address: '0xhiddenNote' } } },
+      /processRole=vpn, type=NativeCrash, signal=6/],
+    ['APP_CRASH', { crash_type: 'JsError', process_name: app, exception: { ...secret, name: 'TypeError' } }, /processRole=ui, type=JsError, fault=TypeError/],
+    ['APP_FREEZE', { process_name: app + ':vpn', exception: { ...secret, name: 'THREAD_BLOCK_6S' } }, /processRole=vpn, fault=THREAD_BLOCK_6S/],
+    ['APP_CRASH', { crash_type: 'x y hiddenNote', exception: { name: '203.0.113.9 hiddenNote', signal: { signo: '6' } } }, /processRole=unknown/],
+    ['APP_CRASH', { exception: null }, /processRole=unknown/]
+  ]) {
+    const r = parser.parseAppEvent(name, JSON.stringify({ time: when, pid: 456891, uid: 654321, hilog: ['hiddenNote'], external_log: ['hiddenNote'], ...extra }), when + 9000, app);
+    assert.match(r.sanitizedSummary, want);
+    assert.equal(r.occurredAtMs, when);
+    assert.equal(r.appKilledRecord, null, 'only APP_KILLED counts as a kill');
+    assert.doesNotMatch(JSON.stringify(r), /hiddenNote|203\.0|456891|654321|test[.]fixture/);
+  }
+});

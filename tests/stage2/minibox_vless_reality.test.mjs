@@ -80,7 +80,9 @@ function goJsonTags(structName) {
   const src = fs.readFileSync(path.join(GO_ENGINE, 'mini_select.go'), 'utf8');
   const body = new RegExp(`type ${structName} struct \\{([\\s\\S]*?)\\n\\}`).exec(src);
   assert.ok(body, structName);
-  return [...body[1].matchAll(/json:"([a-z_]+)"/g)].map((m) => m[1]);
+  // An embedded struct (a line holding only a type name) lends its fields to the document.
+  const embedded = [...body[1].matchAll(/^\t([A-Za-z]\w*)$/gm)].flatMap((m) => goJsonTags(m[1]));
+  return [...[...body[1].matchAll(/json:"([a-z_]+)"/g)].map((m) => m[1]), ...embedded];
 }
 
 describe('mini-box VLESS REALITY entry (TCP/RAW and Vision, global proxy only)', () => {
@@ -110,7 +112,8 @@ describe('mini-box VLESS REALITY entry (TCP/RAW and Vision, global proxy only)',
       ['explicit tcp transport', vless({ transport: { type: 'tcp', path: '', host: '', serviceName: '' } })],
       ['matching top-level fingerprint', vless({ utlsFingerprint: 'Chrome' })],
       ['matching top-level flow', vless({ flow: 'xtls-rprx-vision' })],
-      ['firefox fingerprint', vless({}, { fingerprint: 'firefox' })]
+      ['firefox fingerprint', vless({}, { fingerprint: 'firefox' })],
+      ['server by name', vless({ server: 'node.example.test' })]
     ]) {
       assert.equal(PCM.validateProfile(profile).valid, true, `${label}: ${PCM.validateProfile(profile).errors}`);
       assert.equal(PCM.miniBoxNodeCompatible(profile), true, label);
@@ -137,11 +140,15 @@ describe('mini-box VLESS REALITY entry (TCP/RAW and Vision, global proxy only)',
       ['conflicting top-level flow', vless({ flow: 'xtls-rprx-direct' })],
       ['name instead of UUID', vless({ credential: 'user@example.test' })],
       ['nil UUID', vless({ credential: '00000000-0000-0000-0000-000000000000' })],
-      ['server by name', vless({ server: 'node.example.test' })],
+      ['server with one label', vless({ server: 'localhost' })],
+      ['server that only looks like an address', vless({ server: '203.0.113.300' })],
+      ['IPv6 server', vless({ server: '2001:db8::1' })],
       ['address as server name', vless({ serverName: '203.0.113.7' })],
       ['no server name', vless({ serverName: '' })],
       ['Trojan with REALITY', trojan({ reality: vless().reality })],
-      ['VMess', vless({ protocol: 'vmess' })]
+      ['VMess with REALITY', vless({ protocol: 'vmess' })],
+      ['AnyTLS with REALITY', vless({ protocol: 'anytls' })],
+      ['an unknown protocol', vless({ protocol: 'wireguard', reality: undefined })]
     ];
     for (const [label, profile] of refused) {
       assert.equal(PCM.miniBoxCompatible(profile, 'global_proxy', 1400, false), false, label);

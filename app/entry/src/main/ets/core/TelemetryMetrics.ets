@@ -67,6 +67,10 @@ export interface CoreRuntimeMetricsSnapshot {
   powerScenario?: string;
   thermalLevel?: number;
   lastErrorCode?: string;
+  /** Fixed class of an unexpected core exit: eof, descriptor, device, backend or other. */
+  lastExitCause?: string;
+  /** Class and function names of a Go crash that ended an earlier process of this extension. */
+  previousCrash?: string;
   /** Present only for a mini-box instance that routes by name; mini-box smart routing is not offered yet. */
   routingDecisions?: CoreRoutingDecisionCounts;
 }

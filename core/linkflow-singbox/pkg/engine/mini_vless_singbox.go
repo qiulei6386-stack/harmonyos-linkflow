@@ -53,7 +53,11 @@ func newMiniVLESSLibraryDialer(o miniVLESSOptions, dial miniVLESSDialFunc) (*min
 	if err := json.Unmarshal(document, &options); err != nil {
 		return nil, errMiniVLESSConfig
 	}
-	config, err := tls.NewRealityClient(context.Background(), logger.NOP(), o.Endpoint.Addr().String(), options)
+	server := o.Host
+	if server == "" {
+		server = o.Endpoint.Addr().String()
+	}
+	config, err := tls.NewRealityClient(context.Background(), logger.NOP(), server, options)
 	if err != nil {
 		// Also the answer of a build without with_utls: refused, never replaced by plain TLS.
 		return nil, errMiniVLESSConfig

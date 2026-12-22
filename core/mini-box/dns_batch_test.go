@@ -105,7 +105,7 @@ func batchWait(t *testing.T, e *Engine, want int) {
 		for _, r := range e.dnsBatch {
 			total += r.waiters
 		}
-		idle := len(e.flows) == 0
+		idle := len(e.flows) == e.state.SharedDNS && e.state.SharedDNS <= 1 // the one lookups share may stay
 		e.mu.Unlock()
 		if (want == 0 && n == 0 && idle) || (want > 0 && n == 1 && total == want) {
 			return
@@ -114,6 +114,20 @@ func batchWait(t *testing.T, e *Engine, want int) {
 			t.Fatalf("want %d DNS waiters, got %d across %d requests, idle=%v", want, total, n, idle)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// dnsLeftover reports whatever is open or being opened besides the one connection that lookups share.
+func dnsLeftover(e *Engine) bool {
+	s := e.Stats()
+	return s.Pending != 0 || s.Active != s.SharedDNS || s.SharedDNS > 1
+}
+
+// sharedNow wants that many shared connections and nothing else.
+func sharedNow(t *testing.T, e *Engine, want int) {
+	t.Helper()
+	if s := e.Stats(); s.Active != want || s.SharedDNS != want || s.Pending != 0 {
+		t.Errorf("want %d shared connections and nothing else: %+v", want, s)
 	}
 }
 

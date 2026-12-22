@@ -1,0 +1,135 @@
+//go:build singbox && with_quic
+
+package engine
+
+import (
+	"context"
+	"crypto/tls"
+	"io"
+	"net"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/sagernet/sing-quic/hysteria2"
+	"github.com/sagernet/sing-quic/tuic"
+	"github.com/sagernet/sing/common/logger"
+	M "github.com/sagernet/sing/common/metadata"
+)
+
+// sing-quic's clients with their own defaults, against mini-box's use of them, on the network in memory and the
+// virtual clock of mini_quic_interop_test.go. To run: copy to core/linkflow-singbox/pkg/engine/zz_quic_defaults_test.go.
+type plainDialer struct{ w *memoryNet }
+
+func (d plainDialer) DialContext(ctx context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
+	return d.w.dial(ctx, "", "")
+}
+func (d plainDialer) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
+	return nil, net.ErrClosed
+}
+
+type libClient interface {
+	DialConn(context.Context, M.Socksaddr) (net.Conn, error)
+	CloseWithError(error) error
+}
+
+func TestQUICLibraryDefaults(t *testing.T) {
+	for _, c := range timedConfigs() {
+		synctest.Test(t, func(t *testing.T) {
+			wire := newMemoryNet()
+			certificate, pool := testCertificate(t, "tls.example.test")
+			ctx, cancel := context.WithCancel(context.Background())
+			c.serve(t, ctx, wire.server, quicServerTLS{&miniQUICTLS{config: &tls.Config{Certificates: []tls.Certificate{certificate}}}}, &nodeService{}, 0)
+			var client libClient
+			if c.client.Protocol == "tuic" {
+				var id [16]byte
+				copy(id[:], unhex(t, stripDashes(testVLESSUUID)))
+				client, _ = tuic.NewClient(tuic.ClientOptions{Context: ctx, Dialer: plainDialer{wire}, ServerAddress: M.ParseSocksaddr("203.0.113.7:443"),
+					TLSConfig: newMiniQUICTLS("tls.example.test", "h3", pool), UUID: id, Password: "synthetic password", CongestionControl: "bbr"})
+			} else {
+				client, _ = hysteria2.NewClient(hysteria2.ClientOptions{Context: ctx, Dialer: plainDialer{wire}, Logger: logger.NOP(), ServerAddress: M.ParseSocksaddr("203.0.113.7:443"),
+					TLSConfig: newMiniQUICTLS("tls.example.test", "h3", pool), Password: "synthetic password"})
+			}
+			echo := func(limit time.Duration) error {
+				conn, err := client.DialConn(ctx, M.ParseSocksaddr(echoTarget))
+				if err != nil {
+					return err
+				}
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(limit))
+				if _, err = conn.Write([]byte("hello")); err != nil {
+					return err
+				}
+				_, err = io.ReadFull(conn, make([]byte, 5))
+				return err
+			}
+			if err := echo(5 * time.Second); err != nil {
+				t.Fatal(err)
+			}
+			wire.taken()
+			time.Sleep(8 * time.Hour)
+			up, _ := wire.taken()
+			t.Logf("%s: %d packets sent in 8 hours without a flow", c.name, up)
+			wire.cutAll()
+			start := time.Now()
+			fails := 0
+			for echo(5*time.Second) != nil {
+				fails++
+			}
+			t.Logf("%s: path dead: works again after %v, %d requests failed", c.name, time.Since(start), fails)
+			_ = client.CloseWithError(net.ErrClosed)
+			cancel()
+			wire.server.Close()
+			time.Sleep(2 * time.Minute)
+		})
+	}
+}
+
+func stripDashes(s string) string {
+	b := []byte{}
+	for i := range s {
+		if s[i] != '-' {
+			b = append(b, s[i])
+		}
+	}
+	return string(b)
+}
+
+func TestQUICThroughMiniBox(t *testing.T) {
+	for _, c := range timedConfigs() {
+		quicBubble(t, c, 0, func(t *testing.T, n *quicNode, wire *memoryNet) {
+			echo := func(limit time.Duration) error {
+				conn, err := n.connect(t.Context(), "tcp", echoTarget)
+				if err != nil {
+					return err
+				}
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(limit))
+				if _, err = conn.Write([]byte("hello")); err != nil {
+					return err
+				}
+				_, err = io.ReadFull(conn, make([]byte, 5))
+				return err
+			}
+			if err := echo(5 * time.Second); err != nil {
+				t.Fatal(err)
+			}
+			wire.taken()
+			time.Sleep(8 * time.Hour)
+			up, _ := wire.taken()
+			t.Logf("%s: %d packets sent in 8 hours without a flow", c.name, up)
+			held := n.flowTo(t, "tcp", echoTarget)
+			_ = held.SetDeadline(time.Time{})
+			n.echo(t, held, "x")
+			time.Sleep(time.Second)
+			wire.cutAll()
+			start := time.Now()
+			fails := 0
+			for echo(5*time.Second) != nil {
+				fails++
+			}
+			t.Logf("%s: path dead: works again after %v, %d requests failed", c.name, time.Since(start), fails)
+			held.Close()
+		})
+	}
+}

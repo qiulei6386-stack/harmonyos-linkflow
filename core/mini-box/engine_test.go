@@ -217,7 +217,7 @@ func TestDNSBoundToProxy(t *testing.T) {
 		},
 	})
 	r, err := e.ExchangeDNS(context.Background(), testQuery())
-	if err != nil || len(r) != len(testQuery()) || calls.Load() != 1 || e.Stats().Active != 0 {
+	if err != nil || len(r) != len(testQuery()) || calls.Load() != 1 || dnsLeftover(e) {
 		t.Fatal(err, e.Stats())
 	}
 }

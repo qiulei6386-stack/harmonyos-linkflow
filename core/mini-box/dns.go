@@ -2,7 +2,6 @@ package minibox
 
 import (
 	"context"
-	"crypto/tls"
 	"net"
 	"net/netip"
 	"time"
@@ -45,7 +44,7 @@ func (e *Engine) ExchangeDNS(ctx context.Context, query []byte) ([]byte, error) 
 	switch action {
 	case policy.Proxy:
 		resolver = e.proxyDNS
-		exchange = dnswire.ExchangeTCP
+		exchange = e.sharedExchange(epoch, route, resolver)
 	case policy.Direct:
 	default:
 		return nil, ErrBlocked
@@ -119,7 +118,8 @@ func (e *Engine) resolveUnlisted(ctx context.Context, query []byte, epoch uint64
 // resolveUnlistedKept is resolveUnlisted that also reports whether the delivered answer's addresses were kept
 // as proxied routes, so a remembered copy is settled the same way.
 func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch uint64) ([]byte, bool, error) {
-	remote, err := e.exchangeVia(ctx, query, epoch, policy.Proxy, e.proxyDNS, dnswire.ExchangeTCP)
+	remote, err := e.exchangeVia(ctx, query, epoch, policy.Proxy, e.proxyDNS,
+		e.sharedExchange(epoch, policy.Route{Action: policy.Proxy}, e.proxyDNS))
 	if err != nil || !e.domesticAnswer(remote) {
 		reply, err := e.settle(ctx, remote, err, epoch, e.trackDNS)
 		return reply, e.trackDNS, err
@@ -157,19 +157,8 @@ func (e *Engine) exchangeVia(ctx context.Context, query []byte, epoch uint64, ac
 // exchangeRoute is exchangeVia through route's exit (another node's for a name routed there).
 func (e *Engine) exchangeRoute(ctx context.Context, query []byte, epoch uint64, route policy.Route, resolver netip.AddrPort,
 	exchange func(context.Context, []byte, func(context.Context, string) (net.Conn, error)) ([]byte, error)) ([]byte, error) {
-	action := route.Action
 	return exchange(ctx, query, func(ctx context.Context, network string) (net.Conn, error) {
-		e.dnsUpstream.Add(1)
-		conn, err := e.connectChecked(ctx, network, resolver.String(), route, 0, epoch)
-		if err != nil || action != policy.Proxy || !e.proxyDNSTLS {
-			return conn, err
-		}
-		client := tls.Client(conn, &tls.Config{ServerName: resolver.Addr().String(), MinVersion: tls.VersionTLS12, RootCAs: e.roots})
-		if err := client.HandshakeContext(ctx); err != nil {
-			_ = conn.Close()
-			return nil, ErrOutbound
-		}
-		return client, nil
+		return e.dialResolver(ctx, network, epoch, route, resolver, false)
 	})
 }
 

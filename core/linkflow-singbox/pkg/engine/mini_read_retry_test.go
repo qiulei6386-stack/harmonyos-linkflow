@@ -10,7 +10,7 @@ import (
 
 func TestMiniReadRetryBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var r miniReadRetry
+		var r tunReadRetry
 		stopped := make(chan struct{})
 		start := time.Now()
 		completed := 0
@@ -51,7 +51,7 @@ func TestMiniReadRetryBudget(t *testing.T) {
 
 func TestMiniReadRetryStopsImmediately(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var r miniReadRetry
+		var r tunReadRetry
 		stopped := make(chan struct{})
 		done := make(chan bool, 1)
 		for range 3 {

@@ -1,6 +1,6 @@
 // Mixed subscriptions and mini-box node selection (item 1 of the 12-21 16:25 task list).
-// 30 synthetic records with equally fresh tunnel-verified results: VMess 20 ms first (mini-box cannot run
-// it), Trojan 45 ms second, the current node Trojan 180 ms. Before the fix the pick before connect checked
+// 30 synthetic records with equally fresh tunnel-verified results: Trojan over gRPC 20 ms first (mini-box cannot
+// run it), Trojan 45 ms second, the current node Trojan 180 ms. Before the fix the pick before connect checked
 // only the first place and stayed at 180 ms (MiniBox-1625.local.review/reproduction-before.txt). Now:
 // - mini-box rules misfits out by saved metadata (no parameter read, no port test), then checks the fastest
 //   remaining candidates one at a time; a node refused on its own hands over to the next, a plan refused for
@@ -94,20 +94,24 @@ function verified(ms, ageMs = 2000) {
 }
 
 // One synthetic node: the saved metadata and the full parameters a check would read.
-function node(index, protocol, ms, extra = {}) {
+// 'trojan-grpc' is a node only sing-box runs, and its saved record says so.
+function node(index, kind, ms, extra = {}) {
+  const grpc = kind === 'trojan-grpc';
+  const protocol = grpc ? 'trojan' : kind;
   const profileId = `N${String(index).padStart(2, '0')}`;
   const profile = {
     profileId, label: profileId, protocol, server: extra.server ?? '192.0.2.1', serverName: 'test.example',
-    serverPort: 443, tlsEnabled: true, credential: 'synthetic-only', cipherMethod: '', alterId: 0
+    serverPort: 443, tlsEnabled: true, credential: 'synthetic-only', cipherMethod: '', alterId: 0,
+    ...(grpc ? { transport: { type: 'grpc', path: '', host: '', serviceName: 'svc' } } : {})
   };
-  return { profile, meta: mkMeta(profileId, { protocol, ...verified(ms, extra.ageMs) }) };
+  return { profile, meta: mkMeta(profileId, { protocol, transportType: grpc ? 'grpc' : undefined, ...verified(ms, extra.ageMs) }) };
 }
 
-// The reproduction set: N01 VMess 20 ms, N02 Trojan 45 ms, N03..N29 Trojan 62..88 ms, N30 Trojan 180 ms.
+// The reproduction set: N01 Trojan over gRPC 20 ms, N02 Trojan 45 ms, N03..N29 Trojan 62..88 ms, N30 Trojan 180 ms.
 function mixed30(edit = () => {}) {
   const list = Array.from({ length: 30 }, (_v, i) => {
     const ms = i === 0 ? 20 : i === 1 ? 45 : i === 29 ? 180 : 60 + i;
-    return node(i + 1, i === 0 ? 'vmess' : 'trojan', ms);
+    return node(i + 1, i === 0 ? 'trojan-grpc' : 'trojan', ms);
   });
   list.forEach(edit);
   return list;
@@ -191,15 +195,15 @@ describe('mini-box mixed subscription: the fastest node it can run', () => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('pick before connect: mini-box takes Trojan 45 ms, sing-box VMess 20 ms, a pin keeps 180 ms', () => {
+  it('pick before connect: mini-box takes Trojan 45 ms, sing-box Trojan over gRPC 20 ms, a pin keeps 180 ms', () => {
     const list = mixed30();
     const mini = runPrePick(list, { mini: true });
     assert.equal(mini.selected, 'N02', 'not left at N30 (180 ms)');
-    assert.deepEqual(mini.checked, ['N02'], 'VMess is ruled out by its saved protocol: never read');
-    const compatibleOnly = runPrePick(list.filter((x) => x.profile.protocol === 'trojan'), { mini: true });
+    assert.deepEqual(mini.checked, ['N02'], 'ruled out by its saved transport: never read');
+    const compatibleOnly = runPrePick(list.filter((x) => x.profile.transport === undefined), { mini: true });
     assert.equal(compatibleOnly.selected, 'N02');
     const sing = runPrePick(list, { mini: false });
-    assert.equal(sing.selected, 'N01', 'sing-box runs VMess: its result is unchanged');
+    assert.equal(sing.selected, 'N01', 'sing-box runs Trojan over gRPC: its result is unchanged');
     assert.deepEqual(sing.checked, []);
     const pinned = runPrePick(list, { mini: true, pinned: true });
     assert.equal(pinned.selected, 'N30');
@@ -207,9 +211,9 @@ describe('mini-box mixed subscription: the fastest node it can run', () => {
   });
 
   it('reads the next candidates one at a time, in quality order, and stops at the first that runs', () => {
-    // N02 and N03 have a server name where mini-box needs an IPv4 address: only the full check can tell.
+    // N02 and N03 have an IPv6 server, which mini-box does not reach yet: only the full check can tell.
     const list = mixed30((x) => {
-      if (x.profile.profileId === 'N02' || x.profile.profileId === 'N03') x.profile.server = 'node.example.test';
+      if (x.profile.profileId === 'N02' || x.profile.profileId === 'N03') x.profile.server = '2001:db8::1';
     });
     const res = runPrePick(list, { mini: true });
     assert.equal(res.selected, 'N04', 'N04 (63 ms) is the fastest node mini-box can run');
@@ -217,16 +221,16 @@ describe('mini-box mixed subscription: the fastest node it can run', () => {
   });
 
   it('all incompatible, only one runnable, a plan refused for every node, and the check cap', () => {
-    const allVmess = Array.from({ length: 30 }, (_v, i) => node(i + 1, 'vmess', 20 + i));
-    const none = gate(allVmess);
-    const d = pick(allVmess, 'N30', none.gate);
+    const allMisfits = Array.from({ length: 30 }, (_v, i) => node(i + 1, 'trojan-grpc', 20 + i));
+    const none = gate(allMisfits);
+    const d = pick(allMisfits, 'N30', none.gate);
     assert.equal(d.ok, false);
     assert.equal(d.blockedReasonCode, 'NONE_RUNNABLE');
     assert.equal(d.ruledOutByMetaCount, 30);
     assert.deepEqual(none.checked, [], 'nothing is read when the metadata rules everything out');
-    assert.equal(runPrePick(allVmess, { mini: true }).selected, 'N30', 'the current choice stays');
+    assert.equal(runPrePick(allMisfits, { mini: true }).selected, 'N30', 'the current choice stays');
 
-    const oneRunnable = Array.from({ length: 30 }, (_v, i) => node(i + 1, i === 14 ? 'trojan' : 'vmess', 20 + i * 5));
+    const oneRunnable = Array.from({ length: 30 }, (_v, i) => node(i + 1, i === 14 ? 'trojan' : 'trojan-grpc', 20 + i * 5));
     const one = runPrePick(oneRunnable, { mini: true, current: 'N01' });
     assert.equal(one.selected, 'N15', 'the only node mini-box can run, slower than the others');
     assert.deepEqual(one.checked, ['N15']);
@@ -239,10 +243,10 @@ describe('mini-box mixed subscription: the fastest node it can run', () => {
     assert.equal(pd.blockedReasonCode, 'PLAN_REFUSED');
     assert.equal(pd.refusalReason, 'plan');
 
-    // Ten Trojan nodes with a server name (refused when checked) ahead of a runnable one.
+    // Ten Trojan nodes with an IPv6 server (refused when checked) ahead of a runnable one.
     const capped = mixed30((x) => {
       const n = Number(x.profile.profileId.slice(1));
-      if (n >= 2 && n <= 11) x.profile.server = 'node.example.test';
+      if (n >= 2 && n <= 11) x.profile.server = '2001:db8::1';
     });
     const cap = gate(capped);
     const cd = pick(capped, 'N30', cap.gate);
@@ -307,7 +311,7 @@ describe('mini-box mixed subscription: the fastest node it can run', () => {
     const off = await coord().runSmartSelection(req(offline.gate, { isPhysicalOnline: false }), noProbe);
     assert.equal(off.recommendedProfileId, 'N02', 'offline: the fresh record still picks, no dial');
 
-    // Records that need a port check: the VMess one is never probed (no credential read for it).
+    // Records that need a port check: the Trojan over gRPC one is never probed (no credential read for it).
     const mixedAges = mixed30((x) => {
       const n = Number(x.profile.profileId.slice(1));
       if (n === 1 || n === 3) Object.assign(x.meta, verified(x.meta.lastVerifiedLatencyMs, 2 * 3600_000));
@@ -390,7 +394,7 @@ describe('mini-box mixed subscription: the fastest node it can run', () => {
       for (const hasReality of [false, true]) {
         for (const flow of ['', 'xtls-rprx-vision', 'xtls-rprx-direct']) {
           for (const utlsFingerprint of ['', 'chrome', 'Chrome', 'bogus']) {
-            for (const transportType of [undefined, 'tcp', 'ws']) {
+            for (const transportType of [undefined, 'tcp', 'ws', 'grpc']) {
               for (const alpn of [undefined, [], ['h2']]) {
                 for (const tlsInsecure of [undefined, true]) {
                   for (const tlsEnabled of [true, false]) {
@@ -399,6 +403,46 @@ describe('mini-box mixed subscription: the fastest node it can run', () => {
                 }
               }
             }
+          }
+        }
+      }
+    }
+    // What Shadowsocks and VMess records carry beyond that: the cipher, the alterId and a plugin.
+    for (const [protocol, ciphers] of [
+      ['shadowsocks', ['', 'aes-128-gcm', 'aes-256-gcm', 'xchacha20-ietf-poly1305', '2022-blake3-aes-128-gcm', 'aes-256-cfb', 'none', 'AES-256-GCM']],
+      ['vmess', ['', 'auto', 'aes-128-gcm', 'chacha20-poly1305', 'none', 'zero', 'aes-128-cfb', 'AUTO']]
+    ]) {
+      for (const cipherMethod of ciphers) {
+        for (const alterId of [0, 1]) {
+          for (const ssPluginName of [undefined, 'obfs-local']) {
+            for (const tlsEnabled of [true, false]) {
+              for (const transportType of [undefined, 'tcp', 'ws', 'grpc']) {
+                metas.push(mkMeta(`m${n++}`, { protocol, cipherMethod, alterId, ssPluginName, tlsEnabled, transportType }));
+              }
+            }
+          }
+        }
+      }
+    }
+    // And Hysteria2 and TUIC records: obfuscation, stated bandwidth, congestion control, UDP relay mode, 0-RTT.
+    for (const alpn of [undefined, ['h3'], ['h2'], ['h3', 'h2'], ['h 3'], ['a', 'b', 'c', 'd', 'h3']]) {
+      for (const hy2ObfsType of [undefined, '', 'salamander', 'gecko']) {
+        for (const hy2UpMbps of [undefined, 0, 100, 1.5, 200000]) {
+          metas.push(mkMeta(`m${n++}`, { protocol: 'hysteria2', alpn, hy2ObfsType, hy2UpMbps, hy2DownMbps: 300 }));
+        }
+      }
+      for (const tuicCongestionControl of [undefined, '', 'bbr', 'cubic', 'new_reno', 'BBR', 'vegas']) {
+        for (const tuicUdpRelayMode of [undefined, '', 'native', 'quic', 'udp']) {
+          metas.push(mkMeta(`m${n++}`, { protocol: 'tuic', alpn, tuicCongestionControl, tuicUdpRelayMode, tuicZeroRtt: n % 2 === 0 }));
+        }
+      }
+    }
+    // And WebSocket records: the early data. Path and Host are in the vault.
+    for (const protocol of ['trojan', 'vmess', 'vless']) {
+      for (const wsMaxEarlyData of [undefined, 0, 2048, 1.5, 70000]) {
+        for (const wsEarlyDataHeaderName of [undefined, '', 'X-Early', 'bad name']) {
+          for (const utlsFingerprint of ['', 'chrome', 'bogus']) {
+            metas.push(mkMeta(`m${n++}`, { protocol, transportType: 'ws', wsMaxEarlyData, wsEarlyDataHeaderName, utlsFingerprint }));
           }
         }
       }
@@ -412,9 +456,10 @@ describe('mini-box mixed subscription: the fastest node it can run', () => {
         loadProfileSecret: () => ({ ok: true, found: true, payload, errorCode: '', errorMessage: '' })
       });
     };
-    const good = storeWith({ s: '203.0.113.9', c: UUID, n: 'node.example.test', k: KEY, i: '0123456789abcdef' });
-    const named = storeWith({ s: 'node.example.test', c: UUID, n: 'node.example.test', k: KEY, i: '0123456789abcdef' });
-    let runnable = 0;
+    const good = storeWith({ s: '203.0.113.9', c: UUID, n: 'node.example.test', k: KEY, i: '0123456789abcdef', op: 'synthetic-obfs', tp: 'synthetic-tuic' });
+    const named = storeWith({ s: 'node.example.test', c: UUID, n: 'node.example.test', k: KEY, i: '0123456789abcdef', op: 'synthetic-obfs', tp: 'synthetic-tuic' });
+    const v6 = storeWith({ s: '2001:db8::9', c: UUID, n: 'node.example.test', k: KEY, i: '0123456789abcdef', op: 'synthetic-obfs', tp: 'synthetic-tuic' });
+    const runnable = new Map();
     for (const raw of metas) {
       const meta = good.getProfileMeta(raw.profileId);
       const fits = PCM.miniBoxMetaCompatible(meta);
@@ -427,12 +472,15 @@ describe('mini-box mixed subscription: the fastest node it can run', () => {
       if (resolved.ok) {
         assert.equal(full, fits, `${raw.profileId}: for a valid record the metadata check is exact`);
       }
-      runnable += full ? 1 : 0;
-      // A server name instead of an IPv4 address only shows in the vault: the on-demand check catches it.
-      const viaNameRes = named.resolveProfileForConnect(raw.profileId);
-      assert.equal(viaNameRes.ok && PCM.miniBoxNodeCompatible(viaNameRes.profile), false);
+      if (full) runnable.set(raw.protocol, (runnable.get(raw.protocol) ?? 0) + 1);
+      // A server given by name runs exactly like one given by address.
+      const byName = named.resolveProfileForConnect(raw.profileId);
+      assert.equal(byName.ok && PCM.miniBoxNodeCompatible(byName.profile), full, `${raw.profileId}: by name`);
+      // An IPv6 server only shows in the vault: the on-demand check catches it.
+      const byV6 = v6.resolveProfileForConnect(raw.profileId);
+      assert.equal(byV6.ok && PCM.miniBoxNodeCompatible(byV6.profile), false);
     }
-    assert.ok(runnable > 0, 'Trojan and VLESS REALITY records do run');
+    assert.deepEqual([...runnable.keys()].sort(), ['anytls', 'hysteria2', 'shadowsocks', 'trojan', 'tuic', 'vless', 'vmess'], 'these protocols do run');
   });
 
   it('every selection path in the app goes through the gate, against what will run', () => {
