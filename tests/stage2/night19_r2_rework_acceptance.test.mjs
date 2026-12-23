@@ -393,9 +393,10 @@ ${profJs}`,
     pv.clearImportForm();
     assert.equal(pv.pendingClashYamlRaw, '');
 
-    // Verify LinkFlowVpnExtensionAbility explicitly types fallbackIpv6Check as ConfigValidationResult
+    // The extension types the IPv6 check explicitly and has no fallback that would pass it unchecked
     const extSrc = readEts('vpn/LinkFlowVpnExtensionAbility.ets');
-    assert.ok(extSrc.includes('const fallbackIpv6Check: ConfigValidationResult ='));
+    assert.ok(extSrc.includes('const ipv6Check: TunParityResult = VpnConfigRules.validateIpv6Alignment('));
+    assert.ok(!extSrc.includes('fallbackIpv6Check'));
   });
 
   it('2. ProfileStore.commitSubscriptionImport returns real sourceId; two sources with same node name & local Clash import stay strictly isolated', async () => {

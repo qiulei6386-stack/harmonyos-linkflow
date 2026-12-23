@@ -15,14 +15,19 @@ import (
 // connection (for the node: a TCP connection and a TLS handshake through it, every time). The cache is
 // bounded, swept only when full and never by a timer, and isolated the way the answers are: per DNS
 // epoch (invalidated on both network changes and same-network DNS resets), per exit (direct, the primary
-// node or another node) and per engine (a rule pack or core change builds a new engine). Only complete
-// positive answers are kept, for the shortest record lifetime capped by the address memory. Served copies
-// carry the asker's ID and remaining lifetimes. Concurrent identical queries are coalesced by batchDNS.
+// node or another node) and per engine (a rule pack or core change builds a new engine). Complete positive
+// answers are kept for the shortest record lifetime capped by the address memory, and "there is no such
+// record" for as long as the zone says, a minute at most. Failures are never kept. Lifetimes are on the wall
+// clock: Go's monotonic clock stops while the device sleeps, the records do not. Served copies carry the
+// asker's ID and remaining lifetimes. Concurrent identical queries are coalesced by batchDNS.
 
 const (
 	maxCachedAnswers    = 128
 	maxCachedAnswerSize = 1232
 	maxCachedAnswerTTL  = minProxiedTTL
+	maxNegativeTTL      = time.Minute
+	// A clock set back further than this makes what was stored before it unusable.
+	maxClockStepBack = time.Minute
 )
 
 // DNSCounters counts an engine's DNS work since it opened: queries asked, those answered from memory, the
@@ -105,24 +110,27 @@ func dnsCacheKey(query []byte, route policy.Route, requery bool) string {
 }
 
 // answerLifetime is how long a reply may be reused: the shortest TTL among its records (an OPT record's
-// field holds flags, not a lifetime), at most maxCachedAnswerTTL. 0 for anything but a complete NOERROR
-// answer to one question with at least one address, or a reply too large or malformed to keep.
+// field holds flags, not a lifetime), at most maxCachedAnswerTTL. It must be a complete NOERROR answer to one
+// question with at least one address or HTTPS/SVCB record. Without one, NOERROR and NXDOMAIN are reusable only
+// with the zone's SOA record, which says for how long (RFC 2308), at most maxNegativeTTL. 0 for everything
+// else: failures, extended error codes, replies cut short, too large or malformed.
 func answerLifetime(m []byte) time.Duration {
-	if len(m) < 12 || len(m) > maxCachedAnswerSize || m[2]&0x80 == 0 || m[2]&0x02 != 0 || m[3]&0x0f != 0 {
+	if len(m) < 12 || len(m) > maxCachedAnswerSize || m[2]&0x80 == 0 || m[2]&0x02 != 0 || m[4] != 0 || m[5] != 1 {
 		return 0
 	}
-	if m[4] != 0 || m[5] != 1 {
+	code := m[3] & 0x0f
+	if code != 0 && code != 3 {
 		return 0
 	}
-	answers := int(binary.BigEndian.Uint16(m[6:]))
-	records := answers + int(binary.BigEndian.Uint16(m[8:])) + int(binary.BigEndian.Uint16(m[10:]))
+	answers, authorities := int(binary.BigEndian.Uint16(m[6:])), int(binary.BigEndian.Uint16(m[8:]))
+	records := answers + authorities + int(binary.BigEndian.Uint16(m[10:]))
 	off := skipName(m, 12)
 	if off < 0 || off+4 > len(m) {
 		return 0
 	}
 	off += 4
-	lowest := uint32(math.MaxUint32)
-	addresses := 0
+	lowest, zone := uint32(math.MaxUint32), uint32(0)
+	positive := false
 	for i := 0; i < records; i++ {
 		if off = skipName(m, off); off < 0 || off+10 > len(m) {
 			return 0
@@ -134,18 +142,31 @@ func answerLifetime(m []byte) time.Duration {
 		if off+size > len(m) {
 			return 0
 		}
-		if typ != 41 {
-			lowest = min(lowest, ttl)
-			if i < answers && (typ == 1 || typ == 28) {
-				addresses++
+		switch {
+		case typ == 41:
+			if ttl>>24 != 0 {
+				return 0 // the upper bits of an extended error code
 			}
+			off += size
+			continue
+		case i < answers:
+			positive = positive || typ == 1 || typ == 28 || typ == 64 || typ == 65
+		case i < answers+authorities && typ == 6 && size >= 22:
+			zone = binary.BigEndian.Uint32(m[off+size-4:])
 		}
+		lowest = min(lowest, ttl)
 		off += size
 	}
-	if off != len(m) || addresses == 0 || lowest == 0 {
+	if off != len(m) {
 		return 0
 	}
-	return min(time.Duration(lowest)*time.Second, maxCachedAnswerTTL)
+	if positive {
+		if code != 0 {
+			return 0
+		}
+		return min(time.Duration(lowest)*time.Second, maxCachedAnswerTTL)
+	}
+	return min(time.Duration(min(lowest, zone))*time.Second, maxNegativeTTL)
 }
 
 // agedAnswer is a copy of reply for query: the query's ID, and every lifetime reduced by elapsed seconds.
@@ -185,7 +206,7 @@ func (c *dnsAnswerCache) lookup(key string, generation uint64, clock func() time
 	if !ok || a.generation != generation {
 		return cachedAnswer{}, now, false
 	}
-	if !now.Before(a.expires) {
+	if !now.Before(a.expires) || a.stored.Sub(now) > maxClockStepBack {
 		delete(c.entries, key)
 		return cachedAnswer{}, now, false
 	}
@@ -244,6 +265,7 @@ func (c *dnsAnswerCache) putSettled(key string, generation uint64, reply []byte,
 			delete(c.entries, oldest)
 		}
 	}
+	now = now.Round(0) // the wall clock alone: it goes on while the device sleeps
 	c.entries[key] = cachedAnswer{reply: append([]byte(nil), reply...), generation: generation, stored: now,
 		expires: now.Add(life), keep: keep, exit: exit}
 	c.stored.Add(1)

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"time"
 
+	"linkflow.local/mini-box/directdns"
 	"linkflow.local/mini-box/dnswire"
 	"linkflow.local/mini-box/policy"
 )
@@ -46,6 +47,7 @@ func (e *Engine) ExchangeDNS(ctx context.Context, query []byte) ([]byte, error) 
 		resolver = e.proxyDNS
 		exchange = e.sharedExchange(epoch, route, resolver)
 	case policy.Direct:
+		exchange = e.directExchange(epoch, route)
 	default:
 		return nil, ErrBlocked
 	}
@@ -125,7 +127,7 @@ func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch ui
 		return reply, e.trackDNS, err
 	}
 	requeryCtx, cancel := context.WithTimeout(ctx, domesticRequeryTimeout)
-	direct, err := e.exchangeVia(requeryCtx, query, epoch, policy.Direct, e.directDNS, dnswire.Exchange)
+	direct, err := e.exchangeVia(requeryCtx, query, epoch, policy.Direct, e.directDNS, e.directExchange(epoch, policy.Route{Action: policy.Direct}))
 	cancel()
 	if err == nil && e.domesticAnswer(direct) {
 		reply, err := e.settle(ctx, direct, nil, epoch, false)
@@ -146,6 +148,18 @@ func (e *Engine) domesticAnswer(reply []byte) bool {
 
 func (e *Engine) directPublicIP(ip netip.Addr) bool {
 	return !ip.IsPrivate() && ip.IsGlobalUnicast() && e.table.Decide("", ip, "tcp", 443) == policy.Direct
+}
+
+// directExchange asks the direct resolver, and the network's own ones when that is not enough. It takes as long as asking
+// one resolver may.
+func (e *Engine) directExchange(epoch uint64, route policy.Route) func(context.Context, []byte, func(context.Context, string) (net.Conn, error)) ([]byte, error) {
+	return func(ctx context.Context, query []byte, _ func(context.Context, string) (net.Conn, error)) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(ctx, dnsShareLimit)
+		defer cancel()
+		return directdns.Ask(ctx, e.networkDNS, directdns.Wire(query, e.directDNS, func(ctx context.Context, network string, resolver netip.AddrPort) (net.Conn, error) {
+			return e.dialResolver(ctx, network, epoch, route, resolver, false)
+		}))
+	}
 }
 
 // exchangeVia sends one query to resolver through the outbound of action, on the DNS epoch.

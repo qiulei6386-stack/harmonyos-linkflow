@@ -24,6 +24,7 @@ let ProbeModels;
 let VpnConfigRulesMod;
 let SplitScopeFingerprintMod;
 let AppSearchEngineMod;
+let CatalogBundleNamesMod;
 let ActiveScopeReceiptTrackerMod;
 let SplitTunnelStoreMod;
 let SplitPlainLanguagePresenterMod;
@@ -95,7 +96,7 @@ function makeDefaultDnsPolicy() {
 
 /**
  * Executes real LinkFlowVpnExtensionAbility.initializeProbeTunnel() in a VM sandbox
- * with real VpnConfigRules, SplitScopeFingerprint, AppSearchEngine, and explainVpnError
+ * with real VpnConfigRules, SplitScopeFingerprint, CatalogBundleNames, and explainVpnError
  * to prove end-to-end VpnConfig.trustedApplications dispatch, catalog enforcement,
  * receipt recording, and OS rejection fail-closed behavior.
  */
@@ -110,6 +111,7 @@ function buildRealExtensionHarness() {
   const code = [
     'class ExtE2EHarness {',
     extractMethod('initializeProbeTunnel'),
+    extractMethod('shareNetworkResolvers'),
     extractMethod('captureAndPersistCoreMetrics'),
     extractMethod('buildBaseSnapshot'),
     extractMethod('currentRebuildMarker'),
@@ -138,8 +140,7 @@ function buildRealExtensionHarness() {
       API26_MAX_SPLIT_APPS: VpnConfigRulesMod.API26_MAX_SPLIT_APPS,
       VpnConfigRules: VpnConfigRulesMod.VpnConfigRules,
       SplitScopeFingerprint: SplitScopeFingerprintMod.SplitScopeFingerprint,
-      AppSearchEngine: AppSearchEngineMod.AppSearchEngine,
-      ProfileConfigManager: { validateMtuAlignment: () => ({ valid: true, errors: [], warnings: [] }) },
+      CatalogBundleNames: CatalogBundleNamesMod.CatalogBundleNames,
       VPN_EVENT_CODE_CORE_READY: 'core_ready',
       VPN_EVENT_CODE_RUNNING: 'running',
       VPN_EVENT_CODE_ERROR: 'error',
@@ -270,6 +271,7 @@ before(async () => {
   VpnConfigRulesMod = await import(pathToFileURL(rulesPath).href);
   SplitScopeFingerprintMod = await import(pathToFileURL(fpPath).href);
   AppSearchEngineMod = await import(pathToFileURL(searchPath).href);
+  CatalogBundleNamesMod = await import(pathToFileURL(transpileRelFile('core/CatalogBundleNames.ets', tmpDir)).href);
   ActiveScopeReceiptTrackerMod = await import(pathToFileURL(receiptPath).href);
   SplitTunnelStoreMod = await import(pathToFileURL(splitPath).href);
   SplitPlainLanguagePresenterMod = await import(pathToFileURL(presenterPath).href);

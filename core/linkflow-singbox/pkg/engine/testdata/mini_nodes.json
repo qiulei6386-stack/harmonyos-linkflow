@@ -102,6 +102,186 @@
    }
   },
   {
+   "name": "vless over grpc in REALITY",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vless",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "reality.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "flow": "",
+    "reality_public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "reality_short_id": "0123456789abcdef",
+    "utls_fingerprint": "chrome",
+    "grpc": true,
+    "grpc_service_name": "svc"
+   }
+  },
+  {
+   "name": "vless over grpc in REALITY, a leftover ALPN list",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "reality.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "flow": "",
+    "reality_public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "reality_short_id": "0123456789abcdef",
+    "utls_fingerprint": "chrome",
+    "grpc": true,
+    "grpc_service_name": "svc"
+   }
+  },
+  {
+   "name": "vless tls",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": ""
+   }
+  },
+  {
+   "name": "vless tls by name, no server name of its own",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vless",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "node.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": ""
+   }
+  },
+  {
+   "name": "vless tls with vision",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "xtls-rprx-vision"
+   }
+  },
+  {
+   "name": "vless tls as subscriptions write it",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "xtls-rprx-vision",
+    "utls_fingerprint": "chrome",
+    "alpn": "h2,http/1.1"
+   }
+  },
+  {
+   "name": "vless tls with an ALPN list only",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "alpn": "http/1.1"
+   }
+  },
+  {
+   "name": "vless over ws and tls",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "ws_path": "/"
+   }
+  },
+  {
+   "name": "vless over ws and tls, everything set",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vless",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "node.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "utls_fingerprint": "chrome",
+    "ws_path": "/a%20b/ws",
+    "ws_host": "front.example.test",
+    "ws_early_data": 2048,
+    "ws_early_data_header": "X-Early"
+   }
+  },
+  {
+   "name": "vless over grpc",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "grpc": true,
+    "grpc_service_name": "svc"
+   }
+  },
+  {
+   "name": "vless over grpc, everything set",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vless",
+    "server": "node.example.test",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "utls_fingerprint": "firefox",
+    "grpc": true,
+    "grpc_service_name": "synthetic.Service_1-a"
+   }
+  },
+  {
+   "name": "vless over grpc without a service name",
+   "verdict": "runs",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "grpc": true,
+    "grpc_service_name": ""
+   }
+  },
+  {
    "name": "shadowsocks aes-128-gcm",
    "verdict": "runs",
    "node": {
@@ -747,6 +927,238 @@
    }
   },
   {
+   "name": "vless over ws in REALITY",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "reality.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "flow": "",
+    "reality_public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "reality_short_id": "0123456789abcdef",
+    "utls_fingerprint": "chrome",
+    "ws_path": "/"
+   }
+  },
+  {
+   "name": "vless over ws in REALITY with vision",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "reality.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "flow": "xtls-rprx-vision",
+    "reality_public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "reality_short_id": "0123456789abcdef",
+    "utls_fingerprint": "chrome",
+    "ws_path": "/"
+   }
+  },
+  {
+   "name": "vless over grpc in REALITY with vision",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "reality.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "flow": "xtls-rprx-vision",
+    "reality_public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "reality_short_id": "0123456789abcdef",
+    "utls_fingerprint": "chrome",
+    "grpc": true,
+    "grpc_service_name": "svc"
+   }
+  },
+  {
+   "name": "vless tls by address without a server name",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": ""
+   }
+  },
+  {
+   "name": "vless tls with an address as server name",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "203.0.113.7",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": ""
+   }
+  },
+  {
+   "name": "vless tls with a name for a UUID",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "user",
+    "tls": true,
+    "flow": ""
+   }
+  },
+  {
+   "name": "vless tls with an unknown fingerprint",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "utls_fingerprint": "golang"
+   }
+  },
+  {
+   "name": "vless tls with an unusable ALPN",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "alpn": "h 2"
+   }
+  },
+  {
+   "name": "vless tls with another flow",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "xtls-rprx-direct"
+   }
+  },
+  {
+   "name": "vless over ws with vision",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "xtls-rprx-vision",
+    "ws_path": "/"
+   }
+  },
+  {
+   "name": "vless over ws, a space in the path",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "ws_path": "/a b"
+   }
+  },
+  {
+   "name": "vless over grpc with vision",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "xtls-rprx-vision",
+    "grpc": true,
+    "grpc_service_name": "svc"
+   }
+  },
+  {
+   "name": "vless over grpc, a slash in the name",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "grpc": true,
+    "grpc_service_name": "a/b"
+   }
+  },
+  {
+   "name": "vless over grpc, an escape in the name",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "grpc": true,
+    "grpc_service_name": "a%2Fb"
+   }
+  },
+  {
+   "name": "vless over grpc, a name in another script",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "grpc": true,
+    "grpc_service_name": "服务"
+   }
+  },
+  {
+   "name": "vless over grpc, a name of 256 characters",
+   "verdict": "refused",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "grpc": true,
+    "grpc_service_name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   }
+  },
+  {
    "name": "shadowsocks without a cipher",
    "verdict": "refused",
    "node": {
@@ -1380,7 +1792,9 @@
     "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
     "security": "auto",
     "tls": true,
-    "server_name": "tls.example.test"
+    "server_name": "tls.example.test",
+    "grpc": true,
+    "grpc_service_name": "svc"
    }
   },
   {
@@ -1405,7 +1819,9 @@
     "server": "203.0.113.7",
     "server_port": 443,
     "server_name": "tls.example.test",
-    "password": "synthetic-password"
+    "password": "synthetic-password",
+    "grpc": true,
+    "grpc_service_name": "svc"
    }
   },
   {
@@ -1431,7 +1847,7 @@
    }
   },
   {
-   "name": "vless over ws",
+   "name": "vless with REALITY and an ALPN list",
    "verdict": "app_only",
    "node": {
     "protocol": "vless",
@@ -1443,6 +1859,113 @@
     "reality_public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
     "reality_short_id": "0123456789abcdef",
     "utls_fingerprint": "chrome"
+   }
+  },
+  {
+   "name": "vless without TLS",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": ""
+   }
+  },
+  {
+   "name": "vless over ws without TLS",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "ws_path": "/"
+   }
+  },
+  {
+   "name": "vless over grpc without TLS",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "grpc": true,
+    "grpc_service_name": "svc"
+   }
+  },
+  {
+   "name": "vless tls with skipped verification",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": ""
+   }
+  },
+  {
+   "name": "vless over grpc with skipped verification",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": "",
+    "grpc": true,
+    "grpc_service_name": "svc"
+   }
+  },
+  {
+   "name": "vless over httpupgrade",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": ""
+   }
+  },
+  {
+   "name": "vless over http",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "vless",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "tls": true,
+    "flow": ""
+   }
+  },
+  {
+   "name": "anytls over grpc",
+   "verdict": "app_only",
+   "node": {
+    "protocol": "anytls",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "password": "synthetic-password"
    }
   },
   {

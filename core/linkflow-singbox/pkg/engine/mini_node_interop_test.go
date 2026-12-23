@@ -34,7 +34,10 @@ import (
 
 // mini-box's Shadowsocks and VMess adapters against the server halves of sing-box's own libraries, over loopback
 // sockets. Nothing is forwarded: what the "destination" does depends on its port alone.
-type nodeService struct{ datagrams atomic.Int32 }
+type nodeService struct {
+	datagrams atomic.Int32
+	other     func(net.Conn, M.Socksaddr) // any other destination
+}
 
 const (
 	echoTarget   = "198.51.100.8:443"
@@ -65,6 +68,10 @@ func (s *nodeService) serve(c net.Conn, dst M.Socksaddr) {
 			}
 		}
 		_, _ = fmt.Fprintf(c, "%08d%012d", n, sum)
+	default:
+		if s.other != nil {
+			s.other(c, dst)
+		}
 	}
 }
 
@@ -114,7 +121,8 @@ type nodeFixture struct {
 	writes  *atomic.Int32 // on TCP sockets
 	base    miniVLESSDialFunc
 	adapter func(miniVLESSDialFunc) (minibox.DialFunc, error) // the same adapter over another dial function
-	whole   bool                                              // inside a WebSocket: no direction ends alone
+	whole   bool                                              // inside a WebSocket or Vision: no direction ends alone
+	framed  bool                                              // HTTP/2 opens its connection on its own
 }
 
 type countedSocket struct {
@@ -172,16 +180,17 @@ func startNode(t *testing.T, endpoint string, accept func(net.Conn), packet func
 	}
 }
 
+func shadowsocksServer(method, password string, service *nodeService) (shadowsocksserver.Service, error) {
+	if strings.HasPrefix(method, "2022-") {
+		return shadowaead_2022.NewServiceWithPassword(method, password, 60, service, nil)
+	}
+	return shadowaead.NewService(method, nil, password, 60, service)
+}
+
 func shadowsocksNode(t *testing.T, method, clientPassword, serverPassword string) *nodeFixture {
 	t.Helper()
 	service := &nodeService{}
-	var server shadowsocksserver.Service
-	var err error
-	if strings.HasPrefix(method, "2022-") {
-		server, err = shadowaead_2022.NewServiceWithPassword(method, serverPassword, 60, service, nil)
-	} else {
-		server, err = shadowaead.NewService(method, nil, serverPassword, 60, service)
-	}
+	server, err := shadowsocksServer(method, serverPassword, service)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +325,7 @@ func TestMiniNodeStreams(t *testing.T) {
 		if _, err := c.Write([]byte("hello")); err != nil {
 			t.Fatal(err)
 		}
-		if n := f.writes.Load() - before; n != 1 {
+		if n := f.writes.Load() - before; n != 1 && !f.framed {
 			t.Errorf("the request and the first bytes took %d writes", n)
 		}
 		buf := make([]byte, 5)

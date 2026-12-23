@@ -241,7 +241,7 @@ function coreChoice(connected,mini,profile) {
 test('mini-box blocks incompatible smart scope before saving even when disconnected',()=>{
   for(const connected of [true,false]){
     for(const unsupported of [null,{...trojan,transport:{type:'grpc'}},{...trojan,serverName:''},
-        {...trojan,server:'2001:db8::1'},{...vision,transport:{type:'ws'}}]){
+        {...trojan,server:'2001:db8::1'},{...vision,transport:{type:'ws',path:'/',host:'',serviceName:''}}]){
       const {x,events,dialog,initial,reload,db}=coreChoice(connected,true,unsupported);
       const writes=db.writeCount;
       x.requestSimpleSmart(true);

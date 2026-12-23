@@ -47,6 +47,7 @@ const base = (extra) => ({
   tlsEnabled: false, serverName: '', cipherMethod: '', alterId: 0, ...extra
 });
 const ws = (extra = {}) => ({ type: 'ws', path: '/', host: '', serviceName: '', ...extra });
+const grpc = (serviceName = 'svc') => ({ type: 'grpc', path: '', host: '', serviceName });
 const ss = (cipherMethod, extra = {}) => base({ protocol: 'shadowsocks', serverPort: 8388, cipherMethod, ...extra });
 const vmess = (extra = {}) => base({ protocol: 'vmess', credential: UUID, ...extra });
 const vmessTls = (extra = {}) => vmess({ tlsEnabled: true, serverName: 'tls.example.test', ...extra });
@@ -61,6 +62,7 @@ const vless = (extra = {}, reality = {}) => base({
   protocol: 'vless', credential: UUID, tlsEnabled: true, serverName: 'reality.example.test', ...extra,
   reality: { publicKey: KEY, shortId: '0123456789abcdef', fingerprint: 'chrome', flow: 'xtls-rprx-vision', ...reality }
 });
+const vlessTls = (extra = {}) => base({ protocol: 'vless', credential: UUID, tlsEnabled: true, serverName: 'tls.example.test', ...extra });
 
 // Nodes mini-box runs, each also a node sing-box is given today.
 const RUNS = {
@@ -71,6 +73,19 @@ const RUNS = {
   'trojan by a name with digits': trojan({ server: '1.node-2.example.t3st' }),
   'vless by name': vless({ server: NAME }),
   'vless raw by name': vless({ server: NAME }, { flow: '' }),
+  'vless over grpc in REALITY': vless({ server: NAME, transport: grpc() }, { flow: '' }),
+  'vless over grpc in REALITY, a leftover ALPN list': vless({ alpn: ['h2'], transport: grpc() }, { flow: '' }),
+  'vless tls': vlessTls(),
+  'vless tls by name, no server name of its own': vlessTls({ server: NAME, serverName: '' }),
+  'vless tls with vision': vlessTls({ flow: 'xtls-rprx-vision' }),
+  'vless tls as subscriptions write it': vlessTls({ alpn: ['h2', 'http/1.1'], utlsFingerprint: 'Chrome', flow: 'xtls-rprx-vision' }),
+  'vless tls with an ALPN list only': vlessTls({ alpn: ['http/1.1'] }),
+  'vless over ws and tls': vlessTls({ transport: ws() }),
+  'vless over ws and tls, everything set': vlessTls({ server: NAME, serverName: '', alpn: ['h2', 'http/1.1'], utlsFingerprint: 'chrome',
+    transport: ws({ path: '/a%20b/ws', host: 'front.example.test', maxEarlyData: 2048, earlyDataHeaderName: 'X-Early' }) }),
+  'vless over grpc': vlessTls({ transport: grpc() }),
+  'vless over grpc, everything set': vlessTls({ server: NAME, alpn: ['h2'], utlsFingerprint: 'firefox', transport: grpc(' synthetic.Service_1-a ') }),
+  'vless over grpc without a service name': vlessTls({ transport: grpc('') }),
   'shadowsocks aes-128-gcm': ss('aes-128-gcm'),
   'shadowsocks aes-192-gcm': ss('aes-192-gcm'),
   'shadowsocks aes-256-gcm by name': ss('aes-256-gcm', { server: NAME }),
@@ -129,6 +144,22 @@ const REFUSED = {
   'port 0': vmess({ serverPort: 0 }),
   'trojan by address without a server name': trojan({ serverName: '' }),
   'vless by name with an address as server name': vless({ server: NAME, serverName: '203.0.113.7' }),
+  'vless over ws in REALITY': vless({ transport: ws() }, { flow: '' }),
+  'vless over ws in REALITY with vision': vless({ transport: ws() }),
+  'vless over grpc in REALITY with vision': vless({ transport: grpc() }),
+  'vless tls by address without a server name': vlessTls({ serverName: '' }),
+  'vless tls with an address as server name': vlessTls({ serverName: '203.0.113.7' }),
+  'vless tls with a name for a UUID': vlessTls({ credential: 'user' }),
+  'vless tls with an unknown fingerprint': vlessTls({ utlsFingerprint: 'golang' }),
+  'vless tls with an unusable ALPN': vlessTls({ alpn: ['h 2'] }),
+  'vless tls with another flow': vlessTls({ flow: 'xtls-rprx-direct' }),
+  'vless over ws with vision': vlessTls({ flow: 'xtls-rprx-vision', transport: ws() }),
+  'vless over ws, a space in the path': vlessTls({ transport: ws({ path: '/a b' }) }),
+  'vless over grpc with vision': vlessTls({ flow: 'xtls-rprx-vision', transport: grpc() }),
+  'vless over grpc, a slash in the name': vlessTls({ transport: grpc('a/b') }),
+  'vless over grpc, an escape in the name': vlessTls({ transport: grpc('a%2Fb') }),
+  'vless over grpc, a name in another script': vlessTls({ transport: grpc('服务') }),
+  'vless over grpc, a name of 256 characters': vlessTls({ transport: grpc('a'.repeat(256)) }),
   'shadowsocks without a cipher': ss(''),
   'shadowsocks none': ss('none'),
   'shadowsocks stream cipher': ss('aes-256-cfb'),
@@ -190,7 +221,15 @@ const APP_ONLY = {
   'trojan over grpc': trojan({ transport: { type: 'grpc', path: '', host: '', serviceName: 'svc' } }),
   'trojan over httpupgrade': trojan({ transport: { type: 'httpupgrade', path: '/', host: '', serviceName: '' } }),
   'trojan with a flow': trojan({ flow: 'xtls-rprx-vision' }),
-  'vless over ws': vless({ transport: ws() }),
+  'vless with REALITY and an ALPN list': vless({ alpn: ['h2'] }),
+  'vless without TLS': vlessTls({ tlsEnabled: false }),
+  'vless over ws without TLS': vlessTls({ tlsEnabled: false, transport: ws() }),
+  'vless over grpc without TLS': vlessTls({ tlsEnabled: false, transport: grpc() }),
+  'vless tls with skipped verification': vlessTls({ tlsInsecure: true }),
+  'vless over grpc with skipped verification': vlessTls({ tlsInsecure: true, transport: grpc() }),
+  'vless over httpupgrade': vlessTls({ transport: { type: 'httpupgrade', path: '/', host: '', serviceName: '' } }),
+  'vless over http': vlessTls({ transport: { type: 'http', path: '/', host: '', serviceName: '' } }),
+  'anytls over grpc': anytls({ transport: grpc() }),
   'vmess with skipped verification': vmessTls({ tlsInsecure: true }),
   'vmess with REALITY': vmessTls({ reality: vless().reality }),
   'trojan by name with skipped verification': trojan({ server: NAME, tlsInsecure: true }),
@@ -262,17 +301,31 @@ describe('mini-box: servers by name, Shadowsocks, VMess, Hysteria2, TUIC and Any
       assert.equal(sing.down_mbps, mini.down_mbps, label);
       assert.equal(sing.congestion_control, mini.congestion_control, label);
       assert.equal(sing.udp_relay_mode, mini.udp_relay_mode, label);
-      // Hysteria2 always speaks h3, and a WebSocket is opened with http/1.1 alone: no list is written for either.
-      assert.equal(mini.protocol === 'hysteria2' || mini.ws_path !== undefined ? undefined : sing.tls?.alpn?.join(','), mini.alpn, label);
+      // Hysteria2 always speaks h3, a WebSocket is opened with http/1.1 alone and gRPC with h2: no list is written for them.
+      const own = mini.protocol === 'hysteria2' || mini.ws_path !== undefined || mini.grpc === true;
+      assert.equal(own ? undefined : sing.tls?.alpn?.join(','), mini.alpn, label);
       const path = sing.transport?.path;
-      assert.equal(sing.transport?.type, mini.ws_path === undefined ? undefined : 'ws', label);
+      assert.equal(sing.transport?.type, mini.grpc === true ? 'grpc' : mini.ws_path === undefined ? undefined : 'ws', label);
+      assert.equal(sing.transport?.service_name, mini.grpc_service_name, label);
       assert.equal(path === undefined || path.startsWith('/') ? path : `/${path}`, mini.ws_path, label);
       assert.equal(sing.transport?.headers?.Host, mini.ws_host, label);
       assert.equal(sing.transport?.max_early_data, mini.ws_early_data, label);
       assert.equal(sing.transport?.early_data_header_name, mini.ws_early_data_header, label);
       assert.equal(sing.tls?.utls?.fingerprint, mini.utls_fingerprint, label);
       assert.equal(mini.protocol === 'vmess' ? sing.security : undefined, mini.security, label);
-      assert.equal(mini.protocol === 'vmess' ? sing.tls?.enabled === true : false, mini.tls === true, label);
+      // Trojan always has TLS and REALITY shows by its key. The document says it where a node may be without.
+      assert.equal(['vmess', 'vless'].includes(mini.protocol) && sing.tls?.enabled === true && sing.tls.reality === undefined, mini.tls === true, label);
+      assert.equal(sing.tls?.reality?.public_key, mini.reality_public_key, label);
+      assert.equal(sing.tls?.insecure, undefined, `${label}: the certificate is checked`);
+      assert.equal(mini.protocol === 'vless' ? sing.flow ?? '' : undefined, mini.flow, label);
+    }
+  });
+
+  it('leaves no field of a node out of the document', () => {
+    for (const [label, profile] of Object.entries(RUNS)) {
+      const doc = JSON.parse(written(profile));
+      const node = JSON.parse(JSON.stringify(PCM.miniNodeFields(profile)));
+      assert.deepEqual(Object.fromEntries(Object.keys(node).map((k) => [k, doc[k]])), node, label);
     }
   });
 
@@ -296,6 +349,14 @@ describe('mini-box: servers by name, Shadowsocks, VMess, Hysteria2, TUIC and Any
     assert.deepEqual(own('trojan over ws'), ['protocol', 'server', 'server_port', 'server_name', 'password', 'ws_path']);
     assert.deepEqual(own('vmess over ws, leftovers of TLS'), ['protocol', 'server', 'server_port', 'uuid', 'security', 'ws_path']);
     assert.deepEqual(own('vmess with an ALPN override'), ['protocol', 'server', 'server_port', 'server_name', 'uuid', 'security', 'tls', 'alpn']);
+    const vlessOwn = ['protocol', 'server', 'server_port', 'server_name', 'uuid', 'flow'];
+    assert.deepEqual(own('vless tls'), [...vlessOwn, 'tls']);
+    assert.deepEqual(own('vless tls as subscriptions write it'), [...vlessOwn, 'utls_fingerprint', 'tls', 'alpn']);
+    assert.deepEqual(own('vless over ws and tls, everything set'), [...vlessOwn, 'utls_fingerprint', 'tls',
+      'ws_path', 'ws_host', 'ws_early_data', 'ws_early_data_header']);
+    assert.deepEqual(own('vless over grpc, everything set'), [...vlessOwn, 'utls_fingerprint', 'tls', 'grpc', 'grpc_service_name']);
+    assert.deepEqual(own('vless over grpc in REALITY, a leftover ALPN list'),
+      [...vlessOwn, 'reality_public_key', 'reality_short_id', 'utls_fingerprint', 'grpc', 'grpc_service_name']);
     assert.equal(written(RUNS['tuic new_reno with 0-RTT allowed']).includes('rtt'), false, '0-RTT is never asked for');
   });
 
@@ -353,11 +414,40 @@ describe('mini-box: servers by name, Shadowsocks, VMess, Hysteria2, TUIC and Any
       { tag: '', protocol: 'vmess', server: NAME, server_port: 443, server_name: NAME, uuid: UUID, security: 'auto', tls: true });
   });
 
+  it('carries VLESS over TLS, WebSocket and gRPC as other exits, field by field', () => {
+    const others = ['vless over grpc, everything set', 'vless over ws and tls, everything set', 'vless over grpc in REALITY']
+      .map((name, i) => ({ ...RUNS[name], profileId: `p_v${i + 1}` }));
+    const services = ['google_youtube', 'openai_chatgpt_web', 'google_search'];
+    const plan = PCM.planMiniBoxRun({
+      profile: RUNS['vless tls with vision'], dns: DNS, tun: tun(),
+      selection: {
+        ...globalSelection(), routingPolicy: 'overseas_proxy', enabledServiceIds: services,
+        serviceOutboundAssignments: services.map((serviceId, i) => ({
+          serviceId, profileId: others[i].profileId, profileName: 'Other', outboundTag: `proxy_node_${i + 1}`, dnsServerTag: `dns_node_${i + 1}`
+        }))
+      },
+      serviceGroups: SRR.createBuiltinServiceGroups(), usesClashGroups: false, hasExtraNodes: true, cnDomainsPath: '', cnIpPath: '',
+      extraNodes: others.map((profile, i) => ({ profileId: profile.profileId, outboundTag: `proxy_node_${i + 1}`, dnsServerTag: `dns_node_${i + 1}`, profile }))
+    });
+    assert.deepEqual(plan.refusals, []);
+    const doc = JSON.parse(plan.configJson);
+    assert.deepEqual([doc.protocol, doc.tls, doc.flow], ['vless', true, 'xtls-rprx-vision']);
+    const exit = (match) => ({ ...doc.outbounds.find(match), tag: '' });
+    assert.equal(doc.outbounds.length, 3);
+    const node = { tag: '', protocol: 'vless', server: NAME, server_port: 443, uuid: UUID, flow: '' };
+    assert.deepEqual(exit((o) => o.ws_path !== undefined), { ...node, server_name: NAME, tls: true, utls_fingerprint: 'chrome',
+      ws_path: '/a%20b/ws', ws_host: 'front.example.test', ws_early_data: 2048, ws_early_data_header: 'X-Early' });
+    assert.deepEqual(exit((o) => o.grpc && o.tls), { ...node, server_name: 'tls.example.test', tls: true, utls_fingerprint: 'firefox',
+      grpc: true, grpc_service_name: 'synthetic.Service_1-a' });
+    assert.deepEqual(exit((o) => o.grpc && !o.tls), { ...node, server_name: 'reality.example.test', reality_public_key: KEY,
+      reality_short_id: '0123456789abcdef', utls_fingerprint: 'chrome', grpc: true, grpc_service_name: 'svc' });
+  });
+
   it('says in three languages what it runs, without a credential or a server', () => {
     for (const refusal of ['node', 'exit_node']) {
       for (const locale of ['zh-Hans', 'zh-Hant', 'en']) {
         const text = PCM.describeMiniBoxRun({ configJson: '', refusals: [refusal], rejectedPatterns: [] }, locale);
-        for (const word of ['Trojan', 'VLESS REALITY', 'Shadowsocks', 'VMess', 'Hysteria2', 'TUIC', 'AnyTLS', 'IPv4']) assert.ok(text.includes(word), `${refusal} ${locale}: ${text}`);
+        for (const word of ['Trojan', 'VLESS', 'REALITY', 'WebSocket', 'gRPC', 'Shadowsocks', 'VMess', 'Hysteria2', 'TUIC', 'AnyTLS', 'IPv4']) assert.ok(text.includes(word), `${refusal} ${locale}: ${text}`);
         assert.match(text, { 'zh-Hans': /域名/, 'zh-Hant': /網域/, en: /host name/ }[locale]);
       }
     }

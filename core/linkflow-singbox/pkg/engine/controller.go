@@ -6,6 +6,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -49,6 +50,7 @@ type Controller struct {
 	screenOffMaxDelay    time.Duration
 	screenOffAllowFree   bool
 	screenOffQuietStep   int
+	screenOffResumeStep  int // the step to go on with after one extra short check; 0: none is running
 	screenOffBaseBytes   uint64
 	screenOffSampleAt    time.Time
 	screenOffTimerGen    uint64
@@ -133,19 +135,14 @@ func parseNetworkPayload(rawNetType string) (bearer string, ifaceName string, ro
 // syntactically valid saved profile comes from a different build.
 func runtimeConfig(text string) (ConfigValidationReport, *miniSpec) {
 	report, spec := selectedConfig(text)
-	if report.Valid && spec != nil && spec.Protocol == "vless" {
-		if !miniRealityLinked {
-			return ConfigValidationReport{Errors: []string{"mini-box VLESS REALITY requires with_utls"}}, nil
-		}
-		if spec.VLESS.Flow == miniVisionFlow && !miniVisionLinked {
-			return ConfigValidationReport{Errors: []string{"mini-box Vision is unavailable in a race build"}}, nil
-		}
-	}
 	if report.Valid && spec != nil && !miniQUICLinked && spec.usesQUIC() {
 		return ConfigValidationReport{Errors: []string{"mini-box Hysteria2 and TUIC require with_quic"}}, nil
 	}
 	if report.Valid && spec != nil && !miniRealityLinked && spec.wantsBrowserTLS() {
-		return ConfigValidationReport{Errors: []string{"mini-box AnyTLS, Trojan and VMess with a browser fingerprint require with_utls"}}, nil
+		return ConfigValidationReport{Errors: []string{"mini-box REALITY and browser fingerprints require with_utls"}}, nil
+	}
+	if report.Valid && spec != nil && !miniVisionLinked && spec.wantsVision() {
+		return ConfigValidationReport{Errors: []string{"mini-box Vision is unavailable in this build"}}, nil
 	}
 	return report, spec
 }
@@ -243,6 +240,7 @@ func (c *Controller) Start(params StartParams) ActionResult {
 		c.forcedFreeOsCount++
 	}
 	params.MemLimitMB = prof.EffectiveLimitMB
+	useNetworkResolvers(nil) // the VPN process tells a core that runs which ones the network has now
 	// A failed backend can still deliver a delayed fatal or close callback.
 	// Never recycle its callback ID for the next successful instance.
 	c.startAttempt = max(c.startAttempt, c.sessionID) + 1
@@ -511,6 +509,11 @@ func (c *Controller) Stop() ActionResult {
 }
 
 func (c *Controller) NotifyNetworkChange(netType string, netID int, available bool) (result ActionResult) {
+	if resolvers, ok := parseNetworkResolvers(netType); ok {
+		// Not a change by itself. The addresses are told to nobody, the detail included.
+		useNetworkResolvers(resolvers)
+		return ActionResult{OK: true, TunFd: -1, Detail: fmt.Sprintf("The network has %d resolvers", len(resolvers))}
+	}
 	bearer, ifaceName, routeDnsSig, physicalChange := parseNetworkPayload(netType)
 
 	c.opMu.Lock()
@@ -809,6 +812,7 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 func (c *Controller) cancelScreenOffQuietTimerLocked() {
 	c.screenOffTimerGen++
 	c.screenOffQuietStep = 0
+	c.screenOffResumeStep = 0
 	c.screenOffLastClose = false
 	c.screenOffArming = false
 	c.screenOffBaseBytes = 0
@@ -862,6 +866,7 @@ func (c *Controller) keepQuietDeadlineLocked(lastClose bool, now time.Time) bool
 func (c *Controller) scheduleQuietLocked(now time.Time, baseBytes uint64, step int) {
 	c.screenOffArming = false
 	c.screenOffQuietStep = step
+	c.screenOffResumeStep = 0
 	c.screenOffLastClose = false
 	c.screenOffBaseBytes = baseBytes
 	c.screenOffSampleAt = now
@@ -946,7 +951,10 @@ func (c *Controller) onScreenOffQuietTimerFired(sessionID uint64, timerGen uint6
 	}
 
 	now := c.powerNowLocked()
-	if delta < screenOffActivityThreshold(now.Sub(c.screenOffSampleAt)) {
+	// The window may have carried a transfer that has ended since. Waiting for one more window, up to five minutes, would
+	// find nothing else.
+	quiet := c.transferQuietLocked()
+	if delta < screenOffActivityThreshold(now.Sub(c.screenOffSampleAt)) || quiet >= c.computeScreenOffQuietDelayLocked(0) {
 		// A quiet window changes only the runtime profile, never the tunnel.
 		targetMode := PowerModeScreenOff
 		if !c.screenOffAllowFree {
@@ -987,7 +995,18 @@ func (c *Controller) onScreenOffQuietTimerFired(sessionID uint64, timerGen uint6
 	if c.screenOffLastClose && st.ActiveConnections == 0 && st.ConnectionLifecycle.ActiveTotal == 0 {
 		step = 0
 	}
+	// It may just have ended, or be a message now and then: look again soon, once, and then go on as planned.
+	again := 0
+	if step == 0 {
+		// a flow ended: the short check is due anyway
+	} else if c.screenOffResumeStep > 0 {
+		step = c.screenOffResumeStep
+	} else if quiet > trafficWakeWindow || c.trafficMeterLocked() != nil &&
+		delta < uint64(now.Sub(c.screenOffSampleAt).Seconds()*trickleBytesPerSecond) {
+		again, step = step, 0
+	}
 	c.scheduleQuietLocked(now, curBytes, step)
+	c.screenOffResumeStep = again
 	c.mu.Unlock()
 }
 
@@ -1019,6 +1038,9 @@ func (c *Controller) Status() StatusSnapshot {
 		LastErrorMessage: c.lastErrorMessage,
 	}
 }
+
+// nodeTCP counts for Metrics.
+var nodeTCP struct{ watched, unreadable, lost atomic.Uint64 }
 
 func (c *Controller) Metrics() MetricsSnapshot {
 	var memStats runtime.MemStats
@@ -1133,6 +1155,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 		LastExitCause:           lastExitCause,
 		PreviousCrash:           crashBefore,
 		RoutingDecisions:        traffic.Routing,
+		NodeTCP:                 NodeTCPCounts{Watched: nodeTCP.watched.Load(), Unreadable: nodeTCP.unreadable.Load(), Lost: nodeTCP.lost.Load()},
 		OwnerUidDiag: OwnerUidDiagSnapshot{
 			Enabled:            false,
 			UidIsNotBundleName: true,

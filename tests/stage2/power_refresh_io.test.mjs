@@ -30,9 +30,9 @@ function session() {
     thermal:{getLevel:()=>0},
     PrivacyConsent:{isCurrent:()=>true}, VPN_EVENT_CODE_CORE_READY:6,
     VpnConfigRules:{buildProbeDescriptor:()=>({valid:true,routes:[],mtu:1400,dnsAddresses:[],
-      trustedApplications:['com.huawei.hmos.browser'],blockedApplications:[]})},
+      trustedApplications:['com.huawei.hmos.browser'],blockedApplications:[]}),
+      validateMtuAlignment:()=>({valid:true}),validateIpv6Alignment:()=>({valid:true})},
     vpnExtension:{createVpnConnection:()=>({async protectProcessNet(){},async create(){return 9;}})},
-    ProfileConfigManager:{validateMtuAlignment:()=>({valid:true})},
     NativeCoreAdapter:{
       startCore:()=>({ok:true,running:true,sessionId:2}),
       getCoreMetrics(){

@@ -2,6 +2,7 @@ import { SplitTunnelMode } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 import { SplitScopeFingerprint } from '../common/SplitScopeFingerprint';
 import { VpnConfigRules } from '../common/VpnConfigRules';
+import type { TunParityResult } from '../common/VpnConfigRules';
 import { MiniBoxRoutingCompiler } from './MiniBoxRoutingCompiler';
 import type { MiniRoutingCompileResult, MiniRoutingExit, MiniRoutingPlan, MiniRoutingRefusal } from './MiniBoxRoutingCompiler';
 import type { StoredProfileMeta } from './ProfileStore';
@@ -168,6 +169,8 @@ interface MiniNodeFields {
   ws_host?: string;
   ws_early_data?: number;
   ws_early_data_header?: string;
+  grpc?: boolean;
+  grpc_service_name?: string;
 }
 
 interface MiniRequest extends MiniNodeFields {
@@ -327,6 +330,7 @@ export interface SingBoxDnsConfig {
   rules?: Array<SingBoxDnsRuleConfig>;
   final: string;
   strategy?: 'ipv4_only' | 'prefer_ipv4' | 'prefer_ipv6' | 'ipv6_only';
+  reverse_mapping?: boolean;
 }
 
 export interface SingBoxTunInboundConfig {
@@ -565,13 +569,14 @@ export class ProfileConfigManager {
   }
 
   /**
-   * What AnyTLS, Trojan and VMess may ask of TLS: a browser's client hello and an ALPN list, as subscriptions usually
-   * write them. A WebSocket needs http/1.1, which Go then offers alone: there the list is neither checked nor written.
+   * What AnyTLS, Trojan, VMess and VLESS may ask of TLS: a browser's client hello and an ALPN list, as subscriptions
+   * usually write them. A WebSocket needs http/1.1 and gRPC h2, which Go then offers alone: inside either (carried) the
+   * list is neither checked nor written.
    */
-  private static miniTlsFits(fingerprint: string | undefined, alpn: Array<string> | undefined, webSocket: boolean): boolean {
+  private static miniTlsFits(fingerprint: string | undefined, alpn: Array<string> | undefined, carried: boolean): boolean {
     const browser: string = (fingerprint ?? '').trim().toLowerCase();
     return (browser.length === 0 || ProfileConfigManager.VALID_UTLS_FINGERPRINTS.indexOf(browser) >= 0) &&
-      (webSocket || ProfileConfigManager.miniAlpnFits(alpn ?? []));
+      (carried || ProfileConfigManager.miniAlpnFits(alpn ?? []));
   }
 
   /** The WebSocket path buildSingBoxTransport names, with the slash sing-box puts in front of one without it. */
@@ -591,13 +596,23 @@ export class ProfileConfigManager {
       /^[A-Za-z0-9-]{1,64}$/.test(ProfileConfigManager.miniWsEarlyHeader(header)));
   }
 
-  /** The transports mini-box runs: plain TCP, and for Trojan and VMess a WebSocket (Go miniWebsocket). */
+  /** The transports each protocol has in mini-box besides plain TCP: a WebSocket, and for VLESS also gRPC. */
+  private static miniTransportOf(protocol: string, type: string): boolean {
+    return (type === 'ws' && (protocol === 'trojan' || protocol === 'vmess' || protocol === 'vless')) ||
+      (type === 'grpc' && protocol === 'vless');
+  }
+
+  /** The transports mini-box runs, with what they may carry (Go miniWebsocket and miniGRPC). */
   private static miniTransportFits(protocol: string, tp: TransportProfile | undefined): boolean {
     if (tp === undefined || tp.type === 'tcp') {
       return true;
     }
-    if (tp.type !== 'ws' || (protocol !== 'trojan' && protocol !== 'vmess')) {
+    if (!ProfileConfigManager.miniTransportOf(protocol, tp.type)) {
       return false;
+    }
+    if (tp.type === 'grpc') {
+      // Servers disagree on how other letters are written in the path. An empty name is one sing-box takes too.
+      return /^[A-Za-z0-9._-]{0,255}$/.test(tp.serviceName.trim());
     }
     const path: string = ProfileConfigManager.miniWsPath(tp.path);
     const host: string = tp.host.trim();
@@ -624,9 +639,10 @@ export class ProfileConfigManager {
    * xtls-rprx-vision; UDP as XUDP, one session per flow), Shadowsocks with an AEAD or 2022 cipher and no plugin
    * (UDP as its own datagrams), VMess over plain or TLS TCP with alterId 0, over QUIC Hysteria2 (Salamander or no
    * obfuscation) and TUIC (always without 0-RTT), and AnyTLS with its ALPN list and TLS fingerprint (UDP over
-   * TCP); Trojan and VMess also with an ALPN list, a TLS fingerprint or inside a WebSocket; with the same checks
-   * validateProfile applies. gRPC and other transports, other flows, VLESS over plain TLS, uTLS and ALPN overrides
-   * elsewhere, and skipped certificate checks stay with sing-box. Must match Go parseMini / miniNode.
+   * TCP); Trojan, VMess and VLESS over plain TLS also with an ALPN list, a TLS fingerprint or inside a WebSocket, VLESS
+   * over either also inside gRPC; with the same checks validateProfile applies. Other transports, other flows, Vision
+   * inside a transport, VLESS without TLS (it encrypts nothing itself), REALITY inside a WebSocket, uTLS and ALPN
+   * overrides elsewhere, and skipped certificate checks stay with sing-box. Must match Go parseMini / miniNode.
    */
   public static miniBoxNodeCompatible(profile: AuthorizedOutboundProfile): boolean {
     if (!ProfileConfigManager.miniServerFits(profile.server.trim()) ||
@@ -675,7 +691,19 @@ export class ProfileConfigManager {
       return ownTls && (plain || (!/^[0-9.]+$/.test(sni) &&
         ProfileConfigManager.miniTlsFits(profile.utlsFingerprint, profile.alpn, webSocket)));
     }
-    if (profile.protocol !== 'vless' || reality === undefined || (profile.alpn ?? []).length > 0) {
+    if (profile.protocol !== 'vless') {
+      return false;
+    }
+    const grpc: boolean = profile.transport !== undefined && profile.transport.type === 'grpc';
+    const carried: boolean = webSocket || grpc;
+    if (reality === undefined) {
+      const flow: string = (profile.flow ?? '').trim();
+      return ProfileConfigManager.isMiniUuid(profile.credential) && !/^[0-9.]+$/.test(sni) &&
+        (flow.length === 0 || (flow === 'xtls-rprx-vision' && !carried)) &&
+        ProfileConfigManager.miniTlsFits(profile.utlsFingerprint, profile.alpn, carried);
+    }
+    // REALITY shows the browser's own ALPN list, in sing-box too. Inside gRPC, which needs its h2, a list changes nothing.
+    if (webSocket || ((profile.alpn ?? []).length > 0 && !grpc)) {
       return false;
     }
     const topLevelFingerprint: string = (profile.utlsFingerprint ?? '').trim().toLowerCase();
@@ -683,7 +711,7 @@ export class ProfileConfigManager {
     // REALITY needs the node's own server name, as validateProfile requires: the server's name never stands in.
     return ProfileConfigManager.isMiniUuid(profile.credential) && profile.serverName.trim().length > 0 && !/^[0-9.]+$/.test(sni) &&
       /^[A-Za-z0-9_-]{43}$/.test(reality.publicKey) && /^([0-9a-f]{2}){0,8}$/i.test(reality.shortId) &&
-      (reality.flow === '' || reality.flow === 'xtls-rprx-vision') &&
+      (reality.flow === '' || (reality.flow === 'xtls-rprx-vision' && !carried)) &&
       (topLevelFlow.length === 0 || topLevelFlow === reality.flow) &&
       ProfileConfigManager.VALID_UTLS_FINGERPRINTS.indexOf(reality.fingerprint) >= 0 &&
       (topLevelFingerprint.length === 0 || topLevelFingerprint === reality.fingerprint);
@@ -696,20 +724,22 @@ export class ProfileConfigManager {
 
   /**
    * What a saved node record (non-sensitive metadata only, nothing read from the vault) already rules out
-   * for mini-box: another protocol, a transport other than TCP (for Trojan and VMess: or a WebSocket), and for each
+   * for mini-box: another protocol, a transport the protocol does not have there (miniTransportOf), and for each
    * protocol what miniBoxNodeCompatible refuses and the record carries: TLS off, unusable ALPN lists or skipped certificate
-   * checks, Trojan or VMess with REALITY, an unknown fingerprint or a flow, VLESS without REALITY or with a flow or fingerprint
-   * mini-box does not run, a Shadowsocks cipher or plugin, a VMess cipher or alterId, Hysteria2's obfuscation,
+   * checks, Trojan or VMess with REALITY, an unknown fingerprint or a flow, VLESS with a flow or fingerprint
+   * mini-box does not run or REALITY inside a WebSocket, a Shadowsocks cipher or plugin, a VMess cipher or alterId, Hysteria2's obfuscation,
    * TUIC's options, AnyTLS's fingerprint. A field the record does not carry rules out nothing, and a record that passes still gets the full miniBoxNodeCompatible check
    * (address, server name, keys) when its turn comes. Selections use it to skip clear misfits before any
    * parameter is read or any port is tested.
    */
   public static miniBoxMetaCompatible(meta: StoredProfileMeta): boolean {
     const port: number = meta.serverPort;
-    const webSocket: boolean = meta.transportType === 'ws' && (meta.protocol === 'trojan' || meta.protocol === 'vmess') &&
-      ProfileConfigManager.miniWsEarlyFits(meta.wsMaxEarlyData, meta.wsEarlyDataHeaderName);
+    const transport: string = meta.transportType ?? 'tcp';
+    const webSocket: boolean = transport === 'ws';
+    const carried: boolean = transport !== 'tcp';
     if (!Number.isInteger(port) || port < 1 || port > 65535 ||
-      (meta.transportType !== undefined && meta.transportType !== 'tcp' && !webSocket)) {
+      (carried && !ProfileConfigManager.miniTransportOf(meta.protocol, transport)) ||
+      (webSocket && !ProfileConfigManager.miniWsEarlyFits(meta.wsMaxEarlyData, meta.wsEarlyDataHeaderName))) {
       return false;
     }
     const cipher: string = typeof meta.cipherMethod === 'string' ? meta.cipherMethod.trim() : '';
@@ -749,8 +779,15 @@ export class ProfileConfigManager {
     if (meta.protocol === 'trojan') {
       return ownTls && ProfileConfigManager.miniTlsFits(fingerprint, meta.alpn, webSocket);
     }
-    return meta.protocol === 'vless' && meta.hasReality === true && (meta.alpn === undefined || meta.alpn.length === 0) &&
-      (flow.length === 0 || flow === 'xtls-rprx-vision') &&
+    if (meta.protocol !== 'vless') {
+      return false;
+    }
+    if (meta.hasReality !== true) {
+      return (flow.trim().length === 0 || (flow.trim() === 'xtls-rprx-vision' && !carried)) &&
+        ProfileConfigManager.miniTlsFits(fingerprint, meta.alpn, carried);
+    }
+    return !webSocket && (carried || meta.alpn === undefined || meta.alpn.length === 0) &&
+      (flow.length === 0 || (flow === 'xtls-rprx-vision' && !carried)) &&
       (fingerprint.length === 0 || ProfileConfigManager.VALID_UTLS_FINGERPRINTS.indexOf(fingerprint) >= 0);
   }
 
@@ -953,20 +990,25 @@ export class ProfileConfigManager {
     return ProfileConfigManager.describeMiniBoxRun({ configJson: '', refusals: ['too_many_exits'], rejectedPatterns: [] }, locale);
   }
 
-  /** The TLS options of an AnyTLS, Trojan or VMess node. Inside a WebSocket Go offers http/1.1 alone. */
+  /** The TLS options of an AnyTLS, Trojan, VMess or VLESS node. Inside a WebSocket Go offers http/1.1 alone, inside gRPC h2. */
   private static addMiniTls(node: MiniNodeFields, p: AuthorizedOutboundProfile): void {
     const browser: string = (p.utlsFingerprint ?? '').trim().toLowerCase();
     const names: Array<string> = p.alpn ?? [];
     if (browser.length > 0) {
       node.utls_fingerprint = browser;
     }
-    if (names.length > 0 && (p.transport === undefined || p.transport.type !== 'ws')) {
+    if (names.length > 0 && (p.transport === undefined || p.transport.type === 'tcp')) {
       node.alpn = names.join(',');
     }
   }
 
-  /** The WebSocket of a Trojan or VMess node, as buildSingBoxTransport describes it to sing-box. */
-  private static addMiniWebSocket(node: MiniNodeFields, tp: TransportProfile | undefined): void {
+  /** The WebSocket or gRPC of a node, as buildSingBoxTransport describes it to sing-box. */
+  private static addMiniTransport(node: MiniNodeFields, tp: TransportProfile | undefined): void {
+    if (tp !== undefined && tp.type === 'grpc') {
+      node.grpc = true;
+      node.grpc_service_name = tp.serviceName.trim();
+      return;
+    }
     if (tp === undefined || tp.type !== 'ws') {
       return;
     }
@@ -997,7 +1039,7 @@ export class ProfileConfigManager {
         node.server_name = ProfileConfigManager.miniServerName(p);
         ProfileConfigManager.addMiniTls(node, p);
       }
-      ProfileConfigManager.addMiniWebSocket(node, p.transport);
+      ProfileConfigManager.addMiniTransport(node, p.transport);
       return node;
     }
     node.server_name = ProfileConfigManager.miniServerName(p);
@@ -1035,18 +1077,26 @@ export class ProfileConfigManager {
       return node;
     }
     const reality: RealityProfile | undefined = p.reality;
-    if (p.protocol === 'vless' && reality !== undefined) {
+    if (p.protocol === 'vless') {
       node.uuid = p.credential.trim();
-      node.flow = reality.flow;
-      node.reality_public_key = reality.publicKey;
-      node.reality_short_id = reality.shortId;
-      node.utls_fingerprint = reality.fingerprint;
+      if (reality !== undefined) {
+        node.flow = reality.flow;
+        node.reality_public_key = reality.publicKey;
+        node.reality_short_id = reality.shortId;
+        node.utls_fingerprint = reality.fingerprint;
+      } else {
+        // Plain TLS is said, never concluded from a missing key.
+        node.tls = true;
+        node.flow = (p.flow ?? '').trim();
+        ProfileConfigManager.addMiniTls(node, p);
+      }
+      ProfileConfigManager.addMiniTransport(node, p.transport);
       return node;
     }
     node.password = p.credential.trim();
     if (p.protocol === 'trojan') {
       ProfileConfigManager.addMiniTls(node, p);
-      ProfileConfigManager.addMiniWebSocket(node, p.transport);
+      ProfileConfigManager.addMiniTransport(node, p.transport);
     }
     return node;
   }
@@ -1060,7 +1110,8 @@ export class ProfileConfigManager {
       reality_short_id: node.reality_short_id, utls_fingerprint: node.utls_fingerprint, method: node.method,
       security: node.security, tls: node.tls, obfs_password: node.obfs_password, up_mbps: node.up_mbps, down_mbps: node.down_mbps,
       alpn: node.alpn, congestion_control: node.congestion_control, udp_relay_mode: node.udp_relay_mode,
-      ws_path: node.ws_path, ws_host: node.ws_host, ws_early_data: node.ws_early_data, ws_early_data_header: node.ws_early_data_header
+      ws_path: node.ws_path, ws_host: node.ws_host, ws_early_data: node.ws_early_data, ws_early_data_header: node.ws_early_data_header,
+      grpc: node.grpc, grpc_service_name: node.grpc_service_name
     };
   }
 
@@ -1141,23 +1192,23 @@ export class ProfileConfigManager {
     }
     if (locale === 'en') {
       return `No candidate can run on mini-box (${ruledOut} ruled out by protocol or transport, ${checked} checked one by one). ` +
-        'Choose a Trojan, VLESS REALITY, Shadowsocks, VMess, Hysteria2, TUIC or AnyTLS node that mini-box supports yourself, or switch to sing-box in Settings.';
+        'Choose a Trojan, VLESS, Shadowsocks, VMess, Hysteria2, TUIC or AnyTLS node that mini-box supports yourself, or switch to sing-box in Settings.';
     }
     if (locale === 'zh-Hant') {
       return `沒有可由 mini-box 執行的候選節點（依協定或傳輸方式排除 ${ruledOut} 個，逐一檢查 ${checked} 個）。` +
-        '請自行選擇 mini-box 支援的 Trojan、VLESS REALITY、Shadowsocks、VMess、Hysteria2、TUIC 或 AnyTLS 節點，或在設定中切換至 sing-box。';
+        '請自行選擇 mini-box 支援的 Trojan、VLESS、Shadowsocks、VMess、Hysteria2、TUIC 或 AnyTLS 節點，或在設定中切換至 sing-box。';
     }
     return `没有可由 mini-box 运行的候选节点（按协议或传输方式排除 ${ruledOut} 个，逐个检查 ${checked} 个）。` +
-      '请自行选择 mini-box 支持的 Trojan、VLESS REALITY、Shadowsocks、VMess、Hysteria2、TUIC 或 AnyTLS 节点，或在设置中切换到 sing-box。';
+      '请自行选择 mini-box 支持的 Trojan、VLESS、Shadowsocks、VMess、Hysteria2、TUIC 或 AnyTLS 节点，或在设置中切换到 sing-box。';
   }
 
   private static miniBoxRefusalText(code: MiniBoxRefusal, locale: 'zh-Hans' | 'zh-Hant' | 'en'): string {
     const pick = (zh: string, hant: string, en: string): string => locale === 'en' ? en : (locale === 'zh-Hant' ? hant : zh);
     switch (code) {
       case 'node':
-        return pick('节点需为 Trojan、VLESS REALITY、Shadowsocks（AEAD 或 2022，无插件）、VMess（alterId 为 0）、Hysteria2、TUIC 或 AnyTLS，WebSocket 传输仅限 Trojan 和 VMess，不支持 gRPC 等其他传输方式，不跳过证书校验，服务器为 IPv4 地址或域名',
-          '節點需為 Trojan、VLESS REALITY、Shadowsocks（AEAD 或 2022，無外掛）、VMess（alterId 為 0）、Hysteria2、TUIC 或 AnyTLS，WebSocket 傳輸僅限 Trojan 和 VMess，不支援 gRPC 等其他傳輸方式，不略過憑證驗證，伺服器為 IPv4 位址或網域名稱',
-          'the node must be Trojan, VLESS REALITY, Shadowsocks (AEAD or 2022, no plugin), VMess (alterId 0), Hysteria2, TUIC or AnyTLS, with WebSocket only for Trojan and VMess, without gRPC or another transport, with certificate checks on, and with an IPv4 address or host name');
+        return pick('节点需为 Trojan、VLESS、Shadowsocks（AEAD 或 2022，无插件）、VMess（alterId 为 0）、Hysteria2、TUIC 或 AnyTLS，VLESS 需开启 TLS 或 REALITY，WebSocket 传输仅限使用 TLS 的 Trojan、VMess 和 VLESS，gRPC 传输仅限 VLESS，不支持其他传输方式，不跳过证书校验，服务器为 IPv4 地址或域名',
+          '節點需為 Trojan、VLESS、Shadowsocks（AEAD 或 2022，無外掛）、VMess（alterId 為 0）、Hysteria2、TUIC 或 AnyTLS，VLESS 需開啟 TLS 或 REALITY，WebSocket 傳輸僅限使用 TLS 的 Trojan、VMess 和 VLESS，gRPC 傳輸僅限 VLESS，不支援其他傳輸方式，不略過憑證驗證，伺服器為 IPv4 位址或網域名稱',
+          'the node must be Trojan, VLESS, Shadowsocks (AEAD or 2022, no plugin), VMess (alterId 0), Hysteria2, TUIC or AnyTLS, VLESS with TLS or REALITY, WebSocket only for Trojan, VMess and VLESS over TLS, gRPC only for VLESS, no other transport, with certificate checks on, and with an IPv4 address or host name');
       case 'dns':
         return pick('远端 DNS 需为 IPv4 的加密 DNS', '遠端 DNS 需為 IPv4 的加密 DNS', 'remote DNS must be encrypted DNS on an IPv4 address');
       case 'mtu':
@@ -1184,9 +1235,9 @@ export class ProfileConfigManager {
           '請為該服務選擇有公網位址的節點',
           'choose a node with a public address for this service');
       case 'exit_node':
-        return pick('服务指定的其他节点需为 Trojan、VLESS REALITY、Shadowsocks（AEAD 或 2022，无插件）、VMess（alterId 为 0）、Hysteria2、TUIC 或 AnyTLS，WebSocket 传输仅限 Trojan 和 VMess，不支持 gRPC 等其他传输方式，不跳过证书校验，服务器为 IPv4 地址或域名',
-          '服務指定的其他節點需為 Trojan、VLESS REALITY、Shadowsocks（AEAD 或 2022，無外掛）、VMess（alterId 為 0）、Hysteria2、TUIC 或 AnyTLS，WebSocket 傳輸僅限 Trojan 和 VMess，不支援 gRPC 等其他傳輸方式，不略過憑證驗證，伺服器為 IPv4 位址或網域名稱',
-          'a node assigned to a service must be Trojan, VLESS REALITY, Shadowsocks (AEAD or 2022, no plugin), VMess (alterId 0), Hysteria2, TUIC or AnyTLS, with WebSocket only for Trojan and VMess, without gRPC or another transport, with certificate checks on, and with an IPv4 address or host name');
+        return pick('服务指定的其他节点需为 Trojan、VLESS、Shadowsocks（AEAD 或 2022，无插件）、VMess（alterId 为 0）、Hysteria2、TUIC 或 AnyTLS，VLESS 需开启 TLS 或 REALITY，WebSocket 传输仅限使用 TLS 的 Trojan、VMess 和 VLESS，gRPC 传输仅限 VLESS，不支持其他传输方式，不跳过证书校验，服务器为 IPv4 地址或域名',
+          '服務指定的其他節點需為 Trojan、VLESS、Shadowsocks（AEAD 或 2022，無外掛）、VMess（alterId 為 0）、Hysteria2、TUIC 或 AnyTLS，VLESS 需開啟 TLS 或 REALITY，WebSocket 傳輸僅限使用 TLS 的 Trojan、VMess 和 VLESS，gRPC 傳輸僅限 VLESS，不支援其他傳輸方式，不略過憑證驗證，伺服器為 IPv4 位址或網域名稱',
+          'a node assigned to a service must be Trojan, VLESS, Shadowsocks (AEAD or 2022, no plugin), VMess (alterId 0), Hysteria2, TUIC or AnyTLS, VLESS with TLS or REALITY, WebSocket only for Trojan, VMess and VLESS over TLS, gRPC only for VLESS, no other transport, with certificate checks on, and with an IPv4 address or host name');
       case 'exit_limit':
         return pick('该节点无法与服务指定的全部节点同时使用，请改用已指定给服务的节点',
           '該節點無法與服務指定的全部節點同時使用，請改用已指定給服務的節點',
@@ -1225,6 +1276,7 @@ export class ProfileConfigManager {
       obfs_password: node.obfs_password, up_mbps: node.up_mbps, down_mbps: node.down_mbps,
       alpn: node.alpn, congestion_control: node.congestion_control, udp_relay_mode: node.udp_relay_mode,
       ws_path: node.ws_path, ws_host: node.ws_host, ws_early_data: node.ws_early_data, ws_early_data_header: node.ws_early_data_header,
+      grpc: node.grpc, grpc_service_name: node.grpc_service_name,
       dns_ip: dns.remoteDnsServer.trim(), local_dns_ip: dns.directDnsServerIp || dns.bootstrapServerIp,
       bypass_private: dns.bypassPrivateCidrs, inbounds: [inbound]
     };
@@ -2037,6 +2089,11 @@ export class ProfileConfigManager {
     if (dnsRules.length > 0) {
       dnsBlock.rules = dnsRules;
     }
+    // A connection may name no site (no SNI) or only a front (Encrypted ClientHello). Its address alone would send a
+    // chosen service directly, or through the wrong node. Judge it by the name just resolved to that address.
+    if (smartRouting !== undefined) {
+      dnsBlock.reverse_mapping = true;
+    }
 
     const routeBlock: SingBoxRouteConfig = {
       // Required in sing-box v1.14.9 so common/dialer/default.go invokes PlatformInterface.AutoDetectInterfaceControl(fd)
@@ -2369,72 +2426,15 @@ export class ProfileConfigManager {
     };
   }
 
+  // The checks themselves live in VpnConfigRules, so the VPN extension process can run them without loading this module.
   public static validateIpv6Alignment(acceptIpv6: boolean, singBoxConfigJson: string): ConfigValidationResult {
-    const errors: Array<string> = [];
-    const warnings: Array<string> = [];
-    let parsed: SingBoxDocumentConfig | null = null;
-    try {
-      parsed = JSON.parse(singBoxConfigJson) as SingBoxDocumentConfig;
-    } catch (_err) {
-      return { valid: false, errors: ['ERR_IPV6_MISMATCH: invalid sing-box JSON'], warnings: [] };
-    }
-    const inbounds: Array<SingBoxTunInboundConfig> = parsed !== null && Array.isArray(parsed.inbounds)
-      ? parsed.inbounds
-      : [];
-    let hasIpv6Address: boolean = false;
-    for (let i = 0; i < inbounds.length; i++) {
-      if (inbounds[i].type === 'tun' && Array.isArray(inbounds[i].address)) {
-        for (let j = 0; j < inbounds[i].address.length; j++) {
-          if (inbounds[i].address[j].indexOf(':') >= 0) {
-            hasIpv6Address = true;
-          }
-        }
-      }
-    }
-    if (acceptIpv6 && !hasIpv6Address) {
-      errors.push('ERR_IPV6_MISMATCH: OS VPN requested IPv6 dual-stack but sing-box tun-in has no IPv6 address.');
-    }
-    if (!acceptIpv6 && hasIpv6Address) {
-      errors.push('ERR_IPV6_MISMATCH: OS VPN is IPv4-only but sing-box tun-in unexpectedly includes an IPv6 address.');
-    }
-    return { valid: errors.length === 0, errors: errors, warnings: warnings };
+    const parity: TunParityResult = VpnConfigRules.validateIpv6Alignment(acceptIpv6, singBoxConfigJson);
+    return { valid: parity.valid, errors: parity.errors, warnings: parity.warnings };
   }
 
   public static validateMtuAlignment(vpnConfigMtu: number, singBoxConfigJson: string): ConfigValidationResult {
-    const errors: Array<string> = [];
-    const warnings: Array<string> = [];
-    if (!Number.isInteger(vpnConfigMtu) || vpnConfigMtu < 576 || vpnConfigMtu > 1500) {
-      errors.push(`VpnConfig MTU=${vpnConfigMtu} out of [576, 1500]`);
-      return { valid: false, errors: errors, warnings: warnings };
-    }
-    let parsed: SingBoxDocumentConfig | null = null;
-    try {
-      parsed = JSON.parse(singBoxConfigJson) as SingBoxDocumentConfig;
-    } catch (_err) {
-      return { valid: false, errors: ['Invalid JSON syntax during MTU parity check'], warnings: [] };
-    }
-    const inbounds: Array<SingBoxTunInboundConfig> | undefined = parsed.inbounds;
-    if (!Array.isArray(inbounds) || inbounds.length === 0) {
-      return { valid: false, errors: ['Missing tun inbound during MTU parity check'], warnings: [] };
-    }
-    let foundTun: boolean = false;
-    for (let i = 0; i < inbounds.length; i++) {
-      const entry: SingBoxTunInboundConfig = inbounds[i];
-      if (entry.type === 'tun') {
-        foundTun = true;
-        if (entry.mtu !== vpnConfigMtu) {
-          errors.push(`MTU mismatch: VpnConfig mtu=${vpnConfigMtu} != sing-box tun mtu=${entry.mtu}`);
-        }
-      }
-    }
-    if (!foundTun) {
-      errors.push('No tun inbound found in sing-box config during MTU parity check');
-    }
-    return {
-      valid: errors.length === 0,
-      errors: errors,
-      warnings: warnings
-    };
+    const parity: TunParityResult = VpnConfigRules.validateMtuAlignment(vpnConfigMtu, singBoxConfigJson);
+    return { valid: parity.valid, errors: parity.errors, warnings: parity.warnings };
   }
 
   public static sanitizeProfileSummary(profile: AuthorizedOutboundProfile): string {

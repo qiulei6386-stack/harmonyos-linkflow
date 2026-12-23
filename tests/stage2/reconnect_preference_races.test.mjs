@@ -55,7 +55,7 @@ function fixture(warm = true, withPower = false) {
       setFlushIntervalMs() {}
     },
     ProfileConfigManager: { validateMtuAlignment: () => ({ valid: true }), isProfileConfigured: () => true,
-      buildSingBoxConfig: () => ({ valid: true, configJson: '{}' }) },
+      buildSingBoxConfig: () => ({ valid: true, configJson: '{"inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}' }) },
     power:{isActive:()=>true,getPowerMode:()=>600},thermal:{getLevel:()=>0},commonEventManager:{Support:{}},
     NativeCoreAdapter: {
       updatePowerMode:()=>({ok:true}),
@@ -102,7 +102,7 @@ function fixture(warm = true, withPower = false) {
   const ext = Object.assign(new app.LinkFlowVpnExtensionAbility(), {
     context, activeGeneration: 7, activeRequestId: req.requestId, activeRequest: req, activeWant: { bundleName: 'test' },
     bridge: new app.ProbeBridge('memory', 'ext'), currentTunFd: 9, coreRunning: true, coreEnabledForSession: true,
-    activeSingBoxConfigJson: '{"tag":"synthetic"}', vpnConnection: { destroy: async () => { events.push('destroy old'); } },
+    activeSingBoxConfigJson: '{"tag":"synthetic","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}', vpnConnection: { destroy: async () => { events.push('destroy old'); } },
     recordEvent: noop, publishStateEvent: noop, reevaluateExtensionPowerPolicy: noop,
     unregisterNetworkObserver: noop, unregisterCommandWatcher: noop, unregisterPowerAndThermalObservers: noop
   });

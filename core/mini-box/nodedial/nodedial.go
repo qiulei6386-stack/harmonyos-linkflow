@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"linkflow.local/mini-box/directdns"
 	"linkflow.local/mini-box/dnswire"
 )
 
@@ -44,6 +45,7 @@ const (
 // Dialer is safe for concurrent use. The zero value is not usable; call New.
 type Dialer struct {
 	resolver netip.AddrPort
+	network  *directdns.Resolvers
 	dial     DialFunc
 
 	mu      sync.Mutex
@@ -72,6 +74,9 @@ func New(resolver netip.AddrPort, dial DialFunc) (*Dialer, error) {
 	}
 	return &Dialer{resolver: resolver, dial: dial, names: map[string]*record{}, pending: map[string]*lookup{}}, nil
 }
+
+// Help has the network's own resolvers asked too when the resolver does not answer. Call it before the first use.
+func (d *Dialer) Help(network *directdns.Resolvers) { d.network = network }
 
 // Reset makes every name resolve again before its next use: the network, or its DNS, has changed.
 func (d *Dialer) Reset() {
@@ -289,9 +294,11 @@ func (d *Dialer) remember(host string, r *record) {
 // ask sends one A query. Only public addresses are taken: a hijacked or filtered answer often points at a
 // private, loopback or unspecified one, and a node is never there.
 func (d *Dialer) ask(ctx context.Context, host string) ([]netip.Addr, time.Duration) {
-	reply, err := dnswire.Exchange(ctx, query(host), func(ctx context.Context, network string) (net.Conn, error) {
-		return d.dial(ctx, network, d.resolver.String())
+	q := directdns.Wire(query(host), d.resolver, func(ctx context.Context, network string, resolver netip.AddrPort) (net.Conn, error) {
+		return d.dial(ctx, network, resolver.String())
 	})
+	q.Node = true
+	reply, err := directdns.Ask(ctx, d.network, q)
 	if err != nil || reply[3]&0x0f != 0 {
 		return nil, 0
 	}

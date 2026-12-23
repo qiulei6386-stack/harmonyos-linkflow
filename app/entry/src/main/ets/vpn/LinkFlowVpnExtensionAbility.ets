@@ -33,7 +33,7 @@ import type { CommandEvaluationOutcome, InitialPreferencesResolution } from '../
 import { SplitScopeFingerprint } from '../common/SplitScopeFingerprint';
 import type { CanonicalSplitScope, RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import { API26_MAX_SPLIT_APPS, VpnConfigRules } from '../common/VpnConfigRules';
-import type { ValidatedVpnDescriptor } from '../common/VpnConfigRules';
+import type { TunParityResult, ValidatedVpnDescriptor } from '../common/VpnConfigRules';
 import {
   VPN_EVENT_CODE_CONNECTING,
   VPN_EVENT_CODE_CORE_READY,
@@ -53,9 +53,8 @@ import { NetworkEventCoalescer, NetworkLossHistory } from '../core/NetworkEventC
 import type { CoalescedNetworkDecision } from '../core/NetworkEventCoalescer';
 import { PowerPolicyEngine } from '../core/PowerPolicyEngine';
 import type { PowerPolicyDecision, PowerScenario, TrafficActivityAssessment } from '../core/PowerPolicyEngine';
-import { ProfileConfigManager } from '../core/ProfileConfigManager';
-import type { ConfigValidationResult } from '../core/ProfileConfigManager';
-import { AppSearchEngine } from '../core/AppSearchEngine';
+// This process must stay small in the background: no search catalog, profile builder or rule compiler here.
+import { CatalogBundleNames } from '../core/CatalogBundleNames';
 import type { CoreRuntimeMetricsSnapshot } from '../core/TelemetryMetrics';
 
 const LOG_DOMAIN: number = 0xD001;
@@ -106,7 +105,6 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private powerEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
   private powerSubSeq: number = 0;
   private pressureListenerId: number = -1;
-  private lastPressureAtMs: number = -1;
   private thermalCallbackRegistered: boolean = false;
   private thermalCallback: ((level: thermal.ThermalLevel) => void) | null = null;
   private bridge: ProbeBridge | null = null;
@@ -154,6 +152,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private autoReconnectEnabled: boolean = true;
   private allowBackgroundRun: boolean = true;
   private isPhysicalNetAvailable: boolean = true;
+  private sharedResolvers: string = ''; // what the running core was told and for which network; empty: nothing
   private lastScreenActive: boolean = true;
   private screenEventAtMs: number = -1;
   private lastSystemPowerMode: number = 600;
@@ -359,6 +358,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       } else {
         this.captureAndPersistCoreMetrics('core_exit_announced', raw);
       }
+      this.releaseEndedSession(gen);
     }
     if (this.bridge !== null) {
       this.bridge.flushPendingEvents();
@@ -595,14 +595,14 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       if (request.enforceCatalogPresetBundlesOnly === true) {
         for (let i = 0; i < descriptor.trustedApplications.length; i++) {
           const b: string = descriptor.trustedApplications[i];
-          if (!AppSearchEngine.isKnownCatalogBundleName(b)) {
+          if (!CatalogBundleNames.isKnown(b)) {
             descriptor.errors.push(`发现非目录收录的应用标识（${b}），已拒绝下发至系统 VPN（严禁未知注入）。`);
             descriptor.valid = false;
           }
         }
         for (let i = 0; i < descriptor.blockedApplications.length; i++) {
           const b: string = descriptor.blockedApplications[i];
-          if (b !== selfBundle && !AppSearchEngine.isKnownCatalogBundleName(b)) {
+          if (b !== selfBundle && !CatalogBundleNames.isKnown(b)) {
             descriptor.errors.push(`发现非目录收录的排除应用标识（${b}），已拒绝下发至系统 VPN。`);
             descriptor.valid = false;
           }
@@ -874,11 +874,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       };
 
       // Step 4B: Enforce VpnConfig <-> sing-box TUN MTU parity (ClashBox #158 regression guard)
-      const mtuCheck: ConfigValidationResult = ProfileConfigManager.validateMtuAlignment(vpnConfig.mtu ?? descriptor.mtu, singBoxConfigJson);
-      const fallbackIpv6Check: ConfigValidationResult = { valid: true, errors: [], warnings: [] };
-      const ipv6Check: ConfigValidationResult = typeof ProfileConfigManager.validateIpv6Alignment === 'function'
-        ? ProfileConfigManager.validateIpv6Alignment(descriptor.acceptIpv6 === true, singBoxConfigJson)
-        : fallbackIpv6Check;
+      const mtuCheck: TunParityResult = VpnConfigRules.validateMtuAlignment(vpnConfig.mtu ?? descriptor.mtu, singBoxConfigJson);
+      const ipv6Check: TunParityResult = VpnConfigRules.validateIpv6Alignment(descriptor.acceptIpv6 === true, singBoxConfigJson);
       if (!mtuCheck.valid || !ipv6Check.valid) {
         const mismatchCode: string = !mtuCheck.valid ? 'ERR_MTU_MISMATCH' : 'ERR_IPV6_MISMATCH';
         const mtuErr: string = (!mtuCheck.valid ? mtuCheck.errors : ipv6Check.errors).join('; ');
@@ -1020,6 +1017,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
 
       this.coreRunning = true;
+      this.shareNetworkResolvers(true);
       if (!Number.isSafeInteger(startRes.sessionId) || startRes.sessionId <= 0) {
         this.expectedCoreSessionId = 0;
         this.rejectUnconfirmedCoreStart(myGen);
@@ -1075,6 +1073,14 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         await this.destroyAbandonedConnection(localConn, -1, myGen, 'catch VpnConnection.create', rebuildOpId, ownerRequestId);
         return;
       }
+      const error: BusinessError = err as BusinessError;
+      const errCode: number = error.code ?? -1;
+      // An initial refusal ends this attempt even if a queued recovery command arrives while destroy() waits.
+      // L3 retains its operation ID through cleanup so its owner can publish the refusal below.
+      if (rebuildOpId === 0 && errCode === 2203001 && this.recoveryExecutor !== null) {
+        this.recoveryExecutor.onAuthorizationRevoked();
+        this.releaseEndedSession(myGen);
+      }
       // Cleanly destroy localConn on create() rejection (including L3 rebuild handles) through shared
       // single-destroy ownership so no handle leaks, no handle is double-destroyed, and any concurrent
       // onDestroy() shares the exact same destroy() outcome instead of stalling in TEARDOWN_STARTED.
@@ -1104,8 +1110,6 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       if (!ownsSetup()) {
         return;
       }
-      const error: BusinessError = err as BusinessError;
-      const errCode: number = error.code ?? -1;
       const rawErrMsg: string = typeof error.message === 'string' ? error.message : '';
       const isConfirmedIpv6Unsup: boolean = typeof this.isConfirmedIpv6UnsupportedError === 'function'
         ? this.isConfirmedIpv6UnsupportedError(errCode, rawErrMsg, descriptor.acceptIpv6 === true)
@@ -1684,6 +1688,25 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   // A missing start identity cannot be recovered by sampling an arbitrary session.
   // With a valid identity, try one more read before rejecting a missing snapshot.
   // Local telemetry trouble is not evidence against a remote node.
+  // After a final failure or a refused authorization this process stays alive until the user acts, often for a whole
+  // night. The recovery executor then refuses every further step until a new start, so the node configuration and the
+  // network, screen, power and thermal observers have no reader left: each event would only wake the process to write a
+  // log line. A core that still runs keeps all of them, and so does any session that can still be recovered (paused
+  // offline, automatic reconnect switched off, a failed first setup). The command watcher stays for stop and consent.
+  private releaseEndedSession(gen: number): void {
+    if (this.destroying || gen !== this.activeGeneration || this.coreRunning || this.recoveryExecutor === null) {
+      return;
+    }
+    const stats: GradedRecoveryStats = this.recoveryExecutor.getStats();
+    if (stats.episodeStage !== 'TERMINAL_FAILURE' && stats.authorizationValid) {
+      return;
+    }
+    this.activeSingBoxConfigJson = '';
+    this.cancelScreenOffIdleCooldown();
+    this.unregisterPowerAndThermalObservers();
+    this.unregisterNetworkObserver();
+  }
+
   private rejectUnconfirmedCoreStart(gen: number): void {
     this.endSessionForUser(gen, 'ERR_CORE_STATUS_UNAVAILABLE', '无法确认本次连接状态，已停止连接。请重新连接。');
   }
@@ -2173,6 +2196,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           this.activeMemLimitMb
         );
         this.coreRunning = startRes.ok && startRes.running;
+        this.shareNetworkResolvers(true);
         this.lastCoreMetrics = null;
         if (this.coreRunning && (!Number.isSafeInteger(startRes.sessionId) || startRes.sessionId <= 0)) {
           this.expectedCoreSessionId = 0;
@@ -2278,6 +2302,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         failSnap.note = reason;
         this.saveExtensionSnapshot(failSnap);
         this.publishStateEvent(VPN_EVENT_CODE_ERROR, reason);
+        this.releaseEndedSession(gen);
       }
     });
   }
@@ -2402,6 +2427,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
       if (stillOwner && this.recoveryExecutor !== null) {
         this.recoveryExecutor.onTunnelRebuildOutcome(gen, rebuiltOk, reason, operationId);
+        this.releaseEndedSession(gen);
       }
     }
   }
@@ -3138,6 +3164,11 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const mySubSeq: number = ++this.powerSubSeq;
     // The UI runs in a different process. Listen here for this extension's own lifetime.
     const pressureGen: number = this.activeGeneration;
+    // Throttle delivery per observer and per core. Go owns the actual release cooldown.
+    let hintSession: number = 0;
+    let hintAtMs: number = -1;
+    let hintCritical: boolean = false;
+    let hintQueued: boolean = false;
     try {
       const callback: EnvironmentCallback = {
         onConfigurationUpdated: (_config: Configuration): void => {},
@@ -3154,14 +3185,24 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
               level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_CRITICAL) {
             return;
           }
+          const session: number = this.expectedCoreSessionId;
+          const critical: boolean = level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_CRITICAL ||
+            level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_CRITICAL;
           const now: number = Date.now();
-          if (this.lastPressureAtMs >= 0 && now >= this.lastPressureAtMs && now - this.lastPressureAtMs < 60000) {
-            return;
+          if (session === hintSession && hintAtMs >= 0 && now >= hintAtMs) {
+            // A declined LOW may immediately escalate once. Coalesce other bursts for
+            // one second. A queued sample can still be skipped due to active traffic.
+            const escalation: boolean = critical && !hintCritical;
+            const spacingMs: number = hintQueued ? (escalation ? 1000 : 15000) : (escalation ? 0 : 1000);
+            if (now - hintAtMs < spacingMs) {
+              return;
+            }
           }
-          this.lastPressureAtMs = now;
-          // No timers, file reads or snapshot writes on the warning path. The core rechecks
-          // the session, active flows, available pages and its shared release budget.
-          NativeCoreAdapter.requestMemoryRelief(this.expectedCoreSessionId);
+          // No retry timers or polling. Only the next real warning can request a sample.
+          hintSession = session;
+          hintAtMs = now;
+          hintCritical = critical;
+          hintQueued = NativeCoreAdapter.requestMemoryRelief(session);
         }
       };
       this.pressureListenerId = this.context.getApplicationContext().on('environment', callback);
@@ -3777,6 +3818,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
             pendingId = 0;
           }
           this.applyCoalescedNetworkDecision('netConnectionPropertiesChange', data.netHandle.netId, decision);
+          if (data.netHandle.netId === this.netCoalescer.getStats().activePhysicalNetId) {
+            // A new network often learns its resolvers after it is announced; that is no change to the core.
+            this.shareNetworkResolvers(false, data.connectionProperties);
+          }
         });
       } catch (_err) {
         this.recordEvent('network', 'info', 0, '[ext] netConnectionPropertiesChange subscription skipped');
@@ -4002,6 +4047,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
       return;
     }
+    if (decision.effectiveAvailable) {
+      this.shareNetworkResolvers(); // first: the notification makes the core look names up again
+    }
     const payload: string = decision.coreNetPayload.length > 0
       ? decision.coreNetPayload
       : decision.effectiveBearer;
@@ -4020,6 +4068,44 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       );
     }
     this.captureAndPersistCoreMetrics(`${eventLabel}:${decision.changeKind}:${decision.effectiveNetId}`);
+  }
+
+  // Tells the core the resolvers of the physical network itself. It asks them for names of the local network, and when
+  // the public resolver does not answer (core/mini-box/directdns). The addresses go to the core in this process only:
+  // never into a log, an event or a snapshot. An unchanged list is not told again; a core that just started knows none.
+  private shareNetworkResolvers(started: boolean = false, known?: connection.ConnectionProperties): void {
+    if (started) {
+      this.sharedResolvers = '';
+    }
+    const netId: number = this.netCoalescer.getStats().activePhysicalNetId;
+    if (!this.coreRunning || this.destroying || netId <= 0) {
+      return;
+    }
+    const addresses: Array<string> = [];
+    try {
+      let props: connection.ConnectionProperties | undefined = known;
+      if (props === undefined) {
+        const handle: connection.NetHandle | undefined =
+          connection.getAllNetsSync().find((net: connection.NetHandle): boolean => net.netId === netId);
+        props = handle !== undefined ? connection.getConnectionPropertiesSync(handle) : undefined;
+      }
+      const dnses: Array<connection.NetAddress> = props?.dnses ?? [];
+      for (let i = 0; i < dnses.length; i++) {
+        const address: string = (dnses[i]?.address ?? '').trim();
+        if (/^[0-9A-Fa-f:.]{2,45}$/.test(address) && addresses.indexOf(address) < 0) {
+          addresses.push(address);
+        }
+      }
+    } catch (_err) {
+      // Unknown: those of the network before are of no use here, so the core forgets them.
+      addresses.length = 0;
+    }
+    const list: string = addresses.length > 0 ? `${netId}|${addresses.join(',')}` : '';
+    if (list === this.sharedResolvers) {
+      return;
+    }
+    const res: NativeCoreActionResult = NativeCoreAdapter.notifyNetworkChange(`RESOLVERS|${addresses.join(',')}`, netId, true);
+    this.sharedResolvers = res.ok ? list : '';
   }
 
   private readSafeNetBearers(netHandle: connection.NetHandle): Array<string> {

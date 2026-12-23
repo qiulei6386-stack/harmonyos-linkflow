@@ -2683,9 +2683,9 @@ struct LinkFlowClient {
     const traditional: boolean = bundle.locale === 'zh-Hant';
     this.getUIContext().showAlertDialog({
       message: english ?
-        'The selected node cannot run on mini-box. Choose a Trojan, VLESS REALITY, Shadowsocks, VMess, Hysteria2, TUIC or AnyTLS node that mini-box supports, or switch to sing-box in Settings. Your current settings are unchanged.' :
-        (traditional ? '目前節點無法用 mini-box 執行。請選擇 mini-box 支援的 Trojan、VLESS REALITY、Shadowsocks、VMess、Hysteria2、TUIC 或 AnyTLS 節點，或在設定中切換至 sing-box。原設定已保留。' :
-          '当前节点无法用 mini-box 运行。请选择 mini-box 支持的 Trojan、VLESS REALITY、Shadowsocks、VMess、Hysteria2、TUIC 或 AnyTLS 节点，或在设置中切换到 sing-box。原设置已保留。'),
+        'The selected node cannot run on mini-box. Choose a Trojan, VLESS, Shadowsocks, VMess, Hysteria2, TUIC or AnyTLS node that mini-box supports, or switch to sing-box in Settings. Your current settings are unchanged.' :
+        (traditional ? '目前節點無法用 mini-box 執行。請選擇 mini-box 支援的 Trojan、VLESS、Shadowsocks、VMess、Hysteria2、TUIC 或 AnyTLS 節點，或在設定中切換至 sing-box。原設定已保留。' :
+          '当前节点无法用 mini-box 运行。请选择 mini-box 支持的 Trojan、VLESS、Shadowsocks、VMess、Hysteria2、TUIC 或 AnyTLS 节点，或在设置中切换到 sing-box。原设置已保留。'),
       autoCancel: true,
       confirm: { value: english ? 'OK' : '知道了', action: () => {} }
     });

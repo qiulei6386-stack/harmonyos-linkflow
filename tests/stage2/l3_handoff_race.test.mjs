@@ -54,7 +54,7 @@ function fixture(warm) {
       setFlushIntervalMs() {}
     },
     ProfileConfigManager: { validateMtuAlignment: () => ({ valid: true }), isProfileConfigured: () => true,
-      buildSingBoxConfig: () => ({ valid: true, configJson: '{}' }) },
+      buildSingBoxConfig: () => ({ valid: true, configJson: '{"inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}' }) },
     NativeCoreAdapter: {
       notifyNetworkChange: () => ({ ok: true }),
       stopCore() { coreCalls.push('stop'); return { ok: true }; },
@@ -94,7 +94,7 @@ function fixture(warm) {
   const ext = Object.assign(new app.LinkFlowVpnExtensionAbility(), {
     context, activeGeneration: 7, activeRequestId: req.requestId, activeRequest: req, activeWant: { bundleName: 'test' },
     bridge: new app.ProbeBridge('memory', 'ext'), currentTunFd: 9, coreRunning: true, coreEnabledForSession: true,
-    activeSingBoxConfigJson: '{"tag":"synthetic"}', vpnConnection: { destroy: async () => { events.push('destroy old'); } },
+    activeSingBoxConfigJson: '{"tag":"synthetic","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}', vpnConnection: { destroy: async () => { events.push('destroy old'); } },
     recordEvent: noop, publishStateEvent: noop, reevaluateExtensionPowerPolicy: noop, syncRuntimePreferencesFromBridge: noop,
     unregisterNetworkObserver: noop, unregisterCommandWatcher: noop, unregisterPowerAndThermalObservers: noop
   });
@@ -163,16 +163,16 @@ function fixture(warm) {
 
 test('a delayed onDestroy cannot remove the next configuration staged in the same millisecond', async () => {
   const { bridge, ext } = fixture(true);
-  const oldPath = bridge.saveSingBoxConfig('{"tag":"old"}');
+  const oldPath = bridge.saveSingBoxConfig('{"tag":"old","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}');
   assert.ok(oldPath);
   ext.activeRequest.singBoxConfigPath = oldPath;
-  const nextPath = bridge.saveSingBoxConfig('{"tag":"new"}');
+  const nextPath = bridge.saveSingBoxConfig('{"tag":"new","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}');
   assert.ok(nextPath);
   assert.notEqual(oldPath, nextPath);
   ext.onDestroy();
   await drain();
   assert.equal(bridge.loadSingBoxConfig(oldPath), null);
-  assert.equal(bridge.loadSingBoxConfig(nextPath), '{"tag":"new"}');
+  assert.equal(bridge.loadSingBoxConfig(nextPath), '{"tag":"new","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}');
   assert.equal(bridge.getSingBoxConfigPath(), nextPath);
   bridge.clearRuntimeSingBoxConfig(nextPath);
   assert.equal(bridge.loadSingBoxConfig(nextPath), null);
@@ -182,7 +182,7 @@ test('failed token persistence aborts the handoff before writing any config data
   const { bridge } = fixture(false);
   const writes = [];
   bridge.writeAtomicText = key => { writes.push(key); return false; };
-  assert.equal(bridge.saveSingBoxConfig('{"tag":"new"}'), null);
+  assert.equal(bridge.saveSingBoxConfig('{"tag":"new","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}'), null);
   assert.deepEqual(writes, [bridge.getSingBoxConfigTokenPath()]);
 });
 
@@ -197,7 +197,7 @@ test('an unrelated app file cannot be read or removed as a handoff', () => {
 
 test('a failed request write discards the staged config without launching the extension', async () => {
   const { bridge, svc, events } = fixture(false);
-  const path = bridge.saveSingBoxConfig('{"tag":"new"}');
+  const path = bridge.saveSingBoxConfig('{"tag":"new","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}');
   assert.ok(path);
   bridge.saveRequest = () => false;
   await svc.startVpnInternal('ALLOW_LIST', ['test.app'], true, true, path, 40, false, 'normal',
@@ -209,7 +209,7 @@ test('a failed request write discards the staged config without launching the ex
 
 test('a failed UI intent write blocks launch and returns an error even when disk stays stale', async () => {
   const { bridge, svc, events } = fixture(false);
-  const path = bridge.saveSingBoxConfig('{"tag":"new"}');
+  const path = bridge.saveSingBoxConfig('{"tag":"new","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}');
   assert.ok(path);
   bridge.saveUiControlState = () => false;
   const result = await svc.startVpnInternal('ALLOW_LIST', ['test.app'], true, true, path, 40, false, 'normal',
@@ -246,16 +246,16 @@ test('global network loss and capabilities-first recovery trigger exactly one re
 for (const method of ['stopVpnProbe', 'safeResetLocalSessionState']) {
   test(method + ' completion must not erase a configuration staged while awaiting the OS', async () => {
     const { bridge, svc, vpnExtension } = fixture(false);
-    const previous = bridge.saveSingBoxConfig('{"tag":"old"}');
+    const previous = bridge.saveSingBoxConfig('{"tag":"old","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}');
     const stop = Promise.withResolvers();
     vpnExtension.stopVpnExtensionAbility = () => stop.promise;
     const pending = svc[method]('test');
-    const next = bridge.saveSingBoxConfig('{"tag":"next"}');
+    const next = bridge.saveSingBoxConfig('{"tag":"next","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}');
     svc.sessionGeneration++;
     stop.resolve();
     await pending;
     assert.equal(bridge.loadSingBoxConfig(previous), null);
-    assert.equal(bridge.loadSingBoxConfig(next), '{"tag":"next"}');
+    assert.equal(bridge.loadSingBoxConfig(next), '{"tag":"next","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}');
     assert.equal(bridge.getSingBoxConfigPath(), next);
   });
 }
@@ -318,7 +318,7 @@ for (const [wait, sampleGap, verifyFirst, warm] of [
 // Capture a genuine generation-8 Want and stage its request through the UI service.
 async function stagedStart() {
   const h = fixture(false);
-  const path = h.bridge.saveSingBoxConfig('{"tag":"staged"}');
+  const path = h.bridge.saveSingBoxConfig('{"tag":"staged","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}');
   assert.ok(path);
   let want;
   h.vpnExtension.startVpnExtensionAbility = async value => { want = value; };
@@ -348,7 +348,7 @@ for (const [name, changes] of [
     assert.deepEqual(events, []);
     assert.deepEqual(coreCalls, []);
     assert.deepEqual(bridge.loadExtensionSnapshot(), before);
-    assert.equal(bridge.loadSingBoxConfig(path), '{"tag":"staged"}');
+    assert.equal(bridge.loadSingBoxConfig(path), '{"tag":"staged","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}');
 
     const current = freshExtension();
     current.onCreate(want);
@@ -393,7 +393,7 @@ for (const noParams of [false, true]) {
       assert.deepEqual(events, []);
       assert.deepEqual(coreCalls, []);
       assert.deepEqual(bridge.loadExtensionSnapshot(), before);
-      assert.equal(bridge.loadSingBoxConfig(path), '{"tag":"staged"}');
+      assert.equal(bridge.loadSingBoxConfig(path), '{"tag":"staged","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}');
     });
   }
 }
@@ -425,7 +425,7 @@ test('privacy withdrawal blocks an outstanding Want, including after consent is 
   await drain();
   assert.deepEqual(h.events, []);
   assert.deepEqual(h.coreCalls, []);
-  const next = h.bridge.saveSingBoxConfig('{"tag":"unclaimed"}');
+  const next = h.bridge.saveSingBoxConfig('{"tag":"unclaimed","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}');
   await h.svc.startVpnInternal('ALLOW_LIST', ['com.huawei.hmos.browser'], true, true, next, 40, false,
     'normal', 1400, '10.88.0.2', 24, false, false, true);
   assert.equal(h.bridge.loadSingBoxConfig(next), null, 'old service must discard its own staged file');

@@ -223,6 +223,7 @@ describe('Item 10: Optional IPv6 Dual-Stack (default OFF, full layer parity & ho
     const extSrc = readEts('vpn/LinkFlowVpnExtensionAbility.ets');
     const extJs = compileMethodsToClass(extSrc, 'RealExtIpv6Harness', [
       'private async initializeProbeTunnel(',
+      'private shareNetworkResolvers(',
       'private isConfirmedIpv6UnsupportedError(',
       'private destroyConnectionOnce(',
       'private pruneSettledDestroyClaims('
@@ -281,6 +282,7 @@ ${extJs}`,
       e.reevaluateExtensionPowerPolicy = () => {};
       e.captureAndPersistCoreMetrics = () => { return e.currentTunFd >= 0 && e.coreRunning; };
       e.ensureRecoveryExecutor = () => {};
+      e.netCoalescer = { getStats: () => ({ activePhysicalNetId: 0 }) };
       e.recoveryExecutor = { onSessionActivated: () => {}, startSession: () => {}, markHealthy: () => {} };
       return e;
     };

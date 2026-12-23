@@ -15,5 +15,6 @@ require (
 	github.com/sagernet/sing-shadowsocks2 v0.2.2-0.20261130040933-46f0d2cda3d6
 	github.com/sagernet/sing-tun v0.9.7-0.20261210153310-9920e8469dfc
 	github.com/sagernet/sing-vmess v0.2.9-0.20261130040717-f97239c0f17e
+	golang.org/x/net v0.58.0 // the version sing-box itself requires
 	golang.org/x/sys v0.38.0
 )

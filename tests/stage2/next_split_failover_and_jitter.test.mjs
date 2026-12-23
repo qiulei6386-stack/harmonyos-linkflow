@@ -441,7 +441,7 @@ function fixture() {
       setFlushIntervalMs() {}
     },
     ProfileConfigManager: { validateMtuAlignment: () => ({ valid: true }), isProfileConfigured: () => true,
-      buildSingBoxConfig: () => ({ valid: true, configJson: '{}' }) },
+      buildSingBoxConfig: () => ({ valid: true, configJson: '{"inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}' }) },
     NativeCoreAdapter: {
       notifyNetworkChange: () => ({ ok: true, errorCode: '', errorMessage: '' }),
       stopCore() { return { ok: true }; },
@@ -481,7 +481,7 @@ function fixture() {
   const ext = Object.assign(new app.LinkFlowVpnExtensionAbility(), {
     context, activeGeneration: 7, activeRequestId: req.requestId, activeRequest: req, activeWant: { bundleName: 'test' },
     bridge: new app.ProbeBridge('memory', 'ext'), currentTunFd: 9, coreRunning: true, coreEnabledForSession: true,
-    activeSingBoxConfigJson: '{"tag":"synthetic"}', vpnConnection: { destroy: async () => { events.push('destroy old'); } },
+    activeSingBoxConfigJson: '{"tag":"synthetic","inbounds":[{"type":"tun","address":["10.88.0.2/24"],"mtu":1400}]}', vpnConnection: { destroy: async () => { events.push('destroy old'); } },
     recordEvent: noop, reevaluateExtensionPowerPolicy: noop, syncRuntimePreferencesFromBridge: noop,
     unregisterNetworkObserver: noop, unregisterCommandWatcher: noop, unregisterPowerAndThermalObservers: noop,
     publishStateEvent(code, note) {

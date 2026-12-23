@@ -30,7 +30,7 @@ type fakeQUICClient struct {
 	flows   atomic.Int32
 	closed  atomic.Int32
 	connect func(context.Context) error
-	mu      sync.Mutex
+	turn    chan struct{} // held while connecting; unlike a mutex it lets a virtual clock go on
 	up      bool
 }
 
@@ -61,10 +61,10 @@ func (f *fakeQUIC) outbound(t *testing.T, name string) *miniQUICOutbound {
 		defer f.mu.Unlock()
 		return fakeRemote{remote: net.UDPAddrFromAddrPort(netip.MustParseAddrPort(f.address))}, nil
 	}, func(socket func(context.Context) (net.Conn, error), path *miniQUICPath) (*miniQUICClient, error) {
-		c := &fakeQUICClient{path: path}
+		c := &fakeQUICClient{path: path, turn: make(chan struct{}, 1)}
 		c.connect = func(ctx context.Context) error { // like the library: a failure is final for this flow only
-			c.mu.Lock()
-			defer c.mu.Unlock()
+			c.turn <- struct{}{}
+			defer func() { <-c.turn }()
 			if c.up {
 				return nil
 			}
@@ -223,6 +223,8 @@ func TestQUICPathSigns(t *testing.T) {
 			}
 		}, 8001 * time.Millisecond, true},
 		"answered":       {func(p *miniQUICPath) { p.received(at(0)); p.sent(at(5 * time.Second)); p.received(at(6 * time.Second)) }, 10 * time.Second, false},
+		"disowned":       {func(p *miniQUICPath) { p.received(at(0)); p.lost() }, time.Second, true},
+		"after all":      {func(p *miniQUICPath) { p.received(at(0)); p.lost(); p.received(at(time.Second)) }, 2 * time.Second, false},
 		"new socket":     {func(p *miniQUICPath) { p.received(at(0)); p.start(nil); p.sent(at(time.Minute)) }, time.Hour, false},
 		"clock set back": {func(p *miniQUICPath) { p.received(at(0)) }, -time.Hour, false},
 	} {
@@ -231,6 +233,45 @@ func TestQUICPathSigns(t *testing.T) {
 		if got := p.dead(at(tc.now)); got != tc.dead {
 			t.Errorf("%s: dead=%t", name, got)
 		}
+	}
+}
+
+func TestQUICPathThatWasGivenUp(t *testing.T) {
+	now := time.Now()
+	p := new(miniQUICPath)
+	if p.back(now) {
+		t.Error("never heard of")
+	}
+	p.received(now)
+	if !p.back(now) {
+		t.Error("not back though it works")
+	}
+	p.gaveUp.Store(now.UnixNano())
+	if p.back(now) {
+		t.Error("back without an answer")
+	}
+	if !p.silentSince(now.UnixNano()+1) || p.silentSince(now.UnixNano()-1) {
+		t.Error("what counts is an answer elsewhere since then")
+	}
+	p.unsure(now.Add(time.Second))
+	p.sent(now.Add(time.Second + 25*time.Millisecond))
+	if p.asked.Load() != 0 {
+		t.Error("an acknowledgement waits for an answer")
+	}
+	if p.back(now.Add(time.Second)) || !p.silentSince(now.UnixNano()+1) {
+		t.Error("back, and that is not sure")
+	}
+	p.received(now.Add(time.Second))
+	if p.silentSince(now.UnixNano() + 1) {
+		t.Error("silent though it answered")
+	}
+	if !p.back(now.Add(2*time.Second)) || p.back(now.Add(time.Minute)) {
+		t.Error("an answer counts, and not for ever")
+	}
+	p.gaveUp.Store(now.UnixNano())
+	p.start(nil)
+	if p.gaveUp.Load() != 0 {
+		t.Error("another socket is another path")
 	}
 }
 
@@ -274,5 +315,202 @@ func TestQUICNodeThatMoved(t *testing.T) {
 		if _, err := f.outbound(t, "203.0.113.1").connect(ctx, "icmp", "198.51.100.8:443"); err == nil {
 			t.Fatal("an unknown network")
 		}
+	})
+}
+
+// An application waits on a connection that gets no answer, and nothing else is going on. Whether the node is still there
+// is found out with a new connection, on which nothing is sent.
+func TestQUICFindsOutWhetherTheNodeIsThere(t *testing.T) {
+	for name, tc := range map[string]struct {
+		node    string
+		during  func(o *miniQUICOutbound) // while the new connection waits for an answer
+		clients int
+		reports int
+		cut     bool // the old flow, by its connection
+	}{
+		"moved":                      {"node.example.test", func(*miniQUICOutbound) {}, 2, 1, true},
+		"away":                       {"203.0.113.1", func(*miniQUICOutbound) {}, 2, 0, false},
+		"stopped meanwhile":          {"node.example.test", (*miniQUICOutbound).close, 2, 1, true},
+		"another network meanwhile":  {"203.0.113.1", (*miniQUICOutbound).moved, 2, 0, true},
+		"stopped, known by address":  {"203.0.113.1", (*miniQUICOutbound).close, 2, 0, true},
+		"another network, by a name": {"node.example.test", (*miniQUICOutbound).moved, 3, 1, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFakeQUIC()
+				o := f.outbound(t, tc.node)
+				c, err := o.connect(t.Context(), "tcp", "198.51.100.8:443")
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.mu.Lock()
+				f.dead["203.0.113.1:443"] = true
+				f.mu.Unlock()
+				old := f.clients()[0]
+				time.Sleep(time.Second)
+				old.path.sent(time.Now())
+				time.Sleep(4 * time.Second)
+				if n := len(f.clients()); n != 2 || old.closed.Load() != 0 {
+					t.Fatalf("%d connections, the old one closed %d times", n, old.closed.Load())
+				}
+				tc.during(o)
+				time.Sleep(6 * time.Second)
+				old.path.sent(time.Now()) // the old connection tries again, and is not answered
+				time.Sleep(3500 * time.Millisecond)
+				if cut := old.closed.Load() == 1; cut != tc.cut {
+					t.Errorf("the old connection closed: %t", cut)
+				}
+				_ = c.Close()
+				time.Sleep(time.Hour)
+				all := f.clients()
+				if len(all) != tc.clients || len(f.reports) != tc.reports {
+					t.Errorf("%d connections and reports %v, want %d and %d", len(all), f.reports, tc.clients, tc.reports)
+				}
+				for i, c := range all {
+					if c.closed.Load() != 1 || c.flows.Load() != 0 {
+						t.Errorf("connection %d closed %d times, with %d flows", i, c.closed.Load(), c.flows.Load())
+					}
+				}
+				o.close()
+			})
+		})
+	}
+}
+
+// A lookup gets the session just before it is given up. It must not be left waiting there.
+func TestQUICLookupOnASessionJustGivenUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeQUIC()
+		o := f.outbound(t, "203.0.113.1")
+		c, err := o.connect(t.Context(), "tcp", "198.51.100.8:443")
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		old := f.clients()[0]
+		o.lookup = func(context.Context) bool { // at the worst moment
+			old.path.asked.Store(1)
+			o.mu.Lock()
+			o.giveUp(o.current)
+			o.mu.Unlock()
+			return true
+		}
+		if _, err := o.connect(t.Context(), "tcp", "8.8.8.8:853"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if n := old.flows.Load(); n != 1 {
+			t.Errorf("%d flows on the session, want the application's only", n)
+		}
+		_ = c.Close()
+		synctest.Wait()
+		if old.closed.Load() != 1 {
+			t.Error("the session outlived its flows")
+		}
+		o.close()
+	})
+}
+
+// Packets leave while an earlier wait is being settled. Whenever an answer is due, its timer runs.
+func TestQUICPathAlwaysTimesWhatIsDue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for range 20000 {
+			var fired atomic.Int32
+			p := new(miniQUICPath)
+			p.overdue = time.AfterFunc(time.Hour, func() { fired.Add(1) })
+			p.overdue.Stop()
+			p.received(time.Now())
+			time.Sleep(time.Second)
+			p.sent(time.Now())
+			var both sync.WaitGroup
+			both.Go(p.settle)
+			next := time.Now().Add(time.Nanosecond)
+			both.Go(func() {
+				for p.asked.Load() != next.UnixNano() { // the first moment it can
+					p.sent(next)
+				}
+			})
+			both.Wait()
+			due := p.asked.Load() != 0
+			time.Sleep(4 * time.Second)
+			synctest.Wait()
+			if due && fired.Load() == 0 {
+				t.Fatal("an answer is due and nobody will notice that it does not come")
+			}
+		}
+	})
+}
+
+// The node answers on a new connection. What the old one sent before that may have been lost with the network, so it is
+// asked once more before its flows are cut.
+func TestQUICOldConnectionGetsAnotherChance(t *testing.T) {
+	for _, back := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			f := newFakeQUIC()
+			o := f.outbound(t, "203.0.113.1")
+			c, err := o.connect(t.Context(), "tcp", "198.51.100.8:443")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			f.dead["203.0.113.1:443"] = true
+			f.mu.Unlock()
+			old := f.clients()[0]
+			time.Sleep(time.Second)
+			old.path.sent(time.Now())
+			time.Sleep(4 * time.Second) // the new connection is being opened
+			old.path.sent(time.Now())   // lost as well
+			time.Sleep(500 * time.Millisecond)
+			f.clients()[1].path.received(time.Now()) // the network is back
+			time.Sleep(4 * time.Second)
+			if old.closed.Load() != 0 {
+				t.Error("cut for what was sent before the network was back")
+			}
+			old.path.sent(time.Now())
+			time.Sleep(time.Second)
+			if back {
+				old.path.received(time.Now())
+			}
+			time.Sleep(3 * time.Second)
+			if cut := old.closed.Load() != 0; cut == back {
+				t.Errorf("answered: %t, cut: %t", back, cut)
+			}
+			_ = c.Close()
+			o.close()
+		})
+	}
+}
+
+// The old connection is back before the new one got through. The next flow must not wait for the new one's handshake.
+func TestQUICOldConnectionThatIsBackIsUsedAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeQUIC()
+		o := f.outbound(t, "203.0.113.1")
+		a, err := o.connect(t.Context(), "tcp", "198.51.100.8:443")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		f.dead["203.0.113.1:443"] = true
+		f.mu.Unlock()
+		old := f.clients()[0]
+		time.Sleep(time.Second)
+		old.path.sent(time.Now())
+		time.Sleep(4 * time.Second) // the new connection is being opened
+		old.path.received(time.Now())
+		start := time.Now()
+		b, err := o.connect(t.Context(), "tcp", "198.51.100.8:443")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(start); took != 0 || old.flows.Load() != 2 || len(f.clients()) != 2 {
+			t.Errorf("a flow after %v, %d flows on the old connection of %d", took, old.flows.Load(), len(f.clients()))
+		}
+		time.Sleep(time.Minute)
+		if n := f.clients()[1].closed.Load(); n != 1 || old.closed.Load() != 0 {
+			t.Errorf("the new connection closed %d times, the old one %d", n, old.closed.Load())
+		}
+		_, _ = a.Close(), b.Close()
+		o.close()
 	})
 }

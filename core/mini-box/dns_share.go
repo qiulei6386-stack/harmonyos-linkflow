@@ -63,7 +63,9 @@ func (e *Engine) sharedExchange(epoch uint64, route policy.Route, resolver netip
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
-			if errors.Is(share.err, context.DeadlineExceeded) {
+			if errors.Is(share.err, dnswire.ErrEnded) {
+				continue
+			} else if errors.Is(share.err, context.DeadlineExceeded) {
 				return nil, context.DeadlineExceeded
 			} else if share.err != nil {
 				return nil, ErrOutbound // never the dial's own words: they may name the node
@@ -130,10 +132,16 @@ func (e *Engine) dropShare(epoch uint64, exit string, share *dnsShare, refused b
 	}
 }
 
+type lookupKey struct{}
+
+// IsLookup tells an outbound that the connection it is asked for leads to a resolver. An outbound that finds the way to
+// its node dead may close such a connection at once: the lookups on it are asked again.
+func IsLookup(ctx context.Context) bool { return ctx.Value(lookupKey{}) != nil }
+
 // dialResolver opens a connection to resolver through route's exit, on the DNS epoch: for one lookup, or shared.
 func (e *Engine) dialResolver(ctx context.Context, network string, epoch uint64, route policy.Route, resolver netip.AddrPort, shared bool) (net.Conn, error) {
 	e.dnsUpstream.Add(1)
-	conn, err := e.connectChecked(ctx, network, resolver.String(), route, 0, epoch)
+	conn, err := e.connectChecked(context.WithValue(ctx, lookupKey{}, true), network, resolver.String(), route, 0, epoch)
 	if err != nil {
 		return nil, err
 	}
@@ -152,6 +160,9 @@ func (e *Engine) dialResolver(ctx context.Context, network string, epoch uint64,
 	client := tls.Client(conn, &tls.Config{ServerName: resolver.Addr().String(), MinVersion: tls.VersionTLS12, RootCAs: e.roots})
 	if err := client.HandshakeContext(ctx); err != nil {
 		_ = conn.Close()
+		if errors.Is(err, net.ErrClosed) && ctx.Err() == nil {
+			return nil, dnswire.ErrEnded // by its outbound, which found that the way to the node was dead
+		}
 		return nil, ErrOutbound
 	}
 	return client, nil

@@ -31,6 +31,13 @@ func TestMiniParsesNamedServersShadowsocksAndVMess(t *testing.T) {
 		"vmess websocket": {`"protocol":"vmess","server":"203.0.113.7","uuid":"` + uuid + `","security":"auto","ws_path":"/"`, "203.0.113.7:443"},
 		"vmess websocket browser": {`"protocol":"vmess","server":"203.0.113.7","uuid":"` + uuid + `","security":"none","tls":true,"server_name":"tls.example.test","utls_fingerprint":"firefox","ws_path":"/ws"`,
 			"203.0.113.7:443"},
+		"vless tls":                 {`"protocol":"vless","server":"vl.example.test","server_name":"tls.example.test","uuid":"` + uuid + `","flow":"","tls":true`, "vl.example.test:443"},
+		"vless tls browser":         {`"protocol":"vless","server":"203.0.113.7","server_name":"tls.example.test","uuid":"` + uuid + `","tls":true,"utls_fingerprint":"chrome","alpn":"h2,http/1.1"`, "203.0.113.7:443"},
+		"vless tls vision":          {`"protocol":"vless","server":"203.0.113.7","server_name":"tls.example.test","uuid":"` + uuid + `","tls":true,"flow":"xtls-rprx-vision"`, "203.0.113.7:443"},
+		"vless websocket":           {`"protocol":"vless","server":"203.0.113.7","server_name":"tls.example.test","uuid":"` + uuid + `","tls":true,"ws_path":"/ws","ws_early_data":2048,"ws_early_data_header":"Sec-WebSocket-Protocol"`, "203.0.113.7:443"},
+		"vless grpc":                {`"protocol":"vless","server":"203.0.113.7","server_name":"tls.example.test","uuid":"` + uuid + `","tls":true,"grpc":true,"grpc_service_name":"a.B_c-1"`, "203.0.113.7:443"},
+		"vless grpc without a name": {`"protocol":"vless","server":"203.0.113.7","server_name":"tls.example.test","uuid":"` + uuid + `","tls":true,"grpc":true`, "203.0.113.7:443"},
+		"vless grpc in REALITY":     {`"protocol":"vless","server":"203.0.113.7","server_name":"tls.example.test","uuid":"` + uuid + `","reality_public_key":"` + testVLESSKey() + `","utls_fingerprint":"chrome","grpc":true,"grpc_service_name":"svc"`, "203.0.113.7:443"},
 	} {
 		spec, ok := parseMini(miniNodeDocument(tc.fields))
 		if !ok {
@@ -74,7 +81,11 @@ func TestMiniRefusesWhatItCannotRunSafely(t *testing.T) {
 	tr := func(rest string) string {
 		return `"protocol":"trojan","server":"203.0.113.7","server_name":"t.example.test","password":"fixture",` + rest
 	}
-	// Only Trojan and VMess run inside a WebSocket.
+	vl := func(rest string) string {
+		return `"protocol":"vless","server":"203.0.113.7","server_name":"t.example.test","uuid":"` + uuid + `",` + rest
+	}
+	reality := `"reality_public_key":"` + testVLESSKey() + `","reality_short_id":"01","utls_fingerprint":"chrome"`
+	// Only Trojan, VMess and VLESS over plain TLS run inside a WebSocket.
 	for _, fields := range []string{ss("aes-256-gcm", "fixture"), hy(`"up_mbps":1`), an(`"alpn":"h2"`), tu(`"alpn":"h3"`),
 		`"protocol":"vless","server":"203.0.113.7","server_name":"t.example.test","uuid":"` + uuid +
 			`","reality_public_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA","reality_short_id":"01","utls_fingerprint":"chrome"`} {
@@ -107,6 +118,33 @@ func TestMiniRefusesWhatItCannotRunSafely(t *testing.T) {
 		"websocket early, bad header": tr(`"ws_path":"/","ws_early_data":64,"ws_early_data_header":"X Early"`),
 		"vmess ALPN without TLS":      vm(`"security":"auto","alpn":"h2"`),
 		"vmess none in a websocket":   vm(`"security":"none","ws_path":"/"`),
+		"vless in the clear":          vl(`"flow":""`),
+		"vless in a clear websocket":  vl(`"ws_path":"/"`),
+		"vless in clear grpc":         vl(`"grpc":true`),
+		"vless that lost its key":     vl(`"reality_short_id":"01","utls_fingerprint":"chrome"`),
+		"vless tls that lost its key": vl(`"tls":true,"reality_short_id":"01","utls_fingerprint":"chrome"`),
+		"vless tls and REALITY":       vl(`"tls":true,` + reality),
+		"vless REALITY and ALPN":      vl(reality + `,"alpn":"h2"`),
+		"vless vision in a websocket": vl(`"tls":true,"flow":"xtls-rprx-vision","ws_path":"/"`),
+		"vless vision in grpc":        vl(`"tls":true,"flow":"xtls-rprx-vision","grpc":true`),
+		"vless REALITY vision grpc":   vl(reality + `,"flow":"xtls-rprx-vision","grpc":true`),
+		"vless websocket and grpc":    vl(`"tls":true,"ws_path":"/","grpc":true`),
+		"vless grpc and an ALPN list": vl(`"tls":true,"alpn":"h2","grpc":true`),
+		"vless grpc name, no grpc":    vl(`"tls":true,"grpc_service_name":"svc"`),
+		"vless grpc name, a slash":    vl(`"tls":true,"grpc":true,"grpc_service_name":"a/b"`),
+		"vless grpc name, an escape":  vl(`"tls":true,"grpc":true,"grpc_service_name":"a%2Fb"`),
+		"vless grpc name, a space":    vl(`"tls":true,"grpc":true,"grpc_service_name":"a b"`),
+		"vless grpc name, two lines":  vl(`"tls":true,"grpc":true,"grpc_service_name":"a\r\nb"`),
+		"vless grpc name, too long":   vl(`"tls":true,"grpc":true,"grpc_service_name":"` + strings.Repeat("a", 256) + `"`),
+		"vless unknown browser":       vl(`"tls":true,"utls_fingerprint":"golang"`),
+		"vless another flow":          vl(`"tls":true,"flow":"xtls-rprx-direct"`),
+		"vless tls to an address":     strings.Replace(vl(`"tls":true`), "t.example.test", "203.0.113.7", 1),
+		"vless tls without a name":    strings.Replace(vl(`"tls":true`), `"server_name":"t.example.test",`, "", 1),
+		"vless tls without checks":    vl(`"tls":true,"insecure":true`),
+		"vless tls with a password":   vl(`"tls":true,"password":"fixture"`),
+		"trojan in grpc":              tr(`"grpc":true,"grpc_service_name":"svc"`),
+		"vmess in grpc":               vm(`"security":"auto","tls":true,"server_name":"tls.example.test","grpc":true`),
+		"anytls in grpc":              an(`"grpc":true`),
 		"stream cipher":               ss("aes-256-cfb", "fixture"),
 		"rc4":                         ss("rc4-md5", "fixture"),
 		"no cipher":                   ss("none", "fixture"),

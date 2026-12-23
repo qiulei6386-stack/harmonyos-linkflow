@@ -23,8 +23,10 @@ registerHooks({
       assert.ok(ttl, 'Missing production rebuild deadline');
       source = inject(source, 'const ctx = {', 'const ctx = { TUNNEL_REBUILD_MARKER_TTL_MS: ' + ttl[1] + ',');
       source = inject(source, "['reconcile']", "['hasOwnerConflict', 'isPausedOfflineRebuild', 'isSameGenerationRebuildInFlight', 'terminalRecoveryCode', 'reconcile']");
+      // The extension now asks VpnConfigRules for the checks this fixture already doubles under ProfileConfigManager.
+      source = inject(source, 'VpnConfigRules: {', 'VpnConfigRules: { validateMtuAlignment: () => ({valid: true}), validateIpv6Alignment: () => ({valid: true}),');
       // The extension reads the durable session intent before each recovery action.
-      source = inject(source, "'ensureRecoveryExecutor',", "'recoveryIntentMatches', 'persistPausedRebuild', 'finishCancelledRebuild', 'syncRuntimePreferencesFromBridge', 'ensureRecoveryExecutor',");
+      source = inject(source, "'ensureRecoveryExecutor',", "'recoveryIntentMatches', 'persistPausedRebuild', 'finishCancelledRebuild', 'releaseEndedSession', 'cancelScreenOffIdleCooldown', 'unregisterPowerAndThermalObservers', 'unregisterNetworkObserver', 'shareNetworkResolvers', 'syncRuntimePreferencesFromBridge', 'ensureRecoveryExecutor',");
       source = inject(source, "'executeAutoRecovery'", "'executeAutoRecovery', 'executeAutoRecoveryOnce'");
       source = inject(source, 'const bridge = {', `const bridge = {
         loadRuntimePreferences: () => null,
@@ -36,7 +38,7 @@ registerHooks({
         PrivacyConsent: { isCurrent: (_context, grant) => grant === 'round4-consent' },`);
       source = inject(source, 'activeRequest: {enableSingBoxCore:', "activeRequest: {privacyGrant: 'round4-consent', enableSingBoxCore:");
       // The fixture starts connected. A live session now holds its consumed configuration in RAM.
-      source = inject(source, 'vpnConnection: oldHandle,', "autoReconnectEnabled:true, activeSingBoxConfigJson: '{}', vpnConnection: oldHandle,");
+      source = inject(source, 'vpnConnection: oldHandle,', "autoReconnectEnabled:true, activeSingBoxConfigJson: '{}', screenOffIdleTimerId: -1, powerEventSubscriber: null, netConn: null, vpnConnection: oldHandle,");
     } else {
       // SYNC_METRICS now runs in processSingleUiRuntimeCommand. Wire the same
       // real sender/receiver and replay guards as the current extension.

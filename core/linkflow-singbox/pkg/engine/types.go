@@ -117,6 +117,14 @@ type RoutingDecisionCounts struct {
 	RefusedQUIC  uint64 `json:"refusedQuic"`
 }
 
+// NodeTCPCounts says how the connections to nodes over TCP fared in this process, see tcpLines: those the kernel tells the
+// state of, those it does not (none of them is ever given up), and those that were given up because they were lost.
+type NodeTCPCounts struct {
+	Watched    uint64 `json:"watched"`
+	Unreadable uint64 `json:"unreadable"`
+	Lost       uint64 `json:"lost"`
+}
+
 type MetricsSnapshot struct {
 	SessionID               uint64                      `json:"sessionId"`
 	ToolchainPatchID        string                      `json:"toolchainPatchId"`
@@ -170,5 +178,6 @@ type MetricsSnapshot struct {
 	LastExitCause           string                      `json:"lastExitCause,omitempty"`
 	PreviousCrash           string                      `json:"previousCrash,omitempty"`
 	RoutingDecisions        *RoutingDecisionCounts      `json:"routingDecisions,omitempty"`
+	NodeTCP                 NodeTCPCounts               `json:"nodeTcp"`
 	OwnerUidDiag            OwnerUidDiagSnapshot        `json:"ownerUidDiag"`
 }

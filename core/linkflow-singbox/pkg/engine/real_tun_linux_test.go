@@ -239,6 +239,19 @@ func TestRealTunThroughNamedNodes(t *testing.T) {
 			f, _ := transportNode(t, transportVariant{protocol: "vmess", tls: true, ws: miniWebsocket{Path: "/ws", Host: "front.example.test"}}, nil)
 			return f, "node.example.test:443"
 		},
+		"vless over tls": func(t *testing.T) (*nodeFixture, string) {
+			f, _ := transportNode(t, transportVariant{protocol: "vless", tls: true}, nil)
+			return f, "node.example.test:443"
+		},
+		"vless in a websocket": func(t *testing.T) (*nodeFixture, string) {
+			f, _ := transportNode(t, transportVariant{protocol: "vless", tls: true,
+				ws: miniWebsocket{Path: "/ws", EarlyData: 2048, EarlyHeader: "Sec-WebSocket-Protocol"}}, nil)
+			return f, "node.example.test:443"
+		},
+		"vless in grpc": func(t *testing.T) (*nodeFixture, string) {
+			f, _ := transportNode(t, transportVariant{protocol: "vless", tls: true, grpc: miniGRPC{On: true, Service: "svc"}}, nil)
+			return f, "node.example.test:443"
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			miniTestProtector(t, func(int) int32 { return 0 })

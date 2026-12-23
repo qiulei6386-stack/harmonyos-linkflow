@@ -17,7 +17,7 @@ PINNED_SINGBOX_TAG="v1.14.9"
 PINNED_SINGBOX_SHA="45705f2fd5aaece9b64ee55802b5ec04e658c6a0"
 PINNED_OHOS_GO_TAG="v1.26.5-beta1"
 PINNED_OHOS_GO_SHA="19667c7abfc332f848b5bd1f293e4aeb0e9991a9"
-BUILD_TAGS="${LINKFLOW_SINGBOX_TAGS:-singbox,with_gvisor,with_quic,with_utls,with_wireguard,with_embedded_certificate}"
+BUILD_TAGS="${LINKFLOW_SINGBOX_TAGS:-singbox,with_gvisor,with_quic,with_utls,with_embedded_certificate}"
 
 log() {
   printf '[linkflow-build] %s\n' "$*"

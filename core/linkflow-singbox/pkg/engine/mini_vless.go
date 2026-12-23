@@ -17,9 +17,9 @@ import (
 	"time"
 )
 
-// VLESS over REALITY for mini-box: TCP streams, plain (RAW) or with xtls-rprx-vision, and connected UDP
-// flows as XUDP, the packet encoding sing-box uses for VLESS when a document names none (the App's sing-box
-// documents name none). This file holds what needs no third-party code: the option checks and the lifecycle
+// VLESS for mini-box, over REALITY or plain TLS: TCP streams, plain (RAW) or with xtls-rprx-vision, or inside gRPC or
+// (plain TLS only) a WebSocket, and connected UDP flows as XUDP, the packet encoding sing-box uses for VLESS when a
+// document names none (the App's sing-box documents name none). This file holds what needs no third-party code: the option checks and the lifecycle
 // of one proxied stream or flow (protected dial, a bounded and cancellable handshake, a flushed request, a
 // forced close when its network is retired, one datagram per read and write). The REALITY handshake, the
 // VLESS framing and the XUDP session are sing-box's and sing-vmess's own clients (mini_vless_singbox.go).
@@ -28,8 +28,9 @@ import (
 // Capability boundary: UDP runs only as XUDP, one session on its own connection per connected flow (no
 // sharing of one connection by several flows, no packetaddr or plain VLESS UDP encoding); a datagram from
 // another address than the flow's destination is dropped, never delivered as the destination's (XUDP is
-// full cone, a connected flow is not). A build without the XUDP hook refuses UDP (errMiniVLESSUDP). Other
-// transports (ws, grpc, httpupgrade, xhttp) and other flows are refused, never approximated.
+// full cone, a connected flow is not). A build without the XUDP hook refuses UDP (errMiniVLESSUDP). VLESS encrypts
+// nothing itself, so without TLS it is refused. So are Vision inside a transport, REALITY with a WebSocket, other
+// transports (httpupgrade, xhttp) and other flows: never approximated.
 
 const (
 	miniVisionFlow       = "xtls-rprx-vision"
@@ -56,16 +57,21 @@ var miniVLESSFingerprints = []string{
 
 type miniVLESSDialFunc = func(context.Context, string, string) (net.Conn, error)
 
-// miniVLESSOptions is one VLESS REALITY node as the App stores it (ProfileConfigManager.validateProfile).
+// miniVLESSOptions is one VLESS node as the App stores it (ProfileConfigManager.validateProfile): over REALITY, or with
+// TLS set, over plain TLS. A node that has lost its REALITY key is an invalid one, never a plain TLS node.
 type miniVLESSOptions struct {
 	Host        string // the server's name, when it has one; Endpoint then holds only the port
 	Endpoint    netip.AddrPort
 	UUID        string
 	Flow        string // "" or xtls-rprx-vision
-	ServerName  string // the REALITY server name, sent as the TLS server name
+	ServerName  string // the TLS server name
+	TLS         bool   // plain TLS: the certificate is checked, and there is no REALITY key
 	PublicKey   string // the server's X25519 public key: 32 bytes, unpadded base64url
 	ShortID     string // 0 to 16 hex digits, even length
-	Fingerprint string // the uTLS client hello
+	Fingerprint string // the uTLS client hello; with plain TLS it may be empty, for Go's own
+	ALPN        string // plain TLS alone, as for AnyTLS
+	WS          miniWebsocket
+	GRPC        miniGRPC
 }
 
 // miniVLESSOptionError names the option that failed, never its value.
@@ -85,11 +91,21 @@ func checkMiniVLESS(o miniVLESSOptions) error {
 		return bad("flow")
 	case !miniVLESSServerName(o.ServerName):
 		return bad("server_name")
-	case !miniVLESSPublicKey(o.PublicKey):
+	case o.Flow != "" && (o.WS.Path != "" || o.GRPC.On):
+		return bad("flow")
+	case o.TLS && (o.PublicKey != "" || o.ShortID != ""):
+		return bad("tls")
+	case !o.WS.valid() || o.WS.Path != "" && (!o.TLS || o.GRPC.On):
+		return bad("ws")
+	case !o.GRPC.valid():
+		return bad("grpc")
+	case o.ALPN != "" && !o.TLS || !miniTLSFits(o.ALPN, "", o.WS, o.GRPC):
+		return bad("alpn")
+	case !o.TLS && !miniVLESSPublicKey(o.PublicKey):
 		return bad("reality_public_key")
 	case !miniVLESSShortID(o.ShortID):
 		return bad("reality_short_id")
-	case !slices.Contains(miniVLESSFingerprints, o.Fingerprint):
+	case (!o.TLS || o.Fingerprint != "") && !slices.Contains(miniVLESSFingerprints, o.Fingerprint):
 		return bad("utls_fingerprint")
 	}
 	return nil
@@ -165,7 +181,8 @@ func miniVLESSShortID(s string) bool {
 
 // miniRealityTLS is the TLS block the App writes for this node in a sing-box document
 // (ProfileConfigManager.buildProxyOutbound), in sing-box's JSON shape; mini_vless_singbox.go decodes it with
-// sing-box's own option types. No insecure, ALPN or certificate override is ever written.
+// sing-box's own option types. No insecure, ALPN or certificate override is ever written: the client hello is the
+// browser's own, which also offers the h2 gRPC needs.
 type miniRealityTLS struct {
 	Enabled    bool   `json:"enabled"`
 	ServerName string `json:"server_name"`

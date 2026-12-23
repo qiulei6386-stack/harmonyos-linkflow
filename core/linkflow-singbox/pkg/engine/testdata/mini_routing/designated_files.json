@@ -52,7 +52,22 @@
         "home.arpa",
         "localhost",
         "internal",
-        "localdomain"
+        "localdomain",
+        "tplogin.cn",
+        "melogin.cn",
+        "falogin.cn",
+        "miwifi.com",
+        "tendawifi.com",
+        "wifi.cmcc",
+        "tplinkwifi.net",
+        "tplinklogin.net",
+        "routerlogin.net",
+        "routerlogin.com",
+        "router.asus.com",
+        "asusrouter.com",
+        "homerouter.cpe",
+        "mywifiext.net",
+        "fritz.box"
       ]
     },
     {

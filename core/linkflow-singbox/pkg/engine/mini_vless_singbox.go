@@ -16,7 +16,7 @@ import (
 	minibox "linkflow.local/mini-box"
 )
 
-// newMiniVLESSOutbound is mini-box's VLESS-over-REALITY proxy adapter. The REALITY client (x25519
+// newMiniVLESSOutbound is mini-box's VLESS-over-REALITY proxy adapter, also inside gRPC. The REALITY client (x25519
 // authentication, short ID, verification of the server's temporary certificate, uTLS client hello) is
 // sing-box's own (common/tls, build tag with_utls); the VLESS request and the Vision framing are
 // sing-vmess's. This file only joins them to the protected socket and to mini-box's stream lifecycle
@@ -43,6 +43,9 @@ func newMiniVLESSOutbound(o miniVLESSOptions, dial miniVLESSDialFunc) (minibox.D
 func newMiniVLESSLibraryDialer(o miniVLESSOptions, dial miniVLESSDialFunc) (*miniVLESSDialer, error) {
 	if err := checkMiniVLESS(o); err != nil {
 		return nil, err
+	}
+	if o.TLS {
+		return nil, errMiniVLESSConfig // plain TLS is newMiniVLESSTLSOutbound's
 	}
 	// The same TLS block the App gives sing-box for this node, read by sing-box's own option types.
 	document, err := json.Marshal(miniRealityTLSDocument(o))
@@ -78,5 +81,12 @@ func newMiniVLESSLibraryDialer(o miniVLESSOptions, dial miniVLESSDialFunc) (*min
 	}
 	// UDP flows: one XUDP session each, on its own REALITY connection (mini_vless_udp_singbox.go).
 	d.packet = miniVLESSXUDP(client)
+	if o.GRPC.On {
+		grpc, err := newMiniGRPCTransport(o.ServerName, o.Endpoint.Port(), o.GRPC)
+		if err != nil {
+			return nil, errMiniVLESSConfig
+		}
+		d.request, d.packet = miniVLESSRequest(client, o.Flow, nil, grpc), miniVLESSPacket(client, nil, grpc)
+	}
 	return d, nil
 }

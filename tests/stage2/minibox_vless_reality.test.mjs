@@ -113,7 +113,10 @@ describe('mini-box VLESS REALITY entry (TCP/RAW and Vision, global proxy only)',
       ['matching top-level fingerprint', vless({ utlsFingerprint: 'Chrome' })],
       ['matching top-level flow', vless({ flow: 'xtls-rprx-vision' })],
       ['firefox fingerprint', vless({}, { fingerprint: 'firefox' })],
-      ['server by name', vless({ server: 'node.example.test' })]
+      ['server by name', vless({ server: 'node.example.test' })],
+      ['inside gRPC', vless({ transport: { type: 'grpc', path: '', host: '', serviceName: 'svc' } }, { flow: '' })],
+      // Without REALITY the certificate is checked instead (minibox_named_ss_vmess.test.mjs has the rest).
+      ['over plain TLS', vless({ reality: undefined })]
     ]) {
       assert.equal(PCM.validateProfile(profile).valid, true, `${label}: ${PCM.validateProfile(profile).errors}`);
       assert.equal(PCM.miniBoxNodeCompatible(profile), true, label);
@@ -125,13 +128,15 @@ describe('mini-box VLESS REALITY entry (TCP/RAW and Vision, global proxy only)',
   it('leaves every unverified combination with sing-box', () => {
     const refused = [
       ['ws transport', vless({ transport: { type: 'ws', path: '/', host: '', serviceName: '' } })],
-      ['grpc transport', vless({ transport: { type: 'grpc', path: '', host: '', serviceName: 'svc' } })],
+      ['ws transport without a flow', vless({ transport: { type: 'ws', path: '/', host: '', serviceName: '' } }, { flow: '' })],
+      ['vision inside a grpc transport', vless({ transport: { type: 'grpc', path: '', host: '', serviceName: 'svc' } })],
       ['httpupgrade transport', vless({ transport: { type: 'httpupgrade', path: '/', host: '', serviceName: '' } })],
       ['http transport', vless({ transport: { type: 'http', path: '/', host: '', serviceName: '' } })],
       ['vision over UDP 443', vless({}, { flow: 'xtls-rprx-vision-udp443' })],
       ['skipped verification', vless({ tlsInsecure: true })],
       ['ALPN override', vless({ alpn: ['h2'] })],
-      ['VLESS over plain TLS', vless({ reality: undefined })],
+      ['VLESS over plain TLS, skipped verification', vless({ reality: undefined, tlsInsecure: true })],
+      ['VLESS without TLS', vless({ reality: undefined, tlsEnabled: false })],
       ['TLS disabled', vless({ tlsEnabled: false })],
       ['short public key', vless({}, { publicKey: KEY.slice(1) })],
       ['odd short id', vless({}, { shortId: 'abc' })],

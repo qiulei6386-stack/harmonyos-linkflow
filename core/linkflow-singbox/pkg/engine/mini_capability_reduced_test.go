@@ -33,3 +33,30 @@ func TestMiniRealityUnavailableBeforeStart(t *testing.T) {
 		t.Fatal("independent Trojan availability changed")
 	}
 }
+
+// VLESS over plain TLS needs neither REALITY nor a browser's fingerprint, and every node of a document is asked.
+func TestMiniVLESSOverTLSWithoutTheLibraryClient(t *testing.T) {
+	node := `"protocol":"vless","server":"203.0.113.7","server_name":"tls.example.test","uuid":"` + testVLESSUUID + `","tls":true`
+	exit := func(fields string) string {
+		return exitsDocument("overseas_proxy", exitsPlan, `[{"tag":"proxy-x1","server_port":443,`+fields+`}]`)
+	}
+	reality := `"protocol":"vless","server":"203.0.113.7","server_name":"tls.example.test","uuid":"` + testVLESSUUID +
+		`","reality_public_key":"` + testVLESSKey() + `","utls_fingerprint":"chrome"`
+	for text, want := range map[string]bool{
+		miniNodeDocument(node):                                  miniLinked,
+		miniNodeDocument(node + `,"ws_path":"/"`):               miniLinked,
+		miniNodeDocument(node + `,"grpc":true`):                 miniLinked,
+		exit(node):                                              miniLinked,
+		miniNodeDocument(node + `,"utls_fingerprint":"chrome"`): false,
+		miniNodeDocument(node + `,"flow":"xtls-rprx-vision"`):   false,
+		exit(node + `,"flow":"xtls-rprx-vision"`):               false,
+		exit(reality): false,
+	} {
+		if _, ok := parseMini(text); !ok {
+			t.Fatalf("invalid fixture: %s", text)
+		}
+		if report, _ := runtimeConfig(text); report.Valid != want {
+			t.Errorf("valid=%t, want %t: %s", report.Valid, want, text)
+		}
+	}
+}

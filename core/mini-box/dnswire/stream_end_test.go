@@ -78,3 +78,45 @@ func TestStreamThatCannotWriteEndsSoon(t *testing.T) {
 		}
 	})
 }
+
+type closedConn struct {
+	net.Conn
+	gone chan struct{}
+}
+
+func (c closedConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	select {
+	case <-c.gone:
+		return n, net.ErrClosed
+	default:
+		return n, err
+	}
+}
+
+// A connection that is closed on this side in the middle of its work is not one the resolver refused to share.
+func TestStreamClosedOnThisSideIsNoRefusal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		near, far := net.Pipe()
+		conn := closedConn{near, make(chan struct{})}
+		ended := make(chan bool, 1)
+		s := NewStream(conn, time.Minute, func(refused bool) { ended <- refused })
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		first := startAsk(ctx, s, streamAsk(1, "a"))
+		writeFrame(far, streamReply(readFrame(t, far), 1))
+		if r := <-first; r.err != nil {
+			t.Fatal(r.err)
+		}
+		second := startAsk(ctx, s, streamAsk(1, "b"))
+		readFrame(t, far)
+		close(conn.gone)
+		_ = near.Close()
+		if r := <-second; !errors.Is(r.err, ErrEnded) {
+			t.Errorf("the query under way: %v", r.err)
+		}
+		if <-ended {
+			t.Error("counted as the resolver's refusal")
+		}
+	})
+}

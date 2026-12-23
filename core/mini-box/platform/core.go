@@ -69,9 +69,9 @@ func (e *UnsupportedError) Unwrap() error { return ErrCoreUnsupported }
 // MiniBoxSupport is what the mini-box engine in this module runs today: Trojan over TLS (TCP and UDP)
 // and SOCKS5 CONNECT, plain streams, the rule kinds of package policy, and rules that name other exits
 // (each exit is one of these adapters, given to the engine under its tag). Anything else is refused
-// rather than approximated. Extend it only together with the code that runs the feature. VLESS REALITY
-// (RAW, Vision, XUDP) is a host adapter linked from sing-box's libraries (HarmonyOS host,
-// pkg/engine), not part of this module: a host offering it describes its own build.
+// rather than approximated. Extend it only together with the code that runs the feature. VLESS over
+// REALITY or TLS (RAW, Vision, WebSocket, gRPC, XUDP) is a host adapter linked from sing-box's libraries (HarmonyOS
+// host, pkg/engine), not part of this module: a host offering it describes its own build.
 func MiniBoxSupport() CoreSupport {
 	return CoreSupport{
 		Core:       MiniBox,

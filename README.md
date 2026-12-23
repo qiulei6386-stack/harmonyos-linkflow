@@ -6,6 +6,10 @@ LinkFlow 使用 ArkTS、ArkUI 和 `sing-box v1.14.9`，面向 HarmonyOS 7.0（AP
 
 [Beta 2 合并与验证记录](docs/beta2-integration-verification.md) · [隐私政策草稿](docs/privacy-policy-draft.md) · [两版并存与数据说明](docs/package-name-migration-plan.md) · [发布检查清单](docs/release-candidate-checklist.md)
 
+**12 月 23 日 · 午间 VPN 进程回收** · [现场排查](tests/stage2/2026-12-23-midday-retention/README.md) · [三次回收时间线](tests/stage2/2026-12-23-midday-retention/events.csv) · [脱敏观测](tests/stage2/2026-12-23-midday-retention/observations.csv) · [复现测试](tests/stage2/2026-12-23-midday-retention/midday.test.mjs) · [完整修复补丁](tests/stage2/2026-12-23-midday-retention/linkflow-midday.patch) · [合并验证](tests/stage2/2026-12-23-midday-retention/Validation.md)
+
+旧版在当天 11:49 再次因低内存被系统回收，打开应用后才收到延迟通知。本次合并包含扩展资源释放、两套内核的休眠与连接恢复、节点地址校验及 DNS 回退。新版仍需同机锁屏对照，尚未确认能防止系统回收。
+
 **12 月 23 日 · 锁屏断联排查** · [故障报告](tests/stage2/2026-12-23-overnight-retention/README.md) · [两次回收记录](tests/stage2/2026-12-23-overnight-retention/events.csv) · [完整源码补丁](tests/stage2/2026-12-23-overnight-retention/linkflow-retention.patch) · [验证记录](tests/stage2/2026-12-23-overnight-retention/Validation.md) · [测试统计](tests/stage2/2026-12-23-overnight-retention/results.csv)
 
 22 日晚升级后，系统因低内存两次回收 VPN 进程。第二次回收到下次成功建隧间隔 7 小时 9 分 50 秒。23 日的修复已通过离线回归和编译，整夜锁屏、唤醒首请求和拔电耗电仍待真机验证。

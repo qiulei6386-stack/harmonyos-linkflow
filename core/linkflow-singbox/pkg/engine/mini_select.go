@@ -10,7 +10,7 @@ import (
 // A mini-box document has no sing-box outbounds. Legacy bridges cannot
 // accidentally start it as a sing-box profile.
 type miniSpec struct {
-	// "trojan" (Password), "vless" (VLESS: REALITY over TCP, optional Vision), "shadowsocks", "vmess",
+	// "trojan" (Password), "vless" (VLESS: REALITY or plain TLS, optional Vision, gRPC or WebSocket), "shadowsocks", "vmess",
 	// "hysteria2", "tuic" or "anytls". Empty means Trojan.
 	Protocol             string
 	Host                 string // the server's name, when it has one; Endpoint then holds only the port
@@ -31,6 +31,11 @@ type miniSpec struct {
 	Routing *miniRouting
 	// The other exits the plan's rules name (services assigned to another node), in the plan's order.
 	Exits []miniExit
+}
+
+func (s miniSpec) primary() miniExit {
+	return miniExit{Protocol: s.Protocol, Host: s.Host, Endpoint: s.Endpoint, ServerName: s.ServerName,
+		Password: s.Password, VLESS: s.VLESS, Shadowsocks: s.Shadowsocks, VMess: s.VMess, Hysteria2: s.Hysteria2, TUIC: s.TUIC, AnyTLS: s.AnyTLS, Trojan: s.Trojan}
 }
 
 // miniExit is another node of a smart-routing document, under the tag the plan's rules use. Same protocols,
@@ -68,14 +73,15 @@ type miniNodeRequest struct {
 	Fingerprint   string `json:"utls_fingerprint"`
 	Method        string `json:"method"`             // shadowsocks
 	Security      string `json:"security"`           // vmess
-	TLS           bool   `json:"tls"`                // vmess; the other protocols are always or never inside TLS
+	TLS           bool   `json:"tls"`                // vmess; vless: plain TLS, not REALITY; the others are always or never inside TLS
 	Obfs          string `json:"obfs_password"`      // hysteria2
 	Up            int    `json:"up_mbps"`            // hysteria2
 	Down          int    `json:"down_mbps"`          // hysteria2
-	ALPN          string `json:"alpn"`               // tuic, anytls, trojan, vmess
+	ALPN          string `json:"alpn"`               // tuic, anytls, trojan, vmess, vless
 	Congestion    string `json:"congestion_control"` // tuic
 	UDPRelay      string `json:"udp_relay_mode"`     // tuic
-	miniWebsocket        // trojan, vmess
+	miniWebsocket        // trojan, vmess, vless
+	miniGRPC             // vless
 }
 
 type miniExitRequest struct {
@@ -213,8 +219,9 @@ func miniNode(q miniNodeRequest) (miniExit, bool) {
 		}
 	case "vless":
 		used.UUID, used.Flow, used.PublicKey, used.ShortID, used.Fingerprint = q.UUID, q.Flow, q.PublicKey, q.ShortID, q.Fingerprint
-		x.VLESS = miniVLESSOptions{Host: server.Host, Endpoint: server.Endpoint, UUID: q.UUID, Flow: q.Flow, ServerName: q.Name,
-			PublicKey: q.PublicKey, ShortID: q.ShortID, Fingerprint: q.Fingerprint}
+		used.TLS, used.ALPN, used.miniWebsocket, used.miniGRPC = q.TLS, q.ALPN, q.miniWebsocket, q.miniGRPC
+		x.VLESS = miniVLESSOptions{Host: server.Host, Endpoint: server.Endpoint, UUID: q.UUID, Flow: q.Flow, ServerName: q.Name, TLS: q.TLS,
+			PublicKey: q.PublicKey, ShortID: q.ShortID, Fingerprint: q.Fingerprint, ALPN: q.ALPN, WS: q.miniWebsocket, GRPC: q.miniGRPC}
 		ok = named && checkMiniVLESS(x.VLESS) == nil
 	case "shadowsocks":
 		used.Method, used.Password = q.Method, q.Password
@@ -252,13 +259,20 @@ func (s *miniSpec) usesQUIC() bool {
 	return quic(s.Protocol) || slices.ContainsFunc(s.Exits, func(x miniExit) bool { return quic(x.Protocol) })
 }
 
-// wantsBrowserTLS reports whether any AnyTLS, Trojan or VMess node of the document names a browser's TLS fingerprint.
+// wantsBrowserTLS reports whether any AnyTLS, Trojan, VMess or VLESS node of the document names a browser's TLS
+// fingerprint, as every REALITY node does.
 func (s *miniSpec) wantsBrowserTLS() bool {
-	named := func(a miniAnyTLSOptions, t miniTrojanOptions, v miniVMessOptions) bool {
-		return a.Fingerprint != "" || t.Fingerprint != "" || v.Fingerprint != ""
-	}
-	return named(s.AnyTLS, s.Trojan, s.VMess) ||
-		slices.ContainsFunc(s.Exits, func(x miniExit) bool { return named(x.AnyTLS, x.Trojan, x.VMess) })
+	return s.anyNode(func(x miniExit) bool {
+		return x.AnyTLS.Fingerprint != "" || x.Trojan.Fingerprint != "" || x.VMess.Fingerprint != "" || x.VLESS.Fingerprint != ""
+	})
+}
+
+func (s *miniSpec) wantsVision() bool {
+	return s.anyNode(func(x miniExit) bool { return x.VLESS.Flow == miniVisionFlow })
+}
+
+func (s *miniSpec) anyNode(is func(miniExit) bool) bool {
+	return is(s.primary()) || slices.ContainsFunc(s.Exits, is)
 }
 
 func selectedConfig(text string) (ConfigValidationReport, *miniSpec) {

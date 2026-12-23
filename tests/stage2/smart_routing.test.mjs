@@ -123,7 +123,6 @@ function buildExtensionEnforcementHarness() {
       API26_MAX_SPLIT_APPS: VpnConfigRulesMod.API26_MAX_SPLIT_APPS,
       VpnConfigRules: VpnConfigRulesMod.VpnConfigRules,
       SplitScopeFingerprint: SplitScopeFingerprintMod.SplitScopeFingerprint,
-      ProfileConfigManager: { validateMtuAlignment: () => ({ valid: true, errors: [], warnings: [] }) },
       VPN_EVENT_CODE_CORE_READY: 'core_ready',
       VPN_EVENT_CODE_RUNNING: 'running',
       VPN_EVENT_CODE_ERROR: 'error',

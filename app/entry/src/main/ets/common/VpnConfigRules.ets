@@ -37,6 +37,23 @@ export interface ValidatedVpnDescriptor {
   errors: Array<string>;
 }
 
+export interface TunParityResult {
+  valid: boolean;
+  errors: Array<string>;
+  warnings: Array<string>;
+}
+
+// The only parts of the core configuration the parity checks read.
+interface TunConfigInbound {
+  type: string;
+  address: Array<string>;
+  mtu: number;
+}
+
+interface TunConfigDocument {
+  inbounds?: Array<TunConfigInbound>;
+}
+
 export class VpnConfigRules {
   private static readonly BUNDLE_PATTERN: RegExp = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/;
   private static readonly IPV4_PATTERN: RegExp = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
@@ -232,6 +249,74 @@ export class VpnConfigRules {
       acceptIpv4: request.acceptIpv4,
       acceptIpv6: request.acceptIpv6,
       errors: errors
+    };
+  }
+
+  public static validateIpv6Alignment(acceptIpv6: boolean, singBoxConfigJson: string): TunParityResult {
+    const errors: Array<string> = [];
+    const warnings: Array<string> = [];
+    let parsed: TunConfigDocument | null = null;
+    try {
+      parsed = JSON.parse(singBoxConfigJson) as TunConfigDocument;
+    } catch (_err) {
+      return { valid: false, errors: ['ERR_IPV6_MISMATCH: invalid sing-box JSON'], warnings: [] };
+    }
+    const inbounds: Array<TunConfigInbound> = parsed !== null && Array.isArray(parsed.inbounds)
+      ? parsed.inbounds
+      : [];
+    let hasIpv6Address: boolean = false;
+    for (let i = 0; i < inbounds.length; i++) {
+      if (inbounds[i].type === 'tun' && Array.isArray(inbounds[i].address)) {
+        for (let j = 0; j < inbounds[i].address.length; j++) {
+          if (inbounds[i].address[j].indexOf(':') >= 0) {
+            hasIpv6Address = true;
+          }
+        }
+      }
+    }
+    if (acceptIpv6 && !hasIpv6Address) {
+      errors.push('ERR_IPV6_MISMATCH: OS VPN requested IPv6 dual-stack but sing-box tun-in has no IPv6 address.');
+    }
+    if (!acceptIpv6 && hasIpv6Address) {
+      errors.push('ERR_IPV6_MISMATCH: OS VPN is IPv4-only but sing-box tun-in unexpectedly includes an IPv6 address.');
+    }
+    return { valid: errors.length === 0, errors: errors, warnings: warnings };
+  }
+
+  public static validateMtuAlignment(vpnConfigMtu: number, singBoxConfigJson: string): TunParityResult {
+    const errors: Array<string> = [];
+    const warnings: Array<string> = [];
+    if (!Number.isInteger(vpnConfigMtu) || vpnConfigMtu < 576 || vpnConfigMtu > 1500) {
+      errors.push(`VpnConfig MTU=${vpnConfigMtu} out of [576, 1500]`);
+      return { valid: false, errors: errors, warnings: warnings };
+    }
+    let parsed: TunConfigDocument | null = null;
+    try {
+      parsed = JSON.parse(singBoxConfigJson) as TunConfigDocument;
+    } catch (_err) {
+      return { valid: false, errors: ['Invalid JSON syntax during MTU parity check'], warnings: [] };
+    }
+    const inbounds: Array<TunConfigInbound> | undefined = parsed.inbounds;
+    if (!Array.isArray(inbounds) || inbounds.length === 0) {
+      return { valid: false, errors: ['Missing tun inbound during MTU parity check'], warnings: [] };
+    }
+    let foundTun: boolean = false;
+    for (let i = 0; i < inbounds.length; i++) {
+      const entry: TunConfigInbound = inbounds[i];
+      if (entry.type === 'tun') {
+        foundTun = true;
+        if (entry.mtu !== vpnConfigMtu) {
+          errors.push(`MTU mismatch: VpnConfig mtu=${vpnConfigMtu} != sing-box tun mtu=${entry.mtu}`);
+        }
+      }
+    }
+    if (!foundTun) {
+      errors.push('No tun inbound found in sing-box config during MTU parity check');
+    }
+    return {
+      valid: errors.length === 0,
+      errors: errors,
+      warnings: warnings
     };
   }
 }

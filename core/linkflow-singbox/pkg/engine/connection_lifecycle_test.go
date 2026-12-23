@@ -486,7 +486,8 @@ func TestHalfCloseLingerReclaimsAbandonedButProtectsActiveUpload(t *testing.T) {
 
 func TestSoftResetPreservesHealthyConnectionsAndControllerPublishesLifecycleMetrics(t *testing.T) {
 	reg := NewConnectionRegistry(DefaultHalfCloseLinger)
-	backend := &mockLifecycleBackend{reg: reg}
+	var stream *simDuplexStream
+	backend := &mockLifecycleBackend{reg: reg, closeOutbounds: func() { stream.closeOutboundOnly() }}
 	ctrl := NewController(backend)
 
 	res := ctrl.Start(StartParams{
@@ -500,7 +501,7 @@ func TestSoftResetPreservesHealthyConnectionsAndControllerPublishesLifecycleMetr
 	// Establish initial physical network before opening live connections.
 	ctrl.NotifyNetworkChange("WIFI|wlan0|dns1", 100, true)
 
-	stream := startSimDuplexStream(reg)
+	stream = startSimDuplexStream(reg)
 	pkt := startSimPacketConn(reg)
 	flow := startSimTunFlow(reg, true)
 
@@ -538,7 +539,6 @@ func TestSoftResetPreservesHealthyConnectionsAndControllerPublishesLifecycleMetr
 	}
 
 	// Now Stop() must tear down all remaining connections cleanly.
-	stream.closeOutboundOnly()
 	stopRes := ctrl.Stop()
 	if !stopRes.OK {
 		t.Fatalf("stop failed: %+v", stopRes)
@@ -554,6 +554,8 @@ func TestSoftResetPreservesHealthyConnectionsAndControllerPublishesLifecycleMetr
 }
 
 type mockLifecycleBackend struct {
+	closeOutbounds func() // with Stop
+
 	reg     *ConnectionRegistry
 	rxBytes *atomic.Uint64
 	txBytes *atomic.Uint64
@@ -566,6 +568,8 @@ func (b *mockLifecycleBackend) Start(params StartParams) (Instance, error) {
 		b.reg.SetOnEntryClosed(params.OnConnectionClosed)
 	}
 	return &mockLifecycleInstance{
+		closeOutbounds: b.closeOutbounds,
+
 		reg:     b.reg,
 		rxBytes: b.rxBytes,
 		txBytes: b.txBytes,
@@ -573,13 +577,20 @@ func (b *mockLifecycleBackend) Start(params StartParams) (Instance, error) {
 }
 
 type mockLifecycleInstance struct {
+	closeOutbounds func()
+
 	reg     *ConnectionRegistry
 	rxBytes *atomic.Uint64
 	txBytes *atomic.Uint64
 }
 
 func (m *mockLifecycleInstance) Stop() error {
-	m.reg.CloseAll(CloseReasonCoreStop)
+	// As in backend_singbox.go: the reason first, then sing-box closes its outbound sockets, then the rest.
+	cutoff := m.reg.BeginSweep(CloseReasonCoreStop)
+	if m.closeOutbounds != nil {
+		m.closeOutbounds()
+	}
+	m.reg.CloseAllBefore(cutoff, CloseReasonCoreStop)
 	return nil
 }
 

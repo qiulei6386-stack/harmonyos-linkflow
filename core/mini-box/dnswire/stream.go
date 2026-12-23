@@ -243,7 +243,7 @@ func (s *Stream) read() {
 	for {
 		var size [2]byte
 		if _, err := io.ReadFull(s.conn, size[:]); err != nil {
-			s.end(true)
+			s.end(!errors.Is(err, net.ErrClosed)) // closed on this side: nothing the resolver did
 			return
 		}
 		n := int(be.Uint16(size[:]))
@@ -253,7 +253,7 @@ func (s *Stream) read() {
 		}
 		reply := make([]byte, n)
 		if _, err := io.ReadFull(s.conn, reply); err != nil {
-			s.end(true)
+			s.end(!errors.Is(err, net.ErrClosed))
 			return
 		}
 		s.mu.Lock()

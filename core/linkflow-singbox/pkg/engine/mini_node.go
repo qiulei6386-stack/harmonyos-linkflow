@@ -10,7 +10,7 @@ import (
 )
 
 // What a node needs beyond plain Trojan and VLESS REALITY: a server given by name, Shadowsocks, VMess, Hysteria2, TUIC
-// and AnyTLS, and for Trojan and VMess a browser's TLS client hello, an ALPN list or a WebSocket. Checks only; the
+// and AnyTLS, for Trojan, VMess and VLESS a browser's TLS client hello, an ALPN list or a WebSocket, and for VLESS gRPC. Checks only; the
 // protocols are sing-box's own clients (the mini_*_singbox.go files). Must match ProfileConfigManager.miniBoxNodeCompatible. A node outside these limits stays with sing-box.
 
 // miniServer is a node's server: a literal address, or a name that nodedial resolves for each network.
@@ -102,7 +102,7 @@ func (o miniVMessOptions) valid() bool {
 	if !o.Server.valid() || !miniVLESSUUID(o.UUID) || o.TLS != (o.ServerName != "") || o.TLS && !miniVLESSServerName(o.ServerName) {
 		return false
 	}
-	if !o.TLS && (o.ALPN != "" || o.Fingerprint != "") || !miniTLSFits(o.ALPN, o.Fingerprint, o.WS) {
+	if !o.TLS && (o.ALPN != "" || o.Fingerprint != "") || !miniTLSFits(o.ALPN, o.Fingerprint, o.WS, miniGRPC{}) {
 		return false
 	}
 	switch o.Security {
@@ -163,14 +163,25 @@ func miniLetters(s string, most int, others string) bool {
 	return len(s) > 0 && len(s) <= most && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"+others) == ""
 }
 
-// miniTLSFits checks what AnyTLS, Trojan and VMess may ask of TLS and of what runs inside it. A WebSocket needs
-// http/1.1, which is then offered alone: a document that also lists protocols contradicts itself.
-func miniTLSFits(alpn, fingerprint string, ws miniWebsocket) bool {
-	return (alpn == "" || miniALPN(alpn) && ws.Path == "") &&
+// miniTLSFits checks what AnyTLS, Trojan, VMess and VLESS may ask of TLS and of what runs inside it. A WebSocket needs
+// http/1.1 and gRPC h2, which is then offered alone: a document that also lists protocols contradicts itself.
+func miniTLSFits(alpn, fingerprint string, ws miniWebsocket, grpc miniGRPC) bool {
+	return (alpn == "" || miniALPN(alpn) && ws.Path == "" && !grpc.On) &&
 		(fingerprint == "" || slices.Contains(miniVLESSFingerprints, fingerprint)) && ws.valid()
 }
 
-// miniWebsocket carries a Trojan or VMess stream inside a WebSocket. An empty Path means none.
+// miniGRPC carries a VLESS stream inside a gRPC call.
+type miniGRPC struct {
+	On      bool   `json:"grpc"`
+	Service string `json:"grpc_service_name"` // may be empty, as sing-box and Xray take it
+}
+
+// valid: a name that needs no escaping. Servers disagree on how the others are written in the path.
+func (o miniGRPC) valid() bool {
+	return o.Service == "" || o.On && miniLetters(o.Service, 255, "._-")
+}
+
+// miniWebsocket carries a Trojan, VMess or VLESS stream inside a WebSocket. An empty Path means none.
 type miniWebsocket struct {
 	Path        string `json:"ws_path"`
 	Host        string `json:"ws_host"`              // the HTTP Host, when it is not the server itself
@@ -216,7 +227,7 @@ type miniTrojanOptions struct {
 
 func (o miniTrojanOptions) valid() bool {
 	return o.Server.valid() && miniVLESSServerName(o.ServerName) && o.Password != "" && strings.TrimSpace(o.Password) == o.Password &&
-		miniTLSFits(o.ALPN, o.Fingerprint, o.WS)
+		miniTLSFits(o.ALPN, o.Fingerprint, o.WS, miniGRPC{})
 }
 
 type miniAnyTLSOptions struct {
@@ -229,5 +240,5 @@ type miniAnyTLSOptions struct {
 
 func (o miniAnyTLSOptions) valid() bool {
 	return o.Server.valid() && miniVLESSServerName(o.ServerName) && o.Password != "" && strings.TrimSpace(o.Password) == o.Password &&
-		miniTLSFits(o.ALPN, o.Fingerprint, miniWebsocket{})
+		miniTLSFits(o.ALPN, o.Fingerprint, miniWebsocket{}, miniGRPC{})
 }

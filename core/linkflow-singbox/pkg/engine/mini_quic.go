@@ -18,10 +18,13 @@ import (
 //     do so every 10 seconds from the first flow until the network changes. Here it is every 15 seconds at most,
 //     and only while a flow is open: miniQUICLinger after the last one, the connection is closed.
 //   - A connection whose path died silently (the device slept, a NAT forgot the mapping, the server restarted)
-//     takes 30 seconds to time out, and every new flow would wait on it. A new flow that finds signs of this
-//     starts a new connection instead. Flows on the old one keep it, in case it was only slow.
+//     takes 30 seconds to time out, and every flow would wait on it. At the first signs of this new flows get a new
+//     connection, and so do the lookups under way. Other flows keep the old one, in case it was only slow or the
+//     network was away, until the node has answered on a new connection and the old one still gets no answer. If only
+//     such flows are waiting, a new connection is opened to find that out.
 //
-// Nothing here runs periodically. The one timer is the linger, armed when the last flow ends.
+// Nothing here runs periodically. The linger is armed when the last flow ends, and a connection's timer runs only while
+// an answer is due.
 const (
 	miniQUICKeepAlive = 15 * time.Second
 	miniQUICLinger    = 10 * time.Second // below miniQUICKeepAlive: an unused connection is never kept alive
@@ -42,11 +45,17 @@ type miniQUICPath struct {
 	remote atomic.Pointer[netip.AddrPort]
 	heard  atomic.Int64 // when the last packet arrived, in nanoseconds; 0 until the node answers
 	asked  atomic.Int64 // when the oldest packet that should have been answered left; 0 if none
+	gaveUp atomic.Int64 // when the path was given up as dead; 0 if it was not, or has answered since
+
+	// Set before the first packet, or left out.
+	overdue  *time.Timer // runs only while an answer is due, until dead is true
+	answered func()      // the node answered on a new socket
 }
 
 func (p *miniQUICPath) start(remote net.Addr) {
 	p.heard.Store(0)
-	p.asked.Store(0)
+	p.gaveUp.Store(0)
+	p.settle()
 	p.remote.Store(nil)
 	if remote != nil {
 		if a, err := netip.ParseAddrPort(remote.String()); err == nil {
@@ -55,14 +64,49 @@ func (p *miniQUICPath) start(remote net.Addr) {
 	}
 }
 
-func (p *miniQUICPath) received(now time.Time) {
-	p.heard.Store(now.UnixNano())
+// settle: no answer is due any more. The timer stops first: a packet that leaves right after asked is 0 starts it anew.
+func (p *miniQUICPath) settle() {
+	if p.asked.Load() == 0 {
+		return
+	}
+	if p.overdue != nil {
+		p.overdue.Stop()
+	}
 	p.asked.Store(0)
 }
 
+func (p *miniQUICPath) received(now time.Time) {
+	first := p.heard.Swap(now.UnixNano()) == 0
+	if p.gaveUp.Load() != 0 {
+		p.gaveUp.Store(0)
+	}
+	p.settle()
+	if first && p.answered != nil {
+		p.answered()
+	}
+}
+
+// unsure: something arrived on a path that was given up. It may be an answer, or word that the connection is unknown.
+func (p *miniQUICPath) unsure(now time.Time) {
+	p.heard.Store(now.UnixNano())
+	p.settle()
+}
+
 func (p *miniQUICPath) sent(now time.Time) {
-	if p.asked.Load() == 0 && now.UnixNano()-p.heard.Load() > int64(miniQUICAckDelay) {
-		p.asked.CompareAndSwap(0, now.UnixNano())
+	if p.asked.Load() != 0 {
+		return
+	}
+	heard := p.heard.Load()
+	if now.UnixNano()-heard > int64(miniQUICAckDelay) && p.asked.CompareAndSwap(0, now.UnixNano()) && heard != 0 && p.overdue != nil {
+		p.overdue.Reset(miniQUICMaxUnanswered + 10*time.Millisecond)
+	}
+}
+
+// lost: the server said that it does not know the connection. A packet that proves otherwise still counts.
+func (p *miniQUICPath) lost() {
+	p.asked.Store(1)
+	if p.overdue != nil {
+		p.overdue.Reset(0)
 	}
 }
 
@@ -72,6 +116,19 @@ func (p *miniQUICPath) dead(now time.Time) bool {
 	heard, asked := p.heard.Load(), p.asked.Load()
 	return heard != 0 && (now.UnixNano()-heard > int64(miniQUICMaxQuiet) ||
 		asked != 0 && now.UnixNano()-asked > int64(miniQUICMaxUnanswered))
+}
+
+// back reports whether a path that was given up works after all.
+func (p *miniQUICPath) back(now time.Time) bool {
+	return p.heard.Load() != 0 && p.gaveUp.Load() == 0 && !p.dead(now)
+}
+
+// silentSince reports whether the node has not surely answered here since it answered a new connection at that time.
+func (p *miniQUICPath) silentSince(answered int64) bool {
+	if gaveUp := p.gaveUp.Load(); gaveUp != 0 {
+		return answered > gaveUp
+	}
+	return answered > p.heard.Load()
 }
 
 // miniQUICClient is one library client: it opens its QUIC connection with the first flow and shares it.
@@ -86,8 +143,9 @@ type miniQUICClient struct {
 type miniQUICSession struct {
 	client  *miniQUICClient
 	path    miniQUICPath
-	flows   int  // guarded by the outbound's mu, like retired
+	flows   int  // guarded by the outbound's mu, like the next two
 	retired bool // takes no new flows, and closes with its last one
+	lookups map[*miniQUICFlow]struct{}
 	closing sync.Once
 }
 
@@ -99,12 +157,14 @@ type miniQUICOutbound struct {
 	dial   miniVLESSDialFunc
 	open   func(socket func(context.Context) (net.Conn, error), path *miniQUICPath) (*miniQUICClient, error)
 	failed func(host string, address netip.Addr) // tells the resolver of a named node; may be nil
+	lookup func(context.Context) bool            // whether a flow leads to a resolver; may be nil
 	now    func() time.Time
 
 	mu       sync.Mutex
 	closed   bool
 	current  *miniQUICSession
 	sessions map[*miniQUICSession]struct{} // current and retired
+	heard    int64                         // when the node last answered on a new connection
 	linger   *time.Timer
 }
 
@@ -125,10 +185,25 @@ func (o *miniQUICOutbound) acquire() (*miniQUICSession, error) {
 		o.linger = nil
 	}
 	if s := o.current; s != nil && s.path.dead(o.now()) {
-		o.retire(s)
+		o.giveUp(s)
+	}
+	if s := o.current; s == nil || s.path.heard.Load() == 0 {
+		// The network was only away: an old connection may be back while the new one still waits for a first answer.
+		for old := range o.sessions {
+			if old.retired && old.path.back(o.now()) {
+				if s != nil {
+					o.retire(s)
+				}
+				old.retired, o.current = false, old
+				break
+			}
+		}
 	}
 	if o.current == nil {
-		s := &miniQUICSession{}
+		s := &miniQUICSession{lookups: map[*miniQUICFlow]struct{}{}}
+		s.path.answered = o.answered
+		s.path.overdue = time.AfterFunc(time.Hour, func() { o.unanswered(s) })
+		s.path.overdue.Stop()
 		socket := func(ctx context.Context) (net.Conn, error) {
 			conn, err := o.dial(ctx, "udp", o.server.String())
 			if err != nil || conn == nil {
@@ -146,6 +221,57 @@ func (o *miniQUICOutbound) acquire() (*miniQUICSession, error) {
 	}
 	o.current.flows++
 	return o.current, nil
+}
+
+// giveUp runs with mu held. A resolver's connection is shared: without this, every lookup would go on waiting on the
+// dead session. The engine asks again by itself what was under way.
+func (o *miniQUICOutbound) giveUp(s *miniQUICSession) {
+	lookups := s.lookups
+	s.lookups = map[*miniQUICFlow]struct{}{}
+	for f := range lookups {
+		go f.Close()
+	}
+	s.path.gaveUp.Store(time.Now().UnixNano())
+	o.retire(s)
+}
+
+// answered: the node answered on a new connection. The old ones have to show again that they live.
+func (o *miniQUICOutbound) answered() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.heard = time.Now().UnixNano()
+	for s := range o.sessions {
+		if s.retired {
+			s.path.settle()
+		}
+	}
+}
+
+// unanswered: a connection has waited too long for an answer.
+func (o *miniQUICOutbound) unanswered(s *miniQUICSession) {
+	o.mu.Lock()
+	if _, open := o.sessions[s]; !open || !s.path.dead(o.now()) {
+		o.mu.Unlock()
+		return
+	}
+	waiting := s.flows > len(s.lookups)
+	if !s.retired {
+		o.giveUp(s)
+	}
+	if waiting && s.path.silentSince(o.heard) {
+		delete(o.sessions, s)
+		o.mu.Unlock()
+		s.close() // its applications learn that they have to ask again
+		return
+	}
+	s.path.settle() // the whole network may be away: its next packet asks again
+	o.mu.Unlock()
+	if waiting {
+		// A UDP flow opens the connection to the node, and nothing is sent on it.
+		if c, err := o.connect(context.Background(), "udp", o.server.String()); err == nil {
+			_ = c.Close()
+		}
+	}
 }
 
 // retire runs with mu held.
@@ -266,7 +392,23 @@ func (o *miniQUICOutbound) flow(ctx context.Context, s *miniQUICSession, network
 		if err != nil {
 			return nil, err
 		}
-		f := &miniQUICFlow{Conn: conn, release: func() { o.release(s) }}
+		f := &miniQUICFlow{Conn: conn}
+		f.release = func() { o.release(s) }
+		if o.lookup != nil && o.lookup(ctx) {
+			f.release = func() {
+				o.mu.Lock()
+				delete(s.lookups, f)
+				o.mu.Unlock()
+				o.release(s)
+			}
+			o.mu.Lock()
+			s.lookups[f] = struct{}{}
+			late := s.path.gaveUp.Load() != 0
+			o.mu.Unlock()
+			if late { // the session was given up since this flow got it
+				_ = f.Close()
+			}
+		}
 		// The request goes out with the first bytes; neither protocol can pass on a half-close by itself.
 		return &miniTailStream{miniVLESSStream: &miniVLESSStream{Conn: newMiniEarlyStream(f, nil), raw: f}}, nil
 	}
@@ -283,13 +425,23 @@ func (o *miniQUICOutbound) flow(ctx context.Context, s *miniQUICSession, network
 type miniQUICFlow struct {
 	net.Conn
 	once    sync.Once
+	closed  atomic.Bool
 	err     error
 	release func()
 }
 
 func (f *miniQUICFlow) Close() error {
-	f.once.Do(func() { f.err = f.Conn.Close(); f.release() })
+	f.once.Do(func() { f.closed.Store(true); f.err = f.Conn.Close(); f.release() })
 	return f.err
+}
+
+// The libraries report the end of the stream after Close, as if the other side had ended it.
+func (f *miniQUICFlow) Read(p []byte) (int, error) {
+	n, err := f.Conn.Read(p)
+	if err != nil && f.closed.Load() {
+		err = net.ErrClosed
+	}
+	return n, err
 }
 
 func (f *miniQUICFlow) ReadFrom(p []byte) (int, net.Addr, error) {

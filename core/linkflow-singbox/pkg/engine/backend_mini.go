@@ -21,6 +21,7 @@ import (
 
 	"linkflow.local/core/pkg/minitun"
 	minibox "linkflow.local/mini-box"
+	"linkflow.local/mini-box/directdns"
 	"linkflow.local/mini-box/nodedial"
 	"linkflow.local/mini-box/policy"
 	"linkflow.local/mini-box/trojan"
@@ -56,7 +57,7 @@ func miniProtect(_, _ string, raw syscall.RawConn) error {
 const miniLinked = true
 
 func miniConfig(spec miniSpec) minibox.Config {
-	cfg := minibox.Config{Default: policy.Proxy, ProxyDNS: spec.DNS, ProxyDNSTLS: true, IPv4Only: !spec.IPv6}
+	cfg := minibox.Config{Default: policy.Proxy, ProxyDNS: spec.DNS, ProxyDNSTLS: true, IPv4Only: !spec.IPv6, NetworkDNS: &networkResolvers}
 	if r := spec.Routing; r != nil {
 		// The plan carries the whole rule order, its private and LAN rules included
 		// (MiniBoxRoutingCompiler.ets); names it sends direct resolve through the direct resolver.
@@ -78,7 +79,7 @@ func miniConfig(spec miniSpec) minibox.Config {
 	}
 	if spec.LocalDNS.IsValid() {
 		cfg.DirectDNS = spec.LocalDNS
-		cfg.Rules = append(cfg.Rules, policy.Rule{Action: policy.Direct, Suffixes: []string{"local", "lan", "home.arpa", "localhost", "internal", "localdomain"}})
+		cfg.Rules = append(cfg.Rules, policy.Rule{Action: policy.Direct, Suffixes: directdns.LocalNames()})
 	}
 	return cfg
 }
@@ -92,6 +93,15 @@ func checkMiniSpec(spec miniSpec) error {
 		return minibox.ErrConfig
 	}
 	return nil
+}
+
+// miniNodeNames finds nodes given by name through resolver, with help from the network's own ones.
+func miniNodeNames(resolver netip.AddrPort, dial minibox.DialFunc) (*nodedial.Dialer, error) {
+	names, err := nodedial.New(resolver, dial)
+	if err == nil {
+		names.Help(&networkResolvers)
+	}
+	return names, err
 }
 
 func startMiniBackend(params StartParams, spec miniSpec) (Instance, error) {
@@ -110,7 +120,7 @@ func startMiniBackend(params StartParams, spec miniSpec) (Instance, error) {
 	// A node given by name is resolved through the direct resolver, on protected sockets, for each network.
 	links := &miniNodeLinks{dial: miniProtectedDial}
 	if spec.namesNode() {
-		if links.names, err = nodedial.New(spec.LocalDNS, miniProtectedDial); err != nil {
+		if links.names, err = miniNodeNames(spec.LocalDNS, miniProtectedDial); err != nil {
 			return nil, minibox.ErrConfig
 		}
 		links.dial = links.names.DialContext
@@ -134,11 +144,6 @@ func startMiniBackend(params StartParams, spec miniSpec) (Instance, error) {
 // namesNode reports whether any node of the document is given by name.
 func (s miniSpec) namesNode() bool {
 	return s.Host != "" || slices.ContainsFunc(s.Exits, func(x miniExit) bool { return x.Host != "" })
-}
-
-func (s miniSpec) primary() miniExit {
-	return miniExit{Protocol: s.Protocol, Host: s.Host, Endpoint: s.Endpoint, ServerName: s.ServerName,
-		Password: s.Password, VLESS: s.VLESS, Shadowsocks: s.Shadowsocks, VMess: s.VMess, Hysteria2: s.Hysteria2, TUIC: s.TUIC, AnyTLS: s.AnyTLS, Trojan: s.Trojan}
 }
 
 // miniNodeLinks is what the adapters of one instance keep between flows: the addresses of named nodes, the
@@ -181,15 +186,23 @@ func (l *miniNodeLinks) close() {
 }
 
 // miniProxyOutbound builds the primary node's adapter, on the protected dialer. VLESS uses sing-box's
-// REALITY client and sing-vmess's VLESS client (mini_vless_singbox.go). Nothing falls back to another
-// protocol, to plain TLS or to direct.
+// REALITY or TLS client and sing-vmess's VLESS client (mini_vless_singbox.go, mini_vless_tls_singbox.go). Nothing falls
+// back to another protocol, from REALITY to plain TLS or to direct.
 func miniProxyOutbound(spec miniSpec, roots *x509.CertPool) (minibox.DialFunc, error) {
 	return (&miniNodeLinks{dial: miniProtectedDial}).outbound(spec.primary(), roots)
 }
 
-// outbound builds the adapter of one node, the primary or another exit.
+// outbound builds the adapter of one node, the primary or another exit, with a watch on its TCP connections.
 func (l *miniNodeLinks) outbound(x miniExit, roots *x509.CertPool) (minibox.DialFunc, error) {
-	dial := l.dial
+	lines := newTCPLines(miniProtectedDial)
+	connect, err := l.adapter(x, lines.watch(l.dial), roots)
+	if err != nil || x.Protocol == "hysteria2" || x.Protocol == "tuic" {
+		return connect, err // over QUIC a node looks after its lookups itself
+	}
+	return lines.lookups(connect), nil
+}
+
+func (l *miniNodeLinks) adapter(x miniExit, dial minibox.DialFunc, roots *x509.CertPool) (minibox.DialFunc, error) {
 	switch x.Protocol {
 	case "", "trojan":
 		if x.Trojan != (miniTrojanOptions{}) {
@@ -200,6 +213,9 @@ func (l *miniNodeLinks) outbound(x miniExit, roots *x509.CertPool) (minibox.Dial
 		}
 		return trojan.NewWithRoots(x.Endpoint, x.ServerName, x.Password, dial, roots)
 	case "vless":
+		if x.VLESS.TLS {
+			return newMiniVLESSTLSOutbound(x.VLESS, dial, roots)
+		}
 		return newMiniVLESSOutbound(x.VLESS, dial)
 	case "shadowsocks":
 		return newMiniShadowsocksOutbound(x.Shadowsocks, dial)
@@ -216,6 +232,7 @@ func (l *miniNodeLinks) outbound(x miniExit, roots *x509.CertPool) (minibox.Dial
 		if err != nil {
 			return nil, err
 		}
+		q.lookup = minibox.IsLookup
 		if l.names != nil {
 			q.failed = l.names.Failed
 		}
@@ -639,7 +656,8 @@ func (m *miniInstance) emit(plane *miniPlane, packet []byte) error {
 	return nil
 }
 
-func (m *miniInstance) setTrafficWake(fn func()) { m.wake.set(fn) }
+func (m *miniInstance) setTrafficWake(fn func())   { m.wake.set(fn) }
+func (m *miniInstance) trafficMeter() *trafficWake { return &m.wake }
 
 func (m *miniInstance) Stats() RuntimeTrafficStats {
 	snapshot := m.registry.Snapshot()

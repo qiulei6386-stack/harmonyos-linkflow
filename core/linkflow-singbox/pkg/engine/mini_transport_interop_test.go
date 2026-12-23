@@ -28,30 +28,38 @@ import (
 
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/transport/trojan"
+	"github.com/sagernet/sing-box/transport/v2raygrpclite"
 	"github.com/sagernet/sing-box/transport/v2raywebsocket"
 	vmess "github.com/sagernet/sing-vmess"
+	"github.com/sagernet/sing-vmess/vless"
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+	"golang.org/x/net/http2"
 
 	minibox "linkflow.local/mini-box"
 )
 
-// Trojan and VMess with a browser's client hello, an ALPN list and a WebSocket, against the server halves of sing-box's
-// own libraries. Streams, datagrams and aborts of every variant run in mini_node_interop_test.go.
+// Trojan, VMess and VLESS with a browser's client hello, an ALPN list and a WebSocket, and VLESS with Vision and inside
+// gRPC, against the server halves of sing-box's own libraries. Streams, datagrams and aborts of every variant run in mini_node_interop_test.go.
 type transportVariant struct {
 	name, protocol    string
 	tls               bool
 	alpn, fingerprint string
 	ws                miniWebsocket
+	flow              string
+	grpc              miniGRPC
 }
+
+// whole: neither direction can end alone.
+func (v transportVariant) whole() bool { return v.ws.Path != "" || v.flow != "" }
 
 func transportVariants() []transportVariant {
 	plain := miniWebsocket{Path: "/a%20b/ws"}
 	early := miniWebsocket{Path: "/ws", Host: "front.example.test", EarlyData: 4096, EarlyHeader: "Sec-WebSocket-Protocol"}
 	var all []transportVariant
-	for _, protocol := range []string{"trojan", "vmess"} {
-		if protocol == "vmess" {
+	for _, protocol := range []string{"trojan", "vmess", "vless"} {
+		if protocol != "trojan" {
 			plain.Path = "/plain/ws" // one the library's server checks itself
 		}
 		list := []transportVariant{
@@ -68,6 +76,20 @@ func transportVariants() []transportVariant {
 		}
 		if protocol == "vmess" {
 			list = append(list, transportVariant{name: "ws", ws: plain}, transportVariant{name: "ws early", ws: early})
+		}
+		if protocol == "vless" {
+			list = append(list,
+				transportVariant{name: "tls", tls: true},
+				transportVariant{name: "grpc", tls: true, grpc: miniGRPC{On: true, Service: "synthetic.Service_1"}},
+				transportVariant{name: "grpc without a name", tls: true, grpc: miniGRPC{On: true}})
+			if miniRealityLinked {
+				list = append(list, transportVariant{name: "grpc chrome", tls: true, fingerprint: "chrome", grpc: miniGRPC{On: true, Service: "svc"}})
+			}
+			if miniVisionLinked {
+				list = append(list,
+					transportVariant{name: "vision", tls: true, flow: miniVisionFlow},
+					transportVariant{name: "vision chrome", tls: true, flow: miniVisionFlow, fingerprint: "chrome", alpn: "h2,http/1.1"})
+			}
 		}
 		for _, v := range list {
 			v.protocol = protocol
@@ -99,6 +121,12 @@ func startTransport(t *testing.T, v transportVariant) *transportSide {
 		s.serve = func(c net.Conn) { _ = server.NewConnection(context.Background(), c, M.Socksaddr{}, nil) }
 		return s
 	}
+	if v.protocol == "vless" {
+		server := vless.NewService[int](logger.NOP(), s.service)
+		server.UpdateUsers([]int{1}, []string{testVLESSUUID}, []string{v.flow})
+		s.serve = func(c net.Conn) { _ = server.NewConnection(context.Background(), c, M.Socksaddr{}, nil) }
+		return s
+	}
 	server := vmess.NewService[int](s.service)
 	if err := server.UpdateUsers([]int{1}, []string{testVLESSUUID}, []int{0}); err != nil {
 		t.Fatal(err)
@@ -116,7 +144,7 @@ func (s *transportSide) accept(v transportVariant) func(net.Conn) {
 		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) { s.hello.Store(h); return nil, nil }}
 	if v.ws.Path != "" {
 		config.NextProtos = []string{"http/1.1"}
-	} else if v.alpn != "" {
+	} else if v.alpn != "" || v.grpc.On {
 		config.NextProtos = []string{"h2"}
 	}
 	return func(c net.Conn) {
@@ -130,6 +158,10 @@ func (s *transportSide) accept(v transportVariant) func(net.Conn) {
 		}
 		if v.ws.Path != "" {
 			s.websocket(c, v.ws)
+			return
+		}
+		if v.grpc.On {
+			s.grpc(c, v.grpc)
 			return
 		}
 		s.serve(c)
@@ -160,10 +192,33 @@ func (s *transportSide) websocket(c net.Conn, o miniWebsocket) {
 	<-conn.gone
 }
 
+// grpc is sing-box's own server for one connection.
+func (s *transportSide) grpc(c net.Conn, o miniGRPC) {
+	node, err := v2raygrpclite.NewServer(context.Background(), logger.NOP(), option.V2RayGRPCOptions{ServiceName: o.Service}, nil, websocketHandler(s.serve))
+	if err != nil {
+		return
+	}
+	// Configured, the server has its own pools. The shared ones would mix the channels of tests that have their own clocks.
+	base, server := &http.Server{ErrorLog: log.New(io.Discard, "", 0)}, &http2.Server{}
+	if http2.ConfigureServer(base, server) != nil {
+		return
+	}
+	server.ServeConn(c, &http2.ServeConnOpts{BaseConfig: base,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.request.Store(r.Clone(context.Background()))
+			node.ServeHTTP(w, r)
+		})})
+}
+
 type websocketHandler func(net.Conn)
 
-func (h websocketHandler) NewConnectionEx(_ context.Context, c net.Conn, _, _ M.Socksaddr, _ N.CloseHandlerFunc) {
-	defer c.Close()
+func (h websocketHandler) NewConnectionEx(_ context.Context, c net.Conn, _, _ M.Socksaddr, done N.CloseHandlerFunc) {
+	defer func() {
+		_ = c.Close()
+		if done != nil {
+			done(nil)
+		}
+	}()
 	h(c)
 }
 
@@ -199,10 +254,11 @@ type transportClient struct {
 	password, uuid, name string
 	pool                 *x509.CertPool
 	ws                   miniWebsocket
+	grpc                 miniGRPC
 }
 
 func (s *transportSide) adapter(v transportVariant, edit func(*transportClient)) func(miniVLESSDialFunc) (minibox.DialFunc, error) {
-	k := transportClient{password: "synthetic password", uuid: testVLESSUUID, name: "tls.example.test", pool: s.pool, ws: v.ws}
+	k := transportClient{password: "synthetic password", uuid: testVLESSUUID, name: "tls.example.test", pool: s.pool, ws: v.ws, grpc: v.grpc}
 	if edit != nil {
 		edit(&k)
 	}
@@ -210,6 +266,10 @@ func (s *transportSide) adapter(v transportVariant, edit func(*transportClient))
 	return func(d miniVLESSDialFunc) (minibox.DialFunc, error) {
 		if v.protocol == "trojan" {
 			return newMiniTrojanOutbound(miniTrojanOptions{Server: node, ServerName: k.name, Password: k.password, ALPN: v.alpn, Fingerprint: v.fingerprint, WS: k.ws}, d, k.pool)
+		}
+		if v.protocol == "vless" {
+			return newMiniVLESSTLSOutbound(miniVLESSOptions{Host: node.Host, Endpoint: node.Endpoint, UUID: k.uuid, Flow: v.flow, ServerName: k.name,
+				TLS: true, ALPN: v.alpn, Fingerprint: v.fingerprint, WS: k.ws, GRPC: k.grpc}, d, k.pool)
 		}
 		o := miniVMessOptions{Server: node, UUID: k.uuid, Security: "auto", TLS: v.tls, ALPN: v.alpn, Fingerprint: v.fingerprint, WS: k.ws}
 		if v.tls {
@@ -223,7 +283,8 @@ func transportNode(t *testing.T, v transportVariant, edit func(*transportClient)
 	t.Helper()
 	s := startTransport(t, v)
 	f, dial := startNode(t, "node.example.test:443", s.accept(v), nil, s.service)
-	f.base, f.adapter, f.whole = dial, s.adapter(v, edit), v.ws.Path != ""
+	f.base, f.adapter, f.whole = dial, s.adapter(v, edit), v.whole()
+	f.framed = v.grpc.On
 	var err error
 	if f.dial, err = f.adapter(dial); err != nil {
 		t.Fatal(err)
@@ -257,9 +318,17 @@ func TestMiniTransportAsTheNodeSeesIt(t *testing.T) {
 				want := v.alpn
 				if v.ws.Path != "" {
 					want = "http/1.1"
+				} else if v.grpc.On {
+					want = "h2"
 				}
 				if got := strings.Join(h.SupportedProtos, ","); want != "" && got != want {
 					t.Errorf("ALPN %q, want %q", got, want)
+				}
+			}
+			if v.grpc.On {
+				r := s.request.Load()
+				if r.Method != http.MethodPost || r.Host != "tls.example.test:443" || r.RequestURI != "/"+v.grpc.Service+"/Tun" || r.Header.Get("Content-Type") != "application/grpc" {
+					t.Errorf("%s %q %q %v", r.Method, r.Host, r.RequestURI, r.Header)
 				}
 			}
 			if v.ws.Path == "" {
@@ -297,13 +366,19 @@ func TestMiniTransportFromTheDocument(t *testing.T) {
 		t.Run(v.protocol+" "+v.name, func(t *testing.T) {
 			f, s := transportNode(t, v, nil)
 			fields := `"protocol":"` + v.protocol + `","server":"node.example.test"`
-			if v.protocol == "trojan" {
+			switch v.protocol {
+			case "trojan":
 				fields += `,"password":"synthetic password"`
-			} else {
+			case "vmess":
 				fields += `,"uuid":"` + testVLESSUUID + `","security":"auto"`
+			case "vless":
+				fields += `,"uuid":"` + testVLESSUUID + `","flow":"` + v.flow + `"`
 			}
-			if v.protocol == "vmess" && v.tls {
+			if v.protocol != "trojan" && v.tls {
 				fields += `,"tls":true`
+			}
+			if v.grpc.On {
+				fields += `,"grpc":true,"grpc_service_name":"` + v.grpc.Service + `"`
 			}
 			if v.tls {
 				fields += `,"server_name":"tls.example.test"`
@@ -333,7 +408,7 @@ func TestMiniTransportFromTheDocument(t *testing.T) {
 				s.hello.Store(nil)
 				s.request.Store(nil)
 				echoOver(t, openFlow(t, f, "tcp", echoTarget), []byte("hello"))
-				if (s.hello.Load() != nil) != v.tls || (s.request.Load() != nil) != (v.ws.Path != "") {
+				if (s.hello.Load() != nil) != v.tls || (s.request.Load() != nil) != (v.ws.Path != "" || v.grpc.On) {
 					t.Error("the node was not reached the way the document says")
 				}
 			}
@@ -355,6 +430,9 @@ func TestMiniTransportRefusals(t *testing.T) {
 		}
 		if v.ws.Path != "" {
 			edits["path"] = func(k *transportClient) { k.ws.Path = "/elsewhere" }
+		}
+		if v.grpc.On {
+			edits["service"] = func(k *transportClient) { k.grpc.Service = "elsewhere" }
 		}
 		for what, edit := range edits {
 			t.Run(v.protocol+" "+v.name+" "+what, func(t *testing.T) {
@@ -431,7 +509,7 @@ func TestMiniTransportIsSilentWithoutTraffic(t *testing.T) {
 					t.Errorf("%d writes on a silent connection", sent)
 				}
 				echoOver(t, c, []byte("still there"))
-				if v.ws.Path != "" {
+				if v.whole() {
 					if err := c.(interface{ CloseWrite() error }).CloseWrite(); !errors.Is(err, errors.ErrUnsupported) {
 						t.Fatal(err)
 					}

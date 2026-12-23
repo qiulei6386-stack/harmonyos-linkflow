@@ -1,0 +1,5 @@
+suite,passed,failed,skipped
+arkts_node_with_midday_replay,1326,0,0
+engine_minitun,249,0,1
+engine_minitun_race,249,0,1
+mini_box_race,195,0,0

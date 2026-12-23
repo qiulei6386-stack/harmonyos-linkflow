@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"linkflow.local/mini-box/directdns"
 	"linkflow.local/mini-box/policy"
 )
 
@@ -50,6 +51,8 @@ type Config struct {
 	DirectDNS   netip.AddrPort
 	ProxyDNS    netip.AddrPort
 	ProxyDNSTLS bool
+	// Optional: the resolvers of the network itself, which help DirectDNS out (package directdns).
+	NetworkDNS *directdns.Resolvers
 	// Optional immutable platform trust anchors. Nil uses the OS trust store.
 	Roots    *x509.CertPool
 	IPv4Only bool
@@ -78,6 +81,7 @@ type Engine struct {
 	table                 *policy.Table
 	out                   Outbounds
 	directDNS, proxyDNS   netip.AddrPort
+	networkDNS            *directdns.Resolvers
 	proxyDNSTLS, ipv4Only bool
 	roots                 *x509.CertPool
 	limit                 int
@@ -160,7 +164,7 @@ func Open(c Config, out Outbounds) (*Engine, error) {
 	}
 	return &Engine{table: table, out: out, limit: c.MaxConnections, timeout: c.DialTimeout,
 		proxyDNSTLS: c.ProxyDNSTLS, ipv4Only: c.IPv4Only, roots: c.Roots,
-		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
+		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, networkDNS: c.NetworkDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
 		dnsEpoch: 1,
 		observe:  c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC, trackDNS: mayDirectIP(c) || len(exits) > 0, namedExits: len(exits) > 0,
 		transportIndependent: transportIndependent,

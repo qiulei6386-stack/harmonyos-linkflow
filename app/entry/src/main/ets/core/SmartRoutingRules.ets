@@ -151,13 +151,30 @@ export const SERVICE_GROUP_AI_SERVICES_ID: string = 'group_ai_services';
 export const SERVICE_GROUP_WORK_DEV_ID: string = 'group_work_dev';
 export const SERVICE_GROUP_COMMERCE_KNOWLEDGE_ID: string = 'group_commerce_knowledge';
 
+// Names of the local network, and those under which routers show their settings. They go directly, and the core asks the
+// network's own resolver for them first. The core has the same list (core/mini-box/directdns).
 export const BUILTIN_LAN_DOMAIN_SUFFIXES: Array<string> = [
   'local',
   'lan',
   'home.arpa',
   'localhost',
   'internal',
-  'localdomain'
+  'localdomain',
+  'tplogin.cn',
+  'melogin.cn',
+  'falogin.cn',
+  'miwifi.com',
+  'tendawifi.com',
+  'wifi.cmcc',
+  'tplinkwifi.net',
+  'tplinklogin.net',
+  'routerlogin.net',
+  'routerlogin.com',
+  'router.asus.com',
+  'asusrouter.com',
+  'homerouter.cpe',
+  'mywifiext.net',
+  'fritz.box'
 ];
 
 export const BUILTIN_CN_DOH_SUFFIXES: Array<string> = [

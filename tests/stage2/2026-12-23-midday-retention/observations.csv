@@ -1,0 +1,9 @@
+local_time,source,ui_process,vpn_process,vpn_route,vpn_tun,saved_connection,open_fd,rss_bytes,heap_alloc_bytes,active_connections,recovery_stage,auto_reconnect,notice_delay_ms
+2026-12-23 11:46:35,ext_snapshot,,,,,CONNECTED,53,100343808,3799320,6,IDLE,true,
+2026-12-23 11:49:14,system_kill,,,,,,,,,,,,
+2026-12-23 13:47:15,os,true,false,false,false,,,,,,,,
+2026-12-23 13:47:17,os,true,false,false,false,,,,,,,,
+2026-12-23 13:48:47,os,true,false,false,false,,,,,,,,
+2026-12-23 13:48:49,system_notice,,,,,,,,,,,,7175601
+2026-12-23 13:48:49,state_after_foreground,,,,,DISCONNECTED,,,,,,,
+2026-12-23 13:48:51,os,true,false,false,false,,,,,,,,

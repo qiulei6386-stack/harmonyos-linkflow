@@ -303,3 +303,52 @@ func TestSharedConnectionWhoseNodeIsDown(t *testing.T) {
 		_ = e.Close()
 	})
 }
+
+type endedConn struct {
+	net.Conn
+	err error
+}
+
+func (c endedConn) Read([]byte) (int, error) { return 0, c.err }
+
+// An outbound may close a connection to the resolver because it found the way to the node dead. That says nothing about
+// the resolver, so the lookup is asked again. Any other end during the handshake is an answer, and is not.
+func TestLookupWhoseConnectionTheOutboundGaveUp(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		dials int
+	}{{net.ErrClosed, 3}, {io.EOF, 1}, {errors.New("handshake refused"), 1}} {
+		synctest.Test(t, func(t *testing.T) {
+			dials, lookups := 0, 0
+			e, err := Open(Config{Default: policy.Proxy, ProxyDNS: netip.MustParseAddrPort("192.0.2.53:853"), ProxyDNSTLS: true},
+				Outbounds{Proxy: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					dials++
+					if IsLookup(ctx) {
+						lookups++
+					}
+					near, far := net.Pipe()
+					go func() { _, _ = io.Copy(io.Discard, far) }()
+					return endedConn{near, tc.err}, nil
+				}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			if _, err := e.ExchangeDNS(t.Context(), shareQuery("a.test")); err == nil {
+				t.Error("answered by nobody")
+			}
+			if dials != tc.dials || lookups != dials || time.Since(start) > time.Second {
+				t.Errorf("%v: %d connections, %d of them marked as lookups, in %v; want %d at once", tc.err, dials, lookups, time.Since(start), tc.dials)
+			}
+			c, err := e.DialFlow(t.Context(), "tcp", netip.MustParseAddrPort("192.0.2.53:853"), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lookups != tc.dials {
+				t.Error("an application's own connection was taken for a lookup")
+			}
+			_ = c.Close()
+			_ = e.Close()
+		})
+	}
+}

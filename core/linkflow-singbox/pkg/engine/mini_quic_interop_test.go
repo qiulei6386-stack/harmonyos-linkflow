@@ -360,6 +360,8 @@ type memoryNet struct {
 	clients map[string]*memorySocket
 	server  *memorySocket
 	cut     map[string]bool // by client address: what a NAT forgot, or a path that died
+	resets  bool            // the server restarted: it tells the cut clients that it does not know them
+	away    bool            // nothing gets through at all, for anybody
 	up      int             // datagrams from clients
 	next    int
 }
@@ -416,6 +418,8 @@ func (n *memoryNet) taken() (up, sockets int) {
 func (n *memoryNet) carry(p []byte, from *memorySocket, to net.Addr) {
 	n.mu.Lock()
 	var target *memorySocket
+	var reset []byte
+	away := n.away
 	if from == n.server {
 		if target = n.clients[to.String()]; n.cut[to.String()] {
 			target = nil
@@ -423,6 +427,11 @@ func (n *memoryNet) carry(p []byte, from *memorySocket, to net.Addr) {
 	} else {
 		if n.up++; !n.cut[from.local.String()] {
 			target = n.server
+		} else if n.resets && len(p) > 42 {
+			target = from
+			reset = append(make([]byte, 26), "of this session."...) // RFC 9000, section 10.3
+			_, _ = rand.Read(reset[:26])
+			reset[0] = reset[0]&0x7f | 0x40
 		}
 	}
 	n.mu.Unlock()
@@ -430,6 +439,12 @@ func (n *memoryNet) carry(p []byte, from *memorySocket, to net.Addr) {
 		return
 	}
 	d := memoryDatagram{bytes.Clone(p), from.local}
+	if reset != nil {
+		d = memoryDatagram{reset, n.server.local}
+	}
+	if away {
+		return
+	}
 	time.AfterFunc(20*time.Millisecond, func() {
 		select {
 		case target.in <- d:
@@ -599,11 +614,11 @@ func TestMiniQUICLeavesADeadPath(t *testing.T) {
 				if _, sockets := wire.taken(); sockets != 2 {
 					t.Errorf("%d connections", sockets)
 				}
-				// The old flow ends when QUIC gives the old connection up, and takes that connection with it.
+				// The old flow ends once the node has answered on the new connection and not on the old one.
 				if _, err := old.Read(make([]byte, 1)); err == nil {
 					t.Error("the old flow survived a dead path")
 				}
-				if took := time.Since(start); took > 40*time.Second {
+				if took := time.Since(start); took > 10*time.Second {
 					t.Errorf("the old flow hung for %v", took)
 				}
 				old.Close()
@@ -614,6 +629,37 @@ func TestMiniQUICLeavesADeadPath(t *testing.T) {
 				if left != 1 {
 					t.Errorf("%d connections kept", left)
 				}
+			})
+		})
+	}
+}
+
+// A restarted server may answer every packet of a connection it no longer knows. That is no sign of life, and there is no
+// need to wait for one.
+func TestMiniQUICServerThatForgot(t *testing.T) {
+	for _, config := range timedConfigs() {
+		t.Run(config.name, func(t *testing.T) {
+			quicBubble(t, config, 0, func(t *testing.T, n *quicNode, wire *memoryNet) {
+				old := n.flowTo(t, "tcp", echoTarget)
+				n.echo(t, old, "hello")
+				time.Sleep(5 * time.Second)
+				wire.cutAll()
+				wire.mu.Lock()
+				wire.resets = true
+				wire.mu.Unlock()
+				if _, err := old.Write([]byte("a request to a server that does not know the connection")); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Second)
+				start := time.Now()
+				n.echo(t, n.flowTo(t, "tcp", echoTarget), "first request")
+				if took := time.Since(start); took > time.Second {
+					t.Errorf("the first request after the restart took %v", took)
+				}
+				if _, sockets := wire.taken(); sockets != 2 {
+					t.Errorf("%d connections", sockets)
+				}
+				_ = old.Close()
 			})
 		})
 	}

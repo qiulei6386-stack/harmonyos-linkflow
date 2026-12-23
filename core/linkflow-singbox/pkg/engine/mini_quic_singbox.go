@@ -17,10 +17,8 @@ import (
 	"github.com/sagernet/sing-quic/hysteria"
 	"github.com/sagernet/sing-quic/hysteria2"
 	"github.com/sagernet/sing-quic/tuic"
-	"github.com/sagernet/sing/common/bufio"
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
-	N "github.com/sagernet/sing/common/network"
 	aTLS "github.com/sagernet/sing/common/tls"
 
 	minibox "linkflow.local/mini-box"
@@ -103,8 +101,7 @@ func miniQUICLibrary(c interface {
 	}
 }
 
-// miniQUICSocket opens the node's protected UDP socket for the library and watches its packets. The library
-// finds the socket under the counters and keeps its fast paths.
+// miniQUICSocket opens the node's protected UDP socket for the library and watches its packets.
 type miniQUICSocket struct {
 	open func(context.Context) (net.Conn, error)
 	path *miniQUICPath
@@ -115,8 +112,7 @@ func (s *miniQUICSocket) DialContext(ctx context.Context, _ string, _ M.Socksadd
 	if err != nil {
 		return nil, err
 	}
-	return bufio.NewCounterConn(conn, []N.CountFunc{func(int64) { s.path.received(time.Now()) }},
-		[]N.CountFunc{func(int64) { s.path.sent(time.Now()) }}), nil
+	return watchQUIC(conn, s.path), nil
 }
 
 func (s *miniQUICSocket) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {

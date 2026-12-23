@@ -36,6 +36,7 @@ func (p *pumpInstance) setTrafficWake(fn func()) {
 	p.mu.Unlock()
 	p.wake.set(fn)
 }
+func (p *pumpInstance) trafficMeter() *trafficWake { return &p.wake }
 func (p *pumpInstance) move(n int) {
 	for ; n > 0; n -= 1400 {
 		p.mu.Lock()
@@ -185,7 +186,9 @@ func TestPowerSaveTransferQuietBudget(t *testing.T) {
 				check(PowerModePowerSave, 32, 30, 1, 0)
 				c.UpdatePowerMode(PowerModeScreenOffActive + suffix)
 				p.move(trafficWakeBytes)
-				time.Sleep(21 * time.Second)
+				time.Sleep(15 * time.Second)
+				p.move(trafficWakeBytes) // still going when the first sample is taken
+				time.Sleep(6 * time.Second)
 				check(PowerModeScreenOffActive, 32, 30, 1, 0)
 				// The second sample sees only a keepalive on the still open flow.
 				p.move(156)

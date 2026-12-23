@@ -20,7 +20,6 @@ import (
 	"github.com/sagernet/gvisor/pkg/tcpip/stack"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
-	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
 	tun "github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/bufio"
@@ -64,15 +63,7 @@ func (b *singBoxBackend) Start(params StartParams) (Instance, error) {
 
 	ctx := context.Background()
 	ctx = filemanager.WithDefault(ctx, workDir, cacheDir, os.Getuid(), os.Getgid())
-	ctx = box.Context(
-		ctx,
-		include.InboundRegistry(),
-		include.OutboundRegistry(),
-		include.EndpointRegistry(),
-		include.DNSTransportRegistry(),
-		include.ServiceRegistry(),
-		include.CertificateProviderRegistry(),
-	)
+	ctx = singBoxContext(ctx)
 	ctx = service.ContextWith[adapter.PlatformInterface](ctx, plat)
 
 	parsedOptions, err := json.UnmarshalExtendedContext[option.Options](ctx, []byte(params.ConfigJSON))
@@ -95,13 +86,7 @@ func (b *singBoxBackend) Start(params StartParams) (Instance, error) {
 	connManager := service.FromContext[adapter.ConnectionManager](ctx)
 	plat.dnsRouter = dnsRouter
 
-	tracker := newLinkflowTrafficTracker()
-	if params.OnConnectionClosed != nil && tracker.registry != nil {
-		tracker.registry.SetOnEntryClosed(params.OnConnectionClosed)
-	}
-	if router := boxInstance.Router(); router != nil {
-		router.AppendTracker(tracker)
-	}
+	tracker := trackSingBox(ctx, boxInstance, parsedOptions.Outbounds, params.OnConnectionClosed)
 
 	if err := boxInstance.Start(); err != nil {
 		cutoff := tracker.BeginSweep(CloseReasonCoreStop)
@@ -117,6 +102,9 @@ func (b *singBoxBackend) Start(params StartParams) (Instance, error) {
 		return nil, E.Cause(err, "start sing-box instance")
 	}
 
+	if plat.vpnFile != nil {
+		plat.vpnFile.wake.onUse(tracker.sleep.used)
+	}
 	return &singBoxInstance{
 		box:         boxInstance,
 		dnsRouter:   dnsRouter,
@@ -148,6 +136,7 @@ func (s *singBoxInstance) Stop() error {
 		s.dnsRouter = nil
 		s.connManager = nil
 		s.mu.Unlock()
+		s.setAsleep(false)
 
 		// 1. Pre-mark live inbound connections as CloseReasonCoreStop BEFORE cm.CloseAll()
 		//    so outbound-triggered unwinds attribute to core_stop rather than normal,
@@ -188,6 +177,9 @@ func (s *singBoxInstance) ApplyNetworkUpdate(update NetworkUpdate) (bool, bool, 
 		return false, false, nil
 	}
 
+	if tr != nil && tr.sleep != nil && !update.SoftResetOnly {
+		tr.sleep.networkChanged()
+	}
 	// Always clear stale DNS entries and idle outbound pool sockets first.
 	if d != nil {
 		d.ClearCache()
@@ -274,6 +266,19 @@ func (s *singBoxInstance) setTrafficWake(fn func()) {
 	}
 }
 
+func (s *singBoxInstance) setAsleep(asleep bool) {
+	if s.tracker != nil && s.tracker.sleep != nil {
+		s.tracker.sleep.set(asleep)
+	}
+}
+
+func (s *singBoxInstance) trafficMeter() *trafficWake {
+	if s.platform == nil || s.platform.vpnFile == nil {
+		return nil
+	}
+	return &s.platform.vpnFile.wake
+}
+
 func (s *singBoxInstance) Stats() RuntimeTrafficStats {
 	s.mu.Lock()
 	p := s.platform
@@ -338,6 +343,13 @@ type linkflowTrafficTracker struct {
 	txBytes  atomic.Int64
 	rxBytes  atomic.Int64
 	registry *ConnectionRegistry
+	sleep    *singBoxSleep
+}
+
+func (t *linkflowTrafficTracker) routed(exit adapter.Outbound) {
+	if t.sleep != nil {
+		t.sleep.routed(exit)
+	}
 }
 
 func newLinkflowTrafficTracker() *linkflowTrafficTracker {
@@ -396,7 +408,8 @@ func (t *linkflowTrafficTracker) Snapshot() (uint64, uint64, ConnectionLifecycle
 	return uint64(tx), uint64(rx), lc
 }
 
-func (t *linkflowTrafficTracker) RoutedConnection(_ context.Context, conn net.Conn, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
+func (t *linkflowTrafficTracker) RoutedConnection(_ context.Context, conn net.Conn, _ adapter.InboundContext, _ adapter.Rule, exit adapter.Outbound) net.Conn {
+	t.routed(exit)
 	txCounter := &atomic.Int64{}
 	rxCounter := &atomic.Int64{}
 	tracked := &trackedExtendedConn{
@@ -413,7 +426,8 @@ func (t *linkflowTrafficTracker) RoutedConnection(_ context.Context, conn net.Co
 	return bufio.NewInt64CounterConn(tracked, []*atomic.Int64{&t.txBytes, txCounter}, []*atomic.Int64{&t.rxBytes, rxCounter})
 }
 
-func (t *linkflowTrafficTracker) RoutedPacketConnection(_ context.Context, conn N.PacketConn, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
+func (t *linkflowTrafficTracker) RoutedPacketConnection(_ context.Context, conn N.PacketConn, _ adapter.InboundContext, _ adapter.Rule, exit adapter.Outbound) N.PacketConn {
+	t.routed(exit)
 	txCounter := &atomic.Int64{}
 	rxCounter := &atomic.Int64{}
 	wrapped := bufio.NewInt64CounterPacketConn(conn, []*atomic.Int64{&t.txBytes, txCounter}, nil, []*atomic.Int64{&t.rxBytes, rxCounter}, nil)
@@ -428,7 +442,8 @@ func (t *linkflowTrafficTracker) RoutedPacketConnection(_ context.Context, conn 
 	return tracked
 }
 
-func (t *linkflowTrafficTracker) RoutedFlow(_ context.Context, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) tun.FlowTracker {
+func (t *linkflowTrafficTracker) RoutedFlow(_ context.Context, _ adapter.InboundContext, _ adapter.Rule, exit adapter.Outbound) tun.FlowTracker {
+	t.routed(exit)
 	txCounter := &atomic.Int64{}
 	rxCounter := &atomic.Int64{}
 	entry := t.registry.RegisterWithCounters(ConnKindFlow, txCounter, rxCounter, nil)
