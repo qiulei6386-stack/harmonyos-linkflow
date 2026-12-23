@@ -100,7 +100,7 @@ func TestCacheTimeIsReadWhereItIsUsed(t *testing.T) {
 func TestCacheHitAtFullCapacityIsAllOrNone(t *testing.T) {
 	e, _ := guardedEngine(t, guardConfig())
 	now := time.Now()
-	fillGuard(&e.routes, maxProxiedAddrs-1, now.Add(time.Hour))
+	fillGuard(e.routes, maxProxiedAddrs-1, now.Add(time.Hour))
 	a, b := netip.MustParseAddr("203.0.113.7"), netip.MustParseAddr("203.0.113.8")
 	gen := e.Stats().Generation
 	hit := cachedAnswer{reply: routeReply(0, routeRecord(1, 600, a.AsSlice()), routeRecord(1, 600, b.AsSlice())),

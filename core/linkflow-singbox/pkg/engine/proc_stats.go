@@ -1,6 +1,9 @@
 package engine
 
 import (
+	"bufio"
+	"bytes"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -138,33 +141,57 @@ func classifyRegularFileTarget(target string, b *FdBreakdown) {
 	b.RegularOther++
 }
 
-func parseProcNetTableInodes(content string, inodeCol int, kind string, out map[string]string) {
-	lines := strings.Split(content, "\n")
-	for i := 1; i < len(lines); i++ {
-		fields := strings.Fields(lines[i])
-		if len(fields) <= inodeCol {
-			continue
-		}
-		inode := fields[inodeCol]
-		if inode == "" || inode == "0" {
-			continue
-		}
-		if _, exists := out[inode]; !exists {
-			out[inode] = kind
+var socketTables = [...]struct {
+	file   string
+	column int
+	kind   string
+}{
+	{"tcp", 9, "tcp"}, {"tcp6", 9, "tcp"}, {"udp", 9, "udp"}, {"udp6", 9, "udp"},
+	{"unix", 6, "unix"}, {"netlink", 9, "netlink"},
+}
+
+// A live sample only needs the sockets referenced by our own FDs. Never build
+// a map of every socket on the device or retain the surrounding procfs text.
+// remaining < 0 is the unfiltered mode used by ParseProcNetSocketInodes.
+func scanSocketTable(r io.Reader, buf []byte, col int, kind string, out map[string]string, remaining int) int {
+	s := bufio.NewScanner(r)
+	s.Buffer(buf, bufio.MaxScanTokenSize)
+	if !s.Scan() { // header
+		return remaining
+	}
+	for remaining != 0 && s.Scan() {
+		i := 0
+		for field := range bytes.FieldsSeq(s.Bytes()) {
+			if i < col {
+				i++
+				continue
+			}
+			if len(field) == 1 && field[0] == '0' {
+				break
+			}
+			seen, wanted := out[string(field)]
+			if seen == "" && (remaining < 0 || wanted) {
+				out[string(field)] = kind
+				if remaining > 0 {
+					remaining--
+				}
+			}
+			break
 		}
 	}
+	// Partially available tables are best effort. Unresolved sockets remain Other.
+	return remaining
 }
 
 // ParseProcNetSocketInodes builds a transient in-memory map from socket inode string
 // to protocol family ("tcp", "udp", "unix", "netlink"). The map is never serialized.
 func ParseProcNetSocketInodes(tcp4, tcp6, udp4, udp6, unixSock, netlink string) map[string]string {
 	out := make(map[string]string, 64)
-	parseProcNetTableInodes(tcp4, 9, "tcp", out)
-	parseProcNetTableInodes(tcp6, 9, "tcp", out)
-	parseProcNetTableInodes(udp4, 9, "udp", out)
-	parseProcNetTableInodes(udp6, 9, "udp", out)
-	parseProcNetTableInodes(unixSock, 6, "unix", out)
-	parseProcNetTableInodes(netlink, 9, "netlink", out)
+	buf := make([]byte, 4096)
+	for i, text := range [...]string{tcp4, tcp6, udp4, udp6, unixSock, netlink} {
+		table := socketTables[i]
+		scanSocketTable(strings.NewReader(text), buf, table.column, table.kind, out, -1)
+	}
 	return out
 }
 
@@ -210,14 +237,6 @@ func ClassifyProcFdTargets(targets []string, socketKinds map[string]string) FdBr
 	return b
 }
 
-func readProcTextBestEffort(path string) string {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	return string(raw)
-}
-
 // CollectFdBreakdown inspects /proc/self/fd (and best-effort /proc/net/* socket tables)
 // to produce sanitized per-category FD counts. If /proc/self/fd is unreadable, Total=-1.
 func CollectFdBreakdown() FdBreakdown {
@@ -226,40 +245,54 @@ func CollectFdBreakdown() FdBreakdown {
 		return FdBreakdown{Total: -1}
 	}
 	targets := make([]string, 0, len(entries))
-	hasSocket := false
+	socketKinds := make(map[string]string)
 	for _, e := range entries {
 		link, err := os.Readlink("/proc/self/fd/" + e.Name())
 		if err != nil {
 			targets = append(targets, "")
 			continue
 		}
-		if strings.HasPrefix(link, "socket:[") {
-			hasSocket = true
+		if strings.HasPrefix(link, "socket:[") && strings.HasSuffix(link, "]") {
+			socketKinds[link[len("socket:["):len(link)-1]] = ""
 		}
 		targets = append(targets, link)
 	}
-	var socketKinds map[string]string
-	if hasSocket {
-		socketKinds = ParseProcNetSocketInodes(
-			readProcTextBestEffort("/proc/net/tcp"),
-			readProcTextBestEffort("/proc/net/tcp6"),
-			readProcTextBestEffort("/proc/net/udp"),
-			readProcTextBestEffort("/proc/net/udp6"),
-			readProcTextBestEffort("/proc/net/unix"),
-			readProcTextBestEffort("/proc/net/netlink"),
-		)
+	if remaining := len(socketKinds); remaining > 0 {
+		buf := make([]byte, 4096)
+		for _, table := range socketTables {
+			f, err := os.Open("/proc/net/" + table.file)
+			if err != nil {
+				continue
+			}
+			remaining = scanSocketTable(f, buf, table.column, table.kind, socketKinds, remaining)
+			_ = f.Close()
+			if remaining == 0 {
+				break
+			}
+		}
 	}
 	return ClassifyProcFdTargets(targets, socketKinds)
 }
 
-// ParseProcStatusVmRss parses the VmRSS line (in kB) from /proc/self/status and returns bytes.
-func ParseProcStatusVmRss(content string) uint64 {
-	lines := strings.Split(content, "\n")
-	for _, line := range lines {
-		if !strings.HasPrefix(line, "VmRSS:") {
+// ProcessMemory tells what the resident memory of the process consists of, from one read of /proc/self/status. The system
+// can drop file pages at any time and read them again. Anonymous ones are the process's own: they cost memory until it
+// gives them back or they are compressed (swap).
+type ProcessMemory struct {
+	AnonBytes   uint64 `json:"anonBytes"`
+	FileBytes   uint64 `json:"fileBytes"`
+	SharedBytes uint64 `json:"sharedBytes"`
+	SwapBytes   uint64 `json:"swapBytes"`
+	PeakBytes   uint64 `json:"peakBytes"` // the most that was ever resident
+}
+
+// procStatusBytes returns the value of one line (in kB) of /proc/self/status in bytes, or 0.
+func procStatusBytes(content, name string) uint64 {
+	for line := range strings.Lines(content) {
+		value, ok := strings.CutPrefix(line, name)
+		if !ok {
 			continue
 		}
-		fields := strings.Fields(line[len("VmRSS:"):])
+		fields := strings.Fields(value)
 		if len(fields) == 0 {
 			return 0
 		}
@@ -272,11 +305,25 @@ func ParseProcStatusVmRss(content string) uint64 {
 	return 0
 }
 
-// ReadProcessRssBytes returns the current process resident set size in bytes, or 0 if unavailable.
-func ReadProcessRssBytes() uint64 {
+// ParseProcStatusVmRss parses the VmRSS line (in kB) from /proc/self/status and returns bytes.
+func ParseProcStatusVmRss(content string) uint64 { return procStatusBytes(content, "VmRSS:") }
+
+func parseProcessMemory(status string) ProcessMemory {
+	return ProcessMemory{
+		AnonBytes:   procStatusBytes(status, "RssAnon:"),
+		FileBytes:   procStatusBytes(status, "RssFile:"),
+		SharedBytes: procStatusBytes(status, "RssShmem:"),
+		SwapBytes:   procStatusBytes(status, "VmSwap:"),
+		PeakBytes:   procStatusBytes(status, "VmHWM:"),
+	}
+}
+
+// ReadProcessMemory returns the resident set size of this process in bytes and what it consists of, or zeros if unavailable.
+func ReadProcessMemory() (rss uint64, memory ProcessMemory) {
 	raw, err := os.ReadFile("/proc/self/status")
 	if err != nil {
-		return 0
+		return 0, ProcessMemory{}
 	}
-	return ParseProcStatusVmRss(string(raw))
+	status := string(raw)
+	return ParseProcStatusVmRss(status), parseProcessMemory(status)
 }

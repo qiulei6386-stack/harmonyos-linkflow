@@ -53,6 +53,9 @@ type Config struct {
 	ProxyDNSTLS bool
 	// Optional: the resolvers of the network itself, which help DirectDNS out (package directdns).
 	NetworkDNS *directdns.Resolvers
+	// Optional: what the engine this one takes the place of had learned. Only for the same rules and exits, and once that
+	// engine is closed. Nil starts with nothing.
+	Addresses *Addresses
 	// Optional immutable platform trust anchors. Nil uses the OS trust store.
 	Roots    *x509.CertPool
 	IPv4Only bool
@@ -94,7 +97,7 @@ type Engine struct {
 	network               string
 	state                 Stats
 	sent, received        atomic.Uint64
-	routes                addrRoutes
+	routes                *addrRoutes
 	trackDNS              bool
 	namedExits            bool
 	observe               func(Decision)
@@ -162,7 +165,10 @@ func Open(c Config, out Outbounds) (*Engine, error) {
 			break
 		}
 	}
-	return &Engine{table: table, out: out, limit: c.MaxConnections, timeout: c.DialTimeout,
+	if c.Addresses == nil {
+		c.Addresses = new(Addresses)
+	}
+	return &Engine{table: table, out: out, routes: c.Addresses.next(), limit: c.MaxConnections, timeout: c.DialTimeout,
 		proxyDNSTLS: c.ProxyDNSTLS, ipv4Only: c.IPv4Only, roots: c.Roots,
 		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, networkDNS: c.NetworkDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
 		dnsEpoch: 1,

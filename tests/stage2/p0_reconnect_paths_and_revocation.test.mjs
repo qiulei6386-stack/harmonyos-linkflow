@@ -129,6 +129,7 @@ before(async () => {
       'launchConfirmedRebuildIfStillValid',
       'launchConfirmedRebuildInternal',
       'reconcileIntoStateMachine',
+      'recordVpnLoss',
       'currentRuleSource',
       'resolveSessionRuleSource',
       'startStage2SessionInternal'
@@ -141,6 +142,7 @@ before(async () => {
       SplitTunnelMode: ProbeModels.SplitTunnelMode,
       Stage1ProbePhase: ProbeModels.Stage1ProbePhase,
       SystemVpnActiveCheck: ProbeModels.SystemVpnActiveCheck,
+      VpnDestroyResult: ProbeModels.VpnDestroyResult,
       RebuildGateCoordinator: RebuildGateMod.RebuildGateCoordinator,
       CONNECT_WATCHDOG_TIMEOUT_MS: 45000,
       ProfileConfigManager: { isProfileConfigured: () => true }

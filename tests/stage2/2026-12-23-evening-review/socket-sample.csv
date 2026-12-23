@@ -1,0 +1,7 @@
+revision,synthetic_rows,run,ns_per_op,bytes_per_op,allocations_per_op
+claude,4096,1,626175,1508172,4143
+claude,4096,2,574221,1508161,4143
+claude,4096,3,574476,1508156,4143
+review,4096,1,437563,4136,4
+review,4096,2,419969,4136,4
+review,4096,3,429547,4136,4

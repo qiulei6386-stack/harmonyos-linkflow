@@ -202,6 +202,29 @@ type addrRoutes struct {
 	shared map[netip.Addr]sharedAddr
 }
 
+// Addresses is what an engine learned of the addresses it gave out, for the engine that takes its place. The zero value is
+// ready for use.
+type Addresses struct{ routes addrRoutes }
+
+// next hands the memory to a new engine, which counts its network generations from the beginning. The guards stay for
+// their time, as over a change of network; that two exits share an address now has to be seen again.
+func (a *Addresses) next() *addrRoutes {
+	r := &a.routes
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	clear(r.shared)
+	for _, leases := range r.exits {
+		for i := range leases {
+			leases[i].live, leases[i].generation = time.Time{}, 0
+		}
+	}
+	for ip, answer := range r.primary {
+		answer.generation = 0
+		r.primary[ip] = answer
+	}
+	return r
+}
+
 // sharedAddr: until when two exits' answers both held an address, seen on which network generation.
 type sharedAddr struct {
 	until      time.Time
@@ -435,7 +458,7 @@ func (r *addrRoutes) proxied(a netip.Addr, now time.Time) bool {
 	return kept
 }
 
-// collectAnswerAddrs stores one lifetime per distinct IN A or AAAA address.
+// collectAnswerAddrs stores one lifetime per distinct address of the IN A, AAAA, HTTPS and SVCB records.
 // The caller owns the small scratch map so typical answers need no heap allocation.
 func collectAnswerAddrs(m []byte, addrs map[netip.Addr]uint32) {
 	if len(m) < 12 || m[2]&0x80 == 0 || m[3]&0x0f != 0 {
@@ -467,9 +490,44 @@ func collectAnswerAddrs(m []byte, addrs map[netip.Addr]uint32) {
 			a, _ := netip.AddrFromSlice(m[off : off+size])
 			a = a.Unmap()
 			addrs[a] = max(life, addrs[a])
+		} else if class == 1 && (typ == 64 || typ == 65) {
+			collectServiceAddrs(m[off:off+size], life, addrs)
 		}
 		off += size
 	}
+}
+
+// collectServiceAddrs is collectAnswerAddrs for the data of one HTTPS or SVCB record: a client may connect to the
+// addresses in its ipv4hint and ipv6hint before it has the address records (RFC 9460, 7.3).
+func collectServiceAddrs(r []byte, life uint32, addrs map[netip.Addr]uint32) {
+	off := skipName(r, 2) // behind the priority
+	for off >= 0 && off+4 <= len(r) {
+		key, size := int(r[off])<<8|int(r[off+1]), int(r[off+2])<<8|int(r[off+3])
+		off += 4
+		if off+size > len(r) {
+			return
+		}
+		value, width := r[off:off+size], 4
+		off += size
+		switch key {
+		case 4:
+		case 6:
+			width = 16
+		default:
+			continue
+		}
+		for ; len(value) >= width; value = value[width:] {
+			a, _ := netip.AddrFromSlice(value[:width])
+			a = a.Unmap()
+			addrs[a] = max(life, addrs[a])
+		}
+	}
+}
+
+// asksForService tells whether a query is for an HTTPS or SVCB record.
+func asksForService(query []byte) bool {
+	off := skipName(query, 12)
+	return off >= 0 && off+2 <= len(query) && query[off] == 0 && (query[off+1] == 64 || query[off+1] == 65)
 }
 
 // skipName returns the offset after the name at off, or -1. A compression pointer ends a name.

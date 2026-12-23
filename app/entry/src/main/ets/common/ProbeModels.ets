@@ -204,6 +204,35 @@ export interface ConnectionLifecycleSnapshot {
   staleReclaimed: number;
 }
 
+/**
+ * accepted: the core took the request. It can still find a running transfer, or nothing to give back.
+ * refused: not now. too_soon: right after an earlier one. in_use: the screen is on, or returning memory is switched off.
+ * not_ready: no core runs at this moment.
+ */
+export type MemoryWarningOutcome = 'accepted' | 'refused' | 'too_soon' | 'in_use' | 'not_ready';
+
+/** What the system's low-memory warnings to this VPN process led to. Counts, times and fixed words only. */
+export interface MemoryWarningRecord {
+  count: number;
+  criticalCount: number;
+  acceptedCount: number;
+  lastAtMs: number;
+  lastCritical: boolean;
+  lastOutcome: MemoryWarningOutcome;
+  /** How often the core had returned memory before the last accepted warning. More than that in a later sample: it did. */
+  releasesBefore: number;
+}
+
+/** What the resident memory of the VPN process consists of. The system can drop file pages at any time; anonymous ones are its own. */
+export interface ProcessMemorySnapshot {
+  anonBytes: number;
+  fileBytes: number;
+  sharedBytes: number;
+  swapBytes: number;
+  /** The most that was ever resident since the process began. */
+  peakBytes: number;
+}
+
 export interface ExtensionCoreMetrics {
   sessionId: number;
   toolchainPatchId?: string;
@@ -230,6 +259,7 @@ export interface ExtensionCoreMetrics {
   heapAllocBytes: number;
   heapSysBytes: number;
   processRssBytes?: number;
+  processMemory?: ProcessMemorySnapshot;
   numGoroutine: number;
   numGc: number;
   numForcedGc?: number;
@@ -257,6 +287,7 @@ export interface ExtensionCoreMetrics {
   lastInterfaceCount?: number;
   offlineDialAborts?: number;
   lastErrorCode?: string;
+  memoryWarnings?: MemoryWarningRecord;
   sampledAtMs: number;
 }
 

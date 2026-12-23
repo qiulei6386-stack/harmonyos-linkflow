@@ -72,7 +72,7 @@ ArkTS 核心管理层 (ets/core/，严格禁止 @kit.ArkUI 与 Record<>)
    - 7 阶段连接核验（未连接 / 正在建立连接 / 核心已就绪 / 正在验证 / 真实连接可用 / 空闲无流量 / 已确认断流）与 `protectProcessNet()` 旁路防误判（非默认路由、分流绕过本应用或 TUN 双向增量为 0 的 HTTP 200 一律降级为 `CHANNEL_BYPASSED`）。
 4. **P1 独立 6 场景低功耗策略与 Go 内存/GC 调优**：
    - 严格区分 **UI 隐藏但屏幕亮屏**（`BACKGROUND_ACTIVE`：停 UI 刷新，保持 `normal` 完整基准内存与全速转发）与 **屏幕熄屏有业务**（`SCREEN_OFF_ACTIVE_TRAFFIC`：保护吞吐，不激进缩内存）及 **熄屏完全空闲**（`SCREEN_OFF_IDLE`：降档 `28 MiB / GOGC 25`、日志刷盘延长至 30s、停止装饰通知与可选探测）；
-   - Go 侧分离 `baseMemLimitMB` 与运行时 `memLimitMB`，支持 `normal -> screen_off -> normal` 与 `normal -> power_save -> normal` 完整恢复原始基准；移除冗余的 `runtime.GC()` 连续调用，仅在降档跃迁时按需执行 `debug.FreeOSMemory()`，并暴露 `:nofree` A/B 开关与 `ProcessRssBytes` / `NumForcedGC` / `GcPauseTotalNs` / `GcCpuFraction` / `ForcedFreeOsCount` 供真机 DevEco Profiler Energy 实测定参。
+   - Go 侧分离 `baseMemLimitMB` 与运行时 `memLimitMB`，支持 `normal -> screen_off -> normal` 与 `normal -> power_save -> normal` 完整恢复原始基准；仅在降档跃迁时归还内存。归还时先 `runtime.GC()` 再 `debug.FreeOSMemory()`：缓冲池的内容要经过两次回收才会释放，只回收一次会留下约 5 MiB（见 `tests/stage2/2026-12-23-midday-followup/`）。进入熄屏传输档时不归还，留到传输结束，并暴露 `:nofree` A/B 开关与 `ProcessRssBytes` / `NumForcedGC` / `GcPauseTotalNs` / `GcCpuFraction` / `ForcedFreeOsCount` 供真机 DevEco Profiler Energy 实测定参。
 5. **P1 后台唤醒、磁盘 I/O 与系统功耗诊断**：
    - `ProbeBridge` 将日志写盘由全量读写重写升级为有上限缓冲 + `O(1)` `OpenMode.APPEND` 批量追加与字节偏移增量读取，快照写盘按语义签名去重跳过无变化写入；
    - `EntryAbility` 捕获 `LaunchParam.lastExitReason/lastExitDetailInfo` 与 `HiAppEvent`（`APP_KILLED`/`RESOURCE_OVERLIMIT`/`CPU_USAGE_HIGH`/`BATTERY_USAGE`），严格白名单脱敏并分别记录 `occurredAtMs` 与 `receivedAtMs`，避免下次启动才送达的历史 `APP_KILLED` 被误判为新会话断流。

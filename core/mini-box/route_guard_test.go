@@ -136,7 +136,7 @@ func TestRouteGuardCapacity(t *testing.T) {
 	ctx := context.Background()
 	a, b := netip.MustParseAddr("203.0.113.7"), netip.MustParseAddr("203.0.113.8")
 	e, d := guardedEngine(t, guardConfig(), routeRecord(1, 1200, a.AsSlice()), routeRecord(1, 600, b.AsSlice()))
-	fillGuard(&e.routes, maxProxiedAddrs-1, time.Now().Add(time.Hour))
+	fillGuard(e.routes, maxProxiedAddrs-1, time.Now().Add(time.Hour))
 	p, err := e.ExchangeDNS(ctx, testQuery())
 	if err == nil || p != nil {
 		_, _ = e.DialFlow(ctx, "tcp", netip.AddrPortFrom(b, 443), "")

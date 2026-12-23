@@ -686,6 +686,12 @@ export interface LocalizedStringsBundle {
   homeVpnAlreadyActive: string;
   /** The system VPN service reported an internal error (2200003); the code alone proves no cause. */
   homeVpnSystemError: string;
+  /** The VPN ended and this app did not end it. `{time}` is when, or the last sign of life. */
+  homeVpnLossUnknown: string;
+  homeVpnLossLowMemory: string;
+  homeVpnLossSystem: string;
+  homeVpnLossCrash: string;
+  homeVpnLossOutside: string;
 }
 
 const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
@@ -1295,7 +1301,12 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   clashGroupsPendingReconnectNote: '策略组选择已保存，重新连接后将按新策略路由。',
   clashGroupsDedicatedPriorityNote: '已配置的应用专用节点仍保持最高优先级，不被主策略组覆盖。',
   homeVpnAlreadyActive: '系统中已有 VPN 在运行，可能是上次的连接还没被系统释放，也可能是其他 VPN 应用。LinkFlow 没有关闭它。请稍后重试，或先断开那个 VPN。',
-  homeVpnSystemError: '系统 VPN 服务报告内部错误（2200003），仅凭这个错误无法判断原因。请稍后重新连接，反复出现时可导出诊断信息。'
+  homeVpnSystemError: '系统 VPN 服务报告内部错误（2200003），仅凭这个错误无法判断原因。请稍后重新连接，反复出现时可导出诊断信息。',
+  homeVpnLossUnknown: 'VPN 已经停止，最后一次正常记录是 {time}，系统暂时没有说明原因。点「重新连接」即可恢复。',
+  homeVpnLossLowMemory: '系统因内存不足，在 {time} 结束了后台 VPN。点「重新连接」即可恢复。',
+  homeVpnLossSystem: '系统在 {time} 结束了后台 VPN。点「重新连接」即可恢复。',
+  homeVpnLossCrash: '后台 VPN 在 {time} 异常退出。点「重新连接」即可恢复，反复出现时可导出诊断信息。',
+  homeVpnLossOutside: 'VPN 在 {time} 被关闭，不是 LinkFlow 关的，可能是系统设置或其他 VPN 应用。LinkFlow 不会自动重连，需要时点「重新连接」。'
 };
 
 const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
@@ -1905,7 +1916,12 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   clashGroupsPendingReconnectNote: '策略組選擇已儲存，重新連線後將依新策略路由。',
   clashGroupsDedicatedPriorityNote: '已設定的應用專用節點仍保持最高優先順序，不被主策略組覆蓋。',
   homeVpnAlreadyActive: '系統中已有 VPN 在執行，可能是上次的連線還沒被系統釋放，也可能是其他 VPN 應用程式。LinkFlow 沒有關閉它。請稍後重試，或先中斷那個 VPN。',
-  homeVpnSystemError: '系統 VPN 服務回報內部錯誤（2200003），僅憑這個錯誤無法判斷原因。請稍後重新連線，反覆出現時可匯出診斷資訊。'
+  homeVpnSystemError: '系統 VPN 服務回報內部錯誤（2200003），僅憑這個錯誤無法判斷原因。請稍後重新連線，反覆出現時可匯出診斷資訊。',
+  homeVpnLossUnknown: 'VPN 已經停止，最後一次正常記錄是 {time}，系統暫時沒有說明原因。點「重新連線」即可恢復。',
+  homeVpnLossLowMemory: '系統因記憶體不足，在 {time} 結束了背景 VPN。點「重新連線」即可恢復。',
+  homeVpnLossSystem: '系統在 {time} 結束了背景 VPN。點「重新連線」即可恢復。',
+  homeVpnLossCrash: '背景 VPN 在 {time} 異常結束。點「重新連線」即可恢復，反覆出現時可匯出診斷資訊。',
+  homeVpnLossOutside: 'VPN 在 {time} 被關閉，不是 LinkFlow 關的，可能是系統設定或其他 VPN 應用程式。LinkFlow 不會自動重連，需要時點「重新連線」。'
 };
 
 const EN_BUNDLE: LocalizedStringsBundle = {
@@ -2515,7 +2531,12 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   clashGroupsPendingReconnectNote: 'Proxy group selection saved; reconnect to apply.',
   clashGroupsDedicatedPriorityNote: 'Per-app dedicated node bindings always keep priority over the primary Clash group.',
   homeVpnAlreadyActive: 'A VPN is already active on this device. It may be an earlier LinkFlow connection the system has not released yet, or another VPN app. LinkFlow did not close it. Try again shortly, or disconnect that VPN first.',
-  homeVpnSystemError: 'The system VPN service reported an internal error (2200003). This code alone does not show the cause. Try connecting again; if it keeps happening, export diagnostics.'
+  homeVpnSystemError: 'The system VPN service reported an internal error (2200003). This code alone does not show the cause. Try connecting again; if it keeps happening, export diagnostics.',
+  homeVpnLossUnknown: 'The VPN has stopped. It last reported at {time}, and the system has not said why yet. Tap Reconnect to restore it.',
+  homeVpnLossLowMemory: 'The system ended the background VPN at {time} because memory was low. Tap Reconnect to restore it.',
+  homeVpnLossSystem: 'The system ended the background VPN at {time}. Tap Reconnect to restore it.',
+  homeVpnLossCrash: 'The background VPN stopped unexpectedly at {time}. Tap Reconnect to restore it; if it keeps happening, export diagnostics.',
+  homeVpnLossOutside: 'The VPN was turned off at {time}, not by LinkFlow. System settings or another VPN app may have done it. LinkFlow will not reconnect by itself; tap Reconnect when you want it back.'
 };
 
 export class LocaleManager {

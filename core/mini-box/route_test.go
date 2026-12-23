@@ -168,6 +168,13 @@ func zoneReply(head []byte, name string, qtype uint16) []byte {
 	reply[2], reply[3] = 0x81, 0x80 // response, recursion desired and available, NOERROR
 	reply[10], reply[11] = 0, 0     // the query's OPT record is not echoed
 	count := 0
+	if qtype == 65 {
+		if record := serviceRecord(routeZone[name]); len(routeZone[name]) != 0 {
+			reply = append(reply, 0xc0, 12, 0, 65, 0, 1, 0, 0, 0, 30, 0, byte(len(record)))
+			reply = append(reply, record...)
+			count++
+		}
+	}
 	for _, a := range routeZone[name] {
 		if (qtype != 1 && qtype != 28) || (qtype == 1) != a.Is4() {
 			continue
@@ -179,6 +186,26 @@ func zoneReply(head []byte, name string, qtype uint16) []byte {
 	}
 	binary.BigEndian.PutUint16(reply[6:], uint16(count))
 	return reply
+}
+
+// serviceRecord is the data of an HTTPS record that names HTTP/2 and the addresses: "1 . alpn=h2 ipv4hint=... ipv6hint=...".
+func serviceRecord(addrs []netip.Addr) []byte {
+	r := []byte{0, 1, 0, 0, 1, 0, 3, 2, 'h', '2'}
+	var four, six []byte
+	for _, a := range addrs {
+		if a.Is4() {
+			four = append(four, a.AsSlice()...)
+		} else {
+			six = append(six, a.AsSlice()...)
+		}
+	}
+	if len(four) != 0 {
+		r = append(append(r, 0, 4, 0, byte(len(four))), four...)
+	}
+	if len(six) != 0 {
+		r = append(append(r, 0, 6, 0, byte(len(six))), six...)
+	}
+	return r
 }
 
 func dnsQuery(name string, qtype uint16) []byte {

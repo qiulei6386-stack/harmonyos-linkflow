@@ -410,6 +410,10 @@ func (p *tcpPhone) inUse(t *testing.T) (standing, waiting, idle net.Conn) {
 func TestLostTCPConnectionIsFound(t *testing.T) {
 	eachTCPNode(t, func(t *testing.T, k tcpKind, p *tcpPhone) {
 		standing, waiting, idle := p.inUse(t)
+		// The one that listens was heard last. So it is asked as one that may be lost too, not as the oldest.
+		_, _ = idle.Write([]byte("idle again"))
+		comes(t, idle, "idle again", 5*time.Second)
+		time.Sleep(300 * time.Millisecond)
 		before := p.count()
 		p.forget(t)
 		var all sync.WaitGroup

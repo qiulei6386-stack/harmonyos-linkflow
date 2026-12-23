@@ -27,7 +27,7 @@ const sleepSuspended = miniQUICMaxQuiet
 // singBoxSleep keeps sing-box quiet while the phone is locked and its traffic has stopped.
 //
 // sing-box keeps the connection to its resolver and the QUIC session of a Hysteria2 or TUIC node for good, whether or not
-// anything uses them. The session sends a packet every ten seconds, all night, and the radio never rests. The resolver's
+// anything uses them. The session sends a packet every few seconds, all night, and the radio never rests. The resolver's
 // connection runs through the node, so the session even counts as used. A group that tests its nodes goes on testing.
 //
 // Asleep, connections nobody uses are closed, once and again after each spell of traffic; the next request opens what it

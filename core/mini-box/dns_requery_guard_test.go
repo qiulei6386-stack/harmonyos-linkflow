@@ -175,15 +175,15 @@ func TestRequeryKeepsLimitedSpaceForNecessaryRoutes(t *testing.T) {
 			answer := []netip.Addr{other}
 			switch mode {
 			case "saturated":
-				fillGuard(&e.routes, maxProxiedAddrs, time.Now().Add(time.Hour))
+				fillGuard(e.routes, maxProxiedAddrs, time.Now().Add(time.Hour))
 			case "must_keep":
-				fillGuard(&e.routes, maxProxiedAddrs, time.Now().Add(time.Hour))
+				fillGuard(e.routes, maxProxiedAddrs, time.Now().Add(time.Hour))
 				answer = []netip.Addr{shared}
 			case "mixed_protected":
-				fillGuard(&e.routes, maxProxiedAddrs-1, time.Now().Add(time.Hour))
+				fillGuard(e.routes, maxProxiedAddrs-1, time.Now().Add(time.Hour))
 				answer = append(answer, shared)
 			case "refresh":
-				fillGuard(&e.routes, maxProxiedAddrs-1, time.Now().Add(time.Hour))
+				fillGuard(e.routes, maxProxiedAddrs-1, time.Now().Add(time.Hour))
 				answer = []netip.Addr{shared}
 			}
 			r.respond = func(_ string, q []byte) []byte { return domesticReply(q, 0, answer...) }

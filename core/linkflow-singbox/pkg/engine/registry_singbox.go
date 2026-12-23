@@ -15,7 +15,6 @@ import (
 	"github.com/sagernet/sing-box/dns/transport/local"
 	"github.com/sagernet/sing-box/protocol/direct"
 	"github.com/sagernet/sing-box/protocol/group"
-	"github.com/sagernet/sing-box/protocol/tun"
 )
 
 // singBoxContext tells sing-box which types a document may name: exactly those ProfileConfigManager writes, and the
@@ -27,7 +26,7 @@ import (
 // type the App writes, and TestAppDocumentsOpen opens them all.
 func singBoxContext(ctx context.Context) context.Context {
 	in := inbound.NewRegistry()
-	tun.RegisterInbound(in)
+	registerTunnel(in)
 
 	out := outbound.NewRegistry()
 	direct.RegisterOutbound(out)
@@ -41,5 +40,5 @@ func singBoxContext(ctx context.Context) context.Context {
 	registerResolvers(resolvers)      // TLS and HTTPS
 	local.RegisterTransport(resolvers)
 
-	return box.Context(ctx, in, out, endpoint.NewRegistry(), resolvers, sbservice.NewRegistry(), certificate.NewRegistry())
+	return followDNS(box.Context(ctx, in, out, endpoint.NewRegistry(), resolvers, sbservice.NewRegistry(), certificate.NewRegistry()))
 }

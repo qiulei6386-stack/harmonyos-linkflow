@@ -52,6 +52,41 @@ func TestAnswerAddrs(t *testing.T) {
 			t.Errorf("%s: %v", name, got)
 		}
 	}
+	// The record of a service names addresses among its parameters: 1 cdn. alpn=h2 port=443 ipv4hint=... ipv6hint=...
+	service := []byte{0, 1, 3, 'c', 'd', 'n', 0, 0, 1, 0, 3, 2, 'h', '2', 0, 3, 0, 2, 1, 187,
+		0, 4, 0, 8, 203, 0, 113, 99, 203, 0, 113, 98, 0, 6, 0, 16}
+	service = append(service, netip.MustParseAddr("2001:db8:cc00::77").AsSlice()...)
+	for _, typ := range []uint16{64, 65} {
+		got = answerAddrs(routeReply(0, routeRecord(typ, 90, service), a))
+		if len(got) != 3 || got[netip.MustParseAddr("203.0.113.98")] != 90 || got[netip.MustParseAddr("203.0.113.99")] != 120 || got[netip.MustParseAddr("2001:db8:cc00::77")] != 90 {
+			t.Fatalf("type %d: %v", typ, got)
+		}
+	}
+	other := routeRecord(65, 90, service)
+	other[5] = 3
+	if got := answerAddrs(routeReply(0, other)); len(got) != 0 {
+		t.Fatalf("a service of another class: %v", got)
+	}
+	// A tunnel for IPv4 only has no request to the IPv6 ones: they would only fill the table.
+	for ipv4Only, want := range map[bool]int{true: 2, false: 3} {
+		records := make(map[netip.Addr]uint32)
+		(&Engine{ipv4Only: ipv4Only}).keptAddresses(routeReply(0, routeRecord(65, 90, service)), true, "", records, nil)
+		if len(records) != want {
+			t.Fatalf("IPv4 only %v: kept %v", ipv4Only, records)
+		}
+	}
+	for size := range service {
+		for _, damage := range []byte{0, 1, 0xff} {
+			broken := append([]byte{}, service[:size]...)
+			if size > 0 {
+				broken[size-1] = damage
+			}
+			answerAddrs(routeReply(0, routeRecord(65, 90, broken))) // does not panic
+		}
+	}
+	if got := answerAddrs(routeReply(0, routeRecord(65, 90, []byte{0, 0, 3, 'c', 'd', 'n', 0}))); len(got) != 0 {
+		t.Fatalf("an alias: %v", got)
+	}
 	// A record cut short keeps what came before it, nothing after.
 	cut := routeReply(0, a, aaaa)
 	if got := answerAddrs(cut[:len(cut)-3]); len(got) != 1 {

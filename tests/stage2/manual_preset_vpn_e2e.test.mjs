@@ -900,7 +900,7 @@ describe('Simple smart switch across storage, rule compilation, VPN descriptor a
       syncOrReadStateForUi:()=>({state:ConnectionState.CONNECTED}), getTelemetrySnapshot:()=>({latestCoreMetrics:null}),
       getLayeredEvidence:()=>({singBoxCore:{running:true},healthAssessment:{}}), getLatestTrafficRate:()=>({}),
       getNotificationStatus:()=>({}), isReattachVerificationPending:()=>false, isReattachVerificationTimedOut:()=>false,
-      getReattachVerificationNote:()=>'', isPhysicalNetworkAvailable:()=>true, isManuallyStoppedOrRevoked:()=>false,
+      getReattachVerificationNote:()=>'', getVpnLoss:()=>null, isPhysicalNetworkAvailable:()=>true, isManuallyStoppedOrRevoked:()=>false,
       getActiveSessionProfileId:()=>makeSampleProfile().profileId,
       activeScopeTracker:tracker, getStateSnapshot:()=>({state:ConnectionState.CONNECTED}),
       getActiveSessionDnsPolicy:makeDefaultDnsPolicy, getActiveSessionMtu:()=>1400,

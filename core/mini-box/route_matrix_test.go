@@ -30,7 +30,7 @@ func TestRouteGuardSharedCapacity(t *testing.T) {
 		peers <- b
 		return a, nil
 	}})
-	fillGuard(&e.routes, maxProxiedAddrs-1, time.Now().Add(time.Hour))
+	fillGuard(e.routes, maxProxiedAddrs-1, time.Now().Add(time.Hour))
 	run := func(wantErr bool) {
 		var pending [count]<-chan batchResult
 		for i := range pending {

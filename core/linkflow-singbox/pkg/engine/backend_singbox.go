@@ -70,6 +70,7 @@ func (b *singBoxBackend) Start(params StartParams) (Instance, error) {
 	if err != nil {
 		return nil, E.Cause(err, "decode sing-box config")
 	}
+	plat.follow(parsedOptions, params)
 
 	boxInstance, err := box.New(box.Options{
 		Options: parsedOptions,
@@ -595,6 +596,10 @@ type ohosPlatformAdapter struct {
 	myTunName      string
 	vpnFile        *harmonyVPNFile
 	myTunAddress   []netip.Addr
+	ipv4Only       bool           // the tunnel carries no IPv6; these are set before the core is made
+	names          *addressNames  // nil unless the document's rules go by name
+	answers        *answerSources // provenance of cached answers, local to this core
+	resolver       netip.AddrPort // of the tunnel, over TLS
 	ownerDiag      *OwnerUidDiagTracker
 }
 
@@ -606,6 +611,17 @@ func newOhosPlatformAdapter(tunFd int, initialBearer string, initialIface string
 		onTunFatal:    onTunFatal,
 		// Default OFF: API 23+ getConnectOwnerUid lookup is strictly diagnostic and never blocks forwarding.
 		ownerDiag: NewOwnerUidDiagTracker(DefaultOwnerUidDiagConfig(), nil),
+	}
+}
+
+// follow takes from the document what the resolvers and the inbound have to know.
+func (p *ohosPlatformAdapter) follow(options option.Options, params StartParams) {
+	p.ipv4Only, p.resolver = carriesIPv4Only(options), tunnelResolverOf(options)
+	if options.DNS != nil && options.DNS.ReverseMapping {
+		p.names = namesFor[addressNames](params.Names, params.ConfigJSON)
+		p.answers = p.names.newSources()
+	} else if params.Names != nil {
+		*params.Names = keptNames{}
 	}
 }
 

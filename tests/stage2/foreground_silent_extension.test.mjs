@@ -13,9 +13,10 @@ const models = moduleUrl(compile(read('common/ProbeModels')));
 const sanitize = moduleUrl(compile(read('common/Sanitizer')));
 const load = file => import(moduleUrl(compile(read(file))
   .replace(/from ['"](?:\.\.\/common|\.)\/ProbeModels['"]/g, 'from "' + models + '"')
-  .replace(/from ['"]\.\.\/common\/Sanitizer['"]/g, 'from "' + sanitize + '"')));
+  .replace(/from ['"]\.\.?\/(?:common\/)?Sanitizer['"]/g, 'from "' + sanitize + '"')));
 const M = await import(models);
 const { VpnStateReconciler } = await load('common/VpnStateReconciler');
+const { SystemDiagnosticsParser } = await load('common/SystemDiagnosticsParser');
 const { ReattachVerificationCoordinator } = await load('core/ReattachVerificationCoordinator');
 const { ConnectionStateMachine } = await load('core/ConnectionStateMachine');
 const { ReconnectPolicy } = await load('core/ReconnectPolicy');
@@ -26,14 +27,14 @@ function controllerClass() {
   const methods = [
     'syncStateFromRuntime', 'maybeRequestMetricsSync', 'beginForegroundReverificationIfStale',
     'armBoundedReattachVerifierIfNeeded', 'performBoundedReattachRecheck', 'handleReattachVerifyTimeout',
-    'reconcileIntoStateMachine', 'onVisibilityChanged', 'absorbSystemMarkers'
+    'reconcileIntoStateMachine', 'recordVpnLoss', 'onVisibilityChanged', 'absorbSystemMarkers'
   ].map(name => {
     const i = src.findIndex(line => /^  (private|public) /.test(line) && line.includes(' ' + name + '('));
     const end = src.indexOf('  }', i);
     assert.ok(i >= 0 && end > i, name);
     return src.slice(i, end + 1).join('\n');
   }).join('\n');
-  const deps = { ...M, VpnStateReconciler };
+  const deps = { ...M, VpnStateReconciler, SystemDiagnosticsParser };
   return Function(...Object.keys(deps), compile('class Controller {\n' + methods + '\n}') + '\nreturn Controller;')(...Object.values(deps));
 }
 const Controller = controllerClass();

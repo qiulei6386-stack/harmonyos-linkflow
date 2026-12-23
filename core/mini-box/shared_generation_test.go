@@ -74,3 +74,21 @@ func TestSharedIgnoresEarlierPrimaryAnswers(t *testing.T) {
 		t.Fatalf("exit=%q kept=%t shared=%t", exit, kept, shared)
 	}
 }
+
+// And for what the primary node had answered in the engine before, whose numbers start again in this one.
+func TestSharedIgnoresPrimaryAnswersOfTheEngineBefore(t *testing.T) {
+	ip := netip.MustParseAddr("198.51.100.7")
+	start := time.Unix(1800000000, 0)
+	var a Addresses
+	a.next().rememberPrimaryLocked([]primaryAnswer{{ip, 3600}}, start, start, 1)
+	r := a.next()
+	late := start.Add(900 * time.Second)
+	r.storeExitNotingLocked(map[netip.Addr]uint32{ip: 600}, "b", late, late, 1)
+	if exit, kept, shared := r.addressExit(ip, late.Add(time.Second), 1); exit != "b" || !kept || shared {
+		t.Fatalf("exit=%q kept=%t shared=%t", exit, kept, shared)
+	}
+	// The primary node's answer still protects its flows once the other one is over.
+	if exit, kept, _ := r.addressExit(ip, late.Add(700*time.Second), 1); exit != "" || !kept {
+		t.Fatalf("the earlier answer was lost: %q %t", exit, kept)
+	}
+}

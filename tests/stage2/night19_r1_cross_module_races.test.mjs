@@ -587,12 +587,13 @@ describe('R1-2 (P0): Reattach verification across lock/unlock, onPageShow orderi
       'private handleReattachVerifyTimeout(',
       'private maybeRequestMetricsSync(',
       'private reconcileIntoStateMachine(',
+      'private recordVpnLoss(',
       'private evaluateAndNotifyPowerPolicy('
     ]);
     const p = path.join(tmpDir, `r1_2_reattach_${Date.now()}.mjs`);
     fs.writeFileSync(
       p,
-      `import { ConnectionState, DesiredVpnAction, ExtensionLifecycleState, Stage1ProbePhase, SystemVpnActiveCheck, TUNNEL_REBUILD_MARKER_TTL_MS } from './common/ProbeModels.mjs';
+      `import { ConnectionState, DesiredVpnAction, ExtensionLifecycleState, Stage1ProbePhase, SystemVpnActiveCheck, TUNNEL_REBUILD_MARKER_TTL_MS, VpnDestroyResult } from './common/ProbeModels.mjs';
 import { VpnStateReconciler } from './common/VpnStateReconciler.mjs';
 import { PowerPolicyEngine } from './core/PowerPolicyEngine.mjs';
 ${ctrlJs}`,
@@ -946,13 +947,14 @@ ${svcJs}`,
     const ctrlSrc = readEts('core/ConnectionController.ets');
     const ctrlJs = compileMethodsToClass(ctrlSrc, 'RealCtrlReclaimHarness', [
       'private reconcileIntoStateMachine(',
+      'private recordVpnLoss(',
       'private scheduleBoundedRetry(',
       'public hasActiveReconnectContext('
     ]);
     const pCtrl = path.join(tmpDir, `r1_3_ctrl_${Date.now()}.mjs`);
     fs.writeFileSync(
       pCtrl,
-      `import { ConnectionState, DesiredVpnAction, ExtensionLifecycleState, Stage1ProbePhase, SystemVpnActiveCheck, TUNNEL_REBUILD_MARKER_TTL_MS } from './common/ProbeModels.mjs';
+      `import { ConnectionState, DesiredVpnAction, ExtensionLifecycleState, Stage1ProbePhase, SystemVpnActiveCheck, TUNNEL_REBUILD_MARKER_TTL_MS, VpnDestroyResult } from './common/ProbeModels.mjs';
 import { VpnStateReconciler } from './common/VpnStateReconciler.mjs';
 ${ctrlJs}`,
       'utf8'
@@ -1399,6 +1401,7 @@ describe('R1-6 (P0): GradedRecoveryExecutor scheduled=false deferral/coalesce vs
     const ctrlJs = compileMethodsToClass(ctrlSrc, 'RealCtrlRecHarness', [
       'private reconcilePendingRecoveryReceipt(',
       'private reconcileIntoStateMachine(',
+      'private recordVpnLoss(',
       'private findReceiptInSnapshot(',
       'private clearPendingRecoveryCommand('
     ]);

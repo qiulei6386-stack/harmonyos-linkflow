@@ -105,6 +105,7 @@ before(async () => {
     ExtensionLifecycleState: ProbeModels.ExtensionLifecycleState,
     Stage1ProbePhase: ProbeModels.Stage1ProbePhase,
     SystemVpnActiveCheck: ProbeModels.SystemVpnActiveCheck,
+    VpnDestroyResult: ProbeModels.VpnDestroyResult,
     VpnStateReconciler: ReconcilerMod.VpnStateReconciler
   });
 });

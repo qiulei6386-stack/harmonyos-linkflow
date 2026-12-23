@@ -2,8 +2,11 @@ import type { BridgeIoStats } from '../common/EventLogBuffer';
 import type {
   ConnectionKindStatsSnapshot,
   ConnectionLifecycleSnapshot,
+  ExtensionCoreMetrics,
   FdBreakdownSnapshot,
-  PowerSnapshot
+  MemoryWarningRecord,
+  PowerSnapshot,
+  ProcessMemorySnapshot
 } from '../common/ProbeModels';
 import type { AppKilledDiagnosticRecord } from '../common/SystemDiagnosticsParser';
 import type { Stage2DiagnosticReport, Stage2NativeProbeSummary } from './ConnectionController';
@@ -29,6 +32,7 @@ import type {
   StabilityTelemetrySnapshot
 } from './TelemetryMetrics';
 import type { TrafficRateSample } from './TrafficRateTracker';
+import type { VpnLossRecord } from './VpnLossTracker';
 
 /** Page preview only. The saved file always holds the complete report. */
 export const DIAGNOSTICS_PREVIEW_MAX_CHARS: number = 1400;
@@ -237,6 +241,45 @@ export interface DiagnosticsReportIoStats {
   fullReads: number;
 }
 
+/** What the resident memory consists of. 0: the system did not tell. */
+export interface DiagnosticsReportProcessMemory {
+  anonBytes: number;
+  fileBytes: number;
+  sharedBytes: number;
+  swapBytes: number;
+  peakBytes: number;
+}
+
+export interface DiagnosticsReportMemoryWarnings {
+  count: number;
+  criticalCount: number;
+  acceptedCount: number;
+  lastAtMs: number;
+  lastCritical: boolean;
+  lastOutcome: string;
+  releasesBefore: number;
+}
+
+/** The latest session that ended without the user or LinkFlow ending it, with the last figures of its process. */
+export interface DiagnosticsReportVpnLoss {
+  cause: string;
+  systemReason: string;
+  lastAliveAtMs: number;
+  endedAtMs: number;
+  noticedAtMs: number;
+  noticeReceivedAtMs: number;
+  sampledAtMs: number;
+  /** How old those figures were when the process ended, -1 while either time is unknown. */
+  sampleAgeAtEndMs: number;
+  processRssBytes: number;
+  processMemory: DiagnosticsReportProcessMemory | null;
+  heapAllocBytes: number;
+  openFdCount: number;
+  activeConnections: number;
+  forcedFreeOsCount: number;
+  memoryWarnings: DiagnosticsReportMemoryWarnings | null;
+}
+
 export interface DiagnosticsReportStability {
   collectedAtMs: number;
   sessionStartCount: number;
@@ -264,6 +307,7 @@ export interface DiagnosticsReportStability {
   otherDisconnectReasonCount: number;
   appKilledCount: number;
   appKilledDelayedCount: number;
+  lastVpnLoss: DiagnosticsReportVpnLoss | null;
   /** Battery lines can name apps, so only how many there were is reported. */
   batteryUsageSummaryCount: number;
   appEventMarkerCount: number;
@@ -363,6 +407,7 @@ export interface DiagnosticsReportCoreRuntime {
   heapAllocBytes: number;
   heapSysBytes: number;
   processRssBytes: number;
+  processMemory: DiagnosticsReportProcessMemory | null;
   numGoroutine: number;
   numGc: number;
   numForcedGc: number;
@@ -376,6 +421,7 @@ export interface DiagnosticsReportCoreRuntime {
   thermalLevel: number;
   effectivePowerMode: string;
   powerScenario: string;
+  memoryWarnings: DiagnosticsReportMemoryWarnings | null;
   lastErrorCode: string;
   fdBreakdown: DiagnosticsReportFdBreakdown | null;
   connections: DiagnosticsReportConnections | null;
@@ -1023,6 +1069,7 @@ export class DiagnosticsReportExport {
       otherDisconnectReasonCount: otherReasons,
       appKilledCount: killed,
       appKilledDelayedCount: killedDelayed,
+      lastVpnLoss: tel !== null ? DiagnosticsReportExport.vpnLossOf(DiagnosticsReportExport.objOf<VpnLossRecord>(tel.lastVpnLoss)) : null,
       batteryUsageSummaryCount: batteryLines,
       appEventMarkerCount: markers,
       overhead: {
@@ -1042,6 +1089,66 @@ export class DiagnosticsReportExport {
           incrementalReads: DiagnosticsReportExport.num(io.incrementalReads),
           fullReads: DiagnosticsReportExport.num(io.fullReads)
         }
+        : null
+    };
+  }
+
+  private static memoryWarningsOf(w: MemoryWarningRecord | null): DiagnosticsReportMemoryWarnings | null {
+    if (w === null) {
+      return null;
+    }
+    return {
+      count: DiagnosticsReportExport.num(w.count),
+      criticalCount: DiagnosticsReportExport.num(w.criticalCount),
+      acceptedCount: DiagnosticsReportExport.num(w.acceptedCount),
+      lastAtMs: DiagnosticsReportExport.num(w.lastAtMs),
+      lastCritical: DiagnosticsReportExport.bool(w.lastCritical),
+      lastOutcome: DiagnosticsReportExport.codeOf(w.lastOutcome),
+      releasesBefore: DiagnosticsReportExport.num(w.releasesBefore)
+    };
+  }
+
+  private static processMemoryOf(m: ProcessMemorySnapshot | null): DiagnosticsReportProcessMemory | null {
+    if (m === null) {
+      return null;
+    }
+    return {
+      anonBytes: DiagnosticsReportExport.num(m.anonBytes),
+      fileBytes: DiagnosticsReportExport.num(m.fileBytes),
+      sharedBytes: DiagnosticsReportExport.num(m.sharedBytes),
+      swapBytes: DiagnosticsReportExport.num(m.swapBytes),
+      peakBytes: DiagnosticsReportExport.num(m.peakBytes)
+    };
+  }
+
+  private static vpnLossOf(loss: VpnLossRecord | null): DiagnosticsReportVpnLoss | null {
+    if (loss === null) {
+      return null;
+    }
+    const sample: ExtensionCoreMetrics | null = DiagnosticsReportExport.objOf<ExtensionCoreMetrics>(loss.lastSample);
+    const sampledAt: number = sample !== null ? DiagnosticsReportExport.num(sample.sampledAtMs) : 0;
+    const endedAt: number = DiagnosticsReportExport.num(loss.endedAtMs);
+    // The system's own names look like LowMemoryKill. Anything else could be free text.
+    const reason: string = typeof loss.systemReason === 'string' ? loss.systemReason : '';
+    return {
+      cause: DiagnosticsReportExport.codeOf(loss.cause),
+      systemReason: reason.length === 0 || /^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(reason) ? reason : 'OTHER',
+      lastAliveAtMs: DiagnosticsReportExport.num(loss.lastAliveAtMs),
+      endedAtMs: endedAt,
+      noticedAtMs: DiagnosticsReportExport.num(loss.noticedAtMs),
+      noticeReceivedAtMs: DiagnosticsReportExport.num(loss.noticeReceivedAtMs),
+      sampledAtMs: sampledAt,
+      sampleAgeAtEndMs: sampledAt > 0 && endedAt >= sampledAt ? endedAt - sampledAt : -1,
+      processRssBytes: sample !== null ? DiagnosticsReportExport.optNum(sample.processRssBytes) : -1,
+      processMemory: sample !== null
+        ? DiagnosticsReportExport.processMemoryOf(DiagnosticsReportExport.objOf<ProcessMemorySnapshot>(sample.processMemory))
+        : null,
+      heapAllocBytes: sample !== null ? DiagnosticsReportExport.optNum(sample.heapAllocBytes) : -1,
+      openFdCount: sample !== null ? DiagnosticsReportExport.optNum(sample.openFdCount) : -1,
+      activeConnections: sample !== null ? DiagnosticsReportExport.optNum(sample.activeConnections) : -1,
+      forcedFreeOsCount: sample !== null ? DiagnosticsReportExport.optNum(sample.forcedFreeOsCount) : -1,
+      memoryWarnings: sample !== null
+        ? DiagnosticsReportExport.memoryWarningsOf(DiagnosticsReportExport.objOf<MemoryWarningRecord>(sample.memoryWarnings))
         : null
     };
   }
@@ -1122,6 +1229,7 @@ export class DiagnosticsReportExport {
       heapAllocBytes: DiagnosticsReportExport.num(c.heapAllocBytes),
       heapSysBytes: DiagnosticsReportExport.num(c.heapSysBytes),
       processRssBytes: DiagnosticsReportExport.optNum(c.processRssBytes),
+      processMemory: DiagnosticsReportExport.processMemoryOf(DiagnosticsReportExport.objOf<ProcessMemorySnapshot>(c.processMemory)),
       numGoroutine: DiagnosticsReportExport.num(c.numGoroutine),
       numGc: DiagnosticsReportExport.num(c.numGc),
       numForcedGc: DiagnosticsReportExport.optNum(c.numForcedGc),
@@ -1135,6 +1243,7 @@ export class DiagnosticsReportExport {
       thermalLevel: DiagnosticsReportExport.optNum(c.thermalLevel),
       effectivePowerMode: DiagnosticsReportExport.codeOf(c.effectivePowerMode),
       powerScenario: DiagnosticsReportExport.codeOf(c.powerScenario),
+      memoryWarnings: DiagnosticsReportExport.memoryWarningsOf(DiagnosticsReportExport.objOf<MemoryWarningRecord>(c.memoryWarnings)),
       lastErrorCode: DiagnosticsReportExport.codeOf(c.lastErrorCode),
       fdBreakdown: fd !== null
         ? {

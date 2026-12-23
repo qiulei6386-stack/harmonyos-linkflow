@@ -21,7 +21,6 @@ func TestCrashReportChild(t *testing.T) {
 	keepCrashReport(os.Getenv("LF_CRASH_DIR"))
 	done := make(chan struct{})
 	go func() {
-		defer close(done)
 		w := &crashingWorker{}
 		switch mode {
 		case "index":
@@ -32,6 +31,9 @@ func TestCrashReportChild(t *testing.T) {
 		case "message":
 			panic("dial edge.example.test 203.0.113.9 token=abc")
 		}
+		// An intentional panic must finish writing its report and terminate the child.
+		// A deferred close would let the test runner exit while the panic is unwinding.
+		close(done)
 	}()
 	<-done
 }

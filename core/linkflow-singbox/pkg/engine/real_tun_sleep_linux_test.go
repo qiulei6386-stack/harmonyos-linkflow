@@ -56,9 +56,9 @@ func TestRealTunSleepingSessionIsSilent(t *testing.T) {
 		t.Helper()
 		time.Sleep(3 * time.Second)
 		before := n.datagrams.Load()
-		time.Sleep(11 * time.Second)
+		time.Sleep(miniQUICKeepAlive + time.Second)
 		if sent := n.datagrams.Load() - before; sent != 0 {
-			t.Errorf("%s: %d datagrams in 11 s", what, sent)
+			t.Errorf("%s: %d datagrams in the time of a keepalive", what, sent)
 		}
 	}
 	quiet("locked")

@@ -508,17 +508,22 @@ for (const [lived, notice, next] of [[1232, 3751, 3], [146, 25789, 1]]) {
       // The only reader of that notice in the app. Any other member it touched would throw here.
       const source = readFileSync(path.join(ETS, 'core/ConnectionController.ets'), 'utf8');
       const start = source.indexOf('  private absorbSystemMarkers(');
-      const Reader = new Function(stripTypeScriptTypes(`class Reader {${source.slice(start, source.indexOf('\n  }', start) + 4)}}`) + '\nreturn Reader;')();
+      const { SystemDiagnosticsParser } = proc.load('common/SystemDiagnosticsParser');
+      const { VpnLossTracker } = proc.load('core/VpnLossTracker');
+      const Reader = new Function('SystemDiagnosticsParser', stripTypeScriptTypes(`class Reader {${source.slice(start, source.indexOf('\n  }', start) + 4)}}`) + '\nreturn Reader;')(SystemDiagnosticsParser);
       const kept = [];
-      const allowed = { seenSysEventIds: new Set(), sessionStartedAtMs: noticedAt, absorbSystemMarkers: Reader.prototype.absorbSystemMarkers,
+      const vpnLoss = new VpnLossTracker();
+      vpnLoss.observe(p.snap());
+      const allowed = { seenSysEventIds: new Set(), sessionStartedAtMs: noticedAt, absorbSystemMarkers: Reader.prototype.absorbSystemMarkers, vpnLoss,
         telemetry: { recordAppKilled: (r) => kept.push(r), recordMarker: noop },
-        probeService: { readEvents: () => [{ id: 'k', source: 'system', timestampMs: noticedAt, occurredAtMs: killedAt, receivedAtMs: noticedAt, message: 'APP_KILLED reason=LowMemoryKill processRole=vpn' }] } };
+        probeService: { readEvents: () => [{ id: 'k', source: 'system', timestampMs: noticedAt, occurredAtMs: killedAt, receivedAtMs: noticedAt, message: `HiAppEvent APP_KILLED: occurredMs=${killedAt}, processRole=vpn, reason=LowMemoryKill, foreground=false` }] } };
       const refuse = (_o, name) => { throw new Error(`a late notice touched ${String(name)}`); };
       const reader = new Proxy({}, { get: (_o, name) => (name in allowed ? allowed[name] : refuse(_o, name)), set: refuse });
       const disk = new Map(p.files);
       reader.absorbSystemMarkers();
       reader.absorbSystemMarkers();
       assert.deepEqual(kept.map((r) => [r.occurredAtMs, r.deliveryDelayMs, r.isDelayedDelivery]), [[killedAt, notice * 1000, true]], 'recorded once, as evidence');
+      assert.equal(vpnLoss.current(), null, 'a running session has no loss to explain');
       old.core.listener?.(old.core.id);
       await p.advance(60_000);
       assert.deepEqual([...p.files], [...disk]);

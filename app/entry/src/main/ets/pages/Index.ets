@@ -198,6 +198,8 @@ import type { AutoRefreshDueCandidate } from '../core/SubscriptionAutoRefreshCoo
 import { TrafficHistoryStore } from '../core/TrafficHistoryStore';
 import type { TrafficPeriodView } from '../core/TrafficHistoryStore';
 import type { TrafficRateSample } from '../core/TrafficRateTracker';
+import { VpnLossTracker } from '../core/VpnLossTracker';
+import type { VpnLossRecord } from '../core/VpnLossTracker';
 import { WidgetAndLiveViewAdapter } from '../core/WidgetAndLiveViewAdapter';
 import type {
   DesktopWidgetCardData,
@@ -349,6 +351,7 @@ struct LinkFlowClient {
   @State private subPage: ActiveSubPage = 'none';
   @StorageProp('systemIsDarkMode') @Watch('onSystemThemeChanged') private systemIsDarkMode: boolean = true;
   @StorageProp('linkflowUiTrimRevision') @Watch('trimUiCaches') private uiTrimRevision: number = 0;
+  @StorageProp('linkflowSystemEventRevision') @Watch('onSystemEventsReceived') private systemEventRevision: number = 0;
   @StorageProp('linkflowSystemLanguageTag') @Watch('onSystemConfigChanged') private systemLanguageTag: string = 'zh-Hans-CN';
   @StorageProp('linkflowSystemFontScale') @Watch('onSystemConfigChanged') private systemFontScale: number = 1.0;
   @StorageProp('linkflowBottomAvoidVp') @Watch('onWindowMetricsChanged') private bottomAvoidVp: number = 0;
@@ -384,6 +387,7 @@ struct LinkFlowClient {
   private homeFeedbackActionKind: string = '';
   @State private homeFeedbackSecondaryActionLabel: string = '';
   private homeFeedbackSecondaryActionKind: string = '';
+  private shownVpnLossKey: string = '';
 
   // Profiles State (totalProfileCount & allSavedNodes are ALWAYS unfiltered so search never breaks Home or per-app node picker!)
   @State private profiles: Array<StoredProfileMeta> = [];
@@ -976,6 +980,13 @@ struct LinkFlowClient {
     void this.checkDueSubscriptionsInForeground();
   }
 
+  // A hidden page reads the same events when it is opened again.
+  private onSystemEventsReceived(): void {
+    if (this.uiVisible) {
+      this.syncRuntimeAndRefreshUi();
+    }
+  }
+
   // Release only derived off-tab lists. Do not dismantle ArkUI components,
   // alter an in-progress import, or lose the session's pinned rule generation.
   private trimUiCaches(): void {
@@ -1356,6 +1367,8 @@ struct LinkFlowClient {
     this.authStatusGranted = diag.authStatusGranted;
     this.notificationStatusText = diag.notificationStatusText;
 
+    const loss: VpnLossRecord | null = this.controller.getVpnLoss();
+    const lossKey: string = loss !== null ? `${loss.noticedAtMs}:${loss.cause}:${VpnLossTracker.shownAtMs(loss)}` : '';
     const feedback: HomeFeedbackDirective = HomeRuntimePresenter.feedback(
       {
         state: smSnap.state,
@@ -1364,11 +1377,19 @@ struct LinkFlowClient {
         reattachTimedOut: reattachTimedOut,
         shownIsError: this.homeFeedbackIsError,
         shownActionKind: this.homeFeedbackActionKind,
-        shownSecondaryActionKind: this.homeFeedbackSecondaryActionKind
+        shownSecondaryActionKind: this.homeFeedbackSecondaryActionKind,
+        vpnLoss: loss === null ? null : {
+          cause: loss.cause,
+          timeText: NodeFailoverPolicy.formatClock(VpnLossTracker.shownAtMs(loss), Date.now()),
+          alreadyShown: lossKey === this.shownVpnLossKey
+        }
       },
       (): LocalizedStringsBundle => this.getLocalizedBundle()
     );
     if (feedback.kind === 'set') {
+      if (smSnap.state === ConnectionState.DISCONNECTED) {
+        this.shownVpnLossKey = lossKey;
+      }
       this.setHomeFeedback(
         feedback.message,
         feedback.isError,

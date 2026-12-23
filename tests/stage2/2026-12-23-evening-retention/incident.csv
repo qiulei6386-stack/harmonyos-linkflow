@@ -1,0 +1,12 @@
+﻿设备时间,建隧后秒,类别,观测
+18:30:19.120,0,TUN,系统建隧成功
+18:33:10.731,171.611,screen_off,扩展记录熄屏
+19:29:45.860,3566.74,memoryWarnings,预警 1 次，非 critical，accepted 1 次
+19:29:46.497,3567.377,SCREEN_ON,后台，power_save，Go 内存软限制 32 MiB，温控等级 0，流量标志 true
+19:30:14.321,3595.201,SCREEN_OFF,后台，screen_off_active，Go 内存软限制 32 MiB，温控等级 0，流量标志 true
+19:30:22.363,3603.243,screen_off_idle_cooldown,后台，screen_off，Go 内存软限制 28 MiB，温控等级 0，流量标志 false
+19:30:34.864,3615.744,SCREEN_ON,后台，power_save，Go 内存软限制 32 MiB，温控等级 0，流量标志 false
+19:30:34.899,3615.779,last_snapshot,FD 49，活动连接 6，内存归还计数 3，切网 0，核心重置 0
+19:30:37.633,3618.513,APP_KILLED,processRole=vpn，reason=LowMemoryKill，foreground=false
+19:46:46.542,4587.422,delivered,系统补送退出记录，延迟 968909 毫秒
+19:46:46.605,4587.485,NO_VPN,应用核实没有 VPN，清理历史连接记录

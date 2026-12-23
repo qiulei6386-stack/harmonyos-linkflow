@@ -150,6 +150,8 @@ function syntheticRawReport() {
         osFullName: 'HarmonyOS 6.0.0.120 (Mate 70 Pro)', sdkApiVersion: 20
       },
       latestCoreMetrics: {
+        memoryWarnings: { count: 1, criticalCount: 0, acceptedCount: 0, lastAtMs: NOW - 9000, lastCritical: false,
+          lastOutcome: 'in use by com.example.bank', releasesBefore: 0 },
         sessionId: 9, toolchainPatchId: 'tlsdesc_fix', running: true, tunChannelAlive: true, uptimeMs: 1000,
         tunInterface: 'tun0', tunRxBytes: 11, tunTxBytes: 12, tunRxPackets: 13, tunTxPackets: 14, tunRxErrors: 0,
         tunTxErrors: 0, tunRxDrops: 0, tunTxDrops: 0, activeConnections: 3, openFdCount: 37,
@@ -163,7 +165,8 @@ function syntheticRawReport() {
         coreResetCount: 0, routerResetCount: 0, interfaceResetCount: 1, interfaceRefreshCount: 2,
         interfaceEnumCount: 3, interfaceAddrQueryCount: 4, interfaceRefreshSkipped: 1, lastInterfaceCount: 2,
         protectSuccess: 10, protectFailure: 0, offlineDialAborts: 1, heapAllocBytes: 1000, heapSysBytes: 2000,
-        processRssBytes: 3000, numGoroutine: 20, numGc: 5, numForcedGc: 1, gcPauseTotalNs: 100, gcCpuFraction: 0.01,
+        processRssBytes: 3000, processMemory: { anonBytes: 1200, fileBytes: 1700, sharedBytes: 100, swapBytes: 50, peakBytes: 4000, path: '/data/app/x' },
+        numGoroutine: 20, numGc: 5, numForcedGc: 1, gcPauseTotalNs: 100, gcCpuFraction: 0.01,
         forcedFreeOsCount: 1, freeOsDebouncedCount: 2, effectivePowerMode: 'balanced', baseMemLimitMb: 64,
         memLimitMb: 48, effectiveGoGc: 50, powerScenario: 'screen_on', thermalLevel: 1, lastErrorCode: 'ERR_DIAL_TIMEOUT'
       },
@@ -176,6 +179,17 @@ function syntheticRawReport() {
       appKilledRecords: [
         { occurredAtMs: NOW - 5000, receivedAtMs: NOW - 4000, deliveryDelayMs: 1000, isDelayedDelivery: true, reason: 'killed by com.example.cleaner', foreground: false }
       ],
+      lastVpnLoss: {
+        cause: 'low_memory', systemReason: 'killed by com.example.cleaner', lastAliveAtMs: NOW - 170000, endedAtMs: NOW - 5000,
+        noticedAtMs: NOW - 4500, noticeReceivedAtMs: NOW - 4000,
+        lastSample: {
+          sessionId: 9, tunInterface: 'tun0', processRssBytes: 100343808, heapAllocBytes: 3799320, openFdCount: 53, activeConnections: 6,
+          processMemory: { anonBytes: 41000000, fileBytes: 58000000, sharedBytes: 1343808, swapBytes: 7000000, peakBytes: 130450000 },
+          forcedFreeOsCount: 2, sampledAtMs: NOW - 164000, lastErrorCode: 'timeout talking to 203.0.113.7',
+          memoryWarnings: { count: 3, criticalCount: 1, acceptedCount: 2, lastAtMs: NOW - 164000, lastCritical: true,
+            lastOutcome: 'accepted', releasesBefore: 1, note: 'edge.example.com' }
+        }
+      },
       batteryUsageSummaries: ['com.tencent.mm 12%', 'com.example.bank 3%'],
       appEventMarkers: [
         'exported_anonymous_diagnostics:/data/storage/el2/base/haps/entry/files/linkflow/stage2_telemetry_sanitized.json',
@@ -212,6 +226,9 @@ const KIND_KEYS = [
   'closedNetworkReset', 'closedOffline', 'closedTimeout', 'closedReset', 'closedCoreStop'
 ];
 
+const MEMORY_KEYS = ['anonBytes', 'fileBytes', 'sharedBytes', 'swapBytes', 'peakBytes'];
+const WARNING_KEYS = ['count', 'criticalCount', 'acceptedCount', 'lastAtMs', 'lastCritical', 'lastOutcome', 'releasesBefore'];
+
 // The allowlist, written out field by field. Anything not listed here must never appear in a report.
 const EXPECTED_KEY_PATHS = [
   'reportKind', 'schemaVersion', 'generatedAtMs', 'exportedAtMs', 'excludedCategories[]',
@@ -243,7 +260,14 @@ const EXPECTED_KEY_PATHS = [
   'stability.longestOutageMs', 'stability.lastEndToEndLatencyMs', 'stability.recoveryDurationsMs[]',
   'stability.lastDisconnectReasonCode', 'stability.disconnectReasons[]', 'stability.disconnectReasons[].code',
   'stability.disconnectReasons[].count', 'stability.otherDisconnectReasonCount', 'stability.appKilledCount',
-  'stability.appKilledDelayedCount', 'stability.batteryUsageSummaryCount', 'stability.appEventMarkerCount',
+  'stability.appKilledDelayedCount', 'stability.lastVpnLoss',
+  ...['cause', 'systemReason', 'lastAliveAtMs', 'endedAtMs', 'noticedAtMs', 'noticeReceivedAtMs', 'sampledAtMs', 'sampleAgeAtEndMs',
+    'processRssBytes', 'processMemory', 'heapAllocBytes', 'openFdCount', 'activeConnections', 'forcedFreeOsCount', 'memoryWarnings',
+    ...MEMORY_KEYS.map((k) => `processMemory.${k}`),
+    ...WARNING_KEYS.map((k) => `memoryWarnings.${k}`)].map((k) => `stability.lastVpnLoss.${k}`),
+  'coreRuntime.processMemory', ...MEMORY_KEYS.map((k) => `coreRuntime.processMemory.${k}`),
+  'coreRuntime.memoryWarnings', ...WARNING_KEYS.map((k) => `coreRuntime.memoryWarnings.${k}`),
+  'stability.batteryUsageSummaryCount', 'stability.appEventMarkerCount',
   'stability.overhead', 'stability.overhead.appLayerHeartbeatCount', 'stability.overhead.coreAutoProbeCount',
   'stability.overhead.appActiveProbeCount', 'stability.overhead.userBusinessRxBytes', 'stability.overhead.userBusinessTxBytes',
   'stability.ioStats', 'stability.ioStats.snapshotWritesExecuted', 'stability.ioStats.snapshotWritesSkipped',
@@ -377,6 +401,15 @@ describe('Daily feature 6: anonymous diagnostics report', () => {
     assert.equal(report.stability.lastDisconnectReasonCode, 'network_lost');
     assert.equal(report.stability.appKilledCount, 1);
     assert.equal(report.stability.appKilledDelayedCount, 1);
+    assert.deepEqual(report.stability.lastVpnLoss, {
+      cause: 'low_memory', systemReason: 'OTHER', lastAliveAtMs: NOW - 170000, endedAtMs: NOW - 5000, noticedAtMs: NOW - 4500,
+      noticeReceivedAtMs: NOW - 4000, sampledAtMs: NOW - 164000, sampleAgeAtEndMs: 159000, processRssBytes: 100343808,
+      processMemory: { anonBytes: 41000000, fileBytes: 58000000, sharedBytes: 1343808, swapBytes: 7000000, peakBytes: 130450000 },
+      heapAllocBytes: 3799320, openFdCount: 53, activeConnections: 6, forcedFreeOsCount: 2,
+      memoryWarnings: { count: 3, criticalCount: 1, acceptedCount: 2, lastAtMs: NOW - 164000, lastCritical: true, lastOutcome: 'accepted', releasesBefore: 1 }
+    });
+    assert.equal(report.coreRuntime.memoryWarnings.lastOutcome, 'OTHER');
+    assert.deepEqual(report.coreRuntime.processMemory, { anonBytes: 1200, fileBytes: 1700, sharedBytes: 100, swapBytes: 50, peakBytes: 4000 });
     assert.equal(report.stability.batteryUsageSummaryCount, 2, 'app battery lines are counted, never copied');
     assert.equal(report.stability.appEventMarkerCount, 2);
     assert.equal(report.power.sdkApiVersion, 20);

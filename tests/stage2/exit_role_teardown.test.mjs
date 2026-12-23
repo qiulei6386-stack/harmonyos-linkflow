@@ -82,7 +82,7 @@ test('a crash or a freeze keeps its class and process role, never its stack, mes
 
 const sanitizer = load('common/Sanitizer', 'Sanitizer', {});
 const BufferClass = load('common/EventLogBuffer', 'EventLogBuffer', { Sanitizer: sanitizer });
-const Controller = load('core/ConnectionController', 'ConnectionController', {});
+const Controller = load('core/ConnectionController', 'ConnectionController', { SystemDiagnosticsParser: parser });
 
 test('LastExitReason matches the local API 26 AbilityConstant numeric values', () => {
   const labels = ['UNKNOWN', 'ABILITY_NOT_RESPONDING', 'NORMAL', 'CPP_CRASH', 'JS_ERROR',

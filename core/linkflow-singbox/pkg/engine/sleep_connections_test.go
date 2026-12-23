@@ -45,9 +45,10 @@ type sleepNode struct {
 	service     *nodeService
 	certificate tls.Certificate
 	resolver    tls.Certificate
-	datagrams   atomic.Int64 // from the client
-	sessions    sync.Map     // the client's addresses: each session over QUIC has its own
-	open        atomic.Int32 // TCP connections
+	datagrams   atomic.Int64  // from the client
+	sessions    sync.Map      // the client's addresses: each session over QUIC has its own
+	open        atomic.Int32  // TCP connections
+	patience    time.Duration // how long a session over QUIC may be silent, unless it is zero
 }
 
 func newSleepNode(t *testing.T) *sleepNode {
@@ -155,7 +156,8 @@ type sleepingCore struct {
 func openSleeping(t *testing.T, document string, prepare func(*outbound.Registry)) *sleepingCore {
 	t.Helper()
 	ctx := service.ContextWithDefaultRegistry(context.Background())
-	ctx = service.ContextWith[adapter.PlatformInterface](singBoxContext(ctx), newOhosPlatformAdapter(-1, "", "", nil))
+	platform := newOhosPlatformAdapter(-1, "", "", nil)
+	ctx = service.ContextWith[adapter.PlatformInterface](singBoxContext(ctx), platform)
 	if prepare != nil {
 		prepare(service.FromContext[adapter.OutboundRegistry](ctx).(*outbound.Registry))
 	}
@@ -163,6 +165,7 @@ func openSleeping(t *testing.T, document string, prepare func(*outbound.Registry
 	if err != nil {
 		t.Fatal(err)
 	}
+	platform.follow(options, StartParams{})
 	options.Inbounds = nil
 	instance, err := box.New(box.Options{Options: options, Context: ctx})
 	if err != nil {

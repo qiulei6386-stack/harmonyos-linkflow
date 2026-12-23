@@ -514,6 +514,9 @@ export default class EntryAbility extends UIAbility {
             }
           }
           bridge.flushPendingEvents();
+          // The page may already be open and idle when the reason for a lost VPN arrives.
+          const revision: number = AppStorage.get<number>('linkflowSystemEventRevision') ?? 0;
+          AppStorage.setOrCreate<number>('linkflowSystemEventRevision', revision + 1);
         }
       });
       this.watcherRegistered = true;

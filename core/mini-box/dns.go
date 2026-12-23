@@ -2,6 +2,7 @@ package minibox
 
 import (
 	"context"
+	"maps"
 	"net"
 	"net/netip"
 	"time"
@@ -123,8 +124,11 @@ func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch ui
 	remote, err := e.exchangeVia(ctx, query, epoch, policy.Proxy, e.proxyDNS,
 		e.sharedExchange(epoch, policy.Route{Action: policy.Proxy}, e.proxyDNS))
 	if err != nil || !e.domesticAnswer(remote) {
-		reply, err := e.settle(ctx, remote, err, epoch, e.trackDNS)
-		return reply, e.trackDNS, err
+		// The record of a service is not asked for again. Its addresses may be domestic ones, and then the name is a
+		// domestic site: it must not take them onto the proxy.
+		keep := e.trackDNS && !asksForService(query)
+		reply, err := e.settle(ctx, remote, err, epoch, keep)
+		return reply, keep, err
 	}
 	requeryCtx, cancel := context.WithTimeout(ctx, domesticRequeryTimeout)
 	direct, err := e.exchangeVia(requeryCtx, query, epoch, policy.Direct, e.directDNS, e.directExchange(epoch, policy.Route{Action: policy.Direct}))
@@ -194,6 +198,9 @@ func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map
 		return nil
 	}
 	collectAnswerAddrs(reply, records)
+	if e.ipv4Only {
+		maps.DeleteFunc(records, func(ip netip.Addr, _ uint32) bool { return ip.Is6() }) // no request can go there
+	}
 	// A public address can otherwise fall through to either direct or
 	// the primary proxy. Only a secondary needs a slot in the latter
 	// case. Track primary-only answers separately for collision detection.

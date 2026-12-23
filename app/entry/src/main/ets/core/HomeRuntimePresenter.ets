@@ -1,5 +1,6 @@
 import { ConnectionState, Stage1ProbePhase } from '../common/ProbeModels';
 import type { LocalizedStringsBundle } from './LocaleManager';
+import type { VpnLossCause } from './VpnLossTracker';
 
 /** What the runtime sync already read, for the diagnostics summary. */
 export interface HomeDiagnosticsInput {
@@ -22,6 +23,14 @@ export interface HomeDiagnosticsView {
   notificationStatusText: string;
 }
 
+/** A session that ended without this app ending it. */
+export interface HomeVpnLossInput {
+  cause: VpnLossCause;
+  timeText: string;
+  /** The page has already shown exactly this; it may have moved on to another message since. */
+  alreadyShown: boolean;
+}
+
 /** The runtime state plus the home feedback currently shown. */
 export interface HomeFeedbackInput {
   state: ConnectionState;
@@ -31,6 +40,7 @@ export interface HomeFeedbackInput {
   shownIsError: boolean;
   shownActionKind: string;
   shownSecondaryActionKind: string;
+  vpnLoss?: HomeVpnLossInput | null;
 }
 
 export type HomeFeedbackDirectiveKind = 'set' | 'clear' | 'keep';
@@ -148,6 +158,15 @@ export class HomeRuntimePresenter {
         texts.homeRetryConnectAction, 'retry_connect', '', ''
       );
     }
+    const loss: HomeVpnLossInput | null = input.vpnLoss ?? null;
+    if (loss !== null && (input.state === ConnectionState.DISCONNECTED ? !loss.alreadyShown
+      : input.state === ConnectionState.FAILED && input.errorCode === 'SERVICE_RECLAIMED')) {
+      const texts: LocalizedStringsBundle = bundle();
+      return HomeRuntimePresenter.set(
+        HomeRuntimePresenter.vpnLossText(loss.cause, texts).split('{time}').join(loss.timeText),
+        texts.homeRetryConnectAction, 'retry_connect', '', ''
+      );
+    }
     if (input.state === ConnectionState.FAILED && input.errorMessage.length > 0) {
       return HomeRuntimePresenter.set(input.errorMessage, '重新连接', 'retry_connect', '', '');
     }
@@ -169,6 +188,22 @@ export class HomeRuntimePresenter {
   public static systemVpnErrorCode(errorCode: string): number {
     const match: RegExpExecArray | null = /^(?:VPN_)?(2203002|2200003)$/.exec(errorCode.trim());
     return match !== null ? Number(match[1]) : 0;
+  }
+
+  /** Only a matching system notice may name memory, the system or a crash as the reason. */
+  private static vpnLossText(cause: VpnLossCause, texts: LocalizedStringsBundle): string {
+    switch (cause) {
+      case 'low_memory':
+        return texts.homeVpnLossLowMemory;
+      case 'system_ended':
+        return texts.homeVpnLossSystem;
+      case 'crash':
+        return texts.homeVpnLossCrash;
+      case 'ended_outside':
+        return texts.homeVpnLossOutside;
+      default:
+        return texts.homeVpnLossUnknown;
+    }
   }
 
   private static set(

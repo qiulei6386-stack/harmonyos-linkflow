@@ -3,7 +3,6 @@ package engine
 import (
 	"fmt"
 	"runtime"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +24,7 @@ type Controller struct {
 	opMu                 sync.Mutex
 	mu                   sync.Mutex
 	backend              Backend
+	names                keptNames // guarded by opMu
 	instance             Instance
 	running              bool
 	tunChannelAlive      bool
@@ -42,6 +42,7 @@ type Controller struct {
 	effectiveGoGC        int
 	forcedFreeOsCount    uint64
 	freeOsDebouncedCount uint64
+	releaseOwed          bool // what the last use left is still here: its release was put off, or waits for the end of a transfer
 	freeOsCooldown       time.Duration
 	lastFreeOsTime       time.Time
 	pressureWorker       bool
@@ -281,6 +282,7 @@ func (c *Controller) Start(params StartParams) ActionResult {
 		}
 	}
 	SetNetworkAvailable(c.networkAvailable)
+	params.Names = &c.names
 
 	var inst Instance
 	var err error
@@ -464,6 +466,7 @@ func (c *Controller) Stop() ActionResult {
 	c.tunFd = -1
 	c.startedAtUnixMs = 0
 	c.stopCount++
+	c.releaseOwed = c.releaseOwed && inst == nil
 	c.mu.Unlock()
 
 	if inst == nil {
@@ -477,7 +480,7 @@ func (c *Controller) Stop() ActionResult {
 	}
 
 	err := inst.Stop()
-	debug.FreeOSMemory()
+	returnMemory()
 	if err != nil {
 		msg := RedactText(err.Error())
 		c.mu.Lock()
@@ -750,10 +753,11 @@ func (c *Controller) powerNowLocked() time.Time {
 func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 	c.mu.Lock()
 	now := c.powerNowLocked()
+	wasNormal := c.powerMode == PowerModeNormal
 	prof, ok := ApplyPowerProfileTransitionWithBudget(
 		mode,
 		c.baseMemLimitMB,
-		c.powerMode,
+		c.previousReleaseTierLocked(),
 		true,
 		c.lastFreeOsTime,
 		now,
@@ -779,8 +783,12 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 	if prof.FreeOSMemoryRan {
 		c.forcedFreeOsCount++
 		c.lastFreeOsTime = now
+		c.releaseOwed = false
 	} else if prof.FreeOSMemoryDebounced {
 		c.freeOsDebouncedCount++
+		c.releaseOwed = true
+	} else if wasNormal && prof.Mode == PowerModeScreenOffActive {
+		c.releaseOwed = true
 	}
 
 	canArmQuiet := prof.Mode == PowerModeScreenOffActive && c.running && c.instance != nil
@@ -963,7 +971,7 @@ func (c *Controller) onScreenOffQuietTimerFired(sessionID uint64, timerGen uint6
 		prof, ok := ApplyPowerProfileTransitionWithBudget(
 			targetMode,
 			c.baseMemLimitMB,
-			c.powerMode,
+			c.previousReleaseTierLocked(),
 			c.screenOffAllowFree,
 			c.lastFreeOsTime,
 			now,
@@ -978,8 +986,10 @@ func (c *Controller) onScreenOffQuietTimerFired(sessionID uint64, timerGen uint6
 			if prof.FreeOSMemoryRan {
 				c.forcedFreeOsCount++
 				c.lastFreeOsTime = now
+				c.releaseOwed = false
 			} else if prof.FreeOSMemoryDebounced {
 				c.freeOsDebouncedCount++
+				c.releaseOwed = true
 			}
 			c.syncTrafficWakeLocked()
 		}
@@ -1049,7 +1059,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 	offlineAborts := ProtectorOfflineAborts()
 
 	fdBreakdown := CollectFdBreakdown()
-	rss := ReadProcessRssBytes()
+	rss, memory := ReadProcessMemory()
 
 	// Stats may block. Sample outside the lock, then take controller state
 	// and traffic from the same live generation. A replacement gets one
@@ -1140,6 +1150,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 		HeapAllocBytes:          memStats.HeapAlloc,
 		HeapSysBytes:            memStats.HeapSys,
 		ProcessRssBytes:         rss,
+		ProcessMemory:           memory,
 		NumGoroutine:            runtime.NumGoroutine(),
 		NumGC:                   memStats.NumGC,
 		NumForcedGC:             memStats.NumForcedGC,

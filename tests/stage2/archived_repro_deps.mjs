@@ -51,6 +51,8 @@ registerHooks({
         function extract(file, names) {`);
       source = inject(source, '...Object.keys(models)', '...Object.keys(deps)');
       source = inject(source, '...Object.values(models)', '...Object.values(deps)');
+      // A lost session is now also put on record; the fixture has no tracker, so that part does nothing.
+      source = inject(source, "'reconcileIntoStateMachine',", "'reconcileIntoStateMachine', 'recordVpnLoss',");
       source = inject(source, "'getBridge', 'readSnapshot',", "'getBridge', 'invalidateOsVpnCheckCache', 'readSnapshot',");
       // The live fixture now needs the same extension to respond to the UI.
       // All stale fixtures stay silent. Silent recent records are covered in p0.

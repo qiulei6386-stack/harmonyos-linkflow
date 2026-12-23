@@ -19,6 +19,8 @@ import type {
   ExtensionCoreMetrics,
   ExtensionRecoverySummary,
   ExtensionRuntimeSnapshot,
+  MemoryWarningOutcome,
+  MemoryWarningRecord,
   ProbeEvent,
   RuntimeCommandReceipt,
   RuntimePreferenceSnapshot,
@@ -105,6 +107,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private powerEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
   private powerSubSeq: number = 0;
   private pressureListenerId: number = -1;
+  private memoryWarnings: MemoryWarningRecord | null = null;
   private thermalCallbackRegistered: boolean = false;
   private thermalCallback: ((level: thermal.ThermalLevel) => void) | null = null;
   private bridge: ProbeBridge | null = null;
@@ -242,6 +245,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.consumedConfigToken = '';
     this.activeRequest = null;
     this.lastCoreMetrics = null;
+    this.memoryWarnings = null;
     this.expectedCoreSessionId = 0;
     this.activeSingBoxConfigJson = '';
     this.prevObservedCoreSessionId = 0;
@@ -1945,6 +1949,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       heapAllocBytes: raw.heapAllocBytes,
       heapSysBytes: raw.heapSysBytes,
       processRssBytes: raw.processRssBytes ?? 0,
+      processMemory: raw.processMemory,
       numGoroutine: raw.numGoroutine,
       numGc: raw.numGc,
       numForcedGc: raw.numForcedGc ?? 0,
@@ -1974,6 +1979,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       lastErrorCode: raw.lastErrorCode,
       sampledAtMs: now
     };
+    if (this.memoryWarnings !== null && this.memoryWarnings !== undefined) {
+      metrics.memoryWarnings = this.memoryWarnings;
+    }
     if (coreActuallyRunning && raw.routingDecisions !== undefined) {
       metrics.routingDecisions = raw.routingDecisions;
     }
@@ -3159,6 +3167,39 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     return true;
   }
 
+  private noteMemoryWarning(critical: boolean, outcome: MemoryWarningOutcome, now: number, releases: number): void {
+    const before: MemoryWarningRecord | null = this.memoryWarnings;
+    this.memoryWarnings = {
+      count: (before?.count ?? 0) + 1,
+      criticalCount: (before?.criticalCount ?? 0) + (critical ? 1 : 0),
+      acceptedCount: (before?.acceptedCount ?? 0) + (outcome === 'accepted' ? 1 : 0),
+      lastAtMs: now,
+      lastCritical: critical,
+      lastOutcome: outcome,
+      releasesBefore: outcome === 'accepted' ? releases : (before?.releasesBefore ?? 0)
+    };
+  }
+
+  // Leave the system callback before doing any I/O. A warning does not prove
+  // the tunnel is still alive. Annotate only the owning snapshot, preserving
+  // its state, timestamps and sample sequence until the next ordinary sample.
+  private async saveMemoryWarning(seq: number, generation: number, session: number): Promise<void> {
+    await Promise.resolve();
+    if (seq !== this.powerSubSeq || generation !== this.activeGeneration || this.expectedCoreSessionId !== session ||
+        LinkFlowVpnExtensionAbility.liveInstance !== this || this.destroying || this.rebuildingTunnel ||
+        !this.coreRunning || this.bridge === null || this.memoryWarnings === null) {
+      return;
+    }
+    const snapshot: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
+    if (snapshot.generation !== generation || snapshot.requestId !== this.activeRequestId ||
+        snapshot.lifecycleState !== ExtensionLifecycleState.ACTIVE || !snapshot.extensionAlive ||
+        !snapshot.coreRunning || snapshot.coreMetrics === undefined || snapshot.coreMetrics.sessionId !== session) {
+      return;
+    }
+    snapshot.coreMetrics.memoryWarnings = this.memoryWarnings;
+    this.saveExtensionSnapshot(snapshot, true);
+  }
+
   private registerPowerAndThermalObservers(): void {
     this.unregisterPowerAndThermalObservers();
     const mySubSeq: number = ++this.powerSubSeq;
@@ -3169,14 +3210,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     let hintAtMs: number = -1;
     let hintCritical: boolean = false;
     let hintQueued: boolean = false;
+    // The process can be gone right after a warning, and nothing else is written while the phone is locked.
+    let savedAtMs: number = -1;
+    let savedCritical: boolean = false;
     try {
       const callback: EnvironmentCallback = {
         onConfigurationUpdated: (_config: Configuration): void => {},
         onMemoryLevel: (level: AbilityConstant.MemoryLevel): void => {
           if (mySubSeq !== this.powerSubSeq || pressureGen !== this.activeGeneration ||
-              LinkFlowVpnExtensionAbility.liveInstance !== this || this.destroying ||
-              this.rebuildingTunnel || !this.coreRunning || this.lastScreenActive ||
-              !this.allowFreeOsMemoryOnDrop || this.lastAppliedPowerBaseMb <= 0 || this.expectedCoreSessionId <= 0) {
+              LinkFlowVpnExtensionAbility.liveInstance !== this || this.destroying) {
             return;
           }
           if (level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_LOW &&
@@ -3189,12 +3231,21 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           const critical: boolean = level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_CRITICAL ||
             level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_CRITICAL;
           const now: number = Date.now();
+          if (this.rebuildingTunnel || !this.coreRunning || this.lastAppliedPowerBaseMb <= 0 || session <= 0) {
+            this.noteMemoryWarning(critical, 'not_ready', now, 0);
+            return;
+          }
+          if (this.lastScreenActive || !this.allowFreeOsMemoryOnDrop) {
+            this.noteMemoryWarning(critical, 'in_use', now, 0);
+            return;
+          }
           if (session === hintSession && hintAtMs >= 0 && now >= hintAtMs) {
             // A declined LOW may immediately escalate once. Coalesce other bursts for
             // one second. A queued sample can still be skipped due to active traffic.
             const escalation: boolean = critical && !hintCritical;
             const spacingMs: number = hintQueued ? (escalation ? 1000 : 15000) : (escalation ? 0 : 1000);
             if (now - hintAtMs < spacingMs) {
+              this.noteMemoryWarning(critical, 'too_soon', now, 0);
               return;
             }
           }
@@ -3202,7 +3253,20 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
           hintSession = session;
           hintAtMs = now;
           hintCritical = critical;
+          // The native metrics path can wait for locks, scan socket tables and
+          // allocate under pressure. Dispatch relief first and use the last
+          // known counter only. Acceptance does not confirm a release.
           hintQueued = NativeCoreAdapter.requestMemoryRelief(session);
+          this.noteMemoryWarning(critical, hintQueued ? 'accepted' : 'refused', now,
+            this.lastCoreMetrics?.sessionId === session ? (this.lastCoreMetrics.forcedFreeOsCount ?? 0) : 0);
+          if (this.bridge !== null && (savedAtMs < 0 || now < savedAtMs ||
+              now - savedAtMs >= 15000 || (critical && !savedCritical))) {
+            savedAtMs = now;
+            savedCritical = critical;
+            this.saveMemoryWarning(mySubSeq, pressureGen, session).catch(() => {
+              // The next ordinary sample also carries this record.
+            });
+          }
         }
       };
       this.pressureListenerId = this.context.getApplicationContext().on('environment', callback);

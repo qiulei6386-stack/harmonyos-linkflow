@@ -500,6 +500,14 @@ func TestPowerModeTransitionsAndGcFreeOsMemoryAB(t *testing.T) {
 	if rss := ParseProcStatusVmRss(sampleStatus); rss != 24576*1024 {
 		t.Fatalf("expected VmRSS=25165824, got rss=%d", rss)
 	}
+	sampleMemory := "VmHWM:\t  124410 kB\nVmRSS:\t   98000 kB\nRssAnon:\t   41000 kB\nRssFile:\t   56000 kB\nRssShmem:\t    1000 kB\nVmSwap:\t   7000 kB\n"
+	if m := parseProcessMemory(sampleMemory); m != (ProcessMemory{41000 << 10, 56000 << 10, 1000 << 10, 7000 << 10, 124410 << 10}) {
+		t.Fatalf("process memory %+v", m)
+	}
+	if m := ctrl.Metrics(); runtime.GOOS == "linux" &&
+		(m.ProcessMemory.AnonBytes == 0 || m.ProcessMemory.AnonBytes+m.ProcessMemory.FileBytes+m.ProcessMemory.SharedBytes != m.ProcessRssBytes || m.ProcessMemory.PeakBytes < m.ProcessRssBytes) {
+		t.Fatalf("the parts do not make up the whole: %d, %+v", m.ProcessRssBytes, m.ProcessMemory)
+	}
 	if m4 := ctrl.Metrics(); runtime.GOOS == "darwin" {
 		if m4.ProcessRssBytes != 0 {
 			t.Fatal("unexpected procfs RSS on Darwin")

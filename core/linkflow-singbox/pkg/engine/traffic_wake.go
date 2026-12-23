@@ -25,7 +25,7 @@ type trafficWake struct {
 	mu       sync.Mutex
 	start    time.Time
 	bytes    int
-	last     time.Time           // when traffic worth the transfer profile last passed, on the wall clock
+	last     time.Time           // when traffic worth the transfer profile last passed while noted, on the wall clock
 	used     func(now time.Time) // called for each packet of a sleeping session, before the packet goes on
 }
 
@@ -33,6 +33,9 @@ type trafficWake struct {
 func (w *trafficWake) set(fn func()) {
 	w.mu.Lock()
 	w.start, w.bytes = time.Time{}, 0
+	if fn != nil && w.fn.Load() == nil && !w.watching.Load() {
+		w.last = time.Now().Round(0) // nothing was noted until now
+	}
 	if fn == nil {
 		w.fn.Store(nil)
 	} else {
@@ -66,6 +69,13 @@ func (w *trafficWake) quiet() (time.Duration, bool) {
 	return time.Now().Round(0).Sub(w.last), w.watching.Load()
 }
 
+// silent reports that packets are being noted and that none worth the transfer profile passed for at least d.
+func (w *trafficWake) silent(d time.Duration) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return (w.fn.Load() != nil || w.watching.Load()) && time.Now().Round(0).Sub(w.last) >= d
+}
+
 // note counts one packet that crossed the TUN in either direction.
 func (w *trafficWake) note(n int) {
 	if w.fn.Load() == nil && !w.watching.Load() {
@@ -78,7 +88,7 @@ func (w *trafficWake) note(n int) {
 		w.start, w.bytes = now, 0
 	}
 	w.bytes += n
-	if w.bytes >= ScreenOffSignificantBytes && w.watching.Load() {
+	if w.bytes >= ScreenOffSignificantBytes {
 		w.last = now.Round(0)
 	}
 	if w.used != nil && w.fn.Load() != nil {
@@ -165,6 +175,7 @@ func (c *Controller) onTrafficResumed(session uint64) {
 		c.powerMode = prof.Mode
 		c.memLimitMB = prof.EffectiveLimitMB
 		c.effectiveGoGC = prof.EffectiveGoGC
+		c.releaseOwed = true
 		c.syncTrafficWakeLocked()
 	}
 	c.mu.Unlock()

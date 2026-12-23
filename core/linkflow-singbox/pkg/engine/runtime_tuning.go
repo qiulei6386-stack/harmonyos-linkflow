@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -20,6 +21,13 @@ const (
 	// from thrashing debug.FreeOSMemory() while still applying SetMemoryLimit/GOGC immediately.
 	DefaultFreeOSMemoryCooldown = 60 * time.Second
 )
+
+// returnMemory gives the system what the use so far left behind. The buffers of a transfer wait in pools, and a pool
+// keeps its content through one collection: that alone left 4.8 MiB of packet buffers. FreeOSMemory runs the second.
+func returnMemory() {
+	runtime.GC()
+	debug.FreeOSMemory()
+}
 
 type PowerProfileResult struct {
 	Mode                  string
@@ -70,9 +78,11 @@ func ApplyPowerProfileTransition(
 
 // ApplyPowerProfileTransitionWithBudget separates user baseline limit from runtime effective limit,
 // supports A/B ":nofree" mode suffixes to benchmark FreeOSMemory impact on real devices,
-// enforces a safe memory floor (24 MiB) to avoid severe GC thrashing, never calls runtime.GC()
-// redundantly before debug.FreeOSMemory(), triggers FreeOSMemory only on downward transitions,
-// and debounces consecutive FreeOSMemory calls within cooldown to prevent rapid screen-toggle thrashing.
+// enforces a safe memory floor (24 MiB) to avoid severe GC thrashing, returns memory only on downward transitions,
+// and debounces consecutive returns within cooldown to prevent rapid screen-toggle thrashing.
+//
+// The way into the transfer profile returns nothing. A transfer is running, so it would take the memory again at once,
+// and the budget would be spent when the transfer ends and there is something to give back.
 func ApplyPowerProfileTransitionWithBudget(
 	rawMode string,
 	userBaseLimitMB int,
@@ -151,11 +161,11 @@ func ApplyPowerProfileTransitionWithBudget(
 	downwardTransition := modeTierRank(clean) < modeTierRank(prevClean) || (prevClean == "" && clean != PowerModeNormal)
 	ranFree := false
 	debounced := false
-	if allowFree && downwardTransition && clean != PowerModeNormal {
+	if allowFree && downwardTransition && clean != PowerModeNormal && clean != PowerModeScreenOffActive {
 		if cooldown > 0 && !lastFreeOsTime.IsZero() && now.Sub(lastFreeOsTime) < cooldown {
 			debounced = true
 		} else {
-			debug.FreeOSMemory()
+			returnMemory()
 			ranFree = true
 		}
 	}

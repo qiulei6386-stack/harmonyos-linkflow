@@ -69,6 +69,16 @@ export interface ParsedSystemDiagnosticEvent {
   batteryUsageSummary: string;
 }
 
+/** One of this app's processes ended. Read back from the stored event line, which holds nothing else about it. */
+export interface ProcessEndNotice {
+  kind: 'killed' | 'crash' | 'freeze';
+  role: 'vpn' | 'ui' | 'unknown';
+  occurredAtMs: number;
+  receivedAtMs: number;
+  reason: string;
+  foreground: boolean | null;
+}
+
 export interface ParsedLastExitSummary {
   exitReasonCode: number;
   exitReasonLabel: string;
@@ -295,6 +305,25 @@ export class SystemDiagnosticsParser {
         batteryUsageSummary: ''
       };
     }
+  }
+
+  /** The inverse of `parseAppEvent` for the three events that end a process; null for every other line. */
+  public static readEndNotice(message: string, occurredAtMs: number, receivedAtMs: number): ProcessEndNotice | null {
+    const name: RegExpExecArray | null = /^HiAppEvent (APP_KILLED|APP_CRASH|APP_FREEZE): /.exec(message);
+    if (name === null) {
+      return null;
+    }
+    const role: RegExpExecArray | null = /, processRole=(vpn|ui)(?=,|$)/.exec(message);
+    const reason: RegExpExecArray | null = /, reason=([A-Za-z][A-Za-z0-9_]{0,39})(?=,|$)/.exec(message);
+    const foreground: RegExpExecArray | null = /, foreground=(true|false)(?=,|$)/.exec(message);
+    return {
+      kind: name[1] === 'APP_KILLED' ? 'killed' : (name[1] === 'APP_CRASH' ? 'crash' : 'freeze'),
+      role: role === null ? 'unknown' : (role[1] === 'vpn' ? 'vpn' : 'ui'),
+      occurredAtMs: occurredAtMs,
+      receivedAtMs: receivedAtMs,
+      reason: reason !== null ? reason[1] : '',
+      foreground: foreground !== null ? foreground[1] === 'true' : null
+    };
   }
 
   public static formatLastExitSummary(

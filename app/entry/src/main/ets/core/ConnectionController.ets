@@ -4,7 +4,8 @@ import {
   ExtensionLifecycleState,
   SplitTunnelMode,
   Stage1ProbePhase,
-  SystemVpnActiveCheck
+  SystemVpnActiveCheck,
+  VpnDestroyResult
 } from '../common/ProbeModels';
 import type {
   CommandEnqueueResult,
@@ -23,6 +24,8 @@ import type {
 } from '../common/ProbeModels';
 import { RuntimeCommandQueue } from '../common/RuntimeCommandQueue';
 import { Sanitizer } from '../common/Sanitizer';
+import { SystemDiagnosticsParser } from '../common/SystemDiagnosticsParser';
+import type { ProcessEndNotice } from '../common/SystemDiagnosticsParser';
 import { VpnEventProtocol } from '../common/VpnEventProtocol';
 import { VpnStateReconciler } from '../common/VpnStateReconciler';
 import type { CrossProcessStatePayload } from '../common/VpnEventProtocol';
@@ -90,6 +93,8 @@ import type { CoreRuntimeMetricsSnapshot, StabilityTelemetrySnapshot } from './T
 import { TrafficHistoryStore } from './TrafficHistoryStore';
 import { TrafficRateTracker } from './TrafficRateTracker';
 import type { TrafficRateSample } from './TrafficRateTracker';
+import { VpnLossTracker } from './VpnLossTracker';
+import type { VpnLossRecord } from './VpnLossTracker';
 
 const CONNECT_WATCHDOG_TIMEOUT_MS: number = 45000;
 
@@ -272,6 +277,7 @@ export class ConnectionController {
   private lastDefaultRoute: boolean = false;
   private lastDryRun: boolean = true;
   private lastRestartReason: string = '';
+  private readonly vpnLoss: VpnLossTracker = new VpnLossTracker();
   // The UI-side relaunch that is queued or running, if any (see executeAutoRecovery).
   // Refuse work queued before an explicit cancellation, even if the switch has since been re-enabled.
   private autoRecoveryRevision: number = 0;
@@ -420,6 +426,30 @@ export class ConnectionController {
     return this.reattachTimeoutReasonCode !== undefined ? this.reattachTimeoutReasonCode : '';
   }
 
+  /** The session that ended without this app ending it, until a new one starts or the user stops. */
+  public getVpnLoss(): VpnLossRecord | null {
+    return this.vpnLoss?.current() ?? null;
+  }
+
+  // An explicit stop also reaches the reconcile path. It is not a loss.
+  private recordVpnLoss(desiredAction: DesiredVpnAction, now: number): void {
+    if (this.manuallyStoppedOrRevoked || desiredAction === DesiredVpnAction.STOP ||
+      this.vpnLoss?.recordLoss(this.sessionStartedAtMs ?? 0, now) !== true) {
+      return;
+    }
+    const loss: VpnLossRecord | null = this.getVpnLoss();
+    this.telemetry.recordDisconnect(loss !== null && loss.cause === 'ended_outside' ? 'vpn_ended_outside' : 'vpn_lost', now, true);
+    this.publishVpnLoss(null, now);
+  }
+
+  private publishVpnLoss(previous: VpnLossRecord | null, now: number): void {
+    const loss: VpnLossRecord | null = this.getVpnLoss();
+    if (loss === null) {
+      return;
+    }
+    this.telemetry.recordVpnLoss(loss, previous, now);
+  }
+
   public getReattachVerificationNote(): string {
     return this.reattachVerificationNote !== undefined ? this.reattachVerificationNote : '';
   }
@@ -441,6 +471,8 @@ export class ConnectionController {
       return false;
     }
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+    // The system check that follows may replace this record. Keep what the VPN process itself last wrote.
+    this.vpnLoss?.observe(extSnap);
     if (silentSnapshotAtMs !== undefined &&
       (state !== ConnectionState.CONNECTED || extSnap.updatedAtMs !== silentSnapshotAtMs ||
         extSnap.recoverySummary?.hasActiveFault === true || this.controlledRebuildStopActive)) {
@@ -1271,6 +1303,7 @@ export class ConnectionController {
 
     if (extRunningLive && !this.activeStage2Mode) {
       const now: number = Date.now();
+      this.vpnLoss?.observe(extSnap);
       this.activeStage2Mode = true;
       this.activeRequestId = extSnap.requestId;
       this.lastPowerCommandSent = '';
@@ -2540,6 +2573,9 @@ export class ConnectionController {
 
     const vpnSnap: VpnProbeSnapshot = this.probeService.readSnapshot();
     const differentOwner: boolean = VpnStateReconciler.hasOwnerConflict(vpnSnap.generation, vpnSnap.requestId, extSnap);
+    if (!differentOwner) {
+      this.vpnLoss?.observe(extSnap);
+    }
     if (!this.reattachVerificationPending && !differentOwner) {
       this.ingestExtensionMetrics(extSnap);
     }
@@ -2819,6 +2855,7 @@ export class ConnectionController {
     this.rearmExtensionCommonEvent();
     const now: number = Date.now();
     this.sessionStartedAtMs = now;
+    this.vpnLoss?.clear();
     this.lastProfile = profile;
     this.lastDnsPolicy = dnsPolicy;
     this.lastTunConfig = tunConfig;
@@ -3183,6 +3220,7 @@ export class ConnectionController {
     if (typeof this.clearPendingRecoveryCommand === 'function') {
       this.clearPendingRecoveryCommand(`stop:${reason}`);
     }
+    this.vpnLoss?.clear();
     this.retryScheduler.cancel();
     this.connectWatchdog.cancel();
     if (this.stopVerifier !== undefined && this.stopVerifier !== null) {
@@ -3532,6 +3570,19 @@ export class ConnectionController {
         ) {
           this.telemetry.recordMarker(`rebuild_skipped_pre_stop:${reason}`);
           return this.stateMachine.getSnapshot();
+        }
+        // The network can return before a frozen page receives the external stop event. Reconcile a matching
+        // onDestroy receipt before touching the tunnel. A paused start, our own rebuild or an older request
+        // must not inherit this stop. Loss notices alone never veto or initiate a connection.
+        if (this.sessionEstablishedInCurrentCtrlGen && !this.controlledRebuildStopActive &&
+          this.activeRequestId.length > 0) {
+          const ext: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
+          if (ext.generation === this.activeExtensionGeneration && ext.requestId === this.activeRequestId &&
+            !ext.extensionAlive && (ext.lifecycleState === ExtensionLifecycleState.TEARDOWN_STARTED ||
+              (ext.lifecycleState === ExtensionLifecycleState.DESTROYED && ext.destroyResult !== VpnDestroyResult.NONE) ||
+              (ext.lifecycleState === ExtensionLifecycleState.ERROR && ext.destroyResult === VpnDestroyResult.FAILED))) {
+            return this.syncStateFromRuntime();
+          }
         }
         if (this.lastProfile === null || this.lastDnsPolicy === null || this.lastTunConfig === null) {
           return this.promptManualReconnectMissingContext(source, reason);
@@ -4053,6 +4104,7 @@ export class ConnectionController {
       heapAllocBytes: em.heapAllocBytes,
       heapSysBytes: em.heapSysBytes,
       processRssBytes: em.processRssBytes ?? 0,
+      processMemory: em.processMemory,
       numGoroutine: em.numGoroutine,
       numGc: em.numGc,
       numForcedGc: em.numForcedGc ?? 0,
@@ -4065,6 +4117,7 @@ export class ConnectionController {
       memLimitMb: em.memLimitMb,
       effectiveGoGc: em.effectiveGoGc ?? 50,
       powerScenario: em.powerScenario ?? '',
+      memoryWarnings: em.memoryWarnings,
       thermalLevel: em.thermalLevel ?? this.lastThermalLevel,
       lastErrorCode: em.lastErrorCode
     };
@@ -4644,7 +4697,15 @@ export class ConnectionController {
       extSnap.rebuildMarker !== null &&
       vpnSnap.osVpnCheck === SystemVpnActiveCheck.NO_VPN &&
       !VpnStateReconciler.isSameGenerationRebuildInFlight(extSnap, now);
-    if (!staleRebuildMarkerNoVpn && (vpnSnap.phase === Stage1ProbePhase.ERROR || isExtTerminalL4)) {
+    // onDestroy ran, but the system refused to release a tunnel that it had already removed. That is an ended
+    // session, not a core error worth another attempt.
+    const teardownRefused: boolean = !differentOwner &&
+      extSnap.lifecycleState === ExtensionLifecycleState.ERROR &&
+      extSnap.destroyResult === VpnDestroyResult.FAILED &&
+      !extSnap.extensionAlive &&
+      this.sessionEstablishedInCurrentCtrlGen === true &&
+      this.probeService.getBridge().loadUiControlState().desiredAction === DesiredVpnAction.START;
+    if (!staleRebuildMarkerNoVpn && !teardownRefused && (vpnSnap.phase === Stage1ProbePhase.ERROR || isExtTerminalL4)) {
       const errCode: string = isExtTerminalL4
         ? VpnStateReconciler.terminalRecoveryCode(vpnSnap, extSnap)
         : (vpnSnap.coreErrorCode !== undefined && vpnSnap.coreErrorCode.length > 0
@@ -4748,8 +4809,10 @@ export class ConnectionController {
     if (
       (verifyingReattach || staleRebuildMarkerNoVpn) &&
       (vpnSnap.osVpnCheck === SystemVpnActiveCheck.NO_VPN ||
+        teardownRefused ||
         (vpnSnap.phase === Stage1ProbePhase.IDLE && !vpnSnap.extensionAlive))
     ) {
+      this.recordVpnLoss(this.probeService.getBridge().loadUiControlState().desiredAction, now);
       if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
         this.reattachVerifier.cancel();
       }
@@ -4966,8 +5029,28 @@ export class ConnectionController {
       return;
     }
 
+    // The extension went through onDestroy although this app did not stop it: system settings, withdrawn consent or
+    // another VPN app. Whoever it was, starting the tunnel again would override them. A low-memory kill does not run
+    // onDestroy, so this record is never evidence of one.
+    const endedOutside: boolean = !externalNoVpnTermination &&
+      !differentOwner &&
+      !vpnSnap.extensionAlive &&
+      this.reconnectPolicy.isUserDesiringConnected() &&
+      latestUiCtrl.desiredAction === DesiredVpnAction.START &&
+      (teardownRefused || (vpnSnap.phase === Stage1ProbePhase.IDLE &&
+        (extSnap.lifecycleState === ExtensionLifecycleState.DESTROYED ||
+          extSnap.lifecycleState === ExtensionLifecycleState.TEARDOWN_STARTED)));
+    const autoRecEnabled: boolean = typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
+      ? this.reconnectPolicy.isAutoReconnectEnabled()
+      : this.autoReconnectEnabled !== false;
+
     // Silent OS VPN disappearance (system revocation, abnormal exit, or NO_VPN cleared stale session)
-    if (externalNoVpnTermination) {
+    if (externalNoVpnTermination || endedOutside) {
+      this.recordVpnLoss(latestUiCtrl.desiredAction, now);
+      // Re-enabling automatic recovery later cannot restore consent for this ended session.
+      if (endedOutside && typeof this.probeService.settleControlStateEnded === 'function') {
+        this.probeService.settleControlStateEnded(latestUiCtrl.generation, latestUiCtrl.requestId);
+      }
       this.manuallyStoppedOrRevoked = true;
       if (typeof this.clearControlledRebuildStop === 'function') {
         this.clearControlledRebuildStop('os_vpn_revoked_or_ended');
@@ -5023,65 +5106,23 @@ export class ConnectionController {
       if (typeof this.probeService.getBridge().clearRuntimeSingBoxConfig === 'function') {
         this.probeService.getBridge().clearRuntimeSingBoxConfig();
       }
-      this.stateMachine.completeDisconnected(
-        gen,
-        vpnSnap.note.length > 0 ? vpnSnap.note : '系统确认当前无本应用 VPN 隧道，已收敛为未连接。',
-        now
-      );
+      if (endedOutside && !autoRecEnabled && extSnap.destroyResult === VpnDestroyResult.NONE &&
+        vpnSnap.osVpnCheck === SystemVpnActiveCheck.UNAVAILABLE) {
+        // No teardown confirmation and no system check. Keep the manual prompt without retaining a START.
+        this.stateMachine.enterFailed(
+          gen, 'SERVICE_RECLAIMED', '后台 VPN 已结束，自动重连已关闭，请手动重新连接。', now
+        );
+      } else {
+        this.stateMachine.completeDisconnected(
+          gen,
+          vpnSnap.note.length > 0 ? vpnSnap.note : '系统确认当前无本应用 VPN 隧道，已收敛为未连接。',
+          now
+        );
+      }
       if (this.notificationService !== undefined && this.notificationService !== null) {
         void this.notificationService.cancelCard();
       }
       return;
-    }
-
-    if (
-      vpnSnap.phase === Stage1ProbePhase.IDLE &&
-      !vpnSnap.extensionAlive &&
-      this.reconnectPolicy.isUserDesiringConnected() &&
-      latestUiCtrl.desiredAction === DesiredVpnAction.START &&
-      extSnap.lifecycleState === ExtensionLifecycleState.DESTROYED
-    ) {
-      const reclaimStamp: string = `reclaim:${gen}:${extSnap.updatedAtMs}:${vpnSnap.updatedAtMs}`;
-      if (!this.retryScheduler.markErrorProcessed(reclaimStamp)) {
-        return;
-      }
-      this.connectWatchdog.cancel();
-      if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
-        this.activeScopeTracker.clear();
-      }
-      this.hostAppState = 'VPN_EXT_RECLAIMED';
-      this.hostTransitionMs = now;
-      this.lastRestartReason = 'service_reclaimed';
-      if (this.outageStartedMs === 0) {
-        this.outageStartedMs = now;
-      }
-      this.telemetry.recordServiceReclaim(now);
-      const autoRecEnabled: boolean = typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function'
-        ? this.reconnectPolicy.isAutoReconnectEnabled()
-        : this.autoReconnectEnabled !== false;
-      if (!autoRecEnabled) {
-        this.retryScheduler.cancel();
-        if (this.rebuildGate !== undefined && this.rebuildGate !== null) {
-          this.rebuildGate.cancelAutoRecoveryOnly('auto_reconnect_disabled');
-        }
-        this.stateMachine.enterFailed(
-          gen,
-          'SERVICE_RECLAIMED',
-          '自动重连已关闭，系统回收后台服务后已断开，请手动重新连接。',
-          now
-        );
-        return;
-      }
-      const reclaimDir: RecoveryDirective = this.reconnectPolicy.onServiceReclaimed();
-      if (reclaimDir.action === 'PAUSE_OFFLINE') {
-        this.retryScheduler.cancel();
-        this.stateMachine.enterRetrying(gen, reclaimDir.reason, 'SERVICE_RECLAIMED', reclaimDir.reason, now);
-      } else if (reclaimDir.action === 'SCHEDULE_RETRY') {
-        this.stateMachine.enterRetrying(gen, reclaimDir.reason, 'SERVICE_RECLAIMED', reclaimDir.reason, now);
-        this.scheduleBoundedRetry(reclaimDir.delayMs, 'service_reclaimed');
-      } else if (reclaimDir.action === 'FAIL_EXHAUSTED') {
-        this.stateMachine.enterFailed(gen, 'SERVICE_RECLAIMED', reclaimDir.reason, now);
-      }
     }
   }
 
@@ -5355,9 +5396,24 @@ export class ConnectionController {
       const ev: ProbeEvent = events[i];
       if (ev.source === 'system' && !this.seenSysEventIds.has(ev.id)) {
         this.seenSysEventIds.add(ev.id);
+        const occurredAtMs: number = ev.occurredAtMs ?? 0;
+        const receivedAtMs: number = ev.receivedAtMs ?? ev.timestampMs;
+        const ended: ProcessEndNotice | null = SystemDiagnosticsParser.readEndNotice(ev.message, occurredAtMs, receivedAtMs);
+        if (ended !== null && occurredAtMs > 0) {
+          // The system may deliver the same end again, under a new event id.
+          const key: string = `end:${ended.kind}:${occurredAtMs}:${ended.role}:${ended.reason}`;
+          if (this.seenSysEventIds.has(key)) {
+            continue;
+          }
+          this.seenSysEventIds.add(key);
+        }
+        if (ended !== null) {
+          const before: VpnLossRecord | null = this.vpnLoss?.current() ?? null;
+          if (this.vpnLoss?.takeNotice(ended) === true) {
+            this.publishVpnLoss(before, Date.now());
+          }
+        }
         if (ev.message.indexOf('APP_KILLED') >= 0) {
-          const occurredAtMs: number = ev.occurredAtMs ?? 0;
-          const receivedAtMs: number = ev.receivedAtMs ?? ev.timestampMs;
           const delayMs: number = occurredAtMs > 0 && receivedAtMs >= occurredAtMs
             ? receivedAtMs - occurredAtMs
             : -1;
@@ -5367,10 +5423,10 @@ export class ConnectionController {
             deliveryDelayMs: delayMs,
             isDelayedDelivery: delayMs > 5000,
             reason: ev.message,
-            foreground: null
+            foreground: ended !== null ? ended.foreground : null
           });
-          // A kill may concern the UI, the extension or an earlier session.
-          // Keep it as evidence, never infer a crash or a need to reconnect.
+          // A kill may concern the UI, the extension or an earlier session. It can explain a loss that was already
+          // established. It is never a reason to end a session or to connect again.
           if (occurredAtMs > 0 && this.sessionStartedAtMs > 0 && occurredAtMs < this.sessionStartedAtMs) {
             this.telemetry.recordMarker(`historical_app_killed:occurred=${occurredAtMs}:received=${receivedAtMs}`);
           }

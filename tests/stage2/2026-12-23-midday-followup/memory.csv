@@ -1,0 +1,177 @@
+version,core,scenario,run,step,rss_mib,anon_mib,peak_mib,open_fd,go_free_mib,go_objects_mib,gc_cycles,returned,put_off,goroutines,power_mode
+before,mini-box,day,1,started,23.6,4.9,23.6,8,0.3,1.5,2,0,0,9,normal
+before,mini-box,day,1,48 MiB each way over 6,37.9,17.4,37.9,14,0.0,11.9,9,0,0,21,normal
+before,mini-box,day,1,"locked, 6 open",36.6,16.1,37.5,14,0.0,10.8,10,1,0,21,screen_off
+before,mini-box,day,1,"locked, after pushes",28.8,8.2,37.5,14,0.6,2.2,24,1,0,21,screen_off
+before,mini-box,day,1,"quiet, then a memory warning",28.8,8.2,37.5,14,0.6,2.2,24,1,0,21,screen_off
+before,mini-box,day,1,10 network changes,27.9,7.2,37.5,9,0.4,1.5,33,1,0,11,screen_off
+before,mini-box,day,1,"10 rebuilds, 6 open",28.5,7.8,37.5,14,0.1,2.0,76,1,0,21,screen_off
+before,mini-box,day,1,stopped,27.1,6.5,37.5,7,0.0,1.4,78,1,0,2,screen_off
+before,mini-box,day,2,started,23.8,5.5,24.0,8,0.6,1.5,2,0,0,9,normal
+before,mini-box,day,2,48 MiB each way over 6,36.9,16.6,36.9,14,0.4,10.6,12,0,0,21,normal
+before,mini-box,day,2,"locked, 6 open",35.5,15.2,36.8,14,0.0,8.7,13,1,0,21,screen_off
+before,mini-box,day,2,"locked, after pushes",28.7,8.4,36.8,14,0.4,2.2,27,1,0,21,screen_off
+before,mini-box,day,2,"quiet, then a memory warning",28.7,8.4,36.8,14,0.4,2.2,27,1,0,21,screen_off
+before,mini-box,day,2,10 network changes,27.7,7.3,36.8,9,0.6,1.5,36,1,0,11,screen_off
+before,mini-box,day,2,"10 rebuilds, 6 open",28.4,8.0,36.8,14,0.3,2.0,79,1,0,21,screen_off
+before,mini-box,day,2,stopped,27.3,6.8,36.8,7,0.0,1.6,80,1,0,2,screen_off
+before,mini-box,lock and warning,1,used,38.5,18.2,38.5,14,0.2,12.6,11,0,0,21,normal
+before,mini-box,lock and warning,1,locked during a transfer,37.7,17.4,38.1,14,0.0,11.6,12,1,0,21,screen_off_active
+before,mini-box,lock and warning,1,quiet for 23 s,37.7,17.4,38.1,14,0.0,11.6,12,1,0,21,screen_off_active
+before,mini-box,lock and warning,1,and a memory warning,37.7,17.4,38.1,14,0.0,11.6,12,1,0,21,screen_off_active
+before,mini-box,lock and warning,1,30 s later,37.7,17.4,38.1,14,0.0,11.6,12,1,1,21,screen_off
+before,mini-box,lock and warning,2,used,36.0,15.6,36.0,14,0.1,9.9,13,0,0,21,normal
+before,mini-box,lock and warning,2,locked during a transfer,37.0,16.6,37.0,14,2.1,9.1,15,1,0,21,screen_off_active
+before,mini-box,lock and warning,2,quiet for 23 s,37.0,16.6,37.0,14,2.1,9.1,15,1,0,21,screen_off_active
+before,mini-box,lock and warning,2,and a memory warning,37.0,16.6,37.0,14,2.1,9.1,15,1,0,21,screen_off_active
+before,mini-box,lock and warning,2,30 s later,37.0,16.6,37.0,14,2.1,9.1,15,1,1,21,screen_off
+before,mini-box,"lock, no warning",1,used,36.4,16.2,36.4,14,0.3,10.5,11,0,0,21,normal
+before,mini-box,"lock, no warning",1,locked during a transfer,36.2,16.0,36.2,14,0.0,10.3,12,1,0,21,screen_off_active
+before,mini-box,"lock, no warning",1,quiet for 23 s,36.2,16.0,36.2,14,0.0,10.3,12,1,0,21,screen_off_active
+before,mini-box,"lock, no warning",1,30 s later,36.2,16.0,36.2,14,0.0,10.3,12,1,1,21,screen_off
+before,mini-box,"lock, no warning",1,60 s later,36.2,16.0,36.2,14,0.0,10.3,12,1,1,21,screen_off
+before,mini-box,"lock, no warning",1,90 s later,36.3,16.0,36.3,14,0.0,10.3,12,1,1,21,screen_off
+before,mini-box,"lock, no warning",1,120 s later,35.6,15.3,36.1,14,0.9,8.6,13,1,1,21,screen_off
+before,mini-box,"lock, no warning",1,150 s later,35.6,15.4,36.1,8,0.8,8.6,13,1,1,9,screen_off
+before,mini-box,"lock, no warning",1,180 s later,35.6,15.4,36.1,8,0.8,8.6,13,1,1,9,screen_off
+before,mini-box,"lock, no warning",2,used,39.6,19.2,39.6,14,0.6,13.2,13,0,0,21,normal
+before,mini-box,"lock, no warning",2,locked during a transfer,36.0,15.6,39.3,14,0.5,9.0,18,1,0,21,screen_off_active
+before,mini-box,"lock, no warning",2,quiet for 23 s,36.0,15.6,39.3,14,0.5,9.0,18,1,0,21,screen_off_active
+before,mini-box,"lock, no warning",2,30 s later,36.0,15.6,39.3,14,0.5,9.0,18,1,1,21,screen_off
+before,mini-box,"lock, no warning",2,60 s later,36.0,15.6,39.3,14,0.5,9.0,18,1,1,21,screen_off
+before,mini-box,"lock, no warning",2,90 s later,36.0,15.6,39.3,14,0.5,9.0,18,1,1,21,screen_off
+before,mini-box,"lock, no warning",2,120 s later,35.0,14.5,39.3,14,0.8,7.7,19,1,1,21,screen_off
+before,mini-box,"lock, no warning",2,150 s later,35.0,14.6,39.3,8,0.6,7.7,19,1,1,9,screen_off
+before,mini-box,"lock, no warning",2,180 s later,35.0,14.6,39.3,8,0.6,7.7,19,1,1,9,screen_off
+before,sing-box,day,1,started,25.0,4.8,25.0,8,0.3,1.1,3,0,0,11,normal
+before,sing-box,day,1,48 MiB each way over 6,35.7,13.8,36.1,14,1.1,6.6,13,0,0,23,normal
+before,sing-box,day,1,"locked, 6 open",31.5,9.7,36.1,14,0.0,3.6,14,1,0,23,screen_off
+before,sing-box,day,1,"locked, after pushes",31.2,9.1,36.1,14,0.6,3.1,31,1,0,23,screen_off
+before,sing-box,day,1,"quiet, then a memory warning",31.2,9.1,36.1,14,0.6,3.1,31,1,0,23,screen_off
+before,sing-box,day,1,10 network changes,30.3,8.1,36.1,9,0.6,2.3,39,1,0,11,screen_off
+before,sing-box,day,1,"10 rebuilds, 6 open",30.7,8.4,36.1,14,0.6,2.2,84,1,0,23,screen_off
+before,sing-box,day,1,stopped,29.6,7.3,36.1,7,0.3,1.9,85,1,0,2,screen_off
+before,sing-box,day,2,started,25.0,4.7,25.0,8,0.4,1.1,3,0,0,11,normal
+before,sing-box,day,2,48 MiB each way over 6,34.9,13.0,35.3,14,1.1,5.9,14,0,0,23,normal
+before,sing-box,day,2,"locked, 6 open",33.4,11.5,35.3,14,0.3,5.0,15,1,0,23,screen_off
+before,sing-box,day,2,"locked, after pushes",31.1,9.1,35.3,14,0.7,3.1,35,1,0,23,screen_off
+before,sing-box,day,2,"quiet, then a memory warning",31.1,9.1,35.3,14,0.7,3.1,35,1,0,23,screen_off
+before,sing-box,day,2,10 network changes,30.3,8.2,35.3,9,0.6,2.1,43,1,0,12,screen_off
+before,sing-box,day,2,"10 rebuilds, 6 open",30.5,8.3,35.3,14,0.5,2.2,92,1,0,23,screen_off
+before,sing-box,day,2,stopped,29.2,7.1,35.3,7,0.1,1.9,93,1,0,2,screen_off
+before,sing-box,lock and warning,1,used,38.0,16.0,38.0,14,1.8,8.1,12,0,0,23,normal
+before,sing-box,lock and warning,1,locked during a transfer,34.4,12.2,37.8,14,1.0,5.2,18,1,0,23,screen_off_active
+before,sing-box,lock and warning,1,quiet for 23 s,34.4,12.2,37.8,14,1.0,5.2,18,1,0,23,screen_off_active
+before,sing-box,lock and warning,1,and a memory warning,34.4,12.3,37.8,14,1.0,5.2,18,1,0,23,screen_off_active
+before,sing-box,lock and warning,1,30 s later,34.4,12.3,37.8,14,1.0,5.2,18,1,1,23,screen_off
+before,sing-box,lock and warning,2,used,35.3,13.5,35.3,14,1.1,6.4,14,0,0,23,normal
+before,sing-box,lock and warning,2,locked during a transfer,34.0,12.1,35.0,14,0.5,5.8,18,1,0,23,screen_off_active
+before,sing-box,lock and warning,2,quiet for 23 s,34.0,12.2,35.0,14,0.5,5.8,18,1,0,23,screen_off_active
+before,sing-box,lock and warning,2,and a memory warning,34.0,12.2,35.0,14,0.5,5.8,18,1,0,23,screen_off_active
+before,sing-box,lock and warning,2,30 s later,34.0,12.2,35.0,14,0.5,5.8,18,1,1,23,screen_off
+before,sing-box,"lock, no warning",1,used,37.6,15.9,37.6,14,1.9,8.5,12,0,0,23,normal
+before,sing-box,"lock, no warning",1,locked during a transfer,35.2,13.4,37.4,14,1.2,6.4,16,1,0,23,screen_off_active
+before,sing-box,"lock, no warning",1,quiet for 23 s,35.2,13.4,37.4,14,1.2,6.4,16,1,0,23,screen_off_active
+before,sing-box,"lock, no warning",1,30 s later,35.2,13.4,37.4,14,1.2,6.4,16,1,1,23,screen_off
+before,sing-box,"lock, no warning",1,60 s later,35.2,13.4,37.4,14,1.2,6.4,16,1,1,23,screen_off
+before,sing-box,"lock, no warning",1,90 s later,35.2,13.4,37.4,14,1.2,6.4,16,1,1,23,screen_off
+before,sing-box,"lock, no warning",1,120 s later,33.0,11.2,37.4,14,1.0,3.9,17,1,1,23,screen_off
+before,sing-box,"lock, no warning",1,150 s later,33.0,11.2,37.4,8,0.8,4.2,17,1,1,11,screen_off
+before,sing-box,"lock, no warning",1,180 s later,33.0,11.2,37.4,8,0.8,4.2,17,1,1,11,screen_off
+before,sing-box,"lock, no warning",2,used,36.1,14.3,36.1,14,1.4,6.8,13,0,0,23,normal
+before,sing-box,"lock, no warning",2,locked during a transfer,35.1,13.1,35.8,14,1.2,6.4,18,1,0,23,screen_off_active
+before,sing-box,"lock, no warning",2,quiet for 23 s,34.2,12.3,35.8,14,0.8,5.7,18,1,0,23,screen_off_active
+before,sing-box,"lock, no warning",2,30 s later,34.2,12.3,35.8,14,0.8,5.7,18,1,1,23,screen_off
+before,sing-box,"lock, no warning",2,60 s later,34.2,12.3,35.8,14,0.8,5.7,18,1,1,23,screen_off
+before,sing-box,"lock, no warning",2,90 s later,34.2,12.3,35.8,14,0.8,5.7,18,1,1,23,screen_off
+before,sing-box,"lock, no warning",2,120 s later,31.4,9.5,35.8,14,0.6,2.8,19,1,1,23,screen_off
+before,sing-box,"lock, no warning",2,150 s later,31.4,9.5,35.8,8,0.5,3.1,19,1,1,11,screen_off
+before,sing-box,"lock, no warning",2,180 s later,31.4,9.5,35.8,8,0.5,3.1,19,1,1,11,screen_off
+after,mini-box,day,1,started,23.8,5.0,23.8,8,0.5,1.5,2,0,0,9,normal
+after,mini-box,day,1,48 MiB each way over 6,38.9,18.5,38.9,14,0.2,12.8,11,0,0,21,normal
+after,mini-box,day,1,"locked, 6 open",27.5,7.0,38.6,14,0.0,1.9,13,1,0,21,screen_off
+after,mini-box,day,1,"locked, after pushes",28.7,8.2,38.6,14,0.7,2.1,28,1,0,21,screen_off
+after,mini-box,day,1,"quiet, then a memory warning",28.7,8.2,38.6,14,0.7,2.1,28,1,0,21,screen_off
+after,mini-box,day,1,10 network changes,27.6,7.0,38.6,9,0.3,1.5,36,1,0,11,screen_off
+after,mini-box,day,1,"10 rebuilds, 6 open",28.9,8.3,38.6,14,0.4,2.0,88,1,0,21,screen_off
+after,mini-box,day,1,stopped,27.2,6.6,38.6,7,0.1,1.4,91,1,0,2,screen_off
+after,mini-box,day,2,started,23.7,5.1,24.0,8,0.6,1.5,2,0,0,9,normal
+after,mini-box,day,2,48 MiB each way over 6,37.1,16.8,37.1,14,0.0,11.3,12,0,0,21,normal
+after,mini-box,day,2,"locked, 6 open",27.2,7.0,36.7,14,0.0,1.9,14,1,0,21,screen_off
+after,mini-box,day,2,"locked, after pushes",28.2,7.8,36.7,14,0.3,2.1,28,1,0,21,screen_off
+after,mini-box,day,2,"quiet, then a memory warning",28.2,7.8,36.7,14,0.3,2.2,28,1,0,21,screen_off
+after,mini-box,day,2,10 network changes,27.6,7.2,36.7,9,0.1,1.5,35,1,0,11,screen_off
+after,mini-box,day,2,"10 rebuilds, 6 open",28.6,7.9,36.7,14,0.4,1.9,89,1,0,21,screen_off
+after,mini-box,day,2,stopped,27.0,6.3,36.7,7,0.0,1.3,91,1,0,2,screen_off
+after,mini-box,lock and warning,1,used,40.0,19.3,40.0,14,0.5,12.9,11,0,0,21,normal
+after,mini-box,lock and warning,1,locked during a transfer,40.1,19.4,40.1,14,0.3,13.2,11,0,0,21,screen_off_active
+after,mini-box,lock and warning,1,quiet for 23 s,40.1,19.4,40.1,14,0.3,13.2,11,0,0,21,screen_off_active
+after,mini-box,lock and warning,1,and a memory warning,27.9,7.3,39.8,14,0.0,1.9,13,1,0,21,screen_off_active
+after,mini-box,lock and warning,1,30 s later,28.0,7.3,39.8,14,0.0,1.9,13,1,1,21,screen_off
+after,mini-box,lock and warning,2,used,36.7,16.3,36.7,14,0.8,9.5,14,0,0,21,normal
+after,mini-box,lock and warning,2,locked during a transfer,37.0,16.6,37.0,14,0.8,9.8,14,0,0,21,screen_off_active
+after,mini-box,lock and warning,2,quiet for 23 s,37.1,16.7,37.1,14,0.8,9.8,14,0,0,21,screen_off_active
+after,mini-box,lock and warning,2,and a memory warning,27.5,7.0,36.7,14,0.0,2.0,16,1,0,21,screen_off_active
+after,mini-box,lock and warning,2,30 s later,27.5,7.1,36.7,14,0.0,2.0,16,1,1,21,screen_off
+after,mini-box,"lock, no warning",1,used,39.7,19.2,39.7,14,0.0,13.8,10,0,0,21,normal
+after,mini-box,"lock, no warning",1,locked during a transfer,40.1,19.6,40.1,14,1.3,12.8,11,0,0,21,screen_off_active
+after,mini-box,"lock, no warning",1,quiet for 23 s,40.1,19.6,40.1,14,1.3,12.8,11,0,0,21,screen_off_active
+after,mini-box,"lock, no warning",1,30 s later,27.6,7.2,39.8,14,0.0,1.9,13,1,0,21,screen_off
+after,mini-box,"lock, no warning",1,60 s later,27.7,7.2,39.8,14,0.1,1.9,13,1,0,21,screen_off
+after,mini-box,"lock, no warning",1,90 s later,27.7,7.2,39.8,14,0.1,1.9,13,1,0,21,screen_off
+after,mini-box,"lock, no warning",1,120 s later,27.7,7.2,39.8,14,0.1,1.9,13,1,0,21,screen_off
+after,mini-box,"lock, no warning",1,150 s later,27.8,7.4,39.8,8,0.1,1.9,13,1,0,9,screen_off
+after,mini-box,"lock, no warning",1,180 s later,27.8,7.4,39.8,8,1.0,1.4,14,1,0,9,screen_off
+after,mini-box,"lock, no warning",2,used,38.0,17.5,38.0,14,0.0,11.9,12,0,0,21,normal
+after,mini-box,"lock, no warning",2,locked during a transfer,38.4,17.9,38.4,14,1.1,11.3,13,0,0,21,screen_off_active
+after,mini-box,"lock, no warning",2,quiet for 23 s,38.4,17.9,38.4,14,1.1,11.3,13,0,0,21,screen_off_active
+after,mini-box,"lock, no warning",2,30 s later,27.8,7.2,38.2,14,0.0,1.9,15,1,0,21,screen_off
+after,mini-box,"lock, no warning",2,60 s later,27.8,7.2,38.2,14,0.0,1.9,15,1,0,21,screen_off
+after,mini-box,"lock, no warning",2,90 s later,27.8,7.2,38.2,14,0.0,1.9,15,1,0,21,screen_off
+after,mini-box,"lock, no warning",2,120 s later,27.8,7.2,38.2,14,0.0,1.9,15,1,0,21,screen_off
+after,mini-box,"lock, no warning",2,150 s later,27.9,7.3,38.2,8,0.0,1.9,15,1,0,9,screen_off
+after,mini-box,"lock, no warning",2,180 s later,28.0,7.3,38.2,8,0.7,1.4,16,1,0,9,screen_off
+after,sing-box,day,1,started,25.0,4.8,25.0,8,0.2,1.1,3,0,0,11,normal
+after,sing-box,day,1,48 MiB each way over 6,37.6,15.5,37.6,14,3.0,6.0,13,0,0,23,normal
+after,sing-box,day,1,"locked, 6 open",29.9,7.8,37.3,14,0.0,2.5,15,1,0,23,screen_off
+after,sing-box,day,1,"locked, after pushes",31.2,8.9,37.3,14,0.7,3.0,34,1,0,23,screen_off
+after,sing-box,day,1,"quiet, then a memory warning",31.2,8.9,37.3,14,0.7,3.0,34,1,0,23,screen_off
+after,sing-box,day,1,10 network changes,30.3,8.0,37.3,9,0.7,2.1,42,1,0,12,screen_off
+after,sing-box,day,1,"10 rebuilds, 6 open",30.7,8.2,37.3,14,0.7,2.1,104,1,0,23,screen_off
+after,sing-box,day,1,stopped,28.7,6.1,37.3,7,0.1,1.1,106,1,0,2,screen_off
+after,sing-box,day,2,started,24.9,4.8,24.9,8,0.5,1.1,3,0,0,11,normal
+after,sing-box,day,2,48 MiB each way over 6,35.7,13.8,35.7,14,0.8,7.3,14,0,0,23,normal
+after,sing-box,day,2,"locked, 6 open",29.9,8.0,35.2,14,0.1,2.6,16,1,0,23,screen_off
+after,sing-box,day,2,"locked, after pushes",31.1,9.1,35.2,14,0.3,3.1,34,1,0,23,screen_off
+after,sing-box,day,2,"quiet, then a memory warning",31.1,9.1,35.2,14,0.3,3.1,34,1,0,23,screen_off
+after,sing-box,day,2,10 network changes,30.4,8.4,35.2,9,0.7,2.2,42,1,0,12,screen_off
+after,sing-box,day,2,"10 rebuilds, 6 open",30.1,8.0,35.2,14,0.2,2.2,103,1,0,23,screen_off
+after,sing-box,day,2,stopped,28.1,6.0,35.2,7,0.0,1.1,106,1,0,2,screen_off
+after,sing-box,lock and warning,1,used,35.2,13.4,36.1,14,1.4,5.7,13,0,0,23,normal
+after,sing-box,lock and warning,1,locked during a transfer,35.0,13.1,36.1,14,1.2,6.1,15,0,0,23,screen_off_active
+after,sing-box,lock and warning,1,quiet for 23 s,35.1,13.1,36.1,14,1.2,6.1,15,0,0,23,screen_off_active
+after,sing-box,lock and warning,1,and a memory warning,29.7,7.8,36.1,14,0.0,2.5,17,1,0,23,screen_off_active
+after,sing-box,lock and warning,1,30 s later,29.8,7.8,36.1,14,0.0,2.5,17,1,1,23,screen_off
+after,sing-box,lock and warning,2,used,35.2,13.4,35.2,14,1.5,6.2,13,0,0,23,normal
+after,sing-box,lock and warning,2,locked during a transfer,33.8,12.0,34.9,14,0.9,5.2,17,0,0,23,screen_off_active
+after,sing-box,lock and warning,2,quiet for 23 s,33.9,12.0,34.9,14,0.9,5.2,17,0,0,23,screen_off_active
+after,sing-box,lock and warning,2,and a memory warning,29.7,7.8,34.9,14,0.0,2.6,19,1,0,23,screen_off_active
+after,sing-box,lock and warning,2,30 s later,29.8,7.8,34.9,14,0.0,2.6,19,1,1,23,screen_off
+after,sing-box,"lock, no warning",1,used,37.5,15.5,37.5,14,2.2,7.6,11,0,0,23,normal
+after,sing-box,"lock, no warning",1,locked during a transfer,35.5,13.6,37.3,14,0.6,7.2,13,0,0,23,screen_off_active
+after,sing-box,"lock, no warning",1,quiet for 23 s,35.6,13.6,37.3,14,0.6,7.2,13,0,0,23,screen_off_active
+after,sing-box,"lock, no warning",1,30 s later,30.3,8.3,37.3,14,0.0,2.6,15,1,0,23,screen_off
+after,sing-box,"lock, no warning",1,60 s later,30.3,8.3,37.3,14,0.0,2.6,15,1,0,23,screen_off
+after,sing-box,"lock, no warning",1,90 s later,30.3,8.3,37.3,14,0.0,2.6,15,1,0,23,screen_off
+after,sing-box,"lock, no warning",1,120 s later,30.4,8.3,37.3,14,0.0,2.6,15,1,0,23,screen_off
+after,sing-box,"lock, no warning",1,150 s later,29.9,7.9,37.3,8,0.7,2.1,16,1,0,11,screen_off
+after,sing-box,"lock, no warning",1,180 s later,29.9,7.9,37.3,8,0.7,2.1,16,1,0,11,screen_off
+after,sing-box,"lock, no warning",2,used,36.6,14.5,36.6,14,1.0,7.3,12,0,0,23,normal
+after,sing-box,"lock, no warning",2,locked during a transfer,34.4,12.4,36.4,14,1.0,4.9,18,0,0,23,screen_off_active
+after,sing-box,"lock, no warning",2,quiet for 23 s,34.4,12.4,36.4,14,0.9,4.9,18,0,0,23,screen_off_active
+after,sing-box,"lock, no warning",2,30 s later,30.4,8.3,36.4,14,0.1,2.5,20,1,0,23,screen_off
+after,sing-box,"lock, no warning",2,60 s later,30.4,8.3,36.4,14,0.1,2.5,20,1,0,23,screen_off
+after,sing-box,"lock, no warning",2,90 s later,30.4,8.3,36.4,14,0.1,2.5,20,1,0,23,screen_off
+after,sing-box,"lock, no warning",2,120 s later,30.4,8.3,36.4,14,0.1,2.5,20,1,0,23,screen_off
+after,sing-box,"lock, no warning",2,150 s later,30.5,8.4,36.4,8,0.0,2.7,20,1,0,11,screen_off
+after,sing-box,"lock, no warning",2,180 s later,30.5,8.4,36.4,8,1.1,2.1,21,1,0,11,screen_off

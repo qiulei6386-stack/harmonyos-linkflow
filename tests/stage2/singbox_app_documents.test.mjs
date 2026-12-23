@@ -141,6 +141,18 @@ describe('sing-box documents the App writes', () => {
     assert.equal(fs.readFileSync(FIXTURE, 'utf8'), text, 'testdata/app_documents.json is out of date: see the top of this file');
   });
 
+  // Both cores refuse unnamed DNS over TLS to the address in dns-bootstrap (mini-box: local_dns_ip), taking it for the
+  // tunnel's own resolver (unnamed_lookup_singbox.go). Another address in the tunnel would get past them.
+  it('names the same resolver to the system and to the cores', () => {
+    const service = fs.readFileSync(path.join(ETS, 'services', 'SystemProbeService.ets'), 'utf8');
+    const [, tunnel] = /dnsAddresses: \['([\d.]+)'\]/.exec(service);
+    const compiler = fs.readFileSync(path.join(ETS, 'core', 'ProfileConfigManager.ets'), 'utf8');
+    assert.deepEqual([...compiler.matchAll(/bootstrapServerIp: '([\d.]+)'/g)].map((m) => m[1]), [tunnel]);
+    for (const d of documents()) {
+      assert.equal(d.document.dns.servers.find((s) => s.tag === 'dns-bootstrap').server, tunnel, d.name);
+    }
+  });
+
   it('links no list of types but its own', () => {
     for (const file of fs.readdirSync(ENGINE).filter((f) => f.endsWith('.go'))) {
       assert.doesNotMatch(fs.readFileSync(path.join(ENGINE, file), 'utf8'), /"github\.com\/sagernet\/sing-box\/include"/, file);

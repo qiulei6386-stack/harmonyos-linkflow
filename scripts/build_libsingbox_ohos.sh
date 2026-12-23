@@ -128,7 +128,10 @@ if [[ -n "${SING_BOX_SRC_DIR:-}" && -d "${SING_BOX_SRC_DIR}" ]]; then
   if [[ -n "${actual_sha}" && "${actual_sha}" != "${PINNED_SINGBOX_SHA}" ]]; then
     die "SING_BOX_SRC_DIR commit (${actual_sha}) != pinned ${PINNED_SINGBOX_TAG} (${PINNED_SINGBOX_SHA})"
   fi
-  printf '\nreplace github.com/sagernet/sing-box => %s\n' "${SING_BOX_SRC_DIR}" >> "${BUILD_MOD_DIR}/go.mod"
+  # -trimpath alone does not hide absolute module replacements from Go build info.
+  # Only the disposable directory contains the symlink. Keep the verified source untouched.
+  ln -s "$(cd "${SING_BOX_SRC_DIR}" && pwd -P)" "${BUILD_MOD_DIR}/sing-box"
+  (cd "${BUILD_MOD_DIR}" && GOTOOLCHAIN=local "${OHOS_GO_BIN}" mod edit -replace=github.com/sagernet/sing-box=./sing-box)
 fi
 
 log "Resolving sing-box ${PINNED_SINGBOX_TAG} dependencies via ${OHOS_GO_BIN}..."
@@ -139,6 +142,7 @@ log "Resolving sing-box ${PINNED_SINGBOX_TAG} dependencies via ${OHOS_GO_BIN}...
   # disposable build directory, never in the shared module cache.
   python3 "${SCRIPT_DIR}/prepare_anytls.py" --go "${OHOS_GO_BIN}" \
     --modfile "${BUILD_MOD_DIR}/go.mod" --dest "${BUILD_MOD_DIR}/sing-anytls"
+  GOTOOLCHAIN=local "${OHOS_GO_BIN}" mod edit -replace=github.com/anytls/sing-anytls=./sing-anytls
 )
 
 # 5. Cross-compile c-shared library targeting HarmonyOS ARM64 with TLSDESC and verified ohos-go patch
@@ -165,6 +169,18 @@ log "Building ${OUT_SO} (GOOS=openharmony GOARCH=arm64 tags=${BUILD_TAGS} patch=
     -o "${OUT_SO}" \
     ./cmd/libsingbox
 )
+
+# A future replacement must not publish a workstation path through the ELF metadata.
+python3 - "${OUT_SO}" "${REPO_ROOT}" "${SING_BOX_SRC_DIR:-}" <<'PYTHON'
+from pathlib import Path
+import os, sys
+library = Path(sys.argv[1]).read_bytes()
+for root in [*sys.argv[2:], os.path.expanduser("~")]:
+    if not root or not os.path.isabs(root) or root == "/":
+        continue
+    if any(os.fsencode(path.rstrip("/") + "/") in library for path in {root, os.path.realpath(root)}):
+        raise SystemExit("local build path present in libsingbox.so")
+PYTHON
 
 # Remove generated Go header sidecar if unwanted in libs/arm64-v8a
 rm -f "${OUT_DIR}/libsingbox.h"

@@ -31,18 +31,21 @@ func TestMiniExitCauseSurvivesMetricsFirst(t *testing.T) {
 			}
 			defer r.Close()
 			defer w.Close()
+			// Asked for once, before the start: Fd makes the descriptor blocking again, for the backend's copy too,
+			// and Stop would then wait for a read that never ends.
+			fd := int(r.Fd())
 			c := NewController(&fakeBackend{linked: true})
 			reported := make(chan error, 1)
 			// Hold the notification in a channel while a normal host sample runs.
 			inst, err := startMiniBackend(StartParams{
-				TunFd: int(r.Fd()), OnTunFatal: func(e error) { reported <- e },
+				TunFd: fd, OnTunFatal: func(e error) { reported <- e },
 			}, testMiniBackendSpec())
 			if err != nil {
 				t.Fatal(err)
 			}
 			m := inst.(*miniInstance)
 			defer m.Stop()
-			c.instance, c.running, c.tunChannelAlive, c.sessionID, c.tunFd = m, true, true, 1, int(r.Fd())
+			c.instance, c.running, c.tunChannelAlive, c.sessionID, c.tunFd = m, true, true, 1, fd
 			if tc.err == io.EOF {
 				if err := w.Close(); err != nil {
 					t.Fatal(err)

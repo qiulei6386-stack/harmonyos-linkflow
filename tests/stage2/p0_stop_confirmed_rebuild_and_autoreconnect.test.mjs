@@ -145,7 +145,8 @@ before(async () => {
       'executeAutoRecovery',
       'executeAutoRecoveryOnce',
       'scheduleBoundedRetry',
-      'reconcileIntoStateMachine'
+      'reconcileIntoStateMachine',
+      'recordVpnLoss'
     ],
     {
       ...ProbeModels,

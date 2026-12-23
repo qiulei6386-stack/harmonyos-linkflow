@@ -43,7 +43,8 @@ export const MINI_MAX_EXITS: number = 8;
 
 /**
  * IPv4/IPv6 coverage of one connection, fixed when it starts (auto-recovery keeps it).
- * - IPv4 only: the tunnel DNS filters AAAA responses for app queries. Literal addresses and
+ * - IPv4 only: the tunnel DNS filters AAAA responses for app queries, and both cores take the IPv6
+ *   addresses out of HTTPS/SVCB records (core/linkflow-singbox resolver_singbox.go). Literal addresses and
  *   app-specific encrypted DNS remain outside this guard.
  * - Dual stack: IPv6 TUN address and ::/0 route, A and AAAA answered, IPv6 rule entries used.
  */

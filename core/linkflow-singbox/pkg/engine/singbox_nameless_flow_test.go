@@ -36,6 +36,7 @@ type exitRecorder struct {
 	mu      sync.Mutex
 	dials   []routedDial
 	answers map[string][]string
+	sent    []byte // through every exit, DNS apart
 
 	resolvers map[string]func(net.Conn) // by address, instead of the table
 }
@@ -59,13 +60,23 @@ func (o *recordingOutbound) DialContext(_ context.Context, network string, to M.
 	o.rec.dials = append(o.rec.dials, routedDial{o.Tag(), N.NetworkName(network), to.String()})
 	o.rec.mu.Unlock()
 	go func() {
-		_, _ = io.Copy(io.Discard, server)
+		_, _ = io.Copy(o.rec, server)
 		_ = server.Close()
 	}()
 	return client, nil
 }
 
-func (o *recordingOutbound) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
+func (r *exitRecorder) Write(b []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sent = append(r.sent, b...)
+	return len(b), nil
+}
+
+func (o *recordingOutbound) ListenPacket(_ context.Context, to M.Socksaddr) (net.PacketConn, error) {
+	o.rec.mu.Lock()
+	o.rec.dials = append(o.rec.dials, routedDial{o.Tag(), N.NetworkUDP, to.String()})
+	o.rec.mu.Unlock()
 	return nil, os.ErrInvalid
 }
 
@@ -110,7 +121,16 @@ type recordedCore struct {
 	transports adapter.DNSTransportManager
 }
 
-func openRecorded(t *testing.T, name string) *recordedCore {
+func openRecorded(t *testing.T, name string) *recordedCore { return openRecordedOn(t, name, -1) }
+
+// openRecordedOn takes requests from tun too, if it is a descriptor.
+func openRecordedOn(t *testing.T, name string, tun int) *recordedCore {
+	t.Helper()
+	return openRecordedAfter(t, name, tun, nil)
+}
+
+// openRecordedAfter takes the place of the core that had names.
+func openRecordedAfter(t *testing.T, name string, tun int, names *keptNames) *recordedCore {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "app_documents.json"))
 	if err != nil {
@@ -147,7 +167,8 @@ func openRecorded(t *testing.T, name string) *recordedCore {
 		}
 		delete(s, "domain_resolver")
 	}
-	for _, s := range document["route"].(map[string]any)["rule_set"].([]any) {
+	sets, _ := document["route"].(map[string]any)["rule_set"].([]any)
+	for _, s := range sets {
 		if s := s.(map[string]any); s["tag"] == "lf-cn-ip" {
 			rule := s["rules"].([]any)[0].(map[string]any)
 			for _, cidr := range rule["ip_cidr"].([]any) {
@@ -158,12 +179,12 @@ func openRecorded(t *testing.T, name string) *recordedCore {
 			}
 		}
 	}
-	if !c.cn.IsValid() {
+	if name != "trojan" && !c.cn.IsValid() {
 		t.Fatal("the document has no domestic addresses")
 	}
-	delete(document, "inbounds")
 	ctx := service.ContextWithDefaultRegistry(context.Background())
-	ctx = service.ContextWith[adapter.PlatformInterface](singBoxContext(ctx), newOhosPlatformAdapter(-1, "", "", nil))
+	platform := newOhosPlatformAdapter(tun, "", "", nil)
+	ctx = service.ContextWith[adapter.PlatformInterface](singBoxContext(ctx), platform)
 	registry := service.FromContext[adapter.OutboundRegistry](ctx).(*outbound.Registry)
 	outbound.Register[option.StubOptions](registry, "recorder", func(_ context.Context, _ adapter.Router, _ log.ContextLogger, tag string, _ option.StubOptions) (adapter.Outbound, error) {
 		return &recordingOutbound{outbound.NewAdapter("recorder", tag, []string{N.NetworkTCP, N.NetworkUDP}, nil), c.rec}, nil
@@ -176,6 +197,10 @@ func openRecorded(t *testing.T, name string) *recordedCore {
 	if err != nil {
 		t.Fatal(err)
 	}
+	platform.follow(options, StartParams{ConfigJSON: string(text), Names: names})
+	if tun < 0 {
+		options.Inbounds = nil
+	}
 	instance, err := box.New(box.Options{Options: options, Context: ctx})
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +209,8 @@ func openRecorded(t *testing.T, name string) *recordedCore {
 	if err := instance.Start(); err != nil {
 		t.Fatal(err)
 	}
-	c.router, c.dns = service.FromContext[adapter.Router](ctx), service.FromContext[adapter.DNSRouter](ctx)
+	// Requests come to the router as from the tunnel's inbound.
+	c.router, c.dns = withNames(ctx, service.FromContext[adapter.Router](ctx)), service.FromContext[adapter.DNSRouter](ctx)
 	c.transports = service.FromContext[adapter.DNSTransportManager](ctx)
 	return c
 }

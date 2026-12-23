@@ -137,6 +137,7 @@ function sync(rt, feedback = {}) {
     isReattachVerificationPending: () => rt.verifying === true,
     isReattachVerificationTimedOut: () => rt.timedOut === true,
     getReattachVerificationNote: () => '',
+    getVpnLoss: () => null,
     isPhysicalNetworkAvailable: () => true,
     isManuallyStoppedOrRevoked: () => false,
     getActiveScopeReceipt: () => ({ active: false, appliedScopeFingerprint: '' }),

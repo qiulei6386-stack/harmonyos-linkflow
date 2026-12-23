@@ -51,6 +51,7 @@ type StartParams struct {
 	InitialIface       string
 	OnTunFatal         func(err error)
 	OnConnectionClosed func(activeTotal int64)
+	Names              *keptNames // of the cores before; nil keeps nothing
 }
 
 type ActionResult struct {
@@ -163,6 +164,7 @@ type MetricsSnapshot struct {
 	HeapAllocBytes          uint64                      `json:"heapAllocBytes"`
 	HeapSysBytes            uint64                      `json:"heapSysBytes"`
 	ProcessRssBytes         uint64                      `json:"processRssBytes"`
+	ProcessMemory           ProcessMemory               `json:"processMemory"`
 	NumGoroutine            int                         `json:"numGoroutine"`
 	NumGC                   uint32                      `json:"numGc"`
 	NumForcedGC             uint32                      `json:"numForcedGc"`

@@ -2006,7 +2006,7 @@ const LinkFlowVpnExtensionAbility = RealExtR2EHarness;`,
     const pCtrl = path.join(tmpDir, `r2e_ctrl_${Date.now()}.mjs`);
     fs.writeFileSync(
       pCtrl,
-      `import { ConnectionState, DesiredVpnAction, ExtensionLifecycleState, Stage1ProbePhase, SystemVpnActiveCheck, TUNNEL_REBUILD_MARKER_TTL_MS } from './common/ProbeModels.mjs';
+      `import { ConnectionState, DesiredVpnAction, ExtensionLifecycleState, Stage1ProbePhase, SystemVpnActiveCheck, TUNNEL_REBUILD_MARKER_TTL_MS, VpnDestroyResult } from './common/ProbeModels.mjs';
 import { VpnStateReconciler } from './common/VpnStateReconciler.mjs';
 ${ctrlJs}`,
       'utf8'

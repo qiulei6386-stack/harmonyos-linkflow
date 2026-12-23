@@ -271,6 +271,7 @@ func startMiniLinked(params StartParams, spec miniSpec, out minibox.Outbounds, r
 		ipv6:       spec.IPv6,
 		mtu:        spec.MTU,
 		named:      spec.Routing != nil,
+		resolver:   netip.AddrPortFrom(spec.LocalDNS.Addr(), portDNSOverTLS),
 		online:     IsNetworkAvailable(),
 		token:      miniNetworkToken(params.InitialBearer, params.InitialIface, 0),
 	}
@@ -279,6 +280,11 @@ func startMiniLinked(params StartParams, spec miniSpec, out minibox.Outbounds, r
 	cfg.Roots = roots
 	if m.named {
 		cfg.Observe = m.observe
+		m.names = namesFor[miniNames](params.Names, params.ConfigJSON)
+		cfg.Addresses = &m.names.addresses
+	} else if params.Names != nil {
+		// A global run also separates the sessions on either side of it.
+		*params.Names = keptNames{}
 	}
 	var err error
 	var extra map[string]minibox.DialFunc
@@ -317,6 +323,12 @@ func startMiniLinked(params StartParams, spec miniSpec, out minibox.Outbounds, r
 	return m, nil
 }
 
+// miniNames is what a core with rules by name learned from its answers and flows.
+type miniNames struct {
+	addresses minibox.Addresses
+	flows     minitun.Recall
+}
+
 type miniInstance struct {
 	tun                                    *ManagedTunFd
 	stack                                  atomic.Pointer[miniPlane]
@@ -327,7 +339,8 @@ type miniInstance struct {
 	onFatal                                func(error)
 	ipv6                                   bool
 	named                                  bool // a routed plan: flows are dialed by their own name
-	recall                                 minitun.Recall
+	names                                  *miniNames
+	resolver                               netip.AddrPort // of the tunnel, over TLS
 	alive                                  atomic.Bool
 	firstFailure                           atomic.Pointer[error]
 	stopped, readerDone                    chan struct{}
@@ -445,7 +458,10 @@ func (m *miniInstance) exchangeDNS(ctx context.Context, query []byte) ([]byte, e
 	network := m.engine.Stats().Generation
 	reply, err := m.engine.ExchangeDNS(ctx, query)
 	if errors.Is(err, minibox.ErrChanged) && ctx.Err() == nil && m.engine.Stats().Generation == network {
-		return m.engine.ExchangeDNS(ctx, query)
+		reply, err = m.engine.ExchangeDNS(ctx, query)
+	}
+	if err == nil && !m.ipv6 {
+		reply = hideIPv6Wire(reply)
 	}
 	return reply, err
 }
@@ -458,7 +474,7 @@ func (m *miniInstance) publishStack() error {
 	var stack *minitun.Stack
 	var err error
 	if m.named {
-		routes := minitun.Routes{Flow: m.engine.DialFlow, Outer: m.engine.DialOuter, Recall: &m.recall}
+		routes := minitun.Routes{Flow: m.dialFlow, Outer: m.engine.DialOuter, Recall: &m.names.flows}
 		stack, err = minitun.NewRouted(m.mtu, routes, m.exchangeDNS, emit)
 	} else {
 		stack, err = minitun.New(m.mtu, m.engine.DialContext, m.exchangeDNS, emit)

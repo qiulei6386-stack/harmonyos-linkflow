@@ -1,7 +1,14 @@
 import type { BridgeIoStats } from '../common/EventLogBuffer';
-import type { ConnectionLifecycleSnapshot, FdBreakdownSnapshot, PowerSnapshot } from '../common/ProbeModels';
+import type {
+  ConnectionLifecycleSnapshot,
+  FdBreakdownSnapshot,
+  MemoryWarningRecord,
+  PowerSnapshot,
+  ProcessMemorySnapshot
+} from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 import type { AppKilledDiagnosticRecord } from '../common/SystemDiagnosticsParser';
+import type { VpnLossRecord } from './VpnLossTracker';
 
 /**
  * What a mini-box instance that routes each flow by name based its decisions on (Go RoutingDecisionCounts):
@@ -53,6 +60,7 @@ export interface CoreRuntimeMetricsSnapshot {
   heapAllocBytes: number;
   heapSysBytes: number;
   processRssBytes?: number;
+  processMemory?: ProcessMemorySnapshot;
   numGoroutine: number;
   numGc: number;
   numForcedGc?: number;
@@ -66,6 +74,7 @@ export interface CoreRuntimeMetricsSnapshot {
   effectiveGoGc?: number;
   powerScenario?: string;
   thermalLevel?: number;
+  memoryWarnings?: MemoryWarningRecord;
   lastErrorCode?: string;
   /** Fixed class of an unexpected core exit: eof, descriptor, device, backend or other. */
   lastExitCause?: string;
@@ -114,6 +123,8 @@ export interface StabilityTelemetrySnapshot {
   overheadAttribution: OverheadAttributionSnapshot;
   lastExitSummary: string;
   appKilledRecords: Array<AppKilledDiagnosticRecord>;
+  /** The latest session that ended without this app ending it, or null. */
+  lastVpnLoss?: VpnLossRecord | null;
   batteryUsageSummaries: Array<string>;
   appEventMarkers: Array<string>;
 }
@@ -154,6 +165,7 @@ export class TelemetryMetrics {
   private latestIoStats: BridgeIoStats | null = null;
   private lastExitSummary: string = '';
   private appKilledRecords: Array<AppKilledDiagnosticRecord> = [];
+  private lastVpnLoss: VpnLossRecord | null = null;
   private batteryUsageSummaries: Array<string> = [];
   private appEventMarkers: Array<string> = [];
 
@@ -245,10 +257,10 @@ export class TelemetryMetrics {
     this.networkSwitchCount += 1;
   }
 
+  /** The system's notice explains an unplanned disconnect that recordDisconnect has already counted. */
   public recordServiceReclaim(nowMs: number): void {
     this.closeActiveUptime(nowMs, false);
     this.serviceReclaimCount += 1;
-    this.unplannedDisconnectCount += 1;
     this.recordMarker(`service_reclaimed@${nowMs}`);
   }
 
@@ -347,6 +359,20 @@ export class TelemetryMetrics {
     });
     if (this.appKilledRecords.length > MAX_DIAGNOSTIC_RECORDS) {
       this.appKilledRecords.shift();
+    }
+  }
+
+  public recordVpnLoss(loss: VpnLossRecord, previous: VpnLossRecord | null, nowMs: number): void {
+    // A delayed earlier notice can correct a crash into a reclaim or vice versa. Only the current
+    // loss's previous attribution counts here, never the preceding session's lastVpnLoss.
+    const counted: boolean = previous?.cause === 'low_memory' || previous?.cause === 'system_ended';
+    const reclaimed: boolean = loss.cause === 'low_memory' || loss.cause === 'system_ended';
+    this.lastVpnLoss = loss;
+    if (reclaimed && !counted) {
+      this.recordServiceReclaim(nowMs);
+    } else if (counted && !reclaimed) {
+      this.serviceReclaimCount = Math.max(0, this.serviceReclaimCount - 1);
+      this.recordMarker(`service_reclaim_corrected@${nowMs}`);
     }
   }
 
@@ -458,6 +484,7 @@ export class TelemetryMetrics {
       },
       lastExitSummary: this.lastExitSummary,
       appKilledRecords: killedCopy,
+      lastVpnLoss: this.lastVpnLoss,
       batteryUsageSummaries: batteryCopy,
       appEventMarkers: markersCopy
     };

@@ -14,16 +14,33 @@ import (
 	"github.com/sagernet/sing-box/adapter/outbound"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
+	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/hysteria2"
 	"github.com/sagernet/sing-box/protocol/tuic"
+	"github.com/sagernet/sing/common/json/badoption"
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/service"
 	"github.com/sagernet/sing/service/pause"
 )
 
 func registerQUICOutbounds(out *outbound.Registry) {
-	registerQUIC(out, C.TypeHysteria2, hysteria2.NewOutbound)
-	registerQUIC(out, C.TypeTUIC, tuic.NewOutbound)
+	registerQUIC(out, C.TypeHysteria2, hysteria2.NewOutbound, func(o *option.Hysteria2OutboundOptions) { keepQUIC(&o.QUICOptions) })
+	registerQUIC(out, C.TypeTUIC, tuic.NewOutbound, func(o *option.TUICOutboundOptions) {
+		keepQUIC(&o.QUICOptions)
+		if o.Heartbeat == 0 {
+			o.Heartbeat = 1 << 62 // never: see keepQUIC
+		}
+	})
+}
+
+// keepQUIC has QUIC itself keep a session in use alive, as mini-box does: a packet when the server has been silent for 15
+// seconds, or for half of the time after which the server ends the session. sing-box's Hysteria2 sends one after ten
+// seconds. Its TUIC has only TUIC's heartbeat, every ten seconds whatever else is sent and whatever the server's time is.
+// With the ten seconds of TUIC's own server that came too late: a connection that waits for messages ended every time.
+func keepQUIC(o *option.QUICOptions) {
+	if o.KeepAlivePeriod == 0 {
+		o.KeepAlivePeriod = badoption.Duration(miniQUICKeepAlive)
+	}
 }
 
 // singBoxQUIC is what sing-box and this package use of its nodes over QUIC.
@@ -34,8 +51,9 @@ type singBoxQUIC interface {
 	Start(stage adapter.StartStage, scope *adapter.Scope) error
 }
 
-func registerQUIC[Options any](registry *outbound.Registry, kind string, open outbound.ConstructorFunc[Options]) {
+func registerQUIC[Options any](registry *outbound.Registry, kind string, open outbound.ConstructorFunc[Options], keep func(*Options)) {
 	outbound.Register(registry, kind, func(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options Options) (adapter.Outbound, error) {
+		keep(&options)
 		node := &restartingQUIC{asleep: service.FromContext[pause.Manager](ctx).IsDevicePaused}
 		node.open = func() (*quicSession, error) {
 			s := newQUICSession(node)

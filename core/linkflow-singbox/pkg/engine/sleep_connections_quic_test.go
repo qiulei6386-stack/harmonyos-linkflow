@@ -45,7 +45,7 @@ func (n *sleepNode) serveQUIC(t *testing.T, kind string) (port int) {
 	if kind == "tuic" {
 		node = tuicConfig(kind, miniTUICOptions{Congestion: "bbr", UDPRelay: "native"})
 	}
-	node.serve(t, t.Context(), countingSocket{socket, n}, quicServerTLS{&miniQUICTLS{config: &tls.Config{Certificates: []tls.Certificate{n.certificate}}}}, n.service, 0)
+	node.serve(t, t.Context(), countingSocket{socket, n}, quicServerTLS{&miniQUICTLS{config: &tls.Config{Certificates: []tls.Certificate{n.certificate}}}}, n.service, n.patience)
 	return socket.LocalAddr().(*net.UDPAddr).Port
 }
 
@@ -60,9 +60,9 @@ func TestSleepingSingBoxLetsTheQUICSessionGo(t *testing.T) {
 			testSleepingNode(t, c, func(t *testing.T) bool {
 				time.Sleep(4 * c.sleep.linger)
 				before := n.datagrams.Load()
-				time.Sleep(11 * time.Second)
+				time.Sleep(miniQUICKeepAlive + time.Second)
 				sent := n.datagrams.Load() - before
-				t.Logf("%d datagrams in 11 s", sent)
+				t.Logf("%d datagrams in the time of a keepalive", sent)
 				return sent != 0
 			})
 			sessions := 0
@@ -246,9 +246,9 @@ func TestSuspensionKeepsConnectionsInUse(t *testing.T) {
 			_ = old.Close()
 			time.Sleep(4 * c.sleep.linger)
 			before := n.datagrams.Load()
-			time.Sleep(11 * time.Second)
+			time.Sleep(miniQUICKeepAlive + time.Second)
 			if sent := n.datagrams.Load() - before; sent != 0 {
-				t.Errorf("%d datagrams in 11 s: a session was left behind", sent)
+				t.Errorf("%d datagrams in the time of a keepalive: a session was left behind", sent)
 			}
 		})
 	}

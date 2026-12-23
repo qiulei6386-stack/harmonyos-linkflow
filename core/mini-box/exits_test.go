@@ -121,8 +121,14 @@ func exitsRules() []policy.Rule {
 
 func exitsEngine(t *testing.T, r *exitsRecorder, observe func(minibox.Decision)) *minibox.Engine {
 	t.Helper()
+	return exitsEngineAfter(t, r, observe, nil)
+}
+
+// exitsEngineAfter takes the place of the engine that had addresses.
+func exitsEngineAfter(t *testing.T, r *exitsRecorder, observe func(minibox.Decision), addresses *minibox.Addresses) *minibox.Engine {
+	t.Helper()
 	e, err := minibox.Open(minibox.Config{
-		Default: policy.Direct, Rules: exitsRules(), Observe: observe,
+		Default: policy.Direct, Rules: exitsRules(), Observe: observe, Addresses: addresses,
 		ProxyDNS: netip.MustParseAddrPort(exitsResolver), DirectDNS: netip.MustParseAddrPort("192.0.2.54:53"),
 	}, minibox.Outbounds{
 		Proxy: r.dial("A"), Direct: r.dial("direct"), Extra: map[string]minibox.DialFunc{"proxy-x1": r.dial("B")},

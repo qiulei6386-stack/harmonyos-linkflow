@@ -142,11 +142,11 @@ func TestUnusedLostSessionIsOnlyClosed(t *testing.T) {
 			l := newLostSession(t, kind, nil)
 			_ = l.flow.Close()
 			l.forget(true)
-			time.Sleep(15 * time.Second) // the library's next packet leaves within 10
+			time.Sleep(miniQUICKeepAlive + 5*time.Second) // the library's next packet has left
 			before := l.path.up.Load()
-			time.Sleep(11 * time.Second)
+			time.Sleep(miniQUICKeepAlive + time.Second)
 			if sent, c := l.path.up.Load()-before, l.path.clients.Load(); sent != 0 || c != 1 {
-				t.Errorf("%d datagrams in 11 s, %d sessions, want none and 1", sent, c)
+				t.Errorf("%d datagrams in the time of a keepalive, %d sessions, want none and 1", sent, c)
 			}
 			begin := time.Now()
 			l.ask(t, "later.example.com")
@@ -171,16 +171,16 @@ func TestLostSessionWhileLocked(t *testing.T) {
 			t.Logf("told after %v", ends(t, l.flow, 25*time.Second).Round(time.Millisecond))
 			time.Sleep(4 * l.sleep.linger)
 			before := l.path.up.Load()
-			time.Sleep(11 * time.Second)
+			time.Sleep(miniQUICKeepAlive + time.Second)
 			if sent, c := l.path.up.Load()-before, l.path.clients.Load(); sent != 0 || c > 3 {
-				t.Errorf("%d datagrams in 11 s and %d sessions", sent, c)
+				t.Errorf("%d datagrams in the time of a keepalive and %d sessions", sent, c)
 			}
 		})
 	}
 }
 
 // The same while locked: the session that was only opened to find out whether the node answers must not go on beside the
-// other, with a packet every ten seconds of its own.
+// other, with keepalive packets of its own.
 func TestShortGapWhileLockedLeavesOneSession(t *testing.T) {
 	miniTestProtector(t, func(int) int32 { return 0 })
 	for _, kind := range []string{"hysteria2", "tuic"} {
@@ -196,8 +196,9 @@ func TestShortGapWhileLockedLeavesOneSession(t *testing.T) {
 			if _, err := io.ReadFull(l.flow, got); err != nil {
 				t.Fatalf("the connection did not survive: %v", err)
 			}
-			time.Sleep(14 * time.Second)
-			if c, all := l.path.active(11*time.Second), l.path.clients.Load(); c != 1 || all != 2 {
+			const window = miniQUICKeepAlive + time.Second // one that lives sends something in it
+			time.Sleep(window + 3*time.Second)
+			if c, all := l.path.active(window), l.path.clients.Load(); c != 1 || all != 2 {
 				t.Errorf("%d of %d sessions still send, want 1 of 2", c, all)
 			}
 		})

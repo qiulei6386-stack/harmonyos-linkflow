@@ -708,6 +708,30 @@ export class SystemProbeService {
     }
   }
 
+  /** The VPN was ended outside this app: the stored wish to stay connected ends with it. */
+  public settleControlStateEnded(generation: number, requestId: string): void {
+    const current: UiVpnControlState = this.bridge.loadUiControlState();
+    if (current.desiredAction !== DesiredVpnAction.START || current.generation !== generation ||
+      current.requestId !== requestId) {
+      return;
+    }
+    const ended: UiVpnControlState = {
+      generation: current.generation,
+      requestId: current.requestId,
+      desiredAction: DesiredVpnAction.NONE,
+      phase: Stage1ProbePhase.IDLE,
+      connectionStateMirror: ConnectionState.DISCONNECTED,
+      authorizationGranted: current.authorizationGranted,
+      activeSplitMode: current.activeSplitMode,
+      stopConfirmedBySystem: false,
+      lastErrorCode: 0,
+      lastErrorMessage: '',
+      updatedAtMs: Date.now(),
+      note: `VPN ended outside LinkFlow (gen=${generation}).`
+    };
+    this.bridge.saveUiControlState(ended);
+  }
+
   public async reconcilePendingStopWithSystemCheck(
     expectedStopGen: number,
     expectedRequestId: string
