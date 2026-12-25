@@ -2155,6 +2155,18 @@ export class ProfileStore {
     };
   }
 
+  /** The user's backup nodes for a connection. One that cannot be read is left out: it is no reason not to connect. */
+  public resolveBackupProfiles(profileIds: Array<string>, primaryProfileId: string): Array<ExtraOutboundProfileEntry> {
+    const entries: Array<ExtraOutboundProfileEntry> = [];
+    for (let i = 0; i < profileIds.length; i++) {
+      const one: ExtraProfilesResolutionResult = this.resolveExtraProfilesForRouting([profileIds[i]], primaryProfileId);
+      if (one.ok && one.entries.length > 0) {
+        entries.push(one.entries[0]);
+      }
+    }
+    return entries;
+  }
+
   private buildMetaFromCandidate(
     profileId: string,
     cand: ParsedProfileCandidate,

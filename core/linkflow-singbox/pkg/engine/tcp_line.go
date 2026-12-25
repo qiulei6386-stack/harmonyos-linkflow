@@ -4,6 +4,8 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
 	"slices"
 	"sync"
@@ -24,13 +26,14 @@ import (
 //   - the node, at the same address, took a new connection between the doubt and that repetition, and another one right after
 //     it. So the network worked, and the node, or something on the way, knows nothing of the old connection any more.
 //
-// A network that is away for a while, for however long and however often, costs no connection, and neither does a slow
+// A network that is away for a while, for however long and however often, costs no connection in use, and neither does a slow
 // answer: a node acknowledges what it gets whether or not it has an answer yet. Nothing is sent to find this out except, as
 // far as nobody else happens to connect to the node, those two new connections, which are closed at once. Nothing runs on a
 // connection that waits for nothing: the clock starts with something sent and stops with its acknowledgement.
 //
 // When one connection turns out to be lost, others of that node may be. Those that have been silent since are asked in the
-// same way, with two of the kernel's keepalive packets: an application that only waits for a message learns it too.
+// same way, with two of the kernel's keepalive packets: an application that only waits for a message learns it too. Those
+// that nobody uses, because AnyTLS keeps them for a next request, are ended at once.
 const (
 	tcpLineDoubt   = 1500 * time.Millisecond // before the node is asked for a new connection
 	tcpLineSilence = 3 * time.Second         // before a connection is given up
@@ -38,6 +41,10 @@ const (
 	tcpLineProbe   = 10 * time.Second        // for a new connection
 	tcpLineRest    = 5 * time.Second         // after one that failed, and longer the longer they do
 	tcpLineAnswer  = time.Second             // for a silent connection that is asked, and for a node that is there
+
+	// AnyTLS keeps a connection for the next request. If the node does not confirm that one within this time, the library ends
+	// the connection by itself, just before the watch is sure, and says only that it is closed.
+	anyTLSPatience = 3 * time.Second
 )
 
 // tcpLineState is what the kernel tells of a connection.
@@ -52,9 +59,12 @@ type tcpLineState struct {
 type tcpLines struct {
 	dial func(ctx context.Context, network, address string) (net.Conn, error) // for a new connection, outside the tunnel
 	lost atomic.Int64                                                         // when one was last given up
+	kept bool                                                                 // an AnyTLS node's: they wait for a next request
 
-	mu    sync.Mutex
-	peers map[string]*tcpPeer
+	mu      sync.Mutex
+	peers   map[string]*tcpPeer
+	refused func(began time.Time)       // the node took no new connection; may be nil
+	instead func(context.Context) error // shows that the network works when another node has this one's place, see leave
 }
 
 // tcpPeer is one address of a node.
@@ -80,12 +90,15 @@ type tcpLine struct {
 	node    *tcpLines
 	peer    *tcpPeer
 	address string
+	local   string
 	conn    *net.TCPConn
 	socket  syscall.RawConn
 	timer   *time.Timer
 	waiting atomic.Bool // the clock runs
 	looked  atomic.Bool // since it started
 	gaveUp  atomic.Bool
+	known   atomic.Bool  // requests on it are counted, see carries
+	users   atomic.Int32 // those that have not ended
 
 	mu    sync.Mutex
 	since time.Time // the first thing sent that may not have been acknowledged
@@ -95,6 +108,20 @@ type tcpLine struct {
 
 func newTCPLines(dial func(context.Context, string, string) (net.Conn, error)) *tcpLines {
 	return &tcpLines{dial: dial, peers: map[string]*tcpPeer{}}
+}
+
+// lookupOnLine is what is known of a connection to a resolver through the node.
+type lookupOnLine struct {
+	node  *tcpLines
+	since time.Time
+	heard atomic.Bool
+}
+
+// lost tells, when it has ended, whether the connection to the node that it used was lost. What was asked on it is asked
+// again then. One that ends after the node has lost a connection counts as such: that was probably the one.
+func (l *lookupOnLine) lost(err error) bool {
+	return l.node.lost.Load() > l.since.UnixNano() ||
+		l.node.kept && !l.heard.Load() && time.Since(l.since) >= anyTLSPatience && (errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrUnexpectedEOF))
 }
 
 // add notes a connection the node has just taken. It returns nil if this kernel does not tell how a connection fares:
@@ -111,6 +138,9 @@ func (n *tcpLines) add(conn *net.TCPConn) *tcpLine {
 	}
 	nodeTCP.watched.Add(1)
 	l := &tcpLine{node: n, address: conn.RemoteAddr().String(), conn: conn, socket: socket}
+	if n.kept {
+		l.local = conn.LocalAddr().String()
+	}
 	l.timer = time.AfterFunc(time.Hour, l.look)
 	l.timer.Stop()
 	n.mu.Lock()
@@ -249,6 +279,95 @@ func judgeTCPLine(state tcpLineState, silent time.Duration, now, doubt, works ti
 	return tcpLost, works, 0
 }
 
+// owes tells for how long the node has acknowledged nothing although something was sent to it, and repeated. 0: it has, or it
+// may only be slow.
+func (l *tcpLine) owes() time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.waiting.Load() { // with mu held: look stops the clock for a moment
+		return 0
+	}
+	state, _ := readTCPLine(l.socket)
+	return state.owes(time.Since(l.since))
+}
+
+func (s tcpLineState) owes(sent time.Duration) time.Duration {
+	silent := min(sent, s.lastHeard)
+	if !s.unacked || !s.repeated || silent < max(tcpLineAnswer, tcpLineMargin+2*s.roundTrip) {
+		return 0
+	}
+	return silent
+}
+
+// silent is the longest time that the node owes an acknowledgement on any of its connections.
+func (n *tcpLines) silent() (longest time.Duration) {
+	var lines []*tcpLine
+	n.mu.Lock()
+	for _, p := range n.peers {
+		for l := range p.lines {
+			lines = append(lines, l)
+		}
+	}
+	n.mu.Unlock()
+	for _, l := range lines {
+		longest = max(longest, l.owes())
+	}
+	return longest
+}
+
+// carries finds the connection that a request on an AnyTLS node has just been put on, by its address on this side, and counts
+// the request. nil: it is gone again.
+func (n *tcpLines) carries(request interface{ LocalAddr() net.Addr }) *tcpLine {
+	address := request.LocalAddr()
+	if address == nil {
+		return nil
+	}
+	local := address.String()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, p := range n.peers {
+		for l := range p.lines {
+			if l.local == local {
+				l.known.Store(true)
+				l.users.Add(1)
+				return l
+			}
+		}
+	}
+	return nil
+}
+
+// leaves: a request on the connection has ended, and AnyTLS keeps it for the next one. Not if the node owes an answer to what
+// was sent.
+func (l *tcpLine) leaves() {
+	silent := l.owes()
+	if l.users.Add(-1); silent > 0 {
+		l.node.dropSpares(time.Now().Add(-silent))
+	}
+}
+
+// dropSpares ends the connections that AnyTLS keeps for a next request and that have been silent since then. Another one of
+// the same node was as well, and is lost or looks like it: they most likely are, too. A new connection costs a handshake, a
+// lost one holds up a request for three seconds. Connections that carry a request are not touched.
+func (n *tcpLines) dropSpares(since time.Time) {
+	var spare []*tcpLine
+	n.mu.Lock()
+	for _, p := range n.peers {
+		for l := range p.lines {
+			if l.known.Load() && l.users.Load() == 0 {
+				spare = append(spare, l)
+			}
+		}
+	}
+	n.mu.Unlock()
+	for _, l := range spare {
+		// The kernel counts in ticks, and it may be the very connection that tells since when.
+		if state, ok := readTCPLine(l.socket); ok && state.lastHeard+20*time.Millisecond >= time.Since(since) {
+			l.drop()
+		}
+	}
+}
+
 // hurry looks now.
 func (l *tcpLine) hurry() {
 	l.mu.Lock()
@@ -260,6 +379,7 @@ func (l *tcpLine) hurry() {
 
 // giveUp ends a connection that is lost, and has the others of its node asked that have been silent since then.
 func (l *tcpLine) giveUp(since time.Time) {
+	l.node.dropSpares(since) // first: what was asked on this one is asked again at once
 	l.end()
 	l.node.mu.Lock()
 	defer l.node.mu.Unlock()
@@ -271,8 +391,12 @@ func (l *tcpLine) giveUp(since time.Time) {
 
 // end closes it. What was sent on it is not repeated any more.
 func (l *tcpLine) end() {
-	l.gaveUp.Store(true)
 	nodeTCP.lost.Add(1)
+	l.drop()
+}
+
+func (l *tcpLine) drop() {
+	l.gaveUp.Store(true)
 	l.node.lost.Store(time.Now().UnixNano())
 	_ = l.conn.SetLinger(0)
 	_ = l.conn.Close()
@@ -294,26 +418,27 @@ func (n *tcpLines) reach(l *tcpLine, then func()) {
 		return
 	}
 	p.then = append(p.then, then)
-	if p.stop != nil {
-		return
+	if p.stop == nil {
+		n.connect(p, l.address)
 	}
+}
+
+// connect runs with mu held.
+func (n *tcpLines) connect(p *tcpPeer, address string) {
 	ctx, cancel := context.WithTimeout(context.Background(), tcpLineProbe)
 	p.stop = cancel
+	instead := n.instead
 	go func() {
 		defer cancel()
 		begin := time.Now()
-		conn, err := n.dial(ctx, "tcp", l.address)
-		var state tcpLineState
-		if err == nil {
-			if c, ok := conn.(syscall.Conn); ok {
-				if socket, err := c.SyscallConn(); err == nil {
-					state, _ = readTCPLine(socket)
-				}
-			}
-			_ = conn.Close()
-		}
+		state, err := n.anew(ctx, address, instead)
 		n.mu.Lock()
-		waiting := p.then
+		if err != nil && instead == nil && n.instead != nil && len(p.lines) > 0 {
+			n.connect(p, address) // another node has taken over since: it is asked instead
+			n.mu.Unlock()
+			return
+		}
+		waiting, refused := p.then, n.refused
 		p.stop, p.then = nil, nil
 		if err == nil {
 			p.took(state)
@@ -328,8 +453,68 @@ func (n *tcpLines) reach(l *tcpLine, then func()) {
 			for _, then := range waiting {
 				then()
 			}
+		} else if refused != nil && instead == nil && !errors.Is(ctx.Err(), context.Canceled) {
+			refused(begin)
 		}
 	}()
+}
+
+func (n *tcpLines) anew(ctx context.Context, address string, instead func(context.Context) error) (state tcpLineState, err error) {
+	if instead != nil {
+		begin := time.Now()
+		err = instead(ctx)
+		return tcpLineState{clean: true, roundTrip: time.Since(begin)}, err
+	}
+	conn, err := n.dial(ctx, "tcp", address)
+	if err != nil {
+		return state, err
+	}
+	if c, ok := conn.(syscall.Conn); ok {
+		if socket, err := c.SyscallConn(); err == nil {
+			state, _ = readTCPLine(socket)
+		}
+	}
+	_ = conn.Close()
+	return state, nil
+}
+
+// leave, see nodePlace. What was sent on the connections and not acknowledged for long is lost, and those that are silent
+// are asked at once.
+func (n *tcpLines) leave(instead func(context.Context) error) {
+	var lost []*tcpLine
+	n.mu.Lock()
+	n.instead = instead
+	for _, p := range n.peers {
+		p.away, p.again = time.Time{}, time.Time{}
+		if p.stop != nil {
+			p.stop()
+		}
+		for l := range p.lines {
+			if state, ok := readTCPLine(l.socket); ok && state.unacked && state.repeated && state.lastHeard >= tcpLineSilence {
+				lost = append(lost, l)
+			}
+		}
+		if !p.asking {
+			p.asking = true
+			go n.ask(p, time.Now())
+		}
+	}
+	n.mu.Unlock()
+	for _, l := range lost {
+		l.end()
+	}
+}
+
+func (n *tcpLines) onRefusal(refused func(began time.Time)) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.refused = refused
+}
+
+func (n *tcpLines) resume() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.instead = nil
 }
 
 // ask finds out about the peer's connections that wait for nothing and have been silent since then. The other side answers
@@ -361,11 +546,16 @@ func (n *tcpLines) ask(p *tcpPeer, since time.Time) {
 		if len(silent) == 0 {
 			return
 		}
-		there := make(chan struct{})
+		there, patience := make(chan struct{}), tcpLineAnswer
+		n.mu.Lock()
+		if n.instead != nil {
+			patience = tcpLineProbe // more than one round trip, on a way that nobody has used yet
+		}
+		n.mu.Unlock()
 		n.reach(silent[0], func() { close(there) })
 		select {
 		case <-there:
-		case <-time.After(tcpLineAnswer):
+		case <-time.After(patience):
 			return // the network is away, and they may well live
 		}
 		since = began

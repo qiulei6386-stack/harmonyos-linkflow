@@ -551,8 +551,15 @@ test('system power, thermal and repeated screen bursts use one bounded window wi
     assert.deepEqual(s.state().due,[]);
     const wake=s.state();
     for(let i=0;i<1000;i++) s.wake();
-    assert.equal(s.state().reads-wake.reads,2);
+    assert.equal(s.state().reads-wake.reads,1,'nobody looks: the sample from before the command still holds');
     assert.equal(s.state().snapshots-wake.snapshots,1);
+    assert.equal(s.state().mode,'power_save');
+    s.screenOffAgain();
+    s.ext.uiVisibleHint=true;
+    const seen=s.state();
+    for(let i=0;i<1000;i++) s.wake();
+    assert.equal(s.state().reads-seen.reads,2,'LinkFlow is on the screen: awake, and sampled again');
+    assert.equal(s.state().snapshots-seen.snapshots,1);
     assert.equal(s.state().mode,'power_save');
     s.screenOffAgain();
     assert.equal(s.state().mode,'screen_off');

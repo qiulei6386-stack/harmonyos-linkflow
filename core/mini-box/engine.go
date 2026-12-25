@@ -98,6 +98,7 @@ type Engine struct {
 	state                 Stats
 	sent, received        atomic.Uint64
 	routes                *addrRoutes
+	sites                 *directdns.Sites // on no list, and domestic
 	trackDNS              bool
 	namedExits            bool
 	observe               func(Decision)
@@ -168,7 +169,7 @@ func Open(c Config, out Outbounds) (*Engine, error) {
 	if c.Addresses == nil {
 		c.Addresses = new(Addresses)
 	}
-	return &Engine{table: table, out: out, routes: c.Addresses.next(), limit: c.MaxConnections, timeout: c.DialTimeout,
+	return &Engine{table: table, out: out, routes: c.Addresses.next(), sites: &c.Addresses.sites, limit: c.MaxConnections, timeout: c.DialTimeout,
 		proxyDNSTLS: c.ProxyDNSTLS, ipv4Only: c.IPv4Only, roots: c.Roots,
 		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, networkDNS: c.NetworkDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
 		dnsEpoch: 1,

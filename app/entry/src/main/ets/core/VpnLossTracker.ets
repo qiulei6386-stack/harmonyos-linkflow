@@ -1,4 +1,4 @@
-import { ExtensionLifecycleState, VpnDestroyResult } from '../common/ProbeModels';
+import { ConnectionState, ExtensionLifecycleState, VpnDestroyResult } from '../common/ProbeModels';
 import type { ExtensionCoreMetrics, ExtensionRuntimeSnapshot } from '../common/ProbeModels';
 import type { ProcessEndNotice } from '../common/SystemDiagnosticsParser';
 
@@ -26,6 +26,18 @@ export interface VpnLossRecord {
   lastSample: ExtensionCoreMetrics | null;
 }
 
+/** What keeps a lost session from being connected again without the user. */
+export type VpnLossBar = '' | 'gave_up' | 'other_vpn';
+
+/** What the lost session was. It stays in memory: the range names the user's apps and domains. */
+export interface LostVpnSession {
+  /** The confirmed range that was in force, empty when nothing says so. */
+  scopeFingerprint: string;
+  bar: VpnLossBar;
+}
+
+// The system's own names for a phone that is short of memory. The limits of a single process are not among them.
+const MEMORY_REASONS: Array<string> = ['LowMemoryKill', 'OomKiller', 'SwapFull'];
 const MAX_NOTICES: number = 16;
 /** The process can be marked for the kill just before its last write reaches the disk. */
 const LAST_WRITE_TOLERANCE_MS: number = 1000;
@@ -40,9 +52,13 @@ export class VpnLossTracker {
   private lastAliveAtMs: number = 0;
   private lastSample: ExtensionCoreMetrics | null = null;
   private orderlyEndAtMs: number = 0;
+  private scopeFingerprint: string = '';
+  private gaveUp: boolean = false;
+  private otherVpnAtMs: number = 0;
   private notices: Array<ProcessEndNotice> = [];
   private loss: VpnLossRecord | null = null;
   private lossStartedAtMs: number = 0;
+  private lost: LostVpnSession | null = null;
 
   /** Reads what the VPN process itself last wrote. A record rewritten by the page's own system check is ignored. */
   public observe(snap: ExtensionRuntimeSnapshot): void {
@@ -52,6 +68,15 @@ export class VpnLossTracker {
       this.lastAliveAtMs = snap.updatedAtMs;
       this.lastSample = snap.coreMetrics ?? null;
       this.orderlyEndAtMs = 0;
+      this.gaveUp = snap.connectionStateMirror === ConnectionState.FAILED;
+      // Only a running VPN names its range. In between, the one it had stays the one it has.
+      const range: string = snap.appliedScopeFingerprint ?? '';
+      if (range.length > 0) {
+        this.scopeFingerprint = range;
+      }
+      if (snap.updatedAtMs > this.otherVpnAtMs) {
+        this.otherVpnAtMs = 0;
+      }
       return;
     }
     const ownTeardown: boolean = snap.lifecycleState === ExtensionLifecycleState.TEARDOWN_STARTED ||
@@ -61,6 +86,11 @@ export class VpnLossTracker {
       this.aliveKey = key;
       this.orderlyEndAtMs = snap.updatedAtMs;
     }
+  }
+
+  /** The system has a VPN, and this session does not answer: it is not this session's. */
+  public noteOtherVpn(nowMs: number): void {
+    this.otherVpnAtMs = nowMs;
   }
 
   /** The session is over and this app did not end it. Returns false when this loss is already on record. */
@@ -77,6 +107,10 @@ export class VpnLossTracker {
       noticedAtMs: nowMs,
       noticeReceivedAtMs: 0,
       lastSample: this.lastSample
+    };
+    this.lost = {
+      scopeFingerprint: this.scopeFingerprint,
+      bar: this.gaveUp ? 'gave_up' : (this.otherVpnAtMs > 0 ? 'other_vpn' : '')
     };
     this.explain();
     return true;
@@ -101,6 +135,11 @@ export class VpnLossTracker {
     return updated;
   }
 
+  /** The system has said that the process of this session has ended since it last gave a sign of life. */
+  public isEndTold(sessionStartedAtMs: number, nowMs: number): boolean {
+    return this.firstEnd(this.lastAliveAtMs, sessionStartedAtMs, nowMs) !== null;
+  }
+
   /** A new session, or the user's own stop: the earlier loss needs no explanation any more. */
   public clear(): void {
     this.loss = null;
@@ -108,10 +147,19 @@ export class VpnLossTracker {
     this.lastAliveAtMs = 0;
     this.lastSample = null;
     this.orderlyEndAtMs = 0;
+    this.scopeFingerprint = '';
+    this.gaveUp = false;
+    this.otherVpnAtMs = 0;
+    this.lost = null;
   }
 
   public current(): VpnLossRecord | null {
     return this.loss;
+  }
+
+  /** The session behind current(), or null. */
+  public lostSession(): LostVpnSession | null {
+    return this.lost;
   }
 
   /** The time that belongs in the message: when it ended, or else the last sign of life. */
@@ -121,32 +169,34 @@ export class VpnLossTracker {
 
   // The first end after the last sign of life is the end of that process. A later one belongs to a process that the
   // system started again, an earlier one to a session before this one.
+  private firstEnd(lastAliveAtMs: number, sessionStartedAtMs: number, untilMs: number): ProcessEndNotice | null {
+    if (lastAliveAtMs <= 0) {
+      return null;
+    }
+    const from: number = Math.max(lastAliveAtMs - LAST_WRITE_TOLERANCE_MS, sessionStartedAtMs);
+    return this.notices.find((notice: ProcessEndNotice): boolean =>
+      notice.occurredAtMs >= from && notice.occurredAtMs <= untilMs) ?? null;
+  }
+
   private explain(): boolean {
     const loss: VpnLossRecord | null = this.loss;
-    if (loss === null || loss.cause === 'ended_outside' || loss.lastAliveAtMs <= 0) {
+    if (loss === null || loss.cause === 'ended_outside') {
       return false;
     }
-    const from: number = Math.max(loss.lastAliveAtMs - LAST_WRITE_TOLERANCE_MS, this.lossStartedAtMs);
-    for (let i = 0; i < this.notices.length; i++) {
-      const notice: ProcessEndNotice = this.notices[i];
-      if (notice.occurredAtMs < from || notice.occurredAtMs > loss.noticedAtMs) {
-        continue;
-      }
-      // Once the original notice rolls out of our bounded history, later ends still belong to other processes.
-      if (loss.endedAtMs > 0 && notice.occurredAtMs >= loss.endedAtMs) {
-        return false;
-      }
-      this.loss = {
-        cause: notice.kind !== 'killed' ? 'crash' : (notice.reason === 'LowMemoryKill' ? 'low_memory' : 'system_ended'),
-        systemReason: notice.reason,
-        lastAliveAtMs: loss.lastAliveAtMs,
-        endedAtMs: notice.occurredAtMs,
-        noticedAtMs: loss.noticedAtMs,
-        noticeReceivedAtMs: notice.receivedAtMs,
-        lastSample: loss.lastSample
-      };
-      return true;
+    const notice: ProcessEndNotice | null = this.firstEnd(loss.lastAliveAtMs, this.lossStartedAtMs, loss.noticedAtMs);
+    // Once the original notice rolls out of our bounded history, later ends still belong to other processes.
+    if (notice === null || (loss.endedAtMs > 0 && notice.occurredAtMs >= loss.endedAtMs)) {
+      return false;
     }
-    return false;
+    this.loss = {
+      cause: notice.kind !== 'killed' ? 'crash' : (MEMORY_REASONS.indexOf(notice.reason) >= 0 ? 'low_memory' : 'system_ended'),
+      systemReason: notice.reason,
+      lastAliveAtMs: loss.lastAliveAtMs,
+      endedAtMs: notice.occurredAtMs,
+      noticedAtMs: loss.noticedAtMs,
+      noticeReceivedAtMs: notice.receivedAtMs,
+      lastSample: loss.lastSample
+    };
+    return true;
   }
 }

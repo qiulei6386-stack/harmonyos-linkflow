@@ -3,6 +3,7 @@
 package minitun
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -13,12 +14,12 @@ import (
 	"time"
 
 	"github.com/sagernet/gvisor/pkg/tcpip"
-	"github.com/sagernet/gvisor/pkg/tcpip/adapters/gonet"
 	"github.com/sagernet/gvisor/pkg/tcpip/stack"
 	"github.com/sagernet/gvisor/pkg/tcpip/transport/tcp"
 	"github.com/sagernet/gvisor/pkg/tcpip/transport/udp"
 	"github.com/sagernet/gvisor/pkg/waiter"
 
+	minibox "linkflow.local/mini-box"
 	"linkflow.local/mini-box/sniff"
 )
 
@@ -29,10 +30,6 @@ func (s *Stack) acceptTCP(req *tcp.ForwarderRequest) {
 	}
 	defer s.release()
 	id := req.ID()
-	if id.LocalPort == 53 {
-		req.Complete(true)
-		return
-	}
 
 	// CreateEndpoint blocks until the client's final ACK. Wake that wait on
 	// shutdown, including if cancellation won just before queue registration.
@@ -55,65 +52,44 @@ func (s *Stack) acceptTCP(req *tcp.ForwarderRequest) {
 	if err != nil {
 		return
 	}
-	s.forward("tcp", id, gonet.NewTCPConn(&q, ep))
+	if local := newStream(&q, ep); id.LocalPort == 53 {
+		s.serveLookups(local)
+	} else {
+		s.forward("tcp", id, local)
+	}
 }
 
 // Use the synchronous UDP forwarder request directly. CreateEndpoint queues
 // the initial datagram and registers the tuple before the next injection.
 // No extra forwarder-owned packet clone needs to survive this callback.
 func (s *Stack) acceptUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffer) bool {
-	if !s.acquire() {
+	if id.LocalPort == 53 {
+		if l, ok := receivedLookup(id, pkt); ok {
+			s.Resume(l)
+		}
+		return true
+	}
+	if !s.enter(&s.flows, datagramLimit) {
 		return true
 	}
 	var q waiter.Queue
 	req := udp.NewForwarderRequest(s.ns, id, pkt)
 	ep, err := req.CreateEndpoint(&q)
 	if err != nil {
-		s.release()
+		s.leave(&s.flows)
 		return true
 	}
-	local := gonet.NewUDPConn(&q, ep)
+	local := newPackets(&q, ep, id, s.wire)
 	go func() {
-		defer s.release()
-		if id.LocalPort == 53 {
-			s.serveDNS(local)
-			return
-		}
+		defer s.leave(&s.flows)
 		s.forward("udp", id, local)
 	}()
 	return true
 }
 
-func (s *Stack) serveDNS(local net.Conn) {
-	closeConn := sync.OnceFunc(func() {
-		local.SetReadDeadline(time.Time{})
-		local.Close()
-	})
-	defer closeConn()
-	stop := context.AfterFunc(s.ctx, closeConn)
-	defer stop()
-	query := make([]byte, s.mtu)
-	for s.ctx.Err() == nil {
-		local.SetReadDeadline(time.Now().Add(10 * time.Second))
-		n, err := local.Read(query)
-		if err != nil {
-			return
-		}
-		ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
-		reply, err := s.dns(ctx, query[:n])
-		cancel()
-		if err != nil || len(reply) == 0 {
-			continue
-		}
-		if _, err = local.Write(reply); err != nil {
-			return
-		}
-	}
-}
-
 func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.Conn) {
 	if s.ctx.Err() != nil {
-		local.Close()
+		abort(local)
 		return
 	}
 	addr := addrPort(id.LocalAddress, id.LocalPort)
@@ -123,8 +99,8 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
 	if s.flow != nil {
 		// A stack can retire before this flow has an engine flow. Stop the
 		// pending local read as well, without starting a per-flow worker.
-		closeLocal := sync.OnceFunc(func() { local.Close() })
-		stopRead := context.AfterFunc(s.ctx, closeLocal)
+		drop := sync.OnceFunc(func() { abort(local) })
+		stopRead := context.AfterFunc(s.ctx, drop)
 		var ready bool
 		if network == "tcp" {
 			first, request, ready = sniffStream(local)
@@ -136,7 +112,7 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
 			}
 		}
 		if !stopRead() || !ready || s.ctx.Err() != nil {
-			closeLocal()
+			drop()
 			return
 		}
 	}
@@ -155,15 +131,22 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
 	}
 	cancel()
 	if err != nil || remote == nil || s.ctx.Err() != nil {
-		local.Close()
+		if network == "udp" && errors.Is(err, minibox.ErrBlocked) {
+			s.refuse(id)
+		}
+		abort(local)
 		if remote != nil {
 			remote.Close()
 		}
 		return
 	}
-	shutdown := sync.OnceFunc(func() { local.Close(); remote.Close() })
-	defer shutdown()
-	stop := context.AfterFunc(s.ctx, shutdown)
+	if network == "udp" {
+		carryDatagrams(s.ctx, local, remote, held)
+		return
+	}
+	r := newRelay(local, remote)
+	defer r.end()
+	stop := context.AfterFunc(s.ctx, r.end)
 	defer stop()
 	if len(first) > 0 {
 		// Replay exactly once. A blocked first write must not occupy an
@@ -176,63 +159,7 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
 			return
 		}
 	}
-	if network == "udp" {
-		// One resettable inactivity deadline for both directions. A datagram
-		// read on either side keeps even a one-way stream active.
-		idle := time.AfterFunc(time.Minute, shutdown)
-		defer idle.Stop()
-		for _, b := range held {
-			if n, err := remote.Write(b); err != nil || n != len(b) {
-				return
-			}
-		}
-		held = nil
-		copyPacket := func(dst, src net.Conn, capacity int) {
-			defer shutdown()
-			b := make([]byte, capacity)
-			for {
-				n, err := src.Read(b)
-				if err != nil {
-					return
-				}
-				idle.Reset(time.Minute)
-				written, err := dst.Write(b[:n])
-				if err != nil || written != n {
-					return
-				}
-			}
-		}
-		var other sync.WaitGroup
-		// Raw TUN input is MTU-bounded. A remote UDP datagram may be larger.
-		other.Go(func() { copyPacket(local, remote, 65535) })
-		copyPacket(remote, local, s.mtu)
-		other.Wait()
-		return
-	}
-
-	// Some adapters can report a clean upload EOF but cannot forward a TCP
-	// FIN through the protocol. A complete request can still get a reply.
-	// Bound both waiting for it and writing it to a slow reader. No extra
-	// worker or keepalive. Real CloseWrite errors still retire both sides.
-	copyStream := func(dst, src net.Conn, uploading bool) {
-		_, err := io.Copy(dst, src)
-		if err == nil {
-			if half, ok := dst.(interface{ CloseWrite() error }); ok {
-				closeErr := half.CloseWrite()
-				if closeErr == nil || (uploading && errors.Is(closeErr, errors.ErrUnsupported)) {
-					until := time.Now().Add(30 * time.Second)
-					if src.SetWriteDeadline(until) == nil && dst.SetReadDeadline(until) == nil {
-						return
-					}
-				}
-			}
-		}
-		shutdown()
-	}
-	var other sync.WaitGroup
-	other.Go(func() { copyStream(local, remote, false) })
-	copyStream(remote, local, true)
-	other.Wait()
+	r.run()
 }
 
 // sniffWait bounds how long a stream may stay silent, as a server-speaks-first protocol does, before
@@ -265,9 +192,10 @@ func (s *Stack) sniffDatagrams(local net.Conn, who flowID) (held [][]byte, reque
 		}
 	}()
 	var hello sniff.QUIC
+	b := datagrams.Get().(*[datagramBuffer]byte)
+	defer datagrams.Put(b)
 	for state := sniff.NeedMore; state == sniff.NeedMore && len(held) < heldLimit; {
-		b := make([]byte, s.mtu)
-		n, err := local.Read(b)
+		n, err := local.Read(b[:])
 		if err != nil {
 			var timeout net.Error
 			if len(held) == 0 || !errors.As(err, &timeout) || !timeout.Timeout() {
@@ -275,8 +203,11 @@ func (s *Stack) sniffDatagrams(local net.Conn, who flowID) (held [][]byte, reque
 			}
 			break
 		}
-		held = append(held, b[:n])
-		if request, state = hello.Add(b[:n]); state == sniff.Done && request.Protocol != "" {
+		if n == len(b) {
+			continue // as in carryDatagrams
+		}
+		held = append(held, bytes.Clone(b[:n]))
+		if request, state = hello.Add(held[len(held)-1]); state == sniff.Done && request.Protocol != "" {
 			return held, request, true
 		}
 	}

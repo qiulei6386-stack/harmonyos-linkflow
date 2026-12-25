@@ -82,6 +82,7 @@ export class ConnectionNotificationService {
     const request: notificationManager.NotificationRequest = {
       id: LINKFLOW_NOTIFICATION_ID,
       notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
+      isAlertOnce: true, // no sound for each new figure
       content: {
         notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
         normal: {

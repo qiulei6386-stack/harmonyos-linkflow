@@ -13,6 +13,8 @@ export interface NotificationFormatInput {
   hasTrafficData?: boolean;
   healthHint?: string;
   locale?: NotificationLocale;
+  /** When the page saw this, if it is not on the screen: the system freezes it then, and nobody renews the card. */
+  seenAtMs?: number;
 }
 
 export interface NotificationCardPayload {
@@ -51,6 +53,11 @@ export class NotificationCardFormatter {
 
   public static formatRate(bps: number): string {
     return `${NotificationCardFormatter.formatBytes(bps)}/s`;
+  }
+
+  public static formatClock(ms: number): string {
+    const d: Date = new Date(ms);
+    return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
   }
 
   public static format(input: NotificationFormatInput): NotificationCardPayload {
@@ -145,6 +152,20 @@ export class NotificationCardFormatter {
       } else {
         additionalText = hasTraffic ? `累计 ↑${totalTx} ↓${totalRx}` : '累计流量 暂无数据 · 点击返回应用';
       }
+    }
+
+    // The page may have seen this hours ago, and the VPN may have ended since. Only these two last until the page runs again.
+    const lasting: boolean = input.state === ConnectionState.FAILED || input.state === ConnectionState.ACTION_REQUIRED;
+    if (input.seenAtMs !== undefined && input.seenAtMs > 0 && !lasting) {
+      const clock: string = NotificationCardFormatter.formatClock(input.seenAtMs);
+      const was: string = title.substring('LinkFlow '.length).split(' · ')[0];
+      title = loc === 'en'
+        ? `LinkFlow last status: ${was}`
+        : (loc === 'zh-Hant' ? `LinkFlow 上次狀態：${was}` : `LinkFlow 上次状态：${was}`);
+      text = loc === 'en'
+        ? `Updated ${clock}. Tap to check now.`
+        : (loc === 'zh-Hant' ? `${clock} 更新，點按查看現在` : `${clock} 更新，点按查看现在`);
+      additionalText = '';
     }
 
     return {

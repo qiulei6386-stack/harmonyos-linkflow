@@ -24,7 +24,8 @@ import type {
   UiRuntimeCommand,
   UiVpnControlState,
   VpnProbeRequest,
-  VpnProbeSnapshot
+  VpnProbeSnapshot,
+  VpnProcessLinkReport
 } from '../common/ProbeModels';
 import { PrivacyConsent } from '../common/PrivacyConsent';
 import { ProbeBridge } from '../common/ProbeBridge';
@@ -34,6 +35,7 @@ import { AppVisibilityClassifier } from '../common/AppVisibilityClassifier';
 import { SystemDiagnosticsParser } from '../common/SystemDiagnosticsParser';
 import { VPN_STATE_COMMON_EVENT, VpnEventProtocol } from '../common/VpnEventProtocol';
 import type { CrossProcessStatePayload } from '../common/VpnEventProtocol';
+import { VpnProcessLink } from './VpnProcessLink';
 
 const LOG_DOMAIN: number = 0xD001;
 const LOG_TAG: string = 'LinkFlowProbeSvc';
@@ -46,6 +48,10 @@ export class SystemProbeService {
   private readonly privacyGrant: string;
   private readonly context: common.UIAbilityContext;
   private readonly bridge: ProbeBridge;
+  private vpnProcessLink: VpnProcessLink | null = null;
+  private vpnProcessCutHook: (() => void) | null = null;
+  /** The system itself has turned down the last request to start the VPN. */
+  public startRefused: boolean = false;
   private vpnObserver: vpnExtension.VpnObserver | null = null;
   private authCallbackRegistered: boolean = false;
   private netConn: connection.NetConnection | null = null;
@@ -92,10 +98,38 @@ export class SystemProbeService {
     const prevUi: UiVpnControlState = this.bridge.loadUiControlState();
     const prevExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
     this.sessionGeneration = Math.max(prevUi.generation, prevExt.generation);
+    this.vpnProcessLink = new VpnProcessLink(context, this.selfBundleName, VPN_EXT_ABILITY_NAME, (code: number, message: string): void => {
+      this.appendUiEvent('vpn', code === 0 ? 'info' : 'warn', code, message);
+    }, (): void => {
+      if (this.vpnProcessCutHook !== null) {
+        this.vpnProcessCutHook();
+      }
+    });
   }
 
   public getBridge(): ProbeBridge {
     return this.bridge;
+  }
+
+  public getVpnProcessLink(): VpnProcessLinkReport | null {
+    return this.vpnProcessLink !== null ? this.vpnProcessLink.report() : null;
+  }
+
+  /** The system has cut the connection to the VPN process, most often because that process is gone. */
+  public setVpnProcessCutHook(hook: (() => void) | null): void {
+    this.vpnProcessCutHook = hook;
+  }
+
+  /** Holds on to the VPN process (see VpnProcessLink) once it has written something for the session the user wants. */
+  public holdVpnProcess(ext: ExtensionRuntimeSnapshot): void {
+    if (this.vpnProcessLink === null || !ext.extensionAlive ||
+      (ext.lifecycleState !== ExtensionLifecycleState.CREATED && ext.lifecycleState !== ExtensionLifecycleState.ACTIVE)) {
+      return;
+    }
+    const ui: UiVpnControlState = this.bridge.loadUiControlState();
+    if (ui.desiredAction === DesiredVpnAction.START && ui.generation === ext.generation && ui.requestId === ext.requestId) {
+      this.vpnProcessLink.hold(ext.generation, ext.requestId, ext.updatedAtMs);
+    }
   }
 
   public getLastOsVpnCheck(): SystemVpnActiveCheck {
@@ -313,7 +347,11 @@ export class SystemProbeService {
     }
   }
 
-  public async refreshSnapshotWithSystemCheck(): Promise<VpnProbeSnapshot> {
+  /** @param unseen a page in the background asks: what it finds out has yet to reach the user (ProbeBridge.setEndedSessionAside). */
+  public async refreshSnapshotWithSystemCheck(unseen: boolean = false): Promise<VpnProbeSnapshot> {
+    if (!unseen && typeof this.bridge.forgetEndedSession === 'function') {
+      this.bridge.forgetEndedSession();
+    }
     const current: VpnProbeSnapshot = this.readSnapshot();
     const uiControl: UiVpnControlState = this.bridge.loadUiControlState();
     const extBefore: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
@@ -617,6 +655,9 @@ export class SystemProbeService {
             note: `OS verified NO_VPN during startup/foreground check; cleared stale active session (gen=${settledGen}).`
           };
           try {
+            if (unseen) {
+              this.bridge.setEndedSessionAside(latestExt, now);
+            }
             this.bridge.saveExtensionSnapshot(clearedExt);
             this.bridge.saveUiControlState(clearedUi);
             this.bridge.clearRuntimeSingBoxConfig();
@@ -626,6 +667,9 @@ export class SystemProbeService {
           } catch (_persistErr) {
             // Read-only test doubles still reconcile authoritatively through VpnStateReconciler.
           }
+          // The VPN process may have ended just before the page asked for it. Then the connection has created one for nothing.
+          // One that still lives notes the end of the connection in its record, so it has to find the cleared one.
+          this.vpnProcessLink?.release();
         }
       }
     }
@@ -715,6 +759,7 @@ export class SystemProbeService {
       current.requestId !== requestId) {
       return;
     }
+    this.vpnProcessLink?.release();
     const ended: UiVpnControlState = {
       generation: current.generation,
       requestId: current.requestId,
@@ -1009,7 +1054,9 @@ export class SystemProbeService {
     allowBackgroundRun: boolean = true,
     userProxyExactDomains: Array<string> = [],
     userDirectExactDomains: Array<string> = [],
-    acceptIpv6Requested: boolean = false
+    acceptIpv6Requested: boolean = false,
+    failoverNode?: string,
+    failoverNodes?: string
   ): Promise<VpnProbeSnapshot> {
     return this.startVpnInternal(
       splitMode,
@@ -1039,7 +1086,9 @@ export class SystemProbeService {
       allowBackgroundRun,
       userProxyExactDomains,
       userDirectExactDomains,
-      acceptIpv6Requested
+      acceptIpv6Requested,
+      failoverNode,
+      failoverNodes
     );
   }
 
@@ -1071,7 +1120,9 @@ export class SystemProbeService {
     allowBackgroundRun: boolean = true,
     userProxyExactDomains: Array<string> = [],
     userDirectExactDomains: Array<string> = [],
-    acceptIpv6Requested: boolean = false
+    acceptIpv6Requested: boolean = false,
+    failoverNode?: string,
+    failoverNodes?: string
   ): Promise<VpnProbeSnapshot> {
     const denyStart = (): VpnProbeSnapshot => {
       if (enableSingBoxCore && singBoxConfigPath.length > 0) {
@@ -1083,6 +1134,7 @@ export class SystemProbeService {
     if (this.disposed || !PrivacyConsent.isCurrent(this.context, this.privacyGrant)) {
       return denyStart();
     }
+    this.vpnProcessLink?.release();
     const myGen: number = ++this.sessionGeneration;
     this.lastOsVpnCheck = SystemVpnActiveCheck.UNAVAILABLE;
     this.lastOsVpnCheckGen = 0;
@@ -1135,6 +1187,10 @@ export class SystemProbeService {
     };
     // IPv6 is asked of the system only for a formal default-route session whose plan accepted it.
     request.acceptIpv6 = acceptIpv6Requested === true && isDefaultRoute && !isProbeSession;
+    if (failoverNode !== undefined) {
+      request.failoverNode = failoverNode;
+      request.failoverNodes = failoverNodes;
+    }
 
     const discardStaged = (): void => {
       if (enableSingBoxCore && singBoxConfigPath.length > 0) {
@@ -1172,9 +1228,10 @@ export class SystemProbeService {
       }
     };
 
-    // Guard repeated start/stop cycles: if previous extension is still marked active, stop cleanly first.
+    // Guard repeated start/stop cycles: if previous extension is still marked active, stop cleanly first. So is one that
+    // has failed: the system would hand it this start instead of creating a new one, and it would begin nothing.
     const priorExt: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
-    if (priorExt.extensionAlive || priorExt.tunFd >= 0) {
+    if (priorExt.extensionAlive || priorExt.tunFd >= 0 || priorExt.lifecycleState === ExtensionLifecycleState.ERROR) {
       this.appendUiEvent('vpn', 'info', 0, `Pre-start cleanup stopping previous extension (gen=${priorExt.generation})`);
       try {
         await vpnExtension.stopVpnExtensionAbility(want);
@@ -1257,6 +1314,7 @@ export class SystemProbeService {
       return VpnStateReconciler.reconcile(pendingUi, this.bridge.loadExtensionSnapshot(), SystemVpnActiveCheck.UNAVAILABLE);
     }
     this.appendUiEvent('vpn', 'info', 0, `startVpnExtensionAbility requested (splitMode=${splitMode}, gen=${myGen})`);
+    this.startRefused = false;
 
     try {
       await vpnExtension.startVpnExtensionAbility(want);
@@ -1277,6 +1335,7 @@ export class SystemProbeService {
       if (myGen !== this.sessionGeneration) {
         return this.readSnapshot();
       }
+      this.startRefused = true;
       const error: BusinessError = err as BusinessError;
       const errCode: number = error.code ?? -1;
       const errMsg: string = error.message ?? 'startVpnExtensionAbility failed';
@@ -1324,6 +1383,7 @@ export class SystemProbeService {
     this.bridge.saveUiControlState(stoppingUi);
     // Discard the cancelled handoff synchronously. A later START may stage a new file during the OS call.
     this.bridge.clearRuntimeSingBoxConfig();
+    this.vpnProcessLink?.release();
     this.appendUiEvent('vpn', 'info', 0, `stopVpnExtensionAbility requested (gen=${stopGen})`);
 
     const want: Want = {
@@ -1420,6 +1480,7 @@ export class SystemProbeService {
 
     // The path may belong to a newer request by the time the stop promise resolves.
     this.bridge.clearRuntimeSingBoxConfig();
+    this.vpnProcessLink?.release();
     try {
       await vpnExtension.stopVpnExtensionAbility(want);
     } catch (_ignoreStopErr) {
@@ -2011,6 +2072,9 @@ export class SystemProbeService {
 
   public dispose(): void {
     this.disposed = true;
+    this.vpnProcessLink?.release();
+    this.vpnProcessLink = null;
+    this.vpnProcessCutHook = null;
     this.onNetworkEventHook = null;
     this.stopNetworkMonitor();
     this.stopPowerAndThermalMonitor();
@@ -2159,7 +2223,7 @@ export class SystemProbeService {
     return `未知 (${mode})`;
   }
 
-  private appendUiEvent(
+  public appendUiEvent(
     category: 'vpn' | 'auth' | 'network' | 'power' | 'app_visibility' | 'system',
     level: 'info' | 'warn' | 'error',
     code: number,

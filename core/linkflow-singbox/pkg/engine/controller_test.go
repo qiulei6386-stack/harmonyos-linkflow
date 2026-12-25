@@ -501,7 +501,7 @@ func TestPowerModeTransitionsAndGcFreeOsMemoryAB(t *testing.T) {
 		t.Fatalf("expected VmRSS=25165824, got rss=%d", rss)
 	}
 	sampleMemory := "VmHWM:\t  124410 kB\nVmRSS:\t   98000 kB\nRssAnon:\t   41000 kB\nRssFile:\t   56000 kB\nRssShmem:\t    1000 kB\nVmSwap:\t   7000 kB\n"
-	if m := parseProcessMemory(sampleMemory); m != (ProcessMemory{41000 << 10, 56000 << 10, 1000 << 10, 7000 << 10, 124410 << 10}) {
+	if m := parseProcessMemory(sampleMemory); m != (ProcessMemory{41000 << 10, 56000 << 10, 1000 << 10, 7000 << 10, 124410 << 10, 0}) {
 		t.Fatalf("process memory %+v", m)
 	}
 	if m := ctrl.Metrics(); runtime.GOOS == "linux" &&

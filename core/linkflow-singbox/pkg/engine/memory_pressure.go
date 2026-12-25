@@ -1,6 +1,9 @@
 package engine
 
-import "runtime/metrics"
+import (
+	"runtime/metrics"
+	"time"
+)
 
 // Only completely unused pages still backed by the OS count, and garbage nobody has collected yet. HeapSys also
 // includes live objects and pages the scavenger has already returned.
@@ -24,22 +27,29 @@ func (c *Controller) RequestMemoryRelief(id uint64) bool {
 	return c.requestMemoryRelief(id, unusedHeapBytes, returnMemory)
 }
 
-func (c *Controller) pressureEligibleLocked(id uint64) bool {
-	if id == 0 || !c.running || !c.tunChannelAlive || c.sessionID != id || c.instance == nil || !c.screenOffAllowFree {
-		return false
+// pressureRefusalLocked is why a warning finds nothing to do now, or empty.
+func (c *Controller) pressureRefusalLocked(id uint64) string {
+	if id == 0 || !c.running || !c.tunChannelAlive || c.sessionID != id || c.instance == nil {
+		return reliefNoSession
+	}
+	if !c.screenOffAllowFree {
+		return reliefDisabled
 	}
 	switch c.powerMode {
 	case PowerModeScreenOff, PowerModePowerSave:
 	case PowerModeScreenOffActive:
 		// Its transfer may have ended up to a minute before the check that ends the profile.
 		if !c.transferEndedLocked() {
-			return false
+			return reliefTransfer
 		}
 	default:
-		return false
+		return reliefAwake
 	}
 	// Share the cooldown with the ordinary downward transitions, unless that is what kept the last one from releasing.
-	return c.releaseOwed || c.lastFreeOsTime.IsZero() || c.powerNowLocked().Sub(c.lastFreeOsTime) >= max(c.freeOsCooldown, DefaultFreeOSMemoryCooldown)
+	if c.releaseOwed || c.lastFreeOsTime.IsZero() || c.powerNowLocked().Sub(c.lastFreeOsTime) >= max(c.freeOsCooldown, DefaultFreeOSMemoryCooldown) {
+		return ""
+	}
+	return reliefRecent
 }
 
 // transferEndedLocked: the packets were counted, and nothing worth a transfer passed lately.
@@ -68,59 +78,87 @@ func (c *Controller) previousReleaseTierLocked() string {
 
 func (c *Controller) requestMemoryRelief(id uint64, freeBytes func() uint64, release func()) bool {
 	if !c.mu.TryLock() {
+		c.relief.asked(time.Now(), reliefBusy)
 		return false
 	}
-	if c.pressureWorker || !c.pressureEligibleLocked(id) {
-		c.mu.Unlock()
-		return false
+	why := c.pressureRefusalLocked(id)
+	if c.pressureWorker {
+		why = reliefBusy
 	}
-	c.pressureWorker = true
+	now := c.powerNowLocked()
+	c.pressureWorker = c.pressureWorker || why == ""
 	c.mu.Unlock()
+	if why != "" {
+		c.relief.asked(now, why)
+		return false
+	}
+	c.relief.asked(now, reliefQueued)
 	go func() {
 		defer func() { c.mu.Lock(); c.pressureWorker = false; c.mu.Unlock() }()
-		// Stats can block. As in Metrics, only pin the identity, not the
-		// lifecycle lock. A stop or handoff must not wait for this sample.
-		if !c.opMu.TryLock() {
-			return
-		}
-		c.mu.Lock()
-		eligible := c.pressureEligibleLocked(id)
-		inst, owed := c.instance, c.releaseOwed
-		c.mu.Unlock()
-		c.opMu.Unlock()
-		if !eligible {
-			return
-		}
-		if !owed && freeBytes() < minPressureFreeBytes {
-			return
-		}
-		stats := inst.Stats()
-		if !stats.TunChannelAlive {
-			return
-		}
-		// Chat, push and mail hold connections open for hours without a transfer. Those lose nothing to a collection.
-		// Without a packet count nobody can tell, and any open connection may be busy.
-		open := stats.ActiveConnections != 0 || stats.ConnectionLifecycle.ActiveTotal != 0
-		// A late sample must not reserve the next session's release budget.
-		if !c.opMu.TryLock() {
-			return
-		}
-		c.mu.Lock()
-		eligible = c.pressureEligibleLocked(id) && inst == c.instance
-		if open {
-			eligible = eligible && c.transferEndedLocked()
-		}
-		if eligible {
-			c.lastFreeOsTime = c.powerNowLocked()
-			c.forcedFreeOsCount++
-			c.releaseOwed = false
-		}
-		c.mu.Unlock()
-		c.opMu.Unlock()
-		// This is process-level reclamation. It never touches session resources.
-		if eligible {
-			release()
+		if why := c.relieve(id, freeBytes, release); why != "" {
+			c.relief.skipped(why)
 		}
 	}()
 	return true
+}
+
+// relieve is the worker's part. It returns why it left the memory alone, or empty.
+func (c *Controller) relieve(id uint64, freeBytes func() uint64, release func()) string {
+	// Stats can block. As in Metrics, only pin the identity, not the
+	// lifecycle lock. A stop or handoff must not wait for this sample.
+	if !c.opMu.TryLock() {
+		return reliefBusy
+	}
+	c.mu.Lock()
+	why := c.pressureRefusalLocked(id)
+	inst, owed := c.instance, c.releaseOwed
+	c.mu.Unlock()
+	c.opMu.Unlock()
+	if why != "" {
+		return why
+	}
+	if !owed && freeBytes() < minPressureFreeBytes {
+		return reliefNothing
+	}
+	stats := inst.Stats()
+	if !stats.TunChannelAlive {
+		return reliefNoSession
+	}
+	// Chat, push and mail hold connections open for hours without a transfer. Those lose nothing to a collection.
+	// Without a packet count nobody can tell, and any open connection may be busy.
+	open := stats.ActiveConnections != 0 || stats.ConnectionLifecycle.ActiveTotal != 0
+	before := heldMemory()
+	// A late sample must not reserve the next session's release budget.
+	if !c.opMu.TryLock() {
+		return reliefBusy
+	}
+	c.mu.Lock()
+	why = c.pressureRefusalLocked(id)
+	if why == "" && inst != c.instance {
+		why = reliefNoSession
+	}
+	if why == "" && open && !c.transferEndedLocked() {
+		why = reliefTransfer
+	}
+	if why == "" {
+		c.lastFreeOsTime = c.powerNowLocked()
+		c.forcedFreeOsCount++
+		c.releaseOwed = false
+		c.relief.releasing(before)
+	}
+	c.mu.Unlock()
+	c.opMu.Unlock()
+	if why != "" {
+		return why
+	}
+	// This is process-level reclamation. It never touches session resources.
+	began := time.Now()
+	release()
+	took := time.Since(began)
+	after := heldMemory()
+	c.mu.Lock()
+	now := c.powerNowLocked()
+	c.mu.Unlock()
+	c.relief.released(now, took, after)
+	return ""
 }

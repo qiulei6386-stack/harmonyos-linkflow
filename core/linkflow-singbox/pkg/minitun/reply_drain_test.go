@@ -68,7 +68,7 @@ func TestMiniTCPReplyDrain(t *testing.T) {
 					if string(b) != "reply" || err != nil {
 						t.Errorf("lost buffered reply, bytes=%d err=%v", len(b), err)
 					}
-				case "silent":
+				case "silent", "deadline_error": // the bound does not rest on the adapter's deadlines
 					want = 30 * time.Second
 				case "write_blocked":
 					want = 30 * time.Second

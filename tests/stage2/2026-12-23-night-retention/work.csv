@@ -1,0 +1,17 @@
+连接,功耗设置,版本,核心实际换档,完整采样,轻量状态读取,亮熄屏写快照,预警写快照,唤醒界面进程,定时器,发给核心的命令
+无,低功耗,改前,3,6,0,3,1,3,0,power_save > screen_off > power_save
+无,低功耗,改后,0,3,1,2,1,0,0,power_save:wait > screen_off > power_save:wait
+无,普通,改前,3,6,0,3,1,3,0,normal > screen_off > normal
+无,普通,改后,0,3,1,2,1,0,0,normal:wait > screen_off > normal:wait
+6 条静默,低功耗,改前,3,6,0,3,1,3,0,power_save > screen_off > power_save
+6 条静默,低功耗,改后,0,3,1,2,1,0,0,power_save:wait > screen_off > power_save:wait
+6 条静默,普通,改前,3,6,0,3,1,3,0,normal > screen_off > normal
+6 条静默,普通,改后,0,3,1,2,1,0,0,normal:wait > screen_off > normal:wait
+6 条零星流量,低功耗,改前,4,8,0,4,1,4,1,power_save > screen_off_active > screen_off > power_save
+6 条零星流量,低功耗,改后,0,3,1,2,1,0,0,power_save:wait > screen_off > power_save:wait
+6 条零星流量,普通,改前,4,8,0,4,1,4,1,normal > screen_off_active > screen_off > normal
+6 条零星流量,普通,改后,0,3,1,2,1,0,0,normal:wait > screen_off > normal:wait
+6 条活跃,低功耗,改前,3,7,0,3,1,3,2,power_save > screen_off_active > power_save
+6 条活跃,低功耗,改后,3,7,1,3,1,3,2,power_save > screen_off_active > power_save
+6 条活跃,普通,改前,3,7,0,3,1,3,2,normal > screen_off_active > normal
+6 条活跃,普通,改后,3,7,1,3,1,3,2,normal > screen_off_active > normal

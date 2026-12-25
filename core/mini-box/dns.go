@@ -121,6 +121,24 @@ func (e *Engine) resolveUnlisted(ctx context.Context, query []byte, epoch uint64
 // resolveUnlistedKept is resolveUnlisted that also reports whether the delivered answer's addresses were kept
 // as proxied routes, so a remembered copy is settled the same way.
 func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch uint64) ([]byte, bool, error) {
+	atHome := func() ([]byte, error) {
+		ctx, cancel := context.WithTimeout(ctx, domesticRequeryTimeout)
+		defer cancel()
+		return e.exchangeVia(ctx, query, epoch, policy.Direct, e.directDNS, e.directExchange(epoch, policy.Route{Action: policy.Direct}))
+	}
+	// A site that turned out to be domestic before does not need the node (directdns.Sites).
+	name, _ := dnswire.Question(query)
+	known := leadsToASite(query) && e.sites.Known(name, time.Now())
+	if known {
+		direct, err := atHome()
+		if err == nil && e.fitsDomesticSite(query, direct) {
+			reply, err := e.settle(ctx, direct, nil, epoch, false)
+			return reply, false, err
+		}
+		if err == nil {
+			e.sites.Drop(name, int(direct[3]&0x0f))
+		}
+	}
 	remote, err := e.exchangeVia(ctx, query, epoch, policy.Proxy, e.proxyDNS,
 		e.sharedExchange(epoch, policy.Route{Action: policy.Proxy}, e.proxyDNS))
 	if err != nil || !e.domesticAnswer(remote) {
@@ -130,15 +148,37 @@ func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch ui
 		reply, err := e.settle(ctx, remote, err, epoch, keep)
 		return reply, keep, err
 	}
-	requeryCtx, cancel := context.WithTimeout(ctx, domesticRequeryTimeout)
-	direct, err := e.exchangeVia(requeryCtx, query, epoch, policy.Direct, e.directDNS, e.directExchange(epoch, policy.Route{Action: policy.Direct}))
-	cancel()
-	if err == nil && e.domesticAnswer(direct) {
-		reply, err := e.settle(ctx, direct, nil, epoch, false)
-		return reply, false, err
+	if !known { // else it has just been asked, and had nothing better
+		if direct, err := atHome(); err == nil && e.domesticAnswer(direct) {
+			reply, err := e.settle(ctx, direct, nil, epoch, false)
+			if err == nil {
+				e.sites.Add(name, time.Now())
+			}
+			return reply, false, err
+		}
 	}
 	reply, err := e.settle(ctx, remote, nil, epoch, false)
 	return reply, false, err
+}
+
+// fitsDomesticSite tells whether the direct resolver's answer about a known domestic site is that of one. That there is
+// nothing fits as well, except for its IPv4 addresses.
+func (e *Engine) fitsDomesticSite(query, reply []byte) bool {
+	if e.domesticAnswer(reply) {
+		return true
+	}
+	kind := asksFor(query)
+	if kind == 1 || reply[3]&0x0f != 0 {
+		return false
+	}
+	found := make(map[netip.Addr]uint32)
+	collectAnswerAddrs(reply, found)
+	for ip := range found {
+		if kind == 28 || !e.directPublicIP(ip) && !(e.ipv4Only && ip.Is6()) { // no request can go there
+			return false
+		}
+	}
+	return true
 }
 
 // This path is enabled only for transport-independent plans. A listed

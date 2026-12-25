@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -57,7 +56,8 @@ func miniProtect(_, _ string, raw syscall.RawConn) error {
 const miniLinked = true
 
 func miniConfig(spec miniSpec) minibox.Config {
-	cfg := minibox.Config{Default: policy.Proxy, ProxyDNS: spec.DNS, ProxyDNSTLS: true, IPv4Only: !spec.IPv6, NetworkDNS: &networkResolvers}
+	cfg := minibox.Config{Default: policy.Proxy, ProxyDNS: spec.DNS, ProxyDNSTLS: true, IPv4Only: !spec.IPv6, NetworkDNS: &networkResolvers,
+		MaxConnections: 4096} // above what the stack lets applications open (minitun)
 	if r := spec.Routing; r != nil {
 		// The plan carries the whole rule order, its private and LAN rules included
 		// (MiniBoxRoutingCompiler.ets); names it sends direct resolve through the direct resolver.
@@ -125,25 +125,16 @@ func startMiniBackend(params StartParams, spec miniSpec) (Instance, error) {
 		}
 		links.dial = links.names.DialContext
 	}
-	proxy, err := links.outbound(spec.primary(), trust.Pool())
+	proxy, extra, err := links.outbounds(spec, trust.Pool(), params)
 	if err != nil {
 		return nil, err
-	}
-	// Services assigned to another node leave through that node's own adapter, built the same way.
-	extra := make(map[string]minibox.DialFunc, len(spec.Exits))
-	for _, x := range spec.Exits {
-		exit, err := links.outbound(x, trust.Pool())
-		if err != nil {
-			return nil, err
-		}
-		extra[x.Tag] = exit
 	}
 	return startMiniLinked(params, spec, minibox.Outbounds{Proxy: proxy, Direct: miniProtectedDial, Extra: extra}, trust.Pool(), links)
 }
 
 // namesNode reports whether any node of the document is given by name.
 func (s miniSpec) namesNode() bool {
-	return s.Host != "" || slices.ContainsFunc(s.Exits, func(x miniExit) bool { return x.Host != "" })
+	return s.anyNode(func(x miniExit) bool { return x.Host != "" })
 }
 
 // miniNodeLinks is what the adapters of one instance keep between flows: the addresses of named nodes, the
@@ -154,6 +145,7 @@ type miniNodeLinks struct {
 	names *nodedial.Dialer // nil unless a node is given by name
 	quic  []*miniQUICOutbound
 	pools []*miniAnyTLSOutbound
+	nodes *nodeFailover // nil unless the user has named backups
 }
 
 // These three follow the instance's network and its end. An instance whose outbounds keep nothing has no links.
@@ -194,12 +186,34 @@ func miniProxyOutbound(spec miniSpec, roots *x509.CertPool) (minibox.DialFunc, e
 
 // outbound builds the adapter of one node, the primary or another exit, with a watch on its TCP connections.
 func (l *miniNodeLinks) outbound(x miniExit, roots *x509.CertPool) (minibox.DialFunc, error) {
+	n, err := l.node(x, roots)
+	return n.dial, err
+}
+
+// miniNodeLink is one node's adapter, and what it keeps, depending on the protocol.
+type miniNodeLink struct {
+	dial  minibox.DialFunc
+	place nodePlace
+	pool  *miniAnyTLSOutbound // nil unless it is an AnyTLS node
+}
+
+func (l *miniNodeLinks) node(x miniExit, roots *x509.CertPool) (n miniNodeLink, err error) {
+	quic, pools := len(l.quic), len(l.pools)
 	lines := newTCPLines(miniProtectedDial)
-	connect, err := l.adapter(x, lines.watch(l.dial), roots)
-	if err != nil || x.Protocol == "hysteria2" || x.Protocol == "tuic" {
-		return connect, err // over QUIC a node looks after its lookups itself
+	lines.kept = x.Protocol == "anytls"
+	if n.dial, err = l.adapter(x, lines.watch(l.dial), roots); err != nil {
+		return n, err
 	}
-	return lines.lookups(connect), nil
+	if len(l.quic) > quic {
+		n.place = l.quic[quic] // over QUIC a node looks after its lookups itself
+		return n, nil
+	}
+	if len(l.pools) > pools {
+		n.pool = l.pools[pools]
+		n.pool.silent = lines.silent
+	}
+	n.dial, n.place = lines.lookups(n.dial), lines
+	return n, nil
 }
 
 func (l *miniNodeLinks) adapter(x miniExit, dial minibox.DialFunc, roots *x509.CertPool) (minibox.DialFunc, error) {
@@ -352,6 +366,8 @@ type miniInstance struct {
 	txBytes, rxBytes, txPackets, rxPackets atomic.Uint64
 	txErrors, rxErrors, txDrops, rxDrops   atomic.Uint64
 	wake                                   trafficWake
+	failed                                 miniFailedLookups
+	pace                                   collectorPace
 	// Routing decisions by what they rest on; undetermined requests are counted apart (observe).
 	routeNamed, routeKept, routeUndetermined, routeRefused atomic.Uint64
 }
@@ -448,17 +464,43 @@ func miniNetworkToken(bearer, iface string, id int) string {
 // A distinct pointer also disambiguates callbacks completing during retirement.
 type miniPlane struct {
 	*minitun.Stack
-	fault tunWriteFault // used only by the stack's one output worker
+	fault  tunWriteFault // the stack writes one packet at a time
+	closed atomic.Bool
 }
+
+// Close tells the applications that their connections are gone. After it the plane writes nothing any more.
+func (p *miniPlane) Close() error {
+	err := p.Stack.Close()
+	p.closed.Store(true)
+	return err
+}
+
+// partingTime is how long the TUN may take for the last packets of a stack that ends: those that tell the applications
+// that their connections are gone. It normally takes them at once.
+const partingTime = 100 * time.Millisecond
+
+func (m *miniInstance) limitWrites(until time.Time) {
+	if m.tun != nil && m.tun.file != nil {
+		_ = m.tun.file.SetWriteDeadline(until)
+	}
+}
+
+var errAskedTwice = errors.New("two DNS resets during one lookup")
 
 // exchangeDNS answers a client's lookup. A DNS reset on the same network retires the lookups in flight, whose
 // clients are still waiting and would otherwise sit out their own timeout (several seconds). Such a lookup is
-// asked once more, on the new DNS epoch. After a network switch, or for a client that gave up, nothing is.
+// asked once more, on the new DNS epoch, and not again after a second reset. After a network switch the next stack asks
+// (miniFailedLookups). For a client that gave up nobody does.
 func (m *miniInstance) exchangeDNS(ctx context.Context, query []byte) ([]byte, error) {
 	network := m.engine.Stats().Generation
+	reset := func(err error) bool {
+		return errors.Is(err, minibox.ErrChanged) && m.engine.Stats().Generation == network
+	}
 	reply, err := m.engine.ExchangeDNS(ctx, query)
-	if errors.Is(err, minibox.ErrChanged) && ctx.Err() == nil && m.engine.Stats().Generation == network {
-		reply, err = m.engine.ExchangeDNS(ctx, query)
+	if reset(err) && ctx.Err() == nil {
+		if reply, err = m.engine.ExchangeDNS(ctx, query); reset(err) {
+			err = errAskedTwice
+		}
 	}
 	if err == nil && !m.ipv6 {
 		reply = hideIPv6Wire(reply)
@@ -483,6 +525,11 @@ func (m *miniInstance) publishStack() error {
 		return err
 	}
 	plane.Stack = stack
+	stack.OnFailure(func(l minitun.Lookup, err error) {
+		if !errors.Is(err, errAskedTwice) {
+			m.failed.hold(l)
+		}
+	})
 	m.stack.Store(plane)
 	return nil
 }
@@ -496,13 +543,16 @@ func (m *miniInstance) ApplyNetworkUpdate(u NetworkUpdate) (bool, bool, error) {
 	m.links.forgetNames() // another network, or other DNS servers: node names resolve again when next needed
 	if u.SoftResetOnly {
 		// Refresh DNS only. Neither the interface nor the router was rebuilt.
+		m.links.failover().changed(false)
 		m.engine.ResetDNS()
+		m.askAgain()
 		return false, false, nil
 	}
 	token := miniNetworkToken(u.Bearer, u.IfaceName, u.NetID)
 	if m.online == u.Available && (!u.Available || token == m.token) {
 		return false, false, nil
 	}
+	m.links.failover().changed(true) // before anything is closed
 	reason := CloseReasonNetworkReset
 	if !u.Available {
 		reason = CloseReasonOffline
@@ -512,20 +562,18 @@ func (m *miniInstance) ApplyNetworkUpdate(u NetworkUpdate) (bool, bool, error) {
 	// Keep admission offline until every such worker has exited.
 	old := m.stack.Swap(nil)
 	m.registry.BeginSweep(reason)
-	if old != nil && m.tun != nil {
+	if old != nil {
 		// Interrupt only a backpressured writer. The reader keeps owning the
 		// same TUN descriptor across the handover.
-		_ = m.tun.file.SetWriteDeadline(time.Now())
+		m.limitWrites(time.Now().Add(partingTime))
 	}
 	var err error
 	if old != nil || !u.Available {
 		err = m.engine.UpdateNetwork(token, false)
 	}
 	if old != nil {
-		_ = old.Close()
-		if m.tun != nil {
-			_ = m.tun.file.SetWriteDeadline(time.Time{})
-		}
+		_ = old.Close() // tells the applications
+		m.limitWrites(time.Time{})
 	}
 	// No flow is left and none can start: nothing picks up a connection of the old network.
 	m.links.moved()
@@ -542,6 +590,7 @@ func (m *miniInstance) ApplyNetworkUpdate(u NetworkUpdate) (bool, bool, error) {
 			m.fail(buildErr)
 			return true, true, errors.Join(err, buildErr)
 		}
+		m.askAgain()
 	}
 	return true, true, err
 }
@@ -550,9 +599,15 @@ func (m *miniInstance) Stop() error {
 	m.stopOnce.Do(func() {
 		m.alive.Store(false)
 		close(m.stopped)
+		// The applications hear that their connections are gone while there is still a TUN to tell them.
+		if plane := m.stack.Load(); plane != nil {
+			m.limitWrites(time.Now().Add(partingTime))
+			plane.Reset()
+		}
 		// Unblock the poller first, including any write from the stack's emit callback.
 		tunErr := m.tun.Close()
 		m.networkMu.Lock()
+		m.links.failover().close()
 		old := m.stack.Swap(nil)
 		m.registry.BeginSweep(CloseReasonCoreStop)
 		engineErr := m.engine.Close()
@@ -563,6 +618,7 @@ func (m *miniInstance) Stop() error {
 			stackErr = old.Close()
 		}
 		m.links.close()
+		m.pace.stop()
 		m.stopErr = errors.Join(tunErr, engineErr, stackErr)
 	})
 	return m.stopErr
@@ -621,16 +677,7 @@ func (m *miniInstance) readPackets() {
 		m.txBytes.Add(uint64(n))
 		m.txPackets.Add(1)
 		m.wake.note(n)
-		plane := m.stack.Load()
-		if plane == nil || !IsNetworkAvailable() || (!m.ipv6 && packet[0]>>4 == 6) {
-			m.txDrops.Add(1)
-			continue
-		}
-		if err = plane.Inject(packet[:n]); err != nil {
-			if plane != m.stack.Load() || errors.Is(err, minitun.ErrPacket) {
-				m.txDrops.Add(1)
-				continue
-			}
+		if err = m.inject(m.stack.Load(), packet[:n]); err != nil {
 			if m.alive.Load() {
 				m.txErrors.Add(1)
 				m.fail(err)
@@ -640,10 +687,33 @@ func (m *miniInstance) readPackets() {
 	}
 }
 
+// inject hands a packet to plane, or to the next one if that one ends in this moment. If there is none, not yet or for lack of
+// a network, it holds what the next one can still use. An error is one of the stack in use.
+func (m *miniInstance) inject(plane *miniPlane, packet []byte) error {
+	wanted := m.ipv6 || packet[0]>>4 != 6
+	for wanted && plane != nil && IsNetworkAvailable() {
+		err := plane.Inject(packet)
+		if err == nil {
+			return nil
+		}
+		next := m.stack.Load()
+		if errors.Is(err, minitun.ErrPacket) {
+			wanted = false
+		} else if plane == next {
+			return err
+		}
+		plane = next
+	}
+	m.txDrops.Add(1)
+	if wanted {
+		m.keep(packet, plane)
+	}
+	return nil
+}
+
+// emit writes for plane until that one is closed, so also what it tells the applications while it ends.
 func (m *miniInstance) emit(plane *miniPlane, packet []byte) error {
-	if !m.alive.Load() || plane != m.stack.Load() {
-		// Stack.Close joins the output worker. A final queued packet during
-		// intentional shutdown must not be reported as a failed write.
+	if plane.closed.Load() {
 		return nil
 	}
 	n, err := m.tun.Write(packet)
@@ -652,7 +722,7 @@ func (m *miniInstance) emit(plane *miniPlane, packet []byte) error {
 	}
 	if err != nil {
 		if !m.alive.Load() || plane != m.stack.Load() {
-			return nil
+			return nil // it is ending, and what it could not say any more is no failure
 		}
 		// A packet rejected for its size says nothing about the health of
 		// the TUN. Drop only that packet, without retrying or bypassing policy.
@@ -675,6 +745,8 @@ func (m *miniInstance) emit(plane *miniPlane, packet []byte) error {
 func (m *miniInstance) setTrafficWake(fn func())   { m.wake.set(fn) }
 func (m *miniInstance) trafficMeter() *trafficWake { return &m.wake }
 
+func (m *miniInstance) setPace(percent int, spare bool) { m.pace.set(percent, spare) }
+
 func (m *miniInstance) Stats() RuntimeTrafficStats {
 	snapshot := m.registry.Snapshot()
 	var routing *RoutingDecisionCounts
@@ -691,6 +763,6 @@ func (m *miniInstance) Stats() RuntimeTrafficStats {
 		TxPackets: m.txPackets.Load(), RxPackets: m.rxPackets.Load(),
 		TxErrors: m.txErrors.Load(), RxErrors: m.rxErrors.Load(),
 		TxDrops: m.txDrops.Load(), RxDrops: m.rxDrops.Load(),
-		Routing: routing,
+		Routing: routing, Nodes: m.links.failover().stats(),
 	}
 }

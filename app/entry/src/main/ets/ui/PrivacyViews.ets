@@ -61,6 +61,10 @@ export struct PrivacyNotice {
           '連接 VPN 還需要系統授權。選取的應用程式之網域、位址和流量可能經過你設定的節點和解析服務。容器內的其他應用程式也可能共用線路。可在設定中撤回同意。',
           'VPN access needs separate system approval. Your node and DNS services may receive domains, addresses or traffic. Other apps in a selected container may share its route. You can withdraw consent in Settings.'))
           .fontSize(15).lineHeight(23).fontColor(this.palette().textSecondary).width('100%')
+        Text(this.label('「后台保活」默认开启，连接时每 30 分钟向 223.5.5.5 查询 DNS 根密钥，约 15 KB。移除通知后仍会查询，可在设置中关闭保活。',
+          '「背景保活」預設開啟，連線時每 30 分鐘向 223.5.5.5 查詢 DNS 根金鑰，約 15 KB。移除通知後仍會查詢，可在設定中關閉保活。',
+          'Keep Alive is on by default. While connected, it queries 223.5.5.5 for DNS root keys every 30 minutes (about 15 KB), even without a notification. Turn it off in Settings.'))
+          .fontSize(15).lineHeight(23).fontColor(this.palette().textSecondary).width('100%')
         this.documentLink(this.label('隐私政策', '隱私政策（簡體中文）', 'Privacy policy (Chinese)'), 'privacy')
         this.documentLink(this.label('个人信息权利与数据管理', '個人資訊權利與資料管理（簡體中文）',
           'Your data rights (Chinese)'), 'rights')

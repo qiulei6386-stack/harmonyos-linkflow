@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"linkflow.local/mini-box/directdns"
 	"linkflow.local/mini-box/policy"
 	"linkflow.local/mini-box/sniff"
 )
@@ -202,9 +203,12 @@ type addrRoutes struct {
 	shared map[netip.Addr]sharedAddr
 }
 
-// Addresses is what an engine learned of the addresses it gave out, for the engine that takes its place. The zero value is
-// ready for use.
-type Addresses struct{ routes addrRoutes }
+// Addresses is what an engine learned of the addresses it gave out and of the domestic sites among them, for the engine that
+// takes its place. The zero value is ready for use.
+type Addresses struct {
+	routes addrRoutes
+	sites  directdns.Sites
+}
 
 // next hands the memory to a new engine, which counts its network generations from the beginning. The guards stay for
 // their time, as over a change of network; that two exits share an address now has to be seen again.
@@ -524,10 +528,22 @@ func collectServiceAddrs(r []byte, life uint32, addrs map[netip.Addr]uint32) {
 	}
 }
 
-// asksForService tells whether a query is for an HTTPS or SVCB record.
-func asksForService(query []byte) bool {
+// asksFor is the type of the records a query is for.
+func asksFor(query []byte) int {
 	off := skipName(query, 12)
-	return off >= 0 && off+2 <= len(query) && query[off] == 0 && (query[off+1] == 64 || query[off+1] == 65)
+	if off < 0 || off+2 > len(query) {
+		return 0
+	}
+	return int(query[off])<<8 | int(query[off+1])
+}
+
+// asksForService tells whether a query is for an HTTPS or SVCB record.
+func asksForService(query []byte) bool { kind := asksFor(query); return kind == 64 || kind == 65 }
+
+// leadsToASite tells whether a query is for what a client needs to connect to a site.
+func leadsToASite(query []byte) bool {
+	kind := asksFor(query)
+	return kind == 1 || kind == 28 || asksForService(query)
 }
 
 // skipName returns the offset after the name at off, or -1. A compression pointer ends a name.

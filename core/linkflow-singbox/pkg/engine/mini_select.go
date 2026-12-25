@@ -31,6 +31,9 @@ type miniSpec struct {
 	Routing *miniRouting
 	// The other exits the plan's rules name (services assigned to another node), in the plan's order.
 	Exits []miniExit
+	// What the primary node is called where it has Backups: the nodes that may take its place, in the user's order.
+	Tag     string
+	Backups []miniExit
 }
 
 func (s miniSpec) primary() miniExit {
@@ -100,7 +103,10 @@ type miniRequest struct {
 	Routing json.RawMessage `json:"routing"`
 	// The other exits that plan names (ProfileConfigManager.planMiniBoxRun); none without a plan.
 	Outbounds []miniExitRequest `json:"outbounds"`
-	Inbounds  []struct {
+	// The nodes the user named to take the primary one's place when it fails, and its own name beside them.
+	Tag      string            `json:"tag"`
+	Backups  []miniExitRequest `json:"backups"`
+	Inbounds []struct {
 		Type    string   `json:"type"`
 		MTU     int      `json:"mtu"`
 		Address []string `json:"address"`
@@ -158,7 +164,35 @@ func parseMini(text string) (miniSpec, bool) {
 		}
 		spec.Exits = exits
 	}
+	if spec.Tag, spec.Backups, ok = parseMiniBackups(r); !ok {
+		return miniSpec{}, false
+	}
 	return spec, spec.DNS.IsValid() && spec.LocalDNS.IsValid()
+}
+
+// parseMiniBackups checks the backups like other exits. Every node has a name of its own then, the primary one included.
+func parseMiniBackups(r miniRequest) (tag string, backups []miniExit, ok bool) {
+	if len(r.Backups) == 0 {
+		return "", nil, r.Tag == ""
+	}
+	seen := map[string]bool{r.Tag: true}
+	if len(r.Backups) >= maxFailoverNodes || !nodeTag(r.Tag) {
+		return "", nil, false
+	}
+	for _, b := range r.Backups {
+		x, ok := miniNode(b.miniNodeRequest)
+		if !ok || x.Endpoint.Addr().IsPrivate() || !nodeTag(b.Tag) || seen[b.Tag] {
+			return "", nil, false
+		}
+		seen[b.Tag], x.Tag = true, b.Tag
+		backups = append(backups, x)
+	}
+	return r.Tag, backups, true
+}
+
+// nodeTag: the App makes these from its own names for the nodes, and never from a server's.
+func nodeTag(tag string) bool {
+	return tag != "" && len(tag) <= 64 && strings.Trim(tag, "abcdefghijklmnopqrstuvwxyz0123456789_-") == ""
 }
 
 // parseMiniExits checks the document's other exits against the tags the plan's rules name: each named tag
@@ -256,7 +290,7 @@ func miniNode(q miniNodeRequest) (miniExit, bool) {
 // usesQUIC reports whether any node of the document runs over QUIC.
 func (s *miniSpec) usesQUIC() bool {
 	quic := func(protocol string) bool { return protocol == "hysteria2" || protocol == "tuic" }
-	return quic(s.Protocol) || slices.ContainsFunc(s.Exits, func(x miniExit) bool { return quic(x.Protocol) })
+	return s.anyNode(func(x miniExit) bool { return quic(x.Protocol) })
 }
 
 // wantsBrowserTLS reports whether any AnyTLS, Trojan, VMess or VLESS node of the document names a browser's TLS
@@ -272,7 +306,7 @@ func (s *miniSpec) wantsVision() bool {
 }
 
 func (s *miniSpec) anyNode(is func(miniExit) bool) bool {
-	return is(s.primary()) || slices.ContainsFunc(s.Exits, is)
+	return is(s.primary()) || slices.ContainsFunc(s.Exits, is) || slices.ContainsFunc(s.Backups, is)
 }
 
 func selectedConfig(text string) (ConfigValidationReport, *miniSpec) {

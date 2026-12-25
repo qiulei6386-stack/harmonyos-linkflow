@@ -108,6 +108,7 @@ function sync(rt, feedback = {}) {
     evaluateNodeFailover: noop,
     recordNodeQualityFromEvidence: noop,
     refreshIpv6TunnelText: noop,
+    showBackgroundKeep: noop,
     captureFailoverBlueprintIfVerified: noop,
     buildCurrentRulePackContext: () => null,
     refreshPlainSplitPresentations: noop,

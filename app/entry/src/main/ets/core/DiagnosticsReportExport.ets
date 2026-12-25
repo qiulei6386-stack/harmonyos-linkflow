@@ -1,12 +1,18 @@
 import type { BridgeIoStats } from '../common/EventLogBuffer';
 import type {
+  BackgroundKeepReport,
   ConnectionKindStatsSnapshot,
   ConnectionLifecycleSnapshot,
   ExtensionCoreMetrics,
   FdBreakdownSnapshot,
+  HeldMemorySnapshot,
+  KeepTrafficReport,
+  MemoryReliefSkips,
+  MemoryReliefSnapshot,
   MemoryWarningRecord,
   PowerSnapshot,
-  ProcessMemorySnapshot
+  ProcessMemorySnapshot,
+  VpnProcessLinkReport
 } from '../common/ProbeModels';
 import type { AppKilledDiagnosticRecord } from '../common/SystemDiagnosticsParser';
 import type { Stage2DiagnosticReport, Stage2NativeProbeSummary } from './ConnectionController';
@@ -28,10 +34,12 @@ import type { LocalizedStringsBundle } from './LocaleManager';
 import type { NativeLibraryProbeResult, NativePhysicalNetResult } from './NativeCoreAdapter';
 import type {
   CoreRuntimeMetricsSnapshot,
+  NodeFailoverReport,
   OverheadAttributionSnapshot,
   StabilityTelemetrySnapshot
 } from './TelemetryMetrics';
 import type { TrafficRateSample } from './TrafficRateTracker';
+import type { SystemEndReconnectReport } from './SystemEndReconnectPolicy';
 import type { VpnLossRecord } from './VpnLossTracker';
 
 /** Page preview only. The saved file always holds the complete report. */
@@ -248,6 +256,7 @@ export interface DiagnosticsReportProcessMemory {
   sharedBytes: number;
   swapBytes: number;
   peakBytes: number;
+  goBytes: number;
 }
 
 export interface DiagnosticsReportMemoryWarnings {
@@ -258,6 +267,34 @@ export interface DiagnosticsReportMemoryWarnings {
   lastCritical: boolean;
   lastOutcome: string;
   releasesBefore: number;
+}
+
+export interface DiagnosticsReportHeldMemory {
+  anonBytes: number;
+  fileBytes: number;
+  swapBytes: number;
+  returnableBytes: number;
+}
+
+/** What the core did about the warnings. released: by a warning. powerReleases: by a lock. */
+export interface DiagnosticsReportMemoryRelief {
+  requests: number;
+  queued: number;
+  released: number;
+  powerReleases: number;
+  skippedBusy: number;
+  skippedNoSession: number;
+  skippedDisabled: number;
+  skippedAwake: number;
+  skippedTransfer: number;
+  skippedRecent: number;
+  skippedNothing: number;
+  lastResult: string;
+  lastAtMs: number;
+  lastReleasedAtMs: number;
+  lastTookUs: number;
+  before: DiagnosticsReportHeldMemory | null;
+  after: DiagnosticsReportHeldMemory | null;
 }
 
 /** The latest session that ended without the user or LinkFlow ending it, with the last figures of its process. */
@@ -273,11 +310,20 @@ export interface DiagnosticsReportVpnLoss {
   sampleAgeAtEndMs: number;
   processRssBytes: number;
   processMemory: DiagnosticsReportProcessMemory | null;
+  /** The system's own figure for who goes first when memory runs short: the higher, the sooner. As of the sample. */
+  oomScoreAdj: number;
+  /** Whether the page's process was connected at the end, and when that last changed. */
+  heldByClient: boolean | null;
+  clientChangedAtMs: number;
+  /** How often 「后台保活」 had made its traffic, and when last. */
+  trafficRuns: number;
+  lastTrafficAtMs: number;
   heapAllocBytes: number;
   openFdCount: number;
   activeConnections: number;
   forcedFreeOsCount: number;
   memoryWarnings: DiagnosticsReportMemoryWarnings | null;
+  memoryRelief: DiagnosticsReportMemoryRelief | null;
 }
 
 export interface DiagnosticsReportStability {
@@ -371,6 +417,18 @@ export interface DiagnosticsReportConnections {
   flow: DiagnosticsReportConnKind;
 }
 
+/** What the core did about a node that failed. The nodes themselves are only counted: 0 is the one the user selected. */
+export interface DiagnosticsReportNodeFailover {
+  inUse: number;
+  backups: number;
+  changes: number;
+  trials: number;
+  alarms: number;
+  nobody: number;
+  lastReason: string;
+  lastAtMs: number;
+}
+
 /** -1 in a number field means "not reported by this build of the core". */
 export interface DiagnosticsReportCoreRuntime {
   sessionId: number;
@@ -408,6 +466,9 @@ export interface DiagnosticsReportCoreRuntime {
   heapSysBytes: number;
   processRssBytes: number;
   processMemory: DiagnosticsReportProcessMemory | null;
+  oomScoreAdj: number;
+  heldByClient: boolean | null;
+  clientChangedAtMs: number;
   numGoroutine: number;
   numGc: number;
   numForcedGc: number;
@@ -422,9 +483,51 @@ export interface DiagnosticsReportCoreRuntime {
   effectivePowerMode: string;
   powerScenario: string;
   memoryWarnings: DiagnosticsReportMemoryWarnings | null;
+  memoryRelief: DiagnosticsReportMemoryRelief | null;
+  nodeFailover: DiagnosticsReportNodeFailover | null;
   lastErrorCode: string;
   fdBreakdown: DiagnosticsReportFdBreakdown | null;
   connections: DiagnosticsReportConnections | null;
+}
+
+/** The connection that keeps the VPN process from being the first to go when memory runs short. */
+export interface DiagnosticsReportBackgroundKeep {
+  enabled: boolean;
+  /** Without the system's task, and so without its notice. */
+  quiet: boolean;
+  state: string;
+  type: string;
+  changedAtMs: number;
+  asks: number;
+  suspensions: number;
+  removals: number;
+  cancellations: number;
+  lastCode: number;
+  lastReason: number;
+  /** Of the VPN process, since it began. */
+  trafficRuns: number;
+  trafficFailures: number;
+  trafficBytes: number;
+  lastTrafficAtMs: number;
+  lastTrafficCode: number;
+}
+
+export interface DiagnosticsReportVpnProcessLink {
+  state: string;
+  refusals: number;
+  losses: number;
+  lastCode: number;
+}
+
+/** How often a VPN that the system ended for memory has come back by itself, and why the last one has not. */
+export interface DiagnosticsReportReconnect {
+  started: number;
+  connected: number;
+  lastEndedAtMs: number;
+  lastStartedAtMs: number;
+  lastConnectedAtMs: number;
+  lastInBackground: boolean;
+  lastResult: string;
 }
 
 export interface DiagnosticsReportNativeProbe {
@@ -458,6 +561,9 @@ export interface DiagnosticsUserReport {
   stability: DiagnosticsReportStability;
   power: DiagnosticsReportPower | null;
   coreRuntime: DiagnosticsReportCoreRuntime | null;
+  vpnProcessLink: DiagnosticsReportVpnProcessLink | null;
+  backgroundKeep: DiagnosticsReportBackgroundKeep | null;
+  reconnectAfterSystemEnd: DiagnosticsReportReconnect | null;
   nativeProbe: DiagnosticsReportNativeProbe | null;
   configCheck: string;
 }
@@ -593,6 +699,12 @@ export class DiagnosticsReportExport {
       coreRuntime: tel !== null
         ? DiagnosticsReportExport.coreRuntimeOf(DiagnosticsReportExport.objOf<CoreRuntimeMetricsSnapshot>(tel.latestCoreMetrics))
         : null,
+      vpnProcessLink: DiagnosticsReportExport.vpnProcessLinkOf(DiagnosticsReportExport.objOf<VpnProcessLinkReport>(raw.vpnProcessLink)),
+      backgroundKeep: DiagnosticsReportExport.backgroundKeepOf(
+        DiagnosticsReportExport.objOf<BackgroundKeepReport>(raw.backgroundKeep), raw.backgroundKeepEnabled === true,
+        raw.backgroundKeepQuiet === true, DiagnosticsReportExport.objOf<KeepTrafficReport>(raw.keepTraffic)),
+      reconnectAfterSystemEnd: DiagnosticsReportExport.reconnectOf(
+        DiagnosticsReportExport.objOf<SystemEndReconnectReport>(raw.reconnectAfterSystemEnd)),
       nativeProbe: DiagnosticsReportExport.nativeProbeOf(DiagnosticsReportExport.objOf<Stage2NativeProbeSummary>(raw.nativeProbe)),
       configCheck: DiagnosticsReportExport.configCheckOf(raw.lastConfigSummary)
     };
@@ -1108,6 +1220,44 @@ export class DiagnosticsReportExport {
     };
   }
 
+  private static heldMemoryOf(m: HeldMemorySnapshot | null): DiagnosticsReportHeldMemory | null {
+    if (m === null) {
+      return null;
+    }
+    return {
+      anonBytes: DiagnosticsReportExport.num(m.anonBytes),
+      fileBytes: DiagnosticsReportExport.num(m.fileBytes),
+      swapBytes: DiagnosticsReportExport.num(m.swapBytes),
+      returnableBytes: DiagnosticsReportExport.num(m.returnableBytes)
+    };
+  }
+
+  private static memoryReliefOf(r: MemoryReliefSnapshot | null): DiagnosticsReportMemoryRelief | null {
+    if (r === null) {
+      return null;
+    }
+    const s: MemoryReliefSkips | null = DiagnosticsReportExport.objOf<MemoryReliefSkips>(r.skipped);
+    return {
+      requests: DiagnosticsReportExport.num(r.requests),
+      queued: DiagnosticsReportExport.num(r.queued),
+      released: DiagnosticsReportExport.num(r.released),
+      powerReleases: DiagnosticsReportExport.num(r.powerReleases),
+      skippedBusy: s !== null ? DiagnosticsReportExport.num(s.busy) : 0,
+      skippedNoSession: s !== null ? DiagnosticsReportExport.num(s.noSession) : 0,
+      skippedDisabled: s !== null ? DiagnosticsReportExport.num(s.disabled) : 0,
+      skippedAwake: s !== null ? DiagnosticsReportExport.num(s.awake) : 0,
+      skippedTransfer: s !== null ? DiagnosticsReportExport.num(s.transfer) : 0,
+      skippedRecent: s !== null ? DiagnosticsReportExport.num(s.recent) : 0,
+      skippedNothing: s !== null ? DiagnosticsReportExport.num(s.nothing) : 0,
+      lastResult: DiagnosticsReportExport.codeOf(r.lastResult),
+      lastAtMs: DiagnosticsReportExport.num(r.lastAtMs),
+      lastReleasedAtMs: DiagnosticsReportExport.num(r.lastReleasedAtMs),
+      lastTookUs: DiagnosticsReportExport.num(r.lastTookUs),
+      before: DiagnosticsReportExport.heldMemoryOf(DiagnosticsReportExport.objOf<HeldMemorySnapshot>(r.before)),
+      after: DiagnosticsReportExport.heldMemoryOf(DiagnosticsReportExport.objOf<HeldMemorySnapshot>(r.after))
+    };
+  }
+
   private static processMemoryOf(m: ProcessMemorySnapshot | null): DiagnosticsReportProcessMemory | null {
     if (m === null) {
       return null;
@@ -1117,7 +1267,8 @@ export class DiagnosticsReportExport {
       fileBytes: DiagnosticsReportExport.num(m.fileBytes),
       sharedBytes: DiagnosticsReportExport.num(m.sharedBytes),
       swapBytes: DiagnosticsReportExport.num(m.swapBytes),
-      peakBytes: DiagnosticsReportExport.num(m.peakBytes)
+      peakBytes: DiagnosticsReportExport.num(m.peakBytes),
+      goBytes: DiagnosticsReportExport.optNum(m.goBytes)
     };
   }
 
@@ -1126,6 +1277,7 @@ export class DiagnosticsReportExport {
       return null;
     }
     const sample: ExtensionCoreMetrics | null = DiagnosticsReportExport.objOf<ExtensionCoreMetrics>(loss.lastSample);
+    const traffic: KeepTrafficReport | null = DiagnosticsReportExport.objOf<KeepTrafficReport>(sample?.keepTraffic);
     const sampledAt: number = sample !== null ? DiagnosticsReportExport.num(sample.sampledAtMs) : 0;
     const endedAt: number = DiagnosticsReportExport.num(loss.endedAtMs);
     // The system's own names look like LowMemoryKill. Anything else could be free text.
@@ -1143,12 +1295,20 @@ export class DiagnosticsReportExport {
       processMemory: sample !== null
         ? DiagnosticsReportExport.processMemoryOf(DiagnosticsReportExport.objOf<ProcessMemorySnapshot>(sample.processMemory))
         : null,
+      oomScoreAdj: sample !== null ? DiagnosticsReportExport.optNum(sample.oomScoreAdj) : -1,
+      heldByClient: sample !== null && typeof sample.heldByClient === 'boolean' ? sample.heldByClient : null,
+      clientChangedAtMs: sample !== null ? DiagnosticsReportExport.num(sample.clientChangedAtMs) : 0,
+      trafficRuns: DiagnosticsReportExport.num(traffic?.runs),
+      lastTrafficAtMs: DiagnosticsReportExport.num(traffic?.lastAtMs),
       heapAllocBytes: sample !== null ? DiagnosticsReportExport.optNum(sample.heapAllocBytes) : -1,
       openFdCount: sample !== null ? DiagnosticsReportExport.optNum(sample.openFdCount) : -1,
       activeConnections: sample !== null ? DiagnosticsReportExport.optNum(sample.activeConnections) : -1,
       forcedFreeOsCount: sample !== null ? DiagnosticsReportExport.optNum(sample.forcedFreeOsCount) : -1,
       memoryWarnings: sample !== null
         ? DiagnosticsReportExport.memoryWarningsOf(DiagnosticsReportExport.objOf<MemoryWarningRecord>(sample.memoryWarnings))
+        : null,
+      memoryRelief: sample !== null
+        ? DiagnosticsReportExport.memoryReliefOf(DiagnosticsReportExport.objOf<MemoryReliefSnapshot>(sample.memoryRelief))
         : null
     };
   }
@@ -1184,6 +1344,78 @@ export class DiagnosticsReportExport {
       closedTimeout: k !== null ? DiagnosticsReportExport.num(k.closedTimeout) : 0,
       closedReset: k !== null ? DiagnosticsReportExport.num(k.closedReset) : 0,
       closedCoreStop: k !== null ? DiagnosticsReportExport.num(k.closedCoreStop) : 0
+    };
+  }
+
+  private static nodeFailoverOf(r: NodeFailoverReport | null): DiagnosticsReportNodeFailover | null {
+    if (r === null) {
+      return null;
+    }
+    return {
+      inUse: Array.isArray(r.nodes) ? r.nodes.indexOf(r.node) : -1,
+      backups: DiagnosticsReportExport.num(r.backups),
+      changes: DiagnosticsReportExport.num(r.changes),
+      trials: DiagnosticsReportExport.num(r.trials),
+      alarms: DiagnosticsReportExport.num(r.alarms),
+      nobody: DiagnosticsReportExport.num(r.nobody),
+      lastReason: r.reason !== undefined ? DiagnosticsReportExport.enumOf(r.reason, ['connection', 'answer']) : '',
+      lastAtMs: DiagnosticsReportExport.num(r.atMs)
+    };
+  }
+
+  private static vpnProcessLinkOf(l: VpnProcessLinkReport | null): DiagnosticsReportVpnProcessLink | null {
+    if (l === null) {
+      return null;
+    }
+    return {
+      state: DiagnosticsReportExport.enumOf(l.state, ['none', 'asked', 'held']),
+      refusals: DiagnosticsReportExport.num(l.refusals),
+      losses: DiagnosticsReportExport.num(l.losses),
+      lastCode: DiagnosticsReportExport.num(l.lastCode)
+    };
+  }
+
+  private static backgroundKeepOf(
+    k: BackgroundKeepReport | null,
+    enabled: boolean,
+    quiet: boolean,
+    traffic: KeepTrafficReport | null
+  ): DiagnosticsReportBackgroundKeep | null {
+    if (k === null) {
+      return null;
+    }
+    return {
+      enabled: enabled,
+      quiet: quiet,
+      state: DiagnosticsReportExport.enumOf(k.state, ['idle', 'asking', 'held', 'suspended', 'removed', 'cancelled', 'refused']),
+      type: DiagnosticsReportExport.enumOf(k.type, ['none', 'computing', 'transfer']),
+      changedAtMs: DiagnosticsReportExport.num(k.changedAtMs),
+      asks: DiagnosticsReportExport.num(k.asks),
+      suspensions: DiagnosticsReportExport.num(k.suspensions),
+      removals: DiagnosticsReportExport.num(k.removals),
+      cancellations: DiagnosticsReportExport.num(k.cancellations),
+      lastCode: DiagnosticsReportExport.num(k.lastCode),
+      lastReason: DiagnosticsReportExport.num(k.lastReason),
+      trafficRuns: DiagnosticsReportExport.num(traffic?.runs),
+      trafficFailures: DiagnosticsReportExport.num(traffic?.failures),
+      trafficBytes: DiagnosticsReportExport.num(traffic?.bytes),
+      lastTrafficAtMs: DiagnosticsReportExport.num(traffic?.lastAtMs),
+      lastTrafficCode: DiagnosticsReportExport.num(traffic?.lastCode)
+    };
+  }
+
+  private static reconnectOf(r: SystemEndReconnectReport | null): DiagnosticsReportReconnect | null {
+    if (r === null) {
+      return null;
+    }
+    return {
+      started: DiagnosticsReportExport.num(r.started),
+      connected: DiagnosticsReportExport.num(r.connected),
+      lastEndedAtMs: DiagnosticsReportExport.num(r.lastEndedAtMs),
+      lastStartedAtMs: DiagnosticsReportExport.num(r.lastStartedAtMs),
+      lastConnectedAtMs: DiagnosticsReportExport.num(r.lastConnectedAtMs),
+      lastInBackground: DiagnosticsReportExport.bool(r.lastInBackground),
+      lastResult: DiagnosticsReportExport.codeOf(r.lastResult)
     };
   }
 
@@ -1230,6 +1462,9 @@ export class DiagnosticsReportExport {
       heapSysBytes: DiagnosticsReportExport.num(c.heapSysBytes),
       processRssBytes: DiagnosticsReportExport.optNum(c.processRssBytes),
       processMemory: DiagnosticsReportExport.processMemoryOf(DiagnosticsReportExport.objOf<ProcessMemorySnapshot>(c.processMemory)),
+      oomScoreAdj: DiagnosticsReportExport.optNum(c.oomScoreAdj),
+      heldByClient: typeof c.heldByClient === 'boolean' ? c.heldByClient : null,
+      clientChangedAtMs: DiagnosticsReportExport.num(c.clientChangedAtMs),
       numGoroutine: DiagnosticsReportExport.num(c.numGoroutine),
       numGc: DiagnosticsReportExport.num(c.numGc),
       numForcedGc: DiagnosticsReportExport.optNum(c.numForcedGc),
@@ -1244,6 +1479,8 @@ export class DiagnosticsReportExport {
       effectivePowerMode: DiagnosticsReportExport.codeOf(c.effectivePowerMode),
       powerScenario: DiagnosticsReportExport.codeOf(c.powerScenario),
       memoryWarnings: DiagnosticsReportExport.memoryWarningsOf(DiagnosticsReportExport.objOf<MemoryWarningRecord>(c.memoryWarnings)),
+      memoryRelief: DiagnosticsReportExport.memoryReliefOf(DiagnosticsReportExport.objOf<MemoryReliefSnapshot>(c.memoryRelief)),
+      nodeFailover: DiagnosticsReportExport.nodeFailoverOf(DiagnosticsReportExport.objOf<NodeFailoverReport>(c.nodeFailover)),
       lastErrorCode: DiagnosticsReportExport.codeOf(c.lastErrorCode),
       fdBreakdown: fd !== null
         ? {

@@ -152,6 +152,14 @@ function syntheticRawReport() {
       latestCoreMetrics: {
         memoryWarnings: { count: 1, criticalCount: 0, acceptedCount: 0, lastAtMs: NOW - 9000, lastCritical: false,
           lastOutcome: 'in use by com.example.bank', releasesBefore: 0 },
+        memoryRelief: { requests: 3, queued: 2, released: 1, powerReleases: 4, lastResult: 'released for com.example.bank', lastAtMs: NOW - 9000,
+          lastReleasedAtMs: NOW - 8990, lastTookUs: 4100, node: 'edge.example.com',
+          skipped: { busy: 0, noSession: 0, disabled: 0, awake: 0, transfer: 1, recent: 1, nothing: 0, why: 'com.example.bank' },
+          before: { anonBytes: 41e6, fileBytes: 58e6, swapBytes: 7e6, returnableBytes: 5e6, path: '/data/storage/secret' },
+          after: { anonBytes: 36e6, fileBytes: 58e6, swapBytes: 7e6, returnableBytes: 1e5 } },
+        nodeFailover: { node: 'proxy_node_secret_id_1a2b3c4d', from: 'proxy_node_profile_secret_id_5e6f7a8b', reason: 'answer', atMs: NOW - 7000,
+          changes: 1, trials: 4, alarms: 2, nobody: 1, backups: 1, server: 'edge.example.com',
+          nodes: ['proxy_node_profile_secret_id_5e6f7a8b', 'proxy_node_secret_id_1a2b3c4d'] },
         sessionId: 9, toolchainPatchId: 'tlsdesc_fix', running: true, tunChannelAlive: true, uptimeMs: 1000,
         tunInterface: 'tun0', tunRxBytes: 11, tunTxBytes: 12, tunRxPackets: 13, tunTxPackets: 14, tunRxErrors: 0,
         tunTxErrors: 0, tunRxDrops: 0, tunTxDrops: 0, activeConnections: 3, openFdCount: 37,
@@ -165,7 +173,8 @@ function syntheticRawReport() {
         coreResetCount: 0, routerResetCount: 0, interfaceResetCount: 1, interfaceRefreshCount: 2,
         interfaceEnumCount: 3, interfaceAddrQueryCount: 4, interfaceRefreshSkipped: 1, lastInterfaceCount: 2,
         protectSuccess: 10, protectFailure: 0, offlineDialAborts: 1, heapAllocBytes: 1000, heapSysBytes: 2000,
-        processRssBytes: 3000, processMemory: { anonBytes: 1200, fileBytes: 1700, sharedBytes: 100, swapBytes: 50, peakBytes: 4000, path: '/data/app/x' },
+        processRssBytes: 3000, processMemory: { anonBytes: 1200, fileBytes: 1700, sharedBytes: 100, swapBytes: 50, peakBytes: 4000, goBytes: 900, path: '/data/app/x' },
+        oomScoreAdj: 0, heldByClient: true, clientChangedAtMs: NOW - 8000,
         numGoroutine: 20, numGc: 5, numForcedGc: 1, gcPauseTotalNs: 100, gcCpuFraction: 0.01,
         forcedFreeOsCount: 1, freeOsDebouncedCount: 2, effectivePowerMode: 'balanced', baseMemLimitMb: 64,
         memLimitMb: 48, effectiveGoGc: 50, powerScenario: 'screen_on', thermalLevel: 1, lastErrorCode: 'ERR_DIAL_TIMEOUT'
@@ -186,8 +195,15 @@ function syntheticRawReport() {
           sessionId: 9, tunInterface: 'tun0', processRssBytes: 100343808, heapAllocBytes: 3799320, openFdCount: 53, activeConnections: 6,
           processMemory: { anonBytes: 41000000, fileBytes: 58000000, sharedBytes: 1343808, swapBytes: 7000000, peakBytes: 130450000 },
           forcedFreeOsCount: 2, sampledAtMs: NOW - 164000, lastErrorCode: 'timeout talking to 203.0.113.7',
+          oomScoreAdj: 500, heldByClient: 'by com.example.bank', clientChangedAtMs: NOW - 6000,
+          keepTraffic: { runs: 14, failures: 1, bytes: 230000, lastAtMs: NOW - 170000, lastCode: 0, resolver: '223.5.5.5' },
           memoryWarnings: { count: 3, criticalCount: 1, acceptedCount: 2, lastAtMs: NOW - 164000, lastCritical: true,
-            lastOutcome: 'accepted', releasesBefore: 1, note: 'edge.example.com' }
+            lastOutcome: 'accepted', releasesBefore: 1, note: 'edge.example.com' },
+          memoryRelief: { requests: 3, queued: 2, released: 1, powerReleases: 4, lastResult: 'transfer', lastAtMs: NOW - 9000,
+          lastReleasedAtMs: NOW - 8990, lastTookUs: 4100, node: 'edge.example.com',
+          skipped: { busy: 0, noSession: 0, disabled: 0, awake: 0, transfer: 1, recent: 1, nothing: 0, why: 'com.example.bank' },
+          before: { anonBytes: 41e6, fileBytes: 58e6, swapBytes: 7e6, returnableBytes: 5e6, path: '/data/storage/secret' },
+          after: { anonBytes: 36e6, fileBytes: 58e6, swapBytes: 7e6, returnableBytes: 1e5 } }
         }
       },
       batteryUsageSummaries: ['com.tencent.mm 12%', 'com.example.bank 3%'],
@@ -204,6 +220,14 @@ function syntheticRawReport() {
       },
       physicalNet: { ok: true, netId: 100, bearer: 'WIFI', validated: true, errorCode: 0, message: 'wlan0 192.168.1.10 gw 192.168.1.1 dns 223.5.5.5' }
     },
+    vpnProcessLink: { state: 'held by com.example.bank', refusals: 1, losses: 2, lastCode: 16000050, abilityName: 'com.example.bank' },
+    backgroundKeepEnabled: true,
+    backgroundKeepQuiet: true,
+    backgroundKeep: { state: 'held', type: 'transfer to 223.5.5.5', changedAtMs: NOW - 90000, asks: 2, suspensions: 1, removals: 0, cancellations: 1,
+      lastCode: 9800005, lastReason: 4, noticeText: 'com.example.bank' },
+    keepTraffic: { runs: 3, failures: 1, bytes: 48000, lastAtMs: NOW - 60000, lastCode: -1, resolver: '223.5.5.5', answer: 'edge.example.com' },
+    reconnectAfterSystemEnd: { started: 2, connected: 1, lastEndedAtMs: 1766505120000, lastStartedAtMs: 1766530800000,
+      lastConnectedAtMs: 1766530801000, lastInBackground: true, lastResult: 'with com.example.bank', scopeFingerprint: 'com.example.bank' },
     lastConfigSummary: '通过 (ArkTS + MTU + libsingbox.so 校验): vless edge.example.com:443 sni=cdn.example.com'
   };
 }
@@ -218,7 +242,7 @@ const PLANTED = [
   '10.0.0.0', 'wlan0', 'fe80::1', 'profile_secret_id', 'news.example.org', '198.51.100.4', 'user@example.com',
   'com.tencent.mm', 'com.example.bank', 'com.example.cleaner', '/data/', 'SN12345678', 'Mate 70',
   'video.example.net', 'cdn.example.com', '223.5.5.5', 'tun0', 'libsingbox.so', 'timeout talking', 'HarmonyOS 6.0.0.120',
-  'DEADBEEFCAFE1234', 'core.example.com'
+  'DEADBEEFCAFE1234', 'core.example.com', 'proxy_node_', '1a2b3c4d'
 ];
 
 const KIND_KEYS = [
@@ -226,7 +250,11 @@ const KIND_KEYS = [
   'closedNetworkReset', 'closedOffline', 'closedTimeout', 'closedReset', 'closedCoreStop'
 ];
 
-const MEMORY_KEYS = ['anonBytes', 'fileBytes', 'sharedBytes', 'swapBytes', 'peakBytes'];
+const MEMORY_KEYS = ['anonBytes', 'fileBytes', 'sharedBytes', 'swapBytes', 'peakBytes', 'goBytes'];
+const RELIEF_KEYS = ['requests', 'queued', 'released', 'powerReleases', 'skippedBusy', 'skippedNoSession', 'skippedDisabled', 'skippedAwake',
+  'skippedTransfer', 'skippedRecent', 'skippedNothing', 'lastResult', 'lastAtMs', 'lastReleasedAtMs', 'lastTookUs',
+  ...['before', 'after'].flatMap((at) => [at, ...['anonBytes', 'fileBytes', 'swapBytes', 'returnableBytes'].map((k) => `${at}.${k}`)])];
+const FAILOVER_KEYS = ['inUse', 'backups', 'changes', 'trials', 'alarms', 'nobody', 'lastReason', 'lastAtMs'];
 const WARNING_KEYS = ['count', 'criticalCount', 'acceptedCount', 'lastAtMs', 'lastCritical', 'lastOutcome', 'releasesBefore'];
 
 // The allowlist, written out field by field. Anything not listed here must never appear in a report.
@@ -262,10 +290,20 @@ const EXPECTED_KEY_PATHS = [
   'stability.disconnectReasons[].count', 'stability.otherDisconnectReasonCount', 'stability.appKilledCount',
   'stability.appKilledDelayedCount', 'stability.lastVpnLoss',
   ...['cause', 'systemReason', 'lastAliveAtMs', 'endedAtMs', 'noticedAtMs', 'noticeReceivedAtMs', 'sampledAtMs', 'sampleAgeAtEndMs',
-    'processRssBytes', 'processMemory', 'heapAllocBytes', 'openFdCount', 'activeConnections', 'forcedFreeOsCount', 'memoryWarnings',
+    'processRssBytes', 'processMemory', 'oomScoreAdj', 'heldByClient', 'clientChangedAtMs', 'trafficRuns', 'lastTrafficAtMs', 'heapAllocBytes',
+    'openFdCount', 'activeConnections', 'forcedFreeOsCount', 'memoryWarnings', 'memoryRelief',
     ...MEMORY_KEYS.map((k) => `processMemory.${k}`),
-    ...WARNING_KEYS.map((k) => `memoryWarnings.${k}`)].map((k) => `stability.lastVpnLoss.${k}`),
+    ...WARNING_KEYS.map((k) => `memoryWarnings.${k}`), ...RELIEF_KEYS.map((k) => `memoryRelief.${k}`)].map((k) => `stability.lastVpnLoss.${k}`),
   'coreRuntime.processMemory', ...MEMORY_KEYS.map((k) => `coreRuntime.processMemory.${k}`),
+  'coreRuntime.oomScoreAdj', 'coreRuntime.heldByClient', 'coreRuntime.clientChangedAtMs',
+  'vpnProcessLink', 'vpnProcessLink.state', 'vpnProcessLink.refusals', 'vpnProcessLink.losses', 'vpnProcessLink.lastCode',
+  'backgroundKeep', ...['enabled', 'quiet', 'state', 'type', 'changedAtMs', 'asks', 'suspensions', 'removals', 'cancellations', 'lastCode', 'lastReason',
+    'trafficRuns', 'trafficFailures', 'trafficBytes', 'lastTrafficAtMs', 'lastTrafficCode'].map((k) => `backgroundKeep.${k}`),
+  'reconnectAfterSystemEnd', 'reconnectAfterSystemEnd.started', 'reconnectAfterSystemEnd.connected', 'reconnectAfterSystemEnd.lastEndedAtMs',
+  'reconnectAfterSystemEnd.lastStartedAtMs', 'reconnectAfterSystemEnd.lastConnectedAtMs', 'reconnectAfterSystemEnd.lastInBackground',
+  'reconnectAfterSystemEnd.lastResult',
+  'coreRuntime.memoryRelief', ...RELIEF_KEYS.map((k) => `coreRuntime.memoryRelief.${k}`),
+  'coreRuntime.nodeFailover', ...FAILOVER_KEYS.map((k) => `coreRuntime.nodeFailover.${k}`),
   'coreRuntime.memoryWarnings', ...WARNING_KEYS.map((k) => `coreRuntime.memoryWarnings.${k}`),
   'stability.batteryUsageSummaryCount', 'stability.appEventMarkerCount',
   'stability.overhead', 'stability.overhead.appLayerHeartbeatCount', 'stability.overhead.coreAutoProbeCount',
@@ -404,12 +442,30 @@ describe('Daily feature 6: anonymous diagnostics report', () => {
     assert.deepEqual(report.stability.lastVpnLoss, {
       cause: 'low_memory', systemReason: 'OTHER', lastAliveAtMs: NOW - 170000, endedAtMs: NOW - 5000, noticedAtMs: NOW - 4500,
       noticeReceivedAtMs: NOW - 4000, sampledAtMs: NOW - 164000, sampleAgeAtEndMs: 159000, processRssBytes: 100343808,
-      processMemory: { anonBytes: 41000000, fileBytes: 58000000, sharedBytes: 1343808, swapBytes: 7000000, peakBytes: 130450000 },
+      processMemory: { anonBytes: 41000000, fileBytes: 58000000, sharedBytes: 1343808, swapBytes: 7000000, peakBytes: 130450000, goBytes: -1 },
+      oomScoreAdj: 500, heldByClient: null, clientChangedAtMs: NOW - 6000, trafficRuns: 14, lastTrafficAtMs: NOW - 170000,
       heapAllocBytes: 3799320, openFdCount: 53, activeConnections: 6, forcedFreeOsCount: 2,
-      memoryWarnings: { count: 3, criticalCount: 1, acceptedCount: 2, lastAtMs: NOW - 164000, lastCritical: true, lastOutcome: 'accepted', releasesBefore: 1 }
+      memoryWarnings: { count: 3, criticalCount: 1, acceptedCount: 2, lastAtMs: NOW - 164000, lastCritical: true, lastOutcome: 'accepted', releasesBefore: 1 },
+      memoryRelief: { requests: 3, queued: 2, released: 1, powerReleases: 4, skippedBusy: 0, skippedNoSession: 0, skippedDisabled: 0,
+        skippedAwake: 0, skippedTransfer: 1, skippedRecent: 1, skippedNothing: 0, lastResult: 'transfer', lastAtMs: NOW - 9000,
+        lastReleasedAtMs: NOW - 8990, lastTookUs: 4100,
+        before: { anonBytes: 41e6, fileBytes: 58e6, swapBytes: 7e6, returnableBytes: 5e6 },
+        after: { anonBytes: 36e6, fileBytes: 58e6, swapBytes: 7e6, returnableBytes: 1e5 } }
     });
     assert.equal(report.coreRuntime.memoryWarnings.lastOutcome, 'OTHER');
-    assert.deepEqual(report.coreRuntime.processMemory, { anonBytes: 1200, fileBytes: 1700, sharedBytes: 100, swapBytes: 50, peakBytes: 4000 });
+    assert.equal(report.coreRuntime.memoryRelief.lastResult, 'OTHER');
+    assert.deepEqual(report.coreRuntime.nodeFailover,
+      { inUse: 1, backups: 1, changes: 1, trials: 4, alarms: 2, nobody: 1, lastReason: 'answer', lastAtMs: NOW - 7000 });
+    assert.deepEqual(report.coreRuntime.processMemory, { anonBytes: 1200, fileBytes: 1700, sharedBytes: 100, swapBytes: 50, peakBytes: 4000, goBytes: 900 });
+    assert.equal(report.coreRuntime.oomScoreAdj, 0, 'the best rank is no missing one');
+    assert.equal(report.coreRuntime.heldByClient, true);
+    assert.equal(report.coreRuntime.clientChangedAtMs, NOW - 8000);
+    assert.deepEqual(report.vpnProcessLink, { state: 'UNKNOWN', refusals: 1, losses: 2, lastCode: 16000050 });
+    assert.deepEqual(report.backgroundKeep, { enabled: true, quiet: true, state: 'held', type: 'UNKNOWN', changedAtMs: NOW - 90000, asks: 2,
+      suspensions: 1, removals: 0, cancellations: 1, lastCode: 9800005, lastReason: 4, trafficRuns: 3, trafficFailures: 1, trafficBytes: 48000,
+      lastTrafficAtMs: NOW - 60000, lastTrafficCode: -1 });
+    assert.deepEqual(report.reconnectAfterSystemEnd, { started: 2, connected: 1, lastEndedAtMs: 1766505120000, lastStartedAtMs: 1766530800000,
+      lastConnectedAtMs: 1766530801000, lastInBackground: true, lastResult: 'OTHER' });
     assert.equal(report.stability.batteryUsageSummaryCount, 2, 'app battery lines are counted, never copied');
     assert.equal(report.stability.appEventMarkerCount, 2);
     assert.equal(report.power.sdkApiVersion, 20);
@@ -433,6 +489,16 @@ describe('Daily feature 6: anonymous diagnostics report', () => {
     assert.deepEqual([...M.DIAG_E2E_STATUSES].sort(), unionValues(diagSrc, 'EndToEndStatus'));
     assert.deepEqual([...M.DIAG_HEALTH_VERDICTS].sort(), unionValues(diagSrc, 'ConnectionHealthVerdict'));
     assert.deepEqual([...M.DIAG_VERIFICATION_STAGES].sort(), unionValues(diagSrc, 'ConnectionVerificationStage'));
+  });
+
+  it('of a change of node only one of the two known reasons is told, and none when there was no change', () => {
+    const E = ExportMod.DiagnosticsReportExport;
+    const nodes = ['proxy_node_a', 'proxy_node_b'];
+    const still = { node: nodes[0], changes: 0, trials: 0, alarms: 0, nobody: 0, backups: 1, nodes };
+    assert.equal(E.nodeFailoverOf(still).lastReason, '');
+    assert.equal(E.nodeFailoverOf({ ...still, reason: 'connection' }).lastReason, 'connection');
+    assert.equal(E.nodeFailoverOf({ ...still, reason: 'node.example.test' }).lastReason, 'UNKNOWN');
+    assert.equal(E.nodeFailoverOf(null), null);
   });
 
   it('codes are kept only when they cannot carry an address, path, token or long number', () => {
@@ -486,6 +552,24 @@ describe('Daily feature 6: anonymous diagnostics report', () => {
     assert.equal(notObject.ok, false);
     assert.equal(notObject.errorCode, 'ERR_DIAG_PARSE');
 
+    // A core from before does not know its rank. That must not read as the best one.
+    const older = syntheticRawReport();
+    for (const sample of [older.telemetry.latestCoreMetrics, older.telemetry.lastVpnLoss.lastSample]) {
+      delete sample.oomScoreAdj;
+      delete sample.heldByClient;
+      delete sample.clientChangedAtMs;
+      delete sample.keepTraffic;
+    }
+    delete older.keepTraffic;
+    const built = E.buildFromSanitizedJson(controllerSanitizedJson(older), NOW);
+    assert.equal(built.ok, true, built.errorCode);
+    const old = JSON.parse(built.fullJson);
+    for (const sample of [old.coreRuntime, old.stability.lastVpnLoss]) {
+      assert.deepEqual([sample.oomScoreAdj, sample.heldByClient, sample.clientChangedAtMs], [-1, null, 0]);
+    }
+    assert.deepEqual([old.stability.lastVpnLoss.trafficRuns, old.stability.lastVpnLoss.lastTrafficAtMs], [0, 0]);
+    assert.deepEqual([old.backgroundKeep.trafficRuns, old.backgroundKeep.lastTrafficAtMs, old.backgroundKeep.quiet], [0, 0, true]);
+
     // A report with sections missing still builds, with safe defaults and empty sections.
     const minimal = E.buildFromSanitizedJson('{"generatedAtMs": 5}', NOW);
     assert.equal(minimal.ok, true);
@@ -494,6 +578,9 @@ describe('Daily feature 6: anonymous diagnostics report', () => {
     assert.equal(rep.power, null);
     assert.equal(rep.coreRuntime, null);
     assert.equal(rep.nativeProbe, null);
+    assert.equal(rep.vpnProcessLink, null);
+    assert.equal(rep.backgroundKeep, null);
+    assert.equal(rep.reconnectAfterSystemEnd, null);
     assert.equal(rep.stability.ioStats, null);
     assert.equal(rep.configCheck, 'not_run');
   });

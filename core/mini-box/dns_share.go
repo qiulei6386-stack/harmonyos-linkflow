@@ -66,7 +66,10 @@ func (e *Engine) sharedExchange(epoch uint64, route policy.Route, resolver netip
 			if errors.Is(share.err, dnswire.ErrEnded) {
 				continue
 			} else if errors.Is(share.err, context.DeadlineExceeded) {
-				return nil, context.DeadlineExceeded
+				if timeIsUp(ctx) {
+					return nil, context.DeadlineExceeded
+				}
+				continue // the time of the lookup that began it was up, and this one came later
 			} else if share.err != nil {
 				return nil, ErrOutbound // never the dial's own words: they may name the node
 			}
@@ -105,6 +108,9 @@ func (e *Engine) shareDNS(epoch uint64, route policy.Route, resolver netip.AddrP
 		defer cancel()
 		conn, err := e.dialResolver(ctx, "tcp", epoch, route, resolver, true)
 		if err != nil {
+			if timeIsUp(ctx) {
+				err = context.DeadlineExceeded // whatever an outbound says then
+			}
 			share.err = err
 			e.dropShare(epoch, route.Outbound, share, false)
 			return
@@ -114,6 +120,12 @@ func (e *Engine) shareDNS(epoch uint64, route policy.Route, resolver netip.AddrP
 		})
 	}()
 	return share
+}
+
+// timeIsUp also when ctx does not know it yet: a deadline set on a connection may come a moment earlier.
+func timeIsUp(ctx context.Context) bool {
+	limit, ok := ctx.Deadline()
+	return ctx.Err() != nil || ok && !time.Now().Before(limit)
 }
 
 func (e *Engine) dropShare(epoch uint64, exit string, share *dnsShare, refused bool) {

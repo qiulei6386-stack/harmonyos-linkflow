@@ -379,7 +379,7 @@ const source = [
   'common/VpnConfigRules', 'common/SplitScopeFingerprint', 'common/VpnEventProtocol',
   'common/ProbeBridge', 'common/RuntimeCommandQueue', 'core/NetworkEventCoalescer', 'core/ConnectionStateMachine', 'core/ReconnectPolicy',
   'core/RetryScheduler', 'core/GradedRecoveryExecutor', 'core/RebuildGateCoordinator',
-  'services/SystemProbeService', 'core/ConnectionController', 'vpn/LinkFlowVpnExtensionAbility'
+  'services/VpnProcessLink', 'services/SystemProbeService', 'core/ConnectionController', 'vpn/LinkFlowVpnExtensionAbility'
 ].map((name) => readFileSync(path.join(ETS_ROOT, `${name}.ets`), 'utf8')
   .replace(/^import\s+(?:type\s+)?\{[^}]*\}\s+from\s+['"][^'"]+['"];?\s*$/gm, '')
   .replace(/^const (?:LOG_DOMAIN|LOG_TAG):[^;]+;/gm, '')

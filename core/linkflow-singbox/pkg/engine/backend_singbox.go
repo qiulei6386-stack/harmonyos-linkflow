@@ -25,8 +25,8 @@ import (
 	"github.com/sagernet/sing/common/bufio"
 	"github.com/sagernet/sing/common/control"
 	E "github.com/sagernet/sing/common/exceptions"
-	"github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/common/logger"
+	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/common/x/list"
 	"github.com/sagernet/sing/service"
@@ -66,11 +66,12 @@ func (b *singBoxBackend) Start(params StartParams) (Instance, error) {
 	ctx = singBoxContext(ctx)
 	ctx = service.ContextWith[adapter.PlatformInterface](ctx, plat)
 
-	parsedOptions, err := json.UnmarshalExtendedContext[option.Options](ctx, []byte(params.ConfigJSON))
+	parsedOptions, err := readDocument(ctx, params.ConfigJSON)
 	if err != nil {
 		return nil, E.Cause(err, "decode sing-box config")
 	}
 	plat.follow(parsedOptions, params)
+	ctx = withBackups(ctx, parsedOptions, plat.behind)
 
 	boxInstance, err := box.New(box.Options{
 		Options: parsedOptions,
@@ -133,6 +134,9 @@ func (s *singBoxInstance) Stop() error {
 		cm := s.connManager
 		p := s.platform
 		tr := s.tracker
+		if p != nil {
+			p.failover.close()
+		}
 		s.box = nil
 		s.dnsRouter = nil
 		s.connManager = nil
@@ -152,6 +156,9 @@ func (s *singBoxInstance) Stop() error {
 		if tr != nil {
 			tr.CloseAllBefore(cutoff, CloseReasonCoreStop)
 			tr.CloseAll(CloseReasonCoreStop)
+		}
+		if p != nil {
+			p.lookups.close()
 		}
 		// 2. Close duplicated TUN descriptor & gVisor channel endpoint idempotently
 		//    (NEVER closes the HarmonyOS-owned original tunFd).
@@ -181,6 +188,7 @@ func (s *singBoxInstance) ApplyNetworkUpdate(update NetworkUpdate) (bool, bool, 
 	if tr != nil && tr.sleep != nil && !update.SoftResetOnly {
 		tr.sleep.networkChanged()
 	}
+	p.failover.changed(!update.SoftResetOnly) // before anything is closed
 	// Always clear stale DNS entries and idle outbound pool sockets first.
 	if d != nil {
 		d.ClearCache()
@@ -313,6 +321,7 @@ func (s *singBoxInstance) Stats() RuntimeTrafficStats {
 			stats.ActiveConnections = lc.ActiveTotal
 			stats.ConnectionLifecycle = lc
 		}
+		stats.Nodes = p.failover.stats()
 		return stats
 	}
 
@@ -599,7 +608,12 @@ type ohosPlatformAdapter struct {
 	ipv4Only       bool           // the tunnel carries no IPv6; these are set before the core is made
 	names          *addressNames  // nil unless the document's rules go by name
 	answers        *answerSources // provenance of cached answers, local to this core
+	lookups        heldLookups
 	resolver       netip.AddrPort // of the tunnel, over TLS
+	document       string
+	nodes          *failoverKeeper
+	behind         map[string]M.Socksaddr // see resolversBehind
+	failover       *nodeFailover          // nil if the user has no backups
 	ownerDiag      *OwnerUidDiagTracker
 }
 
@@ -617,6 +631,7 @@ func newOhosPlatformAdapter(tunFd int, initialBearer string, initialIface string
 // follow takes from the document what the resolvers and the inbound have to know.
 func (p *ohosPlatformAdapter) follow(options option.Options, params StartParams) {
 	p.ipv4Only, p.resolver = carriesIPv4Only(options), tunnelResolverOf(options)
+	p.document, p.nodes, p.behind = params.ConfigJSON, params.Nodes, resolversBehind(options)
 	if options.DNS != nil && options.DNS.ReverseMapping {
 		p.names = namesFor[addressNames](params.Names, params.ConfigJSON)
 		p.answers = p.names.newSources()

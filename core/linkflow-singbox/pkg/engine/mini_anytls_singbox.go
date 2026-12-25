@@ -11,6 +11,7 @@ import (
 	"net"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/anytls/sing-anytls/padding"
 	"github.com/anytls/sing-anytls/session"
@@ -112,6 +113,13 @@ func (s *miniAnyTLSSession) open(target string) (net.Conn, error) {
 }
 
 func (s *miniAnyTLSSession) alive() bool { return !s.dead.Load() && !s.session.IsClosed() }
+
+func (s *miniAnyTLSSession) owes() time.Duration {
+	if c, ok := s.raw.(*miniLineConn); ok {
+		return c.line.owes()
+	}
+	return 0
+}
 
 func (s *miniAnyTLSSession) close() {
 	s.dead.Store(true)

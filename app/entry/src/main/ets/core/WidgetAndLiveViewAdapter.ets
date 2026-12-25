@@ -83,6 +83,8 @@ export interface QuickSurfaceInput {
   liveViewUnavailableReason?: LiveViewUnavailableReason;
   /** False when no node is currently selected (e.g. fresh install or after deleting the selected node). */
   hasSelectedProfile?: boolean;
+  /** When this was seen, for a card that stays as it is from then on: a duration would be wrong a second later. */
+  seenAtMs?: number;
 }
 
 interface PersistedProfileIdRef {
@@ -239,6 +241,11 @@ export class WidgetAndLiveViewAdapter {
     return `${pad(h)}:${pad(m)}:${pad(s)}`;
   }
 
+  public static formatClock(ms: number): string {
+    const d: Date = new Date(ms);
+    return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
+  }
+
   public static hasPersistedSelectedProfile(storage: JsonStorageBackend): boolean {
     const raw: string | null = storage.readText('linkflow_profiles_v1.json');
     if (raw === null || raw.trim().length === 0) {
@@ -328,7 +335,9 @@ export class WidgetAndLiveViewAdapter {
       statusText: statusText,
       scopeSummary: isLiveConnected && !input.hasVerifiedReceipt ? l.splitUnverifiedRecheck : cleanScope,
       durationText: isLiveConnected && input.hasVerifiedReceipt
-        ? WidgetAndLiveViewAdapter.formatDurationShort(input.connectedDurationMs)
+        ? (input.seenAtMs !== undefined && input.seenAtMs > 0
+          ? l.cardUpdatedAt.replace('{time}', WidgetAndLiveViewAdapter.formatClock(input.seenAtMs))
+          : WidgetAndLiveViewAdapter.formatDurationShort(input.connectedDurationMs))
         : '--:--:--',
       primaryAction: primaryAction,
       primaryActionLabel: primaryActionLabel,
@@ -387,7 +396,8 @@ export class WidgetAndLiveViewAdapter {
     locale: ResolvedAppLocale,
     isDark: boolean,
     nowMs: number = Date.now(),
-    hasSelectedProfile: boolean = true
+    hasSelectedProfile: boolean = true,
+    showsUpdateTime: boolean = false
   ): FormBindingPayload {
     const l: LocalizedStringsBundle = LocaleManager.getBundle(locale);
     const connState: ConnectionState = reconciled.connectionStateMirror;
@@ -468,6 +478,7 @@ export class WidgetAndLiveViewAdapter {
       hasVerifiedReceipt: connState === ConnectionState.CONNECTED && extHealthyActive,
       scopeCompactTag: scopeSummary,
       connectedDurationMs: uptimeMs,
+      seenAtMs: showsUpdateTime ? extTs : 0,
       locale: locale,
       liveViewApiAvailable: false,
       liveViewPermissionGranted: false,

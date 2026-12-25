@@ -273,6 +273,16 @@ func TestMiniQUICDatagrams(t *testing.T) {
 }
 
 func TestMiniQUICRefusals(t *testing.T) {
+	// Over a real network the refusal of a password is a round trip away, and the request has its stream by then. Between
+	// two sockets of one busy machine it can arrive first, and the library connects again by itself.
+	refusedLater := func(n *quicNode) (opened func()) {
+		stream, dial := make(chan struct{}), n.dial
+		n.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			c, err := dial(ctx, network, address)
+			return heldAnswers{c, stream}, err
+		}
+		return func() { close(stream) }
+	}
 	for name, run := range map[string]struct {
 		config quicNodeConfig
 		trust  func(*x509.CertPool) *x509.CertPool
@@ -285,8 +295,13 @@ func TestMiniQUICRefusals(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			n := startQUICNode(t, run.config, run.trust)
+			opened := func() {}
+			if run.late {
+				opened = refusedLater(n)
+			}
 			start := time.Now()
 			c, err := n.connect(t.Context(), "tcp", echoTarget)
+			opened()
 			if run.late && err == nil {
 				defer c.Close()
 				_ = c.SetDeadline(time.Now().Add(10 * time.Second))
@@ -314,6 +329,20 @@ func TestMiniQUICRefusals(t *testing.T) {
 	if n.sockets.Load() != 1 {
 		t.Fatalf("%d sockets", n.sockets.Load())
 	}
+}
+
+// heldAnswers lets the handshake pass, and what the server sends after it once release is closed.
+type heldAnswers struct {
+	net.Conn
+	release <-chan struct{}
+}
+
+func (c heldAnswers) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && p[0]&0x80 == 0 { // a short header: RFC 9000, section 17.3
+		<-c.release
+	}
+	return n, err
 }
 
 // Leaving the network ends every flow and connection at once; the next flow starts a new one. After Stop

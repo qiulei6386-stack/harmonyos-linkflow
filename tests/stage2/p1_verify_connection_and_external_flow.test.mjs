@@ -63,7 +63,9 @@ function createVerifyHarness(probeFn) {
       'cancelExternalAppVerification',
       'getTargetExtensionGeneration',
       'syncObservedExtensionGeneration',
-      'bumpConfigRevision'
+      'bumpConfigRevision',
+      'sessionNode',
+      'sessionProfileId'
     ]),
     '}',
     'ControllerHarness'

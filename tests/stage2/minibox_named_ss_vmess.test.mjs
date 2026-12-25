@@ -469,7 +469,22 @@ describe('mini-box: servers by name, Shadowsocks, VMess, Hysteria2, TUIC and Any
     }
     const document = JSON.parse(written(RUNS['vmess tls']));
     for (const k of ['protocol', 'server', 'server_port', 'server_name', 'uuid', 'security', 'tls']) delete document[k];
-    const text = `${JSON.stringify({ document, cases }, null, 1)}\n`;
+    // Every node it runs, as a backup of another one: eight to a document, the most the App writes.
+    const names = Object.keys(RUNS);
+    const backups = [];
+    for (let i = 0; i < names.length; i += 8) {
+      const nodes = names.slice(i, i + 8).map((name, n) => ({
+        profileId: `p_b${n + 1}`, outboundTag: SRR.buildOutboundTagForProfile(`p_b${n + 1}`), dnsServerTag: '', profile: { ...RUNS[name], profileId: `p_b${n + 1}` }
+      }));
+      const plan = PCM.planMiniBoxRun({
+        profile: RUNS['vmess tls'], dns: DNS, tun: tun(), selection: globalSelection(), serviceGroups: SRR.createBuiltinServiceGroups(),
+        usesClashGroups: false, hasExtraNodes: false, cnDomainsPath: '', cnIpPath: '', extraNodes: [], backups: nodes
+      });
+      assert.deepEqual(plan.refusals, []);
+      assert.deepEqual(plan.backups.map((b) => b.profileId), nodes.map((b) => b.profileId), 'none is left out');
+      backups.push({ names: names.slice(i, i + 8), document: JSON.parse(plan.configJson) });
+    }
+    const text = `${JSON.stringify({ document, cases, backups }, null, 1)}\n`;
     if (process.env.UPDATE_MINIBOX_FIXTURES === '1') fs.writeFileSync(FIXTURE, text, 'utf8');
     assert.equal(fs.readFileSync(FIXTURE, 'utf8'), text, 'testdata/mini_nodes.json is out of date: see the top of this file');
     const go = fs.readFileSync(path.join(GO_ENGINE, 'mini_node.go'), 'utf8');

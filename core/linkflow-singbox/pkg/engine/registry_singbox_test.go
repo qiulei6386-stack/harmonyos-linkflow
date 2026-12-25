@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,18 +16,19 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
-	sjson "github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/service"
 )
 
 // openDocument builds everything a document names, as a start does, and starts nothing.
 func openDocument(document []byte) error {
-	ctx := service.ContextWith[adapter.PlatformInterface](singBoxContext(context.Background()), newOhosPlatformAdapter(-1, "", "", nil))
-	options, err := sjson.UnmarshalExtendedContext[option.Options](ctx, document)
+	platform := newOhosPlatformAdapter(-1, "", "", nil)
+	ctx := service.ContextWith[adapter.PlatformInterface](singBoxContext(context.Background()), platform)
+	options, err := readDocument(ctx, string(document))
 	if err != nil {
 		return err
 	}
-	instance, err := box.New(box.Options{Options: options, Context: ctx})
+	platform.follow(options, StartParams{})
+	instance, err := box.New(box.Options{Options: options, Context: withBackups(ctx, options, platform.behind)})
 	if err != nil {
 		return err
 	}
@@ -56,6 +58,12 @@ func TestAppDocumentsOpen(t *testing.T) {
 			text := string(d.Document)
 			quic := strings.Contains(text, `"hysteria2"`) || strings.Contains(text, `"tuic"`)
 			switch {
+			case strings.Contains(text, `"failover"`) && !strings.Contains(d.Name, "a service of its own"):
+				// The node itself is a plain one. A backup this build cannot use is left out and never refuses the connection,
+				// unless a service was given to it: that never goes elsewhere.
+				if err != nil {
+					t.Error(err)
+				}
 			case quic && !miniQUICLinked:
 				if !errors.Is(err, C.ErrQUICNotIncluded) {
 					t.Errorf("without QUIC: %v", err)
@@ -68,6 +76,33 @@ func TestAppDocumentsOpen(t *testing.T) {
 				t.Error(err)
 			}
 		})
+	}
+}
+
+// The failover finds out through the resolver behind it whether a node works. Which one that is, and on which port, is read
+// from the document: over TLS and over HTTPS it differs, and a plain one says nothing about a node.
+func TestResolversBehindTheExits(t *testing.T) {
+	options, err := readDocument(singBoxContext(t.Context()), `{"dns":{"servers":[
+		{"type":"udp","tag":"direct","server":"223.5.5.5"},
+		{"type":"tls","tag":"a","server":"8.8.8.8","detour":"proxy"},
+		{"type":"https","tag":"b","server":"1.1.1.1","detour":"node_b"},
+		{"type":"tls","tag":"c","server":"2001:db8::53","server_port":8853,"detour":"node_c"},
+		{"type":"https","tag":"d","server":"1.0.0.1","server_port":8443,"detour":"node_d"},
+		{"type":"udp","tag":"e","server":"9.9.9.9","detour":"node_e"},
+		{"type":"tls","tag":"f","server":"9.9.9.9"}]}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for exit, address := range resolversBehind(options) {
+		got[exit] = address.String()
+	}
+	want := map[string]string{"proxy": "8.8.8.8:853", "node_b": "1.1.1.1:443", "node_c": "[2001:db8::53]:8853", "node_d": "1.0.0.1:8443"}
+	if !maps.Equal(got, want) {
+		t.Errorf("%v instead of %v", got, want)
+	}
+	if behind := resolversBehind(option.Options{}); len(behind) != 0 {
+		t.Errorf("without DNS: %v", behind)
 	}
 }
 

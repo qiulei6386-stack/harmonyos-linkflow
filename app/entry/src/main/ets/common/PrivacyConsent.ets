@@ -8,7 +8,7 @@ import { util } from '@kit.ArkTS';
  * policy revision or a new grant invalidates earlier pending VPN requests.
  */
 export class PrivacyConsent {
-  public static readonly VERSION: string = '2026-12-20.1';
+  public static readonly VERSION: string = '2026-12-25.1';
   public static readonly FILE_NAME: string = 'privacy_consent';
   private static readonly DIR_NAME: string = 'stage1_probe';
 

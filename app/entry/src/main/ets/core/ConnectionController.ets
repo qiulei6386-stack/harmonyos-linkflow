@@ -8,19 +8,26 @@ import {
   VpnDestroyResult
 } from '../common/ProbeModels';
 import type {
+  BackgroundKeepReport,
+  BackgroundKeepView,
+  BackgroundKeepWish,
   CommandEnqueueResult,
   ExtensionCoreMetrics,
   ExtensionRuntimeSnapshot,
   Ipv6TunnelCoverageState,
+  KeepTrafficReport,
   PowerSnapshot,
   ProbeEvent,
   RuntimeCommandReceipt,
   RuntimePreferencePatch,
+  RuntimePreferenceSnapshot,
   RuntimePreferenceWriteResult,
   UiRuntimeCommand,
   UiRuntimeCommandAction,
   UiVpnControlState,
-  VpnProbeSnapshot
+  VpnProbeRequest,
+  VpnProbeSnapshot,
+  VpnProcessLinkReport
 } from '../common/ProbeModels';
 import { RuntimeCommandQueue } from '../common/RuntimeCommandQueue';
 import { Sanitizer } from '../common/Sanitizer';
@@ -29,6 +36,7 @@ import type { ProcessEndNotice } from '../common/SystemDiagnosticsParser';
 import { VpnEventProtocol } from '../common/VpnEventProtocol';
 import { VpnStateReconciler } from '../common/VpnStateReconciler';
 import type { CrossProcessStatePayload } from '../common/VpnEventProtocol';
+import type { BackgroundKeepService } from '../services/BackgroundKeepService';
 import { SystemProbeService } from '../services/SystemProbeService';
 import { ActiveScopeReceiptTracker } from './ActiveScopeReceiptTracker';
 import type { ActiveRuntimeScopeReceipt, ScopeSyncStatus } from './ActiveScopeReceiptTracker';
@@ -85,11 +93,14 @@ import { RetryScheduler } from './RetryScheduler';
 import { RulePackManager } from './RulePackManager';
 import { StopVerificationCoordinator } from './StopVerificationCoordinator';
 import type { StopVerifyTickResult } from './StopVerificationCoordinator';
+import { SystemEndReconnectPolicy } from './SystemEndReconnectPolicy';
+import type { SystemEndReconnectReport, SystemEndSituation } from './SystemEndReconnectPolicy';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
+import { SmartRoutingRules } from './SmartRoutingRules';
 import type { ServiceGroupsDocument, ServiceOutboundAssignment, SmartRoutingSelection } from './SmartRoutingRules';
 import type { AppServiceNodeBinding, EffectiveSplitResolution } from './SplitTunnelStore';
 import { TelemetryMetrics } from './TelemetryMetrics';
-import type { CoreRuntimeMetricsSnapshot, StabilityTelemetrySnapshot } from './TelemetryMetrics';
+import type { CoreRuntimeMetricsSnapshot, NodeFailoverReport, StabilityTelemetrySnapshot } from './TelemetryMetrics';
 import { TrafficHistoryStore } from './TrafficHistoryStore';
 import { TrafficRateTracker } from './TrafficRateTracker';
 import type { TrafficRateSample } from './TrafficRateTracker';
@@ -97,6 +108,33 @@ import { VpnLossTracker } from './VpnLossTracker';
 import type { VpnLossRecord } from './VpnLossTracker';
 
 const CONNECT_WATCHDOG_TIMEOUT_MS: number = 45000;
+
+/**
+ * A start counts from the moment its control record is written. Until then, and that can take as long as the phone is offline,
+ * all records and all that the system says about them are about the session before it.
+ */
+class UnwrittenStart {
+  private found: string = '';
+
+  public begin(record: UiVpnControlState): void {
+    this.found = UnwrittenStart.keyOf(record);
+  }
+
+  public end(): void {
+    this.found = '';
+  }
+
+  public isPending(record: UiVpnControlState): boolean {
+    if (this.found !== UnwrittenStart.keyOf(record)) {
+      this.found = '';
+    }
+    return this.found.length > 0;
+  }
+
+  private static keyOf(record: UiVpnControlState): string {
+    return `${record.generation}|${record.requestId}`;
+  }
+}
 
 export interface Stage2NativeProbeSummary {
   probedAtMs: number;
@@ -113,6 +151,12 @@ export interface Stage2DiagnosticReport {
   notificationStatus: NotificationPublishStatus;
   telemetry: StabilityTelemetrySnapshot;
   nativeProbe: Stage2NativeProbeSummary | null;
+  vpnProcessLink?: VpnProcessLinkReport | null;
+  backgroundKeepEnabled?: boolean;
+  backgroundKeepQuiet?: boolean;
+  backgroundKeep?: BackgroundKeepReport | null;
+  keepTraffic?: KeepTrafficReport | null;
+  reconnectAfterSystemEnd?: SystemEndReconnectReport | null;
   lastConfigSummary: string;
 }
 
@@ -208,6 +252,19 @@ export class ConnectionController {
   private lastRequestedScopeSummary: string = '';
   private lastSmartRouting: SmartRoutingSelection | null = null;
   private lastExtraOutbounds: Array<ExtraOutboundProfileEntry> = [];
+  // The user's backups for a node, asked for when a connection starts.
+  private backupSource: ((primaryProfileId: string) => Array<ExtraOutboundProfileEntry>) | null = null;
+  // Those the session's document carries. Its recovery and rebuilds write the same document.
+  private lastBackups: Array<ExtraOutboundProfileEntry> = [];
+  // What the session's core last said of its nodes: it goes on with a backup by itself, also while this page is frozen.
+  private nodeReport: NodeFailoverReport | null = null;
+  // Reports of this extension generation and of those before it are about earlier sessions.
+  private nodeReportAfter: number = 0;
+  // The node in use, by its name in the document; '' is the one named first. A rebuild goes on with it, a new start does not.
+  private nodeInUse: string = '';
+  // The nodes the user allows now; null until the page has said so.
+  private allowedNodeIds: Array<string> | null = null;
+  private lastNodesSaid: string = '';
   private lastClashGroupPlan: ClashCompiledGroupPlan | null = null;
   // The rule pack generation the current session was built from; its recovery and rebuilds read the same.
   private sessionRuleSource: SessionRuleSource | null = null;
@@ -221,6 +278,12 @@ export class ConnectionController {
   private lowPowerModeEnabled: boolean = true;
   private autoReconnectEnabled: boolean = true;
   private allowBackgroundRun: boolean = true;
+  private backgroundKeepEnabled: boolean | undefined = undefined; // until setBackgroundKeep says what the user has chosen
+  private backgroundKeepQuiet: boolean = false;
+  /** What the VPN process has said of its traffic. */
+  private keepTrafficMade: KeepTrafficReport | null = null;
+  /** The long-running task of the page's process. The page attaches it. */
+  private backgroundKeep: BackgroundKeepService | null = null;
   private activeProfileLabel: string = '';
   private lastNativeProbe: Stage2NativeProbeSummary | null = null;
   private lastConfigSummary: string = '尚未校验连接配置';
@@ -278,6 +341,11 @@ export class ConnectionController {
   private lastDryRun: boolean = true;
   private lastRestartReason: string = '';
   private readonly vpnLoss: VpnLossTracker = new VpnLossTracker();
+  /** Whether a VPN that the system ended for memory comes back by itself. The page makes the start, as it does for a tap. */
+  public readonly systemEnd: SystemEndReconnectPolicy = new SystemEndReconnectPolicy();
+  /** The system has turned down the last start, and LinkFlow was in the background. */
+  private startRefusedBehind: boolean = false;
+  private readonly unwrittenStart: UnwrittenStart = new UnwrittenStart();
   // The UI-side relaunch that is queued or running, if any (see executeAutoRecovery).
   // Refuse work queued before an explicit cancellation, even if the switch has since been re-enabled.
   private autoRecoveryRevision: number = 0;
@@ -431,6 +499,21 @@ export class ConnectionController {
     return this.vpnLoss?.current() ?? null;
   }
 
+  /** The system has said that the process of the VPN this app still believes in has ended. */
+  public isVpnEndTold(): boolean {
+    return this.activeStage2Mode && this.vpnLoss?.isEndTold(this.sessionStartedAtMs ?? 0, Date.now()) === true;
+  }
+
+  /** What systemEnd decides from. */
+  public getSystemEndSituation(): SystemEndSituation {
+    return {
+      state: this.stateMachine.getState(),
+      hidden: !this.uiVisible,
+      loss: this.getVpnLoss(),
+      lost: this.vpnLoss?.lostSession() ?? null
+    };
+  }
+
   // An explicit stop also reaches the reconcile path. It is not a loss.
   private recordVpnLoss(desiredAction: DesiredVpnAction, now: number): void {
     if (this.manuallyStoppedOrRevoked || desiredAction === DesiredVpnAction.STOP ||
@@ -440,6 +523,15 @@ export class ConnectionController {
     const loss: VpnLossRecord | null = this.getVpnLoss();
     this.telemetry.recordDisconnect(loss !== null && loss.cause === 'ended_outside' ? 'vpn_ended_outside' : 'vpn_lost', now, true);
     this.publishVpnLoss(null, now);
+  }
+
+  /** A page that starts learns of the session that ended while nobody looked. */
+  public recallEndedSession(): void {
+    const ended: ExtensionRuntimeSnapshot | null = this.probeService.getBridge().takeEndedSession();
+    if (ended !== null) {
+      this.vpnLoss.observe(ended);
+      this.recordVpnLoss(DesiredVpnAction.START, Date.now());
+    }
   }
 
   private publishVpnLoss(previous: VpnLossRecord | null, now: number): void {
@@ -600,10 +692,129 @@ export class ConnectionController {
   }
 
   public getActiveSessionProfileId(): string {
-    if (!this.activeStage2Mode || this.reattachVerificationPending || this.lastProfile === null) {
+    if (!this.activeStage2Mode || this.reattachVerificationPending) {
       return '';
     }
-    return this.lastProfile.profileId;
+    return this.sessionProfileId();
+  }
+
+  /** The node this session uses now: the one it was started with, or the backup its core has gone on with. */
+  private sessionNode(): AuthorizedOutboundProfile | null {
+    const inUse: string = this.nodeInUse ?? '';
+    const backup: ExtraOutboundProfileEntry | undefined = inUse.length > 0
+      ? (this.lastBackups ?? []).find((b: ExtraOutboundProfileEntry): boolean => b.outboundTag === inUse)
+      : undefined;
+    return backup !== undefined ? backup.profile : (this.lastProfile ?? null);
+  }
+
+  private sessionProfileId(): string {
+    return this.sessionNode()?.profileId ?? '';
+  }
+
+  /** Who names the user's backups for a node when a connection starts. */
+  public setBackupSource(source: ((primaryProfileId: string) => Array<ExtraOutboundProfileEntry>) | null): void {
+    this.backupSource = source;
+  }
+
+  /**
+   * What the core of a live, verified connection says of its nodes. Null for anything else, so that nothing old passes for
+   * the present, and when the connection has no backups.
+   */
+  public getNodeFailoverReport(): NodeFailoverReport | null {
+    return this.activeStage2Mode && !this.reattachVerificationPending &&
+      this.stateMachine.getState() === ConnectionState.CONNECTED ? (this.nodeReport ?? null) : null;
+  }
+
+  /** Whether a connection is up whose core cannot change to this node by itself, because its document does not name it. */
+  public isSessionWithoutNode(profileId: string): boolean {
+    const nodes: Array<string> = this.nodeReport?.nodes ??
+      this.lastBackups.map((b: ExtraOutboundProfileEntry): string => b.outboundTag);
+    return this.activeStage2Mode && nodes.indexOf(SmartRoutingRules.buildOutboundTagForProfile(profileId)) < 0;
+  }
+
+  /**
+   * The nodes the user allows: the selected one and the backups, or none to keep the node in use whatever happens. A
+   * running core hears of a change at once. One taken back is never used again, also while nobody looks.
+   */
+  public setAllowedNodes(profileIds: Array<string>): void {
+    this.allowedNodeIds = profileIds.slice();
+    this.sayAllowedNodes();
+  }
+
+  private allowedNodes(nodes: Array<string>): string {
+    const allowed: Array<string> = (this.allowedNodeIds ?? []).map(
+      (id: string): string => SmartRoutingRules.buildOutboundTagForProfile(id));
+    return nodes.filter((n: string): boolean => allowed.indexOf(n) >= 0).join(',');
+  }
+
+  private sayAllowedNodes(): void {
+    const all: Array<string> = this.nodeReport?.nodes ?? this.nodesAboutToStart();
+    if (all.length === 0 || !this.activeStage2Mode || (this.allowedNodeIds ?? null) === null) {
+      return;
+    }
+    const nodes: string = this.allowedNodes(all);
+    const said: string = `${this.activeExtensionGeneration}|${nodes}`;
+    if (said !== this.lastNodesSaid &&
+      (nodes === this.nodesInForce(all) || this.persistRuntimePreferencePatch({ failoverNodes: nodes }))) {
+      this.lastNodesSaid = said;
+    }
+  }
+
+  /**
+   * The nodes of a connection that has been asked for, and whose core has not reported yet. The user may think better of a
+   * backup and put the phone away before it does.
+   */
+  private nodesAboutToStart(): Array<string> {
+    const started: AuthorizedOutboundProfile | null = this.lastProfile ?? null;
+    return started !== null && this.lastBackups.length > 0 ? this.nodesOfDocument(started, this.lastBackups) : [];
+  }
+
+  private nodesOfDocument(first: AuthorizedOutboundProfile, backups: Array<ExtraOutboundProfileEntry>): Array<string> {
+    return [SmartRoutingRules.buildOutboundTagForProfile(first.profileId)].concat(
+      backups.map((b: ExtraOutboundProfileEntry): string => b.outboundTag));
+  }
+
+  /** What the running core was last told, also by a page process before this one. */
+  private nodesInForce(nodes: Array<string>): string {
+    const bridge = this.probeService.getBridge();
+    const prefs: RuntimePreferenceSnapshot | null = bridge.loadRuntimePreferences();
+    if (prefs !== null && prefs.generation === this.activeExtensionGeneration && prefs.failoverNodes !== undefined) {
+      return prefs.failoverNodes;
+    }
+    const request: VpnProbeRequest | null = bridge.loadRequest();
+    return request !== null && request.generation === this.activeExtensionGeneration && request.failoverNodes !== undefined
+      ? request.failoverNodes : nodes.join(',');
+  }
+
+  /**
+   * The core goes on with a backup by itself when the node in use no longer works. Only what this session's own core says
+   * counts. What was found out about the node before says nothing of the one in use now.
+   */
+  private followNodeReport(extSnap: ExtensionRuntimeSnapshot): void {
+    const report: NodeFailoverReport | undefined = TelemetryMetrics.normalizeNodeFailover(extSnap.coreMetrics?.nodeFailover);
+    if (report === undefined || !this.activeStage2Mode || extSnap.generation !== this.activeExtensionGeneration ||
+      extSnap.generation <= (this.nodeReportAfter ?? 0)) {
+      return;
+    }
+    const started: AuthorizedOutboundProfile | null = this.lastProfile ?? null;
+    if (started !== null && report.nodes[0] !== SmartRoutingRules.buildOutboundTagForProfile(started.profileId)) {
+      return;
+    }
+    const before: string = (this.nodeInUse ?? '').length > 0 ? this.nodeInUse : report.nodes[0];
+    this.nodeReport = report;
+    this.nodeInUse = report.node;
+    if (before !== report.node) {
+      this.invalidateInFlightVerification(`node_replaced:${report.reason ?? ''}`);
+      this.lastEndToEnd = {
+        status: 'UNTESTED', checkedAtMs: 0, latencyMs: 0, usedDirectFallback: false,
+        detail: '已自动换到备用节点，通道待验证。'
+      };
+      const label: string = this.sessionNode()?.label ?? '';
+      if (label.length > 0) {
+        this.activeProfileLabel = label;
+      }
+    }
+    this.sayAllowedNodes();
   }
 
   public getActiveSessionPlanGeneration(): number {
@@ -638,6 +849,11 @@ export class ConnectionController {
       return [];
     }
     const ids: Array<string> = [];
+    // The node the document names first stays part of the session after its core has gone on with a backup.
+    const started: string = this.lastProfile?.profileId ?? '';
+    if (started.length > 0 && started !== this.sessionProfileId()) {
+      ids.push(started);
+    }
     for (let i = 0; i < this.lastExtraOutbounds.length; i++) {
       const pid: string = this.lastExtraOutbounds[i].profile.profileId.trim();
       if (pid.length > 0 && ids.indexOf(pid) < 0) {
@@ -693,6 +909,9 @@ export class ConnectionController {
     this.lastConfirmedScopeFingerprint = '';
     this.lastRequestedScopeSummary = '';
     this.lastExtraOutbounds = [];
+    this.lastBackups = [];
+    this.nodeReport = null;
+    this.nodeInUse = '';
     this.lastClashGroupPlan = null;
     this.sessionPlanGeneration = 0;
     this.lastServiceNodeBindings = [];
@@ -706,6 +925,9 @@ export class ConnectionController {
     deletedProfileIds: Array<string>,
     selectedProfileIdEmpty: boolean
   ): boolean {
+    // A backup that is gone is in no later document of this session either. The running core was told not to use it.
+    this.lastBackups = (this.lastBackups ?? []).filter(
+      (b: ExtraOutboundProfileEntry): boolean => deletedProfileIds.indexOf(b.profileId) < 0);
     const curState: ConnectionState = this.stateMachine.getState();
     const isRunning: boolean = this.activeStage2Mode && (
       curState === ConnectionState.CONNECTED ||
@@ -916,6 +1138,7 @@ export class ConnectionController {
       this.reconnectPolicy.setAutoReconnectEnabled(enabled);
     }
     if (!enabled) {
+      this.systemEnd?.switchedOff();
       this.autoRecoveryRevision = (this.autoRecoveryRevision ?? 0) + 1;
       this.pendingAutoRecovery = null;
       if (this.retryScheduler !== undefined && this.retryScheduler !== null) {
@@ -998,9 +1221,68 @@ export class ConnectionController {
 
   public setAllowBackgroundRun(enabled: boolean): void {
     this.allowBackgroundRun = enabled;
+    this.backgroundKeep?.follow(this.wishForBackgroundKeep(), this.uiVisible, true);
     this.persistRuntimePreferencePatch({
       allowBackgroundRun: enabled
     });
+  }
+
+  /**
+   * 「后台保活」: the VPN process makes some traffic every half hour, and the page holds a long-running task of the system.
+   * `quiet` does without the task, because the system shows a notice as long as there is one.
+   */
+  public setBackgroundKeep(enabled: boolean, quiet: boolean): void {
+    this.backgroundKeepEnabled = enabled;
+    this.backgroundKeepQuiet = quiet;
+    this.backgroundKeep?.follow(this.wishForBackgroundKeep(), this.uiVisible, true);
+    // Every write wakes a running VPN.
+    if (this.probeService.getBridge().loadRuntimePreferences()?.keepTraffic !== enabled) {
+      this.persistRuntimePreferencePatch({});
+    }
+  }
+
+  public attachBackgroundKeep(keep: BackgroundKeepService): void {
+    this.backgroundKeep = keep;
+  }
+
+  public getBackgroundKeep(): BackgroundKeepService | null {
+    return this.backgroundKeep;
+  }
+
+  /** What the settings page tells of it. */
+  public getBackgroundKeepView(): BackgroundKeepView | null {
+    const task: BackgroundKeepReport | undefined = this.backgroundKeep?.report();
+    if (task === undefined) {
+      return null;
+    }
+    const connected: boolean = this.stateMachine.getState() === ConnectionState.CONNECTED && !this.reattachVerificationPending;
+    return {
+      state: task.state,
+      type: task.type,
+      lastCode: task.lastCode,
+      lastReason: task.lastReason,
+      connected: connected,
+      quiet: this.backgroundKeepQuiet && this.backgroundKeepEnabled === true && this.allowBackgroundRun,
+      traffic: this.keepTrafficMade
+    };
+  }
+
+  private wishForBackgroundKeep(): BackgroundKeepWish {
+    const at: SystemEndSituation = this.getSystemEndSituation();
+    if (this.backgroundKeepEnabled !== true || this.backgroundKeepQuiet || !this.allowBackgroundRun) {
+      return 'release';
+    }
+    // Only a page that is not frozen hears why the VPN has ended, and can start it again.
+    if (at.hidden && this.systemEnd?.mayReturn(at, this.isAutoReconnectEnabled()) === true) {
+      return 'hold';
+    }
+    if (this.manuallyStoppedOrRevoked) {
+      return at.loss === null ? 'release' : 'linger'; // it is set for a loss as well
+    }
+    const wanted: boolean = at.state === ConnectionState.CONNECTING || at.state === ConnectionState.CONNECTED ||
+      at.state === ConnectionState.RETRYING;
+    // A record from before is still being checked, or the user may try again.
+    return wanted && !this.reattachVerificationPending ? 'hold' : 'linger';
   }
 
   public startStage2Session(
@@ -1037,7 +1319,8 @@ export class ConnectionController {
     extraOutbounds: Array<ExtraOutboundProfileEntry> = [],
     acceptIpv6: boolean = false,
     clashGroupPlan: ClashCompiledGroupPlan | null = null,
-    preserveRouting: boolean = false
+    preserveRouting: boolean = false,
+    returnQuery: number = 0
   ): Promise<ConnectionStateSnapshot> {
     this.lowPowerModeEnabled = lowPowerMode;
     this.userBaseMemLimitMb = lowPowerMode ? 32 : 40;
@@ -1048,6 +1331,11 @@ export class ConnectionController {
     const revision: number = this.startCancellationRevision;
     return this.enqueueOp(async (): Promise<ConnectionStateSnapshot> => {
       if (this.disposed || revision !== this.startCancellationRevision) {
+        return this.stateMachine.getSnapshot();
+      }
+      // A stop, a new owner, a late exit notice or a settings change can overtake the queued automatic return.
+      if (returnQuery > 0 && (returnQuery !== this.systemEnd.queryId() || !this.isAutoReconnectEnabled() ||
+        (!this.uiVisible && !this.allowBackgroundRun) || !this.systemEnd.holds(this.getSystemEndSituation(), true))) {
         return this.stateMachine.getSnapshot();
       }
       if (!splitResolution.valid || splitResolution.requiresScopeConfirmation) {
@@ -1079,6 +1367,10 @@ export class ConnectionController {
         ? splitResolution.rawServiceNodeBindingKeys.slice()
         : [];
       const smartRouting: SmartRoutingSelection = this.buildSmartRoutingSelection(splitResolution, tunConfig.acceptIpv6 === true);
+      const backupSource = this.backupSource ?? null;
+      const backups: Array<ExtraOutboundProfileEntry> = backupSource !== null && clashGroupPlan === null
+        ? backupSource(profile.profileId)
+        : [];
       return await this.startStage2SessionInternal(
         profile,
         dnsPolicy,
@@ -1096,7 +1388,8 @@ export class ConnectionController {
         splitResolution.manualPresetSelectionActive === true,
         false,
         clashGroupPlan,
-        preserveRouting
+        preserveRouting,
+        backups
       );
     });
   }
@@ -1290,6 +1583,9 @@ export class ConnectionController {
    * Never restarts an already running tunnel and NEVER auto-relaunches a stopped, revoked, or L4-failed session.
    */
   public reattachFromRuntimeIfActive(): ConnectionStateSnapshot {
+    if (this.unwrittenStart?.isPending(this.probeService.getBridge().loadUiControlState()) === true) {
+      return this.stateMachine.getSnapshot();
+    }
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
     const vpnSnap: VpnProbeSnapshot = this.probeService.readSnapshot();
     this.syncObservedExtensionGeneration(vpnSnap.generation, extSnap.generation);
@@ -1340,7 +1636,7 @@ export class ConnectionController {
       return this.stateMachine.getSnapshot();
     }
 
-    if (!extRunningLive && vpnSnap.osVpnCheck === SystemVpnActiveCheck.NO_VPN) {
+    if (!extRunningLive && vpnSnap.osVpnCheck === SystemVpnActiveCheck.NO_VPN && !this.isReturningByItself()) {
       if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
         this.reattachVerifier.cancel();
       }
@@ -1544,8 +1840,10 @@ export class ConnectionController {
     });
   }
 
+  /** The user has disconnected, or somebody else has ended the VPN. One that is merely lost was neither stopped nor revoked. */
   public isManuallyStoppedOrRevoked(): boolean {
-    return this.manuallyStoppedOrRevoked === true;
+    const loss: VpnLossRecord | null = this.vpnLoss?.current() ?? null;
+    return this.manuallyStoppedOrRevoked === true && (loss === null || loss.cause === 'ended_outside');
   }
 
   private clearControlledRebuildStop(reason: string = ''): void {
@@ -1580,6 +1878,7 @@ export class ConnectionController {
 
   public stopSession(): Promise<ConnectionStateSnapshot> {
     this.manuallyStoppedOrRevoked = true;
+    this.systemEnd?.sessionStopped();
     this.startCancellationRevision = (this.startCancellationRevision ?? 0) + 1;
     this.autoRecoveryRevision = (this.autoRecoveryRevision ?? 0) + 1;
     this.pendingAutoRecovery = null;
@@ -1649,6 +1948,7 @@ export class ConnectionController {
   public handleNotificationAction(action: string): Promise<ConnectionStateSnapshot> {
     if (action === 'disconnect') {
       this.telemetry.recordManualIntervention('notification_disconnect');
+      this.systemEnd?.sessionStopped();
       this.autoRecoveryRevision = (this.autoRecoveryRevision ?? 0) + 1;
       this.pendingAutoRecovery = null;
       this.manuallyStoppedOrRevoked = true;
@@ -1850,7 +2150,7 @@ export class ConnectionController {
     const myVerifyEpoch: number = this.verifyEpoch;
     const targetProfileId: string = boundProfileId.trim().length > 0
       ? boundProfileId.trim()
-      : (this.lastProfile !== null ? this.lastProfile.profileId : '');
+      : this.sessionProfileId();
     const networkOnline: boolean = this.reconnectPolicy.isNetworkAvailable();
     if (!networkOnline) {
       this.lastEndToEnd = ConnectionDiagnostics.classifyEndToEndOutcome(
@@ -2041,7 +2341,8 @@ export class ConnectionController {
       ? afterExt.networkEpoch
       : beforeNetEpoch;
 
-    if (afterWait.ok && afterNetEpoch !== beforeNetEpoch) {
+    const otherNode: boolean = this.verifyEpoch !== myVerifyEpoch; // found out from the snapshot just read
+    if (afterWait.ok && (afterNetEpoch !== beforeNetEpoch || otherNode)) {
       const epochDriftRes: EndToEndEvidence = {
         status: 'VERIFY_INVALIDATED',
         latencyMs: 0,
@@ -2050,7 +2351,7 @@ export class ConnectionController {
         corroboratedByTunDelta: false,
         independentEgressConfirmed: false,
         boundProfileId: targetProfileId,
-        detail: '检查期间底层物理网络已切换，旧采样已作废'
+        detail: otherNode ? '检查期间已自动换到备用节点，本次结果作废' : '检查期间底层物理网络已切换，旧采样已作废'
       };
       this.lastEndToEnd = epochDriftRes;
       await this.pushNotificationUpdate();
@@ -2141,7 +2442,7 @@ export class ConnectionController {
     const myVerifyEpoch: number = this.verifyEpoch;
     const targetProfileId: string = boundProfileId.trim().length > 0
       ? boundProfileId.trim()
-      : (this.lastProfile !== null ? this.lastProfile.profileId : '');
+      : this.sessionProfileId();
     const initExt: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
     const initSeq: number = initExt.metricsSampleSeq !== undefined ? initExt.metricsSampleSeq : 0;
     const initUpdatedAt: number = initExt.coreMetrics !== undefined && initExt.coreMetrics.sampledAtMs > 0
@@ -2183,6 +2484,14 @@ export class ConnectionController {
     const extSnap: ExtensionRuntimeSnapshot = waitRes.snapshot;
     this.syncObservedExtensionGeneration(0, extSnap.generation);
     this.ingestExtensionMetrics(extSnap);
+    if (this.verifyEpoch !== myVerifyEpoch) {
+      return {
+        ok: false,
+        status: 'VERIFY_INVALIDATED',
+        baseline: null,
+        detail: '检查期间已自动换到备用节点，已取消本次检查。'
+      };
+    }
     const em: ExtensionCoreMetrics | undefined = extSnap.coreMetrics;
     if (em === undefined || !em.running || em.tunChannelAlive === false) {
       this.externalVerifyBaseline = null;
@@ -2240,7 +2549,7 @@ export class ConnectionController {
   ): Promise<EndToEndEvidence> {
     const capturedBaseline: ExternalVerificationBaseline | null = this.externalVerifyBaseline;
     const boundEpoch: number = this.externalVerifyEpoch;
-    const currentProfileId: string = this.lastProfile !== null ? this.lastProfile.profileId : '';
+    const currentProfileId: string = this.sessionProfileId();
     if (capturedBaseline === null || (boundEpoch > 0 && boundEpoch !== this.verifyEpoch)) {
       this.externalVerifyBaseline = null;
       this.externalVerifyEpoch = 0;
@@ -2330,7 +2639,7 @@ export class ConnectionController {
       curRecoveryCompletedAtMs,
       waitRes.ok && !waitRes.timedOut,
       independentEgressConfirmed ? 'explicit_expected_exit' : 'traffic_only_unconfirmed',
-      currentProfileId
+      this.sessionProfileId()
     );
 
     this.lastEndToEnd = res;
@@ -2405,7 +2714,7 @@ export class ConnectionController {
       networkEpoch: netEpoch,
       recoveryActionId: recSummary !== undefined ? recSummary.actionId : 0,
       recoveryCompletedAtMs: recSummary !== undefined ? recSummary.lastRecoveryCompletedAtMs : 0,
-      boundProfileId: this.lastProfile !== null && this.lastProfile !== undefined ? this.lastProfile.profileId : '',
+      boundProfileId: this.sessionProfileId(),
       sampleSeq: extSnap.metricsSampleSeq !== undefined ? extSnap.metricsSampleSeq : 0,
       beforeRxBytes: em.tunRxBytes,
       beforeTxBytes: em.tunTxBytes,
@@ -2568,6 +2877,8 @@ export class ConnectionController {
         }
       }
       this.absorbSystemMarkers();
+      this.systemEnd?.follow(this.getSystemEndSituation(), Date.now());
+      this.backgroundKeep?.follow(this.wishForBackgroundKeep(), this.uiVisible);
       return this.stateMachine.getSnapshot();
     }
 
@@ -2582,10 +2893,31 @@ export class ConnectionController {
     this.reconcileIntoStateMachine(vpnSnap, extSnap);
     if (!differentOwner) {
       this.maybeRequestMetricsSync(undefined, extSnap);
+      // Not while a record from before is being checked: its process may be gone.
+      if (!this.reattachVerificationPending && typeof this.probeService.holdVpnProcess === 'function') {
+        this.probeService.holdVpnProcess(extSnap);
+      }
     }
     this.absorbSystemMarkers();
+    if (this.startRefusedBehind === true && this.uiVisible && this.stateMachine.getState() === ConnectionState.RETRYING &&
+      this.retryScheduler.hasPending()) {
+      this.putOffStart(this.stateMachine.getActiveGeneration(), Date.now()); // the next try need not wait for its turn any more
+    }
+    this.systemEnd?.follow(this.getSystemEndSituation(), Date.now());
+    this.backgroundKeep?.follow(this.wishForBackgroundKeep(), this.uiVisible);
     void this.pushNotificationUpdate();
     return this.stateMachine.getSnapshot();
+  }
+
+  /**
+   * The system starts no VPN for LinkFlow in the background. systemEnd makes up for it as soon as LinkFlow is in front, and asks
+   * first whether there is another VPN by then.
+   */
+  private putOffStart(gen: number, now: number): void {
+    this.retryScheduler.cancel();
+    this.reconnectPolicy.onUserManualStop();
+    this.stateMachine.enterFailed(gen, 'ERR_START_REFUSED', '系统没有允许在后台启动 VPN，连接已停止。', now);
+    this.systemEnd?.putOff(this.lastConfirmedScopeFingerprint ?? '', now);
   }
 
   public async reverifyPendingStopNow(): Promise<ConnectionStateSnapshot> {
@@ -2629,6 +2961,7 @@ export class ConnectionController {
       this.telemetry.updatePowerSnapshot(latestPower);
     }
     if (isUiVisible) {
+      this.backgroundKeep?.newOccasion(); // the page syncs next, and only then knows what became of the VPN
       this.rearmExtensionCommonEvent();
       if (
         (this.stopVerifier !== undefined && this.stopVerifier !== null && this.stopVerifier.isPending()) ||
@@ -2697,6 +3030,12 @@ export class ConnectionController {
       notificationStatus: this.notificationService.getStatus(),
       telemetry: telSnap,
       nativeProbe: this.lastNativeProbe,
+      vpnProcessLink: typeof this.probeService.getVpnProcessLink === 'function' ? this.probeService.getVpnProcessLink() : null,
+      reconnectAfterSystemEnd: this.systemEnd?.getReport() ?? null,
+      backgroundKeepEnabled: this.backgroundKeepEnabled === true,
+      backgroundKeepQuiet: this.backgroundKeepQuiet === true,
+      backgroundKeep: this.backgroundKeep?.report() ?? null,
+      keepTraffic: this.keepTrafficMade ?? null,
       lastConfigSummary: Sanitizer.redactText(this.lastConfigSummary)
     };
     const sanitizedJson: string = Sanitizer.redactText(JSON.stringify(payload, null, 2));
@@ -2706,6 +3045,7 @@ export class ConnectionController {
 
   public dispose(): void {
     this.disposed = true;
+    this.backgroundKeep?.dispose();
     this.invalidateInFlightVerification('controller_disposed');
     this.clearPendingRecoveryCommand('controller_disposed');
     this.retryScheduler.dispose();
@@ -2819,7 +3159,8 @@ export class ConnectionController {
     enforceCatalogPresetBundlesOnly: boolean = false,
     isConfirmedRebuild: boolean = false,
     clashGroupPlan: ClashCompiledGroupPlan | null = null,
-    preserveRouting: boolean = false
+    preserveRouting: boolean = false,
+    backups: Array<ExtraOutboundProfileEntry> = []
   ): Promise<ConnectionStateSnapshot> {
     if (
       isConfirmedRebuild &&
@@ -2868,6 +3209,12 @@ export class ConnectionController {
     this.lastRequestedScopeSummary = requestedScopeSummary;
     this.lastSmartRouting = smartRouting !== undefined ? smartRouting : null;
     this.lastExtraOutbounds = extraOutbounds.slice();
+    this.lastBackups = backups.slice();
+    // A connection that is only carried on keeps the node its core had come to.
+    const carriedOn: boolean = isAutoRecovery || isConfirmedRebuild;
+    this.nodeReport = null;
+    this.nodeReportAfter = this.activeExtensionGeneration;
+    this.nodeInUse = carriedOn ? (this.nodeInUse ?? '') : '';
     this.lastServiceNodeBindings = serviceNodeBindings.slice();
     this.lastEnforceCatalogPresetBundlesOnly = enforceCatalogPresetBundlesOnly;
     this.activeProfileLabel = profile.label.length > 0 ? profile.label : '未命名节点';
@@ -2916,8 +3263,11 @@ export class ConnectionController {
 
     const gen: number = this.stateMachine.beginConnecting(`${isFormalClient ? 'client' : 'stage2'}_${now}`, directive.reason, now);
     this.activeCtrlGeneration = gen;
+    this.unwrittenStart?.begin(this.probeService.getBridge().loadUiControlState());
     if (!isConfirmedRebuild) {
       this.sessionPlanGeneration = gen;
+      this.systemEnd?.sessionBegan();
+      this.backgroundKeep?.follow(this.wishForBackgroundKeep(), this.uiVisible, true); // the user may lock the phone at once
     }
     this.sessionEstablishedInCurrentCtrlGen = false;
     this.retryScheduler.resetForGeneration(gen);
@@ -3061,7 +3411,8 @@ export class ConnectionController {
           cnDomainsPath,
           cnIpPath,
           extraOutbounds,
-          clashGroupPlan !== null ? clashGroupPlan : undefined
+          clashGroupPlan !== null ? clashGroupPlan : undefined,
+          backups
         )
         : ProfileConfigManager.buildSingBoxConfig(profile, dnsPolicy, tunConfig));
     if (!built.valid) {
@@ -3082,12 +3433,15 @@ export class ConnectionController {
     }
 
     let runtimeJson: string = built.configJson;
+    let carried: Array<ExtraOutboundProfileEntry> = built.backups ?? [];
     if (isFormalClient && this.sessionUsesMiniBox === true) {
       // The same planner as Index's pre-checks, on this session's rule source and core. A refusal names its reasons and
       // fails the start: never sing-box in mini-box's name, never a dropped rule, never a direct fallback.
-      let miniPlan: MiniBoxRunPlan = { configJson: '', refusals: ['node'], rejectedPatterns: [] };
-      if (smartRouting !== undefined) {
-        miniPlan = ProfileConfigManager.planMiniBoxRun({
+      const plan = (withBackups: Array<ExtraOutboundProfileEntry>): MiniBoxRunPlan => {
+        if (smartRouting === undefined) {
+          return { configJson: '', refusals: ['node'], rejectedPatterns: [] };
+        }
+        return ProfileConfigManager.planMiniBoxRun({
           profile: profile,
           dns: dnsPolicy,
           tun: tunConfig,
@@ -3098,11 +3452,20 @@ export class ConnectionController {
           hasExtraNodes: extraOutbounds.length > 0,
           // The same other nodes sing-box would get for the services assigned to them (several exits).
           extraNodes: extraOutbounds,
-          usesClashGroups: clashGroupPlan !== null
+          usesClashGroups: clashGroupPlan !== null,
+          backups: withBackups
         });
+      };
+      const reads = (p: MiniBoxRunPlan): boolean => p.configJson.length > 0 && NativeCoreAdapter.checkConfig(p.configJson).valid;
+      let miniPlan: MiniBoxRunPlan = plan(backups);
+      let readable: boolean = reads(miniPlan);
+      if (!readable && (miniPlan.backups ?? []).length > 0) {
+        miniPlan = plan([]); // the core refuses one of them: no reason not to connect
+        readable = reads(miniPlan);
       }
       const miniJson: string = miniPlan.configJson;
-      if (miniJson.length === 0 || !NativeCoreAdapter.checkConfig(miniJson).valid) {
+      carried = miniPlan.backups ?? [];
+      if (!readable) {
         this.connectWatchdog.cancel();
         this.reconnectPolicy.onCoreError('ERR_CONFIG_INVALID', false);
         this.stateMachine.enterFailed(gen, 'ERR_CONFIG_INVALID', miniJson.length === 0
@@ -3120,6 +3483,27 @@ export class ConnectionController {
       this.stateMachine.enterFailed(gen, 'ERR_CONFIG_PERSIST', '无法写入沙箱 sing-box 运行配置文件', Date.now());
       await this.pushNotificationUpdate();
       return this.stateMachine.getSnapshot();
+    }
+
+    this.lastBackups = carried.slice();
+    let failoverNode: string | undefined = undefined;
+    let failoverNodes: string | undefined = undefined;
+    if (carried.length > 0) {
+      const nodes: Array<string> = this.nodesOfDocument(profile, carried);
+      failoverNode = '';
+      if (carriedOn) {
+        if (nodes.indexOf(this.nodeInUse) < 0) {
+          this.nodeInUse = nodes[0];
+        }
+        failoverNode = this.nodeInUse;
+        failoverNodes = (this.allowedNodeIds ?? null) !== null ? this.allowedNodes(nodes) : undefined;
+        const label: string = this.sessionNode()?.label ?? '';
+        if (label.length > 0) {
+          this.activeProfileLabel = label;
+        }
+      }
+    } else {
+      this.nodeInUse = '';
     }
 
     const tunParts: Array<string> = tunConfig.tunAddressCidr.split('/');
@@ -3142,6 +3526,7 @@ export class ConnectionController {
     this.lastRuntimePrefWriteFailed = false;
     this.lastRuntimePrefWriteError = '';
 
+    const startedBehind: boolean = !this.uiVisible;
     const vpnSnap: VpnProbeSnapshot = isFormalClient
       ? await this.probeService.startFormalVpnSession(
         tunConfig.splitMode,
@@ -3168,7 +3553,9 @@ export class ConnectionController {
         this.allowBackgroundRun,
         reqProxyExactDom,
         reqDirectExactDom,
-        tunConfig.acceptIpv6 === true
+        tunConfig.acceptIpv6 === true,
+        failoverNode,
+        failoverNodes
       )
       : await this.probeService.startStage2VpnSession(
         tunConfig.splitMode,
@@ -3189,8 +3576,16 @@ export class ConnectionController {
     if (gen !== this.activeCtrlGeneration) {
       return this.stateMachine.getSnapshot();
     }
+    this.unwrittenStart?.end();
+    const behind: boolean = startedBehind || !this.uiVisible;
+    this.startRefusedBehind = behind && this.probeService.startRefused === true;
+    if (this.startRefusedBehind) {
+      this.probeService.getBridge().renewEndedSession();
+    }
+    this.systemEnd?.tried(behind);
     this.activeRequestId = vpnSnap.requestId;
     this.syncObservedExtensionGeneration(vpnSnap.generation, 0);
+    this.sayAllowedNodes(); // what the user changed since the document was written
     const extSnap: ExtensionRuntimeSnapshot = this.probeService.getBridge().loadExtensionSnapshot();
     if (!VpnStateReconciler.hasOwnerConflict(vpnSnap.generation, vpnSnap.requestId, extSnap)) {
       this.ingestExtensionMetrics(extSnap);
@@ -3206,6 +3601,9 @@ export class ConnectionController {
       this.trafficHistoryStore.startSession(this.activeProfileLabel, now);
     }
     await this.pushNotificationUpdate();
+    if (this.startRefusedBehind === true && !this.uiVisible && this.onStatePushHook !== null) {
+      this.onStatePushHook(); // no event follows that would tell the cards
+    }
     return this.stateMachine.getSnapshot();
   }
 
@@ -3229,14 +3627,22 @@ export class ConnectionController {
     if (this.reattachVerifier !== undefined && this.reattachVerifier !== null) {
       this.reattachVerifier.cancel();
     }
+    // Nothing is left to verify. A check that is still under way finds no VPN, and must not take that for a loss.
+    this.reattachVerificationPending = false;
+    this.reattachVerificationTimedOut = false;
+    this.reattachTimeoutReasonCode = '';
+    this.reattachBaselineExtUpdatedAtMs = 0;
+    this.reattachVerificationNote = '';
     this.externalVerifyBaseline = null;
     this.lastStopProbeSnapshot = null;
     const now: number = Date.now();
     const gen: number = this.stateMachine.getActiveGeneration();
     this.pendingStopReason = reason;
     if (clearDesire) {
+      this.systemEnd?.sessionStopped();
       if (markManualStop) {
         this.manuallyStoppedOrRevoked = true;
+        this.backgroundKeep?.follow(this.wishForBackgroundKeep(), this.uiVisible);
         if (typeof this.clearControlledRebuildStop === 'function') {
           this.clearControlledRebuildStop(`manual_stop:${reason}`);
         }
@@ -3252,11 +3658,6 @@ export class ConnectionController {
       this.activeStage2Mode = false;
       this.sessionEstablishedInCurrentCtrlGen = false;
       this.activeRequestId = '';
-      this.reattachVerificationPending = false;
-      this.reattachVerificationTimedOut = false;
-      this.reattachTimeoutReasonCode = '';
-      this.reattachBaselineExtUpdatedAtMs = 0;
-      this.reattachVerificationNote = '';
       if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
         this.activeScopeTracker.clear();
       }
@@ -3752,7 +4153,9 @@ export class ConnectionController {
       this.lastServiceNodeBindings,
       this.lastEnforceCatalogPresetBundlesOnly,
       true,
-      this.lastClashGroupPlan
+      this.lastClashGroupPlan,
+      false,
+      this.lastBackups
     );
   }
 
@@ -3810,7 +4213,9 @@ export class ConnectionController {
         this.lastServiceNodeBindings,
         this.lastEnforceCatalogPresetBundlesOnly,
         true,
-        this.lastClashGroupPlan
+        this.lastClashGroupPlan,
+        false,
+        this.lastBackups
       );
     });
   }
@@ -4066,6 +4471,7 @@ export class ConnectionController {
     if (em === undefined) {
       return;
     }
+    this.keepTrafficMade = em.keepTraffic ?? null;
     const snap: CoreRuntimeMetricsSnapshot = {
       sessionId: em.sessionId,
       toolchainPatchId: em.toolchainPatchId,
@@ -4105,6 +4511,9 @@ export class ConnectionController {
       heapSysBytes: em.heapSysBytes,
       processRssBytes: em.processRssBytes ?? 0,
       processMemory: em.processMemory,
+      oomScoreAdj: em.oomScoreAdj,
+      heldByClient: em.heldByClient,
+      clientChangedAtMs: em.clientChangedAtMs,
       numGoroutine: em.numGoroutine,
       numGc: em.numGc,
       numForcedGc: em.numForcedGc ?? 0,
@@ -4118,11 +4527,16 @@ export class ConnectionController {
       effectiveGoGc: em.effectiveGoGc ?? 50,
       powerScenario: em.powerScenario ?? '',
       memoryWarnings: em.memoryWarnings,
+      memoryRelief: em.memoryRelief,
       thermalLevel: em.thermalLevel ?? this.lastThermalLevel,
       lastErrorCode: em.lastErrorCode
     };
     if (em.routingDecisions !== undefined) {
       snap.routingDecisions = em.routingDecisions;
+    }
+    if (em.nodeFailover !== undefined) {
+      snap.nodeFailover = TelemetryMetrics.normalizeNodeFailover(em.nodeFailover);
+      this.followNodeReport(extSnap);
     }
     const metricsAnchorMs: number = em.sampledAtMs > 0
       ? em.sampledAtMs
@@ -4207,6 +4621,24 @@ export class ConnectionController {
     this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
   }
 
+  /** This page counts on a VPN that is there: connected, or its process sees to it that it works again. */
+  public countsOnVpn(): boolean {
+    const state: ConnectionState = this.stateMachine.getState();
+    return state === ConnectionState.CONNECTED || (state === ConnectionState.RETRYING && !this.isReturningByItself());
+  }
+
+  /** This page is about to start the VPN again: in a moment, or as soon as there is a network. Until then there is none. */
+  private isReturningByItself(): boolean {
+    return this.stateMachine.getState() === ConnectionState.RETRYING &&
+      (this.retryScheduler.hasPending() || this.reconnectPolicy.isWaitingForNetwork());
+  }
+
+  /** Has the VPN process write its record once. A hidden page asks for that only when it has lost the connection to it. */
+  public askVpnForSign(): void {
+    this.lastSyncCmdMs = Date.now();
+    this.sendRuntimeCommand('SYNC_METRICS', '', '', 0, true, undefined, undefined, this.uiVisible);
+  }
+
   private ensureUiInstanceId(): string {
     if (this.uiInstanceId === undefined || this.uiInstanceId.length === 0) {
       const randSuffix: number = Math.floor(Math.random() * 1000000000);
@@ -4229,7 +4661,9 @@ export class ConnectionController {
       autoReconnectEnabled: patch.autoReconnectEnabled,
       allowBackgroundRun: patch.allowBackgroundRun,
       allowFreeOsMemoryOnDrop: patch.allowFreeOsMemoryOnDrop,
-      uiVisible: patch.uiVisible
+      uiVisible: patch.uiVisible,
+      failoverNodes: patch.failoverNodes,
+      keepTraffic: this.backgroundKeepEnabled // with every write, so that none that failed is missed
     };
     const res: RuntimePreferenceWriteResult = bridge.mergeRuntimePreferences(fullPatch, Date.now());
     if (!res.ok) {
@@ -4487,7 +4921,8 @@ export class ConnectionController {
         txRateBps: rates.txRateBps,
         hasTrafficData: this.hasConsumedCoreMetrics,
         healthHint: hint,
-        locale: loc
+        locale: loc,
+        seenAtMs: this.uiVisible ? 0 : Date.now()
       },
       this.isScreenActive
     );
@@ -4585,6 +5020,9 @@ export class ConnectionController {
   }
 
   private reconcileIntoStateMachine(vpnSnap: VpnProbeSnapshot, extSnap: ExtensionRuntimeSnapshot): void {
+    if (this.unwrittenStart?.isPending(this.probeService.getBridge().loadUiControlState()) === true) {
+      return;
+    }
     const now: number = Date.now();
     const gen: number = this.activeCtrlGeneration;
     const obsExtGen: number = extSnap.generation > vpnSnap.generation ? extSnap.generation : vpnSnap.generation;
@@ -4653,7 +5091,10 @@ export class ConnectionController {
     }
 
     const extEpisodeStage: string = extSnap.recoverySummary !== undefined ? extSnap.recoverySummary.episodeStage : '';
-    const isExtTerminalL4: boolean = !differentOwner &&
+    // An extension that gave up leaves its error until it has stopped, which may be after the next START. It says nothing about
+    // that one.
+    const leftBehind: boolean = extSnap.generation < vpnSnap.generation;
+    const isExtTerminalL4: boolean = !differentOwner && !leftBehind &&
       (extSnap.lastErrorCode === -2005 || extEpisodeStage === 'TERMINAL_FAILURE');
     // The extension uses ERROR/RETRYING with no error code for its bounded L3 marker.
     // Keep the UI in recovery, hand off cleanly from foreground reattach verification if pending
@@ -4687,6 +5128,17 @@ export class ConnectionController {
       }
       return;
     }
+    // The VPN process repairs its core by itself, without taking the VPN down. A page that nobody looks at only says so, however
+    // long that takes: its own way is a new VPN, which the system may refuse to a page in the background.
+    if (this.uiVisible === false && !isExtTerminalL4 && !differentOwner && !leftBehind && !this.manuallyStoppedOrRevoked &&
+      vpnSnap.phase === Stage1ProbePhase.ERROR && VpnStateReconciler.isRepairingItself(extSnap)) {
+      this.retryScheduler.cancel();
+      this.connectWatchdog.cancel();
+      if (this.stateMachine.getState() !== ConnectionState.RETRYING) {
+        this.stateMachine.enterRetrying(gen, '已受理分级恢复，等待执行', '', '', now);
+      }
+      return;
+    }
     const staleRebuildMarkerNoVpn: boolean =
       !isExtTerminalL4 &&
       vpnSnap.phase === Stage1ProbePhase.ERROR &&
@@ -4705,12 +5157,23 @@ export class ConnectionController {
       !extSnap.extensionAlive &&
       this.sessionEstablishedInCurrentCtrlGen === true &&
       this.probeService.getBridge().loadUiControlState().desiredAction === DesiredVpnAction.START;
-    if (!staleRebuildMarkerNoVpn && !teardownRefused && (vpnSnap.phase === Stage1ProbePhase.ERROR || isExtTerminalL4)) {
+    // The system has started the VPN process again, which has no configuration then. The page that started the session starts it
+    // again (below). To one that has only taken it on, or that must not reconnect by itself, the VPN is gone, like any other that
+    // the system has ended.
+    const endedWithItsProcess: boolean = !differentOwner && !leftBehind &&
+      extSnap.lastErrorCode === -2002 && extSnap.coreErrorCode === 'ERR_CONFIG_MISSING' &&
+      extSnap.generation === this.activeExtensionGeneration &&
+      (this.reattachVerificationPending === true || this.stateMachine.getState() === ConnectionState.CONNECTED ||
+        this.stateMachine.getState() === ConnectionState.RETRYING) &&
+      typeof this.hasActiveReconnectContext === 'function' && (!this.hasActiveReconnectContext() ||
+        (typeof this.reconnectPolicy.isAutoReconnectEnabled === 'function' && !this.reconnectPolicy.isAutoReconnectEnabled()));
+    if (!staleRebuildMarkerNoVpn && !teardownRefused && !endedWithItsProcess &&
+      (vpnSnap.phase === Stage1ProbePhase.ERROR || isExtTerminalL4)) {
       const errCode: string = isExtTerminalL4
         ? VpnStateReconciler.terminalRecoveryCode(vpnSnap, extSnap)
         : (vpnSnap.coreErrorCode !== undefined && vpnSnap.coreErrorCode.length > 0
           ? vpnSnap.coreErrorCode
-          : (extSnap.coreErrorCode !== undefined && extSnap.coreErrorCode.length > 0
+          : (!leftBehind && extSnap.coreErrorCode !== undefined && extSnap.coreErrorCode.length > 0
             ? extSnap.coreErrorCode
             : `VPN_${vpnSnap.lastErrorCode}`));
       const stampTs: number = vpnSnap.updatedAtMs >= extSnap.updatedAtMs ? vpnSnap.updatedAtMs : extSnap.updatedAtMs;
@@ -4732,14 +5195,16 @@ export class ConnectionController {
         !this.manuallyStoppedOrRevoked &&
         this.reconnectPolicy.isUserDesiringConnected() &&
         (typeof this.hasActiveReconnectContext !== 'function' || this.hasActiveReconnectContext());
+      if (errCode === 'ERR_CONFIG_MISSING' && !extRestartedAfterEstablished && this.stateMachine.getState() === ConnectionState.FAILED) {
+        return; // It had given up before that process was started again. What this page says about it still holds.
+      }
       const nonRecoverable: boolean = !extRestartedAfterEstablished && (
         vpnSnap.lastErrorCode === 401 ||
         vpnSnap.lastErrorCode === 2203001 ||
         vpnSnap.lastErrorCode === -2002 ||
         vpnSnap.lastErrorCode === -2003 ||
         vpnSnap.lastErrorCode === -2005 ||
-        extSnap.lastErrorCode === -2005 ||
-        extEpisodeStage === 'TERMINAL_FAILURE' ||
+        (!leftBehind && (extSnap.lastErrorCode === -2005 || extEpisodeStage === 'TERMINAL_FAILURE')) ||
         errCode === 'ERR_MTU_MISMATCH' ||
         errCode === 'ERR_IPV6_UNSUPPORTED' ||
         errCode === 'ERR_IPV6_MISMATCH' ||
@@ -4790,13 +5255,24 @@ export class ConnectionController {
         // records it ONCE when the actual recovery attempt executes (eliminates double-counting!).
         this.stateMachine.enterRetrying(gen, directive.reason, errCode, baseErrMsg, now);
         this.scheduleBoundedRetry(directive.delayMs, `core_error:${errCode}`);
+      } else if (directive.action === 'PAUSE_OFFLINE') {
+        // Nothing has failed for good: the return of the network starts the connection again.
+        if (this.outageStartedMs === 0) {
+          this.outageStartedMs = now;
+        }
+        this.retryScheduler.cancel();
+        this.stateMachine.enterRetrying(gen, directive.reason, errCode, baseErrMsg, now);
       } else {
         this.retryScheduler.cancel();
         if (this.activeScopeTracker !== undefined && this.activeScopeTracker !== null) {
           this.activeScopeTracker.clear();
         }
         this.telemetry.recordDisconnect(`error:${errCode}`, now, recoverable);
-        this.stateMachine.enterFailed(gen, errCode, baseErrMsg, now);
+        if (recoverable && this.startRefusedBehind === true) {
+          this.putOffStart(gen, now);
+        } else {
+          this.stateMachine.enterFailed(gen, errCode, baseErrMsg, now);
+        }
       }
       return;
     }
@@ -5045,7 +5521,7 @@ export class ConnectionController {
       : this.autoReconnectEnabled !== false;
 
     // Silent OS VPN disappearance (system revocation, abnormal exit, or NO_VPN cleared stale session)
-    if (externalNoVpnTermination || endedOutside) {
+    if (externalNoVpnTermination || endedOutside || endedWithItsProcess) {
       this.recordVpnLoss(latestUiCtrl.desiredAction, now);
       // Re-enabling automatic recovery later cannot restore consent for this ended session.
       if (endedOutside && typeof this.probeService.settleControlStateEnded === 'function') {
@@ -5307,6 +5783,9 @@ export class ConnectionController {
     const errMsg: string = otherVpnSuspected
       ? '系统存在 VPN，但多次核对未收到 LinkFlow 回应（可能为其他 VPN）。暂未标记为已连接，可点击重新核对或安全断开重置。'
       : '多次核对仍无法确认系统 VPN 状态，暂未标记为已连接。可点击重新核对或安全断开重置。';
+    if (otherVpnSuspected) {
+      this.vpnLoss?.noteOtherVpn(now);
+    }
     this.reattachTimeoutReasonCode = errCode;
     this.reattachVerificationNote = errMsg;
     this.stateMachine.enterActionRequired(gen, errCode, errMsg, now);
@@ -5426,7 +5905,8 @@ export class ConnectionController {
             foreground: ended !== null ? ended.foreground : null
           });
           // A kill may concern the UI, the extension or an earlier session. It can explain a loss that was already
-          // established. It is never a reason to end a session or to connect again.
+          // established. It is never a reason to end a session, and only a loss that it explains can bring a VPN back
+          // (SystemEndReconnectPolicy).
           if (occurredAtMs > 0 && this.sessionStartedAtMs > 0 && occurredAtMs < this.sessionStartedAtMs) {
             this.telemetry.recordMarker(`historical_app_killed:occurred=${occurredAtMs}:received=${receivedAtMs}`);
           }

@@ -2,6 +2,7 @@ import type { BridgeIoStats } from '../common/EventLogBuffer';
 import type {
   ConnectionLifecycleSnapshot,
   FdBreakdownSnapshot,
+  MemoryReliefSnapshot,
   MemoryWarningRecord,
   PowerSnapshot,
   ProcessMemorySnapshot
@@ -20,6 +21,27 @@ export interface CoreRoutingDecisionCounts {
   dnsKept: number;
   undetermined: number;
   refusedQuic: number;
+}
+
+/**
+ * Which node carries a connection that has backups, and what its core changed by itself (Go NodeFailoverReport). Nodes go by
+ * the names the document gives them, never by an address.
+ */
+export interface NodeFailoverReport {
+  node: string;
+  /** Before the last change. */
+  from?: string;
+  /** "connection": the node took none; "answer": nothing came back through it. */
+  reason?: string;
+  atMs?: number;
+  changes: number;
+  trials: number;
+  alarms: number;
+  nobody: number;
+  /** How many may still take its place. */
+  backups: number;
+  /** All of them, the one the user had selected first. */
+  nodes: Array<string>;
 }
 
 export interface CoreRuntimeMetricsSnapshot {
@@ -61,6 +83,9 @@ export interface CoreRuntimeMetricsSnapshot {
   heapSysBytes: number;
   processRssBytes?: number;
   processMemory?: ProcessMemorySnapshot;
+  oomScoreAdj?: number;
+  heldByClient?: boolean;
+  clientChangedAtMs?: number;
   numGoroutine: number;
   numGc: number;
   numForcedGc?: number;
@@ -75,6 +100,7 @@ export interface CoreRuntimeMetricsSnapshot {
   powerScenario?: string;
   thermalLevel?: number;
   memoryWarnings?: MemoryWarningRecord;
+  memoryRelief?: MemoryReliefSnapshot;
   lastErrorCode?: string;
   /** Fixed class of an unexpected core exit: eof, descriptor, device, backend or other. */
   lastExitCause?: string;
@@ -82,6 +108,7 @@ export interface CoreRuntimeMetricsSnapshot {
   previousCrash?: string;
   /** Present only for a mini-box instance that routes by name; mini-box smart routing is not offered yet. */
   routingDecisions?: CoreRoutingDecisionCounts;
+  nodeFailover?: NodeFailoverReport;
 }
 
 export interface OverheadAttributionSnapshot {
@@ -294,6 +321,31 @@ export class TelemetryMetrics {
       undetermined: raw.undetermined,
       refusedQuic: raw.refusedQuic
     };
+  }
+
+  /** Keeps a report on the nodes only when it is one: the node in use is among those named, each once. */
+  public static normalizeNodeFailover(raw: NodeFailoverReport | null | undefined): NodeFailoverReport | undefined {
+    if (raw === undefined || raw === null || typeof raw !== 'object' || !Array.isArray(raw.nodes)) {
+      return undefined;
+    }
+    const nodes: Array<string> = raw.nodes.filter((n: string, i: number): boolean =>
+      typeof n === 'string' && /^[a-z0-9_-]{1,64}$/.test(n) && raw.nodes.indexOf(n) === i);
+    const counts: Array<number> = [raw.changes, raw.trials, raw.alarms, raw.nobody, raw.backups];
+    if (nodes.length !== raw.nodes.length || nodes.length < 2 || nodes.indexOf(raw.node) < 0 ||
+      counts.some((n: number): boolean => !Number.isSafeInteger(n) || n < 0)) {
+      return undefined;
+    }
+    const report: NodeFailoverReport = {
+      node: raw.node, changes: raw.changes, trials: raw.trials, alarms: raw.alarms, nobody: raw.nobody,
+      backups: raw.backups, nodes: nodes
+    };
+    if (raw.from !== undefined && nodes.indexOf(raw.from) >= 0 && raw.atMs !== undefined &&
+      Number.isSafeInteger(raw.atMs) && raw.atMs > 0) {
+      report.from = raw.from;
+      report.atMs = raw.atMs;
+      report.reason = raw.reason === 'answer' ? 'answer' : 'connection';
+    }
+    return report;
   }
 
   public updateCoreMetrics(metrics: CoreRuntimeMetricsSnapshot, sampledAtMs: number = Date.now()): void {

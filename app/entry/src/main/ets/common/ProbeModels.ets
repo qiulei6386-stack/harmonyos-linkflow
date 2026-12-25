@@ -1,4 +1,4 @@
-import type { CoreRoutingDecisionCounts } from '../core/TelemetryMetrics';
+import type { CoreRoutingDecisionCounts, NodeFailoverReport } from '../core/TelemetryMetrics';
 
 export enum ConnectionState {
   DISCONNECTED = 'DISCONNECTED',
@@ -121,6 +121,13 @@ export interface VpnProbeRequest {
   requestedScopeSummary?: string;
   /** When true, VPN Extension strictly restricts trustedApplications/blockedApplications (excluding self) to catalog-known exact bundleNames. */
   enforceCatalogPresetBundlesOnly?: boolean;
+  /**
+   * Only when the document has backups. '' when the user starts the connection: it begins with the node the user selected.
+   * Otherwise the start carries on a connection, with this node, by its name in the document: its core had come to it.
+   */
+  failoverNode?: string;
+  /** With such a node: those the user still allows, as in RuntimePreferenceSnapshot. */
+  failoverNodes?: string;
 }
 
 export interface VpnProbeSnapshot {
@@ -205,7 +212,7 @@ export interface ConnectionLifecycleSnapshot {
 }
 
 /**
- * accepted: the core took the request. It can still find a running transfer, or nothing to give back.
+ * accepted: the core took the request. It can still find a running transfer, or nothing to give back: see MemoryReliefSnapshot.
  * refused: not now. too_soon: right after an earlier one. in_use: the screen is on, or returning memory is switched off.
  * not_ready: no core runs at this moment.
  */
@@ -219,8 +226,43 @@ export interface MemoryWarningRecord {
   lastAtMs: number;
   lastCritical: boolean;
   lastOutcome: MemoryWarningOutcome;
-  /** How often the core had returned memory before the last accepted warning. More than that in a later sample: it did. */
+  /** How often the core had returned memory before the last accepted warning. A lock returns memory too, so more than that proves nothing. */
   releasesBefore: number;
+}
+
+/** Why the core left the memory alone after a warning, counted since the process began. */
+export interface MemoryReliefSkips {
+  busy: number;
+  noSession: number;
+  disabled: number;
+  awake: number;
+  transfer: number;
+  recent: number;
+  nothing: number;
+}
+
+/** One cheap look at the process around a release. */
+export interface HeldMemorySnapshot {
+  anonBytes: number;
+  fileBytes: number;
+  swapBytes: number;
+  returnableBytes: number;
+}
+
+/** What the core itself did about the warnings that reached it. A release by a lock is counted apart, in powerReleases. */
+export interface MemoryReliefSnapshot {
+  requests: number;
+  queued: number;
+  released: number;
+  powerReleases: number;
+  skipped: MemoryReliefSkips;
+  /** queued, releasing, released, or the reason for leaving it. Empty: no warning came. */
+  lastResult: string;
+  lastAtMs: number;
+  lastReleasedAtMs: number;
+  lastTookUs: number;
+  before: HeldMemorySnapshot;
+  after: HeldMemorySnapshot;
 }
 
 /** What the resident memory of the VPN process consists of. The system can drop file pages at any time; anonymous ones are its own. */
@@ -231,6 +273,68 @@ export interface ProcessMemorySnapshot {
   swapBytes: number;
   /** The most that was ever resident since the process began. */
   peakBytes: number;
+  /** About the core's share of anonBytes and swapBytes together, but for some 3 MiB of its library. */
+  goBytes?: number;
+}
+
+export type VpnProcessLinkState = 'none' | 'asked' | 'held';
+
+/** The connection from the page's process to the VPN process (VpnProcessLink), as numbers and fixed words. */
+export interface VpnProcessLinkReport {
+  state: VpnProcessLinkState;
+  /** How often in a row the system said no, or cut it again within a minute, in this session. */
+  refusals: number;
+  /** How often it was cut since the app was opened, by the system or with the end of the VPN process. */
+  losses: number;
+  /** The system's code for the latest refusal. 0: there was none. */
+  lastCode: number;
+}
+
+/** Whether the page should hold a long-running task: ask for one, keep what there is for a while, or give it back. */
+export type BackgroundKeepWish = 'hold' | 'linger' | 'release';
+export type BackgroundKeepState = 'idle' | 'asking' | 'held' | 'suspended' | 'removed' | 'cancelled' | 'refused';
+export type BackgroundKeepType = 'none' | 'computing' | 'transfer';
+
+/** The traffic of 「后台保活」 since the VPN process began this session (KeepTraffic). */
+export interface KeepTrafficReport {
+  runs: number;
+  /** Those of them that ended early, or came to nothing. */
+  failures: number;
+  bytes: number;
+  /** When the latest one ended. 0: there was none. */
+  lastAtMs: number;
+  /** The system's code for the latest one, -1 if the answers stopped, 0 if all of it passed. */
+  lastCode: number;
+}
+
+/** The long-running task of the page's process (BackgroundKeepService), as numbers and fixed words. Counts since it began. */
+export interface BackgroundKeepReport {
+  state: BackgroundKeepState;
+  type: BackgroundKeepType;
+  changedAtMs: number;
+  asks: number;
+  suspensions: number;
+  /** Ended by the user, who removed its notice. */
+  removals: number;
+  /** Ended by the system. */
+  cancellations: number;
+  /** The system's code for the latest refusal. 0: there was none. */
+  lastCode: number;
+  /** The system's number for why it was last suspended or ended. 0: it never was. */
+  lastReason: number;
+}
+
+/** What the settings page tells of 「后台保活」. */
+export interface BackgroundKeepView {
+  state: BackgroundKeepState;
+  type: BackgroundKeepType;
+  lastCode: number;
+  lastReason: number;
+  connected: boolean;
+  /** Without the task, because the user wants no notice of the system. */
+  quiet: boolean;
+  /** null: the VPN process has not said anything about it. */
+  traffic: KeepTrafficReport | null;
 }
 
 export interface ExtensionCoreMetrics {
@@ -260,6 +364,13 @@ export interface ExtensionCoreMetrics {
   heapSysBytes: number;
   processRssBytes?: number;
   processMemory?: ProcessMemorySnapshot;
+  /** The system's own figure for who goes first when memory runs short: the higher, the sooner. */
+  oomScoreAdj?: number;
+  /** Whether another process, usually the page's, is connected to the VPN process, and when that last changed. */
+  heldByClient?: boolean;
+  clientChangedAtMs?: number;
+  /** Absent before the first run. */
+  keepTraffic?: KeepTrafficReport;
   numGoroutine: number;
   numGc: number;
   numForcedGc?: number;
@@ -288,6 +399,8 @@ export interface ExtensionCoreMetrics {
   offlineDialAborts?: number;
   lastErrorCode?: string;
   memoryWarnings?: MemoryWarningRecord;
+  memoryRelief?: MemoryReliefSnapshot;
+  nodeFailover?: NodeFailoverReport;
   sampledAtMs: number;
 }
 
@@ -331,6 +444,13 @@ export interface RuntimePreferenceSnapshot {
   allowBackgroundRun: boolean;
   allowFreeOsMemoryOnDrop: boolean;
   uiVisible: boolean;
+  /**
+   * The nodes of this generation's document the user allows, by their names there and separated by commas; '' keeps the node
+   * in use whatever happens. Absent: all of them, or what the request says.
+   */
+  failoverNodes?: string;
+  /** 「后台保活」: the VPN process makes some traffic every half hour. Absent: nobody has said so. */
+  keepTraffic?: boolean;
 }
 
 export interface RuntimePreferencePatch {
@@ -342,6 +462,8 @@ export interface RuntimePreferencePatch {
   allowBackgroundRun?: boolean;
   allowFreeOsMemoryOnDrop?: boolean;
   uiVisible?: boolean;
+  failoverNodes?: string;
+  keepTraffic?: boolean;
 }
 
 export interface RuntimePreferenceWriteResult {

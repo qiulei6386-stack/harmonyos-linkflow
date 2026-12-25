@@ -68,6 +68,12 @@ export class VpnStateReconciler {
       typeof r.pausedRebuildOperationId === 'number' && r.pausedRebuildOperationId > 0;
   }
 
+  /** The VPN process is repairing its connection by itself, or waits for a network to do so. It has not given up. */
+  public static isRepairingItself(ext: ExtensionRuntimeSnapshot): boolean {
+    const stage: string = ext.recoverySummary?.episodeStage ?? '';
+    return stage === 'RECOVERY_SCHEDULED' || stage === 'RECOVERY_IN_FLIGHT' || stage === 'OFFLINE_PAUSED';
+  }
+
   /**
    * True while the SAME generation of the extension owns a bounded L3 TUN rebuild.
    * Accepts either the in-memory recovery summary mirrored into the snapshot or the persisted

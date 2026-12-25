@@ -1,4 +1,5 @@
 import linkflowNapi from 'liblinkflow_napi.so';
+import type { MemoryReliefSnapshot } from '../common/ProbeModels';
 import { Sanitizer } from '../common/Sanitizer';
 import type { CoreRuntimeMetricsSnapshot } from './TelemetryMetrics';
 import { TelemetryMetrics } from './TelemetryMetrics';
@@ -65,6 +66,11 @@ interface RawNapiStatus {
 
 interface NativeMetricsPayload extends CoreRuntimeMetricsSnapshot {
   ok?: boolean;
+}
+
+interface NativeStatusPayload {
+  sessionId: number;
+  memoryRelief?: MemoryReliefSnapshot;
 }
 
 export class NativeCoreAdapter {
@@ -221,6 +227,19 @@ export class NativeCoreAdapter {
     }
   }
 
+  /**
+   * What became of the memory warnings. Unlike getCoreMetrics() this scans no descriptors and no socket tables, so it
+   * can be asked while memory is short.
+   */
+  public static getMemoryRelief(sessionId: number): MemoryReliefSnapshot | null {
+    try {
+      const status: NativeStatusPayload = JSON.parse(linkflowNapi.getCoreStatus()) as NativeStatusPayload;
+      return status.sessionId === sessionId && status.memoryRelief !== undefined ? status.memoryRelief : null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
   public static updatePowerMode(powerMode: string): NativeCoreActionResult {
     try {
       const raw: string = linkflowNapi.updatePowerMode(powerMode);
@@ -252,6 +271,10 @@ export class NativeCoreAdapter {
       if (parsed.routingDecisions !== undefined) {
         parsed.routingDecisions = parsed.running && parsed.tunChannelAlive !== false
           ? TelemetryMetrics.normalizeRoutingDecisions(parsed.routingDecisions) : undefined;
+      }
+      if (parsed.nodeFailover !== undefined) {
+        parsed.nodeFailover = parsed.running && parsed.tunChannelAlive !== false
+          ? TelemetryMetrics.normalizeNodeFailover(parsed.nodeFailover) : undefined;
       }
       return parsed;
     } catch (_err) {

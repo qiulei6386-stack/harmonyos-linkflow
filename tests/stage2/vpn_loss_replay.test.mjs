@@ -29,15 +29,17 @@ const MODULES = [
   'common/ProbeBridge', 'common/RuntimeCommandQueue', 'core/NetworkEventCoalescer', 'core/ConnectionStateMachine',
   'core/ReconnectPolicy', 'core/RetryScheduler', 'core/GradedRecoveryExecutor', 'core/RebuildGateCoordinator',
   'core/ReattachVerificationCoordinator', 'core/ActiveScopeReceiptTracker', 'core/TelemetryMetrics', 'core/LocaleManager',
-  'core/HomeRuntimePresenter', 'core/VpnLossTracker', 'core/PowerDrivenRefreshScheduler', 'services/SystemProbeService', 'core/ConnectionController',
+  'core/HomeRuntimePresenter', 'core/VpnLossTracker', 'core/HomeConnectionUiPolicy', 'core/SystemEndReconnectPolicy', 'core/PowerDrivenRefreshScheduler', 'services/VpnProcessLink', 'services/SystemProbeService', 'core/ConnectionController',
   'vpn/LinkFlowVpnExtensionAbility'
 ].filter((name) => existsSync(path.join(ETS_ROOT, `${name}.ets`)));
 
 const INDEX = ets('pages/Index');
 const ENTRY = ets('entryability/EntryAbility');
 const PAGE_METHODS = ['clientShow', 'clientHide', 'refreshWithOsCheck', 'syncRuntimeAndRefreshUi', 'setHomeFeedback', 'clearHomeFeedback',
-  'ensureForegroundDisplayTimerState', 'startForegroundDisplayTimer', 'stopForegroundDisplayTimer'];
-const OPTIONAL_PAGE_METHODS = ['onSystemEventsReceived'];
+  'ensureForegroundDisplayTimerState', 'startForegroundDisplayTimer', 'stopForegroundDisplayTimer', 'handleToggleConnection', 'handleFeedbackAction',
+  'dispatchFeedbackActionKind'];
+const OPTIONAL_PAGE_METHODS = ['onSystemEventsReceived', 'lookAfterVpn', 'syncForVisibility', 'startChosenConnection',
+  'returnIfSystemEndedVpn', 'canReturnNow', 'returnAfterSystemEnd', 'startAgain'];
 
 const source = MODULES.map((name) => ets(name)
   .replace(/^import\s+(?:type\s+)?\{[^}]*\}\s+from\s+['"][^'"]+['"];?\s*$/gm, '')
@@ -57,7 +59,8 @@ const runtime = new Script(stripTypeScriptTypes(source, { mode: 'transform' }) +
       RetryScheduler, RebuildGateCoordinator, LinkFlowVpnExtensionAbility, SystemVpnActiveCheck, NetworkEventCoalescer,
       ReattachVerificationCoordinator, ActiveScopeReceiptTracker, TelemetryMetrics, LocaleManager, PowerDrivenRefreshScheduler, Page, Entry,
       createDefaultUiControlState, createDefaultExtensionSnapshot,
-      VpnLossTracker: typeof VpnLossTracker === 'undefined' ? null : VpnLossTracker })`, { filename: 'loss-replay.js' });
+      VpnLossTracker: typeof VpnLossTracker === 'undefined' ? null : VpnLossTracker,
+      SystemEndReconnectPolicy: typeof SystemEndReconnectPolicy === 'undefined' ? null : SystemEndReconnectPolicy })`, { filename: 'loss-replay.js' });
 
 const noop = () => {};
 const formatClock = new Script(stripTypeScriptTypes(`(class { ${/public static formatClock[\s\S]*?\n  }\n/.exec(ets('core/NodeFailoverPolicy'))[0]} })`, { mode: 'transform' }))
@@ -126,7 +129,7 @@ function fixture({ established = THIRD.established, autoReconnect = true, locale
       invalidateSnapshotKey() {}
       setFlushIntervalMs() {}
     },
-    ProfileConfigManager: { validateMtuAlignment: () => ({ valid: true }), isProfileConfigured: () => true,
+    ProfileConfigManager: { createDefaultDnsPolicy: () => ({}), validateMtuAlignment: () => ({ valid: true }), isProfileConfigured: () => true,
       buildSingBoxConfig: () => ({ valid: true, configJson: '{}' }) },
     NativeCoreAdapter: { stopCore: () => ({ ok: true }), getCoreMetrics: () => null, setCoreExitListener: () => true }
   });
@@ -192,6 +195,9 @@ function fixture({ established = THIRD.established, autoReconnect = true, locale
     if (app.VpnLossTracker !== null) {
       ctrl.vpnLoss = new app.VpnLossTracker();
     }
+    if (app.SystemEndReconnectPolicy !== null) {
+      ctrl.systemEnd = new app.SystemEndReconnectPolicy(); // these sessions name no range, so nothing of them comes back by itself
+    }
     ctrl.reconnectPolicy.setAutoReconnectEnabled(autoReconnect);
     if (connectedSince > 0) {
       const gen = stateMachine.beginConnecting(disk.requestId, 'start', connectedSince);
@@ -214,8 +220,9 @@ function fixture({ established = THIRD.established, autoReconnect = true, locale
       isScreenActiveUi: true, appliedSplitSnapshot: null, appliedSplitResolution: null, activeRulePackContext: null,
       splitResolution: { candidateScopeFingerprint: '' }, splitStore: null, lastPresetSyncKey: '', lastFailoverBlueprint: null,
       pendingRestoreReconnectNotice: '', homeFeedbackMessage: '', homeFeedbackIsError: false, homeFeedbackActionLabel: '',
-      homeFeedbackActionKind: '', homeFeedbackSecondaryActionLabel: '', homeFeedbackSecondaryActionKind: '', shownVpnLossKey: '',
-      isVerifyingConnection: false, isBusy: false, isStoppingBusy: false, connState: 'DISCONNECTED',
+      homeFeedbackActionKind: '', homeFeedbackSecondaryActionLabel: '', homeFeedbackSecondaryActionKind: '', shownVpnLossKey: '', shownVpnReturnKey: '',
+      isVerifyingConnection: false, isBusy: false, isStoppingBusy: false, connState: 'DISCONNECTED', activeSwitchExec: null,
+      settingsSnap: { allowBackgroundRun: true },
       fgRefreshScheduler: new app.PowerDrivenRefreshScheduler(), autoRefreshCoordinator: { cancelAll: noop }, trafficStore: null, lastPowerSnap: null, isRefreshingAppDiscovery: false,
       quickSurfaceService: { invalidateFormCache: noop }, getLocalizedBundle: () => app.LocaleManager.getBundle(locale),
       getResolvedLocale: () => locale
@@ -223,7 +230,7 @@ function fixture({ established = THIRD.established, autoReconnect = true, locale
     for (const name of ['refreshDeviceAppDiscovery', 'refreshSplitView', 'refreshQuickSurfaceCapabilities', 'consumePendingNotificationAction',
       'checkDueSubscriptionsInForeground', 'cancelActiveBatchLatencyTest',
       'cancelActiveSmartNodeSelection', 'cancelAnyInFlightSwitch', 'evaluateNodeFailover', 'recordNodeQualityFromEvidence',
-      'refreshIpv6TunnelText', 'refreshPlainSplitPresentations', 'refreshManualPresetPickerState', 'updateQuickSurfaceStatusText',
+      'refreshIpv6TunnelText', 'showBackgroundKeep', 'refreshPlainSplitPresentations', 'refreshManualPresetPickerState', 'updateQuickSurfaceStatusText',
       'captureFailoverBlueprintIfVerified', 'refreshTrafficStatsView',
       'syncBackgroundQuickSurfaceFromController']) {
       if (page[name] === undefined) {
@@ -291,6 +298,49 @@ async function third(options) {
   await f.advanceTo(THIRD.opened);
   assert.equal(f.starts.length, 0);
   return f;
+}
+
+// The fourth recorded loss, the evening of the same day. The phone lit up twice behind the lock screen before the end, the
+// last snapshot is 2.7 s older than it, and the system told about it 968.909 s later, after LinkFlow had been opened.
+const FOURTH = { established: at('18:30:19'), locked: at('18:33:10'), snapshot: at('19:30:34'), killed: at('19:30:37'), opened: at('19:46:40'), told: at('19:46:46') };
+
+async function fourth(options) {
+  const f = fixture({ established: FOURTH.established, ...options });
+  await f.advanceTo(FOURTH.locked);
+  f.hide();
+  await f.advanceTo(FOURTH.snapshot);
+  f.snapshotAt(FOURTH.snapshot, { coreMetrics: { ...SAMPLE, openFdCount: 49, processRssBytes: 96173129, sampledAtMs: FOURTH.snapshot,
+    memoryWarnings: { count: 1, criticalCount: 0, acceptedCount: 1, lastAtMs: at('19:29:45'), lastCritical: false, lastOutcome: 'accepted', releasesBefore: 2 } } });
+  await f.advanceTo(FOURTH.killed);
+  f.os.vpn = 'NO_VPN';
+  await f.advanceTo(FOURTH.opened);
+  assert.equal(f.bridge.loadExtensionSnapshot().connectionStateMirror, 'CONNECTED', 'all that is left says connected');
+  assert.deepEqual(f.starts, []);
+  return f;
+}
+
+// What handleToggleConnection asks for before it starts a session, and a controller that writes the start down.
+function connectable(f) {
+  const { page, ctrl } = f.process;
+  const calls = { started: 0, stopped: 0 };
+  Object.assign(page, {
+    settingsSnap: { mtu: 1400, lowPowerModeEnabled: true, autoReconnectOnNetworkSwitch: true, allowBackgroundRun: true, smartFastestAutoOnManualConnect: false },
+    failoverSettings: { pinned: false }, isReattachTimedOut: false, nodeFailoverPolicy: { onUserStarted: noop, onUserStopped: noop },
+    profileStore: { resolveSelectedProfileForConnect: () => ({ ok: true, profile: { profileId: 'synthetic' } }) },
+    splitStore: { resolveEffectiveSplitConfig: () => ({ valid: true }), captureEditableSnapshot: () => ({}) },
+    cancelActiveFailoverSwitch: noop, hasActiveClashRoutingGroup: () => false, resolveActiveClashGroupPlanForConnect: () => null,
+    resolveExtraOutboundsForSplit: () => ({ ok: true, entries: [] }), buildCurrentRulePackContext: () => null, refreshProfilesView: noop
+  });
+  f.svc.getSelfBundleName = () => BUNDLE;
+  ctrl.clearAuthorizedProfileDraft = noop;
+  ctrl.startFormalClientSession = async () => {
+    calls.started++;
+    ctrl.stateMachine.beginConnecting(`client_tap_${calls.started}`, 'start', f.now());
+    await drain();
+    return ctrl.stateMachine.getSnapshot();
+  };
+  ctrl.stopSession = async () => { calls.stopped++; };
+  return calls;
 }
 
 const BLAMES_MEMORY = /内存|記憶體|memory/i;
@@ -381,6 +431,64 @@ describe('third recorded loss: the page process lives, the VPN process is gone',
     assert.ok(f.card().text.includes('11:49'));
     assert.equal(f.starts.length, 0);
   });
+});
+
+describe('fourth recorded loss: lit up twice, killed 2.8 s later, told a quarter of an hour late', () => {
+  test('the old CONNECTED snapshot is never shown as a connection, with and without the notice, warm and cold', async () => {
+    for (const cold of [false, true]) {
+      for (const noticeFirst of [false, true]) {
+        const f = await fourth();
+        if (noticeFirst) await f.deliver(killed(FOURTH.killed));
+        if (cold) {
+          f.launch();
+          f.process.ctrl.reattachFromRuntimeIfActive();
+          assert.notEqual(f.state(), 'CONNECTED');
+        }
+        await f.open();
+        assert.equal(f.state(), 'DISCONNECTED');
+        await f.advanceTo(FOURTH.told);
+        await f.deliver(killed(FOURTH.killed));
+        assert.ok(f.card().text.includes('19:30'), f.card().text);
+        assert.match(f.card().text, BLAMES_MEMORY);
+        await f.advanceTo(FOURTH.told + 3_600_000);
+        assert.deepEqual(f.starts, [], 'nobody but the user starts it again');
+        assert.equal(f.telemetry().serviceReclaimCount, 1);
+      }
+    }
+  });
+
+  const keys = { 'the main key': (p) => p.handleToggleConnection(), 'the separate reconnect button': (p) => p.handleFeedbackAction() };
+  for (const [name, press] of Object.entries(keys)) {
+    test(`${name}: one tap starts one session, a hasty second tap starts no other`, async () => {
+      for (const told of [false, true]) {
+        const f = await fourth();
+        await f.open();
+        if (told) await f.deliver(killed(FOURTH.killed));
+        assert.equal(f.card().action, 'retry_connect');
+        const calls = connectable(f);
+        press(f.process.page);
+        press(f.process.page);
+        for (let i = 0; i < 20; i++) await drain();
+        assert.deepEqual(calls, { started: 1, stopped: 0 });
+        assert.equal(f.state(), 'CONNECTING');
+        assert.equal(f.card().text, '', 'the old loss leaves the screen');
+      }
+    });
+
+    test(`${name}, and only then the old notice: the new session is left alone`, async () => {
+      const f = await fourth();
+      await f.open();
+      const calls = connectable(f);
+      press(f.process.page);
+      for (let i = 0; i < 20; i++) await drain();
+      await f.advanceTo(FOURTH.told);
+      await f.deliver(killed(FOURTH.killed));
+      await f.deliver(killed(FOURTH.killed));
+      assert.deepEqual(calls, { started: 1, stopped: 0 });
+      assert.equal(f.state(), 'CONNECTING');
+      assert.deepEqual([f.starts, f.log], [[], []]);
+    });
+  }
 });
 
 describe('several process ends in one observation window', () => {
@@ -709,7 +817,10 @@ describe('the extension was ended in an orderly way, and not by this app', () =>
     await settle();
     await f.advanceTo(at('11:00:30'));
     await f.deliver(killed(at('11:00:05')));
+    // The system can mark the process a moment before its own last write.
+    await f.deliver(killed(at('11:00:00') - 400));
     assert.doesNotMatch(f.card().text, BLAMES_MEMORY);
+    assert.equal(f.telemetry().lastVpnLoss.cause, 'ended_outside');
     assert.equal(f.telemetry().serviceReclaimCount, 0);
   });
 
@@ -744,6 +855,16 @@ describe('what is shown and what is kept', () => {
       assert.ok(unknown.includes(action) && known.includes(action), `${known} / ${action}`);
       assert.ok(known.length <= 140 && unknown.length <= 140);
     }
+  });
+
+  test('two checks notice the same loss: it is counted once and keeps its first time', async () => {
+    const f = await third();
+    await f.open();
+    const first = f.telemetry().lastVpnLoss.noticedAtMs;
+    await f.advanceTo(f.now() + 60_000);
+    f.process.ctrl.recordVpnLoss('START', f.now());
+    assert.equal(f.telemetry().unplannedDisconnectCount, 1);
+    assert.equal(f.telemetry().lastVpnLoss.noticedAtMs, first);
   });
 
   test('a message shown later is not pushed aside by the same loss again', async () => {

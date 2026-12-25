@@ -166,6 +166,7 @@ export class EventLogBuffer {
           em.numGc,
           em.numForcedGc ?? 0,
           em.forcedFreeOsCount ?? 0,
+          em.memoryRelief !== undefined ? `${em.memoryRelief.requests}:${em.memoryRelief.lastResult}` : '',
           em.baseMemLimitMb ?? em.memLimitMb,
           em.memLimitMb,
           em.effectiveGoGc ?? 50,

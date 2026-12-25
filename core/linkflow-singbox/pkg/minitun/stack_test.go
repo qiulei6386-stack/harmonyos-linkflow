@@ -211,12 +211,8 @@ func TestTCP(t *testing.T) {
 	}
 }
 
-func TestRefuseTCPDNSAndClosePendingHandshake(t *testing.T) {
+func TestClosePendingHandshake(t *testing.T) {
 	s, out := fixture(t, nil, nil)
-	inject(t, s, segment(53, 10, 0, header.TCPFlagSyn, ""))
-	if !header.TCP(receive(t, out)[20:]).Flags().Contains(header.TCPFlagRst) {
-		t.Fatal("TCP 53 not reset")
-	}
 	inject(t, s, segment(80, 10, 0, header.TCPFlagSyn, ""))
 	receive(t, out)
 	closeDone := make(chan struct{})
@@ -273,8 +269,8 @@ func TestClosePendingDNS(t *testing.T) {
 		})
 	}
 	group.Wait()
-	if s.active != 0 {
-		t.Fatal("flows remain after Close")
+	if s.lookups != 0 {
+		t.Fatal("lookups remain after Close")
 	}
 }
 
@@ -285,20 +281,20 @@ func TestFlowLimitAndPendingDialShutdown(t *testing.T) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}, nil)
-	for i := 0; i < flowLimit+2; i++ {
+	for i := 0; i < datagramLimit+2; i++ {
 		inject(t, s, datagram(false, uint16(20000+i), []byte{1}))
 	}
 	s.admission.Lock()
-	count := s.active
+	count := s.flows
 	s.admission.Unlock()
-	if count != flowLimit {
-		t.Fatalf("expected %d active flows, got %d", flowLimit, count)
+	if count != datagramLimit {
+		t.Fatalf("expected %d active flows, got %d", datagramLimit, count)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if s.active != 0 || dials.Load() > flowLimit {
-		t.Errorf("active %d, dials %d", s.active, dials.Load())
+	if s.flows != 0 || dials.Load() > datagramLimit {
+		t.Errorf("active %d, dials %d", s.flows, dials.Load())
 	}
 }
 

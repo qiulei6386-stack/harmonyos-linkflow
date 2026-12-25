@@ -34,6 +34,7 @@ func singBoxContext(ctx context.Context) context.Context {
 	group.RegisterURLTest(out)
 	registerTCPOutbounds(out) // Trojan, VLESS, VMess, Shadowsocks and AnyTLS
 	registerQUICOutbounds(out)
+	registerFailover(out) // this project's own
 
 	resolvers := dns.NewTransportRegistry()
 	registerDirectResolver(resolvers) // UDP

@@ -19,6 +19,8 @@ import (
 	"github.com/sagernet/sing-box/protocol/tun"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/service"
+
+	"linkflow.local/mini-box/directdns"
 )
 
 // addressNames remembers for which name an address was resolved through a node, and which name the site shows in its
@@ -35,6 +37,8 @@ type addressNames struct {
 	names      map[netip.Addr]heldName
 	fronts     map[string]heldName
 	generation uint64
+
+	sites directdns.Sites // on no list, and domestic; has its own lock
 }
 
 type heldName struct {

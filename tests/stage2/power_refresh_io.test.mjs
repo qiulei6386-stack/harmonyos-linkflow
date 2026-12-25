@@ -40,7 +40,8 @@ function session() {
         return {sessionId:2,running:true,tunChannelAlive:io.reads !== io.deadAt,tunRxBytes:0,tunTxBytes:0,
           activeConnections:0,effectivePowerMode:mode};
       },
-      updatePowerMode(command){mode=command.split(':')[0];return {ok:true};}
+      // A sleeping core keeps such a command for the first traffic. There is none here.
+      updatePowerMode(command){if(command.endsWith(':wait')) return {ok:mode==='screen_off'};mode=command.split(':')[0];return {ok:true};}
     }
   });
   for (const [name,js] of modules) {
@@ -100,7 +101,7 @@ test('transient native failure still produces a fresh revision, failed writes ge
   assert.equal(s.io.writes,3);
 });
 
-test('screen-query failure after locking cannot promote idle mode, and screen-on restores power profile', () => {
+test('screen-query failure after locking cannot promote idle mode, and screen-on restores the power profile once somebody is there', () => {
   const s=session();
   s.ext.reevaluateExtensionPowerPolicy('sys_event:OFF');
   assert.equal(s.snapshot().coreMetrics.effectivePowerMode,'screen_off');
@@ -108,6 +109,9 @@ test('screen-query failure after locking cannot promote idle mode, and screen-on
   s.ext.reevaluateExtensionPowerPolicy('thermal_cb:0');
   assert.equal(s.snapshot().coreMetrics.effectivePowerMode,'screen_off');
   s.ext.reevaluateExtensionPowerPolicy('sys_event:ON');
+  assert.equal(s.snapshot().coreMetrics.effectivePowerMode,'screen_off', 'a lit lock screen wakes nothing');
+  s.ext.uiVisibleHint=true;
+  s.ext.reevaluateExtensionPowerPolicy('ui_foreground_resume');
   assert.equal(s.snapshot().coreMetrics.effectivePowerMode,'power_save');
 });
 

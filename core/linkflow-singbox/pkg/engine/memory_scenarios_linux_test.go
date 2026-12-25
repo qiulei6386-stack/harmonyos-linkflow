@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"runtime/debug"
 	"runtime/metrics"
 	"runtime/pprof"
+	"runtime/trace"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +30,7 @@ import (
 
 	"github.com/sagernet/sing-box/common/certificate"
 	"github.com/sagernet/sing-box/option"
+	M "github.com/sagernet/sing/common/metadata"
 
 	minibox "linkflow.local/mini-box"
 )
@@ -48,8 +51,11 @@ func TestMemoryScenarios(t *testing.T) {
 	}
 	for _, core := range []string{"sing-box", "mini-box"} {
 		t.Run(core, func(t *testing.T) {
-			t.Run("day", func(t *testing.T) { openMemoryCore(t, core).day() })
-			t.Run("lock", func(t *testing.T) { openMemoryCore(t, core).lock() })
+			t.Run("day", func(t *testing.T) { openMemoryCore(t, core, nil).day() })
+			t.Run("lock", func(t *testing.T) { openMemoryCore(t, core, nil).lock() })
+			for _, then := range []string{"dark", "lit", "browser", "opened"} {
+				t.Run("night-"+then, func(t *testing.T) { openMemoryCore(t, core, nil).night(then) })
+			}
 		})
 	}
 }
@@ -63,12 +69,21 @@ type memoryCore struct {
 	broken atomic.Bool
 }
 
-func openMemoryCore(t *testing.T, core string) *memoryCore {
+// openMemoryCore starts the process of a core. sites has what the node reaches besides the resolver and the echo.
+func openMemoryCore(t *testing.T, core string, sites map[string]func(net.Conn)) *memoryCore {
 	kind := tcpKinds()[0] // trojan
 	n := &tcpNode{sleepNode: newSleepNode(t)}
+	resolver := n.service.other
+	n.service.other = func(c net.Conn, to M.Socksaddr) {
+		if site := sites[to.String()]; site != nil {
+			site(c)
+			return
+		}
+		resolver(c, to)
+	}
 	n.listen(t, kind.serve(t, n))
 	dir := t.TempDir()
-	document := n.documentOf(t, kind.document, kind.kind, n.port, kind.change)
+	document := n.documentOf(t, kind.document, kind.kind, n.port, func(o map[string]any) { o["server"] = "198.18.0.1" })
 	if core == "mini-box" {
 		document = fmt.Sprintf(`{"linkflow_core":"mini-box","protocol":"trojan","policy":"global_proxy","server":"198.18.0.1","server_port":%d,"server_name":"tls.example.test","password":"synthetic password","dns_ip":"8.8.8.8","local_dns_ip":"192.0.2.3","bypass_private":true,"inbounds":[{"type":"tun","mtu":1400,"address":["10.88.0.2/24"]}]}`, n.port)
 	}
@@ -103,7 +118,7 @@ func openMemoryCore(t *testing.T, core string) *memoryCore {
 		return ""
 	}
 	tell("ready")
-	// mini-box takes no loopback address for a node.
+	// mini-box takes no loopback address for a node, and both are to have the same way there.
 	door, err := net.Listen("tcp4", fmt.Sprintf("198.18.0.1:%d", n.port))
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +160,7 @@ func (m *memoryCore) show(when string) {
 		m.Fatal("the traffic does not work: nothing to measure")
 	}
 	fds, _ := os.ReadDir(m.proc + "fd")
-	m.Logf("%-9s %-32s rss %5.1f anon %5.1f peak %5.1f MiB  fd %3d  %s", m.name, when, m.field("VmRSS"), m.field("RssAnon"), m.field("VmHWM"), len(fds), m.tell("go"))
+	m.Logf("%-9s %-32s rss %5.1f anon %5.1f file %5.1f peak %5.1f MiB  fd %3d  %s", m.name, when, m.field("VmRSS"), m.field("RssAnon"), m.field("RssFile"), m.field("VmHWM"), len(fds), m.tell("go"))
 }
 
 func (m *memoryCore) open() net.Conn {
@@ -261,6 +276,81 @@ func (m *memoryCore) lock() {
 	}
 }
 
+// night: a phone that was used, locked and left alone, with six connections that say little. Then it stays dark, or its
+// screen lights up twice for some seconds as on the evening of 2026-12-23, or somebody browses, or opens LinkFlow. The
+// commands are those of the extension. LINKFLOW_MEMORY_OLD=1: as they were before it could let the core sleep on.
+func (m *memoryCore) night(then string) {
+	const saving = "edge power_save 2"
+	lit := "edge power_save:wait 1"
+	if os.Getenv("LINKFLOW_MEMORY_OLD") != "" {
+		lit = saving
+	}
+	m.tell("start")
+	m.tell("mode power_save")
+	conns := m.six(8 << 20)
+	m.tell("later 171s")
+	m.tell("edge screen_off 2")
+	quiet := func(d time.Duration) {
+		for ; d > 0; d -= 10 * time.Second {
+			m.all(conns, 60)
+			time.Sleep(min(d, 10*time.Second))
+		}
+	}
+	settle, _ := strconv.Atoi(os.Getenv("LINKFLOW_MEMORY"))
+	quiet(time.Duration(settle) * time.Second)
+	m.show("locked for long")
+	m.Logf("%-9s Go's memory in KiB: %s", m.name, m.tell("classes"))
+	if err := os.WriteFile(m.proc+"clear_refs", []byte("5"), 0); err != nil { // forget the peak
+		m.Fatal(err)
+	}
+	m.tell("later 61s")
+	switch then {
+	case "dark":
+		quiet(50 * time.Second)
+	case "lit":
+		m.tell("warning")
+		quiet(637 * time.Millisecond)
+		m.tell(lit)
+		quiet(28 * time.Second)
+		m.show("lit, nobody there")
+		m.tell("edge screen_off 1")
+		quiet(20 * time.Second)
+		m.tell(lit)
+		quiet(3 * time.Second)
+	case "browser":
+		m.tell(lit)
+		began := time.Now()
+		m.short()
+		first := time.Since(began)
+		began = time.Now()
+		m.short()
+		m.Logf("%-9s first request after the wake %v, the next %v", m.name, first.Round(100*time.Microsecond), time.Since(began).Round(100*time.Microsecond))
+		for range 3 {
+			page := m.six(1 << 20)
+			for range 10 {
+				m.short()
+			}
+			for _, c := range page {
+				c.Close()
+			}
+			quiet(8 * time.Second)
+		}
+		m.show("lit, three pages")
+		m.tell("edge screen_off_active 2")
+		quiet(25 * time.Second)
+	case "opened":
+		m.tell(saving)
+		for range 5 {
+			quiet(6 * time.Second)
+			m.tell("edge - 1")
+		}
+		m.show("LinkFlow on the screen")
+		m.tell("edge screen_off 2")
+		quiet(20 * time.Second)
+	}
+	m.show("then: " + then)
+}
+
 // TestMemoryCoreProcess is the other process of TestMemoryScenarios.
 func TestMemoryCoreProcess(t *testing.T) {
 	dir := os.Getenv("LINKFLOW_MEMORY_DIR")
@@ -270,6 +360,11 @@ func TestMemoryCoreProcess(t *testing.T) {
 	miniTestProtector(t, func(int) int32 { return 0 })
 	fd, ip := realTun(t)
 	ip("link", "set", "lo", "up")
+	// Else Linux looks for IPv6 routers for a while, and each of its packets wakes the core once more.
+	if err := os.WriteFile("/proc/sys/net/ipv6/conf/lf-test0/disable_ipv6", []byte("1"), 0); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	ip("link", "set", "lf-test0", "mtu", "1400")
 	ip("addr", "replace", "198.18.0.1/32", "dev", "lo")
 	ip("route", "replace", "198.51.100.0/24", "dev", "lf-test0")
 	ip("route", "replace", "203.0.113.0/24", "dev", "lf-test0")
@@ -299,8 +394,6 @@ func TestMemoryCoreProcess(t *testing.T) {
 	}
 	c := NewController(backend)
 	defer c.Stop()
-	var ahead time.Duration
-	c.nowFn = func() time.Time { return time.Now().Add(ahead) }
 	fail := func(what string, r ActionResult) string {
 		if r.OK {
 			return "ok"
@@ -321,13 +414,23 @@ func TestMemoryCoreProcess(t *testing.T) {
 			answer = fail(verb, c.Stop())
 		case "mode":
 			answer = fail(verb, c.UpdatePowerMode(rest))
+		case "edge": // a mode, and so many samples of the extension with it
+			mode, samples, _ := strings.Cut(rest, " ")
+			n, _ := strconv.Atoi(samples)
+			c.Metrics()
+			if mode != "-" {
+				answer = fail(verb, c.UpdatePowerMode(mode))
+			}
+			for ; n > 1; n-- {
+				c.Metrics()
+			}
 		case "network":
 			i, _ := strconv.Atoi(rest)
 			answer = fail(verb, c.NotifyNetworkChange([]string{"CELLULAR", "WIFI"}[i%2], 100+i, true))
 		case "later":
 			d, _ := time.ParseDuration(rest)
-			c.mu.Lock()
-			ahead += d
+			c.mu.Lock() // not the clock: the packet meter has its own, and a release must not look newer than the traffic after it
+			c.lastFreeOsTime = c.lastFreeOsTime.Add(-d)
 			c.mu.Unlock()
 		case "warning":
 			c.RequestMemoryRelief(c.sessionID)
@@ -336,6 +439,30 @@ func TestMemoryCoreProcess(t *testing.T) {
 				busy = c.pressureWorker
 				c.mu.Unlock()
 			}
+		case "cpu": // that this process has used, in microseconds
+			var used syscall.Rusage
+			if err := syscall.Getrusage(syscall.RUSAGE_SELF, &used); err != nil {
+				t.Fatal(err)
+			}
+			answer = strconv.FormatInt((used.Utime.Nano()+used.Stime.Nano())/1000, 10)
+		case "profile": // its CPU from here on, until it is told without a name
+			if pprof.StopCPUProfile(); rest != "" {
+				f, err := os.Create(rest)
+				if err != nil || pprof.StartCPUProfile(f) != nil {
+					t.Fatal(err)
+				}
+			}
+		case "trace": // what it does from here on, until it is told without a name; for go tool trace
+			if trace.Stop(); rest != "" {
+				f, err := os.Create(rest)
+				if err != nil || trace.Start(f) != nil {
+					t.Fatal(err)
+				}
+			}
+		case "collections": // so far, and the heap may grow by so many percent before the next one
+			s := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}, {Name: "/gc/gogc:percent"}}
+			metrics.Read(s)
+			answer = fmt.Sprint(s[0].Value.Uint64(), s[1].Value.Uint64())
 		case "collect":
 			runtime.GC()
 		case "heap": // what the last collection left, for go tool pprof
@@ -345,13 +472,29 @@ func TestMemoryCoreProcess(t *testing.T) {
 			}
 			_ = pprof.Lookup("heap").WriteTo(f, 0)
 			_ = f.Close()
+		case "classes": // all that Go has from the system, by use
+			var out []string
+			for _, d := range metrics.All() {
+				if name, ok := strings.CutPrefix(d.Name, "/memory/classes/"); ok {
+					s := []metrics.Sample{{Name: d.Name}}
+					metrics.Read(s)
+					out = append(out, fmt.Sprintf("%s %d", strings.TrimSuffix(name, ":bytes"), s[0].Value.Uint64()>>10))
+				}
+			}
+			answer = strings.Join(out, ", ")
 		case "go":
 			s := []metrics.Sample{{Name: "/memory/classes/heap/free:bytes"}, {Name: "/memory/classes/heap/objects:bytes"},
-				{Name: "/memory/classes/heap/unused:bytes"}, {Name: "/memory/classes/heap/stacks:bytes"}, {Name: "/gc/cycles/total:gc-cycles"}, {Name: "/gc/heap/live:bytes"}}
+				{Name: "/memory/classes/heap/unused:bytes"}, {Name: "/memory/classes/heap/stacks:bytes"}, {Name: "/gc/cycles/total:gc-cycles"}, {Name: "/gc/heap/live:bytes"},
+				{Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"}}
 			metrics.Read(s)
 			mib := func(i int) float64 { return float64(s[i].Value.Uint64()) / (1 << 20) }
-			answer = fmt.Sprintf("free %4.1f objects %4.1f (live %4.1f) gaps %4.1f stacks %3.1f MiB  gc %3d released %d put off %d  goroutines %3d  %s",
-				mib(0), mib(1), mib(5), mib(2), mib(3), s[4].Value.Uint64(), c.forcedFreeOsCount, c.freeOsDebouncedCount, runtime.NumGoroutine(), c.powerMode)
+			var said struct {
+				MemoryRelief json.RawMessage `json:"memoryRelief"`
+			}
+			raw, _ := json.Marshal(c.Status())
+			_ = json.Unmarshal(raw, &said)
+			answer = fmt.Sprintf("Go %4.1f free %4.1f objects %4.1f (live %4.1f) gaps %4.1f stacks %3.1f MiB  gc %3d released %d put off %d  goroutines %3d  %s %s",
+				mib(6)-mib(7), mib(0), mib(1), mib(5), mib(2), mib(3), s[4].Value.Uint64(), c.forcedFreeOsCount, c.freeOsDebouncedCount, runtime.NumGoroutine(), c.powerMode, said.MemoryRelief)
 		}
 		fmt.Println("@ " + answer)
 	}

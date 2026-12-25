@@ -15,6 +15,10 @@ export interface SettingsToggleWriteResult {
 export interface AppSettingsDocument {
   schemaVersion: number;
   allowBackgroundRun: boolean;
+  /** Holds a long-running task of the system while connected (BackgroundKeepService). */
+  backgroundKeepEnabled?: boolean;
+  /** Without that task, because the system shows a notice as long as there is one. */
+  backgroundKeepQuiet?: boolean;
   lowPowerModeEnabled: boolean;
   autoReconnectOnNetworkSwitch: boolean;
   allowFreeOsMemoryOnDrop: boolean;
@@ -44,6 +48,8 @@ export class AppSettingsStore {
     return {
       schemaVersion: 2,
       allowBackgroundRun: true,
+      backgroundKeepEnabled: true,
+      backgroundKeepQuiet: false,
       lowPowerModeEnabled: true,
       autoReconnectOnNetworkSwitch: true,
       allowFreeOsMemoryOnDrop: true,
@@ -108,6 +114,8 @@ export class AppSettingsStore {
       this.state = {
         schemaVersion: 2,
         allowBackgroundRun: typeof parsed.allowBackgroundRun === 'boolean' ? parsed.allowBackgroundRun : defaults.allowBackgroundRun,
+        backgroundKeepEnabled: parsed.backgroundKeepEnabled !== false,
+        backgroundKeepQuiet: parsed.backgroundKeepQuiet === true,
         lowPowerModeEnabled: typeof parsed.lowPowerModeEnabled === 'boolean' ? parsed.lowPowerModeEnabled : defaults.lowPowerModeEnabled,
         autoReconnectOnNetworkSwitch: typeof parsed.autoReconnectOnNetworkSwitch === 'boolean'
           ? parsed.autoReconnectOnNetworkSwitch
@@ -134,6 +142,8 @@ export class AppSettingsStore {
     return {
       schemaVersion: this.state.schemaVersion,
       allowBackgroundRun: this.state.allowBackgroundRun,
+      backgroundKeepEnabled: this.state.backgroundKeepEnabled !== false,
+      backgroundKeepQuiet: this.state.backgroundKeepQuiet === true,
       lowPowerModeEnabled: this.state.lowPowerModeEnabled,
       autoReconnectOnNetworkSwitch: this.state.autoReconnectOnNetworkSwitch,
       allowFreeOsMemoryOnDrop: this.state.allowFreeOsMemoryOnDrop,
@@ -150,6 +160,18 @@ export class AppSettingsStore {
 
   public setAllowBackgroundRun(enabled: boolean): AppSettingsDocument {
     this.state.allowBackgroundRun = enabled;
+    this.persist();
+    return this.getSnapshot();
+  }
+
+  public setBackgroundKeepEnabled(enabled: boolean): AppSettingsDocument {
+    this.state.backgroundKeepEnabled = enabled;
+    this.persist();
+    return this.getSnapshot();
+  }
+
+  public setBackgroundKeepQuiet(quiet: boolean): AppSettingsDocument {
+    this.state.backgroundKeepQuiet = quiet;
     this.persist();
     return this.getSnapshot();
   }
@@ -276,8 +298,10 @@ export class AppSettingsStore {
       smartFastestAutoOnManualConnect: typeof doc.smartFastestAutoOnManualConnect === 'boolean'
         ? doc.smartFastestAutoOnManualConnect
         : (prev.smartFastestAutoOnManualConnect === true),
-      // Engine choice is local and must never be enabled by importing a backup.
+      // What the core is, and whether the system shows a task of LinkFlow, is chosen on this phone and not by a backup.
       useMiniBox: prev.useMiniBox === true,
+      backgroundKeepEnabled: prev.backgroundKeepEnabled !== false,
+      backgroundKeepQuiet: prev.backgroundKeepQuiet === true,
       ipv6DualStackEnabled: typeof doc.ipv6DualStackEnabled === 'boolean'
         ? doc.ipv6DualStackEnabled
         : (prev.ipv6DualStackEnabled === true),

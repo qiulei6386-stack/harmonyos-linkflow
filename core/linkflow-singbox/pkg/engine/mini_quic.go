@@ -166,6 +166,27 @@ type miniQUICOutbound struct {
 	sessions map[*miniQUICSession]struct{} // current and retired
 	heard    int64                         // when the node last answered on a new connection
 	linger   *time.Timer
+	refused  func(began time.Time) // these two are the failover's, see nodePlace
+	instead  func(context.Context) error
+}
+
+func (o *miniQUICOutbound) onRefusal(refused func(began time.Time)) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.refused = refused
+}
+
+func (o *miniQUICOutbound) leave(instead func(context.Context) error) {
+	o.mu.Lock()
+	o.instead = instead
+	o.mu.Unlock()
+	o.answered()
+}
+
+func (o *miniQUICOutbound) resume() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.instead = nil
 }
 
 func newMiniQUICSessions(server miniServer, dial miniVLESSDialFunc,
@@ -235,7 +256,8 @@ func (o *miniQUICOutbound) giveUp(s *miniQUICSession) {
 	o.retire(s)
 }
 
-// answered: the node answered on a new connection. The old ones have to show again that they live.
+// answered: the node answered on a new connection, or another one that has its place. The old ones have to show again that
+// they live.
 func (o *miniQUICOutbound) answered() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -265,11 +287,23 @@ func (o *miniQUICOutbound) unanswered(s *miniQUICSession) {
 		return
 	}
 	s.path.settle() // the whole network may be away: its next packet asks again
+	refused, instead := o.refused, o.instead
 	o.mu.Unlock()
-	if waiting {
+	switch {
+	case !waiting:
+	case instead != nil:
+		ctx, cancel := context.WithTimeout(context.Background(), failoverCheck)
+		defer cancel()
+		if instead(ctx) == nil {
+			o.answered()
+		}
+	default:
 		// A UDP flow opens the connection to the node, and nothing is sent on it.
+		began := time.Now()
 		if c, err := o.connect(context.Background(), "udp", o.server.String()); err == nil {
 			_ = c.Close()
+		} else if refused != nil {
+			refused(began)
 		}
 	}
 }
@@ -410,7 +444,7 @@ func (o *miniQUICOutbound) flow(ctx context.Context, s *miniQUICSession, network
 			}
 		}
 		// The request goes out with the first bytes; neither protocol can pass on a half-close by itself.
-		return &miniTailStream{miniVLESSStream: &miniVLESSStream{Conn: newMiniEarlyStream(f, nil), raw: f}}, nil
+		return &miniTailStream{miniVLESSStream: &miniVLESSStream{Conn: newMiniEarlyStream(f, f), raw: f}}, nil
 	}
 	packets, err := s.client.packets(ctx)
 	if err != nil {

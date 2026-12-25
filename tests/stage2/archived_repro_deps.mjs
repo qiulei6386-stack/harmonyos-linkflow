@@ -33,6 +33,8 @@ registerHooks({
         loadUiControlState: () => ({ generation: extGen, requestId: 'test', desiredAction: 'START', authorizationGranted: true }),`);
       source = inject(source, "'buildBaseSnapshot',", "'currentRebuildMarker', 'persistRebuildMarkerBeforeTeardown', 'buildBaseSnapshot',");
       source = inject(source, 'snap = structuredClone(s);', 'snap = structuredClone(s); return true;');
+      // Which node a session uses is asked in one place now, since its core may have gone on with a backup.
+      source = inject(source, "'beginExternalAppVerificationBaseline',", "'sessionNode', 'sessionProfileId', 'beginExternalAppVerificationBaseline',");
       // Round 4 models a pre-authorized live session. Bind its mock request to this grant only.
       source = inject(source, 'const ctx = {', `const ctx = {
         PrivacyConsent: { isCurrent: (_context, grant) => grant === 'round4-consent' },`);

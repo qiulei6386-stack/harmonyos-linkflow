@@ -37,6 +37,7 @@ import (
 type nodeService struct {
 	datagrams atomic.Int32
 	other     func(net.Conn, M.Socksaddr) // any other destination
+	deaf      func() bool                 // it takes what it gets, and carries nothing; may be nil
 }
 
 const (
@@ -47,6 +48,10 @@ const (
 
 func (s *nodeService) serve(c net.Conn, dst M.Socksaddr) {
 	defer c.Close()
+	if s.deaf != nil && s.deaf() {
+		_, _ = io.Copy(io.Discard, c)
+		return
+	}
 	switch dst.String() {
 	case echoTarget:
 		_, _ = io.Copy(c, c)
@@ -395,6 +400,46 @@ func TestMiniNodeStreams(t *testing.T) {
 		count := make([]byte, 20)
 		if _, err := io.ReadFull(up, count); err != nil || string(count) != fmt.Sprintf("%08d%012d", 100000, sum) {
 			t.Fatalf("after a half-close: %q %v", count, err)
+		}
+	})
+}
+
+// What ends a flow does not wait for its reader, which may just be getting the first answer. Two of the libraries' own Close
+// look, without a lock, at what a Read sets then. Only the race detector can tell.
+func TestMiniNodeFlowsMayBeClosedAtAnyTime(t *testing.T) {
+	miniNodeFixtures(t, func(t *testing.T, f *nodeFixture) {
+		for _, network := range []string{"tcp", "udp"} {
+			c := openFlow(t, f, network, echoTarget)
+			if _, err := c.Write([]byte("hello")); err != nil {
+				t.Fatal(err)
+			}
+			ended := make(chan int, 1)
+			go func() {
+				b, got := make([]byte, 65535), 0
+				for {
+					n, err := c.Read(b)
+					if got += n; err != nil {
+						ended <- got
+						return
+					}
+				}
+			}()
+			// No word from the reader: that would put the two in order. HTTP/2 may be faster with closing.
+			time.Sleep(50 * time.Millisecond)
+			if err := c.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+				t.Errorf("%s: %v", network, err)
+			}
+			select {
+			case got := <-ended:
+				if got != len("hello") {
+					t.Errorf("%s: %d bytes came back", network, got)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s: a read outlives its flow", network)
+			}
+			if _, err := (<-f.sockets).Write(nil); !errors.Is(err, net.ErrClosed) {
+				t.Errorf("%s: the socket is still open: %v", network, err)
+			}
 		}
 	})
 }
