@@ -239,12 +239,12 @@ func TestQUICFlowIsRecalled(t *testing.T) {
 			send(t, client, flight...)
 			r.expect("media.service.test", ech, 0)
 			server := r.replayed(flight...)
-			// A minute of silence ends the flow; the connection does not know.
-			if _, err := server.Read(make([]byte, 1)); err != io.EOF || time.Since(r.start) != time.Minute {
+			// Half a minute of silence ends the flow; the connection does not know.
+			if _, err := server.Read(make([]byte, 1)); err != io.EOF || time.Since(r.start) != 30*time.Second {
 				t.Fatalf("the flow ended with %v after %v", err, time.Since(r.start))
 			}
 			client.Close()
-			time.Sleep(time.Minute)
+			time.Sleep(90 * time.Second)
 			client = r.open(42000)
 			send(t, client, shortPacket)
 			r.expect("media.service.test", ech, 2*time.Minute)

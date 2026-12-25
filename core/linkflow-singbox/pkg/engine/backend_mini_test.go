@@ -246,6 +246,10 @@ func TestMiniBackendNetworkLifecycle(t *testing.T) {
 }
 
 func miniClientSegment(seq, ack uint32, flags header.TCPFlags) []byte {
+	return miniSegment(42000, seq, ack, flags)
+}
+
+func miniSegment(from uint16, seq, ack uint32, flags header.TCPFlags) []byte {
 	src := tcpip.AddrFrom4([4]byte{192, 0, 2, 10})
 	dst := tcpip.AddrFrom4([4]byte{192, 0, 2, 20})
 	p := make([]byte, 40)
@@ -253,7 +257,7 @@ func miniClientSegment(seq, ack uint32, flags header.TCPFlags) []byte {
 	ip.Encode(&header.IPv4Fields{SrcAddr: src, DstAddr: dst, Protocol: uint8(header.TCPProtocolNumber), TotalLength: 40, TTL: 64})
 	ip.SetChecksum(^ip.CalculateChecksum())
 	h := header.TCP(p[20:])
-	h.Encode(&header.TCPFields{SrcPort: 42000, DstPort: 8443, DataOffset: 20, SeqNum: seq, AckNum: ack, Flags: flags, WindowSize: 32768})
+	h.Encode(&header.TCPFields{SrcPort: from, DstPort: 8443, DataOffset: 20, SeqNum: seq, AckNum: ack, Flags: flags, WindowSize: 32768})
 	h.SetChecksum(^h.CalculateChecksum(header.PseudoHeaderChecksum(header.TCPProtocolNumber, src, dst, 20)))
 	return p
 }

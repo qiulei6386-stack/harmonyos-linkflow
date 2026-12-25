@@ -28,13 +28,14 @@ const streamDrain = 100 * time.Millisecond
 // when it stops answering. It never sends anything of its own.
 type Stream struct {
 	conn  net.Conn
-	idle  time.Duration
 	ended func(refused bool)
 	now   func() time.Time
 	turn  chan struct{} // held while a query is written; waiting for it can be given up
 
 	mu       sync.Mutex
+	idle     time.Duration
 	over     bool
+	lasted   bool // see Lasted
 	draining bool
 	next     uint16
 	waiting  map[uint16]*streamQuery
@@ -165,6 +166,14 @@ func (s *Stream) Over() bool {
 	return s.over || s.draining
 }
 
+// Lasted tells of a stream that has ended whether the resolver takes more than one query on a connection: it answered
+// several, or did not close it after the only one.
+func (s *Stream) Lasted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lasted
+}
+
 // RetireUnanswered stops assigning new work to a silent resolver. Queries
 // already in flight keep their individual deadlines and can still finish.
 func (s *Stream) RetireUnanswered() {
@@ -189,6 +198,25 @@ func (s *Stream) forget(id uint16) {
 	}
 }
 
+// KeepIdle changes for how long the stream waits for a next query, also if it is waiting already.
+func (s *Stream) KeepIdle(idle time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.over || s.idle == idle {
+		return
+	}
+	s.idle = idle
+	if s.timer == nil {
+		return // it is in use
+	}
+	s.timer.Stop()
+	if left := idle - s.now().Round(0).Sub(s.rested); left > 0 {
+		s.waitLocked(left)
+	} else {
+		s.endLocked(false)
+	}
+}
+
 // restLocked starts the time after which an unused stream ends. It is the only timer while no query waits.
 func (s *Stream) restLocked() {
 	if s.over || len(s.waiting) != 0 {
@@ -199,8 +227,12 @@ func (s *Stream) restLocked() {
 		return
 	}
 	s.rested = s.now().Round(0)
+	s.waitLocked(s.idle)
+}
+
+func (s *Stream) waitLocked(d time.Duration) {
 	var timer *time.Timer
-	timer = time.AfterFunc(s.idle, func() {
+	timer = time.AfterFunc(d, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.timer == timer {
@@ -216,16 +248,18 @@ func (s *Stream) end(refused bool) {
 	s.endLocked(refused)
 }
 
-func (s *Stream) endLocked(refused bool) {
+// endLocked ends the stream. closed: the resolver did.
+func (s *Stream) endLocked(closed bool) {
 	if s.over {
 		return
 	}
 	s.over = true
+	s.lasted = s.answered > 1 || s.answered == 1 && !closed
 	if s.timer != nil {
 		s.timer.Stop()
 		s.timer = nil
 	}
-	refused = refused && s.answered > 0 && len(s.waiting) > 0
+	refused := closed && s.answered > 0 && len(s.waiting) > 0
 	for id, q := range s.waiting {
 		delete(s.waiting, id)
 		q.err = ErrEnded

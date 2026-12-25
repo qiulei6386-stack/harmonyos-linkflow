@@ -33,7 +33,8 @@ function extension() {
   class Bare { static isCurrent() { return true; } }
   const scope = createContext({
     VpnExtensionAbility: class {}, Date: { now: () => now }, AbilityConstant: { MemoryLevel: LEVEL },
-    NativeCoreAdapter: { getCoreMetrics: metrics, requestMemoryRelief: () => { order.push('release'); return core.accept; } },
+    NativeCoreAdapter: { getCoreMetrics: metrics, requestMemoryRelief: () => { order.push('release'); return core.accept; },
+      getMemoryRelief: () => { assert.equal(core.inCallback, false, 'a memory callback must not wait for the core'); return null; } },
     setTimeout: never, setInterval: never, PrivacyConsent: Bare,
     NetworkEventCoalescer: class { getStats() { return { networkEpoch: 1 }; } }, NetworkLossHistory: class {},
     PowerPolicyEngine: { evaluateTrafficActivity: () => ({ bytesMoved: false }) },

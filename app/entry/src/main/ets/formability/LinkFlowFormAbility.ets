@@ -58,7 +58,8 @@ export default class LinkFlowFormAbility extends FormExtensionAbility {
       locale,
       isDark,
       Date.now(),
-      hasSelectedProfile
+      hasSelectedProfile,
+      true
     );
   }
 

@@ -924,7 +924,7 @@ describe('Simple smart switch across storage, rule compilation, VPN descriptor a
       resolveActiveClashGroupPlanForConnect:()=>null, cancelActiveSmartNodeSelection:()=>{},
       cancelActiveFailoverSwitch:()=>{}, refreshSplitView:()=>{}, buildCurrentRulePackContext:()=>null,
       evaluateNodeFailover:()=>{}, evaluateNodeFailoverInBackground:()=>{}, recordNodeQualityFromEvidence:()=>{},
-      refreshIpv6TunnelText:()=>{}, refreshPlainSplitPresentations:()=>{}, refreshManualPresetPickerState:()=>{},
+      refreshIpv6TunnelText:()=>{}, showBackgroundKeep:()=>{}, refreshPlainSplitPresentations:()=>{}, refreshManualPresetPickerState:()=>{},
       updateQuickSurfaceStatusText:()=>{},ensureForegroundDisplayTimerState:()=>{},lastFailoverBlueprint:null
     });
     return {page, receive, split};

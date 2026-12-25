@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -50,6 +51,45 @@ func extractRuleSetTags(raw any) []string {
 		return out
 	}
 	return nil
+}
+
+// failoverErrors tells what is wrong with an exit that has backups. Only nodes may stand in for a node: a request never goes
+// out without one because the node has failed. And something has to be able to tell that a node works.
+func failoverErrors(doc rawConfigDoc) (errs []string) {
+	kinds := map[string]string{}
+	for _, o := range doc.Outbounds {
+		tag, _ := o["tag"].(string)
+		kinds[tag], _ = o["type"].(string)
+	}
+	for _, o := range doc.Outbounds {
+		if o["type"] != failoverType {
+			continue
+		}
+		exit, _ := o["tag"].(string)
+		nodes, _ := o["outbounds"].([]any)
+		if len(nodes) < 2 || len(nodes) > maxFailoverNodes {
+			errs = append(errs, fmt.Sprintf("failover '%s' has %d nodes, needs 2 to %d", exit, len(nodes), maxFailoverNodes))
+		}
+		seen := map[string]bool{}
+		for _, node := range nodes {
+			tag, _ := node.(string)
+			switch kind := kinds[tag]; {
+			case seen[tag]:
+				errs = append(errs, fmt.Sprintf("failover '%s' names '%s' twice", exit, tag))
+			case tag == "" || kind == "":
+				errs = append(errs, fmt.Sprintf("failover '%s' references undeclared outbound '%s'", exit, tag))
+			case slices.Contains([]string{"direct", "block", "dns", "selector", "urltest", failoverType}, kind):
+				errs = append(errs, fmt.Sprintf("failover '%s' cannot use '%s' of type %s", exit, tag, kind))
+			}
+			seen[tag] = true
+		}
+		if doc.DNS == nil || !slices.ContainsFunc(doc.DNS.Servers, func(s map[string]any) bool {
+			return s["detour"] == exit && (s["type"] == "tls" || s["type"] == "https")
+		}) {
+			errs = append(errs, fmt.Sprintf("failover '%s' needs a DNS server of type tls or https behind it", exit))
+		}
+	}
+	return errs
 }
 
 func ValidateSingBoxConfig(configJSON string) ConfigValidationReport {
@@ -100,6 +140,8 @@ func ValidateSingBoxConfig(configJSON string) ConfigValidationReport {
 			}
 		}
 	}
+
+	report.Errors = append(report.Errors, failoverErrors(doc)...)
 
 	dnsServerTags := map[string]bool{}
 	if doc.DNS == nil || len(doc.DNS.Servers) == 0 {

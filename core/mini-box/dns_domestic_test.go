@@ -174,6 +174,12 @@ func domesticAnswerAddrs(t *testing.T, reply []byte) []netip.Addr {
 
 func domesticEngine(t *testing.T, requery bool) (*Engine, *domesticResolvers) {
 	t.Helper()
+	return domesticEngineAfter(t, requery, nil)
+}
+
+// domesticEngineAfter takes the place of the engine that had these addresses.
+func domesticEngineAfter(t *testing.T, requery bool, addresses *Addresses) (*Engine, *domesticResolvers) {
+	t.Helper()
 	r := &domesticResolvers{remote: map[string]netip.Addr{}, direct: map[string]netip.Addr{}}
 	e, err := Open(Config{
 		Default: policy.Proxy,
@@ -186,6 +192,7 @@ func domesticEngine(t *testing.T, requery bool) (*Engine, *domesticResolvers) {
 		DirectDNS:              netip.MustParseAddrPort(domesticDirectDNS),
 		ProxyDNS:               netip.MustParseAddrPort(domesticProxyDNS),
 		RequeryDomesticAnswers: requery,
+		Addresses:              addresses,
 	}, Outbounds{Proxy: r.outbound("proxy", domesticProxyDNS), Direct: r.outbound("direct", domesticDirectDNS)})
 	if err != nil {
 		t.Fatal(err)

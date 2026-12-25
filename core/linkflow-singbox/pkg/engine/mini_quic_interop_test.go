@@ -273,6 +273,16 @@ func TestMiniQUICDatagrams(t *testing.T) {
 }
 
 func TestMiniQUICRefusals(t *testing.T) {
+	// Over a real network the refusal of a password is a round trip away, and the request has its stream by then. Between
+	// two sockets of one busy machine it can arrive first, and the library connects again by itself.
+	refusedLater := func(n *quicNode) (opened func()) {
+		stream, dial := make(chan struct{}), n.dial
+		n.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			c, err := dial(ctx, network, address)
+			return heldAnswers{c, stream}, err
+		}
+		return func() { close(stream) }
+	}
 	for name, run := range map[string]struct {
 		config quicNodeConfig
 		trust  func(*x509.CertPool) *x509.CertPool
@@ -285,8 +295,13 @@ func TestMiniQUICRefusals(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			n := startQUICNode(t, run.config, run.trust)
+			opened := func() {}
+			if run.late {
+				opened = refusedLater(n)
+			}
 			start := time.Now()
 			c, err := n.connect(t.Context(), "tcp", echoTarget)
+			opened()
 			if run.late && err == nil {
 				defer c.Close()
 				_ = c.SetDeadline(time.Now().Add(10 * time.Second))
@@ -314,6 +329,20 @@ func TestMiniQUICRefusals(t *testing.T) {
 	if n.sockets.Load() != 1 {
 		t.Fatalf("%d sockets", n.sockets.Load())
 	}
+}
+
+// heldAnswers lets the handshake pass, and what the server sends after it once release is closed.
+type heldAnswers struct {
+	net.Conn
+	release <-chan struct{}
+}
+
+func (c heldAnswers) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && p[0]&0x80 == 0 { // a short header: RFC 9000, section 17.3
+		<-c.release
+	}
+	return n, err
 }
 
 // Leaving the network ends every flow and connection at once; the next flow starts a new one. After Stop
@@ -364,6 +393,8 @@ type memoryNet struct {
 	away    bool            // nothing gets through at all, for anybody
 	up      int             // datagrams from clients
 	next    int
+	radio   int       // how often a packet came after more than a second of silence
+	last    time.Time // when one was carried
 }
 
 type memoryDatagram struct {
@@ -415,8 +446,21 @@ func (n *memoryNet) taken() (up, sockets int) {
 	return up, n.next
 }
 
+// woken returns how often a radio would have been switched on since it was asked last.
+func (n *memoryNet) woken() (times int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	times, n.radio = n.radio, 0
+	return times
+}
+
 func (n *memoryNet) carry(p []byte, from *memorySocket, to net.Addr) {
 	n.mu.Lock()
+	now := time.Now()
+	if now.Sub(n.last) > time.Second {
+		n.radio++
+	}
+	n.last = now
 	var target *memorySocket
 	var reset []byte
 	away := n.away
@@ -555,8 +599,8 @@ func TestMiniQUICIsSilentWithoutFlows(t *testing.T) {
 	}
 }
 
-// A push connection that is silent for hours stays up. How often that takes a packet depends on the server's
-// idle time: half of it, and 15 seconds at most.
+// A push connection that is silent for hours stays up. How often that switches the radio on depends on the server's
+// idle time: after half of it, and 15 seconds at most.
 func TestMiniQUICKeepsAnOpenFlowAlive(t *testing.T) {
 	for _, config := range timedConfigs() {
 		for idle, every := range map[time.Duration]time.Duration{0: 15 * time.Second, 10 * time.Second: 5 * time.Second} {
@@ -568,15 +612,15 @@ func TestMiniQUICKeepsAnOpenFlowAlive(t *testing.T) {
 					}
 					n.echo(t, c, "hello")
 					wire.taken()
+					wire.woken()
 					time.Sleep(2 * time.Hour)
 					up, _ := wire.taken()
 					expected := int(2 * time.Hour / every)
-					most := expected * 11 / 10
-					if config.client.Protocol == "hysteria2" {
-						most *= 2 // this server library keeps connections alive too, and its packets need an answer
+					if times := wire.woken(); times < expected*9/10 || times > expected*11/10 {
+						t.Errorf("%d times in 2 hours, want about %d", times, expected)
 					}
-					if up < expected*9/10 || up > most {
-						t.Errorf("%d packets in 2 hours, want about %d", up, expected)
+					if up > expected*3 { // one that asks, one that confirms the answer, and this server library asks too
+						t.Errorf("%d packets in 2 hours", up)
 					}
 					n.echo(t, c, "still there")
 					c.Close()

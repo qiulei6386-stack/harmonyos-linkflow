@@ -41,6 +41,11 @@ export const IPV6_TUN_ADDRESS_CIDR: string = 'fd88:1088::2/126';
  */
 export const MINI_MAX_EXITS: number = 8;
 
+/** This core's own outbound type: the node in use, and those that may take its place (Go nodeFailover). */
+export const FAILOVER_OUTBOUND_TYPE: string = 'failover';
+/** Go maxFailoverNodes, less the node itself. */
+export const MAX_SESSION_BACKUPS: number = 8;
+
 /**
  * IPv4/IPv6 coverage of one connection, fixed when it starts (auto-recovery keeps it).
  * - IPv4 only: the tunnel DNS filters AAAA responses for app queries, and both cores take the IPv6
@@ -183,6 +188,9 @@ interface MiniRequest extends MiniNodeFields {
   inbounds: Array<MiniInbound>;
   routing?: MiniRoutingPlan;
   outbounds?: Array<MiniExitRequest>;
+  /** The node's own name, and the nodes that may take its place, in the user's order (Go parseMiniBackups). */
+  tag?: string;
+  backups?: Array<MiniExitRequest>;
 }
 
 /** Another node of a smart-routing document, under the exit tag its plan's rules use (Go miniExitRequest). */
@@ -212,6 +220,8 @@ export interface MiniBoxRunInput {
    * node refuses the plan.
    */
   extraNodes?: Array<ExtraOutboundProfileEntry>;
+  /** The user's backups for the node (sessionBackups). One mini-box cannot use is left out and never refuses the plan. */
+  backups?: Array<ExtraOutboundProfileEntry>;
 }
 
 /**
@@ -227,6 +237,8 @@ export type MiniBoxRefusal = 'node' | 'dns' | 'mtu' | 'custom_rules' | 'service_
 export interface MiniBoxRunPlan {
   /** The document Go parseMini reads; '' whenever refusals is not empty. */
   configJson: string;
+  /** The backups the document carries. */
+  backups?: Array<ExtraOutboundProfileEntry>;
   refusals: Array<MiniBoxRefusal>;
   /** Names or address ranges mini-box cannot express, for the prompt. */
   rejectedPatterns: Array<string>;
@@ -261,6 +273,8 @@ export interface BuiltSingBoxConfig {
   valid: boolean;
   isDryRunOnly: boolean;
   configJson: string;
+  /** The backups the document carries. */
+  backups?: Array<ExtraOutboundProfileEntry>;
   sanitizedSummary: string;
   validation: ConfigValidationResult;
 }
@@ -816,6 +830,37 @@ export class ProfileConfigManager {
    * Anything mini-box cannot run is refused with its reasons; nothing is approximated.
    */
   public static planMiniBoxRun(input: MiniBoxRunInput): MiniBoxRunPlan {
+    const usable: Array<ExtraOutboundProfileEntry> = input.usesClashGroups ? [] :
+      ProfileConfigManager.sessionBackups(input.profile.profileId, input.backups).filter(
+        (b: ExtraOutboundProfileEntry): boolean => ProfileConfigManager.miniBoxNodeCompatible(b.profile) &&
+          !SmartRoutingRules.isPrivateIp(b.profile.server) && b.profile.server.trim() !== '255.255.255.255');
+    if (usable.length > 0) {
+      const plan: MiniBoxRunPlan = ProfileConfigManager.planMiniBoxNodes(input, usable);
+      if (plan.refusals.length === 0) {
+        plan.backups = usable;
+        return plan;
+      }
+    }
+    // Backups are never a reason to refuse, and what is refused without them has the same reasons as ever.
+    return ProfileConfigManager.planMiniBoxNodes(input, []);
+  }
+
+  /** The user's backups for a node: each once, in the user's order, never the node itself, at most MAX_SESSION_BACKUPS. */
+  public static sessionBackups(primaryProfileId: string, backups: Array<ExtraOutboundProfileEntry> | undefined): Array<ExtraOutboundProfileEntry> {
+    const kept: Array<ExtraOutboundProfileEntry> = [];
+    const seen: Set<string> = new Set<string>([SmartRoutingRules.buildOutboundTagForProfile(primaryProfileId)]);
+    const given: Array<ExtraOutboundProfileEntry> = backups ?? [];
+    for (let i = 0; i < given.length && kept.length < MAX_SESSION_BACKUPS; i++) {
+      if (given[i].profileId.length > 0 && !seen.has(given[i].outboundTag)) {
+        seen.add(given[i].outboundTag);
+        kept.push(given[i]);
+      }
+    }
+    return kept;
+  }
+
+  /** One document: with backups, a service assigned to the node itself keeps to it whoever takes its place for the rest. */
+  private static planMiniBoxNodes(input: MiniBoxRunInput, backups: Array<ExtraOutboundProfileEntry>): MiniBoxRunPlan {
     const refusals: Array<MiniBoxRefusal> = [];
     let rejected: Array<string> = [];
     const refuse = (code: MiniBoxRefusal): void => {
@@ -856,10 +901,11 @@ export class ProfileConfigManager {
     } else {
       // Other nodes: each one mini-box runs (the same check as the primary node) may carry the services
       // assigned to it; one it cannot run refuses the session, never moving its services elsewhere.
-      const extras: Array<ExtraOutboundProfileEntry> | undefined = input.extraNodes;
+      const extras: Array<ExtraOutboundProfileEntry> | undefined = input.extraNodes ??
+        (backups.length > 0 && !input.hasExtraNodes ? [] : undefined);
       let exitIds: Array<string> | undefined = undefined;
       if (extras !== undefined) {
-        exitIds = [];
+        exitIds = backups.length > 0 ? [profile.profileId] : [];
         for (let i = 0; i < extras.length; i++) {
           if (extras[i].profileId === profile.profileId) {
             continue;
@@ -872,7 +918,7 @@ export class ProfileConfigManager {
         }
       }
       const compiled: MiniRoutingCompileResult = MiniBoxRoutingCompiler.compile({
-        selection: selection, serviceGroups: input.serviceGroups, primaryProfileId: profile.profileId,
+        selection: selection, serviceGroups: input.serviceGroups, primaryProfileId: backups.length > 0 ? '' : profile.profileId,
         simpleSmartScope: SmartRoutingRules.isSimpleSmartScope(input.tun.splitMode, selection.routingPolicy,
           input.tun.splitBundleNames),
         bypassPrivateCidrs: input.dns.bypassPrivateCidrs, cnDomainsPath: input.cnDomainsPath, cnIpPath: input.cnIpPath,
@@ -886,17 +932,16 @@ export class ProfileConfigManager {
       const used: Array<MiniRoutingExit> = compiled.exits ?? [];
       for (let i = 0; i < used.length; i++) {
         const usedId: string = used[i].profileId;
-        const entry: ExtraOutboundProfileEntry | undefined = extras !== undefined
-          ? extras.find((e: ExtraOutboundProfileEntry): boolean => e.profileId === usedId) : undefined;
-        if (entry === undefined) {
+        const node: AuthorizedOutboundProfile | undefined = usedId === profile.profileId ? profile : (extras !== undefined
+          ? extras.find((e: ExtraOutboundProfileEntry): boolean => e.profileId === usedId)?.profile : undefined);
+        if (node === undefined) {
           refuse('designated_node');
-        } else if (SmartRoutingRules.isPrivateIp(entry.profile.server) ||
-          entry.profile.server.trim() === '255.255.255.255') {
+        } else if (SmartRoutingRules.isPrivateIp(node.server) || node.server.trim() === '255.255.255.255') {
           // Go parseMiniExits rejects a private address as a secondary exit.
           // Check only emitted assignments. This node may still be a valid primary.
           refuse('exit_private');
         } else {
-          exits.push(ProfileConfigManager.miniExitJson(used[i].tag, entry.profile));
+          exits.push(ProfileConfigManager.miniExitJson(used[i].tag, node));
         }
       }
       if (used.length > MINI_MAX_EXITS) {
@@ -926,7 +971,7 @@ export class ProfileConfigManager {
       return refusedPlan;
     }
     return {
-      configJson: ProfileConfigManager.miniRequestJson(profile, input.dns, input.tun, selection, routing, exits),
+      configJson: ProfileConfigManager.miniRequestJson(profile, input.dns, input.tun, selection, routing, exits, backups),
       refusals: [],
       rejectedPatterns: []
     };
@@ -1261,7 +1306,8 @@ export class ProfileConfigManager {
   }
 
   private static miniRequestJson(profile: AuthorizedOutboundProfile, dns: DnsPolicyConfig, tun: TunRuntimeConfig,
-    selection: SmartRoutingSelection, routing: MiniRoutingPlan | null, exits: Array<MiniExitRequest> = []): string {
+    selection: SmartRoutingSelection, routing: MiniRoutingPlan | null, exits: Array<MiniExitRequest> = [],
+    backups: Array<ExtraOutboundProfileEntry> = []): string {
     const addresses: Array<string> = [tun.tunAddressCidr];
     if (tun.acceptIpv6 === true) {
       addresses.push(tun.tunIpv6AddressCidr ?? IPV6_TUN_ADDRESS_CIDR);
@@ -1286,6 +1332,11 @@ export class ProfileConfigManager {
     }
     if (exits.length > 0) {
       config.outbounds = exits;
+    }
+    if (backups.length > 0) {
+      config.tag = SmartRoutingRules.buildOutboundTagForProfile(profile.profileId);
+      config.backups = backups.map((b: ExtraOutboundProfileEntry): MiniExitRequest =>
+        ProfileConfigManager.miniExitJson(b.outboundTag, b.profile));
     }
     return JSON.stringify(config);
   }
@@ -1575,7 +1626,8 @@ export class ProfileConfigManager {
     cnDomainsPath: string = '',
     cnIpPath: string = '',
     extraOutbounds: Array<ExtraOutboundProfileEntry> = [],
-    clashGroupPlan?: ClashCompiledGroupPlan
+    clashGroupPlan?: ClashCompiledGroupPlan,
+    backups: Array<ExtraOutboundProfileEntry> = []
   ): BuiltSingBoxConfig {
     const useClashGroups: boolean = clashGroupPlan !== undefined && clashGroupPlan !== null;
     const clashSkippedProfileVal: ConfigValidationResult = { valid: true, errors: [], warnings: [] };
@@ -1658,6 +1710,27 @@ export class ProfileConfigManager {
       };
     }
 
+    // The nodes that may take the primary one's place inside the core, which finds out through the encrypted resolver
+    // behind it whether a node works. One that cannot be used is left out: a backup is never a reason to refuse.
+    const takeovers: Array<ExtraOutboundProfileEntry> = [];
+    if (!useClashGroups && dnsPolicy.remoteDnsType !== 'udp') {
+      const named: Array<ExtraOutboundProfileEntry> = ProfileConfigManager.sessionBackups(profile.profileId, backups);
+      for (let i = 0; i < named.length; i++) {
+        // A node some service has to itself is in the document already.
+        const dedicated: ExtraOutboundProfileEntry | undefined = extraByProfileId.get(named[i].profileId);
+        if (dedicated !== undefined || ProfileConfigManager.validateProfile(named[i].profile).valid) {
+          takeovers.push(dedicated ?? named[i]);
+        }
+      }
+    }
+    // A service assigned to the primary node keeps to it, whoever takes its place for the rest.
+    const own: ResolvedOutboundTags = {
+      outboundTag: SmartRoutingRules.buildOutboundTagForProfile(profile.profileId),
+      dnsServerTag: SmartRoutingRules.buildDnsTagForProfile(profile.profileId)
+    };
+    const primaryHasServices: boolean = takeovers.length > 0 && smartRouting !== undefined &&
+      (smartRouting.serviceOutboundAssignments ?? []).some((a: ServiceOutboundAssignment): boolean => a.profileId === profile.profileId);
+
     const outboundsList: Array<SingBoxOutboundConfig> = [];
     if (useClashGroups && clashGroupPlan !== undefined) {
       for (let i = 0; i < clashGroupPlan.groupOutbounds.length; i++) {
@@ -1687,6 +1760,16 @@ export class ProfileConfigManager {
         outboundsList.push(
           ProfileConfigManager.buildProxyOutbound(validatedClashLeaves[i].profile, validatedClashLeaves[i].outboundTag)
         );
+      }
+    } else if (takeovers.length > 0) {
+      const inOrder: Array<string> = [own.outboundTag];
+      outboundsList.push({ type: FAILOVER_OUTBOUND_TYPE, tag: 'proxy', outbounds: inOrder });
+      outboundsList.push(ProfileConfigManager.buildProxyOutbound(profile, own.outboundTag));
+      for (let i = 0; i < takeovers.length; i++) {
+        inOrder.push(takeovers[i].outboundTag);
+        if (!extraByProfileId.has(takeovers[i].profileId)) {
+          outboundsList.push(ProfileConfigManager.buildProxyOutbound(takeovers[i].profile, takeovers[i].outboundTag));
+        }
       }
     } else {
       outboundsList.push(ProfileConfigManager.buildProxyOutbound(profile, 'proxy'));
@@ -1764,6 +1847,16 @@ export class ProfileConfigManager {
         type: dnsPolicy.remoteDnsType,
         server: dnsPolicy.remoteDnsServer.trim(),
         detour: validatedExtras[i].outboundTag,
+        domain_resolver: 'dns-bootstrap'
+      });
+    }
+
+    if (primaryHasServices) {
+      dnsServers.push({
+        tag: own.dnsServerTag,
+        type: dnsPolicy.remoteDnsType,
+        server: dnsPolicy.remoteDnsServer.trim(),
+        detour: own.outboundTag,
         domain_resolver: 'dns-bootstrap'
       });
     }
@@ -1876,13 +1969,16 @@ export class ProfileConfigManager {
       }
       // When an active Clash proxy group owns 'proxy', NEVER alias a dedicated node matching
       // `profile.profileId` to 'proxy'/'dns-remote': keep its own dedicated outbound & DNS!
-      const effectivePrimaryIdForRules: string = useClashGroups ? '' : profile.profileId;
+      const effectivePrimaryIdForRules: string = useClashGroups || primaryHasServices ? '' : profile.profileId;
       const rulePlan: CompiledServiceRulePlan = SmartRoutingRules.compileServiceRulePlan(
         svcDoc,
         smartRouting.enabledServiceIds,
         rawAssignments,
         effectivePrimaryIdForRules,
         (pid: string): ResolvedOutboundTags | null => {
+          if (primaryHasServices && pid === profile.profileId) {
+            return own;
+          }
           const extraEntry: ExtraOutboundProfileEntry | undefined = extraByProfileId.get(pid);
           if (extraEntry === undefined) {
             return null;
@@ -2126,12 +2222,13 @@ export class ProfileConfigManager {
     const jsonText: string = JSON.stringify(configObj, null, 2);
     const deepCheck: ConfigValidationResult = ProfileConfigManager.validateConfigJson(jsonText);
     const routingNote: string = smartRouting !== undefined
-      ? ` routing=${smartRouting.routingPolicy} svc=${smartRouting.enabledServiceIds.length}${validatedExtras.length > 0 ? ` extraOutbounds=${validatedExtras.length}` : ''}`
+      ? ` routing=${smartRouting.routingPolicy} svc=${smartRouting.enabledServiceIds.length}${validatedExtras.length > 0 ? ` extraOutbounds=${validatedExtras.length}` : ''}${takeovers.length > 0 ? ` backups=${takeovers.length}` : ''}`
       : '';
     return {
       valid: deepCheck.valid,
       isDryRunOnly: false,
       configJson: jsonText,
+      backups: takeovers,
       sanitizedSummary: `${ProfileConfigManager.sanitizeProfileSummary(profile)}${routingNote}`,
       validation: deepCheck
     };
@@ -2269,7 +2366,7 @@ export class ProfileConfigManager {
       const groupMembersByTag: Map<string, Array<string>> = new Map<string, Array<string>>();
       for (let i = 0; i < outbounds.length; i++) {
         const ob: SingBoxOutboundConfig = outbounds[i];
-        if (ob.type === 'selector' || ob.type === 'urltest') {
+        if (ob.type === 'selector' || ob.type === 'urltest' || ob.type === FAILOVER_OUTBOUND_TYPE) {
           if (!Array.isArray(ob.outbounds) || ob.outbounds.length === 0) {
             errors.push(`group outbound '${ob.tag}' must have at least one member`);
             continue;

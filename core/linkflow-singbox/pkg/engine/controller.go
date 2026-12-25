@@ -25,6 +25,7 @@ type Controller struct {
 	mu                   sync.Mutex
 	backend              Backend
 	names                keptNames // guarded by opMu
+	nodes                failoverKeeper
 	instance             Instance
 	running              bool
 	tunChannelAlive      bool
@@ -46,6 +47,9 @@ type Controller struct {
 	freeOsCooldown       time.Duration
 	lastFreeOsTime       time.Time
 	pressureWorker       bool
+	powerReleases        uint64 // those of forcedFreeOsCount that a change of the power mode ran
+	relief               reliefLog
+	awaited              string // the power command the first traffic applies: the screen is on, and nobody uses the tunnel yet
 	nowFn                func() time.Time
 	screenOffQuietWindow time.Duration
 	screenOffMaxDelay    time.Duration
@@ -239,6 +243,7 @@ func (c *Controller) Start(params StartParams) ActionResult {
 	c.effectiveGoGC = prof.EffectiveGoGC
 	if prof.FreeOSMemoryRan {
 		c.forcedFreeOsCount++
+		c.powerReleases++
 	}
 	params.MemLimitMB = prof.EffectiveLimitMB
 	useNetworkResolvers(nil) // the VPN process tells a core that runs which ones the network has now
@@ -282,7 +287,7 @@ func (c *Controller) Start(params StartParams) ActionResult {
 		}
 	}
 	SetNetworkAvailable(c.networkAvailable)
-	params.Names = &c.names
+	params.Names, params.Nodes = &c.names, &c.nodes
 
 	var inst Instance
 	var err error
@@ -517,6 +522,10 @@ func (c *Controller) NotifyNetworkChange(netType string, netID int, available bo
 		useNetworkResolvers(resolvers)
 		return ActionResult{OK: true, TunFd: -1, Detail: fmt.Sprintf("The network has %d resolvers", len(resolvers))}
 	}
+	if order, ok := parseFailoverNodes(netType); ok {
+		c.nodes.follow(order)
+		return ActionResult{OK: true, TunFd: -1, Detail: "The order about the nodes is taken"}
+	}
 	bearer, ifaceName, routeDnsSig, physicalChange := parseNetworkPayload(netType)
 
 	c.opMu.Lock()
@@ -750,8 +759,35 @@ func (c *Controller) powerNowLocked() time.Time {
 	return time.Now()
 }
 
+// UpdatePowerMode applies normal, power_save, screen_off_active or screen_off. An awake mode with the suffix :wait is for a
+// screen that lit up while nobody looks at the application: see waitForTrafficLocked.
 func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 	c.mu.Lock()
+	command, wait := strings.CutSuffix(strings.ToLower(strings.TrimSpace(mode)), ":wait")
+	if wait {
+		switch strings.TrimSuffix(strings.TrimSuffix(command, ":nofree"), ":free") {
+		case PowerModeNormal, PowerModePowerSave:
+			mode = command
+		default:
+			wait = false // and refused below: the suffix is still there
+		}
+	}
+	if wait && c.waitForTrafficLocked(command) {
+		defer c.mu.Unlock()
+		return ActionResult{OK: true, Running: true, SessionID: c.sessionID, TunFd: c.tunFd,
+			Detail: fmt.Sprintf("Still %s: %s waits for traffic", c.powerMode, command)}
+	}
+	res, arm := c.updatePowerModeLocked(mode)
+	c.mu.Unlock()
+	if arm {
+		c.armScreenOffQuietCheck(res.SessionID, false)
+		return c.reconcileAction(res)
+	}
+	return res
+}
+
+// updatePowerModeLocked also tells whether the caller has to arm the quiet check, after c.mu.
+func (c *Controller) updatePowerModeLocked(mode string) (ActionResult, bool) {
 	now := c.powerNowLocked()
 	wasNormal := c.powerMode == PowerModeNormal
 	prof, ok := ApplyPowerProfileTransitionWithBudget(
@@ -770,11 +806,11 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 			SessionID:    c.sessionID,
 			TunFd:        c.tunFd,
 			ErrorCode:    ErrPowerModeInvalid,
-			ErrorMessage: fmt.Sprintf("Invalid power command %q (normal, power_save, screen_off_active or screen_off; optional :nofree/:free then :base=24..2147483647 MiB)", mode),
+			ErrorMessage: fmt.Sprintf("Invalid power command %q (normal, power_save, screen_off_active or screen_off; optional :nofree/:free then :base=24..2147483647 MiB, or :wait for normal and power_save)", mode),
 		}
-		c.mu.Unlock()
-		return res
+		return res, false
 	}
+	c.awaited = ""
 	c.powerMode = prof.Mode
 	c.baseMemLimitMB = prof.BaseMemLimitMB
 	c.memLimitMB = prof.EffectiveLimitMB
@@ -782,6 +818,7 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 	c.screenOffAllowFree = prof.AllowFreeOSMemory
 	if prof.FreeOSMemoryRan {
 		c.forcedFreeOsCount++
+		c.powerReleases++
 		c.lastFreeOsTime = now
 		c.releaseOwed = false
 	} else if prof.FreeOSMemoryDebounced {
@@ -793,7 +830,6 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 
 	canArmQuiet := prof.Mode == PowerModeScreenOffActive && c.running && c.instance != nil
 	needArmQuiet := canArmQuiet && c.screenOffQuietTimer == nil && !c.screenOffArming
-	sessID := c.sessionID
 	if !canArmQuiet {
 		c.cancelScreenOffQuietTimerLocked()
 	}
@@ -808,13 +844,7 @@ func (c *Controller) UpdatePowerMode(mode string) ActionResult {
 			prof.Mode, prof.BaseMemLimitMB, prof.EffectiveLimitMB, prof.EffectiveGoGC, prof.FreeOSMemoryRan, prof.FreeOSMemoryDebounced,
 		),
 	}
-	c.mu.Unlock()
-
-	if needArmQuiet {
-		c.armScreenOffQuietCheck(sessID, false)
-		return c.reconcileAction(res)
-	}
-	return res
+	return res, needArmQuiet
 }
 
 func (c *Controller) cancelScreenOffQuietTimerLocked() {
@@ -985,6 +1015,7 @@ func (c *Controller) onScreenOffQuietTimerFired(sessionID uint64, timerGen uint6
 			c.effectiveGoGC = prof.EffectiveGoGC
 			if prof.FreeOSMemoryRan {
 				c.forcedFreeOsCount++
+				c.powerReleases++
 				c.lastFreeOsTime = now
 				c.releaseOwed = false
 			} else if prof.FreeOSMemoryDebounced {
@@ -1046,6 +1077,7 @@ func (c *Controller) Status() StatusSnapshot {
 		StartedAtUnixMs:  c.startedAtUnixMs,
 		LastErrorCode:    c.lastErrorCode,
 		LastErrorMessage: c.lastErrorMessage,
+		MemoryRelief:     c.relief.snapshot(c.powerReleases),
 	}
 }
 
@@ -1060,6 +1092,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 
 	fdBreakdown := CollectFdBreakdown()
 	rss, memory := ReadProcessMemory()
+	memory.GoBytes = memStats.Sys - memStats.HeapReleased
 
 	// Stats may block. Sample outside the lock, then take controller state
 	// and traffic from the same live generation. A replacement gets one
@@ -1095,6 +1128,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 	effectiveGoGC := c.effectiveGoGC
 	forcedFreeOsCount := c.forcedFreeOsCount
 	freeOsDebouncedCount := c.freeOsDebouncedCount
+	relief := c.relief.snapshot(c.powerReleases)
 	lastErrCode := c.lastErrorCode
 	lastExitCause := c.lastExitCause
 	crashBefore := previousCrash // written by Start, under the same lock
@@ -1151,6 +1185,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 		HeapSysBytes:            memStats.HeapSys,
 		ProcessRssBytes:         rss,
 		ProcessMemory:           memory,
+		OomScoreAdj:             ReadOomScoreAdj(),
 		NumGoroutine:            runtime.NumGoroutine(),
 		NumGC:                   memStats.NumGC,
 		NumForcedGC:             memStats.NumForcedGC,
@@ -1158,6 +1193,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 		GcCpuFraction:           memStats.GCCPUFraction,
 		ForcedFreeOsCount:       forcedFreeOsCount,
 		FreeOsDebouncedCount:    freeOsDebouncedCount,
+		MemoryRelief:            relief,
 		EffectivePowerMode:      powerMode,
 		BaseMemLimitMB:          baseMemLimitMB,
 		MemLimitMB:              memLimitMB,
@@ -1166,6 +1202,7 @@ func (c *Controller) Metrics() MetricsSnapshot {
 		LastExitCause:           lastExitCause,
 		PreviousCrash:           crashBefore,
 		RoutingDecisions:        traffic.Routing,
+		NodeFailover:            traffic.Nodes,
 		NodeTCP:                 NodeTCPCounts{Watched: nodeTCP.watched.Load(), Unreadable: nodeTCP.unreadable.Load(), Lost: nodeTCP.lost.Load()},
 		OwnerUidDiag: OwnerUidDiagSnapshot{
 			Enabled:            false,

@@ -76,8 +76,11 @@ export type NodeFailoverReasonCode =
   | 'NO_CANDIDATE'
   | 'EXHAUSTED'
   | 'PAUSED_NEED_REVIEW'
+  | 'CORE_DECIDES'
   | 'SWITCH_REPEATED_FAILURES'
-  | 'SWITCH_RECOVERY_EXHAUSTED';
+  | 'SWITCH_RECOVERY_EXHAUSTED'
+  | 'SWITCH_NO_CONNECTION'
+  | 'SWITCH_NO_ANSWER';
 
 export type NodeFailoverAction = 'none' | 'switch';
 
@@ -93,6 +96,8 @@ export interface NodeFailoverSample {
   endToEndCheckedAtMs: number;
   /** The node the end-to-end result was taken on, when known; a result about another node is ignored. */
   endToEndBoundProfileId?: string;
+  /** The connection carries backups, and its core changes to them by itself: nothing else may while it is up. */
+  coreHasBackups?: boolean;
 }
 
 export interface NodeFailoverDecision {
@@ -282,6 +287,17 @@ export class NodeFailoverSettingsStore {
     return this.commit(next);
   }
 
+  /** The node in use has changed to a backup. The one that was left takes its place in the list, so there still is one. */
+  public exchangeCandidate(leftProfileId: string, inUseProfileId: string): NodeFailoverSaveResult {
+    const ids: Array<string> = NodeFailoverPolicy.exchanged(this.settings.candidateProfileIds, leftProfileId, inUseProfileId);
+    if (ids.indexOf(inUseProfileId) === this.settings.candidateProfileIds.indexOf(inUseProfileId)) {
+      return this.result(true, '');
+    }
+    const next: NodeFailoverSettings = NodeFailoverPolicy.copySettings(this.settings);
+    next.candidateProfileIds = ids;
+    return this.commit(next);
+  }
+
   /** Drops backups whose node was deleted. Nothing is written when nothing changes. */
   public pruneMissing(existingProfileIds: Array<string>): NodeFailoverSaveResult {
     const kept: Array<string> = this.settings.candidateProfileIds.filter(
@@ -421,6 +437,16 @@ export class NodeFailoverPolicy {
       candidateProfileIds: ids,
       pinned: raw.pinned === true
     };
+  }
+
+  /** The backups once inUse has taken the place of left. A list that names both already stays as it is. */
+  public static exchanged(candidateProfileIds: Array<string>, leftProfileId: string, inUseProfileId: string): Array<string> {
+    const ids: Array<string> = candidateProfileIds.slice();
+    const place: number = ids.indexOf(inUseProfileId);
+    if (place >= 0 && leftProfileId.length > 0 && ids.indexOf(leftProfileId) < 0) {
+      ids[place] = leftProfileId;
+    }
+    return ids;
   }
 
   public static evaluateSwitchEligibility(
@@ -602,6 +628,11 @@ export class NodeFailoverPolicy {
       if (this.consecutiveFailures < FAILOVER_FAILURE_THRESHOLD) {
         return this.none('WATCHING');
       }
+      if (sample.coreHasBackups === true) {
+        // It sees every request fail or not, and tries the node before it leaves it. Two that decide would switch twice.
+        this.consecutiveFailures = FAILOVER_FAILURE_THRESHOLD;
+        return this.none('CORE_DECIDES');
+      }
     } else {
       return this.none('WATCHING');
     }
@@ -669,10 +700,7 @@ export class NodeFailoverPolicy {
     const done: PendingSwitch = this.pending;
     this.pending = null;
     this.pruneHistory(nowMs);
-    this.switchTimesMs.push(nowMs);
-    const n: number = this.switchTimesMs.length;
-    const cooldown: number = Math.min(FAILOVER_MAX_COOLDOWN_MS, FAILOVER_BASE_COOLDOWN_MS * Math.pow(2, n - 1));
-    this.nextSwitchAllowedAtMs = nowMs + cooldown;
+    this.noteSwitchAt(nowMs);
     if (!ok) {
       this.markFailed(done.toProfileId, nowMs);
     }
@@ -690,6 +718,44 @@ export class NodeFailoverPolicy {
     };
     this.lastReason = ok ? 'WATCHING' : 'COOLDOWN';
     return true;
+  }
+
+  /**
+   * The core of the connection has gone on with a backup by itself. That counts like a switch made here: the node that was
+   * left is not chosen again for a while, and the next switch waits.
+   */
+  public recordCoreSwitch(
+    fromProfileId: string,
+    toProfileId: string,
+    reasonCode: NodeFailoverReasonCode,
+    atMs: number,
+    nowMs: number
+  ): void {
+    const at: number = Math.min(atMs, nowMs);
+    if (this.lastSwitch !== null && this.lastSwitch.atMs >= at) {
+      return;
+    }
+    this.markFailed(fromProfileId, at);
+    this.pruneHistory(nowMs);
+    this.noteSwitchAt(at);
+    this.consecutiveFailures = 0;
+    this.ignoreChecksBefore(at);
+    this.lastSwitch = {
+      atMs: at,
+      fromProfileId: fromProfileId,
+      toProfileId: toProfileId,
+      actualSelectedProfileId: toProfileId,
+      reasonCode: reasonCode,
+      ok: true,
+      errorCode: ''
+    };
+  }
+
+  private noteSwitchAt(atMs: number): void {
+    this.switchTimesMs.push(atMs);
+    const n: number = this.switchTimesMs.length;
+    const cooldown: number = Math.min(FAILOVER_MAX_COOLDOWN_MS, FAILOVER_BASE_COOLDOWN_MS * Math.pow(2, n - 1));
+    this.nextSwitchAllowedAtMs = atMs + cooldown;
   }
 
   /** The user picked a node: their choice is not switched away at once, and an automatic stop ends. */
@@ -795,6 +861,9 @@ export class NodeFailoverPolicy {
     if (code === 'SAME_NODE_RECOVERY') {
       return bundle.failoverStateRepairing;
     }
+    if (code === 'CORE_DECIDES') {
+      return bundle.failoverStateCoreDecides;
+    }
     if (code === 'SWITCH_IN_FLIGHT' || code === 'SWITCH_REPEATED_FAILURES' || code === 'SWITCH_RECOVERY_EXHAUSTED') {
       return bundle.failoverStateSwitching;
     }
@@ -824,9 +893,14 @@ export class NodeFailoverPolicy {
     const toName: string = NodeFailoverPolicy.displayName(nameOf(record.toProfileId));
     const time: string = NodeFailoverPolicy.formatClock(record.atMs, nowMs);
     if (record.ok) {
-      const reason: string = record.reasonCode === 'SWITCH_RECOVERY_EXHAUSTED'
-        ? bundle.failoverReasonExhausted
-        : LocaleManager.fillCount(bundle.failoverReasonRepeated, FAILOVER_FAILURE_THRESHOLD);
+      let reason: string = LocaleManager.fillCount(bundle.failoverReasonRepeated, FAILOVER_FAILURE_THRESHOLD);
+      if (record.reasonCode === 'SWITCH_RECOVERY_EXHAUSTED') {
+        reason = bundle.failoverReasonExhausted;
+      } else if (record.reasonCode === 'SWITCH_NO_CONNECTION') {
+        reason = bundle.failoverReasonNoConnection;
+      } else if (record.reasonCode === 'SWITCH_NO_ANSWER') {
+        reason = bundle.failoverReasonNoAnswer;
+      }
       return LocaleManager.fillTemplate(
         bundle.failoverLastSwitchOk,
         ['time', 'from', 'to', 'reason'],

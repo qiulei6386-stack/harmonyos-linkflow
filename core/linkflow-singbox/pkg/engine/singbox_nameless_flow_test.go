@@ -132,6 +132,12 @@ func openRecordedOn(t *testing.T, name string, tun int) *recordedCore {
 // openRecordedAfter takes the place of the core that had names.
 func openRecordedAfter(t *testing.T, name string, tun int, names *keptNames) *recordedCore {
 	t.Helper()
+	return openRecordedWith(t, name, tun, names, nil)
+}
+
+// openRecordedWith has edit change the document first, if it is not nil.
+func openRecordedWith(t *testing.T, name string, tun int, names *keptNames, edit func(document map[string]any)) *recordedCore {
+	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "app_documents.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -151,6 +157,9 @@ func openRecordedAfter(t *testing.T, name string, tun int, names *keptNames) *re
 	}
 	if document == nil {
 		t.Fatalf("no document %q", name)
+	}
+	if edit != nil {
+		edit(document)
 	}
 	c := &recordedCore{rec: &exitRecorder{answers: map[string][]string{}}}
 	for _, o := range document["outbounds"].([]any) {

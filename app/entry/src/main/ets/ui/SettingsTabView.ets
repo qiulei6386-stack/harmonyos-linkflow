@@ -26,6 +26,9 @@ export struct SettingsTabView {
   @Prop coreSelectionHint: string = '';
   onCoreChoice: (mini: boolean) => void = () => {};
   @Prop allowBackgroundRun: boolean = true;
+  @Prop backgroundKeepEnabled: boolean = true;
+  @Prop backgroundKeepQuiet: boolean = false;
+  @Prop backgroundKeepStatusText: string = '';
   @Prop lowPowerModeEnabled: boolean = true;
   @Prop autoReconnectOnNetworkSwitch: boolean = true;
   @Prop themePreference: AppThemePreference = 'system';
@@ -77,6 +80,8 @@ export struct SettingsTabView {
   @Prop @Watch('onBackupPreviewChanged') backupRestorePreview: BackupRestorePreviewResult | null = null;
 
   onToggleAllowBackground: (enabled: boolean) => void = () => {};
+  onToggleBackgroundKeep: (enabled: boolean) => void = () => {};
+  onToggleBackgroundKeepQuiet: (enabled: boolean) => void = () => {};
   onToggleLowPower: (enabled: boolean) => void = () => {};
   onToggleAutoReconnect: (enabled: boolean) => void = () => {};
   onSetNodeFailoverEnabled: (enabled: boolean) => void = () => {};
@@ -629,6 +634,81 @@ export struct SettingsTabView {
                 .strokeWidth(0.5)
                 .margin({ left: 64, right: ThemeMetrics.CARD_PAD })
 
+              // Without the row above there is no connection in the background to keep.
+              Row({ space: 12 }) {
+                Row() {
+                  Image($r('app.media.ic_activity_pulse'))
+                    .width(20)
+                    .height(20)
+                    .objectFit(ImageFit.Contain)
+                    .fillColor(this.palette().primaryBlue)
+                }
+                .width(ThemeMetrics.ICON_WELL)
+                .height(ThemeMetrics.ICON_WELL)
+                .borderRadius(ThemeMetrics.ICON_WELL_RADIUS)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+                .backgroundColor(this.palette().iconWellBlueBg)
+
+                Column({ space: 3 }) {
+                  Text(this.t().settingsBackgroundKeepTitle)
+                    .fontSize(15).fontWeight(600).fontColor(this.palette().textPrimary)
+                  Text(this.t().settingsBackgroundKeepDesc)
+                    .fontSize(11).lineHeight(16).fontColor(this.palette().textMuted)
+                  if (this.backgroundKeepStatusText.length > 0) {
+                    Text(this.backgroundKeepStatusText)
+                      .fontSize(11).lineHeight(16).fontWeight(600).fontColor(this.palette().textPrimary)
+                  }
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                Toggle({ type: ToggleType.Switch, isOn: this.backgroundKeepEnabled })
+                  .selectedColor(this.palette().primaryBlue)
+                  .enabled(this.allowBackgroundRun)
+                  .opacity(this.allowBackgroundRun ? 1.0 : 0.45)
+                  .accessibilityText(this.t().settingsBackgroundKeepTitle)
+                  .onChange((isOn: boolean) => {
+                    if (isOn !== this.backgroundKeepEnabled) {
+                      this.onToggleBackgroundKeep(isOn);
+                    }
+                  })
+              }
+              .width('100%')
+              .constraintSize({ minHeight: 64 })
+              .padding(ThemeMetrics.CARD_PAD)
+              .alignItems(VerticalAlign.Center)
+
+              if (this.allowBackgroundRun && this.backgroundKeepEnabled) {
+                Row({ space: 12 }) {
+                  Column({ space: 3 }) {
+                    Text(this.t().settingsBackgroundKeepQuietTitle)
+                      .fontSize(15).fontWeight(600).fontColor(this.palette().textPrimary)
+                    Text(this.t().settingsBackgroundKeepQuietDesc)
+                      .fontSize(11).lineHeight(16).fontColor(this.palette().textMuted)
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+
+                  Toggle({ type: ToggleType.Switch, isOn: this.backgroundKeepQuiet })
+                    .selectedColor(this.palette().primaryBlue)
+                    .accessibilityText(this.t().settingsBackgroundKeepQuietTitle)
+                    .onChange((isOn: boolean) => {
+                      if (isOn !== this.backgroundKeepQuiet) {
+                        this.onToggleBackgroundKeepQuiet(isOn);
+                      }
+                    })
+                }
+                .width('100%')
+                .padding({ left: 64, right: ThemeMetrics.CARD_PAD, bottom: ThemeMetrics.CARD_PAD })
+                .alignItems(VerticalAlign.Center)
+              }
+
+              Divider()
+                .color(this.palette().dividerColor)
+                .strokeWidth(0.5)
+                .margin({ left: 64, right: ThemeMetrics.CARD_PAD })
+
               Row({ space: 12 }) {
                 Row() {
                   Image($r('app.media.ic_eco_leaf'))
@@ -704,6 +784,41 @@ export struct SettingsTabView {
                       this.onToggleAutoReconnect(isOn);
                     }
                   })
+              }
+              .width('100%')
+              .constraintSize({ minHeight: 64 })
+              .padding(ThemeMetrics.CARD_PAD)
+              .alignItems(VerticalAlign.Center)
+
+              Divider()
+                .color(this.palette().dividerColor)
+                .strokeWidth(0.5)
+                .margin({ left: 64, right: ThemeMetrics.CARD_PAD })
+
+              // Only the user can lock the card in the recent tasks, and LinkFlow cannot ask whether it is locked: no switch.
+              Row({ space: 12 }) {
+                Row() {
+                  Image($r('app.media.ic_lock_privacy'))
+                    .width(20)
+                    .height(20)
+                    .objectFit(ImageFit.Contain)
+                    .fillColor(this.palette().primaryBlue)
+                }
+                .width(ThemeMetrics.ICON_WELL)
+                .height(ThemeMetrics.ICON_WELL)
+                .borderRadius(ThemeMetrics.ICON_WELL_RADIUS)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+                .backgroundColor(this.palette().iconWellBlueBg)
+
+                Column({ space: 3 }) {
+                  Text(this.t().settingsTaskLockTitle)
+                    .fontSize(15).fontWeight(600).fontColor(this.palette().textPrimary)
+                  Text(this.t().settingsTaskLockDesc)
+                    .fontSize(11).lineHeight(16).fontColor(this.palette().textMuted)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
               }
               .width('100%')
               .constraintSize({ minHeight: 64 })
@@ -1250,6 +1365,8 @@ export struct SettingsTabView {
                   Text(this.t().settingsPermInternet)
                     .fontSize(13).lineHeight(20).fontColor(this.palette().textSecondary).width('100%')
                   Text(this.t().settingsPermNetworkInfo)
+                    .fontSize(13).lineHeight(20).fontColor(this.palette().textSecondary).width('100%')
+                  Text(this.t().settingsPermBackgroundKeep)
                     .fontSize(13).lineHeight(20).fontColor(this.palette().textSecondary).width('100%')
                   Text(this.t().settingsPermEntryQuery)
                     .fontSize(13).lineHeight(20).fontColor(this.palette().textSecondary).width('100%')

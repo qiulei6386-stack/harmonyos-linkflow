@@ -45,6 +45,8 @@ export interface LocalizedStringsBundle {
   homeVerifyAction: string;
   homeRetryConnectAction: string;
   homeRecoveryExhausted: string;
+  /** The system has turned down every start from the background. */
+  homeStartRefused: string;
   homeLowPowerLabel: string;
   homeDurationLabel: string;
   homeDownloadLabel: string;
@@ -239,6 +241,9 @@ export interface LocalizedStringsBundle {
   /** `{to}` = backup node name. */
   failoverSwitchingNow: string;
   failoverSwitchDone: string;
+  /** `{time}`, `{from}`, `{to}`: the connection has changed by itself, perhaps while nobody looked. */
+  failoverMoved: string;
+  failoverFromNextConnection: string;
   failoverSwitchFailedKeep: string;
   failoverStateOff: string;
   failoverStatePinned: string;
@@ -256,6 +261,7 @@ export interface LocalizedStringsBundle {
   failoverStateSwitching: string;
   /** `{n}` / `{total}` = failed checks / threshold. */
   failoverStateWatching: string;
+  failoverStateCoreDecides: string;
   failoverStateHealthy: string;
   failoverLastSwitchNone: string;
   /** `{time}`, `{from}`, `{to}`, `{reason}`. */
@@ -264,6 +270,8 @@ export interface LocalizedStringsBundle {
   failoverReasonExhausted: string;
   /** `{n}` = failed checks in a row. */
   failoverReasonRepeated: string;
+  failoverReasonNoConnection: string;
+  failoverReasonNoAnswer: string;
   failoverAttemptFailedGeneric: string;
   failoverStateScope: string;
   failoverStateDedicated: string;
@@ -281,6 +289,8 @@ export interface LocalizedStringsBundle {
   failoverAddSearchPlaceholder: string;
   failoverShowMoreCandidates: string;
   failoverWidgetChooseNode: string;
+  /** On the home screen, `{time}` = clock text. */
+  cardUpdatedAt: string;
   smartPickAction: string;
   /** `{scope}` = group name. */
   smartPickActionA11y: string;
@@ -529,10 +539,17 @@ export interface LocalizedStringsBundle {
   // Settings extended labels & backup resolution choices
   settingsAllowBgTitle: string;
   settingsAllowBgDesc: string;
+  settingsBackgroundKeepTitle: string;
+  settingsBackgroundKeepDesc: string;
+  settingsBackgroundKeepQuietTitle: string;
+  settingsBackgroundKeepQuietDesc: string;
+  backgroundKeepNotice: string;
   settingsLowPowerTitle: string;
   settingsLowPowerDesc: string;
   settingsAutoReconnectTitle: string;
   settingsAutoReconnectDesc: string;
+  settingsTaskLockTitle: string;
+  settingsTaskLockDesc: string;
   settingsViewLogsBtn: string;
   settingsDiagVpnService: string;
   settingsDiagNetPerm: string;
@@ -592,6 +609,7 @@ export interface LocalizedStringsBundle {
   profilesLatencyNewerVerifiedFailedSub: string;
   settingsPermInternet: string;
   settingsPermNetworkInfo: string;
+  settingsPermBackgroundKeep: string;
   settingsPermEntryQuery: string;
   settingsPermVpnNotif: string;
   settingsPermLocalStorage: string;
@@ -692,6 +710,9 @@ export interface LocalizedStringsBundle {
   homeVpnLossSystem: string;
   homeVpnLossCrash: string;
   homeVpnLossOutside: string;
+  /** The system ended it for memory, and it comes back by itself. */
+  homeVpnLossReconnecting: string;
+  homeVpnLossReconnected: string;
 }
 
 const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
@@ -737,6 +758,7 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   homeVerifyAction: '检查连接',
   homeRetryConnectAction: '重新连接',
   homeRecoveryExhausted: '当前节点自动恢复没有成功，连接已停止。可以点「重新连接」，或换一个节点。',
+  homeStartRefused: '系统没有允许在后台重新启动 VPN，连接已停止。点「重新连接」即可恢复。',
   homeLowPowerLabel: '低功耗省电模式',
   homeDurationLabel: '本次时长',
   homeDownloadLabel: '下行',
@@ -884,7 +906,7 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   diagSaveBlocked: '报告里发现疑似地址或标识，为保护隐私已停止保存。',
   diagPreviewTruncatedNote: '这里只预览前 {n} 个字符，保存的文件是完整报告。',
   failoverTitle: '节点故障自动切换',
-  failoverDesc: '当前节点在原地多次自动修复后仍连不上时，按你排好的顺序换到备用节点。断网时只等网络恢复，不会换节点；不会改成直连，也不会改动分流范围、应用专用节点和域名例外。只在 App 运行时生效，不额外唤醒手机。',
+  failoverDesc: '当前节点一直用不了时，按你排好的顺序换到备用节点，锁屏时也一样。只看应用真实发出的请求，不定时检测，也不唤醒手机。断网时只等网络恢复，不会换节点；不会改成直连，也不会改动分流范围、应用专用节点和域名例外。换节点后出口地区可能改变，有些网站会要求重新登录。',
   failoverSwitchLabel: '自动换备用节点',
   failoverCandidatesTitle: '备用节点（从上往下依次尝试）',
   failoverCandidatesEmpty: '还没有备用节点。先添加至少一个，才能开启。',
@@ -901,6 +923,8 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   failoverTooMany: '备用节点最多 {n} 个，请先移除一个。',
   failoverSwitchingNow: '当前节点连不上，正在换到备用节点「{to}」…',
   failoverSwitchDone: '已自动换到备用节点「{to}」。',
+  failoverMoved: '{time} 「{from}」用不了，已自动换到备用节点「{to}」，VPN 没有断开。出口地区可能改变，有些网站会要求重新登录。',
+  failoverFromNextConnection: '已保存。新加的备用节点从下次连接起，锁屏时也能自动换过去。',
   failoverSwitchFailedKeep: '备用节点「{to}」也没连上，已恢复原来的节点选择。',
   failoverStateOff: '自动切换未开启。',
   failoverStatePinned: '已固定当前节点，自动切换已暂停。',
@@ -915,12 +939,15 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   failoverStateRepairing: '正在原节点上自动修复，修不好才会换节点。',
   failoverStateSwitching: '正在换到备用节点…',
   failoverStateWatching: '正在留意当前节点：连续 {n}/{total} 次检测失败。',
+  failoverStateCoreDecides: '检测连续失败。应用的真实请求也失败时，会自动换到备用节点。',
   failoverStateHealthy: '当前节点工作正常。',
   failoverLastSwitchNone: '还没有自动切换过。',
   failoverLastSwitchOk: '上次自动切换：{time} 从「{from}」换到「{to}」。原因：{reason}',
   failoverLastSwitchFailed: '上次尝试：{time} 从「{from}」换到「{to}」没有成功，原来的选择已保留。原因：{reason}',
   failoverReasonExhausted: '原节点多次自动修复后仍连不上',
   failoverReasonRepeated: '连续 {n} 次检测都连不通原节点',
+  failoverReasonNoConnection: '应用的请求连续多次连不上原节点',
+  failoverReasonNoAnswer: '能连上原节点，但应用的请求连续多次没有回应',
   failoverAttemptFailedGeneric: '备用节点没有连上',
   failoverStateScope: '分流范围需要先确认，自动切换没有连接新节点。',
   failoverStateDedicated: '应用专用节点和备用节点有冲突，自动切换没有连接新节点。',
@@ -937,6 +964,7 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   failoverAddSearchPlaceholder: '搜索可添加的备用节点',
   failoverShowMoreCandidates: '显示更多节点（剩余 {n} 个）',
   failoverWidgetChooseNode: '选择节点',
+  cardUpdatedAt: '{time} 更新',
   smartPickAction: '优选',
   smartPickActionA11y: '在「{scope}」里测一遍，选出最合适的节点。只测通端口不算已验证；差别不大时保留当前节点。',
   smartPickFilteredAction: '在当前筛选里优选（{n} 个）',
@@ -1153,10 +1181,17 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   splitRouteCheckDiffBadge: '与当前生效不同',
   settingsAllowBgTitle: '允许后台运行',
   settingsAllowBgDesc: '在后台维持连接与分流规则（受系统策略限制）；关闭后切至后台将安全断开',
+  settingsBackgroundKeepTitle: '后台保活',
+  settingsBackgroundKeepDesc: '连接期间每 30 分钟产生约 15 KB 流量，并申请系统的后台任务，让 LinkFlow 锁屏后继续运行，内存不足时更晚被结束。系统会为任务显示一条通知，移除它任务就结束，流量照常。系统仍可能结束 LinkFlow。',
+  settingsBackgroundKeepQuietTitle: '不显示系统通知',
+  settingsBackgroundKeepQuietDesc: '不申请后台任务，通知栏就没有那条通知，每 30 分钟的流量照常。内存不足时 VPN 可能更早被结束，打开 LinkFlow 才会重连。',
+  backgroundKeepNotice: '后台保活：每 30 分钟约 15 KB 流量',
   settingsLowPowerTitle: '低功耗模式',
   settingsLowPowerDesc: '降低后台活跃度与内存占用，熄屏空闲自动降档，减少电量消耗',
-  settingsAutoReconnectTitle: '网络切换时自动重连',
-  settingsAutoReconnectDesc: '在 Wi-Fi 与移动数据切换后自动恢复连接，无网络时暂停无效拨号',
+  settingsAutoReconnectTitle: '自动重连',
+  settingsAutoReconnectDesc: '切换 Wi-Fi 与移动数据后，或系统因内存不足结束后台 VPN 后，自动恢复连接；无网络时暂停无效拨号',
+  settingsTaskLockTitle: '多任务加锁',
+  settingsTaskLockDesc: '系统只允许手动加锁：进入多任务界面，把 LinkFlow 的卡片往下拉，直到出现小锁。加锁后，一键清理不会关掉它；上滑卡片仍会，内存不足时系统也可能。',
   settingsViewLogsBtn: '查看日志',
   settingsDiagVpnService: '连接服务',
   settingsDiagNetPerm: '网络权限',
@@ -1214,6 +1249,7 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   profilesLatencyNewerVerifiedFailedSub: '最近通道校验失败（较早端口记录已过期）',
   settingsPermInternet: '联网（ohos.permission.INTERNET）\n节点可能收到来源 IP、认证信息、目标地址和转发流量。DNS 服务接收查询域名。订阅方可收到含授权参数的请求。订阅地址默认不保存。开启自动检查后，回到前台时可能更新订阅，即使 VPN 已断开。测速、优选和故障切换可能联系多个节点。连通性检查可能访问 www.gstatic.com。启用定时测速后，策略组可定期访问测速地址。手动检查规则包更新会向你信任的发布者发送一次请求。',
   settingsPermNetworkInfo: '网络状态（ohos.permission.GET_NETWORK_INFO）\n检测网络切换和 VPN 状态，以便在断网时暂停、恢复联网后重试。',
+  settingsPermBackgroundKeep: '后台保活（ohos.permission.KEEP_BACKGROUND_RUNNING、ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM）\n开启「后台保活」并连接后，向系统申请后台任务，系统会显示通知；打开「不显示系统通知」则不申请。两种情况下，LinkFlow 都会每 30 分钟向 223.5.5.5 查询公开的 DNS 根密钥，约 15 KB，不含你访问的内容。断开连接或关闭「后台保活」即结束。',
   settingsPermEntryQuery: '应用识别与导入\n仅在本机查询预设应用的公开入口。不会向开发者上传应用列表或搜索词。仅处理你主动粘贴、选取文件或扫码导入的内容。',
   settingsPermVpnNotif: 'VPN 与通知\n授权连接后可在后台按规则转发流量。通知可能显示连接状态和流量。可在首页断开，在系统设置中管理 VPN 授权和通知。',
   settingsPermLocalStorage: '本机数据与删除\n系统安全存储保护已保存的节点凭据和订阅地址。连接时会在私有目录暂存含凭据的配置，正常读取后清理。可在配置中删除节点或订阅来源。流量记录最多保留 14 个有记录的日期和 30 次会话，可在下方清除历史。分享前请检查导出文件，清除历史不会删除已导出的文件。',
@@ -1306,7 +1342,9 @@ const ZH_HANS_BUNDLE: LocalizedStringsBundle = {
   homeVpnLossLowMemory: '系统因内存不足，在 {time} 结束了后台 VPN。点「重新连接」即可恢复。',
   homeVpnLossSystem: '系统在 {time} 结束了后台 VPN。点「重新连接」即可恢复。',
   homeVpnLossCrash: '后台 VPN 在 {time} 异常退出。点「重新连接」即可恢复，反复出现时可导出诊断信息。',
-  homeVpnLossOutside: 'VPN 在 {time} 被关闭，不是 LinkFlow 关的，可能是系统设置或其他 VPN 应用。LinkFlow 不会自动重连，需要时点「重新连接」。'
+  homeVpnLossOutside: 'VPN 在 {time} 被关闭，不是 LinkFlow 关的，可能是系统设置或其他 VPN 应用。LinkFlow 不会自动重连，需要时点「重新连接」。',
+  homeVpnLossReconnecting: '系统因内存不足，在 {time} 结束了后台 VPN，正在自动重新连接。',
+  homeVpnLossReconnected: '系统因内存不足，在 {time} 结束了后台 VPN，已自动重新连接。'
 };
 
 const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
@@ -1352,6 +1390,7 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   homeVerifyAction: '檢查連線',
   homeRetryConnectAction: '重新連線',
   homeRecoveryExhausted: '目前節點自動恢復沒有成功，連線已停止。可以點「重新連線」，或換一個節點。',
+  homeStartRefused: '系統沒有允許在背景重新啟動 VPN，連線已停止。點「重新連線」即可恢復。',
   homeLowPowerLabel: '低功耗省電模式',
   homeDurationLabel: '本次時長',
   homeDownloadLabel: '下行',
@@ -1499,7 +1538,7 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   diagSaveBlocked: '報告裡發現疑似位址或識別碼，為保護隱私已停止儲存。',
   diagPreviewTruncatedNote: '這裡只預覽前 {n} 個字元，儲存的檔案是完整報告。',
   failoverTitle: '節點故障自動切換',
-  failoverDesc: '目前節點在原地多次自動修復後仍連不上時，依你排好的順序換到備用節點。斷網時只等網路恢復，不會換節點；不會改成直連，也不會改動分流範圍、應用程式專用節點和網域例外。只在 App 執行時生效，不額外喚醒手機。',
+  failoverDesc: '目前節點一直無法使用時，依你排好的順序換到備用節點，鎖定螢幕時也一樣。只看應用程式真實發出的請求，不定時檢測，也不喚醒手機。斷網時只等網路恢復，不會換節點；不會改成直連，也不會改動分流範圍、應用程式專用節點和網域例外。換節點後出口地區可能改變，有些網站會要求重新登入。',
   failoverSwitchLabel: '自動換備用節點',
   failoverCandidatesTitle: '備用節點（由上往下依序嘗試）',
   failoverCandidatesEmpty: '還沒有備用節點。先新增至少一個，才能開啟。',
@@ -1516,6 +1555,8 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   failoverTooMany: '備用節點最多 {n} 個，請先移除一個。',
   failoverSwitchingNow: '目前節點連不上，正在換到備用節點「{to}」…',
   failoverSwitchDone: '已自動換到備用節點「{to}」。',
+  failoverMoved: '{time} 「{from}」無法使用，已自動換到備用節點「{to}」，VPN 沒有中斷。出口地區可能改變，有些網站會要求重新登入。',
+  failoverFromNextConnection: '已儲存。新加的備用節點從下次連線起，鎖定螢幕時也能自動換過去。',
   failoverSwitchFailedKeep: '備用節點「{to}」也沒連上，已恢復原本的節點選擇。',
   failoverStateOff: '自動切換未開啟。',
   failoverStatePinned: '已固定目前節點，自動切換已暫停。',
@@ -1530,12 +1571,15 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   failoverStateRepairing: '正在原節點上自動修復，修不好才會換節點。',
   failoverStateSwitching: '正在換到備用節點…',
   failoverStateWatching: '正在留意目前節點：連續 {n}/{total} 次檢測失敗。',
+  failoverStateCoreDecides: '檢測連續失敗。應用程式的真實請求也失敗時，會自動換到備用節點。',
   failoverStateHealthy: '目前節點運作正常。',
   failoverLastSwitchNone: '還沒有自動切換過。',
   failoverLastSwitchOk: '上次自動切換：{time} 從「{from}」換到「{to}」。原因：{reason}',
   failoverLastSwitchFailed: '上次嘗試：{time} 從「{from}」換到「{to}」沒有成功，原本的選擇已保留。原因：{reason}',
   failoverReasonExhausted: '原節點多次自動修復後仍連不上',
   failoverReasonRepeated: '連續 {n} 次檢測都連不通原節點',
+  failoverReasonNoConnection: '應用程式的請求連續多次連不上原節點',
+  failoverReasonNoAnswer: '能連上原節點，但應用程式的請求連續多次沒有回應',
   failoverAttemptFailedGeneric: '備用節點沒有連上',
   failoverStateScope: '分流範圍需要先確認，自動切換沒有連接新節點。',
   failoverStateDedicated: '應用程式專用節點和備用節點有衝突，自動切換沒有連接新節點。',
@@ -1552,6 +1596,7 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   failoverAddSearchPlaceholder: '搜尋可新增的備用節點',
   failoverShowMoreCandidates: '顯示更多節點（剩餘 {n} 個）',
   failoverWidgetChooseNode: '選擇節點',
+  cardUpdatedAt: '{time} 更新',
   smartPickAction: '優選',
   smartPickActionA11y: '在「{scope}」裡測一遍，選出最合適的節點。只測通連接埠不算已驗證；差別不大時保留目前節點。',
   smartPickFilteredAction: '在目前篩選裡優選（{n} 個）',
@@ -1768,10 +1813,17 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   splitRouteCheckDiffBadge: '與目前生效不同',
   settingsAllowBgTitle: '允許背景執行',
   settingsAllowBgDesc: '於背景維持連線與分流規則（受系統策略限制）；關閉後切至背景將安全中斷',
+  settingsBackgroundKeepTitle: '背景保活',
+  settingsBackgroundKeepDesc: '連線期間每 30 分鐘產生約 15 KB 流量，並申請系統的背景任務，讓 LinkFlow 鎖屏後繼續執行，記憶體不足時更晚被結束。系統會為任務顯示一則通知，移除它任務就結束，流量照常。系統仍可能結束 LinkFlow。',
+  settingsBackgroundKeepQuietTitle: '不顯示系統通知',
+  settingsBackgroundKeepQuietDesc: '不申請背景任務，通知列就沒有那則通知，每 30 分鐘的流量照常。記憶體不足時 VPN 可能更早被結束，開啟 LinkFlow 才會重連。',
+  backgroundKeepNotice: '背景保活：每 30 分鐘約 15 KB 流量',
   settingsLowPowerTitle: '低功耗模式',
   settingsLowPowerDesc: '降低背景活躍度與記憶體佔用，鎖屏閒置自動降檔，減少耗電',
-  settingsAutoReconnectTitle: '切換網路時自動重連',
-  settingsAutoReconnectDesc: '於 Wi-Fi 與行動數據切換後自動恢復連線，無網路時暫停無效撥號',
+  settingsAutoReconnectTitle: '自動重連',
+  settingsAutoReconnectDesc: '切換 Wi-Fi 與行動數據後，或系統因記憶體不足結束背景 VPN 後，自動恢復連線；無網路時暫停無效撥號',
+  settingsTaskLockTitle: '在多工畫面鎖定',
+  settingsTaskLockDesc: '系統只允許手動鎖定：進入多工畫面，將 LinkFlow 的卡片往下拉，直到出現小鎖。鎖定後，一鍵清理不會關閉它；上滑卡片仍會，記憶體不足時系統也可能。',
   settingsViewLogsBtn: '檢視日誌',
   settingsDiagVpnService: '連線服務',
   settingsDiagNetPerm: '網路權限',
@@ -1829,6 +1881,7 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   profilesLatencyNewerVerifiedFailedSub: '最近通道校驗失敗（較早連接埠記錄已過期）',
   settingsPermInternet: '連網（ohos.permission.INTERNET）\n節點可能收到來源 IP、驗證資訊、目的位址和轉送流量。DNS 服務接收查詢網域。訂閱方可收到含授權參數的請求。訂閱網址預設不儲存。開啟自動檢查後，回到前景時可能更新訂閱，即使 VPN 已中斷。測速、優選和故障切換可能聯絡多個節點。連線檢查可能存取 www.gstatic.com。開啟定時測速後，策略群組可定期存取測速網址。手動檢查規則包更新會向你信任的發布者傳送一次請求。',
   settingsPermNetworkInfo: '網路狀態（ohos.permission.GET_NETWORK_INFO）\n偵測網路切換和 VPN 狀態，以便離線時暫停、恢復連線後重試。',
+  settingsPermBackgroundKeep: '背景保活（ohos.permission.KEEP_BACKGROUND_RUNNING、ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM）\n開啟「背景保活」並連線後，向系統申請背景任務，系統會顯示通知；開啟「不顯示系統通知」則不申請。兩種情況下，LinkFlow 都會每 30 分鐘向 223.5.5.5 查詢公開的 DNS 根金鑰，約 15 KB，不含你存取的內容。中斷連線或關閉「背景保活」即結束。',
   settingsPermEntryQuery: '應用程式辨識與匯入\n僅在本機查詢預設應用程式的公開入口。不會向開發者上傳應用程式清單或搜尋詞。僅處理你主動貼上、選取檔案或掃碼匯入的內容。',
   settingsPermVpnNotif: 'VPN 與通知\n授權連線後可在背景依規則轉送流量。通知可能顯示連線狀態和流量。可在首頁中斷連線，在系統設定中管理 VPN 授權和通知。',
   settingsPermLocalStorage: '本機資料與刪除\n系統安全儲存保護已儲存的節點憑證和訂閱網址。連線時會在私有目錄暫存含憑證的設定，正常讀取後清理。可在設定檔中刪除節點或訂閱來源。流量記錄最多保留 14 個有記錄的日期和 30 次工作階段，可在下方清除歷史。分享前請檢查匯出檔案，清除歷史不會刪除已匯出的檔案。',
@@ -1921,7 +1974,9 @@ const ZH_HANT_BUNDLE: LocalizedStringsBundle = {
   homeVpnLossLowMemory: '系統因記憶體不足，在 {time} 結束了背景 VPN。點「重新連線」即可恢復。',
   homeVpnLossSystem: '系統在 {time} 結束了背景 VPN。點「重新連線」即可恢復。',
   homeVpnLossCrash: '背景 VPN 在 {time} 異常結束。點「重新連線」即可恢復，反覆出現時可匯出診斷資訊。',
-  homeVpnLossOutside: 'VPN 在 {time} 被關閉，不是 LinkFlow 關的，可能是系統設定或其他 VPN 應用程式。LinkFlow 不會自動重連，需要時點「重新連線」。'
+  homeVpnLossOutside: 'VPN 在 {time} 被關閉，不是 LinkFlow 關的，可能是系統設定或其他 VPN 應用程式。LinkFlow 不會自動重連，需要時點「重新連線」。',
+  homeVpnLossReconnecting: '系統因記憶體不足，在 {time} 結束了背景 VPN，正在自動重新連線。',
+  homeVpnLossReconnected: '系統因記憶體不足，在 {time} 結束了背景 VPN，已自動重新連線。'
 };
 
 const EN_BUNDLE: LocalizedStringsBundle = {
@@ -1967,6 +2022,7 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   homeVerifyAction: 'Verify Link',
   homeRetryConnectAction: 'Reconnect',
   homeRecoveryExhausted: 'Automatic recovery on this node did not work, so the connection stopped. Tap Reconnect, or choose another node.',
+  homeStartRefused: 'The system did not allow the VPN to be started again in the background, so the connection stopped. Tap Reconnect to restore it.',
   homeLowPowerLabel: 'Low-Power Mode',
   homeDurationLabel: 'Duration',
   homeDownloadLabel: 'Down',
@@ -2114,7 +2170,7 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   diagSaveBlocked: 'Something that looks like an address or identifier was found in the report, so saving was stopped to protect your privacy.',
   diagPreviewTruncatedNote: 'Only the first {n} characters are previewed here; the saved file holds the complete report.',
   failoverTitle: 'Automatic backup node',
-  failoverDesc: 'When the current node still cannot connect after several automatic repairs, LinkFlow switches to your backup nodes in the order you set. Without a network it only waits and never switches. It never goes direct and never changes your split scope, per-app nodes or domain exceptions. It works only while the app is running and never wakes the phone.',
+  failoverDesc: 'When the current node keeps failing, LinkFlow switches to your backup nodes in the order you set, also while the phone is locked. It goes by the requests your apps really make: no scheduled tests, and it never wakes the phone. Without a network it only waits and never switches. It never goes direct and never changes your split scope, per-app nodes or domain exceptions. The exit region may change with the node, so some sites may ask you to sign in again.',
   failoverSwitchLabel: 'Switch to a backup node automatically',
   failoverCandidatesTitle: 'Backup nodes (tried from top to bottom)',
   failoverCandidatesEmpty: 'No backup nodes yet. Add at least one to turn this on.',
@@ -2131,6 +2187,8 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   failoverTooMany: 'You can have up to {n} backup nodes. Remove one first.',
   failoverSwitchingNow: 'The current node cannot be reached. Switching to backup node "{to}"…',
   failoverSwitchDone: 'Switched to backup node "{to}" automatically.',
+  failoverMoved: '{time} "{from}" stopped working, so LinkFlow switched to backup node "{to}". The VPN stayed connected. The exit region may have changed, so some sites may ask you to sign in again.',
+  failoverFromNextConnection: 'Saved. From the next connection on, LinkFlow can also switch to the new backup node while the phone is locked.',
   failoverSwitchFailedKeep: 'Backup node "{to}" did not connect either. Your previous node choice was restored.',
   failoverStateOff: 'Automatic switching is off.',
   failoverStatePinned: 'The current node is kept; automatic switching is paused.',
@@ -2145,12 +2203,15 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   failoverStateRepairing: 'Repairing the current node automatically; it switches only if that does not help.',
   failoverStateSwitching: 'Switching to a backup node…',
   failoverStateWatching: 'Watching the current node: {n} of {total} checks failed in a row.',
+  failoverStateCoreDecides: 'Checks keep failing. LinkFlow switches to a backup node when requests from your apps fail as well.',
   failoverStateHealthy: 'The current node works normally.',
   failoverLastSwitchNone: 'No automatic switch yet.',
   failoverLastSwitchOk: 'Last automatic switch: {time} from "{from}" to "{to}". Reason: {reason}',
   failoverLastSwitchFailed: 'Last attempt: {time} from "{from}" to "{to}" did not succeed; the previous choice was kept. Reason: {reason}',
   failoverReasonExhausted: 'the previous node still could not connect after several automatic repairs',
   failoverReasonRepeated: '{n} checks in a row could not reach the previous node',
+  failoverReasonNoConnection: 'several requests from your apps in a row could not reach the previous node',
+  failoverReasonNoAnswer: 'the previous node could be reached, but several requests from your apps in a row got no answer',
   failoverAttemptFailedGeneric: 'the backup node did not connect',
   failoverStateScope: 'the split scope must be confirmed first, so no new node was connected',
   failoverStateDedicated: 'a per-app node conflicts with the backup node, so no new node was connected',
@@ -2167,6 +2228,7 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   failoverAddSearchPlaceholder: 'Search backup nodes to add',
   failoverShowMoreCandidates: 'Show more nodes ({n} remaining)',
   failoverWidgetChooseNode: 'Choose node',
+  cardUpdatedAt: 'Updated {time}',
   smartPickAction: 'Pick best',
   smartPickActionA11y: 'Check "{scope}" and choose a node. If the difference is small, keep the current node.',
   smartPickFilteredAction: 'Pick best in current filter ({n})',
@@ -2383,10 +2445,17 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   splitRouteCheckDiffBadge: 'Differs from active',
   settingsAllowBgTitle: 'Allow Background Run',
   settingsAllowBgDesc: 'Maintain VPN connection & routing in background (subject to OS policy); disabling disconnects on background',
+  settingsBackgroundKeepTitle: 'Keep Alive',
+  settingsBackgroundKeepDesc: 'While connected, about 15 KB pass every 30 minutes, and the system is asked for a background task, so that LinkFlow goes on after the screen locks and is closed later when memory is low. The system shows a notification for the task. Removing it ends the task, and the traffic goes on. The system may still close LinkFlow.',
+  settingsBackgroundKeepQuietTitle: 'No System Notification',
+  settingsBackgroundKeepQuietDesc: 'No background task is asked for, so there is no notification. The traffic goes on. When memory is low, the VPN may be closed sooner, and it only reconnects when LinkFlow is opened.',
+  backgroundKeepNotice: 'Keep Alive: about 15 KB every 30 minutes',
   settingsLowPowerTitle: 'Low-Power Mode',
   settingsLowPowerDesc: 'Reduces background activity and steps down automatically when screen is off and idle',
-  settingsAutoReconnectTitle: 'Auto-Reconnect on Network Switch',
-  settingsAutoReconnectDesc: 'Recovers automatically across Wi-Fi / cellular switches and pauses dialing while offline',
+  settingsAutoReconnectTitle: 'Auto-Reconnect',
+  settingsAutoReconnectDesc: 'Recovers automatically after Wi-Fi / cellular switches and after the system ends the background VPN because memory is low; pauses dialing while offline',
+  settingsTaskLockTitle: 'Lock in Recent Tasks',
+  settingsTaskLockDesc: 'Only you can do this: open recent tasks and swipe down on the LinkFlow card until a small lock appears. Clear all then leaves LinkFlow open. Swiping the card up still closes it, and the system may close it when memory is low.',
   settingsViewLogsBtn: 'View Logs',
   settingsDiagVpnService: 'VPN Service',
   settingsDiagNetPerm: 'Network Permission',
@@ -2444,6 +2513,7 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   profilesLatencyNewerVerifiedFailedSub: 'Latest tunnel check failed (older TCP result expired)',
   settingsPermInternet: 'Internet (ohos.permission.INTERNET)\nNodes may receive your IP, authentication data, destinations and traffic. DNS providers see queried domains. Subscription requests may include access tokens. URLs are not saved by default. If enabled, automatic checks may contact your provider when you return to the app, even with the VPN off. Speed checks, node selection and failover may contact several nodes. Connection checks may use www.gstatic.com. If you enable scheduled speed checks, groups may contact a speed check URL periodically. Checking for rule updates sends a request to your trusted publisher.',
   settingsPermNetworkInfo: 'Network state (ohos.permission.GET_NETWORK_INFO)\nLinkFlow checks for network and VPN changes to pause when offline and retry when connectivity returns.',
+  settingsPermBackgroundKeep: 'Keep alive (ohos.permission.KEEP_BACKGROUND_RUNNING, ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM)\nWith Keep Alive on, LinkFlow asks the system for a background task while connected, and the system shows a notification. With “No System Notification” on it does not ask. Either way it asks 223.5.5.5 for the public DNS root key every 30 minutes, about 15 KB. That says nothing about what you visit. It ends when you disconnect or turn Keep Alive off.',
   settingsPermEntryQuery: 'App matching and import\nLinkFlow checks known app entry points locally. It does not send your app list or searches to the developer. Import uses content you choose to paste, select or scan.',
   settingsPermVpnNotif: 'VPN and notifications\nOnce authorized and connected, the VPN can route traffic in the background. Notifications may show status and traffic. Disconnect on Home or manage VPN access and notifications in system settings.',
   settingsPermLocalStorage: 'Local data and deletion\nSystem secure storage protects saved node credentials and subscription URLs. During connection, a temporary private file contains credentials and is normally cleared after reading. Delete nodes or subscription sources in Profiles. Traffic history covers up to 14 active dates and 30 sessions. Clear history below. Review any exports before sharing and delete exported files separately.',
@@ -2536,7 +2606,9 @@ const EN_BUNDLE: LocalizedStringsBundle = {
   homeVpnLossLowMemory: 'The system ended the background VPN at {time} because memory was low. Tap Reconnect to restore it.',
   homeVpnLossSystem: 'The system ended the background VPN at {time}. Tap Reconnect to restore it.',
   homeVpnLossCrash: 'The background VPN stopped unexpectedly at {time}. Tap Reconnect to restore it; if it keeps happening, export diagnostics.',
-  homeVpnLossOutside: 'The VPN was turned off at {time}, not by LinkFlow. System settings or another VPN app may have done it. LinkFlow will not reconnect by itself; tap Reconnect when you want it back.'
+  homeVpnLossOutside: 'The VPN was turned off at {time}, not by LinkFlow. System settings or another VPN app may have done it. LinkFlow will not reconnect by itself; tap Reconnect when you want it back.',
+  homeVpnLossReconnecting: 'The system ended the background VPN at {time} because memory was low. Reconnecting automatically.',
+  homeVpnLossReconnected: 'The system ended the background VPN at {time} because memory was low. It has been reconnected automatically.'
 };
 
 export class LocaleManager {

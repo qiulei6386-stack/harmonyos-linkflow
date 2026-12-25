@@ -70,6 +70,24 @@ func serveHintedDatagrams(t *testing.T, read func([]byte) (int, func([]byte), er
 	}
 }
 
+// bufferedPipe is a connection as the system has them. net.Pipe holds nothing: a TLS server that sends what a later
+// connection takes up again (tickets) along with its handshake, as they do, would wait there for a client that is waiting too.
+func bufferedPipe() (client, server net.Conn, err error) {
+	door, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer door.Close()
+	if client, err = net.Dial("tcp", door.Addr().String()); err != nil {
+		return nil, nil, err
+	}
+	if server, err = door.Accept(); err != nil {
+		_ = client.Close()
+		return nil, nil, err
+	}
+	return client, server, nil
+}
+
 func serveHintedStream(t *testing.T, c net.Conn, certificate tls.Certificate) {
 	d := &mdns.Conn{Conn: tls.Server(c, &tls.Config{Certificates: []tls.Certificate{certificate}})}
 	defer d.Close()
@@ -87,11 +105,14 @@ func startHinted(t *testing.T, core string, ipv6 bool, tun int) {
 	n := newSleepNode(t)
 	if core == "mini-box" {
 		dial := func(_ context.Context, network, address string) (net.Conn, error) {
-			client, server := net.Pipe()
 			if network != "udp" {
-				go serveHintedStream(t, server, n.resolver)
-				return client, nil
+				client, server, err := bufferedPipe()
+				if err == nil {
+					go serveHintedStream(t, server, n.resolver)
+				}
+				return client, err
 			}
+			client, server := net.Pipe()
 			go serveHintedDatagrams(t, func(b []byte) (int, func([]byte), error) {
 				size, err := server.Read(b)
 				return size, func(raw []byte) { _, _ = server.Write(raw) }, err

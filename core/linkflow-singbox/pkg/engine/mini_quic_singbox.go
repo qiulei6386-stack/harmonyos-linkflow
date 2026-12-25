@@ -9,10 +9,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"net"
+	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sagernet/quic-go"
+	"github.com/sagernet/quic-go/http3"
 	qtls "github.com/sagernet/sing-quic"
 	"github.com/sagernet/sing-quic/hysteria"
 	"github.com/sagernet/sing-quic/hysteria2"
@@ -30,7 +34,7 @@ const miniQUICLinked = true
 // extension hold; the libraries' 8 and 20 MiB do not fit its memory limit. 4 MiB still fills 160 Mbit/s at
 // 200 ms.
 var miniQUICOptions = qtls.QUICOptions{
-	KeepAlivePeriod:         miniQUICKeepAlive,
+	KeepAlivePeriod:         miniQUICKeepAlive, // unless miniQUICPath does it: see quicPatience
 	StreamReceiveWindow:     4 << 20,
 	ConnectionReceiveWindow: 8 << 20,
 }
@@ -44,11 +48,13 @@ func newMiniHysteria2Outbound(o miniHysteria2Options, dial miniVLESSDialFunc, ro
 	}
 	return newMiniQUICSessions(o.Server, dial, func(socket func(context.Context) (net.Conn, error), path *miniQUICPath) (*miniQUICClient, error) {
 		ctx, cancel := context.WithCancel(context.Background())
+		tls := newMiniQUICTLS(o.ServerName, "h3", roots)
+		tls.keep = func(q *quic.Conn) { path.keep(q.Context(), quicPatience(q), func() { speakHTTP3(q) }) }
 		c, err := hysteria2.NewClient(hysteria2.ClientOptions{
 			Context: ctx, Dialer: &miniQUICSocket{socket, path}, Logger: logger.NOP(), ServerAddress: M.ParseSocksaddr(o.Server.String()),
 			SendBPS: uint64(o.UpMbps) * hysteria.MbpsToBps, ReceiveBPS: uint64(o.DownMbps) * hysteria.MbpsToBps,
 			SalamanderPassword: o.ObfsPassword, Password: o.Password,
-			TLSConfig: newMiniQUICTLS(o.ServerName, "h3", roots), QUICOptions: miniQUICOptions,
+			TLSConfig: tls, QUICOptions: miniQUICOptions,
 		})
 		if err != nil {
 			cancel()
@@ -70,12 +76,16 @@ func newMiniTUICOutbound(o miniTUICOptions, dial miniVLESSDialFunc, roots *x509.
 	}
 	return newMiniQUICSessions(o.Server, dial, func(socket func(context.Context) (net.Conn, error), path *miniQUICPath) (*miniQUICClient, error) {
 		ctx, cancel := context.WithCancel(context.Background())
+		tls := newMiniQUICTLS(o.ServerName, o.ALPN, roots)
+		tls.keep = func(q *quic.Conn) {
+			path.keep(q.Context(), quicPatience(q), func() { _ = q.SendDatagram([]byte{tuic.Version, tuic.CommandHeartbeat}) })
+		}
 		c, err := tuic.NewClient(tuic.ClientOptions{
 			Context: ctx, Dialer: &miniQUICSocket{socket, path}, ServerAddress: M.ParseSocksaddr(o.Server.String()),
-			TLSConfig: newMiniQUICTLS(o.ServerName, o.ALPN, roots), QUICOptions: miniQUICOptions,
+			TLSConfig: tls, QUICOptions: miniQUICOptions,
 			UUID: id, Password: o.Password, CongestionControl: o.Congestion, UDPStream: o.UDPRelay == "quic",
-			// TUIC's heartbeat only stands in for QUIC's own keep-alive, which is on. That one knows the server's
-			// idle time and is silent while there is traffic.
+			// The library's heartbeat comes at fixed times, whatever the server's idle time is and whatever else is
+			// sent. miniQUICPath sends one when it is needed.
 			Heartbeat: 1 << 62,
 		})
 		if err != nil {
@@ -119,12 +129,87 @@ func (s *miniQUICSocket) ListenPacket(context.Context, M.Socksaddr) (net.PacketC
 	return nil, errors.ErrUnsupported
 }
 
+// The library sends a keepalive packet of its own only after half of the time after which the server would end the
+// connection, or sooner. miniQUICPath does it later, and needs that time. The library knows it once the handshake is over,
+// and does not tell. So it is read by its name. If another version of the library calls it something else, that keeps its
+// connections alive itself, as before.
+const quicPatienceName = "idleTimeout"
+
+var quicPatienceKnown = func() bool {
+	f, ok := reflect.TypeFor[quic.Conn]().FieldByName(quicPatienceName)
+	return ok && f.Type == reflect.TypeFor[time.Duration]()
+}()
+
+func quicPatience(q *quic.Conn) time.Duration {
+	return time.Duration(reflect.ValueOf(q).Elem().FieldByName(quicPatienceName).Int())
+}
+
+// speakHTTP3 sends a stream of a type that HTTP/3 reserves for having no meaning. It may be sent whenever there is nothing
+// else to send, and a server has to ignore it (RFC 9114, section 6.2.3).
+func speakHTTP3(q *quic.Conn) {
+	s, err := q.OpenUniStream()
+	if err != nil {
+		return
+	}
+	_, _ = s.Write([]byte{0x21})
+	_ = s.Close()
+}
+
 // miniQUICTLS is a standard TLS 1.3 client configuration in the shape sing-quic asks for. There is no way to
 // skip verification.
 type miniQUICTLS struct {
 	config  *tls.Config
 	timeout time.Duration
+	keep    func(*quic.Conn) // keeps an established connection alive, in place of the library
 }
+
+// sing-quic has a configuration of this kind open the connections. They are the library's usual ones but for keep.
+var _ qtls.Config = (*miniQUICTLS)(nil)
+
+func (c *miniQUICTLS) options(o *quic.Config) *quic.Config {
+	if c.keep == nil || !quicPatienceKnown {
+		return o
+	}
+	o = o.Clone()
+	o.KeepAlivePeriod = 0
+	return o
+}
+
+func (c *miniQUICTLS) opened(q *quic.Conn, err error) (*quic.Conn, error) {
+	if err == nil && c.keep != nil && quicPatienceKnown {
+		c.keep(q) // the handshake is over: without session tickets there is no early data
+	}
+	return q, err
+}
+
+func (c *miniQUICTLS) Dial(ctx context.Context, conn net.Conn, o *quic.Config) (*quic.Conn, error) {
+	return c.opened(quic.DialConn(ctx, conn, c.config, c.options(o)))
+}
+
+func (c *miniQUICTLS) DialEarly(ctx context.Context, conn net.Conn, o *quic.Config) (*quic.Conn, error) {
+	return c.opened(quic.DialEarlyConn(ctx, conn, c.config, c.options(o)))
+}
+
+func (c *miniQUICTLS) CreateTransport(conn net.Conn, opened **quic.Conn, o *quic.Config) http.RoundTripper {
+	return &http3.Transport{TLSClientConfig: c.config, QUICConfig: c.options(o),
+		Dial: func(ctx context.Context, _ string, t *tls.Config, o *quic.Config) (*quic.Conn, error) {
+			q, err := c.opened(quic.DialEarlyConn(ctx, conn, t, o))
+			if err != nil {
+				return nil, qtls.WrapError(err)
+			}
+			*opened = q
+			return q, nil
+		}}
+}
+
+// CreatePacketTransport is for sing-quic's realms. mini-box has none.
+func (c *miniQUICTLS) CreatePacketTransport(net.PacketConn, net.Addr, **quic.Conn, *quic.Config) http.RoundTripper {
+	return noRealms{}
+}
+
+type noRealms struct{}
+
+func (noRealms) RoundTrip(*http.Request) (*http.Response, error) { return nil, errors.ErrUnsupported }
 
 func newMiniQUICTLS(serverName, alpn string, roots *x509.CertPool) *miniQUICTLS {
 	return &miniQUICTLS{config: &tls.Config{ServerName: serverName, NextProtos: strings.Split(alpn, ","), MinVersion: tls.VersionTLS13, RootCAs: roots}}
@@ -140,4 +225,4 @@ func (c *miniQUICTLS) STDConfig() (*aTLS.STDConfig, error) { return c.config, ni
 func (c *miniQUICTLS) Client(conn net.Conn) (aTLS.Conn, error) {
 	return tls.Client(conn, c.config), nil
 }
-func (c *miniQUICTLS) Clone() aTLS.Config { return &miniQUICTLS{c.config.Clone(), c.timeout} }
+func (c *miniQUICTLS) Clone() aTLS.Config { return &miniQUICTLS{c.config.Clone(), c.timeout, c.keep} }

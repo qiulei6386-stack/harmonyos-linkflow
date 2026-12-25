@@ -32,7 +32,6 @@ import (
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
-	sjson "github.com/sagernet/sing/common/json"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/service"
@@ -48,12 +47,15 @@ type sleepNode struct {
 	datagrams   atomic.Int64  // from the client
 	sessions    sync.Map      // the client's addresses: each session over QUIC has its own
 	open        atomic.Int32  // TCP connections
+	resolving   atomic.Int32  // connections to the resolver so far
+	deaf        atomic.Bool   // it takes what it gets, and carries nothing
 	patience    time.Duration // how long a session over QUIC may be silent, unless it is zero
 }
 
 func newSleepNode(t *testing.T) *sleepNode {
 	t.Helper()
 	n := &sleepNode{service: &nodeService{}}
+	n.service.deaf = n.deaf.Load
 	n.certificate, _ = testCertificate(t, "tls.example.test")
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -70,6 +72,7 @@ func newSleepNode(t *testing.T) *sleepNode {
 		if to.String() != "8.8.8.8:853" {
 			return
 		}
+		n.resolving.Add(1)
 		d := &mdns.Conn{Conn: tls.Server(c, &tls.Config{Certificates: []tls.Certificate{n.resolver}})}
 		for {
 			q, err := d.ReadMsg()
@@ -148,9 +151,13 @@ func (n *sleepNode) documentOf(t *testing.T, name, kind string, port int, change
 
 // sleepingCore is sing-box as the App runs it, without a TUN: requests come from the test.
 type sleepingCore struct {
-	router adapter.Router
-	dns    adapter.DNSRouter
-	sleep  *singBoxSleep
+	router   adapter.Router
+	dns      adapter.DNSRouter
+	sleep    *singBoxSleep
+	platform *ohosPlatformAdapter
+	close    func() error
+
+	resolvers adapter.DNSTransportManager
 }
 
 func openSleeping(t *testing.T, document string, prepare func(*outbound.Registry)) *sleepingCore {
@@ -161,11 +168,12 @@ func openSleeping(t *testing.T, document string, prepare func(*outbound.Registry
 	if prepare != nil {
 		prepare(service.FromContext[adapter.OutboundRegistry](ctx).(*outbound.Registry))
 	}
-	options, err := sjson.UnmarshalExtendedContext[option.Options](ctx, []byte(document))
+	options, err := readDocument(ctx, document)
 	if err != nil {
 		t.Fatal(err)
 	}
 	platform.follow(options, StartParams{})
+	ctx = withBackups(ctx, options, platform.behind)
 	options.Inbounds = nil
 	instance, err := box.New(box.Options{Options: options, Context: ctx})
 	if err != nil {
@@ -178,7 +186,8 @@ func openSleeping(t *testing.T, document string, prepare func(*outbound.Registry
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { tracker.sleep.set(false) })
-	return &sleepingCore{instance.Router(), service.FromContext[adapter.DNSRouter](ctx), tracker.sleep}
+	return &sleepingCore{instance.Router(), service.FromContext[adapter.DNSRouter](ctx), tracker.sleep, platform, instance.Close,
+		service.FromContext[adapter.DNSTransportManager](ctx)}
 }
 
 func (c *sleepingCore) ask(t *testing.T, name string) {

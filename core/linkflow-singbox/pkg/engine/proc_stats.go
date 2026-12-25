@@ -283,6 +283,11 @@ type ProcessMemory struct {
 	SharedBytes uint64 `json:"sharedBytes"`
 	SwapBytes   uint64 `json:"swapBytes"`
 	PeakBytes   uint64 `json:"peakBytes"` // the most that was ever resident
+
+	// GoBytes is what the Go runtime holds. With some 3 MiB that loading the core's library makes private, it is about the
+	// core's share of anonBytes and swapBytes together. The rest belongs to the runtime of the App and to the system's
+	// libraries, and nothing the core does gives it back.
+	GoBytes uint64 `json:"goBytes"`
 }
 
 // procStatusBytes returns the value of one line (in kB) of /proc/self/status in bytes, or 0.
@@ -326,4 +331,18 @@ func ReadProcessMemory() (rss uint64, memory ProcessMemory) {
 	}
 	status := string(raw)
 	return ParseProcStatusVmRss(status), parseProcessMemory(status)
+}
+
+// ReadOomScoreAdj returns the system's own figure for which process goes first when memory runs short: the higher, the
+// sooner, whatever its size. 0 is a figure like any other. nil means that it cannot be read.
+func ReadOomScoreAdj() *int {
+	raw, err := os.ReadFile("/proc/self/oom_score_adj")
+	if err != nil {
+		return nil
+	}
+	rank, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		return nil
+	}
+	return &rank
 }

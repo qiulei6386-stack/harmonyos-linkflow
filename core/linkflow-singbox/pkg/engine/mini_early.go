@@ -74,6 +74,10 @@ func (s *miniEarlyStream) Read(p []byte) (int, error) {
 	return s.Conn.Read(p)
 }
 
+// Close closes the transport, and so does every one of these client connections. But those of VMess and Shadowsocks look
+// first, without a lock, at what a Read sets with the first answer, and what ends a flow does not wait for its reader.
+func (s *miniEarlyStream) Close() error { return s.transport.Close() }
+
 // CloseWrite ends the upload the way sing-box does for these protocols: by the transport's own half-close.
 func (s *miniEarlyStream) CloseWrite() error {
 	if _, _, err := s.open(nil); err != nil {

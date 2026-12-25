@@ -1226,7 +1226,7 @@ export class EncryptedBackupService {
     if (currentSettings.autoReconnectOnNetworkSwitch !== incoming.settings.autoReconnectOnNetworkSwitch) {
       conflicts.push({
         field: 'autoReconnectOnNetworkSwitch',
-        labelZh: '切网自动重连',
+        labelZh: '自动重连',
         currentValue: currentSettings.autoReconnectOnNetworkSwitch ? '开启' : '关闭',
         incomingValue: incoming.settings.autoReconnectOnNetworkSwitch ? '开启' : '关闭'
       });

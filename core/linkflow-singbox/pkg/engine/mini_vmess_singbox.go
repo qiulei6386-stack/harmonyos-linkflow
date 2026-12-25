@@ -41,7 +41,8 @@ func newMiniVMessOutbound(o miniVMessOptions, dial miniVLESSDialFunc, roots *x50
 			return nil, minibox.ErrConfig
 		}
 	default:
-		config := &tls.Config{ServerName: o.ServerName, MinVersion: tls.VersionTLS12, RootCAs: roots}
+		// The node sends its certificates once, as in package trojan.
+		config := &tls.Config{ServerName: o.ServerName, MinVersion: tls.VersionTLS12, RootCAs: roots, ClientSessionCache: tls.NewLRUClientSessionCache(1)}
 		secure = func(ctx context.Context, conn net.Conn) (net.Conn, error) {
 			c := tls.Client(conn, config)
 			if err := c.HandshakeContext(ctx); err != nil {

@@ -46,6 +46,11 @@ interface StreamReadCursor {
   cachedEvents: Array<ProbeEvent>;
 }
 
+interface EndedSessionRecord {
+  ext: ExtensionRuntimeSnapshot;
+  uiAtMs: number;
+}
+
 export class ProbeBridge {
   private readonly baseDir: string;
   private readonly writerTag: string;
@@ -81,6 +86,10 @@ export class ProbeBridge {
 
   public getExtensionSnapshotPath(): string {
     return `${this.baseDir}/ext_runtime_snapshot.json`;
+  }
+
+  public getEndedSessionPath(): string {
+    return `${this.baseDir}/ended_session.json`;
   }
 
   public getUiCommandPath(): string {
@@ -182,7 +191,9 @@ export class ProbeBridge {
         allowFreeOsMemoryOnDrop: typeof parsed.allowFreeOsMemoryOnDrop === 'boolean'
           ? parsed.allowFreeOsMemoryOnDrop
           : fallback.allowFreeOsMemoryOnDrop,
-        uiVisible: typeof parsed.uiVisible === 'boolean' ? parsed.uiVisible : fallback.uiVisible
+        uiVisible: typeof parsed.uiVisible === 'boolean' ? parsed.uiVisible : fallback.uiVisible,
+        failoverNodes: typeof parsed.failoverNodes === 'string' ? parsed.failoverNodes : undefined,
+        keepTraffic: typeof parsed.keepTraffic === 'boolean' ? parsed.keepTraffic : undefined
       };
     } catch (_err) {
       return null;
@@ -247,7 +258,12 @@ export class ProbeBridge {
       allowFreeOsMemoryOnDrop: patch.allowFreeOsMemoryOnDrop !== undefined
         ? patch.allowFreeOsMemoryOnDrop
         : existing.allowFreeOsMemoryOnDrop,
-      uiVisible: patch.uiVisible !== undefined ? patch.uiVisible : existing.uiVisible
+      uiVisible: patch.uiVisible !== undefined ? patch.uiVisible : existing.uiVisible,
+      // Said of one generation's nodes. The next one may have others.
+      failoverNodes: patch.failoverNodes !== undefined || incomingGen !== existing.generation
+        ? patch.failoverNodes
+        : existing.failoverNodes,
+      keepTraffic: patch.keepTraffic !== undefined ? patch.keepTraffic : existing.keepTraffic
     };
     const ok: boolean = this.writeAtomicText(this.getUiRuntimePrefsPath(), JSON.stringify(merged));
     if (!ok) {
@@ -631,6 +647,52 @@ export class ProbeBridge {
     } catch (_err) {
       return createDefaultExtensionSnapshot();
     }
+  }
+
+  /**
+   * A session has ended, and the record that takes the place of this one does not say so: a page in the background has found out
+   * that the VPN is gone, or the system has started the VPN process again, without a configuration. The next page takes it from
+   * here, in case the system ends the present one before the user has seen anything.
+   * @param uiAtMs the time of the page's own record that goes with it. Whatever the user does writes another one.
+   */
+  public setEndedSessionAside(ext: ExtensionRuntimeSnapshot, uiAtMs: number): void {
+    const aside: EndedSessionRecord = { ext: ext, uiAtMs: uiAtMs };
+    this.writeAtomicText(this.getEndedSessionPath(), JSON.stringify(aside));
+  }
+
+  /** The system has turned down a start that nobody saw, and the page has written that down. Nothing has begun since. */
+  public renewEndedSession(): void {
+    const raw: string | null = this.readTextSafe(this.getEndedSessionPath());
+    if (raw === null) {
+      return;
+    }
+    try {
+      const aside: EndedSessionRecord = JSON.parse(raw) as EndedSessionRecord;
+      this.setEndedSessionAside(aside.ext, this.loadUiControlState().updatedAtMs);
+    } catch (_err) {
+      this.forgetEndedSession();
+    }
+  }
+
+  /** For a page that starts. It counts once, and only if nothing has begun since. */
+  public takeEndedSession(): ExtensionRuntimeSnapshot | null {
+    const raw: string | null = this.readTextSafe(this.getEndedSessionPath());
+    if (raw === null) {
+      return null;
+    }
+    this.forgetEndedSession();
+    try {
+      const aside: EndedSessionRecord = JSON.parse(raw) as EndedSessionRecord;
+      const last: ExtensionRuntimeSnapshot = this.loadExtensionSnapshot();
+      return this.loadUiControlState().updatedAtMs === aside.uiAtMs && last.requestId === aside.ext.requestId && !last.extensionAlive
+        ? aside.ext : null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  public forgetEndedSession(): void {
+    this.removeSensitiveFile(this.getEndedSessionPath());
   }
 
   public loadReconciledSnapshot(osVpnCheck: SystemVpnActiveCheck): VpnProbeSnapshot {

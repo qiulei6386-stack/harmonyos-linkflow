@@ -88,5 +88,7 @@ func newMiniVLESSLibraryDialer(o miniVLESSOptions, dial miniVLESSDialFunc) (*min
 		}
 		d.request, d.packet = miniVLESSRequest(client, o.Flow, nil, grpc), miniVLESSPacket(client, nil, grpc)
 	}
+	// Without gRPC the stream does not pass on the end of an upload, with or without Vision.
+	d.tail = !o.GRPC.On
 	return d, nil
 }

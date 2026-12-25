@@ -15,14 +15,16 @@ import (
 // framing is sing-anytls's own (mini_anytls_singbox.go); this file decides which connections are kept. The library's
 // pool looks for idle ones every 30 seconds for as long as it exists, flows or not. Here:
 //
-//   - A connection waits miniAnyTLSIdle for a next flow. One timer closes those whose time is up; without a waiting
-//     connection there is none.
+//   - A connection waits miniAnyTLSIdle for a next flow, or as keepIdle says. One timer closes those whose time is up;
+//     without a waiting connection there is none.
 //   - Waiting time is measured on the wall clock. Go's monotonic clock stops while the device sleeps, the server's
 //     and the NAT's do not, and a connection they forgot would hold up the first request after waking.
 //   - A connection is kept only if its flow heard something. That shows that it works, and that the library is done
 //     setting it up: it notes the server's version without a lock and reads it when the next flow starts.
 //   - A waiting connection that turns out to be gone costs a flow nothing: the next one, or a new one, is used
 //     before any of the client's data has left.
+//   - One that was lost without a word holds up a flow, for the library's three seconds. Those that had been waiting then are
+//     most likely lost as well, and are not used once the node owes an acknowledgement on another one.
 const (
 	miniAnyTLSIdle    = 10 * time.Second
 	miniAnyTLSMaxIdle = 8
@@ -37,8 +39,9 @@ type miniAnyTLSLink interface {
 	// open starts a flow, to be called only when the one before has been closed. An empty target asks for UDP.
 	open(target string) (net.Conn, error)
 	alive() bool
-	close() // tells the server
-	abort() // drops the socket, from anywhere and at any time
+	owes() time.Duration // for how long the node has not acknowledged what was sent, 0 if it has, or may only be slow
+	close()              // tells the server
+	abort()              // drops the socket, from anywhere and at any time
 }
 
 type miniAnyTLSWaiting struct {
@@ -58,9 +61,11 @@ type miniAnyTLSOutbound struct {
 	login   func(context.Context, net.Conn) (miniAnyTLSLink, error)
 	packets func(conn net.Conn, target string) net.Conn // UDP datagrams over a flow opened for them
 	now     func() time.Time
+	silent  func() time.Duration // for how long the node owes an acknowledgement on any connection; may be nil
 
 	mu      sync.Mutex
 	closed  bool
+	idle    time.Duration
 	epoch   uint64              // advances with the network; a connection of an earlier one is not kept
 	waiting []miniAnyTLSWaiting // the longest waiting first
 	timer   *time.Timer         // nil when nothing waits
@@ -68,13 +73,18 @@ type miniAnyTLSOutbound struct {
 
 func newMiniAnyTLSPool(server miniServer, dial miniVLESSDialFunc, login func(context.Context, net.Conn) (miniAnyTLSLink, error),
 	packets func(net.Conn, string) net.Conn) *miniAnyTLSOutbound {
-	return &miniAnyTLSOutbound{server: server, dial: dial, login: login, packets: packets, now: time.Now}
+	return &miniAnyTLSOutbound{server: server, dial: dial, login: login, packets: packets, now: time.Now, idle: miniAnyTLSIdle}
 }
 
 func (o *miniAnyTLSOutbound) clock() time.Time { return o.now().Round(0) }
 
 // take returns the connection that waited least, or none, and the epoch that connection or a new one belongs to.
 func (o *miniAnyTLSOutbound) take() (miniAnyTLSLink, uint64, error) {
+	if o.silent != nil {
+		if silent := o.silent(); silent > 0 {
+			o.gone(o.clock().Add(-silent))
+		}
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.closed {
@@ -85,7 +95,7 @@ func (o *miniAnyTLSOutbound) take() (miniAnyTLSLink, uint64, error) {
 		last := o.waiting[len(o.waiting)-1]
 		// Clear the removed slot too: the pool outlives every TLS session it held.
 		o.waiting = slices.Delete(o.waiting, len(o.waiting)-1, len(o.waiting))
-		if !last.expired(now, miniAnyTLSIdle) && last.alive() {
+		if !last.expired(now, o.idle) && last.alive() && last.owes() == 0 {
 			found = last.miniAnyTLSLink
 		} else {
 			go last.abort()
@@ -103,7 +113,25 @@ func (o *miniAnyTLSOutbound) rest() {
 	}
 }
 
+// gone: a connection has been silent since then, and is lost. Those that had been waiting are dropped.
+func (o *miniAnyTLSOutbound) gone(since time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.waiting = slices.DeleteFunc(o.waiting, func(w miniAnyTLSWaiting) bool {
+		old := w.since.Before(since)
+		if old {
+			go w.abort()
+		}
+		return old
+	})
+	o.rest()
+}
+
 func (o *miniAnyTLSOutbound) release(link miniAnyTLSLink, epoch uint64) {
+	if silent := link.owes(); silent > 0 {
+		o.gone(o.clock().Add(-silent))
+		link.abort()
+	}
 	o.mu.Lock()
 	kept := !o.closed && epoch == o.epoch && link.alive()
 	if kept {
@@ -113,7 +141,7 @@ func (o *miniAnyTLSOutbound) release(link miniAnyTLSLink, epoch uint64) {
 			o.waiting = slices.Delete(o.waiting, 0, 1)
 		}
 		if o.timer == nil {
-			o.arm(miniAnyTLSIdle)
+			o.arm(o.idle)
 		}
 	}
 	o.mu.Unlock()
@@ -132,18 +160,38 @@ func (o *miniAnyTLSOutbound) arm(d time.Duration) {
 			return // stopped too late
 		}
 		o.timer = nil
-		// Those that would be due within a second go too: one wake-up instead of several.
-		now, due := o.clock(), 0
-		for due < len(o.waiting) && o.waiting[due].expired(now, miniAnyTLSIdle-time.Second) {
-			go o.waiting[due].close()
-			due++
-		}
-		o.waiting = slices.Delete(o.waiting, 0, due)
-		if len(o.waiting) > 0 {
-			o.arm(miniAnyTLSIdle - now.Sub(o.waiting[0].since))
-		}
+		o.expire()
 	})
 	o.timer = timer
+}
+
+// expire closes those whose time is up, with mu held and no timer running. Those that would be due within a second go too:
+// one wake-up instead of several.
+func (o *miniAnyTLSOutbound) expire() {
+	now, due := o.clock(), 0
+	for due < len(o.waiting) && o.waiting[due].expired(now, o.idle-time.Second) {
+		go o.waiting[due].close()
+		due++
+	}
+	o.waiting = slices.Delete(o.waiting, 0, due)
+	if len(o.waiting) > 0 {
+		o.arm(o.idle - now.Sub(o.waiting[0].since))
+	}
+}
+
+// keepIdle sets for how long a connection waits for a next flow, also those that are waiting now. 0: as usual.
+func (o *miniAnyTLSOutbound) keepIdle(d time.Duration) {
+	if d == 0 {
+		d = miniAnyTLSIdle
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.idle = d
+	if o.timer != nil {
+		o.timer.Stop()
+		o.timer = nil
+		o.expire()
+	}
 }
 
 // moved gives up the waiting connections: they belong to a network that is gone. The engine has ended the flows.
@@ -189,7 +237,7 @@ func (o *miniAnyTLSOutbound) connect(ctx context.Context, network, address strin
 		if err != nil {
 			return nil, err
 		}
-		waited := link != nil
+		waited, began := link != nil, o.clock()
 		if !waited {
 			if link, err = o.reach(ctx); err != nil {
 				return nil, err
@@ -208,7 +256,7 @@ func (o *miniAnyTLSOutbound) connect(ctx context.Context, network, address strin
 			}
 			return nil, errMiniAnyTLSDial
 		}
-		f := &miniAnyTLSFlow{Conn: conn, out: o, link: link, epoch: epoch}
+		f := &miniAnyTLSFlow{Conn: conn, out: o, link: link, epoch: epoch, began: began}
 		if network == "udp" {
 			return newMiniVLESSDatagram(o.packets(f, target), miniAnyTLSAbort{f}, target), nil
 		}
@@ -250,6 +298,7 @@ type miniAnyTLSFlow struct {
 	out   *miniAnyTLSOutbound
 	link  miniAnyTLSLink
 	epoch uint64
+	began time.Time
 
 	heard    atomic.Bool
 	ended    atomic.Bool
@@ -274,6 +323,11 @@ func (f *miniAnyTLSFlow) Read(p []byte) (int, error) {
 		f.heard.Store(true)
 		return 0, io.EOF
 	}
+	since := f.began
+	if f.heard.Load() {
+		since = f.out.clock().Add(-time.Second) // whatever has been used within the last second works
+	}
+	f.out.gone(since) // before anybody can ask again
 	return 0, io.ErrUnexpectedEOF
 }
 

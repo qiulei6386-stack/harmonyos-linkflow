@@ -338,12 +338,14 @@ test('owner-UID guard stays off by default, never binds and its notes match API 
   assert(!header.includes('pending\n * local DevEco Studio 26 SDK confirmation'));
 });
 
-test('no owner-UID lookup, no new permission and no background mode', () => {
+test('no owner-UID lookup, and no permission but those of the network and of 「后台保活」', () => {
   for (const file of walkEts(etsRoot)) {
     assert.doesNotMatch(readFileSync(file, 'utf8'), /getConnectOwnerUid\s*\(/, file);
   }
   const moduleJson = readFileSync(join(root, 'app/entry/src/main/module.json5'), 'utf8');
   const permissions = [...moduleJson.matchAll(/"name":\s*"(ohos\.permission\.[^"]+)"/g)].map((m) => m[1]).sort();
-  assert.deepEqual(permissions, ['ohos.permission.GET_NETWORK_INFO', 'ohos.permission.INTERNET']);
-  assert.doesNotMatch(moduleJson, /backgroundModes|KEEP_BACKGROUND_RUNNING|dataTransfer/);
+  // The user has decided for the long-running task on 2026-12-24 (background_keep.test.mjs).
+  assert.deepEqual(permissions, ['ohos.permission.GET_NETWORK_INFO', 'ohos.permission.INTERNET',
+    'ohos.permission.KEEP_BACKGROUND_RUNNING', 'ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM']);
+  assert.doesNotMatch(moduleJson, /audioPlayback|audioRecording|location|bluetoothInteraction|voip|multiDeviceConnection/, 'only what is true');
 });

@@ -24,9 +24,14 @@ import (
 
 	"github.com/anytls/sing-anytls/padding"
 	mdns "github.com/miekg/dns"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/adapter/outbound"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-box/protocol/anytls"
 	"github.com/sagernet/sing-box/route"
 	"github.com/sagernet/sing-box/transport/v2rayhttp"
+	"github.com/sagernet/sing/common/bufio"
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
 	"golang.org/x/net/http2"
@@ -60,14 +65,17 @@ func (n *tcpNode) listen(t *testing.T, serve func(net.Conn)) {
 		t.Fatal(err)
 	}
 	n.port = ln.Addr().(*net.TCPAddr).Port
+	ended := make(chan struct{})
 	t.Cleanup(func() {
 		ln.Close()
+		<-ended // until then one more may be let in
 		for _, c := range n.accepted {
 			_ = c.SetLinger(0)
 			_ = c.Close()
 		}
 	})
 	go func() {
+		defer close(ended)
 		for {
 			c, err := ln.Accept()
 			if err != nil {
@@ -93,28 +101,33 @@ const (
 func (n *tcpNode) sockets(which tcpSockets, do func(fd int)) {
 	entries, _ := os.ReadDir("/proc/self/fd")
 	for _, e := range entries {
-		fd, _ := strconv.Atoi(e.Name())
-		port := func(a unix.Sockaddr, err error) int {
-			if v, ok := a.(*unix.SockaddrInet4); ok && err == nil {
-				return v.Port
-			}
-			return 0
-		}
-		near, far := port(unix.Getsockname(fd)), port(unix.Getpeername(fd))
-		switch {
-		case far == n.port && which&nearSockets != 0, near == n.port && far != 0 && which&farSockets != 0,
-			near == n.port && far == 0 && which&doorSocket != 0:
-			if kind, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_TYPE); err == nil && kind == unix.SOCK_STREAM {
-				do(fd)
-			}
+		if fd, _ := strconv.Atoi(e.Name()); n.has(fd, which) {
+			do(fd)
 		}
 	}
 }
 
-// cut has the kernel drop what these sockets get, before it looks at it: a packet on loopback has a TTL of 64.
+func (n *tcpNode) has(fd int, which tcpSockets) bool {
+	port := func(a unix.Sockaddr, err error) int {
+		if v, ok := a.(*unix.SockaddrInet4); ok && err == nil {
+			return v.Port
+		}
+		return 0
+	}
+	near, far := port(unix.Getsockname(fd)), port(unix.Getpeername(fd))
+	kind, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_TYPE)
+	return err == nil && kind == unix.SOCK_STREAM && (far == n.port && which&nearSockets != 0 ||
+		near == n.port && far != 0 && which&farSockets != 0 || near == n.port && far == 0 && which&doorSocket != 0)
+}
+
+// cut has the kernel drop what these sockets get, before it looks at it: a packet on loopback has a TTL of 64. Meanwhile
+// another test may have opened a socket of its own under the same number: that one gets everything again.
 func (n *tcpNode) cut(t *testing.T, which tcpSockets) {
 	n.sockets(which, func(fd int) {
-		if err := unix.SetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_MINTTL, 255); err != nil {
+		err := unix.SetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_MINTTL, 255)
+		if !n.has(fd, which) {
+			_ = unix.SetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_MINTTL, 0)
+		} else if err != nil {
 			t.Error(err)
 		}
 	})
@@ -167,7 +180,7 @@ func transportKind(name, kind string, v transportVariant, change func(map[string
 	document := map[string]string{"trojan": "trojan", "vless": "vless REALITY vision", "vmess": "vmess in the clear"}[kind]
 	return tcpKind{name: name, document: document, kind: kind, change: change, mini: mini, shared: v.grpc.On, serve: func(t *testing.T, n *tcpNode) func(net.Conn) {
 		side := startTransport(t, v)
-		side.certificate, side.service.other = n.certificate, n.service.other
+		side.certificate, side.service.other, side.service.deaf = n.certificate, n.service.other, n.service.deaf
 		return side.accept(v)
 	}}
 }
@@ -199,7 +212,10 @@ func tcpKinds() []tcpKind {
 				}
 				return func(c net.Conn) { defer c.Close(); _ = server.NewConnection(context.Background(), c, M.Metadata{}) }
 			}},
-		{name: "anytls", document: "anytls", kind: "anytls", shared: true, change: plainTLS,
+		{name: "anytls", document: "anytls", kind: "anytls", shared: true, change: func(o map[string]any) {
+			plainTLS(o)
+			o["idle_session_check_interval"], o["idle_session_timeout"] = "6s", "6s" // else 30: see TestAskedBackupKeepsNoConnection
+		},
 			mini: miniNodeRequest{Protocol: "anytls", Name: "tls.example.test", Password: "synthetic password"}, serve: func(t *testing.T, n *tcpNode) func(net.Conn) {
 				return (&anyTLSNode{service: n.service}).accept(t, n.certificate, padding.DefaultPaddingScheme, nil)
 			}},
@@ -215,7 +231,7 @@ func tcpKinds() []tcpKind {
 
 func serveVLESSOverHTTP(t *testing.T, n *tcpNode) func(net.Conn) {
 	side := startTransport(t, transportVariant{protocol: "vless", tls: true})
-	side.service.other = n.service.other
+	side.service.other, side.service.deaf = n.service.other, n.service.deaf
 	node, err := v2rayhttp.NewServer(context.Background(), logger.NOP(), option.V2RayHTTPOptions{Path: "/p"}, nil, websocketHandler(side.serve))
 	if err != nil {
 		t.Fatal(err)
@@ -262,7 +278,7 @@ func eachTCPNode(t *testing.T, run func(t *testing.T, k tcpKind, p *tcpPhone)) {
 	})
 }
 
-func openTCPPhone(t *testing.T, k tcpKind, core string) *tcpPhone {
+func startTCPNode(t *testing.T, k tcpKind) *tcpNode {
 	t.Helper()
 	n := &tcpNode{sleepNode: newSleepNode(t)}
 	other := n.service.other
@@ -283,6 +299,12 @@ func openTCPPhone(t *testing.T, k tcpKind, core string) *tcpPhone {
 		}
 	}
 	n.listen(t, k.serve(t, n))
+	return n
+}
+
+func openTCPPhone(t *testing.T, k tcpKind, core string) *tcpPhone {
+	t.Helper()
+	n := startTCPNode(t, k)
 	p := &tcpPhone{tcpNode: n, core: core}
 	if core == "sing-box" {
 		c := openSleeping(t, n.documentOf(t, k.document, k.kind, n.port, k.change), nil)
@@ -296,6 +318,18 @@ func openTCPPhone(t *testing.T, k tcpKind, core string) *tcpPhone {
 		t.Fatal("no such node in mini-box")
 	}
 	roots := x509.NewCertPool()
+	n.trusted(t, roots)
+	links := loopbackLinks()
+	proxy, err := links.outbound(node, roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.overMini(t, links, minibox.Outbounds{Proxy: proxy}, roots)
+	return p
+}
+
+func (n *sleepNode) trusted(t *testing.T, roots *x509.CertPool) {
+	t.Helper()
 	for _, c := range []tls.Certificate{n.certificate, n.resolver} {
 		certificate, err := x509.ParseCertificate(c.Certificate[0])
 		if err != nil {
@@ -303,16 +337,22 @@ func openTCPPhone(t *testing.T, k tcpKind, core string) *tcpPhone {
 		}
 		roots.AddCert(certificate)
 	}
-	links := &miniNodeLinks{dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+}
+
+// loopbackLinks finds the nodes of a document, all of them at 203.0.113.7, on loopback.
+func loopbackLinks() *miniNodeLinks {
+	return &miniNodeLinks{dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 		return miniProtectedDial(ctx, network, strings.Replace(address, "203.0.113.7", "127.0.0.1", 1))
 	}}
-	proxy, err := links.outbound(node, roots)
-	if err != nil {
-		t.Fatal(err)
-	}
+}
+
+// overMini runs the phone on mini-box with these outbounds.
+func (p *tcpPhone) overMini(t *testing.T, links *miniNodeLinks, out minibox.Outbounds, roots *x509.CertPool) {
+	t.Helper()
 	t.Cleanup(links.close)
+	out.Direct = miniProtectedDial
 	e, err := minibox.Open(minibox.Config{Default: policy.Proxy, ProxyDNS: netip.MustParseAddrPort("8.8.8.8:853"), ProxyDNSTLS: true,
-		IPv4Only: true, Roots: roots}, minibox.Outbounds{Proxy: proxy, Direct: miniProtectedDial})
+		IPv4Only: true, Roots: roots}, out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +375,6 @@ func openTCPPhone(t *testing.T, k tcpKind, core string) *tcpPhone {
 		_ = c.SetDeadline(time.Now().Add(60 * time.Second))
 		return c
 	}
-	return p
 }
 
 const (
@@ -352,6 +391,22 @@ func (p *tcpPhone) ask(t *testing.T, name string, limit time.Duration) (took tim
 		t.Errorf("%s took %v, want at most %v", name, took, limit)
 	}
 	return took
+}
+
+// asksBefore asks until a question goes over the connection of the one before. With its first question sing-box finds out on
+// another connection whether the resolver answers several on one, and nobody waits for that: a node that dies meanwhile
+// leaves one more question without an answer.
+func (p *tcpPhone) asksBefore(t *testing.T) {
+	t.Helper()
+	for i := range 100 {
+		before := p.resolving.Load()
+		p.ask(t, fmt.Sprintf("before%d.example.com", i), 5*time.Second)
+		if p.resolving.Load() == before {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("every question takes a connection of its own")
 }
 
 func (p *tcpPhone) flow(t *testing.T, target, text string) net.Conn {
@@ -528,9 +583,372 @@ func TestLookupOnALostTCPConnection(t *testing.T) {
 	})
 }
 
+// AnyTLS keeps the connections of a page for the next requests, and they are lost all at once. If the node does not confirm a
+// request within three seconds, sing-box's library ends the connection by itself, just before the watch is sure, and says no
+// more than that it is closed. The question is asked again all the same, and it is not held up by the next lost connection,
+// nor is the page after it.
+func TestLookupOnAQuietLostSession(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		eachTCPNode(t, func(t *testing.T, k tcpKind, p *tcpPhone) {
+			if k.kind != "anytls" {
+				return
+			}
+			if known { // the resolver answers several questions on one connection, and that one is lost as well
+				p.asksBefore(t)
+			}
+			var page [4]net.Conn
+			for i := range page {
+				page[i] = p.flow(t, echoTarget, "a page")
+			}
+			for _, c := range page {
+				comes(t, c, "a page", 5*time.Second)
+			}
+			for _, c := range page {
+				_ = c.Close()
+			}
+			time.Sleep(tcpLineDoubt + 500*time.Millisecond) // nothing is under way any more
+			p.forget(t)
+			took := p.ask(t, "first.example.com", 4*time.Second)
+			again := p.flow(t, echoTarget, "the next page")
+			t.Logf("a name after %v, and the next page after %v more", took.Round(time.Millisecond),
+				comes(t, again, "the next page", time.Second).Round(time.Millisecond))
+		})
+	}
+}
+
+// The same when an application is the first to come upon a lost connection. It has to ask again itself, and that must not end
+// on the next one. Nor must what others ask while it still waits.
+func TestRequestAfterAQuietLostSession(t *testing.T) {
+	for _, others := range []bool{false, true} {
+		eachTCPNode(t, func(t *testing.T, k tcpKind, p *tcpPhone) {
+			if k.kind != "anytls" {
+				return
+			}
+			var page [4]net.Conn
+			for i := range page {
+				page[i] = p.flow(t, echoTarget, "a page")
+			}
+			for _, c := range page {
+				comes(t, c, "a page", 5*time.Second)
+				defer c.Close()
+			}
+			for _, c := range page[1:] {
+				_ = c.Close()
+			}
+			time.Sleep(tcpLineDoubt + 500*time.Millisecond)
+			p.forget(t)
+			first := p.flow(t, echoTarget, "the next page")
+			if others {
+				time.Sleep(tcpLineDoubt)
+				comes(t, p.flow(t, echoTarget, "another page"), "another page", time.Second)
+			}
+			told(t, first, "a request on a lost connection", 4*time.Second)
+			comes(t, p.flow(t, echoTarget, "the next page"), "the next page", time.Second)
+		})
+	}
+}
+
+// What waits for a next request is told apart from what carries one, over TCP and over UDP. Only the former is dropped, and
+// a request does not come upon it.
+func TestSpareAnyTLSConnections(t *testing.T) {
+	miniTestProtector(t, func(int) int32 { return 0 })
+	kinds := tcpKinds()
+	k := kinds[slices.IndexFunc(kinds, func(k tcpKind) bool { return k.kind == "anytls" })]
+	n := startTCPNode(t, k)
+	var node *watchedAnyTLS
+	openSleeping(t, n.documentOf(t, k.document, k.kind, n.port, k.change), func(r *outbound.Registry) {
+		registerTCP(r, C.TypeAnyTLS, anytls.NewOutbound, func(o *anytls.Outbound, n *tcpLines) adapter.Outbound {
+			node = &watchedAnyTLS{o, nodeLines{n}, nil}
+			return node
+		})
+	})
+	to := M.ParseSocksaddr(echoTarget)
+	stream := func(network string) func() net.Conn {
+		return func() net.Conn {
+			c, err := node.DialContext(t.Context(), network, to)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}
+	}
+	packets := func() net.Conn {
+		c, err := node.ListenPacket(t.Context(), to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bufio.NewBindPacketConn(c, to)
+	}
+	works := func(what string, c net.Conn) {
+		t.Helper()
+		if _, err := c.Write([]byte(what)); err != nil {
+			t.Error(err)
+		}
+		comes(t, c, what, 2*time.Second)
+	}
+	expect := func(what string, used, spare int) {
+		t.Helper()
+		time.Sleep(50 * time.Millisecond) // for the library
+		var got [2]int
+		node.lines.mu.Lock()
+		defer node.lines.mu.Unlock()
+		for _, p := range node.lines.peers {
+			for l := range p.lines {
+				if !l.known.Load() || l.users.Load() > 1 {
+					t.Errorf("%s: known %v, %d requests", what, l.known.Load(), l.users.Load())
+				}
+				got[1-min(l.users.Load(), 1)]++
+			}
+		}
+		if got != [2]int{used, spare} {
+			t.Errorf("%s: %d used and %d spare connections, want %d and %d", what, got[0], got[1], used, spare)
+		}
+	}
+	names := []string{"a stream", "packets", "packets to one place"}
+	open := []func() net.Conn{stream("tcp"), packets, stream("udp")}
+	var conns [3]net.Conn
+	for i := range conns {
+		conns[i] = open[i]()
+		works(names[i], conns[i])
+	}
+	expect("three requests", 3, 0)
+	node.lines.dropSpares(time.Now().Add(time.Hour))
+	expect("nothing to drop", 3, 0)
+	for i, c := range conns {
+		works(names[i]+" again", c)
+		_ = c.Close()
+		_ = c.Close()
+	}
+	expect("three that ended", 0, 3)
+	for i := range conns {
+		time.Sleep(20 * time.Millisecond)
+		c := open[i]()
+		works(names[i], c)
+		expect(names[i]+" on one of them", 1, 2)
+		node.lines.dropSpares(time.Now().Add(-time.Hour))
+		expect("heard since", 1, 2)
+		node.lines.dropSpares(time.Now().Add(time.Hour))
+		next := open[i]() // at once: the library may not know yet
+		works(names[i]+" after that", next)
+		works(names[i]+" and still", c)
+		expect("the others are gone", 2, 0)
+		last := open[i]()
+		works(names[i], last)
+		for _, c := range []net.Conn{c, next, last} {
+			_ = c.Close()
+		}
+		expect("three again", 0, 3)
+	}
+}
+
+// Only what nobody uses goes with a connection that is lost, and only if it has been silent as well.
+func TestSpareConnectionsGoWithALostOne(t *testing.T) {
+	t.Parallel()
+	l := newLineTest(t)
+	l.lines.kept = true
+	var conns [6]*miniLineConn
+	for i := range conns {
+		conns[i] = l.open(t, l.port)
+	}
+	lost, spare, fresh, used, shared, unknown := conns[0], conns[1], conns[2], conns[3], conns[4], conns[5]
+	for _, c := range conns[:5] {
+		if l.lines.carries(c) != c.line {
+			t.Fatal("not found by its address")
+		}
+	}
+	l.lines.carries(shared) // before the one that ended has been closed on this side
+	for _, c := range []*miniLineConn{spare, fresh, shared} {
+		c.line.leaves()
+	}
+	time.Sleep(tcpLineDoubt + 200*time.Millisecond)
+	if n := l.lines.silent(); n != 0 {
+		t.Errorf("silent for %v after everything was answered", n)
+	}
+	l.cutOne(t, lost)
+	if _, err := lost.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(tcpLineAnswer / 2)
+	if n := l.lines.silent(); n != 0 {
+		t.Errorf("silent for %v after half a second", n)
+	}
+	time.Sleep(tcpLineAnswer)
+	lost.line.mu.Lock() // as the watch does while it looks at the connection, at this very moment
+	lost.line.waiting.Store(false)
+	silent := make(chan time.Duration)
+	go func() { silent <- l.lines.silent() }()
+	time.Sleep(20 * time.Millisecond)
+	lost.line.waiting.Store(true)
+	lost.line.mu.Unlock()
+	if n := <-silent; n < tcpLineAnswer || n > 2*tcpLineAnswer {
+		t.Errorf("silent for %v after a second and a half", n)
+	}
+	time.Sleep(tcpLineAnswer)
+	l.echo(t, fresh, "used once more", time.Second)
+	told(t, lost, "the lost connection", 5*time.Second)
+	if !spare.line.gaveUp.Load() {
+		t.Error("the spare connection is kept")
+	}
+	for name, c := range map[string]*miniLineConn{"fresh": fresh, "used": used, "shared": shared, "unknown": unknown} {
+		if l.echo(t, c, "still here", time.Second); c.line.gaveUp.Load() {
+			t.Errorf("%s: dropped", name)
+		}
+	}
+	// One whose request ends although the node owes an acknowledgement is not kept, nor is what waits with it.
+	l.cutOne(t, used)
+	if _, err := used.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(tcpLineAnswer / 2)
+	used.line.leaves()
+	if used.line.gaveUp.Load() || fresh.line.gaveUp.Load() {
+		t.Error("dropped after half a second")
+	}
+	l.lines.carries(used)
+	time.Sleep(tcpLineAnswer)
+	used.line.leaves()
+	if a, b, c := used.line.gaveUp.Load(), fresh.line.gaveUp.Load(), shared.line.gaveUp.Load(); !a || !b || c {
+		t.Errorf("dropped: the silent one %v, a spare one %v, one that is used %v", a, b, c)
+	}
+	// The kernel counts in ticks. The one that tells since when must not look as if it had been heard a moment later.
+	shared.line.leaves()
+	state, _ := readTCPLine(shared.line.socket)
+	if l.lines.dropSpares(time.Now().Add(-state.lastHeard)); !shared.line.gaveUp.Load() {
+		t.Error("the silent one itself is kept")
+	}
+}
+
+// The library ends a lost connection by itself, often before the watch is sure, and says only that it is closed. Whatever has
+// been silent for as long and waits for a next request is dropped before the end of this one is told.
+func TestSpareConnectionsGoWhenTheLibraryEndsOne(t *testing.T) {
+	t.Parallel()
+	near, _ := net.Pipe()
+	_ = near.Close()
+	cases := []struct {
+		name    string
+		ago     time.Duration
+		heard   bool
+		dropped bool
+		lines   [2]*miniLineConn
+	}{
+		{name: "no answer for three seconds", ago: anyTLSPatience, dropped: true},
+		{name: "it had answered", ago: anyTLSPatience, heard: true},
+		{name: "it ended sooner", ago: time.Second},
+	}
+	for i := range cases {
+		l := newLineTest(t)
+		l.lines.kept = true
+		for j := range cases[i].lines {
+			c := l.open(t, l.port)
+			cases[i].lines[j] = c
+			l.lines.carries(c)
+		}
+		cases[i].lines[1].line.leaves()
+	}
+	time.Sleep(anyTLSPatience + 100*time.Millisecond)
+	for _, c := range cases {
+		busy, spare := c.lines[0].line, c.lines[1].line
+		r := &anyTLSRequest{Conn: near, line: busy, since: time.Now().Add(-c.ago)}
+		r.heard.Store(c.heard)
+		if _, err := r.Read(make([]byte, 1)); err == nil {
+			t.Fatal("it is still open")
+		}
+		if busy.gaveUp.Load() || spare.gaveUp.Load() != c.dropped {
+			t.Errorf("%s: dropped the one with the request %t, the spare one %t", c.name, busy.gaveUp.Load(), spare.gaveUp.Load())
+		}
+	}
+}
+
+// The library notices a moment later that a connection was dropped, and a request may come upon it.
+func TestAnyTLSRequestsPassOverDroppedConnections(t *testing.T) {
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	dropped := fmt.Errorf("failed to create stream: %w", net.ErrClosed)
+	ended := fmt.Errorf("failed to create stream: %w", io.ErrClosedPipe)
+	refused := errors.New("connection refused")
+	for _, c := range []struct {
+		name  string
+		ctx   context.Context
+		errs  []error // and then it opens
+		calls int
+		want  error
+	}{
+		{"none", t.Context(), nil, 1, nil},
+		{"several", t.Context(), []error{dropped, ended, dropped}, 4, nil},
+		{"another error", t.Context(), []error{dropped, refused}, 2, refused},
+		{"nobody waits any more", gone, []error{dropped, dropped}, 1, net.ErrClosed},
+		{"nothing else", t.Context(), slices.Repeat([]error{ended}, 100), 32, io.ErrClosedPipe},
+	} {
+		calls := 0
+		conn, err := openAnyTLS(c.ctx, newTCPLines(nil), func() (int, error) {
+			if calls++; calls <= len(c.errs) {
+				return 0, c.errs[calls-1]
+			}
+			return 7, nil
+		})
+		if calls != c.calls || !errors.Is(err, c.want) || (err == nil) != (conn == 7) {
+			t.Errorf("%s: %d, %v after %d calls, want %v after %d", c.name, conn, err, calls, c.want, c.calls)
+		}
+	}
+}
+
+func TestWhichLookupsAreAskedAgain(t *testing.T) {
+	closed := fmt.Errorf("dial TLS connection: %w", net.ErrClosed)
+	for _, c := range []struct {
+		name        string
+		kept, heard bool
+		ago         time.Duration
+		lost        bool // since then, a connection to the node
+		err         error
+		again       bool
+	}{
+		{"the library has ended the connection", true, false, anyTLSPatience, false, closed, true},
+		{"mini-box says it in its own way", true, false, anyTLSPatience, false, io.ErrUnexpectedEOF, true},
+		{"the resolver has ended it", true, false, time.Second, false, closed, false},
+		{"it had answered", true, true, time.Minute, false, closed, false},
+		{"the node says why", true, false, anyTLSPatience, false, errors.New("remote: refused"), false},
+		{"any other node", false, false, anyTLSPatience, false, closed, false},
+		{"any other node, and it was lost", false, true, time.Minute, true, io.EOF, true},
+	} {
+		n := &tcpLines{kept: c.kept}
+		l := &lookupOnLine{node: n, since: time.Now().Add(-c.ago)}
+		l.heard.Store(c.heard)
+		if n.lost.Store(l.since.UnixNano()); c.lost {
+			n.lost.Add(1)
+		}
+		if got := l.lost(c.err); got != c.again {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
+
+func TestWhatANodeOwes(t *testing.T) {
+	const ms = time.Millisecond
+	for _, c := range []struct {
+		name                  string
+		unacked, repeated     bool
+		sent, heard, way, out time.Duration
+	}{
+		{"nothing", false, false, 3000 * ms, 3000 * ms, 50 * ms, 0},
+		{"not repeated yet", true, false, 3000 * ms, 3000 * ms, 50 * ms, 0},
+		{"for less than a second", true, true, 990 * ms, 3000 * ms, 50 * ms, 0},
+		{"for a second", true, true, 1000 * ms, 3000 * ms, 50 * ms, 1000 * ms},
+		{"something else was acknowledged", true, true, 3000 * ms, 500 * ms, 50 * ms, 0},
+		{"after an hour of silence", true, true, 1500 * ms, time.Hour, 50 * ms, 1500 * ms},
+		{"on a long way", true, true, 2200 * ms, time.Hour, 900 * ms, 0},
+		{"on a long way, for longer", true, true, 2400 * ms, time.Hour, 900 * ms, 2400 * ms},
+	} {
+		state := tcpLineState{unacked: c.unacked, repeated: c.repeated, lastHeard: c.heard, roundTrip: c.way}
+		if got := state.owes(c.sent); got != c.out {
+			t.Errorf("%s: %v, want %v", c.name, got, c.out)
+		}
+	}
+}
+
 // lineTest is a node that sends everything back, without a protocol, and what mini-box's watch makes of its connections.
 type lineTest struct {
 	*tcpNode
+	lines *tcpLines
 	dials atomic.Int32
 	dial  minibox.DialFunc
 }
@@ -543,7 +961,8 @@ func newLineTest(t *testing.T) *lineTest {
 		l.dials.Add(1)
 		return (&net.Dialer{KeepAliveConfig: miniKeepAlive}).DialContext(ctx, network, address)
 	}
-	l.dial = newTCPLines(dial).watch(dial)
+	l.lines = newTCPLines(dial)
+	l.dial = l.lines.watch(dial)
 	return l
 }
 

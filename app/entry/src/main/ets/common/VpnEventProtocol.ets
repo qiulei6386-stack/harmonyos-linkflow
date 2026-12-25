@@ -2,6 +2,9 @@ import { Sanitizer } from './Sanitizer';
 
 export const VPN_STATE_COMMON_EVENT: string = 'com.qiulei.linkflow.VPN_STATE';
 
+/** Marks the Want of a connection. Connecting creates the ability of the VPN if there is none; that is never a start. */
+export const VPN_LINK_PARAM: string = 'linkflowProcessLink';
+
 export const VPN_EVENT_CODE_CONNECTING: number = 1;
 export const VPN_EVENT_CODE_CORE_READY: number = 2;
 export const VPN_EVENT_CODE_RUNNING: number = 3;

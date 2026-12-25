@@ -10,6 +10,8 @@ import (
 
 	mdns "github.com/miekg/dns"
 	"github.com/sagernet/sing-box/adapter"
+	R "github.com/sagernet/sing-box/route/rule"
+	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/service"
 )
 
@@ -137,7 +139,7 @@ func (r dnsRegistry) Register(key, value any) any {
 	if _, ok := key.(*adapter.DNSRouter); ok {
 		p, _ := r.Get((*adapter.PlatformInterface)(nil)).(*ohosPlatformAdapter)
 		if dns, ok := value.(adapter.DNSRouter); ok && p != nil && p.answers != nil {
-			value = &deliveringDNS{dns, p.answers}
+			value = &deliveringDNS{dns, p.answers, knownSites{&p.names.sites, r.Registry, !p.ipv4Only}, &p.lookups}
 		}
 	}
 	return r.Registry.Register(key, value)
@@ -146,6 +148,8 @@ func (r dnsRegistry) Register(key, value any) any {
 type deliveringDNS struct {
 	adapter.DNSRouter
 	answers *answerSources
+	sites   knownSites
+	failed  *heldLookups
 }
 
 func (d *deliveringDNS) delivered(ctx context.Context, opts adapter.DNSQueryOptions, reply *mdns.Msg, err error) {
@@ -158,15 +162,66 @@ func (d *deliveringDNS) delivered(ctx context.Context, opts adapter.DNSQueryOpti
 }
 
 func (d *deliveringDNS) Exchange(ctx context.Context, q *mdns.Msg, opts adapter.DNSQueryOptions) (*mdns.Msg, error) {
-	reply, err := d.DNSRouter.Exchange(ctx, q, opts)
+	if directly, ok := d.sites.directly(ctx, q, opts); ok {
+		if reply, err := d.DNSRouter.Exchange(ctx, q, directly); err == nil {
+			d.delivered(ctx, opts, reply, nil)
+			return reply, nil
+		}
+	}
+	watched, seen := d.sites.watch(ctx, q, opts)
+	reply, err := d.DNSRouter.Exchange(watched, q, opts)
+	d.sites.learn(seen, reply, err)
 	d.delivered(ctx, opts, reply, err)
 	return reply, err
 }
 
+// ExchangeAsync is how sing-box asks for an application. One that asks over TCP hears of a failure when its connection is closed.
 func (d *deliveringDNS) ExchangeAsync(ctx context.Context, q *mdns.Msg, opts adapter.DNSQueryOptions, cb func(*mdns.Msg, error)) {
-	d.DNSRouter.ExchangeAsync(ctx, q, opts, func(reply *mdns.Msg, err error) {
-		d.delivered(ctx, opts, reply, err)
-		cb(reply, err)
+	if m := adapter.ContextFrom(ctx); m == nil || m.InboundType != "tun" || m.Network == N.NetworkTCP {
+		d.ask(ctx, q, opts, cb)
+		return
+	}
+	asked := time.Now()
+	var ask func()
+	ask = func() {
+		network := d.failed.network()
+		d.ask(ctx, q, opts, func(reply *mdns.Msg, err error) {
+			if err == nil || ctx.Err() != nil || R.IsRejected(err) {
+				cb(reply, err)
+				return
+			}
+			d.failed.hold(network, asked, ask, func() { cb(nil, err) })
+		})
+	}
+	ask()
+}
+
+func (d *deliveringDNS) ResetNetwork() {
+	d.DNSRouter.ResetNetwork()
+	d.failed.changed()
+}
+
+func (d *deliveringDNS) ask(ctx context.Context, q *mdns.Msg, opts adapter.DNSQueryOptions, cb func(*mdns.Msg, error)) {
+	byRules := func() {
+		watched, seen := d.sites.watch(ctx, q, opts)
+		d.DNSRouter.ExchangeAsync(watched, q, opts, func(reply *mdns.Msg, err error) {
+			d.sites.learn(seen, reply, err)
+			d.delivered(ctx, opts, reply, err)
+			cb(reply, err)
+		})
+	}
+	directly, ok := d.sites.directly(ctx, q, opts)
+	if !ok {
+		byRules()
+		return
+	}
+	d.DNSRouter.ExchangeAsync(ctx, q, directly, func(reply *mdns.Msg, err error) {
+		if err != nil {
+			byRules()
+			return
+		}
+		d.delivered(ctx, opts, reply, nil)
+		cb(reply, nil)
 	})
 }
 

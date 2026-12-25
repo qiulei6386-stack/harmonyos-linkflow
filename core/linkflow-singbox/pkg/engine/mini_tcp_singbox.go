@@ -28,8 +28,7 @@ func (n *tcpLines) watch(dial minibox.DialFunc) minibox.DialFunc {
 }
 
 // lookups is connect for that node. mini-box asks again what it had asked on a connection to a resolver that this side
-// closed, even if the connection was only being made. One that ends after the node has lost a connection counts as such:
-// that was probably the one it used.
+// closed, even if the connection was only being made. One that ends because the one to the node was lost counts as such.
 func (n *tcpLines) lookups(connect minibox.DialFunc) minibox.DialFunc {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		since := time.Now()
@@ -37,19 +36,21 @@ func (n *tcpLines) lookups(connect minibox.DialFunc) minibox.DialFunc {
 		if err != nil || !minibox.IsLookup(ctx) {
 			return conn, err
 		}
-		return &miniLookupLine{conn, n, since}, nil
+		return &miniLookupLine{Conn: conn, lookupOnLine: lookupOnLine{node: n, since: since}}, nil
 	}
 }
 
 type miniLookupLine struct {
 	net.Conn
-	node  *tcpLines
-	since time.Time
+	lookupOnLine
 }
 
 func (c *miniLookupLine) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
-	if err != nil && c.node.lost.Load() > c.since.UnixNano() {
+	if n > 0 {
+		c.heard.Store(true)
+	}
+	if err != nil && c.lost(err) {
 		err = net.ErrClosed
 	}
 	return n, err

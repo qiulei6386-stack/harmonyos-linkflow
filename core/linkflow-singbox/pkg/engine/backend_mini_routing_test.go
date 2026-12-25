@@ -108,7 +108,7 @@ func TestMiniRoutedConfigFollowsThePlan(t *testing.T) {
 	spec := routedMiniSpec(t, testPlan())
 	cfg := miniConfig(spec)
 	if cfg.Default != policy.Proxy || cfg.DirectDNS != spec.LocalDNS || cfg.ProxyDNS != spec.DNS || !cfg.ProxyDNSTLS ||
-		cfg.BlockUnnamedDirectQUIC || len(cfg.Rules) != len(spec.Routing.Rules) {
+		cfg.BlockUnnamedDirectQUIC || len(cfg.Rules) != len(spec.Routing.Rules)+1 { // one of its own (miniOverseasEditions)
 		t.Fatalf("overseas config %+v", cfg)
 	}
 	table, err := policy.Compile(cfg.Rules, cfg.Default)

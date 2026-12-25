@@ -88,8 +88,32 @@ type restartingQUIC struct {
 	mu      sync.Mutex // never held while a session is opened to the node or closed
 	current *quicSession
 	old     []*quicSession
-	heard   int64 // when the node last answered a new session
-	keep    bool  // what sing-box wants for idle sessions
+	heard   int64                 // when the node last answered a new session
+	keep    bool                  // what sing-box wants for idle sessions
+	refused func(began time.Time) // these two are the failover's, see nodePlace
+	instead func(context.Context) error
+}
+
+func (o *restartingQUIC) place() nodePlace { return o }
+
+func (o *restartingQUIC) onRefusal(refused func(began time.Time)) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.refused = refused
+}
+
+func (o *restartingQUIC) leave(instead func(context.Context) error) {
+	o.mu.Lock()
+	o.instead = instead
+	o.mu.Unlock()
+	o.session() // a dead one is an old one now
+	o.answered()
+}
+
+func (o *restartingQUIC) resume() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.instead = nil
 }
 
 func (o *restartingQUIC) session() *quicSession {
@@ -122,7 +146,8 @@ func (o *restartingQUIC) session() *quicSession {
 	return next
 }
 
-// answered: the node has answered a new session. The old ones have to show again that they live.
+// answered: the node has answered a new session, or another one that has its place. The old ones have to show again that they
+// live.
 func (o *restartingQUIC) answered() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -136,7 +161,7 @@ func (o *restartingQUIC) answered() {
 func (o *restartingQUIC) unanswered(s *quicSession) {
 	next := o.session()
 	o.mu.Lock()
-	answered := s.path.silentSince(o.heard)
+	answered, refused, instead := s.path.silentSince(o.heard), o.refused, o.instead
 	o.mu.Unlock()
 	switch {
 	case !s.connected(): // nobody used it
@@ -144,8 +169,16 @@ func (o *restartingQUIC) unanswered(s *quicSession) {
 		s.InterfaceUpdated(context.Background()) // closes it, and its applications learn that they have to ask again
 	default:
 		s.path.settle() // the whole network may be away: its next packet asks again
-		if !next.connected() {
-			next.connect()
+		if instead != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), failoverCheck)
+			defer cancel()
+			if instead(ctx) == nil {
+				o.answered()
+			}
+		} else if !next.connected() {
+			if began := time.Now(); next.connect() != nil && refused != nil {
+				refused(began)
+			}
 			if o.asleep() {
 				next.CloseIdleConnections()
 			}
@@ -232,12 +265,14 @@ func (s *quicSession) connected() bool {
 }
 
 // connect opens the session to the node, and nothing through it.
-func (s *quicSession) connect() {
+func (s *quicSession) connect() error {
 	ctx, cancel := context.WithTimeout(context.Background(), C.TCPConnectTimeout)
 	defer cancel()
-	if c, err := s.ListenPacket(ctx, M.Socksaddr{}); err == nil {
+	c, err := s.ListenPacket(ctx, M.Socksaddr{})
+	if err == nil {
 		_ = c.Close()
 	}
+	return err
 }
 
 // socketWatch hands sing-box's dialer its sockets back with a watch on them. Everything else is sing-box's own.

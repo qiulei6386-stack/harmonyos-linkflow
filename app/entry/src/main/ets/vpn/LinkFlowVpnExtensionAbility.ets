@@ -3,6 +3,7 @@ import { AbilityConstant, Configuration, EnvironmentCallback, Want } from '@kit.
 import { BusinessError, commonEventManager, power, thermal } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import type { WatchEvent } from '@kit.CoreFileKit';
+import { rpc } from '@kit.IPCKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   ConnectionState,
@@ -19,7 +20,9 @@ import type {
   ExtensionCoreMetrics,
   ExtensionRecoverySummary,
   ExtensionRuntimeSnapshot,
+  KeepTrafficReport,
   MemoryWarningOutcome,
+  MemoryReliefSnapshot,
   MemoryWarningRecord,
   ProbeEvent,
   RuntimeCommandReceipt,
@@ -44,6 +47,7 @@ import {
   VPN_EVENT_CODE_POWER_APPLIED,
   VPN_EVENT_CODE_RECOVERY,
   VPN_EVENT_CODE_RUNNING,
+  VPN_LINK_PARAM,
   VPN_STATE_COMMON_EVENT,
   VpnEventProtocol
 } from '../common/VpnEventProtocol';
@@ -58,6 +62,7 @@ import type { PowerPolicyDecision, PowerScenario, TrafficActivityAssessment } fr
 // This process must stay small in the background: no search catalog, profile builder or rule compiler here.
 import { CatalogBundleNames } from '../core/CatalogBundleNames';
 import type { CoreRuntimeMetricsSnapshot } from '../core/TelemetryMetrics';
+import { KeepTraffic } from '../services/KeepTraffic';
 
 const LOG_DOMAIN: number = 0xD001;
 const LOG_TAG: string = 'LinkFlowVpnExt';
@@ -140,17 +145,26 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private lastHandledUiInstanceId: string = '';
   private lastHandledCmdUpdatedAtMs: number = 0;
   private appliedPrefsRevision: number = 0;
+  // The nodes the core may use, as it was last told; undefined while nothing was said since the connection began.
+  private allowedNodes: string | undefined = undefined;
   private appliedPrefsUpdatedAtMs: number = 0;
   private readonly handledOneShotCmdKeys: Array<string> = [];
   private recentCommandReceipts: Array<RuntimeCommandReceipt> = [];
   private lastCoreMetrics: ExtensionCoreMetrics | null = null;
   private expectedCoreSessionId: number = 0;
   private previousCrashReported: boolean = false;
+  private heldByClient: boolean = false;
+  private clientChangedAtMs: number = 0;
+  // 「后台保活」, and what makes its traffic. null: the user has not wanted it since this process began.
+  private keepTrafficWanted: boolean = false;
+  private keepTraffic: KeepTraffic | null = null;
   private activeWant: Want | null = null;
   private activeRequest: VpnProbeRequest | null = null;
   private activeSingBoxConfigJson: string = '';
   private activeMemLimitMb: number = 40;
   private uiVisibleHint: boolean = true;
+  // The screen is on, nobody looks at LinkFlow, and the core sleeps on until the first traffic.
+  private coreHeldAsleep: boolean = false;
   private allowFreeOsMemoryOnDrop: boolean = true;
   private autoReconnectEnabled: boolean = true;
   private allowBackgroundRun: boolean = true;
@@ -204,8 +218,75 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
   private pendingTerminalCleanup: vpnExtension.VpnConnection | null = null;
   /** Once consumed, RAM rebuilds and delayed teardown must leave all later handoffs alone. */
   private consumedConfigToken: string = '';
+  /** What the process before this one wrote last. The system may start it again after it has ended it, for the same session. */
+  private recordBefore: ExtensionRuntimeSnapshot | null = null;
 
   onCreate(want: Want): void {
+    // The VPN had ended when the page connected to it. The user has not started another one.
+    if (want.parameters !== undefined && want.parameters !== null && want.parameters[VPN_LINK_PARAM] === true) {
+      return;
+    }
+    this.beginSession(want);
+  }
+
+  // Every start arrives here, after onCreate or without it. An ability that only a connection had created begins now.
+  onRequest(want: Want, _startId: number): void {
+    if (this.activeRequest === null) {
+      this.beginSession(want);
+    }
+  }
+
+  // As long as another process of LinkFlow is connected, the system ranks this one behind it and not among those nobody
+  // needs (VpnProcessLink). The object answers no requests.
+  onConnect(_want: Want): rpc.RemoteObject {
+    this.noteClient(true);
+    return new rpc.RemoteObject('linkflow.vpn');
+  }
+
+  // The VPN belongs to the user's start, not to the connection: it goes on when the page's process ends.
+  onDisconnect(_want: Want): void {
+    this.noteClient(false);
+  }
+
+  // When memory runs short the page's process may go first and this one soon after it, with nothing written in between.
+  private noteClient(held: boolean): void {
+    this.heldByClient = held;
+    this.clientChangedAtMs = Date.now();
+    const snapshot: ExtensionRuntimeSnapshot | null = this.ownLiveSnapshot(this.activeGeneration, this.expectedCoreSessionId);
+    if (snapshot !== null && snapshot.coreMetrics !== undefined) {
+      snapshot.coreMetrics.heldByClient = held;
+      snapshot.coreMetrics.clientChangedAtMs = this.clientChangedAtMs;
+      this.saveExtensionSnapshot(snapshot, true);
+    }
+  }
+
+  /** Without a core there is no VPN to keep, so it also follows wherever the core begins or ends. */
+  private wantKeepTraffic(wanted: boolean): void {
+    this.keepTrafficWanted = wanted;
+    if (this.keepTraffic === null) {
+      this.keepTraffic = new KeepTraffic(
+        (): boolean => this.keepTrafficWanted && this.allowBackgroundRun && this.coreRunning && !this.destroying,
+        (made: KeepTrafficReport): void => this.noteKeepTraffic(made)
+      );
+    }
+    this.keepTraffic.follow();
+  }
+
+  // Written down at once: this process can be ended at any time, and nothing else is written while the phone is locked.
+  private noteKeepTraffic(made: KeepTrafficReport): void {
+    if (this.destroying) {
+      return;
+    }
+    this.recordEvent('vpn', made.lastCode === 0 ? 'info' : 'warn', made.lastCode,
+      `[ext] keep_traffic runs=${made.runs} failures=${made.failures} bytes=${made.bytes}`);
+    const snapshot: ExtensionRuntimeSnapshot | null = this.ownLiveSnapshot(this.activeGeneration, this.expectedCoreSessionId);
+    if (snapshot !== null && snapshot.coreMetrics !== undefined) {
+      snapshot.coreMetrics.keepTraffic = made;
+      this.saveExtensionSnapshot(snapshot, true);
+    }
+  }
+
+  private beginSession(want: Want): void {
     if (!PrivacyConsent.isAccepted(this.context)) {
       return;
     }
@@ -309,6 +390,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     createdSnap.note = this.coreEnabledForSession
       ? 'VpnExtensionAbility.onCreate started (Stage 2 sing-box mode).'
       : 'VpnExtensionAbility.onCreate started (Stage 1 TUN probe mode).';
+    this.recordBefore = bridge.loadExtensionSnapshot();
     this.saveExtensionSnapshot(createdSnap);
     this.publishStateEvent(VPN_EVENT_CODE_CONNECTING, createdSnap.note);
 
@@ -392,6 +474,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
     this.pendingTerminalCleanup = null;
     this.cancelScreenOffIdleCooldown();
+    this.keepTraffic?.follow();
     if (this.recoveryExecutor !== null) {
       this.recoveryExecutor.onUserManualStop();
     }
@@ -699,6 +782,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         cfgErrSnap.lastErrorMessage = 'Missing sing-box config JSON in sandbox for Stage 2 session.';
         cfgErrSnap.note = cfgErrSnap.lastErrorMessage;
         this.saveExtensionSnapshot(cfgErrSnap);
+        if (this.recordBefore !== null && this.bridge !== null) { // that session has ended, and only a page can start it again
+          this.bridge.setEndedSessionAside(this.recordBefore, this.bridge.loadUiControlState().updatedAtMs);
+        }
         this.recordEvent('vpn', 'error', -2002, cfgErrSnap.lastErrorMessage);
         return;
       }
@@ -947,6 +1033,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         return;
       }
 
+      if (rebuildOpId === 0 && request.failoverNode !== undefined) {
+        this.sayNodes(request, request.failoverNode);
+      }
+
       // Step 4C: Stage 2 Mode -> Attach real sing-box core via NAPI + dlopen("libsingbox.so")
       const workDir: string = `${this.context.filesDir}/singbox_work`;
       const cacheDir: string = `${this.context.cacheDir}/singbox_cache`;
@@ -1067,6 +1157,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         this.rejectUnconfirmedCoreStart(myGen);
         return;
       }
+      this.keepTraffic?.follow();
       this.publishStateEvent(
         isDryRun ? VPN_EVENT_CODE_CORE_READY : VPN_EVENT_CODE_RUNNING,
         readyNote
@@ -1707,6 +1798,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
     this.activeSingBoxConfigJson = '';
     this.cancelScreenOffIdleCooldown();
+    this.keepTraffic?.follow();
     this.unregisterPowerAndThermalObservers();
     this.unregisterNetworkObserver();
   }
@@ -1727,6 +1819,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.cancelScreenOffIdleCooldown();
     NativeCoreAdapter.stopCore();
     this.coreRunning = false;
+    this.keepTraffic?.follow();
     this.currentTunFd = -1;
     this.lastCoreMetrics = null;
     if (conn !== null) {
@@ -1950,6 +2043,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       heapSysBytes: raw.heapSysBytes,
       processRssBytes: raw.processRssBytes ?? 0,
       processMemory: raw.processMemory,
+      oomScoreAdj: raw.oomScoreAdj,
+      heldByClient: this.heldByClient,
+      clientChangedAtMs: this.clientChangedAtMs,
       numGoroutine: raw.numGoroutine,
       numGc: raw.numGc,
       numForcedGc: raw.numForcedGc ?? 0,
@@ -1981,6 +2077,16 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     };
     if (this.memoryWarnings !== null && this.memoryWarnings !== undefined) {
       metrics.memoryWarnings = this.memoryWarnings;
+    }
+    const traffic: KeepTrafficReport | undefined = this.keepTraffic?.report();
+    if (traffic !== undefined && traffic.runs > 0) {
+      metrics.keepTraffic = traffic;
+    }
+    if (raw.memoryRelief !== undefined) {
+      metrics.memoryRelief = raw.memoryRelief;
+    }
+    if (coreActuallyRunning && raw.nodeFailover !== undefined) {
+      metrics.nodeFailover = raw.nodeFailover;
     }
     if (coreActuallyRunning && raw.routingDecisions !== undefined) {
       metrics.routingDecisions = raw.routingDecisions;
@@ -2230,6 +2336,7 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
             this.rejectUnconfirmedCoreStart(gen);
             return false;
           }
+          this.keepTraffic?.follow();
           this.publishStateEvent(VPN_EVENT_CODE_RECOVERY, `L2 core hot-restart ok (${reason})`);
         }
         return this.coreRunning;
@@ -2510,6 +2617,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.allowBackgroundRun = resolved.allowBackgroundRun;
     this.allowFreeOsMemoryOnDrop = resolved.allowFreeOsMemoryOnDrop;
     this.uiVisibleHint = resolved.uiVisible;
+    if (persisted?.keepTraffic === true || this.keepTrafficWanted) {
+      this.wantKeepTraffic(persisted?.keepTraffic === true);
+    }
     this.appliedPrefsRevision = resolved.appliedPrefsRevision;
     this.appliedPrefsUpdatedAtMs = resolved.source === 'persisted_newer' && persisted !== null
       ? persisted.updatedAtMs
@@ -2553,6 +2663,12 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     this.allowBackgroundRun = prefs.allowBackgroundRun;
     this.allowFreeOsMemoryOnDrop = prefs.allowFreeOsMemoryOnDrop;
     this.uiVisibleHint = prefs.uiVisible;
+    if (prefs.failoverNodes !== undefined) {
+      this.allowNodes(prefs.failoverNodes);
+    }
+    if (prefs.keepTraffic === true || this.keepTrafficWanted) {
+      this.wantKeepTraffic(prefs.keepTraffic === true);
+    }
 
     if (this.recoveryExecutor !== null && prevAutoReconnect !== this.autoReconnectEnabled) {
       this.recoveryExecutor.setAutoReconnectEnabled(this.autoReconnectEnabled);
@@ -2583,6 +2699,30 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       }
     }
     return true;
+  }
+
+  /**
+   * Tells the core about its nodes before it starts for a request. A connection the user starts begins with the node the
+   * user selected, one that is carried on with the node it had come to. A restart within the session needs none of this: the
+   * core remembers for as long as the process lives.
+   */
+  private sayNodes(request: VpnProbeRequest, node: string): void {
+    this.allowedNodes = undefined;
+    NativeCoreAdapter.notifyNetworkChange(node.length > 0 ? `NODES|=${node}` : 'NODES|*', 0, false);
+    // The user may have changed the list since the request was written.
+    const prefs: RuntimePreferenceSnapshot | null = this.bridge !== null ? this.bridge.loadRuntimePreferences() : null;
+    const allowed: string | undefined = prefs !== null && prefs.generation === request.generation &&
+      prefs.failoverNodes !== undefined ? prefs.failoverNodes : request.failoverNodes;
+    if (allowed !== undefined) {
+      this.allowNodes(allowed);
+    }
+  }
+
+  /** The user may take a node back while the connection runs, and allow it again. */
+  private allowNodes(nodes: string): void {
+    if (nodes !== this.allowedNodes) {
+      this.allowedNodes = NativeCoreAdapter.notifyNetworkChange(`NODES|${nodes}`, 0, false).ok ? nodes : undefined;
+    }
   }
 
   private handleRuntimePreferenceUpdate(): void {
@@ -3162,6 +3302,10 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         this.lastMetricsVisibilitySeq = cmd.seq;
         this.uiVisibleHint = cmd.uiVisible;
       }
+      if (this.coreHeldAsleep && this.uiVisibleHint &&
+          this.reevaluateExtensionPowerPolicy('ui_foreground_resume', 0, 'ui_sync_metrics')) {
+        return true;
+      }
       this.captureAndPersistCoreMetrics('ui_sync_metrics', undefined, true);
     }
     return true;
@@ -3180,23 +3324,38 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     };
   }
 
-  // Leave the system callback before doing any I/O. A warning does not prove
-  // the tunnel is still alive. Annotate only the owning snapshot, preserving
-  // its state, timestamps and sample sequence until the next ordinary sample.
-  private async saveMemoryWarning(seq: number, generation: number, session: number): Promise<void> {
-    await Promise.resolve();
-    if (seq !== this.powerSubSeq || generation !== this.activeGeneration || this.expectedCoreSessionId !== session ||
+  // The stored record of this session, to annotate it: its state, timestamps and sample sequence stay as they are until the
+  // next ordinary sample, because an event does not prove that the tunnel is still alive.
+  private ownLiveSnapshot(generation: number, session: number): ExtensionRuntimeSnapshot | null {
+    if (generation !== this.activeGeneration || this.expectedCoreSessionId !== session ||
         LinkFlowVpnExtensionAbility.liveInstance !== this || this.destroying || this.rebuildingTunnel ||
-        !this.coreRunning || this.bridge === null || this.memoryWarnings === null) {
-      return;
+        !this.coreRunning || this.bridge === null) {
+      return null;
     }
     const snapshot: ExtensionRuntimeSnapshot = this.bridge.loadExtensionSnapshot();
     if (snapshot.generation !== generation || snapshot.requestId !== this.activeRequestId ||
         snapshot.lifecycleState !== ExtensionLifecycleState.ACTIVE || !snapshot.extensionAlive ||
         !snapshot.coreRunning || snapshot.coreMetrics === undefined || snapshot.coreMetrics.sessionId !== session) {
+      return null;
+    }
+    return snapshot;
+  }
+
+  // Leave the system callback before doing any I/O.
+  private async saveMemoryWarning(seq: number, generation: number, session: number): Promise<void> {
+    await Promise.resolve();
+    if (seq !== this.powerSubSeq || this.memoryWarnings === null) {
+      return;
+    }
+    const snapshot: ExtensionRuntimeSnapshot | null = this.ownLiveSnapshot(generation, session);
+    if (snapshot === null || snapshot.coreMetrics === undefined) {
       return;
     }
     snapshot.coreMetrics.memoryWarnings = this.memoryWarnings;
+    const relief: MemoryReliefSnapshot | null = NativeCoreAdapter.getMemoryRelief(session);
+    if (relief !== null) {
+      snapshot.coreMetrics.memoryRelief = relief;
+    }
     this.saveExtensionSnapshot(snapshot, true);
   }
 
@@ -3235,7 +3394,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
             this.noteMemoryWarning(critical, 'not_ready', now, 0);
             return;
           }
-          if (this.lastScreenActive || !this.allowFreeOsMemoryOnDrop) {
+          // A core that sleeps on behind a lit lock screen can give memory back, and knows best whether it still sleeps.
+          if ((this.lastScreenActive && !this.coreHeldAsleep) || !this.allowFreeOsMemoryOnDrop) {
             this.noteMemoryWarning(critical, 'in_use', now, 0);
             return;
           }
@@ -3568,6 +3728,9 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     const keepCooldown: boolean = !isScreenActive && this.coreRunning && !freshWindow &&
       !isCoreBootReason && this.screenOffIdleTimerId >= 0;
     const checkWindow: boolean = triggerReason === 'screen_off_idle_cooldown' && !freshWindow && !isScreenActive;
+    // The screen was on for a moment and the core slept through it: there was no traffic to wait for.
+    const coreAsleep: boolean = sampledRaw !== null && sampledRaw.effectivePowerMode === 'screen_off';
+    const sleptOn: boolean = isScreenOffEdge && this.coreHeldAsleep && coreAsleep;
     const baselineRx: number = freshWindow ? curRx : (checkWindow ? this.cooldownStartRxBytes : this.prevObservedRxBytes);
     const baselineTx: number = freshWindow ? curTx : (checkWindow ? this.cooldownStartTxBytes : this.prevObservedTxBytes);
     const sinceSampleMs: number = this.prevObservedAtMs >= 0 ? now - this.prevObservedAtMs : 0;
@@ -3576,14 +3739,14 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
       curTx,
       baselineRx,
       baselineTx,
-      checkWindow ? 0 : recentActivity,
+      checkWindow || sleptOn ? 0 : recentActivity,
       now,
       isScreenActive,
       this.coreRunning,
       this.screenOffCooldownStep,
       undefined,
       isScreenOffEdge || resumeCheck,
-      sampledRaw !== null && (sampledRaw.activeConnections ?? 0) > 0,
+      !sleptOn && sampledRaw !== null && (sampledRaw.activeConnections ?? 0) > 0,
       checkWindow ? observationWindowMs : sinceSampleMs
     );
     this.prevObservedRxBytes = curRx;
@@ -3626,7 +3789,8 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
     const baseChanged: boolean = this.lastAppliedPowerBaseMb > 0 &&
       this.lastAppliedPowerBaseMb !== decision.userBaseMemLimitMb;
-    const modeChanged: boolean = baseChanged || decision.coreCommandMode !== this.lastEffectivePowerCommand ||
+    const uiOpened: boolean = this.coreHeldAsleep && isScreenActive && this.uiVisibleHint;
+    const modeChanged: boolean = baseChanged || uiOpened || decision.coreCommandMode !== this.lastEffectivePowerCommand ||
       decision.scenario !== this.lastPowerScenario;
     this.lastPowerScenario = decision.scenario;
 
@@ -3639,19 +3803,28 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     }
 
     let applyOk: boolean = true;
-    const appliedPowerUpdate: boolean = modeChanged || isCoreBootReason;
-    if (appliedPowerUpdate) {
+    // A notification or a glance at the clock lights the screen for seconds. Until traffic passes, or somebody opens
+    // LinkFlow, that is no reason to wake a sleeping core. It applies the command itself with the first packets.
+    const holdAsleep: boolean = coreAsleep && isScreenActive && !this.uiVisibleHint && !baseChanged && !isCoreBootReason;
+    let coreUnchanged: boolean = false;
+    if (modeChanged || isCoreBootReason) {
       const command: string = baseChanged
         ? `${decision.coreCommandMode}:base=${decision.userBaseMemLimitMb}`
         : decision.coreCommandMode;
-      const applyRes: NativeCoreActionResult = NativeCoreAdapter.updatePowerMode(command);
+      let applyRes: NativeCoreActionResult = NativeCoreAdapter.updatePowerMode(holdAsleep ? `${command}:wait` : command);
+      const held: boolean = holdAsleep && applyRes.ok;
+      if (holdAsleep && !held) {
+        applyRes = NativeCoreAdapter.updatePowerMode(command);
+      }
       applyOk = applyRes.ok;
+      coreUnchanged = applyOk && (held || (sleptOn && !baseChanged));
       if (!applyOk) {
         this.lastPowerEventSampleAtMs = -1;
       }
       if (applyRes.ok) {
         this.lastAppliedPowerBaseMb = decision.userBaseMemLimitMb;
         this.lastEffectivePowerCommand = decision.coreCommandMode;
+        this.coreHeldAsleep = held;
       }
       const deferralNote: string = triggerReason === 'screen_off_idle_cooldown'
         ? ` osDeferralMs=${this.lastScreenOffTimerDeferralMs}`
@@ -3660,13 +3833,21 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
         'power',
         applyOk ? 'info' : 'warn',
         0,
-        `[ext] PowerPolicy trigger=${triggerReason} scenario=${decision.scenario} cmd=${decision.coreCommandMode} ` +
+        `[ext] PowerPolicy trigger=${triggerReason} scenario=${decision.scenario} cmd=${decision.coreCommandMode}${held ? ':wait' : ''} ` +
         `base=${decision.userBaseMemLimitMb}MiB eff=${decision.effectiveMemLimitMb}MiB gogc=${decision.effectiveGoGc} ` +
         `screen=${isScreenActive} ui=${this.uiVisibleHint} thermal=${thermalLevel} traffic=${hasActiveTraffic} ` +
         `deltaB=${trafficEval.deltaBytes} edgeReset=${trafficEval.edgeBaselineReset === true} ` +
         `trickleIgnored=${trafficEval.trickleIgnored} step=${this.screenOffCooldownStep} ` +
         `cooldownMs=${trafficEval.idleCooldownDelayMs}${deferralNote} ok=${applyOk}`
       );
+    }
+    const appliedPowerUpdate: boolean = !coreUnchanged && (modeChanged || isCoreBootReason);
+    if (coreUnchanged && sleptOn) {
+      // The snapshot from the moment the screen lit up still says it all.
+      if (decision.scenario === 'SCREEN_OFF_IDLE' && this.bridge !== null) {
+        this.bridge.flushPendingEvents();
+      }
+      return true;
     }
     // Refresh metrics snapshot immediately on state transitions, SCREEN_ON wake, and foreground resume
     // (eliminates 240s post-sleep snapshot staleness while keeping ZERO background polling during sleep!).

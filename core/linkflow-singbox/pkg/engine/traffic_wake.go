@@ -25,6 +25,7 @@ type trafficWake struct {
 	mu       sync.Mutex
 	start    time.Time
 	bytes    int
+	enough   int                 // so much within one window calls fn
 	last     time.Time           // when traffic worth the transfer profile last passed while noted, on the wall clock
 	used     func(now time.Time) // called for each packet of a sleeping session, before the packet goes on
 }
@@ -32,7 +33,7 @@ type trafficWake struct {
 // set arms fn for one call, or disarms with nil. fn runs on its own goroutine.
 func (w *trafficWake) set(fn func()) {
 	w.mu.Lock()
-	w.start, w.bytes = time.Time{}, 0
+	w.start, w.bytes, w.enough = time.Time{}, 0, trafficWakeBytes
 	if fn != nil && w.fn.Load() == nil && !w.watching.Load() {
 		w.last = time.Now().Round(0) // nothing was noted until now
 	}
@@ -41,6 +42,13 @@ func (w *trafficWake) set(fn func()) {
 	} else {
 		w.fn.Store(&fn)
 	}
+	w.mu.Unlock()
+}
+
+// expect has less traffic than a transfer call the armed function.
+func (w *trafficWake) expect(bytes int) {
+	w.mu.Lock()
+	w.enough = bytes
 	w.mu.Unlock()
 }
 
@@ -94,7 +102,7 @@ func (w *trafficWake) note(n int) {
 	if w.used != nil && w.fn.Load() != nil {
 		w.used(now)
 	}
-	if w.bytes < trafficWakeBytes {
+	if w.bytes < w.enough {
 		return
 	}
 	if fn := w.fn.Swap(nil); fn != nil {
@@ -116,6 +124,12 @@ type meteredInstance interface {
 // controller's lock held.
 type sleepyInstance interface {
 	setAsleep(asleep bool)
+}
+
+// pacedInstance is a backend with a heap so small that Go would collect it all the time (collectorPace). spare: the screen
+// is on. setPace is called with the controller's lock held, after the power mode was applied.
+type pacedInstance interface {
+	setPace(percent int, spare bool)
 }
 
 func (c *Controller) trafficMeterLocked() *trafficWake {
@@ -145,6 +159,9 @@ func (c *Controller) syncTrafficWakeLocked() {
 	if inst, ok := c.instance.(sleepyInstance); ok {
 		inst.setAsleep(c.running && c.powerMode == PowerModeScreenOff)
 	}
+	if inst, ok := c.instance.(pacedInstance); ok {
+		inst.setPace(c.effectiveGoGC, c.running && (c.powerMode == PowerModeNormal || c.powerMode == PowerModePowerSave))
+	}
 	inst, ok := c.instance.(wakeableInstance)
 	if !ok {
 		return
@@ -154,17 +171,44 @@ func (c *Controller) syncTrafficWakeLocked() {
 		return
 	}
 	session := c.sessionID
-	inst.setTrafficWake(func() { c.onTrafficResumed(session) })
+	waits := c.awaited != ""
+	inst.setTrafficWake(func() { c.onTrafficResumed(session, waits) })
+	if waits {
+		if w := c.trafficMeterLocked(); w != nil {
+			w.expect(ScreenOffSignificantBytes)
+		}
+	}
+}
+
+// waitForTrafficLocked leaves a sleeping session asleep although the screen is on, and keeps the command for the first
+// traffic. A notification lights the screen of a locked phone for some seconds, many times a day. Nobody uses the tunnel
+// then, and waking for it raises the memory cap only to bring it down again seconds later. The first real packets lift
+// the session at once, within their first round trip: no timer, and nobody has to ask.
+// False: this session is awake, or cannot see its packets, and the command has to be applied now.
+func (c *Controller) waitForTrafficLocked(command string) bool {
+	if !c.running || c.powerMode != PowerModeScreenOff || c.trafficMeterLocked() == nil {
+		return false
+	}
+	c.awaited = command
+	c.syncTrafficWakeLocked()
+	return true
 }
 
 // onTrafficResumed lifts the sleep memory cap for a transfer that began while the device was locked. Near that
 // cap the collector can spend a quarter of the CPU on a transfer. The event-driven quiet check then takes the
 // session back to sleep exactly as it does for a transfer that was already running when the screen went off.
-func (c *Controller) onTrafficResumed(session uint64) {
+//
+// waited: the screen was on, and any traffic was enough. That is no reason to leave the sleep profile once it is off again.
+func (c *Controller) onTrafficResumed(session uint64, waited bool) {
 	c.mu.Lock()
-	if !c.running || c.sessionID != session || c.powerMode != PowerModeScreenOff {
+	if !c.running || c.sessionID != session || c.powerMode != PowerModeScreenOff || waited && c.awaited == "" {
 		c.mu.Unlock()
 		return // awake again, stopped or replaced while this event was on its way
+	}
+	if command := c.awaited; command != "" {
+		c.updatePowerModeLocked(command)
+		c.mu.Unlock()
+		return
 	}
 	mode := PowerModeScreenOffActive
 	if !c.screenOffAllowFree {

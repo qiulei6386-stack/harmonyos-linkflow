@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -83,24 +84,28 @@ func (r *routedRecorder) count() int {
 	return len(r.dials)
 }
 
-// serveRoutedDNS answers one DNS-over-TCP query with one A record.
+// serveRoutedDNS answers the DNS-over-TCP queries of a connection, each with one A record.
 func serveRoutedDNS(conn net.Conn, answer netip.Addr) {
-	var size [2]byte
-	if _, err := io.ReadFull(conn, size[:]); err != nil {
-		return
+	for {
+		var size [2]byte
+		if _, err := io.ReadFull(conn, size[:]); err != nil {
+			return
+		}
+		query := make([]byte, binary.BigEndian.Uint16(size[:]))
+		if _, err := io.ReadFull(conn, query); err != nil {
+			return
+		}
+		reply := query[:12+bytes.IndexByte(query[12:], 0)+5] // the question
+		reply[2] |= 0x80                                     // a response
+		reply[3] = 0x80                                      // recursion available, no error
+		reply[6], reply[7] = 0, 1                            // one answer
+		reply[10], reply[11] = 0, 0
+		a := answer.As4()
+		reply = append(reply, 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, a[0], a[1], a[2], a[3])
+		if _, err := conn.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(reply))), reply...)); err != nil {
+			return
+		}
 	}
-	query := make([]byte, binary.BigEndian.Uint16(size[:]))
-	if _, err := io.ReadFull(conn, query); err != nil {
-		return
-	}
-	reply := append([]byte(nil), query...)
-	reply[2] |= 0x80          // a response
-	reply[3] = 0x80           // recursion available, no error
-	reply[6], reply[7] = 0, 1 // one answer
-	a := answer.As4()
-	reply = append(reply, 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, a[0], a[1], a[2], a[3])
-	binary.BigEndian.PutUint16(size[:], uint16(len(reply)))
-	_, _ = conn.Write(append(size[:], reply...))
 }
 
 func routedQuery(name string) []byte {

@@ -81,7 +81,10 @@ func TestRestartedMiniBoxKnowsTheNames(t *testing.T) {
 			if address != "8.8.8.8:853" {
 				return proxy(ctx, network, address)
 			}
-			client, server := net.Pipe()
+			client, server, err := bufferedPipe()
+			if err != nil {
+				return nil, err
+			}
 			go func() {
 				d := &mdns.Conn{Conn: tls.Server(server, &tls.Config{Certificates: []tls.Certificate{node.resolver}})}
 				defer d.Close()

@@ -5,12 +5,14 @@ package engine
 import (
 	"context"
 	"crypto/sha256"
+	cryptotls "crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/json"
 	"net"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/anytls/sing-anytls/padding"
 	"github.com/anytls/sing-anytls/session"
@@ -113,6 +115,13 @@ func (s *miniAnyTLSSession) open(target string) (net.Conn, error) {
 
 func (s *miniAnyTLSSession) alive() bool { return !s.dead.Load() && !s.session.IsClosed() }
 
+func (s *miniAnyTLSSession) owes() time.Duration {
+	if c, ok := s.raw.(*miniLineConn); ok {
+		return c.line.owes()
+	}
+	return 0
+}
+
 func (s *miniAnyTLSSession) close() {
 	s.dead.Store(true)
 	_ = s.session.Close()
@@ -159,7 +168,15 @@ func miniTLSClient(serverName, alpn, fingerprint string, roots *x509.CertPool) (
 		return nil, err
 	}
 	ctx := service.ContextWith[adapter.CertificateStore](context.Background(), miniRootStore{pool: roots})
-	return tls.NewClient(ctx, logger.NOP(), serverName, options)
+	config, err := tls.NewClient(ctx, logger.NOP(), serverName, options)
+	if err != nil {
+		return nil, err
+	}
+	// The node sends its certificates once, as in package trojan. A browser's client hello stays as the browser makes it.
+	if standard, err := config.STDConfig(); err == nil {
+		standard.ClientSessionCache = cryptotls.NewLRUClientSessionCache(1)
+	}
+	return config, nil
 }
 
 // miniRootStore gives sing-box's TLS clients the roots every other mini-box connection is checked against.

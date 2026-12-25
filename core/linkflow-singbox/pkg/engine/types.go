@@ -52,6 +52,7 @@ type StartParams struct {
 	OnTunFatal         func(err error)
 	OnConnectionClosed func(activeTotal int64)
 	Names              *keptNames // of the cores before; nil keeps nothing
+	Nodes              *failoverKeeper
 }
 
 type ActionResult struct {
@@ -84,6 +85,9 @@ type StatusSnapshot struct {
 	StartedAtUnixMs  int64  `json:"startedAtUnixMs"`
 	LastErrorCode    string `json:"lastErrorCode"`
 	LastErrorMessage string `json:"lastErrorMessage"`
+
+	// What the memory warnings led to, for a caller that must not wait for the socket and process tables of Metrics.
+	MemoryRelief MemoryRelief `json:"memoryRelief"`
 }
 
 type RuntimeTrafficStats struct {
@@ -105,6 +109,7 @@ type RuntimeTrafficStats struct {
 	InterfaceRefreshSkipped uint64
 	LastInterfaceCount      int
 	Routing                 *RoutingDecisionCounts // nil unless the engine routes each flow by name
+	Nodes                   *NodeFailoverReport    // nil unless the user has named backups
 }
 
 // RoutingDecisionCounts says what a routed mini-box instance's routing decisions rested on: the request's
@@ -165,6 +170,7 @@ type MetricsSnapshot struct {
 	HeapSysBytes            uint64                      `json:"heapSysBytes"`
 	ProcessRssBytes         uint64                      `json:"processRssBytes"`
 	ProcessMemory           ProcessMemory               `json:"processMemory"`
+	OomScoreAdj             *int                        `json:"oomScoreAdj,omitempty"`
 	NumGoroutine            int                         `json:"numGoroutine"`
 	NumGC                   uint32                      `json:"numGc"`
 	NumForcedGC             uint32                      `json:"numForcedGc"`
@@ -172,6 +178,7 @@ type MetricsSnapshot struct {
 	GcCpuFraction           float64                     `json:"gcCpuFraction"`
 	ForcedFreeOsCount       uint64                      `json:"forcedFreeOsCount"`
 	FreeOsDebouncedCount    uint64                      `json:"freeOsDebouncedCount"`
+	MemoryRelief            MemoryRelief                `json:"memoryRelief"`
 	EffectivePowerMode      string                      `json:"effectivePowerMode"`
 	BaseMemLimitMB          int                         `json:"baseMemLimitMb"`
 	MemLimitMB              int                         `json:"memLimitMb"`
@@ -180,6 +187,7 @@ type MetricsSnapshot struct {
 	LastExitCause           string                      `json:"lastExitCause,omitempty"`
 	PreviousCrash           string                      `json:"previousCrash,omitempty"`
 	RoutingDecisions        *RoutingDecisionCounts      `json:"routingDecisions,omitempty"`
+	NodeFailover            *NodeFailoverReport         `json:"nodeFailover,omitempty"`
 	NodeTCP                 NodeTCPCounts               `json:"nodeTcp"`
 	OwnerUidDiag            OwnerUidDiagSnapshot        `json:"ownerUidDiag"`
 }

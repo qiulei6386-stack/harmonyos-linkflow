@@ -66,8 +66,8 @@ const selection = (extra = {}) => ({
   userProxyExactDomains: [], enableIpv6Rules: false, activeRuleSetDir: '', serviceOutboundAssignments: [], ...extra
 });
 
-function written(label, node, { dns = DNS, sel = selection(), tunnel = tun(), extra = [], groups } = {}) {
-  const built = PCM.buildSingBoxConfig(node, { ...dns }, tunnel, sel, SRR.createBuiltinServiceGroups(), '', '', extra, groups);
+function written(label, node, { dns = DNS, sel = selection(), tunnel = tun(), extra = [], groups, backups = [] } = {}) {
+  const built = PCM.buildSingBoxConfig(node, { ...dns }, tunnel, sel, SRR.createBuiltinServiceGroups(), '', '', extra, groups, backups);
   assert.equal(built.valid, true, `${label}: ${JSON.stringify(built.validation)}`);
   return { name: label, document: JSON.parse(built.configJson) };
 }
@@ -97,6 +97,25 @@ function documents() {
       ]
     }
   }));
+  // The user's backups, for which the core changes by itself: of each kind, and next to services with a node of their own.
+  const backup = (name) => {
+    const id = `p_${name.replaceAll(' ', '_')}`;
+    return { profileId: id, outboundTag: SRR.buildOutboundTagForProfile(id), dnsServerTag: SRR.buildDnsTagForProfile(id), profile: { ...NODES[name], profileId: id } };
+  };
+  const kinds = Object.keys(NODES).filter((n) => n !== 'trojan');
+  for (let i = 0; i < kinds.length; i += 8) {
+    all.push(written(`backups, ${kinds.slice(i, i + 8).join(', ')}`, NODES.trojan, { backups: kinds.slice(i, i + 8).map(backup) }));
+  }
+  all.push(written('backups, one of them with a service of its own, as the node itself has', NODES.trojan, {
+    extra, backups: [extra[0], backup('trojan over ws')],
+    sel: selection({
+      routingPolicy: 'overseas_proxy', enabledServiceIds: services,
+      serviceOutboundAssignments: [
+        { serviceId: services[0], profileId: 'p_node', profileName: 'Primary', outboundTag: '', dnsServerTag: '' },
+        { serviceId: services[1], profileId: 'p_x1', profileName: 'Other', outboundTag: 'proxy_node_1', dnsServerTag: 'dns_node_1' }
+      ]
+    })
+  }));
   const dry = PCM.buildDryRunTunDiagnosticConfig(DNS, tun());
   assert.equal(dry.valid, true);
   all.push({ name: 'dry run', document: JSON.parse(dry.configJson) });
@@ -125,7 +144,8 @@ describe('sing-box documents the App writes', () => {
     const union = (re) => [...re.exec(src)[1].matchAll(/'([a-z0-9-]+)'/g)].map((m) => m[1]);
     const docs = documents().map((d) => d.document);
     const outbounds = typesIn(docs.flatMap((d) => d.outbounds));
-    assert.deepEqual(outbounds, [...union(/type AuthorizedProxyProtocol =([\s\S]*?);/), ...union(/interface ClashCompiledGroupOutbound \{[\s\S]*?type: ([^;]+);/), 'direct'].sort());
+    assert.deepEqual(outbounds, [...union(/type AuthorizedProxyProtocol =([\s\S]*?);/), ...union(/interface ClashCompiledGroupOutbound \{[\s\S]*?type: ([^;]+);/),
+      ...union(/FAILOVER_OUTBOUND_TYPE: string = ([^;]+);/), 'direct'].sort());
     assert.deepEqual(typesIn(docs.flatMap((d) => d.dns.servers)), union(/remoteDnsType: ([^;]+);/).sort());
     assert.deepEqual(typesIn(docs.flatMap((d) => d.inbounds)), ['tun']);
     const transports = typesIn(docs.flatMap((d) => d.outbounds).filter((o) => o.transport).map((o) => o.transport));

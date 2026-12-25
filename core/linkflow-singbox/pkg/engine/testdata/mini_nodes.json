@@ -2177,5 +2177,937 @@
     "password": "synthetic-password"
    }
   }
+ ],
+ "backups": [
+  {
+   "names": [
+    "trojan by address",
+    "trojan by name",
+    "trojan by name, no server name of its own",
+    "trojan by an upper-case name",
+    "trojan by a name with digits",
+    "vless by name",
+    "vless raw by name",
+    "vless over grpc in REALITY"
+   ],
+   "document": {
+    "linkflow_core": "mini-box",
+    "protocol": "vmess",
+    "policy": "global_proxy",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "dns_ip": "1.1.1.1",
+    "local_dns_ip": "223.5.5.5",
+    "bypass_private": true,
+    "inbounds": [
+     {
+      "type": "tun",
+      "mtu": 1400,
+      "address": [
+       "10.88.0.2/24"
+      ]
+     }
+    ],
+    "tag": "proxy_node_p_node_bca08fdc",
+    "backups": [
+     {
+      "tag": "proxy_node_p_b1_2bfe76c5",
+      "protocol": "trojan",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password"
+     },
+     {
+      "tag": "proxy_node_p_b2_28fe720c",
+      "protocol": "trojan",
+      "server": "node.example.test",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password"
+     },
+     {
+      "tag": "proxy_node_p_b3_29fe739f",
+      "protocol": "trojan",
+      "server": "node.example.test",
+      "server_port": 443,
+      "server_name": "node.example.test",
+      "password": "synthetic-password"
+     },
+     {
+      "tag": "proxy_node_p_b4_26fe6ee6",
+      "protocol": "trojan",
+      "server": "Node.Example.TEST",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password"
+     },
+     {
+      "tag": "proxy_node_p_b5_27fe7079",
+      "protocol": "trojan",
+      "server": "1.node-2.example.t3st",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password"
+     },
+     {
+      "tag": "proxy_node_p_b6_24fe6bc0",
+      "protocol": "vless",
+      "server": "node.example.test",
+      "server_port": 443,
+      "server_name": "reality.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "flow": "xtls-rprx-vision",
+      "reality_public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "reality_short_id": "0123456789abcdef",
+      "utls_fingerprint": "chrome"
+     },
+     {
+      "tag": "proxy_node_p_b7_25fe6d53",
+      "protocol": "vless",
+      "server": "node.example.test",
+      "server_port": 443,
+      "server_name": "reality.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "flow": "",
+      "reality_public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "reality_short_id": "0123456789abcdef",
+      "utls_fingerprint": "chrome"
+     },
+     {
+      "tag": "proxy_node_p_b8_32fe81ca",
+      "protocol": "vless",
+      "server": "node.example.test",
+      "server_port": 443,
+      "server_name": "reality.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "flow": "",
+      "reality_public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "reality_short_id": "0123456789abcdef",
+      "utls_fingerprint": "chrome",
+      "grpc": true,
+      "grpc_service_name": "svc"
+     }
+    ]
+   }
+  },
+  {
+   "names": [
+    "vless over grpc in REALITY, a leftover ALPN list",
+    "vless tls",
+    "vless tls by name, no server name of its own",
+    "vless tls with vision",
+    "vless tls as subscriptions write it",
+    "vless tls with an ALPN list only",
+    "vless over ws and tls",
+    "vless over ws and tls, everything set"
+   ],
+   "document": {
+    "linkflow_core": "mini-box",
+    "protocol": "vmess",
+    "policy": "global_proxy",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "dns_ip": "1.1.1.1",
+    "local_dns_ip": "223.5.5.5",
+    "bypass_private": true,
+    "inbounds": [
+     {
+      "type": "tun",
+      "mtu": 1400,
+      "address": [
+       "10.88.0.2/24"
+      ]
+     }
+    ],
+    "tag": "proxy_node_p_node_bca08fdc",
+    "backups": [
+     {
+      "tag": "proxy_node_p_b1_2bfe76c5",
+      "protocol": "vless",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "reality.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "flow": "",
+      "reality_public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "reality_short_id": "0123456789abcdef",
+      "utls_fingerprint": "chrome",
+      "grpc": true,
+      "grpc_service_name": "svc"
+     },
+     {
+      "tag": "proxy_node_p_b2_28fe720c",
+      "protocol": "vless",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "flow": "",
+      "tls": true
+     },
+     {
+      "tag": "proxy_node_p_b3_29fe739f",
+      "protocol": "vless",
+      "server": "node.example.test",
+      "server_port": 443,
+      "server_name": "node.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "flow": "",
+      "tls": true
+     },
+     {
+      "tag": "proxy_node_p_b4_26fe6ee6",
+      "protocol": "vless",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "flow": "xtls-rprx-vision",
+      "tls": true
+     },
+     {
+      "tag": "proxy_node_p_b5_27fe7079",
+      "protocol": "vless",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "flow": "xtls-rprx-vision",
+      "utls_fingerprint": "chrome",
+      "tls": true,
+      "alpn": "h2,http/1.1"
+     },
+     {
+      "tag": "proxy_node_p_b6_24fe6bc0",
+      "protocol": "vless",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "flow": "",
+      "tls": true,
+      "alpn": "http/1.1"
+     },
+     {
+      "tag": "proxy_node_p_b7_25fe6d53",
+      "protocol": "vless",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "flow": "",
+      "tls": true,
+      "ws_path": "/"
+     },
+     {
+      "tag": "proxy_node_p_b8_32fe81ca",
+      "protocol": "vless",
+      "server": "node.example.test",
+      "server_port": 443,
+      "server_name": "node.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "flow": "",
+      "utls_fingerprint": "chrome",
+      "tls": true,
+      "ws_path": "/a%20b/ws",
+      "ws_host": "front.example.test",
+      "ws_early_data": 2048,
+      "ws_early_data_header": "X-Early"
+     }
+    ]
+   }
+  },
+  {
+   "names": [
+    "vless over grpc",
+    "vless over grpc, everything set",
+    "vless over grpc without a service name",
+    "shadowsocks aes-128-gcm",
+    "shadowsocks aes-192-gcm",
+    "shadowsocks aes-256-gcm by name",
+    "shadowsocks chacha20",
+    "shadowsocks xchacha20"
+   ],
+   "document": {
+    "linkflow_core": "mini-box",
+    "protocol": "vmess",
+    "policy": "global_proxy",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "dns_ip": "1.1.1.1",
+    "local_dns_ip": "223.5.5.5",
+    "bypass_private": true,
+    "inbounds": [
+     {
+      "type": "tun",
+      "mtu": 1400,
+      "address": [
+       "10.88.0.2/24"
+      ]
+     }
+    ],
+    "tag": "proxy_node_p_node_bca08fdc",
+    "backups": [
+     {
+      "tag": "proxy_node_p_b1_2bfe76c5",
+      "protocol": "vless",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "flow": "",
+      "tls": true,
+      "grpc": true,
+      "grpc_service_name": "svc"
+     },
+     {
+      "tag": "proxy_node_p_b2_28fe720c",
+      "protocol": "vless",
+      "server": "node.example.test",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "flow": "",
+      "utls_fingerprint": "firefox",
+      "tls": true,
+      "grpc": true,
+      "grpc_service_name": "synthetic.Service_1-a"
+     },
+     {
+      "tag": "proxy_node_p_b3_29fe739f",
+      "protocol": "vless",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "flow": "",
+      "tls": true,
+      "grpc": true,
+      "grpc_service_name": ""
+     },
+     {
+      "tag": "proxy_node_p_b4_26fe6ee6",
+      "protocol": "shadowsocks",
+      "server": "203.0.113.7",
+      "server_port": 8388,
+      "password": "synthetic-password",
+      "method": "aes-128-gcm"
+     },
+     {
+      "tag": "proxy_node_p_b5_27fe7079",
+      "protocol": "shadowsocks",
+      "server": "203.0.113.7",
+      "server_port": 8388,
+      "password": "synthetic-password",
+      "method": "aes-192-gcm"
+     },
+     {
+      "tag": "proxy_node_p_b6_24fe6bc0",
+      "protocol": "shadowsocks",
+      "server": "node.example.test",
+      "server_port": 8388,
+      "password": "synthetic-password",
+      "method": "aes-256-gcm"
+     },
+     {
+      "tag": "proxy_node_p_b7_25fe6d53",
+      "protocol": "shadowsocks",
+      "server": "203.0.113.7",
+      "server_port": 8388,
+      "password": "synthetic-password",
+      "method": "chacha20-ietf-poly1305"
+     },
+     {
+      "tag": "proxy_node_p_b8_32fe81ca",
+      "protocol": "shadowsocks",
+      "server": "203.0.113.7",
+      "server_port": 8388,
+      "password": "synthetic-password",
+      "method": "xchacha20-ietf-poly1305"
+     }
+    ]
+   }
+  },
+  {
+   "names": [
+    "shadowsocks password with a colon and non-ASCII letters",
+    "shadowsocks with a leftover server name",
+    "shadowsocks 2022 aes-128",
+    "shadowsocks 2022 aes-128, relay and user key",
+    "shadowsocks 2022 aes-256",
+    "shadowsocks 2022 chacha20",
+    "vmess, cipher left empty",
+    "vmess auto by name"
+   ],
+   "document": {
+    "linkflow_core": "mini-box",
+    "protocol": "vmess",
+    "policy": "global_proxy",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "dns_ip": "1.1.1.1",
+    "local_dns_ip": "223.5.5.5",
+    "bypass_private": true,
+    "inbounds": [
+     {
+      "type": "tun",
+      "mtu": 1400,
+      "address": [
+       "10.88.0.2/24"
+      ]
+     }
+    ],
+    "tag": "proxy_node_p_node_bca08fdc",
+    "backups": [
+     {
+      "tag": "proxy_node_p_b1_2bfe76c5",
+      "protocol": "shadowsocks",
+      "server": "203.0.113.7",
+      "server_port": 8388,
+      "password": "pä:ss 词",
+      "method": "aes-256-gcm"
+     },
+     {
+      "tag": "proxy_node_p_b2_28fe720c",
+      "protocol": "shadowsocks",
+      "server": "203.0.113.7",
+      "server_port": 8388,
+      "password": "synthetic-password",
+      "method": "aes-256-gcm"
+     },
+     {
+      "tag": "proxy_node_p_b3_29fe739f",
+      "protocol": "shadowsocks",
+      "server": "203.0.113.7",
+      "server_port": 8388,
+      "password": "AAECAwQFBgcICQoLDA0ODw==",
+      "method": "2022-blake3-aes-128-gcm"
+     },
+     {
+      "tag": "proxy_node_p_b4_26fe6ee6",
+      "protocol": "shadowsocks",
+      "server": "203.0.113.7",
+      "server_port": 8388,
+      "password": "AAECAwQFBgcICQoLDA0ODw==:AAECAwQFBgcICQoLDA0ODw==",
+      "method": "2022-blake3-aes-128-gcm"
+     },
+     {
+      "tag": "proxy_node_p_b5_27fe7079",
+      "protocol": "shadowsocks",
+      "server": "203.0.113.7",
+      "server_port": 8388,
+      "password": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "method": "2022-blake3-aes-256-gcm"
+     },
+     {
+      "tag": "proxy_node_p_b6_24fe6bc0",
+      "protocol": "shadowsocks",
+      "server": "203.0.113.7",
+      "server_port": 8388,
+      "password": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "method": "2022-blake3-chacha20-poly1305"
+     },
+     {
+      "tag": "proxy_node_p_b7_25fe6d53",
+      "protocol": "vmess",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "security": "auto"
+     },
+     {
+      "tag": "proxy_node_p_b8_32fe81ca",
+      "protocol": "vmess",
+      "server": "node.example.test",
+      "server_port": 443,
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "security": "auto"
+     }
+    ]
+   }
+  },
+  {
+   "names": [
+    "vmess aes-128-gcm",
+    "vmess chacha20-poly1305",
+    "vmess with a leftover server name, TLS off",
+    "vmess tls",
+    "vmess tls by name, no server name of its own",
+    "vmess tls, cipher none",
+    "vmess tls, cipher zero",
+    "hysteria2"
+   ],
+   "document": {
+    "linkflow_core": "mini-box",
+    "protocol": "vmess",
+    "policy": "global_proxy",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "dns_ip": "1.1.1.1",
+    "local_dns_ip": "223.5.5.5",
+    "bypass_private": true,
+    "inbounds": [
+     {
+      "type": "tun",
+      "mtu": 1400,
+      "address": [
+       "10.88.0.2/24"
+      ]
+     }
+    ],
+    "tag": "proxy_node_p_node_bca08fdc",
+    "backups": [
+     {
+      "tag": "proxy_node_p_b1_2bfe76c5",
+      "protocol": "vmess",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "security": "aes-128-gcm"
+     },
+     {
+      "tag": "proxy_node_p_b2_28fe720c",
+      "protocol": "vmess",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "security": "chacha20-poly1305"
+     },
+     {
+      "tag": "proxy_node_p_b3_29fe739f",
+      "protocol": "vmess",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "security": "auto"
+     },
+     {
+      "tag": "proxy_node_p_b4_26fe6ee6",
+      "protocol": "vmess",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "security": "auto",
+      "tls": true
+     },
+     {
+      "tag": "proxy_node_p_b5_27fe7079",
+      "protocol": "vmess",
+      "server": "node.example.test",
+      "server_port": 443,
+      "server_name": "node.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "security": "auto",
+      "tls": true
+     },
+     {
+      "tag": "proxy_node_p_b6_24fe6bc0",
+      "protocol": "vmess",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "security": "none",
+      "tls": true
+     },
+     {
+      "tag": "proxy_node_p_b7_25fe6d53",
+      "protocol": "vmess",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "security": "zero",
+      "tls": true
+     },
+     {
+      "tag": "proxy_node_p_b8_32fe81ca",
+      "protocol": "hysteria2",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password"
+     }
+    ]
+   }
+  },
+  {
+   "names": [
+    "hysteria2 by name, no server name of its own",
+    "hysteria2 salamander with bandwidth",
+    "hysteria2 with empty options",
+    "tuic",
+    "tuic by name, options left empty",
+    "tuic cubic over streams",
+    "tuic new_reno with 0-RTT allowed",
+    "anytls"
+   ],
+   "document": {
+    "linkflow_core": "mini-box",
+    "protocol": "vmess",
+    "policy": "global_proxy",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "dns_ip": "1.1.1.1",
+    "local_dns_ip": "223.5.5.5",
+    "bypass_private": true,
+    "inbounds": [
+     {
+      "type": "tun",
+      "mtu": 1400,
+      "address": [
+       "10.88.0.2/24"
+      ]
+     }
+    ],
+    "tag": "proxy_node_p_node_bca08fdc",
+    "backups": [
+     {
+      "tag": "proxy_node_p_b1_2bfe76c5",
+      "protocol": "hysteria2",
+      "server": "node.example.test",
+      "server_port": 443,
+      "server_name": "node.example.test",
+      "password": "synthetic-password"
+     },
+     {
+      "tag": "proxy_node_p_b2_28fe720c",
+      "protocol": "hysteria2",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password",
+      "obfs_password": "synthetic obfs",
+      "up_mbps": 50,
+      "down_mbps": 300
+     },
+     {
+      "tag": "proxy_node_p_b3_29fe739f",
+      "protocol": "hysteria2",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password"
+     },
+     {
+      "tag": "proxy_node_p_b4_26fe6ee6",
+      "protocol": "tuic",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-tuic",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "alpn": "h3",
+      "congestion_control": "bbr",
+      "udp_relay_mode": "native"
+     },
+     {
+      "tag": "proxy_node_p_b5_27fe7079",
+      "protocol": "tuic",
+      "server": "node.example.test",
+      "server_port": 443,
+      "server_name": "node.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "alpn": "h3",
+      "congestion_control": "bbr",
+      "udp_relay_mode": "native"
+     },
+     {
+      "tag": "proxy_node_p_b6_24fe6bc0",
+      "protocol": "tuic",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-tuic",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "alpn": "h3,spdy/3.1",
+      "congestion_control": "cubic",
+      "udp_relay_mode": "quic"
+     },
+     {
+      "tag": "proxy_node_p_b7_25fe6d53",
+      "protocol": "tuic",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-tuic",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "alpn": "h3",
+      "congestion_control": "new_reno",
+      "udp_relay_mode": "native"
+     },
+     {
+      "tag": "proxy_node_p_b8_32fe81ca",
+      "protocol": "anytls",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password"
+     }
+    ]
+   }
+  },
+  {
+   "names": [
+    "anytls by name, no server name of its own",
+    "anytls as subscriptions write it",
+    "anytls with a firefox fingerprint",
+    "anytls with an ALPN list only",
+    "trojan with a browser fingerprint",
+    "trojan as subscriptions write it",
+    "trojan with an ALPN list only",
+    "trojan over ws"
+   ],
+   "document": {
+    "linkflow_core": "mini-box",
+    "protocol": "vmess",
+    "policy": "global_proxy",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "dns_ip": "1.1.1.1",
+    "local_dns_ip": "223.5.5.5",
+    "bypass_private": true,
+    "inbounds": [
+     {
+      "type": "tun",
+      "mtu": 1400,
+      "address": [
+       "10.88.0.2/24"
+      ]
+     }
+    ],
+    "tag": "proxy_node_p_node_bca08fdc",
+    "backups": [
+     {
+      "tag": "proxy_node_p_b1_2bfe76c5",
+      "protocol": "anytls",
+      "server": "node.example.test",
+      "server_port": 443,
+      "server_name": "node.example.test",
+      "password": "synthetic-password"
+     },
+     {
+      "tag": "proxy_node_p_b2_28fe720c",
+      "protocol": "anytls",
+      "server": "node.example.test",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password",
+      "utls_fingerprint": "chrome",
+      "alpn": "h2,http/1.1"
+     },
+     {
+      "tag": "proxy_node_p_b3_29fe739f",
+      "protocol": "anytls",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password",
+      "utls_fingerprint": "firefox"
+     },
+     {
+      "tag": "proxy_node_p_b4_26fe6ee6",
+      "protocol": "anytls",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password",
+      "alpn": "h2"
+     },
+     {
+      "tag": "proxy_node_p_b5_27fe7079",
+      "protocol": "trojan",
+      "server": "node.example.test",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password",
+      "utls_fingerprint": "chrome"
+     },
+     {
+      "tag": "proxy_node_p_b6_24fe6bc0",
+      "protocol": "trojan",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password",
+      "utls_fingerprint": "firefox",
+      "alpn": "h2,http/1.1"
+     },
+     {
+      "tag": "proxy_node_p_b7_25fe6d53",
+      "protocol": "trojan",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password",
+      "alpn": "http/1.1"
+     },
+     {
+      "tag": "proxy_node_p_b8_32fe81ca",
+      "protocol": "trojan",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password",
+      "ws_path": "/"
+     }
+    ]
+   }
+  },
+  {
+   "names": [
+    "trojan over ws, everything set",
+    "trojan over ws, path without a slash",
+    "vmess with an ALPN override",
+    "vmess with a browser fingerprint",
+    "vmess over ws",
+    "vmess over ws with early data",
+    "vmess over ws, leftovers of TLS",
+    "vmess over ws and tls"
+   ],
+   "document": {
+    "linkflow_core": "mini-box",
+    "protocol": "vmess",
+    "policy": "global_proxy",
+    "server": "203.0.113.7",
+    "server_port": 443,
+    "server_name": "tls.example.test",
+    "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+    "security": "auto",
+    "tls": true,
+    "dns_ip": "1.1.1.1",
+    "local_dns_ip": "223.5.5.5",
+    "bypass_private": true,
+    "inbounds": [
+     {
+      "type": "tun",
+      "mtu": 1400,
+      "address": [
+       "10.88.0.2/24"
+      ]
+     }
+    ],
+    "tag": "proxy_node_p_node_bca08fdc",
+    "backups": [
+     {
+      "tag": "proxy_node_p_b1_2bfe76c5",
+      "protocol": "trojan",
+      "server": "node.example.test",
+      "server_port": 443,
+      "server_name": "node.example.test",
+      "password": "synthetic-password",
+      "utls_fingerprint": "chrome",
+      "ws_path": "/a%20b/ws",
+      "ws_host": "front.example.test",
+      "ws_early_data": 2048,
+      "ws_early_data_header": "X-Early"
+     },
+     {
+      "tag": "proxy_node_p_b2_28fe720c",
+      "protocol": "trojan",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "password": "synthetic-password",
+      "ws_path": "/ws"
+     },
+     {
+      "tag": "proxy_node_p_b3_29fe739f",
+      "protocol": "vmess",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "security": "auto",
+      "tls": true,
+      "alpn": "h2"
+     },
+     {
+      "tag": "proxy_node_p_b4_26fe6ee6",
+      "protocol": "vmess",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "utls_fingerprint": "chrome",
+      "security": "auto",
+      "tls": true
+     },
+     {
+      "tag": "proxy_node_p_b5_27fe7079",
+      "protocol": "vmess",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "security": "auto",
+      "ws_path": "/",
+      "ws_host": "front.example.test:8080"
+     },
+     {
+      "tag": "proxy_node_p_b6_24fe6bc0",
+      "protocol": "vmess",
+      "server": "node.example.test",
+      "server_port": 443,
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "security": "auto",
+      "ws_path": "/ws?a=b",
+      "ws_early_data": 2560,
+      "ws_early_data_header": "Sec-WebSocket-Protocol"
+     },
+     {
+      "tag": "proxy_node_p_b7_25fe6d53",
+      "protocol": "vmess",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "security": "auto",
+      "ws_path": "/"
+     },
+     {
+      "tag": "proxy_node_p_b8_32fe81ca",
+      "protocol": "vmess",
+      "server": "203.0.113.7",
+      "server_port": 443,
+      "server_name": "tls.example.test",
+      "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+      "utls_fingerprint": "safari",
+      "security": "none",
+      "tls": true,
+      "ws_path": "/ws",
+      "ws_host": "front.example.test"
+     }
+    ]
+   }
+  }
  ]
 }

@@ -203,7 +203,7 @@ test('the extension process loads only the modules it needs', () => {
     'common/EventLogBuffer', 'common/PrivacyConsent', 'common/ProbeBridge', 'common/ProbeModels', 'common/RuntimeCommandQueue',
     'common/RuntimeConfigHandoff', 'common/Sanitizer', 'common/SplitScopeFingerprint', 'common/VpnConfigRules', 'common/VpnEventProtocol',
     'common/VpnStateReconciler', 'core/CatalogBundleNames', 'core/GradedRecoveryExecutor', 'core/NativeCoreAdapter',
-    'core/NetworkEventCoalescer', 'core/PowerPolicyEngine', 'core/RetryScheduler', 'core/TelemetryMetrics', EXTENSION
+    'core/NetworkEventCoalescer', 'core/PowerPolicyEngine', 'core/RetryScheduler', 'core/TelemetryMetrics', 'services/KeepTraffic', EXTENSION
   ], 'a new import here stays in memory for as long as the VPN runs: add it on purpose only');
   const own = compile(EXTENSION).chars;
   const others = modules.reduce((sum, id) => sum + compile(id).chars, 0) - own;

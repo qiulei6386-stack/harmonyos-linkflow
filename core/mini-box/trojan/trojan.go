@@ -87,7 +87,9 @@ func newClientAt(endpoint, serverName, password string, dial dialFunc) (*client,
 	c := &client{
 		endpoint: endpoint,
 		dial:     dial,
-		config:   &tls.Config{ServerName: serverName, MinVersion: tls.VersionTLS12},
+		// The node sends its certificates once. When a later connection takes up that session, Go still looks at their
+		// name, dates and roots. A node that does not know the session any more sends them again.
+		config: &tls.Config{ServerName: serverName, MinVersion: tls.VersionTLS12, ClientSessionCache: tls.NewLRUClientSessionCache(1)},
 	}
 	sum := sha256.Sum224([]byte(password))
 	hex.Encode(c.auth[:], sum[:])

@@ -303,6 +303,47 @@ func echoOver(t *testing.T, c net.Conn, payload []byte) {
 	}
 }
 
+// Once Vision passes an application's own TLS on as it is, the TLS to the node is over. Its closing alert would arrive in the
+// middle of the application's connection.
+func TestMiniVisionEndsWithoutAnAlert(t *testing.T) {
+	if !miniVisionLinked {
+		t.Skip("Vision is not in this build")
+	}
+	f, _ := transportNode(t, transportVariant{protocol: "vless", tls: true, flow: miniVisionFlow}, nil)
+	certificate, pool := testCertificate(t, "site.example.test")
+	ended := make(chan error, 1)
+	f.service.other = func(c net.Conn, _ M.Socksaddr) {
+		site := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS13})
+		b := make([]byte, 4096)
+		for {
+			n, err := site.Read(b)
+			if err == nil {
+				_, err = site.Write(b[:n])
+			}
+			if err != nil {
+				ended <- err
+				return
+			}
+		}
+	}
+	flow := openFlow(t, f, "tcp", "198.51.100.8:8443")
+	browser := tls.Client(flow, &tls.Config{ServerName: "site.example.test", RootCAs: pool})
+	for range 5 {
+		echoOver(t, browser, bytes.Repeat([]byte("x"), 3000))
+	}
+	if err := flow.Close(); err != nil {
+		t.Error(err)
+	}
+	select {
+	case err := <-ended:
+		if !errors.Is(err, io.EOF) {
+			t.Errorf("the site reads %v, not the end", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the site is not told of the end")
+	}
+}
+
 // The node sees the client hello, the HTTP request and the early data the document asks for, and nothing else.
 func TestMiniTransportAsTheNodeSeesIt(t *testing.T) {
 	for _, v := range transportVariants() {

@@ -33,13 +33,7 @@ var errLookupGivenUp = errors.New("the session to the node was given up")
 // was just being opened failed, and an application waits several seconds before it asks again. These resolvers repeat
 // that one too, once, if the node's session was given up: the next connection gets a new session.
 func registerResolvers(registry *dns.TransportRegistry) {
-	dns.RegisterTransport(registry, C.DNSTypeTLS, func(ctx context.Context, logger log.ContextLogger, tag string, options option.RemoteTLSDNSServerOptions) (adapter.DNSTransport, error) {
-		t, err := transport.NewTLS(ctx, logger, tag, options)
-		if r, ok := t.(*transport.TLSTransport); err == nil && ok {
-			return forTunnel(ctx, tlsResolver{r}, tag, options.Detour), nil
-		}
-		return t, err
-	})
+	dns.RegisterTransport(registry, C.DNSTypeTLS, newTLSResolver)
 	dns.RegisterTransport(registry, C.DNSTypeHTTPS, func(ctx context.Context, logger log.ContextLogger, tag string, options option.RemoteHTTPSDNSServerOptions) (adapter.DNSTransport, error) {
 		t, err := transport.NewHTTPS(ctx, logger, tag, options)
 		if r, ok := t.(*transport.HTTPSTransport); err == nil && ok {
@@ -173,23 +167,24 @@ type tunnelResolver struct {
 
 func (r tunnelResolver) Exchange(ctx context.Context, question *mdns.Msg) (*mdns.Msg, error) {
 	reply, err := r.resolver.Exchange(ctx, question)
-	r.answered(reply, err)
+	r.answered(ctx, reply, err)
 	return reply, err
 }
 
 func (r tunnelResolver) ExchangeAsync(ctx context.Context, question *mdns.Msg, answer func(*mdns.Msg, error)) {
 	r.resolver.ExchangeAsync(ctx, question, func(reply *mdns.Msg, err error) {
-		r.answered(reply, err)
+		r.answered(ctx, reply, err)
 		answer(reply, err)
 	})
 }
 
-func (r tunnelResolver) answered(reply *mdns.Msg, err error) {
+func (r tunnelResolver) answered(ctx context.Context, reply *mdns.Msg, err error) {
 	if r.ipv4Only {
 		hideIPv6(reply)
 	}
 	if r.answers != nil && err == nil {
 		r.answers.observe(reply, r.direct, time.Now())
+		noteAnswer(ctx, r.direct)
 	}
 }
 

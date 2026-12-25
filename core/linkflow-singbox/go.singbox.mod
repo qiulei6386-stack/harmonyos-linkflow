@@ -8,6 +8,7 @@ replace linkflow.local/mini-box => ../mini-box
 
 require (
 	github.com/anytls/sing-anytls v0.0.11
+	github.com/sagernet/quic-go v0.61.0-sing-box-mod.16 // the version sing-box itself requires
 	github.com/sagernet/sing v0.9.7-0.20261206004712-46da6330808e
 	github.com/sagernet/sing-box v1.14.9
 	github.com/sagernet/sing-quic v0.7.2-0.20261207120018-a512d1004402

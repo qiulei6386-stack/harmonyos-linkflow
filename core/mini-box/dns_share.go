@@ -14,8 +14,9 @@ import (
 
 // A lookup through a node used to open a connection of its own: to the node, through it to the resolver, and a TLS
 // handshake on each. A page asks for many names at once. Lookups through the same exit now share one connection,
-// which ends dnsShareIdle after the last of them. It is a resolver flow like any other: a network change, a DNS reset
-// or closing the engine ends it, and the DNS epoch keeps answers and connections of different networks apart.
+// which ends dnsShareIdle after the last of them, or as KeepIdle says. It is a resolver flow like any other: a network
+// change, a DNS reset or closing the engine ends it, and the DNS epoch keeps answers and connections of different networks
+// apart.
 // Direct lookups stay as they are, one UDP packet each way.
 const (
 	dnsShareIdle  = 10 * time.Second
@@ -31,8 +32,8 @@ var errShareBudget = errors.New("shared DNS query budget exhausted")
 
 // dnsShare is the connection of one exit in one DNS epoch, or the attempt to make it.
 type dnsShare struct {
-	ready  chan struct{} // closed when stream or err is set
-	stream *dnswire.Stream
+	ready  chan struct{}   // closed when stream or err is set
+	stream *dnswire.Stream // set with the engine's lock held as well
 	err    error
 }
 
@@ -46,6 +47,16 @@ func (s *dnsShare) over() bool {
 	}
 }
 
+// lasted tells of a connection that has ended whether the resolver has shown that it shares.
+func (s *dnsShare) lasted() bool {
+	select {
+	case <-s.ready:
+		return s.stream != nil && s.stream.Lasted()
+	default:
+		return false // nobody has asked anything on it yet
+	}
+}
+
 // sharedExchange is how lookups through route's exit are asked in this epoch: on the connection they share. One that
 // ends first costs the query another try on a new one, and after that a connection of its own, as before connections
 // were shared.
@@ -53,33 +64,52 @@ func (e *Engine) sharedExchange(epoch uint64, route policy.Route, resolver netip
 	return func(ctx context.Context, query []byte, dial func(context.Context, string) (net.Conn, error)) ([]byte, error) {
 		ctx, cancel := context.WithTimeoutCause(ctx, dnsShareLimit, errShareBudget)
 		defer cancel()
-		for range 2 {
-			share := e.shareDNS(epoch, route, resolver)
-			if share == nil {
-				break
-			}
-			select {
-			case <-share.ready:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-			if errors.Is(share.err, dnswire.ErrEnded) {
-				continue
-			} else if errors.Is(share.err, context.DeadlineExceeded) {
-				return nil, context.DeadlineExceeded
-			} else if share.err != nil {
-				return nil, ErrOutbound // never the dial's own words: they may name the node
-			}
-			reply, err := share.stream.Exchange(ctx, query)
-			if errors.Is(err, context.DeadlineExceeded) && context.Cause(ctx) == errShareBudget {
-				share.stream.RetireUnanswered()
-			}
-			if !errors.Is(err, dnswire.ErrEnded) {
-				return reply, err
-			}
+		reply, err := e.exchangeOnShare(ctx, query, epoch, route, resolver)
+		if errors.Is(err, dnswire.ErrEnded) {
+			return dnswire.ExchangeTCP(ctx, query, dial)
 		}
-		return dnswire.ExchangeTCP(ctx, query, dial)
+		return reply, err
 	}
+}
+
+// askOnShare is sharedExchange for a question that is not worth a connection of its own.
+func (e *Engine) askOnShare(ctx context.Context, query []byte, epoch uint64, route policy.Route, resolver netip.AddrPort) ([]byte, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, dnsShareLimit, errShareBudget)
+	defer cancel()
+	return e.exchangeOnShare(ctx, query, epoch, route, resolver)
+}
+
+// exchangeOnShare asks on the shared connection. ErrEnded: there is none that lasts.
+func (e *Engine) exchangeOnShare(ctx context.Context, query []byte, epoch uint64, route policy.Route, resolver netip.AddrPort) ([]byte, error) {
+	for range 2 {
+		share := e.shareDNS(epoch, route, resolver)
+		if share == nil {
+			break
+		}
+		select {
+		case <-share.ready:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if errors.Is(share.err, dnswire.ErrEnded) {
+			continue
+		} else if errors.Is(share.err, context.DeadlineExceeded) {
+			if timeIsUp(ctx) {
+				return nil, context.DeadlineExceeded
+			}
+			continue // the time of the lookup that began it was up, and this one came later
+		} else if share.err != nil {
+			return nil, ErrOutbound // never the dial's own words: they may name the node
+		}
+		reply, err := share.stream.Exchange(ctx, query)
+		if errors.Is(err, context.DeadlineExceeded) && context.Cause(ctx) == errShareBudget {
+			share.stream.RetireUnanswered()
+		}
+		if !errors.Is(err, dnswire.ErrEnded) {
+			return reply, err
+		}
+	}
+	return nil, dnswire.ErrEnded
 }
 
 // shareDNS returns the exit's connection in this epoch, making one if there is none. nil: ask on a connection of your
@@ -105,15 +135,60 @@ func (e *Engine) shareDNS(epoch uint64, route policy.Route, resolver netip.AddrP
 		defer cancel()
 		conn, err := e.dialResolver(ctx, "tcp", epoch, route, resolver, true)
 		if err != nil {
+			if timeIsUp(ctx) {
+				err = context.DeadlineExceeded // whatever an outbound says then
+			}
 			share.err = err
 			e.dropShare(epoch, route.Outbound, share, false)
 			return
 		}
-		share.stream = dnswire.NewStream(conn, dnsShareIdle, func(refused bool) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		share.stream = dnswire.NewStream(conn, e.dnsIdle, func(refused bool) {
 			e.dropShare(epoch, route.Outbound, share, refused)
 		})
 	}()
 	return share
+}
+
+// KeepIdle sets for how long an unused connection to a resolver waits for a next lookup, also the one there is now. After
+// each packet the radio of a phone stays on for some seconds. A connection that is closed within that time costs nothing
+// more; closed later it costs as much again as the lookup did. 0: as usual.
+func (e *Engine) KeepIdle(d time.Duration) {
+	if d <= 0 {
+		d = dnsShareIdle
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.dnsIdle = d
+	for _, share := range e.dnsShares {
+		if share.stream != nil {
+			share.stream.KeepIdle(d)
+		}
+	}
+}
+
+// sessions has a resolver that was seen before through this exit not send its certificates again, several KB. They were
+// verified then, and Go looks at their name, dates and roots each time. Another exit has its own: nobody but this phone
+// need know that both are its.
+func (e *Engine) sessions(exit string) tls.ClientSessionCache {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cache := e.dnsSessions[exit]
+	if cache == nil {
+		cache = tls.NewLRUClientSessionCache(1)
+		if e.dnsSessions == nil {
+			e.dnsSessions = map[string]tls.ClientSessionCache{}
+		}
+		e.dnsSessions[exit] = cache
+	}
+	return cache
+}
+
+// timeIsUp also when ctx does not know it yet: a deadline set on a connection may come a moment earlier.
+func timeIsUp(ctx context.Context) bool {
+	limit, ok := ctx.Deadline()
+	return ctx.Err() != nil || ok && !time.Now().Before(limit)
 }
 
 func (e *Engine) dropShare(epoch uint64, exit string, share *dnsShare, refused bool) {
@@ -127,7 +202,7 @@ func (e *Engine) dropShare(epoch uint64, exit string, share *dnsShare, refused b
 	}
 	if refused {
 		e.dnsRefusals[exit]++
-	} else if share.err == nil {
+	} else if share.lasted() {
 		delete(e.dnsRefusals, exit)
 	}
 }
@@ -157,7 +232,8 @@ func (e *Engine) dialResolver(ctx context.Context, network string, epoch uint64,
 	if route.Action != policy.Proxy || !e.proxyDNSTLS {
 		return conn, nil
 	}
-	client := tls.Client(conn, &tls.Config{ServerName: resolver.Addr().String(), MinVersion: tls.VersionTLS12, RootCAs: e.roots})
+	client := tls.Client(conn, &tls.Config{ServerName: resolver.Addr().String(), MinVersion: tls.VersionTLS12, RootCAs: e.roots,
+		ClientSessionCache: e.sessions(route.Outbound)})
 	if err := client.HandshakeContext(ctx); err != nil {
 		_ = conn.Close()
 		if errors.Is(err, net.ErrClosed) && ctx.Err() == nil {

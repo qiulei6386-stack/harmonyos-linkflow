@@ -2,10 +2,14 @@ package dnswire
 
 // NoIPv6 synthesizes NOERROR/NODATA only for AAAA queries in IPv4-only mode.
 func NoIPv6(query []byte) []byte {
-	q, err := parseQuery(query)
-	if err != nil || q.typ != 28 {
+	if q, err := parseQuery(query); err != nil || q.typ != 28 {
 		return nil
 	}
+	return Nothing(query)
+}
+
+// Nothing is the answer that there is no such record, to a query that Question has accepted.
+func Nothing(query []byte) []byte {
 	_, end, ok := readQuestion(query)
 	if !ok {
 		return nil

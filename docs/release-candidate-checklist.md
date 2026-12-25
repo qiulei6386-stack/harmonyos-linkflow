@@ -12,6 +12,7 @@
 
 - [ ] 按[模块清单](../app/entry/src/main/module.json5)复核 `ohos.permission.INTERNET` 的用途，涵盖流量转发、DNS、连接检查、测速、订阅和规则更新。逐项验证按需操作，以及自动更新和定时测速的开关与关闭行为。
 - [ ] 核实 `ohos.permission.GET_NETWORK_INFO` 用于感知网络变化、核对系统 VPN 与恢复连接。检查首次授权、拒绝、撤回和通知行为。
+- [ ] 核实 `ohos.permission.KEEP_BACKGROUND_RUNNING` 和受限的 `ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM` 只用于「后台保活」。后一项上架前须单独申请，没有获批就从清单里删掉，LinkFlow 会改用数据传输。向审核说明任务类型、每 30 分钟约 15 KB 的流量、常驻通知、「不显示系统通知」和关闭方法。
 - [ ] 核实 `querySchemes` 的 50 个公开入口与实际用途一致，并在 API 26 验证查询兼容性。工程未申请 `GET_BUNDLE_INFO_PRIVILEGED`、`GET_INSTALLED_BUNDLE_LIST` 或 `MANAGE_VPN`。确认不上传本机应用清单或搜索词。
 - [ ] 验证无内置节点、订阅和自动剪贴板读取。检查凭据的 HarmonyOS Asset 保护、私有运行配置的读取与清理、订阅地址保存选项和重定向处理。
 - [ ] 检查离线隐私说明、历史记录分项清除和脱敏导出预览。根据实际联网和数据处理行为复核[隐私政策草稿](privacy-policy-draft.md)，对外分发前发布稳定的 HTTPS 页面，同步应用与后台链接。

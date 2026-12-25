@@ -8,7 +8,13 @@ import {
   SplitTunnelMode,
   Stage1ProbePhase
 } from '../common/ProbeModels';
-import type { Ipv6TunnelCoverageState, PowerSnapshot, ProbeEvent, VpnProbeSnapshot } from '../common/ProbeModels';
+import type {
+  BackgroundKeepView,
+  Ipv6TunnelCoverageState,
+  PowerSnapshot,
+  ProbeEvent,
+  VpnProbeSnapshot
+} from '../common/ProbeModels';
 import type { RoutingFallbackPolicy } from '../common/SplitScopeFingerprint';
 import { AppSettingsStore } from '../core/AppSettingsStore';
 import { NativeCoreAdapter } from '../core/NativeCoreAdapter';
@@ -47,7 +53,7 @@ import type {
   LayeredConnectionEvidence
 } from '../core/ConnectionDiagnostics';
 import type { ConnectionStateSnapshot } from '../core/ConnectionStateMachine';
-import type { StabilityTelemetrySnapshot } from '../core/TelemetryMetrics';
+import type { NodeFailoverReport, StabilityTelemetrySnapshot } from '../core/TelemetryMetrics';
 import { LocaleManager } from '../core/LocaleManager';
 import type { AppLanguagePreference, LocalizedStringsBundle, ResolvedAppLocale } from '../core/LocaleManager';
 import { LocalRoutePredictor } from '../core/LocalRoutePredictor';
@@ -128,6 +134,7 @@ import type {
   NodeFailoverSwitchEligibility
 } from '../core/NodeFailoverPolicy';
 import { FastestNodePicker, NodeQualityHistoryStore } from '../core/FastestNodePicker';
+import { BackgroundKeepPresenter } from '../core/BackgroundKeepPresenter';
 import { HomeRuntimePresenter } from '../core/HomeRuntimePresenter';
 import type { HomeDiagnosticsView, HomeFeedbackDirective } from '../core/HomeRuntimePresenter';
 import { Ipv6TunnelPolicy } from '../core/Ipv6TunnelPolicy';
@@ -200,6 +207,7 @@ import type { TrafficPeriodView } from '../core/TrafficHistoryStore';
 import type { TrafficRateSample } from '../core/TrafficRateTracker';
 import { VpnLossTracker } from '../core/VpnLossTracker';
 import type { VpnLossRecord } from '../core/VpnLossTracker';
+import type { SystemEndReturn } from '../core/SystemEndReconnectPolicy';
 import { WidgetAndLiveViewAdapter } from '../core/WidgetAndLiveViewAdapter';
 import type {
   DesktopWidgetCardData,
@@ -243,6 +251,7 @@ import type { RulePackFetchResult } from '../services/RulePackUpdateFetchService
 import { HarmonyRulePackSignatureVerifier } from '../services/RulePackSignatureService';
 import { SandboxFileStorageBackend } from '../services/SandboxFileStorageBackend';
 import { SubscriptionFetchService } from '../services/SubscriptionFetchService';
+import { BackgroundKeepService } from '../services/BackgroundKeepService';
 import { SystemProbeService } from '../services/SystemProbeService';
 import { DiagnosticsLogView } from '../ui/DiagnosticsLogView';
 import { HomeTabView } from '../ui/HomeTabView';
@@ -304,6 +313,8 @@ interface FailoverBlueprintCheckResult {
 interface ActiveSwitchExecution {
   opId: number;
   kind: 'manual' | 'failover' | 'smart_pick';
+  /** The node a failover leaves. */
+  fromProfileId?: string;
   targetProfileId: string;
   cancelled: boolean;
   cancelReason: string;
@@ -388,6 +399,7 @@ struct LinkFlowClient {
   @State private homeFeedbackSecondaryActionLabel: string = '';
   private homeFeedbackSecondaryActionKind: string = '';
   private shownVpnLossKey: string = '';
+  private shownVpnReturnKey: string = '';
 
   // Profiles State (totalProfileCount & allSavedNodes are ALWAYS unfiltered so search never breaks Home or per-app node picker!)
   @State private profiles: Array<StoredProfileMeta> = [];
@@ -681,6 +693,7 @@ struct LinkFlowClient {
   @State private authStatusText: string = '待首次授权';
   @State private authStatusGranted: boolean = false;
   @State private powerModeStatusText: string = '正常模式';
+  @State private backgroundKeepStatusText: string = '';
   @State private notificationStatusText: string = '等待连接发布状态卡片';
   @State private appVersionDisplay: string = '版本未获取';
   @State private settingsFeedbackText: string = '';
@@ -725,6 +738,8 @@ struct LinkFlowClient {
   @State private failoverCurrentNodeText: string = '';
   private lastFailoverBlueprint: FailoverSessionBlueprint | null = null;
   private activeSwitchExec: ActiveSwitchExecution | null = null;
+  // The last change of node by the running core itself that this page has followed.
+  private followedNodeChange: string = '';
   private switchExecSeq: number = 0;
   private lastSyncedConnStateForWidget: ConnectionState = ConnectionState.DISCONNECTED;
 
@@ -800,7 +815,13 @@ struct LinkFlowClient {
     this.controller = ctrl;
     ctrl.attachTrafficHistoryStore(this.trafficStore);
     ctrl.attachRulePackManager(this.rulePackManager);
+    ctrl.setBackupSource((primaryId: string): Array<ExtraOutboundProfileEntry> => this.backupsForConnection(primaryId));
     ctrl.setAllowBackgroundRun(this.settingsSnap.allowBackgroundRun);
+    ctrl.attachBackgroundKeep(new BackgroundKeepService(ctx, svc.getSelfBundleName(), (code: number, message: string): void => {
+      svc.appendUiEvent('vpn', code === 0 ? 'info' : 'warn', code, message);
+    }, (): void => this.showBackgroundKeep()));
+    this.showBackgroundKeep();
+    ctrl.setBackgroundKeep(this.settingsSnap.backgroundKeepEnabled !== false, this.settingsSnap.backgroundKeepQuiet === true);
     ctrl.setLowPowerMode(this.settingsSnap.lowPowerModeEnabled);
     ctrl.setAutoReconnectEnabled(this.settingsSnap.autoReconnectOnNetworkSwitch);
     ctrl.setAllowFreeOsMemoryOnDrop(this.settingsSnap.allowFreeOsMemoryOnDrop);
@@ -813,6 +834,10 @@ struct LinkFlowClient {
       } else {
         this.syncBackgroundQuickSurfaceFromController(false, true);
       }
+    });
+    svc.setVpnProcessCutHook((): void => {
+      this.lookAfterVpn();
+      setTimeout(() => void this.checkVpnAfterCut(), 3000); // the system may take the VPN away a moment after its process
     });
 
     const lastExit: string | undefined = AppStorage.get<string>('linkflowLastExitSummary');
@@ -829,6 +854,9 @@ struct LinkFlowClient {
       this.lastPowerSnap = snap;
       this.isScreenActiveUi = snap.isScreenActive;
       this.powerModeStatusText = ClientFormatters.powerModeLabel(snap.powerMode);
+      if (!this.uiVisible) {
+        return; // the VPN process follows the screen by itself
+      }
       if (this.controller !== null) {
         this.controller.onPowerSampled(snap, this.uiVisible);
       }
@@ -845,6 +873,7 @@ struct LinkFlowClient {
 
     // Re-attach cleanly if VPN Extension is already active across UI restart (verifies with OS before claiming CONNECTED)
     ctrl.reattachFromRuntimeIfActive();
+    ctrl.recallEndedSession();
     this.refreshProfilesView();
     this.refreshSplitView();
     this.refreshTrafficStatsView();
@@ -947,14 +976,15 @@ struct LinkFlowClient {
     if (this.withdrawing) {
       return;
     }
-    this.uiVisible = true;
     const returningFromBackground: boolean = this.hasBackgroundedSinceDiscovery;
     this.hasBackgroundedSinceDiscovery = false;
     if (returningFromBackground) {
+      this.syncForVisibility(); // what the VPN process wrote last, before the connection is checked
       HarmonyAppVisibilityService.invalidateAutoRefreshCooldown();
       this.quickSurfaceService.invalidateFormCache();
       this.lastOsCheckCompletedAtMs = 0;
     }
+    this.uiVisible = true;
     if (!this.showImportModal) {
       EntryAbility.setWindowPrivacyMode(false);
     }
@@ -980,10 +1010,50 @@ struct LinkFlowClient {
     void this.checkDueSubscriptionsInForeground();
   }
 
-  // A hidden page reads the same events when it is opened again.
+  // What the system says about its processes, also to a page in the background.
   private onSystemEventsReceived(): void {
+    this.lookAfterVpn();
+  }
+
+  // The system has said something, or has cut the connection to the VPN process. If it says that this process has ended, while
+  // the app still believes in its VPN, the system is asked once what VPN there is. First comes what the process wrote last:
+  // the check overwrites a record that is out of date.
+  private lookAfterVpn(): void {
+    this.syncForVisibility();
+    if (this.controller !== null && this.controller.isVpnEndTold()) {
+      void this.refreshWithOsCheck(true);
+    }
+  }
+
+  // LinkFlow need not wait for the system's reason, or for an answer that does not come, to find out that the VPN is gone.
+  private async checkVpnAfterCut(): Promise<void> {
+    const asks = (): boolean => !this.withdrawing && this.controller !== null && this.controller.countsOnVpn();
+    if (!asks()) {
+      return;
+    }
+    await this.refreshWithOsCheck(true);
+    if (asks()) {
+      this.controller?.askVpnForSign(); // the VPN goes on: hold on to its process again
+    }
+  }
+
+  /** What the settings page says about 「后台保活」, and what the notice of a data transfer says. */
+  private showBackgroundKeep(): void {
+    const view: BackgroundKeepView | null = this.controller !== null ? this.controller.getBackgroundKeepView() : null;
+    if (view !== null) {
+      this.controller?.getBackgroundKeep()?.setNoticeText(this.getLocalizedBundle().backgroundKeepNotice);
+      this.backgroundKeepStatusText = BackgroundKeepPresenter.describe(view, Date.now(), this.getResolvedLocale());
+    }
+  }
+
+  private syncForVisibility(): void {
+    if (this.withdrawing) {
+      return;
+    }
     if (this.uiVisible) {
       this.syncRuntimeAndRefreshUi();
+    } else {
+      this.syncBackgroundQuickSurfaceFromController();
     }
   }
 
@@ -1015,6 +1085,9 @@ struct LinkFlowClient {
       return;
     }
     this.uiVisible = false;
+    if (this.homeFeedbackActionKind === HomeRuntimePresenter.RETURNED) {
+      this.clearHomeFeedback(); // the user has seen it
+    }
     this.hasBackgroundedSinceDiscovery = true;
     this.stopForegroundDisplayTimer();
     this.cancelActiveBatchLatencyTest('page_hidden');
@@ -1035,7 +1108,7 @@ struct LinkFlowClient {
     }
     if (this.controller !== null) {
       this.controller.onVisibilityChanged(false, this.lastPowerSnap);
-      this.syncBackgroundQuickSurfaceFromController(false);
+      this.syncBackgroundQuickSurfaceFromController(true); // nobody may renew the cards from now on: they say of when they are
     }
   }
 
@@ -1276,7 +1349,7 @@ struct LinkFlowClient {
     this.osCheckInFlight = true;
     try {
       if (this.probeService !== null) {
-        await this.probeService.refreshSnapshotWithSystemCheck();
+        await this.probeService.refreshSnapshotWithSystemCheck(!this.uiVisible);
       }
       const seqBeforeReverify: number = this.runtimeSyncGeneration;
       if (this.controller !== null) {
@@ -1286,7 +1359,7 @@ struct LinkFlowClient {
       // If reverifyPendingStopNow() already pushed a freshly synced UI refresh via onStatePushHook,
       // avoid executing a redundant second full runtime sync for the exact same OS check cycle.
       if (this.runtimeSyncGeneration === seqBeforeReverify) {
-        this.syncRuntimeAndRefreshUi(false);
+        this.syncForVisibility();
       }
     } finally {
       this.osCheckInFlight = false;
@@ -1336,6 +1409,7 @@ struct LinkFlowClient {
     this.evaluateNodeFailover(smSnap, evidence);
     this.recordNodeQualityFromEvidence(evidence);
     this.refreshIpv6TunnelText();
+    this.showBackgroundKeep();
     const isVerifiedConnected: boolean = !verifyingReattach && smSnap.state === ConnectionState.CONNECTED;
     this.connectedDurationMs = isVerifiedConnected
       ? tel.continuousTunnelUptimeMs
@@ -1367,6 +1441,12 @@ struct LinkFlowClient {
     this.authStatusGranted = diag.authStatusGranted;
     this.notificationStatusText = diag.notificationStatusText;
 
+    if (typeof this.returnIfSystemEndedVpn === 'function') {
+      this.returnIfSystemEndedVpn();
+    }
+    const back: SystemEndReturn | null = this.controller.systemEnd?.current() ?? null;
+    const backKey: string = back !== null ? `${back.endedAtMs}:${back.connected}` : '';
+    this.controller.systemEnd?.shown(smSnap.state, Date.now());
     const loss: VpnLossRecord | null = this.controller.getVpnLoss();
     const lossKey: string = loss !== null ? `${loss.noticedAtMs}:${loss.cause}:${VpnLossTracker.shownAtMs(loss)}` : '';
     const feedback: HomeFeedbackDirective = HomeRuntimePresenter.feedback(
@@ -1382,12 +1462,19 @@ struct LinkFlowClient {
           cause: loss.cause,
           timeText: NodeFailoverPolicy.formatClock(VpnLossTracker.shownAtMs(loss), Date.now()),
           alreadyShown: lossKey === this.shownVpnLossKey
+        },
+        vpnReturn: back === null ? null : {
+          timeText: NodeFailoverPolicy.formatClock(back.endedAtMs, Date.now()),
+          connected: back.connected,
+          alreadyShown: backKey === this.shownVpnReturnKey
         }
       },
       (): LocalizedStringsBundle => this.getLocalizedBundle()
     );
     if (feedback.kind === 'set') {
-      if (smSnap.state === ConnectionState.DISCONNECTED) {
+      if (back !== null) {
+        this.shownVpnReturnKey = backKey;
+      } else if (smSnap.state === ConnectionState.DISCONNECTED) {
         this.shownVpnLossKey = lossKey;
       }
       this.setHomeFeedback(
@@ -1824,6 +1911,9 @@ struct LinkFlowClient {
         snap.state === ConnectionState.FAILED ||
         snap.state === ConnectionState.ACTION_REQUIRED;
       this.updateQuickSurfaceStatusText(forceWidgetSync || forceOnDisconnect);
+      if (typeof this.returnIfSystemEndedVpn === 'function') {
+        this.returnIfSystemEndedVpn();
+      }
       return;
     }
     this.updateQuickSurfaceStatusText(forceWidgetSync);
@@ -1844,6 +1934,7 @@ struct LinkFlowClient {
       hasVerifiedReceipt: this.scopeSyncStatus.hasReceipt && !this.scopeSyncStatus.hasPendingChanges,
       scopeCompactTag: scopeCompact,
       connectedDurationMs: isConnectedLike ? this.connectedDurationMs : 0,
+      seenAtMs: this.uiVisible ? 0 : Date.now(),
       locale: this.getResolvedLocale(),
       liveViewApiAvailable: this.quickSurfaceCap.liveViewSysCapAvailable,
       liveViewPermissionGranted: this.quickSurfaceCap.liveViewEnabledBySystem,
@@ -2964,7 +3055,7 @@ struct LinkFlowClient {
       this.connState === ConnectionState.RETRYING ||
       this.connState === ConnectionState.DISCONNECTING;
     if (isCancelOrStop) {
-      if (this.isStoppingBusy) {
+      if (this.isStoppingBusy || this.controller.systemEnd?.isTapOutdated(Date.now()) === true) {
         return;
       }
       this.isStoppingBusy = true;
@@ -3077,49 +3168,134 @@ struct LinkFlowClient {
         const grpName: string = this.getActiveClashRoutingGroupName();
         this.setHomeFeedback(`当前按已启用的 Clash 策略组「${grpName}」连接（已暂停单节点连接前优选）。`, false);
       }
-      // Remove any legacy plaintext draft left from earlier engineering probe builds
-      this.controller.clearAuthorizedProfileDraft();
-      const pendingAppliedSnapshot: SplitEditableSnapshot = this.splitStore.captureEditableSnapshot();
-      const pendingRulePack: LocalRouteRulePackContext | null = this.buildCurrentRulePackContext();
-      const pendingServiceDoc: ServiceGroupsDocument = this.serviceGroupsDoc;
-
-      const startSnap: ConnectionStateSnapshot = await this.controller.startFormalClientSession(
-        resolved.profile,
-        splitRes,
-        ProfileConfigManager.createDefaultDnsPolicy(),
-        this.settingsSnap.mtu,
-        this.settingsSnap.lowPowerModeEnabled,
-        this.settingsSnap.autoReconnectOnNetworkSwitch,
-        this.settingsSnap.allowBackgroundRun,
-        extraRes.entries,
-        this.settingsSnap.ipv6DualStackEnabled === true,
-        clashPlanRes !== null ? clashPlanRes.plan : null
-      );
-      if (startSnap.state === ConnectionState.CONNECTED && this.controller.getActiveScopeReceipt(splitRes).active) {
-        this.appliedSplitSnapshot = pendingAppliedSnapshot;
-        this.appliedSplitResolution = splitRes;
-        this.activeRulePackContext = pendingRulePack;
-        this.activeServiceGroupsDoc = pendingServiceDoc;
-        this.activePrimaryProfileId = resolved.profile.profileId;
-        this.activeRunningClashGroupName = clashGroupActive ? this.getActiveClashRoutingGroupName() : '';
-        this.activeRunningClashGroupSummary = (clashGroupActive && clashPlanRes !== null)
-          ? clashPlanRes.effectiveDisplaySummary
-          : '';
-        this.captureFailoverBlueprintIfVerified();
-      } else if (startSnap.state !== ConnectionState.CONNECTING && startSnap.state !== ConnectionState.RETRYING) {
-        this.activeRunningClashGroupName = '';
-        this.activeRunningClashGroupSummary = '';
-      } else {
-        this.activeRunningClashGroupName = clashGroupActive ? this.getActiveClashRoutingGroupName() : '';
-        this.activeRunningClashGroupSummary = (clashGroupActive && clashPlanRes !== null)
-          ? clashPlanRes.effectiveDisplaySummary
-          : '';
-      }
+      await this.startChosenConnection(resolved.profile, splitRes, clashPlanRes, extraRes.entries);
       this.refreshProfilesView();
       this.syncRuntimeAndRefreshUi();
     } finally {
       this.isBusy = false;
     }
+  }
+
+  // The start behind a tap, and behind the return of a VPN that the system has ended.
+  private async startChosenConnection(
+    profile: AuthorizedOutboundProfile,
+    splitRes: EffectiveSplitResolution,
+    clashPlanRes: ClashRuntimeCompileResult | null,
+    extraEntries: Array<ExtraOutboundProfileEntry>
+  ): Promise<void> {
+    if (this.controller === null || this.splitStore === null) {
+      return;
+    }
+    const clashGroupActive: boolean = clashPlanRes !== null && clashPlanRes.ok && clashPlanRes.plan !== null;
+    // Remove any legacy plaintext draft left from earlier engineering probe builds
+    this.controller.clearAuthorizedProfileDraft();
+    const pendingAppliedSnapshot: SplitEditableSnapshot = this.splitStore.captureEditableSnapshot();
+    const pendingRulePack: LocalRouteRulePackContext | null = this.buildCurrentRulePackContext();
+    const pendingServiceDoc: ServiceGroupsDocument = this.serviceGroupsDoc;
+
+    const startSnap: ConnectionStateSnapshot = await this.controller.startFormalClientSession(
+      profile,
+      splitRes,
+      ProfileConfigManager.createDefaultDnsPolicy(),
+      this.settingsSnap.mtu,
+      this.settingsSnap.lowPowerModeEnabled,
+      this.settingsSnap.autoReconnectOnNetworkSwitch,
+      this.settingsSnap.allowBackgroundRun,
+      extraEntries,
+      this.settingsSnap.ipv6DualStackEnabled === true,
+      clashPlanRes !== null ? clashPlanRes.plan : null
+    );
+    if (startSnap.state === ConnectionState.CONNECTED && this.controller.getActiveScopeReceipt(splitRes).active) {
+      this.appliedSplitSnapshot = pendingAppliedSnapshot;
+      this.appliedSplitResolution = splitRes;
+      this.activeRulePackContext = pendingRulePack;
+      this.activeServiceGroupsDoc = pendingServiceDoc;
+      this.activePrimaryProfileId = profile.profileId;
+      this.activeRunningClashGroupName = clashGroupActive ? this.getActiveClashRoutingGroupName() : '';
+      this.activeRunningClashGroupSummary = (clashGroupActive && clashPlanRes !== null)
+        ? clashPlanRes.effectiveDisplaySummary
+        : '';
+      this.captureFailoverBlueprintIfVerified();
+    } else if (startSnap.state !== ConnectionState.CONNECTING && startSnap.state !== ConnectionState.RETRYING) {
+      this.activeRunningClashGroupName = '';
+      this.activeRunningClashGroupSummary = '';
+    } else {
+      this.activeRunningClashGroupName = clashGroupActive ? this.getActiveClashRoutingGroupName() : '';
+      this.activeRunningClashGroupSummary = (clashGroupActive && clashPlanRes !== null)
+        ? clashPlanRes.effectiveDisplaySummary
+        : '';
+    }
+  }
+
+  // ---- The system has ended the VPN because memory ran short: the same connection again, without a tap. ----
+
+  // Asked by every sync, and with nothing but what that sync already knows. SystemEndReconnectPolicy says which end counts.
+  private returnIfSystemEndedVpn(): void {
+    const ctrl: ConnectionController | null = this.controller;
+    const svc: SystemProbeService | null = this.probeService;
+    if (ctrl === null || svc === null || !this.canReturnNow() ||
+      (!this.uiVisible && this.settingsSnap.allowBackgroundRun !== true)) {
+      return;
+    }
+    if (ctrl.systemEnd?.take(ctrl.getSystemEndSituation(), ctrl.isAutoReconnectEnabled(), Date.now()) === true) {
+      void this.returnAfterSystemEnd(ctrl, svc);
+    }
+  }
+
+  // Whatever the user is doing with the connection, or is about to do with the key they opened LinkFlow with, comes first.
+  private canReturnNow(): boolean {
+    const keys: Array<string> = ['linkflowPendingNotificationAction', 'linkflowPendingWidgetAction'];
+    return !this.withdrawing && !this.isBusy && !this.isStoppingBusy && !this.isSwitchingProfile && !this.smartPickRunning &&
+      this.activeSwitchExec === null &&
+      !keys.some((key: string): boolean => (AppStorage.get<string>(key) ?? '').length > 0);
+  }
+
+  private async returnAfterSystemEnd(ctrl: ConnectionController, svc: SystemProbeService): Promise<void> {
+    const vpn: SystemVpnActiveCheck = await svc.checkSystemVpnActive();
+    // From here to the start everything happens in one go, so what is checked now holds.
+    if (!this.canReturnNow() || !ctrl.systemEnd.holds(ctrl.getSystemEndSituation())) {
+      ctrl.systemEnd.drop('superseded');
+    } else if (vpn !== SystemVpnActiveCheck.NO_VPN) {
+      ctrl.systemEnd.drop(vpn === SystemVpnActiveCheck.VPN_STILL_ACTIVE ? 'other_vpn' : 'unclear');
+    } else {
+      this.isBusy = true;
+      try {
+        await this.startAgain(ctrl, svc.getSelfBundleName());
+      } finally {
+        ctrl.systemEnd.settle();
+        this.isBusy = false;
+      }
+    }
+    this.syncForVisibility();
+  }
+
+  // The user's node and range as a tap would take them, but nothing is chosen anew: no faster node, and only the range that
+  // the ended VPN had.
+  private async startAgain(ctrl: ConnectionController, self: string): Promise<void> {
+    if (this.profileStore === null || this.splitStore === null) {
+      return;
+    }
+    const resolved: ResolvedProfileResult = this.profileStore.resolveSelectedProfileForConnect();
+    const splitRes: EffectiveSplitResolution = this.splitStore.resolveEffectiveSplitConfig(self);
+    if (!resolved.ok || resolved.profile === null || !splitRes.valid || splitRes.requiresScopeConfirmation) {
+      ctrl.systemEnd.drop('not_ready');
+      return;
+    }
+    if (!ctrl.systemEnd.isSameRange(splitRes.candidateScopeFingerprint)) {
+      ctrl.systemEnd.drop('range_changed');
+      return;
+    }
+    const clashPlanRes: ClashRuntimeCompileResult | null = this.resolveActiveClashGroupPlanForConnect(splitRes);
+    const extraRes: ExtraProfilesResolutionResult = this.resolveExtraOutboundsForSplit(
+      splitRes, resolved.profile.profileId, clashPlanRes !== null && clashPlanRes.plan !== null);
+    if ((clashPlanRes !== null && !clashPlanRes.ok) || !extraRes.ok) {
+      ctrl.systemEnd.drop('not_ready');
+      return;
+    }
+    this.splitResolution = splitRes;
+    this.nodeFailoverPolicy.onUserStarted(Date.now());
+    ctrl.systemEnd.start(!this.uiVisible, Date.now());
+    await this.startChosenConnection(resolved.profile, splitRes, clashPlanRes, extraRes.entries);
   }
 
   // A rule pack is replaced only when no session, automatic recovery or confirmed rebuild still reads the
@@ -4860,9 +5036,11 @@ struct LinkFlowClient {
     if (this.savedClashStore !== null) {
       this.savedClashStore.pruneMissing(allIds);
     }
+    // While a failover is under way the list still belongs to the node it leaves.
+    const leaving: string = this.activeSwitchExec?.fromProfileId ?? '';
     const reconciled: NodeFailoverSaveResult = this.nodeFailoverStore.reconcileWithAvailableProfiles(
       allIds,
-      currentPrimaryId
+      leaving.length > 0 ? leaving : currentPrimaryId
     );
     this.failoverSettings = reconciled.settings;
     this.nodeFailoverPolicy.updateSettings(reconciled.settings);
@@ -4901,7 +5079,69 @@ struct LinkFlowClient {
     // candidates (SettingsTabView provides search & pagination so node #31+ are selectable).
     this.failoverAddableNodes = this.allSavedNodes
       .filter((m: StoredProfileMeta): boolean => ids.indexOf(m.profileId) < 0 && m.profileId !== currentPrimaryId);
+    const ctrl: ConnectionController | null = this.controller ?? null;
+    if (ctrl !== null && typeof ctrl.setAllowedNodes === 'function') {
+      ctrl.setAllowedNodes(reconciled.settings.enabled && !reconciled.settings.pinned ? [currentPrimaryId].concat(ids) : []);
+    }
     this.refreshClashGroupRows();
+  }
+
+  // The backups a connection through this node carries: its core changes to them by itself, also while this page is frozen.
+  // None when the user keeps the node, or a Clash group owns the route.
+  private backupsForConnection(primaryId: string): Array<ExtraOutboundProfileEntry> {
+    const settings: NodeFailoverSettings = this.failoverSettings;
+    if (this.profileStore === null || !settings.enabled || settings.pinned || this.hasActiveClashRoutingGroup()) {
+      return [];
+    }
+    const exec: ActiveSwitchExecution | null = this.activeSwitchExec;
+    const left: string = exec !== null && exec.targetProfileId === primaryId ? (exec.fromProfileId ?? '') : '';
+    return this.profileStore.resolveBackupProfiles(
+      NodeFailoverPolicy.exchanged(settings.candidateProfileIds, left, primaryId), primaryId);
+  }
+
+  // The core of the running connection has gone on with a backup by itself, perhaps hours ago. The saved selection follows,
+  // so that the next connection begins where this one is, and the node that was left becomes a backup in its place. Each
+  // change is followed once: what the user chooses after it stands.
+  private followNodeInUse(report: NodeFailoverReport, now: number): void {
+    const change: string = `${report.nodes[0]}|${report.node}|${report.atMs ?? 0}`;
+    if (this.profileStore === null || this.nodeFailoverStore === null || change === this.followedNodeChange) {
+      return;
+    }
+    const store: ProfileStore = this.profileStore;
+    const saved: Array<StoredProfileMeta> = store.listProfiles('', 'recent', false);
+    const profileOf = (node: string): string => {
+      const found: StoredProfileMeta | undefined = saved.find((m: StoredProfileMeta): boolean =>
+        SmartRoutingRules.buildOutboundTagForProfile(m.profileId) === node);
+      return found !== undefined ? found.profileId : '';
+    };
+    const inUse: string = profileOf(report.node);
+    this.followedNodeChange = change;
+    if (inUse.length === 0) {
+      return;
+    }
+    const from: string = report.from !== undefined ? profileOf(report.from) : '';
+    const atMs: number = report.atMs ?? 0;
+    if (atMs > 0) {
+      this.nodeFailoverPolicy.recordCoreSwitch(
+        from, inUse, report.reason === 'answer' ? 'SWITCH_NO_ANSWER' : 'SWITCH_NO_CONNECTION', atMs, now);
+    }
+    const left: string = store.getSelectedProfileId();
+    const changed: boolean = atMs > 0 || report.node !== report.nodes[0];
+    if (!changed || left === inUse || report.nodes.indexOf(SmartRoutingRules.buildOutboundTagForProfile(left)) < 0) {
+      return;
+    }
+    const bundle: LocalizedStringsBundle = this.getLocalizedBundle();
+    const kept: boolean = store.selectProfile(inUse) && this.nodeFailoverStore.exchangeCandidate(left, inUse).ok;
+    if (this.activePrimaryProfileId.length > 0) {
+      this.activePrimaryProfileId = inUse;
+    }
+    this.refreshProfilesView();
+    const moved: string = LocaleManager.fillTemplate(
+      bundle.failoverMoved,
+      ['time', 'from', 'to'],
+      [atMs > 0 ? NodeFailoverPolicy.formatClock(atMs, now) : '', this.profileNameOf(from.length > 0 ? from : left), this.profileNameOf(inUse)]
+    ).trim();
+    this.setHomeFeedback(kept ? moved : `${moved} ${bundle.failoverSaveFailed}`, false);
   }
 
   // ---- Clash proxy groups: saved per source, shown with their real state, used only on a tap. ----
@@ -5135,7 +5375,13 @@ struct LinkFlowClient {
       this.settingsFeedbackText = bundle.failoverAutoDisabledNoBackup;
       this.settingsFeedbackIsError = true;
     } else {
-      this.failoverFeedbackText = '';
+      // The core of the running connection knows only the backups it was started with. This page can use the others meanwhile.
+      const ctrl: ConnectionController | null = this.controller ?? null;
+      const current: string = this.profileStore !== null ? this.profileStore.getSelectedProfileId() : '';
+      const waits: boolean = ctrl !== null && typeof ctrl.isSessionWithoutNode === 'function' &&
+        res.settings.enabled && !res.settings.pinned && !this.hasActiveClashRoutingGroup() &&
+        res.settings.candidateProfileIds.some((id: string): boolean => id !== current && ctrl.isSessionWithoutNode(id));
+      this.failoverFeedbackText = waits ? bundle.failoverFromNextConnection : '';
       this.failoverFeedbackIsError = false;
     }
   }
@@ -5193,6 +5439,13 @@ struct LinkFlowClient {
       (typeof this.hasActiveClashRoutingGroup === 'function' && this.hasActiveClashRoutingGroup())) {
       return;
     }
+    const nodes: NodeFailoverReport | null =
+      this.controller !== null && typeof this.controller.getNodeFailoverReport === 'function'
+        ? this.controller.getNodeFailoverReport()
+        : null;
+    if (nodes !== null) {
+      this.followNodeInUse(nodes, now);
+    }
     const sample: NodeFailoverSample = {
       activeProfileId: this.profileStore.getSelectedProfileId(),
       connectionState: `${smSnap.state}`,
@@ -5200,7 +5453,8 @@ struct LinkFlowClient {
       physicalOnline: this.isPhysicalOnline,
       endToEndStatus: e2e.status,
       endToEndCheckedAtMs: e2e.checkedAtMs,
-      endToEndBoundProfileId: e2e.boundProfileId !== undefined ? e2e.boundProfileId : ''
+      endToEndBoundProfileId: e2e.boundProfileId !== undefined ? e2e.boundProfileId : '',
+      coreHasBackups: nodes !== null && nodes.backups > 0
     };
     const decision: NodeFailoverDecision = this.nodeFailoverPolicy.evaluate(sample, now);
     if (decision.action === 'switch') {
@@ -5237,6 +5491,7 @@ struct LinkFlowClient {
     const exec: ActiveSwitchExecution = {
       opId: myOpId,
       kind: 'failover',
+      fromProfileId: fromProfileId,
       targetProfileId: targetProfileId,
       cancelled: false,
       cancelReason: '',
@@ -5312,6 +5567,9 @@ struct LinkFlowClient {
       }
       if (!cancelled) {
         const recorded: boolean = this.nodeFailoverPolicy.completeSwitch(token, ok, finalProfileId, errorCode, Date.now());
+        if (ok) {
+          this.nodeFailoverStore?.exchangeCandidate(fromProfileId, targetProfileId);
+        }
         if (pauseForManual) {
           this.nodeFailoverPolicy.pauseForManualIntervention('PAUSED_NEED_REVIEW');
         }
@@ -8750,6 +9008,9 @@ struct LinkFlowClient {
             onReadPrivacy: (page: PrivacyPage) => { this.documentPage = page; },
             onWithdrawConsent: () => this.confirmWithdrawal(),
             allowBackgroundRun: this.settingsSnap.allowBackgroundRun,
+            backgroundKeepEnabled: this.settingsSnap.backgroundKeepEnabled !== false,
+            backgroundKeepQuiet: this.settingsSnap.backgroundKeepQuiet === true,
+            backgroundKeepStatusText: this.backgroundKeepStatusText,
             lowPowerModeEnabled: this.settingsSnap.lowPowerModeEnabled,
             autoReconnectOnNetworkSwitch: this.settingsSnap.autoReconnectOnNetworkSwitch,
             themePreference: this.settingsSnap.themePreference,
@@ -8842,6 +9103,24 @@ struct LinkFlowClient {
               if (this.controller !== null) {
                 this.controller.setAllowBackgroundRun(enabled);
               }
+              this.showBackgroundKeep();
+            },
+            onToggleBackgroundKeep: (enabled: boolean) => {
+              if (this.settingsStore !== null) {
+                this.settingsSnap = this.settingsStore.setBackgroundKeepEnabled(enabled);
+              }
+              if (this.controller !== null) {
+                this.controller.setBackgroundKeep(enabled, this.settingsSnap.backgroundKeepQuiet === true);
+              }
+              this.showBackgroundKeep();
+            },
+            onToggleBackgroundKeepQuiet: (enabled: boolean) => {
+              if (this.settingsStore !== null) {
+                this.settingsSnap = this.settingsStore.setBackgroundKeepQuiet(enabled);
+              }
+              if (this.controller !== null) {
+                this.controller.setBackgroundKeep(this.settingsSnap.backgroundKeepEnabled !== false, enabled);
+              }
             },
             onToggleLowPower: (enabled: boolean) => {
               if (this.settingsStore !== null) {
@@ -8874,6 +9153,7 @@ struct LinkFlowClient {
               if (this.controller !== null) {
                 this.controller.setDisplayLocale(this.getResolvedLocale());
               }
+              this.showBackgroundKeep();
               this.updateQuickSurfaceStatusText(true);
               const label: string = pref === 'zh-Hant'
                 ? '繁體中文'

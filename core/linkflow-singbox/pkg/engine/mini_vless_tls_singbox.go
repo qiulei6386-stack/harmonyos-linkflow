@@ -65,8 +65,8 @@ func miniVLESSRequest(client *vless.Client, flow string, ws *miniWebsocketTransp
 			return nil, err
 		}
 		if flow == miniVisionFlow {
-			// Vision may have left TLS for the bare socket, where a TLS close alert would be read as data.
-			conn = struct{ net.Conn }{conn}
+			// Vision may have left TLS for the bare socket, where a TLS close alert would be read as data. It knows.
+			conn = struct{ net.Conn }{stream}
 		}
 		return newMiniEarlyStream(stream, conn), nil
 	}

@@ -114,7 +114,8 @@ before(async () => {
   ProbeModels = await import(pathToFileURL(path.join(tmpDir, 'common/ProbeModels.mjs')).href);
   ControllerClass = extractMethods(
     'core/ConnectionController.ets',
-    ['hasActiveReconnectContext', 'clearRetainedSessionContextForDeletedProfiles', 'clearRetainedSessionContext', 'getActiveSessionExtraProfileIds'],
+    ['hasActiveReconnectContext', 'clearRetainedSessionContextForDeletedProfiles', 'clearRetainedSessionContext', 'getActiveSessionExtraProfileIds',
+      'sessionNode', 'sessionProfileId'],
     { ConnectionState: ProbeModels.ConnectionState }
   );
 });

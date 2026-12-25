@@ -31,8 +31,14 @@ func readTCPLine(socket syscall.RawConn) (s tcpLineState, ok bool) {
 // hurryTCPLine has the kernel send a keepalive packet now, if the connection has been silent for a second.
 func hurryTCPLine(socket syscall.RawConn) bool { return keepTCPLine(socket, time.Second) }
 
-// restTCPLine brings back what every connection to a node starts with, in both cores.
-func restTCPLine(socket syscall.RawConn) { keepTCPLine(socket, miniKeepAlive.Idle) }
+// restTCPLine brings back what every connection to a node starts with, in both cores. asleep: none before the next morning.
+func restTCPLine(socket syscall.RawConn, asleep bool) {
+	idle := miniKeepAlive.Idle
+	if asleep {
+		idle = miniAsleepKeepAlive
+	}
+	keepTCPLine(socket, idle)
+}
 
 func keepTCPLine(socket syscall.RawConn, idle time.Duration) bool {
 	var err error

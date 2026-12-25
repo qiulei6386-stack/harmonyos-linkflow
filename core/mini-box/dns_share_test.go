@@ -35,6 +35,7 @@ type shareNode struct {
 	dead    bool // connections stay open and nothing comes back any more
 	far     []net.Conn
 	refuses bool
+	silent  bool // takes no connection, and does not say so
 }
 
 func (n *shareNode) dial(exit string) DialFunc {
@@ -52,6 +53,12 @@ func (n *shareNode) dial(exit string) DialFunc {
 		n.dials[exit]++
 		if n.refuses {
 			return nil, errors.New("node down")
+		}
+		if n.silent {
+			n.mu.Unlock()
+			<-ctx.Done()
+			n.mu.Lock()
+			return nil, ctx.Err()
 		}
 		near, far := net.Pipe()
 		n.open++
@@ -299,6 +306,59 @@ func TestSharedConnectionWhoseNodeIsDown(t *testing.T) {
 		}
 		if took := shareLookup(t, e, "three.test"); took != shareAnswer {
 			t.Errorf("%v", took)
+		}
+		_ = e.Close()
+	})
+}
+
+// A lookup joins the attempt to connect that another one began almost five seconds ago. That attempt's time is up at once,
+// and this lookup's is not: it failed all the same, although by then the way to the resolver may be another.
+func TestLookupThatJoinsAnAttemptLate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := &shareNode{silent: true}
+		e := shareEngine(t, n)
+		go func() {
+			if _, err := e.ExchangeDNS(t.Context(), shareQuery("first.test")); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("the first: %v", err)
+			}
+		}()
+		time.Sleep(dnsShareLimit - time.Second)
+		time.AfterFunc(500*time.Millisecond, func() {
+			n.mu.Lock()
+			n.silent = false
+			n.mu.Unlock()
+		})
+		if took := shareLookup(t, e, "second.test"); took != time.Second+shareSetup+shareAnswer {
+			t.Errorf("took %v", took)
+		}
+		if dials, _, _ := n.took(); dials != 2 {
+			t.Errorf("%d connections", dials)
+		}
+		_ = e.Close()
+	})
+	// The same when the node takes the connection, and nothing comes back through it.
+	synctest.Test(t, func(t *testing.T) {
+		dials := 0
+		e, err := Open(Config{Default: policy.Proxy, ProxyDNS: netip.MustParseAddrPort("192.0.2.53:853"), ProxyDNSTLS: true},
+			Outbounds{Proxy: func(context.Context, string, string) (net.Conn, error) {
+				dials++
+				near, far := net.Pipe()
+				go func() { _, _ = io.Copy(io.Discard, far) }()
+				return near, nil
+			}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _, _ = e.ExchangeDNS(t.Context(), shareQuery("first.test")) }()
+		time.Sleep(dnsShareLimit - time.Second)
+		begin := time.Now()
+		_, err = e.ExchangeDNS(t.Context(), shareQuery("second.test"))
+		if took := time.Since(begin); !errors.Is(err, context.DeadlineExceeded) || took != dnsShareLimit || dials != 2 {
+			t.Errorf("%v after %v and %d connections, want its own five seconds and two", err, took, dials)
+		}
+		time.Sleep(time.Minute)
+		if dials != 2 {
+			t.Errorf("%d connections although nobody asks", dials)
 		}
 		_ = e.Close()
 	})

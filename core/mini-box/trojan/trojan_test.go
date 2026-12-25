@@ -54,6 +54,24 @@ func identity(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, roots
 }
 
+// pair is a connection within this device. Like any other it takes bytes that nobody reads yet, which net.Pipe does not: a
+// node sends its session tickets along with its handshake.
+func pair(t *testing.T) (client, server net.Conn) {
+	t.Helper()
+	door, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer door.Close()
+	if client, err = net.Dial("tcp", door.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+	if server, err = door.Accept(); err != nil {
+		t.Fatal(err)
+	}
+	return client, server
+}
+
 func testClient(t *testing.T, peer func(*tls.Conn) error) *client {
 	t.Helper()
 	cert, pool := identity(t)
@@ -61,7 +79,7 @@ func testClient(t *testing.T, peer func(*tls.Conn) error) *client {
 		if network != "tcp" || address != testEndpoint.String() {
 			t.Fatal("unexpected endpoint")
 		}
-		client, server := net.Pipe()
+		client, server := pair(t)
 		server.SetDeadline(time.Now().Add(3 * time.Second))
 		done := make(chan error, 1)
 		go func() {

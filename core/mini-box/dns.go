@@ -110,35 +110,100 @@ func (e *Engine) resolveRoute(ctx context.Context, query []byte, epoch uint64, r
 	return e.settleExit(ctx, reply, err, epoch, route.Action == policy.Proxy && e.trackDNS, route.Outbound)
 }
 
-// The original answer remains authoritative unless both replies are entirely
-// eligible for the domestic optimisation. A mixed remote answer never triggers
-// a second query. Preserve the proxy guard for ambiguous, unlisted answers.
-func (e *Engine) resolveUnlisted(ctx context.Context, query []byte, epoch uint64) ([]byte, error) {
-	reply, _, err := e.resolveUnlistedKept(ctx, query, epoch)
-	return reply, err
-}
-
-// resolveUnlistedKept is resolveUnlisted that also reports whether the delivered answer's addresses were kept
-// as proxied routes, so a remembered copy is settled the same way.
+// The node's answer stands unless the name turns out to be that of a domestic site: because all addresses in it are domestic
+// ones, or because a visitor from home would be sent to such addresses and the site is a domestic company's
+// (dns_from_home.go). Then the direct resolver is asked, and its answer counts if it has domestic addresses only. A mixed
+// answer of the node's is asked again only in the second case. Whatever is in doubt stays on the node.
+//
+// It also reports whether the delivered answer's addresses were kept as proxied routes, so a remembered copy is settled the
+// same way.
 func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch uint64) ([]byte, bool, error) {
-	remote, err := e.exchangeVia(ctx, query, epoch, policy.Proxy, e.proxyDNS,
-		e.sharedExchange(epoch, policy.Route{Action: policy.Proxy}, e.proxyDNS))
-	if err != nil || !e.domesticAnswer(remote) {
-		// The record of a service is not asked for again. Its addresses may be domestic ones, and then the name is a
-		// domestic site: it must not take them onto the proxy.
-		keep := e.trackDNS && !asksForService(query)
-		reply, err := e.settle(ctx, remote, err, epoch, keep)
+	atHome := func() ([]byte, error) {
+		ctx, cancel := context.WithTimeout(ctx, domesticRequeryTimeout)
+		defer cancel()
+		return e.exchangeVia(ctx, query, epoch, policy.Direct, e.directDNS, e.directExchange(epoch, policy.Route{Action: policy.Direct}))
+	}
+	deliver := func(reply []byte, err error, keep bool) ([]byte, bool, error) {
+		reply, err = e.settle(ctx, reply, err, epoch, keep)
 		return reply, keep, err
 	}
-	requeryCtx, cancel := context.WithTimeout(ctx, domesticRequeryTimeout)
-	direct, err := e.exchangeVia(requeryCtx, query, epoch, policy.Direct, e.directDNS, e.directExchange(epoch, policy.Route{Action: policy.Direct}))
-	cancel()
-	if err == nil && e.domesticAnswer(direct) {
-		reply, err := e.settle(ctx, direct, nil, epoch, false)
-		return reply, false, err
+	// The record of a domestic site's service comes from the direct resolver, or there is none, which is no harm. The one
+	// for visitors from abroad may be that of a foreign CDN, and nobody can connect to the servers at home with its keys.
+	noService := func() ([]byte, bool, error) { return deliver(dnswire.Nothing(query), nil, false) }
+
+	name, _ := dnswire.Question(query)
+	kind, service := asksFor(query), asksForService(query)
+	var view *homeView
+	// A site that turned out to be domestic before does not need the node (directdns.Sites).
+	known := leadsToASite(query) && e.sites.Known(name, time.Now())
+	if known {
+		direct, err := atHome()
+		switch {
+		case err == nil && e.fitsDomesticSite(query, direct):
+			return deliver(direct, nil, false)
+		case service:
+			return noService()
+		case err == nil:
+			e.sites.Drop(name, int(direct[3]&0x0f))
+		}
+	} else if leadsToASite(query) {
+		if view = e.viewFromHome(name, epoch); view != nil {
+			defer e.leaveView(name, view)
+		}
 	}
-	reply, err := e.settle(ctx, remote, nil, epoch, false)
-	return reply, false, err
+	remote, err := e.exchangeVia(ctx, query, epoch, policy.Proxy, e.proxyDNS,
+		e.sharedExchange(epoch, policy.Route{Action: policy.Proxy}, e.proxyDNS))
+	domestic := err == nil && e.domesticAnswer(remote)
+	if err == nil && !domestic && view != nil && dnswire.Found(remote) && view.isHome(ctx, remote) {
+		direct, err := atHome()
+		switch {
+		case err == nil && e.fitsDomesticSite(query, direct):
+			reply, keep, err := deliver(direct, nil, false)
+			if err == nil { // whatever was asked for: the addresses that a visitor from home gets are domestic ones
+				e.sites.Add(name, time.Now())
+			}
+			return reply, keep, err
+		case service:
+			return noService()
+		case err == nil && kind == 1 && conclusive(direct):
+			e.sites.AddAbroad(name, time.Now()) // the direct resolver does not think so
+		}
+	}
+	if !domestic {
+		// The record of a service is not asked for again. Its addresses may be domestic ones, and then the name is a
+		// domestic site: it must not take them onto the proxy.
+		return deliver(remote, err, e.trackDNS && !service)
+	}
+	if !known { // else it has just been asked, and had nothing better
+		if direct, err := atHome(); err == nil && e.domesticAnswer(direct) {
+			reply, keep, err := deliver(direct, nil, false)
+			if err == nil {
+				e.sites.Add(name, time.Now())
+			}
+			return reply, keep, err
+		}
+	}
+	return deliver(remote, nil, false)
+}
+
+// fitsDomesticSite tells whether the direct resolver's answer about a known domestic site is that of one. That there is
+// nothing fits as well, except for its IPv4 addresses.
+func (e *Engine) fitsDomesticSite(query, reply []byte) bool {
+	if e.domesticAnswer(reply) {
+		return true
+	}
+	kind := asksFor(query)
+	if kind == 1 || reply[3]&0x0f != 0 {
+		return false
+	}
+	found := make(map[netip.Addr]uint32)
+	collectAnswerAddrs(reply, found)
+	for ip := range found {
+		if kind == 28 || !e.directPublicIP(ip) && !(e.ipv4Only && ip.Is6()) { // no request can go there
+			return false
+		}
+	}
+	return true
 }
 
 // This path is enabled only for transport-independent plans. A listed

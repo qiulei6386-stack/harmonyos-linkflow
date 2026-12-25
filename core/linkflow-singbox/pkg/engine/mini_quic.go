@@ -16,18 +16,28 @@ import (
 //
 //   - It must be kept alive while flows use it, or its server and the NATs on the way forget it. The libraries
 //     do so every 10 seconds from the first flow until the network changes. Here it is every 15 seconds at most,
-//     and only while a flow is open: miniQUICLinger after the last one, the connection is closed.
+//     or 25 while the phone is locked, and only while a flow is open: miniQUICLinger after the last one, or as setAsleep
+//     says, the connection is closed.
 //   - A connection whose path died silently (the device slept, a NAT forgot the mapping, the server restarted)
 //     takes 30 seconds to time out, and every flow would wait on it. At the first signs of this new flows get a new
 //     connection, and so do the lookups under way. Other flows keep the old one, in case it was only slow or the
 //     network was away, until the node has answered on a new connection and the old one still gets no answer. If only
 //     such flows are waiting, a new connection is opened to find that out.
 //
-// Nothing here runs periodically. The linger is armed when the last flow ends, and a connection's timer runs only while
-// an answer is due.
+// The linger is armed when the last flow ends, and a connection's timers run only while an answer is due and while it is
+// open.
 const (
 	miniQUICKeepAlive = 15 * time.Second
-	miniQUICLinger    = 10 * time.Second // below miniQUICKeepAlive: an unused connection is never kept alive
+	// Each time costs a phone in a pocket some ten seconds of its radio. Locked, a connection speaks as late as its server
+	// permits: most wait for 30 seconds. Without an answer it does so again every second. The library repeats what was lost,
+	// too, but after ever longer pauses.
+	miniQUICKeepAliveLocked = 25 * time.Second
+	miniQUICMargin          = 5 * time.Second
+	miniQUICAgain           = time.Second
+	// Where that was once not enough, it is as usual for so long: the phone is on its way through tunnels, or its processor
+	// is suspended again and again.
+	miniQUICCareful = time.Hour
+	miniQUICLinger  = 10 * time.Second // below miniQUICKeepAlive: an unused connection is never kept alive
 	// Kept alive, a working connection hears from its server well within this.
 	miniQUICMaxQuiet = 25 * time.Second
 	// A server acknowledges what it receives at once. This long without an answer is a dead path.
@@ -48,8 +58,93 @@ type miniQUICPath struct {
 	gaveUp atomic.Int64 // when the path was given up as dead; 0 if it was not, or has answered since
 
 	// Set before the first packet, or left out.
-	overdue  *time.Timer // runs only while an answer is due, until dead is true
-	answered func()      // the node answered on a new socket
+	overdue  *time.Timer      // runs only while an answer is due, until dead is true
+	answered func()           // the node answered on a new socket
+	sparing  *miniQUICSparing // how often to speak; if there is none, the library keeps the connection alive
+
+	mu   sync.Mutex
+	line *miniQUICLine // the established connection
+}
+
+// miniQUICSparing says whether a node's connections speak as rarely as their server permits. The wall clock is meant.
+type miniQUICSparing struct {
+	locked  atomic.Bool  // the phone is, and its traffic is over
+	careful atomic.Int64 // but not before then
+}
+
+func (s *miniQUICSparing) now() bool {
+	return s.locked.Load() && time.Now().UnixNano() >= s.careful.Load()
+}
+
+// failed: a margin was too small.
+func (s *miniQUICSparing) failed() { s.careful.Store(time.Now().Add(miniQUICCareful).UnixNano()) }
+
+// miniQUICLine is an established connection, as far as keeping it alive goes.
+type miniQUICLine struct {
+	patience time.Duration // after how much silence its server ends it
+	speak    func()        // sends something that says nothing, and that the server has to acknowledge
+	next     *time.Timer
+	spoke    int64 // the path's heard at that time: while it is the same, there was no answer
+}
+
+// pause is how long the connection may be silent.
+func (l *miniQUICLine) pause(sparing bool) time.Duration {
+	if sparing {
+		return min(miniQUICKeepAliveLocked, max(l.patience-miniQUICMargin, l.patience/2))
+	}
+	return min(miniQUICKeepAlive, l.patience/2)
+}
+
+// keep keeps the connection that was established on this path alive until gone is done.
+func (p *miniQUICPath) keep(gone context.Context, patience time.Duration, speak func()) {
+	l := &miniQUICLine{patience: patience, speak: speak}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.line, l.next = l, time.AfterFunc(l.pause(p.sparing.now()), func() { p.keepAlive(l) })
+	context.AfterFunc(gone, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		l.next.Stop()
+		if p.line == l {
+			p.line = nil
+		}
+	})
+}
+
+// keepAlive speaks if the connection has been silent for long enough, and comes back when it may have been again.
+func (p *miniQUICPath) keepAlive(l *miniQUICLine) {
+	p.mu.Lock()
+	if p.line != l {
+		p.mu.Unlock()
+		return
+	}
+	heard, sparing := p.heard.Load(), p.sparing.now()
+	silent, pause := time.Duration(time.Now().UnixNano()-heard), l.pause(sparing)
+	if sparing && silent > pause+time.Second && heard != l.spoke { // the device was suspended, and its timers with it
+		p.sparing.failed()
+		sparing, pause = false, l.pause(false)
+	}
+	due, next := silent >= pause || silent < 0, pause-silent // less than 0: the clock was set back
+	if due {
+		l.spoke, next = heard, pause
+		if sparing && silent < l.patience {
+			next = miniQUICAgain
+		}
+	}
+	l.next.Reset(next)
+	p.mu.Unlock()
+	if due {
+		l.speak()
+	}
+}
+
+// used: the phone is used again. A connection that has been silent for long shows now whether it is still there.
+func (p *miniQUICPath) used() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.line != nil {
+		p.line.next.Reset(0)
+	}
 }
 
 func (p *miniQUICPath) start(remote net.Addr) {
@@ -113,8 +208,11 @@ func (p *miniQUICPath) lost() {
 // dead reports whether a connection that once worked should get no more flows. One still being set up has its
 // own time limit.
 func (p *miniQUICPath) dead(now time.Time) bool {
-	heard, asked := p.heard.Load(), p.asked.Load()
-	return heard != 0 && (now.UnixNano()-heard > int64(miniQUICMaxQuiet) ||
+	heard, asked, quiet := p.heard.Load(), p.asked.Load(), miniQUICMaxQuiet
+	if p.sparing != nil { // locked, it has just spoken then, and waits for the answer
+		quiet = miniQUICKeepAliveLocked + miniQUICMaxUnanswered
+	}
+	return heard != 0 && (now.UnixNano()-heard > int64(quiet) ||
 		asked != 0 && now.UnixNano()-asked > int64(miniQUICMaxUnanswered))
 }
 
@@ -165,12 +263,36 @@ type miniQUICOutbound struct {
 	current  *miniQUICSession
 	sessions map[*miniQUICSession]struct{} // current and retired
 	heard    int64                         // when the node last answered on a new connection
+	sparing  miniQUICSparing
+	idle     time.Duration // how long an unused connection lingers
+	unused   time.Time     // since when it does, on the wall clock
 	linger   *time.Timer
+	refused  func(began time.Time) // these two are the failover's, see nodePlace
+	instead  func(context.Context) error
+}
+
+func (o *miniQUICOutbound) onRefusal(refused func(began time.Time)) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.refused = refused
+}
+
+func (o *miniQUICOutbound) leave(instead func(context.Context) error) {
+	o.mu.Lock()
+	o.instead = instead
+	o.mu.Unlock()
+	o.answered()
+}
+
+func (o *miniQUICOutbound) resume() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.instead = nil
 }
 
 func newMiniQUICSessions(server miniServer, dial miniVLESSDialFunc,
 	open func(func(context.Context) (net.Conn, error), *miniQUICPath) (*miniQUICClient, error)) *miniQUICOutbound {
-	return &miniQUICOutbound{server: server, dial: dial, open: open, now: time.Now, sessions: map[*miniQUICSession]struct{}{}}
+	return &miniQUICOutbound{server: server, dial: dial, open: open, now: time.Now, sessions: map[*miniQUICSession]struct{}{}, idle: miniQUICLinger}
 }
 
 // acquire returns the session a new flow should use, with the flow counted.
@@ -201,7 +323,7 @@ func (o *miniQUICOutbound) acquire() (*miniQUICSession, error) {
 	}
 	if o.current == nil {
 		s := &miniQUICSession{lookups: map[*miniQUICFlow]struct{}{}}
-		s.path.answered = o.answered
+		s.path.answered, s.path.sparing = o.answered, &o.sparing
 		s.path.overdue = time.AfterFunc(time.Hour, func() { o.unanswered(s) })
 		s.path.overdue.Stop()
 		socket := func(ctx context.Context) (net.Conn, error) {
@@ -235,7 +357,8 @@ func (o *miniQUICOutbound) giveUp(s *miniQUICSession) {
 	o.retire(s)
 }
 
-// answered: the node answered on a new connection. The old ones have to show again that they live.
+// answered: the node answered on a new connection, or another one that has its place. The old ones have to show again that
+// they live.
 func (o *miniQUICOutbound) answered() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -259,17 +382,30 @@ func (o *miniQUICOutbound) unanswered(s *miniQUICSession) {
 		o.giveUp(s)
 	}
 	if waiting && s.path.silentSince(o.heard) {
+		o.sparing.failed()
 		delete(o.sessions, s)
 		o.mu.Unlock()
 		s.close() // its applications learn that they have to ask again
 		return
 	}
 	s.path.settle() // the whole network may be away: its next packet asks again
+	refused, instead := o.refused, o.instead
 	o.mu.Unlock()
-	if waiting {
+	switch {
+	case !waiting:
+	case instead != nil:
+		ctx, cancel := context.WithTimeout(context.Background(), failoverCheck)
+		defer cancel()
+		if instead(ctx) == nil {
+			o.answered()
+		}
+	default:
 		// A UDP flow opens the connection to the node, and nothing is sent on it.
+		began := time.Now()
 		if c, err := o.connect(context.Background(), "udp", o.server.String()); err == nil {
 			_ = c.Close()
+		} else if refused != nil {
+			refused(began)
 		}
 	}
 }
@@ -301,13 +437,39 @@ func (o *miniQUICOutbound) release(s *miniQUICSession) {
 		o.drop(s)
 		return
 	}
+	o.unused = time.Now().Round(0)
+	o.lingerLocked(s, o.idle)
+}
+
+func (o *miniQUICOutbound) lingerLocked(s *miniQUICSession, d time.Duration) {
 	var timer *time.Timer
-	timer = time.AfterFunc(miniQUICLinger, func() {
+	timer = time.AfterFunc(d, func() {
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		o.expireLingerLocked(s, timer)
 	})
 	o.linger = timer
+}
+
+// setAsleep: the phone is locked and its traffic is over, or it is used again. d is how long an unused connection lingers,
+// also the one there is now. 0: as usual.
+func (o *miniQUICOutbound) setAsleep(asleep bool, d time.Duration) {
+	if d == 0 {
+		d = miniQUICLinger
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.sparing.locked.Store(asleep)
+	if !asleep {
+		for s := range o.sessions {
+			s.path.used()
+		}
+	}
+	o.idle = d
+	if o.linger != nil && o.current != nil {
+		o.linger.Stop()
+		o.lingerLocked(o.current, max(d-time.Now().Round(0).Sub(o.unused), 0))
+	}
 }
 
 // A callback already waiting for mu can outlive Stop and a complete reuse of
@@ -410,7 +572,7 @@ func (o *miniQUICOutbound) flow(ctx context.Context, s *miniQUICSession, network
 			}
 		}
 		// The request goes out with the first bytes; neither protocol can pass on a half-close by itself.
-		return &miniTailStream{miniVLESSStream: &miniVLESSStream{Conn: newMiniEarlyStream(f, nil), raw: f}}, nil
+		return &miniTailStream{miniVLESSStream: &miniVLESSStream{Conn: newMiniEarlyStream(f, f), raw: f}}, nil
 	}
 	packets, err := s.client.packets(ctx)
 	if err != nil {

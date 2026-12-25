@@ -252,6 +252,28 @@ func TestAddressNamesAreBounded(t *testing.T) {
 	}
 }
 
+// sing-box's own name for an address is the newer one. A kept name only stands in where sing-box knows none.
+func TestAddressNamesOnlyStandIn(t *testing.T) {
+	ip, now := netip.MustParseAddr("192.0.2.9"), time.Now()
+	names := new(addressNames)
+	hold(&names.names, ip, heldName{"kept.example.test", now.Add(time.Hour)}, now)
+	for own, want := range map[string]string{"": "kept.example.test", "newer.example.test": "newer.example.test"} {
+		r := namingRouter{dns: knownName{name: own}, names: names}
+		if got := r.named(adapter.InboundContext{Destination: M.SocksaddrFrom(ip, 443)}).Domain; got != want {
+			t.Errorf("sing-box knows %q: judged as %q, want %q", own, got, want)
+		}
+	}
+}
+
+// knownName is sing-box's DNS router with one name for every address, or none.
+type knownName struct {
+	adapter.DNSRouter
+	name string
+}
+
+func (k knownName) LookupReverseMapping(netip.Addr) (string, bool) { return k.name, k.name != "" }
+func (k knownName) LookupECHPublicName(string) string              { return "" }
+
 func TestECHFront(t *testing.T) {
 	record := func(list []byte) *mdns.HTTPS {
 		return &mdns.HTTPS{SVCB: mdns.SVCB{Value: []mdns.SVCBKeyValue{&mdns.SVCBAlpn{Alpn: []string{"h2"}}, &mdns.SVCBECHConfig{ECH: list}}}}

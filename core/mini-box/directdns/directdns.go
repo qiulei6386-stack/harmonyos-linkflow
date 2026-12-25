@@ -42,6 +42,9 @@ var routerNames = []string{
 // LocalNames are the names of both lists, which go directly. The App has the same (BUILTIN_LAN_DOMAIN_SUFFIXES).
 func LocalNames() []string { return slices.Concat(localNames, routerNames) }
 
+// IsLocal tells whether name is one of them, or below one.
+func IsLocal(name string) bool { return matches(name, localNames) || matches(name, routerNames) }
+
 // Resolvers are the current network's own. The zero value, and nil, know none.
 type Resolvers struct{ current atomic.Pointer[network] }
 

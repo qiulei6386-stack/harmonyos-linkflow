@@ -4817,6 +4817,1976 @@
   }
  },
  {
+  "name": "backups, trojan over ws, trojan over grpc, vless REALITY vision, vless over httpupgrade, vless over http, vmess in the clear, vmess with a fingerprint, shadowsocks",
+  "document": {
+   "log": {
+    "disabled": true,
+    "level": "info",
+    "timestamp": true
+   },
+   "certificate": {
+    "store": "mozilla"
+   },
+   "dns": {
+    "servers": [
+     {
+      "tag": "dns-bootstrap",
+      "type": "udp",
+      "server": "223.5.5.5"
+     },
+     {
+      "tag": "dns-direct",
+      "type": "udp",
+      "server": "223.5.5.5"
+     },
+     {
+      "tag": "dns-remote",
+      "type": "tls",
+      "server": "8.8.8.8",
+      "detour": "proxy",
+      "domain_resolver": "dns-bootstrap"
+     }
+    ],
+    "final": "dns-remote",
+    "rules": [
+     {
+      "inbound": [
+       "tun-in"
+      ],
+      "query_type": [
+       "AAAA"
+      ],
+      "action": "predefined",
+      "rcode": "NOERROR"
+     },
+     {
+      "domain_suffix": [
+       "local",
+       "lan",
+       "home.arpa",
+       "localhost",
+       "internal",
+       "localdomain",
+       "tplogin.cn",
+       "melogin.cn",
+       "falogin.cn",
+       "miwifi.com",
+       "tendawifi.com",
+       "wifi.cmcc",
+       "tplinkwifi.net",
+       "tplinklogin.net",
+       "routerlogin.net",
+       "routerlogin.com",
+       "router.asus.com",
+       "asusrouter.com",
+       "homerouter.cpe",
+       "mywifiext.net",
+       "fritz.box"
+      ],
+      "action": "route",
+      "server": "dns-direct"
+     }
+    ],
+    "reverse_mapping": true
+   },
+   "inbounds": [
+    {
+     "type": "tun",
+     "tag": "tun-in",
+     "address": [
+      "10.88.0.2/24"
+     ],
+     "mtu": 1400,
+     "auto_route": false,
+     "strict_route": false,
+     "stack": "gvisor"
+    }
+   ],
+   "outbounds": [
+    {
+     "type": "failover",
+     "tag": "proxy",
+     "outbounds": [
+      "proxy_node_p_node_bca08fdc",
+      "proxy_node_p_trojan_over_ws_3ccc0fe6",
+      "proxy_node_p_trojan_over_grpc_1a7311a8",
+      "proxy_node_p_vless_reality_vi_80ab665d",
+      "proxy_node_p_vless_over_httpu_4fd768f9",
+      "proxy_node_p_vless_over_http_b3271ac3",
+      "proxy_node_p_vmess_in_the_cle_0fea915e",
+      "proxy_node_p_vmess_with_a_fin_176831e4",
+      "proxy_node_p_shadowsocks_80dc6275"
+     ]
+    },
+    {
+     "type": "trojan",
+     "tag": "proxy_node_p_node_bca08fdc",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "password": "synthetic-password",
+     "tls": {
+      "enabled": true,
+      "server_name": "tls.example.test"
+     }
+    },
+    {
+     "type": "trojan",
+     "tag": "proxy_node_p_trojan_over_ws_3ccc0fe6",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "password": "synthetic-password",
+     "tls": {
+      "enabled": true,
+      "server_name": "tls.example.test"
+     },
+     "transport": {
+      "type": "ws",
+      "path": "/p"
+     }
+    },
+    {
+     "type": "trojan",
+     "tag": "proxy_node_p_trojan_over_grpc_1a7311a8",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "password": "synthetic-password",
+     "tls": {
+      "enabled": true,
+      "server_name": "tls.example.test"
+     },
+     "transport": {
+      "type": "grpc",
+      "service_name": "svc"
+     }
+    },
+    {
+     "type": "vless",
+     "tag": "proxy_node_p_vless_reality_vi_80ab665d",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+     "tls": {
+      "enabled": true,
+      "server_name": "tls.example.test",
+      "utls": {
+       "enabled": true,
+       "fingerprint": "chrome"
+      },
+      "reality": {
+       "enabled": true,
+       "public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+       "short_id": "01"
+      }
+     },
+     "flow": "xtls-rprx-vision"
+    },
+    {
+     "type": "vless",
+     "tag": "proxy_node_p_vless_over_httpu_4fd768f9",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+     "tls": {
+      "enabled": true,
+      "server_name": "tls.example.test"
+     },
+     "transport": {
+      "type": "httpupgrade",
+      "path": "/p"
+     }
+    },
+    {
+     "type": "vless",
+     "tag": "proxy_node_p_vless_over_http_b3271ac3",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+     "tls": {
+      "enabled": true,
+      "server_name": "tls.example.test"
+     },
+     "transport": {
+      "type": "http",
+      "path": "/p"
+     }
+    },
+    {
+     "type": "vmess",
+     "tag": "proxy_node_p_vmess_in_the_cle_0fea915e",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+     "security": "auto",
+     "alter_id": 0
+    },
+    {
+     "type": "vmess",
+     "tag": "proxy_node_p_vmess_with_a_fin_176831e4",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+     "security": "auto",
+     "alter_id": 0,
+     "tls": {
+      "enabled": true,
+      "server_name": "tls.example.test",
+      "alpn": [
+       "h2",
+       "http/1.1"
+      ],
+      "utls": {
+       "enabled": true,
+       "fingerprint": "chrome"
+      }
+     }
+    },
+    {
+     "type": "shadowsocks",
+     "tag": "proxy_node_p_shadowsocks_80dc6275",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "method": "aes-256-gcm",
+     "password": "synthetic-password"
+    },
+    {
+     "type": "direct",
+     "tag": "direct"
+    }
+   ],
+   "route": {
+    "auto_detect_interface": true,
+    "default_domain_resolver": "dns-bootstrap",
+    "final": "proxy",
+    "rules": [
+     {
+      "action": "sniff"
+     },
+     {
+      "protocol": "dns",
+      "action": "hijack-dns"
+     },
+     {
+      "ip_is_private": true,
+      "outbound": "direct"
+     },
+     {
+      "domain_suffix": [
+       "local",
+       "lan",
+       "home.arpa",
+       "localhost",
+       "internal",
+       "localdomain",
+       "tplogin.cn",
+       "melogin.cn",
+       "falogin.cn",
+       "miwifi.com",
+       "tendawifi.com",
+       "wifi.cmcc",
+       "tplinkwifi.net",
+       "tplinklogin.net",
+       "routerlogin.net",
+       "routerlogin.com",
+       "router.asus.com",
+       "asusrouter.com",
+       "homerouter.cpe",
+       "mywifiext.net",
+       "fritz.box"
+      ],
+      "outbound": "direct"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "name": "backups, shadowsocks 2022, shadowsocks with obfs, shadowsocks with v2ray-plugin, hysteria2, tuic, anytls",
+  "document": {
+   "log": {
+    "disabled": true,
+    "level": "info",
+    "timestamp": true
+   },
+   "certificate": {
+    "store": "mozilla"
+   },
+   "dns": {
+    "servers": [
+     {
+      "tag": "dns-bootstrap",
+      "type": "udp",
+      "server": "223.5.5.5"
+     },
+     {
+      "tag": "dns-direct",
+      "type": "udp",
+      "server": "223.5.5.5"
+     },
+     {
+      "tag": "dns-remote",
+      "type": "tls",
+      "server": "8.8.8.8",
+      "detour": "proxy",
+      "domain_resolver": "dns-bootstrap"
+     }
+    ],
+    "final": "dns-remote",
+    "rules": [
+     {
+      "inbound": [
+       "tun-in"
+      ],
+      "query_type": [
+       "AAAA"
+      ],
+      "action": "predefined",
+      "rcode": "NOERROR"
+     },
+     {
+      "domain_suffix": [
+       "local",
+       "lan",
+       "home.arpa",
+       "localhost",
+       "internal",
+       "localdomain",
+       "tplogin.cn",
+       "melogin.cn",
+       "falogin.cn",
+       "miwifi.com",
+       "tendawifi.com",
+       "wifi.cmcc",
+       "tplinkwifi.net",
+       "tplinklogin.net",
+       "routerlogin.net",
+       "routerlogin.com",
+       "router.asus.com",
+       "asusrouter.com",
+       "homerouter.cpe",
+       "mywifiext.net",
+       "fritz.box"
+      ],
+      "action": "route",
+      "server": "dns-direct"
+     }
+    ],
+    "reverse_mapping": true
+   },
+   "inbounds": [
+    {
+     "type": "tun",
+     "tag": "tun-in",
+     "address": [
+      "10.88.0.2/24"
+     ],
+     "mtu": 1400,
+     "auto_route": false,
+     "strict_route": false,
+     "stack": "gvisor"
+    }
+   ],
+   "outbounds": [
+    {
+     "type": "failover",
+     "tag": "proxy",
+     "outbounds": [
+      "proxy_node_p_node_bca08fdc",
+      "proxy_node_p_shadowsocks_2022_9457fc08",
+      "proxy_node_p_shadowsocks_with_828c4319",
+      "proxy_node_p_shadowsocks_with_f06e301b",
+      "proxy_node_p_hysteria2_4fb12c85",
+      "proxy_node_p_tuic_4940854f",
+      "proxy_node_p_anytls_7a354f63"
+     ]
+    },
+    {
+     "type": "trojan",
+     "tag": "proxy_node_p_node_bca08fdc",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "password": "synthetic-password",
+     "tls": {
+      "enabled": true,
+      "server_name": "tls.example.test"
+     }
+    },
+    {
+     "type": "shadowsocks",
+     "tag": "proxy_node_p_shadowsocks_2022_9457fc08",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "method": "2022-blake3-aes-128-gcm",
+     "password": "BwcHBwcHBwcHBwcHBwcHBw=="
+    },
+    {
+     "type": "shadowsocks",
+     "tag": "proxy_node_p_shadowsocks_with_828c4319",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "method": "aes-256-gcm",
+     "password": "synthetic-password",
+     "plugin": "obfs-local",
+     "plugin_opts": "obfs=http;obfs-host=front.example.test"
+    },
+    {
+     "type": "shadowsocks",
+     "tag": "proxy_node_p_shadowsocks_with_f06e301b",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "method": "aes-256-gcm",
+     "password": "synthetic-password",
+     "plugin": "v2ray-plugin",
+     "plugin_opts": "tls;host=front.example.test"
+    },
+    {
+     "type": "hysteria2",
+     "tag": "proxy_node_p_hysteria2_4fb12c85",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "password": "synthetic-password",
+     "tls": {
+      "enabled": true,
+      "server_name": "tls.example.test"
+     },
+     "obfs": {
+      "type": "salamander",
+      "password": "synthetic obfs"
+     },
+     "up_mbps": 50,
+     "down_mbps": 300
+    },
+    {
+     "type": "tuic",
+     "tag": "proxy_node_p_tuic_4940854f",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "uuid": "6f1e3c2a-9b4d-4e8f-a1c2-3d4e5f607182",
+     "congestion_control": "bbr",
+     "udp_relay_mode": "native",
+     "tls": {
+      "enabled": true,
+      "server_name": "tls.example.test",
+      "alpn": [
+       "h3"
+      ]
+     },
+     "password": "synthetic"
+    },
+    {
+     "type": "anytls",
+     "tag": "proxy_node_p_anytls_7a354f63",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "password": "synthetic-password",
+     "tls": {
+      "enabled": true,
+      "server_name": "tls.example.test",
+      "utls": {
+       "enabled": true,
+       "fingerprint": "chrome"
+      }
+     }
+    },
+    {
+     "type": "direct",
+     "tag": "direct"
+    }
+   ],
+   "route": {
+    "auto_detect_interface": true,
+    "default_domain_resolver": "dns-bootstrap",
+    "final": "proxy",
+    "rules": [
+     {
+      "action": "sniff"
+     },
+     {
+      "protocol": "dns",
+      "action": "hijack-dns"
+     },
+     {
+      "ip_is_private": true,
+      "outbound": "direct"
+     },
+     {
+      "domain_suffix": [
+       "local",
+       "lan",
+       "home.arpa",
+       "localhost",
+       "internal",
+       "localdomain",
+       "tplogin.cn",
+       "melogin.cn",
+       "falogin.cn",
+       "miwifi.com",
+       "tendawifi.com",
+       "wifi.cmcc",
+       "tplinkwifi.net",
+       "tplinklogin.net",
+       "routerlogin.net",
+       "routerlogin.com",
+       "router.asus.com",
+       "asusrouter.com",
+       "homerouter.cpe",
+       "mywifiext.net",
+       "fritz.box"
+      ],
+      "outbound": "direct"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "name": "backups, one of them with a service of its own, as the node itself has",
+  "document": {
+   "log": {
+    "disabled": true,
+    "level": "info",
+    "timestamp": true
+   },
+   "certificate": {
+    "store": "mozilla"
+   },
+   "dns": {
+    "servers": [
+     {
+      "tag": "dns-bootstrap",
+      "type": "udp",
+      "server": "223.5.5.5"
+     },
+     {
+      "tag": "dns-direct",
+      "type": "udp",
+      "server": "223.5.5.5"
+     },
+     {
+      "tag": "dns-remote",
+      "type": "tls",
+      "server": "8.8.8.8",
+      "detour": "proxy",
+      "domain_resolver": "dns-bootstrap"
+     },
+     {
+      "tag": "dns_node_1",
+      "type": "tls",
+      "server": "8.8.8.8",
+      "detour": "proxy_node_1",
+      "domain_resolver": "dns-bootstrap"
+     },
+     {
+      "tag": "dns-remote-p_node_bca08fdc",
+      "type": "tls",
+      "server": "8.8.8.8",
+      "detour": "proxy_node_p_node_bca08fdc",
+      "domain_resolver": "dns-bootstrap"
+     }
+    ],
+    "final": "dns-remote",
+    "rules": [
+     {
+      "inbound": [
+       "tun-in"
+      ],
+      "query_type": [
+       "AAAA"
+      ],
+      "action": "predefined",
+      "rcode": "NOERROR"
+     },
+     {
+      "domain_suffix": [
+       "local",
+       "lan",
+       "home.arpa",
+       "localhost",
+       "internal",
+       "localdomain",
+       "tplogin.cn",
+       "melogin.cn",
+       "falogin.cn",
+       "miwifi.com",
+       "tendawifi.com",
+       "wifi.cmcc",
+       "tplinkwifi.net",
+       "tplinklogin.net",
+       "routerlogin.net",
+       "routerlogin.com",
+       "router.asus.com",
+       "asusrouter.com",
+       "homerouter.cpe",
+       "mywifiext.net",
+       "fritz.box"
+      ],
+      "action": "route",
+      "server": "dns-direct"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-0"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-1"
+      ],
+      "action": "route",
+      "server": "dns-remote-p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-2"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-3"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-4"
+      ],
+      "action": "route",
+      "server": "dns-remote-p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-5"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-6"
+      ],
+      "action": "route",
+      "server": "dns-remote-p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-7"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-8"
+      ],
+      "action": "route",
+      "server": "dns-remote-p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-9"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-10"
+      ],
+      "action": "route",
+      "server": "dns-remote-p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-11"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-12"
+      ],
+      "action": "route",
+      "server": "dns-remote-p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-13"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-14"
+      ],
+      "action": "route",
+      "server": "dns-remote-p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-15"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-16"
+      ],
+      "action": "route",
+      "server": "dns-remote-p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-17"
+      ],
+      "action": "route",
+      "server": "dns_node_1"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-18"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-19"
+      ],
+      "action": "route",
+      "server": "dns-remote-p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-20"
+      ],
+      "action": "route",
+      "server": "dns_node_1"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-21"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-22"
+      ],
+      "action": "route",
+      "server": "dns-remote-p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-23"
+      ],
+      "action": "route",
+      "server": "dns_node_1"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-24"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-25"
+      ],
+      "action": "route",
+      "server": "dns-remote-p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-26"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-27"
+      ],
+      "action": "route",
+      "server": "dns-remote-p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-28"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-29"
+      ],
+      "action": "route",
+      "server": "dns-remote-p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-30"
+      ],
+      "action": "route",
+      "server": "dns_node_1"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-31"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-32"
+      ],
+      "action": "route",
+      "server": "dns-remote-p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-33"
+      ],
+      "action": "route",
+      "server": "dns-remote"
+     },
+     {
+      "rule_set": [
+       "lf-cn-domains"
+      ],
+      "action": "route",
+      "server": "dns-direct"
+     },
+     {
+      "action": "evaluate",
+      "server": "dns-remote"
+     },
+     {
+      "match_response": true,
+      "rule_set": [
+       "lf-cn-ip"
+      ],
+      "action": "route",
+      "server": "dns-direct"
+     },
+     {
+      "action": "respond"
+     }
+    ],
+    "reverse_mapping": true
+   },
+   "inbounds": [
+    {
+     "type": "tun",
+     "tag": "tun-in",
+     "address": [
+      "10.88.0.2/24"
+     ],
+     "mtu": 1400,
+     "auto_route": false,
+     "strict_route": false,
+     "stack": "gvisor"
+    }
+   ],
+   "outbounds": [
+    {
+     "type": "failover",
+     "tag": "proxy",
+     "outbounds": [
+      "proxy_node_p_node_bca08fdc",
+      "proxy_node_1",
+      "proxy_node_p_trojan_over_ws_3ccc0fe6"
+     ]
+    },
+    {
+     "type": "trojan",
+     "tag": "proxy_node_p_node_bca08fdc",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "password": "synthetic-password",
+     "tls": {
+      "enabled": true,
+      "server_name": "tls.example.test"
+     }
+    },
+    {
+     "type": "trojan",
+     "tag": "proxy_node_p_trojan_over_ws_3ccc0fe6",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "password": "synthetic-password",
+     "tls": {
+      "enabled": true,
+      "server_name": "tls.example.test"
+     },
+     "transport": {
+      "type": "ws",
+      "path": "/p"
+     }
+    },
+    {
+     "type": "anytls",
+     "tag": "proxy_node_1",
+     "server": "203.0.113.7",
+     "server_port": 443,
+     "password": "synthetic-password",
+     "tls": {
+      "enabled": true,
+      "server_name": "tls.example.test",
+      "utls": {
+       "enabled": true,
+       "fingerprint": "chrome"
+      }
+     }
+    },
+    {
+     "type": "direct",
+     "tag": "direct"
+    }
+   ],
+   "route": {
+    "auto_detect_interface": true,
+    "default_domain_resolver": "dns-bootstrap",
+    "final": "proxy",
+    "rules": [
+     {
+      "action": "sniff"
+     },
+     {
+      "protocol": "dns",
+      "action": "hijack-dns"
+     },
+     {
+      "ip_is_private": true,
+      "outbound": "direct"
+     },
+     {
+      "domain_suffix": [
+       "local",
+       "lan",
+       "home.arpa",
+       "localhost",
+       "internal",
+       "localdomain",
+       "tplogin.cn",
+       "melogin.cn",
+       "falogin.cn",
+       "miwifi.com",
+       "tendawifi.com",
+       "wifi.cmcc",
+       "tplinkwifi.net",
+       "tplinklogin.net",
+       "routerlogin.net",
+       "routerlogin.com",
+       "router.asus.com",
+       "asusrouter.com",
+       "homerouter.cpe",
+       "mywifiext.net",
+       "fritz.box"
+      ],
+      "outbound": "direct"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-0"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-1"
+      ],
+      "outbound": "proxy_node_p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-2"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-3"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-4"
+      ],
+      "outbound": "proxy_node_p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-5"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-6"
+      ],
+      "outbound": "proxy_node_p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-7"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-8"
+      ],
+      "outbound": "proxy_node_p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-9"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-10"
+      ],
+      "outbound": "proxy_node_p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-11"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-12"
+      ],
+      "outbound": "proxy_node_p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-13"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-14"
+      ],
+      "outbound": "proxy_node_p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-15"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-16"
+      ],
+      "outbound": "proxy_node_p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-17"
+      ],
+      "outbound": "proxy_node_1"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-18"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-19"
+      ],
+      "outbound": "proxy_node_p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-20"
+      ],
+      "outbound": "proxy_node_1"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-21"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-22"
+      ],
+      "outbound": "proxy_node_p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-23"
+      ],
+      "outbound": "proxy_node_1"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-24"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-25"
+      ],
+      "outbound": "proxy_node_p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-26"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-27"
+      ],
+      "outbound": "proxy_node_p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-28"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-29"
+      ],
+      "outbound": "proxy_node_p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-30"
+      ],
+      "outbound": "proxy_node_1"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-31"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-32"
+      ],
+      "outbound": "proxy_node_p_node_bca08fdc"
+     },
+     {
+      "rule_set": [
+       "lf-svc-dom-33"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-svc-ip-0"
+      ],
+      "outbound": "proxy"
+     },
+     {
+      "rule_set": [
+       "lf-cn-domains"
+      ],
+      "outbound": "direct"
+     },
+     {
+      "rule_set": [
+       "lf-cn-ip"
+      ],
+      "outbound": "direct"
+     }
+    ],
+    "rule_set": [
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-0",
+      "rules": [
+       {
+        "domain": [
+         "openaicomproductionae4b.blob.core.windows.net",
+         "openaiassets.blob.core.windows.net",
+         "openaicom-api-bdcpf8c6d2e9atf6.z01.azurefd.net",
+         "production-openaicom-storage.azureedge.net",
+         "openaiapi-site.azureedge.net"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-1",
+      "rules": [
+       {
+        "domain": [
+         "yt3.googleusercontent.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-2",
+      "rules": [
+       {
+        "domain": [
+         "openaicom.imgix.net",
+         "auth0.openai.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-3",
+      "rules": [
+       {
+        "domain_suffix": [
+         "openai.com.cdn.cloudflare.net"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-4",
+      "rules": [
+       {
+        "domain_suffix": [
+         "wide-youtube.l.google.com",
+         "youtube-ui.l.google.com",
+         "youtubeembeddedplayer.googleapis.com",
+         "youtubei.googleapis.com",
+         "youtube.googleapis.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-5",
+      "rules": [
+       {
+        "domain_suffix": [
+         "oauth2.googleapis.com",
+         "chatgpt.livekit.cloud",
+         "myaccount.google.com",
+         "accounts.google.com",
+         "host.livekit.cloud",
+         "turn.livekit.cloud"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-6",
+      "rules": [
+       {
+        "domain_suffix": [
+         "youtubego.com.br",
+         "youtubego.co.id",
+         "youtubego.co.in"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-7",
+      "rules": [
+       {
+        "domain_suffix": [
+         "apis.google.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-8",
+      "rules": [
+       {
+        "domain_suffix": [
+         "youtube.com.ar",
+         "youtube.com.au",
+         "youtube.com.az",
+         "youtube.com.bd",
+         "youtube.com.bh",
+         "youtube.com.bo",
+         "youtube.com.br",
+         "youtube.com.by",
+         "youtube.com.co",
+         "youtube.com.do",
+         "youtube.com.ec",
+         "youtube.com.ee",
+         "youtube.com.eg",
+         "youtube.com.es",
+         "youtube.com.gh",
+         "youtube.com.gr",
+         "youtube.com.gt",
+         "youtube.com.hk",
+         "youtube.com.hn",
+         "youtube.com.hr",
+         "youtube.com.jm",
+         "youtube.com.jo",
+         "youtube.com.kw",
+         "youtube.com.lb",
+         "youtube.com.lv",
+         "youtube.com.ly",
+         "youtube.com.mk",
+         "youtube.com.mt",
+         "youtube.com.mx",
+         "youtube.com.my",
+         "youtube.com.ng",
+         "youtube.com.ni",
+         "youtube.com.om",
+         "youtube.com.pa",
+         "youtube.com.pe",
+         "youtube.com.ph",
+         "youtube.com.pk",
+         "youtube.com.pt",
+         "youtube.com.py",
+         "youtube.com.qa",
+         "youtube.com.ro",
+         "youtube.com.sa",
+         "youtube.com.sg",
+         "youtube.com.sv",
+         "youtube.com.tn",
+         "youtube.com.tr",
+         "youtube.com.tw",
+         "youtube.com.ua",
+         "youtube.com.uy",
+         "youtube.com.ve"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-9",
+      "rules": [
+       {
+        "domain_suffix": [
+         "dns.google.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-10",
+      "rules": [
+       {
+        "domain_suffix": [
+         "youtube.co.ae",
+         "youtube.co.at",
+         "youtube.co.cr",
+         "youtube.co.hu",
+         "youtube.co.id",
+         "youtube.co.il",
+         "youtube.co.in",
+         "youtube.co.jp",
+         "youtube.co.ke",
+         "youtube.co.kr",
+         "youtube.co.ma",
+         "youtube.co.nz",
+         "youtube.co.th",
+         "youtube.co.tz",
+         "youtube.co.ug",
+         "youtube.co.uk",
+         "youtube.co.ve",
+         "youtube.co.za",
+         "youtube.co.zw",
+         "youtubemobilesupport.com",
+         "youtube-3rd-party.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-11",
+      "rules": [
+       {
+        "domain_suffix": [
+         "googleusercontent.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-12",
+      "rules": [
+       {
+        "domain_suffix": [
+         "youtube-nocookie.com",
+         "youtubeeducation.com",
+         "youtubefanfest.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-13",
+      "rules": [
+       {
+        "domain_suffix": [
+         "oaiusercontent.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-14",
+      "rules": [
+       {
+        "domain_suffix": [
+         "youtubegaming.com",
+         "googlevideo.com",
+         "withyoutube.com",
+         "youtubekids.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-15",
+      "rules": [
+       {
+        "domain_suffix": [
+         "firebaseapp.com",
+         "firebaseio.com",
+         "googleapis.com",
+         "googleblog.com",
+         "withgoogle.com",
+         "oaistatsig.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-16",
+      "rules": [
+       {
+        "domain_suffix": [
+         "youtubego.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-17",
+      "rules": [
+       {
+        "domain_suffix": [
+         "searchgpt.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-18",
+      "rules": [
+       {
+        "domain_suffix": [
+         "googlezip.net",
+         "recaptcha.net",
+         "oaistatic.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-19",
+      "rules": [
+       {
+        "domain_suffix": [
+         "youtubego.id",
+         "youtubego.in"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-20",
+      "rules": [
+       {
+        "domain_suffix": [
+         "chatgpt.site"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-21",
+      "rules": [
+       {
+        "domain_suffix": [
+         "blogspot.com",
+         "chromium.org"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-22",
+      "rules": [
+       {
+        "domain_suffix": [
+         "youtube.cat",
+         "youtube.com",
+         "youtube.soy"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-23",
+      "rules": [
+       {
+        "domain_suffix": [
+         "chatgpt.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-24",
+      "rules": [
+       {
+        "domain_suffix": [
+         "android.com",
+         "appspot.com",
+         "gstatic.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-25",
+      "rules": [
+       {
+        "domain_suffix": [
+         "youtube.ae",
+         "youtube.al",
+         "youtube.am",
+         "youtube.at",
+         "youtube.az",
+         "youtube.ba",
+         "youtube.be",
+         "youtube.bg",
+         "youtube.bh",
+         "youtube.bo",
+         "youtube.by",
+         "youtube.ca",
+         "youtube.ch",
+         "youtube.cl",
+         "youtube.co",
+         "youtube.cr",
+         "youtube.cz",
+         "youtube.de",
+         "youtube.dk",
+         "youtube.ee",
+         "youtube.es",
+         "youtube.fi",
+         "youtube.fr",
+         "youtube.ge",
+         "youtube.gr",
+         "youtube.gt",
+         "youtube.hk",
+         "youtube.hr",
+         "youtube.hu",
+         "youtube.ie",
+         "youtube.in",
+         "youtube.iq",
+         "youtube.is",
+         "youtube.it",
+         "youtube.jo",
+         "youtube.jp",
+         "youtube.kr",
+         "youtube.kz",
+         "youtube.la",
+         "youtube.lk",
+         "youtube.lt",
+         "youtube.lu",
+         "youtube.lv",
+         "youtube.ly",
+         "youtube.ma",
+         "youtube.md",
+         "youtube.me",
+         "youtube.mk",
+         "youtube.mn",
+         "youtube.mx",
+         "youtube.my",
+         "youtube.ng",
+         "youtube.ni",
+         "youtube.nl",
+         "youtube.no",
+         "youtube.pa",
+         "youtube.pe",
+         "youtube.ph",
+         "youtube.pk",
+         "youtube.pl",
+         "youtube.pr",
+         "youtube.pt",
+         "youtube.qa",
+         "youtube.ro",
+         "youtube.rs",
+         "youtube.ru",
+         "youtube.sa",
+         "youtube.se",
+         "youtube.sg",
+         "youtube.si",
+         "youtube.sk",
+         "youtube.sn",
+         "youtube.sv",
+         "youtube.tn",
+         "youtube.tv",
+         "youtube.ua",
+         "youtube.ug",
+         "youtube.uy",
+         "youtube.vn"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-26",
+      "rules": [
+       {
+        "domain_suffix": [
+         "chrome.com",
+         "dns.google"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-27",
+      "rules": [
+       {
+        "domain_suffix": [
+         "ggpht.com",
+         "ytimg.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-28",
+      "rules": [
+       {
+        "domain_suffix": [
+         "1e100.net"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-29",
+      "rules": [
+       {
+        "domain_suffix": [
+         "youtu.be"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-30",
+      "rules": [
+       {
+        "domain_suffix": [
+         "chat.com",
+         "sora.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-31",
+      "rules": [
+       {
+        "domain_suffix": [
+         "gvt0.com",
+         "gvt1.com",
+         "gvt2.com",
+         "gvt3.com",
+         "pki.goog",
+         "web.app",
+         "g.page"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-32",
+      "rules": [
+       {
+        "domain_suffix": [
+         "yt.be",
+         "youtube"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-dom-33",
+      "rules": [
+       {
+        "domain_suffix": [
+         "google",
+         "goog"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-svc-ip-0",
+      "rules": [
+       {
+        "ip_cidr": [
+         "2001:4860:4860::8844/128",
+         "2001:4860:4860::8888/128",
+         "8.8.4.4/32",
+         "8.8.8.8/32"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-cn-domains",
+      "rules": [
+       {
+        "domain_suffix": [
+         "cn",
+         "xn--fiqs8s",
+         "xn--fiqz9s",
+         "alidns.com",
+         "doh.pub",
+         "dot.pub",
+         "doh.360.cn",
+         "huawei.com",
+         "hicloud.com",
+         "harmonyos.com",
+         "dbankcdn.com",
+         "vmall.com",
+         "honor.com",
+         "qq.com",
+         "weixin.qq.com",
+         "wechat.com",
+         "tencent.com",
+         "gtimg.com",
+         "qcloud.com",
+         "myqcloud.com",
+         "taobao.com",
+         "tmall.com",
+         "alipay.com",
+         "alipayobjects.com",
+         "alicdn.com",
+         "aliyun.com",
+         "alibaba.com",
+         "goofish.com",
+         "xianyu.com",
+         "alipan.com",
+         "aliyundrive.com",
+         "dingtalk.com",
+         "yuque.com",
+         "baidu.com",
+         "bdstatic.com",
+         "bcebos.com",
+         "bilibili.com",
+         "hdslb.com",
+         "bilivideo.com",
+         "jd.com",
+         "360buyimg.com",
+         "meituan.com",
+         "dianping.com",
+         "ele.me",
+         "pinduoduo.com",
+         "yangkeduo.com",
+         "douyin.com",
+         "bytedance.com",
+         "byteimg.com",
+         "toutiao.com",
+         "volcengine.com",
+         "doubao.com",
+         "larkoffice.com",
+         "xiaohongshu.com",
+         "xhscdn.com",
+         "kuaishou.com",
+         "kwimgs.com",
+         "yximgs.com",
+         "iqiyi.com",
+         "youku.com",
+         "mgtv.com",
+         "huya.com",
+         "douyu.com",
+         "163.com",
+         "126.com",
+         "netease.com",
+         "weibo.com",
+         "sohu.com",
+         "ifeng.com",
+         "zhihu.com",
+         "douban.com",
+         "csdn.net",
+         "cnblogs.com",
+         "oschina.net",
+         "gitee.com",
+         "deepseek.com",
+         "kimi.com",
+         "amap.com",
+         "autonavi.com",
+         "ctrip.com",
+         "qunar.com",
+         "didi.com",
+         "xiaojukeji.com",
+         "sf-express.com",
+         "cainiao.com",
+         "zto.com",
+         "xiaomi.com",
+         "mi.com",
+         "miui.com",
+         "oppo.com",
+         "vivo.com",
+         "dji.com",
+         "byd.com",
+         "nio.com",
+         "mihoyo.com",
+         "miyoushe.com",
+         "taptap.com",
+         "eastmoney.com",
+         "xueqiu.com",
+         "pingan.com",
+         "cmbchina.com",
+         "ccb.com",
+         "abchina.com",
+         "unionpay.com",
+         "ximalaya.com",
+         "qidian.com",
+         "58.com",
+         "lianjia.com",
+         "ke.com",
+         "suning.com",
+         "dewu.com",
+         "123pan.com",
+         "qiniu.com",
+         "upyun.com"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "inline",
+      "tag": "lf-cn-ip",
+      "rules": [
+       {
+        "ip_cidr": [
+         "1.0.1.0/24",
+         "1.2.4.0/24",
+         "14.0.0.0/8",
+         "27.0.0.0/8",
+         "36.0.0.0/8",
+         "39.96.0.0/12",
+         "42.0.0.0/8",
+         "47.92.0.0/14",
+         "58.0.0.0/8",
+         "59.32.0.0/11",
+         "60.0.0.0/8",
+         "61.128.0.0/10",
+         "101.0.0.0/8",
+         "106.0.0.0/8",
+         "110.0.0.0/8",
+         "111.0.0.0/8",
+         "112.0.0.0/8",
+         "113.0.0.0/8",
+         "114.0.0.0/8",
+         "115.0.0.0/8",
+         "116.0.0.0/8",
+         "117.0.0.0/8",
+         "118.0.0.0/8",
+         "119.0.0.0/8",
+         "120.0.0.0/8",
+         "121.0.0.0/8",
+         "122.0.0.0/8",
+         "123.0.0.0/8",
+         "124.0.0.0/8",
+         "125.0.0.0/8",
+         "180.64.0.0/10",
+         "182.0.0.0/8",
+         "183.0.0.0/8",
+         "202.96.0.0/12",
+         "210.0.0.0/10",
+         "211.64.0.0/10",
+         "218.0.0.0/8",
+         "219.128.0.0/10",
+         "220.160.0.0/11",
+         "221.0.0.0/8",
+         "222.0.0.0/8",
+         "223.0.0.0/8",
+         "2400:3200::/32",
+         "2402:4e00::/32",
+         "2408:8000::/20",
+         "2409:8000::/20",
+         "240e::/18",
+         "240c::/28"
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
   "name": "dry run",
   "document": {
    "log": {

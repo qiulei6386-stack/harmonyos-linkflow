@@ -4,6 +4,7 @@ package minibox
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"net"
@@ -70,6 +71,10 @@ type Config struct {
 	// public address ranges. Port or transport dependent policies disable this
 	// optimisation. The direct resolver must meet the same conditions.
 	RequeryDomesticAnswers bool
+	// Optional, with RequeryDomesticAnswers: a public network at home that has nothing to do with this device. ProxyDNS
+	// is asked what an unlisted name looks like from there, so that domestic sites with servers abroad as well are
+	// recognised (dns_from_home.go).
+	HomeSubnet netip.Prefix
 }
 
 type Stats struct {
@@ -91,13 +96,18 @@ type Engine struct {
 	timeout               time.Duration
 	flows                 map[*flow]struct{}
 	dnsBatch              map[string]*dnsPending
-	dnsEpoch              uint64               // advances on both network changes and same-network DNS resets
-	dnsShares             map[string]*dnsShare // by exit, of this epoch (dns_share.go)
-	dnsRefusals           map[string]int       // shared connections the resolver ended at work, by exit
+	dnsEpoch              uint64                            // advances on both network changes and same-network DNS resets
+	dnsShares             map[string]*dnsShare              // by exit, of this epoch (dns_share.go)
+	dnsRefusals           map[string]int                    // shared connections the resolver ended at work, by exit
+	dnsIdle               time.Duration                     // for how long they wait for a next lookup, see KeepIdle
+	dnsSessions           map[string]tls.ClientSessionCache // by exit, see sessions
+	dnsViews              map[string]*homeView              // names that are being looked at, of this epoch (dns_from_home.go)
+	homeSubnet            netip.Prefix                      // of the visitor from home; none if no name is looked at
 	network               string
 	state                 Stats
 	sent, received        atomic.Uint64
 	routes                *addrRoutes
+	sites                 *directdns.Sites // on no list, and domestic
 	trackDNS              bool
 	namedExits            bool
 	observe               func(Decision)
@@ -138,6 +148,9 @@ func Open(c Config, out Outbounds) (*Engine, error) {
 			return nil, ErrConfig
 		}
 	}
+	if home := c.HomeSubnet; home != (netip.Prefix{}) && (!home.IsValid() || home.Bits() == 0 || !home.Addr().IsGlobalUnicast() || home.Addr().IsPrivate()) {
+		return nil, ErrConfig
+	}
 	table, err := policy.Compile(c.Rules, c.Default)
 	if err != nil {
 		return nil, ErrConfig
@@ -168,13 +181,13 @@ func Open(c Config, out Outbounds) (*Engine, error) {
 	if c.Addresses == nil {
 		c.Addresses = new(Addresses)
 	}
-	return &Engine{table: table, out: out, routes: c.Addresses.next(), limit: c.MaxConnections, timeout: c.DialTimeout,
+	return &Engine{table: table, out: out, routes: c.Addresses.next(), sites: &c.Addresses.sites, limit: c.MaxConnections, timeout: c.DialTimeout,
 		proxyDNSTLS: c.ProxyDNSTLS, ipv4Only: c.IPv4Only, roots: c.Roots,
 		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, networkDNS: c.NetworkDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
-		dnsEpoch: 1,
-		observe:  c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC, trackDNS: mayDirectIP(c) || len(exits) > 0, namedExits: len(exits) > 0,
+		dnsEpoch: 1, dnsIdle: dnsShareIdle,
+		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC, trackDNS: mayDirectIP(c) || len(exits) > 0, namedExits: len(exits) > 0,
 		transportIndependent: transportIndependent,
-		requeryDomestic:      transportIndependent && c.RequeryDomesticAnswers && c.DirectDNS.IsValid() && c.ProxyDNS.IsValid()}, nil
+		requeryDomestic:      transportIndependent && c.RequeryDomesticAnswers && c.DirectDNS.IsValid() && c.ProxyDNS.IsValid(), homeSubnet: c.HomeSubnet}, nil
 }
 
 func (e *Engine) Stats() Stats {
@@ -212,6 +225,7 @@ func (e *Engine) ResetDNS() {
 func (e *Engine) advanceDNSLocked() {
 	e.dnsEpoch++
 	e.dnsShares, e.dnsRefusals = nil, nil // their connections end as the epoch's resolver flows
+	e.dnsViews = nil                      // those who wait for one leave it, which ends it
 	for key, p := range e.dnsBatch {
 		delete(e.dnsBatch, key)
 		p.cancel()

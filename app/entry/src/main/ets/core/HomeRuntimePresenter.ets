@@ -31,6 +31,14 @@ export interface HomeVpnLossInput {
   alreadyShown: boolean;
 }
 
+/** A VPN that the system ended for memory and that comes back, or has come back, by itself. */
+export interface HomeVpnReturnInput {
+  timeText: string;
+  connected: boolean;
+  /** As above. */
+  alreadyShown: boolean;
+}
+
 /** The runtime state plus the home feedback currently shown. */
 export interface HomeFeedbackInput {
   state: ConnectionState;
@@ -41,6 +49,7 @@ export interface HomeFeedbackInput {
   shownActionKind: string;
   shownSecondaryActionKind: string;
   vpnLoss?: HomeVpnLossInput | null;
+  vpnReturn?: HomeVpnReturnInput | null;
 }
 
 export type HomeFeedbackDirectiveKind = 'set' | 'clear' | 'keep';
@@ -61,6 +70,10 @@ export interface HomeFeedbackDirective {
  * calls, so wording changes here cannot change connection, recovery or power behaviour.
  */
 export class HomeRuntimePresenter {
+  /** Messages without a key of their own: the VPN is coming back, and it is back. */
+  public static readonly RETURNING: string = 'vpn_returning';
+  public static readonly RETURNED: string = 'vpn_returned';
+
   public static diagnostics(input: HomeDiagnosticsInput): HomeDiagnosticsView {
     let serviceText: string;
     let serviceHealthy: boolean;
@@ -120,6 +133,16 @@ export class HomeRuntimePresenter {
    * `bundle` is read only for the message that needs a localized text.
    */
   public static feedback(input: HomeFeedbackInput, bundle: () => LocalizedStringsBundle): HomeFeedbackDirective {
+    const back: HomeVpnReturnInput | null = input.vpnReturn ?? null;
+    if (back !== null) {
+      if (back.alreadyShown) {
+        return HomeRuntimePresenter.directive('keep', '', false, '', '', '', '');
+      }
+      const texts: LocalizedStringsBundle = bundle();
+      const text: string = back.connected ? texts.homeVpnLossReconnected : texts.homeVpnLossReconnecting;
+      return HomeRuntimePresenter.directive('set', text.split('{time}').join(back.timeText), false, '',
+        back.connected ? HomeRuntimePresenter.RETURNED : HomeRuntimePresenter.RETURNING, '', '');
+    }
     if (input.reattachTimedOut && input.state === ConnectionState.ACTION_REQUIRED) {
       const timeoutMsg: string = input.errorMessage.length > 0
         ? input.errorMessage
@@ -145,6 +168,10 @@ export class HomeRuntimePresenter {
       const texts: LocalizedStringsBundle = bundle();
       return HomeRuntimePresenter.set(texts.homeRecoveryExhausted, texts.homeRetryConnectAction, 'retry_connect', '', '');
     }
+    if (input.state === ConnectionState.FAILED && input.errorCode === 'ERR_START_REFUSED') {
+      const texts: LocalizedStringsBundle = bundle();
+      return HomeRuntimePresenter.set(texts.homeStartRefused, texts.homeRetryConnectAction, 'retry_connect', '', '');
+    }
     const systemCode: number = input.state === ConnectionState.FAILED
       ? HomeRuntimePresenter.systemVpnErrorCode(input.errorCode)
       : 0;
@@ -159,7 +186,8 @@ export class HomeRuntimePresenter {
       );
     }
     const loss: HomeVpnLossInput | null = input.vpnLoss ?? null;
-    if (loss !== null && (input.state === ConnectionState.DISCONNECTED ? !loss.alreadyShown
+    const noReturn: boolean = input.shownActionKind === HomeRuntimePresenter.RETURNING;
+    if (loss !== null && (input.state === ConnectionState.DISCONNECTED ? (!loss.alreadyShown || noReturn)
       : input.state === ConnectionState.FAILED && input.errorCode === 'SERVICE_RECLAIMED')) {
       const texts: LocalizedStringsBundle = bundle();
       return HomeRuntimePresenter.set(
@@ -171,6 +199,8 @@ export class HomeRuntimePresenter {
       return HomeRuntimePresenter.set(input.errorMessage, '重新连接', 'retry_connect', '', '');
     }
     if (
+      noReturn ||
+      (input.state !== ConnectionState.CONNECTED && input.shownActionKind === HomeRuntimePresenter.RETURNED) ||
       (input.state === ConnectionState.CONNECTED && input.shownIsError) ||
       (input.state === ConnectionState.DISCONNECTED &&
         (input.shownActionKind === 'reverify_connection' || input.shownActionKind === 'safe_disconnect' ||

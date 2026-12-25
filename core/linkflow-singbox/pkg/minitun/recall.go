@@ -23,7 +23,7 @@ type Recall struct {
 
 const (
 	recallTime  = 5 * time.Minute
-	recallLimit = flowLimit
+	recallLimit = 256
 )
 
 type flowID struct{ client, server netip.AddrPort }
