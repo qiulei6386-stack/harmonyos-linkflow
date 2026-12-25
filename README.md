@@ -6,6 +6,10 @@ LinkFlow 使用 ArkTS、ArkUI 和 `sing-box v1.14.9`，面向 HarmonyOS 7.0（AP
 
 [Beta 2 合并与验证记录](docs/beta2-integration-verification.md) · [隐私政策草稿](docs/privacy-policy-draft.md) · [两版并存与数据说明](docs/package-name-migration-plan.md) · [发布检查清单](docs/release-candidate-checklist.md)
 
+**12 月 25 日 · Beta 2 拔电过夜观察** · [真机报告](tests/stage2/2026-12-25-unplugged/README.md) · [脱敏数据](tests/stage2/2026-12-25-unplugged/battery.csv) · [完整源码和验证](tests/stage2/2026-12-25-unplugged/Validation.md)
+
+整机在 7 小时 1 分钟内由 66% 降至 62%，早晨公开时间页面已更新。用户反馈约 16 小时后仍在运行。缺少整段隧道记录和关闭 VPN 的耗电对照。今天合并的 [MINI-BOX 转发](tests/stage2/2026-12-25-mini-box-forwarding/README.md)和[保活通知选项](tests/stage2/2026-12-25-keep-without-notice/README.md)仍待装机复测。
+
 **12 月 23 日晚 · MINI-BOX 锁屏待机仍会断联** · [真机报告](tests/stage2/2026-12-23-evening-retention/README.md) · [系统退出时间线](tests/stage2/2026-12-23-evening-retention/incident.csv) · [脱敏采样](tests/stage2/2026-12-23-evening-retention/observations.csv) · [完整源码补丁](tests/stage2/2026-12-23-evening-retention/LinkFlow-527a9c4-evening.patch) · [验证记录](tests/stage2/2026-12-23-evening-retention/Validation.md)
 
 系统在 19:30:37 因低内存回收了后台 VPN 扩展。解锁后隧道没有自行恢复。打开应用后，首页显示未连接和正确原因，手动重连及浏览器新请求通过。此次接入 USB，无法推算拔电耗电。默认内核仍为 sing-box。

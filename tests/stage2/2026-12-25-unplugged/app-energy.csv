@@ -1,0 +1,3 @@
+observed_utc8,version,window_start_utc8,window_end_utc8,foreground_s,foreground_mAh,background_s,background_mAh,usable_for_overnight_delta
+2026-12-24T23:04,1.0.0-beta.2,2026-12-24T00:00,2026-12-24T23:30,233,6.65,125,28.15,false
+2026-12-25T06:05,1.0.0-beta.2,2026-12-24T00:00,2026-12-24T23:30,220,6.31,119,27.65,false
