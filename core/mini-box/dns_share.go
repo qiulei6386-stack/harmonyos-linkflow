@@ -21,8 +21,8 @@ import (
 const (
 	dnsShareIdle  = 10 * time.Second
 	dnsShareLimit = 5 * time.Second // for one lookup, however many connections it takes
-	// A resolver that ends this many shared connections in the middle of their work answers one query for each
-	// connection. Until the next epoch it gets them.
+	// A resolver that ends this many shared connections after the first answer, in the middle of their work, answers one
+	// query for each connection. Until the next epoch it gets them.
 	dnsShareRefusals = 3
 )
 

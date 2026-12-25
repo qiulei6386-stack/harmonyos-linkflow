@@ -41,6 +41,9 @@ export class BackgroundKeepService {
   private taskId: number = -1;
   private noticeId: number = -1;
   private listening: boolean = false;
+  // Cancellation can precede the answer carrying the ID. Only keep events for this pending start.
+  private readonly earlyCancellations: Map<number, backgroundTaskManager.ContinuousTaskCancelInfo> =
+    new Map<number, backgroundTaskManager.ContinuousTaskCancelInfo>();
   private lingerTimer: number = -1;
   private timer: number = -1;
   private noticeText: string = '';
@@ -56,7 +59,11 @@ export class BackgroundKeepService {
   private readonly onCancel: (info: backgroundTaskManager.ContinuousTaskCancelInfo) => void = (
     info: backgroundTaskManager.ContinuousTaskCancelInfo
   ): void => {
-    if (info.id !== this.taskId) {
+    if (this.state === 'asking' && this.taskId < 0) {
+      this.earlyCancellations.set(info.id, info);
+      return;
+    }
+    if (info.id !== this.taskId || this.taskId < 0) {
       return;
     }
     const byUser: boolean = info.reason === backgroundTaskManager.ContinuousTaskCancelReason.USER_CANCEL;
@@ -148,13 +155,7 @@ export class BackgroundKeepService {
     this.release();
     if (this.listening) {
       this.listening = false;
-      try {
-        backgroundTaskManager.off('continuousTaskCancel', this.onCancel);
-        backgroundTaskManager.off('continuousTaskSuspend', this.onSuspend);
-        backgroundTaskManager.off('continuousTaskActive', this.onActive);
-      } catch (_err) {
-        // Nobody listens any more.
-      }
+      this.unlisten();
     }
   }
 
@@ -177,10 +178,14 @@ export class BackgroundKeepService {
     const turn: number = this.turn;
     this.asks += 1;
     this.become('asking', 0);
-    this.listen();
+    if (!this.listen()) {
+      this.become('refused', this.lastCode);
+      return;
+    }
     const opens: WantAgent | null = await this.openingLinkFlow();
     const types: Array<BackgroundKeepType> = ['computing', 'transfer'];
     for (let i = 0; i < types.length && opens !== null && turn === this.turn; i++) {
+      this.earlyCancellations.clear();
       const task: backgroundTaskManager.ContinuousTaskNotification | null = await this.start(types[i], opens);
       if (task !== null) {
         const id: number = task.continuousTaskId ?? -1;
@@ -191,6 +196,12 @@ export class BackgroundKeepService {
         this.taskId = id;
         this.noticeId = task.notificationId;
         this.type = types[i];
+        const cancelled: backgroundTaskManager.ContinuousTaskCancelInfo | undefined = this.earlyCancellations.get(id);
+        this.earlyCancellations.clear();
+        if (cancelled !== undefined) {
+          this.onCancel(cancelled);
+          return;
+        }
         this.barFromMs = Date.now();
         this.become('held', 0);
         this.startTimer();
@@ -198,6 +209,7 @@ export class BackgroundKeepService {
       }
     }
     if (turn === this.turn) {
+      this.earlyCancellations.clear();
       this.become('refused', this.lastCode);
     }
   }
@@ -242,19 +254,36 @@ export class BackgroundKeepService {
   }
 
   // Whoever listens for a suspension gets one where the system would otherwise end the task at its first complaint.
-  private listen(): void {
+  private listen(): boolean {
     if (this.listening) {
-      return;
+      return true;
     }
-    this.listening = true;
     try {
       backgroundTaskManager.on('continuousTaskCancel', this.onCancel);
       backgroundTaskManager.on('continuousTaskSuspend', this.onSuspend);
       backgroundTaskManager.on('continuousTaskActive', this.onActive);
+      this.listening = true;
+      return true;
     } catch (err) {
+      this.unlisten();
       const error: BusinessError = err as BusinessError;
-      this.note(error.code ?? -1, '[ui] background_keep events refused');
+      this.lastCode = error.code ?? -1;
+      this.note(this.lastCode, '[ui] background_keep events refused');
+      return false;
     }
+  }
+
+  private unlisten(): void {
+    // Each unsubscribe is independent when registration stopped partway through.
+    try {
+      backgroundTaskManager.off('continuousTaskCancel', this.onCancel);
+    } catch (_err) {}
+    try {
+      backgroundTaskManager.off('continuousTaskSuspend', this.onSuspend);
+    } catch (_err) {}
+    try {
+      backgroundTaskManager.off('continuousTaskActive', this.onActive);
+    } catch (_err) {}
   }
 
   private end(id: number): void {
@@ -272,6 +301,7 @@ export class BackgroundKeepService {
 
   private forget(): void {
     this.turn += 1;
+    this.earlyCancellations.clear();
     this.taskId = -1;
     this.noticeId = -1;
     this.stopTimer();

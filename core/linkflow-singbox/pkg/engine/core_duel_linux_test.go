@@ -22,14 +22,16 @@ import (
 	mdns "github.com/miekg/dns"
 )
 
-// The same work for both cores, each alone in a process of its own on a real TUN, with the applications and the node in
-// this one. It measures, and asserts nothing but that the traffic works:
+// The same work for each core, alone in a process of its own on a real TUN, with the applications and the node in this one.
+// It measures, and asserts nothing but that the traffic works:
 //
 //	LINKFLOW_DUEL=3 unshare -Urn ./engine.test -test.run CoreDuel -test.v -test.timeout 30m
 //
 // LINKFLOW_DUEL is the number of rounds. The cores take turns, and the table has the median of each. LINKFLOW_DUEL_ONLY is
-// a part of the name of the only scenarios to run, LINKFLOW_DUEL_PROFILE a directory for what go tool pprof reads. Linux on
-// loopback: only the difference between the two says something.
+// a part of the name of the only scenarios to run, LINKFLOW_DUEL_PROFILE a directory for what go tool pprof reads.
+// LINKFLOW_DUEL_CORES are the cores, with commas between them; those of other projects are in core_rivals_linux_test.go.
+// With LINKFLOW_NODE_TICKETS the node lets a client go on with an earlier session, as those that sing-box serves do.
+// Linux on loopback: only the difference between them says something.
 func TestCoreDuel(t *testing.T) {
 	rounds, _ := strconv.Atoi(os.Getenv("LINKFLOW_DUEL"))
 	if rounds == 0 {
@@ -40,6 +42,9 @@ func TestCoreDuel(t *testing.T) {
 	}
 	only := os.Getenv("LINKFLOW_DUEL_ONLY")
 	cores := []string{"sing-box", "mini-box"}
+	if other := os.Getenv("LINKFLOW_DUEL_CORES"); other != "" {
+		cores = strings.Split(other, ",")
+	}
 	for _, s := range duelScenarios {
 		if !strings.Contains(s.name, only) {
 			continue
@@ -48,7 +53,10 @@ func TestCoreDuel(t *testing.T) {
 		got := map[string]map[string][]float64{}
 		for round := range rounds {
 			for i := range cores {
-				core := cores[(i+round)%2]
+				core := cores[(i+round)%len(cores)]
+				if rivals[core].program != "" && notForRivals[s.name] {
+					continue
+				}
 				t.Run(fmt.Sprintf("%s/%s", s.name, core), func(t *testing.T) {
 					d := &duel{memoryCore: openMemoryCore(t, core, duelSites)}
 					d.tell("start")
@@ -140,9 +148,11 @@ func ownCPU() time.Duration {
 func (d *duel) memory(when string) {
 	time.Sleep(300 * time.Millisecond)
 	d.note(when+": anonymous MiB", d.field("RssAnon"))
-	var has float64
-	_, _ = fmt.Sscanf(d.tell("go"), "Go %f", &has)
-	d.note(when+": Go's MiB", has)
+	if rivals[d.name].program == "" {
+		var has float64
+		_, _ = fmt.Sscanf(d.tell("go"), "Go %f", &has)
+		d.note(when+": Go's MiB", has)
+	}
 	if d.profile != "" {
 		d.tell("collect")
 		d.tell("heap " + d.profile + "-" + strings.ReplaceAll(when, " ", "-") + ".heap")
@@ -156,7 +166,7 @@ func middle(times []time.Duration, part float64) float64 {
 
 const (
 	duelSends  = "203.0.113.20:80" // sends as many bytes as it is asked for
-	duelTakes  = "203.0.113.21:80" // takes everything, then says how much
+	duelTakes  = "203.0.113.21:80" // takes the number of bytes that it is told, then says how much it was
 	duelStalls = "203.0.113.22:80" // takes the connection and nothing else
 	duelGreets = "203.0.113.23:25" // speaks first
 	duelPaces  = "203.0.113.24:80" // sends for four seconds, as fast as a good mobile network
@@ -178,7 +188,11 @@ var duelSites = map[string]func(net.Conn){
 		}
 	},
 	duelTakes: func(c net.Conn) {
-		n, _ := io.Copy(io.Discard, struct{ io.Reader }{c})
+		var head [duelHead]byte
+		if _, err := io.ReadFull(c, head[:]); err != nil {
+			return
+		}
+		n, _ := io.CopyN(io.Discard, c, int64(binary.BigEndian.Uint64(head[duelHead-8:])))
 		_ = binary.Write(c, binary.BigEndian, n)
 	},
 	duelStalls: func(net.Conn) { time.Sleep(time.Minute) },
@@ -224,13 +238,15 @@ func (d *duel) ask(size int) net.Conn {
 	return c
 }
 
+// fetch is a request and its answer until the last byte. How long a core takes to say that there is no more is another matter:
+// the length is in the answer's head.
 func (d *duel) fetch(size int) time.Duration {
 	d.Helper()
 	began := time.Now()
 	c := d.ask(size)
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(time.Minute))
-	if n, err := io.Copy(io.Discard, c); err != nil || n != int64(size) {
+	if n, err := io.CopyN(io.Discard, c, int64(size)); err != nil {
 		d.broken.Store(true)
 		d.Errorf("%s: %d of %d bytes: %v", d.name, n, size, err)
 	}
@@ -404,17 +420,19 @@ var duelScenarios = []struct {
 				all.Go(func() {
 					c := d.dial(duelTakes)
 					defer c.Close()
-					_, _ = c.Write([]byte(duelHello))
-					b := make([]byte, 64<<10)
-					for sent := 0; sent < each/flows; sent += len(b) {
+					// It does not end its half: xray passes that on to nobody, and closes the connection a second later.
+					const block = 64 << 10
+					size := each / flows / block * block
+					_, _ = c.Write(binary.BigEndian.AppendUint64([]byte(duelHello), uint64(size)))
+					b := make([]byte, block)
+					for sent := 0; sent < size; sent += len(b) {
 						if _, err := c.Write(b); err != nil {
 							d.broken.Store(true)
 							return
 						}
 					}
-					_ = c.(*net.TCPConn).CloseWrite()
 					var n int64
-					if err := binary.Read(c, binary.BigEndian, &n); err != nil || n < each/int64(flows) {
+					if err := binary.Read(c, binary.BigEndian, &n); err != nil || n != int64(size) {
 						d.broken.Store(true)
 						d.Errorf("%s took %d: %v", d.name, n, err)
 					}
@@ -732,3 +750,6 @@ var duelScenarios = []struct {
 		d.note("the greeting, ms", middle(times, 0.5))
 	}},
 }
+
+// notForRivals needs what only the App does with its cores.
+var notForRivals = map[string]bool{"start": true, "other network": true, "open at the change": true}

@@ -32,6 +32,7 @@ type shareNode struct {
 	open    int
 	asked   int
 	once    bool // the resolver closes a connection after its first answer
+	most    int  // or after this many, whatever is on its way
 	dead    bool // connections stay open and nothing comes back any more
 	far     []net.Conn
 	refuses bool
@@ -76,6 +77,7 @@ func (n *shareNode) serve(c net.Conn) {
 		n.mu.Unlock()
 	}()
 	var writing sync.Mutex
+	answered := 0
 	for {
 		var size [2]byte
 		if _, err := io.ReadFull(c, size[:]); err != nil {
@@ -100,6 +102,9 @@ func (n *shareNode) serve(c net.Conn) {
 			writing.Lock()
 			defer writing.Unlock()
 			_, _ = c.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(a))), a...))
+			if answered++; answered == n.most {
+				_ = c.Close()
+			}
 		}
 		if once {
 			answer()
@@ -250,6 +255,25 @@ func TestResolverThatAnswersOncePerConnection(t *testing.T) {
 		sharePage(t, e, "fresh", 6)
 		if dials, _, _ := n.took(); dials-before != 1 {
 			t.Errorf("%d connections on the new network", dials-before)
+		}
+		_ = e.Close()
+	})
+}
+
+// Google's public resolver ends a connection after 1,000 answers and Quad9 after 1,001, whatever is still on its way (seen on
+// 2026-12-25). It shares all the same. Three such ends were taken for a resolver that answers one lookup on each connection:
+// from then on every lookup had its own, and no unlisted site was looked at from home, until the network changed.
+func TestResolverThatEndsAConnectionAfterManyAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := &shareNode{most: 25}
+		e := shareEngine(t, n)
+		for page := range 20 {
+			if took := sharePage(t, e, fmt.Sprintf("p%d", page), 20); took > shareAnswer+shareSetup+shareAnswer {
+				t.Errorf("page %d took %v", page, took)
+			}
+		}
+		if dials, _, asked := n.took(); dials != 20*20/25 {
+			t.Errorf("%d connections for 400 lookups, 25 on each; %d questions", dials, asked)
 		}
 		_ = e.Close()
 	})

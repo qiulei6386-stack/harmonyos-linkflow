@@ -62,6 +62,20 @@ func (e *events) ready() {
 	}
 }
 
+// The TCP endpoint reuses a LimitedReader. Its last Reader may otherwise
+// pin a 32 KiB buffer for as long as the connection stays idle. The stack
+// consumes the payload synchronously. Leave only an empty wrapper after
+// each write, including a short write or an error. gonet still owns retries.
+type streamEndpoint struct{ tcpip.Endpoint }
+type streamPayload struct{ tcpip.Payloader }
+
+func (e streamEndpoint) Write(p tcpip.Payloader, opts tcpip.WriteOptions) (int64, tcpip.Error) {
+	src := &streamPayload{p}
+	n, err := e.Endpoint.Write(src, opts)
+	src.Payloader = nil
+	return n, err
+}
+
 // stream is the stack's end of an application's connection.
 type stream struct {
 	*gonet.TCPConn
@@ -69,7 +83,7 @@ type stream struct {
 }
 
 func newStream(q *waiter.Queue, ep tcpip.Endpoint) *stream {
-	c := &stream{TCPConn: gonet.NewTCPConn(q, ep)}
+	c := &stream{TCPConn: gonet.NewTCPConn(q, streamEndpoint{ep})}
 	c.watch(q, ep)
 	return c
 }
@@ -140,8 +154,8 @@ func (r *relay) run() {
 	var other sync.WaitGroup
 	other.Go(func() {
 		err := r.download()
-		// Many servers close without the last word of TLS.
-		if err != io.EOF && !errors.Is(err, io.ErrUnexpectedEOF) || closeWrite(r.local) != nil {
+		// A truncated protocol frame can also report ErrUnexpectedEOF. Only EOF is a clean end.
+		if err != io.EOF || closeWrite(r.local) != nil {
 			r.end()
 			return
 		}

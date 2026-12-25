@@ -34,13 +34,13 @@ type homeSample struct {
 	Zones map[string][2]string // of the name: the zone it is in, and that zone's primary name server
 }
 
-func readHomeSample(t *testing.T) (s homeSample) {
+func readHomeSample(t *testing.T, file string, names int) (s homeSample) {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "home_sites.json"))
+	raw, err := os.ReadFile(filepath.Join("testdata", file))
 	if err == nil {
 		err = json.Unmarshal(raw, &s)
 	}
-	if err != nil || len(s.Names) != 89 {
+	if err != nil || len(s.Names) != names {
 		t.Fatalf("%d names, %v", len(s.Names), err)
 	}
 	return s
@@ -155,7 +155,24 @@ func (r *sampleResolvers) dial(via string) minibox.DialFunc {
 }
 
 func TestRealSitesSeenFromHome(t *testing.T) {
-	sample := readHomeSample(t)
+	for _, s := range []struct {
+		file                       string
+		names, chinese             int
+		missed, otherSitesAsDirect []string
+	}{
+		// Those that are missed have name servers of their own that are on no list. They stay on the node, as all 45 did before.
+		{"home_sites.json", 89, 39, []string{"mobvista.com", "ones.ai", "seebug.org", "www.didiglobal.com", "www.mobvista.com", "www.seebug.org"},
+			[]string{"news.cgtn.com", "www.cgtn.com"}}, // a Chinese broadcaster
+		// The same of 709 other sites, 279 Chinese and 430 foreign ones, chosen after all this was written.
+		{"home_sites_later.json", 12, 11, nil, nil},
+	} {
+		t.Run(s.file, func(t *testing.T) {
+			realSitesSeenFromHome(t, readHomeSample(t, s.file, s.names), s.chinese, s.missed, s.otherSitesAsDirect)
+		})
+	}
+}
+
+func realSitesSeenFromHome(t *testing.T, sample homeSample, chinese int, noneOfThese, theseOthers []string) {
 	r := &sampleResolvers{homeSample: sample, subnet: map[string]int{}}
 	cfg := miniConfig(shippedPlan(t))
 	cfg.ProxyDNSTLS = false
@@ -164,6 +181,10 @@ func TestRealSitesSeenFromHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
+	table, err := policy.Compile(cfg.Rules, cfg.Default)
+	if err != nil {
+		t.Fatal(err)
+	}
 	recognised := map[string][]string{}
 	missed := []string{}
 	for name, site := range sample.Names {
@@ -194,14 +215,23 @@ func TestRealSitesSeenFromHome(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: got %v, want %v (asked at home: %v)", name, got, want, asked)
 		}
+		// The connection goes where the lookup went.
+		for _, to := range got {
+			exit := policy.Proxy
+			if asked {
+				exit = policy.Direct
+			}
+			if action, _ := table.DecideFallback(name, netip.MustParseAddr(to), "tcp", 443); action != exit {
+				t.Errorf("%s at %s: %s, want %s", name, to, action, exit)
+			}
+		}
 	}
 	slices.Sort(missed)
 	slices.Sort(recognised["other"])
-	// Those name servers of their own that are on no list. They stay on the node, as all 45 did before.
-	if want := []string{"mobvista.com", "ones.ai", "seebug.org", "www.didiglobal.com", "www.mobvista.com", "www.seebug.org"}; !slices.Equal(missed, want) || len(recognised["chinese"]) != 39 {
+	if !slices.Equal(missed, noneOfThese) || len(recognised["chinese"]) != chinese {
 		t.Errorf("%d Chinese sites recognised, missed %q", len(recognised["chinese"]), missed)
 	}
-	if want := []string{"news.cgtn.com", "www.cgtn.com"}; !slices.Equal(recognised["other"], want) { // a Chinese broadcaster
+	if !slices.Equal(recognised["other"], theseOthers) {
 		t.Errorf("other sites that go direct: %q", recognised["other"])
 	}
 	if len(recognised["foreign"]) != 0 {
@@ -215,29 +245,50 @@ func TestRealSitesSeenFromHome(t *testing.T) {
 // The editions for people abroad stay on the node, unless the user has a rule for them, and only under this policy.
 func TestOverseasEditionsStayOnTheNode(t *testing.T) {
 	spec := shippedPlan(t)
-	decide := func(spec miniSpec, name string) (policy.Action, bool) {
+	home := netip.MustParseAddr("162.14.18.219") // what voovmeeting.com is abroad; the list says that it is a domestic one
+	decide := func(spec miniSpec, name string, at netip.Addr) (policy.Action, bool) {
 		t.Helper()
 		cfg := miniConfig(spec)
 		table, err := policy.Compile(cfg.Rules, cfg.Default)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return table.DecideFallback(name, netip.Addr{}, "udp", 53)
+		return table.DecideFallback(name, at, "udp", 53)
+	}
+	if action, unlisted := decide(spec, "example.org", home); action != policy.Direct || unlisted {
+		t.Fatalf("an address at home: %s, on no list: %v", action, unlisted)
 	}
 	for _, name := range []string{"wetv.vip", "www.wetv.vip", "pbaccess.wetv.vip", "voovmeeting.com", "www.voovmeeting.com", "www.aliexpress.us"} {
-		if action, unlisted := decide(spec, name); action != policy.Proxy || unlisted {
-			t.Errorf("%s: %s, on no list: %v", name, action, unlisted)
+		for _, at := range []netip.Addr{{}, home} {
+			if action, unlisted := decide(spec, name, at); action != policy.Proxy || unlisted {
+				t.Errorf("%s at %v: %s, on no list: %v", name, at, action, unlisted)
+			}
 		}
 	}
 	own := spec
 	r := *spec.Routing
 	r.Rules = append([]miniRoute{{Action: "direct", Suffixes: []string{"wetv.vip"}}}, r.Rules...)
 	own.Routing = &r
-	if action, _ := decide(own, "www.wetv.vip"); action != policy.Direct {
+	if action, _ := decide(own, "www.wetv.vip", netip.Addr{}); action != policy.Direct {
 		t.Errorf("the user's own rule does not count: %s", action)
 	}
-	if len(spec.Routing.Rules) != len(miniConfig(spec).Rules)-1 {
+	rules := miniConfig(spec).Rules
+	if len(spec.Routing.Rules) != len(rules)-1 {
 		t.Error("the plan itself was changed")
+	}
+	if before := rules[len(rules)-2]; !slices.Equal(before.Suffixes, miniOverseasEditions) || len(rules[len(rules)-1].CIDRs) < 1000 {
+		t.Errorf("not between the list of names and that of addresses: %+v", before)
+	}
+	// Without the rule pack there are no such lists, and the user still comes first.
+	bare := own
+	without := *own.Routing
+	without.Rules = without.Rules[:len(without.Rules)-2]
+	bare.Routing = &without
+	if action, unlisted := decide(bare, "voovmeeting.com", home); action != policy.Proxy || unlisted {
+		t.Errorf("without the rule pack: %s, on no list: %v", action, unlisted)
+	}
+	if action, _ := decide(bare, "www.wetv.vip", home); action != policy.Direct {
+		t.Errorf("without the rule pack the user's own rule does not count: %s", action)
 	}
 	for policyName, fallback := range map[string]string{"designated_only": "direct", "global_proxy": "proxy"} {
 		other := spec

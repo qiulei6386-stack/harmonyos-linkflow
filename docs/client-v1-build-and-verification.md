@@ -38,7 +38,7 @@ python3 scripts/verify_tlsdesc_elf.py --require-ifaddrs-fix app/entry/libs/arm64
 
 1. 打开 `app/` 工程，确认 `compileSdkVersion` / `compatibleSdkVersion` / `targetSdkVersion` 为 `26.0.0`。
 2. 在 DevEco Studio 本地 `Project Structure -> Signing Configs` 为新包名配置本机调试签名（切勿把修改后的 `build-profile.json5` 提交至 Git）。
-   - 模块清单声明了受限权限 `ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM`。以前生成的调试签名里没有它，装不上，要先重新生成调试签名。
+   - 本机 15 KB 候选包只增加普通后台权限。保留原签名，系统拒绝计算任务时记录能否转入数据传输。
    - 不想重新生成时，只删掉清单里的这一项权限，其余不动。LinkFlow 会改用数据传输。
 3. 执行 `Clean Project` -> `Build Hap(s)`，按[安装目标](package-name-migration-plan.md)核对 HAP 的包名和签名。保留数据时仅使用同包名同签名的升级包，不卸载原调试版。
 

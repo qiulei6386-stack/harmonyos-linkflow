@@ -1,73 +1,21 @@
 # LinkFlow 离线加强 · 后台保活开关
 
-2026 年 12 月 24 日 · 基线 `04c4c0adcd382abe0c005e61bbbd1074e69b6641`，叠加前几轮未提交的修改，最近一轮是[国内网站少绕路，换网不丢查询](../2026-12-24-domestic-sites-and-lookups/README.md) · 仅本地开发，未提交、未装机
+## 12 月 25 日合并说明
 
-**设置里多了一个「后台保活」开关，默认开启。** 连接期间，LinkFlow 向系统申请一项后台任务。系统批准后，锁屏时界面进程不再被冻结；内存不足时，VPN 进程排到普通后台应用后面才被结束。
+12 月 24 日实验包在界面进程持有任务时尝试定时联网。12 月 25 日待装版将定时器移到 VPN 扩展。以下行为对应待装版，后文保留前一轮的模拟结果。两版都显示为 Beta 2，不能混用验证结果。
 
-- **先用「计算任务」，** 系统不批准时才改用「数据传输」。
-- **连接期间每 30 分钟产生一次约 15 KB 的流量，** 和任务、通知无关。间隔和大小是使用者定的。
-- **夜里 VPN 因内存不足被结束，LinkFlow 在后台就能补连，** 不用等你解锁。要等系统先说明原因，以前见过 15 秒到 7 小时不等。
-- **不能保证整夜不断。** 没有人公布过整夜的结果。
+- 「后台保活」默认开启，但要先同意应用内隐私政策。仅当 VPN 运行、允许后台运行且保活开启时，扩展才会安排定时请求。关闭保活或停止 VPN 会取消计时与在途请求。
+- 默认尝试申请系统后台任务。开启「不显示系统通知」会放弃额外的系统任务，可能降低保活效果。移除通知也会结束对应的任务，定时请求仍由 VPN 扩展独立安排。系统自己的 VPN 标志不受此开关控制。
+- 普通移动版只声明普通后台权限。实际获批类型以回执为准。昨晚启动时计算任务申请未获准，随后数据传输任务获准，不能由此推断整夜持续获准或可以用于外测。
+- 在设置和脱敏诊断中区分任务状态、请求轮次、失败和实际收发字节。通知进度按时间计算，不能用于证明传输量或节点可达。查看[离线模拟说明](Validation.md)和[外测核对清单](../../../docs/release-candidate-checklist.md)。
 
-**12 月 25 日补记：使用者装机后连续运行近 16 小时，没有被结束。** 这是手机上的第一个结果，只有这一次。当时用的是哪种任务、哪个内核，还没有看诊断。
+## 定时流量
 
-**12 月 25 日改动：** 流量改由 VPN 进程自己产生，不再跟着任务停；另加了「不显示系统通知」开关。原因、对照和验证见[那次的记录](../2026-12-25-keep-without-notice/README.md)，下文已经改成现在的样子。
+[KeepTraffic.ets](../../../app/entry/src/main/ets/services/KeepTraffic.ets) 每 30 分钟尝试向 223.5.5.5 的 TCP 53 端口查询 DNS 根区公钥，单轮收发目标为 15,360 字节。实际传输受系统调度、响应大小和网络影响。每轮最多发出 40 个问题，10 秒超时。未达到目标时计为失败，下一轮仍按原间隔安排。不会为补齐次数而连续重试。
 
-**装机前要先重新生成调试签名**，原因见[下一节](#装机前)。
+固定查询不包含访问的域名，解析服务可见来源 IP 和请求时间。即使没有系统任务也可能产生移动流量。半小时一次的 DNS 请求不能证明正在持续传输用户文件，也不能作为系统会保持任务的依据。外测前需核对任务类型、真实业务及通知内容是否相符。
 
-[命令、统计与局限](Validation.md)
-
-## 装机前
-
-模块清单新增了两项权限。其中 `ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM` 是受限权限，签名里没有它，安装包就装不上。二选一：
-
-1. **重新生成调试签名。** 推荐，只有这样才能用上计算任务。
-2. **只删掉 [module.json5](../../../app/entry/src/main/module.json5) 里的这一项权限，** 其余不动。LinkFlow 会自动改用数据传输。
-
-以后上架，要另外向华为申请这项权限。
-
-## 开关下面会写什么
-
-位置在「设置」的「后台与省电」里，「允许后台运行」的下面。
-
-| 写着 | 说明 |
-|---|---|
-| 已生效：计算任务 | 最好的情况 |
-| 已生效：系统只批准了数据传输 | 备用方式 |
-| 已生效：没有后台任务，也没有系统通知 | 打开了「不显示系统通知」 |
-| 系统暂停了后台任务（原因 4） | 4 指传输速率太低。打开 LinkFlow 后恢复 |
-| 系统通知已被移除 | 有人划掉了那条通知，任务随之结束。下次打开 LinkFlow 再申请 |
-| 系统结束了后台任务（原因 …） | 系统自己取消的。下次打开 LinkFlow 再申请 |
-| 系统没有批准后台任务 | 两种都没批准。VPN 照常工作 |
-
-连接期间，后面还会接着写流量：每 30 分钟约 15 KB，已有几次，最近一次是几点，有没有成功。
-
-## 通知栏里的那条通知
-
-保活期间，通知栏里有一条系统放的通知：「正在运行计算任务，删除通知后任务将停止」。**只要任务在，它就在。** 应用不能隐藏它，也不能改它的文字。划掉它，任务就结束，流量照常。
-
-- **它已经是最安静的一类。** 按华为的文档，这一类只出现在下拉的通知中心：锁屏上没有，状态栏没有图标，不响，也不弹横幅。改用数据传输时不同，那是一条带进度条的实况窗，显眼得多。
-- **关掉 LinkFlow 的通知权限，藏不了它，也不会停掉保活。** 这是从公开源码看出来的，手机上没有试过。
-- **LinkFlow 自己的状态通知是另一条。** 要在手机设置里允许了 LinkFlow 的通知才会出现，LinkFlow 没有申请过这项权限。
-- **状态栏的 VPN 图标可以自己关：** 设置 → 通知和状态栏 → 状态栏 → VPN。这是华为 HarmonyOS 6 的说明，7 上没有核对过。
-- **想一条都没有，打开「不显示系统通知」。** LinkFlow 就不申请任务，流量照常。代价是 VPN 进程回到先被结束的那一批，界面也重新被冻结：VPN 被结束后，通常要等打开 LinkFlow 才连回。
-
-想过但没有采用的两种办法：
-
-- **只在锁屏时持有任务。** 文档允许在后台重新申请之前申请过的类型。但用手机时一放掉任务，LinkFlow 很快就被冻结，锁屏时没有谁能再申请，VPN 进程自己不能申请。这段时间 VPN 也更容易被结束。
-- **换一种任务。** 普通应用能用的每一种都有通知，播放音频的只是换成一个播放器。没有真的在播放也是假冒，不做。
-
-来源：华为的[长时任务说明](https://gitcode.com/openharmony/docs/blob/master/zh-cn/application-dev/task-management/continuous-task.md)、[通知渠道](https://gitcode.com/openharmony/docs/blob/master/zh-cn/application-dev/notification/notification-slot.md)、[管理通知和状态栏](https://consumer.huawei.com/cn/support/content/zh-cn16090861/)；公开源码 [notification_tools.cpp](https://gitcode.com/openharmony/resourceschedule_background_task_mgr/blob/master/services/continuous_task/src/notification_tools.cpp)、[bg_continuous_task_mgr.cpp](https://gitcode.com/openharmony/resourceschedule_background_task_mgr/blob/master/services/continuous_task/src/bg_continuous_task_mgr.cpp)、[advanced_notification_publish_service.cpp](https://gitcode.com/openharmony/notification_distributed_notification_service/blob/master/services/ans/src/advanced_notification_publish_service.cpp)、[advanced_notification_cancel.cpp](https://gitcode.com/openharmony/notification_distributed_notification_service/blob/master/services/ans/src/advanced_notification_manager/advanced_notification_cancel.cpp)。
-
-## 流量
-
-- **每 30 分钟一次，约 15 KB，8 小时约 240 KB。** 由 VPN 进程产生，从连上时算起，有没有任务都一样。没有网络时只试一次，再等下一个半小时。
-- **内容固定，不含你访问的网站。** 每次都是向 223.5.5.5 问域名系统根区的公钥。
-- **计算任务本来不要求有流量。** 华为的文档没有这样写，加上它是使用者的决定。代价是 VPN 进程每小时多醒两次。
-- **对数据传输，华为要求的比这多。** 工单答复写的是每分钟至少一次，不低于 16 kB/s。30 分钟 15 KB 达不到，系统可能暂停任务。别的应用完全不造流量，有的约 45 分钟后被暂停，有的几分钟就被暂停。真被暂停时，设置和诊断导出里都会写明。
-- **要改间隔或大小，** 只动 [KeepTraffic.ets](../../../app/entry/src/main/ets/services/KeepTraffic.ets) 开头的两个数。
-
-## 改前和改后
+## 12 月 24 日离线实验记录
 
 模拟手机上的结果。“改前”是这一轮开始时的代码，锁屏后界面被系统冻结。
 
@@ -127,7 +75,7 @@
 
 | 导出里 `backgroundKeep.state` | 说明 |
 |---|---|
-| `held` | 任务整夜都在。如果 VPN 仍被结束，排名退后了还是不够 |
+| `held` | 采样当时任务在运行，整夜状态需结合事件时间线核对 |
 | `suspended` | 被暂停过，`lastReason` 是原因 |
 | `cancelled` | 被系统取消 |
 | `removed` | 通知被划掉，任务随之结束，流量照常 |

@@ -41,6 +41,7 @@ type homeWorld struct {
 	// How long an answer takes; negative: there is none.
 	late     func(asked string) time.Duration // soon, unless a test changes it
 	single   bool                             // the node's resolver answers one question on each connection
+	most     int                              // or this many, and ends it then, whatever is on its way
 	noDirect bool
 	asked    []string
 	flows    []string
@@ -110,6 +111,7 @@ func (w *homeWorld) outbound(via, resolver string) DialFunc {
 
 func (w *homeWorld) serve(via, network string, conn net.Conn) {
 	var writing sync.Mutex
+	answered := 0
 	buf := make([]byte, 1500)
 	for {
 		var query []byte
@@ -140,7 +142,7 @@ func (w *homeWorld) serve(via, network string, conn net.Conn) {
 				writing.Lock()
 				defer writing.Unlock()
 				_, _ = conn.Write(reply)
-				if single {
+				if answered++; single || via == "node" && answered == w.most {
 					_ = conn.Close()
 				}
 			}
@@ -814,6 +816,43 @@ func TestViewFromHomeNeedsTheSharedConnection(t *testing.T) {
 			if n := w.resolver - before; i >= dnsShareRefusals && n != 1 {
 				t.Errorf("lookup %d took %d connections", i, n)
 			}
+		}
+	})
+}
+
+// Google's resolver answers 1,000 on each and ends it then, in the middle of its work. The sites that come later are looked
+// at from home as well: after three such ends none was, until the network changed.
+func TestViewFromHomeOutlivesItsConnections(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, w := homeEngine(t, nil)
+		w.most = 23
+		const pages, names = 12, 10
+		for i := range pages * names {
+			name := fmt.Sprintf("shop%d.example", i)
+			w.zones[name] = "dns9.dns-cn.example"
+			w.sites[name] = worldSite{abroad: []netip.Addr{siteAbroad}, home: []netip.Addr{siteFromNode}, direct: []netip.Addr{siteAtHome}}
+		}
+		for page := range pages {
+			var all sync.WaitGroup
+			for i := range names {
+				all.Go(func() {
+					name := fmt.Sprintf("shop%d.example", page*names+i)
+					reply, err := e.ExchangeDNS(t.Context(), dnswire.Ask(name, 1, netip.Prefix{}))
+					if err != nil {
+						t.Error(name, err)
+						return
+					}
+					found := map[netip.Addr]uint32{}
+					collectAnswerAddrs(reply, found)
+					if _, ok := found[siteAtHome]; !ok || len(found) != 1 {
+						t.Errorf("%s got %v", name, found)
+					}
+				})
+			}
+			all.Wait()
+		}
+		if want := 3*pages*names/w.most + 1; w.resolver > want+pages { // some questions are asked twice
+			t.Errorf("%d connections to the resolver, want about %d", w.resolver, want)
 		}
 	})
 }

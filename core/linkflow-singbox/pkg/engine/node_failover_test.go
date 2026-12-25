@@ -1256,3 +1256,65 @@ func TestFailoverReport(t *testing.T) {
 		t.Errorf("%s %v", text, err)
 	}
 }
+
+// Revoking a backup while a trial is running also cancels outstanding probes
+// and prevents the stagger timer from contacting the next candidate.
+func TestRevocationStopsProbes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		allowed []string
+	}{
+		{"switching disabled", nil},
+		{"next candidate removed", []string{"n0", "n1"}},
+	} {
+		failoverTest(t, tc.name, func(t *testing.T) {
+			w := newNodeWorld(t, 3)
+			w.set(0, nodeState{silent: true})
+			w.set(1, nodeState{silent: true})
+			for range 2 {
+				w.request(5 * time.Second)
+				time.Sleep(10 * time.Second)
+			}
+			go w.request(20 * time.Second)
+			time.Sleep(failoverSlow + failoverStagger/2)
+			synctest.Wait()
+			trial := w.begin().trial
+			if trial == nil || len(w.asked) != 2 || slices.Contains(w.asked, "n2") {
+				t.Fatalf("expected the stagger gap before n2, probes %v", w.asked)
+			}
+			w.keeper.follow(nodeOrder{allowed: []string{"n0", "n1", "n2"}})
+			if w.begin().trial != trial {
+				t.Fatal("repeating the same permissions canceled a running trial")
+			}
+			w.keeper.follow(nodeOrder{allowed: tc.allowed})
+			select {
+			case <-trial.done:
+			default:
+				t.Error("requests are still waiting on the obsolete trial")
+			}
+			time.Sleep(time.Minute)
+			w.expect(t, 0, 0, 1)
+			if slices.Contains(w.asked, "n2") {
+				t.Errorf("probed the withdrawn backup: %v", w.asked)
+			}
+		})
+	}
+	failoverTest(t, "remove and immediately add a candidate back", func(t *testing.T) {
+		w := newNodeWorld(t, 2)
+		w.set(0, nodeState{silent: true})
+		for range 2 {
+			w.request(5 * time.Second)
+			time.Sleep(10 * time.Second)
+		}
+		go w.request(20 * time.Second)
+		time.Sleep(failoverSlow + time.Second)
+		synctest.Wait()
+		if w.begin().trial == nil || !slices.Contains(w.asked, "n1") {
+			t.Fatal("the backup was not checked")
+		}
+		w.keeper.follow(nodeOrder{})
+		w.keeper.follow(nodeOrder{allowed: []string{"n0", "n1"}})
+		time.Sleep(time.Minute)
+		w.expect(t, 0, 0, 1) // the result from before the revocation must not switch nodes
+	})
+}

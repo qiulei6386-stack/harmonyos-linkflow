@@ -346,6 +346,6 @@ test('no owner-UID lookup, and no permission but those of the network and of 「
   const permissions = [...moduleJson.matchAll(/"name":\s*"(ohos\.permission\.[^"]+)"/g)].map((m) => m[1]).sort();
   // The user has decided for the long-running task on 2026-12-24 (background_keep.test.mjs).
   assert.deepEqual(permissions, ['ohos.permission.GET_NETWORK_INFO', 'ohos.permission.INTERNET',
-    'ohos.permission.KEEP_BACKGROUND_RUNNING', 'ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM']);
+    'ohos.permission.KEEP_BACKGROUND_RUNNING']);
   assert.doesNotMatch(moduleJson, /audioPlayback|audioRecording|location|bluetoothInteraction|voip|multiDeviceConnection/, 'only what is true');
 });

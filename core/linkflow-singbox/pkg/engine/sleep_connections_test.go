@@ -50,6 +50,8 @@ type sleepNode struct {
 	resolving   atomic.Int32  // connections to the resolver so far
 	deaf        atomic.Bool   // it takes what it gets, and carries nothing
 	patience    time.Duration // how long a session over QUIC may be silent, unless it is zero
+	unused      time.Duration // how long the resolver keeps a connection that asks nothing, unless it is zero
+	quiet       bool          // over QUIC it sends no keepalive packets, as the servers of the protocols' authors do
 }
 
 func newSleepNode(t *testing.T) *sleepNode {
@@ -75,6 +77,9 @@ func newSleepNode(t *testing.T) *sleepNode {
 		n.resolving.Add(1)
 		d := &mdns.Conn{Conn: tls.Server(c, &tls.Config{Certificates: []tls.Certificate{n.resolver}})}
 		for {
+			if n.unused > 0 {
+				_ = d.SetReadDeadline(time.Now().Add(n.unused))
+			}
 			q, err := d.ReadMsg()
 			if err != nil {
 				return

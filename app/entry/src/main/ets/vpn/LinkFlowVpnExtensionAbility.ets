@@ -266,7 +266,15 @@ export default class LinkFlowVpnExtensionAbility extends VpnExtensionAbility {
     if (this.keepTraffic === null) {
       this.keepTraffic = new KeepTraffic(
         (): boolean => this.keepTrafficWanted && this.allowBackgroundRun && this.coreRunning && !this.destroying,
-        (made: KeepTrafficReport): void => this.noteKeepTraffic(made)
+        (made: KeepTrafficReport): void => this.noteKeepTraffic(made),
+        (): boolean => {
+          // Recheck just before a scheduled connection, even if the file watcher missed a change.
+          if (!PrivacyConsent.isCurrent(this.context, this.activeRequest?.privacyGrant) || this.bridge === null) {
+            return false;
+          }
+          const prefs: RuntimePreferenceSnapshot | null = this.bridge.loadRuntimePreferences();
+          return prefs !== null && prefs.keepTraffic === true && prefs.allowBackgroundRun;
+        }
       );
     }
     this.keepTraffic.follow();

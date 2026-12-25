@@ -3181,7 +3181,8 @@ struct LinkFlowClient {
     profile: AuthorizedOutboundProfile,
     splitRes: EffectiveSplitResolution,
     clashPlanRes: ClashRuntimeCompileResult | null,
-    extraEntries: Array<ExtraOutboundProfileEntry>
+    extraEntries: Array<ExtraOutboundProfileEntry>,
+    returnQuery: number = 0
   ): Promise<void> {
     if (this.controller === null || this.splitStore === null) {
       return;
@@ -3203,7 +3204,9 @@ struct LinkFlowClient {
       this.settingsSnap.allowBackgroundRun,
       extraEntries,
       this.settingsSnap.ipv6DualStackEnabled === true,
-      clashPlanRes !== null ? clashPlanRes.plan : null
+      clashPlanRes !== null ? clashPlanRes.plan : null,
+      false,
+      returnQuery
     );
     if (startSnap.state === ConnectionState.CONNECTED && this.controller.getActiveScopeReceipt(splitRes).active) {
       this.appliedSplitSnapshot = pendingAppliedSnapshot;
@@ -3251,9 +3254,15 @@ struct LinkFlowClient {
   }
 
   private async returnAfterSystemEnd(ctrl: ConnectionController, svc: SystemProbeService): Promise<void> {
+    const query: number = ctrl.systemEnd.queryId();
     const vpn: SystemVpnActiveCheck = await svc.checkSystemVpnActive();
-    // From here to the start everything happens in one go, so what is checked now holds.
-    if (!this.canReturnNow() || !ctrl.systemEnd.holds(ctrl.getSystemEndSituation())) {
+    if (query !== ctrl.systemEnd.queryId() || this.controller !== ctrl || this.probeService !== svc) {
+      return;
+    }
+    if (!ctrl.isAutoReconnectEnabled()) {
+      ctrl.systemEnd.drop('switched_off');
+    } else if (!this.canReturnNow() || (!this.uiVisible && this.settingsSnap.allowBackgroundRun !== true) ||
+      !ctrl.systemEnd.holds(ctrl.getSystemEndSituation())) {
       ctrl.systemEnd.drop('superseded');
     } else if (vpn !== SystemVpnActiveCheck.NO_VPN) {
       ctrl.systemEnd.drop(vpn === SystemVpnActiveCheck.VPN_STILL_ACTIVE ? 'other_vpn' : 'unclear');
@@ -3262,7 +3271,9 @@ struct LinkFlowClient {
       try {
         await this.startAgain(ctrl, svc.getSelfBundleName());
       } finally {
-        ctrl.systemEnd.settle();
+        if (query === ctrl.systemEnd.queryId()) {
+          ctrl.systemEnd.settle();
+        }
         this.isBusy = false;
       }
     }
@@ -3295,7 +3306,7 @@ struct LinkFlowClient {
     this.splitResolution = splitRes;
     this.nodeFailoverPolicy.onUserStarted(Date.now());
     ctrl.systemEnd.start(!this.uiVisible, Date.now());
-    await this.startChosenConnection(resolved.profile, splitRes, clashPlanRes, extraRes.entries);
+    await this.startChosenConnection(resolved.profile, splitRes, clashPlanRes, extraRes.entries, ctrl.systemEnd.queryId());
   }
 
   // A rule pack is replaced only when no session, automatic recovery or confirmed rebuild still reads the

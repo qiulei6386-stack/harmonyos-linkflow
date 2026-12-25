@@ -42,6 +42,7 @@ type miniRoute struct {
 	Domains  []string
 	Suffixes []string
 	CIDRs    []string
+	CNIP     bool // the rule pack's list of domestic addresses
 }
 
 type miniPlanJSON struct {
@@ -191,7 +192,7 @@ func parseMiniRouting(raw []byte, readFile func(string) ([]byte, error)) (miniRo
 			if err != nil {
 				return miniRouting{}, err
 			}
-			loaded.Action = r.Action
+			loaded.Action, loaded.CNIP = r.Action, addresses
 			route = loaded
 		}
 		count := len(route.Domains) + len(route.Suffixes) + len(route.CIDRs)

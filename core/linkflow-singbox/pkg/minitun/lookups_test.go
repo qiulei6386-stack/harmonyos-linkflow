@@ -203,8 +203,11 @@ func TestLookupIsNotPassedOnForEver(t *testing.T) {
 	}
 	time.Sleep(20 * time.Millisecond)
 	failed.wait(t, len(asked))
-	if s.lookups != 0 {
-		t.Errorf("%d are still under way", s.lookups)
+	s.admission.Lock()
+	pending := s.lookups
+	s.admission.Unlock()
+	if pending != 0 {
+		t.Errorf("%d are still under way", pending)
 	}
 }
 

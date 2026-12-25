@@ -30,10 +30,12 @@ interface Passed {
 /**
  * The traffic of 「后台保活」: 15 KB every half hour, as ordinary questions to a public resolver on one connection.
  *
- * The VPN process makes it. The system does not freeze that one, so it needs no long-running task, and it goes on when the
- * notice of such a task has been removed (BackgroundKeepService).
+ * The VPN process owns this timer independently of the UI task. Delivery depends on system scheduling and connectivity.
  */
 export class KeepTraffic {
+  private abort: (() => void) | null = null;
+  private generation: number = 0;
+  private readonly admitted: () => boolean;
   private readonly wanted: () => boolean;
   private readonly onMade: (report: KeepTrafficReport) => void;
   private timer: number = -1;
@@ -43,7 +45,8 @@ export class KeepTraffic {
   private lastAtMs: number = 0;
   private lastCode: number = 0;
 
-  public constructor(wanted: () => boolean, onMade: (report: KeepTrafficReport) => void) {
+  public constructor(wanted: () => boolean, onMade: (report: KeepTrafficReport) => void, admitted: () => boolean) {
+    this.admitted = admitted;
     this.wanted = wanted;
     this.onMade = onMade;
   }
@@ -53,9 +56,15 @@ export class KeepTraffic {
     const wanted: boolean = this.wanted();
     if (wanted && this.timer < 0) {
       this.timer = setTimeout(() => this.due(), EVERY_MS);
-    } else if (!wanted && this.timer >= 0) {
-      clearTimeout(this.timer);
-      this.timer = -1;
+    } else if (!wanted) {
+      if (this.timer >= 0) {
+        clearTimeout(this.timer);
+        this.timer = -1;
+      }
+      this.generation += 1;
+      if (this.abort !== null) {
+        this.abort();
+      }
     }
   }
 
@@ -72,18 +81,22 @@ export class KeepTraffic {
   private due(): void {
     this.timer = -1;
     this.follow();
-    if (this.timer >= 0) { // it is still wanted
+    if (this.timer >= 0 && this.abort === null && this.admitted()) {
       void this.make();
     }
   }
 
   private async make(): Promise<void> {
+    const generation: number = this.generation;
     let made: Passed = { bytes: 0, code: -1 };
     try {
-      made = await KeepTraffic.run();
+      made = await this.run();
     } catch (err) {
       const error: BusinessError = err as BusinessError;
       made.code = error.code ?? -1;
+    }
+    if (generation !== this.generation) {
+      return;
     }
     this.runs += 1;
     this.failures += made.code === 0 ? 0 : 1;
@@ -93,7 +106,7 @@ export class KeepTraffic {
     this.onMade(this.report());
   }
 
-  private static run(): Promise<Passed> {
+  private run(): Promise<Passed> {
     return new Promise<Passed>((resolve: (made: Passed) => void) => {
       const tcp: socket.TCPSocket = socket.constructTCPSocketInstance();
       const question: ArrayBuffer = new ArrayBuffer(QUESTION.length);
@@ -111,11 +124,16 @@ export class KeepTraffic {
           return;
         }
         finished = true;
+        this.abort = null;
         clearTimeout(timer);
         try {
           tcp.off('message');
           tcp.off('error');
           tcp.off('close');
+        } catch (_err) {
+          // A missing listener must not prevent close.
+        }
+        try {
           tcp.close().catch((_err: BusinessError) => {
             // It is closed already.
           });
@@ -124,6 +142,7 @@ export class KeepTraffic {
         }
         resolve({ bytes: bytes, code: code });
       };
+      this.abort = (): void => finish(-1);
       const fail = (err: BusinessError): void => finish(err.code ?? -1);
       const ask = (): void => {
         expected = 0;
@@ -139,34 +158,43 @@ export class KeepTraffic {
       };
 
       timer = setTimeout(() => finish(-1), TIMEOUT_MS);
-      tcp.on('message', (told: socket.SocketMessageInfo): void => {
-        const part: Uint8Array = new Uint8Array(told.message);
-        for (let i = 0; i < part.length && expected === 0; i++) {
-          if (received + i === 0) {
-            first = part[i];
-          } else {
-            expected = 2 + first * 256 + part[i];
+      try {
+        tcp.on('message', (told: socket.SocketMessageInfo): void => {
+          if (finished) {
+            return;
           }
-        }
-        received += part.length;
-        bytes += part.length;
-        if (expected > 0 && received >= expected) {
-          if (bytes >= WANTED_BYTES || questions >= MAX_QUESTIONS) {
-            finish(0);
-          } else {
+          const part: Uint8Array = new Uint8Array(told.message);
+          for (let i = 0; i < part.length && expected === 0; i++) {
+            if (received + i === 0) {
+              first = part[i];
+            } else {
+              expected = 2 + first * 256 + part[i];
+            }
+          }
+          received += part.length;
+          bytes += part.length;
+          if (expected > 0 && received >= expected) {
+            if (bytes >= WANTED_BYTES) {
+              finish(0);
+            } else if (questions >= MAX_QUESTIONS) {
+              finish(-1);
+            } else {
+              ask();
+            }
+          }
+        });
+        tcp.on('error', fail);
+        tcp.on('close', (): void => finish(-1));
+        const address: socket.NetAddress = { address: RESOLVER, port: RESOLVER_PORT, family: 1 };
+        const options: socket.TCPConnectOptions = { address: address, timeout: CONNECT_TIMEOUT_MS };
+        tcp.connect(options).then(() => {
+          if (!finished) {
             ask();
           }
-        }
-      });
-      tcp.on('error', fail);
-      tcp.on('close', (): void => finish(-1));
-      const address: socket.NetAddress = { address: RESOLVER, port: RESOLVER_PORT, family: 1 };
-      const options: socket.TCPConnectOptions = { address: address, timeout: CONNECT_TIMEOUT_MS };
-      tcp.connect(options).then(() => {
-        if (!finished) {
-          ask();
-        }
-      }, fail);
+        }, fail);
+      } catch (err) {
+        fail(err as BusinessError);
+      }
     });
   }
 }

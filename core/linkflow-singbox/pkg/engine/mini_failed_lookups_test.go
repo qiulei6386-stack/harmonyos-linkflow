@@ -43,6 +43,23 @@ func openLookupTun(t *testing.T) *lookupTun {
 	}
 	c := &lookupTun{peer: os.NewFile(uintptr(pair[1]), "synthetic-tun")}
 	t.Cleanup(func() { c.peer.Close() })
+	// Darwin's default 4 KiB datagram queue can fill before the test reader
+	// runs. Size only the synthetic receiver for a burst of 64 replies.
+	if runtime.GOOS == "darwin" {
+		raw, err := c.peer.SyscallConn()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var setErr error
+		if err := raw.Control(func(fd uintptr) {
+			setErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 256<<10)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if setErr != nil {
+			t.Fatal(setErr)
+		}
+	}
 	direct := func(context.Context, string, string) (net.Conn, error) {
 		c.asked.Add(1)
 		if c.broken.Load() {
@@ -176,7 +193,7 @@ func TestMiniHoldsFewLookups(t *testing.T) {
 	c.network(t, NetworkUpdate{Bearer: "CELLULAR", IfaceName: "r0", NetID: 9, Available: true})
 	got := c.answered(t, time.Second)
 	if len(got) != maxHeldLookups || got[41000+more-1] || !got[41000+more] {
-		t.Errorf("%d answers, want those to the last %d: %v", len(got), maxHeldLookups, got)
+		t.Errorf("%d answers, want those to the last %d (asked=%d, rxDrops=%d): %v", len(got), maxHeldLookups, c.asked.Load(), c.rxDrops.Load(), got)
 	}
 }
 

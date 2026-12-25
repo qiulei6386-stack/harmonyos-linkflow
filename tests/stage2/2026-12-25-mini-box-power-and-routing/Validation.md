@@ -1,6 +1,6 @@
 # 验证记录 · MINI-BOX 的省电和智能分流
 
-基线 `04c4c0adcd382abe0c005e61bbbd1074e69b6641` 加之前各轮未提交的修改，2026 年 12 月 25 日。只在本地工作树，未提交、未推送。结论见 [README](README.md)。
+基线 `04c4c0adcd382abe0c005e61bbbd1074e69b6641` 加之前各轮未提交的修改，2026 年 12 月 25 日。这一轮提交为 `076a917`，之后与 GitHub 上的 `618d469` 合并。结论见 [README](README.md)。
 
 只改了 Go 代码，而且只有 mini-box 用到的部分。sing-box、ArkTS 代码、权限和设置都没有动，默认内核仍是 sing-box。
 
@@ -34,7 +34,7 @@
 | 海外版、新闻等其他网站 | 30 | 2 | 0 | 2 |
 
 - 没认出的 6 个是 `mobvista.com`、`ones.ai`、`seebug.org`、`www.didiglobal.com`、`www.mobvista.com`、`www.seebug.org`。它们用自己的域名服务器，名单上没有，看不出属于国内公司。
-- 最后一行，mini-box 直连的 2 个是央视国际台的 `news.cgtn.com` 和 `www.cgtn.com`，本来就是国内网站。sing-box 直连的 2 个是 `voovmeeting.com` 和它的 `www`，那是腾讯会议的海外版，应当走节点。mini-box 把三个这样的海外版固定走节点。
+- 最后一行，mini-box 直连的 2 个是央视国际台的 `news.cgtn.com` 和 `www.cgtn.com`，本来就是国内网站。sing-box 直连的 2 个是 `voovmeeting.com` 和它的 `www`，那是腾讯会议的海外版，应当走节点。mini-box 把三个这样的海外版固定走节点。当时这条规则排在国内地址名单之后，`voovmeeting.com` 查网址走节点，连接仍会直接出去。后来已修正，见[四个内核对比](../2026-12-25-four-cores/Validation.md)。
 - sing-box 的数字用的是应用给它的真实设置和应用自带的名单，在草稿里跑的，没有放进测试。
 
 多问一句的代价：80 个国外网站里，第二个回答比第一个晚的中间值是 0 毫秒，九成不超过 2 毫秒，最多 147 毫秒。没上名单的国内网站，九成不超过 161 毫秒，最多 383 毫秒。每个网站大约一天一次，最多等 400 毫秒，超过就照旧走节点。
@@ -263,7 +263,7 @@
 
 ## 和 mihomo、Xray
 
-没有实测，只看了公开文档，2026 年 12 月 25 日：
+后来的实测见[四个内核对比](../2026-12-25-four-cores/README.md)。下面是这一轮当时从公开文档看到的，2026 年 12 月 25 日：
 
 | | 安静的连接默认多久发一次包 | 没上名单的网站 |
 |---|---|---|
@@ -272,7 +272,7 @@
 | [mihomo](https://wiki.metacubex.one/en/config/general/) | 15 秒。安卓上默认关掉 | [文档里的写法](https://wiki.metacubex.one/en/config/dns/)是先问 `nameserver`，国内地址直接采用，否则用 `fallback` |
 | [Xray](https://xtls.github.io/en/config/transports/sockopt.html) | 45 秒 | 按设置里的次序问，没有默认的国内国外判断 |
 
-mihomo 那种写法把 `nameserver` 设成国内服务器，也能认出这 45 个网站，代价是没见过的名字全都告诉了国内。要和它们比真实的耗电和分流，得先下载安装。
+mihomo 那种写法把 `nameserver` 设成国内服务器，也能认出这 45 个网站，代价是没见过的名字全都告诉了国内。
 
 ## 复现命令
 

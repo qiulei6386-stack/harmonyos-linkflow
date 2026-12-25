@@ -45,7 +45,12 @@ func (n *sleepNode) serveQUIC(t *testing.T, kind string) (port int) {
 	if kind == "tuic" {
 		node = tuicConfig(kind, miniTUICOptions{Congestion: "bbr", UDPRelay: "native"})
 	}
-	node.serve(t, t.Context(), countingSocket{socket, n}, quicServerTLS{&miniQUICTLS{config: &tls.Config{Certificates: []tls.Certificate{n.certificate}}}}, n.service, n.patience)
+	server := quicServerTLS{&miniQUICTLS{config: &tls.Config{Certificates: []tls.Certificate{n.certificate}}}}
+	if n.quiet {
+		node.serve(t, t.Context(), countingSocket{socket, n}, silentServerTLS{server}, n.service, n.patience)
+	} else {
+		node.serve(t, t.Context(), countingSocket{socket, n}, server, n.service, n.patience)
+	}
 	return socket.LocalAddr().(*net.UDPAddr).Port
 }
 

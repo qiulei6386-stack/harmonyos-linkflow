@@ -61,16 +61,20 @@ func TestTransferThatStopsIsBounded(t *testing.T) {
 	measures(t)
 	const fast, kernel = 4 << 20, 64 << 10
 	t.Run("upload", func(t *testing.T) {
-		var taken atomic.Int64
+		stopped := make(chan struct{})
 		p := newPhone(t, func(context.Context, string, string) (net.Conn, error) {
 			a, _ := net.Pipe()
 			s := newSite(a)
+			left := fast
 			s.write = func(b []byte) (int, error) {
-				if taken.Add(int64(len(b))) > fast {
+				n := min(left, len(b))
+				left -= n
+				if n < len(b) {
+					close(stopped)
 					<-s.closed
-					return 0, net.ErrClosed
+					return n, net.ErrClosed
 				}
-				return len(b), nil
+				return n, nil
 			}
 			return s, nil
 		}, nil, 0)
@@ -82,6 +86,12 @@ func TestTransferThatStopsIsBounded(t *testing.T) {
 				}
 			}
 		}()
+		// A gap between packets during the transfer is not a blocked write.
+		select {
+		case <-stopped:
+		case <-time.After(20 * time.Second):
+			t.Fatalf("upload did not reach the blocked write after %d bytes, %d bytes sent", fast, p.sent.Load())
+		}
 		if held := settled(&p.sent) - fast; held < 16<<10 || held > 256<<10 {
 			t.Errorf("%d KB were taken in for a node that takes nothing any more", held>>10)
 		} else {

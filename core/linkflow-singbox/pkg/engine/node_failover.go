@@ -111,6 +111,7 @@ type failoverMemory struct {
 	rest    time.Duration
 	tried   time.Time
 	report  NodeFailoverReport
+	probing *nodeFailover // only during a trial; a restriction must reach it even while the page sleeps
 }
 
 // failoverKeeper holds it for the controller, with what a core that finds none is to begin with.
@@ -193,8 +194,19 @@ func (m *failoverMemory) limit(allowed []string) {
 	if m.off = len(allowed) == 0; m.off {
 		m.dials, m.lookups = failureRun{}, failureRun{} // nobody watches from now on
 	}
+	restricted := m.off
 	for i, tag := range m.tags {
-		m.barred[i] = !slices.Contains(allowed, tag)
+		barred := !slices.Contains(allowed, tag)
+		if !m.barred[i] && barred {
+			restricted = true
+		}
+		m.barred[i] = barred
+	}
+	// A trial retains the old candidate list. Cancel it now, even if the
+	// user may add the same backup back before the probe would finish.
+	if f := m.probing; restricted && f != nil {
+		f.since = time.Now() // late failures cannot start the obsolete trial again
+		f.finish(f.trial)
 	}
 }
 
@@ -322,6 +334,7 @@ func (f *nodeFailover) failed(a attempt, asked, dialed, over bool) *nodeTrial {
 			}
 			ctx, stop := context.WithCancel(f.ctx)
 			f.trial = &nodeTrial{done: make(chan struct{}), stop: stop, reason: reason}
+			m.probing = f
 			m.report.Trials++
 			go f.try(ctx, f.trial, m.node, order)
 		}
@@ -361,6 +374,16 @@ func (f *nodeFailover) try(ctx context.Context, t *nodeTrial, current int, order
 		go func() {
 			ctx, cancel := context.WithTimeout(ctx, failoverCheck)
 			defer cancel()
+			// The stagger timer and cancellation can become ready together.
+			// Recheck admission under the same lock as a change of policy.
+			m := f.memory
+			m.mu.Lock()
+			allowed := f.trial == t && !m.off && (node == current || !m.barred[node])
+			m.mu.Unlock()
+			if !allowed || ctx.Err() != nil {
+				outcomes <- outcome{node: node, err: context.Canceled}
+				return
+			}
 			began := time.Now()
 			err := f.check(ctx, node)
 			outcomes <- outcome{node, err, time.Since(began)}
@@ -460,6 +483,9 @@ func (f *nodeFailover) decide(ctx context.Context, t *nodeTrial, current, found 
 // finish runs with the memory's mu held.
 func (f *nodeFailover) finish(t *nodeTrial) {
 	f.trial = nil
+	if f.memory.probing == f {
+		f.memory.probing = nil
+	}
 	t.stop()
 	close(t.done)
 }

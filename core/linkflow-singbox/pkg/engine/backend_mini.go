@@ -62,7 +62,8 @@ const miniLinked = true
 var miniHomeSubnet = netip.MustParsePrefix("202.96.209.0/24")
 
 // miniOverseasEditions are domestic companies' sites for people abroad: WeTV, VooV and AliExpress for the USA. They have
-// servers at home as well, but those are not for them. The user's own rules and all lists come first.
+// servers at home as well, but those are not for them, and some that are abroad have addresses on the list of domestic ones.
+// They stand before that list. The user's own rules and the lists of names come first.
 var miniOverseasEditions = []string{"wetv.vip", "voovmeeting.com", "aliexpress.us"}
 
 func miniConfig(spec miniSpec) minibox.Config {
@@ -79,7 +80,11 @@ func miniConfig(spec miniSpec) minibox.Config {
 		// answer from the node's resolver is asked again through the direct resolver.
 		if r.Policy == "overseas_proxy" {
 			cfg.RequeryDomesticAnswers, cfg.HomeSubnet = true, miniHomeSubnet
-			cfg.Rules = append(cfg.Rules, policy.Rule{Action: policy.Proxy, Suffixes: slices.Clone(miniOverseasEditions)})
+			at := slices.IndexFunc(r.Rules, func(rule miniRoute) bool { return rule.CNIP })
+			if at < 0 {
+				at = len(cfg.Rules)
+			}
+			cfg.Rules = slices.Insert(cfg.Rules, at, policy.Rule{Action: policy.Proxy, Suffixes: slices.Clone(miniOverseasEditions)})
 		}
 		return cfg
 	}

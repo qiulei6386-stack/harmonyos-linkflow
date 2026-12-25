@@ -63,6 +63,7 @@ const TAP_OUTDATED_MS: number = 1500;
  * system has frozen the page's process.
  */
 export class SystemEndReconnectPolicy {
+  private query: number = 0;
   private answers: Array<number> = [];
   private answered: string = '';
   private triedHidden: string = '';
@@ -102,6 +103,7 @@ export class SystemEndReconnectPolicy {
       this.report.lastResult = 'too_often';
       return false;
     }
+    this.query += 1;
     this.attempt = {
       key: key,
       loss: loss,
@@ -113,12 +115,31 @@ export class SystemEndReconnectPolicy {
     return true;
   }
 
-  /**
-   * Whether everything is still as it was when take() said yes: nobody has begun a session or ended one. It is the last word
-   * before the start, so it looks at the state as well: nothing is ever started on top of a session.
-   */
-  public holds(at: SystemEndSituation): boolean {
-    return this.attempt !== null && this.attempt.phase === 'asking' && SystemEndReconnectPolicy.isOver(at);
+  /** A late answer must neither start nor cancel a newer attempt, even when the two queries overlapped. */
+  public queryId(): number {
+    return this.attempt === null ? 0 : this.query;
+  }
+
+  /** A switch turned off while the system was answering or a start was queued cancels that return for good. */
+  public switchedOff(): void {
+    if (this.attempt !== null && this.attempt.phase !== 'started') {
+      this.giveWay();
+      this.report.lastResult = 'switched_off';
+    }
+  }
+
+  /** Check the loss again after each wait. An earlier notice may have corrected the cause while the system was answering. */
+  public holds(at: SystemEndSituation, queued: boolean = false): boolean {
+    const attempt: Attempt | null = this.attempt;
+    if (attempt === null || attempt.phase !== (queued ? 'starting' : 'asking') || !SystemEndReconnectPolicy.isOver(at)) {
+      return false;
+    }
+    if (attempt.again && at.loss === null) {
+      // A refused background launch has already cleared the old loss. Only the foreground gets this retry.
+      return !at.hidden;
+    }
+    return at.loss !== null && at.loss.cause === 'low_memory' && SystemEndReconnectPolicy.keyOf(at.loss) === attempt.key &&
+      at.lost !== null && at.lost.bar === '' && at.lost.scopeFingerprint === attempt.scopeFingerprint;
   }
 
   /** The VPN is gone, and may still come back by itself: the system has not said why it ended, or it has and take() is next. */

@@ -52,8 +52,8 @@ type streamQuery struct {
 }
 
 // NewStream takes over conn. ended is called once, from its own goroutine, when the stream takes no more queries;
-// refused says that the resolver closed it in the middle of its work, as one that answers a single query per
-// connection does.
+// refused says that the resolver closed it after its first answer although there was more to do, as one that answers a
+// single query per connection does.
 func NewStream(conn net.Conn, idle time.Duration, ended func(refused bool)) *Stream {
 	s := &Stream{conn: conn, idle: idle, ended: ended, now: time.Now, turn: make(chan struct{}, 1),
 		next: uint16(rand.Uint32()), waiting: map[uint16]*streamQuery{}}
@@ -259,7 +259,7 @@ func (s *Stream) endLocked(closed bool) {
 		s.timer.Stop()
 		s.timer = nil
 	}
-	refused := closed && s.answered > 0 && len(s.waiting) > 0
+	refused := closed && s.answered == 1 && len(s.waiting) > 0
 	for id, q := range s.waiting {
 		delete(s.waiting, id)
 		q.err = ErrEnded

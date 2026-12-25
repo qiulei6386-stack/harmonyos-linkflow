@@ -73,20 +73,55 @@ type memoryCore struct {
 // openMemoryCore starts the process of a core. sites has what the node reaches besides the resolver and the echo.
 func openMemoryCore(t *testing.T, core string, sites map[string]func(net.Conn)) *memoryCore {
 	kind := tcpKinds()[0] // trojan
+	transportTickets = os.Getenv("LINKFLOW_NODE_TICKETS") != ""
 	n := &tcpNode{sleepNode: newSleepNode(t)}
+	n.unused = time.Minute // as 8.8.8.8 does, 61 seconds on 2026-12-25
 	resolver := n.service.other
+	overHTTPS := serveDNSOverHTTPS(t, n.resolver)
 	n.service.other = func(c net.Conn, to M.Socksaddr) {
+		if elsewhere != nil {
+			elsewhere(c, to)
+			return
+		}
+		if to.String() == "8.8.8.8:443" {
+			overHTTPS(c)
+			return
+		}
+		if strings.HasSuffix(to.Fqdn, "example.com") { // some cores ask the node for the name that they have seen
+			to = M.ParseSocksaddrHostPort("198.51.100.8", to.Port)
+			n.service.serve(c, to)
+			return
+		}
 		if site := sites[to.String()]; site != nil {
 			site(c)
 			return
 		}
 		resolver(c, to)
 	}
-	n.listen(t, kind.serve(t, n))
+	over := os.Getenv("LINKFLOW_RADIO_NODE")
+	name, protocol := kind.document, kind.kind
+	if over != "" {
+		quic, ok := any(n).(interface {
+			serveQUIC(t *testing.T, kind string) int
+		})
+		if !ok {
+			t.Skip("built without QUIC")
+		}
+		n.quiet = true
+		n.port = quic.serveQUIC(t, over)
+		name, protocol = over, over
+	} else {
+		n.listen(t, kind.serve(t, n))
+	}
 	dir := t.TempDir()
-	document := n.documentOf(t, kind.document, kind.kind, n.port, func(o map[string]any) { o["server"] = "198.18.0.1" })
-	if core == "mini-box" {
+	document := n.documentOf(t, name, protocol, n.port, func(o map[string]any) { o["server"] = "198.18.0.1" })
+	if core == "mini-box" && over != "" {
+		document = fmt.Sprintf(`{"linkflow_core":"mini-box","protocol":%q,"policy":"global_proxy","server":"198.18.0.1","server_port":%d,"server_name":"tls.example.test","password":"synthetic password","dns_ip":"8.8.8.8","local_dns_ip":"192.0.2.3","bypass_private":true,"inbounds":[{"type":"tun","mtu":1400,"address":["10.88.0.2/24"]}]}`, over, n.port)
+	} else if core == "mini-box" {
 		document = fmt.Sprintf(`{"linkflow_core":"mini-box","protocol":"trojan","policy":"global_proxy","server":"198.18.0.1","server_port":%d,"server_name":"tls.example.test","password":"synthetic password","dns_ip":"8.8.8.8","local_dns_ip":"192.0.2.3","bypass_private":true,"inbounds":[{"type":"tun","mtu":1400,"address":["10.88.0.2/24"]}]}`, n.port)
+	}
+	if ownDocument != nil {
+		document = ownDocument(core, n)
 	}
 	var roots []byte
 	for _, c := range [][]byte{n.certificate.Certificate[0], n.resolver.Certificate[0]} {
@@ -96,6 +131,9 @@ func openMemoryCore(t *testing.T, core string, sites map[string]func(net.Conn)) 
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if rivals[core].program != "" {
+		return openRival(t, core, protocol, dir, n)
 	}
 	child := exec.Command(os.Args[0], "-test.run=^TestMemoryCoreProcess$", "-test.v", "-test.memprofilerate="+cmp.Or(os.Getenv("LINKFLOW_MEMORY_RATE"), "524288"))
 	child.Env = append(os.Environ(), "LINKFLOW_MEMORY_DIR="+dir)
@@ -119,7 +157,49 @@ func openMemoryCore(t *testing.T, core string, sites map[string]func(net.Conn)) 
 		return ""
 	}
 	tell("ready")
+	n.openDoor(t, over)
+	return &memoryCore{T: t, name: core, proc: fmt.Sprintf("/proc/%d/", child.Process.Pid), node: n.port, tell: tell}
+}
+
+// openDoor has the node on 198.18.0.1 as well.
+func (n *tcpNode) openDoor(t *testing.T, over string) {
+	t.Helper()
 	// mini-box takes no loopback address for a node, and both are to have the same way there.
+	if over != "" {
+		front, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(198, 18, 0, 1), Port: n.port})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { front.Close() })
+		go func() {
+			back, b := map[string]*net.UDPConn{}, make([]byte, 65535)
+			for {
+				k, from, err := front.ReadFromUDP(b)
+				if err != nil {
+					return
+				}
+				to := back[from.String()]
+				if to == nil {
+					if to, err = net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: n.port}); err != nil {
+						return
+					}
+					back[from.String()] = to
+					go func() {
+						b := make([]byte, 65535)
+						for {
+							k, err := to.Read(b)
+							if err != nil {
+								return
+							}
+							_, _ = front.WriteToUDP(b[:k], from)
+						}
+					}()
+				}
+				_, _ = to.Write(b[:k])
+			}
+		}()
+		return
+	}
 	quiet := net.ListenConfig{KeepAlive: -1} // what is sent on an idle connection is the core's (TestLockedRadio)
 	door, err := quiet.Listen(t.Context(), "tcp4", fmt.Sprintf("198.18.0.1:%d", n.port))
 	if err != nil {
@@ -142,7 +222,6 @@ func openMemoryCore(t *testing.T, core string, sites map[string]func(net.Conn)) 
 			}()
 		}
 	}()
-	return &memoryCore{T: t, name: core, proc: fmt.Sprintf("/proc/%d/", child.Process.Pid), node: n.port, tell: tell}
 }
 
 func (m *memoryCore) field(name string) float64 {
@@ -501,3 +580,9 @@ func TestMemoryCoreProcess(t *testing.T) {
 		fmt.Println("@ " + answer)
 	}
 }
+
+// For TestRivalRouting: the way of everything behind the node, and the documents for our own cores.
+var (
+	elsewhere   func(net.Conn, M.Socksaddr)
+	ownDocument func(core string, n *tcpNode) string
+)

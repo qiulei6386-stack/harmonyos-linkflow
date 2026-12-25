@@ -1138,6 +1138,7 @@ export class ConnectionController {
       this.reconnectPolicy.setAutoReconnectEnabled(enabled);
     }
     if (!enabled) {
+      this.systemEnd?.switchedOff();
       this.autoRecoveryRevision = (this.autoRecoveryRevision ?? 0) + 1;
       this.pendingAutoRecovery = null;
       if (this.retryScheduler !== undefined && this.retryScheduler !== null) {
@@ -1318,7 +1319,8 @@ export class ConnectionController {
     extraOutbounds: Array<ExtraOutboundProfileEntry> = [],
     acceptIpv6: boolean = false,
     clashGroupPlan: ClashCompiledGroupPlan | null = null,
-    preserveRouting: boolean = false
+    preserveRouting: boolean = false,
+    returnQuery: number = 0
   ): Promise<ConnectionStateSnapshot> {
     this.lowPowerModeEnabled = lowPowerMode;
     this.userBaseMemLimitMb = lowPowerMode ? 32 : 40;
@@ -1329,6 +1331,11 @@ export class ConnectionController {
     const revision: number = this.startCancellationRevision;
     return this.enqueueOp(async (): Promise<ConnectionStateSnapshot> => {
       if (this.disposed || revision !== this.startCancellationRevision) {
+        return this.stateMachine.getSnapshot();
+      }
+      // A stop, a new owner, a late exit notice or a settings change can overtake the queued automatic return.
+      if (returnQuery > 0 && (returnQuery !== this.systemEnd.queryId() || !this.isAutoReconnectEnabled() ||
+        (!this.uiVisible && !this.allowBackgroundRun) || !this.systemEnd.holds(this.getSystemEndSituation(), true))) {
         return this.stateMachine.getSnapshot();
       }
       if (!splitResolution.valid || splitResolution.requiresScopeConfirmation) {
@@ -1871,6 +1878,7 @@ export class ConnectionController {
 
   public stopSession(): Promise<ConnectionStateSnapshot> {
     this.manuallyStoppedOrRevoked = true;
+    this.systemEnd?.sessionStopped();
     this.startCancellationRevision = (this.startCancellationRevision ?? 0) + 1;
     this.autoRecoveryRevision = (this.autoRecoveryRevision ?? 0) + 1;
     this.pendingAutoRecovery = null;
@@ -1940,6 +1948,7 @@ export class ConnectionController {
   public handleNotificationAction(action: string): Promise<ConnectionStateSnapshot> {
     if (action === 'disconnect') {
       this.telemetry.recordManualIntervention('notification_disconnect');
+      this.systemEnd?.sessionStopped();
       this.autoRecoveryRevision = (this.autoRecoveryRevision ?? 0) + 1;
       this.pendingAutoRecovery = null;
       this.manuallyStoppedOrRevoked = true;

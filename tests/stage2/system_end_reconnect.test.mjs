@@ -1218,6 +1218,136 @@ describe('what stays ended until the user taps', () => {
 
 });
 
+describe('a low-memory return belongs to one loss and one system query', () => {
+  for (const core of CORES) {
+    for (const reenable of [false, true]) {
+      test(`${core}: switching off while waiting cancels this return${reenable ? ', even after switching back on' : ''}`, async () => {
+        const page = await connected({ core });
+        const at = await endedInFront();
+        const question = slow('connection', 'getAllNets');
+        tell(at);
+        await phone.settle();
+        assert.ok(question.waiting);
+        const set = (on) => {
+          page.settingsSnap = page.settingsStore.setAutoReconnectOnNetworkSwitch(on);
+          page.controller.setAutoReconnectEnabled(on);
+        };
+        set(false);
+        if (reenable) set(true);
+        question.answer();
+        await phone.advance(MINUTE);
+        assert.deepEqual([starts(), report().started, phone.vpn], [1, 0, null]);
+        assert.equal(report().lastResult, 'switched_off');
+        await tap();
+        assert.equal(page.connState, 'CONNECTED', 'a manual start is still allowed');
+      });
+    }
+
+    test(`${core}: an earlier crash notice corrects the end before the system answers`, async () => {
+      const page = await connected({ core });
+      const at = await endedInFront();
+      const question = slow('connection', 'getAllNets');
+      tell(at + 500);
+      await phone.settle();
+      assert.ok(question.waiting);
+      tell(at, { event: 'APP_CRASH', reason: 'CppCrash' });
+      await phone.settle();
+      assert.equal(page.controller.getVpnLoss().cause, 'crash');
+      question.answer();
+      await phone.advance(MINUTE);
+      assert.deepEqual([starts(), report().started, phone.vpn], [1, 0, null]);
+    });
+
+    test(`${core}: the user no longer allows a background start when the answer comes`, async () => {
+      const page = await connected({ core });
+      const at = await endedInFront();
+      const question = slow('connection', 'getAllNets');
+      tell(at);
+      await phone.settle();
+      assert.ok(question.waiting);
+      page.settingsSnap.allowBackgroundRun = false;
+      page.controller.setAllowBackgroundRun(false);
+      await phone.hide();
+      await phone.advance(1000);
+      question.answer();
+      await phone.advance(MINUTE);
+      assert.deepEqual([starts(), report().started, phone.vpn], [1, 0, null]);
+    });
+
+    for (const newerVpn of [false, true]) {
+      test(`${core}: late answer cannot ${newerVpn ? 'replace another VPN' : 'cancel the new return'}`, async () => {
+        const page = await connected({ core });
+        const firstEnd = await endedInFront();
+        const stale = slow('connection', 'getAllNets', { done: true });
+        tell(firstEnd);
+        await phone.settle();
+        assert.ok(stale.waiting);
+        await tap();
+        assert.equal(page.connState, 'CONNECTED');
+        const secondEnd = await endedInFront();
+        const current = slow('connection', 'getAllNets');
+        const theirs = { config: {}, fd: 99 };
+        if (newerVpn) phone.tunnel = theirs;
+        tell(secondEnd);
+        await phone.settle();
+        assert.ok(current.waiting);
+        if (newerVpn) stale.answer(); else stale.refuse();
+        await phone.advance(3000);
+        assert.equal(starts(), 2, 'the old query owns neither the new start nor its cancellation');
+        current.answer();
+        await phone.advance(3000);
+        if (newerVpn) {
+          assert.equal(starts(), 2);
+          assert.equal(phone.tunnel, theirs);
+          assert.equal(report().lastResult, 'other_vpn');
+        } else {
+          assertBack(secondEnd, 3);
+        }
+      });
+    }
+
+    for (const action of ['disconnect', 'withdraw consent']) {
+      test(`${core}: ${action} overtakes a queued return`, async () => {
+        const page = await connected({ core });
+        const at = await endedInFront();
+        let unblock;
+        const wait = new Promise((resolve) => { unblock = resolve; });
+        const blocked = page.controller.enqueueOp(() => wait);
+        tell(at);
+        await phone.settle();
+        assert.equal(report().started, 1);
+        page.onRevoked = () => {};
+        const stop = action === 'disconnect' ? page.handleQuickSurfaceAction('disconnect') : page.withdrawConsent();
+        unblock();
+        await blocked;
+        await phone.advance(MINUTE);
+        await stop;
+        assert.equal(starts(), 1);
+        assert.ok(phone.vpn === null);
+      });
+    }
+
+    test(`${core}: switching off before a queued return launches blocks it`, async () => {
+      const page = await connected({ core });
+      const at = await endedInFront();
+      let unblock;
+      const wait = new Promise((resolve) => { unblock = resolve; });
+      const blocked = page.controller.enqueueOp(() => wait);
+      tell(at);
+      await phone.settle();
+      assert.equal(report().started, 1);
+      assert.equal(starts(), 1);
+      page.settingsSnap = page.settingsStore.setAutoReconnectOnNetworkSwitch(false);
+      page.controller.setAutoReconnectEnabled(false);
+      unblock();
+      await blocked;
+      await phone.advance(MINUTE);
+      assert.deepEqual([starts(), phone.vpn], [1, null]);
+      assert.equal(report().lastResult, 'switched_off');
+    });
+  }
+});
+
 describe('the user is faster', () => {
   /** The system takes a while to say what VPN there is, and meanwhile the user does something. */
   async function meanwhile(act, { through = false } = {}) {

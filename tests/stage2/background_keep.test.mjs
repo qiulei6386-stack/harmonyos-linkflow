@@ -422,6 +422,97 @@ describe('a system that refuses', () => {
   });
 });
 
+// Exercise the boundaries between an asynchronous request and a stop, without opening a real socket.
+describe('background keep cancellation boundaries', () => {
+  for (const change of ['missing preferences', 'disabled traffic', 'background off', 'expired grant']) {
+    test(`scheduled connection rechecks ${change} even without a notification`, async () => {
+      await connected({ core: 'mini-box', quiet: true });
+      await phone.lock();
+      await phone.advance(28 * MINUTE);
+      assert.equal(phone.dialed.length, 0);
+      const vpn = phone.vpn;
+      const bridge = vpn.bridge;
+      const prefs = bridge.loadRuntimePreferences();
+      assert.equal(vpn.keepTrafficWanted, true);
+      if (change === 'expired grant') {
+        vpn.activeRequest.privacyGrant = 'obsolete';
+      } else {
+        bridge.loadRuntimePreferences = () => change === 'missing preferences' ? null :
+          { ...prefs, keepTraffic: change !== 'disabled traffic', allowBackgroundRun: change !== 'background off' };
+      }
+      await phone.advance(2 * MINUTE);
+      assert.equal(phone.dialed.length, 0, 'no socket opened with stale authorization');
+    });
+  }
+
+  test('switching off closes an in-flight connection and late success sends nothing', async () => {
+    await connected({ core: 'mini-box' });
+    const { socket } = phone.kits.vpn;
+    const make = socket.constructTCPSocketInstance;
+    let resume;
+    socket.constructTCPSocketInstance = () => {
+      const made = make();
+      const { connect } = made;
+      made.connect = async (...args) => {
+        await connect(...args);
+        await new Promise((resolve) => { resume = resolve; });
+      };
+      return made;
+    };
+    await phone.advance(30 * MINUTE);
+    const [line] = phone.dialed;
+    assert.deepEqual([line.closed, line.up], [false, 0]);
+    await keepSwitch(false);
+    assert.equal(report().state, 'idle');
+    const closedAtStop = line.closed;
+    resume();
+    await phone.advance(100);
+    assert.deepEqual([closedAtStop, line.up, line.down], [true, 0, 0]);
+    assert.equal(report().trafficBytes, 0);
+  });
+
+  test('removing a notice before the start promise settles cannot revive the task', async () => {
+    await withNode({ core: 'mini-box' });
+    const manager = phone.kits.ui.backgroundTaskManager;
+    const start = manager.startBackgroundRunning;
+    let resume;
+    manager.startBackgroundRunning = async (...args) => {
+      const task = await start(...args);
+      await new Promise((resolve) => { resume = resolve; });
+      return task;
+    };
+    await tap();
+    assert.deepEqual([report().state, held()], ['asking', 'computing']);
+    await phone.endTask(1, 3);
+    resume();
+    await phone.advance(30 * MINUTE);
+    assert.deepEqual([held(), report().state, report().removals, phone.dialed.length], [null, 'removed', 1, 1]);
+  });
+
+  for (const event of ['continuousTaskCancel', 'continuousTaskSuspend', 'continuousTaskActive']) {
+    test(`a failed ${event} subscription rolls back, then a new occasion can try again`, async () => {
+      await withNode({ core: 'mini-box' });
+      const manager = phone.kits.ui.backgroundTaskManager;
+      const listen = manager.on;
+      manager.on = (type, callback) => {
+        if (type === event) {
+          throw Object.assign(new Error('subscription failed'), { code: 401 });
+        }
+        listen(type, callback);
+      };
+      await tap();
+      assert.equal(phone.page.connState, 'CONNECTED');
+      assert.deepEqual([held(), report().state, report().lastCode, phone.taskListeners.size], [null, 'refused', 401, 0]);
+      await phone.advance(30 * MINUTE);
+      assert.equal(phone.dialed.length, 1, 'VPN traffic is independent of the UI task');
+      manager.on = listen;
+      await keepSwitch(false);
+      await keepSwitch(true);
+      assert.deepEqual([held(), report().state, phone.taskListeners.size], ['computing', 'held', 3]);
+    });
+  }
+});
+
 describe('the traffic', () => {
   // The task comes with a notice of the system. The traffic needs neither.
   const WAYS = {
@@ -769,6 +860,9 @@ describe('the connection for the traffic', () => {
     await phone.advance(40 * MINUTE);
     assert.equal(phone.dialed.length, 1);
     assert.ok(phone.dialed[0].closed);
+    await look();
+    assert.deepEqual([report().trafficRuns, report().trafficFailures, report().lastTrafficCode], [1, 1, -1]);
+    assert.equal(report().trafficBytes, passed(phone.dialed));
     assert.ok(phone.dialed[0].up < 2 * KB, `${phone.dialed[0].up} bytes of questions`);
   });
 });
@@ -2468,10 +2562,10 @@ describe('what the user reads', () => {
 describe('what the package declares', () => {
   const module = () => fs.readFileSync(path.join(MAIN, 'module.json5'), 'utf8');
 
-  test('both types for the page, both permissions, and nothing else that is new', () => {
+  test('declares both modes with the standard permission only, no restricted ACL', () => {
     const permissions = [...module().matchAll(/"name":\s*"(ohos\.permission\.[^"]+)"/g)].map((m) => m[1]).sort();
     assert.deepEqual(permissions, ['ohos.permission.GET_NETWORK_INFO', 'ohos.permission.INTERNET',
-      'ohos.permission.KEEP_BACKGROUND_RUNNING', 'ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM']);
+      'ohos.permission.KEEP_BACKGROUND_RUNNING']);
     const modes = [...module().matchAll(/"backgroundModes":\s*\[([^\]]*)\]/g)].map((m) => m[1].match(/\w+/g));
     assert.deepEqual(modes, [['taskKeeping', 'dataTransfer']]);
     const page = module().slice(module().indexOf('"abilities"'), module().indexOf('"extensionAbilities"'));

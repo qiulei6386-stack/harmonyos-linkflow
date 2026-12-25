@@ -134,7 +134,8 @@ func TestHowAConnectionEnds(t *testing.T) {
 		whole bool
 	}{
 		{"a whole reply", io.EOF, true},
-		{"a server that closes without a word of TLS", io.ErrUnexpectedEOF, true},
+		{"a truncated stream", io.ErrUnexpectedEOF, false},
+		{"an incomplete frame", &net.OpError{Op: "read", Net: "tcp", Err: io.ErrUnexpectedEOF}, false},
 		{"a connection that broke", syscall.ECONNRESET, false},
 		{"a network that is gone", net.ErrClosed, false},
 	} {

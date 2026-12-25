@@ -108,7 +108,8 @@ func TestStreamTellsHowItEnded(t *testing.T) {
 	}{
 		"idle":                    {1, 0, false},
 		"before the first answer": {0, 1, false},
-		"in the middle":           {1, 1, true},
+		"after a single answer":   {1, 1, true},
+		"after several":           {3, 1, false}, // it takes more than one query, and has its limits
 	} {
 		near, far := net.Pipe()
 		ended := make(chan bool, 1)

@@ -1,0 +1,39 @@
+{
+"names": {
+"233.com": {"kind": "chinese", "abroad": ["233.com.w.cdngslb.com", "8.25.82.231", "8.25.82.228"], "home": ["233.com.w.cdngslb.com", "222.73.33.17", "117.21.230.217"]},
+"bgi.com": {"kind": "chinese", "abroad": ["8.217.138.47"], "home": ["39.108.221.101"]},
+"www.51wan.com": {"kind": "chinese", "abroad": ["127.0.0.1"], "home": ["39.96.24.220"]},
+"www.bgi.com": {"kind": "chinese", "abroad": ["8.217.138.47"], "home": ["39.108.221.101"]},
+"www.catl.com": {"kind": "chinese", "abroad": ["www.catl.com.w.cdngslb.com", "155.102.176.81", "155.102.176.83"], "home": ["www.catl.com.w.cdngslb.com", "61.170.77.82", "117.21.230.214"]},
+"www.citics.com": {"kind": "chinese", "abroad": ["www.citics.com.wsglb0.com", "157.185.156.239"], "home": ["www.citics.com.wsglb0.com", "106.225.224.150", "122.228.26.77"]},
+"www.inspur.com": {"kind": "chinese", "abroad": ["www.inspur.com.wscdns.com", "138.113.24.59", "138.113.19.108"], "home": ["www.inspur.com.wscdns.com", "180.163.117.53", "60.163.129.136"]},
+"www.kaoyan.com": {"kind": "chinese", "abroad": ["danuoyi.qz100.com", "47.89.156.56"], "home": ["danuoyi.qz100.com", "39.97.181.33"]},
+"www.linekong.com": {"kind": "chinese", "abroad": ["www.linekong.com.wscdns.com", "163.171.233.8", "157.185.156.141"], "home": ["www.linekong.com.wscdns.com", "61.147.218.11", "150.138.237.134"]},
+"www.ourpalm.com": {"kind": "chinese", "abroad": ["www.ourpalm.com.eo.dnse0.com", "43.169.95.153"], "home": ["www.ourpalm.com.eo.dnse0.com", "218.92.141.107", "182.40.68.184"]},
+"www.shangri-la.com": {"kind": "foreign", "abroad": ["www.geo.cdn.shangri-la.vip", "www.shangri-la.com.cdn.cloudflare.net", "104.18.0.212", "104.18.1.212"], "home": ["www.geo.cdn.shangri-la.vip", "www.shangri-la.com.w.cdngslb.com", "www.shangri-la.com.queniuqy.com", "180.163.147.87", "180.163.147.83"]},
+"www.unitree.com": {"kind": "chinese", "abroad": ["www.unitree.com.w.kunlungr.com", "163.181.60.205", "163.181.60.201"], "home": ["www.unitree.com.w.kunlungr.com", "180.163.147.84", "180.163.147.86"]}
+},
+"zones": {
+"233.com": ["233.com", "vip3.alidns.com"],
+"51wan.com": ["51wan.com", "ns3.dnsv2.com"],
+"bgi.com": ["bgi.com", "vip3.alidns.com"],
+"catl.com": ["catl.com", "vip3.alidns.com"],
+"citics.com": ["citics.com", "vip3.alidns.com"],
+"inspur.com": ["inspur.com", "ns4"],
+"kaoyan.com": ["kaoyan.com", "dns19.hichina.com"],
+"linekong.com": ["linekong.com", "vip3.alidns.com"],
+"ourpalm.com": ["ourpalm.com", "ns3.dnsv2.com"],
+"shangri-la.com": ["shangri-la.com", "b1.uberns.com"],
+"unitree.com": ["unitree.com", "vip3.alidns.com"],
+"www.51wan.com": ["51wan.com", "ns3.dnsv2.com"],
+"www.bgi.com": ["bgi.com", "vip3.alidns.com"],
+"www.catl.com": ["w.cdngslb.com", "ns1.vip.cdngslb.com"],
+"www.citics.com": ["wsglb0.com", "dns1.wsglb0.org"],
+"www.inspur.com": ["wscdns.com", "dns1.wscdns.org"],
+"www.kaoyan.com": ["qz100.com", "ns1.alidns.com"],
+"www.linekong.com": ["wscdns.com", "dns1.wscdns.org"],
+"www.ourpalm.com": ["dnse0.com", "ns1.qeodns.com"],
+"www.shangri-la.com": ["cloudflare.net", "ns1.cloudflare.net"],
+"www.unitree.com": ["w.kunlungr.com", "ns3.kunlungr.com"]
+}
+}

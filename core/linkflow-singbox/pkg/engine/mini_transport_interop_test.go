@@ -139,8 +139,12 @@ func startTransport(t *testing.T, v transportVariant) *transportSide {
 	return s
 }
 
+// transportTickets has the nodes hand out what a client needs to go on with a session, as sing-box's do. Xray's do not, unless
+// they are told to.
+var transportTickets bool
+
 func (s *transportSide) accept(v transportVariant) func(net.Conn) {
-	config := &tls.Config{Certificates: []tls.Certificate{s.certificate}, SessionTicketsDisabled: true,
+	config := &tls.Config{Certificates: []tls.Certificate{s.certificate}, SessionTicketsDisabled: !transportTickets,
 		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) { s.hello.Store(h); return nil, nil }}
 	if v.ws.Path != "" {
 		config.NextProtos = []string{"http/1.1"}
