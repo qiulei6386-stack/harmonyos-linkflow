@@ -120,3 +120,109 @@ func TestStreamClosedOnThisSideIsNoRefusal(t *testing.T) {
 		}
 	})
 }
+
+// A reused stream may be waiting for a local writer, not for a resolver.
+// A query which was never written must not tear down its siblings.
+func TestStreamQueuedPatienceDoesNotEndSiblings(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		near, far := net.Pipe()
+		defer far.Close()
+		s := NewStream(near, time.Minute, nil)
+		defer s.end(false)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		// Two fresh requests. The second reply stays pending.
+		warm := startAsk(ctx, s, streamAsk(1, "warm"))
+		q := readFrame(t, far)
+		a := streamAsk(2, "held")
+		held := startAsk(ctx, s, a)
+		qa := readFrame(t, far)
+		writeFrame(far, streamReply(q, 1))
+		if r := <-warm; r.err != nil {
+			t.Fatal(r.err)
+		}
+		// Occupy the write slot longer than the reuse limit.
+		s.turn <- struct{}{}
+		_, err := s.Exchange(ctx, streamAsk(3, "queued"))
+		<-s.turn
+		if !errors.Is(err, ErrEnded) || s.Over() {
+			t.Fatalf("queued timeout: err=%v over=%v", err, s.Over())
+		}
+		writeFrame(far, streamReply(qa, 2))
+		if r := <-held; r.err != nil || !bytes.Equal(r.reply, streamReply(a, 2)) {
+			t.Fatal("pending request was lost")
+		}
+	})
+}
+
+// A query queued for 1490 ms still gets the full reply interval after
+// writing. The caller's own deadline can be shorter than either interval.
+func TestStreamQueuedReplyBudget(t *testing.T) {
+	for _, mode := range []string{"answered", "short-deadline", "silent"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				near, far := net.Pipe()
+				defer far.Close()
+				s := NewStream(near, time.Minute, nil)
+				defer s.end(false)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				warm := startAsk(ctx, s, streamAsk(1, "warm"))
+				q := readFrame(t, far)
+				a := streamAsk(2, "held")
+				held := startAsk(ctx, s, a)
+				qa := readFrame(t, far)
+				writeFrame(far, streamReply(q, 1))
+				if r := <-warm; r.err != nil {
+					t.Fatal(r.err)
+				}
+
+				s.turn <- struct{}{}
+				budget := 4 * time.Second
+				if mode == "short-deadline" {
+					budget = streamPatience + 5*time.Millisecond
+				}
+				start := time.Now()
+				child, stop := context.WithTimeout(ctx, budget)
+				defer stop()
+				b := streamAsk(3, "queued")
+				queued := startAsk(child, s, b)
+				synctest.Wait()
+				time.Sleep(streamPatience - 10*time.Millisecond)
+				<-s.turn
+				qb := readFrame(t, far)
+				synctest.Wait()
+				wrote := time.Now()
+				if mode == "silent" {
+					r := <-queued
+					if !errors.Is(r.err, ErrEnded) || !s.Over() || time.Since(wrote) != streamPatience {
+						t.Fatalf("silence ended after %v from write, err=%v", time.Since(wrote), r.err)
+					}
+					if r := <-held; !errors.Is(r.err, ErrEnded) {
+						t.Fatal("silent stream retained another query")
+					}
+					return
+				}
+				if mode == "short-deadline" {
+					if r := <-queued; !errors.Is(r.err, context.DeadlineExceeded) || time.Since(start) != budget || s.Over() {
+						t.Fatalf("caller deadline: elapsed=%v err=%v over=%v", time.Since(start), r.err, s.Over())
+					}
+				} else {
+					time.Sleep(20 * time.Millisecond)
+					synctest.Wait()
+					if s.Over() {
+						t.Fatal("healthy stream ended while waiting 20 ms after local queueing")
+					}
+					writeFrame(far, streamReply(qb, 3))
+					if r := <-queued; r.err != nil || !bytes.Equal(r.reply, streamReply(b, 3)) {
+						t.Fatal("queued reply lost")
+					}
+				}
+				writeFrame(far, streamReply(qa, 2))
+				if r := <-held; r.err != nil || !bytes.Equal(r.reply, streamReply(a, 2)) {
+					t.Fatal("pending reply lost")
+				}
+			})
+		})
+	}
+}

@@ -90,7 +90,7 @@ func (e *Engine) namedRoute(host string, ip netip.Addr, network string, port uin
 		}
 	}
 	route, _ := e.table.DecideRoute(host, ip, network, port)
-	if outer && route.Action == policy.Direct && e.routes.proxied(ip, time.Now()) {
+	if outer && route.Action == policy.Direct && e.routes.outerProxied(ip, time.Now()) {
 		return policy.Route{}, false
 	}
 	return route, true
@@ -150,7 +150,8 @@ func (e *Engine) dialFlow(ctx context.Context, network string, dst netip.AddrPor
 	return e.connectRoute(ctx, network, d.Addr.String(), policy.Route{Action: d.Action, Outbound: d.Outbound}, state.Generation)
 }
 
-// Global proxy mode with just one exit does not need address tracking.
+// A proxy-only IP policy needs no mandatory address guards. Direct name
+// exceptions can still require the separate ECH history.
 func mayDirectIP(c Config) bool {
 	if c.Default == policy.Direct {
 		return true
@@ -193,6 +194,7 @@ const (
 type addrRoutes struct {
 	mu    sync.Mutex
 	until map[netip.Addr]time.Time
+	outer outerHistory
 	// On a collision, keep the live exits in resolution order, newest last.
 	// Each address has at most one lease per configured exit (including the
 	// primary). Single-exit plans use only until. See bindLocked.

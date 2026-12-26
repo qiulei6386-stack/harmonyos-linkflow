@@ -46,20 +46,14 @@ func TestRepeatedNetworkNoticeChangesNothing(t *testing.T) {
 func TestALateAnswerAfterCloseRevivesNothing(t *testing.T) {
 	r := powerResolver()
 	e := dcEngine(t, r)
-	r.hold = make(chan struct{})
+	release := r.holdQuestion(t)
 	ctx := context.Background()
 	done := make(chan error, 1)
 	go func() {
 		_, err := e.ExchangeDNS(ctx, dcQuery(1, "late.example.test", 1))
 		done <- err
 	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for r.count("A") == 0 || e.Stats().Active == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the query never reached the resolver")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	r.waitQuestion(t, e)
 	if err := e.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -72,12 +66,11 @@ func TestALateAnswerAfterCloseRevivesNothing(t *testing.T) {
 		t.Fatal("close did not release the query in flight")
 	}
 	// The resolver answers only now, after the close.
-	close(r.hold)
-	for r.answered.Load() == 0 {
-		if time.Now().After(deadline.Add(2 * time.Second)) {
-			t.Fatal("the synthetic resolver never answered")
-		}
-		time.Sleep(time.Millisecond)
+	release()
+	select {
+	case <-r.replied:
+	case <-time.After(2 * time.Second):
+		t.Fatal("resolver did not attempt its late answer")
 	}
 	if got := e.DNSCounters(); got.Stored != 0 || e.answers.size() != 0 {
 		t.Fatalf("a late answer was kept: %+v", got)

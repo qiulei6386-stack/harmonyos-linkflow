@@ -220,14 +220,22 @@ func (l *tcpLine) received() {
 	if !l.waiting.Load() || l.looked.Swap(true) {
 		return
 	}
+	l.checkAck(readTCPLine)
+}
+
+func (l *tcpLine) checkAck(read func(syscall.RawConn) (tcpLineState, bool)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.waiting.Load() {
 		return
 	}
-	if state, ok := readTCPLine(l.socket); ok && !state.unacked {
-		l.waiting.Store(false)
+	// Make a writer arriving after the ACK snapshot take the lock. Otherwise
+	// sent could see the previous watch and return just before we stop it.
+	l.waiting.Store(false)
+	if state, ok := read(l.socket); ok && !state.unacked {
 		l.timer.Stop()
+	} else {
+		l.waiting.Store(true) // retain the original timer and its evidence
 	}
 }
 

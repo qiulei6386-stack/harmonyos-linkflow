@@ -113,20 +113,13 @@ func TestNetworkReturnResolvesOnDemand(t *testing.T) {
 func TestAQueryInFlightIsReclaimedWithItsNetwork(t *testing.T) {
 	r := powerResolver()
 	e := dcEngine(t, r)
-	r.hold = make(chan struct{})
-	defer close(r.hold) // lets the synthetic resolver's goroutine end with the test
+	r.holdQuestion(t)
 	done := make(chan error, 1)
 	go func() {
 		_, err := e.ExchangeDNS(context.Background(), dcQuery(1, "slow.example.test", 1))
 		done <- err
 	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for r.count("A") == 0 || e.Stats().Active == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the query never reached the resolver")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	r.waitQuestion(t, e)
 	before := e.DNSCounters()
 	if err := e.UpdateNetwork("1/WIFI/wlan0", false); err != nil {
 		t.Fatal(err)

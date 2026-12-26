@@ -119,11 +119,12 @@ type Engine struct {
 	routes                *addrRoutes
 	sites                 *directdns.Sites // on no list, and domestic
 	trackDNS              bool
+	guardOuter            bool // a listed name can route an ECH flow directly
 	namedExits            bool
 	observe               func(Decision)
 	blockQUIC             bool
 	requeryDomestic       bool
-	transportIndependent  bool // No transport or port constraints on destination rules.
+	filterAddresses       bool // IP guards can be chosen without knowing the next flow's protocol or port.
 
 	// DNS work (dns_cache.go): answers kept for repeated queries, and what was asked and opened.
 	answers                            dnsAnswerCache
@@ -193,13 +194,16 @@ func Open(c Config, out Outbounds) (*Engine, error) {
 	}
 	out.Extra = selected
 	// DNS cannot predict the transport and port of future application traffic.
-	transportIndependent := true
+	transportIndependent, guardOuter := true, false
 	for _, r := range c.Rules {
 		if r.Network != "" || len(r.Ports) != 0 {
 			transportIndependent = false
-			break
+		}
+		if r.Action == policy.Direct && len(r.Domains)+len(r.Suffixes) != 0 {
+			guardOuter = true
 		}
 	}
+	trackIP := mayDirectIP(c) || len(exits) > 0
 	if c.Addresses == nil {
 		c.Addresses = new(Addresses)
 	}
@@ -207,8 +211,9 @@ func Open(c Config, out Outbounds) (*Engine, error) {
 		proxyDNSTLS: c.ProxyDNSTLS, ipv4Only: c.IPv4Only, roots: c.Roots,
 		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, networkDNS: c.NetworkDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
 		dnsEpoch: 1, dnsIdle: dnsShareIdle,
-		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC, trackDNS: mayDirectIP(c) || len(exits) > 0, namedExits: len(exits) > 0,
-		transportIndependent: transportIndependent, homeDomains: homeDomains, homeCandidates: slices.Clone(c.HomeCandidates),
+		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC,
+		trackDNS: guardOuter || trackIP, guardOuter: guardOuter, namedExits: len(exits) > 0,
+		filterAddresses: transportIndependent || !trackIP, homeDomains: homeDomains, homeCandidates: slices.Clone(c.HomeCandidates),
 		requeryDomestic: transportIndependent && c.RequeryDomesticAnswers && c.DirectDNS.IsValid() && c.ProxyDNS.IsValid(), homeSubnet: c.HomeSubnet}, nil
 }
 

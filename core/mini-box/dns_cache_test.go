@@ -9,7 +9,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
-	"sync/atomic"
+
 	"testing"
 	"time"
 
@@ -165,12 +165,12 @@ func TestDNSAnswerCacheIsolationAndBounds(t *testing.T) {
 
 // dcResolver serves DNS over TCP on in-memory pipes for a fake exit and counts the connections it got.
 type dcResolver struct {
-	mu        sync.Mutex
-	conns     map[string]int
-	rcode     byte
-	answered  atomic.Int32
-	hold      chan struct{}
-	answerFor func(name string) netip.Addr
+	mu                sync.Mutex
+	conns             map[string]int
+	rcode             byte
+	received, replied chan struct{}
+	hold              chan struct{}
+	answerFor         func(name string) netip.Addr
 }
 
 func (r *dcResolver) dial(exit string) DialFunc {
@@ -189,6 +189,11 @@ func (r *dcResolver) dial(exit string) DialFunc {
 			if _, err := io.ReadFull(server, q); err != nil {
 				return
 			}
+			// A successful dial alone is not proof the resolver got the query.
+			select {
+			case r.received <- struct{}{}:
+			default:
+			}
 			if r.hold != nil {
 				<-r.hold
 			}
@@ -199,10 +204,35 @@ func (r *dcResolver) dial(exit string) DialFunc {
 				ip := r.answerFor("").As4()
 				reply = dcReply(q, 0, false, dcRecord(1, 300, ip[:]))
 			}
-			r.answered.Add(1)
+
 			_, _ = server.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(reply))), reply...))
+			select {
+			case r.replied <- struct{}{}:
+			default:
+			}
 		}()
 		return client, nil
+	}
+}
+
+// holdQuestion pauses the first complete request. Release is safe on early test failure.
+func (r *dcResolver) holdQuestion(t *testing.T) func() {
+	r.received, r.replied = make(chan struct{}, 1), make(chan struct{}, 1)
+	r.hold = make(chan struct{})
+	release := sync.OnceFunc(func() { close(r.hold) })
+	t.Cleanup(release)
+	return release
+}
+
+func (r *dcResolver) waitQuestion(t *testing.T, e *Engine) {
+	t.Helper()
+	select {
+	case <-r.received:
+		if r.count("A") == 0 || e.Stats().Active == 0 {
+			t.Fatal("untracked query at resolver")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("resolver did not read the entire query")
 	}
 }
 

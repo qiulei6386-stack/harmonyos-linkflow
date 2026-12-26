@@ -281,9 +281,14 @@ type primaryAnswer struct {
 	ttl  uint32
 }
 
-// Keep mandatory guards separate from addresses which would already use the
-// primary proxy. Both paths use the original answer's lifetime.
-func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map[netip.Addr]uint32, primary []primaryAnswer) []primaryAnswer {
+// An address with a safe IP route may still need an ECH check. Only
+// fallback addresses also participate in primary/secondary collisions.
+type extraAddress struct {
+	primaryAnswer
+	collision bool
+}
+
+func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map[netip.Addr]uint32, extra []extraAddress) []extraAddress {
 	if !keep {
 		return nil
 	}
@@ -294,29 +299,30 @@ func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map
 	// A public address can otherwise fall through to either direct or
 	// the primary proxy. Only a secondary needs a slot in the latter
 	// case. Track primary-only answers separately for collision detection.
-	if e.transportIndependent {
+	if e.filterAddresses {
 		for ip := range records {
 			if !ip.IsPrivate() && ip.IsGlobalUnicast() {
 				route, fallback := e.table.DecideRoute("", ip, "tcp", 443)
 				if route.Action == policy.Direct {
 					continue
 				}
-				if e.namedExits && fallback && route.Action == policy.Proxy {
-					if exit != "" {
-						continue
-					}
-					primary = append(primary, primaryAnswer{ip, records[ip]})
+				collision := e.namedExits && fallback && route.Action == policy.Proxy
+				if collision && exit != "" {
+					continue
+				}
+				if collision || e.guardOuter {
+					extra = append(extra, extraAddress{primaryAnswer{ip, records[ip]}, collision})
 				}
 			}
 			delete(records, ip)
 		}
 	}
-	return primary
+	return extra
 }
 
 // Caller holds the engine lock and, if there are addresses, the routes lock.
 // Zero generation keeps the single-exit case free of per-exit allocations.
-func (e *Engine) bindAnswersLocked(records map[netip.Addr]uint32, primary []primaryAnswer, exit string, answered, now time.Time) bool {
+func (e *Engine) bindAnswersLocked(records map[netip.Addr]uint32, extra []extraAddress, exit string, answered, now time.Time) bool {
 	var generation uint64
 	if e.namedExits {
 		generation = e.state.Generation
@@ -324,7 +330,14 @@ func (e *Engine) bindAnswersLocked(records map[netip.Addr]uint32, primary []prim
 	if len(records) != 0 && !e.routes.storeExitNotingLocked(records, exit, answered, now, generation) {
 		return false
 	}
-	e.routes.rememberPrimaryLocked(primary, answered, now, generation)
+	for _, item := range extra {
+		if e.guardOuter {
+			e.routes.outer.keep(item.addr, answered.Add(addrKeep(item.ttl)), now)
+		}
+		if item.collision {
+			e.routes.rememberPrimaryLocked([]primaryAnswer{item.primaryAnswer}, answered, now, generation)
+		}
+	}
 	return true
 }
 
@@ -339,9 +352,9 @@ func (e *Engine) bindAnswersLocked(records map[netip.Addr]uint32, primary []prim
 // the address memory keeps.
 func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswer, epoch uint64, clock func() time.Time) ([]byte, bool, error) {
 	records := make(map[netip.Addr]uint32)
-	var local [4]primaryAnswer
-	primary := e.keptAddresses(hit.reply, hit.keep, hit.exit, records, local[:0])
-	if len(records) != 0 || len(primary) > 0 {
+	var local [4]extraAddress
+	extra := e.keptAddresses(hit.reply, hit.keep, hit.exit, records, local[:0])
+	if len(records) != 0 || len(extra) > 0 {
 		e.routes.mu.Lock()
 		defer e.routes.mu.Unlock()
 	}
@@ -359,7 +372,7 @@ func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswe
 	if !now.Before(hit.expires) {
 		return nil, false, nil
 	}
-	if !e.bindAnswersLocked(records, primary, hit.exit, hit.stored, now) {
+	if !e.bindAnswersLocked(records, extra, hit.exit, hit.stored, now) {
 		// A partial answer would let unnamed flows use the direct fallback.
 		return nil, false, ErrRouteLimit
 	}
@@ -370,9 +383,9 @@ func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswe
 func (e *Engine) settleExit(ctx context.Context, reply []byte, err error, epoch uint64, keep bool, exit string) ([]byte, error) {
 	// Process a shared reply once, before any waiter is allowed to use it.
 	records := make(map[netip.Addr]uint32)
-	var local [4]primaryAnswer
-	primary := e.keptAddresses(reply, err == nil && keep, exit, records, local[:0])
-	if len(records) != 0 || len(primary) > 0 {
+	var local [4]extraAddress
+	extra := e.keptAddresses(reply, err == nil && keep, exit, records, local[:0])
+	if len(records) != 0 || len(extra) > 0 {
 		// Lock routes first so a busy route lookup cannot stall a handover.
 		e.routes.mu.Lock()
 		defer e.routes.mu.Unlock()
@@ -387,7 +400,7 @@ func (e *Engine) settleExit(ctx context.Context, reply []byte, err error, epoch 
 	}
 	// The same time for the store and the shared-address marks it may leave.
 	now := time.Now()
-	if !e.bindAnswersLocked(records, primary, exit, now, now) {
+	if !e.bindAnswersLocked(records, extra, exit, now, now) {
 		// A partial answer would let unnamed flows use the direct fallback.
 		return nil, ErrRouteLimit
 	}

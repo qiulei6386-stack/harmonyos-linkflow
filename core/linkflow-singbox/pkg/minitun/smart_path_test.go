@@ -48,11 +48,14 @@ func TestSmartRoutePacketPath(t *testing.T) {
 						go func() {
 							defer b.Close()
 							data := make([]byte, len(q)+2)
-							if _, err := io.ReadFull(b, data); err != nil || !bytes.Equal(data[2:], q) {
+							// A shared resolver stream assigns its own transaction ID.
+							// Check the length and every other byte, then echo that ID.
+							// The packet returned to the client must still match resp.
+							if _, err := io.ReadFull(b, data); err != nil || int(binary.BigEndian.Uint16(data)) != len(q) || !bytes.Equal(data[4:], q[2:]) {
 								return
 							}
 							binary.BigEndian.PutUint16(data, uint16(len(resp)))
-							_, _ = b.Write(append(data[:2], resp...))
+							_, _ = b.Write(append(data[:4], resp[2:]...))
 						}()
 					} else {
 						dials <- opened{exit, n, dst, b}
@@ -120,6 +123,12 @@ func TestSmartRoutePacketPath(t *testing.T) {
 			if err := s.Close(); err != nil {
 				t.Fatal(err)
 			}
+			// The stack owns the client flow. The engine owns the shared DNS
+			// socket and can still be closing it asynchronously after EOF.
+			if st := e.Stats(); st.Opened != 2 || st.Active != st.SharedDNS || st.Pending != 0 || len(dials) != 0 {
+				t.Fatalf("expected one resolver and one released client flow %+v", st)
+			}
+			e.ResetDNS()
 			if st := e.Stats(); st.Active != 0 || st.Pending != 0 || len(dials) != 0 {
 				t.Fatalf("unreleased or duplicate flow %+v", st)
 			}

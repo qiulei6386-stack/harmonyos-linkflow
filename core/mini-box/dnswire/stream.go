@@ -84,10 +84,12 @@ func (s *Stream) Exchange(ctx context.Context, query []byte) ([]byte, error) {
 	copy(frame[2:], query)
 	be.PutUint16(frame[2:], id)
 
-	limit, _ := ctx.Deadline()
+	deadline, _ := ctx.Deadline()
+	limit := deadline
+	var timer *time.Timer
 	var silent <-chan time.Time
 	if before > 0 {
-		timer := time.NewTimer(streamPatience)
+		timer = time.NewTimer(streamPatience)
 		defer timer.Stop()
 		silent = timer.C
 		if soon := time.Now().Add(streamPatience); limit.IsZero() || soon.Before(limit) {
@@ -99,11 +101,34 @@ func (s *Stream) Exchange(ctx context.Context, query []byte) ([]byte, error) {
 		select {
 		case turn <- struct{}{}:
 			turn = nil // written once
+			// Queue admission can win the select even after cancellation.
+			// Until a frame is actually started, abandon only this query.
+			if err := streamBudgetErr(ctx, limit); err != nil {
+				<-s.turn
+				s.forget(id, q)
+				return nil, err
+			}
 			err := s.conn.SetWriteDeadline(limit)
+			if canceled := streamBudgetErr(ctx, limit); canceled != nil {
+				<-s.turn
+				s.forget(id, q)
+				return nil, canceled
+			}
 			if err == nil {
 				_, err = s.conn.Write(frame)
 			}
 			<-s.turn
+			if timer != nil {
+				// The queue and write still share their original bound. Only
+				// after sending the query can we judge resolver silence. Reuse
+				// the same timer and never extend the caller's total budget.
+				if err != nil || !deadline.IsZero() && time.Until(deadline) <= streamPatience {
+					timer.Stop()
+					silent = nil
+				} else {
+					timer.Reset(streamPatience)
+				}
+			}
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				s.end(false)
 			} else if err != nil {
@@ -118,9 +143,18 @@ func (s *Stream) Exchange(ctx context.Context, query []byte) ([]byte, error) {
 			be.PutUint16(q.reply, be.Uint16(query))
 			return q.reply, nil
 		case <-ctx.Done():
-			s.forget(id)
+			s.forget(id, q)
 			return nil, ctx.Err()
 		case <-silent:
+			if err := streamBudgetErr(ctx, deadline); err != nil {
+				s.forget(id, q)
+				return nil, err
+			}
+			if turn != nil {
+				// Time waiting for the writer is not resolver silence.
+				s.forget(id, q)
+				return nil, ErrEnded
+			}
 			silent = nil
 			s.mu.Lock()
 			if s.answered == before {
@@ -129,6 +163,21 @@ func (s *Stream) Exchange(ctx context.Context, query []byte) ([]byte, error) {
 			s.mu.Unlock()
 		}
 	}
+}
+
+// A deadline can pass before its cancellation callback is scheduled.
+// An internal reuse limit instead asks for a retry on another connection.
+func streamBudgetErr(ctx context.Context, limit time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !limit.IsZero() && !time.Now().Before(limit) {
+		if deadline, ok := ctx.Deadline(); ok && !deadline.After(limit) {
+			return context.DeadlineExceeded
+		}
+		return ErrEnded
+	}
+	return nil
 }
 
 // join registers q under an ID of its own and returns it with the number of answers the stream has read so far.
@@ -189,10 +238,10 @@ func (s *Stream) RetireUnanswered() {
 }
 
 // forget drops a query nobody waits for. An answer that comes later matches nothing.
-func (s *Stream) forget(id uint16) {
+func (s *Stream) forget(id uint16, q *streamQuery) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.waiting[id]; ok {
+	if s.waiting[id] == q { // the 16-bit ID may have been issued again
 		delete(s.waiting, id)
 		s.restLocked()
 	}
