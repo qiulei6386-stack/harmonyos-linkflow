@@ -6,6 +6,8 @@ LinkFlow 使用 ArkTS、ArkUI 和 `sing-box v1.14.9`，面向 HarmonyOS 7.0（AP
 
 [Beta 2 合并与验证记录](docs/beta2-integration-verification.md) · [隐私政策草稿](docs/privacy-policy-draft.md) · [两版并存与数据说明](docs/package-name-migration-plan.md) · [发布检查清单](docs/release-candidate-checklist.md)
 
+**12 月 26 日 · MINI-BOX 上传与短连接** · [回归报告](tests/stage2/2026-12-26-mini-uplink/README.md) · [完整源码补丁](tests/stage2/2026-12-26-mini-uplink/mini-box-uplink.patch) · [12 轮对照](tests/stage2/2026-12-26-mini-uplink/comparison.csv) · [脱敏测试数据](tests/stage2/2026-12-26-mini-uplink/measurements.zip) · [验证摘要](tests/stage2/2026-12-26-mini-uplink/validation.json)
+
 **12 月 26 日 · 四内核离线对照** · [分流、保活与性能报告](tests/stage2/2026-12-26-four-cores-tuning/README.md) · [完整源码补丁](tests/stage2/2026-12-26-four-cores-tuning/mini-box-source.patch) · [脱敏数据与验证记录](tests/stage2/2026-12-26-four-cores-tuning/verification.zip)
 
 **12 月 26 日 · MINI-BOX 分流、保活与竞态复测** · [验证报告](tests/stage2/2026-12-26-mini-box-regression/README.md) · [汇总数据](tests/stage2/2026-12-26-mini-box-regression/summary.json) · [累计源码补丁](tests/stage2/2026-12-26-mini-box-regression/LinkFlow-618d469.patch)

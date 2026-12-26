@@ -1,0 +1,78 @@
+{
+  "base": "d68596fa3037b8f3a6412e95bd811c16051a04de",
+  "tree": "cf3b613fcd554868c4c11a7a9da3bc63a7cd6e62",
+  "go": {
+    "mini-race": {
+      "pass": 827,
+      "skip": [],
+      "fail": [],
+      "top_pass": 261
+    },
+    "mini-regular": {
+      "pass": 827,
+      "skip": [],
+      "fail": [],
+      "top_pass": 261
+    },
+    "tun-race": {
+      "pass": 143,
+      "skip": [],
+      "fail": [],
+      "top_pass": 77
+    },
+    "engine-race": {
+      "pass": 1287,
+      "skip": [
+        "TestMiniVisionEndsWithoutAnAlert",
+        "TestCrashReportChild"
+      ],
+      "fail": [
+        "TestMiniNodeFlowsMayBeClosedAtAnyTime/vmess-none-tls=true",
+        "TestMiniNodeFlowsMayBeClosedAtAnyTime"
+      ],
+      "top_pass": 340
+    },
+    "focused": {
+      "pass": 59,
+      "skip": [],
+      "fail": [],
+      "top_pass": 29
+    },
+    "boundary-x20": {
+      "pass": 120,
+      "skip": [],
+      "fail": [],
+      "top_pass": 120
+    },
+    "vmess-x25": {
+      "pass": 50,
+      "skip": [],
+      "fail": [],
+      "top_pass": 25
+    },
+    "close-group-x2": {
+      "pass": 86,
+      "skip": [],
+      "fail": [],
+      "top_pass": 2
+    }
+  },
+  "app": {
+    "tests": 2075,
+    "pass": 2075,
+    "fail": 0,
+    "skipped": 0,
+    "cancelled": 0
+  },
+  "hashes": {
+    "libsingbox.so": "4972d06b3b17feafa6269a6758a936706f27d47ce434e512fa1485c7e8756ab2",
+    "entry-default-unsigned.hap": "4f49b0d14441f1e7d5e8ef02722b7cb916f836386526ba60e844fe09be983ebd",
+    "verified.so": "1b55a85f2b4cd18f82df4c84aa02380ebcd437ecb0b77e6cae66f51467af1fed",
+    "baseline.test": "c968844d23e4861c9a1c8fc9a1266ff9220dee8de0d8cdc06333eb198f0c2a59",
+    "final.test": "b46e07cdf113033886eb2b9fbdb09b1c0761edcbf242af575829fdb5f34f2b5f",
+    "mini-box-uplink.patch": "aef723f21b95990cea5237ff954a23773790793d164e717608ff36ba50fe1340"
+  },
+  "applied_to_clean_tree": true,
+  "hap_unsigned_library_matched": true,
+  "device_tested": false
+}
