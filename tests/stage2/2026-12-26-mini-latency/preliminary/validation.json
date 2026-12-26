@@ -1,0 +1,85 @@
+{
+  "base": "8b3cf90be8ad4535ef807a5d4a510df788831f95",
+  "tree": "0baadc6880e1b43dcf9cf648e1b97e4828071661",
+  "go": {
+    "mini-race": {
+      "pass": 843,
+      "skip": [],
+      "fail": [],
+      "top_pass": 270
+    },
+    "mini-regular": {
+      "pass": 843,
+      "skip": [],
+      "fail": [],
+      "top_pass": 270
+    },
+    "tun-race": {
+      "pass": 150,
+      "skip": [],
+      "fail": [],
+      "top_pass": 81
+    },
+    "engine-race": {
+      "pass": 1296,
+      "skip": [
+        "TestMiniVisionEndsWithoutAnAlert",
+        "TestCrashReportChild"
+      ],
+      "fail": [],
+      "top_pass": 348
+    },
+    "focused": {
+      "pass": 32,
+      "skip": [],
+      "fail": [],
+      "top_pass": 14
+    },
+    "smoke-race-final": {
+      "pass": 6,
+      "skip": [],
+      "fail": [],
+      "top_pass": 6
+    }
+  },
+  "app": {
+    "tests": 2075,
+    "pass": 2075,
+    "fail": 0,
+    "skipped": 0,
+    "cancelled": 0
+  },
+  "hashes": {
+    "libsingbox.so": "e2402f6a5e15a58a3b3f423b38d513b916a79d3001eeb95f20eb07fe0611d54c",
+    "entry-default-unsigned.hap": "5a5686a8ef3fff4ee85c9e946e4443f9ca2a971239f897a373b56a27a1a984d4",
+    "verified.so": "8b616aa22d129a12022279de75e567cc8c6cf44d001329c95255587cf4bbf397",
+    "baseline.test": "fd6eda38bd70148ed0192f109c20884cd7b0e0b4678353fde404b97f6df156e0",
+    "final.test": "9f96fffe2c76a4d67b6fcf423b0717234861b0aa89f97e97bbf88dafa3647408",
+    "mini-latency-sleep.patch": "9e1e3f08833b765fb7d46529280ce8d4c95b7232dc3510d8bd798dcdab2fd5a3",
+    "named-before-engine.test": "513533786f9856011404be3e8992643485fcda450729c5325936635afe28bf6e",
+    "named-before-memory_scenarios_linux_test.go": "0d458824c0c529b4c4267398df58331cbc553ed5a8e51b2e697ae3ff0536050f",
+    "named-before-app_documents.json": "5113e1c61ff7e2795a1337d78b2d57fdc693aa230e7a9e3690c5667fd7ff907a",
+    "named-after-engine.test": "0ecd9f26d84cd8b13405f3cb198a8d254af51ac9bb6acc6f69acdb61cc5d668c",
+    "named-after-memory_scenarios_linux_test.go": "0d458824c0c529b4c4267398df58331cbc553ed5a8e51b2e697ae3ff0536050f",
+    "named-after-app_documents.json": "5113e1c61ff7e2795a1337d78b2d57fdc693aa230e7a9e3690c5667fd7ff907a",
+    "diag-before-diag.test": "aff8795c1179835c0f26db608b3a0650f258d9115adeac63e214a3d0a95078ca",
+    "diag-before-memory_scenarios_linux_test.go": "0d458824c0c529b4c4267398df58331cbc553ed5a8e51b2e697ae3ff0536050f",
+    "diag-before-app_documents.json": "5113e1c61ff7e2795a1337d78b2d57fdc693aa230e7a9e3690c5667fd7ff907a",
+    "diag-before-diag.go": "c7e0663adc1c5b52df0211c68f1096ddcb90efc2a295701f1f5e69e24ec36851",
+    "diag-after-diag.test": "c58416c6471fb1063fb70c370409810f89cd102a53fa5a79d96cc1e67221faf7",
+    "diag-after-memory_scenarios_linux_test.go": "0d458824c0c529b4c4267398df58331cbc553ed5a8e51b2e697ae3ff0536050f",
+    "diag-after-app_documents.json": "5113e1c61ff7e2795a1337d78b2d57fdc693aa230e7a9e3690c5667fd7ff907a",
+    "diag-after-diag.go": "c7e0663adc1c5b52df0211c68f1096ddcb90efc2a295701f1f5e69e24ec36851"
+  },
+  "applied_to_clean_tree": true,
+  "hap_unsigned_library_matched": true,
+  "device_tested": false,
+  "locked_clock": {
+    "old_failed": 50,
+    "fixed_passed": 1000
+  },
+  "linux_tcp_top_pass": 14,
+  "linux_tcp_incl_children": 20,
+  "diagnostic_fixture_race_corrected": true,
+  "deployed": false
+}

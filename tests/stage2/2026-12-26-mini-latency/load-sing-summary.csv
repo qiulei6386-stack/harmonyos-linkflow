@@ -1,0 +1,5 @@
+version,binary_sha256,protocol,core,window_s,bursts,unmarked_starts,estimated_active_s,packets_up,packets_down,ip_bytes,waiting_connections_lost,messages_late_5s,starts_at_message,starts_at_reconnect
+finaldown,fd6eda38bd70148ed0192f109c20884cd7b0e0b4678353fde404b97f6df156e0,trojan,sing-box,240,2,1,20,3,3,756,1,1,1,0
+latency26,816b66547325d6623af271f455004c08ee7c041238d01c2f6635818585e09d3b,trojan,sing-box,240,2,1,20,3,2,704,1,1,1,0
+finaldown,fd6eda38bd70148ed0192f109c20884cd7b0e0b4678353fde404b97f6df156e0,hysteria2,sing-box,240,16,15,160,17,16,2166,1,1,1,0
+latency26,816b66547325d6623af271f455004c08ee7c041238d01c2f6635818585e09d3b,hysteria2,sing-box,240,16,15,160,17,16,2158,1,1,1,0

@@ -1,0 +1,4 @@
+case,subset,home_before,home_final,node_before,node_final,exit_before,exit_final
+58,fresh,1,1,2,1,direct,direct
+261,fresh,1,1,1,2,direct,direct
+573,fresh,0,0,1,2,node,node

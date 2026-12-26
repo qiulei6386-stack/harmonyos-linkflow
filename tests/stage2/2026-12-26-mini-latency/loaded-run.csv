@@ -1,0 +1,9 @@
+core,protocol,side,stage,result,seconds,ip_bytes,lost,late,bursts,active_s
+mini-box,trojan,finaldown,warmup-download,dial-timeout,33.43,,,,,
+mini-box,hysteria2,finaldown,complete,clean,314.94,2077,0,0,10,100
+mini-box,trojan,latency26,warmup-open,dial-timeout,32.88,,,,,
+mini-box,hysteria2,latency26,complete,clean,307.96,2078,0,0,10,100
+sing-box,trojan,finaldown,warmup-or-window-or-postcheck,counter-anomaly,310.79,756,1,1,2,20
+sing-box,trojan,latency26,warmup-or-window-or-postcheck,counter-anomaly,310.79,704,1,1,2,20
+sing-box,hysteria2,finaldown,warmup-or-window-or-postcheck,counter-anomaly,310.23,2166,1,1,16,160
+sing-box,hysteria2,latency26,warmup-or-window-or-postcheck,counter-anomaly,309.18,2158,1,1,16,160

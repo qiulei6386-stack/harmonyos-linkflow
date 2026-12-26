@@ -1,0 +1,31 @@
+group,scenario,metric,n,old,new,pct,wins,paired_median_pct,q25_pct,q75_pct
+off-first,requests_in_a_row,"each, ms",12,4.39,4.135,-5.81,8,-4.52,-24.28,4.61
+off-first,requests_in_a_row,"the slowest of twenty, ms",12,11.655,12.855,10.3,6,5.55,-12.85,15.27
+off-first,requests_in_a_row,CPU ms for each,12,3.095,3.195,3.23,7,-0.82,-19.47,12.07
+off-first,requests_in_a_row,threads woken for each,12,34.705,35.235,1.53,6,0.15,-6.49,8.55
+off-first,requests_in_a_row,after 400 of them: anonymous MiB,12,9.98,9.74,-2.4,8,-2.46,-3.77,0.42
+off-first,requests_in_a_row,after 400 of them: Go's MiB,12,13.7,13.4,-2.19,10,-1.84,-3.84,-0.73
+off-first,page_of_40_requests,"the page, ms",12,169.93,141.905,-16.49,9,-22.22,-36.89,0.99
+off-first,page_of_40_requests,CPU ms for the page,12,125.365,120.46,-3.91,10,-14.77,-20.37,-3.31
+off-repeat,requests_in_a_row,"each, ms",12,2.84,3.16,11.27,6,-2.89,-22.76,48.03
+off-repeat,requests_in_a_row,"the slowest of twenty, ms",12,6.18,6.515,5.42,6,-1.59,-33.67,61.76
+off-repeat,requests_in_a_row,CPU ms for each,12,2.455,2.635,7.33,6,1.31,-19.25,37.32
+off-repeat,requests_in_a_row,threads woken for each,12,33.015,32.21,-2.44,5,1.18,-8.45,5.57
+off-repeat,requests_in_a_row,after 400 of them: anonymous MiB,12,9.87,9.815,-0.56,7,-0.81,-2.37,1.55
+off-repeat,requests_in_a_row,after 400 of them: Go's MiB,12,13.45,13.4,-0.37,6,-0.38,-2.91,0.93
+off-repeat,page_of_40_requests,"the page, ms",12,60.165,59.185,-1.63,5,6.47,-12.67,13.78
+off-repeat,page_of_40_requests,CPU ms for the page,12,131.07,125.155,-4.51,6,2.04,-13.21,9.96
+off-all,requests_in_a_row,"each, ms",24,3.93,3.765,-4.2,14,-4.52,-22.76,25.64
+off-all,requests_in_a_row,"the slowest of twenty, ms",24,10.305,11.96,16.06,12,5.55,-26.86,28.7
+off-all,requests_in_a_row,CPU ms for each,24,2.805,3.02,7.66,13,-0.82,-19.47,25.86
+off-all,requests_in_a_row,threads woken for each,24,34.08,34.135,0.16,11,1.18,-8.45,7.49
+off-all,requests_in_a_row,after 400 of them: anonymous MiB,24,9.9,9.805,-0.96,15,-1.27,-3.04,0.82
+off-all,requests_in_a_row,after 400 of them: Go's MiB,24,13.6,13.4,-1.47,16,-1.46,-2.95,0.18
+off-all,page_of_40_requests,"the page, ms",24,135.64,111.79,-17.58,14,-7.66,-27.09,11.95
+off-all,page_of_40_requests,CPU ms for the page,24,129.8,125.155,-3.58,16,-9.42,-16.57,6.61
+on,requests_in_a_row,"each, ms",12,4.715,4.775,1.27,5,9.37,-5.78,24.25
+on,requests_in_a_row,"the slowest of twenty, ms",12,16.91,13.4,-20.76,6,9.89,-14.12,26.37
+on,requests_in_a_row,CPU ms for each,12,3.83,3.435,-10.31,4,8.83,-11.18,23.97
+on,requests_in_a_row,threads woken for each,12,35.495,38.43,8.27,4,6.42,-2.3,12.32
+on,requests_in_a_row,after 400 of them: anonymous MiB,12,9.975,9.915,-0.6,10,-1.47,-2.45,-0.18
+on,requests_in_a_row,after 400 of them: Go's MiB,12,13.65,13.3,-2.56,7,-1.8,-2.92,0.94

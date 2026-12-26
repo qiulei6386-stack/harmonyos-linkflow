@@ -1,0 +1,3 @@
+version,outcome,count
+preliminary,application_bytes_after_cancel,5
+guarded,cancellation_before_request,100

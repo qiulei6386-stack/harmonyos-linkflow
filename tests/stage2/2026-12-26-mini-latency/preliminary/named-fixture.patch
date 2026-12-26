@@ -1,0 +1,34 @@
+--- a/core/linkflow-singbox/pkg/engine/memory_scenarios_linux_test.go
++++ b/core/linkflow-singbox/pkg/engine/memory_scenarios_linux_test.go
+@@ -118,7 +118,7 @@
+ 	if core == "mini-box" && over != "" {
+ 		document = fmt.Sprintf(`{"linkflow_core":"mini-box","protocol":%q,"policy":"global_proxy","server":"198.18.0.1","server_port":%d,"server_name":"tls.example.test","password":"synthetic password","dns_ip":"8.8.8.8","local_dns_ip":"192.0.2.3","bypass_private":true,"inbounds":[{"type":"tun","mtu":1400,"address":["10.88.0.2/24"]}]}`, over, n.port)
+ 	} else if core == "mini-box" {
+-		document = fmt.Sprintf(`{"linkflow_core":"mini-box","protocol":"trojan","policy":"global_proxy","server":"198.18.0.1","server_port":%d,"server_name":"tls.example.test","password":"synthetic password","dns_ip":"8.8.8.8","local_dns_ip":"192.0.2.3","bypass_private":true,"inbounds":[{"type":"tun","mtu":1400,"address":["10.88.0.2/24"]}]}`, n.port)
++		document = fmt.Sprintf(`{"linkflow_core":"mini-box","protocol":"trojan","policy":"overseas_proxy","routing":{"policy":"overseas_proxy","fallback":"proxy","rules":[{"action":"proxy","domains":["www.example.com"]},{"action":"direct","domains":["direct.example"]}]},"server":"198.18.0.1","server_port":%d,"server_name":"tls.example.test","password":"synthetic password","dns_ip":"8.8.8.8","local_dns_ip":"192.0.2.3","bypass_private":true,"inbounds":[{"type":"tun","mtu":1400,"address":["10.88.0.2/24"]}]}`, n.port)
+ 	}
+ 	if ownDocument != nil {
+ 		document = ownDocument(core, n)
+@@ -157,6 +157,7 @@
+ 		return ""
+ 	}
+ 	tell("ready")
++	t.Cleanup(func() { t.Logf("named-routes %s", tell("named-routes")) })
+ 	n.openDoor(t, over)
+ 	return &memoryCore{T: t, name: core, proc: fmt.Sprintf("/proc/%d/", child.Process.Pid), node: n.port, tell: tell}
+ }
+@@ -520,6 +521,14 @@
+ 				busy = c.pressureWorker
+ 				c.mu.Unlock()
+ 			}
++		case "named-routes":
++			c.mu.Lock()
++			m, ok := c.instance.(*miniInstance)
++			c.mu.Unlock()
++			if !ok || !m.named {
++				t.Fatal("named stack was not used")
++			}
++			answer = fmt.Sprintf("%d %d %d %d", m.routeNamed.Load(), m.routeKept.Load(), m.routeUndetermined.Load(), m.routeRefused.Load())
+ 		case "cpu": // that this process has used, in microseconds
+ 			var used syscall.Rusage
+ 			if err := syscall.Getrusage(syscall.RUSAGE_SELF, &used); err != nil {

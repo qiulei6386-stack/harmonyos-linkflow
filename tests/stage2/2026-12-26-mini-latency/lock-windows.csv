@@ -1,0 +1,5 @@
+suite,protocol,first_sleep_packets,second_sleep_packets,wake_packets,assertion
+special,hysteria2,0,0,2,pass
+special,tuic,0,0,2,pass
+verified-race-1,hysteria2,0,0,3,pass
+verified-race-1,tuic,0,0,2,pass

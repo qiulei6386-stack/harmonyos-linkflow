@@ -1,0 +1,83 @@
+diff --git a/core/mini-box/trojan/trojan.go b/core/mini-box/trojan/trojan.go
+index 47c6778667f54fb2db9cd803051e3c5a96b2cf0a..1eeb6be935f45a11ceddc4008213f52bb2be0488 100644
+--- a/core/mini-box/trojan/trojan.go
++++ b/core/mini-box/trojan/trojan.go
+@@ -133,6 +133,11 @@ func (c *client) connect(ctx context.Context, network, address string) (net.Conn
+ 		err = t.Handshake()
+ 	}
+ 	combine := network == "tcp" && ctx.Value(firstWriteKey{}) == true
++	// Cancellation can be visible before the asynchronous Close runs.
++	// Do not begin a request in that window.
++	if err == nil {
++		err = ctx.Err()
++	}
+ 	if err == nil && !combine {
+ 		failure = errIO
+ 		cmd := byte(1)
+diff --git a/core/mini-box/trojan/trojan_test.go b/core/mini-box/trojan/trojan_test.go
+index 9e41625942d20092b9c58928505542211208d540..828555876f19fe448958f5c9f94b897465b6bccc 100644
+--- a/core/mini-box/trojan/trojan_test.go
++++ b/core/mini-box/trojan/trojan_test.go
+@@ -277,3 +277,62 @@ func TestConnectSharesEarlierDeadline(t *testing.T) {
+ 		cancel()
+ 	}
+ }
++
++// Cancel at the boundary between TLS and the first application write.
++// Hold back asynchronous socket closure so it cannot mask a late write.
++type cancelOnFirstWriteCheck struct {
++	context.Context
++	cancel context.CancelFunc
++}
++
++func (c cancelOnFirstWriteCheck) Value(key any) any {
++	if _, ok := key.(firstWriteKey); ok {
++		c.cancel()
++	}
++	return c.Context.Value(key)
++}
++
++type heldClose struct {
++	net.Conn
++	release <-chan struct{}
++}
++
++func (c heldClose) Close() error {
++	select {
++	case <-c.release:
++	case <-time.After(3 * time.Second):
++	}
++	return c.Conn.Close()
++}
++func TestCancelBeforeTrojanRequest(t *testing.T) {
++	release := make(chan struct{})
++	defer close(release)
++	c := testClient(t, func(peer *tls.Conn) error {
++		if err := peer.Handshake(); err != nil {
++			return err
++		}
++		var buf [1]byte
++		n, err := peer.Read(buf[:])
++		if n != 0 || err == nil {
++			return errors.New("application bytes sent after cancellation")
++		}
++		if e, ok := err.(net.Error); ok && e.Timeout() {
++			return err
++		}
++		return nil
++	})
++	dial := c.dial
++	c.dial = func(ctx context.Context, kind, addr string) (net.Conn, error) {
++		raw, err := dial(ctx, kind, addr)
++		if err != nil {
++			return nil, err
++		}
++		return heldClose{raw, release}, nil
++	}
++	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
++	defer cancel()
++	conn, err := c.connect(cancelOnFirstWriteCheck{ctx, cancel}, "tcp", "api.example:443")
++	if conn != nil || !errors.Is(err, context.Canceled) {
++		t.Fatalf("expected cancellation, got %v", err)
++	}
++}

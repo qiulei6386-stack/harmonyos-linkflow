@@ -1,0 +1,92 @@
+{
+  "base": "8b3cf90be8ad4535ef807a5d4a510df788831f95",
+  "tree": "4a0cb049bf80a62caed315a552ab75ef9991455b",
+  "go": {
+    "mini-race": {
+      "pass": 844,
+      "skip": [],
+      "fail": [],
+      "top_pass": 271
+    },
+    "mini-regular": {
+      "pass": 844,
+      "skip": [],
+      "fail": [],
+      "top_pass": 271
+    },
+    "tun-race": {
+      "pass": 150,
+      "skip": [],
+      "fail": [],
+      "top_pass": 81
+    },
+    "engine-race": {
+      "pass": 1296,
+      "skip": [
+        "TestMiniVisionEndsWithoutAnAlert",
+        "TestCrashReportChild"
+      ],
+      "fail": [],
+      "top_pass": 348
+    },
+    "focused": {
+      "pass": 32,
+      "skip": [],
+      "fail": [],
+      "top_pass": 14
+    },
+    "connect-race": {
+      "pass": 56,
+      "skip": [],
+      "fail": [],
+      "top_pass": 9
+    },
+    "cancel-race": {
+      "pass": 100,
+      "skip": [],
+      "fail": [],
+      "top_pass": 100
+    }
+  },
+  "app": {
+    "tests": 2075,
+    "pass": 2075,
+    "fail": 0,
+    "skipped": 0,
+    "cancelled": 0
+  },
+  "hashes": {
+    "libsingbox.so": "a45cdc2caccce9ade4b56a53c9bc9862421b31bc06db8916f8853cce7b217f3a",
+    "entry-default-unsigned.hap": "08cf8f4fffe0fbef316c1f78a2a84f4f36ac37a6f0c0efb18f8ebc6e704fe71e",
+    "verified.so": "f9734747e7347bb0ffebc4b7e3e79045e395c9ce0faa4023671c5f7e31fcffa5",
+    "baseline.test": "fd6eda38bd70148ed0192f109c20884cd7b0e0b4678353fde404b97f6df156e0",
+    "final.test": "816b66547325d6623af271f455004c08ee7c041238d01c2f6635818585e09d3b",
+    "mini-latency-sleep.patch": "7a7a3a50d3df4b497a927f3da43484b1b5168f11dad0e2d9bbb8a55f5c564222",
+    "named-before-engine.test": "513533786f9856011404be3e8992643485fcda450729c5325936635afe28bf6e",
+    "named-before-memory_scenarios_linux_test.go": "0d458824c0c529b4c4267398df58331cbc553ed5a8e51b2e697ae3ff0536050f",
+    "named-before-app_documents.json": "5113e1c61ff7e2795a1337d78b2d57fdc693aa230e7a9e3690c5667fd7ff907a",
+    "named-after-engine.test": "c661583f447ce939eb194752f68f94c0d57b245126df60fbf922a9a3eda0d051",
+    "named-after-memory_scenarios_linux_test.go": "0d458824c0c529b4c4267398df58331cbc553ed5a8e51b2e697ae3ff0536050f",
+    "named-after-app_documents.json": "5113e1c61ff7e2795a1337d78b2d57fdc693aa230e7a9e3690c5667fd7ff907a",
+    "diag-before-diag.test": "aff8795c1179835c0f26db608b3a0650f258d9115adeac63e214a3d0a95078ca",
+    "diag-before-memory_scenarios_linux_test.go": "0d458824c0c529b4c4267398df58331cbc553ed5a8e51b2e697ae3ff0536050f",
+    "diag-before-app_documents.json": "5113e1c61ff7e2795a1337d78b2d57fdc693aa230e7a9e3690c5667fd7ff907a",
+    "diag-before-diag.go": "c7e0663adc1c5b52df0211c68f1096ddcb90efc2a295701f1f5e69e24ec36851",
+    "diag-after-diag.test": "5e9de0dc3ee234af3ee4fa4387d248f94bec9e21708e5f4c040502c9ffa1cae3",
+    "diag-after-memory_scenarios_linux_test.go": "0d458824c0c529b4c4267398df58331cbc553ed5a8e51b2e697ae3ff0536050f",
+    "diag-after-app_documents.json": "5113e1c61ff7e2795a1337d78b2d57fdc693aa230e7a9e3690c5667fd7ff907a",
+    "diag-after-diag.go": "c7e0663adc1c5b52df0211c68f1096ddcb90efc2a295701f1f5e69e24ec36851"
+  },
+  "applied_to_clean_tree": true,
+  "hap_unsigned_library_matched": true,
+  "device_tested": false,
+  "cancel_before_request": {
+    "before_regression_failed_as_expected": 5,
+    "after_race_pass": 100
+  },
+  "preliminary_tree": "0baadc6880e1b43dcf9cf648e1b97e4828071661",
+  "changed_after_preliminary": [
+    "core/mini-box/trojan/trojan.go",
+    "core/mini-box/trojan/trojan_test.go"
+  ]
+}

@@ -1,0 +1,7 @@
+phase,run,initial,push_1,push_2,wake,expected
+loop-before,1,1,2,3,4,3
+loop-before,2,1,2,3,4,3
+loop-before,3,1,2,3,4,3
+loop-after,1,1,2,2,3,3
+loop-after,2,1,2,2,3,3
+loop-after,3,1,2,2,3,3

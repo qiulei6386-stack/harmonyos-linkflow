@@ -1,0 +1,46 @@
+//go:build singbox && with_quic
+
+package engine
+
+import (
+	"testing"
+	"time"
+)
+
+func TestSingBoxHysteriaBurstAcrossSweep(t *testing.T) {
+	miniTestProtector(t, func(int) int32 { return 0 })
+	n := newSleepNode(t)
+	c := openSleeping(t, n.document(t, "hysteria2", n.serveQUIC(t, "hysteria2")), nil)
+	c.sleep.linger = 900 * time.Millisecond
+	send := func(name string) {
+		c.ask(t, name)
+		flow := c.open(t, echoTarget)
+		c.echo(t, flow, sleepHello)
+		_ = flow.Close()
+	}
+	count := func(phase string) {
+		total := 0
+		n.sessions.Range(func(any, any) bool { total++; return true })
+		t.Logf("%s cumulative sessions %d", phase, total)
+	}
+	send("initial.example.com")
+	c.sleep.set(true)
+	time.Sleep(2 * c.sleep.linger)
+	count("first sleep")
+	c.sleep.used(time.Now())
+	time.Sleep(630 * time.Millisecond)
+	send("push0.example.com")
+	count("first push")
+	time.Sleep(500 * time.Millisecond)
+	send("push1.example.com")
+	count("second push")
+	time.Sleep(2 * c.sleep.linger)
+	c.sleep.set(false)
+	send("awake.example.com")
+	count("wake")
+	total := 0
+	n.sessions.Range(func(any, any) bool { total++; return true })
+	if total != 3 {
+		t.Errorf("%d sessions, want 3", total)
+	}
+}

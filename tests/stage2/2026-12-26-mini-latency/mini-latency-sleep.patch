@@ -1,0 +1,964 @@
+diff --git a/core/linkflow-singbox/pkg/engine/sleep_connections_singbox.go b/core/linkflow-singbox/pkg/engine/sleep_connections_singbox.go
+index 96df99ebf849cff554ff2357747169a676576220..8d1629557d4645ad95af45010f32ab46160a40b6 100644
+--- a/core/linkflow-singbox/pkg/engine/sleep_connections_singbox.go
++++ b/core/linkflow-singbox/pkg/engine/sleep_connections_singbox.go
+@@ -20,6 +20,10 @@ import (
+ // traffic after that: a phone locked for a moment finds them again, and a lookup and the requests that follow share them.
+ const sleepIdleLinger = 20 * time.Second
+ 
++// A late lookup or a just-closed stream can be followed immediately by
++// another request. Share the existing session across that boundary once.
++const sleepBurstGrace = time.Second
++
+ // A device that was suspended this long said nothing to its servers meanwhile, and a connection to a resolver that looks
+ // a second old may be long gone.
+ const sleepSuspended = miniQUICMaxQuiet
+@@ -43,14 +47,15 @@ type singBoxSleep struct {
+ 	groups    []testedGroup
+ 	linger    time.Duration
+ 
+-	mu     sync.Mutex
+-	asleep bool
+-	since  time.Time // on the wall clock: the device sleeps too
+-	wall   time.Time // the wall clock when last looked at
+-	ran    time.Time // and Go's clock, which stands still while the device is suspended
+-	moved  bool      // the network changed meanwhile, and the groups did not test on it
+-	retest []*group.URLTest
+-	sweep  *time.Timer
++	mu       sync.Mutex
++	asleep   bool
++	since    time.Time // on the wall clock: the device sleeps too
++	wall     time.Time // the wall clock when last looked at
++	ran      time.Time // and Go's clock, which stands still while the device is suspended
++	moved    bool      // the network changed meanwhile, and the groups did not test on it
++	retest   []*group.URLTest
++	sweep    *time.Timer
++	deadline time.Time // original sweep time, zero once grace has been used
+ }
+ 
+ type testedGroup struct {
+@@ -140,14 +145,37 @@ func (s *singBoxSleep) used(now time.Time) {
+ 	s.look(now)
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+-	if s.asleep && s.sweep == nil {
++	if !s.asleep {
++		return
++	}
++	if s.sweep == nil {
+ 		s.sweepLocked()
++		return
++	}
++	// No timer churn on the packet path. Only a packet in the final
++	// half of a grace interval can defer cleanup, and only once. Even
++	// continuous traffic cannot keep an unused node alive indefinitely.
++	grace := min(s.linger, sleepBurstGrace)
++	if !s.deadline.IsZero() && s.deadline.Sub(now) <= grace/2 {
++		s.deadline = time.Time{}
++		if s.sweep.Stop() {
++			s.sweep.Reset(grace)
++		} else {
++			// Its callback already started and is waiting for mu. The
++			// replacement's identity invalidates that callback.
++			s.armSweepLocked(grace)
++		}
+ 	}
+ }
+ 
+ func (s *singBoxSleep) sweepLocked() {
++	s.deadline = time.Now().Add(s.linger)
++	s.armSweepLocked(s.linger)
++}
++
++func (s *singBoxSleep) armSweepLocked(delay time.Duration) {
+ 	var timer *time.Timer
+-	timer = time.AfterFunc(s.linger, func() {
++	timer = time.AfterFunc(delay, func() {
+ 		s.mu.Lock()
+ 		mine := s.sweep == timer
+ 		if mine {
+@@ -185,9 +213,9 @@ func (s *singBoxSleep) routed(exit adapter.Outbound) {
+ 
+ func (s *singBoxSleep) closeIdle() {
+ 	s.mu.Lock()
+-	asleep := s.asleep
++	stillIdle := s.asleep && s.sweep == nil // a newer burst may have won the lock
+ 	s.mu.Unlock()
+-	if !asleep {
++	if !stillIdle {
+ 		return
+ 	}
+ 	// The resolvers first: while their connection is open, the node's session is in use.
+diff --git a/core/linkflow-singbox/pkg/engine/sleep_sweep_burst_test.go b/core/linkflow-singbox/pkg/engine/sleep_sweep_burst_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..4a4bcad9d6ed7a3e9dddfac0084aa7bd5871e636
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/sleep_sweep_burst_test.go
+@@ -0,0 +1,121 @@
++//go:build singbox
++
++package engine
++
++import (
++	"sync/atomic"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++)
++
++type burstResolvers struct{ adapter.DNSTransportManager }
++
++func (burstResolvers) Transports() []adapter.DNSTransport { return nil }
++
++type burstOutbounds struct {
++	adapter.OutboundManager
++	node *burstNode
++}
++
++func (o burstOutbounds) Outbounds() []adapter.Outbound { return []adapter.Outbound{o.node} }
++
++type burstNode struct {
++	adapter.Outbound
++	sessions, sweeps atomic.Int32
++	live             atomic.Bool
++}
++
++func (n *burstNode) use() {
++	if !n.live.Swap(true) {
++		n.sessions.Add(1)
++	}
++}
++func (n *burstNode) SetKeepIdleConnections(bool) {}
++func (n *burstNode) CloseIdleConnections() {
++	n.sweeps.Add(1)
++	n.live.Store(false)
++}
++
++func pendingBurstSweep(s *singBoxSleep) *time.Timer {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return s.sweep
++}
++
++func TestSingBoxSweepKeepsOneBurstTogether(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		n := new(burstNode)
++		s := &singBoxSleep{asleep: true, linger: sleepIdleLinger, resolvers: burstResolvers{}, nodes: burstOutbounds{node: n}}
++		use := func() { s.used(time.Now()); n.use() }
++		use()
++		time.Sleep(s.linger)
++		synctest.Wait()
++		if n.live.Load() || n.sweeps.Load() != 1 {
++			t.Fatal("initial idle session lingered")
++		}
++		use() // first packet wakes a sleeping node and starts the sweep timer
++		time.Sleep(s.linger - 100*time.Millisecond)
++		use() // lookup completes just before the old deadline
++		time.Sleep(200 * time.Millisecond)
++		synctest.Wait()
++		use() // the application follows the lookup
++		if n.sessions.Load() != 2 {
++			t.Errorf("one burst opened %d sessions, want 1", n.sessions.Load()-1)
++		}
++		for range 12 {
++			time.Sleep(100 * time.Millisecond)
++			synctest.Wait()
++			s.used(time.Now()) // other traffic must not keep a spare session alive
++		}
++		synctest.Wait()
++		if n.live.Load() || n.sweeps.Load() != 2 {
++			t.Errorf("idle cleanup starved, sweeps=%d", n.sweeps.Load())
++		}
++		time.Sleep(2 * s.linger)
++		synctest.Wait()
++		use() // awake again, after idle closure
++		if n.sessions.Load() != 3 {
++			t.Errorf("%d sessions, want 3", n.sessions.Load())
++		}
++		time.Sleep(2 * s.linger)
++		synctest.Wait()
++		calls := n.sweeps.Load()
++		time.Sleep(time.Hour)
++		synctest.Wait()
++		if calls != n.sweeps.Load() || pendingBurstSweep(s) != nil {
++			t.Fatal("sweeps continued without traffic")
++		}
++	})
++}
++
++// A previous callback released mu. A new request took it before closeIdle.
++func TestSingBoxSweepDoesNotOvertakeNewBurst(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		n := new(burstNode)
++		s := &singBoxSleep{asleep: true, linger: sleepIdleLinger, resolvers: burstResolvers{}, nodes: burstOutbounds{node: n}}
++		s.used(time.Now())
++		n.use()
++		s.closeIdle()
++		if !n.live.Load() || n.sweeps.Load() != 0 {
++			t.Fatal("stale callback closed the new session")
++		}
++		time.Sleep(s.linger - 100*time.Millisecond)
++		// As with an already-dispatched callback, Stop will now return false.
++		old := pendingBurstSweep(s)
++		if !old.Stop() {
++			t.Fatal("sweep fired early")
++		}
++		s.used(time.Now())
++		if next := pendingBurstSweep(s); next == nil || next == old {
++			t.Fatal("the dispatched timer was not replaced")
++		}
++		time.Sleep(time.Second)
++		synctest.Wait()
++		if n.live.Load() || n.sweeps.Load() != 1 || pendingBurstSweep(s) != nil {
++			t.Fatal("missing or repeated idle cleanup")
++		}
++	})
++}
+diff --git a/core/linkflow-singbox/pkg/engine/tcp_line.go b/core/linkflow-singbox/pkg/engine/tcp_line.go
+index 77dbe515ed239db3f1fab70038d5a48be6300565..575342baa2a04ce5657bd54474a493a582ef56aa 100644
+--- a/core/linkflow-singbox/pkg/engine/tcp_line.go
++++ b/core/linkflow-singbox/pkg/engine/tcp_line.go
+@@ -95,7 +95,6 @@ type tcpLine struct {
+ 	local   string
+ 	conn    *net.TCPConn
+ 	socket  syscall.RawConn
+-	timer   *time.Timer
+ 	waiting atomic.Bool // the clock runs
+ 	looked  atomic.Bool // since it started
+ 	gaveUp  atomic.Bool
+@@ -103,9 +102,11 @@ type tcpLine struct {
+ 	users   atomic.Int32 // those that have not ended
+ 
+ 	mu    sync.Mutex
+-	since time.Time // the first thing sent that may not have been acknowledged
+-	doubt time.Time // when it had been silent for too long
+-	works time.Time // when the node first took a new connection after that
++	done  bool        // Close won, including against writes or callbacks already in flight
++	timer *time.Timer // first allocated on a successful write
++	since time.Time   // the first thing sent that may not have been acknowledged
++	doubt time.Time   // when it had been silent for too long
++	works time.Time   // when the node first took a new connection after that
+ }
+ 
+ func newTCPLines(dial func(context.Context, string, string) (net.Conn, error)) *tcpLines {
+@@ -143,8 +144,6 @@ func (n *tcpLines) add(conn *net.TCPConn) *tcpLine {
+ 	if n.kept {
+ 		l.local = conn.LocalAddr().String()
+ 	}
+-	l.timer = time.AfterFunc(time.Hour, l.look)
+-	l.timer.Stop()
+ 	n.mu.Lock()
+ 	defer n.mu.Unlock()
+ 	l.peer = n.peers[l.address]
+@@ -170,7 +169,17 @@ func (p *tcpPeer) took(state tcpLineState) {
+ }
+ 
+ func (l *tcpLine) closed() {
+-	l.timer.Stop()
++	// A successful kernel write may report back after Close. Stop the
++	// watch under the same lock used by sent, look and hurry to arm it.
++	l.mu.Lock()
++	l.done = true
++	l.waiting.Store(false)
++	if l.timer != nil {
++		l.timer.Stop()
++		l.timer = nil
++	}
++	l.mu.Unlock()
++
+ 	l.node.mu.Lock()
+ 	defer l.node.mu.Unlock()
+ 	delete(l.peer.lines, l)
+@@ -189,7 +198,7 @@ func (l *tcpLine) sent() {
+ 	}
+ 	l.mu.Lock()
+ 	defer l.mu.Unlock()
+-	if !l.waiting.Load() && !l.gaveUp.Load() {
++	if !l.done && !l.waiting.Load() && !l.gaveUp.Load() {
+ 		l.since, l.doubt, l.works = time.Now(), time.Time{}, time.Time{}
+ 		l.wait(tcpLineDoubt)
+ 	}
+@@ -199,7 +208,11 @@ func (l *tcpLine) sent() {
+ func (l *tcpLine) wait(d time.Duration) {
+ 	l.looked.Store(false)
+ 	l.waiting.Store(true)
+-	l.timer.Reset(d)
++	if l.timer == nil {
++		l.timer = time.AfterFunc(d, l.look)
++	} else {
++		l.timer.Reset(d)
++	}
+ }
+ 
+ // received: something came. With it usually came the acknowledgement, and the clock need not wake anybody.
+@@ -209,6 +222,9 @@ func (l *tcpLine) received() {
+ 	}
+ 	l.mu.Lock()
+ 	defer l.mu.Unlock()
++	if !l.waiting.Load() {
++		return
++	}
+ 	if state, ok := readTCPLine(l.socket); ok && !state.unacked {
+ 		l.waiting.Store(false)
+ 		l.timer.Stop()
+@@ -218,6 +234,10 @@ func (l *tcpLine) received() {
+ // look decides, or says when to look again.
+ func (l *tcpLine) look() {
+ 	l.mu.Lock()
++	if !l.waiting.Load() {
++		l.mu.Unlock()
++		return // an acknowledgement or Close has already stopped the watch
++	}
+ 	l.waiting.Store(false) // before the kernel is asked: what is sent from now on starts the clock again
+ 	state, ok := readTCPLine(l.socket)
+ 	if !ok || !state.unacked || l.gaveUp.Load() {
+diff --git a/core/linkflow-singbox/pkg/engine/tcp_line_watch_test.go b/core/linkflow-singbox/pkg/engine/tcp_line_watch_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..88799332d443bbf85cfe3670421161e314cca35d
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/tcp_line_watch_test.go
+@@ -0,0 +1,51 @@
++//go:build singbox
++
++package engine
++
++import (
++	"sync"
++	"testing"
++)
++
++func newWatchForTest() *tcpLine {
++	n := newTCPLines(nil)
++	p := &tcpPeer{lines: make(map[*tcpLine]struct{})}
++	l := &tcpLine{node: n, peer: p, address: "example.invalid:443"}
++	p.lines[l] = struct{}{}
++	n.peers[l.address] = p
++	return l
++}
++
++func TestTCPLineCloseStopsWatch(t *testing.T) {
++	for _, written := range []bool{false, true} {
++		l := newWatchForTest()
++		if written {
++			l.sent()
++			if !l.waiting.Load() || l.timer == nil {
++				t.Fatal("first write not watched")
++			}
++		}
++		l.closed()
++		// Late kernel completion, queued expiry and reachability callbacks.
++		l.sent()
++		l.received()
++		l.hurry()
++		l.look()
++		if !l.done || l.waiting.Load() || l.timer != nil || len(l.node.peers) != 0 || l.gaveUp.Load() {
++			t.Fatal("close left a watch or turned a local close into a timeout")
++		}
++	}
++}
++
++func TestTCPLineCloseRacesWithSend(t *testing.T) {
++	for range 128 {
++		l := newWatchForTest()
++		var wg sync.WaitGroup
++		wg.Go(l.sent)
++		wg.Go(l.closed)
++		wg.Wait()
++		if l.waiting.Load() || l.timer != nil || l.owes() != 0 {
++			t.Fatal("watch survived close")
++		}
++	}
++}
+diff --git a/core/linkflow-singbox/pkg/minitun/forward.go b/core/linkflow-singbox/pkg/minitun/forward.go
+index 4dc4d79a0edebad681de0dccebdac1242b195a4c..204a2f6e1fbd9563e3252fc83f0bb18edc381a78 100644
+--- a/core/linkflow-singbox/pkg/minitun/forward.go
++++ b/core/linkflow-singbox/pkg/minitun/forward.go
+@@ -11,6 +11,7 @@ import (
+ 	"net/netip"
+ 	"slices"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/sagernet/gvisor/pkg/tcpip"
+@@ -34,19 +35,18 @@ func (s *Stack) acceptTCP(req *tcp.ForwarderRequest) {
+ 	// CreateEndpoint blocks until the client's final ACK. Wake that wait on
+ 	// shutdown, including if cancellation won just before queue registration.
+ 	var q waiter.Queue
+-	done := make(chan struct{})
++	var done atomic.Bool
+ 	stop := context.AfterFunc(s.ctx, func() {
+ 		for q.IsEmpty() {
+-			select {
+-			case <-done:
++			if done.Load() {
+ 				return
+-			case <-time.After(time.Millisecond):
+ 			}
++			time.Sleep(time.Millisecond)
+ 		}
+ 		q.Notify(waiter.WritableEvents)
+ 	})
+ 	ep, err := req.CreateEndpoint(&q)
+-	close(done)
++	done.Store(true)
+ 	stop()
+ 	req.Complete(err != nil && s.ctx.Err() == nil)
+ 	if err != nil {
+@@ -187,7 +187,11 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
+ 	}
+ 	// The prefix write has completed. No worker uses these bytes after run.
+ 	if buf == nil {
+-		buf = new(streamScratch)
++		// A concurrent short flow may have returned its spare during dial.
++		buf = s.spare.Swap(nil)
++		if buf == nil {
++			buf = new(streamScratch)
++		}
+ 	}
+ 	r.run(buf[:])
+ }
+diff --git a/core/linkflow-singbox/pkg/minitun/relay.go b/core/linkflow-singbox/pkg/minitun/relay.go
+index 61a525ae79f430fcf16407e80179f7399eb5968c..b961ea91f9a487ab82a8b5cceaf976cee64ee582 100644
+--- a/core/linkflow-singbox/pkg/minitun/relay.go
++++ b/core/linkflow-singbox/pkg/minitun/relay.go
+@@ -54,8 +54,11 @@ func (e *events) watch(q *waiter.Queue, ep tcpip.Endpoint) {
+ }
+ 
+ // ready returns when there is something to read, be it the end.
+-func (e *events) ready() {
+-	for e.ep.Readiness(waiter.ReadableEvents) == 0 {
++func (e *events) ready() waiter.EventMask {
++	for {
++		if state := e.ep.Readiness(waiter.ReadableEvents | waiter.EventRdHUp); state != 0 {
++			return state
++		}
+ 		<-e.told
+ 	}
+ }
+@@ -121,10 +124,11 @@ func abort(local net.Conn) {
+ 	local.Close()
+ }
+ 
+-func waitFor(local net.Conn) {
+-	if c, ok := local.(interface{ ready() }); ok {
+-		c.ready()
++func waitFor(local net.Conn) waiter.EventMask {
++	if c, ok := local.(interface{ ready() waiter.EventMask }); ok {
++		return c.ready()
+ 	}
++	return 0
+ }
+ 
+ // relay carries one connection both ways until both sides have finished, one of them fails or the stack ends.
+@@ -213,8 +217,19 @@ func (r *relay) pass(to, from net.Conn, b []byte) (int, error) {
+ }
+ 
+ func (r *relay) upload() error {
+-	for {
+-		waitFor(r.local)
++	for drained := false; ; {
++		state := waitFor(r.local)
++		// After prefix replay a short request often has only FIN left.
++		// Still read to distinguish EOF, RST and queued bytes. A final
++		// tail larger than this probe drains through the normal path.
++		if !drained && state&(waiter.EventRdHUp|waiter.EventHUp) != 0 {
++			var tail [128]byte
++			if _, err := r.pass(r.remote, r.local, tail[:]); err != nil {
++				return err
++			}
++			drained = true
++			continue
++		}
+ 		b := chunks.Get().(*[32 << 10]byte)
+ 		_, err := r.pass(r.remote, r.local, b[:])
+ 		chunks.Put(b)
+diff --git a/core/linkflow-singbox/pkg/minitun/upload_end_test.go b/core/linkflow-singbox/pkg/minitun/upload_end_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..39cfcdd482dc7e4cb15a43d15ef28469f3da4f99
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/minitun/upload_end_test.go
+@@ -0,0 +1,45 @@
++//go:build singbox
++
++package minitun
++
++import (
++	"bytes"
++	"github.com/sagernet/gvisor/pkg/waiter"
++	"io"
++	"net"
++	"testing"
++)
++
++type finalRead struct {
++	net.Conn
++	data  *bytes.Reader
++	end   error
++	reads []int
++}
++
++func (s *finalRead) ready() waiter.EventMask { return waiter.EventRdHUp | waiter.EventIn }
++func (s *finalRead) Read(b []byte) (int, error) {
++	s.reads = append(s.reads, len(b))
++	n, err := s.data.Read(b)
++	if err == io.EOF {
++		return n, s.end
++	}
++	return n, err
++}
++
++func TestUploadReadsPastHangup(t *testing.T) {
++	for _, size := range []int{0, 1, 128, 129, 65537} {
++		for _, end := range []error{io.EOF, net.ErrClosed} {
++			data := bytes.Repeat([]byte{0x71}, size)
++			from := &finalRead{data: bytes.NewReader(data), end: end}
++			to := new(recordsOut)
++			r := newRelay(from, to)
++			if err := r.upload(); err != end || !bytes.Equal(to.data.Bytes(), data) {
++				t.Fatalf("tail %d: got %d, %v", size, to.data.Len(), err)
++			}
++			if from.reads[0] > 128 || size > 128 && from.reads[1] != 32<<10 {
++				t.Fatal(from.reads)
++			}
++		}
++	}
++}
+diff --git a/core/mini-box/policy/policy.go b/core/mini-box/policy/policy.go
+index 7d66d50d2fec66fbaf18d2a2d33c71f9c54d5785..bfc510ea1d8b4684b341c05dc9d0843f574fe26c 100644
+--- a/core/mini-box/policy/policy.go
++++ b/core/mini-box/policy/policy.go
+@@ -81,6 +81,7 @@ type Table struct {
+ 	outbounds        []string // the exits the rules name, each once, in order of first use
+ 	anyHost          []int
+ 	exact, suffix    map[string][]int
++	starts           *rangeStarts
+ 	ranges           []prefixRule // disjoint, sorted by first address
+ 	prefixes         map[netip.Prefix][]int
+ 	v4Masks, v6Masks []prefixMask
+@@ -198,6 +199,7 @@ func (t *Table) indexPrefixes(list []prefixRule) {
+ 		}
+ 		if disjoint {
+ 			t.ranges = list
++			t.starts = indexRangeStarts(list)
+ 			return
+ 		}
+ 	}
+@@ -208,6 +210,57 @@ func (t *Table) indexPrefixes(list []prefixRule) {
+ 	}
+ }
+ 
++// rangeStarts[k] is the first prefix whose first octet sorts at or
++// after k. IPv4 precedes IPv6, as in netip.Addr.Compare. The last slot
++// is the end of the list. Keep this optional accelerator near 1 KiB.
++type rangeStarts [2*256 + 1]uint16
++
++func rangeKey(ip netip.Addr) int {
++	if ip.Is4() {
++		return int(ip.As4()[0])
++	}
++	return 256 + int(ip.As16()[0])
++}
++
++func indexRangeStarts(list []prefixRule) *rangeStarts {
++	if len(list) < 512 || len(list) >= 1<<16 {
++		return nil // small packs and those whose end cannot fit in uint16
++	}
++	starts := new(rangeStarts)
++	next := 0
++	for i, r := range list {
++		key := rangeKey(r.prefix.Addr())
++		for next <= key {
++			starts[next] = uint16(i)
++			next++
++		}
++	}
++	for ; next < len(starts); next++ {
++		starts[next] = uint16(len(list))
++	}
++	return starts
++}
++
++// Find the last prefix starting at or before ip. Only starts in this
++// bucket need searching, but a wider prefix may span empty buckets:
++// lo-1 may be in an earlier bucket. The caller still checks Contains.
++func (t *Table) predecessor(ip netip.Addr) int {
++	lo, hi := 0, len(t.ranges)
++	if t.starts != nil {
++		key := rangeKey(ip)
++		lo, hi = int(t.starts[key]), int(t.starts[key+1])
++	}
++	for lo < hi {
++		mid := lo + (hi-lo)/2
++		if ip.Less(t.ranges[mid].prefix.Addr()) {
++			hi = mid
++		} else {
++			lo = mid + 1
++		}
++	}
++	return lo - 1
++}
++
+ // domain accepts ASCII host names (including IDNA A-labels), with an optional
+ // root dot. Validate before folding case so Unicode cannot become an ASCII alias.
+ func domain(s string) (string, bool) {
+@@ -318,12 +371,7 @@ func (t *Table) decide(host string, ip netip.Addr, network string, port uint16)
+ 		}
+ 		if len(t.ranges) != 0 {
+ 			if len(masks) > 0 && masks[0].first < best {
+-				i, exact := slices.BinarySearchFunc(t.ranges, ip, func(r prefixRule, a netip.Addr) int {
+-					return r.prefix.Addr().Compare(a)
+-				})
+-				if !exact {
+-					i--
+-				}
++				i := t.predecessor(ip)
+ 				if i >= 0 && t.ranges[i].prefix.Contains(ip) {
+ 					consider([]int{t.ranges[i].rule})
+ 				}
+diff --git a/core/mini-box/policy/regional_ip_test.go b/core/mini-box/policy/regional_ip_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..af5530a61ddfdb7ba60058aafb17b4fc1bcabae0
+--- /dev/null
++++ b/core/mini-box/policy/regional_ip_test.go
+@@ -0,0 +1,202 @@
++package policy
++
++import (
++	"encoding/json"
++	"fmt"
++	"math/rand/v2"
++	"net/netip"
++	"os"
++	"slices"
++	"testing"
++)
++
++// Both wide prefixes span empty first-octet buckets. Exact starts in
++// the last bucket also exercise the sentinel at and beyond 65535 entries.
++func TestRangeBoundaries(t *testing.T) {
++	prefixes := []string{
++		"16.0.0.0/4", "32.128.0.0/9", "33.0.0.0/12", "255.255.255.255/32",
++		"2000::/3", "4000::/16", "4100::/32", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128",
++	}
++	for n := 0; len(prefixes) < 65536; n++ {
++		prefixes = append(prefixes, fmt.Sprintf("100.%d.%d.0/24", n>>8, n&255))
++	}
++	for _, size := range []int{511, 512, 65535, 65536} {
++		tab := mustCompile(t, Proxy,
++			Rule{Action: Block, Network: "udp", Ports: []uint16{53}},
++			Rule{Action: Proxy, Outbound: "backup", Domains: []string{"cdn.test"}},
++			Rule{Action: Direct, CIDRs: prefixes[:size]},
++		)
++		if len(tab.ranges) != size {
++			t.Fatalf("expected %d disjoint prefixes", size)
++		}
++		for _, literal := range []string{
++			"0.0.0.0", "15.255.255.255", "16.0.0.0", "::ffff:22.1.1.1", "31.255.255.255",
++			"32.0.0.0", "32.128.0.0", "100.2.1.1", "255.255.255.254", "255.255.255.255",
++			"::", "1fff:ffff::", "2000::", "3001::1", "3fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
++			"4000::", "4001::", "ffff::1", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
++		} {
++			ip := netip.MustParseAddr(literal)
++			hit := slices.ContainsFunc(tab.ranges, func(r prefixRule) bool { return r.prefix.Contains(ip.Unmap()) })
++			want := Route{Action: Proxy}
++			if hit {
++				want.Action = Direct
++			}
++			if got, fb := tab.DecideRoute("", ip, "tcp", 443); got != want || fb != !hit {
++				t.Fatalf("%d %v: got %+v fallback=%v hit=%v", size, ip, got, fb, hit)
++			}
++			if got, fb := tab.DecideRoute("cdn.test", ip, "tcp", 443); got != (Route{Action: Proxy, Outbound: "backup"}) || fb {
++				t.Fatalf("%d %v: named exit lost", size, ip)
++			}
++			if got, fb := tab.DecideRoute("cdn.test", ip, "udp", 53); got.Action != Block || fb {
++				t.Fatalf("%d %v: block lost", size, ip)
++			}
++		}
++	}
++}
++
++// Leave the standalone Go module usable outside the application tree.
++func regionalPack(b testing.TB) (*Table, []string) {
++	path := "../../../app/entry/src/main/resources/rawfile/rules/cn_ip.json"
++	data, err := os.ReadFile(path)
++	if os.IsNotExist(err) {
++		b.Skip("application CIDR pack not present")
++	}
++	if err != nil {
++		b.Fatal(err)
++	}
++	var doc struct {
++		Rules []struct {
++			Pack []string `json:"ip_cidr"`
++		}
++	}
++	if err := json.Unmarshal(data, &doc); err != nil {
++		b.Fatal(err)
++	}
++	var packs []string
++	for _, r := range doc.Rules {
++		packs = append(packs, r.Pack...)
++	}
++	tab := mustCompile(b, Proxy,
++		Rule{Action: Block, Domains: []string{"deny.example"}},
++		Rule{Action: Proxy, Outbound: "chosen", Suffixes: []string{"proxy.test"}},
++		Rule{Action: Direct, CIDRs: packs},
++	)
++	if len(tab.ranges) != len(packs) {
++		b.Fatal(len(tab.ranges), len(packs))
++	}
++	return tab, packs
++}
++
++// Compare with full-table predecessor lookup across pack boundaries,
++// IPv4-mapped addresses, and a deterministic random sample.
++func TestRegionalDifferential(t *testing.T) {
++	tab, c := regionalPack(t)
++
++	gen := rand.New(rand.NewPCG(912, 183))
++	seen := 0
++	check := func(ip netip.Addr) {
++		if !ip.IsValid() {
++			return
++		}
++		a := ip.Unmap()
++		i, exact := slices.BinarySearchFunc(tab.ranges, a, func(r prefixRule, a netip.Addr) int {
++			return r.prefix.Addr().Compare(a)
++		})
++		if !exact {
++			i--
++		}
++		hit := i >= 0 && tab.ranges[i].prefix.Contains(a)
++		for _, name := range []string{"", "cdn.site.test", "deny.example", "cdn.proxy.test"} {
++			got, fb := tab.DecideRoute(name, ip, "tcp", 443)
++			want := Route{Action: Proxy}
++			fallback := false
++			switch name {
++			case "deny.example":
++				want.Action = Block
++			case "cdn.proxy.test":
++				want.Outbound = "chosen"
++			default:
++				if hit {
++					want.Action = Direct
++				} else {
++					fallback = true
++				}
++			}
++			if got != want || fb != fallback {
++				t.Fatalf("%v %s got %+v %v want %+v %v", ip, name, got, fb, want, fallback)
++			}
++			seen++
++		}
++	}
++	for _, s := range c {
++		prefix := netip.MustParsePrefix(s)
++		start := prefix.Addr()
++		end := start.As16()
++		for n := 128 - start.BitLen() + prefix.Bits(); n < 128; n++ {
++			end[n/8] |= 1 << (7 - n%8)
++		}
++		last := netip.AddrFrom16(end).Unmap()
++		for _, ip := range []netip.Addr{start.Prev(), start, start.Next(), last, last.Next()} {
++			check(ip)
++			if ip.Is4() {
++				check(netip.AddrFrom16(ip.As16()))
++			}
++		}
++	}
++	for i := 0; i < 100000; i++ {
++		check(netip.AddrFrom4([4]byte{byte(gen.Uint32()), byte(gen.Uint32()), byte(gen.Uint32()), byte(gen.Uint32())}))
++		check(netip.AddrFrom16([16]byte{byte(gen.Uint32()), byte(gen.Uint32()), byte(gen.Uint32()), byte(gen.Uint32())}))
++	}
++	t.Logf("%d route, fallback and outbound decisions checked", seen)
++}
++
++func BenchmarkRegionalIP(b *testing.B) {
++	tab, c := regionalPack(b)
++	gen := rand.New(rand.NewPCG(4, 91))
++	v4, v6 := []netip.Addr{}, []netip.Addr{}
++	for _, s := range c {
++		prefix := netip.MustParsePrefix(s)
++		a := prefix.Addr()
++		if prefix.Contains(a.Next()) {
++			a = a.Next()
++		}
++		if a.Is4() {
++			v4 = append(v4, a)
++		} else {
++			v6 = append(v6, a)
++		}
++	}
++	if len(v4) == 0 || len(v6) == 0 {
++		b.Fatal("need both IP families")
++	}
++	for _, tc := range []string{"v4hit", "v4mixed", "v6hit", "v6mixed", "host"} {
++		pool := make([]netip.Addr, 4096)
++		name := ""
++		if tc == "host" {
++			name = "cdn.service.test"
++		}
++		for i := range pool {
++			if tc[:2] == "v6" {
++				pool[i] = v6[gen.IntN(len(v6))]
++			} else {
++				pool[i] = v4[gen.IntN(len(v4))]
++			}
++			if i%2 == 1 {
++				switch tc {
++				case "v4mixed", "host":
++					pool[i] = netip.AddrFrom4([4]byte{byte(gen.Uint32()), 44, 55, 66})
++				case "v6mixed":
++					pool[i] = netip.AddrFrom16([16]byte{0x24, byte(gen.Uint32()), byte(gen.Uint32()), 44, 55, 66})
++				}
++			}
++		}
++		b.Run(tc, func(b *testing.B) {
++			b.ReportAllocs()
++			var i int
++			for b.Loop() {
++				tab.DecideRoute(name, pool[i&4095], "tcp", 443)
++				i++
++			}
++		})
++	}
++}
+diff --git a/core/mini-box/trojan/trojan.go b/core/mini-box/trojan/trojan.go
+index cd88391cf6d54fd85c9aa4c4de4eae67f6fd0121..1eeb6be935f45a11ceddc4008213f52bb2be0488 100644
+--- a/core/mini-box/trojan/trojan.go
++++ b/core/mini-box/trojan/trojan.go
+@@ -102,8 +102,13 @@ func (c *client) connect(ctx context.Context, network, address string) (net.Conn
+ 	if err != nil || network != "tcp" && network != "udp" {
+ 		return nil, errTarget
+ 	}
+-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+-	defer cancel()
++	// The engine usually supplies a tighter (or equal) budget already.
++	const budget = 10 * time.Second
++	if until, ok := ctx.Deadline(); !ok || time.Until(until) > budget {
++		var cancel context.CancelFunc
++		ctx, cancel = context.WithTimeout(ctx, budget)
++		defer cancel()
++	}
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+@@ -122,9 +127,17 @@ func (c *client) connect(ctx context.Context, network, address string) (net.Conn
+ 	t := tls.Client(raw, c.config)
+ 	failure := errTLS
+ 	if err = raw.SetDeadline(deadline); err == nil {
+-		err = t.HandshakeContext(ctx)
++		// The socket deadline and the single cancellation hook above cover
++		// both the handshake and the request. Our private TLS config has no
++		// callbacks that need ctx. Avoid a second concurrent Close on cancel.
++		err = t.Handshake()
+ 	}
+ 	combine := network == "tcp" && ctx.Value(firstWriteKey{}) == true
++	// Cancellation can be visible before the asynchronous Close runs.
++	// Do not begin a request in that window.
++	if err == nil {
++		err = ctx.Err()
++	}
+ 	if err == nil && !combine {
+ 		failure = errIO
+ 		cmd := byte(1)
+diff --git a/core/mini-box/trojan/trojan_test.go b/core/mini-box/trojan/trojan_test.go
+index b806a25b1bad90e7b981d90a2e82dfc742f508aa..828555876f19fe448958f5c9f94b897465b6bccc 100644
+--- a/core/mini-box/trojan/trojan_test.go
++++ b/core/mini-box/trojan/trojan_test.go
+@@ -247,3 +247,92 @@ func TestValidation(t *testing.T) {
+ 		t.Fatal("transport error was not isolated")
+ 	}
+ }
++
++func TestConnectSharesEarlierDeadline(t *testing.T) {
++	for _, budget := range []time.Duration{time.Second, time.Minute} {
++		ctx, cancel := context.WithTimeout(t.Context(), budget)
++		start := time.Now()
++		connect, err := New(testEndpoint, testName, "abc", func(got context.Context, _, _ string) (net.Conn, error) {
++			limit, ok := got.Deadline()
++			if !ok || limit.After(time.Now().Add(10*time.Second)) {
++				t.Fatal("missing upper bound")
++			}
++			if budget <= 10*time.Second {
++				if got != ctx {
++					t.Fatal("redundant child of tighter context")
++				}
++			} else if limit.Before(start.Add(10 * time.Second)) {
++				t.Fatal("unexpected deadline")
++			}
++			return nil, errDial
++		})
++		if err != nil {
++			cancel()
++			t.Fatal(err)
++		}
++		_, err = connect(ctx, "tcp", "api.example:443")
++		if err != errDial || ctx.Err() != nil {
++			t.Errorf("dial %v, parent %v", err, ctx.Err())
++		}
++		cancel()
++	}
++}
++
++// Cancel at the boundary between TLS and the first application write.
++// Hold back asynchronous socket closure so it cannot mask a late write.
++type cancelOnFirstWriteCheck struct {
++	context.Context
++	cancel context.CancelFunc
++}
++
++func (c cancelOnFirstWriteCheck) Value(key any) any {
++	if _, ok := key.(firstWriteKey); ok {
++		c.cancel()
++	}
++	return c.Context.Value(key)
++}
++
++type heldClose struct {
++	net.Conn
++	release <-chan struct{}
++}
++
++func (c heldClose) Close() error {
++	select {
++	case <-c.release:
++	case <-time.After(3 * time.Second):
++	}
++	return c.Conn.Close()
++}
++func TestCancelBeforeTrojanRequest(t *testing.T) {
++	release := make(chan struct{})
++	defer close(release)
++	c := testClient(t, func(peer *tls.Conn) error {
++		if err := peer.Handshake(); err != nil {
++			return err
++		}
++		var buf [1]byte
++		n, err := peer.Read(buf[:])
++		if n != 0 || err == nil {
++			return errors.New("application bytes sent after cancellation")
++		}
++		if e, ok := err.(net.Error); ok && e.Timeout() {
++			return err
++		}
++		return nil
++	})
++	dial := c.dial
++	c.dial = func(ctx context.Context, kind, addr string) (net.Conn, error) {
++		raw, err := dial(ctx, kind, addr)
++		if err != nil {
++			return nil, err
++		}
++		return heldClose{raw, release}, nil
++	}
++	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
++	defer cancel()
++	conn, err := c.connect(cancelOnFirstWriteCheck{ctx, cancel}, "tcp", "api.example:443")
++	if conn != nil || !errors.Is(err, context.Canceled) {
++		t.Fatalf("expected cancellation, got %v", err)
++	}
++}

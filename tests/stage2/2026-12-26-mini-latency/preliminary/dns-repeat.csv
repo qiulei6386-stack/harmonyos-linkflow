@@ -1,0 +1,9 @@
+run,version,samples,exit_changes,home_changes,home_queries,node_queries,case_a_node,case_b_node
+first,finaldown,709,0,0,260,1077,1,1
+first,latency26,709,0,0,260,1079,2,2
+1,finaldown,709,0,0,260,1078,2,2
+2,latency26,709,0,0,260,1078,2,2
+3,latency26,709,0,0,260,1079,2,2
+4,finaldown,709,0,0,260,1078,2,2
+5,finaldown,709,0,0,260,1077,2,2
+6,latency26,709,0,0,260,1077,2,2
