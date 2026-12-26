@@ -1,0 +1,1125 @@
+diff --git a/core/linkflow-singbox/pkg/engine/mini_prefix_test.go b/core/linkflow-singbox/pkg/engine/mini_prefix_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..9efa0b738dc4549e309b3cd8f12c814c926f6d04
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/mini_prefix_test.go
+@@ -0,0 +1,25 @@
++//go:build singbox
++
++package engine
++
++import (
++	"context"
++	"testing"
++)
++
++func TestMiniPrefixNeverDefersFailover(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	m := &miniInstance{links: &miniNodeLinks{}}
++	if m.prefixContext(ctx, "tcp", "") != ctx || m.prefixContext(ctx, "udp", "site.example") != ctx {
++		t.Fatal("unexpected marker for a silent stream or datagram")
++	}
++	single := m.prefixContext(ctx, "tcp", "site.example")
++	if single == ctx || single.Done() != ctx.Done() {
++		t.Fatal("missing marker or cancellation")
++	}
++	m.links.nodes = new(nodeFailover)
++	if m.prefixContext(ctx, "tcp", "site.example") != ctx {
++		t.Fatal("a node could be accepted before writing its header")
++	}
++}
+diff --git a/core/linkflow-singbox/pkg/engine/mini_quic.go b/core/linkflow-singbox/pkg/engine/mini_quic.go
+index 23baf4bfb2b09ffa6e03a54d60d1b41aad6328fa..6527f8d6e2beff222c7e1e6caba3cc3d45a57095 100644
+--- a/core/linkflow-singbox/pkg/engine/mini_quic.go
++++ b/core/linkflow-singbox/pkg/engine/mini_quic.go
+@@ -148,14 +148,28 @@ func (p *miniQUICPath) keepAlive(l *miniQUICLine) {
+ func (p *miniQUICPath) used() {
+ 	p.mu.Lock()
+ 	defer p.mu.Unlock()
+-	if p.line != nil {
+-		if sent := p.retry.Load(); sent != 0 {
+-			if age := time.Duration(time.Now().UnixNano() - sent); age >= 0 && age < miniQUICAgain {
+-				return // already asking; the retry is still armed unless the answer arrives
+-			}
++	l := p.line
++	if l == nil {
++		return
++	}
++	now := time.Now().UnixNano()
++	if sent := p.retry.Load(); sent != 0 {
++		if age := time.Duration(now - sent); age >= 0 && age < miniQUICAgain {
++			return // already asking; the retry is still armed unless the answer arrives
+ 		}
+-		p.line.next.Reset(0)
++		l.next.Reset(0)
++		return
++	}
++	// On unlock a fresh path needs only the remaining awake interval.
++	// Avoid scheduling an immediate callback just to compute that delay.
++	// A clock jump or an overdue path still calls keepAlive at once.
++	silent := time.Duration(now - p.heard.Load())
++	pause := l.pause(false)
++	if silent >= 0 && silent < pause {
++		l.next.Reset(pause - silent)
++		return
+ 	}
++	l.next.Reset(0)
+ }
+ 
+ func (p *miniQUICPath) start(remote net.Addr) {
+diff --git a/core/linkflow-singbox/pkg/engine/mini_quic_keepalive_test.go b/core/linkflow-singbox/pkg/engine/mini_quic_keepalive_test.go
+index 9e087f94db8ac218181aa680877cf37e712e004d..f59866600bfb1006237e0d9f0ba2f79d44061e44 100644
+--- a/core/linkflow-singbox/pkg/engine/mini_quic_keepalive_test.go
++++ b/core/linkflow-singbox/pkg/engine/mini_quic_keepalive_test.go
+@@ -504,3 +504,50 @@ func TestQUICPatienceIsNotKnown(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// Unlocking a path which answered recently should cost no timer callback
++// until an actual probe is due. The deadline is relative to the last reply.
++func TestMiniUnlockSchedulesRemainingInterval(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		p := &miniQUICPath{sparing: new(miniQUICSparing)}
++		p.sparing.locked.Store(true)
++		p.received(time.Now())
++		var calls, packets atomic.Int32
++		l := &miniQUICLine{patience: 30 * time.Second, speak: func() { packets.Add(1) }}
++		p.mu.Lock()
++		p.line = l
++		l.next = time.AfterFunc(l.pause(true), func() {
++			calls.Add(1)
++			p.keepAlive(l)
++		})
++		p.mu.Unlock()
++		defer l.next.Stop()
++		time.Sleep(4 * time.Second)
++		p.received(time.Now())
++		for range 10 {
++			time.Sleep(time.Second)
++			p.sparing.locked.Store(false)
++			p.used()
++			synctest.Wait()
++			p.sparing.locked.Store(true)
++		}
++		p.sparing.locked.Store(false)
++		time.Sleep(5*time.Second - time.Nanosecond)
++		synctest.Wait()
++		if calls.Load() != 0 || packets.Load() != 0 {
++			t.Errorf("early callbacks=%d packets=%d", calls.Load(), packets.Load())
++		}
++		time.Sleep(time.Nanosecond)
++		synctest.Wait()
++		if calls.Load() != 1 || packets.Load() != 1 {
++			t.Errorf("at due time callbacks=%d packets=%d", calls.Load(), packets.Load())
++		}
++		// This wall-clock change must not turn into an hour-long wait.
++		p.heard.Store(time.Now().Add(time.Hour).UnixNano())
++		p.used()
++		synctest.Wait()
++		if packets.Load() != 2 {
++			t.Fatal("clock change did not trigger an immediate check")
++		}
++	})
++}
+diff --git a/core/linkflow-singbox/pkg/engine/mini_sleep_singbox.go b/core/linkflow-singbox/pkg/engine/mini_sleep_singbox.go
+index 6097f144b369a81c8c5558a8c701d7c06bc9eb01..588fb861c3de48ddc98bf0d2148f7a52904a274b 100644
+--- a/core/linkflow-singbox/pkg/engine/mini_sleep_singbox.go
++++ b/core/linkflow-singbox/pkg/engine/mini_sleep_singbox.go
+@@ -127,23 +127,34 @@ func (m *miniInstance) used() {
+ 	if !s.asleep.Load() {
+ 		return
+ 	}
+-	now := time.Now()
++	since, direct, due := s.claimCheck(time.Now())
++	if !due {
++		return
++	}
++	m.links.askSilent(since)
++	if direct {
++		go s.askDirect(since)
++	}
++}
++
++// claimCheck lets just one of the packets that found the interval over
++// check the quiet connections. A pre-lock timestamp may be older than
++// the last winner's; that is contention, not a clock set back by hand.
++func (s *miniSleep) claimCheck(now time.Time) (since time.Time, direct, due bool) {
+ 	early := func() bool {
+ 		left := s.due.Load() - now.UnixNano()
+-		return left > 0 && left <= int64(miniKeepAlive.Idle) // more only if the clock was set back
++		return left > 0 && left <= int64(miniKeepAlive.Idle)
+ 	}
+ 	if early() {
+-		return
++		return time.Time{}, false, false
+ 	}
+ 	s.mu.Lock()
++	defer s.mu.Unlock()
++	now = time.Now()
+ 	if !s.asleep.Load() || early() {
+-		s.mu.Unlock()
+-		return
++		return time.Time{}, false, false
+ 	}
+-	since := s.next(now)
+-	s.mu.Unlock()
+-	m.links.askSilent(since)
+-	go s.askDirect(since)
++	return s.next(now), len(s.direct) > 0, true
+ }
+ 
+ func (l *miniNodeLinks) setAsleep(asleep bool, idle time.Duration) {
+diff --git a/core/linkflow-singbox/pkg/engine/mini_sleep_test.go b/core/linkflow-singbox/pkg/engine/mini_sleep_test.go
+index 7382bc72be73b4964c81afc32ba160d2e1e3adcb..4223b329c302926899945706b94bdc3c802a2652 100644
+--- a/core/linkflow-singbox/pkg/engine/mini_sleep_test.go
++++ b/core/linkflow-singbox/pkg/engine/mini_sleep_test.go
+@@ -104,3 +104,41 @@ func TestQUICConnectionLingersAsTold(t *testing.T) {
+ 		o.setAsleep(true, locked)
+ 	})
+ }
++
++// A burst of packets may reach the check at the same moment. The packets
++// which sampled time before the winner must not start another round.
++func TestMiniOneSleepCheckPerBurst(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		var s miniSleep
++		s.asleep.Store(true)
++		s.next(time.Now())
++		time.Sleep(miniKeepAlive.Idle)
++		observed := time.Now()
++		time.Sleep(time.Millisecond)
++		if _, direct, due := s.claimCheck(time.Now()); !due || direct {
++			t.Fatalf("first packet: direct=%v due=%v", direct, due)
++		}
++		want := s.due.Load()
++		for range 32 {
++			go func() {
++				if _, _, due := s.claimCheck(observed); due {
++					t.Error("claimed twice with an older sample")
++				}
++			}()
++		}
++		synctest.Wait()
++		if s.due.Load() != want {
++			t.Fatal("another packet moved the deadline")
++		}
++		// A real clock reversal still starts a new interval.
++		s.due.Add(int64(time.Hour))
++		if _, _, due := s.claimCheck(time.Now()); !due {
++			t.Fatal("clock reversal went unnoticed")
++		}
++		time.Sleep(miniKeepAlive.Idle)
++		s.asleep.Store(false)
++		if _, _, due := s.claimCheck(time.Now()); due {
++			t.Fatal("claimed after unlock")
++		}
++	})
++}
+diff --git a/core/linkflow-singbox/pkg/engine/unnamed_lookup_singbox.go b/core/linkflow-singbox/pkg/engine/unnamed_lookup_singbox.go
+index 903910f1caeeb34a11cf2b37895145461fc2fc7c..c63d80f3db334d3c230eb69397b807bc4540a287 100644
+--- a/core/linkflow-singbox/pkg/engine/unnamed_lookup_singbox.go
++++ b/core/linkflow-singbox/pkg/engine/unnamed_lookup_singbox.go
+@@ -15,6 +15,7 @@ import (
+ 	"github.com/sagernet/sing/common/bufio"
+ 
+ 	"linkflow.local/mini-box/sniff"
++	"linkflow.local/mini-box/trojan"
+ )
+ 
+ // The App names a public resolver as the tunnel's own (SystemProbeService), the one that also finds the nodes. It speaks
+@@ -72,5 +73,15 @@ func (m *miniInstance) dialFlow(ctx context.Context, network string, to netip.Ad
+ 	if name == "" && network == "tcp" && to == m.resolver {
+ 		return nil, errUnnamedLookup
+ 	}
+-	return m.engine.DialFlow(ctx, network, to, name)
++	return m.engine.DialFlow(m.prefixContext(ctx, network, name), network, to, name)
++}
++
++// The named TUN callback has a client prefix to write with a deadline.
++// Keep failover eager: a node must write the request header before carry
++// can count the attempt as successful. Never replay a combined first write.
++func (m *miniInstance) prefixContext(ctx context.Context, network, name string) context.Context {
++	if network == "tcp" && name != "" && m.links.failover() == nil {
++		return trojan.WithFirstWrite(ctx)
++	}
++	return ctx
+ }
+diff --git a/core/linkflow-singbox/pkg/minitun/download_test.go b/core/linkflow-singbox/pkg/minitun/download_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..96cf9ad4011e6c45d1c0b41156f485af76fd60d1
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/minitun/download_test.go
+@@ -0,0 +1,174 @@
++//go:build singbox
++
++package minitun
++
++import (
++	"bytes"
++	"errors"
++	"io"
++	"net"
++	"sync"
++	"testing"
++)
++
++// Each read ends at the next record boundary. The final read may also
++// report EOF, just as a stream carrying a final partial record can.
++type recordsIn struct {
++	net.Conn
++	left  []byte
++	sizes []int
++	reads []int
++}
++
++func (s *recordsIn) Read(p []byte) (int, error) {
++	s.reads = append(s.reads, len(p))
++	if len(s.sizes) == 0 {
++		return 0, io.EOF
++	}
++	n := min(len(p), s.sizes[0])
++	copy(p, s.left[:n])
++	s.left = s.left[n:]
++	s.sizes[0] -= n
++	if s.sizes[0] == 0 {
++		s.sizes = s.sizes[1:]
++	}
++	if len(s.sizes) == 0 {
++		return n, io.EOF
++	}
++	return n, nil
++}
++
++type recordsOut struct {
++	net.Conn
++	data   bytes.Buffer
++	stopAt int
++	writes int
++}
++
++func (s *recordsOut) Write(p []byte) (int, error) {
++	s.writes++
++	if s.writes == s.stopAt {
++		return 0, nil
++	}
++	return s.data.Write(p)
++}
++func readRecords(sizes ...int) (*recordsIn, []byte) {
++	var total int
++	for _, n := range sizes {
++		total += n
++	}
++	data := make([]byte, total)
++	for i := range data {
++		data[i] = byte(i % 251)
++	}
++	return &recordsIn{sizes: sizes, left: data}, data
++}
++func TestDownloadRecordBoundaries(t *testing.T) {
++	var budget downloadBudget
++	for _, c := range []struct {
++		name         string
++		sizes, reads []int
++	}{
++		{"short", []int{52, 88}, []int{quietBuffer, quietBuffer}},
++		{"thin after bulk", []int{downloadSize, downloadSize, 5, 7}, []int{quietBuffer, downloadSize, downloadSize, downloadSize, quietBuffer}},
++		{"record then tail", []int{quietBuffer, 10}, []int{quietBuffer, downloadSize}},
++	} {
++		t.Run(c.name, func(t *testing.T) {
++			in, want := readRecords(c.sizes...)
++			out := new(recordsOut)
++			r := relay{local: out, remote: in}
++			if err := r.downloadWith(make([]byte, quietBuffer), &budget); err != io.EOF || !bytes.Equal(want, out.data.Bytes()) || budget.active.Load() != 0 {
++				t.Fatalf("end %v, bytes %d, slots %d", err, out.data.Len(), budget.active.Load())
++			}
++			if len(in.reads) != len(c.reads) {
++				t.Fatalf("reads %v", in.reads)
++			}
++			for i, n := range in.reads {
++				if n != c.reads[i] {
++					t.Fatalf("reads %v", in.reads)
++				}
++			}
++		})
++	}
++	in, _ := readRecords(2 * downloadSize)
++	out := &recordsOut{stopAt: 2}
++	r := relay{local: out, remote: in}
++	if err := r.downloadWith(make([]byte, quietBuffer), &budget); !errors.Is(err, errPassing) || budget.active.Load() != 0 || out.writes != 2 {
++		t.Fatalf("failed write: %v, slots %d", err, budget.active.Load())
++	}
++}
++func TestDownloadBusySlotsDoNotBlock(t *testing.T) {
++	var budget downloadBudget
++	var group sync.WaitGroup
++	held := make(chan *[downloadSize]byte, 64)
++	for range cap(held) {
++		group.Go(func() { held <- budget.take() })
++	}
++	group.Wait()
++	close(held)
++	seen := make(map[*[downloadSize]byte]bool)
++	for b := range held {
++		if b != nil {
++			if seen[b] {
++				t.Fatal("shared buffer")
++			}
++			seen[b] = true
++			b[0] = 1
++		}
++	}
++	if len(seen) != downloadSlots {
++		t.Fatalf("%d entered", len(seen))
++	}
++	in, want := readRecords(3 * downloadSize)
++	out := new(recordsOut)
++	r := relay{local: out, remote: in}
++	if err := r.downloadWith(make([]byte, quietBuffer), &budget); err != io.EOF || !bytes.Equal(want, out.data.Bytes()) {
++		t.Fatal("fallback lost bytes", err)
++	}
++	for _, n := range in.reads {
++		if n != quietBuffer {
++			t.Fatal("exceeded budget")
++		}
++	}
++	for b := range seen {
++		budget.put(b)
++		if b[0] != 0 {
++			t.Fatal("retained payload")
++		}
++	}
++	if budget.active.Load() != 0 {
++		t.Fatal("leaked slot")
++	}
++}
++func TestDownloadFullRecords(t *testing.T) {
++	for _, old := range []bool{true, false} {
++		var budget downloadBudget
++		sizes := make([]int, 12)
++		for i := range sizes {
++			sizes[i] = downloadSize
++		}
++		in, want := readRecords(sizes...)
++		out := new(recordsOut)
++		r := relay{local: out, remote: in}
++		small := make([]byte, quietBuffer)
++		var err error
++		expected := 13
++		if old {
++			expected = 24
++			large := make([]byte, 32<<10)
++			for err == nil {
++				var n int
++				n, err = r.pass(out, in, small)
++				if n == len(small) && err == nil {
++					_, err = r.pass(out, in, large)
++				}
++			}
++		} else {
++			err = r.downloadWith(small, &budget)
++		}
++		t.Logf("alternating=%v writes=%d bytes=%d", old, out.writes, out.data.Len())
++		if err != io.EOF || !bytes.Equal(want, out.data.Bytes()) || out.writes != expected || budget.active.Load() != 0 {
++			t.Fatal("unexpected output", err)
++		}
++	}
++}
+diff --git a/core/linkflow-singbox/pkg/minitun/relay.go b/core/linkflow-singbox/pkg/minitun/relay.go
+index 65f1ecbfea00302d12c0e26c7b7e89ee6313d7f8..61a525ae79f430fcf16407e80179f7399eb5968c 100644
+--- a/core/linkflow-singbox/pkg/minitun/relay.go
++++ b/core/linkflow-singbox/pkg/minitun/relay.go
+@@ -224,10 +224,48 @@ func (r *relay) upload() error {
+ 	}
+ }
+ 
+-// download cannot wait for the node's bytes without a buffer. It does with a small one, and takes a large one for the rest
+-// if that is filled. Each large read is followed by a small one: the read that waits is never the large one, unless the
+-// small one took just all there was.
++// A TLS record may carry 16 KiB. Alternating small and large reads splits
++// almost every full record into two writes to the local TCP stack. Stay on
++// the larger buffer during a bulk reply. Never wait for space in the budget,
++// or for more bytes to fill a buffer. A stalled transfer may hold one slot,
++// so bound the total number of such readers across all stacks.
++const (
++	downloadSlots = 8
++	downloadSize  = 16 << 10
++)
++
++type downloadBudget struct {
++	active  atomic.Int32
++	buffers sync.Pool
++}
++
++var bulkReplies downloadBudget
++
++func (b *downloadBudget) take() *[downloadSize]byte {
++	if b.active.Load() >= downloadSlots {
++		return nil
++	}
++	if b.active.Add(1) > downloadSlots {
++		b.active.Add(-1)
++		return nil
++	}
++	if buf, ok := b.buffers.Get().(*[downloadSize]byte); ok {
++		return buf
++	}
++	return new([downloadSize]byte)
++}
++
++func (b *downloadBudget) put(buf *[downloadSize]byte) {
++	clear(buf[:])
++	b.buffers.Put(buf)
++	b.active.Add(-1)
++}
++
+ func (r *relay) download(small []byte) error {
++	return r.downloadWith(small, &bulkReplies)
++}
++
++func (r *relay) downloadWith(small []byte, budget *downloadBudget) error {
+ 	for {
+ 		n, err := r.pass(r.local, r.remote, small)
+ 		if err != nil {
+@@ -236,9 +274,17 @@ func (r *relay) download(small []byte) error {
+ 		if n < len(small) {
+ 			continue
+ 		}
+-		b := chunks.Get().(*[32 << 10]byte)
+-		_, err = r.pass(r.local, r.remote, b[:])
+-		chunks.Put(b)
++		b := budget.take()
++		if b == nil {
++			continue
++		}
++		for {
++			n, err = r.pass(r.local, r.remote, b[:])
++			if err != nil || n < len(small) {
++				break
++			}
++		}
++		budget.put(b)
+ 		if err != nil {
+ 			return err
+ 		}
+diff --git a/core/mini-box/policy/policy.go b/core/mini-box/policy/policy.go
+index 78ea23a17fd032104819e806cd2edde15cecf1c7..7d66d50d2fec66fbaf18d2a2d33c71f9c54d5785 100644
+--- a/core/mini-box/policy/policy.go
++++ b/core/mini-box/policy/policy.go
+@@ -67,17 +67,24 @@ type prefixRule struct {
+ 	rule   int
+ }
+ 
++// Each length appears once, in order of the first rule that uses it.
++// Once a match outranks that rule, no later length can improve it.
++type prefixMask struct {
++	bits, first int
++}
++
+ // Table is immutable after Compile and safe for concurrent decisions.
+ // Index entries are rule numbers sorted in declaration order.
+ type Table struct {
+-	fallback       Action
+-	filters        []filter
+-	outbounds      []string // the exits the rules name, each once, in order of first use
+-	anyHost        []int
+-	exact, suffix  map[string][]int
+-	ranges         []prefixRule // disjoint, sorted by first address
+-	prefixes       map[netip.Prefix][]int
+-	v4Bits, v6Bits []int
++	fallback         Action
++	filters          []filter
++	outbounds        []string // the exits the rules name, each once, in order of first use
++	anyHost          []int
++	exact, suffix    map[string][]int
++	ranges           []prefixRule // disjoint, sorted by first address
++	prefixes         map[netip.Prefix][]int
++	v4Masks, v6Masks []prefixMask
++	firstSuffix      int
+ }
+ 
+ // Compile requires an explicit fallback and validates even shadowed rules.
+@@ -86,10 +93,11 @@ func Compile(rules []Rule, fallback Action) (*Table, error) {
+ 		return nil, fmt.Errorf("invalid fallback %q", fallback)
+ 	}
+ 	t := &Table{
+-		fallback: fallback,
+-		filters:  make([]filter, len(rules)),
+-		exact:    make(map[string][]int),
+-		suffix:   make(map[string][]int),
++		fallback:    fallback,
++		firstSuffix: len(rules),
++		filters:     make([]filter, len(rules)),
++		exact:       make(map[string][]int),
++		suffix:      make(map[string][]int),
+ 	}
+ 	count := 0
+ 	for i := range rules {
+@@ -139,6 +147,7 @@ func Compile(rules []Rule, fallback Action) (*Table, error) {
+ 				return nil, fmt.Errorf("rules[%d].suffixes[%d]: invalid suffix", i, j)
+ 			}
+ 			t.suffix[name] = append(t.suffix[name], i)
++			t.firstSuffix = min(t.firstSuffix, i)
+ 		}
+ 		for j, s := range r.CIDRs {
+ 			p, err := netip.ParsePrefix(s)
+@@ -150,23 +159,18 @@ func Compile(rules []Rule, fallback Action) (*Table, error) {
+ 				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+ 			}
+ 			list = append(list, prefixRule{p, i})
++			n := p.Bits()
+ 			if p.Addr().Is4() {
+-				v4[p.Bits()] = true
+-			} else {
+-				v6[p.Bits()] = true
++				if !v4[n] {
++					t.v4Masks = append(t.v4Masks, prefixMask{n, i})
++					v4[n] = true
++				}
++			} else if !v6[n] {
++				t.v6Masks = append(t.v6Masks, prefixMask{n, i})
++				v6[n] = true
+ 			}
+ 		}
+ 	}
+-	for bits, used := range v4 {
+-		if used {
+-			t.v4Bits = append(t.v4Bits, bits)
+-		}
+-	}
+-	for bits, used := range v6 {
+-		if used {
+-			t.v6Bits = append(t.v6Bits, bits)
+-		}
+-	}
+ 	t.indexPrefixes(list)
+ 	return t, nil
+ }
+@@ -178,7 +182,7 @@ func (t *Table) indexPrefixes(list []prefixRule) {
+ 	if len(list) == 0 {
+ 		return
+ 	}
+-	if (len(t.v4Bits) == 0 || len(t.v4Bits) >= 4) && (len(t.v6Bits) == 0 || len(t.v6Bits) >= 4) {
++	if (len(t.v4Masks) == 0 || len(t.v4Masks) >= 4) && (len(t.v6Masks) == 0 || len(t.v6Masks) >= 4) {
+ 		slices.SortFunc(list, func(a, b prefixRule) int {
+ 			if d := a.prefix.Addr().Compare(b.prefix.Addr()); d != 0 {
+ 				return d
+@@ -302,31 +306,34 @@ func (t *Table) decide(host string, ip netip.Addr, network string, port uint16)
+ 	consider(t.anyHost)
+ 	if host != "" {
+ 		consider(t.exact[host])
+-		for host != "" && best > 0 {
++		for host != "" && best > t.firstSuffix {
+ 			consider(t.suffix[host])
+ 			_, host, _ = strings.Cut(host, ".")
+ 		}
+ 	}
+-	if ip.IsValid() && best > 0 && len(t.ranges) != 0 {
+-		i, exact := slices.BinarySearchFunc(t.ranges, ip, func(r prefixRule, a netip.Addr) int {
+-			return r.prefix.Addr().Compare(a)
+-		})
+-		if !exact {
+-			i--
+-		}
+-		if i >= 0 && t.ranges[i].prefix.Contains(ip) {
+-			consider([]int{t.ranges[i].rule})
+-		}
+-	} else if ip.IsValid() && best > 0 {
+-		// Probe only configured prefix lengths, independent of the number of CIDRs.
+-		bits := t.v6Bits
++	if ip.IsValid() && best > 0 {
++		masks := t.v6Masks
+ 		if ip.Is4() {
+-			bits = t.v4Bits
++			masks = t.v4Masks
+ 		}
+-		for _, n := range bits {
+-			consider(t.prefixes[netip.PrefixFrom(ip, n).Masked()])
+-			if best == 0 {
+-				break
++		if len(t.ranges) != 0 {
++			if len(masks) > 0 && masks[0].first < best {
++				i, exact := slices.BinarySearchFunc(t.ranges, ip, func(r prefixRule, a netip.Addr) int {
++					return r.prefix.Addr().Compare(a)
++				})
++				if !exact {
++					i--
++				}
++				if i >= 0 && t.ranges[i].prefix.Contains(ip) {
++					consider([]int{t.ranges[i].rule})
++				}
++			}
++		} else {
++			for _, m := range masks {
++				if m.first >= best {
++					break
++				}
++				consider(t.prefixes[netip.PrefixFrom(ip, m.bits).Masked()])
+ 			}
+ 		}
+ 	}
+diff --git a/core/mini-box/policy/short_routes_test.go b/core/mini-box/policy/short_routes_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..becdc4cc2f98ff8fb9c8789d353145a2d27a35be
+--- /dev/null
++++ b/core/mini-box/policy/short_routes_test.go
+@@ -0,0 +1,97 @@
++package policy
++
++import (
++	"fmt"
++	"net/netip"
++	"testing"
++)
++
++// First matching rule wins, even if it belongs to a different index or
++// an earlier mask hit a later, less important rule.
++func TestShortRouteOrder(t *testing.T) {
++	tab := mustCompile(t, Proxy,
++		Rule{Action: Block, Network: "udp", Ports: []uint16{53}},
++		Rule{Action: Proxy, Outbound: "pinned", Ports: []uint16{443}, CIDRs: []string{"198.51.100.48/28", "2001:db8::/120"}},
++		Rule{Action: Block, Suffixes: []string{"blocked.test"}},
++		Rule{Action: Proxy, Outbound: "site", Domains: []string{"news.test", "a.blocked.test"}},
++		Rule{Action: Direct, Suffixes: []string{"test"}},
++		Rule{Action: Proxy, Outbound: "address", CIDRs: []string{"198.51.100.0/24", "2001:db8::/32"}},
++		Rule{Action: Direct, CIDRs: []string{"198.51.100.32/28", "2001:db8::100/120"}},
++	)
++	// The same mask has an earlier port-limited rule and a later direct
++	// rule. The direct hit must not hide the proxy on a different mask.
++	for _, ip := range []string{"198.51.100.33", "::ffff:198.51.100.33", "2001:db8::102"} {
++		for _, tc := range []struct {
++			name string
++			port uint16
++			want Route
++		}{
++			{"a.blocked.test", 443, Route{Action: Block}},
++			{"news.test", 443, Route{Action: Proxy, Outbound: "site"}},
++			{"other.test", 443, Route{Action: Direct}},
++			{"", 443, Route{Action: Proxy, Outbound: "address"}},
++			{"news.test", 53, Route{Action: Block}},
++		} {
++			got, fallback := tab.DecideRoute(tc.name, netip.MustParseAddr(ip), "udp", tc.port)
++			if got != tc.want || fallback {
++				t.Fatalf("%q %s:%d: got %+v fallback=%t", tc.name, ip, tc.port, got, fallback)
++			}
++		}
++	}
++	for _, ip := range []string{"::ffff:198.51.100.55", "2001:db8::10"} {
++		addr := netip.MustParseAddr(ip)
++		for _, port := range []uint16{443, 8443} {
++			got, fallback := tab.DecideRoute("news.test", addr, "tcp", port)
++			want := "site"
++			if port == 443 {
++				want = "pinned"
++			}
++			if fallback || got != (Route{Action: Proxy, Outbound: want}) {
++				t.Fatalf("%s:%d: got %+v", ip, port, got)
++			}
++		}
++	}
++}
++
++// A service rule precedes a large address pack. Adding a user prefix
++// overlapping the pack changes the prefix index, but not the name policy.
++func BenchmarkShortRoute(b *testing.B) {
++	var cidrs []string
++	for n := 10; n <= 32; n++ {
++		cidrs = append(cidrs, fmt.Sprintf("%d.0.0.0/%d", n, n))
++	}
++	for i := 0; len(cidrs) < 5000; i++ {
++		cidrs = append(cidrs, fmt.Sprintf("100.%d.%d.0/24", i>>8, i&255))
++	}
++	for _, kind := range []string{"disjoint", "overlap"} {
++		rules := []Rule{
++			{Action: Block, Domains: []string{"deny.test"}},
++			{Action: Proxy, Outbound: "media", Domains: []string{"files.edge.service.test"}},
++			{Action: Direct, Suffixes: []string{"home.test"}},
++			{Action: Direct, CIDRs: cidrs},
++		}
++		if kind == "overlap" {
++			rules = append(rules, Rule{Action: Block, CIDRs: []string{"100.0.0.0/8"}})
++		}
++		tab := mustCompile(b, Proxy, rules...)
++		for _, tc := range []struct {
++			key, name string
++			want      Route
++		}{
++			{"exact", "files.edge.service.test", Route{Action: Proxy, Outbound: "media"}},
++			{"suffix", "api.home.test", Route{Action: Direct}},
++			{"address", "cdn.service.test", Route{Action: Direct}},
++		} {
++			b.Run(kind+"/"+tc.key, func(b *testing.B) {
++				ip := netip.MustParseAddr("100.10.20.30")
++				b.ReportAllocs()
++				for b.Loop() {
++					got, fallback := tab.DecideRoute(tc.name, ip, "tcp", 443)
++					if fallback || got != tc.want {
++						b.Fatalf("bad decision: %+v", got)
++					}
++				}
++			})
++		}
++	}
++}
+diff --git a/core/mini-box/trojan/first_write.go b/core/mini-box/trojan/first_write.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..a0207627824e840bb77a528b2d2459a7e109e0bf
+--- /dev/null
++++ b/core/mini-box/trojan/first_write.go
+@@ -0,0 +1,81 @@
++package trojan
++
++import (
++	"context"
++	"io"
++	"sync"
++)
++
++type firstWriteKey struct{}
++
++// WithFirstWrite marks a TCP dial with an already buffered, client-first
++// request. The caller must write it with a deadline after accepting the dial.
++// The context never holds the payload or bypasses the TLS handshake.
++func WithFirstWrite(ctx context.Context) context.Context {
++	return context.WithValue(ctx, firstWriteKey{}, true)
++}
++
++// Bound the copy to a typical ClientHello. Larger requests take the ordinary
++// two-write path without splitting the caller's buffer.
++const maxInline = 2048
++
++var combined = sync.Pool{New: func() any { return new([maxRequest + maxInline]byte) }}
++
++type firstStream struct {
++	*stream
++	once   sync.Once
++	client *client
++	dst    target
++	err    error
++}
++
++// Only the winner can report application bytes written with the request.
++// An incomplete header poisons the connection. Never replay it, even after a
++// timeout. Close, Abort and deadline changes deliberately bypass the gate.
++func (s *firstStream) start(p []byte) (sent int, err error) {
++	s.once.Do(func() {
++		if len(p) == 0 || len(p) > maxInline {
++			s.err = clean(s.client.writeRequest(s.Conn, 1, s.dst))
++		} else {
++			buf := combined.Get().(*[maxRequest + maxInline]byte)
++			header := s.client.request(buf[:], 1, s.dst)
++			frame := append(header, p...)
++			n, e := s.Conn.Write(frame)
++			if n < 0 || n > len(frame) {
++				n, e = 0, io.ErrShortWrite
++			} else if e == nil && n != len(frame) {
++				e = io.ErrShortWrite
++			}
++			sent = max(0, n-len(header))
++			s.err = clean(e)
++			clear(frame)
++			combined.Put(buf)
++		}
++		s.client, s.dst = nil, target{}
++		if s.err != nil {
++			_ = s.Abort()
++		}
++	})
++	return sent, s.err
++}
++
++func (s *firstStream) Write(p []byte) (int, error) {
++	if n, err := s.start(p); err != nil || n != 0 || len(p) == 0 {
++		return n, err
++	}
++	return s.stream.Write(p)
++}
++
++func (s *firstStream) Read(p []byte) (int, error) {
++	if _, err := s.start(nil); err != nil {
++		return 0, err
++	}
++	return s.stream.Read(p)
++}
++
++func (s *firstStream) CloseWrite() error {
++	if _, err := s.start(nil); err != nil {
++		return err
++	}
++	return s.stream.CloseWrite()
++}
+diff --git a/core/mini-box/trojan/first_write_test.go b/core/mini-box/trojan/first_write_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..02a5396037f4546211e7723b6dfef5d8562036bf
+--- /dev/null
++++ b/core/mini-box/trojan/first_write_test.go
+@@ -0,0 +1,222 @@
++package trojan
++
++import (
++	"context"
++	"crypto/tls"
++	"errors"
++	"io"
++	"net"
++	"os"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++const firstHeader = authLine + "\x01" + nameDst + "\r\n"
++
++type firstCounter struct {
++	net.Conn
++	writes, reads atomic.Int32
++}
++
++func (c *firstCounter) Write(p []byte) (int, error) {
++	c.writes.Add(1)
++	return c.Conn.Write(p)
++}
++
++func (c *firstCounter) Read(p []byte) (int, error) {
++	c.reads.Add(1)
++	return c.Conn.Read(p)
++}
++
++// Count actual loopback client socket writes (including the handshake, before
++// Close) and peer plaintext reads. The peer must see the same bytes either way.
++func TestFirstWriteTLS(t *testing.T) {
++	var ordinary int32
++	for _, tt := range []struct {
++		name              string
++		marked, readFirst bool
++		payload           string
++		wantReads         int32
++	}{
++		{"ordinary", false, false, "hello", 2},
++		{"combined", true, false, "hello", 1},
++		{"readFirst", true, true, "", 1},
++		{"large", true, false, strings.Repeat("a", maxInline+1), 0},
++	} {
++		t.Run(tt.name, func(t *testing.T) {
++			var peer, raw firstCounter
++			c := testClient(t, func(s *tls.Conn) error {
++				peer.Conn = s
++				if err := expect(&peer, firstHeader+tt.payload); err != nil {
++					return err
++				}
++				_, err := s.Write([]byte("ok"))
++				return err
++			})
++			base := c.dial
++			c.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
++				var err error
++				raw.Conn, err = base(ctx, network, addr)
++				return &raw, err
++			}
++			ctx := t.Context()
++			if tt.marked {
++				ctx = WithFirstWrite(ctx)
++			}
++			conn, err := c.connect(ctx, "tcp", "api.example:443")
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer conn.Close()
++			if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
++				t.Fatal(err)
++			}
++			if !tt.readFirst {
++				if n, err := conn.Write([]byte(tt.payload)); err != nil || n != len(tt.payload) {
++					t.Fatal(n, err)
++				}
++			}
++			if err := expect(conn, "ok"); err != nil {
++				t.Fatal(err)
++			}
++			w, r := raw.writes.Load(), peer.reads.Load()
++			t.Logf("client socket writes including handshake=%d; server TLS application reads=%d", w, r)
++			if tt.wantReads > 0 && r != tt.wantReads {
++				t.Fatal("unexpected TLS read count")
++			}
++			switch tt.name {
++			case "ordinary":
++				ordinary = w
++			case "combined":
++				if ordinary > 0 && w != ordinary-1 {
++					t.Fatal("expected to save a socket write")
++				}
++			}
++		})
++	}
++}
++
++func TestFirstWriteUDPUnchanged(t *testing.T) {
++	c := testClient(t, func(s *tls.Conn) error {
++		return expect(s, authLine+"\x03"+nameDst+"\r\n")
++	})
++	conn, err := c.connect(WithFirstWrite(t.Context()), "udp", "api.example:443")
++	if err != nil {
++		t.Fatal(err)
++	}
++	conn.Close()
++}
++
++type firstFault struct {
++	net.Conn
++	write func([]byte) (int, error)
++}
++
++func (f firstFault) Write(b []byte) (int, error) { return f.write(b) }
++
++func newFirstTest(t *testing.T, conn net.Conn) *firstStream {
++	t.Helper()
++	dst, err := parseTarget("api.example:443")
++	if err != nil {
++		t.Fatal(err)
++	}
++	c := new(client)
++	copy(c.auth[:], authLine)
++	return &firstStream{stream: &stream{Conn: conn, raw: conn}, client: c, dst: dst}
++}
++
++func TestFirstWriteFailure(t *testing.T) {
++	for _, tc := range []struct {
++		n    int
++		err  error
++		want int
++	}{
++		{1, nil, 0}, {len(firstHeader), io.ErrClosedPipe, 0}, {len(firstHeader) + 2, nil, 2},
++		{len(firstHeader) + 3, os.ErrDeadlineExceeded, 3}, {len(firstHeader) + 4, io.ErrClosedPipe, 4},
++	} {
++		a, b := net.Pipe()
++		writes := 0
++		s := newFirstTest(t, firstFault{a, func(p []byte) (int, error) {
++			writes++
++			if string(p) != firstHeader+"send" {
++				t.Fatal("invalid combined payload")
++			}
++			return tc.n, tc.err
++		}})
++		n, err := s.Write([]byte("send"))
++		if n != tc.want || err == nil {
++			t.Fatal(n, err)
++		}
++		if n, e := s.Write([]byte("retry")); n != 0 || e != err || writes != 1 {
++			t.Fatal("retried failed first write")
++		}
++		if n, e := s.Read(make([]byte, 1)); n != 0 || e != err {
++			t.Fatal("failed stream was reused")
++		}
++		if _, e := b.Read(make([]byte, 1)); !errors.Is(e, io.EOF) {
++			t.Fatal("raw stream stayed open")
++		}
++		b.Close()
++	}
++}
++
++func TestFirstWriteInterrupted(t *testing.T) {
++	for _, what := range []string{"close", "abort", "deadline"} {
++		t.Run(what, func(t *testing.T) {
++			a, b := net.Pipe()
++			defer b.Close()
++			entered := make(chan struct{})
++			s := newFirstTest(t, firstFault{a, func(p []byte) (int, error) {
++				close(entered)
++				return a.Write(p)
++			}})
++			errs := make(chan error, 2)
++			go func() { _, err := s.Write([]byte("send")); errs <- err }()
++			<-entered
++			go func() { _, err := s.Read(make([]byte, 1)); errs <- err }()
++			switch what {
++			case "close":
++				s.Close()
++			case "abort":
++				s.Abort()
++			case "deadline":
++				s.SetWriteDeadline(time.Now().Add(-time.Second))
++			}
++			for range 2 {
++				select {
++				case e := <-errs:
++					if e == nil || what == "deadline" && !errors.Is(e, os.ErrDeadlineExceeded) {
++						t.Fatal(e)
++					}
++				case <-time.After(2 * time.Second):
++					t.Fatal("first write gate stuck")
++				}
++			}
++		})
++	}
++}
++
++func TestFirstWriteConcurrent(t *testing.T) {
++	a, b := net.Pipe()
++	defer a.Close()
++	defer b.Close()
++	s := newFirstTest(t, a)
++	var wg sync.WaitGroup
++	for range 16 {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			if n, err := s.Write([]byte("x")); n != 1 || err != nil {
++				t.Errorf("write = %d, %v", n, err)
++			}
++		}()
++	}
++	b.SetReadDeadline(time.Now().Add(3 * time.Second))
++	if err := expect(b, firstHeader+strings.Repeat("x", 16)); err != nil {
++		t.Fatal(err)
++	}
++	wg.Wait()
++}
+diff --git a/core/mini-box/trojan/trojan.go b/core/mini-box/trojan/trojan.go
+index 46a7965828d1dd7b42f4c6913f7dd36f6cd08b2e..cd88391cf6d54fd85c9aa4c4de4eae67f6fd0121 100644
+--- a/core/mini-box/trojan/trojan.go
++++ b/core/mini-box/trojan/trojan.go
+@@ -124,7 +124,8 @@ func (c *client) connect(ctx context.Context, network, address string) (net.Conn
+ 	if err = raw.SetDeadline(deadline); err == nil {
+ 		err = t.HandshakeContext(ctx)
+ 	}
+-	if err == nil {
++	combine := network == "tcp" && ctx.Value(firstWriteKey{}) == true
++	if err == nil && !combine {
+ 		failure = errIO
+ 		cmd := byte(1)
+ 		if network == "udp" {
+@@ -149,6 +150,9 @@ func (c *client) connect(ctx context.Context, network, address string) (net.Conn
+ 		return nil, failure
+ 	}
+ 	s := &stream{Conn: t, raw: raw}
++	if combine {
++		return &firstStream{stream: s, client: c, dst: dst}, nil
++	}
+ 	if network == "udp" {
+ 		return &datagram{stream: s, dst: dst}, nil
+ 	}
+@@ -162,13 +166,18 @@ const maxRequest = 56 + 4 + 1 + 2 + 254 + 2
+ 
+ var requests = sync.Pool{New: func() any { return new([maxRequest]byte) }}
+ 
+-// Flush the request even when the target speaks first.
+-func (c *client) writeRequest(w io.Writer, cmd byte, dst target) error {
+-	buf := requests.Get().(*[maxRequest]byte)
++func (c *client) request(buf []byte, cmd byte, dst target) []byte {
+ 	header := append(buf[:0], c.auth[:]...)
+ 	header = append(header, '\r', '\n', cmd)
+ 	header = dst.appendTo(header)
+ 	header = append(header, '\r', '\n')
++	return header
++}
++
++// Flush the request even when the target speaks first.
++func (c *client) writeRequest(w io.Writer, cmd byte, dst target) error {
++	buf := requests.Get().(*[maxRequest]byte)
++	header := c.request(buf[:], cmd, dst)
+ 	n, err := w.Write(header)
+ 	if err == nil && n != len(header) {
+ 		err = io.ErrShortWrite

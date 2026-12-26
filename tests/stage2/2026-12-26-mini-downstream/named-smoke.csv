@@ -1,0 +1,9 @@
+scenario,metric,baseline,candidate,pct,wins,base0,new0
+requests_in_a_row,"each, ms",8.42,13.49,60.21,0,8.42,13.49
+requests_in_a_row,"the slowest of twenty, ms",39.63,67.24,69.67,0,39.63,67.24
+requests_in_a_row,CPU ms for each,6.73,10.67,58.54,0,6.73,10.67
+requests_in_a_row,threads woken for each,44.1,47.88,8.57,0,44.1,47.88
+requests_in_a_row,after 400 of them: anonymous MiB,9.97,10.16,1.91,0,9.97,10.16
+requests_in_a_row,after 400 of them: Go's MiB,13.4,13.9,3.73,0,13.4,13.9
+page_of_40_requests,"the page, ms",437.32,496.2,13.46,0,437.32,496.2
+page_of_40_requests,CPU ms for the page,362.67,403.69,11.31,0,362.67,403.69

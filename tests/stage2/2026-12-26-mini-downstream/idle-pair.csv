@@ -1,0 +1,3 @@
+version,binary_sha256,protocol,core,window_s,bursts,unmarked_starts,estimated_active_s,packets_up,packets_down,ip_bytes,waiting_connections_lost,messages_late_5s,starts_at_message,starts_at_reconnect
+uplinkfinal,b46e07cdf113033886eb2b9fbdb09b1c0761edcbf242af575829fdb5f34f2b5f,hysteria2,mini-box,240,10,9,100,21,10,2133,0,0,1,0
+finaldown,fd6eda38bd70148ed0192f109c20884cd7b0e0b4678353fde404b97f6df156e0,hysteria2,mini-box,240,10,9,100,20,11,2125,0,0,1,0

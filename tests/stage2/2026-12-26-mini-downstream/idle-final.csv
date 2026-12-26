@@ -1,0 +1,9 @@
+protocol,core,window_s,bursts,unmarked_starts,estimated_active_s,packets_up,packets_down,ip_bytes,waiting_connections_lost,messages_late_5s,starts_at_message,starts_at_reconnect
+trojan,mini-box,240,1,0,10,2,1,600,0,0,1,0
+trojan,sing-box,240,1,0,10,2,1,600,0,0,1,0
+trojan,mihomo-android,240,1,0,10,2,1,600,0,0,1,0
+trojan,xray-quiet,240,1,0,10,2,1,600,0,0,1,0
+hysteria2,mini-box,240,10,9,101,26,18,2833,0,0,1,0
+hysteria2,sing-box,240,16,15,161,23,17,2588,0,0,1,0
+hysteria2,mihomo-android,240,21,20,231,44,35,4782,0,0,1,0
+hysteria2,xray-quiet,240,8,0,91,149,130,180042,49,0,0,8

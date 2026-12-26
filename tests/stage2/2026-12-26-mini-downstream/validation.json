@@ -1,0 +1,78 @@
+{
+  "base": "b4ebb66cb97f3128506a2dc4c977a0684235c21a",
+  "tree": "ce85bc7cc39cbde92087196bf42a3f25edada140",
+  "go": {
+    "mini-race": {
+      "pass": 840,
+      "skip": [],
+      "fail": [],
+      "top_pass": 267
+    },
+    "mini-regular": {
+      "pass": 840,
+      "skip": [],
+      "fail": [],
+      "top_pass": 267
+    },
+    "tun-race": {
+      "pass": 149,
+      "skip": [],
+      "fail": [],
+      "top_pass": 80
+    },
+    "engine-race": {
+      "pass": 1290,
+      "skip": [
+        "TestMiniVisionEndsWithoutAnAlert",
+        "TestCrashReportChild"
+      ],
+      "fail": [
+        "TestSleepingSingBoxLetsTheQUICSessionGo/hysteria2",
+        "TestSleepingSingBoxLetsTheQUICSessionGo"
+      ],
+      "top_pass": 343
+    },
+    "focused": {
+      "pass": 50,
+      "skip": [],
+      "fail": [],
+      "top_pass": 21
+    },
+    "guard-race-x20": {
+      "pass": 180,
+      "skip": [],
+      "fail": [],
+      "top_pass": 120
+    },
+    "sing-quic-retry-x2": {
+      "pass": 6,
+      "skip": [],
+      "fail": [],
+      "top_pass": 2
+    }
+  },
+  "app": {
+    "tests": 2075,
+    "pass": 2075,
+    "fail": 0,
+    "skipped": 0,
+    "cancelled": 0
+  },
+  "hashes": {
+    "libsingbox.so": "bf7a3039a85874f3d830ea181aa2274343d77889a46eb76984e26c11b68d3e36",
+    "entry-default-unsigned.hap": "1437dea5ee8f0e33cb4c380b4acbb6cdfdd1bc29eedc112185064e8b3b6c627a",
+    "verified.so": "a123e4b1d18e8cb40a9a5b6ddd411db055906520851b5cf51be3d74d1216988d",
+    "baseline.test": "b46e07cdf113033886eb2b9fbdb09b1c0761edcbf242af575829fdb5f34f2b5f",
+    "final.test": "fd6eda38bd70148ed0192f109c20884cd7b0e0b4678353fde404b97f6df156e0",
+    "mini-box-downstream.patch": "fa9880325842bad35e788b85fb3e5d4047f1daa86f279b8e1732a5a2a5c93a7e",
+    "named-before-engine.test": "873a84d67a4768519c8e6e1c3c89edc13e20612d203b13c0639a199270037eff",
+    "named-before-memory_scenarios_linux_test.go": "0d458824c0c529b4c4267398df58331cbc553ed5a8e51b2e697ae3ff0536050f",
+    "named-before-app_documents.json": "5113e1c61ff7e2795a1337d78b2d57fdc693aa230e7a9e3690c5667fd7ff907a",
+    "named-after-engine.test": "513533786f9856011404be3e8992643485fcda450729c5325936635afe28bf6e",
+    "named-after-memory_scenarios_linux_test.go": "0d458824c0c529b4c4267398df58331cbc553ed5a8e51b2e697ae3ff0536050f",
+    "named-after-app_documents.json": "5113e1c61ff7e2795a1337d78b2d57fdc693aa230e7a9e3690c5667fd7ff907a"
+  },
+  "applied_to_clean_tree": true,
+  "hap_unsigned_library_matched": true,
+  "device_tested": false
+}
