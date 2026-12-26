@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 
 	"linkflow.local/mini-box/directdns"
@@ -134,6 +135,10 @@ func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch ui
 	name, _ := dnswire.Question(query)
 	kind, service := asksFor(query), asksForService(query)
 	var view *homeView
+	// Reviewed names may be checked locally without speculative ECS/SOA.
+	// Only an unlisted name gets here. Neither a mixed remote answer nor
+	// a loopback placeholder is enough to use this shortcut.
+	candidate := false
 	// A site that turned out to be domestic before does not need the node (directdns.Sites).
 	known := leadsToASite(query) && e.sites.Known(name, time.Now())
 	if known {
@@ -146,6 +151,10 @@ func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch ui
 		case err == nil:
 			e.sites.Drop(name, int(direct[3]&0x0f))
 		}
+	} else if leadsToASite(query) && e.homeDomains != nil && slices.Contains(e.homeCandidates, name) {
+		// A service record alone cannot establish a domestic address.
+		// Until an address is confirmed, retain the node's service reply.
+		candidate = !service && !e.sites.Abroad(name, time.Now())
 	} else if leadsToASite(query) {
 		if view = e.viewFromHome(name, epoch); view != nil {
 			defer e.leaveView(name, view)
@@ -154,12 +163,24 @@ func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch ui
 	remote, err := e.exchangeVia(ctx, query, epoch, policy.Proxy, e.proxyDNS,
 		e.sharedExchange(epoch, policy.Route{Action: policy.Proxy}, e.proxyDNS))
 	domestic := err == nil && e.domesticAnswer(remote)
-	if err == nil && !domestic && view != nil && e.canCheckFromHome(remote) && view.isHome(ctx, remote) {
+	check := false
+	if err == nil && !domestic && (view != nil || candidate) && e.canCheckFromHome(remote) {
+		if view != nil {
+			check = view.isHome(ctx, remote)
+		} else {
+			check = !dnswire.SingleLoopbackA(remote)
+		}
+	}
+	if check {
+		fits := e.fitsDomesticSite
+		if candidate {
+			fits = e.domesticAnswer // never replace a usable AAAA by NODATA on a hint alone
+		}
 		direct, err := atHome()
 		switch {
-		case err == nil && e.fitsDomesticSite(direct):
+		case err == nil && fits(direct):
 			reply, keep, err := deliver(direct, nil, false)
-			if err == nil { // whatever was asked for: the addresses that a visitor from home gets are domestic ones
+			if err == nil {
 				e.sites.Add(name, time.Now())
 			}
 			return reply, keep, err

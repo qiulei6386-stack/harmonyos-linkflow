@@ -440,10 +440,20 @@ func (d *miniVLESSDatagram) accept(src net.Addr) bool {
 	if src == nil {
 		return false
 	}
-	ap, err := netip.ParseAddrPort(src.String())
-	if err != nil {
-		// Reported by name: only the destination's own name and port, before any address answered.
-		return !d.peer.IsValid() && strings.EqualFold(src.String(), d.target)
+	// Avoid formatting and parsing an IP on every datagram. AddrPort truncates
+	// out-of-range ports and can lose a zone on IPv4, so keep those on the text path.
+	var ap netip.AddrPort
+	if udp, ok := src.(*net.UDPAddr); ok && udp != nil && udp.Zone == "" && uint(udp.Port) <= 65535 {
+		ap = udp.AddrPort()
+	}
+	if !ap.IsValid() {
+		source := src.String()
+		var err error
+		ap, err = netip.ParseAddrPort(source)
+		if err != nil {
+			// Reported by name: only the destination's own name and port, before any address answered.
+			return !d.peer.IsValid() && strings.EqualFold(source, d.target)
+		}
 	}
 	ap = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
 	if d.peer.IsValid() {

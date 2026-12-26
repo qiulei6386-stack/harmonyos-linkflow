@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,6 +79,9 @@ type Config struct {
 	// Built-in domestic names only. User routing exceptions are not evidence
 	// about other sites. An empty list disables the optional subnet lookup.
 	HomeDomains []policy.Rule
+	// Exact, reviewed public hosts eligible for a domestic DNS check even
+	// on foreign CDNs. Requires HomeDomains. This never grants a route.
+	HomeCandidates []string
 }
 
 type Stats struct {
@@ -107,6 +111,7 @@ type Engine struct {
 	dnsViews              map[string]*homeView              // names that are being looked at, of this epoch (dns_from_home.go)
 	homeSubnet            netip.Prefix                      // of the visitor from home; none if no name is looked at
 	homeDomains           *policy.Table
+	homeCandidates        []string
 	network               string
 	state                 Stats
 	sent, received        atomic.Uint64
@@ -202,7 +207,7 @@ func Open(c Config, out Outbounds) (*Engine, error) {
 		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, networkDNS: c.NetworkDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
 		dnsEpoch: 1, dnsIdle: dnsShareIdle,
 		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC, trackDNS: mayDirectIP(c) || len(exits) > 0, namedExits: len(exits) > 0,
-		transportIndependent: transportIndependent, homeDomains: homeDomains,
+		transportIndependent: transportIndependent, homeDomains: homeDomains, homeCandidates: slices.Clone(c.HomeCandidates),
 		requeryDomestic: transportIndependent && c.RequeryDomesticAnswers && c.DirectDNS.IsValid() && c.ProxyDNS.IsValid(), homeSubnet: c.HomeSubnet}, nil
 }
 

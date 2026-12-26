@@ -60,17 +60,21 @@ func (*wire) GSOMaxSize() uint32               { return 1<<16 - 1 }
 // cut writes a segment as packets with at most size bytes each. network is the length of the IP header. The stack never puts
 // the end of a connection into a segment with bytes, so all packets have its flags.
 func (w *wire) cut(segment []byte, network, size int) bool {
-	var from, to tcpip.Address
+	h := header.TCP(segment[network:])
+	// gVisor supplies the pseudo-header sum in the TCP checksum field
+	// (CHECKSUM_PARTIAL). Without a split the IP header is final too.
+	if len(h)-int(h.DataOffset()) <= size {
+		h.SetChecksum(^checksum.Checksum(h, 0))
+		return w.write(segment)
+	}
+	// Remove the original TCP length once, then add each packet's length
+	// below. The addresses and protocol are the same for every packet.
+	base := checksum.Combine(h.Checksum(), ^uint16(len(h)))
 	var id uint16
 	v4 := network == header.IPv4MinimumSize
 	if v4 {
-		h := header.IPv4(segment)
-		from, to, id = h.SourceAddress(), h.DestinationAddress(), h.ID()
-	} else {
-		h := header.IPv6(segment)
-		from, to = h.SourceAddress(), h.DestinationAddress()
+		id = header.IPv4(segment).ID()
 	}
-	h := header.TCP(segment[network:])
 	sequence := h.SequenceNumber()
 	var head [header.IPv6MinimumSize + header.TCPHeaderMaximumSize]byte
 	start := copy(head[:], segment[:network+int(h.DataOffset())])
@@ -91,8 +95,8 @@ func (w *wire) cut(segment []byte, network, size int) bool {
 		}
 		h := header.TCP(packet[network:])
 		h.SetSequenceNumber(sequence + uint32(at))
-		h.SetChecksum(0)
-		h.SetChecksum(^checksum.Checksum(h, header.PseudoHeaderChecksum(header.TCPProtocolNumber, from, to, uint16(len(h)))))
+		h.SetChecksum(checksum.Combine(base, uint16(len(h))))
+		h.SetChecksum(^checksum.Checksum(h, 0))
 		if !w.write(packet) {
 			return false
 		}

@@ -46,7 +46,7 @@ func readHomeSample(t *testing.T, file string, names int) (s homeSample) {
 	return s
 }
 
-func shippedPlan(t *testing.T) miniSpec {
+func shippedPlan(t testing.TB) miniSpec {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "mini_routing", "overseas_files.json"))
 	if err != nil {
@@ -106,6 +106,7 @@ func (s homeSample) answer(query []byte, forHome bool) []byte {
 type sampleResolvers struct {
 	homeSample
 	mu     sync.Mutex
+	soa    int      // all ownership queries sent to the node
 	direct []string // the names that the direct resolver has heard
 	subnet map[string]int
 }
@@ -134,6 +135,9 @@ func (r *sampleResolvers) dial(via string) minibox.DialFunc {
 				name, _ := dnswire.Question(query)
 				r.mu.Lock()
 				forHome := via == "direct"
+				if !forHome && query[12+len(sampleName(name))+1] == 6 {
+					r.soa++
+				}
 				if forHome {
 					r.direct = append(r.direct, name)
 				} else if at := 12 + len(sampleName(name)) + 4 + 15; len(query) > at {
@@ -160,21 +164,24 @@ func TestRealSitesSeenFromHome(t *testing.T) {
 		names, chinese             int
 		missed, otherSitesAsDirect []string
 	}{
-		// Those that are missed have name servers of their own that are on no list. They stay on the node, as all 45 did before.
-		{"home_sites.json", 89, 39, []string{"mobvista.com", "ones.ai", "seebug.org", "www.didiglobal.com", "www.mobvista.com", "www.seebug.org"},
+		// The reviewed www.didiglobal.com homepage now passes local address validation. Other unverified names stay on the node.
+		{"home_sites.json", 89, 40, []string{"mobvista.com", "ones.ai", "seebug.org", "www.mobvista.com", "www.seebug.org"},
 			[]string{"news.cgtn.com", "www.cgtn.com"}}, // a Chinese broadcaster
 		// The same of 709 other sites, 279 Chinese and 430 foreign ones, chosen after all this was written.
 		{"home_sites_later.json", 12, 11, nil, nil},
 	} {
 		t.Run(s.file, func(t *testing.T) {
-			realSitesSeenFromHome(t, readHomeSample(t, s.file, s.names), s.chinese, s.missed, s.otherSitesAsDirect)
+			realSitesSeenFromHome(t, readHomeSample(t, s.file, s.names), s.chinese, s.missed, s.otherSitesAsDirect, true)
 		})
 	}
 }
 
-func realSitesSeenFromHome(t *testing.T, sample homeSample, chinese int, noneOfThese, theseOthers []string) {
+func realSitesSeenFromHome(t *testing.T, sample homeSample, chinese int, noneOfThese, theseOthers []string, reviewed bool) {
 	r := &sampleResolvers{homeSample: sample, subnet: map[string]int{}}
 	cfg := miniConfig(shippedPlan(t))
+	if !reviewed {
+		cfg.HomeCandidates = nil
+	}
 	cfg.ProxyDNSTLS = false
 	e, err := minibox.Open(cfg, minibox.Outbounds{Proxy: r.dial("node"), Direct: r.dial("direct"), Extra: map[string]minibox.DialFunc{}})
 	if err != nil {
@@ -226,6 +233,9 @@ func realSitesSeenFromHome(t *testing.T, sample homeSample, chinese int, noneOfT
 			}
 		}
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t.Logf("ownership requests for %d sample names: %d", len(sample.Names), r.soa)
 	slices.Sort(missed)
 	slices.Sort(recognised["other"])
 	if !slices.Equal(missed, noneOfThese) || len(recognised["chinese"]) != chinese {
@@ -353,7 +363,7 @@ func TestOverseasEditionsWithDomesticIP(t *testing.T) {
 func TestHomeLookupRequiresDedicatedDomainPack(t *testing.T) {
 	spec := shippedPlan(t)
 	cfg := miniConfig(spec)
-	if len(cfg.HomeDomains) != 1 || !cfg.HomeSubnet.IsValid() {
+	if len(cfg.HomeDomains) != 1 || len(cfg.HomeCandidates) == 0 || !cfg.HomeSubnet.IsValid() {
 		t.Fatal("dedicated domestic list missing")
 	}
 	// Preserve the actual patterns and order, but treat them as inline user rules.
@@ -362,7 +372,89 @@ func TestHomeLookupRequiresDedicatedDomainPack(t *testing.T) {
 			spec.Routing.Rules[i].ruleSet = ""
 		}
 	}
-	if cfg = miniConfig(spec); len(cfg.HomeDomains) != 0 || cfg.HomeSubnet.IsValid() || !cfg.RequeryDomesticAnswers {
+	if cfg = miniConfig(spec); len(cfg.HomeDomains) != 0 || len(cfg.HomeCandidates) != 0 || cfg.HomeSubnet.IsValid() || !cfg.RequeryDomesticAnswers {
 		t.Fatal("inline exceptions must not enable the additional regional lookup")
 	}
+}
+
+// Include the real rule order, both address families, explicit names, and
+// fallback destinations. No resolver or network is involved in this benchmark.
+func BenchmarkMiniShippedRouting(b *testing.B) {
+	cfg := miniConfig(shippedPlan(b))
+	table, err := policy.Compile(cfg.Rules, cfg.Default)
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, c := range []struct {
+		label, host, ip string
+		want            policy.Action
+	}{
+		{"cn4", "", "1.1.8.1", policy.Direct},
+		{"foreign4", "", "198.51.100.75", policy.Proxy},
+		{"cn6", "", "2400:3200::1", policy.Direct},
+		{"foreign6", "", "2001:db8:12::1234", policy.Proxy},
+		{"overseas_name", "voovmeeting.com", "162.14.18.219", policy.Proxy},
+		{"explicit_proxy", "forced.bilibili.com", "1.1.8.1", policy.Proxy},
+	} {
+		b.Run(c.label, func(b *testing.B) {
+			ip := netip.MustParseAddr(c.ip)
+			b.ReportAllocs()
+			for b.Loop() {
+				if got := table.Decide(c.host, ip, "tcp", 443); got != c.want {
+					b.Fatalf("got %v want %v", got, c.want)
+				}
+			}
+		})
+	}
+}
+
+// Control: turning off the reviewed names should reproduce the original
+// decisions. The generic discovery algorithm has no site-specific exceptions.
+func TestSiteDiscoveryWithoutReviewedCandidates(t *testing.T) {
+	realSitesSeenFromHome(t, readHomeSample(t, "home_sites.json", 89), 39,
+		[]string{"mobvista.com", "ones.ai", "seebug.org", "www.didiglobal.com", "www.mobvista.com", "www.seebug.org"},
+		[]string{"news.cgtn.com", "www.cgtn.com"}, false)
+}
+
+// Adding a shadowed duplicate forces the mask index without changing any
+// decision. Compare both indexes on both sides of every shipped boundary.
+func TestShippedCIDRBoundaries(t *testing.T) {
+	cfg := miniConfig(shippedPlan(t))
+	fast, err := policy.Compile(cfg.Rules, cfg.Default)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ranges []netip.Prefix
+	for _, r := range cfg.Rules {
+		for _, cidr := range r.CIDRs {
+			ranges = append(ranges, netip.MustParsePrefix(cidr).Masked())
+		}
+	}
+	if len(ranges) == 0 {
+		t.Fatal("empty rule pack")
+	}
+	shadow := policy.Rule{Action: policy.Block, CIDRs: []string{ranges[0].String()}}
+	masks, err := policy.Compile(append(slices.Clone(cfg.Rules), shadow), cfg.Default)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range ranges {
+		first := p.Addr()
+		b := first.AsSlice()
+		for i := p.Bits(); i < first.BitLen(); i++ {
+			b[i/8] |= 1 << (7 - i%8)
+		}
+		last, _ := netip.AddrFromSlice(b)
+		for _, ip := range []netip.Addr{first.Prev(), first, last, last.Next()} {
+			if !ip.IsValid() {
+				continue
+			}
+			got, fallback := fast.DecideRoute("", ip, "udp", 443)
+			want, missing := masks.DecideRoute("", ip, "udp", 443)
+			if got != want || fallback != missing {
+				t.Fatalf("%v near %v: %v/%t vs %v/%t", ip, p, got, fallback, want, missing)
+			}
+		}
+	}
+	t.Logf("checked %d IPv4/IPv6 prefixes", len(ranges))
 }

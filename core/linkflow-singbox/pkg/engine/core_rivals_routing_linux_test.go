@@ -132,17 +132,17 @@ func TestRivalRouting(t *testing.T) {
 	arrived := func(c net.Conn, exit, to string) {
 		defer c.Close()
 		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-		name := ""
 		_ = tls.Server(c, &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
-			name = h.ServerName
+			// Record the exit before sending the alert that wakes up visit.
+			// Otherwise a fast client can report "nowhere" for a real arrival.
+			mu.Lock()
+			defer mu.Unlock()
+			if o := seen[h.ServerName]; o != nil {
+				o.Exit, o.To = exit, to
+			}
+			carries = carries || h.ServerName == probe
 			return nil, errors.New("that is all")
 		}}).Handshake()
-		mu.Lock()
-		defer mu.Unlock()
-		if o := seen[name]; o != nil {
-			o.Exit, o.To = exit, to
-		}
-		carries = carries || name == probe
 	}
 	var overHTTPS func(net.Conn)
 	var resolver tls.Certificate
@@ -328,15 +328,25 @@ func TestRivalRouting(t *testing.T) {
 		})
 	}
 	all.Wait()
+	// A timed out visit can still have a late resolver or TLS callback.
+	mu.Lock()
+	snapshot := make(map[string]outcome, len(seen))
+	for name, o := range seen {
+		snapshot[name] = *o
+	}
+	mu.Unlock()
 	sum := map[string]int{}
-	for _, o := range seen {
+	for _, o := range snapshot {
 		sum[o.Kind+" "+cmp.Or(o.Exit, "nowhere")]++
 		if o.AskedHome > 0 {
 			sum[o.Kind+" told home"]++
 		}
 	}
 	fmt.Printf("=%-18s %v\n", core, sum)
-	text, _ := json.MarshalIndent(seen, "", " ")
+	text, err := json.MarshalIndent(snapshot, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(out, text, 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -290,8 +290,11 @@ func (w *homeWorld) way(t *testing.T, e *Engine, name string, ip netip.Addr) (na
 	return named, unnamed
 }
 
-// zoneQuestions are those that find the zone of a name: for itself, and for up to two above it.
-func zoneQuestions(name string) (asks []string) {
+// Aliases or an inconclusive first SOA need parent questions.
+func zoneQuestions(name, alias string) (asks []string) {
+	if alias == "" {
+		return []string{"node: " + name + " SOA"}
+	}
 	for at := name; strings.Contains(at, ".") && len(asks) < 3; _, at, _ = strings.Cut(at, ".") {
 		asks = append(asks, "node: "+at+" SOA")
 	}
@@ -349,7 +352,7 @@ func inShops(t *testing.T, change func(*Config), test func(t *testing.T, e *Engi
 				}
 				asks := []string{"node: " + c.name + " A", "node: " + c.name + " A from home"}
 				if c.zones != nil {
-					asks = append(asks, zoneQuestions(c.name)...)
+					asks = append(asks, zoneQuestions(c.name, c.site.alias)...)
 				}
 				test(t, e, w, c.name, asks)
 			})
@@ -507,7 +510,7 @@ func TestUserDirectNamesDoNotProveSiteOwnership(t *testing.T) {
 				w.zones["shop.example"] = "ns.custom.example"
 				w.sites[name] = worldSite{alias: alias, abroad: []netip.Addr{siteAbroad},
 					home: []netip.Addr{siteFromNode}, direct: []netip.Addr{siteAtHome}}
-				w.expect(t, e, name, siteAbroad, append(zoneQuestions(name), "node: "+name+" A", "node: "+name+" A from home")...)
+				w.expect(t, e, name, siteAbroad, append(zoneQuestions(name, alias), "node: "+name+" A", "node: "+name+" A from home")...)
 			})
 		})
 	}
@@ -580,7 +583,11 @@ func TestForeignSitesStayOnTheNode(t *testing.T) {
 				}
 				all := []string{"node: " + name + " A", "node: " + name + " A from home"}
 				if c.inZones {
-					all = append(all, zoneQuestions(name)...)
+					if len(c.zones) == 0 { // the single-label root is inconclusive
+						all = append(all, "node: "+name+" SOA", "node: search.example SOA")
+					} else {
+						all = append(all, zoneQuestions(name, c.site.alias)...)
+					}
 				}
 				w.expect(t, e, name, siteAbroad, all...)
 				if named, unnamed := w.way(t, e, name, siteAbroad); named != "node" || unnamed != "node" {
@@ -1120,4 +1127,97 @@ func TestManyViewsAtOnce(t *testing.T) {
 			t.Errorf("%d views are left", len(e.dnsViews))
 		}
 	})
+}
+
+func TestReviewedHomeCandidate(t *testing.T) {
+	const host = "shop.example"
+	for _, tc := range []string{"verified", "subdomain", "proxy", "blocked", "no pack", "mixed direct", "private direct", "alias conflict", "loopback", "resolver down", "known foreign"} {
+		t.Run(tc, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				hints := []string{host}
+				e, w := homeEngine(t, func(c *Config) {
+					c.HomeCandidates = hints
+					switch tc {
+					case "no pack":
+						c.HomeDomains = nil
+					case "proxy", "blocked":
+						a := policy.Proxy
+						if tc == "blocked" {
+							a = policy.Block
+						}
+						c.Rules = append(c.Rules, policy.Rule{Domains: []string{host}, Action: a})
+					case "loopback":
+						c.Rules = append(c.Rules, policy.Rule{CIDRs: []string{"127.0.0.0/8"}, Action: policy.Direct})
+					}
+				})
+				hints[0] = "modified.example"
+				name := host
+				s := worldSite{abroad: []netip.Addr{siteAbroad}, home: []netip.Addr{siteAbroad}, direct: []netip.Addr{siteAtHome}}
+				want := siteAbroad
+				if tc == "subdomain" {
+					name = "cdn." + name
+				}
+				ask := []string{"node: " + name + " A"}
+				switch tc {
+				case "verified":
+					want = siteAtHome
+					ask = append(ask, "direct: "+name+" A")
+				case "subdomain":
+					ask = append(ask, "node: "+name+" A from home")
+				case "mixed direct":
+					s.direct = append(s.direct, siteAbroad)
+					ask = append(ask, "direct: "+name+" A")
+				case "private direct":
+					s.direct = []netip.Addr{netip.MustParseAddr("10.0.0.1")}
+					ask = append(ask, "direct: "+name+" A")
+				case "alias conflict":
+					s.alias = "cdn.chatgpt.com"
+				case "loopback":
+					want = netip.MustParseAddr("127.0.0.1")
+					s.abroad = []netip.Addr{want}
+				case "resolver down":
+					w.noDirect = true
+				case "known foreign":
+					e.sites.AddAbroad(name, time.Now())
+				case "blocked":
+					if _, err := e.ExchangeDNS(t.Context(), domesticQuery(name, siteA)); !errors.Is(err, ErrBlocked) || len(w.askedNow()) != 0 {
+						t.Fatalf("block: %v %v", err, w.askedNow())
+					}
+					return
+				}
+				w.sites[name] = s
+				w.expect(t, e, name, want, ask...)
+				if (tc == "verified") != e.sites.Known(name, time.Now()) {
+					t.Fatal("unexpected domestic cache entry")
+				}
+				if tc == "verified" {
+					if n, u := w.way(t, e, name, want); n != "direct" || u != "direct" {
+						t.Fatalf("named=%s unnamed=%s", n, u)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A reviewed hostname alone does not prove a local route. Keep a useful
+// node reply until a matching public address has actually been verified.
+func TestCandidateWithoutAddressEvidence(t *testing.T) {
+	for _, kind := range []uint16{siteAAAA, siteHTTPS} {
+		for _, offline := range []bool{false, true} {
+			t.Run(fmt.Sprintf("kind%d/offline%v", kind, offline), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					const host = "shop.example"
+					e, w := homeEngine(t, func(c *Config) { c.HomeCandidates = []string{host}; c.IPv4Only = false })
+					foreign := netip.MustParseAddr("2001:db8::123")
+					w.sites[host] = worldSite{abroad: []netip.Addr{foreign}, service: []byte{0, 1, 0}}
+					w.noDirect = offline
+					got, _, reply := w.look(t, e, host, kind)
+					if kind == siteAAAA && !slices.Equal(got, []netip.Addr{foreign}) || kind == siteHTTPS && !dnswire.Found(reply) || e.sites.Known(host, time.Now()) {
+						t.Fatal("unconfirmed candidate lost the node reply or was remembered")
+					}
+				})
+			})
+		}
+	}
 }

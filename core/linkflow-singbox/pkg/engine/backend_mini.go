@@ -86,6 +86,9 @@ func miniConfig(spec miniSpec) minibox.Config {
 				if route.ruleSet == "cn_domains" && route.Action == "direct" {
 					cfg.HomeDomains = []policy.Rule{cfg.Rules[i]}
 					cfg.HomeSubnet = miniHomeSubnet
+					// The public homepages only. International, API and other
+					// subdomains retain the normal ownership checks.
+					cfg.HomeCandidates = []string{"www.didiglobal.com", "www.joyoung.com"}
 					break
 				}
 			}

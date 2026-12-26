@@ -62,6 +62,11 @@ type filter struct {
 	ports    []uint16
 }
 
+type prefixRule struct {
+	prefix netip.Prefix
+	rule   int
+}
+
 // Table is immutable after Compile and safe for concurrent decisions.
 // Index entries are rule numbers sorted in declaration order.
 type Table struct {
@@ -70,6 +75,7 @@ type Table struct {
 	outbounds      []string // the exits the rules name, each once, in order of first use
 	anyHost        []int
 	exact, suffix  map[string][]int
+	ranges         []prefixRule // disjoint, sorted by first address
 	prefixes       map[netip.Prefix][]int
 	v4Bits, v6Bits []int
 }
@@ -84,8 +90,12 @@ func Compile(rules []Rule, fallback Action) (*Table, error) {
 		filters:  make([]filter, len(rules)),
 		exact:    make(map[string][]int),
 		suffix:   make(map[string][]int),
-		prefixes: make(map[netip.Prefix][]int),
 	}
+	count := 0
+	for i := range rules {
+		count += len(rules[i].CIDRs)
+	}
+	list := make([]prefixRule, 0, count)
 	var v4 [33]bool
 	var v6 [129]bool
 	for i, r := range rules {
@@ -139,7 +149,7 @@ func Compile(rules []Rule, fallback Action) (*Table, error) {
 				// A masked IPv4-mapped prefix necessarily includes all 96 marker bits.
 				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
 			}
-			t.prefixes[p] = append(t.prefixes[p], i)
+			list = append(list, prefixRule{p, i})
 			if p.Addr().Is4() {
 				v4[p.Bits()] = true
 			} else {
@@ -157,7 +167,41 @@ func Compile(rules []Rule, fallback Action) (*Table, error) {
 			t.v6Bits = append(t.v6Bits, bits)
 		}
 	}
+	t.indexPrefixes(list)
 	return t, nil
+}
+
+// The shipped ranges do not overlap but use dozens of masks. A single
+// predecessor lookup suffices. Keep the mask index for a few masks or
+// overlapping rules, where first applicable rule wins (not longest prefix).
+func (t *Table) indexPrefixes(list []prefixRule) {
+	if len(list) == 0 {
+		return
+	}
+	if (len(t.v4Bits) == 0 || len(t.v4Bits) >= 4) && (len(t.v6Bits) == 0 || len(t.v6Bits) >= 4) {
+		slices.SortFunc(list, func(a, b prefixRule) int {
+			if d := a.prefix.Addr().Compare(b.prefix.Addr()); d != 0 {
+				return d
+			}
+			return a.rule - b.rule
+		})
+		disjoint := true
+		for i := 1; i < len(list); i++ {
+			if list[i-1].prefix.Contains(list[i].prefix.Addr()) {
+				disjoint = false
+				break
+			}
+		}
+		if disjoint {
+			t.ranges = list
+			return
+		}
+	}
+	// Breaking address ties by rule number preserves the original priority of duplicate prefixes.
+	t.prefixes = make(map[netip.Prefix][]int)
+	for _, entry := range list {
+		t.prefixes[entry.prefix] = append(t.prefixes[entry.prefix], entry.rule)
+	}
 }
 
 // domain accepts ASCII host names (including IDNA A-labels), with an optional
@@ -263,7 +307,17 @@ func (t *Table) decide(host string, ip netip.Addr, network string, port uint16) 
 			_, host, _ = strings.Cut(host, ".")
 		}
 	}
-	if ip.IsValid() && best > 0 {
+	if ip.IsValid() && best > 0 && len(t.ranges) != 0 {
+		i, exact := slices.BinarySearchFunc(t.ranges, ip, func(r prefixRule, a netip.Addr) int {
+			return r.prefix.Addr().Compare(a)
+		})
+		if !exact {
+			i--
+		}
+		if i >= 0 && t.ranges[i].prefix.Contains(ip) {
+			consider([]int{t.ranges[i].rule})
+		}
+	} else if ip.IsValid() && best > 0 {
 		// Probe only configured prefix lengths, independent of the number of CIDRs.
 		bits := t.v6Bits
 		if ip.Is4() {

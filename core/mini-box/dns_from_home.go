@@ -136,13 +136,35 @@ func (e *Engine) judgeFromHome(ctx context.Context, v *homeView, name string, ep
 
 // ofHomeCompany tells whether the DNS shows that a site belongs to a domestic company. sure: it does, or it does not.
 func (e *Engine) ofHomeCompany(name string, abroad []byte, zoneOf func(string) []byte) (yes, sure bool) {
-	if slices.ContainsFunc(dnswire.Aliases(abroad), e.listedAtHome) {
+	aliases := dnswire.Aliases(abroad)
+	if slices.ContainsFunc(aliases, e.listedAtHome) {
 		return true, true
 	}
-	// Whether the name is a zone, or in which one it is, only the resolver knows. If the name leads elsewhere, the answer is
-	// about that place, so the names above it are asked for at the same time. What nobody could own is not asked for.
+	// Without a CNAME we normally learn the enclosing zone from one
+	// question. Only ask the parents when it was inconclusive (a CDN
+	// can redirect just the SOA query). With an alias, ask in parallel
+	// as before to avoid adding a round trip to the common CDN path.
+	proof := func(r []byte) (bool, bool) {
+		zone, primary := dnswire.Zone(r)
+		if !strings.Contains(zone, ".") || (zone != name && !strings.HasSuffix(name, "."+zone)) {
+			return false, false
+		}
+		return e.listedAtHome(primary), true
+	}
+	first, left := name, homeZoneNames
+	if len(aliases) == 0 {
+		r := zoneOf(name)
+		if r == nil {
+			return false, false
+		}
+		if local, found := proof(r); found {
+			return local, true
+		}
+		_, first, _ = strings.Cut(first, ".")
+		left--
+	}
 	var asked []chan []byte
-	for at := name; strings.Contains(at, ".") && len(asked) < homeZoneNames; _, at, _ = strings.Cut(at, ".") {
+	for at := first; strings.Contains(at, ".") && len(asked) < left; _, at, _ = strings.Cut(at, ".") {
 		reply := make(chan []byte, 1)
 		go func() { reply <- zoneOf(at) }()
 		asked = append(asked, reply)
@@ -152,8 +174,8 @@ func (e *Engine) ofHomeCompany(name string, abroad []byte, zoneOf func(string) [
 		if r == nil {
 			return false, false
 		}
-		if zone, primary := dnswire.Zone(r); strings.Contains(zone, ".") && (zone == name || strings.HasSuffix(name, "."+zone)) {
-			return e.listedAtHome(primary), true
+		if local, found := proof(r); found {
+			return local, true
 		}
 	}
 	return false, true

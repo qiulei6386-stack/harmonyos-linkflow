@@ -26,6 +26,53 @@ type vlessTestAddr string
 func (a vlessTestAddr) Network() string { return "udp" }
 func (a vlessTestAddr) String() string  { return string(a) }
 
+func TestMiniDatagramSource(t *testing.T) {
+	// A wrapped port or a zone lost in conversion must not pin a named flow.
+	d := newMiniVLESSDatagram(nil, nil, "node.example:443")
+	ip := net.IPv4(198, 51, 100, 23)
+	for _, src := range []net.Addr{
+		nil, (*net.UDPAddr)(nil), &net.UDPAddr{Port: 443},
+		&net.UDPAddr{IP: ip, Port: 443 + 65536},
+		&net.UDPAddr{IP: ip, Port: 443 - 65536},
+		&net.UDPAddr{IP: ip, Port: 443, Zone: "test"},
+	} {
+		if d.accept(src) || d.peer.IsValid() {
+			t.Fatalf("invalid source %v pinned the flow", src)
+		}
+	}
+	name := vlessTestAddr("NODE.example:443")
+	if !d.accept(name) || d.peer.IsValid() {
+		t.Fatal("a matching name should be accepted without pinning an address")
+	}
+	if !d.accept(&net.UDPAddr{IP: ip, Port: 443}) || !d.accept(&net.UDPAddr{IP: ip.To4(), Port: 443}) {
+		t.Fatal("mapped IPv4 and IPv4 should agree")
+	}
+	other := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 24), Port: 443}
+	if d.accept(name) || d.accept(&net.UDPAddr{IP: ip, Port: 444}) || d.accept(other) {
+		t.Fatal("accepted a different source after pinning")
+	}
+	v6 := newMiniVLESSDatagram(nil, nil, "[2001:db8::23]:443")
+	if !v6.accept(&net.UDPAddr{IP: net.ParseIP("2001:db8::23"), Port: 443}) {
+		t.Fatal("rejected IPv6 peer")
+	}
+}
+
+// XUDP, TUIC, Hysteria2 and Trojan report literal sources as *net.UDPAddr.
+func BenchmarkMiniDatagramSource(b *testing.B) {
+	for _, target := range []string{"198.51.100.23:443", "[2001:db8::23]:443"} {
+		b.Run(target, func(b *testing.B) {
+			d := newMiniVLESSDatagram(nil, nil, target)
+			src := net.UDPAddrFromAddrPort(d.peer)
+			b.ReportAllocs()
+			for b.Loop() {
+				if !d.accept(src) {
+					b.Fatal("rejected peer")
+				}
+			}
+		})
+	}
+}
+
 // Test framing: payload length (2 bytes), address length (1 byte), address, payload. Client frames carry
 // the destination, node frames the source.
 func appendVLESSTestFrame(b []byte, addr string, payload []byte) []byte {
