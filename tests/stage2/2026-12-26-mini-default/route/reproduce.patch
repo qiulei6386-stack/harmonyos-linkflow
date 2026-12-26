@@ -1,0 +1,101 @@
+diff --git a/core/mini-box/route_outer_bench_test.go b/core/mini-box/route_outer_bench_test.go
+index da72fb8c1a8ef2f879cd2dadd05d9ddb2528eca3..5b272738a500fb6eae89b03f4bc3f259a351457c 100644
+--- a/core/mini-box/route_outer_bench_test.go
++++ b/core/mini-box/route_outer_bench_test.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"net/netip"
+ 	"testing"
++	"time"
+ 
+ 	"linkflow.local/mini-box/policy"
+ )
+@@ -60,3 +61,40 @@ func BenchmarkOuterGuard(b *testing.B) {
+ 		})
+ 	}
+ }
++
++func BenchmarkOuterSettlement(b *testing.B) {
++	cfg := outerConfig()
++	cfg.Rules = append(cfg.Rules, policy.Rule{Action: policy.Direct, CIDRs: []string{"203.0.113.0/24"}})
++	a := routeRecord(1, 600, []byte{192, 0, 2, 1})
++	d := routeRecord(1, 600, []byte{203, 0, 113, 9})
++	for _, tc := range []struct {
++		name   string
++		reply  []byte
++		cached bool
++	}{
++		{"cached", routeReply(0, a), true},
++		{"mandatory", routeReply(0, d), false},
++		{"mixed", routeReply(0, a, d, routeRecord(1, 600, []byte{192, 0, 2, 2}), routeRecord(1, 600, []byte{203, 0, 113, 10})), false},
++	} {
++		b.Run(tc.name, func(b *testing.B) {
++			e, err := Open(cfg, Outbounds{})
++			if err != nil {
++				b.Fatal(err)
++			}
++			defer e.Close()
++			query := testQuery()
++			start := time.Now()
++			hit := cachedAnswer{reply: tc.reply, stored: start, expires: start.Add(time.Minute), keep: true}
++			b.ReportAllocs()
++			for b.Loop() {
++				if tc.cached {
++					if _, live, err := e.settleCached(context.Background(), query, hit, 1, time.Now); !live || err != nil {
++						b.Fatal(live, err)
++					}
++				} else if _, err := e.settleExit(context.Background(), tc.reply, nil, 1, true, ""); err != nil {
++					b.Fatal(err)
++				}
++			}
++		})
++	}
++}
+diff --git a/core/mini-box/route_outer_history_test.go b/core/mini-box/route_outer_history_test.go
+index 59833facdf9a22570c93c51e6dab638e07e42cde..c7ea40b4095888e2012e67d24105a51112933444 100644
+--- a/core/mini-box/route_outer_history_test.go
++++ b/core/mini-box/route_outer_history_test.go
+@@ -184,3 +184,43 @@ func TestOuterGuardIPPrecedence(t *testing.T) {
+ 		}
+ 	}
+ }
++
++// A single A or AAAA and two identical records take different decoding
++// paths. Both must protect the same addresses until exactly the same time.
++func TestOuterGuardSingleAndRepeated(t *testing.T) {
++	for _, tc := range []struct {
++		ip                      string
++		only4, mandatory, outer bool
++	}{
++		{"192.0.2.80", false, false, true},
++		{"2001:db8::1", false, false, true},
++		{"2001:db8::1", true, false, false},
++		{"::ffff:192.0.2.80", true, false, true},
++		{"203.0.113.9", false, true, true},
++		{"10.0.0.1", false, false, false},
++	} {
++		ip := netip.MustParseAddr(tc.ip)
++		kind := uint16(1)
++		if ip.Is6() {
++			kind = 28
++		}
++		record := routeRecord(kind, 990, ip.AsSlice())
++		for _, reply := range [][]byte{routeReply(0, record), routeReply(0, record, routeRecord(kind, 60, ip.AsSlice()))} {
++			cfg := outerConfig()
++			cfg.IPv4Only = tc.only4
++			cfg.Rules = append(cfg.Rules, policy.Rule{Action: policy.Direct, CIDRs: []string{"203.0.113.0/24"}})
++			e := newTest(t, cfg, Outbounds{})
++			start := time.Unix(1800000000, 0)
++			hit := cachedAnswer{reply: reply, stored: start, expires: start.Add(time.Minute), keep: true}
++			if _, ok, err := e.settleCached(context.Background(), testQuery(), hit, 1, func() time.Time { return start.Add(10 * time.Second) }); !ok || err != nil {
++				t.Fatal(ok, err)
++			}
++			end := start.Add(990 * time.Second)
++			a := ip.Unmap()
++			if e.routes.proxied(a, end.Add(-1)) != tc.mandatory ||
++				e.routes.outerProxied(a, end.Add(-1)) != tc.outer || e.routes.outerProxied(a, end) {
++				t.Errorf("addr=%s only4=%v records=%d: wrong guard or expiry", ip, tc.only4, reply[7])
++			}
++		}
++	}
++}

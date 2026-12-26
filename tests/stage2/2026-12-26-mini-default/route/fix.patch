@@ -1,0 +1,285 @@
+diff --git a/core/mini-box/dns.go b/core/mini-box/dns.go
+index c991846f9c0863b48acfb55e5fc917039ecc10af..1b0172662183b9395287a821acf988a5536c2c3c 100644
+--- a/core/mini-box/dns.go
++++ b/core/mini-box/dns.go
+@@ -292,34 +292,56 @@ func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map
+ 	if !keep {
+ 		return nil
+ 	}
+-	collectAnswerAddrs(reply, records)
++	ip, ttl := unpackAnswerAddrs(reply, records)
++	if ip.IsValid() {
++		if e.ipv4Only && ip.Is6() {
++			return extra
++		}
++		var mandatory bool
++		extra, mandatory = e.classifyAnswer(ip, ttl, exit, extra)
++		if mandatory {
++			records[ip] = ttl
++		}
++		return extra
++	}
+ 	if e.ipv4Only {
+-		maps.DeleteFunc(records, func(ip netip.Addr, _ uint32) bool { return ip.Is6() }) // no request can go there
++		maps.DeleteFunc(records, func(ip netip.Addr, _ uint32) bool { return ip.Is6() })
+ 	}
+-	// A public address can otherwise fall through to either direct or
+-	// the primary proxy. Only a secondary needs a slot in the latter
+-	// case. Track primary-only answers separately for collision detection.
+ 	if e.filterAddresses {
+-		for ip := range records {
+-			if !ip.IsPrivate() && ip.IsGlobalUnicast() {
+-				route, fallback := e.table.DecideRoute("", ip, "tcp", 443)
+-				if route.Action == policy.Direct {
+-					continue
+-				}
+-				collision := e.namedExits && fallback && route.Action == policy.Proxy
+-				if collision && exit != "" {
+-					continue
+-				}
+-				if collision || e.guardOuter {
+-					extra = append(extra, extraAddress{primaryAnswer{ip, records[ip]}, collision})
+-				}
++		for ip, ttl := range records {
++			var mandatory bool
++			extra, mandatory = e.classifyAnswer(ip, ttl, exit, extra)
++			if !mandatory {
++				delete(records, ip)
+ 			}
+-			delete(records, ip)
+ 		}
+ 	}
+ 	return extra
+ }
+ 
++// A public address can fall through to direct or the primary proxy.
++// Only a secondary needs a mandatory slot in the latter case.
++func (e *Engine) classifyAnswer(ip netip.Addr, ttl uint32, exit string, extra []extraAddress) ([]extraAddress, bool) {
++	if !e.filterAddresses {
++		return extra, true
++	}
++	if ip.IsPrivate() || !ip.IsGlobalUnicast() {
++		return extra, false
++	}
++	collision := false
++	if !e.outerOnly {
++		route, fallback := e.table.DecideRoute("", ip, "tcp", 443)
++		collision = e.namedExits && fallback && route.Action == policy.Proxy
++		if route.Action == policy.Direct || collision && exit != "" {
++			return extra, true
++		}
++	}
++	if collision || e.guardOuter {
++		extra = append(extra, extraAddress{primaryAnswer{ip, ttl}, collision})
++	}
++	return extra, false
++}
++
+ // Caller holds the engine lock and, if there are addresses, the routes lock.
+ // Zero generation keeps the single-exit case free of per-exit allocations.
+ func (e *Engine) bindAnswersLocked(records map[netip.Addr]uint32, extra []extraAddress, exit string, answered, now time.Time) bool {
+diff --git a/core/mini-box/engine.go b/core/mini-box/engine.go
+index d894c681298868855a3e5d4ff6e0cb726a24bfd1..e2937ae2eec720d03d5b74f1708b704df3c7015f 100644
+--- a/core/mini-box/engine.go
++++ b/core/mini-box/engine.go
+@@ -119,6 +119,7 @@ type Engine struct {
+ 	routes                *addrRoutes
+ 	sites                 *directdns.Sites // on no list, and domestic
+ 	trackDNS              bool
++	outerOnly             bool // no public IP can go direct or select a secondary exit
+ 	guardOuter            bool // a listed name can route an ECH flow directly
+ 	namedExits            bool
+ 	observe               func(Decision)
+@@ -212,7 +213,7 @@ func Open(c Config, out Outbounds) (*Engine, error) {
+ 		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, networkDNS: c.NetworkDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
+ 		dnsEpoch: 1, dnsIdle: dnsShareIdle,
+ 		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC,
+-		trackDNS: guardOuter || trackIP, guardOuter: guardOuter, namedExits: len(exits) > 0,
++		trackDNS: guardOuter || trackIP, guardOuter: guardOuter, outerOnly: guardOuter && !trackIP, namedExits: len(exits) > 0,
+ 		filterAddresses: transportIndependent || !trackIP, homeDomains: homeDomains, homeCandidates: slices.Clone(c.HomeCandidates),
+ 		requeryDomestic: transportIndependent && c.RequeryDomesticAnswers && c.DirectDNS.IsValid() && c.ProxyDNS.IsValid(), homeSubnet: c.HomeSubnet}, nil
+ }
+diff --git a/core/mini-box/route.go b/core/mini-box/route.go
+index be0c7fe536ad52882d9aaad90a46a496ea779c15..c6c3ae8dffdfc724aead6a316bba8109bc11bbf4 100644
+--- a/core/mini-box/route.go
++++ b/core/mini-box/route.go
+@@ -468,18 +468,18 @@ func (r *addrRoutes) proxied(a netip.Addr, now time.Time) bool {
+ 	return kept
+ }
+ 
+-// collectAnswerAddrs stores one lifetime per distinct address of the IN A, AAAA, HTTPS and SVCB records.
+-// The caller owns the small scratch map so typical answers need no heap allocation.
+-func collectAnswerAddrs(m []byte, addrs map[netip.Addr]uint32) {
++// Return a sole A/AAAA record by value. For all other replies use the map
++// to merge addresses and lifetimes, including service hints and aliases.
++func unpackAnswerAddrs(m []byte, addrs map[netip.Addr]uint32) (netip.Addr, uint32) {
+ 	if len(m) < 12 || m[2]&0x80 == 0 || m[3]&0x0f != 0 {
+-		return
++		return netip.Addr{}, 0
+ 	}
+ 	questions := int(m[4])<<8 | int(m[5])
+ 	answers := int(m[6])<<8 | int(m[7])
+ 	off := 12
+ 	for range questions {
+ 		if off = skipName(m, off); off < 0 || off+4 > len(m) {
+-			return
++			return netip.Addr{}, 0
+ 		}
+ 		off += 4
+ 	}
+@@ -499,15 +499,19 @@ func collectAnswerAddrs(m []byte, addrs map[netip.Addr]uint32) {
+ 		if class == 1 && (typ == 1 && size == 4 || typ == 28 && size == 16) {
+ 			a, _ := netip.AddrFromSlice(m[off : off+size])
+ 			a = a.Unmap()
++			if answers == 1 {
++				return a, life
++			}
+ 			addrs[a] = max(life, addrs[a])
+ 		} else if class == 1 && (typ == 64 || typ == 65) {
+ 			collectServiceAddrs(m[off:off+size], life, addrs)
+ 		}
+ 		off += size
+ 	}
++	return netip.Addr{}, 0
+ }
+ 
+-// collectServiceAddrs is collectAnswerAddrs for the data of one HTTPS or SVCB record: a client may connect to the
++// collectServiceAddrs is unpackAnswerAddrs for the data of one HTTPS or SVCB record: a client may connect to the
+ // addresses in its ipv4hint and ipv6hint before it has the address records (RFC 9460, 7.3).
+ func collectServiceAddrs(r []byte, life uint32, addrs map[netip.Addr]uint32) {
+ 	off := skipName(r, 2) // behind the priority
+diff --git a/core/mini-box/route_internal_test.go b/core/mini-box/route_internal_test.go
+index 26451728c7b6c8ff85eae687568c8747fc238e0e..3e5320a51c76ddb04e0f9c05c012b4d6a83d8ced 100644
+--- a/core/mini-box/route_internal_test.go
++++ b/core/mini-box/route_internal_test.go
+@@ -23,6 +23,14 @@ func routeRecord(typ uint16, ttl uint32, data []byte) []byte {
+ 	return append(r, data...)
+ }
+ 
++// collectAnswerAddrs stores one lifetime per distinct address of the IN A, AAAA, HTTPS and SVCB records.
++// The caller owns the small scratch map so typical answers need no heap allocation.
++func collectAnswerAddrs(m []byte, addrs map[netip.Addr]uint32) {
++	if ip, ttl := unpackAnswerAddrs(m, addrs); ip.IsValid() {
++		addrs[ip] = max(ttl, addrs[ip])
++	}
++}
++
+ func answerAddrs(reply []byte) map[netip.Addr]uint32 {
+ 	addrs := make(map[netip.Addr]uint32)
+ 	collectAnswerAddrs(reply, addrs)
+diff --git a/core/mini-box/route_outer.go b/core/mini-box/route_outer.go
+index d0e403599b4866d4fd3daf50ac63b28247e0d4b8..69efb835d7c6154ccf74aefdd2ddd1b1e57f553a 100644
+--- a/core/mini-box/route_outer.go
++++ b/core/mini-box/route_outer.go
+@@ -55,7 +55,9 @@ func (h *outerHistory) keep(ip netip.Addr, end, now time.Time) {
+ 	h.expire(at)
+ 	h.latest = max(h.latest, expiry)
+ 	if old, ok := h.until[ip]; ok {
+-		h.until[ip] = max(old, expiry)
++		if old < expiry {
++			h.until[ip] = expiry
++		}
+ 		return
+ 	}
+ 	if len(h.until) >= maxOuterAddrs {
+diff --git a/core/mini-box/route_outer_bench_test.go b/core/mini-box/route_outer_bench_test.go
+index da72fb8c1a8ef2f879cd2dadd05d9ddb2528eca3..5b272738a500fb6eae89b03f4bc3f259a351457c 100644
+--- a/core/mini-box/route_outer_bench_test.go
++++ b/core/mini-box/route_outer_bench_test.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"net/netip"
+ 	"testing"
++	"time"
+ 
+ 	"linkflow.local/mini-box/policy"
+ )
+@@ -60,3 +61,40 @@ func BenchmarkOuterGuard(b *testing.B) {
+ 		})
+ 	}
+ }
++
++func BenchmarkOuterSettlement(b *testing.B) {
++	cfg := outerConfig()
++	cfg.Rules = append(cfg.Rules, policy.Rule{Action: policy.Direct, CIDRs: []string{"203.0.113.0/24"}})
++	a := routeRecord(1, 600, []byte{192, 0, 2, 1})
++	d := routeRecord(1, 600, []byte{203, 0, 113, 9})
++	for _, tc := range []struct {
++		name   string
++		reply  []byte
++		cached bool
++	}{
++		{"cached", routeReply(0, a), true},
++		{"mandatory", routeReply(0, d), false},
++		{"mixed", routeReply(0, a, d, routeRecord(1, 600, []byte{192, 0, 2, 2}), routeRecord(1, 600, []byte{203, 0, 113, 10})), false},
++	} {
++		b.Run(tc.name, func(b *testing.B) {
++			e, err := Open(cfg, Outbounds{})
++			if err != nil {
++				b.Fatal(err)
++			}
++			defer e.Close()
++			query := testQuery()
++			start := time.Now()
++			hit := cachedAnswer{reply: tc.reply, stored: start, expires: start.Add(time.Minute), keep: true}
++			b.ReportAllocs()
++			for b.Loop() {
++				if tc.cached {
++					if _, live, err := e.settleCached(context.Background(), query, hit, 1, time.Now); !live || err != nil {
++						b.Fatal(live, err)
++					}
++				} else if _, err := e.settleExit(context.Background(), tc.reply, nil, 1, true, ""); err != nil {
++					b.Fatal(err)
++				}
++			}
++		})
++	}
++}
+diff --git a/core/mini-box/route_outer_history_test.go b/core/mini-box/route_outer_history_test.go
+index 59833facdf9a22570c93c51e6dab638e07e42cde..c7ea40b4095888e2012e67d24105a51112933444 100644
+--- a/core/mini-box/route_outer_history_test.go
++++ b/core/mini-box/route_outer_history_test.go
+@@ -184,3 +184,43 @@ func TestOuterGuardIPPrecedence(t *testing.T) {
+ 		}
+ 	}
+ }
++
++// A single A or AAAA and two identical records take different decoding
++// paths. Both must protect the same addresses until exactly the same time.
++func TestOuterGuardSingleAndRepeated(t *testing.T) {
++	for _, tc := range []struct {
++		ip                      string
++		only4, mandatory, outer bool
++	}{
++		{"192.0.2.80", false, false, true},
++		{"2001:db8::1", false, false, true},
++		{"2001:db8::1", true, false, false},
++		{"::ffff:192.0.2.80", true, false, true},
++		{"203.0.113.9", false, true, true},
++		{"10.0.0.1", false, false, false},
++	} {
++		ip := netip.MustParseAddr(tc.ip)
++		kind := uint16(1)
++		if ip.Is6() {
++			kind = 28
++		}
++		record := routeRecord(kind, 990, ip.AsSlice())
++		for _, reply := range [][]byte{routeReply(0, record), routeReply(0, record, routeRecord(kind, 60, ip.AsSlice()))} {
++			cfg := outerConfig()
++			cfg.IPv4Only = tc.only4
++			cfg.Rules = append(cfg.Rules, policy.Rule{Action: policy.Direct, CIDRs: []string{"203.0.113.0/24"}})
++			e := newTest(t, cfg, Outbounds{})
++			start := time.Unix(1800000000, 0)
++			hit := cachedAnswer{reply: reply, stored: start, expires: start.Add(time.Minute), keep: true}
++			if _, ok, err := e.settleCached(context.Background(), testQuery(), hit, 1, func() time.Time { return start.Add(10 * time.Second) }); !ok || err != nil {
++				t.Fatal(ok, err)
++			}
++			end := start.Add(990 * time.Second)
++			a := ip.Unmap()
++			if e.routes.proxied(a, end.Add(-1)) != tc.mandatory ||
++				e.routes.outerProxied(a, end.Add(-1)) != tc.outer || e.routes.outerProxied(a, end) {
++				t.Errorf("addr=%s only4=%v records=%d: wrong guard or expiry", ip, tc.only4, reply[7])
++			}
++		}
++	}
++}

@@ -1,0 +1,60 @@
+{
+  "date": "2026-12-26",
+  "base": "67a5d893da3d13e6ab85f56ced91adacb71bb5f7",
+  "source": "82bf1dd7a2809c301849af913f0810859bdc376c",
+  "source_tree": "324e753e15f1eae34d18c595522da4e44a1977da",
+  "source_patch_sha256": "1e6e65399889fb325a9a451d84d6894ab6de0b0f878ff979a2bdffce8d07bfc5",
+  "files": 29,
+  "clean_patch_tree_identical": true,
+  "stage1": true,
+  "stage2": true,
+  "app": {
+    "tests": 2102,
+    "suites": 280,
+    "pass": 2102,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "todo": 0
+  },
+  "host_go": "go1.26.12 darwin/arm64",
+  "go_suite": "suite.json",
+  "go_engine_race_skips": [
+    "TestCrashReportChild",
+    "TestMiniVisionEndsWithoutAnAlert"
+  ],
+  "supplemental_nonrace_passed": [
+    "TestCrashReportSurvivesTheProcess",
+    "TestMiniVisionEndsWithoutAnAlert"
+  ],
+  "host_go_tags": "singbox,with_gvisor,with_quic,with_utls,with_embedded_certificate",
+  "go_vet": [
+    "core/mini-box/...",
+    "pkg/engine",
+    "pkg/minitun",
+    "cmd/libsingbox"
+  ],
+  "linux_arm64_simulation": {
+    "engine_test_sha256": {
+      "control": "33ce495b82771a816448fbdf1fb005f26c60fb11ded8c8da22dda7c9268a8d66",
+      "updated": "ec9bac1e9042ddcc939e4a9e7eb778ac7668ac554a829891704a27eac2e3e6d0"
+    },
+    "runs": 96,
+    "pairs_per_workload": 24,
+    "requests": 48000,
+    "local_only": true
+  },
+  "ohos_arm64": {
+    "unsigned": true,
+    "installed": false,
+    "hashes_sha256": {
+      "libsingbox.so": "7a5d9113060832a3c8216b60f2b0decb97f3e60636d129a8180b4671a6c492ae",
+      "entry-default-unsigned.hap": "c0178dc95e4f5a175665420ce1cba262dafe71871a89a5ec4069029799c8d822",
+      "verified.so": "57189c638662ec49cf109ff3820406dc8549f22efb87e5991e0467e732d7d51e"
+    },
+    "embedded_so_matches_stripped_build": true
+  },
+  "earlier_device_test_source": "cf5ece56729add93dc9588e36d20ef07b7d47974",
+  "current_device_results": null,
+  "unplugged_power_delta": null
+}

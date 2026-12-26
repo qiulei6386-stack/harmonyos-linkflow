@@ -1,0 +1,2284 @@
+diff --git a/app/entry/src/main/ets/core/AppSettingsStore.ets b/app/entry/src/main/ets/core/AppSettingsStore.ets
+index 3664a9f254c79438e7723310e993e29f93fafff0..fd1f468a4e54196e113ee757a61f60c46b5c2815 100644
+--- a/app/entry/src/main/ets/core/AppSettingsStore.ets
++++ b/app/entry/src/main/ets/core/AppSettingsStore.ets
+@@ -30,7 +30,9 @@ export interface AppSettingsDocument {
+   smartFastestAutoOnManualConnect?: boolean;
+   /** Daily Feature 10: strictly opt-in (default false) IPv6 dual-stack tunnel mode. */
+   ipv6DualStackEnabled?: boolean;
++  /** An explicit core choice always wins over the first-install preference. */
+   useMiniBox?: boolean;
++  automaticCore?: boolean;
+   updatedAtMs: number;
+ }
+ 
+@@ -60,6 +62,7 @@ export class AppSettingsStore {
+       smartFastestAutoOnManualConnect: false,
+       ipv6DualStackEnabled: false,
+       useMiniBox: false,
++      automaticCore: false,
+       updatedAtMs: 0
+     };
+   }
+@@ -130,6 +133,7 @@ export class AppSettingsStore {
+         smartFastestAutoOnManualConnect: parsed.smartFastestAutoOnManualConnect === true,
+         ipv6DualStackEnabled: parsed.ipv6DualStackEnabled === true,
+         useMiniBox: parsed.useMiniBox === true,
++        automaticCore: parsed.useMiniBox !== true && parsed.automaticCore === true,
+         updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : 0
+       };
+     } catch (_err) {
+@@ -154,6 +158,7 @@ export class AppSettingsStore {
+       smartFastestAutoOnManualConnect: this.state.smartFastestAutoOnManualConnect === true,
+       ipv6DualStackEnabled: this.state.ipv6DualStackEnabled === true,
+       useMiniBox: this.state.useMiniBox === true,
++      automaticCore: this.state.automaticCore === true,
+       updatedAtMs: this.state.updatedAtMs
+     };
+   }
+@@ -259,9 +264,19 @@ export class AppSettingsStore {
+     return { ok: true, snapshot: this.getSnapshot() };
+   }
+ 
+-  public selectMiniBox(enabled: boolean): SettingsToggleWriteResult {
++  // Only the consented app page can opt in a clean installation. A widget
++  // or theme reader must not write settings, including on an older device.
++  public initializeCorePreference(emptyClientDirectory: boolean): AppSettingsDocument {
++    if (!emptyClientDirectory || this.storage.readText(SETTINGS_STORAGE_KEY) !== null) {
++      return this.getSnapshot();
++    }
++    return this.selectMiniBox(false, true).snapshot;
++  }
++
++  public selectMiniBox(enabled: boolean, automatic: boolean = false): SettingsToggleWriteResult {
+     const prev: AppSettingsDocument = this.getSnapshot();
+     this.state.useMiniBox = enabled;
++    this.state.automaticCore = !enabled && automatic;
+     if (!this.persist()) {
+       this.state = prev;
+       return { ok: false, snapshot: this.getSnapshot() };
+@@ -300,6 +315,7 @@ export class AppSettingsStore {
+         : (prev.smartFastestAutoOnManualConnect === true),
+       // What the core is, and whether the system shows a task of LinkFlow, is chosen on this phone and not by a backup.
+       useMiniBox: prev.useMiniBox === true,
++      automaticCore: prev.automaticCore === true,
+       backgroundKeepEnabled: prev.backgroundKeepEnabled !== false,
+       backgroundKeepQuiet: prev.backgroundKeepQuiet === true,
+       ipv6DualStackEnabled: typeof doc.ipv6DualStackEnabled === 'boolean'
+diff --git a/app/entry/src/main/ets/core/ConnectionController.ets b/app/entry/src/main/ets/core/ConnectionController.ets
+index f367d71512d0119fd736cb69923a5819109709f1..e7555beb6aaa28944dbd5e5aaa83da5ebc6dd1d5 100644
+--- a/app/entry/src/main/ets/core/ConnectionController.ets
++++ b/app/entry/src/main/ets/core/ConnectionController.ets
+@@ -422,8 +422,17 @@ export class ConnectionController {
+ 
+   private miniBoxChoice: boolean = false;
+ 
+-  public setMiniBoxChoice(enabled: boolean): void {
+-    const changed: boolean = this.miniBoxChoice !== enabled;
++  private automaticCore: boolean = false;
++  private sessionAutomaticCore: boolean = false;
++  private pendingCoreSelection: boolean = false;
++
++  public hasPinnedMiniBox(): boolean {
++    return this.sessionRuleSource !== null && this.sessionUsesMiniBox && !this.pendingCoreSelection;
++  }
++
++  public setMiniBoxChoice(enabled: boolean, automatic: boolean = false): void {
++    const changed: boolean = this.miniBoxChoice !== enabled || this.automaticCore !== automatic;
++    this.automaticCore = !enabled && automatic;
+     this.miniBoxChoice = enabled;
+     if (changed && !this.holdsSessionRuleFiles()) {
+       // The user chose another core with nothing running: a later start that would repair the old session
+@@ -901,6 +910,8 @@ export class ConnectionController {
+     if (!retainRoutingForSwitch) {
+       this.sessionRuleSource = null;
+       this.sessionUsesMiniBox = false;
++      this.sessionAutomaticCore = false;
++      this.pendingCoreSelection = false;
+     }
+     this.lastProfile = null;
+     this.lastDnsPolicy = null;
+@@ -1501,7 +1512,12 @@ export class ConnectionController {
+     }
+     const fresh: SessionRuleSource = this.currentRuleSource();
+     this.sessionRuleSource = fresh;
+-    this.sessionUsesMiniBox = this.miniBoxChoice;
++    // Capture intent even if starting offline. Decide once, with the real
++    // rules and backups. A retry with this blueprint keeps its original core.
++    // A new session after OS teardown has no blueprint and is evaluated afresh.
++    this.sessionAutomaticCore = this.automaticCore === true;
++    this.pendingCoreSelection = this.sessionAutomaticCore;
++    this.sessionUsesMiniBox = this.miniBoxChoice || this.pendingCoreSelection;
+     return fresh;
+   }
+ 
+@@ -3434,6 +3450,11 @@ export class ConnectionController {
+ 
+     let runtimeJson: string = built.configJson;
+     let carried: Array<ExtraOutboundProfileEntry> = built.backups ?? [];
++    if (isFormalClient && this.pendingCoreSelection &&
++      NativeCoreAdapter.probeCoreLibrary().version.indexOf('[mini-box/1]') < 0) {
++      this.sessionUsesMiniBox = false;
++      this.pendingCoreSelection = false;
++    }
+     if (isFormalClient && this.sessionUsesMiniBox === true) {
+       // The same planner as Index's pre-checks, on this session's rule source and core. A refusal names its reasons and
+       // fails the start: never sing-box in mini-box's name, never a dropped rule, never a direct fallback.
+@@ -3464,17 +3485,34 @@ export class ConnectionController {
+         readable = reads(miniPlan);
+       }
+       const miniJson: string = miniPlan.configJson;
+-      carried = miniPlan.backups ?? [];
+-      if (!readable) {
++      const planned: Array<ExtraOutboundProfileEntry> = miniPlan.backups ?? [];
++      // Auto may select the already validated sing-box document only here,
++      // before any config is saved or connection started. Do not sacrifice
++      // a configured failover candidate just to prefer a different engine.
++      const sameBackups: boolean = carried.length === planned.length &&
++        carried.every((item: ExtraOutboundProfileEntry, index: number): boolean =>
++          item.profileId === planned[index].profileId);
++      if (this.pendingCoreSelection) {
++        this.pendingCoreSelection = false;
++        this.sessionUsesMiniBox = readable && sameBackups;
++      }
++      const backupMismatch: boolean = this.sessionAutomaticCore && !sameBackups;
++      if (this.sessionUsesMiniBox && (!readable || backupMismatch)) {
+         this.connectWatchdog.cancel();
+         this.reconnectPolicy.onCoreError('ERR_CONFIG_INVALID', false);
+-        this.stateMachine.enterFailed(gen, 'ERR_CONFIG_INVALID', miniJson.length === 0
++        this.stateMachine.enterFailed(gen, 'ERR_CONFIG_INVALID', backupMismatch
++          ? (this.displayLocale === 'en' ? 'MINI-BOX could not keep the backup nodes. Check the nodes and reconnect.'
++            : 'MINI-BOX 无法保留原备用节点，请检查节点后重新连接。')
++          : miniJson.length === 0
+           ? ProfileConfigManager.describeMiniBoxRun(miniPlan, this.displayLocale)
+           : 'mini-box 未能读取本次配置或规则文件，未启动。请重试，或在设置中切换到 sing-box。', Date.now());
+         await this.pushNotificationUpdate();
+         return this.stateMachine.getSnapshot();
+       }
+-      runtimeJson = miniJson;
++      if (this.sessionUsesMiniBox) {
++        runtimeJson = miniJson;
++        carried = planned;
++      }
+     }
+     const savedConfigPath: string | null = this.probeService.getBridge().saveSingBoxConfig(runtimeJson);
+     if (savedConfigPath === null) {
+diff --git a/app/entry/src/main/ets/pages/Index.ets b/app/entry/src/main/ets/pages/Index.ets
+index 101cee1e26965d42bfad8cdecc3b39d11fc15d9d..4df2cc5e697fea5068820747e69f9e08392d67ea 100644
+--- a/app/entry/src/main/ets/pages/Index.ets
++++ b/app/entry/src/main/ets/pages/Index.ets
+@@ -773,6 +773,8 @@ struct LinkFlowClient {
+     this.appVersionDisplay = svc.getInstalledVersionDisplay();
+ 
+     const fileBackend: SandboxFileStorageBackend = new SandboxFileStorageBackend(svc.getFilesDir());
++    this.settingsStore = new AppSettingsStore(fileBackend);
++    this.settingsSnap = this.settingsStore.initializeCorePreference(fileBackend.isEmptyClientDirectory());
+     const vaultBackend: HarmonyAssetVaultBackend = new HarmonyAssetVaultBackend();
+     const vault: SecureCredentialVault = new SecureCredentialVault(vaultBackend);
+ 
+@@ -806,12 +808,10 @@ struct LinkFlowClient {
+     this.refreshDeviceAppDiscovery();
+ 
+     this.trafficStore = new TrafficHistoryStore(fileBackend);
+-    this.settingsStore = new AppSettingsStore(fileBackend);
+-    this.settingsSnap = this.settingsStore.getSnapshot();
+     EntryAbility.applyThemePreference(this.settingsSnap.themePreference, this.systemIsDarkMode);
+ 
+     const ctrl: ConnectionController = new ConnectionController(svc);
+-    ctrl.setMiniBoxChoice(this.settingsSnap.useMiniBox === true);
++    ctrl.setMiniBoxChoice(this.settingsSnap.useMiniBox === true, this.settingsSnap.automaticCore === true);
+     this.controller = ctrl;
+     ctrl.attachTrafficHistoryStore(this.trafficStore);
+     ctrl.attachRulePackManager(this.rulePackManager);
+@@ -1383,6 +1383,9 @@ struct LinkFlowClient {
+ 
+     const verifyingReattach: boolean = this.controller.isReattachVerificationPending();
+     const reattachTimedOut: boolean = this.controller.isReattachVerificationTimedOut();
++    if (this.connState !== smSnap.state && smSnap.state === ConnectionState.DISCONNECTED) {
++      this.coreSelectionHint = '';
++    }
+     this.connState = smSnap.state;
+     this.isVerifyingConnection = verifyingReattach;
+     this.isReattachTimedOut = reattachTimedOut;
+@@ -1871,6 +1874,9 @@ struct LinkFlowClient {
+       const snap: ConnectionStateSnapshot = this.controller.syncOrReadStateForUi(fromPushHook);
+       const telSnap: StabilityTelemetrySnapshot = this.controller.getTelemetrySnapshot();
+       const verifying: boolean = this.controller.isReattachVerificationPending();
++      if (this.connState !== snap.state && snap.state === ConnectionState.DISCONNECTED) {
++        this.coreSelectionHint = '';
++      }
+       this.connState = snap.state;
+       this.isVerifyingConnection = verifying;
+       this.connectedDurationMs = (!verifying && snap.state === ConnectionState.CONNECTED)
+@@ -2395,9 +2401,12 @@ struct LinkFlowClient {
+     return this.profileStore.resolveExtraProfilesForRouting(targetIds, clashGroupActive ? '' : primaryProfileId);
+   }
+ 
+-  private chooseNetworkCore(mini: boolean): void {
++  private chooseNetworkCore(mini: boolean, automatic: boolean = false): void {
+     const en: boolean = this.getResolvedLocale() === 'en';
+     this.coreSelectionHint = '';
++    if (this.settingsSnap?.useMiniBox === mini && this.settingsSnap?.automaticCore === automatic) {
++      return;
++    }
+     if (this.controller === null || this.settingsStore === null || this.probeService === null ||
+       this.isBusy || this.isStoppingBusy || this.isVerifyingConnection || this.withdrawing ||
+       (this.controller.getStateSnapshot().state !== ConnectionState.DISCONNECTED &&
+@@ -2421,13 +2430,13 @@ struct LinkFlowClient {
+         return;
+       }
+     }
+-    const saved = this.settingsStore.selectMiniBox(mini);
++    const saved = this.settingsStore.selectMiniBox(mini, automatic);
+     if (!saved.ok) {
+       this.coreSelectionHint = en ? 'Could not save this choice.' : '未能保存，已保留原内核。';
+       return;
+     }
+     this.settingsSnap = saved.snapshot;
+-    this.controller.setMiniBoxChoice(mini);
++    this.controller.setMiniBoxChoice(mini, automatic);
+   }
+ 
+   // Only resolve the chosen candidate. Never enumerate credentials on refresh. Plans with the controller's
+@@ -2511,7 +2520,8 @@ struct LinkFlowClient {
+   // session's own service assignments set (miniPickScope), both before any node is read or port-tested; then
+   // this check one candidate at a time. Null for sing-box, which runs every saved node.
+   private miniRunnableGate(preserved: FailoverSessionBlueprint | null): SmartRunnableGate | null {
+-    if (this.settingsSnap?.useMiniBox !== true) {
++    if (this.settingsSnap?.useMiniBox !== true &&
++      !(preserved !== null && this.settingsSnap?.automaticCore && this.controller?.hasPinnedMiniBox())) {
+       return null;
+     }
+     return SmartNodeSelector.miniBoxGate((id: string, verdict: SmartRunnableVerdict): string =>
+@@ -4901,7 +4911,8 @@ struct LinkFlowClient {
+         getSelectedProfileId: (): string => store.getSelectedProfileId(),
+         validateCandidateProfile: (id: string): ProfileValidationCheck => {
+           const r: ResolvedProfileResult = store.resolveProfileForConnect(id);
+-          if (this.settingsSnap?.useMiniBox === true) {
++          if (this.settingsSnap?.useMiniBox === true ||
++            (preserveActiveBlueprint && this.settingsSnap?.automaticCore && ctrl.hasPinnedMiniBox())) {
+             const bp: FailoverSessionBlueprint | null = preserveActiveBlueprint && boundExec !== null
+               ? boundExec.blueprint : null;
+             const reason: string = this.miniCandidateError(r, bp !== null
+@@ -5005,12 +5016,14 @@ struct LinkFlowClient {
+     if (this.profileStore === null) {
+       return false;
+     }
+-    if (this.settingsSnap?.useMiniBox === true &&
++    const needsMini: boolean = this.settingsSnap?.useMiniBox === true ||
++      (this.settingsSnap?.automaticCore === true && this.controller?.hasPinnedMiniBox() === true);
++    if (needsMini &&
+       typeof this.isFailoverBackupWithinExitLimit === 'function' && !this.isFailoverBackupWithinExitLimit(profileId)) {
+       return false;
+     }
+     const meta: StoredProfileMeta | null = this.profileStore.getProfileMeta(profileId);
+-    return meta !== null && (this.settingsSnap?.useMiniBox !== true || ProfileConfigManager.miniBoxMetaCompatible(meta));
++    return meta !== null && (!needsMini || ProfileConfigManager.miniBoxMetaCompatible(meta));
+   }
+ 
+   // A mini-box backup that must exceed the exit limit under the running session's own service assignments (its
+@@ -5732,7 +5745,8 @@ struct LinkFlowClient {
+     if (isCancelledNow()) {
+       return cancelledOutcome();
+     }
+-    if (this.settingsSnap?.useMiniBox === true) {
++    if (this.settingsSnap?.useMiniBox === true ||
++      (boundExec !== null && this.settingsSnap?.automaticCore && ctrl.hasPinnedMiniBox())) {
+       const reason: string = this.miniCandidateError(resolved, splitRes,
+         boundExec !== null ? boundExec.blueprint : null);
+       if (reason.length > 0) {
+@@ -9015,7 +9029,8 @@ struct LinkFlowClient {
+           SettingsTabView({
+             useMiniBox: this.settingsSnap.useMiniBox === true,
+             coreSelectionHint: this.coreSelectionHint,
+-            onCoreChoice: (mini: boolean) => this.chooseNetworkCore(mini),
++            automaticCore: this.settingsSnap.automaticCore === true,
++            onCoreChoice: (mini: boolean, automatic: boolean) => this.chooseNetworkCore(mini, automatic),
+             onReadPrivacy: (page: PrivacyPage) => { this.documentPage = page; },
+             onWithdrawConsent: () => this.confirmWithdrawal(),
+             allowBackgroundRun: this.settingsSnap.allowBackgroundRun,
+diff --git a/app/entry/src/main/ets/services/SandboxFileStorageBackend.ets b/app/entry/src/main/ets/services/SandboxFileStorageBackend.ets
+index 0d4c88055bf137b6ef5e84379ced3c0d21aadb0e..df22d7cf31ecc80d689f7dc5ddbb83b50b0d9914 100644
+--- a/app/entry/src/main/ets/services/SandboxFileStorageBackend.ets
++++ b/app/entry/src/main/ets/services/SandboxFileStorageBackend.ets
+@@ -18,6 +18,16 @@ export class SandboxFileStorageBackend implements JsonStorageBackend {
+     return this.dirPath;
+   }
+ 
++  // A failed read must never be mistaken for a fresh install. Check before
++  // opening any store that can seed a rule pack, profile or split settings.
++  public isEmptyClientDirectory(): boolean {
++    try {
++      return fileIo.listFileSync(this.dirPath).length === 0;
++    } catch (_err) {
++      return false;
++    }
++  }
++
+   public readText(key: string): string | null {
+     const safeName: string = this.sanitizeKey(key);
+     if (safeName.length === 0) {
+diff --git a/app/entry/src/main/ets/ui/SettingsTabView.ets b/app/entry/src/main/ets/ui/SettingsTabView.ets
+index 426a7d3cab8cd66d4278c9b32c302244d9041f56..b68273cdf307689046ca9c35c14340284279e791 100644
+--- a/app/entry/src/main/ets/ui/SettingsTabView.ets
++++ b/app/entry/src/main/ets/ui/SettingsTabView.ets
+@@ -22,9 +22,10 @@ type ClearConfirmKind = '' | 'traffic' | 'logs' | 'latency';
+ 
+ @Component
+ export struct SettingsTabView {
++  @Prop automaticCore: boolean = false;
+   @Prop useMiniBox: boolean = false;
+   @Prop coreSelectionHint: string = '';
+-  onCoreChoice: (mini: boolean) => void = () => {};
++  onCoreChoice: (mini: boolean, automatic: boolean) => void = () => {};
+   @Prop allowBackgroundRun: boolean = true;
+   @Prop backgroundKeepEnabled: boolean = true;
+   @Prop backgroundKeepQuiet: boolean = false;
+@@ -389,17 +390,17 @@ export struct SettingsTabView {
+   }
+ 
+   @Builder
+-  private engineOption(label: string, mini: boolean) {
++  private engineOption(label: string, mini: boolean, automatic: boolean) {
+     Button(label)
+       .fontSize(14)
+-      .fontWeight(this.useMiniBox === mini ? 600 : FontWeight.Normal)
+-      .fontColor(this.useMiniBox === mini ? this.palette().textOnAccent : this.palette().textMuted)
++      .fontWeight(this.automaticCore === automatic && this.useMiniBox === mini ? 600 : FontWeight.Normal)
++      .fontColor(this.automaticCore === automatic && this.useMiniBox === mini ? this.palette().textOnAccent : this.palette().textMuted)
+       .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp })
+-      .backgroundColor(this.useMiniBox === mini ? this.palette().segmentedActiveBg : Color.Transparent)
++      .backgroundColor(this.automaticCore === automatic && this.useMiniBox === mini ? this.palette().segmentedActiveBg : Color.Transparent)
+       .borderRadius(ThemeMetrics.PILL_RADIUS)
+       .layoutWeight(1)
+-      .accessibilityText(this.useMiniBox === mini ? label + (this.locale === 'en' ? ', selected' : '，已选') : label)
+-      .onClick(() => this.onCoreChoice(mini))
++      .accessibilityText(this.automaticCore === automatic && this.useMiniBox === mini ? label + (this.locale === 'en' ? ', selected' : '，已选') : label)
++      .onClick(() => this.onCoreChoice(mini, automatic))
+   }
+ 
+   @Builder
+@@ -569,8 +570,9 @@ export struct SettingsTabView {
+             this.buildSectionEyebrow(this.locale === 'en' ? 'Network engine' :
+               (this.locale === 'zh-Hant' ? '網路核心' : '网络内核'))
+             Row({ space: 4 }) {
+-              this.engineOption('sing-box', false)
+-              this.engineOption('mini-box', true)
++              this.engineOption(this.locale === 'en' ? 'Auto' : (this.locale === 'zh-Hant' ? '自動' : '自动'), false, true)
++              this.engineOption('MINI-BOX', true, false)
++              this.engineOption('sing-box', false, false)
+             }
+             .width('100%')
+             .backgroundColor(this.palette().bgCard)
+diff --git a/core/linkflow-singbox/pkg/engine/memory_scenarios_linux_test.go b/core/linkflow-singbox/pkg/engine/memory_scenarios_linux_test.go
+index 8768cc5db5be99ff27f6da8d900cb0fe4c1ddadb..2a557621af362986a382382d63f18a2bf3f24674 100644
+--- a/core/linkflow-singbox/pkg/engine/memory_scenarios_linux_test.go
++++ b/core/linkflow-singbox/pkg/engine/memory_scenarios_linux_test.go
+@@ -73,8 +73,7 @@ type memoryCore struct {
+ // openMemoryCore starts the process of a core. sites has what the node reaches besides the resolver and the echo.
+ func openMemoryCore(t *testing.T, core string, sites map[string]func(net.Conn)) *memoryCore {
+ 	kind := tcpKinds()[0] // trojan
+-	transportTickets = os.Getenv("LINKFLOW_NODE_TICKETS") != ""
+-	n := &tcpNode{sleepNode: newSleepNode(t)}
++	n := &tcpNode{sleepNode: newSleepNode(t), tickets: os.Getenv("LINKFLOW_NODE_TICKETS") != ""}
+ 	n.unused = time.Minute // as 8.8.8.8 does, 61 seconds on 2026-12-25
+ 	resolver := n.service.other
+ 	overHTTPS := serveDNSOverHTTPS(t, n.resolver)
+diff --git a/core/linkflow-singbox/pkg/engine/mini_ticket_scope_test.go b/core/linkflow-singbox/pkg/engine/mini_ticket_scope_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..63fe8714ccef842404ea4bbd9d48e3a6aa25d476
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/mini_ticket_scope_test.go
+@@ -0,0 +1,83 @@
++//go:build singbox
++
++package engine
++
++import (
++	"crypto/tls"
++	"crypto/x509"
++	"errors"
++	"io"
++	"net"
++	"sync"
++	"testing"
++	"time"
++)
++
++// Exercise actual TLS handshakes over loopback. Reading a byte ensures that
++// post-handshake tickets have reached the client before it dials again.
++func exchangeTicket(accept func(net.Conn), cfg *tls.Config) (bool, error) {
++	raw, server, err := bufferedPipe()
++	if err != nil {
++		return false, err
++	}
++	deadline := time.Now().Add(3 * time.Second)
++	_ = server.SetDeadline(deadline)
++	_ = raw.SetDeadline(deadline)
++	done := make(chan struct{})
++	go func() { defer close(done); accept(server) }()
++	client := tls.Client(raw, cfg)
++	var buf [1]byte
++	_, err = io.ReadFull(client, buf[:])
++	_ = raw.Close()
++	<-done
++	return client.ConnectionState().DidResume, err
++}
++
++func TestMiniTicketScope(t *testing.T) {
++	const name = "tls.example.test"
++	cert, roots := testCertificate(t, name)
++	side := func() *transportSide {
++		return &transportSide{certificate: cert, serve: func(c net.Conn) { _, _ = c.Write([]byte{1}) }}
++	}
++	v := transportVariant{tls: true}
++	enabled := side().acceptWithTickets(v, true)
++	ordinary := side().accept(v)
++	makeClient := func(host string, pool *x509.CertPool) *tls.Config {
++		c, err := miniTLSClient(host, "", "", pool)
++		if err != nil {
++			t.Fatal(err)
++		}
++		cfg, err := c.STDConfig()
++		if err != nil {
++			t.Fatal(err)
++		}
++		return cfg
++	}
++	check := func(accept func(net.Conn), cfg *tls.Config, want bool) {
++		t.Helper()
++		got, err := exchangeTicket(accept, cfg)
++		if err != nil || got != want {
++			t.Errorf("resumed=%v want=%v error=%v", got, want, err)
++		}
++	}
++	cached := makeClient(name, roots)
++	check(enabled, cached, false)
++	check(enabled, cached, true)
++	// A second node with the same name and trust roots must still start cold.
++	check(enabled, makeClient(name, roots), false)
++	other := makeClient(name, roots)
++	check(ordinary, other, false)
++	check(ordinary, other, false)
++	for _, bad := range []*tls.Config{makeClient("wrong.example.test", roots), makeClient(name, x509.NewCertPool())} {
++		got, err := exchangeTicket(enabled, bad)
++		var verify *tls.CertificateVerificationError
++		if got || !errors.As(err, &verify) {
++			t.Errorf("unexpected authentication result resumed=%v err=%v", got, err)
++		}
++	}
++	var wg sync.WaitGroup
++	for range 8 {
++		wg.Go(func() { check(enabled, cached, true) })
++	}
++	wg.Wait()
++}
+diff --git a/core/linkflow-singbox/pkg/engine/mini_transport_interop_test.go b/core/linkflow-singbox/pkg/engine/mini_transport_interop_test.go
+index da2cc38d167507ed4919c978ceddafd63c5f6a34..547ec973c60b58298fbd3ac668e13914cf23bb05 100644
+--- a/core/linkflow-singbox/pkg/engine/mini_transport_interop_test.go
++++ b/core/linkflow-singbox/pkg/engine/mini_transport_interop_test.go
+@@ -140,12 +140,14 @@ func startTransport(t *testing.T, v transportVariant) *transportSide {
+ 	return s
+ }
+ 
+-// transportTickets has the nodes hand out what a client needs to go on with a session, as sing-box's do. Xray's do not, unless
+-// they are told to.
+-var transportTickets bool
+-
+ func (s *transportSide) accept(v transportVariant) func(net.Conn) {
+-	config := &tls.Config{Certificates: []tls.Certificate{s.certificate}, SessionTicketsDisabled: !transportTickets,
++	return s.acceptWithTickets(v, false)
++}
++
++// Keep the measurement node's ticket policy local to its listener. Other
++// interop fixtures can run in the same process without enabling resumption.
++func (s *transportSide) acceptWithTickets(v transportVariant, tickets bool) func(net.Conn) {
++	config := &tls.Config{Certificates: []tls.Certificate{s.certificate}, SessionTicketsDisabled: !tickets,
+ 		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) { s.hello.Store(h); return nil, nil }}
+ 	if v.ws.Path != "" {
+ 		config.NextProtos = []string{"http/1.1"}
+diff --git a/core/linkflow-singbox/pkg/engine/tcp_line.go b/core/linkflow-singbox/pkg/engine/tcp_line.go
+index a64c9300a52488fc9062887922bf72c69fa8b6f5..d22db4ceedc833037cf892bcb8c3518110b6ef82 100644
+--- a/core/linkflow-singbox/pkg/engine/tcp_line.go
++++ b/core/linkflow-singbox/pkg/engine/tcp_line.go
+@@ -66,6 +66,7 @@ type tcpLines struct {
+ 	asleep  bool // no keepalive packets by themselves, see miniSleep
+ 	peers   map[string]*tcpPeer
+ 	refused func(began time.Time)       // the node took no new connection; may be nil
++	route   uint64                      // identifies the probe target, even after a switch away and back
+ 	instead func(context.Context) error // shows that the network works when another node has this one's place, see leave
+ }
+ 
+@@ -168,16 +169,22 @@ func (p *tcpPeer) took(state tcpLineState) {
+ 	p.away, p.again = time.Time{}, time.Time{}
+ }
+ 
+-func (l *tcpLine) closed() {
+-	// A successful kernel write may report back after Close. Stop the
+-	// watch under the same lock used by sent, look and hurry to arm it.
+-	l.mu.Lock()
+-	l.done = true
++// stopWatchLocked disarms a terminal connection even if a transport
++// wrapper calls closed later. The caller holds l.mu.
++func (l *tcpLine) stopWatchLocked() {
+ 	l.waiting.Store(false)
+ 	if l.timer != nil {
+ 		l.timer.Stop()
+ 		l.timer = nil
+ 	}
++}
++
++func (l *tcpLine) closed() {
++	// A successful kernel write may report back after Close. Stop the
++	// watch under the same lock used by sent, look and hurry to arm it.
++	l.mu.Lock()
++	l.done = true
++	l.stopWatchLocked()
+ 	l.mu.Unlock()
+ 
+ 	l.node.mu.Lock()
+@@ -360,7 +367,7 @@ func (n *tcpLines) carries(request interface{ LocalAddr() net.Addr }) *tcpLine {
+ 	defer n.mu.Unlock()
+ 	for _, p := range n.peers {
+ 		for l := range p.lines {
+-			if l.local == local {
++			if l.local == local && !l.gaveUp.Load() {
+ 				l.known.Store(true)
+ 				l.users.Add(1)
+ 				return l
+@@ -405,15 +412,20 @@ func (n *tcpLines) dropSpares(since time.Time) {
+ func (l *tcpLine) hurry() {
+ 	l.mu.Lock()
+ 	defer l.mu.Unlock()
+-	if l.waiting.Load() {
++	// An ACK may have stopped the old watch and a later write started
++	// another one. Only evidence newer than the current doubt can help.
++	if l.waiting.Load() && !l.doubt.IsZero() && l.node.reached(l.peer).at.After(l.doubt) {
+ 		l.timer.Reset(0)
+ 	}
+ }
+ 
+ // giveUp ends a connection that is lost, and has the others of its node asked that have been silent since then.
+ func (l *tcpLine) giveUp(since time.Time) {
++	if !l.claimLoss(false) {
++		return
++	}
+ 	l.node.dropSpares(since) // first: what was asked on this one is asked again at once
+-	l.end()
++	l.finishLoss()
+ 	l.node.mu.Lock()
+ 	defer l.node.mu.Unlock()
+ 	if !l.peer.asking { // it may be gone from the list already, or not
+@@ -424,12 +436,46 @@ func (l *tcpLine) giveUp(since time.Time) {
+ 
+ // end closes it. What was sent on it is not repeated any more.
+ func (l *tcpLine) end() {
++	if l.claimLoss(false) {
++		l.finishLoss()
++	}
++}
++
++// A delayed verdict must not turn a local close into a timeout, or
++// account for the same loss twice. Take locks in the same order as look.
++func (l *tcpLine) claimLoss(spare bool) bool {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if l.done || l.gaveUp.Load() {
++		return false
++	}
++	if spare {
++		// The kernel inspection was outside the node lock. A request may
++		// have claimed this connection in the meantime (see carries).
++		l.node.mu.Lock()
++		defer l.node.mu.Unlock()
++		if !l.known.Load() || l.users.Load() != 0 {
++			return false
++		}
++	}
++	l.gaveUp.Store(true)
++	l.stopWatchLocked()
++	return true
++}
++
++func (l *tcpLine) finishLoss() {
+ 	nodeTCP.lost.Add(1)
+-	l.drop()
++	l.dropSocket()
+ }
+ 
++// A spare that is retired with another line is not an independent loss.
+ func (l *tcpLine) drop() {
+-	l.gaveUp.Store(true)
++	if l.claimLoss(true) {
++		l.dropSocket()
++	}
++}
++
++func (l *tcpLine) dropSocket() {
+ 	l.node.lost.Store(time.Now().UnixNano())
+ 	_ = l.conn.SetLinger(0)
+ 	_ = l.conn.Close()
+@@ -460,14 +506,22 @@ func (n *tcpLines) reach(l *tcpLine, then func()) {
+ func (n *tcpLines) connect(p *tcpPeer, address string) {
+ 	ctx, cancel := context.WithTimeout(context.Background(), tcpLineProbe)
+ 	p.stop = cancel
+-	instead := n.instead
++	instead, route := n.instead, n.route
+ 	go func() {
+ 		defer cancel()
+ 		begin := time.Now()
+ 		state, err := n.anew(ctx, address, instead)
+ 		n.mu.Lock()
+-		if err != nil && instead == nil && n.instead != nil && len(p.lines) > 0 {
+-			n.connect(p, address) // another node has taken over since: it is asked instead
++		if len(p.lines) == 0 {
++			// The last line closed. Even a late success has no listeners.
++			p.stop, p.then = nil, nil
++			n.mu.Unlock()
++			return
++		}
++		if route != n.route {
++			// The route changed while the probe was in flight. A canceled
++			// dial may still succeed. Check the current route for the waiters.
++			n.connect(p, address)
+ 			n.mu.Unlock()
+ 			return
+ 		}
+@@ -516,6 +570,7 @@ func (n *tcpLines) anew(ctx context.Context, address string, instead func(contex
+ func (n *tcpLines) leave(instead func(context.Context) error) {
+ 	var lost []*tcpLine
+ 	n.mu.Lock()
++	n.route++
+ 	n.instead = instead
+ 	for _, p := range n.peers {
+ 		p.away, p.again = time.Time{}, time.Time{}
+@@ -547,7 +602,15 @@ func (n *tcpLines) onRefusal(refused func(began time.Time)) {
+ func (n *tcpLines) resume() {
+ 	n.mu.Lock()
+ 	defer n.mu.Unlock()
+-	n.instead = nil
++	if n.instead != nil {
++		n.route++
++		n.instead = nil
++		for _, p := range n.peers {
++			if p.stop != nil {
++				p.stop()
++			}
++		}
++	}
+ }
+ 
+ // setAsleep has the connections send no keepalive packets by themselves, or again.
+diff --git a/core/linkflow-singbox/pkg/engine/tcp_line_retire_test.go b/core/linkflow-singbox/pkg/engine/tcp_line_retire_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..dca013256c1afca307ca645db0a0e9e2a3c61b08
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/tcp_line_retire_test.go
+@@ -0,0 +1,175 @@
++//go:build singbox && go1.25
++
++package engine
++
++import (
++	"context"
++	"net"
++	"sync"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"testing/synctest"
++	"time"
++)
++
++// Use a zero TCPConn (no socket or network) for Close and SetLinger. They
++// return EINVAL; the state transitions must not depend on those errors.
++func TestTCPLineRetireAfterClose(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		l := newWatchForTest()
++		l.conn = new(net.TCPConn)
++		c := miniLineConn{line: l, conn: l.conn}
++		q := lookupOnLine{node: l.node, since: time.Now()}
++		before := nodeTCP.lost.Load()
++		l.sent()
++		_ = c.Close()
++		time.Sleep(time.Millisecond)
++		// A timeout verdict and a network sweep were both pending when Close won.
++		l.giveUp(time.Now())
++		l.end()
++		synctest.Wait()
++		if delta := nodeTCP.lost.Load() - before; delta != 0 || l.gaveUp.Load() || c.reason(net.ErrClosed) != net.ErrClosed || q.lost(net.ErrClosed) {
++			t.Fatalf("local close reclassified: losses=%d timeout=%t retry=%t", delta, l.gaveUp.Load(), q.lost(net.ErrClosed))
++		}
++	})
++}
++
++func TestTCPLineRetireOnce(t *testing.T) {
++	l := newWatchForTest()
++	l.conn = new(net.TCPConn)
++	defer l.closed()
++	before := nodeTCP.lost.Load()
++	l.sent()
++	var all sync.WaitGroup
++	for range 8 {
++		all.Go(l.end)
++	}
++	all.Wait()
++	if delta := nodeTCP.lost.Load() - before; delta != 1 || !l.gaveUp.Load() || l.waiting.Load() || l.timer != nil {
++		t.Fatalf("overlapping loss verdicts: losses=%d armed=%t timer=%t", delta, l.waiting.Load(), l.timer != nil)
++	}
++	if (&miniLineConn{line: l}).reason(net.ErrClosed) != syscall.ETIMEDOUT {
++		t.Fatal("actual timeout lost")
++	}
++}
++
++func TestTCPLineRetireSpareReused(t *testing.T) {
++	l := newWatchForTest()
++	l.conn = new(net.TCPConn)
++	defer l.closed()
++	near, far := net.Pipe()
++	defer near.Close()
++	defer far.Close()
++	l.local = near.LocalAddr().String()
++	l.known.Store(true)
++	// dropSpares has inspected this idle connection. A request took it before
++	// the pending drop gets to commit its decision.
++	if l.node.carries(near) != l {
++		t.Fatal("request not counted")
++	}
++	l.drop()
++	if l.gaveUp.Load() || l.node.lost.Load() != 0 {
++		t.Fatal("retired spare now carrying a request")
++	}
++	l.leaves()
++	l.drop()
++	if !l.gaveUp.Load() || l.node.lost.Load() == 0 || l.node.carries(near) != nil {
++		t.Fatal("retired spare still available")
++	}
++}
++
++func TestTCPLineRetireLateHurry(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		l := newWatchForTest()
++		defer l.closed()
++		var wakes atomic.Int32
++		l.timer = time.AfterFunc(time.Hour, func() { wakes.Add(1) })
++		l.sent()
++		l.doubt = time.Now()
++		// An old probe has completed. Its callback is delayed until the receiver
++		// has observed an ACK and another send has armed a new watch.
++		late := l.hurry
++		l.checkAck(func(syscall.RawConn) (tcpLineState, bool) { return tcpLineState{}, true })
++		l.sent()
++		late()
++		synctest.Wait()
++		if wakes.Load() != 0 {
++			t.Fatal("old probe woke the new watch")
++		}
++		time.Sleep(tcpLineDoubt)
++		synctest.Wait()
++		if wakes.Load() != 1 {
++			t.Fatal("new watch did not fire on schedule")
++		}
++	})
++}
++
++func TestTCPLineRetireCanceledProbe(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		l := newWatchForTest()
++		var called atomic.Int32
++		l.node.dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
++			// The underlying dialer may still report success after cancellation.
++			<-ctx.Done()
++			near, far := net.Pipe()
++			_ = far.Close()
++			return near, nil
++		}
++		l.node.reach(l, func() { called.Add(1) })
++		synctest.Wait()
++		l.closed()
++		synctest.Wait()
++		l.node.mu.Lock()
++		defer l.node.mu.Unlock()
++		p := l.peer
++		if called.Load() != 0 || !p.reached.at.IsZero() || p.stop != nil || len(p.then) != 0 {
++			t.Fatalf("canceled probe published success: callbacks=%d reached=%t", called.Load(), !p.reached.at.IsZero())
++		}
++	})
++}
++
++// A successful check on the replacement is not evidence that the original
++// node is reachable after it resumes. Re-run the pending check there once.
++func TestTCPLineRetireProbeAfterResume(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		l := newWatchForTest()
++		defer l.closed()
++		release := make(chan struct{})
++		l.node.instead = func(context.Context) error { <-release; return nil }
++		var direct, answered atomic.Int32
++		l.node.dial = func(context.Context, string, string) (net.Conn, error) {
++			direct.Add(1)
++			near, far := net.Pipe()
++			_ = far.Close()
++			return near, nil
++		}
++		l.node.reach(l, func() { answered.Add(1) })
++		synctest.Wait()
++		l.node.resume()
++		close(release)
++		synctest.Wait()
++		if direct.Load() != 1 || answered.Load() != 1 {
++			t.Fatalf("stale success: primary=%d callbacks=%d", direct.Load(), answered.Load())
++		}
++	})
++}
++
++// A fresh successful probe must still wake a watch that is waiting for it.
++func TestTCPLineCurrentHurry(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		l := newWatchForTest()
++		defer l.closed()
++		var wakes atomic.Int32
++		l.timer = time.AfterFunc(time.Hour, func() { wakes.Add(1) })
++		l.sent()
++		l.doubt = time.Now()
++		time.Sleep(time.Millisecond)
++		l.peer.took(tcpLineState{clean: true, roundTrip: time.Millisecond})
++		l.hurry()
++		synctest.Wait()
++		if wakes.Load() != 1 {
++			t.Fatal("current probe did not wake its watch")
++		}
++	})
++}
+diff --git a/core/linkflow-singbox/pkg/engine/tcp_lost_connection_test.go b/core/linkflow-singbox/pkg/engine/tcp_lost_connection_test.go
+index 26c934376c20aaddb386aafc4f0ea4818c6498bb..ceeb7362d7d769bafd14fbece15b1639790409a8 100644
+--- a/core/linkflow-singbox/pkg/engine/tcp_lost_connection_test.go
++++ b/core/linkflow-singbox/pkg/engine/tcp_lost_connection_test.go
+@@ -45,6 +45,7 @@ import (
+ // kernel drops their packets on both sides, and neither side hears of it. New connections are not touched.
+ type tcpNode struct {
+ 	*sleepNode
++	tickets  bool
+ 	port     int
+ 	mu       sync.Mutex
+ 	accepted []*net.TCPConn
+@@ -194,7 +195,7 @@ func transportKind(name, kind string, v transportVariant, change func(map[string
+ 			t.Cleanup(func() { t.Logf("node-tls full=%d resumed=%d", full.Load(), resumed.Load()) })
+ 		}
+ 		side.certificate, side.service.other, side.service.deaf = n.certificate, n.service.other, n.service.deaf
+-		return side.accept(v)
++		return side.acceptWithTickets(v, n.tickets)
+ 	}}
+ }
+ 
+diff --git a/core/linkflow-singbox/pkg/minitun/relay.go b/core/linkflow-singbox/pkg/minitun/relay.go
+index 760883a418d0e718749e34155affdd1bcb0ff3b6..9617ffb8572e17b2e5c2850cd5957d5729622217 100644
+--- a/core/linkflow-singbox/pkg/minitun/relay.go
++++ b/core/linkflow-singbox/pkg/minitun/relay.go
+@@ -3,6 +3,7 @@
+ package minitun
+ 
+ import (
++	"bytes"
+ 	"context"
+ 	"errors"
+ 	"io"
+@@ -150,8 +151,9 @@ func waitFor(local net.Conn) waiter.EventMask {
+ // relay carries one connection both ways until both sides have finished, one of them fails or the stack ends.
+ type relay struct {
+ 	local, remote net.Conn
+-	whole         atomic.Bool // the application has got all of the reply, or will
+-	watching      atomic.Bool // only one side has finished
++	reply         *bytes.Reader // owned only by download
++	whole         atomic.Bool   // the application has got all of the reply, or will
++	watching      atomic.Bool   // only one side has finished
+ 	mu            sync.Mutex
+ 	timer         *time.Timer
+ 	due, armed    time.Time
+@@ -266,12 +268,44 @@ func (r *relay) moved() {
+ // errPassing is a side that does not take what the other one sent, whatever its own words are.
+ var errPassing = errors.New("minitun: not passed on")
+ 
++// send passes a reply to the local TCP endpoint. Only the relay's single
++// download worker uses this reader. The relay sets no local write deadline.
++// Other writers (including DNS) continue to use gonet for all writes.
++// The endpoint consumes synchronously but may keep a reference to the last
++// reader, so detach the bytes even on errors before returning to the pool.
++func (r *relay) send(to net.Conn, b []byte) (int, error) {
++	c, ok := to.(*stream)
++	if !ok || c != r.local {
++		return to.Write(b)
++	}
++	if r.reply == nil {
++		r.reply = new(bytes.Reader)
++	}
++	r.reply.Reset(b)
++	n, err := c.ep.Write(r.reply, tcpip.WriteOptions{})
++	r.reply.Reset(nil)
++	if n < 0 || n > int64(len(b)) {
++		return 0, errPassing
++	}
++	if err != nil {
++		if _, blocked := err.(*tcpip.ErrWouldBlock); !blocked {
++			return int(n), errPassing
++		}
++	}
++	if int(n) == len(b) {
++		return len(b), nil
++	}
++	// Keep normal waiter registration, backpressure and abort handling.
++	more, problem := c.TCPConn.Write(b[n:])
++	return int(n) + more, problem
++}
++
+ // pass carries what one read gives. io.EOF is only ever the end of from.
+ func (r *relay) pass(to, from net.Conn, b []byte) (int, error) {
+ 	n, err := from.Read(b)
+ 	if n > 0 {
+ 		r.moved()
+-		if written, werr := to.Write(b[:n]); werr != nil || written != n {
++		if written, werr := r.send(to, b[:n]); werr != nil || written != n {
+ 			return n, errPassing
+ 		}
+ 		r.moved()
+@@ -372,19 +406,17 @@ func (r *relay) downloadWith(small []byte, budget *downloadBudget) error {
+ // carryDatagrams carries a flow until neither side has sent anything for limit,
+ // one side fails or the stack ends. held are the first datagrams, already read.
+ func carryDatagrams(ctx context.Context, local, remote net.Conn, limit time.Duration, held [][]byte) {
+-	end := sync.OnceFunc(func() { local.Close(); remote.Close() })
++	var idle udpIdle
++	idle.start(limit, local, remote)
++	end := idle.stop
+ 	defer end()
+ 	stop := context.AfterFunc(ctx, end)
+ 	defer stop()
+-	// One inactivity deadline for both directions. A datagram read on either side keeps even a one-way stream active.
+-	idle := time.AfterFunc(limit, end)
+-	defer idle.Stop()
+ 	pass := func(to, from net.Conn, b []byte) bool {
+ 		n, err := from.Read(b)
+-		if err != nil {
++		if err != nil || !idle.moved() {
+ 			return false
+ 		}
+-		idle.Reset(limit)
+ 		if n == len(b) {
+ 			return true // the rest of it is lost, and a part goes nowhere
+ 		}
+diff --git a/core/linkflow-singbox/pkg/minitun/reply_writer_test.go b/core/linkflow-singbox/pkg/minitun/reply_writer_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..566213d0e5f33132b15b21fb858df10480c8f532
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/minitun/reply_writer_test.go
+@@ -0,0 +1,224 @@
++//go:build singbox
++
++package minitun
++
++import (
++	"bytes"
++	"context"
++	"io"
++	"net"
++	"reflect"
++	"sync"
++	"testing"
++	"testing/synctest"
++
++	"github.com/sagernet/gvisor/pkg/tcpip"
++	"github.com/sagernet/gvisor/pkg/waiter"
++)
++
++type replyStep struct {
++	accepted int
++	err      tcpip.Error
++}
++
++// A TCP endpoint can copy the whole payload, recheck its send window and
++// enqueue fewer bytes. Only the count it returns can advance the reply.
++type replyEndpoint struct {
++	queuedEndpoint // addresses for gonet errors
++	queue          waiter.Queue
++	steps          []replyStep
++	blocked        bool
++	kept           []tcpip.Payloader
++	got            bytes.Buffer
++}
++
++func (e *replyEndpoint) Write(p tcpip.Payloader, _ tcpip.WriteOptions) (int64, tcpip.Error) {
++	e.kept = append(e.kept, p)
++	if e.aborted {
++		return 0, &tcpip.ErrClosedForSend{}
++	}
++	step := replyStep{accepted: p.Len()}
++	if len(e.steps) > 0 {
++		step, e.steps = e.steps[0], e.steps[1:]
++	} else if e.blocked {
++		return 0, &tcpip.ErrWouldBlock{}
++	}
++	data, _ := io.ReadAll(p)
++	if step.accepted >= 0 && step.accepted <= len(data) {
++		e.got.Write(data[:step.accepted])
++	}
++	return int64(step.accepted), step.err
++}
++
++func (e *replyEndpoint) Abort() {
++	e.aborted = true
++	e.queue.Notify(waiter.EventOut)
++}
++
++func (e *replyEndpoint) checkReleased(t *testing.T) {
++	t.Helper()
++	for i, p := range e.kept {
++		switch held := p.(type) {
++		case *bytes.Reader:
++			// A reader consumed to EOF or reset to data[:0] still pins the page.
++			if !reflect.DeepEqual(held, bytes.NewReader(nil)) {
++				t.Errorf("reader %d still holds a page", i)
++			}
++		case *streamPayload:
++			if held.Payloader != nil {
++				t.Errorf("gonet retry %d retained its payload", i)
++			}
++		default:
++			t.Errorf("unexpected retained payload %T", p)
++		}
++	}
++}
++
++func TestReplyWriterCounts(t *testing.T) {
++	const size = 128<<10 + 17
++	_, data := readRecords(size)
++	block := &tcpip.ErrWouldBlock{}
++	reset := &tcpip.ErrConnectionReset{}
++	for _, tc := range []struct {
++		name        string
++		steps       []replyStep
++		want, calls int
++		fail        bool
++	}{
++		{"full", nil, size, 1, false},
++		{"short_then_short", []replyStep{{17, nil}, {13, nil}}, size, 3, false},
++		{"blocked_then_short", []replyStep{{0, block}, {23, nil}}, size, 3, false},
++		{"partial_block", []replyStep{{41, block}}, size, 2, false},
++		{"failed", []replyStep{{0, reset}}, 0, 1, true},
++		{"partial_failure", []replyStep{{8, reset}}, 8, 1, true},
++		{"failure_after_all", []replyStep{{size, reset}}, size, 1, true},
++		{"retry_failed", []replyStep{{7, nil}, {31, reset}}, 38, 2, true},
++		{"negative", []replyStep{{-1, nil}}, 0, 1, true},
++		{"oversized", []replyStep{{size + 1, nil}}, 0, 1, true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			e := &replyEndpoint{steps: tc.steps}
++			r := &relay{local: newStream(&e.queue, e)}
++			n, err := r.send(r.local, data)
++			if n != tc.want || (err != nil) != tc.fail || !bytes.Equal(data[:tc.want], e.got.Bytes()) || len(e.kept) != tc.calls {
++				t.Fatalf("n=%d err=%v delivered=%d writes=%d", n, err, e.got.Len(), len(e.kept))
++			}
++			if r.reply == nil || e.kept[0] != r.reply {
++				t.Fatal("local write bypassed the fast path")
++			}
++			e.checkReleased(t)
++		})
++	}
++}
++
++type truncatedReply struct{ *recordsIn }
++
++func (c truncatedReply) Read(p []byte) (int, error) {
++	n, _ := c.recordsIn.Read(p)
++	return n, io.ErrUnexpectedEOF
++}
++
++func TestReplyWriterTruncated(t *testing.T) {
++	// A truncated record must still deliver the available bytes. The error
++	// prevents relay.run from treating a partial response as a clean FIN.
++	e := new(replyEndpoint)
++	in, data := readRecords(53)
++	r := &relay{local: newStream(&e.queue, e)}
++	n, err := r.pass(r.local, truncatedReply{in}, make([]byte, quietBuffer))
++	if n != len(data) || err != io.ErrUnexpectedEOF || !bytes.Equal(e.got.Bytes(), data) {
++		t.Fatalf("read=%d delivered=%d err=%v", n, e.got.Len(), err)
++	}
++	e.checkReleased(t)
++}
++
++func TestReplyWriterBackpressure(t *testing.T) {
++	for _, cancelled := range []bool{false, true} {
++		synctest.Test(t, func(t *testing.T) {
++			e := &replyEndpoint{steps: []replyStep{{11, nil}}, blocked: true}
++			remote, peer := net.Pipe()
++			defer peer.Close()
++			r := newRelay(newStream(&e.queue, e), remote)
++			defer r.end()
++			ctx, cancel := context.WithCancel(t.Context())
++			defer cancel()
++			stop := context.AfterFunc(ctx, r.end)
++			defer stop()
++			in, data := readRecords(quietBuffer)
++			done := make(chan error, 1)
++			go func() {
++				n, err := r.pass(r.local, in, make([]byte, len(data)))
++				if n != len(data) {
++					t.Errorf("lost input count: %d", n)
++				}
++				done <- err
++			}()
++			synctest.Wait()
++			if e.queue.Events()&waiter.WritableEvents == 0 || len(done) != 0 || !bytes.Equal(e.got.Bytes(), data[:11]) {
++				t.Fatal("missing write waiter or premature completion")
++			}
++			e.checkReleased(t)
++			want := io.EOF // last read included both data and EOF
++			if cancelled {
++				want = errPassing
++				cancel()
++			} else {
++				e.blocked = false
++				e.queue.Notify(waiter.EventOut)
++			}
++			synctest.Wait()
++			if len(done) != 1 {
++				t.Fatal("write did not finish")
++			}
++			if err := <-done; err != want {
++				t.Errorf("pass returned %v, want %v", err, want)
++			}
++			if cancelled {
++				data = data[:11]
++			}
++			if e.aborted != cancelled || !bytes.Equal(e.got.Bytes(), data) || e.queue.Events()&waiter.WritableEvents != 0 {
++				t.Fatalf("aborted=%v delivered=%d waiters=%x", e.aborted, e.got.Len(), e.queue.Events())
++			}
++			e.checkReleased(t)
++		})
++	}
++}
++
++func TestReplyWriterIndependentPages(t *testing.T) {
++	var budget downloadBudget
++	var wg sync.WaitGroup
++	for id := range downloadSlots + 3 {
++		wg.Go(func() {
++			e := new(replyEndpoint)
++			in, want := readRecords(quietBuffer, downloadSize, 2*downloadSize+7)
++			for i := range want {
++				want[i] ^= byte(id)
++			}
++			r := &relay{local: newStream(&e.queue, e), remote: in}
++			if err := r.downloadWith(make([]byte, quietBuffer), &budget); err != io.EOF || !bytes.Equal(e.got.Bytes(), want) {
++				t.Errorf("flow %d delivered %d bytes, err=%v", id, e.got.Len(), err)
++			}
++			for _, p := range e.kept {
++				if p != r.reply {
++					t.Errorf("flow %d failed to reuse its reader", id)
++				}
++			}
++			e.checkReleased(t)
++		})
++	}
++	wg.Wait()
++	if budget.active.Load() != 0 {
++		t.Error("bulk page not returned")
++	}
++}
++
++func TestReplyWriterOnlyOwnStream(t *testing.T) {
++	local, other := new(replyEndpoint), new(replyEndpoint)
++	r := &relay{local: newStream(&local.queue, local)}
++	to := newStream(&other.queue, other)
++	in, data := readRecords(51)
++	n, err := r.pass(to, in, make([]byte, len(data)))
++	if err != io.EOF || n != len(data) || r.reply != nil || !bytes.Equal(other.got.Bytes(), data) || len(local.kept) != 0 {
++		t.Fatalf("other stream: n=%d err=%v delivered=%d", n, err, other.got.Len())
++	}
++	other.checkReleased(t)
++}
+diff --git a/core/linkflow-singbox/pkg/minitun/udp_idle.go b/core/linkflow-singbox/pkg/minitun/udp_idle.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..bdbc9077451ce9c7561e1e769e93e963e1971dc1
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/minitun/udp_idle.go
+@@ -0,0 +1,84 @@
++//go:build singbox
++
++package minitun
++
++import (
++	"net"
++	"sync"
++	"time"
++)
++
++// One monotonic clock and one timer for both directions. The deadline
++// changes on every read. During bursts the timer may fire slightly early;
++// it must check the latest deadline before closing either endpoint.
++type udpIdle struct {
++	mu                sync.Mutex
++	timer             *time.Timer
++	since             time.Time
++	limit, due, armed time.Duration
++	local, remote     net.Conn
++	once              sync.Once
++	warm              uint8
++}
++
++func (u *udpIdle) start(limit time.Duration, local, remote net.Conn) {
++	u.mu.Lock()
++	defer u.mu.Unlock()
++	u.since, u.limit, u.due, u.armed = time.Now(), limit, limit, limit
++	u.local, u.remote = local, remote
++	u.timer = time.AfterFunc(limit, u.expire)
++}
++
++func (u *udpIdle) stop() {
++	u.once.Do(func() {
++		u.mu.Lock()
++		u.timer.Stop()
++		u.timer = nil
++		u.mu.Unlock()
++		u.local.Close()
++		u.remote.Close()
++	})
++}
++
++func (u *udpIdle) moved() bool {
++	u.mu.Lock()
++	defer u.mu.Unlock()
++	if u.timer == nil {
++		return false
++	}
++	now := time.Since(u.since)
++	if now >= u.due {
++		return false
++	}
++	u.due = now + u.limit
++	// Keep a short request/reply on one expiry wake. After that move
++	// the runtime timer at most once per second of continuous traffic.
++	if u.warm < 2 || u.due-u.armed >= time.Second {
++		if u.warm < 2 {
++			u.warm++
++		}
++		u.armed = u.due
++		u.timer.Reset(u.limit)
++	}
++	return true
++}
++
++func (u *udpIdle) expire() {
++	u.mu.Lock()
++	if u.timer == nil {
++		u.mu.Unlock()
++		return
++	}
++	if left := u.due - time.Since(u.since); left > 0 {
++		// Reset does not revoke a callback that has already been queued.
++		// Another callback or moved may have armed the current deadline.
++		if u.armed < u.due {
++			u.armed = u.due
++			u.timer.Reset(left)
++		}
++		u.mu.Unlock()
++		return
++	}
++	u.mu.Unlock()
++	u.stop()
++}
+diff --git a/core/linkflow-singbox/pkg/minitun/udp_idle_bench_test.go b/core/linkflow-singbox/pkg/minitun/udp_idle_bench_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..cefef844f4c9150264410a13daf0639672c9c4bc
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/minitun/udp_idle_bench_test.go
+@@ -0,0 +1,53 @@
++//go:build singbox
++
++package minitun
++
++import (
++	"context"
++	"io"
++	"net"
++	"strconv"
++	"testing"
++)
++
++// No sockets or timers on the mock endpoints. Include relay setup,
++// one successful transfer per packet and final shutdown.
++type udpIdleBenchConn struct {
++	net.Conn
++	remaining int
++	done      chan struct{}
++}
++
++func (c *udpIdleBenchConn) Read(b []byte) (int, error) {
++	if c.done != nil {
++		<-c.done
++		return 0, io.EOF
++	}
++	if c.remaining == 0 {
++		return 0, io.EOF
++	}
++	c.remaining--
++	return 1200, nil
++}
++
++func (c *udpIdleBenchConn) Write(b []byte) (int, error) { return len(b), nil }
++
++func (c *udpIdleBenchConn) Close() error {
++	if c.done != nil {
++		close(c.done)
++	}
++	return nil
++}
++
++func BenchmarkDatagramIdleWork(b *testing.B) {
++	for _, packets := range []int{2, 256, 4096} {
++		b.Run(strconv.Itoa(packets), func(b *testing.B) {
++			b.ReportAllocs()
++			for b.Loop() {
++				local := &udpIdleBenchConn{remaining: packets}
++				remote := &udpIdleBenchConn{done: make(chan struct{})}
++				carryDatagrams(context.Background(), local, remote, quicIdle, nil)
++			}
++		})
++	}
++}
+diff --git a/core/linkflow-singbox/pkg/minitun/udp_idle_test.go b/core/linkflow-singbox/pkg/minitun/udp_idle_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..e00e0516785b27b6e384ebb0f3ffed9ec66a861f
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/minitun/udp_idle_test.go
+@@ -0,0 +1,147 @@
++//go:build singbox
++
++package minitun
++
++import (
++	"context"
++	"io"
++	"net"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"testing/synctest"
++	"time"
++)
++
++type udpIdlePeer struct {
++	net.Conn
++	closed atomic.Int32
++}
++
++func (p *udpIdlePeer) Close() error { p.closed.Add(1); return nil }
++
++// Replay an early callback after progress and again after closure. A
++// burst's last nanosecond must count even when the timer has not moved.
++func TestUDPIdleLastRead(t *testing.T) {
++	for _, limit := range []time.Duration{quicIdle, datagramIdle} {
++		t.Run(limit.String(), func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				var a, b udpIdlePeer
++				var u udpIdle
++				u.start(limit, &a, &b)
++				defer u.stop()
++				for range 2 {
++					time.Sleep(10 * time.Millisecond)
++					if !u.moved() || !u.onDeadline() {
++						t.Fatal("short flow not armed at its exact deadline")
++					}
++				}
++				armed := u.armedDeadline()
++				for range 500 {
++					time.Sleep(time.Millisecond)
++					if !u.moved() || armed != u.armedDeadline() {
++						t.Fatal("reset per packet")
++					}
++				}
++				time.Sleep(500 * time.Millisecond)
++				if !u.moved() || !u.onDeadline() {
++					t.Fatal("timer not updated on sustained traffic")
++				}
++				u.expire() // queued callback after Reset
++				time.Sleep(250 * time.Millisecond)
++				if !u.moved() || u.onDeadline() {
++					t.Fatal("tail read lost")
++				}
++				time.Sleep(limit - time.Nanosecond)
++				synctest.Wait()
++				if a.closed.Load() != 0 || b.closed.Load() != 0 || !u.onDeadline() {
++					t.Fatal("early expiry or failed re-arm")
++				}
++				time.Sleep(time.Nanosecond)
++				synctest.Wait()
++				u.expire()
++				if u.moved() || u.timer != nil || a.closed.Load() != 1 || b.closed.Load() != 1 {
++					t.Fatal("missed expiry or revived flow")
++				}
++			})
++		})
++	}
++}
++
++func TestUDPIdleDelayedCallback(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		var a, b udpIdlePeer
++		var u udpIdle
++		u.start(quicIdle, &a, &b)
++		defer u.stop()
++		u.timer.Stop() // hold the expiry until a late read tries to re-arm
++		time.Sleep(quicIdle)
++		if u.moved() {
++			t.Fatal("revived an expired flow")
++		}
++		u.expire()
++		if a.closed.Load() != 1 || b.closed.Load() != 1 {
++			t.Fatal("delayed expiry did not close")
++		}
++	})
++}
++
++func TestUDPIdleCancelDuringBurst(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		local, client := net.Pipe()
++		remote, node := net.Pipe()
++		defer client.Close()
++		defer node.Close()
++		ctx, cancel := context.WithCancel(t.Context())
++		defer cancel()
++		over := make(chan struct{})
++		go func() { defer close(over); carryDatagrams(ctx, local, remote, quicIdle, nil) }()
++		for i := range 6 {
++			time.Sleep(10 * time.Millisecond)
++			from, to := client, node
++			if i%2 != 0 {
++				from, to = to, from
++			}
++			go from.Write([]byte{byte(i)})
++			var data [1]byte
++			if _, err := io.ReadFull(to, data[:]); err != nil || data[0] != byte(i) {
++				t.Fatal("lost burst", i, err)
++			}
++		}
++		cancel()
++		synctest.Wait()
++		select {
++		case <-over:
++		default:
++			t.Fatal("cancel waited for the idle deadline")
++		}
++	})
++}
++
++func TestUDPIdleCloseRace(t *testing.T) {
++	var a, b udpIdlePeer
++	var u udpIdle
++	u.start(datagramIdle, &a, &b)
++	var wg sync.WaitGroup
++	for range 32 {
++		wg.Go(func() { u.moved() })
++		wg.Go(u.expire)
++		wg.Go(u.stop)
++	}
++	wg.Wait()
++	if u.timer != nil || u.moved() || a.closed.Load() != 1 || b.closed.Load() != 1 {
++		t.Fatal("closure raced with progress")
++	}
++}
++
++func (u *udpIdle) onDeadline() bool {
++	u.mu.Lock()
++	defer u.mu.Unlock()
++	return u.due == u.armed
++}
++
++func (u *udpIdle) armedDeadline() time.Duration {
++	u.mu.Lock()
++	defer u.mu.Unlock()
++	return u.armed
++}
+diff --git a/core/mini-box/dns.go b/core/mini-box/dns.go
+index c991846f9c0863b48acfb55e5fc917039ecc10af..1b0172662183b9395287a821acf988a5536c2c3c 100644
+--- a/core/mini-box/dns.go
++++ b/core/mini-box/dns.go
+@@ -292,34 +292,56 @@ func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map
+ 	if !keep {
+ 		return nil
+ 	}
+-	collectAnswerAddrs(reply, records)
++	ip, ttl := unpackAnswerAddrs(reply, records)
++	if ip.IsValid() {
++		if e.ipv4Only && ip.Is6() {
++			return extra
++		}
++		var mandatory bool
++		extra, mandatory = e.classifyAnswer(ip, ttl, exit, extra)
++		if mandatory {
++			records[ip] = ttl
++		}
++		return extra
++	}
+ 	if e.ipv4Only {
+-		maps.DeleteFunc(records, func(ip netip.Addr, _ uint32) bool { return ip.Is6() }) // no request can go there
++		maps.DeleteFunc(records, func(ip netip.Addr, _ uint32) bool { return ip.Is6() })
+ 	}
+-	// A public address can otherwise fall through to either direct or
+-	// the primary proxy. Only a secondary needs a slot in the latter
+-	// case. Track primary-only answers separately for collision detection.
+ 	if e.filterAddresses {
+-		for ip := range records {
+-			if !ip.IsPrivate() && ip.IsGlobalUnicast() {
+-				route, fallback := e.table.DecideRoute("", ip, "tcp", 443)
+-				if route.Action == policy.Direct {
+-					continue
+-				}
+-				collision := e.namedExits && fallback && route.Action == policy.Proxy
+-				if collision && exit != "" {
+-					continue
+-				}
+-				if collision || e.guardOuter {
+-					extra = append(extra, extraAddress{primaryAnswer{ip, records[ip]}, collision})
+-				}
++		for ip, ttl := range records {
++			var mandatory bool
++			extra, mandatory = e.classifyAnswer(ip, ttl, exit, extra)
++			if !mandatory {
++				delete(records, ip)
+ 			}
+-			delete(records, ip)
+ 		}
+ 	}
+ 	return extra
+ }
+ 
++// A public address can fall through to direct or the primary proxy.
++// Only a secondary needs a mandatory slot in the latter case.
++func (e *Engine) classifyAnswer(ip netip.Addr, ttl uint32, exit string, extra []extraAddress) ([]extraAddress, bool) {
++	if !e.filterAddresses {
++		return extra, true
++	}
++	if ip.IsPrivate() || !ip.IsGlobalUnicast() {
++		return extra, false
++	}
++	collision := false
++	if !e.outerOnly {
++		route, fallback := e.table.DecideRoute("", ip, "tcp", 443)
++		collision = e.namedExits && fallback && route.Action == policy.Proxy
++		if route.Action == policy.Direct || collision && exit != "" {
++			return extra, true
++		}
++	}
++	if collision || e.guardOuter {
++		extra = append(extra, extraAddress{primaryAnswer{ip, ttl}, collision})
++	}
++	return extra, false
++}
++
+ // Caller holds the engine lock and, if there are addresses, the routes lock.
+ // Zero generation keeps the single-exit case free of per-exit allocations.
+ func (e *Engine) bindAnswersLocked(records map[netip.Addr]uint32, extra []extraAddress, exit string, answered, now time.Time) bool {
+diff --git a/core/mini-box/engine.go b/core/mini-box/engine.go
+index d894c681298868855a3e5d4ff6e0cb726a24bfd1..e2937ae2eec720d03d5b74f1708b704df3c7015f 100644
+--- a/core/mini-box/engine.go
++++ b/core/mini-box/engine.go
+@@ -119,6 +119,7 @@ type Engine struct {
+ 	routes                *addrRoutes
+ 	sites                 *directdns.Sites // on no list, and domestic
+ 	trackDNS              bool
++	outerOnly             bool // no public IP can go direct or select a secondary exit
+ 	guardOuter            bool // a listed name can route an ECH flow directly
+ 	namedExits            bool
+ 	observe               func(Decision)
+@@ -212,7 +213,7 @@ func Open(c Config, out Outbounds) (*Engine, error) {
+ 		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, networkDNS: c.NetworkDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
+ 		dnsEpoch: 1, dnsIdle: dnsShareIdle,
+ 		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC,
+-		trackDNS: guardOuter || trackIP, guardOuter: guardOuter, namedExits: len(exits) > 0,
++		trackDNS: guardOuter || trackIP, guardOuter: guardOuter, outerOnly: guardOuter && !trackIP, namedExits: len(exits) > 0,
+ 		filterAddresses: transportIndependent || !trackIP, homeDomains: homeDomains, homeCandidates: slices.Clone(c.HomeCandidates),
+ 		requeryDomestic: transportIndependent && c.RequeryDomesticAnswers && c.DirectDNS.IsValid() && c.ProxyDNS.IsValid(), homeSubnet: c.HomeSubnet}, nil
+ }
+diff --git a/core/mini-box/route.go b/core/mini-box/route.go
+index be0c7fe536ad52882d9aaad90a46a496ea779c15..c6c3ae8dffdfc724aead6a316bba8109bc11bbf4 100644
+--- a/core/mini-box/route.go
++++ b/core/mini-box/route.go
+@@ -468,18 +468,18 @@ func (r *addrRoutes) proxied(a netip.Addr, now time.Time) bool {
+ 	return kept
+ }
+ 
+-// collectAnswerAddrs stores one lifetime per distinct address of the IN A, AAAA, HTTPS and SVCB records.
+-// The caller owns the small scratch map so typical answers need no heap allocation.
+-func collectAnswerAddrs(m []byte, addrs map[netip.Addr]uint32) {
++// Return a sole A/AAAA record by value. For all other replies use the map
++// to merge addresses and lifetimes, including service hints and aliases.
++func unpackAnswerAddrs(m []byte, addrs map[netip.Addr]uint32) (netip.Addr, uint32) {
+ 	if len(m) < 12 || m[2]&0x80 == 0 || m[3]&0x0f != 0 {
+-		return
++		return netip.Addr{}, 0
+ 	}
+ 	questions := int(m[4])<<8 | int(m[5])
+ 	answers := int(m[6])<<8 | int(m[7])
+ 	off := 12
+ 	for range questions {
+ 		if off = skipName(m, off); off < 0 || off+4 > len(m) {
+-			return
++			return netip.Addr{}, 0
+ 		}
+ 		off += 4
+ 	}
+@@ -499,15 +499,19 @@ func collectAnswerAddrs(m []byte, addrs map[netip.Addr]uint32) {
+ 		if class == 1 && (typ == 1 && size == 4 || typ == 28 && size == 16) {
+ 			a, _ := netip.AddrFromSlice(m[off : off+size])
+ 			a = a.Unmap()
++			if answers == 1 {
++				return a, life
++			}
+ 			addrs[a] = max(life, addrs[a])
+ 		} else if class == 1 && (typ == 64 || typ == 65) {
+ 			collectServiceAddrs(m[off:off+size], life, addrs)
+ 		}
+ 		off += size
+ 	}
++	return netip.Addr{}, 0
+ }
+ 
+-// collectServiceAddrs is collectAnswerAddrs for the data of one HTTPS or SVCB record: a client may connect to the
++// collectServiceAddrs is unpackAnswerAddrs for the data of one HTTPS or SVCB record: a client may connect to the
+ // addresses in its ipv4hint and ipv6hint before it has the address records (RFC 9460, 7.3).
+ func collectServiceAddrs(r []byte, life uint32, addrs map[netip.Addr]uint32) {
+ 	off := skipName(r, 2) // behind the priority
+diff --git a/core/mini-box/route_internal_test.go b/core/mini-box/route_internal_test.go
+index 26451728c7b6c8ff85eae687568c8747fc238e0e..3e5320a51c76ddb04e0f9c05c012b4d6a83d8ced 100644
+--- a/core/mini-box/route_internal_test.go
++++ b/core/mini-box/route_internal_test.go
+@@ -23,6 +23,14 @@ func routeRecord(typ uint16, ttl uint32, data []byte) []byte {
+ 	return append(r, data...)
+ }
+ 
++// collectAnswerAddrs stores one lifetime per distinct address of the IN A, AAAA, HTTPS and SVCB records.
++// The caller owns the small scratch map so typical answers need no heap allocation.
++func collectAnswerAddrs(m []byte, addrs map[netip.Addr]uint32) {
++	if ip, ttl := unpackAnswerAddrs(m, addrs); ip.IsValid() {
++		addrs[ip] = max(ttl, addrs[ip])
++	}
++}
++
+ func answerAddrs(reply []byte) map[netip.Addr]uint32 {
+ 	addrs := make(map[netip.Addr]uint32)
+ 	collectAnswerAddrs(reply, addrs)
+diff --git a/core/mini-box/route_outer.go b/core/mini-box/route_outer.go
+index d0e403599b4866d4fd3daf50ac63b28247e0d4b8..69efb835d7c6154ccf74aefdd2ddd1b1e57f553a 100644
+--- a/core/mini-box/route_outer.go
++++ b/core/mini-box/route_outer.go
+@@ -55,7 +55,9 @@ func (h *outerHistory) keep(ip netip.Addr, end, now time.Time) {
+ 	h.expire(at)
+ 	h.latest = max(h.latest, expiry)
+ 	if old, ok := h.until[ip]; ok {
+-		h.until[ip] = max(old, expiry)
++		if old < expiry {
++			h.until[ip] = expiry
++		}
+ 		return
+ 	}
+ 	if len(h.until) >= maxOuterAddrs {
+diff --git a/core/mini-box/route_outer_bench_test.go b/core/mini-box/route_outer_bench_test.go
+index da72fb8c1a8ef2f879cd2dadd05d9ddb2528eca3..5b272738a500fb6eae89b03f4bc3f259a351457c 100644
+--- a/core/mini-box/route_outer_bench_test.go
++++ b/core/mini-box/route_outer_bench_test.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"net/netip"
+ 	"testing"
++	"time"
+ 
+ 	"linkflow.local/mini-box/policy"
+ )
+@@ -60,3 +61,40 @@ func BenchmarkOuterGuard(b *testing.B) {
+ 		})
+ 	}
+ }
++
++func BenchmarkOuterSettlement(b *testing.B) {
++	cfg := outerConfig()
++	cfg.Rules = append(cfg.Rules, policy.Rule{Action: policy.Direct, CIDRs: []string{"203.0.113.0/24"}})
++	a := routeRecord(1, 600, []byte{192, 0, 2, 1})
++	d := routeRecord(1, 600, []byte{203, 0, 113, 9})
++	for _, tc := range []struct {
++		name   string
++		reply  []byte
++		cached bool
++	}{
++		{"cached", routeReply(0, a), true},
++		{"mandatory", routeReply(0, d), false},
++		{"mixed", routeReply(0, a, d, routeRecord(1, 600, []byte{192, 0, 2, 2}), routeRecord(1, 600, []byte{203, 0, 113, 10})), false},
++	} {
++		b.Run(tc.name, func(b *testing.B) {
++			e, err := Open(cfg, Outbounds{})
++			if err != nil {
++				b.Fatal(err)
++			}
++			defer e.Close()
++			query := testQuery()
++			start := time.Now()
++			hit := cachedAnswer{reply: tc.reply, stored: start, expires: start.Add(time.Minute), keep: true}
++			b.ReportAllocs()
++			for b.Loop() {
++				if tc.cached {
++					if _, live, err := e.settleCached(context.Background(), query, hit, 1, time.Now); !live || err != nil {
++						b.Fatal(live, err)
++					}
++				} else if _, err := e.settleExit(context.Background(), tc.reply, nil, 1, true, ""); err != nil {
++					b.Fatal(err)
++				}
++			}
++		})
++	}
++}
+diff --git a/core/mini-box/route_outer_history_test.go b/core/mini-box/route_outer_history_test.go
+index 59833facdf9a22570c93c51e6dab638e07e42cde..c7ea40b4095888e2012e67d24105a51112933444 100644
+--- a/core/mini-box/route_outer_history_test.go
++++ b/core/mini-box/route_outer_history_test.go
+@@ -184,3 +184,43 @@ func TestOuterGuardIPPrecedence(t *testing.T) {
+ 		}
+ 	}
+ }
++
++// A single A or AAAA and two identical records take different decoding
++// paths. Both must protect the same addresses until exactly the same time.
++func TestOuterGuardSingleAndRepeated(t *testing.T) {
++	for _, tc := range []struct {
++		ip                      string
++		only4, mandatory, outer bool
++	}{
++		{"192.0.2.80", false, false, true},
++		{"2001:db8::1", false, false, true},
++		{"2001:db8::1", true, false, false},
++		{"::ffff:192.0.2.80", true, false, true},
++		{"203.0.113.9", false, true, true},
++		{"10.0.0.1", false, false, false},
++	} {
++		ip := netip.MustParseAddr(tc.ip)
++		kind := uint16(1)
++		if ip.Is6() {
++			kind = 28
++		}
++		record := routeRecord(kind, 990, ip.AsSlice())
++		for _, reply := range [][]byte{routeReply(0, record), routeReply(0, record, routeRecord(kind, 60, ip.AsSlice()))} {
++			cfg := outerConfig()
++			cfg.IPv4Only = tc.only4
++			cfg.Rules = append(cfg.Rules, policy.Rule{Action: policy.Direct, CIDRs: []string{"203.0.113.0/24"}})
++			e := newTest(t, cfg, Outbounds{})
++			start := time.Unix(1800000000, 0)
++			hit := cachedAnswer{reply: reply, stored: start, expires: start.Add(time.Minute), keep: true}
++			if _, ok, err := e.settleCached(context.Background(), testQuery(), hit, 1, func() time.Time { return start.Add(10 * time.Second) }); !ok || err != nil {
++				t.Fatal(ok, err)
++			}
++			end := start.Add(990 * time.Second)
++			a := ip.Unmap()
++			if e.routes.proxied(a, end.Add(-1)) != tc.mandatory ||
++				e.routes.outerProxied(a, end.Add(-1)) != tc.outer || e.routes.outerProxied(a, end) {
++				t.Errorf("addr=%s only4=%v records=%d: wrong guard or expiry", ip, tc.only4, reply[7])
++			}
++		}
++	}
++}
+diff --git a/tests/stage2/background_keep.test.mjs b/tests/stage2/background_keep.test.mjs
+index aed40451b4e6e964939ed0c81f30875684c4a3bd..f0ab8c30548ee137ce0309c9e2a76965d3935c3c 100644
+--- a/tests/stage2/background_keep.test.mjs
++++ b/tests/stage2/background_keep.test.mjs
+@@ -47,9 +47,10 @@ async function withNode({ core = 'sing-box', grants = ['computing', 'transfer'],
+   page.refreshProfilesView();
+   assert.ok(store.selectProfile(page.allSavedNodes[0].profileId));
+   page.refreshProfilesView();
+-  if (core === 'mini-box') {
+-    page.chooseNetworkCore(true);
+-  }
++  // A fresh install is automatic. Exercise the requested engine explicitly.
++  page.chooseNetworkCore(core === 'mini-box');
++  assert.equal(page.coreSelectionHint, '');
++  assert.equal(page.settingsSnap.automaticCore, false);
+   if (quiet) {
+     await quietSwitch(true);
+   }
+diff --git a/tests/stage2/locked_failover.test.mjs b/tests/stage2/locked_failover.test.mjs
+index 1066dc7a66c4e3fe7204e5df65a293cb88547ac3..b2b9c326bf9e671c7b2a6d27c7d44aff8c346ca1 100644
+--- a/tests/stage2/locked_failover.test.mjs
++++ b/tests/stage2/locked_failover.test.mjs
+@@ -39,10 +39,10 @@ class User {
+     assert.ok(store.selectProfile(user.ids['一号']));
+     user.page.refreshProfilesView();
+     user.core = core;
+-    if (core === 'mini-box') {
+-      user.page.chooseNetworkCore(true);
+-      assert.equal(user.page.coreSelectionHint, '');
+-    }
++    // A fresh install is automatic. Exercise the requested engine explicitly.
++    user.page.chooseNetworkCore(core === 'mini-box');
++    assert.equal(user.page.coreSelectionHint, '');
++    assert.equal(user.page.settingsSnap.automaticCore, false);
+     backups.forEach((n) => user.addBackup(n));
+     if (enabled && backups.length > 0) {
+       user.turn(true);
+diff --git a/tests/stage2/mini_fresh_install.test.mjs b/tests/stage2/mini_fresh_install.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..cb259cffb25b9f94b3f75571e0ec596250f27590
+--- /dev/null
++++ b/tests/stage2/mini_fresh_install.test.mjs
+@@ -0,0 +1,241 @@
++// Exercise the consented client page, its stores, and the controller together.
++// The OS kits and vault are simulated. No VPN connection or device is needed.
++import { test, before, after, afterEach } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { loadApp, Core, Phone } from './whole_app.mjs';
++
++const ROOT = process.env.LINKFLOW_ROOT ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
++let app, phone, dir, settings;
++before(async () => { app = await loadApp(ROOT); });
++after(() => app?.unload());
++afterEach(() => {
++  const unknown = [...(phone?.unknown ?? [])];
++  phone?.discard();
++  phone = null;
++  assert.deepEqual(unknown, [], 'unexpected calls to the OS');
++});
++
++function start() {
++  phone = new Phone();
++  dir = path.join(phone.context.filesDir, 'linkflow_client');
++  settings = path.join(dir, app.code.ui.SETTINGS_STORAGE_KEY);
++}
++
++const AUTO = [false, true];
++const SING = [false, false];
++const MINI = [true, false];
++
++function check(page, expected) {
++  for (const state of [page.settingsSnap, page.settingsStore.getSnapshot()]) {
++    assert.deepEqual([state.useMiniBox, state.automaticCore], expected, 'page and settings store');
++  }
++  assert.deepEqual([page.controller.miniBoxChoice, page.controller.automaticCore], expected, 'controller');
++}
++
++async function reopen() {
++  phone.kill('ui');
++  return phone.open();
++}
++
++function addNode(store) {
++  const text = 'trojan://synthetic-password@192.0.2.1:443?sni=node1.example#node-1';
++  const source = 'offline_body';
++  assert.ok(store.commitCandidates(store.previewImport(text, source).candidates, source).ok);
++}
++
++// Fault injection is scoped to the file under test. Ensure the requested
++// failure was actually exercised so a backend API change cannot hide a bug.
++function deny(method, target, argIndex = 0) {
++  const io = phone.kits.ui.fileIo;
++  const original = io[method];
++  let hits = 0;
++  io[method] = (...args) => {
++    if (args[argIndex] === target) {
++      hits++;
++      throw Object.assign(new Error('denied'), { code: 'EACCES' });
++    }
++    return original(...args);
++  };
++  return () => {
++    io[method] = original;
++    assert.ok(hits > 0, 'expected the failure of ' + method);
++  };
++}
++
++test('a read-only settings consumer on a clean install leaves automatic selection to the page', async () => {
++  start();
++  const { SandboxFileStorageBackend, AppSettingsStore } = app.code.ui;
++  const backend = new SandboxFileStorageBackend(phone.context.filesDir);
++  const reader = new AppSettingsStore(backend);
++  assert.equal(reader.getSnapshot().automaticCore, false);
++  assert.deepEqual(fs.readdirSync(dir), []);
++  check(await phone.open(), AUTO);
++  const saved = JSON.parse(fs.readFileSync(settings, 'utf8'));
++  assert.equal(saved.automaticCore, true);
++  assert.equal(saved.useMiniBox, false);
++  check(await reopen(), AUTO);
++});
++
++for (const [label, fields, expected] of [
++  ['legacy settings without a core', {}, SING],
++  ['explicit sing-box', { useMiniBox: false }, SING],
++  ['explicit mini-box', { useMiniBox: true }, MINI],
++  ['conflicting flags prefer explicit mini-box', { useMiniBox: true, automaticCore: true }, MINI]
++]) {
++  test('upgrade preserves ' + label, async () => {
++    start();
++    fs.mkdirSync(dir);
++    fs.writeFileSync(settings, JSON.stringify({ schemaVersion: 2, mtu: 1332, ...fields }));
++    const page = await phone.open();
++    check(page, expected);
++    assert.equal(page.settingsSnap.mtu, 1332);
++    check(await reopen(), expected);
++  });
++}
++
++test('a saved node alone distinguishes an upgrade even without settings', async () => {
++  start();
++  const ui = app.code.ui;
++  const store = new ui.ProfileStore(new ui.SandboxFileStorageBackend(phone.context.filesDir),
++    new ui.SecureCredentialVault(new ui.HarmonyAssetVaultBackend()));
++  addNode(store);
++  assert.deepEqual(fs.readdirSync(dir), [ui.PROFILES_STORAGE_KEY]);
++  const page = await phone.open();
++  assert.equal(page.allSavedNodes.length, 1);
++  check(page, SING);
++  check(await reopen(), SING);
++});
++
++test('a failed directory listing cannot enable automatic selection', async () => {
++  start();
++  const release = deny('listFileSync', dir);
++  check(await phone.open(), SING);
++  release();
++  assert.equal(fs.existsSync(settings), false);
++});
++
++test('unreadable existing settings are not overwritten and recover on the next open', async () => {
++  start();
++  fs.mkdirSync(dir);
++  const saved = JSON.stringify({ schemaVersion: 2, useMiniBox: true });
++  fs.writeFileSync(settings, saved);
++  const release = deny('readTextSync', settings);
++  check(await phone.open(), SING);
++  release();
++  assert.equal(fs.readFileSync(settings, 'utf8'), saved);
++  check(await reopen(), MINI);
++});
++
++test('a truncated settings file is not a clean install', async () => {
++  start();
++  fs.mkdirSync(dir);
++  fs.writeFileSync(settings, '{"schemaVersion":');
++  check(await phone.open(), SING);
++  assert.equal(fs.readFileSync(settings, 'utf8'), '{"schemaVersion":');
++});
++
++test('a failed initial save keeps the conservative choice in memory', async () => {
++  start();
++  const release = deny('renameSync', settings, 1);
++  check(await phone.open(), SING);
++  release();
++  assert.equal(fs.existsSync(settings), false);
++});
++
++test('manual selection, failed writes and returning to automatic survive cold starts', async () => {
++  start();
++  let page = await phone.open();
++  check(page, AUTO);
++  addNode(page.profileStore);
++  page.refreshProfilesView();
++  assert.ok(page.profileStore.selectProfile(page.allSavedNodes[0].profileId));
++  page.refreshProfilesView();
++  page.chooseNetworkCore(false);
++  check(page, SING);
++  page = await reopen();
++  check(page, SING);
++  page.chooseNetworkCore(true);
++  check(page, MINI);
++  page = await reopen();
++  check(page, MINI);
++  const release = deny('renameSync', settings, 1);
++  page.chooseNetworkCore(false, true);
++  release();
++  assert.ok(page.coreSelectionHint.length > 0);
++  check(page, MINI);
++  page = await reopen();
++  check(page, MINI);
++  page.chooseNetworkCore(false, true);
++  check(page, AUTO);
++  check(await reopen(), AUTO);
++});
++
++for (const [label, local, incoming] of [
++  ['automatic', AUTO, MINI], ['manual sing-box', SING, AUTO], ['manual mini-box', MINI, SING]
++]) {
++  test('backup confirmation restores the theme but retains local ' + label, async () => {
++    start();
++    if (local !== AUTO) {
++      fs.mkdirSync(dir);
++      fs.writeFileSync(settings, JSON.stringify({ schemaVersion: 2, useMiniBox: local[0] }));
++    }
++    const page = await phone.open();
++    check(page, local);
++    const current = page.settingsStore.getSnapshot();
++    const split = page.splitStore.captureEditableSnapshot();
++    const incomingSettings = { ...current, useMiniBox: incoming[0], automaticCore: incoming[1], themePreference: 'light' };
++    assert.notEqual(current.themePreference, incomingSettings.themePreference);
++    // Begin at the decrypted payload. Everything from preview to the page's
++    // confirmation and the atomic settings/split write is production code.
++    const payload = page.backupService.buildPortablePayload(incomingSettings, split, [], phone.now);
++    page.backupRestorePreview = app.code.ui.EncryptedBackupService.buildPreviewFromCanonicalPayload(
++      payload, current, split, page.collectExistingProfileIds(), false);
++    assert.ok(page.backupRestorePreview.ok);
++    page.handleConfirmEncryptedRestore([]);
++    assert.equal(page.backupStatusIsError, false);
++    assert.equal(page.settingsSnap.themePreference, 'light');
++    check(page, local);
++    const next = await reopen();
++    assert.equal(next.settingsSnap.themePreference, 'light');
++    check(next, local);
++  });
++}
++
++for (const [scenario, existing, expected] of [
++  ['clean install', null, 'mini-box'],
++  ['upgrade without a core field', {}, 'sing-box'],
++  ['upgrade explicitly using sing-box', { useMiniBox: false }, 'sing-box'],
++  ['upgrade explicitly using MINI-BOX', { useMiniBox: true }, 'mini-box']
++]) {
++  test(scenario + ' launches ' + expected + ' without any tap on the core selector', async () => {
++    start();
++    if (existing !== null) {
++      fs.mkdirSync(dir);
++      fs.writeFileSync(settings, JSON.stringify({ schemaVersion: 2, ...existing }));
++    }
++    const page = await phone.open();
++    addNode(page.profileStore);
++    page.refreshProfilesView();
++    assert.ok(page.profileStore.selectProfile(page.allSavedNodes[0].profileId));
++    page.refreshProfilesView();
++    await page.handleToggleConnection();
++    await phone.advance(3000);
++    assert.equal(page.connState, 'CONNECTED', page.homeFeedbackMessage);
++    assert.equal(phone.core.starts.length, 1);
++    assert.equal(Core.kindOf(phone.core.starts[0]), expected);
++    if (existing === null) {
++      page.chooseNetworkCore(false, true);
++      assert.equal(page.coreSelectionHint, '');
++      page.chooseNetworkCore(false, false);
++      assert.ok(page.coreSelectionHint.length > 0);
++      check(page, AUTO);
++      await page.handleToggleConnection();
++      await phone.advance(3000);
++      assert.equal(page.connState, 'DISCONNECTED');
++      assert.equal(page.coreSelectionHint, '');
++    }
++  });
++}
+diff --git a/tests/stage2/mini_session_boundary.test.mjs b/tests/stage2/mini_session_boundary.test.mjs
+index c5fa46cad7460b9f9957668532f8e3f4ce27c40e..be0d9885ab45700f754532e16efa4b07f53c139c 100644
+--- a/tests/stage2/mini_session_boundary.test.mjs
++++ b/tests/stage2/mini_session_boundary.test.mjs
+@@ -21,6 +21,7 @@ const hooks = registerHooks({
+   }
+ });
+ const {ProfileConfigManager:P}=await import(ets+'core/ProfileConfigManager.ets');
++const {SmartRoutingRules}=await import(ets+'core/SmartRoutingRules.ets');
+ const {SplitTunnelStore}=await import(ets+'core/SplitTunnelStore.ets');
+ const {RulePackManager:R}=await import(ets+'core/RulePackManager.ets');
+ const {InMemoryStorageBackend:Memory}=await import(ets+'core/FileStorageBackend.ets');
+@@ -33,9 +34,10 @@ hooks.deregister();
+ const code=rel=>readFileSync(new URL(rel+'.ets',ets),'utf8');
+ const src=stripTypeScriptTypes(code('core/ConnectionController'),{mode:'strip'})
+   .replace(/^import\s+[^;]+;/gm,'').replace(/^export\s+/gm,'');
++const adapter={checkConfig:()=>({valid:true}),probeCoreLibrary:()=>({version:'[mini-box/1]'})};
+ const Controller=runInNewContext(src+'\nConnectionController',{
+-  ProfileConfigManager:P,SplitTunnelMode,ConnectionState:S,VpnStateReconciler,SplitScopeFingerprint,
+-  CONNECT_WATCHDOG_TIMEOUT_MS:45000,NativeCoreAdapter:{checkConfig:()=>({valid:true})}
++  ProfileConfigManager:P,SmartRoutingRules,SplitTunnelMode,ConnectionState:S,VpnStateReconciler,SplitScopeFingerprint,
++  CONNECT_WATCHDOG_TIMEOUT_MS:45000,NativeCoreAdapter:adapter
+ });
+ const raw=name=>readFileSync(new URL('resources/rawfile/rules/'+name+'.json',main),'utf8');
+ const baseline={manifestJson:raw('manifest'),serviceGroupsJson:raw('service_groups'),
+@@ -282,3 +284,154 @@ for(const mode of [SplitTunnelMode.ALLOW_LIST,SplitTunnelMode.BYPASS_LIST]) {
+     assert.deepEqual(x.requests[1][1].slice().sort(),apps);
+   });
+ }
++
++
++test('Auto chooses MINI-BOX with the confirmed scope, including the first resume after an offline start',async()=>{
++  for (const offline of [false,true]) {
++    const x=fixture();
++    x.ctrl.setMiniBoxChoice(false,true);
++    x.network(!offline);
++    await x.launch();
++    if (offline) {
++      assert.equal(x.docs.length,0);
++      assert.equal(x.ctrl.hasPinnedMiniBox(),false);
++      x.network(true);
++      await x.resume();
++    }
++    assert.equal(x.docs.length,1);
++    assert.equal(x.docs[0].linkflow_core,'mini-box');
++    assert.equal(x.ctrl.hasPinnedMiniBox(),true);
++    assert.deepEqual(x.requests[0][1].slice().sort(),apps);
++    assert.equal(x.requests[0][11],x.scope.confirmedScopeFingerprint);
++    assert.equal(x.ctrl.pendingCoreSelection,false);
++  }
++});
++
++test('Auto only selects a compatible engine before launch and never passes an empty or reduced plan',async()=>{
++  const version=adapter.probeCoreLibrary,check=adapter.checkConfig;
++  try {
++    for (const failure of ['old-build','native','rule']) {
++      adapter.probeCoreLibrary=failure==='old-build'?()=>({version:'older'}):version;
++      adapter.checkConfig=failure==='native'?json=>({valid:JSON.parse(json).linkflow_core!=='mini-box'}):check;
++      const x=fixture();
++      x.ctrl.setMiniBoxChoice(false,true);
++      const s=failure==='rule'?{...x.scope,userProxyDomains:['*.test.invalid']}:x.scope;
++      if (failure==='rule')assert.equal(x.preview(s).configJson,'');
++      await x.launch(s);
++      assert.equal(x.requests.length,1,failure);
++      assert.equal(x.docs[0].linkflow_core,undefined);
++      assert.ok(x.docs[0].outbounds.length);
++      assert.equal(x.ctrl.hasPinnedMiniBox(),false);
++      assert.deepEqual(x.requests[0][1].slice().sort(),apps);
++      assert.equal(x.requests[0][11],x.scope.confirmedScopeFingerprint);
++      adapter.probeCoreLibrary=version;
++      adapter.checkConfig=check;
++      await x.launch(x.scope,true);
++      assert.equal(x.docs[1].linkflow_core,undefined,'preserved scope keeps the engine');
++      x.ctrl.clearRetainedSessionContext('stop');
++      await x.launch();
++      assert.equal(x.docs[2].linkflow_core,'mini-box','a fresh intent is planned again');
++    }
++  } finally {adapter.probeCoreLibrary=version;adapter.checkConfig=check;}
++});
++
++test('Automatic selection never converts a running MINI-BOX session or an explicit choice on failure',async()=>{
++  const check=adapter.checkConfig;
++  try {
++    for(const mode of ['pinned','manual']){
++      const x=fixture();
++      x.ctrl.setMiniBoxChoice(mode==='manual',mode==='pinned');
++      adapter.checkConfig=check;
++      await x.launch();
++      adapter.checkConfig=json=>({valid:JSON.parse(json).linkflow_core!=='mini-box'});
++      assert.equal((await x.launch(x.scope,mode==='pinned')).state,S.FAILED);
++      assert.equal(x.docs.length,1);
++      assert.equal(x.requests.length,1);
++    }
++  } finally {adapter.checkConfig=check;}
++  const y=fixture();
++  y.ctrl.setMiniBoxChoice(false);
++  await y.launch();
++  assert.equal(y.docs[0].linkflow_core,undefined);
++});
++
++test('Auto cannot bypass an unconfirmed route or change the selected applications',async()=>{
++  const x=fixture(); x.ctrl.setMiniBoxChoice(false,true);
++  await x.launch({...x.scope,valid:false,errorCode:'SCOPE_INVALID'});
++  assert.equal(x.docs.length,0);
++  assert.equal(x.requests.length,0);
++});
++
++function withBackups() {
++  const x=fixture();
++  // Deliberately non-alphabetical. Both session state and the real document must preserve this order.
++  const backups=['z-last','a-first'].map((profileId,i)=>({
++    profileId,outboundTag:SmartRoutingRules.buildOutboundTagForProfile(profileId),
++    dnsServerTag:SmartRoutingRules.buildDnsTagForProfile(profileId),
++    profile:{...node,profileId,server:'192.0.2.'+(10+i)}
++  }));
++  x.ctrl.setMiniBoxChoice(false,true);
++  x.ctrl.setBackupSource(()=>backups);
++  const tags=backups.map(b=>b.outboundTag);
++  return {...x,backups,tags};
++}
++
++function refuseMiniWithBackups(json) {
++  const doc=JSON.parse(json);
++  return {valid:doc.linkflow_core!=='mini-box'||!doc.backups?.length};
++}
++
++for (const cause of ['unsupported backup','native refusal']) {
++  test('Auto first launch keeps the entire ordered sing-box failover list on '+cause,async()=>{
++    const x=withBackups(),check=adapter.checkConfig;
++    try {
++      if(cause==='unsupported backup') x.backups[0].profile.tlsInsecure=true;
++      else adapter.checkConfig=refuseMiniWithBackups;
++      assert.equal((await x.launch()).state,S.CONNECTED);
++      assert.equal(x.docs.length,1);
++      assert.equal(x.requests.length,1);
++      assert.equal(x.docs[0].linkflow_core,undefined);
++      const failover=x.docs[0].outbounds.find(o=>o.type==='failover');
++      assert.deepEqual(failover?.outbounds,[SmartRoutingRules.buildOutboundTagForProfile(node.profileId),...x.tags]);
++      assert.deepEqual(Array.from(x.ctrl.lastBackups,b=>b.outboundTag),x.tags);
++    } finally {adapter.checkConfig=check;}
++  });
++}
++
++test('Auto pinned MINI-BOX restores the original backup order and selected secondary after reconnect',async()=>{
++  const x=withBackups();
++  assert.equal((await x.launch()).state,S.CONNECTED);
++  assert.equal(x.ctrl.hasPinnedMiniBox(),true);
++  x.ctrl.nodeInUse=x.tags[1];
++  x.ctrl.setBackupSource(()=>x.backups.slice().reverse());
++  assert.equal((await x.resume()).state,S.CONNECTED);
++  assert.equal(x.requests.length,2);
++  assert.equal(x.docs.length,2);
++  for(const doc of x.docs) {
++    assert.equal(doc.linkflow_core,'mini-box');
++    assert.deepEqual(doc.backups.map(b=>b.tag),x.tags);
++  }
++  assert.deepEqual(Array.from(x.ctrl.lastBackups,b=>b.outboundTag),x.tags);
++  assert.equal(x.ctrl.nodeInUse,x.tags[1]);
++});
++
++for (const cause of ['one newly incompatible backup','native accepts only backup-free MINI']) {
++  test('Auto pinned MINI-BOX fails reconnect explicitly on '+cause,async()=>{
++    const x=withBackups(),check=adapter.checkConfig;
++    try {
++      assert.equal((await x.launch()).state,S.CONNECTED);
++      assert.equal(x.ctrl.hasPinnedMiniBox(),true);
++      assert.deepEqual(x.docs[0].backups.map(b=>b.tag),x.tags);
++      const changed=cause==='one newly incompatible backup';
++      if(changed) {
++        x.ctrl.setBackupSource(()=>[x.backups[0],{...x.backups[1],profile:{...x.backups[1].profile,tlsInsecure:true}}]);
++      } else adapter.checkConfig=refuseMiniWithBackups;
++      const result=changed?await x.launch(x.scope,true):await x.resume();
++      assert.equal(result.state,S.FAILED);
++      assert.equal(result.errorCode,'ERR_CONFIG_INVALID');
++      assert.equal(x.docs.length,1,'no degraded document saved');
++      assert.equal(x.requests.length,1,'no degraded session started');
++      assert.deepEqual(Array.from(x.ctrl.lastBackups,b=>b.outboundTag),x.tags);
++    } finally {adapter.checkConfig=check;}
++  });
++}
+diff --git a/tests/stage2/system_end_reconnect.test.mjs b/tests/stage2/system_end_reconnect.test.mjs
+index 72fe41384a271b4502661894fcb3ade2e8c0389d..278cf3d9ec6f647e7ae72fc03f1b15ee2fea8d8e 100644
+--- a/tests/stage2/system_end_reconnect.test.mjs
++++ b/tests/stage2/system_end_reconnect.test.mjs
+@@ -39,9 +39,10 @@ async function withNodes({ core = 'sing-box' } = {}) {
+   page.refreshProfilesView();
+   assert.ok(store.selectProfile(page.allSavedNodes[0].profileId));
+   page.refreshProfilesView();
+-  if (core === 'mini-box') {
+-    page.chooseNetworkCore(true);
+-  }
++  // A fresh install is automatic. Exercise the requested engine explicitly.
++  page.chooseNetworkCore(core === 'mini-box');
++  assert.equal(page.coreSelectionHint, '');
++  assert.equal(page.settingsSnap.automaticCore, false);
+   return page;
+ }
+ 
+diff --git a/tests/stage2/vpn_process_link.test.mjs b/tests/stage2/vpn_process_link.test.mjs
+index 218188e211de2c1bb485b02ec27201eea4b57c6e..3c97068c703da6cec353e77d4ffc12ab1691a3d1 100644
+--- a/tests/stage2/vpn_process_link.test.mjs
++++ b/tests/stage2/vpn_process_link.test.mjs
+@@ -39,9 +39,10 @@ async function withNode({ core = 'sing-box' } = {}) {
+   page.refreshProfilesView();
+   assert.ok(store.selectProfile(page.allSavedNodes[0].profileId));
+   page.refreshProfilesView();
+-  if (core === 'mini-box') {
+-    page.chooseNetworkCore(true);
+-  }
++  // A fresh install is automatic. Exercise the requested engine explicitly.
++  page.chooseNetworkCore(core === 'mini-box');
++  assert.equal(page.coreSelectionHint, '');
++  assert.equal(page.settingsSnap.automaticCore, false);
+   return page;
+ }
+ 

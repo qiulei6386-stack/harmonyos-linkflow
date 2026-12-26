@@ -1,0 +1,330 @@
+diff --git a/core/linkflow-singbox/pkg/minitun/relay.go b/core/linkflow-singbox/pkg/minitun/relay.go
+index 760883a418d0e718749e34155affdd1bcb0ff3b6..5566b9080a462798efe7ba6d860eb9fa46c0f032 100644
+--- a/core/linkflow-singbox/pkg/minitun/relay.go
++++ b/core/linkflow-singbox/pkg/minitun/relay.go
+@@ -372,19 +372,17 @@ func (r *relay) downloadWith(small []byte, budget *downloadBudget) error {
+ // carryDatagrams carries a flow until neither side has sent anything for limit,
+ // one side fails or the stack ends. held are the first datagrams, already read.
+ func carryDatagrams(ctx context.Context, local, remote net.Conn, limit time.Duration, held [][]byte) {
+-	end := sync.OnceFunc(func() { local.Close(); remote.Close() })
++	var idle udpIdle
++	idle.start(limit, local, remote)
++	end := idle.stop
+ 	defer end()
+ 	stop := context.AfterFunc(ctx, end)
+ 	defer stop()
+-	// One inactivity deadline for both directions. A datagram read on either side keeps even a one-way stream active.
+-	idle := time.AfterFunc(limit, end)
+-	defer idle.Stop()
+ 	pass := func(to, from net.Conn, b []byte) bool {
+ 		n, err := from.Read(b)
+-		if err != nil {
++		if err != nil || !idle.moved() {
+ 			return false
+ 		}
+-		idle.Reset(limit)
+ 		if n == len(b) {
+ 			return true // the rest of it is lost, and a part goes nowhere
+ 		}
+diff --git a/core/linkflow-singbox/pkg/minitun/udp_idle.go b/core/linkflow-singbox/pkg/minitun/udp_idle.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..bdbc9077451ce9c7561e1e769e93e963e1971dc1
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/minitun/udp_idle.go
+@@ -0,0 +1,84 @@
++//go:build singbox
++
++package minitun
++
++import (
++	"net"
++	"sync"
++	"time"
++)
++
++// One monotonic clock and one timer for both directions. The deadline
++// changes on every read. During bursts the timer may fire slightly early;
++// it must check the latest deadline before closing either endpoint.
++type udpIdle struct {
++	mu                sync.Mutex
++	timer             *time.Timer
++	since             time.Time
++	limit, due, armed time.Duration
++	local, remote     net.Conn
++	once              sync.Once
++	warm              uint8
++}
++
++func (u *udpIdle) start(limit time.Duration, local, remote net.Conn) {
++	u.mu.Lock()
++	defer u.mu.Unlock()
++	u.since, u.limit, u.due, u.armed = time.Now(), limit, limit, limit
++	u.local, u.remote = local, remote
++	u.timer = time.AfterFunc(limit, u.expire)
++}
++
++func (u *udpIdle) stop() {
++	u.once.Do(func() {
++		u.mu.Lock()
++		u.timer.Stop()
++		u.timer = nil
++		u.mu.Unlock()
++		u.local.Close()
++		u.remote.Close()
++	})
++}
++
++func (u *udpIdle) moved() bool {
++	u.mu.Lock()
++	defer u.mu.Unlock()
++	if u.timer == nil {
++		return false
++	}
++	now := time.Since(u.since)
++	if now >= u.due {
++		return false
++	}
++	u.due = now + u.limit
++	// Keep a short request/reply on one expiry wake. After that move
++	// the runtime timer at most once per second of continuous traffic.
++	if u.warm < 2 || u.due-u.armed >= time.Second {
++		if u.warm < 2 {
++			u.warm++
++		}
++		u.armed = u.due
++		u.timer.Reset(u.limit)
++	}
++	return true
++}
++
++func (u *udpIdle) expire() {
++	u.mu.Lock()
++	if u.timer == nil {
++		u.mu.Unlock()
++		return
++	}
++	if left := u.due - time.Since(u.since); left > 0 {
++		// Reset does not revoke a callback that has already been queued.
++		// Another callback or moved may have armed the current deadline.
++		if u.armed < u.due {
++			u.armed = u.due
++			u.timer.Reset(left)
++		}
++		u.mu.Unlock()
++		return
++	}
++	u.mu.Unlock()
++	u.stop()
++}
+diff --git a/core/linkflow-singbox/pkg/minitun/udp_idle_test.go b/core/linkflow-singbox/pkg/minitun/udp_idle_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..e00e0516785b27b6e384ebb0f3ffed9ec66a861f
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/minitun/udp_idle_test.go
+@@ -0,0 +1,147 @@
++//go:build singbox
++
++package minitun
++
++import (
++	"context"
++	"io"
++	"net"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"testing/synctest"
++	"time"
++)
++
++type udpIdlePeer struct {
++	net.Conn
++	closed atomic.Int32
++}
++
++func (p *udpIdlePeer) Close() error { p.closed.Add(1); return nil }
++
++// Replay an early callback after progress and again after closure. A
++// burst's last nanosecond must count even when the timer has not moved.
++func TestUDPIdleLastRead(t *testing.T) {
++	for _, limit := range []time.Duration{quicIdle, datagramIdle} {
++		t.Run(limit.String(), func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				var a, b udpIdlePeer
++				var u udpIdle
++				u.start(limit, &a, &b)
++				defer u.stop()
++				for range 2 {
++					time.Sleep(10 * time.Millisecond)
++					if !u.moved() || !u.onDeadline() {
++						t.Fatal("short flow not armed at its exact deadline")
++					}
++				}
++				armed := u.armedDeadline()
++				for range 500 {
++					time.Sleep(time.Millisecond)
++					if !u.moved() || armed != u.armedDeadline() {
++						t.Fatal("reset per packet")
++					}
++				}
++				time.Sleep(500 * time.Millisecond)
++				if !u.moved() || !u.onDeadline() {
++					t.Fatal("timer not updated on sustained traffic")
++				}
++				u.expire() // queued callback after Reset
++				time.Sleep(250 * time.Millisecond)
++				if !u.moved() || u.onDeadline() {
++					t.Fatal("tail read lost")
++				}
++				time.Sleep(limit - time.Nanosecond)
++				synctest.Wait()
++				if a.closed.Load() != 0 || b.closed.Load() != 0 || !u.onDeadline() {
++					t.Fatal("early expiry or failed re-arm")
++				}
++				time.Sleep(time.Nanosecond)
++				synctest.Wait()
++				u.expire()
++				if u.moved() || u.timer != nil || a.closed.Load() != 1 || b.closed.Load() != 1 {
++					t.Fatal("missed expiry or revived flow")
++				}
++			})
++		})
++	}
++}
++
++func TestUDPIdleDelayedCallback(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		var a, b udpIdlePeer
++		var u udpIdle
++		u.start(quicIdle, &a, &b)
++		defer u.stop()
++		u.timer.Stop() // hold the expiry until a late read tries to re-arm
++		time.Sleep(quicIdle)
++		if u.moved() {
++			t.Fatal("revived an expired flow")
++		}
++		u.expire()
++		if a.closed.Load() != 1 || b.closed.Load() != 1 {
++			t.Fatal("delayed expiry did not close")
++		}
++	})
++}
++
++func TestUDPIdleCancelDuringBurst(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		local, client := net.Pipe()
++		remote, node := net.Pipe()
++		defer client.Close()
++		defer node.Close()
++		ctx, cancel := context.WithCancel(t.Context())
++		defer cancel()
++		over := make(chan struct{})
++		go func() { defer close(over); carryDatagrams(ctx, local, remote, quicIdle, nil) }()
++		for i := range 6 {
++			time.Sleep(10 * time.Millisecond)
++			from, to := client, node
++			if i%2 != 0 {
++				from, to = to, from
++			}
++			go from.Write([]byte{byte(i)})
++			var data [1]byte
++			if _, err := io.ReadFull(to, data[:]); err != nil || data[0] != byte(i) {
++				t.Fatal("lost burst", i, err)
++			}
++		}
++		cancel()
++		synctest.Wait()
++		select {
++		case <-over:
++		default:
++			t.Fatal("cancel waited for the idle deadline")
++		}
++	})
++}
++
++func TestUDPIdleCloseRace(t *testing.T) {
++	var a, b udpIdlePeer
++	var u udpIdle
++	u.start(datagramIdle, &a, &b)
++	var wg sync.WaitGroup
++	for range 32 {
++		wg.Go(func() { u.moved() })
++		wg.Go(u.expire)
++		wg.Go(u.stop)
++	}
++	wg.Wait()
++	if u.timer != nil || u.moved() || a.closed.Load() != 1 || b.closed.Load() != 1 {
++		t.Fatal("closure raced with progress")
++	}
++}
++
++func (u *udpIdle) onDeadline() bool {
++	u.mu.Lock()
++	defer u.mu.Unlock()
++	return u.due == u.armed
++}
++
++func (u *udpIdle) armedDeadline() time.Duration {
++	u.mu.Lock()
++	defer u.mu.Unlock()
++	return u.armed
++}
+diff --git a/core/linkflow-singbox/pkg/minitun/udp_idle_bench_test.go b/core/linkflow-singbox/pkg/minitun/udp_idle_bench_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..cefef844f4c9150264410a13daf0639672c9c4bc
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/minitun/udp_idle_bench_test.go
+@@ -0,0 +1,53 @@
++//go:build singbox
++
++package minitun
++
++import (
++	"context"
++	"io"
++	"net"
++	"strconv"
++	"testing"
++)
++
++// No sockets or timers on the mock endpoints. Include relay setup,
++// one successful transfer per packet and final shutdown.
++type udpIdleBenchConn struct {
++	net.Conn
++	remaining int
++	done      chan struct{}
++}
++
++func (c *udpIdleBenchConn) Read(b []byte) (int, error) {
++	if c.done != nil {
++		<-c.done
++		return 0, io.EOF
++	}
++	if c.remaining == 0 {
++		return 0, io.EOF
++	}
++	c.remaining--
++	return 1200, nil
++}
++
++func (c *udpIdleBenchConn) Write(b []byte) (int, error) { return len(b), nil }
++
++func (c *udpIdleBenchConn) Close() error {
++	if c.done != nil {
++		close(c.done)
++	}
++	return nil
++}
++
++func BenchmarkDatagramIdleWork(b *testing.B) {
++	for _, packets := range []int{2, 256, 4096} {
++		b.Run(strconv.Itoa(packets), func(b *testing.B) {
++			b.ReportAllocs()
++			for b.Loop() {
++				local := &udpIdleBenchConn{remaining: packets}
++				remote := &udpIdleBenchConn{done: make(chan struct{})}
++				carryDatagrams(context.Background(), local, remote, quicIdle, nil)
++			}
++		})
++	}
++}

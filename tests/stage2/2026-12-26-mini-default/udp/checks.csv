@@ -1,0 +1,5 @@
+suite,runs,top_level_pass,pass_including_subtests,top_level_fail,detected_race,skip,seconds,expected
+queued,20,0,0,20,0,0,0.28,model reproduces reset limitation
+draft-race,50,249,548,1,1,0,0.667,unexpected test inspection race
+targeted,50,250,550,0,0,0,1.715,pass
+package,1,88,165,0,0,0,19.56,pass

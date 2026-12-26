@@ -1,0 +1,7 @@
+variant,metric,baseline,new,relative_pct,wins,ties,median_paired_pct,overall_base,overall_new
+fast,page_p50_ms,46.0939,51.33623,11.37,5,0,-1.96,51.251675,48.989813
+fast,page_p90_ms,57.56894,69.83835,21.31,4,0,16.72,74.404996,79.229442
+fast,page_max_ms,94.19917,85.22881,-9.52,4,0,1.58,103.256184,101.072158
+fast,page_mean_ms,51.45334,53.23988,3.47,4,0,1.55,55.552096,54.612592
+fast,page_cpu_ms,96.55,94.12,-2.52,4,0,4.18,96.807,95.661
+fast,switch_per_page,475.46667,417.4,-12.21,7,0,-9.62,461.266667,425.826667

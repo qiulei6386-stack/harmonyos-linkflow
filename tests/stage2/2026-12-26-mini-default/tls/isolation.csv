@@ -1,0 +1,3 @@
+fixture,rounds,ordinary_listener_unexpected_resumptions,race_detector,expected_result_rounds
+legacy_global,3,3,false,0
+per_listener,10,0,true,10

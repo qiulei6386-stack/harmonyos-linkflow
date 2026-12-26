@@ -1,0 +1,49 @@
+//go:build singbox
+
+package minitun
+
+import (
+	"github.com/sagernet/gvisor/pkg/tcpip"
+	"github.com/sagernet/gvisor/pkg/waiter"
+	"net"
+	"testing"
+)
+
+type batchProbeEndpoint struct {
+	tcpip.Endpoint
+	last tcpip.Payloader
+	buf  [16384]byte
+}
+
+func (p *batchProbeEndpoint) Write(src tcpip.Payloader, _ tcpip.WriteOptions) (int64, tcpip.Error) {
+	p.last = src
+	n, _ := src.Read(p.buf[:])
+	return int64(n), nil
+}
+
+type batchProbeSource struct{ net.Conn }
+
+func (*batchProbeSource) Read(b []byte) (int, error) { return len(b), nil }
+
+func BenchmarkReplyRecord(b *testing.B) {
+	for _, c := range []struct {
+		name    string
+		size, n int
+	}{{"tiny", 256, 1}, {"short", 3072, 4}, {"page", 8192, 8}} {
+		b.Run(c.name, func(b *testing.B) {
+			ep := new(batchProbeEndpoint)
+			s := newStream(new(waiter.Queue), ep)
+			from := new(batchProbeSource)
+			buf := make([]byte, c.size)
+			b.ReportAllocs()
+			for b.Loop() {
+				r := relay{local: s, remote: from}
+				for range c.n {
+					if _, err := r.pass(s, from, buf); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}

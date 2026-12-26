@@ -1,0 +1,148 @@
+diff --git a/core/linkflow-singbox/pkg/engine/memory_scenarios_linux_test.go b/core/linkflow-singbox/pkg/engine/memory_scenarios_linux_test.go
+index 8768cc5..2a55762 100644
+--- a/core/linkflow-singbox/pkg/engine/memory_scenarios_linux_test.go
++++ b/core/linkflow-singbox/pkg/engine/memory_scenarios_linux_test.go
+@@ -73,8 +73,7 @@ type memoryCore struct {
+ // openMemoryCore starts the process of a core. sites has what the node reaches besides the resolver and the echo.
+ func openMemoryCore(t *testing.T, core string, sites map[string]func(net.Conn)) *memoryCore {
+ 	kind := tcpKinds()[0] // trojan
+-	transportTickets = os.Getenv("LINKFLOW_NODE_TICKETS") != ""
+-	n := &tcpNode{sleepNode: newSleepNode(t)}
++	n := &tcpNode{sleepNode: newSleepNode(t), tickets: os.Getenv("LINKFLOW_NODE_TICKETS") != ""}
+ 	n.unused = time.Minute // as 8.8.8.8 does, 61 seconds on 2026-12-25
+ 	resolver := n.service.other
+ 	overHTTPS := serveDNSOverHTTPS(t, n.resolver)
+diff --git a/core/linkflow-singbox/pkg/engine/mini_transport_interop_test.go b/core/linkflow-singbox/pkg/engine/mini_transport_interop_test.go
+index da2cc38..547ec97 100644
+--- a/core/linkflow-singbox/pkg/engine/mini_transport_interop_test.go
++++ b/core/linkflow-singbox/pkg/engine/mini_transport_interop_test.go
+@@ -140,12 +140,14 @@ func startTransport(t *testing.T, v transportVariant) *transportSide {
+ 	return s
+ }
+ 
+-// transportTickets has the nodes hand out what a client needs to go on with a session, as sing-box's do. Xray's do not, unless
+-// they are told to.
+-var transportTickets bool
+-
+ func (s *transportSide) accept(v transportVariant) func(net.Conn) {
+-	config := &tls.Config{Certificates: []tls.Certificate{s.certificate}, SessionTicketsDisabled: !transportTickets,
++	return s.acceptWithTickets(v, false)
++}
++
++// Keep the measurement node's ticket policy local to its listener. Other
++// interop fixtures can run in the same process without enabling resumption.
++func (s *transportSide) acceptWithTickets(v transportVariant, tickets bool) func(net.Conn) {
++	config := &tls.Config{Certificates: []tls.Certificate{s.certificate}, SessionTicketsDisabled: !tickets,
+ 		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) { s.hello.Store(h); return nil, nil }}
+ 	if v.ws.Path != "" {
+ 		config.NextProtos = []string{"http/1.1"}
+diff --git a/core/linkflow-singbox/pkg/engine/tcp_lost_connection_test.go b/core/linkflow-singbox/pkg/engine/tcp_lost_connection_test.go
+index 26c9343..ceeb736 100644
+--- a/core/linkflow-singbox/pkg/engine/tcp_lost_connection_test.go
++++ b/core/linkflow-singbox/pkg/engine/tcp_lost_connection_test.go
+@@ -45,6 +45,7 @@ import (
+ // kernel drops their packets on both sides, and neither side hears of it. New connections are not touched.
+ type tcpNode struct {
+ 	*sleepNode
++	tickets  bool
+ 	port     int
+ 	mu       sync.Mutex
+ 	accepted []*net.TCPConn
+@@ -194,7 +195,7 @@ func transportKind(name, kind string, v transportVariant, change func(map[string
+ 			t.Cleanup(func() { t.Logf("node-tls full=%d resumed=%d", full.Load(), resumed.Load()) })
+ 		}
+ 		side.certificate, side.service.other, side.service.deaf = n.certificate, n.service.other, n.service.deaf
+-		return side.accept(v)
++		return side.acceptWithTickets(v, n.tickets)
+ 	}}
+ }
+ 
+diff --git a/core/linkflow-singbox/pkg/engine/mini_ticket_scope_test.go b/core/linkflow-singbox/pkg/engine/mini_ticket_scope_test.go
+new file mode 100644
+index 0000000..63fe871
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/mini_ticket_scope_test.go
+@@ -0,0 +1,83 @@
++//go:build singbox
++
++package engine
++
++import (
++	"crypto/tls"
++	"crypto/x509"
++	"errors"
++	"io"
++	"net"
++	"sync"
++	"testing"
++	"time"
++)
++
++// Exercise actual TLS handshakes over loopback. Reading a byte ensures that
++// post-handshake tickets have reached the client before it dials again.
++func exchangeTicket(accept func(net.Conn), cfg *tls.Config) (bool, error) {
++	raw, server, err := bufferedPipe()
++	if err != nil {
++		return false, err
++	}
++	deadline := time.Now().Add(3 * time.Second)
++	_ = server.SetDeadline(deadline)
++	_ = raw.SetDeadline(deadline)
++	done := make(chan struct{})
++	go func() { defer close(done); accept(server) }()
++	client := tls.Client(raw, cfg)
++	var buf [1]byte
++	_, err = io.ReadFull(client, buf[:])
++	_ = raw.Close()
++	<-done
++	return client.ConnectionState().DidResume, err
++}
++
++func TestMiniTicketScope(t *testing.T) {
++	const name = "tls.example.test"
++	cert, roots := testCertificate(t, name)
++	side := func() *transportSide {
++		return &transportSide{certificate: cert, serve: func(c net.Conn) { _, _ = c.Write([]byte{1}) }}
++	}
++	v := transportVariant{tls: true}
++	enabled := side().acceptWithTickets(v, true)
++	ordinary := side().accept(v)
++	makeClient := func(host string, pool *x509.CertPool) *tls.Config {
++		c, err := miniTLSClient(host, "", "", pool)
++		if err != nil {
++			t.Fatal(err)
++		}
++		cfg, err := c.STDConfig()
++		if err != nil {
++			t.Fatal(err)
++		}
++		return cfg
++	}
++	check := func(accept func(net.Conn), cfg *tls.Config, want bool) {
++		t.Helper()
++		got, err := exchangeTicket(accept, cfg)
++		if err != nil || got != want {
++			t.Errorf("resumed=%v want=%v error=%v", got, want, err)
++		}
++	}
++	cached := makeClient(name, roots)
++	check(enabled, cached, false)
++	check(enabled, cached, true)
++	// A second node with the same name and trust roots must still start cold.
++	check(enabled, makeClient(name, roots), false)
++	other := makeClient(name, roots)
++	check(ordinary, other, false)
++	check(ordinary, other, false)
++	for _, bad := range []*tls.Config{makeClient("wrong.example.test", roots), makeClient(name, x509.NewCertPool())} {
++		got, err := exchangeTicket(enabled, bad)
++		var verify *tls.CertificateVerificationError
++		if got || !errors.As(err, &verify) {
++			t.Errorf("unexpected authentication result resumed=%v err=%v", got, err)
++		}
++	}
++	var wg sync.WaitGroup
++	for range 8 {
++		wg.Go(func() { check(enabled, cached, true) })
++	}
++	wg.Wait()
++}

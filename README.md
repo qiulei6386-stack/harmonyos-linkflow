@@ -1,10 +1,26 @@
 # LinkFlow · HarmonyOS 原生网络连接客户端
 
-LinkFlow 使用 ArkTS、ArkUI 和 `sing-box v1.14.9`，面向 HarmonyOS 7.0（API 26）手机。网络核心使用 gVisor TUN 和带有文件描述符（FD）释放修复的 `ohos-go` 工具链。
+LinkFlow 是面向 HarmonyOS 7.0（API 26）手机的原生 VPN 客户端，使用 ArkTS 和 ArkUI。新用户的兼容配置默认使用 LinkFlow 自主研发的 [MINI-BOX](core/mini-box/)，同时保留 sing-box v1.14.9。
 
 **当前开发版为 `1.0.0-beta.2`（`1000101`），尚未公开发布。** 新包名 `com.qiulei.linkflow` 已登记。它可与原调试版 `com.linkflow.harmonyos.probe` 并排安装，不覆盖旧版，也不会自动继承节点、设置或 VPN 授权。桌面名称为 **LinkFlow**。需要保留旧配置时，使用与已安装应用包名和签名一致的本地升级包。仓库不提供节点或订阅。
 
 [Beta 2 合并与验证记录](docs/beta2-integration-verification.md) · [隐私政策草稿](docs/privacy-policy-draft.md) · [两版并存与数据说明](docs/package-name-migration-plan.md) · [发布检查清单](docs/release-candidate-checklist.md)
+
+## MINI-BOX 与内核选择
+
+**新安装无需手动选核。** 在「设置 → 网络内核」选择「自动」时，LinkFlow 在启动前核对节点、分流规则、指定出口及备用节点。完整配置通过 MINI-BOX 校验就用它，否则使用通过检查的 sing-box 配置。升级保留原偏好。断开后可手动指定任一内核。手选 MINI-BOX 遇到不兼容的配置会提示原因。
+
+[独立 Go 核心](core/mini-box/)的分流决策、DNS 缓存和出口选择逻辑由 LinkFlow 自主研发。该模块只依赖 Go 标准库和模块内代码。鸿蒙应用的 [TUN 转发](core/linkflow-singbox/pkg/minitun/)使用 gVisor，[协议适配](core/linkflow-singbox/pkg/engine/)复用 sing、sing-shadowsocks2、quic-go 等开源组件。参见[依赖与许可](THIRD_PARTY_NOTICES.md)。
+
+**12 月 26 日验证** · [本轮报告](tests/stage2/2026-12-26-mini-default/README.md) · [完整源码补丁](tests/stage2/2026-12-26-mini-default/mini-box-default.patch) · [验证记录](tests/stage2/2026-12-26-mini-default/validation.json) · [上一轮三项修复](tests/stage2/2026-12-26-mini-tail/README.md)
+
+| 范围 | 观察结果 |
+| --- | --- |
+| [早前构建 cf5ece5 真机](tests/stage2/2026-12-26-mini-tail/device/README.md) | 华为浏览器 3 个公开页面均有响应。恢复原配置后锁屏 12 分钟，13 次采样均见原 VPN 进程、隧道及同一会话回执。USB 供电，未测唤醒首请求及整夜续航。 |
+| [四核离线分流](tests/stage2/2026-12-26-mini-default/reroute/README.md) | 4,860 项回放未见出口变化。MINI-BOX 在计分样本中直连 296/301 个国内目标，境外 472/472 个经节点。 |
+| [开启 TLS 票据的 24 对模拟](tests/stage2/2026-12-26-mini-default/performance/README.md) | 40 并发整页 P50 配对耗时下降 5.91%，串行短连接 P95 增加 1.15%、P99 增加 6.09%。慢请求仍需优化。 |
+
+自动选核与本轮补丁尚待真机验证。以下按各次测试时的版本记录。
 
 **12 月 26 日 · MINI-BOX 并发下载与锁屏回归** · [完整报告](tests/stage2/2026-12-26-mini-downstream/README.md) · [源码补丁](tests/stage2/2026-12-26-mini-downstream/mini-box-downstream.patch) · [24 对短连接结果](tests/stage2/2026-12-26-mini-downstream/named-24.csv) · [锁屏对照](tests/stage2/2026-12-26-mini-downstream/idle-pair.csv) · [脱敏数据](tests/stage2/2026-12-26-mini-downstream/measurements.zip) · [验证记录](tests/stage2/2026-12-26-mini-downstream/validation.json)
 
@@ -14,7 +30,7 @@ LinkFlow 使用 ArkTS、ArkUI 和 `sing-box v1.14.9`，面向 HarmonyOS 7.0（AP
 
 **12 月 26 日 · MINI-BOX 分流、保活与竞态复测** · [验证报告](tests/stage2/2026-12-26-mini-box-regression/README.md) · [汇总数据](tests/stage2/2026-12-26-mini-box-regression/summary.json) · [累计源码补丁](tests/stage2/2026-12-26-mini-box-regression/LinkFlow-618d469.patch)
 
-101 个域名离线回放中，56 个国内样本有 50 个直连，15 个海外样本均走节点，另有 30 个其他样本。新版本保留 sing-box 默认设置，MINI-BOX 供兼容配置手动试用。锁屏恢复和实际耗电仍待同机对照。
+101 个域名离线回放中，56 个国内样本有 50 个直连，15 个海外样本均走节点，另有 30 个其他样本。该次测试版本保留 sing-box 默认设置，MINI-BOX 供兼容配置手动试用。锁屏恢复和实际耗电仍待同机对照。
 
 **12 月 25 日 · Beta 2 拔电过夜观察** · [真机报告](tests/stage2/2026-12-25-unplugged/README.md) · [脱敏数据](tests/stage2/2026-12-25-unplugged/battery.csv) · [完整源码和验证](tests/stage2/2026-12-25-unplugged/Validation.md)
 
@@ -22,11 +38,11 @@ LinkFlow 使用 ArkTS、ArkUI 和 `sing-box v1.14.9`，面向 HarmonyOS 7.0（AP
 
 **12 月 25 日 · 四个内核离线实测** · [对比结果](tests/stage2/2026-12-25-four-cores/README.md) · [命令、统计与局限](tests/stage2/2026-12-25-four-cores/Validation.md)
 
-MINI-BOX、sing-box、mihomo 和 Xray 在同一台 Linux 上做同样的事。MINI-BOX 锁屏时叫醒信号最少，网站走错的最少，连接多时内存最少；新建连接和大流量的 CPU 不是最省，单条连接上传最慢。[省电与智能分流的改动](tests/stage2/2026-12-25-mini-box-power-and-routing/README.md)要重新编译内核库，仍待装机复测。默认内核仍为 sing-box。
+MINI-BOX、sing-box、mihomo 和 Xray 在同一台 Linux 上做同样的事。MINI-BOX 锁屏时叫醒信号最少，网站走错的最少，连接多时内存最少；新建连接和大流量的 CPU 不是最省，单条连接上传最慢。[省电与智能分流的改动](tests/stage2/2026-12-25-mini-box-power-and-routing/README.md)要重新编译内核库，仍待装机复测。当时默认内核为 sing-box。
 
 **12 月 23 日晚 · MINI-BOX 锁屏待机仍会断联** · [真机报告](tests/stage2/2026-12-23-evening-retention/README.md) · [系统退出时间线](tests/stage2/2026-12-23-evening-retention/incident.csv) · [脱敏采样](tests/stage2/2026-12-23-evening-retention/observations.csv) · [完整源码补丁](tests/stage2/2026-12-23-evening-retention/LinkFlow-527a9c4-evening.patch) · [验证记录](tests/stage2/2026-12-23-evening-retention/Validation.md)
 
-系统在 19:30:37 因低内存回收了后台 VPN 扩展。解锁后隧道没有自行恢复。打开应用后，首页显示未连接和正确原因，手动重连及浏览器新请求通过。此次接入 USB，无法推算拔电耗电。默认内核仍为 sing-box。
+系统在 19:30:37 因低内存回收了后台 VPN 扩展。解锁后隧道没有自行恢复。打开应用后，首页显示未连接和正确原因，手动重连及浏览器新请求通过。此次接入 USB，无法推算拔电耗电。当时默认内核为 sing-box。
 
 **12 月 23 日 · 午间 VPN 进程回收** · [现场排查](tests/stage2/2026-12-23-midday-retention/README.md) · [三次回收时间线](tests/stage2/2026-12-23-midday-retention/events.csv) · [脱敏观测](tests/stage2/2026-12-23-midday-retention/observations.csv) · [复现测试](tests/stage2/2026-12-23-midday-retention/midday.test.mjs) · [完整修复补丁](tests/stage2/2026-12-23-midday-retention/linkflow-midday.patch) · [合并验证](tests/stage2/2026-12-23-midday-retention/Validation.md)
 
@@ -50,7 +66,7 @@ MINI-BOX、sing-box、mihomo 和 Xray 在同一台 Linux 上做同样的事。MI
 
 **mini-box 双内核开发版** · [离线验证报告 · 1,144 项应用测试通过](tests/stage2/2026-12-21-mini-box-routing/README.md) · [累计源码补丁](tests/stage2/2026-12-21-mini-box-routing/LinkFlow-mini-box-full.patch) · [复现源码](tests/stage2/2026-12-21-mini-box-routing/replay) · [对照数据](tests/stage2/2026-12-21-mini-box-routing/evidence)
 
-默认使用 sing-box，兼容的配置可手动选择 mini-box。本轮修复共享 IP 时的节点选择及切网后的旧缓存问题。模拟待机结果不能代替真机耗电对照。
+12 月 21 日版本默认使用 sing-box，兼容的配置可手动选择 mini-box。本轮修复共享 IP 时的节点选择及切网后的旧缓存问题。模拟待机结果不能代替真机耗电对照。
 
 **12 月 21 日双内核真机对照** · [实测报告](tests/stage2/2026-12-21-dual-core/Report.md) · [367 条脱敏记录、完整补丁与复算方法](tests/stage2/2026-12-21-dual-core/README.md) · [后续离线验证](tests/stage2/2026-12-21-dual-core/Followup.md)
 
@@ -58,7 +74,7 @@ MINI-BOX、sing-box、mihomo 和 Xray 在同一台 Linux 上做同样的事。MI
 
 **12 月 22 日双内核锁屏复测** · [真机报告](tests/stage2/2026-12-22-dual-core/Report.md) · [95 条脱敏记录及完整源码补丁](tests/stage2/2026-12-22-dual-core/README.md) · [验证记录](tests/stage2/2026-12-22-dual-core/Validation.md)
 
-本次 sing-box 锁屏 300 秒，唤醒后首个请求成功。mini-box 到第 248 秒仍有原进程和隧道，未复现前一晚的退出。mini-box 唤醒联网、长时保活和拔电耗电仍待验证。默认内核仍为 sing-box。
+本次 sing-box 锁屏 300 秒，唤醒后首个请求成功。mini-box 到第 248 秒仍有原进程和隧道，未复现前一晚的退出。mini-box 唤醒联网、长时保活和拔电耗电仍待验证。当时默认内核为 sing-box。
 
 **12 月 22 日 mini-box 离线优化** · [四项改动和完整补丁](tests/stage2/2026-12-22-mini-box/README.md) · [验证报告](tests/stage2/2026-12-22-mini-box/Validation.md) · [复现源码](tests/stage2/2026-12-22-mini-box/replay/README.md)
 
@@ -81,6 +97,7 @@ MINI-BOX、sing-box、mihomo 和 Xray 在同一台 Linux 上做同样的事。MI
 | 目录 / 文件 | 用途 |
 | --- | --- |
 | [app/](app/) | HarmonyOS 7.0 (API 26) 原生 ArkTS/ArkUI Stage 客户端工程（`pages/Index.ets` 为正式入口） |
+| [core/mini-box/](core/mini-box/) | 自研 Go 核心、智能分流、DNS、出口策略与平台接口 |
 | [core/linkflow-singbox/](core/linkflow-singbox/) | Go 网络核心封装层、C-ABI 导出接口、`sing-box v1.14.9` 集成与连接生命周期回收 |
 | [third_party/](third_party/) | 锁定版本清单（`sing-box-lock.json`）及 `ohos-go` 19667c7 FD 泄漏修复补丁 |
 | [scripts/](scripts/) | ARM64 `libsingbox.so` 交叉构建脚本、`ohos-go` overlay 校验、ELF TLSDESC 检查与阶段静态验证脚本 |

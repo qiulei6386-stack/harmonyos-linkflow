@@ -1,0 +1,75 @@
+//go:build singbox
+
+package engine
+
+import (
+	"crypto/tls"
+	"net"
+	"testing"
+	"time"
+)
+
+func BenchmarkTicketCache(b *testing.B) {
+	cache := tls.NewLRUClientSessionCache(1)
+	const key = "tls.example.test"
+	state := new(tls.ClientSessionState)
+	cache.Put(key, state)
+	b.Run("hit", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			cache.Get(key)
+		}
+	})
+	b.Run("hit_put", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			cache.Get(key)
+			cache.Put(key, state)
+		}
+	})
+	b.Run("parallel_hit_put", func(b *testing.B) {
+		b.ReportAllocs()
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				cache.Get(key)
+				cache.Put(key, state)
+			}
+		})
+	})
+	b.Run("clear_put", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			cache.Put(key, nil)
+			cache.Put(key, state)
+		}
+	})
+}
+
+func TestTicketLocalCost(t *testing.T) {
+	const name = "tls.example.test"
+	cert, pool := testCertificate(t, name)
+	for _, tickets := range []bool{true, false} {
+		s := &transportSide{certificate: cert, serve: func(c net.Conn) { _, _ = c.Write([]byte{1}) }}
+		accept := s.acceptWithTickets(transportVariant{tls: true}, tickets)
+		c, err := miniTLSClient(name, "", "", pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := c.STDConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := exchangeTicket(accept, cfg); got || err != nil {
+			t.Fatalf("warmup resumed=%t err=%v", got, err)
+		}
+		const count = 64
+		start := time.Now()
+		for range count {
+			got, err := exchangeTicket(accept, cfg)
+			if got != tickets || err != nil {
+				t.Fatalf("resumed=%t err=%v", got, err)
+			}
+		}
+		t.Logf("tickets=%t n=%d ns_per_req=%d", tickets, count, time.Since(start).Nanoseconds()/count)
+	}
+}

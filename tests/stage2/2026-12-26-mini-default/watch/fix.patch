@@ -1,0 +1,353 @@
+diff --git a/core/linkflow-singbox/pkg/engine/tcp_line.go b/core/linkflow-singbox/pkg/engine/tcp_line.go
+index a64c9300a52488fc9062887922bf72c69fa8b6f5..d22db4ceedc833037cf892bcb8c3518110b6ef82 100644
+--- a/core/linkflow-singbox/pkg/engine/tcp_line.go
++++ b/core/linkflow-singbox/pkg/engine/tcp_line.go
+@@ -66,6 +66,7 @@ type tcpLines struct {
+ 	asleep  bool // no keepalive packets by themselves, see miniSleep
+ 	peers   map[string]*tcpPeer
+ 	refused func(began time.Time)       // the node took no new connection; may be nil
++	route   uint64                      // identifies the probe target, even after a switch away and back
+ 	instead func(context.Context) error // shows that the network works when another node has this one's place, see leave
+ }
+ 
+@@ -168,16 +169,22 @@ func (p *tcpPeer) took(state tcpLineState) {
+ 	p.away, p.again = time.Time{}, time.Time{}
+ }
+ 
+-func (l *tcpLine) closed() {
+-	// A successful kernel write may report back after Close. Stop the
+-	// watch under the same lock used by sent, look and hurry to arm it.
+-	l.mu.Lock()
+-	l.done = true
++// stopWatchLocked disarms a terminal connection even if a transport
++// wrapper calls closed later. The caller holds l.mu.
++func (l *tcpLine) stopWatchLocked() {
+ 	l.waiting.Store(false)
+ 	if l.timer != nil {
+ 		l.timer.Stop()
+ 		l.timer = nil
+ 	}
++}
++
++func (l *tcpLine) closed() {
++	// A successful kernel write may report back after Close. Stop the
++	// watch under the same lock used by sent, look and hurry to arm it.
++	l.mu.Lock()
++	l.done = true
++	l.stopWatchLocked()
+ 	l.mu.Unlock()
+ 
+ 	l.node.mu.Lock()
+@@ -360,7 +367,7 @@ func (n *tcpLines) carries(request interface{ LocalAddr() net.Addr }) *tcpLine {
+ 	defer n.mu.Unlock()
+ 	for _, p := range n.peers {
+ 		for l := range p.lines {
+-			if l.local == local {
++			if l.local == local && !l.gaveUp.Load() {
+ 				l.known.Store(true)
+ 				l.users.Add(1)
+ 				return l
+@@ -405,15 +412,20 @@ func (n *tcpLines) dropSpares(since time.Time) {
+ func (l *tcpLine) hurry() {
+ 	l.mu.Lock()
+ 	defer l.mu.Unlock()
+-	if l.waiting.Load() {
++	// An ACK may have stopped the old watch and a later write started
++	// another one. Only evidence newer than the current doubt can help.
++	if l.waiting.Load() && !l.doubt.IsZero() && l.node.reached(l.peer).at.After(l.doubt) {
+ 		l.timer.Reset(0)
+ 	}
+ }
+ 
+ // giveUp ends a connection that is lost, and has the others of its node asked that have been silent since then.
+ func (l *tcpLine) giveUp(since time.Time) {
++	if !l.claimLoss(false) {
++		return
++	}
+ 	l.node.dropSpares(since) // first: what was asked on this one is asked again at once
+-	l.end()
++	l.finishLoss()
+ 	l.node.mu.Lock()
+ 	defer l.node.mu.Unlock()
+ 	if !l.peer.asking { // it may be gone from the list already, or not
+@@ -424,12 +436,46 @@ func (l *tcpLine) giveUp(since time.Time) {
+ 
+ // end closes it. What was sent on it is not repeated any more.
+ func (l *tcpLine) end() {
++	if l.claimLoss(false) {
++		l.finishLoss()
++	}
++}
++
++// A delayed verdict must not turn a local close into a timeout, or
++// account for the same loss twice. Take locks in the same order as look.
++func (l *tcpLine) claimLoss(spare bool) bool {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if l.done || l.gaveUp.Load() {
++		return false
++	}
++	if spare {
++		// The kernel inspection was outside the node lock. A request may
++		// have claimed this connection in the meantime (see carries).
++		l.node.mu.Lock()
++		defer l.node.mu.Unlock()
++		if !l.known.Load() || l.users.Load() != 0 {
++			return false
++		}
++	}
++	l.gaveUp.Store(true)
++	l.stopWatchLocked()
++	return true
++}
++
++func (l *tcpLine) finishLoss() {
+ 	nodeTCP.lost.Add(1)
+-	l.drop()
++	l.dropSocket()
+ }
+ 
++// A spare that is retired with another line is not an independent loss.
+ func (l *tcpLine) drop() {
+-	l.gaveUp.Store(true)
++	if l.claimLoss(true) {
++		l.dropSocket()
++	}
++}
++
++func (l *tcpLine) dropSocket() {
+ 	l.node.lost.Store(time.Now().UnixNano())
+ 	_ = l.conn.SetLinger(0)
+ 	_ = l.conn.Close()
+@@ -460,14 +506,22 @@ func (n *tcpLines) reach(l *tcpLine, then func()) {
+ func (n *tcpLines) connect(p *tcpPeer, address string) {
+ 	ctx, cancel := context.WithTimeout(context.Background(), tcpLineProbe)
+ 	p.stop = cancel
+-	instead := n.instead
++	instead, route := n.instead, n.route
+ 	go func() {
+ 		defer cancel()
+ 		begin := time.Now()
+ 		state, err := n.anew(ctx, address, instead)
+ 		n.mu.Lock()
+-		if err != nil && instead == nil && n.instead != nil && len(p.lines) > 0 {
+-			n.connect(p, address) // another node has taken over since: it is asked instead
++		if len(p.lines) == 0 {
++			// The last line closed. Even a late success has no listeners.
++			p.stop, p.then = nil, nil
++			n.mu.Unlock()
++			return
++		}
++		if route != n.route {
++			// The route changed while the probe was in flight. A canceled
++			// dial may still succeed. Check the current route for the waiters.
++			n.connect(p, address)
+ 			n.mu.Unlock()
+ 			return
+ 		}
+@@ -516,6 +570,7 @@ func (n *tcpLines) anew(ctx context.Context, address string, instead func(contex
+ func (n *tcpLines) leave(instead func(context.Context) error) {
+ 	var lost []*tcpLine
+ 	n.mu.Lock()
++	n.route++
+ 	n.instead = instead
+ 	for _, p := range n.peers {
+ 		p.away, p.again = time.Time{}, time.Time{}
+@@ -547,7 +602,15 @@ func (n *tcpLines) onRefusal(refused func(began time.Time)) {
+ func (n *tcpLines) resume() {
+ 	n.mu.Lock()
+ 	defer n.mu.Unlock()
+-	n.instead = nil
++	if n.instead != nil {
++		n.route++
++		n.instead = nil
++		for _, p := range n.peers {
++			if p.stop != nil {
++				p.stop()
++			}
++		}
++	}
+ }
+ 
+ // setAsleep has the connections send no keepalive packets by themselves, or again.
+diff --git a/core/linkflow-singbox/pkg/engine/tcp_line_retire_test.go b/core/linkflow-singbox/pkg/engine/tcp_line_retire_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..dca013256c1afca307ca645db0a0e9e2a3c61b08
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/tcp_line_retire_test.go
+@@ -0,0 +1,175 @@
++//go:build singbox && go1.25
++
++package engine
++
++import (
++	"context"
++	"net"
++	"sync"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"testing/synctest"
++	"time"
++)
++
++// Use a zero TCPConn (no socket or network) for Close and SetLinger. They
++// return EINVAL; the state transitions must not depend on those errors.
++func TestTCPLineRetireAfterClose(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		l := newWatchForTest()
++		l.conn = new(net.TCPConn)
++		c := miniLineConn{line: l, conn: l.conn}
++		q := lookupOnLine{node: l.node, since: time.Now()}
++		before := nodeTCP.lost.Load()
++		l.sent()
++		_ = c.Close()
++		time.Sleep(time.Millisecond)
++		// A timeout verdict and a network sweep were both pending when Close won.
++		l.giveUp(time.Now())
++		l.end()
++		synctest.Wait()
++		if delta := nodeTCP.lost.Load() - before; delta != 0 || l.gaveUp.Load() || c.reason(net.ErrClosed) != net.ErrClosed || q.lost(net.ErrClosed) {
++			t.Fatalf("local close reclassified: losses=%d timeout=%t retry=%t", delta, l.gaveUp.Load(), q.lost(net.ErrClosed))
++		}
++	})
++}
++
++func TestTCPLineRetireOnce(t *testing.T) {
++	l := newWatchForTest()
++	l.conn = new(net.TCPConn)
++	defer l.closed()
++	before := nodeTCP.lost.Load()
++	l.sent()
++	var all sync.WaitGroup
++	for range 8 {
++		all.Go(l.end)
++	}
++	all.Wait()
++	if delta := nodeTCP.lost.Load() - before; delta != 1 || !l.gaveUp.Load() || l.waiting.Load() || l.timer != nil {
++		t.Fatalf("overlapping loss verdicts: losses=%d armed=%t timer=%t", delta, l.waiting.Load(), l.timer != nil)
++	}
++	if (&miniLineConn{line: l}).reason(net.ErrClosed) != syscall.ETIMEDOUT {
++		t.Fatal("actual timeout lost")
++	}
++}
++
++func TestTCPLineRetireSpareReused(t *testing.T) {
++	l := newWatchForTest()
++	l.conn = new(net.TCPConn)
++	defer l.closed()
++	near, far := net.Pipe()
++	defer near.Close()
++	defer far.Close()
++	l.local = near.LocalAddr().String()
++	l.known.Store(true)
++	// dropSpares has inspected this idle connection. A request took it before
++	// the pending drop gets to commit its decision.
++	if l.node.carries(near) != l {
++		t.Fatal("request not counted")
++	}
++	l.drop()
++	if l.gaveUp.Load() || l.node.lost.Load() != 0 {
++		t.Fatal("retired spare now carrying a request")
++	}
++	l.leaves()
++	l.drop()
++	if !l.gaveUp.Load() || l.node.lost.Load() == 0 || l.node.carries(near) != nil {
++		t.Fatal("retired spare still available")
++	}
++}
++
++func TestTCPLineRetireLateHurry(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		l := newWatchForTest()
++		defer l.closed()
++		var wakes atomic.Int32
++		l.timer = time.AfterFunc(time.Hour, func() { wakes.Add(1) })
++		l.sent()
++		l.doubt = time.Now()
++		// An old probe has completed. Its callback is delayed until the receiver
++		// has observed an ACK and another send has armed a new watch.
++		late := l.hurry
++		l.checkAck(func(syscall.RawConn) (tcpLineState, bool) { return tcpLineState{}, true })
++		l.sent()
++		late()
++		synctest.Wait()
++		if wakes.Load() != 0 {
++			t.Fatal("old probe woke the new watch")
++		}
++		time.Sleep(tcpLineDoubt)
++		synctest.Wait()
++		if wakes.Load() != 1 {
++			t.Fatal("new watch did not fire on schedule")
++		}
++	})
++}
++
++func TestTCPLineRetireCanceledProbe(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		l := newWatchForTest()
++		var called atomic.Int32
++		l.node.dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
++			// The underlying dialer may still report success after cancellation.
++			<-ctx.Done()
++			near, far := net.Pipe()
++			_ = far.Close()
++			return near, nil
++		}
++		l.node.reach(l, func() { called.Add(1) })
++		synctest.Wait()
++		l.closed()
++		synctest.Wait()
++		l.node.mu.Lock()
++		defer l.node.mu.Unlock()
++		p := l.peer
++		if called.Load() != 0 || !p.reached.at.IsZero() || p.stop != nil || len(p.then) != 0 {
++			t.Fatalf("canceled probe published success: callbacks=%d reached=%t", called.Load(), !p.reached.at.IsZero())
++		}
++	})
++}
++
++// A successful check on the replacement is not evidence that the original
++// node is reachable after it resumes. Re-run the pending check there once.
++func TestTCPLineRetireProbeAfterResume(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		l := newWatchForTest()
++		defer l.closed()
++		release := make(chan struct{})
++		l.node.instead = func(context.Context) error { <-release; return nil }
++		var direct, answered atomic.Int32
++		l.node.dial = func(context.Context, string, string) (net.Conn, error) {
++			direct.Add(1)
++			near, far := net.Pipe()
++			_ = far.Close()
++			return near, nil
++		}
++		l.node.reach(l, func() { answered.Add(1) })
++		synctest.Wait()
++		l.node.resume()
++		close(release)
++		synctest.Wait()
++		if direct.Load() != 1 || answered.Load() != 1 {
++			t.Fatalf("stale success: primary=%d callbacks=%d", direct.Load(), answered.Load())
++		}
++	})
++}
++
++// A fresh successful probe must still wake a watch that is waiting for it.
++func TestTCPLineCurrentHurry(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		l := newWatchForTest()
++		defer l.closed()
++		var wakes atomic.Int32
++		l.timer = time.AfterFunc(time.Hour, func() { wakes.Add(1) })
++		l.sent()
++		l.doubt = time.Now()
++		time.Sleep(time.Millisecond)
++		l.peer.took(tcpLineState{clean: true, roundTrip: time.Millisecond})
++		l.hurry()
++		synctest.Wait()
++		if wakes.Load() != 1 {
++			t.Fatal("current probe did not wake its watch")
++		}
++	})
++}

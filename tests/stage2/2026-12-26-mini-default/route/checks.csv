@@ -1,0 +1,6 @@
+build,suite,runs,top_level_pass,pass_including_subtests,classification_cases_per_run,fail,skip,race,seconds
+before,before-agreement,1,1,1,2640,0,0,on,1.394
+after,after-agreement,1,1,1,2640,0,0,on,1.427
+after,targeted,20,160,200,,0,0,on,1.631
+after,guards,1,55,269,,0,0,on,4.293
+after,package,1,143,602,,0,0,on,12.944
