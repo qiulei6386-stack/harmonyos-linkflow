@@ -88,7 +88,7 @@ func newMiniVLESSLibraryDialer(o miniVLESSOptions, dial miniVLESSDialFunc) (*min
 		}
 		d.request, d.packet = miniVLESSRequest(client, o.Flow, nil, grpc), miniVLESSPacket(client, nil, grpc)
 	}
-	// Without gRPC the stream does not pass on the end of an upload, with or without Vision.
-	d.tail = !o.GRPC.On
+	// A finished upload may still be waiting for a slow response. REALITY
+	// cannot distinguish that half-close from an abandoned stream; keep the relay deadline.
 	return d, nil
 }

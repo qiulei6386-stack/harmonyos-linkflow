@@ -79,8 +79,17 @@ func miniConfig(spec miniSpec) minibox.Config {
 		// sing-box's evaluate / match_response / respond for unlisted names (ProfileConfigManager): a domestic
 		// answer from the node's resolver is asked again through the direct resolver.
 		if r.Policy == "overseas_proxy" {
-			cfg.RequeryDomesticAnswers, cfg.HomeSubnet = true, miniHomeSubnet
-			at := slices.IndexFunc(r.Rules, func(rule miniRoute) bool { return rule.CNIP })
+			cfg.RequeryDomesticAnswers = true
+			// Only the dedicated domestic domain list is evidence for the
+			// extra lookup. Never infer ownership from a user's exceptions.
+			for i, route := range r.Rules {
+				if route.ruleSet == "cn_domains" && route.Action == "direct" {
+					cfg.HomeDomains = []policy.Rule{cfg.Rules[i]}
+					cfg.HomeSubnet = miniHomeSubnet
+					break
+				}
+			}
+			at := slices.IndexFunc(r.Rules, func(rule miniRoute) bool { return rule.ruleSet == "cn_ip" })
 			if at < 0 {
 				at = len(cfg.Rules)
 			}

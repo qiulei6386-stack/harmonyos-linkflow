@@ -75,6 +75,9 @@ type Config struct {
 	// is asked what an unlisted name looks like from there, so that domestic sites with servers abroad as well are
 	// recognised (dns_from_home.go).
 	HomeSubnet netip.Prefix
+	// Built-in domestic names only. User routing exceptions are not evidence
+	// about other sites. An empty list disables the optional subnet lookup.
+	HomeDomains []policy.Rule
 }
 
 type Stats struct {
@@ -103,6 +106,7 @@ type Engine struct {
 	dnsSessions           map[string]tls.ClientSessionCache // by exit, see sessions
 	dnsViews              map[string]*homeView              // names that are being looked at, of this epoch (dns_from_home.go)
 	homeSubnet            netip.Prefix                      // of the visitor from home; none if no name is looked at
+	homeDomains           *policy.Table
 	network               string
 	state                 Stats
 	sent, received        atomic.Uint64
@@ -155,6 +159,18 @@ func Open(c Config, out Outbounds) (*Engine, error) {
 	if err != nil {
 		return nil, ErrConfig
 	}
+	var homeDomains *policy.Table
+	if c.HomeSubnet.IsValid() && len(c.HomeDomains) != 0 {
+		for _, r := range c.HomeDomains {
+			if r.Action != policy.Direct || len(r.CIDRs) != 0 || r.Network != "" || len(r.Ports) != 0 || len(r.Domains)+len(r.Suffixes) == 0 {
+				return nil, ErrConfig
+			}
+		}
+		homeDomains, err = policy.Compile(c.HomeDomains, policy.Proxy)
+		if err != nil {
+			return nil, ErrConfig
+		}
+	}
 	// Keep a private snapshot of the referenced exits. Changes to a caller's
 	// draft must not affect a session that has already passed validation.
 	exits := table.Outbounds()
@@ -186,8 +202,8 @@ func Open(c Config, out Outbounds) (*Engine, error) {
 		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, networkDNS: c.NetworkDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
 		dnsEpoch: 1, dnsIdle: dnsShareIdle,
 		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC, trackDNS: mayDirectIP(c) || len(exits) > 0, namedExits: len(exits) > 0,
-		transportIndependent: transportIndependent,
-		requeryDomestic:      transportIndependent && c.RequeryDomesticAnswers && c.DirectDNS.IsValid() && c.ProxyDNS.IsValid(), homeSubnet: c.HomeSubnet}, nil
+		transportIndependent: transportIndependent, homeDomains: homeDomains,
+		requeryDomestic: transportIndependent && c.RequeryDomesticAnswers && c.DirectDNS.IsValid() && c.ProxyDNS.IsValid(), homeSubnet: c.HomeSubnet}, nil
 }
 
 func (e *Engine) Stats() Stats {

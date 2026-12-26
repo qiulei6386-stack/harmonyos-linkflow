@@ -23,10 +23,8 @@ const (
 	halfTime = 30 * time.Second
 	// datagramIdle is how long a datagram flow may be silent in both directions.
 	datagramIdle = time.Minute
-	// quicIdle is the same for QUIC, whose clients give up a connection themselves after this time, without a word. If one
-	// goes on nevertheless, its next packet begins a new flow of the same name (Recall), and its server notes that it comes
-	// from another address, as QUIC has it. Meanwhile the flow holds its connection to the node, and one over QUIC is kept
-	// alive for it.
+	// quicIdle releases an identified QUIC flow on port 443 sooner so it
+	// stops keeping the node alive. Recall can route a later packet by name.
 	quicIdle = 30 * time.Second
 	// datagramBuffer is what a datagram flow holds to wait for the node's next one. It has to be longer than each that is
 	// to come through. No more than a few KB ever arrive over the internet.
@@ -245,18 +243,14 @@ func (r *relay) download() error {
 	}
 }
 
-// carryDatagrams carries a datagram flow to that port until nothing has come from either side for datagramIdle, one of them
-// fails or the stack ends. held are the first datagrams, already read.
-func carryDatagrams(ctx context.Context, local, remote net.Conn, port uint16, held [][]byte) {
+// carryDatagrams carries a flow until neither side has sent anything for limit,
+// one side fails or the stack ends. held are the first datagrams, already read.
+func carryDatagrams(ctx context.Context, local, remote net.Conn, limit time.Duration, held [][]byte) {
 	end := sync.OnceFunc(func() { local.Close(); remote.Close() })
 	defer end()
 	stop := context.AfterFunc(ctx, end)
 	defer stop()
 	// One inactivity deadline for both directions. A datagram read on either side keeps even a one-way stream active.
-	limit := datagramIdle
-	if port == 443 {
-		limit = quicIdle
-	}
 	idle := time.AfterFunc(limit, end)
 	defer idle.Stop()
 	pass := func(to, from net.Conn, b []byte) bool {

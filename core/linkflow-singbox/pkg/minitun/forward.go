@@ -96,6 +96,7 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
 	var first []byte  // of a stream
 	var held [][]byte // of a datagram flow, one by one
 	var request sniff.Result
+	idle := datagramIdle
 	if s.flow != nil {
 		// A stack can retire before this flow has an engine flow. Stop the
 		// pending local read as well, without starting a per-flow worker.
@@ -106,7 +107,15 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
 			first, request, ready = sniffStream(local)
 		} else {
 			who := flowID{client: addrPort(id.RemoteAddress, id.RemotePort), server: addr}
-			held, request, ready = s.sniffDatagrams(local, who)
+			held, request, ready = sniffDatagrams(local)
+			// Only a QUIC Initial on this flow justifies the shorter timeout.
+			// A remembered name can outlive reuse of the same UDP ports.
+			if addr.Port() == 443 && request.Protocol == "quic" {
+				idle = quicIdle
+			}
+			if ready && request.Protocol == "" {
+				request = s.recall.find(who)
+			}
 			if request.Protocol != "" {
 				defer func() { s.recall.keep(who, request) }()
 			}
@@ -141,7 +150,7 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
 		return
 	}
 	if network == "udp" {
-		carryDatagrams(s.ctx, local, remote, addr.Port(), held)
+		carryDatagrams(s.ctx, local, remote, idle, held)
 		return
 	}
 	r := newRelay(local, remote)
@@ -181,8 +190,8 @@ func addrPort(a tcpip.Address, port uint16) netip.AddrPort {
 // sniffDatagrams reads a datagram flow's first packets for the name in a QUIC ClientHello and returns them one
 // by one, for replay. Only the rest of a ClientHello is waited for, up to prefixLimit: a client sends its pieces
 // back to back. Any other flow goes on with its first datagram, which was queued with the flow, and loses no
-// time. A flow that does not begin with a whole ClientHello may be a connection that named its server before.
-func (s *Stack) sniffDatagrams(local net.Conn, who flowID) (held [][]byte, request sniff.Result, ready bool) {
+// time. An incomplete ClientHello leaves the caller to look up any earlier name.
+func sniffDatagrams(local net.Conn) (held [][]byte, request sniff.Result, ready bool) {
 	if local.SetReadDeadline(time.Now().Add(prefixLimit)) != nil {
 		return nil, sniff.Result{}, false
 	}
@@ -211,10 +220,7 @@ func (s *Stack) sniffDatagrams(local net.Conn, who flowID) (held [][]byte, reque
 			return held, request, true
 		}
 	}
-	if known := s.recall.find(who); known.Name != "" {
-		request = known
-	}
-	return held, request, true
+	return held, sniff.Result{}, true
 }
 
 // sniffStream reads a stream's first client bytes for the name of the request (package sniff). The

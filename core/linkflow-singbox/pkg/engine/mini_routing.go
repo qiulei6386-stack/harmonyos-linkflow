@@ -37,12 +37,12 @@ type miniRouting struct {
 // miniRoute mirrors mini-box policy.Rule: the first rule whose names or prefixes match a request decides.
 // Outbound names another exit for a proxy rule; "" is the primary node.
 type miniRoute struct {
+	ruleSet  string // Parser-assigned provenance. Inline and user exceptions have no rule-set identity.
 	Action   string
 	Outbound string
 	Domains  []string
 	Suffixes []string
 	CIDRs    []string
-	CNIP     bool // the rule pack's list of domestic addresses
 }
 
 type miniPlanJSON struct {
@@ -192,7 +192,7 @@ func parseMiniRouting(raw []byte, readFile func(string) ([]byte, error)) (miniRo
 			if err != nil {
 				return miniRouting{}, err
 			}
-			loaded.Action, loaded.CNIP = r.Action, addresses
+			loaded.Action, loaded.ruleSet = r.Action, r.RuleSet
 			route = loaded
 		}
 		count := len(route.Domains) + len(route.Suffixes) + len(route.CIDRs)

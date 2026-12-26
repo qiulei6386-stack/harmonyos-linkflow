@@ -88,7 +88,8 @@ func Zone(p []byte) (zone, primary string) {
 		if typ != 6 {
 			return true
 		}
-		if next := skipName(p, data); next > 0 && next <= end {
+		// Both names must be followed by the five 32-bit fields.
+		if next := skipName(p, data); next > 0 && next < end-20 && skipName(p, next) == end-20 {
 			zone, primary = addressOwner(p, owner), addressOwner(p, data)
 		}
 		return false

@@ -324,3 +324,45 @@ func TestShippedListKnowsWhoServesDomesticSites(t *testing.T) {
 		}
 	}
 }
+
+// Application traffic supplies both the name and the resolved address, unlike DNS.
+func TestOverseasEditionsWithDomesticIP(t *testing.T) {
+	spec := shippedPlan(t)
+	address := netip.MustParseAddr("162.14.18.219")
+	check := func(name string, want policy.Action) {
+		t.Helper()
+		cfg := miniConfig(spec)
+		table, err := policy.Compile(cfg.Rules, cfg.Default)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, network := range []string{"tcp", "udp"} {
+			if got, fallback := table.DecideFallback(name, address, network, 443); got != want || fallback {
+				t.Errorf("%s %s got %s fallback=%v, want explicit %s", name, network, got, fallback, want)
+			}
+		}
+	}
+	check("www.voovmeeting.com", policy.Proxy)
+	check("voovmeeting.com", policy.Proxy)
+	check("unlisted.example", policy.Direct)
+	spec.Routing.Rules = append([]miniRoute{{Action: "direct", Domains: []string{"www.voovmeeting.com"}}}, spec.Routing.Rules...)
+	check("www.voovmeeting.com", policy.Direct)
+	check("voovmeeting.com", policy.Proxy)
+}
+
+func TestHomeLookupRequiresDedicatedDomainPack(t *testing.T) {
+	spec := shippedPlan(t)
+	cfg := miniConfig(spec)
+	if len(cfg.HomeDomains) != 1 || !cfg.HomeSubnet.IsValid() {
+		t.Fatal("dedicated domestic list missing")
+	}
+	// Preserve the actual patterns and order, but treat them as inline user rules.
+	for i := range spec.Routing.Rules {
+		if spec.Routing.Rules[i].ruleSet == "cn_domains" {
+			spec.Routing.Rules[i].ruleSet = ""
+		}
+	}
+	if cfg = miniConfig(spec); len(cfg.HomeDomains) != 0 || cfg.HomeSubnet.IsValid() || !cfg.RequeryDomesticAnswers {
+		t.Fatal("inline exceptions must not enable the additional regional lookup")
+	}
+}

@@ -142,6 +142,8 @@ func TestZone(t *testing.T) {
 		"none":                  {answered(q, nil, nil), "", ""},
 		"cut off in the name":   {answered(q, nil, [][]byte{own})[:len(q)+20], "", ""},
 		"a name longer than it": {answered(q, nil, [][]byte{rr(wire("shop.example"), 6, []byte{3, 'n', 's'})}), "", ""},
+		"only the primary":      {answered(q, nil, [][]byte{rr(wire("shop.example"), 6, wire("ns.example"))}), "", ""},
+		"missing SOA field":     {answered(q, nil, [][]byte{rr(wire("shop.example"), 6, append(append(wire("ns.example"), 0), make([]byte, 16)...))}), "", ""},
 		"nothing":               {nil, "", ""},
 	} {
 		if zone, primary := Zone(c.reply); zone != c.zone || primary != c.primary {

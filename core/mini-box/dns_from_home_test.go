@@ -70,6 +70,7 @@ func homeEngine(t *testing.T, change func(*Config)) (*Engine, *homeWorld) {
 		DirectDNS: netip.MustParseAddrPort(domesticDirectDNS), ProxyDNS: netip.MustParseAddrPort(domesticProxyDNS),
 		RequeryDomesticAnswers: true, HomeSubnet: homeSubnet, IPv4Only: true,
 	}
+	c.HomeDomains = c.Rules[3:4:4]
 	if change != nil {
 		change(&c)
 	}
@@ -390,8 +391,9 @@ func TestDomesticSiteWithServersAbroad(t *testing.T) {
 // Nothing changes for whoever does not ask for it, nor where a rule decides by port: DNS cannot know that.
 func TestServersAbroadWithoutAView(t *testing.T) {
 	for what, change := range map[string]func(*Config){
-		"no subnet":      func(c *Config) { c.HomeSubnet = netip.Prefix{} },
-		"no second look": func(c *Config) { c.RequeryDomesticAnswers = false },
+		"no subnet":        func(c *Config) { c.HomeSubnet = netip.Prefix{} },
+		"no domestic list": func(c *Config) { c.HomeDomains = nil },
+		"no second look":   func(c *Config) { c.RequeryDomesticAnswers = false },
 		"rules for ports": func(c *Config) {
 			c.Rules = append(c.Rules, policy.Rule{Action: policy.Direct, Ports: []uint16{123}})
 		},
@@ -399,6 +401,113 @@ func TestServersAbroadWithoutAView(t *testing.T) {
 		t.Run(what, func(t *testing.T) {
 			inShops(t, change, func(t *testing.T, e *Engine, w *homeWorld, name string, _ []string) {
 				w.expect(t, e, name, siteAbroad, "node: "+name+" A")
+			})
+		})
+	}
+}
+
+// The ECS answer and zone would otherwise qualify. The direct resolver
+// must never see the name, even if it would return a domestic address.
+func TestHomeViewCannotOverrideConflictingAnswers(t *testing.T) {
+	const name = "www.shop.example"
+	for what, c := range map[string]struct {
+		alias   string
+		addrs   []netip.Addr
+		service []byte
+	}{
+		"proxied alias":          {alias: "cdn.chatgpt.com"},
+		"blocked alias":          {alias: "blocked.example"},
+		"local alias":            {alias: "cdn.lan"},
+		"mixed":                  {addrs: []netip.Addr{siteAbroad, siteFromNode}},
+		"private":                {addrs: []netip.Addr{netip.MustParseAddr("10.0.1.9")}},
+		"explicit proxy address": {addrs: []netip.Addr{netip.MustParseAddr("192.0.2.7")}},
+		"proxied service alias":  {alias: "cdn.chatgpt.com", service: dnService(60)[12:]},
+		"service target":         {service: append([]byte{0, 1}, nameWire("cdn.chatgpt.com")...)},
+		"broken service hint":    {service: []byte{0, 1, 0, 0, 4, 0, 4, 1}},
+		"mixed service hints":    {service: append(append([]byte{0, 1, 0, 0, 4, 0, 8}, siteAbroad.AsSlice()...), siteFromNode.AsSlice()...)},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, w := homeEngine(t, func(c *Config) {
+					c.Rules = append(c.Rules, policy.Rule{Action: policy.Block, Domains: []string{"blocked.example"}},
+						policy.Rule{Action: policy.Proxy, CIDRs: []string{"192.0.2.7/32"}})
+				})
+				w.zones["shop.example"] = "ns.dns-cn.example"
+				if c.addrs == nil {
+					c.addrs = []netip.Addr{siteAbroad}
+				}
+				w.sites[name] = worldSite{alias: c.alias, abroad: c.addrs, service: c.service,
+					home: []netip.Addr{siteFromNode}, direct: []netip.Addr{siteAtHome}}
+				kind := uint16(siteA)
+				if c.service != nil {
+					kind = siteHTTPS
+				}
+				got, asked, reply := w.look(t, e, name, kind)
+				if e.sites.Known(name, time.Now()) || slices.ContainsFunc(asked, func(s string) bool {
+					return strings.HasPrefix(s, "direct:") || strings.HasSuffix(s, " SOA")
+				}) {
+					t.Fatalf("unexpected disclosure or site classification: %v", asked)
+				}
+				want := slices.SortedFunc(slices.Values(c.addrs), netip.Addr.Compare)
+				if kind == siteA && !slices.Equal(got, want) || kind == siteHTTPS && !dnswire.Found(reply) {
+					t.Fatalf("lost the proxy answer: %x", reply)
+				}
+			})
+		})
+	}
+}
+
+func TestRegionalLoopbackNeedsIndependentEvidence(t *testing.T) {
+	const name = "www.shop.example"
+	loop := netip.MustParseAddr("127.0.0.1")
+	for _, c := range []struct {
+		label      string
+		route      policy.Action
+		zone       string
+		alias      string
+		ips        []netip.Addr
+		wantDirect bool
+	}{
+		{"single placeholder", policy.Direct, "ns.dns-cn.example", "", []netip.Addr{loop}, true},
+		{"no proof", policy.Direct, "unlisted.example", "", []netip.Addr{loop}, false},
+		{"proxy address", policy.Proxy, "ns.dns-cn.example", "", []netip.Addr{loop}, false},
+		{"blocked address", policy.Block, "ns.dns-cn.example", "", []netip.Addr{loop}, false},
+		{"mixed", policy.Direct, "ns.dns-cn.example", "", []netip.Addr{loop, siteAbroad}, false},
+		{"alias", policy.Direct, "ns.dns-cn.example", "img.cdn-cn.example", []netip.Addr{loop}, false},
+		{"another loopback", policy.Direct, "ns.dns-cn.example", "", []netip.Addr{netip.MustParseAddr("127.0.0.2")}, false},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, w := homeEngine(t, func(cfg *Config) {
+					cfg.Rules = append(cfg.Rules, policy.Rule{Action: c.route, CIDRs: []string{"127.0.0.0/8"}})
+				})
+				w.zones["shop.example"] = c.zone
+				w.sites[name] = worldSite{alias: c.alias, abroad: c.ips, home: []netip.Addr{siteFromNode}, direct: []netip.Addr{siteAtHome}}
+				got, asked, _ := w.look(t, e, name, siteA)
+				usedDirect := slices.ContainsFunc(asked, func(s string) bool { return strings.HasPrefix(s, "direct:") })
+				if usedDirect != c.wantDirect || e.sites.Known(name, time.Now()) != c.wantDirect {
+					t.Fatalf("wrong resolver or cache decision: %q", asked)
+				}
+				if c.wantDirect && !slices.Equal(got, []netip.Addr{siteAtHome}) {
+					t.Fatalf("expected public home reply, got %v", got)
+				}
+			})
+		})
+	}
+}
+
+func TestUserDirectNamesDoNotProveSiteOwnership(t *testing.T) {
+	const name = "www.shop.example"
+	for _, alias := range []string{"", "edge.custom.example"} {
+		t.Run("alias="+alias, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, w := homeEngine(t, func(c *Config) {
+					c.Rules = append(c.Rules, policy.Rule{Action: policy.Direct, Suffixes: []string{"custom.example"}})
+				})
+				w.zones["shop.example"] = "ns.custom.example"
+				w.sites[name] = worldSite{alias: alias, abroad: []netip.Addr{siteAbroad},
+					home: []netip.Addr{siteFromNode}, direct: []netip.Addr{siteAtHome}}
+				w.expect(t, e, name, siteAbroad, append(zoneQuestions(name), "node: "+name+" A", "node: "+name+" A from home")...)
 			})
 		})
 	}

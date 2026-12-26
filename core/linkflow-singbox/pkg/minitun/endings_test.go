@@ -305,13 +305,13 @@ func TestDatagramFlowLastsWhileItIsUsed(t *testing.T) {
 	for _, c := range []struct {
 		name         string
 		fromNode     bool
-		port         uint16
+		idle         time.Duration
 		pause, limit time.Duration
 	}{
-		{"the node sends", true, 3478, 40 * time.Second, time.Minute},
-		{"the application sends", false, 3478, 40 * time.Second, time.Minute},
-		{"a QUIC server sends", true, 443, 25 * time.Second, 30 * time.Second},
-		{"a QUIC client sends", false, 443, 25 * time.Second, 30 * time.Second},
+		{"the node sends", true, datagramIdle, 40 * time.Second, time.Minute},
+		{"the application sends", false, datagramIdle, 40 * time.Second, time.Minute},
+		{"a QUIC server sends", true, quicIdle, 25 * time.Second, 30 * time.Second},
+		{"a QUIC client sends", false, quicIdle, 25 * time.Second, 30 * time.Second},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -320,7 +320,7 @@ func TestDatagramFlowLastsWhileItIsUsed(t *testing.T) {
 				over := make(chan struct{})
 				go func() {
 					defer close(over)
-					carryDatagrams(t.Context(), toApp, toPeer, c.port, nil)
+					carryDatagrams(t.Context(), toApp, toPeer, c.idle, nil)
 				}()
 				from, to := app, peer
 				if c.fromNode {

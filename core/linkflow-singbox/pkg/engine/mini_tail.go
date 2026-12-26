@@ -10,10 +10,9 @@ import (
 const miniTailQuiet = 5 * time.Second
 
 // miniTailStream is a stream of a protocol that cannot tell the node when the client has finished sending (Hysteria2,
-// TUIC, AnyTLS, VLESS over REALITY, Vision, and anything inside a WebSocket). The node keeps such a flow open, so the relay
-// waits up to 30 seconds for a reply that mostly is not coming: the client has closed. Meanwhile the flow holds its
-// connection, and QUIC keeps that alive. When it ends at last, the radio has to be switched on again for that alone. Here a
-// reply that has begun, or begins in time, still arrives in full, and a quiet flow ends after miniTailQuiet.
+// TUIC, AnyTLS, and anything inside a WebSocket). The node keeps such a flow open, so the relay waits up to 30 seconds for a reply that mostly is not
+// coming: the client has closed. Meanwhile the flow holds its connection, and QUIC keeps that alive. Here a reply that
+// has begun, or begins in time, still arrives in full, and a quiet flow ends after miniTailQuiet.
 type miniTailStream struct {
 	*miniVLESSStream
 

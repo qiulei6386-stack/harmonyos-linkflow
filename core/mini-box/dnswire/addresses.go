@@ -11,12 +11,32 @@ import (
 // Match every address, even if the first already matches. A CNAME chain must
 // be in order, short and acyclic, with no conflicting policy for its targets.
 func MatchAddressAnswer(p []byte, allowIP func(netip.Addr) bool, allowAlias func(string) bool) bool {
+	return matchSiteAnswer(p, allowIP, allowAlias, false, false)
+}
+
+// SingleLoopbackA recognises one A record for 127.0.0.1. Reject CNAMEs,
+// service records, mixed sets and malformed packets.
+func SingleLoopbackA(p []byte) bool {
+	return len(p) >= headerSize && be.Uint16(p[6:]) == 1 &&
+		MatchAddressAnswer(p, func(ip netip.Addr) bool {
+			return ip == netip.AddrFrom4([4]byte{127, 0, 0, 1})
+		}, nil)
+}
+
+// MatchSiteAnswer also handles service records for the same target. Only
+// the direct resolver may return NODATA for an optional AAAA or service.
+func MatchSiteAnswer(p []byte, allowIP func(netip.Addr) bool, allowAlias func(string) bool, allowEmpty bool) bool {
+	return matchSiteAnswer(p, allowIP, allowAlias, true, allowEmpty)
+}
+
+func matchSiteAnswer(p []byte, allowIP func(netip.Addr) bool, allowAlias func(string) bool, services, allowEmpty bool) bool {
 	// Standard response, no truncation and no error.
 	if len(p) < headerSize || len(p) > maxMessage || be.Uint16(p[2:])&0xfa4f != qr || be.Uint16(p[4:]) != 1 || allowIP == nil {
 		return false
 	}
 	q, off, ok := readQuestion(p)
-	if !ok || (q.typ != 1 && q.typ != 28) {
+	service := services && (q.typ == 64 || q.typ == 65)
+	if !ok || (q.typ != 1 && q.typ != 28 && !service) {
 		return false
 	}
 	const maxAliases = 8
@@ -27,7 +47,7 @@ func MatchAddressAnswer(p []byte, allowIP func(netip.Addr) bool, allowAlias func
 	n := int(be.Uint16(p[6:]))
 	total := n + int(be.Uint16(p[8:])) + int(be.Uint16(p[10:]))
 	// The optional optimisation should never need unbounded per-record work.
-	if n == 0 || n > 64 || total > 128 {
+	if n > 64 || total > 128 {
 		return false
 	}
 	for i := 0; i < total; i++ {
@@ -79,6 +99,13 @@ func MatchAddressAnswer(p []byte, allowIP func(netip.Addr) bool, allowAlias func
 			nAlias++
 			owner = target
 		case q.typ:
+			if service {
+				if !matchService(p[data:off], allowIP) {
+					return false
+				}
+				found = true
+				continue
+			}
 			if q.typ == 1 && size != 4 || q.typ == 28 && size != 16 {
 				return false
 			}
@@ -91,7 +118,44 @@ func MatchAddressAnswer(p []byte, allowIP func(netip.Addr) bool, allowAlias func
 			return false
 		}
 	}
-	return found && off == len(p)
+	return (found || allowEmpty && q.typ != 1) && off == len(p)
+}
+
+// Only ServiceMode for the owner itself is unambiguous. A different
+// target would require a separate routing decision. Check every IP hint.
+func matchService(data []byte, allowIP func(netip.Addr) bool) bool {
+	if len(data) < 3 || be.Uint16(data) == 0 || data[2] != 0 {
+		return false
+	}
+	last := -1
+	for data = data[3:]; len(data) != 0; {
+		if len(data) < 4 {
+			return false
+		}
+		key, length := int(be.Uint16(data)), int(be.Uint16(data[2:]))
+		if key <= last || length > len(data)-4 {
+			return false
+		}
+		value := data[4 : 4+length]
+		data, last = data[4+length:], key
+		if key != 4 && key != 6 {
+			continue
+		}
+		width := 4
+		if key == 6 {
+			width = 16
+		}
+		if length == 0 || length%width != 0 {
+			return false
+		}
+		for ; len(value) != 0; value = value[width:] {
+			ip, _ := netip.AddrFromSlice(value[:width])
+			if ip.Is4In6() || !allowIP(ip) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // EachAddress calls use for every IN A and AAAA record in the answer section of a reply that Exchange returned,

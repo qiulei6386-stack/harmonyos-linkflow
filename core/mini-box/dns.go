@@ -113,7 +113,7 @@ func (e *Engine) resolveRoute(ctx context.Context, query []byte, epoch uint64, r
 // The node's answer stands unless the name turns out to be that of a domestic site: because all addresses in it are domestic
 // ones, or because a visitor from home would be sent to such addresses and the site is a domestic company's
 // (dns_from_home.go). Then the direct resolver is asked, and its answer counts if it has domestic addresses only. A mixed
-// answer of the node's is asked again only in the second case. Whatever is in doubt stays on the node.
+// answer or one with a conflicting policy stays on the node, even with a favourable subnet answer.
 //
 // It also reports whether the delivered answer's addresses were kept as proxied routes, so a remembered copy is settled the
 // same way.
@@ -139,7 +139,7 @@ func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch ui
 	if known {
 		direct, err := atHome()
 		switch {
-		case err == nil && e.fitsDomesticSite(query, direct):
+		case err == nil && e.fitsDomesticSite(direct):
 			return deliver(direct, nil, false)
 		case service:
 			return noService()
@@ -154,10 +154,10 @@ func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch ui
 	remote, err := e.exchangeVia(ctx, query, epoch, policy.Proxy, e.proxyDNS,
 		e.sharedExchange(epoch, policy.Route{Action: policy.Proxy}, e.proxyDNS))
 	domestic := err == nil && e.domesticAnswer(remote)
-	if err == nil && !domestic && view != nil && dnswire.Found(remote) && view.isHome(ctx, remote) {
+	if err == nil && !domestic && view != nil && e.canCheckFromHome(remote) && view.isHome(ctx, remote) {
 		direct, err := atHome()
 		switch {
-		case err == nil && e.fitsDomesticSite(query, direct):
+		case err == nil && e.fitsDomesticSite(direct):
 			reply, keep, err := deliver(direct, nil, false)
 			if err == nil { // whatever was asked for: the addresses that a visitor from home gets are domestic ones
 				e.sites.Add(name, time.Now())
@@ -188,31 +188,35 @@ func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch ui
 
 // fitsDomesticSite tells whether the direct resolver's answer about a known domestic site is that of one. That there is
 // nothing fits as well, except for its IPv4 addresses.
-func (e *Engine) fitsDomesticSite(query, reply []byte) bool {
-	if e.domesticAnswer(reply) {
-		return true
-	}
-	kind := asksFor(query)
-	if kind == 1 || reply[3]&0x0f != 0 {
-		return false
-	}
-	found := make(map[netip.Addr]uint32)
-	collectAnswerAddrs(reply, found)
-	for ip := range found {
-		if kind == 28 || !e.directPublicIP(ip) && !(e.ipv4Only && ip.Is6()) { // no request can go there
-			return false
-		}
-	}
-	return true
+func (e *Engine) fitsDomesticSite(reply []byte) bool {
+	return dnswire.MatchSiteAnswer(reply, e.directPublicIP, e.allowedAlias, true)
 }
 
 // This path is enabled only for transport-independent plans. A listed
 // proxied alias or a blocked destination disqualifies the entire answer.
 func (e *Engine) domesticAnswer(reply []byte) bool {
-	return dnswire.MatchAddressAnswer(reply, e.directPublicIP, func(name string) bool {
-		action, unlisted := e.table.DecideFallback(name, netip.Addr{}, "udp", 53)
-		return unlisted || action == policy.Direct
-	})
+	return dnswire.MatchAddressAnswer(reply, e.directPublicIP, e.allowedAlias)
+}
+
+func (e *Engine) allowedAlias(name string) bool {
+	action, unlisted := e.table.DecideFallback(name, netip.Addr{}, "udp", 53)
+	return !directdns.IsLocal(name) && (unlisted || action == policy.Direct)
+}
+
+// An unlisted site may return only 127.0.0.1 outside its region. This
+// is never a usable domestic address. Allow the normal regional and
+// ownership checks only for that single placeholder, without aliases,
+// when already covered by the local route. A proxy or block still wins.
+func (e *Engine) canCheckFromHome(reply []byte) bool {
+	if dnswire.SingleLoopbackA(reply) {
+		return e.table.Decide("", netip.AddrFrom4([4]byte{127, 0, 0, 1}), "tcp", 443) == policy.Direct
+	}
+	// All other replies must be unambiguous and use the proxy fallback.
+
+	return dnswire.MatchSiteAnswer(reply, func(ip netip.Addr) bool {
+		action, unlisted := e.table.DecideFallback("", ip, "tcp", 443)
+		return unlisted && action == policy.Proxy && ip.IsGlobalUnicast() && !ip.IsPrivate()
+	}, e.allowedAlias, false)
 }
 
 func (e *Engine) directPublicIP(ip netip.Addr) bool {

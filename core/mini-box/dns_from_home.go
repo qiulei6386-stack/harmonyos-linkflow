@@ -49,7 +49,7 @@ type homeView struct {
 // viewFromHome joins the view of name, or starts it. The caller leaves it again. nil: it is known not to be a domestic
 // site, or this cannot be found out.
 func (e *Engine) viewFromHome(name string, epoch uint64) *homeView {
-	if !e.homeSubnet.IsValid() || !strings.Contains(name, ".") || e.sites.Abroad(name, time.Now()) {
+	if e.homeDomains == nil || !e.homeSubnet.IsValid() || !strings.Contains(name, ".") || e.sites.Abroad(name, time.Now()) {
 		return nil
 	}
 	e.mu.Lock()
@@ -162,7 +162,8 @@ func (e *Engine) ofHomeCompany(name string, abroad []byte, zoneOf func(string) [
 // listedAtHome: on the domestic list, and not one of the names that go direct because they are local ones.
 func (e *Engine) listedAtHome(name string) bool {
 	action, unlisted := e.table.DecideFallback(name, netip.Addr{}, "udp", 53)
-	return action == policy.Direct && !unlisted && !directdns.IsLocal(name)
+	return action == policy.Direct && !unlisted && !directdns.IsLocal(name) && e.homeDomains != nil &&
+		e.homeDomains.Decide(name, netip.Addr{}, "udp", 53) == policy.Direct
 }
 
 // conclusive tells an answer, be it that there is no such name, from a resolver's failure.

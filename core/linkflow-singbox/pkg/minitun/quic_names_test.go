@@ -186,6 +186,50 @@ func TestOtherDatagramsDoNotWait(t *testing.T) {
 	}
 }
 
+// A UDP server on port 443 can reply after 40 seconds, even when a previous
+// flow on the same ports used QUIC. A remembered name is for routing only.
+func TestUDP443WaitsForLateReply(t *testing.T) {
+	for _, mode := range []string{"routed", "remembered", "global"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newDatagramRig(t, &Recall{})
+				defer r.finish()
+				name := ""
+				switch mode {
+				case "remembered":
+					name = "media.service.test"
+					id := flowID{netip.MustParseAddrPort("192.0.2.1:42000"), netip.MustParseAddrPort("192.0.2.2:443")}
+					r.stack.recall.keep(id, sniff.Result{Name: name, Protocol: "quic"})
+				case "global":
+					dial := r.stack.flow
+					r.stack.flow = nil
+					r.stack.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+						return dial(ctx, network, netip.MustParseAddrPort(address), "")
+					}
+				}
+				client := r.open(42000)
+				defer client.Close()
+				first := []byte("request")
+				// The global stack connects before reading the first datagram.
+				go client.Write(first)
+				server := r.replayed(first)
+				defer server.Close()
+				r.expect(name, false, 0)
+				time.Sleep(40 * time.Second)
+				go server.Write([]byte("reply"))
+				buf := make([]byte, 5)
+				if _, err := io.ReadFull(client, buf); err != nil || string(buf) != "reply" {
+					t.Fatalf("late reply: %q, %v", buf, err)
+				}
+				last := time.Now()
+				if _, err := server.Read(buf); err != io.EOF || time.Since(last) != time.Minute {
+					t.Fatalf("flow ended after %v of silence: %v", time.Since(last), err)
+				}
+			})
+		})
+	}
+}
+
 func TestQUICHelloThatNeverEnds(t *testing.T) {
 	flight := snifftest.Flight(snifftest.V1, quicID, snifftest.Hello("media.service.test", false, 1800))
 	for _, tc := range []string{"silence", "repeats", "retired", "late"} {
