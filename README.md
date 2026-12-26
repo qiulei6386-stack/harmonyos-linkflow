@@ -6,6 +6,10 @@ LinkFlow 使用 ArkTS、ArkUI 和 `sing-box v1.14.9`，面向 HarmonyOS 7.0（AP
 
 [Beta 2 合并与验证记录](docs/beta2-integration-verification.md) · [隐私政策草稿](docs/privacy-policy-draft.md) · [两版并存与数据说明](docs/package-name-migration-plan.md) · [发布检查清单](docs/release-candidate-checklist.md)
 
+**12 月 26 日 · MINI-BOX 分流、保活与竞态复测** · [验证报告](tests/stage2/2026-12-26-mini-box-regression/README.md) · [汇总数据](tests/stage2/2026-12-26-mini-box-regression/summary.json) · [累计源码补丁](tests/stage2/2026-12-26-mini-box-regression/LinkFlow-618d469.patch)
+
+101 个域名离线回放中，56 个国内样本有 50 个直连，15 个海外样本均走节点，另有 30 个其他样本。新版本保留 sing-box 默认设置，MINI-BOX 供兼容配置手动试用。锁屏恢复和实际耗电仍待同机对照。
+
 **12 月 25 日 · Beta 2 拔电过夜观察** · [真机报告](tests/stage2/2026-12-25-unplugged/README.md) · [脱敏数据](tests/stage2/2026-12-25-unplugged/battery.csv) · [完整源码和验证](tests/stage2/2026-12-25-unplugged/Validation.md)
 
 整机在 7 小时 1 分钟内由 66% 降至 62%，早晨公开时间页面已更新。用户反馈约 16 小时后仍在运行。缺少整段隧道记录和关闭 VPN 的耗电对照。今天合并的 [MINI-BOX 转发](tests/stage2/2026-12-25-mini-box-forwarding/README.md)和[保活通知选项](tests/stage2/2026-12-25-keep-without-notice/README.md)仍待装机复测。

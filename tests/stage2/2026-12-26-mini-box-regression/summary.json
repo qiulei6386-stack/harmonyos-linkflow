@@ -1,0 +1,170 @@
+{
+  "date": "2026-12-26",
+  "host": "darwin/arm64",
+  "go": "1.26.12",
+  "node": "24.14.1",
+  "base": "5ef8af55c6ed7d642ce0a123a2521ef9a931e4ed",
+  "claude_tree": "ccdbc92c401241ebb98fcd8578d7f114259fd393",
+  "phone_source_tree": "63c9787b3a469abf51ea544ce3d28f50f0474d9a",
+  "source_tree": "fd29d052bae10d49493612e9c5e44d46f7bd608b",
+  "resumed": [
+    "TestBurstsDoNotMultiplyTheChecks",
+    "TestEveryResolverFollowsItsTunnel",
+    "TestIPv4TunnelStillFindsNodesOverIPv6",
+    "TestOpenManagedTunFdNeverProbesTheDescriptor",
+    "TestPermissionErrorsAreNeverFatalTunErrors",
+    "TestPowerSaveTransferQuietBudget",
+    "TestSleepProfileFollowsResumedTraffic",
+    "TestSleepProfileOverEightHours",
+    "TestStartupCallbacksReleaseAndAllowRecovery",
+    "TestTrafficWakeRacesStopAndWake",
+    "TestTrafficWakeTellsTransfersFromTrickle",
+    "TestTunWriteFaultGrace",
+    "TestTunnelNamesNoAddressItDoesNotCarry",
+    "TestUnnamedLookupStaysInTheTunnel"
+  ],
+  "go_suites": {
+    "phone_normal": {
+      "pass_incl_subtests": 1438,
+      "pass_top_level": 406,
+      "skipped_tests": [
+        "TestCrashReportChild"
+      ],
+      "passed_packages": [
+        "engine",
+        "minitun"
+      ],
+      "partial": false
+    },
+    "phone_race_before_stop": {
+      "pass_incl_subtests": 1380,
+      "pass_top_level": 391,
+      "skipped_tests": [
+        "TestCrashReportChild",
+        "TestMiniVisionEndsWithoutAnAlert"
+      ],
+      "passed_packages": [
+        "minitun"
+      ],
+      "partial": true
+    },
+    "phone_race_resume": {
+      "pass_incl_subtests": 35,
+      "pass_top_level": 14,
+      "skipped_tests": [],
+      "passed_packages": [
+        "engine"
+      ],
+      "partial": false
+    },
+    "merged_minibox_race": {
+      "pass_incl_subtests": 801,
+      "pass_top_level": 253,
+      "skipped_tests": [],
+      "passed_packages": [
+        "directdns",
+        "dnswire",
+        "mini-box",
+        "nodedial",
+        "platform",
+        "policy",
+        "sniff",
+        "socks5",
+        "trojan",
+        "udpframe"
+      ],
+      "partial": false
+    },
+    "merged_engine_and_tun_normal": {
+      "pass_incl_subtests": 1441,
+      "pass_top_level": 407,
+      "skipped_tests": [
+        "TestCrashReportChild"
+      ],
+      "passed_packages": [
+        "engine",
+        "minitun"
+      ],
+      "partial": false
+    },
+    "merged_engine_and_tun_race": {
+      "pass_incl_subtests": 1418,
+      "pass_top_level": 406,
+      "skipped_tests": [
+        "TestCrashReportChild",
+        "TestMiniVisionEndsWithoutAnAlert"
+      ],
+      "passed_packages": [
+        "engine",
+        "minitun"
+      ],
+      "partial": false
+    }
+  },
+  "app_suite": {
+    "tests": 2075,
+    "pass": 2075,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "todo": 0,
+    "source_tree": "fd29d052bae10d49493612e9c5e44d46f7bd608b",
+    "clean_checkout_replay": true
+  },
+  "build_sha256": {
+    "libsingbox.so": "df13880c081c3c8112dad2994c0072df74e18b43f01fbf3c9a1ba8f0e0591414",
+    "entry-default-unsigned.hap": "7e1891e4de620c4b0d416bf19ace7c74dc873fb40a6a69decaf85374bce3d745",
+    "libsingbox.so_in_hap": "5418bbf4d8201b38f244184f1ad90d625590fcb44d4e795bbcdde70b4c858d9a"
+  },
+  "replay": {
+    "home_sites.json": {
+      "chinese": 45,
+      "other": 30,
+      "foreign": 14
+    },
+    "home_sites_later.json": {
+      "chinese": 11,
+      "foreign": 1
+    }
+  },
+  "repeat_top_level_passes": {
+    "TestUnusedLostSessionIsOnlyClosed": 3,
+    "TestRealSitesSeenFromHome": 5,
+    "TestOverseasEditionsStayOnTheNode": 5,
+    "TestOverseasEditionsWithDomesticIP": 5,
+    "TestHomeLookupRequiresDedicatedDomainPack": 5
+  },
+  "prior_failures": {
+    "before_correction": "TestRealSitesSeenFromHome/home_sites_later.json",
+    "first_integrated_race_after_correction": {
+      "TestUnusedLostSessionIsOnlyClosed/hysteria2_seconds": 1.620971542,
+      "TestUnusedLostSessionIsOnlyClosed/tuic_seconds": 1.655427666,
+      "limit_seconds": 1
+    }
+  },
+  "routing_fixture_direct": {
+    "chinese": 50,
+    "foreign": 0,
+    "other": 2
+  },
+  "race_build": {
+    "standalone_overlay": false,
+    "engine_and_tun_overlay": "gVisor race_arm64.s test-only new+16(FP) into R2, see README",
+    "production_uses_race_overlay": false
+  },
+  "patches": {
+    "cumulative": {
+      "base": "618d46993ea67fdc6cf8378ffed0bd2ce8d42a93",
+      "sha256": "a69390fb443843df0d1b775bfe9e532862409b67c6cd991c404f03d81e5af60a",
+      "tree": "fd29d052bae10d49493612e9c5e44d46f7bd608b"
+    },
+    "fixes": {
+      "base": "5ef8af55c6ed7d642ce0a123a2521ef9a931e4ed",
+      "sha256": "19091ec215570c755c19ef8b1ad08cd089ddfbd1571736552d3064f99f723c59",
+      "tree": "fd29d052bae10d49493612e9c5e44d46f7bd608b"
+    }
+  },
+  "hardware_tests_this_round": false,
+  "source_commit": "6cbde1a20bacad1a0d417432d554d1dbbe461e78",
+  "claude_commit": "076a9178cae18a809387f5de5c4dcee4e213b1a6"
+}

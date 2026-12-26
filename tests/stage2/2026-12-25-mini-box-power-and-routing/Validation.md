@@ -1,5 +1,7 @@
 # 验证记录 · MINI-BOX 的省电和智能分流
 
+> **12 月 26 日复核**　下文记录当时的实验版本。[合并复测](../2026-12-26-mini-box-regression/README.md)已撤回 VLESS REALITY 写端关闭后固定 5 秒回收的策略。UDP/443 仅在当前流识别出 QUIC Initial 时采用 30 秒空闲期限。下文的无线唤醒次数来自特定场景的估算，未计入应用层定时查询。
+
 基线 `04c4c0adcd382abe0c005e61bbbd1074e69b6641` 加之前各轮未提交的修改，2026 年 12 月 25 日。这一轮提交为 `076a917`，之后与 GitHub 上的 `618d469` 合并。结论见 [README](README.md)。
 
 只改了 Go 代码，而且只有 mini-box 用到的部分。sing-box、ArkTS 代码、权限和设置都没有动，默认内核仍是 sing-box。
