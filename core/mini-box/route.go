@@ -77,14 +77,23 @@ func (e *Engine) DialOuter(ctx context.Context, network string, dst netip.AddrPo
 	return e.dialFlow(ctx, network, dst, name, true)
 }
 
-func (e *Engine) outerDecides(host string, ip netip.Addr, network string, port uint16) bool {
-	if _, unlisted := e.table.DecideRoute(host, netip.Addr{}, network, port); unlisted {
-		return false
+// namedRoute returns the exact route checked for a visible name, including
+// its selected exit. An ECH outer name needs both the explicit rule check
+// and the shared-address check before it can justify a direct connection.
+func (e *Engine) namedRoute(host string, ip netip.Addr, network string, port uint16, outer bool) (policy.Route, bool) {
+	if host == "" {
+		return policy.Route{}, false
 	}
-	if route, _ := e.table.DecideRoute(host, ip, network, port); route.Action != policy.Direct {
-		return true
+	if outer {
+		if _, unlisted := e.table.DecideRoute(host, netip.Addr{}, network, port); unlisted {
+			return policy.Route{}, false
+		}
 	}
-	return !e.routes.proxied(ip, time.Now())
+	route, _ := e.table.DecideRoute(host, ip, network, port)
+	if outer && route.Action == policy.Direct && e.routes.proxied(ip, time.Now()) {
+		return policy.Route{}, false
+	}
+	return route, true
 }
 
 func (e *Engine) dialFlow(ctx context.Context, network string, dst netip.AddrPort, name string, outer bool) (net.Conn, error) {
@@ -106,13 +115,8 @@ func (e *Engine) dialFlow(ctx context.Context, network string, dst netip.AddrPor
 	d := Decision{Network: network, Addr: netip.AddrPortFrom(ip, dst.Port()), Origin: OriginAddress}
 	host := sniff.Hostname(name)
 	visible := host != ""
-	if visible && outer && !e.outerDecides(host, ip, network, dst.Port()) {
-		host = ""
-	}
-	if host != "" {
-		// The flow's own name decides, by the rules, for the whole connection: no DNS association can move it.
+	if route, ok := e.namedRoute(host, ip, network, dst.Port(), outer); ok {
 		d.Name, d.Origin = host, OriginRequest
-		route, _ := e.table.DecideRoute(host, ip, network, dst.Port())
 		d.Action, d.Outbound = route.Action, route.Outbound
 		e.namedFlows.Add(1)
 	} else {

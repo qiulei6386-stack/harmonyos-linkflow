@@ -180,6 +180,19 @@ func transportKind(name, kind string, v transportVariant, change func(map[string
 	document := map[string]string{"trojan": "trojan", "vless": "vless REALITY vision", "vmess": "vmess in the clear"}[kind]
 	return tcpKind{name: name, document: document, kind: kind, change: change, mini: mini, shared: v.grpc.On, serve: func(t *testing.T, n *tcpNode) func(net.Conn) {
 		side := startTransport(t, v)
+		// Ticket support alone does not tell us if a session resumed.
+		// Record only completed handshakes on this simulated node.
+		if v.tls && os.Getenv("LINKFLOW_COUNT_TLS") == "1" {
+			var full, resumed atomic.Uint64
+			side.observeTLS = func(reused bool) {
+				if reused {
+					resumed.Add(1)
+				} else {
+					full.Add(1)
+				}
+			}
+			t.Cleanup(func() { t.Logf("node-tls full=%d resumed=%d", full.Load(), resumed.Load()) })
+		}
 		side.certificate, side.service.other, side.service.deaf = n.certificate, n.service.other, n.service.deaf
 		return side.accept(v)
 	}}

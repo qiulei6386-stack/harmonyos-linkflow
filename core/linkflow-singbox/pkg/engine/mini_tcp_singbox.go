@@ -31,9 +31,12 @@ func (n *tcpLines) watch(dial minibox.DialFunc) minibox.DialFunc {
 // closed, even if the connection was only being made. One that ends because the one to the node was lost counts as such.
 func (n *tcpLines) lookups(connect minibox.DialFunc) minibox.DialFunc {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		if !minibox.IsLookup(ctx) {
+			return connect(ctx, network, address)
+		}
 		since := time.Now()
 		conn, err := connect(ctx, network, address)
-		if err != nil || !minibox.IsLookup(ctx) {
+		if err != nil {
 			return conn, err
 		}
 		return &miniLookupLine{Conn: conn, lookupOnLine: lookupOnLine{node: n, since: since}}, nil

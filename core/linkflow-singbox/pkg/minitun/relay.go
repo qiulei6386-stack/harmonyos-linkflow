@@ -89,6 +89,22 @@ func newStream(q *waiter.Queue, ep tcpip.Endpoint) *stream {
 	return c
 }
 
+// readQueued performs one nonblocking read before the stream is shared or
+// has any deadlines. Match gonet's receive-buffer accounting. No readiness
+// check can race with a subsequent blocking read. Never use this in relay.
+func (c *stream) readQueued(b []byte) (n int, failed bool) {
+	dst := tcpip.SliceWriter(b)
+	r, err := c.ep.Read(&dst, tcpip.ReadOptions{})
+	if _, ok := err.(*tcpip.ErrWouldBlock); ok {
+		return 0, false
+	}
+	if err != nil || r.Count <= 0 || r.Count > len(b) {
+		return 0, true
+	}
+	c.ep.ModerateRecvBuf(r.Count)
+	return r.Count, false
+}
+
 func (c *stream) Abort() { c.ep.Abort() }
 
 // packets is the stack's end of an application's datagram flow.
@@ -134,9 +150,12 @@ func waitFor(local net.Conn) waiter.EventMask {
 // relay carries one connection both ways until both sides have finished, one of them fails or the stack ends.
 type relay struct {
 	local, remote net.Conn
-	whole         atomic.Bool                // the application has got all of the reply, or will
-	quiet         atomic.Pointer[time.Timer] // once a side has finished
-	end           func()                     // of both sides, at once
+	whole         atomic.Bool // the application has got all of the reply, or will
+	watching      atomic.Bool // only one side has finished
+	mu            sync.Mutex
+	timer         *time.Timer
+	due, armed    time.Time
+	end           func() // of both sides, at once
 }
 
 func newRelay(local, remote net.Conn) *relay {
@@ -172,9 +191,7 @@ func (r *relay) run(small []byte) {
 		r.half()
 	}
 	other.Wait()
-	if t := r.quiet.Load(); t != nil {
-		t.Stop()
-	}
+	r.stopWatch()
 	r.end()
 }
 
@@ -186,17 +203,63 @@ func closeWrite(c net.Conn) error {
 }
 
 func (r *relay) half() {
-	if r.quiet.Load() != nil {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.timer != nil {
 		return
-	} // The other half already armed the one timer.
-	if t := time.AfterFunc(halfTime, r.end); !r.quiet.CompareAndSwap(nil, t) {
-		t.Stop()
+	}
+	r.due = time.Now().Add(halfTime)
+	r.armed = r.due
+	r.timer = time.AfterFunc(halfTime, r.expire)
+	r.watching.Store(true)
+}
+
+func (r *relay) stopWatch() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.watching.Store(false)
+	if r.timer != nil {
+		r.timer.Stop()
+		r.timer = nil
 	}
 }
 
+// Reset of an AfterFunc cannot revoke an already queued callback. Recheck
+// the actual inactivity deadline before ending a half-closed transfer.
+func (r *relay) expire() {
+	r.mu.Lock()
+	if !r.watching.Load() {
+		r.mu.Unlock()
+		return
+	}
+	if left := time.Until(r.due); left > 0 {
+		if r.armed.Before(r.due) {
+			r.armed = r.due
+			r.timer.Reset(left)
+		}
+		r.mu.Unlock()
+		return
+	}
+	r.watching.Store(false)
+	r.mu.Unlock()
+	r.end()
+}
+
 func (r *relay) moved() {
-	if t := r.quiet.Load(); t != nil {
-		t.Reset(halfTime)
+	if !r.watching.Load() {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.watching.Load() {
+		return
+	}
+	r.due = time.Now().Add(halfTime)
+	// Both a read and its write count as progress. Avoid moving a timer
+	// twice per chunk while the remaining direction streams continuously.
+	if r.due.Sub(r.armed) >= halfTime/2 {
+		r.armed = r.due
+		r.timer.Reset(halfTime)
 	}
 }
 

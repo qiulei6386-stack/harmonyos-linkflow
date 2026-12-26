@@ -31,7 +31,7 @@ func TestShortStreamScratch(t *testing.T) {
 			_, err := client.Write(query)
 			done <- err
 		}()
-		first, request, ready := sniffStream(local, got)
+		first, request, ready := sniffStream(t.Context(), local, got)
 		local.Close()
 		client.Close()
 		if err := <-done; err != nil || !ready || request.Name != "www.example.com" || !bytes.Equal(first, query) {

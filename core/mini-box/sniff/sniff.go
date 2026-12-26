@@ -6,6 +6,8 @@ package sniff
 import (
 	"bytes"
 	"strings"
+
+	"linkflow.local/mini-box/internal/dnsname"
 )
 
 // MaxPrefix bounds what a caller buffers while waiting for a name.
@@ -234,35 +236,9 @@ func stripPort(h string) string {
 // Hostname returns s as a lower-case host name without a trailing dot, or "" when it is not one.
 func Hostname(s string) string { return hostName(s) }
 
-// hostName accepts what package policy accepts as a name: ASCII letters, digits and hyphens in labels
-// of 1 to 63 bytes, not all digits, not an address.
 func hostName(s string) string {
-	s = strings.TrimSuffix(s, ".")
-	if len(s) == 0 || len(s) > 253 {
-		return ""
-	}
-	// The label scan below rejects every colon (IPv6), and its numeric
-	// check rejects all dotted decimal addresses. No second parser is needed.
-	numeric := true
-	for label := range strings.SplitSeq(s, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return ""
-		}
-		for i := 0; i < len(label); i++ {
-			c := label[i]
-			switch {
-			case c >= '0' && c <= '9':
-			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c == '-':
-				numeric = false
-			default:
-				return ""
-			}
-		}
-	}
-	if numeric {
-		return ""
-	}
-	return strings.ToLower(s)
+	name, _ := dnsname.Normalize(s)
+	return name
 }
 
 type reader []byte

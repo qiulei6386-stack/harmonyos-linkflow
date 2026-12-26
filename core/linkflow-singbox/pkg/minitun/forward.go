@@ -115,14 +115,15 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
 	var request sniff.Result
 	idle := datagramIdle
 	if s.flow != nil {
-		// A stack can retire before this flow has an engine flow. Stop the
-		// pending local read as well, without starting a per-flow worker.
-		drop := sync.OnceFunc(func() { abort(local) })
-		stopRead := context.AfterFunc(s.ctx, drop)
 		var ready bool
 		if network == "tcp" {
-			first, request, ready = sniffStream(local, buf)
+			first, request, ready = sniffStream(s.ctx, local, buf)
+			if !ready {
+				return
+			}
 		} else {
+			drop := sync.OnceFunc(func() { abort(local) })
+			stopRead := context.AfterFunc(s.ctx, drop)
 			who := flowID{client: addrPort(id.RemoteAddress, id.RemotePort), server: addr}
 			held, request, ready = sniffDatagrams(local)
 			// Only a QUIC Initial on this flow justifies the shorter timeout.
@@ -136,10 +137,10 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
 			if request.Protocol != "" {
 				defer func() { s.recall.keep(who, request) }()
 			}
-		}
-		if !stopRead() || !ready || s.ctx.Err() != nil {
-			drop()
-			return
+			if !stopRead() || !ready || s.ctx.Err() != nil {
+				drop()
+				return
+			}
 		}
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
@@ -250,9 +251,51 @@ func sniffDatagrams(local net.Conn) (held [][]byte, request sniff.Result, ready 
 
 // sniffStream reads a stream's first client bytes for the name of the request (package sniff). The
 // bytes are returned for replay; nothing beyond them is consumed.
-func sniffStream(local net.Conn, scratch *streamScratch) (first []byte, request sniff.Result, ready bool) {
+func sniffStream(ctx context.Context, local net.Conn, scratch *streamScratch) (first []byte, request sniff.Result, ready bool) {
 	start := time.Now()
-	if local.SetReadDeadline(start.Add(sniffWait)) != nil {
+	var buf []byte
+	if scratch != nil {
+		buf = scratch[:0:2048]
+	} else {
+		buf = make([]byte, 0, 2048)
+	}
+	// A connection accepted with its first data already queued has no wait
+	// to cancel. Fall back to the same bounded read on a partial prefix.
+	if c, ok := local.(*stream); ok {
+		n, failed := c.readQueued(buf[:cap(buf)])
+		if failed || ctx.Err() != nil {
+			abort(local)
+			return nil, sniff.Result{}, false
+		}
+		if n > 0 {
+			buf = buf[:n]
+			if res, st := sniff.Parse(buf); st == sniff.Done {
+				if res.Limited || ctx.Err() != nil {
+					abort(local)
+					return nil, sniff.Result{}, false
+				}
+				return buf, res, true
+			}
+		}
+	}
+	// The stack may retire before this flow has an engine connection.
+	drop := sync.OnceFunc(func() { abort(local) })
+	stopRead := context.AfterFunc(ctx, drop)
+	first, request, ready = readPrefix(local, buf, start)
+	if !stopRead() || !ready || ctx.Err() != nil {
+		drop()
+		return nil, sniff.Result{}, false
+	}
+	return
+}
+
+func readPrefix(local net.Conn, buf []byte, start time.Time) (first []byte, request sniff.Result, ready bool) {
+	extended := len(buf) != 0
+	limit := sniffWait
+	if extended {
+		limit = prefixLimit
+	}
+	if local.SetReadDeadline(start.Add(limit)) != nil {
 		return nil, sniff.Result{}, false
 	}
 	defer func() {
@@ -260,13 +303,6 @@ func sniffStream(local net.Conn, scratch *streamScratch) (first []byte, request 
 			ready = false
 		}
 	}()
-	var buf []byte
-	if scratch != nil {
-		buf = scratch[:0:2048]
-	} else {
-		buf = make([]byte, 0, 2048)
-	}
-	extended := false
 	for len(buf) < sniff.MaxPrefix {
 		if len(buf) == cap(buf) {
 			buf = slices.Grow(buf, min(len(buf), sniff.MaxPrefix-len(buf)))

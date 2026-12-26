@@ -101,6 +101,7 @@ func transportVariants() []transportVariant {
 
 // transportSide is the node: what it saw, and how it serves one connection.
 type transportSide struct {
+	observeTLS  func(bool) // server-side confirmation for an opted-in measurement
 	service     *nodeService
 	certificate tls.Certificate
 	pool        *x509.CertPool
@@ -157,6 +158,9 @@ func (s *transportSide) accept(v transportVariant) func(net.Conn) {
 			secure := tls.Server(c, config)
 			if secure.Handshake() != nil {
 				return
+			}
+			if s.observeTLS != nil {
+				s.observeTLS(secure.ConnectionState().DidResume)
 			}
 			c = secure
 		}

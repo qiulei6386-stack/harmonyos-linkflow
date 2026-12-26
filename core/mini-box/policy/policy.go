@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+
+	"linkflow.local/mini-box/internal/dnsname"
 )
 
 // Action is the explicit disposition of a flow.
@@ -261,33 +263,8 @@ func (t *Table) predecessor(ip netip.Addr) int {
 	return lo - 1
 }
 
-// domain accepts ASCII host names (including IDNA A-labels), with an optional
-// root dot. Validate before folding case so Unicode cannot become an ASCII alias.
 func domain(s string) (string, bool) {
-	s = strings.TrimSuffix(s, ".")
-	if len(s) == 0 || len(s) > 253 {
-		return "", false
-	}
-	numeric := true
-	for label := range strings.SplitSeq(s, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return "", false
-		}
-		for i := 0; i < len(label); i++ {
-			c := label[i]
-			if c >= '0' && c <= '9' {
-				continue
-			}
-			if c != '-' && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') {
-				return "", false
-			}
-			numeric = false
-		}
-	}
-	if numeric {
-		return "", false
-	}
-	return strings.ToLower(s), true
+	return dnsname.Normalize(s)
 }
 
 // Decide uses the first matching rule across all indexes. A host may be
