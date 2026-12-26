@@ -127,23 +127,34 @@ func (m *miniInstance) used() {
 	if !s.asleep.Load() {
 		return
 	}
-	now := time.Now()
+	since, direct, due := s.claimCheck(time.Now())
+	if !due {
+		return
+	}
+	m.links.askSilent(since)
+	if direct {
+		go s.askDirect(since)
+	}
+}
+
+// claimCheck lets just one of the packets that found the interval over
+// check the quiet connections. A pre-lock timestamp may be older than
+// the last winner's; that is contention, not a clock set back by hand.
+func (s *miniSleep) claimCheck(now time.Time) (since time.Time, direct, due bool) {
 	early := func() bool {
 		left := s.due.Load() - now.UnixNano()
-		return left > 0 && left <= int64(miniKeepAlive.Idle) // more only if the clock was set back
+		return left > 0 && left <= int64(miniKeepAlive.Idle)
 	}
 	if early() {
-		return
+		return time.Time{}, false, false
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	now = time.Now()
 	if !s.asleep.Load() || early() {
-		s.mu.Unlock()
-		return
+		return time.Time{}, false, false
 	}
-	since := s.next(now)
-	s.mu.Unlock()
-	m.links.askSilent(since)
-	go s.askDirect(since)
+	return s.next(now), len(s.direct) > 0, true
 }
 
 func (l *miniNodeLinks) setAsleep(asleep bool, idle time.Duration) {

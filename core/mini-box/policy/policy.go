@@ -67,17 +67,24 @@ type prefixRule struct {
 	rule   int
 }
 
+// Each length appears once, in order of the first rule that uses it.
+// Once a match outranks that rule, no later length can improve it.
+type prefixMask struct {
+	bits, first int
+}
+
 // Table is immutable after Compile and safe for concurrent decisions.
 // Index entries are rule numbers sorted in declaration order.
 type Table struct {
-	fallback       Action
-	filters        []filter
-	outbounds      []string // the exits the rules name, each once, in order of first use
-	anyHost        []int
-	exact, suffix  map[string][]int
-	ranges         []prefixRule // disjoint, sorted by first address
-	prefixes       map[netip.Prefix][]int
-	v4Bits, v6Bits []int
+	fallback         Action
+	filters          []filter
+	outbounds        []string // the exits the rules name, each once, in order of first use
+	anyHost          []int
+	exact, suffix    map[string][]int
+	ranges           []prefixRule // disjoint, sorted by first address
+	prefixes         map[netip.Prefix][]int
+	v4Masks, v6Masks []prefixMask
+	firstSuffix      int
 }
 
 // Compile requires an explicit fallback and validates even shadowed rules.
@@ -86,10 +93,11 @@ func Compile(rules []Rule, fallback Action) (*Table, error) {
 		return nil, fmt.Errorf("invalid fallback %q", fallback)
 	}
 	t := &Table{
-		fallback: fallback,
-		filters:  make([]filter, len(rules)),
-		exact:    make(map[string][]int),
-		suffix:   make(map[string][]int),
+		fallback:    fallback,
+		firstSuffix: len(rules),
+		filters:     make([]filter, len(rules)),
+		exact:       make(map[string][]int),
+		suffix:      make(map[string][]int),
 	}
 	count := 0
 	for i := range rules {
@@ -139,6 +147,7 @@ func Compile(rules []Rule, fallback Action) (*Table, error) {
 				return nil, fmt.Errorf("rules[%d].suffixes[%d]: invalid suffix", i, j)
 			}
 			t.suffix[name] = append(t.suffix[name], i)
+			t.firstSuffix = min(t.firstSuffix, i)
 		}
 		for j, s := range r.CIDRs {
 			p, err := netip.ParsePrefix(s)
@@ -150,21 +159,16 @@ func Compile(rules []Rule, fallback Action) (*Table, error) {
 				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
 			}
 			list = append(list, prefixRule{p, i})
+			n := p.Bits()
 			if p.Addr().Is4() {
-				v4[p.Bits()] = true
-			} else {
-				v6[p.Bits()] = true
+				if !v4[n] {
+					t.v4Masks = append(t.v4Masks, prefixMask{n, i})
+					v4[n] = true
+				}
+			} else if !v6[n] {
+				t.v6Masks = append(t.v6Masks, prefixMask{n, i})
+				v6[n] = true
 			}
-		}
-	}
-	for bits, used := range v4 {
-		if used {
-			t.v4Bits = append(t.v4Bits, bits)
-		}
-	}
-	for bits, used := range v6 {
-		if used {
-			t.v6Bits = append(t.v6Bits, bits)
 		}
 	}
 	t.indexPrefixes(list)
@@ -178,7 +182,7 @@ func (t *Table) indexPrefixes(list []prefixRule) {
 	if len(list) == 0 {
 		return
 	}
-	if (len(t.v4Bits) == 0 || len(t.v4Bits) >= 4) && (len(t.v6Bits) == 0 || len(t.v6Bits) >= 4) {
+	if (len(t.v4Masks) == 0 || len(t.v4Masks) >= 4) && (len(t.v6Masks) == 0 || len(t.v6Masks) >= 4) {
 		slices.SortFunc(list, func(a, b prefixRule) int {
 			if d := a.prefix.Addr().Compare(b.prefix.Addr()); d != 0 {
 				return d
@@ -302,31 +306,34 @@ func (t *Table) decide(host string, ip netip.Addr, network string, port uint16) 
 	consider(t.anyHost)
 	if host != "" {
 		consider(t.exact[host])
-		for host != "" && best > 0 {
+		for host != "" && best > t.firstSuffix {
 			consider(t.suffix[host])
 			_, host, _ = strings.Cut(host, ".")
 		}
 	}
-	if ip.IsValid() && best > 0 && len(t.ranges) != 0 {
-		i, exact := slices.BinarySearchFunc(t.ranges, ip, func(r prefixRule, a netip.Addr) int {
-			return r.prefix.Addr().Compare(a)
-		})
-		if !exact {
-			i--
-		}
-		if i >= 0 && t.ranges[i].prefix.Contains(ip) {
-			consider([]int{t.ranges[i].rule})
-		}
-	} else if ip.IsValid() && best > 0 {
-		// Probe only configured prefix lengths, independent of the number of CIDRs.
-		bits := t.v6Bits
+	if ip.IsValid() && best > 0 {
+		masks := t.v6Masks
 		if ip.Is4() {
-			bits = t.v4Bits
+			masks = t.v4Masks
 		}
-		for _, n := range bits {
-			consider(t.prefixes[netip.PrefixFrom(ip, n).Masked()])
-			if best == 0 {
-				break
+		if len(t.ranges) != 0 {
+			if len(masks) > 0 && masks[0].first < best {
+				i, exact := slices.BinarySearchFunc(t.ranges, ip, func(r prefixRule, a netip.Addr) int {
+					return r.prefix.Addr().Compare(a)
+				})
+				if !exact {
+					i--
+				}
+				if i >= 0 && t.ranges[i].prefix.Contains(ip) {
+					consider([]int{t.ranges[i].rule})
+				}
+			}
+		} else {
+			for _, m := range masks {
+				if m.first >= best {
+					break
+				}
+				consider(t.prefixes[netip.PrefixFrom(ip, m.bits).Masked()])
 			}
 		}
 	}

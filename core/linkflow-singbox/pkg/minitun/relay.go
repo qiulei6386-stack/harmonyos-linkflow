@@ -224,10 +224,48 @@ func (r *relay) upload() error {
 	}
 }
 
-// download cannot wait for the node's bytes without a buffer. It does with a small one, and takes a large one for the rest
-// if that is filled. Each large read is followed by a small one: the read that waits is never the large one, unless the
-// small one took just all there was.
+// A TLS record may carry 16 KiB. Alternating small and large reads splits
+// almost every full record into two writes to the local TCP stack. Stay on
+// the larger buffer during a bulk reply. Never wait for space in the budget,
+// or for more bytes to fill a buffer. A stalled transfer may hold one slot,
+// so bound the total number of such readers across all stacks.
+const (
+	downloadSlots = 8
+	downloadSize  = 16 << 10
+)
+
+type downloadBudget struct {
+	active  atomic.Int32
+	buffers sync.Pool
+}
+
+var bulkReplies downloadBudget
+
+func (b *downloadBudget) take() *[downloadSize]byte {
+	if b.active.Load() >= downloadSlots {
+		return nil
+	}
+	if b.active.Add(1) > downloadSlots {
+		b.active.Add(-1)
+		return nil
+	}
+	if buf, ok := b.buffers.Get().(*[downloadSize]byte); ok {
+		return buf
+	}
+	return new([downloadSize]byte)
+}
+
+func (b *downloadBudget) put(buf *[downloadSize]byte) {
+	clear(buf[:])
+	b.buffers.Put(buf)
+	b.active.Add(-1)
+}
+
 func (r *relay) download(small []byte) error {
+	return r.downloadWith(small, &bulkReplies)
+}
+
+func (r *relay) downloadWith(small []byte, budget *downloadBudget) error {
 	for {
 		n, err := r.pass(r.local, r.remote, small)
 		if err != nil {
@@ -236,9 +274,17 @@ func (r *relay) download(small []byte) error {
 		if n < len(small) {
 			continue
 		}
-		b := chunks.Get().(*[32 << 10]byte)
-		_, err = r.pass(r.local, r.remote, b[:])
-		chunks.Put(b)
+		b := budget.take()
+		if b == nil {
+			continue
+		}
+		for {
+			n, err = r.pass(r.local, r.remote, b[:])
+			if err != nil || n < len(small) {
+				break
+			}
+		}
+		budget.put(b)
 		if err != nil {
 			return err
 		}

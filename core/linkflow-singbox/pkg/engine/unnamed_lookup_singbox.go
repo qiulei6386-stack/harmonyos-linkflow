@@ -15,6 +15,7 @@ import (
 	"github.com/sagernet/sing/common/bufio"
 
 	"linkflow.local/mini-box/sniff"
+	"linkflow.local/mini-box/trojan"
 )
 
 // The App names a public resolver as the tunnel's own (SystemProbeService), the one that also finds the nodes. It speaks
@@ -72,5 +73,15 @@ func (m *miniInstance) dialFlow(ctx context.Context, network string, to netip.Ad
 	if name == "" && network == "tcp" && to == m.resolver {
 		return nil, errUnnamedLookup
 	}
-	return m.engine.DialFlow(ctx, network, to, name)
+	return m.engine.DialFlow(m.prefixContext(ctx, network, name), network, to, name)
+}
+
+// The named TUN callback has a client prefix to write with a deadline.
+// Keep failover eager: a node must write the request header before carry
+// can count the attempt as successful. Never replay a combined first write.
+func (m *miniInstance) prefixContext(ctx context.Context, network, name string) context.Context {
+	if network == "tcp" && name != "" && m.links.failover() == nil {
+		return trojan.WithFirstWrite(ctx)
+	}
+	return ctx
 }

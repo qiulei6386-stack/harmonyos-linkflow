@@ -104,3 +104,41 @@ func TestQUICConnectionLingersAsTold(t *testing.T) {
 		o.setAsleep(true, locked)
 	})
 }
+
+// A burst of packets may reach the check at the same moment. The packets
+// which sampled time before the winner must not start another round.
+func TestMiniOneSleepCheckPerBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var s miniSleep
+		s.asleep.Store(true)
+		s.next(time.Now())
+		time.Sleep(miniKeepAlive.Idle)
+		observed := time.Now()
+		time.Sleep(time.Millisecond)
+		if _, direct, due := s.claimCheck(time.Now()); !due || direct {
+			t.Fatalf("first packet: direct=%v due=%v", direct, due)
+		}
+		want := s.due.Load()
+		for range 32 {
+			go func() {
+				if _, _, due := s.claimCheck(observed); due {
+					t.Error("claimed twice with an older sample")
+				}
+			}()
+		}
+		synctest.Wait()
+		if s.due.Load() != want {
+			t.Fatal("another packet moved the deadline")
+		}
+		// A real clock reversal still starts a new interval.
+		s.due.Add(int64(time.Hour))
+		if _, _, due := s.claimCheck(time.Now()); !due {
+			t.Fatal("clock reversal went unnoticed")
+		}
+		time.Sleep(miniKeepAlive.Idle)
+		s.asleep.Store(false)
+		if _, _, due := s.claimCheck(time.Now()); due {
+			t.Fatal("claimed after unlock")
+		}
+	})
+}

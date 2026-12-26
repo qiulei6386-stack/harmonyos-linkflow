@@ -124,7 +124,8 @@ func (c *client) connect(ctx context.Context, network, address string) (net.Conn
 	if err = raw.SetDeadline(deadline); err == nil {
 		err = t.HandshakeContext(ctx)
 	}
-	if err == nil {
+	combine := network == "tcp" && ctx.Value(firstWriteKey{}) == true
+	if err == nil && !combine {
 		failure = errIO
 		cmd := byte(1)
 		if network == "udp" {
@@ -149,6 +150,9 @@ func (c *client) connect(ctx context.Context, network, address string) (net.Conn
 		return nil, failure
 	}
 	s := &stream{Conn: t, raw: raw}
+	if combine {
+		return &firstStream{stream: s, client: c, dst: dst}, nil
+	}
 	if network == "udp" {
 		return &datagram{stream: s, dst: dst}, nil
 	}
@@ -162,13 +166,18 @@ const maxRequest = 56 + 4 + 1 + 2 + 254 + 2
 
 var requests = sync.Pool{New: func() any { return new([maxRequest]byte) }}
 
-// Flush the request even when the target speaks first.
-func (c *client) writeRequest(w io.Writer, cmd byte, dst target) error {
-	buf := requests.Get().(*[maxRequest]byte)
+func (c *client) request(buf []byte, cmd byte, dst target) []byte {
 	header := append(buf[:0], c.auth[:]...)
 	header = append(header, '\r', '\n', cmd)
 	header = dst.appendTo(header)
 	header = append(header, '\r', '\n')
+	return header
+}
+
+// Flush the request even when the target speaks first.
+func (c *client) writeRequest(w io.Writer, cmd byte, dst target) error {
+	buf := requests.Get().(*[maxRequest]byte)
+	header := c.request(buf[:], cmd, dst)
 	n, err := w.Write(header)
 	if err == nil && n != len(header) {
 		err = io.ErrShortWrite

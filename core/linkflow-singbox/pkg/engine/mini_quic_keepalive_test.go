@@ -504,3 +504,50 @@ func TestQUICPatienceIsNotKnown(t *testing.T) {
 		})
 	}
 }
+
+// Unlocking a path which answered recently should cost no timer callback
+// until an actual probe is due. The deadline is relative to the last reply.
+func TestMiniUnlockSchedulesRemainingInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &miniQUICPath{sparing: new(miniQUICSparing)}
+		p.sparing.locked.Store(true)
+		p.received(time.Now())
+		var calls, packets atomic.Int32
+		l := &miniQUICLine{patience: 30 * time.Second, speak: func() { packets.Add(1) }}
+		p.mu.Lock()
+		p.line = l
+		l.next = time.AfterFunc(l.pause(true), func() {
+			calls.Add(1)
+			p.keepAlive(l)
+		})
+		p.mu.Unlock()
+		defer l.next.Stop()
+		time.Sleep(4 * time.Second)
+		p.received(time.Now())
+		for range 10 {
+			time.Sleep(time.Second)
+			p.sparing.locked.Store(false)
+			p.used()
+			synctest.Wait()
+			p.sparing.locked.Store(true)
+		}
+		p.sparing.locked.Store(false)
+		time.Sleep(5*time.Second - time.Nanosecond)
+		synctest.Wait()
+		if calls.Load() != 0 || packets.Load() != 0 {
+			t.Errorf("early callbacks=%d packets=%d", calls.Load(), packets.Load())
+		}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		if calls.Load() != 1 || packets.Load() != 1 {
+			t.Errorf("at due time callbacks=%d packets=%d", calls.Load(), packets.Load())
+		}
+		// This wall-clock change must not turn into an hour-long wait.
+		p.heard.Store(time.Now().Add(time.Hour).UnixNano())
+		p.used()
+		synctest.Wait()
+		if packets.Load() != 2 {
+			t.Fatal("clock change did not trigger an immediate check")
+		}
+	})
+}

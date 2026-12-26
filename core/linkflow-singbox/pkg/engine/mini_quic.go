@@ -148,14 +148,28 @@ func (p *miniQUICPath) keepAlive(l *miniQUICLine) {
 func (p *miniQUICPath) used() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.line != nil {
-		if sent := p.retry.Load(); sent != 0 {
-			if age := time.Duration(time.Now().UnixNano() - sent); age >= 0 && age < miniQUICAgain {
-				return // already asking; the retry is still armed unless the answer arrives
-			}
-		}
-		p.line.next.Reset(0)
+	l := p.line
+	if l == nil {
+		return
 	}
+	now := time.Now().UnixNano()
+	if sent := p.retry.Load(); sent != 0 {
+		if age := time.Duration(now - sent); age >= 0 && age < miniQUICAgain {
+			return // already asking; the retry is still armed unless the answer arrives
+		}
+		l.next.Reset(0)
+		return
+	}
+	// On unlock a fresh path needs only the remaining awake interval.
+	// Avoid scheduling an immediate callback just to compute that delay.
+	// A clock jump or an overdue path still calls keepAlive at once.
+	silent := time.Duration(now - p.heard.Load())
+	pause := l.pause(false)
+	if silent >= 0 && silent < pause {
+		l.next.Reset(pause - silent)
+		return
+	}
+	l.next.Reset(0)
 }
 
 func (p *miniQUICPath) start(remote net.Addr) {
