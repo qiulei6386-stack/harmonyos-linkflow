@@ -39,10 +39,10 @@ class User {
     assert.ok(store.selectProfile(user.ids['一号']));
     user.page.refreshProfilesView();
     user.core = core;
-    if (core === 'mini-box') {
-      user.page.chooseNetworkCore(true);
-      assert.equal(user.page.coreSelectionHint, '');
-    }
+    // A fresh install is automatic. Exercise the requested engine explicitly.
+    user.page.chooseNetworkCore(core === 'mini-box');
+    assert.equal(user.page.coreSelectionHint, '');
+    assert.equal(user.page.settingsSnap.automaticCore, false);
     backups.forEach((n) => user.addBackup(n));
     if (enabled && backups.length > 0) {
       user.turn(true);

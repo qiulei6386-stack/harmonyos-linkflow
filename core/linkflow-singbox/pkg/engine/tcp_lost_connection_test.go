@@ -45,6 +45,7 @@ import (
 // kernel drops their packets on both sides, and neither side hears of it. New connections are not touched.
 type tcpNode struct {
 	*sleepNode
+	tickets  bool
 	port     int
 	mu       sync.Mutex
 	accepted []*net.TCPConn
@@ -194,7 +195,7 @@ func transportKind(name, kind string, v transportVariant, change func(map[string
 			t.Cleanup(func() { t.Logf("node-tls full=%d resumed=%d", full.Load(), resumed.Load()) })
 		}
 		side.certificate, side.service.other, side.service.deaf = n.certificate, n.service.other, n.service.deaf
-		return side.accept(v)
+		return side.acceptWithTickets(v, n.tickets)
 	}}
 }
 

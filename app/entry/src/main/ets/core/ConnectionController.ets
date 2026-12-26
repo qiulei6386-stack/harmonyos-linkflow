@@ -422,8 +422,17 @@ export class ConnectionController {
 
   private miniBoxChoice: boolean = false;
 
-  public setMiniBoxChoice(enabled: boolean): void {
-    const changed: boolean = this.miniBoxChoice !== enabled;
+  private automaticCore: boolean = false;
+  private sessionAutomaticCore: boolean = false;
+  private pendingCoreSelection: boolean = false;
+
+  public hasPinnedMiniBox(): boolean {
+    return this.sessionRuleSource !== null && this.sessionUsesMiniBox && !this.pendingCoreSelection;
+  }
+
+  public setMiniBoxChoice(enabled: boolean, automatic: boolean = false): void {
+    const changed: boolean = this.miniBoxChoice !== enabled || this.automaticCore !== automatic;
+    this.automaticCore = !enabled && automatic;
     this.miniBoxChoice = enabled;
     if (changed && !this.holdsSessionRuleFiles()) {
       // The user chose another core with nothing running: a later start that would repair the old session
@@ -901,6 +910,8 @@ export class ConnectionController {
     if (!retainRoutingForSwitch) {
       this.sessionRuleSource = null;
       this.sessionUsesMiniBox = false;
+      this.sessionAutomaticCore = false;
+      this.pendingCoreSelection = false;
     }
     this.lastProfile = null;
     this.lastDnsPolicy = null;
@@ -1501,7 +1512,12 @@ export class ConnectionController {
     }
     const fresh: SessionRuleSource = this.currentRuleSource();
     this.sessionRuleSource = fresh;
-    this.sessionUsesMiniBox = this.miniBoxChoice;
+    // Capture intent even if starting offline. Decide once, with the real
+    // rules and backups. A retry with this blueprint keeps its original core.
+    // A new session after OS teardown has no blueprint and is evaluated afresh.
+    this.sessionAutomaticCore = this.automaticCore === true;
+    this.pendingCoreSelection = this.sessionAutomaticCore;
+    this.sessionUsesMiniBox = this.miniBoxChoice || this.pendingCoreSelection;
     return fresh;
   }
 
@@ -3434,6 +3450,11 @@ export class ConnectionController {
 
     let runtimeJson: string = built.configJson;
     let carried: Array<ExtraOutboundProfileEntry> = built.backups ?? [];
+    if (isFormalClient && this.pendingCoreSelection &&
+      NativeCoreAdapter.probeCoreLibrary().version.indexOf('[mini-box/1]') < 0) {
+      this.sessionUsesMiniBox = false;
+      this.pendingCoreSelection = false;
+    }
     if (isFormalClient && this.sessionUsesMiniBox === true) {
       // The same planner as Index's pre-checks, on this session's rule source and core. A refusal names its reasons and
       // fails the start: never sing-box in mini-box's name, never a dropped rule, never a direct fallback.
@@ -3464,17 +3485,34 @@ export class ConnectionController {
         readable = reads(miniPlan);
       }
       const miniJson: string = miniPlan.configJson;
-      carried = miniPlan.backups ?? [];
-      if (!readable) {
+      const planned: Array<ExtraOutboundProfileEntry> = miniPlan.backups ?? [];
+      // Auto may select the already validated sing-box document only here,
+      // before any config is saved or connection started. Do not sacrifice
+      // a configured failover candidate just to prefer a different engine.
+      const sameBackups: boolean = carried.length === planned.length &&
+        carried.every((item: ExtraOutboundProfileEntry, index: number): boolean =>
+          item.profileId === planned[index].profileId);
+      if (this.pendingCoreSelection) {
+        this.pendingCoreSelection = false;
+        this.sessionUsesMiniBox = readable && sameBackups;
+      }
+      const backupMismatch: boolean = this.sessionAutomaticCore && !sameBackups;
+      if (this.sessionUsesMiniBox && (!readable || backupMismatch)) {
         this.connectWatchdog.cancel();
         this.reconnectPolicy.onCoreError('ERR_CONFIG_INVALID', false);
-        this.stateMachine.enterFailed(gen, 'ERR_CONFIG_INVALID', miniJson.length === 0
+        this.stateMachine.enterFailed(gen, 'ERR_CONFIG_INVALID', backupMismatch
+          ? (this.displayLocale === 'en' ? 'MINI-BOX could not keep the backup nodes. Check the nodes and reconnect.'
+            : 'MINI-BOX 无法保留原备用节点，请检查节点后重新连接。')
+          : miniJson.length === 0
           ? ProfileConfigManager.describeMiniBoxRun(miniPlan, this.displayLocale)
           : 'mini-box 未能读取本次配置或规则文件，未启动。请重试，或在设置中切换到 sing-box。', Date.now());
         await this.pushNotificationUpdate();
         return this.stateMachine.getSnapshot();
       }
-      runtimeJson = miniJson;
+      if (this.sessionUsesMiniBox) {
+        runtimeJson = miniJson;
+        carried = planned;
+      }
     }
     const savedConfigPath: string | null = this.probeService.getBridge().saveSingBoxConfig(runtimeJson);
     if (savedConfigPath === null) {

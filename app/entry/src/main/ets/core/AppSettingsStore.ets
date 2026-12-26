@@ -30,7 +30,9 @@ export interface AppSettingsDocument {
   smartFastestAutoOnManualConnect?: boolean;
   /** Daily Feature 10: strictly opt-in (default false) IPv6 dual-stack tunnel mode. */
   ipv6DualStackEnabled?: boolean;
+  /** An explicit core choice always wins over the first-install preference. */
   useMiniBox?: boolean;
+  automaticCore?: boolean;
   updatedAtMs: number;
 }
 
@@ -60,6 +62,7 @@ export class AppSettingsStore {
       smartFastestAutoOnManualConnect: false,
       ipv6DualStackEnabled: false,
       useMiniBox: false,
+      automaticCore: false,
       updatedAtMs: 0
     };
   }
@@ -130,6 +133,7 @@ export class AppSettingsStore {
         smartFastestAutoOnManualConnect: parsed.smartFastestAutoOnManualConnect === true,
         ipv6DualStackEnabled: parsed.ipv6DualStackEnabled === true,
         useMiniBox: parsed.useMiniBox === true,
+        automaticCore: parsed.useMiniBox !== true && parsed.automaticCore === true,
         updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : 0
       };
     } catch (_err) {
@@ -154,6 +158,7 @@ export class AppSettingsStore {
       smartFastestAutoOnManualConnect: this.state.smartFastestAutoOnManualConnect === true,
       ipv6DualStackEnabled: this.state.ipv6DualStackEnabled === true,
       useMiniBox: this.state.useMiniBox === true,
+      automaticCore: this.state.automaticCore === true,
       updatedAtMs: this.state.updatedAtMs
     };
   }
@@ -259,9 +264,19 @@ export class AppSettingsStore {
     return { ok: true, snapshot: this.getSnapshot() };
   }
 
-  public selectMiniBox(enabled: boolean): SettingsToggleWriteResult {
+  // Only the consented app page can opt in a clean installation. A widget
+  // or theme reader must not write settings, including on an older device.
+  public initializeCorePreference(emptyClientDirectory: boolean): AppSettingsDocument {
+    if (!emptyClientDirectory || this.storage.readText(SETTINGS_STORAGE_KEY) !== null) {
+      return this.getSnapshot();
+    }
+    return this.selectMiniBox(false, true).snapshot;
+  }
+
+  public selectMiniBox(enabled: boolean, automatic: boolean = false): SettingsToggleWriteResult {
     const prev: AppSettingsDocument = this.getSnapshot();
     this.state.useMiniBox = enabled;
+    this.state.automaticCore = !enabled && automatic;
     if (!this.persist()) {
       this.state = prev;
       return { ok: false, snapshot: this.getSnapshot() };
@@ -300,6 +315,7 @@ export class AppSettingsStore {
         : (prev.smartFastestAutoOnManualConnect === true),
       // What the core is, and whether the system shows a task of LinkFlow, is chosen on this phone and not by a backup.
       useMiniBox: prev.useMiniBox === true,
+      automaticCore: prev.automaticCore === true,
       backgroundKeepEnabled: prev.backgroundKeepEnabled !== false,
       backgroundKeepQuiet: prev.backgroundKeepQuiet === true,
       ipv6DualStackEnabled: typeof doc.ipv6DualStackEnabled === 'boolean'

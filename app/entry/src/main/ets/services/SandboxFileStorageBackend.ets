@@ -18,6 +18,16 @@ export class SandboxFileStorageBackend implements JsonStorageBackend {
     return this.dirPath;
   }
 
+  // A failed read must never be mistaken for a fresh install. Check before
+  // opening any store that can seed a rule pack, profile or split settings.
+  public isEmptyClientDirectory(): boolean {
+    try {
+      return fileIo.listFileSync(this.dirPath).length === 0;
+    } catch (_err) {
+      return false;
+    }
+  }
+
   public readText(key: string): string | null {
     const safeName: string = this.sanitizeKey(key);
     if (safeName.length === 0) {

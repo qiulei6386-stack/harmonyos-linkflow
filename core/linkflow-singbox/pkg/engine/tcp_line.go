@@ -66,6 +66,7 @@ type tcpLines struct {
 	asleep  bool // no keepalive packets by themselves, see miniSleep
 	peers   map[string]*tcpPeer
 	refused func(began time.Time)       // the node took no new connection; may be nil
+	route   uint64                      // identifies the probe target, even after a switch away and back
 	instead func(context.Context) error // shows that the network works when another node has this one's place, see leave
 }
 
@@ -168,16 +169,22 @@ func (p *tcpPeer) took(state tcpLineState) {
 	p.away, p.again = time.Time{}, time.Time{}
 }
 
-func (l *tcpLine) closed() {
-	// A successful kernel write may report back after Close. Stop the
-	// watch under the same lock used by sent, look and hurry to arm it.
-	l.mu.Lock()
-	l.done = true
+// stopWatchLocked disarms a terminal connection even if a transport
+// wrapper calls closed later. The caller holds l.mu.
+func (l *tcpLine) stopWatchLocked() {
 	l.waiting.Store(false)
 	if l.timer != nil {
 		l.timer.Stop()
 		l.timer = nil
 	}
+}
+
+func (l *tcpLine) closed() {
+	// A successful kernel write may report back after Close. Stop the
+	// watch under the same lock used by sent, look and hurry to arm it.
+	l.mu.Lock()
+	l.done = true
+	l.stopWatchLocked()
 	l.mu.Unlock()
 
 	l.node.mu.Lock()
@@ -360,7 +367,7 @@ func (n *tcpLines) carries(request interface{ LocalAddr() net.Addr }) *tcpLine {
 	defer n.mu.Unlock()
 	for _, p := range n.peers {
 		for l := range p.lines {
-			if l.local == local {
+			if l.local == local && !l.gaveUp.Load() {
 				l.known.Store(true)
 				l.users.Add(1)
 				return l
@@ -405,15 +412,20 @@ func (n *tcpLines) dropSpares(since time.Time) {
 func (l *tcpLine) hurry() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.waiting.Load() {
+	// An ACK may have stopped the old watch and a later write started
+	// another one. Only evidence newer than the current doubt can help.
+	if l.waiting.Load() && !l.doubt.IsZero() && l.node.reached(l.peer).at.After(l.doubt) {
 		l.timer.Reset(0)
 	}
 }
 
 // giveUp ends a connection that is lost, and has the others of its node asked that have been silent since then.
 func (l *tcpLine) giveUp(since time.Time) {
+	if !l.claimLoss(false) {
+		return
+	}
 	l.node.dropSpares(since) // first: what was asked on this one is asked again at once
-	l.end()
+	l.finishLoss()
 	l.node.mu.Lock()
 	defer l.node.mu.Unlock()
 	if !l.peer.asking { // it may be gone from the list already, or not
@@ -424,12 +436,46 @@ func (l *tcpLine) giveUp(since time.Time) {
 
 // end closes it. What was sent on it is not repeated any more.
 func (l *tcpLine) end() {
-	nodeTCP.lost.Add(1)
-	l.drop()
+	if l.claimLoss(false) {
+		l.finishLoss()
+	}
 }
 
-func (l *tcpLine) drop() {
+// A delayed verdict must not turn a local close into a timeout, or
+// account for the same loss twice. Take locks in the same order as look.
+func (l *tcpLine) claimLoss(spare bool) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.done || l.gaveUp.Load() {
+		return false
+	}
+	if spare {
+		// The kernel inspection was outside the node lock. A request may
+		// have claimed this connection in the meantime (see carries).
+		l.node.mu.Lock()
+		defer l.node.mu.Unlock()
+		if !l.known.Load() || l.users.Load() != 0 {
+			return false
+		}
+	}
 	l.gaveUp.Store(true)
+	l.stopWatchLocked()
+	return true
+}
+
+func (l *tcpLine) finishLoss() {
+	nodeTCP.lost.Add(1)
+	l.dropSocket()
+}
+
+// A spare that is retired with another line is not an independent loss.
+func (l *tcpLine) drop() {
+	if l.claimLoss(true) {
+		l.dropSocket()
+	}
+}
+
+func (l *tcpLine) dropSocket() {
 	l.node.lost.Store(time.Now().UnixNano())
 	_ = l.conn.SetLinger(0)
 	_ = l.conn.Close()
@@ -460,14 +506,22 @@ func (n *tcpLines) reach(l *tcpLine, then func()) {
 func (n *tcpLines) connect(p *tcpPeer, address string) {
 	ctx, cancel := context.WithTimeout(context.Background(), tcpLineProbe)
 	p.stop = cancel
-	instead := n.instead
+	instead, route := n.instead, n.route
 	go func() {
 		defer cancel()
 		begin := time.Now()
 		state, err := n.anew(ctx, address, instead)
 		n.mu.Lock()
-		if err != nil && instead == nil && n.instead != nil && len(p.lines) > 0 {
-			n.connect(p, address) // another node has taken over since: it is asked instead
+		if len(p.lines) == 0 {
+			// The last line closed. Even a late success has no listeners.
+			p.stop, p.then = nil, nil
+			n.mu.Unlock()
+			return
+		}
+		if route != n.route {
+			// The route changed while the probe was in flight. A canceled
+			// dial may still succeed. Check the current route for the waiters.
+			n.connect(p, address)
 			n.mu.Unlock()
 			return
 		}
@@ -516,6 +570,7 @@ func (n *tcpLines) anew(ctx context.Context, address string, instead func(contex
 func (n *tcpLines) leave(instead func(context.Context) error) {
 	var lost []*tcpLine
 	n.mu.Lock()
+	n.route++
 	n.instead = instead
 	for _, p := range n.peers {
 		p.away, p.again = time.Time{}, time.Time{}
@@ -547,7 +602,15 @@ func (n *tcpLines) onRefusal(refused func(began time.Time)) {
 func (n *tcpLines) resume() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.instead = nil
+	if n.instead != nil {
+		n.route++
+		n.instead = nil
+		for _, p := range n.peers {
+			if p.stop != nil {
+				p.stop()
+			}
+		}
+	}
 }
 
 // setAsleep has the connections send no keepalive packets by themselves, or again.

@@ -23,6 +23,14 @@ func routeRecord(typ uint16, ttl uint32, data []byte) []byte {
 	return append(r, data...)
 }
 
+// collectAnswerAddrs stores one lifetime per distinct address of the IN A, AAAA, HTTPS and SVCB records.
+// The caller owns the small scratch map so typical answers need no heap allocation.
+func collectAnswerAddrs(m []byte, addrs map[netip.Addr]uint32) {
+	if ip, ttl := unpackAnswerAddrs(m, addrs); ip.IsValid() {
+		addrs[ip] = max(ttl, addrs[ip])
+	}
+}
+
 func answerAddrs(reply []byte) map[netip.Addr]uint32 {
 	addrs := make(map[netip.Addr]uint32)
 	collectAnswerAddrs(reply, addrs)

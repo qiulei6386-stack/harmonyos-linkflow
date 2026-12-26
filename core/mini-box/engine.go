@@ -119,6 +119,7 @@ type Engine struct {
 	routes                *addrRoutes
 	sites                 *directdns.Sites // on no list, and domestic
 	trackDNS              bool
+	outerOnly             bool // no public IP can go direct or select a secondary exit
 	guardOuter            bool // a listed name can route an ECH flow directly
 	namedExits            bool
 	observe               func(Decision)
@@ -212,7 +213,7 @@ func Open(c Config, out Outbounds) (*Engine, error) {
 		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, networkDNS: c.NetworkDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
 		dnsEpoch: 1, dnsIdle: dnsShareIdle,
 		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC,
-		trackDNS: guardOuter || trackIP, guardOuter: guardOuter, namedExits: len(exits) > 0,
+		trackDNS: guardOuter || trackIP, guardOuter: guardOuter, outerOnly: guardOuter && !trackIP, namedExits: len(exits) > 0,
 		filterAddresses: transportIndependent || !trackIP, homeDomains: homeDomains, homeCandidates: slices.Clone(c.HomeCandidates),
 		requeryDomestic: transportIndependent && c.RequeryDomesticAnswers && c.DirectDNS.IsValid() && c.ProxyDNS.IsValid(), homeSubnet: c.HomeSubnet}, nil
 }

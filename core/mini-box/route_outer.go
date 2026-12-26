@@ -55,7 +55,9 @@ func (h *outerHistory) keep(ip netip.Addr, end, now time.Time) {
 	h.expire(at)
 	h.latest = max(h.latest, expiry)
 	if old, ok := h.until[ip]; ok {
-		h.until[ip] = max(old, expiry)
+		if old < expiry {
+			h.until[ip] = expiry
+		}
 		return
 	}
 	if len(h.until) >= maxOuterAddrs {

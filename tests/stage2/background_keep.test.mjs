@@ -47,9 +47,10 @@ async function withNode({ core = 'sing-box', grants = ['computing', 'transfer'],
   page.refreshProfilesView();
   assert.ok(store.selectProfile(page.allSavedNodes[0].profileId));
   page.refreshProfilesView();
-  if (core === 'mini-box') {
-    page.chooseNetworkCore(true);
-  }
+  // A fresh install is automatic. Exercise the requested engine explicitly.
+  page.chooseNetworkCore(core === 'mini-box');
+  assert.equal(page.coreSelectionHint, '');
+  assert.equal(page.settingsSnap.automaticCore, false);
   if (quiet) {
     await quietSwitch(true);
   }

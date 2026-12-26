@@ -184,3 +184,43 @@ func TestOuterGuardIPPrecedence(t *testing.T) {
 		}
 	}
 }
+
+// A single A or AAAA and two identical records take different decoding
+// paths. Both must protect the same addresses until exactly the same time.
+func TestOuterGuardSingleAndRepeated(t *testing.T) {
+	for _, tc := range []struct {
+		ip                      string
+		only4, mandatory, outer bool
+	}{
+		{"192.0.2.80", false, false, true},
+		{"2001:db8::1", false, false, true},
+		{"2001:db8::1", true, false, false},
+		{"::ffff:192.0.2.80", true, false, true},
+		{"203.0.113.9", false, true, true},
+		{"10.0.0.1", false, false, false},
+	} {
+		ip := netip.MustParseAddr(tc.ip)
+		kind := uint16(1)
+		if ip.Is6() {
+			kind = 28
+		}
+		record := routeRecord(kind, 990, ip.AsSlice())
+		for _, reply := range [][]byte{routeReply(0, record), routeReply(0, record, routeRecord(kind, 60, ip.AsSlice()))} {
+			cfg := outerConfig()
+			cfg.IPv4Only = tc.only4
+			cfg.Rules = append(cfg.Rules, policy.Rule{Action: policy.Direct, CIDRs: []string{"203.0.113.0/24"}})
+			e := newTest(t, cfg, Outbounds{})
+			start := time.Unix(1800000000, 0)
+			hit := cachedAnswer{reply: reply, stored: start, expires: start.Add(time.Minute), keep: true}
+			if _, ok, err := e.settleCached(context.Background(), testQuery(), hit, 1, func() time.Time { return start.Add(10 * time.Second) }); !ok || err != nil {
+				t.Fatal(ok, err)
+			}
+			end := start.Add(990 * time.Second)
+			a := ip.Unmap()
+			if e.routes.proxied(a, end.Add(-1)) != tc.mandatory ||
+				e.routes.outerProxied(a, end.Add(-1)) != tc.outer || e.routes.outerProxied(a, end) {
+				t.Errorf("addr=%s only4=%v records=%d: wrong guard or expiry", ip, tc.only4, reply[7])
+			}
+		}
+	}
+}

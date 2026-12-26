@@ -292,32 +292,54 @@ func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map
 	if !keep {
 		return nil
 	}
-	collectAnswerAddrs(reply, records)
-	if e.ipv4Only {
-		maps.DeleteFunc(records, func(ip netip.Addr, _ uint32) bool { return ip.Is6() }) // no request can go there
+	ip, ttl := unpackAnswerAddrs(reply, records)
+	if ip.IsValid() {
+		if e.ipv4Only && ip.Is6() {
+			return extra
+		}
+		var mandatory bool
+		extra, mandatory = e.classifyAnswer(ip, ttl, exit, extra)
+		if mandatory {
+			records[ip] = ttl
+		}
+		return extra
 	}
-	// A public address can otherwise fall through to either direct or
-	// the primary proxy. Only a secondary needs a slot in the latter
-	// case. Track primary-only answers separately for collision detection.
+	if e.ipv4Only {
+		maps.DeleteFunc(records, func(ip netip.Addr, _ uint32) bool { return ip.Is6() })
+	}
 	if e.filterAddresses {
-		for ip := range records {
-			if !ip.IsPrivate() && ip.IsGlobalUnicast() {
-				route, fallback := e.table.DecideRoute("", ip, "tcp", 443)
-				if route.Action == policy.Direct {
-					continue
-				}
-				collision := e.namedExits && fallback && route.Action == policy.Proxy
-				if collision && exit != "" {
-					continue
-				}
-				if collision || e.guardOuter {
-					extra = append(extra, extraAddress{primaryAnswer{ip, records[ip]}, collision})
-				}
+		for ip, ttl := range records {
+			var mandatory bool
+			extra, mandatory = e.classifyAnswer(ip, ttl, exit, extra)
+			if !mandatory {
+				delete(records, ip)
 			}
-			delete(records, ip)
 		}
 	}
 	return extra
+}
+
+// A public address can fall through to direct or the primary proxy.
+// Only a secondary needs a mandatory slot in the latter case.
+func (e *Engine) classifyAnswer(ip netip.Addr, ttl uint32, exit string, extra []extraAddress) ([]extraAddress, bool) {
+	if !e.filterAddresses {
+		return extra, true
+	}
+	if ip.IsPrivate() || !ip.IsGlobalUnicast() {
+		return extra, false
+	}
+	collision := false
+	if !e.outerOnly {
+		route, fallback := e.table.DecideRoute("", ip, "tcp", 443)
+		collision = e.namedExits && fallback && route.Action == policy.Proxy
+		if route.Action == policy.Direct || collision && exit != "" {
+			return extra, true
+		}
+	}
+	if collision || e.guardOuter {
+		extra = append(extra, extraAddress{primaryAnswer{ip, ttl}, collision})
+	}
+	return extra, false
 }
 
 // Caller holds the engine lock and, if there are addresses, the routes lock.

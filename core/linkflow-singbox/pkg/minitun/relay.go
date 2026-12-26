@@ -3,6 +3,7 @@
 package minitun
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -150,8 +151,9 @@ func waitFor(local net.Conn) waiter.EventMask {
 // relay carries one connection both ways until both sides have finished, one of them fails or the stack ends.
 type relay struct {
 	local, remote net.Conn
-	whole         atomic.Bool // the application has got all of the reply, or will
-	watching      atomic.Bool // only one side has finished
+	reply         *bytes.Reader // owned only by download
+	whole         atomic.Bool   // the application has got all of the reply, or will
+	watching      atomic.Bool   // only one side has finished
 	mu            sync.Mutex
 	timer         *time.Timer
 	due, armed    time.Time
@@ -266,12 +268,44 @@ func (r *relay) moved() {
 // errPassing is a side that does not take what the other one sent, whatever its own words are.
 var errPassing = errors.New("minitun: not passed on")
 
+// send passes a reply to the local TCP endpoint. Only the relay's single
+// download worker uses this reader. The relay sets no local write deadline.
+// Other writers (including DNS) continue to use gonet for all writes.
+// The endpoint consumes synchronously but may keep a reference to the last
+// reader, so detach the bytes even on errors before returning to the pool.
+func (r *relay) send(to net.Conn, b []byte) (int, error) {
+	c, ok := to.(*stream)
+	if !ok || c != r.local {
+		return to.Write(b)
+	}
+	if r.reply == nil {
+		r.reply = new(bytes.Reader)
+	}
+	r.reply.Reset(b)
+	n, err := c.ep.Write(r.reply, tcpip.WriteOptions{})
+	r.reply.Reset(nil)
+	if n < 0 || n > int64(len(b)) {
+		return 0, errPassing
+	}
+	if err != nil {
+		if _, blocked := err.(*tcpip.ErrWouldBlock); !blocked {
+			return int(n), errPassing
+		}
+	}
+	if int(n) == len(b) {
+		return len(b), nil
+	}
+	// Keep normal waiter registration, backpressure and abort handling.
+	more, problem := c.TCPConn.Write(b[n:])
+	return int(n) + more, problem
+}
+
 // pass carries what one read gives. io.EOF is only ever the end of from.
 func (r *relay) pass(to, from net.Conn, b []byte) (int, error) {
 	n, err := from.Read(b)
 	if n > 0 {
 		r.moved()
-		if written, werr := to.Write(b[:n]); werr != nil || written != n {
+		if written, werr := r.send(to, b[:n]); werr != nil || written != n {
 			return n, errPassing
 		}
 		r.moved()
@@ -372,19 +406,17 @@ func (r *relay) downloadWith(small []byte, budget *downloadBudget) error {
 // carryDatagrams carries a flow until neither side has sent anything for limit,
 // one side fails or the stack ends. held are the first datagrams, already read.
 func carryDatagrams(ctx context.Context, local, remote net.Conn, limit time.Duration, held [][]byte) {
-	end := sync.OnceFunc(func() { local.Close(); remote.Close() })
+	var idle udpIdle
+	idle.start(limit, local, remote)
+	end := idle.stop
 	defer end()
 	stop := context.AfterFunc(ctx, end)
 	defer stop()
-	// One inactivity deadline for both directions. A datagram read on either side keeps even a one-way stream active.
-	idle := time.AfterFunc(limit, end)
-	defer idle.Stop()
 	pass := func(to, from net.Conn, b []byte) bool {
 		n, err := from.Read(b)
-		if err != nil {
+		if err != nil || !idle.moved() {
 			return false
 		}
-		idle.Reset(limit)
 		if n == len(b) {
 			return true // the rest of it is lost, and a part goes nowhere
 		}

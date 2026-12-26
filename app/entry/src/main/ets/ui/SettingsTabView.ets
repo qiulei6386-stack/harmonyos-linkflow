@@ -22,9 +22,10 @@ type ClearConfirmKind = '' | 'traffic' | 'logs' | 'latency';
 
 @Component
 export struct SettingsTabView {
+  @Prop automaticCore: boolean = false;
   @Prop useMiniBox: boolean = false;
   @Prop coreSelectionHint: string = '';
-  onCoreChoice: (mini: boolean) => void = () => {};
+  onCoreChoice: (mini: boolean, automatic: boolean) => void = () => {};
   @Prop allowBackgroundRun: boolean = true;
   @Prop backgroundKeepEnabled: boolean = true;
   @Prop backgroundKeepQuiet: boolean = false;
@@ -389,17 +390,17 @@ export struct SettingsTabView {
   }
 
   @Builder
-  private engineOption(label: string, mini: boolean) {
+  private engineOption(label: string, mini: boolean, automatic: boolean) {
     Button(label)
       .fontSize(14)
-      .fontWeight(this.useMiniBox === mini ? 600 : FontWeight.Normal)
-      .fontColor(this.useMiniBox === mini ? this.palette().textOnAccent : this.palette().textMuted)
+      .fontWeight(this.automaticCore === automatic && this.useMiniBox === mini ? 600 : FontWeight.Normal)
+      .fontColor(this.automaticCore === automatic && this.useMiniBox === mini ? this.palette().textOnAccent : this.palette().textMuted)
       .constraintSize({ minHeight: this.layoutMetrics.minTouchTargetVp })
-      .backgroundColor(this.useMiniBox === mini ? this.palette().segmentedActiveBg : Color.Transparent)
+      .backgroundColor(this.automaticCore === automatic && this.useMiniBox === mini ? this.palette().segmentedActiveBg : Color.Transparent)
       .borderRadius(ThemeMetrics.PILL_RADIUS)
       .layoutWeight(1)
-      .accessibilityText(this.useMiniBox === mini ? label + (this.locale === 'en' ? ', selected' : '，已选') : label)
-      .onClick(() => this.onCoreChoice(mini))
+      .accessibilityText(this.automaticCore === automatic && this.useMiniBox === mini ? label + (this.locale === 'en' ? ', selected' : '，已选') : label)
+      .onClick(() => this.onCoreChoice(mini, automatic))
   }
 
   @Builder
@@ -569,8 +570,9 @@ export struct SettingsTabView {
             this.buildSectionEyebrow(this.locale === 'en' ? 'Network engine' :
               (this.locale === 'zh-Hant' ? '網路核心' : '网络内核'))
             Row({ space: 4 }) {
-              this.engineOption('sing-box', false)
-              this.engineOption('mini-box', true)
+              this.engineOption(this.locale === 'en' ? 'Auto' : (this.locale === 'zh-Hant' ? '自動' : '自动'), false, true)
+              this.engineOption('MINI-BOX', true, false)
+              this.engineOption('sing-box', false, false)
             }
             .width('100%')
             .backgroundColor(this.palette().bgCard)

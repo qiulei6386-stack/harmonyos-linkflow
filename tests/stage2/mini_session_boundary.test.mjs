@@ -21,6 +21,7 @@ const hooks = registerHooks({
   }
 });
 const {ProfileConfigManager:P}=await import(ets+'core/ProfileConfigManager.ets');
+const {SmartRoutingRules}=await import(ets+'core/SmartRoutingRules.ets');
 const {SplitTunnelStore}=await import(ets+'core/SplitTunnelStore.ets');
 const {RulePackManager:R}=await import(ets+'core/RulePackManager.ets');
 const {InMemoryStorageBackend:Memory}=await import(ets+'core/FileStorageBackend.ets');
@@ -33,9 +34,10 @@ hooks.deregister();
 const code=rel=>readFileSync(new URL(rel+'.ets',ets),'utf8');
 const src=stripTypeScriptTypes(code('core/ConnectionController'),{mode:'strip'})
   .replace(/^import\s+[^;]+;/gm,'').replace(/^export\s+/gm,'');
+const adapter={checkConfig:()=>({valid:true}),probeCoreLibrary:()=>({version:'[mini-box/1]'})};
 const Controller=runInNewContext(src+'\nConnectionController',{
-  ProfileConfigManager:P,SplitTunnelMode,ConnectionState:S,VpnStateReconciler,SplitScopeFingerprint,
-  CONNECT_WATCHDOG_TIMEOUT_MS:45000,NativeCoreAdapter:{checkConfig:()=>({valid:true})}
+  ProfileConfigManager:P,SmartRoutingRules,SplitTunnelMode,ConnectionState:S,VpnStateReconciler,SplitScopeFingerprint,
+  CONNECT_WATCHDOG_TIMEOUT_MS:45000,NativeCoreAdapter:adapter
 });
 const raw=name=>readFileSync(new URL('resources/rawfile/rules/'+name+'.json',main),'utf8');
 const baseline={manifestJson:raw('manifest'),serviceGroupsJson:raw('service_groups'),
@@ -280,5 +282,156 @@ for(const mode of [SplitTunnelMode.ALLOW_LIST,SplitTunnelMode.BYPASS_LIST]) {
     assert.deepEqual(x.requests[0][1].slice().sort(),apps);
     await x.resume();
     assert.deepEqual(x.requests[1][1].slice().sort(),apps);
+  });
+}
+
+
+test('Auto chooses MINI-BOX with the confirmed scope, including the first resume after an offline start',async()=>{
+  for (const offline of [false,true]) {
+    const x=fixture();
+    x.ctrl.setMiniBoxChoice(false,true);
+    x.network(!offline);
+    await x.launch();
+    if (offline) {
+      assert.equal(x.docs.length,0);
+      assert.equal(x.ctrl.hasPinnedMiniBox(),false);
+      x.network(true);
+      await x.resume();
+    }
+    assert.equal(x.docs.length,1);
+    assert.equal(x.docs[0].linkflow_core,'mini-box');
+    assert.equal(x.ctrl.hasPinnedMiniBox(),true);
+    assert.deepEqual(x.requests[0][1].slice().sort(),apps);
+    assert.equal(x.requests[0][11],x.scope.confirmedScopeFingerprint);
+    assert.equal(x.ctrl.pendingCoreSelection,false);
+  }
+});
+
+test('Auto only selects a compatible engine before launch and never passes an empty or reduced plan',async()=>{
+  const version=adapter.probeCoreLibrary,check=adapter.checkConfig;
+  try {
+    for (const failure of ['old-build','native','rule']) {
+      adapter.probeCoreLibrary=failure==='old-build'?()=>({version:'older'}):version;
+      adapter.checkConfig=failure==='native'?json=>({valid:JSON.parse(json).linkflow_core!=='mini-box'}):check;
+      const x=fixture();
+      x.ctrl.setMiniBoxChoice(false,true);
+      const s=failure==='rule'?{...x.scope,userProxyDomains:['*.test.invalid']}:x.scope;
+      if (failure==='rule')assert.equal(x.preview(s).configJson,'');
+      await x.launch(s);
+      assert.equal(x.requests.length,1,failure);
+      assert.equal(x.docs[0].linkflow_core,undefined);
+      assert.ok(x.docs[0].outbounds.length);
+      assert.equal(x.ctrl.hasPinnedMiniBox(),false);
+      assert.deepEqual(x.requests[0][1].slice().sort(),apps);
+      assert.equal(x.requests[0][11],x.scope.confirmedScopeFingerprint);
+      adapter.probeCoreLibrary=version;
+      adapter.checkConfig=check;
+      await x.launch(x.scope,true);
+      assert.equal(x.docs[1].linkflow_core,undefined,'preserved scope keeps the engine');
+      x.ctrl.clearRetainedSessionContext('stop');
+      await x.launch();
+      assert.equal(x.docs[2].linkflow_core,'mini-box','a fresh intent is planned again');
+    }
+  } finally {adapter.probeCoreLibrary=version;adapter.checkConfig=check;}
+});
+
+test('Automatic selection never converts a running MINI-BOX session or an explicit choice on failure',async()=>{
+  const check=adapter.checkConfig;
+  try {
+    for(const mode of ['pinned','manual']){
+      const x=fixture();
+      x.ctrl.setMiniBoxChoice(mode==='manual',mode==='pinned');
+      adapter.checkConfig=check;
+      await x.launch();
+      adapter.checkConfig=json=>({valid:JSON.parse(json).linkflow_core!=='mini-box'});
+      assert.equal((await x.launch(x.scope,mode==='pinned')).state,S.FAILED);
+      assert.equal(x.docs.length,1);
+      assert.equal(x.requests.length,1);
+    }
+  } finally {adapter.checkConfig=check;}
+  const y=fixture();
+  y.ctrl.setMiniBoxChoice(false);
+  await y.launch();
+  assert.equal(y.docs[0].linkflow_core,undefined);
+});
+
+test('Auto cannot bypass an unconfirmed route or change the selected applications',async()=>{
+  const x=fixture(); x.ctrl.setMiniBoxChoice(false,true);
+  await x.launch({...x.scope,valid:false,errorCode:'SCOPE_INVALID'});
+  assert.equal(x.docs.length,0);
+  assert.equal(x.requests.length,0);
+});
+
+function withBackups() {
+  const x=fixture();
+  // Deliberately non-alphabetical. Both session state and the real document must preserve this order.
+  const backups=['z-last','a-first'].map((profileId,i)=>({
+    profileId,outboundTag:SmartRoutingRules.buildOutboundTagForProfile(profileId),
+    dnsServerTag:SmartRoutingRules.buildDnsTagForProfile(profileId),
+    profile:{...node,profileId,server:'192.0.2.'+(10+i)}
+  }));
+  x.ctrl.setMiniBoxChoice(false,true);
+  x.ctrl.setBackupSource(()=>backups);
+  const tags=backups.map(b=>b.outboundTag);
+  return {...x,backups,tags};
+}
+
+function refuseMiniWithBackups(json) {
+  const doc=JSON.parse(json);
+  return {valid:doc.linkflow_core!=='mini-box'||!doc.backups?.length};
+}
+
+for (const cause of ['unsupported backup','native refusal']) {
+  test('Auto first launch keeps the entire ordered sing-box failover list on '+cause,async()=>{
+    const x=withBackups(),check=adapter.checkConfig;
+    try {
+      if(cause==='unsupported backup') x.backups[0].profile.tlsInsecure=true;
+      else adapter.checkConfig=refuseMiniWithBackups;
+      assert.equal((await x.launch()).state,S.CONNECTED);
+      assert.equal(x.docs.length,1);
+      assert.equal(x.requests.length,1);
+      assert.equal(x.docs[0].linkflow_core,undefined);
+      const failover=x.docs[0].outbounds.find(o=>o.type==='failover');
+      assert.deepEqual(failover?.outbounds,[SmartRoutingRules.buildOutboundTagForProfile(node.profileId),...x.tags]);
+      assert.deepEqual(Array.from(x.ctrl.lastBackups,b=>b.outboundTag),x.tags);
+    } finally {adapter.checkConfig=check;}
+  });
+}
+
+test('Auto pinned MINI-BOX restores the original backup order and selected secondary after reconnect',async()=>{
+  const x=withBackups();
+  assert.equal((await x.launch()).state,S.CONNECTED);
+  assert.equal(x.ctrl.hasPinnedMiniBox(),true);
+  x.ctrl.nodeInUse=x.tags[1];
+  x.ctrl.setBackupSource(()=>x.backups.slice().reverse());
+  assert.equal((await x.resume()).state,S.CONNECTED);
+  assert.equal(x.requests.length,2);
+  assert.equal(x.docs.length,2);
+  for(const doc of x.docs) {
+    assert.equal(doc.linkflow_core,'mini-box');
+    assert.deepEqual(doc.backups.map(b=>b.tag),x.tags);
+  }
+  assert.deepEqual(Array.from(x.ctrl.lastBackups,b=>b.outboundTag),x.tags);
+  assert.equal(x.ctrl.nodeInUse,x.tags[1]);
+});
+
+for (const cause of ['one newly incompatible backup','native accepts only backup-free MINI']) {
+  test('Auto pinned MINI-BOX fails reconnect explicitly on '+cause,async()=>{
+    const x=withBackups(),check=adapter.checkConfig;
+    try {
+      assert.equal((await x.launch()).state,S.CONNECTED);
+      assert.equal(x.ctrl.hasPinnedMiniBox(),true);
+      assert.deepEqual(x.docs[0].backups.map(b=>b.tag),x.tags);
+      const changed=cause==='one newly incompatible backup';
+      if(changed) {
+        x.ctrl.setBackupSource(()=>[x.backups[0],{...x.backups[1],profile:{...x.backups[1].profile,tlsInsecure:true}}]);
+      } else adapter.checkConfig=refuseMiniWithBackups;
+      const result=changed?await x.launch(x.scope,true):await x.resume();
+      assert.equal(result.state,S.FAILED);
+      assert.equal(result.errorCode,'ERR_CONFIG_INVALID');
+      assert.equal(x.docs.length,1,'no degraded document saved');
+      assert.equal(x.requests.length,1,'no degraded session started');
+      assert.deepEqual(Array.from(x.ctrl.lastBackups,b=>b.outboundTag),x.tags);
+    } finally {adapter.checkConfig=check;}
   });
 }

@@ -73,8 +73,7 @@ type memoryCore struct {
 // openMemoryCore starts the process of a core. sites has what the node reaches besides the resolver and the echo.
 func openMemoryCore(t *testing.T, core string, sites map[string]func(net.Conn)) *memoryCore {
 	kind := tcpKinds()[0] // trojan
-	transportTickets = os.Getenv("LINKFLOW_NODE_TICKETS") != ""
-	n := &tcpNode{sleepNode: newSleepNode(t)}
+	n := &tcpNode{sleepNode: newSleepNode(t), tickets: os.Getenv("LINKFLOW_NODE_TICKETS") != ""}
 	n.unused = time.Minute // as 8.8.8.8 does, 61 seconds on 2026-12-25
 	resolver := n.service.other
 	overHTTPS := serveDNSOverHTTPS(t, n.resolver)

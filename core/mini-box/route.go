@@ -468,18 +468,18 @@ func (r *addrRoutes) proxied(a netip.Addr, now time.Time) bool {
 	return kept
 }
 
-// collectAnswerAddrs stores one lifetime per distinct address of the IN A, AAAA, HTTPS and SVCB records.
-// The caller owns the small scratch map so typical answers need no heap allocation.
-func collectAnswerAddrs(m []byte, addrs map[netip.Addr]uint32) {
+// Return a sole A/AAAA record by value. For all other replies use the map
+// to merge addresses and lifetimes, including service hints and aliases.
+func unpackAnswerAddrs(m []byte, addrs map[netip.Addr]uint32) (netip.Addr, uint32) {
 	if len(m) < 12 || m[2]&0x80 == 0 || m[3]&0x0f != 0 {
-		return
+		return netip.Addr{}, 0
 	}
 	questions := int(m[4])<<8 | int(m[5])
 	answers := int(m[6])<<8 | int(m[7])
 	off := 12
 	for range questions {
 		if off = skipName(m, off); off < 0 || off+4 > len(m) {
-			return
+			return netip.Addr{}, 0
 		}
 		off += 4
 	}
@@ -499,15 +499,19 @@ func collectAnswerAddrs(m []byte, addrs map[netip.Addr]uint32) {
 		if class == 1 && (typ == 1 && size == 4 || typ == 28 && size == 16) {
 			a, _ := netip.AddrFromSlice(m[off : off+size])
 			a = a.Unmap()
+			if answers == 1 {
+				return a, life
+			}
 			addrs[a] = max(life, addrs[a])
 		} else if class == 1 && (typ == 64 || typ == 65) {
 			collectServiceAddrs(m[off:off+size], life, addrs)
 		}
 		off += size
 	}
+	return netip.Addr{}, 0
 }
 
-// collectServiceAddrs is collectAnswerAddrs for the data of one HTTPS or SVCB record: a client may connect to the
+// collectServiceAddrs is unpackAnswerAddrs for the data of one HTTPS or SVCB record: a client may connect to the
 // addresses in its ipv4hint and ipv6hint before it has the address records (RFC 9460, 7.3).
 func collectServiceAddrs(r []byte, life uint32, addrs map[netip.Addr]uint32) {
 	off := skipName(r, 2) // behind the priority

@@ -773,6 +773,8 @@ struct LinkFlowClient {
     this.appVersionDisplay = svc.getInstalledVersionDisplay();
 
     const fileBackend: SandboxFileStorageBackend = new SandboxFileStorageBackend(svc.getFilesDir());
+    this.settingsStore = new AppSettingsStore(fileBackend);
+    this.settingsSnap = this.settingsStore.initializeCorePreference(fileBackend.isEmptyClientDirectory());
     const vaultBackend: HarmonyAssetVaultBackend = new HarmonyAssetVaultBackend();
     const vault: SecureCredentialVault = new SecureCredentialVault(vaultBackend);
 
@@ -806,12 +808,10 @@ struct LinkFlowClient {
     this.refreshDeviceAppDiscovery();
 
     this.trafficStore = new TrafficHistoryStore(fileBackend);
-    this.settingsStore = new AppSettingsStore(fileBackend);
-    this.settingsSnap = this.settingsStore.getSnapshot();
     EntryAbility.applyThemePreference(this.settingsSnap.themePreference, this.systemIsDarkMode);
 
     const ctrl: ConnectionController = new ConnectionController(svc);
-    ctrl.setMiniBoxChoice(this.settingsSnap.useMiniBox === true);
+    ctrl.setMiniBoxChoice(this.settingsSnap.useMiniBox === true, this.settingsSnap.automaticCore === true);
     this.controller = ctrl;
     ctrl.attachTrafficHistoryStore(this.trafficStore);
     ctrl.attachRulePackManager(this.rulePackManager);
@@ -1383,6 +1383,9 @@ struct LinkFlowClient {
 
     const verifyingReattach: boolean = this.controller.isReattachVerificationPending();
     const reattachTimedOut: boolean = this.controller.isReattachVerificationTimedOut();
+    if (this.connState !== smSnap.state && smSnap.state === ConnectionState.DISCONNECTED) {
+      this.coreSelectionHint = '';
+    }
     this.connState = smSnap.state;
     this.isVerifyingConnection = verifyingReattach;
     this.isReattachTimedOut = reattachTimedOut;
@@ -1871,6 +1874,9 @@ struct LinkFlowClient {
       const snap: ConnectionStateSnapshot = this.controller.syncOrReadStateForUi(fromPushHook);
       const telSnap: StabilityTelemetrySnapshot = this.controller.getTelemetrySnapshot();
       const verifying: boolean = this.controller.isReattachVerificationPending();
+      if (this.connState !== snap.state && snap.state === ConnectionState.DISCONNECTED) {
+        this.coreSelectionHint = '';
+      }
       this.connState = snap.state;
       this.isVerifyingConnection = verifying;
       this.connectedDurationMs = (!verifying && snap.state === ConnectionState.CONNECTED)
@@ -2395,9 +2401,12 @@ struct LinkFlowClient {
     return this.profileStore.resolveExtraProfilesForRouting(targetIds, clashGroupActive ? '' : primaryProfileId);
   }
 
-  private chooseNetworkCore(mini: boolean): void {
+  private chooseNetworkCore(mini: boolean, automatic: boolean = false): void {
     const en: boolean = this.getResolvedLocale() === 'en';
     this.coreSelectionHint = '';
+    if (this.settingsSnap?.useMiniBox === mini && this.settingsSnap?.automaticCore === automatic) {
+      return;
+    }
     if (this.controller === null || this.settingsStore === null || this.probeService === null ||
       this.isBusy || this.isStoppingBusy || this.isVerifyingConnection || this.withdrawing ||
       (this.controller.getStateSnapshot().state !== ConnectionState.DISCONNECTED &&
@@ -2421,13 +2430,13 @@ struct LinkFlowClient {
         return;
       }
     }
-    const saved = this.settingsStore.selectMiniBox(mini);
+    const saved = this.settingsStore.selectMiniBox(mini, automatic);
     if (!saved.ok) {
       this.coreSelectionHint = en ? 'Could not save this choice.' : '未能保存，已保留原内核。';
       return;
     }
     this.settingsSnap = saved.snapshot;
-    this.controller.setMiniBoxChoice(mini);
+    this.controller.setMiniBoxChoice(mini, automatic);
   }
 
   // Only resolve the chosen candidate. Never enumerate credentials on refresh. Plans with the controller's
@@ -2511,7 +2520,8 @@ struct LinkFlowClient {
   // session's own service assignments set (miniPickScope), both before any node is read or port-tested; then
   // this check one candidate at a time. Null for sing-box, which runs every saved node.
   private miniRunnableGate(preserved: FailoverSessionBlueprint | null): SmartRunnableGate | null {
-    if (this.settingsSnap?.useMiniBox !== true) {
+    if (this.settingsSnap?.useMiniBox !== true &&
+      !(preserved !== null && this.settingsSnap?.automaticCore && this.controller?.hasPinnedMiniBox())) {
       return null;
     }
     return SmartNodeSelector.miniBoxGate((id: string, verdict: SmartRunnableVerdict): string =>
@@ -4901,7 +4911,8 @@ struct LinkFlowClient {
         getSelectedProfileId: (): string => store.getSelectedProfileId(),
         validateCandidateProfile: (id: string): ProfileValidationCheck => {
           const r: ResolvedProfileResult = store.resolveProfileForConnect(id);
-          if (this.settingsSnap?.useMiniBox === true) {
+          if (this.settingsSnap?.useMiniBox === true ||
+            (preserveActiveBlueprint && this.settingsSnap?.automaticCore && ctrl.hasPinnedMiniBox())) {
             const bp: FailoverSessionBlueprint | null = preserveActiveBlueprint && boundExec !== null
               ? boundExec.blueprint : null;
             const reason: string = this.miniCandidateError(r, bp !== null
@@ -5005,12 +5016,14 @@ struct LinkFlowClient {
     if (this.profileStore === null) {
       return false;
     }
-    if (this.settingsSnap?.useMiniBox === true &&
+    const needsMini: boolean = this.settingsSnap?.useMiniBox === true ||
+      (this.settingsSnap?.automaticCore === true && this.controller?.hasPinnedMiniBox() === true);
+    if (needsMini &&
       typeof this.isFailoverBackupWithinExitLimit === 'function' && !this.isFailoverBackupWithinExitLimit(profileId)) {
       return false;
     }
     const meta: StoredProfileMeta | null = this.profileStore.getProfileMeta(profileId);
-    return meta !== null && (this.settingsSnap?.useMiniBox !== true || ProfileConfigManager.miniBoxMetaCompatible(meta));
+    return meta !== null && (!needsMini || ProfileConfigManager.miniBoxMetaCompatible(meta));
   }
 
   // A mini-box backup that must exceed the exit limit under the running session's own service assignments (its
@@ -5732,7 +5745,8 @@ struct LinkFlowClient {
     if (isCancelledNow()) {
       return cancelledOutcome();
     }
-    if (this.settingsSnap?.useMiniBox === true) {
+    if (this.settingsSnap?.useMiniBox === true ||
+      (boundExec !== null && this.settingsSnap?.automaticCore && ctrl.hasPinnedMiniBox())) {
       const reason: string = this.miniCandidateError(resolved, splitRes,
         boundExec !== null ? boundExec.blueprint : null);
       if (reason.length > 0) {
@@ -9015,7 +9029,8 @@ struct LinkFlowClient {
           SettingsTabView({
             useMiniBox: this.settingsSnap.useMiniBox === true,
             coreSelectionHint: this.coreSelectionHint,
-            onCoreChoice: (mini: boolean) => this.chooseNetworkCore(mini),
+            automaticCore: this.settingsSnap.automaticCore === true,
+            onCoreChoice: (mini: boolean, automatic: boolean) => this.chooseNetworkCore(mini, automatic),
             onReadPrivacy: (page: PrivacyPage) => { this.documentPage = page; },
             onWithdrawConsent: () => this.confirmWithdrawal(),
             allowBackgroundRun: this.settingsSnap.allowBackgroundRun,
