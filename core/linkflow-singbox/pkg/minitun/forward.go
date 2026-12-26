@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/gvisor/pkg/tcpip"
@@ -34,19 +35,18 @@ func (s *Stack) acceptTCP(req *tcp.ForwarderRequest) {
 	// CreateEndpoint blocks until the client's final ACK. Wake that wait on
 	// shutdown, including if cancellation won just before queue registration.
 	var q waiter.Queue
-	done := make(chan struct{})
+	var done atomic.Bool
 	stop := context.AfterFunc(s.ctx, func() {
 		for q.IsEmpty() {
-			select {
-			case <-done:
+			if done.Load() {
 				return
-			case <-time.After(time.Millisecond):
 			}
+			time.Sleep(time.Millisecond)
 		}
 		q.Notify(waiter.WritableEvents)
 	})
 	ep, err := req.CreateEndpoint(&q)
-	close(done)
+	done.Store(true)
 	stop()
 	req.Complete(err != nil && s.ctx.Err() == nil)
 	if err != nil {
@@ -187,7 +187,11 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
 	}
 	// The prefix write has completed. No worker uses these bytes after run.
 	if buf == nil {
-		buf = new(streamScratch)
+		// A concurrent short flow may have returned its spare during dial.
+		buf = s.spare.Swap(nil)
+		if buf == nil {
+			buf = new(streamScratch)
+		}
 	}
 	r.run(buf[:])
 }

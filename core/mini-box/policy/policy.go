@@ -81,6 +81,7 @@ type Table struct {
 	outbounds        []string // the exits the rules name, each once, in order of first use
 	anyHost          []int
 	exact, suffix    map[string][]int
+	starts           *rangeStarts
 	ranges           []prefixRule // disjoint, sorted by first address
 	prefixes         map[netip.Prefix][]int
 	v4Masks, v6Masks []prefixMask
@@ -198,6 +199,7 @@ func (t *Table) indexPrefixes(list []prefixRule) {
 		}
 		if disjoint {
 			t.ranges = list
+			t.starts = indexRangeStarts(list)
 			return
 		}
 	}
@@ -206,6 +208,57 @@ func (t *Table) indexPrefixes(list []prefixRule) {
 	for _, entry := range list {
 		t.prefixes[entry.prefix] = append(t.prefixes[entry.prefix], entry.rule)
 	}
+}
+
+// rangeStarts[k] is the first prefix whose first octet sorts at or
+// after k. IPv4 precedes IPv6, as in netip.Addr.Compare. The last slot
+// is the end of the list. Keep this optional accelerator near 1 KiB.
+type rangeStarts [2*256 + 1]uint16
+
+func rangeKey(ip netip.Addr) int {
+	if ip.Is4() {
+		return int(ip.As4()[0])
+	}
+	return 256 + int(ip.As16()[0])
+}
+
+func indexRangeStarts(list []prefixRule) *rangeStarts {
+	if len(list) < 512 || len(list) >= 1<<16 {
+		return nil // small packs and those whose end cannot fit in uint16
+	}
+	starts := new(rangeStarts)
+	next := 0
+	for i, r := range list {
+		key := rangeKey(r.prefix.Addr())
+		for next <= key {
+			starts[next] = uint16(i)
+			next++
+		}
+	}
+	for ; next < len(starts); next++ {
+		starts[next] = uint16(len(list))
+	}
+	return starts
+}
+
+// Find the last prefix starting at or before ip. Only starts in this
+// bucket need searching, but a wider prefix may span empty buckets:
+// lo-1 may be in an earlier bucket. The caller still checks Contains.
+func (t *Table) predecessor(ip netip.Addr) int {
+	lo, hi := 0, len(t.ranges)
+	if t.starts != nil {
+		key := rangeKey(ip)
+		lo, hi = int(t.starts[key]), int(t.starts[key+1])
+	}
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		if ip.Less(t.ranges[mid].prefix.Addr()) {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return lo - 1
 }
 
 // domain accepts ASCII host names (including IDNA A-labels), with an optional
@@ -318,12 +371,7 @@ func (t *Table) decide(host string, ip netip.Addr, network string, port uint16) 
 		}
 		if len(t.ranges) != 0 {
 			if len(masks) > 0 && masks[0].first < best {
-				i, exact := slices.BinarySearchFunc(t.ranges, ip, func(r prefixRule, a netip.Addr) int {
-					return r.prefix.Addr().Compare(a)
-				})
-				if !exact {
-					i--
-				}
+				i := t.predecessor(ip)
 				if i >= 0 && t.ranges[i].prefix.Contains(ip) {
 					consider([]int{t.ranges[i].rule})
 				}

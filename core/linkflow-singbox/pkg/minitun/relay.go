@@ -54,8 +54,11 @@ func (e *events) watch(q *waiter.Queue, ep tcpip.Endpoint) {
 }
 
 // ready returns when there is something to read, be it the end.
-func (e *events) ready() {
-	for e.ep.Readiness(waiter.ReadableEvents) == 0 {
+func (e *events) ready() waiter.EventMask {
+	for {
+		if state := e.ep.Readiness(waiter.ReadableEvents | waiter.EventRdHUp); state != 0 {
+			return state
+		}
 		<-e.told
 	}
 }
@@ -121,10 +124,11 @@ func abort(local net.Conn) {
 	local.Close()
 }
 
-func waitFor(local net.Conn) {
-	if c, ok := local.(interface{ ready() }); ok {
-		c.ready()
+func waitFor(local net.Conn) waiter.EventMask {
+	if c, ok := local.(interface{ ready() waiter.EventMask }); ok {
+		return c.ready()
 	}
+	return 0
 }
 
 // relay carries one connection both ways until both sides have finished, one of them fails or the stack ends.
@@ -213,8 +217,19 @@ func (r *relay) pass(to, from net.Conn, b []byte) (int, error) {
 }
 
 func (r *relay) upload() error {
-	for {
-		waitFor(r.local)
+	for drained := false; ; {
+		state := waitFor(r.local)
+		// After prefix replay a short request often has only FIN left.
+		// Still read to distinguish EOF, RST and queued bytes. A final
+		// tail larger than this probe drains through the normal path.
+		if !drained && state&(waiter.EventRdHUp|waiter.EventHUp) != 0 {
+			var tail [128]byte
+			if _, err := r.pass(r.remote, r.local, tail[:]); err != nil {
+				return err
+			}
+			drained = true
+			continue
+		}
 		b := chunks.Get().(*[32 << 10]byte)
 		_, err := r.pass(r.remote, r.local, b[:])
 		chunks.Put(b)

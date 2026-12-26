@@ -20,6 +20,10 @@ import (
 // traffic after that: a phone locked for a moment finds them again, and a lookup and the requests that follow share them.
 const sleepIdleLinger = 20 * time.Second
 
+// A late lookup or a just-closed stream can be followed immediately by
+// another request. Share the existing session across that boundary once.
+const sleepBurstGrace = time.Second
+
 // A device that was suspended this long said nothing to its servers meanwhile, and a connection to a resolver that looks
 // a second old may be long gone.
 const sleepSuspended = miniQUICMaxQuiet
@@ -43,14 +47,15 @@ type singBoxSleep struct {
 	groups    []testedGroup
 	linger    time.Duration
 
-	mu     sync.Mutex
-	asleep bool
-	since  time.Time // on the wall clock: the device sleeps too
-	wall   time.Time // the wall clock when last looked at
-	ran    time.Time // and Go's clock, which stands still while the device is suspended
-	moved  bool      // the network changed meanwhile, and the groups did not test on it
-	retest []*group.URLTest
-	sweep  *time.Timer
+	mu       sync.Mutex
+	asleep   bool
+	since    time.Time // on the wall clock: the device sleeps too
+	wall     time.Time // the wall clock when last looked at
+	ran      time.Time // and Go's clock, which stands still while the device is suspended
+	moved    bool      // the network changed meanwhile, and the groups did not test on it
+	retest   []*group.URLTest
+	sweep    *time.Timer
+	deadline time.Time // original sweep time, zero once grace has been used
 }
 
 type testedGroup struct {
@@ -140,14 +145,37 @@ func (s *singBoxSleep) used(now time.Time) {
 	s.look(now)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.asleep && s.sweep == nil {
+	if !s.asleep {
+		return
+	}
+	if s.sweep == nil {
 		s.sweepLocked()
+		return
+	}
+	// No timer churn on the packet path. Only a packet in the final
+	// half of a grace interval can defer cleanup, and only once. Even
+	// continuous traffic cannot keep an unused node alive indefinitely.
+	grace := min(s.linger, sleepBurstGrace)
+	if !s.deadline.IsZero() && s.deadline.Sub(now) <= grace/2 {
+		s.deadline = time.Time{}
+		if s.sweep.Stop() {
+			s.sweep.Reset(grace)
+		} else {
+			// Its callback already started and is waiting for mu. The
+			// replacement's identity invalidates that callback.
+			s.armSweepLocked(grace)
+		}
 	}
 }
 
 func (s *singBoxSleep) sweepLocked() {
+	s.deadline = time.Now().Add(s.linger)
+	s.armSweepLocked(s.linger)
+}
+
+func (s *singBoxSleep) armSweepLocked(delay time.Duration) {
 	var timer *time.Timer
-	timer = time.AfterFunc(s.linger, func() {
+	timer = time.AfterFunc(delay, func() {
 		s.mu.Lock()
 		mine := s.sweep == timer
 		if mine {
@@ -185,9 +213,9 @@ func (s *singBoxSleep) routed(exit adapter.Outbound) {
 
 func (s *singBoxSleep) closeIdle() {
 	s.mu.Lock()
-	asleep := s.asleep
+	stillIdle := s.asleep && s.sweep == nil // a newer burst may have won the lock
 	s.mu.Unlock()
-	if !asleep {
+	if !stillIdle {
 		return
 	}
 	// The resolvers first: while their connection is open, the node's session is in use.

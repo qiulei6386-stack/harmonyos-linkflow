@@ -247,3 +247,92 @@ func TestValidation(t *testing.T) {
 		t.Fatal("transport error was not isolated")
 	}
 }
+
+func TestConnectSharesEarlierDeadline(t *testing.T) {
+	for _, budget := range []time.Duration{time.Second, time.Minute} {
+		ctx, cancel := context.WithTimeout(t.Context(), budget)
+		start := time.Now()
+		connect, err := New(testEndpoint, testName, "abc", func(got context.Context, _, _ string) (net.Conn, error) {
+			limit, ok := got.Deadline()
+			if !ok || limit.After(time.Now().Add(10*time.Second)) {
+				t.Fatal("missing upper bound")
+			}
+			if budget <= 10*time.Second {
+				if got != ctx {
+					t.Fatal("redundant child of tighter context")
+				}
+			} else if limit.Before(start.Add(10 * time.Second)) {
+				t.Fatal("unexpected deadline")
+			}
+			return nil, errDial
+		})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		_, err = connect(ctx, "tcp", "api.example:443")
+		if err != errDial || ctx.Err() != nil {
+			t.Errorf("dial %v, parent %v", err, ctx.Err())
+		}
+		cancel()
+	}
+}
+
+// Cancel at the boundary between TLS and the first application write.
+// Hold back asynchronous socket closure so it cannot mask a late write.
+type cancelOnFirstWriteCheck struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
+func (c cancelOnFirstWriteCheck) Value(key any) any {
+	if _, ok := key.(firstWriteKey); ok {
+		c.cancel()
+	}
+	return c.Context.Value(key)
+}
+
+type heldClose struct {
+	net.Conn
+	release <-chan struct{}
+}
+
+func (c heldClose) Close() error {
+	select {
+	case <-c.release:
+	case <-time.After(3 * time.Second):
+	}
+	return c.Conn.Close()
+}
+func TestCancelBeforeTrojanRequest(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	c := testClient(t, func(peer *tls.Conn) error {
+		if err := peer.Handshake(); err != nil {
+			return err
+		}
+		var buf [1]byte
+		n, err := peer.Read(buf[:])
+		if n != 0 || err == nil {
+			return errors.New("application bytes sent after cancellation")
+		}
+		if e, ok := err.(net.Error); ok && e.Timeout() {
+			return err
+		}
+		return nil
+	})
+	dial := c.dial
+	c.dial = func(ctx context.Context, kind, addr string) (net.Conn, error) {
+		raw, err := dial(ctx, kind, addr)
+		if err != nil {
+			return nil, err
+		}
+		return heldClose{raw, release}, nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	conn, err := c.connect(cancelOnFirstWriteCheck{ctx, cancel}, "tcp", "api.example:443")
+	if conn != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+}

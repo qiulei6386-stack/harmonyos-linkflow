@@ -102,8 +102,13 @@ func (c *client) connect(ctx context.Context, network, address string) (net.Conn
 	if err != nil || network != "tcp" && network != "udp" {
 		return nil, errTarget
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+	// The engine usually supplies a tighter (or equal) budget already.
+	const budget = 10 * time.Second
+	if until, ok := ctx.Deadline(); !ok || time.Until(until) > budget {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -122,9 +127,17 @@ func (c *client) connect(ctx context.Context, network, address string) (net.Conn
 	t := tls.Client(raw, c.config)
 	failure := errTLS
 	if err = raw.SetDeadline(deadline); err == nil {
-		err = t.HandshakeContext(ctx)
+		// The socket deadline and the single cancellation hook above cover
+		// both the handshake and the request. Our private TLS config has no
+		// callbacks that need ctx. Avoid a second concurrent Close on cancel.
+		err = t.Handshake()
 	}
 	combine := network == "tcp" && ctx.Value(firstWriteKey{}) == true
+	// Cancellation can be visible before the asynchronous Close runs.
+	// Do not begin a request in that window.
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err == nil && !combine {
 		failure = errIO
 		cmd := byte(1)

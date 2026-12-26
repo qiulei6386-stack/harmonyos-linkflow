@@ -95,7 +95,6 @@ type tcpLine struct {
 	local   string
 	conn    *net.TCPConn
 	socket  syscall.RawConn
-	timer   *time.Timer
 	waiting atomic.Bool // the clock runs
 	looked  atomic.Bool // since it started
 	gaveUp  atomic.Bool
@@ -103,9 +102,11 @@ type tcpLine struct {
 	users   atomic.Int32 // those that have not ended
 
 	mu    sync.Mutex
-	since time.Time // the first thing sent that may not have been acknowledged
-	doubt time.Time // when it had been silent for too long
-	works time.Time // when the node first took a new connection after that
+	done  bool        // Close won, including against writes or callbacks already in flight
+	timer *time.Timer // first allocated on a successful write
+	since time.Time   // the first thing sent that may not have been acknowledged
+	doubt time.Time   // when it had been silent for too long
+	works time.Time   // when the node first took a new connection after that
 }
 
 func newTCPLines(dial func(context.Context, string, string) (net.Conn, error)) *tcpLines {
@@ -143,8 +144,6 @@ func (n *tcpLines) add(conn *net.TCPConn) *tcpLine {
 	if n.kept {
 		l.local = conn.LocalAddr().String()
 	}
-	l.timer = time.AfterFunc(time.Hour, l.look)
-	l.timer.Stop()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	l.peer = n.peers[l.address]
@@ -170,7 +169,17 @@ func (p *tcpPeer) took(state tcpLineState) {
 }
 
 func (l *tcpLine) closed() {
-	l.timer.Stop()
+	// A successful kernel write may report back after Close. Stop the
+	// watch under the same lock used by sent, look and hurry to arm it.
+	l.mu.Lock()
+	l.done = true
+	l.waiting.Store(false)
+	if l.timer != nil {
+		l.timer.Stop()
+		l.timer = nil
+	}
+	l.mu.Unlock()
+
 	l.node.mu.Lock()
 	defer l.node.mu.Unlock()
 	delete(l.peer.lines, l)
@@ -189,7 +198,7 @@ func (l *tcpLine) sent() {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.waiting.Load() && !l.gaveUp.Load() {
+	if !l.done && !l.waiting.Load() && !l.gaveUp.Load() {
 		l.since, l.doubt, l.works = time.Now(), time.Time{}, time.Time{}
 		l.wait(tcpLineDoubt)
 	}
@@ -199,7 +208,11 @@ func (l *tcpLine) sent() {
 func (l *tcpLine) wait(d time.Duration) {
 	l.looked.Store(false)
 	l.waiting.Store(true)
-	l.timer.Reset(d)
+	if l.timer == nil {
+		l.timer = time.AfterFunc(d, l.look)
+	} else {
+		l.timer.Reset(d)
+	}
 }
 
 // received: something came. With it usually came the acknowledgement, and the clock need not wake anybody.
@@ -209,6 +222,9 @@ func (l *tcpLine) received() {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if !l.waiting.Load() {
+		return
+	}
 	if state, ok := readTCPLine(l.socket); ok && !state.unacked {
 		l.waiting.Store(false)
 		l.timer.Stop()
@@ -218,6 +234,10 @@ func (l *tcpLine) received() {
 // look decides, or says when to look again.
 func (l *tcpLine) look() {
 	l.mu.Lock()
+	if !l.waiting.Load() {
+		l.mu.Unlock()
+		return // an acknowledgement or Close has already stopped the watch
+	}
 	l.waiting.Store(false) // before the kernel is asked: what is sent from now on starts the clock again
 	state, ok := readTCPLine(l.socket)
 	if !ok || !state.unacked || l.gaveUp.Load() {
