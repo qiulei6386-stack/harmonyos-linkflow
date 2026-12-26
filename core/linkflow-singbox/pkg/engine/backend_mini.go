@@ -703,9 +703,10 @@ func (m *miniInstance) fail(err error) {
 func (m *miniInstance) readPackets() {
 	defer close(m.readerDone)
 	var retry tunReadRetry
-	packet := make([]byte, 65535)
+	reader := newMiniUplink()
+	raw, _ := m.tun.file.SyscallConn()
 	for m.alive.Load() {
-		n, err := m.tun.Read(packet)
+		frames, err := reader.read(m.tun, raw)
 		if !m.alive.Load() {
 			return
 		}
@@ -716,30 +717,33 @@ func (m *miniInstance) readPackets() {
 			continue
 		}
 		retry.delay = 0
-		if err != nil || n == 0 {
-			if err == nil {
-				err = io.EOF
-			}
+		if err != nil {
 			m.txErrors.Add(1)
 			m.fail(err)
 			return
 		}
-		m.txBytes.Add(uint64(n))
-		m.txPackets.Add(1)
-		m.wake.note(n)
-		if err = m.inject(m.stack.Load(), packet[:n]); err != nil {
-			if m.alive.Load() {
-				m.txErrors.Add(1)
-				m.fail(err)
+		m.txPackets.Add(uint64(len(frames)))
+		for _, frame := range frames {
+			m.txBytes.Add(uint64(len(frame)))
+			m.wake.note(len(frame))
+		}
+		for len(frames) > 0 && m.alive.Load() {
+			packet, used := minitun.JoinUpload(frames)
+			if err = m.inject(m.stack.Load(), packet, used); err != nil {
+				if m.alive.Load() {
+					m.txErrors.Add(1)
+					m.fail(err)
+				}
+				return
 			}
-			return
+			frames = frames[used:]
 		}
 	}
 }
 
 // inject hands a packet to plane, or to the next one if that one ends in this moment. If there is none, not yet or for lack of
 // a network, it holds what the next one can still use. An error is one of the stack in use.
-func (m *miniInstance) inject(plane *miniPlane, packet []byte) error {
+func (m *miniInstance) inject(plane *miniPlane, packet []byte, frames int) error {
 	wanted := m.ipv6 || packet[0]>>4 != 6
 	for wanted && plane != nil && IsNetworkAvailable() {
 		err := plane.Inject(packet)
@@ -754,8 +758,9 @@ func (m *miniInstance) inject(plane *miniPlane, packet []byte) error {
 		}
 		plane = next
 	}
-	m.txDrops.Add(1)
-	if wanted {
+	m.txDrops.Add(uint64(frames))
+	// Only a single packet can be a DNS question or a TCP opening.
+	if wanted && frames == 1 {
 		m.keep(packet, plane)
 	}
 	return nil

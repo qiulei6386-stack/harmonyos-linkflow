@@ -30,11 +30,12 @@ func validName(s string) bool {
 	if len(s) > 253 || strings.Trim(s, ".0123456789") == "" {
 		return false
 	}
-	for _, part := range strings.Split(s, ".") {
+	for part := range strings.SplitSeq(s, ".") {
 		if len(part) == 0 || len(part) > 63 || part[0] == '-' || part[len(part)-1] == '-' {
 			return false
 		}
-		for _, c := range part {
+		for i := 0; i < len(part); i++ {
+			c := part[i]
 			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
 				return false
 			}
@@ -53,17 +54,21 @@ func parseTarget(address string) (target, error) {
 		return target{}, errTarget
 	}
 	dst := target{port: uint16(port)}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		if !validIP(ip) {
-			return target{}, errTarget
+	// IPv4 starts with a digit and IPv6 requires brackets. Avoid building
+	// a parse error on every ordinary domain destination.
+	if len(host) > 0 && (host[0] >= '0' && host[0] <= '9' || address[0] == '[') {
+		if ip, err := netip.ParseAddr(host); err == nil {
+			if !validIP(ip) {
+				return target{}, errTarget
+			}
+			dst.ip = ip
+			return dst, nil
 		}
-		dst.ip = ip
-	} else {
-		if !validName(host) {
-			return target{}, errTarget
-		}
-		dst.name = host
 	}
+	if !validName(host) {
+		return target{}, errTarget
+	}
+	dst.name = host
 	return dst, nil
 }
 

@@ -87,12 +87,29 @@ func (s *Stack) acceptUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffer)
 	return true
 }
 
+// A short stream can use the same scratch for its request prefix and its
+// reply. Hold at most one spare per stack, regardless of peak concurrency.
+// An untrusted peer waiting on a prefix never forces a full-size allocation.
+type streamScratch [quietBuffer]byte
+
+func (s *Stack) recycleStream(buf *streamScratch) {
+	if buf != nil {
+		clear(buf[:])
+		s.spare.CompareAndSwap(nil, buf)
+	}
+}
+
 func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.Conn) {
 	if s.ctx.Err() != nil {
 		abort(local)
 		return
 	}
 	addr := addrPort(id.LocalAddress, id.LocalPort)
+	var buf *streamScratch
+	if network == "tcp" {
+		buf = s.spare.Swap(nil)
+		defer func() { s.recycleStream(buf) }()
+	}
 	var first []byte  // of a stream
 	var held [][]byte // of a datagram flow, one by one
 	var request sniff.Result
@@ -104,7 +121,7 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
 		stopRead := context.AfterFunc(s.ctx, drop)
 		var ready bool
 		if network == "tcp" {
-			first, request, ready = sniffStream(local)
+			first, request, ready = sniffStream(local, buf)
 		} else {
 			who := flowID{client: addrPort(id.RemoteAddress, id.RemotePort), server: addr}
 			held, request, ready = sniffDatagrams(local)
@@ -168,7 +185,11 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
 			return
 		}
 	}
-	r.run()
+	// The prefix write has completed. No worker uses these bytes after run.
+	if buf == nil {
+		buf = new(streamScratch)
+	}
+	r.run(buf[:])
 }
 
 // sniffWait bounds how long a stream may stay silent, as a server-speaks-first protocol does, before
@@ -225,7 +246,7 @@ func sniffDatagrams(local net.Conn) (held [][]byte, request sniff.Result, ready 
 
 // sniffStream reads a stream's first client bytes for the name of the request (package sniff). The
 // bytes are returned for replay; nothing beyond them is consumed.
-func sniffStream(local net.Conn) (first []byte, request sniff.Result, ready bool) {
+func sniffStream(local net.Conn, scratch *streamScratch) (first []byte, request sniff.Result, ready bool) {
 	start := time.Now()
 	if local.SetReadDeadline(start.Add(sniffWait)) != nil {
 		return nil, sniff.Result{}, false
@@ -235,7 +256,12 @@ func sniffStream(local net.Conn) (first []byte, request sniff.Result, ready bool
 			ready = false
 		}
 	}()
-	buf := make([]byte, 0, 2048)
+	var buf []byte
+	if scratch != nil {
+		buf = scratch[:0:2048]
+	} else {
+		buf = make([]byte, 0, 2048)
+	}
 	extended := false
 	for len(buf) < sniff.MaxPrefix {
 		if len(buf) == cap(buf) {

@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -129,19 +130,7 @@ func (c *client) connect(ctx context.Context, network, address string) (net.Conn
 		if network == "udp" {
 			cmd = 3
 		}
-		// Reserve enough space to avoid leaving intermediate copies of auth.
-		header := make([]byte, 0, len(c.auth)+len(dst.name)+24)
-		header = append(header, c.auth[:]...)
-		header = append(header, '\r', '\n', cmd)
-		header = dst.appendTo(header)
-		header = append(header, '\r', '\n')
-		// Flush the request even when the target speaks first.
-		var n int
-		n, err = t.Write(header)
-		if err == nil && n != len(header) {
-			err = io.ErrShortWrite
-		}
-		clear(header)
+		err = c.writeRequest(t, cmd, dst)
 	}
 	if err == nil {
 		err = raw.SetDeadline(time.Time{})
@@ -164,6 +153,29 @@ func (c *client) connect(ctx context.Context, network, address string) (net.Conn
 		return &datagram{stream: s, dst: dst}, nil
 	}
 	return s, nil
+}
+
+// The longest request has a 56-byte auth line, two CRLFs, command,
+// address type and length, a 253-byte name with optional trailing dot,
+// and a two-byte port. Clear all used bytes before returning the scratch.
+const maxRequest = 56 + 4 + 1 + 2 + 254 + 2
+
+var requests = sync.Pool{New: func() any { return new([maxRequest]byte) }}
+
+// Flush the request even when the target speaks first.
+func (c *client) writeRequest(w io.Writer, cmd byte, dst target) error {
+	buf := requests.Get().(*[maxRequest]byte)
+	header := append(buf[:0], c.auth[:]...)
+	header = append(header, '\r', '\n', cmd)
+	header = dst.appendTo(header)
+	header = append(header, '\r', '\n')
+	n, err := w.Write(header)
+	if err == nil && n != len(header) {
+		err = io.ErrShortWrite
+	}
+	clear(header)
+	requests.Put(buf)
+	return err
 }
 
 // Never propagate endpoint names, credentials or provider error strings.

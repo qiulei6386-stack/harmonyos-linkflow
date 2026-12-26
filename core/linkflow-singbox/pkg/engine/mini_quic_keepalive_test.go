@@ -126,6 +126,76 @@ func TestQUICPauses(t *testing.T) {
 	}
 }
 
+// A reply cancels the one-second retry itself, not just the packet it would send.
+func TestLockedQUICReplyCancelsRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &miniQUICPath{sparing: new(miniQUICSparing)}
+		p.sparing.locked.Store(true)
+		p.received(time.Now())
+		var calls, packets atomic.Int32
+		l := &miniQUICLine{patience: 30 * time.Second, speak: func() {
+			packets.Add(1)
+			p.sent(time.Now())
+		}}
+		p.mu.Lock()
+		p.line = l
+		l.next = time.AfterFunc(l.pause(true), func() {
+			calls.Add(1)
+			p.keepAlive(l)
+		})
+		p.mu.Unlock()
+		defer l.next.Stop()
+		wait := func(d time.Duration, want int32) {
+			t.Helper()
+			time.Sleep(d)
+			synctest.Wait()
+			if calls.Load() != want || packets.Load() != want {
+				t.Errorf("got %d callbacks, %d packets, want %d each", calls.Load(), packets.Load(), want)
+			}
+		}
+		wait(miniQUICKeepAliveLocked, 1)
+		wait(miniQUICAgain, 2) // the first was lost
+		time.Sleep(40 * time.Millisecond)
+		p.received(time.Now())
+		wait(miniQUICKeepAliveLocked-time.Millisecond, 2)
+		wait(time.Millisecond, 3)
+
+		// Unlock during a lost probe. Its scheduled retry still goes out on time.
+		time.Sleep(10 * time.Millisecond)
+		p.sparing.locked.Store(false)
+		p.used()
+		wait(miniQUICAgain-11*time.Millisecond, 3)
+		wait(time.Millisecond, 4)
+		p.received(time.Now())
+		wait(miniQUICKeepAlive, 5)
+	})
+}
+
+func TestUnlockedQUICDoesNotRepeatPendingProbe(t *testing.T) {
+	for _, config := range silentConfigs() {
+		t.Run(config.name, func(t *testing.T) {
+			quicBubble(t, config, 0, func(t *testing.T, n *quicNode, wire *memoryNet) {
+				alive := n.waiting(t)
+				n.setAsleep(true, miniAsleepIdle)
+				time.Sleep(time.Second)
+				p, _ := n.line(t)
+				time.Sleep(time.Until(time.Unix(0, p.heard.Load()).Add(miniQUICKeepAliveLocked + 10*time.Millisecond)))
+				if p.asked.Load() == 0 {
+					t.Fatal("no probe in flight")
+				}
+				wire.taken()
+				n.setAsleep(false, 0)
+				synctest.Wait()
+				if sent, _ := wire.taken(); sent != 0 {
+					t.Errorf("unlock sent %d more packets before the reply", sent)
+				}
+				time.Sleep(time.Second)
+				alive()
+			})
+		})
+	}
+}
+
 // Nothing is sent in between: another packet makes the next one of these later.
 func TestLockedQUICWaitsAnewAfterEachPacket(t *testing.T) {
 	for _, config := range silentConfigs() {

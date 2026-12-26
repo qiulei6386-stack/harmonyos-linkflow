@@ -102,7 +102,8 @@ type Engine struct {
 	limit                 int
 	timeout               time.Duration
 	flows                 map[*flow]struct{}
-	dnsBatch              map[string]*dnsPending
+	dnsBatch              dnsPendingSet
+	dnsParents            dnsPendingSet                     // internal parent SOA requests always use the primary node
 	dnsEpoch              uint64                            // advances on both network changes and same-network DNS resets
 	dnsShares             map[string]*dnsShare              // by exit, of this epoch (dns_share.go)
 	dnsRefusals           map[string]int                    // shared connections the resolver ended at work, by exit
@@ -247,10 +248,8 @@ func (e *Engine) advanceDNSLocked() {
 	e.dnsEpoch++
 	e.dnsShares, e.dnsRefusals = nil, nil // their connections end as the epoch's resolver flows
 	e.dnsViews = nil                      // those who wait for one leave it, which ends it
-	for key, p := range e.dnsBatch {
-		delete(e.dnsBatch, key)
-		p.cancel()
-	}
+	e.dnsBatch.cancelAll()
+	e.dnsParents.cancelAll()
 }
 
 // UpdateNetwork retires the old interface's flows once, including dials still

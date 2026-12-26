@@ -98,8 +98,21 @@ func (v *homeView) isHome(ctx context.Context, abroad []byte) bool {
 
 func (e *Engine) judgeFromHome(ctx context.Context, v *homeView, name string, epoch uint64) {
 	defer close(v.judged)
-	ask := func(ctx context.Context, kind uint16, name string, visitor netip.Prefix) []byte {
-		reply, err := e.askOnShare(ctx, dnswire.Ask(name, kind, visitor), epoch, policy.Route{Action: policy.Proxy}, e.proxyDNS)
+	onNode := func(ctx context.Context, q []byte) ([]byte, error) {
+		return e.askOnShare(ctx, q, epoch, policy.Route{Action: policy.Proxy}, e.proxyDNS)
+	}
+	ask := func(ctx context.Context, kind uint16, host string, visitor netip.Prefix) []byte {
+		q := dnswire.Ask(host, kind, visitor)
+		var reply []byte
+		var err error
+		if kind == 6 && host != name {
+			// Sibling aliases often ask the very same parents at once.
+			// Share only outstanding probes, never an application's SOA
+			// query (its own rule may select a different resolver).
+			reply, err = e.batchIn(ctx, q, epoch, &e.dnsParents, onNode)
+		} else {
+			reply, err = onNode(ctx, q)
+		}
 		if err != nil || !conclusive(reply) {
 			return nil
 		}

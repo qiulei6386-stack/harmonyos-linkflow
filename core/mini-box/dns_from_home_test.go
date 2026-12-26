@@ -1221,3 +1221,146 @@ func TestCandidateWithoutAddressEvidence(t *testing.T) {
 		}
 	}
 }
+
+// A page may use many aliases under the same two parents. Each name still
+// needs its own answer, including any more specific zone that rules out home.
+func TestHomeZoneSiblingBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, w := homeEngine(t, nil)
+		const count = 16
+		var names [count]string
+		site := worldSite{alias: "edge.cdn.example", abroad: []netip.Addr{siteAbroad},
+			home: []netip.Addr{siteFromNode}, direct: []netip.Addr{siteAtHome}}
+		w.zones["shop.example"] = "ns.dns-cn.example"
+		w.zones["cdn.example"] = "ns.cdn.example"
+		w.sites["edge.shop.example"] = site
+		for i := range names {
+			names[i] = fmt.Sprintf("img%d.edge.shop.example", i)
+			w.sites[names[i]] = site
+		}
+		w.zones[names[0]] = "ns.foreign.example"
+		began := time.Now()
+		var replies [count]<-chan batchResult
+		for i, name := range names {
+			replies[i] = batchAsk(t.Context(), e, domesticQuery(name, siteA))
+		}
+		for i, ch := range replies {
+			r := batchNext(t, ch)
+			want := siteAtHome
+			if i == 0 {
+				want = siteAbroad
+			}
+			if r.err != nil || !slices.Equal(domesticAnswerAddrs(t, r.packet), []netip.Addr{want}) {
+				t.Fatalf("%s: wrong reply %x, %v", names[i], r.packet, r.err)
+			}
+		}
+		synctest.Wait()
+		if elapsed := time.Since(began); elapsed != 3*moment {
+			t.Fatalf("cold lookup took %v", elapsed)
+		}
+		counts := map[string]int{}
+		queries := w.askedNow()
+		for _, q := range queries {
+			if strings.HasSuffix(q, " SOA") {
+				counts[q]++
+			}
+		}
+		t.Logf("%d siblings: %d total queries, parent SOA counts %d and %d", count, len(queries),
+			counts["node: edge.shop.example SOA"], counts["node: shop.example SOA"])
+		if len(counts) != count+2 || len(queries) != 2*count+count+2+(count-1) ||
+			slices.Contains(queries, "direct: "+names[0]+" A") {
+			t.Fatalf("unexpected queries: %v", queries)
+		}
+		// Finished questions cannot supply evidence to a later sibling.
+		const late = "late.edge.shop.example"
+		w.set(func() {
+			w.sites[late] = site
+			w.zones["shop.example"] = "ns.foreign.example"
+		})
+		w.expect(t, e, late, siteAbroad, "node: "+late+" A", "node: "+late+" A from home",
+			"node: "+late+" SOA", "node: edge.shop.example SOA", "node: shop.example SOA")
+	})
+}
+
+func TestHomeZoneWaiters(t *testing.T) {
+	const first, next, parent = "a.shop.example", "b.shop.example", "shop.example"
+	for _, mode := range []string{"cancel first", "reset", "timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, w := homeEngine(t, func(c *Config) {
+					c.Rules = append(c.Rules, policy.Rule{Action: policy.Direct, Domains: []string{parent}})
+				})
+				w.zones[parent] = "ns.dns-cn.example"
+				for _, name := range []string{first, next} {
+					w.sites[name] = worldSite{alias: "edge.cdn.example", abroad: []netip.Addr{siteAbroad},
+						home: []netip.Addr{siteFromNode}, direct: []netip.Addr{siteAtHome}}
+				}
+				w.late = func(q string) time.Duration {
+					if q == "node: shop.example SOA" {
+						if mode == "timeout" {
+							return -1
+						}
+						return 10 * moment
+					}
+					return moment
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				began := time.Now()
+				a := batchAsk(ctx, e, domesticQuery(first, siteA))
+				time.Sleep(3 * moment)
+				b := batchAsk(t.Context(), e, domesticQuery(next, siteA))
+				time.Sleep(3 * moment)
+				// An application asking the identical question has a direct rule.
+				if _, err := e.ExchangeDNS(t.Context(), dnswire.Ask(parent, 6, netip.Prefix{})); err != nil {
+					t.Fatal(err)
+				}
+				asked := w.askedNow()
+				probes := 0
+				for _, q := range asked {
+					if q == "node: shop.example SOA" {
+						probes++
+					}
+				}
+				if !slices.Contains(asked, "direct: shop.example SOA") || probes != 1 {
+					t.Fatalf("wrong resolver or repeated probe: %v", asked)
+				}
+				switch mode {
+				case "cancel first":
+					cancel()
+					if r := batchNext(t, a); !errors.Is(r.err, context.Canceled) {
+						t.Fatalf("first: %v", r.err)
+					}
+					if r := batchNext(t, b); r.err != nil || !slices.Equal(domesticAnswerAddrs(t, r.packet), []netip.Addr{siteAtHome}) {
+						t.Fatalf("second: %v, %x", r.err, r.packet)
+					}
+				case "reset":
+					e.ResetDNS()
+					for _, ch := range []<-chan batchResult{a, b} {
+						if r := batchNext(t, ch); !errors.Is(r.err, ErrChanged) {
+							t.Fatalf("survived reset: %v", r.err)
+						}
+					}
+					time.Sleep(10 * moment) // let the late answer reach the retired pipe
+				case "timeout":
+					for i, ch := range []<-chan batchResult{a, b} {
+						r := batchNext(t, ch)
+						if r.err != nil || !slices.Equal(domesticAnswerAddrs(t, r.packet), []netip.Addr{siteAbroad}) ||
+							time.Since(began) != homeZoneLimit+time.Duration(1+3*i)*moment {
+							t.Fatalf("waiter %d: %v, %x after %v", i, r.err, r.packet, time.Since(began))
+						}
+					}
+				}
+				synctest.Wait()
+				if len(e.dnsParents) != 0 || len(e.dnsViews) != 0 {
+					t.Fatal("left an outstanding probe")
+				}
+				for _, name := range []string{first, next} {
+					if e.sites.Abroad(name, time.Now()) || e.sites.Known(name, time.Now()) != (name == next && mode == "cancel first") {
+						t.Fatalf("incorrect verdict for %s", name)
+					}
+				}
+			})
+		})
+	}
+}

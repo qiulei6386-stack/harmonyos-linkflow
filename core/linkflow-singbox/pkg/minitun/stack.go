@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 
 	"github.com/sagernet/gvisor/pkg/buffer"
 	"github.com/sagernet/gvisor/pkg/tcpip"
@@ -47,6 +48,7 @@ type FlowDial func(ctx context.Context, network string, dst netip.AddrPort, name
 var ErrPacket = errors.New("minitun: invalid or unsupported IP packet")
 
 type Stack struct {
+	spare     atomic.Pointer[streamScratch] // one cleared buffer, never a prefix grown for a large request
 	ns        *stack.Stack
 	wire      *wire
 	ctx       context.Context

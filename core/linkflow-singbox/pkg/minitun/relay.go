@@ -148,10 +148,10 @@ func newRelay(local, remote net.Conn) *relay {
 	return r
 }
 
-func (r *relay) run() {
+func (r *relay) run(small []byte) {
 	var other sync.WaitGroup
 	other.Go(func() {
-		err := r.download()
+		err := r.download(small)
 		// A truncated protocol frame can also report ErrUnexpectedEOF. Only EOF is a clean end.
 		if err != io.EOF || closeWrite(r.local) != nil {
 			r.end()
@@ -182,6 +182,9 @@ func closeWrite(c net.Conn) error {
 }
 
 func (r *relay) half() {
+	if r.quiet.Load() != nil {
+		return
+	} // The other half already armed the one timer.
 	if t := time.AfterFunc(halfTime, r.end); !r.quiet.CompareAndSwap(nil, t) {
 		t.Stop()
 	}
@@ -224,8 +227,7 @@ func (r *relay) upload() error {
 // download cannot wait for the node's bytes without a buffer. It does with a small one, and takes a large one for the rest
 // if that is filled. Each large read is followed by a small one: the read that waits is never the large one, unless the
 // small one took just all there was.
-func (r *relay) download() error {
-	small := make([]byte, quietBuffer)
+func (r *relay) download(small []byte) error {
 	for {
 		n, err := r.pass(r.local, r.remote, small)
 		if err != nil {

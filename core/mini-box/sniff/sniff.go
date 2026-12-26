@@ -5,7 +5,6 @@ package sniff
 
 import (
 	"bytes"
-	"net/netip"
 	"strings"
 )
 
@@ -199,10 +198,10 @@ func parseHTTP(b []byte) (Result, Status) {
 		return needMoreHTTP(b, r)
 	}
 	first := bytes.Index(lines, []byte("\r\n"))
-	for _, line := range bytes.Split(lines[first+2:], []byte("\r\n")) {
+	for line := range bytes.SplitSeq(lines[first+2:], []byte("\r\n")) {
 		key, value, ok := bytes.Cut(line, []byte(":"))
-		if ok && strings.EqualFold(strings.TrimSpace(string(key)), "host") {
-			r.Name = hostName(stripPort(strings.TrimSpace(string(value))))
+		if ok && bytes.EqualFold(bytes.TrimSpace(key), []byte("host")) {
+			r.Name = hostName(stripPort(string(bytes.TrimSpace(value))))
 			return r, Done
 		}
 	}
@@ -242,11 +241,10 @@ func hostName(s string) string {
 	if len(s) == 0 || len(s) > 253 {
 		return ""
 	}
-	if _, err := netip.ParseAddr(s); err == nil {
-		return ""
-	}
+	// The label scan below rejects every colon (IPv6), and its numeric
+	// check rejects all dotted decimal addresses. No second parser is needed.
 	numeric := true
-	for _, label := range strings.Split(s, ".") {
+	for label := range strings.SplitSeq(s, ".") {
 		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return ""
 		}

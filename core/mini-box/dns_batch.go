@@ -7,6 +7,15 @@ import (
 
 // The table belongs to one engine with one immutable routing policy. It holds
 // only outstanding requests. It is emptied on a DNS reset or network change, never by polling.
+type dnsPendingSet map[string]*dnsPending
+
+func (batch dnsPendingSet) cancelAll() {
+	for key, p := range batch {
+		delete(batch, key)
+		p.cancel()
+	}
+}
+
 type dnsPending struct {
 	done    chan struct{}
 	cancel  context.CancelFunc
@@ -16,6 +25,11 @@ type dnsPending struct {
 }
 
 func (e *Engine) batchDNS(ctx context.Context, q []byte, epoch uint64,
+	run func(context.Context, []byte) ([]byte, error)) ([]byte, error) {
+	return e.batchIn(ctx, q, epoch, &e.dnsBatch, run)
+}
+
+func (e *Engine) batchIn(ctx context.Context, q []byte, epoch uint64, pending *dnsPendingSet,
 	run func(context.Context, []byte) ([]byte, error)) ([]byte, error) {
 	// Keep the fast path for uncommonly large packets and bound transient memory.
 	if len(q) > 1232 {
@@ -29,27 +43,29 @@ func (e *Engine) batchDNS(ctx context.Context, q []byte, epoch uint64,
 		e.mu.Unlock()
 		return nil, ErrChanged
 	}
-	p := e.dnsBatch[key]
+	batch := *pending
+	p := batch[key]
 	if p == nil {
-		if len(e.dnsBatch) >= 128 {
+		if len(batch) >= 128 {
 			e.mu.Unlock()
 			return run(ctx, q)
 		}
-		if e.dnsBatch == nil {
-			e.dnsBatch = make(map[string]*dnsPending)
+		if batch == nil {
+			batch = make(dnsPendingSet)
+			*pending = batch
 		}
 		// One caller leaving must not invalidate anyone else's outstanding query.
 		// dnswire still enforces its five second deadline for the whole exchange.
 		shared, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		p = &dnsPending{done: make(chan struct{}), cancel: cancel}
-		e.dnsBatch[key] = p
+		batch[key] = p
 		packet := bytes.Clone(q)
 		go func() {
 			reply, err := run(shared, packet)
 			cancel()
 			e.mu.Lock()
-			if e.dnsBatch[key] == p {
-				delete(e.dnsBatch, key)
+			if batch[key] == p {
+				delete(batch, key)
 			}
 			p.reply, p.err = reply, err
 			close(p.done)
@@ -64,8 +80,8 @@ func (e *Engine) batchDNS(ctx context.Context, q []byte, epoch uint64,
 	}
 	e.mu.Lock()
 	p.waiters--
-	if p.waiters == 0 && e.dnsBatch[key] == p {
-		delete(e.dnsBatch, key)
+	if p.waiters == 0 && batch[key] == p {
+		delete(batch, key)
 		p.cancel()
 	}
 	stale := epoch != e.dnsEpoch

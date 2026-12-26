@@ -56,7 +56,11 @@ type Dialer struct {
 
 // record is the last good answer for a name. After its lifetime, or a Reset, it is only a fallback for when
 // the name cannot be resolved: the node's own handshake still decides whether the address is the node.
+// Published records are immutable. The first address can be reused in host:port
+// form only for the port on which the previous connection succeeded.
 type record struct {
+	first   string
+	port    uint16
 	addrs   []netip.Addr
 	expires time.Time
 	epoch   uint64
@@ -64,8 +68,8 @@ type record struct {
 }
 
 type lookup struct {
-	done  chan struct{}
-	addrs []netip.Addr
+	done   chan struct{}
+	answer *record
 }
 
 func New(resolver netip.AddrPort, dial DialFunc) (*Dialer, error) {
@@ -97,18 +101,22 @@ func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.
 	if err != nil || port == 0 {
 		return nil, ErrTarget
 	}
-	if _, err := netip.ParseAddr(host); err == nil {
-		return d.dial(ctx, network, address)
+	// A name starting with a letter is common. Avoid allocating a parse
+	// error for it, but still recognize IPv6 literals starting with a-f.
+	if len(host) > 0 && (host[0] >= '0' && host[0] <= '9' || address[0] == '[') {
+		if _, err := netip.ParseAddr(host); err == nil {
+			return d.dial(ctx, network, address)
+		}
 	}
 	host = strings.ToLower(host)
 	if !ValidName(host) {
 		return nil, ErrTarget
 	}
-	addrs, remembered, err := d.resolve(ctx, host, false)
+	answer, remembered, err := d.resolve(ctx, host, false)
 	if err != nil {
 		return nil, err
 	}
-	conn, err := d.try(ctx, network, addrs, uint16(port), host)
+	conn, err := d.try(ctx, network, answer, uint16(port), host)
 	if err == nil || !remembered || ctx.Err() != nil {
 		return conn, err
 	}
@@ -117,29 +125,34 @@ func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.
 		return nil, err
 	}
 	var untried []netip.Addr
-	for _, a := range fresh {
-		if !contains(addrs, a) {
+	for _, a := range fresh.addrs {
+		if !contains(answer.addrs, a) {
 			untried = append(untried, a)
 		}
 	}
 	if len(untried) == 0 {
 		return nil, err
 	}
-	return d.try(ctx, network, untried, uint16(port), host)
+	return d.try(ctx, network, &record{addrs: untried}, uint16(port), host)
 }
 
 // try gives each address a share of the time left, so one that never answers cannot use it all.
-func (d *Dialer) try(ctx context.Context, network string, addrs []netip.Addr, port uint16, host string) (net.Conn, error) {
+func (d *Dialer) try(ctx context.Context, network string, r *record, port uint16, host string) (net.Conn, error) {
+	addrs := r.addrs
 	for i, a := range addrs {
 		attempt, cancel := ctx, context.CancelFunc(func() {})
 		if deadline, ok := ctx.Deadline(); ok && i < len(addrs)-1 {
 			share := max(time.Until(deadline)/time.Duration(len(addrs)-i), minAttempt)
 			attempt, cancel = context.WithTimeout(ctx, share)
 		}
-		conn, err := d.dial(attempt, network, netip.AddrPortFrom(a, port).String())
+		address := r.first
+		if i != 0 || port != r.port || address == "" {
+			address = netip.AddrPortFrom(a, port).String()
+		}
+		conn, err := d.dial(attempt, network, address)
 		cancel()
 		if err == nil && conn != nil {
-			d.prefer(host, a)
+			d.prefer(host, a, port, address)
 			return conn, nil
 		}
 		if conn != nil {
@@ -153,21 +166,26 @@ func (d *Dialer) try(ctx context.Context, network string, addrs []netip.Addr, po
 }
 
 // prefer puts the address that worked first for the next connection.
-func (d *Dialer) prefer(host string, a netip.Addr) {
+func (d *Dialer) prefer(host string, a netip.Addr, port uint16, address string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	r := d.names[host]
-	if r == nil || r.addrs[0] == a || !contains(r.addrs, a) {
+	if r == nil || (r.first != "" && r.addrs[0] == a) || !contains(r.addrs, a) {
 		return
 	}
-	order := make([]netip.Addr, 0, len(r.addrs))
-	order = append(order, a)
-	for _, other := range r.addrs {
-		if other != a {
-			order = append(order, other)
+	next := *r
+	next.first, next.port = address, port
+	if r.addrs[0] != a {
+		order := make([]netip.Addr, 0, len(r.addrs))
+		order = append(order, a)
+		for _, other := range r.addrs {
+			if other != a {
+				order = append(order, other)
+			}
 		}
+		next.addrs = order
 	}
-	r.addrs = order // readers keep the slice they were given
+	d.names[host] = &next
 }
 
 // Failed reports that the node did not answer at a, an address DialContext used. Opening a UDP socket always
@@ -211,14 +229,14 @@ func (r *record) demote() {
 
 // resolve returns addresses for host, and whether they were remembered rather than asked for now. Concurrent
 // callers share one lookup, and one of them leaving does not end it for the others.
-func (d *Dialer) resolve(ctx context.Context, host string, again bool) ([]netip.Addr, bool, error) {
+func (d *Dialer) resolve(ctx context.Context, host string, again bool) (*record, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
 	d.mu.Lock()
 	if r := d.names[host]; r != nil && !again && r.epoch == d.epoch && time.Now().Before(r.expires) {
 		d.mu.Unlock()
-		return r.addrs, true, nil
+		return r, true, nil
 	}
 	// A lookup begun before a Reset ran on the old network and is not joined after it.
 	key := host + "|" + strconv.FormatUint(d.epoch, 10)
@@ -236,7 +254,7 @@ func (d *Dialer) resolve(ctx context.Context, host string, again bool) ([]netip.
 			if len(addrs) != 0 {
 				r := &record{addrs: addrs, expires: time.Now().Add(life), epoch: epoch}
 				d.remember(host, r)
-				l.addrs = r.addrs
+				l.answer = r
 			}
 			d.mu.Unlock()
 			close(l.done)
@@ -258,15 +276,18 @@ func (d *Dialer) resolve(ctx context.Context, host string, again bool) ([]netip.
 		// The lookup goes on for whoever comes next.
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		return d.names[host].addrs, false, nil
+		if r := d.names[host]; r != nil {
+			return r, false, nil
+		}
+		return nil, false, ErrLookup // evicted while waiting
 	}
-	if len(l.addrs) != 0 {
-		return l.addrs, false, nil
+	if l.answer != nil {
+		return l.answer, false, nil
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if r := d.names[host]; r != nil && !again {
-		return r.addrs, false, nil // the resolver did not answer: use what worked last
+		return r, false, nil // the resolver did not answer: use what worked last
 	}
 	return nil, false, ErrLookup
 }
@@ -318,7 +339,7 @@ func query(host string) []byte {
 	q := make([]byte, 12, 18+len(host))
 	_, _ = rand.Read(q[:2])
 	q[2], q[5] = 1, 1 // recursion desired, one question
-	for _, label := range strings.Split(host, ".") {
+	for label := range strings.SplitSeq(host, ".") {
 		q = append(q, byte(len(label)))
 		q = append(q, label...)
 	}
@@ -340,11 +361,9 @@ func ValidName(s string) bool {
 	if len(s) == 0 || len(s) > 253 {
 		return false
 	}
-	labels := strings.Split(s, ".")
-	if len(labels) < 2 {
-		return false
-	}
-	for i, label := range labels {
+	multiple := false
+	for {
+		label, rest, more := strings.Cut(s, ".")
 		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}
@@ -358,9 +377,9 @@ func ValidName(s string) bool {
 				return false
 			}
 		}
-		if numeric && i == len(labels)-1 {
-			return false
+		if !more {
+			return multiple && !numeric
 		}
+		multiple, s = true, rest
 	}
-	return true
 }

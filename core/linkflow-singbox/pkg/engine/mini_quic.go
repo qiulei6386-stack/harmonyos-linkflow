@@ -62,8 +62,9 @@ type miniQUICPath struct {
 	answered func()           // the node answered on a new socket
 	sparing  *miniQUICSparing // how often to speak; if there is none, the library keeps the connection alive
 
-	mu   sync.Mutex
-	line *miniQUICLine // the established connection
+	mu    sync.Mutex
+	line  *miniQUICLine // the established connection
+	retry atomic.Int64  // when a probe due for a one-second retry went out; read without mu on the receive path
 }
 
 // miniQUICSparing says whether a node's connections speak as rarely as their server permits. The wall clock is meant.
@@ -100,6 +101,7 @@ func (p *miniQUICPath) keep(gone context.Context, patience time.Duration, speak 
 	l := &miniQUICLine{patience: patience, speak: speak}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.retry.Store(0)
 	p.line, l.next = l, time.AfterFunc(l.pause(p.sparing.now()), func() { p.keepAlive(l) })
 	context.AfterFunc(gone, func() {
 		p.mu.Lock()
@@ -107,6 +109,7 @@ func (p *miniQUICPath) keep(gone context.Context, patience time.Duration, speak 
 		l.next.Stop()
 		if p.line == l {
 			p.line = nil
+			p.retry.Store(0)
 		}
 	})
 }
@@ -119,18 +122,21 @@ func (p *miniQUICPath) keepAlive(l *miniQUICLine) {
 		return
 	}
 	heard, sparing := p.heard.Load(), p.sparing.now()
-	silent, pause := time.Duration(time.Now().UnixNano()-heard), l.pause(sparing)
+	now := time.Now().UnixNano()
+	silent, pause := time.Duration(now-heard), l.pause(sparing)
 	if sparing && silent > pause+time.Second && heard != l.spoke { // the device was suspended, and its timers with it
 		p.sparing.failed()
 		sparing, pause = false, l.pause(false)
 	}
 	due, next := silent >= pause || silent < 0, pause-silent // less than 0: the clock was set back
+	var retry int64
 	if due {
 		l.spoke, next = heard, pause
 		if sparing && silent < l.patience {
-			next = miniQUICAgain
+			next, retry = miniQUICAgain, now
 		}
 	}
+	p.retry.Store(retry)
 	l.next.Reset(next)
 	p.mu.Unlock()
 	if due {
@@ -143,6 +149,11 @@ func (p *miniQUICPath) used() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.line != nil {
+		if sent := p.retry.Load(); sent != 0 {
+			if age := time.Duration(time.Now().UnixNano() - sent); age >= 0 && age < miniQUICAgain {
+				return // already asking; the retry is still armed unless the answer arrives
+			}
+		}
 		p.line.next.Reset(0)
 	}
 }
@@ -176,6 +187,16 @@ func (p *miniQUICPath) received(now time.Time) {
 		p.gaveUp.Store(0)
 	}
 	p.settle()
+	// Move the retry straight to the next keepalive while the device is already awake.
+	// Ordinary traffic needs neither the lock nor a timer update.
+	if p.retry.Load() != 0 {
+		p.mu.Lock()
+		if l := p.line; l != nil && p.retry.Load() != 0 && l.spoke != p.heard.Load() {
+			p.retry.Store(0)
+			l.next.Reset(time.Until(now.Add(l.pause(p.sparing.now()))))
+		}
+		p.mu.Unlock()
+	}
 	if first && p.answered != nil {
 		p.answered()
 	}

@@ -38,3 +38,29 @@ func BenchmarkPrefixPartial(b *testing.B) {
 		}
 	}
 }
+
+func TestShortRequestNames(t *testing.T) {
+	for _, input := range []string{"192.0.2.1", "10.0.0.01", "123.45.", "2001:db8::1", "::ffff:192.0.2.1", "abcd:ef01::1%en0", "[::1]", "127", "1..example", "127.0.0.1\x00test"} {
+		if sniff.Hostname(input) != "" {
+			t.Errorf("accepted %q", input)
+		}
+	}
+	body := []byte("GET / HTTP/1.1\r\nhOsT:  1Abc.Test.:443\r\n")
+	x, status := sniff.Parse(body)
+	clear(body)
+	if status != sniff.Done || x.Name != "1abc.test" {
+		t.Fatalf("lost name: %+v", x)
+	}
+}
+
+func BenchmarkShortRequestName(b *testing.B) {
+	data := []byte("GET / HTTP/1.1\r\nHost: www.example.com\r\n" + string(bytes.Repeat([]byte("X-Header: example\r\n"), 10)) + "\r\n")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		r, status := sniff.Parse(data)
+		if status != sniff.Done || r.Name != "www.example.com" {
+			b.Fatal(r)
+		}
+	}
+}

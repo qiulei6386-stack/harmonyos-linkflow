@@ -289,7 +289,7 @@ func TestMiniPacketForAStackThatHasEnded(t *testing.T) {
 
 	ended := c.stack.Load()
 	change(NetworkUpdate{Bearer: "WIFI", IfaceName: "w0", NetID: 3})
-	if err := c.inject(ended, question(41001)); err != nil {
+	if err := c.inject(ended, question(41001), 1); err != nil {
 		t.Errorf("the network is away, and the packet is taken for a fault: %v", err)
 	}
 	if n := c.asked.Load(); n != 0 {
@@ -300,7 +300,7 @@ func TestMiniPacketForAStackThatHasEnded(t *testing.T) {
 
 	ended = c.stack.Load()
 	change(NetworkUpdate{Bearer: "CELLULAR", IfaceName: "r0", NetID: 9, Available: true})
-	if err := c.inject(ended, question(41002)); err != nil {
+	if err := c.inject(ended, question(41002), 1); err != nil {
 		t.Errorf("another network is there, and the packet is taken for a fault: %v", err)
 	}
 	answered(41002, "was asked during the change")
