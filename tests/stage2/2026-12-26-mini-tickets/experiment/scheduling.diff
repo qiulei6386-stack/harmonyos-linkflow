@@ -1,0 +1,68 @@
+diff --git a/core/linkflow-singbox/pkg/minitun/forward.go b/core/linkflow-singbox/pkg/minitun/forward.go
+index 30e9cc7ae84d184913ac39c2bc81c62f03dae872..dc5e4fa4343ede580a53163502ff1ce7d618443a 100644
+--- a/core/linkflow-singbox/pkg/minitun/forward.go
++++ b/core/linkflow-singbox/pkg/minitun/forward.go
+@@ -194,7 +194,7 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
+ 			buf = new(streamScratch)
+ 		}
+ 	}
+-	r.run(buf[:])
++	r.run(buf[:], len(first) > 0)
+ }
+ 
+ // sniffWait bounds how long a stream may stay silent, as a server-speaks-first protocol does, before
+diff --git a/core/linkflow-singbox/pkg/minitun/relay.go b/core/linkflow-singbox/pkg/minitun/relay.go
+index 760883a418d0e718749e34155affdd1bcb0ff3b6..d45d7ce919d1c67f738dd9757029a45b6728a4dd 100644
+--- a/core/linkflow-singbox/pkg/minitun/relay.go
++++ b/core/linkflow-singbox/pkg/minitun/relay.go
+@@ -171,18 +171,7 @@ func newRelay(local, remote net.Conn) *relay {
+ 	return r
+ }
+ 
+-func (r *relay) run(small []byte) {
+-	var other sync.WaitGroup
+-	other.Go(func() {
+-		err := r.download(small)
+-		// A truncated protocol frame can also report ErrUnexpectedEOF. Only EOF is a clean end.
+-		if err != io.EOF || closeWrite(r.local) != nil {
+-			r.end()
+-			return
+-		}
+-		r.whole.Store(true)
+-		r.half()
+-	})
++func (r *relay) finishUpload() {
+ 	if err := r.upload(); err != io.EOF {
+ 		r.end()
+ 	} else if err = closeWrite(r.remote); err != nil && !errors.Is(err, errors.ErrUnsupported) {
+@@ -190,6 +179,30 @@ func (r *relay) run(small []byte) {
+ 	} else {
+ 		r.half()
+ 	}
++}
++
++func (r *relay) finishDownload(small []byte) {
++	err := r.download(small)
++	// A truncated protocol frame can also report ErrUnexpectedEOF. Only EOF is a clean end.
++	if err != io.EOF || closeWrite(r.local) != nil {
++		r.end()
++		return
++	}
++	r.whole.Store(true)
++	r.half()
++}
++
++func (r *relay) run(small []byte, replayed bool) {
++	var other sync.WaitGroup
++	if replayed {
++		// With the client prefix already sent, the next bytes often arrive
++		// from the node. Read them here without a goroutine handoff.
++		other.Go(r.finishUpload)
++		r.finishDownload(small)
++	} else {
++		other.Go(func() { r.finishDownload(small) })
++		r.finishUpload()
++	}
+ 	other.Wait()
+ 	r.stopWatch()
+ 	r.end()

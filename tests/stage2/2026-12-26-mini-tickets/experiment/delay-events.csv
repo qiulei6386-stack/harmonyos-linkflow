@@ -1,0 +1,17 @@
+core,protocol,slot,generation,phase,at_ms,elapsed_ms,action
+mini-box,trojan,3,1,window,26177,0,delayed-local-read
+mini-box,trojan,3,1,window,31175,5000,timeout-close
+mini-box,trojan,3,2,window,31432,4,reconnected
+mini-box,trojan,3,2,postcheck,35171,0,echo
+mini-box,hysteria2,3,1,window,25834,0,delayed-local-read
+mini-box,hysteria2,3,1,window,30829,5001,timeout-close
+mini-box,hysteria2,3,2,window,31102,16,reconnected
+mini-box,hysteria2,3,2,postcheck,34826,0,echo
+sing-box,trojan,3,1,window,25836,0,delayed-local-read
+sing-box,trojan,3,1,window,30835,5000,timeout-close
+sing-box,trojan,3,2,window,31106,16,reconnected
+sing-box,trojan,3,2,postcheck,34835,0,echo
+sing-box,hysteria2,3,1,window,25799,0,delayed-local-read
+sing-box,hysteria2,3,1,window,30785,5001,timeout-close
+sing-box,hysteria2,3,2,window,31059,9,reconnected
+sing-box,hysteria2,3,2,postcheck,34779,0,echo

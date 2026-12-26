@@ -1,0 +1,49 @@
+{
+  "miniregular": {
+    "passed": 273,
+    "skipped": 0,
+    "skips": []
+  },
+  "minirace": {
+    "passed": 273,
+    "skipped": 0,
+    "skips": []
+  },
+  "tun-race": {
+    "passed": 84,
+    "skipped": 0,
+    "skips": []
+  },
+  "confirm-race": {
+    "passed": 180,
+    "skipped": 0,
+    "skips": [],
+    "repeats": {
+      "TestQueuedPrefix": 30,
+      "TestHalfQuietProgress": 30,
+      "TestHalfQuietLateProgress": 30,
+      "TestRadioWaiter": 30,
+      "TestRadioWaiterReplacement": 30,
+      "TestRadioWaiterUnsolicited": 30
+    }
+  },
+  "verified-race-0": {
+    "passed": 115,
+    "skipped": 1,
+    "skips": [
+      "TestMiniVisionEndsWithoutAnAlert"
+    ]
+  },
+  "verified-race-1": {
+    "passed": 134,
+    "skipped": 1,
+    "skips": [
+      "TestCrashReportChild"
+    ]
+  },
+  "verified-race-2": {
+    "passed": 102,
+    "skipped": 0,
+    "skips": []
+  }
+}

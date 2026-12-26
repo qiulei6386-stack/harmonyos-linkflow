@@ -1,0 +1,15 @@
+batch,metric,pairs,win,loss,tie,median_within_pair_pct,median_dropping_slowest_pair_pct
+on,"each, ms",12,7,5,0,-5.78,-8.99
+on,"the slowest of twenty, ms",12,6,6,0,-1.03,1.4
+on,CPU ms for each,12,8,4,0,-14.92,-9.68
+on,threads woken for each,12,8,4,0,-4.12,-3.9
+repeat,"each, ms",12,5,7,0,1.91,
+repeat,"the slowest of twenty, ms",12,3,9,0,6.89,
+repeat,CPU ms for each,12,6,6,0,0.32,
+repeat,threads woken for each,12,5,7,0,2.61,
+off,"each, ms",6,3,3,0,-6.58,
+off,"the slowest of twenty, ms",6,3,3,0,-2.52,
+off,CPU ms for each,6,3,3,0,-4.95,
+off,threads woken for each,6,3,3,0,-0.62,
+burst,"the page, ms",4,2,2,0,-2.17,
+burst,CPU ms for the page,4,2,2,0,1.01,

@@ -1,0 +1,15 @@
+{
+  "base": "53b945067b5b74fd39d2f3bca0a5092fe78a81cf",
+  "tree_after_patch": "e4837cd48d81056c203d94bdac3344ddc2f51a9b",
+  "changes": "15 files changed, 1065 insertions(+), 190 deletions(-)",
+  "sha256_patch": "6cf80116edf6218b00d66fbdcb591dd06e05eb92153ae7d42875322e0b090da6",
+  "sha256_libsingbox.so": "1ad4635e8305e9ace746c478a3ee1d61409c60d606d914ce98827f613841df2c",
+  "sha256_entry-default-unsigned.hap": "52f455d14698039701300cf520ab9b69206bfc4135e0ade97ac679d612e4b70c",
+  "sha256_verified.so": "298138d34d6da7ff7367f83b0840bc765c9846531c5b18fa679e3490693b36ec",
+  "sha256_finish/final.test": "3c40b99bb7f8588bdc8c31f3341377bf62edf770e2a46a584b273ece7fc6feee",
+  "sha256_final/before/engine.test": "ab85a96110eaba19b0f274eef6e6ce59506e5aaf3fcab0e69e7f72f791c63c13",
+  "sha256_final/after/engine.test": "b20196280b6fe4ea860e09d9ae6dd96128bb01d12594c48d0cfcff339994ff3d",
+  "sha256_fault/engine.test": "23007364d8d23da65458f106ee3ee7bf0b878c238ede49c5317f8fe8378ff535",
+  "sha256_final/before/diag.test": "0a84fa5ca80ca16edee984b336498a5c75f0cb7b1cd07ac01b97823df28cb343",
+  "sha256_final/after/diag.test": "b58b566da470b0a320bb11d44c5ef3b55a6a043660c56e3f32dc1f29d17d06e3"
+}

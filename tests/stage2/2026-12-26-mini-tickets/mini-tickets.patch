@@ -1,0 +1,1534 @@
+diff --git a/core/linkflow-singbox/pkg/engine/core_radio_linux_test.go b/core/linkflow-singbox/pkg/engine/core_radio_linux_test.go
+index c7c8823416a7a799b2a8deeab68e3ab9e1dd2562..8719da1af66c36d50b3e4ea730fbc3bf347bc533 100644
+--- a/core/linkflow-singbox/pkg/engine/core_radio_linux_test.go
++++ b/core/linkflow-singbox/pkg/engine/core_radio_linux_test.go
+@@ -4,6 +4,7 @@ package engine
+ 
+ import (
+ 	"cmp"
++	"context"
+ 	"encoding/binary"
+ 	"fmt"
+ 	"net"
+@@ -12,7 +13,6 @@ import (
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+-	"sync/atomic"
+ 	"syscall"
+ 	"testing"
+ 	"time"
+@@ -30,7 +30,14 @@ import (
+ // what they would send waits until it wakes up for another reason.
+ func TestLockedRadio(t *testing.T) {
+ 	minutes, _ := strconv.Atoi(os.Getenv("LINKFLOW_RADIO"))
+-	if minutes == 0 {
++	// QUICK keeps the five second failure threshold, but compresses the
++	// preparation and samples one push only. Do not use it to estimate power.
++	quick := os.Getenv("LINKFLOW_RADIO_QUICK") == "1"
++	window, gap, settle := time.Duration(minutes)*time.Minute, 7*time.Second, 15*time.Second
++	if quick {
++		minutes, window, gap, settle = 1, 22*time.Second, 500*time.Millisecond, 2*time.Second
++	}
++	if minutes <= 0 {
+ 		t.Skip("a measurement: set LINKFLOW_RADIO=30")
+ 	}
+ 	cores := []string{"sing-box", "mini-box"}
+@@ -41,26 +48,51 @@ func TestLockedRadio(t *testing.T) {
+ 		t.Run(core, func(t *testing.T) {
+ 			d := &duel{memoryCore: openMemoryCore(t, core, duelSites)}
+ 			d.tell("start")
++			start := time.Now()
++			var phase radioPhase
++			phase.set("warmup")
++			stage := func(action string, slot int) {
++				fmt.Printf("radio-event phase=%s at_ms=%d slot=%d action=%s\n", phase.get(), time.Since(start).Milliseconds(), slot, action)
++			}
+ 			// Six applications wait for messages. Each has connected at another time.
+-			var waiting []*waiter
+-			for range 6 {
+-				w := &waiter{d: d, c: d.open()}
+-				go w.run()
+-				defer w.done.Store(true)
+-				w.message()
++			var waiting []*radioWaiter
++			defer func() {
++				for _, w := range waiting {
++					w.stop()
++				}
++			}()
++			for i := range 6 {
++				stage("open", i)
++				conn := d.open()
++				stage("opened", i)
++				w := newRadioWaiter(conn, i, start, &phase, radioDial)
+ 				waiting = append(waiting, w)
++				w.message()
++				stage("fetch", i)
+ 				d.fetch(12 << 10)
+-				time.Sleep(7 * time.Second)
++				stage("fetched", i)
++				time.Sleep(gap)
+ 			}
++			phase.set("settle")
++			stage("screen_off", -1)
+ 			d.tell("mode screen_off")
+-			time.Sleep(15 * time.Second) // what is left of the use before
++			time.Sleep(settle)
++			phase.set("window")
++			stage("begin", -1)
+ 			r := listenRadio(t, [4]byte{198, 18, 0, 1}, uint16(d.node))
+ 			for _, w := range waiting {
+-				w.radio.Store(r)
++				w.marker.Store(r.mark)
+ 			}
+ 			began := time.Now()
+ 			for minute := range minutes {
+-				time.Sleep(time.Until(began.Add(time.Duration(minute)*time.Minute + 20*time.Second)))
++				due := began.Add(time.Duration(minute)*time.Minute + 20*time.Second)
++				time.Sleep(time.Until(due))
++				fmt.Printf("radio-event phase=window at_ms=%d action=wake lag_ms=%d\n", time.Since(start).Milliseconds(), time.Since(due).Milliseconds())
++				if quick {
++					r.mark("a message")
++					waiting[3].message()
++					break
++				}
+ 				switch minute % 11 {
+ 				case 3, 8:
+ 					r.mark("a message")
+@@ -73,14 +105,25 @@ func TestLockedRadio(t *testing.T) {
+ 					d.fetch(2 << 10)
+ 				}
+ 			}
+-			time.Sleep(time.Until(began.Add(time.Duration(minutes) * time.Minute)))
+-			r.show(cmp.Or(os.Getenv("LINKFLOW_RADIO_NAME"), core), began)
+-			lost, late := int64(0), int64(0)
++			time.Sleep(time.Until(began.Add(window)))
++			elapsed := r.show(cmp.Or(os.Getenv("LINKFLOW_RADIO_NAME"), core), began)
++			// Ignore submillisecond timer rounding. Report the measured overrun separately.
++			overrun := elapsed.Milliseconds() - window.Milliseconds()
++			phase.set("postcheck")
+ 			for _, w := range waiting {
+ 				w.message()
+-				lost, late = lost+w.lost.Load(), late+w.late.Load()
+ 			}
+-			fmt.Printf("=%-10s connections of the waiting applications lost: %d, messages not answered in 5 seconds: %d\n", core, lost, late)
++			var counts radioStats
++			for _, w := range waiting {
++				w.stop()
++				counts.add(w.stats)
++			}
++			fmt.Printf("=%-10s connections of the waiting applications lost: %d, messages not answered in 5 seconds: %d\n", core, counts.read+counts.write, counts.late)
++			fmt.Printf("radio-summary quick=%t window_s=%d sent=%d echoed=%d read_loss=%d write_loss=%d timeout_close=%d mismatches=%d offline=%d redials=%d redial_errors=%d attempted=%d unanswered=%d elapsed_ms=%d overrun_ms=%d over_window=%t\n",
++				quick, int(window.Seconds()), counts.sent, counts.echoed, counts.read, counts.write, counts.late, counts.mismatch, counts.offline, counts.redials, counts.dialErrors, counts.attempted, counts.attempted-counts.echoed, elapsed.Milliseconds(), overrun, overrun > 0)
++			if counts.attempted != counts.echoed || counts.read+counts.write+counts.late+counts.mismatch+counts.offline+counts.dialErrors != 0 {
++				t.Error("waiting connection or echo failed, see radio-event")
++			}
+ 			if d.broken.Load() {
+ 				t.Error("the traffic does not work")
+ 			}
+@@ -88,6 +131,10 @@ func TestLockedRadio(t *testing.T) {
+ 	}
+ }
+ 
++func radioDial(ctx context.Context) (net.Conn, error) {
++	return (&net.Dialer{Timeout: radioTimeout}).DialContext(ctx, "tcp", echoTarget)
++}
++
+ // radio is what has passed between the phone and its node, and for what.
+ type radio struct {
+ 	mu      sync.Mutex
+@@ -104,24 +151,67 @@ type radioPacket struct {
+ 
+ func listenRadio(t *testing.T, node [4]byte, port uint16) *radio {
+ 	const all = 0x0300 // ETH_P_ALL in the order of the network
+-	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_DGRAM, all)
++	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_DGRAM|syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC, all)
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 8<<20)
++	// Use runtime netpoll instead of blocking Recvfrom on a raw integer
++	// descriptor. Closing the file interrupts Read and joins the reader;
++	// no background ticker or extra traffic is needed to wake it.
++	f := os.NewFile(uintptr(fd), "radio")
++	raw, err := f.SyscallConn()
++	if err != nil {
++		f.Close()
++		t.Fatal(err)
++	}
++	done := make(chan struct{})
++	stopping := make(chan struct{})
++	t.Cleanup(func() {
++		close(stopping)
++		if err := f.Close(); err != nil {
++			t.Errorf("radio close: %v", err)
++		}
++		<-done
++	})
+ 	r := &radio{}
+ 	go func() {
++		defer close(done)
+ 		b := make([]byte, 64<<10)
+ 		for {
+-			n, from, err := syscall.Recvfrom(fd, b, 0)
+-			if err != nil {
++			var n int
++			var from syscall.Sockaddr
++			var recvErr error
++			pollErr := raw.Read(func(socket uintptr) bool {
++				for {
++					n, from, recvErr = syscall.Recvfrom(int(socket), b, 0)
++					if recvErr != syscall.EINTR {
++						return recvErr != syscall.EAGAIN
++					}
++				}
++			})
++			if pollErr != nil {
++				// RawConn.Read can return the poller's internal closing error.
++				select {
++				case <-stopping:
++				default:
++					t.Errorf("radio read: %v", pollErr)
++				}
++				return
++			}
++			if recvErr != nil {
++				t.Errorf("radio receive: %v", recvErr)
+ 				return
+ 			}
+ 			// Each packet passes twice, the second time as an incoming one. Both ends have the address: the port tells which it is.
+ 			if a, ok := from.(*syscall.SockaddrLinklayer); !ok || a.Pkttype != syscall.PACKET_HOST || n < 40 || b[0]>>4 != 4 || [4]byte(b[16:20]) != node {
+ 				continue
+ 			}
+-			ports := b[int(b[0]&15)*4:]
++			header := int(b[0]&15) * 4
++			if header < 20 || n < header+4 {
++				continue
++			}
++			ports := b[header:n]
+ 			p := radioPacket{at: time.Now(), size: int(binary.BigEndian.Uint16(b[2:]))}
+ 			p.up = binary.BigEndian.Uint16(ports[2:]) == port
+ 			r.mu.Lock()
+@@ -129,7 +219,6 @@ func listenRadio(t *testing.T, node [4]byte, port uint16) *radio {
+ 			r.mu.Unlock()
+ 		}
+ 	}()
+-	t.Cleanup(func() { syscall.Close(fd) })
+ 	return r
+ }
+ 
+@@ -140,10 +229,11 @@ func (r *radio) mark(what string) {
+ }
+ 
+ // show has a line for each time that the radio is on, and the sum.
+-func (r *radio) show(name string, began time.Time) {
++func (r *radio) show(name string, began time.Time) time.Duration {
+ 	const tail = 10 * time.Second
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
++	elapsed := time.Since(began)
+ 	type period struct {
+ 		from, to       time.Time
+ 		up, down, size int
+@@ -178,61 +268,11 @@ func (r *radio) show(name string, began time.Time) {
+ 		}
+ 		fmt.Printf("=%-10s %7.1f s  %5.1f s long %4d up %4d down %7d bytes  %s\n", name, p.from.Sub(began).Seconds(), p.to.Sub(p.from).Seconds(), p.up, p.down, p.size, p.what)
+ 	}
+-	fmt.Printf("=%-10s in %v the radio is switched on %d times, %d of them for nothing that anybody asked for, and is on for %.0f s; %d packets up, %d down, %.1f KB\n",
+-		name, time.Since(began).Round(time.Minute), len(periods), own, on.Seconds(), total.up, total.down, float64(total.size)/1000)
+-}
+-
+-// waiter is an application that waits for messages, and connects again as soon as it learns that its connection is gone.
+-type waiter struct {
+-	d          *duel
+-	mu         sync.Mutex
+-	c          net.Conn
+-	got        atomic.Int64
+-	lost, late atomic.Int64
+-	done       atomic.Bool
+-	radio      atomic.Pointer[radio]
+-}
+-
+-func (w *waiter) conn() net.Conn {
+-	w.mu.Lock()
+-	defer w.mu.Unlock()
+-	return w.c
+-}
+-
+-func (w *waiter) run() {
+-	b := make([]byte, 4096)
+-	for !w.done.Load() {
+-		n, err := w.conn().Read(b)
+-		w.got.Add(int64(n))
+-		if err == nil || w.done.Load() {
+-			continue
+-		}
+-		w.lost.Add(1)
+-		if r := w.radio.Load(); r != nil {
+-			r.mark("an application connects again")
+-		}
+-		w.conn().Close()
+-		c, err := net.DialTimeout("tcp", echoTarget, 5*time.Second)
+-		if err != nil {
+-			time.Sleep(time.Second)
+-			continue
+-		}
+-		w.mu.Lock()
+-		w.c = c
+-		w.mu.Unlock()
+-		_, _ = c.Write(make([]byte, 200)) // who it is
+-	}
+-}
+-
+-// message is 200 bytes there and back.
+-func (w *waiter) message() {
+-	before := w.got.Load()
+-	_, _ = w.conn().Write(make([]byte, 200))
+-	for began := time.Now(); w.got.Load() < before+200; time.Sleep(5 * time.Millisecond) {
+-		if time.Since(began) > 5*time.Second {
+-			w.late.Add(1)
+-			w.conn().Close()
+-			return
+-		}
++	precision := time.Minute
++	if elapsed < 30*time.Second {
++		precision = time.Second
+ 	}
++	fmt.Printf("=%-10s in %v the radio is switched on %d times, %d of them for nothing that anybody asked for, and is on for %.0f s; %d packets up, %d down, %.1f KB\n",
++		name, elapsed.Round(precision), len(periods), own, on.Seconds(), total.up, total.down, float64(total.size)/1000)
++	return elapsed
+ }
+diff --git a/core/linkflow-singbox/pkg/engine/core_radio_recovery_test.go b/core/linkflow-singbox/pkg/engine/core_radio_recovery_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..60fb6db8e5900bb40ec499b6519a289597b23e65
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/core_radio_recovery_test.go
+@@ -0,0 +1,131 @@
++//go:build singbox
++
++package engine
++
++import (
++	"context"
++	"io"
++	"net"
++	"testing"
++	"testing/synctest"
++	"time"
++)
++
++func TestRadioWaiter(t *testing.T) {
++	// No network namespace or real five-second sleeps. A timed-out probe may
++	// close the socket, but the resulting Read must not become a remote loss.
++	for _, mode := range []string{"silent", "blocked-write", "wrong-echo", "fragmented"} {
++		t.Run(mode, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				var phase radioPhase
++				phase.set("window")
++				local, peer := net.Pipe()
++				defer peer.Close()
++				w := newRadioWaiter(local, 0, time.Now(), &phase, func(ctx context.Context) (net.Conn, error) {
++					<-ctx.Done()
++					return nil, ctx.Err()
++				})
++				if mode != "blocked-write" {
++					go func() {
++						var frame [200]byte
++						if _, err := io.ReadFull(peer, frame[:]); err != nil {
++							return
++						}
++						switch mode {
++						case "wrong-echo":
++							// Registration or stale data is the right length but the wrong nonce.
++							frame[15] = 0
++							peer.Write(frame[:])
++						case "fragmented":
++							peer.Write(frame[:3])
++							peer.Write(frame[3:])
++						}
++					}()
++				}
++				w.message()
++				w.stop()
++				want := radioStats{attempted: 1, sent: 1}
++				switch mode {
++				case "blocked-write":
++					want.sent = 0
++					want.late = 1
++				case "silent":
++					want.late = 1
++				case "wrong-echo":
++					want.mismatch = 1
++				case "fragmented":
++					want.echoed = 1
++				}
++				if w.stats != want {
++					t.Fatalf("observed %+v, want %+v", w.stats, want)
++				}
++			})
++		})
++	}
++}
++
++func TestRadioWaiterReplacement(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		var phase radioPhase
++		phase.set("postcheck")
++		local, peer := net.Pipe()
++		retry, echo := net.Pipe()
++		defer echo.Close()
++		tries := 0
++		w := newRadioWaiter(local, 1, time.Now(), &phase, func(context.Context) (net.Conn, error) {
++			tries++
++			if tries < 3 {
++				return nil, net.ErrClosed
++			}
++			return retry, nil
++		})
++		w.mu.Lock()
++		old := w.current
++		w.mu.Unlock()
++		go func() {
++			var request [200]byte
++			io.ReadFull(peer, request[:])
++			peer.Close()
++		}()
++		go func() { io.Copy(echo, echo) }()
++		w.message()
++		time.Sleep(3 * time.Second)
++		synctest.Wait()
++		// A delayed callback from generation one must not close generation two.
++		w.retire(old, "timeout-close", radioTimeout)
++		w.message()
++		w.stop()
++		want := radioStats{attempted: 2, sent: 2, echoed: 1, read: 1, redials: 1, dialErrors: 2}
++		if w.stats != want {
++			t.Fatalf("observed %+v, want %+v", w.stats, want)
++		}
++	})
++}
++
++// A complete, correctly sized frame with the next sequence number is still
++// unsolicited when no request is outstanding.
++func TestRadioWaiterUnsolicited(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		var phase radioPhase
++		phase.set("window")
++		local, peer := net.Pipe()
++		defer peer.Close()
++		w := newRadioWaiter(local, 0, time.Now(), &phase, func(ctx context.Context) (net.Conn, error) {
++			<-ctx.Done()
++			return nil, ctx.Err()
++		})
++		defer w.stop()
++		w.mu.Lock()
++		forged := w.current.frame(1)
++		w.mu.Unlock()
++		if _, err := peer.Write(forged[:]); err != nil {
++			t.Fatal(err)
++		}
++		synctest.Wait()
++		w.message()
++		w.stop()
++		if w.stats != (radioStats{mismatch: 1, attempted: 1, offline: 1}) {
++			t.Fatalf("unsolicited reply accepted: %+v", w.stats)
++		}
++	})
++}
+diff --git a/core/linkflow-singbox/pkg/engine/core_radio_waiter_test.go b/core/linkflow-singbox/pkg/engine/core_radio_waiter_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..de70a21d05ba0c08ff76216aef25360a8c885642
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/core_radio_waiter_test.go
+@@ -0,0 +1,269 @@
++//go:build singbox
++
++package engine
++
++import (
++	"context"
++	"crypto/rand"
++	"encoding/binary"
++	"fmt"
++	"io"
++	"net"
++	"sync"
++	"sync/atomic"
++	"time"
++)
++
++type radioPhase struct{ name atomic.Value }
++
++func (p *radioPhase) set(s string) { p.name.Store(s) }
++func (p *radioPhase) get() string  { return p.name.Load().(string) }
++
++type radioStats struct {
++	attempted, sent, echoed, read, write, late, mismatch, offline, redials, dialErrors int
++}
++
++func (s *radioStats) add(v radioStats) {
++	s.attempted += v.attempted
++	s.sent += v.sent
++	s.echoed += v.echoed
++	s.read += v.read
++	s.write += v.write
++	s.late += v.late
++	s.mismatch += v.mismatch
++	s.offline += v.offline
++	s.redials += v.redials
++	s.dialErrors += v.dialErrors
++}
++
++// Each generation owns its reader and echo channel. A timeout on an old
++// generation must never close the replacement or consume its registration.
++type radioGeneration struct {
++	net.Conn
++	id      uint64
++	seq     uint64 // one message at a time, owned by the sender
++	ack     chan time.Time
++	pending atomic.Pointer[[200]byte]
++}
++
++func newRadioGeneration(c net.Conn, id uint64) *radioGeneration {
++	return &radioGeneration{Conn: c, id: id, ack: make(chan time.Time, 1)}
++}
++
++func (g *radioGeneration) frame(seq uint64) (b [200]byte) {
++	binary.BigEndian.PutUint64(b[:], g.id)
++	binary.BigEndian.PutUint64(b[8:], seq)
++	// A queued frame from before the send cannot predict the next challenge.
++	rand.Read(b[len(b)-16:])
++	return
++}
++
++const radioTimeout = 5 * time.Second
++
++type radioWaiter struct {
++	slot   int
++	start  time.Time
++	phase  *radioPhase
++	dial   func(context.Context) (net.Conn, error)
++	marker atomic.Value // stores func(string)
++
++	ctx     context.Context
++	cancel  context.CancelFunc
++	done    chan struct{}
++	mu      sync.Mutex
++	current *radioGeneration
++	stats   radioStats
++}
++
++func newRadioWaiter(c net.Conn, slot int, start time.Time, phase *radioPhase, dial func(context.Context) (net.Conn, error)) *radioWaiter {
++	ctx, cancel := context.WithCancel(context.Background())
++	g := newRadioGeneration(c, 1)
++	w := &radioWaiter{ctx: ctx, cancel: cancel, done: make(chan struct{}), slot: slot, start: start, phase: phase, dial: dial, current: g}
++	go w.run(g)
++	return w
++}
++
++func (w *radioWaiter) event(g *radioGeneration, action string, elapsed time.Duration) {
++	var id uint64
++	if g != nil {
++		id = g.id
++	}
++	fmt.Printf("radio-event phase=%s at_ms=%d slot=%d gen=%d action=%s elapsed_ms=%d\n", w.phase.get(), time.Since(w.start).Milliseconds(), w.slot, id, action, elapsed.Milliseconds())
++}
++
++func (w *radioWaiter) stop() {
++	w.cancel()
++	w.mu.Lock()
++	g := w.current
++	w.current = nil
++	w.mu.Unlock()
++	if g != nil {
++		g.Close()
++	}
++	<-w.done
++}
++
++// The first failure retires the generation. In particular, a Read that
++// unblocks because the probe closed its socket isn't another disconnect.
++func (w *radioWaiter) retire(g *radioGeneration, reason string, elapsed time.Duration) {
++	w.mu.Lock()
++	if w.current != g || w.ctx.Err() != nil {
++		w.mu.Unlock()
++		return
++	}
++	w.current = nil
++	switch reason {
++	case "timeout-close":
++		w.stats.late++
++	case "read-loss":
++		w.stats.read++
++	case "write-loss":
++		w.stats.write++
++	case "mismatch":
++		w.stats.mismatch++
++	}
++	w.mu.Unlock()
++	w.event(g, reason, elapsed)
++	g.Close()
++}
++
++// Register before publishing a new generation. Sequence zero is reserved
++// for this exchange and cannot acknowledge a real message.
++func (w *radioWaiter) reconnect(id uint64) *radioGeneration {
++	for w.ctx.Err() == nil {
++		if mark, ok := w.marker.Load().(func(string)); ok {
++			mark("an application connects again")
++		}
++		began := time.Now()
++		c, err := w.dial(w.ctx)
++		if err == nil {
++			release := context.AfterFunc(w.ctx, func() { c.Close() })
++			g := newRadioGeneration(c, id)
++			err = c.SetDeadline(time.Now().Add(radioTimeout))
++			b := g.frame(0)
++			if err == nil {
++				_, err = c.Write(b[:])
++			}
++			var reply [200]byte
++			if err == nil {
++				_, err = io.ReadFull(c, reply[:])
++			}
++			if err == nil && b != reply {
++				err = fmt.Errorf("registration mismatch")
++			}
++			if err == nil {
++				err = c.SetDeadline(time.Time{})
++			}
++			release()
++			w.mu.Lock()
++			if err == nil && w.ctx.Err() == nil {
++				w.stats.redials++
++				w.current = g
++				w.mu.Unlock()
++				w.event(g, "reconnected", time.Since(began))
++				return g
++			}
++			w.mu.Unlock()
++			c.Close()
++		}
++		if w.ctx.Err() != nil {
++			break
++		}
++		w.mu.Lock()
++		w.stats.dialErrors++
++		w.mu.Unlock()
++		w.event(nil, "redial-failed", time.Since(began))
++		select {
++		case <-w.ctx.Done():
++			return nil
++		case <-time.After(time.Second):
++		}
++	}
++	return nil
++}
++
++func (w *radioWaiter) run(g *radioGeneration) {
++	defer close(w.done)
++	for g != nil {
++		for {
++			began := time.Now()
++			var reply [200]byte
++			_, err := io.ReadFull(g, reply[:])
++			if err != nil {
++				w.retire(g, "read-loss", time.Since(began))
++				break
++			}
++			if expected := g.pending.Swap(nil); expected == nil || reply != *expected {
++				w.retire(g, "mismatch", time.Since(began))
++				break
++			}
++			select {
++			case g.ack <- time.Now():
++			default:
++				w.retire(g, "mismatch", time.Since(began))
++				goto ended
++			}
++		}
++	ended:
++		close(g.ack)
++		g = w.reconnect(g.id + 1)
++	}
++}
++
++func (w *radioWaiter) message() {
++	w.mu.Lock()
++	g := w.current
++	w.stats.attempted++
++	if g == nil {
++		w.stats.offline++
++	}
++	w.mu.Unlock()
++	if g == nil {
++		w.event(nil, "offline", 0)
++		return
++	}
++	began := time.Now()
++	due := began.Add(radioTimeout)
++	g.seq++
++	frame := g.frame(g.seq)
++	err := g.SetWriteDeadline(due)
++	if err == nil {
++		g.pending.Store(&frame)
++		_, err = g.Write(frame[:])
++	}
++	if err != nil {
++		reason := "write-loss"
++		if e, ok := err.(net.Error); ok && e.Timeout() {
++			reason = "timeout-close"
++		}
++		w.retire(g, reason, time.Since(began))
++		return
++	}
++	w.mu.Lock()
++	w.stats.sent++
++	w.mu.Unlock()
++	// Use the reader's timestamp even if this goroutine wasn't scheduled until later.
++	var at time.Time
++	var ok bool
++	select {
++	case at, ok = <-g.ack:
++	case <-time.After(time.Until(due)):
++		select {
++		case at, ok = <-g.ack:
++		default:
++			w.retire(g, "timeout-close", time.Since(began))
++			return
++		}
++	}
++	if !ok {
++		return
++	}
++	if at.After(due) {
++		w.retire(g, "timeout-close", at.Sub(began))
++		return
++	}
++	w.mu.Lock()
++	w.stats.echoed++
++	w.mu.Unlock()
++	w.event(g, "echo", at.Sub(began))
++}
+diff --git a/core/linkflow-singbox/pkg/engine/mini_tcp_singbox.go b/core/linkflow-singbox/pkg/engine/mini_tcp_singbox.go
+index 3329a576170c392597f07b58a6d626d500cca4cf..91409d8b278eb222b6498823e54f984b33082d08 100644
+--- a/core/linkflow-singbox/pkg/engine/mini_tcp_singbox.go
++++ b/core/linkflow-singbox/pkg/engine/mini_tcp_singbox.go
+@@ -31,9 +31,12 @@ func (n *tcpLines) watch(dial minibox.DialFunc) minibox.DialFunc {
+ // closed, even if the connection was only being made. One that ends because the one to the node was lost counts as such.
+ func (n *tcpLines) lookups(connect minibox.DialFunc) minibox.DialFunc {
+ 	return func(ctx context.Context, network, address string) (net.Conn, error) {
++		if !minibox.IsLookup(ctx) {
++			return connect(ctx, network, address)
++		}
+ 		since := time.Now()
+ 		conn, err := connect(ctx, network, address)
+-		if err != nil || !minibox.IsLookup(ctx) {
++		if err != nil {
+ 			return conn, err
+ 		}
+ 		return &miniLookupLine{Conn: conn, lookupOnLine: lookupOnLine{node: n, since: since}}, nil
+diff --git a/core/linkflow-singbox/pkg/engine/mini_transport_interop_test.go b/core/linkflow-singbox/pkg/engine/mini_transport_interop_test.go
+index 8fc436c194a62db7b6b4c200229b1b5775624685..da2cc38d167507ed4919c978ceddafd63c5f6a34 100644
+--- a/core/linkflow-singbox/pkg/engine/mini_transport_interop_test.go
++++ b/core/linkflow-singbox/pkg/engine/mini_transport_interop_test.go
+@@ -101,6 +101,7 @@ func transportVariants() []transportVariant {
+ 
+ // transportSide is the node: what it saw, and how it serves one connection.
+ type transportSide struct {
++	observeTLS  func(bool) // server-side confirmation for an opted-in measurement
+ 	service     *nodeService
+ 	certificate tls.Certificate
+ 	pool        *x509.CertPool
+@@ -158,6 +159,9 @@ func (s *transportSide) accept(v transportVariant) func(net.Conn) {
+ 			if secure.Handshake() != nil {
+ 				return
+ 			}
++			if s.observeTLS != nil {
++				s.observeTLS(secure.ConnectionState().DidResume)
++			}
+ 			c = secure
+ 		}
+ 		if v.ws.Path != "" {
+diff --git a/core/linkflow-singbox/pkg/engine/tcp_lost_connection_test.go b/core/linkflow-singbox/pkg/engine/tcp_lost_connection_test.go
+index f0d31c120bcfb6b751a5bf7599994ffc33771bea..26c934376c20aaddb386aafc4f0ea4818c6498bb 100644
+--- a/core/linkflow-singbox/pkg/engine/tcp_lost_connection_test.go
++++ b/core/linkflow-singbox/pkg/engine/tcp_lost_connection_test.go
+@@ -180,6 +180,19 @@ func transportKind(name, kind string, v transportVariant, change func(map[string
+ 	document := map[string]string{"trojan": "trojan", "vless": "vless REALITY vision", "vmess": "vmess in the clear"}[kind]
+ 	return tcpKind{name: name, document: document, kind: kind, change: change, mini: mini, shared: v.grpc.On, serve: func(t *testing.T, n *tcpNode) func(net.Conn) {
+ 		side := startTransport(t, v)
++		// Ticket support alone does not tell us if a session resumed.
++		// Record only completed handshakes on this simulated node.
++		if v.tls && os.Getenv("LINKFLOW_COUNT_TLS") == "1" {
++			var full, resumed atomic.Uint64
++			side.observeTLS = func(reused bool) {
++				if reused {
++					resumed.Add(1)
++				} else {
++					full.Add(1)
++				}
++			}
++			t.Cleanup(func() { t.Logf("node-tls full=%d resumed=%d", full.Load(), resumed.Load()) })
++		}
+ 		side.certificate, side.service.other, side.service.deaf = n.certificate, n.service.other, n.service.deaf
+ 		return side.accept(v)
+ 	}}
+diff --git a/core/linkflow-singbox/pkg/minitun/forward.go b/core/linkflow-singbox/pkg/minitun/forward.go
+index 204a2f6e1fbd9563e3252fc83f0bb18edc381a78..30e9cc7ae84d184913ac39c2bc81c62f03dae872 100644
+--- a/core/linkflow-singbox/pkg/minitun/forward.go
++++ b/core/linkflow-singbox/pkg/minitun/forward.go
+@@ -115,14 +115,15 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
+ 	var request sniff.Result
+ 	idle := datagramIdle
+ 	if s.flow != nil {
+-		// A stack can retire before this flow has an engine flow. Stop the
+-		// pending local read as well, without starting a per-flow worker.
+-		drop := sync.OnceFunc(func() { abort(local) })
+-		stopRead := context.AfterFunc(s.ctx, drop)
+ 		var ready bool
+ 		if network == "tcp" {
+-			first, request, ready = sniffStream(local, buf)
++			first, request, ready = sniffStream(s.ctx, local, buf)
++			if !ready {
++				return
++			}
+ 		} else {
++			drop := sync.OnceFunc(func() { abort(local) })
++			stopRead := context.AfterFunc(s.ctx, drop)
+ 			who := flowID{client: addrPort(id.RemoteAddress, id.RemotePort), server: addr}
+ 			held, request, ready = sniffDatagrams(local)
+ 			// Only a QUIC Initial on this flow justifies the shorter timeout.
+@@ -136,10 +137,10 @@ func (s *Stack) forward(network string, id stack.TransportEndpointID, local net.
+ 			if request.Protocol != "" {
+ 				defer func() { s.recall.keep(who, request) }()
+ 			}
+-		}
+-		if !stopRead() || !ready || s.ctx.Err() != nil {
+-			drop()
+-			return
++			if !stopRead() || !ready || s.ctx.Err() != nil {
++				drop()
++				return
++			}
+ 		}
+ 	}
+ 	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
+@@ -250,9 +251,51 @@ func sniffDatagrams(local net.Conn) (held [][]byte, request sniff.Result, ready
+ 
+ // sniffStream reads a stream's first client bytes for the name of the request (package sniff). The
+ // bytes are returned for replay; nothing beyond them is consumed.
+-func sniffStream(local net.Conn, scratch *streamScratch) (first []byte, request sniff.Result, ready bool) {
++func sniffStream(ctx context.Context, local net.Conn, scratch *streamScratch) (first []byte, request sniff.Result, ready bool) {
+ 	start := time.Now()
+-	if local.SetReadDeadline(start.Add(sniffWait)) != nil {
++	var buf []byte
++	if scratch != nil {
++		buf = scratch[:0:2048]
++	} else {
++		buf = make([]byte, 0, 2048)
++	}
++	// A connection accepted with its first data already queued has no wait
++	// to cancel. Fall back to the same bounded read on a partial prefix.
++	if c, ok := local.(*stream); ok {
++		n, failed := c.readQueued(buf[:cap(buf)])
++		if failed || ctx.Err() != nil {
++			abort(local)
++			return nil, sniff.Result{}, false
++		}
++		if n > 0 {
++			buf = buf[:n]
++			if res, st := sniff.Parse(buf); st == sniff.Done {
++				if res.Limited || ctx.Err() != nil {
++					abort(local)
++					return nil, sniff.Result{}, false
++				}
++				return buf, res, true
++			}
++		}
++	}
++	// The stack may retire before this flow has an engine connection.
++	drop := sync.OnceFunc(func() { abort(local) })
++	stopRead := context.AfterFunc(ctx, drop)
++	first, request, ready = readPrefix(local, buf, start)
++	if !stopRead() || !ready || ctx.Err() != nil {
++		drop()
++		return nil, sniff.Result{}, false
++	}
++	return
++}
++
++func readPrefix(local net.Conn, buf []byte, start time.Time) (first []byte, request sniff.Result, ready bool) {
++	extended := len(buf) != 0
++	limit := sniffWait
++	if extended {
++		limit = prefixLimit
++	}
++	if local.SetReadDeadline(start.Add(limit)) != nil {
+ 		return nil, sniff.Result{}, false
+ 	}
+ 	defer func() {
+@@ -260,13 +303,6 @@ func sniffStream(local net.Conn, scratch *streamScratch) (first []byte, request
+ 			ready = false
+ 		}
+ 	}()
+-	var buf []byte
+-	if scratch != nil {
+-		buf = scratch[:0:2048]
+-	} else {
+-		buf = make([]byte, 0, 2048)
+-	}
+-	extended := false
+ 	for len(buf) < sniff.MaxPrefix {
+ 		if len(buf) == cap(buf) {
+ 			buf = slices.Grow(buf, min(len(buf), sniff.MaxPrefix-len(buf)))
+diff --git a/core/linkflow-singbox/pkg/minitun/queued_prefix_test.go b/core/linkflow-singbox/pkg/minitun/queued_prefix_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..d5acffd1fd051c25e92d055e320fda9df5478891
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/minitun/queued_prefix_test.go
+@@ -0,0 +1,144 @@
++//go:build singbox
++
++package minitun
++
++import (
++	"context"
++	"io"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/gvisor/pkg/tcpip"
++	"github.com/sagernet/gvisor/pkg/tcpip/adapters/gonet"
++	"github.com/sagernet/gvisor/pkg/waiter"
++)
++
++type queuedEndpoint struct {
++	tcpip.Endpoint
++	pieces           []string
++	moderated, calls int
++	aborted          bool
++}
++
++func (e *queuedEndpoint) Abort()                { e.aborted = true }
++func (e *queuedEndpoint) ModerateRecvBuf(n int) { e.moderated += n }
++func (e *queuedEndpoint) Read(w io.Writer, _ tcpip.ReadOptions) (tcpip.ReadResult, tcpip.Error) {
++	e.calls++
++	if len(e.pieces) == 0 {
++		return tcpip.ReadResult{}, &tcpip.ErrWouldBlock{}
++	}
++	piece := e.pieces[0]
++	e.pieces = e.pieces[1:]
++	if piece == "blocked" {
++		return tcpip.ReadResult{}, &tcpip.ErrWouldBlock{}
++	}
++	if piece == "reset" {
++		return tcpip.ReadResult{}, &tcpip.ErrConnectionReset{}
++	}
++	n, _ := io.WriteString(w, piece)
++	return tcpip.ReadResult{Count: n}, nil
++}
++func TestQueuedPrefix(t *testing.T) {
++	for _, test := range []struct {
++		name   string
++		pieces []string
++		ok     bool
++		wait   time.Duration
++	}{
++		{"complete", []string{prefixHead + prefixTail}, true, 0},
++		{"split", []string{prefixHead, prefixTail}, true, 0},
++		{"not yet", []string{"blocked", prefixHead + prefixTail}, true, 0},
++		{"truncated", []string{prefixHead}, false, prefixLimit},
++		{"reset", []string{"reset"}, false, 0},
++		{"retired", []string{prefixHead + prefixTail}, false, 0},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				ep := &queuedEndpoint{pieces: test.pieces}
++				local := &stream{events: events{ep: ep}}
++				// A complete prefix must not install a gonet deadline or block.
++				if test.name != "complete" {
++					local.TCPConn = gonet.NewTCPConn(new(waiter.Queue), ep)
++				}
++				ctx, cancel := context.WithCancel(t.Context())
++				defer cancel()
++				if test.name == "retired" {
++					cancel()
++				}
++				begin := time.Now()
++				b, r, ok := sniffStream(ctx, local, new(streamScratch))
++				if ok != test.ok || ep.aborted == ok || time.Since(begin) != test.wait {
++					t.Fatalf("ok=%t aborted=%t elapsed=%s", ok, ep.aborted, time.Since(begin))
++				}
++				if ok && (string(b) != prefixHead+prefixTail || r.Name != "media.service.test" || ep.moderated != len(b)) {
++					t.Fatalf("bad replay, name or accounting %d %d %q", len(b), ep.moderated, r.Name)
++				}
++				if ok && ep.calls != len(test.pieces) {
++					t.Fatal(ep.calls)
++				}
++			})
++		})
++	}
++}
++
++func TestHalfQuietProgress(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		ended := make(chan struct{}, 2)
++		r := &relay{end: func() { ended <- struct{}{} }}
++		r.half()
++		origin := r.armed
++		for range 1000 {
++			r.moved()
++		}
++		if r.armed != origin {
++			t.Fatal("timer churn")
++		}
++		time.Sleep(halfTime - time.Second)
++		r.moved()
++		r.expire() // an old callback scheduled before progress
++		time.Sleep(halfTime - time.Millisecond)
++		synctest.Wait()
++		if len(ended) != 0 {
++			t.Fatal("stale callback closed an active stream")
++		}
++		time.Sleep(time.Millisecond)
++		synctest.Wait()
++		if len(ended) != 1 {
++			t.Fatal("quiet stream was not released once")
++		}
++		r.stopWatch()
++		r.expire()
++		if len(ended) != 1 {
++			t.Fatal("repeated expiry")
++		}
++	})
++}
++func TestHalfQuietLateProgress(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		ended := make(chan struct{}, 1)
++		r := &relay{end: func() { ended <- struct{}{} }}
++		r.half()
++		time.Sleep(time.Second)
++		r.moved()
++		time.Sleep(halfTime - time.Second)
++		synctest.Wait()
++		if len(ended) != 0 {
++			t.Fatal("partial window ignored")
++		}
++		r.stopWatch()
++		time.Sleep(halfTime)
++		synctest.Wait()
++		if len(ended) != 0 {
++			t.Fatal("watch restarted on stop")
++		}
++	})
++}
++
++// gonet includes both ends in its deadline error.
++func (*queuedEndpoint) GetLocalAddress() (tcpip.FullAddress, tcpip.Error) {
++	return tcpip.FullAddress{}, nil
++}
++func (*queuedEndpoint) GetRemoteAddress() (tcpip.FullAddress, tcpip.Error) {
++	return tcpip.FullAddress{}, nil
++}
+diff --git a/core/linkflow-singbox/pkg/minitun/relay.go b/core/linkflow-singbox/pkg/minitun/relay.go
+index b961ea91f9a487ab82a8b5cceaf976cee64ee582..760883a418d0e718749e34155affdd1bcb0ff3b6 100644
+--- a/core/linkflow-singbox/pkg/minitun/relay.go
++++ b/core/linkflow-singbox/pkg/minitun/relay.go
+@@ -89,6 +89,22 @@ func newStream(q *waiter.Queue, ep tcpip.Endpoint) *stream {
+ 	return c
+ }
+ 
++// readQueued performs one nonblocking read before the stream is shared or
++// has any deadlines. Match gonet's receive-buffer accounting. No readiness
++// check can race with a subsequent blocking read. Never use this in relay.
++func (c *stream) readQueued(b []byte) (n int, failed bool) {
++	dst := tcpip.SliceWriter(b)
++	r, err := c.ep.Read(&dst, tcpip.ReadOptions{})
++	if _, ok := err.(*tcpip.ErrWouldBlock); ok {
++		return 0, false
++	}
++	if err != nil || r.Count <= 0 || r.Count > len(b) {
++		return 0, true
++	}
++	c.ep.ModerateRecvBuf(r.Count)
++	return r.Count, false
++}
++
+ func (c *stream) Abort() { c.ep.Abort() }
+ 
+ // packets is the stack's end of an application's datagram flow.
+@@ -134,9 +150,12 @@ func waitFor(local net.Conn) waiter.EventMask {
+ // relay carries one connection both ways until both sides have finished, one of them fails or the stack ends.
+ type relay struct {
+ 	local, remote net.Conn
+-	whole         atomic.Bool                // the application has got all of the reply, or will
+-	quiet         atomic.Pointer[time.Timer] // once a side has finished
+-	end           func()                     // of both sides, at once
++	whole         atomic.Bool // the application has got all of the reply, or will
++	watching      atomic.Bool // only one side has finished
++	mu            sync.Mutex
++	timer         *time.Timer
++	due, armed    time.Time
++	end           func() // of both sides, at once
+ }
+ 
+ func newRelay(local, remote net.Conn) *relay {
+@@ -172,9 +191,7 @@ func (r *relay) run(small []byte) {
+ 		r.half()
+ 	}
+ 	other.Wait()
+-	if t := r.quiet.Load(); t != nil {
+-		t.Stop()
+-	}
++	r.stopWatch()
+ 	r.end()
+ }
+ 
+@@ -186,17 +203,63 @@ func closeWrite(c net.Conn) error {
+ }
+ 
+ func (r *relay) half() {
+-	if r.quiet.Load() != nil {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if r.timer != nil {
++		return
++	}
++	r.due = time.Now().Add(halfTime)
++	r.armed = r.due
++	r.timer = time.AfterFunc(halfTime, r.expire)
++	r.watching.Store(true)
++}
++
++func (r *relay) stopWatch() {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	r.watching.Store(false)
++	if r.timer != nil {
++		r.timer.Stop()
++		r.timer = nil
++	}
++}
++
++// Reset of an AfterFunc cannot revoke an already queued callback. Recheck
++// the actual inactivity deadline before ending a half-closed transfer.
++func (r *relay) expire() {
++	r.mu.Lock()
++	if !r.watching.Load() {
++		r.mu.Unlock()
++		return
++	}
++	if left := time.Until(r.due); left > 0 {
++		if r.armed.Before(r.due) {
++			r.armed = r.due
++			r.timer.Reset(left)
++		}
++		r.mu.Unlock()
+ 		return
+-	} // The other half already armed the one timer.
+-	if t := time.AfterFunc(halfTime, r.end); !r.quiet.CompareAndSwap(nil, t) {
+-		t.Stop()
+ 	}
++	r.watching.Store(false)
++	r.mu.Unlock()
++	r.end()
+ }
+ 
+ func (r *relay) moved() {
+-	if t := r.quiet.Load(); t != nil {
+-		t.Reset(halfTime)
++	if !r.watching.Load() {
++		return
++	}
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if !r.watching.Load() {
++		return
++	}
++	r.due = time.Now().Add(halfTime)
++	// Both a read and its write count as progress. Avoid moving a timer
++	// twice per chunk while the remaining direction streams continuously.
++	if r.due.Sub(r.armed) >= halfTime/2 {
++		r.armed = r.due
++		r.timer.Reset(halfTime)
+ 	}
+ }
+ 
+diff --git a/core/linkflow-singbox/pkg/minitun/short_stream_test.go b/core/linkflow-singbox/pkg/minitun/short_stream_test.go
+index 68473cf9bd9e3eb2a9941bcea9909f2279432f0b..167189904305d934129b52223aa72d26449a6227 100644
+--- a/core/linkflow-singbox/pkg/minitun/short_stream_test.go
++++ b/core/linkflow-singbox/pkg/minitun/short_stream_test.go
+@@ -31,7 +31,7 @@ func TestShortStreamScratch(t *testing.T) {
+ 			_, err := client.Write(query)
+ 			done <- err
+ 		}()
+-		first, request, ready := sniffStream(local, got)
++		first, request, ready := sniffStream(t.Context(), local, got)
+ 		local.Close()
+ 		client.Close()
+ 		if err := <-done; err != nil || !ready || request.Name != "www.example.com" || !bytes.Equal(first, query) {
+diff --git a/core/mini-box/internal/dnsname/name.go b/core/mini-box/internal/dnsname/name.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f82cae8873d6b4a294aa5b45457e8e31529a4e4
+--- /dev/null
++++ b/core/mini-box/internal/dnsname/name.go
+@@ -0,0 +1,43 @@
++// Package dnsname shares the ASCII hostname rules of the sniffer and the router.
++package dnsname
++
++import "strings"
++
++// Normalize accepts ASCII host names (including IDNA A-labels), with an optional
++// root dot. Validate before folding case so Unicode cannot become an ASCII alias.
++func Normalize(s string) (string, bool) {
++	s = strings.TrimSuffix(s, ".")
++	if len(s) == 0 || len(s) > 253 {
++		return "", false
++	}
++	// DNS and sniffed names are usually already lowercase. Validate the
++	// labels and detect whether case folding is needed in one pass.
++	start := 0
++	numeric, upper := true, false
++	for i := 0; i < len(s); i++ {
++		c := s[i]
++		switch {
++		case c >= 'a' && c <= 'z':
++			numeric = false
++		case c == '.':
++			if i == start || i-start > 63 || s[i-1] == '-' {
++				return "", false
++			}
++			start = i + 1
++		case c >= '0' && c <= '9':
++		case c >= 'A' && c <= 'Z':
++			numeric, upper = false, true
++		case c == '-' && i != start:
++			numeric = false
++		default:
++			return "", false
++		}
++	}
++	if numeric || len(s) == start || len(s)-start > 63 || s[len(s)-1] == '-' {
++		return "", false
++	}
++	if upper {
++		return strings.ToLower(s), true
++	}
++	return s, true
++}
+diff --git a/core/mini-box/policy/domain_test.go b/core/mini-box/policy/domain_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..30d66e8e84f6bb2caf5dcbac3c29279a0c9a4d83
+--- /dev/null
++++ b/core/mini-box/policy/domain_test.go
+@@ -0,0 +1,159 @@
++package policy
++
++import (
++	"encoding/json"
++	"math/rand/v2"
++	"net/netip"
++	"os"
++	"strings"
++	"testing"
++)
++
++// Independent label-by-label reference. In particular an internal hyphen
++// makes an otherwise decimal string a name, and Unicode must never fold
++// to a matching ASCII rule.
++func referenceDomain(s string) (string, bool) {
++	s = strings.TrimSuffix(s, ".")
++	if len(s) == 0 || len(s) > 253 {
++		return "", false
++	}
++	numeric := true
++	for _, label := range strings.Split(s, ".") {
++		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
++			return "", false
++		}
++		for _, c := range label {
++			if '0' <= c && c <= '9' {
++				continue
++			}
++			if c != '-' && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') {
++				return "", false
++			}
++			numeric = false
++		}
++	}
++	if numeric {
++		return "", false
++	}
++	return strings.ToLower(s), true
++}
++
++func appNames(t testing.TB) (*Table, []string) {
++	t.Helper()
++	data, err := os.ReadFile("../../../app/entry/src/main/resources/rawfile/rules/cn_domains.json")
++	if os.IsNotExist(err) {
++		t.Skip("application domain pack not present")
++	}
++	if err != nil {
++		t.Fatal(err)
++	}
++	var doc struct {
++		Rules []struct {
++			Exact  []string `json:"domain"`
++			Suffix []string `json:"domain_suffix"`
++		}
++	}
++	if err := json.Unmarshal(data, &doc); err != nil {
++		t.Fatal(err)
++	}
++	var r Rule
++	r.Action = Direct
++	var names []string
++	for _, pack := range doc.Rules {
++		r.Domains = append(r.Domains, pack.Exact...)
++		r.Suffixes = append(r.Suffixes, pack.Suffix...)
++		names = append(names, pack.Exact...)
++		for _, suffix := range pack.Suffix {
++			names = append(names, "cdn."+strings.TrimPrefix(suffix, "."))
++		}
++	}
++	return mustCompile(t, Proxy, r), names
++}
++
++func TestAppNames(t *testing.T) {
++	table, names := appNames(t)
++	for _, name := range names {
++		for _, s := range []string{name, strings.ToUpper(name) + "."} {
++			if got, fb := table.DecideRoute(s, netip.Addr{}, "tcp", 443); got != (Route{Action: Direct}) || fb {
++				t.Fatalf("missed %q: %+v fallback=%t", s, got, fb)
++			}
++		}
++	}
++	t.Logf("%d exact names and suffixes, lowercase and uppercase with root dot", len(names))
++}
++
++func BenchmarkAppNames(b *testing.B) {
++	table, names := appNames(b)
++	i := 0
++	b.ReportAllocs()
++	for b.Loop() {
++		if got, fb := table.DecideRoute(names[i], netip.Addr{}, "tcp", 443); got.Action != Direct || fb {
++			b.Fatal(got, fb)
++		}
++		i++
++		if i == len(names) {
++			i = 0
++		}
++	}
++}
++
++func TestDomainDifferential(t *testing.T) {
++	n := 0
++	check := func(input string) {
++		t.Helper()
++		want, valid := referenceDomain(input)
++		if got, ok := domain(input); got != want || ok != valid {
++			t.Fatalf("domain(%q) = %q, %t, want %q, %t", input, got, ok, want, valid)
++		}
++		n++
++	}
++	long := strings.Repeat("x", 63)
++	maxName := strings.Repeat(long+".", 3) + strings.Repeat("A", 61)
++	for _, s := range []string{"", ".", "..", "a..", "a-", "-a", "1-2", "0.1.0.1", "0.1.0-1", "0.1.-0.1",
++		"K.test", "xn--bcher-kva.DE", long, long + "x", maxName, maxName + "a", maxName + ".", maxName + ".."} {
++		check(s)
++	}
++	for i := 0; i < 256; i++ {
++		for _, pair := range [][2]string{{"", "a"}, {"A", ".com"}, {"a.", ".test"}, {"1", "0"}, {"a", ""}} {
++			check(pair[0] + string([]byte{byte(i)}) + pair[1])
++		}
++	}
++	rng := rand.New(rand.NewPCG(98, 42))
++	const chars = "abcde09FGH-.."
++	var b [256]byte
++	for range 20000 {
++		w := b[:rng.IntN(len(b)+1)]
++		for i := range w {
++			w[i] = chars[rng.IntN(len(chars))]
++		}
++		check(string(w))
++	}
++	t.Logf("matched %d host name reference decisions", n)
++}
++
++func BenchmarkNamedPolicy(b *testing.B) {
++	tab := mustCompile(b, Proxy,
++		Rule{Action: Block, Network: "udp", Ports: []uint16{53}, Suffixes: []string{"service.example"}},
++		Rule{Action: Proxy, Outbound: "primary", Ports: []uint16{443}, Domains: []string{"api.service.example"}},
++		Rule{Action: Direct, Suffixes: []string{"service.example"}},
++	)
++	for _, tc := range []struct {
++		key, host string
++		want      Route
++		fallback  bool
++	}{
++		{"exact", "api.service.example", Route{Proxy, "primary"}, false},
++		{"mixed", "API.Service.Example.", Route{Proxy, "primary"}, false},
++		{"suffix", "static.cdn.service.example", Route{Action: Direct}, false},
++		{"miss", "unlisted.cdn.media.example", Route{Action: Proxy}, true},
++	} {
++		b.Run(tc.key, func(b *testing.B) {
++			b.ReportAllocs()
++			for b.Loop() {
++				if route, fb := tab.DecideRoute(tc.host, netip.Addr{}, "tcp", 443); route != tc.want || fb != tc.fallback {
++					b.Fatal(route, fb)
++				}
++			}
++		})
++	}
++}
+diff --git a/core/mini-box/policy/policy.go b/core/mini-box/policy/policy.go
+index bfc510ea1d8b4684b341c05dc9d0843f574fe26c..7b2380d050264ee321dd28dbe679536d53453390 100644
+--- a/core/mini-box/policy/policy.go
++++ b/core/mini-box/policy/policy.go
+@@ -6,6 +6,8 @@ import (
+ 	"net/netip"
+ 	"slices"
+ 	"strings"
++
++	"linkflow.local/mini-box/internal/dnsname"
+ )
+ 
+ // Action is the explicit disposition of a flow.
+@@ -261,33 +263,8 @@ func (t *Table) predecessor(ip netip.Addr) int {
+ 	return lo - 1
+ }
+ 
+-// domain accepts ASCII host names (including IDNA A-labels), with an optional
+-// root dot. Validate before folding case so Unicode cannot become an ASCII alias.
+ func domain(s string) (string, bool) {
+-	s = strings.TrimSuffix(s, ".")
+-	if len(s) == 0 || len(s) > 253 {
+-		return "", false
+-	}
+-	numeric := true
+-	for label := range strings.SplitSeq(s, ".") {
+-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+-			return "", false
+-		}
+-		for i := 0; i < len(label); i++ {
+-			c := label[i]
+-			if c >= '0' && c <= '9' {
+-				continue
+-			}
+-			if c != '-' && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') {
+-				return "", false
+-			}
+-			numeric = false
+-		}
+-	}
+-	if numeric {
+-		return "", false
+-	}
+-	return strings.ToLower(s), true
++	return dnsname.Normalize(s)
+ }
+ 
+ // Decide uses the first matching rule across all indexes. A host may be
+diff --git a/core/mini-box/route.go b/core/mini-box/route.go
+index 9bc335a3a939725d6de961eb51ec05ad32b3aadf..3a4de614d506c5fb75bb2d21c3c7d74f9f7ae5bd 100644
+--- a/core/mini-box/route.go
++++ b/core/mini-box/route.go
+@@ -77,14 +77,23 @@ func (e *Engine) DialOuter(ctx context.Context, network string, dst netip.AddrPo
+ 	return e.dialFlow(ctx, network, dst, name, true)
+ }
+ 
+-func (e *Engine) outerDecides(host string, ip netip.Addr, network string, port uint16) bool {
+-	if _, unlisted := e.table.DecideRoute(host, netip.Addr{}, network, port); unlisted {
+-		return false
++// namedRoute returns the exact route checked for a visible name, including
++// its selected exit. An ECH outer name needs both the explicit rule check
++// and the shared-address check before it can justify a direct connection.
++func (e *Engine) namedRoute(host string, ip netip.Addr, network string, port uint16, outer bool) (policy.Route, bool) {
++	if host == "" {
++		return policy.Route{}, false
++	}
++	if outer {
++		if _, unlisted := e.table.DecideRoute(host, netip.Addr{}, network, port); unlisted {
++			return policy.Route{}, false
++		}
+ 	}
+-	if route, _ := e.table.DecideRoute(host, ip, network, port); route.Action != policy.Direct {
+-		return true
++	route, _ := e.table.DecideRoute(host, ip, network, port)
++	if outer && route.Action == policy.Direct && e.routes.proxied(ip, time.Now()) {
++		return policy.Route{}, false
+ 	}
+-	return !e.routes.proxied(ip, time.Now())
++	return route, true
+ }
+ 
+ func (e *Engine) dialFlow(ctx context.Context, network string, dst netip.AddrPort, name string, outer bool) (net.Conn, error) {
+@@ -106,13 +115,8 @@ func (e *Engine) dialFlow(ctx context.Context, network string, dst netip.AddrPor
+ 	d := Decision{Network: network, Addr: netip.AddrPortFrom(ip, dst.Port()), Origin: OriginAddress}
+ 	host := sniff.Hostname(name)
+ 	visible := host != ""
+-	if visible && outer && !e.outerDecides(host, ip, network, dst.Port()) {
+-		host = ""
+-	}
+-	if host != "" {
+-		// The flow's own name decides, by the rules, for the whole connection: no DNS association can move it.
++	if route, ok := e.namedRoute(host, ip, network, dst.Port(), outer); ok {
+ 		d.Name, d.Origin = host, OriginRequest
+-		route, _ := e.table.DecideRoute(host, ip, network, dst.Port())
+ 		d.Action, d.Outbound = route.Action, route.Outbound
+ 		e.namedFlows.Add(1)
+ 	} else {
+diff --git a/core/mini-box/sniff/sniff.go b/core/mini-box/sniff/sniff.go
+index 29b496ce51b149e2f8b654c4b22778a99fca06ce..5e22a5f775243904aef31a7a85bf213b5985c962 100644
+--- a/core/mini-box/sniff/sniff.go
++++ b/core/mini-box/sniff/sniff.go
+@@ -6,6 +6,8 @@ package sniff
+ import (
+ 	"bytes"
+ 	"strings"
++
++	"linkflow.local/mini-box/internal/dnsname"
+ )
+ 
+ // MaxPrefix bounds what a caller buffers while waiting for a name.
+@@ -234,35 +236,9 @@ func stripPort(h string) string {
+ // Hostname returns s as a lower-case host name without a trailing dot, or "" when it is not one.
+ func Hostname(s string) string { return hostName(s) }
+ 
+-// hostName accepts what package policy accepts as a name: ASCII letters, digits and hyphens in labels
+-// of 1 to 63 bytes, not all digits, not an address.
+ func hostName(s string) string {
+-	s = strings.TrimSuffix(s, ".")
+-	if len(s) == 0 || len(s) > 253 {
+-		return ""
+-	}
+-	// The label scan below rejects every colon (IPv6), and its numeric
+-	// check rejects all dotted decimal addresses. No second parser is needed.
+-	numeric := true
+-	for label := range strings.SplitSeq(s, ".") {
+-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+-			return ""
+-		}
+-		for i := 0; i < len(label); i++ {
+-			c := label[i]
+-			switch {
+-			case c >= '0' && c <= '9':
+-			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c == '-':
+-				numeric = false
+-			default:
+-				return ""
+-			}
+-		}
+-	}
+-	if numeric {
+-		return ""
+-	}
+-	return strings.ToLower(s)
++	name, _ := dnsname.Normalize(s)
++	return name
+ }
+ 
+ type reader []byte

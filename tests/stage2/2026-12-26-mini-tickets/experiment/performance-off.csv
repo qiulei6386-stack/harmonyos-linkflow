@@ -1,0 +1,7 @@
+scenario,metric,baseline,candidate,pct,wins,base0,base1,base2,base3,base4,base5,new0,new1,new2,new3,new4,new5
+requests_in_a_row,"each, ms",5.845,5.29,-9.5,4,16.98,6.08,5.3,6.33,5.61,3.74,8.09,7.38,5.9,4.68,3.15,3.6
+requests_in_a_row,"the slowest of twenty, ms",14.905,14.285,-4.16,4,73.52,14.92,12.97,15.94,14.89,11.5,36.74,25.56,15.31,13.26,10.15,11.32
+requests_in_a_row,CPU ms for each,3.725,3.92,5.23,2,7.05,4.04,3.61,3.84,3.61,2.87,7.05,5.69,3.94,3.9,2.47,2.69
+requests_in_a_row,threads woken for each,39.54,38.81,-1.85,4,45.09,44.03,37.82,40.14,38.94,30.19,40.71,38.34,43.44,39.28,30.43,32.86
+requests_in_a_row,after 400 of them: anonymous MiB,9.87,9.87,0.0,2,9.97,9.68,10.25,9.37,9.77,10.11,10.18,9.86,9.86,9.89,9.88,9.86
+requests_in_a_row,after 400 of them: Go's MiB,13.3,13.65,2.63,2,13.3,13.2,14.0,13.0,13.3,13.9,13.8,13.6,13.7,13.7,13.4,13.5

@@ -1,0 +1,13 @@
+group,core,protocol,mode,window_s,elapsed_ms,overrun_ms,over_window,max_open_ms,max_fetch_ms,screen_off_ms,window_start_ms,max_wake_lag_ms,echoed,read_loss,write_loss,timeout_close,mismatches,offline,redials,redial_errors,sent,attempted,unanswered,warmup_echoes,warmup_max_echo_ms,window_echoes,window_max_echo_ms,postcheck_echoes,postcheck_max_echo_ms,bursts,unmarked_starts,estimated_active_s,packets_up,packets_down,ip_bytes,status
+1,mini-box,trojan,standard,240,240000,0,0,3,44,42077,57138,0,13,0,0,0,0,0,0,0,13,13,0,6,7,1,1,6,1,1,0,10,2,1,600,pass
+1,mini-box,hysteria2,standard,240,240002,2,1,2,3,42035,57133,1,13,0,0,0,0,0,0,0,13,13,0,6,9,1,3,6,1,10,9,100,20,10,2074,pass
+1,sing-box,trojan,standard,240,240000,0,0,5,37,42091,57123,0,13,0,0,0,0,0,0,0,13,13,0,6,13,1,1,6,3,1,0,10,2,1,600,pass
+1,sing-box,hysteria2,standard,240,240000,0,0,19,9,42052,57075,0,13,0,0,0,0,0,0,0,13,13,0,6,8,1,2,6,1,16,15,160,17,16,2157,pass
+2,mini-box,trojan,quick,22,22011,11,1,27,61,3666,5678,35,13,0,0,0,0,0,0,0,13,13,0,6,132,1,0,6,20,1,0,10,2,1,600,pass
+2,mini-box,hysteria2,quick,22,22009,9,1,9,40,3399,5451,37,13,0,0,0,0,0,0,0,13,13,0,6,116,1,0,6,22,1,0,10,2,1,569,pass
+2,sing-box,trojan,quick,22,22007,7,1,30,105,3877,5921,39,13,0,0,0,0,0,0,0,13,13,0,6,154,1,0,6,18,1,0,10,2,1,600,pass
+2,sing-box,hysteria2,quick,22,22016,16,1,50,52,3466,5522,37,13,0,0,0,0,0,0,0,13,13,0,6,82,1,2,6,15,1,1,18,3,2,673,pass
+3,mini-box,trojan,quick,22,22009,9,1,8,32,3319,5328,36,13,0,0,0,0,0,0,0,13,13,0,6,43,1,43,6,22,1,0,10,2,1,600,pass
+3,mini-box,hysteria2,quick,22,22008,8,1,13,8,3137,5157,37,13,0,0,0,0,0,0,0,13,13,0,6,22,1,77,6,21,1,0,10,3,3,1131,pass
+3,sing-box,trojan,quick,22,22013,13,1,25,43,3416,5424,50,13,0,0,0,0,0,0,0,13,13,0,6,53,1,40,6,24,1,0,10,2,1,600,pass
+3,sing-box,hysteria2,quick,22,22007,7,1,5,38,3153,5158,37,13,0,0,0,0,0,0,0,13,13,0,6,26,1,78,6,23,1,1,18,3,2,673,pass

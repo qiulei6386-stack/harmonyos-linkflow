@@ -1,0 +1,5 @@
+group,core,protocol,mode,window_s,elapsed_ms,overrun_ms,over_window,max_open_ms,max_fetch_ms,screen_off_ms,window_start_ms,max_wake_lag_ms,echoed,read_loss,write_loss,timeout_close,mismatches,offline,redials,redial_errors,sent,attempted,unanswered,warmup_echoes,warmup_max_echo_ms,window_echoes,window_max_echo_ms,postcheck_echoes,postcheck_max_echo_ms,bursts,unmarked_starts,estimated_active_s,packets_up,packets_down,ip_bytes,status
+1,mini-box,trojan,quick,29,29013,13,1,1,16,3035,5037,4,12,0,0,1,0,0,1,0,13,13,1,6,3,0,,6,2,1,0,15,13,9,5442,failed
+1,mini-box,hysteria2,quick,29,29001,1,1,1,2,3033,5035,5,12,0,0,1,0,0,1,0,13,13,1,6,16,0,,6,26,1,0,15,4,2,2193,failed
+1,sing-box,trojan,quick,29,29001,1,1,4,14,3052,5053,5,12,0,0,1,0,0,1,0,13,13,1,6,5,0,,6,4,1,0,15,12,9,5537,failed
+1,sing-box,hysteria2,quick,29,29000,0,0,0,5,3022,5024,4,12,0,0,1,0,0,1,0,13,13,1,6,2,0,,6,29,1,1,23,8,8,2422,failed
