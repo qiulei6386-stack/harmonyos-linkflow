@@ -1,0 +1,5 @@
+test,pass,fail,skip,race
+TestTrialConcurrentStartRestore,10,0,0,enabled
+TestTrialDedicatedRuntime,10,0,0,enabled
+TestTrialGuards,10,0,0,enabled
+TestTrialSerial,10,0,0,enabled

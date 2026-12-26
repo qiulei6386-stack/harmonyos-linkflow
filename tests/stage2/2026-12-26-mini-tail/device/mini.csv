@@ -1,0 +1,6 @@
+t,event,uptimeMs,tunRxBytes,tunTxBytes,activeConnections,openFdCount,named,dnsKept,undetermined,refusedQuic,processRssBytes,coreResetCount,networkSwitches,protectFailure
+4,on,9,0,348,0,53,0,0,0,0,133357568,0,0,0
+28,round-a,19956,0,464,0,44,0,0,0,0,125186048,0,0,0
+70,end-a,68845,38019407,1260659,53,98,102,0,2,0,102256640,0,0,0
+71,snapshot-a,68845,38019407,1260659,53,98,102,0,2,0,102256640,0,0,0
+401,after-desktop,398856,38044329,1263989,0,44,102,0,2,0,112402432,0,0,0

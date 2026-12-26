@@ -1,0 +1,7 @@
+variant,metric,rounds,median_before,median_after,median_pct,paired_wins,paired_ties,median_paired_pct,mean_before,mean_after,mean_paired_abs
+base_dynamic,page_p50_ms,24,82.619395,75.002771,-9.21893,13,0,-1.537965,81.522927,80.744622,-0.778305
+base_dynamic,page_p90_ms,24,115.55152,106.914354,-7.474732,14,0,-6.426055,116.278621,111.769922,-4.5087
+base_dynamic,page_max_ms,24,136.799459,139.052374,1.646875,12,0,1.466777,140.88321,147.8822,6.99899
+base_dynamic,page_mean_ms,24,85.475218,79.590772,-6.884388,12,0,-2.169515,86.20091,85.6592,-0.54171
+base_dynamic,page_cpu_ms,24,75.485,76.11,0.827979,11,0,1.391677,80.03375,80.443333,0.409583
+base_dynamic,switch_per_page,24,368.966667,415.0,12.476285,5,0,12.503363,381.208333,419.672222,38.463889

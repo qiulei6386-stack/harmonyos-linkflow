@@ -1,0 +1,366 @@
+diff --git a/core/linkflow-singbox/pkg/engine/backend_mini.go b/core/linkflow-singbox/pkg/engine/backend_mini.go
+index 29a60bcbe0093a929c9376d266385e8692a7505f..79a7f577fcba8000739f082bcad08f0e503e7ffd 100644
+--- a/core/linkflow-singbox/pkg/engine/backend_mini.go
++++ b/core/linkflow-singbox/pkg/engine/backend_mini.go
+@@ -376,6 +376,7 @@ type miniNames struct {
+ }
+ 
+ type miniInstance struct {
++	budget                                 trialBudget
+ 	tun                                    *ManagedTunFd
+ 	stack                                  atomic.Pointer[miniPlane]
+ 	mtu                                    int
+@@ -436,7 +437,11 @@ func (m *miniInstance) track(dial minibox.DialFunc) minibox.DialFunc {
+ 		return nil // the engine refuses a missing outbound; never call through nil
+ 	}
+ 	return func(ctx context.Context, network, address string) (net.Conn, error) {
+-		raw, err := dial(ctx, network, address)
++		m.budget.enter()
++		raw, err := func() (net.Conn, error) {
++			defer m.budget.leave()
++			return dial(ctx, network, address)
++		}()
+ 		if err != nil || raw == nil {
+ 			return raw, err
+ 		}
+@@ -455,7 +460,9 @@ func (m *miniInstance) track(dial minibox.DialFunc) minibox.DialFunc {
+ 
+ func (c *miniTrackedConn) Read(p []byte) (int, error) {
+ 	n, err := c.Conn.Read(p)
+-	c.rx.Add(int64(n))
++	if total := c.rx.Add(int64(n)); n > 0 && total >= trialLarge {
++		c.m.budget.large()
++	}
+ 	if n > 0 {
+ 		c.m.used()
+ 	}
+@@ -464,7 +471,9 @@ func (c *miniTrackedConn) Read(p []byte) (int, error) {
+ 
+ func (c *miniTrackedConn) Write(p []byte) (int, error) {
+ 	n, err := c.Conn.Write(p)
+-	c.tx.Add(int64(n))
++	if total := c.tx.Add(int64(n)); n > 0 && total >= trialLarge {
++		c.m.budget.large()
++	}
+ 	if n > 0 {
+ 		c.m.used()
+ 	}
+@@ -602,6 +611,7 @@ func (m *miniInstance) ApplyNetworkUpdate(u NetworkUpdate) (bool, bool, error) {
+ 	if m.online == u.Available && (!u.Available || token == m.token) {
+ 		return false, false, nil
+ 	}
++	m.budget.stop("network")
+ 	m.links.failover().changed(true) // before anything is closed
+ 	reason := CloseReasonNetworkReset
+ 	if !u.Available {
+@@ -647,6 +657,7 @@ func (m *miniInstance) ApplyNetworkUpdate(u NetworkUpdate) (bool, bool, error) {
+ 
+ func (m *miniInstance) Stop() error {
+ 	m.stopOnce.Do(func() {
++		m.budget.stop("stop")
+ 		m.alive.Store(false)
+ 		close(m.stopped)
+ 		// The applications hear that their connections are gone while there is still a TUN to tell them.
+diff --git a/core/linkflow-singbox/pkg/engine/core_duel_linux_test.go b/core/linkflow-singbox/pkg/engine/core_duel_linux_test.go
+index 924e402926ad1c3cd151152c17be02b2dd99c051..691dbd87000007a441c2a2d9e7ee432185cadfe4 100644
+--- a/core/linkflow-singbox/pkg/engine/core_duel_linux_test.go
++++ b/core/linkflow-singbox/pkg/engine/core_duel_linux_test.go
+@@ -272,6 +272,29 @@ func (d *duel) use() {
+ 	_, _ = d.lookup("warm.example.com")
+ }
+ 
++func (d *duel) trialWindow(why string) func() {
++	if d.name != "mini-box" || d.tell("procs") != "5" || d.tell("mode power_save:nofree") != "ok" {
++		d.Fatal("trial needs its dedicated five-P child")
++	}
++	n := os.Getenv("LINKFLOW_TRIAL_LIMIT")
++	first := d.tell("serial-budget")
++	fmt.Println("trial-begin", first)
++	if first != n {
++		d.Fatalf("unexpected scheduler at start %q", first)
++	}
++	return func() {
++		final := d.tell("trial-finish")
++		fmt.Println("trial-end", final)
++		want := "5"
++		if why == "window" {
++			want = n
++		}
++		if final != want+" cause="+why+" restored=5" || d.tell("procs") != "5" {
++			d.Errorf("scheduler rollback failed or unexpected trigger: %s", final)
++		}
++	}
++}
++
+ var duelScenarios = []struct {
+ 	name string
+ 	run  func(d *duel)
+@@ -294,6 +317,25 @@ var duelScenarios = []struct {
+ 	}},
+ 	{"requests in a row", func(d *duel) {
+ 		d.use()
++		defer d.trialWindow("window")()
++
++		sched := func() (int64, int64, int) {
++			files, _ := filepath.Glob(d.proc + "task/*/schedstat")
++			var w, n int64
++			for _, f := range files {
++				d, _ := os.ReadFile(f)
++				a := strings.Fields(string(d))
++				if len(a) != 3 {
++					continue
++				}
++				t, _ := strconv.ParseInt(a[1], 10, 64)
++				k, _ := strconv.ParseInt(a[2], 10, 64)
++				w += t
++				n += k
++			}
++			return w, n, len(files)
++		}
++		wait0, times0, threads0 := sched()
+ 		before := d.cpu()
+ 		_, woken := d.threads()
+ 		var times []time.Duration
+@@ -302,11 +344,23 @@ var duelScenarios = []struct {
+ 		}
+ 		used := d.cpu() - before
+ 		_, now := d.threads()
++		wait1, times1, threads1 := sched()
++		fmt.Println("sched", wait1-wait0, times1-times0, threads0, threads1)
+ 		d.note("each, ms", middle(times, 0.5))
+ 		d.note("the slowest of twenty, ms", middle(times, 0.95))
+ 		d.note("CPU ms for each", float64(used)/1e6/400)
+ 		d.note("threads woken for each", float64(now-woken)/400)
+ 		d.memory("after 400 of them")
++		fmt.Print("sorted_ns")
++		for _, t := range times {
++			fmt.Print(" ", int64(t))
++		}
++		fmt.Println()
++	}},
++	{"large rollback", func(d *duel) {
++		d.use()
++		defer d.trialWindow("large")()
++		d.fetch(512 << 10)
+ 	}},
+ 	{"messages", func(d *duel) {
+ 		d.use()
+@@ -355,6 +409,9 @@ var duelScenarios = []struct {
+ 	}},
+ 	{"page of 40 requests", func(d *duel) {
+ 		d.use()
++		defer d.trialWindow("overlap")()
++
++		_, pageBefore := d.threads()
+ 		before := d.cpu()
+ 		var times []time.Duration
+ 		for range 15 {
+@@ -368,6 +425,13 @@ var duelScenarios = []struct {
+ 		}
+ 		d.note("the page, ms", middle(times, 0.5))
+ 		d.note("CPU ms for the page", float64(d.cpu()-before)/1e6/15)
++		_, pageAfter := d.threads()
++		fmt.Println("page_switch", pageAfter-pageBefore)
++		fmt.Print("page_sorted_ns")
++		for _, t := range times {
++			fmt.Print(" ", int64(t))
++		}
++		fmt.Println()
+ 	}},
+ 	{"download", func(d *duel) {
+ 		d.use()
+diff --git a/core/linkflow-singbox/pkg/engine/memory_scenarios_linux_test.go b/core/linkflow-singbox/pkg/engine/memory_scenarios_linux_test.go
+index 8768cc5db5be99ff27f6da8d900cb0fe4c1ddadb..2ddc1359e5bf40790c7ff4bd841cf74bbc80e73d 100644
+--- a/core/linkflow-singbox/pkg/engine/memory_scenarios_linux_test.go
++++ b/core/linkflow-singbox/pkg/engine/memory_scenarios_linux_test.go
+@@ -118,7 +118,7 @@ func openMemoryCore(t *testing.T, core string, sites map[string]func(net.Conn))
+ 	if core == "mini-box" && over != "" {
+ 		document = fmt.Sprintf(`{"linkflow_core":"mini-box","protocol":%q,"policy":"global_proxy","server":"198.18.0.1","server_port":%d,"server_name":"tls.example.test","password":"synthetic password","dns_ip":"8.8.8.8","local_dns_ip":"192.0.2.3","bypass_private":true,"inbounds":[{"type":"tun","mtu":1400,"address":["10.88.0.2/24"]}]}`, over, n.port)
+ 	} else if core == "mini-box" {
+-		document = fmt.Sprintf(`{"linkflow_core":"mini-box","protocol":"trojan","policy":"global_proxy","server":"198.18.0.1","server_port":%d,"server_name":"tls.example.test","password":"synthetic password","dns_ip":"8.8.8.8","local_dns_ip":"192.0.2.3","bypass_private":true,"inbounds":[{"type":"tun","mtu":1400,"address":["10.88.0.2/24"]}]}`, n.port)
++		document = fmt.Sprintf(`{"linkflow_core":"mini-box","protocol":"trojan","policy":"overseas_proxy","routing":{"policy":"overseas_proxy","fallback":"proxy","rules":[{"action":"proxy","domains":["www.example.com"]},{"action":"direct","domains":["direct.example"]}]},"server":"198.18.0.1","server_port":%d,"server_name":"tls.example.test","password":"synthetic password","dns_ip":"8.8.8.8","local_dns_ip":"192.0.2.3","bypass_private":true,"inbounds":[{"type":"tun","mtu":1400,"address":["10.88.0.2/24"]}]}`, n.port)
+ 	}
+ 	if ownDocument != nil {
+ 		document = ownDocument(core, n)
+@@ -137,13 +137,19 @@ func openMemoryCore(t *testing.T, core string, sites map[string]func(net.Conn))
+ 	}
+ 	child := exec.Command(os.Args[0], "-test.run=^TestMemoryCoreProcess$", "-test.v", "-test.memprofilerate="+cmp.Or(os.Getenv("LINKFLOW_MEMORY_RATE"), "524288"))
+ 	child.Env = append(os.Environ(), "LINKFLOW_MEMORY_DIR="+dir)
++	child.Env = append(child.Env, "GOMAXPROCS=5", "LINKFLOW_TRIAL_CHILD=dedicated")
+ 	child.Stderr = os.Stderr
+ 	in, _ := child.StdinPipe()
+ 	out, _ := child.StdoutPipe()
+ 	if err := child.Start(); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	t.Cleanup(func() { in.Close(); _ = child.Wait() })
++	t.Cleanup(func() {
++		in.Close()
++		if err := child.Wait(); err != nil {
++			t.Errorf("child exit: %v", err)
++		}
++	})
+ 	lines := bufio.NewScanner(out)
+ 	tell := func(command string) string {
+ 		t.Helper()
+@@ -157,6 +163,8 @@ func openMemoryCore(t *testing.T, core string, sites map[string]func(net.Conn))
+ 		return ""
+ 	}
+ 	tell("ready")
++	t.Logf("child-procs %s", tell("procs"))
++	t.Cleanup(func() { t.Logf("named-routes %s", tell("named-routes")) })
+ 	n.openDoor(t, over)
+ 	return &memoryCore{T: t, name: core, proc: fmt.Sprintf("/proc/%d/", child.Process.Pid), node: n.port, tell: tell}
+ }
+@@ -520,6 +528,39 @@ func TestMemoryCoreProcess(t *testing.T) {
+ 				busy = c.pressureWorker
+ 				c.mu.Unlock()
+ 			}
++		case "procs":
++			answer = strconv.Itoa(runtime.GOMAXPROCS(0))
++		case "serial-budget":
++			c.mu.Lock()
++			m, ok := c.instance.(*miniInstance)
++			power := c.powerMode
++			c.mu.Unlock()
++			n, err := strconv.Atoi(os.Getenv("LINKFLOW_TRIAL_LIMIT"))
++			if !ok || !m.named || !m.alive.Load() || m.stack.Load() == nil || power != "power_save" ||
++				os.Getenv("LINKFLOW_MEMORY_DIR") != dir || dir == "" ||
++				os.Getenv("LINKFLOW_TRIAL_CHILD") != "dedicated" || os.Getenv("GOMAXPROCS") != "5" ||
++				os.Getenv("LINKFLOW_TRIAL_BUDGET") != "yes" || err != nil || !m.budget.begin(n, runtime.GOMAXPROCS) {
++				t.Fatal("invalid trial child, mode, scheduler or lease")
++			}
++			defer m.budget.stop("eof")
++			answer = strconv.Itoa(runtime.GOMAXPROCS(0))
++		case "trial-finish":
++			c.mu.Lock()
++			m, ok := c.instance.(*miniInstance)
++			c.mu.Unlock()
++			if !ok {
++				t.Fatal("lost instance")
++			}
++			end, reason, restored := m.budget.finish()
++			answer = fmt.Sprintf("%d cause=%s restored=%d", end, reason, restored)
++		case "named-routes":
++			c.mu.Lock()
++			m, ok := c.instance.(*miniInstance)
++			c.mu.Unlock()
++			if !ok || !m.named {
++				t.Fatal("named stack was not used")
++			}
++			answer = fmt.Sprintf("%d %d %d %d", m.routeNamed.Load(), m.routeKept.Load(), m.routeUndetermined.Load(), m.routeRefused.Load())
+ 		case "cpu": // that this process has used, in microseconds
+ 			var used syscall.Rusage
+ 			if err := syscall.Getrusage(syscall.RUSAGE_SELF, &used); err != nil {
+diff --git a/core/linkflow-singbox/pkg/engine/trial_budget.go b/core/linkflow-singbox/pkg/engine/trial_budget.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..f319be6bc1bfe3093321858fbbc6e158d395261e
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/engine/trial_budget.go
+@@ -0,0 +1,106 @@
++//go:build singbox && linkflow_trial_budget && linux && !android && !cgo
++
++// Overlay only. One dedicated benchmark subprocess owns all its Go code.
++// Both arms must start with an explicit GOMAXPROCS=5. Never apply to a
++// library, automatic GOMAXPROCS, a phone, or a production core.
++package engine
++
++import "sync"
++
++const trialInitial = 5
++const trialLarge = 256 << 10
++
++var trialProcess trialSlot
++
++// One lock serializes admission, restore, stop and ownership. No call into
++// the network, engine or controller is made while holding it.
++type trialSlot struct {
++	sync.Mutex
++	owner *trialBudget
++}
++
++type trialBudget struct {
++	out              int
++	started, stopped bool
++	target           int
++	reason           string
++	set              func(int) int
++}
++
++func (b *trialBudget) begin(n int, set func(int) int) bool {
++	trialProcess.Lock()
++	defer trialProcess.Unlock()
++	if b.started || b.stopped || b.out != 0 || trialProcess.owner != nil ||
++		(n != 1 && n != 2 && n != trialInitial) || set(0) != trialInitial {
++		return false
++	}
++	b.started, b.target, b.set = true, n, set
++	trialProcess.owner = b
++	if n != trialInitial {
++		set(n)
++	}
++	return true
++}
++
++func (b *trialBudget) enter() {
++	trialProcess.Lock()
++	defer trialProcess.Unlock()
++	b.out++
++	if b.out >= 2 {
++		b.restoreLocked("overlap")
++	}
++}
++
++func (b *trialBudget) leave() {
++	trialProcess.Lock()
++	defer trialProcess.Unlock()
++	b.out--
++}
++
++func (b *trialBudget) large() {
++	trialProcess.Lock()
++	defer trialProcess.Unlock()
++	b.restoreLocked("large")
++}
++
++func (b *trialBudget) restoreLocked(why string) {
++	if trialProcess.owner != b || b.reason != "" {
++		return
++	}
++	b.reason = why
++	if b.set(0) != b.target {
++		b.reason = "foreign"
++		return
++	}
++	if b.target != trialInitial {
++		b.set(trialInitial)
++	}
++}
++
++func (b *trialBudget) stop(why string) {
++	trialProcess.Lock()
++	defer trialProcess.Unlock()
++	b.stopped = true
++	if trialProcess.owner == b {
++		b.restoreLocked(why)
++		trialProcess.owner = nil
++	}
++}
++
++// Take both readings under the same lock. A lost lease, unfinished dial or
++// early stop invalidates a run even when the scheduler already reads 5.
++func (b *trialBudget) finish() (end int, reason string, restored int) {
++	trialProcess.Lock()
++	defer trialProcess.Unlock()
++	if trialProcess.owner != b || b.stopped {
++		return 0, "no-owner", 0
++	}
++	end = b.set(0)
++	b.restoreLocked("window")
++	b.stopped = true
++	trialProcess.owner = nil
++	if b.out != 0 {
++		return end, "in-flight", b.set(0)
++	}
++	return end, b.reason, b.set(0)
++}

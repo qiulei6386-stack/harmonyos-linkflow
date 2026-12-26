@@ -1,0 +1,42 @@
+{
+  "base_commit": "cf5ece56729add93dc9588e36d20ef07b7d47974",
+  "build_tree": "183a70a2598c979bc92ff45af8b75082b5d2138f",
+  "patch_tree": "b9d318031462c603ae2b96d59f0e70424f34a234",
+  "stats": "16 files changed, 812 insertions(+), 67 deletions(-)",
+  "production": [
+    "core/linkflow-singbox/pkg/engine/tcp_line.go",
+    "core/mini-box/dns.go",
+    "core/mini-box/dnswire/stream.go",
+    "core/mini-box/engine.go",
+    "core/mini-box/route.go",
+    "core/mini-box/route_outer.go"
+  ],
+  "tests": [
+    "core/linkflow-singbox/pkg/engine/tcp_line_watch_test.go",
+    "core/linkflow-singbox/pkg/minitun/smart_path_test.go",
+    "core/mini-box/dns_cache_test.go",
+    "core/mini-box/dns_power_test.go",
+    "core/mini-box/dnswire/stream_cancel_test.go",
+    "core/mini-box/dnswire/stream_end_test.go",
+    "core/mini-box/lifecycle_power_test.go",
+    "core/mini-box/route_outer_bench_test.go",
+    "core/mini-box/route_outer_history_test.go",
+    "core/mini-box/route_outer_proxy_test.go"
+  ],
+  "test_only_changes_since_build": [
+    "core/linkflow-singbox/pkg/minitun/smart_path_test.go",
+    "core/mini-box/dns_cache_test.go",
+    "core/mini-box/dns_power_test.go",
+    "core/mini-box/lifecycle_power_test.go"
+  ],
+  "build_sha256": {
+    "libsingbox.so": "9032c1a099befea8e7a55aa532c489c81eda8d884087586c92229f9314a10f07",
+    "entry-default-unsigned.hap": "56ecc26238a22489a877453a4dacda926e235e194331071dac92088b3d6a05a8",
+    "verified.so": "b3510848d8498b1c053149df02fd60c715b6988babd3e951f114a76be5012a80"
+  },
+  "arm64_stripped_library_matches_unsigned_hap": true,
+  "patch_sha256": "b23f3f7aee89c58896ad4550e24d91549ac9c33c4925cabedfb89f0d2dcdbb5f",
+  "replayed_tree_matches": true,
+  "signed_candidate": false,
+  "installed_candidate": false
+}

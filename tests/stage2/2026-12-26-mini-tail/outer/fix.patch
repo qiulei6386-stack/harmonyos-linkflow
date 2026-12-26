@@ -1,0 +1,641 @@
+diff --git a/core/mini-box/dns.go b/core/mini-box/dns.go
+index de1b8fb41c63e3c83d08e7957d9d75a8e2d60392..c991846f9c0863b48acfb55e5fc917039ecc10af 100644
+--- a/core/mini-box/dns.go
++++ b/core/mini-box/dns.go
+@@ -281,9 +281,14 @@ type primaryAnswer struct {
+ 	ttl  uint32
+ }
+ 
+-// Keep mandatory guards separate from addresses which would already use the
+-// primary proxy. Both paths use the original answer's lifetime.
+-func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map[netip.Addr]uint32, primary []primaryAnswer) []primaryAnswer {
++// An address with a safe IP route may still need an ECH check. Only
++// fallback addresses also participate in primary/secondary collisions.
++type extraAddress struct {
++	primaryAnswer
++	collision bool
++}
++
++func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map[netip.Addr]uint32, extra []extraAddress) []extraAddress {
+ 	if !keep {
+ 		return nil
+ 	}
+@@ -294,29 +299,30 @@ func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map
+ 	// A public address can otherwise fall through to either direct or
+ 	// the primary proxy. Only a secondary needs a slot in the latter
+ 	// case. Track primary-only answers separately for collision detection.
+-	if e.transportIndependent {
++	if e.filterAddresses {
+ 		for ip := range records {
+ 			if !ip.IsPrivate() && ip.IsGlobalUnicast() {
+ 				route, fallback := e.table.DecideRoute("", ip, "tcp", 443)
+ 				if route.Action == policy.Direct {
+ 					continue
+ 				}
+-				if e.namedExits && fallback && route.Action == policy.Proxy {
+-					if exit != "" {
+-						continue
+-					}
+-					primary = append(primary, primaryAnswer{ip, records[ip]})
++				collision := e.namedExits && fallback && route.Action == policy.Proxy
++				if collision && exit != "" {
++					continue
++				}
++				if collision || e.guardOuter {
++					extra = append(extra, extraAddress{primaryAnswer{ip, records[ip]}, collision})
+ 				}
+ 			}
+ 			delete(records, ip)
+ 		}
+ 	}
+-	return primary
++	return extra
+ }
+ 
+ // Caller holds the engine lock and, if there are addresses, the routes lock.
+ // Zero generation keeps the single-exit case free of per-exit allocations.
+-func (e *Engine) bindAnswersLocked(records map[netip.Addr]uint32, primary []primaryAnswer, exit string, answered, now time.Time) bool {
++func (e *Engine) bindAnswersLocked(records map[netip.Addr]uint32, extra []extraAddress, exit string, answered, now time.Time) bool {
+ 	var generation uint64
+ 	if e.namedExits {
+ 		generation = e.state.Generation
+@@ -324,7 +330,14 @@ func (e *Engine) bindAnswersLocked(records map[netip.Addr]uint32, primary []prim
+ 	if len(records) != 0 && !e.routes.storeExitNotingLocked(records, exit, answered, now, generation) {
+ 		return false
+ 	}
+-	e.routes.rememberPrimaryLocked(primary, answered, now, generation)
++	for _, item := range extra {
++		if e.guardOuter {
++			e.routes.outer.keep(item.addr, answered.Add(addrKeep(item.ttl)), now)
++		}
++		if item.collision {
++			e.routes.rememberPrimaryLocked([]primaryAnswer{item.primaryAnswer}, answered, now, generation)
++		}
++	}
+ 	return true
+ }
+ 
+@@ -339,9 +352,9 @@ func (e *Engine) bindAnswersLocked(records map[netip.Addr]uint32, primary []prim
+ // the address memory keeps.
+ func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswer, epoch uint64, clock func() time.Time) ([]byte, bool, error) {
+ 	records := make(map[netip.Addr]uint32)
+-	var local [4]primaryAnswer
+-	primary := e.keptAddresses(hit.reply, hit.keep, hit.exit, records, local[:0])
+-	if len(records) != 0 || len(primary) > 0 {
++	var local [4]extraAddress
++	extra := e.keptAddresses(hit.reply, hit.keep, hit.exit, records, local[:0])
++	if len(records) != 0 || len(extra) > 0 {
+ 		e.routes.mu.Lock()
+ 		defer e.routes.mu.Unlock()
+ 	}
+@@ -359,7 +372,7 @@ func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswe
+ 	if !now.Before(hit.expires) {
+ 		return nil, false, nil
+ 	}
+-	if !e.bindAnswersLocked(records, primary, hit.exit, hit.stored, now) {
++	if !e.bindAnswersLocked(records, extra, hit.exit, hit.stored, now) {
+ 		// A partial answer would let unnamed flows use the direct fallback.
+ 		return nil, false, ErrRouteLimit
+ 	}
+@@ -370,9 +383,9 @@ func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswe
+ func (e *Engine) settleExit(ctx context.Context, reply []byte, err error, epoch uint64, keep bool, exit string) ([]byte, error) {
+ 	// Process a shared reply once, before any waiter is allowed to use it.
+ 	records := make(map[netip.Addr]uint32)
+-	var local [4]primaryAnswer
+-	primary := e.keptAddresses(reply, err == nil && keep, exit, records, local[:0])
+-	if len(records) != 0 || len(primary) > 0 {
++	var local [4]extraAddress
++	extra := e.keptAddresses(reply, err == nil && keep, exit, records, local[:0])
++	if len(records) != 0 || len(extra) > 0 {
+ 		// Lock routes first so a busy route lookup cannot stall a handover.
+ 		e.routes.mu.Lock()
+ 		defer e.routes.mu.Unlock()
+@@ -387,7 +400,7 @@ func (e *Engine) settleExit(ctx context.Context, reply []byte, err error, epoch
+ 	}
+ 	// The same time for the store and the shared-address marks it may leave.
+ 	now := time.Now()
+-	if !e.bindAnswersLocked(records, primary, exit, now, now) {
++	if !e.bindAnswersLocked(records, extra, exit, now, now) {
+ 		// A partial answer would let unnamed flows use the direct fallback.
+ 		return nil, ErrRouteLimit
+ 	}
+diff --git a/core/mini-box/engine.go b/core/mini-box/engine.go
+index 2f1ce071d222f8d193ac59f23b27bcab851a2134..d894c681298868855a3e5d4ff6e0cb726a24bfd1 100644
+--- a/core/mini-box/engine.go
++++ b/core/mini-box/engine.go
+@@ -119,11 +119,12 @@ type Engine struct {
+ 	routes                *addrRoutes
+ 	sites                 *directdns.Sites // on no list, and domestic
+ 	trackDNS              bool
++	guardOuter            bool // a listed name can route an ECH flow directly
+ 	namedExits            bool
+ 	observe               func(Decision)
+ 	blockQUIC             bool
+ 	requeryDomestic       bool
+-	transportIndependent  bool // No transport or port constraints on destination rules.
++	filterAddresses       bool // IP guards can be chosen without knowing the next flow's protocol or port.
+ 
+ 	// DNS work (dns_cache.go): answers kept for repeated queries, and what was asked and opened.
+ 	answers                            dnsAnswerCache
+@@ -193,13 +194,16 @@ func Open(c Config, out Outbounds) (*Engine, error) {
+ 	}
+ 	out.Extra = selected
+ 	// DNS cannot predict the transport and port of future application traffic.
+-	transportIndependent := true
++	transportIndependent, guardOuter := true, false
+ 	for _, r := range c.Rules {
+ 		if r.Network != "" || len(r.Ports) != 0 {
+ 			transportIndependent = false
+-			break
++		}
++		if r.Action == policy.Direct && len(r.Domains)+len(r.Suffixes) != 0 {
++			guardOuter = true
+ 		}
+ 	}
++	trackIP := mayDirectIP(c) || len(exits) > 0
+ 	if c.Addresses == nil {
+ 		c.Addresses = new(Addresses)
+ 	}
+@@ -207,8 +211,9 @@ func Open(c Config, out Outbounds) (*Engine, error) {
+ 		proxyDNSTLS: c.ProxyDNSTLS, ipv4Only: c.IPv4Only, roots: c.Roots,
+ 		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, networkDNS: c.NetworkDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
+ 		dnsEpoch: 1, dnsIdle: dnsShareIdle,
+-		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC, trackDNS: mayDirectIP(c) || len(exits) > 0, namedExits: len(exits) > 0,
+-		transportIndependent: transportIndependent, homeDomains: homeDomains, homeCandidates: slices.Clone(c.HomeCandidates),
++		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC,
++		trackDNS: guardOuter || trackIP, guardOuter: guardOuter, namedExits: len(exits) > 0,
++		filterAddresses: transportIndependent || !trackIP, homeDomains: homeDomains, homeCandidates: slices.Clone(c.HomeCandidates),
+ 		requeryDomestic: transportIndependent && c.RequeryDomesticAnswers && c.DirectDNS.IsValid() && c.ProxyDNS.IsValid(), homeSubnet: c.HomeSubnet}, nil
+ }
+ 
+diff --git a/core/mini-box/route.go b/core/mini-box/route.go
+index 3a4de614d506c5fb75bb2d21c3c7d74f9f7ae5bd..be0c7fe536ad52882d9aaad90a46a496ea779c15 100644
+--- a/core/mini-box/route.go
++++ b/core/mini-box/route.go
+@@ -90,7 +90,7 @@ func (e *Engine) namedRoute(host string, ip netip.Addr, network string, port uin
+ 		}
+ 	}
+ 	route, _ := e.table.DecideRoute(host, ip, network, port)
+-	if outer && route.Action == policy.Direct && e.routes.proxied(ip, time.Now()) {
++	if outer && route.Action == policy.Direct && e.routes.outerProxied(ip, time.Now()) {
+ 		return policy.Route{}, false
+ 	}
+ 	return route, true
+@@ -150,7 +150,8 @@ func (e *Engine) dialFlow(ctx context.Context, network string, dst netip.AddrPor
+ 	return e.connectRoute(ctx, network, d.Addr.String(), policy.Route{Action: d.Action, Outbound: d.Outbound}, state.Generation)
+ }
+ 
+-// Global proxy mode with just one exit does not need address tracking.
++// A proxy-only IP policy needs no mandatory address guards. Direct name
++// exceptions can still require the separate ECH history.
+ func mayDirectIP(c Config) bool {
+ 	if c.Default == policy.Direct {
+ 		return true
+@@ -193,6 +194,7 @@ const (
+ type addrRoutes struct {
+ 	mu    sync.Mutex
+ 	until map[netip.Addr]time.Time
++	outer outerHistory
+ 	// On a collision, keep the live exits in resolution order, newest last.
+ 	// Each address has at most one lease per configured exit (including the
+ 	// primary). Single-exit plans use only until. See bindLocked.
+diff --git a/core/mini-box/route_outer.go b/core/mini-box/route_outer.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..d0e403599b4866d4fd3daf50ac63b28247e0d4b8
+--- /dev/null
++++ b/core/mini-box/route_outer.go
+@@ -0,0 +1,113 @@
++package minibox
++
++import (
++	"hash/maphash"
++	"net/netip"
++	"time"
++)
++
++// An IP already routed to a proxy needs no address-only guard, but a
++// direct outer name must not override the engine's evidence. Keep that
++// evidence separate so it cannot crowd out mandatory DNS routes.
++const maxOuterAddrs = 2048
++
++type outerHistory struct {
++	until  map[netip.Addr]int64
++	spill  *outerSpill
++	latest int64
++}
++
++// Under pressure keep overflow lifetimes in three buckets.
++// All three must match. Both tables use wall time, including time spent asleep.
++// A collision only makes a possibly hidden name follow its IP policy.
++// No address sweep, wakeup or extra DNS lookup, even at capacity.
++const spillBits = 12
++
++type outerSpill struct {
++	seed  maphash.Seed
++	until [3][1 << spillBits]int64
++}
++
++func (s *outerSpill) slots(ip netip.Addr) [3]*int64 {
++	hash := maphash.Comparable(s.seed, ip)
++	var slots [3]*int64
++	for i := range slots {
++		slots[i] = &s.until[i][hash&((1<<spillBits)-1)]
++		hash >>= spillBits
++	}
++	return slots
++}
++
++// Drop the whole table after a sufficiently long idle period on the
++// next use, without scheduling a cleanup at the end of that period.
++func (h *outerHistory) expire(now int64) {
++	if h.until != nil && now >= h.latest {
++		*h = outerHistory{}
++	}
++}
++
++// Caller holds addrRoutes.mu. Cache hits reuse the original expiry.
++func (h *outerHistory) keep(ip netip.Addr, end, now time.Time) {
++	expiry, at := end.UnixNano(), now.UnixNano()
++	if at >= expiry {
++		return
++	}
++	h.expire(at)
++	h.latest = max(h.latest, expiry)
++	if old, ok := h.until[ip]; ok {
++		h.until[ip] = max(old, expiry)
++		return
++	}
++	if len(h.until) >= maxOuterAddrs {
++		// Try one slot. Never displace a live entry or grow the map
++		// when a burst of unrelated answers fills it.
++		for victim, prior := range h.until {
++			if at >= prior {
++				delete(h.until, victim)
++			}
++			break
++		}
++	}
++	if len(h.until) < maxOuterAddrs {
++		if h.until == nil {
++			h.until = make(map[netip.Addr]int64)
++		}
++		h.until[ip] = expiry
++		return
++	}
++	if h.spill == nil {
++		h.spill = &outerSpill{seed: maphash.MakeSeed()}
++	}
++	for _, slot := range h.spill.slots(ip) {
++		*slot = max(*slot, expiry)
++	}
++}
++
++func (r *addrRoutes) outerProxied(ip netip.Addr, now time.Time) bool {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if _, kept := r.liveExitLocked(ip, now); kept {
++		return true
++	}
++	if ip.IsPrivate() || !ip.IsGlobalUnicast() {
++		return false
++	}
++	h := &r.outer
++	at := now.UnixNano()
++	h.expire(at)
++	if end, ok := h.until[ip]; ok {
++		if at < end {
++			return true
++		}
++		delete(h.until, ip)
++	}
++	if h.spill == nil {
++		return false
++	}
++	for _, slot := range h.spill.slots(ip) {
++		if at >= *slot {
++			return false
++		}
++	}
++	return true
++}
+diff --git a/core/mini-box/route_outer_proxy_test.go b/core/mini-box/route_outer_proxy_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..491e46045ef7a1e35cd535f8c500b8dbadef02b3
+--- /dev/null
++++ b/core/mini-box/route_outer_proxy_test.go
+@@ -0,0 +1,55 @@
++package minibox_test
++
++import (
++	"context"
++	"net/netip"
++	"testing"
++
++	box "linkflow.local/mini-box"
++	"linkflow.local/mini-box/policy"
++)
++
++// A name explicitly listed for direct use should not take an ECH flow
++// direct when the engine has returned the same address for a proxied
++// service, even when the address itself already defaults to proxy.
++func TestOuterNameOnProxyAddress(t *testing.T) {
++	ctx := context.Background()
++	const front = "static.bilibili.com"
++	dst := netip.MustParseAddrPort("192.0.2.80:443")
++	for _, mode := range []string{"smart", "exception"} {
++		t.Run(mode, func(t *testing.T) {
++			w := &routeWire{}
++			rules := smartRules()
++			if mode == "exception" {
++				rules = []policy.Rule{{Action: policy.Direct, Domains: []string{front}}}
++			}
++			e := portableEngine(t, box.Config{Default: policy.Proxy, Rules: rules, DirectDNS: routeDirectDNS, ProxyDNS: routeProxyDNS},
++				box.Outbounds{Direct: w.outbound("direct"), Proxy: w.outbound("proxy")})
++			check := func(network string, outer bool, want string) {
++				t.Helper()
++				dial := e.DialFlow
++				if outer {
++					dial = e.DialOuter
++				}
++				start := len(w.snapshot())
++				conn, err := dial(ctx, network, dst, front)
++				if err != nil {
++					t.Fatal(err)
++				}
++				conn.Close()
++				dials := w.snapshot()[start:]
++				if len(dials) != 1 || dials[0].outbound != want {
++					t.Errorf("%s outer=%t got %+v; want %s", network, outer, dials, want)
++				}
++			}
++			check("tcp", true, "direct")
++			if _, err := e.ExchangeDNS(ctx, dnsQuery("rr1.googlevideo.com", 1)); err != nil {
++				t.Fatal(err)
++			}
++			for _, n := range []string{"tcp", "udp"} {
++				check(n, true, "proxy")
++				check(n, false, "direct")
++			}
++		})
++	}
++}
+diff --git a/core/mini-box/route_outer_history_test.go b/core/mini-box/route_outer_history_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..59833facdf9a22570c93c51e6dab638e07e42cde
+--- /dev/null
++++ b/core/mini-box/route_outer_history_test.go
+@@ -0,0 +1,186 @@
++package minibox
++
++import (
++	"context"
++	"errors"
++	"net"
++	"net/netip"
++	"sync"
++	"testing"
++	"time"
++
++	"linkflow.local/mini-box/policy"
++)
++
++const outerFront = "front.example"
++
++func outerConfig() Config {
++	return Config{Default: policy.Proxy, Rules: []policy.Rule{{Action: policy.Direct, Domains: []string{outerFront}}}}
++}
++
++func TestOuterGuardLifecycle(t *testing.T) {
++	ctx := context.Background()
++	cfg := outerConfig()
++	cfg.Addresses = new(Addresses)
++	dst := netip.MustParseAddrPort("192.0.2.80:443")
++	e, d := guardedEngine(t, cfg, routeRecord(1, 60, dst.Addr().AsSlice()))
++	for range 2 {
++		if _, err := e.ExchangeDNS(ctx, testQuery()); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if d.resolver.Load() != 1 || e.DNSCounters().Cached != 1 {
++		t.Fatal("duplicate lookup")
++	}
++	e.ResetDNS()
++	if err := e.UpdateNetwork("next", true); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := e.DialOuter(ctx, "tcp", dst, outerFront); !errors.Is(err, ErrOutbound) || d.proxy.Load() != 1 || d.direct.Load() != 0 {
++		t.Fatal("protection lost on handover")
++	}
++	if err := e.Close(); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := e.DialOuter(ctx, "tcp", dst, outerFront); !errors.Is(err, ErrClosed) {
++		t.Fatal("closed engine dialed")
++	}
++	if _, err := e.ExchangeDNS(ctx, testQuery()); !errors.Is(err, ErrClosed) {
++		t.Fatal("closed engine resolved")
++	}
++	for _, inherited := range []bool{true, false} {
++		if !inherited {
++			cfg.Addresses = nil
++		}
++		next, dials := guardedEngine(t, cfg)
++		_, _ = next.DialOuter(ctx, "udp", dst, outerFront)
++		if (dials.proxy.Load() == 1) != inherited || dials.direct.Load()+dials.proxy.Load() != 1 {
++			t.Fatalf("address ownership: inherited=%v", inherited)
++		}
++	}
++}
++
++func TestOuterGuardExpiry(t *testing.T) {
++	now := time.Unix(1800000000, 0)
++	ip := netip.MustParseAddr("2001:db8::1")
++	cfg := outerConfig()
++	cfg.Rules[0].Ports = []uint16{443}
++	e := newTest(t, cfg, Outbounds{})
++	hit := cachedAnswer{reply: routeReply(0, routeRecord(28, 60, ip.AsSlice())), stored: now, expires: now.Add(time.Minute), keep: true}
++	for _, age := range []time.Duration{0, 45 * time.Second} {
++		if _, live, err := e.settleCached(context.Background(), testQuery(), hit, 1, func() time.Time { return now.Add(age) }); err != nil || !live {
++			t.Fatal(err)
++		}
++	}
++	end := now.Add(minProxiedTTL)
++	if len(e.routes.until) != 0 || !e.routes.outerProxied(ip, end.Add(-1)) || e.routes.outerProxied(ip, end) {
++		t.Fatal("wrong table or cache hit extended expiry")
++	}
++	e.ResetDNS()
++	if _, _, err := e.settleCached(context.Background(), testQuery(), hit, 1, func() time.Time { return now }); !errors.Is(err, ErrChanged) || len(e.routes.outer.until) != 0 {
++		t.Fatal("stale cache repopulated the history")
++	}
++}
++
++func TestOuterGuardBound(t *testing.T) {
++	var r addrRoutes
++	now := time.Unix(1800000000, 0)
++	end := now.Add(time.Hour)
++	addr := func(i int) netip.Addr { return netip.AddrFrom4([4]byte{198, 18, byte(i >> 8), byte(i)}) }
++	for i := range 2 * maxOuterAddrs {
++		r.outer.keep(addr(i), end, now)
++		if i < maxOuterAddrs && r.outer.spill != nil {
++			t.Fatal("allocated spill before pressure")
++		}
++	}
++	if len(r.outer.until) != maxOuterAddrs || r.outer.spill == nil || len(r.until) != 0 {
++		t.Fatal("history bound or mandatory guard changed")
++	}
++	for i := range 2 * maxOuterAddrs {
++		if !r.outerProxied(addr(i), end.Add(-1)) {
++			t.Fatal("displaced lifetime lost")
++		}
++	}
++	for i := range 2 * maxOuterAddrs {
++		if r.outerProxied(addr(i), end) {
++			t.Fatal("expired address retained")
++		}
++	}
++	if r.outer.spill != nil || len(r.outer.until) != 0 {
++		t.Fatal("expired history not released")
++	}
++}
++
++func TestOuterGuardDoesNotAllocateForGlobalOrLocal(t *testing.T) {
++	for _, tc := range []struct {
++		cfg  Config
++		addr [4]byte
++	}{
++		{Config{Default: policy.Proxy}, [4]byte{192, 0, 2, 1}},
++		{outerConfig(), [4]byte{10, 0, 0, 1}},
++	} {
++		e, _ := guardedEngine(t, tc.cfg, routeRecord(1, 60, tc.addr[:]))
++		if _, err := e.ExchangeDNS(context.Background(), testQuery()); err != nil {
++			t.Fatal(err)
++		}
++		if e.routes.outer.until != nil || e.routes.outer.spill != nil {
++			t.Fatal("needless address history")
++		}
++	}
++}
++
++func TestOuterGuardConcurrent(t *testing.T) {
++	e := newTest(t, outerConfig(), Outbounds{})
++	ip := netip.MustParseAddr("192.0.2.80")
++	reply := routeReply(0, routeRecord(1, 60, ip.AsSlice()))
++	bind := func() {
++		if _, err := e.settleExit(context.Background(), reply, nil, 1, true, ""); err != nil {
++			t.Error(err)
++		}
++	}
++	bind()
++	var wg sync.WaitGroup
++	for range 64 {
++		wg.Add(2)
++		go func() { defer wg.Done(); bind() }()
++		go func() {
++			defer wg.Done()
++			if _, ok := e.namedRoute(outerFront, ip, "tcp", 443, true); ok {
++				t.Error("guard lost")
++			}
++		}()
++	}
++	wg.Wait()
++}
++
++// An ECH hint does not displace a named exit, an explicit IP disposition
++// or a block. A clear direct name remains subject to ordered name rules.
++func TestOuterGuardIPPrecedence(t *testing.T) {
++	ctx := context.Background()
++	dst := netip.MustParseAddrPort("192.0.2.80:443")
++	for _, tc := range []struct {
++		expected policy.Action
++		explicit policy.Action
++		exit     string
++	}{{policy.Proxy, "", "backup"}, {policy.Block, policy.Block, ""}, {policy.Proxy, policy.Proxy, ""}} {
++		cfg := outerConfig()
++		var decision Decision
++		cfg.Observe = func(d Decision) { decision = d }
++		cfg.Rules = append(cfg.Rules, policy.Rule{Domains: []string{"a.test"}, Action: policy.Proxy, Outbound: "backup"})
++		if tc.explicit != "" {
++			cfg.Rules = append(cfg.Rules, policy.Rule{Action: tc.explicit, CIDRs: []string{"192.0.2.0/24"}})
++		}
++		e := newTest(t, cfg, Outbounds{Extra: map[string]DialFunc{"backup": func(context.Context, string, string) (net.Conn, error) { return nil, ErrOutbound }}})
++		if _, err := e.settleExit(ctx, routeReply(0, routeRecord(1, 60, dst.Addr().AsSlice())), nil, 1, true, "backup"); err != nil {
++			t.Fatal(err)
++		}
++		_, _ = e.DialOuter(ctx, "tcp", dst, outerFront)
++		if decision.Action != tc.expected || decision.Outbound != tc.exit {
++			t.Errorf("explicit=%s, got %+v", tc.explicit, decision)
++		}
++		_, _ = e.DialFlow(ctx, "tcp", dst, outerFront)
++		if decision.Action != policy.Direct {
++			t.Error("clear name lost priority")
++		}
++	}
++}
+diff --git a/core/mini-box/route_outer_bench_test.go b/core/mini-box/route_outer_bench_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..da72fb8c1a8ef2f879cd2dadd05d9ddb2528eca3
+--- /dev/null
++++ b/core/mini-box/route_outer_bench_test.go
+@@ -0,0 +1,62 @@
++package minibox
++
++import (
++	"context"
++	"net/netip"
++	"testing"
++
++	"linkflow.local/mini-box/policy"
++)
++
++// Identical inputs before and after the fix. No DNS or network calls.
++func BenchmarkOuterGuard(b *testing.B) {
++	for _, mode := range []string{"global", "exception", "smart", "pressure", "ech", "plain"} {
++		b.Run(mode, func(b *testing.B) {
++			cfg := Config{Default: policy.Proxy}
++			if mode != "global" {
++				cfg.Rules = []policy.Rule{{Action: policy.Direct, Suffixes: []string{"example"}}}
++			}
++			if mode != "exception" && mode != "global" {
++				cfg.Rules = append(cfg.Rules, policy.Rule{Action: policy.Direct, CIDRs: []string{"203.0.113.0/24"}})
++			}
++			e, err := Open(cfg, Outbounds{})
++			if err != nil {
++				b.Fatal(err)
++			}
++			defer e.Close()
++			ip := netip.MustParseAddr("192.0.2.80")
++			answer := routeReply(0, routeRecord(1, 600, ip.AsSlice()))
++			bind := func() {
++				if _, err := e.settleExit(context.Background(), answer, nil, 1, e.trackDNS, ""); err != nil {
++					b.Fatal(err)
++				}
++			}
++			bind()
++			if mode == "pressure" {
++				for i := range 4096 {
++					answer[len(answer)-2] = byte(i >> 8)
++					answer[len(answer)-1] = byte(i)
++					bind()
++				}
++			}
++			b.ReportAllocs()
++			b.ResetTimer()
++			switch mode {
++			case "plain", "ech":
++				for range b.N {
++					e.namedRoute("front.example", ip, "tcp", 443, mode == "ech")
++				}
++			case "pressure":
++				for i := range b.N {
++					answer[len(answer)-2] = byte(i >> 8)
++					answer[len(answer)-1] = byte(i)
++					bind()
++				}
++			default:
++				for range b.N {
++					bind()
++				}
++			}
++		})
++	}
++}

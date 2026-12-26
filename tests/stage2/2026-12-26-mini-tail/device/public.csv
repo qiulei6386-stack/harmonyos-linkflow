@@ -1,0 +1,4 @@
+t,service,host,body,nonce,usable,seconds,rx,tx,sameSession,verified
+37,bodycheck,True,True,False,True,5.27,18001118,574571,True,True
+47,google,True,True,False,True,4.96,5265323,313731,True,True
+57,baidu,True,True,False,True,5.38,40048,20795,True,True

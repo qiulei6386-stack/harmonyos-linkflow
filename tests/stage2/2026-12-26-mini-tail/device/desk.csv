@@ -1,0 +1,9 @@
+t,screen,live,sameProcess,sameSession,scope,vpn,tun,rssKB,vpnCpuSec,RssAnon,VmSwap,Threads,ageSec,effectivePowerMode,openFdCount,coreResetCount,networkSwitches,runs,failures,bytes,lastCode
+59,AWAKE,True,True,True,True,True,True,99576,4,22092,119160,30,1.28,power_save,101,0,0,,,,
+105,AWAKE,True,True,True,True,True,True,112436,5,33800,107840,38,31.39,power_save,97,0,0,,,,
+150,AWAKE,True,True,True,True,True,True,111892,5,33256,107792,33,76.4,power_save,97,0,0,,,,
+195,AWAKE,True,True,True,True,True,True,111928,5,33292,107792,34,121.33,power_save,97,0,0,,,,
+240,AWAKE,True,True,True,True,True,True,111100,5,32184,107764,33,166.43,power_save,97,0,0,,,,
+285,AWAKE,True,True,True,True,True,True,110876,5,32240,107764,34,211.52,power_save,97,0,0,,,,
+330,AWAKE,True,True,True,True,True,True,110948,5,32312,107760,34,256.44,power_save,97,0,0,,,,
+375,AWAKE,True,True,True,True,True,True,109232,5,30568,107712,34,301.33,power_save,97,0,0,,,,

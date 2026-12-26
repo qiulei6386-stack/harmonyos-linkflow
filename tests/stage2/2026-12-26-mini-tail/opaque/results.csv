@@ -1,0 +1,10 @@
+suite,scenario,pass,fail,skip,only_shared_dns_at_failure
+before-race,legacy-transport-opaque,100,0,0,0
+before-race,named-domestic,99,1,0,1
+before-race,named-service,98,2,0,2
+before-race,named-transport-opaque,98,2,0,2
+fixed-race,legacy-transport-opaque,500,0,0,0
+fixed-race,named-domestic,500,0,0,0
+fixed-race,named-service,500,0,0,0
+fixed-race,named-transport-opaque,500,0,0,0
+package-race,all_leaves,141,0,0,0

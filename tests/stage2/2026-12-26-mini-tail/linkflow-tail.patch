@@ -1,0 +1,1225 @@
+diff --git a/core/linkflow-singbox/pkg/engine/tcp_line.go b/core/linkflow-singbox/pkg/engine/tcp_line.go
+index 575342baa2a04ce5657bd54474a493a582ef56aa..a64c9300a52488fc9062887922bf72c69fa8b6f5 100644
+--- a/core/linkflow-singbox/pkg/engine/tcp_line.go
++++ b/core/linkflow-singbox/pkg/engine/tcp_line.go
+@@ -220,14 +220,22 @@ func (l *tcpLine) received() {
+ 	if !l.waiting.Load() || l.looked.Swap(true) {
+ 		return
+ 	}
++	l.checkAck(readTCPLine)
++}
++
++func (l *tcpLine) checkAck(read func(syscall.RawConn) (tcpLineState, bool)) {
+ 	l.mu.Lock()
+ 	defer l.mu.Unlock()
+ 	if !l.waiting.Load() {
+ 		return
+ 	}
+-	if state, ok := readTCPLine(l.socket); ok && !state.unacked {
+-		l.waiting.Store(false)
++	// Make a writer arriving after the ACK snapshot take the lock. Otherwise
++	// sent could see the previous watch and return just before we stop it.
++	l.waiting.Store(false)
++	if state, ok := read(l.socket); ok && !state.unacked {
+ 		l.timer.Stop()
++	} else {
++		l.waiting.Store(true) // retain the original timer and its evidence
+ 	}
+ }
+ 
+diff --git a/core/linkflow-singbox/pkg/engine/tcp_line_watch_test.go b/core/linkflow-singbox/pkg/engine/tcp_line_watch_test.go
+index 88799332d443bbf85cfe3670421161e314cca35d..f07279037c19dd544bc9b50be8ab2b22199aa44d 100644
+--- a/core/linkflow-singbox/pkg/engine/tcp_line_watch_test.go
++++ b/core/linkflow-singbox/pkg/engine/tcp_line_watch_test.go
+@@ -4,6 +4,7 @@ package engine
+ 
+ import (
+ 	"sync"
++	"syscall"
+ 	"testing"
+ )
+ 
+@@ -49,3 +50,47 @@ func TestTCPLineCloseRacesWithSend(t *testing.T) {
+ 		}
+ 	}
+ }
++
++// A write finishes after the kernel took its ACK snapshot, but before the
++// receiver acted on that snapshot. The new bytes must keep a running watch.
++func TestTCPLineWriteDuringAckSnapshot(t *testing.T) {
++	l := newWatchForTest()
++	defer l.closed()
++	l.sent()
++	finished := make(chan struct{})
++	l.checkAck(func(syscall.RawConn) (tcpLineState, bool) {
++		// The snapshot already says that the previous write was acknowledged.
++		go func() { l.sent(); close(finished) }()
++		if l.waiting.Load() {
++			// In the old fast path the writer can finish before this lock is
++			// released. Force that interleaving instead of relying on scheduling.
++			<-finished
++		}
++		return tcpLineState{}, true
++	})
++	<-finished
++	if !l.waiting.Load() || l.timer == nil || l.looked.Load() {
++		t.Fatal("an ACK for previous bytes disabled the next write's watch")
++	}
++}
++
++func TestTCPLineAckSnapshotKeepsOutstandingWatch(t *testing.T) {
++	for _, ok := range []bool{false, true} {
++		l := newWatchForTest()
++		l.sent()
++		timer, since := l.timer, l.since
++		l.checkAck(func(syscall.RawConn) (tcpLineState, bool) { return tcpLineState{unacked: ok}, ok })
++		if !l.waiting.Load() || l.timer != timer || l.since != since {
++			t.Error("unknown or outstanding ACK replaced the watch")
++		}
++		l.checkAck(func(syscall.RawConn) (tcpLineState, bool) { return tcpLineState{}, true })
++		if l.waiting.Load() {
++			t.Error("confirmed ACK left the watch running")
++		}
++		l.closed()
++		l.sent()
++		if l.waiting.Load() || l.timer != nil {
++			t.Error("late write rearmed a closed connection")
++		}
++	}
++}
+diff --git a/core/linkflow-singbox/pkg/minitun/smart_path_test.go b/core/linkflow-singbox/pkg/minitun/smart_path_test.go
+index 3186295d4fe46651140febb80d2bf61cae751099..df3ed1046e004f92cdbf1eb74d8d4c43297c5e26 100644
+--- a/core/linkflow-singbox/pkg/minitun/smart_path_test.go
++++ b/core/linkflow-singbox/pkg/minitun/smart_path_test.go
+@@ -48,11 +48,14 @@ func TestSmartRoutePacketPath(t *testing.T) {
+ 						go func() {
+ 							defer b.Close()
+ 							data := make([]byte, len(q)+2)
+-							if _, err := io.ReadFull(b, data); err != nil || !bytes.Equal(data[2:], q) {
++							// A shared resolver stream assigns its own transaction ID.
++							// Check the length and every other byte, then echo that ID.
++							// The packet returned to the client must still match resp.
++							if _, err := io.ReadFull(b, data); err != nil || int(binary.BigEndian.Uint16(data)) != len(q) || !bytes.Equal(data[4:], q[2:]) {
+ 								return
+ 							}
+ 							binary.BigEndian.PutUint16(data, uint16(len(resp)))
+-							_, _ = b.Write(append(data[:2], resp...))
++							_, _ = b.Write(append(data[:4], resp[2:]...))
+ 						}()
+ 					} else {
+ 						dials <- opened{exit, n, dst, b}
+@@ -120,6 +123,12 @@ func TestSmartRoutePacketPath(t *testing.T) {
+ 			if err := s.Close(); err != nil {
+ 				t.Fatal(err)
+ 			}
++			// The stack owns the client flow. The engine owns the shared DNS
++			// socket and can still be closing it asynchronously after EOF.
++			if st := e.Stats(); st.Opened != 2 || st.Active != st.SharedDNS || st.Pending != 0 || len(dials) != 0 {
++				t.Fatalf("expected one resolver and one released client flow %+v", st)
++			}
++			e.ResetDNS()
+ 			if st := e.Stats(); st.Active != 0 || st.Pending != 0 || len(dials) != 0 {
+ 				t.Fatalf("unreleased or duplicate flow %+v", st)
+ 			}
+diff --git a/core/mini-box/dns.go b/core/mini-box/dns.go
+index de1b8fb41c63e3c83d08e7957d9d75a8e2d60392..c991846f9c0863b48acfb55e5fc917039ecc10af 100644
+--- a/core/mini-box/dns.go
++++ b/core/mini-box/dns.go
+@@ -281,9 +281,14 @@ type primaryAnswer struct {
+ 	ttl  uint32
+ }
+ 
+-// Keep mandatory guards separate from addresses which would already use the
+-// primary proxy. Both paths use the original answer's lifetime.
+-func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map[netip.Addr]uint32, primary []primaryAnswer) []primaryAnswer {
++// An address with a safe IP route may still need an ECH check. Only
++// fallback addresses also participate in primary/secondary collisions.
++type extraAddress struct {
++	primaryAnswer
++	collision bool
++}
++
++func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map[netip.Addr]uint32, extra []extraAddress) []extraAddress {
+ 	if !keep {
+ 		return nil
+ 	}
+@@ -294,29 +299,30 @@ func (e *Engine) keptAddresses(reply []byte, keep bool, exit string, records map
+ 	// A public address can otherwise fall through to either direct or
+ 	// the primary proxy. Only a secondary needs a slot in the latter
+ 	// case. Track primary-only answers separately for collision detection.
+-	if e.transportIndependent {
++	if e.filterAddresses {
+ 		for ip := range records {
+ 			if !ip.IsPrivate() && ip.IsGlobalUnicast() {
+ 				route, fallback := e.table.DecideRoute("", ip, "tcp", 443)
+ 				if route.Action == policy.Direct {
+ 					continue
+ 				}
+-				if e.namedExits && fallback && route.Action == policy.Proxy {
+-					if exit != "" {
+-						continue
+-					}
+-					primary = append(primary, primaryAnswer{ip, records[ip]})
++				collision := e.namedExits && fallback && route.Action == policy.Proxy
++				if collision && exit != "" {
++					continue
++				}
++				if collision || e.guardOuter {
++					extra = append(extra, extraAddress{primaryAnswer{ip, records[ip]}, collision})
+ 				}
+ 			}
+ 			delete(records, ip)
+ 		}
+ 	}
+-	return primary
++	return extra
+ }
+ 
+ // Caller holds the engine lock and, if there are addresses, the routes lock.
+ // Zero generation keeps the single-exit case free of per-exit allocations.
+-func (e *Engine) bindAnswersLocked(records map[netip.Addr]uint32, primary []primaryAnswer, exit string, answered, now time.Time) bool {
++func (e *Engine) bindAnswersLocked(records map[netip.Addr]uint32, extra []extraAddress, exit string, answered, now time.Time) bool {
+ 	var generation uint64
+ 	if e.namedExits {
+ 		generation = e.state.Generation
+@@ -324,7 +330,14 @@ func (e *Engine) bindAnswersLocked(records map[netip.Addr]uint32, primary []prim
+ 	if len(records) != 0 && !e.routes.storeExitNotingLocked(records, exit, answered, now, generation) {
+ 		return false
+ 	}
+-	e.routes.rememberPrimaryLocked(primary, answered, now, generation)
++	for _, item := range extra {
++		if e.guardOuter {
++			e.routes.outer.keep(item.addr, answered.Add(addrKeep(item.ttl)), now)
++		}
++		if item.collision {
++			e.routes.rememberPrimaryLocked([]primaryAnswer{item.primaryAnswer}, answered, now, generation)
++		}
++	}
+ 	return true
+ }
+ 
+@@ -339,9 +352,9 @@ func (e *Engine) bindAnswersLocked(records map[netip.Addr]uint32, primary []prim
+ // the address memory keeps.
+ func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswer, epoch uint64, clock func() time.Time) ([]byte, bool, error) {
+ 	records := make(map[netip.Addr]uint32)
+-	var local [4]primaryAnswer
+-	primary := e.keptAddresses(hit.reply, hit.keep, hit.exit, records, local[:0])
+-	if len(records) != 0 || len(primary) > 0 {
++	var local [4]extraAddress
++	extra := e.keptAddresses(hit.reply, hit.keep, hit.exit, records, local[:0])
++	if len(records) != 0 || len(extra) > 0 {
+ 		e.routes.mu.Lock()
+ 		defer e.routes.mu.Unlock()
+ 	}
+@@ -359,7 +372,7 @@ func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswe
+ 	if !now.Before(hit.expires) {
+ 		return nil, false, nil
+ 	}
+-	if !e.bindAnswersLocked(records, primary, hit.exit, hit.stored, now) {
++	if !e.bindAnswersLocked(records, extra, hit.exit, hit.stored, now) {
+ 		// A partial answer would let unnamed flows use the direct fallback.
+ 		return nil, false, ErrRouteLimit
+ 	}
+@@ -370,9 +383,9 @@ func (e *Engine) settleCached(ctx context.Context, query []byte, hit cachedAnswe
+ func (e *Engine) settleExit(ctx context.Context, reply []byte, err error, epoch uint64, keep bool, exit string) ([]byte, error) {
+ 	// Process a shared reply once, before any waiter is allowed to use it.
+ 	records := make(map[netip.Addr]uint32)
+-	var local [4]primaryAnswer
+-	primary := e.keptAddresses(reply, err == nil && keep, exit, records, local[:0])
+-	if len(records) != 0 || len(primary) > 0 {
++	var local [4]extraAddress
++	extra := e.keptAddresses(reply, err == nil && keep, exit, records, local[:0])
++	if len(records) != 0 || len(extra) > 0 {
+ 		// Lock routes first so a busy route lookup cannot stall a handover.
+ 		e.routes.mu.Lock()
+ 		defer e.routes.mu.Unlock()
+@@ -387,7 +400,7 @@ func (e *Engine) settleExit(ctx context.Context, reply []byte, err error, epoch
+ 	}
+ 	// The same time for the store and the shared-address marks it may leave.
+ 	now := time.Now()
+-	if !e.bindAnswersLocked(records, primary, exit, now, now) {
++	if !e.bindAnswersLocked(records, extra, exit, now, now) {
+ 		// A partial answer would let unnamed flows use the direct fallback.
+ 		return nil, ErrRouteLimit
+ 	}
+diff --git a/core/mini-box/dns_cache_test.go b/core/mini-box/dns_cache_test.go
+index 935bf3c15513b6ab34f930dfebef571eb37e7817..ffa58c63dec02aa29924ac998baa853f659207b4 100644
+--- a/core/mini-box/dns_cache_test.go
++++ b/core/mini-box/dns_cache_test.go
+@@ -9,7 +9,7 @@ import (
+ 	"net/netip"
+ 	"strings"
+ 	"sync"
+-	"sync/atomic"
++
+ 	"testing"
+ 	"time"
+ 
+@@ -165,12 +165,12 @@ func TestDNSAnswerCacheIsolationAndBounds(t *testing.T) {
+ 
+ // dcResolver serves DNS over TCP on in-memory pipes for a fake exit and counts the connections it got.
+ type dcResolver struct {
+-	mu        sync.Mutex
+-	conns     map[string]int
+-	rcode     byte
+-	answered  atomic.Int32
+-	hold      chan struct{}
+-	answerFor func(name string) netip.Addr
++	mu                sync.Mutex
++	conns             map[string]int
++	rcode             byte
++	received, replied chan struct{}
++	hold              chan struct{}
++	answerFor         func(name string) netip.Addr
+ }
+ 
+ func (r *dcResolver) dial(exit string) DialFunc {
+@@ -189,6 +189,11 @@ func (r *dcResolver) dial(exit string) DialFunc {
+ 			if _, err := io.ReadFull(server, q); err != nil {
+ 				return
+ 			}
++			// A successful dial alone is not proof the resolver got the query.
++			select {
++			case r.received <- struct{}{}:
++			default:
++			}
+ 			if r.hold != nil {
+ 				<-r.hold
+ 			}
+@@ -199,13 +204,38 @@ func (r *dcResolver) dial(exit string) DialFunc {
+ 				ip := r.answerFor("").As4()
+ 				reply = dcReply(q, 0, false, dcRecord(1, 300, ip[:]))
+ 			}
+-			r.answered.Add(1)
++
+ 			_, _ = server.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(reply))), reply...))
++			select {
++			case r.replied <- struct{}{}:
++			default:
++			}
+ 		}()
+ 		return client, nil
+ 	}
+ }
+ 
++// holdQuestion pauses the first complete request. Release is safe on early test failure.
++func (r *dcResolver) holdQuestion(t *testing.T) func() {
++	r.received, r.replied = make(chan struct{}, 1), make(chan struct{}, 1)
++	r.hold = make(chan struct{})
++	release := sync.OnceFunc(func() { close(r.hold) })
++	t.Cleanup(release)
++	return release
++}
++
++func (r *dcResolver) waitQuestion(t *testing.T, e *Engine) {
++	t.Helper()
++	select {
++	case <-r.received:
++		if r.count("A") == 0 || e.Stats().Active == 0 {
++			t.Fatal("untracked query at resolver")
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("resolver did not read the entire query")
++	}
++}
++
+ func (r *dcResolver) count(exit string) int {
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
+diff --git a/core/mini-box/dns_power_test.go b/core/mini-box/dns_power_test.go
+index c4df27215a4e4a9991c07db0484c272cbf918425..75286c6a36cdcd22e163216de44ea0e6d022cef1 100644
+--- a/core/mini-box/dns_power_test.go
++++ b/core/mini-box/dns_power_test.go
+@@ -113,20 +113,13 @@ func TestNetworkReturnResolvesOnDemand(t *testing.T) {
+ func TestAQueryInFlightIsReclaimedWithItsNetwork(t *testing.T) {
+ 	r := powerResolver()
+ 	e := dcEngine(t, r)
+-	r.hold = make(chan struct{})
+-	defer close(r.hold) // lets the synthetic resolver's goroutine end with the test
++	r.holdQuestion(t)
+ 	done := make(chan error, 1)
+ 	go func() {
+ 		_, err := e.ExchangeDNS(context.Background(), dcQuery(1, "slow.example.test", 1))
+ 		done <- err
+ 	}()
+-	deadline := time.Now().Add(2 * time.Second)
+-	for r.count("A") == 0 || e.Stats().Active == 0 {
+-		if time.Now().After(deadline) {
+-			t.Fatal("the query never reached the resolver")
+-		}
+-		time.Sleep(time.Millisecond)
+-	}
++	r.waitQuestion(t, e)
+ 	before := e.DNSCounters()
+ 	if err := e.UpdateNetwork("1/WIFI/wlan0", false); err != nil {
+ 		t.Fatal(err)
+diff --git a/core/mini-box/dnswire/stream.go b/core/mini-box/dnswire/stream.go
+index 1cb1de4aa66ce4c3118247738f201fac92819e3b..79aba126a1d894e4230be966d49bfda0921d487d 100644
+--- a/core/mini-box/dnswire/stream.go
++++ b/core/mini-box/dnswire/stream.go
+@@ -84,10 +84,12 @@ func (s *Stream) Exchange(ctx context.Context, query []byte) ([]byte, error) {
+ 	copy(frame[2:], query)
+ 	be.PutUint16(frame[2:], id)
+ 
+-	limit, _ := ctx.Deadline()
++	deadline, _ := ctx.Deadline()
++	limit := deadline
++	var timer *time.Timer
+ 	var silent <-chan time.Time
+ 	if before > 0 {
+-		timer := time.NewTimer(streamPatience)
++		timer = time.NewTimer(streamPatience)
+ 		defer timer.Stop()
+ 		silent = timer.C
+ 		if soon := time.Now().Add(streamPatience); limit.IsZero() || soon.Before(limit) {
+@@ -99,11 +101,34 @@ func (s *Stream) Exchange(ctx context.Context, query []byte) ([]byte, error) {
+ 		select {
+ 		case turn <- struct{}{}:
+ 			turn = nil // written once
++			// Queue admission can win the select even after cancellation.
++			// Until a frame is actually started, abandon only this query.
++			if err := streamBudgetErr(ctx, limit); err != nil {
++				<-s.turn
++				s.forget(id, q)
++				return nil, err
++			}
+ 			err := s.conn.SetWriteDeadline(limit)
++			if canceled := streamBudgetErr(ctx, limit); canceled != nil {
++				<-s.turn
++				s.forget(id, q)
++				return nil, canceled
++			}
+ 			if err == nil {
+ 				_, err = s.conn.Write(frame)
+ 			}
+ 			<-s.turn
++			if timer != nil {
++				// The queue and write still share their original bound. Only
++				// after sending the query can we judge resolver silence. Reuse
++				// the same timer and never extend the caller's total budget.
++				if err != nil || !deadline.IsZero() && time.Until(deadline) <= streamPatience {
++					timer.Stop()
++					silent = nil
++				} else {
++					timer.Reset(streamPatience)
++				}
++			}
+ 			if errors.Is(err, os.ErrDeadlineExceeded) {
+ 				s.end(false)
+ 			} else if err != nil {
+@@ -118,9 +143,18 @@ func (s *Stream) Exchange(ctx context.Context, query []byte) ([]byte, error) {
+ 			be.PutUint16(q.reply, be.Uint16(query))
+ 			return q.reply, nil
+ 		case <-ctx.Done():
+-			s.forget(id)
++			s.forget(id, q)
+ 			return nil, ctx.Err()
+ 		case <-silent:
++			if err := streamBudgetErr(ctx, deadline); err != nil {
++				s.forget(id, q)
++				return nil, err
++			}
++			if turn != nil {
++				// Time waiting for the writer is not resolver silence.
++				s.forget(id, q)
++				return nil, ErrEnded
++			}
+ 			silent = nil
+ 			s.mu.Lock()
+ 			if s.answered == before {
+@@ -131,6 +165,21 @@ func (s *Stream) Exchange(ctx context.Context, query []byte) ([]byte, error) {
+ 	}
+ }
+ 
++// A deadline can pass before its cancellation callback is scheduled.
++// An internal reuse limit instead asks for a retry on another connection.
++func streamBudgetErr(ctx context.Context, limit time.Time) error {
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	if !limit.IsZero() && !time.Now().Before(limit) {
++		if deadline, ok := ctx.Deadline(); ok && !deadline.After(limit) {
++			return context.DeadlineExceeded
++		}
++		return ErrEnded
++	}
++	return nil
++}
++
+ // join registers q under an ID of its own and returns it with the number of answers the stream has read so far.
+ func (s *Stream) join(q *streamQuery, match func([]byte, uint16) (bool, bool)) (uint16, uint64, error) {
+ 	s.mu.Lock()
+@@ -189,10 +238,10 @@ func (s *Stream) RetireUnanswered() {
+ }
+ 
+ // forget drops a query nobody waits for. An answer that comes later matches nothing.
+-func (s *Stream) forget(id uint16) {
++func (s *Stream) forget(id uint16, q *streamQuery) {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+-	if _, ok := s.waiting[id]; ok {
++	if s.waiting[id] == q { // the 16-bit ID may have been issued again
+ 		delete(s.waiting, id)
+ 		s.restLocked()
+ 	}
+diff --git a/core/mini-box/dnswire/stream_cancel_test.go b/core/mini-box/dnswire/stream_cancel_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..aa7cbe173f91c01f03d9f732441af96afea31371
+--- /dev/null
++++ b/core/mini-box/dnswire/stream_cancel_test.go
+@@ -0,0 +1,76 @@
++package dnswire
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"net"
++	"os"
++	"testing"
++	"time"
++)
++
++// Cancel just before the second query is about to write. Simulate an
++// expired socket deadline if the client tries to send that stale query.
++type cancelAtDeadline struct {
++	net.Conn
++	cancel        context.CancelFunc
++	turns, writes int // only the current holder of Stream.turn accesses these
++}
++
++func (c *cancelAtDeadline) SetWriteDeadline(at time.Time) error {
++	c.turns++
++	if c.turns == 2 {
++		c.cancel()
++	}
++	return c.Conn.SetWriteDeadline(at)
++}
++
++func (c *cancelAtDeadline) Write(b []byte) (int, error) {
++	c.writes++
++	if c.turns == 2 {
++		return 0, os.ErrDeadlineExceeded
++	}
++	return c.Conn.Write(b)
++}
++
++func TestStreamCanceledBeforeWriteKeepsSiblings(t *testing.T) {
++	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
++	defer cancel()
++	child, stop := context.WithCancel(ctx)
++	defer stop()
++	near, far := net.Pipe()
++	defer far.Close()
++	far.SetDeadline(time.Now().Add(3 * time.Second))
++	c := &cancelAtDeadline{Conn: near, cancel: stop}
++	s := NewStream(c, time.Minute, nil)
++	defer s.end(false)
++	a := streamAsk(1, "held")
++	first := startAsk(ctx, s, a)
++	q := readFrame(t, far)
++	_, err := s.Exchange(child, streamAsk(2, "stale"))
++	if !errors.Is(err, context.Canceled) || s.Over() || c.writes != 1 {
++		t.Fatalf("cancel affected shared stream: err=%v over=%v writes=%d", err, s.Over(), c.writes)
++	}
++	writeFrame(far, streamReply(q, 1))
++	if got := <-first; got.err != nil || !bytes.Equal(got.reply, streamReply(a, 1)) {
++		t.Fatal("held sibling lost")
++	}
++	b := streamAsk(3, "next")
++	third := startAsk(ctx, s, b)
++	writeFrame(far, streamReply(readFrame(t, far), 3))
++	if got := <-third; got.err != nil || !bytes.Equal(got.reply, streamReply(b, 3)) || c.writes != 2 {
++		t.Fatal("stream unavailable for next query")
++	}
++}
++
++// The reader may release an ID before its canceled caller wakes up. After
++// wraparound, that caller must not remove another query from the table.
++func TestStreamForgetKeepsReusedID(t *testing.T) {
++	old, next := new(streamQuery), new(streamQuery)
++	s := &Stream{waiting: map[uint16]*streamQuery{3: next}}
++	s.forget(3, old)
++	if s.waiting[3] != next {
++		t.Fatal("late cancellation stole a reused ID")
++	}
++}
+diff --git a/core/mini-box/dnswire/stream_end_test.go b/core/mini-box/dnswire/stream_end_test.go
+index d3de2c3acc6d7b5c9727bc510414afb08fa9b151..abe144ee533c6d4dfad881ea2b82a80c3447edba 100644
+--- a/core/mini-box/dnswire/stream_end_test.go
++++ b/core/mini-box/dnswire/stream_end_test.go
+@@ -120,3 +120,109 @@ func TestStreamClosedOnThisSideIsNoRefusal(t *testing.T) {
+ 		}
+ 	})
+ }
++
++// A reused stream may be waiting for a local writer, not for a resolver.
++// A query which was never written must not tear down its siblings.
++func TestStreamQueuedPatienceDoesNotEndSiblings(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		near, far := net.Pipe()
++		defer far.Close()
++		s := NewStream(near, time.Minute, nil)
++		defer s.end(false)
++		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++		defer cancel()
++		// Two fresh requests. The second reply stays pending.
++		warm := startAsk(ctx, s, streamAsk(1, "warm"))
++		q := readFrame(t, far)
++		a := streamAsk(2, "held")
++		held := startAsk(ctx, s, a)
++		qa := readFrame(t, far)
++		writeFrame(far, streamReply(q, 1))
++		if r := <-warm; r.err != nil {
++			t.Fatal(r.err)
++		}
++		// Occupy the write slot longer than the reuse limit.
++		s.turn <- struct{}{}
++		_, err := s.Exchange(ctx, streamAsk(3, "queued"))
++		<-s.turn
++		if !errors.Is(err, ErrEnded) || s.Over() {
++			t.Fatalf("queued timeout: err=%v over=%v", err, s.Over())
++		}
++		writeFrame(far, streamReply(qa, 2))
++		if r := <-held; r.err != nil || !bytes.Equal(r.reply, streamReply(a, 2)) {
++			t.Fatal("pending request was lost")
++		}
++	})
++}
++
++// A query queued for 1490 ms still gets the full reply interval after
++// writing. The caller's own deadline can be shorter than either interval.
++func TestStreamQueuedReplyBudget(t *testing.T) {
++	for _, mode := range []string{"answered", "short-deadline", "silent"} {
++		t.Run(mode, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				near, far := net.Pipe()
++				defer far.Close()
++				s := NewStream(near, time.Minute, nil)
++				defer s.end(false)
++				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++				defer cancel()
++				warm := startAsk(ctx, s, streamAsk(1, "warm"))
++				q := readFrame(t, far)
++				a := streamAsk(2, "held")
++				held := startAsk(ctx, s, a)
++				qa := readFrame(t, far)
++				writeFrame(far, streamReply(q, 1))
++				if r := <-warm; r.err != nil {
++					t.Fatal(r.err)
++				}
++
++				s.turn <- struct{}{}
++				budget := 4 * time.Second
++				if mode == "short-deadline" {
++					budget = streamPatience + 5*time.Millisecond
++				}
++				start := time.Now()
++				child, stop := context.WithTimeout(ctx, budget)
++				defer stop()
++				b := streamAsk(3, "queued")
++				queued := startAsk(child, s, b)
++				synctest.Wait()
++				time.Sleep(streamPatience - 10*time.Millisecond)
++				<-s.turn
++				qb := readFrame(t, far)
++				synctest.Wait()
++				wrote := time.Now()
++				if mode == "silent" {
++					r := <-queued
++					if !errors.Is(r.err, ErrEnded) || !s.Over() || time.Since(wrote) != streamPatience {
++						t.Fatalf("silence ended after %v from write, err=%v", time.Since(wrote), r.err)
++					}
++					if r := <-held; !errors.Is(r.err, ErrEnded) {
++						t.Fatal("silent stream retained another query")
++					}
++					return
++				}
++				if mode == "short-deadline" {
++					if r := <-queued; !errors.Is(r.err, context.DeadlineExceeded) || time.Since(start) != budget || s.Over() {
++						t.Fatalf("caller deadline: elapsed=%v err=%v over=%v", time.Since(start), r.err, s.Over())
++					}
++				} else {
++					time.Sleep(20 * time.Millisecond)
++					synctest.Wait()
++					if s.Over() {
++						t.Fatal("healthy stream ended while waiting 20 ms after local queueing")
++					}
++					writeFrame(far, streamReply(qb, 3))
++					if r := <-queued; r.err != nil || !bytes.Equal(r.reply, streamReply(b, 3)) {
++						t.Fatal("queued reply lost")
++					}
++				}
++				writeFrame(far, streamReply(qa, 2))
++				if r := <-held; r.err != nil || !bytes.Equal(r.reply, streamReply(a, 2)) {
++					t.Fatal("pending reply lost")
++				}
++			})
++		})
++	}
++}
+diff --git a/core/mini-box/engine.go b/core/mini-box/engine.go
+index 2f1ce071d222f8d193ac59f23b27bcab851a2134..d894c681298868855a3e5d4ff6e0cb726a24bfd1 100644
+--- a/core/mini-box/engine.go
++++ b/core/mini-box/engine.go
+@@ -119,11 +119,12 @@ type Engine struct {
+ 	routes                *addrRoutes
+ 	sites                 *directdns.Sites // on no list, and domestic
+ 	trackDNS              bool
++	guardOuter            bool // a listed name can route an ECH flow directly
+ 	namedExits            bool
+ 	observe               func(Decision)
+ 	blockQUIC             bool
+ 	requeryDomestic       bool
+-	transportIndependent  bool // No transport or port constraints on destination rules.
++	filterAddresses       bool // IP guards can be chosen without knowing the next flow's protocol or port.
+ 
+ 	// DNS work (dns_cache.go): answers kept for repeated queries, and what was asked and opened.
+ 	answers                            dnsAnswerCache
+@@ -193,13 +194,16 @@ func Open(c Config, out Outbounds) (*Engine, error) {
+ 	}
+ 	out.Extra = selected
+ 	// DNS cannot predict the transport and port of future application traffic.
+-	transportIndependent := true
++	transportIndependent, guardOuter := true, false
+ 	for _, r := range c.Rules {
+ 		if r.Network != "" || len(r.Ports) != 0 {
+ 			transportIndependent = false
+-			break
++		}
++		if r.Action == policy.Direct && len(r.Domains)+len(r.Suffixes) != 0 {
++			guardOuter = true
+ 		}
+ 	}
++	trackIP := mayDirectIP(c) || len(exits) > 0
+ 	if c.Addresses == nil {
+ 		c.Addresses = new(Addresses)
+ 	}
+@@ -207,8 +211,9 @@ func Open(c Config, out Outbounds) (*Engine, error) {
+ 		proxyDNSTLS: c.ProxyDNSTLS, ipv4Only: c.IPv4Only, roots: c.Roots,
+ 		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, networkDNS: c.NetworkDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
+ 		dnsEpoch: 1, dnsIdle: dnsShareIdle,
+-		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC, trackDNS: mayDirectIP(c) || len(exits) > 0, namedExits: len(exits) > 0,
+-		transportIndependent: transportIndependent, homeDomains: homeDomains, homeCandidates: slices.Clone(c.HomeCandidates),
++		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC,
++		trackDNS: guardOuter || trackIP, guardOuter: guardOuter, namedExits: len(exits) > 0,
++		filterAddresses: transportIndependent || !trackIP, homeDomains: homeDomains, homeCandidates: slices.Clone(c.HomeCandidates),
+ 		requeryDomestic: transportIndependent && c.RequeryDomesticAnswers && c.DirectDNS.IsValid() && c.ProxyDNS.IsValid(), homeSubnet: c.HomeSubnet}, nil
+ }
+ 
+diff --git a/core/mini-box/lifecycle_power_test.go b/core/mini-box/lifecycle_power_test.go
+index 0c5b8ea17c81448027201ce8546ff058d4edb2ce..c4d62284f3a928a38da806c118d0a6ef5319c014 100644
+--- a/core/mini-box/lifecycle_power_test.go
++++ b/core/mini-box/lifecycle_power_test.go
+@@ -46,20 +46,14 @@ func TestRepeatedNetworkNoticeChangesNothing(t *testing.T) {
+ func TestALateAnswerAfterCloseRevivesNothing(t *testing.T) {
+ 	r := powerResolver()
+ 	e := dcEngine(t, r)
+-	r.hold = make(chan struct{})
++	release := r.holdQuestion(t)
+ 	ctx := context.Background()
+ 	done := make(chan error, 1)
+ 	go func() {
+ 		_, err := e.ExchangeDNS(ctx, dcQuery(1, "late.example.test", 1))
+ 		done <- err
+ 	}()
+-	deadline := time.Now().Add(2 * time.Second)
+-	for r.count("A") == 0 || e.Stats().Active == 0 {
+-		if time.Now().After(deadline) {
+-			t.Fatal("the query never reached the resolver")
+-		}
+-		time.Sleep(time.Millisecond)
+-	}
++	r.waitQuestion(t, e)
+ 	if err := e.Close(); err != nil {
+ 		t.Fatal(err)
+ 	}
+@@ -72,12 +66,11 @@ func TestALateAnswerAfterCloseRevivesNothing(t *testing.T) {
+ 		t.Fatal("close did not release the query in flight")
+ 	}
+ 	// The resolver answers only now, after the close.
+-	close(r.hold)
+-	for r.answered.Load() == 0 {
+-		if time.Now().After(deadline.Add(2 * time.Second)) {
+-			t.Fatal("the synthetic resolver never answered")
+-		}
+-		time.Sleep(time.Millisecond)
++	release()
++	select {
++	case <-r.replied:
++	case <-time.After(2 * time.Second):
++		t.Fatal("resolver did not attempt its late answer")
+ 	}
+ 	if got := e.DNSCounters(); got.Stored != 0 || e.answers.size() != 0 {
+ 		t.Fatalf("a late answer was kept: %+v", got)
+diff --git a/core/mini-box/route.go b/core/mini-box/route.go
+index 3a4de614d506c5fb75bb2d21c3c7d74f9f7ae5bd..be0c7fe536ad52882d9aaad90a46a496ea779c15 100644
+--- a/core/mini-box/route.go
++++ b/core/mini-box/route.go
+@@ -90,7 +90,7 @@ func (e *Engine) namedRoute(host string, ip netip.Addr, network string, port uin
+ 		}
+ 	}
+ 	route, _ := e.table.DecideRoute(host, ip, network, port)
+-	if outer && route.Action == policy.Direct && e.routes.proxied(ip, time.Now()) {
++	if outer && route.Action == policy.Direct && e.routes.outerProxied(ip, time.Now()) {
+ 		return policy.Route{}, false
+ 	}
+ 	return route, true
+@@ -150,7 +150,8 @@ func (e *Engine) dialFlow(ctx context.Context, network string, dst netip.AddrPor
+ 	return e.connectRoute(ctx, network, d.Addr.String(), policy.Route{Action: d.Action, Outbound: d.Outbound}, state.Generation)
+ }
+ 
+-// Global proxy mode with just one exit does not need address tracking.
++// A proxy-only IP policy needs no mandatory address guards. Direct name
++// exceptions can still require the separate ECH history.
+ func mayDirectIP(c Config) bool {
+ 	if c.Default == policy.Direct {
+ 		return true
+@@ -193,6 +194,7 @@ const (
+ type addrRoutes struct {
+ 	mu    sync.Mutex
+ 	until map[netip.Addr]time.Time
++	outer outerHistory
+ 	// On a collision, keep the live exits in resolution order, newest last.
+ 	// Each address has at most one lease per configured exit (including the
+ 	// primary). Single-exit plans use only until. See bindLocked.
+diff --git a/core/mini-box/route_outer.go b/core/mini-box/route_outer.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..d0e403599b4866d4fd3daf50ac63b28247e0d4b8
+--- /dev/null
++++ b/core/mini-box/route_outer.go
+@@ -0,0 +1,113 @@
++package minibox
++
++import (
++	"hash/maphash"
++	"net/netip"
++	"time"
++)
++
++// An IP already routed to a proxy needs no address-only guard, but a
++// direct outer name must not override the engine's evidence. Keep that
++// evidence separate so it cannot crowd out mandatory DNS routes.
++const maxOuterAddrs = 2048
++
++type outerHistory struct {
++	until  map[netip.Addr]int64
++	spill  *outerSpill
++	latest int64
++}
++
++// Under pressure keep overflow lifetimes in three buckets.
++// All three must match. Both tables use wall time, including time spent asleep.
++// A collision only makes a possibly hidden name follow its IP policy.
++// No address sweep, wakeup or extra DNS lookup, even at capacity.
++const spillBits = 12
++
++type outerSpill struct {
++	seed  maphash.Seed
++	until [3][1 << spillBits]int64
++}
++
++func (s *outerSpill) slots(ip netip.Addr) [3]*int64 {
++	hash := maphash.Comparable(s.seed, ip)
++	var slots [3]*int64
++	for i := range slots {
++		slots[i] = &s.until[i][hash&((1<<spillBits)-1)]
++		hash >>= spillBits
++	}
++	return slots
++}
++
++// Drop the whole table after a sufficiently long idle period on the
++// next use, without scheduling a cleanup at the end of that period.
++func (h *outerHistory) expire(now int64) {
++	if h.until != nil && now >= h.latest {
++		*h = outerHistory{}
++	}
++}
++
++// Caller holds addrRoutes.mu. Cache hits reuse the original expiry.
++func (h *outerHistory) keep(ip netip.Addr, end, now time.Time) {
++	expiry, at := end.UnixNano(), now.UnixNano()
++	if at >= expiry {
++		return
++	}
++	h.expire(at)
++	h.latest = max(h.latest, expiry)
++	if old, ok := h.until[ip]; ok {
++		h.until[ip] = max(old, expiry)
++		return
++	}
++	if len(h.until) >= maxOuterAddrs {
++		// Try one slot. Never displace a live entry or grow the map
++		// when a burst of unrelated answers fills it.
++		for victim, prior := range h.until {
++			if at >= prior {
++				delete(h.until, victim)
++			}
++			break
++		}
++	}
++	if len(h.until) < maxOuterAddrs {
++		if h.until == nil {
++			h.until = make(map[netip.Addr]int64)
++		}
++		h.until[ip] = expiry
++		return
++	}
++	if h.spill == nil {
++		h.spill = &outerSpill{seed: maphash.MakeSeed()}
++	}
++	for _, slot := range h.spill.slots(ip) {
++		*slot = max(*slot, expiry)
++	}
++}
++
++func (r *addrRoutes) outerProxied(ip netip.Addr, now time.Time) bool {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if _, kept := r.liveExitLocked(ip, now); kept {
++		return true
++	}
++	if ip.IsPrivate() || !ip.IsGlobalUnicast() {
++		return false
++	}
++	h := &r.outer
++	at := now.UnixNano()
++	h.expire(at)
++	if end, ok := h.until[ip]; ok {
++		if at < end {
++			return true
++		}
++		delete(h.until, ip)
++	}
++	if h.spill == nil {
++		return false
++	}
++	for _, slot := range h.spill.slots(ip) {
++		if at >= *slot {
++			return false
++		}
++	}
++	return true
++}
+diff --git a/core/mini-box/route_outer_bench_test.go b/core/mini-box/route_outer_bench_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..da72fb8c1a8ef2f879cd2dadd05d9ddb2528eca3
+--- /dev/null
++++ b/core/mini-box/route_outer_bench_test.go
+@@ -0,0 +1,62 @@
++package minibox
++
++import (
++	"context"
++	"net/netip"
++	"testing"
++
++	"linkflow.local/mini-box/policy"
++)
++
++// Identical inputs before and after the fix. No DNS or network calls.
++func BenchmarkOuterGuard(b *testing.B) {
++	for _, mode := range []string{"global", "exception", "smart", "pressure", "ech", "plain"} {
++		b.Run(mode, func(b *testing.B) {
++			cfg := Config{Default: policy.Proxy}
++			if mode != "global" {
++				cfg.Rules = []policy.Rule{{Action: policy.Direct, Suffixes: []string{"example"}}}
++			}
++			if mode != "exception" && mode != "global" {
++				cfg.Rules = append(cfg.Rules, policy.Rule{Action: policy.Direct, CIDRs: []string{"203.0.113.0/24"}})
++			}
++			e, err := Open(cfg, Outbounds{})
++			if err != nil {
++				b.Fatal(err)
++			}
++			defer e.Close()
++			ip := netip.MustParseAddr("192.0.2.80")
++			answer := routeReply(0, routeRecord(1, 600, ip.AsSlice()))
++			bind := func() {
++				if _, err := e.settleExit(context.Background(), answer, nil, 1, e.trackDNS, ""); err != nil {
++					b.Fatal(err)
++				}
++			}
++			bind()
++			if mode == "pressure" {
++				for i := range 4096 {
++					answer[len(answer)-2] = byte(i >> 8)
++					answer[len(answer)-1] = byte(i)
++					bind()
++				}
++			}
++			b.ReportAllocs()
++			b.ResetTimer()
++			switch mode {
++			case "plain", "ech":
++				for range b.N {
++					e.namedRoute("front.example", ip, "tcp", 443, mode == "ech")
++				}
++			case "pressure":
++				for i := range b.N {
++					answer[len(answer)-2] = byte(i >> 8)
++					answer[len(answer)-1] = byte(i)
++					bind()
++				}
++			default:
++				for range b.N {
++					bind()
++				}
++			}
++		})
++	}
++}
+diff --git a/core/mini-box/route_outer_history_test.go b/core/mini-box/route_outer_history_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..59833facdf9a22570c93c51e6dab638e07e42cde
+--- /dev/null
++++ b/core/mini-box/route_outer_history_test.go
+@@ -0,0 +1,186 @@
++package minibox
++
++import (
++	"context"
++	"errors"
++	"net"
++	"net/netip"
++	"sync"
++	"testing"
++	"time"
++
++	"linkflow.local/mini-box/policy"
++)
++
++const outerFront = "front.example"
++
++func outerConfig() Config {
++	return Config{Default: policy.Proxy, Rules: []policy.Rule{{Action: policy.Direct, Domains: []string{outerFront}}}}
++}
++
++func TestOuterGuardLifecycle(t *testing.T) {
++	ctx := context.Background()
++	cfg := outerConfig()
++	cfg.Addresses = new(Addresses)
++	dst := netip.MustParseAddrPort("192.0.2.80:443")
++	e, d := guardedEngine(t, cfg, routeRecord(1, 60, dst.Addr().AsSlice()))
++	for range 2 {
++		if _, err := e.ExchangeDNS(ctx, testQuery()); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if d.resolver.Load() != 1 || e.DNSCounters().Cached != 1 {
++		t.Fatal("duplicate lookup")
++	}
++	e.ResetDNS()
++	if err := e.UpdateNetwork("next", true); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := e.DialOuter(ctx, "tcp", dst, outerFront); !errors.Is(err, ErrOutbound) || d.proxy.Load() != 1 || d.direct.Load() != 0 {
++		t.Fatal("protection lost on handover")
++	}
++	if err := e.Close(); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := e.DialOuter(ctx, "tcp", dst, outerFront); !errors.Is(err, ErrClosed) {
++		t.Fatal("closed engine dialed")
++	}
++	if _, err := e.ExchangeDNS(ctx, testQuery()); !errors.Is(err, ErrClosed) {
++		t.Fatal("closed engine resolved")
++	}
++	for _, inherited := range []bool{true, false} {
++		if !inherited {
++			cfg.Addresses = nil
++		}
++		next, dials := guardedEngine(t, cfg)
++		_, _ = next.DialOuter(ctx, "udp", dst, outerFront)
++		if (dials.proxy.Load() == 1) != inherited || dials.direct.Load()+dials.proxy.Load() != 1 {
++			t.Fatalf("address ownership: inherited=%v", inherited)
++		}
++	}
++}
++
++func TestOuterGuardExpiry(t *testing.T) {
++	now := time.Unix(1800000000, 0)
++	ip := netip.MustParseAddr("2001:db8::1")
++	cfg := outerConfig()
++	cfg.Rules[0].Ports = []uint16{443}
++	e := newTest(t, cfg, Outbounds{})
++	hit := cachedAnswer{reply: routeReply(0, routeRecord(28, 60, ip.AsSlice())), stored: now, expires: now.Add(time.Minute), keep: true}
++	for _, age := range []time.Duration{0, 45 * time.Second} {
++		if _, live, err := e.settleCached(context.Background(), testQuery(), hit, 1, func() time.Time { return now.Add(age) }); err != nil || !live {
++			t.Fatal(err)
++		}
++	}
++	end := now.Add(minProxiedTTL)
++	if len(e.routes.until) != 0 || !e.routes.outerProxied(ip, end.Add(-1)) || e.routes.outerProxied(ip, end) {
++		t.Fatal("wrong table or cache hit extended expiry")
++	}
++	e.ResetDNS()
++	if _, _, err := e.settleCached(context.Background(), testQuery(), hit, 1, func() time.Time { return now }); !errors.Is(err, ErrChanged) || len(e.routes.outer.until) != 0 {
++		t.Fatal("stale cache repopulated the history")
++	}
++}
++
++func TestOuterGuardBound(t *testing.T) {
++	var r addrRoutes
++	now := time.Unix(1800000000, 0)
++	end := now.Add(time.Hour)
++	addr := func(i int) netip.Addr { return netip.AddrFrom4([4]byte{198, 18, byte(i >> 8), byte(i)}) }
++	for i := range 2 * maxOuterAddrs {
++		r.outer.keep(addr(i), end, now)
++		if i < maxOuterAddrs && r.outer.spill != nil {
++			t.Fatal("allocated spill before pressure")
++		}
++	}
++	if len(r.outer.until) != maxOuterAddrs || r.outer.spill == nil || len(r.until) != 0 {
++		t.Fatal("history bound or mandatory guard changed")
++	}
++	for i := range 2 * maxOuterAddrs {
++		if !r.outerProxied(addr(i), end.Add(-1)) {
++			t.Fatal("displaced lifetime lost")
++		}
++	}
++	for i := range 2 * maxOuterAddrs {
++		if r.outerProxied(addr(i), end) {
++			t.Fatal("expired address retained")
++		}
++	}
++	if r.outer.spill != nil || len(r.outer.until) != 0 {
++		t.Fatal("expired history not released")
++	}
++}
++
++func TestOuterGuardDoesNotAllocateForGlobalOrLocal(t *testing.T) {
++	for _, tc := range []struct {
++		cfg  Config
++		addr [4]byte
++	}{
++		{Config{Default: policy.Proxy}, [4]byte{192, 0, 2, 1}},
++		{outerConfig(), [4]byte{10, 0, 0, 1}},
++	} {
++		e, _ := guardedEngine(t, tc.cfg, routeRecord(1, 60, tc.addr[:]))
++		if _, err := e.ExchangeDNS(context.Background(), testQuery()); err != nil {
++			t.Fatal(err)
++		}
++		if e.routes.outer.until != nil || e.routes.outer.spill != nil {
++			t.Fatal("needless address history")
++		}
++	}
++}
++
++func TestOuterGuardConcurrent(t *testing.T) {
++	e := newTest(t, outerConfig(), Outbounds{})
++	ip := netip.MustParseAddr("192.0.2.80")
++	reply := routeReply(0, routeRecord(1, 60, ip.AsSlice()))
++	bind := func() {
++		if _, err := e.settleExit(context.Background(), reply, nil, 1, true, ""); err != nil {
++			t.Error(err)
++		}
++	}
++	bind()
++	var wg sync.WaitGroup
++	for range 64 {
++		wg.Add(2)
++		go func() { defer wg.Done(); bind() }()
++		go func() {
++			defer wg.Done()
++			if _, ok := e.namedRoute(outerFront, ip, "tcp", 443, true); ok {
++				t.Error("guard lost")
++			}
++		}()
++	}
++	wg.Wait()
++}
++
++// An ECH hint does not displace a named exit, an explicit IP disposition
++// or a block. A clear direct name remains subject to ordered name rules.
++func TestOuterGuardIPPrecedence(t *testing.T) {
++	ctx := context.Background()
++	dst := netip.MustParseAddrPort("192.0.2.80:443")
++	for _, tc := range []struct {
++		expected policy.Action
++		explicit policy.Action
++		exit     string
++	}{{policy.Proxy, "", "backup"}, {policy.Block, policy.Block, ""}, {policy.Proxy, policy.Proxy, ""}} {
++		cfg := outerConfig()
++		var decision Decision
++		cfg.Observe = func(d Decision) { decision = d }
++		cfg.Rules = append(cfg.Rules, policy.Rule{Domains: []string{"a.test"}, Action: policy.Proxy, Outbound: "backup"})
++		if tc.explicit != "" {
++			cfg.Rules = append(cfg.Rules, policy.Rule{Action: tc.explicit, CIDRs: []string{"192.0.2.0/24"}})
++		}
++		e := newTest(t, cfg, Outbounds{Extra: map[string]DialFunc{"backup": func(context.Context, string, string) (net.Conn, error) { return nil, ErrOutbound }}})
++		if _, err := e.settleExit(ctx, routeReply(0, routeRecord(1, 60, dst.Addr().AsSlice())), nil, 1, true, "backup"); err != nil {
++			t.Fatal(err)
++		}
++		_, _ = e.DialOuter(ctx, "tcp", dst, outerFront)
++		if decision.Action != tc.expected || decision.Outbound != tc.exit {
++			t.Errorf("explicit=%s, got %+v", tc.explicit, decision)
++		}
++		_, _ = e.DialFlow(ctx, "tcp", dst, outerFront)
++		if decision.Action != policy.Direct {
++			t.Error("clear name lost priority")
++		}
++	}
++}
+diff --git a/core/mini-box/route_outer_proxy_test.go b/core/mini-box/route_outer_proxy_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..491e46045ef7a1e35cd535f8c500b8dbadef02b3
+--- /dev/null
++++ b/core/mini-box/route_outer_proxy_test.go
+@@ -0,0 +1,55 @@
++package minibox_test
++
++import (
++	"context"
++	"net/netip"
++	"testing"
++
++	box "linkflow.local/mini-box"
++	"linkflow.local/mini-box/policy"
++)
++
++// A name explicitly listed for direct use should not take an ECH flow
++// direct when the engine has returned the same address for a proxied
++// service, even when the address itself already defaults to proxy.
++func TestOuterNameOnProxyAddress(t *testing.T) {
++	ctx := context.Background()
++	const front = "static.bilibili.com"
++	dst := netip.MustParseAddrPort("192.0.2.80:443")
++	for _, mode := range []string{"smart", "exception"} {
++		t.Run(mode, func(t *testing.T) {
++			w := &routeWire{}
++			rules := smartRules()
++			if mode == "exception" {
++				rules = []policy.Rule{{Action: policy.Direct, Domains: []string{front}}}
++			}
++			e := portableEngine(t, box.Config{Default: policy.Proxy, Rules: rules, DirectDNS: routeDirectDNS, ProxyDNS: routeProxyDNS},
++				box.Outbounds{Direct: w.outbound("direct"), Proxy: w.outbound("proxy")})
++			check := func(network string, outer bool, want string) {
++				t.Helper()
++				dial := e.DialFlow
++				if outer {
++					dial = e.DialOuter
++				}
++				start := len(w.snapshot())
++				conn, err := dial(ctx, network, dst, front)
++				if err != nil {
++					t.Fatal(err)
++				}
++				conn.Close()
++				dials := w.snapshot()[start:]
++				if len(dials) != 1 || dials[0].outbound != want {
++					t.Errorf("%s outer=%t got %+v; want %s", network, outer, dials, want)
++				}
++			}
++			check("tcp", true, "direct")
++			if _, err := e.ExchangeDNS(ctx, dnsQuery("rr1.googlevideo.com", 1)); err != nil {
++				t.Fatal(err)
++			}
++			for _, n := range []string{"tcp", "udp"} {
++				check(n, true, "proxy")
++				check(n, false, "direct")
++			}
++		})
++	}
++}

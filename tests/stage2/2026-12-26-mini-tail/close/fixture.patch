@@ -1,0 +1,156 @@
+diff --git a/core/mini-box/dns_cache_test.go b/core/mini-box/dns_cache_test.go
+index 935bf3c15513b6ab34f930dfebef571eb37e7817..ffa58c63dec02aa29924ac998baa853f659207b4 100644
+--- a/core/mini-box/dns_cache_test.go
++++ b/core/mini-box/dns_cache_test.go
+@@ -9,7 +9,7 @@ import (
+ 	"net/netip"
+ 	"strings"
+ 	"sync"
+-	"sync/atomic"
++
+ 	"testing"
+ 	"time"
+ 
+@@ -165,12 +165,12 @@ func TestDNSAnswerCacheIsolationAndBounds(t *testing.T) {
+ 
+ // dcResolver serves DNS over TCP on in-memory pipes for a fake exit and counts the connections it got.
+ type dcResolver struct {
+-	mu        sync.Mutex
+-	conns     map[string]int
+-	rcode     byte
+-	answered  atomic.Int32
+-	hold      chan struct{}
+-	answerFor func(name string) netip.Addr
++	mu                sync.Mutex
++	conns             map[string]int
++	rcode             byte
++	received, replied chan struct{}
++	hold              chan struct{}
++	answerFor         func(name string) netip.Addr
+ }
+ 
+ func (r *dcResolver) dial(exit string) DialFunc {
+@@ -189,6 +189,11 @@ func (r *dcResolver) dial(exit string) DialFunc {
+ 			if _, err := io.ReadFull(server, q); err != nil {
+ 				return
+ 			}
++			// A successful dial alone is not proof the resolver got the query.
++			select {
++			case r.received <- struct{}{}:
++			default:
++			}
+ 			if r.hold != nil {
+ 				<-r.hold
+ 			}
+@@ -199,13 +204,38 @@ func (r *dcResolver) dial(exit string) DialFunc {
+ 				ip := r.answerFor("").As4()
+ 				reply = dcReply(q, 0, false, dcRecord(1, 300, ip[:]))
+ 			}
+-			r.answered.Add(1)
++
+ 			_, _ = server.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(reply))), reply...))
++			select {
++			case r.replied <- struct{}{}:
++			default:
++			}
+ 		}()
+ 		return client, nil
+ 	}
+ }
+ 
++// holdQuestion pauses the first complete request. Release is safe on early test failure.
++func (r *dcResolver) holdQuestion(t *testing.T) func() {
++	r.received, r.replied = make(chan struct{}, 1), make(chan struct{}, 1)
++	r.hold = make(chan struct{})
++	release := sync.OnceFunc(func() { close(r.hold) })
++	t.Cleanup(release)
++	return release
++}
++
++func (r *dcResolver) waitQuestion(t *testing.T, e *Engine) {
++	t.Helper()
++	select {
++	case <-r.received:
++		if r.count("A") == 0 || e.Stats().Active == 0 {
++			t.Fatal("untracked query at resolver")
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("resolver did not read the entire query")
++	}
++}
++
+ func (r *dcResolver) count(exit string) int {
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
+diff --git a/core/mini-box/dns_power_test.go b/core/mini-box/dns_power_test.go
+index c4df27215a4e4a9991c07db0484c272cbf918425..75286c6a36cdcd22e163216de44ea0e6d022cef1 100644
+--- a/core/mini-box/dns_power_test.go
++++ b/core/mini-box/dns_power_test.go
+@@ -113,20 +113,13 @@ func TestNetworkReturnResolvesOnDemand(t *testing.T) {
+ func TestAQueryInFlightIsReclaimedWithItsNetwork(t *testing.T) {
+ 	r := powerResolver()
+ 	e := dcEngine(t, r)
+-	r.hold = make(chan struct{})
+-	defer close(r.hold) // lets the synthetic resolver's goroutine end with the test
++	r.holdQuestion(t)
+ 	done := make(chan error, 1)
+ 	go func() {
+ 		_, err := e.ExchangeDNS(context.Background(), dcQuery(1, "slow.example.test", 1))
+ 		done <- err
+ 	}()
+-	deadline := time.Now().Add(2 * time.Second)
+-	for r.count("A") == 0 || e.Stats().Active == 0 {
+-		if time.Now().After(deadline) {
+-			t.Fatal("the query never reached the resolver")
+-		}
+-		time.Sleep(time.Millisecond)
+-	}
++	r.waitQuestion(t, e)
+ 	before := e.DNSCounters()
+ 	if err := e.UpdateNetwork("1/WIFI/wlan0", false); err != nil {
+ 		t.Fatal(err)
+diff --git a/core/mini-box/lifecycle_power_test.go b/core/mini-box/lifecycle_power_test.go
+index 0c5b8ea17c81448027201ce8546ff058d4edb2ce..c4d62284f3a928a38da806c118d0a6ef5319c014 100644
+--- a/core/mini-box/lifecycle_power_test.go
++++ b/core/mini-box/lifecycle_power_test.go
+@@ -46,20 +46,14 @@ func TestRepeatedNetworkNoticeChangesNothing(t *testing.T) {
+ func TestALateAnswerAfterCloseRevivesNothing(t *testing.T) {
+ 	r := powerResolver()
+ 	e := dcEngine(t, r)
+-	r.hold = make(chan struct{})
++	release := r.holdQuestion(t)
+ 	ctx := context.Background()
+ 	done := make(chan error, 1)
+ 	go func() {
+ 		_, err := e.ExchangeDNS(ctx, dcQuery(1, "late.example.test", 1))
+ 		done <- err
+ 	}()
+-	deadline := time.Now().Add(2 * time.Second)
+-	for r.count("A") == 0 || e.Stats().Active == 0 {
+-		if time.Now().After(deadline) {
+-			t.Fatal("the query never reached the resolver")
+-		}
+-		time.Sleep(time.Millisecond)
+-	}
++	r.waitQuestion(t, e)
+ 	if err := e.Close(); err != nil {
+ 		t.Fatal(err)
+ 	}
+@@ -72,12 +66,11 @@ func TestALateAnswerAfterCloseRevivesNothing(t *testing.T) {
+ 		t.Fatal("close did not release the query in flight")
+ 	}
+ 	// The resolver answers only now, after the close.
+-	close(r.hold)
+-	for r.answered.Load() == 0 {
+-		if time.Now().After(deadline.Add(2 * time.Second)) {
+-			t.Fatal("the synthetic resolver never answered")
+-		}
+-		time.Sleep(time.Millisecond)
++	release()
++	select {
++	case <-r.replied:
++	case <-time.After(2 * time.Second):
++		t.Fatal("resolver did not attempt its late answer")
+ 	}
+ 	if got := e.DNSCounters(); got.Stored != 0 || e.answers.size() != 0 {
+ 		t.Fatalf("a late answer was kept: %+v", got)

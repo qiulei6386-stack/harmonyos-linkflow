@@ -1,0 +1,394 @@
+diff --git a/core/linkflow-singbox/pkg/engine/tcp_line.go b/core/linkflow-singbox/pkg/engine/tcp_line.go
+index 575342baa2a04ce5657bd54474a493a582ef56aa..a64c9300a52488fc9062887922bf72c69fa8b6f5 100644
+--- a/core/linkflow-singbox/pkg/engine/tcp_line.go
++++ b/core/linkflow-singbox/pkg/engine/tcp_line.go
+@@ -220,14 +220,22 @@ func (l *tcpLine) received() {
+ 	if !l.waiting.Load() || l.looked.Swap(true) {
+ 		return
+ 	}
++	l.checkAck(readTCPLine)
++}
++
++func (l *tcpLine) checkAck(read func(syscall.RawConn) (tcpLineState, bool)) {
+ 	l.mu.Lock()
+ 	defer l.mu.Unlock()
+ 	if !l.waiting.Load() {
+ 		return
+ 	}
+-	if state, ok := readTCPLine(l.socket); ok && !state.unacked {
+-		l.waiting.Store(false)
++	// Make a writer arriving after the ACK snapshot take the lock. Otherwise
++	// sent could see the previous watch and return just before we stop it.
++	l.waiting.Store(false)
++	if state, ok := read(l.socket); ok && !state.unacked {
+ 		l.timer.Stop()
++	} else {
++		l.waiting.Store(true) // retain the original timer and its evidence
+ 	}
+ }
+ 
+diff --git a/core/linkflow-singbox/pkg/engine/tcp_line_watch_test.go b/core/linkflow-singbox/pkg/engine/tcp_line_watch_test.go
+index 88799332d443bbf85cfe3670421161e314cca35d..f07279037c19dd544bc9b50be8ab2b22199aa44d 100644
+--- a/core/linkflow-singbox/pkg/engine/tcp_line_watch_test.go
++++ b/core/linkflow-singbox/pkg/engine/tcp_line_watch_test.go
+@@ -4,6 +4,7 @@ package engine
+ 
+ import (
+ 	"sync"
++	"syscall"
+ 	"testing"
+ )
+ 
+@@ -49,3 +50,47 @@ func TestTCPLineCloseRacesWithSend(t *testing.T) {
+ 		}
+ 	}
+ }
++
++// A write finishes after the kernel took its ACK snapshot, but before the
++// receiver acted on that snapshot. The new bytes must keep a running watch.
++func TestTCPLineWriteDuringAckSnapshot(t *testing.T) {
++	l := newWatchForTest()
++	defer l.closed()
++	l.sent()
++	finished := make(chan struct{})
++	l.checkAck(func(syscall.RawConn) (tcpLineState, bool) {
++		// The snapshot already says that the previous write was acknowledged.
++		go func() { l.sent(); close(finished) }()
++		if l.waiting.Load() {
++			// In the old fast path the writer can finish before this lock is
++			// released. Force that interleaving instead of relying on scheduling.
++			<-finished
++		}
++		return tcpLineState{}, true
++	})
++	<-finished
++	if !l.waiting.Load() || l.timer == nil || l.looked.Load() {
++		t.Fatal("an ACK for previous bytes disabled the next write's watch")
++	}
++}
++
++func TestTCPLineAckSnapshotKeepsOutstandingWatch(t *testing.T) {
++	for _, ok := range []bool{false, true} {
++		l := newWatchForTest()
++		l.sent()
++		timer, since := l.timer, l.since
++		l.checkAck(func(syscall.RawConn) (tcpLineState, bool) { return tcpLineState{unacked: ok}, ok })
++		if !l.waiting.Load() || l.timer != timer || l.since != since {
++			t.Error("unknown or outstanding ACK replaced the watch")
++		}
++		l.checkAck(func(syscall.RawConn) (tcpLineState, bool) { return tcpLineState{}, true })
++		if l.waiting.Load() {
++			t.Error("confirmed ACK left the watch running")
++		}
++		l.closed()
++		l.sent()
++		if l.waiting.Load() || l.timer != nil {
++			t.Error("late write rearmed a closed connection")
++		}
++	}
++}
+diff --git a/core/mini-box/dnswire/stream.go b/core/mini-box/dnswire/stream.go
+index 1cb1de4aa66ce4c3118247738f201fac92819e3b..79aba126a1d894e4230be966d49bfda0921d487d 100644
+--- a/core/mini-box/dnswire/stream.go
++++ b/core/mini-box/dnswire/stream.go
+@@ -84,10 +84,12 @@ func (s *Stream) Exchange(ctx context.Context, query []byte) ([]byte, error) {
+ 	copy(frame[2:], query)
+ 	be.PutUint16(frame[2:], id)
+ 
+-	limit, _ := ctx.Deadline()
++	deadline, _ := ctx.Deadline()
++	limit := deadline
++	var timer *time.Timer
+ 	var silent <-chan time.Time
+ 	if before > 0 {
+-		timer := time.NewTimer(streamPatience)
++		timer = time.NewTimer(streamPatience)
+ 		defer timer.Stop()
+ 		silent = timer.C
+ 		if soon := time.Now().Add(streamPatience); limit.IsZero() || soon.Before(limit) {
+@@ -99,11 +101,34 @@ func (s *Stream) Exchange(ctx context.Context, query []byte) ([]byte, error) {
+ 		select {
+ 		case turn <- struct{}{}:
+ 			turn = nil // written once
++			// Queue admission can win the select even after cancellation.
++			// Until a frame is actually started, abandon only this query.
++			if err := streamBudgetErr(ctx, limit); err != nil {
++				<-s.turn
++				s.forget(id, q)
++				return nil, err
++			}
+ 			err := s.conn.SetWriteDeadline(limit)
++			if canceled := streamBudgetErr(ctx, limit); canceled != nil {
++				<-s.turn
++				s.forget(id, q)
++				return nil, canceled
++			}
+ 			if err == nil {
+ 				_, err = s.conn.Write(frame)
+ 			}
+ 			<-s.turn
++			if timer != nil {
++				// The queue and write still share their original bound. Only
++				// after sending the query can we judge resolver silence. Reuse
++				// the same timer and never extend the caller's total budget.
++				if err != nil || !deadline.IsZero() && time.Until(deadline) <= streamPatience {
++					timer.Stop()
++					silent = nil
++				} else {
++					timer.Reset(streamPatience)
++				}
++			}
+ 			if errors.Is(err, os.ErrDeadlineExceeded) {
+ 				s.end(false)
+ 			} else if err != nil {
+@@ -118,9 +143,18 @@ func (s *Stream) Exchange(ctx context.Context, query []byte) ([]byte, error) {
+ 			be.PutUint16(q.reply, be.Uint16(query))
+ 			return q.reply, nil
+ 		case <-ctx.Done():
+-			s.forget(id)
++			s.forget(id, q)
+ 			return nil, ctx.Err()
+ 		case <-silent:
++			if err := streamBudgetErr(ctx, deadline); err != nil {
++				s.forget(id, q)
++				return nil, err
++			}
++			if turn != nil {
++				// Time waiting for the writer is not resolver silence.
++				s.forget(id, q)
++				return nil, ErrEnded
++			}
+ 			silent = nil
+ 			s.mu.Lock()
+ 			if s.answered == before {
+@@ -131,6 +165,21 @@ func (s *Stream) Exchange(ctx context.Context, query []byte) ([]byte, error) {
+ 	}
+ }
+ 
++// A deadline can pass before its cancellation callback is scheduled.
++// An internal reuse limit instead asks for a retry on another connection.
++func streamBudgetErr(ctx context.Context, limit time.Time) error {
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	if !limit.IsZero() && !time.Now().Before(limit) {
++		if deadline, ok := ctx.Deadline(); ok && !deadline.After(limit) {
++			return context.DeadlineExceeded
++		}
++		return ErrEnded
++	}
++	return nil
++}
++
+ // join registers q under an ID of its own and returns it with the number of answers the stream has read so far.
+ func (s *Stream) join(q *streamQuery, match func([]byte, uint16) (bool, bool)) (uint16, uint64, error) {
+ 	s.mu.Lock()
+@@ -189,10 +238,10 @@ func (s *Stream) RetireUnanswered() {
+ }
+ 
+ // forget drops a query nobody waits for. An answer that comes later matches nothing.
+-func (s *Stream) forget(id uint16) {
++func (s *Stream) forget(id uint16, q *streamQuery) {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+-	if _, ok := s.waiting[id]; ok {
++	if s.waiting[id] == q { // the 16-bit ID may have been issued again
+ 		delete(s.waiting, id)
+ 		s.restLocked()
+ 	}
+diff --git a/core/mini-box/dnswire/stream_end_test.go b/core/mini-box/dnswire/stream_end_test.go
+index d3de2c3acc6d7b5c9727bc510414afb08fa9b151..abe144ee533c6d4dfad881ea2b82a80c3447edba 100644
+--- a/core/mini-box/dnswire/stream_end_test.go
++++ b/core/mini-box/dnswire/stream_end_test.go
+@@ -120,3 +120,109 @@ func TestStreamClosedOnThisSideIsNoRefusal(t *testing.T) {
+ 		}
+ 	})
+ }
++
++// A reused stream may be waiting for a local writer, not for a resolver.
++// A query which was never written must not tear down its siblings.
++func TestStreamQueuedPatienceDoesNotEndSiblings(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		near, far := net.Pipe()
++		defer far.Close()
++		s := NewStream(near, time.Minute, nil)
++		defer s.end(false)
++		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++		defer cancel()
++		// Two fresh requests. The second reply stays pending.
++		warm := startAsk(ctx, s, streamAsk(1, "warm"))
++		q := readFrame(t, far)
++		a := streamAsk(2, "held")
++		held := startAsk(ctx, s, a)
++		qa := readFrame(t, far)
++		writeFrame(far, streamReply(q, 1))
++		if r := <-warm; r.err != nil {
++			t.Fatal(r.err)
++		}
++		// Occupy the write slot longer than the reuse limit.
++		s.turn <- struct{}{}
++		_, err := s.Exchange(ctx, streamAsk(3, "queued"))
++		<-s.turn
++		if !errors.Is(err, ErrEnded) || s.Over() {
++			t.Fatalf("queued timeout: err=%v over=%v", err, s.Over())
++		}
++		writeFrame(far, streamReply(qa, 2))
++		if r := <-held; r.err != nil || !bytes.Equal(r.reply, streamReply(a, 2)) {
++			t.Fatal("pending request was lost")
++		}
++	})
++}
++
++// A query queued for 1490 ms still gets the full reply interval after
++// writing. The caller's own deadline can be shorter than either interval.
++func TestStreamQueuedReplyBudget(t *testing.T) {
++	for _, mode := range []string{"answered", "short-deadline", "silent"} {
++		t.Run(mode, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				near, far := net.Pipe()
++				defer far.Close()
++				s := NewStream(near, time.Minute, nil)
++				defer s.end(false)
++				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++				defer cancel()
++				warm := startAsk(ctx, s, streamAsk(1, "warm"))
++				q := readFrame(t, far)
++				a := streamAsk(2, "held")
++				held := startAsk(ctx, s, a)
++				qa := readFrame(t, far)
++				writeFrame(far, streamReply(q, 1))
++				if r := <-warm; r.err != nil {
++					t.Fatal(r.err)
++				}
++
++				s.turn <- struct{}{}
++				budget := 4 * time.Second
++				if mode == "short-deadline" {
++					budget = streamPatience + 5*time.Millisecond
++				}
++				start := time.Now()
++				child, stop := context.WithTimeout(ctx, budget)
++				defer stop()
++				b := streamAsk(3, "queued")
++				queued := startAsk(child, s, b)
++				synctest.Wait()
++				time.Sleep(streamPatience - 10*time.Millisecond)
++				<-s.turn
++				qb := readFrame(t, far)
++				synctest.Wait()
++				wrote := time.Now()
++				if mode == "silent" {
++					r := <-queued
++					if !errors.Is(r.err, ErrEnded) || !s.Over() || time.Since(wrote) != streamPatience {
++						t.Fatalf("silence ended after %v from write, err=%v", time.Since(wrote), r.err)
++					}
++					if r := <-held; !errors.Is(r.err, ErrEnded) {
++						t.Fatal("silent stream retained another query")
++					}
++					return
++				}
++				if mode == "short-deadline" {
++					if r := <-queued; !errors.Is(r.err, context.DeadlineExceeded) || time.Since(start) != budget || s.Over() {
++						t.Fatalf("caller deadline: elapsed=%v err=%v over=%v", time.Since(start), r.err, s.Over())
++					}
++				} else {
++					time.Sleep(20 * time.Millisecond)
++					synctest.Wait()
++					if s.Over() {
++						t.Fatal("healthy stream ended while waiting 20 ms after local queueing")
++					}
++					writeFrame(far, streamReply(qb, 3))
++					if r := <-queued; r.err != nil || !bytes.Equal(r.reply, streamReply(b, 3)) {
++						t.Fatal("queued reply lost")
++					}
++				}
++				writeFrame(far, streamReply(qa, 2))
++				if r := <-held; r.err != nil || !bytes.Equal(r.reply, streamReply(a, 2)) {
++					t.Fatal("pending reply lost")
++				}
++			})
++		})
++	}
++}
+diff --git a/core/mini-box/dnswire/stream_cancel_test.go b/core/mini-box/dnswire/stream_cancel_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..aa7cbe173f91c01f03d9f732441af96afea31371
+--- /dev/null
++++ b/core/mini-box/dnswire/stream_cancel_test.go
+@@ -0,0 +1,76 @@
++package dnswire
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"net"
++	"os"
++	"testing"
++	"time"
++)
++
++// Cancel just before the second query is about to write. Simulate an
++// expired socket deadline if the client tries to send that stale query.
++type cancelAtDeadline struct {
++	net.Conn
++	cancel        context.CancelFunc
++	turns, writes int // only the current holder of Stream.turn accesses these
++}
++
++func (c *cancelAtDeadline) SetWriteDeadline(at time.Time) error {
++	c.turns++
++	if c.turns == 2 {
++		c.cancel()
++	}
++	return c.Conn.SetWriteDeadline(at)
++}
++
++func (c *cancelAtDeadline) Write(b []byte) (int, error) {
++	c.writes++
++	if c.turns == 2 {
++		return 0, os.ErrDeadlineExceeded
++	}
++	return c.Conn.Write(b)
++}
++
++func TestStreamCanceledBeforeWriteKeepsSiblings(t *testing.T) {
++	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
++	defer cancel()
++	child, stop := context.WithCancel(ctx)
++	defer stop()
++	near, far := net.Pipe()
++	defer far.Close()
++	far.SetDeadline(time.Now().Add(3 * time.Second))
++	c := &cancelAtDeadline{Conn: near, cancel: stop}
++	s := NewStream(c, time.Minute, nil)
++	defer s.end(false)
++	a := streamAsk(1, "held")
++	first := startAsk(ctx, s, a)
++	q := readFrame(t, far)
++	_, err := s.Exchange(child, streamAsk(2, "stale"))
++	if !errors.Is(err, context.Canceled) || s.Over() || c.writes != 1 {
++		t.Fatalf("cancel affected shared stream: err=%v over=%v writes=%d", err, s.Over(), c.writes)
++	}
++	writeFrame(far, streamReply(q, 1))
++	if got := <-first; got.err != nil || !bytes.Equal(got.reply, streamReply(a, 1)) {
++		t.Fatal("held sibling lost")
++	}
++	b := streamAsk(3, "next")
++	third := startAsk(ctx, s, b)
++	writeFrame(far, streamReply(readFrame(t, far), 3))
++	if got := <-third; got.err != nil || !bytes.Equal(got.reply, streamReply(b, 3)) || c.writes != 2 {
++		t.Fatal("stream unavailable for next query")
++	}
++}
++
++// The reader may release an ID before its canceled caller wakes up. After
++// wraparound, that caller must not remove another query from the table.
++func TestStreamForgetKeepsReusedID(t *testing.T) {
++	old, next := new(streamQuery), new(streamQuery)
++	s := &Stream{waiting: map[uint16]*streamQuery{3: next}}
++	s.forget(3, old)
++	if s.waiting[3] != next {
++		t.Fatal("late cancellation stole a reused ID")
++	}
++}

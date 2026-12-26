@@ -1,0 +1,56 @@
+{
+  "miniregular": {
+    "package_fail": 0,
+    "package_pass": 10,
+    "package_skip": 2,
+    "test_fail": 0,
+    "test_pass": 284
+  },
+  "minirace": {
+    "package_fail": 0,
+    "package_pass": 10,
+    "package_skip": 2,
+    "test_fail": 0,
+    "test_pass": 284
+  },
+  "tun": {
+    "package_fail": 0,
+    "package_pass": 1,
+    "test_fail": 0,
+    "test_pass": 84
+  },
+  "tun-race": {
+    "package_fail": 0,
+    "package_pass": 1,
+    "test_fail": 0,
+    "test_pass": 84
+  },
+  "verified-race-0": {
+    "package_fail": 0,
+    "package_pass": 1,
+    "test_fail": 0,
+    "test_pass": 118,
+    "test_skip": 1
+  },
+  "verified-race-1": {
+    "package_fail": 0,
+    "package_pass": 1,
+    "test_fail": 0,
+    "test_pass": 135,
+    "test_skip": 1
+  },
+  "verified-race-2": {
+    "package_fail": 0,
+    "package_pass": 1,
+    "test_fail": 0,
+    "test_pass": 100,
+    "test_skip": 0
+  },
+  "engine_total": 355,
+  "engine_disjoint": true,
+  "vet": true,
+  "nonrace_confirmation": [
+    "TestCrashReportSurvivesTheProcess",
+    "TestMiniVisionEndsWithoutAnAlert"
+  ]
+}

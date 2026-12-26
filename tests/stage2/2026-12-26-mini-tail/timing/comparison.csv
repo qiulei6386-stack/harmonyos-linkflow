@@ -1,0 +1,9 @@
+scenario,metric,pairs,baseline,candidate,delta_pct,wins,paired_delta_pct
+requests_in_a_row,"each, ms",24,2.165,2.07,-4.39,13,-3.93
+requests_in_a_row,"the slowest of twenty, ms",24,6.975,7.105,1.86,11,2.71
+requests_in_a_row,CPU ms for each,24,1.81,1.78,-1.66,14,-2.56
+requests_in_a_row,threads woken for each,24,30.93,32.06,3.65,9,2.89
+requests_in_a_row,after 400 of them: anonymous MiB,24,9.825,9.79,-0.36,16,-0.47
+requests_in_a_row,after 400 of them: Go's MiB,24,13.45,13.4,-0.37,10,0.0
+page_of_40_requests,"the page, ms",24,69.285,71.67,3.44,12,1.83
+page_of_40_requests,CPU ms for the page,24,74.225,73.665,-0.75,9,1.46

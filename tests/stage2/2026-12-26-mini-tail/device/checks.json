@@ -1,0 +1,72 @@
+{
+  "install_kept": {
+    "nodes": true,
+    "split": true,
+    "settings": true
+  },
+  "start_tun_seen_sec": 0.59,
+  "stop_tun_gone_sec": 0.58,
+  "after_stop": [
+    {
+      "t": 421,
+      "systemOff": true,
+      "uiOff": true
+    },
+    {
+      "t": 427,
+      "systemOff": true,
+      "uiOff": true
+    },
+    {
+      "t": 441,
+      "systemOff": true,
+      "uiOff": true
+    }
+  ],
+  "original_files_restored": true,
+  "original_scope": true,
+  "original_settings": true,
+  "connected": true,
+  "temp_removed": true,
+  "timeoutMs": 30000,
+  "overrideRemoved": true,
+  "desk": {
+    "count": 8,
+    "span_sec": 316,
+    "max_gap": 46,
+    "rss_kib": [
+      99576,
+      112436
+    ],
+    "vpn_cpu_sec": [
+      4,
+      5
+    ],
+    "success": {
+      "live": 8,
+      "sameProcess": 8,
+      "sameSession": 8,
+      "scope": 8
+    }
+  },
+  "sleep": {
+    "count": 13,
+    "span_sec": 720,
+    "max_gap": 61,
+    "rss_kib": [
+      109016,
+      110944
+    ],
+    "vpn_cpu_sec": [
+      0,
+      1
+    ],
+    "success": {
+      "live": 13,
+      "sameProcess": 13,
+      "sameSession": 13,
+      "scope": 13
+    }
+  },
+  "gaps": 0
+}

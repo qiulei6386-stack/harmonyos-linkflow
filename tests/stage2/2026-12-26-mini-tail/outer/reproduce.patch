@@ -1,0 +1,129 @@
+diff --git a/core/mini-box/route_outer_proxy_test.go b/core/mini-box/route_outer_proxy_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..491e46045ef7a1e35cd535f8c500b8dbadef02b3
+--- /dev/null
++++ b/core/mini-box/route_outer_proxy_test.go
+@@ -0,0 +1,55 @@
++package minibox_test
++
++import (
++	"context"
++	"net/netip"
++	"testing"
++
++	box "linkflow.local/mini-box"
++	"linkflow.local/mini-box/policy"
++)
++
++// A name explicitly listed for direct use should not take an ECH flow
++// direct when the engine has returned the same address for a proxied
++// service, even when the address itself already defaults to proxy.
++func TestOuterNameOnProxyAddress(t *testing.T) {
++	ctx := context.Background()
++	const front = "static.bilibili.com"
++	dst := netip.MustParseAddrPort("192.0.2.80:443")
++	for _, mode := range []string{"smart", "exception"} {
++		t.Run(mode, func(t *testing.T) {
++			w := &routeWire{}
++			rules := smartRules()
++			if mode == "exception" {
++				rules = []policy.Rule{{Action: policy.Direct, Domains: []string{front}}}
++			}
++			e := portableEngine(t, box.Config{Default: policy.Proxy, Rules: rules, DirectDNS: routeDirectDNS, ProxyDNS: routeProxyDNS},
++				box.Outbounds{Direct: w.outbound("direct"), Proxy: w.outbound("proxy")})
++			check := func(network string, outer bool, want string) {
++				t.Helper()
++				dial := e.DialFlow
++				if outer {
++					dial = e.DialOuter
++				}
++				start := len(w.snapshot())
++				conn, err := dial(ctx, network, dst, front)
++				if err != nil {
++					t.Fatal(err)
++				}
++				conn.Close()
++				dials := w.snapshot()[start:]
++				if len(dials) != 1 || dials[0].outbound != want {
++					t.Errorf("%s outer=%t got %+v; want %s", network, outer, dials, want)
++				}
++			}
++			check("tcp", true, "direct")
++			if _, err := e.ExchangeDNS(ctx, dnsQuery("rr1.googlevideo.com", 1)); err != nil {
++				t.Fatal(err)
++			}
++			for _, n := range []string{"tcp", "udp"} {
++				check(n, true, "proxy")
++				check(n, false, "direct")
++			}
++		})
++	}
++}
+diff --git a/core/mini-box/route_outer_bench_test.go b/core/mini-box/route_outer_bench_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..da72fb8c1a8ef2f879cd2dadd05d9ddb2528eca3
+--- /dev/null
++++ b/core/mini-box/route_outer_bench_test.go
+@@ -0,0 +1,62 @@
++package minibox
++
++import (
++	"context"
++	"net/netip"
++	"testing"
++
++	"linkflow.local/mini-box/policy"
++)
++
++// Identical inputs before and after the fix. No DNS or network calls.
++func BenchmarkOuterGuard(b *testing.B) {
++	for _, mode := range []string{"global", "exception", "smart", "pressure", "ech", "plain"} {
++		b.Run(mode, func(b *testing.B) {
++			cfg := Config{Default: policy.Proxy}
++			if mode != "global" {
++				cfg.Rules = []policy.Rule{{Action: policy.Direct, Suffixes: []string{"example"}}}
++			}
++			if mode != "exception" && mode != "global" {
++				cfg.Rules = append(cfg.Rules, policy.Rule{Action: policy.Direct, CIDRs: []string{"203.0.113.0/24"}})
++			}
++			e, err := Open(cfg, Outbounds{})
++			if err != nil {
++				b.Fatal(err)
++			}
++			defer e.Close()
++			ip := netip.MustParseAddr("192.0.2.80")
++			answer := routeReply(0, routeRecord(1, 600, ip.AsSlice()))
++			bind := func() {
++				if _, err := e.settleExit(context.Background(), answer, nil, 1, e.trackDNS, ""); err != nil {
++					b.Fatal(err)
++				}
++			}
++			bind()
++			if mode == "pressure" {
++				for i := range 4096 {
++					answer[len(answer)-2] = byte(i >> 8)
++					answer[len(answer)-1] = byte(i)
++					bind()
++				}
++			}
++			b.ReportAllocs()
++			b.ResetTimer()
++			switch mode {
++			case "plain", "ech":
++				for range b.N {
++					e.namedRoute("front.example", ip, "tcp", 443, mode == "ech")
++				}
++			case "pressure":
++				for i := range b.N {
++					answer[len(answer)-2] = byte(i >> 8)
++					answer[len(answer)-1] = byte(i)
++					bind()
++				}
++			default:
++				for range b.N {
++					bind()
++				}
++			}
++		})
++	}
++}
