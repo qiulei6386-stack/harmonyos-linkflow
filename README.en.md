@@ -2,16 +2,32 @@
   <img src="docs/assets/icon.png" width="88" alt="LinkFlow">
 </p>
 <h1 align="center">LinkFlow · Open-source HarmonyOS VPN client</h1>
-<p align="center">Per-app split tunneling with sing-box</p>
+<p align="center">Native HarmonyOS VPN · MINI-BOX and sing-box</p>
 <p align="center">
   <a href="README.md">简体中文</a> · English · <a href="https://qiulei6386-stack.github.io/harmonyos-linkflow/en/">Website</a> · <a href="https://qiulei6386-stack.github.io/harmonyos-linkflow/en/guide/">User guide</a> · <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop">Source</a> · <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/releases">Releases</a>
 </p>
 
-LinkFlow is a native VPN client for HarmonyOS 7.0 (API 26) phones. It uses ArkTS and ArkUI for the interface and sing-box for traffic routing.
+LinkFlow is a native VPN client for HarmonyOS 7.0 (API 26) phones, built with ArkTS and ArkUI. The development build supports LinkFlow’s own MINI-BOX engine alongside sing-box.
 
 Turn on **Smart Routing** and connect. Website rules decide whether requests from EasyAbroad (出境易), DroiTong (卓易通) and Huawei Browser go directly to their destination or through a proxy. Other apps keep their usual network path. You don't need to enter package names.
 
 **There is no public installer or app store listing yet.** To try the latest features, [build and sign](#build-from-source) the [`develop` branch](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop) locally. Bring a connection profile you have permission to use. LinkFlow provides no proxy servers or subscriptions.
+
+## MINI-BOX, developed by LinkFlow
+
+On fresh installs of the [development build](https://github.com/qiulei6386-stack/harmonyos-linkflow/commit/82bf1dd7a2809c301849af913f0810859bdc376c), **compatible configurations use MINI-BOX by default**. Auto checks the server, routing rules, assigned exits and backups before connecting. If MINI-BOX cannot handle the full configuration, Auto uses a validated sing-box configuration. Upgrades retain your previous choice. Disconnect to choose Auto, MINI-BOX or sing-box under **Settings → Network engine**.
+
+LinkFlow developed the [MINI-BOX routing logic, DNS cache and exit selection](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/82bf1dd7a2809c301849af913f0810859bdc376c/core/mini-box) in-house. The standalone Go module uses only its own code and the Go standard library. The app uses gVisor for TCP/IP and [open-source components](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/82bf1dd7a2809c301849af913f0810859bdc376c/THIRD_PARTY_NOTICES.md) such as sing, sing-shadowsocks2 and quic-go in its [protocol adapters](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/82bf1dd7a2809c301849af913f0810859bdc376c/core/linkflow-singbox/pkg/engine).
+
+### Test results · December 26, 2026
+
+| Test | Result |
+| --- | --- |
+| [HarmonyOS phone · earlier build cf5ece5](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/67a5d893da3d13e6ab85f56ced91adacb71bb5f7/tests/stage2/2026-12-26-mini-tail/device/README.md) | All three public pages responded in Huawei Browser. After restoring the original settings, all 13 samples over 12 minutes with the screen locked showed the same VPN process, a tunnel and the same session receipt. |
+| [Smart routing · offline replay](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/34fd3def7a817f0a6eda57581a4b823ec5906a13/tests/stage2/2026-12-26-mini-default/reroute/README.md) | MINI-BOX routed 296 of 301 domestic samples directly and the other five through the proxy. All 472 overseas samples used the proxy. |
+| [TLS tickets enabled · Linux simulation](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/34fd3def7a817f0a6eda57581a4b823ec5906a13/tests/stage2/2026-12-26-mini-default/performance/README.md) | Across 24 pairs, median page completion time with 40 concurrent requests fell 5.91%. Sequential short connections took 1.15% longer at P95 and 6.09% longer at P99. Changes are medians of paired percentages. |
+
+The phone was on USB power. Overnight reliability and battery use remain unverified. Automatic selection on fresh installs and the latest optimizations have passed [offline checks](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/34fd3def7a817f0a6eda57581a4b823ec5906a13/tests/stage2/2026-12-26-mini-default/README.md) and still need device testing.
 
 ## Versions and test coverage
 
@@ -42,7 +58,7 @@ These cropped screenshots show an earlier build on a HarmonyOS phone. The curren
 
 To select only the browser or edit website rules, open **Advanced** using the gear icon in Routing. When turning Smart Routing off, review which apps will be restored. To disconnect the VPN, use Home.
 
-**Why do some sites still connect directly?** HarmonyOS determines which apps enter the VPN tunnel. Inside the tunnel, sing-box applies website rules to each request. See the [guide to importing profiles, routing apps and troubleshooting](https://qiulei6386-stack.github.io/harmonyos-linkflow/en/guide/).
+**Why do some sites still connect directly?** HarmonyOS determines which apps enter the VPN tunnel. Inside the tunnel, the selected engine applies website rules to each request. See the [guide to importing profiles, routing apps and troubleshooting](https://qiulei6386-stack.github.io/harmonyos-linkflow/en/guide/).
 
 ## Privacy and local data
 

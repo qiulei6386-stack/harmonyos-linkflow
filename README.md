@@ -2,16 +2,32 @@
   <img src="docs/assets/icon.png" width="88" alt="LinkFlow">
 </p>
 <h1 align="center">LinkFlow · 开源鸿蒙 VPN 客户端</h1>
-<p align="center">Native HarmonyOS VPN client powered by sing-box</p>
+<p align="center">鸿蒙原生 VPN · MINI-BOX 与 sing-box 双内核</p>
 <p align="center">
   简体中文 · <a href="README.en.md">English</a> · <a href="https://qiulei6386-stack.github.io/harmonyos-linkflow/">项目官网</a> · <a href="https://qiulei6386-stack.github.io/harmonyos-linkflow/guide/">使用指南</a> · <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop">开发源码</a> · <a href="https://github.com/qiulei6386-stack/harmonyos-linkflow/releases">版本发布</a>
 </p>
 
-LinkFlow 是为 HarmonyOS 7.0（API 26）手机开发的原生 VPN 客户端，使用 ArkTS 和 ArkUI 构建界面，由 sing-box 处理网络转发。
+LinkFlow 是为 HarmonyOS 7.0（API 26）手机开发的原生 VPN 客户端，界面使用 ArkTS 和 ArkUI。开发版支持 LinkFlow 自主研发的 MINI-BOX 与 sing-box。
 
 打开**智能分流**并连接后，出境易、卓易通和华为浏览器会按网站规则自动选择直连或代理。其他应用沿用原来的网络。无需输入应用名或包名。
 
 **目前尚未上架，也没有公开安装包。** 要试用最新功能，请从 [`develop` 分支](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/develop)自行[编译和签名](#从源码构建)。请自备有权使用的连接配置。项目不提供节点或订阅服务。
+
+## MINI-BOX 自研内核
+
+新用户在 [开发版](https://github.com/qiulei6386-stack/harmonyos-linkflow/commit/82bf1dd7a2809c301849af913f0810859bdc376c) 中直接连接即可。**兼容的配置默认使用 MINI-BOX**。自动模式会先检查节点、分流规则、指定出口和备用节点。如果 MINI-BOX 无法完整支持这份配置，应用会在连接前选用通过校验的 sing-box 配置。老用户升级保留原选择。断开后，可在「设置 → 网络内核」切换自动或手动指定内核。
+
+LinkFlow 自主研发了 [MINI-BOX 的分流、DNS 缓存和出口选择逻辑](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/82bf1dd7a2809c301849af913f0810859bdc376c/core/mini-box)。独立 Go 模块仅使用标准库和模块内代码。应用还使用 gVisor 处理 TCP/IP，并在[部分协议适配](https://github.com/qiulei6386-stack/harmonyos-linkflow/tree/82bf1dd7a2809c301849af913f0810859bdc376c/core/linkflow-singbox/pkg/engine)中使用 sing、sing-shadowsocks2、quic-go 等[开源组件](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/82bf1dd7a2809c301849af913f0810859bdc376c/THIRD_PARTY_NOTICES.md)。
+
+### 2026 年 12 月 26 日测试结果
+
+| 测试 | 结果 |
+| --- | --- |
+| [鸿蒙真机 · 较早构建 cf5ece5](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/67a5d893da3d13e6ab85f56ced91adacb71bb5f7/tests/stage2/2026-12-26-mini-tail/device/README.md) | 华为浏览器访问的 3 个公开页面均有响应。恢复原配置后锁屏 12 分钟，13 次采样均见原 VPN 进程、隧道及同一会话回执。 |
+| [智能分流 · 固定离线样本](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/34fd3def7a817f0a6eda57581a4b823ec5906a13/tests/stage2/2026-12-26-mini-default/reroute/README.md) | 301 个国内样本中，MINI-BOX 直连了 296 个，其余 5 个经节点。472 个境外样本均经节点。 |
+| [TLS 票据 · Linux 模拟](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/34fd3def7a817f0a6eda57581a4b823ec5906a13/tests/stage2/2026-12-26-mini-default/performance/README.md) | 24 组配对中，40 并发整页完成时间的中位数下降 5.91%。串行短连接的 P95 增加 1.15%，P99 增加 6.09%。变化按每对百分比取中位数。 |
+
+真机测试时接着 USB，未验证整夜不断联或拔电续航。新装自动选核与最新优化已完成[离线验证](https://github.com/qiulei6386-stack/harmonyos-linkflow/blob/34fd3def7a817f0a6eda57581a4b823ec5906a13/tests/stage2/2026-12-26-mini-default/README.md)，尚待真机复测。
 
 ## 版本与验证进度
 
@@ -42,7 +58,7 @@ LinkFlow 是为 HarmonyOS 7.0（API 26）手机开发的原生 VPN 客户端，�
 
 想只选浏览器或自定义网站规则，点「分流」右上角的齿轮。关闭智能分流时先核对将要恢复的范围。要断开 VPN，请回到「首页」操作。
 
-**为什么选了应用，部分网站仍然直连？** 系统 VPN 决定哪些应用进入隧道，sing-box 再按网站规则决定每次请求的去向。详见[配置导入、应用分流与问题排查指南](https://qiulei6386-stack.github.io/harmonyos-linkflow/guide/)。
+**为什么选了应用，部分网站仍然直连？** 系统 VPN 决定哪些应用进入隧道，所选内核再按网站规则决定每次请求的去向。详见[配置导入、应用分流与问题排查指南](https://qiulei6386-stack.github.io/harmonyos-linkflow/guide/)。
 
 ## 隐私与数据管理
 
