@@ -1,0 +1,87 @@
+core,measurement,before_median,before_min,before_max,after_median,after_min,after_max,median_pct_change,ranges_overlap
+mini-box,"download / 1 at a time, CPU ms per MiB",2.66,2.32,5.65,5.06,2.34,5.88,90.2,True
+sing-box,"download / 1 at a time, CPU ms per MiB",7.78,6.13,8.74,6.27,5.72,11.12,-19.4,True
+mihomo-android,"download / 1 at a time, CPU ms per MiB",3.58,2.45,3.8,4.83,2.55,7.37,34.9,True
+xray,"download / 1 at a time, CPU ms per MiB",3.25,2.46,4.81,3.26,2.84,5.75,0.3,True
+mini-box,"download / 1 at a time, MiB/s",524.69,153.86,613.32,299.47,126.27,615.53,-42.9,True
+sing-box,"download / 1 at a time, MiB/s",202.16,129.82,327.33,323.54,70.87,357.69,60.0,True
+mihomo-android,"download / 1 at a time, MiB/s",528.91,335.6,820.56,184.79,121.44,774.53,-65.1,True
+xray,"download / 1 at a time, MiB/s",277.07,257.35,542.09,232.55,117.41,370.72,-16.1,True
+mini-box,"download / 1 at a time, with application and node",3.87,3.34,8.27,7.29,3.37,8.51,88.4,True
+sing-box,"download / 1 at a time, with application and node",10.24,8.04,11.34,8.2,7.51,14.7,-19.9,True
+mihomo-android,"download / 1 at a time, with application and node",4.97,3.41,5.2,6.56,3.55,10.21,32.0,True
+xray,"download / 1 at a time, with application and node",5.1,3.91,7.62,5.24,4.43,8.92,2.7,True
+mini-box,"download / 6 at a time, CPU ms per MiB",4.26,2.73,5.5,5.23,3.44,6.25,22.8,True
+sing-box,"download / 6 at a time, CPU ms per MiB",7.75,6.38,9.31,8.4,5.2,10.13,8.4,True
+mihomo-android,"download / 6 at a time, CPU ms per MiB",4.79,4.02,6.0,5.48,4.66,7.58,14.4,True
+xray,"download / 6 at a time, CPU ms per MiB",3.06,2.44,4.25,3.02,2.48,4.06,-1.3,True
+mini-box,"download / 6 at a time, MiB/s",364.67,189.3,618.48,218.91,137.57,503.41,-40.0,True
+sing-box,"download / 6 at a time, MiB/s",103.36,25.38,141.77,26.42,19.75,102.62,-74.4,True
+mihomo-android,"download / 6 at a time, MiB/s",293.18,262.6,525.76,170.2,124.51,324.28,-41.9,True
+xray,"download / 6 at a time, MiB/s",554.67,535.09,1123.1,347.2,265.18,1071.37,-37.4,True
+mini-box,"download / 6 at a time, with application and node",6.22,3.98,7.99,7.41,4.96,9.09,19.1,True
+sing-box,"download / 6 at a time, with application and node",10.1,8.46,12.27,11.08,6.93,13.38,9.7,True
+mihomo-android,"download / 6 at a time, with application and node",6.85,5.89,8.55,7.86,6.6,10.98,14.7,True
+xray,"download / 6 at a time, with application and node",4.34,3.59,6.19,4.55,3.67,5.81,4.8,True
+mini-box,"open_and_quiet / 200 open, locked: Go's MiB",16.7,16.6,16.9,16.9,16.8,17.2,1.2,True
+sing-box,"open_and_quiet / 200 open, locked: Go's MiB",27.3,27.0,27.6,27.7,27.6,27.9,1.5,True
+mini-box,"open_and_quiet / 200 open, locked: anonymous MiB",13.2,13.06,13.3,13.33,13.12,13.51,1.0,True
+sing-box,"open_and_quiet / 200 open, locked: anonymous MiB",21.7,21.69,21.84,22.11,22.07,22.24,1.9,False
+mihomo-android,"open_and_quiet / 200 open, locked: anonymous MiB",27.12,26.58,27.73,27.0,26.84,27.36,-0.4,True
+xray,"open_and_quiet / 200 open, locked: anonymous MiB",31.23,30.34,31.37,30.82,30.46,31.1,-1.3,True
+mini-box,open_and_quiet / 200 open: Go's MiB,19.8,19.5,20.3,20.4,19.8,21.0,3.0,True
+sing-box,open_and_quiet / 200 open: Go's MiB,30.3,29.6,30.8,30.4,30.3,30.6,0.3,True
+mini-box,open_and_quiet / 200 open: anonymous MiB,16.15,15.77,16.6,16.65,15.92,17.07,3.1,True
+sing-box,open_and_quiet / 200 open: anonymous MiB,24.64,23.68,24.78,24.58,24.3,24.79,-0.2,True
+mihomo-android,open_and_quiet / 200 open: anonymous MiB,27.12,26.58,27.73,27.0,26.84,27.36,-0.4,True
+xray,open_and_quiet / 200 open: anonymous MiB,31.23,30.34,31.37,30.82,30.46,31.1,-1.3,True
+mini-box,open_and_quiet / 50 open: Go's MiB,15.1,14.6,15.2,14.9,14.6,15.4,-1.3,True
+sing-box,open_and_quiet / 50 open: Go's MiB,15.5,15.5,15.8,15.9,15.8,16.3,2.6,True
+mini-box,open_and_quiet / 50 open: anonymous MiB,11.0,10.54,11.21,10.87,10.49,11.22,-1.2,True
+sing-box,open_and_quiet / 50 open: anonymous MiB,11.35,11.1,11.36,11.49,11.42,11.56,1.2,False
+mihomo-android,open_and_quiet / 50 open: anonymous MiB,16.99,16.58,17.55,17.36,17.34,17.87,2.2,True
+xray,open_and_quiet / 50 open: anonymous MiB,14.95,14.66,14.96,14.57,14.55,14.92,-2.5,True
+mini-box,open_and_quiet / none open: Go's MiB,12.6,12.6,12.7,12.3,12.2,12.9,-2.4,True
+sing-box,open_and_quiet / none open: Go's MiB,11.5,11.3,11.6,11.7,11.5,12.1,1.7,True
+mini-box,open_and_quiet / none open: anonymous MiB,8.23,8.19,8.23,8.0,8.0,8.58,-2.8,True
+sing-box,open_and_quiet / none open: anonymous MiB,7.29,7.21,7.34,7.63,7.45,7.65,4.7,False
+mihomo-android,open_and_quiet / none open: anonymous MiB,13.6,13.33,14.12,13.7,13.7,14.34,0.7,True
+xray,open_and_quiet / none open: anonymous MiB,9.16,8.76,9.24,9.22,9.09,9.45,0.7,True
+mini-box,requests_in_a_row / CPU ms for each,1.46,0.79,2.16,0.92,0.89,4.37,-37.0,True
+sing-box,requests_in_a_row / CPU ms for each,1.35,1.06,2.17,1.88,0.88,6.32,39.3,True
+mihomo-android,requests_in_a_row / CPU ms for each,1.17,0.99,1.73,0.72,0.62,2.86,-38.5,True
+xray,requests_in_a_row / CPU ms for each,1.72,1.13,2.42,1.09,0.88,5.43,-36.6,True
+mini-box,requests_in_a_row / after 400 of them: Go's MiB,13.6,13.5,13.8,13.3,13.3,13.4,-2.2,False
+sing-box,requests_in_a_row / after 400 of them: Go's MiB,18.0,18.0,18.5,18.5,17.5,18.7,2.8,True
+mini-box,requests_in_a_row / after 400 of them: anonymous MiB,9.84,9.79,9.99,9.77,9.68,9.88,-0.7,True
+sing-box,requests_in_a_row / after 400 of them: anonymous MiB,13.94,13.86,14.46,14.6,13.77,14.68,4.7,True
+mihomo-android,requests_in_a_row / after 400 of them: anonymous MiB,24.01,23.67,24.27,23.81,23.41,24.26,-0.8,True
+xray,requests_in_a_row / after 400 of them: anonymous MiB,12.29,12.21,12.75,12.72,11.59,13.18,3.5,True
+mini-box,"requests_in_a_row / each, ms",1.49,0.86,2.58,0.96,0.91,6.46,-35.6,True
+sing-box,"requests_in_a_row / each, ms",1.21,0.97,2.38,1.67,0.83,9.01,38.0,True
+mihomo-android,"requests_in_a_row / each, ms",1.65,1.1,1.92,0.79,0.72,4.54,-52.1,True
+xray,"requests_in_a_row / each, ms",2.08,1.09,2.3,1.02,0.87,8.94,-51.0,True
+mini-box,"requests_in_a_row / the slowest of twenty, ms",2.48,1.15,7.99,2.07,1.41,16.91,-16.5,True
+sing-box,"requests_in_a_row / the slowest of twenty, ms",2.16,1.52,7.55,3.0,1.16,22.8,38.9,True
+mihomo-android,"requests_in_a_row / the slowest of twenty, ms",3.54,1.67,3.69,1.48,1.19,11.31,-58.2,True
+xray,"requests_in_a_row / the slowest of twenty, ms",5.16,1.92,5.18,1.67,1.57,21.6,-67.6,True
+mini-box,requests_in_a_row / threads woken for each,28.89,21.55,33.91,23.49,23.27,40.42,-18.7,True
+sing-box,requests_in_a_row / threads woken for each,29.43,27.78,31.37,32.63,26.97,42.27,10.9,True
+mihomo-android,requests_in_a_row / threads woken for each,27.66,22.18,27.95,19.86,19.1,41.88,-28.2,True
+xray,requests_in_a_row / threads woken for each,25.03,22.34,29.93,21.64,20.99,33.78,-13.5,True
+mini-box,"upload / 1 at a time, CPU ms per MiB",5.38,3.72,5.56,4.95,2.75,9.03,-8.0,True
+sing-box,"upload / 1 at a time, CPU ms per MiB",5.35,5.14,5.83,6.37,5.73,11.72,19.1,True
+mihomo-android,"upload / 1 at a time, CPU ms per MiB",4.3,2.27,7.38,5.16,3.49,7.41,20.0,True
+xray,"upload / 1 at a time, CPU ms per MiB",2.08,1.34,3.07,2.29,1.67,3.98,10.1,True
+mini-box,"upload / 1 at a time, MiB/s",300.18,246.83,418.49,282.19,88.14,433.32,-6.0,True
+sing-box,"upload / 1 at a time, MiB/s",395.64,215.02,412.91,138.76,82.16,195.86,-64.9,False
+mihomo-android,"upload / 1 at a time, MiB/s",452.63,164.69,788.06,171.28,104.88,486.57,-62.2,True
+xray,"upload / 1 at a time, MiB/s",738.52,443.59,1062.6,291.26,185.35,797.46,-60.6,True
+mini-box,"upload / 6 at a time, CPU ms per MiB",5.64,5.18,8.59,5.35,4.0,11.05,-5.1,True
+sing-box,"upload / 6 at a time, CPU ms per MiB",5.94,5.82,6.51,8.16,5.76,13.65,37.4,True
+mihomo-android,"upload / 6 at a time, CPU ms per MiB",4.88,2.92,7.23,7.69,3.78,7.95,57.6,True
+xray,"upload / 6 at a time, CPU ms per MiB",2.34,1.67,3.09,2.2,1.87,3.76,-6.0,True
+mini-box,"upload / 6 at a time, MiB/s",381.24,191.61,421.14,292.53,86.22,334.33,-23.3,True
+sing-box,"upload / 6 at a time, MiB/s",316.26,216.05,363.59,118.93,85.29,248.8,-62.4,True
+mihomo-android,"upload / 6 at a time, MiB/s",594.71,300.69,1040.52,149.07,148.05,577.59,-74.9,True
+xray,"upload / 6 at a time, MiB/s",813.58,558.59,1139.34,377.35,237.94,865.34,-53.6,True

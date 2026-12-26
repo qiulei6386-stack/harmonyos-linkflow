@@ -1,0 +1,4 @@
+source,name,before_exit,after_exit,before_asked_home,after_asked_home
+12-mini-box,www.citics.com,incomplete,direct,1,1
+89-mini-box,www.didiglobal.com,node,direct,0,1
+fresh-mini-box,www.joyoung.com,node,direct,0,1

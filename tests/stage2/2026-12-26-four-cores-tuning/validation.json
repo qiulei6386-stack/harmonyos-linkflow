@@ -1,0 +1,88 @@
+{
+  "standalone_race": {
+    "pass_inclusive": 819,
+    "pass_top": 256,
+    "skipped": [],
+    "packages": [
+      "linkflow.local/mini-box",
+      "linkflow.local/mini-box/directdns",
+      "linkflow.local/mini-box/dnswire",
+      "linkflow.local/mini-box/nodedial",
+      "linkflow.local/mini-box/platform",
+      "linkflow.local/mini-box/policy",
+      "linkflow.local/mini-box/sniff",
+      "linkflow.local/mini-box/socks5",
+      "linkflow.local/mini-box/trojan",
+      "linkflow.local/mini-box/udpframe"
+    ]
+  },
+  "dual_engine_race": {
+    "pass_inclusive": 1283,
+    "pass_top": 337,
+    "skipped": [
+      "TestCrashReportChild",
+      "TestMiniVisionEndsWithoutAnAlert"
+    ],
+    "packages": [
+      "linkflow.local/core/pkg/engine"
+    ]
+  },
+  "tunnel_race": {
+    "pass_inclusive": 139,
+    "pass_top": 73,
+    "skipped": [],
+    "packages": [
+      "linkflow.local/core/pkg/minitun"
+    ]
+  },
+  "focused_regular": {
+    "pass_inclusive": 19,
+    "pass_top": 9,
+    "skipped": [],
+    "packages": [
+      "linkflow.local/core/pkg/engine",
+      "linkflow.local/core/pkg/minitun"
+    ]
+  },
+  "standalone_regular": {
+    "pass_inclusive": 819,
+    "pass_top": 256,
+    "skipped": [],
+    "packages": [
+      "linkflow.local/mini-box",
+      "linkflow.local/mini-box/directdns",
+      "linkflow.local/mini-box/dnswire",
+      "linkflow.local/mini-box/nodedial",
+      "linkflow.local/mini-box/platform",
+      "linkflow.local/mini-box/policy",
+      "linkflow.local/mini-box/sniff",
+      "linkflow.local/mini-box/socks5",
+      "linkflow.local/mini-box/trojan",
+      "linkflow.local/mini-box/udpframe"
+    ]
+  },
+  "vision_and_crash_regular": {
+    "pass_inclusive": 2,
+    "pass_top": 2,
+    "skipped": [],
+    "packages": [
+      "linkflow.local/core/pkg/engine"
+    ]
+  },
+  "app_tests": {
+    "tests": 2075,
+    "pass": 2075,
+    "fail": 0,
+    "skipped": 0,
+    "cancelled": 0
+  },
+  "sha256": {
+    "libsingbox.so": "e9dc6b5d0596905fef1cc72d104b3af477d2f2e44639c9515f265e6b4e58c867",
+    "entry-default-unsigned.hap": "1b22798e565823084918301a1813a62ef736fb555e0d7c8bef124f4313d0d62a",
+    "verified.so": "129cf42af07c09c2243bc7afddc1b7b63ec14349e018c39a4a755afe5e573724",
+    "engine-linux-arm64.test": "c968844d23e4861c9a1c8fc9a1266ff9220dee8de0d8cdc06333eb198f0c2a59"
+  },
+  "base_commit": "dfefaf5fc5df9bfde4d1e47631706846ce5ba7bd",
+  "production_and_tests_tree": "d53dcf0ec4e7ef74b17f25386d553cbc2ab227e1",
+  "source_patch_sha256": "9294bba1658a7b7ca63dfd58917f9ab6b841ca24e16d1933b653831af08dee36"
+}

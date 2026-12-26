@@ -1,0 +1,25 @@
+name,stage,runs,median_ns,min_ns,max_ns,bytes_per_op,allocs_per_op,samples_ns
+BenchmarkMiniDatagramSource/IPv4,before,5,189.2,186.4,211.1,40,3,186.4 204.1 189.0 211.1 189.2
+BenchmarkMiniDatagramSource/IPv6,before,5,270.8,262.0,277.1,40,3,262.0 275.6 277.1 270.8 270.0
+BenchmarkWireCut/v6=false/bytes=99,before,8,99.63,85.19,124.0,0.0,0.0,86.4 124.0 96.36 121.9 103.2 102.9 85.19 85.51
+BenchmarkWireCut/v6=false/bytes=32768,before,8,6368.0,4742.0,9535.0,0.0,0.0,6182.0 9535.0 6623.0 6985.0 5706.0 6554.0 4742.0 5148.0
+BenchmarkWireCut/v6=true/bytes=99,before,8,99.305,76.52,146.3,0.0,0.0,144.0 105.2 108.6 93.41 76.59 76.52 82.82 146.3
+BenchmarkWireCut/v6=true/bytes=32768,before,8,5418.5,4806.0,14389.0,0.0,0.0,8078.0 14389.0 4952.0 4876.0 5407.0 4806.0 5755.0 5430.0
+BenchmarkMiniShippedRouting/cn4,before,5,573.1,539.6,612.4,0,0,539.6 573.1 612.4 550.0 573.8
+BenchmarkMiniShippedRouting/foreign4,before,5,615.1,583.1,762.4,0,0,631.4 598.5 583.1 615.1 762.4
+BenchmarkMiniShippedRouting/cn6,before,5,730.7,705.7,782.5,0,0,782.5 730.7 762.7 705.7 718.1
+BenchmarkMiniShippedRouting/foreign6,before,5,724.6,717.6,748.0,0,0,717.6 724.6 743.9 748.0 723.7
+BenchmarkMiniShippedRouting/overseas_name,before,5,718.7,699.1,965.4,0,0,718.7 722.2 713.3 699.1 965.4
+BenchmarkMiniShippedRouting/explicit_proxy,before,5,764.0,726.3,871.9,0,0,871.9 726.3 749.1 764.0 771.9
+BenchmarkMiniDatagramSource/IPv4,after,5,10.88,10.59,11.57,0,0,10.82 10.59 10.88 11.57 11.3
+BenchmarkMiniDatagramSource/IPv6,after,5,12.1,11.5,12.4,0,0,12.33 12.1 11.5 12.4 11.73
+BenchmarkWireCut/v6=false/bytes=99,after,8,26.03,20.11,48.57,0.0,0.0,48.57 31.99 29.85 26.84 20.11 21.16 25.22 23.47
+BenchmarkWireCut/v6=false/bytes=32768,after,8,4380.0,3741.0,4957.0,0.0,0.0,4957.0 4802.0 4728.0 4573.0 3741.0 4017.0 3943.0 4187.0
+BenchmarkWireCut/v6=true/bytes=99,after,8,25.305,21.22,32.53,0.0,0.0,27.04 23.8 32.53 29.89 22.21 21.22 25.09 25.52
+BenchmarkWireCut/v6=true/bytes=32768,after,8,3883.0,3379.0,5235.0,0.0,0.0,3707.0 3379.0 4600.0 4687.0 5235.0 3400.0 3552.0 4059.0
+BenchmarkMiniShippedRouting/cn4,after,5,51.09,47.54,51.4,0,0,47.54 49.44 51.09 51.4 51.22
+BenchmarkMiniShippedRouting/foreign4,after,5,47.29,46.92,51.89,0,0,47.29 46.95 47.37 46.92 51.89
+BenchmarkMiniShippedRouting/cn6,after,5,70.13,61.99,76.24,0,0,61.99 65.61 70.13 75.95 76.24
+BenchmarkMiniShippedRouting/foreign6,after,5,67.73,64.6,69.08,0,0,69.08 67.73 66.54 64.6 68.91
+BenchmarkMiniShippedRouting/overseas_name,after,5,140.6,138.5,145.9,0,0,145.9 140.6 144.5 139.4 138.5
+BenchmarkMiniShippedRouting/explicit_proxy,after,5,148.5,147.3,155.1,0,0,148.5 147.9 155.1 154.5 147.3

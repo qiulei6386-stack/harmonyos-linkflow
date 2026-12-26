@@ -1,0 +1,921 @@
+diff --git a/core/linkflow-singbox/pkg/engine/backend_mini.go b/core/linkflow-singbox/pkg/engine/backend_mini.go
+index fb0fe2e4f061e06201b212586a00f72a2d81b0a8..884614d33206a75ade35e3876aecbff14242ef7d 100644
+--- a/core/linkflow-singbox/pkg/engine/backend_mini.go
++++ b/core/linkflow-singbox/pkg/engine/backend_mini.go
+@@ -86,6 +86,9 @@ func miniConfig(spec miniSpec) minibox.Config {
+ 				if route.ruleSet == "cn_domains" && route.Action == "direct" {
+ 					cfg.HomeDomains = []policy.Rule{cfg.Rules[i]}
+ 					cfg.HomeSubnet = miniHomeSubnet
++					// The public homepages only. International, API and other
++					// subdomains retain the normal ownership checks.
++					cfg.HomeCandidates = []string{"www.didiglobal.com", "www.joyoung.com"}
+ 					break
+ 				}
+ 			}
+diff --git a/core/linkflow-singbox/pkg/engine/core_rivals_routing_linux_test.go b/core/linkflow-singbox/pkg/engine/core_rivals_routing_linux_test.go
+index 59773880cc4380858864372ae5bd92a435c31db8..4622a2454f86018719e89d826dd6b75a95ed6477 100644
+--- a/core/linkflow-singbox/pkg/engine/core_rivals_routing_linux_test.go
++++ b/core/linkflow-singbox/pkg/engine/core_rivals_routing_linux_test.go
+@@ -132,17 +132,17 @@ func TestRivalRouting(t *testing.T) {
+ 	arrived := func(c net.Conn, exit, to string) {
+ 		defer c.Close()
+ 		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+-		name := ""
+ 		_ = tls.Server(c, &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+-			name = h.ServerName
++			// Record the exit before sending the alert that wakes up visit.
++			// Otherwise a fast client can report "nowhere" for a real arrival.
++			mu.Lock()
++			defer mu.Unlock()
++			if o := seen[h.ServerName]; o != nil {
++				o.Exit, o.To = exit, to
++			}
++			carries = carries || h.ServerName == probe
+ 			return nil, errors.New("that is all")
+ 		}}).Handshake()
+-		mu.Lock()
+-		defer mu.Unlock()
+-		if o := seen[name]; o != nil {
+-			o.Exit, o.To = exit, to
+-		}
+-		carries = carries || name == probe
+ 	}
+ 	var overHTTPS func(net.Conn)
+ 	var resolver tls.Certificate
+@@ -328,15 +328,25 @@ func TestRivalRouting(t *testing.T) {
+ 		})
+ 	}
+ 	all.Wait()
++	// A timed out visit can still have a late resolver or TLS callback.
++	mu.Lock()
++	snapshot := make(map[string]outcome, len(seen))
++	for name, o := range seen {
++		snapshot[name] = *o
++	}
++	mu.Unlock()
+ 	sum := map[string]int{}
+-	for _, o := range seen {
++	for _, o := range snapshot {
+ 		sum[o.Kind+" "+cmp.Or(o.Exit, "nowhere")]++
+ 		if o.AskedHome > 0 {
+ 			sum[o.Kind+" told home"]++
+ 		}
+ 	}
+ 	fmt.Printf("=%-18s %v\n", core, sum)
+-	text, _ := json.MarshalIndent(seen, "", " ")
++	text, err := json.MarshalIndent(snapshot, "", " ")
++	if err != nil {
++		t.Fatal(err)
++	}
+ 	if err := os.WriteFile(out, text, 0o600); err != nil {
+ 		t.Fatal(err)
+ 	}
+diff --git a/core/linkflow-singbox/pkg/engine/mini_home_view_test.go b/core/linkflow-singbox/pkg/engine/mini_home_view_test.go
+index 2a8b91af8ecf65a7deabc33b6357aa7fe9838ffb..2e99a06b488711540868b82308dd9804691790c2 100644
+--- a/core/linkflow-singbox/pkg/engine/mini_home_view_test.go
++++ b/core/linkflow-singbox/pkg/engine/mini_home_view_test.go
+@@ -46,7 +46,7 @@ func readHomeSample(t *testing.T, file string, names int) (s homeSample) {
+ 	return s
+ }
+ 
+-func shippedPlan(t *testing.T) miniSpec {
++func shippedPlan(t testing.TB) miniSpec {
+ 	t.Helper()
+ 	raw, err := os.ReadFile(filepath.Join("testdata", "mini_routing", "overseas_files.json"))
+ 	if err != nil {
+@@ -106,6 +106,7 @@ func (s homeSample) answer(query []byte, forHome bool) []byte {
+ type sampleResolvers struct {
+ 	homeSample
+ 	mu     sync.Mutex
++	soa    int      // all ownership queries sent to the node
+ 	direct []string // the names that the direct resolver has heard
+ 	subnet map[string]int
+ }
+@@ -134,6 +135,9 @@ func (r *sampleResolvers) dial(via string) minibox.DialFunc {
+ 				name, _ := dnswire.Question(query)
+ 				r.mu.Lock()
+ 				forHome := via == "direct"
++				if !forHome && query[12+len(sampleName(name))+1] == 6 {
++					r.soa++
++				}
+ 				if forHome {
+ 					r.direct = append(r.direct, name)
+ 				} else if at := 12 + len(sampleName(name)) + 4 + 15; len(query) > at {
+@@ -160,21 +164,24 @@ func TestRealSitesSeenFromHome(t *testing.T) {
+ 		names, chinese             int
+ 		missed, otherSitesAsDirect []string
+ 	}{
+-		// Those that are missed have name servers of their own that are on no list. They stay on the node, as all 45 did before.
+-		{"home_sites.json", 89, 39, []string{"mobvista.com", "ones.ai", "seebug.org", "www.didiglobal.com", "www.mobvista.com", "www.seebug.org"},
++		// The reviewed www.didiglobal.com homepage now passes local address validation. Other unverified names stay on the node.
++		{"home_sites.json", 89, 40, []string{"mobvista.com", "ones.ai", "seebug.org", "www.mobvista.com", "www.seebug.org"},
+ 			[]string{"news.cgtn.com", "www.cgtn.com"}}, // a Chinese broadcaster
+ 		// The same of 709 other sites, 279 Chinese and 430 foreign ones, chosen after all this was written.
+ 		{"home_sites_later.json", 12, 11, nil, nil},
+ 	} {
+ 		t.Run(s.file, func(t *testing.T) {
+-			realSitesSeenFromHome(t, readHomeSample(t, s.file, s.names), s.chinese, s.missed, s.otherSitesAsDirect)
++			realSitesSeenFromHome(t, readHomeSample(t, s.file, s.names), s.chinese, s.missed, s.otherSitesAsDirect, true)
+ 		})
+ 	}
+ }
+ 
+-func realSitesSeenFromHome(t *testing.T, sample homeSample, chinese int, noneOfThese, theseOthers []string) {
++func realSitesSeenFromHome(t *testing.T, sample homeSample, chinese int, noneOfThese, theseOthers []string, reviewed bool) {
+ 	r := &sampleResolvers{homeSample: sample, subnet: map[string]int{}}
+ 	cfg := miniConfig(shippedPlan(t))
++	if !reviewed {
++		cfg.HomeCandidates = nil
++	}
+ 	cfg.ProxyDNSTLS = false
+ 	e, err := minibox.Open(cfg, minibox.Outbounds{Proxy: r.dial("node"), Direct: r.dial("direct"), Extra: map[string]minibox.DialFunc{}})
+ 	if err != nil {
+@@ -226,6 +233,9 @@ func realSitesSeenFromHome(t *testing.T, sample homeSample, chinese int, noneOfT
+ 			}
+ 		}
+ 	}
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	t.Logf("ownership requests for %d sample names: %d", len(sample.Names), r.soa)
+ 	slices.Sort(missed)
+ 	slices.Sort(recognised["other"])
+ 	if !slices.Equal(missed, noneOfThese) || len(recognised["chinese"]) != chinese {
+@@ -353,7 +363,7 @@ func TestOverseasEditionsWithDomesticIP(t *testing.T) {
+ func TestHomeLookupRequiresDedicatedDomainPack(t *testing.T) {
+ 	spec := shippedPlan(t)
+ 	cfg := miniConfig(spec)
+-	if len(cfg.HomeDomains) != 1 || !cfg.HomeSubnet.IsValid() {
++	if len(cfg.HomeDomains) != 1 || len(cfg.HomeCandidates) == 0 || !cfg.HomeSubnet.IsValid() {
+ 		t.Fatal("dedicated domestic list missing")
+ 	}
+ 	// Preserve the actual patterns and order, but treat them as inline user rules.
+@@ -362,7 +372,89 @@ func TestHomeLookupRequiresDedicatedDomainPack(t *testing.T) {
+ 			spec.Routing.Rules[i].ruleSet = ""
+ 		}
+ 	}
+-	if cfg = miniConfig(spec); len(cfg.HomeDomains) != 0 || cfg.HomeSubnet.IsValid() || !cfg.RequeryDomesticAnswers {
++	if cfg = miniConfig(spec); len(cfg.HomeDomains) != 0 || len(cfg.HomeCandidates) != 0 || cfg.HomeSubnet.IsValid() || !cfg.RequeryDomesticAnswers {
+ 		t.Fatal("inline exceptions must not enable the additional regional lookup")
+ 	}
+ }
++
++// Include the real rule order, both address families, explicit names, and
++// fallback destinations. No resolver or network is involved in this benchmark.
++func BenchmarkMiniShippedRouting(b *testing.B) {
++	cfg := miniConfig(shippedPlan(b))
++	table, err := policy.Compile(cfg.Rules, cfg.Default)
++	if err != nil {
++		b.Fatal(err)
++	}
++	for _, c := range []struct {
++		label, host, ip string
++		want            policy.Action
++	}{
++		{"cn4", "", "1.1.8.1", policy.Direct},
++		{"foreign4", "", "198.51.100.75", policy.Proxy},
++		{"cn6", "", "2400:3200::1", policy.Direct},
++		{"foreign6", "", "2001:db8:12::1234", policy.Proxy},
++		{"overseas_name", "voovmeeting.com", "162.14.18.219", policy.Proxy},
++		{"explicit_proxy", "forced.bilibili.com", "1.1.8.1", policy.Proxy},
++	} {
++		b.Run(c.label, func(b *testing.B) {
++			ip := netip.MustParseAddr(c.ip)
++			b.ReportAllocs()
++			for b.Loop() {
++				if got := table.Decide(c.host, ip, "tcp", 443); got != c.want {
++					b.Fatalf("got %v want %v", got, c.want)
++				}
++			}
++		})
++	}
++}
++
++// Control: turning off the reviewed names should reproduce the original
++// decisions. The generic discovery algorithm has no site-specific exceptions.
++func TestSiteDiscoveryWithoutReviewedCandidates(t *testing.T) {
++	realSitesSeenFromHome(t, readHomeSample(t, "home_sites.json", 89), 39,
++		[]string{"mobvista.com", "ones.ai", "seebug.org", "www.didiglobal.com", "www.mobvista.com", "www.seebug.org"},
++		[]string{"news.cgtn.com", "www.cgtn.com"}, false)
++}
++
++// Adding a shadowed duplicate forces the mask index without changing any
++// decision. Compare both indexes on both sides of every shipped boundary.
++func TestShippedCIDRBoundaries(t *testing.T) {
++	cfg := miniConfig(shippedPlan(t))
++	fast, err := policy.Compile(cfg.Rules, cfg.Default)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var ranges []netip.Prefix
++	for _, r := range cfg.Rules {
++		for _, cidr := range r.CIDRs {
++			ranges = append(ranges, netip.MustParsePrefix(cidr).Masked())
++		}
++	}
++	if len(ranges) == 0 {
++		t.Fatal("empty rule pack")
++	}
++	shadow := policy.Rule{Action: policy.Block, CIDRs: []string{ranges[0].String()}}
++	masks, err := policy.Compile(append(slices.Clone(cfg.Rules), shadow), cfg.Default)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, p := range ranges {
++		first := p.Addr()
++		b := first.AsSlice()
++		for i := p.Bits(); i < first.BitLen(); i++ {
++			b[i/8] |= 1 << (7 - i%8)
++		}
++		last, _ := netip.AddrFromSlice(b)
++		for _, ip := range []netip.Addr{first.Prev(), first, last, last.Next()} {
++			if !ip.IsValid() {
++				continue
++			}
++			got, fallback := fast.DecideRoute("", ip, "udp", 443)
++			want, missing := masks.DecideRoute("", ip, "udp", 443)
++			if got != want || fallback != missing {
++				t.Fatalf("%v near %v: %v/%t vs %v/%t", ip, p, got, fallback, want, missing)
++			}
++		}
++	}
++	t.Logf("checked %d IPv4/IPv6 prefixes", len(ranges))
++}
+diff --git a/core/linkflow-singbox/pkg/engine/mini_vless.go b/core/linkflow-singbox/pkg/engine/mini_vless.go
+index 0248e9c935a57cfcd037e267c7c0c59adbb5ec21..fa96b1a559bd65a5c2274c454b0e472f5eeeee88 100644
+--- a/core/linkflow-singbox/pkg/engine/mini_vless.go
++++ b/core/linkflow-singbox/pkg/engine/mini_vless.go
+@@ -440,10 +440,20 @@ func (d *miniVLESSDatagram) accept(src net.Addr) bool {
+ 	if src == nil {
+ 		return false
+ 	}
+-	ap, err := netip.ParseAddrPort(src.String())
+-	if err != nil {
+-		// Reported by name: only the destination's own name and port, before any address answered.
+-		return !d.peer.IsValid() && strings.EqualFold(src.String(), d.target)
++	// Avoid formatting and parsing an IP on every datagram. AddrPort truncates
++	// out-of-range ports and can lose a zone on IPv4, so keep those on the text path.
++	var ap netip.AddrPort
++	if udp, ok := src.(*net.UDPAddr); ok && udp != nil && udp.Zone == "" && uint(udp.Port) <= 65535 {
++		ap = udp.AddrPort()
++	}
++	if !ap.IsValid() {
++		source := src.String()
++		var err error
++		ap, err = netip.ParseAddrPort(source)
++		if err != nil {
++			// Reported by name: only the destination's own name and port, before any address answered.
++			return !d.peer.IsValid() && strings.EqualFold(source, d.target)
++		}
+ 	}
+ 	ap = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+ 	if d.peer.IsValid() {
+diff --git a/core/linkflow-singbox/pkg/engine/mini_vless_udp_test.go b/core/linkflow-singbox/pkg/engine/mini_vless_udp_test.go
+index b321c356ba44b6a88313fafbbeb99f81358d740a..0b7b6cd4e11f4b0d39ea6eda7ea3c976c6a6557d 100644
+--- a/core/linkflow-singbox/pkg/engine/mini_vless_udp_test.go
++++ b/core/linkflow-singbox/pkg/engine/mini_vless_udp_test.go
+@@ -26,6 +26,53 @@ type vlessTestAddr string
+ func (a vlessTestAddr) Network() string { return "udp" }
+ func (a vlessTestAddr) String() string  { return string(a) }
+ 
++func TestMiniDatagramSource(t *testing.T) {
++	// A wrapped port or a zone lost in conversion must not pin a named flow.
++	d := newMiniVLESSDatagram(nil, nil, "node.example:443")
++	ip := net.IPv4(198, 51, 100, 23)
++	for _, src := range []net.Addr{
++		nil, (*net.UDPAddr)(nil), &net.UDPAddr{Port: 443},
++		&net.UDPAddr{IP: ip, Port: 443 + 65536},
++		&net.UDPAddr{IP: ip, Port: 443 - 65536},
++		&net.UDPAddr{IP: ip, Port: 443, Zone: "test"},
++	} {
++		if d.accept(src) || d.peer.IsValid() {
++			t.Fatalf("invalid source %v pinned the flow", src)
++		}
++	}
++	name := vlessTestAddr("NODE.example:443")
++	if !d.accept(name) || d.peer.IsValid() {
++		t.Fatal("a matching name should be accepted without pinning an address")
++	}
++	if !d.accept(&net.UDPAddr{IP: ip, Port: 443}) || !d.accept(&net.UDPAddr{IP: ip.To4(), Port: 443}) {
++		t.Fatal("mapped IPv4 and IPv4 should agree")
++	}
++	other := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 24), Port: 443}
++	if d.accept(name) || d.accept(&net.UDPAddr{IP: ip, Port: 444}) || d.accept(other) {
++		t.Fatal("accepted a different source after pinning")
++	}
++	v6 := newMiniVLESSDatagram(nil, nil, "[2001:db8::23]:443")
++	if !v6.accept(&net.UDPAddr{IP: net.ParseIP("2001:db8::23"), Port: 443}) {
++		t.Fatal("rejected IPv6 peer")
++	}
++}
++
++// XUDP, TUIC, Hysteria2 and Trojan report literal sources as *net.UDPAddr.
++func BenchmarkMiniDatagramSource(b *testing.B) {
++	for _, target := range []string{"198.51.100.23:443", "[2001:db8::23]:443"} {
++		b.Run(target, func(b *testing.B) {
++			d := newMiniVLESSDatagram(nil, nil, target)
++			src := net.UDPAddrFromAddrPort(d.peer)
++			b.ReportAllocs()
++			for b.Loop() {
++				if !d.accept(src) {
++					b.Fatal("rejected peer")
++				}
++			}
++		})
++	}
++}
++
+ // Test framing: payload length (2 bytes), address length (1 byte), address, payload. Client frames carry
+ // the destination, node frames the source.
+ func appendVLESSTestFrame(b []byte, addr string, payload []byte) []byte {
+diff --git a/core/linkflow-singbox/pkg/minitun/wire.go b/core/linkflow-singbox/pkg/minitun/wire.go
+index 9b7a13880a14bc63b7d7976acc3f975c915de112..d35890f0c8f5e50db43ff4a070ecc6add27c7d03 100644
+--- a/core/linkflow-singbox/pkg/minitun/wire.go
++++ b/core/linkflow-singbox/pkg/minitun/wire.go
+@@ -60,17 +60,21 @@ func (*wire) GSOMaxSize() uint32               { return 1<<16 - 1 }
+ // cut writes a segment as packets with at most size bytes each. network is the length of the IP header. The stack never puts
+ // the end of a connection into a segment with bytes, so all packets have its flags.
+ func (w *wire) cut(segment []byte, network, size int) bool {
+-	var from, to tcpip.Address
++	h := header.TCP(segment[network:])
++	// gVisor supplies the pseudo-header sum in the TCP checksum field
++	// (CHECKSUM_PARTIAL). Without a split the IP header is final too.
++	if len(h)-int(h.DataOffset()) <= size {
++		h.SetChecksum(^checksum.Checksum(h, 0))
++		return w.write(segment)
++	}
++	// Remove the original TCP length once, then add each packet's length
++	// below. The addresses and protocol are the same for every packet.
++	base := checksum.Combine(h.Checksum(), ^uint16(len(h)))
+ 	var id uint16
+ 	v4 := network == header.IPv4MinimumSize
+ 	if v4 {
+-		h := header.IPv4(segment)
+-		from, to, id = h.SourceAddress(), h.DestinationAddress(), h.ID()
+-	} else {
+-		h := header.IPv6(segment)
+-		from, to = h.SourceAddress(), h.DestinationAddress()
++		id = header.IPv4(segment).ID()
+ 	}
+-	h := header.TCP(segment[network:])
+ 	sequence := h.SequenceNumber()
+ 	var head [header.IPv6MinimumSize + header.TCPHeaderMaximumSize]byte
+ 	start := copy(head[:], segment[:network+int(h.DataOffset())])
+@@ -91,8 +95,8 @@ func (w *wire) cut(segment []byte, network, size int) bool {
+ 		}
+ 		h := header.TCP(packet[network:])
+ 		h.SetSequenceNumber(sequence + uint32(at))
+-		h.SetChecksum(0)
+-		h.SetChecksum(^checksum.Checksum(h, header.PseudoHeaderChecksum(header.TCPProtocolNumber, from, to, uint16(len(h)))))
++		h.SetChecksum(checksum.Combine(base, uint16(len(h))))
++		h.SetChecksum(^checksum.Checksum(h, 0))
+ 		if !w.write(packet) {
+ 			return false
+ 		}
+diff --git a/core/linkflow-singbox/pkg/minitun/wire_test.go b/core/linkflow-singbox/pkg/minitun/wire_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..6d0191d17f993861859a7c83a8ff5888b980503a
+--- /dev/null
++++ b/core/linkflow-singbox/pkg/minitun/wire_test.go
+@@ -0,0 +1,80 @@
++//go:build singbox
++
++package minitun
++
++import (
++	"bytes"
++	"fmt"
++	"testing"
++
++	"github.com/sagernet/gvisor/pkg/tcpip/header"
++)
++
++// gVisor leaves the uncomplemented pseudo-header checksum in a TCP
++// segment sent to a link with host GSO. Include options in the TCP length.
++func gsoSegment(v6 bool, size int) ([]byte, int) {
++	const offset = 32
++	h := header.TCP(make([]byte, offset+size))
++	h.Encode(&header.TCPFields{
++		SrcPort: 443, DstPort: 42000, SeqNum: 0xfffffe00, DataOffset: offset,
++		Flags: header.TCPFlagAck, WindowSize: 32768,
++	})
++	for i := header.TCPMinimumSize; i < offset; i++ {
++		h[i] = 1 // NOP
++	}
++	for i := range size {
++		h[offset+i] = byte(i)
++	}
++	p := packet(v6, header.TCPProtocolNumber, h)
++	network := len(p) - len(h)
++	var ip header.Network = header.IPv4(p)
++	if v6 {
++		ip = header.IPv6(p)
++	}
++	header.TCP(p[network:]).SetChecksum(header.PseudoHeaderChecksum(header.TCPProtocolNumber,
++		ip.SourceAddress(), ip.DestinationAddress(), uint16(len(h))))
++	return p, network
++}
++
++func TestWireCut(t *testing.T) {
++	const mss = 1327
++	for _, v6 := range []bool{false, true} {
++		for _, size := range []int{0, 99, mss, mss + 1, 2 * mss, 32768} {
++			p, network := gsoSegment(v6, size)
++			src := header.TCP(bytes.Clone(p[network:]))
++			count, at := 0, 0
++			w := wire{emit: func(out []byte) error {
++				h := header.TCP(out[network:])
++				end := min(at+mss, size)
++				if validate(out) == 0 || h.SequenceNumber() != src.SequenceNumber()+uint32(at) ||
++					!bytes.Equal(h.Options(), src.Options()) || !bytes.Equal(h.Payload(), src.Payload()[at:end]) {
++					t.Fatalf("bad TCP packet at %d (v6=%t size=%d)", at, v6, size)
++				}
++				at = end
++				count++
++				return nil
++			}}
++			if !w.cut(p, network, mss) || at != size || count != max(1, (size+mss-1)/mss) {
++				t.Fatalf("wrote %d bytes in %d packets (v6=%t size=%d)", at, count, v6, size)
++			}
++		}
++	}
++}
++
++func BenchmarkWireCut(b *testing.B) {
++	for _, v6 := range []bool{false, true} {
++		for _, size := range []int{99, 32768} {
++			b.Run(fmt.Sprintf("v6=%t/bytes=%d", v6, size), func(b *testing.B) {
++				src, network := gsoSegment(v6, size)
++				p := make([]byte, len(src))
++				w := wire{emit: func([]byte) error { return nil }}
++				b.ReportAllocs()
++				b.SetBytes(int64(size))
++				for b.Loop() {
++					copy(p, src)
++					w.cut(p, network, 1327)
++				}
++			})
++		}
++	}
++}
+diff --git a/core/mini-box/dns.go b/core/mini-box/dns.go
+index 1c1725d375192fa1e55b63f8210efd0d46210cce..de1b8fb41c63e3c83d08e7957d9d75a8e2d60392 100644
+--- a/core/mini-box/dns.go
++++ b/core/mini-box/dns.go
+@@ -5,6 +5,7 @@ import (
+ 	"maps"
+ 	"net"
+ 	"net/netip"
++	"slices"
+ 	"time"
+ 
+ 	"linkflow.local/mini-box/directdns"
+@@ -134,6 +135,10 @@ func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch ui
+ 	name, _ := dnswire.Question(query)
+ 	kind, service := asksFor(query), asksForService(query)
+ 	var view *homeView
++	// Reviewed names may be checked locally without speculative ECS/SOA.
++	// Only an unlisted name gets here. Neither a mixed remote answer nor
++	// a loopback placeholder is enough to use this shortcut.
++	candidate := false
+ 	// A site that turned out to be domestic before does not need the node (directdns.Sites).
+ 	known := leadsToASite(query) && e.sites.Known(name, time.Now())
+ 	if known {
+@@ -146,6 +151,10 @@ func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch ui
+ 		case err == nil:
+ 			e.sites.Drop(name, int(direct[3]&0x0f))
+ 		}
++	} else if leadsToASite(query) && e.homeDomains != nil && slices.Contains(e.homeCandidates, name) {
++		// A service record alone cannot establish a domestic address.
++		// Until an address is confirmed, retain the node's service reply.
++		candidate = !service && !e.sites.Abroad(name, time.Now())
+ 	} else if leadsToASite(query) {
+ 		if view = e.viewFromHome(name, epoch); view != nil {
+ 			defer e.leaveView(name, view)
+@@ -154,12 +163,24 @@ func (e *Engine) resolveUnlistedKept(ctx context.Context, query []byte, epoch ui
+ 	remote, err := e.exchangeVia(ctx, query, epoch, policy.Proxy, e.proxyDNS,
+ 		e.sharedExchange(epoch, policy.Route{Action: policy.Proxy}, e.proxyDNS))
+ 	domestic := err == nil && e.domesticAnswer(remote)
+-	if err == nil && !domestic && view != nil && e.canCheckFromHome(remote) && view.isHome(ctx, remote) {
++	check := false
++	if err == nil && !domestic && (view != nil || candidate) && e.canCheckFromHome(remote) {
++		if view != nil {
++			check = view.isHome(ctx, remote)
++		} else {
++			check = !dnswire.SingleLoopbackA(remote)
++		}
++	}
++	if check {
++		fits := e.fitsDomesticSite
++		if candidate {
++			fits = e.domesticAnswer // never replace a usable AAAA by NODATA on a hint alone
++		}
+ 		direct, err := atHome()
+ 		switch {
+-		case err == nil && e.fitsDomesticSite(direct):
++		case err == nil && fits(direct):
+ 			reply, keep, err := deliver(direct, nil, false)
+-			if err == nil { // whatever was asked for: the addresses that a visitor from home gets are domestic ones
++			if err == nil {
+ 				e.sites.Add(name, time.Now())
+ 			}
+ 			return reply, keep, err
+diff --git a/core/mini-box/dns_from_home.go b/core/mini-box/dns_from_home.go
+index ebdcea821a5c9809ef3004d56194091eaf3a6fe3..3452bff74be14d4c848fa1067189e5d93747ed41 100644
+--- a/core/mini-box/dns_from_home.go
++++ b/core/mini-box/dns_from_home.go
+@@ -136,13 +136,35 @@ func (e *Engine) judgeFromHome(ctx context.Context, v *homeView, name string, ep
+ 
+ // ofHomeCompany tells whether the DNS shows that a site belongs to a domestic company. sure: it does, or it does not.
+ func (e *Engine) ofHomeCompany(name string, abroad []byte, zoneOf func(string) []byte) (yes, sure bool) {
+-	if slices.ContainsFunc(dnswire.Aliases(abroad), e.listedAtHome) {
++	aliases := dnswire.Aliases(abroad)
++	if slices.ContainsFunc(aliases, e.listedAtHome) {
+ 		return true, true
+ 	}
+-	// Whether the name is a zone, or in which one it is, only the resolver knows. If the name leads elsewhere, the answer is
+-	// about that place, so the names above it are asked for at the same time. What nobody could own is not asked for.
++	// Without a CNAME we normally learn the enclosing zone from one
++	// question. Only ask the parents when it was inconclusive (a CDN
++	// can redirect just the SOA query). With an alias, ask in parallel
++	// as before to avoid adding a round trip to the common CDN path.
++	proof := func(r []byte) (bool, bool) {
++		zone, primary := dnswire.Zone(r)
++		if !strings.Contains(zone, ".") || (zone != name && !strings.HasSuffix(name, "."+zone)) {
++			return false, false
++		}
++		return e.listedAtHome(primary), true
++	}
++	first, left := name, homeZoneNames
++	if len(aliases) == 0 {
++		r := zoneOf(name)
++		if r == nil {
++			return false, false
++		}
++		if local, found := proof(r); found {
++			return local, true
++		}
++		_, first, _ = strings.Cut(first, ".")
++		left--
++	}
+ 	var asked []chan []byte
+-	for at := name; strings.Contains(at, ".") && len(asked) < homeZoneNames; _, at, _ = strings.Cut(at, ".") {
++	for at := first; strings.Contains(at, ".") && len(asked) < left; _, at, _ = strings.Cut(at, ".") {
+ 		reply := make(chan []byte, 1)
+ 		go func() { reply <- zoneOf(at) }()
+ 		asked = append(asked, reply)
+@@ -152,8 +174,8 @@ func (e *Engine) ofHomeCompany(name string, abroad []byte, zoneOf func(string) [
+ 		if r == nil {
+ 			return false, false
+ 		}
+-		if zone, primary := dnswire.Zone(r); strings.Contains(zone, ".") && (zone == name || strings.HasSuffix(name, "."+zone)) {
+-			return e.listedAtHome(primary), true
++		if local, found := proof(r); found {
++			return local, true
+ 		}
+ 	}
+ 	return false, true
+diff --git a/core/mini-box/dns_from_home_test.go b/core/mini-box/dns_from_home_test.go
+index 2c629c656e665f008500960d3d61dcb922c85c75..2d78e623c64b4fbbf45d7851135203c4854eb17f 100644
+--- a/core/mini-box/dns_from_home_test.go
++++ b/core/mini-box/dns_from_home_test.go
+@@ -290,8 +290,11 @@ func (w *homeWorld) way(t *testing.T, e *Engine, name string, ip netip.Addr) (na
+ 	return named, unnamed
+ }
+ 
+-// zoneQuestions are those that find the zone of a name: for itself, and for up to two above it.
+-func zoneQuestions(name string) (asks []string) {
++// Aliases or an inconclusive first SOA need parent questions.
++func zoneQuestions(name, alias string) (asks []string) {
++	if alias == "" {
++		return []string{"node: " + name + " SOA"}
++	}
+ 	for at := name; strings.Contains(at, ".") && len(asks) < 3; _, at, _ = strings.Cut(at, ".") {
+ 		asks = append(asks, "node: "+at+" SOA")
+ 	}
+@@ -349,7 +352,7 @@ func inShops(t *testing.T, change func(*Config), test func(t *testing.T, e *Engi
+ 				}
+ 				asks := []string{"node: " + c.name + " A", "node: " + c.name + " A from home"}
+ 				if c.zones != nil {
+-					asks = append(asks, zoneQuestions(c.name)...)
++					asks = append(asks, zoneQuestions(c.name, c.site.alias)...)
+ 				}
+ 				test(t, e, w, c.name, asks)
+ 			})
+@@ -507,7 +510,7 @@ func TestUserDirectNamesDoNotProveSiteOwnership(t *testing.T) {
+ 				w.zones["shop.example"] = "ns.custom.example"
+ 				w.sites[name] = worldSite{alias: alias, abroad: []netip.Addr{siteAbroad},
+ 					home: []netip.Addr{siteFromNode}, direct: []netip.Addr{siteAtHome}}
+-				w.expect(t, e, name, siteAbroad, append(zoneQuestions(name), "node: "+name+" A", "node: "+name+" A from home")...)
++				w.expect(t, e, name, siteAbroad, append(zoneQuestions(name, alias), "node: "+name+" A", "node: "+name+" A from home")...)
+ 			})
+ 		})
+ 	}
+@@ -580,7 +583,11 @@ func TestForeignSitesStayOnTheNode(t *testing.T) {
+ 				}
+ 				all := []string{"node: " + name + " A", "node: " + name + " A from home"}
+ 				if c.inZones {
+-					all = append(all, zoneQuestions(name)...)
++					if len(c.zones) == 0 { // the single-label root is inconclusive
++						all = append(all, "node: "+name+" SOA", "node: search.example SOA")
++					} else {
++						all = append(all, zoneQuestions(name, c.site.alias)...)
++					}
+ 				}
+ 				w.expect(t, e, name, siteAbroad, all...)
+ 				if named, unnamed := w.way(t, e, name, siteAbroad); named != "node" || unnamed != "node" {
+@@ -1121,3 +1128,96 @@ func TestManyViewsAtOnce(t *testing.T) {
+ 		}
+ 	})
+ }
++
++func TestReviewedHomeCandidate(t *testing.T) {
++	const host = "shop.example"
++	for _, tc := range []string{"verified", "subdomain", "proxy", "blocked", "no pack", "mixed direct", "private direct", "alias conflict", "loopback", "resolver down", "known foreign"} {
++		t.Run(tc, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				hints := []string{host}
++				e, w := homeEngine(t, func(c *Config) {
++					c.HomeCandidates = hints
++					switch tc {
++					case "no pack":
++						c.HomeDomains = nil
++					case "proxy", "blocked":
++						a := policy.Proxy
++						if tc == "blocked" {
++							a = policy.Block
++						}
++						c.Rules = append(c.Rules, policy.Rule{Domains: []string{host}, Action: a})
++					case "loopback":
++						c.Rules = append(c.Rules, policy.Rule{CIDRs: []string{"127.0.0.0/8"}, Action: policy.Direct})
++					}
++				})
++				hints[0] = "modified.example"
++				name := host
++				s := worldSite{abroad: []netip.Addr{siteAbroad}, home: []netip.Addr{siteAbroad}, direct: []netip.Addr{siteAtHome}}
++				want := siteAbroad
++				if tc == "subdomain" {
++					name = "cdn." + name
++				}
++				ask := []string{"node: " + name + " A"}
++				switch tc {
++				case "verified":
++					want = siteAtHome
++					ask = append(ask, "direct: "+name+" A")
++				case "subdomain":
++					ask = append(ask, "node: "+name+" A from home")
++				case "mixed direct":
++					s.direct = append(s.direct, siteAbroad)
++					ask = append(ask, "direct: "+name+" A")
++				case "private direct":
++					s.direct = []netip.Addr{netip.MustParseAddr("10.0.0.1")}
++					ask = append(ask, "direct: "+name+" A")
++				case "alias conflict":
++					s.alias = "cdn.chatgpt.com"
++				case "loopback":
++					want = netip.MustParseAddr("127.0.0.1")
++					s.abroad = []netip.Addr{want}
++				case "resolver down":
++					w.noDirect = true
++				case "known foreign":
++					e.sites.AddAbroad(name, time.Now())
++				case "blocked":
++					if _, err := e.ExchangeDNS(t.Context(), domesticQuery(name, siteA)); !errors.Is(err, ErrBlocked) || len(w.askedNow()) != 0 {
++						t.Fatalf("block: %v %v", err, w.askedNow())
++					}
++					return
++				}
++				w.sites[name] = s
++				w.expect(t, e, name, want, ask...)
++				if (tc == "verified") != e.sites.Known(name, time.Now()) {
++					t.Fatal("unexpected domestic cache entry")
++				}
++				if tc == "verified" {
++					if n, u := w.way(t, e, name, want); n != "direct" || u != "direct" {
++						t.Fatalf("named=%s unnamed=%s", n, u)
++					}
++				}
++			})
++		})
++	}
++}
++
++// A reviewed hostname alone does not prove a local route. Keep a useful
++// node reply until a matching public address has actually been verified.
++func TestCandidateWithoutAddressEvidence(t *testing.T) {
++	for _, kind := range []uint16{siteAAAA, siteHTTPS} {
++		for _, offline := range []bool{false, true} {
++			t.Run(fmt.Sprintf("kind%d/offline%v", kind, offline), func(t *testing.T) {
++				synctest.Test(t, func(t *testing.T) {
++					const host = "shop.example"
++					e, w := homeEngine(t, func(c *Config) { c.HomeCandidates = []string{host}; c.IPv4Only = false })
++					foreign := netip.MustParseAddr("2001:db8::123")
++					w.sites[host] = worldSite{abroad: []netip.Addr{foreign}, service: []byte{0, 1, 0}}
++					w.noDirect = offline
++					got, _, reply := w.look(t, e, host, kind)
++					if kind == siteAAAA && !slices.Equal(got, []netip.Addr{foreign}) || kind == siteHTTPS && !dnswire.Found(reply) || e.sites.Known(host, time.Now()) {
++						t.Fatal("unconfirmed candidate lost the node reply or was remembered")
++					}
++				})
++			})
++		}
++	}
++}
+diff --git a/core/mini-box/engine.go b/core/mini-box/engine.go
+index 5b7552fc90c2079e87c15ffa393539e8e116538c..59ff99fa2f58db5619c82a8569b38e3bd1f6a96d 100644
+--- a/core/mini-box/engine.go
++++ b/core/mini-box/engine.go
+@@ -9,6 +9,7 @@ import (
+ 	"errors"
+ 	"net"
+ 	"net/netip"
++	"slices"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+@@ -78,6 +79,9 @@ type Config struct {
+ 	// Built-in domestic names only. User routing exceptions are not evidence
+ 	// about other sites. An empty list disables the optional subnet lookup.
+ 	HomeDomains []policy.Rule
++	// Exact, reviewed public hosts eligible for a domestic DNS check even
++	// on foreign CDNs. Requires HomeDomains. This never grants a route.
++	HomeCandidates []string
+ }
+ 
+ type Stats struct {
+@@ -107,6 +111,7 @@ type Engine struct {
+ 	dnsViews              map[string]*homeView              // names that are being looked at, of this epoch (dns_from_home.go)
+ 	homeSubnet            netip.Prefix                      // of the visitor from home; none if no name is looked at
+ 	homeDomains           *policy.Table
++	homeCandidates        []string
+ 	network               string
+ 	state                 Stats
+ 	sent, received        atomic.Uint64
+@@ -202,7 +207,7 @@ func Open(c Config, out Outbounds) (*Engine, error) {
+ 		directDNS: c.DirectDNS, proxyDNS: c.ProxyDNS, networkDNS: c.NetworkDNS, flows: make(map[*flow]struct{}), state: Stats{Generation: 1, Online: true},
+ 		dnsEpoch: 1, dnsIdle: dnsShareIdle,
+ 		observe: c.Observe, blockQUIC: c.BlockUnnamedDirectQUIC, trackDNS: mayDirectIP(c) || len(exits) > 0, namedExits: len(exits) > 0,
+-		transportIndependent: transportIndependent, homeDomains: homeDomains,
++		transportIndependent: transportIndependent, homeDomains: homeDomains, homeCandidates: slices.Clone(c.HomeCandidates),
+ 		requeryDomestic: transportIndependent && c.RequeryDomesticAnswers && c.DirectDNS.IsValid() && c.ProxyDNS.IsValid(), homeSubnet: c.HomeSubnet}, nil
+ }
+ 
+diff --git a/core/mini-box/policy/policy.go b/core/mini-box/policy/policy.go
+index 259ed2fecd0f1aeb8c0b7827792bc332e4cf6d61..78ea23a17fd032104819e806cd2edde15cecf1c7 100644
+--- a/core/mini-box/policy/policy.go
++++ b/core/mini-box/policy/policy.go
+@@ -62,6 +62,11 @@ type filter struct {
+ 	ports    []uint16
+ }
+ 
++type prefixRule struct {
++	prefix netip.Prefix
++	rule   int
++}
++
+ // Table is immutable after Compile and safe for concurrent decisions.
+ // Index entries are rule numbers sorted in declaration order.
+ type Table struct {
+@@ -70,6 +75,7 @@ type Table struct {
+ 	outbounds      []string // the exits the rules name, each once, in order of first use
+ 	anyHost        []int
+ 	exact, suffix  map[string][]int
++	ranges         []prefixRule // disjoint, sorted by first address
+ 	prefixes       map[netip.Prefix][]int
+ 	v4Bits, v6Bits []int
+ }
+@@ -84,8 +90,12 @@ func Compile(rules []Rule, fallback Action) (*Table, error) {
+ 		filters:  make([]filter, len(rules)),
+ 		exact:    make(map[string][]int),
+ 		suffix:   make(map[string][]int),
+-		prefixes: make(map[netip.Prefix][]int),
+ 	}
++	count := 0
++	for i := range rules {
++		count += len(rules[i].CIDRs)
++	}
++	list := make([]prefixRule, 0, count)
+ 	var v4 [33]bool
+ 	var v6 [129]bool
+ 	for i, r := range rules {
+@@ -139,7 +149,7 @@ func Compile(rules []Rule, fallback Action) (*Table, error) {
+ 				// A masked IPv4-mapped prefix necessarily includes all 96 marker bits.
+ 				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+ 			}
+-			t.prefixes[p] = append(t.prefixes[p], i)
++			list = append(list, prefixRule{p, i})
+ 			if p.Addr().Is4() {
+ 				v4[p.Bits()] = true
+ 			} else {
+@@ -157,9 +167,43 @@ func Compile(rules []Rule, fallback Action) (*Table, error) {
+ 			t.v6Bits = append(t.v6Bits, bits)
+ 		}
+ 	}
++	t.indexPrefixes(list)
+ 	return t, nil
+ }
+ 
++// The shipped ranges do not overlap but use dozens of masks. A single
++// predecessor lookup suffices. Keep the mask index for a few masks or
++// overlapping rules, where first applicable rule wins (not longest prefix).
++func (t *Table) indexPrefixes(list []prefixRule) {
++	if len(list) == 0 {
++		return
++	}
++	if (len(t.v4Bits) == 0 || len(t.v4Bits) >= 4) && (len(t.v6Bits) == 0 || len(t.v6Bits) >= 4) {
++		slices.SortFunc(list, func(a, b prefixRule) int {
++			if d := a.prefix.Addr().Compare(b.prefix.Addr()); d != 0 {
++				return d
++			}
++			return a.rule - b.rule
++		})
++		disjoint := true
++		for i := 1; i < len(list); i++ {
++			if list[i-1].prefix.Contains(list[i].prefix.Addr()) {
++				disjoint = false
++				break
++			}
++		}
++		if disjoint {
++			t.ranges = list
++			return
++		}
++	}
++	// Breaking address ties by rule number preserves the original priority of duplicate prefixes.
++	t.prefixes = make(map[netip.Prefix][]int)
++	for _, entry := range list {
++		t.prefixes[entry.prefix] = append(t.prefixes[entry.prefix], entry.rule)
++	}
++}
++
+ // domain accepts ASCII host names (including IDNA A-labels), with an optional
+ // root dot. Validate before folding case so Unicode cannot become an ASCII alias.
+ func domain(s string) (string, bool) {
+@@ -263,7 +307,17 @@ func (t *Table) decide(host string, ip netip.Addr, network string, port uint16)
+ 			_, host, _ = strings.Cut(host, ".")
+ 		}
+ 	}
+-	if ip.IsValid() && best > 0 {
++	if ip.IsValid() && best > 0 && len(t.ranges) != 0 {
++		i, exact := slices.BinarySearchFunc(t.ranges, ip, func(r prefixRule, a netip.Addr) int {
++			return r.prefix.Addr().Compare(a)
++		})
++		if !exact {
++			i--
++		}
++		if i >= 0 && t.ranges[i].prefix.Contains(ip) {
++			consider([]int{t.ranges[i].rule})
++		}
++	} else if ip.IsValid() && best > 0 {
+ 		// Probe only configured prefix lengths, independent of the number of CIDRs.
+ 		bits := t.v6Bits
+ 		if ip.Is4() {
+diff --git a/core/mini-box/policy/route_matrix_test.go b/core/mini-box/policy/route_matrix_test.go
+index b0a1af06ac90d001097a04d7a535feb9c9d173e8..ae688e8199f360b56e080faf1649e2e3e75799c5 100644
+--- a/core/mini-box/policy/route_matrix_test.go
++++ b/core/mini-box/policy/route_matrix_test.go
+@@ -79,3 +79,45 @@ func TestRoutingIndexMatrix(t *testing.T) {
+ 	}
+ 	t.Logf("%d indexed decisions matched the linear reference", n)
+ }
++
++// Four or more distinct masks per family select the compact disjoint
++// index. Overlap must still honour rule order, even after a sort by IP.
++func TestDisjointRangesAndPriority(t *testing.T) {
++	rules := []Rule{
++		{Domains: []string{"override.test"}, Action: Proxy, Outbound: "other"},
++		{CIDRs: []string{"198.51.100.252/30", "2001:db8:4::/80"}, Action: Proxy, Network: "tcp", Ports: []uint16{443}, Outbound: "tls"},
++		{CIDRs: []string{"192.0.2.0/24", "2001:db8:1::/48"}, Action: Direct},
++		{CIDRs: []string{"198.51.100.128/26", "2001:db8:3::/64"}, Action: Direct},
++		{CIDRs: []string{"198.51.100.0/25", "2001:db8:2::/56"}, Action: Proxy},
++	}
++	for _, overlap := range []bool{false, true} {
++		if overlap {
++			rules = append(rules, Rule{CIDRs: []string{"192.0.2.1/32", "2001:db8:1::1/128"}, Action: Proxy},
++				Rule{CIDRs: []string{"198.51.100.252/30", "2001:db8:4::/80"}, Action: Direct})
++		}
++		tab := mustCompile(t, Block, rules...)
++		if (len(tab.ranges) != 0) == overlap {
++			t.Fatal("wrong prefix index")
++		}
++		for _, literal := range []string{"192.0.1.255", "192.0.2.0", "192.0.2.1", "192.0.2.255", "192.0.3.0", "198.51.100.127", "198.51.100.128", "198.51.100.191", "198.51.100.192", "198.51.100.251", "198.51.100.252", "198.51.100.255", "198.51.101.0", "::ffff:198.51.100.253", "::", "2001:db8:1::1", "2001:db8:1:ffff:ffff:ffff:ffff:ffff", "2001:db8:2::", "2001:db8:2:100::", "2001:db8:3::", "2001:db8:4::", "2001:db8:4::ffff:ffff:ffff", "2001:db8:4:0:1::"} {
++			ip := netip.MustParseAddr(literal)
++			for _, name := range []string{"", "override.test"} {
++				for _, net := range []string{"tcp", "udp"} {
++					for _, port := range []uint16{80, 443} {
++						got, fallback := tab.DecideRoute(name, ip, net, port)
++						want := referenceRoute(rules, name, ip, net, port)
++						out := ""
++						if name != "" {
++							out = "other"
++						} else if want == Proxy && (netip.MustParsePrefix("198.51.100.252/30").Contains(ip.Unmap()) || netip.MustParsePrefix("2001:db8:4::/80").Contains(ip)) {
++							out = "tls"
++						}
++						if got.Action != want || got.Outbound != out || fallback != (want == Block) {
++							t.Fatalf("overlap=%v %s %v %s/%d: got %+v fallback=%v, want %v %q", overlap, name, ip, net, port, got, fallback, want, out)
++						}
++					}
++				}
++			}
++		}
++	}
++}
